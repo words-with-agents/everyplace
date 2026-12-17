@@ -1,15 +1,17 @@
 <script setup lang="ts">
 // Paired machines: how each one is reached and whether it answers. Empty, it says how to pair.
 import { formatTimeAgo } from "@vueuse/core"
-import { describeStatus, routeName, statusDot } from "../../../utils/link-status"
+import { describeStatus, networkAccessNote, routeName, statusDot } from "../../../utils/link-status"
 import type { MachineView } from "../../../composables/useLinkMachines"
 import LinkFailureNote from "./LinkFailureNote.vue"
 
 defineEmits<{ trace: [traceId: string] }>()
-const { machines, selectedId, pairing, forget, reconnect } = useLinkMachines()
+const { machines, selectedId, pairing, networkAccess, forget, reconnect } = useLinkMachines()
 const now = useClock(1000)
 const ago = (at: number) => formatTimeAgo(new Date(at), { max: "week" }, now.value)
 const forgetting = ref<MachineView>()
+const trying = computed(() => pairing.value?.steps.some(step => step.state !== "done") || machines.value.some(machine => machine.status.state !== "open"))
+const note = computed(() => trying.value ? networkAccessNote(networkAccess.value) : null)
 const stepIcon = { waiting: "i-mingcute-loading-line", done: "i-lucide-check", failed: "i-lucide-x" } as const
 
 async function confirmForget() {
@@ -21,6 +23,8 @@ async function confirmForget() {
 <template>
   <section aria-labelledby="link-machines" class="flex flex-col gap-3">
     <h2 id="link-machines" class="font-medium text-highlighted">Machines</h2>
+
+    <p v-if="note" class="text-xs" role="status">{{ note }}</p>
 
     <div v-if="pairing" class="flex flex-col gap-2 rounded-lg border border-default p-3" aria-live="polite">
       <p class="font-medium">Pairing{{ pairing.label ? ` with ${pairing.label}` : "" }}</p>

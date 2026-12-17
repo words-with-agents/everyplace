@@ -63,6 +63,8 @@ export function doctorReport(workspace: Report) {
 }
 
 const GB = 1024 ** 3
+/** Below this, Doctor warns that a computer is low on disk. */
+export const LOW_DISK = 10 * GB
 const hours = (ms: number) => {
   const h = ms / 3_600_000
   return h < 1 ? `${Math.max(1, Math.round(ms / 60_000))} min` : h < 48 ? `${Math.round(h)} h` : `${Math.round(h / 24)} days`
@@ -124,7 +126,7 @@ export function diagnoseMachines(workspace: Report, t = Date.now()): Finding[] {
     const local = result?.files?.skills
     if (local === null || local?.issues)
       list.push({ level: "watch", icon: "i-lucide-files", title: `Check local skill files on ${m.name}`, detail: "Everyplace couldn’t verify the local files or their recovery copies. Run everyplace sidecars check on this computer.", view: "skills", action: "Open skills" })
-    if (m.diskFree != null && m.diskFree < 10 * GB)
+    if (m.diskFree != null && m.diskFree < LOW_DISK)
       list.push({ level: m.diskFree < 2 * GB ? "act" : "watch", icon: "i-lucide-hard-drive", title: `${m.name} is low on disk`, detail: `${(m.diskFree / GB).toFixed(1)} GB free. Builds and caches start failing near zero.`, view: "computers", action: "Open computers" })
     const pressure = m.setup?.memoryPressure
     if (pressure ? pressure !== "normal" : m.memoryFree != null && m.memoryFree < GB) {

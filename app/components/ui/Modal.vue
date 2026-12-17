@@ -20,7 +20,7 @@ watch(open, (visible) => {
       :initial-focus="initialFocus"
       :final-focus="() => opener?.isConnected ? opener : fallbackFocus?.()"
     >
-      <div class="shrink-0" :class="$slots.navigation && 'overflow-auto bg-muted md:w-56'">
+      <div class="shrink-0" :class="$slots.navigation && 'overflow-auto border-default bg-(--sidebar) max-md:border-b md:w-56 md:border-r'">
         <header class="flex shrink-0 items-start gap-3 p-5">
           <div class="min-w-0 flex-1 wrap-anywhere">
             <DialogTitle class="font-semibold text-highlighted">{{ title }}</DialogTitle>

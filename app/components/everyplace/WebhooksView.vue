@@ -2,13 +2,14 @@
 import { formatTimeAgo } from "@vueuse/core"
 import type { WorkspaceDetail } from "../Workspace.vue"
 import PageHeader from "./PageHeader.vue"
+import RunSettings from "./RunSettings.vue"
+import { deliveryFailed, deliveryStatus, type Delivery } from "../../utils/deliveries"
 
 type Hook = {
   id: string; name: string; enabled: boolean; provider: string; model: string; project: string
   machineId: string | null; anyComputer: boolean; maxPerHour: number
   signature: { header: string } | null
 }
-type Delivery = { id: string; webhookId: string; at: number; outcome: string; state: string | null; detail: string | null }
 
 const props = defineProps<{ workspace: WorkspaceDetail }>()
 const base = computed(() => `/api/workspaces/${props.workspace.id}/webhooks`)
@@ -19,16 +20,6 @@ const names = computed(() => new Map(props.workspace.machines.map(m => [m.id, m.
 const recent = (id: string) => (data.value?.deliveries ?? []).filter(d => d.webhookId === id).slice(0, 5)
 const now = useClock(30_000)
 const ago = (at: number) => formatTimeAgo(new Date(at), { max: "week" }, now.value)
-
-const outcomeLabel: Record<string, string> = {
-  accepted: "Accepted", duplicate: "Duplicate", filtered: "Filtered out", rejected_signature: "Bad signature",
-  rate_limited: "Rate limited", disabled: "Disabled", expired: "Expired",
-}
-function status(d: Delivery) {
-  if (d.outcome !== "accepted") return outcomeLabel[d.outcome] ?? d.outcome
-  return ({ queued: "Waiting for a computer", claimed: "Picked up", started: "Running", finished: "Finished", failed: "Failed" } as Record<string, string>)[d.state ?? ""] ?? "Accepted"
-}
-const tone = (d: Delivery) => d.state === "failed" || ["rejected_signature", "expired"].includes(d.outcome) ? "text-error" : "text-muted"
 
 const creating = ref(false)
 const busy = ref("")
@@ -107,19 +98,7 @@ const runsOn = (hook: Hook) => hook.machineId ? names.value.get(hook.machineId) 
         <UiTextarea v-model="form.prompt" class="min-h-28 w-full" :rows="4" autoresize required />
         <span class="text-xs font-normal text-muted">The request body is added after the prompt as untrusted data.</span>
       </UiFormField>
-      <div class="grid gap-4 sm:grid-cols-2">
-        <UiFormField label="Provider"><UiInput v-model="form.provider" required placeholder="claudeAgent" autocomplete="off" spellcheck="false" /></UiFormField>
-        <UiFormField label="Model"><UiInput v-model="form.model" required placeholder="claude-opus-5-5" autocomplete="off" spellcheck="false" /></UiFormField>
-      </div>
-      <UiFormField label="Project">
-        <UiInput v-model="form.project" required placeholder="Project name or folder" autocomplete="off" spellcheck="false" />
-      </UiFormField>
-      <UiFormField label="Computer">
-        <select v-model="form.machineId" class="cursor-pointer bg-default pointer-coarse:min-h-11">
-          <option value="">Any computer with quota</option>
-          <option v-for="m in workspace.machines" :key="m.id" :value="m.id">{{ m.name }}</option>
-        </select>
-      </UiFormField>
+      <RunSettings v-model:provider="form.provider" v-model:model="form.model" v-model:project="form.project" v-model:machine-id="form.machineId" :machines="workspace.machines" />
       <label class="flex items-center gap-2"><UiCheckbox v-model="form.signed" /> Verify a GitHub signature</label>
       <div class="flex flex-wrap justify-end gap-2">
         <UiButton variant="ghost" label="Cancel" @click="creating = false" />
@@ -135,7 +114,7 @@ const runsOn = (hook: Hook) => hook.machineId ? names.value.get(hook.machineId) 
     </div>
 
     <ul v-if="hooks.length" class="flex flex-col">
-      <li v-for="hook in hooks" :key="hook.id" class="flex flex-col gap-3 border-t border-default py-4 last:border-b">
+      <li v-for="hook in hooks" :key="hook.id" class="flex flex-col gap-3 border-t border-default py-4">
         <div class="flex flex-wrap items-start justify-between gap-3">
           <div class="min-w-0">
             <h2 class="font-medium wrap-anywhere">{{ hook.name }}</h2>
@@ -151,7 +130,7 @@ const runsOn = (hook: Hook) => hook.machineId ? names.value.get(hook.machineId) 
         </div>
         <ul v-if="recent(hook.id).length" class="flex flex-col gap-1 text-xs tabular-nums" :aria-label="`Recent requests for ${hook.name}`">
           <li v-for="d in recent(hook.id)" :key="d.id" class="flex flex-wrap gap-x-3">
-            <span class="w-40" :class="tone(d)">{{ status(d) }}</span>
+            <span class="w-40" :class="deliveryFailed(d) ? 'text-error' : 'text-muted'">{{ deliveryStatus(d) }}</span>
             <span class="text-muted">{{ ago(d.at) }}</span>
             <span v-if="d.detail" class="min-w-0 text-muted wrap-anywhere">{{ d.detail }}</span>
           </li>

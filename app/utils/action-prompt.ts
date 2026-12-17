@@ -2,7 +2,6 @@ import { HOSTED_ORIGIN, isHostedOrigin } from "../../shared/origin.ts"
 import { viewPath } from "../../shared/workspace-routes.ts"
 
 const tasks = {
-  home: ["home", "Summarize which computers are up to date and what still needs setup"],
   "create-organization": ["home", "Ask me for a name before creating an Everyplace organization to share skills"],
   pair: ["computers", "Pair this computer"],
   primary: ["computers", "Make this computer primary"],
@@ -11,6 +10,8 @@ const tasks = {
   tailscale: ["computers", "Explain what peer details will be shared and enable Tailscale discovery"],
   disconnect: ["computers", "Stop sharing Tailscale peers without unpairing this computer"],
   skill: ["add-skill", "Help me write a skill"],
+  "draw-design": ["skills", "Draw this design with the design-sheet skill from Everyplace and save the sheet with it"],
+  "fix-design": ["skills", "Draw this design with the design-sheet skill from Everyplace, correct what it lists under Failed, then save the design with a new sheet"],
   import: ["add-skill", "Ask me for the source and preview the skill to import"],
   refresh: ["skills", "Compare this skill with its source and show me the changes"],
   script: ["scripts", "Prepare a script without running it"],
@@ -105,7 +106,7 @@ export function actionPrompt({ action, workspace, item, appId, machineId, tailsc
     const sync = workspace ? ` After confirming the profile with \`${cliPrefix(origin, archive)} status\`, offer to run \`${pairedSyncCommand(origin, workspace.id, Boolean(tailscale || peerId), archive)}\`.` : ""
     return `${target} using \`${pairingCommand(origin, archive, { tailscale, peerId, skillsOnly })}\`. Confirm the target and let me enter a fresh one-use code only at the terminal prompt.${sync}`
   }
-  if (["home", "doctor", "usage", "feedback"].includes(action)) return target
+  if (["doctor", "usage", "feedback"].includes(action)) return target
   const version = item?.id ? `Stop unless it is version ${item.version}, then ask` : "Ask"
   const prompt = `${target}. ${version} for my approval before making changes.`
   if (action === "tailscale" && workspace) {

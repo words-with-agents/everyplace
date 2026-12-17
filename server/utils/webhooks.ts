@@ -1,8 +1,9 @@
-import { and, asc, count, desc, eq, exists, gt, inArray, lt, not, or, sql, type SQL } from "drizzle-orm"
+import { and, asc, count, desc, eq, exists, gt, inArray, isNull, lt, lte, not, or, sql, type SQL } from "drizzle-orm"
 import { HTTPError } from "h3"
 import * as v from "valibot"
 import { HOSTED_ORIGIN } from "../../shared/origin.ts"
-import { limitingQuota, type ProxyAccount } from "../../shared/teleproxy.ts"
+import { nextRun, type TaskSchedule } from "../../shared/schedule.ts"
+import { hasQuota, type ProxyAccount } from "../../shared/teleproxy.ts"
 import {
   everyplaceMachines, everyplaceWorkspaces, teleproxyReports, webhookDeliveries as deliveries, webhooks,
   type WebhookFilter, type WebhookSignature,
@@ -13,7 +14,7 @@ import { MachineParams, WorkspaceParams } from "./everyplace-schemas.ts"
 /** Parity with T3's own limits: a prompt and a body are each at most 64 KiB, and a webhook has up to 16 filters. */
 export const MAX_BODY_BYTES = 64 * 1024
 const MAX_FILTERS = 16
-const KEEP_DELIVERIES_MS = 14 * 86_400_000
+export const KEEP_DELIVERIES_MS = 14 * 86_400_000
 /** A computer that claimed a delivery and never reported it started loses it after this long. */
 export const CLAIM_LEASE_MS = 10 * 60_000
 const CLAIMS_PER_POLL = 2
@@ -85,15 +86,18 @@ function publicWebhook({ signature, ...row }: { signature: WebhookSignature | nu
   return { ...row, signature: signature && { header: signature.header, encoding: signature.encoding, prefix: signature.prefix } }
 }
 
+/** A webhook or task runs on one computer of its profile that can run sessions. */
+export async function checkTarget(db: Db, workspaceId: string, machineId: string) {
+  const [machine] = await db.select({ skillsOnly: everyplaceMachines.skillsOnly }).from(everyplaceMachines)
+    .where(and(eq(everyplaceMachines.id, machineId), eq(everyplaceMachines.workspaceId, workspaceId)))
+  if (!machine) throw new HTTPError({ status: 404, message: "No computer with that id in this profile." })
+  if (machine.skillsOnly) throw skillsOnlyComputer()
+}
+
 export async function createWebhook(db: Db, userId: string, body: v.InferOutput<typeof WebhookBody>) {
   const { id: workspaceId, machineId, signature, ...settings } = body
   await ownWorkspace(db, userId, workspaceId)
-  if (machineId) {
-    const [machine] = await db.select({ skillsOnly: everyplaceMachines.skillsOnly }).from(everyplaceMachines)
-      .where(and(eq(everyplaceMachines.id, machineId), eq(everyplaceMachines.workspaceId, workspaceId)))
-    if (!machine) throw new HTTPError({ status: 404, message: "No computer with that id in this profile." })
-    if (machine.skillsOnly) throw skillsOnlyComputer()
-  }
+  if (machineId) await checkTarget(db, workspaceId, machineId)
   const id = newId("wh_")
   const token = newToken()
   const secret = signature && (signature.secret ?? newToken().slice(4))
@@ -109,21 +113,23 @@ export async function createWebhook(db: Db, userId: string, body: v.InferOutput<
 
 export async function listWebhooks(db: Db, userId: string, workspaceId: string) {
   await ownWorkspace(db, userId, workspaceId)
-  const rows = await db.select(webhookColumns).from(webhooks).where(eq(webhooks.workspaceId, workspaceId)).orderBy(asc(webhooks.createdAt))
+  // Scheduled tasks share the table and are listed with `listTasks`.
+  const hooksOnly = and(eq(webhooks.workspaceId, workspaceId), isNull(webhooks.schedule))
+  const rows = await db.select(webhookColumns).from(webhooks).where(hooksOnly).orderBy(asc(webhooks.createdAt))
   const recent = rows.length
     ? await db.select({
         id: deliveries.id, webhookId: deliveries.webhookId, at: deliveries.at, outcome: deliveries.outcome, state: deliveries.state,
         machineId: deliveries.machineId, runner: deliveries.runner, sessionId: deliveries.sessionId, detail: deliveries.detail,
         finishedAt: deliveries.finishedAt,
       }).from(deliveries).innerJoin(webhooks, eq(webhooks.id, deliveries.webhookId))
-        .where(eq(webhooks.workspaceId, workspaceId)).orderBy(desc(deliveries.at)).limit(50)
+        .where(hooksOnly).orderBy(desc(deliveries.at)).limit(50)
     : []
   return { webhooks: rows.map(publicWebhook), deliveries: recent }
 }
 
 async function ownWebhook(db: Db, userId: string, workspaceId: string, webhookId: string) {
   await ownWorkspace(db, userId, workspaceId)
-  return and(eq(webhooks.id, webhookId), eq(webhooks.workspaceId, workspaceId))
+  return and(eq(webhooks.id, webhookId), eq(webhooks.workspaceId, workspaceId), isNull(webhooks.schedule))
 }
 
 const skillsOnlyComputer = () => new HTTPError({ status: 409, message: "This computer syncs skills only." })
@@ -253,8 +259,8 @@ export async function receiveWebhook(db: Db, params: unknown, request: Request, 
   const { id, token } = parsed.output
   const [hook] = await db.select().from(webhooks).where(eq(webhooks.id, id))
   const hash = await sha256(token)
-  // A wrong token looks like a missing webhook. Both digests have the same length.
-  if (!hook || hook.tokenHash.length !== hash.length || !timingEqual(hook.tokenHash, hash)) throw missing()
+  // A wrong token looks like a missing webhook, and so does a scheduled task. Both digests have the same length.
+  if (!hook || hook.schedule || hook.tokenHash.length !== hash.length || !timingEqual(hook.tokenHash, hash)) throw missing()
 
   const body = await readLimited(request)
   if (!body) throw new HTTPError({ status: 413, message: "A webhook body is at most 64 KiB." })
@@ -323,12 +329,32 @@ function expireQueued(db: Db, scope: SQL | undefined, now: number) {
 
 const targeted = (machineId: string) => or(eq(webhooks.machineId, machineId), eq(webhooks.anyComputer, true))
 
-/** Part of the sync poll's own UPDATE: is something waiting that this computer could take? */
+/** Part of the sync poll's own UPDATE: is a delivery waiting, or a task due, that this computer could take? */
 export function waitingDeliveries(db: Db, machine: Pick<DeviceMachine, "id" | "workspaceId" | "skillsOnly">, now: number) {
   if (machine.skillsOnly) return sql<number>`0`
-  return sql<number>`${exists(db.select({ id: deliveries.id }).from(deliveries).innerJoin(webhooks, eq(webhooks.id, deliveries.webhookId))
-    .where(and(eq(webhooks.workspaceId, machine.workspaceId), eq(webhooks.enabled, true), targeted(machine.id),
-      or(eq(deliveries.state, "queued"), and(eq(deliveries.state, "claimed"), lt(deliveries.claimedAt, now - CLAIM_LEASE_MS))))))}`
+  const mine = and(eq(webhooks.workspaceId, machine.workspaceId), eq(webhooks.enabled, true), targeted(machine.id))
+  return sql<number>`${or(
+    exists(db.select({ id: deliveries.id }).from(deliveries).innerJoin(webhooks, eq(webhooks.id, deliveries.webhookId))
+      .where(and(mine, or(eq(deliveries.state, "queued"), and(eq(deliveries.state, "claimed"), lt(deliveries.claimedAt, now - CLAIM_LEASE_MS)))))),
+    exists(db.select({ id: webhooks.id }).from(webhooks).where(and(mine, lte(webhooks.nextRunAt, now)))),
+  )}`
+}
+
+/**
+ * Queues one run for each due task: the run first, keyed by its slot, then the next slot, only if nobody moved it.
+ * A crash between the two repeats an insert that the replay key turns into a no-op, and two computers claiming at
+ * once queue one run. After a long gap a task runs once, for its oldest slot, and its next run is the first slot
+ * after now.
+ */
+async function startDueTasks(db: Db, due: { id: string; schedule: TaskSchedule | null; nextRunAt: number | null }[], now: number) {
+  for (const { id, schedule, nextRunAt } of due) {
+    await batchQueries(db, [
+      () => db.delete(deliveries).where(and(eq(deliveries.webhookId, id), lt(deliveries.at, now - KEEP_DELIVERIES_MS))),
+      () => db.insert(deliveries).values({ id: newId("wd_"), webhookId: id, at: now, outcome: "accepted", state: "queued", replayKey: `schedule:${nextRunAt}` })
+        .onConflictDoNothing(),
+      () => db.update(webhooks).set({ nextRunAt: nextRun(schedule!, now) }).where(and(eq(webhooks.id, id), eq(webhooks.nextRunAt, nextRunAt!))),
+    ] as const)
+  }
 }
 
 /** Whether Teleproxy says this provider can take a request. No report, or no accounts for it, means no objection. */
@@ -336,12 +362,7 @@ export function providerHasQuota(accounts: ProxyAccount[], provider: string, now
   const family = providerFamily(provider)
   const pool = accounts.filter(account => account.provider === family)
   if (!family || !pool.length) return true
-  return pool.some((account) => {
-    if (account.state === "metered" || account.state === "untracked") return true
-    if (account.state !== "ready") return false
-    const quota = limitingQuota(account)
-    return !quota || quota.left > 0 || (quota.renews !== null && quota.renews <= now)
-  })
+  return pool.some(account => hasQuota(account, now))
 }
 
 export const DeliveryClaim = v.strictObject({
@@ -369,7 +390,7 @@ export async function claimDeliveries(db: Db, machine: Pick<DeviceMachine, "id" 
   await expireQueued(db, inWorkspace, now)
 
   const [hooks, [report]] = await Promise.all([
-    db.select({ id: webhooks.id, provider: webhooks.provider }).from(webhooks)
+    db.select({ id: webhooks.id, provider: webhooks.provider, schedule: webhooks.schedule, nextRunAt: webhooks.nextRunAt }).from(webhooks)
       .where(and(eq(webhooks.workspaceId, machine.workspaceId), eq(webhooks.enabled, true), targeted(machine.id))),
     db.select({ accounts: teleproxyReports.accounts }).from(everyplaceWorkspaces)
       .innerJoin(teleproxyReports, eq(teleproxyReports.machineId, everyplaceWorkspaces.primaryMachineId))
@@ -379,9 +400,12 @@ export async function claimDeliveries(db: Db, machine: Pick<DeviceMachine, "id" 
   const runnable = hooks.filter(({ provider }) => {
     const family = providerFamily(provider)
     return (runners.t3 || (family && runners[family])) && providerHasQuota(report?.accounts ?? [], provider, now)
-  }).map(hook => hook.id)
+  })
+  // A task's run is queued here, by a computer that can run it now. A computer that takes no runs never queues
+  // one, so a slot nobody could take stays due and runs once when someone can.
+  await startDueTasks(db, runnable.filter(hook => hook.nextRunAt !== null && hook.nextRunAt <= now), now)
   const rows = await db.select({ delivery: deliveries, hook: webhooks }).from(deliveries).innerJoin(webhooks, eq(webhooks.id, deliveries.webhookId))
-    .where(and(sql`${webhooks.id} IN (SELECT value FROM json_each(${JSON.stringify(runnable)}))`, eq(deliveries.state, "queued")))
+    .where(and(sql`${webhooks.id} IN (SELECT value FROM json_each(${JSON.stringify(runnable.map(hook => hook.id))}))`, eq(deliveries.state, "queued")))
     .orderBy(asc(deliveries.at)).limit(20)
   const claimed = []
   for (const { delivery, hook } of rows) {
@@ -390,7 +414,7 @@ export async function claimDeliveries(db: Db, machine: Pick<DeviceMachine, "id" 
       .where(and(eq(deliveries.id, delivery.id), eq(deliveries.state, "queued"))).returning({ id: deliveries.id })
     if (!won) continue
     claimed.push({
-      id: delivery.id, receivedAt: delivery.at, webhook: { id: hook.id, name: hook.name },
+      id: delivery.id, receivedAt: delivery.at, webhook: { id: hook.id, name: hook.name }, task: hook.schedule !== null,
       prompt: hook.prompt, payload: delivery.payload ?? "", provider: hook.provider, model: hook.model, options: hook.options,
       project: hook.project, worktreeBase: hook.worktreeBase,
     })

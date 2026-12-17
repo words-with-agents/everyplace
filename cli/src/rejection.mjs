@@ -1,0 +1,38 @@
+import { containsSecret } from "./redaction.mjs"
+
+// 401, 403, 408 and 429 say nothing about the input, so they stay "could not confirm".
+const NOT_ABOUT_INPUT = new Set([401, 403, 408, 429])
+const STATUS = /^\[?(?:(?:error|http|status)[ \t:]+)*(4\d\d)\b\]?[ \t]*(?:[:-][ \t]*)?([\s\S]*)$/i
+const MAX_REASON = 200
+
+// What a tool error says about a refused change: `{ status, reason }`, or null when the error is not a 4xx refusal.
+export function rejection({ content, structuredContent, isError }) {
+  if (!isError) return null
+  const text = Array.isArray(content) ? content.find(block => block?.type === "text" && typeof block.text === "string")?.text : undefined
+  const structured = Number(structuredContent?.statusCode ?? structuredContent?.status)
+  const fromText = typeof text === "string" ? STATUS.exec(text.trim()) : null
+  const status = Number.isInteger(structured) ? structured : fromText && Number(fromText[1])
+  if (!status || status < 400 || status > 499 || NOT_ABOUT_INPUT.has(status)) return null
+  const said = [structuredContent?.message, structuredContent?.error].find(value => typeof value === "string") ?? fromText?.[2] ?? text
+  if (!said?.trim()) return null
+  return { status, reason: safeReason(said) }
+}
+
+// Keeps the words that say what to fix and drops whatever could name a person, an account or the content.
+function safeReason(text) {
+  if (containsSecret(text)) return ""
+  // Mask quotes before links can consume their closing delimiter. A line break can cut a quote short.
+  const reason = text.split(/[\r\n\u2028\u2029]/, 1)[0]
+    .replace(/"(?:\\(?:.|$)|[^"\\])*(?:"|$)|(?<!\w)'(?:\\(?:.|$)|[^'\\]|'(?=\w))*(?:'|$)|`[^`]*(?:`|$)|“[^”]*(?:”|$)|‘[^\r\n]*/g, "[text]")
+    .replace(/https?:\/\/\S+/gi, "[link]")
+    .replace(/[^\s@"'<>]+@[^\s@"'<>]+\.[^\s@"'<>]+/g, "[email]")
+    .replace(/\b[0-9a-f]{8}-[0-9a-f-]{27,}\b/gi, "[id]")
+    .replace(/\b(?=[\w-]*\d)[\w-]{16,}\b|\b[A-Za-z0-9_-]{32,}\b|\d{6,}/g, "[id]")
+    .replace(/\s+/g, " ").trim()
+  return reason.length > MAX_REASON ? reason.slice(0, MAX_REASON - 1) + "…" : reason
+}
+
+export function rejectionMessage({ status, reason }) {
+  return `The tool rejected the change (${status})${reason ? `: ${reason.replace(/[.\s]+$/, "")}` : ", and its reason was withheld because it may hold sensitive data"}. `
+    + "Fix the input, and verify the result before retrying, because the tool does not say whether anything was applied."
+}

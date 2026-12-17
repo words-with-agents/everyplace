@@ -11,8 +11,9 @@
 }
 
 .everyplace-rail {
-  --vh-ui-bg-accented: var(--canvas);
-  --vh-ui-bg-elevated: var(--canvas);
+  --vh-ui-bg-muted: var(--sidebar);
+  --vh-ui-bg-accented: var(--sidebar-active);
+  --vh-ui-bg-elevated: var(--sidebar-active);
   --vh-ui-highlighted: var(--accent-ink);
 }
 .everyplace-rail .vh-primitive-rail__label { font-size: var(--text-sm); }
@@ -62,7 +63,7 @@
 }
 .everyplace-nav:active,
 .everyplace-nav[aria-current="page"] {
-  background: var(--canvas);
+  background: var(--sidebar-active);
   color: var(--accent-ink);
 }
 .everyplace-nav[aria-current="page"] {
@@ -254,7 +255,7 @@
     width: 260px;
     display: flex;
     flex-direction: column;
-    background: var(--surface);
+    background: var(--sidebar);
     border-right: 1px solid var(--ui-border);
   }
   .explorer-bar {
@@ -274,7 +275,7 @@
     padding: 10px 8px;
     scrollbar-width: thin;
   }
-  .explorer-list .everyplace-nav:hover { background: var(--canvas); }
+  .explorer-list .everyplace-nav:hover { background: var(--sidebar-active); }
   .explorer-list .everyplace-nav {
     height: 32px;
     gap: 8px;

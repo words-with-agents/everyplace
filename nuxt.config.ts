@@ -38,7 +38,11 @@ export default defineNuxtConfig({
       title: "Everyplace · Words With Agents",
       link: [{ rel: "icon", href: "/favicon.svg", type: "image/svg+xml" }],
       htmlAttrs: { lang: "en" },
-      meta: [{ name: "robots", content: "noindex,nofollow" }],
+      meta: [
+        { name: "robots", content: "noindex,nofollow" },
+        // A design sheet runs in a srcdoc frame, which this allows. It keeps the sheet from opening another address there.
+        { "http-equiv": "Content-Security-Policy", content: "frame-src 'none'" },
+      ],
     },
   },
   vitehub: {

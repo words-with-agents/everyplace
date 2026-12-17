@@ -1,31 +1,40 @@
 <script setup lang="ts">
+import { formatTimeAgo } from "@vueuse/core"
+import type { ComputerSession } from "../../../shared/computer-activity"
 import { diagnoseItems, diagnoseMachines, mergeFindings } from "../../../shared/doctor"
 import { chats } from "~~/shared/chat"
+import { online } from "../../utils/computer"
 import ChatSetup from "./ChatSetup.vue"
+import ComputerDevice from "./ComputerDevice.vue"
+import HomeCards from "./HomeCards.vue"
 import SyncButton from "./SyncButton.vue"
 import PageHeader from "./PageHeader.vue"
-import CopyPrompt from "./CopyPrompt.vue"
 // Home answers two questions: is every computer current, and what's left to set up in this profile.
 import type { View, WorkspaceDetail } from "../Workspace.vue"
-import MachineStatus from "./MachineStatus.vue"
 import ExecutorImport from "./ExecutorImport.vue"
-import JobMap from "./JobMap.vue"
 
-const props = defineProps<{ workspace: WorkspaceDetail }>()
-const emit = defineEmits<{ go: [view: View]; refresh: [] }>()
+const props = defineProps<{ workspace: WorkspaceDetail; views: readonly View[] }>()
+const emit = defineEmits<{ go: [view: View]; computer: [id: string]; jobs: []; refresh: [] }>()
 
 if (import.meta.server) prioritizeText(injectHead())
 
 const setup = ref<InstanceType<typeof ChatSetup>>()
 const now = useClock(15_000)
-const machines = useScopedMachines(() => props.workspace)
-const online = computed(() => machines.value.filter((m) => now.value.getTime() - m.lastSeen < 120_000).length)
-const current = computed(() => machines.value.filter((m) => m.revision >= props.workspace.revision).length)
+// Home always lists every computer. Opening one, or its Doctor, sets the computer filter for the other pages.
+const scope = useComputerScope()
+function openDoctor(id: string) {
+  scope.value = id
+  emit("go", "doctor")
+}
+// The cards count every computer, so the page behind one opens unfiltered.
+function openCard(view?: View) {
+  scope.value = ""
+  if (view) emit("go", view)
+  else emit("jobs")
+}
+const machines = computed(() => props.workspace.machines)
 const items = computed(() => props.workspace.items)
 const itemFindings = computed(() => diagnoseItems(items.value))
-const machineFindings = computed(() => diagnoseMachines({ revision: props.workspace.revision, items: items.value, machines: machines.value }, now.value.getTime()))
-const findings = computed(() => mergeFindings(machineFindings.value, itemFindings.value))
-const checked = computed(() => machines.value.filter(m => m.doctor?.result).length)
 const itemCounts = computed(() => {
   const counts: Record<string, number> = {}
   for (const item of items.value) counts[item.kind] = (counts[item.kind] ?? 0) + 1
@@ -37,52 +46,34 @@ const pending = computed(() => [
   { done: count("skill") > 0, title: "Add a skill", view: "add-skill" as const },
   { done: count("connection") > 0, title: "Connect an app", view: "connections" as const },
 ].filter((step) => !step.done))
-const stats = computed(() => [
-  {
-    label: "Computers",
-    value: machines.value.length,
-    hint: machines.value.length ? `${online.value} online` : "None paired",
-    view: "computers" as const,
-  },
-  {
-    label: "Up to date",
-    value: machines.value.length ? `${current.value}/${machines.value.length}` : "–",
-    hint: `Revision ${props.workspace.revision}`,
-    view: "computers" as const,
-  },
-  { label: "Skills", value: count("skill"), view: "skills" as const },
-  { label: "Connections", value: count("connection"), view: "connections" as const },
-])
+
+const { data: activity, refresh: refreshActivity } = useLazyFetch<{ sessions: ComputerSession[] }>(
+  `/api/workspaces/${props.workspace.id}/activity`, { server: false, deep: false },
+)
+watch(now, () => { if (machines.value.length) void refreshActivity() })
+// The row already names the computer.
+function shortTitle(title: string, name: string) {
+  const prefix = [`${name} is `, `${name} `].find(text => title.startsWith(text)) ?? ""
+  return title.slice(prefix.length, title.endsWith(` on ${name}`) ? -` on ${name}`.length : undefined)
+}
+const computers = computed(() => machines.value.map(machine => {
+  const sessions = activity.value?.sessions.filter(s => s.machineId === machine.id) ?? []
+  const findings = mergeFindings(diagnoseMachines({ revision: props.workspace.revision, items: items.value, machines: [machine] }, now.value.getTime()), [])
+  return {
+    machine, finding: findings[0], more: findings.length - 1,
+    title: findings[0] ? shortTitle(findings[0].title, machine.name) : (machine.doctor?.result ? "No findings" : "Not checked"),
+    online: online(machine, now.value),
+    running: sessions.filter(s => s.status === "running").length,
+    waiting: sessions.filter(s => s.status === "waiting").length,
+  }
+}))
 </script>
 
 <template>
-  <div class="flex flex-col gap-6">
-    <PageHeader :title="workspace.name">
-      <CopyPrompt action="home" :workspace="workspace" />
-    </PageHeader>
+  <div class="flex flex-col gap-8">
+    <PageHeader :title="workspace.name" />
 
-    <div v-if="machines.length" class="grid grid-cols-2 gap-y-4 sm:grid-cols-4">
-      <button
-        v-for="stat in stats"
-        :key="stat.label"
-        type="button"
-        class="flex cursor-pointer flex-col items-start gap-1 text-left outline-none transition-colors hover:text-action focus-visible:ring-2 focus-visible:ring-inverted"
-        @click="emit('go', stat.view)"
-      >
-        <span class="text-sm text-muted">{{ stat.label }}</span>
-        <span class="text-2xl font-semibold tabular-nums tracking-tight">{{ stat.value }}</span>
-        <span v-if="stat.hint" class="text-xs text-dimmed">{{ stat.hint }}</span>
-      </button>
-    </div>
-
-    <button v-if="machines.length" type="button" class="everyplace-row gap-3 border-y border-default py-3" @click="emit('go', 'doctor')">
-      <UiIcon name="i-mingcute-stethoscope-line" :class="findings.length ? 'text-warning' : 'text-muted'" />
-      <span class="min-w-0 flex-1">
-        <span class="block font-medium tabular-nums">Doctor · {{ checked }} of {{ machines.length }} checked</span>
-        <span v-if="findings[0]" class="block text-muted wrap-anywhere">{{ findings[0].title }}</span>
-      </span>
-      <UiIcon name="i-lucide-arrow-right" class="text-dimmed" />
-    </button>
+    <HomeCards v-if="machines.length" :workspace="workspace" :machines="machines" :views="views" @go="openCard" @jobs="openCard()" />
 
     <section v-show="pending.length" class="flex flex-col gap-2">
       <h2 class="text-lg font-semibold">Getting started</h2>
@@ -99,46 +90,87 @@ const stats = computed(() => [
       </div>
     </section>
 
-    <section v-if="machines.length" class="flex flex-col gap-3">
-      <div class="flex items-baseline justify-between">
-        <h2 class="text-lg font-semibold">Computers</h2>
-        <UiButton class="rounded-full" variant="ghost" size="sm" label="Manage" @click="emit('go', 'computers')" />
-      </div>
-      <ul>
-        <li v-for="machine in machines" :key="machine.id" class="grid grid-cols-[auto_1fr] items-center gap-x-3 gap-y-2 sm:grid-cols-[auto_1fr_auto] py-3">
-          <UiIcon name="i-lucide-monitor" class="text-muted" />
-          <span class="min-w-0 wrap-anywhere text-sm font-medium">{{ machine.name }}</span>
-          <MachineStatus class="col-start-2 sm:col-start-3" :machine="machine" :revision="workspace.revision" />
-        </li>
-      </ul>
-    </section>
+    <div class="grid items-start gap-x-14 gap-y-8 lg:grid-cols-[minmax(0,1fr)_20rem]">
+      <section v-if="machines.length" class="flex min-w-0 flex-col gap-2">
+        <div class="flex min-h-8 items-center justify-between">
+          <h2 class="text-lg font-semibold">Computers</h2>
+          <UiButton class="-mr-3 rounded-full" variant="ghost" size="sm" label="Manage" @click="emit('go', 'computers')" />
+        </div>
+        <table class="home-computers">
+          <thead>
+            <tr><th scope="col"><span class="sr-only">Computer</span></th><th scope="col">Sessions</th><th scope="col">Doctor</th></tr>
+          </thead>
+          <tbody>
+            <tr v-for="row in computers" :key="row.machine.id">
+              <td>
+                <button type="button" class="flex min-h-11 w-full min-w-0 items-center gap-4 text-left underline-offset-4 hover:underline" @click="emit('computer', row.machine.id)">
+                  <span class="relative shrink-0 max-sm:hidden" :class="!row.online && 'opacity-40'" aria-hidden="true">
+                    <ComputerDevice :icon="row.machine.icon" class="w-12" />
+                    <span v-if="row.online" :key="row.machine.lastSeen" class="home-dot" />
+                  </span>
+                  <span class="min-w-0">
+                    <span class="block truncate font-medium">{{ row.machine.name }}</span>
+                    <span v-if="!row.online" class="block text-xs text-muted">Seen {{ formatTimeAgo(new Date(row.machine.lastSeen), {}, now) }}</span>
+                  </span>
+                </button>
+              </td>
+              <td class="tabular-nums">
+                <span :class="!row.running && 'text-dimmed'">{{ activity ? row.running : "–" }}</span>{{ " " }}
+                <span v-if="row.waiting" class="ml-2 text-xs text-action">{{ row.waiting }} {{ row.waiting === 1 ? "needs" : "need" }} input</span>
+              </td>
+              <td>
+                <button type="button" class="flex min-h-11 w-full min-w-0 items-center gap-2 text-left underline-offset-4 hover:underline" @click="openDoctor(row.machine.id)">
+                  <UiIcon :name="row.finding?.icon ?? (row.machine.doctor?.result ? 'i-lucide-check' : 'i-lucide-minus')" class="shrink-0" :class="row.finding?.level === 'act' ? 'text-action' : 'text-muted'" />
+                  <span class="min-w-0 wrap-anywhere first-letter:uppercase" :class="row.finding?.level !== 'act' && 'text-muted'">
+                    {{ row.title }}<span v-if="row.more > 0" class="text-muted">, {{ row.more }} more</span>
+                  </span>
+                </button>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
 
-    <section class="flex flex-col gap-3">
-      <div class="flex items-center justify-between gap-2">
-        <h2 class="text-lg font-semibold">Use your library</h2>
-        <a href="/docs" class="text-sm text-muted underline underline-offset-4">How sync works</a>
-      </div>
-      <ul class="divide-y divide-default border-y border-default">
-        <li v-for="(chat, name) in chats" :key="name">
-          <button type="button" class="everyplace-row gap-3 py-3 font-medium" @click="setup?.open(name)">
-            <UiIcon :name="chat.icon" class="size-5" />
-            <span><span class="sr-only">Use in </span>{{ name }}</span>
-            <UiIcon name="i-lucide-arrow-right" class="ml-auto text-muted" />
-          </button>
-        </li>
-        <li class="flex flex-wrap items-center gap-4 py-4">
-          <UiIcon name="i-lucide-monitor" class="size-5 shrink-0" />
-          <div class="min-w-0 flex-1 text-sm">
-            <h3 class="font-medium">Claude Code &amp; Codex</h3>
-            <p class="text-xs text-muted">Sync files on paired computers.</p>
-          </div>
-          <SyncButton v-if="machines.length" label="Sync all computers" :workspace-id="workspace.id" @refresh="emit('refresh')" />
-          <UiButton v-else class="rounded-full" variant="outline" size="sm" label="Pair computer" @click="emit('go', 'computers')" />
-        </li>
-      </ul>
-      <ChatSetup ref="setup" :workspace="workspace" @refresh="emit('refresh')" />
-    </section>
-
-    <JobMap :machines="machines" />
+      <section class="flex min-w-0 flex-col gap-2">
+        <div class="flex min-h-8 items-center justify-between gap-2">
+          <h2 class="text-lg font-semibold">Use your library</h2>
+          <a href="/docs" class="text-sm text-muted underline underline-offset-4">How sync works</a>
+        </div>
+        <ul class="divide-y divide-default">
+          <li v-for="(chat, name) in chats" :key="name">
+            <button type="button" class="everyplace-row gap-3 py-3 font-medium" @click="setup?.open(name)">
+              <UiIcon :name="chat.icon" class="size-5" />
+              <span><span class="sr-only">Use in </span>{{ name }}</span>
+              <UiIcon name="i-lucide-arrow-right" class="ml-auto text-muted" />
+            </button>
+          </li>
+          <li class="flex flex-wrap items-center gap-3 py-3">
+            <UiIcon name="i-lucide-monitor" class="size-5 shrink-0" />
+            <h3 class="min-w-0 flex-1 text-sm font-medium">Claude Code &amp; Codex</h3>
+            <SyncButton v-if="machines.length" label="Sync all" :workspace-id="workspace.id" @refresh="emit('refresh')" />
+            <UiButton v-else class="rounded-full" variant="outline" size="sm" label="Pair computer" @click="emit('go', 'computers')" />
+          </li>
+        </ul>
+        <p class="flex flex-wrap gap-x-4 text-xs text-muted tabular-nums">
+          <button type="button" class="hover:text-highlighted" @click="emit('go', 'skills')">{{ count("skill") }} skills</button>
+          <button type="button" class="hover:text-highlighted" @click="emit('go', 'connections')">{{ count("connection") }} connections</button>
+          <button v-if="itemFindings.length" type="button" class="text-action" @click="emit('go', 'doctor')">{{ itemFindings.length }} to review</button>
+        </p>
+        <ChatSetup ref="setup" :workspace="workspace" @refresh="emit('refresh')" />
+      </section>
+    </div>
   </div>
 </template>
+
+<style scoped>
+.home-computers { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: var(--text-sm); text-align: left; }
+.home-computers th { padding-bottom: 8px; font-size: var(--text-xs); font-weight: 400; color: var(--ui-text-muted); }
+.home-computers th:nth-child(2) { width: 24%; }
+.home-computers :is(th, td):not(:last-child) { padding-right: 20px; }
+.home-computers td { padding-block: 8px; }
+.home-computers tr:not(tbody > :last-child) { border-bottom: 1px solid var(--ui-border); }
+.home-dot { position: absolute; right: -2px; bottom: -1px; width: 9px; height: 9px; border: 1px solid var(--ui-border); border-radius: 999px; background: var(--ink); }
+/* Ripples once each time the computer reports. */
+.home-dot::after { content: ""; position: absolute; inset: 0; border-radius: inherit; box-shadow: 0 0 0 1.5px var(--ink); opacity: 0; animation: home-ping 1.3s cubic-bezier(.2, .6, .3, 1); }
+@keyframes home-ping { from { scale: 1; opacity: 1; } to { scale: 2.6; opacity: 0; } }
+</style>

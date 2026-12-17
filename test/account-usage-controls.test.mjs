@@ -27,7 +27,7 @@ function key(options) {
   return { ...options, defaultPrevented: false, preventDefault() { this.defaultPrevented = true } }
 }
 
-test("Usage range shortcuts use Control, not the macOS screenshot chords; metric shortcuts are local", async t => {
+test("Usage range shortcuts use Control, not the macOS screenshot chords", async t => {
   let onWindowKey
   const view = mount(t, "everyplace/UsageView.vue", { workspace: { id: "work", machines: [] } }, {
     useEveryplaceSession: () => ({ data: vue.ref({ user: { views: [] } }) }),
@@ -56,15 +56,7 @@ test("Usage range shortcuts use Control, not the macOS screenshot chords; metric
 
   const unrelated = key({ key: "t" })
   onWindowKey(unrelated)
-  assert.equal(view.metric, "cost")
   assert.equal(unrelated.defaultPrevented, false)
-  const unavailable = key({ key: "l" })
-  view.selectMetricShortcut(unavailable)
-  assert.equal(unavailable.defaultPrevented, false)
-  const focused = key({ key: "t" })
-  view.selectMetricShortcut(focused)
-  assert.equal(view.metric, "tokens")
-  assert.equal(focused.defaultPrevented, true)
 })
 
 test("saving a profile updates the signed-in user without refetching the session", async t => {

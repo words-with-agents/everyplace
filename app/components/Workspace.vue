@@ -44,6 +44,7 @@ import UsageView from "./everyplace/UsageView.vue"
 import LogsView from "./everyplace/LogsView.vue"
 import DoctorView from "./everyplace/DoctorView.vue"
 import WebhooksView from "./everyplace/WebhooksView.vue"
+import TasksView from "./everyplace/TasksView.vue"
 import FeedbackView from "./everyplace/FeedbackView.vue"
 
 const TeleproxyView = defineAsyncComponent(() => import("./everyplace/TeleproxyView.vue"))
@@ -170,6 +171,10 @@ async function visit(next: View, action: () => void) {
   }
 }
 
+function openComputer(id: string) {
+  return openWorkspaceItem(router, "computers", workspaceId.value, id)
+}
+
 function followBreadcrumb(next: "home" | "skills") {
   return visit(next, () => main.value?.querySelector("h1")?.focus({ preventScroll: true }))
 }
@@ -198,17 +203,20 @@ const permitted = (link: { view: View }) => props.user.views.includes(link.view)
 const library = computed(() => [
   { view: "skills" as const, label: "Skills", icon: "i-mingcute-book-6-line", count: count("skill") },
   { view: "connections" as const, label: "Connections", icon: "i-mingcute-plugin-2-line", count: rows.value.length },
+  { view: "instructions" as const, label: "Instructions", icon: "i-mingcute-document-line", count: count("instruction") },
+].filter(permitted))
+const automation = computed(() => [
   { view: "models" as const, label: "Models", icon: "i-lucide-brain-circuit", count: workspace.value?.modelRules?.length ?? 0 },
   { view: "teleproxy" as const, label: "Teleproxy", icon: "i-lucide-server", count: 0 },
   { view: "webhooks" as const, label: "Webhooks", icon: "i-lucide-webhook", count: 0 },
+  { view: "tasks" as const, label: "Tasks", icon: "i-lucide-calendar-clock", count: 0 },
   { view: "scripts" as const, label: "Scripts", icon: "i-mingcute-terminal-box-line", count: count("script") },
-  { view: "instructions" as const, label: "Instructions", icon: "i-mingcute-document-line", count: count("instruction") },
 ].filter(permitted))
 const sections = computed(() => ([
   { view: "home", label: "Home", icon: "i-mingcute-home-3-line", count: 0 },
   { view: "computers", label: "Computers", icon: "i-mingcute-computer-line", count: workspace.value?.machines.length ?? 0 },
 ] as const).filter(permitted))
-const privateGroups = computed(() => organization.value ? [] : [sections.value, library.value])
+const privateGroups = computed(() => organization.value ? [] : [sections.value, library.value, automation.value])
 const activeSection = computed(() => view.value === "add-skill" ? "skills" : view.value)
 
 const searchOpen = ref(false)
@@ -249,6 +257,7 @@ watch([view, workspaceId, itemTargetKey], () => {
 const searchPages = computed(() => [
   ...sections.value,
   ...library.value,
+  ...automation.value,
   { view: "usage" as const, label: "Usage", icon: "i-mingcute-chart-line-line" },
   { view: "logs" as const, label: "Logs", icon: "i-lucide-scroll-text" },
   { view: "doctor" as const, label: "Doctor", icon: "i-mingcute-stethoscope-line" },
@@ -546,7 +555,7 @@ const accountMenu = computed(() => [
         <p v-else-if="!workspace && workspaceId" role="status" class="text-sm text-muted">Loading library…</p>
         <LoadError v-else-if="!workspace" title="Couldn’t load your account" @retry="refreshList()" />
         <template v-else>
-          <HomeView v-if="view === 'home'" :key="`h-${workspace.id}`" :workspace="workspace" @go="go" @refresh="refresh" />
+          <HomeView v-if="view === 'home'" :key="`h-${workspace.id}`" :workspace="workspace" :views="user.views" @go="go" @computer="openComputer" @jobs="visit('computers', () => computersView?.showJobs())" @refresh="refresh" />
           <SkillsView
             v-else-if="view === 'skills' || view === 'add-skill'"
             :key="`s-${workspace.id}-${itemTargetKey}`"
@@ -585,6 +594,7 @@ const accountMenu = computed(() => [
           <ModelsView v-else-if="view === 'models'" :key="workspace.id" :workspace="workspace" :refresh="refresh" />
           <TeleproxyView v-else-if="view === 'teleproxy'" :key="workspace.id" :workspace="workspace" :refresh="refresh" @computers="go('computers')" />
           <WebhooksView v-else-if="view === 'webhooks'" :key="workspace.id" :workspace="workspace" />
+          <TasksView v-else-if="view === 'tasks'" :key="workspace.id" :workspace="workspace" />
           <UsageView v-else-if="view === 'usage'" :key="workspace.id" :workspace="workspace" @refresh="refresh()" />
           <LogsView v-else-if="view === 'logs'" :key="workspace.id" :workspace="workspace" :teleproxy="user.views.includes('teleproxy')" @go="go" />
           <DoctorView v-else-if="view === 'doctor'" :key="`d-${workspace.id}`" :workspace="workspace" :refresh="refresh" @go="go" />

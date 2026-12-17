@@ -1,91 +1,92 @@
 minimumReleaseAgeExclude:
   - whoacted@0.1.0
-  - whocalls@0.0.3
+  - whocalls@0.0.3 || 0.1.0
   - fleethosts@0.4.0
+  - fleetlink@0.0.1
   - is-mcp-ok@0.3.1 || 0.3.2
   - '@loadsheet/core@0.4.2'
   - '@loadsheet/harnesses@0.4.2'
   - '@loadsheet/kit@0.4.2'
   - '@loadsheet/schema@0.4.2'
-  - "vite-hub@0.14.0"
-  - "@vite-hub/agent@0.14.0"
-  - "@vite-hub/auth@0.14.0"
-  - "@vite-hub/blob@0.14.0"
-  - "@vite-hub/browser@0.14.0"
-  - "@vite-hub/bundle@0.14.0"
-  - "@vite-hub/channels@0.14.0"
-  - "@vite-hub/cli@0.14.0"
-  - "@vite-hub/cms@0.14.0"
-  - "@vite-hub/codemods@0.14.0"
-  - "@vite-hub/comments@0.14.0"
-  - "@vite-hub/connections@0.14.0"
-  - "@vite-hub/content@0.14.0"
-  - "@vite-hub/database@0.14.0"
-  - "@vite-hub/docs@0.14.0"
-  - "@vite-hub/email@0.14.0"
-  - "@vite-hub/env@0.14.0"
-  - "@vite-hub/forge@0.14.0"
-  - "@vite-hub/forms@0.14.0"
-  - "@vite-hub/gateways@0.14.0"
-  - "@vite-hub/i18n@0.14.0"
-  - "@vite-hub/kit@0.14.0"
-  - "@vite-hub/kv@0.14.0"
-  - "@vite-hub/markdown-template@0.14.0"
-  - "@vite-hub/mcp@0.14.0"
-  - "@vite-hub/presets@0.14.0"
-  - "@vite-hub/queue@0.14.0"
-  - "@vite-hub/rate-limit@0.14.0"
-  - "@vite-hub/realtime@0.14.0"
-  - "@vite-hub/runtime@0.14.0"
-  - "@vite-hub/sandbox@0.14.0"
-  - "@vite-hub/schedule@0.14.0"
-  - "@vite-hub/shell@0.14.0"
-  - "@vite-hub/source@0.14.0"
-  - "@vite-hub/ui@0.14.0"
-  - "@vite-hub/web-container@0.14.0"
-  - "@vite-hub/workflow@0.14.0"
-  - "@vite-hub/workspace@0.14.0"
+  - "vite-hub@0.15.0"
+  - "@vite-hub/agent@0.15.0"
+  - "@vite-hub/auth@0.15.0"
+  - "@vite-hub/blob@0.15.0"
+  - "@vite-hub/browser@0.15.0"
+  - "@vite-hub/bundle@0.15.0"
+  - "@vite-hub/channels@0.15.0"
+  - "@vite-hub/cli@0.15.0"
+  - "@vite-hub/cms@0.15.0"
+  - "@vite-hub/codemods@0.15.0"
+  - "@vite-hub/comments@0.15.0"
+  - "@vite-hub/connections@0.15.0"
+  - "@vite-hub/content@0.15.0"
+  - "@vite-hub/database@0.15.0"
+  - "@vite-hub/docs@0.15.0"
+  - "@vite-hub/email@0.15.0"
+  - "@vite-hub/env@0.15.0"
+  - "@vite-hub/forge@0.15.0"
+  - "@vite-hub/forms@0.15.0"
+  - "@vite-hub/gateways@0.15.0"
+  - "@vite-hub/i18n@0.15.0"
+  - "@vite-hub/kit@0.15.0"
+  - "@vite-hub/kv@0.15.0"
+  - "@vite-hub/markdown-template@0.15.0"
+  - "@vite-hub/mcp@0.15.0"
+  - "@vite-hub/presets@0.15.0"
+  - "@vite-hub/queue@0.15.0"
+  - "@vite-hub/rate-limit@0.15.0"
+  - "@vite-hub/realtime@0.15.0"
+  - "@vite-hub/runtime@0.15.0"
+  - "@vite-hub/sandbox@0.15.0"
+  - "@vite-hub/schedule@0.15.0"
+  - "@vite-hub/shell@0.15.0"
+  - "@vite-hub/source@0.15.0"
+  - "@vite-hub/ui@0.15.0"
+  - "@vite-hub/web-container@0.15.0"
+  - "@vite-hub/workflow@0.15.0"
+  - "@vite-hub/workspace@0.15.0"
 
 blockExoticSubdeps: false
 
 overrides:
-  "@vite-hub/agent": 0.14.0
-  "@vite-hub/auth": 0.14.0
-  "@vite-hub/blob": 0.14.0
-  "@vite-hub/browser": 0.14.0
-  "@vite-hub/bundle": 0.14.0
-  "@vite-hub/channels": 0.14.0
-  "@vite-hub/cli": 0.14.0
-  "@vite-hub/cms": 0.14.0
-  "@vite-hub/codemods": 0.14.0
-  "@vite-hub/comments": 0.14.0
-  "@vite-hub/connections": 0.14.0
-  "@vite-hub/content": 0.14.0
-  "@vite-hub/database": 0.14.0
-  "@vite-hub/docs": 0.14.0
-  "@vite-hub/email": 0.14.0
-  "@vite-hub/env": 0.14.0
-  "@vite-hub/forge": 0.14.0
-  "@vite-hub/forms": 0.14.0
-  "@vite-hub/gateways": 0.14.0
-  "@vite-hub/i18n": 0.14.0
-  "@vite-hub/kit": 0.14.0
-  "@vite-hub/kv": 0.14.0
-  "@vite-hub/markdown-template": 0.14.0
-  "@vite-hub/mcp": 0.14.0
-  "@vite-hub/presets": 0.14.0
-  "@vite-hub/queue": 0.14.0
-  "@vite-hub/rate-limit": 0.14.0
-  "@vite-hub/realtime": 0.14.0
-  "@vite-hub/runtime": 0.14.0
-  "@vite-hub/sandbox": 0.14.0
-  "@vite-hub/schedule": 0.14.0
-  "@vite-hub/shell": 0.14.0
-  "@vite-hub/source": 0.14.0
-  "@vite-hub/ui": 0.14.0
-  "@vite-hub/web-container": 0.14.0
-  "@vite-hub/workflow": 0.14.0
-  "@vite-hub/workspace": 0.14.0
+  "@vite-hub/agent": 0.15.0
+  "@vite-hub/auth": 0.15.0
+  "@vite-hub/blob": 0.15.0
+  "@vite-hub/browser": 0.15.0
+  "@vite-hub/bundle": 0.15.0
+  "@vite-hub/channels": 0.15.0
+  "@vite-hub/cli": 0.15.0
+  "@vite-hub/cms": 0.15.0
+  "@vite-hub/codemods": 0.15.0
+  "@vite-hub/comments": 0.15.0
+  "@vite-hub/connections": 0.15.0
+  "@vite-hub/content": 0.15.0
+  "@vite-hub/database": 0.15.0
+  "@vite-hub/docs": 0.15.0
+  "@vite-hub/email": 0.15.0
+  "@vite-hub/env": 0.15.0
+  "@vite-hub/forge": 0.15.0
+  "@vite-hub/forms": 0.15.0
+  "@vite-hub/gateways": 0.15.0
+  "@vite-hub/i18n": 0.15.0
+  "@vite-hub/kit": 0.15.0
+  "@vite-hub/kv": 0.15.0
+  "@vite-hub/markdown-template": 0.15.0
+  "@vite-hub/mcp": 0.15.0
+  "@vite-hub/presets": 0.15.0
+  "@vite-hub/queue": 0.15.0
+  "@vite-hub/rate-limit": 0.15.0
+  "@vite-hub/realtime": 0.15.0
+  "@vite-hub/runtime": 0.15.0
+  "@vite-hub/sandbox": 0.15.0
+  "@vite-hub/schedule": 0.15.0
+  "@vite-hub/shell": 0.15.0
+  "@vite-hub/source": 0.15.0
+  "@vite-hub/ui": 0.15.0
+  "@vite-hub/web-container": 0.15.0
+  "@vite-hub/workflow": 0.15.0
+  "@vite-hub/workspace": 0.15.0
   "@vite-hub/content>comark-ui": 0.15.3
   # Keep ViteHub auth and the app on one Better Auth type surface.
   better-auth: 1.7.30

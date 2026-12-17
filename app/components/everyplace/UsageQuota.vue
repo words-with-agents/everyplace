@@ -1,0 +1,60 @@
+<script setup lang="ts">
+import { remainingTime, type ProxyAccount } from "../../../shared/teleproxy"
+import { PROVIDER_ORDER, PROVIDERS, type UsageProvider } from "../../../shared/usage-cost"
+import type { WorkspaceDetail } from "../Workspace.vue"
+import LoadError from "./LoadError.vue"
+import TeleproxyLimits from "./TeleproxyLimits.vue"
+
+type Account = ProxyAccount & { provider: UsageProvider }
+const props = defineProps<{ workspace: WorkspaceDetail; hidden: UsageProvider[]; refreshKey: number }>()
+const primary = computed(() => props.workspace.machines.find(m => m.id === props.workspace.primaryMachineId))
+const { data, error, status, refresh } = useLazyFetch(`/api/workspaces/${props.workspace.id}/teleproxy` as const, { server: false, deep: false, watch: [() => primary.value?.id, () => props.refreshKey] })
+const clock = useClock(10_000)
+const now = computed(() => clock.value.getTime())
+const order = (a: Account) => PROVIDER_ORDER.indexOf(a.provider)
+const reported = computed(() => (data.value?.report?.machineId === primary.value?.id ? data.value?.report?.accounts ?? [] : [])
+  .filter((a): a is Account => PROVIDER_ORDER.includes(a.provider as UsageProvider)))
+const accounts = computed(() => reported.value.filter(account => !props.hidden.includes(account.provider))
+  .toSorted((a, b) => order(a) - order(b)))
+// Accounts with no weekly quota left share one row until it is opened.
+const spent = computed(() => accounts.value.filter(a => a.week?.left === 0))
+const grouped = computed(() => spent.value.length > 1)
+const expanded = ref(false)
+const items = computed(() => (grouped.value ? [...accounts.value.filter(a => a.week?.left !== 0), "spent" as const, ...(expanded.value ? spent.value : [])] : accounts.value))
+const firstRenewal = computed(() => Math.min(...spent.value.map(a => a.week?.renews ?? Infinity)))
+const renewal = (renews?: number | null) => (renews != null && Number.isFinite(renews) ? remainingTime(renews, now.value) : "–")
+const detail = ref<Account>()
+const row = "grid w-full grid-cols-[minmax(0,1fr)_4rem_2.75rem_4.5rem] items-center gap-3 py-2.5 text-left text-sm tabular-nums hover:bg-elevated sm:grid-cols-[minmax(0,12rem)_minmax(0,1fr)_3rem_5rem]"
+</script>
+
+<template>
+  <section class="flex flex-col gap-2" aria-labelledby="usage-quota">
+    <h2 id="usage-quota" class="flex items-baseline gap-2 text-lg font-semibold">
+      Weekly quota<span v-if="primary" class="text-xs font-normal text-muted">from {{ primary.name }}</span>
+    </h2>
+    <p v-if="!primary" class="text-sm text-muted">Pair a computer to see limits.</p>
+    <LoadError v-else-if="error" title="Account limits unavailable" label="Retry limits" :loading="status === 'pending'" @retry="refresh()" />
+    <UiSkeleton v-else-if="!data" class="h-20 w-full max-w-3xl" aria-label="Loading limits" />
+    <p v-else-if="!reported.length" class="text-sm text-muted">No limits reported yet. Run Teleproxy on {{ primary.name }} to see account limits.</p>
+    <p v-else-if="!accounts.length" class="text-sm text-muted">No accounts match your filters. Select All providers to see reported limits.</p>
+    <ul v-else class="max-w-3xl divide-y divide-default">
+      <li v-for="item in items" :key="item === 'spent' ? item : item.id">
+        <button v-if="item === 'spent'" type="button" :class="row" :aria-expanded="expanded" @click="expanded = !expanded">
+          <span class="flex min-w-0 items-center gap-2 text-highlighted"><UiIcon name="i-lucide-chevron-right" class="size-3.5 shrink-0 transition-transform" :class="expanded && 'rotate-90'" /><span class="truncate">{{ spent.length }} accounts out of quota</span></span>
+          <span class="h-1 rounded-full bg-accented" aria-hidden="true" />
+          <span class="text-right">0%</span>
+          <span class="inline-flex items-center gap-1.5 text-xs text-muted"><UiIcon name="i-lucide-rotate-cw" class="size-3" /><span class="sr-only">First renews in</span>{{ renewal(firstRenewal) }}</span>
+        </button>
+        <button v-else type="button" :class="row" aria-haspopup="dialog" @click="detail = item">
+          <span class="flex min-w-0 items-center gap-2 text-highlighted"><UiIcon :name="PROVIDERS[item.provider].icon" class="size-3.5 shrink-0" /><span class="truncate">{{ item.name }}</span></span>
+          <span class="h-1 overflow-hidden rounded-full bg-accented" aria-hidden="true"><span class="block h-full bg-inverted" :style="{ width: `${item.week?.left ?? 0}%` }" /></span>
+          <span class="text-right">{{ item.week ? `${item.week.left}%` : "–" }}</span>
+          <span class="inline-flex items-center gap-1.5 text-xs text-muted"><UiIcon name="i-lucide-rotate-cw" class="size-3" /><span class="sr-only">Renews in</span>{{ renewal(item.week?.renews) }}</span>
+        </button>
+      </li>
+    </ul>
+    <UiModal :open="!!detail" :title="detail?.name ?? 'Account'" :description="detail ? PROVIDERS[detail.provider].label : ''" @update:open="detail = undefined">
+      <template #body><TeleproxyLimits v-if="detail" :account="detail" :now="now" /></template>
+    </UiModal>
+  </section>
+</template>

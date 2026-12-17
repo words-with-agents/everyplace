@@ -33,28 +33,25 @@ async function changeAccess() {
 </script>
 
 <template>
-  <div class="flex flex-col gap-6">
-    <details :open="open" class="w-full max-w-xl text-sm">
-      <summary class="cursor-pointer text-lg font-semibold">Usage setup commands</summary>
-      <section class="mt-3 space-y-4">
-        <div v-for="step in commands" :key="step.title" class="space-y-1">
-          <h2 class="font-medium">{{ step.title }}</h2>
-          <div class="flex items-center gap-2 rounded-md bg-elevated p-2">
-            <code class="min-w-0 flex-1 text-xs wrap-anywhere">{{ step.command }}</code>
-            <CopyButton :value="step.command" :copy-label="`Copy command to ${step.title.toLowerCase()}`" />
-          </div>
+  <details :open="open" class="w-full max-w-xl text-sm">
+    <summary class="cursor-pointer font-medium">Setup and access</summary>
+    <section class="mt-3 space-y-4">
+      <div v-for="step in commands" :key="step.title" class="space-y-1">
+        <h3 class="font-medium">{{ step.title }}</h3>
+        <div class="flex items-center gap-2 rounded-md bg-elevated p-2">
+          <code class="min-w-0 flex-1 text-xs wrap-anywhere">{{ step.command }}</code>
+          <CopyButton :value="step.command" :copy-label="`Copy command to ${step.title.toLowerCase()}`" />
         </div>
-        <p class="text-xs text-muted">Add <code>--usage-days 90</code> to include older totals. This profile shows up to 90 days of names, counts, errors and timings across all projects, including activity before pairing.</p>
-      </section>
-    </details>
-
-    <section class="flex flex-wrap items-center justify-between gap-3 rounded-md border border-default p-3 text-sm">
+      </div>
+      <p class="text-xs text-muted">Only daily totals leave your computer. Add <code>--usage-days 90</code> to include older totals. This profile shows up to 90 days of names, counts, errors and timings across all projects, including activity before pairing.</p>
+    </section>
+    <section class="mt-5 flex flex-wrap items-center justify-between gap-3">
       <div class="space-y-1">
-        <h2 class="text-lg font-semibold">Connector access to usage</h2>
+        <h3 class="font-medium">Connector access to usage</h3>
         <p class="text-muted">Lets every connector you authorized read the last 30 days of shared totals, including limitation counts and shared tool and server names. It doesn't start uploading from your computers.</p>
         <p v-if="workspace.agentAccess === 'off'" class="text-muted">Agent access is off for this library. Turn it on in Library settings first.</p>
       </div>
       <UiButton variant="outline" :label="allowed ? 'Revoke usage access' : 'Allow usage access'" :loading="savingAccess" :disabled="savingAccess || (!allowed && workspace.agentAccess === 'off')" @click="changeAccess" />
     </section>
-  </div>
+  </details>
 </template>
