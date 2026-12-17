@@ -1,7 +1,10 @@
 import { createHmac, randomUUID } from "node:crypto"
-import { existsSync, lstatSync, readFileSync, unlinkSync, writeFileSync } from "node:fs"
+import { existsSync, lstatSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import timers from "node:timers/promises"
+import { is } from "valibot"
+import { ClaudeFallback } from "./shared.mjs"
+import { writeFile } from "./files.mjs"
 import { claudeResets } from "./claude-resets.mjs"
 import { localProxy, nativePool } from "./pool.mjs"
 
@@ -234,6 +237,7 @@ export async function shareQuotas({ poolDir, keyFile, data, config, watch, allow
     }
     return collected
   }
+  const ruleFile = poolDir && join(poolDir, "claude-fallback.json")
   const send = body => post(config.server, "/api/device/teleproxy", body, config.token, "error")
   async function retry(operation, message, retryable) {
     let delay = 10_000
@@ -255,9 +259,15 @@ export async function shareQuotas({ poolDir, keyFile, data, config, watch, allow
     let collected
     try {
       collected = await collect(allowResets && !existsSync(pending))
-      await send({ action: "report", ...collected.report })
+      const { claudeFallback } = await send({ action: "report", ...collected.report })
+      if (ruleFile) {
+        // Refresh the lease even when the rule is unchanged. Older servers omit it.
+        if (is(ClaudeFallback, claudeFallback)) writeFile(ruleFile, JSON.stringify(claudeFallback))
+        else if (claudeFallback === null) rmSync(ruleFile, { force: true })
+      }
       delay = 10_000
     } catch (error) {
+      if (ruleFile && collected && (error.status === 401 || error.status === 403)) rmSync(ruleFile, { force: true })
       if (!watch || !(collected ? transient(error) || error.status === 409 : proxyTransient(error))) throw error
       log(collected ? "Couldn't share the Teleproxy report. Retrying." : "Couldn't read local Teleproxy quotas. Retrying.")
       await timers.setTimeout(delay)

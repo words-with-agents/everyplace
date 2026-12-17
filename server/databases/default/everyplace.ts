@@ -1,7 +1,7 @@
 import type { Action } from "whoacted"
 import type { ModelRule, ModelStatus } from "../../../shared/model-settings.ts"
 import type { ComputerIcon, ComputerSession } from "../../../shared/computer-activity.ts"
-import type { ProxyAccount, ProxyEndpoint } from "../../../shared/teleproxy.ts"
+import type { ClaudeFallback, ProxyAccount, ProxyEndpoint } from "../../../shared/teleproxy.ts"
 import type { Inventory } from "../../../shared/connection-inventory.ts"
 import type { ReadPreferenceSelection } from "../../../shared/read-preference.ts"
 import type { TaskSchedule } from "../../../shared/schedule.ts"
@@ -105,6 +105,8 @@ export const everyplaceMachines = sqliteTable(
         disk?: InferOutput<typeof SyncBody>["doctorDisk"]
       }
     }>(),
+    claudeFallback: text("claude_fallback", { mode: "json" }).$type<ClaudeFallback>(),
+    claudeFallbackRevision: integer("claude_fallback_revision").notNull().default(0),
     proxyEndpoint: text("proxy_endpoint", { mode: "json" }).$type<ProxyEndpoint>(),
     discoveryId: text("discovery_id"),
     tailscale: text("tailscale", { mode: "json" }).$type<{

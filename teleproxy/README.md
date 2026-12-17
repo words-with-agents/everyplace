@@ -53,6 +53,14 @@ If `settings.json` is symlinked, the automatic launcher loads its tracking hooks
 
 Run `everyplace teleproxy logout claude studio` to sign out and remove the launcher and quota snapshot. Claude settings and history remain in the Claude account. A new login installs the current launcher.
 
+### Use Sonnet when Fable reaches a limit
+
+Enable the optional Fable rule on the primary, update the native service and run `everyplace teleproxy claude --launcher` to refresh the launcher. Keep `everyplace teleproxy share --watch` running. The launcher stops applying the rule if the primary has gone 20 minutes without a refresh.
+
+The rule can cover Agent SDK clients such as T3 Code (streaming JSON in both directions), other Claude CLI launches, or both. Named accounts bypass it. Use `--model fable` or a Fable model ID. For an SDK retry the launcher can also identify Fable from Claude’s initialization event.
+
+Teleproxy tries eligible accounts above the Fable reserve first. Set it to 0% to wait for exhaustion, or choose 1–99% to switch earlier. A missing Fable reading counts as available unless a cooldown applies. When every eligible account reaches the reserve, the launcher uses Sonnet 5.5 and prints the change to standard error. If Sonnet is unavailable, normal Fable routing applies. Each new launch checks again. A session already running on Sonnet keeps its model until the next launch.
+
 ## Run a native Codex pool
 
 Choose a Linux account to own the pool. Use a private, absolute directory outside projects and synced folders. Each sign-in creates one owner-only subscription file. Only use subscriptions that allow the requested API and client. A successful sign-in or usage check does not guarantee inference permission. Teleproxy returns a permission refusal to the caller.
@@ -94,7 +102,7 @@ The pool matches the failure within 90 seconds of its own observation. It uses h
 
 ### Recover a Claude session after a usage limit
 
-`teleproxy-pilot recover-claude` takes the same JSON line for a Claude session ID. It answers `{"ready":true}` when the session's profile is out of quota and another profile can take the saved transcript. It reserves nothing. Resuming the session through the automatic launcher moves it. [T3 recovery](t3-recovery.md) uses both commands.
+`teleproxy-pilot recover-claude` takes the same JSON line for a Claude session ID. It answers `{"ready":true}` when the session's profile is out of quota and another profile or an eligible Sonnet fallback can take the saved transcript. It reserves nothing. Resuming the session through the automatic launcher moves it. [T3 recovery](t3-recovery.md) uses both commands.
 
 ### Codex background compaction in T3 Code
 

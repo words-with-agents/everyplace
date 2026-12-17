@@ -1,0 +1,95 @@
+import assert from "node:assert/strict"
+import { once } from "node:events"
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync } from "node:fs"
+import { createServer } from "node:http"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import test from "node:test"
+import operations from "../server/operations/everyplace.ts"
+import { claimPairing, createPairing, createWorkspace, restrictToSkills, setPrimary, teleproxyServer } from "../server/utils/everyplace.ts"
+import { testDb } from "./helpers.ts"
+// @ts-expect-error plain JavaScript package
+import { shareQuotas } from "../cli/src/teleproxy.mjs"
+
+const rule = { appliesTo: "sdk", remainingPercent: 5 } as const
+
+test("ViteHub CLI and MCP share one strict, confirmed fallback edit", async () => {
+  const read = operations.find(o => o.name === "everyplace.claude-fallback")
+  const write = operations.find(o => o.name === "everyplace.set-claude-fallback")
+  assert.equal(read?.kind, "read")
+  assert.equal(write?.kind, "destructive")
+  assert.ok(write)
+  assert.equal(write.exclude?.mcp, undefined)
+  const input = { id: "ws_test", machineId: "mc_a", revision: 0 }
+  const validate = (value: unknown) => write.input["~standard"].validate(value)
+  for (const value of [null, rule, { appliesTo: "all", remainingPercent: 0 }, { appliesTo: "cli", remainingPercent: 99 }])
+    assert.ok(!(await validate({ ...input, rule: value })).issues)
+  for (const value of [{ ...rule, appliesTo: "anything" }, { ...rule, command: "bad" }, ...[-1, 0.1, 100].map(remainingPercent => ({ ...rule, remainingPercent }))])
+    assert.ok((await validate({ ...input, rule: value })).issues)
+  assert.ok((await validate({ ...input, rule, revision: undefined })).issues)
+})
+
+test("only a full primary can receive its own revision-checked rule", async () => {
+  const { claudeFallback } = await import("../server/utils/claude-fallback.ts")
+  const db = testDb()
+  const { id } = await createWorkspace(db, "owner", "Personal")
+  const pair = async () => claimPairing(db, (await createPairing(db, "owner", id)).code, "Server")
+  const first = await pair()
+  const second = await pair()
+  const initial = { machineId: first.machineId, revision: 0, rule: null }
+  const save = { ...initial, rule }
+  const read = () => claudeFallback(db, "owner", id, "owner")
+  const delivered = () => teleproxyServer(db, "Bearer " + first.token, "owner")
+  assert.deepEqual(await read(), { ...initial, machineId: null })
+  await setPrimary(db, "owner", id, first.machineId, null)
+  for (const edit of [undefined, save]) {
+    await assert.rejects(claudeFallback(db, "other", id, "other", edit), { status: 404 })
+    await assert.rejects(claudeFallback(db, "owner", id, "", edit), { status: 403 })
+  }
+  assert.deepEqual(await read(), initial)
+  const saved = await claudeFallback(db, "owner", id, "owner", save)
+  assert.deepEqual(saved, { ...save, revision: 1 })
+  assert.deepEqual(await read(), saved)
+  assert.deepEqual((await delivered()).claudeFallback, rule)
+  await assert.rejects(claudeFallback(db, "owner", id, "owner", initial), { status: 409 })
+  await setPrimary(db, "owner", id, second.machineId, first.machineId)
+  assert.deepEqual(await read(), { ...initial, machineId: second.machineId })
+  await assert.rejects(claudeFallback(db, "owner", id, "owner", { ...initial, revision: 1 }), { status: 409 })
+  await setPrimary(db, "owner", id, first.machineId, second.machineId)
+  assert.deepEqual(await read(), saved)
+  await claudeFallback(db, "owner", id, "owner", { ...initial, revision: 1 })
+  assert.deepEqual(await read(), { ...initial, revision: 2 })
+  await claudeFallback(db, "owner", id, "owner", { ...save, revision: 2 })
+  await restrictToSkills(db, first.machineId)
+  assert.equal((await delivered()).claudeFallback, undefined)
+  await assert.rejects(claudeFallback(db, "owner", id, "owner", { ...save, revision: 3 }), { status: 409 })
+})
+
+test("native reporting renews and removes the fallback without changing older servers", async t => {
+  const poolDir = mkdtempSync(join(tmpdir(), "fallback-"))
+  const file = join(poolDir, "claude-fallback.json")
+  const server = createServer((req, res) => {
+    assert.equal(req.url, "/auth-files")
+    req.resume()
+    res.end('{"files":[]}')
+  })
+  server.listen(join(poolDir, "control.sock"))
+  await once(server, "listening")
+  t.after(() => { server.close(); rmSync(poolDir, { recursive: true, force: true }) })
+  const share = (claudeFallback?: unknown) => shareQuotas({
+    poolDir, config: { token: "device" }, data: poolDir, log() {},
+    post: async () => ({ stored: true, claudeFallback }),
+  })
+  await share()
+  assert.equal(existsSync(file), false)
+  await share(rule)
+  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), rule)
+  assert.equal(statSync(file).mode & 0o777, 0o600)
+  utimesSync(file, 1, 1)
+  await share(rule)
+  assert.ok(statSync(file).mtimeMs > 1000)
+  await share(null)
+  assert.equal(existsSync(file), false)
+  await share({ appliesTo: "all", remainingPercent: 110 })
+  assert.equal(existsSync(file), false)
+})

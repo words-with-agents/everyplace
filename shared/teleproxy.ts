@@ -84,3 +84,9 @@ export const ProxyEndpoint = v.strictObject({
   address: v.pipe(v.string(), v.trim(), v.ip(), v.check(ip => !ip.includes("%"))),
 })
 export type ProxyEndpoint = v.InferOutput<typeof ProxyEndpoint>
+
+export const ClaudeFallback = v.strictObject({
+  appliesTo: v.picklist(["all", "sdk", "cli"]),
+  remainingPercent: v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(99)),
+})
+export type ClaudeFallback = v.InferOutput<typeof ClaudeFallback>

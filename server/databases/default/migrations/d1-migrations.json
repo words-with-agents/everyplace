@@ -33,5 +33,6 @@
   "20261215152222_skill_authorship": "0031_skill_authorship.sql",
   "20261216085814_computer_actions": "0032_computer_actions.sql",
   "20261216085958_webhooks": "0033_webhooks.sql",
-  "20261217073131_scheduled_tasks": "0034_scheduled_tasks.sql"
+  "20261217073131_scheduled_tasks": "0034_scheduled_tasks.sql",
+  "20261217161729_claude_fallback": "0035_claude_fallback.sql"
 }
