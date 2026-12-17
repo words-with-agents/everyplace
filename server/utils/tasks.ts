@@ -8,7 +8,7 @@ import { WorkspaceParams } from "./everyplace-schemas.ts"
 import { checkTarget, WebhookBody, WebhookParams } from "./webhooks.ts"
 
 // A scheduled task is a `webhooks` row with a schedule. Its runs are webhook deliveries without a payload, so
-// computers claim and report them like any other delivery. `task-runs.ts` queues them when a computer polls.
+// computers claim and report them like any other delivery. `claimDeliveries` queues a due run when a computer asks for work.
 
 const RUNS_LISTED = 12
 

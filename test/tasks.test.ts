@@ -5,7 +5,6 @@ import * as v from "valibot"
 import { nextRun, Schedule } from "../shared/schedule.ts"
 import { webhookDeliveries, webhooks } from "../server/databases/default/everyplace.ts"
 import { claimPairing, createPairing, deviceSync, machineFromToken, sha256 } from "../server/utils/everyplace.ts"
-import { startDueTasks } from "../server/utils/task-runs.ts"
 import { createTask, deleteTask, listTasks, runTask, TaskBody, TaskUpdate, updateTask } from "../server/utils/tasks.ts"
 import {
   claimDeliveries, createWebhook, deleteWebhook, listWebhooks, receiveWebhook, reportDelivery, setWebhookEnabled, WebhookBody,
@@ -80,63 +79,66 @@ async function setup() {
     updateTask(db, "owner", v.parse(TaskUpdate, { id: ws!.id, taskId, ...change }), now)
   const runRows = (taskId: string) => db.select().from(webhookDeliveries).where(eq(webhookDeliveries.webhookId, taskId))
   const next = async (taskId: string) => (await db.select({ next: webhooks.nextRunAt }).from(webhooks).where(eq(webhooks.id, taskId)))[0]!.next
-  return { db, ws: ws!, pair, laptop, create, update, runRows, next }
+  /** A computer that takes runs asks for work. That is what queues a due run. */
+  const take = (machine: typeof laptop, now: number) => claimDeliveries(db, machine, runners, now)
+  return { db, ws: ws!, pair, laptop, create, update, runRows, next, take }
 }
 
-test("a due slot gets one run, even when two computers poll at once", async () => {
-  const { db, pair, laptop, create, runRows, next } = await setup()
+test("a due slot gets one run, even when two computers ask for work at once", async () => {
+  const { pair, laptop, create, runRows, next, take } = await setup()
   const task = await create()
   assert.equal(task.nextRunAt, SLOT)
-  await startDueTasks(db, laptop, SLOT - 1)
+  await take(laptop, SLOT - 1)
   assert.equal((await runRows(task.id)).length, 0)
 
   const office = await pair("Office")
-  await Promise.all([startDueTasks(db, laptop, SLOT + 5), startDueTasks(db, office, SLOT + 5)])
+  const claims = await Promise.all([take(laptop, SLOT + 5), take(office, SLOT + 5)])
+  assert.equal(claims.flatMap(claim => claim.deliveries).length, 1)
   const [run, ...others] = await runRows(task.id)
   assert.equal(others.length, 0)
-  assert.deepEqual([run!.replayKey, run!.outcome, run!.state, run!.at, run!.payload], [`schedule:${SLOT}`, "accepted", "queued", SLOT + 5, null])
+  assert.deepEqual([run!.replayKey, run!.outcome, run!.state, run!.at, run!.payload], [`schedule:${SLOT}`, "accepted", "claimed", SLOT + 5, null])
   assert.equal(await next(task.id), SLOT + 3_600_000)
-  await startDueTasks(db, laptop, SLOT + 10)
+  await take(laptop, SLOT + 10)
   assert.equal((await runRows(task.id)).length, 1)
 })
 
 test("a run queued before a crash is not queued again, and the slot still advances", async () => {
-  const { db, laptop, create, runRows, next } = await setup()
+  const { db, laptop, create, runRows, next, take } = await setup()
   const task = await create()
   // The insert landed and the advance did not.
   await db.insert(webhookDeliveries).values({ id: "wd_crashed", webhookId: task.id, at: SLOT, outcome: "accepted", state: "queued", replayKey: `schedule:${SLOT}` })
-  await startDueTasks(db, laptop, SLOT + 60_000)
+  await take(laptop, SLOT + 60_000)
   assert.deepEqual((await runRows(task.id)).map(run => run.id), ["wd_crashed"])
   assert.equal(await next(task.id), SLOT + 3_600_000)
 })
 
 test("missed slots catch up with one run and the next slot after now", async () => {
-  const { db, laptop, create, runRows, next } = await setup()
+  const { laptop, create, runRows, next, take } = await setup()
   const task = await create()
   const now = SLOT + 30 * 3_600_000 + 15 * 60_000
-  await startDueTasks(db, laptop, now)
+  await take(laptop, now)
   const rows = await runRows(task.id)
   assert.deepEqual(rows.map(run => [run.replayKey, run.at]), [[`schedule:${SLOT}`, now]])
   assert.equal(await next(task.id), SLOT + 31 * 3_600_000)
 })
 
-test("a task for one computer starts only when that computer polls", async () => {
-  const { db, pair, create, runRows } = await setup()
+test("a task for one computer starts only when that computer asks for work", async () => {
+  const { pair, create, runRows, take } = await setup()
   const office = await pair("Office")
   const task = await create({ machineId: office.id })
   const laptop = await pair("Other")
-  await startDueTasks(db, laptop, SLOT + 1)
+  await take(laptop, SLOT + 1)
   assert.equal((await runRows(task.id)).length, 0)
-  await startDueTasks(db, office, SLOT + 1)
+  await take(office, SLOT + 1)
   assert.equal((await runRows(task.id)).length, 1)
 })
 
 test("pausing stops runs, resuming counts from now, and run now leaves the schedule alone", async () => {
-  const { db, ws, laptop, create, update, runRows, next } = await setup()
+  const { db, ws, laptop, create, update, runRows, next, take } = await setup()
   const task = await create()
   const paused = await update(task.id, { enabled: false }, T0 + 1000)
   assert.deepEqual([paused.enabled, paused.nextRunAt, paused.schedule], [false, null, schedule(hourly)])
-  await startDueTasks(db, laptop, SLOT + 7 * 86_400_000)
+  await take(laptop, SLOT + 7 * 86_400_000)
   assert.equal((await runRows(task.id)).length, 0)
   await assert.rejects(runTask(db, "owner", ws.id, task.id), { status: 409 })
 
@@ -178,11 +180,15 @@ test("tasks and webhooks share a table and never show up as each other", async (
 })
 
 test("a computer claims and reports a scheduled run like any delivery", async () => {
-  const { db, ws, laptop, create } = await setup()
+  const { db, ws, laptop, create, runRows, next } = await setup()
   const task = await create({ machineId: laptop.id, options: { effort: "high" } })
-  // The sync poll queues the due run and tells the computer something is waiting.
-  await db.update(webhooks).set({ nextRunAt: Date.now() - 60_000 }).where(eq(webhooks.id, task.id))
+  const slot = Date.now() - 60_000
+  await db.update(webhooks).set({ nextRunAt: slot }).where(eq(webhooks.id, task.id))
+  // The sync poll says something is waiting and queues nothing: a computer that takes no runs must not use up the slot.
   assert.equal((await deviceSync(db, laptop, { since: -1, applied: -1 })).hooks, true)
+  // Nor does a computer without a runner for this provider.
+  assert.deepEqual((await claimDeliveries(db, laptop, { t3: false, claude: false, codex: true })).deliveries, [])
+  assert.deepEqual([(await runRows(task.id)).length, await next(task.id)], [0, slot])
   const { deliveries: [claimed, ...rest] } = await claimDeliveries(db, laptop, runners)
   assert.equal(rest.length, 0)
   assert.deepEqual(claimed, {

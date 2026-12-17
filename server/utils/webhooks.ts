@@ -1,7 +1,8 @@
-import { and, asc, count, desc, eq, exists, gt, inArray, isNull, lt, not, or, sql, type SQL } from "drizzle-orm"
+import { and, asc, count, desc, eq, exists, gt, inArray, isNull, lt, lte, not, or, sql, type SQL } from "drizzle-orm"
 import { HTTPError } from "h3"
 import * as v from "valibot"
 import { HOSTED_ORIGIN } from "../../shared/origin.ts"
+import { nextRun, type TaskSchedule } from "../../shared/schedule.ts"
 import { limitingQuota, type ProxyAccount } from "../../shared/teleproxy.ts"
 import {
   everyplaceMachines, everyplaceWorkspaces, teleproxyReports, webhookDeliveries as deliveries, webhooks,
@@ -328,12 +329,32 @@ function expireQueued(db: Db, scope: SQL | undefined, now: number) {
 
 const targeted = (machineId: string) => or(eq(webhooks.machineId, machineId), eq(webhooks.anyComputer, true))
 
-/** Part of the sync poll's own UPDATE: is something waiting that this computer could take? */
+/** Part of the sync poll's own UPDATE: is a delivery waiting, or a task due, that this computer could take? */
 export function waitingDeliveries(db: Db, machine: Pick<DeviceMachine, "id" | "workspaceId" | "skillsOnly">, now: number) {
   if (machine.skillsOnly) return sql<number>`0`
-  return sql<number>`${exists(db.select({ id: deliveries.id }).from(deliveries).innerJoin(webhooks, eq(webhooks.id, deliveries.webhookId))
-    .where(and(eq(webhooks.workspaceId, machine.workspaceId), eq(webhooks.enabled, true), targeted(machine.id),
-      or(eq(deliveries.state, "queued"), and(eq(deliveries.state, "claimed"), lt(deliveries.claimedAt, now - CLAIM_LEASE_MS))))))}`
+  const mine = and(eq(webhooks.workspaceId, machine.workspaceId), eq(webhooks.enabled, true), targeted(machine.id))
+  return sql<number>`${or(
+    exists(db.select({ id: deliveries.id }).from(deliveries).innerJoin(webhooks, eq(webhooks.id, deliveries.webhookId))
+      .where(and(mine, or(eq(deliveries.state, "queued"), and(eq(deliveries.state, "claimed"), lt(deliveries.claimedAt, now - CLAIM_LEASE_MS)))))),
+    exists(db.select({ id: webhooks.id }).from(webhooks).where(and(mine, lte(webhooks.nextRunAt, now)))),
+  )}`
+}
+
+/**
+ * Queues one run for each due task: the run first, keyed by its slot, then the next slot, only if nobody moved it.
+ * A crash between the two repeats an insert that the replay key turns into a no-op, and two computers claiming at
+ * once queue one run. After a long gap a task runs once, for its oldest slot, and its next run is the first slot
+ * after now.
+ */
+async function startDueTasks(db: Db, due: { id: string; schedule: TaskSchedule | null; nextRunAt: number | null }[], now: number) {
+  for (const { id, schedule, nextRunAt } of due) {
+    await batchQueries(db, [
+      () => db.delete(deliveries).where(and(eq(deliveries.webhookId, id), lt(deliveries.at, now - KEEP_DELIVERIES_MS))),
+      () => db.insert(deliveries).values({ id: newId("wd_"), webhookId: id, at: now, outcome: "accepted", state: "queued", replayKey: `schedule:${nextRunAt}` })
+        .onConflictDoNothing(),
+      () => db.update(webhooks).set({ nextRunAt: nextRun(schedule!, now) }).where(and(eq(webhooks.id, id), eq(webhooks.nextRunAt, nextRunAt!))),
+    ] as const)
+  }
 }
 
 /** Whether Teleproxy says this provider can take a request. No report, or no accounts for it, means no objection. */
@@ -374,7 +395,7 @@ export async function claimDeliveries(db: Db, machine: Pick<DeviceMachine, "id" 
   await expireQueued(db, inWorkspace, now)
 
   const [hooks, [report]] = await Promise.all([
-    db.select({ id: webhooks.id, provider: webhooks.provider }).from(webhooks)
+    db.select({ id: webhooks.id, provider: webhooks.provider, schedule: webhooks.schedule, nextRunAt: webhooks.nextRunAt }).from(webhooks)
       .where(and(eq(webhooks.workspaceId, machine.workspaceId), eq(webhooks.enabled, true), targeted(machine.id))),
     db.select({ accounts: teleproxyReports.accounts }).from(everyplaceWorkspaces)
       .innerJoin(teleproxyReports, eq(teleproxyReports.machineId, everyplaceWorkspaces.primaryMachineId))
@@ -384,9 +405,12 @@ export async function claimDeliveries(db: Db, machine: Pick<DeviceMachine, "id" 
   const runnable = hooks.filter(({ provider }) => {
     const family = providerFamily(provider)
     return (runners.t3 || (family && runners[family])) && providerHasQuota(report?.accounts ?? [], provider, now)
-  }).map(hook => hook.id)
+  })
+  // A task's run is queued here, by a computer that can run it now. A computer that takes no runs never queues
+  // one, so a slot nobody could take stays due and runs once when someone can.
+  await startDueTasks(db, runnable.filter(hook => hook.nextRunAt !== null && hook.nextRunAt <= now), now)
   const rows = await db.select({ delivery: deliveries, hook: webhooks }).from(deliveries).innerJoin(webhooks, eq(webhooks.id, deliveries.webhookId))
-    .where(and(sql`${webhooks.id} IN (SELECT value FROM json_each(${JSON.stringify(runnable)}))`, eq(deliveries.state, "queued")))
+    .where(and(sql`${webhooks.id} IN (SELECT value FROM json_each(${JSON.stringify(runnable.map(hook => hook.id))}))`, eq(deliveries.state, "queued")))
     .orderBy(asc(deliveries.at)).limit(20)
   const claimed = []
   for (const { delivery, hook } of rows) {
