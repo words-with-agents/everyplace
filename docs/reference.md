@@ -653,9 +653,15 @@ pnpm plugins:pack
 pnpm dev --host 127.0.0.1
 ```
 
-[Teleproxy](../packages/teleproxy/README.md) and [ai-protocols](../packages/ai-protocols/README.md) share the root pnpm lockfile. Run `pnpm --filter ai-protocols test` to check translations or `pnpm --filter @everyplace/teleproxy test` to rebuild both packages and check the proxy. The desktop app has its own install.
+The libraries under `packages/` share the root pnpm lockfile. The desktop app has its own install.
 
-`pnpm cli:pack` rebuilds both packages and bundles the Teleproxy commands and launcher in the CLI. It writes the npm package in `.data/everyplace-<version>.tgz` and the offline archives in `public/`. The source package stays private because the CLI needs the bundled skill validator.
+| Library | Test from the repository root |
+| --- | --- |
+| [ai-harnesses](../packages/ai-harnesses/README.md) runs coding agent sessions. | `pnpm --filter ai-harnesses test` |
+| [ai-protocols](../packages/ai-protocols/README.md) translates model requests and replies. | `pnpm --filter ai-protocols test` |
+| [Teleproxy](../packages/teleproxy/README.md) builds ai-protocols before testing the proxy. | `pnpm --filter @everyplace/teleproxy test` |
+
+`pnpm cli:pack` rebuilds ai-protocols and Teleproxy, then bundles the Teleproxy commands and launcher in the CLI. It writes the npm package in `.data/everyplace-<version>.tgz` and the offline archives in `public/`. The source package stays private because the CLI needs the bundled skill validator.
 
 Run `node scripts/update-connection-catalog.mjs` to refresh the public catalog and logo sheets from Executor. Review `public/executor-catalog.json` and `public/executor-logos-*.webp` together before committing. Standalone MCP endpoints are maintained separately in `app/utils/connection-catalog.ts`.
 
