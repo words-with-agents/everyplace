@@ -152,6 +152,9 @@ test("both T3 id forms stream the session the thread's latest run uses", async (
     assert.match(page, /Studio/)
     assert.doesNotMatch(page, /another app|no longer|resume/)
   }
+  const encoded = [{ ...listed, t3: { threadId: "mcp:thr-1", title: "Demo", current: true } }]
+  for (const id of ["mcp%3Athr-1", "mcp:thr-1"])
+    assert.match(await render(component("link/LinkEmbed.vue", links({ query: { session: `t3-thread://v2/env/${id}` }, sessions: encoded }), embedModules)), /LinkLive/)
   assert.match(await render(component("link/LinkEmbed.vue", links({ query: { session: "t3:thr-2" }, sessions: threadSessions }), embedModules)), /This session is no longer on this computer\./)
 })
 

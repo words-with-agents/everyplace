@@ -12,6 +12,7 @@ export function resumeCommand(id: string, folder: string | null) {
 
 /** The listed session an id from another app names. A T3 thread is the Claude Code or Codex session its latest run uses. */
 export function findSession(sessions: SessionItem[], id: string) {
-  const thread = /^t3:(.+)$/.exec(id)?.[1] ?? /^t3-thread:\/\/v2\/[^/]+\/(.+)$/.exec(id)?.[1]
-  return sessions.find(item => thread ? item.t3?.current && item.t3.threadId === thread : item.id === id) ?? null
+  const [, thread] = /^(?:t3:|t3-thread:\/\/v2\/[^/]+\/)(.+)$/.exec(id) ?? []
+  // T3 encodes the thread id in some links, such as mcp%3A… for mcp:…
+  return sessions.find(item => thread ? item.t3?.current && [item.t3.threadId, encodeURIComponent(item.t3.threadId)].includes(thread) : item.id === id) ?? null
 }

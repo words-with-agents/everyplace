@@ -62,7 +62,9 @@ export async function resolveSession(id, options) {
     const answer = await lookup(options.resolver, options.dropId)
     return answer && resolveSession(answer, options)
   }
-  const thread = /^t3:(.+)$/.exec(id)?.[1] ?? /^t3-thread:\/\/v2\/[^/]+\/(.+)$/.exec(id)?.[1]
+  // T3 encodes the thread id in some links, such as mcp%3A… for mcp:…
+  const linked = /^t3-thread:\/\/v2\/[^/]+\/(.+)$/.exec(id)?.[1]
+  const thread = /^t3:(.+)$/.exec(id)?.[1] ?? (linked && decodeURIComponent(linked))
   if (thread) {
     const t3 = options.env?.EVERYPLACE_T3 || "t3"
     const view = showThread({ t3, dir: options.t3Dir, thread })
