@@ -219,3 +219,18 @@ test("the Everyplace server never handles or stores these settings: they travel 
   for (const file of ["../app/composables/useConnectedApps.ts", "../app/components/everyplace/link/LinkApps.vue", "../app/utils/connected-apps.ts"])
     assert.doesNotMatch(readFileSync(new URL(file, import.meta.url), "utf8"), /\$fetch|useFetch|useApi|fetch\(|localStorage|indexedDB/, file)
 })
+
+test("a computer that does not know connect.status is said to run an older Everyplace, and other failures keep their words", async () => {
+  const studio = vue.ref(machine("m1", "Studio"))
+  const old = connectedTo(studio, () => { throw { code: "unknown_method", message: 'No method "connect.status".', traceId: null, host: false } })
+  await tick()
+  const html = await render(machineList([studio.value], { m1: old.apps }), { UiCheckbox: checkbox })
+  assert.match(html, /Studio runs an older Everyplace\. Update it to manage its apps here\./)
+  assert.doesNotMatch(html, /No method/)
+
+  const slow = connectedTo(studio, () => { throw { code: "timeout", message: "timed out", traceId: null, host: false } })
+  await tick()
+  const other = await render(machineList([studio.value], { m1: slow.apps }), { UiCheckbox: checkbox })
+  assert.match(other, /Couldn't list the apps\. timed out/)
+  assert.doesNotMatch(other, /older Everyplace/)
+})

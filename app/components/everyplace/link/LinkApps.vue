@@ -52,6 +52,7 @@ async function confirmDisconnect(origin: string) {
 
     <template v-else>
       <p v-if="reason" :id="reasonId" class="text-xs" :class="machine.status.state === 'blocked' ? 'text-error' : 'text-muted'">{{ reason }}</p>
+      <p v-else-if="failure?.code === 'unknown_method'" role="alert" class="text-xs text-muted">{{ machine.label }} runs an older Everyplace. Update it to manage its apps here.</p>
       <div v-else-if="failure" class="flex items-center gap-2 text-xs">
         <p role="alert" class="text-error">Couldn't list the apps. {{ failureWords(failure.code, failure.message) }}</p>
         <UiButton size="sm" variant="ghost" label="Retry" @click="refresh" />
