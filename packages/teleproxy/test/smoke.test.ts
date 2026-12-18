@@ -52,6 +52,7 @@ const responsesReply = {
   id: "resp_mock", object: "response", created_at: 1, status: "completed", error: null, incomplete_details: null, model: "mock-model",
   output: [outputItem], usage: { input_tokens: 3, output_tokens: 2, total_tokens: 5 },
 }
+const chatUsage = { prompt_tokens: 7, prompt_tokens_details: { cached_tokens: 4 }, completion_tokens: 5, completion_tokens_details: { reasoning_tokens: 2 }, total_tokens: 12 }
 const part = { item_id: "msg_1", output_index: 0, content_index: 0 }
 const responsesEvents = [
   { type: "response.created", response: { ...responsesReply, status: "in_progress", output: [], usage: null } },
@@ -97,8 +98,10 @@ async function upstream(req: IncomingMessage, res: ServerResponse) {
 
   if (url.pathname === "/v1/messages/count_tokens") return sendJson(res, 200, { input_tokens: 3 })
   if (url.pathname === "/v1/chat/completions") {
-    if (!body?.stream) return sendJson(res, 200, { choices: [{ message: { content: output } }] })
+    const usage = body?.model === "counted" ? chatUsage : undefined
+    if (!body?.stream) return sendJson(res, 200, { choices: [{ message: { content: output } }], usage })
     res.writeHead(200, { "content-type": "text/event-stream" })
+    if (usage) return res.end(`data: {"choices":[],"usage":null}\n\ndata: ${JSON.stringify({ choices: [], usage })}\n\ndata: [DONE]\n\n`)
     return res.end('data: {"choices":[]}\n\ndata: [DONE]\n\n')
   }
   const events = url.pathname === "/v1/messages" ? messagesEvents : responsesEvents
@@ -612,6 +615,39 @@ describe("teleproxy pilot smoke", () => {
     assert.match(pilot.logs(), /prompt_analysis_error/)
   })
 
+  test("usage counts tokens per client without keeping contents", async t => {
+    const dir = mkdtempSync(join(tmpdir(), "teleproxy-client-tokens-"))
+    t.after(() => rmSync(dir, { recursive: true, force: true }))
+    const pilot = await startPilot({ TELEPROXY_USAGE_DIR: dir })
+    const codex = { originator: "codex_exec" }
+    const chat = { model: "counted", messages: ask.messages }
+    await call(pilot.url, "/v1/responses", { body: { ...askResponses, stream: true }, headers: codex })
+    await call(pilot.url, "/v1/responses", { body: askResponses, headers: codex })
+    await call(pilot.url, "/v1/responses", { body: askResponses, headers: { originator: `bad ${prompt}` } })
+    await call(pilot.url, "/v1/chat/completions", { body: { ...chat, stream: true } })
+    await call(pilot.url, "/v1/chat/completions", { body: chat })
+    // Neither a reply without a usage report nor a failed one adds a row.
+    await call(pilot.url, "/v1/chat/completions", { body: { ...chat, model: ask.model } })
+    await call(pilot.url, "/v1/responses", { body: { ...askResponses, model: "fail-500" }, headers: codex })
+    const stopped = new Promise(resolve => pilot.child.once("exit", resolve))
+    pilot.child.kill("SIGTERM")
+    await stopped
+    const file = join(dir, "teleproxy.db")
+    const db = new DatabaseSync(file, { readOnly: true })
+    t.after(() => db.close())
+    const rows = db.prepare("SELECT endpoint, client, requests, input, cached, output, reasoning FROM client_tokens ORDER BY endpoint, client").all()
+    assert.deepEqual(rows.map(row => ({ ...row })), [
+      { endpoint: "/v1/chat/completions", client: "unknown", requests: 2, input: 14, cached: 8, output: 10, reasoning: 4 },
+      { endpoint: "/v1/responses", client: "codex_exec", requests: 2, input: 6, cached: 0, output: 4, reasoning: 0 },
+      { endpoint: "/v1/responses", client: "unknown", requests: 1, input: 3, cached: 0, output: 2, reasoning: 0 },
+    ])
+    const logged = pilot.logs().split("\n").filter(line => line.includes('"event":"request"')).map(line => JSON.parse(line) as { client: string, tokens?: object })
+    assert.equal(logged[0].client, "codex_exec")
+    assert.deepEqual(logged[0].tokens, { input: 3, cached: 0, output: 2, reasoning: 0 })
+    assert.equal(logged.at(-1)?.tokens, undefined)
+    assert.ok(!Buffer.concat([readFileSync(file), Buffer.from(pilot.logs())]).toString("latin1").includes(prompt))
+  })
+
   test("usage counts translated SSE errors despite HTTP 200", async t => {
     const dir = mkdtempSync(join(tmpdir(), "teleproxy-stream-metrics-"))
     t.after(() => rmSync(dir, { recursive: true, force: true }))
@@ -679,6 +715,6 @@ describe("teleproxy pilot smoke", () => {
     const lines = logs.trim().split("\n").map((line) => JSON.parse(line) as Record<string, unknown>)
     const requests = lines.filter((line) => line.event === "request")
     assert.ok(requests.length > 20)
-    for (const line of requests) assert.deepEqual(Object.keys(line).sort(), ["complete", "event", "id", "method", "ms", "path", "route", "status"])
+    for (const line of requests) assert.deepEqual(Object.keys(line).filter(key => key !== "tokens").sort(), ["client", "complete", "event", "id", "method", "ms", "path", "route", "status"])
   })
 })

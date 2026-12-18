@@ -116,7 +116,7 @@ test("native Codex requests use only the selected account and retry on rate limi
   assert.equal((await send("/v1/messages")).status, 403)
   assert.equal(calls.length, 2)
   assert.notEqual(calls[0], calls[1])
-  assert.doesNotMatch(lines.join(""), /private|refresh|client|secret/)
+  assert.doesNotMatch(lines.join("").replaceAll('"client":"unknown"', ""), /private|refresh|client|secret/)
 })
 
 test("a Codex service that does not answer says so and that a retry is safe", async t => {
