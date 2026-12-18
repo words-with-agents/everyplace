@@ -50,7 +50,7 @@ export function useConnectedApps(machine: () => MachineView) {
     } catch (error) {
       const now = find(origin)
       if (now && latest.get(origin) === turn) replace({ ...now, [setting]: before[setting] })
-      note(origin, `Not changed. ${why(error)}`)
+      note(origin, `Couldn't update that setting. ${why(error)}`)
     }
   }
 
@@ -60,7 +60,7 @@ export function useConnectedApps(machine: () => MachineView) {
       await request(machine().id, "connect.disconnect", { origin })
       apps.value = apps.value?.filter(app => app.origin !== origin) ?? null
     } catch (error) {
-      note(origin, `Still connected. ${why(error)}`)
+      note(origin, `Couldn't disconnect. ${why(error)}`)
     }
   }
 

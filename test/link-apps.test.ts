@@ -88,8 +88,8 @@ test("each paired computer lists the apps it is connected to, with what each may
   assert.ok(!laptopPart!.includes(OTHER))
 
   const live = rowOf(studioPart!, DROP)
-  assert.match(live, /Reads the messages you send your agent from this app and wakes the sessions they name\./)
-  assert.match(live, /Listening, connected now\./)
+  assert.match(live, /When listening, receives messages from this app and wakes the matching session\./)
+  assert.match(live, /Listening live\./)
   assert.match(switchIn(live, `Listening to ${DROP} on Studio`), / checked/)
   assert.match(switchIn(live, `${DROP} may start new sessions on Studio`), / checked/)
   assert.doesNotMatch(switchIn(rowOf(studioPart!, OTHER), `Listening to ${OTHER} on Studio`), / checked/)
@@ -97,8 +97,8 @@ test("each paired computer lists the apps it is connected to, with what each may
   assert.doesNotMatch(live, /disabled/)
   assert.match(rowOf(studioPart!, OTHER), /Not listening\./)
   const halted = rowOf(laptopPart!, DROP)
-  assert.match(halted, /Stopped: the app no longer accepts this computer(&#39;|')s sign-in\./)
-  assert.match(halted, /Connect again/)
+  assert.match(halted, /Stopped: the app no longer accepts this computer(&#39;|')s sign-in\. Sign in again\./)
+  assert.match(halted, /Reconnect/)
   assert.match(html, /Connect an app/)
 })
 
@@ -133,10 +133,10 @@ test("a change the computer refuses or never answers rolls the switch back and s
   await tick()
   await apps.set(DROP, "enabled", false)
   assert.equal(apps.apps.value!.find(item => item.origin === DROP)!.enabled, true)
-  assert.equal(apps.errors.value[DROP], "Not changed. This computer is not connected to that app.")
+  assert.equal(apps.errors.value[DROP], "Couldn't update that setting. This computer is not connected to that app.")
   const html = await render(machineList([studio.value], { m1: apps }), { UiCheckbox: checkbox })
   const row = rowOf(html, DROP)
-  assert.match(row, /role="alert"[^>]*>Not changed\. This computer is not connected to that app\.</)
+  assert.match(row, /role="alert"[^>]*>Couldn(&#39;|')t update that setting\. This computer is not connected to that app\.</)
   assert.match(switchIn(row, `Listening to ${DROP} on Studio`), / checked/)
 
   const { apps: gone } = connectedTo(studio, (method) => {
@@ -146,7 +146,7 @@ test("a change the computer refuses or never answers rolls the switch back and s
   await tick()
   await gone.set(DROP, "starts", true)
   assert.equal(gone.apps.value![0]!.starts, false)
-  assert.match(gone.errors.value[DROP]!, /^Not changed\. /)
+  assert.match(gone.errors.value[DROP]!, /^Couldn't update that setting\. /)
 })
 
 test("Disconnect removes that one app and leaves the others", async () => {
@@ -165,7 +165,7 @@ test("an offline or unpaired computer shows its apps with every control disabled
   studio.value = { ...studio.value, status: { state: "backoff" } }
   await tick()
   const html = await render(machineList([studio.value], { m1: apps }), { UiCheckbox: checkbox })
-  assert.match(html, /Studio is offline\. Its apps can change once it answers again\./)
+  assert.match(html, /Studio is offline\. You can manage its apps once it(&#39;|')s back online\./)
   for (const origin of [DROP, OTHER]) {
     const row = rowOf(html, origin)
     const controls = row.match(/<(input|button)[^>]*>/g)!
@@ -179,13 +179,13 @@ test("an offline or unpaired computer shows its apps with every control disabled
 
   studio.value = { ...studio.value, status: { state: "blocked" } }
   const blocked = await render(machineList([studio.value], { m1: apps }), { UiCheckbox: checkbox })
-  assert.match(blocked, /This browser is no longer paired with Studio\. Forget it and pair again to change its apps\./)
+  assert.match(blocked, /This browser is no longer paired with Studio\. Forget this computer and pair again to manage its apps\./)
 
   const fresh = vue.ref(machine("m2", "Laptop", { status: { state: "connecting" } }))
   const never = connectedTo(fresh, statusOf([app(DROP)]))
   await tick()
   assert.deepEqual(never.asked, [])
-  assert.match(await render(machineList([fresh.value], { m2: never.apps }), { UiCheckbox: checkbox }), /Laptop is offline\. Its apps show once it answers\./)
+  assert.match(await render(machineList([fresh.value], { m2: never.apps }), { UiCheckbox: checkbox }), /Laptop is offline\. Connected apps appear once it(&#39;|')s back online\./)
 
   const readOnly = vue.ref(machine("m3", "Desk", { scopes: ["read"] }))
   const plain = connectedTo(readOnly, statusOf([app(DROP)]))
@@ -199,12 +199,12 @@ test("an offline or unpaired computer shows its apps with every control disabled
 test("listening reads as plain words, with the fix when the computer stopped on its own", () => {
   const ago = () => "2 min ago"
   const words = (extra: Partial<App>) => connectedApps.listening(app(DROP, extra), ago)
-  assert.deepEqual(words({ live: true }), { words: "Listening, connected now.", tone: "default", reconnect: false })
-  assert.equal(words({ lastPollAt: "2026-12-18T11:58:00.000Z" }).words, "Listening. Last read 2 min ago.")
-  assert.equal(words({}).words, "Listening. No read yet.")
-  assert.deepEqual(words({ error: "Could not reach the app (ECONNREFUSED). Retrying.", lastPollAt: "2026-12-18T11:58:00.000Z" }), { words: "Listening, but the last read failed: Could not reach the app (ECONNREFUSED). Retrying. Last read 2 min ago.", tone: "error", reconnect: false })
+  assert.deepEqual(words({ live: true }), { words: "Listening live.", tone: "default", reconnect: false })
+  assert.equal(words({ lastPollAt: "2026-12-18T11:58:00.000Z" }).words, "Listening. Last checked 2 min ago.")
+  assert.equal(words({}).words, "Listening. Not checked yet.")
+  assert.deepEqual(words({ error: "Could not reach the app (ECONNREFUSED). Retrying.", lastPollAt: "2026-12-18T11:58:00.000Z" }), { words: "Listening, but the last check failed: Could not reach the app (ECONNREFUSED). Retrying. Last checked 2 min ago.", tone: "error", reconnect: false })
   assert.equal(words({ enabled: false, error: "x" }).words, "Not listening.")
-  assert.deepEqual(words({ stopped: "not_admin" }), { words: "Stopped: this account may not read the agent feed. Sign in with one that may.", tone: "error", reconnect: true })
+  assert.deepEqual(words({ stopped: "not_admin" }), { words: "Stopped: this account doesn't have permission in this app. Sign in with another account.", tone: "error", reconnect: true })
   assert.equal(words({ stopped: "sign_in", enabled: false }).reconnect, true)
 })
 
@@ -225,12 +225,12 @@ test("a computer that does not know connect.status is said to run an older Every
   const old = connectedTo(studio, () => { throw { code: "unknown_method", message: 'No method "connect.status".', traceId: null, host: false } })
   await tick()
   const html = await render(machineList([studio.value], { m1: old.apps }), { UiCheckbox: checkbox })
-  assert.match(html, /Studio runs an older Everyplace\. Update it to manage its apps here\./)
+  assert.match(html, /Studio is running an older version of Everyplace\. Update Everyplace to manage its apps here\./)
   assert.doesNotMatch(html, /No method/)
 
   const slow = connectedTo(studio, () => { throw { code: "timeout", message: "timed out", traceId: null, host: false } })
   await tick()
   const other = await render(machineList([studio.value], { m1: slow.apps }), { UiCheckbox: checkbox })
-  assert.match(other, /Couldn&#39;t list the apps\. timed out/)
-  assert.doesNotMatch(other, /older Everyplace/)
+  assert.match(other, /Couldn&#39;t load connected apps\. timed out/)
+  assert.doesNotMatch(other, /older version of Everyplace/)
 })

@@ -187,7 +187,7 @@ onMounted(async () => {
           </p>
 
           <p v-if="already" role="status" class="text-muted">
-            {{ label }} already reads {{ host }}. Connecting again replaces that sign-in.
+            {{ label }} is already connected to {{ host }}. Connecting again replaces its sign-in.
           </p>
           <p v-else-if="readingFailure" role="alert" class="text-xs text-error">{{ readingFailure.message }}</p>
 

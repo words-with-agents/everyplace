@@ -16,8 +16,8 @@ const id = useId()
 const reasonId = `${id}-reason`
 const reason = computed(() => {
   const { label, status } = props.machine
-  if (status.state === "blocked") return `This browser is no longer paired with ${label}. Forget it and pair again to change its apps.`
-  if (!online.value) return apps.value ? `${label} is offline. Its apps can change once it answers again.` : `${label} is offline. Its apps show once it answers.`
+  if (status.state === "blocked") return `This browser is no longer paired with ${label}. Forget this computer and pair again to manage its apps.`
+  if (!online.value) return apps.value ? `${label} is offline. You can manage its apps once it's back online.` : `${label} is offline. Connected apps appear once it's back online.`
   return null
 })
 const confirming = ref<string | null>(null)
@@ -32,7 +32,7 @@ function connectTo(origin: string) {
 
 function add() {
   const origin = parseDropOrigin(address.value.trim())
-  addressError.value = origin ? "" : "Enter an app's address, such as https://drop.vitehub.dev, with nothing after the site name."
+  addressError.value = origin ? "" : "Enter a full app address, such as https://drop.vitehub.dev, with nothing after the site name."
   if (origin) connectTo(origin)
 }
 
@@ -44,21 +44,21 @@ async function confirmDisconnect(origin: string) {
 
 <template>
   <section :aria-labelledby="`${id}-title`" class="flex flex-col gap-2">
-    <h3 :id="`${id}-title`" class="text-xs text-muted">Apps</h3>
+    <h3 :id="`${id}-title`" class="text-xs text-muted">Connected apps</h3>
 
     <p v-if="!allowed" class="text-xs text-muted">
-      {{ machine.label }} was paired without permission to manage apps. To manage them here, run <code class="font-mono">everyplace link pair --drop</code> on it and open the link it prints.
+      {{ machine.label }} was paired without permission to manage apps. Run <code class="font-mono">everyplace link pair --drop</code> on that computer and open the link it prints.
     </p>
 
     <template v-else>
       <p v-if="reason" :id="reasonId" class="text-xs" :class="machine.status.state === 'blocked' ? 'text-error' : 'text-muted'">{{ reason }}</p>
-      <p v-else-if="failure?.code === 'unknown_method'" role="alert" class="text-xs text-muted">{{ machine.label }} runs an older Everyplace. Update it to manage its apps here.</p>
+      <p v-else-if="failure?.code === 'unknown_method'" role="alert" class="text-xs text-muted">{{ machine.label }} is running an older version of Everyplace. Update Everyplace to manage its apps here.</p>
       <div v-else-if="failure" class="flex items-center gap-2 text-xs">
-        <p role="alert" class="text-error">Couldn't list the apps. {{ failureWords(failure.code, failure.message) }}</p>
+        <p role="alert" class="text-error">Couldn't load connected apps. {{ failureWords(failure.code, failure.message) }}</p>
         <UiButton size="sm" variant="ghost" label="Retry" @click="refresh" />
       </div>
-      <p v-else-if="!apps" class="text-xs text-muted" aria-busy="true">Reading the apps on {{ machine.label }}</p>
-      <p v-else-if="!apps.length" class="text-xs text-muted">Not connected to any app yet.</p>
+      <p v-else-if="!apps" class="text-xs text-muted" aria-busy="true">Loading connected apps on {{ machine.label }}.</p>
+      <p v-else-if="!apps.length" class="text-xs text-muted">No apps connected yet.</p>
 
       <ul v-if="apps?.length" class="flex flex-col gap-2">
         <li v-for="app in apps" :key="app.origin" class="flex flex-col gap-2 rounded-lg border border-default p-3 text-xs">
@@ -71,10 +71,10 @@ async function confirmDisconnect(origin: string) {
               @click="confirming = app.origin"
             />
           </div>
-          <p class="text-muted">Reads the messages you send your agent from this app and wakes the sessions they name.</p>
+          <p class="text-muted">When listening, receives messages from this app and wakes the matching session.</p>
           <p :class="{ muted: 'text-muted', error: 'text-error', default: 'text-default' }[listening(app, ago).tone]">
             {{ listening(app, ago).words }}
-            <button v-if="listening(app, ago).reconnect && !reason" type="button" class="underline underline-offset-4 hover:text-highlighted" @click="connectTo(app.origin)">Connect again</button>
+            <button v-if="listening(app, ago).reconnect && !reason" type="button" class="underline underline-offset-4 hover:text-highlighted" @click="connectTo(app.origin)">Reconnect</button>
           </p>
 
           <label class="flex items-center gap-2">
@@ -99,7 +99,7 @@ async function confirmDisconnect(origin: string) {
           <p v-if="errors[app.origin]" role="alert" class="text-error">{{ errors[app.origin] }}</p>
 
           <div v-if="confirming === app.origin" role="group" :aria-label="`Disconnect ${app.origin}?`" class="flex flex-col gap-2 border-t border-default pt-2">
-            <p>{{ machine.label }} stops reading this app and forgets its sign-in. Connect again to undo.</p>
+            <p>{{ machine.label }} will stop listening to this app and forget its sign-in. You can connect it again later.</p>
             <div class="flex gap-2">
               <UiButton size="sm" color="error" label="Disconnect" @click="confirmDisconnect(app.origin)" />
               <UiButton size="sm" variant="ghost" label="Keep it" @click="confirming = null" />
