@@ -7,6 +7,7 @@ trap 'rm -rf "$stage"' EXIT
 mkdir "$stage/teleproxy-pilot"
 pnpm pack --pack-destination "$stage/teleproxy-pilot"
 npm pack ./node_modules/ai-protocols --offline --ignore-scripts --silent --pack-destination "$stage/teleproxy-pilot" >/dev/null
+npm pack ./node_modules/@everyplace/ai-recovery --offline --ignore-scripts --silent --pack-destination "$stage/teleproxy-pilot" >/dev/null
 npm pack ./node_modules/jose --offline --ignore-scripts --silent --pack-destination "$stage/teleproxy-pilot" >/dev/null
 cp scripts/run-smoke.sh "$stage/teleproxy-pilot/"
 cp -R launchd systemd "$stage/teleproxy-pilot/"

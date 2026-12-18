@@ -1,0 +1,40 @@
+import assert from "node:assert/strict"
+import { test } from "node:test"
+import { aggregateUsage, claudeTokens, codexTokens, priceFor } from "@everyplace/ai-usage"
+
+test("Codex cache and reasoning tokens are subsets, Claude writes and reads are additional input", () => {
+  assert.deepEqual(codexTokens({ input_tokens: 8, cached_input_tokens: 10, output_tokens: 2, reasoning_output_tokens: 1 }),
+    { input: 0, cacheRead: 8, cacheWrite: 0, output: 2 })
+  assert.deepEqual(claudeTokens({ input_tokens: 2, cache_creation_input_tokens: 3, cache_read_input_tokens: 5, output_tokens: -1 }),
+    { input: 2, cacheRead: 5, cacheWrite: 3, output: 0 })
+  assert.equal(priceFor("constructor"), null)
+})
+
+const record = {
+  source: "claude", actor: "human", session: "s1", run: "r1", project: "demo", pr: "p1",
+  model: "claude-sonnet-4-5", id: "m1", tokens: { input: 1e6, cacheRead: 2e6, cacheWrite: 1e6, output: 1 },
+}
+
+test("replayed messages use the largest counts once per session, distinct sessions count separately", () => {
+  const events = [record, { ...record, tokens: { ...record.tokens, output: 100000 } }, { ...record, session: "s2", costUsd: 0 }]
+  const [total] = aggregateUsage(events)
+  assert.equal(total.calls, 2)
+  assert.equal(total.totalTokens, 8100001)
+  assert.equal(total.cacheHitRate, 0.5)
+  assert.equal(total.estimatedUsd, 8.85)
+  assert.equal(total.measuredUsd, 0)
+  assert.equal(total.unpricedTokens, 0)
+  assert.equal(aggregateUsage(events, { groupBy: "session" }).length, 2)
+  for (const groupBy of ["actor", "project", "run", "pr"]) assert.equal(aggregateUsage(events, { groupBy })[0].key, record[groupBy])
+})
+
+test("missing attribution and unpriced costs are explicit, a measured zero wins over estimation", () => {
+  const [row] = aggregateUsage([{ ...record, actor: null, model: "future-model" }])
+  assert.equal(row.key, "unknown")
+  assert.equal(row.measuredUsd, null)
+  assert.equal(row.estimatedUsd, null)
+  assert.equal(row.unpricedTokens, 4000001)
+  const [charged] = aggregateUsage([record, { ...record, costUsd: 0 }])
+  assert.equal(charged.measuredUsd, 0)
+  assert.equal(charged.estimatedUsd, null)
+})

@@ -2,6 +2,8 @@ import { spawn } from "node:child_process"
 import { once } from "node:events"
 import { appendFileSync, mkdirSync } from "node:fs"
 import { dirname, join } from "node:path"
+import { availableThread, threadBinding } from "./automation.mjs"
+import { hash } from "./files.mjs"
 import { parseThread, t3Environment } from "./t3-threads.mjs"
 import { sendMessage, showThread } from "./recovery-t3.mjs"
 
@@ -76,19 +78,32 @@ export async function resolveSession(id, options) {
     if (view?.threadId !== thread) {
       throw Object.assign(new Error("Could not verify the T3 thread"), { code: "t3_lookup_failed", session: id })
     }
-    return { tool: "t3", id: `t3:${thread}`, thread, t3, busy: Boolean(view.activeRunId) }
+    if (options.reuse && !availableThread(view, thread, { allowActive: true })) return null
+    const binding = options.reuse && threadBinding(view)
+    if (options.binding && options.binding !== binding) return null
+    return { ...(binding && { binding }), tool: "t3", id: `t3:${thread}`, thread, t3, busy: Boolean(view.activeRunId) }
   }
   if (!/^(claude|codex):/.test(id)) return null
   await options.sessions.list({ limit: Number.MAX_SAFE_INTEGER })
   const session = options.sessions.entry(id)
-  return session ? { tool: session.tool, id } : null
+  if (options.reuse && session?.t3) {
+    if (!session.t3.current) return null
+    return resolveSession("t3:" + session.t3.threadId, options)
+  }
+  if (!session) return null
+  const binding = options.reuse && hash(JSON.stringify([session.tool, session.folder, session.path]))
+  if (options.binding && options.binding !== binding) return null
+  return { tool: session.tool, id, ...(binding && { binding }) }
 }
+
+// The sender refuses these before it starts anything, so the wake was not sent.
+const NOT_SENT = new Set(["host:session_busy", "host:session_unknown", "host:send_unsupported"])
 
 async function send(session, event, options) {
   const text = wakeText(event)
   if (session.tool === "t3") {
     const out = sendMessage({ t3: session.t3, dir: options.t3Dir, thread: session.thread, text })
-    if (out.timedOut) return "uncertain"
+    if (out.timedOut || (options.reuse && out.uncertain)) return "uncertain"
     if (!out.ok) throw new Error("T3 did not take the message")
     return session.busy ? "queued" : "delivered"
   }
@@ -119,17 +134,24 @@ export async function deliver(event, options) {
   for (let attempt = 0; attempt < attempts; attempt++) {
     if (attempt) await sleep(delays[Math.min(attempt, delays.length) - 1])
     try {
-      session ??= await resolveSession(id, { ...options, dropId: event.dropId })
+      // A reused session is checked again before each try: the thread may have started waiting for an answer.
+      if (!session || options.reuse) session = await resolveSession(id, { ...options, dropId: event.dropId })
       if (!session) return { status: "gone", via: null, session: id }
       id = session.id
-      const outcome = await send(session, event, options)
-      if (outcome !== "uncertain") return { status: outcome, via: session.tool, session: id }
+      // Drop retries known non-sends. Keep the route until the active run finishes.
+      if (options.reuse && session.busy) return { status: "failed", via: session.tool, session: id }
+      const outcome = await send(session, event, options).catch(error => {
+        if (!options.reuse || session.tool === "t3" || NOT_SENT.has(error.code)) throw error
+        return "uncertain"
+      })
+      if (outcome !== "uncertain") return { status: outcome, via: session.tool, session: id, ...(session.binding && { binding: session.binding }) }
       // An unconfirmed wake may already have arrived. Don't submit it twice.
       status = outcome
-      reason = session.tool === "t3" ? "t3_send_timeout" : "receipt_unknown"
+      reason = session.tool === "t3" && !options.reuse ? "t3_send_timeout" : "receipt_unknown"
       break
     } catch (error) {
-      if (error.code === "host:session_unknown") return { status: "gone", via: session.tool, session: id }
+      // A reused route to a session that can no longer take messages would keep failing.
+      if (error.code === "host:session_unknown" || (options.reuse && error.code === "host:send_unsupported")) return { status: "gone", via: session.tool, session: id }
       reason = error.code ?? "send_failed"
       if (reason === "t3_lookup_failed") id = error.session
     }
