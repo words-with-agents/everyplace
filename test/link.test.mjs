@@ -213,18 +213,76 @@ test("a session followed again reads its transcript from where the last follow s
   const old = ["Count the files in the demo folder", "I will list them.", "", "There are 3 files."]
 
   await followed(async () => assert.deepEqual(await texts(), old))
+  assert.deepEqual(resume.mock.calls[0].arguments[1], { from: "end" })
+  // Each later follow is one read, from the position the last one left.
+  const warm = async (expected) => {
+    resume.mock.resetCalls()
+    await followed(async () => assert.deepEqual(await texts(), expected))
+    assert.deepEqual(resume.mock.calls.map(call => typeof call.arguments[1].position), ["string"])
+  }
   appendFileSync(claude, claudeLine("u2", "a2", 4, "user", "And the folders?"))
-  await followed(async () => assert.deepEqual(await texts(), [...old, "And the folders?"]))
-  const [cold, warm] = resume.mock.calls.map(call => call.arguments[1]?.position)
-  assert.equal(cold, undefined)
-  assert.equal(typeof warm, "string")
+  await warm([...old, "And the folders?"])
 
   // A transcript rewritten since the last read, longer or shorter, is read again from the top.
   writeFileSync(claude, readFileSync(claude, "utf8").replaceAll("demo folder", "other folder") + claudeLine("a3", "u2", 5, "assistant", "There are 2 folders."))
-  await followed(async () => assert.deepEqual(await texts(), ["Count the files in the other folder", ...old.slice(1), "And the folders?", "There are 2 folders."]))
+  await warm(["Count the files in the other folder", ...old.slice(1), "And the folders?", "There are 2 folders."])
   writeFileSync(claude, claudeLine("u1", null, 6, "user", "Start over"))
-  await followed(async () => assert.deepEqual(await texts(), ["Start over"]))
-  assert.equal(resume.mock.calls.length, 4)
+  await warm(["Start over"])
+})
+
+test("a first follow starts at the end of the transcript, and a snapshot then reads all of it once", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-link-end-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const { env, where, claude, claudeLine } = fixtures(root)
+  const sources = sessionSources(env, where)
+  const source = Object.getPrototypeOf(sources.claude)
+  const read = source.resume
+  // The transcript gains a line while the snapshot reads it from the top.
+  const resume = t.mock.method(source, "resume", async function (path, options) {
+    const result = await read.call(this, path, options)
+    if (!options) appendFileSync(claude, claudeLine("a4", "a3", 6, "assistant", "And 1 link."))
+    return result
+  })
+  const events = createEventLog()
+  const sessions = createSessions({ sources, events, recorder: createSpanRecorder({ sink() {} }), logger: quiet, t3Dir: join(where.home, ".t3"), sendable: () => null })
+  t.after(() => sessions.close())
+  const id = `claude:${CLAUDE_ID}`
+  const appended = []
+  events.subscribe(`session:${id}`, event => appended.push(event.data.message.text))
+  const seen = []
+  const hour = new Date(Date.now() - 60 * 60_000)
+  utimesSync(claude, hour, hour)
+
+  const following = await sessions.follow(id, { see: (message) => { seen.push(message.text) } }, { since: Date.now() - 1000 })
+  t.after(() => following.stop())
+  assert.deepEqual(resume.mock.calls[0].arguments[1], { from: "end" })
+  assert.deepEqual((await resume.mock.calls[0].result).messages, [])
+  appendFileSync(claude, claudeLine("u2", "a2", 4, "user", "And the folders?"))
+  await following.settle()
+  assert.deepEqual(seen, ["And the folders?"])
+  assert.ok(resume.mock.calls.every(call => call.arguments[1]), "no read from the top")
+
+  appendFileSync(claude, claudeLine("a3", "u2", 5, "assistant", "There are 2 folders."))
+  const snapshot = await sessions.snapshot(`session:${id}`, {})
+  const late = ["And the folders?", "There are 2 folders.", "And 1 link."]
+  assert.deepEqual(snapshot.data.messages.map(message => message.text), ["Count the files in the demo folder", "I will list them.", "", "There are 3 files.", ...late])
+  assert.deepEqual([seen, appended, snapshot.seq], [late, late, 3])
+})
+
+test("listing the Claude Code and Codex transcripts leaves the event loop free", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-link-files-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const { env, where } = fixtures(root)
+  for (const [tool, source] of Object.entries(sessionSources(env, where)).slice(0, 2)) {
+    let turns = 0
+    let done = false
+    const turn = () => done || setImmediate(() => { turns += 1; turn() })
+    const listing = source.files()
+    turn()
+    assert.equal((await listing).length, 1)
+    done = true
+    assert.ok(turns > 0, `${tool} listed its files in one go`)
+  }
 })
 
 test("a cold follow with since replays messages appended while the transcript was being read", async (t) => {
