@@ -5,18 +5,30 @@
 // nothing until the pairings stored in the frame are read, so a paired frame never reports `unpaired` first.
 import { useEventListener, useResizeObserver } from "@vueuse/core"
 import { embedOrigins } from "../../../../shared/link-embed"
-import { findSession } from "../../../utils/link-resume"
+import { asksById, findSession } from "../../../utils/link-resume"
+import type { SessionItem } from "../../../composables/useLinkMachines"
 import { holdPairing } from "../../../utils/link-pairing"
 import { failureWords, followsNewest, networkAccessNote } from "../../../utils/link-status"
 import LinkLive from "./LinkLive.vue"
 
 const { session: query } = useRoute().query
 const asked = typeof query === "string" ? query : ""
-const { machines, ready, selected, selectedId, pairing, networkAccess, load, forget } = useLinkMachines()
+const { machines, ready, selected, selectedId, pairing, networkAccess, load, forget, request } = useLinkMachines()
 const { sessions, cachedAt, error, loading, refresh } = useLinkSessionList()
 onMounted(() => void load())
 
-const session = computed(() => findSession(sessions.value, asked))
+// The list holds the newest sessions only, so an older one is asked for by id before the frame calls it
+// gone. A machine too old to know `ids` answers with its list, which leaves the session unfound. A failed
+// lookup keeps the frame working until the list refreshes and it asks again.
+const looked = ref<{ machineId: string, session: SessionItem | null } | null>(null)
+watch([cachedAt, selectedId], async ([at, machineId]) => {
+  if (at === null || !machineId || !asksById(asked) || findSession(sessions.value, asked)) return
+  const answer = await request<{ sessions: SessionItem[] }>(machineId, "sessions.list", { ids: [asked] }).catch(() => null)
+  if (answer && machineId === selectedId.value) looked.value = { machineId, session: findSession(answer.result.sessions, asked) }
+}, { immediate: true })
+const lookedUp = computed(() => looked.value?.machineId === selectedId.value ? looked.value : null)
+
+const session = computed(() => findSession(sessions.value, asked) ?? lookedUp.value?.session ?? null)
 const matchedId = computed(() => session.value ? selectedId.value : null)
 const sessionId = computed(() => session.value?.id)
 const target = computed(() => matchedId.value && sessionId.value ? { machineId: matchedId.value, sessionId: sessionId.value } : null)
@@ -25,7 +37,7 @@ const state = computed(() => {
   if (!machines.value.length || status.value === "blocked") return "unpaired"
   if (status.value !== "open") return "working"
   if (target.value) return "live"
-  return cachedAt.value !== null && !error.value ? "gone" : "working"
+  return cachedAt.value !== null && !error.value && (lookedUp.value || !asksById(asked)) ? "gone" : "working"
 })
 const heard = computed(() => {
   const at = selected.value?.lastAnsweredAt
