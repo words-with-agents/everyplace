@@ -84,7 +84,8 @@ export const peerUid = { linux: procUid, darwin: lsofUid }[process.platform] ?? 
  * `peerUid` finds who owns the client socket, which must be `uid`, the user running serve.
  */
 export function connectPage({ where, port, machine, logger, now = Date.now, uid = process.getuid?.(), peerUid: lookUp = peerUid }) {
-  const hosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`])
+  // Only the address serve is bound to: `localhost` can also resolve to ::1, where another program may be listening.
+  const host127 = `127.0.0.1:${port}`
   const redirect = new URL(`http://127.0.0.1:${port}${CALLBACK_PATH}`)
   // A token is its own record, signed with a secret of this process, so pages other sites open can't push one out.
   // Only spent tokens are kept, until they expire.
@@ -179,12 +180,14 @@ export function connectPage({ where, port, machine, logger, now = Date.now, uid 
     if (owner === null) return page(403, "Not here", "<p>Everyplace cannot check who opened this page on this system, so it connects nothing here. Run <code>everyplace drop connect</code> in a terminal instead.</p>")
     if (owner !== uid) return page(403, "Not here", "<p>Only the person who runs Everyplace on this computer can open this page.</p>")
     const host = headers.host ?? ""
-    if (!hosts.has(host)) return page(421, "Not here", `<p>Open this page at http://127.0.0.1:${port}${CONNECT_PATH}.</p>`)
+    if (host !== host127) return page(421, "Not here", `<p>Open this page at http://127.0.0.1:${port}${CONNECT_PATH}.</p>`)
     const address = URL.parse(url, `http://${host}`)
     if (!address) return page(400, "Not found", "")
     if (address.pathname === CONNECT_PATH && method === "GET") {
       try {
-        return ask(parseDropOrigin(address.searchParams.get("origin")))
+        const origin = parseDropOrigin(address.searchParams.get("origin"))
+        if (/[^a-z0-9.:[\]-]/i.test(new URL(origin).host)) throw new Error("That is not a Drop address.")
+        return ask(origin)
       } catch (error) {
         return page(400, "Not connected", `<p>${escape(error.message)} Open Connect from your Drop's Agents page.</p>`)
       }

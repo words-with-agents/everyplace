@@ -331,7 +331,7 @@ test("the loopback page answers only this computer at its own address, and sets 
     assert.equal(answered.status, 403, `peer ${peer}`)
     assert.doesNotMatch(answered.body, /name="token"/)
   }
-  for (const host of [`evil.example:${port}`, "127.0.0.1", `127.0.0.1:${port + 1}`, "drop.example"]) {
+  for (const host of [`evil.example:${port}`, "127.0.0.1", `127.0.0.1:${port + 1}`, "drop.example", `localhost:${port}`, `[::1]:${port}`]) {
     const shown = await hit(port, { path: "/drop/connect?origin=https%3A%2F%2Fdrop.example", host })
     assert.equal(shown.status, 421, `host ${host}`)
     assert.doesNotMatch(shown.text, /name="token"/)
@@ -339,7 +339,11 @@ test("the loopback page answers only this computer at its own address, and sets 
   const hostless = await hit(port, { path: "/drop/connect?origin=https%3A%2F%2Fdrop.example", host: null })
   assert.equal(hostless.status, 400, "Node refuses a request with no Host")
   assert.doesNotMatch(hostless.text, /name="token"/)
-  assert.equal((await hit(port, { path: "/drop/connect?origin=https%3A%2F%2Fdrop.example", host: `localhost:${port}` })).status, 200)
+  for (const odd of ["https://x;sandbox", "https://x,y", "https://x'y"]) {
+    const refused = await ask(odd)
+    assert.equal(refused.status, 400, odd)
+    assert.doesNotMatch(refused.text, /name="token"/)
+  }
 
   const shown = await ask("https://drop.vitehub.dev")
   const csp = shown.headers["content-security-policy"]
