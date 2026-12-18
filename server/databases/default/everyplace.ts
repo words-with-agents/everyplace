@@ -18,7 +18,7 @@ import { type AnySQLiteColumn, blob, index, integer, primaryKey, sqliteTable, te
 
 /** A workspace belongs to one user. `revision` goes up on every item change, so a machine knows when to fetch. */
 export const everyplaceWorkspaces = sqliteTable(
-  "loadout_workspaces",
+  "everyplace_workspaces",
   {
     id: text("id").primaryKey(),
     userId: text("user_id").notNull(),
@@ -33,9 +33,9 @@ export const everyplaceWorkspaces = sqliteTable(
     createdAt: integer("created_at").notNull(),
   },
   (table) => [
-    uniqueIndex("loadout_workspaces_user_name_idx").on(table.userId, table.name),
-    uniqueIndex("loadout_workspaces_user_profile_idx").on(table.userId, table.importProfile),
-    index("loadout_workspaces_primary_machine_idx").on(table.primaryMachineId),
+    uniqueIndex("everyplace_workspaces_user_name_idx").on(table.userId, table.name),
+    uniqueIndex("everyplace_workspaces_user_profile_idx").on(table.userId, table.importProfile),
+    index("everyplace_workspaces_primary_machine_idx").on(table.primaryMachineId),
   ],
 )
 
@@ -47,7 +47,7 @@ export const connectionInventory = sqliteTable("connection_inventory", {
 
 /** Skills, connections, scripts and instructions. `version` goes up on each edit; a stale edit gets a 409. */
 export const everyplaceItems = sqliteTable(
-  "loadout_items",
+  "everyplace_items",
   {
     id: text("id").primaryKey(),
     workspaceId: text("workspace_id")
@@ -69,12 +69,12 @@ export const everyplaceItems = sqliteTable(
     version: integer("version").notNull().default(1),
     updatedAt: integer("updated_at").notNull(),
   },
-  (table) => [uniqueIndex("loadout_items_name_idx").on(table.workspaceId, table.kind, table.name)],
+  (table) => [uniqueIndex("everyplace_items_name_idx").on(table.workspaceId, table.kind, table.name)],
 )
 
 /** A paired computer. Only the SHA-256 of its token is stored. `revision` is -1 until it applies one. */
 export const everyplaceMachines = sqliteTable(
-  "loadout_machines",
+  "everyplace_machines",
   {
     id: text("id").primaryKey(),
     workspaceId: text("workspace_id")
@@ -121,7 +121,7 @@ export const everyplaceMachines = sqliteTable(
     setup: text("setup", { mode: "json" }).$type<InferOutput<typeof MachineSetup> & Pick<InferOutput<typeof SyncBody>, "memoryPressure">>(),
     createdAt: integer("created_at").notNull(),
   },
-  (table) => [index("loadout_machines_workspace_idx").on(table.workspaceId)],
+  (table) => [index("everyplace_machines_workspace_idx").on(table.workspaceId)],
 )
 
 export const computerJobs = sqliteTable("computer_jobs", {
@@ -131,7 +131,7 @@ export const computerJobs = sqliteTable("computer_jobs", {
   report: text("report", { mode: "json" }).$type<Omit<InferOutput<typeof JobReport>, "reportedAt">>(),
 })
 
-/** One row per automatic action. `subject` is a hash made on the computer. Rows follow `loadout_machines.actions_epoch`: clearing sharing deletes them and bumps it. */
+/** One row per automatic action. `subject` is a hash made on the computer. Rows follow `everyplace_machines.actions_epoch`: clearing sharing deletes them and bumps it. */
 export const computerActions = sqliteTable(
   "computer_actions",
   {
@@ -152,7 +152,7 @@ export const computerActions = sqliteTable(
 
 /** One-use pairing codes, stored as SHA-256. `usedAt` is set by the one request that claims it. */
 export const everyplacePairings = sqliteTable(
-  "loadout_pairings",
+  "everyplace_pairings",
   {
     skillsOnly: integer("skills_only", { mode: "boolean" }).notNull().default(false),
     codeHash: text("code_hash").primaryKey(),
@@ -162,11 +162,11 @@ export const everyplacePairings = sqliteTable(
     expiresAt: integer("expires_at").notNull(),
     usedAt: integer("used_at"),
   },
-  (table) => [index("loadout_pairings_workspace_idx").on(table.workspaceId)],
+  (table) => [index("everyplace_pairings_workspace_idx").on(table.workspaceId)],
 )
 
 export const everyplaceUsage = sqliteTable(
-  "loadout_usage",
+  "everyplace_usage",
   {
     machineId: text("machine_id")
       .notNull()
@@ -175,7 +175,7 @@ export const everyplaceUsage = sqliteTable(
     updatedAt: integer("updated_at").notNull(),
     rows: text("rows", { mode: "json" }).notNull().$type<InferOutput<typeof UsageBody>["rows"]>(),
   },
-  (table) => [primaryKey({ columns: [table.machineId, table.day] }), index("loadout_usage_day_idx").on(table.day)],
+  (table) => [primaryKey({ columns: [table.machineId, table.day] }), index("everyplace_usage_day_idx").on(table.day)],
 )
 
 export const everyplaceWorkflows = sqliteTable(

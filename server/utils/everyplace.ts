@@ -259,7 +259,7 @@ export async function setTargetDefault(db: Db, userId: string, workspaceId: stri
     inArray(everyplaceItems.kind, ["skill", "connection"]))
   const changed = await db.update(everyplaceItems).set({
     targetDefaults: sql`json_set(coalesce(target_defaults, '{}'), ${"$." + agent}, json(${JSON.stringify(enabled)}))`,
-  }).where(and(match, sql`(SELECT count(*) FROM loadout_items WHERE ${match}) = ${itemIds.length}`)).returning({ id: everyplaceItems.id })
+  }).where(and(match, sql`(SELECT count(*) FROM everyplace_items WHERE ${match}) = ${itemIds.length}`)).returning({ id: everyplaceItems.id })
   if (!changed.length) throw notFound()
   return workspaceRevision(db, userId, workspaceId)
 }
@@ -533,7 +533,7 @@ export async function requestSync(db: Db, userId: string, workspaceId: string) {
 async function keepInstructionsOff(db: Db, workspaceId: string, itemId: string, machineId?: string) {
   const off = sql`
     WITH instructions AS (
-      SELECT id, opt_in FROM loadout_items WHERE workspace_id = ${workspaceId} AND kind = 'instruction' AND id <> ${itemId}
+      SELECT id, opt_in FROM everyplace_items WHERE workspace_id = ${workspaceId} AND kind = 'instruction' AND id <> ${itemId}
     ), shared_count AS (SELECT count(*) AS total FROM instructions WHERE NOT opt_in)
     SELECT exclusions.machine_id, exclusions.agent FROM skill_exclusions AS exclusions
       JOIN instructions ON instructions.id = exclusions.item_id CROSS JOIN shared_count

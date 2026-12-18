@@ -1,13 +1,17 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "631361ed-dc9f-4e2e-8ce1-a749f3feccb5",
+  "id": "b8f0c640-a22a-4b01-b884-443456103a47",
   "prevIds": [
-    "a4e5abbd-0515-4d7c-8bb0-ae76d106f720"
+    "00000000-0000-0000-0000-000000000000"
   ],
   "ddl": [
     {
       "name": "account",
+      "entityType": "tables"
+    },
+    {
+      "name": "computer_actions",
       "entityType": "tables"
     },
     {
@@ -27,19 +31,27 @@
       "entityType": "tables"
     },
     {
-      "name": "loadout_items",
+      "name": "direct_limitations",
       "entityType": "tables"
     },
     {
-      "name": "loadout_machines",
+      "name": "everyplace_items",
       "entityType": "tables"
     },
     {
-      "name": "loadout_pairings",
+      "name": "limitation_days",
       "entityType": "tables"
     },
     {
-      "name": "loadout_usage",
+      "name": "everyplace_machines",
+      "entityType": "tables"
+    },
+    {
+      "name": "everyplace_pairings",
+      "entityType": "tables"
+    },
+    {
+      "name": "everyplace_usage",
       "entityType": "tables"
     },
     {
@@ -47,7 +59,7 @@
       "entityType": "tables"
     },
     {
-      "name": "loadout_workspaces",
+      "name": "everyplace_workspaces",
       "entityType": "tables"
     },
     {
@@ -111,6 +123,10 @@
       "entityType": "tables"
     },
     {
+      "name": "skill_activity",
+      "entityType": "tables"
+    },
+    {
       "name": "skill_exclusions",
       "entityType": "tables"
     },
@@ -164,6 +180,14 @@
     },
     {
       "name": "vitehub_comment_threads",
+      "entityType": "tables"
+    },
+    {
+      "name": "webhook_deliveries",
+      "entityType": "tables"
+    },
+    {
+      "name": "webhooks",
       "entityType": "tables"
     },
     {
@@ -291,6 +315,116 @@
       "name": "updated_at",
       "type": "integer",
       "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "computer_actions",
+      "name": "machine_id",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "computer_actions",
+      "name": "id",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "computer_actions",
+      "name": "at",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "computer_actions",
+      "name": "kind",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "computer_actions",
+      "name": "actor",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "computer_actions",
+      "name": "subject_kind",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "computer_actions",
+      "name": "subject",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "computer_actions",
+      "name": "cause",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "computer_actions",
+      "name": "outcome",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "computer_actions",
+      "name": "parent_id",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "computer_actions",
+      "name": "project",
+      "type": "text",
+      "notNull": false,
       "autoincrement": false,
       "default": null,
       "generated": null,
@@ -487,9 +621,9 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_items",
+      "table": "direct_limitations",
       "name": "id",
-      "type": "text",
+      "type": "integer",
       "notNull": false,
       "autoincrement": false,
       "default": null,
@@ -497,7 +631,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_items",
+      "table": "direct_limitations",
       "name": "workspace_id",
       "type": "text",
       "notNull": true,
@@ -507,7 +641,57 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_items",
+      "table": "direct_limitations",
+      "name": "at",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "direct_limitations",
+      "name": "report",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "direct_limitations",
+      "name": "contributed",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": "false",
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "everyplace_items",
+      "name": "id",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "everyplace_items",
+      "name": "workspace_id",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "everyplace_items",
       "name": "kind",
       "type": "text",
       "notNull": true,
@@ -517,7 +701,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_items",
+      "table": "everyplace_items",
       "name": "name",
       "type": "text",
       "notNull": true,
@@ -527,7 +711,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_items",
+      "table": "everyplace_items",
       "name": "body",
       "type": "text",
       "notNull": true,
@@ -537,7 +721,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_items",
+      "table": "everyplace_items",
       "name": "files",
       "type": "text",
       "notNull": false,
@@ -547,7 +731,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_items",
+      "table": "everyplace_items",
       "name": "digest",
       "type": "text",
       "notNull": false,
@@ -557,7 +741,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_items",
+      "table": "everyplace_items",
       "name": "publisher",
       "type": "text",
       "notNull": false,
@@ -567,7 +751,17 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_items",
+      "table": "everyplace_items",
+      "name": "authorship",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "everyplace_items",
       "name": "grant_id",
       "type": "text",
       "notNull": false,
@@ -577,7 +771,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_items",
+      "table": "everyplace_items",
       "name": "following",
       "type": "integer",
       "notNull": true,
@@ -587,7 +781,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_items",
+      "table": "everyplace_items",
       "name": "target_defaults",
       "type": "text",
       "notNull": false,
@@ -597,7 +791,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_items",
+      "table": "everyplace_items",
       "name": "opt_in",
       "type": "integer",
       "notNull": true,
@@ -607,7 +801,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_items",
+      "table": "everyplace_items",
       "name": "read_preference",
       "type": "text",
       "notNull": false,
@@ -617,7 +811,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_items",
+      "table": "everyplace_items",
       "name": "source",
       "type": "text",
       "notNull": true,
@@ -627,7 +821,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_items",
+      "table": "everyplace_items",
       "name": "version",
       "type": "integer",
       "notNull": true,
@@ -637,7 +831,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_items",
+      "table": "everyplace_items",
       "name": "updated_at",
       "type": "integer",
       "notNull": true,
@@ -647,7 +841,47 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_machines",
+      "table": "limitation_days",
+      "name": "machine_id",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "limitation_days",
+      "name": "day",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "limitation_days",
+      "name": "updated_at",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "limitation_days",
+      "name": "rows",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "everyplace_machines",
       "name": "id",
       "type": "text",
       "notNull": false,
@@ -657,7 +891,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_machines",
+      "table": "everyplace_machines",
       "name": "workspace_id",
       "type": "text",
       "notNull": true,
@@ -667,7 +901,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_machines",
+      "table": "everyplace_machines",
       "name": "name",
       "type": "text",
       "notNull": true,
@@ -677,7 +911,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_machines",
+      "table": "everyplace_machines",
       "name": "icon",
       "type": "text",
       "notNull": false,
@@ -687,7 +921,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_machines",
+      "table": "everyplace_machines",
       "name": "activity_epoch",
       "type": "integer",
       "notNull": true,
@@ -697,7 +931,17 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_machines",
+      "table": "everyplace_machines",
+      "name": "actions_epoch",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": "0",
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "everyplace_machines",
       "name": "token_hash",
       "type": "text",
       "notNull": true,
@@ -707,7 +951,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_machines",
+      "table": "everyplace_machines",
       "name": "last_seen",
       "type": "integer",
       "notNull": true,
@@ -717,7 +961,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_machines",
+      "table": "everyplace_machines",
       "name": "revision",
       "type": "integer",
       "notNull": true,
@@ -727,7 +971,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_machines",
+      "table": "everyplace_machines",
       "name": "skills_only",
       "type": "integer",
       "notNull": true,
@@ -737,7 +981,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_machines",
+      "table": "everyplace_machines",
       "name": "skill_files",
       "type": "integer",
       "notNull": true,
@@ -747,7 +991,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_machines",
+      "table": "everyplace_machines",
       "name": "skill_targets",
       "type": "integer",
       "notNull": true,
@@ -757,7 +1001,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_machines",
+      "table": "everyplace_machines",
       "name": "connection_targets",
       "type": "integer",
       "notNull": true,
@@ -767,7 +1011,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_machines",
+      "table": "everyplace_machines",
       "name": "conflict",
       "type": "integer",
       "notNull": true,
@@ -777,7 +1021,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_machines",
+      "table": "everyplace_machines",
       "name": "disk_free",
       "type": "integer",
       "notNull": false,
@@ -787,7 +1031,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_machines",
+      "table": "everyplace_machines",
       "name": "memory_free",
       "type": "integer",
       "notNull": false,
@@ -797,7 +1041,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_machines",
+      "table": "everyplace_machines",
       "name": "doctor",
       "type": "text",
       "notNull": false,
@@ -807,7 +1051,37 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_machines",
+      "table": "everyplace_machines",
+      "name": "claude_fallback",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "everyplace_machines",
+      "name": "claude_fallback_revision",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": "0",
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "everyplace_machines",
+      "name": "claude_fallback_device_edits",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": "false",
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "everyplace_machines",
       "name": "proxy_endpoint",
       "type": "text",
       "notNull": false,
@@ -817,7 +1091,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_machines",
+      "table": "everyplace_machines",
       "name": "discovery_id",
       "type": "text",
       "notNull": false,
@@ -827,7 +1101,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_machines",
+      "table": "everyplace_machines",
       "name": "tailscale",
       "type": "text",
       "notNull": false,
@@ -837,7 +1111,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_machines",
+      "table": "everyplace_machines",
       "name": "jobs",
       "type": "text",
       "notNull": true,
@@ -847,7 +1121,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_machines",
+      "table": "everyplace_machines",
       "name": "model_report",
       "type": "text",
       "notNull": false,
@@ -857,7 +1131,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_machines",
+      "table": "everyplace_machines",
       "name": "agent_files",
       "type": "text",
       "notNull": false,
@@ -867,7 +1141,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_machines",
+      "table": "everyplace_machines",
       "name": "setup",
       "type": "text",
       "notNull": false,
@@ -877,7 +1151,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_machines",
+      "table": "everyplace_machines",
       "name": "created_at",
       "type": "integer",
       "notNull": true,
@@ -887,7 +1161,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_pairings",
+      "table": "everyplace_pairings",
       "name": "skills_only",
       "type": "integer",
       "notNull": true,
@@ -897,7 +1171,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_pairings",
+      "table": "everyplace_pairings",
       "name": "code_hash",
       "type": "text",
       "notNull": false,
@@ -907,7 +1181,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_pairings",
+      "table": "everyplace_pairings",
       "name": "workspace_id",
       "type": "text",
       "notNull": true,
@@ -917,7 +1191,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_pairings",
+      "table": "everyplace_pairings",
       "name": "expires_at",
       "type": "integer",
       "notNull": true,
@@ -927,7 +1201,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_pairings",
+      "table": "everyplace_pairings",
       "name": "used_at",
       "type": "integer",
       "notNull": false,
@@ -937,7 +1211,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_usage",
+      "table": "everyplace_usage",
       "name": "machine_id",
       "type": "text",
       "notNull": true,
@@ -947,7 +1221,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_usage",
+      "table": "everyplace_usage",
       "name": "day",
       "type": "text",
       "notNull": true,
@@ -957,7 +1231,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_usage",
+      "table": "everyplace_usage",
       "name": "updated_at",
       "type": "integer",
       "notNull": true,
@@ -967,7 +1241,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_usage",
+      "table": "everyplace_usage",
       "name": "rows",
       "type": "text",
       "notNull": true,
@@ -1017,7 +1291,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_workspaces",
+      "table": "everyplace_workspaces",
       "name": "id",
       "type": "text",
       "notNull": false,
@@ -1027,7 +1301,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_workspaces",
+      "table": "everyplace_workspaces",
       "name": "user_id",
       "type": "text",
       "notNull": true,
@@ -1037,7 +1311,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_workspaces",
+      "table": "everyplace_workspaces",
       "name": "model_rules",
       "type": "text",
       "notNull": false,
@@ -1047,7 +1321,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_workspaces",
+      "table": "everyplace_workspaces",
       "name": "primary_machine_id",
       "type": "text",
       "notNull": false,
@@ -1057,7 +1331,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_workspaces",
+      "table": "everyplace_workspaces",
       "name": "name",
       "type": "text",
       "notNull": true,
@@ -1067,7 +1341,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_workspaces",
+      "table": "everyplace_workspaces",
       "name": "logo",
       "type": "text",
       "notNull": false,
@@ -1077,7 +1351,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_workspaces",
+      "table": "everyplace_workspaces",
       "name": "import_profile",
       "type": "text",
       "notNull": true,
@@ -1087,7 +1361,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_workspaces",
+      "table": "everyplace_workspaces",
       "name": "revision",
       "type": "integer",
       "notNull": true,
@@ -1097,7 +1371,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_workspaces",
+      "table": "everyplace_workspaces",
       "name": "agent_access",
       "type": "text",
       "notNull": true,
@@ -1107,7 +1381,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_workspaces",
+      "table": "everyplace_workspaces",
       "name": "agent_usage_access",
       "type": "integer",
       "notNull": true,
@@ -1117,7 +1391,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_workspaces",
+      "table": "everyplace_workspaces",
       "name": "created_at",
       "type": "integer",
       "notNull": true,
@@ -2687,6 +2961,46 @@
       "entityType": "columns"
     },
     {
+      "table": "skill_activity",
+      "name": "id",
+      "type": "integer",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "skill_activity",
+      "name": "item_id",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "skill_activity",
+      "name": "version",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "skill_activity",
+      "name": "event",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
       "table": "skill_exclusions",
       "name": "machine_id",
       "type": "text",
@@ -2861,6 +3175,16 @@
       "name": "author",
       "type": "text",
       "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "skill_proposals",
+      "name": "authorship",
+      "type": "text",
+      "notNull": false,
       "autoincrement": false,
       "default": null,
       "generated": null,
@@ -3737,11 +4061,379 @@
       "entityType": "columns"
     },
     {
+      "table": "webhook_deliveries",
+      "name": "id",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "webhook_deliveries",
+      "name": "webhook_id",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "webhook_deliveries",
+      "name": "at",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "webhook_deliveries",
+      "name": "outcome",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "webhook_deliveries",
+      "name": "replay_key",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "webhook_deliveries",
+      "name": "payload",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "webhook_deliveries",
+      "name": "state",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "webhook_deliveries",
+      "name": "machine_id",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "webhook_deliveries",
+      "name": "claimed_at",
+      "type": "integer",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "webhook_deliveries",
+      "name": "finished_at",
+      "type": "integer",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "webhook_deliveries",
+      "name": "runner",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "webhook_deliveries",
+      "name": "session_id",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "webhook_deliveries",
+      "name": "detail",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "webhooks",
+      "name": "id",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "webhooks",
+      "name": "workspace_id",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "webhooks",
+      "name": "name",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "webhooks",
+      "name": "token_hash",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "webhooks",
+      "name": "enabled",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": "true",
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "webhooks",
+      "name": "signature",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "webhooks",
+      "name": "prompt",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "webhooks",
+      "name": "fields",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "webhooks",
+      "name": "provider",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "webhooks",
+      "name": "model",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "webhooks",
+      "name": "options",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "webhooks",
+      "name": "project",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "webhooks",
+      "name": "worktree_base",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "webhooks",
+      "name": "machine_id",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "webhooks",
+      "name": "any_computer",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": "false",
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "webhooks",
+      "name": "filters",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "webhooks",
+      "name": "replay_key",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "webhooks",
+      "name": "max_per_hour",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "webhooks",
+      "name": "max_age_seconds",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "webhooks",
+      "name": "created_at",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "webhooks",
+      "name": "schedule",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "webhooks",
+      "name": "next_run_at",
+      "type": "integer",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
       "table": "account",
       "name": "account_userId_idx",
       "columns": [
         {
           "value": "user_id",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
+      "table": "computer_actions",
+      "name": "computer_actions_machine_at_idx",
+      "columns": [
+        {
+          "value": "machine_id",
+          "isExpression": false
+        },
+        {
+          "value": "at",
           "isExpression": false
         }
       ],
@@ -3765,8 +4457,76 @@
       "entityType": "indexes"
     },
     {
-      "table": "loadout_items",
-      "name": "loadout_items_name_idx",
+      "table": "computer_sessions",
+      "name": "computer_sessions_machine_epoch_updated_idx",
+      "columns": [
+        {
+          "value": "machine_id",
+          "isExpression": false
+        },
+        {
+          "value": "epoch",
+          "isExpression": false
+        },
+        {
+          "value": "updated_at",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
+      "table": "direct_limitations",
+      "name": "direct_limitations_workspace_at_idx",
+      "columns": [
+        {
+          "value": "workspace_id",
+          "isExpression": false
+        },
+        {
+          "value": "at",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
+      "table": "direct_limitations",
+      "name": "direct_limitations_at_idx",
+      "columns": [
+        {
+          "value": "at",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
+      "table": "direct_limitations",
+      "name": "direct_limitations_contributed_at_idx",
+      "columns": [
+        {
+          "value": "at",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": "\"direct_limitations\".\"contributed\" = 1",
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
+      "table": "everyplace_items",
+      "name": "everyplace_items_name_idx",
       "columns": [
         {
           "value": "workspace_id",
@@ -3787,8 +4547,22 @@
       "entityType": "indexes"
     },
     {
-      "table": "loadout_machines",
-      "name": "loadout_machines_workspace_idx",
+      "table": "limitation_days",
+      "name": "limitation_days_day_idx",
+      "columns": [
+        {
+          "value": "day",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
+      "table": "everyplace_machines",
+      "name": "everyplace_machines_workspace_idx",
       "columns": [
         {
           "value": "workspace_id",
@@ -3801,8 +4575,8 @@
       "entityType": "indexes"
     },
     {
-      "table": "loadout_pairings",
-      "name": "loadout_pairings_workspace_idx",
+      "table": "everyplace_pairings",
+      "name": "everyplace_pairings_workspace_idx",
       "columns": [
         {
           "value": "workspace_id",
@@ -3815,8 +4589,8 @@
       "entityType": "indexes"
     },
     {
-      "table": "loadout_usage",
-      "name": "loadout_usage_day_idx",
+      "table": "everyplace_usage",
+      "name": "everyplace_usage_day_idx",
       "columns": [
         {
           "value": "day",
@@ -3843,8 +4617,8 @@
       "entityType": "indexes"
     },
     {
-      "table": "loadout_workspaces",
-      "name": "loadout_workspaces_user_name_idx",
+      "table": "everyplace_workspaces",
+      "name": "everyplace_workspaces_user_name_idx",
       "columns": [
         {
           "value": "user_id",
@@ -3861,8 +4635,8 @@
       "entityType": "indexes"
     },
     {
-      "table": "loadout_workspaces",
-      "name": "loadout_workspaces_user_profile_idx",
+      "table": "everyplace_workspaces",
+      "name": "everyplace_workspaces_user_profile_idx",
       "columns": [
         {
           "value": "user_id",
@@ -3874,6 +4648,20 @@
         }
       ],
       "isUnique": true,
+      "where": null,
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
+      "table": "everyplace_workspaces",
+      "name": "everyplace_workspaces_primary_machine_idx",
+      "columns": [
+        {
+          "value": "primary_machine_id",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
       "where": null,
       "origin": "manual",
       "entityType": "indexes"
@@ -4163,6 +4951,20 @@
       "entityType": "indexes"
     },
     {
+      "table": "organization_tokens",
+      "name": "organization_tokens_workspace_idx",
+      "columns": [
+        {
+          "value": "workspace_id",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
       "table": "passkey",
       "name": "passkey_userId_idx",
       "columns": [
@@ -4205,6 +5007,38 @@
       "entityType": "indexes"
     },
     {
+      "table": "skill_activity",
+      "name": "skill_activity_item",
+      "columns": [
+        {
+          "value": "item_id",
+          "isExpression": false
+        },
+        {
+          "value": "id",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
+      "table": "skill_exclusions",
+      "name": "skill_exclusions_item_idx",
+      "columns": [
+        {
+          "value": "item_id",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
       "table": "skill_grants",
       "name": "skill_recipient",
       "columns": [
@@ -4218,6 +5052,108 @@
         }
       ],
       "isUnique": true,
+      "where": null,
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
+      "table": "skill_grants",
+      "name": "skill_grants_email_member_idx",
+      "columns": [
+        {
+          "value": "email",
+          "isExpression": false
+        },
+        {
+          "value": "member_id",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
+      "table": "skill_grants",
+      "name": "skill_grants_member_idx",
+      "columns": [
+        {
+          "value": "member_id",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
+      "table": "skill_proposals",
+      "name": "skill_proposals_item_idx",
+      "columns": [
+        {
+          "value": "item_id",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
+      "table": "skill_proposals",
+      "name": "skill_proposals_grant_idx",
+      "columns": [
+        {
+          "value": "grant_id",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
+      "table": "skill_tokens",
+      "name": "skill_tokens_workspace_idx",
+      "columns": [
+        {
+          "value": "workspace_id",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
+      "table": "skill_tokens",
+      "name": "skill_tokens_item_idx",
+      "columns": [
+        {
+          "value": "item_id",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
+      "table": "teleproxy_actions",
+      "name": "teleproxy_actions_machine_idx",
+      "columns": [
+        {
+          "value": "machine_id",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
       "where": null,
       "origin": "manual",
       "entityType": "indexes"
@@ -4359,6 +5295,102 @@
       "entityType": "indexes"
     },
     {
+      "table": "webhook_deliveries",
+      "name": "webhook_deliveries_webhook_at_idx",
+      "columns": [
+        {
+          "value": "webhook_id",
+          "isExpression": false
+        },
+        {
+          "value": "at",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
+      "table": "webhook_deliveries",
+      "name": "webhook_deliveries_replay_idx",
+      "columns": [
+        {
+          "value": "webhook_id",
+          "isExpression": false
+        },
+        {
+          "value": "replay_key",
+          "isExpression": false
+        }
+      ],
+      "isUnique": true,
+      "where": "\"webhook_deliveries\".\"outcome\" = 'accepted' AND \"webhook_deliveries\".\"replay_key\" IS NOT NULL",
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
+      "table": "webhook_deliveries",
+      "name": "webhook_deliveries_pending_idx",
+      "columns": [
+        {
+          "value": "state",
+          "isExpression": false
+        },
+        {
+          "value": "at",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": "\"webhook_deliveries\".\"state\" IN ('queued', 'claimed')",
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
+      "table": "webhooks",
+      "name": "webhooks_workspace_idx",
+      "columns": [
+        {
+          "value": "workspace_id",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
+      "table": "webhooks",
+      "name": "webhooks_machine_idx",
+      "columns": [
+        {
+          "value": "machine_id",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
+      "table": "webhooks",
+      "name": "webhooks_next_run_idx",
+      "columns": [
+        {
+          "value": "next_run_at",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": "\"webhooks\".\"next_run_at\" IS NOT NULL",
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
       "table": "account",
       "name": "fk_account_user_id_user_id_fk",
       "columns": [
@@ -4374,12 +5406,27 @@
       "entityType": "fks"
     },
     {
-      "table": "computer_jobs",
-      "name": "fk_computer_jobs_machine_id_loadout_machines_id_fk",
+      "table": "computer_actions",
+      "name": "fk_computer_actions_machine_id_everyplace_machines_id_fk",
       "columns": [
         "machine_id"
       ],
-      "tableTo": "loadout_machines",
+      "tableTo": "everyplace_machines",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "nameExplicit": false,
+      "entityType": "fks"
+    },
+    {
+      "table": "computer_jobs",
+      "name": "fk_computer_jobs_machine_id_everyplace_machines_id_fk",
+      "columns": [
+        "machine_id"
+      ],
+      "tableTo": "everyplace_machines",
       "columnsTo": [
         "id"
       ],
@@ -4390,11 +5437,11 @@
     },
     {
       "table": "computer_sessions",
-      "name": "fk_computer_sessions_machine_id_loadout_machines_id_fk",
+      "name": "fk_computer_sessions_machine_id_everyplace_machines_id_fk",
       "columns": [
         "machine_id"
       ],
-      "tableTo": "loadout_machines",
+      "tableTo": "everyplace_machines",
       "columnsTo": [
         "id"
       ],
@@ -4405,11 +5452,11 @@
     },
     {
       "table": "connection_inventory",
-      "name": "fk_connection_inventory_workspace_id_loadout_workspaces_id_fk",
+      "name": "fk_connection_inventory_workspace_id_everyplace_workspaces_id_fk",
       "columns": [
         "workspace_id"
       ],
-      "tableTo": "loadout_workspaces",
+      "tableTo": "everyplace_workspaces",
       "columnsTo": [
         "id"
       ],
@@ -4434,12 +5481,12 @@
       "entityType": "fks"
     },
     {
-      "table": "loadout_items",
-      "name": "fk_loadout_items_workspace_id_loadout_workspaces_id_fk",
+      "table": "direct_limitations",
+      "name": "fk_direct_limitations_workspace_id_everyplace_workspaces_id_fk",
       "columns": [
         "workspace_id"
       ],
-      "tableTo": "loadout_workspaces",
+      "tableTo": "everyplace_workspaces",
       "columnsTo": [
         "id"
       ],
@@ -4449,8 +5496,23 @@
       "entityType": "fks"
     },
     {
-      "table": "loadout_items",
-      "name": "fk_loadout_items_grant_id_skill_grants_id_fk",
+      "table": "everyplace_items",
+      "name": "fk_everyplace_items_workspace_id_everyplace_workspaces_id_fk",
+      "columns": [
+        "workspace_id"
+      ],
+      "tableTo": "everyplace_workspaces",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "nameExplicit": false,
+      "entityType": "fks"
+    },
+    {
+      "table": "everyplace_items",
+      "name": "fk_everyplace_items_grant_id_skill_grants_id_fk",
       "columns": [
         "grant_id"
       ],
@@ -4464,42 +5526,57 @@
       "entityType": "fks"
     },
     {
-      "table": "loadout_machines",
-      "name": "fk_loadout_machines_workspace_id_loadout_workspaces_id_fk",
-      "columns": [
-        "workspace_id"
-      ],
-      "tableTo": "loadout_workspaces",
-      "columnsTo": [
-        "id"
-      ],
-      "onUpdate": "NO ACTION",
-      "onDelete": "CASCADE",
-      "nameExplicit": false,
-      "entityType": "fks"
-    },
-    {
-      "table": "loadout_pairings",
-      "name": "fk_loadout_pairings_workspace_id_loadout_workspaces_id_fk",
-      "columns": [
-        "workspace_id"
-      ],
-      "tableTo": "loadout_workspaces",
-      "columnsTo": [
-        "id"
-      ],
-      "onUpdate": "NO ACTION",
-      "onDelete": "CASCADE",
-      "nameExplicit": false,
-      "entityType": "fks"
-    },
-    {
-      "table": "loadout_usage",
-      "name": "fk_loadout_usage_machine_id_loadout_machines_id_fk",
+      "table": "limitation_days",
+      "name": "fk_limitation_days_machine_id_everyplace_machines_id_fk",
       "columns": [
         "machine_id"
       ],
-      "tableTo": "loadout_machines",
+      "tableTo": "everyplace_machines",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "nameExplicit": false,
+      "entityType": "fks"
+    },
+    {
+      "table": "everyplace_machines",
+      "name": "fk_everyplace_machines_workspace_id_everyplace_workspaces_id_fk",
+      "columns": [
+        "workspace_id"
+      ],
+      "tableTo": "everyplace_workspaces",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "nameExplicit": false,
+      "entityType": "fks"
+    },
+    {
+      "table": "everyplace_pairings",
+      "name": "fk_everyplace_pairings_workspace_id_everyplace_workspaces_id_fk",
+      "columns": [
+        "workspace_id"
+      ],
+      "tableTo": "everyplace_workspaces",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "nameExplicit": false,
+      "entityType": "fks"
+    },
+    {
+      "table": "everyplace_usage",
+      "name": "fk_everyplace_usage_machine_id_everyplace_machines_id_fk",
+      "columns": [
+        "machine_id"
+      ],
+      "tableTo": "everyplace_machines",
       "columnsTo": [
         "id"
       ],
@@ -4510,11 +5587,11 @@
     },
     {
       "table": "workflow_days",
-      "name": "fk_workflow_days_machine_id_loadout_machines_id_fk",
+      "name": "fk_workflow_days_machine_id_everyplace_machines_id_fk",
       "columns": [
         "machine_id"
       ],
-      "tableTo": "loadout_machines",
+      "tableTo": "everyplace_machines",
       "columnsTo": [
         "id"
       ],
@@ -4524,12 +5601,12 @@
       "entityType": "fks"
     },
     {
-      "table": "loadout_workspaces",
-      "name": "fk_loadout_workspaces_primary_machine_id_loadout_machines_id_fk",
+      "table": "everyplace_workspaces",
+      "name": "fk_everyplace_workspaces_primary_machine_id_everyplace_machines_id_fk",
       "columns": [
         "primary_machine_id"
       ],
-      "tableTo": "loadout_machines",
+      "tableTo": "everyplace_machines",
       "columnsTo": [
         "id"
       ],
@@ -4780,11 +5857,11 @@
     },
     {
       "table": "organization_tokens",
-      "name": "fk_organization_tokens_workspace_id_loadout_workspaces_id_fk",
+      "name": "fk_organization_tokens_workspace_id_everyplace_workspaces_id_fk",
       "columns": [
         "workspace_id"
       ],
-      "tableTo": "loadout_workspaces",
+      "tableTo": "everyplace_workspaces",
       "columnsTo": [
         "id"
       ],
@@ -4810,11 +5887,11 @@
     },
     {
       "table": "public_skills",
-      "name": "fk_public_skills_item_id_loadout_items_id_fk",
+      "name": "fk_public_skills_item_id_everyplace_items_id_fk",
       "columns": [
         "item_id"
       ],
-      "tableTo": "loadout_items",
+      "tableTo": "everyplace_items",
       "columnsTo": [
         "id"
       ],
@@ -4839,12 +5916,12 @@
       "entityType": "fks"
     },
     {
-      "table": "skill_exclusions",
-      "name": "fk_skill_exclusions_machine_id_loadout_machines_id_fk",
+      "table": "skill_activity",
+      "name": "fk_skill_activity_item_id_everyplace_items_id_fk",
       "columns": [
-        "machine_id"
+        "item_id"
       ],
-      "tableTo": "loadout_machines",
+      "tableTo": "everyplace_items",
       "columnsTo": [
         "id"
       ],
@@ -4855,11 +5932,26 @@
     },
     {
       "table": "skill_exclusions",
-      "name": "fk_skill_exclusions_item_id_loadout_items_id_fk",
+      "name": "fk_skill_exclusions_machine_id_everyplace_machines_id_fk",
+      "columns": [
+        "machine_id"
+      ],
+      "tableTo": "everyplace_machines",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "nameExplicit": false,
+      "entityType": "fks"
+    },
+    {
+      "table": "skill_exclusions",
+      "name": "fk_skill_exclusions_item_id_everyplace_items_id_fk",
       "columns": [
         "item_id"
       ],
-      "tableTo": "loadout_items",
+      "tableTo": "everyplace_items",
       "columnsTo": [
         "id"
       ],
@@ -4885,11 +5977,11 @@
     },
     {
       "table": "skill_grants",
-      "name": "fk_skill_grants_item_id_loadout_items_id_fk",
+      "name": "fk_skill_grants_item_id_everyplace_items_id_fk",
       "columns": [
         "item_id"
       ],
-      "tableTo": "loadout_items",
+      "tableTo": "everyplace_items",
       "columnsTo": [
         "id"
       ],
@@ -4900,11 +5992,11 @@
     },
     {
       "table": "skill_proposals",
-      "name": "fk_skill_proposals_item_id_loadout_items_id_fk",
+      "name": "fk_skill_proposals_item_id_everyplace_items_id_fk",
       "columns": [
         "item_id"
       ],
-      "tableTo": "loadout_items",
+      "tableTo": "everyplace_items",
       "columnsTo": [
         "id"
       ],
@@ -4930,11 +6022,11 @@
     },
     {
       "table": "skill_releases",
-      "name": "fk_skill_releases_item_id_loadout_items_id_fk",
+      "name": "fk_skill_releases_item_id_everyplace_items_id_fk",
       "columns": [
         "item_id"
       ],
-      "tableTo": "loadout_items",
+      "tableTo": "everyplace_items",
       "columnsTo": [
         "id"
       ],
@@ -4945,11 +6037,11 @@
     },
     {
       "table": "skill_tokens",
-      "name": "fk_skill_tokens_workspace_id_loadout_workspaces_id_fk",
+      "name": "fk_skill_tokens_workspace_id_everyplace_workspaces_id_fk",
       "columns": [
         "workspace_id"
       ],
-      "tableTo": "loadout_workspaces",
+      "tableTo": "everyplace_workspaces",
       "columnsTo": [
         "id"
       ],
@@ -4960,11 +6052,11 @@
     },
     {
       "table": "skill_tokens",
-      "name": "fk_skill_tokens_item_id_loadout_items_id_fk",
+      "name": "fk_skill_tokens_item_id_everyplace_items_id_fk",
       "columns": [
         "item_id"
       ],
-      "tableTo": "loadout_items",
+      "tableTo": "everyplace_items",
       "columnsTo": [
         "id"
       ],
@@ -4975,11 +6067,11 @@
     },
     {
       "table": "teleproxy_actions",
-      "name": "fk_teleproxy_actions_workspace_id_loadout_workspaces_id_fk",
+      "name": "fk_teleproxy_actions_workspace_id_everyplace_workspaces_id_fk",
       "columns": [
         "workspace_id"
       ],
-      "tableTo": "loadout_workspaces",
+      "tableTo": "everyplace_workspaces",
       "columnsTo": [
         "id"
       ],
@@ -4990,11 +6082,11 @@
     },
     {
       "table": "teleproxy_actions",
-      "name": "fk_teleproxy_actions_machine_id_loadout_machines_id_fk",
+      "name": "fk_teleproxy_actions_machine_id_everyplace_machines_id_fk",
       "columns": [
         "machine_id"
       ],
-      "tableTo": "loadout_machines",
+      "tableTo": "everyplace_machines",
       "columnsTo": [
         "id"
       ],
@@ -5005,11 +6097,11 @@
     },
     {
       "table": "teleproxy_readers",
-      "name": "fk_teleproxy_readers_workspace_id_loadout_workspaces_id_fk",
+      "name": "fk_teleproxy_readers_workspace_id_everyplace_workspaces_id_fk",
       "columns": [
         "workspace_id"
       ],
-      "tableTo": "loadout_workspaces",
+      "tableTo": "everyplace_workspaces",
       "columnsTo": [
         "id"
       ],
@@ -5020,11 +6112,11 @@
     },
     {
       "table": "teleproxy_reports",
-      "name": "fk_teleproxy_reports_machine_id_loadout_machines_id_fk",
+      "name": "fk_teleproxy_reports_machine_id_everyplace_machines_id_fk",
       "columns": [
         "machine_id"
       ],
-      "tableTo": "loadout_machines",
+      "tableTo": "everyplace_machines",
       "columnsTo": [
         "id"
       ],
@@ -5032,6 +6124,76 @@
       "onDelete": "CASCADE",
       "nameExplicit": false,
       "entityType": "fks"
+    },
+    {
+      "table": "webhook_deliveries",
+      "name": "fk_webhook_deliveries_webhook_id_webhooks_id_fk",
+      "columns": [
+        "webhook_id"
+      ],
+      "tableTo": "webhooks",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "nameExplicit": false,
+      "entityType": "fks"
+    },
+    {
+      "table": "webhook_deliveries",
+      "name": "fk_webhook_deliveries_machine_id_everyplace_machines_id_fk",
+      "columns": [
+        "machine_id"
+      ],
+      "tableTo": "everyplace_machines",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "SET NULL",
+      "nameExplicit": false,
+      "entityType": "fks"
+    },
+    {
+      "table": "webhooks",
+      "name": "fk_webhooks_workspace_id_everyplace_workspaces_id_fk",
+      "columns": [
+        "workspace_id"
+      ],
+      "tableTo": "everyplace_workspaces",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "nameExplicit": false,
+      "entityType": "fks"
+    },
+    {
+      "table": "webhooks",
+      "name": "fk_webhooks_machine_id_everyplace_machines_id_fk",
+      "columns": [
+        "machine_id"
+      ],
+      "tableTo": "everyplace_machines",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "SET NULL",
+      "nameExplicit": false,
+      "entityType": "fks"
+    },
+    {
+      "table": "computer_actions",
+      "name": "computer_actions_pk",
+      "columns": [
+        "machine_id",
+        "id"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
     },
     {
       "table": "computer_sessions",
@@ -5044,8 +6206,18 @@
       "entityType": "pks"
     },
     {
-      "table": "loadout_usage",
-      "name": "loadout_usage_pk",
+      "table": "limitation_days",
+      "name": "limitation_days_pk",
+      "columns": [
+        "machine_id",
+        "day"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "table": "everyplace_usage",
+      "name": "everyplace_usage_pk",
       "columns": [
         "machine_id",
         "day"
@@ -5131,8 +6303,8 @@
       "entityType": "pks"
     },
     {
-      "table": "loadout_items",
-      "name": "loadout_items_pk",
+      "table": "direct_limitations",
+      "name": "direct_limitations_pk",
       "columns": [
         "id"
       ],
@@ -5140,8 +6312,8 @@
       "entityType": "pks"
     },
     {
-      "table": "loadout_machines",
-      "name": "loadout_machines_pk",
+      "table": "everyplace_items",
+      "name": "everyplace_items_pk",
       "columns": [
         "id"
       ],
@@ -5149,8 +6321,17 @@
       "entityType": "pks"
     },
     {
-      "table": "loadout_pairings",
-      "name": "loadout_pairings_pk",
+      "table": "everyplace_machines",
+      "name": "everyplace_machines_pk",
+      "columns": [
+        "id"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "table": "everyplace_pairings",
+      "name": "everyplace_pairings_pk",
       "columns": [
         "code_hash"
       ],
@@ -5158,8 +6339,8 @@
       "entityType": "pks"
     },
     {
-      "table": "loadout_workspaces",
-      "name": "loadout_workspaces_pk",
+      "table": "everyplace_workspaces",
+      "name": "everyplace_workspaces_pk",
       "columns": [
         "id"
       ],
@@ -5302,6 +6483,15 @@
       "entityType": "pks"
     },
     {
+      "table": "skill_activity",
+      "name": "skill_activity_pk",
+      "columns": [
+        "id"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
       "table": "skill_grants",
       "name": "skill_grants_pk",
       "columns": [
@@ -5401,6 +6591,24 @@
       "entityType": "pks"
     },
     {
+      "table": "webhook_deliveries",
+      "name": "webhook_deliveries_pk",
+      "columns": [
+        "id"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "table": "webhooks",
+      "name": "webhooks_pk",
+      "columns": [
+        "id"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
       "table": "console_links",
       "name": "console_links_user_id_unique",
       "columns": [
@@ -5419,8 +6627,8 @@
       "entityType": "uniques"
     },
     {
-      "table": "loadout_items",
-      "name": "loadout_items_grant_id_unique",
+      "table": "everyplace_items",
+      "name": "everyplace_items_grant_id_unique",
       "columns": [
         "grant_id"
       ],
@@ -5428,8 +6636,8 @@
       "entityType": "uniques"
     },
     {
-      "table": "loadout_machines",
-      "name": "loadout_machines_token_hash_unique",
+      "table": "everyplace_machines",
+      "name": "everyplace_machines_token_hash_unique",
       "columns": [
         "token_hash"
       ],
@@ -5522,6 +6730,15 @@
       "name": "user_email_unique",
       "columns": [
         "email"
+      ],
+      "nameExplicit": false,
+      "entityType": "uniques"
+    },
+    {
+      "table": "webhooks",
+      "name": "webhooks_token_hash_unique",
+      "columns": [
+        "token_hash"
       ],
       "nameExplicit": false,
       "entityType": "uniques"

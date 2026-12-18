@@ -53,8 +53,8 @@ export default defineNuxtConfig({
     health: !hosted,
     database: hosted ? {
       driver: "cloudflare",
-      databaseName: "wwa-loadout",
-      databaseId: "3c1e7cc6-0763-40f5-bae7-2121d7f4ed9d",
+      databaseName: "everyplace",
+      databaseId: "3608b5c5-d00d-402e-aaae-39538c042ab9",
       migrateOnDeploy: true,
     } : {
       connection: { url: "file:.data/everyplace.db" },
@@ -95,7 +95,7 @@ export default defineNuxtConfig({
     })],
     cloudflare: {
       wrangler: {
-        name: "wwa-loadout",
+        name: "everyplace",
         workers_dev: false,
         observability: { enabled: true, head_sampling_rate: 1, logs: { enabled: true, invocation_logs: false } },
         preview_urls: false,

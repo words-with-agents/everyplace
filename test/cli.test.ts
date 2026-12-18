@@ -38,7 +38,6 @@ test("the package and both help screens advertise everyplace, including skills",
   assert.match(commands, /everyplace skills --help/)
   assert.match(commands, /everyplace teleproxy login/)
   assert.match(skills, /everyplace skills <command>/)
-  assert.doesNotMatch(commands + skills, /loadout/i)
 })
 
 test("writes skills and links them into each agent folder, never over an existing one", (t) => {

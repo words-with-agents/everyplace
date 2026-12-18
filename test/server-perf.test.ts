@@ -49,7 +49,7 @@ test("new D1 indexes eliminate full table scans on hot server queries", () => {
 
   const cases: [string, string, (string | number)[]][] = [
     ["computer_sessions_machine_epoch_updated_idx",
-      "SELECT * FROM computer_sessions JOIN loadout_machines ON loadout_machines.id = computer_sessions.machine_id WHERE loadout_machines.workspace_id = ? AND computer_sessions.epoch = loadout_machines.activity_epoch AND computer_sessions.updated_at >= ?",
+      "SELECT * FROM computer_sessions JOIN everyplace_machines ON everyplace_machines.id = computer_sessions.machine_id WHERE everyplace_machines.workspace_id = ? AND computer_sessions.epoch = everyplace_machines.activity_epoch AND computer_sessions.updated_at >= ?",
       ["ws_1", 1000]],
     ["skill_grants_email_member_idx", "SELECT * FROM skill_grants WHERE email = ? AND member_id IS NULL", ["a@example.org"]],
     ["skill_grants_member_idx", "SELECT * FROM skill_grants WHERE member_id = ?", ["mb_1"]],
@@ -59,10 +59,10 @@ test("new D1 indexes eliminate full table scans on hot server queries", () => {
     ["skill_tokens_item_idx", "SELECT * FROM skill_tokens WHERE item_id = ?", ["it_1"]],
     ["organization_tokens_workspace_idx", "SELECT * FROM organization_tokens WHERE workspace_id = ?", ["ws_1"]],
     ["skill_exclusions_item_idx", "SELECT * FROM skill_exclusions WHERE item_id = ?", ["it_1"]],
-    ["loadout_workspaces_primary_machine_idx", "SELECT id FROM loadout_workspaces WHERE primary_machine_id = ?", ["mc_1"]],
+    ["everyplace_workspaces_primary_machine_idx", "SELECT id FROM everyplace_workspaces WHERE primary_machine_id = ?", ["mc_1"]],
     ["direct_limitations_contributed_at_idx", "SELECT * FROM direct_limitations WHERE contributed = 1 AND at BETWEEN ? AND ?", [100, 200]],
     ["computer_actions_machine_at_idx",
-      "SELECT * FROM computer_actions JOIN loadout_machines ON loadout_machines.id = computer_actions.machine_id WHERE loadout_machines.workspace_id = ? AND computer_actions.at >= ? ORDER BY computer_actions.at DESC",
+      "SELECT * FROM computer_actions JOIN everyplace_machines ON everyplace_machines.id = computer_actions.machine_id WHERE everyplace_machines.workspace_id = ? AND computer_actions.at >= ? ORDER BY computer_actions.at DESC",
       ["ws_1", 1000]],
     ["computer_actions_machine_at_idx", "SELECT rowid FROM computer_actions WHERE machine_id = ? AND at < ? LIMIT 100", ["mc_1", 1000]],
     ["teleproxy_actions_machine_idx", "SELECT * FROM teleproxy_actions WHERE machine_id = ?", ["mc_1"]],
@@ -380,7 +380,7 @@ test("D1 batchQueries consolidation, folded workspace/teleproxy reads, org insta
   assert.equal(batchCalls, 1)
   assert.equal(rpcs(), 2) // 1 resolve + 1 batch of show queries
 
-  // readRelease skips SELECT * on loadout_items (does not read body/files before skill_releases)
+  // readRelease skips SELECT * on everyplace_items (does not read body/files before skill_releases)
   const { token: st } = await library.request({ action: "token", itemId }) as { id: string; token: string }
   const parsedToken = await skillToken(d1Like, `Bearer ${st}`)
   resetCounts()

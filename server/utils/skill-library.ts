@@ -285,7 +285,7 @@ function buildLibrary(db: Db, userId: string, workspaceId: string, person: { ema
         const { name, version, body, files, digest } = await releaseAt(original.id, input.version)
         const [updated] = await db.update(items).set({ name, version, body, files, digest, following: input.following, updatedAt: Date.now() })
           .where(and(eq(items.id, item.id), eq(items.grantId, item.grantId),
-            input.following ? sql`exists (select 1 from loadout_items where id = ${original.id} and version = ${version})` : undefined))
+            input.following ? sql`exists (select 1 from everyplace_items where id = ${original.id} and version = ${version})` : undefined))
           .returning({ id: items.id })
         if (!updated) throw stale()
         break
@@ -348,7 +348,7 @@ function buildLibrary(db: Db, userId: string, workspaceId: string, person: { ema
       if (input.action === "decline") {
         const [removed] = await db.delete(grants).where(and(eq(grants.id, input.invitationId),
           or(invitation(input.invitationId), and(isNotNull(grants.memberId), eq(grants.email, workspaceId))),
-          sql`not exists (select 1 from loadout_items where grant_id = ${input.invitationId} and workspace_id != ${workspaceId})`))
+          sql`not exists (select 1 from everyplace_items where grant_id = ${input.invitationId} and workspace_id != ${workspaceId})`))
           .returning({ id: grants.id })
         if (!removed) throw missing()
         return { ok: true }
