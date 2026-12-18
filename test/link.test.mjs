@@ -194,6 +194,39 @@ test("a session older than the newest 200, or than the week the list covers, res
   assert.equal((await sessions.tail({ id: `codex:${CODEX_ID}` })).messages.length, 2)
 })
 
+test("a session followed again reads its transcript from where the last follow stopped", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-link-position-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const { env, where, claude, claudeLine } = fixtures(root)
+  const sources = sessionSources(env, where)
+  const resume = t.mock.method(Object.getPrototypeOf(sources.claude), "resume")
+  const sessions = createSessions({ sources, events: createEventLog(), recorder: createSpanRecorder({ sink() {} }), logger: { info() {}, warn() {} }, t3Dir: join(where.home, ".t3"), sendable: () => null })
+  t.after(() => sessions.close())
+  const id = `claude:${CLAUDE_ID}`
+  const texts = async () => (await sessions.snapshot(`session:${id}`, {})).data.messages.map(message => message.text)
+  const followed = async (check) => {
+    const following = await sessions.follow(id, { see() {} })
+    await check()
+    following.stop()
+    assert.equal(sessions.watching(), 0)
+  }
+  const old = ["Count the files in the demo folder", "I will list them.", "", "There are 3 files."]
+
+  await followed(async () => assert.deepEqual(await texts(), old))
+  appendFileSync(claude, claudeLine("u2", "a2", 4, "user", "And the folders?"))
+  await followed(async () => assert.deepEqual(await texts(), [...old, "And the folders?"]))
+  const [cold, warm] = resume.mock.calls.map(call => call.arguments[1]?.position)
+  assert.equal(cold, undefined)
+  assert.equal(typeof warm, "string")
+
+  // A transcript rewritten since the last read, longer or shorter, is read again from the top.
+  writeFileSync(claude, readFileSync(claude, "utf8").replaceAll("demo folder", "other folder") + claudeLine("a3", "u2", 5, "assistant", "There are 2 folders."))
+  await followed(async () => assert.deepEqual(await texts(), ["Count the files in the other folder", ...old.slice(1), "And the folders?", "There are 2 folders."]))
+  writeFileSync(claude, claudeLine("u1", null, 6, "user", "Start over"))
+  await followed(async () => assert.deepEqual(await texts(), ["Start over"]))
+  assert.equal(resume.mock.calls.length, 4)
+})
+
 test("Antigravity conversations are listed and read as they grow, and take no messages", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "everyplace-link-antigravity-"))
   t.after(() => rmSync(root, { recursive: true, force: true }))

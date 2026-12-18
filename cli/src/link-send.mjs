@@ -145,6 +145,13 @@ export function createSender({ env, home, pool, t3Dir, recorder, logger, quietMs
     const turn = {
       following: undefined,
       receipt: receipt.promise,
+      /** Takes the transcript once `read` has it. A turn that ended first stops following at once. */
+      follow(read) {
+        read.then((following) => {
+          turn.following = following
+          if (phase === "done") following.stop()
+        }, () => turn.finish("not_found"))
+      },
       see(message) {
         if (phase === "done") return undefined
         arm()
@@ -217,14 +224,16 @@ export function createSender({ env, home, pool, t3Dir, recorder, logger, quietMs
     const turn = trackTurn(text, ctx.trace)
     const call = startSpan(recorder, { parent: ctx.trace, hop: "handler", name: `send.adapter.${how.via}`, attributes: { via: how.via, bytes: Buffer.byteLength(text) } })
     try {
-      turn.following = await sessions.follow(session.id, turn)
       if (how.via === "t3") {
+        // T3 writes the transcript itself, so the message does not wait for a read that takes seconds on a long one.
+        turn.follow(sessions.follow(session.id, turn))
         const code = await runT3(session.t3.threadId, text, ctx.signal)
         call.annotate({ exitCode: code ?? -1 })
         if (code !== 0) throw refuse("adapter_failed", "T3 Code did not take the message.")
         call.end()
         return { accepted: true, via: "t3", threadId: session.t3.threadId }
       }
+      turn.following = await sessions.follow(session.id, turn)
       const native = session.id.slice(how.via.length + 1)
       const [command, args] = how.via === "claude"
         ? [claudeResume(session.path).command, ["-p", "--resume", native, ...(grant.ownerTools ? [OWNER_TOOLS] : [])]]
