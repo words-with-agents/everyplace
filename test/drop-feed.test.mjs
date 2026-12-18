@@ -671,6 +671,19 @@ test("a wake that was going out when the service stopped is reported failed, not
   assert.deepEqual(JSON.parse(readFileSync(dropFiles(where).queue, "utf8")).queue, [])
 })
 
+test("a wake that was going out when its drop was deleted leaves the queue", async t => {
+  const site = await fakeDrop(t, { ack: () => [404, { error: "No event like that." }] })
+  const where = place(t)
+  connected(where, site.origin)
+  await enable(where)
+  const sent = event(1, "ev-1", { session: "claude:abc" })
+  writeJson(dropFiles(where).queue, { queue: [{ origin: site.origin, event: sent, via: "claude", session: "claude:abc", sending: true }], turns: [] })
+  reader(t, where)
+  await until(() => site.reads().length > 1)
+  assert.equal(site.acks().length, 1)
+  assert.deepEqual(JSON.parse(readFileSync(dropFiles(where).queue, "utf8")).queue, [])
+})
+
 test("a busy session queues at most 20 wakes", async t => {
   const site = await fakeDrop(t)
   const where = place(t)

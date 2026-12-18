@@ -268,7 +268,9 @@ export function startDropFeed({ where, machine, thumbprint, logger, handlers, en
     const { event, via, session } = entry
     // The service stopped while this wake went out. It may have arrived, so it is not sent again.
     if (entry.sending) {
-      await (await acknowledge({ id: event.id, status: "failed", via, session }, send)).body?.cancel()
+      const res = await send(ACK_PATH, ackRequest({ id: event.id, status: "failed", via, session }))
+      await res.body?.cancel()
+      if (retryable(res.status)) throw new Error(`Drop acknowledgement failed (HTTP ${res.status}). Retrying.`)
       unqueue(event.id)
       return note({ event: "unqueued", id: event.id, status: "uncertain" })
     }
