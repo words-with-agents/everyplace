@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process"
+import { execFile, spawnSync } from "node:child_process"
 import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
@@ -85,6 +85,18 @@ export function showThread({ t3, dir, thread }) {
   } catch {
     return undefined
   }
+}
+
+/** `showThread` without blocking the event loop, for callers that poll. */
+export function showThreadLater({ t3, dir, thread }) {
+  return new Promise(done => execFile(t3, ["thread", "show", "--json", "--messages", "1", "--base-dir", dir, thread], { encoding: "utf8", timeout: 30_000 }, (error, stdout) => {
+    if (error) return done(typeof error.code === "number" && missingThread(dir, thread) ? null : undefined)
+    try {
+      done(JSON.parse(stdout).thread)
+    } catch {
+      done(undefined)
+    }
+  }))
 }
 
 /** `owner/repo` of a folder's `origin` remote. */
