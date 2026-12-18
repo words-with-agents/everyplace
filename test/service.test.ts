@@ -170,6 +170,8 @@ test("the Claude pool and T3 recovery run the Everyplace CLI on Linux and macOS"
   assert.ok(linux.recoveryJob.content.includes(`Type=oneshot\nExecStart=${cli} t3-recover\n`))
   assert.match(linux.recoveryJob.content, /^Environment=PATH=\/home\/u\/\.local\/share\/everyplace\/teleproxy\/bin:\/opt\/node\/bin:\/usr\/bin$/m)
   assert.doesNotMatch(linux.recoveryJob.content, /\[Install\]/)
+  // A hand-installed unit read this file, so its Codex SSH alias or T3 home must survive the install.
+  assert.match(linux.recoveryJob.content, /^EnvironmentFile=-\/home\/u\/\.config\/everyplace\/t3-recovery\.env$/m)
   assert.equal(linux.shim.file, "/home/u/.local/share/everyplace/teleproxy/bin/teleproxy-pilot")
   assert.equal(linux.shim.content, `#!/bin/sh\nexec '/opt/node/bin/node' '/opt/ep/bin/everyplace.mjs' 'teleproxy' "$@"\n`)
 

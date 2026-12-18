@@ -6,7 +6,7 @@ import { installService, serviceStatus, systemdQuote, uninstallService, xml } fr
 
 const shellQuote = text => `'${text.replace(/'/g, `'\\''`)}'`
 
-function systemd({ description, argv, path, type }) {
+function systemd({ description, argv, path, type, optionalEnv }) {
   return `[Unit]
 Description=${description}
 After=network-online.target
@@ -15,7 +15,7 @@ After=network-online.target
 Type=${type}
 ExecStart=${argv.map(arg => systemdQuote(arg.replace(/\$/g, "$$$$"))).join(" ")}
 Environment=${systemdQuote(`PATH=${path}`)}
-UMask=0077
+${optionalEnv ? `EnvironmentFile=-${systemdQuote(optionalEnv)}\n` : ""}UMask=0077
 NoNewPrivileges=yes
 ${type === "simple" ? "Restart=on-failure\nRestartSec=5\n\n[Install]\nWantedBy=default.target\n" : ""}`
 }
@@ -83,7 +83,7 @@ export function teleproxyFiles({ platform, home, xdgConfig, execPath, script, po
       ...shared,
       pool: { ...unit("everyplace-teleproxy-pool.service"), content: systemd({ description: "Everyplace Teleproxy subscription pool", argv: [...node, "serve"], path: servicePath, type: "simple" }) },
       recovery: { ...unit("everyplace-t3-recovery.timer"), content: timer },
-      recoveryJob: { file: join(dir, "everyplace-t3-recovery.service"), content: systemd({ description: "Continue T3 threads after a confirmed usage limit", argv: [...node, "t3-recover"], path: servicePath, type: "oneshot" }) },
+      recoveryJob: { file: join(dir, "everyplace-t3-recovery.service"), content: systemd({ description: "Continue T3 threads after a confirmed usage limit", argv: [...node, "t3-recover"], path: servicePath, type: "oneshot", optionalEnv: join(config, "t3-recovery.env") }) },
     }
   }
   if (platform === "darwin") {
