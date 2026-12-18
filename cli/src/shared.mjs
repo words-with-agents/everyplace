@@ -2,3 +2,5 @@
 export { defineSkill } from "vite-hub/skills"
 export { searchSkills } from "../../shared/skill-search.ts"
 export { ClaudeFallback, ClaudeFallbackState, DeviceFallbackEdit, fallbackReport } from "../../shared/teleproxy.ts"
+export { AGENT_SETTINGS } from "../../shared/item-rules.ts"
+export { editable, pinned } from "../../shared/agent-settings.ts"

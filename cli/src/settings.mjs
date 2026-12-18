@@ -6,35 +6,10 @@ import { editJsonText, isRecord, linkOnPath, lockFile, readText, readToml, repla
 import { parseDocument } from "yaml"
 import { locations } from "./agent-files.mjs"
 import { hash, manifestFile, pairingKey, regularFile, writeFile } from "./files.mjs"
+import { AGENT_SETTINGS, editable, pinned } from "./shared.mjs"
 
 const places = standardPlaces("everyplace")
-const template = "scripts/agent-settings.json"
-const choice = (...choices) => value => choices.includes(value)
-const limit = n => Number.isSafeInteger(n) && n >= 1 && n <= 2_000_000
-const effort = choice("minimal", "low", "medium", "high", "xhigh")
-const model = value => typeof value === "string" && /^[\w.-]{1,80}$/.test(value)
-const bool = value => typeof value === "boolean"
-// Other enrolled scalars (including provider, proxy URL and retention) are assertions only.
-const pinned = {
-  codex: ["model_provider", "suppress_unstable_features_warning"],
-  claude: ["cleanupPeriodDays", "disableClaudeAiConnectors", "switchModelsOnFlag"],
-  env: ["ANTHROPIC_BASE_URL", "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"],
-}
-const editable = {
-  codex: {
-    model, model_reasoning_effort: effort, plan_mode_reasoning_effort: effort,
-    model_auto_compact_token_limit: limit, model_context_window: limit, tool_output_token_limit: limit,
-    model_verbosity: choice("low", "medium", "high"), personality: choice("friendly", "pragmatic", "none"),
-    service_tier: choice("default", "fast", "flex"),
-  },
-  claude: {
-    theme: choice("dark", "light", "dark-daltonized", "light-daltonized"), awaySummaryEnabled: bool,
-    autoCompactWindow: limit, promptCacheTtl: choice("5m", "1h"), subagentPromptCacheTtl: choice("5m", "1h"),
-    disableBundledSkills: bool,
-  },
-  env: { ANTHROPIC_SMALL_FAST_MODEL: model, CLAUDE_CODE_SUBAGENT_MODEL: model },
-}
-
+const template = "scripts/" + AGENT_SETTINGS
 function check(ok) {
   if (!ok) throw new Error("Review agent settings")
 }
