@@ -8,7 +8,7 @@ import { PassThrough } from "node:stream"
 import { test } from "node:test"
 import { setTimeout as sleep } from "node:timers/promises"
 import { drop, startDropFeed } from "../cli/src/drop-feed.mjs"
-import { dropFiles, pkce, saveTokens } from "../cli/src/drop-oauth.mjs"
+import { dropFiles, pkce, saveTokens, writeJson } from "../cli/src/drop-oauth.mjs"
 
 const ACCESS = "access-secret-one"
 const REFRESH = "refresh-secret-one"
@@ -26,9 +26,9 @@ async function until(check, ms = 3000) {
 
 /**
  * A Drop on loopback. `feed` holds the answers to the next feed reads as `[status, body]`; once it is
- * empty a read waits 20 ms and answers 204. `token` answers the token endpoint.
+ * empty a read waits 20 ms and answers 204. `token` answers the token endpoint, `ack` each acknowledgement.
  */
-async function fakeDrop(t, { token = () => [400, { error: "invalid_grant" }], bye = () => [200, { offline: true }] } = {}) {
+async function fakeDrop(t, { token = () => [400, { error: "invalid_grant" }], ack = () => [200, { recorded: true }], bye = () => [200, { offline: true }] } = {}) {
   const seen = []
   const feed = []
   const server = createServer((req, res) => {
@@ -42,7 +42,7 @@ async function fakeDrop(t, { token = () => [400, { error: "invalid_grant" }], by
       if (call.path === "/api/agent/feed") {
         answer = feed.shift() ?? (await sleep(20), [204])
       } else if (call.path === "/api/agent/feed/ack") {
-        answer = [200, { recorded: true }]
+        answer = ack(call.body)
       } else if (call.path === "/api/agent/feed/bye") {
         answer = await bye()
       } else if (call.path === "/token") {
@@ -76,16 +76,16 @@ const run = (argv, where, out = []) => drop(argv, { where, log: line => out.push
 const enable = (where, ...args) => run(["enable", ...args], where)
 
 /** Starts the reader with fast timings, stopped when the test ends. `delivered` collects every handled event. */
-function reader(t, where, { handle = () => ({ status: "delivered", via: "t3", session: "t3:thr" }), now, logs = [], byeMs } = {}) {
+function reader(t, where, { handle = () => ({ status: "delivered", via: "t3", session: "t3:thr" }), now, watch, logs = [], byeMs } = {}) {
   const delivered = []
   const wake = async (event, options) => {
     delivered.push({ event, options })
-    return handle(event)
+    return handle(event, options)
   }
   const feed = startDropFeed({
     where, machine: "test-machine", thumbprint: THUMBPRINT, logger: { info: entry => logs.push(entry) },
     handlers: { comment: wake, decision: wake, action: wake },
-    idleMs: 20, gapMs: 10, backoffMs: 100, now, byeMs,
+    idleMs: 20, gapMs: 10, backoffMs: 100, now, watch, byeMs,
   })
   t.after(() => feed.stop())
   return { feed, delivered, logs }
@@ -174,7 +174,7 @@ test("an event is delivered once and acknowledged with the status deliver return
   const { delivered } = reader(t, where, { handle: () => ({ status: "queued", via: "t3", session: "t3:thr" }) })
   await until(() => site.acks().length === 1 && site.reads().length > 2)
   assert.equal(delivered.length, 1)
-  assert.deepEqual(delivered[0].options, { resolver: ["/usr/local/bin/find-session"] })
+  assert.deepEqual(delivered[0].options.resolver, ["/usr/local/bin/find-session"])
   assert.deepEqual(site.acks(), [{ id: "ev-1", status: "queued", via: "t3", session: "t3:thr" }])
   assert.equal(site.reads().at(-1).query.get("after"), "7")
 })
@@ -552,6 +552,212 @@ test("opted-in comments reuse a confirmed session after restart and never outliv
   await until(() => site.acks().length === 6, 15_000)
   assert.equal(three.delivered[0].event.session, null)
   await three.feed.stop()
+})
+
+/** One Claude Code session that runs one turn at a time, as deliver() reports it: `finish()` ends the running turn. */
+function busySession(pid) {
+  const via = { via: "claude", session: "claude:abc" }
+  const woken = []
+  let turn = null
+  const handle = (event, { onTurn }) => {
+    if (turn) {
+      onTurn({ session: via.session, pid }, turn.promise)
+      return { status: "queued", ...via }
+    }
+    woken.push(event.id)
+    turn = Promise.withResolvers()
+    onTurn({ session: via.session, pid }, turn.promise)
+    return { status: "delivered", ...via }
+  }
+  const finish = () => {
+    const running = turn
+    turn = null
+    running.resolve(true)
+  }
+  return { handle, woken, finish }
+}
+
+const statuses = (site, id) => site.acks().filter(ack => ack.id === id).map(ack => ack.status)
+
+test("a wake for a busy session is queued, delivered when the running turn ends, and each turn's end is acknowledged once", async t => {
+  const site = await fakeDrop(t)
+  const where = place(t)
+  connected(where, site.origin)
+  await enable(where)
+  const session = busySession()
+  site.feed.push([200, { events: [event(1, "ev-1", { session: "claude:abc" }), event(2, "ev-2", { messageId: "m2", session: "claude:abc" })], cursor: 2 }])
+  reader(t, where, { handle: session.handle })
+  await until(() => site.acks().length === 2)
+  assert.deepEqual(site.acks()[1], { id: "ev-2", status: "queued", via: "claude", session: "claude:abc" })
+  const file = dropFiles(where).queue
+  assert.equal(statSync(file).mode & 0o777, 0o600)
+  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")).queue.map(entry => [entry.event.id, entry.session]), [["ev-2", "claude:abc"]])
+  await sleep(100)
+  assert.deepEqual(session.woken, ["ev-1"])
+
+  session.finish()
+  await until(() => session.woken.length === 2 && statuses(site, "ev-1").length === 2)
+  session.finish()
+  await until(() => statuses(site, "ev-2").length === 3)
+  await sleep(100)
+  assert.deepEqual(statuses(site, "ev-1"), ["delivered", "ended"])
+  assert.deepEqual(statuses(site, "ev-2"), ["queued", "delivered", "ended"])
+  assert.deepEqual(session.woken, ["ev-1", "ev-2"])
+  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { queue: [], turns: [] })
+})
+
+test("a queued wake survives a restart and is delivered once, even when Drop sends it again", async t => {
+  const site = await fakeDrop(t)
+  const where = place(t)
+  connected(where, site.origin)
+  await enable(where)
+  site.feed.push([200, { events: [event(1, "ev-1", { session: "claude:abc" })], cursor: 1 }])
+  const first = reader(t, where, { handle: () => ({ status: "queued", via: "claude", session: "claude:abc" }) })
+  await until(() => site.acks().length === 1)
+  first.feed.stop()
+
+  const session = busySession()
+  site.feed.push([200, { events: [event(2, "ev-1", { session: "claude:abc" })], cursor: 2 }])
+  reader(t, where, { handle: session.handle })
+  await until(() => site.reads().length > 3)
+  assert.deepEqual(session.woken, ["ev-1"])
+  assert.deepEqual(statuses(site, "ev-1"), ["queued", "delivered", "delivered"])
+})
+
+test("a queued wake whose message Drop cancelled meanwhile never reaches the session", async t => {
+  const site = await fakeDrop(t, { ack: ack => [200, { recorded: true, status: ack.id === "ev-2" && ack.status === "delivered" ? "cancelled" : ack.status }] })
+  const where = place(t)
+  connected(where, site.origin)
+  await enable(where)
+  const session = busySession()
+  site.feed.push([200, { events: [event(1, "ev-1", { session: "claude:abc" }), event(2, "ev-2", { messageId: "m2", session: "claude:abc" })], cursor: 2 }])
+  const { logs } = reader(t, where, { handle: session.handle })
+  await until(() => site.acks().length === 2)
+  session.finish()
+  await until(() => logs.some(entry => entry.dropFeed?.event === "unqueued"))
+  await sleep(100)
+  assert.deepEqual(session.woken, ["ev-1"])
+  assert.deepEqual(JSON.parse(readFileSync(dropFiles(where).queue, "utf8")).queue, [])
+})
+
+test("a queued wake stays queued when Drop is busy with the claim", async t => {
+  let refused = 0
+  const site = await fakeDrop(t, { ack: ack => ack.id === "ev-2" && ack.status === "delivered" && refused++ === 0 ? [429, { error: "slow down" }] : [200, { recorded: true }] })
+  const where = place(t)
+  connected(where, site.origin)
+  await enable(where)
+  const session = busySession()
+  site.feed.push([200, { events: [event(1, "ev-1", { session: "claude:abc" }), event(2, "ev-2", { messageId: "m2", session: "claude:abc" })], cursor: 2 }])
+  reader(t, where, { handle: session.handle })
+  await until(() => site.acks().length === 2)
+  session.finish()
+  await until(() => session.woken.length === 2)
+  assert.equal(refused, 2)
+  assert.deepEqual(session.woken, ["ev-1", "ev-2"])
+})
+
+test("a wake that was going out when the service stopped is reported failed, not sent again", async t => {
+  const site = await fakeDrop(t)
+  const where = place(t)
+  connected(where, site.origin)
+  await enable(where)
+  const sent = event(1, "ev-1", { session: "claude:abc" })
+  writeJson(dropFiles(where).queue, { queue: [{ origin: site.origin, event: sent, via: "claude", session: "claude:abc", sending: true }], turns: [] })
+  const { delivered } = reader(t, where)
+  await until(() => site.acks().length === 1)
+  await sleep(100)
+  assert.deepEqual(site.acks(), [{ id: "ev-1", status: "failed", via: "claude", session: "claude:abc" }])
+  assert.deepEqual(delivered, [])
+  assert.deepEqual(JSON.parse(readFileSync(dropFiles(where).queue, "utf8")).queue, [])
+})
+
+test("a wake that was going out when its drop was deleted leaves the queue", async t => {
+  const site = await fakeDrop(t, { ack: () => [404, { error: "No event like that." }] })
+  const where = place(t)
+  connected(where, site.origin)
+  await enable(where)
+  const sent = event(1, "ev-1", { session: "claude:abc" })
+  writeJson(dropFiles(where).queue, { queue: [{ origin: site.origin, event: sent, via: "claude", session: "claude:abc", sending: true }], turns: [] })
+  reader(t, where)
+  await until(() => site.reads().length > 1)
+  assert.equal(site.acks().length, 1)
+  assert.deepEqual(JSON.parse(readFileSync(dropFiles(where).queue, "utf8")).queue, [])
+})
+
+test("a busy session queues at most 20 wakes", async t => {
+  const site = await fakeDrop(t)
+  const where = place(t)
+  connected(where, site.origin)
+  await enable(where)
+  const session = busySession()
+  site.feed.push([200, { events: Array.from({ length: 23 }, (_, i) => event(i + 1, `ev-${i + 1}`, { messageId: `m${i + 1}`, session: "claude:abc" })), cursor: 23 }])
+  reader(t, where, { handle: session.handle })
+  await until(() => site.acks().length === 21)
+  await sleep(100)
+  assert.equal(site.acks().length, 21)
+  assert.equal(JSON.parse(readFileSync(dropFiles(where).queue, "utf8")).queue.length, 20)
+  assert.deepEqual(session.woken, ["ev-1"])
+})
+
+test("an older Drop that refuses the ended acknowledgement is not asked again", async t => {
+  const site = await fakeDrop(t, { ack: ack => ack.status === "ended" ? [400, { error: "invalid status" }] : [200, { recorded: true }] })
+  const where = place(t)
+  connected(where, site.origin)
+  await enable(where)
+  const session = busySession()
+  site.feed.push([200, { events: [event(1, "ev-1", { session: "claude:abc" })], cursor: 1 }])
+  reader(t, where, { handle: session.handle })
+  await until(() => site.acks().length === 1)
+  session.finish()
+  await until(() => site.acks().length === 2)
+  const reads = site.reads().length
+  await until(() => site.reads().length > reads + 3)
+  assert.deepEqual(statuses(site, "ev-1"), ["delivered", "ended"])
+})
+
+test("a turn that was running when the reader stopped is reported ended after the restart", async t => {
+  const site = await fakeDrop(t)
+  const where = place(t)
+  connected(where, site.origin)
+  await enable(where)
+  site.feed.push([200, { events: [event(1, "ev-1", { session: "claude:abc" })], cursor: 1 }])
+  const first = reader(t, where, { handle: busySession().handle })
+  await until(() => site.acks().length === 1)
+  await first.feed.stop()
+  assert.deepEqual(JSON.parse(readFileSync(dropFiles(where).queue, "utf8")).turns, [{ origin: site.origin, id: "ev-1", session: "claude:abc" }])
+
+  reader(t, where)
+  await until(() => site.acks().length === 2)
+  await sleep(100)
+  assert.deepEqual(statuses(site, "ev-1"), ["delivered", "ended"])
+  assert.deepEqual(JSON.parse(readFileSync(dropFiles(where).queue, "utf8")).turns, [])
+})
+
+test("after a restart, a session whose turn process still runs stays busy until it exits", async t => {
+  const site = await fakeDrop(t)
+  const where = place(t)
+  connected(where, site.origin)
+  await enable(where)
+  site.feed.push([200, { events: [event(1, "ev-1", { session: "claude:abc" })], cursor: 1 }])
+  const first = reader(t, where, { handle: busySession(4242).handle })
+  await until(() => site.acks().length === 1)
+  await first.feed.stop()
+
+  const alive = Promise.withResolvers()
+  const watched = []
+  const session = busySession()
+  site.feed.push([200, { events: [event(2, "ev-2", { messageId: "m2", session: "claude:abc" })], cursor: 2 }])
+  reader(t, where, { handle: session.handle, watch: turn => (watched.push(turn), alive.promise) })
+  await until(() => site.acks().length === 2)
+  await sleep(100)
+  assert.deepEqual(watched, [{ origin: site.origin, id: "ev-1", session: "claude:abc", pid: 4242 }])
+  assert.deepEqual(site.acks()[1], { id: "ev-2", status: "queued", via: "claude", session: "claude:abc" })
+  assert.deepEqual(session.woken, [])
+
+  alive.resolve(true)
+  await until(() => session.woken.length === 1 && statuses(site, "ev-1").length === 2)
+  assert.deepEqual(statuses(site, "ev-1"), ["delivered", "ended"])
+  assert.deepEqual(statuses(site, "ev-2"), ["queued", "delivered"])
 })
 
 test("stopping while Drop holds a token refresh open ends the reader", async t => {

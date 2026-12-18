@@ -127,6 +127,8 @@ test("a start event runs one session in the project and is acknowledged with its
   s.release()
   await site.exited(1)
   assert.deepEqual(site.exits()[0].dropStart, { event: "exited", id: "ev-1", runner: "t3", status: "finished", session: "t3:thr_9" })
+  await until(() => site.acks().length === 2)
+  assert.deepEqual(site.acks()[1].body, { id: "ev-1", status: "ended" })
 })
 
 test("a pending Claude start does not block later polls or acknowledge a reserved id", async t => {
@@ -158,7 +160,7 @@ test("a pending Claude start does not block later polls or acknowledge a reserve
     s.release()
     await site.exited(1)
   }
-  await until(() => acks.length === 2)
+  await until(() => acks.length >= 2)
   assert.equal(acks[1].status, "delivered")
   assert.equal(s.runs(), 1)
 })
