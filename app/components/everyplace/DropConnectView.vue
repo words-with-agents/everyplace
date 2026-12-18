@@ -166,7 +166,7 @@ onMounted(async () => {
         <h2 id="drop-connect" class="font-medium text-highlighted">Connect {{ label }}</h2>
 
         <template v-if="!allowed">
-          <p role="status">{{ label }} was paired without permission to connect Drop. On that computer, run this, then open the link it prints in this browser.</p>
+          <p role="status">{{ label }} was paired without permission to connect Drop. On that computer, open your Drop's Agents page and choose Connect with Everyplace, then This computer. Or run this there and open the link it prints in this browser.</p>
           <div class="flex items-center gap-2">
             <code class="min-w-0 flex-1 rounded-md border border-default px-2 py-1.5 font-mono text-xs wrap-anywhere">everyplace link pair --drop</code>
             <UiCopyButton value="everyplace link pair --drop" label="Copy command" icon-only size="sm" variant="outline" />

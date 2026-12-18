@@ -1,10 +1,11 @@
 import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
-import { createServer } from "node:http"
-import { tmpdir } from "node:os"
+import { createServer, request } from "node:http"
+import { hostname, tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
+import { connectPage } from "../cli/src/link-connect.mjs"
 import { dropMethods, PENDING_MS } from "../cli/src/link-drop.mjs"
 import { startLink } from "../cli/src/link.mjs"
 import { dropFiles, saveTokens } from "../cli/src/drop-oauth.mjs"
@@ -257,4 +258,147 @@ test("neither the logs nor the answers carry a token, code, state or verifier", 
   for (const secret of [ACCESS, REFRESH, CODE, verifier, reply.state]) assert.ok(!seen.includes(secret))
   assert.deepEqual(Object.keys(done).sort(), ["origin", "starts", "status"])
   assert.ok(readFileSync(dropFiles(where).token, "utf8").includes(ACCESS))
+})
+
+/** One request to the loopback page with the headers a browser would send. `host: null` sends no Host. */
+function hit(port, { method = "GET", path, host = `127.0.0.1:${port}`, headers = {}, body } = {}) {
+  return new Promise((resolve, reject) => {
+    const req = request({ host: "127.0.0.1", port, method, path, setHost: false, headers: { ...host !== null && { host }, ...body !== undefined && { "content-type": "application/x-www-form-urlencoded" }, ...headers } }, (res) => {
+      let text = ""
+      res.on("data", chunk => { text += chunk })
+      res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, text }))
+    })
+    req.on("error", reject)
+    req.end(body)
+  })
+}
+
+async function servedPage(t) {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-drop-page-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const { env, where } = fixtures(root)
+  const served = await startLink({ where, env, siteOrigin: SITE, logger, port: await freePort(), tailscale: false, connectPort: 0 })
+  t.after(() => served.close())
+  const port = served.connectPort
+  const self = { origin: `http://127.0.0.1:${port}`, "sec-fetch-site": "same-origin" }
+  const ask = async origin => {
+    const shown = await hit(port, { path: `/drop/connect?origin=${encodeURIComponent(origin)}` })
+    return { ...shown, token: shown.text.match(/name="token" value="([^"]+)"/)?.[1], replace: shown.text.match(/name="replace" value="([^"]+)"/)?.[1] }
+  }
+  const post = (fields, headers = self) => hit(port, { method: "POST", path: "/drop/connect", headers, body: new URLSearchParams(fields).toString() })
+  return { env, where, served, port, self, ask, post }
+}
+
+test("the loopback page connects this computer to a Drop with no pairing at all, and only after the person confirms", async t => {
+  const drop = await fakeDrop(t)
+  const { env, where, port, ask, post } = await servedPage(t)
+
+  const shown = await ask(drop.origin)
+  assert.equal(shown.status, 200)
+  assert.ok(shown.text.includes(`<code>${drop.origin}</code>`), "the full origin is shown")
+  assert.ok(shown.text.includes(hostname().slice(0, 80)), "the computer's name is shown")
+  assert.match(shown.text, /This is not the usual Drop/)
+  assert.equal(drop.seen.register.length, 0, "showing the page starts nothing")
+  assert.equal(read(dropFiles(where).token), undefined)
+
+  const started = await post({ token: shown.token, starts: "1" })
+  assert.equal(started.status, 303)
+  const { authorize, back } = comeBack(started.headers.location)
+  assert.equal(authorize.origin + authorize.pathname, `${drop.origin}/api/auth/oauth2/authorize`)
+  assert.equal(authorize.searchParams.get("redirect_uri"), `http://127.0.0.1:${port}/drop/callback`)
+  assert.deepEqual(drop.seen.register[0].redirect_uris, [`http://127.0.0.1:${port}/drop/callback`])
+
+  const done = await hit(port, { path: back.pathname + back.search })
+  assert.equal(done.status, 200)
+  assert.match(done.text, /<h1>Connected<\/h1>/)
+  assert.ok(done.text.includes(`href="${drop.origin}/agents"`))
+  const [form] = drop.seen.token
+  assert.equal(createHash("sha256").update(form.get("code_verifier")).digest("base64url"), authorize.searchParams.get("code_challenge"))
+  assert.equal(JSON.parse(read(dropFiles(where).token)).accessToken, ACCESS)
+  assert.deepEqual(JSON.parse(read(dropFiles(where).config)), { enabled: true, startOrigin: drop.origin })
+  await until(() => drop.seen.feed.length, "the first poll", 6000)
+  assert.match(await linkCommand(env, "list"), /No paired devices\./)
+  for (const secret of [ACCESS, REFRESH, CODE, form.get("code_verifier")]) assert.ok(!(shown.text + done.text).includes(secret))
+})
+
+test("the loopback page answers only this computer at its own address, and sets a CSP with nothing external and no framing", async t => {
+  const { where, port, ask } = await servedPage(t)
+  const page = connectPage({ where, port, machine: "m", logger })
+  for (const peer of ["192.0.2.10", "::ffff:192.0.2.10", "100.64.0.7", undefined]) {
+    const answered = await page({ method: "GET", url: "/drop/connect?origin=https%3A%2F%2Fdrop.example", headers: { host: `127.0.0.1:${port}` }, peer })
+    assert.equal(answered.status, 403, `peer ${peer}`)
+    assert.doesNotMatch(answered.body, /name="token"/)
+  }
+  for (const host of [`evil.example:${port}`, "127.0.0.1", `127.0.0.1:${port + 1}`, "drop.example"]) {
+    const shown = await hit(port, { path: "/drop/connect?origin=https%3A%2F%2Fdrop.example", host })
+    assert.equal(shown.status, 421, `host ${host}`)
+    assert.doesNotMatch(shown.text, /name="token"/)
+  }
+  const hostless = await hit(port, { path: "/drop/connect?origin=https%3A%2F%2Fdrop.example", host: null })
+  assert.equal(hostless.status, 400, "Node refuses a request with no Host")
+  assert.doesNotMatch(hostless.text, /name="token"/)
+  assert.equal((await hit(port, { path: "/drop/connect?origin=https%3A%2F%2Fdrop.example", host: `localhost:${port}` })).status, 200)
+
+  const shown = await ask("https://drop.vitehub.dev")
+  const csp = shown.headers["content-security-policy"]
+  assert.match(csp, /^default-src 'none'; style-src 'sha256-[^']+'; form-action 'self' https:\/\/drop\.vitehub\.dev; frame-ancestors 'none'; base-uri 'none'$/)
+  assert.equal(shown.headers["x-frame-options"], "DENY")
+  assert.equal(shown.headers["referrer-policy"], "no-referrer")
+  assert.doesNotMatch(shown.text, /<script|<link|<img|src=|This is not the usual Drop/)
+})
+
+test("the loopback page refuses an origin that is not https, and a POST from another page or without a fresh token", async t => {
+  const drop = await fakeDrop(t)
+  const { self, ask, post } = await servedPage(t)
+  for (const origin of ["http://drop.example", "javascript:alert(1)", "https://drop.example/agents", "https://user:pw@drop.example", "drop.example"]) {
+    const shown = await ask(origin)
+    assert.equal(shown.status, 400, origin)
+    assert.equal(shown.token, undefined, origin)
+  }
+
+  const { token } = await ask(drop.origin)
+  const refused = {
+    "a foreign Origin": [{ token }, { ...self, origin: "https://evil.example" }],
+    "a localhost page on another port": [{ token }, { ...self, origin: "http://localhost:3000" }],
+    "no Origin": [{ token }, { "sec-fetch-site": "same-origin" }],
+    "a cross-site fetch": [{ token }, { ...self, "sec-fetch-site": "cross-site" }],
+    "no token": [{}, self],
+    "a made-up token": [{ token: "x".repeat(43) }, self],
+  }
+  for (const [name, [fields, headers]] of Object.entries(refused)) {
+    const answered = await post(fields, headers)
+    assert.equal(answered.status, 403, name)
+    assert.equal(answered.headers.location, undefined, name)
+  }
+  assert.equal(drop.seen.register.length, 0, "nothing reached Drop")
+
+  assert.equal((await post({ token })).status, 303, "the page's own POST still works")
+  assert.equal((await post({ token })).status, 403, "a token works once")
+  assert.equal(drop.seen.register.length, 1)
+})
+
+test("the loopback page asks before replacing another Drop, and its callback takes only the sign-in it started", async t => {
+  const drop = await fakeDrop(t)
+  const { where, port, ask, post } = await servedPage(t)
+  saveTokens(where, old)
+
+  const shown = await ask(drop.origin)
+  assert.match(shown.text, /This computer is connected to <code>https:\/\/old\.example<\/code>\. Connecting replaces it\./)
+  assert.equal(shown.replace, old.origin)
+  assert.equal((await post({ token: shown.token })).status, 409, "a POST that did not confirm the replacement")
+  assert.equal(drop.seen.register.length, 0)
+
+  assert.equal((await hit(port, { path: `/drop/callback?state=s&code=${CODE}` })).status, 400, "no sign-in is waiting")
+  const again = await ask(drop.origin)
+  const { back } = comeBack((await post({ token: again.token, replace: again.replace })).headers.location)
+  const forged = new URL(back)
+  forged.searchParams.set("state", "another")
+  assert.equal((await hit(port, { path: forged.pathname + forged.search })).status, 400, "another state")
+  const otherIssuer = new URL(back)
+  otherIssuer.searchParams.set("iss", "https://drop.example/api/auth")
+  assert.equal((await hit(port, { path: otherIssuer.pathname + otherIssuer.search })).status, 502, "a code another site issued")
+  assert.equal(drop.seen.token.length, 0, "neither reached the token endpoint")
+  assert.equal(JSON.parse(read(dropFiles(where).token)).origin, old.origin, "the old connection stays")
+  assert.equal((await hit(port, { path: back.pathname + back.search })).status, 400, "the sign-in is spent")
+  assert.equal(read(dropFiles(where).config), undefined)
 })
