@@ -696,7 +696,7 @@ Review the merged changes since the commit that introduced the newest version in
 
 Write a title that names one task. In the first item of `changes`, tell the reader where to start and what they will see. Include required setup, privacy choices or upgrade steps here. The modal folds the rest. Add up to three short items for other changes. Omit internal work.
 
-Show one example only when trying a control explains the change. The Usage entry uses `example: "usage"` to show the period switch with sample counts. For a different task, add its own example in `Changelog.vue`. Use local sample data, never read the profile or save settings, and support keyboard input and reduced motion. Check the narrow modal and run `node --test test/releases.test.ts`.
+Show one example only when trying a control explains the change. The Usage entry uses `example: "usage"` to show the period switch with sample counts. The Tasks entry uses `example: "task"` to show a schedule and its next run. For a different task, add its own example in `Changelog.vue`. Use local sample data, never read the profile or save settings, and support keyboard input and reduced motion. Check the narrow modal and run `node --test test/releases.test.ts`.
 
 ## Deploy
 
