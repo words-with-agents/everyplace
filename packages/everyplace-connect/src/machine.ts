@@ -43,8 +43,13 @@ const PROMPT_IDS = ["dropId", "messageId", "questionId", "actionId"] as const
 // Events are checked one by one, so one the app got wrong is refused without holding up the rest of the page.
 const PageSchema = v.object({ events: v.array(v.unknown()), cursor: v.number() })
 
-const projectNames = (names: readonly string[]) =>
-  [...new Set(names.flatMap((name) => v.safeParse(ProjectSchema, name).output ?? []))].slice(0, MAX_PROJECTS)
+function projectNames(names: readonly string[]) {
+  const valid = names.flatMap((name) => {
+    const parsed = v.safeParse(ProjectSchema, name)
+    return parsed.success ? [parsed.output] : []
+  })
+  return [...new Set(valid)].slice(0, MAX_PROJECTS)
+}
 
 const plain = (event: FeedEvent) =>
   Number.isInteger(event.version) && PROMPT_IDS.every((name) => event[name] === undefined || /^[\p{L}\p{N}_.:-]{1,100}$/u.test(event[name]))
