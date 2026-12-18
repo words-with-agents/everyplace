@@ -101,6 +101,7 @@ Only --share-workflows uploads daily workflow counts and names to the paired pro
 
 Use migrate with --profiles <file.json> --profile <name> to select skills for one Executor profile.
 Add --project <trusted directory> to sync to link Claude Code and Codex instructions and MCP settings there.
+Add --skill-project <directory> (repeatable) to link skills limited to a GitHub repository into the folders whose origin is that repository.
 Add --share-usage to sync to share 30 days of tool, MCP and skill names, counts, errors and timings
 from all projects on this computer with the paired profile. Add --usage-days 90 for 90 days.
 Run sync --share-activity to enable session status,
@@ -360,7 +361,7 @@ async function applySyncResponse({ config, where, res, log, adopt, prefetched })
       if (readConfig(file)?.token !== config.token) throw new ApiError(401, "Pairing changed. Sync stopped.")
     }
     if (res.skillsOnly) log("Syncing skills only.")
-    const report = apply({ items: res.items, skillsOnly: res.skillsOnly, store, home, env: where.agentEnv, project: where.project, sidecars: where.sidecars, adopt, adoptedFile: where.adopted })
+    const report = apply({ items: res.items, skillsOnly: res.skillsOnly, store, home, env: where.agentEnv, project: where.project, skillProjects: where.skillProjects, sidecars: where.sidecars, adopt, adoptedFile: where.adopted })
     for (const line of describe(report, store, home)) log(line)
     conflict = report.kept.length > 0 || report.skipped.length > 0 || report.conflicts.length > 0
   }
@@ -553,6 +554,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
     allowPositionals: true,
     options: {
       project: { type: "string" },
+      "skill-project": { type: "string", multiple: true },
       peer: { type: "string" },
       machine: { type: "string" },
       name: { type: "string" },
@@ -1030,6 +1032,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
     }
     if (privateFrom) config.privateFrom = privateFrom
     if (values.project) where.project = resolve(values.project)
+    where.skillProjects = (values["skill-project"] ?? []).map(dir => resolve(dir))
     const adopt = (values["adopt-links-from"] ?? []).map(dir => resolve(dir))
     if (values["refresh-sidecars"] && !values["sidecars-from"]) throw new Error("Choose a trusted folder with --sidecars-from.")
     if (values["sidecars-from"]) {
