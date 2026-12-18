@@ -139,6 +139,8 @@ test("a malformed read or ack is 400, and an older reader's machine name is acce
   assert.equal((await read(app, { starts: "yes" as "1" })).status, 400)
   assert.equal((await ack(app, { id: "x", status: "sent" })).status, 400)
   assert.equal((await read(app, { machine: "x".repeat(200) })).status, 204)
+  const headers = { authorization: "Bearer ada", "everyplace-listener": "x".repeat(81) }
+  assert.equal((await app.feed(new Request(`${ORIGIN}/api/agent/feed`, { headers }))).status, 400)
 })
 
 test("a message id gives one event however often it is added", async () => {
@@ -274,6 +276,17 @@ test("a queued message can be cancelled, and a later delivery doesn't bring it b
   assert.deepEqual(claim.body, { recorded: true, status: "cancelled" })
 })
 
+test("a message queued via T3, or queued without a runner, can't be cancelled", async () => {
+  const { app } = setup()
+  for (const [messageId, via] of [["m1", "t3"], ["m2", undefined]] as const) {
+    const { id } = (await app.add(comment(messageId)))!
+    await read(app)
+    await ack(app, { id, status: "queued", session: "s", ...(via ? { via } : {}) })
+    assert.equal(await app.cancel(messageId), false)
+    assert.deepEqual((await ack(app, { id, status: "delivered", session: "s" })).body, { recorded: true, status: "delivered" })
+  }
+})
+
 test("a sent message can be cancelled and never reaches a machine; a delivered one can't", async () => {
   const { app } = setup()
   await app.add(comment("m1"))
@@ -382,6 +395,22 @@ test("the only machine saying elsewhere makes the event gone at once", async () 
   assert.deepEqual((await ack(app, { id, status: "elsewhere", listener: "one" })).body, { recorded: true, status: "gone" })
 })
 
+test("an event given back tells the owner's room, and a start no open socket may take is gone at once", async () => {
+  const { channel, open, notices } = fakeChannel()
+  const { app } = setup({ channel })
+  open.set("ada", ["one", "two", "laptop"])
+  const { id } = (await app.add(comment("m1")))!
+  await read(app, { id: "one" })
+  assert.deepEqual((await ack(app, { id, status: "elsewhere", listener: "one" })).body, { recorded: true, status: "sent" })
+  assert.deepEqual(notices, [["ada", { type: "feed", id }], ["ada", { type: "feed", id }]])
+  await read(app, { id: "laptop", starts: "0" })
+  const begun = (await app.add(start()))!
+  await read(app, { id: "one" })
+  await ack(app, { id: begun.id, status: "elsewhere", listener: "one" })
+  assert.equal((await read(app, { id: "two" })).body.events[0].id, begun.id)
+  assert.deepEqual((await ack(app, { id: begun.id, status: "elsewhere", listener: "two" })).body, { recorded: true, status: "gone" })
+})
+
 test("elsewhere from a machine that doesn't hold the event changes nothing", async () => {
   const { app } = setup()
   await read(app, { id: "two" })
@@ -480,6 +509,16 @@ test("sweep ends a woken turn that never reported its end, and leaves replies al
   await advance(60_000)
   await app.sweep(Date.now())
   assert.deepEqual(await Promise.all([...ids, done].map((id) => statusOf(store, id))), ["ended", "ended", "ended", "replied"])
+})
+
+test("sweep ends a start whose session answered as replied", async () => {
+  const { app, store } = setup({ answered: () => true })
+  const { id } = (await app.add(start()))!
+  await read(app)
+  await ack(app, { id, status: "delivered", session: "A" })
+  await advance(TURN_MS, 600_000)
+  await app.sweep(Date.now())
+  assert.equal(await statusOf(store, id), "replied")
 })
 
 test("sweep closes a pending start that blocks new ones", async () => {

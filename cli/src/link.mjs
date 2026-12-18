@@ -12,7 +12,7 @@ import { connectDir, createHost } from "./connect-host.mjs"
 import { CONNECT_PORT, connectMethods, listenConnectPage } from "./link-connect.mjs"
 import { createSender } from "./link-send.mjs"
 import { countedLog, createSessions, poolDir, sessionMethods, sessionSources, topicScope } from "./link-sessions.mjs"
-import { managedConfig, releaseTunnels, tailscalePortTaken, tunnelRoute } from "./link-tunnel.mjs"
+import { managedConfig, ownTunnel, releaseTunnels, tailscalePortTaken, tunnelRoute } from "./link-tunnel.mjs"
 import { t3Home } from "./recovery-t3.mjs"
 
 // `everyplace link`: paired devices list this computer's agent sessions, watch one live and send it a message.
@@ -66,7 +66,7 @@ const answers = socketPath => callControl(socketPath, "GET", "/list").then(() =>
  * the loopback page that connects it to one (link-connect.mjs).
  */
 export async function startLink({ where, env, siteOrigin, logger, port = DEFAULT_PORT, origins = [], tailscale = true, tailscalePort = 443, tunnel, publicPort = 0, tunnelOptions, say = () => {}, methods = sessionMethods, connectPort }) {
-  if (tunnel === "managed") managedConfig(env)
+  if (tunnel === "managed" && !ownTunnel(env)) managedConfig(env)
   const dir = linkDir(where)
   const control = controlSocket(where)
   mkdirSync(dir, { recursive: true, mode: 0o700 })

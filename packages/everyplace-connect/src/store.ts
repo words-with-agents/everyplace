@@ -46,6 +46,7 @@ export interface Match {
   messageId?: string
   questionId?: string
   actionId?: string
+  via?: string
   /** `null` matches a notice without a session. */
   session?: string | null
   /** Nobody took it yet. */
@@ -96,6 +97,7 @@ export function matches(notice: Notice, match: Match): boolean {
     equal(match.messageId, notice.messageId) &&
     equal(match.questionId, notice.questionId) &&
     equal(match.actionId, notice.actionId) &&
+    equal(match.via, notice.via) &&
     equal(match.session, notice.session) &&
     equal(match.takenBy, notice.takenBy ?? undefined) &&
     (!match.untaken || taken === null) &&

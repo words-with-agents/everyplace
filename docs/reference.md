@@ -224,8 +224,15 @@ The frame posts `{ type: "everyplace:link-embed", state, height }` to the allowe
 
 Loopback and Tailscale keep the traffic between the device and this computer. To reach it from anywhere, add `--tunnel quick` or `--tunnel managed` to `serve`. Serve then opens a second listener and publishes it through Cloudflare. If the tunnel fails, serve keeps running without it.
 
+Everyplace's servers never create a tunnel for you, and no tunnel runs on anyone else's Cloudflare account. You have three routes:
+
+- Tailscale is the default and needs no tunnel.
 - `quick` needs no account. Its address on `trycloudflare.com` changes each time the tunnel restarts. A connected device learns the new address; one that was away needs loopback, Tailscale or a new pairing.
-- `managed` keeps one address on your own Cloudflare zone. Set `EVERYPLACE_LINK_CF_ACCOUNT_ID`, `EVERYPLACE_LINK_CF_ZONE_ID`, `EVERYPLACE_LINK_CF_API_TOKEN` and `EVERYPLACE_LINK_CF_BASE_DOMAIN` in the environment. The API token is never written to disk. Stop serve and run `everyplace link tunnel release` to delete the tunnel and its DNS record.
+- `managed` keeps one address, always on your own Cloudflare account. Either bring a tunnel you made yourself, or let serve make one with your API token.
+
+To bring your own tunnel, set `EVERYPLACE_LINK_TUNNEL_HOSTNAME` to its public hostname and `EVERYPLACE_LINK_TUNNEL_TOKEN` to its connector token. Set the hostname without a scheme, as in `tunnel.example`. Set both or neither: one without the other stops serve and names the missing one. If the Cloudflare variables below are also set, serve still runs your own tunnel and ignores them. Serve then runs the connector with them and never calls the Cloudflare API. The token is never logged or written to disk.
+
+To let serve make the tunnel, set `EVERYPLACE_LINK_CF_ACCOUNT_ID`, `EVERYPLACE_LINK_CF_ZONE_ID`, `EVERYPLACE_LINK_CF_API_TOKEN` and `EVERYPLACE_LINK_CF_BASE_DOMAIN`. The API token is never written to disk. Stop serve and run `everyplace link tunnel release` to delete the tunnel and its DNS record. A tunnel of your own is never deleted.
 
 Cloudflare ends TLS for a tunnel, so it sees request paths, sizes, timing and the device's session id. Transcripts, messages, pairing secrets and tokens are encrypted between the device and this computer before they reach Cloudflare.
 
