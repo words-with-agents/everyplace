@@ -96,6 +96,9 @@ export async function resolveSession(id, options) {
   return { tool: session.tool, id, ...(binding && { binding }) }
 }
 
+// The sender refuses these before it starts anything, so the wake was not sent.
+const NOT_SENT = new Set(["host:session_busy", "host:session_unknown", "host:send_unsupported"])
+
 async function send(session, event, options) {
   const text = wakeText(event)
   if (session.tool === "t3") {
@@ -131,13 +134,14 @@ export async function deliver(event, options) {
   for (let attempt = 0; attempt < attempts; attempt++) {
     if (attempt) await sleep(delays[Math.min(attempt, delays.length) - 1])
     try {
-      session ??= await resolveSession(id, { ...options, dropId: event.dropId })
+      // A reused session is checked again before each try: the thread may have started waiting for an answer.
+      if (!session || options.reuse) session = await resolveSession(id, { ...options, dropId: event.dropId })
       if (!session) return { status: "gone", via: null, session: id }
       id = session.id
       // Drop retries known non-sends. Keep the route until the active run finishes.
       if (options.reuse && session.busy) return { status: "failed", via: session.tool, session: id }
       const outcome = await send(session, event, options).catch(error => {
-        if (!options.reuse || session.tool === "t3") throw error
+        if (!options.reuse || session.tool === "t3" || NOT_SENT.has(error.code)) throw error
         return "uncertain"
       })
       if (outcome !== "uncertain") return { status: outcome, via: session.tool, session: id, ...(session.binding && { binding: session.binding }) }

@@ -281,6 +281,38 @@ test("an active T3 run preserves the Drop route for an untargeted retry", async 
   assert.equal(sends, 2)
 })
 
+test("a busy Claude Code session keeps the reused Drop route for the next comment", async t => {
+  const { options } = await setup(t, 1)
+  let busy = true
+  const sessions = { list() {}, entry: () => ({ tool: "claude", folder: "/work", path: "/work/abc.jsonl" }) }
+  const sender = {
+    async send() {
+      if (busy) throw Object.assign(new Error("A message to this session is still running."), { code: "host:session_busy" })
+      return { accepted: true }
+    },
+  }
+  const wake = id => route(options.where, ["drop"], EVENT.dropId, id, (previous, binding) =>
+    deliver({ ...EVENT, id, messageId: id }, { ...options, sessions, sender, reuse: true, session: previous ?? "claude:abc", binding }))
+  assert.equal((await wake("first")).status, "failed")
+  busy = false
+  assert.equal((await wake("second")).status, "delivered")
+})
+
+test("a reused T3 thread is checked again before a retry", async t => {
+  const { options } = await setup(t, 1)
+  const thread = { threadId: "thr", activeRunId: null, archived: false, settled: false, snoozed: false, parentThreadId: null, pendingRequestCount: 0 }
+  let sends = 0
+  mockProcess(t, "spawnSync", (_, args) => {
+    if (args[1] === "show") return { status: 0, stdout: JSON.stringify({ thread }) }
+    sends++
+    // The first send never starts, and meanwhile the thread starts waiting for an answer.
+    thread.pendingRequestCount = 1
+    return { status: null, error: Object.assign(new Error("spawn t3 EAGAIN"), { code: "EAGAIN" }) }
+  })
+  assert.equal((await deliver(EVENT, { ...options, session: "t3:thr", reuse: true })).status, "gone")
+  assert.equal(sends, 1)
+})
+
 const OWNER_TOOLS = "--allowedTools=mcp__everyplace__search,mcp__everyplace__execute,mcp__everyplace__write,mcp__everyplace__skills"
 
 /** A real sender and a fake `claude` that records its arguments and stdin, for a plain Claude Code session. */
