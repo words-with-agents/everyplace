@@ -5,18 +5,14 @@ import { linkOnPath, skillBudget } from "skillrc/io"
 import { adoptableTarget, agentSkillDirs, hash, lexists, manifestFile, pairingKey, readLink, regularFile, SKILL_NAME, writeFile } from "./files.mjs"
 
 const INDEX = ".everyplace-sidecars.json"
-const LEGACY_INDEX = ".loadout-sidecars.json"
-export const isSidecarIndex = (rel) => rel === INDEX || rel === LEGACY_INDEX
+export const isSidecarIndex = (rel) => rel === INDEX
 export const safeAttachment = (rel) => rel !== "SKILL.md" && !isSidecarIndex(rel) && rel.split("/").every(part => part && part !== "." && part !== ".." && !part.includes("\\"))
 export const attachmentDigest = (paths) => hash(JSON.stringify([...paths].sort()))
 
 function indexFile(dir, name) {
   if (!lstatSync(dir).isDirectory() || !lstatSync(join(dir, name)).isDirectory()) return
-  for (const file of [INDEX, LEGACY_INDEX]) {
-    const path = join(dir, name, file)
-    const stat = lstatSync(path, { throwIfNoEntry: false })
-    if (stat) return stat.isFile() ? path : undefined
-  }
+  const path = join(dir, name, INDEX)
+  if (lstatSync(path, { throwIfNoEntry: false })?.isFile()) return path
 }
 
 export function isDependencyDirectory(path) {
@@ -269,7 +265,7 @@ function restoreMissing(dir, name, body, files) {
   }
   add("SKILL.md", body, 0o600)
   for (const [rel, bytes, mode] of files) add(rel, bytes, mode)
-  if (!lexists(join(dir, name, LEGACY_INDEX)) && !lexists(join(dir, name, INDEX)))
+  if (!lexists(join(dir, name, INDEX)))
     add(INDEX, Buffer.from(indexText(body, files)), 0o600)
   for (const { path, bytes, mode } of missing) {
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
