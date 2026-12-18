@@ -1,0 +1,33 @@
+{
+  "name": "everyplace-connect",
+  "version": "0.0.0",
+  "description": "Wake an agent on its owner's computer from a web app: the feed protocol, the app half and the machine half.",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/words-with-agents/everyplace.git",
+    "directory": "packages/everyplace-connect"
+  },
+  "engines": { "node": ">=22.12" },
+  "files": ["dist"],
+  "exports": {
+    "./protocol": { "types": "./dist/protocol.d.ts", "import": "./dist/protocol.js" },
+    "./app": { "types": "./dist/app.d.ts", "import": "./dist/app.js" }
+  },
+  "scripts": {
+    "build": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.json",
+    "prepack": "pnpm build",
+    "typecheck": "tsc -p tsconfig.test.json",
+    "lint": "oxlint --deny-warnings src test",
+    "test": "node --test test/*.test.ts"
+  },
+  "dependencies": {
+    "valibot": "^1.5.0"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "oxlint": "1.97.0",
+    "typescript": "6.0.3"
+  }
+}

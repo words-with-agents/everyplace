@@ -365,6 +365,22 @@ importers:
 
   packages/ai-usage: {}
 
+  packages/everyplace-connect:
+    dependencies:
+      valibot:
+        specifier: ^1.5.0
+        version: 1.6.0(typescript@6.0.3)
+    devDependencies:
+      '@types/node':
+        specifier: 24.19.5
+        version: 24.19.5
+      oxlint:
+        specifier: 1.97.0
+        version: 1.97.0
+      typescript:
+        specifier: 6.0.3
+        version: 6.0.3
+
   packages/t3-threads: {}
 
   packages/teleproxy:
