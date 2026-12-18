@@ -116,6 +116,9 @@ async function upstream(req: IncomingMessage, res: ServerResponse) {
       res.write(sse(events.slice(0, 1)))
       res.on("close", () => hangClosed())
       return
+    case "linger":
+      res.writeHead(200, { "content-type": "text/event-stream" })
+      return void res.write(responsesSse)
     case "truncate":
       res.writeHead(200, { "content-type": "text/event-stream" })
       return res.end(sse(events.slice(0, 3)))
@@ -667,6 +670,43 @@ describe("teleproxy pilot smoke", () => {
         db.close()
       }
     }
+  })
+
+  test("counts a Responses stream the client closed after its final event as served", { timeout: 10_000 }, async t => {
+    const dir = mkdtempSync(join(tmpdir(), "teleproxy-closed-stream-"))
+    t.after(() => rmSync(dir, { recursive: true, force: true }))
+    const pilot = await startPilot({ TELEPROXY_USAGE_DIR: dir })
+    // The upstream keeps both streams open, so only the client ends them.
+    const closeAfter = (model: string, marker: string) => new Promise<void>((resolve, reject) => {
+      const req = httpRequest(new URL("/v1/responses", pilot.url), {
+        method: "POST",
+        headers: { authorization: `Bearer ${clientToken}`, "content-type": "application/json" },
+      }, (res) => {
+        let text = ""
+        res.on("data", (chunk: Buffer) => {
+          text += chunk.toString("utf8")
+          if (text.includes(marker)) req.destroy()
+        })
+        res.on("error", () => {})
+        res.on("close", resolve)
+      })
+      req.on("error", reject)
+      req.end(JSON.stringify({ ...askResponses, model, stream: true }))
+    })
+    const requests = () => pilot.logs().split("\n").filter(line => line.includes('"event":"request"')).map(line => JSON.parse(line) as { complete: boolean })
+    await closeAfter("linger", `${JSON.stringify(responsesEvents.at(-1))}\n\n`)
+    while (requests().length < 1) await new Promise(resolve => setTimeout(resolve, 10))
+    await closeAfter("hang", "response.created")
+    while (requests().length < 2) await new Promise(resolve => setTimeout(resolve, 10))
+    assert.deepEqual(requests().map(line => line.complete), [true, false])
+
+    const stopped = new Promise(resolve => pilot.child.once("exit", resolve))
+    pilot.child.kill("SIGTERM")
+    await stopped
+    const db = new DatabaseSync(join(dir, "teleproxy.db"), { readOnly: true })
+    t.after(() => db.close())
+    const totals = db.prepare("SELECT sum(requests) AS requests, sum(errors) AS errors FROM requests WHERE endpoint = '/v1/responses'").get()
+    assert.deepEqual({ ...totals }, { requests: 2, errors: 1 })
   })
 
   test("keeps credentials, prompts and outputs out of its logs", () => {

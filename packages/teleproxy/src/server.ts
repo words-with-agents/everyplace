@@ -19,7 +19,7 @@ export type { Route, TeleproxyConfig } from "./config.ts"
 
 type Endpoint = keyof typeof endpoints
 type SelectUpstream = ReturnType<typeof createUpstreamRouter>
-type RequestInfo = { actions?: { repositoryId: string, runId: string }, path: Endpoint | "-", route: Route, client: string, bytes?: number, streamFailed?: boolean, replyTail?: string }
+type RequestInfo = { actions?: { repositoryId: string, runId: string }, path: Endpoint | "-", route: Route, client: string, bytes?: number, streamFailed?: boolean, replyTail?: string, delivered?: boolean }
 
 export interface TokenCounts {
   input: number
@@ -63,6 +63,9 @@ const tokenFields = {
   output: /"(?:output|completion)_tokens": ?(\d+)/,
   reasoning: /"reasoning_tokens": ?(\d+)/,
 }
+// JSON escapes quotes inside strings, so only the event's own type can match.
+const finalResponsesEvent = /"type": ?"response\.(?:completed|incomplete)"/
+const finalResponsesEventLength = '"type": "response.incomplete"'.length
 
 class HttpError extends Error {
   readonly status: number
@@ -96,7 +99,8 @@ export function createTeleproxy(
       const { path, route, bytes, client } = entry
       const status = res.statusCode
       const ms = Math.round(performance.now() - started)
-      const complete = res.writableFinished
+      // Codex hangs up once it has the final event, before the upstream ends the stream.
+      const complete = res.writableFinished || entry.delivered === true
       const tokens = entry.replyTail === undefined ? undefined : tokenCounts(entry.replyTail)
       log(JSON.stringify({ event: "request", id, ...entry.actions, method: req.method, path, route, status, ms, complete, client, tokens }))
       if (onRequest && bytes !== undefined && path !== "-") {
@@ -333,13 +337,28 @@ async function passthrough(
   res.writeHead(upstream.status, returned(upstream.headers, allowed))
   if (!upstream.body) return void res.end()
   const source = Readable.fromWeb(upstream.body as NodeReadableStream)
-  if (upstream.ok && (endpoint === "/v1/responses" || endpoint === "/v1/chat/completions")) {
-    entry.replyTail = ""
-    source.on("data", (chunk: Buffer) => {
-      entry.replyTail = (entry.replyTail + chunk.subarray(-replyTailLength).toString("latin1")).slice(-replyTailLength)
-    })
-  }
-  await pipeline(source, res)
+  const counting = upstream.ok && (endpoint === "/v1/responses" || endpoint === "/v1/chat/completions")
+  const watchFinal = endpoint === "/v1/responses" && upstream.ok && upstream.headers.get("content-type")?.startsWith("text/event-stream") === true
+  if (!counting && !watchFinal) return pipeline(source, res)
+  if (counting) entry.replyTail = ""
+  // The generator resumes after a chunk only once it was written to a client that is still connected.
+  await pipeline(source, async function* (chunks: AsyncIterable<Buffer>) {
+    let text = ""
+    let final = false
+    for await (const chunk of chunks) {
+      if (counting) entry.replyTail = (entry.replyTail + chunk.subarray(-replyTailLength).toString("latin1")).slice(-replyTailLength)
+      yield chunk
+      if (!watchFinal || entry.delivered) continue
+      text += chunk.toString("latin1")
+      if (!final) {
+        const at = text.search(finalResponsesEvent)
+        final = at !== -1
+        text = text.slice(final ? at : -finalResponsesEventLength)
+      }
+      if (final && /\r?\n\r?\n/.test(text)) entry.delivered = true
+      else if (final) text = text.slice(-3)
+    }
+  }, res)
 }
 
 /** Reads the last usage report of a Responses or Chat Completions reply. JSON escapes quotes inside strings, so output text cannot match. */

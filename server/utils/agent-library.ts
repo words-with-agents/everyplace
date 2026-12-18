@@ -8,6 +8,8 @@ import { skillLibrary } from "./skill-library.ts"
 import type { SkillFolder } from "../../shared/skill-releases.ts"
 import { searchSkills } from "../../shared/skill-search.ts"
 import { DESIGN_SHEET } from "../../shared/design-sheet.ts"
+import { AGENT_SETTINGS } from "../../shared/item-rules.ts"
+import { type SettingChange, setSetting } from "../../shared/agent-settings.ts"
 import { ItemBody } from "./everyplace-schemas.ts"
 
 type Access = typeof spaces.$inferSelect.agentAccess
@@ -103,6 +105,32 @@ export function agentLibrary(db: Db, userId: string, client?: string, preloaded?
       return rows.map(({ primaryMachineId, lastSeen, ...machine }) => ({
         ...machine, online: now - lastSeen < 120_000, lastSeen: new Date(lastSeen).toISOString(), primary: machine.id === primaryMachineId,
       }))
+    },
+    /** The settings script, the only script an agent reads. Other scripts can hold anything. */
+    async settings(id: string) {
+      await requirePublishing(id)
+      const [script] = await db.select({ id: items.id, name: items.name, version: items.version, body: items.body }).from(items)
+        .where(and(eq(items.workspaceId, id), eq(items.kind, "script"), eq(items.name, AGENT_SETTINGS)))
+      if (!script) throw new HTTPError({ status: 404, message: `This profile has no ${AGENT_SETTINGS}. The owner creates it under Scripts in Everyplace.` })
+      return script
+    },
+    /** Replaces the text of an instruction, or of the settings script. The saved name stays. */
+    async editText(id: string, kind: "instruction" | "script", edit: { itemId: string; version: number; body: string }) {
+      await requirePublishing(id)
+      const [item] = await db.select({ name: items.name, source: items.source }).from(items)
+        .where(and(eq(items.workspaceId, id), eq(items.id, edit.itemId), eq(items.kind, kind), kind === "script" ? eq(items.name, AGENT_SETTINGS) : undefined))
+      if (!item) throw new HTTPError({ status: 404, message: kind === "script" ? "Settings unavailable. Read get_agent_settings for the current itemId." : "Instruction unavailable. Use search_skills to find its current itemId." })
+      const input = v.parse(ItemBody, { kind, name: item.name, body: edit.body, source: item.source, id: edit.itemId, version: edit.version })
+      const saved = await saveItem(db, userId, id, input)
+      return { id: saved.id, name: saved.name, version: saved.version }
+    },
+    /** Sets one value of one profile in the settings script, when a computer would still apply the profile. */
+    async setSetting(id: string, change: SettingChange) {
+      const script = await this.settings(id)
+      const next = setSetting(script.body, change)
+      if ("refused" in next) throw new HTTPError({ status: 400, message: "Nothing changed. " + next.refused })
+      const saved = await this.editText(id, "script", { itemId: script.id, version: script.version, body: next.text })
+      return { ...saved, ...change, from: next.from }
     },
     proposalBase: async (id: string, itemId: string) => withoutSheet(await (await proposalLibrary(id)).proposalBase(itemId)),
     async propose(id: string, { agent, ...proposal }: SkillFolder & { itemId: string; version: number; agent?: Agent }) {
