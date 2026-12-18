@@ -128,6 +128,17 @@ function bootout(run, uid, label) {
   requireSuccess("launchctl", args, result)
 }
 
+// bootout returns while a long-running agent is still stopping, and launchd then refuses the new copy with error 5.
+function bootstrap(run, uid, file) {
+  const args = ["bootstrap", domain(uid), file]
+  for (let attempt = 0; ; attempt++) {
+    const result = run("launchctl", args)
+    if (result.status === 0) return
+    if (attempt === 20 || !result.stderr?.includes("Input/output error")) requireSuccess("launchctl", args, result)
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500)
+  }
+}
+
 export function installService(def, { run = systemRunner, uid = process.getuid?.(), log = console.log } = {}) {
   const previous = existsSync(def.file) ? readFileSync(def.file, "utf8") : null
   mkdirSync(dirname(def.file), { recursive: true })
@@ -140,7 +151,7 @@ export function installService(def, { run = systemRunner, uid = process.getuid?.
     // A loaded agent keeps its old definition until it is booted out.
     bootout(run, uid, def.label)
     must(run, "launchctl", ["enable", `${domain(uid)}/${def.label}`])
-    must(run, "launchctl", ["bootstrap", domain(uid), def.file])
+    bootstrap(run, uid, def.file)
   }
   log(`Installed ${def.file} and started it.`)
   return 0
