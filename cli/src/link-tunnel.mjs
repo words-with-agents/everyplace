@@ -25,6 +25,7 @@ export function ownTunnel(env) {
   if (!hostname && !connectorToken) return null
   if (!hostname) throw new Error("--tunnel managed needs EVERYPLACE_LINK_TUNNEL_HOSTNAME when EVERYPLACE_LINK_TUNNEL_TOKEN is set.")
   if (!connectorToken) throw new Error("--tunnel managed needs EVERYPLACE_LINK_TUNNEL_TOKEN when EVERYPLACE_LINK_TUNNEL_HOSTNAME is set.")
+  if (!/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/i.test(hostname)) throw new Error("EVERYPLACE_LINK_TUNNEL_HOSTNAME must be a bare hostname such as tunnel.example, with no scheme, path, port or spaces.")
   return { hostname, connectorToken }
 }
 
@@ -52,7 +53,6 @@ export async function tunnelRoute(mode, { dir, env, recorder, origin, machineId,
 
 /** Deletes every managed tunnel and DNS record this machine holds. Returns the hostnames it released. */
 export async function releaseTunnels({ dir, env }) {
-  if (ownTunnel(env)) return []
   const { store, allocator } = await allocatorFor(dir, env)
   const released = []
   for (const row of await store.list()) {

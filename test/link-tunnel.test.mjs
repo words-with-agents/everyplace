@@ -287,6 +287,13 @@ test("a hostname without a token, or a token without a hostname, fails and names
   })
 })
 
+test("a hostname that is not a bare name is refused before it is used in a URL", async () => {
+  const options = { dir: join(root, "bad-host"), recorder: undefined, origin: { host: "127.0.0.1", port: 1 }, machineId: "m" }
+  for (const hostname of ["https://tunnel.example", "tunnel.example/x", "a@tunnel.example", "tunnel.example:99", "tunnel.example\n", "tunnel"]) {
+    await assert.rejects(publishTunnel("managed", { ...options, env: { EVERYPLACE_LINK_TUNNEL_HOSTNAME: hostname, EVERYPLACE_LINK_TUNNEL_TOKEN: "secret-token-value" } }), error => /must be a bare hostname/.test(error.message) && !error.message.includes("secret-token-value"), hostname)
+  }
+})
+
 test("the site never allocates a tunnel for a user", () => {
   const forbidden = /fleetlink\/tunnels|\bCF_[A-Z_]+|CLOUDFLARE_(?:API|ACCOUNT|ZONE|TUNNEL)[A-Z_]*|cfd_tunnel/
   const here = new URL("..", import.meta.url).pathname

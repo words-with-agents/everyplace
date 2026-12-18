@@ -230,7 +230,7 @@ Everyplace's servers never create a tunnel for you, and no tunnel runs on anyone
 - `quick` needs no account. Its address on `trycloudflare.com` changes each time the tunnel restarts. A connected device learns the new address; one that was away needs loopback, Tailscale or a new pairing.
 - `managed` keeps one address, always on your own Cloudflare account. Either bring a tunnel you made yourself, or let serve make one with your API token.
 
-To bring your own tunnel, set `EVERYPLACE_LINK_TUNNEL_HOSTNAME` to its public hostname and `EVERYPLACE_LINK_TUNNEL_TOKEN` to its connector token. Set both or neither: one without the other stops serve and names the missing one. Serve then runs the connector with them and never calls the Cloudflare API. The token is never logged or written to disk.
+To bring your own tunnel, set `EVERYPLACE_LINK_TUNNEL_HOSTNAME` to its public hostname and `EVERYPLACE_LINK_TUNNEL_TOKEN` to its connector token. Set the hostname without a scheme, as in `tunnel.example`. Set both or neither: one without the other stops serve and names the missing one. If the Cloudflare variables below are also set, serve still runs your own tunnel and ignores them. Serve then runs the connector with them and never calls the Cloudflare API. The token is never logged or written to disk.
 
 To let serve make the tunnel, set `EVERYPLACE_LINK_CF_ACCOUNT_ID`, `EVERYPLACE_LINK_CF_ZONE_ID`, `EVERYPLACE_LINK_CF_API_TOKEN` and `EVERYPLACE_LINK_CF_BASE_DOMAIN`. The API token is never written to disk. Stop serve and run `everyplace link tunnel release` to delete the tunnel and its DNS record. A tunnel of your own is never deleted.
 
