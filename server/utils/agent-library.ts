@@ -129,7 +129,8 @@ export function agentLibrary(db: Db, userId: string, client?: string, preloaded?
       const script = await this.settings(id)
       const next = setSetting(script.body, change)
       if ("refused" in next) throw new HTTPError({ status: 400, message: "Nothing changed. " + next.refused })
-      return this.editText(id, "script", { itemId: script.id, version: script.version, body: next.text })
+      const saved = await this.editText(id, "script", { itemId: script.id, version: script.version, body: next.text })
+      return { ...saved, ...change, from: next.from }
     },
     proposalBase: async (id: string, itemId: string) => withoutSheet(await (await proposalLibrary(id)).proposalBase(itemId)),
     async propose(id: string, { agent, ...proposal }: SkillFolder & { itemId: string; version: number; agent?: Agent }) {

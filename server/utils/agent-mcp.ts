@@ -53,9 +53,9 @@ const edit = v.object({ ...skill, ...ItemParams.entries, version: v.pipe(v.numbe
 const editText = v.strictObject({ ...ItemParams.entries, version: edit.entries.version, body: skill.body })
 const setting = v.strictObject({
   ...WorkspaceParams.entries,
-  profile: v.pipe(v.string(), v.minLength(1), v.maxLength(64), v.description("A profile name from get_agent_settings, usually the computer's name.")),
+  profile: v.pipe(v.string(), v.minLength(1), v.maxLength(64), v.description("The name of a settings profile in get_agent_settings, usually a computer's name such as laptop. Not the profile id.")),
   agent: v.picklist(["codex", "claude"]),
-  key: v.pipe(v.string(), v.minLength(1), v.maxLength(64), v.description("A setting the profile already has, such as model_auto_compact_token_limit.")),
+  key: v.pipe(v.string(), v.minLength(1), v.maxLength(64), v.description("A setting the profile already has, such as model_auto_compact_token_limit. Name a setting under Claude's env by its name alone.")),
   value: v.union([v.string(), v.number(), v.boolean()]),
 })
 const { files: fileMapJsonSchema } = toJsonSchemaDefs({ files: SkillFiles.pipe[2] })
@@ -326,7 +326,7 @@ export function agentMcp(db: Db, caller: McpToolCaller, productAdmins = "", buil
             handler: ({ id }) => library.settings(id),
           }),
           tool("set_agent_setting", "Change one agent setting", {
-            description: "After explicit approval, change one Codex or Claude config value in one settings profile, such as the model, reasoning effort or auto-compact token limit. Read the profiles and their settings with get_agent_settings first. Only a setting the profile already has can change, and only to a value it accepts; the reply says why when nothing changed. A computer applies the change at its next sync and keeps a value that was changed locally.",
+            description: "After explicit approval, change one Codex or Claude config value in one settings profile, such as the model, reasoning effort or auto-compact token limit. Read the profiles and their settings with get_agent_settings first. Only a setting the profile already has can change, and only to a value it accepts. Provider, proxy and retention settings stay with the owner. The reply gives the old and new value, or says why nothing changed. A computer applies the change at its next sync and keeps a value that was changed locally.",
             annotations: { destructiveHint: true, readOnlyHint: false, openWorldHint: false },
             input: settingInput,
             handler: ({ id, ...change }) => library.setSetting(id, change),

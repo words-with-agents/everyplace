@@ -290,7 +290,8 @@ test("an agent with publish access edits an instruction and single settings, and
   assert.match((await call("set_agent_setting", { id, profile: "laptop", agent: "codex", key: "model", value: { a: 1 } })).text, /Invalid arguments/)
   assert.equal((await read()).version, 1)
 
-  assert.equal(JSON.parse((await set("laptop", "codex", "model_auto_compact_token_limit", 120000)).text).version, 2)
+  assert.deepEqual(JSON.parse((await set("laptop", "codex", "model_auto_compact_token_limit", 120000)).text),
+    { id: settings.id, name: "agent-settings.json", version: 2, profile: "laptop", agent: "codex", key: "model_auto_compact_token_limit", value: 120000, from: 200000 })
   assert.equal(JSON.parse((await set("laptop", "claude", "CLAUDE_CODE_SUBAGENT_MODEL", "claude-opus-5-5")).text).version, 3)
   profiles.laptop.codex.model_auto_compact_token_limit = 120000
   profiles.laptop.claude.env.CLAUDE_CODE_SUBAGENT_MODEL = "claude-opus-5-5"

@@ -39,7 +39,7 @@ const names = (value: object) => Object.keys(value).join(", ")
  * Sets one value in the text of agent-settings.json. A computer stops applying a profile whose set of settings changed,
  * so the setting must already be in the profile. Claude's env settings are addressed by their name alone.
  */
-export function setSetting(text: string, { profile, agent, key, value }: SettingChange): { text: string } | { refused: string } {
+export function setSetting(text: string, { profile, agent, key, value }: SettingChange): { text: string; from: unknown } | { refused: string } {
   let profiles: unknown
   try {
     profiles = JSON.parse(text)
@@ -56,6 +56,7 @@ export function setSetting(text: string, { profile, agent, key, value }: Setting
   if (!record(values) || !Object.hasOwn(values, key))
     return { refused: `Profile ${profile} does not set ${key} for ${agent}, and a computer stops applying a profile that gains a setting. The owner adds it under Scripts in Everyplace and enables the profile again on that computer.` }
   if (typeof value !== typeof values[key] || !accepts(value)) return { refused: `${JSON.stringify(value)} is not a value ${key} accepts. It is ${JSON.stringify(values[key])} now.` }
+  const from = values[key]
   values[key] = value
-  return { text: JSON.stringify(profiles, null, 2) + (text.endsWith("\n") ? "\n" : "") }
+  return { from, text: JSON.stringify(profiles, null, 2) + (text.endsWith("\n") ? "\n" : "") }
 }
