@@ -15,6 +15,7 @@ import DesignSheet from "./DesignSheet.vue"
 import ItemEditor from "./ItemEditor.vue"
 import SkillLibraryControls from "./SkillLibraryControls.vue"
 import PageHeader from "./PageHeader.vue"
+import SkillFile from "./SkillFile.vue"
 
 const props = defineProps<{ workspace: WorkspaceDetail; adding: boolean; itemId?: string }>()
 const emit = defineEmits<{ refresh: []; go: [view: "skills" | "add-skill"]; created: [itemId: string] }>()
@@ -194,10 +195,7 @@ function deleted() {
         </select>
       </label>
       <DesignSheet v-if="sheetOpen" :skill="selected" :workspace="workspace" @close="file = ''" />
-      <template v-else-if="attachment !== undefined">
-        <div class="explorer-bar"><button type="button" @click="file = ''">{{ selected.name }}</button> / <span class="truncate">{{ file }}</span></div>
-        <pre class="mt-4 text-sm whitespace-pre-wrap wrap-anywhere">{{ attachment }}</pre>
-      </template>
+      <SkillFile v-else-if="attachment !== undefined" :key="file" :skill="selected" :path="file" :workspace="workspace" @back="file = ''" @refresh="emit('refresh')" />
       <ItemEditor v-show="skillOpen" ref="editor" :item="selected" :update-version="updates.get(selected.id)" :workspace="workspace" @saved="emit('refresh')" @deleted="deleted" @refresh="emit('refresh')" />
     </div>
     <section v-else class="explorer-panel">
