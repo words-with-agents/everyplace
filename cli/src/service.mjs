@@ -25,7 +25,7 @@ export function serviceEnvironment({ data, home, path }) {
   return { EVERYPLACE_HOME: data, ...(home ? { HOME: home } : {}), ...(path ? { PATH: path } : {}) }
 }
 
-function systemdQuote(text) {
+export function systemdQuote(text) {
   if (/^[A-Za-z0-9_@+=:,./-]+$/.test(text)) return text
   return `"${text.replace(/[\\"]/g, "\\$&").replace(/\n/g, "\\n").replace(/\r/g, "\\r").replace(/%/g, "%%")}"`
 }
@@ -50,7 +50,7 @@ WantedBy=default.target
 `
 }
 
-const xml = text => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+export const xml = text => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
 
 export function launchdPlist({ label, argv, env }) {
   return `<?xml version="1.0" encoding="UTF-8"?>

@@ -203,6 +203,13 @@ export async function applyReset(proxy, preview, requestId, pending) {
   return "applied"
 }
 
+/** Renews the rule the Claude launcher reads. It ignores a file older than 20 minutes. Older servers send nothing. */
+export function saveFallback(poolDir, rule) {
+  const file = join(poolDir, "claude-fallback.json")
+  if (is(ClaudeFallback, rule)) writeFile(file, JSON.stringify(rule))
+  else if (rule === null) rmSync(file, { force: true })
+}
+
 const transient = error => error instanceof TypeError || error.status === 408 || error.status === 429 || error.status >= 500
 const proxyTransient = error => transient(error) || ["ECONNREFUSED", "ECONNRESET", "ETIMEDOUT", "ABORT_ERR", "EPIPE"].includes(error.code)
 const reportInterval = 300_000
@@ -237,7 +244,6 @@ export async function shareQuotas({ poolDir, keyFile, data, config, watch, allow
     }
     return collected
   }
-  const ruleFile = poolDir && join(poolDir, "claude-fallback.json")
   const send = body => post(config.server, "/api/device/teleproxy", body, config.token, "error")
   async function retry(operation, message, retryable) {
     let delay = 10_000
@@ -260,14 +266,10 @@ export async function shareQuotas({ poolDir, keyFile, data, config, watch, allow
     try {
       collected = await collect(allowResets && !existsSync(pending))
       const { claudeFallback } = await send({ action: "report", ...collected.report })
-      if (ruleFile) {
-        // Refresh the lease even when the rule is unchanged. Older servers omit it.
-        if (is(ClaudeFallback, claudeFallback)) writeFile(ruleFile, JSON.stringify(claudeFallback))
-        else if (claudeFallback === null) rmSync(ruleFile, { force: true })
-      }
+      if (poolDir) saveFallback(poolDir, claudeFallback)
       delay = 10_000
     } catch (error) {
-      if (ruleFile && collected && (error.status === 401 || error.status === 403)) rmSync(ruleFile, { force: true })
+      if (poolDir && collected && (error.status === 401 || error.status === 403)) saveFallback(poolDir, null)
       if (!watch || !(collected ? transient(error) || error.status === 409 : proxyTransient(error))) throw error
       log(collected ? "Couldn't share the Teleproxy report. Retrying." : "Couldn't read local Teleproxy quotas. Retrying.")
       await timers.setTimeout(delay)

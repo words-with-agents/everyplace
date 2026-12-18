@@ -276,7 +276,7 @@ function watchFileStamp(file) {
 export async function syncOnce({ config, where, since, applied, log, jobs = false, tailscale = false, shareAgentFiles = false, adopt = [], env = process.env, watchCache, hooks }) {
   const { config: file, store, home } = where
   if (readConfig(file)?.token !== config.token) throw new ApiError(401, "Pairing changed. Sync stopped.")
-  const [{ hash, writeFile }, { agentFiles, managedBlocks }, { machineSetup, skillRootsStamp }, { applySyncRevision }] = await Promise.all([
+  const [{ hash, writeFile }, { agentFiles, managedBlocks }, { claudePool, machineSetup, skillRootsStamp }, { applySyncRevision }] = await Promise.all([
     import("./files.mjs"),
     import("./agent-files.mjs"),
     import("./setup.mjs"),
@@ -294,7 +294,8 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
   if (watchCache && !cachedSkills && rootStamp?.settled) {
     watchCache.skills = { stamp: rootStamp.stamp, value: setup.skills, at: Date.now() }
   }
-  const state = { ...await machineState(home, jobs, env), modelSettings: true, setup, skillTargets: true, connectionTargets: true, skillFiles: true }
+  const pool = setup.claudeAccounts && claudePool(home, env)
+  const state = { ...await machineState(home, jobs, env), modelSettings: true, ...(pool && { claudeFallback: true }), setup, skillTargets: true, connectionTargets: true, skillFiles: true }
   // The agents' files go up when they change, and on the first poll of a run.
   const sentFile = join(where.data, "agent-files-sent")
   const changedAgentFiles = (first) => {
@@ -313,6 +314,7 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
   const before = changedAgentFiles(since === -1)
   const res = await post(config.server, "/api/device/sync", { applied, since, ...state, agentFiles: before.agentFiles }, config.token)
   before.sent?.()
+  if (pool) (await import("./teleproxy.mjs")).saveFallback(pool, res.claudeFallback)
   if (res.hooks && hooks) await hooks()
   if (tailscale && res.discoveryId) {
     try {
@@ -531,8 +533,29 @@ export async function main(argv, { env = process.env, log = console.log, input =
   if (argv[0] === "usage" || argv[0] === "decisions" || (argv[0] === "limitations" && ["fleet", "sharing"].includes(argv[1]))) return runOperation(argv)
   const poolDir = env.TELEPROXY_POOL_DIR
   const native = argv[0] === "teleproxy" && poolDir
-  const runPool = async args => (await import("./teleproxy-commands.mjs")).poolCommand(args, env)
+  const runPool = async (args, poolEnv = env) => (await import("./teleproxy-commands.mjs")).poolCommand(args, poolEnv)
   if (native && argv[1] === "claude") return runPool(argv.slice(1))
+  if (native && argv.length === 2 && argv[1] === "serve") {
+    await (await import("./teleproxy-commands.mjs")).serve()
+    // The listener keeps the process alive until a signal stops it.
+    return new Promise(() => {})
+  }
+  if (native && argv.length === 2 && argv[1] === "t3-recover") {
+    // A computer without T3 has no threads to resume.
+    if (!existsSync(join(env.T3CODE_HOME || join(paths(env).home, ".t3"), "userdata", "statev2.sqlite"))) return 0
+    await (await import("./teleproxy-commands.mjs")).recoverT3()
+    return 0
+  }
+  if (argv[0] === "teleproxy" && argv[1] === "service") {
+    const { values, positionals } = parseArgs({ args: argv.slice(2), allowPositionals: true, options: { "dry-run": { type: "boolean" } } })
+    const [{ teleproxyService }, { claudePool }] = await Promise.all([import("./teleproxy-service.mjs"), import("./setup.mjs")])
+    const where = paths(env)
+    const dir = claudePool(where.home, env)
+    const code = teleproxyService(positionals[0], { poolDir: dir, dryRun: values["dry-run"] }, { where, env, log, ...serviceDeps })
+    // Sessions pick the pool's accounts through the launcher, so it moves with the CLI that runs the pool.
+    if (positionals[0] === "install" && !values["dry-run"]) await runPool(["claude", "--launcher"], { ...env, TELEPROXY_POOL_DIR: dir })
+    return code
+  }
   const { values, positionals } = parseArgs({
     args: argv,
     allowPositionals: true,
@@ -638,6 +661,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
     }
     if (keyFile || poolDir) {
       log("  everyplace teleproxy share [--watch] [--allow-resets]      share account quotas and recent request counts")
+      log("  everyplace teleproxy service install|uninstall|status      run the Claude pool and T3 recovery in the background")
       if (poolDir) {
         log("  everyplace teleproxy login <claude|codex> [name] | status [claude]")
         log("  everyplace teleproxy logout <id> | logout claude <name>")

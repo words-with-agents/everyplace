@@ -64,7 +64,7 @@ try {
   }
   const notices = [...packages].map(dir => {
     const { name, version } = manifest(dir)
-    const license = readFileSync(join(dir, ["valibot", "@valibot/to-json-schema"].includes(name) ? "LICENSE.md" : "LICENSE"), "utf8")
+    const license = readFileSync(join(dir, ["valibot", "@valibot/to-json-schema", "jose"].includes(name) ? "LICENSE.md" : "LICENSE"), "utf8")
     const bundled = name === "confbox" ? gunzipSync(readFileSync(join(dir, "dist/THIRD-PARTY-LICENSES.md.gz"))) : ""
     return `${name}@${version}\n${license}\n${bundled}`
   })

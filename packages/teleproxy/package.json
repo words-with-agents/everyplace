@@ -13,7 +13,9 @@
     "./routing": { "types": "./dist/src/routing.d.ts", "import": "./dist/src/routing.js" },
     "./claude": { "types": "./dist/src/claude.d.ts", "import": "./dist/src/claude.js" },
     "./claude-launch.mjs": "./dist/src/claude-launch.mjs",
-    "./commands": { "types": "./dist/src/commands.d.ts", "import": "./dist/src/commands.js" }
+    "./commands": { "types": "./dist/src/commands.d.ts", "import": "./dist/src/commands.js" },
+    "./serve": { "types": "./dist/src/serve.d.ts", "import": "./dist/src/serve.js" },
+    "./t3-recover": "./dist/src/t3-recovery.js"
   },
   "files": ["bin", "dist/src", "dist/test", "t3-recovery.md"],
   "scripts": {

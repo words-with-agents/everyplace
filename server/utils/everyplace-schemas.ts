@@ -134,6 +134,8 @@ const Route = v.picklist(["teleproxy", "local-proxy", "remote-proxy", "default"]
 export const MachineSetup = v.strictObject({
   skills: v.strictObject({ claude: SkillFolder, codex: SkillFolder, antigravity: SkillFolder }),
   routing: v.strictObject({ claude: Route, codex: Route }),
+  // Aliases of the Claude accounts signed in to this computer's Teleproxy pool. Absent without a pool.
+  claudeAccounts: v.optional(v.pipe(v.array(v.pipe(v.string(), v.regex(/^[a-z0-9][a-z0-9_-]{0,47}$/))), v.maxLength(50))),
 })
 
 const Registrations = v.nullable(v.strictObject({ configured: Count, executor: Count }))
@@ -157,6 +159,7 @@ const DiskCategory = v.strictObject({
 
 export const SyncBody = v.object({
   modelSettings: v.optional(v.boolean()),
+  claudeFallback: v.optional(v.boolean()),
   modelReport: v.optional(ModelReport),
   skillFiles: v.optional(v.boolean()),
   skillTargets: v.optional(v.boolean()),

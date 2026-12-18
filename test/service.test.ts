@@ -6,6 +6,10 @@ import { test, type TestContext } from "node:test"
 // @ts-expect-error plain JavaScript package
 import { launchdPlist, serviceFile, systemdUnit } from "../cli/src/service.mjs"
 // @ts-expect-error plain JavaScript package
+import { teleproxyFiles } from "../cli/src/teleproxy-service.mjs"
+// @ts-expect-error plain JavaScript package
+import { machineSetup } from "../cli/src/setup.mjs"
+// @ts-expect-error plain JavaScript package
 import { main } from "../cli/src/main.mjs"
 
 const base = { home: "/home/u", name: "personal", execPath: "/opt/node/bin/node", script: "/opt/ep/bin/everyplace.mjs", data: "/home/u/profiles/Personal/data", interval: 90, adopt: [] as string[], path: "/opt/node/bin:/usr/bin" }
@@ -151,4 +155,42 @@ test("dry run writes nothing and bad input is rejected", async (t) => {
   await assert.rejects(go("linux", "install", "--name", "../x"), /Name the service/)
   await assert.rejects(go("linux", "install", "--interval", "1"), /at least 5/)
   await assert.rejects(go("linux", "start"), /service install/)
+})
+
+const pool = { home: "/home/u", execPath: "/opt/node/bin/node", script: "/opt/ep/bin/everyplace.mjs", poolDir: "/home/u/.local/share/everyplace/accounts", path: "/opt/node/bin:/usr/bin" }
+
+test("the Claude pool and T3 recovery run the Everyplace CLI on Linux and macOS", () => {
+  const linux = teleproxyFiles({ ...pool, platform: "linux" })
+  const cli = "/opt/node/bin/node --env-file=/home/u/.config/everyplace/teleproxy-pool.env /opt/ep/bin/everyplace.mjs teleproxy"
+  assert.equal(linux.pool.file, "/home/u/.config/systemd/user/everyplace-teleproxy-pool.service")
+  assert.ok(linux.pool.content.includes(`ExecStart=${cli} serve\n`))
+  assert.match(linux.pool.content, /^Restart=on-failure$/m)
+  assert.equal(linux.recovery.unit, "everyplace-t3-recovery.timer")
+  assert.match(linux.recovery.content, /^OnUnitInactiveSec=20s$/m)
+  assert.ok(linux.recoveryJob.content.includes(`Type=oneshot\nExecStart=${cli} t3-recover\n`))
+  assert.match(linux.recoveryJob.content, /^Environment=PATH=\/home\/u\/\.local\/share\/everyplace\/teleproxy\/bin:\/opt\/node\/bin:\/usr\/bin$/m)
+  assert.doesNotMatch(linux.recoveryJob.content, /\[Install\]/)
+  assert.equal(linux.shim.file, "/home/u/.local/share/everyplace/teleproxy/bin/teleproxy-pilot")
+  assert.equal(linux.shim.content, `#!/bin/sh\nexec '/opt/node/bin/node' '/opt/ep/bin/everyplace.mjs' 'teleproxy' "$@"\n`)
+
+  const mac = teleproxyFiles({ ...pool, platform: "darwin" })
+  assert.equal(mac.pool.file, "/home/u/Library/LaunchAgents/dev.everyplace.teleproxy-pool.plist")
+  assert.match(mac.pool.content, /<key>KeepAlive<\/key>\s*<true\/>/)
+  assert.match(mac.pool.content, /<string>teleproxy<\/string>\s*<string>serve<\/string>/)
+  assert.equal(mac.recovery.label, "dev.everyplace.t3-recovery")
+  assert.match(mac.recovery.content, /<key>StartInterval<\/key>\s*<integer>20<\/integer>/)
+  assert.doesNotMatch(mac.recovery.content, /KeepAlive/)
+  assert.equal(mac.recoveryJob, undefined)
+  assert.throws(() => teleproxyFiles({ ...pool, platform: "win32" }), /Linux \(systemd\) and macOS/)
+})
+
+test("a computer reports the Claude accounts signed in to its pool, and nothing without a pool", (t: TestContext) => {
+  const home = mkdtempSync(join(tmpdir(), "pool-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const env = { TELEPROXY_POOL_DIR: join(home, "accounts") }
+  assert.equal("claudeAccounts" in machineSetup(join(home, "store"), home, env, {}), false)
+  for (const alias of ["work", "home", "half"]) mkdirSync(join(home, "accounts", "claude", alias), { recursive: true })
+  for (const alias of ["work", "home"]) writeFileSync(join(home, "accounts", "claude", alias, "launch.mjs"), "")
+  writeFileSync(join(home, "accounts", "claude", "auto.mjs"), "")
+  assert.deepEqual(machineSetup(join(home, "store"), home, env, {}).claudeAccounts, ["home", "work"])
 })

@@ -1,4 +1,4 @@
-import { statSync, readFileSync } from "node:fs"
+import { existsSync, readdirSync, statSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { performance } from "node:perf_hooks"
 import { readToml } from "skillrc/io"
@@ -116,11 +116,23 @@ export function skillRootsStamp(store, home, env) {
   }
 }
 
+/** The Teleproxy account folder on this computer: the one the environment names, or the default place. */
+export const claudePool = (home, env) => env.TELEPROXY_POOL_DIR || join(home, ".local", "share", "everyplace", "accounts")
+
+/** Aliases of the Claude accounts signed in to the pool, or nothing when this computer has no Claude pool. */
+function poolAccounts(poolDir) {
+  const dir = join(poolDir, "claude")
+  if (!existsSync(dir)) return
+  return readdirSync(dir).filter(alias => /^[a-z0-9][a-z0-9_-]{0,47}$/.test(alias) && existsSync(join(dir, alias, "launch.mjs"))).sort().slice(0, 50)
+}
+
 /** Skill counts per agent folder and model routing categories, sent with each sync. */
 export function machineSetup(store, home, env, cachedSkills) {
   const claudeHome = locations("claude", home, env).home
   const codex = locations("codex", home, env)
+  const claudeAccounts = poolAccounts(claudePool(home, env))
   return {
+    ...(claudeAccounts && { claudeAccounts }),
     skills: cachedSkills ?? installedSkills(store, home, claudeHome, codex),
     routing: {
       claude: routeOf(claudeBaseUrl(join(claudeHome, "settings.json"), env)),
