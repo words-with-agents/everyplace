@@ -8,7 +8,7 @@ import { test, type TestContext } from "node:test"
 import { setTimeout as sleep } from "node:timers/promises"
 import { createConnectApp, memoryStore, type ConnectStore } from "../src/app.ts"
 import { connectState, startConnect, type Host, type JoinRoom, type Tokens, type WakeResult } from "../src/machine.ts"
-import { FEED_PATH, ROOM_HEADER } from "../src/protocol.ts"
+import { FEED_PATH } from "../src/protocol.ts"
 
 const OWNER = "ada"
 const logger = { info() {} }
@@ -27,6 +27,7 @@ async function serveApp(t: TestContext, { room, refuse }: { room?: string; refus
   const app = createConnectApp({
     store,
     authenticate: (request) => (request.headers.get("authorization") === `Bearer ${OWNER}` ? OWNER : new Response(null, { status: 401 })),
+    ...(room ? { channel: { notify() {}, connections: () => 0, room: () => room, close() {} } } : {}),
   })
   const byes: Record<string, unknown>[] = []
   const reads: string[] = []
@@ -44,9 +45,7 @@ async function serveApp(t: TestContext, { room, refuse }: { room?: string; refus
     const route = url.pathname === FEED_PATH ? app.feed : url.pathname === `${FEED_PATH}/ack` ? app.ack : url.pathname === `${FEED_PATH}/bye` ? app.bye : null
     if (!route) return res.writeHead(404).end()
     const response = await route(request)
-    const headers = Object.fromEntries(response.headers)
-    if (room && url.pathname === FEED_PATH) headers[ROOM_HEADER] = room
-    res.writeHead(response.status, headers).end(Buffer.from(await response.arrayBuffer()))
+    res.writeHead(response.status, Object.fromEntries(response.headers)).end(Buffer.from(await response.arrayBuffer()))
   })
   server.listen(0, "127.0.0.1")
   await once(server, "listening")
