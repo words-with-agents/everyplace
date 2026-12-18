@@ -44,7 +44,7 @@ async function fakeDrop(t, { token = () => [400, { error: "invalid_grant" }], ac
       if (call.path === "/api/agent/feed") {
         answer = feed.shift() ?? (await sleep(20), [204])
       } else if (call.path === "/api/agent/feed/ack") {
-        answer = ack(call.body)
+        answer = ack(call.body, call)
       } else if (call.path === "/api/agent/feed/bye") {
         answer = await bye()
       } else if (call.path === "/token") {
@@ -194,6 +194,33 @@ test("an event is delivered once and acknowledged with the status deliver return
   assert.equal(site.reads().at(-1).query.get("after"), "7")
 })
 
+test("wakes for distinct sessions run side by side, and the wakes of one session keep their order", async t => {
+  const site = await fakeDrop(t)
+  const where = place(t)
+  connected(where, site.origin)
+  await enable(where)
+  const started = []
+  const finished = []
+  let release
+  const slow = new Promise(resolve => { release = resolve })
+  site.feed.push([200, { events: [event(1, "a1", { session: "t3:a" }), event(2, "a2", { session: "t3:a" }), event(3, "b1", { session: "t3:b" })], cursor: 3 }])
+  reader(t, where, {
+    handle: async ev => {
+      started.push(ev.id)
+      if (ev.id === "a1") await slow
+      finished.push(ev.id)
+      return { status: "delivered", via: "t3", session: ev.session }
+    },
+  })
+  t.after(() => release())
+  await until(() => finished.includes("b1"))
+  assert.deepEqual(started, ["a1", "b1"], "session b starts while a1 is still running, and a2 waits for it")
+  release()
+  await until(() => site.acks().length === 3)
+  assert.deepEqual(finished, ["b1", "a1", "a2"])
+  assert.deepEqual(site.acks().map(ack => ack.id).filter(id => id !== "b1"), ["a1", "a2"])
+})
+
 test("a failed wake of a fresh event waits for Drop to send it again, and is acknowledged failed once old", async t => {
   const site = await fakeDrop(t)
   const where = place(t)
@@ -319,6 +346,24 @@ test("401 refreshes once, then stops and asks to sign in again", async t => {
   const out = []
   await run(["status"], where, out)
   assert.match(out.join("\n"), /stopped: .*Connect again/)
+})
+
+test("concurrent 401 acknowledgements share one token refresh and do not stop the reader", async t => {
+  const forms = []
+  const site = await fakeDrop(t, {
+    token: form => (forms.push(form), [200, { access_token: NEW_ACCESS, refresh_token: NEW_REFRESH, expires_in: 3600 }]),
+    ack: (_body, call) => call.auth === `Bearer ${NEW_ACCESS}` ? [200, { recorded: true }] : [401, { error: "SIGN_IN_REQUIRED" }],
+  })
+  const where = place(t)
+  connected(where, site.origin)
+  await enable(where)
+  site.feed.push([200, { events: [event(1, "ev-1", { session: "claude:s1" }), event(2, "ev-2", { session: "claude:s2" })], cursor: 2 }])
+  reader(t, where)
+  await until(() => site.acks().filter(ack => ack.status === "delivered").length >= 2)
+  assert.equal(forms.length, 1)
+  const out = []
+  await run(["status"], where, out)
+  assert.doesNotMatch(out.join("\n"), /stopped|Connect again/)
 })
 
 test("403 stops reading and says the account may not read the feed", async t => {

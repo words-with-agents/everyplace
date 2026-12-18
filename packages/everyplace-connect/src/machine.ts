@@ -34,6 +34,8 @@ const RECHECK_MS = RESEND_MS + 1000
 const MAX_QUEUED = 20
 // A socket open this long counts as working, so its next drop starts the count of failures again.
 const STEADY_MS = 30_000
+// A room notice waits this long for more of its burst before the feed is read, even inside the gap between turns.
+const NOTICE_MS = 25
 // The app may answer these to any request. Every other refusal of an acknowledgement is final.
 const retryable = (status: number) => status >= 500 || status === 408 || status === 429
 // These go into an agent's prompt. Whoever runs the app writes them, so they must be plain ids, never a sentence.
@@ -54,6 +56,8 @@ export interface Turn {
   pid?: number
   started?: number
   runs?: number
+  /** The T3 thread that runs a session named by another id. */
+  thread?: string
 }
 
 /** What the host did with a wake. `uncertain` and `blocked` are acknowledged `failed`; `busy` is tried again later. */
@@ -493,22 +497,35 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
   let recheckAt = Infinity
   let sentStarts: number | undefined
   let wake = () => {}
+  // A room notice shortens the gap between two turns to a short pause that a burst of notices keeps pushing back.
+  let hasten = () => {}
+  let noticed = false
 
   const note = (entry: Json) => logger.info({ connect: { origin, ...entry } })
   const record = (change: Json) => existsSync(app.token) && writeJson(app.status, { ...readJson<Json>(app.status), ...change })
-  // A notice or a change of the socket's status ends an idle pause early, never the gap between two turns.
-  const pause = (ms: number, early = false) =>
+  // A notice or a change of the socket's status ends an idle pause early. The gap between two turns throttles
+  // reading only: a notice cuts it to NOTICE_MS, a status change doesn't.
+  const pause = (ms: number, early = false, gap = false) =>
     new Promise<void>((resolve) => {
+      const started = Date.now()
       const done = () => {
         clearTimeout(timer)
         signal.removeEventListener("abort", done)
         if (wake === done) wake = () => {}
+        if (gap) hasten = () => {}
         resolve()
       }
-      const timer = setTimeout(done, ms)
+      // A notice that ended the idle pause before this one began counts too.
+      let timer = setTimeout(done, gap && noticed ? Math.min(ms, NOTICE_MS) : ms)
       if (signal.aborted) return done()
       signal.addEventListener("abort", done, { once: true })
       if (early) wake = done
+      if (gap) {
+        hasten = () => {
+          clearTimeout(timer)
+          timer = setTimeout(done, Math.max(0, Math.min(NOTICE_MS, ms - (Date.now() - started))))
+        }
+      }
     })
 
   const closeRoom = () => {
@@ -526,6 +543,10 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
       if (pollLong) poll?.abort()
     }
     wake()
+    if (notice) {
+      noticed = true
+      hasten()
+    }
   }
   // One socket per room and token: the app checks the token when the socket connects.
   const syncRoom = () => {
@@ -565,26 +586,33 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
     }
     const signIn = account(tokens)
     let renewed = false
-    const renew = async () => {
-      renewed = true
-      checkConnection()
-      const next = await refresh(tokens!, now(), signal).catch((error) => {
+    // Wakes of distinct sessions acknowledge side by side, so a 401 they all get renews the token once.
+    let renewing: Promise<void> | undefined
+    const renew = () =>
+      (renewing ??= (async () => {
+        renewed = true
         checkConnection()
-        throw error.refused ? halt(SIGN_IN, "sign_in") : error
-      })
-      checkConnection()
-      writeJson(app.token, next)
-      tokens = next
-    }
+        const next = await refresh(tokens!, now(), signal).catch((error) => {
+          checkConnection()
+          throw error.refused ? halt(SIGN_IN, "sign_in") : error
+        })
+        checkConnection()
+        writeJson(app.token, next)
+        tokens = next
+      })().finally(() => (renewing = undefined)))
     const send: Send = async (path, init = {}) => {
-      const go = () =>
-        fetch(new URL(path, origin), { signal, ...init, headers: { ...(init.headers as Record<string, string>), [LISTENER_HEADER]: listener, authorization: `Bearer ${tokens!.accessToken}` } })
+      const go = async () => {
+        const used = tokens!.accessToken
+        const res = await fetch(new URL(path, origin), { signal, ...init, headers: { ...(init.headers as Record<string, string>), [LISTENER_HEADER]: listener, authorization: `Bearer ${used}` } })
+        return { res, used }
+      }
       checkConnection()
-      let res = await go()
-      if (res.status === 401 && !renewed) {
+      let { res, used } = await go()
+      // A request that went out before another one renewed the token tries again with the new one.
+      if (res.status === 401 && (tokens!.accessToken !== used || !renewed || renewing)) {
         await res.body?.cancel()
-        await renew()
-        res = await go()
+        if (tokens!.accessToken === used) await renew()
+        ;({ res } = await go())
       }
       checkConnection()
       if (res.status === 401) throw halt(SIGN_IN, "sign_in")
@@ -634,15 +662,30 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
     // The app sends an unacknowledged event again after a minute, whether or not this turn gets to the end.
     if (page?.events.length) recheckAt = now() + recheckMs
     if (page) {
+      // One session's events go in order, and distinct sessions go side by side, so a slow wake holds up only its own.
+      const sessions = new Map<unknown, unknown[]>()
       for (const raw of page.events) {
-        // A read or an earlier wake may have outlasted the permission to dispatch.
-        checkConnection()
-        const latest = readJson<Settings>(app.settings)
-        if (signal.aborted || !latest?.enabled) return idleMs
         const event = v.safeParse(FeedEventSchema, raw)
-        if (event.success) await handle(event.output, send, signIn, latest)
-        else await refuse(raw, send)
+        const key = event.success ? (event.output.session ?? event.output.dropId) : raw
+        sessions.set(key, [...(sessions.get(key) ?? []), raw])
       }
+      const outcomes = await Promise.allSettled(
+        [...sessions.values()].map(async (events) => {
+          for (const raw of events) {
+            // A read or an earlier wake may have outlasted the permission to dispatch.
+            checkConnection()
+            const latest = readJson<Settings>(app.settings)
+            if (signal.aborted || !latest?.enabled) return false
+            const event = v.safeParse(FeedEventSchema, raw)
+            if (event.success) await handle(event.output, send, signIn, latest)
+            else await refuse(raw, send)
+          }
+          return true
+        }),
+      )
+      const failure = outcomes.find((outcome) => outcome.status === "rejected")
+      if (failure) throw failure.reason
+      if (outcomes.some((outcome) => outcome.status === "fulfilled" && !outcome.value)) return idleMs
       cursor = Math.max(cursor, page.cursor)
       if (page.events.length >= FEED_PAGE) dirty = true
     }
@@ -786,7 +829,8 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
   async function loop() {
     let last = 0
     while (!signal.aborted) {
-      await pause(Math.max(0, last + gapMs - Date.now()))
+      await pause(Math.max(0, last + gapMs - Date.now()), false, true)
+      noticed = false
       last = Date.now()
       let next: number
       let failed = false
