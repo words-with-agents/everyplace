@@ -52,6 +52,7 @@ const failure = message => ({ result: { isError: true, content: [{ type: "text",
 const endpointMismatch = failure("Could not verify the expected endpoint for the selected tool. No calls were made.")
 const unconfirmed = failure("Could not confirm the change. Verify the result before retrying.")
 const sensitive = failure("Stopped before returning potentially sensitive data.")
+const DROP_BODY_WITHHELD = "Withheld: this drop's content looks like it holds a secret. The rest of the read is complete."
 const watchAlone = failure("Read the Drop watch prompt in a script of its own. No reads were made.")
 // Clients built for the removed tools get this in place of a JSON-RPC error, so the agent learns the new way to read.
 const removed = failure("describe, call and execute with calls were removed. search returns each tool's input schema. "
@@ -132,10 +133,13 @@ function toolResult(target, input, content, structuredContent) {
     if (containsSecret(text)) return null
     return { result: { content: [{ type: "text", text }], structuredContent: d1 }, screened: true }
   }
-  if (["read_drop", "publish", "reply"].includes(target.name) && isRecord(structuredContent) && Object.hasOwn(structuredContent, "watch")) {
+  const dropBody = target.name === "read_drop" && isRecord(structuredContent) && typeof structuredContent.content === "string" && containsSecret(structuredContent.content)
+  if (dropBody || (["read_drop", "publish", "reply"].includes(target.name) && isRecord(structuredContent) && Object.hasOwn(structuredContent, "watch"))) {
     // Drop duplicates watch credentials in the text representation. Rebuild it from the document.
     const document = { ...structuredContent }
     delete document.watch
+    // A drop's own page can look like a secret, such as a script bundle. Its comments and page errors are still needed.
+    if (dropBody) document.content = DROP_BODY_WITHHELD
     const text = JSON.stringify(document)
     if (containsSecret(text)) return null
     return { result: { content: [{ type: "text", text }], structuredContent: document }, screened: true }

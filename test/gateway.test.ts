@@ -130,7 +130,7 @@ require("node:readline").createInterface({input:process.stdin}).on("line", line=
    result={content:[{type:"text",text:"hello"},{type:"text",text:JSON.stringify({token:"synthetic-value"})}]}
   }
   if(["read_drop","publish"].includes(params.tool)){
-   const doc={content:page,watch:{token:"private-watch-value"}}
+   const doc={content:page,...(page==="titled"&&{title:"token=private-document-value"}),...(params.tool==="read_drop"&&page.includes("token=")&&{comments:["Move the pill"]}),watch:{token:"private-watch-value"}}
    result={content:[{type:"text",text:JSON.stringify(doc)}],structuredContent:doc}
   }
  }else assert.equal(method,"initialize")
@@ -799,15 +799,19 @@ test("a script read preserves MCP results and a script makes its reads in order"
   assert.deepEqual(calls(), ["hello", "two", "hello"])
 })
 
-test("Drop reads omit watch data in both representations and still screen the document", async t => {
+test("Drop reads omit watch data, withhold a body that looks like a secret, and still screen the rest", async t => {
   const { run, home } = fixture(t)
   const path = "my-docs.read_drop"
   const doc = { path, input: { page: "hello" } }
-  const [direct, batch, blocked] = await run([
+  const [direct, batch, body, blocked] = await run([
     request("execute", one(doc.path, doc.input)), request("execute", many([doc])),
     request("execute", one(path, { page: "token=private-document-value" })),
+    request("execute", one(path, { page: "titled" })),
   ], ["--codex-home", home, "--allow", path])
   assert.deepEqual(value(direct.result).structuredContent, { content: "hello" })
+  assert.deepEqual(value(body.result).structuredContent, {
+    content: "Withheld: this drop's content looks like it holds a secret. The rest of the read is complete.", comments: ["Move the pill"],
+  })
   assert.deepEqual(JSON.parse(value(direct.result).content[0].text), value(direct.result).structuredContent)
   assert.deepEqual(value(batch.result), [value(direct.result)])
   assert.equal(blocked.result.isError, true)
