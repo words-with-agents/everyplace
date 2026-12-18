@@ -226,7 +226,7 @@ export function createSender({ env, home, pool, t3Dir, recorder, logger, quietMs
     try {
       if (how.via === "t3") {
         // T3 writes the transcript itself, so the message does not wait for a read that takes seconds on a long one.
-        turn.follow(sessions.follow(session.id, turn))
+        turn.follow(sessions.follow(session.id, turn, { since: Date.now() - 1000 }))
         const code = await runT3(session.t3.threadId, text, ctx.signal)
         call.annotate({ exitCode: code ?? -1 })
         if (code !== 0) throw refuse("adapter_failed", "T3 Code did not take the message.")

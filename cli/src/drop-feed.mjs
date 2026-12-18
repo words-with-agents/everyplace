@@ -190,7 +190,8 @@ export function startDropFeed({ where, machine, thumbprint, logger, handlers, en
     feedOrigin = tokens.origin
     account = connection(tokens)
     let renewed = false
-    const renew = async () => {
+    let renewing
+    const renew = () => (renewing ??= (async () => {
       renewed = true
       checkConnection()
       const next = await refresh(tokens, now(), signal).catch(error => {
@@ -200,15 +201,19 @@ export function startDropFeed({ where, machine, thumbprint, logger, handlers, en
       checkConnection()
       saveTokens(where, next)
       tokens = next
-    }
+    })().finally(() => { renewing = undefined }))
     const send = async (path, init = {}) => {
-      const go = () => fetch(new URL(path, tokens.origin), { signal, ...init, headers: { ...init.headers, authorization: `Bearer ${tokens.accessToken}` } })
+      const go = async () => {
+        const used = tokens.accessToken
+        const res = await fetch(new URL(path, tokens.origin), { signal, ...init, headers: { ...init.headers, authorization: `Bearer ${used}` } })
+        return { res, used }
+      }
       checkConnection()
-      let res = await go()
-      if (res.status === 401 && !renewed) {
+      let { res, used } = await go()
+      if (res.status === 401 && (tokens.accessToken !== used || !renewed || renewing)) {
         await res.body?.cancel()
-        await renew()
-        res = await go()
+        if (tokens.accessToken === used) await renew()
+        ;({ res } = await go())
       }
       checkConnection()
       if (res.status === 401) throw halt(SIGN_IN, "sign_in")

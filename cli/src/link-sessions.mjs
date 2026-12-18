@@ -291,15 +291,22 @@ export function createSessions({ sources, events, recorder, logger, t3Dir, senda
    * goes through `turn.see`, which returns the trace to append it under, if the turn claims it.
    * `settle` reads what the file holds now before resolving.
    */
-  async function follow(id, turn) {
+  async function follow(id, turn, { since } = {}) {
     const topic = `session:${id}`
     retain(topic)
     const w = watchers.get(topic)
+    const pending = !w.pull
     if (!(await w.ready)) {
       release(topic)
       throw new FleetlinkError("not_found", "There is no session with that id.")
     }
     w.turns.add(turn)
+    if (pending && since !== undefined) {
+      for (const message of w.recent) {
+        const at = typeof message.at === "number" ? message.at : Date.parse(message.at ?? "")
+        if (!Number.isNaN(at) && at >= since) turn.see(message)
+      }
+    }
     return {
       settle: () => w.pull(),
       stop() {

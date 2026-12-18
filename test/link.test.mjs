@@ -227,6 +227,23 @@ test("a session followed again reads its transcript from where the last follow s
   assert.equal(resume.mock.calls.length, 4)
 })
 
+test("a cold follow with since replays messages appended while the transcript was being read", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-link-since-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const { env, where, claude } = fixtures(root)
+  const sources = sessionSources(env, where)
+  const sessions = createSessions({ sources, events: createEventLog(), recorder: createSpanRecorder({ sink() {} }), logger: { info() {}, warn() {} }, t3Dir: join(where.home, ".t3"), sendable: () => null })
+  t.after(() => sessions.close())
+  const id = `claude:${CLAUDE_ID}`
+  const since = Date.now() - 1000
+  const now = new Date().toISOString()
+  appendFileSync(claude, `${JSON.stringify({ sessionId: CLAUDE_ID, cwd: root, version: "2.0.0", type: "user", uuid: "u-live", parentUuid: null, timestamp: now, message: { role: "user", content: "Live wake" } })}\n`)
+  const seen = []
+  const following = await sessions.follow(id, { see: message => seen.push(message.text) }, { since })
+  following.stop()
+  assert.deepEqual(seen, ["Live wake"])
+})
+
 test("Antigravity conversations are listed and read as they grow, and take no messages", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "everyplace-link-antigravity-"))
   t.after(() => rmSync(root, { recursive: true, force: true }))

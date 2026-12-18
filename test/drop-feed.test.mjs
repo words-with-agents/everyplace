@@ -42,7 +42,7 @@ async function fakeDrop(t, { token = () => [400, { error: "invalid_grant" }], ac
       if (call.path === "/api/agent/feed") {
         answer = feed.shift() ?? (await sleep(20), [204])
       } else if (call.path === "/api/agent/feed/ack") {
-        answer = ack(call.body)
+        answer = ack(call.body, call)
       } else if (call.path === "/api/agent/feed/bye") {
         answer = await bye()
       } else if (call.path === "/token") {
@@ -285,6 +285,24 @@ test("401 refreshes once, then stops and asks to sign in again", async t => {
   const out = []
   await run(["status"], where, out)
   assert.match(out.join("\n"), /sign in again with everyplace drop connect/i)
+})
+
+test("concurrent 401 acknowledgements share one token refresh and do not stop the reader", async t => {
+  const forms = []
+  const site = await fakeDrop(t, {
+    token: form => (forms.push(form), [200, { access_token: NEW_ACCESS, refresh_token: NEW_REFRESH, expires_in: 3600 }]),
+    ack: (_body, call) => call.auth === `Bearer ${NEW_ACCESS}` ? [200, { recorded: true }] : [401, { error: "SIGN_IN_REQUIRED" }],
+  })
+  const where = place(t)
+  connected(where, site.origin)
+  await enable(where)
+  site.feed.push([200, { events: [event(1, "ev-1", { session: "claude:s1" }), event(2, "ev-2", { session: "claude:s2" })], cursor: 2 }])
+  reader(t, where)
+  await until(() => site.acks().filter(ack => ack.status === "delivered").length >= 2)
+  assert.equal(forms.length, 1)
+  const out = []
+  await run(["status"], where, out)
+  assert.doesNotMatch(out.join("\n"), /sign in again/i)
 })
 
 test("403 stops reading and says the account is not an admin", async t => {
