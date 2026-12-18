@@ -28,4 +28,6 @@ A feed read waits up to 50 seconds for an event. With a `channel` (`notify`, `co
 
 Each event ends in a reply or a visible failure. Run `sweep(Date.now())` on a schedule: an event still `sent` 10 minutes after it was made becomes `failed`, and a woken turn that never reported `ended` within 2 hours becomes `ended`.
 
+A machine that may start sessions sends the names of up to 30 projects with each read (`project`, repeated), taken from its host's `projects()`. The store keeps them with the listener, and `projects(owner)` answers the names of every machine still listening, without duplicates, so a start form can offer them. Names only: a host never sends a path.
+
 `memoryStore()` is the reference for a database store: each `ConnectStore` method maps to one SQL statement.

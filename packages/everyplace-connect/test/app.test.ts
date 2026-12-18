@@ -60,14 +60,15 @@ function setup({ channel, answered }: { channel?: Channel; answered?: () => bool
 }
 type App = ReturnType<typeof setup>["app"]
 
-type Read = { token?: string; after?: number; wait?: number; id?: string; starts?: "1" | "0"; machine?: string }
+type Read = { token?: string; after?: number; wait?: number; id?: string; starts?: "1" | "0"; machine?: string; projects?: string[] }
 async function answer(pending: Response | Promise<Response>) {
   const response = await pending
   const text = await response.text()
   return { status: response.status, text, body: text ? JSON.parse(text) : null }
 }
-function read(app: App, { token = "ada", after = 0, wait = 0, ...rest }: Read = {}) {
+function read(app: App, { token = "ada", after = 0, wait = 0, projects = [], ...rest }: Read = {}) {
   const query = new URLSearchParams({ after: String(after), wait: String(wait), ...rest })
+  for (const project of projects) query.append("project", project)
   return answer(app.feed(new Request(`${ORIGIN}/api/agent/feed?${query}`, { headers: { authorization: `Bearer ${token}` } })))
 }
 async function post(app: App, path: "ack" | "bye", body: unknown, token = "ada") {
@@ -467,6 +468,31 @@ test("a start goes only to a machine that may start sessions, and an older reade
   assert.equal((await read(app, { id: "desktop", starts: "1" })).body.events[0].kind, "start")
   await app.add(start({ dropId: "other" }))
   assert.equal((await read(app, { machine: "old" })).body.events[0].kind, "start")
+})
+
+test("the projects of the owner's machines that may start sessions come back as one list without duplicates, until they stop listening", async () => {
+  const { app } = setup()
+  assert.deepEqual(await app.projects("ada"), [])
+  await read(app, { id: "laptop", starts: "1", projects: ["site", "docs"] })
+  await read(app, { id: "desktop", starts: "1", projects: ["docs", "api"] })
+  await read(app, { id: "tablet", starts: "0", projects: ["secret"] })
+  await read(app, { id: "old", machine: "old" })
+  assert.deepEqual(await app.projects("ada"), ["site", "docs", "api"])
+  assert.deepEqual(await app.projects("bob"), [])
+  await read(app, { id: "laptop", starts: "1", projects: ["site"] })
+  assert.deepEqual(await app.projects("ada"), ["site", "docs", "api"])
+  await post(app, "bye", { id: "desktop" })
+  assert.deepEqual(await app.projects("ada"), ["site"])
+  await advance(LISTEN_MS + 1000, 10_000)
+  assert.deepEqual(await app.projects("ada"), [])
+})
+
+test("a read naming more than 30 projects, or an empty one, is refused", async () => {
+  const { app } = setup()
+  const many = Array.from({ length: 31 }, (_, index) => `p${index}`)
+  assert.equal((await read(app, { starts: "1", projects: many })).status, 400)
+  assert.equal((await read(app, { starts: "1", projects: ["site", " "] })).status, 400)
+  assert.equal((await read(app, { starts: "1", projects: many.slice(0, 30) })).status, 204)
 })
 
 test("an owner listens while a socket is open, or for 90 s after a read, and not after a goodbye", async () => {

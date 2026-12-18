@@ -206,3 +206,21 @@ test("an app that names no room is long-polled, and one that names a room is joi
   await until(() => joined.length === 1)
   assert.deepEqual(joined, ["owner-room"])
 })
+
+test("a machine that may start sessions sends the names of its projects with each read, and one that may not sends none", async (t) => {
+  const served = await serveApp(t)
+  const dir = tempDir(t)
+  const state = connectState(dir)
+  state.save(tokens(served.origin), { starts: true })
+  const { host } = fakeHost()
+  const names = ["site", "docs", "site", "", "x".repeat(101), ...Array.from({ length: 40 }, (_, index) => `p${index}`)]
+  const connect = run(t, dir, { ...host, projects: () => names })
+  await until(() => served.reads.length)
+  const expected = ["site", "docs", ...Array.from({ length: 28 }, (_, index) => `p${index}`)]
+  assert.deepEqual(await served.app.projects(OWNER), expected)
+  connect.set(served.origin, { starts: false })
+  const before = served.reads.length
+  await until(() => served.reads.length > before)
+  assert.deepEqual(new URLSearchParams(served.reads.at(-1)).getAll("project"), [])
+  assert.deepEqual(await served.app.projects(OWNER), [])
+})

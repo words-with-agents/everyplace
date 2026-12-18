@@ -13,6 +13,7 @@ import {
   ListenerSchema,
   NOTICE_STATUSES,
   PENDING_START_STATUSES,
+  ProjectsSchema,
   RECHECK_MS,
   ROOM_HEADER,
   RESEND_MS,
@@ -166,13 +167,17 @@ export function createConnectApp<Context = void>({ store, authenticate, channel,
     async feed(request: Request, context: Context): Promise<Response> {
       const owner = await authenticate(request, context)
       if (owner instanceof Response) return owner
-      const query = v.safeParse(FeedQuerySchema, Object.fromEntries(new URL(request.url).searchParams))
+      const { searchParams } = new URL(request.url)
+      const query = v.safeParse(FeedQuerySchema, Object.fromEntries(searchParams))
       if (!query.success) return problem(400, v.summarize(query.issues))
+      const projects = v.safeParse(ProjectsSchema, searchParams.getAll("project"))
+      if (!projects.success) return problem(400, v.summarize(projects.issues))
       const { after, wait, id, starts } = query.output
       const listener = listenerOf(request, id)
       if (listener === null) return badListener()
       const mayStart = starts !== "0"
-      await store.hear(owner, { id: listener, starts: mayStart, until: Date.now() + LISTEN_MS })
+      const named = mayStart && projects.output.length ? { projects: projects.output } : {}
+      await store.hear(owner, { id: listener, starts: mayStart, until: Date.now() + LISTEN_MS, ...named })
       const room = await channel?.room(owner)
       const headers = room ? { ...NO_STORE, [ROOM_HEADER]: room } : NO_STORE
       const until = Date.now() + wait * 1000
@@ -254,6 +259,12 @@ export function createConnectApp<Context = void>({ store, authenticate, channel,
     async listening(owner: string) {
       if (await connections(owner)) return true
       return (await store.heard(owner, Date.now())).length > 0
+    },
+
+    /** The projects the owner's listening machines that may start sessions named in their last read, without duplicates. */
+    async projects(owner: string) {
+      const heard = await store.heard(owner, Date.now())
+      return [...new Set(heard.flatMap((listener) => (listener.starts ? (listener.projects ?? []) : [])))]
     },
 
     /** Disconnect: closes the owner's sockets and forgets its listeners at once. */

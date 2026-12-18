@@ -12,7 +12,9 @@ import {
   FEED_PATH,
   FeedEventSchema,
   LISTENER_HEADER,
+  MAX_PROJECTS,
   MAX_WAIT_SECONDS,
+  ProjectSchema,
   RESEND_MS,
   ROOM_HEADER,
   RoomNoticeSchema,
@@ -40,6 +42,9 @@ const retryable = (status: number) => status >= 500 || status === 408 || status 
 const PROMPT_IDS = ["dropId", "messageId", "questionId", "actionId"] as const
 // Events are checked one by one, so one the app got wrong is refused without holding up the rest of the page.
 const PageSchema = v.object({ events: v.array(v.unknown()), cursor: v.number() })
+
+const projectNames = (names: readonly string[]) =>
+  [...new Set(names.flatMap((name) => v.safeParse(ProjectSchema, name).output ?? []))].slice(0, MAX_PROJECTS)
 
 const plain = (event: FeedEvent) =>
   Number.isInteger(event.version) && PROMPT_IDS.every((name) => event[name] === undefined || /^[\p{L}\p{N}_.:-]{1,100}$/u.test(event[name]))
@@ -84,6 +89,11 @@ export interface Host {
   start(event: FeedEvent, context: WakeContext): Promise<WakeResult>
   /** Whether a turn a wake started before a restart has ended. */
   turnEnded(turn: Turn): Promise<boolean>
+  /**
+   * The names of the projects `start` can open a session in, most used first. Sent to an app that may start sessions
+   * with each read, at most 30, so it can offer them. Names only: never a path.
+   */
+  projects?(): readonly string[] | Promise<readonly string[]>
 }
 
 /** A pushed-notice socket such as ViteHub Realtime's notice client, which reconnects with backoff on its own. */
@@ -611,6 +621,7 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
     poll = new AbortController()
     pollLong = !live
     const query = new URLSearchParams({ after: String(cursor), wait: String(live ? 0 : waiting ? 2 : waitSeconds), ...self, starts: String(starts) })
+    if (starts) for (const project of projectNames((await host.projects?.()) ?? [])) query.append("project", project)
     const res = await send(`${FEED_PATH}?${query}`, { signal: AbortSignal.any([signal, poll.signal]) }).catch((error) => {
       if (signal.aborted || !poll?.signal.aborted) throw error
     })

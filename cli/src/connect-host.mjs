@@ -7,7 +7,7 @@ import { availableThread, route, runnerScope, threadBinding } from "./automation
 import { hash, writeFile } from "./files.mjs"
 import { running } from "./link-send.mjs"
 import { parseThread, showThreadLater, t3Environment } from "./t3-threads.mjs"
-import { sendMessage, showThread, t3Home, t3Projects, t3StartModel } from "./recovery-t3.mjs"
+import { sendMessage, showThread, t3Home, t3ProjectNames, t3Projects, t3StartModel } from "./recovery-t3.mjs"
 import { directory, installedRunners, plan, runners } from "./webhooks.mjs"
 
 // The host Everyplace Connect wakes sessions through. An app only knows a session id; this finds the
@@ -303,8 +303,8 @@ export function startHandler({ dir, where, env, logger, now = Date.now }) {
 }
 
 /**
- * The host `startConnect` takes: `find`, `send`, `start` and `turnEnded` over this computer's sessions, T3 and the
- * start runners. `feed.json` in `dir` holds the resolver, the session reuse and the start runner, read on every wake.
+ * The host `startConnect` takes: `find`, `send`, `start`, `turnEnded` and `projects` over this computer's sessions,
+ * T3 and the start runners. `feed.json` in `dir` holds the resolver, the session reuse and the start runner, read on every wake.
  */
 export function createHost({ dir, where, env, t3Dir, sessions, sender, logger }) {
   const { config } = hostFiles(dir)
@@ -326,5 +326,14 @@ export function createHost({ dir, where, env, t3Dir, sessions, sender, logger })
     },
     start,
     turnEnded: turn => turnEnded(turn, { env, t3Dir }),
+    // Without T3 a start needs a folder, and a path never leaves this computer.
+    projects() {
+      if (!installedRunners(env).t3) return []
+      try {
+        return t3ProjectNames(t3Home(env, where.home))
+      } catch {
+        return []
+      }
+    },
   }
 }
