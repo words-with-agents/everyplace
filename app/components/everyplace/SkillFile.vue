@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { Markdown } from "@comark/vue"
+import { useEventListener } from "@vueuse/core"
 import { DocumentEditor } from "vite-hub/ui"
 import type { Item, WorkspaceDetail } from "../Workspace.vue"
 import BlockEditor from "./BlockEditor.vue"
@@ -19,11 +20,15 @@ const base = ref(text.value)
 const dirty = computed(() => draft.value !== base.value)
 const mode = ref<"rich" | "source">("rich")
 const version = ref(props.skill.version)
-watch(() => props.skill.version, value => { version.value = Math.max(version.value, value) })
+const outdated = computed(() => dirty.value && version.value < props.skill.version)
+watch(() => props.skill.version, value => { if (!dirty.value) version.value = value })
 watch(text, value => {
   if (dirty.value) return
   draft.value = value
   base.value = value
+})
+useEventListener(window, "beforeunload", event => {
+  if (dirty.value) event.preventDefault()
 })
 
 const publishing = ref(false)
@@ -57,12 +62,18 @@ async function publish() {
   }
 }
 function discard() {
-  draft.value = base.value
+  base.value = text.value
+  draft.value = text.value
+  version.value = props.skill.version
 }
 </script>
 
 <template>
   <section class="mx-auto flex w-full min-w-0 max-w-4xl flex-col">
+    <div v-if="outdated" role="alert" class="flex flex-wrap items-center gap-3 py-3 text-sm text-warning">
+      <span>A newer version is available. Copy your edits before reloading.</span>
+      <UiButton label="Load latest version" variant="outline" class="rounded-full" @click="discard" />
+    </div>
     <DocumentEditor
       v-model="draft"
       v-model:mode="mode"
@@ -79,7 +90,7 @@ function discard() {
       </template>
       <template v-if="editable" #actions>
         <UiButton v-if="dirty" :disabled="publishing" class="rounded-full" variant="ghost" size="sm" label="Discard" @click="discard" />
-        <UiButton class="rounded-full" size="sm" label="Publish changes" :disabled="!dirty" :loading="publishing" @click="publish" />
+        <UiButton class="rounded-full" size="sm" label="Publish changes" :disabled="!dirty || outdated" :loading="publishing" @click="publish" />
       </template>
       <template v-if="!editable" #body>
         <Markdown v-if="markdown" :value="text" class="skill-file" />
