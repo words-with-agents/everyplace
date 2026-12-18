@@ -4,6 +4,8 @@ Enable this only for accounts allowed to receive the same conversation history a
 
 ## Set up the T3 host
 
+With the Everyplace CLI, `everyplace teleproxy service install` sets up the pool and this job on Linux and macOS. The steps below install it by hand from the offline archive.
+
 Install the offline archive. Put Node.js 24, `t3` and the installed Teleproxy binaries on the user service's PATH. The unit assumes the archive was installed under `~/.local/share/everyplace/teleproxy/current`. Adjust its PATH if necessary.
 
 Choose one setting in `~/.config/everyplace/t3-recovery.env`. On the primary, use the same absolute directory as the native service.

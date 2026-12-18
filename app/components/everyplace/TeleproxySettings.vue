@@ -11,6 +11,15 @@ const emit = defineEmits<{ computers: []; readerChanged: [] }>()
 const { busy, changePrimary } = usePrimaryComputer(props)
 const primary = computed(() => props.workspace.machines.find(m => m.id === props.workspace.primaryMachineId))
 const seen = useTimeAgo(() => primary.value?.lastSeen ?? 0)
+// A computer with its own Claude pool can only take over a session with the accounts signed in there.
+const missingAccounts = computed(() => {
+  const expected = primary.value?.setup?.claudeAccounts ?? []
+  return props.workspace.machines.flatMap((machine) => {
+    const own = machine.setup?.claudeAccounts
+    const missing = own && machine.id !== primary.value?.id ? expected.filter(alias => !own.includes(alias)) : []
+    return missing.length ? [{ id: machine.id, name: machine.name, missing }] : []
+  })
+})
 const origin = useRequestURL().origin
 const { everyplaceCliArchive } = useRuntimeConfig().public
 const providers = [
@@ -61,6 +70,9 @@ async function changeReader(action: "create" | "revoke") {
           <option v-for="machine in workspace.machines" :key="machine.id" :value="machine.id">{{ machine.name }}</option>
         </select>
         <p v-if="primary" class="text-xs text-muted">Last synced {{ seen }}.</p>
+        <p v-for="gap in missingAccounts" :key="gap.id" role="status" class="text-sm text-warning wrap-anywhere">
+          {{ gap.name }} has no Claude account named {{ gap.missing.join(", ") }}. Sessions there stop when its other accounts run out. On {{ gap.name }}, run <code>everyplace teleproxy login claude &lt;name&gt;</code> for each.
+        </p>
       </template>
     </section>
 

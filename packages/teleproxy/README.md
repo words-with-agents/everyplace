@@ -54,9 +54,23 @@ If `settings.json` is symlinked, the automatic launcher loads its tracking hooks
 
 Run `everyplace teleproxy logout claude studio` to sign out and remove the launcher and quota snapshot. Claude settings and history remain in the Claude account. A new login installs the current launcher.
 
+### Run the pool on every computer
+
+Each computer keeps its own Claude accounts, so a session can only move to an account signed in on the computer it runs on. On every paired computer that runs Claude Code, install the pool and sign in to the same accounts:
+
+```sh
+everyplace teleproxy service install
+export TELEPROXY_POOL_DIR="$HOME/.local/share/everyplace/accounts"
+everyplace teleproxy login claude studio
+```
+
+`service install` runs the pool and [T3 recovery](t3-recovery.md) from the installed Everyplace CLI, as systemd user units on Linux and launchd agents on macOS. Update the CLI and run it again to move both to the new version. It writes `~/.config/everyplace/teleproxy-pool.env` once, with a new client token, and leaves an existing file alone. It also refreshes the launcher. Use `--dry-run` to read the files first, `service status` to check them and `service uninstall` to remove them. Recovery does nothing on a computer without T3.
+
+While `everyplace sync --watch` runs, the computer follows the fallback rule saved for the primary and reports the aliases of its Claude accounts. Library → Teleproxy names the computers that lack an account the primary has.
+
 ### Choose Claude fallback models
 
-Update the native service and Everyplace CLI, then run `everyplace teleproxy claude --launcher` to refresh the launcher. Keep `everyplace teleproxy share --watch` running and [configure the rules](../../docs/reference.md#choose-claude-fallback-models) for this primary. The launcher ignores rules after 20 minutes without a refresh.
+Update the native service and Everyplace CLI, then run `everyplace teleproxy claude --launcher` to refresh the launcher. Keep `everyplace teleproxy share --watch` running and [configure the rules](../../docs/reference.md#choose-claude-fallback-models) for this primary. Other computers with a pool receive the same rules through `everyplace sync --watch`. The launcher ignores rules after 20 minutes without a refresh.
 
 Each rule can cover Agent SDK clients such as T3 Code (streaming JSON in both directions), other Claude CLI launches, or both. Named accounts bypass these rules. Pass a model alias or ID with `--model`. For an SDK retry the launcher can also identify the model from Claude’s initialization event.
 
