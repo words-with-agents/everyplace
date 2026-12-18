@@ -494,7 +494,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
     return link(argv.slice(1), { where, env, siteOrigin, log })
   }
   if (argv[0] === "drop") {
-    const { drop } = await import("./drop-feed.mjs")
+    const { drop } = await import("./drop.mjs")
     return drop(argv.slice(1), { where: paths(env), log, input, output })
   }
   if (argv[0] === "service") {

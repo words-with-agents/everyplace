@@ -11,9 +11,8 @@ import { setTimeout as sleep } from "node:timers/promises"
 import { createEventLog } from "fleetlink/stream"
 import { createSpanRecorder } from "fleetlink/trace"
 import { route } from "../cli/src/automation.mjs"
-import { deliver, resolveSession, turnEnded, wakeText } from "../cli/src/drop-deliver.mjs"
-import { drop } from "../cli/src/drop-feed.mjs"
-import { saveTokens } from "../cli/src/drop-oauth.mjs"
+import { connectState } from "../cli/src/connect.mjs"
+import { connectDir, deliver, resolveSession, turnEnded, wakeText } from "../cli/src/connect-host.mjs"
 import { startLink } from "../cli/src/link.mjs"
 import { createSender } from "../cli/src/link-send.mjs"
 import { createSessions, poolDir, sessionSources } from "../cli/src/link-sessions.mjs"
@@ -140,8 +139,7 @@ test("wakeText names the drop and ids, and no other text from the event", () => 
 
 test("link serve wakes the session for a private message from Drop", async t => {
   const { options: { env, where }, root } = await setup(t, 1)
-  saveTokens(where, { origin: "https://drop.test", accessToken: "a", expiresAt: Date.now() + 3600_000 })
-  await drop(["enable"], { where, log() {} })
+  connectState(connectDir(where)).save({ origin: "https://drop.test", accessToken: "a", expiresAt: Date.now() + 3600_000 })
   const pages = [{ events: [{ ...EVENT, seq: 1, kind: "private-message", session: "t3:thr", createdAt: new Date().toISOString() }], cursor: 1 }]
   const acked = Promise.withResolvers()
   t.mock.method(globalThis, "fetch", async (url, init) => {

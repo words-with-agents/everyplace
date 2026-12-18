@@ -67,6 +67,8 @@ export interface WakeContext {
   account: string
   /** A session whose turn this machine is still running. A wake for it should come back `queued`. */
   busy(session: string): boolean
+  /** The wake waited in this machine's queue for the session's turn to end, and names the session it waited for. */
+  queued: boolean
   /** Hands over the turn a wake started and a promise of whether it ended. */
   onTurn(turn: Turn, ended: Promise<boolean>): void
 }
@@ -465,9 +467,10 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
     if (record.pid) hold(record.session, ended)
     void track(record, ended)
   }
-  const context = (id: string, signIn: string): WakeContext => ({
+  const context = (id: string, signIn: string, queued = false): WakeContext => ({
     origin,
     account: signIn,
+    queued,
     busy: (session) => blocked.has(session),
     onTurn: (turn, ended) => woken.set(id, { turn, ended }),
   })
@@ -742,7 +745,7 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
     }
     entry.sending = true
     save()
-    const ack = toAck(event.id, await host.send({ ...event, session }, context(event.id, signIn)))
+    const ack = toAck(event.id, await host.send({ ...event, session }, context(event.id, signIn, true)))
     delete entry.sending
     if (waits(ack)) save()
     else unqueue(event.id)
