@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto"
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
-import { dirname, join } from "node:path"
+import { dirname, isAbsolute, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { parseEnv } from "node:util"
 import { installService, serviceStatus, systemdQuote, uninstallService, xml } from "./service.mjs"
@@ -66,7 +66,17 @@ const settingsFile = (home, xdgConfig) => join(xdgConfig || join(home, ".config"
 /** The folder an installed pool serves. Its service reads the settings file, so the launcher belongs in that folder. */
 export function installedPoolDir({ home, xdgConfig }) {
   const file = settingsFile(home, xdgConfig)
-  return existsSync(file) ? parseEnv(readFileSync(file, "utf8")).TELEPROXY_POOL_DIR : undefined
+  const dir = existsSync(file) ? parseEnv(readFileSync(file, "utf8")).TELEPROXY_POOL_DIR : undefined
+  if (!dir) return undefined
+  if (!isAbsolute(dir)) throw new Error(`TELEPROXY_POOL_DIR in ${file} must be an absolute path, not ${dir}.`)
+  return resolve(dir)
+}
+
+/** The folder the service commands act on: the one the settings file names, else the shell's or the default. */
+export function servicePoolDir({ action, home, xdgConfig, requested, fallback }) {
+  const installed = installedPoolDir({ home, xdgConfig })
+  if (action === "install" && installed && requested && resolve(requested) !== installed) throw new Error(`teleproxy-pool.env already runs the pool in ${installed}. Change TELEPROXY_POOL_DIR there to move it.`)
+  return installed ?? fallback
 }
 
 /**
