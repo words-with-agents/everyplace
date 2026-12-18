@@ -14,9 +14,13 @@ function fixture(t: TestContext) {
   const path = process.env.PATH
   mkdirSync(home, { recursive: true, mode: 0o700 })
   mkdirSync(bin)
+  const user = process.env.USER
   process.env.PATH = bin + ":" + path
+  process.env.USER = "pool-owner"
   t.after(() => {
     process.env.PATH = path
+    if (user === undefined) delete process.env.USER
+    else process.env.USER = user
     rmSync(dir, { recursive: true, force: true })
   })
   writeFileSync(join(home, "launch.mjs"), "")
@@ -27,6 +31,8 @@ const input = fs.readFileSync(0, "utf8")
 const arg = name => args[args.indexOf(name) + 1]
 if (process.cwd() !== process.env.CLAUDE_CONFIG_DIR || arg("--tools") !== "" || arg("--setting-sources") !== ""
   || !args.includes("--strict-mcp-config") || !args.includes("--no-session-persistence")) process.exit(1)
+// The macOS Keychain entry is stored under the user name.
+if (process.env.USER !== "pool-owner") process.exit(5)
 if (input === "hey") {
   if (arg("--model") !== "haiku" || arg("--max-turns") !== "1" || !fs.existsSync("../../.weekly.json")) process.exit(2)
   fs.appendFileSync("attempts", input)
