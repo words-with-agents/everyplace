@@ -540,11 +540,9 @@ export async function main(argv, { env = process.env, log = console.log, input =
   }
   if (argv[0] === "teleproxy" && argv[1] === "service") {
     const { values, positionals } = parseArgs({ args: argv.slice(2), allowPositionals: true, options: { "dry-run": { type: "boolean" } } })
-    const [{ installedPoolDir, teleproxyService }, { claudePool }] = await Promise.all([import("./teleproxy-service.mjs"), import("./setup.mjs")])
+    const [{ servicePoolDir, teleproxyService }, { claudePool }] = await Promise.all([import("./teleproxy-service.mjs"), import("./setup.mjs")])
     const where = paths(env)
-    const installed = installedPoolDir({ home: where.home, xdgConfig: env.XDG_CONFIG_HOME })
-    if (positionals[0] === "install" && installed && poolDir && installed !== poolDir) throw new Error(`teleproxy-pool.env already runs the pool in ${installed}. Change TELEPROXY_POOL_DIR there to move it.`)
-    const dir = installed ?? claudePool(where.home, env)
+    const dir = servicePoolDir({ action: positionals[0], home: where.home, xdgConfig: env.XDG_CONFIG_HOME, requested: poolDir, fallback: claudePool(where.home, env) })
     const code = teleproxyService(positionals[0], { poolDir: dir, dryRun: values["dry-run"] }, { where, env, log, ...serviceDeps })
     // Sessions pick the pool's accounts through the launcher, so it moves with the CLI that runs the pool.
     if (positionals[0] === "install" && !values["dry-run"]) await runPool(["claude", "--launcher"], { ...env, TELEPROXY_POOL_DIR: dir })
