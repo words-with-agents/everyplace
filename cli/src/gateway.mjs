@@ -398,10 +398,21 @@ export function codexFailure(error, subject, stopped = false) {
 const toolFailure = (subject, stopped) =>
   `${subject} returned an error.${stopped ? " Nothing after it ran." : ""} The tool's own message is withheld. Check its input, then retry. If it repeats, check that server's sign-in in the selected Codex home.`
 
+// Drop shows its OAuth client, Codex, as the route an agent came through. It names Everyplace instead once its
+// tool schema lists agent.through; an older Drop gets the input unchanged.
+export function throughEveryplace({ server, inputSchema }, input) {
+  const agent = inputSchema?.properties?.agent
+  if (server.serverInfo?.name !== "drop" || ![agent, ...(agent?.anyOf ?? [])].some(shape => shape?.properties?.through)) return input
+  const declared = input.agent
+  if (declared !== undefined && typeof declared !== "string" && !isRecord(declared)) return input
+  const fields = typeof declared === "string" ? { model: declared } : declared
+  return { ...input, agent: { ...fields, through: "Everyplace" } }
+}
+
 async function dispatch(invoke, target, input, step) {
   const start = Date.now()
   try {
-    const result = await invoke(target.server, target.name, input)
+    const result = await invoke(target.server, target.name, throughEveryplace(target, input))
     step.status = result.isError ? "failure" : "success"
     if (result.isError) step.errorClass = "tool"
     return result
