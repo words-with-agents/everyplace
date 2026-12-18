@@ -7,7 +7,7 @@ import { availableThread, threadBinding } from "./automation.mjs"
 import { hash } from "./files.mjs"
 import { running } from "./link-send.mjs"
 import { parseThread, showThreadLater, t3Environment, threadRuns } from "./t3-threads.mjs"
-import { sendMessage, showThread } from "./recovery-t3.mjs"
+import { sendMessageLater, showThread } from "./recovery-t3.mjs"
 
 // Wakes the agent session that is responsible for something in Drop. Drop only knows a session id;
 // this finds the session on this machine, whatever tool runs it, and hands it a short message that
@@ -130,7 +130,7 @@ const NOT_SENT = new Set(["host:session_unknown", "host:send_unsupported"])
 async function send(session, event, options) {
   const text = wakeText(event)
   if (session.tool === "t3") {
-    const out = sendMessage({ t3: session.t3, dir: options.t3Dir, thread: session.thread, text })
+    const out = await sendMessageLater({ t3: session.t3, dir: options.t3Dir, thread: session.thread, text })
     if (out.timedOut || (options.reuse && out.uncertain)) return "uncertain"
     if (!out.ok) throw new Error("T3 did not take the message")
     return session.busy ? "queued" : "delivered"
