@@ -1,5 +1,17 @@
 export const releases = [
   {
+    version: "0.1.8",
+    date: "2026-12-18",
+    title: "Run a prompt on a schedule",
+    example: "task",
+    changes: [
+      "Open Tasks and create a task to start an agent session every hour, day or week. Run everyplace webhooks enable on each computer that should run tasks and keep sync running. Sessions start with that computer's own agent permissions, so check them first.",
+      "Press ⌘K, or Ctrl+K on Windows and Linux, to find a page, computer, skill or connection.",
+      "Open Logs to follow shared sessions, skill changes and each computer's sync state. In Computers, Storage shows disk space by category.",
+      "Personal and Work are now called profiles. CLI commands accept --profile.",
+    ],
+  },
+  {
     version: "0.1.7",
     date: "2026-12-13",
     title: "Explore Everyplace before signing in",
