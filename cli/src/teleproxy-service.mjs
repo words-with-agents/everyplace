@@ -15,7 +15,7 @@ After=network-online.target
 Type=${type}
 ExecStart=${argv.map(arg => systemdQuote(arg.replace(/\$/g, "$$$$"))).join(" ")}
 Environment=${systemdQuote(`PATH=${path}`)}
-${optionalEnv ? `EnvironmentFile=-${systemdQuote(optionalEnv)}\n` : ""}UMask=0077
+${optionalEnv ? `EnvironmentFile=-${optionalEnv.replace(/%/g, "%%")}\n` : ""}UMask=0077
 NoNewPrivileges=yes
 ${type === "simple" ? "Restart=on-failure\nRestartSec=5\n\n[Install]\nWantedBy=default.target\n" : ""}`
 }
