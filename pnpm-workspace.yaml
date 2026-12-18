@@ -80,7 +80,8 @@ overrides:
   "@vite-hub/presets": 0.15.0
   "@vite-hub/queue": 0.15.0
   "@vite-hub/rate-limit": 0.15.0
-  "@vite-hub/realtime": 0.15.0
+  "vite-hub>@vite-hub/realtime": 0.15.0
+  "@vite-hub/comments>@vite-hub/realtime": 0.15.0
   "@vite-hub/runtime": 0.15.0
   "@vite-hub/sandbox": 0.15.0
   "@vite-hub/schedule": 0.15.0

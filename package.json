@@ -57,6 +57,7 @@
     "@vite-hub/kit": "0.15.0",
     "@vite-hub/mcp": "0.15.0",
     "@vite-hub/rate-limit": "0.15.0",
+    "@vite-hub/realtime": "https://pkg.pr.new/vite-hub/vitehub/@vite-hub/realtime@0b115720b534764c2afd9ba8e1b00f69c4bc022a",
     "@vite-hub/ui": "0.15.0",
     "@vueuse/core": "^15.1.0",
     "@vueuse/nuxt": "^15.1.0",
