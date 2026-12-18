@@ -128,6 +128,7 @@ require("node:readline").createInterface({input:process.stdin}).on("line", line=
   const page=params.arguments.page
   require("node:fs").appendFileSync("calls",page+"\\n")
   if(page==="down")return console.log(JSON.stringify({id,error:{message:"private"}}))
+  if(page==="scope")return console.log(JSON.stringify({id,error:{message:"tool call failed for a@b.example: Transport send error: Insufficient scope"}}))
   if(page==="exit")process.exit(1)
   const fail=page==="fail"
   result={content:[{type:"text",text:fail?"private":page}],structuredContent:{page},isError:fail,_meta:"private"}
@@ -234,6 +235,25 @@ test("a write the tool refuses says it was rejected and why, without private dat
   assert.match(said(limited), /^Could not confirm the change/)
   for (const unconfirmed of [auth, server]) assert.match(said(unconfirmed), /^Could not confirm the change/)
   assert.equal(sent.result.isError, undefined)
+})
+
+test("a call refused for a missing scope says to sign in again with it", async t => {
+  const { home, env, run, setEndpoint } = fixture(t)
+  Object.assign(env, { DOCS_AUTH: "oAuth" })
+  setEndpoint(mobbinEndpoint)
+  const file = join(home, "writes.json")
+  writeFileSync(file, JSON.stringify({ "my-docs.save": { endpoint: mobbinEndpoint, match: "any" } }))
+  const replies = await run([
+    request("write", { path: "my-docs.save", input: { page: "scope" } }),
+    request("write", { path: "my-docs.save", input: { page: "down" } }),
+    request("execute", one(read.path, { page: "scope" })),
+  ], ["--codex-home", home, "--writes-from", file, "--allow", read.path])
+  const [write, down, script] = replies.map(reply => reply.result.content[0].text)
+  assert.ok(replies.every(reply => reply.result.isError))
+  assert.equal(write, "The write was refused because the connection's sign-in lacks a scope the tool needs. Sign in again listing every scope the connection needs, since it replaces the old list: everyplace connections login <key> --scopes <a,b>.")
+  assert.match(down, /^Could not confirm the change/)
+  assert.match(script, /^Read 1 \(my-docs\.get-page\) was refused because the connection's sign-in lacks a scope the tool needs\. Nothing after it ran\./)
+  assert.doesNotMatch(write + script, /a@b/)
 })
 
 test("a destructive tool opens only with a destructive grant, and match any takes every input", async t => {
@@ -963,7 +983,7 @@ test("codex failures name the cause class and next step and never echo the error
   assert.match(failed("CODEX_TRANSPORT"), /lost the Codex app-server\. Nothing after it ran\./)
   assert.match(failed("ENOENT"), /not on PATH or the Codex home is missing/)
   assert.match(failed(undefined), /failed for a reason the gateway does not report\./)
-  for (const code of ["CODEX_TIMEOUT", "CODEX_TRANSPORT", "CODEX_RPC", "ENOENT", undefined]) assert.doesNotMatch(failed(code), /a@b/)
+  for (const code of ["CODEX_TIMEOUT", "CODEX_TRANSPORT", "CODEX_SCOPE", "CODEX_RPC", "ENOENT", undefined]) assert.doesNotMatch(failed(code), /a@b/)
 })
 
 test("the first search replies before saving counts and the next request can read them", async t => {

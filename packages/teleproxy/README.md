@@ -64,7 +64,7 @@ export TELEPROXY_POOL_DIR="$HOME/.local/share/everyplace/accounts"
 everyplace teleproxy login claude studio
 ```
 
-`service install` runs the pool and [T3 recovery](t3-recovery.md) from the installed Everyplace CLI, as systemd user units on Linux and launchd agents on macOS. Update the CLI and run it again to move both to the new version. It writes `~/.config/everyplace/teleproxy-pool.env` once, with a new client token, and leaves an existing file alone. It also refreshes the launcher. Use `--dry-run` to read the files first, `service status` to check them and `service uninstall` to remove them. Recovery does nothing on a computer without T3.
+`service install` runs the pool and [T3 recovery](t3-recovery.md) from the installed Everyplace CLI, as systemd user units on Linux and launchd agents on macOS. Update the CLI and run it again to move both to the new version. It writes `~/.config/everyplace/teleproxy-pool.env` once, with a new client token, and leaves an existing file alone. With an existing file, the pool and the launcher stay in the folder its `TELEPROXY_POOL_DIR` names. It also refreshes the launcher. Use `--dry-run` to read the files first, `service status` to check them and `service uninstall` to remove them. Recovery does nothing on a computer without T3.
 
 While `everyplace sync --watch` runs, the computer follows the fallback rule saved for the primary and reports the aliases of its Claude accounts. Library → Teleproxy names the computers that lack an account the primary has.
 
