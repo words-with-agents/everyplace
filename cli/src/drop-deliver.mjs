@@ -150,7 +150,8 @@ export async function deliver(event, options) {
       reason = session.tool === "t3" && !options.reuse ? "t3_send_timeout" : "receipt_unknown"
       break
     } catch (error) {
-      if (error.code === "host:session_unknown") return { status: "gone", via: session.tool, session: id }
+      // A reused route to a session that can no longer take messages would keep failing.
+      if (error.code === "host:session_unknown" || (options.reuse && error.code === "host:send_unsupported")) return { status: "gone", via: session.tool, session: id }
       reason = error.code ?? "send_failed"
       if (reason === "t3_lookup_failed") id = error.session
     }

@@ -296,6 +296,8 @@ test("a busy Claude Code session keeps the reused Drop route for the next commen
   assert.equal((await wake("first")).status, "failed")
   busy = false
   assert.equal((await wake("second")).status, "delivered")
+  sender.send = async () => { throw Object.assign(new Error("This session cannot take messages."), { code: "host:send_unsupported" }) }
+  assert.equal((await wake("third")).status, "gone")
 })
 
 test("a reused T3 thread is checked again before a retry", async t => {
