@@ -169,7 +169,7 @@ export function claudeEnvironment(home, env, registration = undefined, headless 
   if (registration) clean.EVERYPLACE_CLAUDE_REGISTRATION = registration
   if (registration && headless) clean.EVERYPLACE_CLAUDE_HEADLESS = "1"
   for (const key of Object.keys(clean)) {
-    if (/^(ANTHROPIC_|TELEPROXY_|CLAUDE_CODE_(USE_|OAUTH_|API_KEY|AUTH_TOKEN|SESSION_ACCESS_TOKEN|SIMPLE)|(?:EVERYPLACE|LOADOUT)_(POOL|TELEPROXY)_)/.test(key))
+    if (/^(ANTHROPIC_|TELEPROXY_|CLAUDE_CODE_(USE_|OAUTH_|API_KEY|AUTH_TOKEN|SESSION_ACCESS_TOKEN|SIMPLE)|EVERYPLACE_(POOL|TELEPROXY)_)/.test(key))
       delete clean[key]
   }
   return { ...clean, CLAUDE_CONFIG_DIR: home }

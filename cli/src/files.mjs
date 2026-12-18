@@ -40,8 +40,7 @@ export function adoptableTarget(link, old, target, recorded, roots) {
 }
 
 export function manifestFile(store) {
-  const legacy = join(store, ".loadout-manifest.json")
-  return existsSync(legacy) ? legacy : join(store, ".everyplace-manifest.json")
+  return join(store, ".everyplace-manifest.json")
 }
 
 export const hash = (text) => createHash("sha256").update(text).digest("hex")
