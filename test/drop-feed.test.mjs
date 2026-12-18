@@ -14,6 +14,7 @@ const ACCESS = "access-secret-one"
 const REFRESH = "refresh-secret-one"
 const NEW_ACCESS = "access-secret-two"
 const NEW_REFRESH = "refresh-secret-two"
+const THUMBPRINT = "machine-thumbprint-one"
 
 async function until(check, ms = 3000) {
   const end = Date.now() + ms
@@ -27,7 +28,7 @@ async function until(check, ms = 3000) {
  * A Drop on loopback. `feed` holds the answers to the next feed reads as `[status, body]`; once it is
  * empty a read waits 20 ms and answers 204. `token` answers the token endpoint.
  */
-async function fakeDrop(t, { token = () => [400, { error: "invalid_grant" }] } = {}) {
+async function fakeDrop(t, { token = () => [400, { error: "invalid_grant" }], bye = () => [200, { offline: true }] } = {}) {
   const seen = []
   const feed = []
   const server = createServer((req, res) => {
@@ -42,6 +43,8 @@ async function fakeDrop(t, { token = () => [400, { error: "invalid_grant" }] } =
         answer = feed.shift() ?? (await sleep(20), [204])
       } else if (call.path === "/api/agent/feed/ack") {
         answer = [200, { recorded: true }]
+      } else if (call.path === "/api/agent/feed/bye") {
+        answer = await bye()
       } else if (call.path === "/token") {
         answer = token(new URLSearchParams(text))
       }
@@ -55,7 +58,7 @@ async function fakeDrop(t, { token = () => [400, { error: "invalid_grant" }] } =
     server.closeAllConnections()
     server.close(resolve)
   }))
-  return { origin, seen, feed, reads: () => seen.filter(call => call.path === "/api/agent/feed"), acks: () => seen.filter(call => call.path.endsWith("/ack")).map(call => call.body) }
+  return { origin, seen, feed, reads: () => seen.filter(call => call.path === "/api/agent/feed"), acks: () => seen.filter(call => call.path.endsWith("/ack")).map(call => call.body), byes: () => seen.filter(call => call.path.endsWith("/bye")) }
 }
 
 function place(t) {
@@ -73,16 +76,16 @@ const run = (argv, where, out = []) => drop(argv, { where, log: line => out.push
 const enable = (where, ...args) => run(["enable", ...args], where)
 
 /** Starts the reader with fast timings, stopped when the test ends. `delivered` collects every handled event. */
-function reader(t, where, { handle = () => ({ status: "delivered", via: "t3", session: "t3:thr" }), now, logs = [] } = {}) {
+function reader(t, where, { handle = () => ({ status: "delivered", via: "t3", session: "t3:thr" }), now, logs = [], byeMs } = {}) {
   const delivered = []
   const wake = async (event, options) => {
     delivered.push({ event, options })
     return handle(event)
   }
   const feed = startDropFeed({
-    where, machine: "test-machine", logger: { info: entry => logs.push(entry) },
+    where, machine: "test-machine", thumbprint: THUMBPRINT, logger: { info: entry => logs.push(entry) },
     handlers: { comment: wake, decision: wake, action: wake },
-    idleMs: 20, gapMs: 10, backoffMs: 100, now,
+    idleMs: 20, gapMs: 10, backoffMs: 100, now, byeMs,
   })
   t.after(() => feed.stop())
   return { feed, delivered, logs }
@@ -110,7 +113,57 @@ test("nothing reads the feed until the computer is connected and the reader enab
   assert.equal(read.query.get("after"), "0")
   assert.equal(read.query.get("wait"), "50")
   assert.equal(read.query.get("machine"), "test-machine")
+  assert.match(read.query.get("id"), /^[\w-]{32}$/)
+  assert.ok(!read.query.get("id").includes(THUMBPRINT))
 })
+
+test("stop tells Drop once that this computer went offline, and only after a poll", async t => {
+  const site = await fakeDrop(t)
+  const where = place(t)
+  connected(where, site.origin)
+  const idle = reader(t, where)
+  await sleep(50)
+  await idle.feed.stop()
+  assert.equal(site.byes().length, 0, "never polled")
+  await enable(where)
+  const { feed } = reader(t, where)
+  await until(() => site.reads().length > 0)
+  await Promise.all([feed.stop(), feed.stop()])
+  await feed.stop()
+  const [read] = site.reads()
+  assert.deepEqual(site.byes().map(call => [call.method, call.auth, call.body]), [
+    ["POST", `Bearer ${ACCESS}`, { machine: "test-machine", id: read.query.get("id") }],
+  ])
+})
+
+test("the goodbye uses the refreshed token, and is skipped once the sign-in was replaced", async t => {
+  for (const [saved, expected] of [[{ accessToken: "refreshed-token" }, ["Bearer refreshed-token"]], [{ clientId: "client-2" }, []]]) {
+    const site = await fakeDrop(t)
+    const where = place(t)
+    connected(where, site.origin)
+    await enable(where)
+    const { feed } = reader(t, where)
+    await until(() => site.reads().length > 0)
+    connected(where, site.origin, saved)
+    await feed.stop()
+    assert.deepEqual(site.byes().map(call => call.auth), expected)
+  }
+})
+
+for (const [name, answer] of [["a 404 from an older Drop", () => [404, {}]], ["a Drop that never answers", () => new Promise(() => {})]]) {
+  test(`${name} doesn't hold stop past the goodbye's time limit`, async t => {
+    const site = await fakeDrop(t, { bye: answer })
+    const where = place(t)
+    connected(where, site.origin)
+    await enable(where)
+    const { feed } = reader(t, where, { byeMs: 200 })
+    await until(() => site.reads().length > 0)
+    const started = Date.now()
+    await feed.stop()
+    assert.ok(Date.now() - started < 600, "stop waited too long")
+    assert.equal(site.byes().length, 1)
+  })
+}
 
 test("an event is delivered once and acknowledged with the status deliver returned", async t => {
   const site = await fakeDrop(t)
@@ -499,4 +552,19 @@ test("opted-in comments reuse a confirmed session after restart and never outliv
   await until(() => site.acks().length === 6, 15_000)
   assert.equal(three.delivered[0].event.session, null)
   await three.feed.stop()
+})
+
+test("stopping while Drop holds a token refresh open ends the reader", async t => {
+  const where = place(t)
+  connected(where, "https://drop.test", { expiresAt: 0 })
+  await enable(where)
+  const signals = []
+  t.mock.method(globalThis, "fetch", (_url, init = {}) => {
+    signals.push(init.signal)
+    return new Promise((_resolve, reject) => init.signal?.addEventListener("abort", () => reject(init.signal.reason)))
+  })
+  const { feed } = reader(t, where)
+  await until(() => signals.length === 1)
+  const stopped = await Promise.race([feed.stop().then(() => true), sleep(500, false)])
+  assert.equal(stopped, true, "stop returns while the refresh is still unanswered")
 })

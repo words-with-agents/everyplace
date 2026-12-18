@@ -66,7 +66,7 @@ function inspect({ home, store, agentEnv }, env) {
     flag("codex-fallback", "Verify the Codex standby independently before retiring the old tunnel.")
   if ([env, service].some(source => source?.TELEPROXY_MESSAGES_PORT || source?.TELEPROXY_MESSAGES_KEY_FILE))
     flag("messages", "Verify the separate Messages upstream before removing its tunnel.")
-  if (!env.TELEPROXY_POOL_DIR && ["EVERYPLACE", "LOADOUT"].some(prefix => env[prefix + "_TELEPROXY_KEY_FILE"] || env[prefix + "_POOL_KEY_FILE"]))
+  if (!env.TELEPROXY_POOL_DIR && (env.EVERYPLACE_TELEPROXY_KEY_FILE || env.EVERYPLACE_POOL_KEY_FILE))
     flag("quota", "Check the reporter's environment. Set TELEPROXY_POOL_DIR on the native primary before sharing quotas.")
   if ([claude, hooks].some(file => /\bfleetrc\b/i.test(JSON.stringify(file?.hooks?.SessionStart))))
     flag("fleetrc", "Run everyplace migrate and verify skill links before retiring the fleetrc SessionStart hook.")

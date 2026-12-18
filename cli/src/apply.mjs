@@ -118,16 +118,6 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
   const manifestPath = manifestFile(store)
   const rawManifest = readOrNull(manifestPath)
   const manifest = JSON.parse(rawManifest ?? '{"files":{},"links":{}}')
-  // Clients associate credentials with server keys. Retry detection if a locally edited config is restored.
-  const legacyServerIds = new Set(manifest.legacyServerIds)
-  for (const rel of ["project/.mcp.json", "project/.codex/config.toml"]) {
-    if (!manifest.files[rel] || !regularFile(store, rel)) continue
-    const config = readFileSync(join(store, rel), "utf8")
-    if (hash(config) !== manifest.files[rel]) continue
-    for (const { kind, id } of items) {
-      if (kind === "connection" && config.includes(JSON.stringify(`loadout_${id}`))) legacyServerIds.add(id)
-    }
-  }
   const disabled = new Map(items.filter(item => item.kind === "skill").map(item => [item.name, item.disabledAgents]))
   // The server only knows claude and codex; Antigravity follows codex.
   const off = (name, agent) => disabled.get(name)?.includes(agent === "antigravity" ? "codex" : agent)
@@ -232,7 +222,7 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
     // Only the local watcher chooses a project. No path or command comes from the website.
     const servers = agent => items.filter(item => item.kind === "connection" && !item.disabledAgents?.includes(agent)).map(({ id, body }) => ({
       // Clients merge project settings with the user's own servers by key.
-      name: legacyServerIds.has(id) ? `loadout_${id}` : `everyplace_${id}`, url: new URL(body.trim()).href,
+      name: `everyplace_${id}`, url: new URL(body.trim()).href,
     }))
     const add = (name, body) => {
       files.set(`project/${name}`, body)
@@ -328,7 +318,7 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
     report.linked.push(link)
   }
   removeLinks(manifest.links, nextLinks, report.removed)
-  const nextManifest = JSON.stringify({ skillsOnly, files: nextFiles, links: nextLinks, modes: nextModes, sidecarRequirements: nextRequirements, pendingSidecars, global: nextGlobal, legacyServerIds: [...legacyServerIds] }, null, 2) + "\n"
+  const nextManifest = JSON.stringify({ skillsOnly, files: nextFiles, links: nextLinks, modes: nextModes, sidecarRequirements: nextRequirements, pendingSidecars, global: nextGlobal }, null, 2) + "\n"
   if (nextManifest !== rawManifest) writeFile(manifestPath, nextManifest)
   return report
 }

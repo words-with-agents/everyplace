@@ -92,8 +92,8 @@ importers:
         specifier: ^0.4.2
         version: 0.4.2(typescript@6.0.3)
       '@loadsheet/harnesses':
-        specifier: ^0.4.2
-        version: 0.4.2(eslint@10.17.0(jiti@2.7.0)(supports-color@10.2.2))(supports-color@10.2.2)(typescript@6.0.3)(yaml-eslint-parser@2.1.0)
+        specifier: https://pkg.pr.new/words-with-agents/loadsheet/@loadsheet/harnesses@6576dc1f52cc8d2b89df7e6e929fd088165ee45e
+        version: https://pkg.pr.new/words-with-agents/loadsheet/@loadsheet/harnesses@6576dc1f52cc8d2b89df7e6e929fd088165ee45e(eslint@10.17.0(jiti@2.7.0)(supports-color@10.2.2))(supports-color@10.2.2)(typescript@6.0.3)(yaml-eslint-parser@2.1.0)
       '@nuxt/icon':
         specifier: 2.6.5
         version: 2.6.5(@nuxt/schema-nightly@5.0.0-2611241632-f471666)(confbox@0.3.2)(dotenv@16.3.1)(jiti@2.7.0)(magic-string@1.4.5)(nitro@3.0.261103-rc)(rolldown@1.4.0)(unplugin@3.7.0(esbuild@0.28.2)(rolldown@1.4.0)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1)))(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))(vue@3.5.46(typescript@6.0.3))
@@ -356,8 +356,8 @@ importers:
         specifier: workspace:*
         version: link:../t3-threads
       '@loadsheet/harnesses':
-        specifier: ^0.4.2
-        version: 0.4.2(eslint@10.17.0(jiti@2.7.0)(supports-color@10.2.2))(supports-color@10.2.2)(typescript@6.0.3)(yaml-eslint-parser@2.1.0)
+        specifier: https://pkg.pr.new/words-with-agents/loadsheet/@loadsheet/harnesses@6576dc1f52cc8d2b89df7e6e929fd088165ee45e
+        version: https://pkg.pr.new/words-with-agents/loadsheet/@loadsheet/harnesses@6576dc1f52cc8d2b89df7e6e929fd088165ee45e(eslint@10.17.0(jiti@2.7.0)(supports-color@10.2.2))(supports-color@10.2.2)(typescript@6.0.3)(yaml-eslint-parser@2.1.0)
 
   packages/ai-usage: {}
 
@@ -1361,16 +1361,23 @@ packages:
     resolution: {integrity: sha512-ZcPbgc/gNoTDbaGMlLBhJyKhpEaMS2JZ9WpqyH6QIj22U5voQN32iVL0Rcb7j7i1Hi4XSInPKGSaVakSkgDi7g==}
     engines: {node: '>=22.20.0'}
 
-  '@loadsheet/harnesses@0.4.2':
-    resolution: {integrity: sha512-1OG21p1gZ7ltPfbGtHZFMxfcF88DDaagrhUyILrNlgfAbXFsgJVKTzSUUCYHVGwnhkDAXKficeEKcI9bttx6zQ==}
+  '@loadsheet/harnesses@https://pkg.pr.new/words-with-agents/loadsheet/@loadsheet/harnesses@6576dc1f52cc8d2b89df7e6e929fd088165ee45e':
+    resolution: {integrity: sha512-M7VHAEwyRoV5mOklkE61cSVdLSdR7BgqCp/UtEuySrrOCQiHXYAKlNR6Av41CXF0GOnhnDI//rU7vlIbXk/SAg==, tarball: https://pkg.pr.new/words-with-agents/loadsheet/@loadsheet/harnesses@6576dc1f52cc8d2b89df7e6e929fd088165ee45e}
+    version: 0.4.2
     engines: {node: '>=22.20.0'}
 
-  '@loadsheet/kit@0.4.2':
-    resolution: {integrity: sha512-0jCF9/zcCWohiKEOQ+W4C/aHtmdx+26TPgJ9VYm0u0u6rDPgud9Hig72lN8IlKrYbWShKiZdyNbgL09KU963jg==}
+  '@loadsheet/kit@https://pkg.pr.new/words-with-agents/loadsheet/@loadsheet/kit@6576dc1':
+    resolution: {integrity: sha512-1E++MCd5s+JrBGAlNYrp7nQShu1hOtyYIggj29OzcTZCwbGmfVW+3xxhSF7GNyEG6q0Uzn6Pedaq99cRJU3uCA==, tarball: https://pkg.pr.new/words-with-agents/loadsheet/@loadsheet/kit@6576dc1}
+    version: 0.4.2
     engines: {node: '>=22.20.0'}
 
   '@loadsheet/schema@0.4.2':
     resolution: {integrity: sha512-QeRbfN3TjPMcCwEmLBhv2/m4ys7jJkCyU63TdVAu5avFvgoWPdFIFpEI+O/MsQeysHh7Os9kRrnWfsllybP5wA==}
+    engines: {node: '>=22.20.0'}
+
+  '@loadsheet/schema@https://pkg.pr.new/words-with-agents/loadsheet/@loadsheet/schema@6576dc1':
+    resolution: {integrity: sha512-0H1Gs2CvPKaywTXH3W5uU+iWR6ARhVBCo976uJ8MLXIoQLmStUE76gr/pr20qJFSSuqa0ifDg+l8Rdlft2+Nbg==, tarball: https://pkg.pr.new/words-with-agents/loadsheet/@loadsheet/schema@6576dc1}
+    version: 0.4.2
     engines: {node: '>=22.20.0'}
 
   '@lucide/vue@1.80.0':
@@ -7472,10 +7479,10 @@ snapshots:
     transitivePeerDependencies:
       - typescript
 
-  '@loadsheet/harnesses@0.4.2(eslint@10.17.0(jiti@2.7.0)(supports-color@10.2.2))(supports-color@10.2.2)(typescript@6.0.3)(yaml-eslint-parser@2.1.0)':
+  '@loadsheet/harnesses@https://pkg.pr.new/words-with-agents/loadsheet/@loadsheet/harnesses@6576dc1f52cc8d2b89df7e6e929fd088165ee45e(eslint@10.17.0(jiti@2.7.0)(supports-color@10.2.2))(supports-color@10.2.2)(typescript@6.0.3)(yaml-eslint-parser@2.1.0)':
     dependencies:
-      '@loadsheet/kit': 0.4.2(typescript@6.0.3)
-      '@loadsheet/schema': 0.4.2(typescript@6.0.3)
+      '@loadsheet/kit': https://pkg.pr.new/words-with-agents/loadsheet/@loadsheet/kit@6576dc1(typescript@6.0.3)
+      '@loadsheet/schema': https://pkg.pr.new/words-with-agents/loadsheet/@loadsheet/schema@6576dc1(typescript@6.0.3)
       mdast-util-from-markdown: 2.1.0(supports-color@10.2.2)
       tinyaml: 0.1.3(eslint@10.17.0(jiti@2.7.0)(supports-color@10.2.2))(yaml-eslint-parser@2.1.0)
     transitivePeerDependencies:
@@ -7485,13 +7492,19 @@ snapshots:
       - vite-doctor
       - yaml-eslint-parser
 
-  '@loadsheet/kit@0.4.2(typescript@6.0.3)':
+  '@loadsheet/kit@https://pkg.pr.new/words-with-agents/loadsheet/@loadsheet/kit@6576dc1(typescript@6.0.3)':
     dependencies:
-      '@loadsheet/schema': 0.4.2(typescript@6.0.3)
+      '@loadsheet/schema': https://pkg.pr.new/words-with-agents/loadsheet/@loadsheet/schema@6576dc1(typescript@6.0.3)
     transitivePeerDependencies:
       - typescript
 
   '@loadsheet/schema@0.4.2(typescript@6.0.3)':
+    dependencies:
+      valibot: 1.6.0(typescript@6.0.3)
+    transitivePeerDependencies:
+      - typescript
+
+  '@loadsheet/schema@https://pkg.pr.new/words-with-agents/loadsheet/@loadsheet/schema@6576dc1(typescript@6.0.3)':
     dependencies:
       valibot: 1.6.0(typescript@6.0.3)
     transitivePeerDependencies:

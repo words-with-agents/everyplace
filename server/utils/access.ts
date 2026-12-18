@@ -9,7 +9,7 @@ export function authProviders(env: ReturnType<typeof useServerEnv>) {
   const google = Boolean(env.auth.google.clientId.unseal() && env.auth.google.clientSecret.unseal())
   // A passkey made without GitHub or Google proves nobody's email, so it can only create an account when the
   // deployment lets anyone in. Passkeys added from the account menu work either way.
-  const passkeySignup = members(env).length === 0
+  const passkeySignup = parseMembers(env.everyplace.members.unseal()).size === 0
   return { github, google, passkey: true, passkeySignup }
 }
 
@@ -37,25 +37,31 @@ export function canUseTeleproxy(userId: string, users: string) {
   return dashboardRole(userId, users).authorize({ dashboard: ["teleproxy"] }).success
 }
 
-const members = (env: ReturnType<typeof useServerEnv>) =>
-  env.everyplace.members
-    .unseal()
-    .split(",")
-    .map((email) => email.trim().toLowerCase())
-    .filter(Boolean)
+export function parseMembers(raw: string) {
+  return new Set(
+    raw
+      .split(",")
+      .map((email) => email.trim().toLowerCase())
+      .filter(Boolean),
+  )
+}
+
+/** `isMember()` for a list that `parseMembers()` already read. */
+export function isAllowedMember(person: { email: string; emailVerified?: boolean | null }, allowed: ReadonlySet<string>) {
+  if (!allowed.size) return true
+  return Boolean(person.emailVerified) && allowed.has(person.email.toLowerCase())
+}
 
 /**
  * Whether this person may have an account. `EVERYPLACE_MEMBERS` lists the emails allowed in; empty lets anyone in, each
  * with their own workspace. Only an email a sign-in method verified counts, so nobody gets in by typing an address.
  */
 export function isMember(person: { email: string; emailVerified?: boolean | null }, env: ReturnType<typeof useServerEnv>) {
-  const list = members(env)
-  if (!list.length) return true
-  return Boolean(person.emailVerified) && list.includes(person.email.toLowerCase())
+  return isAllowedMember(person, parseMembers(env.everyplace.members.unseal()))
 }
 
-export function memberPolicy(env: ReturnType<typeof useServerEnv>): AuthAccessPolicy | undefined {
-  const allowed = new Set(members(env))
+export function memberPolicy(raw: string): AuthAccessPolicy | undefined {
+  const allowed = parseMembers(raw)
   if (!allowed.size) return
   return { allow: ({ user }) => Boolean(user.emailVerified) && allowed.has(user.email.toLowerCase()), recheck: "0s" }
 }
