@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Markdown } from "@comark/vue"
-import { HOSTED_ORIGIN, isHostedOrigin } from "~~/shared/origin"
+import { HOSTED_ORIGIN } from "~~/shared/origin"
 
 const { page = "docs" } = defineProps<{ page?: "docs" | "privacy" | "terms" }>()
 const pages = {
@@ -15,12 +15,10 @@ if (import.meta.server) prioritizeText(injectHead())
 const content = (await loadDoc()).default
 // A self-hosted Everyplace shows its own address in commands and links.
 const origin = useRequestURL().origin
-const sections = content.trim().split(/^## /m).filter(Boolean).flatMap(section => {
+const sections = content.trim().split(/^## /m).filter(Boolean).map(section => {
   const [title, ...body] = section.split("\n")
-  const migration = title === "Switching domains"
-  if (migration && !isHostedOrigin(origin)) return []
   const markdown = body.join("\n")
-  return [{ title, id: title!.toLowerCase().replaceAll(" ", "-"), body: page !== "docs" || migration ? markdown : markdown.replaceAll(HOSTED_ORIGIN, origin) }]
+  return { title, id: title!.toLowerCase().replaceAll(" ", "-"), body: page !== "docs" ? markdown : markdown.replaceAll(HOSTED_ORIGIN, origin) }
 })
 </script>
 

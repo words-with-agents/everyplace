@@ -122,9 +122,9 @@ Use `--data <dir>` to select the pairing's data folder (`EVERYPLACE_HOME`), `--h
 
 When switching watchers, keep the same home and pairing data folder, and repeat any `--adopt-links-from <folder>` options. If the service used `--home <dir>`, set `HOME` to that same directory for the foreground command so sync keeps managing links in that home. Set `EVERYPLACE_HOME` to the same data directory the service used.
 
-The CLI keeps `loadout` as an alias. If you use `npx`, replace `everyplace` in the examples with the full command prefix shown in your profile. Run `everyplace --help` to see which commands your version supports.
+If you use `npx`, replace `everyplace` in the examples with the full command prefix shown in your profile. Run `everyplace --help` to see which commands your version supports.
 
-For the hosted service, you can also use the [npm package](../cli/README.md): run `npx --yes everyplace pair` and, for a foreground watcher, `npx --yes everyplace sync --watch`. The offline archive at `/everyplace.tgz` installs as `everyplace`. If you installed the old package globally, use `/loadout.tgz` to upgrade it in place and keep both command names.
+For the hosted service, you can also use the [npm package](../cli/README.md): run `npx --yes everyplace pair` and, for a foreground watcher, `npx --yes everyplace sync --watch`. The offline archive at `/everyplace.tgz` installs as `everyplace`.
 
 To list peers in the app, select a paired computer and choose **Settings → Link Tailscale**. Peer sharing uses a foreground watcher; the background service does not share peers. Before running `everyplace sync --tailscale --watch` on that computer, stop any existing foreground watcher with Ctrl+C or uninstall the background service with `everyplace service uninstall --name <name>` (include `--label` on macOS if you set a custom label). Carry over the old watcher's `HOME`, `EVERYPLACE_HOME` and any `--adopt-links-from <folder>` options as described above. The profile sees up to 100 peer names, opaque identifiers and online status. IP addresses stay on the computer. On the hosted app, select an online peer, run the suggested command on the computer that shared the list and confirm the peer before entering the code. **Disconnect** clears the list and leaves Tailscale connected.
 
@@ -504,8 +504,6 @@ To check the instructions too, set `EVERYPLACE_SKILL_AUDITOR` before starting th
 
 To share the last 30 UTC days, copy the sharing command from **Usage** above the account menu. It checks the saved pairing against the page's profile and server before uploading. Alternatively, `everyplace sync --share-usage` uses the saved pairing; check `everyplace status` first. Add `--watch` to keep it updated. **Usage** follows the layout of T3 Code's usage page: filter by computer and provider, compare 7, 30 or 90 days, and switch between cost, tokens and limits. Sharing also sends daily token counts per model (input, cache read, cache write and output) for Claude Code and Codex, never message text. Costs are estimates from a built-in price table; models without a known price show as unpriced until you set a price in the browser. Limits need Teleproxy. Stop the watcher and omit the flag to stop sharing. Removing or unpairing the computer deletes its shared history. Sharing covers the whole computer account, including activity before pairing.
 
-If a saved watcher command still points to a versioned `/loadout-cli/` archive, copy a fresh command from **Usage** on the hostname your computer is paired with. You do not need to pair again.
-
 - The CLI selects names, times, token counts and outcomes, hashes identifiers, and passes batches through evlog redaction before writing SQLite at `usage/usage.db` (mode 0600). It drops prompts, paths, command text, arguments, results and error messages. Protect the original logs separately. Names can reveal internal services or projects. Never put secrets in names.
 - The web receives daily counts, failure counts, timed counts and total milliseconds by agent, skill, tool and MCP server. Up to 256 groups per computer per day are shared. Less frequent names roll into Other. The CLI skips unchanged days and replaces each changed day on retry. The web shows up to 90 UTC days. Sync uploads the last 30 days by default. Run `everyplace sync --share-usage --usage-days 90` to include older local totals. Connectors with usage access can read the last 30 days. Uploads clean up expired server rows in batches.
 - Sessions count on the day of the first observed event. The duration includes idle time. Tool times use a reported duration when available, otherwise the time to the result. A Claude Skill call measures invocation. Codex skill use is inferred from references to `skills/<name>/SKILL.md` in tool calls and can overlap with the reading tool. Neither measures how long the model followed the instructions. Missing outcomes do not count as failures.
@@ -706,11 +704,11 @@ Show one example only when trying a control explains the change. The Usage entry
 
 ## Deploy
 
-Automatic production deployment is off by default. Before enabling it, reconcile the live release with `main`: verify the public landing page and the saved-server and pending-account views are present on `main`, and check both production hostnames. Then set the repository Actions variable `EVERYPLACE_AUTO_DEPLOY` to `true`. The next push to `main` deploys the Worker artifact only after both CI jobs pass; pull requests and manual workflow runs never deploy. Unset the variable to disable automatic deployment for future runs.
+Automatic production deployment is off by default. Before enabling it, reconcile the live release with `main`: verify the public landing page and the saved-server and pending-account views are present on `main`, and check the production hostname. Then set the repository Actions variable `EVERYPLACE_AUTO_DEPLOY` to `true`. The next push to `main` deploys the Worker artifact only after both CI jobs pass; pull requests and manual workflow runs never deploy. Unset the variable to disable automatic deployment for future runs.
 
 If the deploy job fails, retry it within the Worker's seven-day artifact retention window. After the artifact expires, rerun all jobs to rebuild it, provided the commit is still the tip of `main`. An older run cannot deploy.
 
-Build from the pushed revision with `EVERYPLACE_HOST=cloudflare VITEHUB_HOST=cloudflare pnpm build`. Use the existing Worker and `wwa-loadout` D1 database configured in `nuxt.config.ts`. Supply auth secrets and the ViteHub Console verification key through the deployment environment. Leave `VITEHUB_PUBLIC_URL` unset so each custom domain keeps its own auth origin. Set `EVERYPLACE_BUILD_ID` to the short commit SHA for manual builds.
+Build from the pushed revision with `EVERYPLACE_HOST=cloudflare VITEHUB_HOST=cloudflare pnpm build`. Use the existing Worker and `wwa-loadout` D1 database configured in `nuxt.config.ts`. Supply auth secrets and the ViteHub Console verification key through the deployment environment. Leave `VITEHUB_PUBLIC_URL` unset so the custom domain is the auth origin. Set `EVERYPLACE_BUILD_ID` to the short commit SHA for manual builds.
 
 **Apply all pending migrations before publishing the Worker**, even when the connector is disabled. Signed-in profile reads and paired-device sync depend on the new schema, including `0009_skill_targets.sql` and `0010_skill_releases.sql`. The ViteHub deploy flow applies migrations before publication. For Workers Builds or a direct Wrangler deployment, run these steps against the generated config from the revision you are publishing:
 
@@ -721,13 +719,11 @@ pnpm exec wrangler d1 migrations list wwa-loadout --remote --config .output/serv
 
 Continue to the Worker deploy only if both commands succeed and the list shows no pending migrations. Keep secrets out of Git and build artifacts. After deployment, check the signed-out API, OAuth callbacks and Console connection on the hosted domains.
 
-For each enabled social provider, register the exact HTTPS callback for the hostname where you offer that sign-in: `/api/auth/callback/google` for Google and `/api/auth/callback/github` for GitHub. Register both the `everyplace.dev` and `loadout.wordswithagents.com` URLs if the provider supports both on one client. A GitHub OAuth App accepts only one callback URL; register the new hosted domain for that app and use the original hostname for passkeys created there. Verify interactive sign-in on each hostname where the provider is configured to work.
+For each enabled social provider, register the exact HTTPS callback for the hostname where you offer that sign-in: `/api/auth/callback/google` for Google and `/api/auth/callback/github` for GitHub. Verify interactive sign-in on that hostname.
 
 ## Self-host
 
 Check the [license](../LICENSE) before deploying for a team. Each person still signs in to their own account and profiles. Team members have separate libraries. The image is the one ViteHub writes to `.output/Dockerfile`, with SQLite in a Docker volume. Build on Linux for the architecture you plan to deploy: the Node build bundles a native SQLite library for the build platform. You need Docker Compose, `zip`, Node.js 24.15 and pnpm on the build machine, and a domain with HTTPS.
-
-If you are upgrading from the `loadout` Compose service, run `docker compose down` with the previous Compose file first. Keep the same Compose project name and volumes. The new `everyplace` service reuses them.
 
 ```sh
 git clone https://github.com/words-with-agents/everyplace && cd everyplace
@@ -741,7 +737,7 @@ curl -s localhost:3000/_vitehub/health
 
 In `.env`, set `BETTER_AUTH_SECRET` (`openssl rand -base64 42`) and `VITEHUB_PUBLIC_URL`, such as `https://everyplace.example.com`. The build writes that origin into the Claude and OpenAI plugin archives, so build again after changing it. Put the company's emails in `EVERYPLACE_MEMBERS` to make it invite only, and leave `VITEHUB_MEMBERS` unset. For invite-only signup, configure at least one of GitHub or Google with callbacks on that origin. Members must first sign in with a configured provider before adding a passkey. If `EVERYPLACE_MEMBERS` is empty, people can sign up with a passkey without using either provider. PostHog and Teleproxy stay off until their variables are set.
 
-Compose builds `.output` into `everyplace:local`, binds port 3000 to localhost (`EVERYPLACE_PORT` changes it; `LOADOUT_PORT` remains supported) and keeps the database in the `loadout-data` volume at `/app/.data`. With the loopback-only Caddy setup below, set `VITEHUB_TRUST_PROXY=1` in `.env` so Everyplace uses the HTTPS scheme for MCP discovery and guide URLs. The proxy must preserve the public `Host` and set `X-Forwarded-Proto` itself. Only enable proxy trust when the backend is reachable solely through trusted paths; don't publish its port directly to the network.
+Compose builds `.output` into `everyplace:local`, binds port 3000 to localhost (`EVERYPLACE_PORT` changes it) and keeps the database in the `everyplace-data` volume at `/app/.data`. With the loopback-only Caddy setup below, set `VITEHUB_TRUST_PROXY=1` in `.env` so Everyplace uses the HTTPS scheme for MCP discovery and guide URLs. The proxy must preserve the public `Host` and set `X-Forwarded-Proto` itself. Only enable proxy trust when the backend is reachable solely through trusted paths; don't publish its port directly to the network.
 
 ```caddy
 everyplace.example.com {

@@ -79,7 +79,7 @@ export function startDropFeed({ where, machine, thumbprint, logger, handlers, en
     const renew = async () => {
       renewed = true
       checkConnection()
-      const next = await refresh(tokens, now()).catch(error => {
+      const next = await refresh(tokens, now(), signal).catch(error => {
         checkConnection()
         throw error.refused ? halt(SIGN_IN, "sign_in") : error
       })

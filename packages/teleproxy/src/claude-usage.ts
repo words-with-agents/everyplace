@@ -26,7 +26,9 @@ function currentProfile(profile: ClaudeProfile, now: number): ClaudeProfile | un
 }
 
 function claude(profile: ClaudeProfile, args: string[], input: string) {
-  const env = claudeEnvironment(profile.home, { PATH: process.env.PATH, HOME: process.env.HOME })
+  // On macOS Claude Code finds its sign-in in the Keychain by user name, and without USER it reports no plan.
+  const { PATH, HOME, USER, LOGNAME } = process.env
+  const env = claudeEnvironment(profile.home, { PATH, HOME, USER, LOGNAME })
   return new Promise<string>((resolve, reject) => {
     const child = execFile("claude", [...flags, ...args], { cwd: profile.home, env, timeout: 30_000, killSignal: "SIGKILL" },
       (error, stdout) => error ? reject(new Error("Claude Code unavailable")) : resolve(stdout))

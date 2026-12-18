@@ -539,3 +539,18 @@ test("opted-in comments reuse a confirmed session after restart and never outliv
   assert.equal(three.delivered[0].event.session, null)
   await three.feed.stop()
 })
+
+test("stopping while Drop holds a token refresh open ends the reader", async t => {
+  const where = place(t)
+  connected(where, "https://drop.test", { expiresAt: 0 })
+  await enable(where)
+  const signals = []
+  t.mock.method(globalThis, "fetch", (_url, init = {}) => {
+    signals.push(init.signal)
+    return new Promise((_resolve, reject) => init.signal?.addEventListener("abort", () => reject(init.signal.reason)))
+  })
+  const { feed } = reader(t, where)
+  await until(() => signals.length === 1)
+  const stopped = await Promise.race([feed.stop().then(() => true), sleep(500, false)])
+  assert.equal(stopped, true, "stop returns while the refresh is still unanswered")
+})

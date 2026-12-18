@@ -83,6 +83,13 @@ test("install writes the unit under the temp home, enables it, and uninstall rem
   assert.deepEqual(calls, ["systemctl --user disable --now everyplace-work.service", "systemctl --user daemon-reload"])
 })
 
+test("macOS reinstall waits for the old agent to stop", async (t) => {
+  let refusals = 2
+  const { calls, go } = setup(t, call => call.startsWith("launchctl bootstrap ") && refusals-- > 0 ? fail("Bootstrap failed: 5: Input/output error") : ok)
+  assert.equal(await go("darwin", "install", "--name", "personal"), 0)
+  assert.equal(calls.filter(call => call.startsWith("launchctl bootstrap ")).length, 3)
+})
+
 test("macOS install enables a disabled agent before bootstrapping it", async (t) => {
   let enabled = false
   const target = "gui/501/dev.everyplace.personal"
