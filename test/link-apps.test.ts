@@ -231,6 +231,6 @@ test("a computer that does not know connect.status is said to run an older Every
   const slow = connectedTo(studio, () => { throw { code: "timeout", message: "timed out", traceId: null, host: false } })
   await tick()
   const other = await render(machineList([studio.value], { m1: slow.apps }), { UiCheckbox: checkbox })
-  assert.match(other, /Couldn't list the apps\. timed out/)
+  assert.match(other, /Couldn&#39;t list the apps\. timed out/)
   assert.doesNotMatch(other, /older Everyplace/)
 })
