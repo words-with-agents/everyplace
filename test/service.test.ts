@@ -6,7 +6,7 @@ import { test, type TestContext } from "node:test"
 // @ts-expect-error plain JavaScript package
 import { launchdPlist, serviceFile, systemdUnit } from "../cli/src/service.mjs"
 // @ts-expect-error plain JavaScript package
-import { teleproxyFiles } from "../cli/src/teleproxy-service.mjs"
+import { installedPoolDir, teleproxyFiles } from "../cli/src/teleproxy-service.mjs"
 // @ts-expect-error plain JavaScript package
 import { machineSetup } from "../cli/src/setup.mjs"
 // @ts-expect-error plain JavaScript package
@@ -202,4 +202,14 @@ test("a computer reports the Claude accounts signed in to its pool, and nothing 
   for (const alias of ["work", "home"]) writeFileSync(join(home, "accounts", "claude", alias, "launch.mjs"), "")
   writeFileSync(join(home, "accounts", "claude", "auto.mjs"), "")
   assert.deepEqual(machineSetup(join(home, "store"), home, env, {}).claudeAccounts, ["home", "work"])
+})
+
+test("an installed pool keeps the folder its settings file names", (t) => {
+  const home = mkdtempSync(join(tmpdir(), "everyplace-pool-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  assert.equal(installedPoolDir({ home }), undefined)
+  mkdirSync(join(home, ".config", "everyplace"), { recursive: true })
+  writeFileSync(join(home, ".config", "everyplace", "teleproxy-pool.env"), "TELEPROXY_POOL_DIR=/srv/pool\nTELEPROXY_PORT=0\n")
+  assert.equal(installedPoolDir({ home }), "/srv/pool")
+  assert.equal(installedPoolDir({ home, xdgConfig: join(home, "other") }), undefined)
 })
