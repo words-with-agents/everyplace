@@ -3,8 +3,9 @@
 // UPDATE … WHERE … RETURNING, so a take or a transition stays atomic on D1 too.
 import type { EventKind, NoticeStatus } from "./protocol.ts"
 
-/** What the app adds: ids only. */
+/** What the app adds: ids only. Without `id`, `add` makes one. */
 export interface NewNotice {
+  id?: string
   owner: string
   kind: EventKind
   dropId: string
@@ -30,8 +31,8 @@ export interface Notice extends NewNotice {
   declined: string[]
 }
 
-/** A new row as `insert` receives it. The store assigns `seq` (ascending) and `id` (opaque). */
-export type NoticeRow = Omit<Notice, "seq" | "id">
+/** A new row as `insert` receives it. The store assigns `seq` (ascending). */
+export type NoticeRow = Omit<Notice, "seq">
 
 /** Fields `update` may change. `undefined` leaves a field as it is, `null` clears it. */
 export type NoticePatch = Partial<Pick<Notice, "status" | "via" | "session" | "ackedAt" | "takenAt" | "takenBy" | "declined">>
@@ -108,8 +109,6 @@ export function matches(notice: Notice, match: Match): boolean {
   )
 }
 
-const randomId = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), (byte) => byte.toString(16).padStart(2, "0")).join("")
-
 /** Keeps everything in this process. For tests and as the reference for a database-backed store. */
 export function memoryStore(): ConnectStore {
   const notices: Notice[] = []
@@ -120,7 +119,7 @@ export function memoryStore(): ConnectStore {
   return {
     async insert(row, unless = []) {
       if (unless.some((match) => of(row.owner, match).length)) return null
-      const notice = { ...structuredClone(row), seq: ++seq, id: randomId() }
+      const notice = { ...structuredClone(row), seq: ++seq }
       notices.push(notice)
       return structuredClone(notice)
     },
