@@ -19,6 +19,8 @@ const RECHECK_MS = 61_000
 // Drop sends an unacknowledged event again after 60 s. That is the retry for a failed wake, until this age.
 const RETRY_FOR_MS = 10 * 60_000
 const EARLY_MS = 30_000
+// A room notice waits this long for more of its burst before the feed is read, even inside the gap between turns.
+const NOTICE_MS = 25
 // A goodbye that Drop doesn't answer in time, or answers 404 as a Drop from before goodbyes does, is dropped.
 const BYE_MS = 2000
 // deliver() reports "uncertain" when a wake may have arrived unconfirmed. Waking again could send it twice.
@@ -103,23 +105,36 @@ export function startDropFeed({ where, machine, thumbprint, logger, handlers, en
   let recheckAt = Infinity
   let sentStarts
   let wake = () => {}
+  // A room notice shortens the gap between two turns to a short pause that a burst of notices keeps pushing back.
+  let hasten = () => {}
+  let noticed = false
   const id = thumbprint && createHash("sha256").update(`everyplace drop feed\n${thumbprint}`).digest("base64url").slice(0, 32)
   const self = { machine, ...(id && { id }) }
 
   const note = entry => logger.info({ dropFeed: entry })
   const record = change => writeJson(files.status, { ...readJson(files.status), ...change })
-  // A notice or a change of the socket's status ends an idle pause early, never the gap between two turns.
-  const pause = (ms, early = false) => new Promise(resolve => {
+  // A notice or a change of the socket's status ends an idle pause early. The gap between two turns throttles
+  // polling only: a notice cuts it to NOTICE_MS, a status change doesn't.
+  const pause = (ms, early = false, gap = false) => new Promise(resolve => {
+    const started = Date.now()
     const done = () => {
       clearTimeout(timer)
       signal.removeEventListener("abort", done)
       if (wake === done) wake = () => {}
+      if (gap) hasten = () => {}
       resolve()
     }
-    const timer = setTimeout(done, ms)
+    // A notice that ended the idle pause before this one began counts too.
+    let timer = setTimeout(done, gap && noticed ? Math.min(ms, NOTICE_MS) : ms)
     if (signal.aborted) return done()
     signal.addEventListener("abort", done, { once: true })
     if (early) wake = done
+    if (gap) {
+      hasten = () => {
+        clearTimeout(timer)
+        timer = setTimeout(done, Math.max(0, Math.min(NOTICE_MS, ms - (Date.now() - started))))
+      }
+    }
   })
 
   const closeRoom = () => {
@@ -137,6 +152,10 @@ export function startDropFeed({ where, machine, thumbprint, logger, handlers, en
       if (pollLong) poll?.abort()
     }
     wake()
+    if (notice) {
+      noticed = true
+      hasten()
+    }
   }
   // One socket per connection and room. A renewed token opens a new one, because Drop checks it when it connects.
   const syncRoom = () => {
@@ -239,13 +258,21 @@ export function startDropFeed({ where, machine, thumbprint, logger, handlers, en
     // Drop sends an unacknowledged event again after 60 s, whether or not this turn gets to the end.
     if (page?.events.length) recheckAt = now() + recheckMs
     if (page) {
-      for (const event of page.events) {
-        // A poll or an earlier wake may have outlasted the permission to dispatch.
-        checkConnection()
-        const config = readJson(files.config)
-        if (signal.aborted || !config?.enabled || account !== connection(readTokens(where))) return idleMs
-        await handle(event, config, send)
-      }
+      // One session's events go in order, and distinct sessions go side by side, so a slow wake holds up only its own.
+      const sessions = Map.groupBy(page.events, event => event.session ?? event.dropId ?? event.id)
+      const outcomes = await Promise.allSettled([...sessions.values()].map(async events => {
+        for (const event of events) {
+          // A poll or an earlier wake may have outlasted the permission to dispatch.
+          checkConnection()
+          const config = readJson(files.config)
+          if (signal.aborted || !config?.enabled || account !== connection(readTokens(where))) return false
+          await handle(event, config, send)
+        }
+        return true
+      }))
+      const failure = outcomes.find(outcome => outcome.status === "rejected")
+      if (failure) throw failure.reason
+      if (outcomes.some(outcome => !outcome.value)) return idleMs
       cursor = Math.max(cursor, page.cursor)
       if (page.events.length >= FULL_PAGE) dirty = true
     }
@@ -385,7 +412,8 @@ export function startDropFeed({ where, machine, thumbprint, logger, handlers, en
   async function loop() {
     let last = 0
     while (!signal.aborted) {
-      await pause(Math.max(0, last + gapMs - Date.now()))
+      await pause(Math.max(0, last + gapMs - Date.now()), false, true)
+      noticed = false
       last = Date.now()
       let next
       let failed = false

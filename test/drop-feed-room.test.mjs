@@ -246,3 +246,18 @@ test("with the room open, an empty read doesn't cancel the read for an event Dro
   await until(() => delivered.length === 2)
   assert.ok(Date.now() - firstAt >= 500)
 })
+
+test("with the room open, a notice right after a turn is read at once, not after the gap between polls", async t => {
+  const site = await fakeDrop(t, { room: ROOM })
+  await reader(t, site, { gapMs: 1000 })
+  await settled(site)
+  site.feed.push(page(event(1, "e1")))
+  site.notify({ type: "feed" })
+  await until(() => site.acks.length === 1)
+  site.feed.push(page(event(2, "e2")))
+  const noticeAt = Date.now()
+  site.notify({ type: "feed" })
+  await until(() => site.acks.length === 2)
+  const read = readsSince(site, noticeAt)[0]
+  assert.ok(read.at - noticeAt < 150, `read ${read.at - noticeAt} ms after the notice`)
+})

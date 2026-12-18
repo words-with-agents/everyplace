@@ -179,6 +179,33 @@ test("an event is delivered once and acknowledged with the status deliver return
   assert.equal(site.reads().at(-1).query.get("after"), "7")
 })
 
+test("wakes for distinct sessions run side by side, and the wakes of one session keep their order", async t => {
+  const site = await fakeDrop(t)
+  const where = place(t)
+  connected(where, site.origin)
+  await enable(where)
+  const started = []
+  const finished = []
+  let release
+  const slow = new Promise(resolve => { release = resolve })
+  site.feed.push([200, { events: [event(1, "a1", { session: "t3:a" }), event(2, "a2", { session: "t3:a" }), event(3, "b1", { session: "t3:b" })], cursor: 3 }])
+  reader(t, where, {
+    handle: async ev => {
+      started.push(ev.id)
+      if (ev.id === "a1") await slow
+      finished.push(ev.id)
+      return { status: "delivered", via: "t3", session: ev.session }
+    },
+  })
+  t.after(() => release())
+  await until(() => finished.includes("b1"))
+  assert.deepEqual(started, ["a1", "b1"], "session b starts while a1 is still running, and a2 waits for it")
+  release()
+  await until(() => site.acks().length === 3)
+  assert.deepEqual(finished, ["b1", "a1", "a2"])
+  assert.deepEqual(site.acks().map(ack => ack.id).filter(id => id !== "b1"), ["a1", "a2"])
+})
+
 test("a failed wake of a fresh event waits for Drop to send it again, and is acknowledged failed once old", async t => {
   const site = await fakeDrop(t)
   const where = place(t)
