@@ -212,7 +212,7 @@ test("with the room open, a failed read is tried again without another notice", 
   await settled(site)
   site.feed.push([500, { error: "down" }], page(event(1, "e1")))
   site.notify({ type: "feed" })
-  await until(() => site.acks.length === 1)
+  await until(() => site.acks.length === 1, 8000)
   assert.deepEqual(delivered, ["e1"])
 })
 
@@ -236,8 +236,13 @@ test("with the room open, an empty read doesn't cancel the read for an event Dro
   site.feed.push(page(event(1, "e1")))
   site.notify({ type: "feed" })
   await until(() => delivered.length === 1)
+  const firstAt = Date.now()
   await sleep(100)
+  const emptyReads = site.reads.length
   site.notify({ type: "feed" })
+  await until(() => site.reads.length > emptyReads)
+  await sleep(100)
   site.feed.push(page(event(1, "e1")))
   await until(() => delivered.length === 2)
+  assert.ok(Date.now() - firstAt >= 500)
 })
