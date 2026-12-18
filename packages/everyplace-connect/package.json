@@ -13,7 +13,8 @@
   "files": ["dist"],
   "exports": {
     "./protocol": { "types": "./dist/protocol.d.ts", "import": "./dist/protocol.js" },
-    "./app": { "types": "./dist/app.d.ts", "import": "./dist/app.js" }
+    "./app": { "types": "./dist/app.d.ts", "import": "./dist/app.js" },
+    "./machine": { "types": "./dist/machine.d.ts", "import": "./dist/machine.js" }
   },
   "scripts": {
     "build": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.json",

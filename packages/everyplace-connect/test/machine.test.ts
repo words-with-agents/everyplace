@@ -1,0 +1,209 @@
+import assert from "node:assert/strict"
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { once } from "node:events"
+import { createServer, type Server } from "node:http"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { test, type TestContext } from "node:test"
+import { setTimeout as sleep } from "node:timers/promises"
+import { createConnectApp, memoryStore, type ConnectStore } from "../src/app.ts"
+import { connectState, startConnect, type Host, type JoinRoom, type Tokens, type WakeResult } from "../src/machine.ts"
+import { FEED_PATH, ROOM_HEADER } from "../src/protocol.ts"
+
+const OWNER = "ada"
+const logger = { info() {} }
+
+async function until(check: () => unknown, ms = 5000) {
+  const end = Date.now() + ms
+  while (!(await check())) {
+    if (Date.now() > end) throw new Error("timed out")
+    await sleep(10)
+  }
+}
+
+/** The app half behind a real HTTP server, as an app would run it. `refuse` answers every request with that status. */
+async function serveApp(t: TestContext, { room, refuse }: { room?: string; refuse?: number } = {}) {
+  const store: ConnectStore = memoryStore()
+  const app = createConnectApp({
+    store,
+    authenticate: (request) => (request.headers.get("authorization") === `Bearer ${OWNER}` ? OWNER : new Response(null, { status: 401 })),
+  })
+  const byes: Record<string, unknown>[] = []
+  const reads: string[] = []
+  const server: Server = createServer(async (req, res) => {
+    const chunks: Buffer[] = []
+    for await (const chunk of req) chunks.push(chunk)
+    const body = Buffer.concat(chunks).toString("utf8")
+    const url = new URL(req.url!, origin)
+    if (url.pathname === `${FEED_PATH}/bye`) byes.push(JSON.parse(body || "{}"))
+    if (url.pathname === FEED_PATH) reads.push(url.search)
+    if (refuse) return res.writeHead(refuse).end()
+    const aborted = new AbortController()
+    res.on("close", () => aborted.abort())
+    const request = new Request(url, { method: req.method, headers: req.headers as Record<string, string>, body: req.method === "GET" ? undefined : body, signal: aborted.signal })
+    const route = url.pathname === FEED_PATH ? app.feed : url.pathname === `${FEED_PATH}/ack` ? app.ack : url.pathname === `${FEED_PATH}/bye` ? app.bye : null
+    if (!route) return res.writeHead(404).end()
+    const response = await route(request)
+    const headers = Object.fromEntries(response.headers)
+    if (room && url.pathname === FEED_PATH) headers[ROOM_HEADER] = room
+    res.writeHead(response.status, headers).end(Buffer.from(await response.arrayBuffer()))
+  })
+  server.listen(0, "127.0.0.1")
+  await once(server, "listening")
+  const address = server.address()
+  const origin = `http://127.0.0.1:${typeof address === "object" && address ? address.port : 0}`
+  t.after(() => {
+    server.closeAllConnections()
+    server.close()
+  })
+  const status = async (id: string) => (await store.find(OWNER, { ids: [id] }))[0]?.status
+  return { app, store, origin, byes, reads, status }
+}
+
+const tokens = (origin: string, accessToken = OWNER): Tokens => ({
+  origin, resource: `${origin}${FEED_PATH}`, clientId: `client-${origin}`, tokenEndpoint: `${origin}/token`, accessToken, refreshToken: "refresh", expiresAt: Date.now() + 3_600_000,
+})
+
+function tempDir(t: TestContext) {
+  const dir = mkdtempSync(join(tmpdir(), "everyplace-connect-machine-"))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  return dir
+}
+
+/** A host with the sessions in `have`, whose wakes are delivered and whose turns end when `end()` runs. */
+function fakeHost(have = ["claude:abc"]) {
+  const sent: string[] = []
+  const turns: (() => void)[] = []
+  const host: Host = {
+    find: (session) => have.includes(session),
+    async send(event, context): Promise<WakeResult> {
+      sent.push(event.id)
+      const ended = new Promise<boolean>((resolve) => turns.push(() => resolve(true)))
+      context.onTurn({ session: event.session! }, ended)
+      return { status: "delivered", via: "claude", session: event.session }
+    },
+    start: async () => ({ status: "failed" }),
+    turnEnded: async () => true,
+  }
+  return { host, sent, end: () => turns.splice(0).forEach((done) => done()) }
+}
+
+function run(t: TestContext, dir: string, host: Host, options: { joinRoom?: JoinRoom } = {}) {
+  const connect = startConnect({ dir, host, logger, idleMs: 20, gapMs: 5, backoffMs: 20, waitSeconds: 2, ...options })
+  t.after(() => connect.stop())
+  return connect
+}
+
+const comment = (messageId: string, session = "claude:abc") => ({ owner: OWNER, kind: "comment" as const, dropId: "d1", version: 1, messageId, session })
+
+test("an event the app adds reaches the machine, which wakes the session; a reply ends the notice, and so does the turn's end", async (t) => {
+  const served = await serveApp(t)
+  const dir = tempDir(t)
+  connectState(dir).save(tokens(served.origin))
+  const { host, sent, end } = fakeHost()
+  run(t, dir, host)
+  const replied = await served.app.add(comment("m1"))
+  await until(async () => (await served.status(replied!.id)) === "delivered")
+  assert.deepEqual(sent, [replied!.id])
+  assert.equal(await served.app.replied("m1"), true)
+  assert.equal(await served.status(replied!.id), "replied")
+  end()
+
+  const ended = await served.app.add(comment("m2"))
+  await until(async () => (await served.status(ended!.id)) === "delivered")
+  end()
+  await until(async () => (await served.status(ended!.id)) === "ended")
+})
+
+test("a session this machine doesn't have is acknowledged elsewhere, and is gone once every listener said so", async (t) => {
+  const served = await serveApp(t)
+  const dir = tempDir(t)
+  connectState(dir).save(tokens(served.origin))
+  const { host, sent } = fakeHost([])
+  run(t, dir, host)
+  const notice = await served.app.add(comment("m1", "codex:other"))
+  await until(async () => (await served.status(notice!.id)) === "gone")
+  assert.deepEqual(sent, [])
+})
+
+test("two connected apps each get their own reader and sign-in, and disconnecting one leaves the other", async (t) => {
+  const first = await serveApp(t)
+  const second = await serveApp(t)
+  const dir = tempDir(t)
+  const state = connectState(dir)
+  state.save(tokens(first.origin))
+  state.save(tokens(second.origin))
+  const { host, sent } = fakeHost(["claude:abc", "claude:def"])
+  const connect = run(t, dir, host)
+  const a = await first.app.add(comment("a1"))
+  const b = await second.app.add(comment("b1"))
+  await until(() => sent.length === 2)
+  assert.deepEqual(new Set(sent), new Set([a!.id, b!.id]))
+  assert.deepEqual(connect.status().map((app) => app.origin).sort(), [first.origin, second.origin].sort())
+
+  assert.equal(await connect.disconnect(first.origin), true)
+  assert.equal(first.byes.length, 1)
+  assert.equal(state.tokens(first.origin), undefined)
+  assert.deepEqual(connect.status().map((app) => app.origin), [second.origin])
+  const reads = first.reads.length
+  const later = await second.app.add(comment("b2", "claude:def"))
+  await until(() => sent.includes(later!.id))
+  assert.equal(first.reads.length, reads)
+})
+
+test("the single connection an older Everyplace saved moves to its app's folder and keeps reading with the same sign-in", async (t) => {
+  const served = await serveApp(t)
+  const dir = tempDir(t)
+  const write = (name: string, value: unknown) => writeFileSync(join(dir, name), JSON.stringify(value))
+  write("token.json", tokens(served.origin))
+  write("feed.json", { enabled: true, startOrigin: served.origin, resolver: ["find-session"] })
+  write("status.json", { lastPollAt: "2026-12-01T00:00:00.000Z", error: null })
+  write("queue.json", { queue: [], turns: [{ origin: served.origin, id: "old", session: "claude:abc" }, { origin: "https://elsewhere.test", id: "x", session: "claude:x" }] })
+  const state = connectState(dir)
+  assert.deepEqual(state.status(), [{ origin: served.origin, enabled: true, starts: true, lastPollAt: "2026-12-01T00:00:00.000Z", error: null, stopped: null }])
+  for (const name of ["token.json", "status.json", "queue.json"]) assert.equal(existsSync(join(dir, name)), false)
+  assert.deepEqual(JSON.parse(readFileSync(join(dir, "feed.json"), "utf8")), { resolver: ["find-session"] })
+  assert.deepEqual(JSON.parse(readFileSync(join(state.folder(served.origin), "queue.json"), "utf8")).turns.map((turn: { id: string }) => turn.id), ["old"])
+
+  const { host, sent } = fakeHost()
+  run(t, dir, host)
+  const notice = await served.app.add(comment("m1"))
+  await until(() => sent.includes(notice!.id))
+})
+
+for (const [status, reason] of [[401, "sign_in"], [403, "not_admin"]] as const) {
+  test(`a reader the app answers ${status} stops and says goodbye with ${reason}`, async (t) => {
+    const served = await serveApp(t, { refuse: status })
+    const dir = tempDir(t)
+    const state = connectState(dir)
+    state.save({ ...tokens(served.origin), refreshToken: undefined, expiresAt: Date.now() + 3_600_000 })
+    run(t, dir, fakeHost().host)
+    await until(() => served.byes.length === 1)
+    assert.equal(served.byes[0].reason, reason)
+    assert.equal(state.status()[0].stopped, reason)
+    await sleep(100)
+    assert.equal(served.byes.length, 1)
+  })
+}
+
+test("an app that names no room is long-polled, and one that names a room is joined", async (t) => {
+  const plainApp = await serveApp(t)
+  const dir = tempDir(t)
+  connectState(dir).save(tokens(plainApp.origin))
+  const joined: string[] = []
+  const joinRoom: JoinRoom = ({ room }) => {
+    joined.push(room)
+    return { status: () => "connecting", onStatus() {}, onNotice() {}, destroy() {} }
+  }
+  const { host, sent } = fakeHost()
+  run(t, dir, host, { joinRoom })
+  const notice = await plainApp.app.add(comment("m1"))
+  await until(() => sent.includes(notice!.id))
+  assert.deepEqual(joined, [])
+  assert.match(plainApp.reads.at(-1)!, /wait=2/)
+
+  const roomApp = await serveApp(t, { room: "owner-room" })
+  connectState(dir).save(tokens(roomApp.origin))
+  await until(() => joined.length === 1)
+  assert.deepEqual(joined, ["owner-room"])
+})

@@ -76,8 +76,12 @@ export type AckBody = v.InferOutput<typeof AckBodySchema>
 export const AckResponseSchema = v.object({ recorded: v.literal(true), status: v.picklist(NOTICE_STATUSES) })
 export type AckResponse = v.InferOutput<typeof AckResponseSchema>
 
-/** A machine going offline. Older readers also send `machine`. */
-export const ByeBodySchema = v.object({ id: v.optional(word(80)), machine: v.optional(v.string()) })
+/** Why a machine stopped reading on its own: the app refused its sign-in, or the account may not have a feed. */
+export const HALT_REASONS = ["sign_in", "not_admin"] as const
+export type HaltReason = (typeof HALT_REASONS)[number]
+
+/** A machine going offline, with `reason` when it stopped on its own. Older readers also send `machine`. */
+export const ByeBodySchema = v.object({ id: v.optional(word(80)), machine: v.optional(v.string()), reason: v.optional(v.picklist(HALT_REASONS)) })
 export type ByeBody = v.InferOutput<typeof ByeBodySchema>
 
 export const FeedEventSchema = v.object({
