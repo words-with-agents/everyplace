@@ -37,6 +37,11 @@ async function assertEmailFree(email: string) {
     })
 }
 
+/*
+ * ViteHub Auth runs the Definition callback on each request and reuses a Better Auth instance only when the callback
+ * returns the same adapter, hooks and plugins as before. So the adapter is created once, and the hooks, access policy
+ * and plugins once per origin and member list. The origin comes from the request, so the list of them has a limit.
+ */
 const database = drizzleAdapter(db, { provider: "sqlite", schema })
 const MAX_MEMOIZED_ORIGINS = 16
 

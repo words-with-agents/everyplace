@@ -46,15 +46,16 @@ export function parseMembers(raw: string) {
   )
 }
 
-/**
- * Whether this person may have an account. `EVERYPLACE_MEMBERS` lists the emails allowed in; empty lets anyone in, each
- * with their own workspace. Only an email a sign-in method verified counts, so nobody gets in by typing an address.
- */
+/** `isMember()` for a list that `parseMembers()` already read. */
 export function isAllowedMember(person: { email: string; emailVerified?: boolean | null }, allowed: ReadonlySet<string>) {
   if (!allowed.size) return true
   return Boolean(person.emailVerified) && allowed.has(person.email.toLowerCase())
 }
 
+/**
+ * Whether this person may have an account. `EVERYPLACE_MEMBERS` lists the emails allowed in; empty lets anyone in, each
+ * with their own workspace. Only an email a sign-in method verified counts, so nobody gets in by typing an address.
+ */
 export function isMember(person: { email: string; emailVerified?: boolean | null }, env: ReturnType<typeof useServerEnv>) {
   return isAllowedMember(person, parseMembers(env.everyplace.members.unseal()))
 }
