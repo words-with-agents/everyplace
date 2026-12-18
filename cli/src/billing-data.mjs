@@ -30,7 +30,7 @@ export function codex(view) {
   const next = line.match(/changes to (?:ChatGPT )?(Pro(?: \d+)?|Plus|Go) on /i)
   const info = {tier}
   if (next) Object.assign(info,{changesOn:date,nextTier:next[1]})
-  else if (/\b(ends|expires|will (?:end|expire|be cancel+ed)|cancel+ed) on |\bcancel+ed and won't renew\b/i.test(line)) info.endsOn = date
+  else if (/\b(ends|expires|will (?:end|expire|be cancel+ed)|cancel+ed) on |\bcancel+ed and won['’]t renew\b/i.test(line)) info.endsOn = date
   else if (/\b(?:plan|subscription|membership) (?:will )?(?:auto[- ]?)?renews? on /i.test(line)) info.renewsOn = date
   else return
   const credit = view.match(/\$(\d+) in API credits each month/)

@@ -11,6 +11,9 @@ test("a ChatGPT plan that is canceled and won't renew ends on its last day", () 
   assert.deepEqual(
     codex(chatgpt("Pro 500", "Your plan is canceled and won't renew on December 30, 2026.", 500)),
     { tier: "Pro 500", endsOn: "2026-12-30", apiCredit: 500 })
+  assert.deepEqual(
+    codex(chatgpt("Plus", "Your plan is canceled and won’t renew. Your access ends January 17, 2027.", 20)),
+    { tier: "Plus", endsOn: "2027-01-17", apiCredit: 20 })
 })
 
 test("ChatGPT renewals, scheduled switches and unknown text", () => {
