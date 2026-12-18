@@ -4,7 +4,10 @@ import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { listActions, recordAction, updateAction } from "./actions.mjs"
 import { hasT3, latestRuns, leaveAlone, sendMessage, showThread, t3Home } from "./recovery-t3.mjs"
+import { memoryReady, openQuotaClaims, planRecovery, probeWait, recoveryMessage as message, REVIEW_ATTEMPTS } from "./recovery-policy.mjs"
 import { agentSlice, memoryState, poolCapacity } from "./recovery-signals.mjs"
+
+export { message }
 
 /**
  * The recovery supervisor: a hospital for T3 threads whose agent died.
@@ -24,18 +27,10 @@ import { agentSlice, memoryState, poolCapacity } from "./recovery-signals.mjs"
 const MIN = 60_000
 const HOUR = 60 * MIN
 export const LOOKBACK = 3 * HOUR // deaths older than this are not looked at
-const OBSERVE_WAIT = [90_000, 5 * MIN] // after the first and the second death
-const MAX_DEATHS = 3 // the third death sends the thread to intensive care
-const REST = 30 * MIN // a repeating transient or restart death has no cause to watch: it rests
-const REVIEW_WAIT = 24 * HOUR
-const REVIEW_ATTEMPTS = 3
 const BREAKER_WINDOW = 5 * MIN
 const BREAKER_DEATHS = 2
-const PROBE_WAIT = [3 * MIN, 6 * MIN, 12 * MIN, 24 * MIN, 30 * MIN]
 const PROBE_ALIVE = 3 * MIN // a probe still running after this long got through the provider
 const RELEASE = 2 // threads that leave a closed breaker per tick
-const MEMORY_LOW = 10 * MIN
-const MEMORY_GAP = 2 * MIN
 const SAMPLE_GAP = 6 * MIN // the watch loop backs off to 5 minutes while the server is unreachable
 const PER_TICK = 2 // ordinary revivals per tick, so a mass kill does not come back as a mass restart
 const FAILED_SEND_RETRY = 5 * MIN
@@ -44,16 +39,6 @@ const QUIET = 24 * HOUR // an observed thread that never got a newer run is drop
 const KEEP = 3 * 24 * HOUR
 const WARD = ["observation", "icu", "review"]
 const LEDGER_CAUSES = ["quota", "provider_outage", "memory", "restart", "transient"]
-
-const WHY = {
-  quota: "a usage limit",
-  provider_outage: "the model provider was unavailable",
-  memory: "the agent process was killed, probably for lack of memory",
-  restart: "T3 restarted",
-  transient: "the provider connection dropped",
-}
-
-export const message = (cause, n) => `[Everyplace recovery ${n}/3] Your last run stopped because ${WHY[cause]}. Continue the same task from the saved context: before repeating anything, check what already ran (git, pull requests, files and background jobs), because a build or test you started may still be running. Do not redo completed work.`
 
 const SCHEMA = `
   PRAGMA busy_timeout = 5000;
@@ -185,8 +170,15 @@ function ingest(c) {
       if (tracking && r.run !== row.run) progress(c, row, r)
       continue
     }
+    // T3 may record an interruption or take ownership after the supervisor started waiting.
+    if (tracking && row.run === r.run) {
+      if (r.cause === "stopped") ignore(c, r, "stopped by hand")
+      else if (r.cause === "quota" && r.armed && json(row)?.kind !== "t3")
+        park(c, r, row, "icu", { kind: "t3", resetAt: r.armed.resetAt })
+      continue
+    }
     // A death is settled once the thread's own row names its run: a pass cut short between the two starts over.
-    if (row?.run === r.run && (tracking || c.db.prepare("SELECT 1 FROM recovery_deaths WHERE run = ?").get(r.run))) continue
+    if (row?.run === r.run && c.db.prepare("SELECT 1 FROM recovery_deaths WHERE run = ?").get(r.run)) continue
     if (!tracking && Date.parse(r.completedAt) < c.now - LOOKBACK) continue // an old death in a thread that was only touched
     const reason = r.archivedAt ? "archived" : r.parent ? "a delegate: its parent decides" : c.exclude.has(r.thread) ? "excluded"
       : r.cause === "stopped" ? "stopped by hand" : r.cause === "other" ? `other: ${r.detail?.code ?? r.detail?.class ?? "no error recorded"}`
@@ -214,11 +206,9 @@ function openBreakers(c) {
     const current = breaker(c, d.provider)
     if (recent < BREAKER_DEATHS || current?.state === "open") continue
     c.db.prepare("INSERT OR REPLACE INTO recovery_breakers (provider, state, opened_at, probe_thread, probes, next_probe_at) VALUES (?, 'open', ?, NULL, 0, ?)")
-      .run(d.provider, c.now, c.now + PROBE_WAIT[0])
+      .run(d.provider, c.now, c.now + probeWait(0))
   }
 }
-
-const probeWait = probes => PROBE_WAIT[Math.min(probes, PROBE_WAIT.length - 1)]
 
 function failProbe(c, b) {
   c.db.prepare("UPDATE recovery_breakers SET probe_thread = NULL, next_probe_at = ? WHERE provider = ?").run(c.now + probeWait(b.probes), b.provider)
@@ -238,25 +228,19 @@ function route(c, d) {
     title: d.title, provider: d.provider, model: d.model, cause: d.cause, run: d.run, died_at: Date.parse(d.completedAt), reason: null, tried: 0, failures: 0,
     deaths: continuing ? before.deaths + 1 : 1, attempts: continuing ? before.attempts : 0, review_attempts: continuing ? before.review_attempts : 0, after_icu: continuing ? before.after_icu : 0,
   }
-  const died = base.died_at
   const open = d.cause === "provider_outage" ? breaker(c, d.provider) : undefined
   const probing = c.db.prepare("SELECT * FROM recovery_breakers WHERE probe_thread = ?").get(d.thread)
   if (probing && d.cause === "provider_outage") failProbe(c, probing)
   else if (probing) c.db.prepare("UPDATE recovery_breakers SET state = 'closing', probe_thread = NULL WHERE provider = ?").run(probing.provider) // the provider answered
-  if (d.cause === "quota" && d.armed) return park(c, d, before, "icu", { kind: "t3", resetAt: d.armed.resetAt }, base) // T3 resumes it itself
-  if (open?.state === "open") return park(c, d, before, "icu", { kind: "breaker", provider: d.provider }, base)
-  if (before?.state === "review") {
-    if (before.review_attempts >= REVIEW_ATTEMPTS) {
-      act(c, "give_up", d, "give_up", "ok", { from: "review", attempts: before.review_attempts })
-      return put(c, d.thread, { ...base, state: "review", wake: { kind: "none" }, next_at: null })
-    }
-    return put(c, d.thread, { ...base, state: "review", wake: null, next_at: died + REVIEW_WAIT })
-  }
-  if (continuing && before.after_icu) return park(c, d, before, "review", null, { ...base, next_at: died + REVIEW_WAIT })
-  if (d.cause === "quota") return park(c, d, before, "icu", { kind: "capacity", provider: d.provider }, base)
-  if (d.cause === "memory") return park(c, d, before, "icu", { kind: "memory" }, base)
-  if (base.deaths >= MAX_DEATHS) return park(c, d, before, "icu", { kind: "rest", until: c.now + REST }, base)
-  put(c, d.thread, { ...base, state: "observation", wake: null, next_at: died + OBSERVE_WAIT[base.deaths - 1] })
+  const { state, wake, nextAt } = planRecovery({
+    cause: d.cause, provider: d.provider, armed: d.armed, breakerOpen: open?.state === "open",
+    deaths: base.deaths, now: c.now, diedAt: base.died_at, afterIcu: !!base.after_icu,
+    review: before?.state === "review", reviewAttempts: base.review_attempts,
+  })
+  if (state === "icu" || (state === "review" && before.state !== "review"))
+    return park(c, d, before, state, wake, { ...base, next_at: nextAt })
+  if (wake?.kind === "none") act(c, "give_up", d, "give_up", "ok", { from: "review", attempts: base.review_attempts })
+  put(c, d.thread, { ...base, state, wake, next_at: nextAt })
 }
 
 /** A breaker that opened after some threads were already waiting sends them to intensive care too, without spending attempts. */
@@ -300,19 +284,26 @@ async function attempt(c, row, { probe = false } = {}) {
     return done()
   }
   const id = actionId(row, step)
+  const quota = row.cause === "quota" ? c.quotaClaims() : null
   if (!c.db.prepare("INSERT OR IGNORE INTO recovery_claims (id, at) VALUES (?, ?)").run(id, c.now).changes) {
     // An earlier pass stopped after its claim. The message may have gone out, so it counts as sent.
     updateAction(c.dir, id, { outcome: "failed", detail: { cutShort: true } })
     return done()
   }
-  act(c, "revive", row, step, "pending", detail)
-  const sent = c.sendMessage(row.thread, text)
-  if (sent.ok || sent.timedOut) {
-    updateAction(c.dir, id, { outcome: sent.ok ? "ok" : "failed", detail: sent.timedOut ? { timedOut: true } : undefined })
+  if (quota && !quota.claim(row.run)) {
+    act(c, "revive", row, step, "skipped", { ...detail, reason: "quota recovery already claimed" })
     return done()
   }
-  // T3 refused: nothing was sent, so the claim is released and the same death is tried again later.
+  act(c, "revive", row, step, "pending", detail)
+  const sent = c.sendMessage(row.thread, text)
+  if (sent.ok || sent.timedOut || sent.uncertain) {
+    const outcome = sent.ok ? "ok" : "failed"
+    updateAction(c.dir, id, { outcome, detail: sent.timedOut ? { timedOut: true } : sent.uncertain ? { uncertain: true } : undefined })
+    return done()
+  }
+  // The CLI never started, so release the claim and try the same run again later.
   updateAction(c.dir, id, { outcome: "failed", detail: { error: sent.error } })
+  quota?.release(row.run)
   c.db.prepare("DELETE FROM recovery_claims WHERE id = ?").run(id)
   if (row.failures + 1 >= FAILED_SENDS) return done()
   put(c, row.thread, { failures: row.failures + 1, next_at: c.now + FAILED_SEND_RETRY })
@@ -328,11 +319,11 @@ async function wake(c) {
   for (const row of rows) {
     const w = json(row)
     if (w.kind === "rest" && w.until <= c.now) await release(c, row)
-    else if (w.kind === "memory" && !waking.memory && lowFor !== undefined && c.now - Math.max(lowFor, row.died_at) >= MEMORY_LOW && c.now - Number(kv(c, "memory_released_at") ?? 0) >= MEMORY_GAP) {
+    else if (w.kind === "memory" && !waking.memory && memoryReady(c.now, row.died_at, lowFor, Number(kv(c, "memory_released_at") ?? 0))) {
       waking.memory++
       c.db.prepare("INSERT OR REPLACE INTO recovery_kv (key, value) VALUES ('memory_released_at', ?)").run(String(c.now))
       await release(c, row)
-    } else if (w.kind === "capacity") {
+    } else if (w.kind === "capacity" && !(row.next_at > c.now)) {
       const capacity = await c.capacity(row.provider)
       const resetAt = capacity?.resetAt ?? w.resetAt
       if (resetAt !== w.resetAt) put(c, row.thread, { wake: { ...w, resetAt } })
@@ -384,8 +375,10 @@ function sampleMemory(c) {
  */
 export async function superviseOnce({ dir, t3dir, now = Date.now(), send = false, t3 = "t3", exclude = [], poolDir, memory, capacity, show, sendTo }) {
   const db = openState(dir)
+  let quotaClaims
   try {
     const c = {
+      quotaClaims: () => quotaClaims ??= openQuotaClaims(t3dir, now),
       dir, t3dir, now, send, db, exclude: new Set(exclude), latest: new Map(), outages: [],
       show: show ?? (thread => showThread({ t3, dir: t3dir, thread })),
       sendMessage: sendTo ?? ((thread, text) => sendMessage({ t3, dir: t3dir, thread, text })),
@@ -412,6 +405,7 @@ export async function superviseOnce({ dir, t3dir, now = Date.now(), send = false
     db.prepare("DELETE FROM recovery_threads WHERE state IN ('ignored', 'discharged') AND updated_at < ?").run(now - KEEP)
     return { deaths: fresh.length }
   } finally {
+    quotaClaims?.close()
     db.close()
   }
 }

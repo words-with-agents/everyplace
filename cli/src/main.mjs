@@ -34,10 +34,10 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
   everyplace link list|revoke <id>                             show paired devices and pending links, or revoke one
   everyplace link tunnel release                               delete the managed Cloudflare tunnel and its DNS record
   everyplace drop connect [--origin <url>]                     sign in to Drop so link serve can read its agent feed
-  everyplace drop enable [--resolver <command>|--no-resolver]|disable|status  turn the Drop feed reader on or off, or show it
+  everyplace drop enable [--resolver <command>|--no-resolver] [--reuse-sessions]|disable|status  turn the Drop feed reader on or off, or show it
   everyplace recovery ward [--json]                            show dead threads in observation, intensive care and review
   everyplace recovery send on|off|status                       let the supervisor message dead threads (off: it only records decisions)
-  everyplace webhooks enable|disable|status                     let this computer start sessions for webhooks while sync --watch runs
+  everyplace webhooks enable [--reuse-pr <webhook-id>]|disable|status  let this computer start sessions for webhooks while sync --watch runs
   everyplace ask "<question>" --choice "<option>" --choice "<option>" [--timeout <seconds>]  wait for a profile answer
   everyplace usage [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--json] [--page N] [--sample-skills]  review local history in UTC
   everyplace decisions [--profile <id> --server <url>]           count deferred decisions locally in the paired profile
@@ -597,6 +597,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
       "workflow-tool": { type: "string", multiple: true },
       "usage-days": { type: "string" },
       "share-agent-files": { type: "boolean" },
+      "reuse-pr": { type: "string", multiple: true },
       "allow-resets": { type: "boolean" },
       "teleproxy-usage": { type: "boolean" },
       "claude-fallback": { type: "boolean" },
@@ -618,6 +619,8 @@ export async function main(argv, { env = process.env, log = console.log, input =
     },
   })
   const [command, arg] = positionals
+  if (values["reuse-pr"] && (command !== "webhooks" || arg !== "enable" || values["reuse-pr"].some(id => !/^wh_[a-z0-9]{1,40}$/.test(id))))
+    throw new Error("Use webhooks enable --reuse-pr <webhook-id>.")
   const skillsOnly = values["skills-only"]
   if (skillsOnly && command !== "pair" && command !== "sync") throw new Error("Use --skills-only with pair or sync.")
   if (values["usage-days"] !== undefined && (command !== "sync" || !values["share-usage"] || !["30", "90"].includes(values["usage-days"])))
@@ -913,16 +916,18 @@ export async function main(argv, { env = process.env, log = console.log, input =
   }
 
   if (command === "webhooks") {
-    if (Object.keys(values).length || !["enable", "disable", "status"].includes(arg) || positionals.length !== 2)
+    if (Object.keys(values).some(key => key !== "reuse-pr") || !["enable", "disable", "status"].includes(arg) || positionals.length !== 2)
       throw new Error("Use webhooks enable, disable or status.")
     const config = readConfig(where.config)
     if (!config) throw new Error("Pair this computer first.")
-    const { installedRunners, setWebhooks, webhooksEnabled } = await import("./webhooks.mjs")
-    if (arg !== "status") setWebhooks(where, config, arg === "enable")
+    const { installedRunners, setWebhooks, webhookSettings } = await import("./webhooks.mjs")
+    if (arg !== "status") setWebhooks(where, config, arg === "enable", values["reuse-pr"])
     const found = installedRunners(env)
     const names = Object.keys(found).filter(name => found[name])
-    log(`Webhooks on this computer: ${webhooksEnabled(where, config) ? "on" : "off"}`)
-    if (webhooksEnabled(where, config)) {
+    const settings = webhookSettings(where, config)
+    log(`Webhooks on this computer: ${settings ? "on" : "off"}`)
+    if (settings) {
+      if (settings.reuse?.length) log(`Reuse pull request sessions for: ${settings.reuse.join(", ")}`)
       log(names.length ? `Can run: ${names.join(", ")}` : "Nothing to run them with. Install T3, Claude Code or Codex.")
       log("They start while everyplace sync --watch runs, such as the installed service.")
     }

@@ -9,7 +9,7 @@ import { ClaudeFallbackState, DeviceFallbackEdit, fallbackReport } from "./share
 import { decisionReport } from "./usage/decisions.mjs"
 import { toolFailure } from "./usage/failure.mjs"
 import { fleetLimitations } from "./usage/fleet-limitations.mjs"
-import { localUsage } from "./usage/index.mjs"
+import { localUsage, usageCosts } from "./usage/index.mjs"
 import { feedbackInput, parseFeedback, reportDescription, reportingInstructions } from "./usage/limitations.mjs"
 import { usageText } from "./usage/text.mjs"
 import { workflowDescriptions } from "./usage/workflow-report.mjs"
@@ -71,6 +71,21 @@ const usage = operation({
   }),
   mcp: { tool: "get_local_usage", title: "Read local usage" },
   cli: { command: ["usage"], format: usageText },
+})
+
+const costs = operation({
+  name: "usage.costs",
+  kind: "read",
+  openWorld: false,
+  description: "Local model tokens, cache hit rate, reported costs and list-price estimates. Defaults to the last 30 UTC days by actor.",
+  input: json(v.strictObject({
+    from: v.optional(day),
+    to: v.optional(day),
+    groupBy: v.optional(v.picklist(["actor", "project", "run", "pr", "session", "source", "model"])),
+  })),
+  run: reading("usage.costs", (input, { app }) => usageCosts(app.where, input)),
+  cli: { command: ["usage", "costs"] },
+  exclude: { mcp: "The local user alone can inspect per-project and per-run costs." },
 })
 
 function requestTotals(file, promptSignals) {
@@ -263,7 +278,7 @@ const sharing = operation({
   exclude: { mcp: "Sharing counts is the person's decision: run everyplace limitations sharing in a terminal." },
 })
 
-export const operations = [usage, teleproxy, readFallback, editFallback, share, workflows, friction, decisions, fleet, report, sharing]
+export const operations = [usage, costs, teleproxy, readFallback, editFallback, share, workflows, friction, decisions, fleet, report, sharing]
 
 export const registry = createRegistry(operations, {
   name: "everyplace",

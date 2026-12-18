@@ -30,7 +30,9 @@ Every other dead thread goes through a small hospital:
   - *Three deaths in a row*: a 30 minute rest.
 - **Review.** A thread that dies again after leaving intensive care gets one attempt a day for three days. After that it is listed and left alone. Nobody is notified.
 
-Before sending, the supervisor writes the attempt to the log, reads the thread again and skips it if anything newer happened. A timed-out send counts as sent. The message is one fixed English line starting `[Everyplace recovery 2/3]`. It names the cause and tells the agent to check what already ran before repeating it.
+Before sending, the supervisor writes the attempt to the log, reads the thread again and skips it if anything newer happened. A timeout or nonzero exit counts as sent because T3 might have accepted the message. The supervisor retries when the executable could not start. The message is one fixed English line starting `[Everyplace recovery 2/3]`. It names the cause and tells the agent to check what already ran before repeating it.
+
+When Teleproxy also handles quota failures, both services claim the failed run in `$T3CODE_HOME/everyplace-recovery.sqlite` before sending. They use `~/.t3` by default. A claim lasts seven days. The file is separate from T3’s read-only projection database.
 
 ## See the ward
 
