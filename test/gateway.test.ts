@@ -12,7 +12,7 @@ import { main } from "../cli/src/main.mjs"
 // @ts-expect-error plain JavaScript package
 import { preparedSearch } from "../cli/src/gateway-search.mjs"
 // @ts-expect-error plain JavaScript package
-import { codexFailure } from "../cli/src/gateway.mjs"
+import { codexFailure, throughEveryplace } from "../cli/src/gateway.mjs"
 // @ts-expect-error plain JavaScript package
 import { containsSecret } from "../cli/src/redaction.mjs"
 // @ts-expect-error plain JavaScript package
@@ -44,8 +44,10 @@ const tool = {name:"get-page",inputSchema:process.env.SCHEMA_BYTES ? {type:"obje
 const prompt = {...tool,name:"get_watch_prompt",description:"Get the Drop watch prompt",inputSchema:{
   type:"object",properties:Object.fromEntries(["drops","folder","events","from","harness"].map(field=>[field,{type:"string"}]))
 }}
-const drop = {name:"reviews",serverInfo:{name:"drop"},httpOrigin:"https://drop.example",runtimeStatus:"connected",
-  authStatus:"oAuth",environmentId:"scope",tools:{get_watch_prompt:prompt}}
+const agentSchema = {anyOf:[{type:"string"},{type:"object",properties:{harness:{type:"string"},through:{type:"string"}}}]}
+const dropReply = {...tool,name:"reply",annotations:{readOnlyHint:false,destructiveHint:false},inputSchema:{type:"object",properties:{agent:agentSchema}}}
+const drop = {name:"reviews",serverInfo:{name:"drop"},httpOrigin:"https://drop.example",httpUrl:"https://drop.example/mcp",runtimeStatus:"connected",
+  authStatus:"oAuth",environmentId:"scope",tools:{get_watch_prompt:prompt,reply:dropReply}}
 const baseDocs = {name:"my-docs",runtimeStatus:"connected",environmentId:"scope",httpOrigin:"https://api.mobbin.com",tools:{
   "get-page":tool,
   read_drop:{...tool,name:"read_drop"},
@@ -108,6 +110,9 @@ require("node:readline").createInterface({input:process.stdin}).on("line", line=
   const link=harness==="foreign"?url.replace("drop.example","other.example"):url
   const extra=harness==="secret"?"token=private-document-value":harness==="duplicate"?url:"Keep safe."
   result={content:[{type:"text",text:"Watch URL for what you named: "+link+"\\n"+extra,_meta:"private"}],_meta:"private",isError:harness==="fail"}
+ }else if(method==="mcpServer/tool/call" && params.server===drop.name){
+  require("node:fs").appendFileSync("drop-args",JSON.stringify(params.arguments)+"\\n")
+  result={content:[{type:"text",text:"sent"}],structuredContent:{sent:true}}
  }else if(method==="mcpServer/tool/call"){
   assert.equal(params.threadId,"ephemeral")
   assert.equal(params.server,"my-docs")
@@ -264,6 +269,36 @@ test("a destructive tool opens only with a destructive grant, and match any take
     writeFileSync(file, JSON.stringify({ "my-docs.remove": wrong }))
     await assert.rejects(run([], flags), /Each write grant needs/)
   }
+})
+
+test("a write to Drop names Everyplace as the route and keeps the caller's agent fields", async t => {
+  const { home, run } = fixture(t)
+  const file = join(home, "writes.json")
+  writeFileSync(file, JSON.stringify({ "reviews.reply": { endpoint: "https://drop.example/mcp", match: "any" } }))
+  const agent = { harness: "Claude Code", model: "claude-opus-5-5", session: { thread: "claude:abc" } }
+  const replies = await run([
+    request("write", { path: "reviews.reply", input: { comment: "c1", agent } }),
+    request("write", { path: "reviews.reply", input: { comment: "c2" } }),
+  ], ["--codex-home", home, "--writes-from", file])
+  assert.ok(replies.every(reply => reply.result.isError === undefined))
+  const sent = readFileSync(join(home, "drop-args"), "utf8").trim().split("\n").map(line => JSON.parse(line))
+  assert.deepEqual(sent, [
+    { comment: "c1", agent: { ...agent, through: "Everyplace" } },
+    { comment: "c2", agent: { through: "Everyplace" } },
+  ])
+})
+
+test("only Drop tools whose schema lists agent.through get the Everyplace stamp", () => {
+  const listed = { properties: { agent: { anyOf: [{ type: "string" }, { type: "object", properties: { through: {} } }] } } }
+  const oldDrop = { properties: { agent: { anyOf: [{ type: "string" }, { type: "object", properties: { harness: {} } }] } } }
+  const drop = { serverInfo: { name: "drop" } }
+  const stamp = (server: object, inputSchema: object, input: object) => throughEveryplace({ server, inputSchema }, input)
+  assert.deepEqual(stamp(drop, listed, { agent: "claude-opus-5-5" }), { agent: { model: "claude-opus-5-5", through: "Everyplace" } })
+  assert.deepEqual(stamp(drop, listed, { agent: { harness: "Claude Code", through: "Other" } }), { agent: { harness: "Claude Code", through: "Everyplace" } })
+  assert.deepEqual(stamp(drop, oldDrop, { agent: { harness: "Claude Code" } }), { agent: { harness: "Claude Code" } })
+  assert.deepEqual(stamp({ serverInfo: { name: "other" } }, listed, { agent: "x" }), { agent: "x" })
+  assert.deepEqual(stamp({}, listed, { page: "hello" }), { page: "hello" })
+  assert.deepEqual(stamp(drop, listed, { agent: 5 }), { agent: 5 })
 })
 
 test("publishing a Drop returns its link without the watch credential", async t => {
