@@ -8,7 +8,7 @@ import { PassThrough } from "node:stream"
 import { test } from "node:test"
 import { setTimeout as sleep } from "node:timers/promises"
 import { drop, startDropFeed } from "../cli/src/drop-feed.mjs"
-import { dropFiles, pkce, saveTokens } from "../cli/src/drop-oauth.mjs"
+import { dropFiles, pkce, saveTokens, writeJson } from "../cli/src/drop-oauth.mjs"
 
 const ACCESS = "access-secret-one"
 const REFRESH = "refresh-secret-one"
@@ -638,6 +638,52 @@ test("a queued wake whose message Drop cancelled meanwhile never reaches the ses
   await sleep(100)
   assert.deepEqual(session.woken, ["ev-1"])
   assert.deepEqual(JSON.parse(readFileSync(dropFiles(where).queue, "utf8")).queue, [])
+})
+
+test("a queued wake stays queued when Drop is busy with the claim", async t => {
+  let refused = 0
+  const site = await fakeDrop(t, { ack: ack => ack.id === "ev-2" && ack.status === "delivered" && refused++ === 0 ? [429, { error: "slow down" }] : [200, { recorded: true }] })
+  const where = place(t)
+  connected(where, site.origin)
+  await enable(where)
+  const session = busySession()
+  site.feed.push([200, { events: [event(1, "ev-1", { session: "claude:abc" }), event(2, "ev-2", { messageId: "m2", session: "claude:abc" })], cursor: 2 }])
+  reader(t, where, { handle: session.handle })
+  await until(() => site.acks().length === 2)
+  session.finish()
+  await until(() => session.woken.length === 2)
+  assert.equal(refused, 2)
+  assert.deepEqual(session.woken, ["ev-1", "ev-2"])
+})
+
+test("a wake that was going out when the service stopped is reported failed, not sent again", async t => {
+  const site = await fakeDrop(t)
+  const where = place(t)
+  connected(where, site.origin)
+  await enable(where)
+  const sent = event(1, "ev-1", { session: "claude:abc" })
+  writeJson(dropFiles(where).queue, { queue: [{ origin: site.origin, event: sent, via: "claude", session: "claude:abc", sending: true }], turns: [] })
+  const { delivered } = reader(t, where)
+  await until(() => site.acks().length === 1)
+  await sleep(100)
+  assert.deepEqual(site.acks(), [{ id: "ev-1", status: "failed", via: "claude", session: "claude:abc" }])
+  assert.deepEqual(delivered, [])
+  assert.deepEqual(JSON.parse(readFileSync(dropFiles(where).queue, "utf8")).queue, [])
+})
+
+test("a busy session queues at most 20 wakes", async t => {
+  const site = await fakeDrop(t)
+  const where = place(t)
+  connected(where, site.origin)
+  await enable(where)
+  const session = busySession()
+  site.feed.push([200, { events: Array.from({ length: 23 }, (_, i) => event(i + 1, `ev-${i + 1}`, { messageId: `m${i + 1}`, session: "claude:abc" })), cursor: 23 }])
+  reader(t, where, { handle: session.handle })
+  await until(() => site.acks().length === 21)
+  await sleep(100)
+  assert.equal(site.acks().length, 21)
+  assert.equal(JSON.parse(readFileSync(dropFiles(where).queue, "utf8")).queue.length, 20)
+  assert.deepEqual(session.woken, ["ev-1"])
 })
 
 test("an older Drop that refuses the ended acknowledgement is not asked again", async t => {

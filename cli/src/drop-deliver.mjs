@@ -6,7 +6,7 @@ import { setTimeout as wait } from "node:timers/promises"
 import { availableThread, threadBinding } from "./automation.mjs"
 import { hash } from "./files.mjs"
 import { running } from "./link-send.mjs"
-import { parseThread, t3Environment } from "./t3-threads.mjs"
+import { parseThread, showThreadLater, t3Environment } from "./t3-threads.mjs"
 import { sendMessage, showThread } from "./recovery-t3.mjs"
 
 // Wakes the agent session that is responsible for something in Drop. Drop only knows a session id;
@@ -127,7 +127,7 @@ async function t3TurnEnded(session, options) {
   const { pollMs = T3_POLL_MS } = options
   for (let waited = 0; waited < T3_FOLLOW_MS; waited += pollMs) {
     await wait(pollMs, undefined, { ref: false })
-    const view = showThread({ t3: session.t3, dir: options.t3Dir, thread: session.thread })
+    const view = await showThreadLater({ t3: session.t3, dir: options.t3Dir, thread: session.thread })
     if (view === null) return false
     if (view?.runCount > session.runs && !view.activeRunId) return true
   }

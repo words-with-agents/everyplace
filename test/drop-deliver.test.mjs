@@ -433,6 +433,7 @@ test("a T3 wake's turn ends once a run after it has started and none is running"
   const { options } = await setup(t, 1)
   const thread = { threadId: "thr", runCount: 4, activeRunId: null }
   mockProcess(t, "spawnSync", (_, args) => args[1] === "show" ? { status: 0, stdout: JSON.stringify({ thread }) } : { status: 0 })
+  mockProcess(t, "execFile", (_file, _args, _options, done) => setImmediate(done, null, JSON.stringify({ thread })))
   let ended = 0
   let woke
   const onTurn = (turn, end) => {
