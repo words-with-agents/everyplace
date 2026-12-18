@@ -13,10 +13,12 @@ const source = readFileSync(new URL(`../app/components/everyplace/${filename}`, 
 const script = compileScript(parse(source, { filename }).descriptor, { id: filename, inlineTemplate: true })
 const { code } = transformSync(`import { ref, shallowRef, computed, watch, onMounted, onBeforeUnmount } from "vue";\n${script.content}`, { loader: "ts", format: "cjs" })
 const stub = { render: () => null }
+// The fake renderer has no document for the mode switch, so the layout only renders its slots.
+const layout = { render() { return Object.values(this.$slots).map(slot => slot({})) } }
 const modules = {
   vue,
   "@vueuse/core": { useEventListener() {}, useTimeAgo: () => vue.ref("") },
-  "vite-hub/ui": { InlineEdit },
+  "vite-hub/ui": { DocumentEditor: layout, DocumentHeaderRow: layout, InlineEdit },
   "../../../shared/item-rules": itemRules,
   "../../../shared/skill-fields": skillFields,
   "../../utils/skill-import": {},
