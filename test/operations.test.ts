@@ -112,7 +112,7 @@ test("pairing prompts use the current server and only use the hosted Tailscale s
   assert.ok(selfHosted.includes(syncCommand("library", "https://preview.example", workspace.id)))
   assert.match(selfHosted, /everyplace pair --server https:\/\/preview\.example`/)
   assert.doesNotMatch(selfHosted, /--tailscale|--peer/)
-  for (const origin of ["https://everyplace.dev", "https://loadout.wordswithagents.com"]) {
+  for (const origin of ["https://everyplace.dev"]) {
     const hosted = actionPrompt(context, origin)
     assert.ok(hosted.includes(`${cliPrefix(origin)} pair --tailscale --peer ${context.peerId}`))
     assert.doesNotMatch(hosted, /--server/)

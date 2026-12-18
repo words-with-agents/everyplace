@@ -27,7 +27,7 @@ Replace `$codex_home` with its absolute path in clients that do not expand shell
 
 ## Check the connection
 
-To share synced skills with the same client, add `--skills-from /absolute/path/to/workspace/.everyplace-manifest.json` to the gateway command. Choose `.loadout-manifest.json` instead if that is the manifest your existing profile uses. Select the trusted sync manifest belonging to this profile. This grants access to all current and future skill instructions in that profile. Omit the option to keep them private.
+To share synced skills with the same client, add `--skills-from /absolute/path/to/workspace/.everyplace-manifest.json` to the gateway command. Select the trusted sync manifest belonging to this profile. This grants access to all current and future skill instructions in that profile. Omit the option to keep them private.
 
 Call `skills` with `{}` to list names. If you know the task, try `{"query":"review changes"}`. Each term matches part of a name or the start of a word in the description. Name matches come first. Results include the name and any available description. Pass a result's name in a separate call, such as `{"name":"review"}`, to read its `SKILL.md`.
 
