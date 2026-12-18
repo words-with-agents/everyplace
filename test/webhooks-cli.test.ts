@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { createHmac } from "node:crypto"
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -209,4 +210,92 @@ test("nothing runs when the start can't be confirmed, so a lapsed claim never ru
   await s.poll()
   const row = await s.delivery()
   assert.deepEqual([row.state, row.sessionId], ["finished", "thr_1"])
+})
+
+test("signed PR comments run once in order, never using a session id from the body", async t => {
+  const view = { threadId: "local", projectId: base.project, providerInstanceId: base.provider, model: base.model,
+    pendingRequestCount: 0, activeRunId: null, archived: false, settled: false, snoozed: false, parentThreadId: null }
+  const s = await setup(t, ["t3"], {
+    t3: `echo "$@" >> "$EVERYPLACE_TEST_HOME/calls"
+case "$2" in
+  start) echo "Thread local" >&2 ;;
+  show) cat "$EVERYPLACE_TEST_HOME/view" ;;
+esac`,
+  })
+  const snapshot = (pendingRequestCount: number, runtimeMode = "approval-required") => writeFileSync(join(s.root, "view"), JSON.stringify({ thread: { ...view, pendingRequestCount, runtimeMode } }))
+  snapshot(0)
+  const secret = "s".repeat(20)
+  const made = await createWebhook(s.db, "owner", v.parse(WebhookBody, {
+    ...base, id: s.ws.id, machineId: s.config.machineId, replayKey: "{{header.x-github-delivery}}",
+    signature: { header: "x-hub-signature-256", encoding: "hex", prefix: "sha256=", secret },
+  }))
+  const token = new URL(made.url).pathname.split("/")[4]!
+  const send = async (id: string, number = 1) => {
+    const body = JSON.stringify({ repository: { full_name: "owner/repo" }, issue: { number, pull_request: { url: "pr" } }, comment: { id }, sessionId: "--untrusted" })
+    const headers = { "x-hub-signature-256": "sha256=" + createHmac("sha256", secret).update(body).digest("hex"), "x-github-delivery": id }
+    return receiveWebhook(s.db, { id: made.id, token }, new Request("https://example.org/hook", { method: "POST", body, headers }))
+  }
+  const enable = () => main(["webhooks", "enable", "--reuse-pr", made.id], { env: s.env, log: () => {} })
+  await enable()
+  await send("first")
+  assert.equal((await send("first")).outcome, "duplicate")
+  await send("second")
+  await s.poll()
+  assert.match(s.read("calls"), /^thread start .*\nthread show local .*\nthread show local .*\nthread send local - --wait\n$/)
+  assert.ok(s.read("t3.stdin").includes("second"))
+  assert.ok(!s.read("calls").includes("--untrusted"))
+  await send("third", 2)
+  await s.poll()
+  snapshot(0, "full-access")
+  await send("changed-mode", 2)
+  await s.poll()
+  assert.equal(s.read("calls").match(/thread send/g)?.length, 1)
+  snapshot(1)
+  await send("fourth")
+  await s.poll()
+  snapshot(0)
+  await send("fifth")
+  await s.poll()
+  assert.equal(s.read("calls").match(/thread send/g)?.length, 1)
+  assert.equal(s.read("calls").match(/thread start/g)?.length, 2)
+  await enable()
+  await send("sixth")
+  await s.poll()
+  assert.equal(s.read("calls").match(/thread start/g)?.length, 3)
+})
+
+test("an unsigned request cannot opt itself into PR reuse", async t => {
+  const s = await setup(t, ["t3"])
+  const id = await s.send({ machineId: s.config.machineId, replayKey: "{{body.title}}" })
+  await main(["webhooks", "enable", "--reuse-pr", id], { env: s.env, log: () => {} })
+  await s.poll()
+  assert.equal(existsSync(join(s.root, "t3.args")), false)
+  assert.match((await s.delivery()).detail!, /signed/)
+})
+
+for (const runner of ["claude", "codex"]) test(`PR follow-ups resume the local ${runner} session only under the same grant and project`, async t => {
+  const s = await setup(t, [runner])
+  const hook = "wh_test"
+  const enable = () => main(["webhooks", "enable", "--reuse-pr", hook], { env: s.env, log: () => {} })
+  const sessions: string[] = []
+  async function send(id: string, project = s.root) {
+    const delivery = { ...base, id, provider: runner, project, options: {}, webhook: { id: hook, name: "Review", pullRequest: "owner/repo#1" }, payload: "{}" }
+    const post = async (_server: string, _path: string, body: { action: string, status: string, sessionId: string }) => {
+      if (body.action === "claim") return { deliveries: [delivery] }
+      if (body.status === "finished") sessions.push(body.sessionId)
+      return { recorded: true }
+    }
+    await takeWebhooks({ post, config: s.config, where: s.where, env: s.env, log() {} })
+    await settled()
+    return s.read(runner + ".args")
+  }
+  await enable()
+  assert.doesNotMatch(await send("one"), /resume/)
+  assert.match(await send("two"), /resume/)
+  assert.equal(sessions[0], sessions[1])
+  await send("two")
+  assert.equal(sessions.length, 2)
+  assert.doesNotMatch(await send("three", join(s.root, "bin")), /resume/)
+  await enable()
+  assert.doesNotMatch(await send("four"), /resume/)
 })

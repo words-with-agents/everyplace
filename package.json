@@ -66,6 +66,8 @@
     "@vite-hub/workspace": "https://pkg.pr.new/vite-hub/vitehub/@vite-hub/workspace@4b8c2fc",
     "@vueuse/core": "^15.1.0",
     "@vueuse/nuxt": "^15.1.0",
+    "@everyplace/ai-recovery": "workspace:*",
+    "@everyplace/ai-usage": "workspace:*",
     "acorn": "8.19.0",
     "better-auth": "1.7.30",
     "comark": "0.10.0",
@@ -93,6 +95,7 @@
     "yaml": "2.9.1"
   },
   "devDependencies": {
+    "@everyplace/ai-automation": "workspace:*",
     "@everyplace/ai-context": "workspace:*",
     "@everyplace/ai-handoff": "workspace:*",
     "@everyplace/ai-session-index": "workspace:*",

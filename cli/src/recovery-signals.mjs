@@ -1,3 +1,4 @@
+import { poolCapacity as evaluatePool } from "./recovery-policy.mjs"
 import { existsSync, readFileSync } from "node:fs"
 import { request } from "node:http"
 import { freemem, totalmem } from "node:os"
@@ -43,8 +44,6 @@ function status(poolDir) {
   })
 }
 
-const exhausted = (window, now) => window && window.left !== undefined && window.left <= 0 && !(window.renews && window.renews <= now)
-
 /**
  * What Teleproxy knows about a thread's provider: { available } when an account has capacity,
  * and { resetAt } for the earliest reset it has seen. undefined when there is no pool to ask.
@@ -58,7 +57,5 @@ export async function poolCapacity(poolDir, provider, now = Date.now()) {
   } catch {
     return undefined // no pool on this computer, or it is not running
   }
-  const open = accounts.filter(a => a.state === "ready" && !exhausted(a.session, now) && !exhausted(a.week, now))
-  const resets = accounts.flatMap(a => [a.retriesAt, ...[a.session, a.week].filter(w => exhausted(w, now)).map(w => w.renews)]).filter(t => t > now)
-  return { available: open.length > 0, resetAt: resets.length ? Math.min(...resets) : undefined }
+  return evaluatePool(accounts, now)
 }

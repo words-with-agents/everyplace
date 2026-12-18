@@ -54,9 +54,23 @@ If `settings.json` is symlinked, the automatic launcher loads its tracking hooks
 
 Run `everyplace teleproxy logout claude studio` to sign out and remove the launcher and quota snapshot. Claude settings and history remain in the Claude account. A new login installs the current launcher.
 
+### Run the pool on every computer
+
+Each computer keeps its own Claude accounts, so a session can only move to an account signed in on the computer it runs on. On every paired computer that runs Claude Code, install the pool and sign in to the same accounts:
+
+```sh
+everyplace teleproxy service install
+export TELEPROXY_POOL_DIR="$HOME/.local/share/everyplace/accounts"
+everyplace teleproxy login claude studio
+```
+
+`service install` runs the pool and [T3 recovery](t3-recovery.md) from the installed Everyplace CLI, as systemd user units on Linux and launchd agents on macOS. Update the CLI and run it again to move both to the new version. It writes `~/.config/everyplace/teleproxy-pool.env` once, with a new client token, and leaves an existing file alone. It also refreshes the launcher. Use `--dry-run` to read the files first, `service status` to check them and `service uninstall` to remove them. Recovery does nothing on a computer without T3.
+
+While `everyplace sync --watch` runs, the computer follows the fallback rule saved for the primary and reports the aliases of its Claude accounts. Library → Teleproxy names the computers that lack an account the primary has.
+
 ### Choose Claude fallback models
 
-Update the native service and Everyplace CLI, then run `everyplace teleproxy claude --launcher` to refresh the launcher. Keep `everyplace teleproxy share --watch` running and [configure the rules](../../docs/reference.md#choose-claude-fallback-models) for this primary. The launcher ignores rules after 20 minutes without a refresh.
+Update the native service and Everyplace CLI, then run `everyplace teleproxy claude --launcher` to refresh the launcher. Keep `everyplace teleproxy share --watch` running and [configure the rules](../../docs/reference.md#choose-claude-fallback-models) for this primary. Other computers with a pool receive the same rules through `everyplace sync --watch`. The launcher ignores rules after 20 minutes without a refresh.
 
 Each rule can cover Agent SDK clients such as T3 Code (streaming JSON in both directions), other Claude CLI launches, or both. Named accounts bypass these rules. Pass a model alias or ID with `--model`. For an SDK retry the launcher can also identify the model from Claude’s initialization event.
 
@@ -229,7 +243,7 @@ The pilot forwards frames unchanged, so `response.create`, `previous_response_id
 
 With `TELEPROXY_ROUTE` set, the matching path is translated in both directions, streaming included. The other path stays native. Messages translated to Responses requests use `store: false`; native Responses requests keep the client's setting. A request using a feature the other API cannot express, such as `stop_sequences` sent to Responses, returns 400 naming the field and is not forwarded. A translated stream cut off upstream ends with an error event in the client's format.
 
-The pilot writes JSON lines to standard error. Each request logs its id, method, allowed path or `-`, route, status, duration and whether it completed. Bodies, headers, tokens and output are never logged. The same id is returned in `x-teleproxy-request-id`.
+The pilot writes JSON lines to standard error. Each request logs its id, method, allowed path or `-`, route, status, duration, whether it completed and its client. The client is `actions:<repository id>` for a GitHub Actions job, the name Codex sends in its `originator` header, or `unknown`. A Responses or Chat Completions reply that reports usage also logs its input, cached input, output and reasoning token counts. Bodies, other headers, credentials and output are never logged. The same id is returned in `x-teleproxy-request-id`.
 
 ## Review request totals locally
 
@@ -237,7 +251,7 @@ To record daily totals, set `TELEPROXY_USAGE_DIR` to the `usage` directory under
 
 Start a trusted local MCP client with `everyplace mcp --teleproxy-usage`. Its read-only `get_teleproxy_usage` tool returns the last 30 UTC days by endpoint and route. The client can send the results to its model provider. Profile sharing excludes this database.
 
-Each row holds request count, total request bytes before translation, elapsed milliseconds and the number of HTTP errors or interrupted transfers. Bytes include history and tool definitions. Model lists, token counting and WebSocket traffic are excluded. The pilot stores no prompt text or response content. Use the agent’s local history to check whether a tool ran.
+Each row holds request count, total request bytes before translation, elapsed milliseconds and the number of HTTP errors or interrupted transfers. Bytes include history and tool definitions. Model lists, token counting and WebSocket traffic are excluded. The `client_tokens` table of the same database adds the token counts of native Responses and Chat Completions replies by day, endpoint and client. A streamed Chat Completions reply reports usage only when the client asks for it with `stream_options.include_usage`. The `get_teleproxy_usage` tool does not return this table yet; read it with `sqlite3`. The pilot stores no prompt text or response content. Use the agent’s local history to check whether a tool ran.
 
 When embedding the pilot, pass a synchronous callback as the third argument to `createTeleproxy` to receive the same measurements per request. A callback failure logs `usage_error` after the response closes.
 
@@ -269,7 +283,7 @@ On the computer that runs CLIProxyAPI itself, skip the tunnel: set `TELEPROXY_UP
    echo '{"private":true,"type":"module"}' > package.json
    npm install --offline --ignore-scripts --no-audit --no-fund \
      ./teleproxy-pilot/jose-*.tgz ./teleproxy-pilot/ai-protocols-0.0.0.tgz \
-     ./teleproxy-pilot/everyplace-teleproxy-0.0.0.tgz
+     ./teleproxy-pilot/everyplace-ai-recovery-0.0.0.tgz ./teleproxy-pilot/everyplace-teleproxy-0.0.0.tgz
    ```
 
    Keep the `./` in front of the tarball paths. Without it, npm reads `teleproxy-pilot/...` as a GitHub repository.

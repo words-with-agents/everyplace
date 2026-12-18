@@ -58,5 +58,6 @@ test("the dedicated Actions listener accepts only signed model requests for its 
   assert.deepEqual(seen, ["Bearer local-only", "Bearer local-only"])
   assert.equal(JSON.parse(logs[0]!).runId, "456")
   assert.equal(JSON.parse(logs[0]!).repositoryId, "123")
+  assert.equal(JSON.parse(logs[0]!).client, "actions:123")
   assert.ok(!logs.join("").includes(token))
 })

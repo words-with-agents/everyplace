@@ -875,10 +875,17 @@ async function readDeviceSync(db: Db, machine: DeviceMachine, report: DeviceRepo
     .where(and(eq(everyplaceMachines.id, machine.id), sameRevision))
     .returning({ id: everyplaceMachines.id, hooks: waitingDeliveries(db, machine, now) })
   if (!recorded) return
+  // Every full computer with a Claude pool follows the rule kept on the primary. Without a primary there is nothing to follow.
+  const [primary] = report.claudeFallback && !skillsOnly
+    ? await db.select({ rule: everyplaceMachines.claudeFallback }).from(everyplaceWorkspaces)
+        .innerJoin(everyplaceMachines, eq(everyplaceMachines.id, everyplaceWorkspaces.primaryMachineId))
+        .where(and(eq(everyplaceWorkspaces.id, machine.workspaceId), eq(everyplaceMachines.skillsOnly, false)))
+    : []
   const response = {
     revision, items, ...(recorded.hooks && { hooks: true }), ...(skillsOnly && { skillsOnly }),
     ...(machine.discoveryId && { discoveryId: machine.discoveryId }),
     ...(report.modelSettings && { modelRules: skillsOnly ? {} : deviceRules(workspace.modelRules ?? [], machine.id) }),
+    ...(primary && { claudeFallback: primary.rule ?? null }),
   }
   if (!check || check.result || completingDoctor) return response
   return { ...response, doctorId: check.id }

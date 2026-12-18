@@ -6,7 +6,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
 import operations from "../server/operations/everyplace.ts"
-import { claimPairing, createPairing, createWorkspace, restrictToSkills, setPrimary, teleproxyServer } from "../server/utils/everyplace.ts"
+import { claimPairing, createPairing, createWorkspace, deviceSync, machineFromToken, restrictToSkills, setPrimary, teleproxyServer } from "../server/utils/everyplace.ts"
 import { fallbackRules, maxFallbackRules, type ClaudeFallbackRule } from "../packages/teleproxy/src/claude-fallback.ts"
 import { testDb } from "./helpers.ts"
 // @ts-expect-error plain JavaScript package
@@ -80,6 +80,24 @@ test("only a full primary can receive its own revision-checked rule", async () =
   await restrictToSkills(db, first.machineId)
   assert.equal((await delivered()).claudeFallback, undefined)
   await assert.rejects(claudeFallback(db, "owner", id, "owner", { ...save, revision: 3 }), { status: 409 })
+})
+
+test("every full computer with a Claude pool follows the primary's rule through sync", async () => {
+  const { claudeFallback } = await import("../server/utils/claude-fallback.ts")
+  const db = testDb()
+  const { id } = await createWorkspace(db, "owner", "Personal")
+  const pair = async () => claimPairing(db, (await createPairing(db, "owner", id)).code, "Computer")
+  const primary = await pair()
+  const other = await pair()
+  const poll = async (pool = true) => (await deviceSync(db, (await machineFromToken(db, "Bearer " + other.token))!, { applied: 0, since: 0, ...(pool && { claudeFallback: true }) }))!
+  assert.equal("claudeFallback" in await poll(), false)
+  await setPrimary(db, "owner", id, primary.machineId, null)
+  assert.equal((await poll()).claudeFallback, null)
+  await claudeFallback(db, "owner", id, "owner", { machineId: primary.machineId, revision: 0, rule, allowDeviceEdits: false })
+  assert.deepEqual((await poll()).claudeFallback, rule)
+  assert.equal("claudeFallback" in await poll(false), false)
+  await restrictToSkills(db, other.machineId)
+  assert.equal("claudeFallback" in await poll(), false)
 })
 
 test("native reporting renews and removes the fallback without changing older servers", async t => {

@@ -1,5 +1,7 @@
 import assert from "node:assert/strict"
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { execFileSync } from "node:child_process"
+import { fileURLToPath } from "node:url"
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
@@ -7,7 +9,7 @@ import { DatabaseSync } from "node:sqlite"
 import { listActions } from "../cli/src/actions.mjs"
 import { superviseOnce, ward } from "../cli/src/recovery.mjs"
 import { memoryState } from "../cli/src/recovery-signals.mjs"
-import { classify } from "../cli/src/recovery-t3.mjs"
+import { classify, sendMessage } from "../cli/src/recovery-t3.mjs"
 import { FAILURES, createT3 } from "./fixtures/recovery-t3.mjs"
 
 const MIN = 60_000
@@ -223,6 +225,76 @@ test("a quota death T3 has armed is left to T3, however long it takes", async (t
   assert.match(ward(w.data, T0 + MIN).threads[0].next, /^T3 resumes it at /)
 })
 
+test("a manual stop or T3 claiming the same run while it waits cancels a pending retry", async t => {
+  const w = ward_(t)
+  w.t3.dead("a", T0, FAILURES.transient)
+  w.t3.dead("b", T0, FAILURES.quota)
+  await w.tick(T0 + MIN, { send: true })
+  w.t3.db.exec(`
+    INSERT INTO orchestration_v2_projection_turn_items VALUES ('stop', 'a', 'run:a:1', NULL, NULL, NULL, NULL, 2, 'run_interrupt_request', 'completed', '2026', '{}', 0);
+    UPDATE orchestration_v2_projection_threads SET payload_json = '{"limitRecovery":{"runId":"run:b:1","autoResume":false}}' WHERE thread_id = 'b';`)
+  await w.tick(T0 + 2 * MIN, { send: true, capacity: async () => ({ available: true }) })
+  assert.equal(w.row("a").state, "ignored")
+  assert.equal(JSON.parse(w.row("b").wake).kind, "t3")
+  assert.deepEqual(w.sends(), [])
+})
+
+function quotaRace(t, custom) {
+  const w = ward_(t, { capacity: async () => ({ available: true }) })
+  const now = Date.now()
+  w.t3.dead("quota", now - MIN, { class: "usage_limit", code: "usageLimitExceeded" })
+  w.t3.db.exec(`
+    CREATE TABLE orchestration_v2_projection_provider_threads(thread_id, provider_thread_id, payload_json);
+    INSERT INTO orchestration_v2_projection_provider_threads VALUES ('quota', 'p', '{"nativeThreadRef":{"nativeId":"session"}}');
+    UPDATE orchestration_v2_projection_runs SET provider_thread_id = 'p';
+    UPDATE orchestration_v2_projection_turn_items SET provider_thread_id = 'p';
+    UPDATE orchestration_v2_projection_threads SET active_provider_thread_id = 'p', payload_json = json_set(payload_json,
+      '$.modelSelection', json('{"instanceId":"codex","model":"gpt-6.3-astra"}'));`)
+  if (!custom) symlinkSync(w.t3.t3dir, join(w.root, ".t3"))
+  const bin = mkdtempSync(join(w.root, "bin-"))
+  const env = { HOME: w.root, T3CODE_HOME: custom ? w.t3.t3dir : "", PATH: bin + ":/usr/bin:/bin" }
+  const view = { thread: { threadId: "quota", latestRunId: "run:quota:1", providerInstanceId: "codex",
+    status: "failed", model: "gpt-6.3-astra", pendingRequestCount: 0, parentThreadId: null, archived: false,
+    settled: false, activeRunId: null, snoozedUntil: null, snoozed: false } }
+  writeFileSync(join(bin, "teleproxy-pilot"), '#!/bin/sh\necho \'{"ready":true}\'\n', { mode: 0o700 })
+  writeFileSync(join(bin, "t3"), `#!/bin/sh
+if [ "$2" = show ]; then echo '${JSON.stringify(view)}'; else exit 1; fi
+`, { mode: 0o700 })
+  const script = fileURLToPath(new URL("../packages/teleproxy/src/t3-recovery.ts", import.meta.url))
+  const pool = () => JSON.parse(execFileSync(process.execPath, [script], { env, encoding: "utf8", timeout: 60_000 }))
+  return { w, now, pool, bin }
+}
+
+test("Teleproxy cannot send while a supervisor dispatch is in flight in the default home", async t => {
+  const { w, now, pool, bin } = quotaRace(t, false)
+  let calls = 0
+  const sendTo = () => {
+    calls++
+    assert.equal(pool().attempts, 0)
+    return sendMessage({ t3: join(bin, "t3"), dir: w.t3.t3dir, thread: "quota", text: "resume" })
+  }
+  await w.tick(now, { send: true, sendTo })
+  await w.tick(now + MIN, { send: true, sendTo })
+  assert.equal(calls, 1)
+  assert.equal(w.actions({ kind: "revive" })[0].detail.uncertain, true)
+  assert.equal(pool().attempts, 0)
+})
+
+test("a lost Teleproxy response in a custom T3 home leaves no supervisor retry", async t => {
+  const { w, now, pool } = quotaRace(t, true)
+  assert.deepEqual(pool(), { attempts: 1, sent: 0 })
+  await w.tick(now, { send: true, sendTo: () => assert.fail("duplicate send") })
+  assert.equal(w.actions({ kind: "revive" })[0].outcome, "skipped")
+})
+
+test("a definite supervisor refusal releases the run for a real pool retry", async t => {
+  const { w, now, pool } = quotaRace(t, true)
+  const sendTo = () => sendMessage({ t3: join(w.root, "missing"), dir: w.t3.t3dir, thread: "quota", text: "resume" })
+  await w.tick(now, { send: true, sendTo })
+  assert.equal(pool().attempts, 1)
+  assert.equal(pool().attempts, 0)
+})
+
 test("a quota death without a reset leaves when Teleproxy has an account with capacity, one thread a tick", async (t) => {
   let capacity = { available: false }
   const w = ward_(t, { capacity: async () => capacity })
@@ -383,7 +455,8 @@ test("a pass cut short loses no death and repeats no message", async (t) => {
   // Stops after the first death was read and before either was routed.
   const show = (id) => {
     if (id === "b") throw new Error("stopped")
-    return { threadId: id, latestRunId: `run:${id}:1`, status: "interrupted" }
+    return { threadId: id, latestRunId: `run:${id}:1`, status: "interrupted", activeRunId: null,
+      pendingRequestCount: 0, parentThreadId: null, archived: false, settled: false, snoozedUntil: null, snoozed: false }
   }
   await assert.rejects(w.tick(T0 + MIN, { send: true, show }), /stopped/)
   await w.tick(T0 + MIN, { send: true })

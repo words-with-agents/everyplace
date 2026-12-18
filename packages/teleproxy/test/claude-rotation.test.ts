@@ -192,7 +192,7 @@ test("recordUsage batches request and signal deltas into WAL SQLite and flushes 
   t.after(() => usage.close())
 
   for (let i = 0; i < 5; i++) {
-    usage.request({ endpoint: "/v1/messages", route: "native", failed: i % 2 === 0, bytes: 100, durationMs: 10 })
+    usage.request({ endpoint: "/v1/messages", route: "native", client: "unknown", failed: i % 2 === 0, bytes: 100, durationMs: 10 })
     usage.signals!(new Set(["request", "idea"]))
   }
 
@@ -212,12 +212,12 @@ test("recordUsage batches request and signal deltas into WAL SQLite and flushes 
   assert.deepEqual(sigRows, [["idea", 5], ["request", 5]])
 
   // Periodic timer flushes automatically.
-  usage.request({ endpoint: "/v1/messages", route: "native", failed: false, bytes: 20, durationMs: 5 })
+  usage.request({ endpoint: "/v1/messages", route: "native", client: "unknown", failed: false, bytes: 20, durationMs: 5 })
   await new Promise(resolve => setTimeout(resolve, 90))
   assert.equal(reader.prepare("SELECT requests FROM requests WHERE endpoint = ?").get("/v1/messages")?.requests, 6)
 
   // Close flushes remaining deltas and is idempotent.
-  usage.request({ endpoint: "/v1/responses", route: "native", failed: true, bytes: 30, durationMs: 7 })
+  usage.request({ endpoint: "/v1/responses", route: "native", client: "unknown", failed: true, bytes: 30, durationMs: 7 })
   usage.signals!(new Set(["request"]))
   usage.close()
   usage.close()

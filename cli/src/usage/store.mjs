@@ -27,6 +27,7 @@ export function open(data, { create = true } = {}) {
       id TEXT PRIMARY KEY, source TEXT NOT NULL, session TEXT, kind TEXT, name TEXT, server TEXT,
       ts INTEGER, end_ts INTEGER, duration_ms INTEGER, error INTEGER NOT NULL DEFAULT 0
     );
+    CREATE TABLE IF NOT EXISTS model_attribution (id TEXT PRIMARY KEY, actor TEXT, run TEXT, cost_usd REAL);
     CREATE TABLE IF NOT EXISTS session_state (id TEXT PRIMARY KEY, project TEXT, status TEXT, state_at INTEGER);
     CREATE INDEX IF NOT EXISTS session_end ON events (end_ts) WHERE kind = 'session';
     CREATE INDEX IF NOT EXISTS events_ts ON events (coalesce(ts, end_ts));
@@ -78,6 +79,13 @@ const UPSERT = `
 
 export const writer = (db) => {
   const stmt = db.prepare(UPSERT)
+  const attribute = db.prepare(`
+    INSERT INTO model_attribution VALUES (?, ?, ?, ?)
+    ON CONFLICT (id) DO UPDATE SET
+      actor = CASE WHEN actor = 'human' AND excluded.actor = 'automation' AND run IS excluded.run
+        THEN excluded.actor ELSE coalesce(actor, excluded.actor) END,
+      run = coalesce(run, excluded.run),
+      cost_usd = coalesce(max(cost_usd, excluded.cost_usd), cost_usd, excluded.cost_usd)`)
   const state = db.prepare(`
     INSERT INTO session_state VALUES (?, ?, ?, ?)
     ON CONFLICT (id) DO UPDATE SET
@@ -91,6 +99,7 @@ export const writer = (db) => {
       invocationId: r.invocationId ?? null,
       input: r.tokens?.input ?? null, cacheRead: r.tokens?.cacheRead ?? null, cacheWrite: r.tokens?.cacheWrite ?? null, output: r.tokens?.output ?? null,
     })
+    if (r.kind === "model") attribute.run(r.id, r.actor ?? null, r.run ?? null, r.costUsd ?? null)
     if (r.project || r.status) state.run(r.id, r.project ?? null, r.status ?? null, r.stateAt ?? null)
   }
 }
