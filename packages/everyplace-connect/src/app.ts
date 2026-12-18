@@ -10,6 +10,7 @@ import {
   FeedQuerySchema,
   LISTEN_MS,
   LISTENER_HEADER,
+  ListenerSchema,
   NOTICE_STATUSES,
   PENDING_START_STATUSES,
   RECHECK_MS,
@@ -68,6 +69,16 @@ const toEvent = (notice: Notice): FeedEvent => ({
   ...(notice.project ? { project: notice.project } : {}),
   createdAt: new Date(notice.createdAt).toISOString(),
 })
+
+/** The listener a request names, `NAMELESS` when it names none, or null when the header isn't a valid id. */
+function listenerOf(request: Request, given: string | undefined) {
+  if (given) return given
+  const header = request.headers.get(LISTENER_HEADER)
+  if (header === null) return NAMELESS
+  const parsed = v.safeParse(ListenerSchema, header)
+  return parsed.success ? parsed.output : null
+}
+const badListener = () => problem(400, `The ${LISTENER_HEADER} header isn't a valid listener id.`)
 
 async function body<T extends v.GenericSchema>(request: Request, schema: T) {
   const text = await request.text()
@@ -133,12 +144,15 @@ export function createConnectApp({ store, authenticate, channel, answered }: Con
     const now = Date.now()
     const heard = await store.heard(owner, now)
     const able = heard.filter((one) => notice.kind !== "start" || one.starts).map((one) => one.id)
-    const everyone = new Set([...able, ...(await connections(owner))])
+    const cannotStart = new Set(heard.filter((one) => !one.starts).map((one) => one.id))
+    const sockets = (await connections(owner)).filter((one) => notice.kind !== "start" || !cannotStart.has(one))
+    const everyone = new Set([...able, ...sockets])
     if ([...everyone].every((one) => declined.includes(one))) {
       const [gone] = await store.update(owner, { ids: [id], status: ["sent"] }, { status: "gone", ackedAt: now })
       if (gone) return "gone"
     }
     wake(owner)
+    await channel?.notify(owner, { type: "feed", id })
     return "sent"
   }
 
@@ -150,7 +164,8 @@ export function createConnectApp({ store, authenticate, channel, answered }: Con
       const query = v.safeParse(FeedQuerySchema, Object.fromEntries(new URL(request.url).searchParams))
       if (!query.success) return problem(400, v.summarize(query.issues))
       const { after, wait, id, starts } = query.output
-      const listener = id ?? request.headers.get(LISTENER_HEADER) ?? NAMELESS
+      const listener = listenerOf(request, id)
+      if (listener === null) return badListener()
       const mayStart = starts !== "0"
       await store.hear(owner, { id: listener, starts: mayStart, until: Date.now() + LISTEN_MS })
       const until = Date.now() + wait * 1000
@@ -177,8 +192,10 @@ export function createConnectApp({ store, authenticate, channel, answered }: Con
       const [notice] = await store.find(owner, { ids: [id] })
       if (!notice) return problem(404, "No event like that.")
       const answer = (kept: NoticeStatus | undefined) => Response.json({ recorded: true, status: kept }, { headers: NO_STORE })
-      if (status === "elsewhere")
-        return answer(await elsewhere(notice, parsed.output.listener ?? request.headers.get(LISTENER_HEADER) ?? NAMELESS))
+      if (status === "elsewhere") {
+        const listener = listenerOf(request, parsed.output.listener)
+        return listener === null ? badListener() : answer(await elsewhere(notice, listener))
+      }
       const now = Date.now()
       const ids = [id]
       if (status === "ended") {
@@ -200,7 +217,9 @@ export function createConnectApp({ store, authenticate, channel, answered }: Con
       if (owner instanceof Response) return owner
       const parsed = await body(request, ByeBodySchema)
       if (!parsed?.success) return problem(400, parsed ? v.summarize(parsed.issues) : "The body isn't JSON.")
-      await store.forget(owner, parsed.output.id ?? request.headers.get(LISTENER_HEADER) ?? NAMELESS)
+      const listener = listenerOf(request, parsed.output.id)
+      if (listener === null) return badListener()
+      await store.forget(owner, listener)
       return empty(204)
     },
 
@@ -236,10 +255,18 @@ export function createConnectApp({ store, authenticate, channel, answered }: Con
       await store.forget(owner)
     },
 
-    /** The owner cancelled a message no session has taken yet. */
+    /**
+     * The owner cancelled a message no session has taken yet: one still `sent`, or `queued` on a machine that
+     * still holds it. A message queued `via` T3 is T3's to deliver, so it can't be cancelled.
+     */
     async cancel(messageId: string) {
-      const cancelled = await store.update(null, { messageId, status: ["sent", "queued"] }, { status: "cancelled", ackedAt: Date.now() })
-      return cancelled.length > 0
+      const now = Date.now()
+      const sent = await store.update(null, { messageId, status: ["sent"] }, { status: "cancelled", ackedAt: now })
+      const held = (await store.find(null, { messageId, status: ["queued"] })).filter((notice) => notice.via && notice.via !== "t3")
+      const queued = held.length
+        ? await store.update(null, { ids: held.map((notice) => notice.id), status: ["queued"] }, { status: "cancelled", ackedAt: now })
+        : []
+      return sent.length + queued.length > 0
     },
 
     /** A session replied to the message. */
@@ -250,8 +277,13 @@ export function createConnectApp({ store, authenticate, channel, answered }: Con
 
     /** Ends what nobody will end: an event still sent past its deadline fails, a turn that never ended ends. */
     async sweep(now: number) {
+      // A start can't reach `replied` through `replied(messageId)`, so ask whether its session answered first.
+      const stale = { status: TURN_STATUSES, ackedBefore: now - TURN_MS } satisfies Match
+      if (answered)
+        for (const notice of await store.find(null, { ...stale, kinds: ["start"] }))
+          if (await answered(notice)) await store.update(notice.owner, { ...stale, ids: [notice.id] }, { status: "replied", ackedAt: now })
       const failed = await store.update(null, { status: ["sent"], createdBefore: now - SENT_MS }, { status: "failed", ackedAt: now })
-      const ended = await store.update(null, { status: TURN_STATUSES, ackedBefore: now - TURN_MS }, { status: "ended", ackedAt: now })
+      const ended = await store.update(null, stale, { status: "ended", ackedAt: now })
       return { failed: failed.length, ended: ended.length }
     },
   }

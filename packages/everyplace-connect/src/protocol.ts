@@ -53,12 +53,14 @@ export const TURN_MS = 2 * 60 * 60_000
 
 const whole = (max: number) => v.pipe(v.string(), v.toNumber(), v.integer(), v.minValue(0), v.maxValue(max))
 const word = (max: number) => v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(max))
+/** A listener id, in the query, a body or the listener header. */
+export const ListenerSchema = word(80)
 
 /** A feed read. `id` is the listener id. Older readers send `machine`, which is accepted and ignored. */
 export const FeedQuerySchema = v.object({
   after: v.optional(whole(Number.MAX_SAFE_INTEGER), "0"),
   wait: v.optional(whole(MAX_WAIT_SECONDS), "0"),
-  id: v.optional(word(80)),
+  id: v.optional(ListenerSchema),
   machine: v.optional(v.string()),
   starts: v.optional(v.picklist(["1", "0"])),
 })
@@ -69,7 +71,7 @@ export const AckBodySchema = v.object({
   status: v.picklist(ACK_STATUSES),
   via: v.optional(word(40)),
   session: v.optional(word(320)),
-  listener: v.optional(word(80)),
+  listener: v.optional(ListenerSchema),
 })
 export type AckBody = v.InferOutput<typeof AckBodySchema>
 
@@ -77,7 +79,7 @@ export const AckResponseSchema = v.object({ recorded: v.literal(true), status: v
 export type AckResponse = v.InferOutput<typeof AckResponseSchema>
 
 /** A machine going offline. Older readers also send `machine`. */
-export const ByeBodySchema = v.object({ id: v.optional(word(80)), machine: v.optional(v.string()) })
+export const ByeBodySchema = v.object({ id: v.optional(ListenerSchema), machine: v.optional(v.string()) })
 export type ByeBody = v.InferOutput<typeof ByeBodySchema>
 
 export const FeedEventSchema = v.object({
