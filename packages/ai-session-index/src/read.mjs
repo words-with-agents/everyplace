@@ -73,7 +73,7 @@ export function readNew(path, stat, cursor, onLine, options = false) {
       let end
       while ((end = data.indexOf(10, start)) !== -1) {
         if (!skipping && end - start <= MAX_LINE) onLine(data.toString("utf8", start, end), ctx)
-        else if (strict) throw new Error("A transcript line was too large.")
+        else if (strict) throw Object.assign(new Error("A transcript line was too large."), { code: "ERR_TRANSCRIPT_LINE_TOO_LARGE" })
         skipping = false
         start = end + 1
         done = start0 + start

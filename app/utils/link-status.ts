@@ -73,3 +73,17 @@ export function networkAccessNote(access: NetworkPermission["state"] | null) {
   if (access === "denied") return "This browser blocks Everyplace from your local network. Allow it in this site's settings, next to the address, and try again."
   return null
 }
+
+/**
+ * Whether a live view keeps following its newest line after a scroll event. The reader is at the bottom,
+ * or still following and did not move up: a page that grew since the last jump is not the reader leaving.
+ */
+export const followsNewest = ({ following, top, lastTop, atBottom }: { following: boolean, top: number, lastTop: number, atBottom: boolean }) =>
+  atBottom || (following && top >= lastTop)
+
+const FAILURES: Record<string, string> = {
+  no_route: "Couldn’t reach your computer. Check that Everyplace is running on it and that this device is on the same Tailscale network.",
+}
+
+/** A failure in plain words when we know what it means, otherwise the message as it came. */
+export const failureWords = (code: string, message?: string) => FAILURES[code] ?? message ?? "Failed"

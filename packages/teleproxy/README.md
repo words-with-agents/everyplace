@@ -229,7 +229,7 @@ The pilot forwards frames unchanged, so `response.create`, `previous_response_id
 
 With `TELEPROXY_ROUTE` set, the matching path is translated in both directions, streaming included. The other path stays native. Messages translated to Responses requests use `store: false`; native Responses requests keep the client's setting. A request using a feature the other API cannot express, such as `stop_sequences` sent to Responses, returns 400 naming the field and is not forwarded. A translated stream cut off upstream ends with an error event in the client's format.
 
-The pilot writes JSON lines to standard error. Each request logs its id, method, allowed path or `-`, route, status, duration and whether it completed. Bodies, headers, tokens and output are never logged. The same id is returned in `x-teleproxy-request-id`.
+The pilot writes JSON lines to standard error. Each request logs its id, method, allowed path or `-`, route, status, duration, whether it completed and its client. The client is `actions:<repository id>` for a GitHub Actions job, the name Codex sends in its `originator` header, or `unknown`. A Responses or Chat Completions reply that reports usage also logs its input, cached input, output and reasoning token counts. Bodies, other headers, credentials and output are never logged. The same id is returned in `x-teleproxy-request-id`.
 
 ## Review request totals locally
 
@@ -237,7 +237,7 @@ To record daily totals, set `TELEPROXY_USAGE_DIR` to the `usage` directory under
 
 Start a trusted local MCP client with `everyplace mcp --teleproxy-usage`. Its read-only `get_teleproxy_usage` tool returns the last 30 UTC days by endpoint and route. The client can send the results to its model provider. Profile sharing excludes this database.
 
-Each row holds request count, total request bytes before translation, elapsed milliseconds and the number of HTTP errors or interrupted transfers. Bytes include history and tool definitions. Model lists, token counting and WebSocket traffic are excluded. The pilot stores no prompt text or response content. Use the agent’s local history to check whether a tool ran.
+Each row holds request count, total request bytes before translation, elapsed milliseconds and the number of HTTP errors or interrupted transfers. Bytes include history and tool definitions. Model lists, token counting and WebSocket traffic are excluded. The `client_tokens` table of the same database adds the token counts of native Responses and Chat Completions replies by day, endpoint and client. A streamed Chat Completions reply reports usage only when the client asks for it with `stream_options.include_usage`. The `get_teleproxy_usage` tool does not return this table yet; read it with `sqlite3`. The pilot stores no prompt text or response content. Use the agent’s local history to check whether a tool ran.
 
 When embedding the pilot, pass a synchronous callback as the third argument to `createTeleproxy` to receive the same measurements per request. A callback failure logs `usage_error` after the response closes.
 

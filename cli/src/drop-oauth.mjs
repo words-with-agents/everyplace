@@ -30,24 +30,49 @@ export function pkce() {
 }
 
 async function fetchJson(url, failure, init) {
-  const res = await fetch(url, { ...init, headers: { accept: "application/json", ...init?.headers } })
+  const res = await fetch(url, { ...init, redirect: "error", headers: { accept: "application/json", ...init?.headers } })
   if (!res.ok) throw new Error(`${failure} (HTTP ${res.status}).`)
   return res.json()
+}
+
+const LOCAL_HOSTS = ["localhost", "127.0.0.1"]
+
+/** The origin a person may connect to: https, or http on this computer, with nothing after the host. Throws with a sentence otherwise. */
+export function parseDropOrigin(value) {
+  const url = typeof value === "string" ? URL.parse(value) : null
+  const local = url?.protocol === "http:" && LOCAL_HOSTS.includes(url.hostname)
+  if (!url || (url.protocol !== "https:" && !local)) throw new Error("A Drop address starts with https://.")
+  if (url.username || url.password || url.pathname !== "/" || url.search || url.hash) throw new Error("A Drop address is a site address only, with no path, login or query.")
+  return url.origin
+}
+
+/** An address of the Drop's own. One on another site could send the sign-in, or its code, somewhere else. */
+function endpoint(value, origin, name) {
+  const url = URL.parse(value ?? "")
+  if (url?.origin !== origin) throw new Error(`${origin} named a ${name} on another site.`)
+  return url
 }
 
 /** The authorization server of `<origin>/api/agent/feed`, from its RFC 9728 resource metadata and RFC 8414 server metadata. */
 async function discover(origin) {
   const resource = await fetchJson(`${origin}/.well-known/oauth-protected-resource${FEED_PATH}`, `${origin} does not offer an agent feed`)
-  const issuer = new URL(resource.authorization_servers[0])
+  if (resource.resource !== `${origin}${FEED_PATH}`) throw new Error(`${origin} describes a different feed than its own.`)
+  const issuer = endpoint(resource.authorization_servers?.[0], origin, "sign-in server")
   const server = await fetchJson(new URL(`/.well-known/oauth-authorization-server${issuer.pathname.replace(/\/$/, "")}`, issuer), `${origin} does not describe its sign-in`)
   if (!server.registration_endpoint) throw new Error(`${origin} does not let Everyplace register for sign-in.`)
-  return server
+  return {
+    issuer: resource.authorization_servers[0],
+    authorization_endpoint: endpoint(server.authorization_endpoint, origin, "sign-in address").href,
+    token_endpoint: endpoint(server.token_endpoint, origin, "token address").href,
+    registration_endpoint: endpoint(server.registration_endpoint, origin, "registration address").href,
+  }
 }
 
 /** Posts a token request. `refused` tells a revoked sign-in from an outage. */
 async function tokenRequest(endpoint, form) {
   const res = await fetch(endpoint, {
     method: "POST",
+    redirect: "error",
     headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
     body: new URLSearchParams(form),
   })
@@ -63,12 +88,10 @@ const issued = (tokens, body, now) => ({
   ...tokens, accessToken: body.access_token, refreshToken: body.refresh_token ?? tokens.refreshToken, expiresAt: now + body.expires_in * 1000,
 })
 
-/** Swaps the refresh token for a new access token for the same resource and saves both. */
-export async function refresh(where, tokens, now = Date.now()) {
+/** Swaps the refresh token for a new access token for the same resource. The reader saves them if the sign-in is still current. */
+export async function refresh(tokens, now = Date.now()) {
   const body = await tokenRequest(tokens.tokenEndpoint, { grant_type: "refresh_token", refresh_token: tokens.refreshToken, client_id: tokens.clientId, resource: tokens.resource })
-  const next = issued(tokens, body, now)
-  saveTokens(where, next)
-  return next
+  return issued(tokens, body, now)
 }
 
 /** The redirect that comes back to the loopback listener, or undefined if nothing does. */
@@ -83,45 +106,62 @@ function callback(listener, redirect, state) {
 }
 
 /**
+ * Starts a sign-in to the Drop at `origin`: finds its sign-in server, registers `redirect` there and builds the
+ * address the person approves at. `pending` holds what `finish` needs and must stay in memory only.
+ */
+export async function begin(origin, redirect) {
+  const server = await discover(origin)
+  const resource = `${origin}${FEED_PATH}`
+  const { client_id: clientId } = await fetchJson(server.registration_endpoint, "Drop did not register Everyplace for sign-in", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ client_name: "Everyplace", redirect_uris: [redirect.href], token_endpoint_auth_method: "none", grant_types: ["authorization_code", "refresh_token"], response_types: ["code"] }),
+  })
+  const { verifier, challenge } = pkce()
+  const state = randomBytes(16).toString("base64url")
+  const authorize = new URL(server.authorization_endpoint)
+  const query = { response_type: "code", client_id: clientId, redirect_uri: redirect.href, scope: SCOPE, state, code_challenge: challenge, code_challenge_method: "S256", resource }
+  for (const [name, value] of Object.entries(query)) authorize.searchParams.set(name, value)
+  return { authorize, pending: { origin, resource, clientId, issuer: server.issuer, tokenEndpoint: server.token_endpoint, redirect: redirect.href, verifier, state } }
+}
+
+/**
+ * Swaps the code for tokens and saves them. A failure saves nothing, so an earlier sign-in stays.
+ * `iss` is who the redirect says issued the code (RFC 9207). Another site can pass the person on to the real
+ * Drop's consent page, and this keeps the code it returns from going to that site.
+ */
+export async function finish(where, pending, { code, iss }) {
+  if (iss !== pending.issuer) throw new Error("Another site answered the sign-in, so nothing was sent.")
+  const started = Date.now()
+  const body = await tokenRequest(pending.tokenEndpoint, {
+    grant_type: "authorization_code", code, code_verifier: pending.verifier, redirect_uri: pending.redirect, client_id: pending.clientId, resource: pending.resource,
+  })
+  saveTokens(where, issued({ origin: pending.origin, resource: pending.resource, clientId: pending.clientId, tokenEndpoint: pending.tokenEndpoint }, body, started))
+  rmSync(dropFiles(where).status, { force: true })
+}
+
+/**
  * Signs in to the Drop at `origin` and saves the tokens. The person approves in a browser on this computer,
  * which returns to the loopback listener, or on another device and pastes the address it ended on.
  */
 export async function connect({ origin, where, input, output }) {
-  const server = await discover(origin)
-  const resource = `${origin}${FEED_PATH}`
   const listener = createServer().listen(0, "127.0.0.1")
   await once(listener, "listening")
   try {
     const redirect = new URL(`http://127.0.0.1:${listener.address().port}/callback`)
-    const { client_id: clientId } = await fetchJson(server.registration_endpoint, "Drop did not register Everyplace for sign-in", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ client_name: "Everyplace", redirect_uris: [redirect.href], token_endpoint_auth_method: "none", grant_types: ["authorization_code", "refresh_token"], response_types: ["code"] }),
-    })
-    const { verifier, challenge } = pkce()
-    const state = randomBytes(16).toString("base64url")
-    const authorize = new URL(server.authorization_endpoint)
-    const query = { response_type: "code", client_id: clientId, redirect_uri: redirect.href, scope: SCOPE, state, code_challenge: challenge, code_challenge_method: "S256", resource }
-    for (const [name, value] of Object.entries(query)) authorize.searchParams.set(name, value)
-
+    const { authorize, pending } = await begin(origin, redirect)
     output.write(`Open this address in a browser and sign in to Drop:\n${authorize}\n\n`)
     const waiting = new AbortController()
     const back = await Promise.race([
-      callback(listener, redirect, state),
+      callback(listener, redirect, pending.state),
       readLine(input, output, "On another device? Paste the address the browser ended on, even if the page did not load (input hidden): ", true, waiting.signal).catch(() => undefined),
     ])
     waiting.abort()
     if (!back) throw new Error("Sign-in cancelled. Nothing was saved.")
-    const reply = answer(back, redirect, state)
+    const reply = answer(back, redirect, pending.state)
     if (reply === "refused") throw new Error("The sign-in was refused, so nothing was saved.")
     if (reply !== "code") throw new Error("That address does not match this sign-in, so nothing was sent. Run everyplace drop connect again.")
-
-    const started = Date.now()
-    const body = await tokenRequest(server.token_endpoint, {
-      grant_type: "authorization_code", code: new URL(back).searchParams.get("code"), code_verifier: verifier, redirect_uri: redirect.href, client_id: clientId, resource,
-    })
-    saveTokens(where, issued({ origin, resource, clientId, tokenEndpoint: server.token_endpoint }, body, started))
-    rmSync(dropFiles(where).status, { force: true })
+    await finish(where, pending, Object.fromEntries(new URL(back).searchParams))
   } finally {
     listener.closeAllConnections()
     listener.close()

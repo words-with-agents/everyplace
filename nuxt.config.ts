@@ -108,6 +108,8 @@ export default defineNuxtConfig({
   },
   routeRules: {
     "/oauth": { headers: { "cache-control": "private, no-store", "x-frame-options": "DENY", "referrer-policy": "no-referrer" } },
+    // The return from Drop carries a one-time code in the address: no referrer, no framing, no cache.
+    "/link/drop": { headers: { "cache-control": "private, no-store", "x-frame-options": "DENY", "content-security-policy": "frame-ancestors 'none'", "referrer-policy": "no-referrer" } },
     "/mcp": { headers: { "cache-control": "private, no-store" } },
     "/api/**": { headers: { "cache-control": "private, no-store" } },
     "/landing": { headers: { "cache-control": "public, max-age=300, stale-while-revalidate=3600", "x-frame-options": "DENY" } },

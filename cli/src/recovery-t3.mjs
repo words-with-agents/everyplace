@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process"
 import { classify, DEAD, failedToStart } from "./recovery-policy.mjs"
-import { readLatestRuns } from "./t3-threads.mjs"
+import { hasT3, readLatestRuns, readT3 } from "./t3-threads.mjs"
 
 export { hasT3, readT3, showThread, t3Home, t3Projects } from "./t3-threads.mjs"
 
@@ -17,6 +17,20 @@ export function latestRuns(dir, since, tracked = []) {
       detail: dead && parsed ? { class: parsed.class, code: parsed.code } : null,
     }
   })
+}
+
+/**
+ * The provider and model to start a thread in a project (id or folder) with, as `t3 thread start` takes
+ * them: the model of the project's newest thread. Null when the project has a default model of its own,
+ * or when there is nothing to go by.
+ */
+export function t3StartModel(dir, project) {
+  if (!hasT3(dir)) return null
+  const [found] = readT3(dir, "SELECT project_id AS id, default_model_selection_json AS model FROM projection_projects WHERE deleted_at IS NULL AND (project_id = ? OR workspace_root = ?)", project, project)
+  if (!found || found.model) return null
+  const [newest] = readT3(dir, `SELECT json_extract(payload_json, '$.modelSelection.instanceId') AS provider, json_extract(payload_json, '$.modelSelection.model') AS model
+    FROM orchestration_v2_projection_threads WHERE project_id = ? AND deleted_at IS NULL AND model IS NOT NULL ORDER BY created_at DESC LIMIT 1`, found.id)
+  return newest?.provider && newest.model ? { provider: newest.provider, model: newest.model } : null
 }
 
 /** Sends one message. A timeout may still have reached T3, so it counts as sent. */

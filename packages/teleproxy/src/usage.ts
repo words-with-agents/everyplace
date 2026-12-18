@@ -13,6 +13,17 @@ interface RequestDelta {
   durationMs: number
 }
 
+interface TokenDelta {
+  day: string
+  endpoint: string
+  client: string
+  requests: number
+  input: number
+  cached: number
+  output: number
+  reasoning: number
+}
+
 interface SignalDelta {
   day: string
   signal: string
@@ -37,6 +48,17 @@ export function recordUsage(directory: string, prompts = false, flushIntervalMs 
       errors = errors + excluded.errors,
       bytes = bytes + excluded.bytes,
       durationMs = durationMs + excluded.durationMs`)
+  db.exec(`CREATE TABLE IF NOT EXISTS client_tokens (
+    day TEXT, endpoint TEXT, client TEXT, requests INTEGER, input INTEGER, cached INTEGER, output INTEGER, reasoning INTEGER,
+    PRIMARY KEY (day, endpoint, client)
+  )`)
+  const addTokens = db.prepare(`INSERT INTO client_tokens VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(day, endpoint, client) DO UPDATE SET
+      requests = requests + excluded.requests,
+      input = input + excluded.input,
+      cached = cached + excluded.cached,
+      output = output + excluded.output,
+      reasoning = reasoning + excluded.reasoning`)
 
   let increment: StatementSync | undefined
   if (prompts) {
@@ -48,15 +70,19 @@ export function recordUsage(directory: string, prompts = false, flushIntervalMs 
   }
 
   const requestDeltas = new Map<string, RequestDelta>()
+  const tokenDeltas = new Map<string, TokenDelta>()
   const signalDeltas = new Map<string, SignalDelta>()
   let closed = false
 
   const flush = () => {
-    if (closed || (!requestDeltas.size && !signalDeltas.size)) return
+    if (closed || (!requestDeltas.size && !tokenDeltas.size && !signalDeltas.size)) return
     db.exec("BEGIN")
     try {
       for (const delta of requestDeltas.values()) {
         add.run(delta.day, delta.endpoint, delta.route, delta.requests, delta.errors, delta.bytes, delta.durationMs)
+      }
+      for (const delta of tokenDeltas.values()) {
+        addTokens.run(delta.day, delta.endpoint, delta.client, delta.requests, delta.input, delta.cached, delta.output, delta.reasoning)
       }
       if (increment) {
         for (const delta of signalDeltas.values()) {
@@ -69,6 +95,7 @@ export function recordUsage(directory: string, prompts = false, flushIntervalMs 
       throw error
     }
     requestDeltas.clear()
+    tokenDeltas.clear()
     signalDeltas.clear()
   }
 
@@ -105,6 +132,18 @@ export function recordUsage(directory: string, prompts = false, flushIntervalMs 
         day, endpoint: event.endpoint, route: event.route,
         requests: 1, errors: Number(event.failed), bytes: event.bytes, durationMs: event.durationMs,
       })
+    }
+    if (!event.tokens) return
+    const tokenKey = `${day}\0${event.endpoint}\0${event.client}`
+    const counted = tokenDeltas.get(tokenKey)
+    if (counted) {
+      counted.requests += 1
+      counted.input += event.tokens.input
+      counted.cached += event.tokens.cached
+      counted.output += event.tokens.output
+      counted.reasoning += event.tokens.reasoning
+    } else {
+      tokenDeltas.set(tokenKey, { day, endpoint: event.endpoint, client: event.client, requests: 1, ...event.tokens })
     }
   }
 

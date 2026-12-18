@@ -7,7 +7,7 @@ import { resolve } from "node:path"
 import { setTimeout as wait } from "node:timers/promises"
 import { parseArgs } from "node:util"
 import { route, runnerScope } from "./automation.mjs"
-import { connect, dropFiles, FEED_PATH, readJson, readTokens, refresh, writeJson } from "./drop-oauth.mjs"
+import { connect, dropFiles, FEED_PATH, readJson, readTokens, refresh, saveTokens, writeJson } from "./drop-oauth.mjs"
 
 export const DEFAULT_ORIGIN = "https://drop.vitehub.dev"
 const WAIT_SECONDS = 50
@@ -23,6 +23,10 @@ const ONCE = new Set(["start"])
 const SIGN_IN = "Drop did not accept this computer's sign-in. Sign in again with everyplace drop connect."
 const NOT_ADMIN = "This Drop account is not an admin, so it has no agent feed."
 
+// These go into an agent's prompt. Whoever runs the Drop writes them, so they must be plain ids and never a sentence.
+const PROMPT_IDS = ["dropId", "messageId", "questionId", "actionId"]
+const plain = event => Number.isInteger(event.version) && PROMPT_IDS.every(name => event[name] === undefined || /^[\p{L}\p{N}_.:-]{1,100}$/u.test(event[name]))
+
 const halt = (message, reason) => Object.assign(new Error(message), { halt: reason })
 
 /**
@@ -37,6 +41,8 @@ export function startDropFeed({ where, machine, logger, handlers, env = process.
   const { signal } = stopping
   const settled = new Map()
   const pendingStarts = new Map()
+  const replaced = new Error("Drop connection replaced")
+  let tokens
   let feedOrigin, account
   let cursor = 0
   let backoff = 0
@@ -45,30 +51,45 @@ export function startDropFeed({ where, machine, logger, handlers, env = process.
   const record = change => writeJson(files.status, { ...readJson(files.status), ...change })
   const pause = ms => wait(ms, undefined, { signal }).catch(() => {})
 
+  // A browser sign-in can replace this connection during any request, even at the same origin.
+  const current = saved => saved?.origin === tokens?.origin && saved?.accessToken === tokens?.accessToken && saved?.refreshToken === tokens?.refreshToken
+  const checkConnection = () => {
+    if (!current(readTokens(where))) throw replaced
+  }
+
   async function turn() {
-    let tokens = readTokens(where)
-    if (!readJson(files.config)?.enabled || !tokens || readJson(files.status)?.stopped) return idleMs
-    if (account !== connection(tokens)) {
-      account = connection(tokens)
-      feedOrigin = tokens.origin
+    const saved = readTokens(where)
+    if (!current(saved)) {
       settled.clear()
+      pendingStarts.clear()
       cursor = 0
     }
+    tokens = saved
+    if (!readJson(files.config)?.enabled || !tokens || readJson(files.status)?.stopped) return idleMs
+    feedOrigin = tokens.origin
+    account = connection(tokens)
     let renewed = false
     const renew = async () => {
       renewed = true
-      tokens = await refresh(where, tokens, now()).catch(error => {
+      checkConnection()
+      const next = await refresh(tokens, now()).catch(error => {
+        checkConnection()
         throw error.refused ? halt(SIGN_IN, "sign_in") : error
       })
+      checkConnection()
+      saveTokens(where, next)
+      tokens = next
     }
     const send = async (path, init = {}) => {
       const go = () => fetch(new URL(path, tokens.origin), { ...init, signal, headers: { ...init.headers, authorization: `Bearer ${tokens.accessToken}` } })
+      checkConnection()
       let res = await go()
       if (res.status === 401 && !renewed) {
         await res.body?.cancel()
         await renew()
         res = await go()
       }
+      checkConnection()
       if (res.status === 401) throw halt(SIGN_IN, "sign_in")
       if (res.status === 403) throw halt(NOT_ADMIN, "not_admin")
       return res
@@ -85,16 +106,19 @@ export function startDropFeed({ where, machine, logger, handlers, env = process.
       pendingStarts.delete(key)
       await handle(pending.event, null, send, pending.result)
     }
-    const res = await send(`${FEED_PATH}?${new URLSearchParams({ after: cursor, wait: waiting ? 2 : WAIT_SECONDS, machine })}`)
+    const starts = readJson(files.config)?.startOrigin === feedOrigin ? 1 : 0
+    const res = await send(`${FEED_PATH}?${new URLSearchParams({ after: cursor, wait: waiting ? 2 : WAIT_SECONDS, machine, starts })}`)
     if (!res.ok) {
       await res.body?.cancel()
       throw new Error(`Drop answered ${res.status}. Retrying.`)
     }
     const page = res.status === 204 ? null : await res.json()
+    checkConnection()
     record({ lastPollAt: new Date(now()).toISOString(), error: null })
     if (page) {
       for (const event of page.events) {
         // A poll or an earlier wake may have outlasted the permission to dispatch.
+        checkConnection()
         const config = readJson(files.config)
         if (signal.aborted || !config?.enabled || account !== connection(readTokens(where))) return idleMs
         await handle(event, config, send)
@@ -109,7 +133,7 @@ export function startDropFeed({ where, machine, logger, handlers, env = process.
   async function handle(event, config, send, startResult) {
     let ack = settled.get(event.id)
     if (!ack) {
-      const handler = handlers[event.kind]
+      const handler = plain(event) ? handlers[event.kind] : undefined
       if (event.kind === "start" && handler && !startResult) {
         const key = JSON.stringify([account, event.id])
         if (pendingStarts.has(key)) return
@@ -162,6 +186,7 @@ export function startDropFeed({ where, machine, logger, handlers, env = process.
         next = await turn()
       } catch (error) {
         if (signal.aborted) break
+        if (error === replaced) continue
         if (error.halt) {
           record({ error: error.message, stopped: true })
           note({ event: "stopped", reason: error.halt })

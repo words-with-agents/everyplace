@@ -152,3 +152,28 @@ test("T3 confirms a matching proposal only, without selecting a source thread", 
   for (const response of [{ isError: true }, { structuredContent: { ...proposal, environmentId: "wrong" } }, { structuredContent: { state: "completed" } }])
     await assert.rejects(proposeT3Handoff(() => response, input), /did not confirm/)
 })
+
+test("rollback preserves cleanup across restart without reopening approval", async () => {
+  for (const action of ["cancel", "transfer"]) {
+    const attempts = []
+    const { api, request, restart, read } = fixture({
+      stage() { throw new Error("stage failed") },
+      discard(record) {
+        attempts.push(record)
+        if (attempts.length === 1) throw new Error("offline")
+      },
+    })
+    const accepted = await api.accept(request)
+    await assert.rejects(api[action](request), /offline/)
+    assert.equal(read().owner, source)
+    const resumed = restart()
+    await assert.rejects(resumed.accept(request))
+    await assert.rejects(resumed.transfer(request))
+    assert.throws(() => resumed.propose({ sessionId, source, target, work }))
+    await resumed.cancel({ sessionId, id: request.id })
+    assert.deepEqual(attempts, [accepted, accepted])
+    assert.equal(read().owner, source)
+    assert.equal(read().id, undefined)
+    resumed.propose({ sessionId, source, target, work })
+  }
+})

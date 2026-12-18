@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
@@ -54,6 +54,17 @@ test("per-project cache follows edits, deletions and late tool results, without 
   assert.throws(() => search({ ...query, limit: 51 }))
 })
 
+test("an oversized assistant reply in another project only skips its own transcript", t => {
+  const { project, other, home, file, search } = fixture(t)
+  writeFileSync(file, encode(claude(project, "needle")))
+  const unrelated = join(home, ".claude/projects/other.jsonl")
+  writeFileSync(unrelated, encode(claude(other, "foreign"),
+    { type: "assistant", message: { content: "x".repeat(17 << 20) } }))
+  const result = search({ query: "needle" })
+  assert.equal(result.skipped, 1)
+  assert.equal(result.matches.length, 1)
+})
+
 test("standalone CLI finds a Codex request once despite replay, ignores inherited prompts and incomplete rows", t => {
   const { project, home, env } = fixture(t)
   const event = payload => ({ type: "event_msg", payload })
@@ -105,6 +116,19 @@ test("T3 owns provider copies and only active human turns in the selected projec
   const { matches } = search(query)
   assert.deepEqual(matches.map(hit => hit.event), ["second", "first"])
   assert.equal(matches[0].link, "t3-thread://v2/env/mcp%3At")
+  // A copied projection can have identical revisions but different prompts.
+  const alternate = join(home, "alternate")
+  mkdirSync(join(alternate, "userdata"), { recursive: true })
+  const copy = join(alternate, "userdata/statev2.sqlite")
+  copyFileSync(join(home, "t3/userdata/statev2.sqlite"), copy)
+  writeFileSync(join(alternate, "userdata/environment-id"), "alternate")
+  const projection = new DatabaseSync(copy)
+  projection.exec("UPDATE orchestration_v2_projection_messages SET payload_json = json_set(payload_json, '$.text', 'replacement') WHERE message_id='first'")
+  projection.close()
+  const switched = sessionSearch({ project, home, cache, env: { ...env, T3CODE_HOME: alternate } })
+  assert.deepEqual(switched(query).matches.map(hit => hit.event), ["second"])
+  assert.equal(switched({ query: "replacement" }).matches[0].link, "t3-thread://v2/alternate/mcp%3At")
+  assert.deepEqual(search(query).matches, matches)
   const local = new DatabaseSync(join(cache, readdirSync(cache)[0]), { readOnly: true })
   assert.equal(local.prepare("SELECT count(*) AS n FROM prompts WHERE prompts MATCH 'managed'").get().n, 0)
   local.close()

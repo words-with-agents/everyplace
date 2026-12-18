@@ -10,6 +10,7 @@ import { createSpanRecorder } from "fleetlink/trace"
 import { deliver } from "./drop-deliver.mjs"
 import { startDropFeed } from "./drop-feed.mjs"
 import { startHandler } from "./drop-start.mjs"
+import { dropMethods } from "./link-drop.mjs"
 import { createSender } from "./link-send.mjs"
 import { countedLog, createSessions, poolDir, sessionMethods, sessionSources, topicScope } from "./link-sessions.mjs"
 import { managedConfig, releaseTunnels, tailscalePortTaken, tunnelRoute } from "./link-tunnel.mjs"
@@ -80,7 +81,7 @@ export async function startLink({ where, env, siteOrigin, logger, port = DEFAULT
   const t3Dir = t3Home(env, where.home)
   const sender = createSender({ env, home: where.home, pool: poolDir(env, where), t3Dir, recorder, logger })
   const sessions = createSessions({ sources: sessionSources(env, where), events, recorder, logger, t3Dir, sendable: sender.describe })
-  const table = methods(sessions, sender)
+  const table = { ...methods(sessions, sender), ...dropMethods({ where, siteOrigin, logger }) }
   const published = []
   const endpoints = () => published.map(route => route.endpoint)
   const endpoint = createMachineEndpoint({
@@ -220,7 +221,7 @@ export async function link(argv, { where, env, siteOrigin, log }) {
     allowPositionals: true,
     options: {
       port: { type: "string" }, "tailscale-port": { type: "string" }, "no-tailscale": { type: "boolean" }, tunnel: { type: "string" }, origin: { type: "string", multiple: true },
-      send: { type: "boolean" }, label: { type: "string" }, ttl: { type: "string" }, page: { type: "string" },
+      send: { type: "boolean" }, drop: { type: "boolean" }, label: { type: "string" }, ttl: { type: "string" }, page: { type: "string" },
     },
   })
   const [command, id] = positionals
@@ -236,10 +237,11 @@ export async function link(argv, { where, env, siteOrigin, log }) {
   if (!existsSync(socket)) throw new Error("everyplace link serve is not running.")
   if (command === "pair") {
     const grant = await callControl(socket, "POST", "/grant", {
-      scopes: values.send ? ["read", "send"] : ["read"], label: values.label, ttlSeconds: values.ttl ? Number(values.ttl) : undefined, page: values.page,
+      scopes: ["read", ...values.drop ? ["drop"] : [], ...values.send ? ["send"] : []], label: values.label, ttlSeconds: values.ttl ? Number(values.ttl) : undefined, page: values.page,
     })
     log(grant.link)
     log(`Open it on the device before ${when(grant.expiresAt)}. It works once and allows ${grant.scopes.join(" and ")}.`)
+    if (values.drop) log("drop lets the device connect this computer to a Drop site, which can then send messages to agents here. The device can also let that site start sessions without further confirmation. Give it only to a device you trust.")
     return 0
   }
   if (command === "revoke") {
