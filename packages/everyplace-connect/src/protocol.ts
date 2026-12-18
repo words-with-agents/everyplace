@@ -58,8 +58,8 @@ export const ListenerSchema = word(80)
 
 /** The most project names one feed read may carry. */
 export const MAX_PROJECTS = 30
-/** A project name a machine can start a session in. A name only, never a path. */
-export const ProjectSchema = word(100)
+/** A project name a machine can start a session in. A name only: no slash, backslash or control character. */
+export const ProjectSchema = v.pipe(word(100), v.regex(/^[^/\\\p{Cc}]+$/u, "A project is a name, not a path."))
 /** The `project` query parameter, repeated: the projects a machine that may start sessions offers. */
 export const ProjectsSchema = v.pipe(v.array(ProjectSchema), v.maxLength(MAX_PROJECTS))
 

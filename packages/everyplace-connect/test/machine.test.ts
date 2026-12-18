@@ -7,7 +7,7 @@ import { join } from "node:path"
 import { test, type TestContext } from "node:test"
 import { setTimeout as sleep } from "node:timers/promises"
 import { createConnectApp, memoryStore, type ConnectStore } from "../src/app.ts"
-import { connectState, startConnect, type Host, type JoinRoom, type Tokens, type WakeResult } from "../src/machine.ts"
+import { connectState, startConnect, type ConnectOptions, type Host, type JoinRoom, type Tokens, type WakeResult } from "../src/machine.ts"
 import { FEED_PATH } from "../src/protocol.ts"
 
 const OWNER = "ada"
@@ -87,7 +87,7 @@ function fakeHost(have = ["claude:abc"]) {
   return { host, sent, end: () => turns.splice(0).forEach((done) => done()) }
 }
 
-function run(t: TestContext, dir: string, host: Host, options: { joinRoom?: JoinRoom } = {}) {
+function run(t: TestContext, dir: string, host: Host, options: Partial<ConnectOptions> = {}) {
   const connect = startConnect({ dir, host, logger, idleMs: 20, gapMs: 5, backoffMs: 20, waitSeconds: 2, ...options })
   t.after(() => connect.stop())
   return connect
@@ -213,7 +213,7 @@ test("a machine that may start sessions sends the names of its projects with eac
   const state = connectState(dir)
   state.save(tokens(served.origin), { starts: true })
   const { host } = fakeHost()
-  const names = ["site", "docs", "site", "", "x".repeat(101), ...Array.from({ length: 40 }, (_, index) => `p${index}`)]
+  const names = ["site", "docs", "site", "", "x".repeat(101), "/srv/code/site", "C:\\code\\docs", "line\nbreak", ...Array.from({ length: 40 }, (_, index) => `p${index}`)]
   const connect = run(t, dir, { ...host, projects: () => names })
   await until(() => served.reads.length)
   const expected = ["site", "docs", ...Array.from({ length: 28 }, (_, index) => `p${index}`)]
@@ -223,4 +223,20 @@ test("a machine that may start sessions sends the names of its projects with eac
   await until(() => served.reads.length > before)
   assert.deepEqual(new URLSearchParams(served.reads.at(-1)).getAll("project"), [])
   assert.deepEqual(await served.app.projects(OWNER), [])
+})
+
+test("with the room open, an idle machine that may start sessions reads again once per recheck, so the app keeps its projects", async (t) => {
+  const served = await serveApp(t, { room: "owner-room" })
+  const dir = tempDir(t)
+  connectState(dir).save(tokens(served.origin), { starts: true })
+  const joinRoom: JoinRoom = () => ({ status: () => "connected", onStatus() {}, onNotice() {}, destroy() {} })
+  run(t, dir, { ...fakeHost().host, projects: () => ["site"] }, { joinRoom, recheckMs: 200 })
+  await until(() => served.reads.some((read) => read.includes("wait=0")))
+  const idleFrom = served.reads.length
+  await sleep(700)
+  const idle = served.reads.slice(idleFrom)
+  // One read per 200 ms recheck, short, and no more: the default recheck is 61 s, inside the app's 90 s.
+  assert.ok(idle.length >= 2 && idle.length <= 4, `${idle.length} reads`)
+  assert.ok(idle.every((read) => read.includes("wait=0")))
+  assert.deepEqual(await served.app.projects(OWNER), ["site"])
 })

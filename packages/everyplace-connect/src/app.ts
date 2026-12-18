@@ -267,10 +267,13 @@ export function createConnectApp<Context = void>({ store, authenticate, channel,
       return [...new Set(heard.flatMap((listener) => (listener.starts ? (listener.projects ?? []) : [])))]
     },
 
-    /** Disconnect: closes the owner's sockets and forgets its listeners at once. */
+    /**
+     * Disconnect: forgets the owner's listeners, then closes its sockets. In that order, a machine that reads again
+     * while its socket closes keeps the listener that read records.
+     */
     async close(owner: string) {
-      await channel?.close(owner)
       await store.forget(owner)
+      await channel?.close(owner)
     },
 
     /**

@@ -30,7 +30,8 @@ const SCOPE = "openid offline_access"
 const EARLY_MS = 30_000
 // A goodbye the app doesn't answer in time is dropped.
 const BYE_MS = 2000
-// While the room's socket is open, nothing tells the machine that the app sends an unacknowledged event again.
+// While the room's socket is open, the machine still reads this often: nothing tells it that the app sends an
+// unacknowledged event again, and the app forgets a listener, with its starts and projects, 90 s after its last read.
 const RECHECK_MS = RESEND_MS + 1000
 // A busy session would otherwise collect every wake. Past this, a wake fails like an unreachable session.
 const MAX_QUEUED = 20
@@ -500,7 +501,7 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
   let pollLong = false
   let restUntil = 0
   let dirty = true
-  let recheckAt = Infinity
+  let recheckAt = 0
   let sentStarts: number | undefined
   let wake = () => {}
 
@@ -642,8 +643,8 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
     const page = res.status === 204 ? null : v.parse(PageSchema, await res.json())
     checkConnection()
     record({ lastPollAt: new Date(now()).toISOString(), error: null })
-    // The app sends an unacknowledged event again after a minute, whether or not this turn gets to the end.
-    if (page?.events.length) recheckAt = now() + recheckMs
+    // Read again within a minute, whether or not this turn gets to the end. An empty read keeps a recheck already set for events.
+    if (page?.events.length || recheckAt <= now()) recheckAt = now() + recheckMs
     if (page) {
       for (const raw of page.events) {
         // A read or an earlier wake may have outlasted the permission to dispatch.
@@ -657,7 +658,6 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
       cursor = Math.max(cursor, page.cursor)
       if (page.events.length >= FEED_PAGE) dirty = true
     }
-    if (!page?.events.length && recheckAt <= now()) recheckAt = Infinity
     backoff = 0
     return 0
   }

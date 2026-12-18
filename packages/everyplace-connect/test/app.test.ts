@@ -495,6 +495,14 @@ test("a read naming more than 30 projects, or an empty one, is refused", async (
   assert.equal((await read(app, { starts: "1", projects: many.slice(0, 30) })).status, 204)
 })
 
+test("a project name that holds a path, a control character or more than 100 characters is refused", async () => {
+  const { app } = setup()
+  for (const name of ["code/site", "/site", "code\\site", "si\nte", "si\u0000te", "si\u007fte", "x".repeat(101)])
+    assert.equal((await read(app, { starts: "1", projects: [name] })).status, 400, JSON.stringify(name))
+  assert.equal((await read(app, { starts: "1", projects: ["my site", "café.v2", "x".repeat(100)] })).status, 204)
+  assert.deepEqual(await app.projects("ada"), ["my site", "café.v2", "x".repeat(100)])
+})
+
 test("an owner listens while a socket is open, or for 90 s after a read, and not after a goodbye", async () => {
   const { channel, open } = fakeChannel()
   const { app } = setup({ channel })
@@ -528,6 +536,23 @@ test("close shuts the owner's socket at once and the owner stops listening", asy
   await app.close("ada")
   assert.deepEqual(closed, ["ada"])
   assert.equal(await app.listening("ada"), false)
+})
+
+test("a machine that reads again while close shuts its socket keeps its new listener", async () => {
+  const { channel, closed } = fakeChannel()
+  const { app } = setup({
+    channel: {
+      ...channel,
+      async close(owner) {
+        await channel.close(owner)
+        await read(app, { id: "one", starts: "1", projects: ["site"] })
+      },
+    },
+  })
+  await read(app, { id: "one", starts: "1", projects: ["old"] })
+  await app.close("ada")
+  assert.deepEqual(closed, ["ada"])
+  assert.deepEqual(await app.projects("ada"), ["site"])
 })
 
 test("sweep fails an event nobody took in time", async () => {
