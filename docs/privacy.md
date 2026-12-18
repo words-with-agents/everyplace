@@ -12,7 +12,7 @@ Signing in does not grant access to Gmail or Calendar.
 
 ## Google connections
 
-You can separately authorize Google tools on your computer. A read-only labels connection lists Gmail labels so an agent can identify them. A read-only calendar list connection shows which calendars you subscribe to so an agent can identify a calendar. These permissions do not read messages or events or allow changes.
+You can separately authorize Google tools on your computer, and you choose the access when you sign in. The narrowest choice lists Gmail labels or your calendar list. A read choice also lets an agent read messages or events. A write choice, which you grant tool by tool, lets an agent make the changes that tool allows, such as creating an event or sending a message. An agent only uses access you have granted on your computer.
 
 The local client stores the authorization on your computer and sends requests to Google. Results go to the agent you use and may be sent to its model provider or saved in its history. Choose a provider you trust and check its retention settings. Saving a server address in Everyplace does not upload the local authorization or these results.
 
