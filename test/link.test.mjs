@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
 import { once } from "node:events"
-import { appendFileSync, chmodSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync } from "node:fs"
+import { appendFileSync, chmodSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
@@ -11,8 +11,9 @@ import { createEventLog } from "fleetlink/stream"
 import { createSpanRecorder, newTrace } from "fleetlink/trace"
 import { findSession } from "../app/utils/link-resume.ts"
 import { startLink } from "../cli/src/link.mjs"
-import { createSessions, sessionMethods, sessionSources } from "../cli/src/link-sessions.mjs"
-import { CLAUDE_ID, CODEX_ID, SITE, cli, fixtures, freePort, linkCommand, pairDevice, portRefuses, run, until } from "./link-fixtures.mjs"
+import { createSender } from "../cli/src/link-send.mjs"
+import { createSessions, poolDir, sessionMethods, sessionSources } from "../cli/src/link-sessions.mjs"
+import { ANTIGRAVITY_ID, CLAUDE_ID, CODEX_ID, SITE, antigravity, antigravityStep, cli, fixtures, freePort, linkCommand, pairDevice, portRefuses, run, until } from "./link-fixtures.mjs"
 
 test("link serves agent sessions to paired devices and survives a restart", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "everyplace-link-"))
@@ -162,6 +163,106 @@ test("a T3 thread names the session its latest run uses, and none once it is del
   db.exec("UPDATE orchestration_v2_projection_threads SET deleted_at = '2026-12-16T11:00:00Z'")
   await until(() => events.head("sessions") === 2, "thread deletion")
   assert.equal(await named("t3:thread-1"), undefined)
+})
+
+const quiet = { info() {}, warn() {} }
+const DAY = 24 * 60 * 60 * 1000
+
+test("a session older than the newest 200, or than the week the list covers, resolves by id", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-link-old-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const { env, where, project, claude, claudeLine, codex } = fixtures(root)
+  for (let n = 0; n < 200; n++) {
+    const id = `0199abcd-4444-4444-8444-${String(n).padStart(12, "0")}`
+    writeFileSync(join(project, `${id}.jsonl`), claudeLine(`n${n}`, null, 0, "user", `Newer session ${n}`).replace(CLAUDE_ID, id))
+  }
+  utimesSync(claude, new Date(Date.now() - DAY), new Date(Date.now() - DAY))
+  utimesSync(codex, new Date(Date.now() - 30 * DAY), new Date(Date.now() - 30 * DAY))
+  const sessions = createSessions({ sources: sessionSources(env, where), events: createEventLog(), recorder: createSpanRecorder({ sink() {} }), logger: quiet, t3Dir: join(where.home, ".t3"), sendable: () => null })
+  t.after(() => sessions.close())
+
+  const recent = (await sessions.list({ limit: 500 })).sessions.map(session => session.id)
+  assert.equal(recent.length, 200)
+  assert.ok(!recent.includes(`claude:${CLAUDE_ID}`) && !recent.includes(`codex:${CODEX_ID}`))
+  const { sessions: found } = await sessions.list({ ids: [`claude:${CLAUDE_ID}`, `codex:${CODEX_ID}`, "codex:missing"] })
+  assert.deepEqual(found.map(session => [session.id, session.title, session.folder, session.t3?.threadId]), [
+    [`claude:${CLAUDE_ID}`, "Count the files in the demo folder", "/work/demo", "thread-1"],
+    [`codex:${CODEX_ID}`, "Explain the build script", "/work/other", undefined],
+  ])
+  assert.ok(found.every(session => !("path" in session)))
+  assert.equal((await sessions.entry(`claude:${CLAUDE_ID}`)).path, claude)
+  assert.equal((await sessions.tail({ id: `codex:${CODEX_ID}` })).messages.length, 2)
+})
+
+test("Antigravity conversations are listed and read as they grow, and take no messages", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-link-antigravity-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const { env, where } = fixtures(root)
+  const conversation = antigravity(where.home, root)
+  t.after(() => conversation.close())
+  const recorder = createSpanRecorder({ sink() {} })
+  const t3Dir = join(where.home, ".t3")
+  const sender = createSender({ env, home: where.home, pool: poolDir(env, where), t3Dir, recorder, logger: quiet })
+  const events = createEventLog()
+  const sessions = createSessions({ sources: sessionSources(env, where), events, recorder, logger: quiet, t3Dir, sendable: sender.describe })
+  t.after(() => sessions.close())
+  const id = `antigravity:${ANTIGRAVITY_ID}`
+
+  const listed = (await sessions.list()).sessions.find(session => session.tool === "antigravity")
+  assert.deepEqual([listed.id, listed.title, listed.folder, listed.send], [id, "Which tests are slow?", root, null])
+  const tail = await sessions.tail({ id })
+  assert.deepEqual(tail.messages.map(message => [message.role, message.text]), [
+    ["user", "Which tests are slow?"],
+    ["assistant", "I will time them."],
+    ["tool", ""],
+    ["assistant", "Two tests are slow."],
+  ])
+  assert.deepEqual(tail.messages[1].tools, [{ id: "c1", name: "run_command", input: JSON.stringify({ CommandLine: "node --test" }) }])
+  assert.deepEqual(tail.messages[2].results, [{ id: "c1", text: "2 slow tests", error: false }])
+
+  const topic = `session:${id}`
+  const seen = []
+  events.subscribe(topic, event => seen.push(event.data))
+  sessions.retain(topic)
+  t.after(() => sessions.release(topic))
+  assert.equal((await sessions.snapshot(topic, {})).data.messages.length, 4)
+  conversation.add(antigravityStep(5, { prompt: "And the fast ones?" }))
+  await until(() => seen.length, "the new step")
+  assert.deepEqual(seen.map(data => [data.type, data.message.text]), [["message", "And the fast ones?"]])
+
+  await assert.rejects(sender.send(sessions, { id, text: "hi" }, { signal: new AbortController().signal }), { code: "host:send_unsupported" })
+})
+
+test("an Antigravity conversation that is odd does not hide the others", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-link-antigravity-odd-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const { env, where } = fixtures(root)
+  const conversation = antigravity(where.home, root)
+  t.after(() => conversation.close())
+  const data = join(where.home, ".gemini", "antigravity-cli")
+  // A summary row with a broken folder list, a conversation with no tables yet and a file that is no database.
+  const summaries = new DatabaseSync(join(data, "conversation_summaries.db"))
+  summaries.prepare("INSERT INTO conversation_summaries VALUES (?, ?, ?, NULL)").run("odd-uris", 42, "{not json")
+  summaries.close()
+  new DatabaseSync(join(data, "conversations", "empty.db")).close()
+  writeFileSync(join(data, "conversations", "garbage.db"), "not a database")
+  const sessions = createSessions({ sources: sessionSources(env, where), events: createEventLog(), recorder: createSpanRecorder({ sink() {} }), logger: quiet, t3Dir: join(where.home, ".t3"), sendable: () => null })
+  t.after(() => sessions.close())
+
+  const listed = (await sessions.list()).sessions.filter(session => session.tool === "antigravity")
+  assert.equal(listed.find(session => session.id === `antigravity:${ANTIGRAVITY_ID}`)?.title, "Which tests are slow?")
+  assert.ok(listed.every(session => session.title === null || typeof session.title === "string"))
+})
+
+test("sessions.list refuses ids that are not a short list of strings", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-link-ids-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const { env, where } = fixtures(root)
+  const sessions = createSessions({ sources: sessionSources(env, where), events: createEventLog(), recorder: createSpanRecorder({ sink() {} }), logger: quiet, t3Dir: join(where.home, ".t3"), sendable: () => null })
+  t.after(() => sessions.close())
+  for (const ids of ["claude:a", [1], Array.from({ length: 51 }, (_, index) => `claude:${index}`)])
+    await assert.rejects(sessions.list({ ids }), { code: "invalid_request" })
+  assert.deepEqual((await sessions.list({ ids: [] })).sessions, [])
 })
 
 test("serve lets pages from an exact https origin in and refuses anything looser", async (t) => {

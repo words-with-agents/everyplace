@@ -3,6 +3,7 @@ import { basename, dirname, join } from "node:path"
 import { createSource, listSourceSessions, readSourceSessionTail } from "@agntn/sessions"
 import { FleetlinkError } from "fleetlink"
 import { startSpan } from "fleetlink/trace"
+import { antigravitySource } from "./antigravity-sessions.mjs"
 import { t3Threads } from "./t3-threads.mjs"
 
 // The agent sessions on this computer as `everyplace link serve` shows them to paired devices.
@@ -27,6 +28,7 @@ export function sessionSources(env, where) {
   return {
     claude: createSource("claude", { paths: claudeProjects(where.home, poolDir(env, where)) }),
     codex: createSource("codex", { paths: [join(codexHome, "sessions"), join(codexHome, "archived_sessions")] }),
+    antigravity: antigravitySource(join(where.home, ".gemini", "antigravity-cli")),
   }
 }
 
@@ -43,15 +45,19 @@ function shapeMessage(message) {
 }
 
 function parseId(id) {
-  const [, tool, native] = /^(claude|codex):(.+)$/.exec(String(id)) ?? []
+  const [, tool, native] = /^(claude|codex|antigravity):(.+)$/.exec(String(id)) ?? []
   if (!tool) throw new FleetlinkError("invalid_request", "Use a session id from sessions.list.")
   return { tool, native }
 }
 
+const MAX_IDS = 50 // sessions one `sessions.list` may ask for by id
 const HEAD = 20 // messages read from the top of a new session file for its first prompt and folder
 
-/** A source over one session file's folder, so finding the session does not walk every account. */
-const near = (tool, file) => createSource(tool, { paths: [dirname(file.path)] })
+/** A source over one session file's folder, so finding the session does not walk every account. An Antigravity conversation reads only its own file already. */
+const near = (tool, file) => tool === "antigravity" ? antigravitySource(dirname(dirname(file.path))) : createSource(tool, { paths: [dirname(file.path)] })
+
+/** The title and folder a listing shows, from the library's summary of the session's first messages. */
+const summary = session => ({ title: session.title ?? session.snippet ?? null, folder: session.cwd ?? null })
 
 /** Session files, not the subagent transcripts Claude Code keeps beside them. */
 const sessionFile = file => basename(file.path).includes(file.sessionId) && basename(dirname(file.path)) !== "subagents"
@@ -111,7 +117,7 @@ export function createSessions({ sources, events, recorder, logger, t3Dir, senda
   async function relist(threads) {
     for (const tool of Object.keys(sources)) {
       const fresh = [...recent.values()].filter(file => file.tool === tool && !summaries.has(`${tool}:${file.sessionId}`))
-      for (const session of await heads(tool, fresh)) summaries.set(`${tool}:${session.id}`, { title: session.title ?? session.snippet ?? null, folder: session.cwd ?? null })
+      for (const session of await heads(tool, fresh)) summaries.set(`${tool}:${session.id}`, summary(session))
     }
     for (const id of summaries.keys()) if (!recent.has(id)) summaries.delete(id)
     cache.sessions = [...recent].map(([id, file]) => ({
@@ -153,25 +159,47 @@ export function createSessions({ sources, events, recorder, logger, t3Dir, senda
   const timer = setInterval(refresh, pollMs)
   timer.unref()
 
-  async function list({ sinceMs = 0, limit = 50 } = {}, ctx) {
+  /** The recent sessions, or with `ids` those sessions wherever they are, however old. */
+  async function list({ sinceMs = 0, limit = 50, ids } = {}, ctx) {
     const span = startSpan(recorder, { parent: ctx?.trace, hop: "handler", name: "sessions.cache.read" })
     await ready
-    const sessions = cache.sessions.filter(session => session.lastActivity >= sinceMs).slice(0, Math.max(1, limit))
-      .map(session => ({ ...session, send: sendable({ ...session, path: cache.paths.get(session.id) }) }))
+    if (ids !== undefined && (!Array.isArray(ids) || ids.length > MAX_IDS || ids.some(id => typeof id !== "string"))) {
+      throw new FleetlinkError("invalid_request", `ids is a list of at most ${MAX_IDS} session ids.`)
+    }
+    const found = ids
+      ? await lookUp(ids)
+      : cache.sessions.filter(session => session.lastActivity >= sinceMs).slice(0, Math.max(1, limit)).map(session => ({ ...session, path: cache.paths.get(session.id) }))
+    const sessions = found.map(({ path, ...session }) => ({ ...session, send: sendable({ ...session, path }) }))
     span.end()
     return { sessions, cachedAt: cache.checkedAt, ageMs: Date.now() - cache.checkedAt, windowMs }
   }
 
-  /** A listed session with its transcript path. */
-  function entry(id) {
+  /** One at a time: each id not in the list walks its tool's session files. */
+  async function lookUp(ids) {
+    const found = []
+    for (const id of ids) {
+      const session = await entry(id)
+      if (session) found.push(session)
+    }
+    return found
+  }
+
+  /** A session with its transcript path: the listed one, or one older than the list read from its file. */
+  async function entry(id) {
+    await ready
     const session = cache.sessions.find(item => item.id === id)
-    return session && { ...session, path: cache.paths.get(id) }
+    if (session) return { ...session, path: cache.paths.get(id) }
+    const found = await locate(id)
+    if (!found) return undefined
+    const [head] = await heads(found.tool, [found.file])
+    const thread = t3Threads(t3Dir, [found.native]).get(found.native)
+    return { id, tool: found.tool, title: null, folder: null, ...(head && summary(head)), lastActivity: found.file.mtime, ...(thread && { t3: thread }), path: found.path }
   }
 
   async function locate(id) {
     const { tool, native } = parseId(id)
     const file = recent.get(id) ?? (await sources[tool].files()).find(file => file.sessionId === native && sessionFile(file))
-    return file && { source: near(tool, file), tool, native, path: file.path }
+    return file && { source: near(tool, file), tool, native, path: file.path, file }
   }
 
   async function tail({ id, limit = RECENT } = {}, ctx) {
@@ -214,7 +242,10 @@ export function createSessions({ sources, events, recorder, logger, t3Dir, senda
       if (w.stopped) return false
       let debounce
       w.pull = () => pull(found.source, found.path)
-      const watcher = watch(found.path, () => {
+      // The folder, not the file: SQLite transcripts such as Antigravity's take new steps in a `-wal` file beside it.
+      const watcher = watch(dirname(found.path), (_, name) => {
+        // A `-shm` file changes whenever anyone reads, ours included, so only the database and its `-wal` count.
+        if (!name?.startsWith(basename(found.path)) || name.endsWith("-shm")) return
         clearTimeout(debounce)
         debounce = setTimeout(w.pull, 50)
       })
