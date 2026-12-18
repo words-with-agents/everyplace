@@ -262,11 +262,11 @@ export function createConnectApp({ store, authenticate, channel, answered }: Con
     async cancel(messageId: string) {
       const now = Date.now()
       const sent = await store.update(null, { messageId, status: ["sent"] }, { status: "cancelled", ackedAt: now })
-      const held = (await store.find(null, { messageId, status: ["queued"] })).filter((notice) => notice.via && notice.via !== "t3")
-      const queued = held.length
-        ? await store.update(null, { ids: held.map((notice) => notice.id), status: ["queued"] }, { status: "cancelled", ackedAt: now })
-        : []
-      return sent.length + queued.length > 0
+      let cancelled = sent.length
+      for (const { id, via } of await store.find(null, { messageId, status: ["queued"] }))
+        if (via && via !== "t3")
+          cancelled += (await store.update(null, { ids: [id], status: ["queued"], via }, { status: "cancelled", ackedAt: now })).length
+      return cancelled > 0
     },
 
     /** A session replied to the message. */
