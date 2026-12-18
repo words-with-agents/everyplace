@@ -7,9 +7,10 @@ import { buildPairingLink, createPairingAuthority, filePairingStore, loadMachine
 import { loopbackRoute, tailscaleRoute } from "fleetlink/routes"
 import { createEventLog, createMachineEndpoint } from "fleetlink/stream"
 import { createSpanRecorder } from "fleetlink/trace"
-import { deliver } from "./drop-deliver.mjs"
+import { deliver, turnEnded } from "./drop-deliver.mjs"
 import { startDropFeed } from "./drop-feed.mjs"
 import { startHandler } from "./drop-start.mjs"
+import { CONNECT_PORT, listenConnectPage } from "./link-connect.mjs"
 import { dropMethods } from "./link-drop.mjs"
 import { createSender } from "./link-send.mjs"
 import { countedLog, createSessions, poolDir, sessionMethods, sessionSources, topicScope } from "./link-sessions.mjs"
@@ -63,8 +64,9 @@ const answers = socketPath => callControl(socketPath, "GET", "/list").then(() =>
  * `tunnel` (`quick` or `managed`) also publishes a public listener through Cloudflare once
  * `startLink` has returned; `say` gets one line when the tunnel comes up, moves or fails.
  * `tunnelOptions` passes `probe`, `readyTimeoutMs` and `backoff` to the fleetlink tunnel route.
+ * `connectPort` also serves the loopback page that connects this computer to a Drop (link-connect.mjs).
  */
-export async function startLink({ where, env, siteOrigin, logger, port = DEFAULT_PORT, origins = [], tailscale = true, tailscalePort = 443, tunnel, publicPort = 0, tunnelOptions, say = () => {}, methods = sessionMethods }) {
+export async function startLink({ where, env, siteOrigin, logger, port = DEFAULT_PORT, origins = [], tailscale = true, tailscalePort = 443, tunnel, publicPort = 0, tunnelOptions, say = () => {}, methods = sessionMethods, connectPort }) {
   if (tunnel === "managed") managedConfig(env)
   const dir = linkDir(where)
   const control = controlSocket(where)
@@ -150,9 +152,11 @@ export async function startLink({ where, env, siteOrigin, logger, port = DEFAULT
   }
 
   let feed
+  let page
   let closing
   const close = () => closing ??= (async () => {
     stopTunnel.abort()
+    await page?.close()
     await feed?.stop()
     await tunnelling
     await new Promise(resolve => server.close(resolve))
@@ -178,15 +182,20 @@ export async function startLink({ where, env, siteOrigin, logger, port = DEFAULT
     }
     await new Promise((resolve, reject) => server.once("error", reject).listen(control, resolve))
     chmodSync(control, 0o600)
+    if (connectPort !== undefined) page = await listenConnectPage({ where, port: connectPort, machine: hostname().slice(0, 80), logger }).catch((error) => {
+      if (error.code !== "EADDRINUSE") throw error
+      logger.warn({ dropConnect: { event: "page_port_taken" } })
+      say(`Port ${connectPort} is taken by another program, so Everyplace's page for Drop's This computer button is off, and that button would open the other program's page instead. Don't connect from it: free the port and restart serve, or connect with everyplace drop connect.`)
+    })
     if (tunnel) tunnelling = startTunnel((await endpoint.listen({ exposure: "public", host: "127.0.0.1", port: publicPort })).origin)
   } catch (error) {
     await close()
     throw error
   }
   // Off until `everyplace drop connect` and `everyplace drop enable`. It labels this computer with the name `pair` gives it by default.
-  const wake = (event, { resolver, reuse, binding }) => deliver(event, { session: event.session, resolver, reuse, binding, where, env, t3Dir, sessions, sender })
-  feed = startDropFeed({ where, env, machine: hostname().slice(0, 80), thumbprint: pairing.machineThumbprint, logger, handlers: { comment: wake, "private-message": wake, decision: wake, action: wake, start: startHandler({ where, env, logger }) } })
-  return { endpoints, sessions, close }
+  const wake = (event, { resolver, reuse, binding, onTurn }) => deliver(event, { session: event.session, resolver, reuse, binding, onTurn, where, env, t3Dir, sessions, sender })
+  feed = startDropFeed({ where, env, machine: hostname().slice(0, 80), thumbprint: pairing.machineThumbprint, logger, watch: turn => turnEnded(turn, { env, t3Dir }), handlers: { comment: wake, "private-message": wake, decision: wake, action: wake, start: startHandler({ where, env, logger }) } })
+  return { endpoints, sessions, close, connectPort: page?.port }
 }
 
 const when = ms => new Date(ms).toISOString().replace(/\.\d+Z$/, "Z")
@@ -202,9 +211,11 @@ async function serve(values, { where, env, siteOrigin, log, logger }) {
     tailscale: !values["no-tailscale"],
     tailscalePort: values["tailscale-port"] ? Number(values["tailscale-port"]) : 443,
     tunnel: values.tunnel,
+    connectPort: values["connect-port"] ? Number(values["connect-port"]) : CONNECT_PORT,
     say: log,
   })
   log(`Serving agent sessions at ${link.endpoints().map(route => route.httpUrl).join(" and ")}. Pair a device with everyplace link pair.`)
+  if (link.connectPort) log(`Drop's Agents page connects this computer through http://127.0.0.1:${link.connectPort}/drop/connect.`)
   await new Promise(resolve => {
     process.once("SIGINT", resolve)
     process.once("SIGTERM", resolve)
@@ -220,7 +231,7 @@ export async function link(argv, { where, env, siteOrigin, log }) {
     args,
     allowPositionals: true,
     options: {
-      port: { type: "string" }, "tailscale-port": { type: "string" }, "no-tailscale": { type: "boolean" }, tunnel: { type: "string" }, origin: { type: "string", multiple: true },
+      port: { type: "string" }, "connect-port": { type: "string" }, "tailscale-port": { type: "string" }, "no-tailscale": { type: "boolean" }, tunnel: { type: "string" }, origin: { type: "string", multiple: true },
       send: { type: "boolean" }, drop: { type: "boolean" }, label: { type: "string" }, ttl: { type: "string" }, page: { type: "string" },
     },
   })

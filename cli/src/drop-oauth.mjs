@@ -13,16 +13,22 @@ import { writeFile } from "./files.mjs"
 export const FEED_PATH = "/api/agent/feed"
 const SCOPE = "openid offline_access"
 
-/** The reader's files: `feed.json` (settings), `token.json` (0600), `status.json` and `starts.json` (recent and unacknowledged starts). */
+/** The reader's files: `feed.json` (settings), `token.json` (0600), `status.json`, `starts.json` (recent and unacknowledged starts) and `queue.json` (wakes waiting for a busy session). */
 export function dropFiles(where) {
   const dir = join(where.data, "drop")
-  return { config: join(dir, "feed.json"), token: join(dir, "token.json"), status: join(dir, "status.json"), starts: join(dir, "starts.json") }
+  return { config: join(dir, "feed.json"), token: join(dir, "token.json"), status: join(dir, "status.json"), starts: join(dir, "starts.json"), queue: join(dir, "queue.json") }
 }
 
 export const readJson = file => existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : undefined
 export const writeJson = (file, value) => writeFile(file, JSON.stringify(value, null, 2) + "\n")
 export const readTokens = where => readJson(dropFiles(where).token)
 export const saveTokens = (where, tokens) => writeJson(dropFiles(where).token, tokens)
+
+/** Turns the reader on after a sign-in from the browser, letting `origin` start sessions only when `starts`. */
+export function turnOn(where, origin, starts) {
+  const { config } = dropFiles(where)
+  writeJson(config, { ...readJson(config), enabled: true, startOrigin: starts ? origin : undefined })
+}
 
 export function pkce() {
   const verifier = randomBytes(32).toString("base64url")

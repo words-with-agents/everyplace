@@ -1,6 +1,6 @@
 import { timingSafeEqual } from "node:crypto"
 import { FleetlinkError } from "fleetlink"
-import { begin, dropFiles, finish, parseDropOrigin, readJson, readTokens, writeJson } from "./drop-oauth.mjs"
+import { begin, dropFiles, finish, parseDropOrigin, readJson, readTokens, turnOn } from "./drop-oauth.mjs"
 
 // `drop.*`: a browser paired with scope `drop` connects this computer to a Drop. Discovery, registration, the
 // PKCE verifier and the state stay here, in memory, for one sign-in at a time. The page only gets the address to
@@ -61,8 +61,7 @@ export function dropMethods({ where, siteOrigin, logger, now = Date.now }) {
       logger.info({ dropConnect: { event: "exchange_failed" } })
       throw refuse("drop_exchange", "Drop did not accept the sign-in. Nothing changed. Start again.")
     }
-    const config = readJson(files.config) ?? {}
-    writeJson(files.config, { ...config, enabled: true, startOrigin: current.starts ? current.origin : undefined })
+    turnOn(where, current.origin, current.starts)
     logger.info({ dropConnect: { event: "connected" } })
     return { status: "connected", origin: current.origin, starts: current.starts }
   }

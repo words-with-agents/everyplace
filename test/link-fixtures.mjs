@@ -61,6 +61,52 @@ export function fixtures(root, work = "/work") {
   return { env, where, project, claude, claudeLine, codex }
 }
 
+export const ANTIGRAVITY_ID = "0199abcd-3333-4333-8333-333333333333"
+
+/** One protobuf message from `[field, value]` pairs: a number is a varint, a string or a nested array is length-delimited. */
+function proto(fields) {
+  const varint = value => {
+    const bytes = []
+    for (; value >= 0x80; value = Math.floor(value / 0x80)) bytes.push((value % 0x80) | 0x80)
+    return [...bytes, value]
+  }
+  return Buffer.concat(fields.map(([field, value]) => {
+    if (typeof value === "number") return Buffer.from([...varint(field * 8), ...varint(value)])
+    const bytes = Array.isArray(value) ? proto(value) : Buffer.from(value)
+    return Buffer.concat([Buffer.from([...varint(field * 8 + 2), ...varint(bytes.length)]), bytes])
+  }))
+}
+
+/** A finished Antigravity CLI step: a prompt, a reply with tool calls, or a tool's result. */
+export function antigravityStep(seconds, step) {
+  const created = [1, [[1, Math.floor(Date.parse(at(seconds)) / 1000)]]]
+  if (step.prompt) return [14, proto([[5, [created]], [19, [[2, step.prompt]]]])]
+  if (step.reply) return [15, proto([[5, [created]], [20, [[1, step.reply], ...(step.calls ?? []).map(([id, name, input]) => [7, [[1, id], [2, name], [3, input]]])]]])]
+  return [132, proto([[5, [created, [4, [[1, step.result[0]], [2, "run_command"]]]]], [140, [[2, [[1, step.result[1]]]]]]])]
+}
+
+/** An Antigravity CLI data folder in `home` with one conversation that ran in `folder`. Returns a function that appends steps. */
+export function antigravity(home, folder) {
+  const data = join(home, ".gemini", "antigravity-cli")
+  mkdirSync(join(data, "conversations"), { recursive: true })
+  const summaries = new DatabaseSync(join(data, "conversation_summaries.db"))
+  summaries.exec("CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, title TEXT, workspace_uris TEXT, parent_conversation_id TEXT)")
+  summaries.prepare("INSERT INTO conversation_summaries VALUES (?, NULL, ?, NULL)").run(ANTIGRAVITY_ID, JSON.stringify([`file://${folder}`]))
+  summaries.close()
+  const path = join(data, "conversations", `${ANTIGRAVITY_ID}.db`)
+  const db = new DatabaseSync(path)
+  db.exec("PRAGMA journal_mode = WAL; CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, step_payload BLOB)")
+  const insert = db.prepare("INSERT INTO steps (step_type, status, step_payload) VALUES (?, 3, ?)")
+  const add = (...steps) => { for (const [type, payload] of steps) insert.run(type, payload) }
+  add(
+    antigravityStep(0, { prompt: "Which tests are slow?" }),
+    antigravityStep(1, { reply: "I will time them.", calls: [["c1", "run_command", JSON.stringify({ CommandLine: "node --test" })]] }),
+    antigravityStep(2, { result: ["c1", "2 slow tests"] }),
+    antigravityStep(3, { reply: "Two tests are slow." }),
+  )
+  return { path, add, close: () => db.close() }
+}
+
 export async function freePort() {
   const server = createServer().listen(0, "127.0.0.1")
   await once(server, "listening")
