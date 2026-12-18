@@ -6,8 +6,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
 import { setTimeout as sleep } from "node:timers/promises"
-import { drop, startDropFeed } from "../cli/src/drop-feed.mjs"
-import { saveTokens } from "../cli/src/drop-oauth.mjs"
+import { connectState, joinRoom, startConnect } from "../cli/src/connect.mjs"
 
 const ACCESS = "access-secret-one"
 const ROOM = "owner-1"
@@ -97,28 +96,28 @@ async function fakeDrop(t, { room } = {}) {
   }
 }
 
-function reader(t, site, options = {}) {
-  const root = mkdtempSync(join(tmpdir(), "everyplace-drop-room-"))
-  t.after(() => rmSync(root, { recursive: true, force: true }))
-  const where = { data: join(root, "data") }
-  saveTokens(where, {
+/** A reader for `site` that joins rooms through ViteHub Realtime, as link serve runs it, stopped when the test ends. */
+async function reader(t, site, options = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "everyplace-connect-room-"))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  connectState(dir).save({
     origin: site.origin, resource: `${site.origin}/api/agent/feed`, clientId: "client-1", tokenEndpoint: `${site.origin}/token`,
     accessToken: ACCESS, refreshToken: "refresh-secret-one", expiresAt: Date.now() + 3600_000,
   })
   const logs = []
   const delivered = []
-  const wake = async event => {
+  const send = async event => {
     delivered.push(event.id)
     return options.handle?.(event) ?? { status: "delivered", via: "t3", session: "t3:thr" }
   }
-  return drop(["enable"], { where, log: () => {} }).then(() => {
-    const feed = startDropFeed({
-      where, machine: "test-machine", thumbprint: "machine-thumbprint-one", logger: { info: entry => logs.push(entry) },
-      handlers: { comment: wake }, idleMs: 20, gapMs: 10, backoffMs: 100, ...options,
-    })
-    t.after(() => feed.stop())
-    return { feed, logs, delivered }
+  const host = { find: async () => true, send, start: async () => ({ status: "failed" }), turnEnded: async () => true }
+  const { handle: _handle, ...timings } = options
+  const feed = startConnect({
+    dir, host, joinRoom, label: "test-machine", logger: { info: entry => logs.push(entry) },
+    idleMs: 20, gapMs: 10, backoffMs: 100, ...timings,
   })
+  t.after(() => feed.stop())
+  return { feed, logs, delivered }
 }
 
 const event = (seq, id) => ({ seq, id, kind: "comment", dropId: "drop-1", version: 2, messageId: "m1", session: "t3:thr", createdAt: new Date().toISOString() })
@@ -137,7 +136,7 @@ test("with the room open, an idle computer reads nothing, and a notice brings on
   const [join] = site.joins
   assert.equal(join.path, `/_vitehub/realtime/agent/${ROOM}`)
   assert.equal(join.auth, `Bearer ${ACCESS}`)
-  assert.deepEqual(Object.keys(join.query), ["machine", "id", "notices"])
+  assert.deepEqual(Object.keys(join.query).sort(), ["id", "machine", "notices"])
   assert.equal(join.query.machine, "test-machine")
 
   const idleFrom = Date.now()
@@ -187,7 +186,7 @@ test("a room that refuses the socket three times is left alone for a while, and 
   await until(() => site.joins.length === 3)
   await sleep(400)
   assert.equal(site.joins.length, 3)
-  assert.ok(logs.some(entry => entry.dropFeed.event === "room_failed"))
+  assert.ok(logs.some(entry => entry.connect.event === "room_failed"))
   assert.ok(site.reads.every(read => read.wait === "50"))
   await until(() => site.joins.length > 3)
 })

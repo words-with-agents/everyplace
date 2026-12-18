@@ -32,7 +32,7 @@ const SCRIPTS = {
 }
 
 function place(t, bins = SCRIPTS) {
-  const root = mkdtempSync(join(tmpdir(), "everyplace-drop-start-"))
+  const root = mkdtempSync(join(tmpdir(), "everyplace-connect-start-"))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const bin = join(root, "bin")
   const project = join(root, "project")

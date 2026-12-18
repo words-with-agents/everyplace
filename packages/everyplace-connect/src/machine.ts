@@ -10,7 +10,7 @@ import {
   AckResponseSchema,
   FEED_PAGE,
   FEED_PATH,
-  FeedResponseSchema,
+  FeedEventSchema,
   LISTENER_HEADER,
   MAX_WAIT_SECONDS,
   RESEND_MS,
@@ -38,6 +38,9 @@ const STEADY_MS = 30_000
 const retryable = (status: number) => status >= 500 || status === 408 || status === 429
 // These go into an agent's prompt. Whoever runs the app writes them, so they must be plain ids, never a sentence.
 const PROMPT_IDS = ["dropId", "messageId", "questionId", "actionId"] as const
+// Events are checked one by one, so one the app got wrong is refused without holding up the rest of the page.
+const PageSchema = v.object({ events: v.array(v.unknown()), cursor: v.number() })
+
 const plain = (event: FeedEvent) =>
   Number.isInteger(event.version) && PROMPT_IDS.every((name) => event[name] === undefined || /^[\p{L}\p{N}_.:-]{1,100}$/u.test(event[name]))
 
@@ -620,18 +623,20 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
     sentStarts = starts
     roomId = res.headers.get(ROOM_HEADER)
     syncRoom()
-    const page = res.status === 204 ? null : v.parse(FeedResponseSchema, await res.json())
+    const page = res.status === 204 ? null : v.parse(PageSchema, await res.json())
     checkConnection()
     record({ lastPollAt: new Date(now()).toISOString(), error: null })
     // The app sends an unacknowledged event again after a minute, whether or not this turn gets to the end.
     if (page?.events.length) recheckAt = now() + recheckMs
     if (page) {
-      for (const event of page.events) {
+      for (const raw of page.events) {
         // A read or an earlier wake may have outlasted the permission to dispatch.
         checkConnection()
         const latest = readJson<Settings>(app.settings)
         if (signal.aborted || !latest?.enabled) return idleMs
-        await handle(event, send, signIn, latest)
+        const event = v.safeParse(FeedEventSchema, raw)
+        if (event.success) await handle(event.output, send, signIn, latest)
+        else await refuse(raw, send)
       }
       cursor = Math.max(cursor, page.cursor)
       if (page.events.length >= FEED_PAGE) dirty = true
@@ -683,6 +688,14 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
     const res = await acknowledge(ack, send)
     await res.body?.cancel()
     note({ event: "acknowledged", id: event.id, kind: event.kind, status: ack.status, http: res.status })
+  }
+
+  /** Acknowledges an event that isn't one as failed, so the app stops sending it. One with no id can't be answered. */
+  async function refuse(raw: unknown, send: Send) {
+    const id = (raw as { id?: unknown } | null)?.id
+    if (typeof id !== "string") return note({ event: "malformed" })
+    await (await acknowledge({ id, status: "failed" }, send)).body?.cancel()
+    note({ event: "acknowledged", id, status: "failed" })
   }
 
   /** Queues a wake that waits for a busy session, and keeps a delivered wake's turn until the app hears that it ended. */
@@ -803,7 +816,7 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
   /** Tells the app this computer stopped reading, with the reason when it stopped on its own. */
   async function goodbye(reason?: HaltReason) {
     closeRoom()
-    const signedIn = tokens ?? state.tokens(origin)
+    const signedIn = state.tokens(origin) ?? tokens
     if (!polledWith || !signedIn || account(signedIn) !== account(polledWith)) return
     polledWith = undefined
     try {

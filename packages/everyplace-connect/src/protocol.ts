@@ -103,6 +103,6 @@ export type FeedEvent = v.InferOutput<typeof FeedEventSchema>
 export const FeedResponseSchema = v.object({ events: v.array(FeedEventSchema), cursor: v.number() })
 export type FeedResponse = v.InferOutput<typeof FeedResponseSchema>
 
-/** What a room pushes to a machine: read the feed, an event with this id waits. */
-export const RoomNoticeSchema = v.object({ type: v.literal("feed"), id: v.string() })
+/** What a room pushes to a machine: read the feed, an event with this id waits. Drop before this package sends no id. */
+export const RoomNoticeSchema = v.object({ type: v.literal("feed"), id: v.optional(v.string()) })
 export type RoomNotice = v.InferOutput<typeof RoomNoticeSchema>
