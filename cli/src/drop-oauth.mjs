@@ -75,9 +75,10 @@ async function discover(origin) {
 }
 
 /** Posts a token request. `refused` tells a revoked sign-in from an outage. */
-async function tokenRequest(endpoint, form) {
+async function tokenRequest(endpoint, form, signal) {
   const res = await fetch(endpoint, {
     method: "POST",
+    signal,
     redirect: "error",
     headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
     body: new URLSearchParams(form),
@@ -94,9 +95,9 @@ const issued = (tokens, body, now) => ({
   ...tokens, accessToken: body.access_token, refreshToken: body.refresh_token ?? tokens.refreshToken, expiresAt: now + body.expires_in * 1000,
 })
 
-/** Swaps the refresh token for a new access token for the same resource. The reader saves them if the sign-in is still current. */
-export async function refresh(tokens, now = Date.now()) {
-  const body = await tokenRequest(tokens.tokenEndpoint, { grant_type: "refresh_token", refresh_token: tokens.refreshToken, client_id: tokens.clientId, resource: tokens.resource })
+/** Swaps the refresh token for a new access token for the same resource. The reader saves them if the sign-in is still current. `signal` ends the request when the reader stops. */
+export async function refresh(tokens, now = Date.now(), signal) {
+  const body = await tokenRequest(tokens.tokenEndpoint, { grant_type: "refresh_token", refresh_token: tokens.refreshToken, client_id: tokens.clientId, resource: tokens.resource }, signal)
   return issued(tokens, body, now)
 }
 

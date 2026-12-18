@@ -35,16 +35,6 @@ function setup(t: TestContext) {
   return { root, home, from, store: join(data, "workspace"), dir: join(data, "sidecars") }
 }
 
-test("sync can still read an existing Loadout sidecar index", t => {
-  const { home, from, store, dir } = setup(t)
-  importSidecars({ from, dir, home, store })
-  renameSync(join(dir, "pdf", ".everyplace-sidecars.json"), join(dir, "pdf", ".loadout-sidecars.json"))
-  assert.deepEqual(importSidecars({ from, dir, home, store }).refused, [])
-  const report = apply({ items: [skill()], store, home, sidecars: dir })
-  assert.deepEqual(report.conflicts, [])
-  assert.deepEqual(readFileSync(join(store, "skills/pdf/assets/logo.png")), PNG)
-})
-
 test("keeps a skill's full folder beside a matching published SKILL.md, without following links", (t) => {
   const { root, home, from, store, dir } = setup(t)
   const imported = importSidecars({ from, dir, home, store })
@@ -69,15 +59,15 @@ test("keeps a skill's full folder beside a matching published SKILL.md, without 
   assert.deepEqual([again.written, again.kept, again.conflicts], [[], [], []])
 })
 
-function loadoutInstall(t: TestContext, withDependencies = false) {
+function olderInstall(t: TestContext, withDependencies = false) {
   const paths = setup(t)
   const { home, from, store, dir } = paths
   if (withDependencies) writeFileSync(join(from, "pdf/scripts/package.json"), "{}")
   importSidecars(paths)
   apply({ items: [skill()], store, home, sidecars: dir })
-  // Loadout recorded only file hashes and links, even for skills with required attachments.
-  const current = join(store, ".everyplace-manifest.json")
-  const { files, links } = JSON.parse(readFileSync(current, "utf8"))
+  // Older versions recorded only file hashes and links, even for skills with required attachments.
+  const manifest = join(store, ".everyplace-manifest.json")
+  const { files, links } = JSON.parse(readFileSync(manifest, "utf8"))
   const index = join(dir, "pdf/.everyplace-sidecars.json")
   if (withDependencies) {
     const dependency = "scripts/node_modules/dep.json"
@@ -90,16 +80,13 @@ function loadoutInstall(t: TestContext, withDependencies = false) {
     files[`skills/pdf/${dependency}`] = kept.files[dependency].hash
     writeFileSync(index, JSON.stringify(kept))
   }
-  const manifest = join(store, ".loadout-manifest.json")
   writeFileSync(manifest, JSON.stringify({ files, links }))
-  rmSync(current)
-  renameSync(index, join(dir, "pdf/.loadout-sidecars.json"))
   const sync = (source: string) => apply({ items: [{ ...skill(), source }], store, home, sidecars: dir })
   return { paths, sync, manifest }
 }
 
-test("the filtered digest keeps working Loadout Node skill links until refresh", t => {
-  const { paths, sync, manifest } = loadoutInstall(t, true)
+test("the filtered digest keeps working older Node skill links until refresh", t => {
+  const { paths, sync, manifest } = olderInstall(t, true)
   const source = required(["assets/logo.png", "scripts/fill.sh", "scripts/package.json"])
   const links = [".agents", ".claude"].map(agent => join(paths.home, agent, "skills/pdf"))
   const dependency = "scripts/node_modules/dep.json"
@@ -121,7 +108,7 @@ test("the filtered digest keeps working Loadout Node skill links until refresh",
 })
 
 test("the filtered digest neither recreates missing links nor keeps incomplete Node skill links", t => {
-  const { paths, sync } = loadoutInstall(t, true)
+  const { paths, sync } = olderInstall(t, true)
   const source = required(["assets/logo.png", "scripts/fill.sh", "scripts/package.json"])
   const missing = join(paths.home, ".claude/skills/pdf")
   const remaining = join(paths.home, ".agents/skills/pdf")
@@ -135,8 +122,8 @@ test("the filtered digest neither recreates missing links nor keeps incomplete N
   assert.ok(!existsSync(remaining))
 })
 
-test("a pending Loadout re-export preserves both existing links across retries", t => {
-  const { paths, sync } = loadoutInstall(t)
+test("a pending older re-export preserves both existing links across retries", t => {
+  const { paths, sync } = olderInstall(t)
   for (let attempt = 0; attempt < 2; attempt++) {
     const report = sync("file:skillrc-local")
     assert.match(report.conflicts[0], /re-export/)
@@ -149,8 +136,8 @@ test("a pending Loadout re-export preserves both existing links across retries",
   }
 })
 
-test("a re-export validates the Loadout index and adopts its digest without reinstalling", t => {
-  const { paths, sync, manifest } = loadoutInstall(t)
+test("a re-export validates the older index and adopts its digest without reinstalling", t => {
+  const { paths, sync, manifest } = olderInstall(t)
   for (let attempt = 0; attempt < 2; attempt++) {
     const report = sync(required())
     assert.deepEqual([report.conflicts, report.written, report.linked, report.removed], [[], [], [], []])
@@ -158,12 +145,10 @@ test("a re-export validates the Loadout index and adopts its digest without rein
     const again = importSidecars(paths)
     assert.deepEqual([again.refused, again.imported], [[], []])
   }
-  assert.ok(!existsSync(join(paths.store, ".everyplace-manifest.json")))
-  assert.ok(!existsSync(join(paths.dir, "pdf/.everyplace-sidecars.json")))
 })
 
-test("a conflict never recreates missing links or exposes an incomplete Loadout installation", t => {
-  const { paths, sync } = loadoutInstall(t)
+test("a conflict never recreates missing links or exposes an incomplete older installation", t => {
+  const { paths, sync } = olderInstall(t)
   const removed = join(paths.home, ".claude/skills/pdf")
   const remaining = join(paths.home, ".agents/skills/pdf")
   rmSync(removed)
@@ -202,7 +187,7 @@ test("a newly required attachment that was never installed removes existing skil
 })
 
 test("a blocked update retains links to the previously validated file list", t => {
-  const { paths, sync } = loadoutInstall(t)
+  const { paths, sync } = olderInstall(t)
   assert.deepEqual(sync(required()).conflicts, [])
   const report = sync(required(["other.sh"]))
   assert.match(report.conflicts[0], /required file list/)
@@ -210,20 +195,20 @@ test("a blocked update retains links to the previously validated file list", t =
   assert.ok(lstatSync(join(paths.home, ".agents/skills/pdf")).isSymbolicLink())
 })
 
-test("a broken Everyplace index cannot fall back to Loadout or follow an index link", t => {
-  const { paths, sync } = loadoutInstall(t)
+test("a broken index is unreadable and an index link is not followed", t => {
+  const { paths, sync } = olderInstall(t)
   const current = join(paths.dir, "pdf/.everyplace-sidecars.json")
   writeFileSync(current, "{")
   assert.match(sync(required()).conflicts[0], /unreadable/)
   rmSync(current)
-  symlinkSync(".loadout-sidecars.json", current)
+  symlinkSync("elsewhere.json", current)
   assert.match(sync(required()).conflicts[0], /unreadable/)
   assert.equal(importSidecars(paths).refused.length, 1)
 })
 
-test("a source skill cannot supply its own Loadout index", t => {
+test("a source skill cannot supply its own index", t => {
   const paths = setup(t)
-  writeFileSync(join(paths.from, "pdf/.loadout-sidecars.json"), "{}")
+  writeFileSync(join(paths.from, "pdf/.everyplace-sidecars.json"), "{}")
   assert.match(importSidecars(paths).refused[0].reason, /reserved/)
 })
 
@@ -648,7 +633,7 @@ function useSsh(t: TestContext, ssh: string) {
 test("pair fetches only missing private attachments from a trusted SSH source in the same workspace", async t => {
   const { root, home, from, store, dir } = setup(t)
   const data = join(store, "..")
-  const config = { server: "https://loadout.wordswithagents.com", workspaceId: "ws_test", machineId: "mc_source", token: "source-token" }
+  const config = { server: "https://everyplace.dev", workspaceId: "ws_test", machineId: "mc_source", token: "source-token" }
   const items = [{ ...skill(), source: required() }]
   importSidecars({ from, dir, home, store })
   apply({ items, home, store, sidecars: dir })

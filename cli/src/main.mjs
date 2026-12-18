@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process"
 import { randomUUID } from "node:crypto"
-import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, rmdirSync, statfsSync, writeFileSync, renameSync, unlinkSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, statfsSync, writeFileSync, renameSync, unlinkSync } from "node:fs"
 import { freemem, homedir, hostname } from "node:os"
 import { basename, join, resolve } from "node:path"
 import { createInterface } from "node:readline/promises"
@@ -9,7 +9,6 @@ import { fileURLToPath } from "node:url"
 import { parseArgs, promisify } from "node:util"
 import { HOSTED_ORIGIN, pairingOrigin } from "./origin.mjs"
 
-const UNPAIRED = ".unpaired"
 const HELP = `everyplace: your Everyplace skills, scripts, instructions and connections on this computer
 
   everyplace antigravity add --name <name> [--dry-run] -- /path/to/command [args...]  register one local MCP server
@@ -127,19 +126,12 @@ beside each published SKILL.md that matches. They are never uploaded.
 Scripts are saved as plain files and never run. Existing files and skills are never overwritten.`
 
 export function paths(env = process.env) {
-  const testHome = env.EVERYPLACE_TEST_HOME || env.LOADOUT_TEST_HOME
+  const testHome = env.EVERYPLACE_TEST_HOME
   const home = testHome || homedir()
   const base = env.XDG_DATA_HOME || join(home, ".local", "share")
-  const legacy = join(base, "loadout")
-  const current = join(base, "everyplace")
-  // Keep the original data directory so existing skill links still point at the synced files.
-  const hasLocalData = dir => ["usage/usage.db", "usage/inbox", "antigravity"].some(path => existsSync(join(dir, path)))
-  const useLegacy = !existsSync(join(current, "config.json")) &&
-    (existsSync(join(legacy, "config.json")) || existsSync(join(legacy, UNPAIRED)) || (!hasLocalData(current) && hasLocalData(legacy)))
-  const data = env.EVERYPLACE_HOME || env.LOADOUT_HOME || (useLegacy ? legacy : current)
-  const legacyMarker = join(legacy, UNPAIRED)
+  const data = env.EVERYPLACE_HOME || join(base, "everyplace")
   // A test home keeps every agent's folder inside it, whatever moves them on this computer.
-  return { home, agentEnv: testHome ? {} : env, data, skillAuditor: env.EVERYPLACE_SKILL_AUDITOR, legacy: resolve(data) === resolve(legacy), staleMarker: resolve(data) === resolve(current) ? legacyMarker : null,
+  return { home, agentEnv: testHome ? {} : env, data, skillAuditor: env.EVERYPLACE_SKILL_AUDITOR,
     config: join(data, "config.json"), adopted: join(data, "adopted-links.json"), store: join(data, "workspace"), sidecars: join(data, "sidecars"), teleproxyUsage: join(data, "usage", "teleproxy.db") }
 }
 
@@ -498,7 +490,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
   if (argv[0] === "link") {
     const { link } = await import("./link.mjs")
     const where = paths(env)
-    const siteOrigin = pairingOrigin(env.EVERYPLACE_SERVER || env.LOADOUT_SERVER || readConfig(where.config)?.server || HOSTED_ORIGIN)
+    const siteOrigin = pairingOrigin(env.EVERYPLACE_SERVER || readConfig(where.config)?.server || HOSTED_ORIGIN)
     return link(argv.slice(1), { where, env, siteOrigin, log })
   }
   if (argv[0] === "drop") {
@@ -650,8 +642,8 @@ export async function main(argv, { env = process.env, log = console.log, input =
     throw new Error("Use --usage-days 30 or 90 with sync --share-usage.")
   const where = paths(env)
 
-  const poolKey = env.EVERYPLACE_POOL_KEY_FILE || env.LOADOUT_POOL_KEY_FILE
-  const keyFile = env.EVERYPLACE_TELEPROXY_KEY_FILE || env.LOADOUT_TELEPROXY_KEY_FILE || poolKey
+  const poolKey = env.EVERYPLACE_POOL_KEY_FILE
+  const keyFile = env.EVERYPLACE_TELEPROXY_KEY_FILE || poolKey
   if (!command || values.help) {
     log(HELP)
     if (poolKey) log("  everyplace pool login <claude|codex>                         add an account on this computer")
@@ -851,7 +843,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
     if (existsSync(where.config)) {
       throw new Error("Already paired. Run everyplace unpair before switching profiles.")
     }
-    const server = values.server || env.EVERYPLACE_SERVER || env.LOADOUT_SERVER || HOSTED_ORIGIN
+    const server = values.server || env.EVERYPLACE_SERVER || HOSTED_ORIGIN
     let code = arg
     if (!code) {
       const rl = createInterface({ input, output })
@@ -904,16 +896,8 @@ export async function main(argv, { env = process.env, log = console.log, input =
       log(`Local skill files kept in ${backup}`)
     }
     restoreAdopted(where.adopted, log)
-    if (where.legacy) mkdirSync(join(where.data, UNPAIRED), { recursive: true, mode: 0o700 })
     syncSettings(where, config, "disable")
     forgetLimitations(where, config, () => unlinkSync(where.config))
-    if (where.staleMarker && existsSync(where.staleMarker)) {
-      try {
-        rmdirSync(where.staleMarker)
-      } catch {
-        log("Warning: could not clear the legacy marker. The loadout directory may become the default again.")
-      }
-    }
     log(`Disconnected from ${config.workspaceName}.`)
     return 0
   }
