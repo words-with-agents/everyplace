@@ -1,11 +1,13 @@
 import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { once } from "node:events"
 import { createServer, request } from "node:http"
+import { connect as connectTcp } from "node:net"
 import { hostname, tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
-import { connectPage } from "../cli/src/link-connect.mjs"
+import { connectPage, peerUid } from "../cli/src/link-connect.mjs"
 import { dropMethods, PENDING_MS } from "../cli/src/link-drop.mjs"
 import { startLink } from "../cli/src/link.mjs"
 import { dropFiles, saveTokens } from "../cli/src/drop-oauth.mjs"
@@ -285,7 +287,7 @@ async function servedPage(t) {
     const shown = await hit(port, { path: `/drop/connect?origin=${encodeURIComponent(origin)}` })
     return { ...shown, token: shown.text.match(/name="token" value="([^"]+)"/)?.[1], replace: shown.text.match(/name="replace" value="([^"]+)"/)?.[1] }
   }
-  const post = (fields, headers = self) => hit(port, { method: "POST", path: "/drop/connect", headers, body: new URLSearchParams(fields).toString() })
+  const post = (fields, headers = self) => hit(port, { method: "POST", path: "/drop/connect", headers, body: new URLSearchParams({ trust: "1", ...fields }).toString() })
   return { env, where, served, port, self, ask, post }
 }
 
@@ -343,7 +345,7 @@ test("the loopback page answers only this computer at its own address, and sets 
   const csp = shown.headers["content-security-policy"]
   assert.match(csp, /^default-src 'none'; style-src 'sha256-[^']+'; form-action 'self' https:\/\/drop\.vitehub\.dev; frame-ancestors 'none'; base-uri 'none'$/)
   assert.equal(shown.headers["x-frame-options"], "DENY")
-  assert.equal(shown.headers["referrer-policy"], "no-referrer")
+  assert.equal(shown.headers["referrer-policy"], "same-origin")
   assert.doesNotMatch(shown.text, /<script|<link|<img|src=|This is not the usual Drop/)
 })
 
@@ -401,4 +403,101 @@ test("the loopback page asks before replacing another Drop, and its callback tak
   assert.equal(JSON.parse(read(dropFiles(where).token)).origin, old.origin, "the old connection stays")
   assert.equal((await hit(port, { path: back.pathname + back.search })).status, 400, "the sign-in is spent")
   assert.equal(read(dropFiles(where).config), undefined)
+})
+
+test("a malformed address, a bad body or a dropped request gets an answer, and the page keeps listening", async t => {
+  const { port, ask, post } = await servedPage(t)
+  for (const path of ["//", "//x", "///drop/connect", "/drop/connect?origin=%E0%A4%A", "/%zz", "/drop/callback?state=%zz&code=%"]) {
+    const answered = await hit(port, { path })
+    assert.ok(answered.status >= 400 && answered.status < 500, `${path} answered ${answered.status}`)
+  }
+  assert.equal((await post({ token: "%zz.%%" })).status, 403, "a token that is not one")
+  assert.equal((await hit(port, { method: "POST", path: "/drop/connect", body: "x".repeat(10_000) }).catch(() => "reset")), "reset", "a body over the cap is cut")
+  const dropped = connectTcp(port, "127.0.0.1")
+  await once(dropped, "connect")
+  dropped.end(`POST /drop/connect HTTP/1.1\r\nhost: 127.0.0.1:${port}\r\ncontent-length: 100\r\n\r\ntoken=`)
+  dropped.destroy()
+  await new Promise(resolve => setTimeout(resolve, 50))
+  assert.equal((await ask("https://drop.example")).status, 200, "still listening")
+})
+
+test("the loopback page answers only the person who runs Everyplace, on every route", async t => {
+  const { where } = machine(t)
+  const self = { origin: "http://127.0.0.1:4000", "sec-fetch-site": "same-origin", host: "127.0.0.1:4000" }
+  const seen = []
+  const as = uid => connectPage({ where, port: 4000, machine: "m", logger, uid: 501, peerUid: async (ports) => { seen.push(ports); return uid } })
+  const requests = [
+    { method: "GET", url: "/drop/connect?origin=https%3A%2F%2Fdrop.example", headers: { host: "127.0.0.1:4000" } },
+    { method: "POST", url: "/drop/connect", headers: self, body: "trust=1&token=x" },
+    { method: "GET", url: "/drop/callback?state=s&code=c", headers: { host: "127.0.0.1:4000" } },
+  ]
+  for (const uid of [0, 502, undefined, null]) {
+    for (const request of requests) {
+      const answered = await as(uid)({ ...request, peer: "127.0.0.1", peerPort: 51000 })
+      assert.equal(answered.status, 403, `${request.method} ${request.url} from uid ${uid}`)
+      assert.doesNotMatch(answered.body, /name="token"/)
+    }
+  }
+  assert.match((await as(null)({ ...requests[0], peer: "127.0.0.1", peerPort: 51000 })).body, /everyplace drop connect/, "a system with no lookup says what to do instead")
+  assert.deepEqual(seen[0], { clientPort: 51000, serverPort: 4000 })
+  assert.equal((await as(501)({ ...requests[0], peer: "127.0.0.1", peerPort: 51000 })).status, 200)
+  assert.equal((await as(501)({ ...requests[2], peer: "127.0.0.1", peerPort: 51000 })).status, 400, "the same person reaches the callback")
+})
+
+test("on Linux the owner of a loopback connection comes from the kernel's socket table", { skip: process.platform !== "linux" }, async t => {
+  const server = createServer((req, res) => res.end())
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve))
+  const client = connectTcp(server.address().port, "127.0.0.1")
+  t.after(() => new Promise(resolve => {
+    client.destroy()
+    server.closeAllConnections()
+    server.close(resolve)
+  }))
+  await once(client, "connect")
+  assert.equal(await peerUid({ clientPort: client.localPort, serverPort: server.address().port }), process.getuid())
+  assert.equal(await peerUid({ clientPort: server.address().port, serverPort: client.localPort }), process.getuid(), "the server's own end is found the other way round only")
+  assert.equal(await peerUid({ clientPort: client.localPort, serverPort: client.localPort }), undefined)
+})
+
+test("a form a real browser sends connects, and one with Origin null does not", async t => {
+  const drop = await fakeDrop(t)
+  const { port, ask, post } = await servedPage(t)
+  const shown = await ask(drop.origin)
+  assert.equal(shown.headers["referrer-policy"], "same-origin", "the page's own form keeps its Origin")
+  assert.equal((await post({ token: shown.token }, { origin: "null", "sec-fetch-site": "same-origin" })).status, 403)
+  const browser = { origin: `http://127.0.0.1:${port}`, "sec-fetch-site": "same-origin", "sec-fetch-mode": "navigate", "sec-fetch-dest": "document", referer: `http://127.0.0.1:${port}/drop/connect?origin=${encodeURIComponent(drop.origin)}` }
+  assert.equal((await post({ token: shown.token }, browser)).status, 303)
+})
+
+test("other sites opening the page many times do not spend the token the person was shown", async t => {
+  const drop = await fakeDrop(t)
+  const { ask, post } = await servedPage(t)
+  const shown = await ask(drop.origin)
+  for (let i = 0; i < 100; i++) await ask("https://evil.example")
+  assert.equal((await post({ token: shown.token })).status, 303)
+})
+
+test("Connect needs the person to tick that they trust the Drop, and a POST without it keeps the token", async t => {
+  const drop = await fakeDrop(t)
+  const { self, port, ask, post } = await servedPage(t)
+  const shown = await ask(drop.origin)
+  assert.match(shown.text, /<input type="checkbox" name="trust" value="1" required>/)
+  const untrusted = await hit(port, { method: "POST", path: "/drop/connect", headers: self, body: new URLSearchParams({ token: shown.token }).toString() })
+  assert.equal(untrusted.status, 400)
+  assert.equal(drop.seen.register.length, 0)
+  assert.equal((await post({ token: shown.token })).status, 303, "the same page still connects once ticked")
+})
+
+test("serve says so when another program holds the page's port, and warns against connecting from it", async t => {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-drop-port-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const squatter = createServer((req, res) => res.end())
+  await new Promise(resolve => squatter.listen(0, "127.0.0.1", resolve))
+  t.after(() => new Promise(resolve => squatter.close(resolve)))
+  const { env, where } = fixtures(root)
+  const said = []
+  const served = await startLink({ where, env, siteOrigin: SITE, logger, port: await freePort(), tailscale: false, connectPort: squatter.address().port, say: line => said.push(line) })
+  t.after(() => served.close())
+  assert.equal(served.connectPort, undefined)
+  assert.match(said.join("\n"), /is taken by another program.*Don't connect from it/)
 })

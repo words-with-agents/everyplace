@@ -184,7 +184,8 @@ export async function startLink({ where, env, siteOrigin, logger, port = DEFAULT
     chmodSync(control, 0o600)
     if (connectPort !== undefined) page = await listenConnectPage({ where, port: connectPort, machine: hostname().slice(0, 80), logger }).catch((error) => {
       if (error.code !== "EADDRINUSE") throw error
-      say(`Port ${connectPort} is taken, so the page that connects this computer to Drop is off. Pick another with --connect-port.`)
+      logger.warn({ dropConnect: { event: "page_port_taken" } })
+      say(`Port ${connectPort} is taken by another program, so Everyplace's page for Drop's This computer button is off, and that button would open the other program's page instead. Don't connect from it: free the port and restart serve, or connect with everyplace drop connect.`)
     })
     if (tunnel) tunnelling = startTunnel((await endpoint.listen({ exposure: "public", host: "127.0.0.1", port: publicPort })).origin)
   } catch (error) {
