@@ -3,6 +3,7 @@
 import { formatTimeAgo } from "@vueuse/core"
 import { describeStatus, networkAccessNote, routeName, statusDot } from "../../../utils/link-status"
 import type { MachineView } from "../../../composables/useLinkMachines"
+import LinkApps from "./LinkApps.vue"
 import LinkFailureNote from "./LinkFailureNote.vue"
 
 defineEmits<{ trace: [traceId: string] }>()
@@ -94,6 +95,7 @@ async function confirmForget() {
           <dt class="text-muted">Scopes</dt>
           <dd class="flex gap-1"><UiBadge v-for="scope in machine.scopes" :key="scope" :label="scope" size="sm" /></dd>
         </dl>
+        <LinkApps v-if="!forDrop" :machine="machine" />
       </li>
     </ul>
 

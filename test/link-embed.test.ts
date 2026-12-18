@@ -3,12 +3,11 @@ import { readFileSync } from "node:fs"
 import { test } from "node:test"
 import { transformSync } from "esbuild"
 import * as vue from "vue"
-import { compileScript, parse } from "vue/compiler-sfc"
-import * as serverRenderer from "vue/server-renderer"
 import * as linkResume from "../app/utils/link-resume.ts"
 import * as linkStatus from "../app/utils/link-status.ts"
 import * as transcript from "../app/utils/link-transcript.ts"
 import * as linkEmbed from "../shared/link-embed.ts"
+import { component, render } from "./vue-sfc.ts"
 
 Object.assign(globalThis, { defineNuxtConfig: (config: unknown) => config })
 const { default: config } = await import("../nuxt.config.ts") as { default: { routeRules: Record<string, { headers?: Record<string, string> }>, runtimeConfig: { public: { linkEmbedOrigins: string } } } }
@@ -24,26 +23,6 @@ test("only the embed route may be framed, and only by the configured Drop origin
   assert.equal(config.routeRules[linkEmbed.LINK_EMBED_PATH], undefined, "no route rule sends x-frame-options to the embed")
   assert.ok(Object.keys(config.routeRules).every(path => !path.includes("*") || !linkEmbed.LINK_EMBED_PATH.startsWith(path.replace(/\*.*$/, ""))))
 })
-
-const stub = (name: string) => ({ inheritAttrs: false, props: ["target", "embedded"], render(this: { target?: { sessionId: string } }) { return vue.h("div", { "data-stub": name, "data-target": this.target?.sessionId }) } })
-const ui = (tag: string) => ({ render() { return vue.h(tag) } })
-
-function component(filename: string, globals: Record<string, unknown>, modules: Record<string, unknown>, inlineTemplate = true): unknown {
-  const source = readFileSync(new URL(`../app/components/everyplace/${filename}`, import.meta.url), "utf8")
-  const script = compileScript(parse(source, { filename }).descriptor, { id: filename, inlineTemplate, templateOptions: { ssr: true } })
-  const { code } = transformSync(`import { computed, ref, toRef, watch, onMounted, useTemplateRef } from "vue";\n${script.content}`, { loader: "ts", format: "cjs" })
-  const module = { exports: {} as { default?: unknown } }
-  const load = (name: string) => name === "vue" ? vue : name === "vue/server-renderer" ? serverRenderer : modules[name] ?? (name.endsWith(".vue") ? stub(name) : {})
-  new Function("require", "module", ...Object.keys(globals), code)(load, module, ...Object.values(globals))
-  return module.exports.default
-}
-
-async function render(root: unknown) {
-  const app = vue.createSSRApp(root as vue.Component)
-  app.config.warnHandler = () => {}
-  for (const [name, tag] of [["UiInput", "input"], ["UiButton", "button"], ["UiSkeleton", "span"], ["UiCopyButton", "button"]] as const) app.component(name, ui(tag))
-  return serverRenderer.renderToString(app)
-}
 
 const machine = { id: "m1", label: "Studio", scopes: ["read"], status: { state: "open" }, lastAnsweredAt: null, expiresAt: 0 }
 const listed = { id: "claude:abc", tool: "claude", title: "Fix the build", folder: "/work/demo", lastActivity: 0 }
