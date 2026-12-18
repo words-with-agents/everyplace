@@ -16,6 +16,18 @@ export function managedConfig(env) {
   return { baseDomain, cloudflare: { accountId, zoneId, apiToken, ...(env.EVERYPLACE_LINK_CF_API_URL && { baseUrl: env.EVERYPLACE_LINK_CF_API_URL }) } }
 }
 
+/**
+ * The user's own hostname and connector token, when set. Both or neither: one without the other is an
+ * error that names the missing variable. With both, no allocator and no Cloudflare API are involved.
+ */
+export function ownTunnel(env) {
+  const [hostname, connectorToken] = [env.EVERYPLACE_LINK_TUNNEL_HOSTNAME, env.EVERYPLACE_LINK_TUNNEL_TOKEN]
+  if (!hostname && !connectorToken) return null
+  if (!hostname) throw new Error("--tunnel managed needs EVERYPLACE_LINK_TUNNEL_HOSTNAME when EVERYPLACE_LINK_TUNNEL_TOKEN is set.")
+  if (!connectorToken) throw new Error("--tunnel managed needs EVERYPLACE_LINK_TUNNEL_TOKEN when EVERYPLACE_LINK_TUNNEL_HOSTNAME is set.")
+  return { hostname, connectorToken }
+}
+
 const allocatorFor = async (dir, env, recorder) => {
   const config = managedConfig(env)
   const store = await fileTunnelStore(join(dir, "tunnels.json"))
@@ -24,12 +36,15 @@ const allocatorFor = async (dir, env, recorder) => {
 
 /**
  * The route a `--tunnel` mode publishes the public listener through. A managed tunnel is provisioned
- * here, on every start: the allocation is reused, and its connector token is never stored.
+ * here, on every start: the allocation is reused, and its connector token is never stored. A user's
+ * own hostname and connector token skip the allocator and the Cloudflare API.
  * `options` carries `probe`, `readyTimeoutMs` and `backoff` through to fleetlink.
  */
 export async function tunnelRoute(mode, { dir, env, recorder, origin, machineId, options = {} }) {
   const cloudflared = async () => (await ensureCloudflared({ dir })).path
   if (mode === "quick") return quickTunnelRoute({ cloudflared, ...options })
+  const own = ownTunnel(env)
+  if (own) return managedTunnelRoute({ cloudflared, ...own, origin, ...options })
   const { allocator } = await allocatorFor(dir, env, recorder)
   const { hostname, connectorToken } = await allocator.provision({ owner: OWNER, machineId, origin })
   return managedTunnelRoute({ cloudflared, hostname, connectorToken, origin, ...options })
@@ -37,6 +52,7 @@ export async function tunnelRoute(mode, { dir, env, recorder, origin, machineId,
 
 /** Deletes every managed tunnel and DNS record this machine holds. Returns the hostnames it released. */
 export async function releaseTunnels({ dir, env }) {
+  if (ownTunnel(env)) return []
   const { store, allocator } = await allocatorFor(dir, env)
   const released = []
   for (const row of await store.list()) {

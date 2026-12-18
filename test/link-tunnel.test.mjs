@@ -12,6 +12,7 @@ import { redeemPairing } from "fleetlink/pairing"
 import { probeEndpoint, ROUTE_IDS, tunnelRoute } from "fleetlink/routes"
 import { connect } from "fleetlink/stream"
 import { startLink } from "../cli/src/link.mjs"
+import { tunnelRoute as publishTunnel } from "../cli/src/link-tunnel.mjs"
 import { SITE, cli, fixtures, freePort, linkCommand, pairDevice, run, until } from "./link-fixtures.mjs"
 
 // `link serve --tunnel`: fake cloudflared and tailscale on PATH, a fake Cloudflare API, and the
@@ -248,4 +249,48 @@ test("the private listener answers its published Tailscale name and refuses any 
   assert.deepEqual(served.endpoints().map(endpoint => endpoint.httpUrl), [`http://127.0.0.1:${port}`, `https://${host}`])
   await status(200, host)
   await status(403, "rebound.example")
+})
+
+test("a hostname and connector token of your own skip the allocator and the Cloudflare API", async (t) => {
+  const cloudflare = await fakeCloudflare()
+  t.after(cloudflare.stop)
+  const { env: base, where } = fixtures(join(root, "own"))
+  const token = `connector-${randomBytes(24).toString("base64url")}`
+  // The Cloudflare variables point at the fake API only so a call to it would show up in `calls`.
+  const env = { ...base, ...cloudflare.env, EVERYPLACE_LINK_TUNNEL_HOSTNAME: "tunnel.example", EVERYPLACE_LINK_TUNNEL_TOKEN: token, PATH: process.env.PATH }
+  const publicPort = await freePort()
+  const device = tunnelDevice(publicPort)
+  const output = []
+  const wide = []
+  const logger = { info: event => wide.push(event), warn: event => wide.push(event) }
+  const served = await startLink({ where, env, siteOrigin: SITE, logger, port: await freePort(), tailscale: false, tunnel: "managed", publicPort, tunnelOptions: { probe: device.probe, readyTimeoutMs: 5000 }, say: line => output.push(line) })
+  t.after(() => served.close())
+  await until(() => output.find(line => line.startsWith("Also serving at https://")), "the tunnel of your own")
+  const tunnel = served.endpoints().find(endpoint => endpoint.route === ROUTE_IDS.managedTunnel)
+  assert.equal(tunnel.httpUrl, "https://tunnel.example")
+  assert.deepEqual(cloudflaredRuns().at(-1), { args: ["tunnel", "--no-autoupdate", "--metrics", "127.0.0.1:0", "run"], token: createHash("sha256").update(token).digest("hex") })
+  assert.deepEqual(cloudflare.calls, [])
+  assert.equal(existsSync(join(where.data, "link", "tunnels.json")), false)
+  assert.ok(![...output, JSON.stringify(wide), ...filesUnder(join(where.data, "link")).map(path => readFileSync(path, "latin1"))].join("\n").includes(token), "the token is never logged or stored")
+  await served.close()
+  assert.equal(await linkCommand(env, "tunnel", "release"), "There is no managed tunnel to release.\n")
+})
+
+test("a hostname without a token, or a token without a hostname, fails and names the missing one", async () => {
+  const dir = join(root, "half")
+  const options = { dir, recorder: undefined, origin: { host: "127.0.0.1", port: 1 }, machineId: "m" }
+  await assert.rejects(publishTunnel("managed", { ...options, env: { EVERYPLACE_LINK_TUNNEL_HOSTNAME: "tunnel.example" } }), /needs EVERYPLACE_LINK_TUNNEL_TOKEN when EVERYPLACE_LINK_TUNNEL_HOSTNAME is set/)
+  await assert.rejects(publishTunnel("managed", { ...options, env: { EVERYPLACE_LINK_TUNNEL_TOKEN: "secret-token-value" } }), error => {
+    assert.match(error.message, /needs EVERYPLACE_LINK_TUNNEL_HOSTNAME when EVERYPLACE_LINK_TUNNEL_TOKEN is set/)
+    assert.ok(!error.message.includes("secret-token-value"))
+    return true
+  })
+})
+
+test("the site never allocates a tunnel for a user", () => {
+  const forbidden = /fleetlink\/tunnels|\bCF_[A-Z_]+|CLOUDFLARE_(?:API|ACCOUNT|ZONE|TUNNEL)[A-Z_]*|cfd_tunnel/
+  const here = new URL("..", import.meta.url).pathname
+  const files = ["server", "app", "shared"].flatMap(dir => filesUnder(join(here, dir))).concat(join(here, "nuxt.config.ts"))
+  const found = files.filter(path => /\.(?:ts|mjs|js|vue)$/.test(path)).filter(path => forbidden.test(readFileSync(path, "utf8")))
+  assert.deepEqual(found, [], "server/, app/, shared/ and the runtime config must not import fleetlink/tunnels or hold a Cloudflare tunnel credential")
 })
