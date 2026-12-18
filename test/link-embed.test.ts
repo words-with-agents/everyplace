@@ -166,6 +166,12 @@ test("a machine that ignores ids answers with its list, and the session is gone"
   assert.equal(view.target, null)
 })
 
+test("an id with no known prefix is not sent to the machine and the session is gone", async t => {
+  const { view, asked } = await lookUp(t, "mystery:1", [])
+  assert.equal(asked.length, 0)
+  assert.equal(view.state, "gone")
+})
+
 const threadSessions = [
   { ...listed, id: "codex:new", t3: { environmentId: "env", threadId: "thr-1", title: "Demo", current: true } },
   { ...listed, t3: { environmentId: "env", threadId: "thr-1", title: "Demo", current: false } },

@@ -84,19 +84,34 @@ function writtenAt(path) {
   return Math.max(statSync(path).mtimeMs, wal?.size ? wal.mtimeMs : 0)
 }
 
-/** Title and folder by conversation id, from `conversation_summaries.db`. */
+/** The folder a summary row names, or undefined for a row with no usable `file:` URI. */
+function folderOf(uris) {
+  try {
+    const [first] = JSON.parse(uris || "[]")
+    return typeof first === "string" && first.startsWith("file:") ? fileURLToPath(first) : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** Title and folder by conversation id, from `conversation_summaries.db`. A missing or unreadable file gives none, and a bad row costs only its own title and folder. */
 function summaries(dataDir) {
   const path = join(dataDir, "conversation_summaries.db")
-  if (!existsSync(path)) return new Map()
-  const db = new DatabaseSync(path, { readOnly: true })
+  const found = new Map()
+  if (!existsSync(path)) return found
+  let db
   try {
-    return new Map(db.prepare("SELECT conversation_id AS id, title, workspace_uris AS uris FROM conversation_summaries").all().map(row => {
-      const [first] = JSON.parse(row.uris || "[]")
-      return [row.id, { ...(row.title && { title: row.title }), ...(first?.startsWith("file:") && { cwd: fileURLToPath(first) }) }]
-    }))
+    db = new DatabaseSync(path, { readOnly: true })
+    for (const row of db.prepare("SELECT conversation_id AS id, title, workspace_uris AS uris FROM conversation_summaries").all()) {
+      const cwd = folderOf(row.uris)
+      found.set(row.id, { ...(typeof row.title === "string" && row.title && { title: row.title }), ...(cwd && { cwd }) })
+    }
+  } catch {
+    // Without its summaries a conversation still lists, untitled.
   } finally {
-    db.close()
+    db?.close()
   }
+  return found
 }
 
 const digest = bytes => createHash("sha256").update(bytes).digest("base64url").slice(0, 22)
@@ -142,13 +157,25 @@ export function antigravitySource(dataDir) {
       if (!existsSync(directory)) return []
       return readdirSync(directory).filter(name => name.endsWith(".db")).map(name => {
         const path = join(directory, name)
-        return { path, sessionId: name.slice(0, -3), size: statSync(path).size, mtime: writtenAt(path) }
-      })
+        try {
+          return { path, sessionId: name.slice(0, -3), size: statSync(path).size, mtime: writtenAt(path) }
+        } catch {
+          return undefined // deleted between the listing and the stat
+        }
+      }).filter(Boolean)
     },
 
     async *read({ sessionId } = {}) {
       const paths = sessionId === undefined ? (await this.files()).map(file => file.path) : [join(directory, `${sessionId}.db`)].filter(existsSync)
-      for (const path of paths) for (const step of conversation(path)) if (step.message) yield step.message
+      for (const path of paths) {
+        let steps
+        try {
+          steps = conversation(path)
+        } catch {
+          continue // one conversation that is half created or unreadable must not hide the others
+        }
+        for (const step of steps) if (step.message) yield step.message
+      }
     },
 
     /** Messages past `position`. A conversation whose earlier steps changed is read again from the top. */

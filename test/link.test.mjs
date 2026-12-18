@@ -233,6 +233,38 @@ test("Antigravity conversations are listed and read as they grow, and take no me
   await assert.rejects(sender.send(sessions, { id, text: "hi" }, { signal: new AbortController().signal }), { code: "host:send_unsupported" })
 })
 
+test("an Antigravity conversation that is odd does not hide the others", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-link-antigravity-odd-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const { env, where } = fixtures(root)
+  const conversation = antigravity(where.home, root)
+  t.after(() => conversation.close())
+  const data = join(where.home, ".gemini", "antigravity-cli")
+  // A summary row with a broken folder list, a conversation with no tables yet and a file that is no database.
+  const summaries = new DatabaseSync(join(data, "conversation_summaries.db"))
+  summaries.prepare("INSERT INTO conversation_summaries VALUES (?, ?, ?, NULL)").run("odd-uris", 42, "{not json")
+  summaries.close()
+  new DatabaseSync(join(data, "conversations", "empty.db")).close()
+  writeFileSync(join(data, "conversations", "garbage.db"), "not a database")
+  const sessions = createSessions({ sources: sessionSources(env, where), events: createEventLog(), recorder: createSpanRecorder({ sink() {} }), logger: quiet, t3Dir: join(where.home, ".t3"), sendable: () => null })
+  t.after(() => sessions.close())
+
+  const listed = (await sessions.list()).sessions.filter(session => session.tool === "antigravity")
+  assert.equal(listed.find(session => session.id === `antigravity:${ANTIGRAVITY_ID}`)?.title, "Which tests are slow?")
+  assert.ok(listed.every(session => session.title === null || typeof session.title === "string"))
+})
+
+test("sessions.list refuses ids that are not a short list of strings", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-link-ids-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const { env, where } = fixtures(root)
+  const sessions = createSessions({ sources: sessionSources(env, where), events: createEventLog(), recorder: createSpanRecorder({ sink() {} }), logger: quiet, t3Dir: join(where.home, ".t3"), sendable: () => null })
+  t.after(() => sessions.close())
+  for (const ids of ["claude:a", [1], Array.from({ length: 51 }, (_, index) => `claude:${index}`)])
+    await assert.rejects(sessions.list({ ids }), { code: "invalid_request" })
+  assert.deepEqual((await sessions.list({ ids: [] })).sessions, [])
+})
+
 test("serve lets pages from an exact https origin in and refuses anything looser", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "everyplace-link-origin-"))
   t.after(() => rmSync(root, { recursive: true, force: true }))

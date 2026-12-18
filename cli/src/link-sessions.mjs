@@ -50,6 +50,7 @@ function parseId(id) {
   return { tool, native }
 }
 
+const MAX_IDS = 50 // sessions one `sessions.list` may ask for by id
 const HEAD = 20 // messages read from the top of a new session file for its first prompt and folder
 
 /** A source over one session file's folder, so finding the session does not walk every account. An Antigravity conversation reads only its own file already. */
@@ -162,12 +163,25 @@ export function createSessions({ sources, events, recorder, logger, t3Dir, senda
   async function list({ sinceMs = 0, limit = 50, ids } = {}, ctx) {
     const span = startSpan(recorder, { parent: ctx?.trace, hop: "handler", name: "sessions.cache.read" })
     await ready
+    if (ids !== undefined && (!Array.isArray(ids) || ids.length > MAX_IDS || ids.some(id => typeof id !== "string"))) {
+      throw new FleetlinkError("invalid_request", `ids is a list of at most ${MAX_IDS} session ids.`)
+    }
     const found = ids
-      ? (await Promise.all(ids.map(entry))).filter(Boolean)
+      ? await lookUp(ids)
       : cache.sessions.filter(session => session.lastActivity >= sinceMs).slice(0, Math.max(1, limit)).map(session => ({ ...session, path: cache.paths.get(session.id) }))
     const sessions = found.map(({ path, ...session }) => ({ ...session, send: sendable({ ...session, path }) }))
     span.end()
     return { sessions, cachedAt: cache.checkedAt, ageMs: Date.now() - cache.checkedAt, windowMs }
+  }
+
+  /** One at a time: each id not in the list walks its tool's session files. */
+  async function lookUp(ids) {
+    const found = []
+    for (const id of ids) {
+      const session = await entry(id)
+      if (session) found.push(session)
+    }
+    return found
   }
 
   /** A session with its transcript path: the listed one, or one older than the list read from its file. */
@@ -230,7 +244,8 @@ export function createSessions({ sources, events, recorder, logger, t3Dir, senda
       w.pull = () => pull(found.source, found.path)
       // The folder, not the file: SQLite transcripts such as Antigravity's take new steps in a `-wal` file beside it.
       const watcher = watch(dirname(found.path), (_, name) => {
-        if (!name?.startsWith(basename(found.path))) return
+        // A `-shm` file changes whenever anyone reads, ours included, so only the database and its `-wal` count.
+        if (!name?.startsWith(basename(found.path)) || name.endsWith("-shm")) return
         clearTimeout(debounce)
         debounce = setTimeout(w.pull, 50)
       })

@@ -11,8 +11,8 @@ export function resumeCommand(id: string, folder: string | null) {
   return folder ? `cd ${quote(folder)} && ${command}` : command
 }
 
-/** Whether the machine can look an id up by itself. A T3 thread names a session only through the list, and a frame may name none. */
-export const asksById = (id: string) => Boolean(id) && !parseThread(id)
+/** Whether the machine can look an id up by itself: a Claude Code, Codex or Antigravity id. A T3 thread names a session only through the list, and a frame may name none or an id the machine would refuse. */
+export const asksById = (id: string) => /^(claude|codex|antigravity):./.test(id)
 
 /** The listed session an id from another app names. A T3 thread is the Claude Code or Codex session its latest run uses. */
 export function findSession(sessions: SessionItem[], id: string) {
