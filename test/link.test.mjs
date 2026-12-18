@@ -157,7 +157,7 @@ test("a T3 thread names the session its latest run uses, and none once it is del
   t.after(() => db.close())
   // The old provider thread was touched last, so only the run order tells which session is current.
   db.prepare("INSERT INTO orchestration_v2_projection_provider_threads VALUES ('pt-2', 'thread-1', '2026-12-16T09:00:00Z', ?)").run(JSON.stringify({ nativeThreadRef: { nativeId: CODEX_ID } }))
-  db.exec("INSERT INTO orchestration_v2_projection_runs VALUES ('run-2', 'thread-1', 2, 'pt-2')")
+  db.exec("INSERT INTO orchestration_v2_projection_runs VALUES ('run-2', 'thread-1', 2, 'pt-2', 'completed')")
   await until(() => events.head("sessions") === 1, "provider switch")
   assert.equal(await named("t3:thread-1"), `codex:${CODEX_ID}`)
   db.exec("UPDATE orchestration_v2_projection_threads SET deleted_at = '2026-12-16T11:00:00Z'")
