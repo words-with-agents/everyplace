@@ -136,6 +136,20 @@ test("stop tells Drop once that this computer went offline, and only after a pol
   ])
 })
 
+test("the goodbye uses the refreshed token, and is skipped once the sign-in was replaced", async t => {
+  for (const [saved, expected] of [[{ accessToken: "refreshed-token" }, ["Bearer refreshed-token"]], [{ clientId: "client-2" }, []]]) {
+    const site = await fakeDrop(t)
+    const where = place(t)
+    connected(where, site.origin)
+    await enable(where)
+    const { feed } = reader(t, where)
+    await until(() => site.reads().length > 0)
+    connected(where, site.origin, saved)
+    await feed.stop()
+    assert.deepEqual(site.byes().map(call => call.auth), expected)
+  }
+})
+
 for (const [name, answer] of [["a 404 from an older Drop", () => [404, {}]], ["a Drop that never answers", () => new Promise(() => {})]]) {
   test(`${name} doesn't hold stop past the goodbye's time limit`, async t => {
     const site = await fakeDrop(t, { bye: answer })

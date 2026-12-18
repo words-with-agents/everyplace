@@ -214,11 +214,13 @@ export function startDropFeed({ where, machine, thumbprint, logger, handlers, en
   async function bye() {
     stopping.abort()
     await running
-    if (!polledWith) return
+    // The saved sign-in holds a refreshed token, and is gone or different after a disconnect or a new sign-in.
+    const saved = readTokens(where)
+    if (!polledWith || !saved || connection(saved) !== connection(polledWith)) return
     try {
-      const res = await fetch(new URL(`${FEED_PATH}/bye`, polledWith.origin), {
+      const res = await fetch(new URL(`${FEED_PATH}/bye`, saved.origin), {
         method: "POST",
-        headers: { authorization: `Bearer ${polledWith.accessToken}`, "content-type": "application/json" },
+        headers: { authorization: `Bearer ${saved.accessToken}`, "content-type": "application/json" },
         body: JSON.stringify(self),
         signal: AbortSignal.timeout(byeMs),
       })
