@@ -9,6 +9,7 @@ import type { SkillFolder } from "../../shared/skill-releases.ts"
 import { searchSkills } from "../../shared/skill-search.ts"
 import { DESIGN_SHEET } from "../../shared/design-sheet.ts"
 import { AGENT_SETTINGS } from "../../shared/item-rules.ts"
+import { type SettingChange, setSetting } from "../../shared/agent-settings.ts"
 import { ItemBody } from "./everyplace-schemas.ts"
 
 type Access = typeof spaces.$inferSelect.agentAccess
@@ -122,6 +123,13 @@ export function agentLibrary(db: Db, userId: string, client?: string, preloaded?
       const input = v.parse(ItemBody, { kind, name: item.name, body: edit.body, source: item.source, id: edit.itemId, version: edit.version })
       const saved = await saveItem(db, userId, id, input)
       return { id: saved.id, name: saved.name, version: saved.version }
+    },
+    /** Sets one value of one profile in the settings script, when a computer would still apply the profile. */
+    async setSetting(id: string, change: SettingChange) {
+      const script = await this.settings(id)
+      const next = setSetting(script.body, change)
+      if ("refused" in next) throw new HTTPError({ status: 400, message: "Nothing changed. " + next.refused })
+      return this.editText(id, "script", { itemId: script.id, version: script.version, body: next.text })
     },
     proposalBase: async (id: string, itemId: string) => withoutSheet(await (await proposalLibrary(id)).proposalBase(itemId)),
     async propose(id: string, { agent, ...proposal }: SkillFolder & { itemId: string; version: number; agent?: Agent }) {

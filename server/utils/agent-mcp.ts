@@ -51,16 +51,13 @@ const proposal = v.strictObject({ ...WorkspaceParams.entries, ...ProposalBody.en
 const create = v.object(skill)
 const edit = v.object({ ...skill, ...ItemParams.entries, version: v.pipe(v.number(), v.integer(), v.minValue(1)) })
 const editText = v.strictObject({ ...ItemParams.entries, version: edit.entries.version, body: skill.body })
-const record = (value: unknown) => !!value && typeof value === "object" && !Array.isArray(value)
-// The CLI checks each setting when it applies a profile. Here a save only has to be a set of profiles.
-function settingsProfiles(text: string) {
-  try {
-    const profiles: unknown = JSON.parse(text)
-    return record(profiles) && Object.values(profiles as object).every(record)
-  } catch {
-    return false
-  }
-}
+const setting = v.strictObject({
+  ...WorkspaceParams.entries,
+  profile: v.pipe(v.string(), v.minLength(1), v.maxLength(64), v.description("A profile name from get_agent_settings, usually the computer's name.")),
+  agent: v.picklist(["codex", "claude"]),
+  key: v.pipe(v.string(), v.minLength(1), v.maxLength(64), v.description("A setting the profile already has, such as model_auto_compact_token_limit.")),
+  value: v.union([v.string(), v.number(), v.boolean()]),
+})
 const { files: fileMapJsonSchema } = toJsonSchemaDefs({ files: SkillFiles.pipe[2] })
 
 function schemaFor<T extends v.GenericSchema>(schema: T) {
@@ -100,6 +97,7 @@ const proposalInput = schemaFor(proposal)
 const createSkillInput = schemaFor(create)
 const editSkillInput = schemaFor(edit)
 const editTextInput = schemaFor(editText)
+const settingInput = schemaFor(setting)
 
 // Workspace selection is a transport field. ViteHub validates the remaining report unchanged.
 const feedback: JsonSchema = reportTool.inputSchema
@@ -323,19 +321,15 @@ export function agentMcp(db: Db, caller: McpToolCaller, productAdmins = "", buil
             handler: ({ id, ...change }) => library.editText(id, "instruction", change),
           }),
           tool("get_agent_settings", "Read agent settings", {
-            description: `Read ${AGENT_SETTINGS}, the config that gives each computer its Codex and Claude settings profile: model, reasoning effort, auto-compact token limit and similar. Returns its itemId and version for update_agent_settings. list_workspaces gives the profile id. Requires publish access.`,
+            description: `Read ${AGENT_SETTINGS}, the config that gives each computer its Codex and Claude settings profile: model, reasoning effort, auto-compact token limit and similar. Change one value with set_agent_setting. list_workspaces gives the profile id. Requires publish access.`,
             annotations: read, input: workspaceParamsInput,
             handler: ({ id }) => library.settings(id),
           }),
-          tool("update_agent_settings", "Update agent settings", {
-            description: `After explicit approval, change the Codex or Claude config of the user's computers, such as the model, reasoning effort or auto-compact token limit, by replacing ${AGENT_SETTINGS}. Pass itemId and version from get_agent_settings and the complete JSON text, changing only the values asked for. Change values of settings a profile already has: a computer stops applying a profile whose set of settings changed. It applies the profile at its next sync and keeps a value that was changed locally. Leave credentials, hooks, permissions and trust settings out.`,
+          tool("set_agent_setting", "Change one agent setting", {
+            description: "After explicit approval, change one Codex or Claude config value in one settings profile, such as the model, reasoning effort or auto-compact token limit. Read the profiles and their settings with get_agent_settings first. Only a setting the profile already has can change, and only to a value it accepts; the reply says why when nothing changed. A computer applies the change at its next sync and keeps a value that was changed locally.",
             annotations: { destructiveHint: true, readOnlyHint: false, openWorldHint: false },
-            input: editTextInput,
-            handler({ id, ...change }) {
-              if (!settingsProfiles(change.body))
-                throw new HTTPError({ status: 400, message: "Nothing changed. Send a JSON object with one settings profile per computer." })
-              return library.editText(id, "script", change)
-            },
+            input: settingInput,
+            handler: ({ id, ...change }) => library.setSetting(id, change),
           }),
           tool("update_skill", "Update a published skill", {
             description: "After explicit approval, replace a skill you own. Pass its current version from get_skill. Without files, only SKILL.md changes and a skill that already has files is rejected. With files, send the complete folder from get_skill: files you omit are removed, except a design-sheet.html that get_skill listed as omitted, which still counts toward the 64 files and 512 KiB. For shared skills use propose_skill.",

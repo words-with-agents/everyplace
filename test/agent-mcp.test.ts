@@ -66,14 +66,14 @@ test("MCP lists every tool and still validates rules JSON Schema cannot express"
   const connections = byName.list_connections
   assert.deepEqual(Object.keys(byName).sort(), [
     "create_skill", "get_actions", "get_agent_settings", "get_doctor", "get_my_limitations", "get_skill", "get_skill_proposal_base", "get_tool_friction", "get_usage", "get_workflows", "list_computers", "list_connections",
-    "list_workspaces", "propose_skill", "report_limitation", "run_doctor", "search_skills", "set_computer_icon", "set_workspace_logo", "update_agent_settings", "update_instruction", "update_skill",
+    "list_workspaces", "propose_skill", "report_limitation", "run_doctor", "search_skills", "set_agent_setting", "set_computer_icon", "set_workspace_logo", "update_instruction", "update_skill",
   ])
   assert.ok(byName.get_usage.inputSchema.properties.day)
   assert.ok(byName.propose_skill.inputSchema.properties.files)
   assert.equal(connections.annotations.readOnlyHint, true)
   for (const name of ["get_actions", "get_doctor", "get_my_limitations", "list_computers", "list_connections", "search_skills", "get_skill", "get_skill_proposal_base", "get_usage", "get_workflows", "get_tool_friction"])
     assert.ok(!byName[name].inputSchema.required?.includes("id"))
-  for (const name of ["create_skill", "update_skill", "update_instruction", "update_agent_settings", "get_agent_settings", "propose_skill", "run_doctor", "report_limitation"])
+  for (const name of ["create_skill", "update_skill", "update_instruction", "set_agent_setting", "get_agent_settings", "propose_skill", "run_doctor", "report_limitation"])
     assert.ok(byName[name].inputSchema.required.includes("id"))
   const invalidDate = await rpc("tools/call", { name: "get_usage", arguments: { id: "ws_test", day: "2026-02-30" } })
   assert.equal(invalidDate.isError, true)
@@ -242,12 +242,16 @@ test("MCP checks the caller and workspace permissions on every call", async () =
   assert.equal((await call("update_skill", edit)).isError, true)
 })
 
-test("an agent with publish access edits an instruction and the settings script, and no other script", async () => {
+test("an agent with publish access edits an instruction and single settings, and no other script", async () => {
   const db = testDb()
   const { id } = await createWorkspace(db, "owner", "First")
   const note = await saveItem(db, "owner", id, { kind: "instruction", name: "fleet.md", body: "Batch reads." })
-  const settings = await saveItem(db, "owner", id, { kind: "script", name: "agent-settings.json", body: '{"laptop":{"codex":{"model_auto_compact_token_limit":200000}}}' })
-  const other = await saveItem(db, "owner", id, { kind: "script", name: "deploy.sh", body: "echo private" })
+  const profiles = {
+    laptop: { codex: { model_provider: "everyplace", model_auto_compact_token_limit: 200000 }, claude: { promptCacheTtl: "1h", env: { CLAUDE_CODE_SUBAGENT_MODEL: "claude-fable-5-2" } } },
+    server: { codex: { model_reasoning_effort: "high" } },
+  }
+  const settings = await saveItem(db, "owner", id, { kind: "script", name: "agent-settings.json", body: JSON.stringify(profiles, null, 2) + "\n" })
+  await saveItem(db, "owner", id, { kind: "script", name: "deploy.sh", body: "echo private" })
   const rpc = client(db)
   const call = async (name: string, args: object) => {
     const result = await rpc("tools/call", { name, arguments: args })
@@ -255,7 +259,7 @@ test("an agent with publish access edits an instruction and the settings script,
   }
   await setAgentAccess(db, "owner", id, "read")
   const rule = { id, itemId: note.id, version: 1, body: "Batch reads and commands." }
-  assert.doesNotMatch(JSON.stringify((await rpc("tools/list")).tools), /update_instruction|agent_settings/)
+  assert.doesNotMatch(JSON.stringify((await rpc("tools/list")).tools), /update_instruction|agent_setting/)
   await setAgentAccess(db, "owner", id, "publish")
 
   assert.deepEqual(JSON.parse((await call("update_instruction", rule)).text), { id: note.id, name: "fleet.md", version: 2 })
@@ -263,15 +267,35 @@ test("an agent with publish access edits an instruction and the settings script,
   assert.match((await call("update_instruction", rule)).text, /saved this item after you opened it.*Read the latest version/)
   assert.match((await call("update_instruction", { ...rule, itemId: settings.id })).text, /Instruction unavailable/)
 
-  const read = JSON.parse((await call("get_agent_settings", { id })).text)
-  assert.deepEqual([read.id, read.name, read.version], [settings.id, "agent-settings.json", 1])
-  const body = read.body.replace("200000", "120000")
-  for (const bad of ["not json", "[]", '{"laptop":120000}'])
-    assert.match((await call("update_agent_settings", { id, itemId: read.id, version: 1, body: bad })).text, /Nothing changed.*one settings profile per computer/)
-  assert.match((await call("update_agent_settings", { id, itemId: other.id, version: 1, body })).text, /Settings unavailable/)
-  assert.equal(JSON.parse((await call("update_agent_settings", { id, itemId: read.id, version: 1, body })).text).version, 2)
-  assert.equal(JSON.parse((await call("get_agent_settings", { id })).text).body, body)
-  await assert.rejects(client(db, "other")("tools/call", { name: "get_agent_settings", arguments: { id } }), /Unknown tool/)
+  const read = async () => JSON.parse((await call("get_agent_settings", { id })).text)
+  assert.deepEqual([(await read()).id, (await read()).name, (await read()).version], [settings.id, "agent-settings.json", 1])
+  const set = (profile: string, agent: string, key: string, value: unknown) => call("set_agent_setting", { id, profile, agent, key, value })
+  // Each refusal would leave a computer unable to apply its profile, or reach a setting agents never change.
+  for (const [args, reason] of [
+    [["desktop", "codex", "model_auto_compact_token_limit", 120000], /No settings profile named desktop\. Profiles: laptop, server/],
+    [["server", "codex", "model_auto_compact_token_limit", 120000], /Profile server does not set model_auto_compact_token_limit/],
+    [["server", "claude", "promptCacheTtl", "5m"], /Profile server does not set promptCacheTtl/],
+    [["laptop", "codex", "model_provider", "other"], /Agents cannot change model_provider/],
+    [["laptop", "claude", "hooks", "rm -rf"], /Agents cannot change hooks/],
+    [["laptop", "claude", "ANTHROPIC_BASE_URL", "https://example.test"], /Agents cannot change ANTHROPIC_BASE_URL/],
+    [["laptop", "codex", "model_auto_compact_token_limit", "120000"], /"120000" is not a value model_auto_compact_token_limit accepts\. It is 200000 now/],
+    [["server", "codex", "model_reasoning_effort", "extreme"], /"extreme" is not a value/],
+    [["__proto__", "codex", "model", "x"], /No settings profile named __proto__/],
+  ] as const) {
+    const refused = await set(...args)
+    assert.equal(refused.isError, true)
+    assert.match(refused.text, /^Nothing changed\. /)
+    assert.match(refused.text, reason)
+  }
+  assert.match((await call("set_agent_setting", { id, profile: "laptop", agent: "codex", key: "model", value: { a: 1 } })).text, /Invalid arguments/)
+  assert.equal((await read()).version, 1)
+
+  assert.equal(JSON.parse((await set("laptop", "codex", "model_auto_compact_token_limit", 120000)).text).version, 2)
+  assert.equal(JSON.parse((await set("laptop", "claude", "CLAUDE_CODE_SUBAGENT_MODEL", "claude-opus-5-5")).text).version, 3)
+  profiles.laptop.codex.model_auto_compact_token_limit = 120000
+  profiles.laptop.claude.env.CLAUDE_CODE_SUBAGENT_MODEL = "claude-opus-5-5"
+  assert.equal((await read()).body, JSON.stringify(profiles, null, 2) + "\n")
+  await assert.rejects(client(db, "other")("tools/call", { name: "set_agent_setting", arguments: { id, profile: "laptop", agent: "codex", key: "model", value: "x" } }), /Unknown tool/)
 })
 
 test("list_computers shows each computer's setup only to agents with access", async () => {
