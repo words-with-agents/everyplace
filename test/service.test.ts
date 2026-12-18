@@ -6,7 +6,7 @@ import { test, type TestContext } from "node:test"
 // @ts-expect-error plain JavaScript package
 import { launchdPlist, serviceFile, systemdUnit } from "../cli/src/service.mjs"
 // @ts-expect-error plain JavaScript package
-import { teleproxyFiles } from "../cli/src/teleproxy-service.mjs"
+import { installedPoolDir, servicePoolDir, teleproxyFiles } from "../cli/src/teleproxy-service.mjs"
 // @ts-expect-error plain JavaScript package
 import { machineSetup } from "../cli/src/setup.mjs"
 // @ts-expect-error plain JavaScript package
@@ -202,4 +202,32 @@ test("a computer reports the Claude accounts signed in to its pool, and nothing 
   for (const alias of ["work", "home"]) writeFileSync(join(home, "accounts", "claude", alias, "launch.mjs"), "")
   writeFileSync(join(home, "accounts", "claude", "auto.mjs"), "")
   assert.deepEqual(machineSetup(join(home, "store"), home, env, {}).claudeAccounts, ["home", "work"])
+})
+
+test("an installed pool keeps the folder its settings file names", (t) => {
+  const home = mkdtempSync(join(tmpdir(), "everyplace-pool-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  assert.equal(installedPoolDir({ home }), undefined)
+  mkdirSync(join(home, ".config", "everyplace"), { recursive: true })
+  writeFileSync(join(home, ".config", "everyplace", "teleproxy-pool.env"), "TELEPROXY_POOL_DIR=/srv/pool\nTELEPROXY_PORT=0\n")
+  assert.equal(installedPoolDir({ home }), "/srv/pool")
+  assert.equal(installedPoolDir({ home, xdgConfig: join(home, "other") }), undefined)
+})
+
+test("the service commands follow the folder the settings file names and refuse a different one", (t) => {
+  const home = mkdtempSync(join(tmpdir(), "everyplace-pool-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const ask = (action: string, requested?: string) => servicePoolDir({ action, home, requested, fallback: "/default" })
+  assert.equal(ask("install"), "/default")
+  const settings = join(home, ".config", "everyplace", "teleproxy-pool.env")
+  mkdirSync(join(home, ".config", "everyplace"), { recursive: true })
+  writeFileSync(settings, "TELEPROXY_POOL_DIR=/srv/pool\n")
+  for (const action of ["install", "status", "uninstall"]) assert.equal(ask(action), "/srv/pool")
+  assert.equal(ask("install", "/srv/./pool/"), "/srv/pool")
+  assert.throws(() => ask("install", "/elsewhere"), /already runs the pool in \/srv\/pool/)
+  assert.equal(ask("status", "/elsewhere"), "/srv/pool")
+  writeFileSync(settings, "TELEPROXY_POOL_DIR=\n")
+  assert.equal(ask("install"), "/default")
+  writeFileSync(settings, "TELEPROXY_POOL_DIR=accounts\n")
+  assert.throws(() => ask("install"), /must be an absolute path/)
 })

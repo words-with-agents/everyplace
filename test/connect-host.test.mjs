@@ -17,7 +17,7 @@ import { drop } from "../cli/src/drop.mjs"
 import { startLink } from "../cli/src/link.mjs"
 import { createSender } from "../cli/src/link-send.mjs"
 import { createSessions, poolDir, sessionSources } from "../cli/src/link-sessions.mjs"
-import { ANTIGRAVITY_ID, CODEX_ID, SITE, antigravity, fixtures } from "./link-fixtures.mjs"
+import { ANTIGRAVITY_ID, CLAUDE_ID, CODEX_ID, SITE, antigravity, fixtures } from "./link-fixtures.mjs"
 
 const EVENT = { id: "ev1", kind: "comment", dropId: "drop123", version: 2, messageId: "msg9" }
 
@@ -61,7 +61,7 @@ async function setup(t, okAt) {
     rmSync(root, { recursive: true, force: true })
   })
   const db = new DatabaseSync(join(t3Dir, "userdata", "statev2.sqlite"))
-  db.exec("INSERT INTO orchestration_v2_projection_threads VALUES ('thr', 'Demo', NULL), ('old', 'Deleted', '2026-12-16T10:00:00Z')")
+  db.exec("INSERT INTO orchestration_v2_projection_threads VALUES ('thr', 'Demo', NULL), ('mcp:thr', 'Scoped', NULL), ('mcp%3Athr', 'Escaped', NULL), ('old', 'Deleted', '2026-12-16T10:00:00Z')")
   db.close()
   const missedFile = join(root, "missed.jsonl")
   const options = { env, where, t3Dir, sessions, sender, missedFile, sleep: async () => {} }
@@ -162,8 +162,11 @@ function mockProcess(t, method, implementation) {
   })
 }
 
-test("T3 lookup retries invalid output, a stopped server and a timeout, and records exhaustion", async t => {
-  const { options, missedFile } = await setup(t, 1)
+test("without T3's database, a lookup retries invalid output, a stopped server and a timeout, and records exhaustion", async t => {
+  const { options: found, missedFile, root } = await setup(t, 1)
+  const options = { ...found, t3Dir: join(root, "down") }
+  mkdirSync(join(options.t3Dir, "userdata"), { recursive: true })
+  writeFileSync(join(options.t3Dir, "userdata", "environment-id"), "env\n")
   let calls = 0
   let answer
   mockProcess(t, "spawnSync", () => {
@@ -185,7 +188,7 @@ test("T3 lookup retries invalid output, a stopped server and a timeout, and reco
   }
 })
 
-test("a deleted or unknown T3 thread is gone after one lookup", async t => {
+test("a deleted or unknown T3 thread is gone without asking the CLI", async t => {
   const { options, missedFile } = await setup(t, 1)
   let calls = 0
   mockProcess(t, "spawnSync", (_, args) => {
@@ -193,21 +196,31 @@ test("a deleted or unknown T3 thread is gone after one lookup", async t => {
     return { status: 1, stdout: "", stderr: GONE(args.at(-1)) }
   })
   for (const session of ["t3:old", "t3-thread://v2/env/unknown"]) assert.equal((await deliver(EVENT, { ...options, session })).status, "gone")
-  assert.equal(calls, 2)
+  assert.equal(calls, 0)
   assert.throws(() => readFileSync(missedFile))
 })
 
 test("T3 send timeout records uncertainty without resending", async t => {
   const { options, missedFile } = await setup(t, 1)
   let sends = 0
-  mockProcess(t, "spawnSync", (_, args) => {
-    if (args[1] === "show") return { status: 0, stdout: '{"thread":{"threadId":"thr"}}' }
+  mockProcess(t, "execFile", (_file, _args, _options, done) => {
     sends++
-    return { status: null, error: { code: "ETIMEDOUT" } }
+    setImmediate(done, Object.assign(new Error("Command failed"), { killed: true, code: null, signal: "SIGTERM" }))
   })
   assert.equal((await deliver(EVENT, { ...options, session: "t3:thr" })).status, "uncertain")
   assert.equal(sends, 1)
   assert.equal(JSON.parse(readFileSync(missedFile, "utf8")).reason, "t3_send_timeout")
+})
+
+test("a slow T3 send leaves the event loop free", async t => {
+  const { options, root } = await setup(t, 1)
+  const slow = join(root, "bin", "slow-t3")
+  writeFileSync(slow, "#!/usr/bin/env node\nsetTimeout(() => {}, 300)\n", { mode: 0o755 })
+  let ticks = 0
+  const timer = setInterval(() => ticks++, 10)
+  t.after(() => clearInterval(timer))
+  assert.equal((await deliver(EVENT, { ...options, env: { ...options.env, EVERYPLACE_T3: slow }, session: "t3:thr" })).status, "delivered")
+  assert.ok(ticks >= 10, `${ticks} ticks while t3 ran`)
 })
 
 test("native resume retries early exits until the transcript confirms receipt", async t => {
@@ -241,10 +254,10 @@ test("reused Drop sessions cannot answer a pending T3 request or resend an ambig
   const { options } = await setup(t, 1)
   const thread = { threadId: "thr", activeRunId: null, archived: false, settled: false, snoozed: false, parentThreadId: null, pendingRequestCount: 1 }
   let sends = 0
-  mockProcess(t, "spawnSync", (_, args) => {
-    if (args[1] === "show") return { status: 0, stdout: JSON.stringify({ thread }) }
+  mockProcess(t, "spawnSync", () => ({ status: 0, stdout: JSON.stringify({ thread }) }))
+  mockProcess(t, "execFile", (_file, _args, _options, done) => {
     sends++
-    return { status: 1, stderr: "connection lost" }
+    setImmediate(done, Object.assign(new Error("connection lost"), { code: 1 }))
   })
   const reuse = { ...options, session: "t3:thr", reuse: true }
   assert.equal((await deliver(EVENT, reuse)).status, "gone")
@@ -265,10 +278,10 @@ test("an active T3 run preserves the Drop route for an untargeted retry", async 
   const { options } = await setup(t, 1)
   const thread = { threadId: "thr", activeRunId: null, archived: false, settled: false, snoozed: false, parentThreadId: null, pendingRequestCount: 0 }
   let sends = 0
-  mockProcess(t, "spawnSync", (_, args) => {
-    if (args[1] === "show") return { status: 0, stdout: JSON.stringify({ thread }) }
+  mockProcess(t, "spawnSync", () => ({ status: 0, stdout: JSON.stringify({ thread }) }))
+  mockProcess(t, "execFile", (_file, _args, _options, done) => {
     sends++
-    return { status: 0 }
+    setImmediate(done, null, "", "")
   })
   const wake = (id, target) => route(options.where, ["drop"], EVENT.dropId, id, (previous, binding) =>
     deliver({ ...EVENT, id, messageId: id }, { ...options, reuse: true, session: target ?? previous, binding }))
@@ -304,12 +317,12 @@ test("a reused T3 thread is checked again before a retry", async t => {
   const { options } = await setup(t, 1)
   const thread = { threadId: "thr", activeRunId: null, archived: false, settled: false, snoozed: false, parentThreadId: null, pendingRequestCount: 0 }
   let sends = 0
-  mockProcess(t, "spawnSync", (_, args) => {
-    if (args[1] === "show") return { status: 0, stdout: JSON.stringify({ thread }) }
+  mockProcess(t, "spawnSync", () => ({ status: 0, stdout: JSON.stringify({ thread }) }))
+  mockProcess(t, "execFile", (_file, _args, _options, done) => {
     sends++
     // The first send never starts, and meanwhile the thread starts waiting for an answer.
     thread.pendingRequestCount = 1
-    return { status: null, error: Object.assign(new Error("spawn t3 EAGAIN"), { code: "EAGAIN" }) }
+    setImmediate(done, Object.assign(new Error("spawn t3 EAGAIN"), { code: "EAGAIN" }))
   })
   assert.equal((await deliver(EVENT, { ...options, session: "t3:thr", reuse: true })).status, "gone")
   assert.equal(sends, 1)
@@ -428,10 +441,14 @@ for (const tool of ["claude", "codex"]) {
   })
 }
 
-test("a T3 wake's turn ends once a run after it has started and none is running", async t => {
-  const { options } = await setup(t, 1)
+for (const source of ["database", "CLI"]) test(`a T3 wake's turn ends once a run after it has started and none is running, read from T3's ${source}`, async t => {
+  const { options: found, root } = await setup(t, 1)
+  const options = { ...found, ...(source === "CLI" && { t3Dir: join(root, "down") }) }
   const thread = { threadId: "thr", runCount: 4, activeRunId: null }
-  mockProcess(t, "spawnSync", (_, args) => args[1] === "show" ? { status: 0, stdout: JSON.stringify({ thread }) } : { status: 0 })
+  const db = new DatabaseSync(join(found.t3Dir, "userdata", "statev2.sqlite"))
+  t.after(() => db.close())
+  for (const run of [1, 2, 3, 4]) db.prepare("INSERT INTO orchestration_v2_projection_runs VALUES (?, 'thr', ?, NULL, 'completed')").run(`r${run}`, run)
+  mockProcess(t, "spawnSync", () => ({ status: 0, stdout: JSON.stringify({ thread }) }))
   mockProcess(t, "execFile", (_file, _args, _options, done) => setImmediate(done, null, JSON.stringify({ thread })))
   let ended = 0
   let woke
@@ -441,12 +458,47 @@ test("a T3 wake's turn ends once a run after it has started and none is running"
   }
   assert.equal((await deliver(EVENT, { ...options, session: "t3:thr", pollMs: 5, onTurn })).status, "delivered")
   assert.deepEqual(woke, { session: "t3:thr", runs: 4 })
-  await sleep(40)
-  Object.assign(thread, { runCount: 5, activeRunId: "run5" })
-  await sleep(40)
+  await sleep(100)
+  Object.assign(thread, { runCount: 5, activeRunId: "r5" })
+  db.exec("INSERT INTO orchestration_v2_projection_runs VALUES ('r5', 'thr', 5, NULL, 'running')")
+  await sleep(100)
   assert.equal(ended, 0)
   thread.activeRunId = null
+  db.exec("UPDATE orchestration_v2_projection_runs SET status = 'completed' WHERE run_id = 'r5'")
   await until(() => ended === 1)
+})
+
+test("a Claude Code session that T3 runs keeps its turn until the T3 run the wake started has finished", async t => {
+  const { options, root, count } = await setup(t, 1)
+  const { env, where, t3Dir } = options
+  const sender = createSender({ env: { ...env, EVERYPLACE_T3: join(root, "bin", "t3"), FAKE_COUNT: count, FAKE_OK_AT: "1" }, home: where.home, pool: poolDir(env, where), t3Dir, recorder: createSpanRecorder({ sink() {} }), logger: { info() {}, warn() {} } })
+  const db = new DatabaseSync(join(t3Dir, "userdata", "statev2.sqlite"))
+  t.after(async () => {
+    db.close()
+    await sender.close()
+  })
+  let ended = 0
+  let woke
+  const onTurn = (turn, end) => {
+    woke = turn
+    end.then(yes => yes && ended++)
+  }
+  const session = `claude:${CLAUDE_ID}`
+  // Drop matches the session a wake names, so the ack keeps the Claude Code id.
+  assert.deepEqual(await deliver(EVENT, { ...options, sender, session, pollMs: 5, onTurn }), { status: "delivered", via: "t3", session })
+  assert.equal(readFileSync(count, "utf8").length, 1)
+  assert.deepEqual(woke, { session, thread: "thread-1", runs: 1 })
+  await sleep(40)
+  assert.equal(ended, 0)
+  db.exec("INSERT INTO orchestration_v2_projection_runs VALUES ('run-2', 'thread-1', 2, 'pt-1', 'running')")
+  await sleep(40)
+  assert.equal(ended, 0)
+  const restarted = turnEnded(woke, { ...options, pollMs: 5 })
+  db.exec("UPDATE orchestration_v2_projection_runs SET status = 'completed' WHERE run_id = 'run-2'")
+  await until(() => ended === 1)
+  assert.equal(await restarted, true)
+  db.exec("INSERT INTO orchestration_v2_projection_runs VALUES ('run-3', 'thread-1', 3, 'pt-1', 'running')")
+  assert.equal((await deliver(EVENT, { ...options, sender, session })).status, "queued")
 })
 
 test("after a restart, a Claude Code turn counts as running while its process lives", async t => {

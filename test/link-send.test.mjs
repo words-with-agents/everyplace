@@ -6,8 +6,9 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
 import { isHostError } from "fleetlink"
-import { newTrace } from "fleetlink/trace"
+import { createSpanRecorder, newTrace } from "fleetlink/trace"
 import { startLink } from "../cli/src/link.mjs"
+import { createSender } from "../cli/src/link-send.mjs"
 import { CLAUDE_ID, CODEX_ID, SITE, at, cli, fixtures, freePort, line, pairDevice, until } from "./link-fixtures.mjs"
 
 const PLAIN_ID = "0199abcd-3333-4333-8333-333333333333"
@@ -197,4 +198,43 @@ test("session.send hands a message to T3, Claude Code and Codex and follows its 
   const [code] = await once(child, "exit")
   assert.equal(code, 0)
   assert.throws(() => process.kill(held.pid, 0), { code: "ESRCH" })
+})
+
+test("T3 gets a message while the session's transcript is still being read", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-link-send-t3-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const { env, where, calls } = setup(root)
+  const sender = createSender({ env, home: where.home, pool: join(where.data, "accounts"), t3Dir: join(where.home, ".t3"), recorder: createSpanRecorder({ sink() {} }), logger: { info() {}, warn() {} } })
+  const follows = []
+  const sessions = {
+    entry: id => ({ id, tool: "claude", t3: { threadId: "thread-1" } }),
+    follow() {
+      const read = Promise.withResolvers()
+      follows.push({ read, stopped: 0 })
+      return read.promise
+    },
+  }
+  const following = follow => ({ settle() {}, stop: () => follow.stopped++ })
+  const send = text => sender.send(sessions, { id: `claude:${CLAUDE_ID}`, text }, { signal: new AbortController().signal })
+
+  assert.deepEqual(await send("first"), { accepted: true, via: "t3", threadId: "thread-1" })
+  assert.equal(calls().filter(call => call.tool === "t3").length, 1)
+  // The read ends after T3 answered, and the turn then follows the transcript until it ends.
+  follows[0].read.resolve(following(follows[0]))
+  await follows[0].read.promise
+  assert.equal(follows[0].stopped, 0)
+
+  // A session whose transcript can't be read still gets its message.
+  const unread = send("second")
+  await until(() => follows[1], "the second read")
+  follows[1].read.reject(new Error("There is no session with that id."))
+  assert.equal((await unread).accepted, true)
+
+  await send("third")
+  await sender.close()
+  assert.equal(follows[0].stopped, 1)
+  // A read that ends after its turn did stops following at once.
+  follows[2].read.resolve(following(follows[2]))
+  await follows[2].read.promise
+  assert.equal(follows[2].stopped, 1)
 })

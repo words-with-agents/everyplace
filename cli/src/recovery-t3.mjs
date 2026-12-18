@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process"
+import { execFile, spawnSync } from "node:child_process"
 import { classify, DEAD, failedToStart } from "./recovery-policy.mjs"
 import { hasT3, readLatestRuns, readT3 } from "./t3-threads.mjs"
 
@@ -40,4 +40,14 @@ export function sendMessage({ t3, dir, thread, text }) {
   if (out.error?.code === "ETIMEDOUT") return { ok: false, timedOut: true }
   if (!failedToStart(out)) return { ok: false, uncertain: true }
   return { ok: false, error: out.error.message.trim().slice(0, 200) }
+}
+
+/** `sendMessage` without blocking the event loop, for a caller that serves others while T3 answers. */
+export function sendMessageLater({ t3, dir, thread, text }) {
+  return new Promise(done => execFile(t3, ["thread", "send", "--base-dir", dir, thread, text], { encoding: "utf8", timeout: 30_000 }, (error) => {
+    if (!error) return done({ ok: true })
+    if (error.killed) return done({ ok: false, timedOut: true })
+    if (!failedToStart({ status: null, error })) return done({ ok: false, uncertain: true })
+    done({ ok: false, error: error.message.trim().slice(0, 200) })
+  }))
 }

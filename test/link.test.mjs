@@ -157,7 +157,7 @@ test("a T3 thread names the session its latest run uses, and none once it is del
   t.after(() => db.close())
   // The old provider thread was touched last, so only the run order tells which session is current.
   db.prepare("INSERT INTO orchestration_v2_projection_provider_threads VALUES ('pt-2', 'thread-1', '2026-12-16T09:00:00Z', ?)").run(JSON.stringify({ nativeThreadRef: { nativeId: CODEX_ID } }))
-  db.exec("INSERT INTO orchestration_v2_projection_runs VALUES ('run-2', 'thread-1', 2, 'pt-2')")
+  db.exec("INSERT INTO orchestration_v2_projection_runs VALUES ('run-2', 'thread-1', 2, 'pt-2', 'completed')")
   await until(() => events.head("sessions") === 1, "provider switch")
   assert.equal(await named("t3:thread-1"), `codex:${CODEX_ID}`)
   db.exec("UPDATE orchestration_v2_projection_threads SET deleted_at = '2026-12-16T11:00:00Z'")
@@ -192,6 +192,114 @@ test("a session older than the newest 200, or than the week the list covers, res
   assert.ok(found.every(session => !("path" in session)))
   assert.equal((await sessions.entry(`claude:${CLAUDE_ID}`)).path, claude)
   assert.equal((await sessions.tail({ id: `codex:${CODEX_ID}` })).messages.length, 2)
+})
+
+test("a session followed again reads its transcript from where the last follow stopped", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-link-position-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const { env, where, claude, claudeLine } = fixtures(root)
+  const sources = sessionSources(env, where)
+  const resume = t.mock.method(Object.getPrototypeOf(sources.claude), "resume")
+  const sessions = createSessions({ sources, events: createEventLog(), recorder: createSpanRecorder({ sink() {} }), logger: { info() {}, warn() {} }, t3Dir: join(where.home, ".t3"), sendable: () => null })
+  t.after(() => sessions.close())
+  const id = `claude:${CLAUDE_ID}`
+  const texts = async () => (await sessions.snapshot(`session:${id}`, {})).data.messages.map(message => message.text)
+  const followed = async (check) => {
+    const following = await sessions.follow(id, { see() {} })
+    await check()
+    following.stop()
+    assert.equal(sessions.watching(), 0)
+  }
+  const old = ["Count the files in the demo folder", "I will list them.", "", "There are 3 files."]
+
+  await followed(async () => assert.deepEqual(await texts(), old))
+  assert.deepEqual(resume.mock.calls[0].arguments[1], { from: "end" })
+  // Each later follow is one read, from the position the last one left.
+  const warm = async (expected) => {
+    resume.mock.resetCalls()
+    await followed(async () => assert.deepEqual(await texts(), expected))
+    assert.deepEqual(resume.mock.calls.map(call => typeof call.arguments[1].position), ["string"])
+  }
+  appendFileSync(claude, claudeLine("u2", "a2", 4, "user", "And the folders?"))
+  await warm([...old, "And the folders?"])
+
+  // A transcript rewritten since the last read, longer or shorter, is read again from the top.
+  writeFileSync(claude, readFileSync(claude, "utf8").replaceAll("demo folder", "other folder") + claudeLine("a3", "u2", 5, "assistant", "There are 2 folders."))
+  await warm(["Count the files in the other folder", ...old.slice(1), "And the folders?", "There are 2 folders."])
+  writeFileSync(claude, claudeLine("u1", null, 6, "user", "Start over"))
+  await warm(["Start over"])
+})
+
+test("a first follow starts at the end of the transcript, and a snapshot then reads all of it once", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-link-end-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const { env, where, claude, claudeLine } = fixtures(root)
+  const sources = sessionSources(env, where)
+  const source = Object.getPrototypeOf(sources.claude)
+  const read = source.resume
+  // The transcript gains a line while the snapshot reads it from the top.
+  const resume = t.mock.method(source, "resume", async function (path, options) {
+    const result = await read.call(this, path, options)
+    if (!options) appendFileSync(claude, claudeLine("a4", "a3", 6, "assistant", "And 1 link."))
+    return result
+  })
+  const events = createEventLog()
+  const sessions = createSessions({ sources, events, recorder: createSpanRecorder({ sink() {} }), logger: quiet, t3Dir: join(where.home, ".t3"), sendable: () => null })
+  t.after(() => sessions.close())
+  const id = `claude:${CLAUDE_ID}`
+  const appended = []
+  events.subscribe(`session:${id}`, event => appended.push(event.data.message.text))
+  const seen = []
+  const hour = new Date(Date.now() - 60 * 60_000)
+  utimesSync(claude, hour, hour)
+
+  const following = await sessions.follow(id, { see: (message) => { seen.push(message.text) } }, { since: Date.now() - 1000 })
+  t.after(() => following.stop())
+  assert.deepEqual(resume.mock.calls[0].arguments[1], { from: "end" })
+  assert.deepEqual((await resume.mock.calls[0].result).messages, [])
+  appendFileSync(claude, claudeLine("u2", "a2", 4, "user", "And the folders?"))
+  await following.settle()
+  assert.deepEqual(seen, ["And the folders?"])
+  assert.ok(resume.mock.calls.every(call => call.arguments[1]), "no read from the top")
+
+  appendFileSync(claude, claudeLine("a3", "u2", 5, "assistant", "There are 2 folders."))
+  const snapshot = await sessions.snapshot(`session:${id}`, {})
+  const late = ["And the folders?", "There are 2 folders.", "And 1 link."]
+  assert.deepEqual(snapshot.data.messages.map(message => message.text), ["Count the files in the demo folder", "I will list them.", "", "There are 3 files.", ...late])
+  assert.deepEqual([seen, appended, snapshot.seq], [late, late, 3])
+})
+
+test("listing the Claude Code and Codex transcripts leaves the event loop free", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-link-files-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const { env, where } = fixtures(root)
+  for (const [tool, source] of Object.entries(sessionSources(env, where)).slice(0, 2)) {
+    let turns = 0
+    let done = false
+    const turn = () => done || setImmediate(() => { turns += 1; turn() })
+    const listing = source.files()
+    turn()
+    assert.equal((await listing).length, 1)
+    done = true
+    assert.ok(turns > 0, `${tool} listed its files in one go`)
+  }
+})
+
+test("a cold follow with since replays messages appended while the transcript was being read", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-link-since-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const { env, where, claude } = fixtures(root)
+  const sources = sessionSources(env, where)
+  const sessions = createSessions({ sources, events: createEventLog(), recorder: createSpanRecorder({ sink() {} }), logger: { info() {}, warn() {} }, t3Dir: join(where.home, ".t3"), sendable: () => null })
+  t.after(() => sessions.close())
+  const id = `claude:${CLAUDE_ID}`
+  const since = Date.now() - 1000
+  const now = new Date().toISOString()
+  appendFileSync(claude, `${JSON.stringify({ sessionId: CLAUDE_ID, cwd: root, version: "2.0.0", type: "user", uuid: "u-live", parentUuid: null, timestamp: now, message: { role: "user", content: "Live wake" } })}\n`)
+  const seen = []
+  const following = await sessions.follow(id, { see: message => seen.push(message.text) }, { since })
+  following.stop()
+  assert.deepEqual(seen, ["Live wake"])
 })
 
 test("Antigravity conversations are listed and read as they grow, and take no messages", async (t) => {

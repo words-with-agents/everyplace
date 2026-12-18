@@ -1,7 +1,8 @@
 import { randomBytes } from "node:crypto"
-import { chmodSync, existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs"
-import { dirname, join } from "node:path"
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { dirname, isAbsolute, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
+import { parseEnv } from "node:util"
 import { installService, serviceStatus, systemdQuote, uninstallService, xml } from "./service.mjs"
 
 const shellQuote = text => `'${text.replace(/'/g, `'\\''`)}'`
@@ -60,14 +61,32 @@ ${every ? `  <key>StartInterval</key>\n  <integer>${every}</integer>` : "  <key>
 `
 }
 
+const settingsFile = (home, xdgConfig) => join(xdgConfig || join(home, ".config"), "everyplace", "teleproxy-pool.env")
+
+/** The folder an installed pool serves. Its service reads the settings file, so the launcher belongs in that folder. */
+export function installedPoolDir({ home, xdgConfig }) {
+  const file = settingsFile(home, xdgConfig)
+  const dir = existsSync(file) ? parseEnv(readFileSync(file, "utf8")).TELEPROXY_POOL_DIR : undefined
+  if (!dir) return undefined
+  if (!isAbsolute(dir)) throw new Error(`TELEPROXY_POOL_DIR in ${file} must be an absolute path, not ${dir}.`)
+  return resolve(dir)
+}
+
+/** The folder the service commands act on: the one the settings file names, else the shell's or the default. */
+export function servicePoolDir({ action, home, xdgConfig, requested, fallback }) {
+  const installed = installedPoolDir({ home, xdgConfig })
+  if (action === "install" && installed && requested && resolve(requested) !== installed) throw new Error(`teleproxy-pool.env already runs the pool in ${installed}. Change TELEPROXY_POOL_DIR there to move it.`)
+  return installed ?? fallback
+}
+
 /**
  * The files that run this computer's Claude pool and resume T3 threads after a usage limit, for one
  * platform. Both run the Everyplace CLI itself, so a computer's Teleproxy is the CLI it has installed.
  * Pure: nothing is written or run.
  */
 export function teleproxyFiles({ platform, home, xdgConfig, execPath, script, poolDir, path }) {
-  const config = join(xdgConfig || join(home, ".config"), "everyplace")
-  const envFile = join(config, "teleproxy-pool.env")
+  const envFile = settingsFile(home, xdgConfig)
+  const config = dirname(envFile)
   const bin = join(dirname(poolDir), "teleproxy", "bin")
   const node = [execPath, `--env-file=${envFile}`, script, "teleproxy"]
   const servicePath = [bin, ...path.split(":")].filter((dir, i, all) => dir && all.indexOf(dir) === i).join(":")
