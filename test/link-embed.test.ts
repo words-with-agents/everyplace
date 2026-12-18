@@ -135,9 +135,35 @@ test("the embed streams the session read-only, with no composer or session list"
   const html = await render(component("link/LinkEmbed.vue", links({ query: { session: "claude:abc" } }), embedModules))
   assert.match(html, /data-stub="\.\/LinkLive\.vue" data-target="claude:abc"/)
   assert.doesNotMatch(html, /LinkSessions|<form|<input|textarea/)
-  const gone = await render(component("link/LinkEmbed.vue", links({ query: { session: "claude:old" } }), embedModules))
-  assert.match(gone, /This session is no longer on this computer\./)
-  assert.doesNotMatch(gone, /LinkLive/)
+})
+
+/** The embed mounted for `session`, with a machine that answers `sessions.list` by id with `answer`. */
+async function lookUp(t: { after: (fn: () => void) => void }, session: string, answer: typeof listed[]) {
+  const globals = links({ query: { session } })
+  const asked: unknown[][] = []
+  const request = async (...args: unknown[]) => { asked.push(args); return { result: { sessions: answer } } }
+  const page = { scrollTo() {}, parent: {}, window: {}, document: { documentElement: { scrollHeight: 0 } } }
+  const embed = component("link/LinkEmbed.vue", { ...globals, ...page, useLinkMachines: () => ({ ...globals.useLinkMachines(), request }) }, embedModules, false) as vue.ComponentOptions
+  const app = vue.createRenderer({ createComment: () => ({}), insert() {}, remove() {} }).createApp({ ...embed, render: () => null })
+  const view = app.mount({}).$.setupState
+  t.after(() => app.unmount())
+  await new Promise(resolve => setTimeout(resolve))
+  return { view, asked }
+}
+
+test("a session older than the machine's list is asked for by id and streams", async t => {
+  const older = { ...listed, id: "claude:older" }
+  const { view, asked } = await lookUp(t, older.id, [older])
+  assert.deepEqual(asked, [["m1", "sessions.list", { ids: [older.id] }]])
+  assert.equal(view.state, "live")
+  assert.equal(view.target.sessionId, older.id)
+})
+
+test("a machine that ignores ids answers with its list, and the session is gone", async t => {
+  const { view, asked } = await lookUp(t, "claude:old", [listed])
+  assert.equal(asked.length, 1)
+  assert.equal(view.state, "gone")
+  assert.equal(view.target, null)
 })
 
 const threadSessions = [
