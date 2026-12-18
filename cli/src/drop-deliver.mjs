@@ -62,9 +62,9 @@ async function lookup([command, ...args], dropId) {
 }
 
 /**
- * The session `id` names, or null when it is gone. `claude:` and `codex:` ids must be in the link's
- * recent session list; `t3:<thread>` and `t3-thread://v2/<environment>/<thread>` must be a thread T3
- * knows. A null id asks `options.resolver` (an argv array) for the session of `options.dropId`.
+ * The session `id` names, or null when it is gone. A `claude:`, `codex:` or `antigravity:` id needs a
+ * transcript on this machine, listed or older; `t3:<thread>` and `t3-thread://v2/<environment>/<thread>`
+ * must be a thread T3 knows. A null id asks `options.resolver` (an argv array) for the session of `options.dropId`.
  */
 export async function resolveSession(id, options) {
   if (id === null) {
@@ -87,9 +87,8 @@ export async function resolveSession(id, options) {
     if (options.binding && options.binding !== binding) return null
     return { ...(binding && { binding }), tool: "t3", id: `t3:${thread}`, thread, t3, busy: Boolean(view.activeRunId), runs: view.runCount }
   }
-  if (!/^(claude|codex):/.test(id)) return null
-  await options.sessions.list({ limit: Number.MAX_SAFE_INTEGER })
-  const session = options.sessions.entry(id)
+  if (!/^(claude|codex|antigravity):/.test(id)) return null
+  const session = await options.sessions.entry(id)
   if (options.reuse && session?.t3) {
     if (!session.t3.current) return null
     return resolveSession("t3:" + session.t3.threadId, options)

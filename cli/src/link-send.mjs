@@ -117,7 +117,8 @@ export function createSender({ env, home, pool, t3Dir, recorder, logger, quietMs
   function describe(session) {
     if (!session) return null
     if (session.t3) return { via: "t3" }
-    if (!session.folder || !existsSync(session.folder)) return null
+    // Everyplace only reads Antigravity conversations; it has no command here that adds a turn to one.
+    if (session.tool === "antigravity" || !session.folder || !existsSync(session.folder)) return null
     if (session.tool === "codex") return { via: "codex" }
     const resume = claudeResume(session.path)
     if (!resume) return null
@@ -195,7 +196,7 @@ export function createSender({ env, home, pool, t3Dir, recorder, logger, quietMs
   async function send(sessions, { id, text }, ctx, grant = {}) {
     checkText(text)
     const choose = startSpan(recorder, { parent: ctx.trace, hop: "handler", name: "send.adapter.choose" })
-    const session = sessions.entry(String(id))
+    const session = await sessions.entry(String(id))
     const how = describe(session)
     if (!how) {
       const refusal = session

@@ -4,14 +4,18 @@
 // `enable` and `disable` work without a restart. Events carry ids only, and so do the logs and status.
 import { createHash, randomUUID } from "node:crypto"
 import { resolve } from "node:path"
-import { setTimeout as wait } from "node:timers/promises"
 import { parseArgs } from "node:util"
 import { route, runnerScope } from "./automation.mjs"
 import { turnEnded } from "./drop-deliver.mjs"
 import { connect, dropFiles, FEED_PATH, readJson, readTokens, refresh, saveTokens, writeJson } from "./drop-oauth.mjs"
+import { joinDropRoom } from "./drop-room.mjs"
 
 export const DEFAULT_ORIGIN = "https://drop.vitehub.dev"
 const WAIT_SECONDS = 50
+// Drop answers at most this many events at once. A full page means more may wait.
+const FULL_PAGE = 20
+// While the room's socket is open, nothing tells this computer that Drop sends an event again after 60 s.
+const RECHECK_MS = 61_000
 // Drop sends an unacknowledged event again after 60 s. That is the retry for a failed wake, until this age.
 const RETRY_FOR_MS = 10 * 60_000
 const EARLY_MS = 30_000
@@ -48,8 +52,11 @@ const halt = (message, reason) => Object.assign(new Error(message), { halt: reas
  * A handler hands the turn it woke to `onTurn`; `watch` follows such a turn again after a restart (`turnEnded`).
  * `machine` labels this computer in Drop. `thumbprint`, the machine key's, tells two computers with one label
  * apart: Drop gets a hash of it, never the key. Returns `{ stop }`, which tells Drop this computer went offline.
+ * When a feed answer names the owner's room (`Agent-Feed-Room`), the reader joins it and reads the feed only when
+ * a notice comes, the socket (re)connects, or events it got may come back. While the socket is down, or Drop names
+ * no room, it long-polls as before. A room that keeps refusing the socket is left alone for `roomRestMs`.
  */
-export function startDropFeed({ where, machine, thumbprint, logger, handlers, env = process.env, watch = turn => turnEnded(turn, { env }), now = Date.now, idleMs = 2000, gapMs = 1000, backoffMs = 2000, maxBackoffMs = 60_000, byeMs = BYE_MS }) {
+export function startDropFeed({ where, machine, thumbprint, logger, handlers, env = process.env, watch = turn => turnEnded(turn, { env }), now = Date.now, idleMs = 2000, gapMs = 1000, backoffMs = 2000, maxBackoffMs = 60_000, byeMs = BYE_MS, roomRestMs = 10 * 60_000, recheckMs = RECHECK_MS }) {
   const files = dropFiles(where)
   const stopping = new AbortController()
   const { signal } = stopping
@@ -89,12 +96,57 @@ export function startDropFeed({ where, machine, thumbprint, logger, handlers, en
   }
   let polledWith
   let stopped
+  let roomId = null
+  let room, roomKey, poll, pollLong
+  let restUntil = 0
+  let dirty = true
+  let recheckAt = Infinity
+  let sentStarts
+  let wake = () => {}
   const id = thumbprint && createHash("sha256").update(`everyplace drop feed\n${thumbprint}`).digest("base64url").slice(0, 32)
   const self = { machine, ...(id && { id }) }
 
   const note = entry => logger.info({ dropFeed: entry })
   const record = change => writeJson(files.status, { ...readJson(files.status), ...change })
-  const pause = ms => wait(ms, undefined, { signal }).catch(() => {})
+  // A notice or a change of the socket's status ends an idle pause early, never the gap between two turns.
+  const pause = (ms, early = false) => new Promise(resolve => {
+    const done = () => {
+      clearTimeout(timer)
+      signal.removeEventListener("abort", done)
+      if (wake === done) wake = () => {}
+      resolve()
+    }
+    const timer = setTimeout(done, ms)
+    if (signal.aborted) return done()
+    signal.addEventListener("abort", done, { once: true })
+    if (early) wake = done
+  })
+
+  const closeRoom = () => {
+    room?.close()
+    room = roomKey = undefined
+  }
+  const changed = notice => {
+    if (room?.failed()) {
+      restUntil = now() + roomRestMs
+      note({ event: "room_failed" })
+      closeRoom()
+    } else if (notice || room?.connected()) {
+      dirty = true
+      // A long poll that started while the socket was down gives way to one short read. A short read isn't cut.
+      if (pollLong) poll?.abort()
+    }
+    wake()
+  }
+  // One socket per connection and room. A renewed token opens a new one, because Drop checks it when it connects.
+  const syncRoom = () => {
+    const key = roomId && now() >= restUntil ? JSON.stringify([tokens.origin, tokens.accessToken, roomId]) : undefined
+    if (key === roomKey) return
+    closeRoom()
+    if (!key) return
+    roomKey = key
+    room = joinDropRoom({ origin: tokens.origin, room: roomId, self, token: tokens.accessToken, onChange: changed })
+  }
 
   // A browser sign-in can replace this connection during any request, even at the same origin.
   const current = saved => saved?.origin === tokens?.origin && saved?.accessToken === tokens?.accessToken && saved?.refreshToken === tokens?.refreshToken
@@ -108,9 +160,14 @@ export function startDropFeed({ where, machine, thumbprint, logger, handlers, en
       settled.clear()
       pendingStarts.clear()
       cursor = 0
+      roomId = null
+      dirty = true
     }
     tokens = saved
-    if (!readJson(files.config)?.enabled || !tokens || readJson(files.status)?.stopped) return idleMs
+    if (!readJson(files.config)?.enabled || !tokens || readJson(files.status)?.stopped) {
+      closeRoom()
+      return idleMs
+    }
     feedOrigin = tokens.origin
     account = connection(tokens)
     let renewed = false
@@ -126,7 +183,7 @@ export function startDropFeed({ where, machine, thumbprint, logger, handlers, en
       tokens = next
     }
     const send = async (path, init = {}) => {
-      const go = () => fetch(new URL(path, tokens.origin), { ...init, signal, headers: { ...init.headers, authorization: `Bearer ${tokens.accessToken}` } })
+      const go = () => fetch(new URL(path, tokens.origin), { signal, ...init, headers: { ...init.headers, authorization: `Bearer ${tokens.accessToken}` } })
       checkConnection()
       let res = await go()
       if (res.status === 401 && !renewed) {
@@ -141,6 +198,7 @@ export function startDropFeed({ where, machine, thumbprint, logger, handlers, en
     }
 
     if (tokens.expiresAt - EARLY_MS < now()) await renew()
+    syncRoom()
     let waiting = false
     for (const [key, pending] of pendingStarts) {
       if (pending.account !== account) continue
@@ -155,15 +213,31 @@ export function startDropFeed({ where, machine, thumbprint, logger, handlers, en
     for (const record of turns.filter(item => item.origin === feedOrigin && item.ended)) await end(record, send)
     if (queue.some(entry => entry.origin === feedOrigin)) waiting = true
     const starts = readJson(files.config)?.startOrigin === feedOrigin ? 1 : 0
+    const live = room?.connected()
+    // Drop learns whether this computer may start sessions only from a read.
+    if (live && !dirty && starts === sentStarts && now() < recheckAt) return idleMs
+    dirty = false
     polledWith = tokens
-    const res = await send(`${FEED_PATH}?${new URLSearchParams({ after: cursor, wait: waiting ? 2 : WAIT_SECONDS, ...self, starts })}`)
+    poll = new AbortController()
+    pollLong = !live
+    const query = new URLSearchParams({ after: cursor, wait: live ? 0 : waiting ? 2 : WAIT_SECONDS, ...self, starts })
+    const res = await send(`${FEED_PATH}?${query}`, { signal: AbortSignal.any([signal, poll.signal]) }).catch(error => {
+      if (signal.aborted || !poll.signal.aborted) throw error
+    })
+    poll = undefined
+    if (!res) return 0
     if (!res.ok) {
       await res.body?.cancel()
       throw new Error(`Drop answered ${res.status}. Retrying.`)
     }
+    sentStarts = starts
+    roomId = res.headers.get("agent-feed-room")
+    syncRoom()
     const page = res.status === 204 ? null : await res.json()
     checkConnection()
     record({ lastPollAt: new Date(now()).toISOString(), error: null })
+    // Drop sends an unacknowledged event again after 60 s, whether or not this turn gets to the end.
+    if (page?.events.length) recheckAt = now() + recheckMs
     if (page) {
       for (const event of page.events) {
         // A poll or an earlier wake may have outlasted the permission to dispatch.
@@ -173,7 +247,9 @@ export function startDropFeed({ where, machine, thumbprint, logger, handlers, en
         await handle(event, config, send)
       }
       cursor = Math.max(cursor, page.cursor)
+      if (page.events.length >= FULL_PAGE) dirty = true
     }
+    if (!page?.events.length && recheckAt <= now()) recheckAt = Infinity
     backoff = 0
     return 0
   }
@@ -312,6 +388,7 @@ export function startDropFeed({ where, machine, thumbprint, logger, handlers, en
       await pause(Math.max(0, last + gapMs - Date.now()))
       last = Date.now()
       let next
+      let failed = false
       try {
         next = await turn()
       } catch (error) {
@@ -322,13 +399,16 @@ export function startDropFeed({ where, machine, thumbprint, logger, handlers, en
           note({ event: "stopped", reason: error.halt })
           continue
         }
+        failed = true
+        // With the socket open nothing else asks for this read again.
+        dirty = true
         backoff = Math.min(backoff ? backoff * 2 : backoffMs, maxBackoffMs)
         const message = error instanceof TypeError ? `Could not reach Drop (${error.cause?.code ?? "network error"}). Retrying.` : error.message
         record({ error: message })
         note({ event: "poll_failed", reason: message })
         next = backoff
       }
-      await pause(next)
+      await pause(next, !failed)
     }
   }
 
@@ -336,6 +416,7 @@ export function startDropFeed({ where, machine, thumbprint, logger, handlers, en
   async function bye() {
     stopping.abort()
     await running
+    closeRoom()
     // The saved sign-in holds a refreshed token, and is gone or different after a disconnect or a new sign-in.
     const saved = readTokens(where)
     if (!polledWith || !saved || connection(saved) !== connection(polledWith)) return
