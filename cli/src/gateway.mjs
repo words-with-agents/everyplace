@@ -387,7 +387,7 @@ export function codexFailure(error, subject, stopped = false) {
     case "CODEX_TRANSPORT":
       return `${subject} lost the Codex app-server.${after} Retry once. If it repeats, check that codex starts in the selected Codex home.`
     case "CODEX_SCOPE":
-      return `${subject} was refused because the connection's sign-in lacks a scope the tool needs.${after} Sign in again with that scope: everyplace connections login <key> --scopes <a,b>.`
+      return `${subject} was refused because the connection's sign-in lacks a scope the tool needs.${after} Sign in again listing every scope the connection needs, since it replaces the old list: everyplace connections login <key> --scopes <a,b>.`
     case "CODEX_RPC":
       return `${subject} was refused by Codex, for example when the connector is offline or signed out.${after} Check that server's sign-in in the selected Codex home, then retry.`
     case "ENOENT":

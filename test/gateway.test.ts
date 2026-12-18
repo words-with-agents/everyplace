@@ -250,7 +250,7 @@ test("a call refused for a missing scope says to sign in again with it", async t
   ], ["--codex-home", home, "--writes-from", file, "--allow", read.path])
   const [write, down, script] = replies.map(reply => reply.result.content[0].text)
   assert.ok(replies.every(reply => reply.result.isError))
-  assert.equal(write, "The write was refused because the connection's sign-in lacks a scope the tool needs. Sign in again with that scope: everyplace connections login <key> --scopes <a,b>.")
+  assert.equal(write, "The write was refused because the connection's sign-in lacks a scope the tool needs. Sign in again listing every scope the connection needs, since it replaces the old list: everyplace connections login <key> --scopes <a,b>.")
   assert.match(down, /^Could not confirm the change/)
   assert.match(script, /^Read 1 \(my-docs\.get-page\) was refused because the connection's sign-in lacks a scope the tool needs\. Nothing after it ran\./)
   assert.doesNotMatch(write + script, /a@b/)
