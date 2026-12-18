@@ -386,6 +386,8 @@ export function codexFailure(error, subject, stopped = false) {
       return `${subject} timed out after ${REQUEST_TIMEOUT_MS / 1000} s.${after} Retry once. If it repeats, check that server's connection in the selected Codex home.`
     case "CODEX_TRANSPORT":
       return `${subject} lost the Codex app-server.${after} Retry once. If it repeats, check that codex starts in the selected Codex home.`
+    case "CODEX_SCOPE":
+      return `${subject} was refused because the connection's sign-in lacks a scope the tool needs.${after} Sign in again with that scope: everyplace connections login <key> --scopes <a,b>.`
     case "CODEX_RPC":
       return `${subject} was refused by Codex, for example when the connector is offline or signed out.${after} Check that server's sign-in in the selected Codex home, then retry.`
     case "ENOENT":
@@ -821,7 +823,8 @@ export async function serveGateway({ env, workflows, operations, prepare, data, 
         if (paths.every(path => path.startsWith("cloudflare_access."))) return await withAccess([])
         return await session.use(withAccess, wait)
       } catch (error) {
-        return writing ? unconfirmed : failure(codexFailure(error, subject, stopped))
+        if (writing) return error?.code === "CODEX_SCOPE" ? failure(codexFailure(error, "The write")) : unconfirmed
+        return failure(codexFailure(error, subject, stopped))
       }
     }), {
       prompts, instructions: operations?.instructions, operations: operations?.operations,
