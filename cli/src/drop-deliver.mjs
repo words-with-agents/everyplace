@@ -2,9 +2,11 @@ import { spawn } from "node:child_process"
 import { once } from "node:events"
 import { appendFileSync, mkdirSync } from "node:fs"
 import { dirname, join } from "node:path"
+import { setTimeout as wait } from "node:timers/promises"
 import { availableThread, threadBinding } from "./automation.mjs"
 import { hash } from "./files.mjs"
-import { parseThread, t3Environment } from "./t3-threads.mjs"
+import { running } from "./link-send.mjs"
+import { parseThread, showThreadLater, t3Environment } from "./t3-threads.mjs"
 import { sendMessage, showThread } from "./recovery-t3.mjs"
 
 // Wakes the agent session that is responsible for something in Drop. Drop only knows a session id;
@@ -14,6 +16,8 @@ import { sendMessage, showThread } from "./recovery-t3.mjs"
 const ATTEMPTS = 3
 const DELAYS = [500, 2000]
 const RESOLVER_MS = 10_000
+const T3_POLL_MS = 15_000
+const T3_FOLLOW_MS = 2 * 60 * 60_000
 
 // Only the drop's owner can cause these two, so a woken Claude Code turn may use the Everyplace gateway.
 const OWNER_KINDS = new Set(["private-message", "action"])
@@ -81,7 +85,7 @@ export async function resolveSession(id, options) {
     if (options.reuse && !availableThread(view, thread, { allowActive: true })) return null
     const binding = options.reuse && threadBinding(view)
     if (options.binding && options.binding !== binding) return null
-    return { ...(binding && { binding }), tool: "t3", id: `t3:${thread}`, thread, t3, busy: Boolean(view.activeRunId) }
+    return { ...(binding && { binding }), tool: "t3", id: `t3:${thread}`, thread, t3, busy: Boolean(view.activeRunId), runs: view.runCount }
   }
   if (!/^(claude|codex|antigravity):/.test(id)) return null
   const session = await options.sessions.entry(id)
@@ -96,7 +100,7 @@ export async function resolveSession(id, options) {
 }
 
 // The sender refuses these before it starts anything, so the wake was not sent.
-const NOT_SENT = new Set(["host:session_busy", "host:session_unknown", "host:send_unsupported"])
+const NOT_SENT = new Set(["host:session_unknown", "host:send_unsupported"])
 
 async function send(session, event, options) {
   const text = wakeText(event)
@@ -109,8 +113,43 @@ async function send(session, event, options) {
   const result = await options.sender.send(options.sessions, { id: session.id, text }, {
     signal: new AbortController().signal,
     waitForReceipt: true,
-  }, { ownerTools: OWNER_KINDS.has(event.kind) })
-  return result.accepted ? "delivered" : "uncertain"
+  }, { ownerTools: OWNER_KINDS.has(event.kind) }).catch(error => {
+    // A turn this link started still runs. The feed queues the wake until it ends.
+    if (error.code === "host:session_busy") return { busy: true }
+    throw error
+  })
+  return result.busy ? "queued" : result.accepted ? "delivered" : "uncertain"
+}
+
+/** Whether a T3 run started after the wake and none runs now. False when the thread is gone, or after two hours. */
+async function t3TurnEnded(session, options) {
+  const { pollMs = T3_POLL_MS } = options
+  for (let waited = 0; waited < T3_FOLLOW_MS; waited += pollMs) {
+    await wait(pollMs, undefined, { ref: false })
+    const view = await showThreadLater({ t3: session.t3, dir: options.t3Dir, thread: session.thread })
+    if (view === null) return false
+    if (view?.runCount > session.runs && !view.activeRunId) return true
+  }
+  return false
+}
+
+/**
+ * Hands `options.onTurn` the session's current turn, as ids and numbers a restart can follow with
+ * `turnEnded`, and a promise of whether it ended: its process exits, or its T3 run completes.
+ */
+function followTurn(session, options) {
+  if (!options.onTurn) return
+  if (session.tool === "t3") return options.onTurn({ session: session.id, runs: session.runs }, t3TurnEnded(session, options))
+  const turn = options.sender.turn(session.id)
+  options.onTurn({ session: session.id, ...(turn && { pid: turn.pid, started: turn.started }) }, turn ? turn.ended.then(() => true) : Promise.resolve(true))
+}
+
+/** Whether a turn `onTurn` reported before a restart has ended. A process that is still running holds it. */
+export async function turnEnded(turn, options) {
+  const { pollMs = T3_POLL_MS } = options
+  if (turn.runs !== undefined) return t3TurnEnded({ t3: options.env?.EVERYPLACE_T3 || "t3", thread: parseThread(turn.session).threadId, runs: turn.runs }, options)
+  while (turn.pid && running(turn.pid, turn.started)) await wait(pollMs, undefined, { ref: false })
+  return true
 }
 
 /** One line per wake without confirmed receipt: ids and the reason, never the message. */
@@ -143,14 +182,17 @@ export async function deliver(event, options) {
         if (!options.reuse || session.tool === "t3" || NOT_SENT.has(error.code)) throw error
         return "uncertain"
       })
-      if (outcome !== "uncertain") return { status: outcome, via: session.tool, session: id, ...(session.binding && { binding: session.binding }) }
+      if (outcome !== "uncertain") {
+        followTurn(session, options)
+        return { status: outcome, via: session.tool, session: id, ...(session.binding && { binding: session.binding }) }
+      }
       // An unconfirmed wake may already have arrived. Don't submit it twice.
       status = outcome
       reason = session.tool === "t3" && !options.reuse ? "t3_send_timeout" : "receipt_unknown"
       break
     } catch (error) {
-      // A reused route to a session that can no longer take messages would keep failing.
-      if (error.code === "host:session_unknown" || (options.reuse && error.code === "host:send_unsupported")) return { status: "gone", via: session.tool, session: id }
+      // A session that is gone, or that can't take messages at all, would refuse every try.
+      if (NOT_SENT.has(error.code)) return { status: "gone", via: session.tool, session: id }
       reason = error.code ?? "send_failed"
       if (reason === "t3_lookup_failed") id = error.session
     }
