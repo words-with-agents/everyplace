@@ -2,7 +2,7 @@
 // start a new one when `--allow-start` is on (drop-start.mjs).
 // Off by default. `everyplace link serve` runs the reader, which reads `feed.json` on every turn, so
 // `enable` and `disable` work without a restart. Events carry ids only, and so do the logs and status.
-import { randomUUID } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import { resolve } from "node:path"
 import { setTimeout as wait } from "node:timers/promises"
 import { parseArgs } from "node:util"
@@ -14,6 +14,8 @@ const WAIT_SECONDS = 50
 // Drop sends an unacknowledged event again after 60 s. That is the retry for a failed wake, until this age.
 const RETRY_FOR_MS = 10 * 60_000
 const EARLY_MS = 30_000
+// A goodbye that Drop doesn't answer in time, or answers 404 as a Drop from before goodbyes does, is dropped.
+const BYE_MS = 2000
 // deliver() reports "uncertain" when a wake may have arrived unconfirmed. Waking again could send it twice.
 const ACK_AS = { uncertain: "failed", blocked: "failed" }
 const connection = tokens => JSON.stringify([tokens?.origin, tokens?.clientId])
@@ -33,9 +35,10 @@ const halt = (message, reason) => Object.assign(new Error(message), { halt: reas
  * Reads the feed while `feed.json` says enabled and a sign-in is saved, one request at a time.
  * `handlers` maps an event kind to `(event, { resolver }) => ({ status, via, session })`, the shape of
  * `deliver` in drop-deliver.mjs. A kind with no handler is acknowledged `failed`.
- * `machine` labels this computer in Drop. Returns `{ stop }`.
+ * `machine` labels this computer in Drop. `thumbprint`, the machine key's, tells two computers with one label
+ * apart: Drop gets a hash of it, never the key. Returns `{ stop }`, which tells Drop this computer went offline.
  */
-export function startDropFeed({ where, machine, logger, handlers, env = process.env, now = Date.now, idleMs = 2000, gapMs = 1000, backoffMs = 2000, maxBackoffMs = 60_000 }) {
+export function startDropFeed({ where, machine, thumbprint, logger, handlers, env = process.env, now = Date.now, idleMs = 2000, gapMs = 1000, backoffMs = 2000, maxBackoffMs = 60_000, byeMs = BYE_MS }) {
   const files = dropFiles(where)
   const stopping = new AbortController()
   const { signal } = stopping
@@ -46,6 +49,10 @@ export function startDropFeed({ where, machine, logger, handlers, env = process.
   let feedOrigin, account
   let cursor = 0
   let backoff = 0
+  let polledWith
+  let stopped
+  const id = thumbprint && createHash("sha256").update(`everyplace drop feed\n${thumbprint}`).digest("base64url").slice(0, 32)
+  const self = { machine, ...(id && { id }) }
 
   const note = entry => logger.info({ dropFeed: entry })
   const record = change => writeJson(files.status, { ...readJson(files.status), ...change })
@@ -107,7 +114,8 @@ export function startDropFeed({ where, machine, logger, handlers, env = process.
       await handle(pending.event, null, send, pending.result)
     }
     const starts = readJson(files.config)?.startOrigin === feedOrigin ? 1 : 0
-    const res = await send(`${FEED_PATH}?${new URLSearchParams({ after: cursor, wait: waiting ? 2 : WAIT_SECONDS, machine, starts })}`)
+    polledWith = tokens
+    const res = await send(`${FEED_PATH}?${new URLSearchParams({ after: cursor, wait: waiting ? 2 : WAIT_SECONDS, ...self, starts })}`)
     if (!res.ok) {
       await res.body?.cancel()
       throw new Error(`Drop answered ${res.status}. Retrying.`)
@@ -203,11 +211,25 @@ export function startDropFeed({ where, machine, logger, handlers, env = process.
   }
 
   const running = loop()
+  async function bye() {
+    stopping.abort()
+    await running
+    // The saved sign-in holds a refreshed token, and is gone or different after a disconnect or a new sign-in.
+    const saved = readTokens(where)
+    if (!polledWith || !saved || connection(saved) !== connection(polledWith)) return
+    try {
+      const res = await fetch(new URL(`${FEED_PATH}/bye`, saved.origin), {
+        method: "POST",
+        headers: { authorization: `Bearer ${saved.accessToken}`, "content-type": "application/json" },
+        body: JSON.stringify(self),
+        signal: AbortSignal.timeout(byeMs),
+      })
+      await res.body?.cancel()
+    } catch {}
+  }
+
   return {
-    async stop() {
-      stopping.abort()
-      await running
-    },
+    stop: () => stopped ??= bye(),
   }
 }
 

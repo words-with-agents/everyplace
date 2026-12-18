@@ -35,7 +35,7 @@
     "@iconify-json/simple-icons": "^1.2.104",
     "@jitl/quickjs-ng-wasmfile-release-sync": "0.32.0",
     "@loadsheet/core": "^0.4.2",
-    "@loadsheet/harnesses": "^0.4.2",
+    "@loadsheet/harnesses": "https://pkg.pr.new/words-with-agents/loadsheet/@loadsheet/harnesses@6576dc1f52cc8d2b89df7e6e929fd088165ee45e",
     "@nuxt/icon": "2.6.5",
     "@nuxtjs/color-mode": "4.2.0",
     "@tailwindcss/vite": "4.3.5",
