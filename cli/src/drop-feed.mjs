@@ -59,7 +59,7 @@ export function startDropFeed({ where, machine, thumbprint, logger, handlers, en
   let polledWith
   let stopped
   let roomId = null
-  let room, roomKey, poll
+  let room, roomKey, poll, pollLong
   let restUntil = 0
   let dirty = true
   let recheckAt = Infinity
@@ -70,16 +70,18 @@ export function startDropFeed({ where, machine, thumbprint, logger, handlers, en
 
   const note = entry => logger.info({ dropFeed: entry })
   const record = change => writeJson(files.status, { ...readJson(files.status), ...change })
-  // A notice or a change of the socket's status ends the pause early.
-  const pause = ms => new Promise(resolve => {
+  // A notice or a change of the socket's status ends an idle pause early, never the gap between two turns.
+  const pause = (ms, early = false) => new Promise(resolve => {
     const done = () => {
       clearTimeout(timer)
       signal.removeEventListener("abort", done)
+      if (wake === done) wake = () => {}
       resolve()
     }
     const timer = setTimeout(done, ms)
+    if (signal.aborted) return done()
     signal.addEventListener("abort", done, { once: true })
-    wake = done
+    if (early) wake = done
   })
 
   const closeRoom = () => {
@@ -93,8 +95,8 @@ export function startDropFeed({ where, machine, thumbprint, logger, handlers, en
       closeRoom()
     } else if (notice || room?.connected()) {
       dirty = true
-      // A long poll that started while the socket was down gives way to one short read.
-      poll?.abort()
+      // A long poll that started while the socket was down gives way to one short read. A short read isn't cut.
+      if (pollLong) poll?.abort()
     }
     wake()
   }
@@ -176,6 +178,7 @@ export function startDropFeed({ where, machine, thumbprint, logger, handlers, en
     dirty = false
     polledWith = tokens
     poll = new AbortController()
+    pollLong = !live
     const query = new URLSearchParams({ after: cursor, wait: live ? 0 : waiting ? 2 : WAIT_SECONDS, ...self, starts })
     const res = await send(`${FEED_PATH}?${query}`, { signal: AbortSignal.any([signal, poll.signal]) }).catch(error => {
       if (signal.aborted || !poll.signal.aborted) throw error
@@ -271,13 +274,15 @@ export function startDropFeed({ where, machine, thumbprint, logger, handlers, en
           note({ event: "stopped", reason: error.halt })
           continue
         }
+        // With the socket open nothing else asks for this read again.
+        dirty = true
         backoff = Math.min(backoff ? backoff * 2 : backoffMs, maxBackoffMs)
         const message = error instanceof TypeError ? `Could not reach Drop (${error.cause?.code ?? "network error"}). Retrying.` : error.message
         record({ error: message })
         note({ event: "poll_failed", reason: message })
         next = backoff
       }
-      await pause(next)
+      await pause(next, true)
     }
   }
 

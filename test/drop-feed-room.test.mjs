@@ -205,3 +205,26 @@ test("with the room open, an event that got no acknowledgement is read again onc
   assert.ok(Date.now() - firstAt >= 250)
   assert.deepEqual(site.acks, [])
 })
+
+test("with the room open, a failed read is tried again without another notice", async t => {
+  const site = await fakeDrop(t, { room: ROOM })
+  const { delivered } = await reader(t, site)
+  await settled(site)
+  site.feed.push([500, { error: "down" }], page(event(1, "e1")))
+  site.notify({ type: "feed" })
+  await until(() => site.acks.length === 1)
+  assert.deepEqual(delivered, ["e1"])
+})
+
+test("with the room open, a burst of notices is read once, not once for each", async t => {
+  const site = await fakeDrop(t, { room: ROOM })
+  await reader(t, site, { gapMs: 300 })
+  await settled(site)
+  const burstAt = Date.now()
+  for (let i = 0; i < 10; i++) {
+    site.notify({ type: "feed" })
+    await sleep(5)
+  }
+  await sleep(700)
+  assert.ok(readsSince(site, burstAt).length <= 2, `${readsSince(site, burstAt).length} reads`)
+})
