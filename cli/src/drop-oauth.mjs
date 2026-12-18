@@ -24,6 +24,12 @@ export const writeJson = (file, value) => writeFile(file, JSON.stringify(value, 
 export const readTokens = where => readJson(dropFiles(where).token)
 export const saveTokens = (where, tokens) => writeJson(dropFiles(where).token, tokens)
 
+/** Turns the reader on after a sign-in from the browser, letting `origin` start sessions only when `starts`. */
+export function turnOn(where, origin, starts) {
+  const { config } = dropFiles(where)
+  writeJson(config, { ...readJson(config), enabled: true, startOrigin: starts ? origin : undefined })
+}
+
 export function pkce() {
   const verifier = randomBytes(32).toString("base64url")
   return { verifier, challenge: createHash("sha256").update(verifier).digest("base64url") }

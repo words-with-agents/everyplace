@@ -2,9 +2,9 @@ import assert from "node:assert/strict"
 import childProcess from "node:child_process"
 import { EventEmitter } from "node:events"
 import { syncBuiltinESMExports } from "node:module"
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { basename, dirname, join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { test } from "node:test"
 import { createEventLog } from "fleetlink/stream"
@@ -16,7 +16,7 @@ import { saveTokens } from "../cli/src/drop-oauth.mjs"
 import { startLink } from "../cli/src/link.mjs"
 import { createSender } from "../cli/src/link-send.mjs"
 import { createSessions, poolDir, sessionSources } from "../cli/src/link-sessions.mjs"
-import { SITE, fixtures } from "./link-fixtures.mjs"
+import { ANTIGRAVITY_ID, CODEX_ID, SITE, antigravity, fixtures } from "./link-fixtures.mjs"
 
 const EVENT = { id: "ev1", kind: "comment", dropId: "drop123", version: 2, messageId: "msg9" }
 
@@ -361,4 +361,51 @@ test("a send from the wire cannot ask for tools, whatever it adds", async (t) =>
   const params = { id: "claude:abc", text: "hi", ownerTools: true, allowedTools: ["mcp__everyplace__write"], permissionMode: "bypassPermissions" }
   await sender.send(sessions, params, { signal: new AbortController().signal, waitForReceipt: true, ownerTools: true })
   assert.deepEqual(calls()[0].args, ["-p", "--resume", "abc"])
+})
+
+/** A Codex session with 200 newer ones after it, an Antigravity conversation, and a `codex` that writes the prompt it gets into the session. */
+function olderSessions(t) {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-drop-older-"))
+  const { env, where, codex } = fixtures(root, root)
+  mkdirSync(join(root, "other"))
+  for (let n = 0; n < 200; n++) {
+    const id = `0199abcd-5555-4555-8555-${String(n).padStart(12, "0")}`
+    writeFileSync(join(dirname(codex), basename(codex).replace(CODEX_ID, id)), readFileSync(codex, "utf8").replaceAll(CODEX_ID, id))
+  }
+  utimesSync(codex, new Date(Date.now() - 86_400_000), new Date(Date.now() - 86_400_000))
+  const conversation = antigravity(where.home, root)
+  const bin = join(root, "bin")
+  mkdirSync(bin)
+  writeFileSync(join(bin, "codex"), `#!/usr/bin/env node
+const { appendFileSync, readFileSync } = require("node:fs")
+const text = readFileSync(0, "utf8")
+appendFileSync(process.env.FAKE_ROLLOUT, JSON.stringify({ timestamp: new Date().toISOString(), type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text }] } }) + "\\n")
+`, { mode: 0o755 })
+  const logger = { info() {}, warn() {} }
+  const recorder = createSpanRecorder({ sink() {} })
+  const t3Dir = join(where.home, ".t3")
+  const sender = createSender({ env: { ...env, PATH: `${bin}:${env.PATH}`, FAKE_ROLLOUT: codex }, home: where.home, pool: poolDir(env, where), t3Dir, recorder, logger })
+  const sessions = createSessions({ sources: sessionSources(env, where), events: createEventLog(), recorder, logger, t3Dir, sendable: sender.describe })
+  t.after(async () => {
+    sessions.close()
+    await sender.close()
+    conversation.close()
+    rmSync(root, { recursive: true, force: true })
+  })
+  const missedFile = join(root, "missed.jsonl")
+  return { options: { env, where, t3Dir, sessions, sender, missedFile, sleep: async () => {} }, codex, missedFile }
+}
+
+test("a session outside the newest 200 is woken, not called gone", async t => {
+  const { options, codex } = olderSessions(t)
+  assert.ok(!(await options.sessions.list({ limit: 500 })).sessions.some(session => session.id === `codex:${CODEX_ID}`))
+  assert.deepEqual(await deliver(EVENT, { ...options, session: `codex:${CODEX_ID}` }), { status: "delivered", via: "codex", session: `codex:${CODEX_ID}` })
+  assert.ok(readFileSync(codex, "utf8").includes(JSON.stringify(wakeText(EVENT)).slice(1, -1)))
+})
+
+test("a wake for an Antigravity conversation fails as one that cannot take messages", async t => {
+  const { options, missedFile } = olderSessions(t)
+  const session = `antigravity:${ANTIGRAVITY_ID}`
+  assert.deepEqual(await deliver(EVENT, { ...options, session }), { status: "failed", via: "antigravity", session })
+  assert.equal(JSON.parse(readFileSync(missedFile, "utf8")).reason, "host:send_unsupported")
 })
