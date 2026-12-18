@@ -23,7 +23,7 @@ const NO_MODEL = "T3 needs a model to go with the provider. Set one with everypl
 /**
  * The feed handler for `start` events. It returns as soon as the runner knows the new session id, as
  * `tool:id`; the run goes on in the background and only its exit is logged. It runs one start at a time,
- * at most 6 an hour, and never runs one event id twice, even after a restart.
+ * at most 6 an hour, and never runs one event id twice, even after a restart. `onIdle` hears when a run that named its session ends.
  */
 export function startHandler({ where, env, logger, now = Date.now }) {
   const files = dropFiles(where)
@@ -36,7 +36,7 @@ export function startHandler({ where, env, logger, now = Date.now }) {
     return { status: "failed" }
   }
 
-  return async function start(event, { origin = DEFAULT_ORIGIN } = {}) {
+  return async function start(event, { origin = DEFAULT_ORIGIN, onIdle } = {}) {
     const config = readJson(files.config) ?? {}
     const at = now()
     const starts = (readJson(files.starts) ?? []).filter(entry => !entry.confirmed || at - entry.at < HOUR_MS)
@@ -80,8 +80,10 @@ export function startHandler({ where, env, logger, now = Date.now }) {
         .then((result) => {
           running = false
           logger.info({ dropStart: { event: "exited", id: event.id, runner, status: result.status, ...(result.sessionId && { session: `${runner}:${result.sessionId}` }) } })
-          if (result.status === "finished" && result.sessionId) delivered(result.sessionId)
-          else {
+          if (result.status === "finished" && result.sessionId) {
+            delivered(result.sessionId)
+            onIdle?.()
+          } else {
             reason = result.detail
             resolve({ status: "failed" })
           }

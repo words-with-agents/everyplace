@@ -13,10 +13,10 @@ import { writeFile } from "./files.mjs"
 export const FEED_PATH = "/api/agent/feed"
 const SCOPE = "openid offline_access"
 
-/** The reader's files: `feed.json` (settings), `token.json` (0600), `status.json` and `starts.json` (recent and unacknowledged starts). */
+/** The reader's files: `feed.json` (settings), `token.json` (0600), `status.json`, `starts.json` (recent and unacknowledged starts) and `queue.json` (wakes waiting for a busy session). */
 export function dropFiles(where) {
   const dir = join(where.data, "drop")
-  return { config: join(dir, "feed.json"), token: join(dir, "token.json"), status: join(dir, "status.json"), starts: join(dir, "starts.json") }
+  return { config: join(dir, "feed.json"), token: join(dir, "token.json"), status: join(dir, "status.json"), starts: join(dir, "starts.json"), queue: join(dir, "queue.json") }
 }
 
 export const readJson = file => existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : undefined

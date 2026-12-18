@@ -7,6 +7,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { test } from "node:test"
+import { setTimeout as sleep } from "node:timers/promises"
 import { createEventLog } from "fleetlink/stream"
 import { createSpanRecorder } from "fleetlink/trace"
 import { route } from "../cli/src/automation.mjs"
@@ -293,7 +294,7 @@ test("a busy Claude Code session keeps the reused Drop route for the next commen
   }
   const wake = id => route(options.where, ["drop"], EVENT.dropId, id, (previous, binding) =>
     deliver({ ...EVENT, id, messageId: id }, { ...options, sessions, sender, reuse: true, session: previous ?? "claude:abc", binding }))
-  assert.equal((await wake("first")).status, "failed")
+  assert.deepEqual(await wake("first"), { status: "queued", session: "claude:abc", via: "claude" })
   busy = false
   assert.equal((await wake("second")).status, "delivered")
   sender.send = async () => { throw Object.assign(new Error("This session cannot take messages."), { code: "host:send_unsupported" }) }
@@ -361,4 +362,82 @@ test("a send from the wire cannot ask for tools, whatever it adds", async (t) =>
   const params = { id: "claude:abc", text: "hi", ownerTools: true, allowedTools: ["mcp__everyplace__write"], permissionMode: "bypassPermissions" }
   await sender.send(sessions, params, { signal: new AbortController().signal, waitForReceipt: true, ownerTools: true })
   assert.deepEqual(calls()[0].args, ["-p", "--resume", "abc"])
+})
+
+async function until(check, ms = 3000) {
+  const end = Date.now() + ms
+  while (!check()) {
+    if (Date.now() > end) throw new Error("timed out")
+    await sleep(10)
+  }
+}
+
+/** A real sender and a fake `claude` or `codex` whose turn runs until `release()`. */
+function busySession(t, tool) {
+  const root = mkdtempSync(join(tmpdir(), `everyplace-drop-${tool}-`))
+  const { env, where } = fixtures(root)
+  const bin = join(root, "bin")
+  mkdirSync(bin)
+  mkdirSync(join(where.home, ".claude"), { recursive: true })
+  writeFileSync(join(bin, tool), `#!/usr/bin/env node
+const { appendFileSync, existsSync, readFileSync } = require("node:fs")
+appendFileSync(process.env.FAKE_LOG, JSON.stringify({ stdin: readFileSync(0, "utf8") }) + "\\n")
+const wait = () => existsSync(process.env.FAKE_RELEASE) ? process.exit(0) : setTimeout(wait, 10)
+wait()
+`, { mode: 0o755 })
+  const log = join(root, "turns.log")
+  const release = join(root, "release")
+  writeFileSync(log, "")
+  const sender = createSender({ env: { ...env, PATH: `${bin}:${process.env.PATH}`, FAKE_LOG: log, FAKE_RELEASE: release }, home: where.home, pool: poolDir(env, where), t3Dir: join(where.home, ".t3"), recorder: createSpanRecorder({ sink() {} }), logger: { info() {}, warn() {} } })
+  const sessions = {
+    async list() {},
+    entry: id => ({ id, tool, folder: root, path: join(where.home, ".claude", "projects", "p", "abc.jsonl") }),
+    async follow(id, turn) {
+      const before = turns().length
+      const user = () => turns().length > before && turn.see({ role: "user", text: turns().at(-1) })
+      const timer = setInterval(user, 10)
+      return { settle: () => { clearInterval(timer); user() }, stop: () => clearInterval(timer) }
+    },
+  }
+  t.after(async () => {
+    writeFileSync(release, "")
+    await sender.close()
+    rmSync(root, { recursive: true, force: true })
+  })
+  const options = { env, where, t3Dir: join(where.home, ".t3"), sessions, sender, session: `${tool}:abc`, missedFile: join(root, "missed.jsonl"), sleep: async () => {} }
+  const turns = () => readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line).stdin)
+  return { options, turns, release: () => writeFileSync(release, "") }
+}
+
+for (const tool of ["claude", "codex"]) {
+  test(`a wake for a ${tool} session that is still running a turn is queued, and the session is free once that turn exits`, async t => {
+    const { options, turns, release } = busySession(t, tool)
+    const first = { ...EVENT, id: "ev1", messageId: "m1" }
+    const second = { ...EVENT, id: "ev2", messageId: "m2" }
+    const ends = []
+    assert.equal((await deliver(first, { ...options, onIdle: () => ends.push("first ended") })).status, "delivered")
+    assert.deepEqual(await deliver(second, { ...options, onIdle: () => ends.push("second may go") }), { status: "queued", via: tool, session: `${tool}:abc` })
+    await sleep(50)
+    assert.deepEqual(turns(), [wakeText(first)])
+    assert.deepEqual(ends, [])
+    release()
+    await until(() => ends.length === 2)
+    assert.deepEqual(ends, ["first ended", "second may go"])
+    assert.equal((await deliver(second, options)).status, "delivered")
+    assert.deepEqual(turns(), [wakeText(first), wakeText(second)])
+  })
+}
+
+test("a T3 wake's turn ends once a run after it has started and none is running", async t => {
+  const { options } = await setup(t, 1)
+  const thread = { threadId: "thr", runCount: 4, activeRunId: null }
+  mockProcess(t, "spawnSync", (_, args) => args[1] === "show" ? { status: 0, stdout: JSON.stringify({ thread }) } : { status: 0 })
+  let ended = 0
+  assert.equal((await deliver(EVENT, { ...options, session: "t3:thr", pollMs: 5, onIdle: () => ended++ })).status, "delivered")
+  await sleep(40)
+  Object.assign(thread, { runCount: 5, activeRunId: "run5" })
+  await sleep(40)
+  assert.equal(ended, 0)
+  thread.activeRunId = null
+  await until(() => ended === 1)
 })

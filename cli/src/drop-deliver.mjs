@@ -2,6 +2,7 @@ import { spawn } from "node:child_process"
 import { once } from "node:events"
 import { appendFileSync, mkdirSync } from "node:fs"
 import { dirname, join } from "node:path"
+import { setTimeout as wait } from "node:timers/promises"
 import { availableThread, threadBinding } from "./automation.mjs"
 import { hash } from "./files.mjs"
 import { parseThread, t3Environment } from "./t3-threads.mjs"
@@ -14,6 +15,8 @@ import { sendMessage, showThread } from "./recovery-t3.mjs"
 const ATTEMPTS = 3
 const DELAYS = [500, 2000]
 const RESOLVER_MS = 10_000
+const T3_POLL_MS = 15_000
+const T3_FOLLOW_MS = 2 * 60 * 60_000
 
 // Only the drop's owner can cause these two, so a woken Claude Code turn may use the Everyplace gateway.
 const OWNER_KINDS = new Set(["private-message", "action"])
@@ -81,7 +84,7 @@ export async function resolveSession(id, options) {
     if (options.reuse && !availableThread(view, thread, { allowActive: true })) return null
     const binding = options.reuse && threadBinding(view)
     if (options.binding && options.binding !== binding) return null
-    return { ...(binding && { binding }), tool: "t3", id: `t3:${thread}`, thread, t3, busy: Boolean(view.activeRunId) }
+    return { ...(binding && { binding }), tool: "t3", id: `t3:${thread}`, thread, t3, busy: Boolean(view.activeRunId), runs: view.runCount }
   }
   if (!/^(claude|codex):/.test(id)) return null
   await options.sessions.list({ limit: Number.MAX_SAFE_INTEGER })
@@ -97,7 +100,7 @@ export async function resolveSession(id, options) {
 }
 
 // The sender refuses these before it starts anything, so the wake was not sent.
-const NOT_SENT = new Set(["host:session_busy", "host:session_unknown", "host:send_unsupported"])
+const NOT_SENT = new Set(["host:session_unknown", "host:send_unsupported"])
 
 async function send(session, event, options) {
   const text = wakeText(event)
@@ -110,8 +113,31 @@ async function send(session, event, options) {
   const result = await options.sender.send(options.sessions, { id: session.id, text }, {
     signal: new AbortController().signal,
     waitForReceipt: true,
-  }, { ownerTools: OWNER_KINDS.has(event.kind) })
-  return result.accepted ? "delivered" : "uncertain"
+  }, { ownerTools: OWNER_KINDS.has(event.kind) }).catch(error => {
+    // A turn this link started still runs. The feed queues the wake until it ends.
+    if (error.code === "host:session_busy") return { busy: true }
+    throw error
+  })
+  return result.busy ? "queued" : result.accepted ? "delivered" : "uncertain"
+}
+
+/** Whether a T3 run started after the wake and none runs now. False when the thread is gone, or after two hours. */
+async function t3TurnEnded(session, options) {
+  const { pollMs = T3_POLL_MS } = options
+  for (let waited = 0; waited < T3_FOLLOW_MS; waited += pollMs) {
+    await wait(pollMs, undefined, { ref: false })
+    const view = showThread({ t3: session.t3, dir: options.t3Dir, thread: session.thread })
+    if (view === null) return false
+    if (view?.runCount > session.runs && !view.activeRunId) return true
+  }
+  return false
+}
+
+/** Calls `options.onIdle` once the session's current turn ends: its process exits, or its T3 run completes. */
+function followTurn(session, options) {
+  if (!options.onIdle) return
+  const ended = session.tool === "t3" ? t3TurnEnded(session, options) : options.sender.idle(session.id).then(() => true)
+  ended.then(yes => yes && options.onIdle())
 }
 
 /** One line per wake without confirmed receipt: ids and the reason, never the message. */
@@ -144,7 +170,10 @@ export async function deliver(event, options) {
         if (!options.reuse || session.tool === "t3" || NOT_SENT.has(error.code)) throw error
         return "uncertain"
       })
-      if (outcome !== "uncertain") return { status: outcome, via: session.tool, session: id, ...(session.binding && { binding: session.binding }) }
+      if (outcome !== "uncertain") {
+        followTurn(session, options)
+        return { status: outcome, via: session.tool, session: id, ...(session.binding && { binding: session.binding }) }
+      }
       // An unconfirmed wake may already have arrived. Don't submit it twice.
       status = outcome
       reason = session.tool === "t3" && !options.reuse ? "t3_send_timeout" : "receipt_unknown"

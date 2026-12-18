@@ -79,7 +79,12 @@ function start(command, args, { cwd, env, text }) {
 export function createSender({ env, home, pool, t3Dir, recorder, logger, quietMs = QUIET_MS }) {
   const t3 = env.EVERYPLACE_T3 || "t3"
   const homeClaude = existsSync(join(home, ".claude")) ? realpathSync(join(home, ".claude")) : null
-  const busy = new Set()
+  // Each session with a turn this sender started, and that turn's end.
+  const busy = new Map()
+  const free = id => {
+    busy.get(id)?.resolve()
+    busy.delete(id)
+  }
   const children = new Set()
   const turns = new Set()
 
@@ -201,7 +206,7 @@ export function createSender({ env, home, pool, t3Dir, recorder, logger, quietMs
       throw refusal
     }
     choose.end()
-    if (how.via !== "t3") busy.add(session.id)
+    if (how.via !== "t3") busy.set(session.id, Promise.withResolvers())
 
     const turn = trackTurn(text, ctx.trace)
     const call = startSpan(recorder, { parent: ctx.trace, hop: "handler", name: `send.adapter.${how.via}`, attributes: { via: how.via, bytes: Buffer.byteLength(text) } })
@@ -225,14 +230,14 @@ export function createSender({ env, home, pool, t3Dir, recorder, logger, quietMs
       child.once("exit", async (code, signal) => {
         children.delete(child)
         await turn.following.settle()
-        busy.delete(session.id)
+        free(session.id)
         turn.finish(code === 0 ? "ok" : "handler_error")
         logger.info({ link: { event: "send_exited", via: how.via, code, signal } })
       })
       if (!ctx.waitForReceipt) return { accepted: true, via: how.via }
     } catch (error) {
       const failure = error instanceof FleetlinkError ? error : refuse("adapter_failed", `${how.via} could not start.`)
-      if (how.via !== "t3") busy.delete(session.id)
+      if (how.via !== "t3") free(session.id)
       call.end(failure.code)
       turn.finish(failure.code)
       throw failure
@@ -254,5 +259,8 @@ export function createSender({ env, home, pool, t3Dir, recorder, logger, quietMs
     for (const turn of turns) turn.finish("connection_closed")
   }
 
-  return { describe, send, close }
+  /** Settles when no turn this sender started for the session is running. */
+  const idle = id => busy.get(id)?.promise ?? Promise.resolve()
+
+  return { describe, send, idle, close }
 }
