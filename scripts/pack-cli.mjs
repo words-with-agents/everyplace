@@ -49,6 +49,7 @@ try {
     { entry: "models.mjs", external: ["./files.mjs", "skillrc/*", "fleethosts/*"] },
     { entry: "automation.mjs", external: ["./t3-threads.mjs"] },
     { entry: "agent-files.mjs", external: ["./files.mjs", "./redaction.mjs"] },
+    { entry: "drop-room.mjs", external: [] },
   ]
   const packages = new Set()
   for (const { entry, external } of entries) {
