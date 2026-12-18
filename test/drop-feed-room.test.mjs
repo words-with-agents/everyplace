@@ -228,3 +228,16 @@ test("with the room open, a burst of notices is read once, not once for each", a
   await sleep(700)
   assert.ok(readsSince(site, burstAt).length <= 2, `${readsSince(site, burstAt).length} reads`)
 })
+
+test("with the room open, an empty read doesn't cancel the read for an event Drop will send again", async t => {
+  const site = await fakeDrop(t, { room: ROOM })
+  const { delivered } = await reader(t, site, { recheckMs: 600, handle: () => ({ status: "failed" }) })
+  await settled(site)
+  site.feed.push(page(event(1, "e1")))
+  site.notify({ type: "feed" })
+  await until(() => delivered.length === 1)
+  await sleep(100)
+  site.notify({ type: "feed" })
+  site.feed.push(page(event(1, "e1")))
+  await until(() => delivered.length === 2)
+})

@@ -195,6 +195,8 @@ export function startDropFeed({ where, machine, thumbprint, logger, handlers, en
     const page = res.status === 204 ? null : await res.json()
     checkConnection()
     record({ lastPollAt: new Date(now()).toISOString(), error: null })
+    // Drop sends an unacknowledged event again after 60 s, whether or not this turn gets to the end.
+    if (page?.events.length) recheckAt = now() + recheckMs
     if (page) {
       for (const event of page.events) {
         // A poll or an earlier wake may have outlasted the permission to dispatch.
@@ -206,7 +208,7 @@ export function startDropFeed({ where, machine, thumbprint, logger, handlers, en
       cursor = Math.max(cursor, page.cursor)
       if (page.events.length >= FULL_PAGE) dirty = true
     }
-    recheckAt = page?.events.length ? now() + recheckMs : Infinity
+    if (!page?.events.length && recheckAt <= now()) recheckAt = Infinity
     backoff = 0
     return 0
   }
@@ -264,6 +266,7 @@ export function startDropFeed({ where, machine, thumbprint, logger, handlers, en
       await pause(Math.max(0, last + gapMs - Date.now()))
       last = Date.now()
       let next
+      let failed = false
       try {
         next = await turn()
       } catch (error) {
@@ -274,6 +277,7 @@ export function startDropFeed({ where, machine, thumbprint, logger, handlers, en
           note({ event: "stopped", reason: error.halt })
           continue
         }
+        failed = true
         // With the socket open nothing else asks for this read again.
         dirty = true
         backoff = Math.min(backoff ? backoff * 2 : backoffMs, maxBackoffMs)
@@ -282,7 +286,7 @@ export function startDropFeed({ where, machine, thumbprint, logger, handlers, en
         note({ event: "poll_failed", reason: message })
         next = backoff
       }
-      await pause(next, true)
+      await pause(next, !failed)
     }
   }
 
