@@ -10,6 +10,7 @@ import { t3Threads } from "./t3-threads.mjs"
 
 const DAY = 24 * 60 * 60 * 1000
 const RECENT = 50
+const POSITIONS = 32 // transcripts whose read position outlives their watcher
 const cut = (text, max) => (text.length > max ? text.slice(0, max - 1) + "…" : text)
 
 /** Every Claude Code `projects` folder: the home one and one per Teleproxy account, each listed once. */
@@ -96,6 +97,13 @@ export function createSessions({ sources, events, recorder, logger, t3Dir, senda
   let stamp
   let running
   const watchers = new Map()
+  // Where the last watcher of a transcript stopped reading and the messages it held, newest path last.
+  const positions = new Map()
+  const remember = (path, w) => {
+    positions.delete(path)
+    positions.set(path, { position: w.position, recent: w.recent })
+    if (positions.size > POSITIONS) positions.delete(positions.keys().next().value)
+  }
 
   /** The newest session file per id, at most `perTool` per tool, touched within the window. */
   async function recentFiles() {
@@ -229,15 +237,20 @@ export function createSessions({ sources, events, recorder, logger, t3Dir, senda
           }
           w.recent = [...w.recent, ...shaped].slice(-RECENT)
         }
+        remember(path, w)
       }).catch(error => logger.warn({ link: { event: "session_read_failed", message: error.message } }))
       return w.chain
     }
     w.ready = (async () => {
       const found = await locate(topic.slice("session:".length))
       if (!found || w.stopped) return false
-      const read = await found.source.resume(found.path)
+      // A transcript watched before is read from where that watcher stopped. One rewritten since then reads from the top.
+      const last = positions.get(found.path)
+      const read = await found.source.resume(found.path, last && { position: last.position })
+      const fresh = read.messages.slice(-RECENT).map(shapeMessage)
       w.position = read.position
-      w.recent = read.messages.slice(-RECENT).map(shapeMessage)
+      w.recent = last && !read.restarted ? [...last.recent, ...fresh].slice(-RECENT) : fresh
+      remember(found.path, w)
       w.chain = Promise.resolve()
       if (w.stopped) return false
       let debounce
@@ -278,15 +291,22 @@ export function createSessions({ sources, events, recorder, logger, t3Dir, senda
    * goes through `turn.see`, which returns the trace to append it under, if the turn claims it.
    * `settle` reads what the file holds now before resolving.
    */
-  async function follow(id, turn) {
+  async function follow(id, turn, { since } = {}) {
     const topic = `session:${id}`
     retain(topic)
     const w = watchers.get(topic)
+    const pending = !w.pull
     if (!(await w.ready)) {
       release(topic)
       throw new FleetlinkError("not_found", "There is no session with that id.")
     }
     w.turns.add(turn)
+    if (pending && since !== undefined) {
+      for (const message of w.recent) {
+        const at = typeof message.at === "number" ? message.at : Date.parse(message.at ?? "")
+        if (!Number.isNaN(at) && at >= since) turn.see(message)
+      }
+    }
     return {
       settle: () => w.pull(),
       stop() {

@@ -70,6 +70,25 @@ export function readLatestRuns(dir, since, tracked = []) {
   }
 }
 
+const RUNS = `
+  SELECT EXISTS(SELECT 1 FROM orchestration_v2_projection_threads WHERE thread_id = ? AND deleted_at IS NULL) AS found,
+    COUNT(*) AS runs, COUNT(CASE WHEN status IN ('queued', 'preparing', 'starting', 'running', 'waiting') THEN 1 END) AS active
+  FROM orchestration_v2_projection_runs WHERE thread_id = ?`
+
+/**
+ * Whether T3 has the thread, how many runs it has had and whether one is queued or running now, read
+ * from T3's database in about a millisecond. Null when the database is missing or can't be read.
+ */
+export function threadRuns(dir, id) {
+  if (!hasT3(dir)) return null
+  try {
+    const [row] = readT3(dir, RUNS, id, id)
+    return { exists: row.found === 1, runs: row.runs, busy: row.active > 0 }
+  } catch {
+    return null
+  }
+}
+
 const missingThread = (dir, thread) => hasT3(dir)
   && readT3(dir, "SELECT 1 FROM orchestration_v2_projection_threads WHERE thread_id = ? AND deleted_at IS NULL", thread).length === 0
 

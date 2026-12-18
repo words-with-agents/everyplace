@@ -6,8 +6,8 @@ import { setTimeout as wait } from "node:timers/promises"
 import { availableThread, threadBinding } from "./automation.mjs"
 import { hash } from "./files.mjs"
 import { running } from "./link-send.mjs"
-import { parseThread, showThreadLater, t3Environment } from "./t3-threads.mjs"
-import { sendMessage, showThread } from "./recovery-t3.mjs"
+import { parseThread, showThreadLater, t3Environment, threadRuns } from "./t3-threads.mjs"
+import { sendMessageLater, showThread } from "./recovery-t3.mjs"
 
 // Wakes the agent session that is responsible for something in Drop. Drop only knows a session id;
 // this finds the session on this machine, whatever tool runs it, and hands it a short message that
@@ -16,7 +16,9 @@ import { sendMessage, showThread } from "./recovery-t3.mjs"
 const ATTEMPTS = 3
 const DELAYS = [500, 2000]
 const RESOLVER_MS = 10_000
-const T3_POLL_MS = 15_000
+const POLL_MS = 1000
+// Without T3's database a poll runs `t3 thread show`, which costs most of a second. One poll in 15 asks.
+const SHOW_EVERY = 15
 const T3_FOLLOW_MS = 2 * 60 * 60_000
 
 // Only the drop's owner can cause these two, so a woken Claude Code turn may use the Everyplace gateway.
@@ -61,6 +63,24 @@ async function lookup([command, ...args], dropId) {
   }
 }
 
+/** The thread as `t3 thread show` reports it, or null when T3 has none. */
+function shown(id, thread, t3, options) {
+  const view = showThread({ t3, dir: options.t3Dir, thread })
+  if (view === null) return null
+  if (view?.threadId !== thread) {
+    throw Object.assign(new Error("Could not verify the T3 thread"), { code: "t3_lookup_failed", session: id })
+  }
+  return view
+}
+
+/** How many runs a T3 thread has had and whether one runs now, or null when T3 has no such thread. `t3 thread show` answers when the database can't. */
+function runsOf(id, thread, t3, options) {
+  const state = threadRuns(options.t3Dir, thread)
+  if (state) return state.exists ? state : null
+  const view = shown(id, thread, t3, options)
+  return view && { runs: view.runCount, busy: Boolean(view.activeRunId) }
+}
+
 /**
  * The session `id` names, or null when it is gone. A `claude:`, `codex:` or `antigravity:` id needs a
  * transcript on this machine, listed or older; `t3:<thread>` and `t3-thread://v2/<environment>/<thread>`
@@ -73,19 +93,21 @@ export async function resolveSession(id, options) {
     return answer && resolveSession(answer, options)
   }
   const ref = parseThread(id)
+  const t3 = options.env?.EVERYPLACE_T3 || "t3"
   if (ref) {
     if (ref.environmentId && ref.environmentId !== t3Environment(options.t3Dir)) return null
     const thread = ref.threadId
-    const t3 = options.env?.EVERYPLACE_T3 || "t3"
-    const view = showThread({ t3, dir: options.t3Dir, thread })
-    if (view === null) return null
-    if (view?.threadId !== thread) {
-      throw Object.assign(new Error("Could not verify the T3 thread"), { code: "t3_lookup_failed", session: id })
+    const found = { tool: "t3", id: `t3:${thread}`, thread, t3 }
+    if (!options.reuse) {
+      const state = runsOf(id, thread, t3, options)
+      return state && { ...found, busy: state.busy, runs: state.runs }
     }
-    if (options.reuse && !availableThread(view, thread, { allowActive: true })) return null
-    const binding = options.reuse && threadBinding(view)
+    // Reuse also asks whether the thread is settled, snoozed or waiting for an answer, which only `t3 thread show` says.
+    const view = shown(id, thread, t3, options)
+    if (!view || !availableThread(view, thread, { allowActive: true })) return null
+    const binding = threadBinding(view)
     if (options.binding && options.binding !== binding) return null
-    return { ...(binding && { binding }), tool: "t3", id: `t3:${thread}`, thread, t3, busy: Boolean(view.activeRunId), runs: view.runCount }
+    return { ...(binding && { binding }), ...found, busy: Boolean(view.activeRunId), runs: view.runCount }
   }
   if (!/^(claude|codex|antigravity):/.test(id)) return null
   const session = await options.sessions.entry(id)
@@ -94,6 +116,9 @@ export async function resolveSession(id, options) {
     return resolveSession("t3:" + session.t3.threadId, options)
   }
   if (!session) return null
+  // T3 runs this session, so the sender hands the wake to its thread. The run count from before the wake tells its run apart.
+  const state = session.t3 && runsOf(id, session.t3.threadId, t3, options)
+  if (state) return { tool: session.tool, id, via: "t3", thread: session.t3.threadId, t3, busy: state.busy, runs: state.runs }
   const binding = options.reuse && hash(JSON.stringify([session.tool, session.folder, session.path]))
   if (options.binding && options.binding !== binding) return null
   return { tool: session.tool, id, ...(binding && { binding }) }
@@ -105,7 +130,7 @@ const NOT_SENT = new Set(["host:session_unknown", "host:send_unsupported"])
 async function send(session, event, options) {
   const text = wakeText(event)
   if (session.tool === "t3") {
-    const out = sendMessage({ t3: session.t3, dir: options.t3Dir, thread: session.thread, text })
+    const out = await sendMessageLater({ t3: session.t3, dir: options.t3Dir, thread: session.thread, text })
     if (out.timedOut || (options.reuse && out.uncertain)) return "uncertain"
     if (!out.ok) throw new Error("T3 did not take the message")
     return session.busy ? "queued" : "delivered"
@@ -118,17 +143,23 @@ async function send(session, event, options) {
     if (error.code === "host:session_busy") return { busy: true }
     throw error
   })
-  return result.busy ? "queued" : result.accepted ? "delivered" : "uncertain"
+  // T3 queues a message for a thread that is running.
+  return result.busy || (result.via === "t3" && session.busy) ? "queued" : result.accepted ? "delivered" : "uncertain"
 }
 
 /** Whether a T3 run started after the wake and none runs now. False when the thread is gone, or after two hours. */
 async function t3TurnEnded(session, options) {
-  const { pollMs = T3_POLL_MS } = options
-  for (let waited = 0; waited < T3_FOLLOW_MS; waited += pollMs) {
+  const { pollMs = POLL_MS } = options
+  for (let poll = 1; poll * pollMs <= T3_FOLLOW_MS; poll++) {
     await wait(pollMs, undefined, { ref: false })
-    const view = await showThreadLater({ t3: session.t3, dir: options.t3Dir, thread: session.thread })
-    if (view === null) return false
-    if (view?.runCount > session.runs && !view.activeRunId) return true
+    let state = threadRuns(options.t3Dir, session.thread)
+    if (!state) {
+      if (poll % SHOW_EVERY) continue
+      const view = await showThreadLater({ t3: session.t3, dir: options.t3Dir, thread: session.thread })
+      state = view === null ? { exists: false } : view && { exists: true, runs: view.runCount, busy: Boolean(view.activeRunId) }
+    }
+    if (state?.exists === false) return false
+    if (state?.runs > session.runs && !state.busy) return true
   }
   return false
 }
@@ -139,15 +170,18 @@ async function t3TurnEnded(session, options) {
  */
 function followTurn(session, options) {
   if (!options.onTurn) return
-  if (session.tool === "t3") return options.onTurn({ session: session.id, runs: session.runs }, t3TurnEnded(session, options))
+  if (session.thread) {
+    const thread = session.tool !== "t3" && { thread: session.thread }
+    return options.onTurn({ session: session.id, ...thread, runs: session.runs }, t3TurnEnded(session, options))
+  }
   const turn = options.sender.turn(session.id)
   options.onTurn({ session: session.id, ...(turn && { pid: turn.pid, started: turn.started }) }, turn ? turn.ended.then(() => true) : Promise.resolve(true))
 }
 
 /** Whether a turn `onTurn` reported before a restart has ended. A process that is still running holds it. */
 export async function turnEnded(turn, options) {
-  const { pollMs = T3_POLL_MS } = options
-  if (turn.runs !== undefined) return t3TurnEnded({ t3: options.env?.EVERYPLACE_T3 || "t3", thread: parseThread(turn.session).threadId, runs: turn.runs }, options)
+  const { pollMs = POLL_MS } = options
+  if (turn.runs !== undefined) return t3TurnEnded({ t3: options.env?.EVERYPLACE_T3 || "t3", thread: turn.thread ?? parseThread(turn.session).threadId, runs: turn.runs }, options)
   while (turn.pid && running(turn.pid, turn.started)) await wait(pollMs, undefined, { ref: false })
   return true
 }
@@ -184,7 +218,7 @@ export async function deliver(event, options) {
       })
       if (outcome !== "uncertain") {
         followTurn(session, options)
-        return { status: outcome, via: session.tool, session: id, ...(session.binding && { binding: session.binding }) }
+        return { status: outcome, via: session.via ?? session.tool, session: id, ...(session.binding && { binding: session.binding }) }
       }
       // An unconfirmed wake may already have arrived. Don't submit it twice.
       status = outcome
