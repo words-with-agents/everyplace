@@ -5,6 +5,7 @@ import { dirname, join } from "node:path"
 import { setTimeout as wait } from "node:timers/promises"
 import { availableThread, threadBinding } from "./automation.mjs"
 import { hash } from "./files.mjs"
+import { running } from "./link-send.mjs"
 import { parseThread, t3Environment } from "./t3-threads.mjs"
 import { sendMessage, showThread } from "./recovery-t3.mjs"
 
@@ -133,11 +134,23 @@ async function t3TurnEnded(session, options) {
   return false
 }
 
-/** Calls `options.onIdle` once the session's current turn ends: its process exits, or its T3 run completes. */
+/**
+ * Hands `options.onTurn` the session's current turn, as ids and numbers a restart can follow with
+ * `turnEnded`, and a promise of whether it ended: its process exits, or its T3 run completes.
+ */
 function followTurn(session, options) {
-  if (!options.onIdle) return
-  const ended = session.tool === "t3" ? t3TurnEnded(session, options) : options.sender.idle(session.id).then(() => true)
-  ended.then(yes => yes && options.onIdle())
+  if (!options.onTurn) return
+  if (session.tool === "t3") return options.onTurn({ session: session.id, runs: session.runs }, t3TurnEnded(session, options))
+  const turn = options.sender.turn(session.id)
+  options.onTurn({ session: session.id, ...(turn && { pid: turn.pid, started: turn.started }) }, turn ? turn.ended.then(() => true) : Promise.resolve(true))
+}
+
+/** Whether a turn `onTurn` reported before a restart has ended. A process that is still running holds it. */
+export async function turnEnded(turn, options) {
+  const { pollMs = T3_POLL_MS } = options
+  if (turn.runs !== undefined) return t3TurnEnded({ t3: options.env?.EVERYPLACE_T3 || "t3", thread: parseThread(turn.session).threadId, runs: turn.runs }, options)
+  while (turn.pid && running(turn.pid, turn.started)) await wait(pollMs, undefined, { ref: false })
+  return true
 }
 
 /** One line per wake without confirmed receipt: ids and the reason, never the message. */
@@ -179,8 +192,8 @@ export async function deliver(event, options) {
       reason = session.tool === "t3" && !options.reuse ? "t3_send_timeout" : "receipt_unknown"
       break
     } catch (error) {
-      // A reused route to a session that can no longer take messages would keep failing.
-      if (error.code === "host:session_unknown" || (options.reuse && error.code === "host:send_unsupported")) return { status: "gone", via: session.tool, session: id }
+      // A session that is gone, or that can't take messages at all, would refuse every try.
+      if (NOT_SENT.has(error.code)) return { status: "gone", via: session.tool, session: id }
       reason = error.code ?? "send_failed"
       if (reason === "t3_lookup_failed") id = error.session
     }

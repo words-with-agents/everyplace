@@ -7,7 +7,7 @@ import { buildPairingLink, createPairingAuthority, filePairingStore, loadMachine
 import { loopbackRoute, tailscaleRoute } from "fleetlink/routes"
 import { createEventLog, createMachineEndpoint } from "fleetlink/stream"
 import { createSpanRecorder } from "fleetlink/trace"
-import { deliver } from "./drop-deliver.mjs"
+import { deliver, turnEnded } from "./drop-deliver.mjs"
 import { startDropFeed } from "./drop-feed.mjs"
 import { startHandler } from "./drop-start.mjs"
 import { CONNECT_PORT, listenConnectPage } from "./link-connect.mjs"
@@ -193,8 +193,8 @@ export async function startLink({ where, env, siteOrigin, logger, port = DEFAULT
     throw error
   }
   // Off until `everyplace drop connect` and `everyplace drop enable`. It labels this computer with the name `pair` gives it by default.
-  const wake = (event, { resolver, reuse, binding, onIdle }) => deliver(event, { session: event.session, resolver, reuse, binding, onIdle, where, env, t3Dir, sessions, sender })
-  feed = startDropFeed({ where, env, machine: hostname().slice(0, 80), thumbprint: pairing.machineThumbprint, logger, handlers: { comment: wake, "private-message": wake, decision: wake, action: wake, start: startHandler({ where, env, logger }) } })
+  const wake = (event, { resolver, reuse, binding, onTurn }) => deliver(event, { session: event.session, resolver, reuse, binding, onTurn, where, env, t3Dir, sessions, sender })
+  feed = startDropFeed({ where, env, machine: hostname().slice(0, 80), thumbprint: pairing.machineThumbprint, logger, watch: turn => turnEnded(turn, { env, t3Dir }), handlers: { comment: wake, "private-message": wake, decision: wake, action: wake, start: startHandler({ where, env, logger }) } })
   return { endpoints, sessions, close, connectPort: page?.port }
 }
 

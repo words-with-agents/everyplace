@@ -7,6 +7,7 @@ import { resolve } from "node:path"
 import { setTimeout as wait } from "node:timers/promises"
 import { parseArgs } from "node:util"
 import { route, runnerScope } from "./automation.mjs"
+import { turnEnded } from "./drop-deliver.mjs"
 import { connect, dropFiles, FEED_PATH, readJson, readTokens, refresh, saveTokens, writeJson } from "./drop-oauth.mjs"
 
 export const DEFAULT_ORIGIN = "https://drop.vitehub.dev"
@@ -40,10 +41,11 @@ const halt = (message, reason) => Object.assign(new Error(message), { halt: reas
  * Reads the feed while `feed.json` says enabled and a sign-in is saved, one request at a time.
  * `handlers` maps an event kind to `(event, { resolver }) => ({ status, via, session })`, the shape of
  * `deliver` in drop-deliver.mjs. A kind with no handler is acknowledged `failed`.
+ * A handler hands the turn it woke to `onTurn`; `watch` follows such a turn again after a restart (`turnEnded`).
  * `machine` labels this computer in Drop. `thumbprint`, the machine key's, tells two computers with one label
  * apart: Drop gets a hash of it, never the key. Returns `{ stop }`, which tells Drop this computer went offline.
  */
-export function startDropFeed({ where, machine, thumbprint, logger, handlers, env = process.env, now = Date.now, idleMs = 2000, gapMs = 1000, backoffMs = 2000, maxBackoffMs = 60_000, byeMs = BYE_MS }) {
+export function startDropFeed({ where, machine, thumbprint, logger, handlers, env = process.env, watch = turn => turnEnded(turn, { env }), now = Date.now, idleMs = 2000, gapMs = 1000, backoffMs = 2000, maxBackoffMs = 60_000, byeMs = BYE_MS }) {
   const files = dropFiles(where)
   const stopping = new AbortController()
   const { signal } = stopping
@@ -54,17 +56,32 @@ export function startDropFeed({ where, machine, thumbprint, logger, handlers, en
   let feedOrigin, account
   let cursor = 0
   let backoff = 0
-  // Wakes that wait for a turn to end, in order, by event and session ids. They outlive a restart.
-  let queue = readJson(files.queue) ?? []
-  const saveQueue = next => writeJson(files.queue, queue = next)
-  const unqueue = id => saveQueue(queue.filter(entry => entry.event.id !== id))
-  // Sessions with a turn this process started, the ends handlers report by event id, and ends Drop has yet to hear.
+  // Wakes that wait for a turn to end, in order, and the turns whose end Drop has yet to hear, by ids. Both outlive a restart.
+  const state = readJson(files.queue) ?? {}
+  let queue = state.queue ?? []
+  let turns = state.turns ?? []
+  const save = () => writeJson(files.queue, { queue, turns })
+  const unqueue = id => {
+    queue = queue.filter(entry => entry.event.id !== id)
+    save()
+  }
+  // The turn each handler woke, by event id, and the sessions a running turn holds.
+  const woken = new Map()
+  const onTurn = id => (turn, ended) => woken.set(id, { turn, ended })
   const blocked = new Set()
-  const turnEnds = new Map()
-  const endings = []
-  const turnEnd = id => {
-    if (!turnEnds.has(id)) turnEnds.set(id, Promise.withResolvers())
-    return turnEnds.get(id)
+  const hold = (session, ended) => {
+    blocked.add(session)
+    ended.finally(() => blocked.delete(session))
+  }
+  const track = (record, ended) => ended.then(yes => {
+    turns = yes ? turns.map(item => item === record ? { ...item, ended: true } : item) : turns.filter(item => item !== record)
+    save()
+  })
+  // A turn from before a restart: its process may still run, and then it holds the session.
+  for (const record of turns.filter(item => !item.ended)) {
+    const ended = watch(record)
+    if (record.pid) hold(record.session, ended)
+    track(record, ended)
   }
   let polledWith
   let stopped
@@ -131,7 +148,7 @@ export function startDropFeed({ where, machine, thumbprint, logger, handlers, en
       await handle(pending.event, null, send, pending.result)
     }
     for (const entry of ready()) await drain(entry, send)
-    for (const ending of endings.filter(item => item.origin === feedOrigin)) await end(ending, send)
+    for (const record of turns.filter(item => item.origin === feedOrigin && item.ended)) await end(record, send)
     if (queue.some(entry => entry.origin === feedOrigin)) waiting = true
     const starts = readJson(files.config)?.startOrigin === feedOrigin ? 1 : 0
     polledWith = tokens
@@ -167,13 +184,15 @@ export function startDropFeed({ where, machine, thumbprint, logger, handlers, en
         if (pendingStarts.has(key)) return
         const pending = { account, event }
         pendingStarts.set(key, pending)
-        Promise.resolve(handler(event, { origin: feedOrigin, onIdle: turnEnd(event.id).resolve })).then(
+        Promise.resolve(handler(event, { origin: feedOrigin, onTurn: onTurn(event.id) })).then(
           result => { pending.result = result },
           () => { pending.result = { status: "failed" } },
         )
         return
       }
-      const wake = (session, options) => handler({ ...event, session }, { resolver: config.resolver, onIdle: turnEnd(event.id).resolve, ...options })
+      const wake = (session, options) => blocked.has(session)
+        ? { status: "queued", via: session.split(":")[0], session }
+        : handler({ ...event, session }, { resolver: config.resolver, onTurn: onTurn(event.id), ...options })
       let result = startResult
       if (!result && handler && event.kind === "comment" && config.reuse?.account === account) {
         result = await route(where, ["drop", account, config.reuse.grant, runnerScope(where, env)], [event.dropId, event.project], event.id, (previous, binding) => {
@@ -204,18 +223,22 @@ export function startDropFeed({ where, machine, thumbprint, logger, handlers, en
     note({ event: "acknowledged", id: event.id, kind: event.kind, status: ack.status, http: res.status })
   }
 
-  /** Queues a wake that waits for a busy session, and has Drop hear when a delivered wake's turn ends. */
+  /** Queues a wake that waits for a busy session, and keeps a delivered wake's turn until Drop hears that it ended. */
   function follow(event, ack) {
-    const ended = turnEnds.get(event.id)?.promise
-    turnEnds.delete(event.id)
-    if (waits(ack) && !queue.some(entry => entry.event.id === event.id)) saveQueue([...queue, { origin: feedOrigin, event, via: ack.via, session: ack.session }])
-    if (!ended) return
-    if (waits(ack) || (ack.status === "delivered" && ack.via !== "t3")) {
-      blocked.add(ack.session)
-      ended.then(() => blocked.delete(ack.session))
+    const woke = woken.get(event.id)
+    woken.delete(event.id)
+    if (waits(ack) && !queue.some(entry => entry.event.id === event.id)) {
+      queue = [...queue, { origin: feedOrigin, event, via: ack.via, session: ack.session }]
+      save()
     }
-    const origin = feedOrigin
-    if (ack.status === "delivered" || (ack.status === "queued" && ack.via === "t3")) ended.then(() => endings.push({ origin, id: event.id }))
+    if (!woke) return
+    if (waits(ack) || (ack.status === "delivered" && ack.via !== "t3")) hold(ack.session, woke.ended)
+    if (ack.status === "delivered" || (ack.status === "queued" && ack.via === "t3")) {
+      const record = { origin: feedOrigin, id: event.id, ...woke.turn }
+      turns = [...turns, record]
+      save()
+      track(record, woke.ended)
+    }
   }
 
   /** The first queued wake of each session that no turn from this process holds. */
@@ -246,7 +269,7 @@ export function startDropFeed({ where, machine, thumbprint, logger, handlers, en
       unqueue(event.id)
       return note({ event: "unqueued", id: event.id, status: kept })
     }
-    const ack = toAck(event.id, await handlers[event.kind]({ ...event, session }, { onIdle: turnEnd(event.id).resolve }))
+    const ack = toAck(event.id, await handlers[event.kind]({ ...event, session }, { onTurn: onTurn(event.id) }))
     if (!waits(ack)) unqueue(event.id)
     settled.set(event.id, ack)
     follow(event, ack)
@@ -255,12 +278,13 @@ export function startDropFeed({ where, machine, thumbprint, logger, handlers, en
   }
 
   // Sent once. An older Drop answers 400 to a status it doesn't know, and nothing waits on it.
-  async function end(ending, send) {
-    const res = await send(ACK_PATH, ackRequest({ id: ending.id, status: "ended" }))
+  async function end(record, send) {
+    const res = await send(ACK_PATH, ackRequest({ id: record.id, status: "ended" }))
     await res.body?.cancel()
     if (res.status >= 500) throw new Error(`Drop acknowledgement failed (HTTP ${res.status}). Retrying.`)
-    endings.splice(endings.indexOf(ending), 1)
-    note({ event: "ended", id: ending.id, http: res.status })
+    turns = turns.filter(item => item !== record)
+    save()
+    note({ event: "ended", id: record.id, http: res.status })
   }
 
   async function loop() {

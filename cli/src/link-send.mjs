@@ -23,20 +23,25 @@ function checkText(text) {
   if (Buffer.byteLength(text) > MAX_TEXT_BYTES) throw refuse("text_too_long", `The text is longer than ${MAX_TEXT_BYTES} bytes.`)
 }
 
+/** The start time Linux reports for `pid` in `/proc`, or null when it can't tell. */
+function procStart(pid) {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8")
+    return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19]
+  } catch {
+    return null
+  }
+}
+
 /** Whether `pid` is still the process that started at `started`, the start time Linux reports in `/proc`. */
-function running(pid, started) {
+export function running(pid, started) {
   try {
     process.kill(pid, 0)
   } catch (error) {
     if (error.code !== "EPERM") return false
   }
   if (!existsSync("/proc/self/stat")) return true // without /proc a live pid is all there is to check
-  try {
-    const stat = readFileSync(`/proc/${pid}/stat`, "utf8")
-    return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19] === started
-  } catch {
-    return false // it exited since the signal check
-  }
+  return procStart(pid) === started
 }
 
 /**
@@ -79,7 +84,7 @@ function start(command, args, { cwd, env, text }) {
 export function createSender({ env, home, pool, t3Dir, recorder, logger, quietMs = QUIET_MS }) {
   const t3 = env.EVERYPLACE_T3 || "t3"
   const homeClaude = existsSync(join(home, ".claude")) ? realpathSync(join(home, ".claude")) : null
-  // Each session with a turn this sender started, and that turn's end.
+  // Each session with a turn this sender started: that turn's process and its end.
   const busy = new Map()
   const free = id => {
     busy.get(id)?.resolve()
@@ -225,6 +230,7 @@ export function createSender({ env, home, pool, t3Dir, recorder, logger, quietMs
         : ["codex", ["exec", "resume", "--skip-git-repo-check", native, "-"]]
       const child = await start(command, args, { cwd: session.folder, env, text })
       children.add(child)
+      Object.assign(busy.get(session.id), { pid: child.pid, started: procStart(child.pid) })
       call.annotate({ pid: child.pid })
       call.end()
       child.once("exit", async (code, signal) => {
@@ -259,8 +265,11 @@ export function createSender({ env, home, pool, t3Dir, recorder, logger, quietMs
     for (const turn of turns) turn.finish("connection_closed")
   }
 
-  /** Settles when no turn this sender started for the session is running. */
-  const idle = id => busy.get(id)?.promise ?? Promise.resolve()
+  /** The turn this sender runs for the session: its process, and a promise that settles when it exits. Undefined when none runs. */
+  const current = id => {
+    const entry = busy.get(id)
+    return entry && { pid: entry.pid, started: entry.started, ended: entry.promise }
+  }
 
-  return { describe, send, idle, close }
+  return { describe, send, turn: current, close }
 }
