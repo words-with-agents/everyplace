@@ -7,6 +7,7 @@ import { ClaudeFallback } from "./shared.mjs"
 import { writeFile } from "./files.mjs"
 import { claudeResets } from "./claude-resets.mjs"
 import { localProxy, nativePool } from "./pool.mjs"
+import { openHistory, recordReport } from "./teleproxy-history.mjs"
 
 const label = /^[\p{L}\p{N}][\p{L}\p{N} ._+-]{0,47}$/u
 const renews = value => typeof value === "number" ? value * 1000 : Date.parse(value) || null
@@ -245,6 +246,16 @@ export async function shareQuotas({ poolDir, keyFile, data, config, watch, allow
     return collected
   }
   const send = body => post(config.server, "/api/device/teleproxy", body, config.token, "error")
+  // History lives on this computer, so it is kept even when the server can't be reached.
+  let history
+  function record(accounts, source) {
+    try {
+      history ??= openHistory(data)
+      recordReport(history, accounts, { source })
+    } catch (error) {
+      log(`Couldn't save Teleproxy history: ${error.message}`)
+    }
+  }
   async function retry(operation, message, retryable) {
     let delay = 10_000
     while (true) {
@@ -265,6 +276,7 @@ export async function shareQuotas({ poolDir, keyFile, data, config, watch, allow
     let collected
     try {
       collected = await collect(allowResets && !existsSync(pending))
+      record(collected.report.accounts, "observed")
       const { claudeFallback } = await send({ action: "report", ...collected.report })
       if (poolDir) saveFallback(poolDir, claudeFallback)
       delay = 10_000
@@ -302,6 +314,7 @@ export async function shareQuotas({ poolDir, keyFile, data, config, watch, allow
       } else {
         const updated = await retry(() => collect(false),
           "Couldn't refresh local Teleproxy quotas after the reset. Retrying.", proxyTransient)
+        record(updated.report.accounts, "everyplace")
         await finish(reset.id, { report: updated.report })
         log("One reset applied.")
       }

@@ -5,6 +5,7 @@ import { limitingQuota, quotaStale, remainingTime, type ProxyAccount } from "../
 import { formatPercent } from "../../../shared/usage-view"
 import type { WorkspaceDetail } from "../Workspace.vue"
 import TeleproxyActivity from "./TeleproxyActivity.vue"
+import TeleproxyHistory from "./TeleproxyHistory.vue"
 import TeleproxyLimits from "./TeleproxyLimits.vue"
 import TeleproxySettings from "./TeleproxySettings.vue"
 
@@ -31,7 +32,7 @@ const pending = computed(() => reset.value && now.value - reset.value.requestedA
   (reset.value.state === "queued" || reset.value.state === "running"))
 useIntervalFn(() => { if (!document.hidden && primary.value) reload({ dedupe: "defer" }) }, computed(() => pending.value ? 3000 : 30_000))
 
-const page = ref<"All accounts" | "Usage">("All accounts")
+const page = ref<"All accounts" | "Usage" | "History">("All accounts")
 const filter = ref("")
 const search = ref("")
 const selected = ref("")
@@ -101,8 +102,8 @@ async function applyReset() {
         <UiButton class="ml-auto md:hidden" icon="i-lucide-x" aria-label="Close accounts" variant="ghost" @click="menu = false" />
       </div>
       <nav class="min-h-0 flex-1 overflow-y-auto p-2" aria-label="Teleproxy">
-        <button v-for="name in (['All accounts', 'Usage'] as const)" :key="name" class="everyplace-nav" :aria-current="!detail && page === name ? 'page' : undefined" @click="page = name; open()">
-          <UiIcon :name="name === 'Usage' ? 'i-lucide-chart-no-axes-column' : 'i-lucide-list'" />
+        <button v-for="name in (['All accounts', 'Usage', 'History'] as const)" :key="name" class="everyplace-nav" :aria-current="!detail && page === name ? 'page' : undefined" @click="page = name; open()">
+          <UiIcon :name="name === 'Usage' ? 'i-lucide-chart-no-axes-column' : name === 'History' ? 'i-lucide-history' : 'i-lucide-list'" />
           {{ name }} <span v-if="name === 'All accounts'" class="everyplace-count">{{ accounts.length }}</span>
         </button>
         <details v-for="g in groups" :key="g.label" open class="mt-4">
@@ -174,16 +175,18 @@ async function applyReset() {
               <UiButton v-if="canReset(detail) && report" label="Use reset" size="sm" variant="outline" @click="confirmation = { account: detail, snapshot: report.snapshot }" />
             </p>
             <TeleproxyActivity :accounts="[detail]" />
+            <TeleproxyHistory :accounts="[detail]" :account="detail.id" />
           </template>
           <template v-else>
-            <div class="flex flex-wrap gap-2">
+            <div v-if="page !== 'History'" class="flex flex-wrap gap-2">
               <input v-model="search" type="search" placeholder="Search accounts" aria-label="Search accounts" class="min-w-0 flex-1 rounded-md sm:max-w-52 border border-default bg-default px-3 py-1.5" />
               <select v-model="filter" aria-label="Provider" class="rounded-md border border-default bg-default px-2 py-1.5">
                 <option value="">All providers</option>
                 <option v-for="(provider, id) in providers" :key="id" :value="id">{{ provider.label }}</option>
               </select>
             </div>
-            <p v-if="!visible.length" class="text-muted">No matching accounts.</p>
+            <TeleproxyHistory v-if="page === 'History'" :accounts="accounts" />
+            <p v-else-if="!visible.length" class="text-muted">No matching accounts.</p>
             <TeleproxyActivity v-else-if="page === 'Usage'" :accounts="visible" @select="open" />
             <div v-else class="@container divide-y divide-default">
               <div class="account-row hidden pb-3 text-xs text-muted @2xl:grid">

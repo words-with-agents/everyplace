@@ -29,7 +29,7 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
   everyplace handoff [--environment <id> [--project <id>]] [--prompt-file <path>]  propose moving this T3 thread for your approval
   everyplace link serve [--port <port>] [--connect-port <port>] [--tailscale-port <port>] [--no-tailscale] [--tunnel quick|managed] [--origin <origin>]...
                                                                let paired devices list, watch and message this computer's agent sessions
-  everyplace link pair [--send] [--drop] [--label <name>] [--ttl <seconds>] [--page <url>]  print a one-time pairing link
+  everyplace link pair [--send] [--drop] [--teleproxy] [--label <name>] [--ttl <seconds>] [--page <url>]  print a one-time pairing link
   everyplace link list|revoke <id>                             show paired devices and pending links, or revoke one
   everyplace link tunnel release                               delete the managed Cloudflare tunnel and its DNS record
   everyplace drop connect [--origin <url>]                     sign in to Drop so link serve can read its agent feed
