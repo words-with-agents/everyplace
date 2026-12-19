@@ -270,7 +270,7 @@ export function claudeCommand(args: string[], dir: string, env: NodeJS.ProcessEn
     copyFileSync(new URL("./claude-launch.mjs", import.meta.url), executable, constants.COPYFILE_EXCL)
     chmodSync(executable, 0o700)
     shareTranscripts(home, sharedTranscripts(env))
-    console.log(`Automatic rotation: ${autoLauncher(root)}\nThis Claude account: ${executable}`)
+    console.log(`Everyplace Claude launcher: ${autoLauncher(root)}\nThis Claude account: ${executable}`)
   }
   return 0
 }

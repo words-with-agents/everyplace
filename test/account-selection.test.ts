@@ -5,12 +5,13 @@ import { join } from "node:path"
 import test from "node:test"
 import { safeParse } from "valibot"
 import { claimPairing, createPairing, createWorkspace, deviceSync, getWorkspace, machineFromToken, restrictToSkills, updateMachine } from "../server/utils/everyplace.ts"
-import { MachineBody } from "../server/utils/everyplace-schemas.ts"
+import { formatAccountQuotaHint, pinnedComputers } from "../shared/account-selection.ts"
+import { MachineBody, SyncBody } from "../server/utils/everyplace-schemas.ts"
 import { testDb } from "./helpers.ts"
 // @ts-expect-error plain JavaScript package
 import { accounts, readSelection, saveSelection } from "../cli/src/accounts.mjs"
 // @ts-expect-error plain JavaScript package
-import { codexPoolAccounts, machineSetup } from "../cli/src/setup.mjs"
+import { codexPoolAccounts, machineSetup, poolQuotas } from "../cli/src/setup.mjs"
 
 async function setup() {
   const db = testDb()
@@ -161,4 +162,64 @@ test("Codex shadow-home login, selection, setup reporting, and logout preserve C
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
+})
+
+test("setup reports local Claude status-line quotas without the Teleproxy service", () => {
+  const root = mkdtempSync(join(tmpdir(), "claude-quotas-"))
+  const home = join(root, "home")
+  const pool = join(root, "pool")
+  try {
+    const now = Date.now()
+    for (const alias of ["max-1", "max-2", "expired", "future"]) {
+      mkdirSync(join(pool, "claude", alias), { recursive: true })
+      writeFileSync(join(pool, "claude", alias, "launch.mjs"), "")
+    }
+    writeFileSync(join(pool, "claude", "max-1", "everyplace-quota.json"), JSON.stringify({
+      checked: now - 5_000,
+      session: { left: 40, renews: now + 3_600_000 },
+      week: { left: 82, renews: now + 86_400_000 },
+    }))
+    writeFileSync(join(pool, "claude", "max-2", "everyplace-quota.json"), JSON.stringify({
+      checked: now - 5_000,
+      session: { left: 90, renews: now - 1_000 },
+      week: { left: 15, renews: now + 86_400_000 },
+    }))
+    writeFileSync(join(pool, "claude", "expired", "everyplace-quota.json"), JSON.stringify({
+      checked: now - 5_000,
+      session: { left: 50, renews: now - 1_000 },
+    }))
+    writeFileSync(join(pool, "claude", "future", "everyplace-quota.json"), JSON.stringify({
+      checked: now + 60_000,
+      session: { left: 50, renews: now + 3_600_000 },
+    }))
+
+    const quotas = poolQuotas(pool, ["expired", "future", "max-1", "max-2"], now)
+    assert.deepEqual(quotas, [
+      { alias: "max-1", session: { left: 40, renews: now + 3_600_000 }, week: { left: 82, renews: now + 86_400_000 } },
+      { alias: "max-2", week: { left: 15, renews: now + 86_400_000 } },
+    ])
+
+    const setup = machineSetup(join(root, "store"), home, { TELEPROXY_POOL_DIR: pool })
+    assert.equal(safeParse(SyncBody, { applied: 0, since: 0, setup }).success, true)
+    assert.equal(setup.claudeQuotas?.length, 2)
+
+    assert.equal(formatAccountQuotaHint(quotas![0], now), "5h 40% left")
+    assert.equal(formatAccountQuotaHint(quotas![1], now), "7d 15% left")
+    assert.equal(formatAccountQuotaHint({ session: { left: 0, renews: now + 1000 }, week: { left: 0, renews: now + 5000 } }, now), "7d 0% left")
+    assert.equal(formatAccountQuotaHint({ session: { left: 50, renews: now - 1 } }, now), undefined)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test("pinnedComputers names full computers pinned to a provider account", () => {
+  const machines = [
+    { name: "Slimbook", skillsOnly: false, accountSelection: { claude: "max-1", codex: "work" } },
+    { name: "Laptop", skillsOnly: false, accountSelection: { claude: "max-1" } },
+    { name: "Phone", skillsOnly: true, accountSelection: { claude: "max-1" } },
+    { name: "Server", skillsOnly: false, accountSelection: { claude: "max-2" } },
+  ]
+  assert.deepEqual(pinnedComputers(machines, "claude", "max-1"), ["Slimbook", "Laptop"])
+  assert.deepEqual(pinnedComputers(machines, "codex", "work"), ["Slimbook"])
+  assert.deepEqual(pinnedComputers(machines, "antigravity", "max-1"), [])
 })

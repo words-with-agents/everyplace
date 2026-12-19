@@ -669,7 +669,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
         log("  everyplace teleproxy login <claude|codex> [name] | status [claude]")
         log("  everyplace teleproxy logout <id> | logout claude <name>")
         log("  everyplace teleproxy claude [--auto | name] [args...]      rotate on quota limits or pin an account")
-        log("  everyplace teleproxy claude --launcher                     install and print the T3 executable path")
+        log("  everyplace teleproxy claude --launcher                     install and print the Everyplace Claude launcher path")
       } else log("  everyplace teleproxy login <claude|codex>                   add an account on the primary server")
     }
     return 0

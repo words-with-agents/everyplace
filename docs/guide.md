@@ -145,6 +145,8 @@ Everyplace leaves an existing `model_catalog_json`, links and local edits alone.
 
 **Settings → Sign-in** manages the ways you sign in to Everyplace and the agents you have authorized. Your Claude and OpenAI subscriptions stay with their providers. Computer pairing authorizes the computer to read the profile independently of chat permissions.
 
+To pick which Claude Code or Codex account new sessions use on one computer without running the Teleproxy service, open that computer's **Settings → Accounts** or run `everyplace accounts use <claude|codex> <alias>`. Choose **Auto** to return to automatic rotation or your default `config.toml` routing. The selector also shows each Claude account's latest status-line quota when available.
+
 For read-only access to one GitHub repository, sign in with GitHub CLI on this computer. Register `everyplace github --login <your-login> --repo <owner/name>` as a local stdio MCP server in your agent. Run `github_identity` to check the account. The tools `github_repo` and `github_last_commit` check the login before each read. They accept no arguments and stop returning data if the repository moves.
 
 Use `github_open_pulls` to list up to 20 open pull requests, newest first. Pass `page` starting at 1 for more. Use `github_pull` with a pull request `number` to see its state, head SHA and check counts. Both verify the login and read only the configured repository, including for pull requests from forks. They omit descriptions and logs. The breakdown by conclusion covers up to 100 latest check runs. If `checks.truncated` is true, only the total covers all runs. Check counts exclude legacy commit statuses and do not determine merge readiness.
