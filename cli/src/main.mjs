@@ -14,6 +14,7 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
   everyplace antigravity add --name <name> [--dry-run] -- /path/to/command [args...]  register one local MCP server
   everyplace antigravity remove --name <name> [--dry-run]       remove an unchanged server registered here
   everyplace accounts [use claude <name|auto>]          show or set the Claude account new sessions use on this computer
+  everyplace accounts login|logout claude <name>        sign a Claude account in or out on this computer
   everyplace pair [--name <computer>] [--server <url>]          connect this computer using a code from Everyplace
   everyplace pair --skills-only                                pair without profile connections, instructions, scripts or model settings
   everyplace pair --private-from <user@host>                   fetch missing skill files from this trusted SSH account on future syncs
@@ -475,7 +476,8 @@ export async function main(argv, { env = process.env, log = console.log, input =
   if (argv[0] === "accounts") {
     const where = paths(env)
     const [{ accounts }, { claudePool }] = await Promise.all([import("./accounts.mjs"), import("./setup.mjs")])
-    return accounts(argv.slice(1), { pool: claudePool(where.home, env), config: readConfig(where.config), post, log })
+    const pool = claudePool(where.home, env)
+    return accounts(argv.slice(1), { pool, config: readConfig(where.config), post, log, runPool: async (args, dir) => (await import("./teleproxy-commands.mjs")).poolCommand(args, { ...env, TELEPROXY_POOL_DIR: dir }) })
   }
   if (argv[0] === "recovery") {
     const { recovery } = await import("./recovery.mjs")

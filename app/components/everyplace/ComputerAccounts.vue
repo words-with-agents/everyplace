@@ -30,17 +30,20 @@ async function choose(choice: string) {
 </script>
 
 <template>
-  <div v-if="aliases.length && !machine.skillsOnly" class="border-b border-default py-5">
+  <div v-if="!machine.skillsOnly" class="border-b border-default py-5">
     <div class="flex flex-wrap items-center justify-between gap-3">
       <div class="min-w-0 flex-[1_1_16rem]">
         <h2 class="text-base font-semibold">Claude Code account</h2>
-        <p class="mt-1.5 text-sm text-muted">
+        <p v-if="aliases.length" class="mt-1.5 text-sm text-muted">
           New sessions on this computer use it after the next sync. Sessions already running keep their account.
-          A fixed account stops rotation and quota handoff here until you choose Auto.
+          A fixed account stops rotation, quota handoff and the model fallback rule here until you choose Auto. When it runs out of quota, its sessions stop until you pick another account.
+        </p>
+        <p v-else class="mt-1.5 text-sm text-muted">
+          No Claude accounts are signed in on this computer. To add one, run <code>everyplace accounts login claude &lt;name&gt;</code> there, then pick it here after the next sync.
         </p>
       </div>
-      <UiTabs :model-value="picked" :items="items" :disabled="busy" @update:model-value="choose(String($event))" />
+      <UiTabs v-if="aliases.length" :model-value="picked" :items="items" :disabled="busy" @update:model-value="choose(String($event))" />
     </div>
-    <p v-if="needsService" class="mt-3 text-sm text-muted">Auto needs the Teleproxy service on this computer. A fixed account works without it.</p>
+    <p v-if="aliases.length && needsService" class="mt-3 text-sm text-muted">Auto needs the Teleproxy service on this computer. A fixed account works without it.</p>
   </div>
 </template>

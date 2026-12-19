@@ -4,17 +4,19 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
 import { safeParse } from "valibot"
-import { claimPairing, createPairing, createWorkspace, deviceSync, getWorkspace, machineFromToken, restrictToSkills, updateMachine } from "../server/utils/everyplace.ts"
+import { claimPairing, createPairing, createWorkspace, deviceSync, getWorkspace, machineFromToken, restrictToSkills, setAccountSelection, updateMachine } from "../server/utils/everyplace.ts"
 import { MachineBody } from "../server/utils/everyplace-schemas.ts"
 import { testDb } from "./helpers.ts"
 // @ts-expect-error plain JavaScript package
 import { accounts, readSelection, saveSelection } from "../cli/src/accounts.mjs"
 
+const reported = { skills: {}, routing: { claude: "default", codex: "default" }, claudeAccounts: ["max-1", "max-2"] }
+
 async function setup() {
   const db = testDb()
   const { id } = await createWorkspace(db, "owner", "Personal")
   const pair = async () => claimPairing(db, (await createPairing(db, "owner", id)).code, "Laptop")
-  const sync = async (token: string, report = {}) => deviceSync(db, await machineFromToken(db, "Bearer " + token), { applied: 0, since: 0, ...report })
+  const sync = async (token: string, report: Record<string, unknown> = {}) => deviceSync(db, await machineFromToken(db, "Bearer " + token), { applied: 0, since: 0, setup: reported, ...report } as any)
   return { db, id, pair, sync }
 }
 
@@ -22,10 +24,14 @@ test("a computer gets its own pick on sync, without being the primary or a Telep
   const { db, id, pair, sync } = await setup()
   await pair()
   const laptop = await pair()
+  await assert.rejects(updateMachine(db, "owner", id, laptop.machineId, { accountSelection: { claude: "max-2" } }), /No Claude account named max-2/)
   assert.deepEqual((await sync(laptop.token, { accountSelection: true }) as any).accountSelection, {})
   await updateMachine(db, "owner", id, laptop.machineId, { accountSelection: { claude: "max-2" } })
   assert.deepEqual((await sync(laptop.token, { accountSelection: true }) as any).accountSelection, { claude: "max-2" })
   assert.equal("accountSelection" in await sync(laptop.token), false)
+  await assert.rejects(setAccountSelection(db, await machineFromToken(db, "Bearer " + laptop.token), { claude: "max-9" }), /No Claude account named max-9/)
+  assert.deepEqual(await setAccountSelection(db, await machineFromToken(db, "Bearer " + laptop.token), { claude: "max-1" }), { accountSelection: { claude: "max-1" } })
+  await updateMachine(db, "owner", id, laptop.machineId, { accountSelection: { claude: "max-2" } })
   const listed = (await getWorkspace(db, "owner", id)).machines.find(m => m.id === laptop.machineId)
   assert.deepEqual(listed?.accountSelection, { claude: "max-2" })
 })
@@ -37,6 +43,7 @@ test("only a valid alias is accepted, and a skills-only computer gets nothing", 
   assert.equal(safeParse(MachineBody, { accountSelection: {} }).success, true)
   const { db, id, pair, sync } = await setup()
   const laptop = await pair()
+  await sync(laptop.token)
   await updateMachine(db, "owner", id, laptop.machineId, { accountSelection: { claude: "max-1" } })
   await restrictToSkills(db, laptop.machineId)
   assert.equal("accountSelection" in await sync(laptop.token, { accountSelection: true }), false)
@@ -87,6 +94,12 @@ test("accounts use checks the name, tells the server first, then writes the file
     assert.deepEqual(readSelection(pool), { claude: "max-2" })
     await run("use", "claude", "auto")
     assert.deepEqual(readSelection(pool), {})
+    const pooled: unknown[] = []
+    const login = (...argv: string[]) => accounts(argv, { pool, config: null, post, log: () => {}, runPool: async (...args: unknown[]) => { pooled.push(args); return 0 } })
+    await assert.rejects(login("login", "claude", "Max 1"), /account name/)
+    assert.equal(await login("login", "claude", "max-3"), 0)
+    await login("logout", "claude", "max-3")
+    assert.deepEqual(pooled, [[["login", "claude", "max-3"], pool], [["logout", "claude", "max-3"], pool]])
   } finally {
     rmSync(pool, { recursive: true, force: true })
   }

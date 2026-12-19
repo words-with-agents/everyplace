@@ -27,15 +27,19 @@ export function saveSelection(pool, selection) {
   writeFile(file, text)
 }
 
-/** `everyplace accounts` shows the pick. `accounts use claude <name|auto>` changes it. */
-export async function accounts(argv, { pool, config, post, log }) {
+/** `everyplace accounts` shows the pick. `accounts use claude <name|auto>` changes it. `login` and `logout` add or remove an account without the Teleproxy service. */
+export async function accounts(argv, { pool, config, post, log, runPool }) {
   const signedIn = poolAccounts(pool) ?? []
   if (!argv.length) {
     log(`claude: ${readSelection(pool).claude ?? "auto"}${signedIn.length ? `  (signed in: ${signedIn.join(", ")})` : ""}`)
     return 0
   }
   const [action, provider, choice] = argv
-  if (argv.length !== 3 || action !== "use" || provider !== "claude") throw new Error("Use everyplace accounts, or everyplace accounts use claude <name|auto>.")
+  if (argv.length === 3 && provider === "claude" && (action === "login" || action === "logout")) {
+    if (!is(accountAlias, choice)) throw new Error("Use an account name such as max-1.")
+    return runPool([action, "claude", choice], pool)
+  }
+  if (argv.length !== 3 || action !== "use" || provider !== "claude") throw new Error("Use everyplace accounts, everyplace accounts use claude <name|auto>, or everyplace accounts login|logout claude <name>.")
   if (choice !== "auto") {
     if (!is(accountAlias, choice)) throw new Error("Use auto or an account name such as max-1.")
     if (!signedIn.includes(choice)) throw new Error(`No Claude account named ${choice} is signed in on this computer.`)
