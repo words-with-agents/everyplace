@@ -4,6 +4,7 @@ import { lstat, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { isAbsolute, join } from "node:path"
 import { spawnSync } from "node:child_process"
 import type { Candidate } from "./routing.ts"
+import { applySubscriptionEnds } from "./subscriptions.ts"
 
 type Credentials = {
   type: "codex"
@@ -87,7 +88,7 @@ async function readAsync(path: string): Promise<Credentials> {
 }
 
 export function readAccounts(dir: string): Account[] {
-  return readdirSync(privateDirectory(dir)).sort().filter(file => /^codex-.+\.json$/.test(file)).flatMap(file => {
+  const accounts = readdirSync(privateDirectory(dir)).sort().filter(file => /^codex-.+\.json$/.test(file)).flatMap(file => {
     const path = join(dir, file)
     const credentials = read(path)
     if (credentials.disabled) return []
@@ -97,6 +98,8 @@ export function readAccounts(dir: string): Account[] {
     const endsAt = Number.isFinite(timestamp) ? timestamp : undefined
     return [{ path, id, endsAt, provider: credentials.type, credentials, expiresAt: Date.parse(credentials.expired), expiresAtRaw: credentials.expired, lastUsed: 0, busy: 0, blockedUntil: 0 }]
   })
+  applySubscriptionEnds(dir, accounts, Date.now())
+  return accounts
 }
 
 export function login(dir: string, provider: string, name: string) {
