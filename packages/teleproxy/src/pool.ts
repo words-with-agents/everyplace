@@ -7,6 +7,7 @@ import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib"
 import { pollClaude } from "./claude-usage.ts"
 import { replaceFile } from "./claude-launch.mjs"
 import { chatRequest, chatReply } from "./chat.ts"
+import { applySubscriptionEnds } from "./subscriptions.ts"
 import { accountExpiresAt, fresh, readAccounts, type Account } from "./accounts.ts"
 import { discardLimitResponse, trackResponseIds, turnStateHeader } from "./continuations.ts"
 import { affinityKey, affinityTtl, backAt, parseLimits, remaining, Router, type Caller, type Window } from "./routing.ts"
@@ -687,6 +688,7 @@ export class Pool {
     if (!limit || !Number.isFinite(failed) || now - limit.at > quotaInterval || Math.abs(failed - limit.at) > 90_000) return false
     const owner = this.#owner("websocket-session", sessionId)
     if (owner && owner !== limit.account) return false
+    applySubscriptionEnds(this.dir, this.accounts, now)
     const candidates = this.accounts.filter(a => a.credentials.account_id !== limit.account.credentials.account_id &&
       !a.needsLogin && accountExpiresAt(a) > now + 60_000 &&
       a.checked && now - a.checked <= quotaInterval + 60_000 &&
@@ -730,6 +732,7 @@ export class Pool {
     if (owner === null) return
     for (;;) {
       const now = Date.now()
+      applySubscriptionEnds(this.dir, this.accounts, now)
       const candidates = this.accounts.filter(account => !account.needsLogin && !exclude.has(account.id) && (!owner || account === owner))
       const isNew = !owner && !this.router.holds(key, now)
       const account = this.router.choose(candidates, "codex", model, key, now, { caller, fresh: isNew })
