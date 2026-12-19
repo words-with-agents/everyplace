@@ -19,12 +19,14 @@ export function useConnectedApps(machine: () => MachineView) {
   const online = computed(() => machine().status.state === "open")
   // The newest change per app. An older answer that lands after it is dropped.
   const latest = new Map<string, number>()
+  let changes = 0
 
   async function refresh() {
     if (!allowed.value || !online.value) return
+    const seen = changes
     try {
       const { result } = await request<{ apps: ConnectedApp[] }>(machine().id, "connect.status", {})
-      apps.value = result.apps
+      if (seen === changes) apps.value = result.apps
       failure.value = null
     } catch (error) {
       failure.value = error as LinkFailure
@@ -40,6 +42,7 @@ export function useConnectedApps(machine: () => MachineView) {
   async function set(origin: string, setting: Setting, value: boolean) {
     const before = find(origin)
     if (!before) return
+    changes++
     const turn = (latest.get(origin) ?? 0) + 1
     latest.set(origin, turn)
     note(origin, "")
@@ -55,6 +58,7 @@ export function useConnectedApps(machine: () => MachineView) {
   }
 
   async function disconnect(origin: string) {
+    changes++
     note(origin, "")
     try {
       await request(machine().id, "connect.disconnect", { origin })

@@ -13,7 +13,7 @@ import { component, render } from "./vue-sfc.ts"
 type App = connectedApps.ConnectedApp
 type Machine = { id: string, label: string, scopes: string[], status: { state: string }, lastAnsweredAt: number | null, expiresAt: number }
 type Answer = (method: string, params: Record<string, unknown>) => unknown
-interface ConnectedApps { apps: vue.Ref<App[] | null>, errors: vue.Ref<Record<string, string>>, set(origin: string, setting: "enabled" | "starts", value: boolean): Promise<void>, disconnect(origin: string): Promise<void> }
+interface ConnectedApps { apps: vue.Ref<App[] | null>, errors: vue.Ref<Record<string, string>>, refresh(): Promise<void>, set(origin: string, setting: "enabled" | "starts", value: boolean): Promise<void>, disconnect(origin: string): Promise<void> }
 
 const app = (origin: string, extra: Partial<App> = {}): App =>
   ({ origin, enabled: true, starts: false, live: false, lastPollAt: null, error: null, stopped: null, ...extra })
@@ -156,6 +156,24 @@ test("Disconnect removes that one app and leaves the others", async () => {
   await apps.disconnect(DROP)
   assert.deepEqual(asked.at(-1), ["m1", "connect.disconnect", { origin: DROP }])
   assert.deepEqual(apps.apps.value!.map(item => item.origin), [OTHER])
+})
+
+test("a list read before a change or a disconnect that answers after it does not undo it", async () => {
+  const studio = vue.ref(machine("m1", "Studio"))
+  let reads = 0
+  let settle!: (value: { apps: App[] }) => void
+  const { apps } = connectedTo(studio, (method, params) => {
+    if (method === "connect.status") return ++reads === 1 ? { apps: [app(DROP), app(OTHER)] } : new Promise(resolve => { settle = resolve })
+    return method === "connect.set" ? app(DROP, params as Partial<App>) : { disconnected: true }
+  })
+  await tick()
+  const reading = apps.refresh()
+  await tick()
+  await apps.set(DROP, "enabled", false)
+  await apps.disconnect(OTHER)
+  settle({ apps: [app(DROP), app(OTHER)] })
+  await reading
+  assert.deepEqual(apps.apps.value!.map(item => [item.origin, item.enabled]), [[DROP, false]])
 })
 
 test("an offline or unpaired computer shows its apps with every control disabled and the reason, and asks it nothing", async () => {
