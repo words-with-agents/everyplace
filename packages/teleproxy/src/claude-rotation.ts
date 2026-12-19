@@ -549,9 +549,11 @@ function planSelection(
   const choose = (list: typeof candidates, fresh = false) => router.choose(list, "claude", model, undefined, now, { caller, fresh })
   // An interactive resume of a session whose account is down to its reserve moves to an account with room. Live streams and probes stay.
   const ownerList = candidates.filter(p => p.registration === (active ?? owner))
-  const leaving = Boolean(owner && !active && resume && input.canHandoff && !probe && !input.hints?.stream && caller.kind === "interactive"
-    && !router.roomy(ownerList, model, now).length)
+  // The first call only reports the session as limited, so the launcher checks that Claude Code can resume on another account.
+  const leaving = Boolean(owner && !active && resume && (input.canHandoff || input.handoff) && !(probe && !input.handoff)
+    && !input.hints?.stream && caller.kind === "interactive" && !router.roomy(ownerList, model, now).length)
   const moved = leaving ? choose(router.roomy(candidates, model, now), true) : undefined
+  if (moved && !input.handoff) return { done: { error: "session_limited" } }
   const fresh = !owner && !probe || Boolean(moved)
   const preferred = moved ? undefined : choose(owner ? ownerList : candidates, !owner && !probe)
   const selected = moved ?? preferred ?? (resume && input.handoff ? choose(candidates) : undefined)

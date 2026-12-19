@@ -468,7 +468,11 @@ test("an interactive resume leaves an account at the reserve, and nothing else i
   assert.equal(staying.resume({ canHandoff: false }).name, "alpha")
   assert.equal(staying.handoff(), undefined)
   const moved = setup()
-  const result = moved.resume({ hints: { ci: false, terminal: true, stream: false } })
+  const hints = { ci: false, terminal: true, stream: false }
+  assert.equal(moved.resume({ hints }).error, "session_limited")
+  assert.equal(moved.resume({ hints, handoff: true, canHandoff: false, probe: true }).registration, moved.beta)
+  assert.equal(moved.handoff(), undefined)
+  const result = moved.resume({ hints, handoff: true, canHandoff: false })
   assert.deepEqual([result.name, result.registration, result.transcript], ["beta", moved.beta, moved.transcript])
   assert.equal(moved.handoff(), moved.beta)
   // With no account above the reserve, the session stays where it is.
