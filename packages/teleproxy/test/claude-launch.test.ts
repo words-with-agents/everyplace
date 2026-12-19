@@ -1,10 +1,11 @@
 import assert from "node:assert/strict"
-import { execFile } from "node:child_process"
+import { execFile, spawn } from "node:child_process"
 import { once } from "node:events"
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { createServer, type ServerResponse } from "node:http"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { createInterface } from "node:readline"
 import test, { type TestContext } from "node:test"
 import { promisify } from "node:util"
 import { rateLimitScope, runPoolClaude } from "../src/claude-launch.mjs"
@@ -35,8 +36,8 @@ function fixture(t: TestContext) {
   copyFileSync(new URL("../src/claude-launch.mjs", import.meta.url), launcher)
   mkdirSync(env.PATH)
   writeFileSync(join(env.PATH, "claude"), '#!/bin/sh\necho "$@" >> "$CLAUDE_CONFIG_DIR/launches"\n', { mode: 0o700 })
-  const launch = () => promisify(execFile)(process.execPath, [launcher, ...args], { env, timeout: 30_000 })
-  return { dir, home, socket, requests, listen, env, args, launch }
+  const launch = (extraArgs = args) => promisify(execFile)(process.execPath, [launcher, ...extraArgs], { env, timeout: 30_000 })
+  return { dir, home, launcher, socket, requests, listen, env, args, launch }
 }
 
 test("the automatic launcher waits past five seconds and sends the prompt once", async t => {
@@ -210,4 +211,67 @@ test("an unnamed model limit is dropped when the parent keeps going", async t =>
     const limited = await reportedLimits(t, "claude-opus-5-5", [opusReply, rejected("seven_day_new_model"), next, okResult])
     assert.deepEqual(limited, [])
   }
+})
+
+test("stream-json SDK refusal completes control handshake and emits an error result frame", async t => {
+  const { launcher, listen, env } = fixture(t)
+  const message = "All 3 Claude accounts are out of quota for claude-fable-5-2 or cooling down. The first one is back in 1 d 21 h (Mon 06:00)."
+  await listen(res => res.end(JSON.stringify({ error: "no_capacity", message })))
+  const child = spawn(process.execPath, [
+    launcher, "--output-format", "stream-json", "--input-format", "stream-json", "--session-id", "sess-123",
+  ], { env, stdio: ["pipe", "pipe", "pipe"] })
+  t.after(() => child.kill())
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
+  const nextFrame = async () => JSON.parse((await lines.next()).value ?? "")
+  let stderr = ""
+  child.stderr.on("data", chunk => { stderr += chunk })
+
+  child.stdin.write(JSON.stringify({ type: "control_request", request_id: "r1", request: { subtype: "initialize" } }) + "\n")
+  const init = await nextFrame()
+  assert.equal(init.type, "control_response")
+  assert.equal(init.response.request_id, "r1")
+  assert.equal(init.response.subtype, "success")
+  assert.equal(init.response.response.hook_on_failure_supported, true)
+
+  child.stdin.write(JSON.stringify({ type: "control_request", request_id: "r2", request: { subtype: "mcp_set_servers", servers: {} } }) + "\n")
+  const mcp = await nextFrame()
+  assert.equal(mcp.type, "control_response")
+  assert.equal(mcp.response.request_id, "r2")
+  assert.deepEqual(mcp.response.response.errors, {})
+
+  const promptUuid = "11111111-1111-4111-8111-111111111111"
+  child.stdin.write(JSON.stringify({ type: "user", uuid: promptUuid, message: { role: "user", content: "hi" } }) + "\n")
+  const result = await nextFrame()
+  assert.equal(result.type, "result")
+  assert.equal(result.subtype, "error_during_execution")
+  assert.equal(result.is_error, true)
+  assert.equal(result.num_turns, 0)
+  assert.deepEqual(result.errors, [message])
+  assert.equal(result.user_message_uuid, promptUuid)
+  assert.equal(result.session_id, "sess-123")
+
+  const [code] = await once(child, "close")
+  assert.equal(code, 1)
+  assert.equal(stderr, message + "\n")
+})
+
+test("one-shot stream-json refusal emits an error result immediately without waiting on stdin", async t => {
+  const { listen, launch } = fixture(t)
+  const message = "This session's Claude account is out of quota for fable or cooling down."
+  await listen(res => res.end(JSON.stringify({ error: "session_limited", message })))
+  let failure: { code?: number, stdout?: string, stderr?: string } | undefined
+  try {
+    await launch(["-p", "--output-format=stream-json", "--resume", "sess-456", "hello"])
+  } catch (error) {
+    failure = error as typeof failure
+  }
+  assert.equal(failure?.code, 1)
+  assert.equal(failure?.stderr, message + "\n")
+  const frame = JSON.parse(failure?.stdout?.trim() ?? "")
+  assert.equal(frame.type, "result")
+  assert.equal(frame.subtype, "error_during_execution")
+  assert.equal(frame.is_error, true)
+  assert.equal(frame.num_turns, 0)
+  assert.deepEqual(frame.errors, [message])
+  assert.equal(frame.session_id, "sess-456")
 })
