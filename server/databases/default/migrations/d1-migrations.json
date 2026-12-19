@@ -1,3 +1,4 @@
 {
-  "20261219084737_baseline": "0000_baseline.sql"
+  "20261219084737_baseline": "0000_baseline.sql",
+  "20261219091056_history": "0001_history.sql"
 }

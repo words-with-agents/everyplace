@@ -4,6 +4,7 @@ import type { InferOutput } from "valibot"
 import { everyplaceMachines, everyplaceUsage, everyplaceWorkspaces } from "../databases/default/everyplace.ts"
 import type { UsageBody, UsageQuery } from "./everyplace-schemas.ts"
 import { batchQueries, ownWorkspace, ownWorkspaceQuery, type Db } from "./everyplace.ts"
+import { OWNER, withHistory, type Actor } from "./history.ts"
 
 const USAGE_DAYS = 90
 const DAY_MS = 86_400_000
@@ -67,10 +68,10 @@ export async function workspaceUsage(db: Db, userId: string, workspaceId: string
   return { rows: days.flatMap((d) => d.rows.map((row) => ({ ...row, day: d.day, machineId: d.machineId }))) }
 }
 
-export async function setAgentUsageAccess(db: Db, userId: string, id: string, enabled: boolean) {
-  const [updated] = await db.update(everyplaceWorkspaces).set({ agentUsageAccess: enabled })
+export async function setAgentUsageAccess(db: Db, userId: string, id: string, enabled: boolean, by: Actor = OWNER) {
+  const [updated] = await withHistory(db, () => db.update(everyplaceWorkspaces).set({ agentUsageAccess: enabled })
     .where(and(eq(everyplaceWorkspaces.id, id), eq(everyplaceWorkspaces.userId, userId)))
-    .returning({ enabled: everyplaceWorkspaces.agentUsageAccess })
+    .returning({ enabled: everyplaceWorkspaces.agentUsageAccess }), { workspaceId: id, type: "access.usage.changed", data: { enabled } }, by)
   if (!updated) throw new HTTPError({ status: 404, message: "No profile with that id." })
   return updated
 }
