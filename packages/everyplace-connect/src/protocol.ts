@@ -56,7 +56,17 @@ const word = (max: number) => v.pipe(v.string(), v.trim(), v.minLength(1), v.max
 /** A listener id, in the query, a body or the listener header. */
 export const ListenerSchema = word(80)
 
-/** A feed read. `id` is the listener id. Older readers send `machine`, which is accepted and ignored. */
+/** The most project names one feed read may carry. */
+export const MAX_PROJECTS = 30
+/** A project name a machine can start a session in. A name only: no slash, backslash or control character. */
+export const ProjectSchema = v.pipe(word(100), v.regex(/^[^/\\\p{Cc}]+$/u, "A project is a name, not a path."))
+/** The `project` query parameter, repeated: the projects a machine that may start sessions offers. */
+export const ProjectsSchema = v.pipe(v.array(ProjectSchema), v.maxLength(MAX_PROJECTS))
+
+/**
+ * A feed read. `id` is the listener id. Older readers send `machine`, which is accepted and ignored. A reader with
+ * `starts=1` may also repeat `project`, read apart with `ProjectsSchema`.
+ */
 export const FeedQuerySchema = v.object({
   after: v.optional(whole(Number.MAX_SAFE_INTEGER), "0"),
   wait: v.optional(whole(MAX_WAIT_SECONDS), "0"),

@@ -8,7 +8,7 @@ import { DatabaseSync } from "node:sqlite"
 import { test } from "node:test"
 import { setTimeout as sleep } from "node:timers/promises"
 import { connectState, startConnect } from "../cli/src/connect.mjs"
-import { connectDir, startHandler } from "../cli/src/connect-host.mjs"
+import { connectDir, createHost, startHandler } from "../cli/src/connect-host.mjs"
 import { drop } from "../cli/src/drop.mjs"
 
 const MESSAGE = "Drop drop-1, version 2: the owner asked for a new session to work on this drop. Read the drop and its Agent thread in Drop with your Drop tools and reply there.\n"
@@ -441,4 +441,23 @@ test("enable and disable keep the start settings, and status shows them", async 
   const text = await status(s.where)
   assert.match(text, /Start sessions: off/)
   assert.match(text, /Last start error: none/)
+})
+
+test("the host names the T3 projects a start can open, newest thread first, and none without T3", async t => {
+  const s = place(t)
+  const names = env => createHost({ dir: connectDir(s.where), where: s.where, env, logger: { info() {} } }).projects()
+  assert.deepEqual(names(s.env), [])
+  t3Projects(s, [
+    ["p-old", "old", s.project],
+    ["p-new", "new", s.project],
+    ["p-quiet", "quiet", s.project],
+    ["p-twin", "twin", s.project],
+    ["p-twin-2", "twin", s.project],
+    ["p-gone", "gone", s.project, "2026-12-16T10:00:00Z"],
+    ["p-archived", "archived", s.project, null, "2026-12-16T10:00:00Z"],
+  ], [["p-old", "2026-12-10T10:00:00Z"], ["p-new", "2026-12-14T10:00:00Z"], ["p-old", "2026-12-15T10:00:00Z", null, "2026-12-15T11:00:00Z"]])
+  assert.deepEqual(names(s.env), ["new", "old", "quiet"])
+  assert.deepEqual(names({ PATH: join(s.root, "none") }), [])
+  writeFileSync(join(s.where.home, ".t3", "userdata", "statev2.sqlite"), "not a database")
+  assert.deepEqual(names(s.env), [])
 })
