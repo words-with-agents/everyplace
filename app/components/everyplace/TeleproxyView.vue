@@ -175,7 +175,7 @@ async function applyReset() {
               <UiButton v-if="canReset(detail) && report" label="Use reset" size="sm" variant="outline" @click="confirmation = { account: detail, snapshot: report.snapshot }" />
             </p>
             <TeleproxyActivity :accounts="[detail]" />
-            <TeleproxyHistory :accounts="[detail]" :account="detail.id" />
+            <TeleproxyHistory :accounts="[detail]" :account="detail.id" :thumbprint="report?.linkThumbprint" :primary="primary?.name" />
           </template>
           <template v-else>
             <div v-if="page !== 'History'" class="flex flex-wrap gap-2">
@@ -185,7 +185,7 @@ async function applyReset() {
                 <option v-for="(provider, id) in providers" :key="id" :value="id">{{ provider.label }}</option>
               </select>
             </div>
-            <TeleproxyHistory v-if="page === 'History'" :accounts="accounts" />
+            <TeleproxyHistory v-if="page === 'History'" :accounts="accounts" :thumbprint="report?.linkThumbprint" :primary="primary?.name" />
             <p v-else-if="!visible.length" class="text-muted">No matching accounts.</p>
             <TeleproxyActivity v-else-if="page === 'Usage'" :accounts="visible" @select="open" />
             <div v-else class="@container divide-y divide-default">

@@ -1,9 +1,10 @@
 import assert from "node:assert/strict"
 import { once } from "node:events"
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync } from "node:fs"
 import { createServer } from "node:http"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { loadMachineKey } from "fleetlink/pairing"
 import test from "node:test"
 import operations from "../server/operations/everyplace.ts"
 import { claimPairing, createPairing, createWorkspace, deviceSync, machineFromToken, restrictToSkills, setPrimary, teleproxyServer } from "../server/utils/everyplace.ts"
@@ -111,11 +112,17 @@ test("native reporting renews and removes the fallback without changing older se
   server.listen(join(poolDir, "control.sock"))
   await once(server, "listening")
   t.after(() => { server.close(); rmSync(poolDir, { recursive: true, force: true }) })
+  const bodies: { link?: string }[] = []
   const share = (claudeFallback?: unknown) => shareQuotas({
     poolDir, config: { token: "device" }, data: poolDir, log() {},
-    post: async () => ({ stored: true, claudeFallback }),
+    post: async (_server: string, _path: string, body: { link?: string }) => { bodies.push(body); return { stored: true, claudeFallback } },
   })
   await share()
+  assert.equal(bodies[0]!.link, undefined)
+  mkdirSync(join(poolDir, "link"))
+  const key = await loadMachineKey(join(poolDir, "link", "machine-key.json"))
+  await share()
+  assert.equal(bodies[1]!.link, key.thumbprint)
   assert.equal(existsSync(file), false)
   await share(rule)
   assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), rule)

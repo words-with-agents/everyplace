@@ -17,6 +17,7 @@ const PAIRING_SPANS = ["route.probe", "client.identity", "client.redeem"]
 export interface MachineView {
   id: string
   label: string
+  thumbprint: string
   scopes: readonly string[]
   status: ConnectionStatus
   lastAnsweredAt: number | null
@@ -86,6 +87,7 @@ export function useLinkMachines() {
     const view: MachineView = {
       id: record.id,
       label,
+      thumbprint: record.credential.machine.thumbprint,
       scopes: record.credential.scopes,
       status: connection.status,
       lastAnsweredAt: null,

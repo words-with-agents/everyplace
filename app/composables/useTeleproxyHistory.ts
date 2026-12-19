@@ -25,16 +25,15 @@ export interface HistoryEvent {
 const DAY = 86_400_000
 
 /**
- * Teleproxy history from a computer this browser is paired with for scope `teleproxy`. The history stays on
- * that computer, so there is nothing to read when none is paired or it is offline.
+ * Teleproxy history from the primary, through the link this browser has with it for scope `teleproxy`. The
+ * history stays on the primary, so there is nothing to read until the primary has shared its link identity
+ * (`thumbprint`) and this browser is paired with it.
  */
-export function useTeleproxyHistory(days: Ref<7 | 30>, account: Ref<string | undefined>) {
+export function useTeleproxyHistory(thumbprint: Ref<string | null | undefined>, days: Ref<7 | 30>, account: Ref<string | undefined>) {
   const link = useLinkMachines()
-  const machine = computed(() => {
-    const paired = link.machines.value.filter(m => m.scopes.includes("teleproxy"))
-    return paired.find(m => m.id === link.selectedId.value) ?? paired[0] ?? null
-  })
-  const state = computed(() => !link.ready.value ? "loading" : !machine.value ? "unpaired" : machine.value.status.state === "open" ? "open" : "offline")
+  const paired = computed(() => link.machines.value.filter(m => m.scopes.includes("teleproxy")))
+  const machine = computed(() => paired.value.find(m => m.thumbprint === thumbprint.value) ?? null)
+  const state = computed(() => !link.ready.value ? "loading" : !thumbprint.value ? "unshared" : !machine.value ? "unpaired" : machine.value.status.state === "open" ? "open" : "offline")
   const rows = ref<HistoryRow[]>([])
   const events = ref<HistoryEvent[]>([])
   const error = ref<LinkFailure | null>(null)

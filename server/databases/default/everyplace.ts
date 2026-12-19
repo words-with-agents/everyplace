@@ -339,6 +339,7 @@ export const teleproxyReports = sqliteTable("teleproxy_reports", {
   snapshot: text("snapshot").notNull(),
   updatedAt: integer("updated_at").notNull(),
   accounts: text("accounts", { mode: "json" }).notNull().$type<ProxyAccount[]>(),
+  linkThumbprint: text("link_thumbprint"),
   reset: text("reset", { mode: "json" }).$type<{
     id: string
     account: string
