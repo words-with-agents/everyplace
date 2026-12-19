@@ -139,6 +139,36 @@ export function codexPoolAccounts(poolDir) {
   return accounts.length ? accounts : undefined
 }
 
+function activeQuotaWindow(window, now) {
+  if (window && Number.isFinite(window.left) && window.left >= 0 && window.left <= 100
+    && Number.isSafeInteger(window.renews) && window.renews > now) {
+    return { left: window.left, renews: window.renews }
+  }
+}
+
+/** Local status-line quota snapshots per Claude account, read without the Teleproxy service. */
+export function poolQuotas(poolDir, aliases = poolAccounts(poolDir), now = Date.now()) {
+  if (!aliases?.length) return
+  const quotas = []
+  for (const alias of aliases) {
+    if (alias === "auto") continue
+    const file = join(poolDir, "claude", alias, "everyplace-quota.json")
+    if (!lstatSync(file, { throwIfNoEntry: false })?.isFile()) continue
+    try {
+      const { checked, session, week } = JSON.parse(readFileSync(file, "utf8"))
+      if (!Number.isSafeInteger(checked) || checked <= 0 || checked > now) continue
+      const activeSession = activeQuotaWindow(session, now)
+      const activeWeek = activeQuotaWindow(week, now)
+      if (activeSession || activeWeek) {
+        quotas.push({ alias, ...(activeSession && { session: activeSession }), ...(activeWeek && { week: activeWeek }) })
+      }
+    } catch {
+      // Ignore unreadable or partially written local snapshots.
+    }
+  }
+  return quotas.length ? quotas : undefined
+}
+
 /** Whether the Teleproxy service answers on this computer. A fixed account runs without it. */
 export function teleproxyService(poolDir) {
   return new Promise(resolve => {
@@ -159,9 +189,11 @@ export function machineSetup(store, home, env, cachedSkills) {
   const codex = locations("codex", home, env)
   const pool = claudePool(home, env)
   const claudeAccounts = poolAccounts(pool)
+  const claudeQuotas = poolQuotas(pool, claudeAccounts)
   const codexAccounts = codexPoolAccounts(pool)
   return {
     ...(claudeAccounts && { claudeAccounts }),
+    ...(claudeQuotas && { claudeQuotas }),
     ...(codexAccounts && { codexAccounts }),
     skills: cachedSkills ?? installedSkills(store, home, claudeHome, codex),
     routing: {
