@@ -9,7 +9,7 @@ import { UsageBody } from "../server/utils/everyplace-schemas.ts"
 import { scrubEvent } from "../server/utils/telemetry.ts"
 import { agentLibrary, setAgentAccess } from "../server/utils/agent-library.ts"
 import { saveUsage, setAgentUsageAccess, usagePage, workspaceUsage } from "../server/utils/usage.ts"
-import { privateWorkspaces, testDb } from "./helpers.ts"
+import { privateWorkspaces, testDb, testKeys } from "./helpers.ts"
 
 const now = Date.parse("2026-12-12T12:00:00Z")
 const tool = { kind: "tool", name: "Bash", server: "", calls: 4, errors: 1, timed: 3, durationMs: 900 } as const
@@ -17,8 +17,8 @@ const mcp = { kind: "mcp", name: "search", server: "executor", calls: 2, errors:
 const day = (rows: object[], updatedAt = now, date = "2026-12-12") => ({ day: date, updatedAt, rows: rows as InferOutput<typeof UsageBody>["rows"] })
 
 async function pair(db: Db, userId: string, workspaceId: string, name: string) {
-  const { token } = await claimPairing(db, (await createPairing(db, userId, workspaceId)).code, name)
-  return { ...await machineFromToken(db, "Bearer " + token), name }
+  const { token } = await claimPairing(db, testKeys(db), (await createPairing(db, userId, workspaceId)).code, name)
+  return { ...await machineFromToken(db, testKeys(db), "Bearer " + token), name }
 }
 
 test("the request schema accepts only names and counts", () => {

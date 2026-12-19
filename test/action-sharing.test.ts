@@ -5,7 +5,7 @@ import { safeParse } from "valibot"
 import { saveActions, workspaceActions } from "../server/utils/actions.ts"
 import { claimPairing, createPairing, createWorkspace, removeMachine, updateMachine } from "../server/utils/everyplace.ts"
 import { ActionsBody, ActionLogSearch } from "../server/utils/everyplace-schemas.ts"
-import { testDb } from "./helpers.ts"
+import { testDb, testKeys } from "./helpers.ts"
 
 const now = Date.parse("2026-12-16T12:00:00Z")
 const hex = (n: number) => String(n).padStart(64, "0")
@@ -18,7 +18,7 @@ async function paired() {
   const db = testDb()
   const { id } = await createWorkspace(db, "owner", "Personal")
   const { id: other } = await createWorkspace(db, "owner", "Work")
-  const { machineId } = await claimPairing(db, (await createPairing(db, "owner", id)).code, "Laptop")
+  const { machineId } = await claimPairing(db, testKeys(db), (await createPairing(db, "owner", id)).code, "Laptop")
   return { db, id, other, machineId }
 }
 

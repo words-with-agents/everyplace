@@ -4,7 +4,7 @@ import { safeParse } from "valibot"
 import { claimPairing, createPairing, createWorkspace, getWorkspace, removeMachine } from "../server/utils/everyplace.ts"
 import { JobsBody } from "../server/utils/everyplace-schemas.ts"
 import { saveJobs, workspaceJobs } from "../server/utils/jobs.ts"
-import { testDb } from "./helpers.ts"
+import { testDb, testKeys } from "./helpers.ts"
 
 const now = Date.now()
 const row = { project: "app", lane: "heavy", submittedAt: now - 1000, remote: false } as const
@@ -26,7 +26,7 @@ test("job snapshots are scoped to a pairing and cannot return after clearing", a
   const db = testDb()
   const { id } = await createWorkspace(db, "owner", "Personal")
   const { id: other } = await createWorkspace(db, "owner", "Work")
-  const { machineId } = await claimPairing(db, (await createPairing(db, "owner", id)).code, "Laptop")
+  const { machineId } = await claimPairing(db, testKeys(db), (await createPairing(db, "owner", id)).code, "Laptop")
   const read = () => workspaceJobs(db, "owner", id, now)
   const sharing = async () => (await getWorkspace(db, "owner", id)).machines[0]!.sharesJobs
   assert.equal(await sharing(), false)

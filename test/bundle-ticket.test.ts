@@ -4,14 +4,14 @@ import test from "node:test"
 import { eq } from "drizzle-orm"
 import { everyplaceMachines } from "../server/databases/default/everyplace.ts"
 import { claimPairing, createPairing, createWorkspace, issueBundleTicket, machineFromToken, verifyBundlePeer } from "../server/utils/everyplace.ts"
-import { TEST_SECRET, testDb } from "./helpers.ts"
+import { TEST_SECRET, testDb, testKeys } from "./helpers.ts"
 
 const revision = "a".repeat(64)
 
 async function computers() {
   const db = testDb()
   const { id } = await createWorkspace(db, "owner", "Personal")
-  const pair = async () => machineFromToken(db, "Bearer " + (await claimPairing(db, (await createPairing(db, "owner", id)).code, "Laptop")).token)
+  const pair = async () => machineFromToken(db, testKeys(db), "Bearer " + (await claimPairing(db, testKeys(db), (await createPairing(db, "owner", id)).code, "Laptop")).token)
   return { db, source: await pair(), target: await pair() }
 }
 

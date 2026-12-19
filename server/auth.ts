@@ -1,6 +1,7 @@
 import type { BetterAuthOptions } from "better-auth"
 import { mcpOAuth } from "vite-hub/auth/mcp"
 import { passkey } from "@better-auth/passkey"
+import { machineKeys } from "./utils/machine-keys"
 import { drizzleAdapter } from "better-auth/adapters/drizzle"
 import { APIError } from "better-auth/api"
 import { eq } from "drizzle-orm"
@@ -57,6 +58,7 @@ function buildAuthParts(origin: string, membersList: string) {
     policy: memberPolicy(membersList),
     plugins: [
       ...mcpOAuth({ resource: `${origin}/mcp`, loginPage: "/oauth" }),
+      machineKeys(),
       passkey({
         rpName: "Everyplace",
         rpID: new URL(origin).hostname,

@@ -19,7 +19,7 @@ import {
   updateWorkspace,
 } from "../server/utils/everyplace.ts"
 import { ItemBody, SyncBody, WorkspaceSettings } from "../server/utils/everyplace-schemas.ts"
-import { privateWorkspaces, testDb } from "./helpers.ts"
+import { privateWorkspaces, testDb, testKeys } from "./helpers.ts"
 
 const skill = { kind: "skill" as const, name: "pdf-tools", body: "---\nname: pdf-tools\n---\nUse it." }
 const rejects = (promise: Promise<unknown>, status: number) => assert.rejects(promise, (error: any) => error.status === status)
@@ -102,12 +102,12 @@ test("a pairing code works once, before it expires, and removal revokes the toke
   const { code, expiresAt } = await createPairing(db, "u1", ws!.id)
   assert.match(code, /^[A-Z2-9]{4}-[A-Z2-9]{4}$/)
   assert.ok(expiresAt > Date.now())
-  const paired = await claimPairing(db, code.toLowerCase().replace("-", " "), "laptop")
+  const paired = await claimPairing(db, testKeys(db), code.toLowerCase().replace("-", " "), "laptop")
   assert.equal(paired.workspaceName, "Personal")
-  await rejects(claimPairing(db, code, "again"), 400)
-  await rejects(claimPairing(db, "ZZZZ-ZZZZ", "nope"), 400)
+  await rejects(claimPairing(db, testKeys(db), code, "again"), 400)
+  await rejects(claimPairing(db, testKeys(db), "ZZZZ-ZZZZ", "nope"), 400)
 
-  const machine = await machineFromToken(db, `Bearer ${paired.token}`)
+  const machine = await machineFromToken(db, testKeys(db), `Bearer ${paired.token}`)
   const full = await deviceSync(db, machine, { applied: -1, since: -1, diskFree: 10, memoryFree: 20, jobs: ["drop"] })
   assert.equal(full.items!.length, 1)
   assert.deepEqual(await deviceSync(db, machine, { applied: full.revision, since: full.revision }), { revision: full.revision, items: null })
@@ -116,8 +116,8 @@ test("a pairing code works once, before it expires, and removal revokes the toke
   assert.equal(view.machines[0]!.name, "laptop")
 
   await removeMachine(db, "u1", ws!.id, paired.machineId)
-  await rejects(machineFromToken(db, `Bearer ${paired.token}`), 401)
-  await rejects(machineFromToken(db, "Bearer nope"), 401)
+  await rejects(machineFromToken(db, testKeys(db), `Bearer ${paired.token}`), 401)
+  await rejects(machineFromToken(db, testKeys(db), "Bearer nope"), 401)
 })
 
 test("expired codes are refused", async () => {
@@ -127,7 +127,7 @@ test("expired codes are refused", async () => {
   const { code } = await createPairing(db, "u1", ws!.id)
   Date.now = () => realNow() + 11 * 60 * 1000
   try {
-    await rejects(claimPairing(db, code, "late"), 400)
+    await rejects(claimPairing(db, testKeys(db), code, "late"), 400)
   } finally {
     Date.now = realNow
   }
@@ -150,10 +150,10 @@ test("item validation", () => {
 test("Teleproxy only authorizes the current primary of an enabled account", async () => {
   const db = testDb()
   const { id } = await createWorkspace(db, "owner", "Personal")
-  const pair = async () => claimPairing(db, (await createPairing(db, "owner", id)).code, "Server")
+  const pair = async () => claimPairing(db, testKeys(db), (await createPairing(db, "owner", id)).code, "Server")
   const first = await pair()
   const second = await pair()
-  const check = (token: string, users = "other, owner") => teleproxyServer(db, "Bearer " + token, users)
+  const check = (token: string, users = "other, owner") => teleproxyServer(db, testKeys(db), "Bearer " + token, users)
   await rejects(check(first.token), 403)
   await setPrimary(db, "owner", id, first.machineId, null)
   for (const list of ["", "other", "owner2", "*"]) await rejects(check(first.token, list), 403)
@@ -169,7 +169,7 @@ test("the owner selects one paired primary and a stale choice cannot replace it"
   const db = testDb()
   const [personal, work] = await privateWorkspaces(db, "u1")
   const id = personal!.id
-  const pair = async (workspace: string) => (await claimPairing(db, (await createPairing(db, "u1", workspace)).code, "Laptop")).machineId
+  const pair = async (workspace: string) => (await claimPairing(db, testKeys(db), (await createPairing(db, "u1", workspace)).code, "Laptop")).machineId
   const first = await pair(id)
   const second = await pair(id)
   const other = await pair(work!.id)
@@ -198,8 +198,8 @@ test("Doctor requests stay in the owner's workspace and accept each device's cur
   const id = work!.id
   const pair = async (ws: string, name: string) => {
     const { code } = await createPairing(db, "u1", ws)
-    const { token } = await claimPairing(db, code, name)
-    return () => machineFromToken(db, "Bearer " + token)
+    const { token } = await claimPairing(db, testKeys(db), code, name)
+    return () => machineFromToken(db, testKeys(db), "Bearer " + token)
   }
   const first = await pair(id, "A")
   const second = await pair(id, "B")

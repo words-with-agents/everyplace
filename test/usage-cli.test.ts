@@ -11,7 +11,7 @@ import { main } from "../cli/src/main.mjs"
 import { claimPairing, createPairing, initializeWorkspaces, machineFromToken } from "../server/utils/everyplace.ts"
 import { UsageBody } from "../server/utils/everyplace-schemas.ts"
 import { saveUsage, workspaceUsage } from "../server/utils/usage.ts"
-import { testDb } from "./helpers.ts"
+import { testDb, testKeys } from "./helpers.ts"
 import { usageShareCommand } from "../app/utils/action-prompt.ts"
 // @ts-expect-error plain JavaScript package
 import { toolFailure } from "../cli/src/usage/failure.mjs"
@@ -68,7 +68,7 @@ test("usage stays local until a paired sync explicitly shares it", async (t) => 
   const run = (...args: string[]) => main(args, { env, log: (line: string) => lines.push(line) })
   const db = testDb()
   const [ws] = await initializeWorkspaces(db, "owner")
-  const pairing = await claimPairing(db, (await createPairing(db, "owner", ws!.id)).code, "Studio")
+  const pairing = await claimPairing(db, testKeys(db), (await createPairing(db, "owner", ws!.id)).code, "Studio")
   const folder = join(home, ".claude", "projects", "private-project")
   mkdirSync(folder, { recursive: true })
   const sessionId = "private-session"
@@ -85,7 +85,7 @@ test("usage stays local until a paired sync explicitly shares it", async (t) => 
   writeFileSync(join(folder, "session.jsonl"), events.map(e => JSON.stringify(e)).join("\n") + "\n")
   let uploads = 0
   t.mock.method(globalThis, "fetch", async (url: URL, init: RequestInit) => {
-    const machine = await machineFromToken(db, new Headers(init.headers).get("authorization"))
+    const machine = await machineFromToken(db, testKeys(db), new Headers(init.headers).get("authorization"))
     if (url.pathname === "/api/device/sync") return Response.json({ revision: 1 })
     assert.equal(url.pathname, "/api/device/usage")
     assert.doesNotMatch(String(init.body), /private-|sessionId|token|password/)

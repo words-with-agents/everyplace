@@ -6,7 +6,7 @@ import { FleetSearch } from "../server/utils/everyplace-schemas.ts"
 import { claimPairing, createPairing, removeMachine, restrictToSkills } from "../server/utils/everyplace.ts"
 import { deviceLimitations, fleetLimitations, reportLimitation, saveLimitations } from "../server/utils/limitations.ts"
 import { setAgentUsageAccess } from "../server/utils/usage.ts"
-import { privateWorkspaces, testDb } from "./helpers.ts"
+import { privateWorkspaces, testDb, testKeys } from "./helpers.ts"
 
 const now = Date.parse("2026-12-10T12:00Z")
 const day = "2026-12-10"
@@ -24,13 +24,13 @@ test("fleet reads expose only the selected workspace's full pairings and shared 
   const db = testDb()
   const [personal, work] = await privateWorkspaces(db, "owner")
   const id = personal!.id
-  const pair = async (name: string, workspace = id) => claimPairing(db, (await createPairing(db, "owner", workspace)).code, name)
+  const pair = async (name: string, workspace = id) => claimPairing(db, testKeys(db), (await createPairing(db, "owner", workspace)).code, name)
   const laptop = await pair("Laptop")
   const desktop = await pair("Desktop")
   const empty = await pair("Empty")
   const silent = await pair("Silent")
   const other = await pair("Other", work!.id)
-  const read = (filters: Parameters<typeof deviceLimitations>[2] = {}) => deviceLimitations(db, "Bearer " + laptop.token, filters, now)
+  const read = (filters: Parameters<typeof deviceLimitations>[2] = {}) => deviceLimitations(db, testKeys(db), "Bearer " + laptop.token, filters, now)
   const upload = (machine: typeof laptop, rows: typeof row[]) => saveLimitations(db, machine.machineId, { day, updatedAt: now, limitations: { version: 1, rows } }, now)
   await upload(laptop, [row])
   await upload(desktop, [{ ...row, reports: 1, completed: 0, blocked: 1 }])

@@ -231,7 +231,7 @@ test("watch cancels a stalled restore and leaves later requests pending when pai
 })
 
 test("only an approved, still-paired computer can restore a pinned private revision over SSH", async t => {
-  const { deviceServer, testDb } = await import("./helpers.ts")
+  const { deviceServer, testDb, testKeys } = await import("./helpers.ts")
   const { claimPairing, createPairing, createWorkspace, removeMachine } = await import("../server/utils/everyplace.ts")
   const db = testDb()
   const { id } = await createWorkspace(db, "owner", "Personal")
@@ -239,7 +239,7 @@ test("only an approved, still-paired computer can restore a pinned private revis
   t.after(() => server.close())
   async function paired(workspace = id) {
     const computer = setup(t)
-    const pairing = await claimPairing(db, (await createPairing(db, "owner", workspace)).code, "Laptop")
+    const pairing = await claimPairing(db, testKeys(db), (await createPairing(db, "owner", workspace)).code, "Laptop")
     mkdirSync(computer.data, { recursive: true })
     writeFileSync(join(computer.data, "config.json"), JSON.stringify({ ...pairing, server: server.url }))
     return { ...computer, ...pairing }

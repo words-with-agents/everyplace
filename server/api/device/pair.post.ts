@@ -1,3 +1,4 @@
+import { useAuth } from "vite-hub/auth/server"
 import { requireRateLimit } from "vite-hub/rate-limit"
 import { defineValidatedHandler } from "h3"
 import { db } from "vite-hub/database"
@@ -11,6 +12,6 @@ export default defineValidatedHandler({
     await requireRateLimit(event, "pair-computer", { limit: 10, window: "1m" })
     const { code, name, skillsOnly } = await event.req.json()
     event.res.headers.set("cache-control", "no-store")
-    return claimPairing(db, code, name, skillsOnly)
+    return claimPairing(db, useAuth(event).api, code, name, skillsOnly)
   },
 })
