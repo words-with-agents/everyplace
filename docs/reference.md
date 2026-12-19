@@ -657,7 +657,7 @@ Use a stable call ID and start time in ISO 8601 or Unix milliseconds. Kinds are 
 
 ## See activity
 
-In Cloudflare Workers Logs for `wwa-loadout`, filter for `everyplace` (server requests) or `everyplace-browser` (page views and browser error categories). Match a request to its `x-request-id` response header. The browser reports the view and error type, with up to ten errors per page load. A random visit cookie expires after 30 minutes and changes on sign-out.
+In Cloudflare Workers Logs for `everyplace`, filter for `everyplace` (server requests) or `everyplace-browser` (page views and browser error categories). Match a request to its `x-request-id` response header. The browser reports the view and error type, with up to ten errors per page load. A random visit cookie expires after 30 minutes and changes on sign-out.
 
 Set `POSTHOG_HOST` to the regional ingestion URL and `POSTHOG_PROJECT_TOKEN` to the project token on the server to forward these events to PostHog Logs over OTLP. Anonymous page views also appear in Product Analytics. The log filter removes request bodies, raw URLs, headers, error messages and stacks before logging or forwarding. Keep PostHog unset for local development.
 
@@ -720,14 +720,16 @@ Automatic production deployment is off by default. Before enabling it, reconcile
 
 If the deploy job fails, retry it within the Worker's seven-day artifact retention window. After the artifact expires, rerun all jobs to rebuild it, provided the commit is still the tip of `main`. An older run cannot deploy.
 
-Build from the pushed revision with `EVERYPLACE_HOST=cloudflare VITEHUB_HOST=cloudflare pnpm build`. Use the existing Worker and `wwa-loadout` D1 database configured in `nuxt.config.ts`. Supply auth secrets and the ViteHub Console verification key through the deployment environment. Leave `VITEHUB_PUBLIC_URL` unset so the custom domain is the auth origin. Set `EVERYPLACE_BUILD_ID` to the short commit SHA for manual builds.
+Build from the pushed revision with `EVERYPLACE_HOST=cloudflare VITEHUB_HOST=cloudflare pnpm build`. Use the existing Worker and `everyplace` D1 database configured in `nuxt.config.ts`. Supply auth secrets and the ViteHub Console verification key through the deployment environment. Leave `VITEHUB_PUBLIC_URL` unset so the custom domain is the auth origin. Set `EVERYPLACE_BUILD_ID` to the short commit SHA for manual builds.
 
-**Apply all pending migrations before publishing the Worker**, even when the connector is disabled. Signed-in profile reads and paired-device sync depend on the new schema, including `0009_skill_targets.sql` and `0010_skill_releases.sql`. The ViteHub deploy flow applies migrations before publication. For Workers Builds or a direct Wrangler deployment, run these steps against the generated config from the revision you are publishing:
+**Apply all pending migrations before publishing the Worker**, even when the connector is disabled. Signed-in profile reads and paired-device sync depend on the current schema. The ViteHub deploy flow applies migrations before publication. For Workers Builds or a direct Wrangler deployment, run these steps against the generated config from the revision you are publishing:
 
 ```sh
-pnpm exec wrangler d1 migrations apply wwa-loadout --remote --config .output/server/wrangler.json
-pnpm exec wrangler d1 migrations list wwa-loadout --remote --config .output/server/wrangler.json
+pnpm exec wrangler d1 migrations apply everyplace --remote --config .output/server/wrangler.json
+pnpm exec wrangler d1 migrations list everyplace --remote --config .output/server/wrangler.json
 ```
+
+Databases created before this version must be recreated, because one baseline migration replaced the earlier ones.
 
 Continue to the Worker deploy only if both commands succeed and the list shows no pending migrations. Keep secrets out of Git and build artifacts. After deployment, check the signed-out API, OAuth callbacks and Console connection on the hosted domains.
 
@@ -759,7 +761,7 @@ everyplace.example.com {
 
 `GET /_vitehub/health` answers `{ ok, checks }` without a sign-in and checks the database. The container's health check uses it. Run one instance because SQLite has one writer and rate limits count in memory.
 
-To update, `git pull`, then `pnpm install --frozen-lockfile && pnpm build && docker compose up -d --build`. Everyplace copies the database to `/app/.data/backups` before it applies new migrations. To back up everything, stop it and copy the volume. `docker compose down -v` deletes the data.
+To update, `git pull`, then `pnpm install --frozen-lockfile && pnpm build && docker compose up -d --build`. Everyplace copies the database to `/app/.data/backups` before it applies new migrations. To back up everything, stop it and copy the volume. `docker compose down -v` deletes the data. Databases created before this version must be recreated, because one baseline migration replaced the earlier ones.
 
 Use the command in **Computers → Add computer** to pair with your server. The Tailscale pairing shortcut works only with the hosted app.
 
