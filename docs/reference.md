@@ -202,6 +202,8 @@ While serve runs, these commands manage devices:
 
 Chrome asks once whether `everyplace.dev` may reach devices on your local network. Choose **Allow**, because loopback and Tailscale addresses count as local. A tunnel doesn't need it.
 
+A paired device can also read the history this computer keeps locally, such as its automatic actions. Everyplace pages use this to read history from the profile's [primary computer](#choose-the-primary-computer).
+
 A paired device stays paired for 30 days. Its key never leaves the device, so a copied token is useless on its own.
 
 A Claude Code session that is open in a terminal still takes a message from a device, but that terminal doesn't show it. The page warns about this before you send.
@@ -346,7 +348,7 @@ To edit, read `everyplace.item` first. Pass `{ "id": "<workspace-id>", "item": {
 
 In **Computers**, select a computer and open **Settings**. Use **Edit name & icon** to change how it appears in this profile. Its system name stays the same.
 
-Choose **Make primary** to open this computer first in the profile. Teleproxy also uses this choice when enabled. Each profile starts without a primary. Choose another computer to switch or **Clear primary** to unset it. Removing the primary clears the choice.
+Choose **Make primary** to open this computer first in the profile. Teleproxy also uses this choice when enabled. Pages that show history kept on the primary read it from that computer with `everyplace link` instead of from the server. Pair the browser with the primary through `everyplace link pair`. Each profile starts without a primary. Choose another computer to switch or **Clear primary** to unset it. Removing the primary clears the choice.
 
 In ViteHub CLI or MCP, read `everyplace.show` and pass its `primaryMachineId` as `previous` to `everyplace.primary`. Use `null` for an empty selection. Pass the new computer ID as `machineId` or `null` to clear it. Use `--input @file.json` in the CLI or confirm with `run_destructive_operation` in MCP. If the selection changed, read it again before confirming.
 
