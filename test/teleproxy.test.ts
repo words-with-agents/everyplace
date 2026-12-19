@@ -13,13 +13,30 @@ import { test } from "node:test"
 import { safeParse } from "valibot"
 // @ts-expect-error plain JavaScript package
 import { quotaReport, applyReset } from "../cli/src/teleproxy.mjs"
-import { hasQuota, limitingQuota, measuredQuota, remainingTime, TeleproxyReport, TeleproxySummary, type ProxyReport } from "../shared/teleproxy.ts"
+import { hasQuota, limitingQuota, measuredQuota, remainingTime, savedResets, TeleproxyReport, TeleproxySummary, type ProxyReport } from "../shared/teleproxy.ts"
 import { machineFromToken, claimPairing, createPairing, createWorkspace, removeMachine, setPrimary } from "../server/utils/everyplace.ts"
 import { deviceQuota, DeviceQuotaBody, queueReset, readTeleproxy } from "../server/utils/teleproxy.ts"
 import { teleproxyReports } from "../server/databases/default/everyplace.ts"
 import { testDb } from "./helpers.ts"
 
 const now = Math.floor(Date.now() / 1000)
+test("savedResets counts unexpired tickets and keeps reset kind only when tickets remain", () => {
+  const t = 1_700_000_000_000
+  assert.equal(savedResets({ credits: null }, t), null)
+  assert.deepEqual(
+    savedResets({ credits: 2, creditKind: "Fable", creditExpiries: [t - 1000, t + 60_000] }, t),
+    { count: 1, kind: "Fable", expiries: [t + 60_000] },
+  )
+  assert.deepEqual(
+    savedResets({ credits: 1, creditKind: "Fable", creditExpiries: [t] }, t),
+    { count: 0, kind: undefined, expiries: [] },
+  )
+  assert.deepEqual(
+    savedResets({ credits: 0, creditKind: "Weekly", creditExpiries: [] }, t),
+    { count: 0, kind: undefined, expiries: [] },
+  )
+})
+
 test("Home distinguishes measured quota from dispatch eligibility", async () => {
   const checkedAt = now * 1000
   const account = { ...(await makeReport()).accounts[1]!, provider: "codex" as const, state: "ready" as const, checkedAt, session: { left: 40, renews: null }, week: null }
