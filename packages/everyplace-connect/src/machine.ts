@@ -12,7 +12,9 @@ import {
   FEED_PATH,
   FeedEventSchema,
   LISTENER_HEADER,
+  MAX_PROJECTS,
   MAX_WAIT_SECONDS,
+  ProjectSchema,
   RESEND_MS,
   ROOM_HEADER,
   RoomNoticeSchema,
@@ -28,7 +30,8 @@ const SCOPE = "openid offline_access"
 const EARLY_MS = 30_000
 // A goodbye the app doesn't answer in time is dropped.
 const BYE_MS = 2000
-// While the room's socket is open, nothing tells the machine that the app sends an unacknowledged event again.
+// While the room's socket is open, the machine still reads this often: nothing tells it that the app sends an
+// unacknowledged event again, and the app forgets a listener, with its starts and projects, 90 s after its last read.
 const RECHECK_MS = RESEND_MS + 1000
 // A busy session would otherwise collect every wake. Past this, a wake fails like an unreachable session.
 const MAX_QUEUED = 20
@@ -42,6 +45,14 @@ const retryable = (status: number) => status >= 500 || status === 408 || status 
 const PROMPT_IDS = ["dropId", "messageId", "questionId", "actionId"] as const
 // Events are checked one by one, so one the app got wrong is refused without holding up the rest of the page.
 const PageSchema = v.object({ events: v.array(v.unknown()), cursor: v.number() })
+
+function projectNames(names: readonly string[]) {
+  const valid = names.flatMap((name) => {
+    const parsed = v.safeParse(ProjectSchema, name)
+    return parsed.success ? [parsed.output] : []
+  })
+  return [...new Set(valid)].slice(0, MAX_PROJECTS)
+}
 
 const plain = (event: FeedEvent) =>
   Number.isInteger(event.version) && PROMPT_IDS.every((name) => event[name] === undefined || /^[\p{L}\p{N}_.:-]{1,100}$/u.test(event[name]))
@@ -88,6 +99,11 @@ export interface Host {
   start(event: FeedEvent, context: WakeContext): Promise<WakeResult>
   /** Whether a turn a wake started before a restart has ended. */
   turnEnded(turn: Turn): Promise<boolean>
+  /**
+   * The names of the projects `start` can open a session in, most used first. Sent to an app that may start sessions
+   * with each read, at most 30, so it can offer them. Names only: never a path.
+   */
+  projects?(): readonly string[] | Promise<readonly string[]>
 }
 
 /** A pushed-notice socket such as ViteHub Realtime's notice client, which reconnects with backoff on its own. */
@@ -493,7 +509,7 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
   let pollLong = false
   let restUntil = 0
   let dirty = true
-  let recheckAt = Infinity
+  let recheckAt = 0
   let sentStarts: number | undefined
   let wake = () => {}
   // A room notice shortens the gap between two turns to a short pause that a burst of notices keeps pushing back.
@@ -642,6 +658,7 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
     poll = new AbortController()
     pollLong = !live
     const query = new URLSearchParams({ after: String(cursor), wait: String(live ? 0 : waiting ? 2 : waitSeconds), ...self, starts: String(starts) })
+    if (starts) for (const project of projectNames((await host.projects?.()) ?? [])) query.append("project", project)
     const res = await send(`${FEED_PATH}?${query}`, { signal: AbortSignal.any([signal, poll.signal]) }).catch((error) => {
       if (signal.aborted || !poll?.signal.aborted) throw error
     })
@@ -657,8 +674,8 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
     const page = res.status === 204 ? null : v.parse(PageSchema, await res.json())
     checkConnection()
     record({ lastPollAt: new Date(now()).toISOString(), error: null })
-    // The app sends an unacknowledged event again after a minute, whether or not this turn gets to the end.
-    if (page?.events.length) recheckAt = now() + recheckMs
+    // Read again within a minute, whether or not this turn gets to the end. An empty read keeps a recheck already set for events.
+    if (page?.events.length || recheckAt <= now()) recheckAt = now() + recheckMs
     if (page) {
       // One session's events go in order, and distinct sessions go side by side, so a slow wake holds up only its own.
       const sessions = new Map<unknown, unknown[]>()
@@ -687,7 +704,6 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
       cursor = Math.max(cursor, page.cursor)
       if (page.events.length >= FEED_PAGE) dirty = true
     }
-    if (!page?.events.length && recheckAt <= now()) recheckAt = Infinity
     backoff = 0
     return 0
   }

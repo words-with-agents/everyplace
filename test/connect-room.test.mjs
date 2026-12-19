@@ -129,7 +129,7 @@ async function settled(site) {
   await sleep(LONG_POLL_MS + 50)
 }
 
-test("with the room open, an idle computer reads nothing, and a notice brings one short read and its acknowledgement", async t => {
+test("with the room open, an idle computer reads nothing before its once-a-minute recheck, and a notice brings one short read and its acknowledgement", async t => {
   const site = await fakeDrop(t, { room: ROOM })
   await reader(t, site)
   await settled(site)
@@ -141,6 +141,7 @@ test("with the room open, an idle computer reads nothing, and a notice brings on
 
   const idleFrom = Date.now()
   await sleep(400)
+  // The recheck that keeps Drop's listener row, with its starts and projects, comes 61 s after the last read.
   assert.deepEqual(readsSince(site, idleFrom), [], "connected and idle")
 
   site.feed.push(page(event(1, "e1")))

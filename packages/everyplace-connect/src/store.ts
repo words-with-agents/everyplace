@@ -67,6 +67,8 @@ export interface Listener {
   starts: boolean
   /** It counts as listening until this time. */
   until: number
+  /** The projects it may start a session in, when it may start sessions. */
+  projects?: string[]
 }
 
 export interface ConnectStore {
@@ -134,10 +136,10 @@ export function memoryStore(): ConnectStore {
     },
     async hear(owner, listener) {
       const mine = listeners.get(owner) ?? new Map()
-      listeners.set(owner, mine.set(listener.id, { ...listener }))
+      listeners.set(owner, mine.set(listener.id, structuredClone(listener)))
     },
     async heard(owner, now) {
-      return [...(listeners.get(owner)?.values() ?? [])].filter((listener) => listener.until > now).map((listener) => ({ ...listener }))
+      return [...(listeners.get(owner)?.values() ?? [])].filter((listener) => listener.until > now).map((listener) => structuredClone(listener))
     },
     async forget(owner, id) {
       if (id === undefined) listeners.delete(owner)
