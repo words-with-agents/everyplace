@@ -1,0 +1,41 @@
+import assert from "node:assert/strict"
+import { DatabaseSync } from "node:sqlite"
+import { test } from "node:test"
+// @ts-expect-error plain JavaScript script
+import { copyDatabase, migrations } from "../scripts/copy-database.mjs"
+
+const tables = (db: DatabaseSync) => (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all() as { name: string }[]).map(row => row.name)
+const rows = (db: DatabaseSync, table: string) => db.prepare(`SELECT * FROM "${table}" ORDER BY 1`).all()
+
+test("copies an older database with prefixed table names without firing triggers", () => {
+  const source = new DatabaseSync(":memory:")
+  for (const sql of migrations()) source.exec(sql)
+  for (const [from, to] of [["items", "legacy_items"], ["machines", "legacy_machines"], ["workspaces", "legacy_workspaces"], ["pairings", "legacy_pairings"], ["usage_days", "legacy_usage"]]) {
+    source.exec(`ALTER TABLE "${from}" RENAME TO "${to}"`)
+  }
+  const body = `# Notes\n${"It's a long 🧭 line.\n".repeat(8_000)}`
+  source.exec(`
+    INSERT INTO user (id, name, email) VALUES ('u1', 'Ada', 'ada@example.org');
+    INSERT INTO organization (id, name, slug, created_at, metadata) VALUES ('org1', 'Team', 'team', 1, '{"createdBy":"u1"}');
+    INSERT INTO legacy_workspaces (id, user_id, name, created_at) VALUES ('ws1', 'u1', 'Personal', 1);
+    INSERT INTO legacy_machines (id, workspace_id, name, token_hash, last_seen, created_at) VALUES ('mc1', 'ws1', 'Laptop', 'hash', 2, 2);
+    UPDATE legacy_workspaces SET primary_machine_id = 'mc1' WHERE id = 'ws1';
+    INSERT INTO legacy_items (id, workspace_id, kind, name, body, files, digest, publisher, opt_in, updated_at) VALUES ('it1', 'ws1', 'skill', 'notes', '${body.replaceAll("'", "''")}', '{}', 'sha', 'ada', 1, 3);
+    INSERT INTO legacy_usage (machine_id, day, updated_at, rows) VALUES ('mc1', '2026-12-19', 4, '[]');
+  `)
+
+  const { sql, counts } = copyDatabase(source)
+  assert.ok(sql.split("\n").every((line: string) => Buffer.byteLength(line) < 100_000))
+  assert.equal(counts.usage_days, 1)
+
+  const copy = new DatabaseSync(":memory:")
+  for (const statement of migrations()) copy.exec(statement)
+  copy.exec("PRAGMA foreign_keys = ON")
+  copy.exec(sql)
+  const renamed = (name: string) => name === "legacy_usage" ? "usage_days" : name.replace(/^legacy_/, "")
+  assert.deepEqual(tables(copy), tables(source).map(renamed).sort())
+  for (const table of tables(source)) assert.deepEqual(rows(copy, renamed(table)), rows(source, table), table)
+  assert.equal((copy.prepare("SELECT body FROM items").get() as { body: string }).body, body)
+  assert.equal((copy.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type = 'trigger'").get() as { n: number }).n,
+    (source.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type = 'trigger'").get() as { n: number }).n)
+})
