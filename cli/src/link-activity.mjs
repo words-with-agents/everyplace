@@ -11,6 +11,13 @@ import { containsSecret } from "./redaction.mjs"
 
 const COLLECT_EVERY = 30_000
 const KEEP_CLOSED = 60 * 60_000
+export const offFile = where => join(where.data, "link", "off")
+export const linkEnabled = where => !existsSync(offFile(where))
+
+function requireLink(where) {
+  if (!linkEnabled(where)) throw new FleetlinkError("link_off", "Session link is off.")
+}
+
 const questionsDir = where => join(where.data, "link", "questions")
 const questionFile = (where, id) => join(questionsDir(where), `${id}.json`)
 const readJson = file => JSON.parse(readFileSync(file, "utf8"))
@@ -56,9 +63,11 @@ export function activityMethods({ where, now = Date.now }) {
     "activity.list": {
       scope: "read",
       async run() {
+        requireLink(where)
         await refresh()
         const at = now()
         const { activitySessions } = await import("./usage/index.mjs")
+        requireLink(where)
         const questions = readQuestions(where)
         for (const question of questions)
           if (at - question.expiresAt > KEEP_CLOSED) unlinkSync(questionFile(where, question.id))
@@ -70,6 +79,7 @@ export function activityMethods({ where, now = Date.now }) {
     "activity.answer": {
       scope: "send",
       run({ id, answer } = {}) {
+        requireLink(where)
         const file = typeof id === "string" && /^[\w-]+$/.test(id) ? questionFile(where, id) : undefined
         const question = file && existsSync(file) ? readJson(file) : undefined
         if (!question || !isOpen(question, now()) || !question.choices.includes(answer))

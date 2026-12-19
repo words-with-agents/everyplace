@@ -106,6 +106,7 @@ test("activity.list collects at most once every 30 seconds", async (t) => {
 test("link off and on switch the session link, and sync --watch hosts it only while on", async (t) => {
   const { where, env, lines, log } = setup(t)
   const started = []
+  const methods = activityMethods({ where })
   const host = linkHost({ where, env, siteOrigin: "https://example.test", log, start: async () => {
     started.push(1)
     return { close: async () => started.push("closed") }
@@ -114,6 +115,8 @@ test("link off and on switch the session link, and sync --watch hosts it only wh
   await host.tick()
   assert.deepEqual(started, [1])
   assert.equal(await main(["link", "off"], { env, log }), 0)
+  await assert.rejects(methods["activity.list"].run(), /Session link is off/)
+  assert.throws(() => methods["activity.answer"].run({ id: "q", answer: "yes" }), /Session link is off/)
   await host.tick()
   assert.deepEqual(started, [1, "closed"])
   await host.tick()
@@ -122,6 +125,7 @@ test("link off and on switch the session link, and sync --watch hosts it only wh
   await main(["status"], { env, log })
   assert.ok(lines.includes("Session link: off"))
   assert.equal(await main(["link", "on"], { env, log }), 0)
+  assert.deepEqual((await methods["activity.list"].run()).computers, ["host-1"])
   await host.tick()
   assert.deepEqual(started, [1, "closed", 1])
 })
