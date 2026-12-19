@@ -1,6 +1,6 @@
 import type { Action } from "whoacted"
 import type { ModelRule, ModelStatus } from "../../../shared/model-settings.ts"
-import type { ComputerIcon, ComputerSession } from "../../../shared/computer-activity.ts"
+import type { ComputerIcon } from "../../../shared/computer-activity.ts"
 import type { ClaudeFallback, ProxyAccount, ProxyEndpoint } from "../../../shared/teleproxy.ts"
 import type { Inventory } from "../../../shared/connection-inventory.ts"
 import type { ReadPreferenceSelection } from "../../../shared/read-preference.ts"
@@ -82,7 +82,6 @@ export const everyplaceMachines = sqliteTable(
       .references(() => everyplaceWorkspaces.id, { onDelete: "cascade" }),
     name: text("name").notNull(),
     icon: text("icon").$type<ComputerIcon>(),
-    activityEpoch: integer("activity_epoch").notNull().default(0),
     actionsEpoch: integer("actions_epoch").notNull().default(0),
     tokenHash: text("token_hash").notNull().unique(),
     lastSeen: integer("last_seen").notNull(),
@@ -213,23 +212,6 @@ export const directLimitations = sqliteTable(
     index("direct_limitations_workspace_at_idx").on(table.workspaceId, table.at),
     index("direct_limitations_at_idx").on(table.at),
     index("direct_limitations_contributed_at_idx").on(table.at).where(sql`${table.contributed} = 1`),
-  ],
-)
-
-export const computerSessions = sqliteTable(
-  "computer_sessions",
-  {
-    machineId: text("machine_id").notNull().references(() => everyplaceMachines.id, { onDelete: "cascade" }),
-    id: text("id").notNull(),
-    updatedAt: integer("updated_at").notNull(),
-    epoch: integer("epoch").notNull(),
-    details: text("details", { mode: "json" }).notNull().$type<Omit<ComputerSession, "machineId" | "id" | "updatedAt">>(),
-    answer: text("answer"),
-  },
-  table => [
-    primaryKey({ columns: [table.machineId, table.id] }),
-    index("computer_sessions_updated_idx").on(table.updatedAt),
-    index("computer_sessions_machine_epoch_updated_idx").on(table.machineId, table.epoch, table.updatedAt),
   ],
 )
 
