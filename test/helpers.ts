@@ -1,11 +1,9 @@
 import { readdirSync, readFileSync } from "node:fs"
 import { createServer } from "node:http"
 import { DatabaseSync } from "node:sqlite"
-import { eq } from "drizzle-orm"
-import { everyplaceMachines } from "../server/databases/default/everyplace.ts"
 import { drizzle } from "drizzle-orm/node-sqlite"
 import { claimDeliveries, reportDelivery } from "../server/utils/webhooks.ts"
-import { restrictToSkills, verifyBundlePeer, claimPairing, createWorkspace, initializeWorkspaces, deviceSync, machineFromToken, type Db } from "../server/utils/everyplace.ts"
+import { restrictToSkills, unpairMachine, verifyBundlePeer, claimPairing, createWorkspace, initializeWorkspaces, deviceSync, machineFromToken, type Db } from "../server/utils/everyplace.ts"
 
 /** A fresh SQLite database with all application migrations applied, using the same Drizzle schema as D1. */
 export function testDb(logger?: { logQuery(query: string, params: unknown[]): void }): Db {
@@ -39,9 +37,8 @@ export async function deviceServer(db: Db) {
         return
       }
       if (req.url === "/api/device/unpair") {
-        const machine = await machineFromToken(db, req.headers.authorization)
-        await db.delete(everyplaceMachines).where(eq(everyplaceMachines.id, machine.id))
-        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ ok: true }))
+        const result = await unpairMachine(db, await machineFromToken(db, req.headers.authorization))
+        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(result))
         return
       }
       if (req.url === "/api/device/hooks") {

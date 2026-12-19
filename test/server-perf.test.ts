@@ -127,7 +127,7 @@ test("device polling routes minimize queries and drop unused blobs", async () =>
   // readTeleproxy: 1 LEFT JOIN query
   await deviceQuota(db, machineId, {
     action: "report", snapshot: "snap-1",
-    accounts: [{ id: "acc-1", provider: "codex", state: "ready", eligible: true, credits: true, checkedAt: now }],
+    accounts: [{ id: "acc-1", provider: "codex", state: "ready", eligible: true, credits: true, checkedAt: now, activity: [] }],
   })
   reset()
   const report = await readTeleproxy(db, "owner", ws.id, "owner")
@@ -331,7 +331,7 @@ test("D1 batchQueries consolidation, folded workspace/teleproxy reads, org insta
   await saveActions(d1Like, machineId, { epoch: 0, actions: [{ id: "00000000-0000-4000-8000-000000000001", at: now, kind: "revive", actor: "recovery", subjectKind: "thread", subject: "0".repeat(64), outcome: "ok" }] }, now)
   await deviceQuota(d1Like, machineId, {
     action: "report", snapshot: "snap-1",
-    accounts: [{ id: "acc-1", provider: "codex", state: "ready", eligible: true, credits: true, checkedAt: now }],
+    accounts: [{ id: "acc-1", provider: "codex", state: "ready", eligible: true, credits: true, checkedAt: now, activity: [] }],
   })
   await manageReader(d1Like, "owner", ws.id, "owner", "create")
 
@@ -429,7 +429,8 @@ test("D1 batchQueries consolidation, folded workspace/teleproxy reads, org insta
   assert.equal(iconRes.status, 200)
   const iconBody = await iconRes.json() as { result: { isError?: boolean } }
   assert.notEqual(iconBody.result.isError, true)
-  assert.equal(queries.length, 2)
+  // History adds a lookup for the row to merge into, and its row and quota count go in the write's batch.
+  assert.equal(queries.length, 5)
 
   resetCounts()
   const createRes = await mcpCall("create_skill", {
@@ -438,7 +439,7 @@ test("D1 batchQueries consolidation, folded workspace/teleproxy reads, org insta
   assert.equal(createRes.status, 200)
   const createBody = await createRes.json() as { result: { isError?: boolean } }
   assert.notEqual(createBody.result.isError, true)
-  assert.equal(queries.length, 2)
+  assert.equal(queries.length, 4) // plus the history row and quota count, in the same batch
 
   resetCounts()
   const createBodyOnlyRes = await mcpCall("create_skill", {
@@ -447,7 +448,7 @@ test("D1 batchQueries consolidation, folded workspace/teleproxy reads, org insta
   assert.equal(createBodyOnlyRes.status, 200)
   const createBodyOnly = await createBodyOnlyRes.json() as { result: { isError?: boolean } }
   assert.notEqual(createBodyOnly.result.isError, true)
-  assert.equal(queries.length, 2)
+  assert.equal(queries.length, 4) // plus the history row and quota count, in the same batch
 
   // Still enforces 404 on stranger workspace & 403 on read-only workspace
   const readOnlyWs = await createWorkspace(d1Like, "owner", "ReadOnly")
@@ -560,7 +561,7 @@ test("ETag / If-None-Match 304 Not Modified with zero staleness on skill catalog
   const now = Date.parse("2026-12-15T12:00:00Z")
   await deviceQuota(db, machineId, {
     action: "report", snapshot: "snap-2",
-    accounts: [{ id: "acc-1", provider: "codex", state: "ready", eligible: true, credits: true, checkedAt: now }],
+    accounts: [{ id: "acc-1", provider: "codex", state: "ready", eligible: true, credits: true, checkedAt: now, activity: [] }],
   })
   const sum2 = await summaryReq(authHeader, sumEtag1)
   assert.equal(sum2.status, 200)

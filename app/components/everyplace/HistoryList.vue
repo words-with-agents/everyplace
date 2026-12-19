@@ -1,0 +1,113 @@
+<script lang="ts">
+const DAY_FORMAT = new Intl.DateTimeFormat("en", { weekday: "long", month: "short", day: "numeric" })
+const TIME_FORMAT = new Intl.DateTimeFormat("en", { hour: "2-digit", minute: "2-digit" })
+
+export interface HistoryListFilters {
+  area?: HistoryArea
+  subject?: string
+  machineId?: string
+  actor?: "owner" | "agent" | "machine" | "system"
+  from?: number
+  to?: number
+  q?: string
+}
+</script>
+
+<script setup lang="ts">
+import type { HistoryArea, HistoryEntry } from "../../../shared/history/types"
+import type { HistoryPage } from "../../../server/utils/history"
+import type { WorkspaceDetail } from "../Workspace.vue"
+import { agentName } from "../../utils/computer-sessions"
+import LoadError from "./LoadError.vue"
+
+const props = defineProps<{ workspace: WorkspaceDetail; filters: HistoryListFilters; limit?: number }>()
+const emit = defineEmits<{ usage: [usage: HistoryPage["usage"]] }>()
+
+const entries = ref<HistoryEntry[]>([])
+const next = ref<string | null>(null)
+const status = ref<"pending" | "success" | "error">("pending")
+const open = ref(new Set<string>())
+
+async function load(before?: string) {
+  status.value = "pending"
+  const query = Object.fromEntries(Object.entries({ ...props.filters, before, limit: props.limit ?? 50 }).filter(([, value]) => value !== undefined && value !== ""))
+  try {
+    const page = await $fetch<HistoryPage>(`/api/workspaces/${props.workspace.id}/history`, { query })
+    entries.value = before ? [...entries.value, ...page.entries] : page.entries
+    next.value = page.next
+    status.value = "success"
+    emit("usage", page.usage)
+  } catch {
+    status.value = "error"
+  }
+}
+watch(() => [props.workspace.id, JSON.stringify(props.filters)], () => load(), { immediate: true })
+
+const machines = computed(() => new Map(props.workspace.machines.map(m => [m.id, m.name])))
+const items = computed(() => new Set(props.workspace.items.map(i => i.id)))
+
+function actorName(actor: string) {
+  if (actor === "owner") return "You"
+  if (actor === "system") return "Everyplace"
+  const [kind, id = ""] = actor.split(/:(.*)/s)
+  if (kind === "machine") return machines.value.get(id) ?? "A computer"
+  return agentName(id)
+}
+// An event outlives what it names. Items and computers can be checked against the workspace.
+function removed(subject: string | null) {
+  const [kind, id = ""] = subject?.split(/:(.*)/s) ?? []
+  if (kind === "item") return !items.value.has(id)
+  if (kind === "machine") return !machines.value.has(id)
+  return false
+}
+
+const days = computed(() => {
+  const groups: { day: string; entries: HistoryEntry[] }[] = []
+  for (const entry of entries.value) {
+    const day = DAY_FORMAT.format(entry.at)
+    if (groups.at(-1)?.day !== day) groups.push({ day, entries: [] })
+    groups.at(-1)!.entries.push(entry)
+  }
+  return groups
+})
+
+function toggle(id: string) {
+  const ids = new Set(open.value)
+  if (!ids.delete(id)) ids.add(id)
+  open.value = ids
+}
+
+defineExpose({ refresh: () => load() })
+</script>
+
+<template>
+  <div class="text-sm tabular-nums">
+    <LoadError v-if="status === 'error' && !entries.length" title="History unavailable" label="Retry" @retry="load()" />
+    <p v-else-if="status === 'pending' && !entries.length" role="status" class="text-muted">Loading…</p>
+    <p v-else-if="!entries.length" class="text-muted">Nothing recorded yet.</p>
+    <template v-else>
+      <section v-for="group in days" :key="group.day" class="mb-5">
+        <h2 class="pb-1 text-xs font-medium text-muted">{{ group.day }}</h2>
+        <ul>
+          <li v-for="entry in group.entries" :key="entry.id" class="border-b border-default">
+            <button type="button" class="flex w-full items-baseline justify-between gap-3 py-2.5 text-left" :aria-expanded="open.has(entry.id)" @click="toggle(entry.id)">
+              <span class="min-w-0">
+                <span v-if="entry.label" class="font-medium" :class="removed(entry.subject) ? 'text-muted' : 'text-highlighted'">
+                  {{ entry.label }}<span v-if="removed(entry.subject)" class="font-normal"> (removed)</span>
+                </span>
+                <span v-if="entry.label" class="text-muted"> · </span>
+                <span>{{ entry.text }}</span>
+                <span class="block truncate text-xs text-muted">
+                  {{ actorName(entry.actor) }}<template v-if="entry.machineId && !entry.actor.startsWith('machine:')"> · {{ machines.get(entry.machineId) ?? "A removed computer" }}</template>
+                </span>
+              </span>
+              <span class="shrink-0 text-xs text-muted">{{ TIME_FORMAT.format(entry.at) }}</span>
+            </button>
+            <pre v-if="open.has(entry.id)" class="mb-2.5 overflow-x-auto rounded-md bg-muted p-2 text-xs">{{ JSON.stringify({ type: entry.type, data: entry.data }, null, 2) }}</pre>
+          </li>
+        </ul>
+      </section>
+      <UiButton v-if="next" variant="outline" label="Show older" :loading="status === 'pending'" @click="load(next)" />
+    </template>
+  </div>
+</template>
