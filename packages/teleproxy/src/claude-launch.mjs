@@ -3,7 +3,7 @@ import { execFile, spawn } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
 import { once } from "node:events"
 import { request } from "node:http"
-import { lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, watch, writeFileSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, watch, writeFileSync } from "node:fs"
 import { basename, dirname, join } from "node:path"
 import { createInterface } from "node:readline"
 import { promisify } from "node:util"
@@ -179,6 +179,17 @@ export function claudeEnvironment(home, env, registration = undefined, headless 
 export function runClaude(home, args, env, registration = undefined) {
   if (!process.execve) throw new Error("Use Node.js 24 on Linux or macOS")
   return process.execve("/usr/bin/env", ["env", "claude", ...args], claudeEnvironment(home, env, registration))
+}
+
+/** The account this computer is fixed to for one provider in `selection.json`, or nothing for Auto. */
+export function pinnedAccount(dir, provider) {
+  let alias
+  try {
+    alias = JSON.parse(readFileSync(join(dir, "selection.json"), "utf8"))?.[provider]
+  } catch {
+    return
+  }
+  return typeof alias === "string" && alias !== "auto" && /^[a-z0-9][a-z0-9_-]{0,47}$/.test(alias) ? alias : undefined
 }
 
 export const hash = (type, id) => createHash("sha256").update(type + "\0" + id).digest("hex")
@@ -572,6 +583,14 @@ async function printClaude(dir, args, env, format, live, model) {
 }
 
 export async function runPoolClaude(dir, args, env) {
+  // A fixed account needs no service: no routing, no rotation hooks, no handoff.
+  const pinned = pinnedAccount(dir, "claude")
+  if (pinned) {
+    const home = join(dir, "claude", pinned)
+    if (!existsSync(join(home, "launch.mjs")))
+      throw new Error(`This computer is set to Claude account ${pinned}, which isn't signed in here. Run everyplace accounts use claude auto, or sign ${pinned} in again.`)
+    return runClaude(home, args, env)
+  }
   const flags = args.includes("--") ? args.slice(0, args.indexOf("--")) : args
   const resume = flags.findIndex(a => a === "-r" || a === "--resume" || a.startsWith("--resume="))
   const continuation = flags.findIndex(a => a === "-c" || a === "--continue")
