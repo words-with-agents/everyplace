@@ -1,6 +1,7 @@
 import type { BetterAuthOptions } from "better-auth"
 import { mcpOAuth } from "vite-hub/auth/mcp"
 import { passkey } from "@better-auth/passkey"
+import { deviceAuthorization } from "better-auth/plugins"
 import { drizzleAdapter } from "better-auth/adapters/drizzle"
 import { APIError } from "better-auth/api"
 import { eq } from "drizzle-orm"
@@ -12,6 +13,7 @@ import { user as users } from "./databases/default/auth"
 import { authProviders, isAllowedMember, memberPolicy, parseMembers } from "./utils/access"
 import { serverOnlyOAuthOptions } from "./utils/oauth-options"
 import { HOSTED_ORIGIN, isHostedOrigin } from "../shared/origin"
+import { DEVICE_CLIENT_ID, DEVICE_CODE_TTL, DEVICE_PATH, DEVICE_POLL_INTERVAL } from "../shared/device-pairing"
 
 /** What the sign-up form sends with a passkey-first sign-up, as the passkey plugin's `context` string. */
 const PasskeySignup = v.pipe(
@@ -57,6 +59,14 @@ function buildAuthParts(origin: string, membersList: string) {
     policy: memberPolicy(membersList),
     plugins: [
       ...mcpOAuth({ resource: `${origin}/mcp`, loginPage: "/oauth" }),
+      // `everyplace pair` asks for a code here and a person approves it at /device. The CLI never takes the plugin's
+      // session token: /device/token is off, and POST /api/device/pair trades an approved code for a computer token.
+      deviceAuthorization({
+        verificationUri: DEVICE_PATH,
+        expiresIn: DEVICE_CODE_TTL,
+        interval: DEVICE_POLL_INTERVAL,
+        validateClient: (clientId) => clientId === DEVICE_CLIENT_ID,
+      }),
       passkey({
         rpName: "Everyplace",
         rpID: new URL(origin).hostname,
@@ -125,7 +135,7 @@ export default defineAuth(({ env, requestOrigin }) => {
   const origin = useRuntimeConfig().everyplaceHosted && !isHostedOrigin(requestOrigin) ? HOSTED_ORIGIN : requestOrigin
   const { databaseHooks, policy, plugins } = authParts(origin, env.everyplace.members.unseal())
   return {
-    disabledPaths: serverOnlyOAuthOptions.disabledPaths,
+    disabledPaths: [...serverOnlyOAuthOptions.disabledPaths, "/device/token"],
     appName: "Everyplace",
     baseURL: origin,
     database,

@@ -69,7 +69,7 @@ export async function pairPeer({ input, output, log, skillsOnly, server, selecte
   }
 
   const cli = `npx --yes --package=${server}/everyplace.tgz everyplace`
-  const tried = await sshRun(places(), peer.ip, `${cli} pair --server ${server}${skillsOnly ? " --skills-only" : ""}`, 120_000, {
+  const tried = await sshRun(places(), peer.ip, `${cli} pair --code-stdin --server ${server}${skillsOnly ? " --skills-only" : ""}`, 120_000, {
     once: { input: code + "\n", connectTimeoutMs: 10_000 },
   })
   const result = "run" in tried ? tried.run : undefined

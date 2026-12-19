@@ -32,7 +32,7 @@ Sync checks that the imported attachment list matches and compares the published
 
 Choose a computer you trust to supply executable files. Both computers need the current CLI and the same Everyplace profile and server. The source must have finished syncing the skill. Its SSH account needs to find `everyplace` on its path or in `~/.local/bin`. Verify the host key and sign in with SSH before pairing. Everyplace never accepts an unknown host or sets up keys.
 
-On the new computer, enter the pairing code when prompted.
+On the new computer, open the page the command prints and approve it.
 
 ```sh
 everyplace pair --private-from user@desk
