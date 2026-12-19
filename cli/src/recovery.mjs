@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto"
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { maintain, openLocalStore } from "@everyplace/ai-recovery/local-store"
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { DatabaseSync } from "node:sqlite"
 import { listActions, recordAction, updateAction } from "./actions.mjs"
 import { hasT3, latestRuns, leaveAlone, sendMessage, showThread, t3Home } from "./recovery-t3.mjs"
 import { memoryReady, openQuotaClaims, planRecovery, probeWait, recoveryMessage as message, REVIEW_ATTEMPTS } from "./recovery-policy.mjs"
@@ -40,9 +40,16 @@ const KEEP = 3 * 24 * HOUR
 const WARD = ["observation", "icu", "review"]
 const LEDGER_CAUSES = ["quota", "provider_outage", "memory", "restart", "transient"]
 
+// recovery_breakers and recovery_kv are state (one row per provider or key, overwritten) and need no limit.
+// A death or claim only matters while its run can still be retried; a closed thread is kept three days for the log.
+const LEDGER_KEEP = 7 * 24 * HOUR
+const recoveryBudgets = now => [
+  { table: "recovery_deaths", column: "at", before: now - LEDGER_KEEP },
+  { table: "recovery_claims", column: "at", before: now - LEDGER_KEEP },
+  { table: "recovery_threads", column: "updated_at", before: now - KEEP, where: "state IN ('ignored', 'discharged')" },
+]
+
 const SCHEMA = `
-  PRAGMA busy_timeout = 5000;
-  PRAGMA journal_mode = WAL;
   CREATE TABLE IF NOT EXISTS recovery_threads (
     thread TEXT PRIMARY KEY, title TEXT, provider TEXT, model TEXT,
     state TEXT NOT NULL, cause TEXT, reason TEXT, run TEXT, died_at INTEGER,
@@ -62,9 +69,7 @@ const SCHEMA = `
 function openState(dir) {
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   const file = join(dir, "actions.db")
-  const fresh = !existsSync(file)
-  const db = new DatabaseSync(file)
-  if (fresh) chmodSync(file, 0o600)
+  const db = openLocalStore(file)
   db.exec(SCHEMA)
   return db
 }
@@ -400,9 +405,7 @@ export async function superviseOnce({ dir, t3dir, now = Date.now(), send = false
     for (const row of inWard(c).filter(row => row.state === "observation" && row.tried && now - row.updated_at > QUIET)) {
       ignore(c, { ...row, completedAt: iso(row.died_at) }, "no newer run after 24 h")
     }
-    db.prepare("DELETE FROM recovery_deaths WHERE at < ?").run(now - 7 * 24 * HOUR)
-    db.prepare("DELETE FROM recovery_claims WHERE at < ?").run(now - 7 * 24 * HOUR)
-    db.prepare("DELETE FROM recovery_threads WHERE state IN ('ignored', 'discharged') AND updated_at < ?").run(now - KEEP)
+    maintain(db, { name: "recovery", now, budgets: recoveryBudgets(now) })
     return { deaths: fresh.length }
   } finally {
     quotaClaims?.close()

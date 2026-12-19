@@ -1,6 +1,7 @@
-import { chmodSync, mkdirSync } from "node:fs"
+import { maintain, openLocalStore } from "@everyplace/ai-recovery/local-store"
+import { mkdirSync } from "node:fs"
 import { join } from "node:path"
-import { DatabaseSync, type StatementSync } from "node:sqlite"
+import type { StatementSync } from "node:sqlite"
 import type { RequestMetrics } from "./server.ts"
 
 interface RequestDelta {
@@ -32,12 +33,17 @@ interface SignalDelta {
 
 const utcDay = () => new Date().toISOString().slice(0, 10)
 
+// The CLI reads 30 days of these counters; 90 leaves room for a longer report. All three tables are one row per day and key.
+const USAGE_DAYS = 90
+const usageBudgets = (tables: string[]) => {
+  const before = new Date(Date.now() - USAGE_DAYS * 86_400_000).toISOString().slice(0, 10)
+  return tables.map(table => ({ table, column: "day", before }))
+}
+
 export function recordUsage(directory: string, prompts = false, flushIntervalMs = 1000) {
   mkdirSync(directory, { recursive: true, mode: 0o700 })
   const file = join(directory, "teleproxy.db")
-  const db = new DatabaseSync(file)
-  chmodSync(file, 0o600)
-  db.exec("PRAGMA busy_timeout = 1000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL")
+  const db = openLocalStore(file, { busyMs: 1000 })
   db.exec(`CREATE TABLE IF NOT EXISTS requests (
     day TEXT, endpoint TEXT, route TEXT, requests INTEGER, errors INTEGER, bytes INTEGER, durationMs INTEGER,
     PRIMARY KEY (day, endpoint, route)
@@ -68,6 +74,11 @@ export function recordUsage(directory: string, prompts = false, flushIntervalMs 
     increment = db.prepare(`INSERT INTO prompt_signals VALUES (?, ?, ?)
       ON CONFLICT(day, signal) DO UPDATE SET hits = hits + excluded.hits`)
   }
+
+  const tables = prompts ? ["requests", "client_tokens", "prompt_signals"] : ["requests", "client_tokens"]
+  // Teleproxy runs for weeks, so the hourly cleanup rides the flush timer instead of only the first open.
+  const tidy = () => maintain(db, { name: "usage", budgets: usageBudgets(tables) })
+  tidy()
 
   const requestDeltas = new Map<string, RequestDelta>()
   const tokenDeltas = new Map<string, TokenDelta>()
@@ -102,6 +113,7 @@ export function recordUsage(directory: string, prompts = false, flushIntervalMs 
   const timer = setInterval(() => {
     try {
       flush()
+      tidy()
     } catch {}
   }, flushIntervalMs)
   timer.unref()

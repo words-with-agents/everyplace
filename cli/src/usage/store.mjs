@@ -1,9 +1,19 @@
 import { createHash, randomBytes } from "node:crypto"
-import { chmodSync, existsSync, mkdirSync } from "node:fs"
+import { maintain, openLocalStore } from "@everyplace/ai-recovery/local-store"
+import { existsSync, mkdirSync } from "node:fs"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 
 export const DAY = 86_400_000
+
+// Local usage reads all of history by default, so events stay two years. Their attribution and session rows go with them.
+// meta (salt) and files (one scan cursor per transcript) are state, not history: dropping a cursor would re-read the whole transcript.
+export const EVENT_KEEP_MS = 730 * DAY
+const usageBudgets = now => [
+  { table: "events", column: "coalesce(end_ts, ts)", before: now - EVENT_KEEP_MS },
+  { table: "model_attribution", where: "id NOT IN (SELECT id FROM events)" },
+  { table: "session_state", where: "id NOT IN (SELECT id FROM events)" },
+]
 
 const TOKENS = ["input", "cache_read", "cache_write", "output"]
 
@@ -11,16 +21,11 @@ const dbPath = (data) => join(data, "usage", "usage.db")
 
 export function open(data, { create = true } = {}) {
   const file = dbPath(data)
-  const fresh = !existsSync(file)
-  if (!create && fresh) return null
+  if (!create && !existsSync(file)) return null
   mkdirSync(join(data, "usage"), { recursive: true, mode: 0o700 })
-  const db = new DatabaseSync(file, create ? {} : { readOnly: true })
-  if (!create) return db
-  if (fresh) chmodSync(file, 0o600)
+  if (!create) return new DatabaseSync(file, { readOnly: true })
+  const db = openLocalStore(file)
   db.exec(`
-    PRAGMA busy_timeout = 5000;
-    PRAGMA journal_mode = WAL;
-    PRAGMA synchronous = NORMAL;
     CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS files (id TEXT PRIMARY KEY, cursor TEXT NOT NULL, mtime INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS events (
@@ -49,6 +54,7 @@ export function open(data, { create = true } = {}) {
       throw error
     }
   }
+  maintain(db, { name: "usage", budgets: usageBudgets(Date.now()) })
   return db
 }
 
