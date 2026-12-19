@@ -8,7 +8,7 @@ import { organizationDirectory, organizationRequest } from "../server/utils/orga
 import { skillLibrary } from "../server/utils/skill-library.ts"
 import { publicReleases } from "../server/utils/skill-catalog.ts"
 import { organizationCliUser, readAgentRelease, skillToken } from "../server/utils/skill-access.ts"
-import { privateWorkspaces, testDb } from "./helpers.ts"
+import { privateWorkspaces, testDb, testKeys } from "./helpers.ts"
 
 const slug = "design"
 const folder = (name = "review") => ({
@@ -192,8 +192,8 @@ test("one private computer syncs selected releases from two organizations indepe
   await guest.run({ action: "create", slug: "studio" })
   await guest.run({ action: "skills", slug: "studio", input: { action: "publish", ...folder("notes") } })
   const { code } = await createPairing(db, guest.id, guest.workspace)
-  const { token } = await claimPairing(db, code, "Laptop")
-  const computer = await machineFromToken(db, "Bearer " + token)
+  const { token } = await claimPairing(db, testKeys(db), code, "Laptop")
+  const computer = await machineFromToken(db, testKeys(db), "Bearer " + token)
   const sync = async () => (await deviceSync(db, computer, {
     since: -1, applied: -1, skillTargets: true, skillFiles: true,
   })).items?.map(item => item.name).sort()

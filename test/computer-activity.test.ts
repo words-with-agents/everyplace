@@ -5,15 +5,15 @@ import { computerSessions } from "../server/databases/default/everyplace.ts"
 import { answerQuestion, deviceAnswer, saveActivity, workspaceActivity } from "../server/utils/computer-activity.ts"
 import { claimPairing, createPairing, createWorkspace, deviceSync, getWorkspace, machineFromToken, removeMachine, updateMachine } from "../server/utils/everyplace.ts"
 import { ActivityBody, MachineBody } from "../server/utils/everyplace-schemas.ts"
-import { testDb } from "./helpers.ts"
+import { testDb, testKeys } from "./helpers.ts"
 
 async function setup() {
   const db = testDb()
   const { id: workspaceId } = await createWorkspace(db, "owner", "Personal")
   const { id: otherWorkspaceId } = await createWorkspace(db, "owner", "Work")
   async function pair(name: string) {
-    const { token } = await claimPairing(db, (await createPairing(db, "owner", workspaceId)).code, name)
-    return machineFromToken(db, "Bearer " + token)
+    const { token } = await claimPairing(db, testKeys(db), (await createPairing(db, "owner", workspaceId)).code, name)
+    return machineFromToken(db, testKeys(db), "Bearer " + token)
   }
   return { db, workspaceId, otherWorkspaceId, machine: await pair("Laptop"), pair }
 }

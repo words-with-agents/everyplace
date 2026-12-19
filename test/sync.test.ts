@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { sql } from "drizzle-orm"
 import { claimPairing, createPairing, deleteItem, deviceSync, getWorkspace, setSkillTarget, setTargetDefault, initializeWorkspaces, machineFromToken, requestSync, saveItem, updateMachine } from "../server/utils/everyplace.ts"
-import { privateWorkspaces, testDb } from "./helpers.ts"
+import { privateWorkspaces, testDb, testKeys } from "./helpers.ts"
 import { readInventory, saveInventory } from "../server/utils/connection-inventory.ts"
 import { canRecordDirectRead, connectionRows, connectionSetupSource, inventoryDisplay, readPreference, readPreferenceName, recordDirectRead } from "../app/utils/connection-migration.ts"
 import { connectionCatalog } from "../app/utils/connection-catalog.ts"
@@ -11,8 +11,8 @@ test("sync requests reach every paired computer on its next poll, even without c
   const db = testDb()
   const [ws, other] = await privateWorkspaces(db, "owner")
   const pair = async (id: string, name: string) => {
-    const { token } = await claimPairing(db, (await createPairing(db, "owner", id)).code, name)
-    return machineFromToken(db, "Bearer " + token)
+    const { token } = await claimPairing(db, testKeys(db), (await createPairing(db, "owner", id)).code, name)
+    return machineFromToken(db, testKeys(db), "Bearer " + token)
   }
   const first = await pair(ws!.id, "Laptop")
   const second = await pair(ws!.id, "Office")
@@ -34,8 +34,8 @@ test("skill destinations are scoped to one workspace, computer and agent", async
   const db = testDb()
   const [ws, other] = await privateWorkspaces(db, "owner")
   const pair = async (id: string) => {
-    const { token } = await claimPairing(db, (await createPairing(db, "owner", id)).code, "Laptop")
-    return machineFromToken(db, "Bearer " + token)
+    const { token } = await claimPairing(db, testKeys(db), (await createPairing(db, "owner", id)).code, "Laptop")
+    return machineFromToken(db, testKeys(db), "Bearer " + token)
   }
   const first = await pair(ws!.id)
   const second = await pair(ws!.id)
@@ -68,8 +68,8 @@ test("skill destinations are scoped to one workspace, computer and agent", async
 test("connections get per-agent targets only on computers that report the capability", async () => {
   const db = testDb()
   const [ws] = await initializeWorkspaces(db, "owner")
-  const { token } = await claimPairing(db, (await createPairing(db, "owner", ws!.id)).code, "Laptop")
-  const machine = await machineFromToken(db, "Bearer " + token)
+  const { token } = await claimPairing(db, testKeys(db), (await createPairing(db, "owner", ws!.id)).code, "Laptop")
+  const machine = await machineFromToken(db, testKeys(db), "Bearer " + token)
   const docs = await saveItem(db, "owner", ws!.id, { kind: "connection", name: "Docs", body: "https://example.org/mcp" })
   const target = { itemId: docs.id, agent: "claude" as const, enabled: false }
   await assert.rejects(setSkillTarget(db, "owner", ws!.id, machine.id, target), { status: 409 })
@@ -90,8 +90,8 @@ test("connections get per-agent targets only on computers that report the capabi
 test("instructions can be turned off per agent on a computer that reports its agents' files", async () => {
   const db = testDb()
   const [ws] = await initializeWorkspaces(db, "owner")
-  const { token } = await claimPairing(db, (await createPairing(db, "owner", ws!.id)).code, "Laptop")
-  const machine = await machineFromToken(db, "Bearer " + token)
+  const { token } = await claimPairing(db, testKeys(db), (await createPairing(db, "owner", ws!.id)).code, "Laptop")
+  const machine = await machineFromToken(db, testKeys(db), "Bearer " + token)
   const style = await saveItem(db, "owner", ws!.id, { kind: "instruction", name: "style.md", body: "Be brief." })
   const pdf = await saveItem(db, "owner", ws!.id, { kind: "skill", name: "pdf", body: "pdf" })
   const off = { itemId: style.id, agent: "gemini" as const, enabled: false }
@@ -108,8 +108,8 @@ test("a new instruction stays off for the agents that have every instruction off
   const db = testDb()
   const [ws] = await initializeWorkspaces(db, "owner")
   const pair = async () => {
-    const { token } = await claimPairing(db, (await createPairing(db, "owner", ws!.id)).code, "Laptop")
-    return machineFromToken(db, "Bearer " + token)
+    const { token } = await claimPairing(db, testKeys(db), (await createPairing(db, "owner", ws!.id)).code, "Laptop")
+    return machineFromToken(db, testKeys(db), "Bearer " + token)
   }
   const laptop = await pair()
   const office = await pair()
@@ -130,8 +130,8 @@ test("an instruction created for one computer starts off on every other computer
   } })
   const [ws, other] = await privateWorkspaces(db, "owner")
   const pair = async (id = ws!.id) => {
-    const { token } = await claimPairing(db, (await createPairing(db, "owner", id)).code, "Laptop")
-    return machineFromToken(db, "Bearer " + token)
+    const { token } = await claimPairing(db, testKeys(db), (await createPairing(db, "owner", id)).code, "Laptop")
+    return machineFromToken(db, testKeys(db), "Bearer " + token)
   }
   const laptop = await pair()
   const peers = await Promise.all(Array.from({ length: 9 }, () => pair()))
@@ -169,8 +169,8 @@ test("confirmation unlocks verified preferences, and sync drops invalidated read
   const [workspace] = await privateWorkspaces(db, "owner")
   const { id } = workspace!
   const { importProfile: profile } = await getWorkspace(db, "owner", id)
-  const { token } = await claimPairing(db, (await createPairing(db, "owner", id)).code, "Laptop")
-  const machine = await machineFromToken(db, "Bearer " + token)
+  const { token } = await claimPairing(db, testKeys(db), (await createPairing(db, "owner", id)).code, "Laptop")
+  const machine = await machineFromToken(db, testKeys(db), "Bearer " + token)
   const connection = await saveItem(db, "owner", id, { kind: "connection", name: "Docs", body: "https://example.org/mcp" })
   const mail = await saveItem(db, "owner", id, { kind: "connection", name: "Mail", body: "https://mail.example.org/mcp" })
   const connections = [connection, mail]
@@ -238,9 +238,9 @@ test("skills-only pairing filters the first response and every scope change refr
   await saveItem(db, "owner", id, { kind: "instruction", name: "work.md", body: "Private instructions" })
   await saveItem(db, "owner", id, { kind: "script", name: "check", body: "Private script" })
   const { code } = await createPairing(db, "owner", id, true)
-  const paired = await claimPairing(db, code, "Personal", false)
+  const paired = await claimPairing(db, testKeys(db), code, "Personal", false)
   assert.equal(paired.skillsOnly, true)
-  const machine = await machineFromToken(db, "Bearer " + paired.token)
+  const machine = await machineFromToken(db, testKeys(db), "Bearer " + paired.token)
   const poll = { since: -1, applied: -1, modelSettings: true }
   const first = await deviceSync(db, machine, poll)
   assert.deepEqual(first.items, [skill])
@@ -271,8 +271,8 @@ test("a poll cannot combine an old scope with a newly published connection URL",
   } })
   const { id } = (await initializeWorkspaces(db, "owner"))[0]!
   const original = await saveItem(db, "owner", id, { kind: "connection", name: "Work", body: "https://old.example/mcp" })
-  const { token } = await claimPairing(db, (await createPairing(db, "owner", id)).code, "Personal")
-  const machine = await machineFromToken(db, "Bearer " + token)
+  const { token } = await claimPairing(db, testKeys(db), (await createPairing(db, "owner", id)).code, "Personal")
+  const machine = await machineFromToken(db, testKeys(db), "Bearer " + token)
 
   beforeItems = () => {
     void db.run(sql`update loadout_machines set skills_only = 1 where id = ${machine.id}`)
@@ -289,8 +289,8 @@ test("agent defaults reach new computers, keep overrides and reset without chang
   const [ws, other] = await privateWorkspaces(db, "owner")
   const id = ws!.id
   const pair = async () => {
-    const { token } = await claimPairing(db, (await createPairing(db, "owner", id)).code, "Laptop")
-    return machineFromToken(db, "Bearer " + token)
+    const { token } = await claimPairing(db, testKeys(db), (await createPairing(db, "owner", id)).code, "Laptop")
+    return machineFromToken(db, testKeys(db), "Bearer " + token)
   }
   const first = await pair()
   const docs = await saveItem(db, "owner", id, { kind: "connection", name: "Docs", body: "https://example.org/mcp" })

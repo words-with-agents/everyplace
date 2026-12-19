@@ -13,7 +13,7 @@ import { main, paths, syncOnce } from "../cli/src/main.mjs"
 import { attachmentDigest } from "../cli/src/sidecars.mjs"
 import { executorImport, importSource } from "../app/utils/executor-import.ts"
 import { claimPairing, createPairing, deviceSync, getWorkspace, initializeWorkspaces, machineFromToken, removeMachine, requestDoctor, saveItem, setSkillTarget } from "../server/utils/everyplace.ts"
-import { deviceServer, testDb } from "./helpers.ts"
+import { deviceServer, testDb, testKeys } from "./helpers.ts"
 import "./github-cases.ts"
 
 const item = (kind: string, name: string, body: string) => ({ id: name, kind, name, body, source: "", version: 1, updatedAt: 0 })
@@ -200,9 +200,9 @@ test("sync acknowledges a disabled skill without its required local files", asyn
   const run = (...args: string[]) => main(args, { env, log() {} })
   t.mock.method(globalThis, "fetch", async (url: URL, init: RequestInit) => {
     const body = JSON.parse(String(init.body))
-    if (url.pathname === "/api/device/pair") return Response.json(await claimPairing(db, body.code, body.name))
+    if (url.pathname === "/api/device/pair") return Response.json(await claimPairing(db, testKeys(db), body.code, body.name))
     assert.equal(url.pathname, "/api/device/sync")
-    const machine = await machineFromToken(db, new Headers(init.headers).get("authorization"))
+    const machine = await machineFromToken(db, testKeys(db), new Headers(init.headers).get("authorization"))
     return Response.json(await deviceSync(db, machine, body))
   })
   const { code } = await createPairing(db, "u1", id)

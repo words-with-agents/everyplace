@@ -1,17 +1,19 @@
 import { skillActions, type SkillWriter } from "./skill-authorship.ts"
 import { Buffer } from "node:buffer"
 import { deviceRules } from "../../shared/model-settings.ts"
-import { and, asc, eq, exists, gt, inArray, isNull, sql } from "drizzle-orm"
+import { and, asc, eq, exists, gt, inArray, isNull, sql, type SQL } from "drizzle-orm"
 import type { SQLiteAsyncDatabase } from "drizzle-orm/sqlite-core"
 import type { InferOutput } from "valibot"
-import type { AgentFiles, BundlePeer, MachineBody, ModelEdit, MachineTarget, TargetDefault, SyncBody, TailscaleBody, WorkspaceSettings } from "./everyplace-schemas.ts"
+import type { AgentFiles, BundlePeer, BundleTicket, MachineBody, ModelEdit, MachineTarget, TargetDefault, SyncBody, TailscaleBody, WorkspaceSettings } from "./everyplace-schemas.ts"
 import { HTTPError } from "h3"
 import { agentIds, skillAgents, type SkillAgent } from "../../shared/agents.ts"
 import { readPreference, readPreferenceComputer, readPreferenceName, verifiedReads } from "../../shared/read-preference.ts"
 import type { ReadPreferenceSelection } from "../../shared/read-preference.ts"
 import { canUseTeleproxy } from "./access.ts"
 import { waitingDeliveries } from "./webhooks.ts"
-import { bearerToken, sha256 } from "./tokens.ts"
+import { sha256 } from "./tokens.ts"
+import { machineWhere, type MachineKeys } from "./machine-keys.ts"
+import { apikey } from "../databases/default/auth.ts"
 import { computerJobs, connectionInventory, everyplaceItems, everyplaceMachines, everyplacePairings, everyplaceWorkspaces, skillExclusions } from "../databases/default/everyplace.ts"
 
 // Works on D1 and local SQLite alike: no interactive transactions, so every check-and-write is one
@@ -685,16 +687,20 @@ export async function restrictToSkills(db: Db, machineId: string) {
 
 export async function removeMachine(db: Db, userId: string, workspaceId: string, machineId: string) {
   await ownWorkspace(db, userId, workspaceId)
-  const deleted = await db
-    .delete(everyplaceMachines)
-    .where(and(eq(everyplaceMachines.id, machineId), eq(everyplaceMachines.workspaceId, workspaceId)))
-    .returning({ id: everyplaceMachines.id })
-  if (!deleted.length) throw new HTTPError({ status: 404, message: "No computer with that id." })
+  if (!await deleteMachine(db, and(eq(everyplaceMachines.id, machineId), eq(everyplaceMachines.workspaceId, workspaceId))))
+    throw new HTTPError({ status: 404, message: "No computer with that id." })
   return { ok: true as const }
 }
 
+/** Deletes a computer and revokes its key. `tokenHash` holds the key id of a computer paired with the api-key plugin. */
+export async function deleteMachine(db: Db, where: SQL | undefined) {
+  const [deleted] = await db.delete(everyplaceMachines).where(where).returning({ key: everyplaceMachines.tokenHash })
+  if (deleted) await db.delete(apikey).where(eq(apikey.id, deleted.key))
+  return deleted
+}
+
 /** Claims a pairing code once and returns the machine's token. The token is never shown again. */
-export async function claimPairing(db: Db, code: string, name: string, restrict = false) {
+export async function claimPairing(db: Db, keys: MachineKeys, code: string, name: string, restrict = false) {
   const now = Date.now()
   const [pairing] = await db
     .update(everyplacePairings)
@@ -702,20 +708,22 @@ export async function claimPairing(db: Db, code: string, name: string, restrict 
     .where(and(eq(everyplacePairings.codeHash, await sha256(normalizeCode(code))), isNull(everyplacePairings.usedAt), gt(everyplacePairings.expiresAt, now)))
     .returning()
   if (!pairing) throw new HTTPError({ status: 400, message: "That code is wrong, used or expired. Make a new one in Everyplace." })
-  const bytes = crypto.getRandomValues(new Uint8Array(32))
-  const token = "lo_" + btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")
+  const [workspace] = await db.select({ name: everyplaceWorkspaces.name, userId: everyplaceWorkspaces.userId })
+    .from(everyplaceWorkspaces).where(eq(everyplaceWorkspaces.id, pairing.workspaceId))
   const machineId = newId("mc_")
   const skillsOnly = pairing.skillsOnly || restrict
+  const { id: keyId, key: token } = await keys.createApiKey({
+    body: { userId: workspace!.userId, prefix: "lo_", metadata: { machineId, workspaceId: pairing.workspaceId } },
+  })
   await db.insert(everyplaceMachines).values({
     skillsOnly,
     id: machineId,
     workspaceId: pairing.workspaceId,
     name,
-    tokenHash: await sha256(token),
+    tokenHash: keyId,
     lastSeen: now,
     createdAt: now,
   })
-  const [workspace] = await db.select({ name: everyplaceWorkspaces.name }).from(everyplaceWorkspaces).where(eq(everyplaceWorkspaces.id, pairing.workspaceId))
   return { token, machineId, skillsOnly, workspaceId: pairing.workspaceId, workspaceName: workspace!.name }
 }
 
@@ -729,21 +737,15 @@ const deviceMachineColumns = {
 }
 export type DeviceMachine = Pick<typeof everyplaceMachines.$inferSelect, keyof typeof deviceMachineColumns>
 
-export function deviceTokenHash(authorization: string | null | undefined) {
-  const token = bearerToken(authorization, /^Bearer\s+(lo_[A-Za-z0-9_-]+)$/)
-  if (!token) throw new HTTPError({ status: 401, message: "Pair this computer first." })
-  return sha256(token)
-}
-
 /** Reads `Authorization: Bearer lo_...`. A removed computer gets 401 and must pair again. */
-export async function machineFromToken(db: Db, authorization: string | null | undefined): Promise<DeviceMachine> {
+export async function machineFromToken(db: Db, keys: MachineKeys, authorization: string | null | undefined): Promise<DeviceMachine> {
   const [machine] = await db.select(deviceMachineColumns).from(everyplaceMachines)
-    .where(eq(everyplaceMachines.tokenHash, await deviceTokenHash(authorization)))
+    .where(await machineWhere(keys, authorization))
   if (!machine) throw new HTTPError({ status: 401, message: "This computer was removed. Pair it again." })
   return machine
 }
 
-export async function teleproxyPrimary(db: Db, authorization: string | null, users: string) {
+export async function teleproxyPrimary(db: Db, keys: MachineKeys, authorization: string | null, users: string) {
   const [row] = await db.select({
     machineId: everyplaceMachines.id,
     skillsOnly: everyplaceMachines.skillsOnly,
@@ -754,7 +756,7 @@ export async function teleproxyPrimary(db: Db, authorization: string | null, use
     primaryMachineId: everyplaceWorkspaces.primaryMachineId,
   }).from(everyplaceMachines)
     .innerJoin(everyplaceWorkspaces, eq(everyplaceWorkspaces.id, everyplaceMachines.workspaceId))
-    .where(eq(everyplaceMachines.tokenHash, await deviceTokenHash(authorization)))
+    .where(await machineWhere(keys, authorization))
   if (!row) throw new HTTPError({ status: 401, message: "This computer was removed. Pair it again." })
   if (!canUseTeleproxy(row.userId, users))
     throw new HTTPError({ status: 403, message: "Teleproxy is disabled for this profile." })
@@ -763,8 +765,8 @@ export async function teleproxyPrimary(db: Db, authorization: string | null, use
   return row
 }
 
-export async function teleproxyServer(db: Db, authorization: string | null, users: string) {
-  const row = await teleproxyPrimary(db, authorization, users)
+export async function teleproxyServer(db: Db, keys: MachineKeys, authorization: string | null, users: string) {
+  const row = await teleproxyPrimary(db, keys, authorization, users)
   return { machineId: row.machineId, ...(!row.skillsOnly && row.claudeFallback && { claudeFallback: row.claudeFallback }) }
 }
 
@@ -798,8 +800,8 @@ export async function deviceSync(db: Db, machine: DeviceMachine, report: DeviceR
   throw new HTTPError({ status: 503, message: "The profile changed during sync. Try again." })
 }
 
-export async function deviceSyncFromToken(db: Db, authorization: string | null | undefined, report: DeviceReport) {
-  const hash = await deviceTokenHash(authorization)
+export async function deviceSyncFromToken(db: Db, keys: MachineKeys, authorization: string | null | undefined, report: DeviceReport) {
+  const machine = await machineWhere(keys, authorization)
   const [initial] = await db.select({
     ...deviceMachineColumns,
     revision: everyplaceWorkspaces.revision,
@@ -807,7 +809,7 @@ export async function deviceSyncFromToken(db: Db, authorization: string | null |
     ...(report.modelSettings && { modelRules: everyplaceWorkspaces.modelRules }),
   }).from(everyplaceMachines)
     .innerJoin(everyplaceWorkspaces, eq(everyplaceWorkspaces.id, everyplaceMachines.workspaceId))
-    .where(eq(everyplaceMachines.tokenHash, hash))
+    .where(machine)
   if (!initial) throw new HTTPError({ status: 401, message: "This computer was removed. Pair it again." })
   for (let attempt = 0; attempt < 3; attempt++) {
     const response = await readDeviceSync(db, initial, report, attempt === 0 ? initial : undefined)
@@ -941,17 +943,33 @@ export async function reportTailscale(db: Db, machineId: string, report: InferOu
   return { shared: !!updated }
 }
 
-export async function verifyBundlePeer(db: Db, source: Pick<DeviceMachine, "id" | "workspaceId">, request: InferOutput<typeof BundlePeer>) {
+const BUNDLE_TICKET_MS = 120_000
+
+async function bundleTicketKey(secret: string, usage: KeyUsage) {
+  return crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, [usage])
+}
+
+const bundleTicketMessage = (source: string, target: string, revision: string, expires: number) =>
+  new TextEncoder().encode(["bundle-ticket", source, target, revision, expires].join(":"))
+
+/** Signs a short-lived ticket that lets the receiving computer prove itself to the source computer. */
+export async function issueBundleTicket(db: Db, target: Pick<DeviceMachine, "id" | "workspaceId">, request: InferOutput<typeof BundleTicket>, secret: string) {
+  const { source, revision } = request
+  const [peer] = await db.select({ id: everyplaceMachines.id }).from(everyplaceMachines)
+    .where(and(eq(everyplaceMachines.id, source), eq(everyplaceMachines.workspaceId, target.workspaceId)))
+  if (!peer || source === target.id) throw new HTTPError({ status: 404, message: "No computer with that id." })
+  const expires = Date.now() + BUNDLE_TICKET_MS
+  const proof = await crypto.subtle.sign("HMAC", await bundleTicketKey(secret, "sign"), bundleTicketMessage(source, target.id, revision, expires))
+  return { machineId: target.id, revision, expires, proof: Buffer.from(proof).toString("hex") }
+}
+
+export async function verifyBundlePeer(db: Db, source: Pick<DeviceMachine, "id" | "workspaceId">, request: InferOutput<typeof BundlePeer>, secret: string) {
   const { machineId, expires, revision, proof } = request
-  const [peer] = await db.select({ key: everyplaceMachines.tokenHash }).from(everyplaceMachines)
+  const [peer] = await db.select({ id: everyplaceMachines.id }).from(everyplaceMachines)
     .where(and(eq(everyplaceMachines.id, machineId), eq(everyplaceMachines.workspaceId, source.workspaceId)))
   const now = Date.now()
-  if (peer && expires > now && expires <= now + 120_000 && machineId !== source.id) {
-    const encode = (s: string) => new TextEncoder().encode(s)
-    const key = await crypto.subtle.importKey("raw", encode(peer.key), { name: "HMAC", hash: "SHA-256" }, false, ["verify"])
-    const message = encode(["bundle", source.id, machineId, revision, expires].join(":"))
-    if (await crypto.subtle.verify("HMAC", key, Buffer.from(proof, "hex"), message))
-      return { machineId, source: source.id }
-  }
+  if (peer && expires > now && expires <= now + BUNDLE_TICKET_MS && machineId !== source.id
+    && await crypto.subtle.verify("HMAC", await bundleTicketKey(secret, "verify"), Buffer.from(proof, "hex"), bundleTicketMessage(source.id, machineId, revision, expires)))
+    return { machineId, source: source.id }
   throw new HTTPError({ status: 403, message: "The receiving computer could not be verified." })
 }
