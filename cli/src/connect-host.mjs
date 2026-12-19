@@ -1,17 +1,25 @@
 import { spawn } from "node:child_process"
 import { once } from "node:events"
-import { appendFileSync, mkdirSync } from "node:fs"
-import { dirname, join } from "node:path"
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs"
+import { dirname, isAbsolute, join } from "node:path"
 import { setTimeout as wait } from "node:timers/promises"
-import { availableThread, threadBinding } from "./automation.mjs"
-import { hash } from "./files.mjs"
+import { availableThread, route, runnerScope, threadBinding } from "./automation.mjs"
+import { hash, writeFile } from "./files.mjs"
 import { running } from "./link-send.mjs"
 import { parseThread, showThreadLater, t3Environment, threadRuns } from "./t3-threads.mjs"
-import { sendMessageLater, showThread } from "./recovery-t3.mjs"
+import { sendMessageLater, showThread, t3Home, t3Projects, t3StartModel } from "./recovery-t3.mjs"
+import { directory, installedRunners, plan, runners } from "./webhooks.mjs"
 
-// Wakes the agent session that is responsible for something in Drop. Drop only knows a session id;
-// this finds the session on this machine, whatever tool runs it, and hands it a short message that
-// names ids and nothing else. The session reads the details in Drop with its own Drop tools.
+// The host Everyplace Connect wakes sessions through. An app only knows a session id; this finds the
+// session on this machine, whatever tool runs it, and hands it a short message that names ids and
+// nothing else. The session reads the details in the app with its own tools.
+// The reader's state lives in `connectDir(where)`: the package keeps `apps/<origin>/` and `listener.json`,
+// and this host keeps `feed.json` (resolver, session reuse, start runner), `starts.json` and `host.json`.
+
+export const connectDir = where => join(where.data, "drop")
+export const readJson = file => existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : undefined
+export const writeJson = (file, value) => writeFile(file, JSON.stringify(value, null, 2) + "\n")
+export const hostFiles = dir => ({ config: join(dir, "feed.json"), starts: join(dir, "starts.json"), status: join(dir, "host.json") })
 
 const ATTEMPTS = 3
 const DELAYS = [500, 2000]
@@ -233,4 +241,124 @@ export async function deliver(event, options) {
   }
   missed(options.missedFile ?? join(options.where.data, "link", "missed-wakes.jsonl"), event, id, reason)
   return { status, via: session?.tool ?? (reason === "t3_lookup_failed" ? "t3" : null), session: id }
+}
+
+const PER_HOUR = 6
+const HOUR_MS = 60 * 60_000
+// A start is remembered this long, so an app that sends it again after a restart never runs it twice.
+const KEEP_STARTS_MS = 24 * HOUR_MS
+
+const NO_PROJECT = "Drop asked for a new session without a project."
+const BUSY = "Another session that Drop started is still running, so a new one did not start."
+const LIMITED = `Drop asked for more than ${PER_HOUR} new sessions in an hour, so this one did not start.`
+const NOT_FOLDER = "The project Drop named is not a folder on this computer."
+const NO_MATCH = name => `No T3 project on this computer matches ${name}.`
+const MANY_MATCH = name => `More than one T3 project on this computer matches ${name}. Give Drop the project's folder instead.`
+const NO_STATE = "T3's projects could not be read on this computer. Press Start again in Drop."
+const NO_MODEL = "T3 needs a model to go with the provider. Set one with everyplace drop enable --start-model <name>."
+
+/**
+ * Runs a `start` event: the owner pressed "Start a session" on a drop whose session is gone. Connect calls it only
+ * for an app that may start sessions. It returns as soon as the runner knows the new session id, as `tool:id`; the
+ * run goes on in the background and only its exit is logged. It runs one start at a time, at most 6 an hour, and
+ * never runs one event id twice, even after a restart. `context.onTurn` hears of a run that named its session, and when it exits.
+ */
+export function startHandler({ dir, where, env, logger, now = Date.now }) {
+  const files = hostFiles(dir)
+  let running = false
+
+  const note = (error) => writeJson(files.status, { ...readJson(files.status), startError: error })
+  const refuse = (event, error) => {
+    note(error)
+    logger.info({ dropStart: { event: "refused", id: event.id } })
+    return { status: "failed" }
+  }
+
+  return async function start(event, { origin, onTurn }) {
+    const config = readJson(files.config) ?? {}
+    const at = now()
+    const starts = (readJson(files.starts) ?? []).filter(entry => at - entry.at < KEEP_STARTS_MS)
+    const earlier = starts.find(entry => entry.origin === origin && entry.id === event.id)
+    if (earlier) return earlier.ack ?? { status: "failed" }
+    if (!event.project) return refuse(event, NO_PROJECT)
+    if (running) return refuse(event, BUSY)
+    if (starts.filter(entry => at - entry.at < HOUR_MS).length >= PER_HOUR) return refuse(event, LIMITED)
+    let { project } = event
+    if (isAbsolute(project) && !directory(project)) return refuse(event, NOT_FOLDER)
+    let { provider, model } = config.start ?? {}
+    const chosen = plan({ project, provider, options: {} }, installedRunners(env))
+    if (chosen.error) return refuse(event, chosen.error)
+    if (chosen.runner === "t3" && provider && !model) return refuse(event, NO_MODEL)
+    if (chosen.runner === "t3") {
+      const t3 = t3Home(env, where.home)
+      try {
+        if (!isAbsolute(project)) {
+          const [id, another] = t3Projects(t3, project)
+          if (!id || another) return refuse(event, (id ? MANY_MATCH : NO_MATCH)(project))
+          project = id
+        }
+        if (!provider && !model) ({ provider, model } = t3StartModel(t3, project) ?? {})
+      } catch {
+        return refuse(event, NO_STATE)
+      }
+    }
+
+    // Written before the run, so a reader that restarts mid-run does not start it again.
+    starts.push({ id: event.id, origin, at })
+    writeJson(files.starts, starts)
+    running = true
+    const { runner } = chosen
+    let reason, turn
+    const ack = await new Promise((resolve) => {
+      const delivered = id => {
+        const session = `${runner}:${id}`
+        if (!turn) onTurn({ session }, (turn = Promise.withResolvers()).promise)
+        resolve({ status: "delivered", via: runner, session })
+      }
+      const started = runner === "claude" ? () => {} : delivered
+      runners[runner]({ project, provider, model, options: {}, title: `Drop ${event.dropId}` }, { cwd: chosen.cwd, env, started, input: startText(event), ownerTools: true })
+        .then((result) => {
+          running = false
+          logger.info({ dropStart: { event: "exited", id: event.id, runner, status: result.status, ...(result.sessionId && { session: `${runner}:${result.sessionId}` }) } })
+          if (result.status === "finished" && result.sessionId) delivered(result.sessionId)
+          else {
+            reason = result.detail
+            resolve({ status: "failed" })
+          }
+          turn?.resolve(true)
+        })
+    })
+    const latest = readJson(files.starts)
+    latest.find(item => item.origin === origin && item.id === event.id).ack = ack
+    writeJson(files.starts, latest)
+    note(ack.status === "failed" ? reason ?? `${runner} stopped before it named a session.` : null)
+    return ack
+  }
+}
+
+/**
+ * The host `startConnect` takes: `find`, `send`, `start` and `turnEnded` over this computer's sessions, T3 and the
+ * start runners. `feed.json` in `dir` holds the resolver, the session reuse and the start runner, read on every wake.
+ */
+export function createHost({ dir, where, env, t3Dir, sessions, sender, logger }) {
+  const { config } = hostFiles(dir)
+  const start = startHandler({ dir, where, env, logger })
+  const wake = (event, session, context, options = {}) =>
+    deliver({ ...event, session }, { session, resolver: readJson(config)?.resolver, onTurn: context.onTurn, where, env, t3Dir, sessions, sender, ...options })
+  return {
+    // A session this computer can't check right now may still be here, so `send` tries it and reports what happened.
+    find: session => resolveSession(session, { env, t3Dir, sessions }).then(Boolean, () => true),
+    async send(event, context) {
+      const { reuse, resolver } = readJson(config) ?? {}
+      // A wake that waited in the queue already has its route.
+      if (context.queued || event.kind !== "comment" || reuse?.account !== context.account) return wake(event, event.session, context)
+      return route(where, ["drop", context.account, reuse.grant, runnerScope(where, env)], [event.dropId, event.project], event.id, (previous, binding) => {
+        if (event.session || resolver) return wake(event, event.session, context, { reuse: true })
+        if (previous && context.busy(previous)) return { status: "queued", via: previous.split(":")[0], session: previous }
+        return wake(event, previous, context, { reuse: true, binding })
+      })
+    },
+    start,
+    turnEnded: turn => turnEnded(turn, { env, t3Dir }),
+  }
 }

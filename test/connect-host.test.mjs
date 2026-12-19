@@ -11,9 +11,9 @@ import { setTimeout as sleep } from "node:timers/promises"
 import { createEventLog } from "fleetlink/stream"
 import { createSpanRecorder } from "fleetlink/trace"
 import { route } from "../cli/src/automation.mjs"
-import { deliver, resolveSession, turnEnded, wakeText } from "../cli/src/drop-deliver.mjs"
-import { drop } from "../cli/src/drop-feed.mjs"
-import { saveTokens } from "../cli/src/drop-oauth.mjs"
+import { connectState } from "../cli/src/connect.mjs"
+import { connectDir, createHost, deliver, resolveSession, turnEnded, wakeText } from "../cli/src/connect-host.mjs"
+import { drop } from "../cli/src/drop.mjs"
 import { startLink } from "../cli/src/link.mjs"
 import { createSender } from "../cli/src/link-send.mjs"
 import { createSessions, poolDir, sessionSources } from "../cli/src/link-sessions.mjs"
@@ -41,7 +41,7 @@ if (calls < Number(process.env.FAKE_OK_AT)) {
 `
 
 async function setup(t, okAt) {
-  const root = mkdtempSync(join(tmpdir(), "everyplace-drop-deliver-"))
+  const root = mkdtempSync(join(tmpdir(), "everyplace-connect-host-"))
   const { env, where } = fixtures(root)
   const bin = join(root, "bin")
   mkdirSync(bin)
@@ -140,8 +140,7 @@ test("wakeText names the drop and ids, and no other text from the event", () => 
 
 test("link serve wakes the session for a private message from Drop", async t => {
   const { options: { env, where }, root } = await setup(t, 1)
-  saveTokens(where, { origin: "https://drop.test", accessToken: "a", expiresAt: Date.now() + 3600_000 })
-  await drop(["enable"], { where, log() {} })
+  connectState(connectDir(where)).save({ origin: "https://drop.test", accessToken: "a", expiresAt: Date.now() + 3600_000 })
   const pages = [{ events: [{ ...EVENT, seq: 1, kind: "private-message", session: "t3:thr", createdAt: new Date().toISOString() }], cursor: 1 }]
   const acked = Promise.withResolvers()
   t.mock.method(globalThis, "fetch", async (url, init) => {
@@ -573,4 +572,68 @@ test("a wake for an Antigravity conversation is gone, as one that cannot take me
   const { options } = olderSessions(t)
   const session = `antigravity:${ANTIGRAVITY_ID}`
   assert.deepEqual(await deliver(EVENT, { ...options, session }), { status: "gone", via: "antigravity", session })
+})
+
+test("opted-in comments reuse a confirmed session after a restart, per project, and never outlive a sign-in", async t => {
+  const { options } = await setup(t, 1)
+  const { where } = options
+  const origin = "https://drop.test"
+  const state = connectState(connectDir(where))
+  const signIn = clientId => state.save({ origin, resource: `${origin}/api/agent/feed`, clientId, tokenEndpoint: `${origin}/token`, accessToken: "a", refreshToken: "r", expiresAt: Date.now() + 3600_000 })
+  const log = () => {}
+  await assert.rejects(drop(["enable", "--reuse-sessions"], { where, log }), /Connect first/)
+  signIn("client-1")
+  await drop(["enable", "--reuse-sessions"], { where, log })
+  const woken = []
+  const sessions = { list() {}, entry: id => ({ id, tool: "claude", folder: "/work", path: `/work/${id}.jsonl` }) }
+  const sender = { async send(_sessions, message) { woken.push(message.id); return { accepted: true } }, turn: () => null }
+  const context = clientId => ({ origin, account: JSON.stringify([origin, clientId]), queued: false, busy: () => false, onTurn() {} })
+  const host = () => createHost({ ...options, dir: connectDir(where), sessions, sender, logger: { info() {} } })
+  const first = { ...EVENT, id: "first", session: "claude:owner", project: "one" }
+  const followup = (id, project = "one") => ({ ...EVENT, id, messageId: id, session: null, project })
+
+  const before = host()
+  const sent = await before.send(first, context("client-1"))
+  assert.equal(sent.status, "delivered")
+  assert.deepEqual(await before.send(first, context("client-1")), sent, "a resent event gets the stored answer")
+  const after = host()
+  assert.equal((await after.send(followup("second"), context("client-1"))).session, "claude:owner")
+  assert.notEqual((await after.send(followup("other", "two"), context("client-1"))).status, "delivered")
+  assert.equal((await after.send(followup("third"), context("client-1"))).session, "claude:owner")
+  assert.deepEqual(woken, ["claude:owner", "claude:owner", "claude:owner"])
+
+  signIn("another")
+  assert.notEqual((await host().send(followup("fourth"), context("another"))).status, "delivered")
+  assert.equal(woken.length, 3)
+})
+
+test("turning another app's reader off keeps the session reuse of the app it was chosen for", async t => {
+  const { options } = await setup(t, 1)
+  const { where } = options
+  const state = connectState(connectDir(where))
+  for (const origin of ["https://drop.test", "https://other.test"])
+    state.save({ origin, resource: `${origin}/api/agent/feed`, clientId: "client-1", tokenEndpoint: `${origin}/token`, accessToken: "a", refreshToken: "r", expiresAt: Date.now() + 3600_000 })
+  const log = () => {}
+  await drop(["enable", "--origin", "https://drop.test", "--reuse-sessions"], { where, log })
+  const { reuse } = JSON.parse(readFileSync(join(connectDir(where), "feed.json"), "utf8"))
+  await drop(["disable", "--origin", "https://other.test"], { where, log })
+  assert.deepEqual(JSON.parse(readFileSync(join(connectDir(where), "feed.json"), "utf8")).reuse, reuse)
+  await drop(["disable", "--origin", "https://drop.test"], { where, log })
+  assert.equal(JSON.parse(readFileSync(join(connectDir(where), "feed.json"), "utf8")).reuse, undefined)
+})
+
+test("the host passes the resolver saved with drop enable to every wake", async t => {
+  const { options } = await setup(t, 1)
+  const { where } = options
+  const origin = "https://drop.test"
+  connectState(connectDir(where)).save({ origin, clientId: "client-1", accessToken: "a", expiresAt: Date.now() + 3600_000 })
+  const resolver = join(dirname(options.t3Dir), "find-session")
+  writeFileSync(resolver, "#!/bin/sh\necho '{\"session\":\"claude:found\"}'\n", { mode: 0o755 })
+  await drop(["enable", "--resolver", resolver], { where, log() {} })
+  const woken = []
+  const sessions = { list() {}, entry: id => ({ id, tool: "claude", folder: "/work", path: `/work/${id}.jsonl` }) }
+  const sender = { async send(_sessions, message) { woken.push(message.id); return { accepted: true } }, turn: () => null }
+  const host = createHost({ ...options, dir: connectDir(where), sessions, sender, logger: { info() {} } })
+  const result = await host.send({ ...EVENT, session: null }, { origin, account: JSON.stringify([origin, "client-1"]), queued: false, busy: () => false, onTurn() {} })
+  assert.deepEqual([result.status, woken], ["delivered", ["claude:found"]])
 })

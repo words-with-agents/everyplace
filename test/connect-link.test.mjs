@@ -7,10 +7,10 @@ import { connect as connectTcp } from "node:net"
 import { hostname, tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
-import { connectPage, peerUid } from "../cli/src/link-connect.mjs"
-import { dropMethods, PENDING_MS } from "../cli/src/link-drop.mjs"
+import { connectState, startConnect } from "../cli/src/connect.mjs"
+import { connectDir } from "../cli/src/connect-host.mjs"
+import { connectMethods, connectPage, peerUid, PENDING_MS } from "../cli/src/link-connect.mjs"
 import { startLink } from "../cli/src/link.mjs"
-import { dropFiles, saveTokens } from "../cli/src/drop-oauth.mjs"
 import { SITE, fixtures, freePort, linkCommand, pairDevice, until } from "./link-fixtures.mjs"
 
 const ACCESS = "access-secret-one"
@@ -66,15 +66,24 @@ const comeBack = (authorizeUrl, extra) => {
   return { authorize, back, reply: Object.fromEntries(back.searchParams) }
 }
 
+/** The connect methods over a machine whose host wakes nothing, stopped when the test ends. */
 function machine(t, options = {}) {
   const root = mkdtempSync(join(tmpdir(), "everyplace-drop-connect-"))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const { env, where } = fixtures(root)
   const logs = []
-  const methods = dropMethods({ where, siteOrigin: SITE, logger: { info: entry => logs.push(entry), warn: entry => logs.push(entry) }, ...options })
+  const host = { find: async () => true, send: async () => ({ status: "failed" }), start: async () => ({ status: "failed" }), turnEnded: async () => true }
+  const connect = startConnect({ dir: connectDir(where), host, logger: { info() {} }, idleMs: 20, gapMs: 10 })
+  t.after(() => connect.stop())
+  const methods = connectMethods({ connect, siteOrigin: SITE, logger: { info: entry => logs.push(entry), warn: entry => logs.push(entry) }, ...options })
   const call = (name, params) => methods[name].run(params)
-  return { env, where, logs, call, methods }
+  return { env, where, logs, call, methods, connect }
 }
+
+/** A file the machine keeps for the app at `origin`. */
+const appFile = (where, origin, name) => join(connectState(connectDir(where)).folder(origin), name)
+/** Saves the sign-in `old` with its reader off, so no test reads a feed it can't reach. */
+const keepOld = (where, tokens = old) => connectState(connectDir(where)).save(tokens, { enabled: false })
 
 const old = { origin: "https://old.example", resource: "https://old.example/api/agent/feed", clientId: "old", tokenEndpoint: "https://old.example/token", accessToken: "old-access", refreshToken: "old-refresh", expiresAt: 1 }
 const read = file => existsSync(file) ? readFileSync(file, "utf8") : undefined
@@ -92,7 +101,7 @@ test("a page paired with the drop scope connects this computer to a Drop through
   assert.deepEqual(page.credential.scopes, ["read", "drop"])
   assert.match(await linkCommand(env, "list"), /browser {2}read,drop /)
 
-  assert.deepEqual(await link.request("drop.status", {}), { origin: null, reading: false, starts: false })
+  assert.deepEqual(await link.request("connect.status", {}), { apps: [] })
   const answers = []
   const ask = async (method, params) => {
     const answer = await link.request(method, params)
@@ -100,31 +109,41 @@ test("a page paired with the drop scope connects this computer to a Drop through
     return answer
   }
 
-  const { authorizeUrl } = await ask("drop.begin", { origin: drop.origin, starts: false })
+  const { authorizeUrl } = await ask("connect.begin", { origin: drop.origin, starts: false })
   const { authorize, reply } = comeBack(authorizeUrl)
   assert.equal(authorize.origin + authorize.pathname, `${drop.origin}/api/auth/oauth2/authorize`)
   assert.equal(authorize.searchParams.get("resource"), `${drop.origin}/api/agent/feed`)
   assert.equal(authorize.searchParams.get("redirect_uri"), `${SITE}/link/drop`)
   assert.deepEqual(drop.seen.register[0].redirect_uris, [`${SITE}/link/drop`])
-  assert.equal(read(dropFiles(where).token), undefined, "nothing is saved before the exchange")
+  assert.equal(read(appFile(where, drop.origin, "token.json")), undefined, "nothing is saved before the exchange")
 
-  assert.deepEqual(await ask("drop.finish", reply), { status: "connected", origin: drop.origin, starts: false })
+  assert.deepEqual(await ask("connect.finish", reply), { status: "connected", origin: drop.origin, starts: false })
   const [form] = drop.seen.token
   assert.equal(form.get("code"), CODE)
   assert.equal(form.get("redirect_uri"), `${SITE}/link/drop`)
   assert.equal(createHash("sha256").update(form.get("code_verifier")).digest("base64url"), authorize.searchParams.get("code_challenge"))
-  assert.equal(JSON.parse(read(dropFiles(where).token)).accessToken, ACCESS)
-  assert.deepEqual(JSON.parse(read(dropFiles(where).config)), { enabled: true })
-  assert.deepEqual(await link.request("drop.status", {}), { origin: drop.origin, reading: true, starts: false })
+  assert.equal(JSON.parse(read(appFile(where, drop.origin, "token.json"))).accessToken, ACCESS)
+  assert.deepEqual(JSON.parse(read(appFile(where, drop.origin, "settings.json"))), { enabled: true, starts: false })
+  const apps = async () => (await link.request("connect.status", {})).apps.map(app => [app.origin, app.enabled, app.starts])
+  assert.deepEqual(await apps(), [[drop.origin, true, false]])
   await until(() => drop.seen.feed.length, "the first poll", 6000)
   assert.equal(drop.seen.feed.at(-1).get("starts"), "0")
 
   // Connecting again with starts allowed replaces the choice for that origin.
-  const again = comeBack((await ask("drop.begin", { origin: drop.origin, starts: true })).authorizeUrl)
-  await ask("drop.finish", again.reply)
-  assert.equal(JSON.parse(read(dropFiles(where).config)).startOrigin, drop.origin)
+  const again = comeBack((await ask("connect.begin", { origin: drop.origin, starts: true })).authorizeUrl)
+  await ask("connect.finish", again.reply)
+  assert.equal(JSON.parse(read(appFile(where, drop.origin, "settings.json"))).starts, true)
   const before = drop.seen.feed.length
   await until(() => drop.seen.feed.length > before && drop.seen.feed.at(-1).get("starts") === "1", "a poll with starts=1", 6000)
+
+  // The page turns starts or the reader off for one app, and disconnects it.
+  assert.equal((await ask("connect.set", { origin: drop.origin, starts: false })).starts, false)
+  await until(() => drop.seen.feed.at(-1).get("starts") === "0", "a poll with starts=0", 6000)
+  assert.equal((await ask("connect.set", { origin: drop.origin, enabled: false })).enabled, false)
+  await assert.rejects(link.request("connect.set", { origin: "https://other.example", enabled: true }), { code: "host:connect_unknown" })
+  assert.deepEqual(await ask("connect.disconnect", { origin: drop.origin }), { disconnected: true })
+  assert.deepEqual(await apps(), [])
+  assert.equal(read(appFile(where, drop.origin, "token.json")), undefined)
 
   const all = JSON.stringify(answers) + served.endpoints().length
   for (const secret of [ACCESS, REFRESH, CODE, form.get("code_verifier")]) assert.ok(!all.includes(secret), "the page got a secret")
@@ -142,7 +161,7 @@ test("scopes read and send cannot reach the drop methods", async t => {
   for (const flags of [[], ["--send"]]) {
     const device = await pairDevice(env, "plain", ...flags)
     const link = device.open()
-    for (const method of ["drop.status", "drop.begin", "drop.finish"])
+    for (const method of ["connect.status", "connect.begin", "connect.finish", "connect.set", "connect.disconnect"])
       await assert.rejects(link.request(method, { origin: "https://drop.example", state: "x", code: "y" }), { code: "insufficient_scope" }, `${flags} ${method}`)
     link.close()
   }
@@ -152,57 +171,57 @@ test("a finish with no sign-in, another state, a second time or after ten minute
   const drop = await fakeDrop(t)
   let clock = 1_000_000
   const { where, call } = machine(t, { now: () => clock })
-  saveTokens(where, old)
-  const before = read(dropFiles(where).token)
+  keepOld(where)
+  const before = read(appFile(where, old.origin, "token.json"))
 
-  await assert.rejects(call("drop.finish", { state: "s", code: CODE }), { code: "host:drop_no_sign_in" })
+  await assert.rejects(call("connect.finish", { state: "s", code: CODE }), { code: "host:connect_no_sign_in" })
 
-  const { authorizeUrl } = await call("drop.begin", { origin: drop.origin, starts: true })
+  const { authorizeUrl } = await call("connect.begin", { origin: drop.origin, starts: true })
   const { reply } = comeBack(authorizeUrl)
-  await assert.rejects(call("drop.finish", { state: "another", code: CODE }), { code: "host:drop_state" })
-  await assert.rejects(call("drop.finish", { code: CODE }), { code: "host:drop_state" })
-  assert.equal(read(dropFiles(where).token), before)
+  await assert.rejects(call("connect.finish", { state: "another", code: CODE }), { code: "host:connect_state" })
+  await assert.rejects(call("connect.finish", { code: CODE }), { code: "host:connect_state" })
+  assert.equal(read(appFile(where, old.origin, "token.json")), before)
   assert.equal(drop.seen.token.length, 0)
 
-  assert.equal((await call("drop.finish", reply)).status, "connected")
-  await assert.rejects(call("drop.finish", reply), { code: "host:drop_no_sign_in" })
+  assert.equal((await call("connect.finish", reply)).status, "connected")
+  await assert.rejects(call("connect.finish", reply), { code: "host:connect_no_sign_in" })
   assert.equal(drop.seen.token.length, 1, "a replay never reaches Drop")
 
-  const late = comeBack((await call("drop.begin", { origin: drop.origin })).authorizeUrl).back.searchParams.get("state")
+  const late = comeBack((await call("connect.begin", { origin: drop.origin })).authorizeUrl).back.searchParams.get("state")
   clock += PENDING_MS + 1
-  await assert.rejects(call("drop.finish", { state: late, code: CODE }), { code: "host:drop_expired" })
-  await assert.rejects(call("drop.finish", { state: late, code: CODE }), { code: "host:drop_no_sign_in" })
+  await assert.rejects(call("connect.finish", { state: late, code: CODE }), { code: "host:connect_expired" })
+  await assert.rejects(call("connect.finish", { state: late, code: CODE }), { code: "host:connect_no_sign_in" })
 
-  const first = comeBack((await call("drop.begin", { origin: drop.origin })).authorizeUrl).back.searchParams.get("state")
-  await call("drop.begin", { origin: drop.origin })
-  await assert.rejects(call("drop.finish", { state: first, code: CODE }), { code: "host:drop_state" }, "only one sign-in is pending")
+  const first = comeBack((await call("connect.begin", { origin: drop.origin })).authorizeUrl).back.searchParams.get("state")
+  await call("connect.begin", { origin: drop.origin })
+  await assert.rejects(call("connect.finish", { state: first, code: CODE }), { code: "host:connect_state" }, "only one sign-in is pending")
 })
 
 test("a refused consent clears the sign-in and a failed exchange keeps the existing connection", async t => {
   const drop = await fakeDrop(t, { exchange: () => false })
   const { where, call } = machine(t)
-  saveTokens(where, old)
-  const before = read(dropFiles(where).token)
+  keepOld(where)
+  const before = read(appFile(where, old.origin, "token.json"))
 
-  const denied = comeBack((await call("drop.begin", { origin: drop.origin })).authorizeUrl, { error: "access_denied" }).back.searchParams.get("state")
-  assert.deepEqual(await call("drop.finish", { state: denied, error: "access_denied" }), { status: "refused" })
-  await assert.rejects(call("drop.finish", { state: denied, code: CODE }), { code: "host:drop_no_sign_in" })
+  const denied = comeBack((await call("connect.begin", { origin: drop.origin })).authorizeUrl, { error: "access_denied" }).back.searchParams.get("state")
+  assert.deepEqual(await call("connect.finish", { state: denied, error: "access_denied" }), { status: "refused" })
+  await assert.rejects(call("connect.finish", { state: denied, code: CODE }), { code: "host:connect_no_sign_in" })
 
-  const { reply } = comeBack((await call("drop.begin", { origin: drop.origin, starts: true })).authorizeUrl)
-  await assert.rejects(call("drop.finish", reply), { code: "host:drop_exchange" })
+  const { reply } = comeBack((await call("connect.begin", { origin: drop.origin, starts: true })).authorizeUrl)
+  await assert.rejects(call("connect.finish", reply), { code: "host:connect_exchange" })
   assert.equal(drop.seen.token.length, 1)
-  assert.equal(read(dropFiles(where).token), before)
-  assert.equal(read(dropFiles(where).config), undefined)
-  await assert.rejects(call("drop.finish", reply), { code: "host:drop_no_sign_in" })
+  assert.equal(read(appFile(where, old.origin, "token.json")), before)
+  assert.equal(read(appFile(where, drop.origin, "settings.json")), undefined)
+  await assert.rejects(call("connect.finish", reply), { code: "host:connect_no_sign_in" })
 })
 
 test("the machine checks the origin and what the Drop says about itself", async t => {
   const { where, call } = machine(t)
   for (const origin of ["http://drop.example", "https://drop.example/app", "https://drop.example/?next=1", "https://user:pass@drop.example", "https://drop.example#x", "ftp://drop.example", "drop.example", undefined, 7])
-    await assert.rejects(call("drop.begin", { origin }), { code: "host:drop_origin" }, String(origin))
+    await assert.rejects(call("connect.begin", { origin }), { code: "host:connect_origin" }, String(origin))
 
   const other = await fakeDrop(t, { resource: "https://elsewhere.example/api/agent/feed" })
-  await assert.rejects(call("drop.begin", { origin: other.origin }), { code: "host:drop_discovery" })
+  await assert.rejects(call("connect.begin", { origin: other.origin }), { code: "host:connect_discovery" })
   assert.equal(other.seen.register.length, 0, "no client is registered with a Drop that names another resource")
 
   const calls = []
@@ -213,9 +232,9 @@ test("the machine checks the origin and what the Drop says about itself", async 
     return Response.json({ authorization_endpoint: "https://drop.example/authorize", token_endpoint: "https://drop.example/token", registration_endpoint: "https://drop.example/register", ...named })
   })
   for (named of [{ authorization_endpoint: "http://drop.example/authorize" }, { authorization_endpoint: "https://other.example/authorize" }, { token_endpoint: "https://other.example/token" }, { registration_endpoint: "https://other.example/register" }])
-    await assert.rejects(call("drop.begin", { origin: "https://drop.example" }), { code: "host:drop_discovery", message: /on another site/ })
+    await assert.rejects(call("connect.begin", { origin: "https://drop.example" }), { code: "host:connect_discovery", message: /on another site/ })
   assert.ok(calls.every(url => !url.endsWith("/register")))
-  assert.equal(read(dropFiles(where).token), undefined)
+  assert.equal(read(appFile(where, "https://drop.example", "token.json")), undefined)
 })
 
 test("a Drop that redirects the registration or the code elsewhere gets no further", async t => {
@@ -230,10 +249,10 @@ test("a Drop that redirects the registration or the code elsewhere gets no furth
   for (const path of ["register", "token"]) {
     const drop = await fakeDrop(t, { redirect: [`/api/auth/oauth2/${path}`, to] })
     const { where, call } = machine(t)
-    const begun = call("drop.begin", { origin: drop.origin })
-    if (path === "register") await assert.rejects(begun, { code: "host:drop_discovery" })
-    else await assert.rejects(call("drop.finish", comeBack((await begun).authorizeUrl).reply), { code: "host:drop_exchange" })
-    assert.equal(read(dropFiles(where).token), undefined)
+    const begun = call("connect.begin", { origin: drop.origin })
+    if (path === "register") await assert.rejects(begun, { code: "host:connect_discovery" })
+    else await assert.rejects(call("connect.finish", comeBack((await begun).authorizeUrl).reply), { code: "host:connect_exchange" })
+    assert.equal(read(appFile(where, drop.origin, "token.json")), undefined)
   }
   assert.deepEqual(elsewhere, [])
 })
@@ -242,24 +261,24 @@ test("a code that another Drop issued is never sent to this one", async t => {
   const drop = await fakeDrop(t)
   const { where, call } = machine(t)
   for (const iss of ["https://drop.example/api/auth", null, undefined]) {
-    const { reply } = comeBack((await call("drop.begin", { origin: drop.origin })).authorizeUrl)
-    await assert.rejects(call("drop.finish", { ...reply, iss }), { code: "host:drop_exchange" }, String(iss))
+    const { reply } = comeBack((await call("connect.begin", { origin: drop.origin })).authorizeUrl)
+    await assert.rejects(call("connect.finish", { ...reply, iss }), { code: "host:connect_exchange" }, String(iss))
   }
   assert.equal(drop.seen.token.length, 0)
-  assert.equal(read(dropFiles(where).token), undefined)
+  assert.equal(read(appFile(where, drop.origin, "token.json")), undefined)
 })
 
 test("neither the logs nor the answers carry a token, code, state or verifier", async t => {
   const drop = await fakeDrop(t)
   const { where, call, logs } = machine(t)
-  const begun = await call("drop.begin", { origin: drop.origin })
+  const begun = await call("connect.begin", { origin: drop.origin })
   const { reply } = comeBack(begun.authorizeUrl)
-  const done = await call("drop.finish", reply)
+  const done = await call("connect.finish", reply)
   const verifier = drop.seen.token[0].get("code_verifier")
-  const seen = JSON.stringify([logs, done, await call("drop.status")])
+  const seen = JSON.stringify([logs, done, await call("connect.status")])
   for (const secret of [ACCESS, REFRESH, CODE, verifier, reply.state]) assert.ok(!seen.includes(secret))
   assert.deepEqual(Object.keys(done).sort(), ["origin", "starts", "status"])
-  assert.ok(readFileSync(dropFiles(where).token, "utf8").includes(ACCESS))
+  assert.ok(readFileSync(appFile(where, drop.origin, "token.json"), "utf8").includes(ACCESS))
 })
 
 /** One request to the loopback page with the headers a browser would send. `host: null` sends no Host. */
@@ -285,7 +304,7 @@ async function servedPage(t) {
   const self = { origin: `http://127.0.0.1:${port}`, "sec-fetch-site": "same-origin" }
   const ask = async origin => {
     const shown = await hit(port, { path: `/drop/connect?origin=${encodeURIComponent(origin)}` })
-    return { ...shown, token: shown.text.match(/name="token" value="([^"]+)"/)?.[1], replace: shown.text.match(/name="replace" value="([^"]+)"/)?.[1] }
+    return { ...shown, token: shown.text.match(/name="token" value="([^"]+)"/)?.[1] }
   }
   const post = (fields, headers = self) => hit(port, { method: "POST", path: "/drop/connect", headers, body: new URLSearchParams({ trust: "1", ...fields }).toString() })
   return { env, where, served, port, self, ask, post }
@@ -301,7 +320,7 @@ test("the loopback page connects this computer to a Drop with no pairing at all,
   assert.ok(shown.text.includes(hostname().slice(0, 80)), "the computer's name is shown")
   assert.match(shown.text, /This is not the usual Drop/)
   assert.equal(drop.seen.register.length, 0, "showing the page starts nothing")
-  assert.equal(read(dropFiles(where).token), undefined)
+  assert.equal(read(appFile(where, drop.origin, "token.json")), undefined)
 
   const started = await post({ token: shown.token, starts: "1" })
   assert.equal(started.status, 303)
@@ -316,16 +335,16 @@ test("the loopback page connects this computer to a Drop with no pairing at all,
   assert.ok(done.text.includes(`href="${drop.origin}/agents"`))
   const [form] = drop.seen.token
   assert.equal(createHash("sha256").update(form.get("code_verifier")).digest("base64url"), authorize.searchParams.get("code_challenge"))
-  assert.equal(JSON.parse(read(dropFiles(where).token)).accessToken, ACCESS)
-  assert.deepEqual(JSON.parse(read(dropFiles(where).config)), { enabled: true, startOrigin: drop.origin })
+  assert.equal(JSON.parse(read(appFile(where, drop.origin, "token.json"))).accessToken, ACCESS)
+  assert.deepEqual(JSON.parse(read(appFile(where, drop.origin, "settings.json"))), { enabled: true, starts: true })
   await until(() => drop.seen.feed.length, "the first poll", 6000)
   assert.match(await linkCommand(env, "list"), /No paired devices\./)
   for (const secret of [ACCESS, REFRESH, CODE, form.get("code_verifier")]) assert.ok(!(shown.text + done.text).includes(secret))
 })
 
 test("the loopback page answers only this computer at its own address, and sets a CSP with nothing external and no framing", async t => {
-  const { where, port, ask } = await servedPage(t)
-  const page = connectPage({ where, port, machine: "m", logger })
+  const { port, ask } = await servedPage(t)
+  const page = connectPage({ connect: { status: () => [] }, port, machine: "m", logger })
   for (const peer of ["192.0.2.10", "::ffff:192.0.2.10", "100.64.0.7", undefined]) {
     const answered = await page({ method: "GET", url: "/drop/connect?origin=https%3A%2F%2Fdrop.example", headers: { host: `127.0.0.1:${port}` }, peer })
     assert.equal(answered.status, 403, `peer ${peer}`)
@@ -383,20 +402,18 @@ test("the loopback page refuses an origin that is not https, and a POST from ano
   assert.equal(drop.seen.register.length, 1)
 })
 
-test("the loopback page asks before replacing another Drop, and its callback takes only the sign-in it started", async t => {
+test("the loopback page says when it replaces a sign-in, leaves other apps connected, and its callback takes only the sign-in it started", async t => {
   const drop = await fakeDrop(t)
   const { where, port, ask, post } = await servedPage(t)
-  saveTokens(where, old)
+  keepOld(where)
+  const mine = { ...old, origin: drop.origin, resource: `${drop.origin}/api/agent/feed`, tokenEndpoint: `${drop.origin}/token` }
+  keepOld(where, mine)
 
+  assert.doesNotMatch((await ask("https://third.example")).text, /already connected/, "connecting another app replaces nothing")
   const shown = await ask(drop.origin)
-  assert.match(shown.text, /This computer is connected to <code>https:\/\/old\.example<\/code>\. Connecting replaces it\./)
-  assert.equal(shown.replace, old.origin)
-  assert.equal((await post({ token: shown.token })).status, 409, "a POST that did not confirm the replacement")
-  assert.equal(drop.seen.register.length, 0)
-
+  assert.ok(shown.text.includes(`This computer is already connected to <code>${drop.origin}</code>. Connecting again replaces that sign-in. Other apps stay connected.`))
   assert.equal((await hit(port, { path: `/drop/callback?state=s&code=${CODE}` })).status, 400, "no sign-in is waiting")
-  const again = await ask(drop.origin)
-  const { back } = comeBack((await post({ token: again.token, replace: again.replace })).headers.location)
+  const { back } = comeBack((await post({ token: shown.token })).headers.location)
   const forged = new URL(back)
   forged.searchParams.set("state", "another")
   assert.equal((await hit(port, { path: forged.pathname + forged.search })).status, 400, "another state")
@@ -404,9 +421,10 @@ test("the loopback page asks before replacing another Drop, and its callback tak
   otherIssuer.searchParams.set("iss", "https://drop.example/api/auth")
   assert.equal((await hit(port, { path: otherIssuer.pathname + otherIssuer.search })).status, 502, "a code another site issued")
   assert.equal(drop.seen.token.length, 0, "neither reached the token endpoint")
-  assert.equal(JSON.parse(read(dropFiles(where).token)).origin, old.origin, "the old connection stays")
+  assert.equal(JSON.parse(read(appFile(where, drop.origin, "token.json"))).accessToken, old.accessToken, "the earlier sign-in stays")
   assert.equal((await hit(port, { path: back.pathname + back.search })).status, 400, "the sign-in is spent")
-  assert.equal(read(dropFiles(where).config), undefined)
+  assert.deepEqual(JSON.parse(read(appFile(where, drop.origin, "settings.json"))), { enabled: false, starts: false })
+  assert.deepEqual(connectState(connectDir(where)).origins(), [drop.origin, old.origin].sort())
 })
 
 test("a malformed address, a bad body or a dropped request gets an answer, and the page keeps listening", async t => {
@@ -426,10 +444,10 @@ test("a malformed address, a bad body or a dropped request gets an answer, and t
 })
 
 test("the loopback page answers only the person who runs Everyplace, on every route", async t => {
-  const { where } = machine(t)
+  const { connect } = machine(t)
   const self = { origin: "http://127.0.0.1:4000", "sec-fetch-site": "same-origin", host: "127.0.0.1:4000" }
   const seen = []
-  const as = uid => connectPage({ where, port: 4000, machine: "m", logger, uid: 501, peerUid: async (ports) => { seen.push(ports); return uid } })
+  const as = uid => connectPage({ connect, port: 4000, machine: "m", logger, uid: 501, peerUid: async (ports) => { seen.push(ports); return uid } })
   const requests = [
     { method: "GET", url: "/drop/connect?origin=https%3A%2F%2Fdrop.example", headers: { host: "127.0.0.1:4000" } },
     { method: "POST", url: "/drop/connect", headers: self, body: "trust=1&token=x" },

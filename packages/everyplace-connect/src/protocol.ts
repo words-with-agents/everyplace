@@ -78,8 +78,16 @@ export type AckBody = v.InferOutput<typeof AckBodySchema>
 export const AckResponseSchema = v.object({ recorded: v.literal(true), status: v.picklist(NOTICE_STATUSES) })
 export type AckResponse = v.InferOutput<typeof AckResponseSchema>
 
-/** A machine going offline. Older readers also send `machine`. */
-export const ByeBodySchema = v.object({ id: v.optional(ListenerSchema), machine: v.optional(v.string()) })
+/** Why a machine stopped reading on its own: the app refused its sign-in, or the account may not have a feed. */
+export const HALT_REASONS = ["sign_in", "not_admin"] as const
+export type HaltReason = (typeof HALT_REASONS)[number]
+
+/** A machine going offline, with `reason` when it stopped on its own. Older readers also send `machine`. */
+export const ByeBodySchema = v.object({
+  id: v.optional(ListenerSchema),
+  machine: v.optional(v.string()),
+  reason: v.optional(v.picklist(HALT_REASONS)),
+})
 export type ByeBody = v.InferOutput<typeof ByeBodySchema>
 
 export const FeedEventSchema = v.object({
@@ -101,6 +109,6 @@ export type FeedEvent = v.InferOutput<typeof FeedEventSchema>
 export const FeedResponseSchema = v.object({ events: v.array(FeedEventSchema), cursor: v.number() })
 export type FeedResponse = v.InferOutput<typeof FeedResponseSchema>
 
-/** What a room pushes to a machine: read the feed, an event with this id waits. */
-export const RoomNoticeSchema = v.object({ type: v.literal("feed"), id: v.string() })
+/** What a room pushes to a machine: read the feed, an event with this id waits. Drop before this package sends no id. */
+export const RoomNoticeSchema = v.object({ type: v.literal("feed"), id: v.optional(v.string()) })
 export type RoomNotice = v.InferOutput<typeof RoomNoticeSchema>

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { afterEach, beforeEach, mock, test } from "node:test"
 import { createConnectApp, memoryStore, type Channel, type ConnectStore, type NewNotice } from "../src/app.ts"
-import { LISTEN_MS, RESEND_MS, SENT_MS, TURN_MS, type RoomNotice } from "../src/protocol.ts"
+import { LISTEN_MS, RESEND_MS, ROOM_HEADER, SENT_MS, TURN_MS, type RoomNotice } from "../src/protocol.ts"
 
 const ORIGIN = "https://app.test"
 const START = Date.parse("2026-12-01T10:00:00Z")
@@ -32,12 +32,13 @@ function counted(store: ConnectStore) {
 }
 
 function fakeChannel() {
-  const open = new Map<string, string[]>()
+  const open = new Map<string, number>()
   const notices: [string, RoomNotice][] = []
   const closed: string[] = []
   const channel: Channel = {
     notify: (owner, notice) => void notices.push([owner, notice]),
-    connections: (owner) => open.get(owner) ?? [],
+    connections: (owner) => open.get(owner) ?? 0,
+    room: (owner) => (owner === "ada" ? `room-${owner}` : null),
     close: (owner) => {
       closed.push(owner)
       open.delete(owner)
@@ -48,12 +49,14 @@ function fakeChannel() {
 
 function setup({ channel, answered }: { channel?: Channel; answered?: () => boolean } = {}) {
   const { store, calls } = counted(memoryStore())
-  const authenticate = (request: Request) => {
+  const contexts: unknown[] = []
+  const authenticate = (request: Request, context: { route: string } | void) => {
+    contexts.push(context)
     const token = request.headers.get("authorization")?.replace("Bearer ", "")
     return token === "ada" || token === "bob" ? token : new Response(null, { status: 401 })
   }
   const app = createConnectApp({ store, authenticate, channel, answered })
-  return { app, store, calls }
+  return { app, store, calls, contexts }
 }
 type App = ReturnType<typeof setup>["app"]
 
@@ -201,7 +204,7 @@ test("a waiting read without a channel checks the store again, for an event anot
   const { app, store } = setup()
   const waiting = read(app, { wait: 10 })
   await flush()
-  await store.insert({ ...comment("m1"), status: "sent", createdAt: Date.now(), declined: [] })
+  await store.insert({ ...comment("m1"), id: "other-worker", status: "sent", createdAt: Date.now(), declined: [] })
   await advance(2500)
   assert.equal((await waiting).body.events.length, 1)
 })
@@ -221,6 +224,40 @@ test("a waiting read with nothing to say answers 204 after the wait", async () =
   assert.equal((await waiting).status, 204)
 })
 
+test("add makes an id when the app gives none, keeps the one it gives, and adds an id once", async () => {
+  const { app, store } = setup()
+  const made = await app.add(comment("m1"))
+  assert.match(made!.id, /^[0-9a-f]{24}$/)
+  const given = await app.add(start({ id: "card:request-1" }))
+  assert.equal(given!.id, "card:request-1")
+  assert.equal(await app.add(start({ id: "card:request-1", dropId: "other" })), null)
+  assert.deepEqual((await store.find("ada", {})).map((notice) => notice.id), [made!.id, "card:request-1"])
+})
+
+test("authenticate gets the context each handler was given", async () => {
+  const { app, contexts } = setup()
+  const headers = { authorization: "Bearer ada", "content-type": "application/json" }
+  await app.feed(new Request(`${ORIGIN}/api/agent/feed`, { headers }), { route: "feed" })
+  await app.ack(new Request(`${ORIGIN}/api/agent/feed/ack`, { method: "POST", headers, body: "{}" }), { route: "ack" })
+  await app.bye(new Request(`${ORIGIN}/api/agent/feed/bye`, { method: "POST", headers, body: "{}" }), { route: "bye" })
+  await read(app)
+  assert.deepEqual(contexts, [{ route: "feed" }, { route: "ack" }, { route: "bye" }, undefined])
+})
+
+test("a feed answer names the owner's room when the channel has one, and no room without a channel", async () => {
+  const { channel } = fakeChannel()
+  const withRoom = setup({ channel }).app
+  const feed = (app: App, token: string) => app.feed(new Request(`${ORIGIN}/api/agent/feed`, { headers: { authorization: `Bearer ${token}` } }))
+  assert.equal((await feed(withRoom, "ada")).headers.get(ROOM_HEADER), "room-ada")
+  await withRoom.add(comment("m1"))
+  const page = await feed(withRoom, "ada")
+  assert.equal(page.status, 200)
+  assert.equal(page.headers.get(ROOM_HEADER), "room-ada")
+  assert.equal((await feed(withRoom, "bob")).headers.get(ROOM_HEADER), null)
+  assert.equal((await feed(withRoom, "eve")).headers.get(ROOM_HEADER), null)
+  assert.equal((await feed(setup().app, "ada")).headers.get(ROOM_HEADER), null)
+})
+
 test("with a channel, an added event tells the owner's room its id and nothing else", async () => {
   const { channel, notices } = fakeChannel()
   const { app } = setup({ channel })
@@ -232,7 +269,7 @@ test("with a channel, an added event tells the owner's room its id and nothing e
 test("an idle owner with an open socket leaves the store alone while a read waits", async () => {
   const { channel, open } = fakeChannel()
   const { app, calls } = setup({ channel })
-  open.set("ada", ["one"])
+  open.set("ada", 1)
   const waiting = read(app, { wait: 50, id: "one" })
   await flush()
   const before = calls.length
@@ -398,7 +435,7 @@ test("the only machine saying elsewhere makes the event gone at once", async () 
 test("an event given back tells the owner's room, and a start no open socket may take is gone at once", async () => {
   const { channel, open, notices } = fakeChannel()
   const { app } = setup({ channel })
-  open.set("ada", ["one", "two", "laptop"])
+  open.set("ada", 3)
   const { id } = (await app.add(comment("m1")))!
   await read(app, { id: "one" })
   assert.deepEqual((await ack(app, { id, status: "elsewhere", listener: "one" })).body, { recorded: true, status: "sent" })
@@ -436,7 +473,7 @@ test("an owner listens while a socket is open, or for 90 s after a read, and not
   const { channel, open } = fakeChannel()
   const { app } = setup({ channel })
   assert.equal(await app.listening("ada"), false)
-  open.set("ada", ["one"])
+  open.set("ada", 1)
   assert.equal(await app.listening("ada"), true)
   open.delete("ada")
   await read(app, { id: "one" })
@@ -460,7 +497,7 @@ test("a goodbye from one machine leaves the other listening", async () => {
 test("close shuts the owner's socket at once and the owner stops listening", async () => {
   const { channel, open, closed } = fakeChannel()
   const { app } = setup({ channel })
-  open.set("ada", ["one"])
+  open.set("ada", 1)
   await read(app, { id: "one" })
   await app.close("ada")
   assert.deepEqual(closed, ["ada"])

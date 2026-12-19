@@ -7,9 +7,9 @@ import { join, relative } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { test } from "node:test"
 import { setTimeout as sleep } from "node:timers/promises"
-import { drop, startDropFeed } from "../cli/src/drop-feed.mjs"
-import { saveTokens } from "../cli/src/drop-oauth.mjs"
-import { startHandler } from "../cli/src/drop-start.mjs"
+import { connectState, startConnect } from "../cli/src/connect.mjs"
+import { connectDir, startHandler } from "../cli/src/connect-host.mjs"
+import { drop } from "../cli/src/drop.mjs"
 
 const MESSAGE = "Drop drop-1, version 2: the owner asked for a new session to work on this drop. Read the drop and its Agent thread in Drop with your Drop tools and reply there.\n"
 
@@ -32,7 +32,7 @@ const SCRIPTS = {
 }
 
 function place(t, bins = SCRIPTS) {
-  const root = mkdtempSync(join(tmpdir(), "everyplace-drop-start-"))
+  const root = mkdtempSync(join(tmpdir(), "everyplace-connect-start-"))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const bin = join(root, "bin")
   const project = join(root, "project")
@@ -60,7 +60,14 @@ function place(t, bins = SCRIPTS) {
   }
 }
 
-const run = (argv, where, out = []) => drop(argv, { where, log: line => out.push(line) })
+// An app to keep settings for, until a test reads a feed from its own fake Drop.
+const PLACEHOLDER = "https://drop.test"
+const signIn = (origin, extra) => ({ origin, resource: `${origin}/api/agent/feed`, clientId: "c", tokenEndpoint: `${origin}/token`, accessToken: "a", refreshToken: "r", expiresAt: Date.now() + 3600_000, ...extra })
+const run = (argv, where, out = []) => {
+  const state = connectState(connectDir(where))
+  if (!state.origins().length) state.save(signIn(PLACEHOLDER), { enabled: false })
+  return drop(argv, { where, log: line => out.push(line) })
+}
 const status = async (where) => {
   const out = []
   await run(["status"], where, out)
@@ -70,7 +77,8 @@ const status = async (where) => {
 /** A handler with its log, and a helper that waits until `count` runs have exited. */
 function handler(s, now) {
   const logs = []
-  const start = startHandler({ where: s.where, env: s.env, logger: { info: entry => logs.push(entry) }, now })
+  const handle = startHandler({ dir: connectDir(s.where), where: s.where, env: s.env, logger: { info: entry => logs.push(entry) }, now })
+  const start = (e, context) => handle(e, context ?? { origin: PLACEHOLDER, onTurn() {} })
   const exits = () => logs.filter(entry => entry.dropStart?.event === "exited")
   return { start, logs, exits, exited: count => until(() => exits().length >= count) }
 }
@@ -100,15 +108,17 @@ async function fakeDrop(t) {
   return { origin, feed, reads: () => seen.filter(call => !call.path.endsWith("/ack")), acks: () => seen.filter(call => call.path.endsWith("/ack")) }
 }
 
-/** The reader as `link serve` wires it: `start` runs the real handler, the wake kinds a stub that answers `wake`. */
+/** The reader as `link serve` wires it: `start` runs the real handler, wakes a stub that answers `wake`. */
 async function reader(t, s, { wake = () => ({ status: "delivered", via: "t3", session: "t3:thr" }) } = {}) {
   const site = await fakeDrop(t)
-  saveTokens(s.where, { origin: site.origin, resource: `${site.origin}/api/agent/feed`, clientId: "c", tokenEndpoint: `${site.origin}/token`, accessToken: "a", refreshToken: "r", expiresAt: Date.now() + 3600_000 })
+  const state = connectState(connectDir(s.where))
+  state.disconnect(PLACEHOLDER)
+  state.save(signIn(site.origin))
   const woken = []
-  const stub = async (e) => (woken.push(e.id), wake(e))
   const h = handler(s)
-  const feed = startDropFeed({ where: s.where, machine: "test", logger: { info: () => {} }, handlers: { comment: stub, decision: stub, action: stub, start: h.start }, idleMs: 20, gapMs: 10 })
-  t.after(() => feed.stop())
+  const host = { find: () => true, send: async (e) => (woken.push(e.id), wake(e)), start: h.start, turnEnded: async () => true }
+  const connect = startConnect({ dir: connectDir(s.where), host, logger: { info: () => {} }, idleMs: 20, gapMs: 10 })
+  t.after(() => connect.stop())
   return { ...site, ...h, woken }
 }
 
@@ -133,35 +143,23 @@ test("a start event runs one session in the project and is acknowledged with its
 
 test("a pending Claude start does not block later polls or acknowledge a reserved id", async t => {
   const s = place(t, { claude: SCRIPTS.claude })
-  const site = handler(s)
-  const pages = []
-  const acks = []
-  const woken = []
-  t.mock.method(globalThis, "fetch", async (url, init) => {
-    if (url.pathname.endsWith("/ack")) acks.push(JSON.parse(init.body))
-    else if (pages.length) return Response.json(pages.shift())
-    return new Response(null, { status: 204 })
-  })
-  saveTokens(s.where, { origin: "https://drop.test", accessToken: "a", expiresAt: Date.now() + 3600_000 })
+  const site = await reader(t, s)
   await run(["enable", "--allow-start"], s.where)
   s.hold()
   const start = event("ev-c", { project: s.project })
-  pages.push({ events: [start], cursor: 1 })
-  const comment = e => (woken.push(e.id), { status: "delivered" })
-  const feed = startDropFeed({ where: s.where, machine: "test", logger: { info: () => {} }, handlers: { start: site.start, comment }, gapMs: 10 })
-  t.after(() => feed.stop())
+  site.feed.push([200, { events: [start], cursor: 1 }])
   await until(() => s.runs() === 1)
-  pages.push({ events: [start, event("ev-w", { kind: "comment", session: "t3:thr" })], cursor: 2 })
+  site.feed.push([200, { events: [start, event("ev-w", { kind: "comment", session: "t3:thr" })], cursor: 2 }])
   try {
-    await until(() => acks.length > 0)
-    assert.deepEqual(acks.map(ack => ack.id), ["ev-w"])
-    assert.deepEqual(woken, ["ev-w"])
+    await until(() => site.acks().length > 0)
+    assert.deepEqual(site.acks().map(call => call.body.id), ["ev-w"])
+    assert.deepEqual(site.woken, ["ev-w"])
   } finally {
     s.release()
     await site.exited(1)
   }
-  await until(() => acks.length >= 2)
-  assert.equal(acks[1].status, "delivered")
+  await until(() => site.acks().length >= 2)
+  assert.equal(site.acks()[1].body.status, "delivered")
   assert.equal(s.runs(), 1)
 })
 
@@ -207,7 +205,6 @@ test("a T3 provider with no model does not run and status says a model is needed
 
 test("with starting off, or with no project, nothing runs and the event is acknowledged failed once", async t => {
   const s = place(t)
-  await run(["enable"], s.where)
   const site = await reader(t, s)
   site.feed.push([200, { events: [event("ev-off", { project: s.project })], cursor: 1 }])
   await until(() => site.acks().length === 1 && site.reads().length > 3)
@@ -244,20 +241,15 @@ test("Claude's reserved id is not delivery when launch fails", async t => {
 
 test("a different Drop origin needs its own permission to start", async t => {
   const s = place(t)
-  saveTokens(s.where, { origin: "https://first.example" })
-  await run(["enable", "--allow-start"], s.where)
-  saveTokens(s.where, { origin: "https://second.example", expiresAt: Date.now() + 3600_000 })
-  const acks = []
-  t.mock.method(globalThis, "fetch", async (_, init) => {
-    if (init.body) acks.push(JSON.parse(init.body))
-    return Response.json({ events: [event("ev-other", { project: s.project })], cursor: 1 })
-  })
-  const feed = startDropFeed({ where: s.where, machine: "test", logger: { info: () => {} }, handlers: { start: handler(s).start } })
-  t.after(() => feed.stop())
-  await until(() => acks.length > 0)
-  assert.equal(acks[0].status, "failed")
+  const site = await reader(t, s)
+  connectState(connectDir(s.where)).save(signIn("https://first.example"), { enabled: false, starts: true })
+  site.feed.push([200, { events: [event("ev-other", { project: s.project })], cursor: 1 }])
+  await until(() => site.acks().length > 0)
+  assert.deepEqual(site.acks()[0].body, { id: "ev-other", status: "failed" })
   assert.equal(s.runs(), 0)
-  assert.match(await status(s.where), /Start sessions: off/)
+  const text = await status(s.where)
+  assert.match(text, new RegExp(`${site.origin}\\n  Reader: on\\n  Start sessions: off`))
+  assert.match(text, /first\.example\n  Reader: off\n  Start sessions: on/)
 })
 
 test("an unacknowledged start survives a restart beyond the quota window", async t => {

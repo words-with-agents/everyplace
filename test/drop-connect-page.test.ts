@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { DEFAULT_ORIGIN } from "../cli/src/drop-feed.mjs"
-import { parseDropOrigin as machineParse } from "../cli/src/drop-oauth.mjs"
+import { parseAppOrigin as machineParse } from "../cli/src/connect.mjs"
+import { DEFAULT_ORIGIN } from "../cli/src/link-connect.mjs"
 import { DEFAULT_DROP_ORIGIN, DROP_CONNECT_PATH, parseDropOrigin, readReturn, safeAuthorizeUrl } from "../app/utils/drop-connect.ts"
 
 Object.assign(globalThis, { defineNuxtConfig: (config: unknown) => config })
