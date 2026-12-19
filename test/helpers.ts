@@ -5,7 +5,7 @@ import { eq } from "drizzle-orm"
 import { everyplaceMachines } from "../server/databases/default/everyplace.ts"
 import { drizzle } from "drizzle-orm/node-sqlite"
 import { claimDeliveries, reportDelivery } from "../server/utils/webhooks.ts"
-import { restrictToSkills, verifyBundlePeer, claimPairing, createWorkspace, initializeWorkspaces, deviceSync, machineFromToken, type Db } from "../server/utils/everyplace.ts"
+import { restrictToSkills, issueBundleTicket, verifyBundlePeer, claimPairing, createWorkspace, initializeWorkspaces, deviceSync, machineFromToken, type Db } from "../server/utils/everyplace.ts"
 
 /** A fresh SQLite database with all application migrations applied, using the same Drizzle schema as D1. */
 export function testDb(logger?: { logQuery(query: string, params: unknown[]): void }): Db {
@@ -27,6 +27,8 @@ export async function privateWorkspaces(db: Db, userId: string) {
 }
 
 /** Serves the device routes over HTTP, so the CLI talks to the real logic. */
+export const TEST_SECRET = "test-server-secret"
+
 export async function deviceServer(db: Db) {
   const server = createServer(async (req, res) => {
     let body = ""
@@ -52,8 +54,13 @@ export async function deviceServer(db: Db) {
       }
       if (req.url === "/api/device/bundle-peer") {
         const source = await machineFromToken(db, req.headers.authorization)
-        const verified = await verifyBundlePeer(db, source, input)
+        const verified = await verifyBundlePeer(db, source, input, TEST_SECRET)
         res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(verified))
+        return
+      }
+      if (req.url === "/api/device/bundle-ticket") {
+        const ticket = await issueBundleTicket(db, await machineFromToken(db, req.headers.authorization), input, TEST_SECRET)
+        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(ticket))
         return
       }
       const result =
