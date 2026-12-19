@@ -438,7 +438,7 @@ test("Fable fallback changes only the model on new and resumed CLI launches", { 
     forwarded: ["--model=claude-sonnet-5-5", "-p"], fromCli: true,
   }), "two")
   rmSync(join(dir, "claude-fallback.json"))
-  await assert.rejects(launch(["--resume", id, "--model", "fable"]), /no available quota/)
+  await assert.rejects(launch(["--resume", id, "--model", "fable"]), /All 2 Claude accounts are out of quota for fable or cooling down\. The first one is back in /)
 })
 
 for (const turn of ["blocked", "tool"]) {
