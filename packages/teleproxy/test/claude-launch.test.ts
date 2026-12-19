@@ -169,3 +169,23 @@ fail()
     { event: "limited", registration, reset, rateLimitType: "seven_day" },
   ])
 })
+
+test("a fixed account launches without the service", async t => {
+  const { dir, home, launch } = fixture(t)
+  writeFileSync(join(home, "launch.mjs"), "")
+  writeFileSync(join(dir, "selection.json"), JSON.stringify({ claude: "studio" }))
+  await launch()
+  assert.equal(readFileSync(join(home, "launches"), "utf8"), "-p private prompt\n")
+})
+
+test("a fixed account that is not signed in says how to go back to Auto", async t => {
+  const { dir, launch } = fixture(t)
+  writeFileSync(join(dir, "selection.json"), JSON.stringify({ claude: "studio" }))
+  await assert.rejects(launch(), ({ stderr }: { stderr: string }) => /studio.*everyplace accounts use claude auto/.test(stderr))
+})
+
+test("Auto keeps routing through the service", async t => {
+  const { dir, launch } = fixture(t)
+  writeFileSync(join(dir, "selection.json"), "{}")
+  await assert.rejects(launch(), ({ stderr }: { stderr: string }) => stderr.includes("Teleproxy control socket unavailable"))
+})
