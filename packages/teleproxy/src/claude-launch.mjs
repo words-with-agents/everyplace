@@ -484,6 +484,7 @@ export function rateLimitModel(info, activeModel) {
   if (scoped) return scoped[1]
   // Model-scoped limits like seven_day_overage_included keep the seven_day account window allowed.
   if (accountWindow(info)) return undefined
+  if (type === "seven_day_overage_included") return "fable"
   return activeModel || undefined
 }
 
@@ -524,6 +525,9 @@ async function printClaude(dir, args, env, format, live, model) {
   function observe(event) {
     if (event?.type === "system" && event.subtype === "init" && typeof event.model === "string" && event.model)
       activeModel ||= event.model
+    if (!event?.parent_tool_use_id && event?.type === "assistant" && typeof event.message?.model === "string"
+      && event.message.model && !event.message.model.startsWith("<"))
+      activeModel = event.message.model
     if ((event?.type === "result" || (event?.type === "system" && event.subtype === "init")) && event.session_id)
       bound ??= started(dir, registration, event.session_id, process.cwd(), true)
         .catch(() => console.error("Could not record Claude session ownership"))
@@ -618,7 +622,7 @@ export async function runPoolClaude(dir, args, env) {
     for (;;) {
       const { name, error, registration, transcript } = result
       if (error === "unknown_session") throw new Error("No signed-in Claude account owns this session")
-      if (error === "session_limited") throw new Error("This session's Claude account has no available quota. Resume after the reset.")
+      if (error === "session_limited") throw new Error(result.message ?? "This session's Claude account has no available quota. Resume after the reset.")
       if (!name || !/^[a-z0-9][a-z0-9_-]{0,47}$/.test(name)) throw new Error(result.message ?? "No available Claude account")
       const home = join(dir, "claude", name)
       let launch = registration ? installHooks(home, args, flags) : args

@@ -74,11 +74,21 @@ test("a refusal from the service names the status and what to check", async t =>
 
 test("the launcher prints why no profile is available, and keeps the old text for a service that sends none", async t => {
   const { listen, launch } = fixture(t)
-  let message: string | undefined = "All 2 Claude accounts are out of quota or cooling down. The first one is back in 5 min (Mon 22:17)."
-  await listen(res => res.end(JSON.stringify({ error: "no_capacity", message })))
-  await assert.rejects(launch(), { code: 1, stderr: message + "\n" })
-  message = undefined
+  let reply: Record<string, unknown> = {
+    error: "no_capacity",
+    message: "All 2 Claude accounts are out of quota or cooling down. The first one is back in 5 min (Mon 22:17).",
+  }
+  await listen(res => res.end(JSON.stringify(reply)))
+  await assert.rejects(launch(), { code: 1, stderr: String(reply.message) + "\n" })
+  reply = { error: "no_capacity" }
   await assert.rejects(launch(), { code: 1, stderr: "No available Claude account\n" })
+  reply = {
+    error: "session_limited",
+    message: "All 3 Claude accounts are out of quota for claude-fable-5-2 or cooling down. The first one is back in 1 d 20 h (Mon 06:00). Opus, Sonnet, and Haiku still have quota — switch models to continue.",
+  }
+  await assert.rejects(launch(), { code: 1, stderr: String(reply.message) + "\n" })
+  reply = { error: "session_limited" }
+  await assert.rejects(launch(), { code: 1, stderr: "This session's Claude account has no available quota. Resume after the reset.\n" })
 })
 
 test("a dropped connection reports the socket code without retrying", async t => {
@@ -104,7 +114,14 @@ test("rateLimitModel distinguishes model-scoped limits from account-wide limits"
       seven_day: { status: "allowed" },
       seven_day_overage_included: { status: "rejected" },
     },
-  }, "claude-fable-5-2"), "claude-fable-5-2")
+  }, "claude-fable-5-2"), "fable")
+  assert.equal(rateLimitModel({
+    rateLimitType: "seven_day_overage_included",
+    unifiedWindows: {
+      seven_day: { status: "allowed" },
+      seven_day_overage_included: { status: "rejected" },
+    },
+  }, "claude-opus-5-5"), "fable")
   assert.equal(rateLimitModel({
     rateLimitType: "seven_day_overage_included",
     unifiedWindows: {
@@ -164,7 +181,7 @@ fail()
   const limited = events.filter(e => e.event === "limited")
   const registration = "a".repeat(64)
   assert.deepEqual(limited, [
-    { event: "limited", registration, reset, model: "claude-fable-5-2" },
+    { event: "limited", registration, reset, model: "fable" },
     { event: "limited", registration },
     { event: "limited", registration, reset, rateLimitType: "seven_day" },
   ])
