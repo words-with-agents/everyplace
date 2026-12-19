@@ -376,6 +376,21 @@ export function claudeIdle(dir: string, registration: string, since: number) {
   return !store.idleStmt.get(registration, since, registration, Date.now())
 }
 
+// Active account and model cooldowns by registration, for status reports. Never creates the store.
+export function claudeCooldowns(dir: string, now = Date.now()) {
+  const active = new Map<string, { retriesAt?: number, modelCooldowns?: Record<string, number> }>()
+  if (!lstatSync(join(dir, "claude-rotation.db"), { throwIfNoEntry: false })) return active
+  const { db } = openStore(dir)
+  const entry = (profile: string) => active.get(profile) ?? active.set(profile, {}).get(profile)!
+  const accounts = db.prepare("SELECT profile, cooldown FROM cooldowns WHERE cooldown > ?").all(now)
+  for (const { profile, cooldown } of accounts as Array<{ profile: string, cooldown: number }>)
+    entry(profile).retriesAt = cooldown
+  const models = db.prepare("SELECT profile, model, cooldown FROM model_cooldowns WHERE cooldown > ?").all(now)
+  for (const { profile, model, cooldown } of models as Array<{ profile: string, model: string, cooldown: number }>)
+    (entry(profile).modelCooldowns ??= {})[model] = cooldown
+  return active
+}
+
 function cooldownModel(model?: string) {
   const family = modelFamily(model)
   return family && /^[a-z0-9]{1,32}$/.test(family) ? family : undefined

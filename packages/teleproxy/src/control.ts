@@ -3,7 +3,7 @@ import { createServer, request } from "node:http"
 import { join } from "node:path"
 import { logout, readAccounts } from "./accounts.ts"
 import { claudeProfiles } from "./claude.ts"
-import { closeClaudeRotation, selectClaudeAsync, type ClaudeSelection } from "./claude-rotation.ts"
+import { claudeCooldowns, closeClaudeRotation, selectClaudeAsync, type ClaudeSelection } from "./claude-rotation.ts"
 import type { Pool } from "./pool.ts"
 
 const socket = (dir: string) => join(dir, "control.sock")
@@ -51,19 +51,24 @@ export async function manage(pool: Pool, path: string, input: ClaudeSelection & 
   if (path === "/recover-codex") return { ready: pool.env.TELEPROXY_POOL_READ_ONLY !== "1" && pool.recoverCodex(input) }
   const accounts = pool.accounts
   // Routing retains limits until renewal. Reports use the desktop's 20-minute freshness window.
-  const cutoff = Date.now() - 20 * 60_000
-  const profiles = () => claudeProfiles(pool.dir).map(profile => {
-    const { name, checked, plan, models, modelChecked } = profile
-    const session = (profile.sessionChecked ?? 0) >= cutoff ? profile.session : undefined
-    const week = (profile.weekChecked ?? 0) >= cutoff ? profile.week : undefined
-    const fresh = Array.from(models ?? []).filter(([key]) => (modelChecked?.[key] ?? 0) >= cutoff)
-    return {
-      id: "claude-" + name, provider: "claude", name, checked, session, week, plan,
-      models: fresh.map(([name, limit]) => ({ name, ...limit })),
-      lastWarmAttempt: pool.history?.["claude-" + name]?.at,
-      state: session || week || fresh.length ? "ready" : "untracked",
-    }
-  })
+  const now = Date.now()
+  const cutoff = now - 20 * 60_000
+  const profiles = () => {
+    const cooldowns = claudeCooldowns(pool.dir, now)
+    return claudeProfiles(pool.dir).map(profile => {
+      const { name, checked, plan, models, modelChecked } = profile
+      const { retriesAt, modelCooldowns } = cooldowns.get(profile.registration) ?? {}
+      const session = (profile.sessionChecked ?? 0) >= cutoff ? profile.session : undefined
+      const week = (profile.weekChecked ?? 0) >= cutoff ? profile.week : undefined
+      const fresh = Array.from(models ?? []).filter(([key]) => (modelChecked?.[key] ?? 0) >= cutoff)
+      return {
+        id: "claude-" + name, provider: "claude", name, checked, session, week, plan,
+        models: fresh.map(([name, limit]) => ({ name, ...limit })),
+        lastWarmAttempt: pool.history?.["claude-" + name]?.at, retriesAt, modelCooldowns,
+        state: retriesAt ? "cooldown" : session || week || fresh.length ? "ready" : "untracked",
+      }
+    })
+  }
   if (path === "/status") return [...accounts.map(a => ({
     id: a.id, provider: a.provider, name: a.credentials.localName, session: a.session, week: a.week, checked: a.checked,
     retriesAt: a.blockedUntil > Date.now() ? a.blockedUntil : undefined,
