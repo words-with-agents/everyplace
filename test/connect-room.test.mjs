@@ -178,12 +178,13 @@ test("while the socket is down the computer long-polls, then reconnects with bac
   assert.deepEqual(readsSince(site, idleFrom), [], "connected again and idle")
 })
 
-test("a Drop that names no room, such as one without realtime or from before rooms, is only long-polled", async t => {
+test("a Drop that names no room, such as one without realtime or from before rooms, long-polls after the first room probe", async t => {
   const site = await fakeDrop(t)
   await reader(t, site)
   await until(() => site.reads.length >= 3)
   assert.deepEqual(site.joins, [])
-  assert.ok(site.reads.every(read => read.wait === "50"))
+  assert.equal(site.reads[0].wait, "0")
+  assert.ok(site.reads.slice(1).every(read => read.wait === "50"))
 })
 
 test("a room that refuses the socket three times is left alone for a while, and the computer long-polls", async t => {
@@ -194,7 +195,8 @@ test("a room that refuses the socket three times is left alone for a while, and 
   await sleep(400)
   assert.equal(site.joins.length, 3)
   assert.ok(logs.some(entry => entry.connect.event === "room_failed"))
-  assert.ok(site.reads.every(read => read.wait === "50"))
+  assert.equal(site.reads[0].wait, "0")
+  assert.ok(site.reads.slice(1).length > 0 && site.reads.slice(1).every(read => read.wait === "50"))
   await until(() => site.joins.length > 3)
 })
 
