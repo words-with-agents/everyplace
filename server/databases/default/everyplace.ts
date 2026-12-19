@@ -30,6 +30,8 @@ export const everyplaceWorkspaces = sqliteTable(
     revision: integer("revision").notNull().default(0),
     agentAccess: text("agent_access", { enum: ["off", "read", "publish"] }).notNull().default("off"),
     agentUsageAccess: integer("agent_usage_access", { mode: "boolean" }).notNull().default(false),
+    // Paired browsers read sessions live from computers over link. The owner keeps one value on every profile.
+    shareSessions: integer("share_sessions", { mode: "boolean" }).notNull().default(true),
     createdAt: integer("created_at").notNull(),
   },
   (table) => [

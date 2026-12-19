@@ -103,27 +103,45 @@ test("activity.list collects at most once every 30 seconds", async (t) => {
   assert.equal((await list.run()).sessions[0].status, "done")
 })
 
-test("link off and on switch the session link, and sync --watch hosts it only while on", async (t) => {
-  const { where, env, lines, log } = setup(t)
+test("sync --watch hosts the link by default and follows the account switch from sync", async (t) => {
+  const { where, env, log } = setup(t)
   const started = []
   const host = linkHost({ where, env, siteOrigin: "https://example.test", log, start: async () => {
     started.push(1)
     return { close: async () => started.push("closed") }
   } })
-  await host.tick()
-  await host.tick()
+  await host.tick(undefined)
+  await host.tick(true)
   assert.deepEqual(started, [1])
-  assert.equal(await main(["link", "off"], { env, log }), 0)
-  await host.tick()
+  await host.tick(false)
+  await host.tick(false)
   assert.deepEqual(started, [1, "closed"])
-  await host.tick()
-  assert.deepEqual(started, [1, "closed"])
-  assert.ok(existsSync(join(where.data, "link", "off")))
-  await main(["status"], { env, log })
-  assert.ok(lines.includes("Session link: off"))
-  assert.equal(await main(["link", "on"], { env, log }), 0)
-  await host.tick()
+  await host.tick(true)
   assert.deepEqual(started, [1, "closed", 1])
+})
+
+test("link on and off set the switch for the whole account through the server", async (t) => {
+  const { where, env, lines, log } = setup(t)
+  let shared = true
+  const requests = []
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const body = JSON.parse(init.body)
+    requests.push({ url: String(url), auth: init.headers.authorization, body })
+    if (typeof body.enabled === "boolean") shared = body.enabled
+    return Response.json({ enabled: shared })
+  })
+  assert.equal(await main(["link", "off"], { env, log }), 0)
+  assert.deepEqual(requests[0], { url: "https://example.test/api/device/share-sessions", auth: "Bearer t", body: { enabled: false } })
+  await main(["status"], { env, log })
+  assert.ok(lines.includes("Session link: off for this account"))
+  assert.equal(await main(["link", "on"], { env, log }), 0)
+  assert.equal(shared, true)
+  await main(["status"], { env, log })
+  assert.ok(lines.includes("Session link: on for this account"))
+  assert.ok(!existsSync(join(where.data, "link", "off")))
+  rmSync(where.config)
+  await assert.rejects(main(["link", "off"], { env, log }), /isn't paired/)
+  assert.equal(shared, true)
 })
 
 test("a link that cannot start logs one line and never throws; one already serving is skipped quietly", async (t) => {

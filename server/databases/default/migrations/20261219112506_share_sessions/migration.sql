@@ -1,0 +1,1 @@
+ALTER TABLE `loadout_workspaces` ADD `share_sessions` integer DEFAULT true NOT NULL;
