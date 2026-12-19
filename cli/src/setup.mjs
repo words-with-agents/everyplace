@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, statSync, readFileSync } from "node:fs"
+import { existsSync, lstatSync, readdirSync, statSync, readFileSync } from "node:fs"
 import { connect } from "node:net"
 import { join } from "node:path"
 import { performance } from "node:perf_hooks"
@@ -127,6 +127,13 @@ export function poolAccounts(poolDir) {
   return readdirSync(dir).filter(alias => /^[a-z0-9][a-z0-9_-]{0,47}$/.test(alias) && existsSync(join(dir, alias, "launch.mjs"))).sort().slice(0, 50)
 }
 
+/** Aliases of the Codex accounts signed in with `everyplace accounts login codex`, each in its own Codex home in the pool. */
+export function poolCodexAccounts(poolDir) {
+  const dir = join(poolDir, "codex")
+  if (!existsSync(dir)) return
+  return readdirSync(dir).filter(alias => /^[a-z0-9][a-z0-9_-]{0,47}$/.test(alias) && lstatSync(join(dir, alias, "auth.json"), { throwIfNoEntry: false })?.isFile()).sort().slice(0, 50)
+}
+
 /** Whether the Teleproxy service answers on this computer. A fixed account runs without it. */
 export function teleproxyService(poolDir) {
   return new Promise(resolve => {
@@ -147,8 +154,10 @@ export function machineSetup(store, home, env, cachedSkills) {
   const codex = locations("codex", home, env)
   const pool = claudePool(home, env)
   const claudeAccounts = poolAccounts(pool)
+  const codexAccounts = poolCodexAccounts(pool)
   return {
     ...(claudeAccounts && { claudeAccounts }),
+    ...(codexAccounts && { codexAccounts }),
     skills: cachedSkills ?? installedSkills(store, home, claudeHome, codex),
     routing: {
       claude: routeOf(claudeBaseUrl(join(claudeHome, "settings.json"), env)),

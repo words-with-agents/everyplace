@@ -679,6 +679,8 @@ export async function setPrimary(db: Db, userId: string, workspaceId: string, ma
 function checkReported(setup: Machine["setup"] | undefined, selection: InferOutput<typeof AccountSelection>) {
   if (selection.claude && !setup?.claudeAccounts?.includes(selection.claude))
     throw new HTTPError({ status: 422, message: `No Claude account named ${selection.claude} is signed in on this computer.` })
+  if (selection.codex && !setup?.codexAccounts?.includes(selection.codex))
+    throw new HTTPError({ status: 422, message: `No Codex account named ${selection.codex} is signed in on this computer.` })
 }
 
 export async function updateMachine(db: Db, userId: string, workspaceId: string, machineId: string, edit: InferOutput<typeof MachineBody> | Pick<Machine, "icon">, owned = false) {

@@ -13,8 +13,8 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
 
   everyplace antigravity add --name <name> [--dry-run] -- /path/to/command [args...]  register one local MCP server
   everyplace antigravity remove --name <name> [--dry-run]       remove an unchanged server registered here
-  everyplace accounts [use claude <name|auto>]          show or set the Claude account new sessions use on this computer
-  everyplace accounts login|logout claude <name>        sign a Claude account in or out on this computer
+  everyplace accounts [use claude|codex <name|auto>]    show or set the account new sessions use on this computer
+  everyplace accounts login|logout claude|codex <name>  sign a Claude or Codex account in or out on this computer
   everyplace pair [--name <computer>] [--server <url>]          connect this computer using a code from Everyplace
   everyplace pair --skills-only                                pair without profile connections, instructions, scripts or model settings
   everyplace pair --private-from <user@host>                   fetch missing skill files from this trusted SSH account on future syncs
@@ -311,6 +311,8 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
   before.sent?.()
   if (setup.claudeAccounts) (await import("./teleproxy.mjs")).saveFallback(pool, res.claudeFallback)
   if (res.accountSelection) (await import("./accounts.mjs")).saveSelection(pool, res.accountSelection)
+  // A CLI upgrade brings a new launcher; the path Codex starts from stays the same.
+  if (setup.codexAccounts?.length) (await import("./accounts.mjs")).installCodexLauncher(pool)
   if (res.hooks && hooks) await hooks()
   if (tailscale && res.discoveryId) {
     try {

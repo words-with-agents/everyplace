@@ -139,6 +139,8 @@ export const MachineSetup = v.strictObject({
   routing: v.strictObject({ claude: Route, codex: Route }),
   // Aliases of the Claude accounts signed in to this computer's Teleproxy pool. Absent without a pool.
   claudeAccounts: v.optional(v.pipe(v.array(v.pipe(v.string(), v.regex(/^[a-z0-9][a-z0-9_-]{0,47}$/))), v.maxLength(50))),
+  // Aliases of the Codex accounts signed in with `everyplace accounts login codex`, each with its own Codex home.
+  codexAccounts: v.optional(v.pipe(v.array(v.pipe(v.string(), v.regex(/^[a-z0-9][a-z0-9_-]{0,47}$/))), v.maxLength(50))),
   // Whether the Teleproxy service answers on this computer. Automatic rotation needs it; a fixed account does not.
   teleproxyService: v.optional(v.boolean()),
 })
