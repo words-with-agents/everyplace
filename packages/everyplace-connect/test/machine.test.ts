@@ -296,3 +296,29 @@ test("with the room open, an idle machine that may start sessions reads again on
   assert.ok(idle.every((read) => read.includes("wait=0")))
   assert.deepEqual(await served.app.projects(OWNER), ["site"])
 })
+
+test("a reader that can join rooms first reads without waiting, so it joins the room the app names at once", async (t) => {
+  const served = await serveApp(t, { room: "owner-room" })
+  const dir = tempDir(t)
+  connectState(dir).save(tokens(served.origin))
+  const joined: string[] = []
+  const joinRoom: JoinRoom = ({ room }) => {
+    joined.push(room)
+    return { status: () => "connecting", onStatus() {}, onNotice() {}, destroy() {} }
+  }
+  const connect = run(t, dir, fakeHost().host, { joinRoom, waitSeconds: 50 })
+  await until(() => joined.length === 1, 1000)
+  assert.match(served.reads[0], /wait=0/)
+  assert.ok(connect.status()[0].lastPollAt)
+})
+
+test("an app whose first short read names no room is long-polled after it, not read again without waiting", async (t) => {
+  const served = await serveApp(t)
+  const dir = tempDir(t)
+  connectState(dir).save(tokens(served.origin))
+  const joinRoom: JoinRoom = () => assert.fail("the app named no room")
+  run(t, dir, fakeHost().host, { joinRoom, waitSeconds: 1 })
+  await until(() => served.reads.length >= 3, 4000)
+  assert.match(served.reads[0], /wait=0/)
+  assert.ok(served.reads.slice(1).every((read) => read.includes("wait=1")), served.reads.join(" "))
+})

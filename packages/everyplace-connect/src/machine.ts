@@ -503,6 +503,8 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
   })
 
   let roomId: string | null = null
+  // Whether a read with this sign-in has said if the app has a room. The first one doesn't wait, so the room opens at once.
+  let roomAsked = false
   let room: ReturnType<typeof watchRoom> | undefined
   let roomKey: string | undefined
   let poll: AbortController | undefined
@@ -590,6 +592,7 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
       pendingStarts.clear()
       cursor = 0
       roomId = null
+      roomAsked = false
       dirty = true
     }
     tokens = saved
@@ -656,8 +659,9 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
     dirty = false
     polledWith = tokens
     poll = new AbortController()
-    pollLong = !live
-    const query = new URLSearchParams({ after: String(cursor), wait: String(live ? 0 : waiting ? 2 : waitSeconds), ...self, starts: String(starts) })
+    const asking = Boolean(joinRoom) && !roomAsked && now() >= restUntil
+    pollLong = !live && !asking
+    const query = new URLSearchParams({ after: String(cursor), wait: String(live || asking ? 0 : waiting ? 2 : waitSeconds), ...self, starts: String(starts) })
     if (starts) for (const project of projectNames((await host.projects?.()) ?? [])) query.append("project", project)
     const res = await send(`${FEED_PATH}?${query}`, { signal: AbortSignal.any([signal, poll.signal]) }).catch((error) => {
       if (signal.aborted || !poll?.signal.aborted) throw error
@@ -669,6 +673,7 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
       throw new Error(`The app answered ${res.status}. Retrying.`)
     }
     sentStarts = starts
+    roomAsked = true
     roomId = res.headers.get(ROOM_HEADER)
     syncRoom()
     const page = res.status === 204 ? null : v.parse(PageSchema, await res.json())
