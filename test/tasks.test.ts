@@ -4,7 +4,8 @@ import { eq } from "drizzle-orm"
 import * as v from "valibot"
 import { nextRun, Schedule } from "../shared/schedule.ts"
 import { webhookDeliveries, webhooks } from "../server/databases/default/everyplace.ts"
-import { claimPairing, createPairing, deviceSync, machineFromToken, sha256 } from "../server/utils/everyplace.ts"
+import { claimPairing, createPairing, deviceSync, machineFromToken } from "../server/utils/everyplace.ts"
+import { sha256 } from "../server/utils/tokens.ts"
 import { createTask, deleteTask, listTasks, runTask, TaskBody, TaskUpdate, updateTask } from "../server/utils/tasks.ts"
 import {
   claimDeliveries, createWebhook, deleteWebhook, listWebhooks, receiveWebhook, reportDelivery, setWebhookEnabled, WebhookBody,
