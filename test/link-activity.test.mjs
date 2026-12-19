@@ -3,6 +3,7 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
+import { recordAction } from "../cli/src/actions.mjs"
 import { activityMethods, ask } from "../cli/src/link-activity.mjs"
 import { linkHost } from "../cli/src/link.mjs"
 import { main, paths } from "../cli/src/main.mjs"
@@ -88,6 +89,45 @@ test("ask keeps its validation rules and works without pairing", async (t) => {
   rmSync(where.config)
   await assert.rejects(main(["ask", "Which?", "--choice", "A", "--choice", "B", "--timeout", "1"], { env, log }), /timed out/)
   assert.equal(readdirSync(join(where.data, "link", "questions")).length, 1)
+})
+
+test("jobs.report returns this computer's fleetjobs report, or none when fleetjobs is not installed", async (t) => {
+  const { home, where } = setup(t)
+  const now = Date.now()
+  const env = { PATH: home, FLEETJOBS_DIR: home }
+  const { "jobs.report": jobs } = activityMethods({ where, env, now: () => now })
+  assert.equal(jobs.scope, "read")
+  assert.deepEqual(await jobs.run(), { computers: ["host-1"], report: null })
+  const queued = { schema: "fleetjobs/job@1", lane: "light", cwd: "/private/app", argv: ["secret"], state: "queued", submittedAt: now / 1000 - 5 }
+  writeFileSync(join(home, "fj"), `#!/bin/sh\necho '${JSON.stringify({ schema: "fleetjobs/status@1", jobs: [queued] })}'`, { mode: 0o700 })
+  const { computers, report } = await jobs.run()
+  assert.deepEqual(computers, ["host-1"])
+  assert.equal(report.reportedAt, now)
+  assert.equal(report.liveCount, 1)
+  assert.deepEqual(report.queue.map(job => [job.project, job.lane]), [["app", "light"]])
+  assert.doesNotMatch(JSON.stringify(report), /secret|private/)
+})
+
+test("actions.list returns 30 days of actions with hashed subjects and no detail", async (t) => {
+  const { where } = setup(t)
+  const now = Date.now()
+  const uuid = n => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`
+  const base = { kind: "revive", actor: "recovery", subjectKind: "thread", outcome: "ok" }
+  recordAction(where.data, { ...base, id: uuid(1), at: now - 1000, subject: "private-thread", cause: "quota", detail: { title: "private title", project: "app" } })
+  recordAction(where.data, { ...base, id: uuid(2), at: now - 2000, subject: "private-thread" })
+  recordAction(where.data, { ...base, id: uuid(3), at: now - 31 * 86_400_000, subject: "old" })
+  const { "actions.list": list } = activityMethods({ where, now: () => now })
+  assert.equal(list.scope, "read")
+  const answer = list.run()
+  assert.deepEqual(answer.computers, ["host-1"])
+  assert.equal(answer.more, false)
+  assert.deepEqual(answer.actions.map(row => row.id), [uuid(1), uuid(2)])
+  assert.deepEqual(Object.keys(answer.actions[0]).sort(), ["actor", "at", "cause", "id", "kind", "outcome", "project", "subject", "subjectKind"])
+  assert.match(answer.actions[0].subject, /^[a-f0-9]{64}$/)
+  assert.equal(answer.actions[0].subject, answer.actions[1].subject)
+  assert.doesNotMatch(JSON.stringify(answer), /private/)
+  assert.equal(list.run({ limit: 1 }).more, true)
+  assert.throws(() => list.run({ limit: 201 }), { code: "invalid_request" })
 })
 
 test("activity.list collects at most once every 30 seconds", async (t) => {
