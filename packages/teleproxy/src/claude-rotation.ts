@@ -527,7 +527,12 @@ function planSelection(
   const choose = (list: typeof candidates) => router.choose(list, "claude", model, undefined, now)
   const preferred = choose(owner ? candidates.filter(p => p.registration === (active ?? owner)) : candidates)
   const selected = preferred ?? (resume && input.handoff ? choose(candidates) : undefined)
-  if (!selected) return { done: owner ? { error: "session_limited" } : { error: "no_capacity", message: noCapacity(candidates, model, now) } }
+  if (!selected) {
+    if (!owner) return { done: { error: "no_capacity", message: noCapacity(candidates, model, now) } }
+    // Only a launch that could move the session to another account can say that none of them has quota.
+    const stuck = eligible === profiles && !candidates.some(p => available(p, model))
+    return { done: { error: "session_limited", ...(stuck && { message: noCapacity(candidates, model, now) }) } }
+  }
   const needsTranscript = Boolean(session && source && (!preferred || active || (fallbackModel && input.handoff)))
   return { fallbackModel, needsTranscript, sourceHome: source?.home, session: session || undefined, selected, limited: !preferred, probe: Boolean(probe) }
 }

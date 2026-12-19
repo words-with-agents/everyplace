@@ -618,7 +618,7 @@ export async function runPoolClaude(dir, args, env) {
     for (;;) {
       const { name, error, registration, transcript } = result
       if (error === "unknown_session") throw new Error("No signed-in Claude account owns this session")
-      if (error === "session_limited") throw new Error("This session's Claude account has no available quota. Resume after the reset.")
+      if (error === "session_limited") throw new Error(result.message ?? "This session's Claude account has no available quota. Resume after the reset.")
       if (!name || !/^[a-z0-9][a-z0-9_-]{0,47}$/.test(name)) throw new Error(result.message ?? "No available Claude account")
       const home = join(dir, "claude", name)
       let launch = registration ? installHooks(home, args, flags) : args
