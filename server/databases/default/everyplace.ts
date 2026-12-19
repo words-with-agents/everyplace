@@ -84,7 +84,7 @@ export const everyplaceMachines = sqliteTable(
     icon: text("icon").$type<ComputerIcon>(),
     activityEpoch: integer("activity_epoch").notNull().default(0),
     actionsEpoch: integer("actions_epoch").notNull().default(0),
-    tokenHash: text("token_hash").notNull().unique(),
+    keyId: text("key_id").notNull().unique(),
     lastSeen: integer("last_seen").notNull(),
     revision: integer("revision").notNull().default(-1),
     skillsOnly: integer("skills_only", { mode: "boolean" }).notNull().default(false),
@@ -313,26 +313,6 @@ export const publicSkills = sqliteTable("public_skills", {
   archive: blob("archive", { mode: "buffer" }).$type<Uint8Array<ArrayBuffer>>(),
   version: integer("version").notNull(),
 })
-
-export const skillTokens = sqliteTable("skill_tokens", {
-  id: text("id").primaryKey(),
-  workspaceId: text("workspace_id").notNull().references(() => everyplaceWorkspaces.id, { onDelete: "cascade" }),
-  itemId: text("item_id").references(() => everyplaceItems.id, { onDelete: "cascade" }),
-  tokenHash: text("token_hash").notNull().unique(),
-  createdAt: integer("created_at").notNull(),
-}, t => [
-  index("skill_tokens_workspace_idx").on(t.workspaceId),
-  index("skill_tokens_item_idx").on(t.itemId),
-])
-
-export const organizationTokens = sqliteTable("organization_tokens", {
-  id: text("id").primaryKey(),
-  workspaceId: text("workspace_id").notNull().references(() => everyplaceWorkspaces.id, { onDelete: "cascade" }),
-  tokenHash: text("token_hash").notNull().unique(),
-  name: text("name").notNull(),
-  itemIds: text("item_ids", { mode: "json" }).$type<string[]>(),
-  createdAt: integer("created_at").notNull(),
-}, t => [index("organization_tokens_workspace_idx").on(t.workspaceId)])
 
 export const teleproxyReports = sqliteTable("teleproxy_reports", {
   machineId: text("machine_id").primaryKey().references(() => everyplaceMachines.id, { onDelete: "cascade" }),

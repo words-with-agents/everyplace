@@ -39,5 +39,6 @@
   "20261219110418_device_pairing": "0037_device_pairing.sql",
   "20261219125422_machine_api_keys": "0038_machine_api_keys.sql",
   "20261219125430_organization_plugin": "0039_organization_plugin.sql",
-  "20261219140000_token_api_keys": "0040_token_api_keys.sql"
+  "20261219140000_token_api_keys": "0040_token_api_keys.sql",
+  "20261219160000_drop_old_token_stores": "0041_drop_old_token_stores.sql"
 }
