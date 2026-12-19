@@ -1,32 +1,69 @@
 import type { ComputerSession } from "../../shared/computer-activity"
+import type { MachineJobs } from "../../shared/jobs"
+
+/** Every link read answers with the Everyplace machine ids the computer is paired as. */
+export interface LinkAnswer { computers: string[] }
 
 /** What a computer answers to `activity.list` over the link. */
-export interface ActivityList {
-  computers: string[]
+export interface ActivityList extends LinkAnswer {
   sessions: Omit<ComputerSession, "machineId">[]
+  checkedAt: number
+}
+
+/** What a computer answers to `jobs.report`; `report` is null without fleetjobs. */
+export interface JobsAnswer extends LinkAnswer {
+  report: Omit<MachineJobs, "machineId"> | null
+}
+
+/** One automatic action as `actions.list` returns it: no detail, and the subject hashed with the pairing key. */
+export interface ComputerAction {
+  machineId: string; id: string; at: number; kind: string; actor: string; subjectKind: string; subject: string
+  outcome: string; cause?: string; parentId?: string; project?: string
+}
+
+/** What a computer answers to `actions.list`, newest first; `more` says older actions are left. */
+export interface ActionsAnswer extends LinkAnswer {
+  actions: Omit<ComputerAction, "machineId">[]
+  more: boolean
   checkedAt: number
 }
 
 /** `live` is read now, `offline` is paired here but not connected, `unpaired` has no pairing in this browser. */
 export type ComputerLink = "live" | "offline" | "unpaired"
 
-/** The sessions of one answer, once for each of this workspace's computers it is paired as. */
-export function sessionsOf(list: ActivityList, workspaceMachineIds: ReadonlySet<string>): ComputerSession[] {
-  return list.computers
-    .filter(id => workspaceMachineIds.has(id))
-    .flatMap(machineId => list.sessions.map(session => ({ ...session, machineId })))
+/** The rows of one answer, once for each of this workspace's computers it is paired as. */
+function forComputers<T>(answer: LinkAnswer, workspaceMachineIds: ReadonlySet<string>, rows: (machineId: string) => T[]) {
+  return answer.computers.filter(id => workspaceMachineIds.has(id)).flatMap(rows)
 }
 
-/** Rows from every open connection in one list; a session two connections both report keeps its newest row. */
-export function mergeSessions(parts: readonly ComputerSession[][]): ComputerSession[] {
-  const merged = new Map<string, ComputerSession>()
-  for (const session of parts.flat()) {
-    const key = `${session.machineId}:${session.id}`
-    const known = merged.get(key)
-    if (!known || session.updatedAt > known.updatedAt) merged.set(key, session)
+/** Rows from every open connection in one list; a row two connections both report keeps its newest copy. */
+function mergeNewest<T>(parts: readonly T[][], key: (row: T) => string, time: (row: T) => number) {
+  const merged = new Map<string, T>()
+  for (const row of parts.flat()) {
+    const known = merged.get(key(row))
+    if (!known || time(row) > time(known)) merged.set(key(row), row)
   }
   return [...merged.values()]
 }
+
+export const sessionsOf = (list: ActivityList, ids: ReadonlySet<string>): ComputerSession[] =>
+  forComputers(list, ids, machineId => list.sessions.map(session => ({ ...session, machineId })))
+
+export const mergeSessions = (parts: readonly ComputerSession[][]) =>
+  mergeNewest(parts, session => `${session.machineId}:${session.id}`, session => session.updatedAt)
+
+export const jobsOf = ({ report, ...answer }: JobsAnswer, ids: ReadonlySet<string>): MachineJobs[] =>
+  report ? forComputers(answer, ids, machineId => [{ ...report, machineId }]) : []
+
+export const mergeJobs = (parts: readonly MachineJobs[][]) => mergeNewest(parts, report => report.machineId, report => report.reportedAt)
+
+export const actionsOf = (answer: ActionsAnswer, ids: ReadonlySet<string>): ComputerAction[] =>
+  forComputers(answer, ids, machineId => answer.actions.map(action => ({ ...action, machineId })))
+
+/** Every computer's actions in one list, newest first. */
+export const mergeActions = (parts: readonly ComputerAction[][]) =>
+  mergeNewest(parts, action => `${action.machineId}:${action.id}`, () => 0)
+    .sort((a, b) => b.at - a.at || (a.id < b.id ? 1 : -1))
 
 /** How each workspace computer is reached: `connections` lists the computers each pairing answered for and whether it is open. */
 export function computerLinks(machineIds: readonly string[], connections: readonly { computers: readonly string[], open: boolean }[]) {
