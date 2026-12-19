@@ -1,5 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, rmSync, unlinkSync } from "node:fs"
-import { writeFile } from "./files.mjs"
+import { chmodSync, existsSync, mkdirSync, unlinkSync } from "node:fs"
 import { createServer, request } from "node:http"
 import { hostname } from "node:os"
 import { join } from "node:path"
@@ -8,7 +7,7 @@ import { buildPairingLink, createPairingAuthority, filePairingStore, loadMachine
 import { loopbackRoute, tailscaleRoute } from "fleetlink/routes"
 import { createEventLog, createMachineEndpoint } from "fleetlink/stream"
 import { createSpanRecorder } from "fleetlink/trace"
-import { activityMethods, linkEnabled, offFile } from "./link-activity.mjs"
+import { activityMethods } from "./link-activity.mjs"
 import { joinRoom, startConnect } from "./connect.mjs"
 import { connectDir, createHost } from "./connect-host.mjs"
 import { CONNECT_PORT, connectMethods, listenConnectPage } from "./link-connect.mjs"
@@ -34,7 +33,6 @@ function pageOrigin(value) {
 
 const linkDir = where => join(where.data, "link")
 const controlSocket = where => join(linkDir(where), "control.sock")
-export { linkEnabled }
 
 /** One wide event per finished span: ids, hop, name, duration and code. Attributes stay in `trace.get`. */
 const spanEvent = logger => span => logger.info({
@@ -226,7 +224,10 @@ async function serve(values, { where, env, siteOrigin, log, logger }) {
   return 0
 }
 
-export async function link(argv, { where, env, siteOrigin, log }) {
+/**
+ * `share(enabled)` sets the account-wide session switch on the server; every computer on the account follows it on its next sync.
+ */
+export async function link(argv, { where, env, siteOrigin, log, share }) {
   // An id is random and about one in 64 starts with "-", which parseArgs would read as an option.
   const args = argv[0] === "revoke" && argv[1] !== "--" ? ["revoke", "--", ...argv.slice(1)] : argv
   const { values, positionals } = parseArgs({
@@ -247,9 +248,8 @@ export async function link(argv, { where, env, siteOrigin, log }) {
     return 0
   }
   if (command === "on" || command === "off") {
-    if (command === "off") writeFile(offFile(where), "")
-    else rmSync(offFile(where), { force: true })
-    log(`Session link ${command}. Sessions are read live by paired devices and never uploaded; sync --watch ${command === "on" ? "serves" : "stops serving"} them.`)
+    await share(command === "on")
+    log(`Session link ${command} for every computer on this account. Sessions are read live by paired devices and never uploaded; sync --watch ${command === "on" ? "serves" : "stops serving"} them after its next sync.`)
     return 0
   }
   if (!["pair", "list", "revoke"].includes(command)) throw new Error("Use everyplace link serve|on|off|pair|list|revoke|tunnel release.")
@@ -281,7 +281,8 @@ export async function link(argv, { where, env, siteOrigin, log }) {
 }
 
 /**
- * What `sync --watch` runs: hosts the link endpoint in the sync process while the switch is on.
+ * What `sync --watch` runs: hosts the link endpoint in the sync process unless `tick(shared)` gets the account switch off.
+ * Sync only reports the switch when it is off, so `shared` is undefined while it is on, before the first sync and from older servers.
  * A host that already runs elsewhere is skipped quietly; any other failure logs one line per message and never throws.
  */
 export function linkHost({ where, env, siteOrigin, log, start = startLink }) {
@@ -290,8 +291,8 @@ export function linkHost({ where, env, siteOrigin, log, start = startLink }) {
   let starting
   let lastError
   return {
-    async tick() {
-      if (!linkEnabled(where)) {
+    async tick(shared) {
+      if (shared === false) {
         const stopping = running
         running = undefined
         lastError = undefined

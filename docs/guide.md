@@ -87,7 +87,7 @@ Select a computer and open **Sync** to check its revision and skill assignments.
 
 ### Agent activity
 
-Agent sessions are never uploaded to Everyplace. `everyplace sync --watch` serves each computer's sessions to browsers and computers you paired over `everyplace link`, which read them live while the computer is online. It is on by default and shows agent names, times, status and available Git project names for the last 30 days across all projects in your computer account. Chat transcripts and prompts stay local. Run `everyplace link off` to stop serving them and `everyplace link on` to resume.
+Agent sessions are never uploaded to Everyplace. `everyplace sync --watch` serves each computer's sessions to browsers and computers you paired over `everyplace link`, which read them live while the computer is online. It is on by default and shows agent names, times, status and available Git project names for the last 30 days across all projects in your computer account. Chat transcripts and prompts stay local. Run `everyplace link off` on any paired computer, or use Library settings, to stop serving them on every computer on your account, and `everyplace link on` to resume.
 
 Run `everyplace link pair` and open the link in this browser. To answer questions, use `everyplace link pair --send` only on a trusted device because it can also send messages to agents.
 

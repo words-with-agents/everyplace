@@ -11,11 +11,9 @@ import { containsSecret } from "./redaction.mjs"
 
 const COLLECT_EVERY = 30_000
 const KEEP_CLOSED = 60 * 60_000
-export const offFile = where => join(where.data, "link", "off")
-export const linkEnabled = where => !existsSync(offFile(where))
-
+// `sync --watch` sets `where.shareSessions` from each sync; sync only reports the account switch when it is off.
 function requireLink(where) {
-  if (!linkEnabled(where)) throw new FleetlinkError("link_off", "Session link is off.")
+  if (where.shareSessions === false) throw new FleetlinkError("link_off", "Session link is off.")
 }
 
 const questionsDir = where => join(where.data, "link", "questions")
