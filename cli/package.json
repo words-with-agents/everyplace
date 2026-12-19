@@ -9,7 +9,7 @@
   "bin": { "everyplace": "./bin/everyplace.mjs" },
   "files": ["bin", "src", "MIGRATION.md"],
   "engines": { "node": ">=22.20.0" },
-  "dependencies": { "@agntn/sessions": "0.2.0", "fleetlink": "0.0.1", "@jitl/quickjs-ng-wasmfile-release-sync": "0.32.0", "@valibot/to-json-schema": "1.8.0", "acorn": "8.19.0", "evlog": "2.37.1", "fleethosts": "0.4.0", "quickjs-emscripten-core": "0.32.0", "skillrc": "https://pkg.pr.new/words-with-agents/skillrc/skillrc@8f155a15605e708a90861d68265ef2a5fc76ad4f", "smol-toml": "1.9.1", "valibot": "^1.5.0", "whocalls": "^0.0.3", "whatfrees": "https://pkg.pr.new/words-with-agents/whatfrees/whatfrees@aeda0f57149e84b3edf4f543e20023c92f72b52e", "yaml": "2.9.1" },
+  "dependencies": { "@agntn/sessions": "0.2.0", "fleetlink": "0.0.1", "@jitl/quickjs-ng-wasmfile-release-sync": "0.32.0", "@valibot/to-json-schema": "1.8.0", "acorn": "8.19.0", "evlog": "2.37.1", "fleethosts": "0.4.0", "quickjs-emscripten-core": "0.32.0", "skillrc": "https://pkg.pr.new/words-with-agents/skillrc/skillrc@8f155a15605e708a90861d68265ef2a5fc76ad4f", "smol-toml": "1.9.1", "valibot": "^1.5.0", "whoacted": "https://pkg.pr.new/words-with-agents/whoacted/whoacted@3eedfbc4e6794fbece2bea543396f7a0a6e347e9", "whocalls": "^0.0.3", "whatfrees": "https://pkg.pr.new/words-with-agents/whatfrees/whatfrees@aeda0f57149e84b3edf4f543e20023c92f72b52e", "yaml": "2.9.1" },
   "exports": {
     ".": { "types": "./src/sdk.d.mts", "import": "./src/sdk.mjs" }
   },

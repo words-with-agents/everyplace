@@ -13,6 +13,7 @@ function fixture(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "claude-launch-"))
   const socket = join(dir, "control.sock")
   const requests: string[] = []
+  const bodies: string[] = []
   const server = createServer()
   t.after(() => {
     server.close()
@@ -21,7 +22,8 @@ function fixture(t: TestContext) {
   async function listen(reply: (res: ServerResponse) => void) {
     server.on("request", (req, res) => {
       requests.push(`${req.method} ${req.url}`)
-      req.resume()
+      let body = ""
+      req.on("data", chunk => { body += chunk }).on("end", () => bodies.push(body))
       reply(res)
     })
     server.listen(socket)
@@ -36,7 +38,7 @@ function fixture(t: TestContext) {
   mkdirSync(env.PATH)
   writeFileSync(join(env.PATH, "claude"), '#!/bin/sh\necho "$@" >> "$CLAUDE_CONFIG_DIR/launches"\n', { mode: 0o700 })
   const launch = () => promisify(execFile)(process.execPath, [launcher, ...args], { env, timeout: 30_000 })
-  return { dir, home, socket, requests, listen, env, args, launch }
+  return { dir, home, socket, requests, bodies, launcher, listen, env, args, launch }
 }
 
 test("the automatic launcher waits past five seconds and sends the prompt once", async t => {
@@ -168,4 +170,19 @@ fail()
     { event: "limited", registration },
     { event: "limited", registration, reset, rateLimitType: "seven_day" },
   ])
+})
+
+test("the launcher forwards the actor and hints raw and keeps the actor in Claude's environment", async t => {
+  const { home, bodies, launcher, env, listen } = fixture(t)
+  writeFileSync(join(env.PATH, "claude"), '#!/bin/sh\necho "$WHOACTED_ACTOR" >> "$CLAUDE_CONFIG_DIR/actors"\n', { mode: 0o700 })
+  await listen(res => res.end(JSON.stringify({ name: "studio", registration: "test" })))
+  const run = (extra: Record<string, string>) => promisify(execFile)(process.execPath, [launcher, "-p", "hi"], { env: { ...env, ...extra }, timeout: 30_000 })
+  await run({ WHOACTED_ACTOR: "kind=service; origin=babysitter", CI: "1" })
+  await run({})
+  await run({ WHOACTED_ACTOR: "x".repeat(257) })
+  const sent = bodies.map(body => JSON.parse(body))
+  assert.deepEqual([sent[0].actor, sent[0].hints], ["kind=service; origin=babysitter", { ci: true, terminal: false, stream: false }])
+  assert.deepEqual([sent[1].actor, sent[1].hints.ci], [undefined, false])
+  assert.equal(sent[2].actor, undefined)
+  assert.equal(readFileSync(join(home, "actors"), "utf8").split("\n")[0], "kind=service; origin=babysitter")
 })

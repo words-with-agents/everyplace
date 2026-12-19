@@ -1,4 +1,5 @@
 import { jwtVerify } from "jose"
+import { ACTOR_HEADER } from "whoacted"
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto"
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http"
 import { Readable } from "node:stream"
@@ -8,6 +9,7 @@ import { readMessagesStream, writeMessagesStream } from "ai-protocols/messages"
 import { readResponsesStream, writeResponsesStream } from "ai-protocols/responses"
 import { translateRequest, translateResponse, translateStream, UnsupportedFeatureError, type StreamEventOf } from "ai-protocols/translate"
 import type { Route, TeleproxyConfig } from "./config.ts"
+import { actorCaller, type Caller } from "./routing.ts"
 import { anthropicDisabled, keepAliveFetch, retryAfter, usageError, type RequestBody } from "./pool.ts"
 import { upgradeResponses } from "./websocket.ts"
 import { codexResponseHeaders, turnStateHeader } from "./continuations.ts"
@@ -19,7 +21,7 @@ export type { Route, TeleproxyConfig } from "./config.ts"
 
 type Endpoint = keyof typeof endpoints
 type SelectUpstream = ReturnType<typeof createUpstreamRouter>
-type RequestInfo = { actions?: { repositoryId: string, runId: string }, path: Endpoint | "-", route: Route, client: string, bytes?: number, streamFailed?: boolean, replyTail?: string, delivered?: boolean }
+type RequestInfo = { caller?: Caller, actions?: { repositoryId: string, runId: string }, path: Endpoint | "-", route: Route, client: string, bytes?: number, streamFailed?: boolean, replyTail?: string, delivered?: boolean }
 
 export interface TokenCounts {
   input: number
@@ -143,7 +145,7 @@ export function createTeleproxy(
       const headers = nativeHeaders(config, req, path)
       if (config.pool) {
         const pool = config.pool
-        const account = await pool.select({}, headers)
+        const account = await pool.select({}, headers, undefined, codexCaller(req))
         if (!account) {
           const pinned = pool.pinnedLimit({}, headers)
           if (pinned) return finish(429, pinned, pool.pinnedUsageError(pinned))
@@ -188,6 +190,11 @@ function validateOrigin(req: IncomingMessage): void {
 function validateClient(req: IncomingMessage, tokenDigests: Buffer[]): void {
   validateOrigin(req)
   if (!authorized(req, tokenDigests)) throw new HttpError(401, "authentication_error", "invalid client token: the request carried no token or a wrong one. Send the TELEPROXY_CLIENT_TOKEN of this Teleproxy service as `Authorization: Bearer <token>` or `x-api-key`.")
+}
+
+// The Whoacted-Actor header is read here and never forwarded: only the names in `codexRequestHeaders` are.
+function codexCaller(req: IncomingMessage): Caller | undefined {
+  return actorCaller(req.headers[ACTOR_HEADER.toLowerCase()]) ?? (req.headers.originator === "codex_exec" ? { kind: "automated", source: "exec" } : undefined)
 }
 
 function nativeHeaders(config: TeleproxyConfig, req: IncomingMessage, endpoint: Endpoint) {
@@ -238,6 +245,7 @@ async function handle(
     validateClient(req, tokenDigests)
     const { originator } = req.headers
     if (typeof originator === "string" && /^[\w.-]{1,64}$/.test(originator)) entry.client = originator
+    entry.caller = codexCaller(req)
   }
   const url = new URL(req.url ?? "/", "http://pilot")
   if (!Object.hasOwn(endpoints, url.pathname)) throw new HttpError(404, "not_found_error", "path not allowed")
@@ -331,7 +339,7 @@ async function passthrough(
   body: RequestBody,
   entry: RequestInfo,
 ): Promise<void> {
-  const upstream = await send(config, selectUpstream, http, res, endpoint, search, headers, body)
+  const upstream = await send(config, selectUpstream, http, res, endpoint, search, headers, body, entry.caller)
   body = undefined
   const allowed = endpoint === "/v1/responses" ? [...returnedResponseHeaders, ...codexResponseHeaders] : returnedResponseHeaders
   res.writeHead(upstream.status, returned(upstream.headers, allowed))
@@ -485,6 +493,7 @@ async function send(
   search: URLSearchParams,
   headers: Headers,
   body: RequestBody,
+  caller?: Caller,
 ): Promise<Response> {
   const controller = new AbortController()
   let timedOut = false
@@ -499,7 +508,7 @@ async function send(
   let upstream: Response
   try {
     if (config.pool) {
-      upstream = await config.pool.request(endpoint, search, headers, body, controller.signal)
+      upstream = await config.pool.request(endpoint, search, headers, body, controller.signal, caller)
     } else {
       const { target, onTurnState } = await selectUpstream(endpoint, headers)
       target.search = search.toString()

@@ -240,8 +240,8 @@ importers:
         specifier: https://pkg.pr.new/words-with-agents/whatfrees/whatfrees@aeda0f57149e84b3edf4f543e20023c92f72b52e
         version: https://pkg.pr.new/words-with-agents/whatfrees/whatfrees@aeda0f57149e84b3edf4f543e20023c92f72b52e
       whoacted:
-        specifier: 0.1.0
-        version: 0.1.0
+        specifier: https://pkg.pr.new/words-with-agents/whoacted/whoacted@3eedfbc4e6794fbece2bea543396f7a0a6e347e9
+        version: https://pkg.pr.new/words-with-agents/whoacted/whoacted@3eedfbc4e6794fbece2bea543396f7a0a6e347e9
       whocalls:
         specifier: ^0.0.3
         version: 0.0.3
@@ -400,6 +400,9 @@ importers:
       jose:
         specifier: 6.3.1
         version: 6.3.1
+      whoacted:
+        specifier: https://pkg.pr.new/words-with-agents/whoacted/whoacted@3eedfbc4e6794fbece2bea543396f7a0a6e347e9
+        version: https://pkg.pr.new/words-with-agents/whoacted/whoacted@3eedfbc4e6794fbece2bea543396f7a0a6e347e9
     devDependencies:
       '@types/node':
         specifier: 24.19.5
@@ -6548,6 +6551,10 @@ packages:
   whoacted@0.1.0:
     resolution: {integrity: sha512-I85lCkGKw8UWkvagBrEKMa/7EvGFtuvFqzpsf84I1d7INTW3O8J0nKfvSi4iKzz0H11qSo9cSVX4++UG5zh+Ww==}
 
+  whoacted@https://pkg.pr.new/words-with-agents/whoacted/whoacted@3eedfbc4e6794fbece2bea543396f7a0a6e347e9:
+    resolution: {integrity: sha512-bw5VR4mKH0n3ua19S28FaI0uTS3idmoz4xV7GvZ5XSDHDb0Qj8zEOaa0hQwrsk8O+eiWgi67jvRqpZ8JzuRu5A==, tarball: https://pkg.pr.new/words-with-agents/whoacted/whoacted@3eedfbc4e6794fbece2bea543396f7a0a6e347e9}
+    version: 0.1.1
+
   whocalls@0.0.3:
     resolution: {integrity: sha512-LfcKQmGPLKJARxhe2v1hjiaSIBm1RGlynzQI9ek8vU4qSZX5+pNq+DU7GLZvkOWj5PqnYm5MCIM1j2aX3ZdCHg==}
     engines: {node: '>=22.12.0'}
@@ -12676,6 +12683,8 @@ snapshots:
       isexe: 2.0.0
 
   whoacted@0.1.0: {}
+
+  whoacted@https://pkg.pr.new/words-with-agents/whoacted/whoacted@3eedfbc4e6794fbece2bea543396f7a0a6e347e9: {}
 
   whocalls@0.0.3:
     dependencies:

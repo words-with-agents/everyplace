@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto"
+import { readActor } from "whoacted"
 import { fallbackModels, modelFamily, type ClaudeModel } from "./claude-fallback.ts"
 
 export { modelFamily }
@@ -18,6 +19,12 @@ export type Candidate = Limits & {
   checked?: number
 }
 export type Caller = { kind: "interactive" | "automated", source?: string }
+
+// A `WHOACTED_ACTOR` value or `Whoacted-Actor` header is an unverified claim. Only a service counts as automated; anything else stays interactive.
+export function actorCaller(value: unknown): Caller | undefined {
+  const actor = readActor(value)
+  return actor?.kind === "service" ? { kind: "automated", source: actor.origin } : undefined
+}
 
 const bucket = 6 * 3600_000
 
@@ -85,6 +92,15 @@ export class Router {
     this.pending.set(id, { count: (this.pending.get(id)?.count ?? 0) + 1, at: now })
   }
 
+  private effective(account: Candidate, left: number) {
+    return left - this.placed(account) * this.sessionCost
+  }
+
+  // The accounts a new interactive session can take without eating into the reserve.
+  roomy<T extends Candidate>(accounts: T[], model: string, now: number) {
+    return accounts.filter(a => a.blockedUntil <= now && this.effective(a, remaining(a, now, model).left) > this.reserve)
+  }
+
   private placed(account: Candidate) {
     const entry = this.pending.get(account.id)
     if (entry && (account.checked ?? 0) > entry.at) this.pending.delete(account.id)
@@ -101,7 +117,7 @@ export class Router {
     const eligible = accounts.filter(a => a.provider === provider && a.blockedUntil <= now)
       .map(a => ({ account: a, ...remaining(a, now, model) })).filter(a => a.left > 0)
       .map(a => {
-        const effective = a.left - this.placed(a.account) * this.sessionCost
+        const effective = this.effective(a.account, a.left)
         const tier = !opts.fresh ? 0 : automated ? Number(a.left > this.reserve) : Number(effective <= this.reserve)
         return { ...a, tier, slot: Number.isFinite(a.deadline) ? Math.floor((a.deadline - now) / bucket) : Number.MAX_SAFE_INTEGER }
       })
@@ -111,7 +127,7 @@ export class Router {
     if (!best) return
     if (!hit) {
       const rule = eligible.some(a => a.tier !== best.tier) ? "reserve" : eligible.some(a => a.slot !== best.slot) ? "deadline" : "balance"
-      this.log?.(JSON.stringify({ event: "route", provider, rule, caller: opts.caller?.kind ?? "interactive", fresh: !!opts.fresh }))
+      this.log?.(JSON.stringify({ event: "route", provider, rule, caller: opts.caller?.kind ?? "interactive", source: opts.caller?.source, fresh: !!opts.fresh }))
     }
     const account = best.account
     account.lastUsed = now
