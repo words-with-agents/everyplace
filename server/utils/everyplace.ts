@@ -4,7 +4,7 @@ import { deviceRules } from "../../shared/model-settings.ts"
 import { and, asc, eq, exists, gt, inArray, isNull, sql } from "drizzle-orm"
 import type { SQLiteAsyncDatabase } from "drizzle-orm/sqlite-core"
 import type { InferOutput } from "valibot"
-import type { AgentFiles, BundlePeer, MachineBody, ModelEdit, MachineTarget, TargetDefault, SyncBody, TailscaleBody, WorkspaceSettings } from "./everyplace-schemas.ts"
+import type { AgentFiles, BundlePeer, MachineBody, ModelEdit, MachineTarget, SkillProjects, TargetDefault, SyncBody, TailscaleBody, WorkspaceSettings } from "./everyplace-schemas.ts"
 import { HTTPError } from "h3"
 import { agentIds, skillAgents, type SkillAgent } from "../../shared/agents.ts"
 import { readPreference, readPreferenceComputer, readPreferenceName, verifiedReads } from "../../shared/read-preference.ts"
@@ -43,6 +43,8 @@ export interface Item {
   managed?: boolean
   shared?: boolean
   targetDefaults?: Partial<Record<SkillAgent, boolean>>
+  /** `owner/repo` remotes a skill is limited to; absent means every project. */
+  projects?: string[]
   optIn?: boolean
   name: string
   body: string
@@ -261,6 +263,16 @@ export async function setTargetDefault(db: Db, userId: string, workspaceId: stri
     targetDefaults: sql`json_set(coalesce(target_defaults, '{}'), ${"$." + agent}, json(${JSON.stringify(enabled)}))`,
   }).where(and(match, sql`(SELECT count(*) FROM loadout_items WHERE ${match}) = ${itemIds.length}`)).returning({ id: everyplaceItems.id })
   if (!changed.length) throw notFound()
+  return workspaceRevision(db, userId, workspaceId)
+}
+
+export async function setSkillProjects(db: Db, userId: string, workspaceId: string, { itemId, projects }: InferOutput<typeof SkillProjects>) {
+  await ownWorkspace(db, userId, workspaceId)
+  const [changed] = await db.update(everyplaceItems)
+    .set({ projects: projects.length ? [...new Set(projects.map(project => project.toLowerCase()))].sort() : null })
+    .where(and(eq(everyplaceItems.id, itemId), eq(everyplaceItems.workspaceId, workspaceId), eq(everyplaceItems.kind, "skill")))
+    .returning({ id: everyplaceItems.id })
+  if (!changed) throw notFound()
   return workspaceRevision(db, userId, workspaceId)
 }
 
@@ -633,6 +645,7 @@ function toItem(row: typeof everyplaceItems.$inferSelect): Item {
     ...(row.files && { files: row.files, managed: true }),
     ...(row.grantId && { shared: true }),
     ...(row.optIn && { optIn: true }),
+    ...(row.projects?.length && { projects: row.projects }),
   }
 }
 

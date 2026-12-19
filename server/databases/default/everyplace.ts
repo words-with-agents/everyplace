@@ -63,6 +63,8 @@ export const everyplaceItems = sqliteTable(
     grantId: text("grant_id").unique().references((): AnySQLiteColumn => skillGrants.id, { onDelete: "cascade" }),
     following: integer("following", { mode: "boolean" }).notNull().default(false),
     targetDefaults: text("target_defaults", { mode: "json" }).$type<Partial<Record<SkillAgent, boolean>>>(),
+    /** Git remotes (`owner/repo`) a skill is limited to. Empty or null means every project. */
+    projects: text("projects", { mode: "json" }).$type<string[]>(),
     optIn: integer("opt_in", { mode: "boolean" }).notNull().default(false),
     readPreference: text("read_preference", { mode: "json" }).$type<ReadPreferenceSelection>(),
     source: text("source").notNull().default(""),

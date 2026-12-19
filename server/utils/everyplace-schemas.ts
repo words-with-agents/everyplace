@@ -81,6 +81,12 @@ export const TargetDefault = v.strictObject({
   agent: v.picklist(["codex", "claude"]),
   enabled: v.boolean(),
 })
+/** A git remote as `owner/repo`. The computer, not the website, decides which folder that is. */
+export const ProjectSlug = v.pipe(v.string(), v.toLowerCase(), v.regex(/^[a-z0-9_.-]+\/[a-z0-9_.-]+$/, "Use owner/repo."), v.maxLength(140))
+export const SkillProjects = v.strictObject({
+  itemId: Id("it_"),
+  projects: v.pipe(v.array(ProjectSlug), v.maxLength(50)),
+})
 export const MachineTarget = v.strictObject({ ...SkillTargetBody.entries, enabled: v.nullable(v.boolean()) })
 const Count = v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(1_000_000))
 const Size = v.pipe(v.number(), v.integer(), v.minValue(0))

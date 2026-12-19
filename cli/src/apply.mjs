@@ -5,6 +5,7 @@ import { linkOnPath } from "skillrc/io"
 import { AGENTS, writeGlobalInstructions } from "./agent-files.mjs"
 import { adoptableTarget, regularFile, skillDestinations, hash, manifestFile, lexists, readLink, SKILL_NAME, writeFile } from "./files.mjs"
 import { releaseFiles } from "./skill-files.mjs"
+import { projectSkillDirs, remoteSlug } from "./projects.mjs"
 import { attachmentDigest, isDependencyDirectory, isTrackedDependency, sidecarFiles } from "./sidecars.mjs"
 
 const FILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
@@ -114,7 +115,7 @@ export function plan(items, enabled = () => true) {
  * folders (another manager's) is replaced and recorded in `adoptedFile`. `env` holds the variables
  * that move agents' folders, such as `CLAUDE_CONFIG_DIR`; without it every agent is in its default folder.
  */
-export function apply({ items, skillsOnly, store, home, env = {}, project, sidecars, adopt = [], adoptedFile }) {
+export function apply({ items, skillsOnly, store, home, env = {}, project, skillProjects = [], sidecars, adopt = [], adoptedFile }) {
   const manifestPath = manifestFile(store)
   const rawManifest = readOrNull(manifestPath)
   const manifest = JSON.parse(rawManifest ?? '{"files":{},"links":{}}')
@@ -203,15 +204,28 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
       }
     }
   }
-  const links = destinations.flatMap(([agent, dir]) =>
-    skills.flatMap(name => {
-      if (off(name, agent)) return []
-      const link = join(dir, name)
-      const target = join(store, "skills", name)
-      if (linkable.has(name)) return [[link, target]]
-      return keepLinks.has(name) && manifest.links[link] === target && lexists(link) ? [[link, target]] : []
-    }),
-  )
+  // A skill limited to projects links only into those folders this computer has open, never into the user's own.
+  const limits = new Map(items.filter(item => item.kind === "skill" && item.projects?.length).map(item => [item.name, item.projects]))
+  const localProjects = skillProjects.map(dir => [dir, remoteSlug(dir)])
+  const reaches = (name, link, target) => linkable.has(name) || (keepLinks.has(name) && manifest.links[link] === target && lexists(link))
+  const links = [
+    ...destinations.flatMap(([agent, dir]) =>
+      skills.flatMap(name => {
+        const link = join(dir, name)
+        const target = join(store, "skills", name)
+        return limits.has(name) || off(name, agent) || !reaches(name, link, target) ? [] : [[link, target]]
+      }),
+    ),
+    ...localProjects.flatMap(([dir, slug]) =>
+      Object.entries(projectSkillDirs).flatMap(([agent, folder]) =>
+        skills.flatMap(name => {
+          const link = join(dir, folder, name)
+          const target = join(store, "skills", name)
+          return limits.get(name)?.includes(slug) && !off(name, agent) && reaches(name, link, target) ? [[link, target, true]] : []
+        }),
+      ),
+    ),
+  ]
   const instructions = items.filter(item => item.kind === "instruction" && !item.optIn && files.has(`instructions/${item.name}`)).map(item => item.body)
   // Each agent's global file gets the instructions turned on for it on this computer.
   const texts = Object.fromEntries(Object.keys(AGENTS).map(agent => [agent, items
