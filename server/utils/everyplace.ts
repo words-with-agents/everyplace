@@ -4,7 +4,7 @@ import { deviceRules } from "../../shared/model-settings.ts"
 import { and, asc, eq, exists, gt, inArray, isNull, sql } from "drizzle-orm"
 import type { SQLiteAsyncDatabase } from "drizzle-orm/sqlite-core"
 import type { InferOutput } from "valibot"
-import type { AgentFiles, BundlePeer, MachineBody, ModelEdit, MachineTarget, TargetDefault, SyncBody, TailscaleBody, WorkspaceSettings } from "./everyplace-schemas.ts"
+import type { AgentFiles, BundlePeer, BundleTicket, MachineBody, ModelEdit, MachineTarget, TargetDefault, SyncBody, TailscaleBody, WorkspaceSettings } from "./everyplace-schemas.ts"
 import { HTTPError } from "h3"
 import { agentIds, skillAgents, type SkillAgent } from "../../shared/agents.ts"
 import { readPreference, readPreferenceComputer, readPreferenceName, verifiedReads } from "../../shared/read-preference.ts"
@@ -945,17 +945,33 @@ export async function reportTailscale(db: Db, machineId: string, report: InferOu
   return { shared: !!updated }
 }
 
-export async function verifyBundlePeer(db: Db, source: Pick<DeviceMachine, "id" | "workspaceId">, request: InferOutput<typeof BundlePeer>) {
+const BUNDLE_TICKET_MS = 120_000
+
+async function bundleTicketKey(secret: string, usage: KeyUsage) {
+  return crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, [usage])
+}
+
+const bundleTicketMessage = (source: string, target: string, revision: string, expires: number) =>
+  new TextEncoder().encode(["bundle-ticket", source, target, revision, expires].join(":"))
+
+/** Signs a short-lived ticket that lets the receiving computer prove itself to the source computer. */
+export async function issueBundleTicket(db: Db, target: Pick<DeviceMachine, "id" | "workspaceId">, request: InferOutput<typeof BundleTicket>, secret: string) {
+  const { source, revision } = request
+  const [peer] = await db.select({ id: everyplaceMachines.id }).from(everyplaceMachines)
+    .where(and(eq(everyplaceMachines.id, source), eq(everyplaceMachines.workspaceId, target.workspaceId)))
+  if (!peer || source === target.id) throw new HTTPError({ status: 404, message: "No computer with that id." })
+  const expires = Date.now() + BUNDLE_TICKET_MS
+  const proof = await crypto.subtle.sign("HMAC", await bundleTicketKey(secret, "sign"), bundleTicketMessage(source, target.id, revision, expires))
+  return { machineId: target.id, revision, expires, proof: Buffer.from(proof).toString("hex") }
+}
+
+export async function verifyBundlePeer(db: Db, source: Pick<DeviceMachine, "id" | "workspaceId">, request: InferOutput<typeof BundlePeer>, secret: string) {
   const { machineId, expires, revision, proof } = request
-  const [peer] = await db.select({ key: everyplaceMachines.tokenHash }).from(everyplaceMachines)
+  const [peer] = await db.select({ id: everyplaceMachines.id }).from(everyplaceMachines)
     .where(and(eq(everyplaceMachines.id, machineId), eq(everyplaceMachines.workspaceId, source.workspaceId)))
   const now = Date.now()
-  if (peer && expires > now && expires <= now + 120_000 && machineId !== source.id) {
-    const encode = (s: string) => new TextEncoder().encode(s)
-    const key = await crypto.subtle.importKey("raw", encode(peer.key), { name: "HMAC", hash: "SHA-256" }, false, ["verify"])
-    const message = encode(["bundle", source.id, machineId, revision, expires].join(":"))
-    if (await crypto.subtle.verify("HMAC", key, Buffer.from(proof, "hex"), message))
-      return { machineId, source: source.id }
-  }
+  if (peer && expires > now && expires <= now + BUNDLE_TICKET_MS && machineId !== source.id
+    && await crypto.subtle.verify("HMAC", await bundleTicketKey(secret, "verify"), Buffer.from(proof, "hex"), bundleTicketMessage(source.id, machineId, revision, expires)))
+    return { machineId, source: source.id }
   throw new HTTPError({ status: 403, message: "The receiving computer could not be verified." })
 }

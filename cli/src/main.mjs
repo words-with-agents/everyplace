@@ -1088,7 +1088,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
           applied = since = await syncOnce({ config, where, since, applied, log, env, jobs: values.jobs, tailscale: values.tailscale, shareAgentFiles: values["share-agent-files"], adopt, watchCache, hooks: values.watch ? takeHooks : undefined })
           if (!restoringBundles && existsSync(join(where.data, "private/bundle-requests"))) {
             restoringBundles = import("./bundle-transfer.mjs")
-              .then(({ retryBundles }) => retryBundles(where, config, log, restoreController.signal, bundleBackoff))
+              .then(({ retryBundles }) => retryBundles(where, config, { log, post }, restoreController.signal, bundleBackoff))
               .catch(() => log("Could not retry private bundle restores."))
               .finally(() => { restoringBundles = undefined })
             if (!values.watch) await restoringBundles
