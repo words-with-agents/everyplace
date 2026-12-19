@@ -75,8 +75,9 @@ export default [
     description: "Create an organization for sharing skills with teammates.",
     input: OrganizationBody, cli: { positional: ["slug"] },
     async run({ slug }, { app }) {
-      const { db, user } = await session(app)
-      return createOrganization(db, user.id, slug)
+      const { user, event } = await session(app)
+      const { useAuth } = await import("vite-hub/auth/server")
+      return createOrganization(useAuth(event).api, user.id, slug)
     },
     report: (_, { slug }) => `Created the organization ${slug}.`,
   }),
