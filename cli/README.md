@@ -58,6 +58,10 @@ Some tools can overwrite or delete, and declare `destructiveHint: true` or no hi
 
 Use `search` to find paths marked with `method: "write"`, and read the schema and required values in the same entry. Call `write` with that path and one input. Scripts and prompts cannot invoke the write. If the result is uncertain, read back the current state before retrying.
 
+## Sessions over link
+
+Agent sessions are never uploaded. `everyplace sync --watch` serves them live to paired devices over `everyplace link`, on by default. Switch it with `everyplace link off` and `everyplace link on`. `everyplace ask` keeps its question in a local file that paired devices answer over the same link.
+
 ## Search private project history
 
 ```sh
