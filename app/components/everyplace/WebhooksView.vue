@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { formatTimeAgo } from "@vueuse/core"
 import type { WorkspaceDetail } from "../Workspace.vue"
+import LoadError from "./LoadError.vue"
 import PageHeader from "./PageHeader.vue"
 import RunSettings from "./RunSettings.vue"
 import { deliveryFailed, deliveryStatus, type Delivery } from "../../utils/deliveries"
@@ -13,7 +14,7 @@ type Hook = {
 
 const props = defineProps<{ workspace: WorkspaceDetail }>()
 const base = computed(() => `/api/workspaces/${props.workspace.id}/webhooks`)
-const { data, error, refresh } = await useFetch<{ webhooks: Hook[]; deliveries: Delivery[] }>(base, { deep: false })
+const { data, error, status, refresh } = await useFetch<{ webhooks: Hook[]; deliveries: Delivery[] }>(base, { deep: false })
 const toast = useToast()
 const hooks = computed(() => data.value?.webhooks ?? [])
 const names = computed(() => new Map(props.workspace.machines.map(m => [m.id, m.name])))
@@ -78,7 +79,7 @@ const runsOn = (hook: Hook) => hook.machineId ? names.value.get(hook.machineId) 
       <UiButton v-if="workspace.machines.length" icon="i-lucide-plus" label="New webhook" @click="creating = true; created = undefined" />
     </PageHeader>
 
-    <p v-if="error" class="text-error" role="alert">Couldn’t load webhooks. Reload to try again.</p>
+    <LoadError v-if="error" title="Couldn’t load webhooks" :loading="status === 'pending'" @retry="refresh()" />
     <p v-if="failure" class="text-error" role="alert">{{ failure }}</p>
 
     <section v-if="created" class="flex flex-col gap-3 rounded-lg border border-default p-4" aria-labelledby="webhook-url">
