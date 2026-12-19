@@ -784,7 +784,7 @@ export class Pool {
     return { target, headers }
   }
 
-  async request(endpoint: string, query: URLSearchParams, input: Headers, body: RequestBody, signal: AbortSignal) {
+  async request(endpoint: string, query: URLSearchParams, input: Headers, body: RequestBody, signal: AbortSignal, caller?: Caller) {
     if (endpoint === "/v1/messages" || endpoint === "/v1/messages/count_tokens") {
       if (!this.#anthropicKey) return Response.json({
         type: "error", error: { type: "permission_error", message: anthropicDisabled },
@@ -820,7 +820,7 @@ export class Pool {
     const continuation = payload.previous_response_id || input.has(turnStateHeader) || this.#webSocketOwner(input)
     try {
       for (;;) {
-        const account = await this.select(payload, input, excluded)
+        const account = await this.select(payload, input, excluded, caller)
         if (!account) {
           if (drains.length) await Promise.allSettled(drains)
           const pinned = this.pinnedLimit(payload, input)
