@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import type { ComputerSession } from "../../../shared/computer-activity"
+import type { ComputerLink } from "../../utils/link-sessions"
 import { shortDay, utcDay, windowDays, type UsageRange } from "../../../shared/usage-view"
 import type { Machine, WorkspaceDetail } from "../Workspace.vue"
 import { agentName, sessionDay, sessionStates as states, sessionTitle as title, sessionTrack } from "../../utils/computer-sessions"
-import ComputerActivitySharing from "./ComputerActivitySharing.vue"
+import ComputerLinkNote from "./ComputerLinkNote.vue"
 import ComputerCapacity from "./ComputerCapacity.vue"
 import ComputerDevice from "./ComputerDevice.vue"
 import ComputerHistory from "./ComputerHistory.vue"
@@ -12,10 +13,12 @@ const props = defineProps<{
   workspace: WorkspaceDetail
   machine: Machine | null
   sessions: ComputerSession[]
+  links: Map<string, ComputerLink>
+  answer: (machineId: string, id: string, reply: string) => Promise<void>
   tab: "overview" | "sessions" | "capacity"
   needsInput: boolean
 }>()
-const emit = defineEmits<{ sessions: []; machine: [id: string]; refresh: []; capacity: [] }>()
+const emit = defineEmits<{ sessions: []; machine: [id: string]; capacity: [] }>()
 const toast = useToast()
 const now = useClock(15_000)
 const machines = computed(() => new Map(props.workspace.machines.map(m => [m.id, m])))
@@ -94,21 +97,19 @@ function history(date = "", source = "", project = "") {
   query.value = project
   emit("sessions")
 }
+const unreachable = computed(() => (props.machine ? [props.machine] : props.workspace.machines).filter(m => props.links.get(m.id) !== "live"))
 const sending = ref(false)
 async function reply(row: ComputerSession, answer: string) {
   if (sending.value) return
   sending.value = true
   try {
-    await $fetch(`/api/workspaces/${props.workspace.id}/activity`, {
-      method: "POST", body: { machineId: row.machineId, id: row.id, answer },
-    })
+    await props.answer(row.machineId, row.id, answer)
     toast.add({ title: "Reply sent" })
     selected.value = ""
-  } catch {
-    toast.add({ title: "Couldn't send your reply", description: "Check that the question is still open.", color: "error" })
+  } catch (error) {
+    toast.add({ title: "Couldn't send your reply", description: (error as Error).message, color: "error" })
   } finally {
     sending.value = false
-    emit("refresh")
   }
 }
 </script>
@@ -206,12 +207,10 @@ async function reply(row: ComputerSession, answer: string) {
           <UiIcon name="i-lucide-chevron-right" class="text-xs text-dimmed" />
         </button>
       </template>
-      <div v-if="!visible.length" class="my-5 text-sm text-muted">
+      <ComputerLinkNote v-if="unreachable.length" class="my-5" :workspace="workspace" :machines="unreachable" :links="links" />
+      <div v-if="!visible.length && (rows.length || !unreachable.length)" class="my-5 text-sm text-muted">
         <template v-if="needsInput">{{ query || agent ? "No questions match these filters." : "No agents need input." }}</template>
-        <template v-else-if="!rows.length">
-          No sessions shared.
-          <ComputerActivitySharing :workspace="workspace" class="mt-2" />
-        </template>
+        <template v-else-if="!rows.length">No sessions.</template>
         <template v-else>{{ tab === "overview" ? "No agents running." : "No sessions match these filters." }}</template>
       </div>
       <UiButton

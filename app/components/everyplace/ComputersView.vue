@@ -1,6 +1,5 @@
 <script setup lang="ts">
-import { useDocumentVisibility, useIntervalFn, useTimeAgo } from "@vueuse/core"
-import type { ComputerSession } from "../../../shared/computer-activity"
+import { useTimeAgo } from "@vueuse/core"
 import type { TailscalePeer, WorkspaceDetail } from "../Workspace.vue"
 import { initialComputerId, online, syncStatus } from "../../utils/computer"
 import ComputerActions from "./ComputerActions.vue"
@@ -84,19 +83,7 @@ function showJobs() {
 }
 defineExpose({ pair, showJobs })
 
-const { data, error, status, refresh: refreshActivity } = useLazyFetch<{ sessions: ComputerSession[] }>(
-  `/api/workspaces/${props.workspace.id}/activity`, { server: false, deep: false },
-)
-const sessions = computed(() => {
-  const ids = new Set(props.workspace.machines.map(m => m.id))
-  return data.value?.sessions.filter(session => ids.has(session.machineId)) ?? []
-})
-const visibility = useDocumentVisibility()
-function poll() {
-  if (visibility.value === "visible" && status.value !== "pending") void refreshActivity()
-}
-watch(visibility, poll)
-useIntervalFn(poll, 5000)
+const { sessions, links, loaded, answer } = useComputerSessions(() => props.workspace.machines.map(m => m.id))
 const list = computed(() => ({ workspace: props.workspace, sessions: sessions.value, selected: machine.value?.id ?? null, needsInput: needsInput.value }))
 </script>
 
@@ -169,14 +156,10 @@ const list = computed(() => ({ workspace: props.workspace, sessions: sessions.va
                 </div>
               </div>
             </div>
-            <LoadError
-              v-if="error && tab !== 'capacity'" title="Computer activity unavailable" label="Retry activity"
-              :loading="status === 'pending'" @retry="refreshActivity()"
-            />
-            <p v-else-if="!data && tab !== 'capacity'" role="status" class="text-sm text-muted">Loading activity…</p>
+            <p v-if="!loaded && tab !== 'capacity'" role="status" class="text-sm text-muted">Loading activity…</p>
             <ComputerActivity
-              v-else :key="machine?.id" :workspace="workspace" :machine="machine" :sessions="sessions" :tab="tab" :needs-input="needsInput"
-              @machine="select" @sessions="tab = 'sessions'; needsInput = false" @capacity="tab = 'capacity'" @refresh="refreshActivity()"
+              v-else :key="machine?.id" :workspace="workspace" :machine="machine" :sessions="sessions" :links="links" :answer="answer"
+              :tab="tab" :needs-input="needsInput" @machine="select" @sessions="tab = 'sessions'; needsInput = false" @capacity="tab = 'capacity'"
             />
             <JobMap v-if="tab === 'overview'" class="mt-8" :machines="machine ? [machine] : workspace.machines" />
           </template>
