@@ -104,7 +104,7 @@ export function actionPrompt({ action, workspace, item, appId, machineId, tailsc
   const target = `${task} at ${link.href}`
   if (action === "pair") {
     const sync = workspace ? ` After confirming the profile with \`${cliPrefix(origin, archive)} status\`, offer to run \`${pairedSyncCommand(origin, workspace.id, Boolean(tailscale || peerId), archive)}\`.` : ""
-    return `${target} using \`${pairingCommand(origin, archive, { tailscale, peerId, skillsOnly })}\`. Confirm the target and let me enter a fresh one-use code only at the terminal prompt.${sync}`
+    return `${target} using \`${pairingCommand(origin, archive, { tailscale, peerId, skillsOnly })}\`. Confirm the target. Show me the approval page it prints and let me approve it in my browser. Never approve it for me.${sync}`
   }
   if (["doctor", "usage", "feedback"].includes(action)) return target
   const version = item?.id ? `Stop unless it is version ${item.version}, then ask` : "Ask"

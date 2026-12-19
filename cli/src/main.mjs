@@ -13,7 +13,7 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
 
   everyplace antigravity add --name <name> [--dry-run] -- /path/to/command [args...]  register one local MCP server
   everyplace antigravity remove --name <name> [--dry-run]       remove an unchanged server registered here
-  everyplace pair [--name <computer>] [--server <url>]          connect this computer using a code from Everyplace
+  everyplace pair [--name <computer>] [--server <url>]          connect this computer: open the page it prints and approve it
   everyplace pair --skills-only                                pair without profile connections, instructions, scripts or model settings
   everyplace pair --private-from <user@host>                   fetch missing skill files from this trusted SSH account on future syncs
   everyplace pair --tailscale [--peer <id>]                    choose an online computer you trust over SSH
@@ -198,6 +198,15 @@ const movedLimitations = {
   "--status": "limitations sharing status",
   "--pause": "limitations sharing pause",
   "--withdraw": "limitations sharing withdraw",
+}
+
+async function readStdinLine(input) {
+  const rl = createInterface({ input })
+  try {
+    for await (const line of rl) return line.trim()
+  } finally {
+    rl.close()
+  }
 }
 
 export class ApiError extends Error {
@@ -569,6 +578,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
       "skills-from": { type: "string" },
       "skill-files": { type: "boolean" },
       "skills-only": { type: "boolean" },
+      "device-code-stdin": { type: "boolean" },
       "adopt-links-from": { type: "string", multiple: true },
       server: { type: "string" },
       workspace: { type: "string" },
@@ -836,22 +846,22 @@ export async function main(argv, { env = process.env, log = console.log, input =
 
   if (command === "pair") {
     if (values.tailscale) {
-      if (arg || values.name || values.server) throw new Error("Run everyplace pair --tailscale and enter the code when asked.")
+      if (arg || values.name || values.server) throw new Error("Run everyplace pair --tailscale and choose the computer when asked.")
       const { pairPeer } = await import("./tailscale.mjs")
-      return pairPeer({ input, output, log, skillsOnly, server: HOSTED_ORIGIN, selected: values.peer, token: values.peer && readConfig(where.config)?.token })
+      return pairPeer({ input, output, log, post, skillsOnly, server: HOSTED_ORIGIN, selected: values.peer, token: values.peer && readConfig(where.config)?.token })
     }
     if (existsSync(where.config)) {
       throw new Error("Already paired. Run everyplace unpair before switching profiles.")
     }
     const server = values.server || env.EVERYPLACE_SERVER || HOSTED_ORIGIN
-    let code = arg
-    if (!code) {
-      const rl = createInterface({ input, output })
-      code = await rl.question("Pairing code from Everyplace: ")
-      rl.close()
-    }
     const name = values.name || hostname()
-    const paired = await post(server, "/api/device/pair", { code: code.trim(), name, skillsOnly })
+    if (arg) throw new Error("everyplace pair takes no code. Run it, open the page it prints and approve this computer.")
+    const { devicePair, waitForApproval } = await import("./device-pair.mjs")
+    // `pair --tailscale` on another computer started the request and sends its device code over SSH on stdin, so it
+    // never shows in a process list.
+    const paired = values["device-code-stdin"]
+      ? await waitForApproval({ server, deviceCode: await readStdinLine(input), name, skillsOnly, post })
+      : await devicePair({ server, name, skillsOnly, post, log })
     if (skillsOnly && !paired.skillsOnly) throw new Error("Server did not confirm skills-only pairing. No files synced. Remove this computer and update the server.")
     const config = { server, token: paired.token, machineId: paired.machineId, workspaceId: paired.workspaceId, workspaceName: paired.workspaceName, privateFrom }
     writeConfig(where.config, config)

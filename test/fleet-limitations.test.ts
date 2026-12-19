@@ -3,10 +3,10 @@ import { test } from "node:test"
 import { parse, safeParse } from "valibot"
 import { setAgentAccess } from "../server/utils/agent-library.ts"
 import { FleetSearch } from "../server/utils/everyplace-schemas.ts"
-import { claimPairing, createPairing, removeMachine, restrictToSkills } from "../server/utils/everyplace.ts"
+import { removeMachine, restrictToSkills } from "../server/utils/everyplace.ts"
 import { deviceLimitations, fleetLimitations, reportLimitation, saveLimitations } from "../server/utils/limitations.ts"
 import { setAgentUsageAccess } from "../server/utils/usage.ts"
-import { privateWorkspaces, testDb, testKeys } from "./helpers.ts"
+import { privateWorkspaces, testDb, testKeys, pairComputer } from "./helpers.ts"
 
 const now = Date.parse("2026-12-10T12:00Z")
 const day = "2026-12-10"
@@ -24,7 +24,7 @@ test("fleet reads expose only the selected workspace's full pairings and shared 
   const db = testDb()
   const [personal, work] = await privateWorkspaces(db, "owner")
   const id = personal!.id
-  const pair = async (name: string, workspace = id) => claimPairing(db, testKeys(db), (await createPairing(db, "owner", workspace)).code, name)
+  const pair = async (name: string, workspace = id) => pairComputer(db, "owner", workspace, name)
   const laptop = await pair("Laptop")
   const desktop = await pair("Desktop")
   const empty = await pair("Empty")

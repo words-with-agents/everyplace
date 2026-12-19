@@ -150,7 +150,7 @@ export const computerActions = sqliteTable(
   table => [primaryKey({ columns: [table.machineId, table.id] }), index("computer_actions_machine_at_idx").on(table.machineId, table.at)],
 )
 
-/** One-use pairing codes, stored as SHA-256. `usedAt` is set by the one request that claims it. */
+/** The workspace an approved device request joins, keyed by a hash of its user code. `usedAt` is set by the one claim. */
 export const everyplacePairings = sqliteTable(
   "loadout_pairings",
   {

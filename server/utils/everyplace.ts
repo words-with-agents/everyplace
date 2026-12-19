@@ -13,7 +13,7 @@ import { canUseTeleproxy } from "./access.ts"
 import { waitingDeliveries } from "./webhooks.ts"
 import { sha256 } from "./tokens.ts"
 import { machineWhere, type MachineKeys } from "./machine-keys.ts"
-import { apikey } from "../databases/default/auth.ts"
+import { apikey, deviceCode as deviceRequests } from "../databases/default/auth.ts"
 import { computerJobs, connectionInventory, everyplaceItems, everyplaceMachines, everyplacePairings, everyplaceWorkspaces, skillExclusions } from "../databases/default/everyplace.ts"
 
 // Works on D1 and local SQLite alike: no interactive transactions, so every check-and-write is one
@@ -96,7 +96,6 @@ export interface ItemInput {
 export type DeviceReport = InferOutput<typeof SyncBody>
 
 export const PAIRING_TTL_MS = 10 * 60 * 1000
-const CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
 
 const notFound = () => new HTTPError({ status: 404, message: "No profile with that id." })
 
@@ -644,16 +643,6 @@ export async function deleteItem(db: Db, userId: string, workspaceId: string, it
   return { ok: true as const }
 }
 
-/** A code shown once, as `ABCD-EFGH`. Only its hash is stored. */
-export async function createPairing(db: Db, userId: string, workspaceId: string, skillsOnly = false) {
-  await ownWorkspace(db, userId, workspaceId)
-  const bytes = crypto.getRandomValues(new Uint8Array(8))
-  const raw = Array.from(bytes, (b) => CODE_ALPHABET[b % CODE_ALPHABET.length]).join("")
-  const expiresAt = Date.now() + PAIRING_TTL_MS
-  await db.insert(everyplacePairings).values({ codeHash: await sha256(raw), workspaceId, expiresAt, skillsOnly })
-  return { code: `${raw.slice(0, 4)}-${raw.slice(4)}`, expiresAt, skillsOnly }
-}
-
 export async function setPrimary(db: Db, userId: string, workspaceId: string, machineId: string | null, previous: string | null) {
   await ownWorkspace(db, userId, workspaceId)
   const current = everyplaceWorkspaces.primaryMachineId
@@ -699,32 +688,65 @@ export async function deleteMachine(db: Db, where: SQL | undefined) {
   return deleted
 }
 
-/** Claims a pairing code once and returns the machine's token. The token is never shown again. */
-export async function claimPairing(db: Db, keys: MachineKeys, code: string, name: string, restrict = false) {
-  const now = Date.now()
-  const [pairing] = await db
-    .update(everyplacePairings)
-    .set({ usedAt: now })
-    .where(and(eq(everyplacePairings.codeHash, await sha256(normalizeCode(code))), isNull(everyplacePairings.usedAt), gt(everyplacePairings.expiresAt, now)))
-    .returning()
-  if (!pairing) throw new HTTPError({ status: 400, message: "That code is wrong, used or expired. Make a new one in Everyplace." })
+/** Mints the computer's key, owned by the workspace owner. The token is never shown again. */
+async function registerMachine(db: Db, keys: MachineKeys, workspaceId: string, name: string, skillsOnly: boolean, now: number) {
   const [workspace] = await db.select({ name: everyplaceWorkspaces.name, userId: everyplaceWorkspaces.userId })
-    .from(everyplaceWorkspaces).where(eq(everyplaceWorkspaces.id, pairing.workspaceId))
+    .from(everyplaceWorkspaces).where(eq(everyplaceWorkspaces.id, workspaceId))
   const machineId = newId("mc_")
-  const skillsOnly = pairing.skillsOnly || restrict
   const { id: keyId, key: token } = await keys.createApiKey({
-    body: { userId: workspace!.userId, prefix: "lo_", metadata: { machineId, workspaceId: pairing.workspaceId } },
+    body: { userId: workspace!.userId, prefix: "lo_", metadata: { machineId, workspaceId } },
   })
   await db.insert(everyplaceMachines).values({
     skillsOnly,
     id: machineId,
-    workspaceId: pairing.workspaceId,
+    workspaceId,
     name,
     tokenHash: keyId,
     lastSeen: now,
     createdAt: now,
   })
-  return { token, machineId, skillsOnly, workspaceId: pairing.workspaceId, workspaceName: workspace!.name }
+  return { token, machineId, skillsOnly, workspaceId, workspaceName: workspace!.name }
+}
+
+const deviceBinding = async (userCode: string) => sha256("device:" + normalizeCode(userCode))
+
+/**
+ * Remembers which workspace the computer showing `userCode` joins, once a person approved it. Better Auth keeps the
+ * approval itself, so nothing here is a session for the CLI to hold.
+ */
+export async function bindDevice(db: Db, userId: string, workspaceId: string, userCode: string, skillsOnly = false) {
+  await ownWorkspace(db, userId, workspaceId)
+  const codeHash = await deviceBinding(userCode)
+  await db.delete(everyplacePairings).where(eq(everyplacePairings.codeHash, codeHash))
+  await db.insert(everyplacePairings).values({ codeHash, workspaceId, skillsOnly, expiresAt: Date.now() + PAIRING_TTL_MS })
+}
+
+/**
+ * `everyplace pair` asks here with the device code Better Auth gave it. Waiting returns `{ pending: true }`; once a
+ * person approved it, the computer gets its token, once. A denied or expired code is gone.
+ */
+export async function claimDevice(db: Db, keys: MachineKeys, deviceCode: string, name: string, restrict = false) {
+  const now = Date.now()
+  const [request] = await db.select().from(deviceRequests).where(eq(deviceRequests.deviceCode, deviceCode))
+  if (!request) throw new HTTPError({ status: 400, message: "That pairing request is unknown. Run everyplace pair again." })
+  if (request.expiresAt.getTime() <= now) {
+    await db.delete(deviceRequests).where(eq(deviceRequests.id, request.id))
+    throw new HTTPError({ status: 410, message: "Nobody approved this computer in time. Run everyplace pair again." })
+  }
+  if (request.status === "denied") {
+    await db.delete(deviceRequests).where(eq(deviceRequests.id, request.id))
+    throw new HTTPError({ status: 403, message: "This computer was not approved." })
+  }
+  if (request.status !== "approved") return { pending: true as const }
+  const [pairing] = await db
+    .update(everyplacePairings)
+    .set({ usedAt: now })
+    .where(and(eq(everyplacePairings.codeHash, await deviceBinding(request.userCode)), isNull(everyplacePairings.usedAt), gt(everyplacePairings.expiresAt, now)))
+    .returning()
+  // The approval and the workspace choice are two writes, so an approved request may not have its workspace yet.
+  if (!pairing) return { pending: true as const }
+  await db.delete(deviceRequests).where(eq(deviceRequests.id, request.id))
+  return registerMachine(db, keys, pairing.workspaceId, name, pairing.skillsOnly || restrict, now)
 }
 
 const deviceMachineColumns = {

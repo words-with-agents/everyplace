@@ -3,13 +3,13 @@ import { createHmac } from "node:crypto"
 import { test } from "node:test"
 import { eq } from "drizzle-orm"
 import { webhookDeliveries, teleproxyReports, everyplaceWorkspaces } from "../server/databases/default/everyplace.ts"
-import { claimPairing, createPairing, deviceSync, machineFromToken, setPrimary } from "../server/utils/everyplace.ts"
+import { deviceSync, machineFromToken, setPrimary } from "../server/utils/everyplace.ts"
 import {
   claimDeliveries, createWebhook, deleteWebhook, listWebhooks, providerHasQuota, readLimited, receiveWebhook,
   reportDelivery, rotateWebhookToken, setWebhookEnabled, WebhookBody,
 } from "../server/utils/webhooks.ts"
 import * as v from "valibot"
-import { privateWorkspaces, testDb, testKeys } from "./helpers.ts"
+import { privateWorkspaces, testDb, testKeys, pairComputer } from "./helpers.ts"
 
 const runners = { t3: true, claude: true, codex: true }
 const base = { name: "Pull requests", prompt: "Review the pull request.", provider: "claudeAgent", model: "claude-sonnet-5-5", project: "everyplace" }
@@ -17,7 +17,7 @@ const base = { name: "Pull requests", prompt: "Review the pull request.", provid
 async function setup() {
   const db = testDb()
   const [ws] = await privateWorkspaces(db, "owner")
-  const pair = async (name: string) => machineFromToken(db, testKeys(db), "Bearer " + (await claimPairing(db, testKeys(db), (await createPairing(db, "owner", ws!.id)).code, name)).token)
+  const pair = async (name: string) => machineFromToken(db, testKeys(db), "Bearer " + (await pairComputer(db, "owner", ws!.id, name)).token)
   const create = async (extra: Record<string, unknown> = {}) => {
     const input = v.parse(WebhookBody, { ...base, id: ws!.id, ...extra })
     const made = await createWebhook(db, "owner", input)
@@ -171,7 +171,7 @@ test("deliveries a computer cannot run do not hide the ones it can", async () =>
 
 test("a computer that syncs skills only never gets a delivery", async () => {
   const { db, ws, create } = await setup()
-  const { token, machineId } = await claimPairing(db, testKeys(db), (await createPairing(db, "owner", ws.id, true)).code, "Shared")
+  const { token, machineId } = await pairComputer(db, "owner", ws.id, "Shared", true)
   const shared = await machineFromToken(db, testKeys(db), "Bearer " + token)
   const hook = await create()
   await receiveWebhook(db, hook.params, post({ private: true }))

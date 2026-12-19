@@ -68,12 +68,12 @@ To reuse a workflow, ask “Show me the skill you would save from this chat. Wai
 
 ## Computers
 
-Open [Computers](/computers) → **Add computer**. Install Node.js 22.20 or newer. Choose how to pair. For a personal laptop, select **Skills only** to keep profile MCP connections, instructions, scripts and model settings off the computer. Choose **Create pairing code** and copy both commands before the dialog closes. They use the Everyplace server shown in your profile.
+Open [Computers](/computers) → **Add computer**. Install Node.js 22.20 or newer. Choose how to pair. For a personal laptop, select **Skills only** to keep profile MCP connections, instructions, scripts and model settings off the computer. Copy both commands. The first prints a page to approve the computer in your browser. They use the Everyplace server shown in your profile.
 
-- **Tailscale** opens by default on the hosted app. Run the first command on a computer that already has SSH access to the one you want to add. Choose the trusted computer by number. Both need Node.js and Tailscale.
+- **Tailscale** opens by default on the hosted app. Run the first command on a computer that already has SSH access to the one you want to add. Choose the trusted computer by number, then approve it on the page the command prints. Both need Node.js and Tailscale.
 - **Manual** lets you run the first command directly on the computer you want to add. Self-hosted profiles show this command automatically.
 
-Enter the one-time code only at the terminal prompt, never in a chat. It expires in ten minutes. On the newly paired computer, leave the second command (`sync --watch`) running. It checks for changes every 30 seconds and catches up after a disconnection. For example, on the hosted service:
+Approve the computer yourself in your browser, never through an agent. The request expires in ten minutes. On the newly paired computer, leave the second command (`sync --watch`) running. It checks for changes every 30 seconds and catches up after a disconnection. For example, on the hosted service:
 
 ```sh
 npx --yes --package=https://everyplace.dev/everyplace.tgz everyplace sync --watch

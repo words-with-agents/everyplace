@@ -7,15 +7,15 @@ import { drizzle } from "drizzle-orm/node-sqlite"
 import { eq } from "drizzle-orm"
 import { apikey } from "../server/databases/default/auth.ts"
 import { everyplaceMachines } from "../server/databases/default/everyplace.ts"
-import { claimPairing, createPairing, createWorkspace, deviceSync, machineFromToken, removeMachine, type Db } from "../server/utils/everyplace.ts"
+import { createWorkspace, deviceSync, machineFromToken, removeMachine, type Db } from "../server/utils/everyplace.ts"
 import { sha256 } from "../server/utils/tokens.ts"
-import { testDb, testKeys } from "./helpers.ts"
+import { testDb, testKeys, pairComputer } from "./helpers.ts"
 
 async function paired(skillsOnly = false) {
   const db = testDb()
   const keys = testKeys(db)
   const { id } = await createWorkspace(db, "owner", "Personal")
-  const claim = await claimPairing(db, keys, (await createPairing(db, "owner", id, skillsOnly)).code, "Laptop")
+  const claim = await pairComputer(db, "owner", id, "Laptop", skillsOnly)
   return { db, keys, id, ...claim, auth: "Bearer " + claim.token }
 }
 

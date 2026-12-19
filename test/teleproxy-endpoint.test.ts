@@ -1,10 +1,10 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { safeParse } from "valibot"
-import { claimPairing, createPairing, createWorkspace, getWorkspace, setPrimary } from "../server/utils/everyplace.ts"
+import { createWorkspace, getWorkspace, setPrimary } from "../server/utils/everyplace.ts"
 import { EndpointBody, proxyEndpoint } from "../server/utils/teleproxy-endpoint.ts"
 import operations from "../server/operations/everyplace.ts"
-import { testDb, testKeys } from "./helpers.ts"
+import { testDb, pairComputer } from "./helpers.ts"
 
 const endpoint = { hostname: "models.example.org", address: "203.0.113.4" }
 
@@ -22,7 +22,7 @@ test("only subdomains and literal DNS targets belong in the plan", () => {
 test("direct DNS stays bound to its primary and outside workspace sync", async () => {
   const db = testDb()
   const { id } = await createWorkspace(db, "owner", "Personal")
-  const pair = async (name: string) => (await claimPairing(db, testKeys(db), (await createPairing(db, "owner", id)).code, name)).machineId
+  const pair = async (name: string) => (await pairComputer(db, "owner", id, name)).machineId
   const first = await pair("One")
   const second = await pair("Two")
   const read = () => proxyEndpoint(db, "owner", id, "owner")
