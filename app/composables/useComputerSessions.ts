@@ -14,7 +14,7 @@ const REFUSALS: Record<string, string> = {
  * The sessions of this workspace's computers, read live over the link pairings of this browser
  * and listed again every 5 s while the page is visible. Nothing is kept on the server.
  */
-export function useComputerSessions(machineIds: () => string[], options: { poll?: boolean } = {}) {
+export function useComputerSessions(machineIds: () => string[]) {
   const link = useLinkMachines()
   // Which computers each pairing answered for, so a closed connection still says whose it is.
   const paired = useLocalStorage<Record<string, string[]>>("everyplace:link-computers", {})
@@ -67,12 +67,11 @@ export function useComputerSessions(machineIds: () => string[], options: { poll?
   }
 
   onMounted(() => void link.load())
-  watch([link.ready, openIds], () => void refresh(), { immediate: true })
-  if (options.poll !== false) {
-    const visibility = useDocumentVisibility()
-    useIntervalFn(() => { if (visibility.value === "visible") void refresh() }, 5000)
-    watch(visibility, () => { if (visibility.value === "visible") void refresh() })
-  }
+  // Every successful request updates lastAnsweredAt. Only changes in open IDs need a new list.
+  watch([link.ready, () => JSON.stringify(openIds.value)], () => void refresh(), { immediate: true })
+  const visibility = useDocumentVisibility()
+  useIntervalFn(() => { if (visibility.value === "visible") void refresh() }, 5000)
+  watch(visibility, () => { if (visibility.value === "visible") void refresh() })
 
   return { sessions, links, loaded, failures, refresh, answer }
 }

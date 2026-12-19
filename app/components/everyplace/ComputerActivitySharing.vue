@@ -1,13 +1,13 @@
 <script setup lang="ts">
+import type { ComputerLink } from "../../utils/link-sessions"
 import { syncCommand } from "../../utils/action-prompt"
 import type { Machine, WorkspaceDetail } from "../Workspace.vue"
 import ComputerLinkNote from "./ComputerLinkNote.vue"
 
-const props = defineProps<{ workspace: WorkspaceDetail; machine?: Machine; jobs?: boolean }>()
+const props = defineProps<{ links: Map<string, ComputerLink>; workspace: WorkspaceDetail; machine?: Machine; jobs?: boolean }>()
 const origin = useRequestURL().origin
 const archive = useRuntimeConfig().public.everyplaceCliArchive || undefined
 const command = computed(() => syncCommand("jobs", origin, props.workspace.id, archive))
-const { links } = useComputerSessions(() => props.machine ? [props.machine.id] : [], { poll: false })
 </script>
 
 <template>

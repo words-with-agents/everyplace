@@ -132,6 +132,7 @@ const list = computed(() => ({ workspace: props.workspace, sessions: sessions.va
           <ComputerSync v-else-if="tab === 'sync'" :workspace="workspace" :machine="machine" @refresh="refresh()" @machine="select" />
           <template v-else-if="tab === 'settings'">
             <ComputerSettings
+              :links="links"
               v-if="machine" :key="machine.id" :workspace="workspace" :machine="machine" :refresh="refresh"
               @edit="editing = true" @pair="pair($event, machine.name)"
             />
