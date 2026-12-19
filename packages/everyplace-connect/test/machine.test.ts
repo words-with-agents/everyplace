@@ -22,7 +22,8 @@ async function until(check: () => unknown, ms = 5000) {
 }
 
 /** The app half behind a real HTTP server, as an app would run it. `refuse` answers every request with that status. */
-async function serveApp(t: TestContext, { room, refuse }: { room?: string; refuse?: number } = {}) {
+async function serveApp(t: TestContext, { room, refuse, byeMs = 0 }: { room?: string; refuse?: number; byeMs?: number } = {}) {
+  const control = { refuse, readsAtBye: -1 }
   const store: ConnectStore = memoryStore()
   const app = createConnectApp({
     store,
@@ -36,9 +37,13 @@ async function serveApp(t: TestContext, { room, refuse }: { room?: string; refus
     for await (const chunk of req) chunks.push(chunk)
     const body = Buffer.concat(chunks).toString("utf8")
     const url = new URL(req.url!, origin)
-    if (url.pathname === `${FEED_PATH}/bye`) byes.push(JSON.parse(body || "{}"))
+    if (url.pathname === `${FEED_PATH}/bye`) {
+      byes.push(JSON.parse(body || "{}"))
+      if (control.readsAtBye < 0) control.readsAtBye = reads.length
+      await sleep(byeMs)
+    }
     if (url.pathname === FEED_PATH) reads.push(url.search)
-    if (refuse) return res.writeHead(refuse).end()
+    if (control.refuse) return res.writeHead(control.refuse).end()
     const aborted = new AbortController()
     res.on("close", () => aborted.abort())
     const request = new Request(url, { method: req.method, headers: req.headers as Record<string, string>, body: req.method === "GET" ? undefined : body, signal: aborted.signal })
@@ -56,7 +61,7 @@ async function serveApp(t: TestContext, { room, refuse }: { room?: string; refus
     server.close()
   })
   const status = async (id: string) => (await store.find(OWNER, { ids: [id] }))[0]?.status
-  return { app, store, origin, byes, reads, status }
+  return { app, store, origin, byes, reads, status, control }
 }
 
 const tokens = (origin: string, accessToken = OWNER): Tokens => ({
@@ -148,6 +153,34 @@ test("two connected apps each get their own reader and sign-in, and disconnectin
   const later = await second.app.add(comment("b2", "claude:def"))
   await until(() => sent.includes(later!.id))
   assert.equal(first.reads.length, reads)
+})
+
+test("a disconnect whose goodbye is slow does not start a second reader for the app", async (t) => {
+  const served = await serveApp(t, { byeMs: 300 })
+  const dir = tempDir(t)
+  connectState(dir).save(tokens(served.origin))
+  const connect = run(t, dir, fakeHost().host)
+  await until(() => served.reads.length > 0)
+  assert.equal(await connect.disconnect(served.origin), true)
+  await sleep(100)
+  assert.equal(served.reads.length, served.control.readsAtBye)
+  assert.equal(served.byes.length, 1)
+})
+
+test("a reader turned on again after it stopped says goodbye when it stops", async (t) => {
+  const served = await serveApp(t, { refuse: 403 })
+  const dir = tempDir(t)
+  const state = connectState(dir)
+  state.save(tokens(served.origin))
+  const connect = run(t, dir, fakeHost().host)
+  await until(() => served.byes.length === 1)
+  served.control.refuse = undefined
+  const reads = served.reads.length
+  connect.set(served.origin, { enabled: true })
+  await until(() => served.reads.length > reads)
+  await connect.stop()
+  assert.equal(served.byes.length, 2)
+  assert.equal(served.byes[1].reason, undefined)
 })
 
 test("the single connection an older Everyplace saved moves to its app's folder and keeps reading with the same sign-in", async (t) => {

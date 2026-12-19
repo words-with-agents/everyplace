@@ -607,6 +607,21 @@ test("opted-in comments reuse a confirmed session after a restart, per project, 
   assert.equal(woken.length, 3)
 })
 
+test("turning another app's reader off keeps the session reuse of the app it was chosen for", async t => {
+  const { options } = await setup(t, 1)
+  const { where } = options
+  const state = connectState(connectDir(where))
+  for (const origin of ["https://drop.test", "https://other.test"])
+    state.save({ origin, resource: `${origin}/api/agent/feed`, clientId: "client-1", tokenEndpoint: `${origin}/token`, accessToken: "a", refreshToken: "r", expiresAt: Date.now() + 3600_000 })
+  const log = () => {}
+  await drop(["enable", "--origin", "https://drop.test", "--reuse-sessions"], { where, log })
+  const { reuse } = JSON.parse(readFileSync(join(connectDir(where), "feed.json"), "utf8"))
+  await drop(["disable", "--origin", "https://other.test"], { where, log })
+  assert.deepEqual(JSON.parse(readFileSync(join(connectDir(where), "feed.json"), "utf8")).reuse, reuse)
+  await drop(["disable", "--origin", "https://drop.test"], { where, log })
+  assert.equal(JSON.parse(readFileSync(join(connectDir(where), "feed.json"), "utf8")).reuse, undefined)
+})
+
 test("the host passes the resolver saved with drop enable to every wake", async t => {
   const { options } = await setup(t, 1)
   const { where } = options
