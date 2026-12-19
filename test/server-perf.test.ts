@@ -11,7 +11,6 @@ import {
   getDoctorWorkspace, getItem, getWorkspace, getWorkspaceSummary, getWorkspaceWithInventory, listConnections,
   machineFromToken, requestDoctor, saveItem, setPrimary, setSkillTarget, teleproxyServer, type Db,
 } from "../server/utils/everyplace.ts"
-import { answerQuestion, deviceAnswerFromToken, saveActivity, workspaceActivity } from "../server/utils/computer-activity.ts"
 import { saveActions, workspaceActions } from "../server/utils/actions.ts"
 import { saveJobs, workspaceJobs } from "../server/utils/jobs.ts"
 import { saveUsage, setAgentUsageAccess, workspaceUsage } from "../server/utils/usage.ts"
@@ -48,9 +47,6 @@ test("new D1 indexes eliminate full table scans on hot server queries", () => {
   for (const dir of dirs) sqlite.exec(readFileSync(new URL(dir + "/migration.sql", root), "utf8"))
 
   const cases: [string, string, (string | number)[]][] = [
-    ["computer_sessions_machine_epoch_updated_idx",
-      "SELECT * FROM computer_sessions JOIN loadout_machines ON loadout_machines.id = computer_sessions.machine_id WHERE loadout_machines.workspace_id = ? AND computer_sessions.epoch = loadout_machines.activity_epoch AND computer_sessions.updated_at >= ?",
-      ["ws_1", 1000]],
     ["skill_grants_email_member_idx", "SELECT * FROM skill_grants WHERE email = ? AND member_id IS NULL", ["a@example.org"]],
     ["skill_grants_member_idx", "SELECT * FROM skill_grants WHERE member_id = ?", ["mb_1"]],
     ["skill_proposals_item_idx", "SELECT * FROM skill_proposals WHERE item_id = ?", ["it_1"]],
@@ -105,20 +101,6 @@ test("device polling routes minimize queries and drop unused blobs", async () =>
   assert.equal(queries.length, 2)
   assert.equal((await machineFromToken(db, auth)).doctor?.result?.changed, 2)
 
-  // deviceAnswerFromToken: 1 LEFT JOIN query for auth + open question
-  await saveActivity(db, machineId, {
-    epoch: 0,
-    sessions: [{
-      id: "s1", agent: "codex", startedAt: now - 5_000, updatedAt: now, status: "waiting",
-      question: { text: "Continue?", choices: ["Yes", "No"], expiresAt: now + 60_000 },
-    }],
-  }, now)
-  await answerQuestion(db, "owner", ws.id, { machineId, id: "s1", answer: "Yes" }, now)
-  reset()
-  assert.deepEqual(await deviceAnswerFromToken(db, auth, "s1", now), { answer: "Yes" })
-  assert.equal(queries.length, 1)
-  await assert.rejects(deviceAnswerFromToken(db, "Bearer lo_unknown", "s1", now), { status: 401 })
-
   // teleproxyServer: 1 INNER JOIN query
   reset()
   assert.deepEqual(await teleproxyServer(db, auth, "owner"), { machineId })
@@ -171,14 +153,6 @@ test("batchQueries dispatches one db.batch call on D1-compatible databases", asy
   await saveWorkflows(d1Like, machineId, { day: "2026-12-15", updatedAt: now, workflows: { version: 1, rows: [] } }, now)
   assert.equal(batchCalls, 1)
   assert.equal(lastBatchLen, 2)
-
-  batchCalls = 0
-  await saveActivity(d1Like, machineId, {
-    epoch: 0,
-    sessions: [{ id: "s1", agent: "codex", startedAt: now - 1000, updatedAt: now, status: "running" }],
-  }, now)
-  assert.equal(batchCalls, 1)
-  assert.equal(lastBatchLen, 3)
 
   batchCalls = 0
   await reportLimitation(d1Like, "owner", ws.id, {
@@ -351,9 +325,8 @@ test("D1 batchQueries consolidation, folded workspace/teleproxy reads, org insta
   assert.equal(rpcs(), 1)
   await assert.rejects(readTeleproxyWithReader(d1Like, "stranger", ws.id, "owner"), { status: 404 })
 
-  // workspaceActivity, workspaceJobs, workspaceUsage, workspaceLimitations, getWorkspaceSummary, getDoctorWorkspace: 1 batch RPC each + 404 for stranger
+  // workspaceJobs, workspaceUsage, workspaceLimitations, getWorkspaceSummary, getDoctorWorkspace: 1 batch RPC each + 404 for stranger
   for (const [name, fn, strangerFn] of [
-    ["workspaceActivity", () => workspaceActivity(d1Like, "owner", ws.id, now), () => workspaceActivity(d1Like, "stranger", ws.id, now)],
     ["workspaceJobs", () => workspaceJobs(d1Like, "owner", ws.id, now), () => workspaceJobs(d1Like, "stranger", ws.id, now)],
     ["workspaceActions", () => workspaceActions(d1Like, "owner", ws.id, {}, now), () => workspaceActions(d1Like, "stranger", ws.id, {}, now)],
     ["workspaceUsage", () => workspaceUsage(d1Like, "owner", ws.id, now), () => workspaceUsage(d1Like, "stranger", ws.id, now)],

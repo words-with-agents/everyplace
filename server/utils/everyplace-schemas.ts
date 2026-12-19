@@ -334,39 +334,7 @@ export const LimitationBody = v.pipe(
   v.check(body => validDays(body, body.limitations.rows)),
 )
 
-const SessionId = v.pipe(v.string(), v.regex(/^[a-zA-Z0-9_-]{1,128}$/))
 const Timestamp = v.pipe(v.number(), v.safeInteger(), v.minValue(0))
-const label = (max: number) => v.pipe(v.string(), v.minLength(1), v.maxLength(max), v.check(text => text === text.trim()))
-const Choice = label(100)
-const Question = v.strictObject({
-  text: label(500),
-  choices: v.pipe(v.array(Choice), v.minLength(2), v.maxLength(6), v.check(choices => new Set(choices).size === choices.length)),
-  expiresAt: Timestamp,
-})
-const Session = v.pipe(
-  v.strictObject({
-    id: SessionId,
-    agent: label(48),
-    project: v.optional(label(100)),
-    title: v.optional(label(100)),
-    branch: v.optional(label(100)),
-    startedAt: Timestamp,
-    updatedAt: Timestamp,
-    status: v.picklist(["running", "waiting", "done", "failed", "idle"]),
-    question: v.optional(Question),
-  }),
-  v.check(row => row.startedAt <= row.updatedAt && (row.status === "waiting") === !!row.question),
-)
-export const ActivityBody = v.union([
-  v.strictObject({ clear: v.literal(true) }),
-  v.strictObject({ epoch: v.literal(true) }),
-  v.strictObject({
-    epoch: Timestamp,
-    sessions: v.pipe(v.array(Session), v.minLength(1), v.maxLength(100), v.check(rows => new Set(rows.map(r => r.id)).size === rows.length)),
-  }),
-])
-export const AnswerQuery = v.strictObject({ id: SessionId })
-export const AnswerBody = v.strictObject({ id: SessionId, machineId: MachineParams.entries.machineId, answer: Choice })
 
 export const BundlePeer = v.strictObject({
   machineId: Id("mc_"),
