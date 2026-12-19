@@ -497,10 +497,18 @@ test("a read naming more than 30 projects, or an empty one, is refused", async (
 
 test("a project name that holds a path, a control character or more than 100 characters is refused", async () => {
   const { app } = setup()
-  for (const name of ["code/site", "/site", "code\\site", "si\nte", "si\u0000te", "si\u007fte", "x".repeat(101)])
+  for (const name of ["/site", "code\\site", "si\nte", "si\u0000te", "si\u007fte", "x".repeat(101)])
     assert.equal((await read(app, { starts: "1", projects: [name] })).status, 400, JSON.stringify(name))
   assert.equal((await read(app, { starts: "1", projects: ["my site", "café.v2", "x".repeat(100)] })).status, 204)
   assert.deepEqual(await app.projects("ada"), ["my site", "café.v2", "x".repeat(100)])
+})
+
+test("a project may be named owner/repo, but not with a path's absolute, home, relative, parent, drive or nested form", async () => {
+  const { app } = setup()
+  const paths = ["/abs/path", "~/proj", "./proj", "../proj", "a/../b", "a/b/c", "C:\\proj", "a\\b", "a//b", "a/", "/a", "a/.", "a/ ", "~", "c:proj", "a/b\u0000"]
+  for (const name of paths) assert.equal((await read(app, { starts: "1", projects: [name] })).status, 400, JSON.stringify(name))
+  assert.equal((await read(app, { starts: "1", projects: ["acme/app", "team/site.v2", "a/b"] })).status, 204)
+  assert.deepEqual(await app.projects("ada"), ["acme/app", "team/site.v2", "a/b"])
 })
 
 test("an owner listens while a socket is open, or for 90 s after a read, and not after a goodbye", async () => {
