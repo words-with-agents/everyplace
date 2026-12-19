@@ -14,9 +14,14 @@ export type Candidate = Limits & {
   blockedUntil: number
   busy: number
   lastUsed: number
+  endsAt?: number
+  checked?: number
 }
+export type Caller = { kind: "interactive" | "automated", source?: string }
 
-export function remaining(account: Limits, now: number, model?: string) {
+const bucket = 6 * 3600_000
+
+export function remaining(account: Limits & { endsAt?: number }, now: number, model?: string) {
   const family = modelFamily(model)
   const limits = [account.session, account.week, model && account.models?.get(model), family && account.models?.get(family)]
   // An alias can have a versioned quota reading, even when no family reading exists.
@@ -26,8 +31,12 @@ export function remaining(account: Limits, now: number, model?: string) {
     }
   }
   const active = limits.filter((limit): limit is Window => !!limit && (!limit.renews || limit.renews > now))
+  // The 5 h window only paces use. What expires unspent is the subscription or the weekly windows.
+  const lost = active.filter(limit => limit !== account.session).map(limit => limit.renews ?? Infinity)
+  if (account.endsAt && account.endsAt > now) lost.push(account.endsAt)
   return {
     left: Math.min(100, ...active.map(limit => limit.left)),
+    deadline: Math.min(Infinity, ...lost),
     reset: Math.min(Infinity, ...active.map(limit => limit.renews ?? Infinity)),
     refill: Math.max(0, ...active.filter(limit => limit.left <= 0).map(limit => limit.renews ?? Infinity)),
   }
@@ -48,16 +57,62 @@ export function affinityKey(provider: Provider, model: string, session: unknown)
   return createHash("sha256").update(JSON.stringify([provider, model, session])).digest("hex")
 }
 
+// A malformed setting falls back to the default instead of disabling the rule.
+function setting(value: string | undefined, fallback: number) {
+  const number = value?.trim() ? Number(value) : NaN
+  return Number.isFinite(number) && number >= 0 ? number : fallback
+}
+
 export class Router {
   private pins = new Map<string, { id: string, expires: number }>()
-  choose<T extends Candidate>(accounts: T[], provider: Provider, model: string, key: string | undefined, now: number) {
+  private pending = new Map<string, { count: number, at: number }>()
+  private reserve: number
+  private sessionCost: number
+  log?: (line: string) => void
+  constructor(env: NodeJS.ProcessEnv = {}) {
+    this.reserve = setting(env.TELEPROXY_INTERACTIVE_RESERVE, 2)
+    this.sessionCost = setting(env.TELEPROXY_SESSION_COST, 1)
+  }
+
+  holds(key: string | undefined, now: number) {
     const pin = key && this.pins.get(key)
+    return !!pin && pin.expires > now
+  }
+
+  // A new session placed on an account counts against it until a newer quota reading arrives.
+  place(id: string, now: number) {
+    if (this.pending.size >= 256 && !this.pending.has(id)) this.pending.delete(this.pending.keys().next().value!)
+    this.pending.set(id, { count: (this.pending.get(id)?.count ?? 0) + 1, at: now })
+  }
+
+  private placed(account: Candidate) {
+    const entry = this.pending.get(account.id)
+    if (entry && (account.checked ?? 0) > entry.at) this.pending.delete(account.id)
+    else if (entry) return entry.count
+    return 0
+  }
+
+  choose<T extends Candidate>(
+    accounts: T[], provider: Provider, model: string, key: string | undefined, now: number,
+    opts: { caller?: Caller, fresh?: boolean } = {},
+  ) {
+    const pin = key && this.pins.get(key)
+    const automated = opts.caller?.kind === "automated"
     const eligible = accounts.filter(a => a.provider === provider && a.blockedUntil <= now)
       .map(a => ({ account: a, ...remaining(a, now, model) })).filter(a => a.left > 0)
+      .map(a => {
+        const effective = a.left - this.placed(a.account) * this.sessionCost
+        const tier = !opts.fresh ? 0 : automated ? Number(a.left > this.reserve) : Number(effective <= this.reserve)
+        return { ...a, tier, slot: Number.isFinite(a.deadline) ? Math.floor((a.deadline - now) / bucket) : Number.MAX_SAFE_INTEGER }
+      })
     const hit = pin && pin.expires > now && eligible.find(a => a.account.id === pin.id)
-    const best = hit || eligible.sort((a, b) => a.reset - b.reset || a.account.busy - b.account.busy
+    const best = hit || eligible.sort((a, b) => a.tier - b.tier || a.slot - b.slot || a.account.busy - b.account.busy
       || b.left - a.left || a.account.lastUsed - b.account.lastUsed || a.account.id.localeCompare(b.account.id))[0]
     if (!best) return
+    if (!hit) {
+      const rule = eligible.some(a => a.tier !== best.tier) ? "reserve" : eligible.some(a => a.slot !== best.slot) ? "deadline" : "balance"
+      this.log?.(JSON.stringify({ event: "route", provider, rule, caller: opts.caller?.kind ?? "interactive", fresh: !!opts.fresh }))
+    }
     const account = best.account
     account.lastUsed = now
     if (key) {

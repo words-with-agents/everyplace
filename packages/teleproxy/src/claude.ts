@@ -140,7 +140,7 @@ export function claudeProfiles(dir: string): ClaudeProfile[] {
     return [{ name, home, executable, registration: cachedReg.registration, ...limits, models: models ?? new Map<string, Window>() }]
   }).sort((a, b) => {
     const x = remaining(a, now), y = remaining(b, now)
-    return Number(!x.left) - Number(!y.left) || x.reset - y.reset || a.name.localeCompare(b.name)
+    return Number(!x.left) - Number(!y.left) || x.deadline - y.deadline || a.name.localeCompare(b.name)
   })
 }
 
