@@ -22,6 +22,20 @@ const series = computed(() => {
   })).filter(line => line.points)
 })
 
+/** Resets left over the period as steps, for one account. Empty when the account never had any. */
+const balance = computed(() => {
+  if (!props.account) return null
+  const list = rows.value.filter(r => r.credits !== null)
+  const most = Math.max(0, ...list.map(r => r.credits!))
+  if (!most) return null
+  const end = Date.now()
+  const start = end - days.value * 86_400_000
+  const x = (at: number) => ((at - start) / (end - start) * 100).toFixed(2)
+  const y = (n: number) => (100 - n / most * 100).toFixed(1)
+  const points = list.flatMap((r, i) => [...i ? [`${x(r.at)},${y(list[i - 1]!.credits!)}`] : [], `${x(r.at)},${y(r.credits!)}`])
+  return { points: points.join(" "), most, now: list.at(-1)!.credits!, kind: list.at(-1)!.creditKind }
+})
+
 function describe(e: HistoryEvent) {
   const kind = e.creditKind ?? "reset"
   const how = e.source === "everyplace" ? "via Everyplace" : "seen on a check"
@@ -44,7 +58,7 @@ function describe(e: HistoryEvent) {
     <p v-if="state === 'loading'" class="text-muted">Looking for the primary…</p>
     <template v-else-if="state === 'unshared'">
       <p class="text-muted">History is stored on {{ primary ?? 'the primary' }}, not on everyplace.dev.</p>
-      <p>Run <code>everyplace link serve</code> there once, then share quotas again.</p>
+      <p>Start <code>everyplace link serve</code> there and keep it running. The next quota report tells this page how to reach it.</p>
     </template>
     <template v-else-if="state === 'unpaired'">
       <p class="text-muted">History is stored on {{ primary ?? 'the primary' }}, not on everyplace.dev. Pair this browser with it to read it.</p>
@@ -59,6 +73,12 @@ function describe(e: HistoryEvent) {
           <polyline v-for="line in series" :key="line.id" :points="line.points" fill="none" stroke="currentColor" stroke-width="1" vector-effect="non-scaling-stroke" class="text-quiet"><title>{{ line.name }}</title></polyline>
         </svg>
         <p class="text-xs text-muted">Weekly quota left, one line per account. Full is at the top.</p>
+        <template v-if="balance">
+          <svg viewBox="0 0 100 100" preserveAspectRatio="none" class="h-16 w-full border-b border-default" role="img" :aria-label="`${balance.kind ?? 'Reset'} resets left over time`">
+            <polyline :points="balance.points" fill="none" stroke="currentColor" stroke-width="1" vector-effect="non-scaling-stroke" class="text-quiet" />
+          </svg>
+          <p class="text-xs text-muted">{{ balance.kind ?? "Reset" }} resets left, {{ balance.now }} now. The top line is {{ balance.most }}.</p>
+        </template>
       </template>
       <h3 class="pt-2 font-medium">Events</h3>
       <p v-if="!events.length" class="text-muted">No resets granted, spent or expired yet.</p>

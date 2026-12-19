@@ -247,8 +247,12 @@ export async function shareQuotas({ poolDir, keyFile, data, config, watch, allow
     return collected
   }
   const keyPath = join(data, "link", "machine-key.json")
-  const link = existsSync(keyPath) ? (await loadMachineKey(keyPath)).thumbprint : undefined
-  const withLink = report => link ? { ...report, link } : report
+  // Checked on every report, so starting `everyplace link serve` later is picked up without a restart.
+  let link
+  async function withLink(report) {
+    if (!link && existsSync(keyPath)) link = (await loadMachineKey(keyPath)).thumbprint
+    return link ? { ...report, link } : report
+  }
   const send = body => post(config.server, "/api/device/teleproxy", body, config.token, "error")
   // History lives on this computer, so it is kept even when the server can't be reached.
   let history
@@ -281,7 +285,7 @@ export async function shareQuotas({ poolDir, keyFile, data, config, watch, allow
     try {
       collected = await collect(allowResets && !existsSync(pending))
       record(collected.report.accounts, "observed")
-      const { claudeFallback } = await send({ action: "report", ...withLink(collected.report) })
+      const { claudeFallback } = await send({ action: "report", ...await withLink(collected.report) })
       if (poolDir) saveFallback(poolDir, claudeFallback)
       delay = 10_000
     } catch (error) {
@@ -319,7 +323,7 @@ export async function shareQuotas({ poolDir, keyFile, data, config, watch, allow
         const updated = await retry(() => collect(false),
           "Couldn't refresh local Teleproxy quotas after the reset. Retrying.", proxyTransient)
         record(updated.report.accounts, "everyplace")
-        await finish(reset.id, { report: withLink(updated.report) })
+        await finish(reset.id, { report: await withLink(updated.report) })
         log("One reset applied.")
       }
       refreshAt = Date.now() + reportInterval
