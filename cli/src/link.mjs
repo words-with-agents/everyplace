@@ -18,6 +18,7 @@ import { t3Home } from "./recovery-t3.mjs"
 // `everyplace link`: paired devices list this computer's agent sessions, watch one live and send it a message.
 
 const DEFAULT_PORT = 18477
+const EXIT_GRACE_MS = 500
 const TAILSCALE_DOWN = new Set(["tailscale_not_installed", "tailscale_logged_out", "tailscale_stopped"])
 const LOCAL_ORIGIN = /^http:\/\/localhost:\d+$/
 
@@ -219,6 +220,9 @@ async function serve(values, { where, env, siteOrigin, log, logger }) {
     process.once("SIGTERM", resolve)
   })
   await link.close()
+  // Node's WebSocket waits, with no timeout, for the app to close a room's connection after sending its close frame,
+  // and an app or proxy may take a minute. Everything serve started is closed by now, so the process ends shortly.
+  setTimeout(() => process.exit(), EXIT_GRACE_MS).unref()
   return 0
 }
 

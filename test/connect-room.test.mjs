@@ -1,5 +1,7 @@
 import assert from "node:assert/strict"
+import { spawn } from "node:child_process"
 import { createHash } from "node:crypto"
+import { once } from "node:events"
 import { mkdtempSync, rmSync } from "node:fs"
 import { createServer } from "node:http"
 import { tmpdir } from "node:os"
@@ -7,6 +9,8 @@ import { join } from "node:path"
 import { test } from "node:test"
 import { setTimeout as sleep } from "node:timers/promises"
 import { connectState, joinRoom, startConnect } from "../cli/src/connect.mjs"
+import { connectDir } from "../cli/src/connect-host.mjs"
+import { cli, fixtures, freePort } from "./link-fixtures.mjs"
 
 const ACCESS = "access-secret-one"
 const ROOM = "owner-1"
@@ -96,14 +100,16 @@ async function fakeDrop(t, { room } = {}) {
   }
 }
 
+const signIn = (dir, site) => connectState(dir).save({
+  origin: site.origin, resource: `${site.origin}/api/agent/feed`, clientId: "client-1", tokenEndpoint: `${site.origin}/token`,
+  accessToken: ACCESS, refreshToken: "refresh-secret-one", expiresAt: Date.now() + 3600_000,
+})
+
 /** A reader for `site` that joins rooms through ViteHub Realtime, as link serve runs it, stopped when the test ends. */
 async function reader(t, site, options = {}) {
   const dir = mkdtempSync(join(tmpdir(), "everyplace-connect-room-"))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
-  connectState(dir).save({
-    origin: site.origin, resource: `${site.origin}/api/agent/feed`, clientId: "client-1", tokenEndpoint: `${site.origin}/token`,
-    accessToken: ACCESS, refreshToken: "refresh-secret-one", expiresAt: Date.now() + 3600_000,
-  })
+  signIn(dir, site)
   const logs = []
   const delivered = []
   const send = async event => {
@@ -260,4 +266,23 @@ test("with the room open, a notice right after a turn is read at once, not after
   await until(() => site.acks.length === 2)
   const read = readsSince(site, noticeAt)[0]
   assert.ok(read.at - noticeAt < 150, `read ${read.at - noticeAt} ms after the notice`)
+})
+
+test("link serve exits soon after SIGTERM with the room open, though the app never answers the socket's close", async t => {
+  const site = await fakeDrop(t, { room: ROOM })
+  const root = mkdtempSync(join(tmpdir(), "everyplace-connect-room-serve-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const { env, where } = fixtures(root)
+  signIn(connectDir(where), site)
+  const child = spawn(process.execPath, [cli, "link", "serve", "--no-tailscale", "--port", String(await freePort()), "--connect-port", "0"], { env, stdio: ["ignore", "pipe", "inherit"] })
+  t.after(() => child.exitCode === null && child.kill("SIGKILL"))
+  let stdout = ""
+  child.stdout.on("data", chunk => { stdout += chunk })
+  await until(() => stdout.includes("Serving agent sessions at") && site.sockets.size === 1, 15_000)
+  const exited = once(child, "exit")
+  const termAt = Date.now()
+  child.kill("SIGTERM")
+  const [code] = await Promise.race([exited, sleep(5000).then(() => ["still running"])])
+  assert.equal(code, 0)
+  assert.ok(Date.now() - termAt < 2000, `exited ${Date.now() - termAt} ms after SIGTERM`)
 })
