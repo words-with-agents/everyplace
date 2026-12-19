@@ -4,20 +4,29 @@ import type { Machine, WorkspaceDetail } from "../Workspace.vue"
 const props = defineProps<{ machine: Machine; workspace: WorkspaceDetail; refresh: () => Promise<void> }>()
 const toast = useToast()
 const busy = ref(false)
-const aliases = computed(() => props.machine.setup?.claudeAccounts ?? [])
-const needsService = computed(() => props.machine.setup?.teleproxyService === false)
-const picked = computed(() => props.machine.accountSelection?.claude ?? "auto")
+const providers = computed(() => [
+  { id: "claude" as const, name: "Claude Code", aliases: props.machine.setup?.claudeAccounts ?? [] },
+  { id: "codex" as const, name: "Codex", aliases: props.machine.setup?.codexAccounts ?? [] },
+].filter(provider => provider.aliases.length || props.machine.accountSelection?.[provider.id]))
+const needsService = computed(() => props.machine.setup?.teleproxyService === false && providers.value.some(p => p.id === "claude"))
+
 // A pick the computer no longer has still shows, so it can be changed back.
-const items = computed(() => [
-  { label: "Auto (rotation)", icon: "i-lucide-refresh-cw", value: "auto" },
-  ...(picked.value === "auto" || aliases.value.includes(picked.value) ? aliases.value : [...aliases.value, picked.value]).map(alias => ({ label: alias, icon: "i-lucide-user", value: alias })),
-])
-async function choose(choice: string) {
+function items(provider: (typeof providers.value)[number]) {
+  const picked = props.machine.accountSelection?.[provider.id]
+  const list = !picked || provider.aliases.includes(picked) ? provider.aliases : [...provider.aliases, picked]
+  return [
+    { label: provider.id === "claude" ? "Auto (rotation)" : "Auto (default)", icon: "i-lucide-refresh-cw", value: "auto" },
+    ...list.map(alias => ({ label: alias, icon: "i-lucide-user", value: alias })),
+  ]
+}
+
+async function choose(provider: "claude" | "codex", choice: string) {
+  const { [provider]: _, ...others } = props.machine.accountSelection ?? {}
   busy.value = true
   try {
     await $fetch(`/api/workspaces/${props.workspace.id}/machines/${props.machine.id}`, {
       method: "PATCH",
-      body: { accountSelection: choice === "auto" ? {} : { claude: choice } },
+      body: { accountSelection: choice === "auto" ? others : { ...others, [provider]: choice } },
     })
     await props.refresh()
     toast.add({ title: "Account saved", description: "New sessions on this computer use it after the next sync." })
@@ -30,16 +39,18 @@ async function choose(choice: string) {
 </script>
 
 <template>
-  <div v-if="aliases.length && !machine.skillsOnly" class="border-b border-default py-5">
-    <div class="flex flex-wrap items-center justify-between gap-3">
-      <div class="min-w-0 flex-[1_1_16rem]">
-        <h2 class="text-base font-semibold">Claude Code account</h2>
-        <p class="mt-1.5 text-sm text-muted">
-          New sessions on this computer use it after the next sync. Sessions already running keep their account.
-          A fixed account stops rotation and quota handoff here until you choose Auto.
-        </p>
-      </div>
-      <UiTabs :model-value="picked" :items="items" :disabled="busy" @update:model-value="choose(String($event))" />
+  <div v-if="providers.length && !machine.skillsOnly" class="border-b border-default py-5">
+    <h2 class="text-base font-semibold">Accounts</h2>
+    <p class="mt-1.5 text-sm text-muted">
+      Pick the account new sessions use on this computer. A fixed account stops rotation and quota handoff for that provider until you choose Auto.
+      Sessions already running keep their account.
+    </p>
+    <div v-for="provider in providers" :key="provider.id" class="mt-4 flex flex-wrap items-center justify-between gap-3">
+      <span class="font-medium">{{ provider.name }}</span>
+      <UiTabs
+        :model-value="machine.accountSelection?.[provider.id] ?? 'auto'" :items="items(provider)" :disabled="busy"
+        @update:model-value="choose(provider.id, String($event))"
+      />
     </div>
     <p v-if="needsService" class="mt-3 text-sm text-muted">Auto needs the Teleproxy service on this computer. A fixed account works without it.</p>
   </div>
