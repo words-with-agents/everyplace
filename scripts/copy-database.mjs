@@ -3,7 +3,7 @@
 // The source is a `wrangler d1 export` file or a SQLite file. Tables whose name lost a prefix are matched by the
 // rest of the name. The output drops the triggers, inserts every row with named columns and creates the triggers again,
 // so the copy writes no extra revisions, releases or memberships. It is checked against an in-memory copy first.
-import { DatabaseSync } from "node:sqlite"
+import { constants, DatabaseSync } from "node:sqlite"
 import { readdirSync, readFileSync, writeFileSync } from "node:fs"
 
 const RENAMED = { usage: "usage_days" }
@@ -20,10 +20,16 @@ export function migrations(root = new URL("../server/databases/default/migration
 
 function openSource(path) {
   if (!path.endsWith(".sql")) return new DatabaseSync(path, { readOnly: true })
+  return parseExport(readFileSync(path, "utf8"))
+}
+
+export function parseExport(sql) {
   // An export lists tables by name, so a row can come before the table it points to.
   const db = new DatabaseSync(":memory:", { enableForeignKeyConstraints: false })
-  // Leave the triggers out, so loading the rows here cannot add any.
-  db.exec(readFileSync(path, "utf8").replace(/CREATE TRIGGER[\s\S]*?\bEND;/gi, ""))
+  // Let SQLite distinguish trigger definitions from SQL examples stored in user content.
+  db.setAuthorizer(action => action === constants.SQLITE_CREATE_TRIGGER || action === constants.SQLITE_CREATE_TEMP_TRIGGER
+    ? constants.SQLITE_IGNORE : constants.SQLITE_OK)
+  db.exec(sql)
   return db
 }
 
