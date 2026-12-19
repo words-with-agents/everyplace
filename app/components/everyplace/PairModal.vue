@@ -32,6 +32,8 @@ const peers = computed(() => props.workspace.machines.flatMap(({ id, name, tails
   return tailscale.peers?.filter(peer => peer.online).map(peer => ({ id, source: name, peer })) ?? []
 }))
 const left = computed(() => (pairing.value ? Math.max(0, pairing.value.expiresAt - now.value.getTime()) : 0))
+// A computer on this one runs the command and approves in the browser. Only an SSH pairing still takes a code.
+const needsCode = computed(() => method.value === "tailscale")
 const expired = computed(() => !!pairing.value && left.value === 0)
 const clock = computed(() => {
   const seconds = Math.ceil(left.value / 1000)
@@ -110,7 +112,7 @@ const commands = computed(() => [
             Both computers need Tailscale and Node.js. SSH access must already work.
           </p>
           <p v-else class="text-sm text-muted">
-            Open Terminal on the computer you want to add. Run the first command and paste the code when asked.
+            Open Terminal on the computer you want to add and run the first command. It prints a page to open here, where you approve it.
           </p>
         </div>
 
@@ -122,7 +124,7 @@ const commands = computed(() => [
           </span>
         </label>
         <p class="text-xs text-muted">Everyplace reports free memory and disk space. Add <code>--jobs</code> to the sync command to share running fleetjobs project names.</p>
-        <div class="flex flex-col items-center gap-1 py-1 text-center">
+        <div v-if="needsCode" class="flex flex-col items-center gap-1 py-1 text-center">
           <p v-if="pairing" class="text-sm font-medium text-muted">Pairing code</p>
           <p v-if="failed" class="text-sm text-error">Couldn't create a code. Try again.</p>
           <button
@@ -153,7 +155,7 @@ const commands = computed(() => [
           />
         </div>
 
-        <ol v-if="pairing" class="flex flex-col gap-4">
+        <ol v-if="pairing || !needsCode" class="flex flex-col gap-4">
           <li v-for="(step, index) in commands" :key="step.command" class="flex min-w-0 flex-col gap-1.5 wrap-anywhere">
             <p class="text-sm font-medium">{{ index + 1 }}. {{ step.label }}</p>
             <div class="flex items-center gap-2 rounded-lg bg-muted py-1.5 pr-1.5 pl-3">
@@ -162,11 +164,11 @@ const commands = computed(() => [
             </div>
           </li>
         </ol>
-        <p v-if="pairing && !skillsOnly" class="text-xs text-muted">
+        <p v-if="(pairing || !needsCode) && !skillsOnly" class="text-xs text-muted">
           To link instructions and MCP settings too, run the second command in a trusted project with
           <code>--project .</code> <a class="underline" href="/docs#computers" target="_blank" rel="noreferrer">See which files change</a>
         </p>
-        <div v-if="pairing" class="flex flex-wrap items-center justify-between gap-2">
+        <div v-if="pairing || !needsCode" class="flex flex-wrap items-center justify-between gap-2">
           <CopyPrompt action="pair" :skills-only="skillsOnly" :workspace="workspace" :tailscale="method === 'tailscale'" :peer-id="activeTarget?.peer.id" />
           <p class="flex items-center gap-2 text-xs text-muted">
             <UiIcon name="i-lucide-loader-circle" class="animate-spin motion-reduce:animate-none" />

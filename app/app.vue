@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { entryRoute, staticPublicRoute } from "./utils/entry-route"
 import { LINK_EMBED_PATH } from "../shared/link-embed"
+import { DEVICE_PATH } from "../shared/device-pairing"
 import { DROP_CONNECT_PATH } from "./utils/drop-connect"
 import type Workspace from "./components/Workspace.vue"
 
@@ -61,6 +62,7 @@ const preloadWorkspace = () => import("./components/Workspace.vue").catch(() => 
     <LazyLandingHome v-else-if="entry === 'landing'" />
     <LazyEveryplaceGuide v-else-if="entry === 'docs' || entry === 'privacy' || entry === 'terms'" :page="entry" />
     <LazyAccountAgentConsent v-else-if="user && path === '/oauth'" :email="user.email" />
+    <LazyAccountDeviceApproval v-else-if="user && path === DEVICE_PATH" :email="user.email" />
     <template v-else-if="user">
       <LazyWorkspace ref="workspace" :user="user" :providers="providers" @account="accountOpen = $event ?? 'Account'" @logout="logout" />
       <LazyAccountSettings :open="!!accountOpen" :initial-section="accountOpen" @update:open="accountOpen = undefined" :user="user" :providers="providers" @logout="logout" />
