@@ -46,8 +46,10 @@ function accounts(t: TestContext) {
     assert.equal(init.redirect, "error")
     const input = parse(OrganizationActionBody, JSON.parse(String(init.body)))
     const auth = new Headers(init.headers).get("authorization")
-    const { userId, workspaceId } = await organizationCliUser(db, auth, workspace, input)
-    return Response.json(await organizationRequest(db, plugin.as(userId), userId, workspaceId, input))
+    const { userId, workspaceId } = await organizationCliUser(db, plugin.api, auth, workspace, input)
+    // As the route does: the CLI token in `Authorization` stands in for the session.
+    const headers = async () => new Headers(init.headers)
+    return Response.json(await organizationRequest(db, { api: plugin.api, headers }, userId, workspaceId, input))
   })
   return async (id: string, explicitWorkspace = false) => {
     await db.insert(user).values({ id, name: id, email: id + "@example.org", emailVerified: true })

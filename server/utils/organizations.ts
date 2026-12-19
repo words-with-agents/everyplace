@@ -1,27 +1,21 @@
 import { organizationSkills } from "./skill-library.ts"
 import { installOrganizationSkill, updateOrganizationSkills } from "./organization-install.ts"
-import { defaultRoles } from "better-auth/plugins/organization/access"
-import { and, eq, gt, inArray, isNull } from "drizzle-orm"
+import { and, eq, gt, inArray, type SQL } from "drizzle-orm"
 import { HTTPError } from "h3"
 import type { OrganizationAction, OrganizationRole } from "../../shared/organizations.ts"
-import { invitation, member, organization, user } from "../databases/default/auth.ts"
-import { everyplaceItems as items, everyplaceWorkspaces, organizationTokens as tokens } from "../databases/default/everyplace.ts"
-import { type Db, batchQueries, isUniqueViolation, newId } from "./everyplace.ts"
-import { sha256 } from "./tokens.ts"
-import { type OrganizationApi, type OrganizationAuth, organizationCall } from "./organization-plugin.ts"
+import { apikey, invitation, member, organization, user } from "../databases/default/auth.ts"
+import { everyplaceItems as items, everyplaceWorkspaces } from "../databases/default/everyplace.ts"
+import { type Db, batchQueries, isUniqueViolation } from "./everyplace.ts"
+import { keysInWorkspace } from "./machine-keys.ts"
+import { type OrganizationApi, type OrganizationAuth, organizationCall, organizationRoles } from "./organization-plugin.ts"
 
 const forbidden = () => new HTTPError({ status: 403, message: "You cannot perform this organization action." })
 const unavailable = () => new HTTPError({ status: 404, message: "Organization, member or invitation unavailable." })
 
-async function issue(db: Db, workspaceId: string, name: string, itemIds?: string[]) {
-  const token = "ep_" + crypto.randomUUID() + crypto.randomUUID()
-  const id = newId("ot_")
-  await db.insert(tokens).values({ id, workspaceId, name, itemIds, tokenHash: await sha256(token), createdAt: Date.now() })
-  return { id, token }
-}
+const agentKeys = (orgId: string) => and(eq(apikey.configId, "agent"), eq(apikey.referenceId, orgId))
 
-async function revoke(db: Db, workspaceId: string, tokenId: string) {
-  await db.delete(tokens).where(and(eq(tokens.workspaceId, workspaceId), eq(tokens.id, tokenId)))
+async function revoke(db: Db, where: SQL | undefined, tokenId: string) {
+  await db.delete(apikey).where(and(where, eq(apikey.id, tokenId)))
   return { ok: true }
 }
 
@@ -81,17 +75,20 @@ export async function organizationRequest(
         const [organizations, invitations, cliTokens] = await batchQueries(db, [
           () => userOrganizationsQuery(db, userId),
           () => userInvitationsQuery(db, email, pending),
-          () => db.select({ id: tokens.id, createdAt: tokens.createdAt }).from(tokens)
-            .where(and(eq(tokens.workspaceId, workspaceId), isNull(tokens.itemIds))),
+          () => db.select({ id: apikey.id, createdAt: apikey.createdAt }).from(apikey)
+            .where(keysInWorkspace("cli", userId, workspaceId)),
         ] as const)
-        return { organizations, invitations, cliTokens }
+        return { organizations, invitations, cliTokens: cliTokens.map(token => ({ ...token, createdAt: token.createdAt.getTime() })) }
       }
       case "create": return createOrganization(auth.api, userId, input.slug)
       case "accept":
         await organizationCall(auth.api.acceptInvitation({ headers: await auth.headers(), body: { invitationId: input.invitationId } }))
         return { ok: true }
-      case "cli-token": return await issue(db, workspaceId, "CLI")
-      case "revoke-cli": return await revoke(db, workspaceId, input.tokenId)
+      case "cli-token": {
+        const { id, key } = await auth.api.createApiKey({ body: { configId: "cli", userId, name: "CLI", metadata: { workspaceId } } })
+        return { id, token: key }
+      }
+      case "revoke-cli": return await revoke(db, keysInWorkspace("cli", userId, workspaceId), input.tokenId)
       case "update": return await updateOrganizationSkills(db, userId, workspaceId, input)
     }
 
@@ -101,7 +98,7 @@ export async function organizationRequest(
     const { orgId } = self
     const inOrg = eq(member.organizationId, orgId)
     const invited = and(eq(invitation.organizationId, orgId), pending)
-    const canManage = defaultRoles[self.role as OrganizationRole].authorize({ member: ["update"] }).success
+    const canManage = organizationRoles[self.role as OrganizationRole].authorize({ member: ["update"] }).success
     const canAssign = (role: string) => self.role === "owner" || (canManage && role === "member")
     switch (input.action) {
       case "members": {
@@ -112,10 +109,10 @@ export async function organizationRequest(
           membersQuery,
           () => db.select({ id: invitation.id, email: invitation.email, role: invitation.role })
             .from(invitation).where(invited),
-          () => db.select({ id: tokens.id, name: tokens.name, itemIds: tokens.itemIds })
-            .from(tokens).where(eq(tokens.workspaceId, orgId)),
+          () => db.select({ id: apikey.id, name: apikey.name, metadata: apikey.metadata }).from(apikey).where(agentKeys(orgId)),
         ] as const)
-        return { selfId: self.id, members, invitations, tokens: agents }
+        const tokens = agents.map(({ id, name, metadata }) => ({ id, name: name ?? "", itemIds: (JSON.parse(metadata ?? "{}") as { itemIds?: string[] }).itemIds ?? [] }))
+        return { selfId: self.id, members, invitations, tokens }
       }
       case "invite":
         if (!canAssign(input.role)) throw forbidden()
@@ -152,11 +149,14 @@ export async function organizationRequest(
         const selected = await db.select({ id: items.id }).from(items)
           .where(and(eq(items.workspaceId, orgId), eq(items.kind, "skill"), inArray(items.id, input.itemIds)))
         if (selected.length !== input.itemIds.length) throw unavailable()
-        return await issue(db, orgId, input.name, input.itemIds)
+        const { id, key } = await organizationCall(auth.api.createApiKey({
+          body: { configId: "agent", organizationId: orgId, userId, name: input.name, metadata: { itemIds: input.itemIds } },
+        }))
+        return { id, token: key }
       }
       case "revoke-agent":
         if (!canManage) throw forbidden()
-        return await revoke(db, orgId, input.tokenId)
+        return await revoke(db, agentKeys(orgId), input.tokenId)
       case "skills": return await organizationSkills(db, userId, orgId, email, canManage, input.input)
       case "install": return await installOrganizationSkill(db, workspaceId, self, input)
     }

@@ -2,7 +2,7 @@ import type { BetterAuthOptions } from "better-auth"
 import { mcpOAuth } from "vite-hub/auth/mcp"
 import { passkey } from "@better-auth/passkey"
 import { deviceAuthorization } from "better-auth/plugins"
-import { machineKeys } from "./utils/machine-keys"
+import { apiKeys } from "./utils/machine-keys"
 import { drizzleAdapter } from "better-auth/adapters/drizzle"
 import { APIError } from "better-auth/api"
 import { eq } from "drizzle-orm"
@@ -61,7 +61,7 @@ function buildAuthParts(origin: string, membersList: string) {
     policy: memberPolicy(allowed),
     plugins: [
       ...mcpOAuth({ resource: `${origin}/mcp`, loginPage: "/oauth" }),
-      machineKeys(),
+      apiKeys(),
       // `everyplace pair` asks for a code here and a person approves it at /device. The CLI never takes the plugin's
       // session token: /device/token is off, and POST /api/device/pair trades an approved code for a computer token.
       deviceAuthorization({
