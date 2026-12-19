@@ -513,6 +513,9 @@ test("model-scoped cooldowns block only that model family and clear when reconci
   selectClaude(dir, router, { event: "started", registration: alpha, key, directory: hash("cwd:all", "/tmp/p") })
   assert.equal(selectClaude(dir, router, { key, resume: true, model: "claude-opus-5-5" }).name, "alpha")
   assert.equal(selectClaude(dir, router, { key, resume: true, model: "claude-fable-5-2" }).error, "session_limited")
+  const stuck = selectClaude(dir, router, { key, resume: true, canHandoff: true, model: "claude-fable-5-2" })
+  assert.equal(stuck.error, "session_limited")
+  assert.match(stuck.message!, /^All 2 Claude accounts are out of quota for claude-fable-5-2 or cooling down\. The first one is back in /)
 
   // Reconciling clears known Fable cooldown on beta and lets Fable resume via handoff.
   reconcileClaudeCooldowns(dir, beta, { session: false, week: false, models: ["fable"] })
