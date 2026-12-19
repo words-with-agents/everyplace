@@ -11,6 +11,7 @@ import { db, schema } from "vite-hub/database"
 import { user as users } from "./databases/default/auth"
 import { authProviders, isAllowedMember, memberPolicy, parseMembers } from "./utils/access"
 import { serverOnlyOAuthOptions } from "./utils/oauth-options"
+import { organizationPaths, organizationPlugin } from "./utils/organization-plugin"
 import { HOSTED_ORIGIN, isHostedOrigin } from "../shared/origin"
 
 /** What the sign-up form sends with a passkey-first sign-up, as the passkey plugin's `context` string. */
@@ -57,6 +58,7 @@ function buildAuthParts(origin: string, membersList: string) {
     policy: memberPolicy(allowed),
     plugins: [
       ...mcpOAuth({ resource: `${origin}/mcp`, loginPage: "/oauth" }),
+      organizationPlugin(),
       passkey({
         rpName: "Everyplace",
         rpID: new URL(origin).hostname,
@@ -125,7 +127,7 @@ export default defineAuth(({ env, requestOrigin }) => {
   const origin = useRuntimeConfig().everyplaceHosted && !isHostedOrigin(requestOrigin) ? HOSTED_ORIGIN : requestOrigin
   const { databaseHooks, policy, plugins } = authParts(origin, env.everyplace.members.unseal())
   return {
-    disabledPaths: serverOnlyOAuthOptions.disabledPaths,
+    disabledPaths: [...serverOnlyOAuthOptions.disabledPaths, ...organizationPaths],
     appName: "Everyplace",
     baseURL: origin,
     database,

@@ -28,7 +28,7 @@ import { skillLibrary } from "../server/utils/skill-library.ts"
 import { readRelease, releaseResponse, skillToken } from "../server/utils/skill-access.ts"
 import { serveCatalog } from "../server/utils/skill-catalog.ts"
 import { saveInventory } from "../server/utils/connection-inventory.ts"
-import { testDb } from "./helpers.ts"
+import { testAuth, testDb } from "./helpers.ts"
 
 function trackedDb() {
   const queries: string[] = []
@@ -391,8 +391,9 @@ test("D1 batchQueries consolidation, folded workspace/teleproxy reads, org insta
   assert.equal(queries[0]!.includes('"files"'), false)
 
   // organizationDirectory, organization list/members, and installOrganizationSkill (3 RTTs on happy path)
-  await createOrganization(d1Like, "owner", "acme")
-  await organizationRequest(d1Like, "owner", ws.id, {
+  const auth = testAuth(d1Like).as("owner")
+  await createOrganization(auth.api, "owner", "acme")
+  await organizationRequest(d1Like, auth, "owner", ws.id, {
     action: "skills", slug: "acme",
     input: { action: "publish", name: "team-skill", body: "---\nname: team-skill\ndescription: Team\n---\nHi", files: {} },
   }, { email: "owner@example.org", emailVerified: true })
@@ -401,15 +402,15 @@ test("D1 batchQueries consolidation, folded workspace/teleproxy reads, org insta
   assert.equal(batchCalls, 1)
   assert.equal(rpcs(), 1)
   resetCounts()
-  await organizationRequest(d1Like, "owner", ws.id, { action: "list" }, { email: "owner@example.org", emailVerified: true })
+  await organizationRequest(d1Like, auth, "owner", ws.id, { action: "list" }, { email: "owner@example.org", emailVerified: true })
   assert.equal(batchCalls, 1)
   assert.equal(rpcs(), 1)
   resetCounts()
-  await organizationRequest(d1Like, "owner", ws.id, { action: "members", slug: "acme" }, { email: "owner@example.org", emailVerified: true })
+  await organizationRequest(d1Like, auth, "owner", ws.id, { action: "members", slug: "acme" }, { email: "owner@example.org", emailVerified: true })
   assert.equal(batchCalls, 1)
   assert.equal(rpcs(), 2) // 1 membership lookup + 1 batch of 3
   resetCounts()
-  const installed = await organizationRequest(d1Like, "owner", ws.id, { action: "install", slug: "acme", name: "team-skill" }, { email: "owner@example.org", emailVerified: true })
+  const installed = await organizationRequest(d1Like, auth, "owner", ws.id, { action: "install", slug: "acme", name: "team-skill" }, { email: "owner@example.org", emailVerified: true })
   assert.equal((installed as { ok: boolean }).ok, true)
   assert.equal(queries.length, 4) // 1 membership lookup + 3 install queries (original+release, insert grant returning, insert item returning)
 
