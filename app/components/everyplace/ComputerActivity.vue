@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { ComputerSession } from "../../../shared/computer-activity"
 import { shortDay, utcDay, windowDays, type UsageRange } from "../../../shared/usage-view"
-import type { Machine, WorkspaceDetail } from "../Workspace.vue"
+import type { Machine, WorkspaceDetail } from "../../../shared/workspace"
 import { agentName, sessionDay, sessionStates as states, sessionTitle as title, sessionTrack } from "../../utils/computer-sessions"
 import ComputerActivitySharing from "./ComputerActivitySharing.vue"
 import ComputerCapacity from "./ComputerCapacity.vue"
