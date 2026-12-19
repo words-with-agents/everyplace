@@ -218,6 +218,29 @@ for (const [status, reason] of [[401, "sign_in"], [403, "not_admin"]] as const) 
   })
 }
 
+test("status says an app is live while its room's socket is connected, and not once it drops or the reader is off", async (t) => {
+  const served = await serveApp(t, { room: "owner-room" })
+  const dir = tempDir(t)
+  connectState(dir).save(tokens(served.origin))
+  let status = "connecting"
+  const listeners: ((status: string) => void)[] = []
+  const say = (next: string) => {
+    status = next
+    for (const listener of listeners) listener(next)
+  }
+  const joinRoom: JoinRoom = () => ({ status: () => status, onStatus: (listener) => listeners.push(listener), onNotice() {}, destroy() {} })
+  const connect = run(t, dir, fakeHost().host, { joinRoom })
+  await until(() => listeners.length === 1)
+  assert.equal(connect.status()[0].live, false)
+  say("connected")
+  assert.equal(connect.status()[0].live, true)
+  say("disconnected")
+  assert.equal(connect.status()[0].live, false)
+  say("connected")
+  assert.equal(connect.set(served.origin, { enabled: false }).enabled, false)
+  await until(() => !connect.status()[0].live)
+})
+
 test("an app that names no room is long-polled, and one that names a room is joined", async (t) => {
   const plainApp = await serveApp(t)
   const dir = tempDir(t)

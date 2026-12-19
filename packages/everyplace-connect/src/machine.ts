@@ -143,6 +143,11 @@ export interface AppStatus {
   stopped: HaltReason | null
 }
 
+/** An app's status as the running readers see it: `live` while its room's socket is open, so the app reaches this computer at once. */
+export interface LiveAppStatus extends AppStatus {
+  live: boolean
+}
+
 /** What `finish` needs from `begin`. Keep it in memory only. */
 export interface Pending {
   origin: string
@@ -892,6 +897,7 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
   return {
     origin,
     nudge: () => wake(),
+    live: () => room?.connected() ?? false,
     /** Stops reading and says goodbye. Call before the sign-in is removed, so the goodbye can still sign in. */
     stop: () =>
       (stopped ??= (async () => {
@@ -930,22 +936,23 @@ export function startConnect(options: ConnectOptions) {
   sync()
   const scan = setInterval(sync, idleMs)
   scan.unref()
+  const live = (app: AppStatus): LiveAppStatus => ({ ...app, live: readers.get(app.origin)?.live() ?? false })
 
   return {
     listener,
-    status: () => state.status(),
+    status: () => state.status().map(live),
     begin,
     /** Saves the sign-in `pending` started, for `pending.origin`, and starts its reader. */
     async finish(pending: Pending, reply: { code: string; iss?: string }, { starts = false } = {}) {
       state.save(await exchange(pending, reply), { enabled: true, starts })
       readers.get(pending.origin)?.nudge()
       sync()
-      return state.status().find((app) => app.origin === pending.origin)!
+      return live(state.status().find((app) => app.origin === pending.origin)!)
     },
     set(origin: string, patch: Partial<Settings>) {
       const status = state.set(origin, patch)
       readers.get(origin)?.nudge()
-      return status
+      return live(status)
     },
     /** Says goodbye to one app and forgets its sign-in. Every other app keeps reading. */
     async disconnect(origin: string) {

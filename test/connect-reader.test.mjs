@@ -11,6 +11,7 @@ import { pkce } from "everyplace-connect/machine"
 import { connectState, startConnect } from "../cli/src/connect.mjs"
 import { connectDir, writeJson } from "../cli/src/connect-host.mjs"
 import { drop } from "../cli/src/drop.mjs"
+import { connectMethods } from "../cli/src/link-connect.mjs"
 
 const ACCESS = "access-secret-one"
 const REFRESH = "refresh-secret-one"
@@ -91,13 +92,13 @@ const enable = (where, ...args) => run(["enable", ...args], where)
  * Starts the readers with fast timings and a host that finds every session, stopped when the test ends.
  * `delivered` collects every event the host was asked to send.
  */
-function reader(t, where, { handle = () => ({ status: "delivered", via: "t3", session: "t3:thr" }), now, watch = async () => true, logs = [], byeMs } = {}) {
+function reader(t, where, { handle = () => ({ status: "delivered", via: "t3", session: "t3:thr" }), start = async () => ({ status: "failed" }), now, watch = async () => true, logs = [], byeMs } = {}) {
   const delivered = []
   const send = async (event, options) => {
     delivered.push({ event, options })
     return handle(event, options)
   }
-  const host = { find: async () => true, send, start: async () => ({ status: "failed" }), turnEnded: watch }
+  const host = { find: async () => true, send, start, turnEnded: watch }
   const feed = startConnect({
     dir: connectDir(where), host, label: "test-machine", logger: { info: entry => logs.push(entry) },
     idleMs: 20, gapMs: 10, backoffMs: 100, now, byeMs,
@@ -280,6 +281,52 @@ test("a start this computer may not run is acknowledged failed once and wakes no
   await until(() => site.reads().length > 3)
   assert.equal(delivered.length, 0)
   assert.deepEqual(site.acks(), [{ id: "ev-s", status: "failed" }])
+})
+
+/** What the Link page's switches call over the paired stream, on the computer `feed` runs on. */
+const linkPage = feed => {
+  const methods = connectMethods({ connect: feed, siteOrigin: "https://everyplace.example", logger: { info() {} } })
+  return (name, params) => methods[name].run(params)
+}
+
+test("listening turned off from the Link page leaves a new notice undelivered until it is on again", async t => {
+  const site = await fakeDrop(t)
+  const where = place(t)
+  connected(where, site.origin)
+  await enable(where)
+  const { feed, delivered } = reader(t, where)
+  const call = linkPage(feed)
+  await until(() => site.reads().length > 1)
+  assert.equal((await call("connect.set", { origin: site.origin, enabled: false })).enabled, false)
+  await sleep(60)
+  const reads = site.reads().length
+  site.feed.push([200, { events: [event(1, "ev-off")], cursor: 1 }])
+  await sleep(200)
+  assert.equal(site.reads().length, reads, "the reader stopped reading")
+  assert.deepEqual(delivered, [])
+  assert.deepEqual(site.acks(), [])
+
+  assert.equal((await call("connect.set", { origin: site.origin, enabled: true })).enabled, true)
+  await until(() => delivered.length === 1)
+  assert.equal(delivered[0].event.id, "ev-off")
+})
+
+test("a start after the Link page turned off may start sessions is acknowledged failed and runs nothing", async t => {
+  const site = await fakeDrop(t)
+  const where = place(t)
+  connected(where, site.origin)
+  await enable(where)
+  const started = []
+  const { feed } = reader(t, where, { start: async event => (started.push(event.id), { status: "delivered", via: "claude", session: "claude:new" }) })
+  const call = linkPage(feed)
+  assert.equal((await call("connect.set", { origin: site.origin, starts: true })).starts, true)
+  await until(() => site.reads().at(-1)?.query.get("starts") === "1")
+  assert.equal((await call("connect.set", { origin: site.origin, starts: false })).starts, false)
+  await until(() => site.reads().at(-1)?.query.get("starts") === "0")
+  site.feed.push([200, { events: [event(2, "ev-s", { kind: "start", messageId: undefined, session: null, project: "p1" })], cursor: 2 }])
+  await until(() => site.acks().length === 1)
+  assert.deepEqual(site.acks(), [{ id: "ev-s", status: "failed" }])
+  assert.deepEqual(started, [])
 })
 
 test("401 refreshes once, then stops and asks to sign in again", async t => {
