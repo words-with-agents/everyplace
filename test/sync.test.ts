@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { sql } from "drizzle-orm"
-import { claimPairing, createPairing, deleteItem, deviceSync, getWorkspace, setSkillTarget, setTargetDefault, initializeWorkspaces, machineFromToken, requestSync, saveItem, updateMachine } from "../server/utils/everyplace.ts"
+import { claimPairing, createPairing, deleteItem, deviceShareSessions, deviceSync, getWorkspace, setSkillTarget, setTargetDefault, initializeWorkspaces, machineFromToken, requestSync, saveItem, setShareSessions, updateMachine } from "../server/utils/everyplace.ts"
 import { privateWorkspaces, testDb } from "./helpers.ts"
 import { readInventory, saveInventory } from "../server/utils/connection-inventory.ts"
 import { canRecordDirectRead, connectionRows, connectionSetupSource, inventoryDisplay, readPreference, readPreferenceName, recordDirectRead } from "../app/utils/connection-migration.ts"
@@ -28,6 +28,28 @@ test("sync requests reach every paired computer on its next poll, even without c
     assert.equal((await deviceSync(db, machine, { applied: 2, since: 2 })).items, null)
   }
   assert.equal((await deviceSync(db, isolated, { applied: 0, since: 0 })).items, null)
+})
+
+test("session sharing is one switch for the account that every computer reads on sync", async () => {
+  const db = testDb()
+  const [ws, other] = await privateWorkspaces(db, "owner")
+  const [stranger] = await privateWorkspaces(db, "stranger")
+  const pair = async (id: string) => {
+    const { token } = await claimPairing(db, (await createPairing(db, "owner", id)).code, "Laptop")
+    return { token: "Bearer " + token, machine: await machineFromToken(db, "Bearer " + token) }
+  }
+  const first = await pair(ws!.id)
+  const second = await pair(other!.id)
+  const shared = async ({ machine }: { machine: Awaited<ReturnType<typeof machineFromToken>> }) => (await deviceSync(db, machine, { since: -1, applied: -1 })).shareSessions
+  assert.equal(await shared(first), undefined)
+  assert.deepEqual(await deviceShareSessions(db, first.token, false), { enabled: false })
+  assert.equal(await shared(first), false)
+  assert.equal(await shared(second), false)
+  assert.deepEqual(await deviceShareSessions(db, second.token), { enabled: false })
+  assert.equal((await getWorkspace(db, "stranger", stranger!.id)).shareSessions, true)
+  await setShareSessions(db, "owner", true)
+  assert.equal(await shared(second), undefined)
+  await assert.rejects(deviceShareSessions(db, "Bearer lo_unknown", true), { status: 401 })
 })
 
 test("skill destinations are scoped to one workspace, computer and agent", async () => {

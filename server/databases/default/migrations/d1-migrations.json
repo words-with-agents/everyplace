@@ -36,5 +36,6 @@
   "20261217073131_scheduled_tasks": "0034_scheduled_tasks.sql",
   "20261217161729_claude_fallback": "0035_claude_fallback.sql",
   "20261217165528_claude_fallback_access": "0036_claude_fallback_access.sql",
-  "20261219103359_drop_computer_sessions": "0037_drop_computer_sessions.sql"
+  "20261219103359_drop_computer_sessions": "0037_drop_computer_sessions.sql",
+  "20261219112506_share_sessions": "0038_share_sessions.sql"
 }
