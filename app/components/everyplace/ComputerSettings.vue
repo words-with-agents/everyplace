@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { Machine, TailscalePeer, WorkspaceDetail } from "../Workspace.vue"
+import type { Machine, TailscalePeer, WorkspaceDetail } from "../../../shared/workspace"
 import { bytes } from "../../utils/computer"
 import ComputerActivitySharing from "./ComputerActivitySharing.vue"
 import ComputerDevice from "./ComputerDevice.vue"

@@ -3,7 +3,7 @@ import CopyPrompt from "./CopyPrompt.vue"
 import { useCopy } from "vite-hub/ui"
 import { useIntervalFn } from "@vueuse/core"
 import { pairedSyncCommand, pairingCommand, supportsTailscalePairing } from "../../utils/action-prompt"
-import type { TailscalePeer, WorkspaceDetail } from "../Workspace.vue"
+import type { TailscalePeer, WorkspaceDetail } from "../../../shared/workspace"
 
 const open = defineModel<boolean>("open", { required: true })
 const props = defineProps<{ workspace: WorkspaceDetail; target?: { peer: TailscalePeer; source: string } }>()

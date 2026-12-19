@@ -10,7 +10,7 @@ import HomeCards from "./HomeCards.vue"
 import SyncButton from "./SyncButton.vue"
 import PageHeader from "./PageHeader.vue"
 // Home answers two questions: is every computer current, and what's left to set up in this profile.
-import type { View, WorkspaceDetail } from "../Workspace.vue"
+import type { View, WorkspaceDetail } from "../../../shared/workspace"
 import ExecutorImport from "./ExecutorImport.vue"
 
 const props = defineProps<{ workspace: WorkspaceDetail; views: readonly View[] }>()
