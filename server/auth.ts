@@ -13,6 +13,7 @@ import { db, schema } from "vite-hub/database"
 import { user as users } from "./databases/default/auth"
 import { authProviders, isAllowedMember, memberPolicy, parseMembers } from "./utils/access"
 import { serverOnlyOAuthOptions } from "./utils/oauth-options"
+import { organizationPaths, organizationPlugin } from "./utils/organization-plugin"
 import { HOSTED_ORIGIN, isHostedOrigin } from "../shared/origin"
 import { DEVICE_CLIENT_ID, DEVICE_CODE_TTL, DEVICE_PATH, DEVICE_POLL_INTERVAL } from "../shared/device-pairing"
 
@@ -57,7 +58,7 @@ function buildAuthParts(origin: string, membersList: string) {
         create: { before: async (person) => (isAllowedMember(person, allowed) ? { data: person } : false) },
       },
     } satisfies BetterAuthOptions["databaseHooks"],
-    policy: memberPolicy(membersList),
+    policy: memberPolicy(allowed),
     plugins: [
       ...mcpOAuth({ resource: `${origin}/mcp`, loginPage: "/oauth" }),
       machineKeys(),
@@ -69,6 +70,7 @@ function buildAuthParts(origin: string, membersList: string) {
         interval: DEVICE_POLL_INTERVAL,
         validateClient: (clientId) => clientId === DEVICE_CLIENT_ID,
       }),
+      organizationPlugin(),
       passkey({
         rpName: "Everyplace",
         rpID: new URL(origin).hostname,
@@ -137,7 +139,7 @@ export default defineAuth(({ env, requestOrigin }) => {
   const origin = useRuntimeConfig().everyplaceHosted && !isHostedOrigin(requestOrigin) ? HOSTED_ORIGIN : requestOrigin
   const { databaseHooks, policy, plugins } = authParts(origin, env.everyplace.members.unseal())
   return {
-    disabledPaths: [...serverOnlyOAuthOptions.disabledPaths, "/device/token"],
+    disabledPaths: [...serverOnlyOAuthOptions.disabledPaths, ...organizationPaths, "/device/token"],
     appName: "Everyplace",
     baseURL: origin,
     database,

@@ -499,12 +499,12 @@ test("model-scoped cooldowns block only that model family and clear when reconci
   selectClaude(dir, router, { event: "limited", registration: beta, reset, model: "fable" })
   const noFable = selectClaude(dir, router, { model: "claude-fable-5-2" })
   assert.equal(noFable.error, "no_capacity")
-  assert.match(noFable.message!, /out of quota for claude-fable-5-2/)
+  assert.match(noFable.message!, /out of quota for claude-fable-5-2.*Opus, Sonnet, and Haiku still have quota — switch models to continue\.$/)
   assert.ok(selectClaude(dir, router, { model: "claude-opus-5-5" }).name)
   assert.ok(selectClaude(dir, router, { model: "claude-haiku-5-5" }).name)
   assert.ok(selectClaude(dir, router, {}).name)
 
-  // A session owned by alpha can still resume on Opus, while Fable hands off once another profile has capacity.
+  // A session owned by alpha can still resume on Opus, while Fable names the available alternatives.
   const id = randomUUID()
   const key = hash("session", id)
   const project = join(root, "alpha", "projects", "p")
@@ -512,7 +512,12 @@ test("model-scoped cooldowns block only that model family and clear when reconci
   writeFileSync(join(project, `${id}.jsonl`), "history\n", { mode: 0o600 })
   selectClaude(dir, router, { event: "started", registration: alpha, key, directory: hash("cwd:all", "/tmp/p") })
   assert.equal(selectClaude(dir, router, { key, resume: true, model: "claude-opus-5-5" }).name, "alpha")
-  assert.equal(selectClaude(dir, router, { key, resume: true, model: "claude-fable-5-2" }).error, "session_limited")
+  const pinnedLimited = selectClaude(dir, router, { key, resume: true, model: "claude-fable-5-2" })
+  assert.equal(pinnedLimited.error, "session_limited")
+  assert.match(pinnedLimited.message!, /This session's Claude account is out of quota for claude-fable-5-2.*Opus, Sonnet, and Haiku still have quota — switch models to continue\.$/)
+  const handoffLimited = await selectClaudeAsync(dir, router, { key, resume: true, handoff: true, model: "claude-fable-5-2" })
+  assert.equal(handoffLimited.error, "session_limited")
+  assert.match(handoffLimited.message!, /^All 2 Claude accounts are out of quota for claude-fable-5-2.*Opus, Sonnet, and Haiku still have quota — switch models to continue\.$/)
 
   // Reconciling clears known Fable cooldown on beta and lets Fable resume via handoff.
   reconcileClaudeCooldowns(dir, beta, { session: false, week: false, models: ["fable"] })

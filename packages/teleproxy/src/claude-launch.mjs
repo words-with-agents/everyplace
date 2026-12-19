@@ -477,15 +477,20 @@ function accountWindow(info) {
   return accountRateLimits.find(type => info.unifiedWindows?.[type]?.status === "rejected")
 }
 
-export function rateLimitModel(info, activeModel) {
+// Returns the model family a rejection names, "" for an account-wide limit, or undefined for a model-scoped limit that names no model.
+export function rateLimitScope(info) {
   const type = typeof info?.rateLimitType === "string" ? info.rateLimitType : ""
-  if (!type) return undefined
   const scoped = /^seven_day_(opus|sonnet|haiku|fable)$/.exec(type)
   if (scoped) return scoped[1]
   // Model-scoped limits like seven_day_overage_included keep the seven_day account window allowed.
-  if (accountWindow(info)) return undefined
-  return activeModel || undefined
+  if (!type || accountWindow(info)) return ""
+  if (type === "seven_day_overage_included") return "fable"
 }
+
+const modelFamily = model => /^(?:claude-)?(opus|sonnet|haiku|fable)\b/i.exec(model ?? "")?.[1].toLowerCase()
+// Claude Code names a failed subagent's model only in the task error that follows its rate_limit_event.
+const subagentModel = event => /model sent to the API:\s*([a-z0-9._-]+)/i
+  .exec([event.patch?.error, event.summary, event.failure?.details].join(" "))?.[1]
 
 // Print mode can return a 429 without running the StopFailure hook.
 async function printClaude(dir, args, env, format, live, model) {
@@ -506,16 +511,22 @@ async function printClaude(dir, args, env, format, live, model) {
   const registration = env.EVERYPLACE_CLAUDE_REGISTRATION
   let pending = "", oversized = false, textLimit = false
   let activeModel = model
-  let reported, bound, reportedKey, knownReset = false
+  let reported, bound, reportedKey, knownReset = false, unattributed
+  function notify(reset, limitModel, rateLimitType) {
+    const payload = { event: "limited", registration, reset, model: limitModel, rateLimitType }
+    reported = Promise.resolve(reported).then(() => route(dir, payload))
+      .catch(() => console.error("Could not report Claude cooldown to Teleproxy"))
+  }
   function report(reset, limitModel = undefined, rateLimitType = undefined) {
+    // A limit on another model family comes from a subagent, so the parent turn is not rejected.
+    const family = modelFamily(activeModel)
+    if (limitModel && family && modelFamily(limitModel) !== family) return notify(reset, limitModel)
     const known = Number.isSafeInteger(reset) && reset * 1000 > Date.now()
     const key = limitModel ?? ""
     if (reportedKey === key && (knownReset || !known)) return
     reportedKey = key
     knownReset = known
-    const payload = { event: "limited", registration, reset, model: limitModel, rateLimitType }
-    reported = Promise.resolve(reported).then(() => route(dir, payload))
-      .catch(() => console.error("Could not report Claude cooldown to Teleproxy"))
+    notify(reset, limitModel, rateLimitType)
   }
   async function prepare(id) {
     await Promise.all([reported, bound])
@@ -524,15 +535,33 @@ async function printClaude(dir, args, env, format, live, model) {
   function observe(event) {
     if (event?.type === "system" && event.subtype === "init" && typeof event.model === "string" && event.model)
       activeModel ||= event.model
+    if (!event?.parent_tool_use_id && event?.type === "assistant" && typeof event.message?.model === "string"
+      && event.message.model && !event.message.model.startsWith("<"))
+      activeModel = event.message.model
     if ((event?.type === "result" || (event?.type === "system" && event.subtype === "init")) && event.session_id)
       bound ??= started(dir, registration, event.session_id, process.cwd(), true)
         .catch(() => console.error("Could not record Claude session ownership"))
     if (event?.type === "rate_limit_event" && event.rate_limit_info?.status === "rejected") {
       const info = event.rate_limit_info
-      const scope = rateLimitModel(info, activeModel)
-      report(info.resetsAt, scope, scope ? undefined : accountWindow(info))
+      const scope = rateLimitScope(info)
+      // Wait for the next event to tell whether the parent or a subagent hit an unnamed model limit.
+      if (scope === undefined) unattributed = { resetsAt: info.resetsAt }
+      else report(info.resetsAt, scope || undefined, scope ? undefined : accountWindow(info))
     }
-    if (event?.type !== "result" || event.parent_tool_use_id) return
+    if (unattributed && event?.type === "system" && ["task_updated", "task_notification"].includes(event.subtype)) {
+      const model = subagentModel(event)
+      if (model) {
+        notify(unattributed.resetsAt, model)
+        unattributed = undefined
+      }
+    }
+    if (event?.parent_tool_use_id || (event?.type !== "assistant" && event?.type !== "result")) return
+    const failed = event.type === "assistant"
+      ? event.error === "rate_limit"
+      : (event.is_error && event.api_error_status === 429) || event.terminal_reason === "blocking_limit"
+    if (unattributed && failed) report(unattributed.resetsAt, activeModel)
+    unattributed = undefined
+    if (event.type !== "result") return
     const rejected = reportedKey !== undefined
     const limited = (event.is_error && event.api_error_status === 429)
       || (rejected && event.api_error_status == null && event.terminal_reason === "blocking_limit")
@@ -618,7 +647,7 @@ export async function runPoolClaude(dir, args, env) {
     for (;;) {
       const { name, error, registration, transcript } = result
       if (error === "unknown_session") throw new Error("No signed-in Claude account owns this session")
-      if (error === "session_limited") throw new Error("This session's Claude account has no available quota. Resume after the reset.")
+      if (error === "session_limited") throw new Error(result.message ?? "This session's Claude account has no available quota. Resume after the reset.")
       if (!name || !/^[a-z0-9][a-z0-9_-]{0,47}$/.test(name)) throw new Error(result.message ?? "No available Claude account")
       const home = join(dir, "claude", name)
       let launch = registration ? installHooks(home, args, flags) : args
