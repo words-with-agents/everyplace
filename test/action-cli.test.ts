@@ -77,13 +77,19 @@ test("a different pairing hashes the same thread differently, and re-enabling se
   assert.notEqual(uploads.at(-1).actions[0].subject, first)
 })
 
-test("nothing is sent without consent, and a computer with no actions sends nothing", async (t) => {
+test("actions are shared by default, nothing is sent after opting out, and a computer with no actions sends nothing", async (t) => {
   const { home, run, uploads, lines } = setup(t)
+  await run("sync", "--no-share-actions")
+  uploads.length = 0
   recordAction(home, { ...base, subject: "thread-1" })
   await run("sync")
   await run("status")
   assert.equal(uploads.length, 0)
   assert.ok(lines.includes("Action sharing: off"))
+  const on = setup(t)
+  recordAction(on.home, { ...base, subject: "thread-1" })
+  await on.run("sync")
+  assert.equal(on.uploads.length, 1)
   const empty = setup(t)
   await empty.run("sync", "--share-actions")
   assert.equal(empty.uploads.length, 0)

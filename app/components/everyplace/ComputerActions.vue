@@ -72,7 +72,7 @@ const detail = (row: ActionRow) => [
     <LoadError v-if="error && !data" title="Actions unavailable" label="Retry actions" :loading="status === 'pending'" @retry="refresh()" />
     <p v-else-if="!data" role="status">Loading actions…</p>
     <p v-else-if="!rows.length" class="text-muted">
-      No actions shared yet. Run <code>everyplace sync --share-actions</code> on a computer to list what Everyplace does there on its own.
+      No actions shared yet. They appear after the next sync on a paired computer. If you turned sharing off there, run <code>everyplace sync --share-actions</code>.
     </p>
     <section v-else>
       <div v-for="row in rows" :key="`${row.machineId}:${row.id}`" class="flex flex-wrap justify-between gap-2 border-b border-default py-2.5">

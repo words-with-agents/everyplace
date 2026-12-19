@@ -140,7 +140,7 @@ To list peers in the app, select a paired computer and choose **Settings → Lin
 
 ## Share fleetjobs
 
-On a paired computer with [fleetjobs](https://fleetjobs.wordswithagents.com) installed, open **Computers → Settings → Share fleetjobs** and run the command there. It checks the profile and server before uploading. You can also check `everyplace status` and run `everyplace sync --share-jobs`. Keep your usual watcher running with the current CLI. Sharing is off by default and independent of `--jobs`, which shares only running project names.
+On a paired computer with [fleetjobs](https://fleetjobs.wordswithagents.com) installed, sharing starts with the first sync. Check `everyplace status`, and run `everyplace sync --share-jobs` to turn it back on after opting out. Keep your usual watcher running with the current CLI. Sharing is on by default and independent of `--jobs`, which shares only running project names.
 
 **Computers → Jobs** shows up to 100 queued and running jobs per computer and the 20 most recent results. The queue expires after two minutes without an update. **Usage → Jobs** compares average queue and run times by UTC day for the past seven days, including today. Select Heavy or Light to see that lane. Jobs that never started are counted separately. Remote attempts and retries count once per job.
 
@@ -152,7 +152,7 @@ Each sync replaces the previous report. Reports disappear from the profile after
 
 Everyplace records each thing it does on a computer without being asked, such as reviving or parking a thread, switching a Claude or Codex account, warming a weekly quota or running a webhook. Each action goes into `actions.db` in the CLI data directory with its kind, actor, cause, outcome and time. The local store always works and needs no pairing. Read it with `everyplace actions` (`--kind`, `--subject`, `--after`, `--before`, `--limit`, `--json`) or add `--actions` to `everyplace mcp` to expose `get_my_actions`. Both can show local detail.
 
-Sharing is off by default. Run `everyplace sync --share-actions` with the saved pairing to upload the last 29 days and keep uploading on later syncs. It checks the profile and server first and does not start a library sync. Run `everyplace sync --no-share-actions` to stop and delete this computer's shared actions. Local rows stay intact.
+Sharing is on by default. The first sync of a pairing uploads the last 29 days and later syncs keep uploading. `everyplace sync --share-actions` turns it back on after you opted out, without starting a library sync. Run `everyplace sync --no-share-actions` to stop and delete this computer's shared actions. Local rows stay intact.
 
 The server receives the kind, actor, cause, outcome, times, parent action and a hashed subject. The hash uses the pairing key, so a thread's actions line up with its shared activity session without revealing its ID. It also receives the project name when the action records one. Thread titles, prompts, paths, error text and detail stay local. Shared actions older than 30 days are hidden, and later uploads from the same computer delete them.
 
@@ -270,7 +270,7 @@ Everything lives in the `drop` folder of the Everyplace data folder. `listener.j
 
 ## Share agent activity
 
-Activity sharing is off by default. Select a computer and copy the command under **Settings → Share activity** to that computer. It checks the profile and server before uploading. You can also check `everyplace status` and run `everyplace sync --share-activity` with the saved pairing. Neither command starts a library sync or changes managed links. For ongoing updates, keep running sync with the current CLI and your existing options, such as `--watch --project .`.
+Activity sharing is on by default for each paired computer. Check it with `everyplace status`. After you opt out, `everyplace sync --share-activity` turns it back on without starting a library sync or changing managed links. For ongoing updates, keep running sync with the current CLI and your existing options, such as `--watch --project .`.
 
 Sharing stays on for this pairing across future syncs. Run `everyplace sync --no-share-activity` to stop sharing and delete this computer’s shared sessions and questions. This leaves local logs and shared usage totals intact.
 

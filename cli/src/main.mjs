@@ -103,8 +103,8 @@ Use migrate with --profiles <file.json> --profile <name> to select skills for on
 Add --project <trusted directory> to sync to link Claude Code and Codex instructions and MCP settings there.
 Add --share-usage to sync to share 30 days of tool, MCP and skill names, counts, errors and timings
 from all projects on this computer with the paired profile. Add --usage-days 90 for 90 days.
-Run sync --share-activity to enable session status,
-project names and 30 days of history for this pairing, including future syncs and explicit ask questions.
+A paired computer shares session status, project names and 30 days of history with its profile by default,
+including future syncs and explicit ask questions. Sync --share-activity turns it back on.
 Use sync --no-share-activity to stop and delete shared activity. Run either command without library sync options
 to leave the library setup unchanged. Questions expire after 300 seconds by default.
 Use --profile <id> and --server <url> together to require a specific pairing for sync.
@@ -409,8 +409,14 @@ function sharingClient(where, config, kind, { hash, pairingKey, writeFile }) {
       writeFile(epochFile(attempt), JSON.stringify(epoch))
       if (readConfig(file)?.attempt !== attempt) rmSync(epochFile(attempt), { force: true })
     },
+    // Sharing is on unless this pairing turned it off, so a paired computer reports without a flag.
+    declined: () => {
+      const saved = readConfig(file)
+      return saved?.pairing === pairing && saved.declined === true
+    },
     async disable() {
       setAttempt(null)
+      writeFile(file, JSON.stringify({ pairing, attempt: null, declined: true }))
       if (kind === "activity") writeFile(join(where.data, "activity-shared.json"), "{}")
       if ((await request(kind, { clear: true })).ok !== true) throw new Error(`Everyplace did not clear ${kind}.`)
     },
@@ -1057,6 +1063,20 @@ export async function main(argv, { env = process.env, log = console.log, input =
     if (clearActions) await actions.disable()
     if (enable) await activity.enable()
     if (disable) await activity.disable()
+    for (const [kind, client, onEnable] of [
+      ["activity", activity],
+      ["jobs", jobs],
+      ["actions", actions, () => import("./actions.mjs").then(({ resetUploaded }) => resetUploaded(where.data))],
+    ]) {
+      if (client.enabled() || client.declined()) continue
+      try {
+        await client.enable()
+        await onEnable?.()
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 401) throw error
+        log(`Couldn't turn on ${kind} sharing yet. Trying again on the next sync.`)
+      }
+    }
     const takeHooks = async () => {
       try {
         await (await import("./webhooks.mjs")).takeWebhooks({ post, config, where, env, log })

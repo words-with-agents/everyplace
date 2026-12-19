@@ -191,11 +191,11 @@ test("activity uses real session state, safe project labels and a 30-day window 
     message: { content: [{ type: "tool_use", id: "private-call", name: "Read", input: { password: "private-value" } }] },
   }) + "\n"
   writeFileSync(join(folder, "private-log.jsonl"), claude(31 * 86400000) + claude(600000))
-  assert.equal(await run("sync"), 0)
+  assert.equal(await run("sync", "--no-share-activity"), 0)
   assert.equal(await run("sync", "--share-usage"), 0)
   assert.ok(usage.length)
   usage.length = 0
-  assert.equal(activity.length, 0)
+  activity.length = 0
   offline(true)
   assert.equal(await run("sync", "--share-activity"), 1)
   offline(false)
@@ -221,8 +221,8 @@ test("activity uses real session state, safe project labels and a 30-day window 
   assert.equal(activity.at(-1).sessions.length, 2)
   pair("new-pairing")
   await run("sync")
-  assert.equal(activity.length, 5)
-  await run("sync", "--share-activity")
+  // A new pairing starts with sharing on and its own history.
+  assert.equal(activity.length, 6)
   assert.notEqual(activity.at(-1).sessions[0].id, codex.id)
 })
 

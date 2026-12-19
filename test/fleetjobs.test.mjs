@@ -130,6 +130,8 @@ test("job sharing checks the pairing, persists independently, and clears without
     return Response.json({ ok: true })
   })
   await assert.rejects(run("--share-jobs", "--server", "https://example.test", "--workspace", "wrong"), /does not match/)
+  await run("--no-share-jobs")
+  reports.length = 0
   await run("--jobs")
   assert.equal(reports.length, 0)
   const before = syncs
@@ -147,7 +149,8 @@ test("job sharing checks the pairing, persists independently, and clears without
   await run("--share-jobs")
   pair("second")
   await run()
-  assert.equal(reports.length, 4)
+  // A new pairing starts with sharing on.
+  assert.equal(reports.length, 5)
 })
 
 test("incremental active jobs.jsonl reading handles appends, partial lines, truncation and rotation", async t => {
