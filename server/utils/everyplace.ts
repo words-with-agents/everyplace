@@ -651,8 +651,14 @@ export async function createPairing(db: Db, userId: string, workspaceId: string,
   await ownWorkspace(db, userId, workspaceId)
   const bytes = crypto.getRandomValues(new Uint8Array(8))
   const raw = Array.from(bytes, (b) => CODE_ALPHABET[b % CODE_ALPHABET.length]).join("")
-  const expiresAt = Date.now() + PAIRING_TTL_MS
-  await db.insert(everyplacePairings).values({ codeHash: await sha256(raw), workspaceId, expiresAt, skillsOnly })
+  const now = Date.now()
+  const expiresAt = now + PAIRING_TTL_MS
+  const codeHash = await sha256(raw)
+  await batchQueries(db, [
+    () => db.insert(everyplacePairings).values({ codeHash, workspaceId, expiresAt, skillsOnly }),
+    // Codes are never read again once used or expired, so each new code sweeps a batch of them.
+    () => db.delete(everyplacePairings).where(sql`rowid IN (SELECT rowid FROM ${everyplacePairings} WHERE ${everyplacePairings.usedAt} IS NOT NULL OR ${everyplacePairings.expiresAt} <= ${now} LIMIT 100)`),
+  ] as const)
   return { code: `${raw.slice(0, 4)}-${raw.slice(4)}`, expiresAt, skillsOnly }
 }
 
