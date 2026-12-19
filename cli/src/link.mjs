@@ -92,7 +92,7 @@ export async function startLink({ where, env, siteOrigin, logger, port = DEFAULT
   const machine = hostname().slice(0, 80)
   const state = connectDir(where)
   const connect = startConnect({ dir: state, host: createHost({ dir: state, where, env, t3Dir, sessions, sender, logger }), logger, joinRoom, label: machine })
-  const table = { ...methods(sessions, sender), ...connectMethods({ connect, siteOrigin, logger }), ...activityMethods({ where }) }
+  const table = { ...methods(sessions, sender), ...connectMethods({ connect, siteOrigin, logger }), ...activityMethods({ where, env }) }
   const published = []
   const endpoints = () => published.map(route => route.endpoint)
   const endpoint = createMachineEndpoint({

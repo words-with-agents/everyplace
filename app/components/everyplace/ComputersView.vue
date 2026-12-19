@@ -27,7 +27,9 @@ const now = useClock(15_000)
 const seen = useTimeAgo(() => machine.value?.lastSeen ?? 0)
 const needsInput = ref(false)
 const labels = { overview: "Overview", sessions: "Sessions", jobs: "Jobs", actions: "Actions", sync: "Sync", settings: "Settings", capacity: "Capacity", storage: "Storage" }
-const hasJobs = computed(() => machine.value?.sharesJobs ?? props.workspace.machines.some(m => m.sharesJobs))
+const jobs = useComputerJobs(() => machine.value ? [machine.value.id] : props.workspace.machines.map(m => m.id), { poll: false })
+// Shown while a computer runs fleetjobs, or could once this browser reaches it.
+const hasJobs = computed(() => jobs.reports.value.length > 0 || [...jobs.links.value.values()].some(state => state !== "live"))
 const tabs = computed<(keyof typeof labels)[]>(() => [
   "overview", "sessions", ...(hasJobs.value ? ["jobs" as const] : []), "actions", "sync", ...(machine.value ? ["settings" as const] : ["capacity" as const, "storage" as const]),
 ])

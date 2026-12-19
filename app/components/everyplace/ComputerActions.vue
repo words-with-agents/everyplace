@@ -11,54 +11,30 @@ const OUTCOMES: Record<string, string> = { pending: "Running", ok: "Done", faile
 </script>
 
 <script setup lang="ts">
-import LoadError from "./LoadError.vue"
-import { useDocumentVisibility, useIntervalFn } from "@vueuse/core"
+import { actionsOf, mergeActions, type ActionsAnswer, type ComputerAction } from "../../utils/link-sessions"
 import type { WorkspaceDetail } from "../Workspace.vue"
-
-interface ActionRow {
-  machineId: string; id: string; at: number; kind: string; actor: string; subjectKind: string; subject: string
-  cause: string | null; outcome: string; parentId: string | null; project: string | null
-}
-interface ActionPage { actions: ActionRow[]; nextCursor: string | null }
+import ComputerLinkNote from "./ComputerLinkNote.vue"
 
 const props = defineProps<{ workspace: WorkspaceDetail; machineId?: string }>()
-const query = computed(() => ({ machineId: props.machineId }))
-const { data, error, refresh, status } = useLazyFetch<ActionPage>(`/api/workspaces/${props.workspace.id}/actions`, { server: false, deep: false, query })
-const older = ref<ActionRow[]>([])
-const cursor = ref<string | null>(null)
-const loadingOlder = ref(false)
-const olderError = ref(false)
-const rows = computed(() => [...(data.value?.actions ?? []), ...older.value])
-const more = computed(() => (older.value.length ? cursor.value : data.value?.nextCursor) ?? null)
+const PAGE = 50
+const limit = ref(PAGE)
+const ids = () => props.machineId ? [props.machineId] : props.workspace.machines.map(m => m.id)
+const { live, links, loaded, refresh } = useLinkRead<ActionsAnswer>("actions.list", ids, { every: 30_000, params: () => ({ limit: limit.value }) })
+const rows = computed(() => {
+  const scope = new Set(ids())
+  return mergeActions(live.value.map(({ answer }) => actionsOf(answer, scope)))
+})
+const more = computed(() => limit.value < 200 && live.value.some(({ answer }) => answer.more))
+const notLive = computed(() => props.workspace.machines.filter(m => ids().includes(m.id) && links.value.get(m.id) !== "live"))
 const names = computed(() => new Map(props.workspace.machines.map(m => [m.id, m.name])))
 
-watch(data, () => { older.value = []; cursor.value = null })
-async function loadOlder() {
-  const newest = data.value
-  loadingOlder.value = true
-  olderError.value = false
-  try {
-    const page = await $fetch<ActionPage>(`/api/workspaces/${props.workspace.id}/actions`, { query: { machineId: props.machineId, before: more.value } })
-    // A poll or another computer replaced the list this page continues.
-    if (data.value !== newest) return
-    older.value.push(...page.actions)
-    cursor.value = page.nextCursor
-  } catch {
-    olderError.value = true
-  } finally {
-    loadingOlder.value = false
-  }
+function showOlder() {
+  limit.value += PAGE
+  void refresh()
 }
 
-const visibility = useDocumentVisibility()
-function poll() {
-  if (visibility.value === "visible" && status.value !== "pending" && !older.value.length) void refresh()
-}
-watch(visibility, poll)
-useIntervalFn(poll, 30_000)
-
-const title = (row: ActionRow) => KINDS[row.kind] ?? row.kind
-const detail = (row: ActionRow) => [
+const title = (row: ComputerAction) => KINDS[row.kind] ?? row.kind
+const detail = (row: ComputerAction) => [
   !props.machineId && names.value.get(row.machineId),
   row.project,
   row.cause && `after ${CAUSES[row.cause] ?? row.cause}`,
@@ -69,11 +45,9 @@ const detail = (row: ActionRow) => [
 <template>
   <div class="flex flex-col gap-6 text-sm tabular-nums">
     <h1 class="computer-heading">Actions</h1>
-    <LoadError v-if="error && !data" title="Actions unavailable" label="Retry actions" :loading="status === 'pending'" @retry="refresh()" />
-    <p v-else-if="!data" role="status">Loading actions…</p>
-    <p v-else-if="!rows.length" class="text-muted">
-      No actions shared yet. Run <code>everyplace sync --share-actions</code> on a computer to list what Everyplace does there on its own.
-    </p>
+    <ComputerLinkNote v-if="loaded" what="actions" :workspace="workspace" :machines="notLive" :links="links" />
+    <p v-if="!loaded" role="status">Loading actions…</p>
+    <p v-else-if="!rows.length" class="text-muted">No actions from live computers in the last 30 days.</p>
     <section v-else>
       <div v-for="row in rows" :key="`${row.machineId}:${row.id}`" class="flex flex-wrap justify-between gap-2 border-b border-default py-2.5">
         <div class="min-w-0">
@@ -85,8 +59,7 @@ const detail = (row: ActionRow) => [
           <p class="text-xs text-muted">{{ TIMESTAMP_FORMAT.format(row.at) }}</p>
         </div>
       </div>
-      <p v-if="olderError" role="alert" class="mt-3 text-xs text-muted">Couldn't load older actions.</p>
-      <UiButton v-if="more" class="mt-3" variant="outline" label="Show older" :loading="loadingOlder" @click="loadOlder()" />
+      <UiButton v-if="more" class="mt-3" variant="outline" label="Show older" @click="showOlder()" />
     </section>
   </div>
 </template>

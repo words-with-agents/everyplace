@@ -3,13 +3,16 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync } from "no
 import { join } from "node:path"
 import timers from "node:timers/promises"
 import { FleetlinkError } from "fleetlink"
-import { writeFile } from "./files.mjs"
+import { listActions } from "./actions.mjs"
+import { hash, pairingKey, writeFile } from "./files.mjs"
 import { containsSecret } from "./redaction.mjs"
 
-// What paired devices read live over `everyplace link`: usage-db sessions and open `everyplace ask` questions.
-// Nothing here is uploaded. Questions live as files under <data>/link/questions.
+// What paired devices read live over `everyplace link`: usage-db sessions, open `everyplace ask` questions,
+// the fleetjobs report and automatic actions. Nothing here is uploaded. Questions live as files under <data>/link/questions.
 
 const COLLECT_EVERY = 30_000
+const ACTION_DAYS = 30
+const PROJECT = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/
 const KEEP_CLOSED = 60 * 60_000
 const questionsDir = where => join(where.data, "link", "questions")
 const questionFile = (where, id) => join(questionsDir(where), `${id}.json`)
@@ -38,8 +41,24 @@ function waitingRow({ id, startedAt, status, answer, text, choices, expiresAt },
   }
 }
 
-/** The `activity.list` and `activity.answer` link methods for this computer. */
-export function activityMethods({ where, now = Date.now }) {
+const pairing = where => existsSync(where.config) ? readJson(where.config) : undefined
+/** The Everyplace machine ids this computer is paired as, so the reader can place each answer in its profile. */
+const computers = config => config?.machineId ? [config.machineId] : []
+
+/** An action without its local detail. The subject is hashed with the pairing key, so a thread's actions line up without revealing its id; detail stays here except a project name. */
+export function actionRow(row, key) {
+  const project = row.detail?.project
+  return {
+    id: row.id, at: row.at, kind: row.kind, actor: row.actor, subjectKind: row.subjectKind,
+    subject: hash(key + row.subject), outcome: row.outcome,
+    ...row.cause && { cause: row.cause },
+    ...row.parentId && { parentId: row.parentId },
+    ...typeof project === "string" && PROJECT.test(project) && { project },
+  }
+}
+
+/** The `activity.*`, `jobs.report` and `actions.list` link methods for this computer. */
+export function activityMethods({ where, env, now = Date.now }) {
   let collected = 0
   let collecting
   const refresh = () => {
@@ -63,8 +82,7 @@ export function activityMethods({ where, now = Date.now }) {
         for (const question of questions)
           if (at - question.expiresAt > KEEP_CLOSED) unlinkSync(questionFile(where, question.id))
         const rows = questions.filter(question => at - question.expiresAt <= KEEP_CLOSED)
-        const machineId = existsSync(where.config) ? readJson(where.config).machineId : undefined
-        return { computers: machineId ? [machineId] : [], sessions: [...rows.map(row => waitingRow(row, at)), ...activitySessions(where.data, at)], checkedAt: at }
+        return { computers: computers(pairing(where)), sessions: [...rows.map(row => waitingRow(row, at)), ...activitySessions(where.data, at)], checkedAt: at }
       },
     },
     "activity.answer": {
@@ -76,6 +94,27 @@ export function activityMethods({ where, now = Date.now }) {
           throw new FleetlinkError("question_closed", "This question is closed or does not offer that answer.")
         writeFile(file, JSON.stringify({ ...question, answer }))
         return { ok: true }
+      },
+    },
+    "jobs.report": {
+      scope: "read",
+      async run() {
+        const { jobReport } = await import("./fleetjobs.mjs")
+        const report = await jobReport(where.home, env, now()).catch((error) => {
+          if (error.code === "ENOENT") return null // fleetjobs is not installed here
+          throw error
+        })
+        return { computers: computers(pairing(where)), report }
+      },
+    },
+    "actions.list": {
+      scope: "read",
+      run({ limit = 50 } = {}) {
+        if (!Number.isSafeInteger(limit) || limit < 1 || limit > 200) throw new FleetlinkError("invalid_request", "Ask for 1 to 200 actions.")
+        const config = pairing(where)
+        const key = config ? pairingKey(config) : ""
+        const rows = listActions(where.data, { after: now() - ACTION_DAYS * 86_400_000, limit: limit + 1 })
+        return { computers: computers(config), actions: rows.slice(0, limit).map(row => actionRow(row, key)), more: rows.length > limit, checkedAt: now() }
       },
     },
   }
