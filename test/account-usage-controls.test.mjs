@@ -32,6 +32,7 @@ test("Usage range shortcuts use Control, not the macOS screenshot chords", async
   const view = mount(t, "everyplace/UsageView.vue", { workspace: { id: "work", machines: [] } }, {
     useEveryplaceSession: () => ({ data: vue.ref({ user: { views: [] } }) }),
     useComputerScope: () => vue.ref(""),
+    useComputerJobs: () => ({ reports: vue.ref([]) }),
     useClock: () => vue.ref(new Date()),
     $fetch: async () => ({ rows: [{}] }),
     document: { querySelector: () => null },
