@@ -49,6 +49,18 @@ test("the automatic launcher waits past five seconds and sends the prompt once",
   assert.equal(readFileSync(join(home, "launches"), "utf8"), "-p private prompt\n")
 })
 
+test("a subagent fallback goes into the launch settings", async t => {
+  const { home, listen, launch, args } = fixture(t)
+  await listen(res => res.end(JSON.stringify({ name: "studio", registration: "test", subagentModel: "claude-opus-5-5" })))
+  await launch()
+  args.push("--settings", JSON.stringify({ fastMode: false, env: { KEEP: "1" } }), "--", "--settings")
+  await launch()
+  assert.deepEqual(readFileSync(join(home, "launches"), "utf8").trim().split("\n"), [
+    '--settings {"env":{"CLAUDE_CODE_SUBAGENT_MODEL":"claude-opus-5-5"}} -p private prompt',
+    '-p private prompt --settings {"fastMode":false,"env":{"KEEP":"1","CLAUDE_CODE_SUBAGENT_MODEL":"claude-opus-5-5"}} -- --settings',
+  ])
+})
+
 test("a stalled selection times out without selecting again", async t => {
   const { dir, args, env, listen, requests } = fixture(t)
   const deadline = new AbortController()

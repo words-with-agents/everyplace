@@ -600,6 +600,18 @@ async function printClaude(dir, args, env, format, live, model) {
   return retry ? handoffSelection(retry, activeModel, "sdk") : (code ?? 1)
 }
 
+// Settings passed with --settings outrank the account's settings.json, whose env pins the subagent model.
+function withSubagentModel(launch, model) {
+  const end = launch.indexOf("--")
+  const index = launch.findIndex((a, i) => (end < 0 || i < end) && (a === "--settings" || a.startsWith("--settings=")))
+  const inline = index >= 0 && launch[index] !== "--settings"
+  const value = index < 0 ? undefined : inline ? launch[index].slice("--settings=".length) : launch[index + 1]
+  const settings = value === undefined ? {} : JSON.parse(value.trimStart().startsWith("{") ? value : readRegularFile(value) ?? "{}")
+  const merged = JSON.stringify({ ...settings, env: { ...settings.env, CLAUDE_CODE_SUBAGENT_MODEL: model } })
+  if (index < 0) return ["--settings", merged, ...launch]
+  return launch.toSpliced(index, inline ? 1 : 2, "--settings", merged)
+}
+
 export async function runPoolClaude(dir, args, env) {
   const flags = args.includes("--") ? args.slice(0, args.indexOf("--")) : args
   const resume = flags.findIndex(a => a === "-r" || a === "--resume" || a.startsWith("--resume="))
@@ -666,6 +678,10 @@ export async function runPoolClaude(dir, args, env) {
         launch.splice(position < 0 ? 0 : position, count, "--resume", transcript)
       }
       if (fallbackModel && modelIndex < 0) launch.unshift("--model", fallbackModel)
+      if (result.subagentModel) {
+        console.error(`Teleproxy switched subagents to ${result.subagentModel} under the quota rule.`)
+        launch = withSubagentModel(launch, result.subagentModel)
+      }
       if (!registration || (!headless && !terminal)) return runClaude(home, launch, env, registration)
       const clean = claudeEnvironment(home, env, registration, headless)
       const model = fallbackModel ?? selection.model
