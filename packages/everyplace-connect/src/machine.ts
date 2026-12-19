@@ -462,7 +462,6 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
   let polledWith: Tokens | undefined
   let cursor = 0
   let backoff = 0
-  let haltReason: HaltReason | undefined
   // Wakes that wait for a turn to end, in order, and the turns whose end the app has yet to hear. Both outlive a restart.
   const saved = readJson<{ queue?: QueueEntry[]; turns?: TurnRecord[] }>(app.queue) ?? {}
   let queue = saved.queue ?? []
@@ -587,7 +586,6 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
       cursor = 0
       roomId = null
       dirty = true
-      haltReason = undefined
     }
     tokens = saved
     const settings = readJson<Settings>(app.settings)
@@ -853,7 +851,6 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
         if (error === replaced) continue
         const reason = (error as { halt?: HaltReason }).halt
         if (reason) {
-          haltReason = reason
           record({ error: (error as Error).message, stopped: reason })
           note({ event: "stopped", reason })
           await goodbye(reason)
@@ -900,7 +897,7 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
       (stopped ??= (async () => {
         stopping.abort()
         await running
-        if (!haltReason) await goodbye()
+        await goodbye()
       })()),
   }
 }
@@ -918,11 +915,12 @@ export function startConnect(options: ConnectOptions) {
   const state = connectState(dir)
   const listener = listenerId(dir)
   const readers = new Map<string, ReturnType<typeof startReader>>()
+  const leaving = new Set<string>()
   const settings = { host, logger, joinRoom, label, now, idleMs, gapMs, backoffMs, maxBackoffMs, byeMs, roomRestMs, recheckMs, waitSeconds }
 
   function sync() {
     const origins = state.origins()
-    for (const origin of origins) if (!readers.has(origin)) readers.set(origin, startReader(origin, state, listener, settings))
+    for (const origin of origins) if (!readers.has(origin) && !leaving.has(origin)) readers.set(origin, startReader(origin, state, listener, settings))
     for (const [origin, reader] of readers) {
       if (origins.includes(origin)) continue
       readers.delete(origin)
@@ -953,8 +951,13 @@ export function startConnect(options: ConnectOptions) {
     async disconnect(origin: string) {
       const reader = readers.get(origin)
       readers.delete(origin)
-      await reader?.stop()
-      return state.disconnect(origin)
+      leaving.add(origin)
+      try {
+        await reader?.stop()
+        return state.disconnect(origin)
+      } finally {
+        leaving.delete(origin)
+      }
     },
     async stop() {
       clearInterval(scan)

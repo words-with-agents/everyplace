@@ -112,8 +112,9 @@ export async function drop(argv, { where, log, input = process.stdin, output = p
   const start = Object.fromEntries(Object.entries({
     provider: values["start-provider"] ?? config.start?.provider, model: values["start-model"] ?? config.start?.model,
   }).filter(([, value]) => value))
+  const reusedHere = config.reuse?.account === account(state.tokens(origin))
   const reuse = values["reuse-sessions"] ? { account: account(state.tokens(origin)), grant: randomUUID() }
-    : command === "disable" || values["no-reuse-sessions"] || resolverNamed || values["no-resolver"] ? undefined : config.reuse
+    : ((command === "disable" || values["no-reuse-sessions"]) && reusedHere) || resolverNamed || values["no-resolver"] ? undefined : config.reuse
   writeJson(files.config, { ...(reuse && { reuse }), ...(resolver && { resolver }), ...(Object.keys(start).length && { start }) })
   const starts = values["no-allow-start"] ? false : values["allow-start"] ? true : undefined
   const app = state.set(origin, { enabled: command === "enable", ...(starts !== undefined && { starts }) })
