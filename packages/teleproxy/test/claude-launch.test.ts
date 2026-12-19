@@ -7,7 +7,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test, { type TestContext } from "node:test"
 import { promisify } from "node:util"
-import { rateLimitModel, runPoolClaude } from "../src/claude-launch.mjs"
+import { rateLimitScope, runPoolClaude } from "../src/claude-launch.mjs"
 
 function fixture(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "claude-launch-"))
@@ -74,11 +74,21 @@ test("a refusal from the service names the status and what to check", async t =>
 
 test("the launcher prints why no profile is available, and keeps the old text for a service that sends none", async t => {
   const { listen, launch } = fixture(t)
-  let message: string | undefined = "All 2 Claude accounts are out of quota or cooling down. The first one is back in 5 min (Mon 22:17)."
-  await listen(res => res.end(JSON.stringify({ error: "no_capacity", message })))
-  await assert.rejects(launch(), { code: 1, stderr: message + "\n" })
-  message = undefined
+  let reply: Record<string, unknown> = {
+    error: "no_capacity",
+    message: "All 2 Claude accounts are out of quota or cooling down. The first one is back in 5 min (Mon 22:17).",
+  }
+  await listen(res => res.end(JSON.stringify(reply)))
+  await assert.rejects(launch(), { code: 1, stderr: String(reply.message) + "\n" })
+  reply = { error: "no_capacity" }
   await assert.rejects(launch(), { code: 1, stderr: "No available Claude account\n" })
+  reply = {
+    error: "session_limited",
+    message: "All 3 Claude accounts are out of quota for claude-fable-5-2 or cooling down. The first one is back in 1 d 20 h (Mon 06:00). Opus, Sonnet, and Haiku still have quota — switch models to continue.",
+  }
+  await assert.rejects(launch(), { code: 1, stderr: String(reply.message) + "\n" })
+  reply = { error: "session_limited" }
+  await assert.rejects(launch(), { code: 1, stderr: "This session's Claude account has no available quota. Resume after the reset.\n" })
 })
 
 test("a dropped connection reports the socket code without retrying", async t => {
@@ -94,50 +104,34 @@ test("the launcher keeps malformed control replies out of stderr", async t => {
   await assert.rejects(launch(), { code: 1, stderr: "Invalid Teleproxy response for Claude rotation\n" })
 })
 
-test("rateLimitModel distinguishes model-scoped limits from account-wide limits", () => {
-  assert.equal(rateLimitModel({ rateLimitType: "five_hour" }, "claude-fable-5-2"), undefined)
-  assert.equal(rateLimitModel({ rateLimitType: "seven_day" }, "claude-fable-5-2"), undefined)
-  assert.equal(rateLimitModel({ rateLimitType: "seven_day_opus" }, "claude-sonnet-5-5"), "opus")
-  assert.equal(rateLimitModel({
+test("rateLimitScope names the model family, an account-wide limit, or neither", () => {
+  assert.equal(rateLimitScope({ rateLimitType: "five_hour" }), "")
+  assert.equal(rateLimitScope({ rateLimitType: "seven_day" }), "")
+  assert.equal(rateLimitScope({}), "")
+  assert.equal(rateLimitScope({ rateLimitType: "seven_day_opus" }), "opus")
+  const overage = (sevenDay: string) => ({
     rateLimitType: "seven_day_overage_included",
-    unifiedWindows: {
-      seven_day: { status: "allowed" },
-      seven_day_overage_included: { status: "rejected" },
-    },
-  }, "claude-fable-5-2"), "claude-fable-5-2")
-  assert.equal(rateLimitModel({
-    rateLimitType: "seven_day_overage_included",
-    unifiedWindows: {
-      seven_day: { status: "rejected" },
-      seven_day_overage_included: { status: "rejected" },
-    },
-  }, "claude-fable-5-2"), undefined)
+    unifiedWindows: { seven_day: { status: sevenDay }, seven_day_overage_included: { status: "rejected" } },
+  })
+  assert.equal(rateLimitScope(overage("allowed")), "fable")
+  assert.equal(rateLimitScope(overage("rejected")), "")
+  assert.equal(rateLimitScope({ rateLimitType: "seven_day_new_model" }), undefined)
 })
 
-test("printClaude suppresses the bare 429 fallback only for the turn with a rejection event", async t => {
+const reset = Math.floor(Date.now() / 1000) + 3600
+const registration = "a".repeat(64)
+
+// Runs a fake stream-json Claude that prints these events and returns the cooldowns the launcher reported.
+async function reportedLimits(t: TestContext, model: string, lines: object[]) {
   const dir = mkdtempSync(join(tmpdir(), "claude-limit-scope-"))
   const bin = join(dir, "bin")
   const home = join(dir, "claude", "studio")
   mkdirSync(bin, { recursive: true })
   mkdirSync(home, { recursive: true, mode: 0o700 })
   writeFileSync(join(home, "settings.json"), "{}\n", { mode: 0o600 })
-  const reset = Math.floor(Date.now() / 1000) + 3600
+  const init = { type: "system", subtype: "init", session_id: "s1", model }
   writeFileSync(join(bin, "claude"), `#!/usr/bin/env node
-console.log(JSON.stringify({ type: "system", subtype: "init", session_id: "s1", model: "claude-fable-5-2" }))
-console.log(JSON.stringify({
-  type: "rate_limit_event",
-  rate_limit_info: {
-    status: "rejected",
-    resetsAt: ${reset},
-    rateLimitType: "seven_day_overage_included",
-    unifiedWindows: { seven_day: { status: "allowed" }, seven_day_overage_included: { status: "rejected" } }
-  }
-}))
-const fail = () => console.log(JSON.stringify({ type: "result", is_error: true, api_error_status: 429, session_id: "s1" }))
-fail()
-fail()
-console.log(JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "rejected", rateLimitType: "seven_day", resetsAt: ${reset} } }))
-fail()
+for (const line of ${JSON.stringify([init, ...lines])}) console.log(JSON.stringify(line))
 `, { mode: 0o700 })
 
   const events: Array<Record<string, unknown>> = []
@@ -148,7 +142,7 @@ fail()
       const payload = JSON.parse(body)
       events.push(payload)
       if (payload.event) res.end("{}")
-      else res.end(JSON.stringify({ name: "studio", registration: "a".repeat(64) }))
+      else res.end(JSON.stringify({ name: "studio", registration }))
     })
   })
   server.listen(join(dir, "control.sock"))
@@ -159,13 +153,61 @@ fail()
   })
 
   const env = { HOME: dir, PATH: `${bin}:${process.env.PATH ?? ""}` }
-  const code = await runPoolClaude(dir, ["-p", "--output-format", "stream-json", "--model", "claude-fable-5-2", "hi"], env)
+  const code = await runPoolClaude(dir, ["-p", "--output-format", "stream-json", "--model", model, "hi"], env)
   assert.equal(code, 0)
-  const limited = events.filter(e => e.event === "limited")
-  const registration = "a".repeat(64)
+  return events.filter(e => e.event === "limited")
+}
+
+const rejected = (rateLimitType: string, unifiedWindows?: object) =>
+  ({ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: reset, rateLimitType, unifiedWindows } })
+const fableOverage = rejected("seven_day_overage_included", { seven_day: { status: "allowed" }, seven_day_overage_included: { status: "rejected" } })
+const limitedResult = { type: "result", is_error: true, api_error_status: 429, session_id: "s1" }
+const okResult = { type: "result", is_error: false, session_id: "s1" }
+const opusReply = { type: "assistant", message: { model: "claude-opus-5-5", content: [] } }
+const subagentFailed = (model: string) => ({
+  type: "system", subtype: "task_updated", patch: {
+    status: "failed",
+    error: `Agent terminated early due to an API error: You've hit your limit (error type rate_limit, HTTP 429, model sent to the API: ${model})`,
+  },
+})
+
+test("printClaude suppresses the bare 429 fallback only for the turn with a rejection event", async t => {
+  const limited = await reportedLimits(t, "claude-fable-5-2", [fableOverage, limitedResult, limitedResult, rejected("seven_day"), limitedResult])
   assert.deepEqual(limited, [
-    { event: "limited", registration, reset, model: "claude-fable-5-2" },
+    { event: "limited", registration, reset, model: "fable" },
     { event: "limited", registration },
     { event: "limited", registration, reset, rateLimitType: "seven_day" },
   ])
+})
+
+test("a Fable subagent's overage limit cools Fable without rejecting the Opus parent turn", async t => {
+  const limited = await reportedLimits(t, "claude-opus-5-5", [
+    opusReply, fableOverage, subagentFailed("claude-fable-5-2"), opusReply, okResult, limitedResult,
+  ])
+  assert.deepEqual(limited, [
+    { event: "limited", registration, reset, model: "fable" },
+    { event: "limited", registration },
+  ])
+})
+
+test("an unnamed model limit goes to the subagent model its task error names", async t => {
+  const limited = await reportedLimits(t, "claude-opus-5-5", [
+    opusReply, rejected("seven_day_new_model"), subagentFailed("claude-sonnet-5-5"), opusReply, okResult,
+  ])
+  assert.deepEqual(limited, [{ event: "limited", registration, reset, model: "claude-sonnet-5-5" }])
+})
+
+test("an unnamed model limit goes to the parent model when the parent turn fails", async t => {
+  const rateLimited = { type: "assistant", error: "rate_limit", message: { model: "<synthetic>", content: [] } }
+  for (const failure of [[rateLimited, limitedResult], [limitedResult]]) {
+    const limited = await reportedLimits(t, "claude-opus-5-5", [opusReply, rejected("seven_day_new_model"), ...failure])
+    assert.deepEqual(limited, [{ event: "limited", registration, reset, model: "claude-opus-5-5" }])
+  }
+})
+
+test("an unnamed model limit is dropped when the parent keeps going", async t => {
+  for (const next of [opusReply, okResult]) {
+    const limited = await reportedLimits(t, "claude-opus-5-5", [opusReply, rejected("seven_day_new_model"), next, okResult])
+    assert.deepEqual(limited, [])
+  }
 })
