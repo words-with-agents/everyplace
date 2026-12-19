@@ -643,9 +643,13 @@ test("a queued wake survives a restart and is delivered once, even when Drop sen
   connected(where, site.origin)
   await enable(where)
   site.feed.push([200, { events: [event(1, "ev-1", { session: "claude:abc" })], cursor: 1 }])
-  const first = reader(t, where, { handle: () => ({ status: "queued", via: "claude", session: "claude:abc" }) })
+  const busy = (_event, { onTurn }) => {
+    onTurn({ session: "claude:abc" }, new Promise(() => {}))
+    return { status: "queued", via: "claude", session: "claude:abc" }
+  }
+  const first = reader(t, where, { handle: busy })
   await until(() => site.acks().length === 1)
-  first.feed.stop()
+  await first.feed.stop()
 
   const session = busySession()
   site.feed.push([200, { events: [event(2, "ev-1", { session: "claude:abc" })], cursor: 2 }])
