@@ -312,7 +312,7 @@ test("concurrent 401 acknowledgements share one token refresh and do not stop th
   await enable(where)
   site.feed.push([200, { events: [event(1, "ev-1", { session: "claude:s1" }), event(2, "ev-2", { session: "claude:s2" })], cursor: 2 }])
   reader(t, where)
-  await until(() => site.acks().filter(ack => ack.status === "delivered").length >= 2)
+  await until(() => site.seen.filter(call => call.path.endsWith("/ack") && call.auth === `Bearer ${NEW_ACCESS}`).length >= 2)
   assert.equal(forms.length, 1)
   const out = []
   await run(["status"], where, out)
