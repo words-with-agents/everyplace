@@ -1,11 +1,14 @@
 <script setup lang="ts">
+import { defineAsyncComponent } from "vue"
 import PageHeader from "./PageHeader.vue"
 import CopyPrompt from "./CopyPrompt.vue"
 // Scripts and instructions: a list and the same editor skills use. A new one is a draft until it's published.
 import { formatTimeAgo } from "@vueuse/core"
 import type { Item, WorkspaceDetail } from "../../../shared/workspace"
-import ItemEditor from "./ItemEditor.vue"
+import type ItemEditorType from "./ItemEditor.vue"
 import AgentFiles from "./AgentFiles.vue"
+
+const ItemEditor = defineAsyncComponent(() => import("./ItemEditor.vue"))
 
 const props = defineProps<{ kind: "script" | "instruction"; workspace: WorkspaceDetail; itemId?: string }>()
 const emit = defineEmits<{ refresh: [] }>()
@@ -60,7 +63,7 @@ const machine = computed(() => draft.value ? null : computers.value.find((m) => 
 const selected = computed(() => draft.value ?? (machine.value ? null : items.value.find((item) => item.id === selectedId.value)) ?? null)
 const updated = (item: Item) => formatTimeAgo(new Date(item.updatedAt))
 
-const editor = useTemplateRef("editor")
+const editor = useTemplateRef<InstanceType<typeof ItemEditorType>>("editor")
 const finishEditing = () => editor.value?.finishEditing() ?? Promise.resolve(true)
 defineExpose({ create, finishEditing })
 

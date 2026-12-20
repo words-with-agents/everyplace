@@ -3,11 +3,6 @@
   --explorer-bar-height: 56px;
   font-family: "Geist Variable", ui-sans-serif, system-ui, sans-serif;
   font-feature-settings: "ss01";
-  -webkit-font-smoothing: antialiased;
-}
-
-.everyplace :is(button, a, input, textarea, select) {
-  touch-action: manipulation;
 }
 
 .everyplace-rail {
@@ -197,14 +192,6 @@
   right: 0;
   top: 50%;
   border-top: 1px dashed var(--ui-border-accented);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .everyplace *,
-  .everyplace *::before {
-    transition: none !important;
-    animation: none !important;
-  }
 }
 
 .computer-heading {

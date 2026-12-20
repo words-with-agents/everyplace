@@ -4,9 +4,10 @@ import CopyPrompt from "./CopyPrompt.vue"
 // Edits one skill, instruction or script and publishes it to every computer in the profile. Skills and instructions
 // open in the visual editor, with Markdown one click away; scripts are code. An item without an id is a new draft.
 import { useEventListener, useTimeAgo } from "@vueuse/core"
-import { InlineEdit } from "vite-hub/ui"
+import InlineEdit from "../ui/InlineEdit.vue"
 import { SKILL_NAME } from "../../../shared/item-rules"
-import { FRONT, skillFields, withField } from "../../../shared/skill-fields"
+import { FRONT } from "../../../shared/skill-fields"
+import { editorFields, withField } from "../../../shared/skill-fields-write"
 import type { Item, WorkspaceDetail } from "../../../shared/workspace"
 import ChatSetup from "./ChatSetup.vue"
 import BlockEditor from "./BlockEditor.vue"
@@ -50,7 +51,7 @@ watch(
 )
 
 const isSkill = computed(() => props.item.kind === "skill")
-const fields = computed(() => skillFields(draft.value))
+const fields = computed(() => editorFields(draft.value))
 const missingFields = computed(() => isSkill.value && !props.item.shared && (!fields.value.name || !fields.value.description.trim()))
 const description = computed({
   get: () => fields.value.description,
@@ -140,7 +141,7 @@ async function save(submittedName: string) {
     })
     base.value = saved
     if (draft.value === submitted) draft.value = saved.body
-    else if (rename && isSkill.value && fields.value.name === skillFields(submitted).name) {
+    else if (rename && isSkill.value && fields.value.name === editorFields(submitted).name) {
       draft.value = withField(draft.value, "name", saved.name)
     }
     if (!automatic.value) toast.add({ title: `Published ${saved.name}`, description: "Computers pick it up on their next sync." })

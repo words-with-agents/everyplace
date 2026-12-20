@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { defineAsyncComponent } from "vue"
 import LoadError from "./LoadError.vue"
 import { skillSource } from "../../utils/skill-source"
 import { availableUpdates } from "../../utils/skill-review"

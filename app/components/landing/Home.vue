@@ -158,7 +158,10 @@ useHead({
       </section>
     </div>
     <footer>
-      <div><a href="/docs" class="pill">Read the setup guide <span aria-hidden="true">→</span></a></div>
+      <div>
+        <img src="/horizon/valley.webp" alt="" loading="lazy" decoding="async">
+        <a href="/docs" class="pill">Read the setup guide <span aria-hidden="true">→</span></a>
+      </div>
       <nav>
         <b class="brand"><span class="everyplace-mark" />Everyplace</b>
         <a href="/docs">Docs</a><a href="/privacy">Privacy policy</a><a href="/terms">Terms</a><a href="/dashboard">Dashboard ↗</a>
@@ -230,7 +233,9 @@ p { color: var(--quiet); margin-top: 8px; }
 details { border-bottom: 1px solid var(--surface); padding: 16px 0; }
 details:first-child { padding-top: 0; }
 summary { cursor: pointer; font-weight: 550; }
-footer > div { display: grid; place-items: center; height: 240px; border-radius: 16px; background: url('/horizon/valley.webp') center 77% / cover; }
+footer > div { position: relative; overflow: hidden; display: grid; place-items: center; height: 240px; border-radius: 16px; }
+footer > div > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: center 77%; }
+footer > div > a { position: relative; }
 footer nav { padding: 32px 0; }
 footer b { margin-right: auto; }
 @media (max-width: 60rem) {
