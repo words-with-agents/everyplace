@@ -79,6 +79,30 @@ test("codex output never reaches the terminal when the sign-in fails", { timeout
   assert.doesNotMatch(result.stdout + result.stderr, /rt-leaked/)
 })
 
+test("login rejects conflicting scopes before discovery", async t => {
+  const box = sandbox(t)
+  const server = await authServer(t, { register: true })
+  box.register("notes", server.origin + "/mcp", { oauth: false })
+  const result = await box.cli(["connections", "login", "notes", "--scopes", "read", "--access", "read"])
+  assert.match(result.stderr, /Use --scopes alone/)
+  assert.deepEqual(server.requests, [])
+  assert.equal(box.readToml().mcp_servers.notes.oauth, undefined)
+})
+
+test("login preserves a client added during registration", async t => {
+  const box = sandbox(t)
+  const client = '[mcp_servers.notes.oauth]\nclient_id = "other"\n'
+  const server = await authServer(t, {
+    register: true,
+    onRegister: () => writeFileSync(box.config, client, { flag: "a" }),
+  })
+  box.register("notes", server.origin + "/mcp", { oauth: false })
+  const result = await box.cli(["connections", "login", "notes"])
+  assert.equal(box.readToml().mcp_servers.notes.oauth.client_id, "other")
+  assert.match(result.stderr, /config.toml changed/)
+  assert.deepEqual(box.argvs(), [])
+})
+
 test("login registers Everyplace as the client once, and later logins reuse it", { timeout: 60_000 }, async t => {
   const box = sandbox(t)
   const server = await authServer(t, { register: true })
@@ -122,7 +146,7 @@ test("login keeps the client of an entry that has one, and a server without regi
 
 test("login stops when the server refuses to register Everyplace", { timeout: 30_000 }, async t => {
   const box = sandbox(t)
-  const server = await authServer(t, { register: "refuse" })
+  const server = await authServer(t, { register: "refuse", rootOnly: true })
   box.register("notes", server.origin + "/mcp", { oauth: false })
   const before = readFileSync(box.config, "utf8")
   const result = await box.cli(["connections", "login", "notes"])

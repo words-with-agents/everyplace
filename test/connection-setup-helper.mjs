@@ -111,7 +111,7 @@ export async function sentinel(t, host = "127.0.0.1", port = 0) {
  * request that produced the code carried access_type=offline. It also answers MCP OAuth discovery, so
  * real Codex can sign in against it.
  */
-export async function authServer(t, { register = false } = {}) {
+export async function authServer(t, { register = false, rootOnly = false, onRegister } = {}) {
   const registrations = []
   const authorizations = []
   const tokenRequests = []
@@ -133,6 +133,7 @@ export async function authServer(t, { register = false } = {}) {
       res.writeHead(status, { "content-type": "application/json", ...headers })
       res.end(JSON.stringify(value))
     }
+    if (rootOnly && url.pathname === "/.well-known/oauth-protected-resource/mcp") return send(404, {})
     if (url.pathname.startsWith("/.well-known/oauth-protected-resource"))
       return send(200, { resource: origin + "/mcp", authorization_servers: [origin], bearer_methods_supported: ["header"] })
     if (url.pathname.startsWith("/.well-known/oauth-authorization-server") || url.pathname.startsWith("/.well-known/openid-configuration"))
@@ -154,6 +155,7 @@ export async function authServer(t, { register = false } = {}) {
     if (register === "refuse" && url.pathname === "/register") return send(400, { error: "invalid_client_metadata" })
     if (register && req.method === "POST" && url.pathname === "/register") {
       registrations.push(JSON.parse(body))
+      onRegister?.()
       return send(201, { client_id: "client-" + registrations.length, ...JSON.parse(body) })
     }
     if (req.method === "POST" && url.pathname === "/token") {

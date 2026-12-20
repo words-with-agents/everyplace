@@ -50,10 +50,12 @@ const freePort = () => new Promise((resolve, reject) => {
  * Registers Everyplace as the server's OAuth client and saves it in config.toml, so the server lists the sign-in
  * as "Everyplace". Without it Codex registers itself as "Codex". Servers with no registration endpoint are left alone.
  */
-export async function registerClient(key, serverUrl, home) {
+async function registerClient(key, serverUrl, home) {
   if (needsClient(serverUrl)) return
   const { origin, pathname } = new URL(serverUrl)
-  const resource = await fetch(`${origin}/.well-known/oauth-protected-resource${pathname}`, { redirect: "error" })
+  const metadata = origin + "/.well-known/oauth-protected-resource"
+  let resource = await fetch(metadata + (pathname === "/" ? "" : pathname), { redirect: "error" })
+  if (resource.status === 404 && pathname !== "/") resource = await fetch(metadata, { redirect: "error" })
   if (!resource.ok) return
   const issuer = new URL((await resource.json()).authorization_servers?.[0] ?? origin)
   const server = await fetch(new URL(`/.well-known/oauth-authorization-server${issuer.pathname.replace(/\/$/, "")}`, issuer), { redirect: "error" })
@@ -71,15 +73,16 @@ export async function registerClient(key, serverUrl, home) {
       response_types: ["code"],
     }),
   })
-  saveOauth(home, key, { client_id: client.client_id, callback_url: callback })
+  saveOauth(home, key, serverUrl, { client_id: client.client_id, callback_url: callback })
 }
 
-export async function signIn(key, serverUrl, { access, writes = [], scopes }, { env, input, output }) {
+export async function signIn(key, { url: serverUrl, oauth }, { access, writes = [], scopes }, { home, env, input, output }) {
   if (scopes !== undefined && (access !== undefined || writes.length)) throw new Error("Use --scopes alone, or --access and --write.")
   const chosen = scopes !== undefined ? scopes.split(",").filter(Boolean) : presetScopes(serverUrl, access, writes)
   if (scopes !== undefined && !chosen.length) throw new Error("--scopes needs at least one scope.")
   if (!chosen && (access !== undefined || writes.length)) throw new Error("This service has no scope preset. Name its scopes with --scopes <a,b>.")
 
+  if (!oauth?.client_id) await registerClient(key, serverUrl, home)
   const codex = spawn("codex", ["mcp", "login", key, "--no-browser", ...chosen?.length ? ["--scopes", chosen.join(",")] : []], { env, stdio: "pipe" })
   codex.stdin.on("error", () => {})
   const exited = new Promise((resolve, reject) => {
