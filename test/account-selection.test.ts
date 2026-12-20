@@ -5,7 +5,7 @@ import { join } from "node:path"
 import test from "node:test"
 import { safeParse } from "valibot"
 import { createWorkspace, deviceSync, getWorkspace, machineFromToken, restrictToSkills, setAccountSelection, updateMachine } from "../server/utils/everyplace.ts"
-import { formatAccountQuotaHint, pinnedComputers } from "../shared/account-selection.ts"
+import { formatAccountQuotaHint, computersUsingAlias } from "../shared/account-selection.ts"
 import { MachineBody, SyncBody } from "../server/utils/everyplace-schemas.ts"
 import { pairComputer, testDb, testKeys } from "./helpers.ts"
 // @ts-expect-error plain JavaScript package
@@ -291,14 +291,14 @@ test("setup reports local Claude status-line quotas without the Teleproxy servic
   }
 })
 
-test("pinnedComputers names full computers pinned to a provider account", () => {
+test("computersUsingAlias names full computers selecting the same provider alias", () => {
   const machines = [
     { name: "Slimbook", skillsOnly: false, accountSelection: { claude: "max-1", codex: "work" } },
-    { name: "Laptop", skillsOnly: false, accountSelection: { claude: "max-1" } },
+    { name: "Laptop", skillsOnly: false, accountSelection: { claude: "max-1", codex: "work" } },
     { name: "Phone", skillsOnly: true, accountSelection: { claude: "max-1" } },
     { name: "Server", skillsOnly: false, accountSelection: { claude: "max-2" } },
   ]
-  assert.deepEqual(pinnedComputers(machines, "claude", "max-1"), ["Slimbook", "Laptop"])
-  assert.deepEqual(pinnedComputers(machines, "codex", "work"), ["Slimbook"])
-  assert.deepEqual(pinnedComputers(machines, "antigravity", "max-1"), [])
+  assert.deepEqual(computersUsingAlias(machines, "claude", "max-1"), ["Slimbook", "Laptop"])
+  assert.deepEqual(computersUsingAlias(machines, "codex", "work"), ["Slimbook", "Laptop"])
+  assert.deepEqual(computersUsingAlias(machines, "antigravity", "max-1"), [])
 })

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import LoadError from "./LoadError.vue"
 import { useIntervalFn, useTimeAgo } from "@vueuse/core"
-import { pinnedComputers } from "../../../shared/account-selection"
+import { computersUsingAlias } from "../../../shared/account-selection"
 import { limitingQuota, quotaStale, remainingTime, savedResets, type ProxyAccount } from "../../../shared/teleproxy"
 import { formatPercent } from "../../../shared/usage-view"
 import type { WorkspaceDetail } from "../Workspace.vue"
@@ -59,7 +59,7 @@ const confirmation = ref<{ account: ProxyAccount; snapshot: string }>()
 const busy = ref(false)
 const toast = useToast()
 const stale = (a: ProxyAccount) => quotaStale(a, now.value)
-const pinnedOn = (a: ProxyAccount) => pinnedComputers(props.workspace.machines, a.provider, a.name)
+const aliasMatches = (a: ProxyAccount) => computersUsingAlias(props.workspace.machines, a.provider, a.name)
 const canReset = (a: ProxyAccount) => a.eligible && (savedResets(a, now.value)?.count ?? 0) > 0 && report.value && now.value - report.value.updatedAt < 240_000 && !reset.value && !error.value
 function state(a: ProxyAccount) {
   if (a.state !== "ready") return states[a.state]
@@ -121,7 +121,7 @@ async function applyReset() {
             <div v-for="{ a, quota } in g.rows" :key="a.id" class="flex items-center rounded-md hover:bg-accented" :class="detail?.id === a.id && 'bg-accented'">
               <button class="min-h-10 min-w-0 flex-1 truncate px-2 text-left text-sm" :title="a.name" :aria-current="detail?.id === a.id ? 'page' : undefined" @click="open(a.id)">
                 {{ a.name }}
-                <span v-if="pinnedOn(a).length" class="block truncate text-xs text-muted">Pinned on {{ pinnedOn(a).join(', ') }}</span>
+                <span v-if="aliasMatches(a).length" class="block truncate text-xs text-muted">Same alias selected on {{ aliasMatches(a).join(', ') }}</span>
                 <span v-if="a.models.some(m => m.left === 0)" class="block truncate text-xs text-warning">{{ state(a) }}</span>
               </button>
               <button v-if="quota" class="flex min-h-10 items-center gap-1.5 rounded-md px-2 text-right text-xs hover:bg-accented" :class="quota.left === 0 && 'font-medium text-warning'" :aria-label="`${a.name}, ${a.provider === 'antigravity' ? 'model group' : quota === a.week ? 'weekly' : '5-hour'} limit, ${quota.left}% left, view limits`" @click="peek = a.id">
@@ -174,7 +174,7 @@ async function applyReset() {
           <template v-if="detail">
             <p class="flex flex-wrap items-center gap-2 font-medium">
               <span>{{ providers[detail.provider].label }} · {{ state(detail) }}</span>
-              <UiBadge v-if="pinnedOn(detail).length" :label="`Pinned on ${pinnedOn(detail).join(', ')}`" />
+              <UiBadge v-if="aliasMatches(detail).length" class="max-w-full whitespace-normal">Same alias selected on {{ aliasMatches(detail).join(', ') }}</UiBadge>
             </p>
             <TeleproxyLimits v-if="limitingQuota(detail) || detail.models.length" :account="detail" :now="now" />
             <div v-if="detailResets" class="space-y-1">
@@ -215,7 +215,7 @@ async function applyReset() {
                     <strong class="block truncate font-medium">{{ a.name }}</strong>
                     <span class="flex flex-wrap items-center gap-1.5 text-xs text-muted">
                       <span>{{ providers[a.provider].label }}</span>
-                      <UiBadge v-if="pinnedOn(a).length" :label="`Pinned on ${pinnedOn(a).join(', ')}`" />
+                      <UiBadge v-if="aliasMatches(a).length" class="max-w-full whitespace-normal">Same alias selected on {{ aliasMatches(a).join(', ') }}</UiBadge>
                     </span>
                   </span>
                 </button>

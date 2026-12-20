@@ -37,8 +37,8 @@ export function formatAccountQuotaHint(quota: Pick<AccountQuota, "session" | "we
   return `${pick.label} ${Math.round(pick.left)}% left`
 }
 
-/** Names of full computers in a workspace currently pinned to one provider account. */
-export function pinnedComputers(
+/** Aliases are local to each computer and do not establish account identity. */
+export function computersUsingAlias(
   machines: readonly { name: string; skillsOnly?: boolean; accountSelection?: AccountSelection | null }[],
   provider: string,
   alias: string,
