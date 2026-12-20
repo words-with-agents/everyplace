@@ -43,3 +43,17 @@ test("tool friction ranks affected runs, reports later successes and keeps evide
   assert.equal(rows[0].daily[1].recoveredRuns, 0)
   assert.ok(!("actor" in rows[0]))
 })
+
+test("tied tools keep their order across pages and return only their own daily counts", () => {
+  const tools = Array.from({ length: 21 }, (_, i) => "tool" + String(20 - i).padStart(2, "0"))
+  const days = ["2026-12-10", "2026-12-09"].map(day => ({
+    day, complete: true, rows: tools.map(tool => ({ ...row, tool })),
+  }))
+  const first = workflowReport("get_tool_friction", days, {}, 1, now)
+  assert.equal(first.nextPage, 2)
+  assert.equal(first.rows.at(-1).tool, "tool19")
+  const last = workflowReport("get_tool_friction", days, { page: first.nextPage }, 1, now)
+  assert.equal(last.nextPage, null)
+  assert.deepEqual(last.rows.map((r: typeof row) => r.tool), ["tool20"])
+  assert.deepEqual(last.rows[0].daily.map((point: { day: string }) => point.day), ["2026-12-09", "2026-12-10"])
+})
