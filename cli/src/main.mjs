@@ -31,7 +31,7 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
   everyplace context <snapshot.json> [--prepare | --apply <prepared.json>]  budget or prepare a local conversation excerpt
   everyplace context --watch                                  prepare context from JSON snapshots on stdin
   everyplace handoff [--environment <id> [--project <id>]] [--prompt-file <path>]  propose moving this T3 thread for your approval
-  everyplace link on|off                                       serve sessions to paired devices from sync --watch (on by default)
+  everyplace link on|off                                       serve sessions to paired devices from sync --watch on every computer of the account (on by default)
   everyplace link serve [--port <port>] [--connect-port <port>] [--tailscale-port <port>] [--no-tailscale] [--tunnel quick|managed] [--origin <origin>]...
                                                                let paired devices list, watch and message this computer's agent sessions
   everyplace link pair [--send] [--drop] [--label <name>] [--ttl <seconds>] [--page <url>]  print a one-time pairing link
@@ -109,7 +109,7 @@ Add --project <trusted directory> to sync to link Claude Code and Codex instruct
 Add --share-usage to sync to share 30 days of tool, MCP and skill names, counts, errors and timings
 from all projects on this computer with the paired profile. Add --usage-days 90 for 90 days.
 Sessions are never uploaded: sync --watch serves session status, project names and 30 days of history
-to paired devices live over link. Turn that off with link off and back on with link on.
+to paired devices live over link. Turn that off for every computer on the account with link off and back on with link on.
 Questions from ask expire after 300 seconds by default.
 Use --profile <id> and --server <url> together to require a specific pairing for sync.
 Add --jobs to share running fleetjobs project names with your profile.
@@ -316,6 +316,8 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
   }
   const before = changedAgentFiles(since === -1)
   const res = await post(config.server, "/api/device/sync", { applied, since, ...state, agentFiles: before.agentFiles }, config.token)
+  const { saveSessionPolicy } = await import("./link-policy.mjs")
+  saveSessionPolicy(where, config, res)
   before.sent?.()
   if (setup.claudeAccounts) (await import("./teleproxy.mjs")).saveFallback(pool, res.claudeFallback)
   if (res.accountSelection) await (await import("./accounts.mjs")).saveSelection(pool, res.accountSelection)
@@ -344,7 +346,8 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
   const doctorDisk = diskPromise ? await diskPromise : undefined
   const after = res.items ? changedAgentFiles(false) : {}
   const nextSetup = res.items || settings !== "off" ? { ...machineSetup(store, home, env), teleproxyService: setup.teleproxyService } : state.setup
-  await post(config.server, "/api/device/sync", { applied: revision, since: res.revision, conflict, doctor, doctorMcp, doctorFiles, doctorDisk, ...state, modelReport, setup: nextSetup, agentFiles: after.agentFiles }, config.token)
+  const confirmed = await post(config.server, "/api/device/sync", { applied: revision, since: res.revision, conflict, doctor, doctorMcp, doctorFiles, doctorDisk, ...state, modelReport, setup: nextSetup, agentFiles: after.agentFiles }, config.token)
+  saveSessionPolicy(where, config, confirmed)
   where.lastModelReport = digest
   after.sent?.()
   return revision
@@ -447,8 +450,15 @@ export async function main(argv, { env = process.env, log = console.log, input =
   if (argv[0] === "link") {
     const { link } = await import("./link.mjs")
     const where = paths(env)
-    const siteOrigin = pairingOrigin(env.EVERYPLACE_SERVER || readConfig(where.config)?.server || HOSTED_ORIGIN)
-    return link(argv.slice(1), { where, env, siteOrigin, log })
+    const config = readConfig(where.config)
+    const siteOrigin = pairingOrigin(env.EVERYPLACE_SERVER || config?.server || HOSTED_ORIGIN)
+    const share = async (enabled) => {
+      if (!config) throw new Error("This computer isn't paired, so it can't change session sharing for the account. Run everyplace pair first.")
+      await post(config.server, "/api/device/share-sessions", { enabled }, config.token)
+      const { saveSessionPolicy } = await import("./link-policy.mjs")
+      saveSessionPolicy(where, config, { shareSessions: enabled }, true)
+    }
+    return link(argv.slice(1), { where, env, siteOrigin, log, share })
   }
   if (argv[0] === "drop") {
     const { drop } = await import("./drop.mjs")
@@ -821,11 +831,12 @@ export async function main(argv, { env = process.env, log = console.log, input =
     } catch (error) {
       if (!(error instanceof ApiError && error.status === 401)) throw error
     }
-    const [{ forgetLimitations }, { pairingKey }, { detach, restoreAdopted }, { syncSettings }] = await Promise.all([
+    const [{ forgetLimitations }, { pairingKey }, { detach, restoreAdopted }, { syncSettings }, { preserveUnpairedPolicy }] = await Promise.all([
       import("./usage/workflows.mjs"),
       import("./files.mjs"),
       import("./apply.mjs"),
       import("./settings.mjs"),
+      import("./link-policy.mjs"),
     ])
     const current = readConfig(where.config)
     if (!current || pairingKey(current) !== pairingKey(config)) throw new Error("Pairing changed. Disconnect stopped.")
@@ -843,7 +854,10 @@ export async function main(argv, { env = process.env, log = console.log, input =
     }
     restoreAdopted(where.adopted, log)
     syncSettings(where, config, "disable")
-    forgetLimitations(where, config, () => unlinkSync(where.config))
+    forgetLimitations(where, config, () => {
+      preserveUnpairedPolicy(where)
+      unlinkSync(where.config)
+    })
     log(`Disconnected from ${config.workspaceName}.`)
     return 0
   }
@@ -915,7 +929,9 @@ export async function main(argv, { env = process.env, log = console.log, input =
     if (config.privateFrom) log(`Private skill files from ${config.privateFrom} over SSH`)
     for (const { agent, dir, mine, elsewhere } of skillCounts(where.store, where.home))
       log(`${agent[0].toUpperCase() + agent.slice(1)} skills: ${mine} from Everyplace, ${elsewhere} from elsewhere (${dir})`)
-    log(`Session link: ${(await import("./link.mjs")).linkEnabled(where) ? "on" : "off"}`)
+    const sessions = await post(config.server, "/api/device/share-sessions", {}, config.token, "error", AbortSignal.timeout(5000))
+      .then(({ enabled }) => enabled ? "on" : "off", () => "unknown, Everyplace didn't answer")
+    log(`Session link: ${sessions} for this account`)
     return 0
   }
 

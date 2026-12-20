@@ -593,7 +593,7 @@ const accountMenu = computed(() => [
       </div>
     </main>
 
-    <WorkspaceSettings v-if="editingWorkspace && current" :key="current.id" :workspace="current" :agent-access="workspace?.agentAccess" @close="editingWorkspace = false" @saved="workspaceSaved" @access="refresh()" />
+    <WorkspaceSettings v-if="editingWorkspace && current" :key="current.id" :workspace="current" :agent-access="workspace?.agentAccess" :share-sessions="workspace?.shareSessions" @close="editingWorkspace = false" @saved="workspaceSaved" @access="refresh()" />
     <Changelog v-model:open="changelogOpen" />
     <span class="sr-only" role="status">{{ updateReady ? "A new version of Everyplace is available." : "" }}</span>
     <UiModal

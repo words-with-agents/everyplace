@@ -60,7 +60,7 @@ Use `search` to find paths marked with `method: "write"`, and read the schema an
 
 ## Sessions over link
 
-Agent sessions are never uploaded. `everyplace sync --watch` serves them live to paired devices over `everyplace link`, on by default. Switch it with `everyplace link off` and `everyplace link on`. `everyplace ask` keeps its question in a local file that paired devices answer over the same link.
+Agent sessions are never uploaded. `everyplace sync --watch` serves them live to paired devices over `everyplace link`, on by default. Switch it for every computer on your account with `everyplace link off` and `everyplace link on`, or in Library settings. `everyplace ask` keeps its question in a local file that paired devices answer over the same link.
 
 ## Search private project history
 

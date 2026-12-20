@@ -110,6 +110,10 @@ export const historyTypes = {
     v: 1, area: "access", schema: v.object({ enabled: v.boolean() }),
     text: d => `${d.enabled ? "Let" : "Stopped letting"} agents read usage`,
   }),
+  "access.sessions.changed": defineHistory({
+    v: 1, area: "access", schema: v.object({ enabled: v.boolean() }),
+    text: d => `Turned session sharing ${d.enabled ? "on" : "off"}`,
+  }),
   "access.actions.changed": defineHistory({
     v: 1, area: "access", schema: v.object({ granted: v.boolean() }),
     text: d => `${d.granted ? "Granted" : "Revoked"} GitHub Actions access`,
