@@ -2,25 +2,58 @@ import { readdirSync, readFileSync } from "node:fs"
 import { createServer } from "node:http"
 import { DatabaseSync } from "node:sqlite"
 import { eq } from "drizzle-orm"
+import * as everyplaceSchema from "../server/databases/default/everyplace.ts"
 import { everyplaceMachines } from "../server/databases/default/everyplace.ts"
+import { type OrganizationAuth, organizationPlugin } from "../server/utils/organization-plugin.ts"
 import { drizzle } from "drizzle-orm/node-sqlite"
 import { betterAuth } from "better-auth"
+import { makeSignature } from "better-auth/crypto"
 import { drizzleAdapter } from "better-auth/adapters/drizzle"
 import { authSchema, deviceCode } from "../server/databases/default/auth.ts"
-import { machineKeys, type MachineKeys } from "../server/utils/machine-keys.ts"
+import { apiKeys, type MachineKeys } from "../server/utils/machine-keys.ts"
 import { claimDeliveries, reportDelivery } from "../server/utils/webhooks.ts"
 import { restrictToSkills, issueBundleTicket, verifyBundlePeer, bindDevice, claimDevice, createWorkspace, initializeWorkspaces, deleteMachine, deviceSync, machineFromToken, type Db } from "../server/utils/everyplace.ts"
 
 /** A fresh SQLite database with all application migrations applied, using the same Drizzle schema as D1. */
 export function testDb(logger?: { logQuery(query: string, params: unknown[]): void }): Db {
+  const { db, migrate } = seededDb()
+  migrate()
+  return logger ? drizzle({ client: db.$client, logger }) : db
+}
+
+/** A database with the migrations before `migration` applied; `migrate()` applies the rest, as a deploy does. */
+export function seededDb(migration = "") {
   const sqlite = new DatabaseSync(":memory:")
   sqlite.exec("PRAGMA foreign_keys = ON")
   const root = new URL("../server/databases/default/migrations/", import.meta.url)
-  const dirs = readdirSync(root, { withFileTypes: true }).filter(entry => entry.isDirectory())
-  for (const dir of dirs.map(entry => entry.name).sort()) {
-    sqlite.exec(readFileSync(new URL(dir + "/migration.sql", root), "utf8"))
+  const dirs = readdirSync(root, { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => entry.name).sort()
+  const apply = (names: string[]) => {
+    for (const dir of names) sqlite.exec(readFileSync(new URL(dir + "/migration.sql", root), "utf8"))
   }
-  return drizzle({ client: sqlite, logger })
+  apply(dirs.filter(dir => dir < migration))
+  return { db: drizzle({ client: sqlite }), migrate: () => apply(dirs.filter(dir => dir >= migration)) }
+}
+
+/** Better Auth with the organization and api-key plugins on `db`. `as(userId)` signs that user in with a session cookie. */
+export function testAuth(db: Db) {
+  const auth = betterAuth({
+    baseURL: "https://everyplace.test",
+    secret: "test-only-auth-secret-2uz8en6tvw4m3ypq",
+    database: drizzleAdapter(db, { provider: "sqlite", schema: { ...authSchema, ...everyplaceSchema } }),
+    plugins: [organizationPlugin(), apiKeys()],
+    logger: { disabled: true },
+  })
+  const as = (userId: string): OrganizationAuth => {
+    let cookie: Promise<Headers> | undefined
+    const signIn = async () => {
+      const context = await auth.$context
+      const { token } = await context.internalAdapter.createSession(userId)
+      const value = encodeURIComponent(`${token}.${await makeSignature(token, context.secret)}`)
+      return new Headers({ cookie: `${context.authCookies.sessionToken.name}=${value}` })
+    }
+    return { api: auth.api, headers: () => (cookie ??= signIn()) }
+  }
+  return { api: auth.api, as }
 }
 
 const keyApis = new WeakMap<object, MachineKeys>()
@@ -34,7 +67,7 @@ export function testKeys(db: Db): MachineKeys {
       baseURL: "http://localhost:3000",
       secret: "test-only-auth-secret-2uz8en6tvw4m3ypq",
       database: drizzleAdapter(drizzle({ client }), { provider: "sqlite", schema: authSchema }),
-      plugins: [machineKeys()],
+      plugins: [organizationPlugin(), apiKeys()],
       logger: { disabled: true },
     }).api
     keyApis.set(client, keys)

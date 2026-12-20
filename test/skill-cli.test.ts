@@ -15,8 +15,8 @@ import { parse } from "valibot"
 import { skillToken } from "../server/utils/skill-access.ts"
 import { folderSkill } from "../server/utils/skill-catalog.ts"
 import { SkillActionBody } from "../server/utils/skill-actions.ts"
-import { skillRequest } from "../server/utils/skill-library.ts"
-import { deviceServer, testDb } from "./helpers.ts"
+import { skillRequest, skillTokenRequest } from "../server/utils/skill-library.ts"
+import { deviceServer, testDb, testKeys } from "./helpers.ts"
 
 const body = "---\nname: review\ndescription: Review a change\n---\nCheck references/list.md"
 
@@ -80,7 +80,7 @@ async function cliUsers(t: TestContext) {
   const fetchDevice = globalThis.fetch
   t.mock.method(globalThis, "fetch", async (url: URL, init: RequestInit) => {
     if (url.origin === server.url) return fetchDevice(url, init)
-    const token = await skillToken(db, new Headers(init.headers).get("authorization"))
+    const token = await skillToken(db, testKeys(db), new Headers(init.headers).get("authorization"))
     assert.equal(token.itemId, null)
     assert.equal(url.href, `https://skills.example.org/api/workspaces/${token.workspaceId}/skills`)
     assert.equal(init.redirect, "error")
@@ -91,7 +91,7 @@ async function cliUsers(t: TestContext) {
     const { home } = setup(t)
     await db.insert(user).values({ id, name: id, email: id + "@example.org", emailVerified: true })
     const [workspace] = await initializeWorkspaces(db, id)
-    const issued = await skillRequest(db, id, workspace!.id, { action: "token" })
+    const issued = await skillTokenRequest(db, testKeys(db), id, workspace!.id, { action: "token" })
     assert.ok("token" in issued)
     const env = {
       EVERYPLACE_TEST_HOME: home,

@@ -4,7 +4,7 @@ import { deviceRules } from "../../shared/model-settings.ts"
 import { and, asc, eq, exists, gt, inArray, isNull, sql, type SQL } from "drizzle-orm"
 import type { SQLiteAsyncDatabase } from "drizzle-orm/sqlite-core"
 import type { InferOutput } from "valibot"
-import type { AccountSelection, AgentFiles, BundlePeer, BundleTicket, MachineBody, ModelEdit, MachineTarget, TargetDefault, SyncBody, TailscaleBody, WorkspaceSettings } from "./everyplace-schemas.ts"
+import type { AccountEdit, AccountSelection, AgentFiles, BundlePeer, BundleTicket, MachineBody, ModelEdit, MachineTarget, TargetDefault, SyncBody, TailscaleBody, WorkspaceSettings } from "./everyplace-schemas.ts"
 import { HTTPError } from "h3"
 import { agentIds, skillAgents, type SkillAgent } from "../../shared/agents.ts"
 import { readPreference, readPreferenceComputer, readPreferenceName, verifiedReads } from "../../shared/read-preference.ts"
@@ -662,21 +662,36 @@ export async function setPrimary(db: Db, userId: string, workspaceId: string, ma
   return updated
 }
 
-/** A fixed account must be one the computer reported signed in, so a pick never points at credentials it lacks. */
-function checkReported(setup: Machine["setup"] | undefined, selection: InferOutput<typeof AccountSelection>) {
-  if (selection.claude && !setup?.claudeAccounts?.includes(selection.claude))
+function checkedSelection(machine: Pick<Machine, "setup" | "accountSelection">, edit: InferOutput<typeof AccountEdit>) {
+  const { setup, accountSelection: current } = machine
+  let selection: InferOutput<typeof AccountSelection>
+  if ("provider" in edit) {
+    selection = { ...current }
+    if (edit.choice === "auto") delete selection[edit.provider]
+    else selection[edit.provider] = edit.choice
+  } else {
+    selection = edit
+  }
+  // An unchanged pin may have signed out since the last selection.
+  if (selection.claude && selection.claude !== current?.claude && !setup?.claudeAccounts?.includes(selection.claude))
     throw new HTTPError({ status: 422, message: `No Claude account named ${selection.claude} is signed in on this computer.` })
+  if (selection.codex && selection.codex !== current?.codex && !setup?.codexAccounts?.includes(selection.codex))
+    throw new HTTPError({ status: 422, message: `No Codex account named ${selection.codex} is signed in on this computer.` })
+  return selection
 }
 
 export async function updateMachine(db: Db, userId: string, workspaceId: string, machineId: string, edit: InferOutput<typeof MachineBody> | Pick<Machine, "icon">, owned = false) {
   if (!owned) await ownWorkspace(db, userId, workspaceId)
+  let changes: Partial<typeof everyplaceMachines.$inferInsert>
   if ("accountSelection" in edit) {
-    const [machine] = await db.select({ setup: everyplaceMachines.setup }).from(everyplaceMachines)
+    const [machine] = await db.select({ setup: everyplaceMachines.setup, accountSelection: everyplaceMachines.accountSelection }).from(everyplaceMachines)
       .where(and(eq(everyplaceMachines.id, machineId), eq(everyplaceMachines.workspaceId, workspaceId)))
     if (!machine) throw new HTTPError({ status: 404, message: "No computer with that id." })
-    checkReported(machine.setup, edit.accountSelection)
+    changes = { accountSelection: checkedSelection(machine, edit.accountSelection) }
+  } else {
+    changes = edit
   }
-  const [updated] = await db.update(everyplaceMachines).set(edit)
+  const [updated] = await db.update(everyplaceMachines).set(changes)
     .where(and(eq(everyplaceMachines.id, machineId), eq(everyplaceMachines.workspaceId, workspaceId)))
     .returning({ id: everyplaceMachines.id })
   if (!updated) throw new HTTPError({ status: 404, message: "No computer with that id." })
@@ -684,10 +699,11 @@ export async function updateMachine(db: Db, userId: string, workspaceId: string,
 }
 
 /** A computer reports a pick made in its own terminal. The server keeps it, so the UI and the terminal agree. */
-export async function setAccountSelection(db: Db, machine: DeviceMachine, accountSelection: InferOutput<typeof AccountSelection>) {
+export async function setAccountSelection(db: Db, machine: DeviceMachine, edit: InferOutput<typeof AccountEdit>) {
   if (machine.skillsOnly) throw new HTTPError({ status: 403, message: "This computer syncs skills only." })
-  const [row] = await db.select({ setup: everyplaceMachines.setup }).from(everyplaceMachines).where(eq(everyplaceMachines.id, machine.id))
-  checkReported(row?.setup, accountSelection)
+  const [row] = await db.select({ setup: everyplaceMachines.setup, accountSelection: everyplaceMachines.accountSelection }).from(everyplaceMachines).where(eq(everyplaceMachines.id, machine.id))
+  if (!row) throw new HTTPError({ status: 404, message: "No computer with that id." })
+  const accountSelection = checkedSelection(row, edit)
   await db.update(everyplaceMachines).set({ accountSelection }).where(eq(everyplaceMachines.id, machine.id))
   return { accountSelection }
 }

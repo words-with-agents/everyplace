@@ -3,7 +3,7 @@
   "dialect": "sqlite",
   "id": "47fa092c-f20a-4b78-99d5-4a1034a16123",
   "prevIds": [
-    "7d2d1eb0-5e96-4ba6-a393-bce9bbe06a2c"
+    "605dfd5c-ff76-4023-b868-d8b4ec79f5ae"
   ],
   "ddl": [
     {
@@ -7038,6 +7038,16 @@
       ],
       "nameExplicit": false,
       "entityType": "uniques"
+    },
+    {
+      "table": "session",
+      "name": "active_organization_id",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
     }
   ],
   "renames": []

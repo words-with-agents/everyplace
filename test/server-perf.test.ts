@@ -23,11 +23,11 @@ import { agentMcp } from "../server/utils/agent-mcp.ts"
 import { operationUser } from "../server/utils/operation-user.ts"
 import { acceptConsoleLink, requestConsoleLink } from "../server/utils/console-link.ts"
 import { createOrganization, organizationDirectory, organizationRequest } from "../server/utils/organizations.ts"
-import { skillLibrary } from "../server/utils/skill-library.ts"
+import { skillLibrary, skillTokenRequest } from "../server/utils/skill-library.ts"
 import { readRelease, releaseResponse, skillToken } from "../server/utils/skill-access.ts"
 import { serveCatalog } from "../server/utils/skill-catalog.ts"
 import { saveInventory } from "../server/utils/connection-inventory.ts"
-import { testDb, testKeys, pairComputer } from "./helpers.ts"
+import { pairComputer, testAuth, testDb, testKeys } from "./helpers.ts"
 
 function trackedDb() {
   const queries: string[] = []
@@ -354,8 +354,9 @@ test("D1 batchQueries consolidation, folded workspace/teleproxy reads, org insta
   assert.equal(rpcs(), 2) // 1 resolve + 1 batch of show queries
 
   // readRelease skips SELECT * on items (does not read body/files before skill_releases)
-  const { token: st } = await library.request({ action: "token", itemId }) as { id: string; token: string }
-  const parsedToken = await skillToken(d1Like, `Bearer ${st}`)
+  const keys = testAuth(d1Like).api
+  const { token: st } = await skillTokenRequest(d1Like, keys, "owner", ws.id, { action: "token", itemId })
+  const parsedToken = await skillToken(d1Like, keys, `Bearer ${st}`)
   resetCounts()
   const rel = await readRelease(d1Like, parsedToken, itemId, 1)
   assert.equal(rel.name, "notes")
@@ -364,8 +365,9 @@ test("D1 batchQueries consolidation, folded workspace/teleproxy reads, org insta
   assert.equal(queries[0]!.includes('"files"'), false)
 
   // organizationDirectory, organization list/members, and installOrganizationSkill (3 RTTs on happy path)
-  await createOrganization(d1Like, "owner", "acme")
-  await organizationRequest(d1Like, "owner", ws.id, {
+  const auth = testAuth(d1Like).as("owner")
+  await createOrganization(auth.api, "owner", "acme")
+  await organizationRequest(d1Like, auth, "owner", ws.id, {
     action: "skills", slug: "acme",
     input: { action: "publish", name: "team-skill", body: "---\nname: team-skill\ndescription: Team\n---\nHi", files: {} },
   }, { email: "owner@example.org", emailVerified: true })
@@ -374,15 +376,15 @@ test("D1 batchQueries consolidation, folded workspace/teleproxy reads, org insta
   assert.equal(batchCalls, 1)
   assert.equal(rpcs(), 1)
   resetCounts()
-  await organizationRequest(d1Like, "owner", ws.id, { action: "list" }, { email: "owner@example.org", emailVerified: true })
+  await organizationRequest(d1Like, auth, "owner", ws.id, { action: "list" }, { email: "owner@example.org", emailVerified: true })
   assert.equal(batchCalls, 1)
   assert.equal(rpcs(), 1)
   resetCounts()
-  await organizationRequest(d1Like, "owner", ws.id, { action: "members", slug: "acme" }, { email: "owner@example.org", emailVerified: true })
+  await organizationRequest(d1Like, auth, "owner", ws.id, { action: "members", slug: "acme" }, { email: "owner@example.org", emailVerified: true })
   assert.equal(batchCalls, 1)
   assert.equal(rpcs(), 2) // 1 membership lookup + 1 batch of 3
   resetCounts()
-  const installed = await organizationRequest(d1Like, "owner", ws.id, { action: "install", slug: "acme", name: "team-skill" }, { email: "owner@example.org", emailVerified: true })
+  const installed = await organizationRequest(d1Like, auth, "owner", ws.id, { action: "install", slug: "acme", name: "team-skill" }, { email: "owner@example.org", emailVerified: true })
   assert.equal((installed as { ok: boolean }).ok, true)
   assert.equal(queries.length, 4) // 1 membership lookup + 3 install queries (original+release, insert grant returning, insert item returning)
 
