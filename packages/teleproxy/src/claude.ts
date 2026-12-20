@@ -120,14 +120,15 @@ export function claudeProfiles(dir: string): ClaudeProfile[] {
     rootCache.set(root, cachedRoot)
   }
   const ends = subscriptionEnds(dir, now)
-  return cachedRoot.names.flatMap(name => {
+  const ranked: Array<{ profile: ClaudeProfile, empty: number, deadline: number }> = []
+  for (const name of cachedRoot.names) {
     const home = join(root, name)
-    if (!isPrivateDirectory(home)) return []
+    if (!isPrivateDirectory(home)) continue
     const executable = join(home, "launch.mjs")
     const file = lstatSync(executable, { throwIfNoEntry: false })
     if (!file?.isFile()) {
       registrationCache.delete(executable)
-      return []
+      continue
     }
     let cachedReg = registrationCache.get(executable)
     if (!cachedReg || cachedReg.ino !== file.ino || cachedReg.birthtimeMs !== file.birthtimeMs) {
@@ -140,11 +141,20 @@ export function claudeProfiles(dir: string): ClaudeProfile[] {
       registrationCache.set(executable, cachedReg)
     }
     const { models, ...limits } = readCachedQuota(home, now)
-    return [{ name, home, executable, registration: cachedReg.registration, endsAt: ends.get("claude:" + name), ...limits, models: models ?? new Map<string, Window>() }]
-  }).sort((a, b) => {
-    const x = remaining(a, now), y = remaining(b, now)
-    return Number(!x.left) - Number(!y.left) || x.deadline - y.deadline || a.name.localeCompare(b.name)
-  })
+    const profile: ClaudeProfile = {
+      name,
+      home,
+      executable,
+      registration: cachedReg.registration,
+      endsAt: ends.size ? ends.get("claude:" + name) : undefined,
+      ...limits,
+      models: models ?? new Map<string, Window>(),
+    }
+    const { left, deadline } = remaining(profile, now)
+    ranked.push({ profile, empty: Number(!left), deadline })
+  }
+  ranked.sort((a, b) => a.empty - b.empty || a.deadline - b.deadline || a.profile.name.localeCompare(b.profile.name))
+  return ranked.map(entry => entry.profile)
 }
 
 // T3 runs a standalone copy. Keep it current even when the selection itself has not changed.
