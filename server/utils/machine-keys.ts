@@ -3,7 +3,7 @@ import { HTTPError } from "h3"
 import { and, eq, sql, type SQL } from "drizzle-orm"
 import { apikey } from "../databases/default/auth.ts"
 import { everyplaceMachines } from "../databases/default/everyplace.ts"
-import { bearerToken, sha256 } from "./tokens.ts"
+import { bearerToken } from "./tokens.ts"
 
 /** Matches the `ep_` token of a CLI, agent or skill key, and the longer token the release before the plugin made. */
 export const EP_TOKEN = /^Bearer (ep_[A-Za-z0-9-]+)$/i
@@ -58,9 +58,6 @@ export async function machineWhere(keys: MachineKeys, authorization: string | nu
   if (!token) throw new HTTPError({ status: 401, message: "Pair this computer first." })
   const { valid, key } = await keys.verifyApiKey({ body: { key: token, configId: "default" } })
   const machineId = valid ? (key?.metadata as Partial<MachineKeyMetadata> | null)?.machineId : undefined
-  if (machineId && key) return and(eq(everyplaceMachines.id, machineId), eq(everyplaceMachines.tokenHash, key.id))!
-  // Remove once every `machines.token_hash` holds an API key id: only a token minted by the release before
-  // the api-key plugin, after its migration ran, still has a hex SHA-256 there. A migrated row holds its key id, so
-  // a revoked or expired key never matches here.
-  return eq(everyplaceMachines.tokenHash, await sha256(token))
+  if (machineId && key) return and(eq(everyplaceMachines.id, machineId), eq(everyplaceMachines.keyId, key.id))!
+  return sql`0`
 }

@@ -86,7 +86,7 @@ export const everyplaceMachines = sqliteTable(
     name: text("name").notNull(),
     icon: text("icon").$type<ComputerIcon>(),
     actionsEpoch: integer("actions_epoch").notNull().default(0),
-    tokenHash: text("token_hash").notNull().unique(),
+    keyId: text("token_hash").notNull().unique(),
     lastSeen: integer("last_seen").notNull(),
     revision: integer("revision").notNull().default(-1),
     skillsOnly: integer("skills_only", { mode: "boolean" }).notNull().default(false),
@@ -300,6 +300,7 @@ export const publicSkills = sqliteTable("public_skills", {
   version: integer("version").notNull(),
 })
 
+// Keep both empty tables until the preceding Worker stops listing and revoking tokens.
 export const skillTokens = sqliteTable("skill_tokens", {
   id: text("id").primaryKey(),
   workspaceId: text("workspace_id").notNull().references(() => everyplaceWorkspaces.id, { onDelete: "cascade" }),

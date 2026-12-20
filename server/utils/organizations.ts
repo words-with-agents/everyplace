@@ -1,10 +1,10 @@
 import { organizationSkills } from "./skill-library.ts"
 import { installOrganizationSkill, updateOrganizationSkills } from "./organization-install.ts"
-import { and, eq, gt, inArray, isNull, isNotNull, sql, type SQL } from "drizzle-orm"
+import { and, eq, gt, inArray, type SQL } from "drizzle-orm"
 import { HTTPError } from "h3"
 import type { OrganizationAction, OrganizationRole } from "../../shared/organizations.ts"
 import { apikey, invitation, member, organization, user } from "../databases/default/auth.ts"
-import { everyplaceItems as items, everyplaceWorkspaces, organizationTokens as legacy } from "../databases/default/everyplace.ts"
+import { everyplaceItems as items, everyplaceWorkspaces } from "../databases/default/everyplace.ts"
 import { type Db, batchQueries, isUniqueViolation } from "./everyplace.ts"
 import { keysInWorkspace } from "./machine-keys.ts"
 import { type OrganizationApi, type OrganizationAuth, organizationCall, organizationRoles } from "./organization-plugin.ts"
@@ -14,13 +14,8 @@ const unavailable = () => new HTTPError({ status: 404, message: "Organization, m
 
 const agentKeys = (orgId: string) => and(eq(apikey.configId, "agent"), eq(apikey.referenceId, orgId))
 
-const legacyKeys = (id: string, agent: boolean) => and(eq(legacy.workspaceId, id), agent ? isNotNull(legacy.itemIds) : isNull(legacy.itemIds))
-
-async function revoke(db: Db, where: SQL | undefined, old: SQL | undefined, tokenId: string) {
-  await batchQueries(db, [
-    () => db.delete(legacy).where(and(old, eq(legacy.id, tokenId))),
-    () => db.delete(apikey).where(and(where, eq(apikey.id, tokenId))),
-  ])
+async function revoke(db: Db, where: SQL | undefined, tokenId: string) {
+  await db.delete(apikey).where(and(where, eq(apikey.id, tokenId)))
   return { ok: true }
 }
 
@@ -81,8 +76,7 @@ export async function organizationRequest(
           () => userOrganizationsQuery(db, userId),
           () => userInvitationsQuery(db, email, pending),
           () => db.select({ id: apikey.id, createdAt: apikey.createdAt }).from(apikey)
-            .where(keysInWorkspace("cli", userId, workspaceId))
-            .unionAll(db.select({ id: legacy.id, createdAt: sql<Date>`${legacy.createdAt}`.as("created_at") }).from(legacy).where(legacyKeys(workspaceId, false))),
+            .where(keysInWorkspace("cli", userId, workspaceId)),
         ] as const)
         return { organizations, invitations, cliTokens: cliTokens.map(token => ({ ...token, createdAt: token.createdAt.getTime() })) }
       }
@@ -94,7 +88,7 @@ export async function organizationRequest(
         const { id, key } = await auth.api.createApiKey({ body: { configId: "cli", userId, name: "CLI", metadata: { workspaceId } } })
         return { id, token: key }
       }
-      case "revoke-cli": return await revoke(db, keysInWorkspace("cli", userId, workspaceId), legacyKeys(workspaceId, false), input.tokenId)
+      case "revoke-cli": return await revoke(db, keysInWorkspace("cli", userId, workspaceId), input.tokenId)
       case "update": return await updateOrganizationSkills(db, userId, workspaceId, input)
     }
 
@@ -115,9 +109,7 @@ export async function organizationRequest(
           membersQuery,
           () => db.select({ id: invitation.id, email: invitation.email, role: invitation.role })
             .from(invitation).where(invited),
-          () => db.select({ id: apikey.id, name: apikey.name, metadata: apikey.metadata }).from(apikey).where(agentKeys(orgId))
-            .unionAll(db.select({ id: legacy.id, name: legacy.name, metadata: sql<string>`json_object('itemIds', json(${legacy.itemIds}))`.as("metadata") })
-              .from(legacy).where(legacyKeys(orgId, true))),
+          () => db.select({ id: apikey.id, name: apikey.name, metadata: apikey.metadata }).from(apikey).where(agentKeys(orgId)),
         ] as const)
         const tokens = agents.map(({ id, name, metadata }) => ({ id, name: name ?? "", itemIds: (JSON.parse(metadata ?? "{}") as { itemIds?: string[] }).itemIds ?? [] }))
         return { selfId: self.id, members, invitations, tokens }
@@ -164,7 +156,7 @@ export async function organizationRequest(
       }
       case "revoke-agent":
         if (!canManage) throw forbidden()
-        return await revoke(db, agentKeys(orgId), legacyKeys(orgId, true), input.tokenId)
+        return await revoke(db, agentKeys(orgId), input.tokenId)
       case "skills": return await organizationSkills(db, userId, orgId, email, canManage, input.input)
       case "install": return await installOrganizationSkill(db, workspaceId, self, input)
     }

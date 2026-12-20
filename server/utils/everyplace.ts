@@ -742,11 +742,11 @@ export async function removeMachine(db: Db, userId: string, workspaceId: string,
   return { ok: true as const }
 }
 
-/** Deletes a computer and revokes its key. `tokenHash` holds the key id of a computer paired with the api-key plugin. */
+/** Deletes a computer and revokes its key. `keyId` holds the key id of a computer paired with the api-key plugin. */
 export async function deleteMachine(db: Db, where: SQL | undefined, by: Actor = OWNER) {
   const [machine] = await db.select({ id: everyplaceMachines.id, workspaceId: everyplaceMachines.workspaceId, name: everyplaceMachines.name }).from(everyplaceMachines).where(where)
   if (!machine) return
-  const [deleted] = await withHistory(db, () => db.delete(everyplaceMachines).where(where).returning({ key: everyplaceMachines.tokenHash }),
+  const [deleted] = await withHistory(db, () => db.delete(everyplaceMachines).where(where).returning({ key: everyplaceMachines.keyId }),
     { workspaceId: machine.workspaceId, type: "machine.removed", data: {}, subject: `machine:${machine.id}`, label: machine.name, machineId: machine.id }, by)
   if (deleted) await db.delete(apikey).where(eq(apikey.id, deleted.key))
   return deleted
@@ -765,7 +765,7 @@ async function registerMachine(db: Db, keys: MachineKeys, workspaceId: string, n
     id: machineId,
     workspaceId,
     name,
-    tokenHash: keyId,
+    keyId,
     lastSeen: now,
     createdAt: now,
   }), { workspaceId, type: "machine.paired", data: { skillsOnly }, subject: `machine:${machineId}`, label: name, machineId, at: now }, `machine:${machineId}`)

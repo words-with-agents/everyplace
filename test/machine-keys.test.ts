@@ -23,7 +23,7 @@ async function paired(skillsOnly = false) {
 test("pairing mints a user-owned api key that resolves the computer", async () => {
   const { db, keys, token, machineId, workspaceId, auth } = await paired()
   assert.match(token, /^lo_[A-Za-z0-9]+$/)
-  const [machine] = await db.select({ key: everyplaceMachines.tokenHash }).from(everyplaceMachines).where(eq(everyplaceMachines.id, machineId))
+  const [machine] = await db.select({ key: everyplaceMachines.keyId }).from(everyplaceMachines).where(eq(everyplaceMachines.id, machineId))
   const [key] = await db.select().from(apikey).where(eq(apikey.id, machine!.key))
   assert.equal(key!.key, await defaultKeyHasher(token))
   assert.equal(key!.referenceId, "owner")
@@ -59,13 +59,6 @@ test("a skills-only computer stays limited with its api key", async () => {
   assert.equal((await deviceSync(db, machine, { applied: 0, since: -1 })).skillsOnly, true)
 })
 
-test("a token stored as a hex hash still resolves until it is migrated", async () => {
-  const { db, keys, id } = await paired()
-  const token = "lo_" + "a".repeat(43)
-  await db.insert(everyplaceMachines).values({ id: "mc_legacy", workspaceId: id, name: "Old", tokenHash: await sha256(token), lastSeen: 0, createdAt: 0 })
-  assert.equal((await machineFromToken(db, keys, "Bearer " + token)).id, "mc_legacy")
-})
-
 test("the migration moves hex token hashes into the api-key plugin", async () => {
   const sqlite = new DatabaseSync(":memory:")
   const source = new DatabaseSync(":memory:")
@@ -78,7 +71,7 @@ test("the migration moves hex token hashes into the api-key plugin", async () =>
   const { id } = await createWorkspace(legacy, "owner", "Personal")
   const tokens = ["lo_" + "Zz9-_".repeat(8) + "abc", "lo_" + "Q".repeat(43)]
   for (const [i, token] of tokens.entries())
-    await legacy.insert(everyplaceMachines).values({ id: `mc_${i}`, workspaceId: id, name: "Old", tokenHash: await sha256(token), lastSeen: 0, createdAt: 1 })
+    source.prepare("INSERT INTO machines (id, workspace_id, name, token_hash, last_seen, created_at) VALUES (?, ?, ?, ?, 0, 1)").run(`mc_${i}`, id, "Old", await sha256(token))
   sqlite.exec(copyDatabase(source).sql)
   const db: Db = drizzle({ client: sqlite })
 
@@ -88,7 +81,7 @@ test("the migration moves hex token hashes into the api-key plugin", async () =>
     assert.equal(key!.referenceId, "owner")
     assert.equal((await machineFromToken(db, testKeys(db), "Bearer " + token)).id, `mc_${i}`)
   }
-  assert.deepEqual((await db.select({ key: everyplaceMachines.tokenHash }).from(everyplaceMachines)).map(row => row.key), ["mc_0", "mc_1"])
+  assert.deepEqual((await db.select({ key: everyplaceMachines.keyId }).from(everyplaceMachines)).map(row => row.key), ["mc_0", "mc_1"])
   await db.update(apikey).set({ enabled: false })
   await assert.rejects(machineFromToken(db, testKeys(db), "Bearer " + tokens[0]), { status: 401 })
 })
