@@ -1,6 +1,5 @@
 import { spawnSync } from "node:child_process"
-import { randomUUID } from "node:crypto"
-import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync, readFileSync, unlinkSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { is } from "valibot"
@@ -27,14 +26,7 @@ export function installCodexLauncher(pool) {
   const dir = join(pool, "codex")
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   const target = join(dir, "launch.mjs")
-  const tmp = target + "." + randomUUID()
-  try {
-    writeFileSync(tmp, codexLauncherScript(), { flag: "wx", mode: 0o700 })
-    renameSync(tmp, target)
-  } catch (error) {
-    rmSync(tmp, { force: true })
-    throw error
-  }
+  writeFile(target, codexLauncherScript(), 0o700)
   return target
 }
 

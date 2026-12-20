@@ -3,12 +3,9 @@ import { maintain, openLocalStore } from "./local-store.mjs"
 import { existsSync, mkdirSync } from "node:fs"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
+import { ACTION_ACTORS, ACTION_CAUSES, ACTION_KINDS, ACTION_OUTCOMES, ACTION_SUBJECTS } from "../../shared/action-constants.ts"
 
-export const ACTION_KINDS = ["revive", "park", "discharge", "give_up", "rotate_account", "warm_quota", "webhook_run", "task_run"]
-export const ACTION_ACTORS = ["recovery", "rotation", "webhook", "schedule"]
-export const ACTION_SUBJECTS = ["thread", "account", "computer", "webhook"]
-export const ACTION_CAUSES = ["quota", "provider_outage", "memory", "restart", "transient"]
-export const ACTION_OUTCOMES = ["pending", "ok", "failed", "skipped"]
+export { ACTION_ACTORS, ACTION_CAUSES, ACTION_KINDS, ACTION_OUTCOMES, ACTION_SUBJECTS }
 
 const MAX_LIMIT = 500
 // The server keeps 30 days of uploads and the list pages through local history, so 90 days is plenty.

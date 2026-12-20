@@ -2,12 +2,12 @@
 // leave this file: arguments, outputs, messages and paths are read and dropped here.
 import { createHash } from "node:crypto"
 import { existsSync } from "node:fs"
-import { basename, isAbsolute, join } from "node:path"
+import { join } from "node:path"
 import { claudeTokens, codexTokens } from "./model-library.mjs"
 import { label } from "./label.mjs"
-import { containsSecret, SENSITIVE_FILE } from "../redaction.mjs"
+import { projectLabel } from "./project-label.mjs"
 
-export { label }
+export { label, projectLabel }
 export const digest = (value) => createHash("sha256").update(value).digest("hex")
 
 const KINDS = new Set(["tool", "skill", "mcp"])
@@ -25,12 +25,6 @@ function classify(name, skill) {
   if (mcp) return { kind: "mcp", server: label(mcp[1]), name: label(mcp[2]) }
   if (name === "Skill") return { kind: "skill", server: "", name: label(skill) }
   return { kind: "tool", server: "", name: label(name) }
-}
-
-export function projectLabel(cwd) {
-  if (typeof cwd !== "string" || !isAbsolute(cwd)) return
-  const name = label(basename(cwd))
-  if (name !== "other" && !SENSITIVE_FILE.test(name) && !containsSecret(name)) return name
 }
 
 function project(cwd) {
@@ -93,7 +87,9 @@ function codexOutput(output) {
 }
 
 const mcpError = (result) => !!result && typeof result === "object" && ("Err" in result || result.Ok?.isError === true || result.Ok?.is_error === true)
-const SKILL_FILE = /skills\/([A-Za-z0-9][A-Za-z0-9._:-]{0,63})\/SKILL\.md/
+// Archived transcripts can replay a call already indexed by its first POSIX match.
+const LEGACY_SKILL_FILE = /skills\/([A-Za-z0-9][A-Za-z0-9._:-]{0,63})\/SKILL\.md/
+const SKILL_FILE = /(?:^|[/\\\s"'`=(<])skills[/\\]+([A-Za-z0-9][A-Za-z0-9._:-]{0,63})[/\\]+SKILL\.md(?=$|[\s"'`;&|<>)\]])/g
 
 export function codexLine(o, ctx, emit) {
   const ts = time(o.timestamp)
@@ -133,8 +129,18 @@ export function codexLine(o, ctx, emit) {
     if (p.type === "function_call" || p.type === "custom_tool_call" || p.type === "local_shell_call") {
       emit({ ...base, key: id, ...classify(p.type === "local_shell_call" ? "local_shell" : p.name), ts })
       const args = typeof p.arguments === "string" ? p.arguments : typeof p.input === "string" ? p.input : JSON.stringify(p.action ?? "")
-      const skill = SKILL_FILE.exec(args.slice(0, 8192))
-      if (skill) emit({ ...base, key: `skill:${id}`, invocationKey: id, kind: "skill", name: label(skill[1]), server: "", ts })
+      const sample = args.slice(0, 8192)
+      if (!sample.includes("SKILL.md")) return
+      const legacy = LEGACY_SKILL_FILE.exec(sample)
+      const first = legacy && label(legacy[1])
+      const names = new Set()
+      // Only JSON arguments escape whitespace and double Windows path separators.
+      const paths = typeof p.input === "string" ? sample : sample.replace(/\\(\\|[nrt"])/g, (_, c) => c === "\\" ? "/" : " ")
+      for (const match of paths.matchAll(SKILL_FILE)) names.add(label(match[1]))
+      for (const name of names) {
+        const key = name === first ? `skill:${id}` : `skill-ref:${JSON.stringify([id, name])}`
+        emit({ ...base, key, invocationKey: id, kind: "skill", name, server: "", ts })
+      }
     } else if (p.type === "function_call_output" || p.type === "custom_tool_call_output") {
       const out = codexOutput(typeof p.output === "string" ? p.output : p.output?.content)
       emit({ ...base, key: id, endTs: ts, error: out.error === true, durationMs: out.durationMs ?? null })

@@ -3,6 +3,7 @@ export type { Item, Kind, Machine, TailscalePeer, View, WorkspaceDetail } from "
 </script>
 
 <script setup lang="ts">
+import type { Ref } from "vue"
 import type { Inventory } from "../../shared/connection-inventory"
 import type { Kind, WorkspaceDetail } from "../../shared/workspace"
 import type { WorkspaceUpdate } from "../../server/utils/everyplace"
@@ -14,34 +15,39 @@ import { workspaceView, type View } from "../../shared/workspace-routes"
 import { resolvePromptItemId } from "../utils/action-prompt"
 import { hasNewRelease, latestRelease } from "../utils/releases"
 import { linkedTargetId, navigateWorkspace, openOrganizationRoute, openWorkspaceItem, replaceWithCreatedSkill, workspaceDestination } from "../utils/workspace-navigation"
-import WorkspaceSettings from "./everyplace/WorkspaceSettings.vue"
 import { connectionCatalog, type CatalogApp } from "../utils/connection-catalog"
 import { connectionRows, indexCatalog, inventoryDisplay } from "../utils/connection-migration"
 import "./everyplace/workspace.css"
-import Changelog from "./everyplace/Changelog.vue"
-import CommandPalette, { type PaletteTarget } from "./everyplace/CommandPalette.vue"
-import OrganizationDialog from "./everyplace/OrganizationDialog.vue"
-import OrganizationView from "./everyplace/OrganizationView.vue"
+import type { PaletteTarget } from "./everyplace/CommandPalette.vue"
+import type ComputersViewType from "./everyplace/ComputersView.vue"
+import type ConnectionsViewType from "./everyplace/ConnectionsView.vue"
+import type ItemsViewType from "./everyplace/ItemsView.vue"
+import type SkillsViewType from "./everyplace/SkillsView.vue"
 import HomeView from "./everyplace/HomeView.vue"
-import SkillsView from "./everyplace/SkillsView.vue"
-import ItemsView from "./everyplace/ItemsView.vue"
-import ConnectionsView from "./everyplace/ConnectionsView.vue"
-import ModelsView from "./everyplace/ModelsView.vue"
-import ComputerMenu from "./everyplace/ComputerMenu.vue"
-import ComputersView from "./everyplace/ComputersView.vue"
-import UsageView from "./everyplace/UsageView.vue"
-import HistoryView from "./everyplace/HistoryView.vue"
-import DoctorView from "./everyplace/DoctorView.vue"
-import WebhooksView from "./everyplace/WebhooksView.vue"
-import TasksView from "./everyplace/TasksView.vue"
-import FeedbackView from "./everyplace/FeedbackView.vue"
 
+const WorkspaceSettings = defineAsyncComponent(() => import("./everyplace/WorkspaceSettings.vue"))
+const Changelog = defineAsyncComponent(() => import("./everyplace/Changelog.vue"))
+const CommandPalette = defineAsyncComponent(() => import("./everyplace/CommandPalette.vue"))
+const OrganizationDialog = defineAsyncComponent(() => import("./everyplace/OrganizationDialog.vue"))
+const OrganizationView = defineAsyncComponent(() => import("./everyplace/OrganizationView.vue"))
+const SkillsView = defineAsyncComponent(() => import("./everyplace/SkillsView.vue"))
+const ItemsView = defineAsyncComponent(() => import("./everyplace/ItemsView.vue"))
+const ConnectionsView = defineAsyncComponent(() => import("./everyplace/ConnectionsView.vue"))
+const ModelsView = defineAsyncComponent(() => import("./everyplace/ModelsView.vue"))
+const ComputerMenu = defineAsyncComponent(() => import("./everyplace/ComputerMenu.vue"))
+const ComputersView = defineAsyncComponent(() => import("./everyplace/ComputersView.vue"))
+const UsageView = defineAsyncComponent(() => import("./everyplace/UsageView.vue"))
+const HistoryView = defineAsyncComponent(() => import("./everyplace/HistoryView.vue"))
+const DoctorView = defineAsyncComponent(() => import("./everyplace/DoctorView.vue"))
+const WebhooksView = defineAsyncComponent(() => import("./everyplace/WebhooksView.vue"))
+const TasksView = defineAsyncComponent(() => import("./everyplace/TasksView.vue"))
+const FeedbackView = defineAsyncComponent(() => import("./everyplace/FeedbackView.vue"))
 const TeleproxyView = defineAsyncComponent(() => import("./everyplace/TeleproxyView.vue"))
 const LinkView = defineAsyncComponent(() => import("./everyplace/LinkView.vue"))
 const props = defineProps<{ user: SessionUser; providers: AuthProviders | null }>()
 const emit = defineEmits<{ account: [section?: "Profile"]; logout: [] }>()
-const skillsView = ref<InstanceType<typeof SkillsView>>()
-const itemsView = useTemplateRef("itemsView")
+const skillsView = ref<InstanceType<typeof SkillsViewType>>()
+const itemsView = useTemplateRef<InstanceType<typeof ItemsViewType>>("itemsView")
 const finishEditing = () => skillsView.value?.finishEditing() ?? itemsView.value?.finishEditing() ?? Promise.resolve(true)
 defineExpose({ finishEditing })
 
@@ -58,6 +64,8 @@ const changelogOpen = computed({
     void router.replace({ path: route.path, query: { ...route.query, changelog: open ? "1" : undefined } })
   },
 })
+const changelogMounted = ref(changelogOpen.value)
+watch(changelogOpen, open => { if (open) changelogMounted.value = true })
 function markRead() {
   if (changelogOpen.value && unread.value) seenVersion.value = latestRelease.version
 }
@@ -146,14 +154,36 @@ function skillCreated(itemId: string) {
     return replaceWithCreatedSkill(router, workspaceId.value, itemId)
 }
 
-async function visit(next: View, action: () => void) {
+let cancelVisit: (() => void) | undefined
+onScopeDispose(() => cancelVisit?.())
+
+async function visit<T>(next: View, action: (instance?: T) => void, target?: Ref<T | null | undefined>) {
   if (!await finishEditing()) return
+  cancelVisit?.()
+  cancelVisit = undefined
   const id = workspaceId.value
   const run = () => {
-    if (workspaceId.value === id && view.value === next) action()
+    if (workspaceId.value !== id || view.value !== next) return
+    if (!target || target.value) return action(target?.value ?? undefined)
+    const stop = watch([target, workspaceId, view], ([instance, currentId, currentView]) => {
+      if (currentId !== id || currentView !== next) {
+        stop()
+        cancelVisit = undefined
+        return
+      }
+      if (!instance) return
+      stop()
+      cancelVisit = undefined
+      action(instance)
+    }, { flush: "post" })
+    cancelVisit = stop
   }
   if (await go(next) === "back") {
-    watch(() => route.path, run, { once: true, flush: "post" })
+    const stop = watch(() => route.path, () => {
+      cancelVisit = undefined
+      run()
+    }, { once: true, flush: "post" })
+    cancelVisit = stop
   } else {
     await nextTick()
     run()
@@ -165,8 +195,11 @@ function openComputer(id: string) {
 }
 
 function followBreadcrumb(next: "home" | "skills") {
-  return visit(next, () => main.value?.querySelector("h1")?.focus({ preventScroll: true }))
+  return visit(next, () => main.value?.querySelector("h1")?.focus({ preventScroll: true }), next === "skills" ? skillsView : undefined)
 }
+
+const openJobs = () => visit("computers", view => view?.showJobs(), computersView)
+const openSessions = () => visit("computers", view => view?.showSessions(), computersView)
 
 const items = computed(() => workspace.value?.items)
 const itemCounts = computed(() => {
@@ -209,6 +242,7 @@ const privateGroups = computed(() => organization.value ? [] : [sections.value, 
 const activeSection = computed(() => view.value === "add-skill" ? "skills" : view.value)
 
 const searchOpen = ref(false)
+const searchMounted = ref(false)
 const railSearch = ref<{ $el: HTMLElement }>()
 let searchOpener: HTMLElement | null = null
 let searchFromSidebar = false
@@ -226,6 +260,7 @@ function openSearch(event?: MouseEvent) {
   const trigger = event?.currentTarget ?? document.activeElement
   searchOpener = trigger instanceof HTMLElement ? trigger : null
   sidebarOpen.value = false
+  searchMounted.value = true
   searchOpen.value = true
 }
 function restoreSearchFocus() {
@@ -252,10 +287,10 @@ const searchPages = computed(() => [
   { view: "doctor" as const, label: "Doctor", icon: "i-mingcute-stethoscope-line" },
   { view: "feedback" as const, label: "Feedback", icon: "i-mingcute-comment-line" },
 ].filter(permitted))
-const computersView = useTemplateRef("computersView")
-const connectionsView = useTemplateRef("connectionsView")
-function shortcut(view: View, label: string, icon: string, action?: () => void) {
-  return { view, label, icon, onSelect: () => action ? visit(view, action) : go(view) }
+const computersView = useTemplateRef<InstanceType<typeof ComputersViewType>>("computersView")
+const connectionsView = useTemplateRef<InstanceType<typeof ConnectionsViewType>>("connectionsView")
+function shortcut<T>(view: View, label: string, icon: string, action?: (instance?: T) => void, target?: Ref<T | null | undefined>) {
+  return { view, label, icon, onSelect: () => action ? visit(view, action, target) : go(view) }
 }
 const activity = computed(() => organization.value ? [] : [
   shortcut("usage", "Usage", "i-mingcute-chart-line-line"),
@@ -357,10 +392,10 @@ const theme = computed(() => ({
 const personalActions = computed(() => [
   ...[
     shortcut("add-skill", "Add a skill", "i-lucide-plus"),
-    shortcut("computers", "Add computer", "i-lucide-plus", () => computersView.value?.pair()),
-    shortcut("connections", "Add custom connection", "i-lucide-plus", () => connectionsView.value?.edit()),
-    shortcut("scripts", "New script", "i-lucide-plus", () => itemsView.value?.create()),
-    shortcut("instructions", "New instructions", "i-lucide-plus", () => itemsView.value?.create()),
+    shortcut("computers", "Add computer", "i-lucide-plus", view => view?.pair(), computersView),
+    shortcut("connections", "Add custom connection", "i-lucide-plus", view => view?.edit(), connectionsView),
+    shortcut("scripts", "New script", "i-lucide-plus", view => view?.create(), itemsView),
+    shortcut("instructions", "New instructions", "i-lucide-plus", view => view?.create(), itemsView),
   ].filter(permitted),
   ...(current.value ? [editWorkspace] : []),
 ])
@@ -544,7 +579,7 @@ const accountMenu = computed(() => [
         <p v-else-if="!workspace && workspaceId" role="status" class="text-sm text-muted">Loading library…</p>
         <LoadError v-else-if="!workspace" title="Couldn’t load your account" @retry="refreshList()" />
         <template v-else>
-          <HomeView v-if="view === 'home'" :key="`h-${workspace.id}`" :workspace="workspace" :views="user.views" @go="go" @computer="openComputer" @jobs="visit('computers', () => computersView?.showJobs())" @refresh="refresh" />
+          <HomeView v-if="view === 'home'" :key="`h-${workspace.id}`" :workspace="workspace" :views="user.views" @go="go" @computer="openComputer" @jobs="openJobs" @refresh="refresh" />
           <SkillsView
             v-else-if="view === 'skills' || view === 'add-skill'"
             :key="`s-${workspace.id}-${itemTargetKey}`"
@@ -585,7 +620,7 @@ const accountMenu = computed(() => [
           <WebhooksView v-else-if="view === 'webhooks'" :key="workspace.id" :workspace="workspace" />
           <TasksView v-else-if="view === 'tasks'" :key="workspace.id" :workspace="workspace" />
           <UsageView v-else-if="view === 'usage'" :key="workspace.id" :workspace="workspace" @refresh="refresh()" />
-          <HistoryView v-else-if="view === 'history'" @sessions="visit('computers', () => computersView?.showSessions())" :key="workspace.id" :workspace="workspace" :teleproxy="user.views.includes('teleproxy')" />
+          <HistoryView v-else-if="view === 'history'" @sessions="openSessions" :key="workspace.id" :workspace="workspace" :teleproxy="user.views.includes('teleproxy')" />
           <DoctorView v-else-if="view === 'doctor'" :key="`d-${workspace.id}`" :workspace="workspace" :refresh="refresh" @go="go" />
           <ClientOnly v-else-if="view === 'link'"><LinkView /></ClientOnly>
           <FeedbackView v-else :workspace="workspace" />
@@ -594,7 +629,7 @@ const accountMenu = computed(() => [
     </main>
 
     <WorkspaceSettings v-if="editingWorkspace && current" :key="current.id" :workspace="current" :agent-access="workspace?.agentAccess" :share-sessions="workspace?.shareSessions" @close="editingWorkspace = false" @saved="workspaceSaved" @access="refresh()" />
-    <Changelog v-model:open="changelogOpen" />
+    <Changelog v-if="changelogMounted" v-model:open="changelogOpen" />
     <span class="sr-only" role="status">{{ updateReady ? "A new version of Everyplace is available." : "" }}</span>
     <UiModal
       v-if="updateReady"
@@ -610,6 +645,7 @@ const accountMenu = computed(() => [
       </template>
     </UiModal>
     <CommandPalette
+      v-if="searchMounted"
       v-model:open="searchOpen" :workspace="workspace" :pages="organization ? [] : searchPages" :actions="searchActions" :rows="rows" :catalog="catalog" :catalog-status="catalogStatus"
       @select="openTarget" @load-catalog="loadCatalog()" @restore-focus="restoreSearchFocus"
     />

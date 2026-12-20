@@ -772,10 +772,12 @@ export async function main(argv, { env = process.env, log = console.log, input =
     const config = readConfig(where.config)
     checkDestination(config, values)
     if (command === "mcp" && values["share-usage"] && !config) throw new Error("Pair this computer before enabling sharing.")
-    const app = await operationApp(where, { grants, skillsOnly, upload: command === "mcp" && values["share-usage"] ? () => uploadUsage(where, config, 30) : undefined })
-    if (grants.has("manage-claude-fallback")) grants.add("claude-fallback")
-    if (grants.has("fleet-limitations") || grants.has("claude-fallback")) app.checkPairing(true)
-    operations = (await import("./operations.mjs")).operationsServer(app)
+    if (grants.size) {
+      const app = await operationApp(where, { grants, skillsOnly, upload: command === "mcp" && values["share-usage"] ? () => uploadUsage(where, config, 30) : undefined })
+      if (grants.has("manage-claude-fallback")) grants.add("claude-fallback")
+      if (grants.has("fleet-limitations") || grants.has("claude-fallback")) app.checkPairing(true)
+      operations = (await import("./operations.mjs")).operationsServer(app)
+    }
   }
   if (command === "gateway") {
     const prepare = positionals.length === 2 && positionals[1] === "prepare"
@@ -935,7 +937,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
       log("Not paired. Run: everyplace pair")
       return 1
     }
-    const [files, { skillCounts }] = await Promise.all([import("./files.mjs"), import("./apply.mjs")])
+    const [files, { skillCounts }] = await Promise.all([import("./files.mjs"), import("./skill-counts.mjs")])
     log(`Profile ${config.workspaceName} on ${config.server}`)
     if (config.machineId) log(`Computer ${config.machineId}`)
     const manifest = readConfig(files.manifestFile(where.store))

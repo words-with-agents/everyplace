@@ -210,3 +210,21 @@ test("the all-account chart pages through thirty days without skipping accounts 
   assert.equal(rows.length, 5040)
   assert.equal(new Set(rows.map(r => [r.at, r.account].join("/"))).size, 5040)
 })
+
+test("read-only history handles set busy_timeout and daily queries use the daily_day index", (t) => {
+  const dir = folder(t)
+  const writer = openHistory(dir)
+  t.after(() => writer.close())
+  const old = Math.floor(T0 / DAY) * DAY
+  recordReport(writer, [account()], { now: old })
+  recordReport(writer, [account()], { now: old + 100 * DAY })
+
+  const reader = openHistory(dir, { create: false })
+  t.after(() => reader.close())
+  assert.equal(reader.prepare("PRAGMA busy_timeout").get().timeout, 5000)
+
+  const plan = reader.prepare(`EXPLAIN QUERY PLAN SELECT * FROM daily WHERE day >= ? AND day <= ?
+    AND (day, account_id) > (?, ?) ORDER BY day, account_id LIMIT ?`).all(0, old + DAY, -1, "", 200).map(r => r.detail).join(" | ")
+  assert.match(plan, /SEARCH daily USING INDEX daily_day/)
+  assert.doesNotMatch(plan, /USE TEMP B-TREE FOR ORDER BY/)
+})

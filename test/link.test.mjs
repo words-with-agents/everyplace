@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
 import { once } from "node:events"
-import { appendFileSync, chmodSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
+import { appendFileSync, chmodSync, copyFileSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
@@ -367,12 +367,13 @@ test("an Antigravity conversation that is odd does not hide the others", async (
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const { env, where } = fixtures(root)
   const conversation = antigravity(where.home, root)
-  t.after(() => conversation.close())
+  conversation.close()
   const data = join(where.home, ".gemini", "antigravity-cli")
   // A summary row with a broken folder list, a conversation with no tables yet and a file that is no database.
   const summaries = new DatabaseSync(join(data, "conversation_summaries.db"))
-  summaries.prepare("INSERT INTO conversation_summaries VALUES (?, ?, ?, NULL)").run("odd-uris", 42, "{not json")
+  summaries.prepare("INSERT INTO conversation_summaries VALUES (?, ?, ?, NULL)").run("odd-uris", "Other conversation", "{not json")
   summaries.close()
+  copyFileSync(conversation.path, join(data, "conversations", "odd-uris.db"))
   new DatabaseSync(join(data, "conversations", "empty.db")).close()
   writeFileSync(join(data, "conversations", "garbage.db"), "not a database")
   const sessions = createSessions({ sources: sessionSources(env, where), events: createEventLog(), recorder: createSpanRecorder({ sink() {} }), logger: quiet, t3Dir: join(where.home, ".t3"), sendable: () => null })
@@ -380,6 +381,8 @@ test("an Antigravity conversation that is odd does not hide the others", async (
 
   const listed = (await sessions.list()).sessions.filter(session => session.tool === "antigravity")
   assert.equal(listed.find(session => session.id === `antigravity:${ANTIGRAVITY_ID}`)?.title, "Which tests are slow?")
+  const odd = listed.find(session => session.id === "antigravity:odd-uris")
+  assert.deepEqual([odd.title, odd.folder], ["Other conversation", null])
   assert.ok(listed.every(session => session.title === null || typeof session.title === "string"))
 })
 

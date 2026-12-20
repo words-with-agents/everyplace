@@ -5,7 +5,7 @@ import { performance } from "node:perf_hooks"
 import { readToml } from "skillrc/io"
 import { quota } from "./claude-launch.mjs"
 import { locations } from "./agent-files.mjs"
-import { skillCounts } from "./apply.mjs"
+import { skillCounts } from "./skill-counts.mjs"
 import { manifestFile } from "./files.mjs"
 
 const TELEPROXY_PORT = "8318"

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test, type TestContext } from "node:test"
@@ -24,6 +24,20 @@ test("sends one body per day without the day in rows or extra fields", async (t)
   assert.deepEqual(Object.keys(bodies[0]).sort(), ["day", "rows", "updatedAt"])
   assert.deepEqual(Object.keys(bodies[0].rows[0]).sort(), ["calls", "durationMs", "errors", "kind", "name", "server", "timed"])
   assert.ok(!JSON.stringify(bodies).includes("secret"))
+})
+
+test("a failed cache replacement leaves no temporary files and preserves neighboring files", async t => {
+  const { data, send } = setup(t)
+  const cache = join(data, "usage-shared.json")
+  const sibling = `${cache}.${process.pid}.tmp`
+  const share = () => shareUsage(data, "m1", [row("2026-12-01", "tool", "Read")], send)
+  mkdirSync(cache)
+  await assert.rejects(share())
+  assert.deepEqual(readdirSync(data), ["usage-shared.json"])
+  rmSync(cache, { recursive: true })
+  writeFileSync(sibling, "unrelated")
+  await share()
+  assert.equal(readFileSync(sibling, "utf8"), "unrelated")
 })
 
 test("skips unchanged days across restarts and resends changed ones", async (t) => {

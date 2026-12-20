@@ -7,7 +7,7 @@ import { safeParse } from "valibot"
 // @ts-expect-error plain JavaScript package
 import { collect, sharedSummary, summary } from "../cli/src/usage/index.mjs"
 import { UsageBody } from "../server/utils/everyplace-schemas.ts"
-import { formatShare, formatTokens, formatUsd, mergeUsage, MODEL_PRICES, normalizeModel, priceFor } from "../shared/usage-cost.ts"
+import { formatShare, formatTokens, formatUsd, mergeUsage, mergeUsageByMachine, MODEL_PRICES, normalizeModel, priceFor } from "../shared/usage-cost.ts"
 import type { UsageRow } from "../shared/usage-view.ts"
 import { summarize } from "../shared/usage-view.ts"
 
@@ -183,4 +183,31 @@ test("tokensQuery uses the partial events_model_ts index instead of scanning eve
   const plan = db.prepare(`EXPLAIN QUERY PLAN ${tokensQuery}`).all(0, NOW + 86_400_000).map((r: { detail: string }) => r.detail).join(" | ")
   assert.match(plan, /SEARCH events USING INDEX events_model_ts/)
   assert.doesNotMatch(plan, /SCAN events/)
+})
+
+test("mergeUsageByMachine matches per-machine mergeUsage in a single pass", () => {
+  const rows = [
+    row({ machineId: "a", day: "2026-12-12", name: "claude-sonnet-4-5" }),
+    row({ machineId: "a", day: "2026-12-11", source: "codex", name: "gpt-5", tokens: { input: 500_000, cacheRead: 0, cacheWrite: 0, output: 100_000 } }),
+    row({ machineId: "b", day: "2026-12-12", name: "claude-haiku-4-5" }),
+    row({ machineId: "b", day: "2026-10-01", name: "claude-sonnet-4-5" }),
+    row({ machineId: "c", day: "2026-12-12", name: "claude-future-9" }),
+    session({ machineId: "a", calls: 3 }),
+    session({ machineId: "a", name: "codex", calls: 2 }),
+    session({ machineId: "b", calls: 1 }),
+  ]
+  for (const options of [
+    { range: 7 as const, now },
+    { range: 7 as const, now, hidden: ["codex" as const] },
+    { range: 7 as const, now, prices: { "claude-future-9": { input: 2, output: 8, cacheRead: 0.2, cacheWrite: 2.5 } } },
+  ]) {
+    const grouped = mergeUsageByMachine(rows, options)
+    for (const machineId of ["a", "b", "c", "missing"]) {
+      const expected = mergeUsage(rows, { ...options, machineId })
+      const actual = grouped.get(machineId) ?? { totalTokens: 0, costUsd: 0, sessions: 0 }
+      assert.equal(actual.totalTokens, expected.totalTokens)
+      assert.equal(actual.sessions, expected.sessions)
+      assert.ok(Math.abs(actual.costUsd - expected.costUsd) < 1e-9)
+    }
+  }
 })

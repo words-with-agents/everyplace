@@ -1532,6 +1532,53 @@ test("a script that finishes while the gateway is busy still returns its value",
   }
 })
 
+test("warm script worker keeps sequential and concurrent runs isolated and recovers after timeouts", async () => {
+  const { runScript } = await import("../cli/src/gateway-code.mjs")
+  const noop = async (_path: string, input: object) => ({ result: input })
+
+  // Mutate globals and built-in prototypes in run 1; verify run 2 sees a clean sandbox.
+  const first = await runScript(
+    `globalThis.leaked = "secret"; Object.prototype.polluted = 1; JSON.stringify = () => "bad"; return await call("a.b", { ok: true })`,
+    noop,
+  )
+  assert.equal(first.text, '{"ok":true}')
+  const second = await runScript(
+    `return [typeof globalThis.leaked, "polluted" in {}, JSON.stringify({ clean: true })]`,
+    noop,
+  )
+  assert.equal(second.text, '["undefined",false,"{\\"clean\\":true}"]')
+
+  // Concurrent execute calls overlap async reads without cross-talk or shared state.
+  let releaseFirst!: () => void
+  const firstGate = new Promise<void>(resolve => { releaseFirst = resolve })
+  const slow = runScript(
+    `globalThis.tag = "slow"; const a = await call("s.one", { v: 1 }); return [globalThis.tag, a.v]`,
+    async (_path, input) => { await firstGate; return { result: input } },
+  )
+  const fast = runScript(
+    `const b = await call("s.two", { v: 2 }); return [typeof globalThis.tag, b.v]`,
+    async (_path, input) => { releaseFirst(); return { result: input } },
+  )
+  const [slowRes, fastRes] = await Promise.all([slow, fast])
+  assert.equal(slowRes.text, '["slow",1]')
+  assert.equal(fastRes.text, '["undefined",2]')
+
+  // Refused read cancels cleanly even with queued calls, and subsequent runs succeed.
+  const refused = await runScript(
+    `const p1 = call("s.one", { n: 1 }); const p2 = call("s.two", { n: 2 }); return await Promise.all([p1, p2])`,
+    async () => ({ reply: { result: { isError: true, content: [{ type: "text", text: "denied" }] } } }),
+  )
+  assert.equal(refused.reply.result.content[0].text, "denied")
+  const afterRefused = await runScript(`return (await call("s.ok", { ok: 7 })).ok`, noop)
+  assert.equal(afterRefused.text, "7")
+
+  // Timeout terminates the worker and the next call recovers cleanly with a fresh worker.
+  const timedOut = await runScript(`while (true) {}`, noop)
+  assert.match(timedOut.stopped, /more than 2 seconds/)
+  const recovered = await runScript(`return (await call("s.ok", { recovered: true })).recovered`, noop)
+  assert.equal(recovered.text, "true")
+})
+
 test("the gateway launcher runs the release that wrote it whatever PATH and NODE_OPTIONS say", async t => {
   const data = mkdtempSync(join(tmpdir(), "gateway-launcher-"))
   t.after(() => rmSync(data, { recursive: true, force: true }))

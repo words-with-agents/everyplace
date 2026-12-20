@@ -1,3 +1,7 @@
+<script lang="ts">
+const ADDED_FORMAT = new Intl.DateTimeFormat("en", { dateStyle: "medium" })
+</script>
+
 <script setup lang="ts">
 import { InlineEdit } from "vite-hub/ui"
 const open = defineModel<boolean>("open", { default: false })
@@ -99,7 +103,7 @@ async function connect(provider: "github" | "google") {
 }
 
 const added = (date?: string | Date | null) =>
-  date ? `Added ${new Intl.DateTimeFormat("en", { dateStyle: "medium" }).format(new Date(date))}` : "Passkey"
+  date ? `Added ${ADDED_FORMAT.format(new Date(date))}` : "Passkey"
 </script>
 
 <template>

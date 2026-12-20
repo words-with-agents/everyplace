@@ -2,7 +2,7 @@
 // The page started from T3 Code's usage page (https://github.com/pingdotgg/t3code, MIT License,
 // Copyright (c) 2025 T3 Tools Inc.).
 import { useEventListener, useLocalStorage } from "@vueuse/core"
-import { formatShare, formatTokens, formatUsd, mergeUsage, PROVIDER_ORDER, PROVIDERS } from "../../../shared/usage-cost"
+import { formatShare, formatTokens, formatUsd, mergeUsage, mergeUsageByMachine, PROVIDER_ORDER, PROVIDERS } from "../../../shared/usage-cost"
 import type { ModelPrice, ModelTotals, TokenTotals, UsageProvider } from "../../../shared/usage-cost"
 import { machineIds, summarize, usageRanges, utcDay } from "../../../shared/usage-view"
 import type { UsageRange, UsageRow } from "../../../shared/usage-view"
@@ -163,10 +163,11 @@ const slices = computed<Slice[]>(() => {
   if (group.value === "provider") return m.providers.map(p => ({ key: p.provider, label: PROVIDERS[p.provider].label, icon: PROVIDERS[p.provider].icon, tokens: p.totalTokens, cost: p.costUsd, note: sessions(p.sessions) }))
   if (group.value === "type") return types.map(([field, label]) => ({ key: field, label, tokens: m.tokens[field], cost: m.categoryCost[field] }))
   if (group.value === "computer") {
+    const byMachine = mergeUsageByMachine(rows.value ?? [], options.value)
     return machines.value.map((c) => {
-      const own = mergeUsage(rows.value ?? [], { ...options.value, machineId: c.id })
+      const own = byMachine.get(c.id)
       return {
-        key: c.id, label: c.name, color: computerColor(c.icon), tokens: own.totalTokens, cost: own.costUsd, note: sessions(own.sessions),
+        key: c.id, label: c.name, color: computerColor(c.icon), tokens: own?.totalTokens ?? 0, cost: own?.costUsd ?? 0, note: sessions(own?.sessions ?? 0),
         pressed: machineId.value === c.id, open: () => selectComputer(machineId.value === c.id ? "" : c.id),
       }
     }).sort((a, b) => b.tokens - a.tokens)
