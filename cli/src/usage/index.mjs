@@ -64,6 +64,7 @@ async function collectWith({ home, data, now = Date.now() }, onDb) {
     batch = []
   }
 
+  const projectCache = new Map()
   const sessionIds = new Map()
   const sessionHash = (source, session) => {
     const key = `${source}\0${session}`
@@ -112,16 +113,15 @@ async function collectWith({ home, data, now = Date.now() }, onDb) {
     function discardCopy({ source, session, key, kind }) {
       if (kind === "model") removeCopy.run(hash(source, sessionHash(source, session), "call", key))
     }
-    const fileCursors = new Map()
-    for (const row of db.prepare("SELECT id, cursor FROM files").all()) fileCursors.set(row.id, row.cursor)
+    const getCursor = db.prepare("SELECT cursor FROM files WHERE id = ?")
     const putCursor = db.prepare("INSERT OR REPLACE INTO files (id, cursor, mtime) VALUES (?, ?, ?)")
     for (const source of SOURCES) {
       for (const path of walk(source.root(home, data), source.match, source.depth)) {
         const stat = statSync(path, { throwIfNoEntry: false })
         if (!stat) continue
         const id = hash("file", path)
-        const raw = fileCursors.get(id)
-        const cursor = raw && JSON.parse(raw)
+        const row = getCursor.get(id)
+        const cursor = row && JSON.parse(row.cursor)
         const codex = source.parse === codexLine
         const transcript = source.parse !== proxyLine
         const resume = !transcript || cursor?.parserVersion === TRANSCRIPT_CURSOR_VERSION ? cursor : undefined
@@ -143,9 +143,9 @@ async function collectWith({ home, data, now = Date.now() }, onDb) {
           if (!o || typeof o !== "object") return
           const copied = attribute && !attribute(o, line, ctx)
           if (legacy && (copied || (codex && (o.type === "session_meta" || o.type === "turn_context"))))
-            source.parse(o, legacy, discardCopy)
-          if (!copied) source.parse(o, ctx, emit)
-        })
+            source.parse(o, legacy, discardCopy, projectCache)
+          if (!copied) source.parse(o, ctx, emit, projectCache)
+        }, { skipMissing: true })
         if (!next) continue
         for (const [sid, record] of sessions) {
           batch.push({ ...record, id: sid, session: sid })
@@ -153,9 +153,7 @@ async function collectWith({ home, data, now = Date.now() }, onDb) {
         }
         sessions.clear()
         if (transcript) next.parserVersion = TRANSCRIPT_CURSOR_VERSION
-        const serialized = JSON.stringify(next)
-        putCursor.run(id, serialized, stat.mtimeMs)
-        fileCursors.set(id, serialized)
+        putCursor.run(id, JSON.stringify(next), stat.mtimeMs)
         stats.files++
         if (stats.files % 100 === 0) {
           flush()
@@ -266,14 +264,22 @@ export function usageCosts(where, { groupBy = "actor", from, to } = {}) {
   if (start >= end) throw new Error("Choose an end date on or after the start date.")
   return collectWith(where, db => {
     const links = groupBy === "pr" ? pullRequests(where, hasher(db)) : null
+    // SQLite skips the session_state join unless the report needs its project.
+    const dimension = new Map([
+      ["actor", "a.actor"], ["run", "a.run"], ["project", "s.project"], ["session", "e.session"], ["pr", "e.session"],
+    ]).get(groupBy)
     const events = db.prepare(`
-      SELECT e.source, e.session, e.name AS model, a.actor, a.run, a.cost_usd AS costUsd, s.project,
+      SELECT e.source, e.name AS model, a.cost_usd AS costUsd, ${dimension ? dimension + "," : ""}
         e.input, e.cache_read AS cacheRead, e.cache_write AS cacheWrite, e.output
       FROM events e LEFT JOIN model_attribution a ON a.id = e.id LEFT JOIN session_state s ON s.id = e.session
       WHERE e.kind = 'model' AND e.ts >= ? AND e.ts < ?`)
     function* records() {
-      for (const { input, cacheRead, cacheWrite, output, ...row } of events.iterate(start, end))
-        yield { ...row, pr: links?.get(row.session), tokens: { input, cacheRead, cacheWrite, output } }
+      for (const row of events.iterate(start, end)) {
+        const { input, cacheRead, cacheWrite, output } = row
+        row.tokens = { input, cacheRead, cacheWrite, output }
+        if (links) row.pr = links.get(row.session)
+        yield row
+      }
     }
     return aggregateUsage(records(), { groupBy })
   })

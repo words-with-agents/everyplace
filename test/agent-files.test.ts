@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { performance } from "node:perf_hooks"
 import { test, type TestContext } from "node:test"
 import { parse } from "valibot"
 // @ts-expect-error plain JavaScript package
@@ -136,6 +137,32 @@ test("an agent whose files can't be read or written doesn't stop the others", { 
   parse(AgentFilesBody, JSON.parse(JSON.stringify(reported)))
 })
 
+test("removing one cached memory folder keeps the other projects and instructions in the report", (t) => {
+  const { home, claude } = setup(t)
+  writeFileSync(claude, "Keep this.")
+  const projects = join(home, ".claude", "projects")
+  const added = join(projects, "three")
+  mkdirSync(added, { recursive: true })
+  for (const project of ["one", "two"]) {
+    const dir = join(projects, project, "memory")
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, "MEMORY.md"), project)
+  }
+  // Let the projects directory qualify for caching without waiting for the filesystem clock.
+  const settled = performance.now() + 1000
+  t.mock.method(performance, "now", () => settled)
+  const report = () => agentFiles({ home, env: {}, share: true })[1]
+  assert.equal(report().memory.folders, 2)
+  rmSync(join(projects, "one", "memory"), { recursive: true })
+  const entry = report()
+  assert.equal(entry.error, undefined)
+  assert.equal(entry.instructions.text, "Keep this.")
+  assert.deepEqual([entry.memory.folders, entry.memory.files, entry.memory.bytes], [1, 1, 3])
+  assert.deepEqual(entry.memory.indexes, [{ project: "two", file: "MEMORY.md", text: "two", truncated: undefined }])
+  mkdirSync(join(added, "memory"))
+  assert.equal(report().memory.folders, 2)
+})
+
 test("agentFiles reports sizes by default and text only when shared, without secrets", (t) => {
   const { home, store, claude, sync } = setup(t)
   writeFileSync(claude, "# Mine\n")
@@ -163,6 +190,31 @@ test("agentFiles reports sizes by default and text only when shared, without sec
   assert.equal(withheld.withheld, true)
   assert.equal(withheld.text, undefined)
   parse(AgentFilesBody, JSON.parse(JSON.stringify(agentFiles({ home, env: {}, share: true }))))
+})
+
+test("the per-file limit never turns a sensitive memory index into shareable text", (t) => {
+  const { home } = setup(t)
+  const dir = join(home, ".claude", "projects", "app", "memory")
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, "MEMORY.md"), "a".repeat(25 * 1024) + "\npassword=example-only")
+  const [index] = agentFiles({ home, env: {}, share: true })[1].memory.indexes
+  assert.equal(index.withheld, true)
+  assert.equal(index.text, undefined)
+})
+
+test("the remaining report budget cannot expose part of a withheld instruction file", (t) => {
+  const { home, claude, codex } = setup(t)
+  for (const file of [claude, codex]) writeFileSync(file, "a".repeat(25 * 1024))
+  for (const name of ["one", "two"]) {
+    const dir = join(home, ".claude", "projects", name, "memory")
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, "MEMORY.md"), "b".repeat(24 * 1024))
+  }
+  mkdirSync(join(home, ".gemini"))
+  writeFileSync(join(home, ".gemini", "GEMINI.md"), "c".repeat(2 * 1024) + "\npassword=example-only")
+  const { instructions } = agentFiles({ home, env: {}, share: true })[2]
+  assert.equal(instructions.withheld, true)
+  assert.equal(instructions.text, undefined)
 })
 
 test("a shared report stops adding text at 100 KB", (t) => {

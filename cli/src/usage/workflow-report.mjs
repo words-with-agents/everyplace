@@ -39,13 +39,19 @@ export function workflowScope(snapshots, { days, page = 1, server }, expectedMac
   return { selected, coverage: { from, to, expectedMachines, reportingMachines: reporting.size, completeDays, cutoff } }
 }
 
-export function workflowPage(all, page = 1) {
-  const rows = all.slice((page - 1) * pageSize, page * pageSize)
+function reportRow([, row]) {
+  if (row.daily) row.daily = [...row.daily.values()].sort((a, b) => a.day.localeCompare(b.day))
+  return row
+}
+
+export function workflowPage(all, compare, page = 1) {
+  all.sort(([keyA, a], [keyB, b]) => compare(a, b) || keyA.localeCompare(keyB))
+  const rows = all.slice((page - 1) * pageSize, page * pageSize).map(reportRow)
   return { rows, nextPage: page * pageSize < all.length ? page + 1 : null }
 }
 
 // Each source observes its own runs. One run can involve several tools, but has one intent and actor.
-export function workflowTotals(name, snapshots, query, expectedMachines, now, include) {
+function workflowGroups(name, snapshots, query, expectedMachines, now, include) {
   const { selected, coverage } = workflowScope(snapshots, query, expectedMachines, now)
   const friction = name === "get_tool_friction"
   const groups = new Map()
@@ -68,14 +74,16 @@ export function workflowTotals(name, snapshots, query, expectedMachines, now, in
       groups.set(key, total)
     }
   }
-  const rows = [...groups.values()]
-  if (friction) for (const row of rows) row.daily = [...row.daily.values()].sort((a, b) => a.day.localeCompare(b.day))
-  return { coverage: { ...coverage, unattributed }, rows }
+  return { coverage: { ...coverage, unattributed }, groups }
+}
+
+export function observedWorkflows(snapshots, query, expectedMachines, now, include) {
+  const { groups, coverage } = workflowGroups("get_tool_friction", snapshots, query, expectedMachines, now, include)
+  return { coverage, rows: Array.from(groups, reportRow) }
 }
 
 export function workflowReport(name, snapshots, query = {}, expectedMachines = 1, now = Date.now()) {
-  const { rows, coverage } = workflowTotals(name, snapshots, query, expectedMachines, now)
+  const { groups, coverage } = workflowGroups(name, snapshots, query, expectedMachines, now)
   const rank = name === "get_tool_friction" ? "failedRuns" : "runs"
-  rows.sort((a, b) => b[rank] - a[rank] || workflowKey(a).localeCompare(workflowKey(b)))
-  return { coverage, ...workflowPage(rows, query.page) }
+  return { coverage, ...workflowPage([...groups], (a, b) => b[rank] - a[rank], query.page) }
 }

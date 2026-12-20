@@ -85,12 +85,13 @@ function lowLimits(account, now) {
 export function alerts(previous, next, now) {
   if (previous?.status !== "ready" || next.status !== "ready" || next.server !== previous.server) return []
   const notices = []
+  const staleBaseline = reportStale(previous.updatedAt, now)
   for (const a of next.accounts) {
     const old = previous.accounts.find(row => row.provider === a.provider && row.id === a.id)
     if (!old || stale(a, now, next.updatedAt) || stale(old, previous.updatedAt)) continue
     const body = providers[a.provider].name + " · " + a.name
     if (a.state === "signin" && old.state !== "signin") notices.push({ title: "Sign in again", body })
-    if (!hasReading(a) || !hasReading(old)) continue
+    if (staleBaseline || !hasReading(a) || !hasReading(old)) continue
 
     const before = lowLimits(old, previous.updatedAt)
     const after = lowLimits(a, now)
@@ -109,11 +110,18 @@ function shortName(account) {
   return account.alias || account.details?.email?.replace(inbox, "") || account.name
 }
 
-export function accountName(account, peers) {
-  const name = shortName(account)
-  if (account.alias || !account.details?.email) return name
-  return peers.some(peer => peer !== account && shortName(peer).toLowerCase() === name.toLowerCase())
-    ? account.details.email : name
+export function accountNames(accounts) {
+  const names = accounts.map(shortName)
+  if (names.length < 2 || !accounts.some(a => a.details?.email && !a.alias)) return names
+  const counts = new Map()
+  for (const name of names) {
+    const key = name.toLowerCase()
+    counts.set(key, (counts.get(key) ?? 0) + 1)
+  }
+  return names.map((name, i) => {
+    const { alias, details } = accounts[i]
+    return !alias && details?.email && counts.get(name.toLowerCase()) > 1 ? details.email : name
+  })
 }
 
 const calendar = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeZone: "UTC" })

@@ -10,6 +10,13 @@ test("Codex cache and reasoning tokens are subsets, Claude writes and reads are 
   assert.equal(priceFor("constructor"), null)
 })
 
+test("exact model prices respect overrides and aliases still use the standard rate", () => {
+  const model = "claude-sonnet-4-5"
+  const prices = { [model]: { input: 1, output: 2, cacheRead: 0, cacheWrite: 1 } }
+  assert.equal(priceFor(model, prices), prices[model])
+  assert.equal(priceFor("anthropic/claude-sonnet-4-5-20250929", prices), priceFor(model))
+})
+
 const record = {
   source: "claude", actor: "human", session: "s1", run: "r1", project: "demo", pr: "p1",
   model: "claude-sonnet-4-5", id: "m1", tokens: { input: 1e6, cacheRead: 2e6, cacheWrite: 1e6, output: 1 },

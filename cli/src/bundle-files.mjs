@@ -1,7 +1,8 @@
 import { lstatSync, readFileSync } from "node:fs"
 import { basename, join, resolve } from "node:path"
 import { standardPlaces } from "fleethosts"
-import { nameKey, readTarFiles, segmentProblem, skillBudget } from "skillrc/io"
+import { readTarFiles, segmentProblem, skillBudget } from "skillrc/io"
+import { pathConflicts } from "./skill-files.mjs"
 import { hash, lexists, readLink, regularFile, SKILL_NAME } from "./files.mjs"
 import { containsSecret, SENSITIVE_FILE } from "./redaction.mjs"
 import { inspectSidecars } from "./sidecars.mjs"
@@ -23,7 +24,7 @@ function folderFiles(source) {
 export function inspect(files) {
   const budget = skillBudget()
   const paths = [...files.keys()].sort()
-  const keys = new Map()
+  const conflicts = pathConflicts(files)
   const skills = new Set()
   const manifest = {}
   for (const path of paths) {
@@ -31,14 +32,7 @@ export function inspect(files) {
     const [name] = parts
     if (!SKILL_NAME.test(name) || parts.length < 2 || parts.some(p => segmentProblem(p) || SENSITIVE_FILE.test(p) || p === "node_modules"))
       throw new Error("Unsafe path or private file in the bundle.")
-    let prefix = ""
-    for (const part of parts) {
-      prefix = prefix ? prefix + "/" + part : part
-      const key = nameKey(prefix)
-      if ((keys.has(key) && keys.get(key) !== prefix) || (prefix !== path && files.has(prefix)))
-        throw new Error("Overlapping bundle paths.")
-      keys.set(key, prefix)
-    }
+    if (conflicts(path, parts)) throw new Error("Overlapping bundle paths.")
     const { bytes, execute } = files.get(path)
     budget.depth(path)
     budget.file(bytes.length)

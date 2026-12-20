@@ -24,6 +24,7 @@ const keyPrevResponse = Buffer.from("previous_response_id")
 type Tick = { at: number, renewal: number | null }
 type ModelBody = { model?: string, prompt_cache_key?: string, previous_response_id?: string }
 export type RequestBody = Buffer | ReadableStream<Uint8Array> | undefined
+export type ParsedBody = { value: unknown, valid: boolean }
 
 const keepAliveHttpAgent = new HttpAgent({
   keepAlive: true,
@@ -406,17 +407,24 @@ function scanResponsesBody(buf: Buffer): ModelBody | undefined {
   return { model, prompt_cache_key: promptCacheKey, previous_response_id: previousResponseId }
 }
 
-export function parseRequestBody(body: Buffer | undefined, chat: boolean, pullfrogModel?: string) {
+export function parseRequestBody(body: Buffer | undefined, chat: boolean, pullfrogModel?: string, preParsed?: ParsedBody) {
   if (!body) return { payload: {} as ModelBody, streaming: false, includeUsage: false }
-  if (!chat) {
-    const scanned = scanResponsesBody(body)
-    if (scanned) return { payload: scanned, streaming: false, includeUsage: false }
-  }
   let data
-  try {
-    data = JSON.parse(body.toString("utf8"))
-  } catch {
-    return Response.json({ error: { message: "Invalid JSON: the request body is not valid JSON. Send one JSON object." } }, { status: 400 })
+  if (preParsed) {
+    if (!preParsed.valid) {
+      return Response.json({ error: { message: "Invalid JSON: the request body is not valid JSON. Send one JSON object." } }, { status: 400 })
+    }
+    data = preParsed.value as Record<string, unknown>
+  } else {
+    if (!chat) {
+      const scanned = scanResponsesBody(body)
+      if (scanned) return { payload: scanned, streaming: false, includeUsage: false }
+    }
+    try {
+      data = JSON.parse(body.toString("utf8"))
+    } catch {
+      return Response.json({ error: { message: "Invalid JSON: the request body is not valid JSON. Send one JSON object." } }, { status: 400 })
+    }
   }
   if (!data || typeof data !== "object" || typeof data.model !== "string")
     return Response.json({ error: { message: 'A model is required: the request body must be a JSON object with a "model" field that is a string.' } }, { status: 400 })
@@ -625,9 +633,10 @@ export class Pool {
   }
 
   #owner(kind: string, value: string) {
+    const map = kind === "websocket-session" ? this.#wsOwners : this.#owners
+    if (!map.size) return
     const key = affinityKey("codex", kind, value)
     if (!key) return
-    const map = kind === "websocket-session" ? this.#wsOwners : this.#owners
     const entry = map.get(key)
     if (!entry) return
     if (entry.at + affinityTtl <= Date.now()) {
@@ -711,33 +720,35 @@ export class Pool {
     if (turnState) this.#bind("turn-state", turnState, account)
   }
 
-  #webSocketOwner(headers: Headers) {
-    const session = codexSession(headers)
+  #webSocketOwner(headers: Headers, session = codexSession(headers)) {
     if (session) return this.#owner("websocket-session", session)
   }
 
-  #continuation(payload: ModelBody, headers: Headers) {
+  #continuation(payload: ModelBody, headers: Headers, session = codexSession(headers)) {
     const turnState = headers.get(turnStateHeader)
-    const previous = payload.previous_response_id
     const turnOwner = turnState ? this.#owner("turn-state", turnState) : undefined
+    if (turnState && !turnOwner) return null
+    const previous = payload.previous_response_id
     const responseOwner = previous ? this.#owner("response", previous) : undefined
-    if ((turnState && !turnOwner) || (previous && !responseOwner) || (turnOwner && responseOwner && turnOwner !== responseOwner)) return null
-    return turnOwner || responseOwner || this.#webSocketOwner(headers)
+    if (previous && !responseOwner) return null
+    if (turnOwner && responseOwner && turnOwner !== responseOwner) return null
+    return turnOwner || responseOwner || this.#webSocketOwner(headers, session)
   }
 
   async select(payload: ModelBody, headers: Headers, exclude = new Set<string>(), caller?: Caller) {
-    const model = payload.model || ""
-    const key = affinityKey("codex", model, payload.prompt_cache_key || codexSession(headers))
-    const owner = this.#continuation(payload, headers)
+    const session = codexSession(headers)
+    const owner = this.#continuation(payload, headers, session)
     if (owner === null) return
+    const model = payload.model || ""
+    const key = affinityKey("codex", model, payload.prompt_cache_key || session)
     for (;;) {
       const now = Date.now()
       applySubscriptionEnds(this.dir, this.accounts, now)
-      const candidates = this.accounts.filter(account => !account.needsLogin && !exclude.has(account.id) && (!owner || account === owner))
-      const isNew = !owner && !this.router.holds(key, now, candidates, model)
-      const account = this.router.choose(candidates, "codex", model, key, now, { caller, fresh: isNew })
+      const candidates = owner
+        ? (!owner.needsLogin && !exclude.has(owner.id) ? [owner] : [])
+        : this.accounts.filter(account => !account.needsLogin && !exclude.has(account.id))
+      const account = this.router.choose(candidates, "codex", model, key, now, { caller, fresh: !owner, place: !owner })
       if (!account) return
-      if (isNew) this.router.place(account, now, model)
       try {
         await fresh(account, this.env, this.http)
         return account
@@ -787,7 +798,7 @@ export class Pool {
     return { target, headers }
   }
 
-  async request(endpoint: string, query: URLSearchParams, input: Headers, body: RequestBody, signal: AbortSignal, caller?: Caller) {
+  async request(endpoint: string, query: URLSearchParams, input: Headers, body: RequestBody, signal: AbortSignal, caller?: Caller, parsedBody?: ParsedBody) {
     if (endpoint === "/v1/messages" || endpoint === "/v1/messages/count_tokens") {
       if (!this.#anthropicKey) return Response.json({
         type: "error", error: { type: "permission_error", message: anthropicDisabled },
@@ -810,7 +821,8 @@ export class Pool {
     if (list) query = new URLSearchParams({ client_version: version })
     const chat = endpoint === "/v1/chat/completions"
     let bufferedBody = Buffer.isBuffer(body) ? body : undefined
-    const parsed = parseRequestBody(bufferedBody, chat, this.env.TELEPROXY_PULLFROG_MODEL)
+    const parsed = parseRequestBody(bufferedBody, chat, this.env.TELEPROXY_PULLFROG_MODEL, parsedBody)
+    parsedBody = undefined
     if (parsed instanceof Response) return parsed
     const { payload, streaming, includeUsage } = parsed
     if (parsed.body) {

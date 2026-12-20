@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { describe, it } from "node:test"
 import { readMessagesStream, writeMessagesStream } from "../src/messages.ts"
 import { readResponsesStream, writeResponsesStream } from "../src/responses.ts"
-import { translateRequest, translateResponse, translateStream } from "../src/translate.ts"
+import { TruncatedStreamError, translateRequest, translateResponse, translateStream } from "../src/translate.ts"
 
 import type { MessagesRequest, MessagesResponse, MessagesStreamEvent, MessagesContentBlock } from "../src/messages.ts"
 import type { ResponsesRequest, ResponsesResponse, ResponsesStreamEvent, ResponsesInputItem, ResponsesOutputItem } from "../src/responses.ts"
@@ -438,6 +438,26 @@ describe("cut off upstream responses", () => {
     assert.equal(events.at(-1)?.type, "response.failed")
   })
 
+  it("rejects truncated same-protocol streams unless the hook requests EOF", async () => {
+    const delta = { type: "response.output_text.delta", delta: "Hel" }
+    const source = () => readResponsesStream(wire([delta]))
+    const errors: unknown[] = []
+    const truncatedRelay = translateStream("responses", "responses", source(), {
+      onSourceError(error) { errors.push(error) },
+    })
+    await assert.rejects(Array.fromAsync(truncatedRelay), error => error instanceof TruncatedStreamError && error === errors[0])
+    assert.equal(errors.length, 1)
+
+    const recovered = translateStream("responses", "responses", source(), {
+      onSourceError(error) {
+        errors.push(error)
+        return "eof"
+      },
+    })
+    assert.deepEqual(await Array.fromAsync(recovered), [delta])
+    assert.ok(errors[1] instanceof TruncatedStreamError)
+  })
+
   it("propagates unrelated transport errors", async () => {
     const cause = new Error("transport")
     async function* broken() {
@@ -445,5 +465,29 @@ describe("cut off upstream responses", () => {
       throw cause
     }
     await assert.rejects(relay("messages", broken()), cause)
+  })
+
+  it("preserves batching with onEvent and converts source errors when onSourceError returns eof", async () => {
+    const seen: string[] = []
+    const deltas = 'event: response.output_text.delta\ndata: {"delta":"hi","output_index":0}\n\n'.repeat(20)
+    const malformed = `${deltas}event: response.output_text.delta\ndata: {bad json\n\n`
+    const events = translateStream("responses", "messages", readResponsesStream(new Response(malformed).body!), {
+      onSourceError: () => "eof",
+      onEvent(event) {
+        seen.push(event.type)
+      },
+    })
+    const reader = writeMessagesStream(events).getReader()
+    const chunks: string[] = []
+    for (;;) {
+      const next = await reader.read()
+      if (next.done) break
+      chunks.push(new TextDecoder().decode(next.value))
+    }
+    // 20 deltas fit in one 16 KB batch; error event is emitted at EOF without shattering per-event.
+    assert.ok(chunks.length <= 3, `expected batched output, got ${chunks.length} chunks`)
+    assert.equal(seen.filter(t => t === "content_block_delta").length, 20)
+    assert.equal(seen.at(-1), "error")
+    assert.match(chunks.join(""), /event: error/)
   })
 })

@@ -256,9 +256,15 @@ function strictSchema(schema: unknown): boolean {
   if (Array.isArray(schema)) return schema.every(strictSchema)
   if (!isRecord(schema)) return true
   if (isRecord(schema.properties)) {
-    const required = Array.isArray(schema.required) ? schema.required : []
     if (schema.additionalProperties !== false) return false
-    if (!Object.keys(schema.properties).every((key) => required.includes(key))) return false
+    const keys = Object.keys(schema.properties)
+    if (keys.length > 0) {
+      if (!Array.isArray(schema.required)) return false
+      const required = new Set(schema.required)
+      for (const key of keys) {
+        if (!required.has(key)) return false
+      }
+    }
   }
   return Object.values(schema).every(strictSchema)
 }

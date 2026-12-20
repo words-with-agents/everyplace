@@ -46,6 +46,14 @@ test("the shared cap limits rows and bytes for every reader", () => {
   assert.throws(() => capResult({ rows: [], note: "x".repeat(MAX_BYTES) }), { code: "host:result_too_large" })
 })
 
+test("the byte cap accepts an exact fit and refuses an oversized first row with a cursor", () => {
+  const bytes = MAX_BYTES - Buffer.byteLength(JSON.stringify({ rows: ["界"], truncated: false }))
+  const row = "界" + "x".repeat(bytes)
+  const cursorFor = () => "next"
+  assert.deepEqual(capResult({ rows: [row], cursorFor }), { rows: [row], truncated: false })
+  assert.throws(() => capResult({ rows: [row + "x"], cursorFor }), { code: "host:result_too_large" })
+})
+
 test("the history methods need scope read and take a registry", async () => {
   const table = historyMethods({ where: { config: "/none" }, registry: { echo: params => ({ rows: [params] }) } })
   assert.deepEqual(Object.values(table).map(method => method.scope), ["read", "read"])

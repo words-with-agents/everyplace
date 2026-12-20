@@ -1,7 +1,9 @@
-import { estimateTokens } from "@loadsheet/core"
 import { agents, type Agent } from "./agents.ts"
 import { skillFields } from "./skill-fields.ts"
 import type { Item, Machine } from "../server/utils/everyplace.ts"
+
+/** Tokens estimated from characters, at four characters a token. */
+export const estimateTokens = (chars: number) => Math.round(chars / 4)
 
 type Report = { revision: number; items: Item[]; machines: Machine[] }
 

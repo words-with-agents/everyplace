@@ -2,30 +2,48 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { test } from "node:test"
 import { transformSync } from "esbuild"
-import { InlineEdit } from "vite-hub/ui"
+import { useInlineEdit } from "vite-hub/ui/headless"
 import * as vue from "vue"
 import { compileScript, parse } from "vue/compiler-sfc"
 import * as itemRules from "../shared/item-rules.ts"
 import * as skillFields from "../shared/skill-fields.ts"
+import * as skillFieldsWrite from "../shared/skill-fields-write.ts"
+
+function compileSfc(path, filename, prelude = "") {
+  const source = readFileSync(new URL(path, import.meta.url), "utf8")
+  const script = compileScript(parse(source, { filename }).descriptor, { id: filename, inlineTemplate: true })
+  return transformSync(`${prelude}${script.content}`, { loader: "ts", format: "cjs" }).code
+}
+
+const inlineEditMod = { exports: {} }
+const inlineEditCode = compileSfc("../app/components/ui/InlineEdit.vue", "InlineEdit.vue")
+new Function("require", "module", inlineEditCode)(
+  name => ({ vue, "vite-hub/ui/headless": { useInlineEdit }, "vite-hub/ui/motion/core": { shake() {} } })[name],
+  inlineEditMod,
+)
+const InlineEdit = inlineEditMod.exports.default
 
 function compile(filename) {
-  const source = readFileSync(new URL(`../app/components/everyplace/${filename}`, import.meta.url), "utf8")
-  const script = compileScript(parse(source, { filename }).descriptor, { id: filename, inlineTemplate: true })
-  const { code } = transformSync(`import { ref, shallowRef, computed, watch, onMounted, onBeforeUnmount } from "vue";\n${script.content}`, { loader: "ts", format: "cjs" })
-  return code
+  return compileSfc(
+    `../app/components/everyplace/${filename}`,
+    filename,
+    `import { ref, shallowRef, useTemplateRef, computed, watch, onMounted, onBeforeUnmount } from "vue";\n`,
+  )
 }
 const itemCode = compile("ItemEditor.vue")
 const stub = { render: () => null }
 // The fake renderer has no document for the mode switch, so the layout only renders its slots.
-const layout = { render() { return Object.values(this.$slots).map(slot => slot({})) } }
+const layout = { inheritAttrs: false, render() { return Object.values(this.$slots).map(slot => slot({})) } }
 const modules = {
   vue,
   "@comark/vue": { Markdown: stub },
   "./BlockEditor.vue": { render: () => vue.h("textarea") },
   "@vueuse/core": { useEventListener() {}, useTimeAgo: () => vue.ref("") },
-  "vite-hub/ui": { DocumentEditor: layout, DocumentHeaderRow: layout, InlineEdit },
+  "vite-hub/ui": { DocumentEditor: layout, DocumentHeaderRow: layout },
+  "../ui/InlineEdit.vue": InlineEdit,
   "../../../shared/item-rules": itemRules,
   "../../../shared/skill-fields": skillFields,
+  "../../../shared/skill-fields-write": skillFieldsWrite,
   "../../utils/skill-import": {},
 }
 const load = name => modules[name] ?? (name.endsWith(".vue") ? stub : undefined)

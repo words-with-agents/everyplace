@@ -4,24 +4,80 @@ import { join } from "node:path"
 import type { Account } from "./accounts.ts"
 
 const key = /^(?:claude:[a-z0-9][a-z0-9_-]{0,47}|codex:[a-z0-9_-]{1,48})$/
+const RACY_NS = 20_000_000n
+
 export function validSubscriptionEnd(at: number, now: number) {
   return at > now && at < now + 3650 * 86_400_000
 }
 
 const file = (dir: string) => join(dir, "subscriptions.json")
 
+type CachedSubscriptions = {
+  ino: bigint
+  mtimeNs: bigint
+  ctimeNs: bigint
+  size: bigint
+  scannedAtNs: bigint
+  entries: Array<[string, number]>
+}
+
+const subscriptionsCache = new Map<string, CachedSubscriptions>()
+
+function wallClockNs() {
+  return BigInt(Math.trunc(performance.timeOrigin + performance.now())) * 1_000_000n
+}
+
+function isFreshStat(
+  stat: { ino: bigint, mtimeNs: bigint, ctimeNs: bigint, size: bigint },
+  cached: { ino: bigint, mtimeNs: bigint, ctimeNs: bigint, size: bigint, scannedAtNs: bigint },
+) {
+  const latestNs = stat.mtimeNs > stat.ctimeNs ? stat.mtimeNs : stat.ctimeNs
+  return stat.ino === cached.ino
+    && stat.mtimeNs === cached.mtimeNs
+    && stat.ctimeNs === cached.ctimeNs
+    && stat.size === cached.size
+    && cached.scannedAtNs - latestNs >= RACY_NS
+}
+
 // Maxi-entered end dates, by "<provider>:<account name>". Anything unreadable, expired or odd is ignored.
 export function subscriptionEnds(dir: string, now: number) {
   const ends = new Map<string, number>()
+  const path = file(dir)
+  let info
   try {
-    const info = lstatSync(file(dir))
-    if (!info.isFile() || info.uid !== process.getuid?.() || info.mode & 0o077) return ends
-    for (const [name, entry] of Object.entries(JSON.parse(readFileSync(file(dir), "utf8")) as Record<string, { endsAt?: unknown }>)) {
-      const raw = entry?.endsAt
-      const at = typeof raw === "number" ? raw : typeof raw === "string" ? Date.parse(raw) : NaN
-      if (key.test(name) && validSubscriptionEnd(at, now)) ends.set(name, at)
+    info = lstatSync(path, { bigint: true, throwIfNoEntry: false })
+  } catch {
+    subscriptionsCache.delete(path)
+    return ends
+  }
+  const uid = process.getuid?.()
+  if (!info?.isFile() || uid === undefined || info.uid !== BigInt(uid) || (info.mode & 0o077n)) {
+    subscriptionsCache.delete(path)
+    return ends
+  }
+  let cached = subscriptionsCache.get(path)
+  if (!cached || !isFreshStat(info, cached)) {
+    const scannedAtNs = wallClockNs()
+    const entries: Array<[string, number]> = []
+    try {
+      const parsed = JSON.parse(readFileSync(path, "utf8")) as Record<string, { endsAt?: unknown }>
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        for (const [name, entry] of Object.entries(parsed)) {
+          const raw = entry?.endsAt
+          const at = typeof raw === "number" ? raw : typeof raw === "string" ? Date.parse(raw) : NaN
+          if (key.test(name) && Number.isFinite(at)) entries.push([name, at])
+        }
+      }
+    } catch {
+      return ends
     }
-  } catch {}
+    if (subscriptionsCache.size > 256) subscriptionsCache.clear()
+    cached = { ino: info.ino, mtimeNs: info.mtimeNs, ctimeNs: info.ctimeNs, size: info.size, scannedAtNs, entries }
+    subscriptionsCache.set(path, cached)
+  }
+  for (const [name, at] of cached.entries) {
+    if (validSubscriptionEnd(at, now)) ends.set(name, at)
+  }
   return ends
 }
 
@@ -30,7 +86,7 @@ export function applySubscriptionEnds(dir: string, accounts: Account[], now: num
   for (const account of accounts) {
     const { localName, cancelledSubscriptionEndsAt } = account.credentials
     const confirmed = typeof cancelledSubscriptionEndsAt === "string" ? Date.parse(cancelledSubscriptionEndsAt) : NaN
-    const manual = localName ? ends.get("codex:" + localName) : undefined
+    const manual = ends.size && localName ? ends.get("codex:" + localName) : undefined
     account.endsAt = manual ?? (confirmed > now ? confirmed : undefined)
   }
 }
@@ -47,4 +103,5 @@ export function setSubscriptionEnd(dir: string, name: string, endsAt: number | n
   const tmp = file(dir) + "." + randomUUID()
   writeFileSync(tmp, JSON.stringify(data, null, 2) + "\n", { flag: "wx", mode: 0o600 })
   renameSync(tmp, file(dir))
+  subscriptionsCache.delete(file(dir))
 }

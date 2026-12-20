@@ -1,14 +1,14 @@
 import type { McpFeedbackReport } from "@vite-hub/mcp"
-import { and, between, eq, sql } from "drizzle-orm"
+import { and, between, eq, exists, sql } from "drizzle-orm"
 import { HTTPError } from "h3"
 import type { InferOutput } from "valibot"
 import { limitationReport } from "../../cli/src/usage/limitations.mjs"
 import { workflowWindow } from "../../cli/src/usage/workflow-report.mjs"
 import type { Contribution, FleetFilters, LimitationBody, LimitationQuery, ProductQuery } from "./everyplace-schemas.ts"
 import { directLimitations as reports, everyplaceMachines, everyplaceWorkspaces as spaces, everyplaceLimitations, everyplaceWorkflows } from "../databases/default/everyplace.ts"
-import { batchQueries, machineFromToken, ownWorkspace, ownWorkspaceQuery, type Db } from "./everyplace.ts"
+import { batchQueries, machineFromToken, ownWorkspaceQuery, type Db } from "./everyplace.ts"
 import type { MachineKeys } from "./machine-keys.ts"
-import { checkUsageAccess, usageWindow } from "./usage.ts"
+import { usageAccessQuery, usageWindow } from "./usage.ts"
 import { saveDays, workspaceDays } from "./workflows.ts"
 
 export function saveLimitations(db: Db, machineId: string, body: InferOutput<typeof LimitationBody>, now = Date.now()) {
@@ -17,16 +17,19 @@ export function saveLimitations(db: Db, machineId: string, body: InferOutput<typ
 
 type Filters = InferOutput<typeof FleetFilters>
 
-// A left join includes computers that have never shared. An empty snapshot counts as reporting.
-export async function fleetCounts(db: Db, id: string, query: Filters, now = Date.now()) {
-  const { from, to } = workflowWindow(query.days, now)
-  const snapshots = await workspaceDays(db, everyplaceLimitations, id, from, to)
+function buildFleetCounts(snapshots: Awaited<ReturnType<typeof workspaceDays>>, query: Filters, now: number) {
   const computers = new Map(snapshots.map(s => [s.machineId, { id: s.machineId, name: s.machineName, reporting: s.complete }]))
   const { machineId } = query
   if (machineId && !computers.has(machineId)) throw new HTTPError({ status: 400, message: "Choose a computer with full access to this profile." })
   const selected = machineId ? snapshots.filter(s => s.machineId === machineId) : snapshots
   const { coverage, rows, praise, nextPage } = limitationReport(selected, [], query, machineId ? 1 : computers.size, now)
   return { machines: [...computers.values()], coverage, rows, praise, nextPage }
+}
+
+// A left join includes computers that have never shared. An empty snapshot counts as reporting.
+export async function fleetCounts(db: Db, id: string, query: Filters, now = Date.now()) {
+  const { from, to } = workflowWindow(query.days, now)
+  return buildFleetCounts(await workspaceDays(db, everyplaceLimitations, id, from, to), query, now)
 }
 
 export async function deviceLimitations(db: Db, keys: MachineKeys, authorization: string | null, query: Filters, now = Date.now()) {
@@ -36,8 +39,13 @@ export async function deviceLimitations(db: Db, keys: MachineKeys, authorization
 }
 
 export async function fleetLimitations(db: Db, userId: string, id: string, query: Filters, surface: "console" | "oauth", now = Date.now()) {
-  await checkUsageAccess(db, userId, id, surface)
-  return fleetCounts(db, id, query, now)
+  const { from, to } = workflowWindow(query.days, now)
+  const [owned, rawSnapshots] = await batchQueries(db, [
+    () => usageAccessQuery(db, userId, id, surface),
+    () => dayQuery(db, everyplaceLimitations, id, from, to),
+  ] as const)
+  if (!owned[0]) throw new HTTPError({ status: 404, message: "No profile with that id." })
+  return buildFleetCounts(rawSnapshots.map(s => ({ ...s, complete: s.day !== null })), query, now)
 }
 
 function dayQuery(db: Db, table: typeof everyplaceLimitations | typeof everyplaceWorkflows, id: string, from: string, to: string) {
@@ -87,10 +95,15 @@ export async function reportLimitation(db: Db, userId: string, id: string, repor
 }
 
 export async function contributeLimitations(db: Db, userId: string, { id, tool, enabled }: InferOutput<typeof Contribution>) {
-  await ownWorkspace(db, userId, id)
-  await db.update(reports).set({ contributed: enabled }).where(and(
-    eq(reports.workspaceId, id), eq(sql`json_extract(${reports.report}, '$.tool_name')`, tool),
-  ))
+  const [owned] = await batchQueries(db, [
+    () => ownWorkspaceQuery(db, userId, id),
+    () => db.update(reports).set({ contributed: enabled }).where(and(
+      eq(reports.workspaceId, id),
+      eq(sql`json_extract(${reports.report}, '$.tool_name')`, tool),
+      exists(ownWorkspaceQuery(db, userId, id)),
+    )),
+  ] as const)
+  if (!owned[0]) throw new HTTPError({ status: 404, message: "No profile with that id." })
   return { tool, enabled }
 }
 
@@ -113,7 +126,10 @@ export async function productLimitations(db: Db, query: InferOutput<typeof Produ
 }
 
 export async function clearLimitations(db: Db, userId: string, id: string) {
-  await ownWorkspace(db, userId, id)
-  await db.delete(reports).where(eq(reports.workspaceId, id))
+  const [owned] = await batchQueries(db, [
+    () => ownWorkspaceQuery(db, userId, id),
+    () => db.delete(reports).where(and(eq(reports.workspaceId, id), exists(ownWorkspaceQuery(db, userId, id)))),
+  ] as const)
+  if (!owned[0]) throw new HTTPError({ status: 404, message: "No profile with that id." })
   return { cleared: true }
 }

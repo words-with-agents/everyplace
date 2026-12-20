@@ -23,7 +23,7 @@ import LoadError from "./LoadError.vue"
 const props = defineProps<{ workspace: WorkspaceDetail; filters: HistoryListFilters; limit?: number }>()
 const emit = defineEmits<{ usage: [usage: HistoryPage["usage"]] }>()
 
-const entries = ref<HistoryEntry[]>([])
+const entries = shallowRef<HistoryEntry[]>([])
 const next = ref<string | null>(null)
 const status = ref<"pending" | "success" | "error">("pending")
 const open = ref(new Set<string>())

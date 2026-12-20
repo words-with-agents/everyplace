@@ -5,7 +5,7 @@ import { ResetBody, TeleproxyReport, type ProxyAccount, type ProxyReport } from 
 import { everyplaceMachines, everyplaceWorkspaces, teleproxyReaders, teleproxyReports as reports } from "../databases/default/everyplace.ts"
 import { canUseTeleproxy } from "./access.ts"
 import type { Db } from "./everyplace.ts"
-import { OWNER, recordHistory, withHistory, type Actor } from "./history.ts"
+import { OWNER, recordHistory, recordHistoryBatch, withHistory, type Actor, type HistoryBatchItem } from "./history.ts"
 
 export const DeviceQuotaBody = v.variant("action", [
   v.strictObject({ action: v.literal("report"), ...TeleproxyReport.entries }),
@@ -105,20 +105,31 @@ async function reportHistory(db: Db, workspaceId: string, machineId: string,
   previous: { accounts: ProxyAccount[] | null; updatedAt: number | null }, accounts: ProxyAccount[], at: number) {
   const by: Actor = `machine:${machineId}`
   const before = new Map((previous.accounts ?? []).map(account => [account.id, account]))
-  const changes = [
+  const events: HistoryBatchItem[] = [
     ...accounts.filter(account => before.get(account.id)?.state !== account.state)
-      .map(account => ({ account, from: before.get(account.id)?.state ?? null, to: account.state })),
+      .map(account => ({
+        input: { workspaceId, type: "teleproxy.account.changed" as const, data: { from: before.get(account.id)?.state ?? null, to: account.state }, subject: `account:${account.id}`, label: account.name, machineId, at },
+        actor: by,
+      })),
     ...[...before.values()].filter(old => !accounts.some(account => account.id === old.id))
-      .map(account => ({ account, from: account.state, to: null })),
+      .map(account => ({
+        input: { workspaceId, type: "teleproxy.account.changed" as const, data: { from: account.state, to: null }, subject: `account:${account.id}`, label: account.name, machineId, at },
+        actor: by,
+      })),
   ]
-  for (const { account, from, to } of changes) {
-    await recordHistory(db, { workspaceId, type: "teleproxy.account.changed", data: { from, to }, subject: `account:${account.id}`, label: account.name, machineId, at }, by)
+  if (!previous.updatedAt || Math.floor(previous.updatedAt / HOUR) !== Math.floor(at / HOUR)) {
+    for (const account of accounts) {
+      const data = closedHour(account.activity, at)
+      if (data) {
+        events.push({
+          input: { workspaceId, type: "teleproxy.hourly", data, subject: `account:${account.id}`, label: account.name, machineId, at: (data.hour + 1) * HOUR },
+          actor: by,
+          seed: `${account.id}:${data.hour}`,
+        })
+      }
+    }
   }
-  if (previous.updatedAt && Math.floor(previous.updatedAt / HOUR) === Math.floor(at / HOUR)) return
-  for (const account of accounts) {
-    const data = closedHour(account.activity, at)
-    if (data) await recordHistory(db, { workspaceId, type: "teleproxy.hourly", data, subject: `account:${account.id}`, label: account.name, machineId, at: (data.hour + 1) * HOUR }, by, `${account.id}:${data.hour}`)
-  }
+  await recordHistoryBatch(db, events)
 }
 
 export async function deviceQuota(db: Db, machineId: string, body: v.InferOutput<typeof DeviceQuotaBody>) {

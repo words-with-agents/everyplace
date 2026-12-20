@@ -451,7 +451,7 @@ function describe(name, server, live, url) {
 
 /** Adds `access` to each row with a read to try, "unknown" when nothing was proven. Returns whether a tool was called. */
 async function probe(rows, call) {
-  let called = false
+  const tasks = []
   for (const row of rows) {
     const { live, host } = liveOf.get(row)
     const read = READ_PROBES[host]
@@ -459,16 +459,18 @@ async function probe(rows, call) {
     row.access = "unknown"
     const { readOnlyHint, destructiveHint } = live.tools?.[read.tool]?.annotations ?? {}
     if (readOnlyHint !== true || destructiveHint) continue
-    called = true
-    try {
-      const result = await call(live, read.tool, read.args)
-      if (result?.isError) row.access = "none"
-      else if (Array.isArray(result?.content)) row.access = "read"
-    } catch {
-      // A timeout, a lost app-server or an error from Codex itself says nothing about the token.
-    }
+    tasks.push((async () => {
+      try {
+        const result = await call(live, read.tool, read.args)
+        if (result?.isError) row.access = "none"
+        else if (Array.isArray(result?.content)) row.access = "read"
+      } catch {
+        // A timeout, a lost app-server or an error from Codex itself says nothing about the token.
+      }
+    })())
   }
-  return called
+  await Promise.all(tasks)
+  return tasks.length > 0
 }
 
 function compare(workspace, configured, runtime) {

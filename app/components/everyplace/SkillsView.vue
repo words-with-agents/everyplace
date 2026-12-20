@@ -1,21 +1,25 @@
 <script setup lang="ts">
+import { defineAsyncComponent } from "vue"
 import LoadError from "./LoadError.vue"
 import { skillSource } from "../../utils/skill-source"
 import { availableUpdates } from "../../utils/skill-review"
 import { isDesign } from "../../utils/design-sheet"
 import { DESIGN_SHEET } from "../../../shared/design-sheet"
-import { estimateTokens } from "@loadsheet/core"
+import { estimateTokens } from "../../../shared/doctor"
 import { skillFields } from "../../../shared/skill-fields"
 import { summarize, utcDay, type UsageRow } from "../../../shared/usage-view"
 import type { Item, WorkspaceDetail } from "../../../shared/workspace"
-import AddSkillForm from "./AddSkillForm.vue"
+import type ItemEditorType from "./ItemEditor.vue"
 import AgentMatrix from "./AgentMatrix.vue"
 import CopyPrompt from "./CopyPrompt.vue"
-import DesignSheet from "./DesignSheet.vue"
-import ItemEditor from "./ItemEditor.vue"
 import SkillLibraryControls from "./SkillLibraryControls.vue"
 import PageHeader from "./PageHeader.vue"
-import SkillFile from "./SkillFile.vue"
+import type SkillFileType from "./SkillFile.vue"
+
+const SkillFile = defineAsyncComponent(() => import("./SkillFile.vue"))
+const AddSkillForm = defineAsyncComponent(() => import("./AddSkillForm.vue"))
+const DesignSheet = defineAsyncComponent(() => import("./DesignSheet.vue"))
+const ItemEditor = defineAsyncComponent(() => import("./ItemEditor.vue"))
 
 const props = defineProps<{ workspace: WorkspaceDetail; adding: boolean; itemId?: string }>()
 const emit = defineEmits<{ refresh: []; go: [view: "skills" | "add-skill"]; created: [itemId: string] }>()
@@ -28,8 +32,8 @@ const skills = computed(() => items.value
 const selection = ref<string | null>()
 const selectedId = computed(() => selection.value === undefined ? props.itemId : selection.value)
 const selected = computed(() => skills.value.find(skill => skill.id === selectedId.value))
-const editor = ref<InstanceType<typeof ItemEditor>>()
-const fileEditor = ref<InstanceType<typeof SkillFile>>()
+const editor = ref<InstanceType<typeof ItemEditorType>>()
+const fileEditor = ref<InstanceType<typeof SkillFileType>>()
 async function finishEditing() {
   if (fileEditor.value && !fileEditor.value.finishEditing()) return false
   return editor.value?.finishEditing() ?? true
@@ -57,6 +61,11 @@ const openFirst = () => { file.value = selected.value?.files?.[DESIGN_SHEET] ===
 watch(() => selected.value?.id, openFirst, { immediate: true })
 const sheetOpen = computed(() => file.value === DESIGN_SHEET && Boolean(selected.value?.design))
 const skillOpen = computed(() => !file.value)
+const editorMounted = ref(false)
+watch([selectedId, skillOpen], ([id, open], [prevId]) => {
+  if (id !== prevId) editorMounted.value = false
+  if (open) editorMounted.value = true
+}, { immediate: true })
 // The design sheet has its own row above SKILL.md.
 const paths = computed(() => Object.keys(selected.value?.files ?? {}).filter(path => path !== DESIGN_SHEET))
 // Another agent can remove the open file. The picker has no option for it then, so go back to SKILL.md.
@@ -207,7 +216,7 @@ function deleted() {
       </label>
       <DesignSheet v-if="sheetOpen" :skill="selected" :workspace="workspace" @close="selectFile('')" />
       <SkillFile v-else-if="file" ref="fileEditor" :key="file" :skill="selected" :path="file" :workspace="workspace" @back="selectFile('')" @refresh="emit('refresh')" />
-      <ItemEditor v-show="skillOpen" ref="editor" :item="selected" :update-version="updates.get(selected.id)" :workspace="workspace" @saved="emit('refresh')" @deleted="deleted" @refresh="emit('refresh')" />
+      <ItemEditor v-if="editorMounted" v-show="skillOpen" ref="editor" :item="selected" :update-version="updates.get(selected.id)" :workspace="workspace" @saved="emit('refresh')" @deleted="deleted" @refresh="emit('refresh')" />
     </div>
     <section v-else class="explorer-panel">
       <div class="my-4 flex flex-wrap items-center justify-between gap-2">

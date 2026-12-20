@@ -4,7 +4,7 @@ import { homedir } from "node:os"
 import { join, resolve } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { hasT3, readT3, t3Environment, t3Home, threadLink } from "@everyplace/t3-threads"
-import { scanT3, scanTranscripts } from "./sources.mjs"
+import { scanT3, scanTranscripts, SEARCH_TOOL_LIMIT } from "./sources.mjs"
 
 const hash = input => createHash("sha256").update(JSON.stringify(input)).digest("hex")
 
@@ -50,24 +50,24 @@ function refresh(db, project, home, env) {
   let skipped = 0
   const visit = source => (path, revision, read) => {
     const id = hash(source === "t3" ? [source, resolve(dir), environmentId, path] : [source, path])
-    seen.run(id)
     const next = hash(revision)
-    if (stamp.get(id)?.stamp === next) return
+    if (stamp.get(id)?.stamp === next) return seen.run(id)
     replace.run(id, next)
     try {
-      read(({ session, runId, eventId, at, actor, prompt, steps }) => {
+      const found = read(({ session, runId, eventId, at, actor, prompt, steps }) => {
         if (actor || !Number.isFinite(at) || typeof prompt !== "string" || !prompt.trim()) return
         if (source !== "t3" && managed(session)) return
-        const tools = steps.slice(0, 20).map(({ server, tool, status }) => ({ server, tool, status }))
+        const tools = steps.slice(0, SEARCH_TOOL_LIMIT).map(({ server, tool, status }) => ({ server, tool, status }))
         const turn = runId ? JSON.parse(runId)[1] : eventId
         const row = insert.run(id, source, session, turn, eventId, at, JSON.stringify(tools))
         index.run(row.lastInsertRowid, prompt)
       })
+      // A file moved between stat and open must not leave a stamp or its old prompts.
+      if (found !== false) seen.run(id)
     } catch (error) {
       // A damaged JSONL file must neither expose its previous contents nor
       // block searches of unrelated sessions. Retry it on the next scan.
       if (source === "t3" || (!(error instanceof SyntaxError) && error?.code !== "ERR_TRANSCRIPT_LINE_TOO_LARGE")) throw error
-      db.prepare("DELETE FROM inputs WHERE id = ?").run(id)
       skipped++
     }
   }
@@ -75,9 +75,11 @@ function refresh(db, project, home, env) {
     for (const { id } of readT3(dir, `SELECT json_extract(payload_json, '$.nativeThreadRef.nativeId') AS id
       FROM orchestration_v2_projection_provider_threads WHERE id IS NOT NULL`)) providers.add(id)
     // T3 may claim a session without touching its transcript.
-    const remove = db.prepare("DELETE FROM turns WHERE source != 't3' AND session = ?")
+    const claimed = []
     for (const { session } of db.prepare("SELECT DISTINCT session FROM turns WHERE source != 't3'").all())
-      if (managed(session)) remove.run(session)
+      if (managed(session)) claimed.push(session)
+    if (claimed.length)
+      db.prepare("DELETE FROM turns WHERE source != 't3' AND session IN (SELECT value FROM json_each(?))").run(JSON.stringify(claimed))
     scanT3(home, projects, visit("t3"), { search: true, dir })
   }
   for (const source of ["claude", "codex"]) scanTranscripts(home, source, projects, visit(source), false, { search: true, env })
@@ -100,18 +102,23 @@ export function sessionSearch({ project, home = homedir(), env = process.env, ca
       chmodSync(file, 0o600)
       db.exec("PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON; BEGIN IMMEDIATE")
       const { environmentId, skipped } = refresh(db, root, home, env)
+      const phrase = '"' + query.replaceAll('"', '""') + '"'
+      // FTS5 reads the prompt to make a snippet. Only do that for hits we return.
+      const snippet = db.prepare("SELECT snippet(prompts, 0, '', '', '…', 32) AS excerpt FROM prompts WHERE rowid = ? AND prompts MATCH ?")
       const rows = db.prepare(`
-        SELECT source, session, turn, event, at, tools, snippet(prompts, 0, '', '', '…', 32) AS excerpt
+        SELECT turns.id, source, session, turn, event, at, tools
         FROM prompts JOIN turns ON turns.id = prompts.rowid
         WHERE prompts MATCH ?
         ORDER BY rank, at DESC, turns.id DESC
-      `).iterate('"' + query.replaceAll('"', '""') + '"')
+      `).iterate(phrase)
       const matches = []
       const seen = new Set()
-      for (const { source, session, turn, event, at, tools, excerpt } of rows) {
+      for (const { id, source, session, turn, event, at, tools } of rows) {
         const key = JSON.stringify([source, session, turn, source === "t3" ? event : null])
         if (seen.has(key)) continue
         seen.add(key)
+        // Node binds numbers as REAL, but FTS5 needs an integer rowid alongside MATCH.
+        const { excerpt } = snippet.get(BigInt(id), phrase)
         const link = source === "t3" ? threadLink({ environmentId, threadId: session }) : source + ":" + session
         matches.push({ source, link, turn, event, at, excerpt: excerpt.slice(0, 640), tools: JSON.parse(tools) })
         if (matches.length === limit) break

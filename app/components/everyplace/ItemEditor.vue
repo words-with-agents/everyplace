@@ -1,22 +1,33 @@
 <script setup lang="ts">
+import { defineAsyncComponent } from "vue"
 import CopyPrompt from "./CopyPrompt.vue"
 // Edits one skill, instruction or script and publishes it to every computer in the profile. Skills and instructions
 // open in the visual editor, with Markdown one click away; scripts are code. An item without an id is a new draft.
 import { useEventListener, useTimeAgo } from "@vueuse/core"
-import { DocumentEditor, DocumentHeaderRow, InlineEdit } from "vite-hub/ui"
+import { DocumentEditor, DocumentHeaderRow } from "vite-hub/ui"
+import InlineEdit from "../ui/InlineEdit.vue"
 import { SKILL_NAME } from "../../../shared/item-rules"
-import { FRONT, skillFields, withField } from "../../../shared/skill-fields"
+import { FRONT } from "../../../shared/skill-fields"
+import { editorFields, withField } from "../../../shared/skill-fields-write"
 import type { Item, WorkspaceDetail } from "../../../shared/workspace"
 import ChatSetup from "./ChatSetup.vue"
 import BlockEditor from "./BlockEditor.vue"
 import MachineStatus from "./MachineStatus.vue"
 import SkillGitHub from "./SkillGitHub.vue"
-import SkillSharing from "./SkillSharing.vue"
 import SkillComputers from "./SkillComputers.vue"
-import HistoryList from "./HistoryList.vue"
+
+const SkillSharing = defineAsyncComponent(() => import("./SkillSharing.vue"))
+const HistoryList = defineAsyncComponent(() => import("./HistoryList.vue"))
 
 const props = defineProps<{ item: Item; workspace: WorkspaceDetail; updateVersion?: number }>()
 const historyOpen = ref(false)
+const sharing = useTemplateRef<InstanceType<typeof SkillSharing>>("sharing")
+const sharingOpen = ref(false)
+const sharingMounted = ref(false)
+function openSharing() {
+  sharingMounted.value = true
+  sharingOpen.value = true
+}
 const emit = defineEmits<{ saved: [item: Item]; deleted: []; refresh: []; close: [] }>()
 const setup = ref<InstanceType<typeof ChatSetup>>()
 const nameEditor = ref<InstanceType<typeof InlineEdit>>()
@@ -41,7 +52,7 @@ watch(
 )
 
 const isSkill = computed(() => props.item.kind === "skill")
-const fields = computed(() => skillFields(draft.value))
+const fields = computed(() => editorFields(draft.value))
 const missingFields = computed(() => isSkill.value && !props.item.shared && (!fields.value.name || !fields.value.description.trim()))
 const description = computed({
   get: () => fields.value.description,
@@ -131,7 +142,7 @@ async function save(submittedName: string) {
     })
     base.value = saved
     if (draft.value === submitted) draft.value = saved.body
-    else if (rename && isSkill.value && fields.value.name === skillFields(submitted).name) {
+    else if (rename && isSkill.value && fields.value.name === editorFields(submitted).name) {
       draft.value = withField(draft.value, "name", saved.name)
     }
     if (!automatic.value) toast.add({ title: `Published ${saved.name}`, description: "Computers pick it up on their next sync." })
@@ -307,10 +318,17 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
           :item="base" :workspace-id="workspace.id" :disabled="dirty || !!publishing || outdated"
           @pull="takeUpstream"
         />
-        <SkillSharing
-          v-if="isSkill && !isNew" :item="item" :workspace-id="workspace.id" :disabled="dirty || !!publishing"
-          @refresh="emit('refresh')" @left="emit('deleted')"
-        />
+        <template v-if="isSkill && !isNew">
+          <UiButton
+            size="sm" variant="outline" :disabled="dirty || !!publishing || !!sharing?.pending"
+            :icon="item.shared ? 'i-lucide-history' : 'i-lucide-user-plus'" :label="item.shared ? 'Versions' : 'Share'"
+            @click="openSharing"
+          />
+          <SkillSharing
+            v-if="sharingMounted" ref="sharing" v-model:open="sharingOpen" :item="item" :workspace-id="workspace.id"
+            @refresh="emit('refresh')" @left="emit('deleted')"
+          />
+        </template>
         <template v-if="!item.shared">
           <CopyPrompt v-if="!item.managed" :action="isNew ? item.kind : 'edit'" :workspace="workspace" :item="item" />
           <UiButton v-if="(dirty || namePending) && (!automatic || failed || nameError || outdated)" :disabled="!!publishing" class="rounded-full" variant="ghost" size="sm" :label="isNew ? 'Cancel' : 'Discard'" @click="discard" />

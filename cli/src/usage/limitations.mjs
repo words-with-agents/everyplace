@@ -1,7 +1,7 @@
 import { defineMcpFeedbackTool } from "@vite-hub/mcp"
 import { containsSecret } from "../redaction.mjs"
 import { label } from "./label.mjs"
-import { workflowPage, workflowScope, workflowTotals } from "./workflow-report.mjs"
+import { observedWorkflows, workflowPage, workflowScope } from "./workflow-report.mjs"
 
 // Each transport owns authorization and persistence. Use the same input for discovery and validation.
 const feedback = defineMcpFeedbackTool({
@@ -79,7 +79,6 @@ export function summarizeLimitations(reports, allowed) {
 }
 
 const isPraise = row => row.feedback_type === "praise"
-const chronological = (a, b) => a.day.localeCompare(b.day)
 
 export function limitationReport(snapshots, workflows, query = {}, expectedMachines = 1, now = Date.now(), direct = []) {
   const { includeDetails = false, server, tool, minReports = 1, impact, page } = query
@@ -108,13 +107,12 @@ export function limitationReport(snapshots, workflows, query = {}, expectedMachi
       groups.set(key, group)
     }
   }
-  const ranked = [...groups.values()].filter(row => {
+  const matching = [...groups].filter(([, row]) => {
     row.unknown = row.reports - row.completed - row.blocked
     return row.reports >= minReports && (!impact || row[impact] > 0)
-  }).sort((a, b) => Number(isPraise(a)) - Number(isPraise(b))
-    || b.blocked - a.blocked || b.reports - a.reports || limitationKey(a).localeCompare(limitationKey(b)))
-  const { rows, nextPage } = workflowPage(ranked, page)
-  for (const row of rows) row.daily = [...row.daily.values()].sort(chronological)
+  })
+  const compare = (a, b) => Number(isPraise(a)) - Number(isPraise(b)) || b.blocked - a.blocked || b.reports - a.reports
+  const { rows, nextPage } = workflowPage(matching, compare, page)
   if (includeDetails) {
     const visible = new Set(rows)
     for (const { reports = [] } of selected) {
@@ -129,7 +127,7 @@ export function limitationReport(snapshots, workflows, query = {}, expectedMachi
     }
   }
   const tools = new Set(rows.filter(row => row.server !== null).map(row => row.tool_name))
-  const observed = workflowTotals("get_tool_friction", workflows, query, expectedMachines, now,
+  const observed = observedWorkflows(workflows, query, expectedMachines, now,
     row => tools.has(row.server + "." + row.tool))
   return { coverage, rows: rows.filter(row => !isPraise(row)), praise: rows.filter(isPraise), nextPage, observed }
 }

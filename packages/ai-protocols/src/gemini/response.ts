@@ -9,6 +9,7 @@ const RESPONSE_KEYS = new Set(["candidates", "promptFeedback", "usageMetadata", 
 const CANDIDATE_KEYS = new Set(["content", "finishReason", "finishMessage", "index", "safetyRatings", "citationMetadata", "tokenCount", "avgLogprobs", "logprobsResult", "groundingMetadata", "groundingAttributions", "urlContextMetadata"])
 // Metadata Gemini attaches to a candidate that Messages has no field for.
 const CANDIDATE_METADATA = ["citationMetadata", "groundingMetadata", "groundingAttributions", "urlContextMetadata", "logprobsResult"]
+const MESSAGES_RESPONSE_KEYS = new Set(["id", "type", "role", "model", "content", "stop_reason", "stop_sequence", "usage", "container", "context_management"])
 
 export function callIdFromGemini(call: Payload): string {
   return typeof call.id === "string" && call.id ? sanitizeId(call.id) : generatedId()
@@ -56,7 +57,7 @@ export function toMessagesResponse(payload: Payload, options: TranslateOptions =
 /** Messages response (or error) → Gemini GenerateContentResponse (or error body). */
 export function fromMessagesResponse(payload: Payload, options: TranslateOptions = {}): Payload {
   if (payload.type === "error") return geminiError(payload.error)
-  reportUnknown(payload, new Set(["id", "type", "role", "model", "content", "stop_reason", "stop_sequence", "usage", "container", "context_management"]), "", options)
+  reportUnknown(payload, MESSAGES_RESPONSE_KEYS, "", options)
   if (payload.stop_sequence !== undefined && payload.stop_sequence !== null) options.onDropped?.("stop_sequence")
   const parts = blocksToModelParts(records(payload.content ?? [], "content"), "content", options, "response", () => true)
   const usage = emptyUsage()

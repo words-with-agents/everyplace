@@ -12,7 +12,7 @@ const REFRESH_MS = 30_000
  */
 export function useConnectedApps(machine: () => MachineView) {
   const { request } = useLinkMachines()
-  const apps = ref<ConnectedApp[] | null>(null)
+  const apps = shallowRef<ConnectedApp[] | null>(null)
   const failure = ref<LinkFailure | null>(null)
   const errors = ref<Record<string, string>>({})
   const allowed = computed(() => machine().scopes.includes("drop"))

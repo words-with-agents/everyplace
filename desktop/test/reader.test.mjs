@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import fs, { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { syncBuiltinESMExports } from "node:module"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { test } from "node:test"
@@ -106,6 +107,31 @@ test("a rejected replacement preserves a locked connection for the next launch",
   fetch.mock.mockImplementationOnce(async () => new Response(null, { status: 401 }))
   assert.equal((await locked.connect(site, "epq_" + crypto.randomUUID())).status, "unauthorized")
   assert.equal(existsSync(file), true)
+  assert.equal((await (await restart()).refresh()).status, "ready")
+})
+
+test("a partial write cannot destroy the saved connection during replacement", async t => {
+  const { reader, storage, file, restart } = await setup(t)
+  await reader.connect(site, key)
+  const saved = readFileSync(file)
+  storage.isAsyncEncryptionAvailable = async () => false
+  const locked = await restart()
+  storage.isAsyncEncryptionAvailable = async () => true
+
+  const write = fs.writeFileSync
+  const failure = t.mock.method(fs, "writeFileSync", (path, data, options) => {
+    write(path, data.subarray(0, 8), options)
+    throw Object.assign(new Error("Disk full"), { code: "ENOSPC" })
+  })
+  syncBuiltinESMExports()
+  t.after(() => {
+    failure.mock.restore()
+    syncBuiltinESMExports()
+  })
+  const result = await locked.connect(site, "epq_" + crypto.randomUUID())
+  assert.match(result.error, /save/)
+  assert.deepEqual(readFileSync(file), saved)
+  assert.deepEqual(fs.readdirSync(dirname(file)), ["reader"])
   assert.equal((await (await restart()).refresh()).status, "ready")
 })
 

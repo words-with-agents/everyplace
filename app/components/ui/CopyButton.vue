@@ -1,6 +1,4 @@
 <script setup lang="ts">
-import { useCopy } from "vite-hub/ui"
-
 defineOptions({ inheritAttrs: false })
 const props = defineProps<{ value: string; label: string; iconOnly?: boolean }>()
 const emit = defineEmits<{ copy: [] }>()

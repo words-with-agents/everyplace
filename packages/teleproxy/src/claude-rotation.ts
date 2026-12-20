@@ -3,7 +3,7 @@ import { lstat, readdir, stat } from "node:fs/promises"
 import { join } from "node:path"
 import { maintain, openLocalStore } from "@everyplace/ai-recovery/local-store"
 import type { DatabaseSync, StatementSync } from "node:sqlite"
-import { claudeModels, fallbackRules, type ClaudeModel } from "./claude-fallback.ts"
+import { claudeModels, fallbackRules, type ClaudeFallbackRule, type ClaudeModel } from "./claude-fallback.ts"
 import { hash } from "./claude-launch.mjs"
 import { claudeProfiles, type ClaudeProfile } from "./claude.ts"
 import { actorCaller, backAt, modelFamily, remaining, type Caller, type Candidate, type Router } from "./routing.ts"
@@ -40,7 +40,9 @@ export interface ClaudeSelectionResult {
 }
 
 const RACY_MS = 20
+const RACY_NS = 20_000_000n
 const STORE_IDLE_MS = 60_000
+const MAINTAIN_INTERVAL_MS = 60 * 60_000
 // selections is state (one row per profile) and needs no limit. A cooldown that ended a week ago blocks nothing.
 // owners, continuations and handoffs carry no timestamp, so they keep the newest rows: a live session is always among them.
 const COOLDOWN_KEEP_MS = 7 * 86_400_000
@@ -91,10 +93,42 @@ interface RotationStore {
   recordHandoff: StatementSync
   recordSelection: StatementSync
   idleStmt: StatementSync
+  activeCooldowns: StatementSync
+  activeModelCooldowns: StatementSync
+  dataVersionStmt: StatementSync
+  maintainedAt: number
+  dataVersion: number
+}
+
+type CachedFile<T> = {
+  ino: bigint
+  mtimeNs: bigint
+  ctimeNs: bigint
+  size: bigint
+  scannedAtNs: bigint
+  value: T
 }
 
 const transcriptIndex = new Map<string, HomeTranscriptIndex>()
 const stores = new Map<string, RotationStore>()
+const settingsCache = new Map<string, CachedFile<string | undefined>>()
+const fallbackCache = new Map<string, CachedFile<ClaudeFallbackRule[]>>()
+
+function wallClockNs() {
+  return BigInt(Math.trunc(performance.timeOrigin + performance.now())) * 1_000_000n
+}
+
+function isFreshFile(
+  stat: { ino: bigint, mtimeNs: bigint, ctimeNs: bigint, size: bigint },
+  cached: { ino: bigint, mtimeNs: bigint, ctimeNs: bigint, size: bigint, scannedAtNs: bigint },
+) {
+  const latestNs = stat.mtimeNs > stat.ctimeNs ? stat.mtimeNs : stat.ctimeNs
+  return stat.ino === cached.ino
+    && stat.mtimeNs === cached.mtimeNs
+    && stat.ctimeNs === cached.ctimeNs
+    && stat.size === cached.size
+    && cached.scannedAtNs - latestNs >= RACY_NS
+}
 
 function isFreshDir(
   stat: { ino: number, mtimeMs: number, ctimeMs: number },
@@ -290,7 +324,8 @@ function createStore(dir: string): RotationStore {
       if (!db.prepare("SELECT 1 FROM pragma_table_info('cooldowns') WHERE name = 'rate_limit_type'").get())
         db.exec("ALTER TABLE cooldowns ADD COLUMN rate_limit_type TEXT")
     })
-    maintain(db, { name: "rotation", budgets: rotationBudgets(Date.now()) })
+    const now = Date.now()
+    maintain(db, { name: "rotation", budgets: rotationBudgets(now) })
     const ino = lstatSync(path).ino
     const bind = db.prepare("INSERT OR IGNORE INTO owners VALUES (?, ?)")
     const limit = db.prepare(`INSERT INTO cooldowns (profile, cooldown, known, rate_limit_type) VALUES (?, ?, ?, ?)
@@ -313,6 +348,10 @@ function createStore(dir: string): RotationStore {
     const recordSelection = db.prepare("INSERT OR REPLACE INTO selections (profile, turn) SELECT ?, MAX(?, COALESCE(MAX(turn), 0) + 1) FROM selections")
     const idleStmt = db.prepare(`SELECT 1 FROM selections WHERE profile = ? AND turn >= ?
       UNION ALL SELECT 1 FROM cooldowns WHERE profile = ? AND cooldown > ?`)
+    const activeCooldowns = db.prepare("SELECT profile, cooldown FROM cooldowns WHERE cooldown > ?")
+    const activeModelCooldowns = db.prepare("SELECT profile, model, cooldown FROM model_cooldowns WHERE cooldown > ?")
+    const dataVersionStmt = db.prepare("PRAGMA data_version")
+    const dataVersion = (dataVersionStmt.get() as { data_version: number }).data_version
     const store: RotationStore = {
       dir,
       path,
@@ -333,6 +372,11 @@ function createStore(dir: string): RotationStore {
       recordHandoff,
       recordSelection,
       idleStmt,
+      activeCooldowns,
+      activeModelCooldowns,
+      dataVersionStmt,
+      maintainedAt: now,
+      dataVersion,
     }
     store.idleTimer = setTimeout(() => closeStoreInstance(store), STORE_IDLE_MS)
     store.idleTimer.unref()
@@ -343,13 +387,20 @@ function createStore(dir: string): RotationStore {
   }
 }
 
+function maybeMaintain(store: RotationStore, now = Date.now()) {
+  const version = (store.dataVersionStmt.get() as { data_version: number }).data_version
+  if (now - store.maintainedAt < MAINTAIN_INTERVAL_MS && version === store.dataVersion) return
+  maintain(store.db, { name: "rotation", budgets: rotationBudgets(now) })
+  store.maintainedAt = now
+  store.dataVersion = (store.dataVersionStmt.get() as { data_version: number }).data_version
+}
+
 function openStore(dir: string): RotationStore {
   const existing = stores.get(dir)
   if (existing && !existing.closed) {
     const stat = lstatSync(existing.path, { throwIfNoEntry: false })
     if (stat?.ino === existing.ino) {
       existing.idleTimer?.refresh()
-      maintain(existing.db, { name: "rotation", budgets: rotationBudgets(Date.now()) })
       return existing
     }
     closeStoreInstance(existing)
@@ -366,9 +417,13 @@ function openStore(dir: string): RotationStore {
 export function closeClaudeRotation(dir: string) {
   const store = stores.get(dir)
   if (store) closeStoreInstance(store)
+  fallbackCache.delete(join(dir, "claude-fallback.json"))
   const prefix = join(dir, "claude") + "/"
   for (const home of transcriptIndex.keys()) {
     if (home.startsWith(prefix)) transcriptIndex.delete(home)
+  }
+  for (const path of settingsCache.keys()) {
+    if (path.startsWith(prefix)) settingsCache.delete(path)
   }
 }
 
@@ -395,12 +450,12 @@ export function claudeIdle(dir: string, registration: string, since: number) {
 export function claudeCooldowns(dir: string, now = Date.now()) {
   const active = new Map<string, { retriesAt?: number, modelCooldowns?: Record<string, number> }>()
   if (!lstatSync(join(dir, "claude-rotation.db"), { throwIfNoEntry: false })) return active
-  const { db } = openStore(dir)
+  const store = openStore(dir)
   const entry = (profile: string) => active.get(profile) ?? active.set(profile, {}).get(profile)!
-  const accounts = db.prepare("SELECT profile, cooldown FROM cooldowns WHERE cooldown > ?").all(now)
+  const accounts = store.activeCooldowns.all(now)
   for (const { profile, cooldown } of accounts as Array<{ profile: string, cooldown: number }>)
     entry(profile).retriesAt = cooldown
-  const models = db.prepare("SELECT profile, model, cooldown FROM model_cooldowns WHERE cooldown > ?").all(now)
+  const models = store.activeModelCooldowns.all(now)
   for (const { profile, model, cooldown } of models as Array<{ profile: string, model: string, cooldown: number }>)
     (entry(profile).modelCooldowns ??= {})[model] = cooldown
   return active
@@ -420,6 +475,7 @@ export function reconcileClaudeCooldowns(
   const path = join(dir, "claude-rotation.db")
   if (!lstatSync(path, { throwIfNoEntry: false })) return
   const store = openStore(dir)
+  maybeMaintain(store)
   runInTransaction(store.db, () => {
     if (available.session || available.week)
       store.clearKnownCooldown.run(registration, available.session ? "five_hour" : null, available.week ? "seven_day" : null)
@@ -519,12 +575,33 @@ function unowned(store: RotationStore, { key, resume }: ClaudeSelection) {
 }
 
 function subagentSetting(home: string) {
+  const path = join(home, "settings.json")
+  let info
   try {
-    const model = JSON.parse(readFileSync(join(home, "settings.json"), "utf8"))?.env?.CLAUDE_CODE_SUBAGENT_MODEL
-    return typeof model === "string" ? model : undefined
+    info = statSync(path, { bigint: true, throwIfNoEntry: false })
   } catch {
+    settingsCache.delete(path)
     return
   }
+  if (!info?.isFile()) {
+    settingsCache.delete(path)
+    return
+  }
+  let cached = settingsCache.get(path)
+  if (!cached || !isFreshFile(info, cached)) {
+    const scannedAtNs = wallClockNs()
+    let model: string | undefined
+    try {
+      const value = JSON.parse(readFileSync(path, "utf8"))?.env?.CLAUDE_CODE_SUBAGENT_MODEL
+      if (typeof value === "string") model = value
+    } catch {
+      return
+    }
+    if (settingsCache.size > 256) settingsCache.clear()
+    cached = { ino: info.ino, mtimeNs: info.mtimeNs, ctimeNs: info.ctimeNs, size: info.size, scannedAtNs, value: model }
+    settingsCache.set(path, cached)
+  }
+  return cached.value
 }
 
 function matchingRules(dir: string, model: string, client: ClaudeSelection["client"], now: number) {
@@ -532,14 +609,32 @@ function matchingRules(dir: string, model: string, client: ClaudeSelection["clie
   const family = modelFamily(model)
   if (!family || (client !== "sdk" && client !== "cli")) return []
   const path = join(dir, "claude-fallback.json")
+  let info
   try {
-    const file = lstatSync(path, { throwIfNoEntry: false })
-    if (!file?.isFile() || now - file.mtimeMs >= 20 * 60_000) return []
-    return fallbackRules(JSON.parse(readFileSync(path, "utf8")))
-      .filter(rule => rule.from === family && (rule.appliesTo === "all" || rule.appliesTo === client))
+    info = lstatSync(path, { bigint: true, throwIfNoEntry: false })
   } catch {
+    fallbackCache.delete(path)
     return []
   }
+  if (!info?.isFile()) {
+    fallbackCache.delete(path)
+    return []
+  }
+  if (now - Number(info.mtimeNs) / 1e6 >= 20 * 60_000) return []
+  let cached = fallbackCache.get(path)
+  if (!cached || !isFreshFile(info, cached)) {
+    const scannedAtNs = wallClockNs()
+    let rules: ClaudeFallbackRule[] = []
+    try {
+      rules = fallbackRules(JSON.parse(readFileSync(path, "utf8")))
+    } catch {
+      return []
+    }
+    if (fallbackCache.size > 256) fallbackCache.clear()
+    cached = { ino: info.ino, mtimeNs: info.mtimeNs, ctimeNs: info.ctimeNs, size: info.size, scannedAtNs, value: rules }
+    fallbackCache.set(path, cached)
+  }
+  return cached.value.filter(rule => rule.from === family && (rule.appliesTo === "all" || rule.appliesTo === client))
 }
 
 function planSelection(
@@ -553,6 +648,7 @@ function planSelection(
   if (event) {
     if (!registration || !profiles.some(p => p.registration === registration)) throw new Error("Unknown Claude account")
     if (event === "limited") {
+      maybeMaintain(store, now)
       const reset = typeof input.reset === "number" ? input.reset * 1000 : 0
       const known = Number.isSafeInteger(reset) && reset > now
       const until = known ? reset : now + 15 * 60_000
@@ -563,6 +659,7 @@ function planSelection(
         store.limit.run(registration, until, Number(known), type === "five_hour" || type === "seven_day" ? type : null, now)
       }
     } else if (event === "started" && key && directory) {
+      maybeMaintain(store, now)
       runInTransaction(store.db, () => {
         store.bind.run(key, registration)
         store.remember.run(directory, key)
@@ -693,6 +790,7 @@ function commitSelection(
   transcript: string | undefined,
 ): ClaudeSelectionResult {
   if ((plan.needsTranscript && !transcript) || plan.probe) return writeSelection(store, router, plan, now, transcript)
+  maybeMaintain(store, now)
   if (plan.needsTranscript || plan.session) {
     return runInTransaction(store.db, () => writeSelection(store, router, plan, now, transcript))
   }
@@ -719,7 +817,8 @@ export async function selectClaudeAsync(dir: string, router: Router, input: Clau
   validateInput(input)
   let profiles = claudeProfiles(dir)
   if (input.probe && !input.resume) return { name: profiles[0]?.name }
-  const unknown = unowned(openStore(dir), input)
+  let store = openStore(dir)
+  const unknown = unowned(store, input)
   if (unknown) {
     const found = await Promise.all(profiles.map(p => transcriptPathAsync(p.home, unknown)))
     const holders = profiles.filter((_, i) => found[i])
@@ -727,9 +826,9 @@ export async function selectClaudeAsync(dir: string, router: Router, input: Clau
       profiles = holders
       input = { ...input, resume: false }
     }
+    if (store.closed) store = openStore(dir)
   }
   const now = Date.now()
-  const store = openStore(dir)
   const initial = planSelection(store, router, profiles, input, now)
   if ("done" in initial) return initial.done
   if (!initial.needsTranscript) return commitSelection(store, router, initial, now, undefined)
@@ -738,10 +837,9 @@ export async function selectClaudeAsync(dir: string, router: Router, input: Clau
   const ephemeral = store.closed ? createStore(dir) : undefined
   const target = ephemeral ?? store
   try {
-    const freshProfiles = claudeProfiles(dir)
     const freshNow = Date.now()
     const commitFresh = (): ClaudeSelectionResult => {
-      const rechecked = planSelection(target, router, freshProfiles, input, freshNow)
+      const rechecked = planSelection(target, router, claudeProfiles(dir), input, freshNow)
       if ("done" in rechecked) return rechecked.done
       if (!rechecked.needsTranscript) return writeSelection(target, router, rechecked, freshNow, undefined)
       if (rechecked.session !== initial.session || rechecked.sourceHome !== initial.sourceHome) {
@@ -750,6 +848,7 @@ export async function selectClaudeAsync(dir: string, router: Router, input: Clau
       return writeSelection(target, router, rechecked, freshNow, transcript)
     }
     if (input.probe) return commitFresh()
+    maybeMaintain(target, freshNow)
     return runInTransaction(target.db, commitFresh)
   } finally {
     if (ephemeral) closeStoreInstance(ephemeral)

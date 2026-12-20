@@ -1,11 +1,15 @@
+import { translateBatches } from "../batches.ts"
 import { UnsupportedFeatureError, type Payload, type TranslateOptions } from "../contract.ts"
 import { isRecord } from "../fields.ts"
+import { blockIndexOf, updateStopReason } from "../messages-stream.ts"
 import { isFailure } from "./response.ts"
 import {
   assistantMeta, errorPayload, finalArguments, mergeUsage, messagesId, messagesStopReason, messagesUsage,
-  partialArguments, piStop, piUsage, text, toolUse,
+  PartialArguments, piStop, piUsage, text, toolUse,
 } from "./shared.ts"
 import type { PiUsage } from "./types.ts"
+
+const EMPTY: readonly Payload[] = []
 
 type Op = { op: "start", block: Payload } | { op: "delta", delta: Payload } | { op: "stop" }
 
@@ -24,7 +28,11 @@ interface Lane {
 }
 
 /** Pi stream events to Messages stream events. Pi's `*_end` and `done` events are authoritative: content they add is sent as a final delta. */
-export async function* toMessagesStream(events: AsyncIterable<Payload>, options: TranslateOptions = {}): AsyncIterable<Payload> {
+export function toMessagesStream(events: AsyncIterable<Payload>, options: TranslateOptions = {}): AsyncIterable<Payload> {
+  return translateBatches(events, () => createToMessagesTranslator(options))
+}
+
+function createToMessagesTranslator(options: TranslateOptions) {
   let started = false
   let nextIndex = 0
   const lanes = new Map<number, Lane>()
@@ -46,7 +54,7 @@ export async function* toMessagesStream(events: AsyncIterable<Payload>, options:
     const out: Payload[] = []
     while (queue[0]?.ready) {
       const lane = queue[0]
-      out.push(...lane.ops.map(op => event(lane, op)))
+      for (const op of lane.ops) out.push(event(lane, op))
       lane.ops = []
       if (!lane.ended) break
       queue.shift()
@@ -140,7 +148,14 @@ export async function* toMessagesStream(events: AsyncIterable<Payload>, options:
     { type: "message_stop" },
   ]
 
-  for await (const piEvent of events) {
+  const translator = {
+    push,
+    finished: false,
+    end: () => [errorPayload(undefined, "Pi stream ended before done")],
+  }
+  return translator
+
+  function push(piEvent: Payload): readonly Payload[] {
     const partial = isRecord(piEvent.partial) ? piEvent.partial : {}
     const block = (): Payload => {
       const content = Array.isArray(partial.content) ? partial.content : []
@@ -152,7 +167,7 @@ export async function* toMessagesStream(events: AsyncIterable<Payload>, options:
       case "start":
         if (started) throw new Error("Pi stream sent start twice")
         started = true
-        yield {
+        return [{
           type: "message_start",
           message: {
             id: messagesId(partial.responseId),
@@ -164,50 +179,44 @@ export async function* toMessagesStream(events: AsyncIterable<Payload>, options:
             stop_sequence: null,
             usage: messagesUsage(partial.usage),
           },
-        }
-        break
+        }]
       case "text_start":
       case "thinking_start":
       case "toolcall_start": {
         const kind = piEvent.type === "text_start" ? "text" : piEvent.type === "thinking_start" ? "thinking" : "tool"
         if (typeof piEvent.contentIndex !== "number") throw new Error(`Pi stream ${piEvent.type} has no contentIndex`)
         open(piEvent.contentIndex, kind, block())
-        yield* drain()
-        break
+        return drain()
       }
       case "text_delta":
       case "thinking_delta":
       case "toolcall_delta":
         append(getLane(piEvent.contentIndex), text(piEvent.delta))
-        yield* drain()
-        break
+        return drain()
       case "text_end":
         end(getLane(piEvent.contentIndex), { ...block(), text: text(piEvent.content) }, `content.${String(piEvent.contentIndex)}`)
-        yield* drain()
-        break
+        return drain()
       case "thinking_end":
         end(getLane(piEvent.contentIndex), { ...block(), thinking: text(piEvent.content) }, `content.${String(piEvent.contentIndex)}`)
-        yield* drain()
-        break
+        return drain()
       case "toolcall_end":
         end(getLane(piEvent.contentIndex), isRecord(piEvent.toolCall) ? piEvent.toolCall : block(), `content.${String(piEvent.contentIndex)}`)
-        yield* drain()
-        break
+        return drain()
       case "done":
         if (piEvent.reason === "deferred") throw new UnsupportedFeatureError("done.reason")
-        yield* stop(isRecord(piEvent.message) ? piEvent.message : {}, piEvent.reason)
-        return
+        translator.finished = true
+        return stop(isRecord(piEvent.message) ? piEvent.message : {}, piEvent.reason)
       case "error": {
         const message = isRecord(piEvent.error) ? piEvent.error : {}
-        if (started && !isFailure(message)) yield* stop(message, message.stopReason)
-        else yield errorPayload(message.errorMessage, piEvent.reason === "aborted" ? "Request aborted" : "Request failed")
-        return
+        translator.finished = true
+        if (started && !isFailure(message)) return stop(message, message.stopReason)
+        return [errorPayload(message.errorMessage, piEvent.reason === "aborted" ? "Request aborted" : "Request failed")]
       }
       default:
         options.onDropped?.(String(piEvent.type))
+        return EMPTY
     }
   }
-  yield errorPayload(undefined, "Pi stream ended before done")
 }
 
 function sameJson(streamed: string, input: Payload): boolean {
@@ -224,7 +233,7 @@ interface Block {
   kind: "text" | "thinking" | "redacted" | "tool"
   content: Payload
   contentIndex: number
-  json: string
+  partialArgs?: PartialArguments
 }
 
 /**
@@ -232,7 +241,11 @@ interface Block {
  * event's `partial` is the one live message, so it shows the reply so far
  * when read, not when the event was made.
  */
-export async function* fromMessagesStream(events: AsyncIterable<Payload>, options: TranslateOptions = {}): AsyncIterable<Payload> {
+export function fromMessagesStream(events: AsyncIterable<Payload>, options: TranslateOptions = {}): AsyncIterable<Payload> {
+  return translateBatches(events, () => createFromMessagesTranslator(options))
+}
+
+function createFromMessagesTranslator(options: TranslateOptions) {
   let partial: Payload | undefined
   let usage: PiUsage = piUsage(undefined)
   let stopReason: unknown
@@ -252,26 +265,36 @@ export async function* fromMessagesStream(events: AsyncIterable<Payload>, option
     const at = { contentIndex, partial: message }
     switch (source.type) {
       case "text": {
-        const block: Block = { kind: "text", content: { type: "text", text: "" }, contentIndex, json: "" }
+        const block: Block = { kind: "text", content: { type: "text", text: "" }, contentIndex }
         content.push(block.content)
         blocks.set(index, block)
         return [{ type: "text_start", ...at }, ...delta(block, { type: "text_delta", text: source.text }, `content_block.${index}`)]
       }
       case "thinking": {
-        const block: Block = { kind: "thinking", content: { type: "thinking", thinking: "", thinkingSignature: text(source.signature) }, contentIndex, json: "" }
+        const block: Block = { kind: "thinking", content: { type: "thinking", thinking: "", thinkingSignature: text(source.signature) }, contentIndex }
         content.push(block.content)
         blocks.set(index, block)
         return [{ type: "thinking_start", ...at }, ...delta(block, { type: "thinking_delta", thinking: source.thinking }, `content_block.${index}`)]
       }
       case "redacted_thinking": {
-        const block: Block = { kind: "redacted", content: { type: "thinking", thinking: "", thinkingSignature: text(source.data), redacted: true }, contentIndex, json: "" }
+        const block: Block = { kind: "redacted", content: { type: "thinking", thinking: "", thinkingSignature: text(source.data), redacted: true }, contentIndex }
         content.push(block.content)
         blocks.set(index, block)
         return [{ type: "thinking_start", ...at }]
       }
       case "tool_use": {
         if (typeof source.id !== "string" || typeof source.name !== "string") throw new UnsupportedFeatureError("content_block")
-        const block: Block = { kind: "tool", content: { type: "toolCall", id: source.id, name: source.name, arguments: {} }, contentIndex, json: "" }
+        const partialArgs = new PartialArguments()
+        const blockContent: Payload = { type: "toolCall", id: source.id, name: source.name }
+        Object.defineProperty(blockContent, "arguments", {
+          enumerable: true,
+          configurable: true,
+          get: () => partialArgs.parse(),
+          set(value: unknown) {
+            Object.defineProperty(blockContent, "arguments", { value, writable: true, enumerable: true, configurable: true })
+          },
+        })
+        const block: Block = { kind: "tool", content: blockContent, contentIndex, partialArgs }
         content.push(block.content)
         blocks.set(index, block)
         const input = isRecord(source.input) && Object.keys(source.input).length ? JSON.stringify(source.input) : ""
@@ -284,30 +307,36 @@ export async function* fromMessagesStream(events: AsyncIterable<Payload>, option
 
   const delta = (block: Block, source: Payload, path: string): Payload[] => {
     const at = { contentIndex: block.contentIndex, partial: partial! }
-    const kind = DELTA_KINDS[text(source.type)]
     if (source.type === "citations_delta") {
       options.onDropped?.(`${path}.citation`)
       return []
     }
+    const deltaType = text(source.type)
+    const kind = Object.hasOwn(DELTA_KINDS, deltaType) ? DELTA_KINDS[deltaType] : undefined
     if (!kind) throw new UnsupportedFeatureError(`${path}.type`)
     if (kind !== block.kind) throw new Error(`Messages stream sent ${String(source.type)} to a ${block.kind} block`)
     switch (source.type) {
-      case "text_delta":
-        if (!text(source.text)) return []
-        block.content.text = text(block.content.text) + text(source.text)
-        return [{ type: "text_delta", ...at, delta: text(source.text) }]
-      case "thinking_delta":
-        if (!text(source.thinking)) return []
-        block.content.thinking = text(block.content.thinking) + text(source.thinking)
-        return [{ type: "thinking_delta", ...at, delta: text(source.thinking) }]
+      case "text_delta": {
+        const chunk = text(source.text)
+        if (!chunk) return []
+        block.content.text = text(block.content.text) + chunk
+        return [{ type: "text_delta", ...at, delta: chunk }]
+      }
+      case "thinking_delta": {
+        const chunk = text(source.thinking)
+        if (!chunk) return []
+        block.content.thinking = text(block.content.thinking) + chunk
+        return [{ type: "thinking_delta", ...at, delta: chunk }]
+      }
       case "signature_delta":
         block.content.thinkingSignature = text(block.content.thinkingSignature) + text(source.signature)
         return []
-      default:
-        if (!text(source.partial_json)) return []
-        block.json += text(source.partial_json)
-        block.content.arguments = partialArguments(block.json)
-        return [{ type: "toolcall_delta", ...at, delta: text(source.partial_json) }]
+      default: {
+        const chunk = text(source.partial_json)
+        if (!chunk) return []
+        block.partialArgs!.push(chunk)
+        return [{ type: "toolcall_delta", ...at, delta: chunk }]
+      }
     }
   }
 
@@ -323,7 +352,7 @@ export async function* fromMessagesStream(events: AsyncIterable<Payload>, option
       case "redacted":
         return [{ type: "thinking_end", ...at, content: text(block.content.thinking) }]
       case "tool": {
-        const parsed = finalArguments(block.json)
+        const parsed = finalArguments(block.partialArgs!.source)
         block.content.arguments = parsed.arguments
         if (parsed.argumentsError) block.content.argumentsError = parsed.argumentsError
         return [{ type: "toolcall_end", ...at, toolCall: block.content }]
@@ -331,7 +360,14 @@ export async function* fromMessagesStream(events: AsyncIterable<Payload>, option
     }
   }
 
-  for await (const event of events) {
+  const translator = {
+    push,
+    finished: false,
+    end: () => [fail("Messages stream ended before message_stop")],
+  }
+  return translator
+
+  function push(event: Payload): readonly Payload[] {
     if (!partial && event.type !== "message_start" && event.type !== "error" && event.type !== "ping") {
       throw new Error(`Messages stream sent ${String(event.type)} before message_start`)
     }
@@ -343,31 +379,25 @@ export async function* fromMessagesStream(events: AsyncIterable<Payload>, option
         partial = { role: "assistant", content: [], ...assistantMeta(message.model, options), usage, stopReason: "stop", timestamp: Date.now() }
         if (typeof message.model === "string") partial.responseModel = message.model
         if (typeof message.id === "string") partial.responseId = message.id
-        yield { type: "start", partial }
-        break
+        return [{ type: "start", partial }]
       }
       case "content_block_start":
-        yield* start(blockIndexOf(event), isRecord(event.content_block) ? event.content_block : {}, partial!)
-        break
+        return start(blockIndexOf(event), isRecord(event.content_block) ? event.content_block : {}, partial!)
       case "content_block_delta": {
         const block = blocks.get(blockIndexOf(event))
         if (!block) throw new Error(`Messages stream delta for unknown content block ${blockIndexOf(event)}`)
-        yield* delta(block, isRecord(event.delta) ? event.delta : {}, "content_block_delta.delta")
-        break
+        return delta(block, isRecord(event.delta) ? event.delta : {}, "content_block_delta.delta")
       }
       case "content_block_stop":
-        yield* stop(blockIndexOf(event))
-        break
-      case "message_delta": {
-        const change = isRecord(event.delta) ? event.delta : {}
-        if (change.stop_reason !== undefined) stopReason = change.stop_reason
-        if (change.stop_sequence !== undefined && change.stop_sequence !== null) options.onDropped?.("message_delta.delta.stop_sequence")
+        return stop(blockIndexOf(event))
+      case "message_delta":
+        stopReason = updateStopReason(event, stopReason, options)
         mergeUsage(usage, event.usage)
-        break
-      }
+        return EMPTY
       case "message_stop": {
+        const out: Payload[] = []
         // A block cut off without content_block_stop still ends.
-        for (const blockIndex of blocks.keys()) yield* stop(blockIndex)
+        for (const blockIndex of blocks.keys()) out.push(...stop(blockIndex))
         const message = partial!
         const end = piStop(stopReason)
         message.stopReason = end.reason
@@ -375,27 +405,23 @@ export async function* fromMessagesStream(events: AsyncIterable<Payload>, option
           message.rawStopReason = stopReason
           message.endTurn = stopReason === "end_turn"
         }
+        translator.finished = true
         if (end.error) {
           message.errorMessage = end.error
-          yield { type: "error", reason: "error", error: message }
-        } else yield { type: "done", reason: end.reason, message }
-        return
+          out.push({ type: "error", reason: "error", error: message })
+        } else out.push({ type: "done", reason: end.reason, message })
+        return out
       }
       case "error": {
         const error = isRecord(event.error) ? event.error : {}
-        yield fail(text(error.message) || text(error.type) || "Messages request failed")
-        return
+        translator.finished = true
+        return [fail(text(error.message) || text(error.type) || "Messages request failed")]
       }
       case "ping":
-        break
+        return EMPTY
       default:
         options.onDropped?.(String(event.type))
+        return EMPTY
     }
   }
-  yield fail("Messages stream ended before message_stop")
-}
-
-function blockIndexOf(event: Payload): number {
-  if (typeof event.index !== "number") throw new Error(`Messages stream ${String(event.type)} has no index`)
-  return event.index
 }

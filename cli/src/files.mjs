@@ -1,7 +1,6 @@
 import { createHash, randomUUID } from "node:crypto"
-import { chmodSync, existsSync, lstatSync, mkdirSync, readlinkSync, renameSync, writeFileSync } from "node:fs"
-import { basename, dirname, join, relative, resolve, sep } from "node:path"
-import { inside } from "skillrc/io"
+import { closeSync, existsSync, fchmodSync, lstatSync, mkdirSync, openSync, readlinkSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 
 export const SKILL_NAME = /^[a-z0-9]+(-[a-z0-9]+)*$/
 export { MAX_BODY } from "./skill-files.mjs"
@@ -36,7 +35,10 @@ export function readLink(path) {
 export function adoptableTarget(link, old, target, recorded, roots) {
   if (old === undefined || old === target || recorded || !roots.length) return
   const resolved = resolve(dirname(link), old)
-  if (roots.some(root => relative(root, resolved) !== "" && inside(root, resolved))) return old
+  if (roots.some(root => {
+    const rel = relative(root, resolved)
+    return rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)
+  })) return old
 }
 
 export function manifestFile(store) {
@@ -46,22 +48,42 @@ export function manifestFile(store) {
 export const hash = (text) => createHash("sha256").update(text).digest("hex")
 export const pairingKey = config => hash(JSON.stringify([config.server, config.workspaceId, config.machineId, config.token]))
 export const workflowFolder = (where, config) => join(where.data, "workflows", config ? pairingKey(config) : "local")
-export const lexists = (path) => {
+export const safeLstat = (path) => {
   try {
-    lstatSync(path)
-    return true
+    return lstatSync(path, { throwIfNoEntry: false })
   } catch {
-    return false
+    return undefined
   }
 }
 
-export function regularFile(store, rel) {
+export const lexists = (path) => safeLstat(path) !== undefined
+
+export function inspectPath(root, rel, dirCache) {
+  const parts = rel.split("/")
+  const leaf = parts.pop()
+  let at = root
+  for (const part of parts) {
+    at = join(at, part)
+    if (dirCache?.has(at)) continue
+    const stat = lstatSync(at, { throwIfNoEntry: false })
+    if (!stat) return { linked: false, stat: undefined }
+    if (stat.isSymbolicLink()) return { linked: true, stat: undefined }
+    if (stat.isDirectory()) dirCache?.add(at)
+  }
+  const stat = lstatSync(join(at, leaf), { throwIfNoEntry: false })
+  if (stat?.isSymbolicLink()) return { linked: true, stat: undefined }
+  return { linked: false, stat }
+}
+
+export function regularFile(store, rel, dirCache) {
   let path = store
   const parts = rel.split("/")
   const file = parts.pop()
   for (const part of parts) {
     path = join(path, part)
+    if (dirCache?.has(path)) continue
     if (!lstatSync(path, { throwIfNoEntry: false })?.isDirectory()) return false
+    dirCache?.add(path)
   }
   return lstatSync(join(path, file), { throwIfNoEntry: false })?.isFile()
 }
@@ -69,9 +91,18 @@ export function regularFile(store, rel) {
 export function writeFile(path, text, mode = 0o600) {
   mkdirSync(dirname(path), { recursive: true })
   const tmp = join(dirname(path), `.everyplace-${randomUUID()}`)
-  // Scripts from the server land as plain files: never executable, never run. Only a skill's own
-  // files, imported from this computer, keep the execute bits they had here.
-  writeFileSync(tmp, text, { flag: "wx", mode: 0o600 })
-  if (mode !== 0o600) chmodSync(tmp, mode)
-  renameSync(tmp, path)
+  const fd = openSync(tmp, "wx", 0o600)
+  try {
+    try {
+      writeFileSync(fd, text)
+      // Scripts from the server stay non-executable. Local files can keep their execute bits.
+      if (mode !== 0o600) fchmodSync(fd, mode)
+    } finally {
+      closeSync(fd)
+    }
+    renameSync(tmp, path)
+  } catch (error) {
+    rmSync(tmp, { force: true })
+    throw error
+  }
 }

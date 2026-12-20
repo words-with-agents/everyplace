@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto"
-import { maintain, openLocalStore } from "@everyplace/ai-recovery/local-store"
+import { maintain, openLocalStore } from "../local-store.mjs"
 import { existsSync, mkdirSync } from "node:fs"
 import { createRequire } from "node:module"
 import { join, resolve } from "node:path"
@@ -95,17 +95,10 @@ function readDays(db, { from = firstDay(), to = utcDay(Date.now()) } = {}) {
   if (!db) return []
   const days = db.prepare("SELECT day, updated FROM days WHERE day BETWEEN ? AND ? ORDER BY day").all(from, to)
   if (!days.length) return []
-  const byDay = new Map()
-  for (const row of db.prepare("SELECT day, evidence FROM runs WHERE day BETWEEN ? AND ? ORDER BY day").all(from, to)) {
-    let list = byDay.get(row.day)
-    if (!list) {
-      list = []
-      byDay.set(row.day, list)
-    }
-    list.push(JSON.parse(row.evidence))
-  }
+  // Use the day index so only one day of raw evidence stays in memory.
+  const runs = db.prepare("SELECT evidence FROM runs WHERE day = ?")
   return days.map(({ day, updated }) => ({
-    day, complete: true, updatedAt: updated, rows: summarizeWorkflows(byDay.get(day) ?? []),
+    day, complete: true, updatedAt: updated, rows: summarizeWorkflows(runs.all(day).map(row => JSON.parse(row.evidence))),
   }))
 }
 
@@ -154,20 +147,11 @@ function readLimitations(db, { allowed, includeDetails, from = firstDay(), to = 
   const days = db.prepare("SELECT day, updated FROM limitation_days WHERE day BETWEEN ? AND ? ORDER BY day").all(from, to)
   if (!days.length) return []
   const { summarizeLimitations } = loadLimitations()
-  const sql = includeDetails
-    ? "SELECT day, report FROM limitations WHERE day BETWEEN ? AND ? ORDER BY day"
-    : "SELECT day, json_remove(report, '$.summary', '$.details') AS report FROM limitations WHERE day BETWEEN ? AND ? ORDER BY day"
-  const byDay = new Map()
-  for (const row of db.prepare(sql).all(from, to)) {
-    let list = byDay.get(row.day)
-    if (!list) {
-      list = []
-      byDay.set(row.day, list)
-    }
-    list.push(JSON.parse(row.report))
-  }
+  const query = db.prepare(includeDetails
+    ? "SELECT report FROM limitations WHERE day = ?"
+    : "SELECT json_remove(report, '$.summary', '$.details') AS report FROM limitations WHERE day = ?")
   return days.map(({ day, updated }) => {
-    const reports = byDay.get(day) ?? []
+    const reports = query.all(day).map(row => JSON.parse(row.report))
     return { day, complete: true, updatedAt: updated, rows: summarizeLimitations(reports, allowed), ...(includeDetails && { reports }) }
   })
 }

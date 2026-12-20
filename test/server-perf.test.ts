@@ -3,26 +3,34 @@ import { readdirSync, readFileSync } from "node:fs"
 import { DatabaseSync } from "node:sqlite"
 import { test } from "node:test"
 import { defineHandler } from "h3"
+import { drizzle as drizzleD1 } from "drizzle-orm/d1"
 import { drizzle } from "drizzle-orm/node-sqlite"
+import * as v from "valibot"
 import { doctorReport } from "../shared/doctor.ts"
+import { readPreference, readPreferenceName } from "../shared/read-preference.ts"
 import { user } from "../server/databases/default/auth.ts"
 import {
-  batchQueries, createWorkspace, deviceSyncFromToken,
+  batchQueries, bindDevice, createWorkspace, deviceSyncFromToken,
   getDoctorWorkspace, getItem, getWorkspace, getWorkspaceSummary, getWorkspaceWithInventory, listConnections,
-  machineFromToken, requestDoctor, saveItem, setPrimary, setSkillTarget, teleproxyServer, type Db,
+  machineFromToken, requestDoctor, restrictToSkills, saveItem, setPrimary, setSkillTarget, setTargetDefault, teleproxyServer, type Db,
 } from "../server/utils/everyplace.ts"
+import { claudeFallback } from "../server/utils/claude-fallback.ts"
 import { saveActions, workspaceActions } from "../server/utils/actions.ts"
 import { saveJobs, workspaceJobs } from "../server/utils/jobs.ts"
-import { saveUsage, setAgentUsageAccess, workspaceUsage } from "../server/utils/usage.ts"
-import { saveWorkflows } from "../server/utils/workflows.ts"
-import { reportLimitation, workspaceLimitations } from "../server/utils/limitations.ts"
+import { saveUsage, setAgentUsageAccess, usagePage, workspaceUsage } from "../server/utils/usage.ts"
+import { saveWorkflows, workspaceWorkflows } from "../server/utils/workflows.ts"
+import { clearLimitations, contributeLimitations, fleetLimitations, reportLimitation, workspaceLimitations } from "../server/utils/limitations.ts"
 import { deviceQuota, readTeleproxy, readTeleproxyWithReader } from "../server/utils/teleproxy.ts"
+import { actionsAccess } from "../server/utils/teleproxy-actions.ts"
 import { manageReader, teleproxySummaryResponse } from "../server/utils/teleproxy-reader.ts"
+import { HistoryQuery, workspaceHistoryPage } from "../server/utils/history.ts"
+import { claimDeliveries, createWebhook, listWebhooks } from "../server/utils/webhooks.ts"
+import { createTask, listTasks } from "../server/utils/tasks.ts"
 import { setAgentAccess } from "../server/utils/agent-library.ts"
 import { agentMcp } from "../server/utils/agent-mcp.ts"
 import { operationUser } from "../server/utils/operation-user.ts"
 import { acceptConsoleLink, requestConsoleLink } from "../server/utils/console-link.ts"
-import { createOrganization, organizationDirectory, organizationRequest } from "../server/utils/organizations.ts"
+import { createOrganization, organizationDirectory, organizationRequest, workspaceIndex } from "../server/utils/organizations.ts"
 import { skillLibrary, skillTokenRequest } from "../server/utils/skill-library.ts"
 import { readRelease, releaseResponse, skillToken } from "../server/utils/skill-access.ts"
 import { serveCatalog } from "../server/utils/skill-catalog.ts"
@@ -306,12 +314,12 @@ test("D1 batchQueries consolidation, folded workspace/teleproxy reads, org insta
   })
   await manageReader(d1Like, "owner", ws.id, "owner", "create")
 
-  // getWorkspaceWithInventory: 2 D1 RPCs (1 folded workspace+inventory SELECT + 1 batch of 3)
+  // getWorkspaceWithInventory: 1 D1 RPC (1 batch of workspace+inventory, items, machines, exclusions)
   resetCounts()
   const fullWithInv = await getWorkspaceWithInventory(d1Like, "owner", ws.id)
   assert.equal(fullWithInv.inventory.version, 1)
   assert.equal(batchCalls, 1)
-  assert.equal(rpcs(), 2)
+  assert.equal(rpcs(), 1)
   await assert.rejects(getWorkspaceWithInventory(d1Like, "stranger", ws.id), { status: 404 })
 
   // readTeleproxyWithReader: 1 single query
@@ -539,4 +547,234 @@ test("ETag / If-None-Match 304 Not Modified with zero staleness on skill catalog
   assert.equal(sum2.status, 200)
   assert.notEqual(sum2.headers.get("etag"), sumEtag1)
   assert.equal((await summaryReq(authHeader, sum2.headers.get("etag")!)).status, 304)
+})
+
+test("hot routes eliminate redundant D1 round-trips and N+1 history/task loops", async () => {
+  const sqlite = new DatabaseSync(":memory:")
+  sqlite.exec("PRAGMA foreign_keys = ON")
+  const root = new URL("../server/databases/default/migrations/", import.meta.url)
+  const dirs = readdirSync(root, { withFileTypes: true }).filter(e => e.isDirectory()).map(e => e.name).sort()
+  for (const dir of dirs) sqlite.exec(readFileSync(new URL(dir + "/migration.sql", root), "utf8"))
+
+  const queries: { sql: string; params: unknown[] }[] = []
+  let batchCalls = 0
+  let batchQueriesCount = 0
+  // D1 returns objects in batches, but positional rows for standalone raw reads.
+  const client = {
+    prepare(sql: string) {
+      return {
+        bind(...params: (string | number | null)[]) {
+          queries.push({ sql, params })
+          const stmt = sqlite.prepare(sql)
+          return {
+            async raw() {
+              stmt.setReturnArrays(true)
+              return stmt.all(...params)
+            },
+            async all() { return { results: stmt.all(...params) } },
+            async run() { return stmt.run(...params) },
+          }
+        },
+      }
+    },
+    async batch(items: { all(): Promise<unknown> }[]) {
+      batchCalls++
+      batchQueriesCount += items.length
+      return Promise.all(items.map(item => item.all()))
+    },
+  }
+  const d1Like = drizzleD1(client as unknown as Parameters<typeof drizzleD1>[0]) as unknown as Db
+  const authDb = drizzle({ client: sqlite }) as unknown as Db
+  const resetCounts = () => { queries.length = 0; batchCalls = 0; batchQueriesCount = 0 }
+  const rpcs = () => queries.length - batchQueriesCount + batchCalls
+
+  await d1Like.insert(user).values({ id: "owner", name: "Owner", email: "owner@example.org", emailVerified: true })
+  const ws = await createWorkspace(d1Like, "owner", "Personal")
+  await setAgentAccess(d1Like, "owner", ws.id, "publish")
+  await setAgentUsageAccess(d1Like, "owner", ws.id, true)
+  const primary = await pairComputer(authDb, "owner", ws.id, "Server")
+  const laptop = await pairComputer(authDb, "owner", ws.id, "Laptop")
+  const keys = testKeys(authDb)
+  const laptopAuth = `Bearer ${laptop.token}`
+  const rule = { appliesTo: "sdk" as const, remainingPercent: 5 }
+
+  // 1. POST /api/device/sync with claudeFallback: 2 D1 RPCs (down from 3), preserving presence semantics
+  resetCounts()
+  const syncNoPrimary = await deviceSyncFromToken(d1Like, keys, laptopAuth, { applied: 0, since: 0, claudeFallback: true })
+  assert.equal("claudeFallback" in syncNoPrimary, false)
+  assert.equal(rpcs(), 2)
+
+  await setPrimary(d1Like, "owner", ws.id, primary.machineId, null)
+  resetCounts()
+  const syncNullRule = await deviceSyncFromToken(d1Like, keys, laptopAuth, { applied: 0, since: 0, claudeFallback: true })
+  assert.equal(syncNullRule.claudeFallback, null)
+  assert.equal(rpcs(), 2)
+
+  await claudeFallback(d1Like, "owner", ws.id, "owner", { machineId: primary.machineId, revision: 0, rule, allowDeviceEdits: false })
+  resetCounts()
+  const syncWithRule = await deviceSyncFromToken(d1Like, keys, laptopAuth, { applied: 0, since: 0, claudeFallback: true })
+  assert.deepEqual(syncWithRule.claudeFallback, rule)
+  assert.equal(rpcs(), 2)
+
+  // 2. GET /api/workspaces/:id (full, unchanged since, stale since): 1 D1 RPC (down from 2)
+  const skill = await saveItem(d1Like, "owner", ws.id, { kind: "skill", name: "notes", body: "---\nname: notes\n---\nBig body" })
+  const conn = await saveItem(d1Like, "owner", ws.id, { kind: "connection", name: "Docs", body: "https://docs.example.org/mcp" })
+  await saveInventory(d1Like, "owner", ws.id, {
+    profile: "Personal",
+    version: 0,
+    apps: [{ slug: "docs", name: "Docs", connection: { itemId: conn.id, readVersion: conn.version } }],
+  })
+  resetCounts()
+  const full = await getWorkspaceWithInventory(d1Like, "owner", ws.id)
+  assert.equal(batchCalls, 1)
+  assert.equal(rpcs(), 1)
+  assert.equal(full.items?.length, 2)
+
+  resetCounts()
+  const unchanged = await getWorkspaceWithInventory(d1Like, "owner", ws.id, String(full.revision))
+  assert.equal(batchCalls, 1)
+  assert.equal(rpcs(), 1)
+  assert.equal(unchanged.items, null)
+
+  resetCounts()
+  const stale = await getWorkspaceWithInventory(d1Like, "owner", ws.id, String(full.revision - 1))
+  assert.equal(batchCalls, 1)
+  assert.equal(rpcs(), 1)
+  assert.deepEqual(stale.items, full.items)
+
+  resetCounts()
+  const plainWs = await getWorkspace(d1Like, "owner", ws.id)
+  assert.equal(batchCalls, 1)
+  assert.equal(rpcs(), 1)
+  assert.deepEqual(plainWs.items, full.items)
+
+  const padded = await getWorkspaceWithInventory(d1Like, "owner", ws.id, `0${full.revision}`)
+  assert.deepEqual(padded.items, full.items)
+
+  // 3. teleproxy.ts reportHistory N+1 -> 1 batch with quota checks for 5 account changes + 5 hourly windows
+  const at = Date.now()
+  const clock = (minute: number) => `${String(Math.floor(minute / 60) % 24).padStart(2, "0")}:${String(minute % 60).padStart(2, "0")}`
+  const utcMinute = Math.floor((at % 86_400_000) / 60_000)
+  const lastWindowStart = utcMinute - (utcMinute % 10)
+  const activity = Array.from({ length: 18 }, (_, i) => {
+    const start = (lastWindowStart - (17 - i) * 10 + 1440) % 1440
+    return { time: `${clock(start)}-${clock(start + 10)}`, success: 3, failed: 1 }
+  })
+  const fiveAccounts = Array.from({ length: 5 }, (_, i) => ({
+    id: `${i}`.repeat(32), name: `Acc ${i}`, provider: "codex" as const, state: "ready" as const,
+    eligible: true, credits: true, checkedAt: at, activity,
+  }))
+  resetCounts()
+  await deviceQuota(d1Like, primary.machineId, { action: "report", snapshot: "snap-batch-1", accounts: fiveAccounts })
+  // 1 prev SELECT + 1 report UPSERT + 1 history batch (20 statements) = 3 RPCs (down from 2 + 15 = 17)
+  assert.equal(rpcs(), 3)
+  assert.equal(batchCalls, 1)
+  const historyAfterReport = await workspaceHistoryPage(d1Like, "owner", ws.id, v.parse(HistoryQuery, { area: "teleproxy" }))
+  assert.equal(historyAfterReport.entries.filter(e => e.type === "teleproxy.account.changed").length, 5)
+  assert.equal(historyAfterReport.entries.filter(e => e.type === "teleproxy.hourly").length, 5)
+  assert.equal(historyAfterReport.usage.rows >= 10, true)
+
+  // Account-only changes (same hour): 0 usage check + 1 history batch = 3 RPCs total (down from 2 + 5 = 7)
+  resetCounts()
+  await deviceQuota(d1Like, primary.machineId, {
+    action: "report", snapshot: "snap-batch-2",
+    accounts: fiveAccounts.map(a => ({ ...a, state: "cooling" as const })),
+  })
+  assert.equal(rpcs(), 3)
+  assert.equal(batchCalls, 1)
+
+  // 4. webhooks.ts claimDeliveries + startDueTasks batching
+  const now = Date.parse("2026-12-20T12:00:00Z")
+  await createWebhook(d1Like, "owner", {
+    id: ws.id, name: "Hook 1", prompt: "Handle", provider: "claude", model: "claude-sonnet", options: {}, project: "/repo",
+    filters: [], maxPerHour: 20, maxAgeSeconds: 3600,
+  })
+  for (let i = 0; i < 3; i++) {
+    await createTask(d1Like, "owner", {
+      id: ws.id, name: `Task ${i}`, prompt: `Run ${i}`, provider: "claude", model: "claude-sonnet", options: {}, project: "/repo",
+      schedule: { kind: "interval", every: 1, unit: "hour" },
+    }, now - 7_200_000)
+  }
+  const machineRef = { id: laptop.machineId, workspaceId: ws.id, skillsOnly: false }
+  resetCounts()
+  const claimed = await claimDeliveries(d1Like, machineRef, { t3: true, claude: true, codex: true }, now, 2)
+  assert.equal(claimed.deliveries.length, 2)
+  for (const delivery of claimed.deliveries) {
+    const row = sqlite.prepare("SELECT webhook_id FROM webhook_deliveries WHERE id = ? AND state = 'claimed'").get(delivery.id)
+    assert.equal(row?.webhook_id, delivery.webhook.id)
+    assert.equal(delivery.task, true)
+  }
+  // 1 cleanup+hooks+quota batch + 1 dueTasks+queuedSelect batch + 2 claim UPDATEs = 4 RPCs (down from 4 + 3 + 1 + 2 = 10)
+  assert.equal(batchCalls, 2)
+  assert.equal(rpcs(), 4)
+
+  // No runnable hooks short-circuits in 1 RPC (down from 5)
+  resetCounts()
+  const unrunnable = await claimDeliveries(d1Like, machineRef, { t3: false, claude: false, codex: true }, now, 2)
+  assert.equal(unrunnable.deliveries.length, 0)
+  assert.equal(batchCalls, 1)
+  assert.equal(rpcs(), 1)
+
+  // 5. Single-RPC batched reads & guards + 404/403 enforcement
+  for (const [name, fn, strangerFn] of [
+    ["listWebhooks", () => listWebhooks(d1Like, "owner", ws.id), () => listWebhooks(d1Like, "stranger", ws.id)],
+    ["listTasks", () => listTasks(d1Like, "owner", ws.id), () => listTasks(d1Like, "stranger", ws.id)],
+    ["workspaceHistoryPage", () => workspaceHistoryPage(d1Like, "owner", ws.id, v.parse(HistoryQuery, {})), () => workspaceHistoryPage(d1Like, "stranger", ws.id, v.parse(HistoryQuery, {}))],
+    ["fleetLimitations", () => fleetLimitations(d1Like, "owner", ws.id, { days: 7, page: 1 }, "console", now), () => fleetLimitations(d1Like, "stranger", ws.id, { days: 7, page: 1 }, "console", now)],
+    ["usagePage", () => usagePage(d1Like, "owner", { id: ws.id }, "console", now), () => usagePage(d1Like, "stranger", { id: ws.id }, "console", now)],
+    ["workspaceWorkflows", () => workspaceWorkflows(d1Like, "owner", "Personal", { id: ws.id, days: 7 }, now), () => workspaceWorkflows(d1Like, "stranger", "Personal", { id: ws.id, days: 7 }, now)],
+    ["actionsAccess", () => actionsAccess(d1Like, "owner", "owner", { id: ws.id }, true), () => actionsAccess(d1Like, "stranger", "owner", { id: ws.id }, true)],
+    ["contributeLimitations", () => contributeLimitations(d1Like, "owner", { id: ws.id, tool: "drop.publish", enabled: true }), () => contributeLimitations(d1Like, "stranger", { id: ws.id, tool: "drop.publish", enabled: true })],
+    ["clearLimitations", () => clearLimitations(d1Like, "owner", ws.id), () => clearLimitations(d1Like, "stranger", ws.id)],
+  ] as const) {
+    resetCounts()
+    await fn()
+    assert.equal(batchCalls, 1, `${name} should use 1 batchQueries call`)
+    assert.equal(rpcs(), 1, `${name} should take 1 D1 RPC`)
+    await assert.rejects(strangerFn(), { status: 404 }, `${name} must 404 on stranger`)
+  }
+  await assert.rejects(actionsAccess(d1Like, "owner", "", { id: ws.id }, true), { status: 403 })
+
+  // 6. workspaceIndex (GET /api/workspaces): 1 D1 RPC for returning verified user (down from 2)
+  resetCounts()
+  const idx = await workspaceIndex(d1Like, "owner", "owner@example.org")
+  assert.equal(idx.workspaces.length, 1)
+  assert.equal(batchCalls, 1)
+  assert.equal(rpcs(), 1)
+
+  // 7. bindDevice with owned=true (POST /api/device/approve): 1 D1 RPC (down from 3)
+  resetCounts()
+  await bindDevice(d1Like, "owner", ws.id, "ABCD-EFGH", false, true)
+  assert.equal(batchCalls, 1)
+  assert.equal(rpcs(), 1)
+
+  // 8. preferenceSelection fetches only kind='connection' columns (no files JSON) in 1 batchQueries
+  const prefBody = readPreference([{ status: "direct", name: "Docs" }], "Personal", laptop.machineId)!
+  resetCounts()
+  await saveItem(d1Like, "owner", ws.id, {
+    kind: "instruction",
+    name: readPreferenceName,
+    body: prefBody,
+    profile: "Personal",
+    machineId: laptop.machineId,
+  })
+  const connSelect = queries.find(q => q.sql.includes('from "items"') && q.sql.includes('"items"."kind" = ?') && q.params.includes("connection"))
+  assert.ok(connSelect, "preferenceSelection should query only connection items")
+  assert.equal(connSelect.sql.includes('"files"'), false)
+
+  // 9. setTargetDefault (2 RPCs, down from 3) and setSkillTarget ownership batching (404 on stranger)
+  resetCounts()
+  await setTargetDefault(d1Like, "owner", ws.id, { itemIds: [skill.id], agent: "codex", enabled: false })
+  assert.equal(rpcs(), 2)
+  await assert.rejects(setTargetDefault(d1Like, "stranger", ws.id, { itemIds: [skill.id], agent: "codex", enabled: true }), { status: 404 })
+  await assert.rejects(setSkillTarget(d1Like, "stranger", ws.id, laptop.machineId, { itemId: skill.id, agent: "codex", enabled: false }), { status: 404 })
+
+  sqlite.prepare("UPDATE machines SET skill_targets = 1 WHERE id = ?").run(laptop.machineId)
+  await setSkillTarget(d1Like, "owner", ws.id, laptop.machineId, { itemId: skill.id, agent: "codex", enabled: true })
+  assert.equal(sqlite.prepare("SELECT enabled FROM skill_exclusions WHERE machine_id = ? AND item_id = ? AND agent = 'codex'").get(laptop.machineId, skill.id)?.enabled, 1)
+
+  // Also verify restrictToSkills primary omits claudeFallback on sync
+  await restrictToSkills(d1Like, primary.machineId)
+  const syncSkillsOnlyPrimary = await deviceSyncFromToken(d1Like, keys, laptopAuth, { applied: 0, since: 0, claudeFallback: true })
+  assert.equal("claudeFallback" in syncSkillsOnlyPrimary, false)
 })

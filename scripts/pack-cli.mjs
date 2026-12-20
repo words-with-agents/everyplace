@@ -34,34 +34,39 @@ try {
   for (const path of ["bin", "src", "README.md", "MIGRATION.md"]) cpSync(join("cli", path), join(stage, path), { recursive: true })
   cpSync(new URL(import.meta.resolve("@everyplace/teleproxy/claude-launch.mjs")), join(stage, "src/claude-launch.mjs"))
   // Modules that import packages the CLI doesn't install get those packages bundled in.
-  const entries = [
-    { entry: "usage/limitations.mjs", external: ["./label.mjs", "./workflow-report.mjs", "../redaction.mjs"] },
-    { entry: "usage/model-library.mjs", external: [] },
-    { entry: "usage/workflow-library.mjs", external: [] },
-    { entry: "usage/read.mjs", external: [] },
-    { entry: "usage/workflow-sources.mjs", external: [] },
-    { entry: "recovery-policy.mjs", external: [] },
-    { entry: "teleproxy-commands.mjs", external: ["./claude-launch.mjs"] },
-    { entry: "continuity.mjs", external: [] },
-    { entry: "t3-threads.mjs", external: [] },
-    { entry: "shared.mjs", external: ["yaml"] },
-    { entry: "codex-launch.mjs", external: [] },
-    { entry: "gateway-data.mjs", external: [] },
-    { entry: "models.mjs", external: ["./files.mjs", "skillrc/*", "fleethosts/*"] },
-    { entry: "automation.mjs", external: ["./t3-threads.mjs"] },
-    { entry: "agent-files.mjs", external: ["./files.mjs", "./redaction.mjs"] },
-    { entry: "connect.mjs", external: [] },
+  // Share code across entries with the same import rules. The Codex launcher runs outside the package.
+  const groups = [
+    {
+      entries: [
+        "usage/model-library.mjs", "usage/workflow-library.mjs", "usage/read.mjs", "usage/workflow-sources.mjs",
+        "local-store.mjs", "recovery-policy.mjs", "continuity.mjs", "t3-threads.mjs", "shared.mjs", "gateway-data.mjs", "connect.mjs",
+      ],
+      external: ["valibot", "yaml"],
+    },
+    { entries: ["actions.mjs"], external: ["./local-store.mjs"] },
+    { entries: ["redaction.mjs"], external: [] },
+    { entries: ["skill-files.mjs"], external: [] },
+    { entries: ["usage/limitations.mjs"], external: ["valibot", "./label.mjs", "./workflow-report.mjs", "../redaction.mjs"] },
+    { entries: ["teleproxy-commands.mjs"], external: ["./claude-launch.mjs"] },
+    { entries: ["codex-launch.mjs"], external: [] },
+    { entries: ["models.mjs"], external: ["valibot", "./files.mjs", "skillrc/*", "fleethosts/*"] },
+    { entries: ["automation.mjs"], external: ["./t3-threads.mjs"] },
+    { entries: ["agent-files.mjs"], external: ["./files.mjs", "./redaction.mjs"] },
   ]
   const packages = new Set()
-  for (const { entry, external } of entries) {
+  for (const { entries, external } of groups) {
     const { metafile } = await build({
       metafile: true,
-      entryPoints: [`cli/src/${entry}`], outfile: join(stage, "src", entry),
+      entryPoints: entries.map(entry => `cli/src/${entry}`),
+      outbase: "cli/src", outdir: join(stage, "src"), outExtension: { ".js": ".mjs" },
+      splitting: entries.length > 1,
       bundle: true, platform: "node", format: "esm", target: "node22", external,
     })
     // Keep the license notices for the code that ships inside the CLI.
-    for (const file of Object.keys(Object.values(metafile.outputs)[0].inputs)) {
-      if (file.startsWith("node_modules/")) packages.add(file.split("/dist/")[0])
+    for (const { inputs } of Object.values(metafile.outputs)) {
+      for (const file of Object.keys(inputs)) {
+        if (file.startsWith("node_modules/")) packages.add(file.split("/dist/")[0])
+      }
     }
   }
   const notices = [...packages].map(dir => {

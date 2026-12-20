@@ -1,12 +1,15 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
+import fs, { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { syncBuiltinESMExports } from "node:module"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { test } from "node:test"
 import { fileURLToPath } from "node:url"
 import { sessionSearch } from "@everyplace/ai-session-index"
+import { readNew } from "@everyplace/ai-session-index/read"
+import { scanT3, scanTranscripts } from "@everyplace/ai-session-index/sources"
 
 const timestamp = "2026-10-22T11:15:00Z"
 const encode = (...rows) => rows.map(row => JSON.stringify({ timestamp, ...row }) + "\n").join("")
@@ -54,6 +57,131 @@ test("per-project cache follows edits, deletions and late tool results, without 
   assert.throws(() => search({ ...query, limit: 51 }))
 })
 
+for (const method of ["readdirSync", "statSync", "openSync"]) {
+  test(`search forgets a transcript moved just before ${method} while workflow scans stay strict`, t => {
+    const { project, home, file, env, search } = fixture(t)
+    const dir = join(home, "codex/sessions/day")
+    const rollout = join(dir, "rollout-user.jsonl")
+    const moved = join(home, "moved")
+    mkdirSync(dir)
+    writeFileSync(file, encode(claude(project, "needle claude")))
+    writeFileSync(rollout, encode(
+      { type: "session_meta", payload: { id: "codex", cwd: project } },
+      { type: "event_msg", payload: { type: "user_message", message: "needle codex" } },
+    ))
+    const query = { query: "needle" }
+    assert.equal(search(query).matches.length, 2)
+    appendFileSync(rollout, "\n")
+    const original = fs[method]
+    const mock = t.mock.method(fs, method, (path, ...args) => {
+      if (path === (method === "readdirSync" ? dir : rollout)) renameSync(dir, moved)
+      return original(path, ...args)
+    })
+    syncBuiltinESMExports()
+    try {
+      const { matches, skipped } = search(query)
+      assert.equal(skipped, 0)
+      assert.deepEqual(matches.map(hit => hit.excerpt), ["needle claude"])
+      renameSync(moved, dir)
+      assert.throws(() => scanTranscripts(home, "codex", new Set([project]),
+        (_path, _revision, read) => read(assert.fail), false, { env }), { code: "ENOENT" })
+    } finally {
+      mock.mock.restore()
+      syncBuiltinESMExports()
+    }
+    renameSync(moved, dir)
+    assert.equal(search(query).matches.length, 2)
+  })
+}
+
+test("malformed records only exclude their own transcript until it is repaired", t => {
+  const { project, home, file, search } = fixture(t)
+  const codex = join(home, "codex/sessions/rollout-user.jsonl")
+  const meta = { type: "session_meta", payload: { id: "codex", cwd: project } }
+  const prompt = { type: "event_msg", payload: { type: "user_message", message: "needle codex" } }
+  const query = { query: "needle" }
+  writeFileSync(file, encode(claude(project, "needle claude")))
+  writeFileSync(codex, encode(meta, prompt))
+  assert.equal(search(query).matches.length, 2)
+  for (const damaged of [
+    encode(meta, prompt, { type: "event_msg", payload: { type: "task_complete" } }) + "null\n",
+    encode({ type: "session_meta" }),
+    encode(meta, { type: "turn_context", payload: null }),
+    encode(meta, { type: "response_item" }),
+    encode(meta, { ...prompt, timestamp: { toString: null } }),
+  ]) {
+    writeFileSync(codex, damaged)
+    const { matches, skipped } = search(query)
+    assert.equal(skipped, 1)
+    assert.deepEqual(matches.map(hit => hit.excerpt), ["needle claude"])
+  }
+  writeFileSync(codex, encode(meta, prompt))
+  assert.equal(search(query).matches.length, 2)
+  for (const invalid of [{ sessionId: {} }, { uuid: [] }]) {
+    writeFileSync(file, encode({ ...claude(project, "needle claude"), ...invalid }))
+    const { matches, skipped } = search(query)
+    assert.equal(skipped, 1)
+    assert.deepEqual(matches.map(hit => hit.excerpt), ["needle codex"])
+  }
+})
+
+test("each ranked turn gets its own excerpt even when duplicates precede the limit", t => {
+  const { project, file, search } = fixture(t)
+  writeFileSync(file, encode(
+    { ...claude(project, "needle oldest"), uuid: "oldest" },
+    { ...claude(project, "needle second"), uuid: "second" },
+    claude(project, "needle duplicate"),
+    claude(project, "needle first"),
+  ))
+  const { matches } = search({ query: "needle", limit: 2 })
+  assert.deepEqual(matches.map(hit => [hit.turn, hit.excerpt]), [
+    ["turn", "needle first"], ["second", "needle second"],
+  ])
+})
+
+test("the reader can skip a transcript moved after stat without hiding errors from the caller", t => {
+  const { file } = fixture(t)
+  writeFileSync(file, "line\n")
+  const stat = statSync(file)
+  rmSync(file)
+  assert.throws(() => readNew(file, stat, null, assert.fail), { code: "ENOENT" })
+  assert.equal(readNew(file, stat, null, assert.fail, { skipMissing: true }), null)
+  writeFileSync(file, "line\n")
+  const error = Object.assign(new Error("missing dependency"), { code: "ENOENT" })
+  assert.throws(() => readNew(file, statSync(file), null, () => { throw error }, { skipMissing: true }), error)
+})
+
+test("the reader joins split UTF-8 and resumes at the first unfinished line", t => {
+  const { file } = fixture(t)
+  const buffer = Buffer.alloc(1 << 20)
+  const line = "x".repeat(buffer.length - 1) + "🌿" + "y".repeat(buffer.length)
+  const complete = line + "\nnext\n"
+  writeFileSync(file, complete + "part")
+  const lines = []
+  const read = cursor => readNew(file, statSync(file), cursor, text => lines.push(text), { buffer, strict: true })
+  const cursor = read(null)
+  assert.equal(cursor.offset, Buffer.byteLength(complete))
+  assert.deepEqual(lines, [line, "next"])
+  appendFileSync(file, "ial\n")
+  assert.equal(read(cursor).offset, statSync(file).size)
+  assert.deepEqual(lines, [line, "next", "partial"])
+})
+
+test("the reader accepts 16 MiB and skips only the oversized line unless strict", t => {
+  const { file } = fixture(t)
+  const atLimit = Buffer.alloc(16 << 20, 120)
+  writeFileSync(file, atLimit)
+  appendFileSync(file, "\n")
+  appendFileSync(file, atLimit)
+  appendFileSync(file, "x\nok\n")
+  const lengths = []
+  const stat = statSync(file)
+  const cursor = readNew(file, stat, null, line => lengths.push(line.length))
+  assert.deepEqual(lengths, [atLimit.length, 2])
+  assert.equal(cursor.offset, stat.size)
+  assert.throws(() => readNew(file, stat, null, () => {}, true), { code: "ERR_TRANSCRIPT_LINE_TOO_LARGE" })
+})
+
 test("an oversized assistant reply in another project only skips its own transcript", t => {
   const { project, other, home, file, search } = fixture(t)
   writeFileSync(file, encode(claude(project, "needle")))
@@ -87,8 +215,12 @@ test("standalone CLI finds a Codex request once despite replay, ignores inherite
 
 test("T3 owns provider copies and only active human turns in the selected project are searchable", t => {
   const { project, other, cache, env, home, file, search } = fixture(t)
-  writeFileSync(file, encode(claude(project, "needle managed")))
-  assert.equal(search({ query: "managed" }).matches.length, 1)
+  writeFileSync(file, encode(
+    claude(project, "needle managed"),
+    { ...claude(project, "needle managed too"), sessionId: "second" },
+    { ...claude(project, "independent"), sessionId: "local" },
+  ))
+  assert.equal(search({ query: "managed" }).matches.length, 2)
   writeFileSync(join(home, "t3/userdata/environment-id"), "env")
   const db = new DatabaseSync(join(home, "t3/userdata/statev2.sqlite"))
   t.after(() => db.close())
@@ -99,6 +231,7 @@ test("T3 owns provider copies and only active human turns in the selected projec
     CREATE TABLE orchestration_v2_projection_turn_items(thread_id,run_id,turn_item_id,ordinal,type,status,updated_at,payload_json);
     CREATE TABLE orchestration_v2_projection_provider_threads(payload_json);
     INSERT INTO orchestration_v2_projection_provider_threads VALUES ('{"nativeThreadRef":{"nativeId":"native"}}');
+    INSERT INTO orchestration_v2_projection_provider_threads VALUES ('{"nativeThreadRef":{"nativeId":"second"}}');
     INSERT INTO orchestration_v2_projection_threads VALUES ('mcp:t','a','now',NULL,NULL,'{}');
   `)
   db.prepare("INSERT INTO projection_projects VALUES('a',?,NULL,NULL)").run(project)
@@ -112,7 +245,18 @@ test("T3 owns provider copies and only active human turns in the selected projec
     bot: { createdBy: "agent", text: "needle bot" },
     wake: { createdBy: "user", text: "needle wake", notification: true },
   })) db.prepare("INSERT INTO orchestration_v2_projection_messages VALUES(?,'mcp:t','run','user',?,1,0,?)").run(id, timestamp, JSON.stringify(input))
+  const tool = db.prepare("INSERT INTO orchestration_v2_projection_turn_items VALUES('mcp:t','run',?,?,'dynamic_tool','completed',1,?)")
+  for (let i = 0; i <= 25; i++)
+    tool.run(String(i), i, JSON.stringify({ toolName: i ? "mcp__drop__tool" + i : "unrecognized" }))
+  const prompts = []
+  scanT3(home, new Set([project]), (_, __, read) => read(prompt => prompts.push(prompt)), { search: true, dir: env.T3CODE_HOME })
+  assert.deepEqual(prompts.map(p => p.steps.length), [20, 20])
+  assert.equal(prompts[0].steps.at(-1).tool, "tool20")
   const query = { query: "needle" }
+  db.exec("UPDATE orchestration_v2_projection_messages SET streaming = 1 WHERE message_id='first'")
+  assert.deepEqual(search(query).matches.map(hit => hit.event), ["second"])
+  assert.equal(search({ query: "independent" }).matches[0].link, "claude:local")
+  db.exec("UPDATE orchestration_v2_projection_messages SET streaming = 0 WHERE message_id='first'")
   const { matches } = search(query)
   assert.deepEqual(matches.map(hit => hit.event), ["second", "first"])
   assert.equal(matches[0].link, "t3-thread://v2/env/mcp%3At")

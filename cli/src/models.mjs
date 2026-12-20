@@ -213,6 +213,35 @@ function buildCatalog(source, rules, config) {
   }
 }
 
+/** Returns the model report without locking or writing when `syncModels` would be a no-op; otherwise undefined. */
+export function cachedModelReport({ home, agentEnv = {}, store }, rules) {
+  if (!v.is(rulesSchema, rules)) return undefined
+  try {
+    const enabled = Object.values(rules).some(Boolean)
+    const { folder, file, path, cache, receipt, snapshot, legacy } = resolvePaths({ home, agentEnv, store })
+    const scopedEntry = stat(receipt)
+    const legacyEntry = !scopedEntry && stat(legacy)
+    if (!enabled) {
+      if (scopedEntry || legacyEntry || stat(snapshot)) return undefined
+      return result("off")
+    }
+    if (!folder?.isDirectory() || (scopedEntry && !scopedEntry.isFile()) || (legacyEntry && !legacyEntry.isFile()) || [file, path].some(name => {
+      const entry = stat(name)
+      return entry && !entry.isFile()
+    })) return undefined
+    const stamps = [fileStamp(file), fileStamp(path), fileStamp(cache), fileStamp(snapshot), fileStamp(receipt), fileStamp(legacy)]
+    const stampKey = `${stamps.map(s => s.stamp).join("|")}|${JSON.stringify(rules)}`
+    const cached = syncCache.get(`${store}\0${path}`)
+    if (cached && cached.key === stampKey) {
+      const age = Date.now() - cached.fetchedAt
+      if (age < 300_000 && age >= -5000) return structuredClone(cached.report)
+    }
+  } catch {
+    // Let syncModels report inaccessible paths under the revision lock.
+  }
+  return undefined
+}
+
 export function syncModels({ home, agentEnv = {}, store }, rules, prefetched) {
   const enabled = Object.values(rules).some(Boolean)
   const off = result("off")

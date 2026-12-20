@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { useCopy } from "vite-hub/ui"
 import { chats, chatPrompt, claudeConnector } from "~~/shared/chat"
 import AgentAccessSelect from "./AgentAccessSelect.vue"
 import type { Item, WorkspaceDetail } from "../../../shared/workspace"

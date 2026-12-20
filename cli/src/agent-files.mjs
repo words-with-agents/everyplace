@@ -200,13 +200,17 @@ function holdMeta(stat, hasBlock, blockHash, ours) {
   if (hasBlock && blockHash !== ours) return "edited"
 }
 
+// A size limit can cut through a secret. Screen the whole file before caching any prefix.
+function sharedText(text) {
+  if (containsSecret(text)) return { withheld: true }
+  return { cut: text.slice(0, MAX_SHARED), fullLen: text.length }
+}
+
 function readSharedCache(file, stat, cache, maxEntries) {
   const { stamp, settled } = stampOf(stat)
   const hit = cache.get(file)
   if (hit && hit.stamp === stamp) return hit
-  const text = readFileSync(file, "utf8")
-  const cut = text.slice(0, MAX_SHARED)
-  const entry = { stamp, cut, fullLen: text.length, withheld: containsSecret(cut) }
+  const entry = { stamp, ...sharedText(readFileSync(file, "utf8")) }
   if (settled) {
     if (cache.size >= maxEntries) cache.clear()
     cache.set(file, entry)
@@ -229,13 +233,9 @@ export function agentFiles({ home, env, share = false, managed = {} }) {
   const shareEntry = (readEntry) => {
     if (!budget) return {}
     const { cut, fullLen, withheld } = readEntry()
-    if (budget >= cut.length) {
-      if (withheld) return { withheld: true }
-      budget -= cut.length
-      return { text: cut, truncated: cut.length < fullLen || undefined }
-    }
+    if (withheld) return { withheld: true }
     const slice = cut.slice(0, budget)
-    if (containsSecret(slice)) return { withheld: true }
+    if (slice.length < fullLen && containsSecret(slice)) return { withheld: true }
     budget -= slice.length
     return { text: slice, truncated: slice.length < fullLen || undefined }
   }
@@ -275,10 +275,7 @@ function instructionsOf(at, home, managed, shareEntry) {
       lines: lineCount(text),
       hasBlock: !!found,
       blockHash: found ? hash(found) : undefined,
-      shared: shareEntry ? (() => {
-        const cut = text.slice(0, MAX_SHARED)
-        return { cut, fullLen: text.length, withheld: containsSecret(cut) }
-      })() : undefined,
+      shared: shareEntry ? sharedText(text) : undefined,
     }
     if (settled) {
       if (instructionCache.size >= MAX_CACHE_ENTRIES) instructionCache.clear()
@@ -297,11 +294,7 @@ function instructionsOf(at, home, managed, shareEntry) {
       lines: info.lines,
       everyplace: info.hasBlock,
       ...(shareEntry && shareEntry(() => {
-        if (!info.shared) {
-          const text = readFileSync(file, "utf8")
-          const cut = text.slice(0, MAX_SHARED)
-          info.shared = { cut, fullLen: text.length, withheld: containsSecret(cut) }
-        }
+        info.shared ??= sharedText(readFileSync(file, "utf8"))
         return info.shared
       })),
     },
@@ -315,13 +308,23 @@ function memoryOf(at, home, shareEntry) {
   const memory = {
     path: cell.dirs.map(dir => tilde(home, dir)).join(", "),
     inInstructions: cell.inInstructions,
-    folders: folders.length,
+    folders: 0,
     files: 0,
     bytes: 0,
     ...(shareEntry && { indexes: [] }),
   }
   for (const { dir, project } of folders) {
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    let entries
+    try {
+      entries = readdirSync(dir, { withFileTypes: true })
+    } catch (error) {
+      // Removing a project's memory folder doesn't change the projects directory's timestamp.
+      if (error.code !== "ENOENT") throw error
+      for (const pattern of cell.dirs) memoryDirsCache.delete(pattern)
+      continue
+    }
+    memory.folders++
+    for (const entry of entries) {
       if (!entry.isFile()) continue
       memory.files++
       memory.bytes += lstatSync(join(dir, entry.name)).size

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { createHash } from "node:crypto"
 import test from "node:test"
 import { applyContext, contextBudget, prepareContext } from "@everyplace/ai-context"
 
@@ -44,6 +45,18 @@ test("background work is conditional and cancellable, and leaves original messag
   for (const key of Object.keys(identity)) assert.throws(() => applyContext({ ...state, [key]: "new" }, prepared), /stale/)
   assert.throws(() => applyContext({ ...state, messages: state.messages.slice(1) }, prepared), /stale/)
   assert.throws(() => applyContext({ ...state, prompt: "a".repeat(14000) }, prepared), /exceeds/)
+})
+
+test("saved revisions still match the JSON of the whole conversation", async () => {
+  const snapshot = { ...state, messages: [
+    { role: "user", text: "¿Listo?\n\"💬\"" },
+    { role: "assistant", text: "\\done" },
+  ] }
+  const turns = snapshot.messages.map(({ role, text }) => [role, text])
+  const json = JSON.stringify([state.provider, state.model, state.sessionId, state.nativeId, turns])
+  const saved = { revision: createHash("sha256").update(json).digest("hex"), text: "ready" }
+  assert.equal(applyContext(snapshot, saved), "ready")
+  assert.deepEqual(await prepareContext(snapshot, () => "ready"), saved)
 })
 
 test("UTF-8 limits apply both when preparing and when consuming cached text", async () => {

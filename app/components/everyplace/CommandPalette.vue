@@ -2,7 +2,6 @@
 // The one search of the signed-in app: pages, computers, library items and catalog apps of the current profile.
 import { Command, CommandGroup, CommandGroupLabel, CommandInput, CommandItem, CommandList, createCommandController } from "@ui-sdk/vue/command"
 import { Dialog, DialogBackdrop, DialogContent, DialogDescription, DialogTitle } from "@ui-sdk/vue/dialog"
-import { Empty } from "vite-hub/ui"
 import LoadError from "./LoadError.vue"
 import type { View } from "../../../shared/workspace-routes"
 import { skillFields } from "../../../shared/skill-fields"
@@ -189,9 +188,9 @@ async function restoreFocusAndSelect() {
           @retry="retryCatalog"
         />
         <p v-else-if="searchingApps && catalogStatus === 'pending'" role="status" class="px-4 py-3 text-sm text-muted">Loading apps…</p>
-        <Empty v-else-if="!groups.length" size="sm" title="No matches" description="Try a shorter name or check the spelling.">
+        <UiEmpty v-else-if="!groups.length" size="sm" title="No matches" description="Try a shorter name or check the spelling.">
           <template #icon><UiIcon name="i-lucide-search-x" /></template>
-        </Empty>
+        </UiEmpty>
         <CommandList v-show="groups.length" class="min-h-0 overflow-y-auto overscroll-contain p-2">
           <CommandGroup v-for="group in groups" :key="group.title">
             <CommandGroupLabel class="px-2 pt-2 pb-1 text-xs font-medium text-dimmed">{{ group.title }}</CommandGroupLabel>

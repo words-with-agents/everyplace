@@ -1,9 +1,12 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
 import { UnsupportedFeatureError, type Payload } from "../src/contract.ts"
+import { readMessagesStream, writeMessagesStream } from "../src/messages.ts"
 import {
   fromMessagesRequest, fromMessagesResponse, fromMessagesStream, toMessagesRequest, toMessagesResponse, toMessagesStream,
 } from "../src/pi/index.ts"
+import { PartialArguments } from "../src/pi/shared.ts"
+import { translateStream } from "../src/translate.ts"
 import type {
   PiAssistantMessage, PiRequest, PiStreamEvent, PiUsage,
 } from "../src/pi.ts"
@@ -553,4 +556,53 @@ describe("fromMessagesStream", () => {
 it("never replays a Pi tool call marked with invalid arguments", () => {
   const block = { type: "toolCall" as const, id: "bad", name: "test", arguments: {}, argumentsError: "invalid" }
   assert.throws(() => toMessagesResponse(assistant([block])), unsupported("content.0.argumentsError"))
+})
+
+describe("incremental partial arguments and batched Pi streams", () => {
+  it("parses incremental deltas across escapes, cuts and caches unchanged reads", async () => {
+    const parser = new PartialArguments()
+    assert.deepEqual(parser.parse(), {})
+    parser.push("{\"p\":\"a\\")
+    assert.deepEqual(parser.parse(), { p: "a" })
+    parser.push("\"b\",\"n\":")
+    assert.deepEqual(parser.parse(), { p: "a\"b" })
+    const cached = parser.parse()
+    assert.equal(parser.parse(), cached)
+    parser.push(" ")
+    assert.deepEqual(parser.parse(), { p: "a\"b" })
+    parser.push("42,\"k")
+    assert.deepEqual(parser.parse(), { p: "a\"b", n: 42 })
+    parser.push("\":[1,2]}")
+    assert.deepEqual(parser.parse(), { p: "a\"b", n: 42, k: [1, 2] })
+
+    const large = JSON.stringify({ path: "/tmp/out.ts", body: "a".repeat(50_000) })
+    const step = Math.ceil(large.length / 1000)
+    const events: Payload[] = [
+      messagesEvents()[0]!,
+      { type: "content_block_start", index: 0, content_block: { type: "tool_use", id: "c1", name: "write", input: {} } },
+    ]
+    for (let i = 0; i < large.length; i += step) {
+      events.push({ type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: large.slice(i, i + step) } })
+    }
+    events.push(
+      { type: "content_block_stop", index: 0 },
+      { type: "message_delta", delta: { stop_reason: "tool_use", stop_sequence: null }, usage: { output_tokens: 100 } },
+      { type: "message_stop" },
+    )
+    const out = await collect(fromMessagesStream(from(events)))
+    const end = out.find(event => event.type === "toolcall_end")!.toolCall as Payload
+    assert.deepEqual(end.arguments, { path: "/tmp/out.ts", body: "a".repeat(50_000) })
+    assert.equal(Object.getOwnPropertyDescriptor(end, "arguments")?.get, undefined)
+  })
+
+  it("stops reading batched SSE chunks once a terminal event arrives", async () => {
+    const input = 'event: message_start\ndata: {"message":{"id":"msg_1"}}\n\nevent: message_stop\ndata: {}\n\ndata: invalid\n\n'
+    const piEvents = translateStream("messages", "pi", readMessagesStream(new Response(input).body!))
+    const events = translateStream("pi", "messages", piEvents)
+    const reader = writeMessagesStream(events).getReader()
+    const first = new TextDecoder().decode((await reader.read()).value)
+    assert.match(first, /event: message_start/)
+    assert.match(first, /event: message_stop/)
+    assert.equal((await reader.read()).done, true)
+  })
 })
