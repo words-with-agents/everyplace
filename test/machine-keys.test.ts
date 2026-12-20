@@ -30,6 +30,12 @@ test("pairing mints a user-owned api key that resolves the computer", async () =
   assert.equal((await machineFromToken(db, keys, auth)).id, machineId)
 })
 
+test("a different valid key cannot impersonate a computer through matching metadata", async () => {
+  const { db, keys, machineId, workspaceId } = await paired()
+  const other = await keys.createApiKey({ body: { userId: "owner", prefix: "lo_", metadata: { machineId, workspaceId } } })
+  await assert.rejects(machineFromToken(db, keys, "Bearer " + other.key), { status: 401 })
+})
+
 test("a disabled, expired or removed key gets 401", async () => {
   for (const revoke of [
     (db: Db) => db.update(apikey).set({ enabled: false }),

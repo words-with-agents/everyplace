@@ -42,7 +42,7 @@ export interface MachineKeys {
     configId?: KeyConfig; userId: string; organizationId?: string; name?: string; prefix?: string; metadata: object
   } }): Promise<{ id: string; key: string }>
   verifyApiKey(input: { body: { key: string; configId?: KeyConfig } }): Promise<{
-    valid: boolean; key: { configId: string; referenceId: string; metadata?: unknown } | null
+    valid: boolean; key: { id: string; configId: string; referenceId: string; metadata?: unknown } | null
   }>
 }
 
@@ -58,7 +58,7 @@ export async function machineWhere(keys: MachineKeys, authorization: string | nu
   if (!token) throw new HTTPError({ status: 401, message: "Pair this computer first." })
   const { valid, key } = await keys.verifyApiKey({ body: { key: token, configId: "default" } })
   const machineId = valid ? (key?.metadata as Partial<MachineKeyMetadata> | null)?.machineId : undefined
-  if (machineId) return eq(everyplaceMachines.id, machineId)
+  if (machineId && key) return and(eq(everyplaceMachines.id, machineId), eq(everyplaceMachines.tokenHash, key.id))!
   // Remove once every `loadout_machines.token_hash` holds an API key id: only a token minted by the release before
   // the api-key plugin, after its migration ran, still has a hex SHA-256 there. A migrated row holds its key id, so
   // a revoked or expired key never matches here.

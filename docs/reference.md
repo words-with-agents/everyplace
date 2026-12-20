@@ -100,7 +100,7 @@ The repository includes Claude and Codex marketplace manifests and plugin source
 
 Open **Computers → Add computer**. Use Node.js 22.20 or newer. Choose **Skills only** if needed, then copy both commands. Run the first one on the new computer: it prints a page to open and shows a code. Check that the page shows the same code, choose the profile and approve.
 
-**Skills only** limits the server response to assigned skills and their supporting files, starting with the first sync. It excludes MCP connections, instructions, standalone scripts and model settings even with `--project`. Review the skills themselves for sensitive content. Activity sharing, usage sharing and separately authorized OAuth clients have independent permissions.
+**Skills only** limits the server response to assigned skills and their supporting files, starting with the first sync. It excludes MCP connections, instructions, standalone scripts and model settings even with `--project`. Review the skills themselves for sensitive content. Usage sharing and separately authorized OAuth clients have independent permissions.
 
 - Use `everyplace pair --skills-only`, choose **Skills only** on the approval page, or run `everyplace sync --skills-only` on an existing computer. A skills-only approval holds even if the CLI omits the flag. Future syncs and background services keep the restriction. Check the last applied mode with `everyplace status`.
 - Change the mode in **Computers → Settings → Skills only**. On the next sync Everyplace removes unchanged managed files and links for excluded items. Local edits, backups and manually configured servers remain. Previously applied agent preferences stay in place but no longer receive updates. Turning the setting off resumes the previous assignments and sends profile connection URLs again.
@@ -222,6 +222,8 @@ The frame posts `{ type: "everyplace:link-embed", state, height }` to the allowe
 
 ### Reach this computer through a tunnel
 
+If the watcher already hosts the link, stop the foreground watcher or uninstall its background service first. Start `everyplace link serve --tunnel quick` and leave it running, then restart the watcher or reinstall the service. The watcher leaves the existing host in charge of activity.
+
 Loopback and Tailscale keep the traffic between the device and this computer. To reach it from anywhere, add `--tunnel quick` or `--tunnel managed` to `serve`. Serve then opens a second listener and publishes it through Cloudflare. If the tunnel fails, serve keeps running without it.
 
 Everyplace's servers never create a tunnel for you, and no tunnel runs on anyone else's Cloudflare account. You have three routes:
@@ -270,19 +272,17 @@ Everything lives in the `drop` folder of the Everyplace data folder. `listener.j
 
 ## Share agent activity
 
-Activity sharing is off by default. Select a computer and copy the command under **Settings → Share activity** to that computer. It checks the profile and server before uploading. You can also check `everyplace status` and run `everyplace sync --share-activity` with the saved pairing. Neither command starts a library sync or changes managed links. For ongoing updates, keep running sync with the current CLI and your existing options, such as `--watch --project .`.
+Sessions are never uploaded. Paired computers and browsers read them live over `everyplace link`, so a computer's sessions show only while it is online and linked. `everyplace sync --watch` hosts that link by default, so the installed service needs no extra flag. If `everyplace link serve` already runs, sync leaves it alone. If the link cannot start (Tailscale down, port taken), sync logs one line and keeps syncing. `everyplace status` shows `Session link: on` or `off`.
 
-Sharing stays on for this pairing across future syncs. Run `everyplace sync --no-share-activity` to stop sharing and delete this computer’s shared sessions and questions. This leaves local logs and shared usage totals intact.
+One switch controls it: `everyplace link off` stops serving sessions and `everyplace link on` resumes. Local logs and shared usage totals are not affected.
 
-Sharing covers sessions active in the last 30 days across all projects in the current OS account, including activity before pairing. The CLI sends a hashed session ID, agent, start and last activity times, status and available Git project names. Project names can reveal private work. Prompts, transcripts, tool arguments and full paths stay local.
-
-The 30-day window controls what you can see, not when rows are deleted. Later uploads clean up expired rows in batches. If uploads stop, expired sessions and questions may stay on the server until you clear sharing or remove the computer.
+Devices see sessions active in the last 30 days across all projects in the current OS account, including activity before pairing: agent, start and last activity times, status and available Git project names. Project names can reveal private work. Prompts, transcripts, tool arguments and full paths stay local.
 
 Select a computer or **All computers** and open **Sessions** to search and filter by agent or status. The 7-day and 30-day views group sessions by the UTC date of their last activity. **Running** changes to **Idle** after two minutes without an update.
 
 ### Ask for a choice
 
-With activity sharing on, an agent can explicitly send a question and its choices to the paired profile.
+An agent can explicitly ask a question with choices. It is stored on this computer and shown to paired devices over the link while `sync --watch` or `link serve` runs.
 
 ```sh
 everyplace ask "Which tests should I run?" --choice "Unit tests" --choice "All tests" --timeout 120
@@ -358,7 +358,9 @@ Copy the sign-in command from **Library → Teleproxy** and run it in a private 
 
 With the [native pool](../packages/teleproxy/README.md), set `TELEPROXY_POOL_DIR` to the private account directory in that terminal. Enter an alias you can share with the profile. The installed provider CLI opens sign-in. Use `everyplace teleproxy status` to list accounts on the primary.
 
-Run `everyplace teleproxy claude` for automatic account rotation. In T3 Code, run `everyplace teleproxy claude --launcher` and use the printed path as one Claude Code executable on the primary. New sessions prefer available Claude accounts closest to reset and rotate on ties. A conversation stays on its current Claude account while it has quota. With Claude Code 2.1.302 or newer, the standard interactive launcher and live Agent SDK queries can automatically finish an unanswered turn on another available Claude account when quota runs out. The session keeps its local transcript. After a tool call, the launcher leaves the decision to resume to you. Only pool accounts that may see the same conversation history. To pin an account, run `everyplace teleproxy claude <alias>`. Claude quota reports use the last interactive status line reading. A headless session may show no reading.
+Run `everyplace teleproxy claude` for automatic account rotation. In T3 Code, run `everyplace teleproxy claude --launcher` and use the printed path as one Claude Code executable on the primary. New sessions prefer available Claude accounts closest to reset and rotate on ties. A conversation stays on its current Claude account while it has quota. With Claude Code 2.1.302 or newer, the standard interactive launcher and live Agent SDK queries can automatically finish an unanswered turn on another available Claude account when quota runs out. The session keeps its local transcript. After a tool call, the launcher leaves the decision to resume to you. Only pool accounts that may see the same conversation history. To pin an account for one command, run `everyplace teleproxy claude <alias>`. Claude quota reports use the last interactive status line reading. A headless session may show no reading.
+
+To make every new session on a computer use one account, choose it under Settings in Everyplace or run `everyplace accounts use claude <alias>`. Sign an account in on that computer first with `everyplace accounts login claude <alias>`, which needs no Teleproxy service, and sign it out with `everyplace accounts logout claude <alias>`. Run `everyplace accounts use claude auto` to rotate again. The launcher then goes straight to that account, so the Teleproxy service does not need to run. A fixed account turns off rotation, quota handoff and the model fallback rule on that computer. When it runs out of quota, its sessions stop until you pick another account or Auto. Sessions already running keep their account, and the choice reaches the computer with its next sync.
 
 With CLIProxyAPI, the local OAuth panel is at `http://127.0.0.1:8317/management.html#/oauth`. The proxy must have a management key configured, but Everyplace does not need a key file for the panel handoff. Repeat for each account. For a remote machine, forward the proxy's loopback port 8317 over SSH to reach the panel. This does not forward the provider callback port. If the browser's loopback redirect fails to load, submit the full callback URL only in the same proxy panel.
 
@@ -502,7 +504,7 @@ To review usage locally, run this command from the [development checkout](#devel
 node cli/bin/everyplace.mjs usage
 ```
 
-In the examples below, substitute `node cli/bin/everyplace.mjs` for `everyplace` when running from the checkout. `everyplace usage` works offline without pairing. It reads Claude Code project logs and active and archived Codex rollouts across **all projects** in the current OS account. It imports the available history on first use and keeps it indefinitely. The database grows with use. An upgrade from the 30-day collector rescans available logs once. Deleted source files cannot restore previously discarded events. Sync reads these logs only when you share usage or agent activity.
+In the examples below, substitute `node cli/bin/everyplace.mjs` for `everyplace` when running from the checkout. `everyplace usage` works offline without pairing. It reads Claude Code project logs and active and archived Codex rollouts across **all projects** in the current OS account. It imports the available history on first use and keeps it indefinitely. The database grows with use. An upgrade from the 30-day collector rescans available logs once. Deleted source files cannot restore previously discarded events. Sync reads these logs when you share usage or serve sessions over link.
 
 With the npm package, use `npx --yes everyplace usage` to review locally or `npx --yes everyplace sync --watch --share-usage` to keep sharing from a paired computer.
 

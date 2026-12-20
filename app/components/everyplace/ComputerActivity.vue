@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { answerActivity, type LinkedSession } from "../../utils/link-activity"
 import type { ComputerSession } from "../../../shared/computer-activity"
 import { shortDay, utcDay, windowDays, type UsageRange } from "../../../shared/usage-view"
 import type { Machine, WorkspaceDetail } from "../Workspace.vue"
@@ -11,7 +12,7 @@ import ComputerHistory from "./ComputerHistory.vue"
 const props = defineProps<{
   workspace: WorkspaceDetail
   machine: Machine | null
-  sessions: ComputerSession[]
+  sessions: LinkedSession[]
   tab: "overview" | "sessions" | "capacity"
   needsInput: boolean
 }>()
@@ -94,14 +95,13 @@ function history(date = "", source = "", project = "") {
   query.value = project
   emit("sessions")
 }
+const { request } = useLinkMachines()
 const sending = ref(false)
-async function reply(row: ComputerSession, answer: string) {
+async function reply(row: LinkedSession, answer: string) {
   if (sending.value) return
   sending.value = true
   try {
-    await $fetch(`/api/workspaces/${props.workspace.id}/activity`, {
-      method: "POST", body: { machineId: row.machineId, id: row.id, answer },
-    })
+    await answerActivity(request, row, answer)
     toast.add({ title: "Reply sent" })
     selected.value = ""
   } catch {
@@ -209,7 +209,7 @@ async function reply(row: ComputerSession, answer: string) {
       <div v-if="!visible.length" class="my-5 text-sm text-muted">
         <template v-if="needsInput">{{ query || agent ? "No questions match these filters." : "No agents need input." }}</template>
         <template v-else-if="!rows.length">
-          No sessions shared.
+          No linked sessions.
           <ComputerActivitySharing :workspace="workspace" class="mt-2" />
         </template>
         <template v-else>{{ tab === "overview" ? "No agents running." : "No sessions match these filters." }}</template>
@@ -236,9 +236,10 @@ async function reply(row: ComputerSession, answer: string) {
         </dl>
         <div v-if="detail.question" class="mt-6 grid gap-2">
           <h3 v-if="detail.question.text !== modalTitle" class="text-sm font-medium wrap-anywhere">{{ detail.question.text }}</h3>
+          <p v-if="!detail.canSend">Pair with <code>everyplace link pair --send</code> to answer.</p>
           <UiButton
             v-for="choice in detail.question.choices" :key="choice" :label="choice" variant="outline"
-            class="h-auto min-h-9 py-2 wrap-anywhere whitespace-normal" :disabled="sending || detail.question.expiresAt <= now.getTime()"
+            class="h-auto min-h-9 py-2 wrap-anywhere whitespace-normal" :disabled="!detail.canSend || sending || detail.question.expiresAt <= now.getTime()"
             @click="reply(detail, choice)"
           />
         </div>

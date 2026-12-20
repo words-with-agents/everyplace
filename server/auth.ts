@@ -139,7 +139,7 @@ export default defineAuth(({ env, requestOrigin }) => {
   const origin = useRuntimeConfig().everyplaceHosted && !isHostedOrigin(requestOrigin) ? HOSTED_ORIGIN : requestOrigin
   const { databaseHooks, policy, plugins } = authParts(origin, env.everyplace.members.unseal())
   return {
-    disabledPaths: [...serverOnlyOAuthOptions.disabledPaths, ...organizationPaths, "/device/token"],
+    disabledPaths: [...serverOnlyOAuthOptions.disabledPaths, ...organizationPaths, "/device/token", "/api-key/create", "/api-key/update"],
     appName: "Everyplace",
     baseURL: origin,
     database,
