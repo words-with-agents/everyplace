@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { readFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
@@ -29,6 +29,17 @@ function readOptional(file) {
   }
 }
 
+function savePrivate(file, data) {
+  const tmp = file + "." + randomUUID()
+  try {
+    writeFileSync(tmp, data, { mode: 0o600, flag: "wx" })
+    renameSync(tmp, file)
+  } catch (error) {
+    rmSync(tmp, { force: true })
+    throw error
+  }
+}
+
 const readKey = /^epq_[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i
 const empty = { status: "disconnected", server: HOSTED_ORIGIN, accounts: [], updatedAt: null }
 
@@ -55,8 +66,7 @@ export async function createReader({ file, storage, parse, changed, revalidated 
     const label = v.parse(alias, value)
     if (label) next[id] = label
     else delete next[id]
-    writeFileSync(aliasFile + ".new", JSON.stringify(next), { mode: 0o600 })
-    renameSync(aliasFile + ".new", aliasFile)
+    savePrivate(aliasFile, JSON.stringify(next))
     aliases = next
     update(state)
   }
@@ -156,7 +166,7 @@ export async function createReader({ file, storage, parse, changed, revalidated 
         if (!await unlocked()) throw new Error()
         const encrypted = await storage.encryptStringAsync(JSON.stringify({ server, key }))
         if (request !== controller) return state
-        writeFileSync(file, encrypted, { mode: 0o600 })
+        savePrivate(file, encrypted)
         credentials = { server, key }
         loadAliases()
       }
