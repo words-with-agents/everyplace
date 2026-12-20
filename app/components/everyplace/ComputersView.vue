@@ -83,7 +83,7 @@ function showJobs() {
 }
 defineExpose({ pair, showJobs })
 
-const { sessions, links, loaded, answer } = useComputerSessions(() => props.workspace.machines.map(m => m.id))
+const { sessions, links, loaded, answer, canSend } = useComputerSessions(() => props.workspace.machines.map(m => m.id))
 const list = computed(() => ({ workspace: props.workspace, sessions: sessions.value, selected: machine.value?.id ?? null, needsInput: needsInput.value }))
 </script>
 
@@ -132,6 +132,7 @@ const list = computed(() => ({ workspace: props.workspace, sessions: sessions.va
           <ComputerSync v-else-if="tab === 'sync'" :workspace="workspace" :machine="machine" @refresh="refresh()" @machine="select" />
           <template v-else-if="tab === 'settings'">
             <ComputerSettings
+              :links="links"
               v-if="machine" :key="machine.id" :workspace="workspace" :machine="machine" :refresh="refresh"
               @edit="editing = true" @pair="pair($event, machine.name)"
             />
@@ -158,7 +159,7 @@ const list = computed(() => ({ workspace: props.workspace, sessions: sessions.va
             </div>
             <p v-if="!loaded && tab !== 'capacity'" role="status" class="text-sm text-muted">Loading activity…</p>
             <ComputerActivity
-              v-else :key="machine?.id" :workspace="workspace" :machine="machine" :sessions="sessions" :links="links" :answer="answer"
+              v-else :key="machine?.id" :workspace="workspace" :machine="machine" :sessions="sessions" :links="links" :answer="answer" :can-send="canSend"
               :tab="tab" :needs-input="needsInput" @machine="select" @sessions="tab = 'sessions'; needsInput = false" @capacity="tab = 'capacity'"
             />
             <JobMap v-if="tab === 'overview'" class="mt-8" :machines="machine ? [machine] : workspace.machines" />
