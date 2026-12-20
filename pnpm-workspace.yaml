@@ -80,7 +80,8 @@ overrides:
   "@vite-hub/presets": 0.15.0
   "@vite-hub/queue": 0.15.0
   "@vite-hub/rate-limit": 0.15.0
-  "@vite-hub/realtime": 0.15.0
+  "vite-hub>@vite-hub/realtime": 0.15.0
+  "@vite-hub/comments>@vite-hub/realtime": 0.15.0
   "@vite-hub/runtime": 0.15.0
   "@vite-hub/sandbox": 0.15.0
   "@vite-hub/schedule": 0.15.0
@@ -105,3 +106,9 @@ allowBuilds:
   unrs-resolver: false
   vue-demi: false
   workerd: true
+
+# Two fixes the link needs before a release has them: `resume(path, { from: "end" })`, which is
+# https://github.com/agntn/sessions/pull/319, and `files()` in the Claude and Codex sources listing
+# and stat-ing without blocking the event loop. Remove once @agntn/sessions releases both.
+patchedDependencies:
+  "@agntn/sessions@0.2.0": patches/@agntn__sessions@0.2.0.patch

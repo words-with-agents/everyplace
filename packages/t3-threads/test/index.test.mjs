@@ -1,9 +1,10 @@
 import assert from "node:assert/strict"
-import { mkdtempSync, rmSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { DatabaseSync } from "node:sqlite"
 import { test } from "node:test"
-import { hasT3, readT3 } from "@everyplace/t3-threads"
+import { hasT3, readT3, t3Database, threadRuns } from "@everyplace/t3-threads"
 import { parseThread, threadLink } from "@everyplace/t3-threads/links"
 
 test("scope and literal percent escapes survive a round trip", () => {
@@ -19,4 +20,28 @@ test("reads never create a missing T3 database", t => {
   t.after(() => rmSync(dir, { recursive: true }))
   assert.throws(() => readT3(dir, "SELECT 1"), { code: "ERR_SQLITE_ERROR" })
   assert.equal(hasT3(dir), false)
+})
+
+test("threadRuns counts a thread's runs and says whether one is active", t => {
+  const dir = mkdtempSync(join(tmpdir(), "t3-threads-"))
+  t.after(() => rmSync(dir, { recursive: true }))
+  assert.equal(threadRuns(dir, "idle"), null)
+  mkdirSync(join(dir, "userdata"))
+  const db = new DatabaseSync(t3Database(dir))
+  t.after(() => db.close())
+  db.exec("CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, deleted_at TEXT)")
+  assert.equal(threadRuns(dir, "idle"), null)
+  db.exec(`
+    CREATE TABLE orchestration_v2_projection_runs (run_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, status TEXT NOT NULL);
+    INSERT INTO orchestration_v2_projection_threads VALUES ('idle', NULL), ('new', NULL), ('active', NULL), ('deleted', '2026-12-16T10:00:00Z');
+    INSERT INTO orchestration_v2_projection_runs VALUES ('i1', 'idle', 'completed'), ('i2', 'idle', 'failed'), ('i3', 'idle', 'cancelled'), ('d1', 'deleted', 'running'), ('a1', 'active', 'completed')`)
+  assert.deepEqual(threadRuns(dir, "idle"), { exists: true, runs: 3, busy: false })
+  assert.deepEqual(threadRuns(dir, "new"), { exists: true, runs: 0, busy: false })
+  assert.deepEqual(threadRuns(dir, "deleted"), { exists: false, runs: 1, busy: true })
+  assert.deepEqual(threadRuns(dir, "missing"), { exists: false, runs: 0, busy: false })
+  for (const status of ["queued", "preparing", "starting", "running", "waiting"]) {
+    db.prepare("INSERT INTO orchestration_v2_projection_runs VALUES ('a2', 'active', ?)").run(status)
+    assert.deepEqual(threadRuns(dir, "active"), { exists: true, runs: 2, busy: true }, status)
+    db.exec("DELETE FROM orchestration_v2_projection_runs WHERE run_id = 'a2'")
+  }
 })

@@ -1,0 +1,33 @@
+# everyplace-connect
+
+Wake an agent on its owner's computer from a web app. The app records an event, the computer reads it from the app's feed, wakes the session the event names and reports back. Events carry ids only, never what someone wrote.
+
+- `everyplace-connect/protocol`: event kinds, ack and notice statuses, deadlines, header names and valibot schemas for the feed, an ack and a goodbye.
+- `everyplace-connect/app`: the app half. `createConnectApp({ store, authenticate, channel })` answers the feed, ack and goodbye requests with web-standard `Request` and `Response`, so it runs on Cloudflare Workers and Node.
+
+## The app half
+
+```ts
+import { createConnectApp, memoryStore } from "everyplace-connect/app"
+
+const connect = createConnectApp({
+  store: memoryStore(),
+  // The owner a request is signed in as, or the Response to answer with. `context` is what the route passed.
+  authenticate: async (request, context) => ownerOf(request, context) ?? new Response(null, { status: 401 }),
+})
+
+// GET /api/agent/feed, POST /api/agent/feed/ack, POST /api/agent/feed/bye
+export const routes = { feed: connect.feed, ack: connect.ack, bye: connect.bye }
+
+const { id } = (await connect.add({ owner, kind: "comment", dropId, version, messageId, session }))!
+```
+
+`add` makes the event's id unless you pass one, and returns null when nothing was added, such as for an id or a message that already has an event.
+
+A feed read waits up to 50 seconds for an event. With a `channel` (`notify`, `connections`, `room`, `close`), each new event pushes `{ type: "feed", id }` to the owner's open sockets, every feed answer names the room from `room(owner)` in the `agent-feed-room` header, and a read from an owner with an open socket no longer checks the store while it waits. `connections(owner)` is a count, as ViteHub Realtime's `room.connections()` gives it.
+
+Each event ends in a reply or a visible failure. Run `sweep(Date.now())` on a schedule: an event still `sent` 10 minutes after it was made becomes `failed`, and a woken turn that never reported `ended` within 2 hours becomes `ended`.
+
+A machine that may start sessions sends the names of up to 30 projects with each read (`project`, repeated), taken from its host's `projects()`. The store keeps them with the listener, and `projects(owner)` answers the names of every machine still listening, without duplicates, so a start form can offer them. A machine keeps its listener by reading at least once a minute, also while its socket is open, since the app forgets a listener 90 seconds after its last read. Names only: the machine drops a name with a slash, a backslash or a control character, and the app refuses one with a 400.
+
+`memoryStore()` is the reference for a database store: each `ConnectStore` method maps to one SQL statement.

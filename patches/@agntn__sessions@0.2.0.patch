@@ -1,0 +1,311 @@
+diff --git a/dist/_chunks/src.mjs b/dist/_chunks/src.mjs
+index 92be50af2fb58601a01253c052abae4dc8279796..e32feca96d6d74360bbd500a2c8f701e1f835701 100644
+--- a/dist/_chunks/src.mjs
++++ b/dist/_chunks/src.mjs
+@@ -1,7 +1,7 @@
+ import { SourcePathError, UnknownSourceError } from "./errors.mjs";
+ import { closeSync, createReadStream, existsSync, openSync, read, readFileSync, readSync, readdirSync, realpathSync, statSync } from "node:fs";
+ import { basename, dirname, join, posix, resolve, sep, win32 } from "node:path";
+-import { open, stat } from "node:fs/promises";
++import { open, readdir, stat } from "node:fs/promises";
+ import { homedir, userInfo } from "node:os";
+ import { pipeline } from "node:stream";
+ import { StringDecoder } from "node:string_decoder";
+@@ -81,9 +81,49 @@ function activeFiles(files, sessionOf, activeSince) {
+ function fileName(path) {
+ 	return path.slice(Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1);
+ }
+-function listedFiles(paths, sessionOf) {
+-	return paths.flatMap((path) => {
+-		const stats = statSync(path, { throwIfNoEntry: false });
++const FS_CONCURRENCY = 32;
++async function mapLimit(items, limit, run) {
++	const results = Array.from({ length: items.length });
++	let next = 0;
++	const worker = async () => {
++		while (next < items.length) {
++			const index = next++;
++			results[index] = await run(items[index]);
++		}
++	};
++	await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
++	return results;
++}
++function absent(error) {
++	if (error.code === "ENOENT" || error.code === "ENOTDIR") return void 0;
++	throw error;
++}
++async function walkFiles(dirs, keep) {
++	const files = [];
++	for (let level = dirs; level.length > 0;) {
++		const listed = await mapLimit(level, FS_CONCURRENCY, async (dir) => {
++			const entries = await readdir(dir, { withFileTypes: true }).catch(absent) ?? [];
++			const names = new Set(entries.map((entry) => entry.name));
++			const found = {
++				dirs: [],
++				files: []
++			};
++			for (const entry of entries) if (entry.isDirectory()) found.dirs.push(join(dir, entry.name));
++			else {
++				const kept = keep(entry.name, names);
++				if (kept) found.files.push([join(dir, entry.name), kept]);
++			}
++			return found;
++		});
++		for (const found of listed) files.push(...found.files);
++		level = listed.flatMap((found) => found.dirs);
++	}
++	return files;
++}
++async function listedFiles(paths, sessionOf) {
++	const all = await mapLimit(paths, FS_CONCURRENCY, (path) => stat(path).catch(absent));
++	return paths.flatMap((path, index) => {
++		const stats = all[index];
+ 		if (!stats?.isFile()) return [];
+ 		return [{
+ 			path,
+@@ -140,11 +180,17 @@ async function* jsonlLines(path, highWaterMark) {
+ 	}
+ }
+ const GUARD_BYTES = 64;
++const HEAD_BYTES$1 = 1 << 18;
++const CHUNK_BYTES = 65536;
+ const NEWLINE = 10;
+ const START = {
+ 	offset: 0,
+ 	guard: ""
+ };
++const END = {
++	...START,
++	state: "end"
++};
+ function digest(bytes) {
+ 	return createHash("sha256").update(bytes, "latin1").digest("base64url").slice(0, 22);
+ }
+@@ -170,6 +216,10 @@ function decodePosition(text) {
+ function isOffset(value) {
+ 	return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+ }
++function startsAtEnd(options) {
++	if (!options.position) return options.from === "end";
++	return decodePosition(options.position)?.state === END.state;
++}
+ var LineSplitter$1 = class {
+ 	chunk = Buffer.alloc(0);
+ 	at;
+@@ -243,8 +293,11 @@ var FileLines = class {
+ 		this.held = split.guard() === position.guard;
+ 		return this.held;
+ 	}
+-	async *lines() {
+-		const file = createReadStream(this.path, { start: this.split.at });
++	async *lines(last) {
++		const file = createReadStream(this.path, {
++			start: this.split.at,
++			end: last
++		});
+ 		const input = this.zstd() ? pipeline(file, createZstdDecompress(), () => {}) : file;
+ 		try {
+ 			for await (const chunk of input) {
+@@ -281,7 +334,54 @@ async function standing(path, position) {
+ 	if (!position || path.endsWith(".zst")) return position;
+ 	return (await stat(path)).size >= (position.size ?? 0) ? position : void 0;
+ }
+-async function resumeLines(path, options) {
++async function lastLine(path, floor) {
++	const file = await open(path);
++	try {
++		const { size } = await file.stat();
++		const chunk = Buffer.alloc(CHUNK_BYTES);
++		let offset = floor;
++		for (let from = size; from > floor && offset === floor;) {
++			const length = Math.min(chunk.length, from - floor);
++			from -= length;
++			const { bytesRead } = await file.read(chunk, 0, length, from);
++			const cut = chunk.subarray(0, bytesRead).lastIndexOf(NEWLINE);
++			if (cut !== -1) offset = from + cut + 1;
++		}
++		const length = Math.min(GUARD_BYTES, offset);
++		const { bytesRead } = await file.read(chunk, 0, length, offset - length);
++		return {
++			offset,
++			guard: digest(chunk.toString("latin1", 0, bytesRead)),
++			size
++		};
++	} finally {
++		await file.close();
++	}
++}
++async function seekLines(path, state) {
++	const zstd = path.endsWith(".zst");
++	const lines = new FileLines(path, START);
++	let head = 0;
++	for await (const line of lines.lines(zstd ? void 0 : HEAD_BYTES$1 - 1)) {
++		head += Buffer.byteLength(line) + 1;
++		if (head <= HEAD_BYTES$1) state.take(line);
++	}
++	const opening = lines.end();
++	const end = zstd ? opening : await lastLine(path, opening.offset);
++	if (head > HEAD_BYTES$1 || end.offset > opening.offset) state.skip?.();
++	return {
++		messages: [],
++		position: encodePosition({
++			...end,
++			state: state.save()
++		}),
++		restarted: false
++	};
++}
++function resumeLines(path, options) {
++	return startsAtEnd(options) ? seekLines(path, options.open(void 0)) : linesPast(path, options);
++}
++async function linesPast(path, options) {
+ 	const position = await standing(path, decodePosition(options.position));
+ 	const held = [];
+ 	const late = position && path.endsWith(".zst");
+@@ -309,16 +409,23 @@ function itemsGuard(items, offset) {
+ 	const covered = JSON.stringify(items.slice(0, offset));
+ 	return digest(Buffer.from(covered).toString("latin1"));
+ }
+-function resumeItems(items, position) {
++function resumeItems(items, options = {}) {
++	const { position } = options;
++	const end = startsAtEnd(options);
+ 	if (!items) return {
+ 		start: 0,
+ 		restarted: false,
+-		position: position ?? encodePosition(START)
++		position: position ?? encodePosition(end ? END : START)
+ 	};
+ 	const next = encodePosition({
+ 		offset: items.length,
+ 		guard: itemsGuard(items, items.length)
+ 	});
++	if (end) return {
++		start: items.length,
++		restarted: false,
++		position: next
++	};
+ 	const decoded = decodePosition(position);
+ 	if (!decoded) return {
+ 		start: 0,
+@@ -574,6 +681,7 @@ var ClaudeSource = class {
+ 		};
+ 		return resumeLines(path, {
+ 			position: options?.position,
++			from: options?.from,
+ 			onRecord: options?.onRecord,
+ 			open: (state, onRecord) => this.lines(file, {
+ 				onRecord,
+@@ -581,8 +689,9 @@ var ClaudeSource = class {
+ 			})
+ 		});
+ 	}
+-	files() {
+-		return Promise.resolve(listedFiles([...walkJsonl$2(this.projectsDir)], sessionIdFromPath$4));
++	async files() {
++		const files = await walkFiles([this.projectsDir], (name) => name.endsWith(".jsonl"));
++		return listedFiles(files.map(([path]) => path), sessionIdFromPath$4);
+ 	}
+ 	async *read(options) {
+ 		const files = [];
+@@ -823,6 +932,10 @@ var JsonlNormalizer = class {
+ 			mirrors: this.mirrors.save()
+ 		};
+ 	}
++	skip() {
++		this.model = {};
++		this.mirrors = new MirrorTracker();
++	}
+ 	eventMessage(entry, payload) {
+ 		if (payload.type !== "user_message") return void 0;
+ 		const text = scalarText(payload.message) ?? "";
+@@ -1035,6 +1148,7 @@ var CodexSource = class {
+ 		};
+ 		return {
+ 			take,
++			skip: () => normalizer.skip(),
+ 			save: () => normalizer.save()
+ 		};
+ 	}
+@@ -1047,7 +1161,7 @@ var CodexSource = class {
+ 	}
+ 	resumeJson(file, options) {
+ 		const rollout = legacyRollout(file);
+-		const { start, position, restarted } = resumeItems(rollout?.items, options?.position);
++		const { start, position, restarted } = resumeItems(rollout?.items, options);
+ 		return {
+ 			messages: rollout ? [...this.jsonMessages(file, {
+ 				rollout,
+@@ -1068,11 +1182,13 @@ var CodexSource = class {
+ 		const active = activeFiles(files, (file) => sessionIdFromPath$3(file.path), options?.activeSince);
+ 		return options?.cwd ? filesInDirectory$1(active, options.cwd) : active;
+ 	}
+-	files() {
+-		const walked = this.sessionsDirs.flatMap((dir) => [...walkSessions(dir)]);
+-		const formats = new Map(walked.map((file) => [file.path, file.format]));
++	async files() {
++		const formats = new Map(await walkFiles(this.sessionsDirs, (name, names) => {
++			if (name.endsWith(".jsonl") || name.endsWith(".jsonl.zst") && !names.has(name.slice(0, -4))) return "jsonl";
++			return name.endsWith(".json") ? "json" : void 0;
++		}));
+ 		const sessionOf = (path) => formats.get(path) === "json" ? legacySessionId(path) : sessionIdFromPath$3(path);
+-		return Promise.resolve(listedFiles([...formats.keys()], sessionOf));
++		return listedFiles([...formats.keys()], sessionOf);
+ 	}
+ 	async resume(path, options) {
+ 		const mtime = (await stat(path)).mtimeMs;
+@@ -1088,6 +1204,7 @@ var CodexSource = class {
+ 		};
+ 		return resumeLines(path, {
+ 			position: options?.position,
++			from: options?.from,
+ 			onRecord: options?.onRecord,
+ 			open: (state, onRecord) => this.lines(file, {
+ 				onRecord,
+@@ -1266,7 +1383,7 @@ var GeminiSource = class {
+ 	}
+ 	async resume(path, options) {
+ 		const entries = chatEntries(path);
+-		const { start, position, restarted } = resumeItems(entries, options?.position);
++		const { start, position, restarted } = resumeItems(entries, options);
+ 		const file = {
+ 			path,
+ 			mtime: (await stat(path)).mtimeMs,
+@@ -2571,6 +2688,7 @@ var PiSource = class {
+ 		};
+ 		return resumeLines(path, {
+ 			position: options?.position,
++			from: options?.from,
+ 			onRecord: options?.onRecord,
+ 			open: (state, onRecord) => this.lines(file, {
+ 				onRecord,
+@@ -3151,6 +3269,7 @@ var OpenClawSource = class {
+ 		};
+ 		return resumeLines(path, {
+ 			position: options?.position,
++			from: options?.from,
+ 			onRecord: options?.onRecord,
+ 			open: (state, onRecord) => this.lines(file, {
+ 				onRecord,
+diff --git a/dist/_chunks/tool-reader.d.mts b/dist/_chunks/tool-reader.d.mts
+index df52fd6e4f709058ac378fe59a2d001185725ce2..e816b7211cbff0a0658eda9cef272db06fe73f68 100644
+--- a/dist/_chunks/tool-reader.d.mts
++++ b/dist/_chunks/tool-reader.d.mts
+@@ -97,8 +97,15 @@ export interface SourceFile {
+ }
+ /** How {@link Source.resume} reads one session file. */
+ export interface SourceResumeOptions {
+-  /** The `position` an earlier read of this file returned; omit it to read from the top. */
++  /** The `position` an earlier read of this file returned; omit it to read from `from`. */
+   readonly position?: string;
++  /**
++   * Where a read without a `position` starts. `"end"` hands out nothing the file already holds,
++   * only the position past it, so a caller following a live session skips its history. A JSONL
++   * file is then parsed no further than its opening lines: what only a later line settled, like
++   * the model of a Codex turn, stays absent until a new line says it again.
++   */
++  readonly from?: "start" | "end";
+   /** As {@link SourceReadOptions.onRecord}, for the records past the position. */
+   readonly onRecord?: (record: SourceRecord) => void;
+ }

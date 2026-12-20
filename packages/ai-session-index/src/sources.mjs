@@ -45,13 +45,13 @@ function transcript(home, source, path, stat, projects, record, search) {
         if (!session) {
           session = p.id
           cwd = p.cwd
-          reader.parse(text, state, context)
+          reader.parseRecord(row, state, context)
         }
         return
       }
       if (event?.type === "task_started") {
         if (state.copying && typeof p.started_at !== "number") return
-        reader.parse(text, state, context)
+        reader.parseRecord(row, state, context)
       }
       if (state.copying || row.metadata?.inherited_user_message) return
       if (row.type === "turn_context" && p.cwd && p.cwd !== cwd) {
@@ -85,10 +85,10 @@ function transcript(home, source, path, stat, projects, record, search) {
       return turn
     }
     if (row.type === "user" || (row.type === "response_item" && p.role === "user") || event?.type === "user_message") {
-      const line = event ? JSON.stringify({ ...row, type: "response_item", payload: {
+      const entry = event ? { ...row, type: "response_item", payload: {
         type: "message", role: "user", content: [{ type: "input_text", text: p.message }],
-      } }) : text
-      const message = reader.parse(line, state, context)[0]?.message
+      } } : row
+      const message = reader.parseRecord(entry, state, context)[0]?.message
       if (message?.by === "user" && message.kind === "prompt") {
         if (claude || (search && turn?.prompt && turn.prompt !== message.text)) flush()
         currentTurn(row.uuid).prompt ??= message.text

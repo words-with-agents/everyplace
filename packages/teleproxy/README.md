@@ -64,7 +64,7 @@ export TELEPROXY_POOL_DIR="$HOME/.local/share/everyplace/accounts"
 everyplace teleproxy login claude studio
 ```
 
-`service install` runs the pool and [T3 recovery](t3-recovery.md) from the installed Everyplace CLI, as systemd user units on Linux and launchd agents on macOS. Update the CLI and run it again to move both to the new version. It writes `~/.config/everyplace/teleproxy-pool.env` once, with a new client token, and leaves an existing file alone. It also refreshes the launcher. Use `--dry-run` to read the files first, `service status` to check them and `service uninstall` to remove them. Recovery does nothing on a computer without T3.
+`service install` runs the pool and [T3 recovery](t3-recovery.md) from the installed Everyplace CLI, as systemd user units on Linux and launchd agents on macOS. Update the CLI and run it again to move both to the new version. It writes `~/.config/everyplace/teleproxy-pool.env` once, with a new client token, and leaves an existing file alone. With an existing file, the pool and the launcher stay in the folder its `TELEPROXY_POOL_DIR` names. It also refreshes the launcher. Use `--dry-run` to read the files first, `service status` to check them and `service uninstall` to remove them. Recovery does nothing on a computer without T3.
 
 While `everyplace sync --watch` runs, the computer follows the fallback rule saved for the primary and reports the aliases of its Claude accounts. Library → Teleproxy names the computers that lack an account the primary has.
 
@@ -100,6 +100,8 @@ node dist/src/cli.js status
 Sign-in runs the installed Codex CLI in an isolated home. Choose a unique, non-sensitive name using lowercase letters, digits, underscores or hyphens. Status shows the local ID, account name, remaining limits and renewal times in Unix milliseconds. Use `node dist/src/cli.js logout <id>` to remove one session from this pool. This removes its local grant, leaves other logins alone and does not revoke access at the provider. Use the provider's account settings for revocation.
 
 For automatic renewal set `TELEPROXY_CODEX_CLIENT_ID` to the registered OAuth client ID that issued the grant. Without a matching client ID, sign in again when the session expires. Never run two refresh owners for the same grant.
+
+After a confirmed Codex cancellation, stop the pool and set `cancelledSubscriptionEndsAt` in the private `codex-*.json` account file to the provider’s access end time in ISO 8601 format (for example, `2030-01-15T00:00:00Z`). Restart the pool to prioritize that deadline. Remove the field if you renew. The `expired` field tracks OAuth token expiry only.
 
 For a migration test, use `TELEPROXY_POOL_READ_ONLY=1` with an owner-only directory of existing `codex-*.json` subscription files. The process needs permission to create its control socket. It reads the current access grants once and disables refresh, logout, reset and automatic messages. Use a separate directory for new sign-ins. Before transferring ownership, stop the previous refresh owner and its weekly scheduler. After a successful refresh, only the updated records hold the current grants. Preserve them on rollback.
 

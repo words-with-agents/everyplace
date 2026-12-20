@@ -1,5 +1,8 @@
+import type { BetterAuthOptions } from "better-auth"
 import { mcpOAuth } from "vite-hub/auth/mcp"
 import { passkey } from "@better-auth/passkey"
+import { deviceAuthorization } from "better-auth/plugins"
+import { machineKeys } from "./utils/machine-keys"
 import { drizzleAdapter } from "better-auth/adapters/drizzle"
 import { APIError } from "better-auth/api"
 import { eq } from "drizzle-orm"
@@ -8,9 +11,10 @@ import { defineAuth } from "vite-hub/auth"
 import { useRuntimeConfig } from "nuxt/server"
 import { db, schema } from "vite-hub/database"
 import { user as users } from "./databases/default/auth"
-import { authProviders, isMember, memberPolicy } from "./utils/access"
+import { authProviders, isAllowedMember, memberPolicy, parseMembers } from "./utils/access"
 import { serverOnlyOAuthOptions } from "./utils/oauth-options"
 import { HOSTED_ORIGIN, isHostedOrigin } from "../shared/origin"
+import { DEVICE_CLIENT_ID, DEVICE_CODE_TTL, DEVICE_PATH, DEVICE_POLL_INTERVAL } from "../shared/device-pairing"
 
 /** What the sign-up form sends with a passkey-first sign-up, as the passkey plugin's `context` string. */
 const PasskeySignup = v.pipe(
@@ -36,6 +40,87 @@ async function assertEmailFree(email: string) {
     })
 }
 
+/*
+ * ViteHub Auth runs the Definition callback on each request and reuses a Better Auth instance only when the callback
+ * returns the same adapter, hooks and plugins as before. So the adapter is created once, and the hooks, access policy
+ * and plugins once per origin and member list. The origin comes from the request, so the list of them has a limit.
+ */
+const database = drizzleAdapter(db, { provider: "sqlite", schema })
+const MAX_MEMOIZED_ORIGINS = 16
+
+function buildAuthParts(origin: string, membersList: string) {
+  const allowed = parseMembers(membersList)
+  const passkeySignup = allowed.size === 0
+  return {
+    databaseHooks: {
+      user: {
+        create: { before: async (person) => (isAllowedMember(person, allowed) ? { data: person } : false) },
+      },
+    } satisfies BetterAuthOptions["databaseHooks"],
+    policy: memberPolicy(allowed),
+    plugins: [
+      ...mcpOAuth({ resource: `${origin}/mcp`, loginPage: "/oauth" }),
+      machineKeys(),
+      // `everyplace pair` asks for a code here and a person approves it at /device. The CLI never takes the plugin's
+      // session token: /device/token is off, and POST /api/device/pair trades an approved code for a computer token.
+      deviceAuthorization({
+        verificationUri: DEVICE_PATH,
+        expiresIn: DEVICE_CODE_TTL,
+        interval: DEVICE_POLL_INTERVAL,
+        validateClient: (clientId) => clientId === DEVICE_CLIENT_ID,
+      }),
+      passkey({
+        rpName: "Everyplace",
+        rpID: new URL(origin).hostname,
+        origin,
+        registration: {
+          requireSession: false,
+          // Signed out, this is a passkey-first sign-up: the account is created once the passkey verifies.
+          resolveUser: async ({ context }) => {
+            if (!passkeySignup)
+              throw new APIError("FORBIDDEN", {
+                message: "Everyplace is invite only. Sign in with GitHub or Google first.",
+              })
+            const { name, email } = signupFrom(context)
+            await assertEmailFree(email)
+            return { id: crypto.randomUUID(), name: email, displayName: name }
+          },
+          afterVerification: async ({ ctx, context }) => {
+            if (ctx.context.session?.user) return
+            const { name, email } = signupFrom(context)
+            await assertEmailFree(email)
+            const created = await ctx.context.internalAdapter.createUser(
+              { name, email, emailVerified: false },
+              { method: "passkey" },
+            )
+            if (!created) throw new APIError("FORBIDDEN", { message: "Everyplace is invite only." })
+            return { userId: created.id }
+          },
+        },
+      }),
+    ],
+  }
+}
+
+const cachedAuthParts = new Map<string, ReturnType<typeof buildAuthParts>>()
+
+function authParts(origin: string, membersList: string) {
+  const key = `${origin}\0${membersList}`
+  const existing = cachedAuthParts.get(key)
+  if (existing) {
+    cachedAuthParts.delete(key)
+    cachedAuthParts.set(key, existing)
+    return existing
+  }
+  const parts = buildAuthParts(origin, membersList)
+  cachedAuthParts.set(key, parts)
+  if (cachedAuthParts.size > MAX_MEMOIZED_ORIGINS) {
+    const oldest = cachedAuthParts.keys().next().value
+    if (oldest !== undefined) cachedAuthParts.delete(oldest)
+  }
+  return parts
+}
+
 /**
  * Who can sign in, and how.
  *
@@ -50,11 +135,12 @@ async function assertEmailFree(email: string) {
 export default defineAuth(({ env, requestOrigin }) => {
   const providers = authProviders(env)
   const origin = useRuntimeConfig().everyplaceHosted && !isHostedOrigin(requestOrigin) ? HOSTED_ORIGIN : requestOrigin
+  const { databaseHooks, policy, plugins } = authParts(origin, env.everyplace.members.unseal())
   return {
-    disabledPaths: serverOnlyOAuthOptions.disabledPaths,
+    disabledPaths: [...serverOnlyOAuthOptions.disabledPaths, "/device/token", "/api-key/create", "/api-key/update"],
     appName: "Everyplace",
     baseURL: origin,
-    database: drizzleAdapter(db, { provider: "sqlite", schema }),
+    database,
     secret: env.auth.secret.unseal(),
     route: false,
     advanced: {
@@ -84,43 +170,8 @@ export default defineAuth(({ env, requestOrigin }) => {
     emailAndPassword: { enabled: import.meta.dev === true },
     account: { accountLinking: { enabled: true, requireLocalEmailVerified: true } },
     session: { expiresIn: 60 * 60 * 24 * 30, updateAge: 60 * 60 * 24 },
-    databaseHooks: {
-      user: {
-        create: { before: async (person) => (isMember(person, env) ? { data: person } : false) },
-      },
-    },
-    access: { policy: memberPolicy(env) },
-    plugins: [
-      ...mcpOAuth({ resource: `${origin}/mcp`, loginPage: "/oauth" }),
-      passkey({
-        rpName: "Everyplace",
-        rpID: new URL(origin).hostname,
-        origin,
-        registration: {
-          requireSession: false,
-          // Signed out, this is a passkey-first sign-up: the account is created once the passkey verifies.
-          resolveUser: async ({ context }) => {
-            if (!providers.passkeySignup)
-              throw new APIError("FORBIDDEN", {
-                message: "Everyplace is invite only. Sign in with GitHub or Google first.",
-              })
-            const { name, email } = signupFrom(context)
-            await assertEmailFree(email)
-            return { id: crypto.randomUUID(), name: email, displayName: name }
-          },
-          afterVerification: async ({ ctx, context }) => {
-            if (ctx.context.session?.user) return
-            const { name, email } = signupFrom(context)
-            await assertEmailFree(email)
-            const created = await ctx.context.internalAdapter.createUser(
-              { name, email, emailVerified: false },
-              { method: "passkey" },
-            )
-            if (!created) throw new APIError("FORBIDDEN", { message: "Everyplace is invite only." })
-            return { userId: created.id }
-          },
-        },
-      }),
-    ],
+    databaseHooks,
+    access: { policy },
+    plugins,
   }
 })

@@ -1,3 +1,6 @@
 {
-  "20261218120000_baseline": "0000_baseline.sql"
+  "20261218120000_baseline": "0000_baseline.sql",
+  "20261219090939_account_selection": "0001_account_selection.sql",
+  "20261219110418_device_pairing": "0002_device_pairing.sql",
+  "20261219125422_machine_api_keys": "0003_machine_api_keys.sql"
 }

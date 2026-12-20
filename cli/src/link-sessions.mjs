@@ -1,14 +1,17 @@
 import { existsSync, readdirSync, realpathSync, watch } from "node:fs"
+import { stat } from "node:fs/promises"
 import { basename, dirname, join } from "node:path"
 import { createSource, listSourceSessions, readSourceSessionTail } from "@agntn/sessions"
 import { FleetlinkError } from "fleetlink"
 import { startSpan } from "fleetlink/trace"
+import { antigravitySource } from "./antigravity-sessions.mjs"
 import { t3Threads } from "./t3-threads.mjs"
 
 // The agent sessions on this computer as `everyplace link serve` shows them to paired devices.
 
 const DAY = 24 * 60 * 60 * 1000
 const RECENT = 50
+const POSITIONS = 32 // transcripts whose read position outlives their watcher
 const cut = (text, max) => (text.length > max ? text.slice(0, max - 1) + "…" : text)
 
 /** Every Claude Code `projects` folder: the home one and one per Teleproxy account, each listed once. */
@@ -27,6 +30,7 @@ export function sessionSources(env, where) {
   return {
     claude: createSource("claude", { paths: claudeProjects(where.home, poolDir(env, where)) }),
     codex: createSource("codex", { paths: [join(codexHome, "sessions"), join(codexHome, "archived_sessions")] }),
+    antigravity: antigravitySource(join(where.home, ".gemini", "antigravity-cli")),
   }
 }
 
@@ -43,15 +47,19 @@ function shapeMessage(message) {
 }
 
 function parseId(id) {
-  const [, tool, native] = /^(claude|codex):(.+)$/.exec(String(id)) ?? []
+  const [, tool, native] = /^(claude|codex|antigravity):(.+)$/.exec(String(id)) ?? []
   if (!tool) throw new FleetlinkError("invalid_request", "Use a session id from sessions.list.")
   return { tool, native }
 }
 
+const MAX_IDS = 50 // sessions one `sessions.list` may ask for by id
 const HEAD = 20 // messages read from the top of a new session file for its first prompt and folder
 
-/** A source over one session file's folder, so finding the session does not walk every account. */
-const near = (tool, file) => createSource(tool, { paths: [dirname(file.path)] })
+/** A source over one session file's folder, so finding the session does not walk every account. An Antigravity conversation reads only its own file already. */
+const near = (tool, file) => tool === "antigravity" ? antigravitySource(dirname(dirname(file.path))) : createSource(tool, { paths: [dirname(file.path)] })
+
+/** The title and folder a listing shows, from the library's summary of the session's first messages. */
+const summary = session => ({ title: session.title ?? session.snippet ?? null, folder: session.cwd ?? null })
 
 /** Session files, not the subagent transcripts Claude Code keeps beside them. */
 const sessionFile = file => basename(file.path).includes(file.sessionId) && basename(dirname(file.path)) !== "subagents"
@@ -90,6 +98,13 @@ export function createSessions({ sources, events, recorder, logger, t3Dir, senda
   let stamp
   let running
   const watchers = new Map()
+  // Where the last watcher of a transcript stopped reading and the messages it held, if it read them, newest path last.
+  const positions = new Map()
+  const remember = (path, w) => {
+    positions.delete(path)
+    positions.set(path, { position: w.position, recent: w.recent })
+    if (positions.size > POSITIONS) positions.delete(positions.keys().next().value)
+  }
 
   /** The newest session file per id, at most `perTool` per tool, touched within the window. */
   async function recentFiles() {
@@ -111,7 +126,7 @@ export function createSessions({ sources, events, recorder, logger, t3Dir, senda
   async function relist(threads) {
     for (const tool of Object.keys(sources)) {
       const fresh = [...recent.values()].filter(file => file.tool === tool && !summaries.has(`${tool}:${file.sessionId}`))
-      for (const session of await heads(tool, fresh)) summaries.set(`${tool}:${session.id}`, { title: session.title ?? session.snippet ?? null, folder: session.cwd ?? null })
+      for (const session of await heads(tool, fresh)) summaries.set(`${tool}:${session.id}`, summary(session))
     }
     for (const id of summaries.keys()) if (!recent.has(id)) summaries.delete(id)
     cache.sessions = [...recent].map(([id, file]) => ({
@@ -153,25 +168,47 @@ export function createSessions({ sources, events, recorder, logger, t3Dir, senda
   const timer = setInterval(refresh, pollMs)
   timer.unref()
 
-  async function list({ sinceMs = 0, limit = 50 } = {}, ctx) {
+  /** The recent sessions, or with `ids` those sessions wherever they are, however old. */
+  async function list({ sinceMs = 0, limit = 50, ids } = {}, ctx) {
     const span = startSpan(recorder, { parent: ctx?.trace, hop: "handler", name: "sessions.cache.read" })
     await ready
-    const sessions = cache.sessions.filter(session => session.lastActivity >= sinceMs).slice(0, Math.max(1, limit))
-      .map(session => ({ ...session, send: sendable({ ...session, path: cache.paths.get(session.id) }) }))
+    if (ids !== undefined && (!Array.isArray(ids) || ids.length > MAX_IDS || ids.some(id => typeof id !== "string"))) {
+      throw new FleetlinkError("invalid_request", `ids is a list of at most ${MAX_IDS} session ids.`)
+    }
+    const found = ids
+      ? await lookUp(ids)
+      : cache.sessions.filter(session => session.lastActivity >= sinceMs).slice(0, Math.max(1, limit)).map(session => ({ ...session, path: cache.paths.get(session.id) }))
+    const sessions = found.map(({ path, ...session }) => ({ ...session, send: sendable({ ...session, path }) }))
     span.end()
     return { sessions, cachedAt: cache.checkedAt, ageMs: Date.now() - cache.checkedAt, windowMs }
   }
 
-  /** A listed session with its transcript path. */
-  function entry(id) {
+  /** One at a time: each id not in the list walks its tool's session files. */
+  async function lookUp(ids) {
+    const found = []
+    for (const id of ids) {
+      const session = await entry(id)
+      if (session) found.push(session)
+    }
+    return found
+  }
+
+  /** A session with its transcript path: the listed one, or one older than the list read from its file. */
+  async function entry(id) {
+    await ready
     const session = cache.sessions.find(item => item.id === id)
-    return session && { ...session, path: cache.paths.get(id) }
+    if (session) return { ...session, path: cache.paths.get(id) }
+    const found = await locate(id)
+    if (!found) return undefined
+    const [head] = await heads(found.tool, [found.file])
+    const thread = t3Threads(t3Dir, [found.native]).get(found.native)
+    return { id, tool: found.tool, title: null, folder: null, ...(head && summary(head)), lastActivity: found.file.mtime, ...(thread && { t3: thread }), path: found.path }
   }
 
   async function locate(id) {
     const { tool, native } = parseId(id)
     const file = recent.get(id) ?? (await sources[tool].files()).find(file => file.sessionId === native && sessionFile(file))
-    return file && { source: near(tool, file), tool, native, path: file.path }
+    return file && { source: near(tool, file), tool, native, path: file.path, file }
   }
 
   async function tail({ id, limit = RECENT } = {}, ctx) {
@@ -183,38 +220,83 @@ export function createSessions({ sources, events, recorder, logger, t3Dir, senda
     return { id, total: read.total, messages: read.messages.map(shapeMessage) }
   }
 
-  function startWatcher(topic) {
-    const w = { count: 0, stopped: false, recent: [], position: undefined, turns: new Set() }
-    const pull = (source, path) => {
+  /** Two reads of one transcript, one after the other, as one read. */
+  const joined = (first, next) => ({
+    position: next.position,
+    restarted: first.restarted || next.restarted,
+    messages: next.restarted ? next.messages : [...first.messages, ...next.messages],
+  })
+
+  /**
+   * `following` is set when a sent message's turn opens the watcher. A turn needs only what the
+   * transcript gains, so `w.recent` stays undefined until a snapshot asks for it.
+   */
+  function startWatcher(topic, following) {
+    const w = { count: 0, stopped: false, recent: undefined, position: undefined, turns: new Set() }
+    /** One read at a time, so each message is appended once. */
+    const queue = (path, step) => {
       w.chain = w.chain.then(async () => {
         if (w.stopped) return
-        const read = await source.resume(path, { position: w.position })
-        w.position = read.position
-        const shaped = read.messages.map(shapeMessage)
-        if (read.restarted) {
-          w.recent = shaped.slice(-RECENT)
-          events.append(topic, { type: "reset", messages: w.recent })
-        } else {
-          for (const message of shaped) {
-            const [trace] = [...w.turns].map(turn => turn.see(message)).filter(Boolean)
-            events.append(topic, { type: "message", message }, trace && { trace })
-          }
-          w.recent = [...w.recent, ...shaped].slice(-RECENT)
-        }
+        await step()
+        remember(path, w)
       }).catch(error => logger.warn({ link: { event: "session_read_failed", message: error.message } }))
       return w.chain
+    }
+    const take = (read) => {
+      w.position = read.position
+      const shaped = read.messages.map(shapeMessage)
+      if (read.restarted) {
+        w.recent = shaped.slice(-RECENT)
+        events.append(topic, { type: "reset", messages: w.recent })
+        return
+      }
+      for (const message of shaped) {
+        const [trace] = [...w.turns].map(turn => turn.see(message)).filter(Boolean)
+        events.append(topic, { type: "message", message }, trace && { trace })
+      }
+      w.recent &&= [...w.recent, ...shaped].slice(-RECENT)
+    }
+    /**
+     * Reads the transcript from the top for a watcher that started at its end. The transcript can
+     * grow during that read, so the watcher's own position and the whole read both catch up until
+     * the whole read finds nothing new: then both stopped at the same line.
+     */
+    async function whole(source, path) {
+      if (w.recent) return
+      let mine = { position: w.position, restarted: false, messages: [] }
+      let all = await source.resume(path)
+      for (;;) {
+        mine = joined(mine, await source.resume(path, { position: mine.position }))
+        const rest = await source.resume(path, { position: all.position })
+        all = joined(all, rest)
+        if (!rest.restarted && rest.messages.length === 0) break
+      }
+      take(mine)
+      w.recent = all.messages.slice(-RECENT).map(shapeMessage)
     }
     w.ready = (async () => {
       const found = await locate(topic.slice("session:".length))
       if (!found || w.stopped) return false
-      const read = await found.source.resume(found.path)
+      // A transcript watched before is read from where that watcher stopped. One rewritten since then reads from the top.
+      const last = positions.get(found.path)
+      const kept = last && (following || last.recent) ? last : undefined
+      // A turn's first watcher starts at the end, unless the file changed since `since`: those messages are the turn's to see.
+      const quiet = async () => following.since === undefined || (await stat(found.path)).mtimeMs < following.since
+      const end = !kept && following && await quiet()
+      const read = await found.source.resume(found.path, kept ? { position: kept.position } : end ? { from: "end" } : undefined)
+      w.fresh = read.messages.slice(-RECENT).map(shapeMessage)
       w.position = read.position
-      w.recent = read.messages.slice(-RECENT).map(shapeMessage)
+      w.recent = kept && !read.restarted ? kept.recent && [...kept.recent, ...w.fresh].slice(-RECENT) : end ? undefined : w.fresh
+      remember(found.path, w)
       w.chain = Promise.resolve()
       if (w.stopped) return false
       let debounce
-      w.pull = () => pull(found.source, found.path)
-      const watcher = watch(found.path, () => {
+      w.pull = () => queue(found.path, async () => take(await found.source.resume(found.path, { position: w.position })))
+      w.hydrate = () => queue(found.path, () => whole(found.source, found.path))
+      // The folder, not the file: SQLite transcripts such as Antigravity's take new steps in a `-wal` file beside it.
+      const watcher = watch(dirname(found.path), (_, name) => {
+        // A `-shm` file changes whenever anyone reads, ours included, so only the database and its `-wal` count.
+        if (!name?.startsWith(basename(found.path)) || name.endsWith("-shm")) return
         clearTimeout(debounce)
         debounce = setTimeout(w.pull, 50)
       })
@@ -227,9 +309,9 @@ export function createSessions({ sources, events, recorder, logger, t3Dir, senda
     return w
   }
 
-  function retain(topic) {
+  function retain(topic, following) {
     if (!topic.startsWith("session:")) return
-    const w = watchers.get(topic) ?? startWatcher(topic)
+    const w = watchers.get(topic) ?? startWatcher(topic, following)
     watchers.set(topic, w)
     w.count += 1
   }
@@ -247,15 +329,22 @@ export function createSessions({ sources, events, recorder, logger, t3Dir, senda
    * goes through `turn.see`, which returns the trace to append it under, if the turn claims it.
    * `settle` reads what the file holds now before resolving.
    */
-  async function follow(id, turn) {
+  async function follow(id, turn, { since } = {}) {
     const topic = `session:${id}`
-    retain(topic)
+    retain(topic, { since })
     const w = watchers.get(topic)
+    const pending = !w.pull
     if (!(await w.ready)) {
       release(topic)
       throw new FleetlinkError("not_found", "There is no session with that id.")
     }
     w.turns.add(turn)
+    if (pending && since !== undefined) {
+      for (const message of w.fresh) {
+        const at = typeof message.at === "number" ? message.at : Date.parse(message.at ?? "")
+        if (!Number.isNaN(at) && at >= since) turn.see(message)
+      }
+    }
     return {
       settle: () => w.pull(),
       stop() {
@@ -270,8 +359,9 @@ export function createSessions({ sources, events, recorder, logger, t3Dir, senda
     if (!w) return undefined
     const span = startSpan(recorder, { parent: ctx.trace, hop: "handler", name: "session.file.read", attributes: { watch: true } })
     const found = await w.ready
-    span.end(found ? "ok" : "not_found")
-    if (!found) return undefined
+    if (found && !w.recent) await w.hydrate()
+    span.end(w.recent ? "ok" : "not_found")
+    if (!w.recent) return undefined
     return { data: { messages: w.recent }, seq: events.head(topic) }
   }
 

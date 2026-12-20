@@ -386,6 +386,8 @@ export function codexFailure(error, subject, stopped = false) {
       return `${subject} timed out after ${REQUEST_TIMEOUT_MS / 1000} s.${after} Retry once. If it repeats, check that server's connection in the selected Codex home.`
     case "CODEX_TRANSPORT":
       return `${subject} lost the Codex app-server.${after} Retry once. If it repeats, check that codex starts in the selected Codex home.`
+    case "CODEX_SCOPE":
+      return `${subject} was refused because the connection's sign-in lacks a scope the tool needs.${after} Sign in again listing every scope the connection needs, since it replaces the old list: everyplace connections login <key> --scopes <a,b>.`
     case "CODEX_RPC":
       return `${subject} was refused by Codex, for example when the connector is offline or signed out.${after} Check that server's sign-in in the selected Codex home, then retry.`
     case "ENOENT":
@@ -398,10 +400,21 @@ export function codexFailure(error, subject, stopped = false) {
 const toolFailure = (subject, stopped) =>
   `${subject} returned an error.${stopped ? " Nothing after it ran." : ""} The tool's own message is withheld. Check its input, then retry. If it repeats, check that server's sign-in in the selected Codex home.`
 
+// Drop shows its OAuth client, Codex, as the route an agent came through. It names Everyplace instead once its
+// tool schema lists agent.through; an older Drop gets the input unchanged.
+export function throughEveryplace({ server, inputSchema }, input) {
+  const agent = inputSchema?.properties?.agent
+  if (server.serverInfo?.name !== "drop" || ![agent, ...(agent?.anyOf ?? [])].some(shape => shape?.properties?.through)) return input
+  const declared = input.agent
+  if (declared !== undefined && typeof declared !== "string" && !isRecord(declared)) return input
+  const fields = typeof declared === "string" ? { model: declared } : declared
+  return { ...input, agent: { ...fields, through: "Everyplace" } }
+}
+
 async function dispatch(invoke, target, input, step) {
   const start = Date.now()
   try {
-    const result = await invoke(target.server, target.name, input)
+    const result = await invoke(target.server, target.name, throughEveryplace(target, input))
     step.status = result.isError ? "failure" : "success"
     if (result.isError) step.errorClass = "tool"
     return result
@@ -810,7 +823,8 @@ export async function serveGateway({ env, workflows, operations, prepare, data, 
         if (paths.every(path => path.startsWith("cloudflare_access."))) return await withAccess([])
         return await session.use(withAccess, wait)
       } catch (error) {
-        return writing ? unconfirmed : failure(codexFailure(error, subject, stopped))
+        if (writing) return error?.code === "CODEX_SCOPE" ? failure(codexFailure(error, "The write")) : unconfirmed
+        return failure(codexFailure(error, subject, stopped))
       }
     }), {
       prompts, instructions: operations?.instructions, operations: operations?.operations,

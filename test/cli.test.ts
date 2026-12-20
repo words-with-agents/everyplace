@@ -12,8 +12,8 @@ import { main, paths, syncOnce } from "../cli/src/main.mjs"
 // @ts-expect-error plain JavaScript package
 import { attachmentDigest } from "../cli/src/sidecars.mjs"
 import { executorImport, importSource } from "../app/utils/executor-import.ts"
-import { claimPairing, createPairing, deviceSync, getWorkspace, initializeWorkspaces, machineFromToken, removeMachine, requestDoctor, saveItem, setSkillTarget } from "../server/utils/everyplace.ts"
-import { deviceServer, testDb } from "./helpers.ts"
+import { deviceSync, getWorkspace, initializeWorkspaces, machineFromToken, removeMachine, requestDoctor, saveItem, setSkillTarget } from "../server/utils/everyplace.ts"
+import { deviceServer, testDb, testKeys, pairingRoutes } from "./helpers.ts"
 import "./github-cases.ts"
 
 const item = (kind: string, name: string, body: string) => ({ id: name, kind, name, body, source: "", version: 1, updatedAt: 0 })
@@ -95,8 +95,8 @@ test("sync leaves a symlinked global file alone without a conflict, and unpair r
   const run = (...args: string[]) => main(args, { env, log: (line: string) => log.push(line) })
   const server = await deviceServer(db)
   try {
-    const { code } = await createPairing(db, "u1", ws!.id)
-    assert.equal(await run("pair", code, "--server", server.url), 0)
+    server.approve("u1", ws!.id)
+    assert.equal(await run("pair", "--server", server.url), 0)
     assert.equal(await run("sync"), 0)
     assert.equal(readFileSync(dotfiles, "utf8"), "Mine.\n")
     assert.match(readFileSync(join(home, ".codex", "AGENTS.md"), "utf8"), /Be brief\./)
@@ -123,8 +123,8 @@ test("pair fetches everything, sync picks up changes, removal stops the computer
   const run = (...args: string[]) => main(args, { env, log: (line: string) => log.push(line) })
   const server = await deviceServer(db)
   try {
-    const { code } = await createPairing(db, "u1", ws!.id)
-    assert.equal(await run("pair", code, "--name", "test-box", "--server", server.url), 0)
+    server.approve("u1", ws!.id)
+    assert.equal(await run("pair", "--name", "test-box", "--server", server.url), 0)
     assert.equal(statSync(join(home, "data", "config.json")).mode & 0o777, 0o600)
     assert.equal(readFileSync(join(home, ".claude", "skills", "pdf-tools", "SKILL.md"), "utf8"), "pdf")
     const view = await getWorkspace(db, "u1", ws!.id)
@@ -158,7 +158,7 @@ test("pair fetches everything, sync picks up changes, removal stops the computer
     await run("sync")
     assert.equal((await getWorkspace(db, "u1", ws!.id)).machines[0]!.conflict, false)
 
-    await assert.rejects(run("pair", code, "--server", server.url), /Already paired/)
+    await assert.rejects(run("pair", "--server", server.url), /Already paired/)
     await removeMachine(db, "u1", ws!.id, view.machines[0]!.id)
     assert.equal(await run("sync"), 1)
     assert.match(log.at(-1)!, /removed/)
@@ -197,15 +197,17 @@ test("sync acknowledges a disabled skill without its required local files", asyn
   const { home } = temp(t)
   const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: join(home, "data") }
   const run = (...args: string[]) => main(args, { env, log() {} })
+  const pairing = pairingRoutes(db)
   t.mock.method(globalThis, "fetch", async (url: URL, init: RequestInit) => {
     const body = JSON.parse(String(init.body))
-    if (url.pathname === "/api/device/pair") return Response.json(await claimPairing(db, body.code, body.name))
+    const paired = await pairing.route(url, body)
+    if (paired) return Response.json(paired)
     assert.equal(url.pathname, "/api/device/sync")
-    const machine = await machineFromToken(db, new Headers(init.headers).get("authorization"))
+    const machine = await machineFromToken(db, testKeys(db), new Headers(init.headers).get("authorization"))
     return Response.json(await deviceSync(db, machine, body))
   })
-  const { code } = await createPairing(db, "u1", id)
-  assert.equal(await run("pair", code, "--server", "https://everyplace.test"), 0)
+  pairing.approve("u1", id)
+  assert.equal(await run("pair", "--server", "https://everyplace.test"), 0)
   const pdf = await saveItem(db, "u1", id, { kind: "skill", name: "pdf", body: "Requires a helper", source: `file:skillrc-local:${attachmentDigest(["helper.txt"])}` })
   const workspace = () => getWorkspace(db, "u1", id)
   const machineId = (await workspace()).machines[0]!.id
@@ -249,8 +251,8 @@ test("Doctor verifies installed files and skill links on an unchanged poll witho
   const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: data }
   const server = await deviceServer(db)
   t.after(() => server.close())
-  const { code } = await createPairing(db, "u1", id)
-  assert.equal(await main(["pair", code, "--server", server.url], { env, log() {} }), 0)
+  server.approve("u1", id)
+  assert.equal(await main(["pair", "--server", server.url], { env, log() {} }), 0)
   const store = join(data, "workspace")
   const where = { home, data, store, config: join(data, "config.json") }
   const config = JSON.parse(readFileSync(where.config, "utf8"))
@@ -397,8 +399,8 @@ test("sync imports local files and unpair backs them up outside the next workspa
   const run = (...args: string[]) => main(args, { env, log: () => {} })
   const server = await deviceServer(db)
   try {
-    const { code } = await createPairing(db, "user", ws!.id)
-    await run("pair", code, "--name", "test-box", "--server", server.url)
+    server.approve("user", ws!.id)
+    await run("pair", "--name", "test-box", "--server", server.url)
     assert.ok(!existsSync(join(home, ".agents/skills/notes")))
     assert.equal(await run("sync", "--sidecars-from", from), 0)
     const installed = join(home, ".agents/skills/notes")
@@ -508,9 +510,9 @@ test("only enrolled preferences follow the paired workspace and local edits win"
   const id = ws!.id
   const server = await deviceServer(db)
   t.after(() => server.close())
-  const { code } = await createPairing(db, "u1", id)
+  server.approve("u1", id)
   const run = (...args: string[]) => main(args, { env, log() {} })
-  assert.equal(await run("pair", code, "--server", server.url), 0)
+  assert.equal(await run("pair", "--server", server.url), 0)
   for (const dir of [".claude", ".codex"]) mkdirSync(join(home, dir), { recursive: true })
   const codex = join(home, ".codex/config.toml")
   const claude = join(home, ".claude/settings.json")
@@ -572,12 +574,12 @@ test("skills-only sync removes managed project connections and keeps local files
     const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: join(home, "data") }
     const log: string[] = []
     const run = (...args: string[]) => main(args, { env, log: (line: string) => log.push(line) })
-    const { code } = await createPairing(db, "owner", id)
+    server.approve("owner", id)
     const project = join(home, "repo")
     mkdirSync(project)
     writeFileSync(join(project, "AGENTS.md"), "Local instructions")
     const connections = () => JSON.parse(readFileSync(join(paths(env).store, "connections.json"), "utf8"))
-    assert.equal(await run("pair", code, "--server", server.url, ...(restricted ? ["--skills-only"] : [])), 0)
+    assert.equal(await run("pair", "--server", server.url, ...(restricted ? ["--skills-only"] : [])), 0)
     assert.equal(connections().length, restricted ? 0 : 1)
     assert.equal(await run("sync", "--project", project), 0)
     for (const file of [".mcp.json", ".codex/config.toml", "CLAUDE.md"])
@@ -601,9 +603,12 @@ test("skills-only sync removes managed project connections and keeps local files
 test("skills-only pairing stops before sync on a server that ignores the option", async t => {
   const { home } = temp(t)
   const env = { EVERYPLACE_TEST_HOME: home }
-  const fetch = t.mock.method(globalThis, "fetch", async () => Response.json({ token: "old" }))
-  await assert.rejects(main(["pair", "ABCD-EFGH", "--skills-only"], { env }), /did not confirm/)
-  assert.equal(fetch.mock.callCount(), 1)
+  const fetch = t.mock.method(globalThis, "fetch", async (url: URL) => Response.json(url.pathname === "/api/auth/device/code"
+    ? { device_code: "device-secret-1", user_code: "ABCD2345", verification_uri_complete: "https://everyplace.dev/device?user_code=ABCD2345", expires_in: 600, interval: 0 }
+    : { token: "old" }))
+  await assert.rejects(main(["pair", "--skills-only"], { env, log() {} }), /did not confirm/)
+  assert.equal(fetch.mock.callCount(), 2)
+  await assert.rejects(main(["pair", "ABCD-EFGH"], { env }), /takes no code/)
   assert.ok(!existsSync(paths(env).config))
 })
 
@@ -709,4 +714,33 @@ test("routing follows changes to symlinked agent settings", async t => {
   assert.equal(route(), "default")
   writeFileSync(target, JSON.stringify({ env: { ANTHROPIC_BASE_URL: "http://localhost:8318" } }))
   assert.equal(route(), "teleproxy")
+})
+
+test("account retry refreshes setup without replacing shared agent files", async t => {
+  const { home } = temp(t)
+  const env = { EVERYPLACE_TEST_HOME: home, TELEPROXY_POOL_DIR: join(home, "pool") }
+  const where = paths(env)
+  mkdirSync(where.data, { recursive: true })
+  writeFileSync(where.config, JSON.stringify({ server: "https://example.test", token: "token", workspaceId: "ws_test", machineId: "mc_test" }))
+  const account = join(env.TELEPROXY_POOL_DIR, "claude", "studio")
+  mkdirSync(account, { recursive: true, mode: 0o700 })
+  writeFileSync(join(account, "launch.mjs"), "")
+  const reports: Record<string, unknown>[] = []
+  let attempts = 0
+  t.mock.method(globalThis, "fetch", async (url: URL, init: RequestInit) => {
+    if (String(url).endsWith("/account-selection")) {
+      attempts++
+      return Response.json({ message: "unknown account" }, { status: 422 })
+    }
+    reports.push(JSON.parse(String(init.body)))
+    return Response.json({ revision: 1, items: reports.length === 1 ? [] : null })
+  })
+  await assert.rejects(main(["accounts", "use", "claude", "studio"], { env, log() {} }), /unknown account/)
+  assert.equal(attempts, 2)
+  assert.equal(reports.length, 2)
+  for (const report of reports) {
+    assert.ok(report.setup)
+    assert.equal("agentFiles" in report, false)
+  }
+  assert.equal(existsSync(join(where.data, "agent-files-sent")), false)
 })
