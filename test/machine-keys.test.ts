@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
-import { readdirSync, readFileSync } from "node:fs"
+// @ts-expect-error plain JavaScript script
+import { copyDatabase, migrations } from "../scripts/copy-database.mjs"
 import { DatabaseSync } from "node:sqlite"
 import test from "node:test"
 import { defaultKeyHasher } from "@better-auth/api-key"
@@ -67,17 +68,19 @@ test("a token stored as a hex hash still resolves until it is migrated", async (
 
 test("the migration moves hex token hashes into the api-key plugin", async () => {
   const sqlite = new DatabaseSync(":memory:")
-  const root = new URL("../server/databases/default/migrations/", import.meta.url)
-  const dirs = readdirSync(root, { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => entry.name).sort()
-  const migration = dirs.findIndex(dir => dir.endsWith("_machine_api_keys"))
-  const apply = (dir: string) => sqlite.exec(readFileSync(new URL(dir + "/migration.sql", root), "utf8"))
-  dirs.slice(0, migration).forEach(apply)
-  const db: Db = drizzle({ client: sqlite })
-  const { id } = await createWorkspace(db, "owner", "Personal")
+  const source = new DatabaseSync(":memory:")
+  for (const sql of migrations()) {
+    source.exec(sql)
+    sqlite.exec(sql)
+  }
+  source.exec("DROP TABLE apikey")
+  const legacy: Db = drizzle({ client: source })
+  const { id } = await createWorkspace(legacy, "owner", "Personal")
   const tokens = ["lo_" + "Zz9-_".repeat(8) + "abc", "lo_" + "Q".repeat(43)]
   for (const [i, token] of tokens.entries())
-    await db.insert(everyplaceMachines).values({ id: `mc_${i}`, workspaceId: id, name: "Old", tokenHash: await sha256(token), lastSeen: 0, createdAt: 1 })
-  dirs.slice(migration).forEach(apply)
+    await legacy.insert(everyplaceMachines).values({ id: `mc_${i}`, workspaceId: id, name: "Old", tokenHash: await sha256(token), lastSeen: 0, createdAt: 1 })
+  sqlite.exec(copyDatabase(source).sql)
+  const db: Db = drizzle({ client: sqlite })
 
   for (const [i, token] of tokens.entries()) {
     const [key] = await db.select().from(apikey).where(eq(apikey.id, `mc_${i}`))

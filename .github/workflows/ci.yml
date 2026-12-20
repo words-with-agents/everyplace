@@ -90,6 +90,8 @@ jobs:
           pnpm build
           pnpm smoke:mcp
         env:
+          # Only push builds produce deployable artifacts. Other runs smoke-test locally.
+          EVERYPLACE_D1_DATABASE_ID: ${{ github.event_name != 'push' && '00000000-0000-4000-8000-000000000001' || vars.EVERYPLACE_D1_DATABASE_ID }}
           EVERYPLACE_HOST: cloudflare
           VITEHUB_HOST: cloudflare
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
