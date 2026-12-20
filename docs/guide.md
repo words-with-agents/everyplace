@@ -87,9 +87,9 @@ Select a computer and open **Sync** to check its revision and skill assignments.
 
 ### Agent activity
 
-Sharing is off by default. To opt in, select the computer, open **Settings → Share activity** and run the displayed `--share-activity` command there. It shares 30 days of activity across all projects in your computer account, including agent names, times, status and available Git project names. Chat transcripts and prompts stay local.
+Agent sessions are never uploaded to Everyplace. `everyplace sync --watch` serves each computer's sessions to browsers and computers you paired over `everyplace link`, which read them live while the computer is online. It is on by default and shows agent names, times, status and available Git project names for the last 30 days across all projects in your computer account. Chat transcripts and prompts stay local. Run `everyplace link off` to stop serving them and `everyplace link on` to resume.
 
-The command leaves library sync settings unchanged. Sharing continues on future syncs for this pairing. To stop and clear the shared history, replace `--share-activity` with `--no-share-activity` and run the command again.
+Run `everyplace link pair` and open the link in this browser. To answer questions, use `everyplace link pair --send` only on a trusted device because it can also send messages to agents.
 
 Choose **All computers → Overview** for the last 24 hours or **Capacity** to compare free memory and disk space. Select one computer to see the last 7 or 30 days of activity. Choose a day to open **Sessions**. When an agent runs `everyplace ask`, open **Needs input** and choose an answer. Only explicit questions and their choices appear there.
 

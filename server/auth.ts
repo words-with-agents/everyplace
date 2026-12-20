@@ -54,7 +54,7 @@ function buildAuthParts(origin: string, membersList: string) {
         create: { before: async (person) => (isAllowedMember(person, allowed) ? { data: person } : false) },
       },
     } satisfies BetterAuthOptions["databaseHooks"],
-    policy: memberPolicy(membersList),
+    policy: memberPolicy(allowed),
     plugins: [
       ...mcpOAuth({ resource: `${origin}/mcp`, loginPage: "/oauth" }),
       passkey({

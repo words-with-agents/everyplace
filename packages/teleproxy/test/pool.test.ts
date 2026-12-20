@@ -1499,3 +1499,34 @@ test("an unpinned request gets 429 with the first renewal when every subscriptio
   }
   assert.equal((await post(new Headers({ "x-codex-turn-state": "unknown" }))).status, 503)
 })
+
+test("Codex loads confirmed cancellation dates separately from token expiry", async t => {
+  const dir = fixture(t)
+  const path = join(dir, "codex-c.json")
+  const day = 86400000, now = Date.now()
+  const record = JSON.parse(readFileSync(path, "utf8"))
+  writeFileSync(path, JSON.stringify({ ...record, cancelledSubscriptionEndsAt: new Date(now + day).toISOString() }))
+  const pool = new Pool(dir, {})
+  const [b, c] = pool.accounts
+  b.week = { left: 80, renews: now + 2 * day }
+  c.week = { left: 60, renews: now + 5 * day }
+  assert.equal(b.endsAt, undefined)
+  assert.equal((await pool.select({}, new Headers()))?.id, c.id)
+})
+
+test("a keyed retry avoids the reserve and charges the replacement", async t => {
+  const dir = fixture(t)
+  const record = JSON.parse(readFileSync(join(dir, "codex-c.json"), "utf8"))
+  writeFileSync(join(dir, "codex-d.json"), JSON.stringify({ ...record, account_id: "acct-d" }), { mode: 0o600 })
+  const pool = new Pool(dir, {})
+  const [first, tail, replacement] = pool.accounts
+  const now = Date.now()
+  first.week = { left: 80, renews: now + 86400000 }
+  tail.week = { left: 1, renews: now + 2 * 86400000 }
+  replacement.week = { left: 3, renews: now + 3 * 86400000 }
+  const pick = (key: string, exclude?: Set<string>) => pool.select({ prompt_cache_key: key }, new Headers(), exclude)
+  assert.equal((await pick("key"))?.id, first.id)
+  const excluded = new Set([first.id])
+  assert.equal((await pick("key", excluded))?.id, replacement.id)
+  assert.equal((await pick("next", excluded))?.id, tail.id)
+})

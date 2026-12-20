@@ -211,7 +211,7 @@ test("publishers can edit the original, but cannot rename it or change access", 
 
 test("sharing requires the original attachment list and checks every file on the server", async () => {
   const { db, owner } = await setup()
-  const { sha256 } = await import("../server/utils/everyplace.ts")
+  const { sha256 } = await import("../server/utils/tokens.ts")
   const input = folder("one")
   const source = "file:skillrc-local:" + await sha256(JSON.stringify(Object.keys(input.files)))
   const { id: itemId } = await saveItem(db, "ana", owner.id, { kind: "skill", name: input.name, body: input.body, source })
