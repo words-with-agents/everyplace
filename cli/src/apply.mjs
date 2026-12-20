@@ -229,9 +229,9 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
       preserveSkill(name, previous)
       // Older manifests tracked installed files without recording sidecar requirements.
       const requiredFiles = installedAttachments(attachments.map(rel => rel.slice(prefix.length)), oldRequirements[name], requirement)
-      const installed = requiredFiles?.length && previous.includes(skillPath) && regularFile(store, skillPath, storeDirs)
+      const installed = requiredFiles?.length && previous.includes(skillPath)
         && requiredFiles.every(rel => regularFile(store, prefix + rel, storeDirs))
-      if (requirement === undefined || installed) keepLinks.add(name)
+      if ((requirement === undefined || installed) && regularFile(store, skillPath, storeDirs)) keepLinks.add(name)
     } else {
       linkable.add(name)
       if (requirement) nextRequirements[name] = requirement
