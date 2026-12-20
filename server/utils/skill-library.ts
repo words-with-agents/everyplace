@@ -1,14 +1,16 @@
 import { forReader, formatAuthor, type Action } from "whoacted"
 import { skillActions, type SkillWriter } from "./skill-authorship.ts"
+import { agentActor, OWNER, recordHistory } from "./history.ts"
 import { alias } from "drizzle-orm/sqlite-core"
 import { and, desc, eq, isNotNull, isNull, or, sql } from "drizzle-orm"
 import { HTTPError } from "h3"
 import { skillDigest } from "vite-hub/skills"
 import { folderSkill, publicEntry, publicIndex, publicReleases } from "./skill-catalog.ts"
-import { user, organization } from "../databases/default/auth.ts"
+import { apikey, user, organization } from "../databases/default/auth.ts"
 import type { SkillAction, SkillLibrary, SkillDetails, SkillFolder, SkillSummary } from "../../shared/skill-releases.ts"
-import { everyplaceItems as items, skillGrants as grants, skillReleases as releases, skillActivity, publicSkills, skillProposals as proposals, everyplaceMachines, everyplaceWorkspaces, skillTokens } from "../databases/default/everyplace.ts"
+import { everyplaceItems as items, skillTokens, skillGrants as grants, skillReleases as releases, skillActivity, publicSkills, skillProposals as proposals, everyplaceMachines, everyplaceWorkspaces } from "../databases/default/everyplace.ts"
 import { type Db, batchQueries, newId, ownWorkspaceQuery, setSkillTarget, isUniqueViolation } from "./everyplace.ts"
+import { keysInWorkspace, type MachineKeys } from "./machine-keys.ts"
 import { sha256 } from "./tokens.ts"
 
 const missing = () => new HTTPError({ status: 404, message: "Skill or release unavailable." })
@@ -192,8 +194,13 @@ function buildLibrary(db: Db, userId: string, workspaceId: string, person: { ema
       .where(local).orderBy(items.name)
     const machinesQuery = () => db.select({ id: everyplaceMachines.id, name: everyplaceMachines.name }).from(everyplaceMachines)
       .where(eq(everyplaceMachines.workspaceId, workspaceId))
-    const tokensQuery = () => db.select({ id: skillTokens.id, itemId: skillTokens.itemId, createdAt: skillTokens.createdAt })
-      .from(skillTokens).where(eq(skillTokens.workspaceId, workspaceId))
+    // A skill token outlives its skill, as the key has no foreign key, so it lists only while the skill is there.
+    const tokenItem = sql<string | null>`json_extract(${apikey.metadata}, '$.itemId')`
+    const tokensQuery = () => db.select({ id: apikey.id, itemId: items.id, createdAt: apikey.createdAt }).from(apikey)
+      .leftJoin(items, and(local, eq(items.id, tokenItem)))
+      .where(and(keysInWorkspace("skill", userId, workspaceId), or(isNull(tokenItem), isNotNull(items.id))))
+      .unionAll(db.select({ id: skillTokens.id, itemId: skillTokens.itemId, createdAt: sql<Date>`${skillTokens.createdAt}`.as("created_at") })
+        .from(skillTokens).where(eq(skillTokens.workspaceId, workspaceId)))
     let rows, machines, tokens
     let invitations: SkillLibrary["invitations"] = []
     if (personal && person.emailVerified) {
@@ -212,7 +219,7 @@ function buildLibrary(db: Db, userId: string, workspaceId: string, person: { ema
     } else {
       [rows, machines, tokens] = await batchQueries(db, [skillsQuery, machinesQuery, tokensQuery] as const)
     }
-    return { invitations, machines, tokens, skills: rows.map(({ upstream, visible, role, ...row }) => ({
+    return { invitations, machines, tokens: tokens.map(token => ({ ...token, createdAt: token.createdAt.getTime() })), skills: rows.map(({ upstream, visible, role, ...row }) => ({
       ...row, role: role ?? localRole, latest: upstream ?? row.version, public: Boolean(visible), publicVersion: visible ?? undefined,
     })) }
   }
@@ -286,7 +293,7 @@ function buildLibrary(db: Db, userId: string, workspaceId: string, person: { ema
         const { name, version, body, files, digest } = await releaseAt(original.id, input.version)
         const [updated] = await db.update(items).set({ name, version, body, files, digest, following: input.following, updatedAt: Date.now() })
           .where(and(eq(items.id, item.id), eq(items.grantId, item.grantId),
-            input.following ? sql`exists (select 1 from loadout_items where id = ${original.id} and version = ${version})` : undefined))
+            input.following ? sql`exists (select 1 from ${items} where id = ${original.id} and version = ${version})` : undefined))
           .returning({ id: items.id })
         if (!updated) throw stale()
         break
@@ -349,7 +356,7 @@ function buildLibrary(db: Db, userId: string, workspaceId: string, person: { ema
       if (input.action === "decline") {
         const [removed] = await db.delete(grants).where(and(eq(grants.id, input.invitationId),
           or(invitation(input.invitationId), and(isNotNull(grants.memberId), eq(grants.email, workspaceId))),
-          sql`not exists (select 1 from loadout_items where grant_id = ${input.invitationId} and workspace_id != ${workspaceId})`))
+          sql`not exists (select 1 from ${items} where grant_id = ${input.invitationId} and workspace_id != ${workspaceId})`))
           .returning({ id: grants.id })
         if (!removed) throw missing()
         return { ok: true }
@@ -364,30 +371,42 @@ function buildLibrary(db: Db, userId: string, workspaceId: string, person: { ema
       if (input.action === "browse") {
         return { skills: (await publicIndex(db)).map(({ name, version, description, digest }) => ({ name, version, description, digest })) }
       }
-      if (input.action === "token") {
-        if (input.itemId) {
-          const access = await resolve(input.itemId)
-          if (!access.item.digest) await manage(access)
-        }
-        const id = newId("st_")
-        const token = "ep_" + crypto.randomUUID() + crypto.randomUUID()
-        await db.insert(skillTokens).values({ id, workspaceId, itemId: input.itemId, tokenHash: await sha256(token), createdAt: Date.now() })
-        return { id, token }
+      const result = await run(input)
+      // A person's own library only: a shared library's workspace id is not a workspace.
+      if (personal && input.action !== "target") {
+        await recordHistory(db, { workspaceId, type: "skill.action", data: { action: input.action, ..."version" in input && typeof input.version === "number" && { version: input.version } },
+          subject: `item:${result.itemId}`, label: "name" in input ? input.name : undefined }, writer ? agentActor(writer.client, writer.agent) : OWNER)
       }
-      if (input.action === "revoke-token") {
-        await db.delete(skillTokens).where(and(eq(skillTokens.id, input.tokenId), eq(skillTokens.workspaceId, workspaceId)))
-        return { ok: true }
-      }
-      return await run(input)
+      return result
     } catch (error) {
       if (isUniqueViolation(error)) throw new HTTPError({ status: 409, message: "This skill name or invitation is already in use." })
       throw error
     }
   }
 
-  return { run, show, list, request, resolve, releaseAt, proposalBase }
+  return { run, show, list, request, resolve, manage, releaseAt, proposalBase }
 }
 
 export async function skillRequest(db: Db, userId: string, workspaceId: string, input: SkillAction, verifiedUser?: { email: string; emailVerified: boolean }) {
   return (await skillLibrary(db, userId, workspaceId, verifiedUser)).request(input)
+}
+
+/** Issues or revokes a personal skill token: an API key the profile owner owns, for one skill or the whole profile. */
+export async function skillTokenRequest(
+  db: Db, keys: MachineKeys, userId: string, workspaceId: string, input: Extract<SkillAction, { action: "token" | "revoke-token" }>,
+) {
+  const library = await skillLibrary(db, userId, workspaceId)
+  if (input.action === "revoke-token") {
+    await batchQueries(db, [
+      () => db.delete(skillTokens).where(and(eq(skillTokens.workspaceId, workspaceId), eq(skillTokens.id, input.tokenId))),
+      () => db.delete(apikey).where(and(keysInWorkspace("skill", userId, workspaceId), eq(apikey.id, input.tokenId))),
+    ])
+    return { ok: true }
+  }
+  if (input.itemId) {
+    const access = await library.resolve(input.itemId)
+    if (!access.item.digest) await library.manage(access)
+  }
+  const { id, key } = await keys.createApiKey({ body: { configId: "skill", userId, metadata: { workspaceId, itemId: input.itemId ?? null } } })
+  return { id, token: key }
 }

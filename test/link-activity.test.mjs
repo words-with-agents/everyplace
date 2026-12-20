@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
 import { activityMethods, ask } from "../cli/src/link-activity.mjs"
-import { answerActivity, listActivity } from "../app/utils/link-activity.ts"
+import { answerActivity, listActivity, questionPairing } from "../app/utils/link-activity.ts"
 import { freePort, pairDevice, SITE } from "./link-fixtures.mjs"
 import { startLink, linkHost } from "../cli/src/link.mjs"
 import { main, paths } from "../cli/src/main.mjs"
@@ -164,11 +164,12 @@ test("browser activity routes a question back through the paired send connection
     return { result: await connection.request(method, params) }
   }
   const asking = ask("Continue?", { choice: ["Yes", "No"], timeout: "10" }, where, log)
-  const [row] = await listActivity(request, [host])
-  assert.equal(row.machineId, "host-1")
+  const [{ result }] = await listActivity(request, [host])
+  const row = result.sessions[0]
+  assert.equal(result.computers[0], "host-1")
   assert.equal(row.question.text, "Continue?")
-  assert.throws(() => answerActivity(request, { ...row, canSend: false }, "No"), /send permission/)
-  await answerActivity(request, row, "Yes")
+  assert.throws(() => answerActivity(request, { ...host, scopes: ["read"] }, row.id, "No"), /send permission/)
+  await answerActivity(request, host, row.id, "Yes")
   assert.equal(await asking, 0)
   assert.deepEqual(lines, ["Yes"])
 })
@@ -178,14 +179,31 @@ test("activity keeps the send pairing for duplicate rows and tolerates an unavai
   const request = async (id, method, params) => {
     if (id === "offline") throw new Error("offline")
     calls.push([id, method, params])
-    return { result: { computers: ["machine"], sessions: [{ id: "question" }] } }
+    return { result: { computers: ["machine"], sessions: [{ id: "question", question: {} }] } }
   }
-  const rows = await listActivity(request, [
+  const hosts = [
     { id: "offline", scopes: ["read"] },
     { id: "writer", scopes: ["read", "send"] },
     { id: "reader", scopes: ["read"] },
-  ])
-  assert.equal(rows.length, 1)
-  await answerActivity(request, rows[0], "Yes")
+  ]
+  const results = await listActivity(request, hosts)
+  assert.match(results[0].error.message, /offline/)
+  const answers = new Map(results.filter(r => r.result).map(r => [r.id, r.result]))
+  const via = questionPairing(hosts, answers, "machine", "question")
+  await answerActivity(request, via, "question", "Yes")
+  answers.delete("writer")
+  assert.equal(questionPairing(hosts, answers, "machine", "question"), undefined)
   assert.deepEqual(calls.at(-1), ["writer", "activity.answer", { id: "question", answer: "Yes" }])
+})
+
+test("activity publishes a healthy pairing while another request is pending", async () => {
+  const slow = Promise.withResolvers()
+  const seen = []
+  const batch = listActivity(async id => id === "slow" ? slow.promise : { result: {} },
+    [{ id: "slow" }, { id: "fast" }], entry => seen.push(entry.id))
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(seen, ["fast"])
+  slow.resolve({ result: {} })
+  await batch
+  assert.deepEqual(seen, ["fast", "slow"])
 })

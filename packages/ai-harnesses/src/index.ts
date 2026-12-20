@@ -5,6 +5,7 @@
  */
 
 export { codex, nativeCodex, type CodexOptions } from "./codex.js"
+export { linkSharedHome } from "./codex-shadow.js"
 export type { CodexLaunch } from "./codex-rpc.js"
 export { steerAcp } from "./acp-steering.js"
 export * from "./acp.js"
