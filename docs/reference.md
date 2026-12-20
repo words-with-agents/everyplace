@@ -100,7 +100,7 @@ The repository includes Claude and Codex marketplace manifests and plugin source
 
 Open **Computers → Add computer**. Use Node.js 22.20 or newer. Choose **Skills only** if needed, then **Create pairing code**. Copy both commands before the dialog closes.
 
-**Skills only** limits the server response to assigned skills and their supporting files, starting with the first sync. It excludes MCP connections, instructions, standalone scripts and model settings even with `--project`. Review the skills themselves for sensitive content. Activity sharing, usage sharing and separately authorized OAuth clients have independent permissions.
+**Skills only** limits the server response to assigned skills and their supporting files, starting with the first sync. It excludes MCP connections, instructions, standalone scripts and model settings even with `--project`. Review the skills themselves for sensitive content. Usage sharing and separately authorized OAuth clients have independent permissions.
 
 - Use `everyplace pair --skills-only` with a regular code or `everyplace sync --skills-only` on an existing computer. A restricted code works even if the CLI omits the flag. Future syncs and background services keep the restriction. Check the last applied mode with `everyplace status`.
 - Change the mode in **Computers → Settings → Skills only**. On the next sync Everyplace removes unchanged managed files and links for excluded items. Local edits, backups and manually configured servers remain. Previously applied agent preferences stay in place but no longer receive updates. Turning the setting off resumes the previous assignments and sends profile connection URLs again.
@@ -222,6 +222,8 @@ The frame posts `{ type: "everyplace:link-embed", state, height }` to the allowe
 
 ### Reach this computer through a tunnel
 
+If the watcher already hosts the link, stop the foreground watcher or uninstall its background service first. Start `everyplace link serve --tunnel quick` and leave it running, then restart the watcher or reinstall the service. The watcher leaves the existing host in charge of activity.
+
 Loopback and Tailscale keep the traffic between the device and this computer. To reach it from anywhere, add `--tunnel quick` or `--tunnel managed` to `serve`. Serve then opens a second listener and publishes it through Cloudflare. If the tunnel fails, serve keeps running without it.
 
 Everyplace's servers never create a tunnel for you, and no tunnel runs on anyone else's Cloudflare account. You have three routes:
@@ -270,19 +272,17 @@ Everything lives in the `drop` folder of the Everyplace data folder. `listener.j
 
 ## Share agent activity
 
-Activity sharing is off by default. Select a computer and copy the command under **Settings → Share activity** to that computer. It checks the profile and server before uploading. You can also check `everyplace status` and run `everyplace sync --share-activity` with the saved pairing. Neither command starts a library sync or changes managed links. For ongoing updates, keep running sync with the current CLI and your existing options, such as `--watch --project .`.
+Sessions are never uploaded. Paired computers and browsers read them live over `everyplace link`, so a computer's sessions show only while it is online and linked. `everyplace sync --watch` hosts that link by default, so the installed service needs no extra flag. If `everyplace link serve` already runs, sync leaves it alone. If the link cannot start (Tailscale down, port taken), sync logs one line and keeps syncing. `everyplace status` shows `Session link: on` or `off`.
 
-Sharing stays on for this pairing across future syncs. Run `everyplace sync --no-share-activity` to stop sharing and delete this computer’s shared sessions and questions. This leaves local logs and shared usage totals intact.
+One switch controls it: `everyplace link off` stops serving sessions and `everyplace link on` resumes. Local logs and shared usage totals are not affected.
 
-Sharing covers sessions active in the last 30 days across all projects in the current OS account, including activity before pairing. The CLI sends a hashed session ID, agent, start and last activity times, status and available Git project names. Project names can reveal private work. Prompts, transcripts, tool arguments and full paths stay local.
-
-The 30-day window controls what you can see, not when rows are deleted. Later uploads clean up expired rows in batches. If uploads stop, expired sessions and questions may stay on the server until you clear sharing or remove the computer.
+Devices see sessions active in the last 30 days across all projects in the current OS account, including activity before pairing: agent, start and last activity times, status and available Git project names. Project names can reveal private work. Prompts, transcripts, tool arguments and full paths stay local.
 
 Select a computer or **All computers** and open **Sessions** to search and filter by agent or status. The 7-day and 30-day views group sessions by the UTC date of their last activity. **Running** changes to **Idle** after two minutes without an update.
 
 ### Ask for a choice
 
-With activity sharing on, an agent can explicitly send a question and its choices to the paired profile.
+An agent can explicitly ask a question with choices. It is stored on this computer and shown to paired devices over the link while `sync --watch` or `link serve` runs.
 
 ```sh
 everyplace ask "Which tests should I run?" --choice "Unit tests" --choice "All tests" --timeout 120
@@ -502,7 +502,7 @@ To review usage locally, run this command from the [development checkout](#devel
 node cli/bin/everyplace.mjs usage
 ```
 
-In the examples below, substitute `node cli/bin/everyplace.mjs` for `everyplace` when running from the checkout. `everyplace usage` works offline without pairing. It reads Claude Code project logs and active and archived Codex rollouts across **all projects** in the current OS account. It imports the available history on first use and keeps it indefinitely. The database grows with use. An upgrade from the 30-day collector rescans available logs once. Deleted source files cannot restore previously discarded events. Sync reads these logs only when you share usage or agent activity.
+In the examples below, substitute `node cli/bin/everyplace.mjs` for `everyplace` when running from the checkout. `everyplace usage` works offline without pairing. It reads Claude Code project logs and active and archived Codex rollouts across **all projects** in the current OS account. It imports the available history on first use and keeps it indefinitely. The database grows with use. An upgrade from the 30-day collector rescans available logs once. Deleted source files cannot restore previously discarded events. Sync reads these logs when you share usage or serve sessions over link.
 
 With the npm package, use `npx --yes everyplace usage` to review locally or `npx --yes everyplace sync --watch --share-usage` to keep sharing from a paired computer.
 
