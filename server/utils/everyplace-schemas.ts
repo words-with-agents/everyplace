@@ -256,7 +256,8 @@ const UsageRow = v.pipe(
   v.check((row) => (row.kind === "model") === (row.source !== undefined && row.tokens !== undefined), "Only model rows carry a source and token counts."),
   v.check((row) => row.kind !== "session" || ["claude", "codex", "proxy"].includes(row.name), "Unknown session source."),
   v.check((row) => row.errors <= row.calls && row.timed <= row.calls, "Errors and timed calls are part of calls."),
-  v.check((row) => row.durationMs <= row.timed * 30 * 86_400_000, "Duration exceeds the reporting window."),
+  // A resumed session reports its whole span on its start day, up to 90 days back.
+  v.check((row) => row.durationMs <= row.timed * (row.kind === "session" ? 90 : 30) * 86_400_000, "Duration exceeds the reporting window."),
 )
 // isoDate alone accepts 2026-02-30.
 function isCalendarDay(day: string) {

@@ -52,6 +52,15 @@ test("the request schema accepts only names and counts", () => {
   assert.ok(safeParse(UsageBody, day(Array.from({ length: 256 }, (_, i) => ({ ...tool, name: "t" + i })))).success)
 })
 
+test("a session resumed in a later month can share its start day with other usage", () => {
+  const session = { kind: "session", name: "codex", server: "", calls: 1, errors: 0, timed: 1 }
+  const dayMs = 86_400_000
+  for (const durationMs of [31 * dayMs, 90 * dayMs])
+    assert.ok(safeParse(UsageBody, day([tool, { ...session, durationMs }])).success)
+  assert.ok(!safeParse(UsageBody, day([{ ...session, durationMs: 90 * dayMs + 1 }])).success)
+  assert.ok(!safeParse(UsageBody, day([{ ...tool, timed: 1, durationMs: 30 * dayMs + 1 }])).success)
+})
+
 test("a retry or stale snapshot changes nothing and a newer one replaces the whole day", async () => {
   const db = testDb()
   const [ws] = await initializeWorkspaces(db, "owner")
