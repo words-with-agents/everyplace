@@ -5,11 +5,11 @@ import type { SkillAction, SkillDetails, SkillRole } from "../../../shared/skill
 import { changedFiles, skillFiles } from "../../utils/skill-review"
 import type { Item } from "../Workspace.vue"
 
-const props = defineProps<{ workspaceId: string; item: Item; disabled: boolean }>()
+const open = defineModel<boolean>("open", { required: true })
+const props = defineProps<{ workspaceId: string; item: Item }>()
 const emit = defineEmits<{ refresh: []; left: [] }>()
 const notice = ref("")
 const { run, pending, error } = useSkillActions(props.workspaceId)
-const open = ref(false)
 const detail = shallowRef<SkillDetails>()
 const selected = computed(() => detail.value?.history.find(row => row.version === detail.value?.release.version))
 const session = computed(() => {
@@ -45,7 +45,7 @@ watch(open, visible => {
   section.value = props.item.shared ? "Versions" : "Access"
   confirm.value = ""
   show()
-})
+}, { immediate: true })
 async function change(action: SkillAction, title: string) {
   if (!await run(action)) return
   notice.value = title
@@ -73,11 +73,6 @@ function submit(body: string, action: "publish" | "propose") {
 </script>
 
 <template>
-  <UiButton
-    size="sm" variant="outline" :disabled="disabled || !!pending"
-    :icon="item.shared ? 'i-lucide-history' : 'i-lucide-user-plus'" :label="item.shared ? 'Versions' : 'Share'"
-    @click="open = true"
-  />
   <UiModal v-model:open="open" :title="item.name" :description="item.shared ? 'Choose a version for this profile.' : 'Share this skill without giving access to the rest of the profile.'">
     <template #body>
       <p v-if="!detail && pending" role="status" class="text-sm text-muted">Loading…</p>

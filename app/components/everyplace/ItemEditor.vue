@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { defineAsyncComponent } from "vue"
 import CopyPrompt from "./CopyPrompt.vue"
 // Edits one skill, instruction or script and publishes it to every computer in the profile. Skills and instructions
 // open in the visual editor, with Markdown one click away; scripts are code. An item without an id is a new draft.
@@ -11,12 +12,19 @@ import ChatSetup from "./ChatSetup.vue"
 import BlockEditor from "./BlockEditor.vue"
 import MachineStatus from "./MachineStatus.vue"
 import SkillGitHub from "./SkillGitHub.vue"
-import SkillSharing from "./SkillSharing.vue"
 import SkillComputers from "./SkillComputers.vue"
-import HistoryList from "./HistoryList.vue"
+
+const SkillSharing = defineAsyncComponent(() => import("./SkillSharing.vue"))
+const HistoryList = defineAsyncComponent(() => import("./HistoryList.vue"))
 
 const props = defineProps<{ item: Item; workspace: WorkspaceDetail; updateVersion?: number }>()
 const historyOpen = ref(false)
+const sharingOpen = ref(false)
+const sharingMounted = ref(false)
+function openSharing() {
+  sharingMounted.value = true
+  sharingOpen.value = true
+}
 const emit = defineEmits<{ saved: [item: Item]; deleted: []; refresh: []; close: [] }>()
 const setup = ref<InstanceType<typeof ChatSetup>>()
 const nameEditor = ref<InstanceType<typeof InlineEdit>>()
@@ -288,10 +296,17 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
         :item="base" :workspace-id="workspace.id" :disabled="dirty || !!publishing || outdated"
         @pull="takeUpstream"
       />
-      <SkillSharing
-        v-if="isSkill && !isNew" :item="item" :workspace-id="workspace.id" :disabled="dirty || !!publishing"
-        @refresh="emit('refresh')" @left="emit('deleted')"
-      />
+      <template v-if="isSkill && !isNew">
+        <UiButton
+          size="sm" variant="outline" :disabled="dirty || !!publishing"
+          :icon="item.shared ? 'i-lucide-history' : 'i-lucide-user-plus'" :label="item.shared ? 'Versions' : 'Share'"
+          @click="openSharing"
+        />
+        <SkillSharing
+          v-if="sharingMounted" v-model:open="sharingOpen" :item="item" :workspace-id="workspace.id"
+          @refresh="emit('refresh')" @left="emit('deleted')"
+        />
+      </template>
     </header>
     <div v-if="outdated" role="alert" class="flex flex-wrap items-center gap-3 py-3 text-sm text-warning">
       <span>A newer version is available. Copy your edits before reloading.</span>

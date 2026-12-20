@@ -31,7 +31,7 @@ watch(open, (value) => {
   selected.value = props.target
   known.value = new Set(props.workspace.machines.map((m) => m.id))
   skillsOnly.value = false
-})
+}, { immediate: true })
 
 const { pause, resume } = useIntervalFn(() => emit("refresh"), 3000, { immediate: false })
 watch(open, (value) => (value ? resume() : pause()), { immediate: true })
