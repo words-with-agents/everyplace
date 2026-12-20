@@ -75,8 +75,8 @@ const runsOn = (hook: Hook) => hook.machineId ? names.value.get(hook.machineId) 
 
 <template>
   <div class="flex flex-col gap-6 text-sm">
-    <PageHeader title="Webhooks" :intro="hooks.length || creating ? undefined : { icon: 'i-lucide-webhook', text: 'An HTTP request starts an agent session on one of your computers.' }">
-      <UiButton v-if="workspace.machines.length" icon="i-lucide-plus" label="New webhook" @click="creating = true; created = undefined" />
+    <PageHeader title="Webhooks">
+      <UiButton v-if="hooks.length && workspace.machines.length && !creating" icon="i-lucide-plus" label="New webhook" @click="creating = true; created = undefined" />
     </PageHeader>
 
     <LoadError v-if="error" title="Couldn’t load webhooks" :loading="status === 'pending'" @retry="refresh()" />
@@ -99,7 +99,7 @@ const runsOn = (hook: Hook) => hook.machineId ? names.value.get(hook.machineId) 
         <UiTextarea v-model="form.prompt" class="min-h-28 w-full" :rows="4" autoresize required />
         <span class="text-xs font-normal text-muted">The request body is added after the prompt as untrusted data.</span>
       </UiFormField>
-      <RunSettings v-model:provider="form.provider" v-model:model="form.model" v-model:project="form.project" v-model:machine-id="form.machineId" :machines="workspace.machines" />
+      <RunSettings :workspace-id="workspace.id" v-model:provider="form.provider" v-model:model="form.model" v-model:project="form.project" v-model:machine-id="form.machineId" :machines="workspace.machines" />
       <label class="flex items-center gap-2"><UiCheckbox v-model="form.signed" /> Verify a GitHub signature</label>
       <div class="flex flex-wrap justify-end gap-2">
         <UiButton variant="ghost" label="Cancel" @click="creating = false" />
@@ -108,10 +108,10 @@ const runsOn = (hook: Hook) => hook.machineId ? names.value.get(hook.machineId) 
     </form>
 
     <div v-if="!hooks.length && !creating && !error" class="everyplace-empty">
-      <UiIcon name="i-lucide-webhook" class="text-muted" />
-      <p class="font-medium">No webhooks yet</p>
-      <p class="max-w-[60ch] text-muted">Point GitHub, a script or any service at a webhook URL. Everyplace queues each request until a computer with the Everyplace CLI picks it up.</p>
-      <p v-if="!workspace.machines.length" class="text-muted">Pair a computer first.</p>
+      <h2 class="text-lg font-semibold">No webhooks yet</h2>
+      <p class="max-w-[60ch] text-muted">Start an agent session on one of your computers when a service calls a URL.</p>
+      <UiButton v-if="workspace.machines.length" icon="i-lucide-plus" label="New webhook" @click="creating = true; created = undefined" />
+      <p v-else class="text-muted">Pair a computer first.</p>
     </div>
 
     <ul v-if="hooks.length" class="flex flex-col">

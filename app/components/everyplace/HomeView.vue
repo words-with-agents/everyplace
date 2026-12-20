@@ -7,14 +7,14 @@ import ChatSetup from "./ChatSetup.vue"
 import ComputerDevice from "./ComputerDevice.vue"
 import HomeCards from "./HomeCards.vue"
 import SyncButton from "./SyncButton.vue"
-import PageHeader from "./PageHeader.vue"
+import QuotaTimeline from "./QuotaTimeline.vue"
 // Home answers two questions: is every computer current, and what's left to set up in this profile.
 import type { View, WorkspaceDetail } from "../../../shared/workspace"
 
 const ExecutorImport = defineAsyncComponent(() => import("./ExecutorImport.vue"))
 
 const props = defineProps<{ workspace: WorkspaceDetail; views: readonly View[] }>()
-const emit = defineEmits<{ go: [view: View]; computer: [id: string]; jobs: []; refresh: [] }>()
+const emit = defineEmits<{ go: [view: View]; computer: [id: string]; actions: []; sessions: []; account: [id?: string]; refresh: [] }>()
 
 if (import.meta.server) prioritizeText(injectHead())
 
@@ -26,11 +26,14 @@ function openDoctor(id: string) {
   scope.value = id
   emit("go", "doctor")
 }
-// The cards count every computer, so the page behind one opens unfiltered.
-function openCard(view?: View) {
+const teleproxy = props.views.includes("teleproxy")
+const { data, refresh } = useLazyFetch(`/api/workspaces/${props.workspace.id}/teleproxy` as const, { server: false, immediate: teleproxy })
+const accounts = computed(() => data.value?.report?.machineId === props.workspace.primaryMachineId ? data.value?.report?.accounts ?? [] : [])
+watch(now, () => { if (teleproxy && !document.hidden) void refresh({ dedupe: "defer" }) })
+function activityPage(page: "sessions" | "actions") {
   scope.value = ""
-  if (view) emit("go", view)
-  else emit("jobs")
+  if (page === "sessions") emit("sessions")
+  else emit("actions")
 }
 const machines = computed(() => props.workspace.machines)
 const items = computed(() => props.workspace.items)
@@ -71,9 +74,9 @@ const computers = computed(() => machines.value.map(machine => {
 
 <template>
   <div class="flex flex-col gap-8">
-    <PageHeader :title="workspace.name" />
-
-    <HomeCards v-if="machines.length" :workspace="workspace" :machines="machines" :views="views" @go="openCard" @jobs="openCard()" />
+    <h1 class="sr-only">{{ workspace.name }}</h1>
+    <HomeCards v-if="machines.length" :computers="computers" :accounts="accounts" :teleproxy="teleproxy" :now="now.getTime()"
+      @sessions="activityPage('sessions')" @actions="activityPage('actions')" @account="emit('account', $event)" />
 
     <section v-show="pending.length" class="flex flex-col gap-2">
       <h2 class="text-lg font-semibold">Getting started</h2>
@@ -90,15 +93,15 @@ const computers = computed(() => machines.value.map(machine => {
       </div>
     </section>
 
-    <div class="grid items-start gap-x-14 gap-y-8 lg:grid-cols-[minmax(0,1fr)_20rem]">
+    <div class="flex min-w-0 flex-col gap-9">
       <section v-if="machines.length" class="flex min-w-0 flex-col gap-2">
-        <div class="flex min-h-8 items-center justify-between">
+        <div class="flex min-h-8 items-center gap-2">
           <h2 class="text-lg font-semibold">Computers</h2>
-          <UiButton class="-mr-3 rounded-full" variant="ghost" size="sm" label="Manage" @click="emit('go', 'computers')" />
+          <UiButton class="-mr-3 rounded-full" variant="ghost" size="sm" icon="i-lucide-settings" aria-label="Manage computers" @click="emit('go', 'computers')" />
         </div>
         <table class="home-computers">
           <thead>
-            <tr><th scope="col"><span class="sr-only">Computer</span></th><th scope="col">Sessions</th><th scope="col">Doctor</th></tr>
+            <tr><th scope="col"><span class="sr-only">Computer</span></th><th scope="col">Sessions</th><th scope="col"><span class="sr-only">Doctor</span></th></tr>
           </thead>
           <tbody>
             <tr v-for="row in computers" :key="row.machine.id">
@@ -119,7 +122,7 @@ const computers = computed(() => machines.value.map(machine => {
                 <span v-if="row.waiting" class="ml-2 text-xs text-action">{{ row.waiting }} {{ row.waiting === 1 ? "needs" : "need" }} input</span>
               </td>
               <td>
-                <button type="button" class="flex min-h-11 w-full min-w-0 items-center gap-2 text-left underline-offset-4 hover:underline" @click="openDoctor(row.machine.id)">
+                <button type="button" class="flex min-h-11 w-full min-w-0 items-center justify-end gap-2 text-right underline-offset-4 hover:underline" @click="openDoctor(row.machine.id)">
                   <UiIcon :name="row.finding?.icon ?? (row.machine.doctor?.result ? 'i-lucide-check' : 'i-lucide-minus')" class="shrink-0" :class="row.finding?.level === 'act' ? 'text-action' : 'text-muted'" />
                   <span class="min-w-0 wrap-anywhere first-letter:uppercase" :class="row.finding?.level !== 'act' && 'text-muted'">
                     {{ row.title }}<span v-if="row.more > 0" class="text-muted">, {{ row.more }} more</span>
@@ -131,9 +134,13 @@ const computers = computed(() => machines.value.map(machine => {
         </table>
       </section>
 
-      <section class="flex min-w-0 flex-col gap-2">
+      <section v-if="accounts.length" class="space-y-5">
+        <h2 class="flex items-center gap-2 text-lg font-semibold">Quota left <UiButton variant="ghost" size="sm" icon="i-lucide-settings" aria-label="Manage accounts" @click="emit('account')" /></h2>
+        <QuotaTimeline compact :accounts="accounts" :now="now.getTime()" :primary="workspace.primaryMachineId" @select="emit('account', $event)" />
+      </section>
+      <details :open="!machines.length" class="text-sm">
+        <summary class="cursor-pointer font-medium">Use your plugins</summary>
         <div class="flex min-h-8 items-center justify-between gap-2">
-          <h2 class="text-lg font-semibold">Use your library</h2>
           <a href="/docs" class="text-sm text-muted underline underline-offset-4">How sync works</a>
         </div>
         <ul class="divide-y divide-default">
@@ -157,7 +164,7 @@ const computers = computed(() => machines.value.map(machine => {
           <button v-if="itemFindings.length" type="button" class="text-action" @click="emit('go', 'doctor')">{{ itemFindings.length }} to review</button>
         </p>
         <ChatSetup ref="setup" :workspace="workspace" @refresh="emit('refresh')" />
-      </section>
+      </details>
     </div>
   </div>
 </template>

@@ -293,3 +293,13 @@
   .explorer-branch .everyplace-nav { height: 32px; padding-inline: 8px; }
   .explorer-branch .explorer-branch .everyplace-nav { font-size: var(--text-xs); }
 }
+
+.everyplace-rail.rail-pinned { width: 13.5rem; }
+.everyplace-rail.rail-pinned .vh-primitive-rail__label { opacity: 1; }
+.everyplace-rail .vh-primitive-rail__icon > svg { opacity: .6; }
+.everyplace-rail .vh-primitive-rail__item:hover .vh-primitive-rail__icon > svg { opacity: .8; }
+.everyplace-rail [aria-current] .vh-primitive-rail__icon > svg { opacity: .9; }
+.everyplace-rail .vh-primitive-rail__group { padding-block: .125rem; }
+.everyplace-rail .vh-primitive-rail__group + .vh-primitive-rail__group::before { display: none; }
+.everyplace-rail .vh-primitive-rail__header .vh-primitive-rail__item { flex: 1; min-width: 0; }
+.everyplace-rail .vh-primitive-rail__footer [aria-current] { color: var(--accent-ink); }

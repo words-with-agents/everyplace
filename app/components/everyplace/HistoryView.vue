@@ -13,11 +13,12 @@ function size(bytes: number) {
 </script>
 
 <script setup lang="ts">
-import { refDebounced } from "@vueuse/core"
+import { refDebounced, useIntervalFn } from "@vueuse/core"
 import { HISTORY_WARNING, historyAreas, type HistoryArea } from "../../../shared/history/types"
 import type { HistoryPage } from "../../../server/utils/history"
 import type { WorkspaceDetail } from "../Workspace.vue"
 import HistoryList, { type HistoryListFilters } from "./HistoryList.vue"
+import ComputerScope from "./ComputerScope.vue"
 import PageHeader from "./PageHeader.vue"
 
 defineEmits<{ sessions: [] }>()
@@ -43,13 +44,32 @@ const filters = computed<HistoryListFilters>(() => ({
   q: q.value.trim() || undefined,
 }))
 
+const history = useTemplateRef<InstanceType<typeof HistoryList>>("history")
+const paused = ref(false)
+const live = computed(() => !paused.value && !history.value?.paged && !to.value)
+useIntervalFn(() => {
+  if (!document.hidden && live.value && history.value?.status === "success") void history.value.refresh()
+}, 30_000)
+const entries = computed(() => history.value?.entries ?? [])
+const histogram = computed(() => {
+  const rows = entries.value
+  const start = rows.reduce((min, row) => Math.min(row.at, min), rows[0]?.at ?? 0)
+  const end = rows.reduce((max, row) => Math.max(row.at, max), start)
+  const interval = Math.ceil((end - start + 1) / 48)
+  const bins = Array.from({ length: Math.floor((end - start) / interval) + 1 }, (_, index) => ({ at: start + index * interval, count: 0 }))
+  for (const row of rows) bins[Math.floor((row.at - start) / interval)]!.count++
+  return { bins, peak: Math.max(...bins.map(bin => bin.count)), start, end }
+})
+const format = new Intl.DateTimeFormat("en", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit" })
 const usage = ref<HistoryPage["usage"]>()
 const nearQuota = computed(() => !!usage.value && usage.value.bytes >= usage.value.quota * HISTORY_WARNING)
 </script>
 
 <template>
-  <div class="flex w-full max-w-3xl flex-col gap-6 text-sm">
-    <PageHeader title="History">
+  <div class="flex w-full max-w-6xl flex-col gap-6 text-sm">
+    <PageHeader title="Logs">
+      <ComputerScope v-if="workspace.machines.length" :workspace="workspace" />
+      <UiButton v-if="!history?.paged && !to" variant="ghost" size="sm" :icon="paused ? 'i-lucide-play' : 'i-lucide-pause'" :label="paused ? 'Resume' : 'Live'" :aria-label="paused ? 'Resume updates' : 'Pause live updates'" @click="paused = !paused" />
       <p v-if="usage" class="text-xs tabular-nums" :class="nearQuota ? 'font-medium text-highlighted' : 'text-muted'">
         {{ size(usage.bytes) }} of {{ size(usage.quota) }}
       </p>
@@ -77,6 +97,14 @@ const nearQuota = computed(() => !!usage.value && usage.value.bytes >= usage.val
       </div>
     </div>
 
-    <HistoryList :workspace="workspace" :filters="filters" @usage="usage = $event" />
+    <section v-if="entries.length" class="space-y-2 text-xs text-muted tabular-nums">
+      <p>{{ entries.length }} events loaded</p>
+      <div class="flex h-16 items-end gap-0.5">
+        <span v-for="bar in histogram.bins" :key="bar.at" class="min-h-px flex-1 bg-inverted/65"
+          :style="{ height: bar.count / histogram.peak * 100 + '%' }" :title="format.format(bar.at) + ' · ' + bar.count + ' events'" />
+      </div>
+      <div class="flex justify-between"><span>{{ format.format(histogram.start) }}</span><span>{{ format.format(histogram.end) }}</span></div>
+    </section>
+    <HistoryList ref="history" compact class="font-mono" :workspace="workspace" :filters="filters" @usage="usage = $event" />
   </div>
 </template>

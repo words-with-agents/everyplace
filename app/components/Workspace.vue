@@ -30,6 +30,8 @@ const Changelog = defineAsyncComponent(() => import("./everyplace/Changelog.vue"
 const CommandPalette = defineAsyncComponent(() => import("./everyplace/CommandPalette.vue"))
 const OrganizationDialog = defineAsyncComponent(() => import("./everyplace/OrganizationDialog.vue"))
 const OrganizationView = defineAsyncComponent(() => import("./everyplace/OrganizationView.vue"))
+const PluginsView = defineAsyncComponent(() => import("./everyplace/PluginsView.vue"))
+const Guide = defineAsyncComponent(() => import("./everyplace/Guide.vue"))
 const SkillsView = defineAsyncComponent(() => import("./everyplace/SkillsView.vue"))
 const ItemsView = defineAsyncComponent(() => import("./everyplace/ItemsView.vue"))
 const ConnectionsView = defineAsyncComponent(() => import("./everyplace/ConnectionsView.vue"))
@@ -194,11 +196,13 @@ function openComputer(id: string) {
   return openWorkspaceItem(router, "computers", workspaceId.value, id)
 }
 
-function followBreadcrumb(next: "home" | "skills") {
+function followBreadcrumb(next: "home" | "skills" | "plugins") {
   return visit(next, () => main.value?.querySelector("h1")?.focus({ preventScroll: true }), next === "skills" ? skillsView : undefined)
 }
 
-const openJobs = () => visit("computers", view => view?.showJobs(), computersView)
+const teleproxyView = useTemplateRef("teleproxyView")
+const openAccount = (id?: string) => visit("teleproxy", view => view?.open(id), teleproxyView)
+const openActions = () => visit("computers", view => view?.showActions(), computersView)
 const openSessions = () => visit("computers", view => view?.showSessions(), computersView)
 
 const items = computed(() => workspace.value?.items)
@@ -214,7 +218,7 @@ const { data: catalog, status: catalogStatus, execute: loadCatalog } = useFetch<
   server: false, deep: false, transform: connectionCatalog, immediate: false,
 })
 const catalogIndex = computed(() => catalog.value ? indexCatalog(catalog.value) : undefined)
-const needsCatalog = computed(() => inventory.value.length > 0 || (view.value === "connections" && (connections.value.length > 0 || !!linkedAppId.value)))
+const needsCatalog = computed(() => inventory.value.length > 0 || ((view.value === "connections" || view.value === "plugins") && (connections.value.length > 0 || !!linkedAppId.value)))
 function loadCatalogIfNeeded() {
   if (needsCatalog.value && catalogStatus.value === "idle") void loadCatalog()
 }
@@ -227,19 +231,27 @@ const library = computed(() => [
   { view: "connections" as const, label: "Connections", icon: "i-mingcute-plugin-2-line", count: rows.value.length },
   { view: "instructions" as const, label: "Instructions", icon: "i-mingcute-document-line", count: count("instruction") },
 ].filter(permitted))
+const plugins = { view: "plugins", label: "Plugins", icon: "i-mingcute-plugin-2-line", count: 0 } as const
 const automation = computed(() => [
-  { view: "models" as const, label: "Models", icon: "i-lucide-brain-circuit", count: workspace.value?.modelRules?.length ?? 0 },
-  { view: "teleproxy" as const, label: "Teleproxy", icon: "i-lucide-server", count: 0 },
-  { view: "webhooks" as const, label: "Webhooks", icon: "i-lucide-webhook", count: 0 },
+  { view: "models" as const, label: "Models", icon: "i-lucide-boxes", count: workspace.value?.modelRules?.length ?? 0 },
+  { view: "teleproxy" as const, label: "Teleproxy", icon: "i-lucide-route", count: 0 },
   { view: "tasks" as const, label: "Tasks", icon: "i-lucide-calendar-clock", count: 0 },
-  { view: "scripts" as const, label: "Scripts", icon: "i-mingcute-terminal-box-line", count: count("script") },
 ].filter(permitted))
 const sections = computed(() => ([
   { view: "home", label: "Home", icon: "i-mingcute-home-3-line", count: 0 },
   { view: "computers", label: "Computers", icon: "i-mingcute-computer-line", count: workspace.value?.machines.length ?? 0 },
 ] as const).filter(permitted))
-const privateGroups = computed(() => organization.value ? [] : [sections.value, library.value, automation.value])
-const activeSection = computed(() => view.value === "add-skill" ? "skills" : view.value)
+const privateGroups = computed(() => organization.value ? [] : [sections.value, [plugins].filter(permitted), automation.value])
+const activeSection = computed(() => view.value === "add-skill" || library.value.some(link => link.view === view.value) ? "plugins" : view.value)
+
+const hasSidebar = computed(() => explorer.value || ["computers", "teleproxy", "guide"].includes(view.value))
+const singlePinned = useCookie("everyplace-pin", { default: () => true })
+const doublePinned = useCookie("everyplace-pin-sidebar", { default: () => false })
+const pinned = computed(() => hasSidebar.value ? doublePinned.value : singlePinned.value)
+function togglePin() {
+  const preference = hasSidebar.value ? doublePinned : singlePinned
+  preference.value = !preference.value
+}
 
 const searchOpen = ref(false)
 const searchMounted = ref(false)
@@ -280,10 +292,10 @@ watch([view, workspaceId, itemTargetKey], () => {
 }, { flush: "post" })
 const searchPages = computed(() => [
   ...sections.value,
+  plugins,
   ...library.value,
   ...automation.value,
-  { view: "usage" as const, label: "Usage", icon: "i-mingcute-chart-line-line" },
-  { view: "history" as const, label: "History", icon: "i-lucide-history" },
+  ...activity.value,
   { view: "doctor" as const, label: "Doctor", icon: "i-mingcute-stethoscope-line" },
   { view: "feedback" as const, label: "Feedback", icon: "i-mingcute-comment-line" },
 ].filter(permitted))
@@ -293,8 +305,11 @@ function shortcut<T>(view: View, label: string, icon: string, action?: (instance
   return { view, label, icon, onSelect: () => action ? visit(view, action, target) : go(view) }
 }
 const activity = computed(() => organization.value ? [] : [
-  shortcut("usage", "Usage", "i-mingcute-chart-line-line"),
-  shortcut("history", "History", "i-lucide-history"),
+  shortcut("usage", "Usage", "i-lucide-chart-no-axes-column"),
+  shortcut("history", "Logs", "i-lucide-scroll-text"),
+  shortcut("webhooks", "Webhooks", "i-lucide-webhook"),
+  shortcut("scripts", "Scripts", "i-mingcute-terminal-box-line"),
+  shortcut("guide", "Docs", "i-lucide-book-open-text"),
 ].filter(permitted))
 
 const connectionRequest = shallowRef<Exclude<PaletteTarget, { view: View }>>()
@@ -389,14 +404,15 @@ const theme = computed(() => ({
   icon: colorMode.value === "dark" ? "i-mingcute-sun-line" : "i-mingcute-moon-line",
   onSelect: () => { colorMode.preference = colorMode.value === "dark" ? "light" : "dark" },
 }))
+const createActions = [
+  shortcut("add-skill", "Add a skill", "i-lucide-plus"),
+  shortcut("computers", "Add computer", "i-lucide-plus", view => view?.pair(), computersView),
+  shortcut("connections", "Add custom connection", "i-lucide-plus", view => view?.edit(), connectionsView),
+  shortcut("scripts", "New script", "i-lucide-plus", view => view?.create(), itemsView),
+  shortcut("instructions", "New instructions", "i-lucide-plus", view => view?.create(), itemsView),
+].filter(permitted)
 const personalActions = computed(() => [
-  ...[
-    shortcut("add-skill", "Add a skill", "i-lucide-plus"),
-    shortcut("computers", "Add computer", "i-lucide-plus", view => view?.pair(), computersView),
-    shortcut("connections", "Add custom connection", "i-lucide-plus", view => view?.edit(), connectionsView),
-    shortcut("scripts", "New script", "i-lucide-plus", view => view?.create(), itemsView),
-    shortcut("instructions", "New instructions", "i-lucide-plus", view => view?.create(), itemsView),
-  ].filter(permitted),
+  ...createActions,
   ...(current.value ? [editWorkspace] : []),
 ])
 const searchActions = computed(() => [
@@ -418,7 +434,7 @@ const accountMenu = computed(() => [
   [
     profile,
     settings,
-    ...activity.value,
+    ...activity.value.filter(link => link.view !== "guide"),
     props.user.emailVerified ? cli : organizationAccess,
   ],
   [
@@ -445,33 +461,37 @@ const accountMenu = computed(() => [
       :label="desktop ? 'Main' : 'Everyplace'"
       close-label="Close sidebar"
       class="everyplace-rail"
-      :class="desktop && (computers ? 'max-[661px]:hidden' : 'max-lg:hidden')"
+      :class="{ 'rail-pinned': desktop && pinned }"
     >
-      <template #header>
-        <UiDropdownMenu v-if="current" :items="workspaceItems" @update:open="$event && refreshList()" :content="{ align: 'start', side: 'bottom' }">
-          <template #default="{ trigger }">
-            <PrimitiveRailItem v-bind="trigger" @pointerdown.stop :label="title" :aria-label="`Switch profile or organization, ${title}`">
-              <UiIcon v-if="organization" name="i-lucide-building-2" />
-              <UiAvatar v-else-if="current.logo" :src="current.logo" :alt="current.name" size="sm" class="rounded-lg" />
-              <span v-else class="grid size-7 shrink-0 place-items-center rounded-lg bg-inverted text-inverted">
-                <UiIcon :name="current.personal ? 'i-mingcute-home-3-line' : 'i-mingcute-briefcase-line'" />
-              </span>
-              <span v-if="invitations.length" class="absolute ml-5 -mt-5 size-2 rounded-full bg-action" aria-label="Pending invitations" />
-              <template #label>
-                <span class="flex items-center gap-2 ps-2">
-                  <span class="min-w-0 flex-1">
-                    <span class="block truncate font-semibold text-default">{{ title }}</span>
-                    <span v-if="selectedComputer" class="block truncate text-xs text-muted">{{ selectedComputer.name }}</span>
-                  </span>
-                  <UiIcon name="i-lucide-chevrons-up-down" class="shrink-0 text-muted" />
+      <template #header="{ expanded }">
+        <div class="flex items-center">
+          <UiDropdownMenu v-if="current" :items="workspaceItems" @update:open="$event && refreshList()" :content="{ align: 'start', side: 'bottom' }">
+            <template #default="{ trigger }">
+              <PrimitiveRailItem v-bind="trigger" @pointerdown.stop :label="title" :aria-label="`Switch profile or organization, ${title}`">
+                <UiIcon v-if="organization" name="i-lucide-building-2" />
+                <UiAvatar v-else-if="current.logo" :src="current.logo" :alt="current.name" size="sm" class="rounded-lg" />
+                <span v-else class="grid size-7 shrink-0 place-items-center rounded-lg bg-inverted text-inverted">
+                  <UiIcon :name="current.personal ? 'i-mingcute-home-3-line' : 'i-mingcute-briefcase-line'" />
                 </span>
-              </template>
-            </PrimitiveRailItem>
-          </template>
-          <template #footer>
-            <ComputerMenu v-if="workspace?.machines.length" :workspace="workspace" :desktop="desktop" />
-          </template>
-        </UiDropdownMenu>
+                <span v-if="invitations.length" class="absolute ml-5 -mt-5 size-2 rounded-full bg-action" aria-label="Pending invitations" />
+                <template #label>
+                  <span class="flex items-center gap-2 ps-2">
+                    <span class="min-w-0 flex-1">
+                      <span class="block truncate font-semibold text-default">{{ title }}</span>
+                      <span v-if="selectedComputer" class="block truncate text-xs text-muted">{{ selectedComputer.name }}</span>
+                    </span>
+                    <UiIcon name="i-lucide-chevrons-up-down" class="shrink-0 text-muted" />
+                  </span>
+                </template>
+              </PrimitiveRailItem>
+            </template>
+            <template #footer>
+              <ComputerMenu v-if="workspace?.machines.length" :workspace="workspace" :desktop="desktop" />
+            </template>
+          </UiDropdownMenu>
+          <UiButton v-if="desktop && (expanded || pinned)" size="sm" variant="ghost" class="shrink-0"
+            :aria-label="pinned ? 'Unpin sidebar' : 'Pin sidebar'" :icon="pinned ? 'i-lucide-panel-left-close' : 'i-lucide-pin'" @click="togglePin" />
+        </div>
       </template>
       <PrimitiveRailItem ref="railSearch" label="Search" aria-haspopup="dialog" aria-keyshortcuts="Meta+K Control+K" @click="openSearch">
         <UiIcon name="i-lucide-search" />
@@ -494,9 +514,9 @@ const accountMenu = computed(() => [
         </PrimitiveRailItem>
       </PrimitiveRailGroup>
       <template #footer="{ expanded }">
-        <div v-if="expanded && activity.length" class="flex gap-0.5 border-t border-default pt-2">
+        <div v-if="(expanded || pinned) && activity.length" class="flex justify-between border-t border-default pt-2">
           <UiTooltip v-for="link in activity" :key="link.view" v-slot="{ trigger }" :text="link.label">
-            <UiButton v-bind="trigger" class="size-(--vh-primitive-rail-item)" variant="ghost" :icon="link.icon" :aria-label="link.label"
+            <UiButton v-bind="trigger" class="size-9 shrink-0 pointer-coarse:size-11" variant="ghost" :icon="link.icon" :aria-label="link.label"
               :aria-current="link.view === view ? 'page' : undefined" @click="link.onSelect()" />
           </UiTooltip>
         </div>
@@ -545,7 +565,7 @@ const accountMenu = computed(() => [
           ? 'flex h-full flex-col'
           : ['mx-auto flex min-h-full w-full flex-col px-5 pt-2 pb-10', explorer ? 'max-w-4xl lg:h-full lg:max-w-none lg:p-0' : 'max-w-(--breakpoint-2xl) lg:px-10 lg:py-8']"
       >
-        <div class="mb-3 flex items-center gap-2" :class="{ 'lg:hidden': explorer || view === 'home' || view === 'teleproxy', 'px-5 pt-2': view === 'teleproxy' }">
+        <div class="mb-3 flex items-center gap-2" :class="{ 'lg:hidden': explorer || ['home', 'plugins', 'guide', 'teleproxy'].includes(view), 'px-5 pt-2': view === 'teleproxy' }">
           <UiButton
             ref="openMenu"
             class="-ml-3 min-h-11 min-w-11 lg:hidden"
@@ -556,8 +576,12 @@ const accountMenu = computed(() => [
             :aria-expanded="sidebarOpen"
             @click="sidebarOpen = true"
           />
-          <nav v-if="view !== 'home' && current" class="flex min-w-0 items-center gap-1.5 text-sm text-dimmed" aria-label="Breadcrumb">
+          <nav v-if="!['home', 'plugins', 'guide'].includes(view) && current" class="flex min-w-0 items-center gap-1.5 text-sm text-dimmed" aria-label="Breadcrumb">
             <button type="button" class="truncate hover:text-default" @click="followBreadcrumb('home')">{{ current.name }}</button>
+            <template v-if="activeSection === 'plugins'">
+              <UiIcon name="i-mingcute-right-line" />
+              <button type="button" class="hover:text-default" @click="followBreadcrumb('plugins')">Plugins</button>
+            </template>
             <template v-if="view === 'add-skill'">
               <UiIcon name="i-mingcute-right-line" />
               <button type="button" class="hover:text-default" @click="followBreadcrumb('skills')">Skills</button>
@@ -579,7 +603,10 @@ const accountMenu = computed(() => [
         <p v-else-if="!workspace && workspaceId" role="status" class="text-sm text-muted">Loading library…</p>
         <LoadError v-else-if="!workspace" title="Couldn’t load your account" @retry="refreshList()" />
         <template v-else>
-          <HomeView v-if="view === 'home'" :key="`h-${workspace.id}`" :workspace="workspace" :views="user.views" @go="go" @computer="openComputer" @jobs="openJobs" @refresh="refresh" />
+          <HomeView v-if="view === 'home'" :key="`h-${workspace.id}`" :workspace="workspace" :views="user.views" @go="go" @computer="openComputer" @sessions="openSessions" @actions="openActions" @account="openAccount" @refresh="refresh" />
+          <Guide v-else-if="view === 'guide'" embedded />
+          <PluginsView v-else-if="view === 'plugins'" :key="workspace.id" :workspace="workspace" :rows="rows" :views="user.views"
+            @add="next => createActions.find(action => action.view === next)?.onSelect()" />
           <SkillsView
             v-else-if="view === 'skills' || view === 'add-skill'"
             :key="`s-${workspace.id}-${itemTargetKey}`"
@@ -616,7 +643,7 @@ const accountMenu = computed(() => [
             @refresh="refresh"
           />
           <ModelsView v-else-if="view === 'models'" :key="workspace.id" :workspace="workspace" :refresh="refresh" />
-          <TeleproxyView v-else-if="view === 'teleproxy'" :key="workspace.id" :workspace="workspace" :refresh="refresh" @computers="go('computers')" />
+          <TeleproxyView ref="teleproxyView" v-else-if="view === 'teleproxy'" :key="workspace.id" :workspace="workspace" :refresh="refresh" @computers="go('computers')" />
           <WebhooksView v-else-if="view === 'webhooks'" :key="workspace.id" :workspace="workspace" />
           <TasksView v-else-if="view === 'tasks'" :key="workspace.id" :workspace="workspace" />
           <UsageView v-else-if="view === 'usage'" :key="workspace.id" :workspace="workspace" @refresh="refresh()" />

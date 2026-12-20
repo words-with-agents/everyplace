@@ -11,7 +11,7 @@ function rememberSkillsOrigin(browser: BrowserHistory, workspace: string) {
 }
 
 export function workspaceDestination(route: Pick<RouteLocationNormalized, "query">, next: View, workspaceId: string | null) {
-  return { path: viewPath(next), query: { ...route.query, workspace: workspaceId ?? undefined, org: undefined, tab: undefined, view: undefined, item: undefined, machineId: undefined, appId: undefined } }
+  return { path: viewPath(next), query: { ...route.query, search: undefined, workspace: workspaceId ?? undefined, org: undefined, tab: undefined, view: undefined, item: undefined, machineId: undefined, appId: undefined } }
 }
 
 export function linkedTargetId(workspaceId: string | undefined, workspaceQuery: unknown, targetQuery: unknown) {

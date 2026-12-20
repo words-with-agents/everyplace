@@ -114,7 +114,7 @@ const actions = (task: Task) => [
 
     <TaskForm
       v-if="editing" :key="editing.mode + (editing.task?.id ?? '')"
-      :base="base" :machines="workspace.machines" :task="editing.task" :mode="editing.mode"
+      :workspace-id="workspace.id" :base="base" :machines="workspace.machines" :task="editing.task" :mode="editing.mode"
       @saved="closeForm" @cancel="closeForm()"
     />
 
@@ -123,10 +123,9 @@ const actions = (task: Task) => [
       <p v-else-if="!data" role="status" class="text-muted">Loading tasks…</p>
 
       <div v-else-if="!tasks.length" class="everyplace-empty">
-        <UiIcon name="i-lucide-calendar-clock" class="text-muted" />
-        <p class="font-medium">No tasks yet</p>
-        <p class="max-w-[60ch] text-muted">A task runs a prompt on one of your computers every hour, day or week.</p>
-        <UiButton v-if="workspace.machines.length" icon="i-lucide-plus" label="Create a task" @click="edit('new')" />
+        <h2 class="text-lg font-semibold">No tasks yet</h2>
+        <p class="max-w-[60ch] text-muted">Run a prompt on a schedule on one of your computers.</p>
+        <UiButton v-if="workspace.machines.length" icon="i-lucide-plus" label="New task" @click="edit('new')" />
         <p v-else class="text-muted">Pair a computer first.</p>
       </div>
 

@@ -107,7 +107,7 @@ function deleted() {
   <div v-else class="explorer">
     <aside class="explorer-list" :class="(selected || machine) && !showList && 'max-lg:hidden'" :aria-label="copy.title">
       <div class="explorer-bar">
-        <span class="truncate max-lg:hidden">{{ workspace.name }}</span>
+        <NuxtLink :to="'/plugins?workspace=' + encodeURIComponent(workspace.id)" class="truncate text-muted hover:underline">Plugins</NuxtLink>
         <span aria-hidden="true" class="text-dimmed max-lg:hidden">/</span>
         <h1 tabindex="-1" class="font-semibold">{{ copy.title }}</h1>
         <UiButton v-if="!draft" class="ml-auto" variant="ghost" size="sm" icon="i-lucide-plus" :aria-label="copy.add" @click="create" />

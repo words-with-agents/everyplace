@@ -9,7 +9,7 @@ export interface TaskSettings {
   options: Record<string, string>; project: string; worktreeBase: string | null; machineId: string | null; anyComputer: boolean
 }
 
-const props = defineProps<{ base: string; machines: Machine[]; task?: TaskSettings; mode: "new" | "edit" | "duplicate" }>()
+const props = defineProps<{ workspaceId: string; base: string; machines: Machine[]; task?: TaskSettings; mode: "new" | "edit" | "duplicate" }>()
 const emit = defineEmits<{ saved: [name: string]; cancel: [] }>()
 
 const every = [
@@ -108,7 +108,7 @@ async function save() {
       <p v-if="!valid" class="text-xs text-error">Pick at least one day.</p>
       <p v-else-if="nextAt" class="text-xs text-muted">Next run {{ exact.format(nextAt) }}<span v-if="timeZone !== localZone"> (local time, {{ localZone }})</span></p>
     </fieldset>
-    <RunSettings v-model:provider="form.provider" v-model:model="form.model" v-model:project="form.project" v-model:machine-id="form.machineId" :machines="machines" :removed="stranded" />
+    <RunSettings :workspace-id="workspaceId" v-model:provider="form.provider" v-model:model="form.model" v-model:project="form.project" v-model:machine-id="form.machineId" :machines="machines" :removed="stranded" />
     <UiFormField label="Worktree base">
       <UiInput v-model="form.worktreeBase" placeholder="origin/main" autocomplete="off" spellcheck="false" />
     </UiFormField>

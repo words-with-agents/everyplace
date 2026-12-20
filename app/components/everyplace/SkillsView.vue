@@ -139,7 +139,7 @@ function deleted() {
   <div v-else class="explorer">
     <aside class="explorer-list" :class="selected && 'max-lg:hidden'" aria-label="Skill list">
       <div class="explorer-bar">
-        <span class="truncate text-muted max-lg:hidden" :title="workspace.name">{{ workspace.name }}</span>
+        <NuxtLink :to="'/plugins?workspace=' + encodeURIComponent(workspace.id)" class="truncate text-muted hover:underline">Plugins</NuxtLink>
         <span aria-hidden="true" class="text-dimmed max-lg:hidden">/</span>
         <h1 tabindex="-1" class="font-semibold">Skills</h1>
         <UiTooltip v-slot="{ trigger }" text="Add skill">

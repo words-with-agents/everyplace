@@ -12,10 +12,11 @@ const state = (machine: Machine) => syncStatus(machine, props.workspace.revision
 const summary = computed(() => {
   if (props.machine) return state(props.machine)
   const machines = props.workspace.machines
+  const paused = machines.filter(m => m.conflict).length
   const ready = machines.filter(m => state(m).color === "success").length
   return ready === machines.length
     ? { label: "All computers up to date", color: "success" }
-    : { label: `${ready} of ${machines.length} up to date`, color: "warning" }
+    : { label: `${ready} of ${machines.length} up to date` + (paused ? ` · ${paused} paused for local changes` : ""), color: "warning" }
 })
 const skills = computed(() => props.workspace.items.filter(item => item.kind === "skill").sort((a, b) => a.name.localeCompare(b.name)))
 function assignment(skill: Item, machine: Machine) {
@@ -33,6 +34,10 @@ function assignment(skill: Item, machine: Machine) {
       <h1 class="computer-heading">Sync</h1>
       <SyncButton label="Sync all" :workspace-id="workspace.id" @refresh="emit('refresh')" />
     </div>
+    <p class="mt-3 max-w-[65ch] text-muted">
+      Computers check for changes to skills, connections, instructions and settings every 30 seconds by default.
+      Sync all requests an update for every computer in {{ workspace.name }}. Offline computers catch up when they reconnect.
+    </p>
     <div class="my-7 flex items-center gap-2.5 rounded-xl bg-muted p-3.5">
       <UiIcon v-if="summary.color === 'success'" name="i-lucide-cloud-check" class="text-success" />
       <UiIcon v-else name="i-lucide-cloud-sync" class="text-warning" />

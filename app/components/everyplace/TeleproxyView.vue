@@ -9,6 +9,7 @@ import TeleproxyActivity from "./TeleproxyActivity.vue"
 import TeleproxyHistory from "./TeleproxyHistory.vue"
 import TeleproxyLimits from "./TeleproxyLimits.vue"
 import TeleproxySettings from "./TeleproxySettings.vue"
+import QuotaTimeline from "./QuotaTimeline.vue"
 
 const props = defineProps<{ workspace: WorkspaceDetail; refresh: () => Promise<void> }>()
 defineEmits<{ computers: [] }>()
@@ -34,6 +35,7 @@ const pending = computed(() => reset.value && now.value - reset.value.requestedA
 useIntervalFn(() => { if (!document.hidden && primary.value) reload({ dedupe: "defer" }) }, computed(() => pending.value ? 3000 : 30_000))
 
 const page = ref<"All accounts" | "Usage" | "History">("All accounts")
+const table = ref(false)
 const filter = ref("")
 const search = ref("")
 const selected = ref("")
@@ -76,6 +78,7 @@ function open(id = "") {
   peek.value = ""
   menu.value = false
 }
+defineExpose({ open })
 watch(() => primary.value?.id, () => {
   open()
   confirmation.value = undefined
@@ -200,6 +203,7 @@ async function applyReset() {
           <template v-else>
             <div class="flex flex-wrap gap-2">
               <input v-model="search" type="search" placeholder="Search accounts" aria-label="Search accounts" class="min-w-0 flex-1 rounded-md sm:max-w-52 border border-default bg-default px-3 py-1.5" />
+              <UiButton v-if="page === 'All accounts'" class="order-last sm:ml-auto" variant="ghost" :icon="table ? 'i-lucide-chart-gantt' : 'i-lucide-table'" :label="table ? 'View timeline' : 'View as table'" @click="table = !table" />
               <select v-model="filter" aria-label="Provider" class="rounded-md border border-default bg-default px-2 py-1.5">
                 <option value="">All providers</option>
                 <option v-for="(provider, id) in providers" :key="id" :value="id">{{ provider.label }}</option>
@@ -207,6 +211,7 @@ async function applyReset() {
             </div>
             <p v-if="!visible.length" class="text-muted">No matching accounts.</p>
             <TeleproxyActivity v-else-if="page === 'Usage'" :accounts="visible" @select="open" />
+            <QuotaTimeline v-else-if="!table" :accounts="visible" :primary="workspace.primaryMachineId" :now="now" @select="open" />
             <div v-else class="@container divide-y divide-default">
               <div class="account-row hidden pb-3 text-xs text-muted @2xl:grid">
                 <span>Account</span><span>5h left</span><span>Weekly left</span><span>Status</span><span>Resets</span>
