@@ -109,17 +109,20 @@ export function activityMethods({ where, env, now = Date.now }) {
     "jobs.report": {
       scope: "read",
       async run() {
+        requireLink(where)
         const { jobReport } = await import("./fleetjobs.mjs")
         const report = await jobReport(where.home, env, now()).catch((error) => {
           if (error.code === "ENOENT") return null // fleetjobs is not installed here
           throw error
         })
+        requireLink(where)
         return { computers: computers(pairing(where)), report }
       },
     },
     "actions.list": {
       scope: "read",
       run({ limit = 50 } = {}) {
+        requireLink(where)
         if (!Number.isSafeInteger(limit) || limit < 1 || limit > 200) throw new FleetlinkError("invalid_request", "Ask for 1 to 200 actions.")
         const config = pairing(where)
         const key = config ? pairingKey(config) : ""

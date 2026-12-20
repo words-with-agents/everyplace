@@ -20,11 +20,11 @@ const PAGE = 50
 const limit = ref(PAGE)
 const ids = () => props.machineId ? [props.machineId] : props.workspace.machines.map(m => m.id)
 const { live, links, loaded, refresh } = useLinkRead<ActionsAnswer>("actions.list", ids, { every: 30_000, params: () => ({ limit: limit.value }) })
+const scope = computed(() => new Set(ids()))
 const rows = computed(() => {
-  const scope = new Set(ids())
-  return mergeActions(live.value.map(({ answer }) => actionsOf(answer, scope)))
+  return mergeActions(live.value.map(({ answer }) => actionsOf(answer, scope.value)))
 })
-const more = computed(() => limit.value < 200 && live.value.some(({ answer }) => answer.more))
+const more = computed(() => limit.value < 200 && live.value.some(({ answer }) => answer.more && answer.computers.some(id => scope.value.has(id))))
 const notLive = computed(() => props.workspace.machines.filter(m => ids().includes(m.id) && links.value.get(m.id) !== "live"))
 const names = computed(() => new Map(props.workspace.machines.map(m => [m.id, m.name])))
 

@@ -23,6 +23,7 @@ export function useLinkRead<T extends LinkAnswer>(method: string, machineIds: ()
   const failures = ref<LinkFailure[]>([])
   const status = ref<"idle" | "pending" | "success" | "error">("idle")
   let busy = false
+  let queued = false
 
   const hosts = computed(() => link.machines.value.filter(m => m.status.state === "open" && m.scopes.includes("read")))
   const openIds = computed(() => hosts.value.map(m => m.id))
@@ -37,7 +38,11 @@ export function useLinkRead<T extends LinkAnswer>(method: string, machineIds: ()
   }))))
 
   async function refresh() {
-    if (busy || !link.ready.value) return
+    if (!link.ready.value) return
+    if (busy) {
+      queued = true
+      return
+    }
     busy = true
     status.value = "pending"
     const errors: LinkFailure[] = []
@@ -54,6 +59,10 @@ export function useLinkRead<T extends LinkAnswer>(method: string, machineIds: ()
     loaded.value = true
     status.value = errors.length ? "error" : "success"
     busy = false
+    if (queued) {
+      queued = false
+      void refresh()
+    }
   }
 
   onMounted(() => void link.load())

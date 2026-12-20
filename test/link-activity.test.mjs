@@ -148,6 +148,14 @@ test("activity.list collects at most once every 30 seconds", async (t) => {
   assert.equal((await list.run()).sessions[0].status, "done")
 })
 
+test("jobs.report withholds an in-flight report when the link switches off", async (t) => {
+  const { where, env } = setup(t)
+  const pending = activityMethods({ where, env })["jobs.report"].run()
+  mkdirSync(join(where.data, "link"), { recursive: true })
+  writeFileSync(join(where.data, "link", "off"), "")
+  await assert.rejects(pending, { code: "link_off" })
+})
+
 test("link off and on switch the session link, and sync --watch hosts it only while on", async (t) => {
   const { where, env, lines, log } = setup(t)
   const started = []
@@ -161,6 +169,8 @@ test("link off and on switch the session link, and sync --watch hosts it only wh
   assert.deepEqual(started, [1])
   assert.equal(await main(["link", "off"], { env, log }), 0)
   await assert.rejects(methods["activity.list"].run(), /Session link is off/)
+  await assert.rejects(methods["jobs.report"].run(), { code: "link_off" })
+  assert.throws(() => methods["actions.list"].run(), { code: "link_off" })
   assert.throws(() => methods["activity.answer"].run({ id: "q", answer: "yes" }), /Session link is off/)
   await host.tick()
   assert.deepEqual(started, [1, "closed"])
@@ -171,6 +181,8 @@ test("link off and on switch the session link, and sync --watch hosts it only wh
   assert.ok(lines.includes("Session link: off"))
   assert.equal(await main(["link", "on"], { env, log }), 0)
   assert.deepEqual((await methods["activity.list"].run()).computers, ["host-1"])
+  assert.deepEqual((await methods["jobs.report"].run()).computers, ["host-1"])
+  assert.deepEqual(methods["actions.list"].run().computers, ["host-1"])
   await host.tick()
   assert.deepEqual(started, [1, "closed", 1])
 })
