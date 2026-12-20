@@ -57,6 +57,26 @@ function parseId(id) {
 
 const MAX_IDS = 50 // sessions one `sessions.list` may ask for by id
 const HEAD = 20 // messages read from the top of a new session file for its first prompt and folder
+const IO_CONCURRENCY = 12
+
+async function mapConcurrent(items, limit, fn) {
+  const results = Array.from({ length: items.length })
+  let next = 0
+  let failed = false
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (!failed && next < items.length) {
+      const index = next++
+      try {
+        results[index] = await fn(items[index], index)
+      } catch (error) {
+        failed = true
+        throw error
+      }
+    }
+  })
+  await Promise.all(workers)
+  return results
+}
 
 /** A source over one session file's folder, so finding the session does not walk every account. An Antigravity conversation reads only its own file already. */
 const near = (tool, file) => tool === "antigravity" ? antigravitySource(dirname(dirname(file.path))) : createSource(tool, { paths: [dirname(file.path)] })
@@ -67,22 +87,28 @@ const summary = session => ({ title: session.title ?? session.snippet ?? null, f
 /** Session files, not the subagent transcripts Claude Code keeps beside them. */
 const sessionFile = file => basename(file.path).includes(file.sessionId) && basename(dirname(file.path)) !== "subagents"
 
+async function readHead(tool, file) {
+  const messages = []
+  for await (const message of near(tool, file).read({ sessionId: file.sessionId })) {
+    messages.push(message)
+    if (messages.length === HEAD) break
+  }
+  return messages
+}
+
 /**
  * First prompts and folders from the top of each file, through the library's own listing. Listing
  * whole sources reads every message of every active file, gigabytes on a busy computer.
  */
 async function heads(tool, files) {
   if (files.length === 0) return []
+  const batches = await mapConcurrent(files, IO_CONCURRENCY, file => readHead(tool, file))
   const source = {
     name: tool,
     available: () => true,
     async *read() {
-      for (const file of files) {
-        let count = 0
-        for await (const message of near(tool, file).read({ sessionId: file.sessionId })) {
-          yield message
-          if (++count === HEAD) break
-        }
+      for (const batch of batches) {
+        for (const message of batch) yield message
       }
     },
   }
@@ -112,9 +138,12 @@ export function createSessions({ sources, events, recorder, logger, t3Dir, senda
   /** The newest session file per id, at most `perTool` per tool, touched within the window. */
   async function recentFiles() {
     const since = Date.now() - windowMs
+    const entries = Object.entries(sources)
+    const lists = await Promise.all(entries.map(([, source]) => source.files()))
     const found = new Map()
-    for (const [tool, source] of Object.entries(sources)) {
-      const files = (await source.files()).filter(file => file.mtime >= since && sessionFile(file)).sort((a, b) => b.mtime - a.mtime)
+    for (let i = 0; i < entries.length; i++) {
+      const [tool] = entries[i]
+      const files = lists[i].filter(file => file.mtime >= since && sessionFile(file)).sort((a, b) => b.mtime - a.mtime)
       let kept = 0
       for (const file of files) {
         const id = `${tool}:${file.sessionId}`
@@ -127,9 +156,13 @@ export function createSessions({ sources, events, recorder, logger, t3Dir, senda
   }
 
   async function relist(threads) {
-    for (const tool of Object.keys(sources)) {
+    const tools = Object.keys(sources)
+    const listed = await Promise.all(tools.map(async tool => {
       const fresh = [...recent.values()].filter(file => file.tool === tool && !summaries.has(`${tool}:${file.sessionId}`))
-      for (const session of await heads(tool, fresh)) summaries.set(`${tool}:${session.id}`, summary(session))
+      return [tool, await heads(tool, fresh)]
+    }))
+    for (const [tool, sessions] of listed) {
+      for (const session of sessions) summaries.set(`${tool}:${session.id}`, summary(session))
     }
     for (const id of summaries.keys()) if (!recent.has(id)) summaries.delete(id)
     cache.sessions = [...recent].map(([id, file]) => ({
@@ -186,31 +219,36 @@ export function createSessions({ sources, events, recorder, logger, t3Dir, senda
     return { sessions, cachedAt: cache.checkedAt, ageMs: Date.now() - cache.checkedAt, windowMs }
   }
 
-  /** One at a time: each id not in the list walks its tool's session files. */
+  /** Resolves requested ids concurrently with bounded I/O, preserving input order and reusing each tool's file list. */
   async function lookUp(ids) {
-    const found = []
-    for (const id of ids) {
-      const session = await entry(id)
-      if (session) found.push(session)
-    }
-    return found
+    const toolFiles = new Map()
+    const sessions = await mapConcurrent(ids, IO_CONCURRENCY, id => entry(id, toolFiles))
+    return sessions.filter(Boolean)
   }
 
   /** A session with its transcript path: the listed one, or one older than the list read from its file. */
-  async function entry(id) {
+  async function entry(id, toolFiles) {
     await ready
     const session = cache.sessions.find(item => item.id === id)
     if (session) return { ...session, path: cache.paths.get(id) }
-    const found = await locate(id)
+    const found = await locate(id, toolFiles)
     if (!found) return undefined
     const [head] = await heads(found.tool, [found.file])
     const thread = t3Threads(t3Dir, [found.native]).get(found.native)
     return { id, tool: found.tool, title: null, folder: null, ...(head && summary(head)), lastActivity: found.file.mtime, ...(thread && { t3: thread }), path: found.path }
   }
 
-  async function locate(id) {
+  async function locate(id, toolFiles) {
     const { tool, native } = parseId(id)
-    const file = recent.get(id) ?? (await sources[tool].files()).find(file => file.sessionId === native && sessionFile(file))
+    let file = recent.get(id)
+    if (!file) {
+      let filesPromise = toolFiles?.get(tool)
+      if (!filesPromise) {
+        filesPromise = sources[tool].files()
+        toolFiles?.set(tool, filesPromise)
+      }
+      file = (await filesPromise).find(item => item.sessionId === native && sessionFile(item))
+    }
     return file && { source: near(tool, file), tool, native, path: file.path, file }
   }
 

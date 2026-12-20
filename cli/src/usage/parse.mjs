@@ -27,9 +27,19 @@ function classify(name, skill) {
   return { kind: "tool", server: "", name: label(name) }
 }
 
+const PROJECT_CACHE_MAX = 2048
+const projectCache = new Map()
+
 function project(cwd) {
+  if (typeof cwd !== "string") return
+  const cached = projectCache.get(cwd)
+  if (cached !== undefined) return cached || undefined
   const name = projectLabel(cwd)
-  if (name && existsSync(join(cwd, ".git"))) return name
+  if (!name) return
+  const resolved = existsSync(join(cwd, ".git")) ? name : null
+  if (projectCache.size >= PROJECT_CACHE_MAX) projectCache.delete(projectCache.keys().next().value)
+  projectCache.set(cwd, resolved)
+  return resolved ?? undefined
 }
 
 // Only per-request costs count. Session and turn totals would double count earlier calls.

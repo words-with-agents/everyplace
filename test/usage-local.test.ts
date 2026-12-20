@@ -6,7 +6,7 @@ import { test, type TestContext } from "node:test"
 // @ts-expect-error plain JavaScript package
 import { activitySessions, collect, localUsage, recent, sharedSummary, summary } from "../cli/src/usage/index.mjs"
 // @ts-expect-error plain JavaScript package
-import { codexLine, label } from "../cli/src/usage/parse.mjs"
+import { claudeLine, codexLine, label } from "../cli/src/usage/parse.mjs"
 
 const NOW = Date.now()
 const at = (ms: number) => new Date(NOW - 60_000 + ms).toISOString()
@@ -347,4 +347,26 @@ test("rotation with the same long header and inode still imports replaced lines"
   write(file, jsonl([header, { ...proxyCalls[0], id: "replacement" }, proxyCalls[1]!]))
   await collect({ home, data })
   assert.equal(row(summary(data), "mcp", "publish", "drop").calls, 3)
+})
+
+test("project lookup memoizes git repos across thousands of paths and respects the cache bound", (t) => {
+  const { home } = setup(t)
+  const repo = join(home, "alpha-repo")
+  const plain = join(home, "plain-folder")
+  mkdirSync(join(repo, ".git"), { recursive: true })
+  mkdirSync(plain, { recursive: true })
+  const projectOf = (cwd: string) => {
+    let seen: string | null | undefined
+    claudeLine({ type: "user", sessionId: "s", timestamp: at(0), cwd }, {}, (row: { project?: string | null }) => { seen = row.project })
+    return seen
+  }
+  assert.equal(projectOf(repo), "alpha-repo")
+  assert.equal(projectOf(plain), null)
+  assert.equal(projectOf(join(home, "sk-ant-api03-secret1234567890")), null)
+  // Overflow the 2,048-entry cache with distinct missing paths and ensure lookups stay accurate.
+  for (let i = 0; i < 2100; i++) {
+    assert.equal(projectOf(join(home, `missing-dir-${i}`)), null)
+  }
+  assert.equal(projectOf(repo), "alpha-repo")
+  assert.equal(projectOf(plain), null)
 })

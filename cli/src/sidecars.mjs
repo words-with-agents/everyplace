@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto"
 import { chmodSync, copyFileSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { basename, dirname, join } from "node:path"
 import { linkOnPath, skillBudget } from "skillrc/io"
-import { adoptableTarget, agentSkillDirs, hash, lexists, manifestFile, pairingKey, readLink, regularFile, SKILL_NAME, writeFile } from "./files.mjs"
+import { adoptableTarget, agentSkillDirs, hash, inspectPath, lexists, manifestFile, pairingKey, readLink, regularFile, safeLstat, SKILL_NAME, writeFile } from "./files.mjs"
 
 const INDEX = ".everyplace-sidecars.json"
 export const isSidecarIndex = (rel) => rel === INDEX
@@ -131,29 +131,45 @@ function stageSkill(dir, name, fill) {
  * The extra files for a published skill, as store paths with their bytes and mode, when the
  * published SKILL.md matches the one imported. Otherwise a conflict, and no file.
  */
-export function sidecarFiles(dir, name, body, requirement) {
+export function sidecarFiles(dir, name, body, requirement, dirCache) {
   if (requirement === "") return { files: [], conflict: `${name} pending: re-export this skill with --with-sidecars to record the required files` }
-  if (!dir || !lexists(join(dir, name))) {
+  if (!dir) {
     if (requirement) return { files: [], conflict: `${name} pending: import local files with --sidecars-from` }
     return { files: [] }
   }
+  const skillDir = join(dir, name)
+  const skillStat = safeLstat(skillDir)
+  if (!skillStat) {
+    if (requirement) return { files: [], conflict: `${name} pending: import local files with --sidecars-from` }
+    return { files: [] }
+  }
+  const dirs = dirCache ?? new Set()
   try {
-    const index = indexFile(dir, name)
-    if (!index) throw new Error("missing or invalid index")
+    if (!dirs.has(dir)) {
+      if (!lstatSync(dir).isDirectory()) throw new Error("missing or invalid index")
+      dirs.add(dir)
+    }
+    if (!skillStat.isDirectory()) throw new Error("missing or invalid index")
+    dirs.add(skillDir)
+    const index = join(skillDir, INDEX)
+    if (!lstatSync(index, { throwIfNoEntry: false })?.isFile()) throw new Error("missing or invalid index")
     const kept = JSON.parse(readFileSync(index, "utf8"))
-    return matchingFiles(dir, name, body, kept, requirement)
+    return matchingFiles(dir, name, body, kept, requirement, dirs)
   } catch {
     return { files: [], conflict: `${name} as they were: unreadable local files, reimport with --refresh-sidecars` }
   }
 }
 
-function matchingFiles(dir, name, body, kept, requirement) {
+function matchingFiles(dir, name, body, kept, requirement, dirCache) {
   const paths = Object.keys(kept.files)
   if (requirement === undefined && !paths.length) return { files: [] }
-  const bodyHash = hash(body)
+  const bodyBytes = Buffer.isBuffer(body) ? body : Buffer.from(body)
+  const bodyHash = hash(bodyBytes)
   if (bodyHash !== kept.skill) return { files: [], conflict: `${name} as they were: its published SKILL.md differs from the one imported` }
-  const original = join(dir, name, "SKILL.md")
-  if (linkOnPath(dir, name + "/SKILL.md") || !lstatSync(original, { throwIfNoEntry: false })?.isFile() || hash(readFileSync(original)) !== kept.skill)
+  const skillDir = join(dir, name)
+  const original = join(skillDir, "SKILL.md")
+  const { linked: origLinked, stat: origStat } = inspectPath(dir, name + "/SKILL.md", dirCache)
+  if (origLinked || !origStat?.isFile() || origStat.size !== bodyBytes.length || !readFileSync(original).equals(bodyBytes))
     return { files: [], conflict: `${name} as they were: the kept copy of SKILL.md changed on this computer` }
   if (requirement && (!paths.length || attachmentDigest(paths) !== requirement))
     return { files: [], conflict: `${name} pending: the imported folder does not match the required file list; check it and use --refresh-sidecars` }
@@ -163,9 +179,10 @@ function matchingFiles(dir, name, body, kept, requirement) {
     // Older imports may have copied dependencies before the directory was excluded.
     if (isTrackedDependency(rel, tracked))
       return { files: [], conflict: `${name} pending: re-export without installed dependencies and reimport with --refresh-sidecars` }
-    const path = join(dir, name, rel)
     // The index is ours, but a path in it still has to stay inside the skill's folder.
-    const data = safeAttachment(rel) && !linkOnPath(join(dir, name), rel) && lstatSync(path, { throwIfNoEntry: false })?.isFile() ? readFileSync(path) : null
+    if (!safeAttachment(rel)) return { files: [], conflict: `${name} as they were: the kept copy of ${rel} changed on this computer` }
+    const { linked, stat } = inspectPath(skillDir, rel, dirCache)
+    const data = !linked && stat?.isFile() ? readFileSync(join(skillDir, rel)) : null
     if (!data || hash(data) !== expected) return { files: [], conflict: `${name} as they were: the kept copy of ${rel} changed on this computer` }
     files.push([`skills/${name}/${rel}`, data, (mode & 0o755) | 0o600, expected])
   }
