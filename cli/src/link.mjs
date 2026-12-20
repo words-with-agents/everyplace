@@ -3,22 +3,49 @@ import { createServer, request } from "node:http"
 import { hostname } from "node:os"
 import { join } from "node:path"
 import { parseArgs } from "node:util"
-import { buildPairingLink, createPairingAuthority, filePairingStore, loadMachineKey } from "fleetlink/pairing"
-import { loopbackRoute, tailscaleRoute } from "fleetlink/routes"
-import { createEventLog, createMachineEndpoint } from "fleetlink/stream"
-import { createSpanRecorder } from "fleetlink/trace"
 import { linkEnabled } from "./link-policy.mjs"
-import { activityMethods } from "./link-activity.mjs"
-import { joinRoom, startConnect } from "./connect.mjs"
-import { connectDir, createHost } from "./connect-host.mjs"
-import { CONNECT_PORT, connectMethods, listenConnectPage } from "./link-connect.mjs"
-import { historyMethods } from "./link-history.mjs"
-import { createSender } from "./link-send.mjs"
-import { countedLog, createSessions, poolDir, sessionMethods, sessionSources, topicScope } from "./link-sessions.mjs"
-import { managedConfig, ownTunnel, releaseTunnels, tailscalePortTaken, tunnelRoute } from "./link-tunnel.mjs"
-import { t3Home } from "./recovery-t3.mjs"
 
 // `everyplace link`: paired devices list this computer's agent sessions, watch one live and send it a message.
+
+async function loadServeDeps() {
+  const [
+    { buildPairingLink, createPairingAuthority, filePairingStore, loadMachineKey },
+    { loopbackRoute, tailscaleRoute },
+    { createEventLog, createMachineEndpoint },
+    { createSpanRecorder },
+    { activityMethods },
+    { joinRoom, startConnect },
+    { connectDir, createHost },
+    { CONNECT_PORT, connectMethods, listenConnectPage },
+    { historyMethods },
+    { createSender },
+    { countedLog, createSessions, poolDir, sessionMethods, sessionSources, topicScope },
+    { managedConfig, ownTunnel, tailscalePortTaken, tunnelRoute },
+    { t3Home },
+  ] = await Promise.all([
+    import("fleetlink/pairing"),
+    import("fleetlink/routes"),
+    import("fleetlink/stream"),
+    import("fleetlink/trace"),
+    import("./link-activity.mjs"),
+    import("./connect.mjs"),
+    import("./connect-host.mjs"),
+    import("./link-connect.mjs"),
+    import("./link-history.mjs"),
+    import("./link-send.mjs"),
+    import("./link-sessions.mjs"),
+    import("./link-tunnel.mjs"),
+    import("./recovery-t3.mjs"),
+  ])
+  return {
+    buildPairingLink, createPairingAuthority, filePairingStore, loadMachineKey,
+    loopbackRoute, tailscaleRoute, createEventLog, createMachineEndpoint, createSpanRecorder,
+    activityMethods, joinRoom, startConnect, connectDir, createHost,
+    CONNECT_PORT, connectMethods, listenConnectPage, historyMethods, createSender,
+    countedLog, createSessions, poolDir, sessionMethods, sessionSources, topicScope,
+    managedConfig, ownTunnel, tailscalePortTaken, tunnelRoute, t3Home,
+  }
+}
 
 const DEFAULT_PORT = 18477
 const EXIT_GRACE_MS = 500
@@ -70,7 +97,16 @@ const answers = socketPath => callControl(socketPath, "GET", "/list").then(() =>
  * It also reads the feed of every app this computer is connected to (Everyplace Connect), and `connectPort` serves
  * the loopback page that connects it to one (link-connect.mjs).
  */
-export async function startLink({ where, env, siteOrigin, logger, port = DEFAULT_PORT, origins = [], tailscale = true, tailscalePort = 443, tunnel, publicPort = 0, tunnelOptions, say = () => {}, methods = sessionMethods, connectPort }) {
+export async function startLink({ where, env, siteOrigin, logger, port = DEFAULT_PORT, origins = [], tailscale = true, tailscalePort = 443, tunnel, publicPort = 0, tunnelOptions, say = () => {}, methods, connectPort }) {
+  const {
+    buildPairingLink, createPairingAuthority, filePairingStore, loadMachineKey,
+    loopbackRoute, tailscaleRoute, createEventLog, createMachineEndpoint, createSpanRecorder,
+    activityMethods, joinRoom, startConnect, connectDir, createHost,
+    connectMethods, listenConnectPage, historyMethods, createSender,
+    countedLog, createSessions, poolDir, sessionMethods, sessionSources, topicScope,
+    managedConfig, ownTunnel, tailscalePortTaken, tunnelRoute, t3Home,
+  } = await loadServeDeps()
+  const buildMethods = methods ?? sessionMethods
   if (tunnel === "managed" && !ownTunnel(env)) managedConfig(env)
   const dir = linkDir(where)
   const control = controlSocket(where)
@@ -90,7 +126,7 @@ export async function startLink({ where, env, siteOrigin, logger, port = DEFAULT
   const machine = hostname().slice(0, 80)
   const state = connectDir(where)
   const connect = startConnect({ dir: state, host: createHost({ dir: state, where, env, t3Dir, sessions, sender, logger }), logger, joinRoom, label: machine })
-  const table = { ...methods(sessions, sender), ...connectMethods({ connect, siteOrigin, logger }), ...historyMethods({ where }), ...activityMethods({ where, env }) }
+  const table = { ...buildMethods(sessions, sender), ...connectMethods({ connect, siteOrigin, logger }), ...historyMethods({ where }), ...activityMethods({ where, env }) }
   const published = []
   const endpoints = () => published.map(route => route.endpoint)
   const endpoint = createMachineEndpoint({
@@ -208,6 +244,7 @@ async function serve(values, { where, env, siteOrigin, log, logger }) {
   const origins = values.origin ?? []
   const bad = origins.find(origin => !pageOrigin(origin))
   if (bad) throw new Error(`Use --origin http://localhost:<port> or an exact https:// origin with no path, not ${bad}.`)
+  const { CONNECT_PORT } = await import("./link-connect.mjs")
   const link = await startLink({
     where, env, siteOrigin, logger, origins,
     port: values.port ? Number(values.port) : DEFAULT_PORT,
@@ -249,6 +286,7 @@ export async function link(argv, { where, env, siteOrigin, log, share }) {
   const socket = controlSocket(where)
   if (command === "tunnel" && id === "release") {
     if (existsSync(socket) && await answers(socket)) throw new Error("Stop everyplace link serve before releasing its tunnel.")
+    const { releaseTunnels } = await import("./link-tunnel.mjs")
     const released = await releaseTunnels({ dir: linkDir(where), env })
     log(released.length ? `Released ${released.join(" and ")}.` : "There is no managed tunnel to release.")
     return 0

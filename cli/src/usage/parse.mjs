@@ -2,12 +2,12 @@
 // leave this file: arguments, outputs, messages and paths are read and dropped here.
 import { createHash } from "node:crypto"
 import { existsSync } from "node:fs"
-import { basename, isAbsolute, join } from "node:path"
+import { join } from "node:path"
 import { claudeTokens, codexTokens } from "./model-library.mjs"
 import { label } from "./label.mjs"
-import { containsSecret, SENSITIVE_FILE } from "../redaction.mjs"
+import { projectLabel } from "./project-label.mjs"
 
-export { label }
+export { label, projectLabel }
 export const digest = (value) => createHash("sha256").update(value).digest("hex")
 
 const KINDS = new Set(["tool", "skill", "mcp"])
@@ -25,12 +25,6 @@ function classify(name, skill) {
   if (mcp) return { kind: "mcp", server: label(mcp[1]), name: label(mcp[2]) }
   if (name === "Skill") return { kind: "skill", server: "", name: label(skill) }
   return { kind: "tool", server: "", name: label(name) }
-}
-
-export function projectLabel(cwd) {
-  if (typeof cwd !== "string" || !isAbsolute(cwd)) return
-  const name = label(basename(cwd))
-  if (name !== "other" && !SENSITIVE_FILE.test(name) && !containsSecret(name)) return name
 }
 
 function project(cwd) {

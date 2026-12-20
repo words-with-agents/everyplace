@@ -1,7 +1,6 @@
 import { createHash, randomUUID } from "node:crypto"
 import { closeSync, existsSync, fchmodSync, lstatSync, mkdirSync, openSync, readlinkSync, renameSync, rmSync, writeFileSync } from "node:fs"
-import { basename, dirname, join, relative, resolve, sep } from "node:path"
-import { inside } from "skillrc/io"
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 
 export const SKILL_NAME = /^[a-z0-9]+(-[a-z0-9]+)*$/
 export { MAX_BODY } from "./skill-files.mjs"
@@ -36,7 +35,10 @@ export function readLink(path) {
 export function adoptableTarget(link, old, target, recorded, roots) {
   if (old === undefined || old === target || recorded || !roots.length) return
   const resolved = resolve(dirname(link), old)
-  if (roots.some(root => relative(root, resolved) !== "" && inside(root, resolved))) return old
+  if (roots.some(root => {
+    const rel = relative(root, resolved)
+    return rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)
+  })) return old
 }
 
 export function manifestFile(store) {

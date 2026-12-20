@@ -1,6 +1,7 @@
-// Runs one script for the gateway's `execute`. Each script gets its own worker thread
-// (gateway-code-worker.mjs), so a script that never yields cannot hold the gateway, and whatever
-// memory it took goes back when the thread ends.
+// Runs scripts for the gateway's `execute`. Keeps one warm worker thread with the compiled
+// QuickJS WebAssembly module across calls while each run gets a fresh runtime and context.
+// Any timeout, worker error, or abnormal exit terminates the thread so untrusted code cannot
+// hold the gateway or leak state between runs.
 import { Worker } from "node:worker_threads"
 
 export const MAX_SOURCE = 16_384
@@ -8,6 +9,58 @@ export const MAX_READS = 30
 export const MAX_OUTPUT = 65_536
 export const MAX_INPUT = 65_536
 const RUN_MS = 2000
+const IDLE_MS = 120_000
+const CANCEL_MS = 200
+const WORKER_URL = new URL("./gateway-code-worker.mjs", import.meta.url)
+
+let warm = null
+let nextRunId = 0
+
+function spawnWorker() {
+  // The engine loads inside the worker, so a gateway that never runs a script pays nothing.
+  return new Worker(WORKER_URL, {
+    // Flags meant for the gateway's own process, which a worker may refuse.
+    execArgv: [],
+    // The thread's own heap is bounded too: a script can make it busy by calling call() in a loop.
+    resourceLimits: { maxOldGenerationSizeMb: 64, maxYoungGenerationSizeMb: 8 },
+  })
+}
+
+function takeWarm() {
+  if (!warm) return null
+  const slot = warm
+  warm = null
+  clearTimeout(slot.timer)
+  slot.worker.off("error", slot.onDead)
+  slot.worker.off("exit", slot.onDead)
+  slot.worker.ref()
+  return slot.worker
+}
+
+function parkWarm(worker) {
+  if (warm) {
+    void worker.terminate()
+    return
+  }
+  const slot = { worker, timer: null, onDead: null }
+  slot.onDead = () => {
+    if (warm === slot) warm = null
+    clearTimeout(slot.timer)
+  }
+  worker.on("error", slot.onDead)
+  worker.on("exit", slot.onDead)
+  // An idle worker never prevents the CLI or gateway from exiting.
+  worker.unref()
+  slot.timer = setTimeout(() => {
+    if (warm !== slot) return
+    warm = null
+    worker.off("error", slot.onDead)
+    worker.off("exit", slot.onDead)
+    void worker.terminate()
+  }, IDLE_MS)
+  slot.timer.unref()
+  warm = slot
+}
 
 /**
  * `read(path, input, position)` resolves to `{ result }` or `{ reply }`. A reply ends the run and
@@ -15,51 +68,81 @@ const RUN_MS = 2000
  * Returns `{ reply }`, `{ stopped: message }` or `{ text }` with the script's value as JSON.
  */
 export async function runScript(code, read) {
-  // The engine loads inside the worker, so a gateway that never runs a script pays nothing.
-  const worker = new Worker(new URL("./gateway-code-worker.mjs", import.meta.url), {
-    workerData: code,
-    // Flags meant for the gateway's own process, which a worker may refuse.
-    execArgv: [],
-    // The thread's own heap is bounded too: a script can make it busy by calling call() in a loop.
-    resourceLimits: { maxOldGenerationSizeMb: 64, maxYoungGenerationSizeMb: 8 },
-  })
+  let worker = takeWarm()
+  const fresh = !worker
+  if (fresh) worker = spawnWorker()
+
+  const runId = ++nextRunId
   let left = RUN_MS
   // Messages wait here until the loop below asks for one, so a script that finishes at once is not missed.
   const inbox = []
   let wake
+  let broken = false
   const push = message => {
     inbox.push(message)
-    wake?.()
+    if (wake) {
+      const resolve = wake
+      wake = undefined
+      resolve()
+    }
+  }
+  const onDead = () => {
+    broken = true
+    push({ stopped: "The script stopped: it ran out of memory or stack." })
   }
   worker.on("message", push)
   // The engine ends the thread when a script overruns it. After a normal end the result is already ahead in the inbox.
-  for (const event of ["error", "exit"]) worker.on(event, () => push({ stopped: "The script stopped: it ran out of memory or stack." }))
+  worker.on("error", onDead)
+  worker.on("exit", onDead)
+
   // Time counts only while the script has control, not while the engine loads or a read is in flight.
-  const turn = async timed => {
+  const turn = async (timed, limit = left) => {
     if (!inbox.length) {
       const began = performance.now()
       let timer
       await new Promise(resolve => {
         wake = resolve
-        if (timed) timer = setTimeout(resolve, left)
+        if (timed) timer = setTimeout(resolve, limit)
       })
+      wake = undefined
       clearTimeout(timer)
       if (timed) left -= performance.now() - began
     }
-    return (timed && left <= 0 ? undefined : inbox.shift()) ?? { stopped: "The script ran for more than 2 seconds." }
+    if (timed && left <= 0) {
+      broken = true
+      return { stopped: "The script ran for more than 2 seconds." }
+    }
+    return inbox.shift() ?? { stopped: "The script ran for more than 2 seconds." }
   }
+
+  let reusable = false
   try {
-    let message = await turn(false)
-    if (!message.ready) return { stopped: "The script engine could not start." }
-    message = await turn(true)
+    if (fresh) {
+      const ready = await turn(false)
+      if (!ready.ready) return { stopped: "The script engine could not start." }
+    }
+    worker.postMessage({ id: runId, code })
+    let message = await turn(true)
     for (let reads = 1; message.read; reads++) {
       const outcome = await read(message.read.path, message.read.input, reads)
-      if (outcome.reply) return outcome
-      worker.postMessage(JSON.stringify(outcome.result))
+      if (outcome.reply) {
+        if (!broken) {
+          worker.postMessage({ id: runId, cancel: true })
+          const ack = await turn(true, Math.min(left, CANCEL_MS))
+          if (!broken && ack.id === runId && ack.cancelled && !ack.recycle) reusable = true
+        }
+        return outcome
+      }
+      worker.postMessage({ id: runId, result: JSON.stringify(outcome.result) })
       message = await turn(true)
     }
-    return message
+    if (!broken && message.id === runId && !message.recycle) reusable = true
+    return message.text !== undefined ? { text: message.text } : { stopped: message.stopped }
   } finally {
-    await worker.terminate()
+    worker.off("message", push)
+    worker.off("error", onDead)
+    worker.off("exit", onDead)
+    if (reusable && !broken) parkWarm(worker)
+    else await worker.terminate()
   }
 }
