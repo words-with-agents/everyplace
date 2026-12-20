@@ -10,7 +10,7 @@ import { ChevronRight, Ticket } from "@lucide/vue"
 import { remainingTime } from "../../shared/teleproxy.ts"
 import AccountName from "./AccountName.vue"
 import { logos } from "./brands.mjs"
-import { accountName, billingEvent, hasReading, percent, stale, ticketsLeft } from "./model.mjs"
+import { accountNames, billingEvent, hasReading, percent, stale, ticketsLeft } from "./model.mjs"
 
 const props = defineProps({ group: Object, now: Number, updatedAt: Number })
 const maskImage = `url("${logos[props.group.provider]}")`
@@ -21,14 +21,15 @@ const expanded = ref(false)
 const blocked = computed(() => props.group.accounts.filter(a => hasReading(a) && !stale(a, props.now, props.updatedAt)
   && a.session?.left === 0 && (!a.session.renews || a.session.renews > props.now)))
 const signins = computed(() => props.group.accounts.filter(a => a.state === "signin").length)
-const rows = computed(() => expanded.value ? props.group.accounts.map(a => {
+const names = computed(() => accountNames(props.group.accounts))
+const rows = computed(() => expanded.value ? props.group.accounts.map((a, index) => {
   const outdated = stale(a, props.now, props.updatedAt)
   const billing = billingEvent(a.details, props.now)
   const tier = billing?.past ? null : a.details?.tier
   const status = states[a.state] || (outdated ? "Out of date" : "")
   return {
     ...a, showLimits: hasReading(a) && !outdated,
-    displayName: accountName(a, props.group.accounts),
+    displayName: names.value[index],
     label: status || tier || plans[a.plan] || (ag ? "" : "Plan unknown"),
     billing, benefits: billing?.past ? null : a.details?.benefits,
     statusTier: status && tier,

@@ -110,11 +110,18 @@ function shortName(account) {
   return account.alias || account.details?.email?.replace(inbox, "") || account.name
 }
 
-export function accountName(account, peers) {
-  const name = shortName(account)
-  if (account.alias || !account.details?.email) return name
-  return peers.some(peer => peer !== account && shortName(peer).toLowerCase() === name.toLowerCase())
-    ? account.details.email : name
+export function accountNames(accounts) {
+  const names = accounts.map(shortName)
+  if (names.length < 2 || !accounts.some(a => a.details?.email && !a.alias)) return names
+  const counts = new Map()
+  for (const name of names) {
+    const key = name.toLowerCase()
+    counts.set(key, (counts.get(key) ?? 0) + 1)
+  }
+  return names.map((name, i) => {
+    const { alias, details } = accounts[i]
+    return !alias && details?.email && counts.get(name.toLowerCase()) > 1 ? details.email : name
+  })
 }
 
 const calendar = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeZone: "UTC" })
