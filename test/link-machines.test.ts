@@ -29,6 +29,7 @@ register(`data:text/javascript,${encodeURIComponent(source({ ...stubs, ...local 
 const box = <T>(value: T) => ({ value })
 Object.assign(globalThis, {
   ref: box,
+  shallowRef: box,
   reactive: (value: object) => value,
   shallowReactive: (value: object) => value,
   computed: (get: () => unknown) => ({ get value() { return get() } }),

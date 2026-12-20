@@ -27,8 +27,8 @@ const DAY = 86_400_000
 
 export function useTeleproxyHistory(primaryMachineId: Ref<string | null | undefined>, days: Ref<7 | 30>, account: Ref<string | undefined>) {
   const { status: state, linkId, read, load } = usePrimaryMachine(primaryMachineId)
-  const rows = ref<HistoryRow[]>([])
-  const events = ref<HistoryEvent[]>([])
+  const rows = shallowRef<HistoryRow[]>([])
+  const events = shallowRef<HistoryEvent[]>([])
   const error = ref<LinkFailure | null>(null)
 
   let generation = 0
@@ -40,12 +40,13 @@ export function useTeleproxyHistory(primaryMachineId: Ref<string | null | undefi
     if (state.value !== "ready") return
     const to = Date.now()
     const query = { account: account.value, from: to - days.value * DAY, to }
+    const resolution = days.value >= 30 ? "day" : "hour"
     type Cursor = { after: number, afterAccount: string }
     async function readPages() {
       const all: HistoryRow[] = []
       let cursor: Cursor | undefined
       do {
-        const page = await read<HistoryRow>("teleproxy.history", { ...query, resolution: "hour", ...cursor })
+        const page = await read<HistoryRow>("teleproxy.history", { ...query, resolution, ...cursor })
         all.push(...page.rows)
         cursor = page.nextCursor as Cursor | undefined
       } while (cursor && current === generation)
