@@ -73,6 +73,34 @@ test("folds hourly rows older than 90 days into days and keeps events", (t) => {
   assert.equal(readHistory(db, { resolution: "day", from: 0, to: now }).length, 0)
 })
 
+test("daily pages finish each day before sorting accounts and applying the cursor", (t) => {
+  const db = openHistory(folder(t))
+  t.after(() => db.close())
+  const old = Math.floor(T0 / DAY) * DAY
+  const now = old + 100 * DAY
+  const other = "b".repeat(32)
+  recordReport(db, [account(), account({ id: other })], { now: old })
+  recordReport(db, [account()], { now: old + DAY })
+  recordReport(db, [account({ id: other })], { now })
+  recordReport(db, [account({ session: { left: 5, renews: null } })], { now: now + HOUR })
+  recordReport(db, [account({ session: { left: 72, renews: null } }), account({ id: other, session: null })], { now: now + 23 * HOUR })
+  recordReport(db, [account()], { now: now + DAY })
+  const params = { resolution: "day", to: now + DAY, limit: 1 }
+  const rows = []
+  for (let i = 0; i < 7; i++) {
+    const [row] = readHistory(db, { ...params, after: rows.at(-1)?.at, afterAccount: rows.at(-1)?.account })
+    if (!row) break
+    rows.push(row)
+  }
+  assert.deepEqual(rows.map(r => [r.at, r.account, r.session, r.sessionMin]), [
+    [old, ID, 80, 80], [old, other, 80, 80], [old + DAY, ID, 80, 80],
+    [now, ID, 72, 5], [now, other, null, 80], [now + DAY, ID, 80, 80],
+  ])
+  assert.deepEqual(readHistory(db, { ...params, after: now + HOUR }), rows.slice(-1))
+  const [partial] = readHistory(db, { ...params, account: ID, from: now + 2 * HOUR, to: now + 23 * HOUR })
+  assert.deepEqual([partial.at, partial.sessionMin], [now, 72])
+})
+
 test("a standard read pairing can read both Teleproxy histories without a hosted report", async (t) => {
   const root = folder(t)
   const { env, where } = fixtures(root)
