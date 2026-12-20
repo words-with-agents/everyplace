@@ -145,6 +145,9 @@ test("T3 owns provider copies and only active human turns in the selected projec
     wake: { createdBy: "user", text: "needle wake", notification: true },
   })) db.prepare("INSERT INTO orchestration_v2_projection_messages VALUES(?,'mcp:t','run','user',?,1,0,?)").run(id, timestamp, JSON.stringify(input))
   const query = { query: "needle" }
+  db.exec("UPDATE orchestration_v2_projection_messages SET streaming = 1 WHERE message_id='first'")
+  assert.deepEqual(search(query).matches.map(hit => hit.event), ["second"])
+  db.exec("UPDATE orchestration_v2_projection_messages SET streaming = 0 WHERE message_id='first'")
   const { matches } = search(query)
   assert.deepEqual(matches.map(hit => hit.event), ["second", "first"])
   assert.equal(matches[0].link, "t3-thread://v2/env/mcp%3At")

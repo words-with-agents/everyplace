@@ -162,45 +162,42 @@ export function scanT3(home, projects, visit, { search, dir = join(home, ".t3") 
     db.exec("BEGIN")
     const projectList = JSON.stringify([...projects])
     const folder = search ? "coalesce(json_extract(t.payload_json, '$.worktreePath'), p.workspace_root)" : "p.workspace_root"
-    const matched = db.prepare(`SELECT t.thread_id, t.updated_at, t.payload_json
+    const threads = db.prepare(`SELECT t.thread_id, t.updated_at, t.payload_json
       FROM orchestration_v2_projection_threads t JOIN projection_projects p USING (project_id)
       WHERE t.deleted_at IS NULL AND p.deleted_at IS NULL AND ${folder} IN (SELECT value FROM json_each(?))
       ${search ? "AND t.archived_at IS NULL AND p.archived_at IS NULL" : ""}`).all(projectList)
+    const matched = search ? threads.filter(thread => {
+      const { delegatedFrom, lineage, handoff } = JSON.parse(thread.payload_json)
+      return !delegatedFrom && lineage?.relationshipToParent !== "subagent" && !lineage?.sideChat && !lineage?.workflowStep && handoff?.state !== "departed"
+    }) : threads
     if (!matched.length) return
+    const threadList = JSON.stringify(matched.map(thread => thread.thread_id))
+    const userMessages = search ? "role = 'user' AND streaming = 0" : "role = 'user'"
     const itemRevisions = new Map()
     for (const row of db.prepare(`SELECT i.thread_id,
       json_group_array(json_array(i.turn_item_id, i.run_id, i.ordinal, i.status, i.updated_at) ORDER BY i.ordinal, i.turn_item_id) AS revision
       FROM orchestration_v2_projection_turn_items i
-      JOIN orchestration_v2_projection_threads t ON t.thread_id = i.thread_id
-      JOIN projection_projects p USING (project_id)
-      WHERE i.type = 'dynamic_tool' AND t.deleted_at IS NULL AND p.deleted_at IS NULL
-        AND ${folder} IN (SELECT value FROM json_each(?))
-      GROUP BY i.thread_id`).all(projectList)) {
+      WHERE type = 'dynamic_tool' AND thread_id IN (SELECT value FROM json_each(?))
+      GROUP BY i.thread_id`).iterate(threadList)) {
       itemRevisions.set(row.thread_id, row.revision)
     }
     const messageRevisions = new Map()
     for (const row of db.prepare(`SELECT m.thread_id,
       json_group_array(json_array(m.message_id, m.run_id, m.updated_at) ORDER BY m.created_at, m.message_id) AS revision
       FROM orchestration_v2_projection_messages m
-      JOIN orchestration_v2_projection_threads t ON t.thread_id = m.thread_id
-      JOIN projection_projects p USING (project_id)
-      WHERE m.role = 'user' AND t.deleted_at IS NULL AND p.deleted_at IS NULL
-        AND ${folder} IN (SELECT value FROM json_each(?))
-      GROUP BY m.thread_id`).all(projectList)) {
+      WHERE ${userMessages} AND thread_id IN (SELECT value FROM json_each(?))
+      GROUP BY m.thread_id`).iterate(threadList)) {
       messageRevisions.set(row.thread_id, row.revision)
     }
     const items = db.prepare(`SELECT turn_item_id, run_id, status, updated_at, payload_json
       FROM orchestration_v2_projection_turn_items WHERE thread_id = ? AND type = 'dynamic_tool' ORDER BY ordinal, turn_item_id`)
     const messages = db.prepare(`SELECT message_id, run_id, created_at, payload_json
-      FROM orchestration_v2_projection_messages WHERE thread_id = ? AND role = 'user' ${search ? "AND streaming = 0" : ""} ORDER BY created_at, message_id`)
+      FROM orchestration_v2_projection_messages WHERE thread_id = ? AND ${userMessages} ORDER BY created_at, message_id`)
     for (const thread of matched) {
       const id = thread.thread_id
       const revision = [thread.updated_at, { revision: itemRevisions.get(id) ?? "[]" }, { revision: messageRevisions.get(id) ?? "[]" }]
-      if (search) {
-        const { delegatedFrom, lineage, handoff } = JSON.parse(thread.payload_json)
-        if (delegatedFrom || lineage?.relationshipToParent === "subagent" || lineage?.sideChat || lineage?.workflowStep || handoff?.state === "departed") continue
-        visit(id, revision, record => readPrompts(id, items, messages, record))
-      } else visit(id, revision, record => readThread(thread, items, messages, record))
+      if (search) visit(id, revision, record => readPrompts(id, items, messages, record))
+      else visit(id, revision, record => readThread(thread, items, messages, record))
     }
   } finally {
     db.close()
