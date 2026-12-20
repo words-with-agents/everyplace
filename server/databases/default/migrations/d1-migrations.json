@@ -1,3 +1,4 @@
 {
-  "20261219084737_baseline": "0000_baseline.sql"
+  "20261219084737_baseline": "0000_baseline.sql",
+  "20261219125430_organization_plugin": "0001_organization_plugin.sql"
 }

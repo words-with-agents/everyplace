@@ -1,14 +1,16 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
+import { eq } from "drizzle-orm"
 import type { OrganizationAction, OrganizationList, OrganizationMembers, OrganizationRole } from "../shared/organizations.ts"
 import type { SkillAction } from "../shared/skill-releases.ts"
-import { user } from "../server/databases/default/auth.ts"
+import { invitation, member, organization, user } from "../server/databases/default/auth.ts"
+import { everyplaceWorkspaces } from "../server/databases/default/everyplace.ts"
 import { getWorkspace, initializeWorkspaces, deleteItem } from "../server/utils/everyplace.ts"
-import { organizationDirectory, organizationRequest } from "../server/utils/organizations.ts"
-import { skillLibrary } from "../server/utils/skill-library.ts"
+import { createOrganization, organizationDirectory, organizationRequest } from "../server/utils/organizations.ts"
+import { skillLibrary, skillTokenRequest } from "../server/utils/skill-library.ts"
 import { publicReleases } from "../server/utils/skill-catalog.ts"
 import { organizationCliUser, readAgentRelease, skillToken } from "../server/utils/skill-access.ts"
-import { privateWorkspaces, testDb, testKeys, pairComputer } from "./helpers.ts"
+import { pairComputer, privateWorkspaces, seededDb, testAuth, testDb, testKeys } from "./helpers.ts"
 
 const slug = "design"
 const folder = (name = "review") => ({
@@ -16,11 +18,13 @@ const folder = (name = "review") => ({
 })
 async function setup() {
   const db = testDb()
+  const auth = testAuth(db)
   async function account(id: string, emailVerified = true) {
     const email = id + "@example.org"
     await db.insert(user).values({ id, name: id, email, emailVerified })
     const [first, second] = await privateWorkspaces(db, id)
-    const run = (input: OrganizationAction, workspaceId = first!.id) => organizationRequest(db, id, workspaceId, input)
+    const signedIn = auth.as(id)
+    const run = (input: OrganizationAction, workspaceId = first!.id) => organizationRequest(db, signedIn, id, workspaceId, input)
     return { id, email, run, workspace: first!.id, other: second!.id, personal: await skillLibrary(db, id, first!.id),
       list: () => run({ action: "list" }) as Promise<OrganizationList>,
       members: () => run({ action: "members", slug }) as Promise<OrganizationMembers>,
@@ -37,7 +41,7 @@ async function setup() {
     await guest.run({ action: "accept", invitationId })
     return (await guest.members()).selfId
   }
-  return { db, owner, guest, join, account }
+  return { db, auth, keys: testKeys(db), owner, guest, join, account }
 }
 
 test("the switcher separates verified invitations, memberships and private libraries", async () => {
@@ -98,7 +102,7 @@ test("organization releases stay private and separate from personal shares", asy
 })
 
 test("membership owns each opt-in installation and removing it revokes dependent reads", async () => {
-  const { db, owner, guest, join } = await setup()
+  const { db, keys, owner, guest, join } = await setup()
   const memberId = await join()
   const { itemId } = await owner.publish()
   const install = { action: "install", slug, name: "review", version: 1 } as const
@@ -117,11 +121,12 @@ test("membership owns each opt-in installation and removing it revokes dependent
   await deleteItem(db, guest.id, guest.workspace, again.itemId)
   assert.deepEqual((await guest.personal.list()).invitations, [])
   const last = await guest.run(install) as { itemId: string }
-  const { token } = await guest.personal.request({ action: "token", itemId: last.itemId }) as { token: string }
+  const { token } = await skillTokenRequest(db, keys, guest.id, guest.workspace, { action: "token", itemId: last.itemId }) as { token: string }
   const auth = "Bearer " + token
-  await skillToken(db, auth)
+  await skillToken(db, keys, auth)
   await owner.run({ action: "remove", slug, memberId })
-  await assert.rejects(skillToken(db, auth), { status: 401 })
+  await assert.rejects(skillToken(db, keys, auth), { status: 401 })
+  assert.deepEqual((await guest.personal.list()).tokens, [])
   await assert.rejects(guest.personal.show(last.itemId), { status: 404 })
   assert.equal((await getWorkspace(db, guest.id, guest.other)).items.length, 0)
   await owner.skills({ action: "show", itemId })
@@ -145,7 +150,7 @@ test("organization installs stay pinned through publication but allow explicit v
 })
 
 test("CLI tokens manage one workspace and agent tokens only read selected releases until revoked", async () => {
-  const { db, owner, guest, join } = await setup()
+  const { db, keys, owner, guest, join } = await setup()
   const { itemId } = await owner.publish()
   const other = await owner.publish("check")
   const issue = { action: "agent-token" as const, slug, name: "Bot", itemIds: [itemId] }
@@ -157,31 +162,31 @@ test("CLI tokens manage one workspace and agent tokens only read selected releas
   const auth = "Bearer " + agent.token
   const cliAuth = "Bearer " + cli.token
   const list = { action: "list" } as const
-  assert.equal((await organizationCliUser(db, cliAuth, owner.workspace, list)).userId, owner.id)
-  await assert.rejects(organizationCliUser(db, cliAuth, owner.other, list), { status: 401 })
-  await assert.rejects(organizationCliUser(db, cliAuth, owner.workspace, issue), { status: 403 })
-  await assert.rejects(organizationCliUser(db, auth, owner.workspace, list), { status: 401 })
-  await assert.rejects(skillToken(db, auth), { status: 401 })
-  await assert.rejects(readAgentRelease(db, cliAuth, itemId, 1), { status: 401 })
-  await assert.rejects(readAgentRelease(db, auth, other.itemId, 1), { status: 401 })
-  await assert.rejects(readAgentRelease(db, auth, itemId, 2), { status: 404 })
+  assert.equal((await organizationCliUser(db, keys, cliAuth, owner.workspace, list)).userId, owner.id)
+  await assert.rejects(organizationCliUser(db, keys, cliAuth, owner.other, list), { status: 401 })
+  await assert.rejects(organizationCliUser(db, keys, cliAuth, owner.workspace, issue), { status: 403 })
+  await assert.rejects(organizationCliUser(db, keys, auth, owner.workspace, list), { status: 401 })
+  await assert.rejects(skillToken(db, keys, auth), { status: 401 })
+  await assert.rejects(readAgentRelease(db, keys, cliAuth, itemId, 1), { status: 401 })
+  await assert.rejects(readAgentRelease(db, keys, auth, other.itemId, 1), { status: 401 })
+  await assert.rejects(readAgentRelease(db, keys, auth, itemId, 2), { status: 404 })
   const ref = { slug, name: "review" }
   await owner.skills({ action: "publish", itemId, version: 1, ...folder(), files: { "refs/a.md": "two" } })
-  const named = await readAgentRelease(db, auth, ref, 1)
+  const named = await readAgentRelease(db, keys, auth, ref, 1)
   assert.equal(named.itemId, itemId)
   assert.equal(named.files["refs/a.md"], "one")
-  await assert.rejects(readAgentRelease(db, auth, { ...ref, name: "check" }, 1), { status: 401 })
-  await assert.rejects(readAgentRelease(db, auth, { ...ref, slug: "another" }, 1), { status: 401 })
-  await assert.rejects(readAgentRelease(db, cliAuth, ref, 1), { status: 401 })
-  const release = await readAgentRelease(db, auth, itemId, 1)
+  await assert.rejects(readAgentRelease(db, keys, auth, { ...ref, name: "check" }, 1), { status: 401 })
+  await assert.rejects(readAgentRelease(db, keys, auth, { ...ref, slug: "another" }, 1), { status: 401 })
+  await assert.rejects(readAgentRelease(db, keys, cliAuth, ref, 1), { status: 401 })
+  const release = await readAgentRelease(db, keys, auth, itemId, 1)
   assert.deepEqual(release.files, folder().files)
   assert.equal("publisher" in release, false)
   assert.deepEqual((await guest.members()).tokens, [])
   await owner.run({ action: "revoke-agent", slug, tokenId: agent.id })
   await owner.run({ action: "revoke-cli", tokenId: cli.id })
-  await assert.rejects(readAgentRelease(db, auth, ref, 1), { status: 401 })
-  await assert.rejects(readAgentRelease(db, auth, itemId, 1), { status: 401 })
-  await assert.rejects(organizationCliUser(db, cliAuth, owner.workspace, list), { status: 401 })
+  await assert.rejects(readAgentRelease(db, keys, auth, ref, 1), { status: 401 })
+  await assert.rejects(readAgentRelease(db, keys, auth, itemId, 1), { status: 401 })
+  await assert.rejects(organizationCliUser(db, keys, cliAuth, owner.workspace, list), { status: 401 })
 })
 
 test("one private computer syncs selected releases from two organizations independently", async () => {
@@ -204,4 +209,67 @@ test("one private computer syncs selected releases from two organizations indepe
   assert.deepEqual(await sync(), ["notes", "review"])
   await owner.run({ action: "remove", slug, memberId })
   assert.deepEqual(await sync(), ["notes"])
+})
+
+test("admins manage members only, and a CLI token signs its owner in to the organization plugin only", async () => {
+  const { db, auth, owner, guest, join, account } = await setup()
+  const other = await account("other")
+  await join("admin")
+  await assert.rejects(guest.run({ action: "invite", slug, email: other.email, role: "admin" }), { status: 403 })
+  await owner.run({ action: "invite", slug, email: other.email, role: "admin" })
+  const [pending] = (await owner.members()).invitations
+  await assert.rejects(guest.run({ action: "cancel", slug, invitationId: pending!.id }), { status: 403 })
+  await owner.run({ action: "cancel", slug, invitationId: pending!.id })
+  await assert.rejects(other.run({ action: "accept", invitationId: pending!.id }), { status: 404 })
+  await guest.run({ action: "invite", slug, email: other.email, role: "member" })
+  const invitationId = (await other.list()).invitations[0]!.id
+  await assert.rejects(guest.run({ action: "accept", invitationId }), { status: 404 })
+  const cli = await other.run({ action: "cli-token" }) as { token: string }
+  const headers = new Headers({ authorization: `Bearer ${cli.token}` })
+  assert.equal(await auth.api.getSession({ headers }), null)
+  await organizationRequest(db, { api: auth.api, headers: async () => headers }, other.id, other.workspace, { action: "accept", invitationId })
+  const otherId = (await other.members()).selfId
+  await assert.rejects(guest.run({ action: "role", slug, memberId: otherId, role: "admin" }), { status: 403 })
+  await assert.rejects(other.run({ action: "remove", slug, memberId: (await owner.members()).selfId }), { status: 403 })
+  await guest.run({ action: "remove", slug, memberId: otherId })
+  assert.deepEqual((await owner.members()).members.map(row => row.role).sort(), ["admin", "owner"])
+  await guest.run({ action: "remove", slug, memberId: (await guest.members()).selfId })
+  assert.deepEqual(await guest.list().then(list => list.organizations), [])
+})
+
+test("the plugin creates one owner and the shared library, also without a browser session", async () => {
+  const db = testDb()
+  const auth = testAuth(db)
+  await db.insert(user).values({ id: "owner", name: "owner", email: "owner@example.org", emailVerified: true })
+  assert.deepEqual(await createOrganization(auth.api, "owner", slug), { slug, role: "owner" })
+  await assert.rejects(createOrganization(auth.api, "owner", slug), { status: 409 })
+  const [org] = await db.select().from(organization)
+  assert.deepEqual(await db.select({ userId: member.userId, role: member.role }).from(member), [{ userId: "owner", role: "owner" }])
+  assert.deepEqual(await db.select({ name: everyplaceWorkspaces.name }).from(everyplaceWorkspaces).where(eq(everyplaceWorkspaces.id, org!.id)), [{ name: slug }])
+})
+
+test("the old worker can still create an organization with an owner after migration", async () => {
+  const db = testDb()
+  await db.insert(user).values({ id: "owner", name: "owner", email: "owner@example.org", emailVerified: true })
+  await db.insert(organization).values({ id: "org_old", name: slug, slug, createdAt: new Date(), metadata: JSON.stringify({ createdBy: "owner" }) })
+  assert.deepEqual(await db.select({ userId: member.userId, role: member.role }).from(member), [{ userId: "owner", role: "owner" }])
+})
+
+test("organizations made before the plugin keep working after the migration", async () => {
+  const { db, migrate } = seededDb("20261219125430_organization_plugin")
+  for (const id of ["owner", "guest"])
+    await db.insert(user).values({ id, name: id, email: id + "@example.org", emailVerified: true })
+  await db.insert(organization).values({ id: "org_old", name: slug, slug, createdAt: new Date(), metadata: JSON.stringify({ createdBy: "owner" }) })
+  await db.insert(invitation).values({ id: "iv_old", organizationId: "org_old", email: "guest@example.org", inviterId: "owner", role: "member", expiresAt: new Date(Date.now() - 1000) })
+  migrate()
+  const auth = testAuth(db)
+  const [[ownerWorkspace], [guestWorkspace]] = [await privateWorkspaces(db, "owner"), await privateWorkspaces(db, "guest")]
+  const owner = auth.as("owner")
+  const guest = auth.as("guest")
+  await organizationRequest(db, owner, "owner", ownerWorkspace!.id, { action: "invite", slug, email: "guest@example.org", role: "admin" })
+  const { invitations } = await organizationRequest(db, guest, "guest", guestWorkspace!.id, { action: "list" }) as OrganizationList
+  assert.deepEqual(invitations.map(row => [row.slug, row.role]), [[slug, "admin"]])
+  await organizationRequest(db, guest, "guest", guestWorkspace!.id, { action: "accept", invitationId: invitations[0]!.id })
+  const { members } = await organizationRequest(db, owner, "owner", ownerWorkspace!.id, { action: "members", slug }) as OrganizationMembers
+  assert.deepEqual(members.map(row => [row.email, row.role]), [["guest@example.org", "admin"], ["owner@example.org", "owner"]])
 })
