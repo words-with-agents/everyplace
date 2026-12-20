@@ -233,6 +233,27 @@ test("sync acknowledges a disabled skill without its required local files", asyn
   assert.ok(!existsSync(join(home, ".agents/skills/pdf")))
 })
 
+test("sync keeps non-file entries in the store and never links them into an agent or project", t => {
+  const { home, store } = temp(t)
+  const project = join(home, "repo")
+  const skill = join(store, "skills/pdf/SKILL.md")
+  const rules = join(store, "project/AGENTS.md")
+  for (const path of [project, skill, rules]) mkdirSync(path, { recursive: true })
+  const items = [item("skill", "pdf", "Read PDFs"), item("instruction", "style.md", "Brief")]
+  const report = apply({ items, store, home, project })
+  assert.deepEqual(report.kept, [skill, rules])
+  assert.ok(lstatSync(skill).isDirectory() && lstatSync(rules).isDirectory())
+  assert.ok(!existsSync(join(home, ".agents/skills/pdf")))
+  assert.ok(!existsSync(join(project, "AGENTS.md")))
+  assert.equal(readFileSync(join(project, "CLAUDE.md"), "utf8"), "Brief")
+
+  rmSync(skill, { recursive: true })
+  rmSync(rules, { recursive: true })
+  apply({ items, store, home, project })
+  assert.equal(readFileSync(join(home, ".agents/skills/pdf/SKILL.md"), "utf8"), "Read PDFs")
+  assert.equal(readFileSync(join(project, "AGENTS.md"), "utf8"), "Brief")
+})
+
 test("a local file named like a temporary download survives sync", (t) => {
   const { home, store } = temp(t)
   const sibling = join(store, "scripts", "release.sh.everyplace-tmp")

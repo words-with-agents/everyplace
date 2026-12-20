@@ -53,6 +53,20 @@ test("adopt replaces a link into the named folder only, then unpair restores it"
   assert.ok(!existsSync(adoptedFile))
 })
 
+test("a looping link leaves other skills in local and shared counts", (t) => {
+  const { home, store } = temp(t)
+  apply({ items: [item("synced")], store, home })
+  const skills = join(home, ".claude", "skills")
+  mkdirSync(join(skills, "local"))
+  writeFileSync(join(skills, "local", "SKILL.md"), "local skill")
+  symlinkSync("loop", join(skills, "loop"))
+  for (const installedOnly of [false, true]) {
+    const rows = skillCounts(store, home, { installedOnly })
+    assert.deepEqual(rows.find((row: { agent: string }) => row.agent === "claude"),
+      { agent: "claude", dir: "~/.claude/skills", mine: 1, elsewhere: 1 })
+  }
+})
+
 test("without adopt-links-from a foreign link is kept", (t) => {
   const { home, store, adoptedFile } = temp(t)
   mkdirSync(join(home, "managed", "a"), { recursive: true })

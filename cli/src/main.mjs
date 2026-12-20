@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process"
 import { existsSync, lstatSync, mkdirSync, readFileSync, statfsSync, writeFileSync, renameSync, unlinkSync } from "node:fs"
-import { freemem, homedir, hostname } from "node:os"
+import { availableParallelism, freemem, homedir, hostname, totalmem } from "node:os"
 import { basename, join, resolve } from "node:path"
 import { createInterface } from "node:readline/promises"
 import { setTimeout as sleep } from "node:timers/promises"
@@ -294,7 +294,8 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
       cachedSkills = watchCache.skills.value
     }
   }
-  const base = machineSetup(store, home, env, cachedSkills)
+  const hardware = { cores: availableParallelism(), memoryTotal: totalmem() }
+  const base = { ...machineSetup(store, home, env, cachedSkills), ...hardware }
   const pool = claudePool(home, env)
   const setup = base.claudeAccounts || base.codexAccounts ? { ...base, teleproxyService: await teleproxyService(pool) } : base
   if (watchCache && !cachedSkills && rootStamp?.settled) {
@@ -359,7 +360,7 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
   const doctorFiles = doctor ? { settings, skills: (await import("./sidecars.mjs")).localSkills(where, config, "check") } : undefined
   const doctorDisk = diskPromise ? await diskPromise : undefined
   const after = res.items ? changedAgentFiles(false) : {}
-  const nextSetup = res.items || settings !== "off" ? { ...machineSetup(store, home, env), teleproxyService: setup.teleproxyService } : state.setup
+  const nextSetup = res.items || settings !== "off" ? { ...machineSetup(store, home, env), ...hardware, teleproxyService: setup.teleproxyService } : state.setup
   const confirmed = await post(config.server, "/api/device/sync", { applied: revision, since: res.revision, conflict, doctor, doctorMcp, doctorFiles, doctorDisk, ...state, modelReport, setup: nextSetup, agentFiles: after.agentFiles }, config.token)
   checkSyncPairing(file, config)
   saveSessionPolicy(where, config, confirmed)

@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs"
+import { existsSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs"
 import { join, relative } from "node:path"
 import { manifestFile, readLink, skillDestinations } from "./files.mjs"
 
@@ -58,19 +58,24 @@ export function skillCounts(store, home, { installedOnly = false, claudeHome, co
     }
     let mine = 0
     let elsewhere = 0
+    let entries
     try {
-      for (const name of readdirSync(dir)) {
-        if (name.startsWith(".")) continue
-        const path = join(dir, name)
-        const entry = lstatSync(path, { throwIfNoEntry: false })
-        if (!entry?.isDirectory() && !entry?.isSymbolicLink()) continue
+      entries = readdirSync(dir, { withFileTypes: true })
+    } catch {
+      return []
+    }
+    for (const entry of entries) {
+      if (entry.name.startsWith(".") || (!entry.isDirectory() && !entry.isSymbolicLink())) continue
+      const path = join(dir, entry.name)
+      try {
         // Local status also reports replaced links. Only installed skills enter the shared inventory.
         if ((installedOnly || !ours[path]) && !statSync(join(path, "SKILL.md"), { throwIfNoEntry: false })?.isFile()) continue
         if (entry.isSymbolicLink() && ours[path] && readlinkSync(path) === ours[path]) mine++
         else elsewhere++
+      } catch (error) {
+        // A looping or disappearing link says nothing about the other skills.
+        if (error.code !== "ELOOP" && error.code !== "ENOENT" && error.code !== "ENOTDIR") return []
       }
-    } catch {
-      return []
     }
     return [{ agent, dir: display, mine, elsewhere }]
   })

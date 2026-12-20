@@ -14,7 +14,7 @@ import ChatSetup from "./ChatSetup.vue"
 import BlockEditor from "./BlockEditor.vue"
 import MachineStatus from "./MachineStatus.vue"
 import SkillGitHub from "./SkillGitHub.vue"
-import SkillComputers from "./SkillComputers.vue"
+import PluginTargets from "./PluginTargets.vue"
 
 const SkillSharing = defineAsyncComponent(() => import("./SkillSharing.vue"))
 const HistoryList = defineAsyncComponent(() => import("./HistoryList.vue"))
@@ -83,7 +83,7 @@ function acceptName(value: string) {
   name.value = value
 }
 
-const tab = ref<"edit" | "source" | "computers">("edit")
+const tab = ref<"edit" | "source" | "computers">(isSkill.value && !isNew.value ? "computers" : "edit")
 const mode = ref<"rich" | "source">("rich")
 const tabs = computed(() => [
   { value: "edit" as const, label: props.item.shared ? "Read" : "Edit" },
@@ -412,7 +412,16 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
           </div>
         </div>
 
-        <SkillComputers v-else-if="isSkill && !isNew" :item="item" :workspace="workspace" @refresh="emit('refresh')" />
+        <template v-else-if="isSkill && !isNew">
+          <PluginTargets :items="[item]" :workspace="workspace" @refresh="emit('refresh')" />
+          <section class="py-4">
+            <div class="mb-3 flex items-center justify-between gap-3">
+              <h2 class="text-lg font-semibold">SKILL.md</h2>
+              <UiButton v-if="!item.shared" icon="i-lucide-pencil" size="sm" label="Edit" variant="outline" @click="tab = 'edit'" />
+            </div>
+            <pre class="max-h-80 overflow-auto rounded-lg bg-muted p-4 text-sm whitespace-pre-wrap wrap-anywhere">{{ item.body }}</pre>
+          </section>
+        </template>
         <div v-else class="flex flex-col gap-4">
           <p class="text-sm text-muted">
             Publishing makes revision {{ workspace.revision + 1 }} of {{ workspace.name }}. Online computers apply it within

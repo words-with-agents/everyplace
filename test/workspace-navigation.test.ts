@@ -231,3 +231,12 @@ test("leaving an organization on the home path preserves its history entry", asy
   app.traverse(-1)
   assert.equal(app.current(), org)
 })
+
+test("plugin search and tab are restored on Back and stay out of other pages", async () => {
+  const page = "/plugins?workspace=work&tab=skills&search=design"
+  const app = harness(page)
+  await app.go("models", "work")
+  assert.equal(app.current(), "/models?workspace=work")
+  app.traverse(-1)
+  assert.equal(app.current(), page)
+})

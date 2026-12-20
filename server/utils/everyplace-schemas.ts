@@ -146,6 +146,8 @@ const SkillFolder = v.optional(v.strictObject({ everyplace: SkillCount, elsewher
 const Route = v.picklist(["teleproxy", "local-proxy", "remote-proxy", "default"])
 /** What `everyplace sync` reports about this computer's setup: counts and categories only, never paths or URLs. */
 export const MachineSetup = v.strictObject({
+  cores: v.optional(v.pipe(v.number(), v.integer(), v.minValue(1))),
+  memoryTotal: v.optional(v.pipe(v.number(), v.safeInteger(), v.minValue(1))),
   skills: v.strictObject({ claude: SkillFolder, codex: SkillFolder, antigravity: SkillFolder }),
   routing: v.strictObject({ claude: Route, codex: Route }),
   // Aliases of the Claude accounts signed in to this computer's Teleproxy pool. Absent without a pool.

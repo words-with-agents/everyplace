@@ -5,6 +5,7 @@ import { claudeConnector } from "~~/shared/chat"
 import { connectionConfig, logoStyle, searchCatalog, type CatalogApp } from "~/utils/connection-catalog"
 import { availableConnectionApps, canRecordDirectRead, connectionHost as host, connectionSetupSource, indexCatalog, linkedConnection, matchesConnection, recordDirectRead, type ConnectionInventoryApp, type ConnectionRow } from "~/utils/connection-migration"
 import AgentMatrix from "./AgentMatrix.vue"
+import PluginTargets from "./PluginTargets.vue"
 import ConnectionAccountStatus from "./ConnectionAccountStatus.vue"
 import ReadPreference from "./ReadPreference.vue"
 import CopyPrompt from "./CopyPrompt.vue"
@@ -246,7 +247,7 @@ const actions = (item: Item) => [
   <div class="explorer">
     <aside class="explorer-list" :class="selected && 'max-lg:hidden'" aria-label="Connection list">
       <div class="explorer-bar">
-        <span class="truncate text-muted max-lg:hidden" :title="workspace.name">{{ workspace.name }}</span>
+        <NuxtLink :to="'/plugins?workspace=' + encodeURIComponent(workspace.id)" class="truncate text-muted hover:underline">Plugins</NuxtLink>
         <span aria-hidden="true" class="text-dimmed max-lg:hidden">/</span>
         <h1 tabindex="-1" class="font-semibold">Connections</h1>
         <UiTooltip v-slot="{ trigger }" v-if="rows.length || term" text="Add custom connection">
@@ -324,6 +325,7 @@ const actions = (item: Item) => [
           </template>
         </AgentMatrix>
         <div v-else class="divide-y divide-default border-y border-default">
+          <PluginTargets v-if="selected.items.length" :items="selected.items" :workspace="workspace" @refresh="emit('refresh')" />
           <div v-if="selected.app" class="flex items-center justify-between gap-2 py-4">
             <div>
               <ConnectionAccountStatus :app="selected.app" :saved="!!selected.items.length" />

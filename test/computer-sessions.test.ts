@@ -37,3 +37,14 @@ test("timeline clips at 24 hours, separates overlaps and reuses a free lane", ()
     [0, 50, 0], [25, 75, 1], [50, 25, 0], [99, 1, 0],
   ])
 })
+
+test("session starts use Monday-first UTC hours and shares count resumed sessions on each computer", () => {
+  const rows = [session(1, 0), session(3, 0), { ...session(1, 0), machineId: "mc_b" }, session(8 * 24, 0, "claude")]
+  const { computers, starts, busiest } = sessionHistory(rows, 7, now)
+  assert.deepEqual([...computers.get("codex")!], [["mc_a", 2], ["mc_b", 1]])
+  assert.equal(computers.get("claude")?.get("mc_a"), 1)
+  assert.equal(starts[5]![22], 1)
+  assert.equal(starts[6]![0], 2)
+  assert.equal(busiest, 2)
+  assert.equal(starts.flat().reduce((sum, n) => sum + n), 3)
+})

@@ -25,7 +25,8 @@ export function captureGit({ cwd, base, includeTracked = false }) {
   if (git(cwd, ["ls-files", "--others", "--exclude-standard", "-z"]).length)
     throw new Error("Stage new files or remove untracked work before handing off.")
   if (git(cwd, ["ls-files", "--unmerged"]).length) throw new Error("Resolve conflicts before handing off.")
-  const diff = ["diff", "--binary", "--no-ext-diff", "--no-textconv"]
+  // git apply needs uncolored patches with path prefixes and context, regardless of local display settings.
+  const diff = ["diff", "--binary", "--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", "--unified=3"]
   const staged = git(cwd, [...diff, "--cached", tip])
   const patch = git(cwd, diff)
   if ((staged.length || patch.length) && includeTracked !== true) throw new Error("Commit changes or opt in to tracked edits.")

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { useTimeAgo } from "@vueuse/core"
 import type { TailscalePeer, WorkspaceDetail } from "../Workspace.vue"
-import { initialComputerId, online, syncStatus } from "../../utils/computer"
+import { computerColor, initialComputerId, online, syncStatus } from "../../utils/computer"
 import ComputerActions from "./ComputerActions.vue"
 import ComputerActivity from "./ComputerActivity.vue"
 import ComputerDevice from "./ComputerDevice.vue"
@@ -12,7 +12,7 @@ import ComputerSync from "./ComputerSync.vue"
 import CopyPrompt from "./CopyPrompt.vue"
 import FleetJobs from "./FleetJobs.vue"
 import JobMap from "./JobMap.vue"
-import LoadError from "./LoadError.vue"
+import ComputerOverview from "./ComputerOverview.vue"
 
 const ComputerEdit = defineAsyncComponent(() => import("./ComputerEdit.vue"))
 const PairModal = defineAsyncComponent(() => import("./PairModal.vue"))
@@ -28,6 +28,20 @@ const now = useClock(15_000)
 const seen = useTimeAgo(() => machine.value?.lastSeen ?? 0)
 const needsInput = ref(false)
 const labels = { overview: "Overview", sessions: "Sessions", jobs: "Jobs", actions: "Actions", sync: "Sync", settings: "Settings", capacity: "Capacity", storage: "Storage" }
+const icons = { overview: "i-lucide-layout-grid", sessions: "i-lucide-activity", actions: "i-lucide-zap", sync: "i-lucide-refresh-cw", storage: "i-lucide-hard-drive", settings: "i-lucide-settings", jobs: "i-lucide-list-video", capacity: "i-lucide-gauge" }
+const filter = ref(new Set<string>())
+watch(() => props.workspace.machines, machines => {
+  for (const id of filter.value) if (!machines.some(m => m.id === id)) filter.value.delete(id)
+})
+const filtered = computed(() => {
+  if (machine.value || tab.value === "overview" || !filter.value.size) return props.workspace
+  const machines = props.workspace.machines.filter(m => filter.value.has(m.id))
+  return machines.length ? { ...props.workspace, machines } : props.workspace
+})
+function toggle(id: string) {
+  if (!filter.value.delete(id)) filter.value.add(id)
+  if (filter.value.size === props.workspace.machines.length) filter.value.clear()
+}
 const jobs = useComputerJobs(() => machine.value ? [machine.value.id] : props.workspace.machines.map(m => m.id), { poll: false })
 // Shown while a computer runs fleetjobs, or could once this browser reaches it.
 const hasJobs = computed(() => jobs.reports.value.length > 0 || [...jobs.links.value.values()].some(state => state !== "live"))
@@ -43,6 +57,7 @@ function select(id: string | null, inbox = false) {
   choosing.value = false
   selected.value = id
   scope.value = id ?? ""
+  filter.value.clear()
   if (inbox) tab.value = "sessions"
   else if (needsInput.value || !tabs.value.includes(tab.value)) tab.value = "overview"
   needsInput.value = inbox
@@ -80,15 +95,11 @@ function pair(peer?: TailscalePeer, source = "") {
   pairing.value = true
 }
 
-function showJobs() {
-  needsInput.value = false
-  tab.value = "jobs"
-}
 function showSessions() {
   needsInput.value = false
   tab.value = "sessions"
 }
-defineExpose({ pair, showJobs, showSessions })
+defineExpose({ pair, showSessions, showActions: () => { tab.value = "actions" } })
 
 const { sessions, links, loaded, answer, canSend } = useComputerSessions(() => props.workspace.machines.map(m => m.id))
 const list = computed(() => ({ workspace: props.workspace, sessions: sessions.value, selected: machine.value?.id ?? null, needsInput: needsInput.value }))
@@ -102,10 +113,20 @@ const list = computed(() => ({ workspace: props.workspace, sessions: sessions.va
         <span aria-hidden="true" class="text-dimmed">/</span>
         <span class="font-semibold">Computers</span>
       </nav>
-      <ComputerList v-bind="list" class="overflow-y-auto px-2 py-2.5 max-[831px]:px-1.5" @select="select" @inbox="select(null, true)" @add="pair()" />
+      <nav class="flex min-h-0 flex-1 flex-col gap-0.5 overflow-auto px-2 py-3" aria-label="Computer pages">
+        <button v-for="page in tabs" :key="page" type="button" class="everyplace-nav" :aria-current="page === tab && !needsInput ? 'page' : undefined"
+          @click="tab = page; needsInput = false"><UiIcon :name="icons[page]" />{{ labels[page] }}</button>
+        <button v-if="sessions.some(s => s.status === 'waiting')" type="button" class="everyplace-nav text-action" @click="select(null, true)">
+          <UiIcon name="i-lucide-inbox" />Needs input
+        </button>
+        <button v-if="machine" type="button" class="everyplace-nav mt-2" @click="select(null); tab = 'overview'">
+          <UiIcon name="i-lucide-arrow-left" />All computers
+        </button>
+        <button type="button" class="everyplace-nav mt-auto" @click="pair()"><UiIcon name="i-lucide-plus" />Add computer</button>
+      </nav>
     </aside>
     <div class="flex min-w-0 flex-1 flex-col">
-      <header class="shrink-0 border-b border-default px-6 max-[831px]:px-4 max-[661px]:px-[var(--pad)]">
+      <header class="min-[661px]:hidden shrink-0 border-b border-default px-6 max-[831px]:px-4 max-[661px]:px-[var(--pad)]">
         <div class="flex items-center min-[661px]:hidden">
           <slot />
           <button type="button" class="flex min-w-0 items-center gap-1.5 text-sm" aria-label="Choose computer" @click="choosing = true">
@@ -122,8 +143,17 @@ const list = computed(() => ({ workspace: props.workspace, sessions: sessions.va
         </nav>
       </header>
 
-      <div ref="content" class="min-h-0 flex-1 overflow-y-auto px-[var(--pad)] pt-10 pb-12 max-[831px]:py-6">
-        <div class="mx-auto max-w-[780px]">
+      <div ref="content" class="min-h-0 flex-1 overflow-y-auto px-[var(--pad)] pt-8 pb-12 max-[831px]:py-6">
+        <div class="mx-auto max-w-[1040px]">
+          <button v-if="machine && tab !== 'overview'" type="button" class="mb-5 flex max-w-full items-center gap-2 rounded-full border border-default px-3 py-1 text-xs hover:bg-muted max-[661px]:hidden" @click="select(null)">
+            <ComputerDevice :icon="machine.icon" class="w-7 shrink-0" />
+            <span class="truncate">{{ machine.name }}</span><UiIcon name="i-lucide-x" /><span class="sr-only">Show all computers</span>
+          </button>
+          <div v-if="!machine && tab !== 'overview' && workspace.machines.length > 1" role="group" aria-label="Filter by computer" class="mb-5 flex flex-wrap gap-1.5">
+            <button v-for="m in workspace.machines" :key="m.id" type="button" :aria-pressed="filter.has(m.id)" class="flex min-h-8 max-w-full items-center gap-1.5 rounded-full border border-default px-2.5 text-xs hover:bg-muted aria-pressed:bg-elevated pointer-coarse:min-h-11" :class="filter.size > 0 && !filter.has(m.id) && 'text-muted'" @click="toggle(m.id)">
+              <span class="size-1.5 shrink-0 rounded-full" :style="{ background: computerColor(m.icon) }" /><span class="truncate">{{ m.name }}</span>
+            </button>
+          </div>
           <p v-if="linkedMachineId !== undefined && !linkedSelection" role="status" class="mb-4 text-sm text-muted">The linked computer is unavailable.</p>
           <div v-if="!workspace.machines.length" class="everyplace-empty">
             <h1 class="computer-heading">Computers</h1>
@@ -133,14 +163,15 @@ const list = computed(() => ({ workspace: props.workspace, sessions: sessions.va
               <CopyPrompt action="pair" :workspace="workspace" />
             </div>
           </div>
-          <FleetJobs v-else-if="tab === 'jobs'" :workspace="workspace" :machine-id="machine?.id" />
-          <ComputerActions v-else-if="tab === 'actions'" :workspace="workspace" :machine-id="machine?.id" />
-          <ComputerStorage v-else-if="tab === 'storage'" :machines="workspace.machines" />
-          <ComputerSync v-else-if="tab === 'sync'" :workspace="workspace" :machine="machine" @refresh="refresh()" @machine="select" />
+          <ComputerOverview v-else-if="tab === 'overview' && !machine" :workspace="workspace" :sessions="sessions" :links="links" @select="select" />
+          <FleetJobs v-else-if="tab === 'jobs'" :workspace="filtered" :machine-id="machine?.id" />
+          <ComputerActions v-else-if="tab === 'actions'" :workspace="filtered" :machine-id="machine?.id" />
+          <ComputerStorage v-else-if="tab === 'storage'" :machines="filtered.machines" />
+          <ComputerSync v-else-if="tab === 'sync'" :workspace="filtered" :machine="machine" @refresh="refresh()" @machine="select" />
           <template v-else-if="tab === 'settings'">
             <ComputerSettings
               :links="links"
-              v-if="machine" :key="machine.id" :workspace="workspace" :machine="machine" :refresh="refresh"
+              v-if="machine" :key="machine.id" :workspace="filtered" :machine="machine" :refresh="refresh"
               @edit="editing = true" @pair="pair($event, machine.name)"
             />
           </template>
@@ -166,7 +197,7 @@ const list = computed(() => ({ workspace: props.workspace, sessions: sessions.va
             </div>
             <p v-if="!loaded && tab !== 'capacity'" role="status" class="text-sm text-muted">Loading activity…</p>
             <ComputerActivity
-              v-else :key="machine?.id" :workspace="workspace" :machine="machine" :sessions="sessions" :links="links" :answer="answer" :can-send="canSend"
+              v-else :key="machine?.id" :workspace="filtered" :machine="machine" :sessions="sessions" :links="links" :answer="answer" :can-send="canSend"
               :tab="tab" :needs-input="needsInput" @machine="select" @sessions="tab = 'sessions'; needsInput = false" @capacity="tab = 'capacity'"
             />
             <JobMap v-if="tab === 'overview'" class="mt-8" :machines="machine ? [machine] : workspace.machines" />

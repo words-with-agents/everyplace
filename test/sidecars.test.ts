@@ -59,6 +59,27 @@ test("keeps a skill's full folder beside a matching published SKILL.md, without 
   assert.deepEqual([again.written, again.kept, again.conflicts], [[], [], []])
 })
 
+test("sync removes an installed skill link while SKILL.md is blocked", t => {
+  const { home, from, store, dir } = setup(t)
+  importSidecars({ from, dir, home, store })
+  const options = { items: [skill()], store, home, sidecars: dir }
+  const link = join(home, ".claude/skills/pdf")
+  const path = join(store, "skills/pdf/SKILL.md")
+  apply(options)
+  assert.ok(lstatSync(link).isSymbolicLink())
+
+  rmSync(path)
+  mkdirSync(path)
+  writeFileSync(join(path, "local"), "keep")
+  assert.ok(apply(options).kept.includes(join(path, "local")))
+  assert.ok(lstatSync(path).isDirectory())
+  assert.ok(!existsSync(link))
+
+  rmSync(path, { recursive: true })
+  apply(options)
+  assert.equal(readFileSync(join(link, "SKILL.md"), "utf8"), BODY)
+})
+
 function olderInstall(t: TestContext, withDependencies = false) {
   const paths = setup(t)
   const { home, from, store, dir } = paths

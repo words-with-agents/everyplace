@@ -16,7 +16,7 @@ export function authProviders(env: ReturnType<typeof useServerEnv>) {
 // New dashboard pages stay private until a role explicitly grants them.
 const access = createAccessControl({ dashboard: workspaceViews })
 const member = access.newRole({
-  dashboard: ["home", "computers", "skills", "add-skill", "connections", "models", "webhooks", "tasks", "scripts", "instructions", "usage", "history", "doctor", "feedback"],
+  dashboard: ["home", "computers", "plugins", "guide", "skills", "add-skill", "connections", "models", "webhooks", "tasks", "scripts", "instructions", "usage", "history", "doctor", "feedback"],
 })
 const operator = access.newRole({ dashboard: [...member.statements.dashboard, "teleproxy"] })
 // The `/link` playground is for product administrators (`EVERYPLACE_PRODUCT_ADMINS`) only.

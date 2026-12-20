@@ -57,6 +57,26 @@ test("per-project cache follows edits, deletions and late tool results, without 
   assert.throws(() => search({ ...query, limit: 51 }))
 })
 
+test("repeated searches leave the cache unchanged and edits still erase the old prompt", t => {
+  const { project, cache, file, search } = fixture(t)
+  writeFileSync(file, encode(claude(project, "needle original")))
+  const query = { query: "needle" }
+  const first = search(query)
+  const path = join(cache, readdirSync(cache)[0])
+  const db = new DatabaseSync(path)
+  t.after(() => db.close())
+  const version = db.prepare("PRAGMA data_version")
+  const before = version.get()
+  assert.deepEqual(search(query), first)
+  assert.deepEqual(version.get(), before)
+
+  db.exec("INSERT INTO prompts(prompts, rank) VALUES('secure-delete', 0)")
+  writeFileSync(file, encode(claude(project, "needle edited")))
+  assert.equal(search(query).matches[0].excerpt, "needle edited")
+  assert.equal(db.prepare("SELECT v FROM prompts_config WHERE k = 'secure-delete'").get().v, 1)
+  assert.doesNotMatch(readFileSync(path, "latin1"), /needle original/)
+})
+
 for (const method of ["readdirSync", "statSync", "openSync"]) {
   test(`search forgets a transcript moved just before ${method} while workflow scans stay strict`, t => {
     const { project, home, file, env, search } = fixture(t)

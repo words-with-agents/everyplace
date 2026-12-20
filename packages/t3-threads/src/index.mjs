@@ -106,11 +106,11 @@ export function showThread({ t3, dir, thread }) {
   }
 }
 
-/** `showThread` without blocking the event loop, for callers that poll. */
+/** Poll without blocking on the CLI. An unreadable database leaves the thread unconfirmed until the next poll. */
 export function showThreadLater({ t3, dir, thread }) {
   return new Promise(done => execFile(t3, ["thread", "show", "--json", "--messages", "1", "--base-dir", dir, thread], { encoding: "utf8", timeout: 30_000 }, (error, stdout) => {
-    if (error) return done(typeof error.code === "number" && missingThread(dir, thread) ? null : undefined)
     try {
+      if (error) return done(typeof error.code === "number" && missingThread(dir, thread) ? null : undefined)
       done(JSON.parse(stdout).thread)
     } catch {
       done(undefined)
@@ -147,7 +147,9 @@ export function t3ProjectNames(dir) {
     LEFT JOIN orchestration_v2_projection_threads t ON t.project_id = p.project_id AND t.deleted_at IS NULL
     WHERE p.deleted_at IS NULL AND p.archived_at IS NULL
     GROUP BY p.project_id ORDER BY max(t.created_at) IS NULL, max(t.created_at) DESC, p.title`).map(row => row.title)
-  return titles.filter(title => titles.indexOf(title) === titles.lastIndexOf(title))
+  const counts = new Map()
+  for (const title of titles) counts.set(title, (counts.get(title) ?? 0) + 1)
+  return titles.filter(title => counts.get(title) === 1)
 }
 
 const T3_THREADS = `

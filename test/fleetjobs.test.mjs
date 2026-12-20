@@ -117,17 +117,33 @@ test("incremental active jobs.jsonl reading handles appends, partial lines, trun
   const first = { ...job, id: "1", exit: 0, attempts: [{ where: "local", seconds: 2, exit: 0 }] }
   const second = { ...job, id: "2", exit: 0, endedAt: end + 1, attempts: [{ where: "local", seconds: 3, exit: 0 }] }
   const third = { ...job, id: "3", exit: 0, endedAt: end + 2, attempts: [{ where: "local", seconds: 4, exit: 0 }] }
+  const firstLine = JSON.stringify(first) + "\n"
   const secondLine = JSON.stringify(second)
   // Start with one complete line plus a partial second line.
-  writeFileSync(file, JSON.stringify(first) + "\n" + secondLine.slice(0, 20))
+  writeFileSync(file, firstLine + secondLine.slice(0, 20))
   assert.equal((await jobReport(home, env, now)).recent.length, 1)
   // Unchanged cache hit returns the same count.
   assert.equal((await jobReport(home, env, now)).recent.length, 1)
   // Completing the partial line + appending a third line parses both incrementally.
   appendFileSync(file, secondLine.slice(20) + "\n" + JSON.stringify(third) + "\n")
+  // Fail the fingerprint read after parsing the append. A retry must count each job once.
+  const read = fs.readSync
+  let readAppend = false
+  const mock = t.mock.method(fs, "readSync", (fd, buffer, offset, length, position) => {
+    if (readAppend) throw Object.assign(new Error("read failed"), { code: "EIO" })
+    if (position === Buffer.byteLength(firstLine)) readAppend = true
+    return read(fd, buffer, offset, length, position)
+  })
+  syncBuiltinESMExports()
+  try {
+    await assert.rejects(jobReport(home, env, now), { code: "EIO" })
+  } finally {
+    mock.mock.restore()
+    syncBuiltinESMExports()
+  }
   assert.equal((await jobReport(home, env, now)).recent.length, 3)
   // Truncating resets the cached offset cleanly.
-  writeFileSync(file, JSON.stringify(first) + "\n")
+  writeFileSync(file, firstLine)
   assert.equal((await jobReport(home, env, now)).recent.length, 1)
   // Replacing in-place on the same inode with larger, different content resets instead of keeping old rows.
   const replacementA = { ...job, id: "rep-a", cwd: "/private/path/beta", exit: 0, endedAt: end + 3, attempts: [{ where: "local", seconds: 2, exit: 0 }] }

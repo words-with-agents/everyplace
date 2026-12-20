@@ -82,7 +82,8 @@ function readActive(file) {
     const append = prev && prev.dev === info.dev && prev.ino === info.ino && info.size > prev.size && prev.offset <= info.size
       && hashBlock(fd, prev.headLen) === prev.head && beforeOffset(fd, prev.offset) === prev.tail
     let offset = append ? prev.offset : 0
-    const rows = append ? prev.rows : []
+    // Keep the cached rows at their old offset if a later read fails.
+    const rows = append ? prev.rows.slice() : []
     const len = info.size - offset
     let tailRows = []
     if (len > 0) {

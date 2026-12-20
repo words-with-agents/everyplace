@@ -107,15 +107,25 @@ export async function serveCatalog(db: Db, request: Request) {
     }, { cacheControl: CATALOG_CACHE_CONTROL }), etag)
   }
 
-  const archiveMatch = canRevalidate ? pathname.match(/^\/\.well-known\/agent-skills\/([^/]+)\.tar\.gz$/) : null
-  if (archiveMatch) {
+  const match = canRevalidate && (
+    pathname.match(/^\/\.well-known\/agent-skills\/([^/]+)\.tar\.gz$/)
+    ?? pathname.match(/^\/\.well-known\/(?:agent-skills|skills)\/([^/]+)\/(.+)$/)
+  )
+  if (match) {
     let name: string
-    try { name = decodeURIComponent(archiveMatch[1]!) } catch { return emptyCatalog(request) }
+    let filePath: string | undefined
+    try {
+      name = decodeURIComponent(match[1]!)
+      if (match[2] !== undefined) filePath = decodeURIComponent(match[2])
+    } catch {
+      return emptyCatalog(request)
+    }
     if (ifNoneMatch) {
       const [meta] = await db.select({ version: publicSkills.version, discovery: publicSkills.discovery })
         .from(publicSkills).where(eq(publicSkills.name, name))
       if (!meta) return emptyCatalog(request)
       if (meta.discovery?.version === meta.version) {
+        if (filePath !== undefined && !meta.discovery.metadata.files.includes(filePath)) return emptyCatalog(request)
         const etag = `"${meta.discovery.metadata.digest}"`
         if (etagMatches(ifNoneMatch, etag)) return notModified(etag)
       }
@@ -124,6 +134,7 @@ export async function serveCatalog(db: Db, request: Request) {
     const response = await serveSkills(request, {
       list: () => [],
       async archive(skillName) {
+        if (filePath !== undefined) return
         const [row] = await db.select({
           version: publicSkills.version,
           discovery: publicSkills.discovery,
@@ -141,49 +152,6 @@ export async function serveCatalog(db: Db, request: Request) {
           return skillArchive(skill)
         }
       },
-      async get(skillName) {
-        const [entry] = await db.select({
-          version: publicSkills.version,
-          discovery: publicSkills.discovery,
-          release: releases,
-        }).from(publicSkills).innerJoin(releases, visibleRelease)
-          .where(eq(publicSkills.name, skillName))
-        if (!entry) return
-        const skill = folderSkill(entry.release)
-        digest = entry.discovery?.version === entry.version ? entry.discovery.metadata.digest : await skillDigest(skill)
-        return skill
-      },
-    }, { cacheControl: CATALOG_CACHE_CONTROL })
-    if (!digest || response?.status !== 200) return response
-    const etag = `"${digest}"`
-    if (etagMatches(ifNoneMatch, etag)) return notModified(etag)
-    return withEtag(response, etag)
-  }
-
-  const fileMatch = canRevalidate ? pathname.match(/^\/\.well-known\/(?:agent-skills|skills)\/([^/]+)\/(.+)$/) : null
-  if (fileMatch) {
-    let name: string
-    let filePath: string
-    try {
-      name = decodeURIComponent(fileMatch[1]!)
-      filePath = decodeURIComponent(fileMatch[2]!)
-    } catch {
-      return emptyCatalog(request)
-    }
-    if (ifNoneMatch) {
-      const [meta] = await db.select({ version: publicSkills.version, discovery: publicSkills.discovery })
-        .from(publicSkills).where(eq(publicSkills.name, name))
-      if (!meta) return emptyCatalog(request)
-      if (meta.discovery?.version === meta.version) {
-        if (!meta.discovery.metadata.files.includes(filePath)) return emptyCatalog(request)
-        const etag = `"${meta.discovery.metadata.digest}"`
-        if (etagMatches(ifNoneMatch, etag)) return notModified(etag)
-      }
-    }
-    let digest: string | undefined
-    const response = await serveSkills(request, {
-      list: () => [],
-      archive: () => undefined,
       async get(skillName) {
         const [entry] = await db.select({
           version: publicSkills.version,

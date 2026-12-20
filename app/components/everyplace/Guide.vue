@@ -2,7 +2,7 @@
 import { Markdown } from "@comark/vue"
 import { HOSTED_ORIGIN } from "~~/shared/origin"
 
-const { page = "docs" } = defineProps<{ page?: "docs" | "privacy" | "terms" }>()
+const { page = "docs" } = defineProps<{ embedded?: boolean; page?: "docs" | "privacy" | "terms" }>()
 const pages = {
   docs: ["Documentation", () => import("~~/docs/guide.md?raw")],
   privacy: ["Privacy policy", () => import("~~/docs/privacy.md?raw")],
@@ -24,23 +24,23 @@ const sections = content.trim().split(/^## /m).filter(Boolean).map(section => {
 
 <template>
   <div class="mx-auto max-w-5xl px-5 pb-24">
-    <header class="mb-6 flex items-center justify-between border-b border-default py-5">
+    <header v-if="!embedded" class="mb-6 flex items-center justify-between border-b border-default py-5">
       <a href="/" class="flex items-center gap-2 font-semibold"><span aria-hidden="true" class="everyplace-mark size-5" /> Everyplace</a>
       <a href="/dashboard" class="text-sm">Open Everyplace ↗</a>
     </header>
     <div class="grid gap-6 md:grid-cols-[12rem_minmax(0,1fr)] md:gap-16">
-      <nav class="self-start md:sticky md:top-8" :aria-label="heading">
+      <nav class="self-start md:sticky md:top-8 md:max-h-[calc(100dvh-4rem)] md:overflow-y-auto" :aria-label="heading">
         <h1 class="mb-3 text-sm font-semibold">{{ heading }}</h1>
         <div class="flex flex-wrap gap-x-4 gap-y-2 md:flex-col">
           <a v-for="section in sections" :key="section.id" :href="'#' + section.id" class="text-sm text-muted hover:text-highlighted">{{ section.title }}</a>
         </div>
       </nav>
-      <main class="guide min-w-0">
+      <article class="guide min-w-0">
         <section v-for="section in sections" :id="section.id" :key="section.id" class="scroll-mt-8 border-default not-first:mt-12 not-first:border-t not-first:pt-10">
           <h2 class="text-2xl font-semibold sm:text-3xl tracking-tight text-highlighted">{{ section.title }}</h2>
           <Markdown :value="section.body" />
         </section>
-      </main>
+      </article>
     </div>
   </div>
 </template>

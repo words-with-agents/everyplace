@@ -35,6 +35,10 @@ export function deviceRules(rules: ModelRule[], machineId: string) {
   return Object.fromEntries(selected)
 }
 
+export function codexPickerFamily(slug: string) {
+  return slug.replace(/^gpt-(?:\d+(?:\.\d+)*(?:-|$))?/, "") || "GPT"
+}
+
 export function modelRuleFor(rules: Record<string, Defaults | null>, slug: string) {
   const key = Object.hasOwn(rules, slug) ? slug : slug.split("-").at(-1)!
   return Object.hasOwn(rules, key) ? rules[key] : undefined

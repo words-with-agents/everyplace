@@ -119,34 +119,35 @@ const digest = bytes => createHash("sha256").update(bytes).digest("base64url").s
 export function antigravitySource(dataDir) {
   const directory = join(dataDir, "conversations")
 
-  /** The finished steps of one conversation as messages, and a digest per step so a resume sees a step rewritten in place. */
-  function conversation(path) {
+  /** Listings stop after the first few messages. Only a watcher needs a digest of every finished step. */
+  function* conversation(path, digests, skip = 0) {
     const id = basename(path, ".db")
     const context = summary(dataDir, id)
     const db = new DatabaseSync(path, { readOnly: true })
-    const steps = []
     try {
       for (const row of db.prepare("SELECT step_type AS type, status, step_payload AS payload FROM steps ORDER BY idx").iterate()) {
         if (UNFINISHED.has(row.status)) break
         const payload = row.payload ?? new Uint8Array()
-        steps.push({ type: row.type, status: row.status, fields: wireFields(payload), digest: `${row.type}:${row.status}:${digest(payload)}` })
+        if (digests) {
+          digests.push(`${row.type}:${row.status}:${digest(payload)}`)
+          if (digests.length <= skip) continue
+        }
+        const fields = wireFields(payload)
+        const [role, blocks] = turn({ type: row.type, status: row.status, fields }) ?? []
+        if (!blocks?.length) continue
+        const time = child(child(fields, 5), 1)
+        const seconds = number(time, 1)
+        if (seconds === undefined) continue
+        const timestamp = seconds * 1000 + Math.floor((number(time, 2) ?? 0) / 1e6)
+        yield { source: "antigravity", sessionId: id, role, timestamp, timestampSource: "message", date: new Date(timestamp).toISOString().slice(0, 10), blocks, ...(Object.keys(context).length && { context }) }
       }
     } finally {
       db.close()
     }
-    return steps.map(step => {
-      const [role, blocks] = turn(step) ?? []
-      const time = child(child(step.fields, 5), 1)
-      const seconds = number(time, 1)
-      if (!blocks?.length || seconds === undefined) return { digest: step.digest }
-      const timestamp = seconds * 1000 + Math.floor((number(time, 2) ?? 0) / 1e6)
-      const message = { source: "antigravity", sessionId: id, role, timestamp, timestampSource: "message", date: new Date(timestamp).toISOString().slice(0, 10), blocks, ...(Object.keys(context).length && { context }) }
-      return { digest: step.digest, message }
-    })
   }
 
   /** `<count>:<hash of the steps read>`, so the next read knows whether those steps are unchanged. */
-  const positionOf = steps => `${steps.length}:${digest(steps.map(step => step.digest).join("\n"))}`
+  const positionOf = digests => `${digests.length}:${digest(digests.join("\n"))}`
 
   return {
     name: "antigravity",
@@ -167,22 +168,26 @@ export function antigravitySource(dataDir) {
     async *read({ sessionId } = {}) {
       const paths = sessionId === undefined ? (await this.files()).map(file => file.path) : [join(directory, `${sessionId}.db`)].filter(existsSync)
       for (const path of paths) {
-        let steps
         try {
-          steps = conversation(path)
+          yield* conversation(path)
         } catch {
           continue // one conversation that is half created or unreadable must not hide the others
         }
-        for (const step of steps) if (step.message) yield step.message
       }
     },
 
     /** Messages past `position`. A conversation whose earlier steps changed is read again from the top. */
     async resume(path, { position } = {}) {
-      const steps = conversation(path)
       const count = Number(position?.split(":")[0] ?? 0)
-      const held = !position || (count <= steps.length && positionOf(steps.slice(0, count)) === position)
-      return { messages: steps.slice(held ? count : 0).flatMap(step => step.message ?? []), position: positionOf(steps), restarted: !held }
+      const digests = []
+      let messages = [...conversation(path, digests, count)]
+      const restarted = !!position && positionOf(digests.slice(0, count)) !== position
+      if (restarted) {
+        // Rebuild messages and position together in case the conversation grew between reads.
+        digests.length = 0
+        messages = [...conversation(path, digests)]
+      }
+      return { messages, position: positionOf(digests), restarted }
     },
   }
 }

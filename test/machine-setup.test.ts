@@ -157,7 +157,11 @@ test("sync accepts only known agents, categories and capped counts", () => {
   const poll = { applied: 0, since: 0 }
   const setup = { skills: { claude: { everyplace: 3, elsewhere: 1 } }, routing: { claude: "teleproxy", codex: "default" } }
   assert.deepEqual(v.parse(SyncBody, { ...poll, setup }).setup, setup)
+  const hardware = { ...setup, cores: 8, memoryTotal: 16 * 1024 ** 3 }
+  assert.deepEqual(v.parse(SyncBody, { ...poll, setup: hardware }).setup, hardware)
   for (const bad of [
+    { ...setup, cores: 0 },
+    { ...setup, memoryTotal: -1 },
     { ...setup, routing: { claude: "http://127.0.0.1:8318", codex: "default" } },
     { ...setup, routing: { ...setup.routing, gemini: "default" } },
     { ...setup, skills: { cursor: { everyplace: 0, elsewhere: 0 } } },

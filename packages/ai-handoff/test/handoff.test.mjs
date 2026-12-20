@@ -92,6 +92,21 @@ test("staged content survives even when the working file is reverted to HEAD", t
   assert.equal(readFileSync(join(stage.cwd, "main"), "utf8"), "second")
 })
 
+test("local diff display settings do not change how staged and unstaged edits transfer", t => {
+  const repos = repositories(t)
+  const git = (...args) => repos.git("-C", repos.cwd, ...args)
+  git("config", "color.ui", "always")
+  git("config", "diff.noprefix", "true")
+  git("config", "diff.context", "0")
+  writeFileSync(repos.file, "before\nstaged\nafter\n")
+  git("add", "main")
+  writeFileSync(repos.file, "before\nunstaged\nafter\n")
+
+  const stage = stageGit(repos, captureGit({ ...repos, includeTracked: true }))
+  assert.equal(repos.git("-C", stage.cwd, "show", ":main"), "before\nstaged\nafter")
+  assert.equal(readFileSync(join(stage.cwd, "main"), "utf8"), "before\nunstaged\nafter\n")
+})
+
 test("ownership changes require a synchronous, positive commit result", () => {
   for (const result of [undefined, Promise.resolve(true)]) {
     const authority = { read: () => ({ sessionId, owner: source }), compareAndSet: () => result }

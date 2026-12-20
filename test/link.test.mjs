@@ -362,6 +362,34 @@ test("Antigravity conversations are listed and read as they grow, and take no me
   await assert.rejects(sender.send(sessions, { id, text: "hi" }, { signal: new AbortController().signal }), { code: "host:send_unsupported" })
 })
 
+test("Antigravity checks the old steps on resume even when they produced no message", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-link-antigravity-resume-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const { env, where } = fixtures(root)
+  const conversation = antigravity(where.home, root)
+  t.after(() => conversation.close())
+  const source = sessionSources(env, where).antigravity
+  const { path } = conversation
+  conversation.add([999, Buffer.alloc(0)])
+  const first = await source.resume(path)
+  assert.equal(first.messages.length, 4)
+  conversation.add(antigravityStep(5, { prompt: "Next" }))
+  const next = await source.resume(path, first)
+  assert.equal(next.restarted, false)
+  assert.deepEqual(next.messages.map(message => message.blocks[0].text), ["Next"])
+
+  const db = new DatabaseSync(path)
+  try {
+    db.prepare("UPDATE steps SET step_type = ?, step_payload = ? WHERE idx = 5").run(...antigravityStep(4, { prompt: "Inserted" }))
+  } finally {
+    db.close()
+  }
+  const changed = await source.resume(path, next)
+  assert.equal(changed.restarted, true)
+  assert.deepEqual(changed.messages, (await source.resume(path)).messages)
+  assert.equal(changed.messages[4].blocks[0].text, "Inserted")
+})
+
 test("an Antigravity conversation that is odd does not hide the others", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "everyplace-link-antigravity-odd-"))
   t.after(() => rmSync(root, { recursive: true, force: true }))
