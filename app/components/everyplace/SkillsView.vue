@@ -29,7 +29,11 @@ const selection = ref<string | null>()
 const selectedId = computed(() => selection.value === undefined ? props.itemId : selection.value)
 const selected = computed(() => skills.value.find(skill => skill.id === selectedId.value))
 const editor = ref<InstanceType<typeof ItemEditor>>()
-const finishEditing = () => editor.value?.finishEditing() ?? Promise.resolve(true)
+const fileEditor = ref<InstanceType<typeof SkillFile>>()
+async function finishEditing() {
+  if (fileEditor.value && !fileEditor.value.finishEditing()) return false
+  return editor.value?.finishEditing() ?? true
+}
 const tree = useTemplateRef("tree")
 watch(selectedId, async id => {
   if (!id) return
@@ -40,17 +44,24 @@ watch(selectedId, async id => {
   branch?.scrollIntoView({ block: "nearest" })
 })
 const file = ref("")
+function selectFile(path: string) {
+  if (path !== file.value && (!fileEditor.value || fileEditor.value.finishEditing())) file.value = path
+}
+function pickFile(event: Event) {
+  const picker = event.target as HTMLSelectElement
+  selectFile(picker.value)
+  picker.value = file.value
+}
 const openFirst = () => { file.value = selected.value?.files?.[DESIGN_SHEET] === undefined ? "" : DESIGN_SHEET }
 // Keyed on the skill, not the id, so a skill that arrives after it was selected still opens its sheet.
 watch(() => selected.value?.id, openFirst, { immediate: true })
-const attachment = computed(() => selected.value?.files?.[file.value])
 const sheetOpen = computed(() => file.value === DESIGN_SHEET && Boolean(selected.value?.design))
-const skillOpen = computed(() => !sheetOpen.value && attachment.value === undefined)
+const skillOpen = computed(() => !file.value)
 // The design sheet has its own row above SKILL.md.
 const paths = computed(() => Object.keys(selected.value?.files ?? {}).filter(path => path !== DESIGN_SHEET))
 // Another agent can remove the open file. The picker has no option for it then, so go back to SKILL.md.
 watch(() => file.value === DESIGN_SHEET ? Boolean(selected.value?.design) : !file.value || paths.value.includes(file.value), listed => {
-  if (!listed) file.value = ""
+  if (!listed) selectFile("")
 })
 const folders = computed(() => Map.groupBy(paths.value, path => path.slice(0, path.lastIndexOf("/") + 1)))
 const detail = useTemplateRef("detail")
@@ -159,8 +170,8 @@ function deleted() {
                 <span v-if="updates.has(skill.id)" class="shrink-0 text-xs text-muted">v{{ updates.get(skill.id) }} available</span>
               </button>
               <div v-if="selectedId === skill.id" class="explorer-branch text-xs">
-                <button v-if="skill.design" type="button" class="everyplace-nav" :aria-current="sheetOpen ? 'page' : undefined" @click="file = DESIGN_SHEET">Design sheet</button>
-                <button type="button" class="everyplace-nav" :aria-current="skillOpen ? 'page' : undefined" @click="file = ''">SKILL.md</button>
+                <button v-if="skill.design" type="button" class="everyplace-nav" :aria-current="sheetOpen ? 'page' : undefined" @click="selectFile(DESIGN_SHEET)">Design sheet</button>
+                <button type="button" class="everyplace-nav" :aria-current="skillOpen ? 'page' : undefined" @click="selectFile('')">SKILL.md</button>
                 <div v-for="[folder, paths] in folders" :key="folder">
                   <div v-if="folder" class="flex items-center gap-1 px-2 py-1 text-muted">
                     <UiIcon name="i-lucide-folder" /><span class="truncate">{{ folder.slice(0, -1) }}</span>
@@ -168,7 +179,7 @@ function deleted() {
                   <div :class="folder && 'explorer-branch'">
                     <button
                       v-for="path in paths" :key="path" type="button" class="everyplace-nav"
-                      :aria-current="file === path ? 'page' : undefined" @click="file = path"
+                      :aria-current="file === path ? 'page' : undefined" @click="selectFile(path)"
                     >
                       <span class="truncate" :title="path">{{ path.slice(folder.length) }}</span>
                     </button>
@@ -188,14 +199,14 @@ function deleted() {
       <UiButton class="lg:hidden" variant="ghost" icon="i-lucide-arrow-left" label="All skills" @click="select()" />
       <label v-if="paths.length || selected.design" class="mb-3 block text-sm lg:hidden">
         <span class="font-medium">Skill file</span>
-        <select v-model="file" class="mt-1 block w-full rounded-md border border-default bg-default px-2 py-2">
+        <select :value="file" @change="pickFile" class="mt-1 block w-full rounded-md border border-default bg-default px-2 py-2">
           <option v-if="selected.design" :value="DESIGN_SHEET">Design sheet</option>
           <option value="">SKILL.md</option>
           <option v-for="path in paths" :key="path" :value="path">{{ path }}</option>
         </select>
       </label>
-      <DesignSheet v-if="sheetOpen" :skill="selected" :workspace="workspace" @close="file = ''" />
-      <SkillFile v-else-if="attachment !== undefined" :key="file" :skill="selected" :path="file" :workspace="workspace" @back="file = ''" @refresh="emit('refresh')" />
+      <DesignSheet v-if="sheetOpen" :skill="selected" :workspace="workspace" @close="selectFile('')" />
+      <SkillFile v-else-if="file" ref="fileEditor" :key="file" :skill="selected" :path="file" :workspace="workspace" @back="selectFile('')" @refresh="emit('refresh')" />
       <ItemEditor v-show="skillOpen" ref="editor" :item="selected" :update-version="updates.get(selected.id)" :workspace="workspace" @saved="emit('refresh')" @deleted="deleted" @refresh="emit('refresh')" />
     </div>
     <section v-else class="explorer-panel">

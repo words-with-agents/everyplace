@@ -32,6 +32,17 @@ useEventListener(window, "beforeunload", event => {
 })
 
 const publishing = ref(false)
+function finishEditing() {
+  if (!dirty.value && !publishing.value) return true
+  toast.add({ title: "Publish or discard your file edits before leaving.", color: "warning" })
+  return false
+}
+defineExpose({ finishEditing })
+const router = useRouter()
+let unregister: (() => void) | undefined
+onMounted(() => { unregister = router.beforeEach(() => finishEditing()) })
+onBeforeUnmount(() => unregister?.())
+
 async function publish() {
   publishing.value = true
   const submitted = draft.value
@@ -65,6 +76,7 @@ function discard() {
   base.value = text.value
   draft.value = text.value
   version.value = props.skill.version
+  if (props.skill.files?.[props.path] === undefined) emit("back")
 }
 </script>
 
