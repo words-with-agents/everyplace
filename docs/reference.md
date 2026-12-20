@@ -222,6 +222,8 @@ The frame posts `{ type: "everyplace:link-embed", state, height }` to the allowe
 
 ### Reach this computer through a tunnel
 
+If the watcher already hosts the link, stop the foreground watcher or uninstall its background service first. Start `everyplace link serve --tunnel quick` and leave it running, then restart the watcher or reinstall the service. The watcher leaves the existing host in charge of activity.
+
 Loopback and Tailscale keep the traffic between the device and this computer. To reach it from anywhere, add `--tunnel quick` or `--tunnel managed` to `serve`. Serve then opens a second listener and publishes it through Cloudflare. If the tunnel fails, serve keeps running without it.
 
 Everyplace's servers never create a tunnel for you, and no tunnel runs on anyone else's Cloudflare account. You have three routes:

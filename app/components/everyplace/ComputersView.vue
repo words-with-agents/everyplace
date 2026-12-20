@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useDocumentVisibility, useIntervalFn, useTimeAgo } from "@vueuse/core"
-import type { ComputerSession } from "../../../shared/computer-activity"
+import { useLinkActivity } from "../../composables/useLinkActivity"
 import type { TailscalePeer, WorkspaceDetail } from "../Workspace.vue"
 import { initialComputerId, online, syncStatus } from "../../utils/computer"
 import ComputerActions from "./ComputerActions.vue"
@@ -84,13 +84,8 @@ function showJobs() {
 }
 defineExpose({ pair, showJobs })
 
-const { data, error, status, refresh: refreshActivity } = useLazyFetch<{ sessions: ComputerSession[] }>(
-  `/api/workspaces/${props.workspace.id}/activity`, { server: false, deep: false },
-)
-const sessions = computed(() => {
-  const ids = new Set(props.workspace.machines.map(m => m.id))
-  return data.value?.sessions.filter(session => ids.has(session.machineId)) ?? []
-})
+const { data, error, status, refresh: refreshActivity } = useLinkActivity(() => props.workspace.machines)
+const sessions = computed(() => data.value?.sessions ?? [])
 const visibility = useDocumentVisibility()
 function poll() {
   if (visibility.value === "visible" && status.value !== "pending") void refreshActivity()

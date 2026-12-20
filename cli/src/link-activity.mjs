@@ -36,11 +36,11 @@ function readQuestions(where) {
 
 const isOpen = (question, now) => question.status === "open" && question.answer === undefined && question.expiresAt > now
 
-function waitingRow({ id, startedAt, status, answer, text, choices, expiresAt }, now) {
+function waitingRow({ id, startedAt, status, answer, answeredAt, text, choices, expiresAt }, now) {
   const open = isOpen({ status, answer, expiresAt }, now)
   return {
-    id, agent: "Everyplace", startedAt, updatedAt: open ? startedAt : Math.max(now, startedAt + 1),
-    status: open ? "waiting" : status === "done" ? "done" : "failed",
+    id, agent: "Everyplace", startedAt, updatedAt: open ? startedAt : answeredAt ?? expiresAt,
+    status: open ? "waiting" : answer !== undefined || status === "done" ? "done" : "failed",
     ...(open && { question: { text, choices, expiresAt } }),
   }
 }
@@ -84,7 +84,7 @@ export function activityMethods({ where, now = Date.now }) {
         const question = file && existsSync(file) ? readJson(file) : undefined
         if (!question || !isOpen(question, now()) || !question.choices.includes(answer))
           throw new FleetlinkError("question_closed", "This question is closed or does not offer that answer.")
-        writeFile(file, JSON.stringify({ ...question, answer }))
+        writeFile(file, JSON.stringify({ ...question, answer, answeredAt: now() }))
         return { ok: true }
       },
     },
@@ -110,11 +110,13 @@ export async function ask(text, options, where, log) {
   mkdirSync(questionsDir(where), { recursive: true, mode: 0o700 })
   writeFile(file, JSON.stringify(question))
   let answer
+  let answeredAt
   try {
     while (true) {
       const current = readJson(file)
       if (current.answer !== undefined) {
         answer = current.answer
+        answeredAt = current.answeredAt
         break
       }
       const remaining = question.expiresAt - Date.now()
@@ -124,6 +126,6 @@ export async function ask(text, options, where, log) {
     log(answer)
     return 0
   } finally {
-    writeFile(file, JSON.stringify({ ...question, status: answer ? "done" : "failed" }))
+    writeFile(file, JSON.stringify({ ...question, answeredAt, status: answer ? "done" : "failed" }))
   }
 }
