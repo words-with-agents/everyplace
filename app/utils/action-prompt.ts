@@ -62,7 +62,6 @@ const syncFlags = {
   tailscale: "--tailscale --watch",
   files: "--watch --share-agent-files",
   usage: "--watch --share-usage",
-  activity: "--share-activity",
   jobs: "--share-jobs",
 }
 
@@ -75,10 +74,6 @@ export function syncCommand(kind: keyof typeof syncFlags, origin: string, worksp
 
 export function usageShareCommand(origin: string, workspaceId: string, archive?: string) {
   return syncCommand("usage", origin, workspaceId, archive)
-}
-
-export function activityShareCommand(origin: string, workspaceId: string, archive?: string) {
-  return syncCommand("activity", origin, workspaceId, archive)
 }
 
 export function pairedSyncCommand(origin: string, workspaceId: string, tailscale: boolean, archive?: string) {

@@ -1,3 +1,5 @@
+-- Drain old workers before applying this migration and resume traffic only on key-aware workers.
+-- Old workers return 401 for migrated computers. Roll back only to a build that supports key IDs.
 CREATE TABLE `apikey` (
 	`id` text PRIMARY KEY,
 	`config_id` text DEFAULT 'default' NOT NULL,

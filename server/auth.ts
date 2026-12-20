@@ -57,7 +57,7 @@ function buildAuthParts(origin: string, membersList: string) {
         create: { before: async (person) => (isAllowedMember(person, allowed) ? { data: person } : false) },
       },
     } satisfies BetterAuthOptions["databaseHooks"],
-    policy: memberPolicy(membersList),
+    policy: memberPolicy(allowed),
     plugins: [
       ...mcpOAuth({ resource: `${origin}/mcp`, loginPage: "/oauth" }),
       machineKeys(),
@@ -137,7 +137,7 @@ export default defineAuth(({ env, requestOrigin }) => {
   const origin = useRuntimeConfig().everyplaceHosted && !isHostedOrigin(requestOrigin) ? HOSTED_ORIGIN : requestOrigin
   const { databaseHooks, policy, plugins } = authParts(origin, env.everyplace.members.unseal())
   return {
-    disabledPaths: [...serverOnlyOAuthOptions.disabledPaths, "/device/token"],
+    disabledPaths: [...serverOnlyOAuthOptions.disabledPaths, "/device/token", "/api-key/create", "/api-key/update"],
     appName: "Everyplace",
     baseURL: origin,
     database,
