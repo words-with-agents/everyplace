@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { performance } from "node:perf_hooks"
 import { test, type TestContext } from "node:test"
 import { parse } from "valibot"
 // @ts-expect-error plain JavaScript package
@@ -134,6 +135,32 @@ test("an agent whose files can't be read or written doesn't stop the others", { 
   chmodSync(join(home, ".claude"), 0o700)
   assert.deepEqual(reported.map((entry: { agent: string; error?: string }) => [entry.agent, entry.error]), [["codex", "EACCES"], ["claude", undefined]])
   parse(AgentFilesBody, JSON.parse(JSON.stringify(reported)))
+})
+
+test("removing one cached memory folder keeps the other projects and instructions in the report", (t) => {
+  const { home, claude } = setup(t)
+  writeFileSync(claude, "Keep this.")
+  const projects = join(home, ".claude", "projects")
+  const added = join(projects, "three")
+  mkdirSync(added, { recursive: true })
+  for (const project of ["one", "two"]) {
+    const dir = join(projects, project, "memory")
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, "MEMORY.md"), project)
+  }
+  // Let the projects directory qualify for caching without waiting for the filesystem clock.
+  const settled = performance.now() + 1000
+  t.mock.method(performance, "now", () => settled)
+  const report = () => agentFiles({ home, env: {}, share: true })[1]
+  assert.equal(report().memory.folders, 2)
+  rmSync(join(projects, "one", "memory"), { recursive: true })
+  const entry = report()
+  assert.equal(entry.error, undefined)
+  assert.equal(entry.instructions.text, "Keep this.")
+  assert.deepEqual([entry.memory.folders, entry.memory.files, entry.memory.bytes], [1, 1, 3])
+  assert.deepEqual(entry.memory.indexes, [{ project: "two", file: "MEMORY.md", text: "two", truncated: undefined }])
+  mkdirSync(join(added, "memory"))
+  assert.equal(report().memory.folders, 2)
 })
 
 test("agentFiles reports sizes by default and text only when shared, without secrets", (t) => {
