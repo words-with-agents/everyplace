@@ -165,6 +165,31 @@ test("agentFiles reports sizes by default and text only when shared, without sec
   parse(AgentFilesBody, JSON.parse(JSON.stringify(agentFiles({ home, env: {}, share: true }))))
 })
 
+test("the per-file limit never turns a sensitive memory index into shareable text", (t) => {
+  const { home } = setup(t)
+  const dir = join(home, ".claude", "projects", "app", "memory")
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, "MEMORY.md"), "a".repeat(25 * 1024) + "\npassword=example-only")
+  const [index] = agentFiles({ home, env: {}, share: true })[1].memory.indexes
+  assert.equal(index.withheld, true)
+  assert.equal(index.text, undefined)
+})
+
+test("the remaining report budget cannot expose part of a withheld instruction file", (t) => {
+  const { home, claude, codex } = setup(t)
+  for (const file of [claude, codex]) writeFileSync(file, "a".repeat(25 * 1024))
+  for (const name of ["one", "two"]) {
+    const dir = join(home, ".claude", "projects", name, "memory")
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, "MEMORY.md"), "b".repeat(24 * 1024))
+  }
+  mkdirSync(join(home, ".gemini"))
+  writeFileSync(join(home, ".gemini", "GEMINI.md"), "c".repeat(2 * 1024) + "\npassword=example-only")
+  const { instructions } = agentFiles({ home, env: {}, share: true })[2]
+  assert.equal(instructions.withheld, true)
+  assert.equal(instructions.text, undefined)
+})
+
 test("a shared report stops adding text at 100 KB", (t) => {
   const { home, claude, codex } = setup(t)
   writeFileSync(claude, "a".repeat(30 * 1024))
