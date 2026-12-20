@@ -59,7 +59,7 @@ export default defineNuxtConfig({
     } : {
       connection: { url: "file:.data/everyplace.db" },
       // Session activity now stays on each computer, so its server table and column can go.
-      migrateOnStart: { backup: true, allowDataLoss: ["20261219103359_drop_computer_sessions"] },
+      migrateOnStart: { backup: true, allowDataLoss: ["20261219130000_drop_computer_sessions"] },
     },
     auth: true,
     console: true,

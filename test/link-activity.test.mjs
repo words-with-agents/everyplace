@@ -195,3 +195,15 @@ test("activity keeps the send pairing for duplicate rows and tolerates an unavai
   assert.equal(questionPairing(hosts, answers, "machine", "question"), undefined)
   assert.deepEqual(calls.at(-1), ["writer", "activity.answer", { id: "question", answer: "Yes" }])
 })
+
+test("activity publishes a healthy pairing while another request is pending", async () => {
+  const slow = Promise.withResolvers()
+  const seen = []
+  const batch = listActivity(async id => id === "slow" ? slow.promise : { result: {} },
+    [{ id: "slow" }, { id: "fast" }], entry => seen.push(entry.id))
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(seen, ["fast"])
+  slow.resolve({ result: {} })
+  await batch
+  assert.deepEqual(seen, ["fast", "slow"])
+})

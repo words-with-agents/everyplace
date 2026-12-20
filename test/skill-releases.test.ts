@@ -5,7 +5,7 @@ import { test } from "node:test"
 import { user } from "../server/databases/default/auth.ts"
 import { initializeWorkspaces, saveItem, getWorkspace, setTargetDefault, setSkillTarget } from "../server/utils/everyplace.ts"
 import { skillLibrary } from "../server/utils/skill-library.ts"
-import { privateWorkspaces, testDb } from "./helpers.ts"
+import { privateWorkspaces, testDb, testKeys, pairComputer } from "./helpers.ts"
 
 const folder = (step: string) => ({
   name: "checkout",
@@ -225,11 +225,10 @@ test("sharing requires the original attachment list and checks every file on the
 
 test("an accepted folder requires explicit destinations on existing and future computers with a current CLI", async () => {
   const { db, owner, guest } = await setup()
-  const { claimPairing, createPairing, machineFromToken, deviceSync } = await import("../server/utils/everyplace.ts")
+  const { machineFromToken, deviceSync } = await import("../server/utils/everyplace.ts")
   async function pair(name: string) {
-    const { code } = await createPairing(db, "luis", guest.id)
-    const { token } = await claimPairing(db, code, name)
-    return machineFromToken(db, "Bearer " + token)
+    const { token } = await pairComputer(db, "luis", guest.id, name)
+    return machineFromToken(db, testKeys(db), "Bearer " + token)
   }
   const first = await pair("Home")
   const { itemId } = await owner.library.run({ action: "publish", ...folder("one") })

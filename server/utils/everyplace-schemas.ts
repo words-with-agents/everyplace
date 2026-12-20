@@ -67,10 +67,16 @@ export const MachineBody = v.union([
   v.strictObject({ accountSelection: AccountSelection }),
 ])
 export { AccountSelection }
-export const PairBody = v.object({
+/** A computer pairs with the device code Better Auth gave it. */
+export const PairBody = v.strictObject({
   skillsOnly: v.optional(v.boolean()),
-  code: v.pipe(v.string(), v.maxLength(20)),
+  deviceCode: v.pipe(v.string(), v.minLength(8), v.maxLength(128)),
   name: MachineName,
+})
+export const DeviceApproveBody = v.strictObject({
+  userCode: v.pipe(v.string(), v.maxLength(20)),
+  workspaceId: Id("ws_"),
+  skillsOnly: v.optional(v.boolean()),
 })
 
 const Bytes = v.nullable(v.pipe(v.number(), v.integer(), v.minValue(0)))
@@ -341,6 +347,11 @@ export const LimitationBody = v.pipe(
 )
 
 const Timestamp = v.pipe(v.number(), v.safeInteger(), v.minValue(0))
+
+export const BundleTicket = v.strictObject({
+  source: Id("mc_"),
+  revision: v.pipe(v.string(), v.regex(/^[a-f0-9]{64}$/)),
+})
 
 export const BundlePeer = v.strictObject({
   machineId: Id("mc_"),

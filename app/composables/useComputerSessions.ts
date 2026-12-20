@@ -39,7 +39,7 @@ export function useComputerSessions(machineIds: () => string[]) {
     if (busy || !link.ready.value) return
     busy = true
     const errors: LinkFailure[] = []
-    for (const { id, result, error } of await listActivity(link.request, hosts.value)) {
+    await listActivity(link.request, hosts.value, ({ id, result, error }) => {
       if (result) {
         answers.set(id, result)
         paired.value = { ...paired.value, [id]: result.computers }
@@ -47,7 +47,7 @@ export function useComputerSessions(machineIds: () => string[]) {
         answers.delete(id)
         errors.push(error as LinkFailure)
       }
-    }
+    })
     failures.value = errors
     loaded.value = true
     busy = false
@@ -82,5 +82,5 @@ export function useComputerSessions(machineIds: () => string[]) {
   useIntervalFn(() => { if (visibility.value === "visible") void refresh() }, 5000)
   watch(visibility, () => { if (visibility.value === "visible") void refresh() })
 
-  return { sessions, links, loaded, failures, refresh, answer, canSend }
+  return { sessions, links, loaded: computed(() => loaded.value || sessions.value.length > 0), failures, refresh, answer, canSend }
 }

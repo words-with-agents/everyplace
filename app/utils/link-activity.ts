@@ -4,14 +4,19 @@ import type { ActivityList } from "./link-sessions"
 type Request = ReturnType<typeof useLinkMachines>["request"]
 type Host = Pick<MachineView, "id" | "scopes">
 
-export function listActivity(request: Request, hosts: Host[]) {
+type ActivityResponse = { id: string, result: ActivityList, error?: never } | { id: string, error: unknown, result?: never }
+
+export function listActivity(request: Request, hosts: Host[], publish?: (response: ActivityResponse) => void) {
   return Promise.all(hosts.map(async ({ id }) => {
+    let response: ActivityResponse
     try {
       const { result } = await request<ActivityList>(id, "activity.list", {})
-      return { id, result }
+      response = { id, result }
     } catch (error) {
-      return { id, error }
+      response = { id, error }
     }
+    publish?.(response)
+    return response
   }))
 }
 
