@@ -594,7 +594,9 @@ function subagentSetting(home: string) {
     try {
       const value = JSON.parse(readFileSync(path, "utf8"))?.env?.CLAUDE_CODE_SUBAGENT_MODEL
       if (typeof value === "string") model = value
-    } catch {}
+    } catch {
+      return
+    }
     if (settingsCache.size > 256) settingsCache.clear()
     cached = { ino: info.ino, mtimeNs: info.mtimeNs, ctimeNs: info.ctimeNs, size: info.size, scannedAtNs, value: model }
     settingsCache.set(path, cached)
@@ -625,7 +627,9 @@ function matchingRules(dir: string, model: string, client: ClaudeSelection["clie
     let rules: ClaudeFallbackRule[] = []
     try {
       rules = fallbackRules(JSON.parse(readFileSync(path, "utf8")))
-    } catch {}
+    } catch {
+      return []
+    }
     if (fallbackCache.size > 256) fallbackCache.clear()
     cached = { ino: info.ino, mtimeNs: info.mtimeNs, ctimeNs: info.ctimeNs, size: info.size, scannedAtNs, value: rules }
     fallbackCache.set(path, cached)
@@ -835,7 +839,7 @@ export async function selectClaudeAsync(dir: string, router: Router, input: Clau
   try {
     const freshNow = Date.now()
     const commitFresh = (): ClaudeSelectionResult => {
-      const rechecked = planSelection(target, router, profiles, input, freshNow)
+      const rechecked = planSelection(target, router, claudeProfiles(dir), input, freshNow)
       if ("done" in rechecked) return rechecked.done
       if (!rechecked.needsTranscript) return writeSelection(target, router, rechecked, freshNow, undefined)
       if (rechecked.session !== initial.session || rechecked.sourceHome !== initial.sourceHome) {

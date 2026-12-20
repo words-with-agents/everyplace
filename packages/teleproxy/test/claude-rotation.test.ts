@@ -326,8 +326,8 @@ exit 0
 })
 
 test("selectClaudeAsync revalidates handoff target after awaiting transcript lookup", async t => {
-  // Case 1: only fallback profile becomes cooldown-limited while transcriptPathAsync is in flight.
-  {
+  // The only fallback can become unavailable in SQLite or on disk during lookup.
+  for (const change of ["cooldown", "removal"]) {
     const { dir, root } = claudeFixture(t, ["alpha", "beta"])
     const router = new Router()
     const profiles = claudeProfiles(dir)
@@ -344,8 +344,8 @@ test("selectClaudeAsync revalidates handoff target after awaiting transcript loo
     selectClaude(dir, router, { event: "limited", registration: alpha.registration })
 
     const pending = selectClaudeAsync(dir, router, { key, resume: true, handoff: true })
-    // Synchronously mark beta limited while selectClaudeAsync awaits async transcript lookup.
-    selectClaude(dir, router, { event: "limited", registration: beta.registration })
+    if (change === "removal") rmSync(join(root, "beta", "launch.mjs"))
+    else selectClaude(dir, router, { event: "limited", registration: beta.registration })
     const result = await pending
     assert.equal(result.error, "session_limited")
 

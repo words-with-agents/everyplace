@@ -68,7 +68,9 @@ export function subscriptionEnds(dir: string, now: number) {
           if (key.test(name) && Number.isFinite(at)) entries.push([name, at])
         }
       }
-    } catch {}
+    } catch {
+      return ends
+    }
     if (subscriptionsCache.size > 256) subscriptionsCache.clear()
     cached = { ino: info.ino, mtimeNs: info.mtimeNs, ctimeNs: info.ctimeNs, size: info.size, scannedAtNs, entries }
     subscriptionsCache.set(path, cached)
