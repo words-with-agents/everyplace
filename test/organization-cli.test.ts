@@ -11,7 +11,7 @@ import { initializeWorkspaces } from "../server/utils/everyplace.ts"
 import { OrganizationActionBody } from "../server/utils/organization-actions.ts"
 import { organizationRequest } from "../server/utils/organizations.ts"
 import { organizationCliUser } from "../server/utils/skill-access.ts"
-import { testDb } from "./helpers.ts"
+import { testAuth, testDb } from "./helpers.ts"
 
 function collection(t: TestContext) {
   const root = mkdtempSync(join(tmpdir(), "organization-skills-"))
@@ -38,6 +38,7 @@ function cli(env: Record<string, string>) {
 
 function accounts(t: TestContext) {
   const db = testDb()
+  const plugin = testAuth(db)
   t.mock.method(globalThis, "fetch", async (url: URL, init: RequestInit) => {
     assert.equal(url.origin, "https://test.example.org")
     const workspace = /^\/api\/workspaces\/(ws_[a-z0-9]+)\/organizations$/.exec(url.pathname)?.[1]
@@ -45,13 +46,15 @@ function accounts(t: TestContext) {
     assert.equal(init.redirect, "error")
     const input = parse(OrganizationActionBody, JSON.parse(String(init.body)))
     const auth = new Headers(init.headers).get("authorization")
-    const { userId, workspaceId } = await organizationCliUser(db, auth, workspace, input)
-    return Response.json(await organizationRequest(db, userId, workspaceId, input))
+    const { userId, workspaceId } = await organizationCliUser(db, plugin.api, auth, workspace, input)
+    // As the route does: the CLI token in `Authorization` stands in for the session.
+    const headers = async () => new Headers(init.headers)
+    return Response.json(await organizationRequest(db, { api: plugin.api, headers }, userId, workspaceId, input))
   })
   return async (id: string, explicitWorkspace = false) => {
     await db.insert(user).values({ id, name: id, email: id + "@example.org", emailVerified: true })
     const [workspace] = await initializeWorkspaces(db, id)
-    const issued = await organizationRequest(db, id, workspace!.id, { action: "cli-token" })
+    const issued = await organizationRequest(db, plugin.as(id), id, workspace!.id, { action: "cli-token" })
     assert.ok("token" in issued)
     const env = { ...(explicitWorkspace && { EVERYPLACE_WORKSPACE: workspace!.id }), EVERYPLACE_SERVER: "https://test.example.org", EVERYPLACE_ORG_TOKEN: issued.token }
     return cli(env)

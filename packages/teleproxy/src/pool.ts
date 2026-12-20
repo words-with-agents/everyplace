@@ -7,9 +7,10 @@ import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib"
 import { pollClaude } from "./claude-usage.ts"
 import { replaceFile } from "./claude-launch.mjs"
 import { chatRequest, chatReply } from "./chat.ts"
+import { applySubscriptionEnds } from "./subscriptions.ts"
 import { accountExpiresAt, fresh, readAccounts, type Account } from "./accounts.ts"
 import { discardLimitResponse, trackResponseIds, turnStateHeader } from "./continuations.ts"
-import { affinityKey, affinityTtl, backAt, parseLimits, remaining, Router, type Window } from "./routing.ts"
+import { affinityKey, affinityTtl, backAt, parseLimits, remaining, Router, type Caller, type Window } from "./routing.ts"
 
 const codexApi = "https://chatgpt.com/backend-api/codex"
 const quotaBase = "https://chatgpt.com/backend-api/wham/"
@@ -513,7 +514,7 @@ export function retryAt(header: string | null, now: number) {
 
 export class Pool {
   readonly accounts: Account[]
-  readonly router = new Router()
+  readonly router: Router
   readonly dir: string
   readonly env: NodeJS.ProcessEnv
   readonly http: typeof fetch
@@ -540,7 +541,9 @@ export class Pool {
       TELEPROXY_CODEX_WARM_MODEL: env.TELEPROXY_CODEX_WARM_MODEL,
       TELEPROXY_ALLOW_RESETS: env.TELEPROXY_ALLOW_RESETS, TELEPROXY_POOL_READ_ONLY: env.TELEPROXY_POOL_READ_ONLY,
       TELEPROXY_PULLFROG_MODEL: env.TELEPROXY_PULLFROG_MODEL,
+      TELEPROXY_INTERACTIVE_RESERVE: env.TELEPROXY_INTERACTIVE_RESERVE, TELEPROXY_SESSION_COST: env.TELEPROXY_SESSION_COST,
     }
+    this.router = new Router(this.env)
     this.http = http
     if (env.TELEPROXY_WARM_HOURS_UTC) {
       const hours = env.TELEPROXY_WARM_HOURS_UTC.split(",")
@@ -685,6 +688,7 @@ export class Pool {
     if (!limit || !Number.isFinite(failed) || now - limit.at > quotaInterval || Math.abs(failed - limit.at) > 90_000) return false
     const owner = this.#owner("websocket-session", sessionId)
     if (owner && owner !== limit.account) return false
+    applySubscriptionEnds(this.dir, this.accounts, now)
     const candidates = this.accounts.filter(a => a.credentials.account_id !== limit.account.credentials.account_id &&
       !a.needsLogin && accountExpiresAt(a) > now + 60_000 &&
       a.checked && now - a.checked <= quotaInterval + 60_000 &&
@@ -721,16 +725,19 @@ export class Pool {
     return turnOwner || responseOwner || this.#webSocketOwner(headers)
   }
 
-  async select(payload: ModelBody, headers: Headers, exclude = new Set<string>()) {
+  async select(payload: ModelBody, headers: Headers, exclude = new Set<string>(), caller?: Caller) {
     const model = payload.model || ""
     const key = affinityKey("codex", model, payload.prompt_cache_key || codexSession(headers))
     const owner = this.#continuation(payload, headers)
     if (owner === null) return
     for (;;) {
       const now = Date.now()
+      applySubscriptionEnds(this.dir, this.accounts, now)
       const candidates = this.accounts.filter(account => !account.needsLogin && !exclude.has(account.id) && (!owner || account === owner))
-      const account = this.router.choose(candidates, "codex", model, key, now)
+      const isNew = !owner && !this.router.holds(key, now, candidates, model)
+      const account = this.router.choose(candidates, "codex", model, key, now, { caller, fresh: isNew })
       if (!account) return
+      if (isNew) this.router.place(account, now, model)
       try {
         await fresh(account, this.env, this.http)
         return account

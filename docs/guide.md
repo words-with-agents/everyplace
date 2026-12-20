@@ -68,12 +68,12 @@ To reuse a workflow, ask “Show me the skill you would save from this chat. Wai
 
 ## Computers
 
-Open [Computers](/computers) → **Add computer**. Install Node.js 22.20 or newer. Choose how to pair. For a personal laptop, select **Skills only** to keep profile MCP connections, instructions, scripts and model settings off the computer. Choose **Create pairing code** and copy both commands before the dialog closes. They use the Everyplace server shown in your profile.
+Open [Computers](/computers) → **Add computer**. Install Node.js 22.20 or newer. Choose how to pair. For a personal laptop, select **Skills only** to keep profile MCP connections, instructions, scripts and model settings off the computer. Copy both commands. The first prints a page to approve the computer in your browser. They use the Everyplace server shown in your profile.
 
-- **Tailscale** opens by default on the hosted app. Run the first command on a computer that already has SSH access to the one you want to add. Choose the trusted computer by number. Both need Node.js and Tailscale.
+- **Tailscale** opens by default on the hosted app. Run the first command on a computer that already has SSH access to the one you want to add. Choose the trusted computer by number, then approve it on the page the command prints. Both need Node.js and Tailscale.
 - **Manual** lets you run the first command directly on the computer you want to add. Self-hosted profiles show this command automatically.
 
-Enter the one-time code only at the terminal prompt, never in a chat. It expires in ten minutes. On the newly paired computer, leave the second command (`sync --watch`) running. It checks for changes every 30 seconds and catches up after a disconnection. For example, on the hosted service:
+Approve the computer yourself in your browser, never through an agent. The request expires in ten minutes. On the newly paired computer, leave the second command (`sync --watch`) running. It checks for changes every 30 seconds and catches up after a disconnection. For example, on the hosted service:
 
 ```sh
 npx --yes --package=https://everyplace.dev/everyplace.tgz everyplace sync --watch
@@ -87,9 +87,9 @@ Select a computer and open **Sync** to check its revision and skill assignments.
 
 ### Agent activity
 
-Sharing is off by default. To opt in, select the computer, open **Settings → Share activity** and run the displayed `--share-activity` command there. It shares 30 days of activity across all projects in your computer account, including agent names, times, status and available Git project names. Chat transcripts and prompts stay local.
+Agent sessions are never uploaded to Everyplace. `everyplace sync --watch` serves each computer's sessions to browsers and computers you paired over `everyplace link`, which read them live while the computer is online. It is on by default and shows agent names, times, status and available Git project names for the last 30 days across all projects in your computer account. Chat transcripts and prompts stay local. The fleetjobs queue and automatic actions are read the same way. Run `everyplace link off` to stop serving them and `everyplace link on` to resume.
 
-The command leaves library sync settings unchanged. Sharing continues on future syncs for this pairing. To stop and clear the shared history, replace `--share-activity` with `--no-share-activity` and run the command again.
+Run `everyplace link pair` and open the link in this browser. To answer questions, use `everyplace link pair --send` only on a trusted device because it can also send messages to agents.
 
 Choose **All computers → Overview** for the last 24 hours or **Capacity** to compare free memory and disk space. Select one computer to see the last 7 or 30 days of activity. Choose a day to open **Sessions**. When an agent runs `everyplace ask`, open **Needs input** and choose an answer. Only explicit questions and their choices appear there.
 
@@ -144,6 +144,8 @@ Everyplace leaves an existing `model_catalog_json`, links and local edits alone.
 ## Accounts and apps
 
 **Settings → Sign-in** manages the ways you sign in to Everyplace and the agents you have authorized. Your Claude and OpenAI subscriptions stay with their providers. Computer pairing authorizes the computer to read the profile independently of chat permissions.
+
+To pick which Claude Code or Codex account new sessions use on one computer without running the Teleproxy service, open that computer's **Settings → Accounts** or run `everyplace accounts use <claude|codex> <alias>`. Choose **Auto** to return to automatic rotation or your default `config.toml` routing. The selector also shows each Claude account's latest status-line quota when available.
 
 For read-only access to one GitHub repository, sign in with GitHub CLI on this computer. Register `everyplace github --login <your-login> --repo <owner/name>` as a local stdio MCP server in your agent. Run `github_identity` to check the account. The tools `github_repo` and `github_last_commit` check the login before each read. They accept no arguments and stop returning data if the repository moves.
 

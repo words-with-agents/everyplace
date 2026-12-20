@@ -10,7 +10,7 @@ import ConnectionDiagnostics from "./ConnectionDiagnostics.vue"
 import ExecutorImport from "./ExecutorImport.vue"
 import ReadPreference from "./ReadPreference.vue"
 import CopyPrompt from "./CopyPrompt.vue"
-import type { Item, WorkspaceDetail } from "../Workspace.vue"
+import type { Item, WorkspaceDetail } from "../../../shared/workspace"
 import type { PaletteTarget } from "./CommandPalette.vue"
 
 const props = defineProps<{

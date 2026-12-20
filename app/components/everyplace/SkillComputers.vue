@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { Item, WorkspaceDetail } from "../Workspace.vue"
+import type { Item, WorkspaceDetail } from "../../../shared/workspace"
 import AgentMatrix from "./AgentMatrix.vue"
 import MachineStatus from "./MachineStatus.vue"
 

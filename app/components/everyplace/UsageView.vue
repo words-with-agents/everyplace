@@ -7,7 +7,7 @@ import type { ModelPrice, ModelTotals, TokenTotals, UsageProvider } from "../../
 import { machineIds, summarize, usageRanges, utcDay } from "../../../shared/usage-view"
 import type { UsageRange, UsageRow } from "../../../shared/usage-view"
 import { computerColor } from "../../utils/computer"
-import type { WorkspaceDetail } from "../Workspace.vue"
+import type { WorkspaceDetail } from "../../../shared/workspace"
 import CopyPrompt from "./CopyPrompt.vue"
 import FleetJobs from "./FleetJobs.vue"
 import LoadError from "./LoadError.vue"
@@ -63,7 +63,8 @@ onMounted(load)
 const range = computed({ get: () => preferences.value.range, set: (days) => { preferences.value.range = days } })
 const prices = computed({ get: () => preferences.value.prices, set: (value) => { preferences.value.prices = value } })
 const hidden = computed(() => preferences.value.hidden)
-const hasJobs = computed(() => props.workspace.machines.some(m => m.sharesJobs))
+const jobs = useComputerJobs(() => props.workspace.machines.map(m => m.id), { poll: false })
+const hasJobs = computed(() => jobs.reports.value.length > 0)
 type Tab = "agents" | "tools" | "jobs" | "limitations"
 const tab = ref<Tab>("agents")
 const showsUsage = computed(() => tab.value === "agents" || tab.value === "tools")

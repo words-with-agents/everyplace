@@ -263,16 +263,39 @@ test("an app that names no room is long-polled, and one that names a room is joi
   assert.deepEqual(joined, ["owner-room"])
 })
 
+test("an older app can still deliver wakes when a machine offers owner/repo", async (t) => {
+  const app = createConnectApp({ store: memoryStore(), authenticate: () => OWNER })
+  const reads: string[][] = []
+  t.mock.method(globalThis, "fetch", async (input: URL, init: RequestInit) => {
+    const url = new URL(input)
+    if (url.pathname !== FEED_PATH) return new Response(null, { status: 204 })
+    const projects = url.searchParams.getAll("project")
+    reads.push(projects)
+    if (projects.some((name) => name.includes("/"))) return new Response(null, { status: 400 })
+    url.searchParams.delete("repo")
+    return app.feed(new Request(url, init))
+  })
+  const dir = tempDir(t)
+  connectState(dir).save(tokens("https://app.test"), { starts: true })
+  const { host, sent } = fakeHost()
+  const notice = await app.add(comment("m1"))
+  run(t, dir, { ...host, projects: () => ["site", "acme/app"] })
+  await until(() => reads.length)
+  assert.deepEqual(reads[0], ["site"])
+  await until(() => sent.includes(notice!.id))
+  assert.deepEqual(await app.projects(OWNER), ["site"])
+})
+
 test("a machine that may start sessions sends the names of its projects with each read, and one that may not sends none", async (t) => {
   const served = await serveApp(t)
   const dir = tempDir(t)
   const state = connectState(dir)
   state.save(tokens(served.origin), { starts: true })
   const { host } = fakeHost()
-  const names = ["site", "docs", "site", "", "x".repeat(101), "/srv/code/site", "C:\\code\\docs", "line\nbreak", ...Array.from({ length: 40 }, (_, index) => `p${index}`)]
+  const names = ["site", "acme/app", "docs", "site", "", "x".repeat(101), "/srv/code/site", "C:\\code\\docs", "~/code", "code/site/app", "line\nbreak", ...Array.from({ length: 40 }, (_, index) => `p${index}`)]
   const connect = run(t, dir, { ...host, projects: () => names })
   await until(() => served.reads.length)
-  const expected = ["site", "docs", ...Array.from({ length: 28 }, (_, index) => `p${index}`)]
+  const expected = ["site", "acme/app", "docs", ...Array.from({ length: 27 }, (_, index) => `p${index}`)]
   assert.deepEqual(await served.app.projects(OWNER), expected)
   connect.set(served.origin, { starts: false })
   const before = served.reads.length
@@ -295,4 +318,30 @@ test("with the room open, an idle machine that may start sessions reads again on
   assert.ok(idle.length >= 2 && idle.length <= 4, `${idle.length} reads`)
   assert.ok(idle.every((read) => read.includes("wait=0")))
   assert.deepEqual(await served.app.projects(OWNER), ["site"])
+})
+
+test("a reader that can join rooms first reads without waiting, so it joins the room the app names at once", async (t) => {
+  const served = await serveApp(t, { room: "owner-room" })
+  const dir = tempDir(t)
+  connectState(dir).save(tokens(served.origin))
+  const joined: string[] = []
+  const joinRoom: JoinRoom = ({ room }) => {
+    joined.push(room)
+    return { status: () => "connecting", onStatus() {}, onNotice() {}, destroy() {} }
+  }
+  const connect = run(t, dir, fakeHost().host, { joinRoom, waitSeconds: 50 })
+  await until(() => joined.length === 1, 1000)
+  assert.match(served.reads[0], /wait=0/)
+  assert.ok(connect.status()[0].lastPollAt)
+})
+
+test("an app whose first short read names no room is long-polled after it, not read again without waiting", async (t) => {
+  const served = await serveApp(t)
+  const dir = tempDir(t)
+  connectState(dir).save(tokens(served.origin))
+  const joinRoom: JoinRoom = () => assert.fail("the app named no room")
+  run(t, dir, fakeHost().host, { joinRoom, waitSeconds: 1 })
+  await until(() => served.reads.length >= 3, 4000)
+  assert.match(served.reads[0], /wait=0/)
+  assert.ok(served.reads.slice(1).every((read) => read.includes("wait=1")), served.reads.join(" "))
 })

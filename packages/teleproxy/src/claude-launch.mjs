@@ -3,7 +3,7 @@ import { execFile, spawn } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
 import { once } from "node:events"
 import { request } from "node:http"
-import { lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, watch, writeFileSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, watch, writeFileSync } from "node:fs"
 import { basename, dirname, join } from "node:path"
 import { createInterface } from "node:readline"
 import { promisify } from "node:util"
@@ -181,6 +181,17 @@ export function runClaude(home, args, env, registration = undefined) {
   return process.execve("/usr/bin/env", ["env", "claude", ...args], claudeEnvironment(home, env, registration))
 }
 
+/** The account this computer is fixed to for one provider in `selection.json`, or nothing for Auto. */
+export function pinnedAccount(dir, provider) {
+  let alias
+  try {
+    alias = JSON.parse(readFileSync(join(dir, "selection.json"), "utf8"))?.[provider]
+  } catch {
+    return
+  }
+  return typeof alias === "string" && alias !== "auto" && /^[a-z0-9][a-z0-9_-]{0,47}$/.test(alias) ? alias : undefined
+}
+
 export const hash = (type, id) => createHash("sha256").update(type + "\0" + id).digest("hex")
 
 async function route(dir, selection, timeoutMs = 5000) {
@@ -278,13 +289,14 @@ async function canResume(dir, key, env, model, client) {
   return Boolean(next.transcript && supported && (next.fallbackModel || next.registration !== env.EVERYPLACE_CLAUDE_REGISTRATION))
 }
 
-async function terminalClaude(dir, args, env, model) {
+async function terminalClaude(dir, args, env, model, fallback) {
   const home = env.CLAUDE_CONFIG_DIR
   const marker = randomUUID()
   const path = join(home, ".rotation-" + marker)
   const command = quote(join(home, "rotation-hook.mjs")) + " --teleproxy-hook"
   const hook = [{ hooks: [{ type: "command", command }] }]
   const settings = { hooks: { UserPromptSubmit: hook, PreToolUse: hook } }
+  if (fallback) settings.env = { CLAUDE_CODE_SUBAGENT_MODEL: fallback }
   const child = spawn("claude", [...args, "--settings", JSON.stringify(settings)],
     { env: { ...env, EVERYPLACE_CLAUDE_TERMINAL: marker }, stdio: "inherit" })
   let retry, checking = false, cancelled = false
@@ -596,8 +608,38 @@ async function printClaude(dir, args, env, format, live, model) {
   if (!oversized) observeLine(pending)
   if (code && textLimit) report()
   await Promise.all([reported, bound])
-  if (signal) process.kill(process.pid, signal)
+  if (signal) setImmediate(() => process.kill(process.pid, signal)) // Let the caller remove private settings first.
   return retry ? handoffSelection(retry, activeModel, "sdk") : (code ?? 1)
+}
+
+// Settings passed with --settings outrank the account's settings.json, whose env pins the subagent model.
+function withSubagentModel(home, launch, model) {
+  const end = launch.indexOf("--")
+  const index = launch.findIndex((a, i) => (end < 0 || i < end) && (a === "--settings" || a.startsWith("--settings=")))
+  const inline = index >= 0 && launch[index] !== "--settings"
+  const value = index < 0 ? undefined : inline ? launch[index].slice("--settings=".length) : launch[index + 1]
+  const file = value !== undefined && !value.trimStart().startsWith("{")
+  const settings = value === undefined ? {} : JSON.parse(file ? readRegularFile(value) : value)
+  const merged = JSON.stringify({ ...settings, env: { ...settings.env, CLAUDE_CODE_SUBAGENT_MODEL: model } })
+  if (index < 0) return { args: ["--settings", merged, ...launch] }
+  // Keep file-backed credentials out of the process list.
+  const path = file ? join(home, ".settings-" + randomUUID() + ".json") : undefined
+  if (path) writeFileSync(path, merged, { mode: 0o600, flag: "wx" })
+  return { args: launch.toSpliced(index, inline ? 1 : 2, "--settings", path ?? merged), path }
+}
+
+// execve replaces the launcher, so supervise the child when a private file needs cleanup.
+async function supervisedClaude(args, env) {
+  const child = spawn("claude", args, { env, stdio: "inherit" })
+  const forward = signal => child.kill(signal)
+  const signals = ["SIGINT", "SIGTERM", "SIGHUP"]
+  for (const signal of signals) process.on(signal, forward)
+  try {
+    const [code] = await once(child, "close")
+    return code ?? 1
+  } finally {
+    for (const signal of signals) process.off(signal, forward)
+  }
 }
 
 function parseStreamFlags(args) {
@@ -697,6 +739,14 @@ async function reportStreamError(args, error) {
 }
 
 export async function runPoolClaude(dir, args, env) {
+  // A fixed account needs no service: no routing, no rotation hooks, no handoff.
+  const pinned = pinnedAccount(dir, "claude")
+  if (pinned) {
+    const home = join(dir, "claude", pinned)
+    if (!existsSync(join(home, "launch.mjs")))
+      throw new Error(`This computer is set to Claude account ${pinned}, which isn't signed in here. Run everyplace accounts use claude auto, or sign ${pinned} in again.`)
+    return runClaude(home, args, env)
+  }
   const { flags, value, option, resume, index, id, format, stream } = parseStreamFlags(args)
   const continuation = flags.findIndex(a => a === "-c" || a === "--continue")
   const continuing = continuation >= 0
@@ -754,13 +804,26 @@ export async function runPoolClaude(dir, args, env) {
         launch.splice(position < 0 ? 0 : position, count, "--resume", transcript)
       }
       if (fallbackModel && modelIndex < 0) launch.unshift("--model", fallbackModel)
-      if (!registration || (!headless && !terminal)) return runClaude(home, launch, env, registration)
-      const clean = claudeEnvironment(home, env, registration, headless)
-      const model = fallbackModel ?? selection.model
-      sdk ??= live ? sdkSession() : undefined
-      launched = true
-      const outcome = terminal ? await terminalClaude(dir, launch, clean, model)
-        : await printClaude(dir, launch, clean, format, sdk, model)
+      const fallback = result.subagentModel
+      if (fallback) console.error(`Teleproxy switched subagents to ${fallback} under the quota rule.`)
+      // Plain terminal launches have no client settings. Emit the override with their handoff hooks.
+      const settings = fallback && !(terminal && registration) ? withSubagentModel(home, launch, fallback) : undefined
+      if (settings) launch = settings.args
+      let outcome
+      try {
+        if (!registration || (!headless && !terminal)) {
+          if (settings?.path) return await supervisedClaude(launch, claudeEnvironment(home, env, registration))
+          return runClaude(home, launch, env, registration)
+        }
+        const clean = claudeEnvironment(home, env, registration, headless)
+        const model = fallbackModel ?? selection.model
+        sdk ??= live ? sdkSession() : undefined
+        launched = true
+        outcome = terminal ? await terminalClaude(dir, launch, clean, model, fallback)
+          : await printClaude(dir, launch, clean, format, sdk, model)
+      } finally {
+        if (settings?.path) rmSync(settings.path, { force: true })
+      }
       if (typeof outcome === "number") return outcome
       result = await route(dir, outcome)
       if (!result.error && (!result.transcript || (!result.fallbackModel && result.registration === registration)))

@@ -4,8 +4,8 @@ import { drizzle } from "drizzle-orm/d1"
 import { test } from "node:test"
 import { user } from "../server/databases/default/auth.ts"
 import { initializeWorkspaces, saveItem, getWorkspace, setTargetDefault, setSkillTarget } from "../server/utils/everyplace.ts"
-import { skillLibrary } from "../server/utils/skill-library.ts"
-import { privateWorkspaces, testDb } from "./helpers.ts"
+import { skillLibrary, skillTokenRequest } from "../server/utils/skill-library.ts"
+import { privateWorkspaces, testDb, testKeys, pairComputer } from "./helpers.ts"
 
 const folder = (step: string) => ({
   name: "checkout",
@@ -154,15 +154,15 @@ test("a read token is bound to the local item and follows revocation, including 
   await library.run({ action: "share", itemId, email: "luis@example.org", role: "read" })
   const [invitation] = (await guest.library.list()).invitations
   const { itemId: local } = await guest.library.run({ action: "accept", version: 1, invitationId: invitation!.id })
-  const issued = await guest.library.request({ action: "token", itemId: local })
+  const issued = await skillTokenRequest(db, testKeys(db), "luis", guest.id, { action: "token", itemId: local })
   assert.ok("token" in issued)
   const auth = "Bearer " + issued.token
-  const token = await skillToken(db, auth)
+  const token = await skillToken(db, testKeys(db), auth)
   await assert.rejects(readRelease(db, token, itemId, 1), { status: 401 })
   await assert.rejects(guest.library.run({ action: "propose", itemId: local, version: 1, ...folder("edit") }), { status: 403 })
   assert.deepEqual((await readRelease(db, token, local, 1)).files, folder("one").files)
   await library.run({ action: "revoke", itemId, grantId: invitation!.id })
-  await assert.rejects(skillToken(db, auth), { status: 401 })
+  await assert.rejects(skillToken(db, testKeys(db), auth), { status: 401 })
   await assert.rejects(readRelease(db, token, local, 1), { status: 404 })
 })
 
@@ -211,7 +211,7 @@ test("publishers can edit the original, but cannot rename it or change access", 
 
 test("sharing requires the original attachment list and checks every file on the server", async () => {
   const { db, owner } = await setup()
-  const { sha256 } = await import("../server/utils/everyplace.ts")
+  const { sha256 } = await import("../server/utils/tokens.ts")
   const input = folder("one")
   const source = "file:skillrc-local:" + await sha256(JSON.stringify(Object.keys(input.files)))
   const { id: itemId } = await saveItem(db, "ana", owner.id, { kind: "skill", name: input.name, body: input.body, source })
@@ -225,11 +225,10 @@ test("sharing requires the original attachment list and checks every file on the
 
 test("an accepted folder requires explicit destinations on existing and future computers with a current CLI", async () => {
   const { db, owner, guest } = await setup()
-  const { claimPairing, createPairing, machineFromToken, deviceSync } = await import("../server/utils/everyplace.ts")
+  const { machineFromToken, deviceSync } = await import("../server/utils/everyplace.ts")
   async function pair(name: string) {
-    const { code } = await createPairing(db, "luis", guest.id)
-    const { token } = await claimPairing(db, code, name)
-    return machineFromToken(db, "Bearer " + token)
+    const { token } = await pairComputer(db, "luis", guest.id, name)
+    return machineFromToken(db, testKeys(db), "Bearer " + token)
   }
   const first = await pair("Home")
   const { itemId } = await owner.library.run({ action: "publish", ...folder("one") })
