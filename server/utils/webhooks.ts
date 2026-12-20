@@ -1,6 +1,7 @@
 import { and, asc, count, desc, eq, exists, gt, inArray, isNull, lt, lte, not, or, sql, type SQL } from "drizzle-orm"
 import { OWNER, withHistory, type Actor } from "./history.ts"
 import { HTTPError } from "h3"
+import { useRateLimit } from "vite-hub/rate-limit"
 import * as v from "valibot"
 import { HOSTED_ORIGIN } from "../../shared/origin.ts"
 import { nextRun, type TaskSchedule } from "../../shared/schedule.ts"
@@ -279,14 +280,11 @@ export async function receiveWebhook(db: Db, params: unknown, request: Request, 
 
   const thisHook = eq(deliveries.webhookId, id)
   const lastHour = and(thisHook, gt(deliveries.at, now - 3_600_000))
-  // An expired delivery still used its slot of the hour.
-  const wasAccepted = inArray(deliveries.outcome, ["accepted", "expired"])
   // Old rows and deliveries nobody picked up in time go on each request, so no schedule is needed.
-  const [, , [accepted], [refused]] = await batchQueries(db, [
+  const [, , [refused]] = await batchQueries(db, [
     () => db.delete(deliveries).where(and(thisHook, lt(deliveries.at, now - KEEP_DELIVERIES_MS))),
     () => expireQueued(db, thisHook, now),
-    () => db.select({ count: count() }).from(deliveries).where(and(lastHour, wasAccepted)),
-    () => db.select({ count: count() }).from(deliveries).where(and(lastHour, not(wasAccepted))),
+    () => db.select({ count: count() }).from(deliveries).where(and(lastHour, not(inArray(deliveries.outcome, ["accepted", "expired"])))),
   ] as const)
 
   const base = { id: newId("wd_"), webhookId: id, at: now }
@@ -298,20 +296,19 @@ export async function receiveWebhook(db: Db, params: unknown, request: Request, 
   if (hook.signature && !(await signatureValid(hook.signature, request.headers, body))) return reject("rejected_signature")
   if (!passesFilters(hook.filters, source)) return reject("filtered")
 
-  if (accepted!.count >= hook.maxPerHour) return reject("rate_limited")
+  // Only requests that would be queued use a slot of the hour, and each webhook has its own limit.
+  const [limit, slot] = await useRateLimit("webhook", { limit: 60, window: "1h", algorithm: "sliding-window" }).check(id, { limit: hook.maxPerHour })
+  if (limit?.code === "RATE_LIMIT_LIMITED") return reject("rate_limited")
+  if (limit) throw new HTTPError({ status: 503, message: "Rate limiting is unavailable." })
 
-  const replayKey = await renderKey(hook.replayKey, source)
-  // One statement decides rate limiting, so concurrent requests cannot both take the last slot.
-  const limited = sql`(SELECT count(*) FROM webhook_deliveries WHERE webhook_id = ${id} AND outcome IN ('accepted', 'expired') AND at > ${now - 3_600_000}) >= ${hook.maxPerHour}`
+  let replayKey: string | null = null
   let stored: { outcome: Outcome }[]
   try {
-    stored = await db.insert(deliveries).values({
-      ...base, replayKey,
-      outcome: sql`CASE WHEN ${limited} THEN 'rate_limited' ELSE 'accepted' END`,
-      state: sql`CASE WHEN ${limited} THEN NULL ELSE 'queued' END`,
-      payload: sql`CASE WHEN ${limited} THEN NULL ELSE ${payload(hook.fields, source, raw)} END`,
-    }).returning({ outcome: deliveries.outcome })
+    replayKey = await renderKey(hook.replayKey, source)
+    stored = await db.insert(deliveries).values({ ...base, replayKey, outcome: "accepted", state: "queued", payload: payload(hook.fields, source, raw) })
+      .returning({ outcome: deliveries.outcome })
   } catch (error) {
+    await slot.refund()
     if (!replayKey || !isUniqueViolation(error)) throw error
     return reject("duplicate", replayKey)
   }
