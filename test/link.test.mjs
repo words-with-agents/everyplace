@@ -139,6 +139,27 @@ test("link serves agent sessions to paired devices and survives a restart", asyn
   for (const pid of kids.split("\n").filter(Boolean)) assert.throws(() => process.kill(Number(pid), 0), { code: "ESRCH" })
 })
 
+test("an empty Claude home sees its first session without reading the process profile", async t => {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-link-profile-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const { env, where } = fixtures(root)
+  const external = join(root, "external")
+  renameSync(join(where.data, "accounts", "claude", "work"), external)
+  const old = process.env.CLAUDE_CONFIG_DIR
+  process.env.CLAUDE_CONFIG_DIR = external
+  t.after(() => {
+    if (old === undefined) delete process.env.CLAUDE_CONFIG_DIR
+    else process.env.CLAUDE_CONFIG_DIR = old
+  })
+
+  const { claude } = sessionSources(env, where)
+  assert.deepEqual(await claude.files(), [])
+  const explicit = sessionSources({ ...env, CLAUDE_CONFIG_DIR: external }, where)
+  assert.equal((await explicit.claude.files()).length, 1)
+  renameSync(external, join(where.home, ".claude"))
+  assert.equal((await claude.files()).length, 1)
+})
+
 test("a T3 thread names the session its latest run uses, and none once it is deleted", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "everyplace-link-t3-"))
   t.after(() => rmSync(root, { recursive: true, force: true }))
