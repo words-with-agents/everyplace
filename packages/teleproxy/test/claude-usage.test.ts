@@ -104,7 +104,7 @@ test("an exhausted model bucket only blocks Claude launches requesting that mode
   await pool.tick()
   const blocked = selectClaude(dir, pool.router, { model: "claude-opus-4-6" })
   assert.equal(blocked.error, "no_capacity")
-  assert.match(blocked.message!, /^The only Claude account is out of quota for claude-opus-4-6 or cooling down\. It is back in 1 d 0 h \(.+\)\.$/)
+  assert.match(blocked.message!, /^The only Claude account is out of quota for claude-opus-4-6 or cooling down\. It is back in 1 d 0 h \(.+\)\. Sonnet, Haiku, and Fable still have quota — switch models to continue\.$/)
   assert.equal(selectClaude(dir, pool.router, { model: "sonnet" }).name, "studio")
 })
 
@@ -238,10 +238,11 @@ test("pollClaude clears stale known cooldowns when usage reports available quota
   const [profile] = claudeProfiles(dir)
   const reset = Math.floor(renews / 1000)
 
-  // Both account-wide and model-scoped known cooldowns exist.
+  // Both account-wide and model-scoped known cooldowns exist, including a stale sonnet cooldown with no dedicated bucket.
   selectClaude(dir, pool.router, { event: "limited", registration: profile.registration, reset })
   selectClaude(dir, pool.router, { event: "limited", registration: profile.registration, reset, model: "fable" })
   selectClaude(dir, pool.router, { event: "limited", registration: profile.registration, reset, model: "opus" })
+  selectClaude(dir, pool.router, { event: "limited", registration: profile.registration, reset, model: "sonnet" })
   assert.equal(selectClaude(dir, pool.router, { model: "claude-sonnet-5-5" }).error, "no_capacity")
 
   // Usage reports weekly quota available, Fable available (1% used), and Opus still exhausted (100% used).

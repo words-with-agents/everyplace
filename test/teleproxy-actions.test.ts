@@ -5,8 +5,8 @@ import { toJsonSchema } from "@valibot/to-json-schema"
 import { parse } from "valibot"
 import { user } from "../server/databases/default/auth.ts"
 import operations from "../server/operations/everyplace.ts"
-import { claimPairing, createPairing, createWorkspace, getWorkspace, setPrimary } from "../server/utils/everyplace.ts"
-import { testDb } from "./helpers.ts"
+import { createWorkspace, getWorkspace, setPrimary } from "../server/utils/everyplace.ts"
+import { testDb, pairComputer } from "./helpers.ts"
 
 const repo = { repository: "acme/site", repositoryId: "123", ownerId: "42" }
 
@@ -40,7 +40,7 @@ test("only the approved repository, workflow, branch and primary can exchange an
   const db = testDb()
   await db.insert(user).values({ id: "owner", name: "Owner", email: "owner@example.test", emailVerified: true })
   const { id } = await createWorkspace(db, "owner", "Personal")
-  const { machineId } = await claimPairing(db, (await createPairing(db, "owner", id)).code, "Server")
+  const { machineId } = await pairComputer(db, "owner", id, "Server")
   const grant = parse(ActionsGrant, { id, machineId, ...repo })
   const read = () => actionsAccess(db, "owner", "owner", { id }, true)
   const allow = () => changeActionsAccess(db, "owner", "owner", grant)

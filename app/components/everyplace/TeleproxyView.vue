@@ -58,7 +58,7 @@ const confirmation = ref<{ account: ProxyAccount; snapshot: string }>()
 const busy = ref(false)
 const toast = useToast()
 const stale = (a: ProxyAccount) => quotaStale(a, now.value)
-const canReset = (a: ProxyAccount) => a.eligible && report.value && now.value - report.value.updatedAt < 240_000 && !reset.value && !error.value
+const canReset = (a: ProxyAccount) => a.eligible && (savedResets(a, now.value)?.count ?? 0) > 0 && report.value && now.value - report.value.updatedAt < 240_000 && !reset.value && !error.value
 function state(a: ProxyAccount) {
   if (a.state !== "ready") return states[a.state]
   if (stale(a)) return "Out of date"
@@ -216,9 +216,9 @@ async function applyReset() {
                   <span v-else>—</span>
                 </div>
                 <span class="text-xs" :class="state(a) !== 'Available' && 'text-muted'">{{ state(a) }}</span>
-                <UiButton v-if="canReset(a) && report" size="sm" variant="outline" :label="`Use · ${resets?.count ?? a.credits} left`" @click="confirmation = { account: a, snapshot: report.snapshot }" />
-                <div v-else-if="resets" class="text-xs text-muted">
-                  <span>{{ resets.count }} {{ resets.kind ?? 'saved' }}</span>
+                <div v-if="resets" class="text-xs text-muted">
+                  <UiButton v-if="canReset(a) && report" size="sm" variant="outline" :label="`Use · ${resets.count} left`" @click="confirmation = { account: a, snapshot: report.snapshot }" />
+                  <span v-else>{{ resets.count }} {{ resets.kind ?? 'saved' }}</span>
                   <span v-if="resets.expiries.length" class="block" :title="new Date(resets.expiries[0]!).toLocaleString()">
                     {{ resets.count === 1 ? 'Expires' : 'Next' }} in {{ remainingTime(resets.expiries[0]!, now) }}
                   </span>
@@ -259,7 +259,7 @@ async function applyReset() {
     </UiModal>
     <UiModal :open="!!confirmation" title="Use one Codex reset?" description="The primary server will check that the account is still eligible." @update:open="confirmation = undefined">
       <template #body>
-        <p v-if="confirmation">This spends one of {{ confirmation.account.credits }} saved resets for <strong>{{ confirmation.account.name }}</strong> on {{ primary?.name }}. You can't undo it.</p>
+        <p v-if="confirmation">This spends one of {{ savedResets(confirmation.account, now)?.count }} saved resets for <strong>{{ confirmation.account.name }}</strong> on {{ primary?.name }}. You can't undo it.</p>
       </template>
       <template #footer>
         <UiButton variant="ghost" label="Cancel" @click="confirmation = undefined" />

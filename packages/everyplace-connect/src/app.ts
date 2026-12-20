@@ -13,7 +13,9 @@ import {
   ListenerSchema,
   NOTICE_STATUSES,
   PENDING_START_STATUSES,
+  ProjectsSchema,
   RECHECK_MS,
+  ROOM_HEADER,
   RESEND_MS,
   SENT_MS,
   TURN_MS,
@@ -33,15 +35,18 @@ type Maybe<T> = T | Promise<T>
 export interface Channel {
   /** Tells the owner's open connections that the feed has something. */
   notify(owner: string, notice: RoomNotice): Maybe<void>
-  /** The listener ids of the owner's open connections. */
-  connections(owner: string): Maybe<readonly string[]>
+  /** How many connections the owner has open. */
+  connections(owner: string): Maybe<number>
+  /** The room a machine joins for the owner's notices, sent in the feed answer's room header. Null names none. */
+  room(owner: string): Maybe<string | null>
   close(owner: string): Maybe<void>
 }
 
-export interface ConnectAppOptions {
+/** `Context` is whatever the app's handler passes along with the request, such as its framework event. */
+export interface ConnectAppOptions<Context = void> {
   store: ConnectStore
   /** The owner the request is signed in as, or the Response to answer with. */
-  authenticate(request: Request): Maybe<string | Response>
+  authenticate(request: Request, context: Context): Maybe<string | Response>
   channel?: Channel
   /** Whether the session a start woke replied before it ended. Such a start ends `replied`, not `ended`. */
   answered?(notice: Notice): Maybe<boolean>
@@ -55,6 +60,7 @@ const NO_STORE = { "cache-control": "no-store" }
 
 const problem = (status: number, message: string) => Response.json({ message }, { status, headers: NO_STORE })
 const empty = (status: number) => new Response(null, { status, headers: NO_STORE })
+const randomId = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), (byte) => byte.toString(16).padStart(2, "0")).join("")
 
 const toEvent = (notice: Notice): FeedEvent => ({
   seq: notice.seq,
@@ -89,7 +95,7 @@ async function body<T extends v.GenericSchema>(request: Request, schema: T) {
   }
 }
 
-export function createConnectApp({ store, authenticate, channel, answered }: ConnectAppOptions) {
+export function createConnectApp<Context = void>({ store, authenticate, channel, answered }: ConnectAppOptions<Context>) {
   // Reads waiting in this process, woken at once when this process adds or returns an event.
   const waiters = new Map<string, Set<() => void>>()
   const wake = (owner: string) => waiters.get(owner)?.forEach((done) => done())
@@ -113,7 +119,7 @@ export function createConnectApp({ store, authenticate, channel, answered }: Con
     })
   }
 
-  const connections = async (owner: string) => (channel ? await channel.connections(owner) : [])
+  const connections = async (owner: string) => (channel ? await channel.connections(owner) : 0)
 
   /** First reader wins: the claim only holds a notice that is still due. */
   async function take(owner: string, listener: string, after: number, starts: boolean) {
@@ -144,10 +150,10 @@ export function createConnectApp({ store, authenticate, channel, answered }: Con
     const now = Date.now()
     const heard = await store.heard(owner, now)
     const able = heard.filter((one) => notice.kind !== "start" || one.starts).map((one) => one.id)
-    const cannotStart = new Set(heard.filter((one) => !one.starts).map((one) => one.id))
-    const sockets = (await connections(owner)).filter((one) => notice.kind !== "start" || !cannotStart.has(one))
-    const everyone = new Set([...able, ...sockets])
-    if ([...everyone].every((one) => declined.includes(one))) {
+    const cannotStart = notice.kind === "start" ? heard.filter((one) => !one.starts).map((one) => one.id) : []
+    // A channel counts sockets without naming them: each may belong to a listener that hasn't read lately.
+    const unwilling = new Set([...declined, ...cannotStart]).size
+    if (able.every((one) => declined.includes(one)) && (await connections(owner)) <= unwilling) {
       const [gone] = await store.update(owner, { ids: [id], status: ["sent"] }, { status: "gone", ackedAt: now })
       if (gone) return "gone"
     }
@@ -158,33 +164,38 @@ export function createConnectApp({ store, authenticate, channel, answered }: Con
 
   return {
     /** GET: the owner's due events, waiting up to `wait` seconds for one. 204 when there is none. */
-    async feed(request: Request): Promise<Response> {
-      const owner = await authenticate(request)
+    async feed(request: Request, context: Context): Promise<Response> {
+      const owner = await authenticate(request, context)
       if (owner instanceof Response) return owner
-      const query = v.safeParse(FeedQuerySchema, Object.fromEntries(new URL(request.url).searchParams))
+      const { searchParams } = new URL(request.url)
+      const query = v.safeParse(FeedQuerySchema, Object.fromEntries(searchParams))
       if (!query.success) return problem(400, v.summarize(query.issues))
+      const projects = v.safeParse(ProjectsSchema, searchParams.getAll("project"))
+      if (!projects.success) return problem(400, v.summarize(projects.issues))
       const { after, wait, id, starts } = query.output
       const listener = listenerOf(request, id)
       if (listener === null) return badListener()
       const mayStart = starts !== "0"
-      await store.hear(owner, { id: listener, starts: mayStart, until: Date.now() + LISTEN_MS })
+      const named = mayStart && projects.output.length ? { projects: projects.output } : {}
+      await store.hear(owner, { id: listener, starts: mayStart, until: Date.now() + LISTEN_MS, ...named })
+      const room = await channel?.room(owner)
+      const headers = room ? { ...NO_STORE, [ROOM_HEADER]: room } : NO_STORE
       const until = Date.now() + wait * 1000
       for (;;) {
         const events = await take(owner, listener, after, mayStart)
-        if (events.length)
-          return Response.json({ events: events.map(toEvent), cursor: Math.max(after, events.at(-1)!.seq) }, { headers: NO_STORE })
+        if (events.length) return Response.json({ events: events.map(toEvent), cursor: Math.max(after, events.at(-1)!.seq) }, { headers })
         const left = until - Date.now()
-        if (left <= 0 || request.signal.aborted) return empty(204)
+        if (left <= 0 || request.signal.aborted) return new Response(null, { status: 204, headers })
         // With a socket open, the room tells the machine about events other workers add, so only this process's wake counts.
-        const pushed = (await connections(owner)).length > 0
+        const pushed = (await connections(owner)) > 0
         const woken = await nap(owner, pushed ? left : Math.min(left, RECHECK_MS), request.signal)
-        if (pushed && !woken) return empty(204)
+        if (pushed && !woken) return new Response(null, { status: 204, headers })
       }
     },
 
     /** POST: what a machine did with a notice. Answers the status the app keeps. */
-    async ack(request: Request): Promise<Response> {
-      const owner = await authenticate(request)
+    async ack(request: Request, context: Context): Promise<Response> {
+      const owner = await authenticate(request, context)
       if (owner instanceof Response) return owner
       const parsed = await body(request, AckBodySchema)
       if (!parsed?.success) return problem(400, parsed ? v.summarize(parsed.issues) : "The body isn't JSON.")
@@ -212,8 +223,8 @@ export function createConnectApp({ store, authenticate, channel, answered }: Con
     },
 
     /** POST: the machine stops listening. */
-    async bye(request: Request): Promise<Response> {
-      const owner = await authenticate(request)
+    async bye(request: Request, context: Context): Promise<Response> {
+      const owner = await authenticate(request, context)
       if (owner instanceof Response) return owner
       const parsed = await body(request, ByeBodySchema)
       if (!parsed?.success) return problem(400, parsed ? v.summarize(parsed.issues) : "The body isn't JSON.")
@@ -225,18 +236,19 @@ export function createConnectApp({ store, authenticate, channel, answered }: Con
 
     /**
      * Adds an event for the owner's machines and tells the owner's room. Returns null when nothing was added:
-     * the message already has an event, a start for the drop is pending, an untaken event for the same answer
-     * and session already waits, or with `unchangedSince` (an answer saved again unchanged) one was made since.
+     * the id is taken, the message already has an event, a start for the drop is pending, an untaken event for
+     * the same answer and session already waits, or with `unchangedSince` (an answer saved again unchanged) one
+     * was made since.
      */
-    async add(event: NewNotice, { unchangedSince }: { unchangedSince?: number } = {}) {
+    async add({ id = randomId(), ...event }: NewNotice, { unchangedSince }: { unchangedSince?: number } = {}) {
       const { kind, dropId, version, questionId, actionId, messageId } = event
       const subject: Match = { kinds: [kind], dropId, version, questionId, actionId }
-      const unless: Match[] = []
+      const unless: Match[] = [{ ids: [id] }]
       if (messageId) unless.push({ messageId })
       if (kind === "start") unless.push({ kinds: ["start"], dropId, status: PENDING_START_STATUSES })
       if (kind === "decision") unless.push({ ...subject, status: ["sent"], untaken: true, session: event.session })
       if (unchangedSince !== undefined) unless.push({ ...subject, createdSince: unchangedSince })
-      const notice = await store.insert({ ...event, status: "sent", createdAt: Date.now(), declined: [] }, unless)
+      const notice = await store.insert({ ...event, id, status: "sent", createdAt: Date.now(), declined: [] }, unless)
       if (!notice) return null
       wake(event.owner)
       await channel?.notify(event.owner, { type: "feed", id: notice.id })
@@ -245,14 +257,23 @@ export function createConnectApp({ store, authenticate, channel, answered }: Con
 
     /** A machine has a socket open for the owner, or read the feed in the last 90 s. */
     async listening(owner: string) {
-      if ((await connections(owner)).length) return true
+      if (await connections(owner)) return true
       return (await store.heard(owner, Date.now())).length > 0
     },
 
-    /** Disconnect: closes the owner's sockets and forgets its listeners at once. */
+    /** The projects the owner's listening machines that may start sessions named in their last read, without duplicates. */
+    async projects(owner: string) {
+      const heard = await store.heard(owner, Date.now())
+      return [...new Set(heard.flatMap((listener) => (listener.starts ? (listener.projects ?? []) : [])))]
+    },
+
+    /**
+     * Disconnect: forgets the owner's listeners, then closes its sockets. In that order, a machine that reads again
+     * while its socket closes keeps the listener that read records.
+     */
     async close(owner: string) {
-      await channel?.close(owner)
       await store.forget(owner)
+      await channel?.close(owner)
     },
 
     /**

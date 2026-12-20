@@ -136,6 +136,20 @@ export function t3Projects(dir, name) {
   return found.map(project => project.id)
 }
 
+/**
+ * Titles of T3's open projects that each name one project only, so `t3Projects` finds them again. The
+ * project with the newest thread comes first.
+ */
+export function t3ProjectNames(dir) {
+  if (!hasT3(dir)) return []
+  const titles = readT3(dir, `
+    SELECT p.title FROM projection_projects p
+    LEFT JOIN orchestration_v2_projection_threads t ON t.project_id = p.project_id AND t.deleted_at IS NULL
+    WHERE p.deleted_at IS NULL AND p.archived_at IS NULL
+    GROUP BY p.project_id ORDER BY max(t.created_at) IS NULL, max(t.created_at) DESC, p.title`).map(row => row.title)
+  return titles.filter(title => titles.indexOf(title) === titles.lastIndexOf(title))
+}
+
 const T3_THREADS = `
   SELECT json_extract(p.payload_json, '$.nativeThreadRef.nativeId') AS native, p.thread_id AS threadId, t.title,
     p.provider_thread_id = (SELECT r.provider_thread_id FROM orchestration_v2_projection_runs r WHERE r.thread_id = t.thread_id ORDER BY r.ordinal DESC LIMIT 1) AS current

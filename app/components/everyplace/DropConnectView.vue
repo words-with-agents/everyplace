@@ -8,7 +8,7 @@ import { holdPairing } from "../../utils/link-pairing"
 import { DEFAULT_DROP_ORIGIN, parseDropOrigin, pendingConnect, safeAuthorizeUrl, takeReturn, type DropReturn } from "../../utils/drop-connect"
 import type { LinkFailure } from "../../composables/useLinkMachines"
 
-interface Reading { origin: string | null, reading: boolean, starts: boolean }
+interface ConnectedApp { origin: string, enabled: boolean, starts: boolean }
 type Phase = "choose" | "finishing" | "done" | "denied" | "lost" | "failed"
 
 const { machines, ready, selectedId, selected, pairing, load, request } = useLinkMachines()
@@ -22,7 +22,7 @@ const allowed = computed(() => selected.value?.scopes.includes("drop") ?? false)
 
 const phase = ref<Phase>("choose")
 const starts = ref(false)
-const reading = ref<Reading | null>(null)
+const apps = ref<ConnectedApp[] | null>(null)
 const readingFailure = ref<LinkFailure | null>(null)
 const connecting = ref(false)
 const failure = ref<LinkFailure | null>(null)
@@ -37,18 +37,19 @@ function pair() {
 }
 
 async function lookUp() {
-  reading.value = null
+  apps.value = null
   readingFailure.value = null
   const id = selectedId.value
   if (!id || !allowed.value || state.value !== "open") return
   try {
-    const { result } = await request<Reading>(id, "drop.status", {})
-    if (id === selectedId.value) reading.value = result
+    const { result } = await request<{ apps: ConnectedApp[] }>(id, "connect.status", {})
+    if (id === selectedId.value) apps.value = result.apps
   } catch (error) {
     if (id === selectedId.value) readingFailure.value = error as LinkFailure
   }
 }
 watch([selectedId, allowed, state], lookUp)
+const already = computed(() => apps.value?.some(app => app.origin === origin.value && app.enabled) ?? false)
 
 async function connect() {
   const id = selectedId.value
@@ -56,7 +57,7 @@ async function connect() {
   connecting.value = true
   failure.value = null
   try {
-    const { result } = await request<{ authorizeUrl: string }>(id, "drop.begin", { origin: origin.value, starts: starts.value })
+    const { result } = await request<{ authorizeUrl: string }>(id, "connect.begin", { origin: origin.value, starts: starts.value })
     const url = safeAuthorizeUrl(result.authorizeUrl, origin.value)
     const stateParam = url && new URL(url).searchParams.get("state")
     if (!url || !stateParam) throw { code: "unsafe_address", message: "The computer returned a sign-in address this page will not open.", traceId: null, host: false } satisfies LinkFailure
@@ -82,7 +83,7 @@ async function comeBack(back: Exclude<DropReturn, { kind: "none" }>) {
     await until(() => machines.value.find(machine => machine.id === pending.machineId)?.status.state)
       .toMatch(value => value === "open" || value === "blocked", { timeout: 30_000, throwOnTimeout: true })
     const { result: answer } = await request<{ status: "connected" | "refused", origin?: string, starts?: boolean }>(
-      pending.machineId, "drop.finish", back.kind === "code" ? { state: back.state, code: back.code, iss: back.iss } : { state: back.state, error: "access_denied" })
+      pending.machineId, "connect.finish", back.kind === "code" ? { state: back.state, code: back.code, iss: back.iss } : { state: back.state, error: "access_denied" })
     result.value = answer.status === "connected" ? { origin: answer.origin!, starts: Boolean(answer.starts) } : null
     phase.value = answer.status === "connected" ? "done" : "denied"
   } catch (error) {
@@ -185,8 +186,8 @@ onMounted(async () => {
             This is not the usual Drop. Whoever runs {{ host }} will be able to send messages to agents on this computer. Connect only if you trust them.
           </p>
 
-          <p v-if="reading?.reading && reading.origin" role="status" class="text-muted">
-            {{ label }} already reads {{ hostOf(reading.origin) }}. Connecting replaces it.
+          <p v-if="already" role="status" class="text-muted">
+            {{ label }} is already connected to {{ host }}. Connecting again replaces its sign-in.
           </p>
           <p v-else-if="readingFailure" role="alert" class="text-xs text-error">{{ readingFailure.message }}</p>
 

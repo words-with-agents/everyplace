@@ -438,7 +438,7 @@ test("Fable fallback changes only the model on new and resumed CLI launches", { 
     forwarded: ["--model=claude-sonnet-5-5", "-p"], fromCli: true,
   }), "two")
   rmSync(join(dir, "claude-fallback.json"))
-  await assert.rejects(launch(["--resume", id, "--model", "fable"]), /no available quota/)
+  await assert.rejects(launch(["--resume", id, "--model", "fable"]), /out of quota for fable.*Opus, Sonnet, and Haiku still have quota/)
 })
 
 for (const turn of ["blocked", "tool"]) {
@@ -632,19 +632,19 @@ test("automatic Claude launches prefer the earliest reset and skip exhausted or 
   const now = Date.now()
   const record = (name: string, left: number, reset: number) =>
     writeFileSync(join(dir, "claude", name, "everyplace-quota.json"), JSON.stringify({ checked: now, week: { left, renews: now + reset } }))
-  record("one", 90, 7200000)
+  record("one", 90, 108_000_000)
   record("two", 10, 3600000)
   const session = crypto.randomUUID()
   assert.equal(await launch(["--session-id=" + session]), "two")
   record("two", 0, 3600000)
   await assert.rejects(launch(["--resume", session]), /no available quota/)
   assert.equal(await launch(["-p"]), "one")
-  record("one", 0, 7200000)
+  record("one", 0, 108_000_000)
   await assert.rejects(launch(["-p"]), /Claude accounts are out of quota or cooling down\. The first one is back in /)
   record("two", 0, -1000)
   assert.equal(await launch(["-p"], { event: { hook_event_name: "StopFailure", error: "rate_limit" } }), "two")
   await assert.rejects(launch(["-p"]), /Claude accounts are out of quota or cooling down\. The first one is back in /)
-  record("one", 80, 7200000)
+  record("one", 80, 108_000_000)
   assert.equal(await launch(["-p"]), "one")
 })
 
@@ -786,7 +786,7 @@ test("the installed status line shares only current Claude limits and never call
   writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), plan: "max5",
     models: { opus, "private@example.test": opus, expired: { left: 40, renews: 1 } } }))
   const profiles = JSON.parse(run("status", "claude").stdout)
-  assert.deepEqual(profiles.map((p: { name: string }) => p.name), ["next", "first", "full"])
+  assert.deepEqual(profiles.map((p: { name: string }) => p.name), ["first", "next", "full"])
   const { manage } = await import(new URL("../packages/teleproxy/src/control.ts", import.meta.url).href)
   const proxy = async (action: string) => {
     assert.equal(action, "auth-files")
@@ -794,13 +794,13 @@ test("the installed status line shares only current Claude limits and never call
   }
   const { report, resets } = await quotaReport(proxy, "device", true)
   const { accounts } = v.parse(TeleproxyReport, report)
-  assert.equal(accounts[0].name, "next")
-  assert.equal(accounts[0].provider, "claude")
-  assert.deepEqual(accounts[0].session, { left: 10, renews: (now + 1800) * 1000 })
-  assert.equal(accounts[0].week, null)
-  assert.equal(accounts[0].plan, "max5")
-  assert.deepEqual(accounts[0].models, [{ name: "opus", ...opus }])
-  assert.equal(accounts[1].plan, null)
+  const next = accounts.find((a: { name: string }) => a.name === "next")!
+  assert.equal(next.provider, "claude")
+  assert.deepEqual(next.session, { left: 10, renews: (now + 1800) * 1000 })
+  assert.equal(next.week, null)
+  assert.equal(next.plan, "max5")
+  assert.deepEqual(next.models, [{ name: "opus", ...opus }])
+  assert.equal(accounts.find((a: { name: string }) => a.name === "first")!.plan, null)
   assert.equal(resets.size, 0)
   assert.doesNotMatch(JSON.stringify(report), /private|launch|claude-next|transcript|pool-/)
   assert.equal(auth("logout", "next").status, 0)

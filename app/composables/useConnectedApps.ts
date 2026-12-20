@@ -1,0 +1,74 @@
+import { useIntervalFn } from "@vueuse/core"
+import type { ConnectedApp } from "../utils/connected-apps"
+import { failureWords } from "../utils/link-status"
+import type { LinkFailure, MachineView } from "./useLinkMachines"
+
+type Setting = "enabled" | "starts"
+const REFRESH_MS = 30_000
+
+/**
+ * The apps one paired computer is connected to, read and changed over its link. The settings live on that computer:
+ * nothing here goes to the Everyplace server. The last list read stays while the computer is offline.
+ */
+export function useConnectedApps(machine: () => MachineView) {
+  const { request } = useLinkMachines()
+  const apps = ref<ConnectedApp[] | null>(null)
+  const failure = ref<LinkFailure | null>(null)
+  const errors = ref<Record<string, string>>({})
+  const allowed = computed(() => machine().scopes.includes("drop"))
+  const online = computed(() => machine().status.state === "open")
+  // The newest change per app. An older answer that lands after it is dropped.
+  const latest = new Map<string, number>()
+  let changes = 0
+
+  async function refresh() {
+    if (!allowed.value || !online.value) return
+    const seen = changes
+    try {
+      const { result } = await request<{ apps: ConnectedApp[] }>(machine().id, "connect.status", {})
+      if (seen === changes) apps.value = result.apps
+      failure.value = null
+    } catch (error) {
+      failure.value = error as LinkFailure
+    }
+  }
+
+  const find = (origin: string) => apps.value?.find(app => app.origin === origin)
+  const replace = (next: ConnectedApp) => { apps.value = apps.value?.map(app => app.origin === next.origin ? next : app) ?? null }
+  const note = (origin: string, words: string) => { errors.value = { ...errors.value, [origin]: words } }
+  const why = (error: unknown) => failureWords((error as LinkFailure).code ?? "internal_error", (error as LinkFailure).message)
+
+  /** Moves the switch at once, and back if the computer refuses or does not answer. */
+  async function set(origin: string, setting: Setting, value: boolean) {
+    const before = find(origin)
+    if (!before) return
+    changes++
+    const turn = (latest.get(origin) ?? 0) + 1
+    latest.set(origin, turn)
+    note(origin, "")
+    replace({ ...before, [setting]: value })
+    try {
+      const { result } = await request<ConnectedApp>(machine().id, "connect.set", { origin, [setting]: value })
+      if (latest.get(origin) === turn) replace(result)
+    } catch (error) {
+      const now = find(origin)
+      if (now && latest.get(origin) === turn) replace({ ...now, [setting]: before[setting] })
+      note(origin, `Couldn't update that setting. ${why(error)}`)
+    }
+  }
+
+  async function disconnect(origin: string) {
+    changes++
+    note(origin, "")
+    try {
+      await request(machine().id, "connect.disconnect", { origin })
+      apps.value = apps.value?.filter(app => app.origin !== origin) ?? null
+    } catch (error) {
+      note(origin, `Couldn't disconnect. ${why(error)}`)
+    }
+  }
+
+  watch([online, allowed], refresh, { immediate: true })
+  useIntervalFn(refresh, REFRESH_MS)
+  return { apps, failure, errors, allowed, online, refresh, set, disconnect }
+}

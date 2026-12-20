@@ -56,7 +56,17 @@ const word = (max: number) => v.pipe(v.string(), v.trim(), v.minLength(1), v.max
 /** A listener id, in the query, a body or the listener header. */
 export const ListenerSchema = word(80)
 
-/** A feed read. `id` is the listener id. Older readers send `machine`, which is accepted and ignored. */
+/** The most project names one feed read may carry. */
+export const MAX_PROJECTS = 30
+/** A project name a machine can start a session in. A name only: no slash, backslash or control character. */
+export const ProjectSchema = v.pipe(word(100), v.regex(/^[^/\\\p{Cc}]+$/u, "A project is a name, not a path."))
+/** The `project` query parameter, repeated: the projects a machine that may start sessions offers. */
+export const ProjectsSchema = v.pipe(v.array(ProjectSchema), v.maxLength(MAX_PROJECTS))
+
+/**
+ * A feed read. `id` is the listener id. Older readers send `machine`, which is accepted and ignored. A reader with
+ * `starts=1` may also repeat `project`, read apart with `ProjectsSchema`.
+ */
 export const FeedQuerySchema = v.object({
   after: v.optional(whole(Number.MAX_SAFE_INTEGER), "0"),
   wait: v.optional(whole(MAX_WAIT_SECONDS), "0"),
@@ -78,8 +88,16 @@ export type AckBody = v.InferOutput<typeof AckBodySchema>
 export const AckResponseSchema = v.object({ recorded: v.literal(true), status: v.picklist(NOTICE_STATUSES) })
 export type AckResponse = v.InferOutput<typeof AckResponseSchema>
 
-/** A machine going offline. Older readers also send `machine`. */
-export const ByeBodySchema = v.object({ id: v.optional(ListenerSchema), machine: v.optional(v.string()) })
+/** Why a machine stopped reading on its own: the app refused its sign-in, or the account may not have a feed. */
+export const HALT_REASONS = ["sign_in", "not_admin"] as const
+export type HaltReason = (typeof HALT_REASONS)[number]
+
+/** A machine going offline, with `reason` when it stopped on its own. Older readers also send `machine`. */
+export const ByeBodySchema = v.object({
+  id: v.optional(ListenerSchema),
+  machine: v.optional(v.string()),
+  reason: v.optional(v.picklist(HALT_REASONS)),
+})
 export type ByeBody = v.InferOutput<typeof ByeBodySchema>
 
 export const FeedEventSchema = v.object({
@@ -101,6 +119,6 @@ export type FeedEvent = v.InferOutput<typeof FeedEventSchema>
 export const FeedResponseSchema = v.object({ events: v.array(FeedEventSchema), cursor: v.number() })
 export type FeedResponse = v.InferOutput<typeof FeedResponseSchema>
 
-/** What a room pushes to a machine: read the feed, an event with this id waits. */
-export const RoomNoticeSchema = v.object({ type: v.literal("feed"), id: v.string() })
+/** What a room pushes to a machine: read the feed, an event with this id waits. Drop before this package sends no id. */
+export const RoomNoticeSchema = v.object({ type: v.literal("feed"), id: v.optional(v.string()) })
 export type RoomNotice = v.InferOutput<typeof RoomNoticeSchema>
