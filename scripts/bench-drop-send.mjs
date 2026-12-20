@@ -1,4 +1,4 @@
-// Send-to-ack latency of the Drop feed reader, on loopback: a fake Drop (feed, ack, room socket) and a deliverer
+// Send-to-ack latency of the Everyplace Connect reader, on loopback: a fake Drop (feed, ack, room socket) and a deliverer
 // that takes a fixed time. Each of 20 sends is created, announced by a room notice, delivered, and acknowledged;
 // the latency is event creation to the acknowledgement reaching Drop. Run: node scripts/bench-drop-send.mjs
 import { createHash } from "node:crypto"
@@ -8,8 +8,7 @@ import { monitorEventLoopDelay } from "node:perf_hooks"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
-import { drop, startDropFeed } from "../cli/src/drop-feed.mjs"
-import { saveTokens } from "../cli/src/drop-oauth.mjs"
+import { connectState, joinRoom, startConnect } from "../cli/src/connect.mjs"
 
 const SENDS = 20
 const DELIVER_MS = 50
@@ -57,14 +56,15 @@ await new Promise(resolve => server.listen(0, "127.0.0.1", resolve))
 const origin = `http://127.0.0.1:${server.address().port}`
 
 const root = mkdtempSync(join(tmpdir(), "everyplace-bench-drop-"))
-const where = { data: join(root, "data") }
-saveTokens(where, { origin, resource: `${origin}/api/agent/feed`, clientId: "client-1", tokenEndpoint: `${origin}/token`, accessToken: "access-bench", refreshToken: "refresh-bench", expiresAt: Date.now() + 3600_000 })
-await drop(["enable"], { where, log: () => {} })
+connectState(root).save({ origin, resource: `${origin}/api/agent/feed`, clientId: "client-1", tokenEndpoint: `${origin}/token`, accessToken: "access-bench", refreshToken: "refresh-bench", expiresAt: Date.now() + 3600_000 })
 
-const reader = startDropFeed({
-  where, machine: "bench", thumbprint: "bench-thumbprint", logger: { info: () => {} },
-  handlers: { comment: async () => (await sleep(DELIVER_MS), { status: "delivered", via: "t3", session: "t3:bench" }) },
-})
+const host = {
+  find: async () => true,
+  send: async () => (await sleep(DELIVER_MS), { status: "delivered", via: "t3", session: "t3:bench" }),
+  start: async () => ({ status: "failed" }),
+  turnEnded: async () => true,
+}
+const reader = startConnect({ dir: root, host, joinRoom, label: "bench", logger: { info: () => {} } })
 // Let the socket open and the first reads settle, so every send meets a connected, idle reader.
 while (!sockets.size) await sleep(10)
 await sleep(1500)

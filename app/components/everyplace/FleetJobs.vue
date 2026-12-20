@@ -4,37 +4,26 @@ const timestamp = (time: number) => TIMESTAMP_FORMAT.format(time)
 </script>
 
 <script setup lang="ts">
-import LoadError from "./LoadError.vue"
 import { useDocumentVisibility, useIntervalFn } from "@vueuse/core"
 import { jobUsage, type MachineJobs } from "../../../shared/jobs"
 import { formatDuration, shortDay } from "../../../shared/usage-view"
 import type { WorkspaceDetail } from "../Workspace.vue"
+import ComputerLinkNote from "./ComputerLinkNote.vue"
 import JobDials from "./JobDials.vue"
 import LiveRing from "./LiveRing.vue"
 
 const props = defineProps<{ workspace: WorkspaceDetail; machineId?: string; analytics?: boolean }>()
-const { data, error, refresh, status } = useLazyFetch<MachineJobs[]>(`/api/workspaces/${props.workspace.id}/jobs`, { server: false, deep: false })
+const { reports: live, links, loaded, status, refresh } = useComputerJobs(() => props.workspace.machines.map(m => m.id))
 const visibility = useDocumentVisibility()
-function poll() {
-  if (visibility.value !== "visible" || status.value === "pending") return
-  void refresh()
-}
-const timer = useIntervalFn(poll, 15_000)
-watch(status, state => {
-  if (state === "pending") timer.pause()
-  else timer.resume()
-}, { flush: "sync" })
-watch(visibility, poll)
 const now = useClock(15_000)
 const liveNow = ref(Date.now())
 const lane = ref("")
 const selected = useComputerScope()
-const machines = computed(() => props.workspace.machines.filter(m => m.sharesJobs))
+const machines = computed(() => props.workspace.machines)
 const machineNames = computed(() => new Map(machines.value.map(m => [m.id, m.name])))
-const reports = computed(() => {
-  const id = props.analytics ? selected.value : props.machineId
-  return (data.value ?? []).filter(r => (!id || id === r.machineId) && machineNames.value.has(r.machineId))
-})
+const scopeId = computed(() => props.analytics ? selected.value : props.machineId)
+const reports = computed(() => live.value.filter(r => !scopeId.value || scopeId.value === r.machineId))
+const notLive = computed(() => machines.value.filter(m => (!scopeId.value || scopeId.value === m.id) && links.value.get(m.id) !== "live"))
 const name = (id: string) => machineNames.value.get(id)
 const stale = (report: MachineJobs) => now.value.getTime() - report.reportedAt >= 120_000
 const fresh = computed(() => reports.value.filter(r => !stale(r)))
@@ -75,11 +64,11 @@ const elapsed = (start: number) => formatDuration(Math.max(0, liveNow.value - st
         <option value="">All computers</option>
         <option v-for="m in workspace.machines" :key="m.id" :value="m.id">{{ m.name }}</option>
       </select>
-      <LiveRing v-else :status="status" :seconds="15" @refresh="poll()" />
+      <LiveRing v-else :status="status" :seconds="15" @refresh="refresh()" />
     </header>
-    <LoadError v-if="error" title="Job reports unavailable" label="Retry jobs" :loading="status === 'pending'" @retry="poll()" />
-    <p v-else-if="!data" role="status">Loading jobs…</p>
-    <p v-else-if="!reports.length" class="text-muted">No job reports available.</p>
+    <ComputerLinkNote v-if="loaded" what="jobs" :workspace="workspace" :machines="notLive" :links="links" />
+    <p v-if="!loaded" role="status">Loading jobs…</p>
+    <p v-else-if="!reports.length" class="text-muted">No live computer runs fleetjobs.</p>
     <template v-else>
       <JobDials v-if="!analytics" class="my-4" :computers="dials" :now="liveNow" :active="queue.some(job => job.key === active) ? active : undefined" />
       <section v-if="!analytics">

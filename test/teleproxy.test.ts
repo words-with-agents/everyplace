@@ -13,13 +13,30 @@ import { test } from "node:test"
 import { safeParse } from "valibot"
 // @ts-expect-error plain JavaScript package
 import { quotaReport, applyReset } from "../cli/src/teleproxy.mjs"
-import { hasQuota, limitingQuota, measuredQuota, remainingTime, TeleproxyReport, TeleproxySummary, type ProxyReport } from "../shared/teleproxy.ts"
-import { machineFromToken, claimPairing, createPairing, createWorkspace, removeMachine, setPrimary } from "../server/utils/everyplace.ts"
+import { hasQuota, limitingQuota, measuredQuota, remainingTime, savedResets, TeleproxyReport, TeleproxySummary, type ProxyReport } from "../shared/teleproxy.ts"
+import { machineFromToken, createWorkspace, removeMachine, setPrimary } from "../server/utils/everyplace.ts"
 import { deviceQuota, DeviceQuotaBody, queueReset, readTeleproxy } from "../server/utils/teleproxy.ts"
 import { teleproxyReports } from "../server/databases/default/everyplace.ts"
-import { testDb } from "./helpers.ts"
+import { testDb, testKeys, pairComputer } from "./helpers.ts"
 
 const now = Math.floor(Date.now() / 1000)
+test("savedResets counts unexpired tickets and keeps reset kind only when tickets remain", () => {
+  const t = 1_700_000_000_000
+  assert.equal(savedResets({ credits: null }, t), null)
+  assert.deepEqual(
+    savedResets({ credits: 2, creditKind: "Fable", creditExpiries: [t - 1000, t + 60_000] }, t),
+    { count: 1, kind: "Fable", expiries: [t + 60_000] },
+  )
+  assert.deepEqual(
+    savedResets({ credits: 1, creditKind: "Fable", creditExpiries: [t] }, t),
+    { count: 0, kind: undefined, expiries: [] },
+  )
+  assert.deepEqual(
+    savedResets({ credits: 0, creditKind: "Weekly", creditExpiries: [] }, t),
+    { count: 0, kind: undefined, expiries: [] },
+  )
+})
+
 test("Home distinguishes measured quota from dispatch eligibility", async () => {
   const checkedAt = now * 1000
   const account = { ...(await makeReport()).accounts[1]!, provider: "codex" as const, state: "ready" as const, checkedAt, session: { left: 40, renews: null }, week: null }
@@ -110,7 +127,7 @@ test("the report carries the link thumbprint only when the primary shares one", 
   assert.ok(safeParse(DeviceQuotaBody, { action: "report", ...report, link }).success)
   assert.ok(!safeParse(DeviceQuotaBody, { action: "report", ...report, link: "short" }).success)
   const { id } = await createWorkspace(db, "owner", "Personal")
-  const { machineId } = await claimPairing(db, (await createPairing(db, "owner", id)).code, "Server")
+  const { machineId } = await pairComputer(db, "owner", id, "Server")
   await setPrimary(db, "owner", id, machineId, null)
   const read = () => readTeleproxy(db, "owner", id, "owner")
   await deviceQuota(db, machineId, { action: "report", ...report, link })
@@ -250,7 +267,7 @@ test("the sidebar pairs the lowest quota with its renewal, independent of model-
 test("only the owner's current report can queue a reset, and the primary can claim it once", async () => {
   const db = testDb()
   const { id } = await createWorkspace(db, "owner", "Personal")
-  const { machineId } = await claimPairing(db, (await createPairing(db, "owner", id)).code, "Server")
+  const { machineId } = await pairComputer(db, "owner", id, "Server")
   await setPrimary(db, "owner", id, machineId, null)
   const report = await makeReport()
   const request = { snapshot: report.snapshot, account: report.accounts[0]!.id }
@@ -461,14 +478,14 @@ test("a read key follows the workspace primary and cannot act as a device or exp
   const db = testDb()
   await db.insert(user).values({ id: "owner", name: "Owner", email: "owner@example.test", emailVerified: true })
   const { id } = await createWorkspace(db, "owner", "Personal")
-  const { machineId } = await claimPairing(db, (await createPairing(db, "owner", id)).code, "Server")
+  const { machineId } = await pairComputer(db, "owner", id, "Server")
   await assert.rejects(manageReader(db, "other", id, "other", "create"), { status: 404 })
   await assert.rejects(manageReader(db, "owner", id, "", "create"), { status: 403 })
   const { token } = await manageReader(db, "owner", id, "owner", "create")
   const auth = "Bearer " + token
   const read = () => teleproxySummary(db, auth, "owner", () => true)
   await assert.rejects(manageReader(db, "owner", id, "owner", "create"), { status: 409 })
-  await assert.rejects(machineFromToken(db, auth), { status: 401 })
+  await assert.rejects(machineFromToken(db, testKeys(db), auth), { status: 401 })
   await assert.rejects(teleproxySummary(db, auth, "", () => true), { status: 401 })
   await assert.rejects(teleproxySummary(db, auth, "owner", () => false), { status: 401 })
   assert.deepEqual(await read(), { updatedAt: null, accounts: [] })

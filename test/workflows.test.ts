@@ -4,10 +4,10 @@ import { safeParse } from "valibot"
 import { everyplaceWorkflows } from "../server/databases/default/everyplace.ts"
 import { setAgentAccess } from "../server/utils/agent-library.ts"
 import { WorkflowBody } from "../server/utils/everyplace-schemas.ts"
-import { claimPairing, createPairing, removeMachine, restrictToSkills, type Db } from "../server/utils/everyplace.ts"
+import { removeMachine, restrictToSkills, type Db } from "../server/utils/everyplace.ts"
 import { setAgentUsageAccess } from "../server/utils/usage.ts"
 import { saveWorkflows, workspaceWorkflows } from "../server/utils/workflows.ts"
-import { privateWorkspaces, testDb } from "./helpers.ts"
+import { privateWorkspaces, testDb, pairComputer } from "./helpers.ts"
 
 const now = Date.parse("2026-12-10T12:00Z")
 const day = "2026-12-10"
@@ -19,7 +19,7 @@ const row = {
 const snapshot = (updatedAt = now, rows: (typeof row)[] = [row]) => ({ day, updatedAt, workflows: { version: 1 as const, rows } })
 
 async function pair(db: Db, id: string, name: string) {
-  return (await claimPairing(db, (await createPairing(db, "owner", id)).code, name)).machineId
+  return (await pairComputer(db, "owner", id, name)).machineId
 }
 
 test("workflow upload accepts only bounded, distinct dimensions and coherent counters", () => {

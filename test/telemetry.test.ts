@@ -60,12 +60,10 @@ test("routeName recognizes teleproxy and limitations routes", () => {
 test("shouldDrainEvent drops 200 OK high-frequency polling routes while keeping errors, writes, usage, and browser events", () => {
   const silent: [string, string][] = [
     ["POST", "/api/device/sync"],
-    ["POST", "/api/device/answer"],
     ["POST", "/api/device/hooks"],
     ["POST", "/api/device/teleproxy"],
     ["GET", "/api/teleproxy/v1/summary"],
     ["GET", "/api/workspaces/ws_123"],
-    ["GET", "/api/workspaces/ws_123/activity"],
     ["GET", "/api/workspaces/ws_123/jobs"],
     ["GET", "/api/workspaces/ws_123/teleproxy"],
   ]
@@ -80,11 +78,9 @@ test("shouldDrainEvent drops 200 OK high-frequency polling routes while keeping 
     ["POST", "/api/device/usage"],
     ["POST", "/api/device/workflows"],
     ["POST", "/api/device/limitations"],
-    ["POST", "/api/device/activity"],
     ["POST", "/api/device/jobs"],
     ["PATCH", "/api/workspaces/ws_123"],
     ["POST", "/api/workspaces/ws_123/items"],
-    ["POST", "/api/workspaces/ws_123/activity"],
     ["POST", "/api/workspaces/ws_123/teleproxy"],
     ["GET", "/api/workspaces/ws_123/usage"],
   ]

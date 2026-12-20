@@ -2,7 +2,7 @@ import { execFile, spawnSync } from "node:child_process"
 import { classify, DEAD, failedToStart } from "./recovery-policy.mjs"
 import { hasT3, readLatestRuns, readT3 } from "./t3-threads.mjs"
 
-export { hasT3, readT3, showThread, t3Home, t3Projects } from "./t3-threads.mjs"
+export { hasT3, readT3, showThread, t3Home, t3ProjectNames, t3Projects } from "./t3-threads.mjs"
 
 export { classify, DEAD, leaveAlone } from "./recovery-policy.mjs"
 

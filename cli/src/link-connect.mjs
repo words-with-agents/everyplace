@@ -3,18 +3,25 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypt
 import { once } from "node:events"
 import { readFile } from "node:fs/promises"
 import { createServer } from "node:http"
+import { FleetlinkError } from "fleetlink"
+import { parseAppOrigin } from "./connect.mjs"
 import { answer } from "./connection-oauth.mjs"
-import { DEFAULT_ORIGIN } from "./drop-feed.mjs"
-import { begin, finish, parseDropOrigin, readTokens, turnOn } from "./drop-oauth.mjs"
-import { PENDING_MS } from "./link-drop.mjs"
 
+// `connect.*`: a browser paired with scope `drop` connects this computer to Drop and other apps through the link,
+// and turns each app's reader on or off. The sign-in's discovery, registration, PKCE verifier and state stay here,
+// in memory, for one sign-in at a time. The page only gets the address to go to and status words back, never a
+// token, a code or a verifier.
+//
 // The page Drop's "This computer" button opens: http://127.0.0.1:18478/drop/connect?origin=<Drop>. It listens apart
 // from the machine endpoint, which `tailscale serve` and tunnels reach through loopback too. Any site can send a
 // browser here, so a GET only asks; a POST with the page's one-time token, from the page itself, starts the sign-in.
 // Other people's programs on a shared computer reach loopback too, so every request must come from a socket owned by
 // the user who runs serve. Linux reads that from /proc/net/tcp, macOS from lsof; elsewhere the page refuses everyone.
 
+export const DEFAULT_ORIGIN = "https://drop.vitehub.dev"
 export const CONNECT_PORT = 18478
+export const PENDING_MS = 10 * 60_000
+const REDIRECT_PATH = "/link/drop"
 const CONNECT_PATH = "/drop/connect"
 const CALLBACK_PATH = "/drop/callback"
 const LOOPBACK_PEERS = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"])
@@ -22,6 +29,76 @@ const MAX_BODY = 4096
 
 const STYLE = "body{font:15px/1.5 system-ui,sans-serif;max-width:34rem;margin:3rem auto;padding:0 1rem;color:#171717;background:#fff}h1{font-size:1.25rem}code{font-size:.9em;word-break:break-all}.warn{border:1px solid #dc2626;color:#b91c1c;border-radius:.5rem;padding:.75rem}button{font:inherit;padding:.4rem 1rem;border-radius:.375rem;border:1px solid #171717;background:#171717;color:#fff}label{display:block;margin:1rem 0}small{color:#737373}@media(prefers-color-scheme:dark){body{color:#e5e5e5;background:#0a0a0a}button{background:#e5e5e5;color:#0a0a0a;border-color:#e5e5e5}a{color:#e5e5e5}}"
 const STYLE_HASH = `'sha256-${createHash("sha256").update(STYLE).digest("base64")}'`
+
+const refuse = (reason, words) => new FleetlinkError(`host:${reason}`, words)
+const same = (a, b) => typeof b === "string" && a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b))
+
+/** The method table for `connect.status`, `begin`, `finish`, `set` and `disconnect` over `connect` (startConnect). All need scope `drop`. */
+export function connectMethods({ connect, siteOrigin, logger, now = Date.now }) {
+  let pending
+
+  async function start({ origin, starts } = {}) {
+    let site
+    try {
+      site = parseAppOrigin(origin)
+    } catch (error) {
+      throw refuse("connect_origin", error.message)
+    }
+    let signIn
+    try {
+      signIn = await connect.begin(site, new URL(REDIRECT_PATH, siteOrigin))
+    } catch (error) {
+      logger.info({ dropConnect: { event: "begin_failed" } })
+      throw refuse("connect_discovery", error.message)
+    }
+    pending = { ...signIn.pending, starts: starts === true, expiresAt: now() + PENDING_MS }
+    logger.info({ dropConnect: { event: "begun" } })
+    return { authorizeUrl: signIn.authorize.href }
+  }
+
+  async function end({ state, code, iss, error } = {}) {
+    if (!pending) throw refuse("connect_no_sign_in", "No sign-in is waiting. Start again.")
+    if (now() > pending.expiresAt) {
+      pending = undefined
+      throw refuse("connect_expired", "The sign-in took too long. Start again.")
+    }
+    if (!same(pending.state, state)) throw refuse("connect_state", "This does not match the sign-in that started here. Start again.")
+    const current = pending
+    pending = undefined
+    if (error !== undefined || typeof code !== "string" || !code) {
+      logger.info({ dropConnect: { event: "refused" } })
+      return { status: "refused" }
+    }
+    let app
+    try {
+      app = await connect.finish(current, { code, iss }, { starts: current.starts })
+    } catch {
+      logger.info({ dropConnect: { event: "exchange_failed" } })
+      throw refuse("connect_exchange", "The app did not accept the sign-in. Nothing changed. Start again.")
+    }
+    logger.info({ dropConnect: { event: "connected" } })
+    return { status: "connected", origin: app.origin, starts: app.starts }
+  }
+
+  // Only an app this computer is connected to, named by its exact origin.
+  const connected = origin => {
+    if (!connect.status().some(app => app.origin === origin)) throw refuse("connect_unknown", "This computer is not connected to that app.")
+    return origin
+  }
+
+  function set({ origin, enabled, starts } = {}) {
+    const patch = Object.fromEntries(Object.entries({ enabled, starts }).filter(([, value]) => typeof value === "boolean"))
+    return connect.set(connected(origin), patch)
+  }
+
+  return {
+    "connect.status": { scope: "drop", run: () => ({ apps: connect.status() }) },
+    "connect.begin": { scope: "drop", run: start },
+    "connect.finish": { scope: "drop", run: end },
+    "connect.set": { scope: "drop", run: set },
+    "connect.disconnect": { scope: "drop", run: async ({ origin } = {}) => ({ disconnected: await connect.disconnect(connected(origin)) }) },
+  }
+}
 
 const escape = value => String(value).replace(/[&<>"']/g, char => `&#${char.charCodeAt(0)};`)
 
@@ -80,10 +157,11 @@ export const peerUid = { linux: procUid, darwin: lsofUid }[process.platform] ?? 
 
 /**
  * The page as a function of one request: `{ method, url, headers, peer, peerPort, body }` to `{ status, headers, body }`.
- * `port` is the one the listener has, `machine` the name Drop will show. One sign-in waits at a time, for 10 minutes.
+ * `connect` is startConnect's answer, `port` the one the listener has, `machine` the name Drop will show. One sign-in
+ * waits at a time, for 10 minutes.
  * `peerUid` finds who owns the client socket, which must be `uid`, the user running serve.
  */
-export function connectPage({ where, port, machine, logger, now = Date.now, uid = process.getuid?.(), peerUid: lookUp = peerUid }) {
+export function connectPage({ connect, port, machine, logger, now = Date.now, uid = process.getuid?.(), peerUid: lookUp = peerUid }) {
   // Only the address serve is bound to: `localhost` can also resolve to ::1, where another program may be listening.
   const host127 = `127.0.0.1:${port}`
   const redirect = new URL(`http://127.0.0.1:${port}${CALLBACK_PATH}`)
@@ -111,20 +189,18 @@ export function connectPage({ where, port, machine, logger, now = Date.now, uid 
   }
 
   function ask(origin) {
-    const current = readTokens(where)?.origin
-    const replacing = current && current !== origin
+    const again = connect.status().some(app => app.origin === origin)
     const token = issue(origin)
     return page(200, "Connect this computer to Drop?", [
       `<p>Connect <strong>${escape(machine)}</strong> to <code>${escape(origin)}</code>?</p>`,
       "<p>It will read the messages you send your agent from that Drop and wake the agent sessions they name on this computer.</p>",
       origin === DEFAULT_ORIGIN ? "" : `<p class="warn">This is not the usual Drop. Whoever runs <code>${escape(origin)}</code> will be able to send messages to agents on this computer. Connect only if you trust them.</p>`,
-      replacing ? `<p class="warn">This computer is connected to <code>${escape(current)}</code>. Connecting replaces it.</p>` : "",
+      again ? `<p>This computer is already connected to <code>${escape(origin)}</code>. Connecting again replaces that sign-in. Other apps stay connected.</p>` : "",
       `<form method="post" action="${CONNECT_PATH}">`,
       `<input type="hidden" name="token" value="${token}">`,
-      replacing ? `<input type="hidden" name="replace" value="${escape(current)}">` : "",
       `<label><input type="checkbox" name="trust" value="1" required> I trust <code>${escape(origin)}</code> to send messages to agents on this computer</label>`,
       `<label><input type="checkbox" name="starts" value="1"> Let Drop start new sessions on this computer<br><small>${escape(new URL(origin).host)} can request new sessions without further confirmation. Up to 6 can start per hour.</small></label>`,
-      `<button type="submit">${replacing ? "Replace and connect" : "Connect"}</button>`,
+      "<button type=\"submit\">Connect</button>",
       "</form>",
     ].join(""), { formAction: `'self' ${origin}` })
   }
@@ -138,12 +214,9 @@ export function connectPage({ where, port, machine, logger, now = Date.now, uid 
     const entry = redeem(form.get("token") ?? "")
     if (!entry)
       return page(403, "Not connected", "<p>This page has expired or was already used, so nothing was connected. Open Connect again from Drop.</p>")
-    const current = readTokens(where)?.origin
-    if (current && current !== entry.origin && form.get("replace") !== current)
-      return page(409, "Not connected", `<p>This computer is connected to <code>${escape(current)}</code>. Open Connect again from Drop and confirm replacing it.</p>`)
     let signIn
     try {
-      signIn = await begin(entry.origin, redirect)
+      signIn = await connect.begin(entry.origin, redirect)
     } catch (error) {
       logger.info({ dropConnect: { event: "page_begin_failed" } })
       return page(502, "Not connected", `<p>${escape(error.message)} Nothing changed.</p>${back(entry.origin)}`)
@@ -164,12 +237,11 @@ export function connectPage({ where, port, machine, logger, now = Date.now, uid 
     pending = undefined
     if (reply === "refused") return page(200, "Not connected", `<p>The sign-in was refused. Nothing changed.</p>${back(current.origin)}`)
     try {
-      await finish(where, current, Object.fromEntries(url.searchParams))
+      await connect.finish(current, Object.fromEntries(url.searchParams), { starts: current.starts })
     } catch {
       logger.info({ dropConnect: { event: "page_exchange_failed" } })
       return page(502, "Not connected", `<p>Drop did not accept the sign-in. Nothing changed.</p>${back(current.origin)}`)
     }
-    turnOn(where, current.origin, current.starts)
     logger.info({ dropConnect: { event: "page_connected" } })
     return page(200, "Connected", `<p><strong>${escape(machine)}</strong> now reads the messages you send your agent from <code>${escape(current.origin)}</code>. ${current.starts ? "Drop can start new sessions on it." : "Drop cannot start new sessions on it."}</p>${back(current.origin)}`)
   }
@@ -185,7 +257,7 @@ export function connectPage({ where, port, machine, logger, now = Date.now, uid 
     if (!address) return page(400, "Not found", "")
     if (address.pathname === CONNECT_PATH && method === "GET") {
       try {
-        const origin = parseDropOrigin(address.searchParams.get("origin"))
+        const origin = parseAppOrigin(address.searchParams.get("origin"))
         if (/[^a-z0-9.:[\]-]/i.test(new URL(origin).host)) throw new Error("That is not a Drop address.")
         return ask(origin)
       } catch (error) {

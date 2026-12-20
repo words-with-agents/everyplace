@@ -4,7 +4,7 @@ import { useFileDialog } from "@vueuse/core"
 import CopyPrompt from "./CopyPrompt.vue"
 import { currentConnection } from "~/utils/connection-migration"
 import { executorOrigin, ImportProfileError, importSource, importStatus, legacySkillUpdate, reviewImport, reviewInventory } from "~/utils/executor-import"
-import type { Item, WorkspaceDetail } from "../Workspace.vue"
+import type { Item, WorkspaceDetail } from "../../../shared/workspace"
 
 const props = defineProps<{ workspace: WorkspaceDetail }>()
 const emit = defineEmits<{ refresh: []; find: [slug: string] }>()

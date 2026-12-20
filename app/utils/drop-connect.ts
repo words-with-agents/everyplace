@@ -1,7 +1,7 @@
 /** The path Drop's consent page returns to. It is a shell like the embed: no sign-in, no Everyplace data. */
 export const DROP_CONNECT_PATH = "/link/drop"
 
-/** The Drop most people use. It matches `DEFAULT_ORIGIN` in the CLI's drop-feed.mjs. */
+/** The Drop most people use. It matches `DEFAULT_ORIGIN` in the CLI's link-connect.mjs. */
 export const DEFAULT_DROP_ORIGIN = "https://drop.vitehub.dev"
 
 const LOCAL_HOSTS = ["localhost", "127.0.0.1"]

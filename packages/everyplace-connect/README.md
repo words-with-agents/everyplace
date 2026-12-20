@@ -12,18 +12,22 @@ import { createConnectApp, memoryStore } from "everyplace-connect/app"
 
 const connect = createConnectApp({
   store: memoryStore(),
-  // The owner a request is signed in as, or the Response to answer with.
-  authenticate: async (request) => ownerOf(request) ?? new Response(null, { status: 401 }),
+  // The owner a request is signed in as, or the Response to answer with. `context` is what the route passed.
+  authenticate: async (request, context) => ownerOf(request, context) ?? new Response(null, { status: 401 }),
 })
 
 // GET /api/agent/feed, POST /api/agent/feed/ack, POST /api/agent/feed/bye
 export const routes = { feed: connect.feed, ack: connect.ack, bye: connect.bye }
 
-await connect.add({ owner, kind: "comment", dropId, version, messageId, session })
+const { id } = (await connect.add({ owner, kind: "comment", dropId, version, messageId, session }))!
 ```
 
-A feed read waits up to 50 seconds for an event. With a `channel` (`notify`, `connections`, `close`), each new event pushes `{ type: "feed", id }` to the owner's open sockets, and a read from an owner with an open socket no longer checks the store while it waits.
+`add` makes the event's id unless you pass one, and returns null when nothing was added, such as for an id or a message that already has an event.
+
+A feed read waits up to 50 seconds for an event. With a `channel` (`notify`, `connections`, `room`, `close`), each new event pushes `{ type: "feed", id }` to the owner's open sockets, every feed answer names the room from `room(owner)` in the `agent-feed-room` header, and a read from an owner with an open socket no longer checks the store while it waits. `connections(owner)` is a count, as ViteHub Realtime's `room.connections()` gives it.
 
 Each event ends in a reply or a visible failure. Run `sweep(Date.now())` on a schedule: an event still `sent` 10 minutes after it was made becomes `failed`, and a woken turn that never reported `ended` within 2 hours becomes `ended`.
+
+A machine that may start sessions sends the names of up to 30 projects with each read (`project` for single names and `repo` for `owner/repo`, both repeatable), taken from its host's `projects()`. The store keeps them with the listener, and `projects(owner)` answers the names of every machine still listening, without duplicates, so a start form can offer them. A machine keeps its listener by reading at least once a minute, also while its socket is open, since the app forgets a listener 90 seconds after its last read. A name is one word or `owner/repo`, never a path: the machine drops a name with a leading, doubled or second slash, a `.` or `..` part, a backslash, `~`, `:` or a control character, and the app rejects invalid reads with a 400. Older apps ignore `repo`. When older machines send previously allowed names such as `site:dev` or `..`, the app hides those names and still delivers events.
 
 `memoryStore()` is the reference for a database store: each `ConnectStore` method maps to one SQL statement.

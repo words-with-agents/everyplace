@@ -3,7 +3,7 @@ import PageHeader from "./PageHeader.vue"
 import CopyPrompt from "./CopyPrompt.vue"
 // Scripts and instructions: a list and the same editor skills use. A new one is a draft until it's published.
 import { formatTimeAgo } from "@vueuse/core"
-import type { Item, WorkspaceDetail } from "../Workspace.vue"
+import type { Item, WorkspaceDetail } from "../../../shared/workspace"
 import ItemEditor from "./ItemEditor.vue"
 import AgentFiles from "./AgentFiles.vue"
 

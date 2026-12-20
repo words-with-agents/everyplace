@@ -72,6 +72,17 @@ export function hasQuota(account: ProxyAccount, now: number) {
   return !quota || quota.left > 0 || (quota.renews !== null && quota.renews <= now)
 }
 
+export function savedResets(
+  account: Pick<ProxyAccount, "credits" | "creditKind" | "creditExpiries">,
+  now: number,
+) {
+  if (account.credits == null) return null
+  const expiries = account.creditExpiries?.filter(time => time > now) ?? []
+  const expired = (account.creditExpiries?.length ?? 0) - expiries.length
+  const count = Math.max(0, account.credits - expired)
+  return { count, kind: count > 0 ? account.creditKind : undefined, expiries }
+}
+
 export function remainingTime(renews: number | null, now: number) {
   if (renews === null) return "—"
   const minutes = Math.ceil((renews - now) / 60000)
