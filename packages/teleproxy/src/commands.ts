@@ -4,7 +4,7 @@ import { join } from "node:path"
 import { login, privateDirectory } from "./accounts.ts"
 import { claudeCommand } from "./claude.ts"
 import { recoverClaude } from "./claude-rotation.ts"
-import { setSubscriptionEnd } from "./subscriptions.ts"
+import { setSubscriptionEnd, validSubscriptionEnd } from "./subscriptions.ts"
 import { client } from "./control.ts"
 
 function accountEnds(dir: string, name: string, date: string) {
@@ -14,10 +14,10 @@ function accountEnds(dir: string, name: string, date: string) {
   let endsAt: number | null = null
   if (date !== "none") {
     endsAt = /^\d{4}-\d{2}-\d{2}$/.test(date) ? Date.parse(date + "T23:59:59.999Z") : NaN
-    if (!(endsAt > Date.now()) || new Date(endsAt).toISOString().slice(0, 10) !== date) throw new Error("Use a future date as YYYY-MM-DD, or none")
+    if (!validSubscriptionEnd(endsAt, Date.now()) || new Date(endsAt).toISOString().slice(0, 10) !== date) throw new Error("Use a future date less than 3650 days away as YYYY-MM-DD, or none")
   }
   setSubscriptionEnd(dir, (claude ? "claude:" : "codex:") + name, endsAt)
-  console.log(endsAt === null ? name + " has no end date" : name + " ends on " + date)
+  console.log(endsAt === null ? name + " has no manual end date" : name + " ends on " + date)
   return 0
 }
 

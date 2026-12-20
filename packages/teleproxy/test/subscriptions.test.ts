@@ -8,7 +8,7 @@ import { claudeProfiles } from "../src/claude.ts"
 import { closeClaudeRotation, selectClaude } from "../src/claude-rotation.ts"
 import { poolCommand } from "../src/commands.ts"
 import { Router } from "../src/routing.ts"
-import { setSubscriptionEnd, subscriptionEnds } from "../src/subscriptions.ts"
+import { applySubscriptionEnds, subscriptionEnds } from "../src/subscriptions.ts"
 
 const day = 86_400_000
 
@@ -56,14 +56,21 @@ test("expired, malformed and unreadable entries are ignored", t => {
   assert.equal(selectClaude(dir, new Router(), { model: "sonnet", probe: true } as never).name, "a")
 })
 
-test("Codex accounts take their end from the same file by local name", t => {
+test("Codex restores the confirmed cancellation when a manual override is cleared", async t => {
   const dir = pool(t)
+  const confirmed = Date.now() + 5 * day
   writeFileSync(join(dir, "codex-one.json"), JSON.stringify({
-    type: "codex", localName: "one", account_id: "acct-one", access_token: "x", refresh_token: "y", expired: new Date(Date.now() + 3600000).toISOString(),
+    type: "codex", localName: "_work", cancelledSubscriptionEndsAt: new Date(confirmed).toISOString(),
+    account_id: "acct-one", access_token: "x", refresh_token: "y", expired: new Date(Date.now() + 3600000).toISOString(),
   }), { mode: 0o600 })
-  const end = Date.now() + day
-  setSubscriptionEnd(dir, "codex:one", end)
-  assert.equal(readAccounts(dir)[0].endsAt, end)
+  const env = { TELEPROXY_POOL_DIR: dir }
+  const date = new Date(Date.now() + day).toISOString().slice(0, 10)
+  await poolCommand(["account", "_work", "ends", date], env)
+  const accounts = readAccounts(dir)
+  assert.equal(accounts[0].endsAt, Date.parse(date + "T23:59:59.999Z"))
+  await poolCommand(["account", "_work", "ends", "none"], env)
+  applySubscriptionEnds(dir, accounts, Date.now())
+  assert.equal(accounts[0].endsAt, confirmed)
 })
 
 test("the account command writes a private file, validates the date and clears with none", async t => {
@@ -74,7 +81,7 @@ test("the account command writes a private file, validates the date and clears w
   assert.equal(await poolCommand(["account", "b", "ends", date], env), 0)
   assert.equal(statSync(join(dir, "subscriptions.json")).mode & 0o777, 0o600)
   assert.equal(subscriptionEnds(dir, Date.now()).get("claude:b"), Date.parse(date + "T23:59:59.999Z"))
-  for (const bad of ["tomorrow", "2026-13-40", "2026-02-30", "2020-01-01"])
+  for (const bad of [new Date(Date.now() + 3651 * day).toISOString().slice(0, 10), "tomorrow", "2026-13-40", "2026-02-30", "2020-01-01"])
     await assert.rejects(poolCommand(["account", "b", "ends", bad], env))
   await assert.rejects(poolCommand(["account", "nobody", "ends", date], env))
   assert.equal(await poolCommand(["account", "b", "ends", "none"], env), 0)
