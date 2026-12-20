@@ -9,7 +9,7 @@ import { skillFields } from "../../../shared/skill-fields"
 import { type PaletteEntry, rankEntries, rankMatches } from "../../../shared/command-palette"
 import { logoStyle, searchCatalog, type CatalogApp } from "../../utils/connection-catalog"
 import { connectionSearchText, type ConnectionRow } from "../../utils/connection-migration"
-import type { Item, WorkspaceDetail } from "../Workspace.vue"
+import type { Item, WorkspaceDetail } from "../../../shared/workspace"
 
 export type PaletteTarget =
   | { view: View; item?: string }

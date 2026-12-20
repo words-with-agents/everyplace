@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { WorkspaceDetail } from "../Workspace.vue"
+import type { WorkspaceDetail } from "../../../shared/workspace"
 import { cliPrefix, usageShareCommand } from "../../utils/action-prompt"
 
 const props = defineProps<{ workspace: WorkspaceDetail; open: boolean }>()
