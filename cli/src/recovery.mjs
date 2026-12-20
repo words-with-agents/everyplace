@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto"
-import { maintain, openLocalStore } from "@everyplace/ai-recovery/local-store"
+import { maintain, openLocalStore } from "./local-store.mjs"
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { listActions, recordAction, updateAction } from "./actions.mjs"

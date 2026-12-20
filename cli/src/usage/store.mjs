@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto"
-import { maintain, openLocalStore } from "@everyplace/ai-recovery/local-store"
+import { maintain, openLocalStore } from "../local-store.mjs"
 import { existsSync, mkdirSync } from "node:fs"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"

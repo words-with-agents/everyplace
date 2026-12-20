@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto"
-import { maintain, openLocalStore } from "@everyplace/ai-recovery/local-store"
+import { maintain, openLocalStore } from "../local-store.mjs"
 import { existsSync, mkdirSync } from "node:fs"
 import { createRequire } from "node:module"
 import { join, resolve } from "node:path"
