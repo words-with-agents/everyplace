@@ -1,4 +1,4 @@
-import { and, asc, eq, gte, sql } from "drizzle-orm"
+import { and, asc, eq, gte, ne, sql } from "drizzle-orm"
 import { HTTPError } from "h3"
 import type { InferOutput } from "valibot"
 import { everyplaceMachines, everyplaceUsage, everyplaceWorkspaces } from "../databases/default/everyplace.ts"
@@ -76,6 +76,16 @@ export async function setAgentUsageAccess(db: Db, userId: string, id: string, en
   return updated
 }
 
+export function usageAccessQuery(db: Db, userId: string, id: string, surface: "console" | "oauth") {
+  return db.select({ id: everyplaceWorkspaces.id })
+    .from(everyplaceWorkspaces)
+    .where(and(
+      eq(everyplaceWorkspaces.id, id),
+      eq(everyplaceWorkspaces.userId, userId),
+      surface === "oauth" ? and(ne(everyplaceWorkspaces.agentAccess, "off"), eq(everyplaceWorkspaces.agentUsageAccess, true)) : undefined,
+    ))
+}
+
 export async function checkUsageAccess(db: Db, userId: string, id: string, surface: "console" | "oauth") {
   const workspace = await ownWorkspace(db, userId, id)
   if (surface === "oauth" && (workspace.agentAccess === "off" || !workspace.agentUsageAccess))
@@ -91,6 +101,11 @@ export async function usagePageForWorkspace(db: Db, query: Query, now = Date.now
 
 // Each snapshot is bounded to 256 groups. Console and the OAuth connector have separate grants.
 export async function usagePage(db: Db, userId: string, query: Query, surface: "console" | "oauth", now = Date.now()) {
-  await checkUsageAccess(db, userId, query.id, surface)
-  return usagePageForWorkspace(db, query, now)
+  const page = query.page ?? 1
+  const [owned, [snapshot, next]] = await batchQueries(db, [
+    () => usageAccessQuery(db, userId, query.id, surface),
+    () => snapshots(db, query, now, 30).limit(2).offset(page - 1),
+  ] as const)
+  if (!owned[0]) throw new HTTPError({ status: 404, message: "No profile with that id." })
+  return { snapshot: snapshot ?? null, nextPage: next ? page + 1 : null }
 }

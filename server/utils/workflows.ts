@@ -1,10 +1,11 @@
 import { and, between, eq, sql } from "drizzle-orm"
+import { HTTPError } from "h3"
 import type { InferOutput } from "valibot"
 import { workflowReport, workflowWindow } from "../../cli/src/usage/workflow-report.mjs"
 import { everyplaceMachines as machines, everyplaceWorkflows as workflows, everyplaceLimitations } from "../databases/default/everyplace.ts"
 import type { WorkflowBody, WorkflowQuery } from "./everyplace-schemas.ts"
 import { batchQueries, type Db } from "./everyplace.ts"
-import { checkUsageAccess, checkUsageDates } from "./usage.ts"
+import { checkUsageDates, usageAccessQuery } from "./usage.ts"
 
 type Days = typeof workflows | typeof everyplaceLimitations
 type Revision = Pick<InferOutput<typeof WorkflowBody>, "day" | "updatedAt" | "emptyDays">
@@ -31,12 +32,16 @@ export function saveWorkflows(db: Db, machineId: string, body: InferOutput<typeo
   return saveDays(db, workflows, machineId, body, body.workflows.rows, now)
 }
 
-export async function workspaceDays(db: Db, table: Days, id: string, from: string, to: string) {
-  const snapshots = await db.select({
+function workspaceDaysQuery(db: Db, table: Days, id: string, from: string, to: string) {
+  return db.select({
     machineId: machines.id, machineName: machines.name, day: table.day, rows: table.rows, updatedAt: table.updatedAt,
   }).from(machines)
     .leftJoin(table, and(eq(table.machineId, machines.id), between(table.day, from, to)))
     .where(and(eq(machines.workspaceId, id), eq(machines.skillsOnly, false)))
+}
+
+export async function workspaceDays(db: Db, table: Days, id: string, from: string, to: string) {
+  const snapshots = await workspaceDaysQuery(db, table, id, from, to)
   return snapshots.map(s => ({ ...s, complete: s.day !== null }))
 }
 
@@ -48,6 +53,13 @@ export async function workspaceWorkflowsForWorkspace(db: Db, name: string, query
 }
 
 export async function workspaceWorkflows(db: Db, userId: string, name: string, query: InferOutput<typeof WorkflowQuery>, now = Date.now()) {
-  await checkUsageAccess(db, userId, query.id, "oauth")
-  return workspaceWorkflowsForWorkspace(db, name, query, now)
+  const { from, to } = workflowWindow(query.days, now)
+  const [owned, rawSnapshots] = await batchQueries(db, [
+    () => usageAccessQuery(db, userId, query.id, "oauth"),
+    () => workspaceDaysQuery(db, workflows, query.id, from, to),
+  ] as const)
+  if (!owned[0]) throw new HTTPError({ status: 404, message: "No profile with that id." })
+  const snapshots = rawSnapshots.map(s => ({ ...s, complete: s.day !== null }))
+  const expected = new Set(snapshots.map(s => s.machineId)).size
+  return workflowReport(name, snapshots, query, expected, now)
 }

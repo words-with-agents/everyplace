@@ -14,7 +14,7 @@ export default defineValidatedHandler({
     await ownWorkspace(db, user.id, workspaceId)
     // Only the session that opened the code can approve it, so a stranger's guess never replaces its workspace.
     await useAuth(event).api.deviceApprove({ body: { userCode }, headers: event.req.headers })
-    await bindDevice(db, user.id, workspaceId, userCode, skillsOnly)
+    await bindDevice(db, user.id, workspaceId, userCode, skillsOnly, true)
     return { ok: true as const }
   },
 })
