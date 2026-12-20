@@ -1,6 +1,6 @@
 <script setup lang="ts">
+import type { Machine, TailscalePeer, WorkspaceDetail } from "../../../shared/workspace"
 import type { ComputerLink } from "../../utils/link-sessions"
-import type { Machine, TailscalePeer, WorkspaceDetail } from "../Workspace.vue"
 import { bytes } from "../../utils/computer"
 import ComputerAccounts from "./ComputerAccounts.vue"
 import ComputerActivitySharing from "./ComputerActivitySharing.vue"

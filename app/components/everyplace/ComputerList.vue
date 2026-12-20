@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { ComputerSession } from "../../../shared/computer-activity"
-import type { WorkspaceDetail } from "../Workspace.vue"
+import type { WorkspaceDetail } from "../../../shared/workspace"
 import { online } from "../../utils/computer"
 import ComputerDevice from "./ComputerDevice.vue"
 

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import AgentAccessSelect from "./AgentAccessSelect.vue"
-import type { WorkspaceDetail } from "../Workspace.vue"
+import type { WorkspaceDetail } from "../../../shared/workspace"
 
 const props = defineProps<{ workspace: { id: string; name: string; logo: string | null }; agentAccess?: WorkspaceDetail["agentAccess"] }>()
 const emit = defineEmits<{ saved: []; close: []; access: [] }>()

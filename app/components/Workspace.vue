@@ -1,22 +1,11 @@
 <script lang="ts">
-import type { Inventory } from "../../shared/connection-inventory"
-import type { Item, Machine, WorkspaceUpdate } from "../../server/utils/everyplace"
-
-export type Kind = Item["kind"]
-export interface TailscalePeer {
-  id: string
-  name: string
-  online: boolean
-}
-export type { Item, Machine }
-export interface WorkspaceDetail extends WorkspaceUpdate {
-  items: Item[]
-  inventory?: Inventory
-}
-export type { View } from "../../shared/workspace-routes"
+export type { Item, Kind, Machine, TailscalePeer, View, WorkspaceDetail } from "../../shared/workspace"
 </script>
 
 <script setup lang="ts">
+import type { Inventory } from "../../shared/connection-inventory"
+import type { Kind, WorkspaceDetail } from "../../shared/workspace"
+import type { WorkspaceUpdate } from "../../server/utils/everyplace"
 import LoadError from "./everyplace/LoadError.vue"
 import type { OrganizationList } from "../../shared/organizations"
 import { PrimitiveRail, PrimitiveRailGroup, PrimitiveRailItem } from "vite-hub/ui/primitive-rail"
