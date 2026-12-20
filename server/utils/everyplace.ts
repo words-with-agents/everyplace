@@ -266,7 +266,7 @@ export async function setSkillTarget(db: Db, userId: string, workspaceId: string
   const [owned, matched] = await batchQueries(db, [
     () => ownWorkspaceQuery(db, userId, workspaceId),
     () => db.select({
-      machine: everyplaceMachines.name,
+      machine: everyplaceMachines.name.as("machine_name"),
       name: everyplaceItems.name,
       kind: everyplaceItems.kind,
       skillsOnly: everyplaceMachines.skillsOnly,
@@ -390,7 +390,7 @@ function workspaceExclusions(db: Db, workspaceId: string) {
 function parseSinceRevision(since?: string | null) {
   if (since === null || since === undefined || !/^\d+$/.test(since)) return null
   const revision = Number(since)
-  return Number.isSafeInteger(revision) ? revision : null
+  return Number.isSafeInteger(revision) && String(revision) === since ? revision : null
 }
 
 function workspaceItemsQuery(db: Db, userId: string, workspaceId: string, since?: string | null) {

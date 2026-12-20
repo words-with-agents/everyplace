@@ -3,6 +3,7 @@ import { readdirSync, readFileSync } from "node:fs"
 import { DatabaseSync } from "node:sqlite"
 import { test } from "node:test"
 import { defineHandler } from "h3"
+import { drizzle as drizzleD1 } from "drizzle-orm/d1"
 import { drizzle } from "drizzle-orm/node-sqlite"
 import * as v from "valibot"
 import { doctorReport } from "../shared/doctor.ts"
@@ -556,20 +557,34 @@ test("hot routes eliminate redundant D1 round-trips and N+1 history/task loops",
   for (const dir of dirs) sqlite.exec(readFileSync(new URL(dir + "/migration.sql", root), "utf8"))
 
   const queries: { sql: string; params: unknown[] }[] = []
-  const baseDb = drizzle({ client: sqlite, logger: { logQuery(sql, params) { queries.push({ sql, params }) } } }) as unknown as Db
   let batchCalls = 0
   let batchQueriesCount = 0
-  const d1Like = Object.create(baseDb, {
-    batch: {
-      async value(items: unknown[]) {
-        batchCalls++
-        batchQueriesCount += items.length
-        const out = []
-        for (const item of items) out.push(await item)
-        return out
-      },
+  // D1 returns objects in batches, but positional rows for standalone raw reads.
+  const client = {
+    prepare(sql: string) {
+      return {
+        bind(...params: (string | number | null)[]) {
+          queries.push({ sql, params })
+          const stmt = sqlite.prepare(sql)
+          return {
+            async raw() {
+              stmt.setReturnArrays(true)
+              return stmt.all(...params)
+            },
+            async all() { return { results: stmt.all(...params) } },
+            async run() { return stmt.run(...params) },
+          }
+        },
+      }
     },
-  }) as Db
+    async batch(items: { all(): Promise<unknown> }[]) {
+      batchCalls++
+      batchQueriesCount += items.length
+      return Promise.all(items.map(item => item.all()))
+    },
+  }
+  const d1Like = drizzleD1(client as unknown as Parameters<typeof drizzleD1>[0]) as unknown as Db
+  const authDb = drizzle({ client: sqlite }) as unknown as Db
   const resetCounts = () => { queries.length = 0; batchCalls = 0; batchQueriesCount = 0 }
   const rpcs = () => queries.length - batchQueriesCount + batchCalls
 
@@ -577,9 +592,9 @@ test("hot routes eliminate redundant D1 round-trips and N+1 history/task loops",
   const ws = await createWorkspace(d1Like, "owner", "Personal")
   await setAgentAccess(d1Like, "owner", ws.id, "publish")
   await setAgentUsageAccess(d1Like, "owner", ws.id, true)
-  const primary = await pairComputer(d1Like, "owner", ws.id, "Server")
-  const laptop = await pairComputer(d1Like, "owner", ws.id, "Laptop")
-  const keys = testKeys(d1Like)
+  const primary = await pairComputer(authDb, "owner", ws.id, "Server")
+  const laptop = await pairComputer(authDb, "owner", ws.id, "Laptop")
+  const keys = testKeys(authDb)
   const laptopAuth = `Bearer ${laptop.token}`
   const rule = { appliesTo: "sdk" as const, remainingPercent: 5 }
 
@@ -633,7 +648,10 @@ test("hot routes eliminate redundant D1 round-trips and N+1 history/task loops",
   assert.equal(rpcs(), 1)
   assert.deepEqual(plainWs.items, full.items)
 
-  // 3. teleproxy.ts reportHistory N+1 -> 1 usage check + 1 batchQueries for 5 account changes + 5 hourly windows
+  const padded = await getWorkspaceWithInventory(d1Like, "owner", ws.id, `0${full.revision}`)
+  assert.deepEqual(padded.items, full.items)
+
+  // 3. teleproxy.ts reportHistory N+1 -> 1 batch with quota checks for 5 account changes + 5 hourly windows
   const at = Date.now()
   const clock = (minute: number) => `${String(Math.floor(minute / 60) % 24).padStart(2, "0")}:${String(minute % 60).padStart(2, "0")}`
   const utcMinute = Math.floor((at % 86_400_000) / 60_000)
@@ -648,8 +666,8 @@ test("hot routes eliminate redundant D1 round-trips and N+1 history/task loops",
   }))
   resetCounts()
   await deviceQuota(d1Like, primary.machineId, { action: "report", snapshot: "snap-batch-1", accounts: fiveAccounts })
-  // 1 prev SELECT + 1 report UPSERT + 1 history usage SELECT + 1 history batch (20 statements) = 4 RPCs (down from 2 + 15 = 17)
-  assert.equal(rpcs(), 4)
+  // 1 prev SELECT + 1 report UPSERT + 1 history batch (20 statements) = 3 RPCs (down from 2 + 15 = 17)
+  assert.equal(rpcs(), 3)
   assert.equal(batchCalls, 1)
   const historyAfterReport = await workspaceHistoryPage(d1Like, "owner", ws.id, v.parse(HistoryQuery, { area: "teleproxy" }))
   assert.equal(historyAfterReport.entries.filter(e => e.type === "teleproxy.account.changed").length, 5)
@@ -681,6 +699,11 @@ test("hot routes eliminate redundant D1 round-trips and N+1 history/task loops",
   resetCounts()
   const claimed = await claimDeliveries(d1Like, machineRef, { t3: true, claude: true, codex: true }, now, 2)
   assert.equal(claimed.deliveries.length, 2)
+  for (const delivery of claimed.deliveries) {
+    const row = sqlite.prepare("SELECT webhook_id FROM webhook_deliveries WHERE id = ? AND state = 'claimed'").get(delivery.id)
+    assert.equal(row?.webhook_id, delivery.webhook.id)
+    assert.equal(delivery.task, true)
+  }
   // 1 cleanup+hooks+quota batch + 1 dueTasks+queuedSelect batch + 2 claim UPDATEs = 4 RPCs (down from 4 + 3 + 1 + 2 = 10)
   assert.equal(batchCalls, 2)
   assert.equal(rpcs(), 4)
@@ -745,6 +768,10 @@ test("hot routes eliminate redundant D1 round-trips and N+1 history/task loops",
   assert.equal(rpcs(), 2)
   await assert.rejects(setTargetDefault(d1Like, "stranger", ws.id, { itemIds: [skill.id], agent: "codex", enabled: true }), { status: 404 })
   await assert.rejects(setSkillTarget(d1Like, "stranger", ws.id, laptop.machineId, { itemId: skill.id, agent: "codex", enabled: false }), { status: 404 })
+
+  sqlite.prepare("UPDATE machines SET skill_targets = 1 WHERE id = ?").run(laptop.machineId)
+  await setSkillTarget(d1Like, "owner", ws.id, laptop.machineId, { itemId: skill.id, agent: "codex", enabled: true })
+  assert.equal(sqlite.prepare("SELECT enabled FROM skill_exclusions WHERE machine_id = ? AND item_id = ? AND agent = 'codex'").get(laptop.machineId, skill.id)?.enabled, 1)
 
   // Also verify restrictToSkills primary omits claudeFallback on sync
   await restrictToSkills(d1Like, primary.machineId)

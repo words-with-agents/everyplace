@@ -65,9 +65,13 @@ function unmergedStatements(db: Db, input: HistoryInput, definition: HistoryDefi
   const { workspaceId, type, subject = null, label = null, machineId = null } = input
   const guard = guarded ? sql`changes() > 0` : sql`1`
   const bytes = rowBytes({ id, type, actor, subject, label, machineId, data })
+  // Earlier inserts in this batch may have crossed the quota. Ignored duplicates leave usage unchanged.
+  const quota = definition.volume
+    ? sql`AND NOT EXISTS (SELECT 1 FROM ${historyUsage} WHERE workspace_id = ${workspaceId} AND bytes >= ${HISTORY_QUOTA})`
+    : sql``
   const insert = sql`INSERT OR IGNORE INTO ${history} (id, workspace_id, at, type, v, subject, label, actor, machine_id, data, bytes)
     SELECT ${id}, ${workspaceId}, ${at}, ${type}, ${definition.v}, ${subject}, ${label}, ${actor}, ${machineId}, ${JSON.stringify(data)}, ${bytes}
-    WHERE ${guard}`
+    WHERE ${guard} ${quota}`
   return [
     () => db.run(insert),
     () => usageChange(db, sql`SELECT ${workspaceId}, ${bytes}, 1 WHERE changes() > 0`),
@@ -139,7 +143,7 @@ export interface HistoryBatchItem {
   seed?: string
 }
 
-/** Records several events with one usage check (when any event is quota-bounded) and one batch round-trip. */
+/** Records several events with quota checks inside the write batch. */
 export async function recordHistoryBatch(db: Db, items: readonly HistoryBatchItem[]) {
   if (!items.length) return
   const prepared = items.map(item => {
@@ -147,16 +151,9 @@ export async function recordHistoryBatch(db: Db, items: readonly HistoryBatchIte
     const data = v.parse(definition.schema, item.input.data) as Record<string, unknown>
     return { ...item, definition, data, at: item.input.at ?? Date.now() }
   })
-  const volumeWorkspaces = [...new Set(prepared.filter(item => item.definition.volume).map(item => item.input.workspaceId))]
-  const usageRows = volumeWorkspaces.length
-    ? await db.select({ workspaceId: historyUsage.workspaceId, bytes: historyUsage.bytes })
-        .from(historyUsage).where(inArray(historyUsage.workspaceId, volumeWorkspaces))
-    : []
-  const usageBytes = new Map(usageRows.map(row => [row.workspaceId, row.bytes]))
   const statements: (() => unknown)[] = []
   const mergeable: typeof prepared = []
   for (const item of prepared) {
-    if (item.definition.volume && (usageBytes.get(item.input.workspaceId) ?? 0) >= HISTORY_QUOTA) continue
     if (!item.seed && item.definition.merge && item.input.subject) {
       mergeable.push(item)
       continue

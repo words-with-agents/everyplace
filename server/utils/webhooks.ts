@@ -381,7 +381,7 @@ export const DeviceHooksBody = v.variant("action", [DeliveryClaim, DeliveryRepor
 
 // Only signed requests pinned to one machine may share a conversation. A selected field
 // must come from the corresponding GitHub metadata, never a comment or a session id.
-function pullRequest(hook: typeof webhooks.$inferSelect, delivery: typeof deliveries.$inferSelect) {
+function pullRequest(hook: Pick<typeof webhooks.$inferSelect, "machineId" | "signature" | "fields">, delivery: Pick<typeof deliveries.$inferSelect, "replayKey" | "payload">) {
   if (!hook.machineId || !hook.signature || !delivery.replayKey || !delivery.payload) return
   const fields = hook.fields
   if (fields && (fields.repository !== "body.repository.full_name" || fields.number !== "body.pull_request.number")) return
@@ -420,7 +420,14 @@ export async function claimDeliveries(db: Db, machine: Pick<DeviceMachine, "id" 
   // A task's run is queued here, by a computer that can run it now. A computer that takes no runs never queues
   // one, so a slot nobody could take stays due and runs once when someone can.
   const due = runnable.filter(hook => hook.nextRunAt !== null && hook.nextRunAt <= now)
-  const queuedQuery = () => db.select({ delivery: deliveries, hook: webhooks }).from(deliveries).innerJoin(webhooks, eq(webhooks.id, deliveries.webhookId))
+  const queuedQuery = () => db.select({
+    delivery: { id: deliveries.id.as("delivery_id"), at: deliveries.at, replayKey: deliveries.replayKey, payload: deliveries.payload },
+    hook: {
+      id: webhooks.id, name: webhooks.name, machineId: webhooks.machineId, signature: webhooks.signature, fields: webhooks.fields,
+      schedule: webhooks.schedule, prompt: webhooks.prompt, provider: webhooks.provider, model: webhooks.model,
+      options: webhooks.options, project: webhooks.project, worktreeBase: webhooks.worktreeBase,
+    },
+  }).from(deliveries).innerJoin(webhooks, eq(webhooks.id, deliveries.webhookId))
     .where(and(sql`${webhooks.id} IN (SELECT value FROM json_each(${JSON.stringify(runnable.map(hook => hook.id))}))`, eq(deliveries.state, "queued")))
     .orderBy(asc(deliveries.at)).limit(20)
   const rows = due.length
