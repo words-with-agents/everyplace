@@ -263,7 +263,7 @@ test("skills-only pairing filters the first response and every scope change refr
 test("a poll cannot combine an old scope with a newly published connection URL", async () => {
   let beforeItems: (() => void) | undefined
   const db = testDb({ logQuery(query) {
-    if (!query.includes('from "loadout_items"')) return
+    if (!query.includes('from "items"')) return
     const change = beforeItems
     beforeItems = undefined
     change?.()
@@ -274,8 +274,8 @@ test("a poll cannot combine an old scope with a newly published connection URL",
   const machine = await machineFromToken(db, testKeys(db), "Bearer " + token)
 
   beforeItems = () => {
-    void db.run(sql`update loadout_machines set skills_only = 1 where id = ${machine.id}`)
-    void db.run(sql`update loadout_items set body = 'https://new.example/mcp' where id = ${original.id}`)
+    void db.run(sql`update machines set skills_only = 1 where id = ${machine.id}`)
+    void db.run(sql`update items set body = 'https://new.example/mcp' where id = ${original.id}`)
   }
   const result = await deviceSync(db, machine, { since: -1, applied: -1 })
   assert.equal(beforeItems, undefined)

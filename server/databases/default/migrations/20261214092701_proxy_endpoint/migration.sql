@@ -1,1 +1,0 @@
-ALTER TABLE `loadout_machines` ADD `proxy_endpoint` text;
