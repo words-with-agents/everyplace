@@ -6,7 +6,7 @@ settings:
 
 overrides:
   '@vite-hub/agent': 0.15.0
-  '@vite-hub/auth': 0.15.0
+  '@vite-hub/auth': https://pkg.pr.new/vite-hub/vitehub/@vite-hub/auth@8f3b577
   '@vite-hub/blob': 0.15.0
   '@vite-hub/browser': 0.15.0
   '@vite-hub/bundle': 0.15.0
@@ -14,10 +14,10 @@ overrides:
   '@vite-hub/cli': 0.15.0
   '@vite-hub/cms': 0.15.0
   '@vite-hub/codemods': 0.15.0
-  '@vite-hub/comments': 0.15.0
+  '@vite-hub/comments': https://pkg.pr.new/vite-hub/vitehub/@vite-hub/comments@8f3b577
   '@vite-hub/connections': 0.15.0
   '@vite-hub/content': 0.15.0
-  '@vite-hub/database': 0.15.0
+  '@vite-hub/database': https://pkg.pr.new/vite-hub/vitehub/@vite-hub/database@8f3b577
   '@vite-hub/docs': 0.15.0
   '@vite-hub/email': 0.15.0
   '@vite-hub/env': 0.15.0
@@ -31,7 +31,7 @@ overrides:
   '@vite-hub/mcp': 0.15.0
   '@vite-hub/presets': 0.15.0
   '@vite-hub/queue': 0.15.0
-  '@vite-hub/rate-limit': 0.15.0
+  '@vite-hub/rate-limit': https://pkg.pr.new/vite-hub/vitehub/@vite-hub/rate-limit@8f3b577
   vite-hub>@vite-hub/realtime: 0.15.0
   '@vite-hub/comments>@vite-hub/realtime': 0.15.0
   '@vite-hub/runtime': 0.15.0
@@ -144,14 +144,14 @@ importers:
         specifier: 1.8.0
         version: 1.8.0(valibot@1.6.0(typescript@6.0.3))
       '@vite-hub/auth':
-        specifier: 0.15.0
-        version: 0.15.0(fbc29413fe5eb9d0cf3370f25f7e53f1)
+        specifier: https://pkg.pr.new/vite-hub/vitehub/@vite-hub/auth@8f3b577
+        version: https://pkg.pr.new/vite-hub/vitehub/@vite-hub/auth@8f3b577(f1c2e37385983a0efbc91ad10b187a20)
       '@vite-hub/comments':
-        specifier: 0.15.0
-        version: 0.15.0(b1056b3aab616b1516008464b4b132d5)
+        specifier: https://pkg.pr.new/vite-hub/vitehub/@vite-hub/comments@8f3b577
+        version: https://pkg.pr.new/vite-hub/vitehub/@vite-hub/comments@8f3b577(76e47d95f3c5decdc91311496db2c525)
       '@vite-hub/database':
-        specifier: 0.15.0
-        version: 0.15.0(crossws@0.4.17(srvx@1.0.9))(drizzle-kit@1.0.0-rc.6(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7)))(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7))(ocache@0.3.2)(postgres@3.4.11)(typescript@6.0.3)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))(vue@3.5.46(typescript@6.0.3))
+        specifier: https://pkg.pr.new/vite-hub/vitehub/@vite-hub/database@8f3b577
+        version: https://pkg.pr.new/vite-hub/vitehub/@vite-hub/database@8f3b577(crossws@0.4.17(srvx@1.0.9))(drizzle-kit@1.0.0-rc.6(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7)))(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7))(ocache@0.3.2)(postgres@3.4.11)(typescript@6.0.3)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))(vue@3.5.46(typescript@6.0.3))
       '@vite-hub/forge':
         specifier: 0.15.0
         version: 0.15.0(crossws@0.4.17(srvx@1.0.9))(ocache@0.3.2)(typescript@6.0.3)
@@ -160,16 +160,16 @@ importers:
         version: 0.15.0(@nuxt/kit-nightly@5.0.0-2611241632-f471666(@nuxt/schema-nightly@5.0.0-2611241632-f471666)(confbox@0.3.2)(dotenv@16.3.1)(jiti@2.7.0)(magic-string@1.4.5)(mlly@1.8.2)(rolldown@1.4.0)(unplugin@3.7.0(esbuild@0.28.2)(rolldown@1.4.0)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))))(@nuxt/schema-nightly@5.0.0-2611241632-f471666)(nuxt-nightly@5.0.0-2611241632-f471666)(vue@3.5.46(typescript@6.0.3))
       '@vite-hub/mcp':
         specifier: 0.15.0
-        version: 0.15.0(@vite-hub/database@0.15.0(crossws@0.4.17(srvx@1.0.9))(drizzle-kit@1.0.0-rc.6(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7)))(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7))(ocache@0.3.2)(postgres@3.4.11)(typescript@6.0.3)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))(vue@3.5.46(typescript@6.0.3)))(ai@7.1.4(zod@4.6.7))(crossws@0.4.17(srvx@1.0.9))(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7))(nitro@3.0.261103-rc)(ocache@0.3.2)(typescript@6.0.3)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))(vue@3.5.46(typescript@6.0.3))
+        version: 0.15.0(@vite-hub/database@https://pkg.pr.new/vite-hub/vitehub/@vite-hub/database@8f3b577(crossws@0.4.17(srvx@1.0.9))(drizzle-kit@1.0.0-rc.6(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7)))(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7))(ocache@0.3.2)(postgres@3.4.11)(typescript@6.0.3)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))(vue@3.5.46(typescript@6.0.3)))(ai@7.1.4(zod@4.6.7))(crossws@0.4.17(srvx@1.0.9))(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7))(nitro@3.0.261103-rc)(ocache@0.3.2)(typescript@6.0.3)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))(vue@3.5.46(typescript@6.0.3))
       '@vite-hub/rate-limit':
-        specifier: 0.15.0
-        version: 0.15.0(crossws@0.4.17(srvx@1.0.9))(nitro@3.0.261103-rc)(ocache@0.3.2)(typescript@6.0.3)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))
+        specifier: https://pkg.pr.new/vite-hub/vitehub/@vite-hub/rate-limit@8f3b577
+        version: https://pkg.pr.new/vite-hub/vitehub/@vite-hub/rate-limit@8f3b577(crossws@0.4.17(srvx@1.0.9))(nitro@3.0.261103-rc)(ocache@0.3.2)(typescript@6.0.3)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))
       '@vite-hub/realtime':
         specifier: https://pkg.pr.new/vite-hub/vitehub/@vite-hub/realtime@0b115720b534764c2afd9ba8e1b00f69c4bc022a
-        version: https://pkg.pr.new/vite-hub/vitehub/@vite-hub/realtime@0b115720b534764c2afd9ba8e1b00f69c4bc022a(aef6e268215cf3f05f4378c625cef818)
+        version: https://pkg.pr.new/vite-hub/vitehub/@vite-hub/realtime@0b115720b534764c2afd9ba8e1b00f69c4bc022a(ea985c09888cfc825d48d58edfb46c70)
       '@vite-hub/ui':
         specifier: 0.15.0
-        version: 0.15.0(1e2d059e6418c37cbc1661813dc2310c)
+        version: 0.15.0(e30a9947fe0d0f297819ca2d672b6c70)
       '@vueuse/core':
         specifier: ^15.1.0
         version: 15.1.0(vue@3.5.46(typescript@6.0.3))
@@ -231,8 +231,8 @@ importers:
         specifier: ^1.5.0
         version: 1.6.0(typescript@6.0.3)
       vite-hub:
-        specifier: 0.15.0
-        version: 0.15.0(d88c4e2ea537228a68949379c146c5dc)
+        specifier: https://pkg.pr.new/vite-hub/vitehub/vite-hub@8f3b577
+        version: https://pkg.pr.new/vite-hub/vitehub/vite-hub@8f3b577(7041e8ab01ec97e28e83351e770bfc1c)
       vue:
         specifier: 3.5.46
         version: 3.5.46(typescript@6.0.3)
@@ -2644,8 +2644,9 @@ packages:
     resolution: {integrity: sha512-LBNEPlKHv3ZAhOX2Dcj1hrxdmqYrdzxukGltouKbyjU8IeJvAFSuOHn5X0ZWg0qG2huANcgrHAb03giWeUyubQ==}
     engines: {node: '>= 20'}
 
-  '@vite-hub/auth@0.15.0':
-    resolution: {integrity: sha512-+t9gW8fQji9AJZyqCM97hBUfr/QXjBEeycB4M08P/VX7meI7q4o+H54Jg2OybtM8i2VIdFYpgEuD8XZmbJkc7A==}
+  '@vite-hub/auth@https://pkg.pr.new/vite-hub/vitehub/@vite-hub/auth@8f3b577':
+    resolution: {integrity: sha512-EcHOP53bsHQ86TXza4w/0DBlAyioz0m1GjRiuz/B9AXpvzvHAkc6QLtBBu6psdS+w2GdbGXheCrDgxdtAm3kGw==, tarball: https://pkg.pr.new/vite-hub/vitehub/@vite-hub/auth@8f3b577}
+    version: 0.0.0-preview-8f3b577
     engines: {node: '>=24.15.0'}
     peerDependencies:
       '@better-auth/drizzle-adapter': ^1.7.30
@@ -2653,7 +2654,7 @@ packages:
       '@types/json-schema': ^7.0.15
       '@types/mdast': ^4.0.4
       '@vite-hub/agent': 0.15.0
-      '@vite-hub/database': 0.15.0
+      '@vite-hub/database': 0.16.0 || 0.0.0-preview-8f3b577
       better-auth: 1.7.30
       drizzle-orm: 1.0.0-rc.5 || 1.0.0-rc.6 || ^1.0.0
       nitro: 3.0.261102-rc || ^3.0.261103-rc || ^3.0.261211-rc
@@ -2735,11 +2736,12 @@ packages:
       vite:
         optional: true
 
-  '@vite-hub/comments@0.15.0':
-    resolution: {integrity: sha512-XGUiG6glqkOFbXyFhnD6OhDzzWdsYKvAFiT7z7Biz4PypytALsyxtQf8oeK9EWghqOqGGczxraqRw3cpbGWKDw==}
+  '@vite-hub/comments@https://pkg.pr.new/vite-hub/vitehub/@vite-hub/comments@8f3b577':
+    resolution: {integrity: sha512-s2gUkIj70dfRqg0cOrP/oeapCTqMQSrave0nT/ZqdhvWH528RfXpJbjCEjMVUzHS3N57CE8q/PuKCwZA9i4fUw==, tarball: https://pkg.pr.new/vite-hub/vitehub/@vite-hub/comments@8f3b577}
+    version: 0.0.0-preview-8f3b577
     engines: {node: '>=24.15.0'}
     peerDependencies:
-      '@vite-hub/database': 0.15.0
+      '@vite-hub/database': 0.16.0 || 0.0.0-preview-8f3b577
       drizzle-orm: 1.0.0-rc.5 || 1.0.0-rc.6 || ^1.0.0
       nitro: 3.0.261102-rc || ^3.0.261103-rc || ^3.0.261211-rc
       vite: '>=8.0.0'
@@ -2747,8 +2749,9 @@ packages:
       vite:
         optional: true
 
-  '@vite-hub/database@0.15.0':
-    resolution: {integrity: sha512-RQ/4NYSNgIbVSSCGMOgozZjGL6pPnoBpXXCQy6E9lnTJc5c+NOdXx6dkPTWUeUVvQ7VzsEdmrCmR6/b820aqow==}
+  '@vite-hub/database@https://pkg.pr.new/vite-hub/vitehub/@vite-hub/database@8f3b577':
+    resolution: {integrity: sha512-7V7mOz4BXSG8el6fk2z4MPLm1vt3sCA5+/eVGtNpuWkGq03Cy+XxsYnaGvXoYH+9HTRVFV5XvE5/7sk7iWcfKA==, tarball: https://pkg.pr.new/vite-hub/vitehub/@vite-hub/database@8f3b577}
+    version: 0.0.0-preview-8f3b577
     engines: {node: '>=24.15.0'}
     peerDependencies:
       '@electric-sql/pglite': ^0.5.17
@@ -2791,6 +2794,7 @@ packages:
 
   '@vite-hub/forms@0.15.0':
     resolution: {integrity: sha512-c5mmvO36WMMMdcBqxiLWx9mvoorjRidjX2HAnm6tDI1WHoYpxMuLJP81MwKGRIeHpKmaL7U9eTxE6IGFJQOhZw==}
+    version: 0.15.0
     engines: {node: '>=24.15.0'}
     peerDependencies:
       '@formisch/vue': ^1.2.0
@@ -2835,6 +2839,7 @@ packages:
 
   '@vite-hub/mcp@0.15.0':
     resolution: {integrity: sha512-O8qGz5Pr9SRiZ+DS/zNLRh4DJWToNecytl2qfJb6ZzvGyXNK0JLsgKbRcviZunOUxcgxx/dIpn95PL/oD+d7EQ==}
+    version: 0.15.0
     engines: {node: '>=24.15.0'}
     peerDependencies:
       '@ai-sdk/mcp': ^2.0.103
@@ -2851,8 +2856,9 @@ packages:
       vite:
         optional: true
 
-  '@vite-hub/rate-limit@0.15.0':
-    resolution: {integrity: sha512-D+B0Hn3/XHcQZNgOJ4ITV2j46c0D8nXME8AehT2B4oAvgcyhuJagylC9u21561bwSVOrFzELUDIc00GoHJcHkA==}
+  '@vite-hub/rate-limit@https://pkg.pr.new/vite-hub/vitehub/@vite-hub/rate-limit@8f3b577':
+    resolution: {integrity: sha512-Sk1k8B0XQG6ISArqfR19Clvc1wqckjq/UEgwoGDGfkFH8Zbiswo3VsaApc7nVnjlUWW4KxlgweUH4ZcJfYFH0g==, tarball: https://pkg.pr.new/vite-hub/vitehub/@vite-hub/rate-limit@8f3b577}
+    version: 0.0.0-preview-8f3b577
     engines: {node: '>=24.15.0'}
     peerDependencies:
       nitro: 3.0.261102-rc || ^3.0.261103-rc || ^3.0.261211-rc
@@ -6134,8 +6140,9 @@ packages:
   vfile@6.0.3:
     resolution: {integrity: sha512-KzIbH/9tXat2u30jf+smMwFCsno4wHVdNmzFyL+T/L3UGqqk6JKfVqOFOZEpZSHADH1k40ab6NUIXZq422ov3Q==}
 
-  vite-hub@0.15.0:
-    resolution: {integrity: sha512-aUKy5xqDcHls7yR5/QunGOBwDFd5LoNlSUwVZUthYRss0/GpilY9Xqc6rhpM/nGD8P8ICWBVfZnLoEn3OmSzVg==}
+  vite-hub@https://pkg.pr.new/vite-hub/vitehub/vite-hub@8f3b577:
+    resolution: {integrity: sha512-L5vgR1wOV8CoQ4ii8gcQRncOyG9v6lC+LDxAJVuwgt2CwGqkhpi+ei5ooMYWDCH1Dw1nI8CCLKerPg98BQyHLw==, tarball: https://pkg.pr.new/vite-hub/vitehub/vite-hub@8f3b577}
+    version: 0.0.0-preview-8f3b577
     engines: {node: '>=24.15.0'}
     hasBin: true
     peerDependencies:
@@ -6158,19 +6165,19 @@ packages:
       '@modelcontextprotocol/sdk': ^1.32.2
       '@vercel/functions': ^3.11.3 || ^4.0.0
       '@vite-hub/agent': 0.15.0
-      '@vite-hub/auth': 0.15.0
+      '@vite-hub/auth': 0.16.0 || 0.0.0-preview-8f3b577
       '@vite-hub/blob': 0.15.0
       '@vite-hub/browser': 0.15.0
       '@vite-hub/channels': 0.15.0
-      '@vite-hub/choices': 0.15.0
+      '@vite-hub/choices': 0.16.0 || 0.0.0-preview-8f3b577
       '@vite-hub/cms': 0.15.0
-      '@vite-hub/comments': 0.15.0
-      '@vite-hub/compress': 0.15.0
+      '@vite-hub/comments': 0.16.0 || 0.0.0-preview-8f3b577
+      '@vite-hub/compress': 0.16.0 || 0.0.0-preview-8f3b577
       '@vite-hub/connections': 0.15.0
       '@vite-hub/content': 0.15.0
-      '@vite-hub/daemon': 0.15.0
-      '@vite-hub/database': 0.15.0
-      '@vite-hub/device': 0.15.0
+      '@vite-hub/daemon': 0.16.0 || 0.0.0-preview-8f3b577
+      '@vite-hub/database': 0.16.0 || 0.0.0-preview-8f3b577
+      '@vite-hub/device': 0.16.0 || 0.0.0-preview-8f3b577
       '@vite-hub/docs': 0.15.0
       '@vite-hub/email': 0.15.0
       '@vite-hub/forge': 0.15.0
@@ -6182,15 +6189,15 @@ packages:
       '@vite-hub/mcp': 0.15.0
       '@vite-hub/presets': 0.15.0
       '@vite-hub/queue': 0.15.0
-      '@vite-hub/rate-limit': 0.15.0
+      '@vite-hub/rate-limit': 0.16.0 || 0.0.0-preview-8f3b577
       '@vite-hub/realtime': 0.15.0
       '@vite-hub/sandbox': 0.15.0
       '@vite-hub/schedule': 0.15.0
       '@vite-hub/shell': 0.15.0
-      '@vite-hub/sync': 0.15.0
+      '@vite-hub/sync': 0.16.0 || 0.0.0-preview-8f3b577
       '@vite-hub/ui': 0.15.0
       '@vite-hub/web-container': 0.15.0
-      '@vite-hub/webhooks': 0.15.0
+      '@vite-hub/webhooks': 0.16.0 || 0.0.0-preview-8f3b577
       '@vite-hub/workflow': 0.15.0
       '@vite-hub/workspace': 0.15.0
       '@vitejs/plugin-vue': ^6.0.11
@@ -8957,7 +8964,7 @@ snapshots:
       '@vercel/cli-exec': 1.0.1
       jose: 5.10.0
 
-  '@vite-hub/auth@0.15.0(fbc29413fe5eb9d0cf3370f25f7e53f1)':
+  '@vite-hub/auth@https://pkg.pr.new/vite-hub/vitehub/@vite-hub/auth@8f3b577(f1c2e37385983a0efbc91ad10b187a20)':
     dependencies:
       '@better-auth/drizzle-adapter': 1.7.30(@better-auth/core@1.7.30(@better-auth/utils@0.5.2)(@better-fetch/fetch@1.3.3)(better-call@1.4.6(zod@4.6.7))(jose@6.3.1)(kysely@0.29.9)(nanostores@1.5.5))(@better-auth/utils@0.5.2)(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7))
       '@noble/hashes': 2.5.0
@@ -8980,7 +8987,7 @@ snapshots:
       vue-router: 5.5.1(@vue/compiler-sfc@3.5.47)(esbuild@0.28.2)(rolldown@1.4.0)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))(vue@3.5.46(typescript@6.0.3))
     optionalDependencies:
       '@better-auth/oauth-provider': 1.7.30(@better-auth/core@1.7.30(@better-auth/utils@0.5.2)(@better-fetch/fetch@1.3.3)(better-call@1.4.6(zod@4.6.7))(jose@6.3.1)(kysely@0.29.9)(nanostores@1.5.5))(@better-auth/utils@0.5.2)(@better-fetch/fetch@1.3.3)(better-auth@1.7.30(drizzle-kit@1.0.0-rc.6(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7)))(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7))(vitest@5.1.0(@types/node@26.6.12)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1)))(vue@3.5.46(typescript@6.0.3)))(better-call@1.4.6(zod@4.6.7))
-      '@vite-hub/database': 0.15.0(crossws@0.4.17(srvx@1.0.9))(drizzle-kit@1.0.0-rc.6(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7)))(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7))(ocache@0.3.2)(postgres@3.4.11)(typescript@6.0.3)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))(vue@3.5.46(typescript@6.0.3))
+      '@vite-hub/database': https://pkg.pr.new/vite-hub/vitehub/@vite-hub/database@8f3b577(crossws@0.4.17(srvx@1.0.9))(drizzle-kit@1.0.0-rc.6(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7)))(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7))(ocache@0.3.2)(postgres@3.4.11)(typescript@6.0.3)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))(vue@3.5.46(typescript@6.0.3))
       vite: 8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1)
       vue: 3.5.46(typescript@6.0.3)
     transitivePeerDependencies:
@@ -9072,14 +9079,14 @@ snapshots:
       - ocache
       - typescript
 
-  '@vite-hub/comments@0.15.0(b1056b3aab616b1516008464b4b132d5)':
+  '@vite-hub/comments@https://pkg.pr.new/vite-hub/vitehub/@vite-hub/comments@8f3b577(76e47d95f3c5decdc91311496db2c525)':
     dependencies:
       '@standard-schema/spec': 1.1.0
       '@valibot/to-json-schema': 1.8.1(valibot@1.6.0(typescript@6.0.3))
-      '@vite-hub/auth': 0.15.0(fbc29413fe5eb9d0cf3370f25f7e53f1)
-      '@vite-hub/database': 0.15.0(crossws@0.4.17(srvx@1.0.9))(drizzle-kit@1.0.0-rc.6(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7)))(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7))(ocache@0.3.2)(postgres@3.4.11)(typescript@6.0.3)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))(vue@3.5.46(typescript@6.0.3))
+      '@vite-hub/auth': https://pkg.pr.new/vite-hub/vitehub/@vite-hub/auth@8f3b577(f1c2e37385983a0efbc91ad10b187a20)
+      '@vite-hub/database': https://pkg.pr.new/vite-hub/vitehub/@vite-hub/database@8f3b577(crossws@0.4.17(srvx@1.0.9))(drizzle-kit@1.0.0-rc.6(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7)))(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7))(ocache@0.3.2)(postgres@3.4.11)(typescript@6.0.3)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))(vue@3.5.46(typescript@6.0.3))
       '@vite-hub/forge': 0.15.0(crossws@0.4.17(srvx@1.0.9))(ocache@0.3.2)(typescript@6.0.3)
-      '@vite-hub/realtime': 0.15.0(aef6e268215cf3f05f4378c625cef818)
+      '@vite-hub/realtime': 0.15.0(ea985c09888cfc825d48d58edfb46c70)
       '@vite-hub/runtime': 0.15.0(crossws@0.4.17(srvx@1.0.9))(ocache@0.3.2)(typescript@6.0.3)
       confbox: 0.3.2
       drizzle-orm: 1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7)
@@ -9148,7 +9155,7 @@ snapshots:
       - webpack
       - yjs
 
-  '@vite-hub/database@0.15.0(crossws@0.4.17(srvx@1.0.9))(drizzle-kit@1.0.0-rc.6(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7)))(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7))(ocache@0.3.2)(postgres@3.4.11)(typescript@6.0.3)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))(vue@3.5.46(typescript@6.0.3))':
+  '@vite-hub/database@https://pkg.pr.new/vite-hub/vitehub/@vite-hub/database@8f3b577(crossws@0.4.17(srvx@1.0.9))(drizzle-kit@1.0.0-rc.6(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7)))(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7))(ocache@0.3.2)(postgres@3.4.11)(typescript@6.0.3)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))(vue@3.5.46(typescript@6.0.3))':
     dependencies:
       '@libsql/client': 0.18.0
       '@sqlite.org/sqlite-wasm': 3.54.1-build1
@@ -9199,7 +9206,7 @@ snapshots:
       - ocache
       - typescript
 
-  '@vite-hub/forms@0.15.0(@vite-hub/database@0.15.0(crossws@0.4.17(srvx@1.0.9))(drizzle-kit@1.0.0-rc.6(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7)))(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7))(ocache@0.3.2)(postgres@3.4.11)(typescript@6.0.3)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))(vue@3.5.46(typescript@6.0.3)))(crossws@0.4.17(srvx@1.0.9))(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7))(ocache@0.3.2)(typescript@6.0.3)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))(vue@3.5.46(typescript@6.0.3))':
+  '@vite-hub/forms@0.15.0(@vite-hub/database@https://pkg.pr.new/vite-hub/vitehub/@vite-hub/database@8f3b577(crossws@0.4.17(srvx@1.0.9))(drizzle-kit@1.0.0-rc.6(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7)))(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7))(ocache@0.3.2)(postgres@3.4.11)(typescript@6.0.3)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))(vue@3.5.46(typescript@6.0.3)))(crossws@0.4.17(srvx@1.0.9))(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7))(ocache@0.3.2)(typescript@6.0.3)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))(vue@3.5.46(typescript@6.0.3))':
     dependencies:
       '@standard-schema/spec': 1.1.0
       '@valibot/to-json-schema': 1.8.1(valibot@1.6.0(typescript@6.0.3))
@@ -9208,7 +9215,7 @@ snapshots:
       nostics: 1.4.0
       valibot: 1.6.0(typescript@6.0.3)
     optionalDependencies:
-      '@vite-hub/database': 0.15.0(crossws@0.4.17(srvx@1.0.9))(drizzle-kit@1.0.0-rc.6(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7)))(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7))(ocache@0.3.2)(postgres@3.4.11)(typescript@6.0.3)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))(vue@3.5.46(typescript@6.0.3))
+      '@vite-hub/database': https://pkg.pr.new/vite-hub/vitehub/@vite-hub/database@8f3b577(crossws@0.4.17(srvx@1.0.9))(drizzle-kit@1.0.0-rc.6(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7)))(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7))(ocache@0.3.2)(postgres@3.4.11)(typescript@6.0.3)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))(vue@3.5.46(typescript@6.0.3))
       vite: 8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1)
       vue: 3.5.46(typescript@6.0.3)
     transitivePeerDependencies:
@@ -9235,11 +9242,11 @@ snapshots:
     optionalDependencies:
       vite: 8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1)
 
-  '@vite-hub/mcp@0.15.0(@vite-hub/database@0.15.0(crossws@0.4.17(srvx@1.0.9))(drizzle-kit@1.0.0-rc.6(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7)))(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7))(ocache@0.3.2)(postgres@3.4.11)(typescript@6.0.3)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))(vue@3.5.46(typescript@6.0.3)))(ai@7.1.4(zod@4.6.7))(crossws@0.4.17(srvx@1.0.9))(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7))(nitro@3.0.261103-rc)(ocache@0.3.2)(typescript@6.0.3)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))(vue@3.5.46(typescript@6.0.3))':
+  '@vite-hub/mcp@0.15.0(@vite-hub/database@https://pkg.pr.new/vite-hub/vitehub/@vite-hub/database@8f3b577(crossws@0.4.17(srvx@1.0.9))(drizzle-kit@1.0.0-rc.6(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7)))(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7))(ocache@0.3.2)(postgres@3.4.11)(typescript@6.0.3)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))(vue@3.5.46(typescript@6.0.3)))(ai@7.1.4(zod@4.6.7))(crossws@0.4.17(srvx@1.0.9))(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7))(nitro@3.0.261103-rc)(ocache@0.3.2)(typescript@6.0.3)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))(vue@3.5.46(typescript@6.0.3))':
     dependencies:
       '@standard-schema/spec': 1.1.0
       '@valibot/to-json-schema': 1.8.1(valibot@1.6.0(typescript@6.0.3))
-      '@vite-hub/forms': 0.15.0(@vite-hub/database@0.15.0(crossws@0.4.17(srvx@1.0.9))(drizzle-kit@1.0.0-rc.6(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7)))(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7))(ocache@0.3.2)(postgres@3.4.11)(typescript@6.0.3)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))(vue@3.5.46(typescript@6.0.3)))(crossws@0.4.17(srvx@1.0.9))(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7))(ocache@0.3.2)(typescript@6.0.3)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))(vue@3.5.46(typescript@6.0.3))
+      '@vite-hub/forms': 0.15.0(@vite-hub/database@https://pkg.pr.new/vite-hub/vitehub/@vite-hub/database@8f3b577(crossws@0.4.17(srvx@1.0.9))(drizzle-kit@1.0.0-rc.6(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7)))(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7))(ocache@0.3.2)(postgres@3.4.11)(typescript@6.0.3)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))(vue@3.5.46(typescript@6.0.3)))(crossws@0.4.17(srvx@1.0.9))(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7))(ocache@0.3.2)(typescript@6.0.3)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))(vue@3.5.46(typescript@6.0.3))
       '@vite-hub/runtime': 0.15.0(crossws@0.4.17(srvx@1.0.9))(ocache@0.3.2)(typescript@6.0.3)
       h3: 2.0.8(crossws@0.4.17(srvx@1.0.9))(ocache@0.3.2)
       is-mcp-ok: 0.3.2(vue@3.5.46(typescript@6.0.3))
@@ -9261,7 +9268,7 @@ snapshots:
       - typescript
       - vue
 
-  '@vite-hub/rate-limit@0.15.0(crossws@0.4.17(srvx@1.0.9))(nitro@3.0.261103-rc)(ocache@0.3.2)(typescript@6.0.3)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))':
+  '@vite-hub/rate-limit@https://pkg.pr.new/vite-hub/vitehub/@vite-hub/rate-limit@8f3b577(crossws@0.4.17(srvx@1.0.9))(nitro@3.0.261103-rc)(ocache@0.3.2)(typescript@6.0.3)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))':
     dependencies:
       '@valibot/to-json-schema': 1.8.1(valibot@1.6.0(typescript@6.0.3))
       '@vite-hub/runtime': 0.15.0(crossws@0.4.17(srvx@1.0.9))(ocache@0.3.2)(typescript@6.0.3)
@@ -9276,7 +9283,7 @@ snapshots:
       - ocache
       - typescript
 
-  '@vite-hub/realtime@0.15.0(aef6e268215cf3f05f4378c625cef818)':
+  '@vite-hub/realtime@0.15.0(ea985c09888cfc825d48d58edfb46c70)':
     dependencies:
       '@standard-schema/spec': 1.1.0
       '@tiptap/core': 3.35.0(@tiptap/pm@3.35.0)
@@ -9291,7 +9298,7 @@ snapshots:
       '@tiptap/starter-kit': 3.35.0
       '@tiptap/y-tiptap': 3.3.2(prosemirror-model@1.25.13)(prosemirror-state@1.4.4)(prosemirror-view@1.44.3)(y-protocols@1.0.7(yjs@13.6.33))(yjs@13.6.33)
       '@types/json-schema': 7.0.15
-      '@vite-hub/auth': 0.15.0(fbc29413fe5eb9d0cf3370f25f7e53f1)
+      '@vite-hub/auth': https://pkg.pr.new/vite-hub/vitehub/@vite-hub/auth@8f3b577(f1c2e37385983a0efbc91ad10b187a20)
       '@vite-hub/runtime': 0.15.0(crossws@0.4.17(srvx@1.0.9))(ocache@0.3.2)(typescript@6.0.3)
       '@vite-hub/web-container': 0.15.0(typescript@6.0.3)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))(vue@3.5.46(typescript@6.0.3))
       '@vite-hub/workspace': 0.15.0(@vite-hub/forge@0.15.0(crossws@0.4.17(srvx@1.0.9))(ocache@0.3.2)(typescript@6.0.3))(acorn@8.19.0)(ai@7.1.4(zod@4.6.7))(crossws@0.4.17(srvx@1.0.9))(drizzle-kit@1.0.0-rc.6(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7)))(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7))(esbuild@0.28.2)(nitro@3.0.261103-rc)(ocache@0.3.2)(postgres@3.4.11)(rolldown@1.4.0)(sharp@0.35.5(@types/node@26.6.12))(supports-color@10.2.2)(typescript@6.0.3)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))(vue@3.5.46(typescript@6.0.3))
@@ -9361,7 +9368,7 @@ snapshots:
       - utf-8-validate
       - webpack
 
-  '@vite-hub/realtime@https://pkg.pr.new/vite-hub/vitehub/@vite-hub/realtime@0b115720b534764c2afd9ba8e1b00f69c4bc022a(aef6e268215cf3f05f4378c625cef818)':
+  '@vite-hub/realtime@https://pkg.pr.new/vite-hub/vitehub/@vite-hub/realtime@0b115720b534764c2afd9ba8e1b00f69c4bc022a(ea985c09888cfc825d48d58edfb46c70)':
     dependencies:
       '@standard-schema/spec': 1.1.0
       '@tiptap/core': 3.35.0(@tiptap/pm@3.35.0)
@@ -9376,7 +9383,7 @@ snapshots:
       '@tiptap/starter-kit': 3.35.0
       '@tiptap/y-tiptap': 3.3.2(prosemirror-model@1.25.13)(prosemirror-state@1.4.4)(prosemirror-view@1.44.3)(y-protocols@1.0.7(yjs@13.6.33))(yjs@13.6.33)
       '@types/json-schema': 7.0.15
-      '@vite-hub/auth': 0.15.0(fbc29413fe5eb9d0cf3370f25f7e53f1)
+      '@vite-hub/auth': https://pkg.pr.new/vite-hub/vitehub/@vite-hub/auth@8f3b577(f1c2e37385983a0efbc91ad10b187a20)
       '@vite-hub/runtime': 0.15.0(crossws@0.4.17(srvx@1.0.9))(ocache@0.3.2)(typescript@6.0.3)
       '@vite-hub/web-container': 0.15.0(typescript@6.0.3)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))(vue@3.5.46(typescript@6.0.3))
       '@vite-hub/workspace': 0.15.0(@vite-hub/forge@0.15.0(crossws@0.4.17(srvx@1.0.9))(ocache@0.3.2)(typescript@6.0.3))(acorn@8.19.0)(ai@7.1.4(zod@4.6.7))(crossws@0.4.17(srvx@1.0.9))(drizzle-kit@1.0.0-rc.6(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7)))(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7))(esbuild@0.28.2)(nitro@3.0.261103-rc)(ocache@0.3.2)(postgres@3.4.11)(rolldown@1.4.0)(sharp@0.35.5(@types/node@26.6.12))(supports-color@10.2.2)(typescript@6.0.3)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))(vue@3.5.46(typescript@6.0.3))
@@ -9509,7 +9516,7 @@ snapshots:
       - crossws
       - typescript
 
-  '@vite-hub/ui@0.15.0(1e2d059e6418c37cbc1661813dc2310c)':
+  '@vite-hub/ui@0.15.0(e30a9947fe0d0f297819ca2d672b6c70)':
     dependencies:
       '@codemirror/autocomplete': 6.20.4
       '@codemirror/commands': 6.11.1
@@ -9531,7 +9538,7 @@ snapshots:
       '@types/node': 24.19.5
       '@ui-sdk/core': 0.1.0-beta.25
       '@ui-sdk/vue': 0.1.0-beta.25(@nuxt/kit@4.6.4(@nuxt/schema-nightly@5.0.0-2611241632-f471666)(confbox@0.3.2)(dotenv@16.3.1)(jiti@2.7.0)(magic-string@1.4.5)(mlly@1.8.2)(rolldown@1.4.0)(unplugin@3.7.0(esbuild@0.28.2)(rolldown@1.4.0)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))))(@nuxt/schema-nightly@5.0.0-2611241632-f471666)(@ui-sdk/core@0.1.0-beta.25)(nuxt-nightly@5.0.0-2611241632-f471666)(vue@3.5.46(typescript@6.0.3))
-      '@vite-hub/comments': 0.15.0(b1056b3aab616b1516008464b4b132d5)
+      '@vite-hub/comments': https://pkg.pr.new/vite-hub/vitehub/@vite-hub/comments@8f3b577(76e47d95f3c5decdc91311496db2c525)
       '@vite-hub/web-container': 0.15.0(typescript@6.0.3)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))(vue@3.5.46(typescript@6.0.3))
       '@xterm/addon-fit': 0.11.0
       '@xterm/xterm': 6.0.0
@@ -9637,7 +9644,7 @@ snapshots:
       '@valibot/to-json-schema': 1.8.1(valibot@1.6.0(typescript@6.0.3))
       '@vercel/nft': 1.11.22(supports-color@10.2.2)
       '@vite-hub/blob': 0.15.0(crossws@0.4.17(srvx@1.0.9))(nitro@3.0.261103-rc)(ocache@0.3.2)(sharp@0.35.5(@types/node@26.6.12))(typescript@6.0.3)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))(vue@3.5.46(typescript@6.0.3))
-      '@vite-hub/database': 0.15.0(crossws@0.4.17(srvx@1.0.9))(drizzle-kit@1.0.0-rc.6(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7)))(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7))(ocache@0.3.2)(postgres@3.4.11)(typescript@6.0.3)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))(vue@3.5.46(typescript@6.0.3))
+      '@vite-hub/database': https://pkg.pr.new/vite-hub/vitehub/@vite-hub/database@8f3b577(crossws@0.4.17(srvx@1.0.9))(drizzle-kit@1.0.0-rc.6(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7)))(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7))(ocache@0.3.2)(postgres@3.4.11)(typescript@6.0.3)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))(vue@3.5.46(typescript@6.0.3))
       '@vite-hub/markdown-template': 0.15.0(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))
       '@vite-hub/runtime': 0.15.0(crossws@0.4.17(srvx@1.0.9))(ocache@0.3.2)(typescript@6.0.3)
       '@vite-hub/sandbox': 0.15.0(acorn@8.19.0)(crossws@0.4.17(srvx@1.0.9))(esbuild@0.28.2)(ocache@0.3.2)(rolldown@1.4.0)(typescript@6.0.3)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))
@@ -12419,7 +12426,7 @@ snapshots:
       '@types/unist': 3.0.3
       vfile-message: 4.0.4
 
-  vite-hub@0.15.0(d88c4e2ea537228a68949379c146c5dc):
+  vite-hub@https://pkg.pr.new/vite-hub/vitehub/vite-hub@8f3b577(7041e8ab01ec97e28e83351e770bfc1c):
     dependencies:
       '@standard-schema/spec': 1.1.0
       '@types/json-schema': 7.0.15
@@ -12447,18 +12454,18 @@ snapshots:
       '@better-auth/drizzle-adapter': 1.7.30(@better-auth/core@1.7.30(@better-auth/utils@0.5.2)(@better-fetch/fetch@1.3.3)(better-call@1.4.6(zod@4.6.7))(jose@6.3.1)(kysely@0.29.9)(nanostores@1.5.5))(@better-auth/utils@0.5.2)(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7))
       '@better-auth/oauth-provider': 1.7.30(@better-auth/core@1.7.30(@better-auth/utils@0.5.2)(@better-fetch/fetch@1.3.3)(better-call@1.4.6(zod@4.6.7))(jose@6.3.1)(kysely@0.29.9)(nanostores@1.5.5))(@better-auth/utils@0.5.2)(@better-fetch/fetch@1.3.3)(better-auth@1.7.30(drizzle-kit@1.0.0-rc.6(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7)))(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7))(vitest@5.1.0(@types/node@26.6.12)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1)))(vue@3.5.46(typescript@6.0.3)))(better-call@1.4.6(zod@4.6.7))
       '@libsql/client': 0.18.0
-      '@vite-hub/auth': 0.15.0(fbc29413fe5eb9d0cf3370f25f7e53f1)
+      '@vite-hub/auth': https://pkg.pr.new/vite-hub/vitehub/@vite-hub/auth@8f3b577(f1c2e37385983a0efbc91ad10b187a20)
       '@vite-hub/blob': 0.15.0(crossws@0.4.17(srvx@1.0.9))(nitro@3.0.261103-rc)(ocache@0.3.2)(sharp@0.35.5(@types/node@26.6.12))(typescript@6.0.3)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))(vue@3.5.46(typescript@6.0.3))
-      '@vite-hub/comments': 0.15.0(b1056b3aab616b1516008464b4b132d5)
-      '@vite-hub/database': 0.15.0(crossws@0.4.17(srvx@1.0.9))(drizzle-kit@1.0.0-rc.6(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7)))(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7))(ocache@0.3.2)(postgres@3.4.11)(typescript@6.0.3)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))(vue@3.5.46(typescript@6.0.3))
+      '@vite-hub/comments': https://pkg.pr.new/vite-hub/vitehub/@vite-hub/comments@8f3b577(76e47d95f3c5decdc91311496db2c525)
+      '@vite-hub/database': https://pkg.pr.new/vite-hub/vitehub/@vite-hub/database@8f3b577(crossws@0.4.17(srvx@1.0.9))(drizzle-kit@1.0.0-rc.6(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7)))(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7))(ocache@0.3.2)(postgres@3.4.11)(typescript@6.0.3)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))(vue@3.5.46(typescript@6.0.3))
       '@vite-hub/forge': 0.15.0(crossws@0.4.17(srvx@1.0.9))(ocache@0.3.2)(typescript@6.0.3)
-      '@vite-hub/forms': 0.15.0(@vite-hub/database@0.15.0(crossws@0.4.17(srvx@1.0.9))(drizzle-kit@1.0.0-rc.6(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7)))(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7))(ocache@0.3.2)(postgres@3.4.11)(typescript@6.0.3)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))(vue@3.5.46(typescript@6.0.3)))(crossws@0.4.17(srvx@1.0.9))(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7))(ocache@0.3.2)(typescript@6.0.3)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))(vue@3.5.46(typescript@6.0.3))
+      '@vite-hub/forms': 0.15.0(@vite-hub/database@https://pkg.pr.new/vite-hub/vitehub/@vite-hub/database@8f3b577(crossws@0.4.17(srvx@1.0.9))(drizzle-kit@1.0.0-rc.6(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7)))(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7))(ocache@0.3.2)(postgres@3.4.11)(typescript@6.0.3)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))(vue@3.5.46(typescript@6.0.3)))(crossws@0.4.17(srvx@1.0.9))(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7))(ocache@0.3.2)(typescript@6.0.3)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))(vue@3.5.46(typescript@6.0.3))
       '@vite-hub/markdown-template': 0.15.0(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))
-      '@vite-hub/mcp': 0.15.0(@vite-hub/database@0.15.0(crossws@0.4.17(srvx@1.0.9))(drizzle-kit@1.0.0-rc.6(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7)))(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7))(ocache@0.3.2)(postgres@3.4.11)(typescript@6.0.3)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))(vue@3.5.46(typescript@6.0.3)))(ai@7.1.4(zod@4.6.7))(crossws@0.4.17(srvx@1.0.9))(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7))(nitro@3.0.261103-rc)(ocache@0.3.2)(typescript@6.0.3)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))(vue@3.5.46(typescript@6.0.3))
-      '@vite-hub/rate-limit': 0.15.0(crossws@0.4.17(srvx@1.0.9))(nitro@3.0.261103-rc)(ocache@0.3.2)(typescript@6.0.3)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))
-      '@vite-hub/realtime': https://pkg.pr.new/vite-hub/vitehub/@vite-hub/realtime@0b115720b534764c2afd9ba8e1b00f69c4bc022a(aef6e268215cf3f05f4378c625cef818)
+      '@vite-hub/mcp': 0.15.0(@vite-hub/database@https://pkg.pr.new/vite-hub/vitehub/@vite-hub/database@8f3b577(crossws@0.4.17(srvx@1.0.9))(drizzle-kit@1.0.0-rc.6(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7)))(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7))(ocache@0.3.2)(postgres@3.4.11)(typescript@6.0.3)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))(vue@3.5.46(typescript@6.0.3)))(ai@7.1.4(zod@4.6.7))(crossws@0.4.17(srvx@1.0.9))(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7))(nitro@3.0.261103-rc)(ocache@0.3.2)(typescript@6.0.3)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))(vue@3.5.46(typescript@6.0.3))
+      '@vite-hub/rate-limit': https://pkg.pr.new/vite-hub/vitehub/@vite-hub/rate-limit@8f3b577(crossws@0.4.17(srvx@1.0.9))(nitro@3.0.261103-rc)(ocache@0.3.2)(typescript@6.0.3)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))
+      '@vite-hub/realtime': https://pkg.pr.new/vite-hub/vitehub/@vite-hub/realtime@0b115720b534764c2afd9ba8e1b00f69c4bc022a(ea985c09888cfc825d48d58edfb46c70)
       '@vite-hub/sandbox': 0.15.0(acorn@8.19.0)(crossws@0.4.17(srvx@1.0.9))(esbuild@0.28.2)(ocache@0.3.2)(rolldown@1.4.0)(typescript@6.0.3)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))
-      '@vite-hub/ui': 0.15.0(1e2d059e6418c37cbc1661813dc2310c)
+      '@vite-hub/ui': 0.15.0(e30a9947fe0d0f297819ca2d672b6c70)
       '@vite-hub/web-container': 0.15.0(typescript@6.0.3)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))(vue@3.5.46(typescript@6.0.3))
       '@vite-hub/workspace': 0.15.0(@vite-hub/forge@0.15.0(crossws@0.4.17(srvx@1.0.9))(ocache@0.3.2)(typescript@6.0.3))(acorn@8.19.0)(ai@7.1.4(zod@4.6.7))(crossws@0.4.17(srvx@1.0.9))(drizzle-kit@1.0.0-rc.6(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7)))(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7))(esbuild@0.28.2)(nitro@3.0.261103-rc)(ocache@0.3.2)(postgres@3.4.11)(rolldown@1.4.0)(sharp@0.35.5(@types/node@26.6.12))(supports-color@10.2.2)(typescript@6.0.3)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))(vue@3.5.46(typescript@6.0.3))
       '@vitejs/plugin-vue': 6.1.1(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))(vue@3.5.46(typescript@6.0.3))

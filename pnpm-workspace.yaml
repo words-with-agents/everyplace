@@ -54,7 +54,7 @@ blockExoticSubdeps: false
 
 overrides:
   "@vite-hub/agent": 0.15.0
-  "@vite-hub/auth": 0.15.0
+  "@vite-hub/auth": https://pkg.pr.new/vite-hub/vitehub/@vite-hub/auth@8f3b577
   "@vite-hub/blob": 0.15.0
   "@vite-hub/browser": 0.15.0
   "@vite-hub/bundle": 0.15.0
@@ -62,10 +62,10 @@ overrides:
   "@vite-hub/cli": 0.15.0
   "@vite-hub/cms": 0.15.0
   "@vite-hub/codemods": 0.15.0
-  "@vite-hub/comments": 0.15.0
+  "@vite-hub/comments": https://pkg.pr.new/vite-hub/vitehub/@vite-hub/comments@8f3b577
   "@vite-hub/connections": 0.15.0
   "@vite-hub/content": 0.15.0
-  "@vite-hub/database": 0.15.0
+  "@vite-hub/database": https://pkg.pr.new/vite-hub/vitehub/@vite-hub/database@8f3b577
   "@vite-hub/docs": 0.15.0
   "@vite-hub/email": 0.15.0
   "@vite-hub/env": 0.15.0
@@ -79,7 +79,7 @@ overrides:
   "@vite-hub/mcp": 0.15.0
   "@vite-hub/presets": 0.15.0
   "@vite-hub/queue": 0.15.0
-  "@vite-hub/rate-limit": 0.15.0
+  "@vite-hub/rate-limit": https://pkg.pr.new/vite-hub/vitehub/@vite-hub/rate-limit@8f3b577
   "vite-hub>@vite-hub/realtime": 0.15.0
   "@vite-hub/comments>@vite-hub/realtime": 0.15.0
   "@vite-hub/runtime": 0.15.0

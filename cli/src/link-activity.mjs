@@ -6,6 +6,7 @@ import { FleetlinkError } from "fleetlink"
 import { listActions } from "./actions.mjs"
 import { hash, pairingKey, writeFile } from "./files.mjs"
 import { containsSecret } from "./redaction.mjs"
+import { linkEnabled } from "./link-policy.mjs"
 
 // What paired devices read live over `everyplace link`: usage-db sessions, open `everyplace ask` questions,
 // the fleetjobs report and automatic actions. Nothing here is uploaded. Questions live as files under <data>/link/questions.
@@ -14,9 +15,6 @@ const COLLECT_EVERY = 30_000
 const ACTION_DAYS = 30
 const PROJECT = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/
 const KEEP_CLOSED = 60 * 60_000
-export const offFile = where => join(where.data, "link", "off")
-export const linkEnabled = where => !existsSync(offFile(where))
-
 function requireLink(where) {
   if (!linkEnabled(where)) throw new FleetlinkError("link_off", "Session link is off.")
 }

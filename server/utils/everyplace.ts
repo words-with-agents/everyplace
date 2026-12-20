@@ -1,8 +1,8 @@
 import { skillActions, type SkillWriter } from "./skill-authorship.ts"
-import { agentActor, OWNER, withHistory, type Actor } from "./history.ts"
+import { agentActor, OWNER, recordHistory, withHistory, type Actor } from "./history.ts"
 import { Buffer } from "node:buffer"
 import { deviceRules } from "../../shared/model-settings.ts"
-import { and, asc, eq, exists, gt, inArray, isNull, sql, type SQL } from "drizzle-orm"
+import { and, asc, eq, exists, gt, inArray, isNull, ne, sql, type SQL } from "drizzle-orm"
 import type { SQLiteAsyncDatabase } from "drizzle-orm/sqlite-core"
 import type { InferOutput } from "valibot"
 import type { AccountEdit, AccountSelection, AgentFiles, BundlePeer, BundleTicket, MachineBody, ModelEdit, MachineTarget, TargetDefault, SyncBody, TailscaleBody, WorkspaceSettings } from "./everyplace-schemas.ts"
@@ -79,7 +79,7 @@ export interface Machine {
   tailscale: { checkedAt: number | null; peers: InferOutput<typeof TailscaleBody>["peers"] } | null
 }
 export type WorkspaceUpdate = Pick<typeof everyplaceWorkspaces.$inferSelect,
-  "id" | "name" | "importProfile" | "revision" | "agentAccess" | "agentUsageAccess" | "primaryMachineId" | "modelRules"
+  "id" | "name" | "importProfile" | "revision" | "agentAccess" | "agentUsageAccess" | "shareSessions" | "primaryMachineId" | "modelRules"
 > & {
   items: Item[] | null
   machines: Machine[]
@@ -147,7 +147,8 @@ export async function initializeWorkspaces(db: Db, userId: string) {
 }
 
 export async function createWorkspace(db: Db, userId: string, name: string) {
-  const row = { id: newId("ws_"), userId, name, createdAt: Date.now() }
+  const shareSessions = sql`coalesce((select min(share_sessions) from ${everyplaceWorkspaces} where user_id = ${userId}), 1)`
+  const row = { id: newId("ws_"), userId, name, shareSessions, createdAt: Date.now() }
   try {
     const [created] = await db.insert(everyplaceWorkspaces).values({ ...row, importProfile: name })
       .onConflictDoNothing({ target: [everyplaceWorkspaces.userId, everyplaceWorkspaces.importProfile] })
@@ -184,6 +185,7 @@ const workspaceColumns = {
   revision: everyplaceWorkspaces.revision,
   agentAccess: everyplaceWorkspaces.agentAccess,
   agentUsageAccess: everyplaceWorkspaces.agentUsageAccess,
+  shareSessions: everyplaceWorkspaces.shareSessions,
   createdAt: everyplaceWorkspaces.createdAt,
 }
 
@@ -342,6 +344,7 @@ function buildWorkspaceUpdate<T>(
     revision: workspace.revision,
     agentAccess: workspace.agentAccess,
     agentUsageAccess: workspace.agentUsageAccess,
+    shareSessions: workspace.shareSessions,
     primaryMachineId: workspace.primaryMachineId,
     modelRules: workspace.modelRules?.filter(rule => !rule.machineId || machineIds.has(rule.machineId)) ?? null,
     items,
@@ -739,11 +742,11 @@ export async function removeMachine(db: Db, userId: string, workspaceId: string,
   return { ok: true as const }
 }
 
-/** Deletes a computer and revokes its key. `tokenHash` holds the key id of a computer paired with the api-key plugin. */
+/** Deletes a computer and revokes its key. `keyId` holds the key id of a computer paired with the api-key plugin. */
 export async function deleteMachine(db: Db, where: SQL | undefined, by: Actor = OWNER) {
   const [machine] = await db.select({ id: everyplaceMachines.id, workspaceId: everyplaceMachines.workspaceId, name: everyplaceMachines.name }).from(everyplaceMachines).where(where)
   if (!machine) return
-  const [deleted] = await withHistory(db, () => db.delete(everyplaceMachines).where(where).returning({ key: everyplaceMachines.tokenHash }),
+  const [deleted] = await withHistory(db, () => db.delete(everyplaceMachines).where(where).returning({ key: everyplaceMachines.keyId }),
     { workspaceId: machine.workspaceId, type: "machine.removed", data: {}, subject: `machine:${machine.id}`, label: machine.name, machineId: machine.id }, by)
   if (deleted) await db.delete(apikey).where(eq(apikey.id, deleted.key))
   return deleted
@@ -762,7 +765,7 @@ async function registerMachine(db: Db, keys: MachineKeys, workspaceId: string, n
     id: machineId,
     workspaceId,
     name,
-    tokenHash: keyId,
+    keyId,
     lastSeen: now,
     createdAt: now,
   }), { workspaceId, type: "machine.paired", data: { skillsOnly }, subject: `machine:${machineId}`, label: name, machineId, at: now }, `machine:${machineId}`)
@@ -779,8 +782,10 @@ export async function bindDevice(db: Db, userId: string, workspaceId: string, us
   await ownWorkspace(db, userId, workspaceId)
   const codeHash = await deviceBinding(userCode)
   await db.delete(everyplacePairings).where(eq(everyplacePairings.codeHash, codeHash))
-  await withHistory(db, () => db.insert(everyplacePairings).values({ codeHash, workspaceId, skillsOnly, expiresAt: Date.now() + PAIRING_TTL_MS }),
-    { workspaceId, type: "pairing.created", data: { skillsOnly } }, OWNER)
+  const now = Date.now()
+  await withHistory(db, () => db.insert(everyplacePairings).values({ codeHash, workspaceId, skillsOnly, expiresAt: now + PAIRING_TTL_MS }),
+    { workspaceId, type: "pairing.created", data: { skillsOnly } }, OWNER,
+    () => db.delete(everyplacePairings).where(sql`rowid IN (SELECT rowid FROM ${everyplacePairings} WHERE ${everyplacePairings.usedAt} IS NOT NULL OR ${everyplacePairings.expiresAt} <= ${now} LIMIT 100)`))
 }
 
 /**
@@ -854,6 +859,24 @@ export async function teleproxyServer(db: Db, keys: MachineKeys, authorization: 
   return { machineId: row.machineId, ...(!row.skillsOnly && row.claudeFallback && { claudeFallback: row.claudeFallback }) }
 }
 
+/** The account-wide session switch: every profile of the user gets the same value, so every paired computer follows it. */
+export async function setShareSessions(db: Db, userId: string, enabled: boolean, by: Actor = OWNER) {
+  const changed = await db.update(everyplaceWorkspaces).set({ shareSessions: enabled })
+    .where(and(eq(everyplaceWorkspaces.userId, userId), ne(everyplaceWorkspaces.shareSessions, enabled)))
+    .returning({ id: everyplaceWorkspaces.id })
+  await Promise.all(changed.map(({ id }) => recordHistory(db, { workspaceId: id, type: "access.sessions.changed", data: { enabled } }, by)))
+  return { enabled }
+}
+
+/** `everyplace link on|off`: the computer token stands for its owner. */
+export async function deviceShareSessions(db: Db, keys: MachineKeys, authorization: string | null | undefined, enabled?: boolean) {
+  const [row] = await db.select({ machineId: everyplaceMachines.id, userId: everyplaceWorkspaces.userId, enabled: everyplaceWorkspaces.shareSessions }).from(everyplaceMachines)
+    .innerJoin(everyplaceWorkspaces, eq(everyplaceWorkspaces.id, everyplaceMachines.workspaceId))
+    .where(await machineWhere(keys, authorization))
+  if (!row) throw new HTTPError({ status: 401, message: "This computer was removed. Pair it again." })
+  return enabled === undefined ? { enabled: row.enabled } : setShareSessions(db, row.userId, enabled, `machine:${row.machineId}`)
+}
+
 /** One outstanding read-only check per computer. A new request supersedes any previous one. */
 export async function requestDoctor(db: Db, userId: string, workspaceId: string, machineId?: string, owned = false, by: Actor = OWNER) {
   if (!owned) await ownWorkspace(db, userId, workspaceId)
@@ -870,6 +893,7 @@ type SyncState = {
   revision: number
   importProfile: string
   skillsOnly: boolean
+  shareSessions: boolean
   modelRules?: typeof everyplaceWorkspaces.$inferSelect.modelRules
 }
 
@@ -891,6 +915,7 @@ export async function deviceSyncFromToken(db: Db, keys: MachineKeys, authorizati
     ...deviceMachineColumns,
     revision: everyplaceWorkspaces.revision,
     importProfile: everyplaceWorkspaces.importProfile,
+    shareSessions: everyplaceWorkspaces.shareSessions,
     ...(report.modelSettings && { modelRules: everyplaceWorkspaces.modelRules }),
   }).from(everyplaceMachines)
     .innerJoin(everyplaceWorkspaces, eq(everyplaceWorkspaces.id, everyplaceMachines.workspaceId))
@@ -908,6 +933,7 @@ async function readDeviceSync(db: Db, machine: DeviceMachine, report: DeviceRepo
     revision: everyplaceWorkspaces.revision,
     importProfile: everyplaceWorkspaces.importProfile,
     skillsOnly: everyplaceMachines.skillsOnly,
+    shareSessions: everyplaceWorkspaces.shareSessions,
     ...(report.modelSettings && { modelRules: everyplaceWorkspaces.modelRules }),
   }).from(everyplaceWorkspaces)
     .innerJoin(everyplaceMachines, eq(everyplaceMachines.workspaceId, everyplaceWorkspaces.id))
@@ -965,7 +991,7 @@ async function readDeviceSync(db: Db, machine: DeviceMachine, report: DeviceRepo
         .where(and(eq(everyplaceWorkspaces.id, machine.workspaceId), eq(everyplaceMachines.skillsOnly, false)))
     : []
   const response = {
-    revision, items, ...(recorded.hooks && { hooks: true }), ...(skillsOnly && { skillsOnly }),
+    revision, items, ...(recorded.hooks && { hooks: true }), ...(!workspace.shareSessions && { shareSessions: false }), ...(skillsOnly && { skillsOnly }),
     ...(machine.discoveryId && { discoveryId: machine.discoveryId }),
     ...(report.modelSettings && { modelRules: skillsOnly ? {} : deviceRules(workspace.modelRules ?? [], machine.id) }),
     ...(primary && { claudeFallback: primary.rule ?? null }),

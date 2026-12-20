@@ -1,13 +1,12 @@
-import { defaultKeyHasher } from "@better-auth/api-key"
-import { and, eq, exists, sql } from "drizzle-orm"
+import { and, eq, exists } from "drizzle-orm"
 import { HTTPError, getRouterParam, type H3Event } from "h3"
 import { useServerEnv } from "vite-hub/env"
 import type { OrganizationAction } from "../../shared/organizations.ts"
 import { organization, user } from "../databases/default/auth.ts"
-import { everyplaceItems, everyplaceWorkspaces, organizationTokens, skillGrants, skillTokens } from "../databases/default/everyplace.ts"
-import { type Db, batchQueries, etagMatches } from "./everyplace.ts"
+import { everyplaceItems, everyplaceWorkspaces, skillGrants } from "../databases/default/everyplace.ts"
+import { type Db, etagMatches } from "./everyplace.ts"
 import { EP_TOKEN, type MachineKeys } from "./machine-keys.ts"
-import { bearerToken, sha256 } from "./tokens.ts"
+import { bearerToken } from "./tokens.ts"
 import { isMember } from "./access.ts"
 import { skillRelease } from "./skill-library.ts"
 
@@ -16,45 +15,12 @@ const unauthorized = () => new HTTPError({ status: 401, message: "Use a valid sk
 type Token = { configId: string; referenceId: string; metadata: { workspaceId?: string; itemId?: string | null; itemIds?: string[] } }
 
 /** The API key of an `Authorization: Bearer ep_...` header: a CLI, skill or agent token. */
-async function verifiedToken(db: Db, keys: MachineKeys, authorization: string | null): Promise<Token> {
+async function verifiedToken(keys: MachineKeys, authorization: string | null): Promise<Token> {
   const token = bearerToken(authorization, EP_TOKEN)
   if (!token) throw unauthorized()
-  const verify = () => keys.verifyApiKey({ body: { key: token } })
-  let result = await verify()
-  // Legacy tokens are ep_ followed by two UUIDs. Never retry a rejected plugin-issued token.
-  if (!result.valid && token.length === 75) {
-    await migrateLegacyToken(db, token)
-    result = await verify()
-  }
-  const { valid, key } = result
+  const { valid, key } = await keys.verifyApiKey({ body: { key: token } })
   if (!valid || !key) throw unauthorized()
   return { configId: key.configId, referenceId: key.referenceId, metadata: (key.metadata ?? {}) as Token["metadata"] }
-}
-
-// Migrations run before the worker switches. Leave old tokens usable and revocable until the new
-// worker first sees them. The next release can migrate unused tokens and drop both legacy tables.
-async function migrateLegacyToken(db: Db, token: string) {
-  const hash = await sha256(token)
-  const keyHash = await defaultKeyHasher(token)
-  // D1 batches are atomic. Select from the live row so a racing revocation cannot recreate a key.
-  await batchQueries(db, [
-    () => db.run(sql`INSERT INTO apikey (id, config_id, name, reference_id, prefix, key, enabled,
-        rate_limit_enabled, request_count, created_at, updated_at, metadata)
-      SELECT t.id, CASE WHEN t.item_ids IS NULL THEN 'cli' ELSE 'agent' END, t.name,
-        CASE WHEN t.item_ids IS NULL THEN w.user_id ELSE t.workspace_id END,
-        'ep_', ${keyHash}, 1, 0, 0, t.created_at, t.created_at,
-        CASE WHEN t.item_ids IS NULL THEN json_object('workspaceId', t.workspace_id)
-          ELSE json_object('itemIds', json(t.item_ids)) END
-      FROM organization_tokens t JOIN workspaces w ON w.id = t.workspace_id
-      WHERE t.token_hash = ${hash}
-      UNION ALL
-      SELECT t.id, 'skill', NULL, w.user_id, 'ep_', ${keyHash}, 1, 0, 0, t.created_at, t.created_at,
-        json_object('workspaceId', t.workspace_id, 'itemId', t.item_id)
-      FROM skill_tokens t JOIN workspaces w ON w.id = t.workspace_id
-      WHERE t.token_hash = ${hash}`),
-    () => db.delete(organizationTokens).where(eq(organizationTokens.tokenHash, hash)),
-    () => db.delete(skillTokens).where(eq(skillTokens.tokenHash, hash)),
-  ])
 }
 
 /**
@@ -75,7 +41,7 @@ async function profileOwner(db: Db, token: Token, workspaceId?: string, itemId?:
 }
 
 export async function organizationCliUser(db: Db, keys: MachineKeys, authorization: string | null, workspaceId: string | undefined, input: OrganizationAction) {
-  const token = await verifiedToken(db, keys, authorization)
+  const token = await verifiedToken(keys, authorization)
   if (token.configId !== "cli") throw unauthorized()
   const person = await profileOwner(db, token, workspaceId)
   if (["cli-token", "revoke-cli", "agent-token", "revoke-agent"].includes(input.action))
@@ -103,7 +69,7 @@ async function agentSkill(db: Db, token: Token, ref: string | { slug: string; na
 
 export async function readAgentRelease(db: Db, keys: MachineKeys, authorization: string | null, ref: string | { slug: string; name: string }, version: number) {
   if (!ref || !Number.isSafeInteger(version) || version < 1) throw unauthorized()
-  return skillRelease(db, await agentSkill(db, await verifiedToken(db, keys, authorization), ref), version)
+  return skillRelease(db, await agentSkill(db, await verifiedToken(keys, authorization), ref), version)
 }
 
 async function personalToken(db: Db, token: Token) {
@@ -113,7 +79,7 @@ async function personalToken(db: Db, token: Token) {
 }
 
 export async function skillToken(db: Db, keys: MachineKeys, authorization: string | null) {
-  return personalToken(db, await verifiedToken(db, keys, authorization))
+  return personalToken(db, await verifiedToken(keys, authorization))
 }
 
 export async function authorizedSkillToken(db: Db, keys: MachineKeys, event: H3Event) {
@@ -140,7 +106,7 @@ export async function requestedRelease(db: Db, keys: MachineKeys, event: H3Event
   const itemId = getRouterParam(event, "itemId") ?? ""
   const version = Number(getRouterParam(event, "version"))
   if (!itemId || !Number.isSafeInteger(version) || version < 1) throw unauthorized()
-  const token = await verifiedToken(db, keys, event.req.headers.get("authorization"))
+  const token = await verifiedToken(keys, event.req.headers.get("authorization"))
   if (token.configId === "agent") return skillRelease(db, await agentSkill(db, token, itemId), version)
   const person = await personalToken(db, token)
   if (!isMember(person, useServerEnv(event))) throw unauthorized()

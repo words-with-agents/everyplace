@@ -28,6 +28,8 @@ everyplace connections login google_calendar --access read
 
 `login` runs `codex mcp login` without a browser and prints an address. Open it in a browser on any computer and sign in. The browser then ends on a `127.0.0.1` address that does not load on this computer. Paste that address into the hidden prompt anyway.
 
+When a server's `config.toml` entry has no OAuth client and the server offers dynamic client registration, `login` first registers Everyplace as a public client with a fixed local callback address and saves both there, so the service lists the sign-in as Everyplace instead of Codex. Later logins reuse it. If the server refuses to register, `login` stops. Entries with a client, such as Google's, are not changed.
+
 Before Codex sees it, Everyplace checks the pasted address. It must be an `http://127.0.0.1` address with the same port and path as the sign-in's redirect, the `state` of this sign-in, a `code`, and no user name or password. Anything else stops with `That address does not match this sign-in, so nothing was sent. Run the command again and paste the address from the same sign-in.` The address goes to Codex on its input, not over the network. With no input, such as Ctrl-C or Ctrl-D, it stops with `Sign-in cancelled. Nothing was sent.` An address on the right redirect with the right `state` and an `error`, as Google sends when you refuse consent, stops with `The sign-in was refused, so nothing was saved. Run the command again to retry.` Both exit non-zero.
 
 For Google, Everyplace adds `access_type=offline` and `prompt=consent` to the printed address. Without them Google issues no refresh token, and the sign-in ends when the first access token expires. Parameters Codex already set stay as they are.

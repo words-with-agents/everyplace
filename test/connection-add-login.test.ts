@@ -8,7 +8,7 @@ import { test } from "node:test"
 import { readLine } from "../cli/src/connection-setup.mjs"
 // @ts-expect-error plain JavaScript helper
 import * as harness from "./connection-setup-helper.mjs"
-const { CALENDAR_URL, CLIENT_ID, CLIENT_SECRET, sandbox } = harness as any
+const { CALENDAR_URL, CLIENT_ID, CLIENT_SECRET, authServer, sandbox } = harness as any
 
 test("add keeps what Codex wrote to config.toml while the secret prompt was open", { timeout: 30_000 }, async t => {
   const box = sandbox(t)
@@ -77,6 +77,83 @@ test("codex output never reaches the terminal when the sign-in fails", { timeout
   const result = await box.cli(["connections", "login", "google_calendar"])
   assert.equal(result.code, 1)
   assert.doesNotMatch(result.stdout + result.stderr, /rt-leaked/)
+})
+
+test("login rejects conflicting scopes before discovery", async t => {
+  const box = sandbox(t)
+  const server = await authServer(t, { register: true })
+  box.register("notes", server.origin + "/mcp", { oauth: false })
+  const result = await box.cli(["connections", "login", "notes", "--scopes", "read", "--access", "read"])
+  assert.match(result.stderr, /Use --scopes alone/)
+  assert.deepEqual(server.requests, [])
+  assert.equal(box.readToml().mcp_servers.notes.oauth, undefined)
+})
+
+test("login preserves a client added during registration", async t => {
+  const box = sandbox(t)
+  const client = '[mcp_servers.notes.oauth]\nclient_id = "other"\n'
+  const server = await authServer(t, {
+    register: true,
+    onRegister: () => writeFileSync(box.config, client, { flag: "a" }),
+  })
+  box.register("notes", server.origin + "/mcp", { oauth: false })
+  const result = await box.cli(["connections", "login", "notes"])
+  assert.equal(box.readToml().mcp_servers.notes.oauth.client_id, "other")
+  assert.match(result.stderr, /config.toml changed/)
+  assert.deepEqual(box.argvs(), [])
+})
+
+test("login registers Everyplace as the client once, and later logins reuse it", { timeout: 60_000 }, async t => {
+  const box = sandbox(t)
+  const server = await authServer(t, { register: true })
+  box.useAuthServer(server)
+  box.register("notes", server.origin + "/mcp", { oauth: false })
+  for (let round = 0; round < 2; round++) {
+    const login = box.startCli(["connections", "login", "notes"])
+    await login.waitFor(/input hidden\): /)
+    login.end()
+    await login.result()
+  }
+  assert.equal(server.registrations.length, 1)
+  const [registered] = server.registrations
+  const { oauth } = box.readToml().mcp_servers.notes
+  assert.equal(registered.client_name, "Everyplace")
+  assert.equal(registered.token_endpoint_auth_method, "none")
+  assert.match(oauth.callback_url, /^http:\/\/127\.0\.0\.1:\d+\/callback$/)
+  assert.deepEqual(registered.redirect_uris, [oauth.callback_url])
+  assert.deepEqual(oauth, { client_id: "client-1", callback_url: oauth.callback_url })
+  const authorize = new URL(box.events("login-url")[1].url).searchParams
+  assert.equal(authorize.get("client_id"), "client-1")
+  assert.equal(authorize.get("redirect_uri"), oauth.callback_url)
+})
+
+test("login keeps the client of an entry that has one, and a server without registration", { timeout: 60_000 }, async t => {
+  const box = sandbox(t)
+  const server = await authServer(t, { register: true })
+  const plain = await authServer(t)
+  box.register("kept", server.origin + "/mcp")
+  box.register("plain", plain.origin + "/mcp", { oauth: false })
+  const before = readFileSync(box.config, "utf8")
+  for (const key of ["kept", "plain"]) {
+    const login = box.startCli(["connections", "login", key])
+    await login.waitFor(/input hidden\): /)
+    login.end()
+    await login.result()
+  }
+  assert.equal(server.registrations.length, 0)
+  assert.equal(readFileSync(box.config, "utf8"), before)
+})
+
+test("login stops when the server refuses to register Everyplace", { timeout: 30_000 }, async t => {
+  const box = sandbox(t)
+  const server = await authServer(t, { register: "refuse", rootOnly: true })
+  box.register("notes", server.origin + "/mcp", { oauth: false })
+  const before = readFileSync(box.config, "utf8")
+  const result = await box.cli(["connections", "login", "notes"])
+  assert.equal(result.code, 1)
+  assert.match(result.stderr, /refused to register Everyplace for notes \(HTTP 400\)/)
+  assert.deepEqual(box.argvs(), [])
+  assert.equal(readFileSync(box.config, "utf8"), before)
 })
 
 test("the hidden prompt appears only once the terminal stops echoing", async () => {
