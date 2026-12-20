@@ -1,4 +1,5 @@
-import { chmodSync, existsSync, mkdirSync, unlinkSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, rmSync, unlinkSync } from "node:fs"
+import { writeFile } from "./files.mjs"
 import { createServer, request } from "node:http"
 import { hostname } from "node:os"
 import { join } from "node:path"
@@ -7,19 +8,20 @@ import { buildPairingLink, createPairingAuthority, filePairingStore, loadMachine
 import { loopbackRoute, tailscaleRoute } from "fleetlink/routes"
 import { createEventLog, createMachineEndpoint } from "fleetlink/stream"
 import { createSpanRecorder } from "fleetlink/trace"
-import { deliver } from "./drop-deliver.mjs"
-import { startDropFeed } from "./drop-feed.mjs"
-import { startHandler } from "./drop-start.mjs"
-import { dropMethods } from "./link-drop.mjs"
+import { activityMethods, linkEnabled, offFile } from "./link-activity.mjs"
+import { joinRoom, startConnect } from "./connect.mjs"
+import { connectDir, createHost } from "./connect-host.mjs"
+import { CONNECT_PORT, connectMethods, listenConnectPage } from "./link-connect.mjs"
 import { createSender } from "./link-send.mjs"
 import { countedLog, createSessions, poolDir, sessionMethods, sessionSources, topicScope } from "./link-sessions.mjs"
-import { managedConfig, releaseTunnels, tailscalePortTaken, tunnelRoute } from "./link-tunnel.mjs"
+import { managedConfig, ownTunnel, releaseTunnels, tailscalePortTaken, tunnelRoute } from "./link-tunnel.mjs"
 import { t3Home } from "./recovery-t3.mjs"
 
 // `everyplace link`: paired devices list this computer's agent sessions, watch one live and send it a message.
 
 const DEFAULT_PORT = 18477
 const TAILSCALE_DOWN = new Set(["tailscale_not_installed", "tailscale_logged_out", "tailscale_stopped"])
+const ALREADY_RUNNING = "everyplace link serve is already running."
 const LOCAL_ORIGIN = /^http:\/\/localhost:\d+$/
 
 /** True for an origin a page may reach the machine from: http on a localhost port, or one exact https origin. */
@@ -32,6 +34,7 @@ function pageOrigin(value) {
 
 const linkDir = where => join(where.data, "link")
 const controlSocket = where => join(linkDir(where), "control.sock")
+export { linkEnabled }
 
 /** One wide event per finished span: ids, hop, name, duration and code. Attributes stay in `trace.get`. */
 const spanEvent = logger => span => logger.info({
@@ -63,15 +66,17 @@ const answers = socketPath => callControl(socketPath, "GET", "/list").then(() =>
  * `tunnel` (`quick` or `managed`) also publishes a public listener through Cloudflare once
  * `startLink` has returned; `say` gets one line when the tunnel comes up, moves or fails.
  * `tunnelOptions` passes `probe`, `readyTimeoutMs` and `backoff` to the fleetlink tunnel route.
+ * It also reads the feed of every app this computer is connected to (Everyplace Connect), and `connectPort` serves
+ * the loopback page that connects it to one (link-connect.mjs).
  */
-export async function startLink({ where, env, siteOrigin, logger, port = DEFAULT_PORT, origins = [], tailscale = true, tailscalePort = 443, tunnel, publicPort = 0, tunnelOptions, say = () => {}, methods = sessionMethods }) {
-  if (tunnel === "managed") managedConfig(env)
+export async function startLink({ where, env, siteOrigin, logger, port = DEFAULT_PORT, origins = [], tailscale = true, tailscalePort = 443, tunnel, publicPort = 0, tunnelOptions, say = () => {}, methods = sessionMethods, connectPort }) {
+  if (tunnel === "managed" && !ownTunnel(env)) managedConfig(env)
   const dir = linkDir(where)
   const control = controlSocket(where)
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   chmodSync(dir, 0o700)
   if (existsSync(control)) {
-    if (await answers(control)) throw new Error("everyplace link serve is already running.")
+    if (await answers(control)) throw new Error(ALREADY_RUNNING)
     unlinkSync(control)
   }
 
@@ -81,7 +86,10 @@ export async function startLink({ where, env, siteOrigin, logger, port = DEFAULT
   const t3Dir = t3Home(env, where.home)
   const sender = createSender({ env, home: where.home, pool: poolDir(env, where), t3Dir, recorder, logger })
   const sessions = createSessions({ sources: sessionSources(env, where), events, recorder, logger, t3Dir, sendable: sender.describe })
-  const table = { ...methods(sessions, sender), ...dropMethods({ where, siteOrigin, logger }) }
+  const machine = hostname().slice(0, 80)
+  const state = connectDir(where)
+  const connect = startConnect({ dir: state, host: createHost({ dir: state, where, env, t3Dir, sessions, sender, logger }), logger, joinRoom, label: machine })
+  const table = { ...methods(sessions, sender), ...connectMethods({ connect, siteOrigin, logger }), ...activityMethods({ where }) }
   const published = []
   const endpoints = () => published.map(route => route.endpoint)
   const endpoint = createMachineEndpoint({
@@ -149,11 +157,12 @@ export async function startLink({ where, env, siteOrigin, logger, port = DEFAULT
     }
   }
 
-  let feed
+  let page
   let closing
   const close = () => closing ??= (async () => {
     stopTunnel.abort()
-    await feed?.stop()
+    await page?.close()
+    await connect.stop()
     await tunnelling
     await new Promise(resolve => server.close(resolve))
     for (const route of published.reverse()) await route.close()
@@ -178,15 +187,17 @@ export async function startLink({ where, env, siteOrigin, logger, port = DEFAULT
     }
     await new Promise((resolve, reject) => server.once("error", reject).listen(control, resolve))
     chmodSync(control, 0o600)
+    if (connectPort !== undefined) page = await listenConnectPage({ connect, port: connectPort, machine, logger }).catch((error) => {
+      if (error.code !== "EADDRINUSE") throw error
+      logger.warn({ dropConnect: { event: "page_port_taken" } })
+      say(`Port ${connectPort} is taken by another program, so Everyplace's page for Drop's This computer button is off, and that button would open the other program's page instead. Don't connect from it: free the port and restart serve, or connect with everyplace drop connect.`)
+    })
     if (tunnel) tunnelling = startTunnel((await endpoint.listen({ exposure: "public", host: "127.0.0.1", port: publicPort })).origin)
   } catch (error) {
     await close()
     throw error
   }
-  // Off until `everyplace drop connect` and `everyplace drop enable`. It labels this computer with the name `pair` gives it by default.
-  const wake = (event, { resolver, reuse, binding }) => deliver(event, { session: event.session, resolver, reuse, binding, where, env, t3Dir, sessions, sender })
-  feed = startDropFeed({ where, env, machine: hostname().slice(0, 80), logger, handlers: { comment: wake, "private-message": wake, decision: wake, action: wake, start: startHandler({ where, env, logger }) } })
-  return { endpoints, sessions, close }
+  return { endpoints, sessions, close, connectPort: page?.port }
 }
 
 const when = ms => new Date(ms).toISOString().replace(/\.\d+Z$/, "Z")
@@ -202,9 +213,11 @@ async function serve(values, { where, env, siteOrigin, log, logger }) {
     tailscale: !values["no-tailscale"],
     tailscalePort: values["tailscale-port"] ? Number(values["tailscale-port"]) : 443,
     tunnel: values.tunnel,
+    connectPort: values["connect-port"] ? Number(values["connect-port"]) : CONNECT_PORT,
     say: log,
   })
   log(`Serving agent sessions at ${link.endpoints().map(route => route.httpUrl).join(" and ")}. Pair a device with everyplace link pair.`)
+  if (link.connectPort) log(`Drop's Agents page connects this computer through http://127.0.0.1:${link.connectPort}/drop/connect.`)
   await new Promise(resolve => {
     process.once("SIGINT", resolve)
     process.once("SIGTERM", resolve)
@@ -220,7 +233,7 @@ export async function link(argv, { where, env, siteOrigin, log }) {
     args,
     allowPositionals: true,
     options: {
-      port: { type: "string" }, "tailscale-port": { type: "string" }, "no-tailscale": { type: "boolean" }, tunnel: { type: "string" }, origin: { type: "string", multiple: true },
+      port: { type: "string" }, "connect-port": { type: "string" }, "tailscale-port": { type: "string" }, "no-tailscale": { type: "boolean" }, tunnel: { type: "string" }, origin: { type: "string", multiple: true },
       send: { type: "boolean" }, drop: { type: "boolean" }, label: { type: "string" }, ttl: { type: "string" }, page: { type: "string" },
     },
   })
@@ -233,7 +246,13 @@ export async function link(argv, { where, env, siteOrigin, log }) {
     log(released.length ? `Released ${released.join(" and ")}.` : "There is no managed tunnel to release.")
     return 0
   }
-  if (!["pair", "list", "revoke"].includes(command)) throw new Error("Use everyplace link serve|pair|list|revoke|tunnel release.")
+  if (command === "on" || command === "off") {
+    if (command === "off") writeFile(offFile(where), "")
+    else rmSync(offFile(where), { force: true })
+    log(`Session link ${command}. Sessions are read live by paired devices and never uploaded; sync --watch ${command === "on" ? "serves" : "stops serving"} them.`)
+    return 0
+  }
+  if (!["pair", "list", "revoke"].includes(command)) throw new Error("Use everyplace link serve|on|off|pair|list|revoke|tunnel release.")
   if (!existsSync(socket)) throw new Error("everyplace link serve is not running.")
   if (command === "pair") {
     const grant = await callControl(socket, "POST", "/grant", {
@@ -241,7 +260,7 @@ export async function link(argv, { where, env, siteOrigin, log }) {
     })
     log(grant.link)
     log(`Open it on the device before ${when(grant.expiresAt)}. It works once and allows ${grant.scopes.join(" and ")}.`)
-    if (values.drop) log("drop lets the device connect this computer to a Drop site, which can then send messages to agents here. The device can also let that site start sessions without further confirmation. Give it only to a device you trust.")
+    if (values.drop) log("drop lets the device connect this computer to Drop sites and other apps, which can then send messages to agents here. The device can also let a site start sessions without further confirmation, and turn its reading off or disconnect it. Give it only to a device you trust.")
     return 0
   }
   if (command === "revoke") {
@@ -259,6 +278,41 @@ export async function link(argv, { where, env, siteOrigin, log }) {
   if (pending.length) log("Pending links")
   for (const grant of pending) log(`  ${grant.id}  ${grant.label ?? "unnamed"}  ${grant.scopes.join(",")}  expires ${when(grant.expiresAt)}`)
   return 0
+}
+
+/**
+ * What `sync --watch` runs: hosts the link endpoint in the sync process while the switch is on.
+ * A host that already runs elsewhere is skipped quietly; any other failure logs one line per message and never throws.
+ */
+export function linkHost({ where, env, siteOrigin, log, start = startLink }) {
+  const quiet = { info() {}, warn() {} }
+  let running
+  let starting
+  let lastError
+  return {
+    async tick() {
+      if (!linkEnabled(where)) {
+        const stopping = running
+        running = undefined
+        lastError = undefined
+        await stopping?.close()
+        return
+      }
+      if (running || starting) return
+      starting = start({ where, env, siteOrigin, logger: quiet })
+      try {
+        running = await starting
+        lastError = undefined
+      } catch (error) {
+        if (error.message === ALREADY_RUNNING || error.message === lastError) return
+        lastError = error.message
+        log(`Session link is off for now: ${error.message}`)
+      } finally {
+        starting = undefined
+      }
+    },
+    close: () => running?.close(),
+  }
 }
 
 async function evlogLogger() {

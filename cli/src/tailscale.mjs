@@ -3,10 +3,7 @@ import { isIP } from "node:net"
 import { createInterface } from "node:readline/promises"
 import { sshRun, standardPlaces, tailnet } from "fleethosts"
 
-function places(tool) {
-  const legacy = process.env[`LOADOUT_${tool}`] && !process.env[`EVERYPLACE_${tool}`]
-  return standardPlaces(legacy ? "loadout" : "everyplace")
-}
+const places = () => standardPlaces("everyplace")
 
 // Scoped to the reporting computer so Everyplace never gets a Tailscale node ID.
 const peerId = (token, id) => createHmac("sha256", token).update(id).digest("hex").slice(0, 32)
@@ -14,7 +11,7 @@ const address = (ips) => ips.find((ip) => isIP(ip) && !ip.includes("%"))
 const peerLabel = /^[a-z0-9][a-z0-9_ -]{0,62}(?<! )$/i
 
 export async function discoverPeers(token) {
-  const net = await tailnet(places("TAILSCALE"))
+  const net = await tailnet(places())
   if ("error" in net) return null
   const peers = new Map()
   for (const { id, host, ips, online } of net.peers) {
@@ -25,7 +22,7 @@ export async function discoverPeers(token) {
 }
 
 async function computers() {
-  const net = await tailnet(places("TAILSCALE"))
+  const net = await tailnet(places())
   if ("error" in net) throw new Error("Start Tailscale and sign in, or run everyplace pair on the other computer.")
   return net.peers.flatMap(({ id, host, ips, online }) => {
     const ip = address(ips)
@@ -34,7 +31,7 @@ async function computers() {
   })
 }
 
-export async function pairPeer({ input, output, log, skillsOnly, server, selected, token }) {
+export async function pairPeer({ input, output, log, post, skillsOnly, server, selected, token }) {
   const peers = await computers()
   if (!peers.length) throw new Error("No other computers are online. Open Tailscale on the computer you want to add and try again.")
   if (!selected) {
@@ -48,7 +45,7 @@ export async function pairPeer({ input, output, log, skillsOnly, server, selecte
     output.write(prompt)
     return (await lines.next()).value?.trim()
   }
-  let peer, code
+  let peer
   try {
     if (selected) {
       peer = peers.find(({ id }) => token && id && peerId(token, id) === selected)
@@ -60,8 +57,6 @@ export async function pairPeer({ input, output, log, skillsOnly, server, selecte
       peer = peers[Number(choice) - 1]
       if (!peer) throw new Error("Choose a computer number from the list.")
     }
-    code = await ask(`Enter the Everyplace code to pair ${peer.label}: `)
-    if (!code) return 0
   } finally {
     rl.close()
   }
@@ -71,9 +66,12 @@ export async function pairPeer({ input, output, log, skillsOnly, server, selecte
     throw new Error("That computer is no longer available. Run everyplace pair --tailscale again.")
   }
 
+  // This computer starts the request and shows the approval page; the other one claims its own token with the device code.
+  const { startDevicePair } = await import("./device-pair.mjs")
+  const { deviceCode, expiresIn } = await startDevicePair({ server, post, log, computer: peer.label })
   const cli = `npx --yes --package=${server}/everyplace.tgz everyplace`
-  const tried = await sshRun(places("SSH"), peer.ip, `${cli} pair --server ${server}${skillsOnly ? " --skills-only" : ""}`, 120_000, {
-    once: { input: code + "\n", connectTimeoutMs: 10_000 },
+  const tried = await sshRun(places(), peer.ip, `${cli} pair --device-code-stdin --server ${server}${skillsOnly ? " --skills-only" : ""}`, (expiresIn + 60) * 1000, {
+    once: { input: deviceCode + "\n", connectTimeoutMs: 10_000 },
   })
   const result = "run" in tried ? tried.run : undefined
   if (result?.timedOut) throw new Error("Pairing timed out. Check Computers in Everyplace before trying again.")
@@ -86,7 +84,7 @@ export async function pairPeer({ input, output, log, skillsOnly, server, selecte
   }
   if (result.code !== 0) {
     if (result.stderr.includes("Already paired.")) throw new Error(`${peer.label} is already paired. Run ${cli} status there to see its profile.`)
-    throw new Error("Couldn't pair. Check that the other computer has Node.js 22.20 or newer and try a fresh code.")
+    throw new Error("Couldn't pair. Check that the other computer has Node.js 22.20 or newer and try again.")
   }
   log(`Paired and synced ${peer.label}. To keep it in sync, run this there:\n${cli} sync --watch`)
   return 0

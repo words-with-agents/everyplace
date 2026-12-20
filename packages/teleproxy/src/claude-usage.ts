@@ -2,6 +2,7 @@ import { execFile } from "node:child_process"
 import { createHash } from "node:crypto"
 import { lstatSync } from "node:fs"
 import { isPrivateDirectory } from "./accounts.ts"
+import { fallbackModels } from "./claude-fallback.ts"
 import { activeQuotaWindow, claudeEnvironment, quota, replaceFile, snapshot } from "./claude-launch.mjs"
 import { claudeProfiles, type ClaudeProfile } from "./claude.ts"
 import { claudeIdle, reconcileClaudeCooldowns } from "./claude-rotation.ts"
@@ -26,7 +27,9 @@ function currentProfile(profile: ClaudeProfile, now: number): ClaudeProfile | un
 }
 
 function claude(profile: ClaudeProfile, args: string[], input: string) {
-  const env = claudeEnvironment(profile.home, { PATH: process.env.PATH, HOME: process.env.HOME })
+  // On macOS Claude Code finds its sign-in in the Keychain by user name, and without USER it reports no plan.
+  const { PATH, HOME, USER, LOGNAME } = process.env
+  const env = claudeEnvironment(profile.home, { PATH, HOME, USER, LOGNAME })
   return new Promise<string>((resolve, reject) => {
     const child = execFile("claude", [...flags, ...args], { cwd: profile.home, env, timeout: 30_000, killSignal: "SIGKILL" },
       (error, stdout) => error ? reject(new Error("Claude Code unavailable")) : resolve(stdout))
@@ -90,8 +93,15 @@ export async function pollClaude(pool: Pool, next: Map<string, number>) {
           && (!limits.session || limits.session.left > 0)
           && (!limits.week || limits.week.left > 0),
         )
-        const availableModels = Array.from(models.entries()).filter(([, limit]) => limit.left > 0).map(([modelName]) => modelName)
-        if (accountAvailable || availableModels.length)
+        const availableModels = new Set(
+          Array.from(models.entries()).filter(([, limit]) => limit.left > 0).map(([modelName]) => modelName),
+        )
+        if (accountAvailable && week) {
+          for (const family of fallbackModels) {
+            if (remaining(limits, now, family).left > 0) availableModels.add(family)
+          }
+        }
+        if (accountAvailable || availableModels.size)
           reconcileClaudeCooldowns(pool.dir, registration, {
             session: accountAvailable && !!session, week: accountAvailable && !!week, models: availableModels,
           })

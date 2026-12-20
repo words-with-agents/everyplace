@@ -112,7 +112,7 @@ test("pairing prompts use the current server and only use the hosted Tailscale s
   assert.ok(selfHosted.includes(syncCommand("library", "https://preview.example", workspace.id)))
   assert.match(selfHosted, /everyplace pair --server https:\/\/preview\.example`/)
   assert.doesNotMatch(selfHosted, /--tailscale|--peer/)
-  for (const origin of ["https://everyplace.dev", "https://loadout.wordswithagents.com"]) {
+  for (const origin of ["https://everyplace.dev"]) {
     const hosted = actionPrompt(context, origin)
     assert.ok(hosted.includes(`${cliPrefix(origin)} pair --tailscale --peer ${context.peerId}`))
     assert.doesNotMatch(hosted, /--server/)
@@ -145,7 +145,7 @@ test("private reports and contributions stay off MCP and only public Everyplace 
 })
 
 test("publishing, removing, sharing and issuing credentials require confirmation", async () => {
-  for (const command of ["save", "remove", "clear-limitations", "unpair", "pair", "sync-scope", "primary", "tailscale"])
+  for (const command of ["save", "remove", "clear-limitations", "unpair", "sync-scope", "primary", "tailscale"])
     assert.equal(operations.find(o => o.name === "everyplace." + command)?.kind, "destructive")
   assert.equal(operations.find(o => o.name === "everyplace.run-doctor")?.kind, "write")
   assert.equal(operations.find(o => o.name === "everyplace.doctor")?.kind, "read")

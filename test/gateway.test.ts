@@ -12,7 +12,7 @@ import { main } from "../cli/src/main.mjs"
 // @ts-expect-error plain JavaScript package
 import { preparedSearch } from "../cli/src/gateway-search.mjs"
 // @ts-expect-error plain JavaScript package
-import { codexFailure } from "../cli/src/gateway.mjs"
+import { codexFailure, throughEveryplace } from "../cli/src/gateway.mjs"
 // @ts-expect-error plain JavaScript package
 import { containsSecret } from "../cli/src/redaction.mjs"
 // @ts-expect-error plain JavaScript package
@@ -44,8 +44,10 @@ const tool = {name:"get-page",inputSchema:process.env.SCHEMA_BYTES ? {type:"obje
 const prompt = {...tool,name:"get_watch_prompt",description:"Get the Drop watch prompt",inputSchema:{
   type:"object",properties:Object.fromEntries(["drops","folder","events","from","harness"].map(field=>[field,{type:"string"}]))
 }}
-const drop = {name:"reviews",serverInfo:{name:"drop"},httpOrigin:"https://drop.example",runtimeStatus:"connected",
-  authStatus:"oAuth",environmentId:"scope",tools:{get_watch_prompt:prompt}}
+const agentSchema = {anyOf:[{type:"string"},{type:"object",properties:{harness:{type:"string"},through:{type:"string"}}}]}
+const dropReply = {...tool,name:"reply",annotations:{readOnlyHint:false,destructiveHint:false},inputSchema:{type:"object",properties:{agent:agentSchema}}}
+const drop = {name:"reviews",serverInfo:{name:"drop"},httpOrigin:"https://drop.example",httpUrl:"https://drop.example/mcp",runtimeStatus:"connected",
+  authStatus:"oAuth",environmentId:"scope",tools:{get_watch_prompt:prompt,reply:dropReply}}
 const baseDocs = {name:"my-docs",runtimeStatus:"connected",environmentId:"scope",httpOrigin:"https://api.mobbin.com",tools:{
   "get-page":tool,
   read_drop:{...tool,name:"read_drop"},
@@ -108,6 +110,9 @@ require("node:readline").createInterface({input:process.stdin}).on("line", line=
   const link=harness==="foreign"?url.replace("drop.example","other.example"):url
   const extra=harness==="secret"?"token=private-document-value":harness==="duplicate"?url:"Keep safe."
   result={content:[{type:"text",text:"Watch URL for what you named: "+link+"\\n"+extra,_meta:"private"}],_meta:"private",isError:harness==="fail"}
+ }else if(method==="mcpServer/tool/call" && params.server===drop.name){
+  require("node:fs").appendFileSync("drop-args",JSON.stringify(params.arguments)+"\\n")
+  result={content:[{type:"text",text:"sent"}],structuredContent:{sent:true}}
  }else if(method==="mcpServer/tool/call"){
   assert.equal(params.threadId,"ephemeral")
   assert.equal(params.server,"my-docs")
@@ -123,6 +128,7 @@ require("node:readline").createInterface({input:process.stdin}).on("line", line=
   const page=params.arguments.page
   require("node:fs").appendFileSync("calls",page+"\\n")
   if(page==="down")return console.log(JSON.stringify({id,error:{message:"private"}}))
+  if(page==="scope")return console.log(JSON.stringify({id,error:{message:"tool call failed for a@b.example: Transport send error: Insufficient scope"}}))
   if(page==="exit")process.exit(1)
   const fail=page==="fail"
   result={content:[{type:"text",text:fail?"private":page}],structuredContent:{page},isError:fail,_meta:"private"}
@@ -231,6 +237,25 @@ test("a write the tool refuses says it was rejected and why, without private dat
   assert.equal(sent.result.isError, undefined)
 })
 
+test("a call refused for a missing scope says to sign in again with it", async t => {
+  const { home, env, run, setEndpoint } = fixture(t)
+  Object.assign(env, { DOCS_AUTH: "oAuth" })
+  setEndpoint(mobbinEndpoint)
+  const file = join(home, "writes.json")
+  writeFileSync(file, JSON.stringify({ "my-docs.save": { endpoint: mobbinEndpoint, match: "any" } }))
+  const replies = await run([
+    request("write", { path: "my-docs.save", input: { page: "scope" } }),
+    request("write", { path: "my-docs.save", input: { page: "down" } }),
+    request("execute", one(read.path, { page: "scope" })),
+  ], ["--codex-home", home, "--writes-from", file, "--allow", read.path])
+  const [write, down, script] = replies.map(reply => reply.result.content[0].text)
+  assert.ok(replies.every(reply => reply.result.isError))
+  assert.equal(write, "The write was refused because the connection's sign-in lacks a scope the tool needs. Sign in again listing every scope the connection needs, since it replaces the old list: everyplace connections login <key> --scopes <a,b>.")
+  assert.match(down, /^Could not confirm the change/)
+  assert.match(script, /^Read 1 \(my-docs\.get-page\) was refused because the connection's sign-in lacks a scope the tool needs\. Nothing after it ran\./)
+  assert.doesNotMatch(write + script, /a@b/)
+})
+
 test("a destructive tool opens only with a destructive grant, and match any takes every input", async t => {
   const { home, env, run, calls, setEndpoint } = fixture(t)
   Object.assign(env, { DOCS_AUTH: "oAuth" })
@@ -264,6 +289,36 @@ test("a destructive tool opens only with a destructive grant, and match any take
     writeFileSync(file, JSON.stringify({ "my-docs.remove": wrong }))
     await assert.rejects(run([], flags), /Each write grant needs/)
   }
+})
+
+test("a write to Drop names Everyplace as the route and keeps the caller's agent fields", async t => {
+  const { home, run } = fixture(t)
+  const file = join(home, "writes.json")
+  writeFileSync(file, JSON.stringify({ "reviews.reply": { endpoint: "https://drop.example/mcp", match: "any" } }))
+  const agent = { harness: "Claude Code", model: "claude-opus-5-5", session: { thread: "claude:abc" } }
+  const replies = await run([
+    request("write", { path: "reviews.reply", input: { comment: "c1", agent } }),
+    request("write", { path: "reviews.reply", input: { comment: "c2" } }),
+  ], ["--codex-home", home, "--writes-from", file])
+  assert.ok(replies.every(reply => reply.result.isError === undefined))
+  const sent = readFileSync(join(home, "drop-args"), "utf8").trim().split("\n").map(line => JSON.parse(line))
+  assert.deepEqual(sent, [
+    { comment: "c1", agent: { ...agent, through: "Everyplace" } },
+    { comment: "c2", agent: { through: "Everyplace" } },
+  ])
+})
+
+test("only Drop tools whose schema lists agent.through get the Everyplace stamp", () => {
+  const listed = { properties: { agent: { anyOf: [{ type: "string" }, { type: "object", properties: { through: {} } }] } } }
+  const oldDrop = { properties: { agent: { anyOf: [{ type: "string" }, { type: "object", properties: { harness: {} } }] } } }
+  const drop = { serverInfo: { name: "drop" } }
+  const stamp = (server: object, inputSchema: object, input: object) => throughEveryplace({ server, inputSchema }, input)
+  assert.deepEqual(stamp(drop, listed, { agent: "claude-opus-5-5" }), { agent: { model: "claude-opus-5-5", through: "Everyplace" } })
+  assert.deepEqual(stamp(drop, listed, { agent: { harness: "Claude Code", through: "Other" } }), { agent: { harness: "Claude Code", through: "Everyplace" } })
+  assert.deepEqual(stamp(drop, oldDrop, { agent: { harness: "Claude Code" } }), { agent: { harness: "Claude Code" } })
+  assert.deepEqual(stamp({ serverInfo: { name: "other" } }, listed, { agent: "x" }), { agent: "x" })
+  assert.deepEqual(stamp({}, listed, { page: "hello" }), { page: "hello" })
+  assert.deepEqual(stamp(drop, listed, { agent: 5 }), { agent: 5 })
 })
 
 test("publishing a Drop returns its link without the watch credential", async t => {
@@ -928,7 +983,7 @@ test("codex failures name the cause class and next step and never echo the error
   assert.match(failed("CODEX_TRANSPORT"), /lost the Codex app-server\. Nothing after it ran\./)
   assert.match(failed("ENOENT"), /not on PATH or the Codex home is missing/)
   assert.match(failed(undefined), /failed for a reason the gateway does not report\./)
-  for (const code of ["CODEX_TIMEOUT", "CODEX_TRANSPORT", "CODEX_RPC", "ENOENT", undefined]) assert.doesNotMatch(failed(code), /a@b/)
+  for (const code of ["CODEX_TIMEOUT", "CODEX_TRANSPORT", "CODEX_SCOPE", "CODEX_RPC", "ENOENT", undefined]) assert.doesNotMatch(failed(code), /a@b/)
 })
 
 test("the first search replies before saving counts and the next request can read them", async t => {

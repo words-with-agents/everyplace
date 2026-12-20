@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process"
+import { execFile, spawnSync } from "node:child_process"
 import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
@@ -70,6 +70,25 @@ export function readLatestRuns(dir, since, tracked = []) {
   }
 }
 
+const RUNS = `
+  SELECT EXISTS(SELECT 1 FROM orchestration_v2_projection_threads WHERE thread_id = ? AND deleted_at IS NULL) AS found,
+    COUNT(*) AS runs, COUNT(CASE WHEN status IN ('queued', 'preparing', 'starting', 'running', 'waiting') THEN 1 END) AS active
+  FROM orchestration_v2_projection_runs WHERE thread_id = ?`
+
+/**
+ * Whether T3 has the thread, how many runs it has had and whether one is queued or running now, read
+ * from T3's database in about a millisecond. Null when the database is missing or can't be read.
+ */
+export function threadRuns(dir, id) {
+  if (!hasT3(dir)) return null
+  try {
+    const [row] = readT3(dir, RUNS, id, id)
+    return { exists: row.found === 1, runs: row.runs, busy: row.active > 0 }
+  } catch {
+    return null
+  }
+}
+
 const missingThread = (dir, thread) => hasT3(dir)
   && readT3(dir, "SELECT 1 FROM orchestration_v2_projection_threads WHERE thread_id = ? AND deleted_at IS NULL", thread).length === 0
 
@@ -85,6 +104,18 @@ export function showThread({ t3, dir, thread }) {
   } catch {
     return undefined
   }
+}
+
+/** `showThread` without blocking the event loop, for callers that poll. */
+export function showThreadLater({ t3, dir, thread }) {
+  return new Promise(done => execFile(t3, ["thread", "show", "--json", "--messages", "1", "--base-dir", dir, thread], { encoding: "utf8", timeout: 30_000 }, (error, stdout) => {
+    if (error) return done(typeof error.code === "number" && missingThread(dir, thread) ? null : undefined)
+    try {
+      done(JSON.parse(stdout).thread)
+    } catch {
+      done(undefined)
+    }
+  }))
 }
 
 /** `owner/repo` of a folder's `origin` remote. */
@@ -103,6 +134,20 @@ export function t3Projects(dir, name) {
   const found = projects.filter(project => project.id === name || project.title === name
     || (name.includes("/") && originRepo(project.root) === name))
   return found.map(project => project.id)
+}
+
+/**
+ * Titles of T3's open projects that each name one project only, so `t3Projects` finds them again. The
+ * project with the newest thread comes first.
+ */
+export function t3ProjectNames(dir) {
+  if (!hasT3(dir)) return []
+  const titles = readT3(dir, `
+    SELECT p.title FROM projection_projects p
+    LEFT JOIN orchestration_v2_projection_threads t ON t.project_id = p.project_id AND t.deleted_at IS NULL
+    WHERE p.deleted_at IS NULL AND p.archived_at IS NULL
+    GROUP BY p.project_id ORDER BY max(t.created_at) IS NULL, max(t.created_at) DESC, p.title`).map(row => row.title)
+  return titles.filter(title => titles.indexOf(title) === titles.lastIndexOf(title))
 }
 
 const T3_THREADS = `

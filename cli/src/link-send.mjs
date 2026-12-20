@@ -23,20 +23,25 @@ function checkText(text) {
   if (Buffer.byteLength(text) > MAX_TEXT_BYTES) throw refuse("text_too_long", `The text is longer than ${MAX_TEXT_BYTES} bytes.`)
 }
 
+/** The start time Linux reports for `pid` in `/proc`, or null when it can't tell. */
+function procStart(pid) {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8")
+    return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19]
+  } catch {
+    return null
+  }
+}
+
 /** Whether `pid` is still the process that started at `started`, the start time Linux reports in `/proc`. */
-function running(pid, started) {
+export function running(pid, started) {
   try {
     process.kill(pid, 0)
   } catch (error) {
     if (error.code !== "EPERM") return false
   }
   if (!existsSync("/proc/self/stat")) return true // without /proc a live pid is all there is to check
-  try {
-    const stat = readFileSync(`/proc/${pid}/stat`, "utf8")
-    return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19] === started
-  } catch {
-    return false // it exited since the signal check
-  }
+  return procStart(pid) === started
 }
 
 /**
@@ -79,7 +84,12 @@ function start(command, args, { cwd, env, text }) {
 export function createSender({ env, home, pool, t3Dir, recorder, logger, quietMs = QUIET_MS }) {
   const t3 = env.EVERYPLACE_T3 || "t3"
   const homeClaude = existsSync(join(home, ".claude")) ? realpathSync(join(home, ".claude")) : null
-  const busy = new Set()
+  // Each session with a turn this sender started: that turn's process and its end.
+  const busy = new Map()
+  const free = id => {
+    busy.get(id)?.resolve()
+    busy.delete(id)
+  }
   const children = new Set()
   const turns = new Set()
 
@@ -107,7 +117,8 @@ export function createSender({ env, home, pool, t3Dir, recorder, logger, quietMs
   function describe(session) {
     if (!session) return null
     if (session.t3) return { via: "t3" }
-    if (!session.folder || !existsSync(session.folder)) return null
+    // Everyplace only reads Antigravity conversations; it has no command here that adds a turn to one.
+    if (session.tool === "antigravity" || !session.folder || !existsSync(session.folder)) return null
     if (session.tool === "codex") return { via: "codex" }
     const resume = claudeResume(session.path)
     if (!resume) return null
@@ -134,6 +145,13 @@ export function createSender({ env, home, pool, t3Dir, recorder, logger, quietMs
     const turn = {
       following: undefined,
       receipt: receipt.promise,
+      /** Takes the transcript once `read` has it. A turn that ended first stops following at once. */
+      follow(read) {
+        read.then((following) => {
+          turn.following = following
+          if (phase === "done") following.stop()
+        }, () => turn.finish("not_found"))
+      },
       see(message) {
         if (phase === "done") return undefined
         arm()
@@ -185,7 +203,7 @@ export function createSender({ env, home, pool, t3Dir, recorder, logger, quietMs
   async function send(sessions, { id, text }, ctx, grant = {}) {
     checkText(text)
     const choose = startSpan(recorder, { parent: ctx.trace, hop: "handler", name: "send.adapter.choose" })
-    const session = sessions.entry(String(id))
+    const session = await sessions.entry(String(id))
     const how = describe(session)
     if (!how) {
       const refusal = session
@@ -201,38 +219,41 @@ export function createSender({ env, home, pool, t3Dir, recorder, logger, quietMs
       throw refusal
     }
     choose.end()
-    if (how.via !== "t3") busy.add(session.id)
+    if (how.via !== "t3") busy.set(session.id, Promise.withResolvers())
 
     const turn = trackTurn(text, ctx.trace)
     const call = startSpan(recorder, { parent: ctx.trace, hop: "handler", name: `send.adapter.${how.via}`, attributes: { via: how.via, bytes: Buffer.byteLength(text) } })
     try {
-      turn.following = await sessions.follow(session.id, turn)
       if (how.via === "t3") {
+        // T3 writes the transcript itself, so the message does not wait for a read that takes seconds on a long one.
+        turn.follow(sessions.follow(session.id, turn, { since: Date.now() - 1000 }))
         const code = await runT3(session.t3.threadId, text, ctx.signal)
         call.annotate({ exitCode: code ?? -1 })
         if (code !== 0) throw refuse("adapter_failed", "T3 Code did not take the message.")
         call.end()
         return { accepted: true, via: "t3", threadId: session.t3.threadId }
       }
+      turn.following = await sessions.follow(session.id, turn)
       const native = session.id.slice(how.via.length + 1)
       const [command, args] = how.via === "claude"
         ? [claudeResume(session.path).command, ["-p", "--resume", native, ...(grant.ownerTools ? [OWNER_TOOLS] : [])]]
         : ["codex", ["exec", "resume", "--skip-git-repo-check", native, "-"]]
       const child = await start(command, args, { cwd: session.folder, env, text })
       children.add(child)
+      Object.assign(busy.get(session.id), { pid: child.pid, started: procStart(child.pid) })
       call.annotate({ pid: child.pid })
       call.end()
       child.once("exit", async (code, signal) => {
         children.delete(child)
         await turn.following.settle()
-        busy.delete(session.id)
+        free(session.id)
         turn.finish(code === 0 ? "ok" : "handler_error")
         logger.info({ link: { event: "send_exited", via: how.via, code, signal } })
       })
       if (!ctx.waitForReceipt) return { accepted: true, via: how.via }
     } catch (error) {
       const failure = error instanceof FleetlinkError ? error : refuse("adapter_failed", `${how.via} could not start.`)
-      if (how.via !== "t3") busy.delete(session.id)
+      if (how.via !== "t3") free(session.id)
       call.end(failure.code)
       turn.finish(failure.code)
       throw failure
@@ -254,5 +275,11 @@ export function createSender({ env, home, pool, t3Dir, recorder, logger, quietMs
     for (const turn of turns) turn.finish("connection_closed")
   }
 
-  return { describe, send, close }
+  /** The turn this sender runs for the session: its process, and a promise that settles when it exits. Undefined when none runs. */
+  const current = id => {
+    const entry = busy.get(id)
+    return entry && { pid: entry.pid, started: entry.started, ended: entry.promise }
+  }
+
+  return { describe, send, turn: current, close }
 }

@@ -1,0 +1,313 @@
+// The app half: the feed a machine reads, its acks and goodbyes, and the deadlines that end every notice.
+// Web-standard Request and Response only, so it runs on Cloudflare Workers and on Node.
+import * as v from "valibot"
+import {
+  AckBodySchema,
+  ByeBodySchema,
+  CLOSED_STATUSES,
+  EVENT_KINDS,
+  FEED_PAGE,
+  FeedQuerySchema,
+  LISTEN_MS,
+  LISTENER_HEADER,
+  ListenerSchema,
+  NOTICE_STATUSES,
+  PENDING_START_STATUSES,
+  ProjectsSchema,
+  RECHECK_MS,
+  ROOM_HEADER,
+  RESEND_MS,
+  SENT_MS,
+  TURN_MS,
+  TURN_STATUSES,
+  type FeedEvent,
+  type NoticeStatus,
+  type RoomNotice,
+} from "./protocol.ts"
+import type { ConnectStore, Match, NewNotice, Notice } from "./store.ts"
+
+export { matches, memoryStore } from "./store.ts"
+export type { ConnectStore, Listener, Match, NewNotice, Notice, NoticePatch, NoticeRow } from "./store.ts"
+
+type Maybe<T> = T | Promise<T>
+
+/** A pushed connection per owner, such as a ViteHub Realtime room. */
+export interface Channel {
+  /** Tells the owner's open connections that the feed has something. */
+  notify(owner: string, notice: RoomNotice): Maybe<void>
+  /** How many connections the owner has open. */
+  connections(owner: string): Maybe<number>
+  /** The room a machine joins for the owner's notices, sent in the feed answer's room header. Null names none. */
+  room(owner: string): Maybe<string | null>
+  close(owner: string): Maybe<void>
+}
+
+/** `Context` is whatever the app's handler passes along with the request, such as its framework event. */
+export interface ConnectAppOptions<Context = void> {
+  store: ConnectStore
+  /** The owner the request is signed in as, or the Response to answer with. */
+  authenticate(request: Request, context: Context): Maybe<string | Response>
+  channel?: Channel
+  /** Whether the session a start woke replied before it ended. Such a start ends `replied`, not `ended`. */
+  answered?(notice: Notice): Maybe<boolean>
+}
+
+/** The listener id of a reader that sends none. */
+const NAMELESS = "-"
+const OPEN_STATUSES: readonly NoticeStatus[] = NOTICE_STATUSES.filter((status) => !(CLOSED_STATUSES as readonly NoticeStatus[]).includes(status))
+const KINDS_BUT_START = EVENT_KINDS.filter((kind) => kind !== "start")
+const NO_STORE = { "cache-control": "no-store" }
+
+const problem = (status: number, message: string) => Response.json({ message }, { status, headers: NO_STORE })
+const empty = (status: number) => new Response(null, { status, headers: NO_STORE })
+const randomId = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), (byte) => byte.toString(16).padStart(2, "0")).join("")
+
+const toEvent = (notice: Notice): FeedEvent => ({
+  seq: notice.seq,
+  id: notice.id,
+  kind: notice.kind,
+  dropId: notice.dropId,
+  version: notice.version,
+  ...(notice.messageId ? { messageId: notice.messageId } : {}),
+  ...(notice.questionId ? { questionId: notice.questionId } : {}),
+  ...(notice.actionId ? { actionId: notice.actionId } : {}),
+  session: notice.session,
+  ...(notice.project ? { project: notice.project } : {}),
+  createdAt: new Date(notice.createdAt).toISOString(),
+})
+
+/** The listener a request names, `NAMELESS` when it names none, or null when the header isn't a valid id. */
+function listenerOf(request: Request, given: string | undefined) {
+  if (given) return given
+  const header = request.headers.get(LISTENER_HEADER)
+  if (header === null) return NAMELESS
+  const parsed = v.safeParse(ListenerSchema, header)
+  return parsed.success ? parsed.output : null
+}
+const badListener = () => problem(400, `The ${LISTENER_HEADER} header isn't a valid listener id.`)
+
+async function body<T extends v.GenericSchema>(request: Request, schema: T) {
+  const text = await request.text()
+  try {
+    return v.safeParse(schema, text ? JSON.parse(text) : {})
+  } catch {
+    return null
+  }
+}
+
+export function createConnectApp<Context = void>({ store, authenticate, channel, answered }: ConnectAppOptions<Context>) {
+  // Reads waiting in this process, woken at once when this process adds or returns an event.
+  const waiters = new Map<string, Set<() => void>>()
+  const wake = (owner: string) => waiters.get(owner)?.forEach((done) => done())
+
+  function nap(owner: string, ms: number, signal: AbortSignal) {
+    return new Promise<boolean>((resolve) => {
+      const mine = waiters.get(owner) ?? new Set()
+      waiters.set(owner, mine)
+      const finish = (woken: boolean) => {
+        clearTimeout(timer)
+        mine.delete(woke)
+        if (!mine.size) waiters.delete(owner)
+        signal.removeEventListener("abort", slept)
+        resolve(woken)
+      }
+      const woke = () => finish(true)
+      const slept = () => finish(false)
+      const timer = setTimeout(slept, ms)
+      mine.add(woke)
+      signal.addEventListener("abort", slept)
+    })
+  }
+
+  const connections = async (owner: string) => (channel ? await channel.connections(owner) : 0)
+
+  /** First reader wins: the claim only holds a notice that is still due. */
+  async function take(owner: string, listener: string, after: number, starts: boolean) {
+    const now = Date.now()
+    const due = { status: ["sent"], takenBefore: now - RESEND_MS } satisfies Match
+    const candidates = await store.find(owner, { ...due, kinds: starts ? EVENT_KINDS : KINDS_BUT_START })
+    const ids = candidates
+      .filter((notice) => !notice.declined.includes(listener))
+      .filter((notice) => notice.takenAt != null || notice.seq > after || notice.kind === "start" || notice.declined.length)
+      .slice(0, FEED_PAGE)
+      .map((notice) => notice.id)
+    if (!ids.length) return []
+    const taken = await store.update(owner, { ...due, ids }, { takenAt: now, takenBy: listener })
+    return taken.sort((a, b) => a.seq - b.seq)
+  }
+
+  async function statusOf(owner: string, id: string) {
+    const [notice] = await store.find(owner, { ids: [id] })
+    return notice?.status
+  }
+
+  /** The listener gave the notice back. Once everyone listening has, nobody has its session. */
+  async function elsewhere(notice: Notice, listener: string): Promise<NoticeStatus> {
+    const { owner, id } = notice
+    const declined = [...notice.declined, listener]
+    const [back] = await store.update(owner, { ids: [id], status: ["sent"], takenBy: listener }, { takenAt: null, takenBy: null, declined })
+    if (!back) return notice.status
+    const now = Date.now()
+    const heard = await store.heard(owner, now)
+    const able = heard.filter((one) => notice.kind !== "start" || one.starts).map((one) => one.id)
+    const cannotStart = notice.kind === "start" ? heard.filter((one) => !one.starts).map((one) => one.id) : []
+    // A channel counts sockets without naming them: each may belong to a listener that hasn't read lately.
+    const unwilling = new Set([...declined, ...cannotStart]).size
+    if (able.every((one) => declined.includes(one)) && (await connections(owner)) <= unwilling) {
+      const [gone] = await store.update(owner, { ids: [id], status: ["sent"] }, { status: "gone", ackedAt: now })
+      if (gone) return "gone"
+    }
+    wake(owner)
+    await channel?.notify(owner, { type: "feed", id })
+    return "sent"
+  }
+
+  return {
+    /** GET: the owner's due events, waiting up to `wait` seconds for one. 204 when there is none. */
+    async feed(request: Request, context: Context): Promise<Response> {
+      const owner = await authenticate(request, context)
+      if (owner instanceof Response) return owner
+      const { searchParams } = new URL(request.url)
+      const query = v.safeParse(FeedQuerySchema, Object.fromEntries(searchParams))
+      if (!query.success) return problem(400, v.summarize(query.issues))
+      const projects = v.safeParse(ProjectsSchema, searchParams.getAll("project"))
+      if (!projects.success) return problem(400, v.summarize(projects.issues))
+      const { after, wait, id, starts } = query.output
+      const listener = listenerOf(request, id)
+      if (listener === null) return badListener()
+      const mayStart = starts !== "0"
+      const named = mayStart && projects.output.length ? { projects: projects.output } : {}
+      await store.hear(owner, { id: listener, starts: mayStart, until: Date.now() + LISTEN_MS, ...named })
+      const room = await channel?.room(owner)
+      const headers = room ? { ...NO_STORE, [ROOM_HEADER]: room } : NO_STORE
+      const until = Date.now() + wait * 1000
+      for (;;) {
+        const events = await take(owner, listener, after, mayStart)
+        if (events.length) return Response.json({ events: events.map(toEvent), cursor: Math.max(after, events.at(-1)!.seq) }, { headers })
+        const left = until - Date.now()
+        if (left <= 0 || request.signal.aborted) return new Response(null, { status: 204, headers })
+        // With a socket open, the room tells the machine about events other workers add, so only this process's wake counts.
+        const pushed = (await connections(owner)) > 0
+        const woken = await nap(owner, pushed ? left : Math.min(left, RECHECK_MS), request.signal)
+        if (pushed && !woken) return new Response(null, { status: 204, headers })
+      }
+    },
+
+    /** POST: what a machine did with a notice. Answers the status the app keeps. */
+    async ack(request: Request, context: Context): Promise<Response> {
+      const owner = await authenticate(request, context)
+      if (owner instanceof Response) return owner
+      const parsed = await body(request, AckBodySchema)
+      if (!parsed?.success) return problem(400, parsed ? v.summarize(parsed.issues) : "The body isn't JSON.")
+      const { id, status, via, session } = parsed.output
+      const [notice] = await store.find(owner, { ids: [id] })
+      if (!notice) return problem(404, "No event like that.")
+      const answer = (kept: NoticeStatus | undefined) => Response.json({ recorded: true, status: kept }, { headers: NO_STORE })
+      if (status === "elsewhere") {
+        const listener = listenerOf(request, parsed.output.listener)
+        return listener === null ? badListener() : answer(await elsewhere(notice, listener))
+      }
+      const now = Date.now()
+      const ids = [id]
+      if (status === "ended") {
+        const turn = (TURN_STATUSES as readonly NoticeStatus[]).includes(notice.status)
+        const ending = turn && notice.kind === "start" && (await answered?.(notice)) ? "replied" : "ended"
+        const [ended] = await store.update(owner, { ids, status: TURN_STATUSES }, { status: ending, ackedAt: now })
+        return answer(ended?.status ?? (await statusOf(owner, id)))
+      }
+      const pending = notice.kind === "start" ? PENDING_START_STATUSES : OPEN_STATUSES
+      if (notice.kind === "start" && status === "delivered" && !session && pending.includes(notice.status))
+        return problem(400, "A delivered start needs a session.")
+      const [recorded] = await store.update(owner, { ids, status: pending }, { status, via, session, ackedAt: now, takenBy: null })
+      return answer(recorded?.status ?? (await statusOf(owner, id)))
+    },
+
+    /** POST: the machine stops listening. */
+    async bye(request: Request, context: Context): Promise<Response> {
+      const owner = await authenticate(request, context)
+      if (owner instanceof Response) return owner
+      const parsed = await body(request, ByeBodySchema)
+      if (!parsed?.success) return problem(400, parsed ? v.summarize(parsed.issues) : "The body isn't JSON.")
+      const listener = listenerOf(request, parsed.output.id)
+      if (listener === null) return badListener()
+      await store.forget(owner, listener)
+      return empty(204)
+    },
+
+    /**
+     * Adds an event for the owner's machines and tells the owner's room. Returns null when nothing was added:
+     * the id is taken, the message already has an event, a start for the drop is pending, an untaken event for
+     * the same answer and session already waits, or with `unchangedSince` (an answer saved again unchanged) one
+     * was made since.
+     */
+    async add({ id = randomId(), ...event }: NewNotice, { unchangedSince }: { unchangedSince?: number } = {}) {
+      const { kind, dropId, version, questionId, actionId, messageId } = event
+      const subject: Match = { kinds: [kind], dropId, version, questionId, actionId }
+      const unless: Match[] = [{ ids: [id] }]
+      if (messageId) unless.push({ messageId })
+      if (kind === "start") unless.push({ kinds: ["start"], dropId, status: PENDING_START_STATUSES })
+      if (kind === "decision") unless.push({ ...subject, status: ["sent"], untaken: true, session: event.session })
+      if (unchangedSince !== undefined) unless.push({ ...subject, createdSince: unchangedSince })
+      const notice = await store.insert({ ...event, id, status: "sent", createdAt: Date.now(), declined: [] }, unless)
+      if (!notice) return null
+      wake(event.owner)
+      await channel?.notify(event.owner, { type: "feed", id: notice.id })
+      return notice
+    },
+
+    /** A machine has a socket open for the owner, or read the feed in the last 90 s. */
+    async listening(owner: string) {
+      if (await connections(owner)) return true
+      return (await store.heard(owner, Date.now())).length > 0
+    },
+
+    /** The projects the owner's listening machines that may start sessions named in their last read, without duplicates. */
+    async projects(owner: string) {
+      const heard = await store.heard(owner, Date.now())
+      return [...new Set(heard.flatMap((listener) => (listener.starts ? (listener.projects ?? []) : [])))]
+    },
+
+    /**
+     * Disconnect: forgets the owner's listeners, then closes its sockets. In that order, a machine that reads again
+     * while its socket closes keeps the listener that read records.
+     */
+    async close(owner: string) {
+      await store.forget(owner)
+      await channel?.close(owner)
+    },
+
+    /**
+     * The owner cancelled a message no session has taken yet: one still `sent`, or `queued` on a machine that
+     * still holds it. A message queued `via` T3 is T3's to deliver, so it can't be cancelled.
+     */
+    async cancel(messageId: string) {
+      const now = Date.now()
+      const sent = await store.update(null, { messageId, status: ["sent"] }, { status: "cancelled", ackedAt: now })
+      let cancelled = sent.length
+      for (const { id, via } of await store.find(null, { messageId, status: ["queued"] }))
+        if (via && via !== "t3")
+          cancelled += (await store.update(null, { ids: [id], status: ["queued"], via }, { status: "cancelled", ackedAt: now })).length
+      return cancelled > 0
+    },
+
+    /** A session replied to the message. */
+    async replied(messageId: string) {
+      const replied = await store.update(null, { messageId, status: OPEN_STATUSES }, { status: "replied", ackedAt: Date.now() })
+      return replied.length > 0
+    },
+
+    /** Ends what nobody will end: an event still sent past its deadline fails, a turn that never ended ends. */
+    async sweep(now: number) {
+      // A start can't reach `replied` through `replied(messageId)`, so ask whether its session answered first.
+      const stale = { status: TURN_STATUSES, ackedBefore: now - TURN_MS } satisfies Match
+      if (answered)
+        for (const notice of await store.find(null, { ...stale, kinds: ["start"] }))
+          if (await answered(notice)) await store.update(notice.owner, { ...stale, ids: [notice.id] }, { status: "replied", ackedAt: now })
+      const failed = await store.update(null, { status: ["sent"], createdBefore: now - SENT_MS }, { status: "failed", ackedAt: now })
+      const ended = await store.update(null, stale, { status: "ended", ackedAt: now })
+      return { failed: failed.length, ended: ended.length }
+    },
+  }
+}
+
+export type ConnectApp = ReturnType<typeof createConnectApp>

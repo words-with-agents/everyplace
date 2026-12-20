@@ -14,9 +14,13 @@ function fixture(t: TestContext) {
   const path = process.env.PATH
   mkdirSync(home, { recursive: true, mode: 0o700 })
   mkdirSync(bin)
+  const user = process.env.USER
   process.env.PATH = bin + ":" + path
+  process.env.USER = "pool-owner"
   t.after(() => {
     process.env.PATH = path
+    if (user === undefined) delete process.env.USER
+    else process.env.USER = user
     rmSync(dir, { recursive: true, force: true })
   })
   writeFileSync(join(home, "launch.mjs"), "")
@@ -27,6 +31,8 @@ const input = fs.readFileSync(0, "utf8")
 const arg = name => args[args.indexOf(name) + 1]
 if (process.cwd() !== process.env.CLAUDE_CONFIG_DIR || arg("--tools") !== "" || arg("--setting-sources") !== ""
   || !args.includes("--strict-mcp-config") || !args.includes("--no-session-persistence")) process.exit(1)
+// The macOS Keychain entry is stored under the user name.
+if (process.env.USER !== "pool-owner") process.exit(5)
 if (input === "hey") {
   if (arg("--model") !== "haiku" || arg("--max-turns") !== "1" || !fs.existsSync("../../.weekly.json")) process.exit(2)
   fs.appendFileSync("attempts", input)
@@ -98,7 +104,7 @@ test("an exhausted model bucket only blocks Claude launches requesting that mode
   await pool.tick()
   const blocked = selectClaude(dir, pool.router, { model: "claude-opus-4-6" })
   assert.equal(blocked.error, "no_capacity")
-  assert.match(blocked.message!, /^The only Claude account is out of quota for claude-opus-4-6 or cooling down\. It is back in 1 d 0 h \(.+\)\.$/)
+  assert.match(blocked.message!, /^The only Claude account is out of quota for claude-opus-4-6 or cooling down\. It is back in 1 d 0 h \(.+\)\. Sonnet, Haiku, and Fable still have quota — switch models to continue\.$/)
   assert.equal(selectClaude(dir, pool.router, { model: "sonnet" }).name, "studio")
 })
 
@@ -232,10 +238,11 @@ test("pollClaude clears stale known cooldowns when usage reports available quota
   const [profile] = claudeProfiles(dir)
   const reset = Math.floor(renews / 1000)
 
-  // Both account-wide and model-scoped known cooldowns exist.
+  // Both account-wide and model-scoped known cooldowns exist, including a stale sonnet cooldown with no dedicated bucket.
   selectClaude(dir, pool.router, { event: "limited", registration: profile.registration, reset })
   selectClaude(dir, pool.router, { event: "limited", registration: profile.registration, reset, model: "fable" })
   selectClaude(dir, pool.router, { event: "limited", registration: profile.registration, reset, model: "opus" })
+  selectClaude(dir, pool.router, { event: "limited", registration: profile.registration, reset, model: "sonnet" })
   assert.equal(selectClaude(dir, pool.router, { model: "claude-sonnet-5-5" }).error, "no_capacity")
 
   // Usage reports weekly quota available, Fable available (1% used), and Opus still exhausted (100% used).

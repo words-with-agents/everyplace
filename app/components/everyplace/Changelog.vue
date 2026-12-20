@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { releases } from "../../utils/releases"
+import TaskExample from "./TaskExample.vue"
 import UsageExample from "./UsageExample.vue"
 
 const open = defineModel<boolean>("open", { required: true })
@@ -19,7 +20,8 @@ const date = new Intl.DateTimeFormat("en", { dateStyle: "medium", timeZone: "UTC
           </p>
           <h3 class="mt-2 text-lg font-semibold tracking-tight text-balance text-highlighted">{{ release.title }}</h3>
           <p class="mt-1 text-sm leading-relaxed text-pretty text-muted">{{ release.changes[0] }}</p>
-          <UsageExample v-if="'example' in release && release.example === 'usage'" class="mt-4" />
+          <TaskExample v-if="'example' in release && release.example === 'task'" class="mt-4" />
+          <UsageExample v-else-if="'example' in release && release.example === 'usage'" class="mt-4" />
           <details v-if="release.changes.length > 1" class="mt-2 text-sm text-muted">
             <summary class="w-fit cursor-pointer py-1 font-medium hover:text-highlighted">
               {{ release.changes.length - 1 }} more {{ release.changes.length === 2 ? 'change' : 'changes' }}

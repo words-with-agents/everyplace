@@ -111,7 +111,8 @@ async function openCodexMcp(env, cwd, { overrides = [], deadline, startupWaitMs 
     const entry = pending.get(message.id)
     if (!entry) return
     pending.delete(message.id)
-    if (message.error) entry.reject(new CodexError("Codex request failed", "CODEX_RPC"))
+    // Only the cause class is kept. The error text can hold account details.
+    if (message.error) entry.reject(new CodexError("Codex request failed", /insufficient[ _]scope/i.test(message.error.message) ? "CODEX_SCOPE" : "CODEX_RPC"))
     else entry.resolve(message.result)
   })
 

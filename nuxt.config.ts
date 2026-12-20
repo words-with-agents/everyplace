@@ -3,7 +3,7 @@ import tailwindcss from "@tailwindcss/vite"
 import evlog from "evlog/nitro/v3"
 import { env } from "vite-hub/env"
 import { LINK_EMBED_ORIGINS } from "./shared/link-embed.ts"
-import { HOSTED_ORIGIN, LEGACY_HOSTED_ORIGIN, NON_BROWSER_WRITE_ROUTES } from "./shared/origin.ts"
+import { HOSTED_ORIGIN, NON_BROWSER_WRITE_ROUTES } from "./shared/origin.ts"
 import { viewPath, workspaceViews } from "./shared/workspace-routes.ts"
 
 const workspacePaths = [...workspaceViews.map(viewPath), "/dashboard"]
@@ -57,7 +57,7 @@ export default defineNuxtConfig({
       databaseId: "3c1e7cc6-0763-40f5-bae7-2121d7f4ed9d",
       migrateOnDeploy: true,
     } : {
-      connection: { url: "file:.data/loadout.db" },
+      connection: { url: "file:.data/everyplace.db" },
       migrateOnStart: { backup: true },
     },
     auth: true,
@@ -79,8 +79,8 @@ export default defineNuxtConfig({
         everyplace: {
           actionsSigningKey: env({ secret: true, source: env.source("EVERYPLACE_TELEPROXY_ACTIONS_PRIVATE_KEY"), default: "" }),
           productAdmins: env({ secret: true, source: env.source("EVERYPLACE_PRODUCT_ADMINS"), default: "" }),
-          teleproxyUsers: env({ secret: true, source: env.source(["EVERYPLACE_TELEPROXY_USERS", "LOADOUT_TELEPROXY_USERS"]), default: "" }),
-          members: env({ secret: true, source: env.source(["EVERYPLACE_MEMBERS", "LOADOUT_MEMBERS"]), default: "" }),
+          teleproxyUsers: env({ secret: true, source: env.source("EVERYPLACE_TELEPROXY_USERS"), default: "" }),
+          members: env({ secret: true, source: env.source("EVERYPLACE_MEMBERS"), default: "" }),
         },
       },
     },
@@ -101,7 +101,6 @@ export default defineNuxtConfig({
         preview_urls: false,
         routes: [
           { pattern: new URL(HOSTED_ORIGIN).hostname, custom_domain: true },
-          { pattern: new URL(LEGACY_HOSTED_ORIGIN).hostname, custom_domain: true },
         ],
       },
     },

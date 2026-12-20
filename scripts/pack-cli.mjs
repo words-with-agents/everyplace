@@ -49,6 +49,7 @@ try {
     { entry: "models.mjs", external: ["./files.mjs", "skillrc/*", "fleethosts/*"] },
     { entry: "automation.mjs", external: ["./t3-threads.mjs"] },
     { entry: "agent-files.mjs", external: ["./files.mjs", "./redaction.mjs"] },
+    { entry: "connect.mjs", external: [] },
   ]
   const packages = new Set()
   for (const { entry, external } of entries) {
@@ -85,8 +86,6 @@ try {
   const bundledDependencies = Object.keys(cli.dependencies)
   for (const name of bundledDependencies) bundle(name, "node_modules", stage)
   const offline = { ...cli, private: true, bundledDependencies }
-  // Existing global installations need the original package name to upgrade in place.
-  renameSync(pack({ ...offline, name: "loadout" }), "public/loadout.tgz")
   const packed = pack(offline)
   const bytes = readFileSync(packed)
   const digest = createHash("sha256").update(bytes).digest("hex")
