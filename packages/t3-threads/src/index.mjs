@@ -106,11 +106,11 @@ export function showThread({ t3, dir, thread }) {
   }
 }
 
-/** `showThread` without blocking the event loop, for callers that poll. */
+/** Poll without blocking on the CLI. An unreadable database leaves the thread unconfirmed until the next poll. */
 export function showThreadLater({ t3, dir, thread }) {
   return new Promise(done => execFile(t3, ["thread", "show", "--json", "--messages", "1", "--base-dir", dir, thread], { encoding: "utf8", timeout: 30_000 }, (error, stdout) => {
-    if (error) return done(typeof error.code === "number" && missingThread(dir, thread) ? null : undefined)
     try {
+      if (error) return done(typeof error.code === "number" && missingThread(dir, thread) ? null : undefined)
       done(JSON.parse(stdout).thread)
     } catch {
       done(undefined)
