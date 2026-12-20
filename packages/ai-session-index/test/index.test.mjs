@@ -8,6 +8,7 @@ import { test } from "node:test"
 import { fileURLToPath } from "node:url"
 import { sessionSearch } from "@everyplace/ai-session-index"
 import { readNew } from "@everyplace/ai-session-index/read"
+import { scanT3 } from "@everyplace/ai-session-index/sources"
 
 const timestamp = "2026-10-22T11:15:00Z"
 const encode = (...rows) => rows.map(row => JSON.stringify({ timestamp, ...row }) + "\n").join("")
@@ -206,6 +207,13 @@ test("T3 owns provider copies and only active human turns in the selected projec
     bot: { createdBy: "agent", text: "needle bot" },
     wake: { createdBy: "user", text: "needle wake", notification: true },
   })) db.prepare("INSERT INTO orchestration_v2_projection_messages VALUES(?,'mcp:t','run','user',?,1,0,?)").run(id, timestamp, JSON.stringify(input))
+  const tool = db.prepare("INSERT INTO orchestration_v2_projection_turn_items VALUES('mcp:t','run',?,?,'dynamic_tool','completed',1,?)")
+  for (let i = 0; i <= 25; i++)
+    tool.run(String(i), i, JSON.stringify({ toolName: i ? "mcp__drop__tool" + i : "unrecognized" }))
+  const prompts = []
+  scanT3(home, new Set([project]), (_, __, read) => read(prompt => prompts.push(prompt)), { search: true, dir: env.T3CODE_HOME })
+  assert.deepEqual(prompts.map(p => p.steps.length), [20, 20])
+  assert.equal(prompts[0].steps.at(-1).tool, "tool20")
   const query = { query: "needle" }
   db.exec("UPDATE orchestration_v2_projection_messages SET streaming = 1 WHERE message_id='first'")
   assert.deepEqual(search(query).matches.map(hit => hit.event), ["second"])
