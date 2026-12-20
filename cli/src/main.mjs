@@ -310,7 +310,7 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
   const res = await post(config.server, "/api/device/sync", { applied, since, ...state, agentFiles: before.agentFiles }, config.token)
   before.sent?.()
   if (setup.claudeAccounts) (await import("./teleproxy.mjs")).saveFallback(pool, res.claudeFallback)
-  if (res.accountSelection) (await import("./accounts.mjs")).saveSelection(pool, res.accountSelection)
+  if (res.accountSelection) await (await import("./accounts.mjs")).saveSelection(pool, res.accountSelection)
   if (res.hooks && hooks) await hooks()
   if (tailscale && res.discoveryId) {
     try {
@@ -335,7 +335,7 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
   const doctorFiles = doctor ? { settings, skills: (await import("./sidecars.mjs")).localSkills(where, config, "check") } : undefined
   const doctorDisk = diskPromise ? await diskPromise : undefined
   const after = res.items ? changedAgentFiles(false) : {}
-  const nextSetup = res.items || settings !== "off" ? machineSetup(store, home, env) : state.setup
+  const nextSetup = res.items || settings !== "off" ? { ...machineSetup(store, home, env), teleproxyService: setup.teleproxyService } : state.setup
   await post(config.server, "/api/device/sync", { applied: revision, since: res.revision, conflict, doctor, doctorMcp, doctorFiles, doctorDisk, ...state, modelReport, setup: nextSetup, agentFiles: after.agentFiles }, config.token)
   where.lastModelReport = digest
   after.sent?.()
@@ -477,7 +477,9 @@ export async function main(argv, { env = process.env, log = console.log, input =
     const where = paths(env)
     const [{ accounts }, { claudePool }] = await Promise.all([import("./accounts.mjs"), import("./setup.mjs")])
     const pool = claudePool(where.home, env)
-    return accounts(argv.slice(1), { pool, config: readConfig(where.config), post, log, runPool: async (args, dir) => (await import("./teleproxy-commands.mjs")).poolCommand(args, { ...env, TELEPROXY_POOL_DIR: dir }) })
+    const config = readConfig(where.config)
+    const refresh = () => syncOnce({ config, where, since: -1, applied: -1, log, env })
+    return accounts(argv.slice(1), { pool, config, post, log, refresh, runPool: async (args, dir) => (await import("./teleproxy-commands.mjs")).poolCommand(args, { ...env, TELEPROXY_POOL_DIR: dir }) })
   }
   if (argv[0] === "recovery") {
     const { recovery } = await import("./recovery.mjs")

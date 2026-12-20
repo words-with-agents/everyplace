@@ -18,8 +18,9 @@ export function readSelection(pool) {
 }
 
 /** Keeps the launchers' file the same as the pick Everyplace holds. A computer that never made a pick gets no file. */
-export function saveSelection(pool, selection) {
+export async function saveSelection(pool, selection) {
   if (!is(AccountSelection, selection)) return
+  if (selection.claude) (await import("./teleproxy-commands.mjs")).ensureClaudeLauncher(pool)
   const text = JSON.stringify(selection)
   const file = selectionFile(pool)
   const current = existsSync(file) ? readFileSync(file, "utf8") : undefined
@@ -28,7 +29,7 @@ export function saveSelection(pool, selection) {
 }
 
 /** `everyplace accounts` shows the pick. `accounts use claude <name|auto>` changes it. `login` and `logout` add or remove an account without the Teleproxy service. */
-export async function accounts(argv, { pool, config, post, log, runPool }) {
+export async function accounts(argv, { pool, config, post, log, runPool, refresh }) {
   const signedIn = poolAccounts(pool) ?? []
   if (!argv.length) {
     log(`claude: ${readSelection(pool).claude ?? "auto"}${signedIn.length ? `  (signed in: ${signedIn.join(", ")})` : ""}`)
@@ -46,8 +47,18 @@ export async function accounts(argv, { pool, config, post, log, runPool }) {
   }
   const next = choice === "auto" ? {} : { claude: choice }
   // The server keeps the pick, so the Everyplace page and this terminal show the same account.
-  if (config) await post(config.server, "/api/device/account-selection", next, config.token, "error", AbortSignal.timeout(10_000))
-  saveSelection(pool, next)
+  if (config) {
+    const select = () => post(config.server, "/api/device/account-selection", next, config.token, "error", AbortSignal.timeout(10_000))
+    try {
+      await select()
+    } catch (error) {
+      // Without a watcher the server may still have the pool from before login.
+      if (choice === "auto" || error.status !== 422) throw error
+      await refresh()
+      await select()
+    }
+  }
+  await saveSelection(pool, next)
   log(choice === "auto" ? "Claude rotates on this computer again." : `Claude uses ${choice} on new sessions.`)
   return 0
 }

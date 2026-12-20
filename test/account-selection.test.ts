@@ -49,20 +49,20 @@ test("only a valid alias is accepted, and a skills-only computer gets nothing", 
   assert.equal("accountSelection" in await sync(laptop.token, { accountSelection: true }), false)
 })
 
-test("the computer keeps the file the launchers read, and leaves it alone when nothing changed", () => {
+test("the computer keeps the file the launchers read, and leaves it alone when nothing changed", async () => {
   const pool = mkdtempSync(join(tmpdir(), "selection-"))
   try {
-    saveSelection(pool, {})
+    await saveSelection(pool, {})
     assert.equal(existsSync(join(pool, "selection.json")), false)
-    saveSelection(pool, { claude: "max-1" })
+    await saveSelection(pool, { claude: "max-1" })
     const file = join(pool, "selection.json")
     assert.equal(statSync(file).mode & 0o777, 0o600)
     const { ino } = statSync(file)
-    saveSelection(pool, { claude: "max-1" })
+    await saveSelection(pool, { claude: "max-1" })
     assert.equal(statSync(file).ino, ino)
-    saveSelection(pool, { claude: "bad alias" })
+    await saveSelection(pool, { claude: "bad alias" })
     assert.deepEqual(readSelection(pool), { claude: "max-1" })
-    saveSelection(pool, {})
+    await saveSelection(pool, {})
     assert.deepEqual(readSelection(pool), {})
     assert.equal(readFileSync(file, "utf8"), "{}")
   } finally {
@@ -74,7 +74,7 @@ test("accounts use checks the name, tells the server first, then writes the file
   const pool = mkdtempSync(join(tmpdir(), "selection-"))
   try {
     for (const alias of ["max-1", "max-2"]) {
-      mkdirSync(join(pool, "claude", alias), { recursive: true })
+      mkdirSync(join(pool, "claude", alias), { recursive: true, mode: 0o700 })
       writeFileSync(join(pool, "claude", alias, "launch.mjs"), "")
     }
     const sent: unknown[] = []
@@ -103,4 +103,33 @@ test("accounts use checks the name, tells the server first, then writes the file
   } finally {
     rmSync(pool, { recursive: true, force: true })
   }
+})
+
+test("paired login then use refreshes stale setup and upgrades the installed T3 launcher without a service", async t => {
+  const pool = mkdtempSync(join(tmpdir(), "selection-"))
+  t.after(() => rmSync(pool, { recursive: true, force: true }))
+  const home = join(pool, "claude", "studio")
+  const launcher = join(pool, "claude", "auto.mjs")
+  const { db, pair, sync } = await setup()
+  const laptop = await pair()
+  await sync(laptop.token)
+  const config = { ...laptop, server: "https://example.test" }
+  const runPool = async () => {
+    mkdirSync(home, { recursive: true, mode: 0o700 })
+    writeFileSync(join(home, "launch.mjs"), "")
+    return 0
+  }
+  const post = async (_server: string, _path: string, body: { claude: string }) =>
+    setAccountSelection(db, await machineFromToken(db, "Bearer " + laptop.token), body)
+  const refresh = () => sync(laptop.token, { setup: { ...reported, claudeAccounts: ["studio"] } })
+  const run = (action: string) => accounts([action, "claude", "studio"], { pool, config, runPool, post, refresh, log() {} })
+  await run("login")
+  writeFileSync(launcher, "throw Error('Teleproxy control socket unavailable')", { mode: 0o700 })
+  await run("use")
+  const installed = await import(launcher)
+  t.mock.method(process, "execve", (_file: string, _args?: readonly string[], env?: NodeJS.ProcessEnv) => {
+    assert.equal(env?.CLAUDE_CONFIG_DIR, home)
+    throw new Error("launch intercepted")
+  })
+  await assert.rejects(installed.runPoolClaude(pool, ["-p", "hello"], { HOME: pool }), /launch intercepted/)
 })

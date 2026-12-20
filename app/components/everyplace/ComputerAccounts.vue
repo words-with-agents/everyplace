@@ -42,7 +42,7 @@ async function choose(choice: string) {
           No Claude accounts are signed in on this computer. To add one, run <code>everyplace accounts login claude &lt;name&gt;</code> there, then pick it here after the next sync.
         </p>
       </div>
-      <UiTabs v-if="aliases.length" :model-value="picked" :items="items" :disabled="busy" @update:model-value="choose(String($event))" />
+      <UiTabs v-if="aliases.length || picked !== 'auto'" :model-value="picked" :items="items" :disabled="busy" @update:model-value="choose(String($event))" />
     </div>
     <p v-if="aliases.length && needsService" class="mt-3 text-sm text-muted">Auto needs the Teleproxy service on this computer. A fixed account works without it.</p>
   </div>
