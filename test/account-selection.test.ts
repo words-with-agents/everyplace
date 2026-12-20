@@ -4,9 +4,9 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
 import { safeParse } from "valibot"
-import { claimPairing, createPairing, createWorkspace, deviceSync, getWorkspace, machineFromToken, restrictToSkills, setAccountSelection, updateMachine } from "../server/utils/everyplace.ts"
+import { createWorkspace, deviceSync, getWorkspace, machineFromToken, restrictToSkills, setAccountSelection, updateMachine } from "../server/utils/everyplace.ts"
 import { MachineBody } from "../server/utils/everyplace-schemas.ts"
-import { testDb } from "./helpers.ts"
+import { pairComputer, testDb, testKeys } from "./helpers.ts"
 // @ts-expect-error plain JavaScript package
 import { accounts, readSelection, saveSelection } from "../cli/src/accounts.mjs"
 // @ts-expect-error plain JavaScript package
@@ -17,8 +17,8 @@ const reported = { skills: {}, routing: { claude: "default", codex: "default" },
 async function setup() {
   const db = testDb()
   const { id } = await createWorkspace(db, "owner", "Personal")
-  const pair = async () => claimPairing(db, (await createPairing(db, "owner", id)).code, "Laptop")
-  const sync = async (token: string, report: Record<string, unknown> = {}) => deviceSync(db, await machineFromToken(db, "Bearer " + token), { applied: 0, since: 0, setup: reported, ...report } as any)
+  const pair = async () => pairComputer(db, "owner", id, "Laptop")
+  const sync = async (token: string, report: Record<string, unknown> = {}) => deviceSync(db, await machineFromToken(db, testKeys(db), "Bearer " + token), { applied: 0, since: 0, setup: reported, ...report } as any)
   return { db, id, pair, sync }
 }
 
@@ -31,11 +31,11 @@ test("a computer gets its own pick on sync, without being the primary or a Telep
   await updateMachine(db, "owner", id, laptop.machineId, { accountSelection: { claude: "max-2" } })
   assert.deepEqual((await sync(laptop.token, { accountSelection: true }) as any).accountSelection, { claude: "max-2" })
   assert.equal("accountSelection" in await sync(laptop.token), false)
-  await assert.rejects(setAccountSelection(db, await machineFromToken(db, "Bearer " + laptop.token), { claude: "max-9" }), /No Claude account named max-9/)
+  await assert.rejects(setAccountSelection(db, await machineFromToken(db, testKeys(db), "Bearer " + laptop.token), { claude: "max-9" }), /No Claude account named max-9/)
   await assert.rejects(updateMachine(db, "owner", id, laptop.machineId, { accountSelection: { codex: "work" } }), /No Codex account named work/)
   await sync(laptop.token, { setup: { ...reported, codexAccounts: ["work"] } })
   await updateMachine(db, "owner", id, laptop.machineId, { accountSelection: { codex: "work" } })
-  assert.deepEqual(await setAccountSelection(db, await machineFromToken(db, "Bearer " + laptop.token), { claude: "max-1" }), { accountSelection: { claude: "max-1" } })
+  assert.deepEqual(await setAccountSelection(db, await machineFromToken(db, testKeys(db), "Bearer " + laptop.token), { claude: "max-1" }), { accountSelection: { claude: "max-1" } })
   await updateMachine(db, "owner", id, laptop.machineId, { accountSelection: { claude: "max-2" } })
   const listed = (await getWorkspace(db, "owner", id)).machines.find(m => m.id === laptop.machineId)
   assert.deepEqual(listed?.accountSelection, { claude: "max-2" })
@@ -204,7 +204,7 @@ test("paired login then use refreshes stale setup and upgrades the installed T3 
     return 0
   }
   const post = async (_server: string, _path: string, body: { claude: string }) =>
-    setAccountSelection(db, await machineFromToken(db, "Bearer " + laptop.token), body)
+    setAccountSelection(db, await machineFromToken(db, testKeys(db), "Bearer " + laptop.token), body)
   const refresh = () => sync(laptop.token, { setup: { ...reported, claudeAccounts: ["studio"] } })
   const run = (action: string) => accounts([action, "claude", "studio"], { pool, config, runPool, post, refresh, log() {} })
   await run("login")
@@ -221,7 +221,7 @@ test("paired login then use refreshes stale setup and upgrades the installed T3 
 test("Settings and device edits can clear stale pins independently", async () => {
   const { db, id, pair, sync } = await setup()
   const laptop = await pair()
-  const device = await machineFromToken(db, "Bearer " + laptop.token)
+  const device = await machineFromToken(db, testKeys(db), "Bearer " + laptop.token)
   const settings = (accountSelection: { claude?: string; codex?: string }) =>
     updateMachine(db, "owner", id, laptop.machineId, { accountSelection })
   for (const edit of [settings, (value: { claude?: string; codex?: string }) => setAccountSelection(db, device, value)]) {

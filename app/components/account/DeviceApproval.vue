@@ -1,0 +1,85 @@
+<script setup lang="ts">
+import type { ConsentWorkspace } from "~/utils/consent-access"
+
+defineProps<{ email: string }>()
+const auth = useAuthClient()
+const userCode = (useRequestURL().searchParams.get("user_code") ?? "").replace(/[^A-Za-z0-9]/g, "").toUpperCase()
+const shown = userCode.length === 8 ? `${userCode.slice(0, 4)}-${userCode.slice(4)}` : userCode
+const mounted = useMounted()
+const request = ref<"checking" | "ready" | "invalid">(userCode ? "checking" : "invalid")
+const pending = ref(false)
+const failed = ref(false)
+const finished = ref<"approved" | "denied">()
+const workspaceId = ref("")
+const skillsOnly = ref(false)
+const { data: listed } = await useFetch<{ workspaces: ConsentWorkspace[] }>("/api/workspaces/access")
+const workspaces = computed(() => listed.value?.workspaces ?? [])
+watchEffect(() => { if (!workspaceId.value) workspaceId.value = workspaces.value[0]?.id ?? "" })
+
+// Opening the code claims it for this session, so only this browser can approve or deny it.
+onMounted(async () => {
+  if (!userCode) return
+  const { data } = await auth.device({ query: { user_code: userCode } })
+  request.value = data ? "ready" : "invalid"
+})
+
+async function approve() {
+  if (pending.value || !workspaceId.value) return
+  pending.value = true
+  failed.value = false
+  try {
+    await $fetch("/api/device/approve", { method: "POST", body: { userCode, workspaceId: workspaceId.value, skillsOnly: skillsOnly.value } })
+    finished.value = "approved"
+  } catch {
+    failed.value = true
+  } finally {
+    pending.value = false
+  }
+}
+
+async function deny() {
+  if (pending.value) return
+  pending.value = true
+  failed.value = false
+  const { error } = await auth.device.deny({ userCode })
+  pending.value = false
+  if (error) failed.value = true
+  else finished.value = "denied"
+}
+</script>
+
+<template>
+  <main class="mx-auto flex min-h-dvh max-w-xl flex-col justify-center gap-4 px-5 py-8 text-sm leading-relaxed">
+    <h1 class="text-2xl font-semibold">Add a computer</h1>
+    <p v-if="request === 'invalid'" role="alert">This link is invalid or has expired. Run <code>everyplace pair</code> on the computer again.</p>
+    <p v-else-if="finished === 'approved'" role="status">Approved. The computer joins in a few seconds. Run <code>everyplace sync --watch</code> there to keep it up to date.</p>
+    <p v-else-if="finished === 'denied'" role="status">Denied. The computer was not added.</p>
+    <template v-else>
+      <p class="break-words">You’re signed in as <strong>{{ email }}</strong>. Approve only a computer you are using right now.</p>
+      <div class="rounded-lg bg-muted p-4">
+        <p class="text-xs text-muted">The computer shows this code</p>
+        <p class="font-mono text-3xl font-semibold tracking-[0.2em] tabular-nums">{{ shown }}</p>
+      </div>
+      <label v-if="workspaces.length" class="flex flex-wrap items-center justify-between gap-2">
+        <span>Add it to</span>
+        <select v-model="workspaceId" class="rounded-lg border border-default bg-default px-2 py-1.5" :disabled="pending">
+          <option v-for="workspace in workspaces" :key="workspace.id" :value="workspace.id">{{ workspace.name }}</option>
+        </select>
+      </label>
+      <p v-else class="text-muted">Set up a profile in Everyplace first, then run <code>everyplace pair</code> again.</p>
+      <label class="flex items-start gap-2">
+        <UiCheckbox v-model="skillsOnly" class="mt-0.5" :disabled="pending" />
+        <span>
+          <strong class="font-medium">Skills only</strong>
+          <span class="block text-xs text-muted">Keep MCP connections, instructions, scripts and model settings off this computer.</span>
+        </span>
+      </label>
+      <p v-if="failed" role="alert">That didn’t work. Check the code on the computer and try again.</p>
+      <div class="flex justify-end gap-2">
+        <UiButton label="Deny" variant="outline" :disabled="!mounted || pending || request !== 'ready'" @click="deny" />
+        <UiButton label="Approve" :disabled="!mounted || pending || request !== 'ready' || !workspaceId" :loading="pending" @click="approve" />
+      </div>
+    </template>
+    <a class="underline" href="/">Back to Everyplace</a>
+  </main>
+</template>
