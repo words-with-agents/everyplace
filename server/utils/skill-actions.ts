@@ -1,5 +1,5 @@
 import * as v from "valibot"
-import { isAttachmentKey } from "../../cli/src/skill-files.mjs"
+import { isAttachmentKey } from "../../shared/skill-files.ts"
 import { SKILL_NAME, MAX_BODY } from "../../shared/item-rules.ts"
 import { ItemParams, SkillTargetBody, MachineParams } from "./everyplace-schemas.ts"
 

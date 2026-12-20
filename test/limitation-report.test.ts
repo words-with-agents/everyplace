@@ -3,11 +3,14 @@ import { test } from "node:test"
 // @ts-expect-error plain ESM without types
 import { distinctLimitationRows, limitationReport, parseFeedback, summarizeLimitations, validLimitationRow } from "../cli/src/usage/limitations.mjs"
 // @ts-expect-error plain ESM without types
-import { reportTool } from "../cli/src/operations.mjs"
+import { reportTool, workflowTools } from "../cli/src/operations.mjs"
+import { reportTool as sharedReportTool, workflowTools as sharedWorkflowTools } from "../shared/mcp-tools.ts"
 
 const report = { tool_name: "drop.publish", feedback_type: "issue", summary: "Preview failed", details: "Retried" }
 
 test("report_limitation advertises and enforces the ViteHub contract before storage", async () => {
+  assert.deepEqual(sharedReportTool, reportTool)
+  assert.deepEqual(sharedWorkflowTools, workflowTools.map(({ name, title, description }: { name: string; title: string; description: string }) => ({ name, title, description })))
   assert.equal(reportTool.annotations.readOnlyHint, false)
   assert.deepEqual(reportTool.inputSchema.required, ["feedback_type", "summary"])
   assert.equal(reportTool.inputSchema.additionalProperties, false)

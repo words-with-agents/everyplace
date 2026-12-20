@@ -1,7 +1,7 @@
 import { Buffer } from "node:buffer"
 import { HTTPError } from "h3"
 import { BranchMovedError, forgeErrorStatus, repoRef } from "vite-hub/forge"
-import { validateSkillFiles, validateSkillFolder } from "../../cli/src/skill-folder.mjs"
+import { validateSkillFiles, validateSkillFolder } from "../../shared/skill-folder.ts"
 import { LIMITS, parseSource } from "../../shared/skill-import.ts"
 import { skillGithubProvider } from "./github.ts"
 import { getItem, newId, type Db } from "./everyplace.ts"
