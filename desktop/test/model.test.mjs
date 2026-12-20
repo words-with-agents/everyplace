@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { accountName, alerts, billingEvent, groups, traySummary } from "../src/model.mjs"
+import { accountNames, alerts, billingEvent, groups, traySummary } from "../src/model.mjs"
 
 const now = Date.UTC(2026, 10, 4)
 const limit = (left, minutes = 60) => ({ left, renews: now + minutes * 60_000 })
@@ -142,11 +142,11 @@ test("account names shorten common inboxes unless they collide", () => {
   const row = (email, alias) => ({ name: "shared", details: { email }, alias })
   const a = row("riley@Gmail.com")
   const b = row("riley@outlook.com")
-  assert.equal(accountName(a, [a]), "riley")
-  assert.equal(accountName(a, [a, b]), "riley@Gmail.com")
-  assert.equal(accountName(row("riley@custom.org"), []), "riley@custom.org")
-  assert.equal(accountName(row("riley@gmail.com", "Work"), []), "Work")
-  assert.equal(accountName(account, []), "One")
+  assert.deepEqual(accountNames([a]), ["riley"])
+  assert.deepEqual(accountNames([a, b]), ["riley@Gmail.com", "riley@outlook.com"])
+  assert.deepEqual(accountNames([a, row("other@gmail.com", "RILEY")]), ["riley@Gmail.com", "RILEY"])
+  assert.deepEqual(accountNames([row("riley@custom.org"), row("riley@gmail.com", "Work"), account]),
+    ["riley@custom.org", "Work", "One"])
 })
 
 test("billing dates count local calendar days separately from quota resets", () => {
