@@ -1,6 +1,7 @@
 import { createHash, createHmac, randomBytes } from "node:crypto"
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
+import { mkdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
+import { writeFile } from "./files.mjs"
 import { label } from "./usage/parse.mjs"
 
 const MAX_ROWS = 256
@@ -55,12 +56,6 @@ function load(file) {
   return { salt: randomBytes(16).toString("hex"), machines: {} }
 }
 
-function save(file, cache) {
-  const temp = `${file}.${process.pid}.tmp`
-  writeFileSync(temp, JSON.stringify(cache), { mode: 0o600 })
-  renameSync(temp, file)
-}
-
 const UPLOAD_CONCURRENCY = 5
 
 export async function shareUsage(data, machineId, summary, send, updatedAt = Date.now()) {
@@ -106,7 +101,7 @@ export async function shareUsage(data, machineId, summary, send, updatedAt = Dat
   if (authError) throw authError
   if (Object.keys(sent).length !== Object.keys(previous).length || Object.entries(sent).some(([day, hash]) => previous[day] !== hash)) {
     cache.machines[machine] = sent
-    save(file, cache)
+    writeFile(file, JSON.stringify(cache))
   }
   if (failure) throw failure
 }

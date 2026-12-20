@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto"
-import { chmodSync, existsSync, lstatSync, mkdirSync, readlinkSync, renameSync, writeFileSync } from "node:fs"
+import { closeSync, existsSync, fchmodSync, lstatSync, mkdirSync, openSync, readlinkSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { basename, dirname, join, relative, resolve, sep } from "node:path"
 import { inside } from "skillrc/io"
 
@@ -69,9 +69,18 @@ export function regularFile(store, rel) {
 export function writeFile(path, text, mode = 0o600) {
   mkdirSync(dirname(path), { recursive: true })
   const tmp = join(dirname(path), `.everyplace-${randomUUID()}`)
-  // Scripts from the server land as plain files: never executable, never run. Only a skill's own
-  // files, imported from this computer, keep the execute bits they had here.
-  writeFileSync(tmp, text, { flag: "wx", mode: 0o600 })
-  if (mode !== 0o600) chmodSync(tmp, mode)
-  renameSync(tmp, path)
+  const fd = openSync(tmp, "wx", 0o600)
+  try {
+    try {
+      writeFileSync(fd, text)
+      // Scripts from the server stay non-executable. Local files can keep their execute bits.
+      if (mode !== 0o600) fchmodSync(fd, mode)
+    } finally {
+      closeSync(fd)
+    }
+    renameSync(tmp, path)
+  } catch (error) {
+    rmSync(tmp, { force: true })
+    throw error
+  }
 }
