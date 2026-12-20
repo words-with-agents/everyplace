@@ -5,7 +5,7 @@ DROP TRIGGER `organization_library`;
 --> statement-breakpoint
 CREATE TRIGGER organization_library AFTER INSERT ON organization
 BEGIN
-  INSERT INTO loadout_workspaces (id, user_id, name, created_at)
+  INSERT INTO workspaces (id, user_id, name, created_at)
   VALUES (NEW.id, NEW.id, NEW.slug, NEW.created_at);
   INSERT INTO member (id, organization_id, user_id, role, created_at)
   SELECT 'mb_' || lower(hex(randomblob(10))), NEW.id, json_extract(NEW.metadata, '$.createdBy'), 'owner', NEW.created_at

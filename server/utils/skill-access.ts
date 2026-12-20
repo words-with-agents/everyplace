@@ -45,12 +45,12 @@ async function migrateLegacyToken(db: Db, token: string) {
         'ep_', ${keyHash}, 1, 0, 0, t.created_at, t.created_at,
         CASE WHEN t.item_ids IS NULL THEN json_object('workspaceId', t.workspace_id)
           ELSE json_object('itemIds', json(t.item_ids)) END
-      FROM organization_tokens t JOIN loadout_workspaces w ON w.id = t.workspace_id
+      FROM organization_tokens t JOIN workspaces w ON w.id = t.workspace_id
       WHERE t.token_hash = ${hash}
       UNION ALL
       SELECT t.id, 'skill', NULL, w.user_id, 'ep_', ${keyHash}, 1, 0, 0, t.created_at, t.created_at,
         json_object('workspaceId', t.workspace_id, 'itemId', t.item_id)
-      FROM skill_tokens t JOIN loadout_workspaces w ON w.id = t.workspace_id
+      FROM skill_tokens t JOIN workspaces w ON w.id = t.workspace_id
       WHERE t.token_hash = ${hash}`),
     () => db.delete(organizationTokens).where(eq(organizationTokens.tokenHash, hash)),
     () => db.delete(skillTokens).where(eq(skillTokens.tokenHash, hash)),

@@ -3,7 +3,7 @@
   "dialect": "sqlite",
   "id": "605dfd5c-ff76-4023-b868-d8b4ec79f5ae",
   "prevIds": [
-    "f1b8356d-8bc2-46fb-89a9-1ab7c688ea51"
+    "7d2d1eb0-5e96-4ba6-a393-bce9bbe06a2c"
   ],
   "ddl": [
     {
@@ -39,7 +39,7 @@
       "entityType": "tables"
     },
     {
-      "name": "loadout_items",
+      "name": "items",
       "entityType": "tables"
     },
     {
@@ -47,15 +47,15 @@
       "entityType": "tables"
     },
     {
-      "name": "loadout_machines",
+      "name": "machines",
       "entityType": "tables"
     },
     {
-      "name": "loadout_pairings",
+      "name": "pairings",
       "entityType": "tables"
     },
     {
-      "name": "loadout_usage",
+      "name": "usage_days",
       "entityType": "tables"
     },
     {
@@ -63,7 +63,7 @@
       "entityType": "tables"
     },
     {
-      "name": "loadout_workspaces",
+      "name": "workspaces",
       "entityType": "tables"
     },
     {
@@ -895,7 +895,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_items",
+      "table": "items",
       "name": "id",
       "type": "text",
       "notNull": false,
@@ -905,7 +905,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_items",
+      "table": "items",
       "name": "workspace_id",
       "type": "text",
       "notNull": true,
@@ -915,7 +915,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_items",
+      "table": "items",
       "name": "kind",
       "type": "text",
       "notNull": true,
@@ -925,7 +925,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_items",
+      "table": "items",
       "name": "name",
       "type": "text",
       "notNull": true,
@@ -935,7 +935,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_items",
+      "table": "items",
       "name": "body",
       "type": "text",
       "notNull": true,
@@ -945,7 +945,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_items",
+      "table": "items",
       "name": "files",
       "type": "text",
       "notNull": false,
@@ -955,7 +955,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_items",
+      "table": "items",
       "name": "digest",
       "type": "text",
       "notNull": false,
@@ -965,7 +965,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_items",
+      "table": "items",
       "name": "publisher",
       "type": "text",
       "notNull": false,
@@ -975,7 +975,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_items",
+      "table": "items",
       "name": "authorship",
       "type": "text",
       "notNull": false,
@@ -985,7 +985,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_items",
+      "table": "items",
       "name": "grant_id",
       "type": "text",
       "notNull": false,
@@ -995,7 +995,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_items",
+      "table": "items",
       "name": "following",
       "type": "integer",
       "notNull": true,
@@ -1005,7 +1005,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_items",
+      "table": "items",
       "name": "target_defaults",
       "type": "text",
       "notNull": false,
@@ -1015,7 +1015,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_items",
+      "table": "items",
       "name": "opt_in",
       "type": "integer",
       "notNull": true,
@@ -1025,7 +1025,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_items",
+      "table": "items",
       "name": "read_preference",
       "type": "text",
       "notNull": false,
@@ -1035,7 +1035,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_items",
+      "table": "items",
       "name": "source",
       "type": "text",
       "notNull": true,
@@ -1045,7 +1045,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_items",
+      "table": "items",
       "name": "version",
       "type": "integer",
       "notNull": true,
@@ -1055,7 +1055,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_items",
+      "table": "items",
       "name": "updated_at",
       "type": "integer",
       "notNull": true,
@@ -1105,7 +1105,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_machines",
+      "table": "machines",
       "name": "id",
       "type": "text",
       "notNull": false,
@@ -1115,7 +1115,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_machines",
+      "table": "machines",
       "name": "workspace_id",
       "type": "text",
       "notNull": true,
@@ -1125,7 +1125,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_machines",
+      "table": "machines",
       "name": "name",
       "type": "text",
       "notNull": true,
@@ -1135,7 +1135,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_machines",
+      "table": "machines",
       "name": "icon",
       "type": "text",
       "notNull": false,
@@ -1145,7 +1145,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_machines",
+      "table": "machines",
       "name": "activity_epoch",
       "type": "integer",
       "notNull": true,
@@ -1155,7 +1155,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_machines",
+      "table": "machines",
       "name": "actions_epoch",
       "type": "integer",
       "notNull": true,
@@ -1165,7 +1165,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_machines",
+      "table": "machines",
       "name": "token_hash",
       "type": "text",
       "notNull": true,
@@ -1175,7 +1175,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_machines",
+      "table": "machines",
       "name": "last_seen",
       "type": "integer",
       "notNull": true,
@@ -1185,7 +1185,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_machines",
+      "table": "machines",
       "name": "revision",
       "type": "integer",
       "notNull": true,
@@ -1195,7 +1195,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_machines",
+      "table": "machines",
       "name": "skills_only",
       "type": "integer",
       "notNull": true,
@@ -1205,7 +1205,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_machines",
+      "table": "machines",
       "name": "skill_files",
       "type": "integer",
       "notNull": true,
@@ -1215,7 +1215,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_machines",
+      "table": "machines",
       "name": "skill_targets",
       "type": "integer",
       "notNull": true,
@@ -1225,7 +1225,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_machines",
+      "table": "machines",
       "name": "connection_targets",
       "type": "integer",
       "notNull": true,
@@ -1235,7 +1235,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_machines",
+      "table": "machines",
       "name": "conflict",
       "type": "integer",
       "notNull": true,
@@ -1245,7 +1245,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_machines",
+      "table": "machines",
       "name": "disk_free",
       "type": "integer",
       "notNull": false,
@@ -1255,7 +1255,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_machines",
+      "table": "machines",
       "name": "memory_free",
       "type": "integer",
       "notNull": false,
@@ -1265,7 +1265,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_machines",
+      "table": "machines",
       "name": "doctor",
       "type": "text",
       "notNull": false,
@@ -1275,7 +1275,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_machines",
+      "table": "machines",
       "name": "claude_fallback",
       "type": "text",
       "notNull": false,
@@ -1285,7 +1285,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_machines",
+      "table": "machines",
       "name": "claude_fallback_revision",
       "type": "integer",
       "notNull": true,
@@ -1295,7 +1295,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_machines",
+      "table": "machines",
       "name": "claude_fallback_device_edits",
       "type": "integer",
       "notNull": true,
@@ -1305,7 +1305,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_machines",
+      "table": "machines",
       "name": "account_selection",
       "type": "text",
       "notNull": false,
@@ -1315,7 +1315,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_machines",
+      "table": "machines",
       "name": "proxy_endpoint",
       "type": "text",
       "notNull": false,
@@ -1325,7 +1325,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_machines",
+      "table": "machines",
       "name": "discovery_id",
       "type": "text",
       "notNull": false,
@@ -1335,7 +1335,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_machines",
+      "table": "machines",
       "name": "tailscale",
       "type": "text",
       "notNull": false,
@@ -1345,7 +1345,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_machines",
+      "table": "machines",
       "name": "jobs",
       "type": "text",
       "notNull": true,
@@ -1355,7 +1355,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_machines",
+      "table": "machines",
       "name": "model_report",
       "type": "text",
       "notNull": false,
@@ -1365,7 +1365,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_machines",
+      "table": "machines",
       "name": "agent_files",
       "type": "text",
       "notNull": false,
@@ -1375,7 +1375,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_machines",
+      "table": "machines",
       "name": "setup",
       "type": "text",
       "notNull": false,
@@ -1385,7 +1385,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_machines",
+      "table": "machines",
       "name": "created_at",
       "type": "integer",
       "notNull": true,
@@ -1395,7 +1395,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_pairings",
+      "table": "pairings",
       "name": "skills_only",
       "type": "integer",
       "notNull": true,
@@ -1405,7 +1405,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_pairings",
+      "table": "pairings",
       "name": "code_hash",
       "type": "text",
       "notNull": false,
@@ -1415,7 +1415,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_pairings",
+      "table": "pairings",
       "name": "workspace_id",
       "type": "text",
       "notNull": true,
@@ -1425,7 +1425,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_pairings",
+      "table": "pairings",
       "name": "expires_at",
       "type": "integer",
       "notNull": true,
@@ -1435,7 +1435,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_pairings",
+      "table": "pairings",
       "name": "used_at",
       "type": "integer",
       "notNull": false,
@@ -1445,7 +1445,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_usage",
+      "table": "usage_days",
       "name": "machine_id",
       "type": "text",
       "notNull": true,
@@ -1455,7 +1455,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_usage",
+      "table": "usage_days",
       "name": "day",
       "type": "text",
       "notNull": true,
@@ -1465,7 +1465,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_usage",
+      "table": "usage_days",
       "name": "updated_at",
       "type": "integer",
       "notNull": true,
@@ -1475,7 +1475,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_usage",
+      "table": "usage_days",
       "name": "rows",
       "type": "text",
       "notNull": true,
@@ -1525,7 +1525,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_workspaces",
+      "table": "workspaces",
       "name": "id",
       "type": "text",
       "notNull": false,
@@ -1535,7 +1535,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_workspaces",
+      "table": "workspaces",
       "name": "user_id",
       "type": "text",
       "notNull": true,
@@ -1545,7 +1545,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_workspaces",
+      "table": "workspaces",
       "name": "model_rules",
       "type": "text",
       "notNull": false,
@@ -1555,7 +1555,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_workspaces",
+      "table": "workspaces",
       "name": "primary_machine_id",
       "type": "text",
       "notNull": false,
@@ -1565,7 +1565,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_workspaces",
+      "table": "workspaces",
       "name": "name",
       "type": "text",
       "notNull": true,
@@ -1575,7 +1575,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_workspaces",
+      "table": "workspaces",
       "name": "logo",
       "type": "text",
       "notNull": false,
@@ -1585,7 +1585,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_workspaces",
+      "table": "workspaces",
       "name": "import_profile",
       "type": "text",
       "notNull": true,
@@ -1595,7 +1595,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_workspaces",
+      "table": "workspaces",
       "name": "revision",
       "type": "integer",
       "notNull": true,
@@ -1605,7 +1605,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_workspaces",
+      "table": "workspaces",
       "name": "agent_access",
       "type": "text",
       "notNull": true,
@@ -1615,7 +1615,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_workspaces",
+      "table": "workspaces",
       "name": "agent_usage_access",
       "type": "integer",
       "notNull": true,
@@ -1625,7 +1625,7 @@
       "entityType": "columns"
     },
     {
-      "table": "loadout_workspaces",
+      "table": "workspaces",
       "name": "created_at",
       "type": "integer",
       "notNull": true,
@@ -4801,8 +4801,8 @@
       "entityType": "indexes"
     },
     {
-      "table": "loadout_items",
-      "name": "loadout_items_name_idx",
+      "table": "items",
+      "name": "items_name_idx",
       "columns": [
         {
           "value": "workspace_id",
@@ -4837,8 +4837,8 @@
       "entityType": "indexes"
     },
     {
-      "table": "loadout_machines",
-      "name": "loadout_machines_workspace_idx",
+      "table": "machines",
+      "name": "machines_workspace_idx",
       "columns": [
         {
           "value": "workspace_id",
@@ -4851,8 +4851,8 @@
       "entityType": "indexes"
     },
     {
-      "table": "loadout_pairings",
-      "name": "loadout_pairings_workspace_idx",
+      "table": "pairings",
+      "name": "pairings_workspace_idx",
       "columns": [
         {
           "value": "workspace_id",
@@ -4865,8 +4865,8 @@
       "entityType": "indexes"
     },
     {
-      "table": "loadout_usage",
-      "name": "loadout_usage_day_idx",
+      "table": "usage_days",
+      "name": "usage_days_day_idx",
       "columns": [
         {
           "value": "day",
@@ -4893,8 +4893,8 @@
       "entityType": "indexes"
     },
     {
-      "table": "loadout_workspaces",
-      "name": "loadout_workspaces_user_name_idx",
+      "table": "workspaces",
+      "name": "workspaces_user_name_idx",
       "columns": [
         {
           "value": "user_id",
@@ -4911,8 +4911,8 @@
       "entityType": "indexes"
     },
     {
-      "table": "loadout_workspaces",
-      "name": "loadout_workspaces_user_profile_idx",
+      "table": "workspaces",
+      "name": "workspaces_user_profile_idx",
       "columns": [
         {
           "value": "user_id",
@@ -4929,8 +4929,8 @@
       "entityType": "indexes"
     },
     {
-      "table": "loadout_workspaces",
-      "name": "loadout_workspaces_primary_machine_idx",
+      "table": "workspaces",
+      "name": "workspaces_primary_machine_idx",
       "columns": [
         {
           "value": "primary_machine_id",
@@ -5683,11 +5683,11 @@
     },
     {
       "table": "computer_actions",
-      "name": "fk_computer_actions_machine_id_loadout_machines_id_fk",
+      "name": "fk_computer_actions_machine_id_machines_id_fk",
       "columns": [
         "machine_id"
       ],
-      "tableTo": "loadout_machines",
+      "tableTo": "machines",
       "columnsTo": [
         "id"
       ],
@@ -5698,11 +5698,11 @@
     },
     {
       "table": "computer_jobs",
-      "name": "fk_computer_jobs_machine_id_loadout_machines_id_fk",
+      "name": "fk_computer_jobs_machine_id_machines_id_fk",
       "columns": [
         "machine_id"
       ],
-      "tableTo": "loadout_machines",
+      "tableTo": "machines",
       "columnsTo": [
         "id"
       ],
@@ -5713,11 +5713,11 @@
     },
     {
       "table": "computer_sessions",
-      "name": "fk_computer_sessions_machine_id_loadout_machines_id_fk",
+      "name": "fk_computer_sessions_machine_id_machines_id_fk",
       "columns": [
         "machine_id"
       ],
-      "tableTo": "loadout_machines",
+      "tableTo": "machines",
       "columnsTo": [
         "id"
       ],
@@ -5728,11 +5728,11 @@
     },
     {
       "table": "connection_inventory",
-      "name": "fk_connection_inventory_workspace_id_loadout_workspaces_id_fk",
+      "name": "fk_connection_inventory_workspace_id_workspaces_id_fk",
       "columns": [
         "workspace_id"
       ],
-      "tableTo": "loadout_workspaces",
+      "tableTo": "workspaces",
       "columnsTo": [
         "id"
       ],
@@ -5758,11 +5758,11 @@
     },
     {
       "table": "direct_limitations",
-      "name": "fk_direct_limitations_workspace_id_loadout_workspaces_id_fk",
+      "name": "fk_direct_limitations_workspace_id_workspaces_id_fk",
       "columns": [
         "workspace_id"
       ],
-      "tableTo": "loadout_workspaces",
+      "tableTo": "workspaces",
       "columnsTo": [
         "id"
       ],
@@ -5772,12 +5772,12 @@
       "entityType": "fks"
     },
     {
-      "table": "loadout_items",
-      "name": "fk_loadout_items_workspace_id_loadout_workspaces_id_fk",
+      "table": "items",
+      "name": "fk_items_workspace_id_workspaces_id_fk",
       "columns": [
         "workspace_id"
       ],
-      "tableTo": "loadout_workspaces",
+      "tableTo": "workspaces",
       "columnsTo": [
         "id"
       ],
@@ -5787,8 +5787,8 @@
       "entityType": "fks"
     },
     {
-      "table": "loadout_items",
-      "name": "fk_loadout_items_grant_id_skill_grants_id_fk",
+      "table": "items",
+      "name": "fk_items_grant_id_skill_grants_id_fk",
       "columns": [
         "grant_id"
       ],
@@ -5803,11 +5803,11 @@
     },
     {
       "table": "limitation_days",
-      "name": "fk_limitation_days_machine_id_loadout_machines_id_fk",
+      "name": "fk_limitation_days_machine_id_machines_id_fk",
       "columns": [
         "machine_id"
       ],
-      "tableTo": "loadout_machines",
+      "tableTo": "machines",
       "columnsTo": [
         "id"
       ],
@@ -5817,12 +5817,12 @@
       "entityType": "fks"
     },
     {
-      "table": "loadout_machines",
-      "name": "fk_loadout_machines_workspace_id_loadout_workspaces_id_fk",
+      "table": "machines",
+      "name": "fk_machines_workspace_id_workspaces_id_fk",
       "columns": [
         "workspace_id"
       ],
-      "tableTo": "loadout_workspaces",
+      "tableTo": "workspaces",
       "columnsTo": [
         "id"
       ],
@@ -5832,12 +5832,12 @@
       "entityType": "fks"
     },
     {
-      "table": "loadout_pairings",
-      "name": "fk_loadout_pairings_workspace_id_loadout_workspaces_id_fk",
+      "table": "pairings",
+      "name": "fk_pairings_workspace_id_workspaces_id_fk",
       "columns": [
         "workspace_id"
       ],
-      "tableTo": "loadout_workspaces",
+      "tableTo": "workspaces",
       "columnsTo": [
         "id"
       ],
@@ -5847,12 +5847,12 @@
       "entityType": "fks"
     },
     {
-      "table": "loadout_usage",
-      "name": "fk_loadout_usage_machine_id_loadout_machines_id_fk",
+      "table": "usage_days",
+      "name": "fk_usage_days_machine_id_machines_id_fk",
       "columns": [
         "machine_id"
       ],
-      "tableTo": "loadout_machines",
+      "tableTo": "machines",
       "columnsTo": [
         "id"
       ],
@@ -5863,11 +5863,11 @@
     },
     {
       "table": "workflow_days",
-      "name": "fk_workflow_days_machine_id_loadout_machines_id_fk",
+      "name": "fk_workflow_days_machine_id_machines_id_fk",
       "columns": [
         "machine_id"
       ],
-      "tableTo": "loadout_machines",
+      "tableTo": "machines",
       "columnsTo": [
         "id"
       ],
@@ -5877,12 +5877,12 @@
       "entityType": "fks"
     },
     {
-      "table": "loadout_workspaces",
-      "name": "fk_loadout_workspaces_primary_machine_id_loadout_machines_id_fk",
+      "table": "workspaces",
+      "name": "fk_workspaces_primary_machine_id_machines_id_fk",
       "columns": [
         "primary_machine_id"
       ],
-      "tableTo": "loadout_machines",
+      "tableTo": "machines",
       "columnsTo": [
         "id"
       ],
@@ -6133,11 +6133,11 @@
     },
     {
       "table": "organization_tokens",
-      "name": "fk_organization_tokens_workspace_id_loadout_workspaces_id_fk",
+      "name": "fk_organization_tokens_workspace_id_workspaces_id_fk",
       "columns": [
         "workspace_id"
       ],
-      "tableTo": "loadout_workspaces",
+      "tableTo": "workspaces",
       "columnsTo": [
         "id"
       ],
@@ -6163,11 +6163,11 @@
     },
     {
       "table": "public_skills",
-      "name": "fk_public_skills_item_id_loadout_items_id_fk",
+      "name": "fk_public_skills_item_id_items_id_fk",
       "columns": [
         "item_id"
       ],
-      "tableTo": "loadout_items",
+      "tableTo": "items",
       "columnsTo": [
         "id"
       ],
@@ -6193,11 +6193,11 @@
     },
     {
       "table": "skill_activity",
-      "name": "fk_skill_activity_item_id_loadout_items_id_fk",
+      "name": "fk_skill_activity_item_id_items_id_fk",
       "columns": [
         "item_id"
       ],
-      "tableTo": "loadout_items",
+      "tableTo": "items",
       "columnsTo": [
         "id"
       ],
@@ -6208,11 +6208,11 @@
     },
     {
       "table": "skill_exclusions",
-      "name": "fk_skill_exclusions_machine_id_loadout_machines_id_fk",
+      "name": "fk_skill_exclusions_machine_id_machines_id_fk",
       "columns": [
         "machine_id"
       ],
-      "tableTo": "loadout_machines",
+      "tableTo": "machines",
       "columnsTo": [
         "id"
       ],
@@ -6223,11 +6223,11 @@
     },
     {
       "table": "skill_exclusions",
-      "name": "fk_skill_exclusions_item_id_loadout_items_id_fk",
+      "name": "fk_skill_exclusions_item_id_items_id_fk",
       "columns": [
         "item_id"
       ],
-      "tableTo": "loadout_items",
+      "tableTo": "items",
       "columnsTo": [
         "id"
       ],
@@ -6253,11 +6253,11 @@
     },
     {
       "table": "skill_grants",
-      "name": "fk_skill_grants_item_id_loadout_items_id_fk",
+      "name": "fk_skill_grants_item_id_items_id_fk",
       "columns": [
         "item_id"
       ],
-      "tableTo": "loadout_items",
+      "tableTo": "items",
       "columnsTo": [
         "id"
       ],
@@ -6268,11 +6268,11 @@
     },
     {
       "table": "skill_proposals",
-      "name": "fk_skill_proposals_item_id_loadout_items_id_fk",
+      "name": "fk_skill_proposals_item_id_items_id_fk",
       "columns": [
         "item_id"
       ],
-      "tableTo": "loadout_items",
+      "tableTo": "items",
       "columnsTo": [
         "id"
       ],
@@ -6298,11 +6298,11 @@
     },
     {
       "table": "skill_releases",
-      "name": "fk_skill_releases_item_id_loadout_items_id_fk",
+      "name": "fk_skill_releases_item_id_items_id_fk",
       "columns": [
         "item_id"
       ],
-      "tableTo": "loadout_items",
+      "tableTo": "items",
       "columnsTo": [
         "id"
       ],
@@ -6313,11 +6313,11 @@
     },
     {
       "table": "skill_tokens",
-      "name": "fk_skill_tokens_workspace_id_loadout_workspaces_id_fk",
+      "name": "fk_skill_tokens_workspace_id_workspaces_id_fk",
       "columns": [
         "workspace_id"
       ],
-      "tableTo": "loadout_workspaces",
+      "tableTo": "workspaces",
       "columnsTo": [
         "id"
       ],
@@ -6328,11 +6328,11 @@
     },
     {
       "table": "skill_tokens",
-      "name": "fk_skill_tokens_item_id_loadout_items_id_fk",
+      "name": "fk_skill_tokens_item_id_items_id_fk",
       "columns": [
         "item_id"
       ],
-      "tableTo": "loadout_items",
+      "tableTo": "items",
       "columnsTo": [
         "id"
       ],
@@ -6343,11 +6343,11 @@
     },
     {
       "table": "teleproxy_actions",
-      "name": "fk_teleproxy_actions_workspace_id_loadout_workspaces_id_fk",
+      "name": "fk_teleproxy_actions_workspace_id_workspaces_id_fk",
       "columns": [
         "workspace_id"
       ],
-      "tableTo": "loadout_workspaces",
+      "tableTo": "workspaces",
       "columnsTo": [
         "id"
       ],
@@ -6358,11 +6358,11 @@
     },
     {
       "table": "teleproxy_actions",
-      "name": "fk_teleproxy_actions_machine_id_loadout_machines_id_fk",
+      "name": "fk_teleproxy_actions_machine_id_machines_id_fk",
       "columns": [
         "machine_id"
       ],
-      "tableTo": "loadout_machines",
+      "tableTo": "machines",
       "columnsTo": [
         "id"
       ],
@@ -6373,11 +6373,11 @@
     },
     {
       "table": "teleproxy_readers",
-      "name": "fk_teleproxy_readers_workspace_id_loadout_workspaces_id_fk",
+      "name": "fk_teleproxy_readers_workspace_id_workspaces_id_fk",
       "columns": [
         "workspace_id"
       ],
-      "tableTo": "loadout_workspaces",
+      "tableTo": "workspaces",
       "columnsTo": [
         "id"
       ],
@@ -6388,11 +6388,11 @@
     },
     {
       "table": "teleproxy_reports",
-      "name": "fk_teleproxy_reports_machine_id_loadout_machines_id_fk",
+      "name": "fk_teleproxy_reports_machine_id_machines_id_fk",
       "columns": [
         "machine_id"
       ],
-      "tableTo": "loadout_machines",
+      "tableTo": "machines",
       "columnsTo": [
         "id"
       ],
@@ -6418,11 +6418,11 @@
     },
     {
       "table": "webhook_deliveries",
-      "name": "fk_webhook_deliveries_machine_id_loadout_machines_id_fk",
+      "name": "fk_webhook_deliveries_machine_id_machines_id_fk",
       "columns": [
         "machine_id"
       ],
-      "tableTo": "loadout_machines",
+      "tableTo": "machines",
       "columnsTo": [
         "id"
       ],
@@ -6433,11 +6433,11 @@
     },
     {
       "table": "webhooks",
-      "name": "fk_webhooks_workspace_id_loadout_workspaces_id_fk",
+      "name": "fk_webhooks_workspace_id_workspaces_id_fk",
       "columns": [
         "workspace_id"
       ],
-      "tableTo": "loadout_workspaces",
+      "tableTo": "workspaces",
       "columnsTo": [
         "id"
       ],
@@ -6448,11 +6448,11 @@
     },
     {
       "table": "webhooks",
-      "name": "fk_webhooks_machine_id_loadout_machines_id_fk",
+      "name": "fk_webhooks_machine_id_machines_id_fk",
       "columns": [
         "machine_id"
       ],
-      "tableTo": "loadout_machines",
+      "tableTo": "machines",
       "columnsTo": [
         "id"
       ],
@@ -6492,8 +6492,8 @@
       "entityType": "pks"
     },
     {
-      "table": "loadout_usage",
-      "name": "loadout_usage_pk",
+      "table": "usage_days",
+      "name": "usage_days_pk",
       "columns": [
         "machine_id",
         "day"
@@ -6597,8 +6597,8 @@
       "entityType": "pks"
     },
     {
-      "table": "loadout_items",
-      "name": "loadout_items_pk",
+      "table": "items",
+      "name": "items_pk",
       "columns": [
         "id"
       ],
@@ -6606,8 +6606,8 @@
       "entityType": "pks"
     },
     {
-      "table": "loadout_machines",
-      "name": "loadout_machines_pk",
+      "table": "machines",
+      "name": "machines_pk",
       "columns": [
         "id"
       ],
@@ -6615,8 +6615,8 @@
       "entityType": "pks"
     },
     {
-      "table": "loadout_pairings",
-      "name": "loadout_pairings_pk",
+      "table": "pairings",
+      "name": "pairings_pk",
       "columns": [
         "code_hash"
       ],
@@ -6624,8 +6624,8 @@
       "entityType": "pks"
     },
     {
-      "table": "loadout_workspaces",
-      "name": "loadout_workspaces_pk",
+      "table": "workspaces",
+      "name": "workspaces_pk",
       "columns": [
         "id"
       ],
@@ -6912,8 +6912,8 @@
       "entityType": "uniques"
     },
     {
-      "table": "loadout_items",
-      "name": "loadout_items_grant_id_unique",
+      "table": "items",
+      "name": "items_grant_id_unique",
       "columns": [
         "grant_id"
       ],
@@ -6921,8 +6921,8 @@
       "entityType": "uniques"
     },
     {
-      "table": "loadout_machines",
-      "name": "loadout_machines_token_hash_unique",
+      "table": "machines",
+      "name": "machines_token_hash_unique",
       "columns": [
         "token_hash"
       ],

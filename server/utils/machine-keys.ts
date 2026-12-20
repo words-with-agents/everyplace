@@ -52,14 +52,14 @@ export const keysInWorkspace = (configId: KeyConfig, referenceId: string, worksp
   sql`json_extract(${apikey.metadata}, '$.workspaceId') = ${workspaceId}`,
 )
 
-/** Where the computer of `Authorization: Bearer lo_...` is in `loadout_machines`, for the caller's own query. */
+/** Where the computer of `Authorization: Bearer lo_...` is in `machines`, for the caller's own query. */
 export async function machineWhere(keys: MachineKeys, authorization: string | null | undefined): Promise<SQL> {
   const token = bearerToken(authorization, /^Bearer\s+(lo_[A-Za-z0-9_-]+)$/)
   if (!token) throw new HTTPError({ status: 401, message: "Pair this computer first." })
   const { valid, key } = await keys.verifyApiKey({ body: { key: token, configId: "default" } })
   const machineId = valid ? (key?.metadata as Partial<MachineKeyMetadata> | null)?.machineId : undefined
   if (machineId && key) return and(eq(everyplaceMachines.id, machineId), eq(everyplaceMachines.tokenHash, key.id))!
-  // Remove once every `loadout_machines.token_hash` holds an API key id: only a token minted by the release before
+  // Remove once every `machines.token_hash` holds an API key id: only a token minted by the release before
   // the api-key plugin, after its migration ran, still has a hex SHA-256 there. A migrated row holds its key id, so
   // a revoked or expired key never matches here.
   return eq(everyplaceMachines.tokenHash, await sha256(token))
