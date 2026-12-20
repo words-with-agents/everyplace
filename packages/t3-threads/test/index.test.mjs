@@ -1,10 +1,10 @@
 import assert from "node:assert/strict"
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { test } from "node:test"
-import { hasT3, readT3, t3Database, threadRuns } from "@everyplace/t3-threads"
+import { hasT3, readT3, showThreadLater, t3Database, threadRuns } from "@everyplace/t3-threads"
 import { parseThread, threadLink } from "@everyplace/t3-threads/links"
 
 test("scope and literal percent escapes survive a round trip", () => {
@@ -20,6 +20,22 @@ test("reads never create a missing T3 database", t => {
   t.after(() => rmSync(dir, { recursive: true }))
   assert.throws(() => readT3(dir, "SELECT 1"), { code: "ERR_SQLITE_ERROR" })
   assert.equal(hasT3(dir), false)
+})
+
+test("polling retries a failed CLI lookup until the database can confirm a missing thread", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "t3-threads-"))
+  t.after(() => rmSync(dir, { recursive: true }))
+  const t3 = join(dir, "t3")
+  writeFileSync(t3, "#!/bin/sh\nexit 1\n", { mode: 0o755 })
+  mkdirSync(join(dir, "userdata"))
+  const db = new DatabaseSync(t3Database(dir))
+  t.after(() => db.close())
+  const poll = () => showThreadLater({ t3, dir, thread: "work" })
+  assert.equal(await poll(), undefined)
+  db.exec("CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, deleted_at TEXT)")
+  assert.equal(await poll(), null)
+  db.exec("INSERT INTO orchestration_v2_projection_threads VALUES ('work', NULL)")
+  assert.equal(await poll(), undefined)
 })
 
 test("threadRuns counts a thread's runs and says whether one is active", t => {
