@@ -270,6 +270,27 @@ test("a proxy can report a native call without doubling the session or the tool"
   assert.equal(row(rows, "mcp", "create_issue", "github").durationMs, 1800)
 })
 
+test("Codex counts each distinct skill file in a command once, even after archiving", async t => {
+  const { home, data, write } = setup(t)
+  const cmd = [
+    "cat C:\\tools\\skills\\review\\SKILL.md",
+    "skills/deploy/SKILL.md skills/deploy/SKILL.md",
+    "skills/check/SKILL.md myskills/extra/SKILL.md skills/backup/SKILL.md.bak",
+  ].join(" ")
+  const contents = jsonl([
+    codexSession[0]!,
+    { timestamp: at(0), type: "response_item", payload: { type: "function_call", call_id: "call_shell", name: "shell", arguments: JSON.stringify({ cmd }) } },
+    codexSession[2]!,
+  ])
+  for (const folder of ["sessions", "archived_sessions"]) {
+    write(join(home, ".codex", folder, "rollout-skills.jsonl"), contents)
+    const { samples } = await localUsage({ home, data }, { sampleSkills: true })
+    assert.deepEqual(samples.map((s: any) => s.assessment), ["read-failed", "read-failed", "read-failed"])
+    const skills = summary(data).filter((r: any) => r.kind === "skill")
+    assert.deepEqual(skills.map((r: any) => [r.name, r.calls]), [["check", 1], ["deploy", 1], ["review", 1]])
+  }
+})
+
 test("Codex item_completed corrects an earlier generic call even after archiving the rollout", async (t) => {
   const { home, data, write } = setup(t)
   const file = join(home, ".codex", "sessions", "rollout-active.jsonl")
