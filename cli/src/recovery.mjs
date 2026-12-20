@@ -2,7 +2,7 @@ import { createHash } from "node:crypto"
 import { maintain, openLocalStore } from "./local-store.mjs"
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { listActions, recordAction, updateAction } from "./actions.mjs"
+import { listActions, maintainActions, recordAction, updateAction } from "./actions.mjs"
 import { hasT3, latestRuns, leaveAlone, sendMessage, showThread, t3Home } from "./recovery-t3.mjs"
 import { memoryReady, openQuotaClaims, planRecovery, probeWait, recoveryMessage as message, REVIEW_ATTEMPTS } from "./recovery-policy.mjs"
 import { agentSlice, memoryState, poolCapacity } from "./recovery-signals.mjs"
@@ -66,11 +66,23 @@ const SCHEMA = `
   CREATE TABLE IF NOT EXISTS recovery_kv (key TEXT PRIMARY KEY, value TEXT);
 `
 
+const RECOVERY_TABLES = ["recovery_threads", "recovery_deaths", "recovery_breakers", "recovery_claims", "recovery_kv"]
+const RECOVERY_SCHEMA_CHECK = `SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name IN (${RECOVERY_TABLES.map(name => `'${name}'`).join(", ")})`
+
 function openState(dir) {
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   const file = join(dir, "actions.db")
   const db = openLocalStore(file)
-  db.exec(SCHEMA)
+  if (db.prepare(RECOVERY_SCHEMA_CHECK).get().n !== RECOVERY_TABLES.length) {
+    db.exec("BEGIN IMMEDIATE")
+    try {
+      if (db.prepare(RECOVERY_SCHEMA_CHECK).get().n !== RECOVERY_TABLES.length) db.exec(SCHEMA)
+      db.exec("COMMIT")
+    } catch (error) {
+      try { db.exec("ROLLBACK") } catch {}
+      throw error
+    }
+  }
   return db
 }
 
@@ -94,19 +106,26 @@ function writeSettings(dir, settings) {
 
 // ---- state and ledger -------------------------------------------------------------------------
 
-const thread = (c, id) => c.db.prepare("SELECT * FROM recovery_threads WHERE thread = ?").get(id)
-const inWard = c => c.db.prepare(`SELECT * FROM recovery_threads WHERE state IN (${WARD.map(() => "?").join(",")}) ORDER BY died_at`).all(...WARD)
+function stmt(c, sql) {
+  let prepared = c.stmts.get(sql)
+  if (!prepared) c.stmts.set(sql, prepared = c.db.prepare(sql))
+  return prepared
+}
+
+const IN_WARD_SQL = `SELECT * FROM recovery_threads WHERE state IN (${WARD.map(() => "?").join(",")}) ORDER BY died_at`
+const thread = (c, id) => stmt(c, "SELECT * FROM recovery_threads WHERE thread = ?").get(id)
+const inWard = c => stmt(c, IN_WARD_SQL).all(...WARD)
 /** Whether the thread's latest run is still the death it is in the ward for. A resumed thread keeps its place but takes no turn. */
 const stillDead = (c, row) => c.latest.get(row.thread)?.run === row.run
-const breaker = (c, provider) => c.db.prepare("SELECT * FROM recovery_breakers WHERE provider = ?").get(provider)
+const breaker = (c, provider) => stmt(c, "SELECT * FROM recovery_breakers WHERE provider = ?").get(provider)
 
 function put(c, id, patch) {
   const before = thread(c, id)
   const next = { ...patch, updated_at: c.now }
   if (patch.state && patch.state !== before?.state) next.entered_at = c.now
-  if (!before) c.db.prepare("INSERT INTO recovery_threads (thread, state, entered_at, updated_at) VALUES (?, 'ignored', ?, ?)").run(id, c.now, c.now)
+  if (!before) stmt(c, "INSERT INTO recovery_threads (thread, state, entered_at, updated_at) VALUES (?, 'ignored', ?, ?)").run(id, c.now, c.now)
   const keys = Object.keys(next)
-  c.db.prepare(`UPDATE recovery_threads SET ${keys.map(key => `${key} = ?`).join(", ")} WHERE thread = ?`)
+  stmt(c, `UPDATE recovery_threads SET ${keys.map(key => `${key} = ?`).join(", ")} WHERE thread = ?`)
     .run(...keys.map(key => (key === "wake" && next.wake ? JSON.stringify(next.wake) : next[key] ?? null)), id)
 }
 
@@ -118,7 +137,7 @@ function actionId(row, step) {
 
 /** One row in the action log. */
 function act(c, kind, row, step, outcome, detail) {
-  return recordAction(c.dir, {
+  return recordAction(c.db, {
     id: actionId(row, step), at: c.now, kind, actor: "recovery", subjectKind: "thread", subject: row.thread,
     cause: LEDGER_CAUSES.includes(row.cause) ? row.cause : undefined, outcome, detail: { provider: row.provider, ...detail },
   })
@@ -136,17 +155,17 @@ function ignore(c, d, reason) {
 function discharge(c, row, latest) {
   act(c, "discharge", row, "discharge", "ok", { from: row.state, to: "discharged", run: latest.run })
   put(c, row.thread, { state: "discharged", reason: null, run: latest.run, wake: null, next_at: null, deaths: 0, attempts: 0, review_attempts: 0, failures: 0, after_icu: 0, tried: 0 })
-  const probe = c.db.prepare("SELECT provider FROM recovery_breakers WHERE probe_thread = ?").get(row.thread)
-  if (probe) c.db.prepare("UPDATE recovery_breakers SET state = 'closing', probe_thread = NULL WHERE provider = ?").run(probe.provider)
+  const probe = stmt(c, "SELECT provider FROM recovery_breakers WHERE probe_thread = ?").get(row.thread)
+  if (probe) stmt(c, "UPDATE recovery_breakers SET state = 'closing', probe_thread = NULL WHERE provider = ?").run(probe.provider)
 }
 
 /** A tracked thread that is no longer dead: finished, or running again. */
 function progress(c, row, latest) {
   if (latest.status === "completed") return discharge(c, row, latest)
-  const probing = c.db.prepare("SELECT * FROM recovery_breakers WHERE probe_thread = ?").get(row.thread)
+  const probing = stmt(c, "SELECT * FROM recovery_breakers WHERE probe_thread = ?").get(row.thread)
   if (probing && latest.startedAt && c.now - Date.parse(latest.startedAt) >= PROBE_ALIVE) {
     // The probe got through the provider: it is back, whatever the run does next.
-    c.db.prepare("UPDATE recovery_breakers SET state = 'closing', probe_thread = NULL WHERE provider = ?").run(probing.provider)
+    stmt(c, "UPDATE recovery_breakers SET state = 'closing', probe_thread = NULL WHERE provider = ?").run(probing.provider)
     put(c, row.thread, { state: "observation", wake: null, after_icu: 1, tried: 1, next_at: null })
   }
   if (row.reason !== "running again") put(c, row.thread, { reason: "running again" })
@@ -154,7 +173,7 @@ function progress(c, row, latest) {
 
 function sawDeath(c, d) {
   if (d.cause === "provider_outage") c.outages.push(d)
-  c.db.prepare("INSERT OR IGNORE INTO recovery_deaths (run, thread, provider, cause, at) VALUES (?, ?, ?, ?, ?)").run(d.run, d.thread, d.provider, d.cause, Date.parse(d.completedAt))
+  stmt(c, "INSERT OR IGNORE INTO recovery_deaths (run, thread, provider, cause, at) VALUES (?, ?, ?, ?, ?)").run(d.run, d.thread, d.provider, d.cause, Date.parse(d.completedAt))
 }
 
 /** Reads T3 and returns the deaths that are new. Everything that is not a death is settled here. */
@@ -183,7 +202,7 @@ function ingest(c) {
       continue
     }
     // A death is settled once the thread's own row names its run: a pass cut short between the two starts over.
-    if (row?.run === r.run && c.db.prepare("SELECT 1 FROM recovery_deaths WHERE run = ?").get(r.run)) continue
+    if (row?.run === r.run && stmt(c, "SELECT 1 FROM recovery_deaths WHERE run = ?").get(r.run)) continue
     if (!tracking && Date.parse(r.completedAt) < c.now - LOOKBACK) continue // an old death in a thread that was only touched
     const reason = r.archivedAt ? "archived" : r.parent ? "a delegate: its parent decides" : c.exclude.has(r.thread) ? "excluded"
       : r.cause === "stopped" ? "stopped by hand" : r.cause === "other" ? `other: ${r.detail?.code ?? r.detail?.class ?? "no error recorded"}`
@@ -207,16 +226,16 @@ function ingest(c) {
 function openBreakers(c) {
   for (const d of c.outages) {
     const at = Date.parse(d.completedAt)
-    const recent = c.db.prepare("SELECT COUNT(*) AS n FROM recovery_deaths WHERE provider = ? AND cause = 'provider_outage' AND at BETWEEN ? AND ?").get(d.provider, at - BREAKER_WINDOW, at).n
+    const recent = stmt(c, "SELECT COUNT(*) AS n FROM recovery_deaths WHERE provider = ? AND cause = 'provider_outage' AND at BETWEEN ? AND ?").get(d.provider, at - BREAKER_WINDOW, at).n
     const current = breaker(c, d.provider)
     if (recent < BREAKER_DEATHS || current?.state === "open") continue
-    c.db.prepare("INSERT OR REPLACE INTO recovery_breakers (provider, state, opened_at, probe_thread, probes, next_probe_at) VALUES (?, 'open', ?, NULL, 0, ?)")
+    stmt(c, "INSERT OR REPLACE INTO recovery_breakers (provider, state, opened_at, probe_thread, probes, next_probe_at) VALUES (?, 'open', ?, NULL, 0, ?)")
       .run(d.provider, c.now, c.now + probeWait(0))
   }
 }
 
 function failProbe(c, b) {
-  c.db.prepare("UPDATE recovery_breakers SET probe_thread = NULL, next_probe_at = ? WHERE provider = ?").run(c.now + probeWait(b.probes), b.provider)
+  stmt(c, "UPDATE recovery_breakers SET probe_thread = NULL, next_probe_at = ? WHERE provider = ?").run(c.now + probeWait(b.probes), b.provider)
 }
 
 // ---- routing a new death ----------------------------------------------------------------------
@@ -234,9 +253,9 @@ function route(c, d) {
     deaths: continuing ? before.deaths + 1 : 1, attempts: continuing ? before.attempts : 0, review_attempts: continuing ? before.review_attempts : 0, after_icu: continuing ? before.after_icu : 0,
   }
   const open = d.cause === "provider_outage" ? breaker(c, d.provider) : undefined
-  const probing = c.db.prepare("SELECT * FROM recovery_breakers WHERE probe_thread = ?").get(d.thread)
+  const probing = stmt(c, "SELECT * FROM recovery_breakers WHERE probe_thread = ?").get(d.thread)
   if (probing && d.cause === "provider_outage") failProbe(c, probing)
-  else if (probing) c.db.prepare("UPDATE recovery_breakers SET state = 'closing', probe_thread = NULL WHERE provider = ?").run(probing.provider) // the provider answered
+  else if (probing) stmt(c, "UPDATE recovery_breakers SET state = 'closing', probe_thread = NULL WHERE provider = ?").run(probing.provider) // the provider answered
   const { state, wake, nextAt } = planRecovery({
     cause: d.cause, provider: d.provider, armed: d.armed, breakerOpen: open?.state === "open",
     deaths: base.deaths, now: c.now, diedAt: base.died_at, afterIcu: !!base.after_icu,
@@ -279,7 +298,7 @@ async function attempt(c, row, { probe = false } = {}) {
   const text = message(row.cause, n)
   const detail = { attempt: n, probe: probe || undefined, message: text }
   const done = (patch) => {
-    if (probe) c.db.prepare("UPDATE recovery_breakers SET probe_thread = ?, probes = probes + 1, next_probe_at = ? WHERE provider = ?").run(row.thread, c.now + probeWait(b.probes + 1), row.provider)
+    if (probe) stmt(c, "UPDATE recovery_breakers SET probe_thread = ?, probes = probes + 1, next_probe_at = ? WHERE provider = ?").run(row.thread, c.now + probeWait(b.probes + 1), row.provider)
     put(c, row.thread, probe ? { tried: 1, next_at: null, wake: { kind: "breaker", provider: row.provider, probing: true }, ...patch }
       : { state: review ? "review" : "observation", wake: null, next_at: null, tried: 1, after_icu: row.state === "icu" ? 1 : row.after_icu,
         attempts: review ? row.attempts : row.attempts + 1, review_attempts: row.review_attempts + (review ? 1 : 0), ...patch })
@@ -290,9 +309,9 @@ async function attempt(c, row, { probe = false } = {}) {
   }
   const id = actionId(row, step)
   const quota = row.cause === "quota" ? c.quotaClaims() : null
-  if (!c.db.prepare("INSERT OR IGNORE INTO recovery_claims (id, at) VALUES (?, ?)").run(id, c.now).changes) {
+  if (!stmt(c, "INSERT OR IGNORE INTO recovery_claims (id, at) VALUES (?, ?)").run(id, c.now).changes) {
     // An earlier pass stopped after its claim. The message may have gone out, so it counts as sent.
-    updateAction(c.dir, id, { outcome: "failed", detail: { cutShort: true } })
+    updateAction(c.db, id, { outcome: "failed", detail: { cutShort: true } })
     return done()
   }
   if (quota && !quota.claim(row.run)) {
@@ -303,13 +322,13 @@ async function attempt(c, row, { probe = false } = {}) {
   const sent = c.sendMessage(row.thread, text)
   if (sent.ok || sent.timedOut || sent.uncertain) {
     const outcome = sent.ok ? "ok" : "failed"
-    updateAction(c.dir, id, { outcome, detail: sent.timedOut ? { timedOut: true } : sent.uncertain ? { uncertain: true } : undefined })
+    updateAction(c.db, id, { outcome, detail: sent.timedOut ? { timedOut: true } : sent.uncertain ? { uncertain: true } : undefined })
     return done()
   }
   // The CLI never started, so release the claim and try the same run again later.
-  updateAction(c.dir, id, { outcome: "failed", detail: { error: sent.error } })
+  updateAction(c.db, id, { outcome: "failed", detail: { error: sent.error } })
   quota?.release(row.run)
-  c.db.prepare("DELETE FROM recovery_claims WHERE id = ?").run(id)
+  stmt(c, "DELETE FROM recovery_claims WHERE id = ?").run(id)
   if (row.failures + 1 >= FAILED_SENDS) return done()
   put(c, row.thread, { failures: row.failures + 1, next_at: c.now + FAILED_SEND_RETRY })
 }
@@ -326,7 +345,7 @@ async function wake(c) {
     if (w.kind === "rest" && w.until <= c.now) await release(c, row)
     else if (w.kind === "memory" && !waking.memory && memoryReady(c.now, row.died_at, lowFor, Number(kv(c, "memory_released_at") ?? 0))) {
       waking.memory++
-      c.db.prepare("INSERT OR REPLACE INTO recovery_kv (key, value) VALUES ('memory_released_at', ?)").run(String(c.now))
+      stmt(c, "INSERT OR REPLACE INTO recovery_kv (key, value) VALUES ('memory_released_at', ?)").run(String(c.now))
       await release(c, row)
     } else if (w.kind === "capacity" && !(row.next_at > c.now)) {
       const capacity = await c.capacity(row.provider)
@@ -338,16 +357,16 @@ async function wake(c) {
       }
     }
   }
-  for (const b of c.db.prepare("SELECT * FROM recovery_breakers ORDER BY opened_at").all()) {
+  for (const b of stmt(c, "SELECT * FROM recovery_breakers ORDER BY opened_at").all()) {
     const waiting = inWard(c).filter(row => row.state === "icu" && row.provider === b.provider && json(row)?.kind === "breaker")
     const ready = waiting.filter(row => stillDead(c, row))
     const probing = waiting.find(row => row.thread === b.probe_thread)
     // A probe that was never answered (log-only, or a send that went nowhere) is tried again after its wait.
     if (b.probe_thread && (!probing || (stillDead(c, probing) && c.now >= b.next_probe_at)))
-      c.db.prepare("UPDATE recovery_breakers SET probe_thread = NULL WHERE provider = ?").run(b.provider)
-    b.probe_thread = c.db.prepare("SELECT probe_thread FROM recovery_breakers WHERE provider = ?").get(b.provider).probe_thread
+      stmt(c, "UPDATE recovery_breakers SET probe_thread = NULL WHERE provider = ?").run(b.provider)
+    b.probe_thread = stmt(c, "SELECT probe_thread FROM recovery_breakers WHERE provider = ?").get(b.provider).probe_thread
     if (!waiting.length && !b.probe_thread) {
-      c.db.prepare("DELETE FROM recovery_breakers WHERE provider = ?").run(b.provider)
+      stmt(c, "DELETE FROM recovery_breakers WHERE provider = ?").run(b.provider)
     } else if (b.state === "open" && !b.probe_thread && ready.length && c.now >= b.next_probe_at) {
       await attempt(c, ready[0], { probe: true })
     } else if (b.state === "closing") {
@@ -356,7 +375,7 @@ async function wake(c) {
   }
 }
 
-const kv = (c, key) => c.db.prepare("SELECT value FROM recovery_kv WHERE key = ?").get(key)?.value
+const kv = (c, key) => stmt(c, "SELECT value FROM recovery_kv WHERE key = ?").get(key)?.value
 
 function sampleMemory(c) {
   const { low } = c.memory()
@@ -365,9 +384,9 @@ function sampleMemory(c) {
   // After a gap in sampling the pressure in between is unknown.
   if (!low) since = undefined
   else if (since === undefined || c.now - seen > SAMPLE_GAP) since = String(c.now)
-  const set = c.db.prepare("INSERT OR REPLACE INTO recovery_kv (key, value) VALUES (?, ?)")
+  const set = stmt(c, "INSERT OR REPLACE INTO recovery_kv (key, value) VALUES (?, ?)")
   set.run("memory_seen", String(c.now))
-  if (since === undefined) c.db.prepare("DELETE FROM recovery_kv WHERE key = 'memory_low_since'").run()
+  if (since === undefined) stmt(c, "DELETE FROM recovery_kv WHERE key = 'memory_low_since'").run()
   else set.run("memory_low_since", since)
   return since === undefined ? undefined : Number(since)
 }
@@ -384,7 +403,7 @@ export async function superviseOnce({ dir, t3dir, now = Date.now(), send = false
   try {
     const c = {
       quotaClaims: () => quotaClaims ??= openQuotaClaims(t3dir, now),
-      dir, t3dir, now, send, db, exclude: new Set(exclude), latest: new Map(), outages: [],
+      dir, t3dir, now, send, db, stmts: new Map(), exclude: new Set(exclude), latest: new Map(), outages: [],
       show: show ?? (thread => showThread({ t3, dir: t3dir, thread })),
       sendMessage: sendTo ?? ((thread, text) => sendMessage({ t3, dir: t3dir, thread, text })),
       memory: memory ?? (() => memoryState({ slice: agentSlice(process.getuid?.() ?? 0) })),
@@ -405,6 +424,7 @@ export async function superviseOnce({ dir, t3dir, now = Date.now(), send = false
     for (const row of inWard(c).filter(row => row.state === "observation" && row.tried && now - row.updated_at > QUIET)) {
       ignore(c, { ...row, completedAt: iso(row.died_at) }, "no newer run after 24 h")
     }
+    maintainActions(db, now)
     maintain(db, { name: "recovery", now, budgets: recoveryBudgets(now) })
     return { deaths: fresh.length }
   } finally {
@@ -476,8 +496,7 @@ export function ward(dir, now = Date.now()) {
         next: nextStep(row, breakers.find(b => b.provider === row.provider), now),
       })),
       breakers: breakers.map(b => ({ provider: b.provider, state: b.state, probes: b.probes, nextProbeAt: b.next_probe_at })),
-      // The log's table exists once anything has been recorded, which may be after the ward's own tables.
-      recent: db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'actions'").get() ? listActions(dir, { limit: 10 }).filter(a => a.actor === "recovery") : [],
+      recent: listActions(db, { limit: 10 }).filter(a => a.actor === "recovery"),
     }
   } finally {
     db.close()

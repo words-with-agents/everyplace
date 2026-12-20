@@ -281,11 +281,10 @@ function checkSyncPairing(file, config) {
 export async function syncOnce({ config, where, since, applied, log, jobs = false, tailscale = false, shareAgentFiles = false, reportAgentFiles = true, adopt = [], env = process.env, watchCache, hooks }) {
   const { config: file, store, home } = where
   checkSyncPairing(file, config)
-  const [{ hash, writeFile }, { agentFiles, managedBlocks }, { claudePool, machineSetup, skillRootsStamp, teleproxyService }, { applySyncRevision }] = await Promise.all([
+  const [{ hash, writeFile }, { agentFiles, managedBlocks }, { claudePool, machineSetup, skillRootsStamp, teleproxyService }] = await Promise.all([
     import("./files.mjs"),
     import("./agent-files.mjs"),
     import("./setup.mjs"),
-    import("./sync-revision.mjs"),
   ])
   let cachedSkills
   let rootStamp
@@ -337,7 +336,17 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
       log("Couldn't update the Tailscale list. Library sync will continue.")
     }
   }
+  if (!res.items && !res.doctorId) {
+    const modelReport = res.modelRules
+      ? (await import("./models.mjs")).cachedModelReport(where, res.modelRules)
+      : res.modelRules
+    if ((!res.modelRules || modelReport !== undefined) && JSON.stringify(modelReport) === where.lastModelReport) {
+      checkSyncPairing(file, config)
+      return res.revision
+    }
+  }
   const prefetched = res.modelRules ? await (await import("./models.mjs")).refreshProviderModels(where, res.modelRules) : undefined
+  const { applySyncRevision } = await import("./sync-revision.mjs")
   const result = await applySyncRevision(where.data, config, res.revision,
     () => applySyncResponse({ config, where, res, log, adopt, prefetched }))
   if (!result) return -1
