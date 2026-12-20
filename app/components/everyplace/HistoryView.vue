@@ -1,6 +1,6 @@
 <script lang="ts">
 const AREAS: Record<HistoryArea, string> = {
-  config: "Config", skills: "Skills", computers: "Computers", teleproxy: "Teleproxy", sessions: "Sessions", tasks: "Tasks", access: "Access",
+  config: "Config", skills: "Skills", computers: "Computers", teleproxy: "Teleproxy", tasks: "Tasks", access: "Access",
 }
 const ACTORS = { "": "Anyone", owner: "You", agent: "Agents", machine: "Computers", system: "Everyplace" } as const
 const SIZE = new Intl.NumberFormat("en", { maximumFractionDigits: 1 })
@@ -20,6 +20,7 @@ import type { WorkspaceDetail } from "../Workspace.vue"
 import HistoryList, { type HistoryListFilters } from "./HistoryList.vue"
 import PageHeader from "./PageHeader.vue"
 
+defineEmits<{ sessions: [] }>()
 const props = defineProps<{ workspace: WorkspaceDetail; teleproxy: boolean }>()
 
 const areas = historyAreas.filter(area => area !== "teleproxy" || props.teleproxy)
@@ -54,7 +55,7 @@ const nearQuota = computed(() => !!usage.value && usage.value.bytes >= usage.val
       </p>
     </PageHeader>
     <p v-if="nearQuota" role="status" class="text-sm">
-      History is close to its limit. Sessions and request counts stop being recorded at {{ size(usage!.quota) }}; changes to your setup keep being recorded.
+      History is close to its limit. Request counts stop being recorded at {{ size(usage!.quota) }}. Changes to your setup keep being recorded.
     </p>
 
     <div class="flex flex-col gap-3">
@@ -64,6 +65,7 @@ const nearQuota = computed(() => !!usage.value && usage.value.bytes >= usage.val
           class="rounded-full border border-default px-2.5 py-1 text-xs font-medium text-muted aria-pressed:border-transparent aria-pressed:bg-inverted aria-pressed:text-inverted"
           @click="area = name"
         >{{ name ? AREAS[name] : "All" }}</button>
+        <UiButton label="Live sessions" size="xs" variant="link" @click="$emit('sessions')" />
       </div>
       <div class="flex flex-wrap items-center gap-2">
         <UiInput v-model="search" size="sm" icon="i-lucide-search" placeholder="Search by name" aria-label="Search by name" class="w-48" />

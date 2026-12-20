@@ -92,14 +92,11 @@ const unrecorded: Record<string, string> = {
   "api/organizations/index.post.ts": "creates an organization, not a workspace change",
   "api/workspaces/[id]/organizations.post.ts": "acts on an organization",
   "api/workspaces/initialize.post.ts": "creates the first workspaces",
-  "api/workspaces/[id]/activity.post.ts": "answers a session question; sessions arrive with computer activity",
   "api/workspaces/[id]/inventory.post.ts": "a computer's scan of its connections",
   "api/workspaces/[id]/items/[itemId]/github.post.ts": "checks a GitHub source without saving",
   "api/hooks/[id]/[token].post.ts": "a webhook delivery, listed with its webhook",
   "api/teleproxy/v1/actions-token/[id].post.ts": "exchanges a GitHub Actions token",
   "api/device/actions.post.ts": "computer actions, moved into history with sessions",
-  "api/device/activity.post.ts": "session activity, moved into history with sessions",
-  "api/device/answer.post.ts": "reads the answer to a session question",
   "api/device/bundle-ticket.post.ts": "issues a short-lived proof for a bundle transfer without changing the profile",
   "api/device/bundle-peer.post.ts": "checks another computer's bundle",
   "api/device/hooks.post.ts": "webhook deliveries, listed with their webhook",
@@ -183,4 +180,33 @@ test("pairing and removal record their actors and revoke the machine key", async
     "machine.removed by owner",
     "pairing.created by owner",
   ])
+})
+
+function edit(workspaceId: string, subject: string, from: number, at: number) {
+  return { workspaceId, subject, at, type: "item.updated" as const, data: { kind: "skill" as const, from, to: from + 1 } }
+}
+
+test("edits never merge across another writer or a version gap", async () => {
+  const { db, id } = await workspace()
+  await recordHistory(db, edit(id, "item:a", 1, 100), "owner")
+  await recordHistory(db, edit(id, "item:a", 2, 200), "agent:client")
+  await recordHistory(db, edit(id, "item:a", 3, 300), "owner")
+  await recordHistory(db, edit(id, "item:a", 5, 400), "owner")
+  assert.deepEqual((await page(db, id)).entries.map(e => [e.actor, e.text]), [
+    ["owner", "Edited skill v5 → v6"],
+    ["owner", "Edited skill v3 → v4"],
+    ["agent:client", "Edited skill v2 → v3"],
+    ["owner", "Edited skill v1 → v2"],
+  ])
+})
+
+test("a merged edit moves ahead of intervening subjects across pages", async () => {
+  const { db, id } = await workspace()
+  await recordHistory(db, edit(id, "item:a", 1, 100), "owner")
+  await recordHistory(db, edit(id, "item:b", 1, 200), "owner")
+  await recordHistory(db, edit(id, "item:a", 2, 300), "owner")
+  const first = await page(db, id, { limit: "1" })
+  const second = await page(db, id, { limit: "1", before: first.next })
+  assert.deepEqual([...first.entries, ...second.entries].map(e => [e.subject, e.at]), [["item:a", 300], ["item:b", 200]])
+  assert.equal(second.next, null)
 })

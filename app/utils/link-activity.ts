@@ -1,33 +1,34 @@
-import type { ComputerSession } from "../../shared/computer-activity"
 import type { MachineView, useLinkMachines } from "../composables/useLinkMachines"
+import type { ActivityList } from "./link-sessions"
 
 type Request = ReturnType<typeof useLinkMachines>["request"]
-type Activity = { computers: string[], sessions: Omit<ComputerSession, "machineId">[] }
-export type LinkedSession = ComputerSession & { linkId: string, canSend: boolean }
+type Host = Pick<MachineView, "id" | "scopes">
 
-export async function listActivity(request: Request, hosts: Pick<MachineView, "id" | "scopes">[]) {
-  const results = await Promise.allSettled(hosts.map(async ({ id, scopes }) => {
-    const { result } = await request<Activity>(id, "activity.list", {})
-    const [machineId] = result.computers
-    if (!machineId) return []
-    return result.sessions.map(row => ({ ...row, machineId, linkId: id, canSend: scopes.includes("send") }))
-  }))
-  if (results.length && results.every(result => result.status === "rejected"))
-    throw new Error("No linked computer returned activity.")
+type ActivityResponse = { id: string, result: ActivityList, error?: never } | { id: string, error: unknown, result?: never }
 
-  // A browser may have paired again to add send permission.
-  const rows = new Map<string, LinkedSession>()
-  for (const result of results) {
-    if (result.status !== "fulfilled") continue
-    for (const row of result.value) {
-      const key = row.machineId + ":" + row.id
-      if (!rows.has(key) || row.canSend) rows.set(key, row)
+export function listActivity(request: Request, hosts: Host[], publish?: (response: ActivityResponse) => void) {
+  return Promise.all(hosts.map(async ({ id }) => {
+    let response: ActivityResponse
+    try {
+      const { result } = await request<ActivityList>(id, "activity.list", {})
+      response = { id, result }
+    } catch (error) {
+      response = { id, error }
     }
-  }
-  return [...rows.values()]
+    publish?.(response)
+    return response
+  }))
 }
 
-export function answerActivity(request: Request, row: LinkedSession, answer: string) {
-  if (!row.canSend) throw new Error("Pair with send permission to answer.")
-  return request(row.linkId, "activity.answer", { id: row.id, answer })
+export function questionPairing(hosts: Host[], answers: Map<string, ActivityList>, machineId: string, id: string) {
+  return hosts.find(host => {
+    const list = answers.get(host.id)
+    return host.scopes.includes("send") && list?.computers.includes(machineId)
+      && list.sessions.some(session => session.id === id && session.question)
+  })
+}
+
+export function answerActivity(request: Request, host: Host, id: string, answer: string) {
+  if (!host.scopes.includes("send")) throw new Error("Pair with send permission to answer.")
+  return request(host.id, "activity.answer", { id, answer })
 }

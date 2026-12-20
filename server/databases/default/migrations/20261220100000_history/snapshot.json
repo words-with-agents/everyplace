@@ -3,7 +3,7 @@
   "dialect": "sqlite",
   "id": "1e8d7b10-3e94-47e2-be69-cc37214f4250",
   "prevIds": [
-    "605dfd5c-ff76-4023-b868-d8b4ec79f5ae"
+    "47fa092c-f20a-4b78-99d5-4a1034a16123"
   ],
   "ddl": [
     {
@@ -20,10 +20,6 @@
     },
     {
       "name": "computer_jobs",
-      "entityType": "tables"
-    },
-    {
-      "name": "computer_sessions",
       "entityType": "tables"
     },
     {
@@ -695,66 +691,6 @@
       "entityType": "columns"
     },
     {
-      "table": "computer_sessions",
-      "name": "machine_id",
-      "type": "text",
-      "notNull": true,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "computer_sessions",
-      "name": "id",
-      "type": "text",
-      "notNull": true,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "computer_sessions",
-      "name": "updated_at",
-      "type": "integer",
-      "notNull": true,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "computer_sessions",
-      "name": "epoch",
-      "type": "integer",
-      "notNull": true,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "computer_sessions",
-      "name": "details",
-      "type": "text",
-      "notNull": true,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "computer_sessions",
-      "name": "answer",
-      "type": "text",
-      "notNull": false,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
       "table": "connection_inventory",
       "name": "workspace_id",
       "type": "text",
@@ -1141,16 +1077,6 @@
       "notNull": false,
       "autoincrement": false,
       "default": null,
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "machines",
-      "name": "activity_epoch",
-      "type": "integer",
-      "notNull": true,
-      "autoincrement": false,
-      "default": "0",
       "generated": null,
       "entityType": "columns"
     },
@@ -4719,42 +4645,6 @@
       "entityType": "indexes"
     },
     {
-      "table": "computer_sessions",
-      "name": "computer_sessions_updated_idx",
-      "columns": [
-        {
-          "value": "updated_at",
-          "isExpression": false
-        }
-      ],
-      "isUnique": false,
-      "where": null,
-      "origin": "manual",
-      "entityType": "indexes"
-    },
-    {
-      "table": "computer_sessions",
-      "name": "computer_sessions_machine_epoch_updated_idx",
-      "columns": [
-        {
-          "value": "machine_id",
-          "isExpression": false
-        },
-        {
-          "value": "epoch",
-          "isExpression": false
-        },
-        {
-          "value": "updated_at",
-          "isExpression": false
-        }
-      ],
-      "isUnique": false,
-      "where": null,
-      "origin": "manual",
-      "entityType": "indexes"
-    },
-    {
       "table": "direct_limitations",
       "name": "direct_limitations_workspace_at_idx",
       "columns": [
@@ -5712,21 +5602,6 @@
       "entityType": "fks"
     },
     {
-      "table": "computer_sessions",
-      "name": "fk_computer_sessions_machine_id_machines_id_fk",
-      "columns": [
-        "machine_id"
-      ],
-      "tableTo": "machines",
-      "columnsTo": [
-        "id"
-      ],
-      "onUpdate": "NO ACTION",
-      "onDelete": "CASCADE",
-      "nameExplicit": false,
-      "entityType": "fks"
-    },
-    {
       "table": "connection_inventory",
       "name": "fk_connection_inventory_workspace_id_workspaces_id_fk",
       "columns": [
@@ -6464,16 +6339,6 @@
     {
       "table": "computer_actions",
       "name": "computer_actions_pk",
-      "columns": [
-        "machine_id",
-        "id"
-      ],
-      "nameExplicit": false,
-      "entityType": "pks"
-    },
-    {
-      "table": "computer_sessions",
-      "name": "computer_sessions_pk",
       "columns": [
         "machine_id",
         "id"

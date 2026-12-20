@@ -1,7 +1,7 @@
 import * as v from "valibot"
 
 /** The filter chips of the History view. */
-export const historyAreas = ["config", "skills", "computers", "teleproxy", "sessions", "tasks", "access"] as const
+export const historyAreas = ["config", "skills", "computers", "teleproxy", "tasks", "access"] as const
 export type HistoryArea = typeof historyAreas[number]
 
 /** The most history a workspace keeps. Nothing is removed on its own: bulk types stop recording at the quota. */
@@ -19,7 +19,7 @@ export interface HistoryDefinition<Schema extends v.GenericSchema = v.GenericSch
   /** Turns `data` written at version `from` into the current shape. Old rows stay as written and upgrade on read. */
   upgrade?(data: unknown, from: number): unknown
   /** Several of these from one actor on one subject within ten minutes become one row. */
-  merge?(previous: v.InferOutput<Schema>, next: v.InferOutput<Schema>): v.InferOutput<Schema>
+  merge?(previous: v.InferOutput<Schema>, next: v.InferOutput<Schema>): v.InferOutput<Schema> | null
   /** Recorded in bulk: stops at the quota, while configuration changes keep being recorded. */
   volume?: boolean
 }
@@ -41,7 +41,7 @@ const list = (items: string[]) => items.join(", ")
 const edit = v.object({ kind, from: version, to: version, count: v.optional(count) })
 const changed = v.object({ fields, count: v.optional(count) })
 const mergeEdit = (previous: v.InferOutput<typeof edit>, next: v.InferOutput<typeof edit>) =>
-  ({ ...next, from: previous.from, count: (previous.count ?? 1) + 1 })
+  previous.to === next.from ? { ...next, from: previous.from, count: (previous.count ?? 1) + 1 } : null
 const mergeFields = (previous: v.InferOutput<typeof changed>, next: v.InferOutput<typeof changed>) =>
   ({ fields: [...new Set([...previous.fields, ...next.fields])], count: (previous.count ?? 1) + 1 })
 

@@ -69,9 +69,9 @@ async function historyStatements(db: Db, input: HistoryInput, actor: Actor, guar
   const { workspaceId, type, subject = null, label = null, machineId = null } = input
   const [previous, usage] = await Promise.all([
     definition.merge && subject
-      ? db.select({ id: history.id, data: history.data, bytes: history.bytes }).from(history)
+      ? db.select({ id: history.id, actor: history.actor, v: history.v, data: history.data, bytes: history.bytes }).from(history)
           .where(and(eq(history.workspaceId, workspaceId), eq(history.subject, subject), eq(history.type, type),
-            eq(history.actor, actor), gte(history.at, at - MERGE_WINDOW)))
+            lte(history.at, at), gte(history.at, at - MERGE_WINDOW)))
           .orderBy(desc(history.id)).limit(1)
       : [],
     definition.volume ? usageQuery(db, workspaceId) : [],
@@ -79,17 +79,16 @@ async function historyStatements(db: Db, input: HistoryInput, actor: Actor, guar
   if (definition.volume && (usage[0]?.bytes ?? 0) >= HISTORY_QUOTA) return null
   const guard = guarded ? sql`changes() > 0` : sql`1`
   const merged = previous[0]
-  let id: string, write: () => unknown, added: number, rows: number
-  if (merged && definition.merge) {
-    const next = definition.merge(merged.data, data) as Record<string, unknown>
-    id = merged.id
+  const id = await historyId(at, seed)
+  const next = merged && merged.actor === actor && merged.v === definition.v && definition.merge?.(merged.data, data)
+  let write: () => unknown, added: number, rows: number
+  if (merged && next) {
     const bytes = rowBytes({ id, type, actor, subject, label, machineId, data: next })
-    write = () => db.run(sql`UPDATE ${history} SET at = ${at}, label = ${label}, data = ${JSON.stringify(next)}, bytes = ${bytes}
-      WHERE id = ${id} AND ${guard}`)
+    write = () => db.run(sql`UPDATE ${history} SET id = ${id}, at = ${at}, label = ${label}, data = ${JSON.stringify(next)}, bytes = ${bytes}
+      WHERE id = ${merged.id} AND ${guard}`)
     added = bytes - merged.bytes
     rows = 0
   } else {
-    id = await historyId(at, seed)
     added = rowBytes({ id, type, actor, subject, label, machineId, data })
     rows = 1
     write = () => db.run(sql`INSERT OR IGNORE INTO ${history} (id, workspace_id, at, type, v, subject, label, actor, machine_id, data, bytes)

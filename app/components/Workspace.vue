@@ -596,7 +596,7 @@ const accountMenu = computed(() => [
           <WebhooksView v-else-if="view === 'webhooks'" :key="workspace.id" :workspace="workspace" />
           <TasksView v-else-if="view === 'tasks'" :key="workspace.id" :workspace="workspace" />
           <UsageView v-else-if="view === 'usage'" :key="workspace.id" :workspace="workspace" @refresh="refresh()" />
-          <HistoryView v-else-if="view === 'history'" :key="workspace.id" :workspace="workspace" :teleproxy="user.views.includes('teleproxy')" />
+          <HistoryView v-else-if="view === 'history'" @sessions="visit('computers', () => computersView?.showSessions())" :key="workspace.id" :workspace="workspace" :teleproxy="user.views.includes('teleproxy')" />
           <DoctorView v-else-if="view === 'doctor'" :key="`d-${workspace.id}`" :workspace="workspace" :refresh="refresh" @go="go" />
           <ClientOnly v-else-if="view === 'link'"><LinkView /></ClientOnly>
           <FeedbackView v-else :workspace="workspace" />
