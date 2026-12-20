@@ -94,10 +94,10 @@ export function translateStream(from: Protocol, to: Protocol, events: AsyncItera
   const onEvent = options?.onEvent as ((event: Payload) => void) | undefined
   const onSourceError = options?.onSourceError
   if (sameProtocol(from, to)) {
-    const source = onSourceError ? fromBatches(signal => untilEnded(events, signal, onSourceError)) : events
+    const source = onSourceError ? fromBatches(signal => untilEnded(events, signal, onSourceError, "relay")) : events
     return onEvent ? observeBatches(source, onEvent) : source
   }
-  const source = fromBatches(signal => untilEnded(events, signal, onSourceError))
+  const source = fromBatches(signal => untilEnded(events, signal, onSourceError, "translate"))
   const blocks = from === "messages" ? source : adapters[from].toMessagesStream(source, options)
   const translated = to === "messages" ? blocks : adapters[to].fromMessagesStream(blocks, destinationOptions(from, to, options))
   return onEvent ? observeBatches(translated, onEvent) : translated
@@ -116,7 +116,7 @@ function observeBatches(events: AsyncIterable<Payload>, onEvent: (event: Payload
 }
 
 // Translators turn premature EOF into the destination protocol's failure event.
-async function* untilEnded(events: AsyncIterable<Payload>, signal?: AbortSignal, onSourceError?: (error: unknown) => "eof" | void) {
+async function* untilEnded(events: AsyncIterable<Payload>, signal: AbortSignal | undefined, onSourceError: TranslateStreamOptions["onSourceError"], mode: "relay" | "translate") {
   if (!onSourceError) {
     try {
       yield* batchesOf(events, signal)
@@ -126,7 +126,8 @@ async function* untilEnded(events: AsyncIterable<Payload>, signal?: AbortSignal,
     return
   }
   let stopped = false
-  const swallow = (error: unknown) => !signal?.aborted && (error instanceof TruncatedStreamError || onSourceError(error) === "eof")
+  const swallow = (error: unknown) => !signal?.aborted
+    && ((mode === "translate" && error instanceof TruncatedStreamError) || onSourceError(error) === "eof")
   const batches = batchesOf(events, signal)
   try {
     for await (const batch of batches) {

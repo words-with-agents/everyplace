@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { describe, it } from "node:test"
 import { readMessagesStream, writeMessagesStream } from "../src/messages.ts"
 import { readResponsesStream, writeResponsesStream } from "../src/responses.ts"
-import { translateRequest, translateResponse, translateStream } from "../src/translate.ts"
+import { TruncatedStreamError, translateRequest, translateResponse, translateStream } from "../src/translate.ts"
 
 import type { MessagesRequest, MessagesResponse, MessagesStreamEvent, MessagesContentBlock } from "../src/messages.ts"
 import type { ResponsesRequest, ResponsesResponse, ResponsesStreamEvent, ResponsesInputItem, ResponsesOutputItem } from "../src/responses.ts"
@@ -436,6 +436,26 @@ describe("cut off upstream responses", () => {
   it("writes response.failed for a truncated Messages body", async () => {
     const events = await relay("responses", wire([{ type: "ping" }]))
     assert.equal(events.at(-1)?.type, "response.failed")
+  })
+
+  it("rejects truncated same-protocol streams unless the hook requests EOF", async () => {
+    const delta = { type: "response.output_text.delta", delta: "Hel" }
+    const source = () => readResponsesStream(wire([delta]))
+    const errors: unknown[] = []
+    const relay = translateStream("responses", "responses", source(), {
+      onSourceError(error) { errors.push(error) },
+    })
+    await assert.rejects(Array.fromAsync(relay), error => error instanceof TruncatedStreamError && error === errors[0])
+    assert.equal(errors.length, 1)
+
+    const recovered = translateStream("responses", "responses", source(), {
+      onSourceError(error) {
+        errors.push(error)
+        return "eof"
+      },
+    })
+    assert.deepEqual(await Array.fromAsync(recovered), [delta])
+    assert.ok(errors[1] instanceof TruncatedStreamError)
   })
 
   it("propagates unrelated transport errors", async () => {
