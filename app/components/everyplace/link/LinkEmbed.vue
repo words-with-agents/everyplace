@@ -9,6 +9,7 @@ import { asksById, findSession } from "../../../utils/link-resume"
 import type { SessionItem } from "../../../composables/useLinkMachines"
 import { holdPairing } from "../../../utils/link-pairing"
 import { failureWords, followsNewest, networkAccessNote } from "../../../utils/link-status"
+import LoadError from "../LoadError.vue"
 import LinkLive from "./LinkLive.vue"
 
 const { session: query } = useRoute().query
@@ -94,10 +95,7 @@ watch(state, post)
     <template v-else>
       <p v-if="status !== 'open'" role="status" class="text-xs text-muted">Working. {{ heard }}. Reconnecting to the computer.</p>
       <LinkLive v-if="target" embedded :target="target" :session="session" />
-      <template v-else-if="status === 'open' && error">
-        <p role="alert">Could not load the session list.</p>
-        <UiButton size="sm" label="Retry" :loading="loading" @click="refresh()" />
-      </template>
+      <LoadError v-else-if="status === 'open' && error" title="Couldn’t load the session list" label="Retry" :loading="loading" @retry="refresh()" />
       <div v-else-if="status === 'open'" class="flex flex-col gap-3" aria-label="Loading the session">
         <UiSkeleton v-for="n in 3" :key="n" class="h-10 w-full" />
       </div>
