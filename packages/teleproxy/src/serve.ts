@@ -31,6 +31,7 @@ export async function serve() {
   }))
   if (config.pool) {
     const pool = config.pool
+    pool.router.log = line => process.stderr.write(`${line}\n`)
     const admin = control(pool)
     await new Promise<void>(resolve => admin.once("listening", resolve))
     let timer: NodeJS.Timeout
