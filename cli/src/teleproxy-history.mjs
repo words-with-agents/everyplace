@@ -1,5 +1,6 @@
-import { chmodSync, existsSync } from "node:fs"
+import { existsSync } from "node:fs"
 import { join } from "node:path"
+import { maintain, openLocalStore } from "@everyplace/ai-recovery/local-store"
 import { DatabaseSync } from "node:sqlite"
 
 // Teleproxy quota history, kept only on the primary. `teleproxy share` records every report here and
@@ -18,15 +19,11 @@ const fileIn = data => join(data, "teleproxy-history.sqlite")
 
 export function openHistory(data, { create = true } = {}) {
   const path = fileIn(data)
-  const fresh = !existsSync(path)
-  if (!create && fresh) return null
-  const db = new DatabaseSync(path, create ? {} : { readOnly: true })
-  if (!create) return db
-  if (fresh) chmodSync(path, 0o600)
+  if (!create) return existsSync(path) ? new DatabaseSync(path, { readOnly: true }) : null
+  const db = openLocalStore(path)
   db.exec(`
-    PRAGMA busy_timeout = 5000;
-    PRAGMA journal_mode = WAL;
-    PRAGMA synchronous = NORMAL;
+    -- One maintenance marker per task. Hourly snapshots last 90 days, daily summaries two years.
+    -- Keep transition events indefinitely and one baseline per account while readings remain.
     CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS snapshots (
       account_id TEXT NOT NULL, hour INTEGER NOT NULL, provider TEXT NOT NULL, name TEXT NOT NULL, state TEXT NOT NULL,
@@ -73,16 +70,19 @@ function detect(before, account, now, source) {
   const events = []
   const add = event => events.push({ at: now, account_id: account.id, source, window: null, delta: null, credit_kind: null, expires_at: null, ...event })
   const expiries = account.creditExpiries ?? []
-  const credits = account.credits ?? 0
-  const kind = account.creditKind ?? before.credit_kind
-  const was = before.credits ?? 0
-  const { removed, added } = difference(JSON.parse(before.expiries), expiries)
-  if (credits > was) {
-    for (let i = 0; i < credits - was; i++) add({ kind: "credit_granted", delta: 1, credit_kind: kind, expires_at: added[i] ?? null })
-  } else if (credits < was) {
-    const expired = Math.min(removed.filter(at => at <= now).length, was - credits)
-    for (let i = 0; i < expired; i++) add({ kind: "credit_expired", delta: -1, credit_kind: before.credit_kind })
-    for (let i = 0; i < was - credits - expired; i++) add({ kind: "credit_spent", delta: -1, credit_kind: before.credit_kind })
+  const credits = account.credits
+  const was = before.credits
+  if (credits != null && was !== null) {
+    const previous = JSON.parse(before.expiries)
+    const { removed, added } = difference(previous, expiries)
+    const complete = previous.length === was && expiries.length === credits
+    const losses = complete ? removed.length : Math.max(0, was - credits)
+    const gains = complete ? added.length : Math.max(0, credits - was)
+    const expired = Math.min(removed.filter(at => at <= now).length, losses)
+    for (let i = 0; i < losses; i++)
+      add({ kind: i < expired ? "credit_expired" : "credit_spent", delta: -1, credit_kind: before.credit_kind })
+    for (let i = 0; i < gains; i++)
+      add({ kind: "credit_granted", delta: 1, credit_kind: account.creditKind ?? before.credit_kind, expires_at: added[i] ?? null })
   }
   for (const window of ["session", "week"]) {
     const left = account[window]?.left
@@ -99,9 +99,9 @@ function detect(before, account, now, source) {
 /**
  * Stores one report: a row per account for the current hour (the last reading of the hour wins) and an
  * event for every change in credits, early window resets, sign-in state and plan since the last report.
- * `source` is `everyplace` when the report follows a reset this program applied, so its time is exact.
+ * Only the account targeted by a successful reset gets Everyplace attribution.
  */
-export function recordReport(db, accounts, { now = Date.now(), source = "observed" } = {}) {
+export function recordReport(db, accounts, { now = Date.now(), resetAccount } = {}) {
   const hour = Math.floor(now / HOUR) * HOUR
   const snapshot = db.prepare("INSERT OR REPLACE INTO snapshots VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
   const state = db.prepare("INSERT OR REPLACE INTO last_state VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
@@ -112,13 +112,16 @@ export function recordReport(db, accounts, { now = Date.now(), source = "observe
     for (const account of accounts) {
       const expiries = account.creditExpiries ?? []
       const before = last.get(account.id)
+      const source = account.id === resetAccount ? "everyplace" : "observed"
       if (before) for (const e of detect(before, account, now, source)) insert.run(e.at, e.account_id, e.kind, e.window, e.delta, e.credit_kind, e.expires_at, e.source)
       const worst = leastModel(account)
       snapshot.run(account.id, hour, account.provider, account.name, account.state,
         account.session?.left ?? null, account.session?.renews ?? null, account.week?.left ?? null, account.week?.renews ?? null,
         Number.isFinite(worst) ? worst : null, account.plan ?? null, account.credits, account.creditKind ?? null, expiries.length ? Math.min(...expiries) : null)
       state.run(account.id, account.state, account.plan ?? null, account.session?.left ?? null, account.session?.renews ?? null,
-        account.week?.left ?? null, account.week?.renews ?? null, account.credits, account.creditKind ?? null, JSON.stringify(expiries))
+        account.week?.left ?? null, account.week?.renews ?? null, account.credits ?? before?.credits ?? null,
+        account.credits == null ? before?.credit_kind ?? null : account.creditKind ?? null,
+        account.credits == null ? before?.expiries ?? "[]" : JSON.stringify(expiries))
     }
     db.exec("COMMIT")
   } catch (error) {
@@ -126,6 +129,7 @@ export function recordReport(db, accounts, { now = Date.now(), source = "observe
     throw error
   }
   compact(db, now)
+  maintain(db, { now })
 }
 
 const meta = (db, key) => db.prepare("SELECT value FROM meta WHERE key = ?").get(key)?.value
@@ -181,26 +185,28 @@ export function compact(db, now = Date.now()) {
 const clamp = (value, max) => Math.min(Math.max(1, Math.floor(value)), max)
 
 /** Rows between `from` and `to` (ms). `hour` reads the hourly table; `day` also folds in the hours not yet compacted. */
-export function readHistory(db, { account, from = 0, to = Date.now(), resolution = "hour", limit = ROW_LIMIT } = {}) {
+export function readHistory(db, { account, from = 0, to = Date.now(), resolution = "hour", after = -1, afterAccount = "", limit = ROW_LIMIT } = {}) {
   const max = clamp(limit, ROW_LIMIT)
   const filter = account ? " AND account_id = ?" : ""
   const args = account ? [from, to, account] : [from, to]
   if (resolution === "hour") {
     return db.prepare(`SELECT account_id AS account, hour AS at, state, session_left AS session, week_left AS week, limit_left AS "limit",
       plan, credits, credit_kind AS creditKind, next_expiry AS nextExpiry FROM snapshots WHERE hour >= ? AND hour <= ?${filter}
-      ORDER BY hour LIMIT ?`).all(...args, max)
+      AND (hour, account_id) > (?, ?) ORDER BY hour, account_id LIMIT ?`).all(...args, after, afterAccount, max)
   }
   const old = db.prepare(`SELECT * FROM daily WHERE day >= ? AND day <= ?${filter}`).all(...args)
   const recent = rollup(db.prepare(`SELECT * FROM snapshots WHERE hour >= ? AND hour <= ?${filter} ORDER BY hour`).all(...args))
-  return [...old, ...recent].sort((a, b) => a.day - b.day).slice(0, max).map(r => ({
+  return [...old, ...recent]
+    .filter(r => r.day > after || (r.day === after && r.account_id > afterAccount))
+    .sort((a, b) => a.day - b.day || a.account_id.localeCompare(b.account_id)).slice(0, max).map(r => ({
     account: r.account_id, at: r.day, session: r.session_left, week: r.week_left, limit: r.limit_left,
     sessionMin: r.session_min, weekMin: r.week_min, limitMin: r.limit_min, plan: r.plan, credits: r.credits, creditKind: r.credit_kind,
   }))
 }
 
-/** Newest first. `before` is the `at` of the oldest event the caller already has. */
-export function readEvents(db, { account, before = Number.MAX_SAFE_INTEGER, limit = 100 } = {}) {
+/** Newest first. `before` and `beforeId` identify the last event on the previous page. */
+export function readEvents(db, { account, before = Number.MAX_SAFE_INTEGER, beforeId = 0, limit = 100 } = {}) {
   const filter = account ? " AND account_id = ?" : ""
   return db.prepare(`SELECT id, at, account_id AS account, kind, window, delta, credit_kind AS creditKind, expires_at AS expiresAt, source
-    FROM events WHERE at < ?${filter} ORDER BY at DESC, id DESC LIMIT ?`).all(before, ...(account ? [account] : []), clamp(limit, 500))
+    FROM events WHERE (at, id) < (?, ?)${filter} ORDER BY at DESC, id DESC LIMIT ?`).all(before, beforeId, ...(account ? [account] : []), clamp(limit, 500))
 }

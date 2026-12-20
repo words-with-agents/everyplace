@@ -38,20 +38,35 @@ export function useTeleproxyHistory(thumbprint: Ref<string | null | undefined>, 
   const events = ref<HistoryEvent[]>([])
   const error = ref<LinkFailure | null>(null)
 
+  let generation = 0
   async function refresh() {
+    const current = ++generation
     const id = machine.value?.id
     if (!id || state.value !== "open") return
     const to = Date.now()
     const query = { account: account.value, from: to - days.value * DAY, to }
+    type Cursor = { after: number, afterAccount: string }
+    async function readPages(machineId: string) {
+      const all: HistoryRow[] = []
+      let cursor: Cursor | undefined
+      do {
+        const page = await link.request<{ rows: HistoryRow[], nextCursor?: Cursor }>(machineId, "teleproxy.history", { ...query, resolution: "hour", ...cursor })
+        all.push(...page.result.rows)
+        cursor = page.result.nextCursor
+      } while (cursor && current === generation)
+      return all
+    }
     try {
       const [history, recent] = await Promise.all([
-        link.request<{ rows: HistoryRow[] }>(id, "teleproxy.history", { ...query, resolution: "hour" }),
+        readPages(id),
         link.request<{ events: HistoryEvent[] }>(id, "teleproxy.events", { account: account.value, limit: 100 }),
       ])
-      rows.value = history.result.rows
+      if (current !== generation) return
+      rows.value = history
       events.value = recent.result.events
       error.value = null
     } catch (failure) {
+      if (current !== generation) return
       error.value = failure as LinkFailure
     }
   }

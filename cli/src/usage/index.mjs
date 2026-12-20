@@ -7,7 +7,7 @@ import { hasT3, readT3, t3Home } from "../t3-threads.mjs"
 import { attribution } from "./attribution.mjs"
 import { aggregateUsage } from "./model-library.mjs"
 import { readNew, walk } from "./read.mjs"
-import { DAY, hasher, open, recentQuery, skillSamplesQuery, summaryQuery, tokensQuery, writer } from "./store.mjs"
+import { DAY, EVENT_KEEP_MS, hasher, open, recentQuery, skillSamplesQuery, summaryQuery, tokensQuery, writer } from "./store.mjs"
 
 const SOURCES = [
   { parse: claudeLine, root: (home) => join(home, ".claude", "projects"), match: /\.jsonl$/ },
@@ -78,7 +78,7 @@ async function collectWith({ home, data, now = Date.now() }, onDb) {
   const sessions = new Map()
   function emit({ key, invocationKey, session, ...record }) {
     const at = record.ts ?? record.endTs
-    if (at < 0 || at > now + 300_000) return
+    if (at < now - EVENT_KEEP_MS || at > now + 300_000) return
     if (record.kind === "session") {
       const sid = sessionHash(record.source, session)
       if (record.status) record.stateAt = at

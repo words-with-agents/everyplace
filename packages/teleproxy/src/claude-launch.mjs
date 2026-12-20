@@ -398,7 +398,7 @@ function sdkSession() {
       async function failRestore(message) {
         child.kill()
         await new Promise(resolve => process.stdout.write(quotaFailure, resolve))
-        throw new Error(message)
+        throw Object.assign(new Error(message), { resultEmitted: true })
       }
       let held = "", next
       for await (const line of createInterface({ input: child.stdout })) {
@@ -642,6 +642,102 @@ async function supervisedClaude(args, env) {
   }
 }
 
+function parseStreamFlags(args) {
+  const flags = args.includes("--") ? args.slice(0, args.indexOf("--")) : args
+  const value = i => i < 0 ? undefined : flags[i].split("=")[1] ?? flags[i + 1]
+  const option = name => value(flags.findIndex(a => a === name || a.startsWith(name + "=")))
+  const resume = flags.findIndex(a => a === "-r" || a === "--resume" || a.startsWith("--resume="))
+  const index = resume >= 0 ? resume : flags.findIndex(a => a === "--session-id" || a.startsWith("--session-id="))
+  const format = option("--output-format")
+  return {
+    flags, value, option, resume, index, id: value(index), format,
+    stream: format === "stream-json" && option("--input-format") === "stream-json",
+  }
+}
+
+function writeStdout(line) {
+  return new Promise(resolve => {
+    process.stdout.write(line, () => resolve())
+  })
+}
+
+async function waitForSdkPrompt(timeoutMs = 5_000) {
+  if (process.stdin.readableEnded || process.stdin.destroyed) return undefined
+  const input = createInterface({ input: process.stdin })
+  let userMessageUuid
+  let done
+  const finished = new Promise(resolve => { done = resolve })
+  const stop = () => done()
+  let timer = setTimeout(stop, timeoutMs)
+  const signals = ["SIGINT", "SIGTERM", "SIGHUP"]
+  for (const signal of signals) process.on(signal, stop)
+  input.on("line", line => {
+    const frame = parseFrame(line)
+    if (frame?.type === "control_request" && typeof frame.request_id === "string") {
+      clearTimeout(timer)
+      timer = setTimeout(stop, timeoutMs)
+      const kind = frame.request?.subtype
+      const response = kind === "initialize"
+        ? { commands: [], output_style: "default", available_output_styles: ["default"], hook_on_failure_supported: true }
+        : kind === "mcp_set_servers"
+          ? { added: [], removed: [], errors: {} }
+          : {}
+      if (!process.stdout.destroyed) {
+        process.stdout.write(JSON.stringify({
+          type: "control_response",
+          response: { subtype: "success", request_id: frame.request_id, response },
+        }) + "\n")
+      }
+    } else if (frame?.type === "user") {
+      if (typeof frame.uuid === "string") userMessageUuid = frame.uuid
+      stop()
+    }
+  })
+  input.once("close", stop)
+  try {
+    await finished
+  } finally {
+    clearTimeout(timer)
+    for (const signal of signals) process.off(signal, stop)
+    input.close()
+    process.stdin.pause()
+    process.stdin.unref?.()
+  }
+  return userMessageUuid
+}
+
+async function reportStreamError(args, error) {
+  if (error?.resultEmitted) return
+  const { format, stream, id } = parseStreamFlags(args)
+  if (format !== "stream-json") return
+  const ignorePipe = err => {
+    if (err.code !== "EPIPE") throw err
+  }
+  process.stdout.on("error", ignorePipe)
+  try {
+    const userMessageUuid = stream && !error?.turnStarted ? await waitForSdkPrompt() : undefined
+    await writeStdout(JSON.stringify({
+      type: "result",
+      subtype: "error_during_execution",
+      duration_ms: 0,
+      duration_api_ms: 0,
+      is_error: true,
+      num_turns: 0,
+      stop_reason: null,
+      total_cost_usd: 0,
+      usage: {},
+      modelUsage: {},
+      permission_denials: [],
+      errors: [error?.message ?? "No available Claude account"],
+      ...(userMessageUuid ? { user_message_uuid: userMessageUuid } : {}),
+      session_id: id && !id.startsWith("-") ? id : "",
+      uuid: randomUUID(),
+    }) + "\n")
+  } finally {
+    process.stdout.off("error", ignorePipe)
+  }
+}
+
 export async function runPoolClaude(dir, args, env) {
   // A fixed account needs no service: no routing, no rotation hooks, no handoff.
   const pinned = pinnedAccount(dir, "claude")
@@ -651,17 +747,10 @@ export async function runPoolClaude(dir, args, env) {
       throw new Error(`This computer is set to Claude account ${pinned}, which isn't signed in here. Run everyplace accounts use claude auto, or sign ${pinned} in again.`)
     return runClaude(home, args, env)
   }
-  const flags = args.includes("--") ? args.slice(0, args.indexOf("--")) : args
-  const resume = flags.findIndex(a => a === "-r" || a === "--resume" || a.startsWith("--resume="))
+  const { flags, value, option, resume, index, id, format, stream } = parseStreamFlags(args)
   const continuation = flags.findIndex(a => a === "-c" || a === "--continue")
   const continuing = continuation >= 0
-  const index = resume >= 0 ? resume : flags.findIndex(a => a === "--session-id" || a.startsWith("--session-id="))
-  const value = i => i < 0 ? undefined : flags[i].split("=")[1] ?? flags[i + 1]
-  const id = value(index)
-  const option = name => value(flags.findIndex(a => a === name || a.startsWith(name + "=")))
-  const format = option("--output-format")
   const handoff = !flags.includes("--no-session-persistence") && !env.CLAUDE_CODE_SKIP_PROMPT_HISTORY
-  const stream = format === "stream-json" && option("--input-format") === "stream-json"
   const live = handoff && stream
     && !flags.includes("--fork-session") && !option("--resume-session-at") && !option("--max-budget-usd")
   const headless = Boolean(format || flags.includes("-p") || flags.includes("--print"))
@@ -691,8 +780,7 @@ export async function runPoolClaude(dir, args, env) {
       result = await route(dir, { ...selection, handoff: Boolean(next.transcript) })
     }
   }
-  const sdk = live && result.registration ? sdkSession() : undefined
-  let fallbackModel
+  let sdk, fallbackModel, launched = false
   try {
     for (;;) {
       const { name, error, registration, transcript } = result
@@ -729,6 +817,8 @@ export async function runPoolClaude(dir, args, env) {
         }
         const clean = claudeEnvironment(home, env, registration, headless)
         const model = fallbackModel ?? selection.model
+        sdk ??= live ? sdkSession() : undefined
+        launched = true
         outcome = terminal ? await terminalClaude(dir, launch, clean, model, fallback)
           : await printClaude(dir, launch, clean, format, sdk, model)
       } finally {
@@ -741,6 +831,9 @@ export async function runPoolClaude(dir, args, env) {
       env = { ...env, CLAUDE_CODE_RESUME_INTERRUPTED_TURN: "1", CLAUDE_CODE_RESUME_REASON: "quota_handoff",
         MCP_CONNECTION_NONBLOCKING: env.MCP_CONNECTION_NONBLOCKING ?? "0" }
     }
+  } catch (error) {
+    if (launched && error && typeof error === "object") error.turnStarted = true
+    throw error
   } finally {
     sdk?.close()
   }
@@ -748,7 +841,9 @@ export async function runPoolClaude(dir, args, env) {
 
 if (import.meta.main ?? (process.argv[1] && realpathSync(process.argv[1]) === import.meta.filename)) {
   if (basename(import.meta.filename) === "auto.mjs") {
-    process.exitCode = await runPoolClaude(dirname(import.meta.dirname), process.argv.slice(2), process.env).catch(error => {
+    const args = process.argv.slice(2)
+    process.exitCode = await runPoolClaude(dirname(import.meta.dirname), args, process.env).catch(async error => {
+      await reportStreamError(args, error)
       console.error(error.message)
       return 1
     })

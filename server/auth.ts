@@ -12,6 +12,7 @@ import { useRuntimeConfig } from "nuxt/server"
 import { db, schema } from "vite-hub/database"
 import { user as users } from "./databases/default/auth"
 import { authProviders, isAllowedMember, memberPolicy, parseMembers } from "./utils/access"
+import { sweepExpiredSessions } from "./utils/sessions"
 import { serverOnlyOAuthOptions } from "./utils/oauth-options"
 import { organizationPaths, organizationPlugin } from "./utils/organization-plugin"
 import { HOSTED_ORIGIN, isHostedOrigin } from "../shared/origin"
@@ -54,6 +55,7 @@ function buildAuthParts(origin: string, membersList: string) {
   const passkeySignup = allowed.size === 0
   return {
     databaseHooks: {
+      session: { create: { after: async () => sweepExpiredSessions(db) } },
       user: {
         create: { before: async (person) => (isAllowedMember(person, allowed) ? { data: person } : false) },
       },

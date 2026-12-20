@@ -256,10 +256,10 @@ export async function shareQuotas({ poolDir, keyFile, data, config, watch, allow
   const send = body => post(config.server, "/api/device/teleproxy", body, config.token, "error")
   // History lives on this computer, so it is kept even when the server can't be reached.
   let history
-  function record(accounts, source) {
+  function record(accounts, resetAccount) {
     try {
       history ??= openHistory(data)
-      recordReport(history, accounts, { source })
+      recordReport(history, accounts, { resetAccount })
     } catch (error) {
       log(`Couldn't save Teleproxy history: ${error.message}`)
     }
@@ -284,7 +284,7 @@ export async function shareQuotas({ poolDir, keyFile, data, config, watch, allow
     let collected
     try {
       collected = await collect(allowResets && !existsSync(pending))
-      record(collected.report.accounts, "observed")
+      record(collected.report.accounts)
       const { claudeFallback } = await send({ action: "report", ...await withLink(collected.report) })
       if (poolDir) saveFallback(poolDir, claudeFallback)
       delay = 10_000
@@ -322,7 +322,7 @@ export async function shareQuotas({ poolDir, keyFile, data, config, watch, allow
       } else {
         const updated = await retry(() => collect(false),
           "Couldn't refresh local Teleproxy quotas after the reset. Retrying.", proxyTransient)
-        record(updated.report.accounts, "everyplace")
+        record(updated.report.accounts, reset.account)
         await finish(reset.id, { report: await withLink(updated.report) })
         log("One reset applied.")
       }

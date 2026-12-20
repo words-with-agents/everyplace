@@ -4,6 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
 import { startLink } from "../cli/src/link.mjs"
+import { teleproxyMethods } from "../cli/src/link-teleproxy.mjs"
 import { compact, openHistory, readEvents, readHistory, recordReport } from "../cli/src/teleproxy-history.mjs"
 import { SITE, fixtures, freePort, pairDevice } from "./link-fixtures.mjs"
 
@@ -32,7 +33,7 @@ test("records one row per hour and an event for each change in credits", (t) => 
   assert.deepEqual(readHistory(db, { resolution: "hour" }).map(r => [r.at, r.week]), [[Math.floor(T0 / HOUR) * HOUR, 45]])
   assert.deepEqual(readEvents(db), [])
 
-  recordReport(db, [account({ credits: 0, creditExpiries: [] })], { now: T0 + HOUR, source: "everyplace" })
+  recordReport(db, [account({ credits: 0, creditExpiries: [] })], { now: T0 + HOUR, resetAccount: ID })
   recordReport(db, [account({ credits: 2, creditExpiries: [T0 + 9 * DAY, T0 + 12 * DAY] })], { now: T0 + 2 * HOUR })
   recordReport(db, [account({ credits: 1, creditExpiries: [T0 + 12 * DAY] })], { now: T0 + 9 * DAY + HOUR })
   assert.deepEqual(readEvents(db).toReversed().map(e => [e.kind, e.source, e.creditKind]), [
@@ -90,4 +91,47 @@ test("teleproxy.history needs the teleproxy scope", async (t) => {
   assert.deepEqual((await teleproxy.request("teleproxy.events", {})).events.map(e => e.kind), ["credit_spent"])
   await assert.rejects(teleproxy.request("teleproxy.history", { account: "../x" }), { code: "host:bad_request" })
   await assert.rejects(teleproxy.request("teleproxy.history", { resolution: "minute" }), { code: "host:bad_request" })
+})
+
+test("unknown balances preserve the last known credits across pauses", (t) => {
+  const db = openHistory(folder(t))
+  t.after(() => db.close())
+  const paused = account({ state: "paused", credits: null, creditKind: null, creditExpiries: [] })
+  const two = account({ credits: 2, creditExpiries: [T0 + DAY, T0 + 5 * DAY] })
+  for (const [i, row] of [paused, two, paused, two, paused, account()].entries())
+    recordReport(db, [row], { now: T0 + i * HOUR })
+  assert.deepEqual(readHistory(db, { to: T0 + 6 * HOUR }).map(r => r.credits), [null, 2, null, 2, null, 1])
+  assert.deepEqual(kinds(db), ["state_changed", "state_changed", "state_changed", "state_changed", "credit_spent", "state_changed"])
+})
+
+test("replacement credits and concurrent spends keep their own attribution and cursor", (t) => {
+  const db = openHistory(folder(t))
+  t.after(() => db.close())
+  const other = "b".repeat(32)
+  recordReport(db, [account({ creditExpiries: [T0 + 8 * DAY] }), account({ id: other })], { now: T0 })
+  recordReport(db, [account({ credits: 0, creditExpiries: [] }), account({ id: other, creditExpiries: [T0 + 9 * DAY] })], { now: T0 + 6 * DAY, resetAccount: ID })
+  assert.deepEqual(readEvents(db).map(e => [e.kind, e.source]), [["credit_granted", "observed"], ["credit_expired", "observed"], ["credit_spent", "everyplace"]])
+  const [first] = readEvents(db, { limit: 1 })
+  assert.deepEqual(readEvents(db, { before: first.at, beforeId: first.id }), readEvents(db).slice(1))
+  const [row] = readHistory(db, { limit: 1, to: T0 })
+  assert.equal(readHistory(db, { after: row.at, afterAccount: row.account, to: T0 })[0].account, other)
+})
+
+test("the all-account chart pages through thirty days without skipping accounts in the same hour", (t) => {
+  const data = folder(t)
+  const db = openHistory(data)
+  t.after(() => db.close())
+  const accounts = Array.from({ length: 7 }, (_, i) => account({ id: String(i).repeat(32) }))
+  for (let i = 0; i < 720; i++) recordReport(db, accounts, { now: T0 + i * HOUR })
+  const history = teleproxyMethods({ where: { data } })["teleproxy.history"]
+  const rows = []
+  let cursor
+  do {
+    const page = history.run({ to: T0 + 30 * DAY, ...cursor })
+    assert.ok(page.rows.length <= 200)
+    rows.push(...page.rows)
+    cursor = page.nextCursor
+  } while (cursor && rows.length <= 5040)
+  assert.equal(rows.length, 5040)
+  assert.equal(new Set(rows.map(r => [r.at, r.account].join("/"))).size, 5040)
 })

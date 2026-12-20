@@ -28,7 +28,17 @@ We use HTTPS for the hosted service and check account and profile permissions. C
 
 ## Retention and deletion
 
-We keep account and profile data while you use the service. Changes to a profile can leave earlier revisions. Removing access stops future requests but does not erase copies already synced to computers or shared with agents.
+We keep account and profile data while you use the service. Removing access stops future requests but does not erase copies already synced to computers or shared with agents.
+
+We keep profile events in our database without an age limit. When those events reach 25 GB for a profile, we stop recording high-volume events such as sessions and summaries. We continue recording configuration changes. Separate activity records, such as shared automatic actions, still expire as described above.
+
+Some records have a short, fixed lifetime on our servers:
+
+- Webhook deliveries are deleted after 14 days. Their request bodies are cleared earlier, once a computer reports on the delivery.
+- Used or expired pairing codes and expired sign-in sessions are deleted.
+- For each computer we keep only its latest report, such as its Teleproxy state and running jobs, and replace it on the next report.
+
+Frequent samples, such as quota readings, stay on your primary computer. When a page shows them, your browser reads them straight from that computer after you pair the browser with `everyplace link`, and we do not store a copy. Files Everyplace writes on your computers delete their own old rows, as listed in the project's `AGENTS.md`.
 
 To revoke Google access, remove the connection in [your Google Account](https://myaccount.google.com/connections). Set up another way to sign in first if Google is your only one. To disconnect an authorized Everyplace agent, open Settings → Sign-in and choose Disconnect. Remove local credentials and copies separately on your computer.
 

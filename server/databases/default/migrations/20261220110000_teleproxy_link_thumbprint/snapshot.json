@@ -3,7 +3,7 @@
   "dialect": "sqlite",
   "id": "ba3b5ce7-b6ef-409f-9783-d5ee657e22ac",
   "prevIds": [
-    "1e8d7b10-3e94-47e2-be69-cc37214f4250"
+    "41ad1600-87fd-462c-809b-0ad76b2168dd"
   ],
   "ddl": [
     {
@@ -1547,6 +1547,16 @@
       "notNull": true,
       "autoincrement": false,
       "default": "false",
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "workspaces",
+      "name": "share_sessions",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": "true",
       "generated": null,
       "entityType": "columns"
     },
