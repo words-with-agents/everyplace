@@ -31,7 +31,7 @@ function fakeBinaries(root: string, names: string[], behavior: Record<string, st
   }
   for (const name of names) {
     const file = join(bin, name)
-    writeFileSync(file, `#!/bin/sh\nprintf '%s\\n' "$@" > "${root}/${name}.args"\npwd > "${root}/${name}.cwd"\ncat > "${root}/${name}.stdin"\n${behavior[name] ?? scripts[name]}\n`)
+    writeFileSync(file, `#!/bin/sh\nprintf '%s\\n' "$@" > "${root}/${name}.args"\npwd > "${root}/${name}.cwd"\nprintf '%s\\n' "$WHOACTED_ACTOR" > "${root}/${name}.actor"\ncat > "${root}/${name}.stdin"\n${behavior[name] ?? scripts[name]}\n`)
     chmodSync(file, 0o755)
   }
   return bin
@@ -89,6 +89,7 @@ test("a computer that turned webhooks on starts a T3 thread, with the request as
   assert.match(stdin, /untrusted data/)
   assert.ok(stdin.includes(hostile.replaceAll('"', '\\"')), "values arrive inside the data block")
   assert.ok(!existsSync(join(s.root, "pwned")))
+  assert.equal(s.read("t3.actor"), "kind=service; origin=webhook\n")
 
   const row = await s.delivery()
   assert.deepEqual([row.state, row.runner, row.sessionId, row.payload], ["finished", "t3", "thr_1", null])
@@ -105,6 +106,7 @@ test("a due scheduled task runs its prompt alone and is logged as a task run", a
 
   assert.ok(s.read("t3.args").includes("Task: Nightly\n"))
   assert.equal(s.read("t3.stdin"), "Review the pull request.\n")
+  assert.equal(s.read("t3.actor"), "kind=service; origin=task\n")
   assert.equal((await s.delivery()).state, "finished")
   const [action] = listActions(s.where.data, { kind: "task_run" })
   assert.deepEqual([action.actor, action.subject, action.outcome], ["schedule", task.id, "ok"])

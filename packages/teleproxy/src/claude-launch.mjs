@@ -765,6 +765,9 @@ export async function runPoolClaude(dir, args, env) {
     key: continuing ? directoryKey(process.cwd(), headless) : id && hash("session", id),
     resume: resume >= 0 || continuing,
     probe: ["--version", "-v", "--help", "-h", "auth"].includes(args[0]),
+    // Raw signals only. The service decides whether this is an automated caller.
+    actor: env.WHOACTED_ACTOR && env.WHOACTED_ACTOR.length <= 256 ? env.WHOACTED_ACTOR : undefined,
+    hints: { ci: Boolean(env.CI || env.GITHUB_ACTIONS), terminal: Boolean(process.stdin.isTTY && process.stdout.isTTY), stream },
   }
   // The service may already have recorded the selection when a reply is slow.
   let result = await route(dir, { ...selection, canHandoff: selection.resume && handoff }, 20_000)
@@ -774,11 +777,12 @@ export async function runPoolClaude(dir, args, env) {
       supportsHandoff(claudeEnvironment(join(dir, "claude"), env)),
     ])
     if (next.error) result = next
-    else {
-      if (next.transcript && !supported)
+    else if (next.transcript && !supported) {
+      // The owner may still have usable quota inside the interactive reserve.
+      result = await route(dir, { ...selection, canHandoff: false }, 20_000)
+      if (result.error === "session_limited")
         throw new Error(`Resuming on another Claude account requires Claude Code 2.1.${minimumHandoffPatch} or newer`)
-      result = await route(dir, { ...selection, handoff: Boolean(next.transcript) })
-    }
+    } else result = await route(dir, { ...selection, handoff: Boolean(next.transcript) })
   }
   let sdk, fallbackModel, launched = false
   try {

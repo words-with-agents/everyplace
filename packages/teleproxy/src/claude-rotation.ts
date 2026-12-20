@@ -6,7 +6,7 @@ import type { DatabaseSync, StatementSync } from "node:sqlite"
 import { claudeModels, fallbackRules, type ClaudeModel } from "./claude-fallback.ts"
 import { hash } from "./claude-launch.mjs"
 import { claudeProfiles, type ClaudeProfile } from "./claude.ts"
-import { backAt, modelFamily, remaining, type Caller, type Candidate, type Router } from "./routing.ts"
+import { actorCaller, backAt, modelFamily, remaining, type Caller, type Candidate, type Router } from "./routing.ts"
 
 export interface ClaudeSelection {
   client?: "sdk" | "cli"
@@ -23,6 +23,9 @@ export interface ClaudeSelection {
   rateLimitType?: "five_hour" | "seven_day"
   event?: "started" | "limited"
   caller?: Caller
+  /** The launcher's `WHOACTED_ACTOR`, as is. The service reads it. */
+  actor?: string
+  hints?: { ci: boolean, terminal: boolean, stream: boolean }
 }
 
 export interface ClaudeSelectionResult {
@@ -451,6 +454,16 @@ function validateInput(input: ClaudeSelection) {
     || (caller.source !== undefined && (typeof caller.source !== "string" || !/^[a-z0-9-]{1,32}$/.test(caller.source))))) {
     throw new Error("Invalid caller")
   }
+  if (input.actor !== undefined && (typeof input.actor !== "string" || input.actor.length > 256)) throw new Error("Invalid actor")
+  const { hints } = input
+  if (hints !== undefined && (!hints || ["ci", "terminal", "stream"].some(name => typeof hints[name as keyof typeof hints] !== "boolean"))) {
+    throw new Error("Invalid hints")
+  }
+}
+
+// No signal means interactive, so an older launcher never drains an account to zero by accident.
+function callerOf(input: ClaudeSelection): Caller {
+  return input.caller ?? actorCaller(input.actor) ?? (input.hints?.ci ? { kind: "automated", source: "ci" } : { kind: "interactive" })
 }
 
 const alternativeOrder: ClaudeModel[] = ["opus", "sonnet", "haiku", "fable"]
@@ -619,11 +632,18 @@ function planSelection(
     if (usable(configured)) return
     return [model, ...alternativeOrder.map(alt => claudeModels[alt])].find(id => cooldownModel(id) && usable(id))
   }
-  const fresh = !owner && !probe
-  const choose = (list: typeof candidates) => router.choose(list, "claude", model, undefined, now, { caller: input.caller, fresh })
-  const ownerCandidates = owner ? candidates.filter(p => p.registration === (active ?? owner)) : candidates
-  const preferred = choose(ownerCandidates)
-  const selected = preferred ?? (resume && input.handoff ? choose(candidates) : undefined)
+  const caller = callerOf(input)
+  const choose = (list: typeof candidates, fresh = false) => router.choose(list, "claude", model, undefined, now, { caller, fresh })
+  // An interactive resume of a session whose account is down to its reserve moves to an account with room. Live streams and probes stay.
+  const ownerCandidates = candidates.filter(p => p.registration === (active ?? owner))
+  // The first call only reports the session as limited, so the launcher checks that Claude Code can resume on another account.
+  const leaving = Boolean(owner && !active && resume && (input.canHandoff || input.handoff) && !(probe && !input.handoff)
+    && !input.hints?.stream && caller.kind === "interactive" && !router.roomy(ownerCandidates, model, now).length)
+  const moved = leaving ? choose(router.roomy(candidates, model, now), true) : undefined
+  if (moved && !input.handoff) return { done: { error: "session_limited" } }
+  const fresh = !owner && !probe || Boolean(moved)
+  const preferred = moved ? undefined : choose(owner ? ownerCandidates : candidates, !owner && !probe)
+  const selected = moved ?? preferred ?? (resume && input.handoff ? choose(candidates) : undefined)
   if (!selected) {
     const scope = owner && !input.handoff ? ownerCandidates : candidates
     const family = cooldownModel(model)

@@ -1500,6 +1500,42 @@ test("an unpinned request gets 429 with the first renewal when every subscriptio
   assert.equal((await post(new Headers({ "x-codex-turn-state": "unknown" }))).status, 503)
 })
 
+test("Codex callers that say they are automated drain the tail, and the actor never reaches the provider", { timeout: 5000 }, async t => {
+  const received: Headers[] = []
+  const dir = fixture(t)
+  const pool = new Pool(dir, {}, async (_, init) => {
+    received.push(new Headers(init?.headers))
+    return Response.json({ id: "resp_1" })
+  })
+  const [b, c] = pool.accounts
+  const checked = Date.now() - 1000
+  Object.assign(b, { checked, week: { left: 1, renews: checked + 86_400_000 } })
+  Object.assign(c, { checked, week: { left: 80, renews: checked + 5 * 86_400_000 } })
+  const config = loadConfig({ TELEPROXY_CLIENT_TOKEN: "client".repeat(8), TELEPROXY_POOL_DIR: dir })
+  config.pool = pool
+  const proxy = createTeleproxy(config, () => {})
+  proxy.listen(0, "127.0.0.1")
+  await once(proxy, "listening")
+  t.after(() => { proxy.close() })
+  const url = `http://127.0.0.1:${(proxy.address() as AddressInfo).port}/v1/responses`
+  const post = async (headers: Record<string, string> = {}) => {
+    await fetch(url, { method: "POST", headers: { "x-api-key": config.clientToken, "content-type": "application/json", ...headers },
+      body: JSON.stringify({ model: "test", input: [] }) }).then(response => response.text())
+    return received.at(-1)!.get("authorization")
+  }
+  assert.equal(await post(), "Bearer private-c")
+  assert.equal(await post({ "whoacted-actor": "kind=service; origin=babysitter" }), "Bearer private-b")
+  assert.equal(await post({ originator: "codex_exec" }), "Bearer private-b")
+  assert.equal(await post({ "whoacted-actor": "kind=person" }), "Bearer private-c")
+  assert.equal(await post({ "whoacted-actor": "kind=service; origin=../etc" }), "Bearer private-c")
+  assert.equal(await post({ originator: "codex_cli_rs" }), "Bearer private-c")
+  // A conversation keeps its account whoever sends the next turn.
+  assert.equal(await post({ "thread-id": "pinned" }), "Bearer private-c")
+  assert.equal(await post({ "thread-id": "pinned", "whoacted-actor": "kind=service; origin=babysitter" }), "Bearer private-c")
+  assert.equal(await post({ "thread-id": "other", "whoacted-actor": "kind=service; origin=babysitter" }), "Bearer private-b")
+  for (const headers of received) assert.equal(headers.get("whoacted-actor"), null)
+})
+
 test("Codex loads confirmed cancellation dates separately from token expiry", async t => {
   const dir = fixture(t)
   const path = join(dir, "codex-c.json")

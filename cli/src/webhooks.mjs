@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process"
+import { ACTOR_ENV, encodeActor } from "whoacted"
 import { randomBytes, randomUUID } from "node:crypto"
 import { accessSync, constants, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { delimiter, isAbsolute, join } from "node:path"
@@ -255,7 +256,7 @@ async function runDelivery(d, { post, config, where, env, log, found, settings }
       finish("pending", { runner: chosen.runner, session: sessionId })
       reported = report({ status: "started", runner: chosen.runner, sessionId })
     }
-    const result = await runners[chosen.runner]({ ...d, resume, binding, title: `${d.task ? "Task" : "Webhook"}: ${d.webhook.name}` }, { cwd: chosen.cwd, env, started, input: buildPrompt(d) })
+    const result = await runners[chosen.runner]({ ...d, resume, binding, title: `${d.task ? "Task" : "Webhook"}: ${d.webhook.name}` }, { cwd: chosen.cwd, env: { ...env, [ACTOR_ENV]: encodeActor({ kind: "service", origin: d.task ? "task" : "webhook" }) }, started, input: buildPrompt(d) })
     await reported
     finish(result.status === "finished" ? "ok" : "failed", { runner: chosen.runner, session: result.sessionId, ...(result.detail && { error: result.detail }) })
     await report({ ...result, runner: chosen.runner })
