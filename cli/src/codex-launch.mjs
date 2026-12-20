@@ -54,7 +54,11 @@ export async function runPoolCodex(dir, args, env) {
   const shared = configured && configured !== resolve(shadow) ? configured : join(base, ".codex")
   await linkSharedHome(shared, shadow)
   const launch = [...args]
-  if (!hasConfigOverride(args, "model_provider")) launch.unshift("-c", 'model_provider="openai"')
+  if (!hasConfigOverride(args, "model_provider")) {
+    // The shared config can redirect even the built-in provider to Teleproxy.
+    if (!hasConfigOverride(args, "openai_base_url")) launch.unshift("-c", 'openai_base_url="https://chatgpt.com/backend-api/codex"')
+    launch.unshift("-c", 'model_provider="openai"')
+  }
   launch.unshift("-c", codexMarketplaceArg(shadow))
   return execCodex(launch, codexEnvironment(shadow, env))
 }

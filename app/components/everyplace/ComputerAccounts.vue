@@ -21,12 +21,11 @@ function items(provider: (typeof providers.value)[number]) {
 }
 
 async function choose(provider: "claude" | "codex", choice: string) {
-  const { [provider]: _, ...others } = props.machine.accountSelection ?? {}
   busy.value = true
   try {
     await $fetch(`/api/workspaces/${props.workspace.id}/machines/${props.machine.id}`, {
       method: "PATCH",
-      body: { accountSelection: choice === "auto" ? others : { ...others, [provider]: choice } },
+      body: { accountSelection: { provider, choice } },
     })
     await props.refresh()
     toast.add({ title: "Account saved", description: "New sessions on this computer use it after the next sync." })

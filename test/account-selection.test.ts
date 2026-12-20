@@ -78,6 +78,18 @@ test("the computer keeps the file the launchers read, and leaves it alone when n
   }
 })
 
+function selectionServer() {
+  const sent: unknown[] = []
+  const accountSelection: Record<string, string> = {}
+  const post = async (_server: string, path: string, body: { provider: string; choice: string }) => {
+    sent.push([path, body])
+    if (body.choice === "auto") delete accountSelection[body.provider]
+    else accountSelection[body.provider] = body.choice
+    return { accountSelection }
+  }
+  return { sent, post, accountSelection }
+}
+
 test("accounts use checks the name, tells the server first, then writes the file", async () => {
   const pool = mkdtempSync(join(tmpdir(), "selection-"))
   try {
@@ -85,15 +97,14 @@ test("accounts use checks the name, tells the server first, then writes the file
       mkdirSync(join(pool, "claude", alias), { recursive: true, mode: 0o700 })
       writeFileSync(join(pool, "claude", alias, "launch.mjs"), "")
     }
-    const sent: unknown[] = []
+    const { sent, post } = selectionServer()
     const log: string[] = []
-    const post = async (...args: unknown[]) => void sent.push(args.slice(1, 3))
     const run = (...argv: string[]) => accounts(argv, { pool, config: { server: "https://example.test", token: "lo_x" }, post, log: (line: string) => log.push(line) })
     await assert.rejects(run("use", "claude", "max-9"), /No Claude account named max-9/)
     await assert.rejects(run("use", "gemini", "max-1"), /Use everyplace accounts/)
     assert.deepEqual(sent, [])
     await run("use", "claude", "max-2")
-    assert.deepEqual(sent, [["/api/device/account-selection", { claude: "max-2" }]])
+    assert.deepEqual(sent, [["/api/device/account-selection", { provider: "claude", choice: "max-2" }]])
     assert.deepEqual(readSelection(pool), { claude: "max-2" })
     await run()
     assert.match(log.at(-1)!, /^claude: max-2 {2}\(signed in: max-1, max-2\)$/)
@@ -123,9 +134,8 @@ test("Codex shadow-home login, selection, setup reporting, and logout preserve C
     mkdirSync(join(pool, "claude", "max-1"), { recursive: true, mode: 0o700 })
     writeFileSync(join(pool, "claude", "max-1", "launch.mjs"), "")
 
-    const sent: unknown[] = []
+    const { sent, post, accountSelection } = selectionServer()
     const log: string[] = []
-    const post = async (...args: unknown[]) => void sent.push(args.slice(1, 3))
     const codexLogin = async (shadow: string) => {
       writeFileSync(join(shadow, "auth.json"), '{"tokens":{}}', { mode: 0o600 })
       return 0
@@ -151,10 +161,10 @@ test("Codex shadow-home login, selection, setup reporting, and logout preserve C
     assert.deepEqual(codexPoolAccounts(pool), ["work"])
     assert.deepEqual(machineSetup(join(root, "store"), home, { TELEPROXY_POOL_DIR: pool }).codexAccounts, ["work"])
 
-    await run("use", "claude", "max-1")
+    accountSelection.claude = "max-1" // Settings changed before the next sync.
     await run("use", "codex", "work")
     assert.deepEqual(readSelection(pool), { claude: "max-1", codex: "work" })
-    assert.deepEqual(sent.at(-1), ["/api/device/account-selection", { claude: "max-1", codex: "work" }])
+    assert.deepEqual(sent.at(-1), ["/api/device/account-selection", { provider: "codex", choice: "work" }])
 
     log.length = 0
     await run()
@@ -206,4 +216,25 @@ test("paired login then use refreshes stale setup and upgrades the installed T3 
     throw new Error("launch intercepted")
   })
   await assert.rejects(installed.runPoolClaude(pool, ["-p", "hello"], { HOME: pool }), /launch intercepted/)
+})
+
+test("Settings and device edits can clear stale pins independently", async () => {
+  const { db, id, pair, sync } = await setup()
+  const laptop = await pair()
+  const device = await machineFromToken(db, "Bearer " + laptop.token)
+  const settings = (accountSelection: { claude?: string; codex?: string }) =>
+    updateMachine(db, "owner", id, laptop.machineId, { accountSelection })
+  for (const edit of [settings, (value: { claude?: string; codex?: string }) => setAccountSelection(db, device, value)]) {
+    await sync(laptop.token, { setup: { ...reported, codexAccounts: ["work"] } })
+    await settings({ claude: "max-1" })
+    assert.deepEqual(await setAccountSelection(db, device, { provider: "codex", choice: "work" }), {
+      accountSelection: { claude: "max-1", codex: "work" },
+    })
+    const setupWithoutAccounts = { ...reported, claudeAccounts: [] }
+    await sync(laptop.token, { setup: setupWithoutAccounts })
+    await assert.rejects(edit({ codex: "missing" }), /No Codex account/)
+    await edit({ codex: "work" })
+    await edit({})
+    assert.deepEqual((await sync(laptop.token, { accountSelection: true }) as any).accountSelection, {})
+  }
 })

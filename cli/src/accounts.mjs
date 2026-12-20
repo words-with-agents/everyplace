@@ -136,17 +136,17 @@ export async function accounts(argv, { pool, config, post, log, runPool, refresh
     if (!signedIn.includes(choice)) throw new Error(`No ${label} account named ${choice} is signed in on this computer.`)
   }
   const { [provider]: _, ...others } = current
-  const next = choice === "auto" ? others : { ...others, [provider]: choice }
+  let next = choice === "auto" ? others : { ...others, [provider]: choice }
   // The server keeps the pick, so the Everyplace page and this terminal show the same account.
   if (config) {
-    const select = () => post(config.server, "/api/device/account-selection", next, config.token, "error", AbortSignal.timeout(10_000))
+    const select = () => post(config.server, "/api/device/account-selection", { provider, choice }, config.token, "error", AbortSignal.timeout(10_000))
     try {
-      await select()
+      next = (await select()).accountSelection
     } catch (error) {
       // Without a watcher the server may still have the pool from before login.
       if (choice === "auto" || error.status !== 422) throw error
       await refresh()
-      await select()
+      next = (await select()).accountSelection
     }
   }
   await saveSelection(pool, next)

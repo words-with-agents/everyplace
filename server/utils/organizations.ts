@@ -6,7 +6,8 @@ import { HTTPError } from "h3"
 import type { OrganizationAction, OrganizationRole } from "../../shared/organizations.ts"
 import { invitation, member, organization, user } from "../databases/default/auth.ts"
 import { everyplaceItems as items, everyplaceWorkspaces, organizationTokens as tokens } from "../databases/default/everyplace.ts"
-import { type Db, batchQueries, isUniqueViolation, newId, sha256 } from "./everyplace.ts"
+import { type Db, batchQueries, isUniqueViolation, newId } from "./everyplace.ts"
+import { sha256 } from "./tokens.ts"
 
 const forbidden = () => new HTTPError({ status: 403, message: "You cannot perform this organization action." })
 const unavailable = () => new HTTPError({ status: 404, message: "Organization, member or invitation unavailable." })
