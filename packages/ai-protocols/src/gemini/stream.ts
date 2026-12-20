@@ -1,5 +1,6 @@
 import { translateBatches } from "../batches.ts"
 import { UnsupportedFeatureError, type Payload, type TranslateOptions } from "../contract.ts"
+import { blockIndexOf, requireStart, updateStopReason } from "../messages-stream.ts"
 import { partBlocks, readThought, redactedPart } from "./parts.ts"
 import { callIdFromGemini, messageId } from "./response.ts"
 import {
@@ -280,14 +281,11 @@ function createFromMessagesTranslator(options: TranslateOptions) {
       case "content_block_stop":
         requireStart(started, event.type)
         return stopBlock(blockIndexOf(event))
-      case "message_delta": {
+      case "message_delta":
         requireStart(started, event.type)
-        const delta = isRecord(event.delta) ? event.delta : {}
-        if (delta.stop_reason !== undefined) stopReason = delta.stop_reason
-        if (delta.stop_sequence !== undefined && delta.stop_sequence !== null) options.onDropped?.("message_delta.delta.stop_sequence")
+        stopReason = updateStopReason(event, stopReason, options)
         mergeMessagesUsage(usage, event.usage)
         return EMPTY
-      }
       case "message_stop": {
         requireStart(started, event.type)
         const out: Payload[] = []
@@ -307,13 +305,4 @@ function createFromMessagesTranslator(options: TranslateOptions) {
         return EMPTY
     }
   }
-}
-
-function requireStart(started: boolean, type: unknown): void {
-  if (!started) throw new Error(`Messages stream sent ${String(type)} before message_start`)
-}
-
-function blockIndexOf(event: Payload): number {
-  if (typeof event.index !== "number") throw new Error(`Messages stream ${String(event.type)} has no index`)
-  return event.index
 }

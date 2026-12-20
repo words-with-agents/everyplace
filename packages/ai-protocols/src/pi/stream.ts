@@ -1,6 +1,7 @@
 import { translateBatches } from "../batches.ts"
 import { UnsupportedFeatureError, type Payload, type TranslateOptions } from "../contract.ts"
 import { isRecord } from "../fields.ts"
+import { blockIndexOf, updateStopReason } from "../messages-stream.ts"
 import { isFailure } from "./response.ts"
 import {
   assistantMeta, errorPayload, finalArguments, mergeUsage, messagesId, messagesStopReason, messagesUsage,
@@ -389,13 +390,10 @@ function createFromMessagesTranslator(options: TranslateOptions) {
       }
       case "content_block_stop":
         return stop(blockIndexOf(event))
-      case "message_delta": {
-        const change = isRecord(event.delta) ? event.delta : {}
-        if (change.stop_reason !== undefined) stopReason = change.stop_reason
-        if (change.stop_sequence !== undefined && change.stop_sequence !== null) options.onDropped?.("message_delta.delta.stop_sequence")
+      case "message_delta":
+        stopReason = updateStopReason(event, stopReason, options)
         mergeUsage(usage, event.usage)
         return EMPTY
-      }
       case "message_stop": {
         const out: Payload[] = []
         // A block cut off without content_block_stop still ends.
@@ -426,9 +424,4 @@ function createFromMessagesTranslator(options: TranslateOptions) {
         return EMPTY
     }
   }
-}
-
-function blockIndexOf(event: Payload): number {
-  if (typeof event.index !== "number") throw new Error(`Messages stream ${String(event.type)} has no index`)
-  return event.index
 }
