@@ -470,17 +470,17 @@ test("parallel recentFiles, heads and lookUp preserve deterministic order and re
     logger: quiet,
     t3Dir: join(where.home, ".t3"),
     sendable: () => null,
-    perTool: 10,
+    perTool: 20,
   })
   t.after(() => sessions.close())
 
   const listed = (await sessions.list({ limit: 50 })).sessions.filter(s => s.tool === "claude")
   assert.ok(maxConcurrent >= 2, `expected concurrent source.files(), saw max ${maxConcurrent}`)
-  assert.equal(listed.length, 10)
-  // Newest 10 sessions (n = 29 down to 20) in descending lastActivity order with matching titles.
-  assert.deepEqual(listed.map(s => [s.id, s.title]), ids.slice(-10).reverse().map((id, i) => [`claude:${id}`, `Session prompt ${29 - i}`]))
+  assert.equal(listed.length, 20)
+  // Newest 20 sessions (n = 29 down to 10) in descending lastActivity order with matching titles.
+  assert.deepEqual(listed.map(s => [s.id, s.title]), ids.slice(-20).reverse().map((id, i) => [`claude:${id}`, `Session prompt ${29 - i}`]))
 
-  // Looking up 6 older sessions not in the top 10 preserves exact requested order and scans claude.files() once.
+  // Looking up 6 older sessions not in the top 20 preserves exact requested order and scans claude.files() once.
   claudeFileCalls = 0
   const requested = [ids[2], ids[0], ids[5], "claude:missing", ids[1], ids[4]].map(id => id.includes(":") ? id : `claude:${id}`)
   const lookedUp = (await sessions.list({ ids: requested })).sessions

@@ -102,13 +102,14 @@ async function readHead(tool, file) {
  */
 async function heads(tool, files) {
   if (files.length === 0) return []
-  const batches = await mapConcurrent(files, IO_CONCURRENCY, file => readHead(tool, file))
   const source = {
     name: tool,
     available: () => true,
     async *read() {
-      for (const batch of batches) {
-        for (const message of batch) yield message
+      for (let i = 0; i < files.length; i += IO_CONCURRENCY) {
+        const chunk = files.slice(i, i + IO_CONCURRENCY)
+        const batches = await Promise.all(chunk.map(file => readHead(tool, file)))
+        for (const batch of batches) yield* batch
       }
     },
   }

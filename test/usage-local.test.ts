@@ -355,9 +355,10 @@ test("project lookup memoizes git repos across thousands of paths and respects t
   const plain = join(home, "plain-folder")
   mkdirSync(join(repo, ".git"), { recursive: true })
   mkdirSync(plain, { recursive: true })
+  const projectCache = new Map<string, string | null>()
   const projectOf = (cwd: string) => {
     let seen: string | null | undefined
-    claudeLine({ type: "user", sessionId: "s", timestamp: at(0), cwd }, {}, (row: { project?: string | null }) => { seen = row.project })
+    claudeLine({ type: "user", sessionId: "s", timestamp: at(0), cwd }, {}, (row: { project?: string | null }) => { seen = row.project }, projectCache)
     return seen
   }
   assert.equal(projectOf(repo), "alpha-repo")
@@ -367,6 +368,21 @@ test("project lookup memoizes git repos across thousands of paths and respects t
   for (let i = 0; i < 2100; i++) {
     assert.equal(projectOf(join(home, `missing-dir-${i}`)), null)
   }
+  assert.equal(projectCache.size, 2048)
   assert.equal(projectOf(repo), "alpha-repo")
   assert.equal(projectOf(plain), null)
+})
+
+test("new sessions pick up Git repositories created between collections", async t => {
+  const { home, data, write } = setup(t)
+  const cwd = join(home, "demo")
+  mkdirSync(cwd)
+  for (const [i, sessionId] of ["before", "after"].entries()) {
+    if (i) mkdirSync(join(cwd, ".git"))
+    write(join(home, ".claude", "projects", sessionId + ".jsonl"), jsonl([
+      { type: "user", sessionId, timestamp: at(i * 1000), cwd },
+    ]))
+    await collect({ home, data, now: NOW })
+  }
+  assert.equal(activitySessions(data, NOW)[0].project, "demo")
 })
