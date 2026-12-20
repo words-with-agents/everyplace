@@ -102,6 +102,21 @@ test("a subagent fallback goes into the launch settings", async t => {
   ])
 })
 
+test("older Claude resumes on the owner when only the reserve prompted a handoff", async t => {
+  const { home, args, env, listen, launch, bodies } = fixture(t)
+  args.splice(0, args.length, "--resume", "original")
+  writeFileSync(join(env.PATH, "claude"), '#!/bin/sh\nif [ "$1" = "--version" ]; then echo 2.1.301; else echo "$@" >> "$CLAUDE_CONFIG_DIR/launches"; fi\n')
+  const limited = { error: "session_limited" }
+  const probe = { name: "other", transcript: "/other/session.jsonl" }
+  const replies = [limited, probe, { name: "studio" }, limited, probe, limited]
+  await listen(res => res.end(JSON.stringify(replies.shift())))
+  await launch()
+  assert.equal(JSON.parse(bodies[2]).canHandoff, false)
+  assert.equal(JSON.parse(bodies[2]).handoff, undefined)
+  await assert.rejects(launch(), { stderr: /requires Claude Code 2\.1\.302 or newer/ })
+  assert.equal(readFileSync(join(home, "launches"), "utf8"), "--resume original\n")
+})
+
 test("a stalled selection times out without selecting again", async t => {
   const { dir, args, env, listen, requests } = fixture(t)
   const deadline = new AbortController()

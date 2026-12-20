@@ -688,11 +688,12 @@ export async function runPoolClaude(dir, args, env) {
       supportsHandoff(claudeEnvironment(join(dir, "claude"), env)),
     ])
     if (next.error) result = next
-    else {
-      if (next.transcript && !supported)
+    else if (next.transcript && !supported) {
+      // The owner may still have usable quota inside the interactive reserve.
+      result = await route(dir, { ...selection, canHandoff: false }, 20_000)
+      if (result.error === "session_limited")
         throw new Error(`Resuming on another Claude account requires Claude Code 2.1.${minimumHandoffPatch} or newer`)
-      result = await route(dir, { ...selection, handoff: Boolean(next.transcript) })
-    }
+    } else result = await route(dir, { ...selection, handoff: Boolean(next.transcript) })
   }
   const sdk = live && result.registration ? sdkSession() : undefined
   let fallbackModel
