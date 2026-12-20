@@ -95,7 +95,7 @@ function codexOutput(output) {
 const mcpError = (result) => !!result && typeof result === "object" && ("Err" in result || result.Ok?.isError === true || result.Ok?.is_error === true)
 // Archived transcripts can replay a call already indexed by its first POSIX match.
 const LEGACY_SKILL_FILE = /skills\/([A-Za-z0-9][A-Za-z0-9._:-]{0,63})\/SKILL\.md/
-const SKILL_FILE = /(?:^|[/\\\s"'`=(]|\\[nrt])skills[/\\]+([A-Za-z0-9][A-Za-z0-9._:-]{0,63})[/\\]+SKILL\.md(?=$|[\s"'`;&|<>)\]]|\\["nrt])/g
+const SKILL_FILE = /(?:^|[/\\\s"'`=(<])skills[/\\]+([A-Za-z0-9][A-Za-z0-9._:-]{0,63})[/\\]+SKILL\.md(?=$|[\s"'`;&|<>)\]])/g
 
 export function codexLine(o, ctx, emit) {
   const ts = time(o.timestamp)
@@ -140,7 +140,9 @@ export function codexLine(o, ctx, emit) {
       const legacy = LEGACY_SKILL_FILE.exec(sample)
       const first = legacy && label(legacy[1])
       const names = new Set()
-      for (const match of sample.matchAll(SKILL_FILE)) names.add(label(match[1]))
+      // Only JSON arguments escape whitespace and double Windows path separators.
+      const paths = typeof p.input === "string" ? sample : sample.replace(/\\(\\|[nrt"])/g, (_, c) => c === "\\" ? "/" : " ")
+      for (const match of paths.matchAll(SKILL_FILE)) names.add(label(match[1]))
       for (const name of names) {
         const key = name === first ? `skill:${id}` : `skill-ref:${JSON.stringify([id, name])}`
         emit({ ...base, key, invocationKey: id, kind: "skill", name, server: "", ts })

@@ -6,7 +6,7 @@ import { test, type TestContext } from "node:test"
 // @ts-expect-error plain JavaScript package
 import { activitySessions, collect, localUsage, recent, sharedSummary, summary } from "../cli/src/usage/index.mjs"
 // @ts-expect-error plain JavaScript package
-import { label } from "../cli/src/usage/parse.mjs"
+import { codexLine, label } from "../cli/src/usage/parse.mjs"
 
 const NOW = Date.now()
 const at = (ms: number) => new Date(NOW - 60_000 + ms).toISOString()
@@ -268,6 +268,27 @@ test("a proxy can report a native call without doubling the session or the tool"
   assert.equal(rows.filter((r: any) => r.kind === "session").length, 1)
   assert.equal(row(rows, "mcp", "create_issue", "github").calls, 1)
   assert.equal(row(rows, "mcp", "create_issue", "github").durationMs, 1800)
+})
+
+test("Codex distinguishes shell redirection and whitespace from Windows path components", () => {
+  const cmd = [
+    "cat <skills/review/SKILL.md",
+    "cat C:\\tools\\nskills\\extra\\SKILL.md C:\\tools\\tskills\\other\\SKILL.md C:\\tools\\rskills\\more\\SKILL.md",
+    "cat skills/folder/SKILL.md\\notes",
+    "cat\tskills/check/SKILL.md",
+    "skills/run/SKILL.md",
+  ].join("\n")
+  for (const payload of [
+    { type: "function_call", arguments: JSON.stringify({ cmd }) },
+    { type: "custom_tool_call", input: cmd },
+    { type: "local_shell_call", action: { command: ["sh", "-c", cmd] } },
+  ]) {
+    const skills: string[] = []
+    codexLine({ type: "response_item", timestamp: at(0), payload: { ...payload, call_id: "call", name: "shell" } }, { session: "s" }, (row: { kind: string, name: string }) => {
+      if (row.kind === "skill") skills.push(row.name)
+    })
+    assert.deepEqual(skills, ["review", "check", "run"])
+  }
 })
 
 test("Codex counts each distinct skill file in a command once, even after archiving", async t => {
