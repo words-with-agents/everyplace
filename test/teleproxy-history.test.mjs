@@ -91,6 +91,24 @@ test("a standard read pairing can read both Teleproxy histories without a hosted
   await assert.rejects(read("teleproxy.history", { resolution: "minute" }), { code: "host:invalid_params" })
 })
 
+test("small Teleproxy pages give a cursor only when another row exists", (t) => {
+  const data = folder(t)
+  const db = openHistory(data)
+  t.after(() => db.close())
+  recordReport(db, [account({ credits: 0, creditExpiries: [] })], { now: T0 })
+  recordReport(db, [account({ credits: 2, creditExpiries: [] })], { now: T0 + HOUR })
+  const read = historyMethods({ where: { data } })["history.read"]
+  for (const [reader, rows] of [["teleproxy.history", readHistory(db, { to: T0 + HOUR })], ["teleproxy.events", readEvents(db)]]) {
+    const params = { reader, limit: 1, to: T0 + HOUR }
+    const first = read.run(params)
+    assert.ok(first.nextCursor, reader)
+    assert.equal(first.truncated, false)
+    const last = read.run({ ...params, ...first.nextCursor })
+    assert.deepEqual([first.rows, last.rows], [[rows[0]], [rows[1]]])
+    assert.equal(last.nextCursor, undefined)
+  }
+})
+
 test("event pages resume at the shared row cap within the same timestamp", (t) => {
   const data = folder(t)
   const db = openHistory(data)

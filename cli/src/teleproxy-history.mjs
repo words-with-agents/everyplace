@@ -182,11 +182,11 @@ export function compact(db, now = Date.now()) {
   }
 }
 
-const clamp = (value, max) => Math.min(Math.max(1, Math.floor(value)), max)
+export const clampLimit = (value, max) => Math.min(Math.max(1, Math.floor(value)), max)
 
 /** Rows between `from` and `to` (ms). `hour` reads the hourly table; `day` also folds in the hours not yet compacted. */
 export function readHistory(db, { account, from = 0, to = Date.now(), resolution = "hour", after = -1, afterAccount = "", limit = ROW_LIMIT } = {}) {
-  const max = clamp(limit, ROW_LIMIT)
+  const max = clampLimit(limit, ROW_LIMIT)
   const filter = account ? " AND account_id = ?" : ""
   const args = account ? [from, to, account] : [from, to]
   if (resolution === "hour") {
@@ -208,5 +208,5 @@ export function readHistory(db, { account, from = 0, to = Date.now(), resolution
 export function readEvents(db, { account, before = Number.MAX_SAFE_INTEGER, beforeId = 0, limit = 100 } = {}) {
   const filter = account ? " AND account_id = ?" : ""
   return db.prepare(`SELECT id, at, account_id AS account, kind, window, delta, credit_kind AS creditKind, expires_at AS expiresAt, source
-    FROM events WHERE (at, id) < (?, ?)${filter} ORDER BY at DESC, id DESC LIMIT ?`).all(before, beforeId, ...(account ? [account] : []), clamp(limit, 500))
+    FROM events WHERE (at, id) < (?, ?)${filter} ORDER BY at DESC, id DESC LIMIT ?`).all(before, beforeId, ...(account ? [account] : []), clampLimit(limit, 500))
 }

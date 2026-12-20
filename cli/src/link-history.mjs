@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs"
 import { FleetlinkError } from "fleetlink"
-import { openHistory, readEvents, readHistory } from "./teleproxy-history.mjs"
+import { clampLimit, openHistory, readEvents, readHistory } from "./teleproxy-history.mjs"
 import { actionCursor } from "./actions.mjs"
 import { localActions } from "./actions-local.mjs"
 
@@ -27,13 +27,16 @@ const accountId = (value, name) => {
   return value
 }
 
-function quotaRows(data, query, params) {
+function quotaPage(data, query, params, cursorFor) {
   const account = accountId(params.account, "account")
-  const limit = Math.min(number(params.limit, "limit") ?? MAX_ROWS + 1, MAX_ROWS + 1)
+  const limit = clampLimit(number(params.limit, "limit") ?? MAX_ROWS, MAX_ROWS)
   const db = openHistory(data, { create: false })
-  if (!db) return []
+  if (!db) return { rows: [] }
   try {
-    return query(db, { ...params, account, limit })
+    const rows = query(db, { ...params, account, limit: limit + 1 })
+    if (rows.length <= limit || limit === MAX_ROWS) return { rows, cursorFor }
+    rows.pop()
+    return { rows, cursorFor, nextCursor: cursorFor(rows.at(-1)) }
   } finally {
     db.close()
   }
@@ -53,17 +56,15 @@ export const readers = {
   "teleproxy.history"({ account, limit, resolution, from, to, after, afterAccount }, { where }) {
     if (resolution !== undefined && resolution !== "hour" && resolution !== "day")
       throw invalid("resolution must be hour or day.")
-    const rows = quotaRows(where.data, readHistory, {
+    return quotaPage(where.data, readHistory, {
       account, limit, resolution, from: number(from, "from"), to: number(to, "to"),
       after: number(after, "after"), afterAccount: accountId(afterAccount, "afterAccount"),
-    })
-    return { rows, cursorFor: row => ({ after: row.at, afterAccount: row.account }) }
+    }, row => ({ after: row.at, afterAccount: row.account }))
   },
   "teleproxy.events"({ account, limit, before, beforeId }, { where }) {
-    const rows = quotaRows(where.data, readEvents, {
+    return quotaPage(where.data, readEvents, {
       account, limit, before: number(before, "before"), beforeId: number(beforeId, "beforeId"),
-    })
-    return { rows, cursorFor: row => ({ before: row.at, beforeId: row.id }) }
+    }, row => ({ before: row.at, beforeId: row.id }))
   },
 }
 
