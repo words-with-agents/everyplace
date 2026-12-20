@@ -45,6 +45,7 @@ These hold for D1 and local SQLite alike. The profile's event history follows it
 | `teleproxy_reports`, `computer_jobs`, `connection_inventory` | one row per computer or profile |
 | `actions.db` | actions 90 days, recovery deaths and claims 7 days, closed threads 3 days |
 | `teleproxy.db` | 90 days of daily counters |
+| `teleproxy-history.sqlite` | hourly readings 90 days, daily summaries 2 years, reset and state events indefinitely, one baseline per retained account |
 | `claude-rotation.db` | cooldowns 7 days after they end, newest 10,000 session owners |
 | `usage/usage.db` | 2 years of events |
 | `workflows.db`, `*-shared.db` | 90 days |

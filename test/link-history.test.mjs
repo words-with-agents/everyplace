@@ -25,7 +25,7 @@ test("history.describe names this computer and its readers; history.read runs on
   const conn = phone.open()
   t.after(() => conn.close())
 
-  assert.deepEqual(await conn.request("history.describe", {}), { machineId: "machine-1", workspaceId: "ws-1", readers: ["actions"] })
+  assert.deepEqual(await conn.request("history.describe", {}), { machineId: "machine-1", workspaceId: "ws-1", readers: ["actions", "teleproxy.history", "teleproxy.events"] })
   const read = await conn.request("history.read", { reader: "actions", limit: 1 })
   assert.equal(read.rows.length, 1)
   assert.ok(read.nextCursor)

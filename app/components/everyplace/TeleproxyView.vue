@@ -6,6 +6,7 @@ import { limitingQuota, quotaStale, remainingTime, savedResets, type ProxyAccoun
 import { formatPercent } from "../../../shared/usage-view"
 import type { WorkspaceDetail } from "../../../shared/workspace"
 import TeleproxyActivity from "./TeleproxyActivity.vue"
+import TeleproxyHistory from "./TeleproxyHistory.vue"
 import TeleproxyLimits from "./TeleproxyLimits.vue"
 import TeleproxySettings from "./TeleproxySettings.vue"
 
@@ -32,7 +33,7 @@ const pending = computed(() => reset.value && now.value - reset.value.requestedA
   (reset.value.state === "queued" || reset.value.state === "running"))
 useIntervalFn(() => { if (!document.hidden && primary.value) reload({ dedupe: "defer" }) }, computed(() => pending.value ? 3000 : 30_000))
 
-const page = ref<"All accounts" | "Usage">("All accounts")
+const page = ref<"All accounts" | "Usage" | "History">("All accounts")
 const filter = ref("")
 const search = ref("")
 const selected = ref("")
@@ -105,8 +106,8 @@ async function applyReset() {
         <UiButton class="ml-auto md:hidden" icon="i-lucide-x" aria-label="Close accounts" variant="ghost" @click="menu = false" />
       </div>
       <nav class="min-h-0 flex-1 overflow-y-auto p-2" aria-label="Teleproxy">
-        <button v-for="name in (['All accounts', 'Usage'] as const)" :key="name" class="everyplace-nav" :aria-current="!detail && page === name ? 'page' : undefined" @click="page = name; open()">
-          <UiIcon :name="name === 'Usage' ? 'i-lucide-chart-no-axes-column' : 'i-lucide-list'" />
+        <button v-for="name in (['All accounts', 'Usage', 'History'] as const)" :key="name" class="everyplace-nav" :aria-current="!detail && page === name ? 'page' : undefined" @click="page = name; open()">
+          <UiIcon :name="name === 'Usage' ? 'i-lucide-chart-no-axes-column' : name === 'History' ? 'i-lucide-history' : 'i-lucide-list'" />
           {{ name }} <span v-if="name === 'All accounts'" class="everyplace-count">{{ accounts.length }}</span>
         </button>
         <details v-for="g in groups" :key="g.label" open class="mt-4">
@@ -160,7 +161,8 @@ async function applyReset() {
         </UiButton>
       </header>
       <div :key="detail?.id ?? page" class="min-h-0 flex-1 space-y-6 overflow-auto p-4 lg:p-7">
-        <LoadError v-if="error" title="Teleproxy report unavailable" label="Reload report" :loading="loading" @retry="reload()" />
+        <TeleproxyHistory v-if="!detail && page === 'History'" :accounts="accounts" :primary-machine-id="workspace.primaryMachineId" :primary="primary?.name" />
+        <LoadError v-else-if="error" title="Teleproxy report unavailable" label="Reload report" :loading="loading" @retry="reload()" />
         <p v-else-if="!data && loading" role="status">Loading accounts…</p>
         <div v-else-if="!accounts.length" class="everyplace-empty">
           <h2 class="text-xl font-semibold">{{ !primary ? 'Choose your primary server' : report ? 'No accounts reported' : 'Waiting for the first report' }}</h2>
@@ -193,6 +195,7 @@ async function applyReset() {
               </p>
             </div>
             <TeleproxyActivity :accounts="[detail]" />
+            <TeleproxyHistory :accounts="[detail]" :account="detail.id" :primary-machine-id="workspace.primaryMachineId" :primary="primary?.name" />
           </template>
           <template v-else>
             <div class="flex flex-wrap gap-2">

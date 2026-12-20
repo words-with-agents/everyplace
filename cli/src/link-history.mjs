@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from "node:fs"
 import { FleetlinkError } from "fleetlink"
+import { openHistory, readEvents, readHistory } from "./teleproxy-history.mjs"
 import { actionCursor } from "./actions.mjs"
 import { localActions } from "./actions-local.mjs"
 
@@ -15,6 +16,29 @@ const isRecord = value => typeof value === "object" && value !== null && !Array.
 /** Readers call this for params they refuse. */
 export const invalid = words => refuse("invalid_params", words)
 
+const number = (value, name) => {
+  if (value === undefined) return undefined
+  if (!Number.isFinite(value)) throw invalid(`${name} must be a number.`)
+  return value
+}
+const accountId = (value, name) => {
+  if (value === undefined) return undefined
+  if (typeof value !== "string" || !/^[a-f0-9]{32}$/.test(value)) throw invalid(`${name} must be an account id.`)
+  return value
+}
+
+function quotaRows(data, query, params) {
+  const account = accountId(params.account, "account")
+  const limit = Math.min(number(params.limit, "limit") ?? MAX_ROWS + 1, MAX_ROWS + 1)
+  const db = openHistory(data, { create: false })
+  if (!db) return []
+  try {
+    return query(db, { ...params, account, limit })
+  } finally {
+    db.close()
+  }
+}
+
 /** Each reader is `(params, { where }) => { rows, ...rest }`; add one here to expose a history to the web UI. */
 export const readers = {
   actions(params, { where }) {
@@ -25,6 +49,21 @@ export const readers = {
     } catch (error) {
       throw invalid(error.message)
     }
+  },
+  "teleproxy.history"({ account, limit, resolution, from, to, after, afterAccount }, { where }) {
+    if (resolution !== undefined && resolution !== "hour" && resolution !== "day")
+      throw invalid("resolution must be hour or day.")
+    const rows = quotaRows(where.data, readHistory, {
+      account, limit, resolution, from: number(from, "from"), to: number(to, "to"),
+      after: number(after, "after"), afterAccount: accountId(afterAccount, "afterAccount"),
+    })
+    return { rows, cursorFor: row => ({ after: row.at, afterAccount: row.account }) }
+  },
+  "teleproxy.events"({ account, limit, before, beforeId }, { where }) {
+    const rows = quotaRows(where.data, readEvents, {
+      account, limit, before: number(before, "before"), beforeId: number(beforeId, "beforeId"),
+    })
+    return { rows, cursorFor: row => ({ before: row.at, beforeId: row.id }) }
   },
 }
 
