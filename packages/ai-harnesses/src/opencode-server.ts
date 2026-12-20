@@ -14,17 +14,26 @@ function serve(options: InspectOptions, password: string, cwd?: string) {
   ], cwd)
   const ready = Promise.withResolvers<string>()
   const timer = setTimeout(() => ready.reject(new Error("OpenCode did not start")), 30_000)
-  for (const input of [cli.child.stdout, cli.child.stderr]) {
+  const streams = [cli.child.stdout, cli.child.stderr]
+  const readers = streams.map(input => {
     const lines = createInterface({ input, crlfDelay: Infinity })
     lines.on("error", ready.reject)
     lines.on("line", line => {
       const match = line.match(/server listening on\s+(http:\/\/127\.0\.0\.1:\d+)/i)
       if (match) ready.resolve(match[1])
     })
-  }
-  cli.child.once("close", () => ready.reject(new Error("OpenCode exited before startup")))
+    return lines
+  })
+  const onClose = () => ready.reject(new Error("OpenCode exited before startup"))
+  cli.child.once("close", onClose)
   void cli.spawned.catch(ready.reject)
-  return { close: cli.close, url: ready.promise.finally(() => clearTimeout(timer)) }
+  const url = ready.promise.finally(() => {
+    clearTimeout(timer)
+    cli.child.off("close", onClose)
+    for (const lines of readers) lines.close()
+    for (const input of streams) input.resume()
+  })
+  return { close: cli.close, url }
 }
 
 export class NotFound extends Error {}
