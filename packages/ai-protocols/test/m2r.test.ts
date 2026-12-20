@@ -244,6 +244,12 @@ describe("request", () => {
       format: { type: "json_schema", name: "output", schema: strict, strict: true },
     })
     assert.equal((request({ output_config: { format: { type: "json_schema", schema: loose } }, messages: [] }).text as { format: Payload }).format.strict, false)
+    const emptyStrict = { type: "object", properties: {}, additionalProperties: false }
+    assert.equal((request({ output_config: { format: { type: "json_schema", schema: emptyStrict } }, messages: [] }).text as { format: Payload }).format.strict, true)
+    const props = Object.fromEntries(Array.from({ length: 200 }, (_, i) => [`k${i}`, { type: "string" }]))
+    const keys = Object.keys(props)
+    assert.equal((request({ output_config: { format: { type: "json_schema", schema: { type: "object", properties: props, required: keys, additionalProperties: false } } }, messages: [] }).text as { format: Payload }).format.strict, true)
+    assert.equal((request({ output_config: { format: { type: "json_schema", schema: { type: "object", properties: props, required: keys.slice(0, -1), additionalProperties: false } } }, messages: [] }).text as { format: Payload }).format.strict, false)
   })
 
   test("refuses features Responses cannot honour", () => {

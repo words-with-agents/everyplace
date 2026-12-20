@@ -12,7 +12,26 @@ async function listen(t: test.TestContext, server: ReturnType<typeof createServe
   return (server.address() as AddressInfo).port
 }
 
-test("coalesces concurrent HEAD /v1/models probes and still detects immediate primary recovery", async t => {
+function makeConfig(primaryPort: number, timeoutMs = 5000): { config: TeleproxyConfig, standbyPort: number } {
+  const standbyPort = primaryPort === 65535 ? 65534 : primaryPort + 1
+  return {
+    standbyPort,
+    config: {
+      host: "127.0.0.1",
+      port: 0,
+      clientToken: randomBytes(32).toString("hex"),
+      maxTokens: 1024,
+      timeoutMs,
+      route: "native",
+      upstream: new URL(`http://127.0.0.1:${primaryPort}`),
+      upstreamKey: randomBytes(32).toString("hex"),
+      upstreamAuth: "bearer",
+      codexFallback: { port: standbyPort, key: randomBytes(32).toString("hex") },
+    },
+  }
+}
+
+test("coalesces concurrent probes, caches healthy primary within TTL, and invalidates on failure or expiry", async t => {
   let online = true
   let headCount = 0
   let releaseProbe: (() => void) | undefined
@@ -35,20 +54,9 @@ test("coalesces concurrent HEAD /v1/models probes and still detects immediate pr
     res.writeHead(200).end()
   })
   const primaryPort = await listen(t, primary)
-  const standbyPort = primaryPort === 65535 ? 65534 : primaryPort + 1
-  const config: TeleproxyConfig = {
-    host: "127.0.0.1",
-    port: 0,
-    clientToken: randomBytes(32).toString("hex"),
-    maxTokens: 1024,
-    timeoutMs: 5000,
-    route: "native",
-    upstream: new URL(`http://127.0.0.1:${primaryPort}`),
-    upstreamKey: randomBytes(32).toString("hex"),
-    upstreamAuth: "bearer",
-    codexFallback: { port: standbyPort, key: randomBytes(32).toString("hex") },
-  }
-  const select = createUpstreamRouter(config)
+  const { config, standbyPort } = makeConfig(primaryPort)
+  let clock = 10_000
+  const select = createUpstreamRouter(config, { probeTtlMs: 5_000, now: () => clock })
 
   // 10 concurrent unpinned requests share one HEAD probe while it is in flight.
   releaseProbe = () => {}
@@ -58,8 +66,14 @@ test("coalesces concurrent HEAD /v1/models probes and still detects immediate pr
   assert.equal(headCount, 1)
   for (const choice of concurrentPrimary) assert.equal(Number(choice.target.port), primaryPort)
 
-  // Concurrent failures also coalesce to a single probe and fall back to standby.
+  // Subsequent unpinned requests within the TTL reuse cached primary without probing.
+  const cached = await select("/v1/responses", new Headers())
+  assert.equal(headCount, 1)
+  assert.equal(Number(cached.target.port), primaryPort)
+
+  // An upstream failure immediately invalidates the primary cache so the next request re-probes.
   online = false
+  cached.onFailure?.()
   releaseProbe = () => {}
   const concurrentStandby = await Promise.all(
     Array.from({ length: 10 }, () => select("/v1/responses", new Headers())),
@@ -67,9 +81,50 @@ test("coalesces concurrent HEAD /v1/models probes and still detects immediate pr
   assert.equal(headCount, 2)
   for (const choice of concurrentStandby) assert.equal(Number(choice.target.port), standbyPort)
 
-  // Flipping primary online immediately selects primary on the very next request (no TTL cache).
+  // Fast connection resets stay uncached so immediate primary recovery is picked up right away.
   online = true
   const recovered = await select("/v1/responses", new Headers())
   assert.equal(headCount, 3)
   assert.equal(Number(recovered.target.port), primaryPort)
+
+  // Advancing past the TTL triggers a fresh probe.
+  clock += 5_000
+  const rechecked = await select("/v1/responses", new Headers())
+  assert.equal(headCount, 4)
+  assert.equal(Number(rechecked.target.port), primaryPort)
+})
+
+test("caches standby on probe timeout so a hung tunnel does not stall every unpinned request", async t => {
+  let stall = true
+  let headCount = 0
+  const primary = createServer((req, res) => {
+    if (req.method === "HEAD") {
+      headCount++
+      if (stall) return
+      res.writeHead(200).end()
+      return
+    }
+    res.writeHead(200).end()
+  })
+  const primaryPort = await listen(t, primary)
+  // timeoutMs=200 -> probe timeout = 100 ms.
+  const { config, standbyPort } = makeConfig(primaryPort, 200)
+  let clock = 50_000
+  const select = createUpstreamRouter(config, { probeTtlMs: 5_000, now: () => clock })
+
+  const first = await select("/v1/responses", new Headers())
+  assert.equal(headCount, 1)
+  assert.equal(Number(first.target.port), standbyPort)
+
+  // Within the TTL, subsequent requests go straight to standby without hitting the hung tunnel again.
+  const second = await select("/v1/responses", new Headers())
+  assert.equal(headCount, 1)
+  assert.equal(Number(second.target.port), standbyPort)
+
+  // Once the TTL expires, the next request probes again and recovers when primary answers.
+  stall = false
+  clock += 5_000
+  const third = await select("/v1/responses", new Headers())
+  assert.equal(headCount, 2)
+  assert.equal(Number(third.target.port), primaryPort)
 })

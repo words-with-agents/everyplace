@@ -87,6 +87,17 @@ describe("request", () => {
     assert.throws(() => request({ input: "Hi", max_output_tokens: 2048, reasoning: { effort: "constructor" } }), unsupported("reasoning.effort"))
   })
 
+  it("strips a UTF-8 BOM and rejects malformed base64 in text files", () => {
+    const translate = (data: string) => request({
+      max_output_tokens: 10,
+      input: [{ role: "user", content: [{ type: "input_file", file_data: `data:text/plain;base64,${data}` }] }],
+    })
+    assert.deepEqual((translate("77u/YQ==").messages as Payload[])[0]!.content, [
+      { type: "document", source: { type: "text", media_type: "text/plain", data: "a" } },
+    ])
+    assert.throws(() => translate("YQ==!"), { name: "InvalidCharacterError" })
+  })
+
   it("translates images and files", () => {
     const paths = droppedPaths((onDropped) => {
       const out = request({
@@ -467,12 +478,43 @@ describe("stream", () => {
 
   it("rejects server tool blocks and reports citation deltas", async () => {
     await assert.rejects(collect([start(), blockStart(0, { type: "server_tool_use", id: "srvtoolu_1", name: "web_search", input: {} })]), unsupported("content_block.type"))
+    await assert.rejects(collect([start(), blockStart(0, { type: "text", text: "" }), delta(0, { type: "constructor" })]), unsupported("content_block_delta.delta.type"))
     const paths: string[] = []
     const events: Payload[] = []
     const source = from([start(), blockStart(0, { type: "text", text: "" }), delta(0, { type: "citations_delta", citation: {} }), blockStop(0), messageDelta("end_turn"), stop])
     for await (const event of stream(source, { onDropped: (path) => paths.push(path) })) events.push(event)
     assert.deepEqual(paths, ["content_block_delta.delta.citation"])
     assert.equal(events.at(-1)!.type, "response.completed")
+  })
+
+  it("isolates emitted item and part snapshots from later mutations", async () => {
+    const events = await collect([
+      start(),
+      blockStart(0, { type: "thinking", thinking: "" }),
+      delta(0, { type: "thinking_delta", thinking: "plan" }),
+      delta(0, { type: "signature_delta", signature: "sig" }),
+      blockStop(0),
+      blockStart(1, { type: "text", text: "" }),
+      delta(1, { type: "text_delta", text: "hello" }),
+      blockStop(1),
+      messageDelta("end_turn"),
+      stop,
+    ])
+    const created = events[0]!.response as Payload
+    const inProgress = events[1]!.response as Payload
+    assert.deepEqual(created.output, [])
+    assert.notEqual(created.output, inProgress.output)
+    const addedMsg = events.find((e) => e.type === "response.output_item.added" && (e.item as Payload).type === "message")!.item as Payload
+    assert.equal(addedMsg.status, "in_progress")
+    assert.deepEqual(addedMsg.content, [])
+    const addedPart = events.find((e) => e.type === "response.content_part.added")!.part as Payload
+    assert.equal(addedPart.text, "")
+    const donePart = events.find((e) => e.type === "response.content_part.done")!.part as Payload
+    donePart.text = "mutated"
+    const doneItem = events.find((e) => e.type === "response.output_item.done" && (e.item as Payload).type === "message")!.item as Payload
+    ;((doneItem.content as Payload[])[0]!).text = "mutated-item"
+    const completed = events.at(-1)!.response as Payload
+    assert.equal((((completed.output as Payload[])[1]!.content as Payload[])[0]!).text, "hello")
   })
 })
 
