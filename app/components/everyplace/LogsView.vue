@@ -8,7 +8,7 @@ const SKILL_ACTIONS: Record<SkillActionName, string> = {
 
 <script setup lang="ts">
 import { useDocumentVisibility, useIntervalFn } from "@vueuse/core"
-import type { ComputerSession } from "../../../shared/computer-activity"
+import { useLinkActivity } from "../../composables/useLinkActivity"
 import type { ProxyAccount } from "../../../shared/teleproxy"
 import type { SkillActionName } from "../../../server/utils/skill-authorship"
 import type { WorkspaceDetail } from "../Workspace.vue"
@@ -29,7 +29,7 @@ const sources: Source[] = ["Sessions", "Skills", ...(props.teleproxy ? ["Telepro
 const source = ref<Source>("Sessions")
 
 const path = `/api/workspaces/${props.workspace.id}`
-const sessions = useLazyFetch<{ sessions: ComputerSession[] }>(`${path}/activity`, { server: false, deep: false })
+const sessions = useLinkActivity(() => props.workspace.machines)
 const skills = useLazyFetch<{ events: SkillEvent[] }>(`${path}/skill-log`, { server: false, deep: false })
 const teleproxy = useLazyFetch<{ report: { updatedAt: number; accounts: ProxyAccount[] } | null }>(`${path}/teleproxy`, {
   server: false, deep: false, immediate: props.teleproxy,
@@ -111,7 +111,7 @@ useIntervalFn(poll, 30_000)
     <p v-else-if="!active.data.value" role="status" class="text-muted">Loading…</p>
     <div v-else-if="!rows.length" class="text-muted">
       <template v-if="source === 'Sessions'">
-        <p>No sessions shared.</p>
+        <p>No linked sessions.</p>
         <ComputerActivitySharing :workspace="workspace" class="mt-2" />
       </template>
       <p v-else-if="source === 'Skills'">No skill changes recorded.</p>

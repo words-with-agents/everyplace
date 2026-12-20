@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { formatTimeAgo } from "@vueuse/core"
-import type { ComputerSession } from "../../../shared/computer-activity"
+import { useLinkActivity } from "../../composables/useLinkActivity"
 import { diagnoseItems, diagnoseMachines, mergeFindings } from "../../../shared/doctor"
 import { chats } from "~~/shared/chat"
 import { online } from "../../utils/computer"
@@ -47,9 +47,7 @@ const pending = computed(() => [
   { done: count("connection") > 0, title: "Connect an app", view: "connections" as const },
 ].filter((step) => !step.done))
 
-const { data: activity, refresh: refreshActivity } = useLazyFetch<{ sessions: ComputerSession[] }>(
-  `/api/workspaces/${props.workspace.id}/activity`, { server: false, deep: false },
-)
+const { data: activity, refresh: refreshActivity } = useLinkActivity(() => props.workspace.machines)
 watch(now, () => { if (machines.value.length) void refreshActivity() })
 // The row already names the computer.
 function shortTitle(title: string, name: string) {

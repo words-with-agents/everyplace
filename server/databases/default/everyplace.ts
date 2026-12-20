@@ -1,6 +1,7 @@
 import type { Action } from "whoacted"
 import type { ModelRule, ModelStatus } from "../../../shared/model-settings.ts"
 import type { ComputerIcon, ComputerSession } from "../../../shared/computer-activity.ts"
+import type { AccountSelection } from "../../../shared/account-selection.ts"
 import type { ClaudeFallback, ProxyAccount, ProxyEndpoint } from "../../../shared/teleproxy.ts"
 import type { Inventory } from "../../../shared/connection-inventory.ts"
 import type { ReadPreferenceSelection } from "../../../shared/read-preference.ts"
@@ -18,7 +19,7 @@ import { type AnySQLiteColumn, blob, index, integer, primaryKey, sqliteTable, te
 
 /** A workspace belongs to one user. `revision` goes up on every item change, so a machine knows when to fetch. */
 export const everyplaceWorkspaces = sqliteTable(
-  "loadout_workspaces",
+  "workspaces",
   {
     id: text("id").primaryKey(),
     userId: text("user_id").notNull(),
@@ -33,9 +34,9 @@ export const everyplaceWorkspaces = sqliteTable(
     createdAt: integer("created_at").notNull(),
   },
   (table) => [
-    uniqueIndex("loadout_workspaces_user_name_idx").on(table.userId, table.name),
-    uniqueIndex("loadout_workspaces_user_profile_idx").on(table.userId, table.importProfile),
-    index("loadout_workspaces_primary_machine_idx").on(table.primaryMachineId),
+    uniqueIndex("workspaces_user_name_idx").on(table.userId, table.name),
+    uniqueIndex("workspaces_user_profile_idx").on(table.userId, table.importProfile),
+    index("workspaces_primary_machine_idx").on(table.primaryMachineId),
   ],
 )
 
@@ -47,7 +48,7 @@ export const connectionInventory = sqliteTable("connection_inventory", {
 
 /** Skills, connections, scripts and instructions. `version` goes up on each edit; a stale edit gets a 409. */
 export const everyplaceItems = sqliteTable(
-  "loadout_items",
+  "items",
   {
     id: text("id").primaryKey(),
     workspaceId: text("workspace_id")
@@ -69,12 +70,12 @@ export const everyplaceItems = sqliteTable(
     version: integer("version").notNull().default(1),
     updatedAt: integer("updated_at").notNull(),
   },
-  (table) => [uniqueIndex("loadout_items_name_idx").on(table.workspaceId, table.kind, table.name)],
+  (table) => [uniqueIndex("items_name_idx").on(table.workspaceId, table.kind, table.name)],
 )
 
 /** A paired computer. Only the SHA-256 of its token is stored. `revision` is -1 until it applies one. */
 export const everyplaceMachines = sqliteTable(
-  "loadout_machines",
+  "machines",
   {
     id: text("id").primaryKey(),
     workspaceId: text("workspace_id")
@@ -108,6 +109,7 @@ export const everyplaceMachines = sqliteTable(
     claudeFallback: text("claude_fallback", { mode: "json" }).$type<ClaudeFallback>(),
     claudeFallbackRevision: integer("claude_fallback_revision").notNull().default(0),
     claudeFallbackDeviceEdits: integer("claude_fallback_device_edits", { mode: "boolean" }).notNull().default(false),
+    accountSelection: text("account_selection", { mode: "json" }).$type<AccountSelection>(),
     proxyEndpoint: text("proxy_endpoint", { mode: "json" }).$type<ProxyEndpoint>(),
     discoveryId: text("discovery_id"),
     tailscale: text("tailscale", { mode: "json" }).$type<{
@@ -121,7 +123,7 @@ export const everyplaceMachines = sqliteTable(
     setup: text("setup", { mode: "json" }).$type<InferOutput<typeof MachineSetup> & Pick<InferOutput<typeof SyncBody>, "memoryPressure">>(),
     createdAt: integer("created_at").notNull(),
   },
-  (table) => [index("loadout_machines_workspace_idx").on(table.workspaceId)],
+  (table) => [index("machines_workspace_idx").on(table.workspaceId)],
 )
 
 export const computerJobs = sqliteTable("computer_jobs", {
@@ -131,7 +133,7 @@ export const computerJobs = sqliteTable("computer_jobs", {
   report: text("report", { mode: "json" }).$type<Omit<InferOutput<typeof JobReport>, "reportedAt">>(),
 })
 
-/** One row per automatic action. `subject` is a hash made on the computer. Rows follow `loadout_machines.actions_epoch`: clearing sharing deletes them and bumps it. */
+/** One row per automatic action. `subject` is a hash made on the computer. Rows follow `machines.actions_epoch`: clearing sharing deletes them and bumps it. */
 export const computerActions = sqliteTable(
   "computer_actions",
   {
@@ -150,9 +152,9 @@ export const computerActions = sqliteTable(
   table => [primaryKey({ columns: [table.machineId, table.id] }), index("computer_actions_machine_at_idx").on(table.machineId, table.at)],
 )
 
-/** One-use pairing codes, stored as SHA-256. `usedAt` is set by the one request that claims it. */
+/** The workspace an approved device request joins, keyed by a hash of its user code. `usedAt` is set by the one claim. */
 export const everyplacePairings = sqliteTable(
-  "loadout_pairings",
+  "pairings",
   {
     skillsOnly: integer("skills_only", { mode: "boolean" }).notNull().default(false),
     codeHash: text("code_hash").primaryKey(),
@@ -162,11 +164,11 @@ export const everyplacePairings = sqliteTable(
     expiresAt: integer("expires_at").notNull(),
     usedAt: integer("used_at"),
   },
-  (table) => [index("loadout_pairings_workspace_idx").on(table.workspaceId)],
+  (table) => [index("pairings_workspace_idx").on(table.workspaceId)],
 )
 
 export const everyplaceUsage = sqliteTable(
-  "loadout_usage",
+  "usage_days",
   {
     machineId: text("machine_id")
       .notNull()
@@ -175,7 +177,7 @@ export const everyplaceUsage = sqliteTable(
     updatedAt: integer("updated_at").notNull(),
     rows: text("rows", { mode: "json" }).notNull().$type<InferOutput<typeof UsageBody>["rows"]>(),
   },
-  (table) => [primaryKey({ columns: [table.machineId, table.day] }), index("loadout_usage_day_idx").on(table.day)],
+  (table) => [primaryKey({ columns: [table.machineId, table.day] }), index("usage_days_day_idx").on(table.day)],
 )
 
 export const everyplaceWorkflows = sqliteTable(
