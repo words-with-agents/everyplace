@@ -149,6 +149,21 @@ test("replacement credits and concurrent spends keep their own attribution and c
   assert.equal(readHistory(db, { after: row.at, afterAccount: row.account, to: T0 })[0].account, other)
 })
 
+test("hourly pages respect both the start of the range and the account cursor", (t) => {
+  const db = openHistory(folder(t))
+  t.after(() => db.close())
+  const other = "b".repeat(32)
+  const hour = Math.floor(T0 / HOUR) * HOUR
+  for (const now of [hour, hour + HOUR, hour + 2 * HOUR])
+    recordReport(db, [account(), account({ id: other })], { now })
+  const page = { from: hour + HOUR, to: hour + 2 * HOUR, afterAccount: ID, limit: 1 }
+  const [first] = readHistory(db, { ...page, after: hour })
+  assert.deepEqual([first.at, first.account], [hour + HOUR, ID])
+  const [second] = readHistory(db, { ...page, after: first.at })
+  assert.deepEqual([second.at, second.account], [first.at, other])
+  assert.equal(readHistory(db, { ...page, after: first.at, account: ID })[0].at, hour + 2 * HOUR)
+})
+
 test("the all-account chart pages through thirty days without skipping accounts in the same hour", (t) => {
   const data = folder(t)
   const db = openHistory(data)
