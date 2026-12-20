@@ -4,7 +4,7 @@ import { deviceRules } from "../../shared/model-settings.ts"
 import { and, asc, eq, exists, gt, inArray, isNull, sql } from "drizzle-orm"
 import type { SQLiteAsyncDatabase } from "drizzle-orm/sqlite-core"
 import type { InferOutput } from "valibot"
-import type { AgentFiles, BundlePeer, MachineBody, ModelEdit, MachineTarget, TargetDefault, SyncBody, TailscaleBody, WorkspaceSettings } from "./everyplace-schemas.ts"
+import type { AccountSelection, AgentFiles, BundlePeer, MachineBody, ModelEdit, MachineTarget, TargetDefault, SyncBody, TailscaleBody, WorkspaceSettings } from "./everyplace-schemas.ts"
 import { HTTPError } from "h3"
 import { agentIds, skillAgents, type SkillAgent } from "../../shared/agents.ts"
 import { readPreference, readPreferenceComputer, readPreferenceName, verifiedReads } from "../../shared/read-preference.ts"
@@ -67,6 +67,7 @@ export interface Machine {
   diskFree: number | null
   memoryFree: number | null
   setup: typeof everyplaceMachines.$inferSelect.setup
+  accountSelection: typeof everyplaceMachines.$inferSelect.accountSelection
   doctor: typeof everyplaceMachines.$inferSelect.doctor
   jobs: string[]
   sharesJobs: boolean
@@ -309,6 +310,7 @@ const workspaceMachineColumns = {
   diskFree: everyplaceMachines.diskFree,
   memoryFree: everyplaceMachines.memoryFree,
   setup: everyplaceMachines.setup,
+  accountSelection: everyplaceMachines.accountSelection,
   doctor: everyplaceMachines.doctor,
   jobs: everyplaceMachines.jobs,
   modelReport: everyplaceMachines.modelReport,
@@ -356,6 +358,7 @@ function buildWorkspaceUpdate<T>(
         diskFree: m.diskFree,
         memoryFree: m.memoryFree,
         setup: m.setup,
+        accountSelection: m.accountSelection,
         doctor: m.doctor,
         jobs: JSON.parse(m.jobs),
         sharesJobs: jobsAt !== null && jobsAt > jobsCutoff,
@@ -483,7 +486,7 @@ export async function getDoctorWorkspace(db: Db, userId: string, workspaceId: st
     items: rows.map((row): Item => ({ ...row, source: "", version: 0, updatedAt: 0 })),
     machines: machines.map((m): Machine => ({
       ...m,
-      icon: null, skillsOnly: false, skillFiles: false, skillTargets: false, connectionTargets: false,
+      icon: null, accountSelection: null, skillsOnly: false, skillFiles: false, skillTargets: false, connectionTargets: false,
       overrides: [], jobs: [], sharesJobs: false, modelReport: null, tailscale: null,
       exclusions: (byMachine.get(m.id) ?? []).map(({ itemId, agent }) => ({ itemId, agent })),
     })),
@@ -668,13 +671,34 @@ export async function setPrimary(db: Db, userId: string, workspaceId: string, ma
   return updated
 }
 
+/** A fixed account must be one the computer reported signed in, so a pick never points at credentials it lacks. */
+function checkReported(setup: Machine["setup"] | undefined, selection: InferOutput<typeof AccountSelection>) {
+  if (selection.claude && !setup?.claudeAccounts?.includes(selection.claude))
+    throw new HTTPError({ status: 422, message: `No Claude account named ${selection.claude} is signed in on this computer.` })
+}
+
 export async function updateMachine(db: Db, userId: string, workspaceId: string, machineId: string, edit: InferOutput<typeof MachineBody> | Pick<Machine, "icon">, owned = false) {
   if (!owned) await ownWorkspace(db, userId, workspaceId)
+  if ("accountSelection" in edit) {
+    const [machine] = await db.select({ setup: everyplaceMachines.setup }).from(everyplaceMachines)
+      .where(and(eq(everyplaceMachines.id, machineId), eq(everyplaceMachines.workspaceId, workspaceId)))
+    if (!machine) throw new HTTPError({ status: 404, message: "No computer with that id." })
+    checkReported(machine.setup, edit.accountSelection)
+  }
   const [updated] = await db.update(everyplaceMachines).set(edit)
     .where(and(eq(everyplaceMachines.id, machineId), eq(everyplaceMachines.workspaceId, workspaceId)))
     .returning({ id: everyplaceMachines.id })
   if (!updated) throw new HTTPError({ status: 404, message: "No computer with that id." })
   return updated
+}
+
+/** A computer reports a pick made in its own terminal. The server keeps it, so the UI and the terminal agree. */
+export async function setAccountSelection(db: Db, machine: DeviceMachine, accountSelection: InferOutput<typeof AccountSelection>) {
+  if (machine.skillsOnly) throw new HTTPError({ status: 403, message: "This computer syncs skills only." })
+  const [row] = await db.select({ setup: everyplaceMachines.setup }).from(everyplaceMachines).where(eq(everyplaceMachines.id, machine.id))
+  checkReported(row?.setup, accountSelection)
+  await db.update(everyplaceMachines).set({ accountSelection }).where(eq(everyplaceMachines.id, machine.id))
+  return { accountSelection }
 }
 
 /** A device token can narrow its own sync. Only the workspace owner can widen it. */
@@ -726,6 +750,7 @@ const deviceMachineColumns = {
   discoveryId: everyplaceMachines.discoveryId,
   activityEpoch: everyplaceMachines.activityEpoch,
   doctor: everyplaceMachines.doctor,
+  accountSelection: everyplaceMachines.accountSelection,
 }
 export type DeviceMachine = Pick<typeof everyplaceMachines.$inferSelect, keyof typeof deviceMachineColumns>
 
@@ -882,6 +907,8 @@ async function readDeviceSync(db: Db, machine: DeviceMachine, report: DeviceRepo
     ...(machine.discoveryId && { discoveryId: machine.discoveryId }),
     ...(report.modelSettings && { modelRules: skillsOnly ? {} : deviceRules(workspace.modelRules ?? [], machine.id) }),
     ...(primary && { claudeFallback: primary.rule ?? null }),
+    // Each computer follows its own pick, even without Teleproxy, so a fixed account never waits on the primary.
+    ...(report.accountSelection && !skillsOnly && { accountSelection: machine.accountSelection ?? {} }),
   }
   if (!check || check.result || completingDoctor) return response
   return { ...response, doctorId: check.id }

@@ -13,6 +13,8 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
 
   everyplace antigravity add --name <name> [--dry-run] -- /path/to/command [args...]  register one local MCP server
   everyplace antigravity remove --name <name> [--dry-run]       remove an unchanged server registered here
+  everyplace accounts [use claude <name|auto>]          show or set the Claude account new sessions use on this computer
+  everyplace accounts login|logout claude <name>        sign a Claude account in or out on this computer
   everyplace pair [--name <computer>] [--server <url>]          connect this computer using a code from Everyplace
   everyplace pair --skills-only                                pair without profile connections, instructions, scripts or model settings
   everyplace pair --private-from <user@host>                   fetch missing skill files from this trusted SSH account on future syncs
@@ -265,10 +267,10 @@ function watchFileStamp(file) {
 }
 
 /** One poll. Returns the profile revision now on disk. */
-export async function syncOnce({ config, where, since, applied, log, jobs = false, tailscale = false, shareAgentFiles = false, adopt = [], env = process.env, watchCache, hooks }) {
+export async function syncOnce({ config, where, since, applied, log, jobs = false, tailscale = false, shareAgentFiles = false, reportAgentFiles = true, adopt = [], env = process.env, watchCache, hooks }) {
   const { config: file, store, home } = where
   if (readConfig(file)?.token !== config.token) throw new ApiError(401, "Pairing changed. Sync stopped.")
-  const [{ hash, writeFile }, { agentFiles, managedBlocks }, { claudePool, machineSetup, skillRootsStamp }, { applySyncRevision }] = await Promise.all([
+  const [{ hash, writeFile }, { agentFiles, managedBlocks }, { claudePool, machineSetup, skillRootsStamp, teleproxyService }, { applySyncRevision }] = await Promise.all([
     import("./files.mjs"),
     import("./agent-files.mjs"),
     import("./setup.mjs"),
@@ -282,15 +284,17 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
       cachedSkills = watchCache.skills.value
     }
   }
-  const setup = machineSetup(store, home, env, cachedSkills)
+  const base = machineSetup(store, home, env, cachedSkills)
+  const pool = claudePool(home, env)
+  const setup = base.claudeAccounts ? { ...base, teleproxyService: await teleproxyService(pool) } : base
   if (watchCache && !cachedSkills && rootStamp?.settled) {
     watchCache.skills = { stamp: rootStamp.stamp, value: setup.skills, at: Date.now() }
   }
-  const pool = setup.claudeAccounts && claudePool(home, env)
-  const state = { ...await machineState(home, jobs, env), modelSettings: true, ...(pool && { claudeFallback: true }), setup, skillTargets: true, connectionTargets: true, skillFiles: true }
+  const state = { ...await machineState(home, jobs, env), modelSettings: true, ...(setup.claudeAccounts && { claudeFallback: true }), accountSelection: true, setup, skillTargets: true, connectionTargets: true, skillFiles: true }
   // The agents' files go up when they change, and on the first poll of a run.
   const sentFile = join(where.data, "agent-files-sent")
   const changedAgentFiles = (first) => {
+    if (!reportAgentFiles) return {}
     const files = agentFiles({ home, env: where.agentEnv, share: shareAgentFiles, managed: managedBlocks(store) })
     const digest = hash(JSON.stringify(files))
     const lastSent = where.lastAgentFilesDigest ?? (existsSync(sentFile) ? readFileSync(sentFile, "utf8") : undefined)
@@ -306,7 +310,8 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
   const before = changedAgentFiles(since === -1)
   const res = await post(config.server, "/api/device/sync", { applied, since, ...state, agentFiles: before.agentFiles }, config.token)
   before.sent?.()
-  if (pool) (await import("./teleproxy.mjs")).saveFallback(pool, res.claudeFallback)
+  if (setup.claudeAccounts) (await import("./teleproxy.mjs")).saveFallback(pool, res.claudeFallback)
+  if (res.accountSelection) await (await import("./accounts.mjs")).saveSelection(pool, res.accountSelection)
   if (res.hooks && hooks) await hooks()
   if (tailscale && res.discoveryId) {
     try {
@@ -331,7 +336,7 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
   const doctorFiles = doctor ? { settings, skills: (await import("./sidecars.mjs")).localSkills(where, config, "check") } : undefined
   const doctorDisk = diskPromise ? await diskPromise : undefined
   const after = res.items ? changedAgentFiles(false) : {}
-  const nextSetup = res.items || settings !== "off" ? machineSetup(store, home, env) : state.setup
+  const nextSetup = res.items || settings !== "off" ? { ...machineSetup(store, home, env), teleproxyService: setup.teleproxyService } : state.setup
   await post(config.server, "/api/device/sync", { applied: revision, since: res.revision, conflict, doctor, doctorMcp, doctorFiles, doctorDisk, ...state, modelReport, setup: nextSetup, agentFiles: after.agentFiles }, config.token)
   where.lastModelReport = digest
   after.sent?.()
@@ -461,6 +466,14 @@ export async function main(argv, { env = process.env, log = console.log, input =
   if (argv[0] === "antigravity") {
     const { antigravity } = await import("./antigravity.mjs")
     return antigravity(argv.slice(1), paths(env), log)
+  }
+  if (argv[0] === "accounts") {
+    const where = paths(env)
+    const [{ accounts }, { claudePool }] = await Promise.all([import("./accounts.mjs"), import("./setup.mjs")])
+    const pool = claudePool(where.home, env)
+    const config = readConfig(where.config)
+    const refresh = () => syncOnce({ config, where, since: -1, applied: -1, log, env, reportAgentFiles: false })
+    return accounts(argv.slice(1), { pool, config, post, log, refresh, runPool: async (args, dir) => (await import("./teleproxy-commands.mjs")).poolCommand(args, { ...env, TELEPROXY_POOL_DIR: dir }) })
   }
   if (argv[0] === "recovery") {
     const { recovery } = await import("./recovery.mjs")
