@@ -14,10 +14,10 @@ const codexSource = new URL("./codex-launch.mjs", import.meta.url)
 function codexLauncherScript() {
   const text = readFileSync(codexSource, "utf8")
   // In a packed CLI, esbuild bundles codex-shadow into codex-launch.mjs.
-  // In a source checkout, resolve the relative workspace import so the copied launcher runs from any pool folder.
+  // In a source checkout, resolve both imports so the copied launcher runs from any pool folder.
   return text.replace(
-    /from\s+"(\.\.\/[^"]+)"/,
-    (_, spec) => `from ${JSON.stringify(new URL(spec, codexSource).href)}`,
+    /from\s+"(\.\.\/[^"]+|smol-toml)"/g,
+    (_, spec) => `from ${JSON.stringify(import.meta.resolve(spec))}`,
   )
 }
 

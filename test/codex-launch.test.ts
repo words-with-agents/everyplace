@@ -83,7 +83,10 @@ test("pinned Codex bypasses proxy profiles and uses file credentials", { skip: p
   mkdirSync(shadow, { recursive: true })
   writeFileSync(join(shadow, "auth.json"), "work-auth")
   writeFileSync(join(pool, "selection.json"), JSON.stringify({ codex: "work" }))
-  writeFileSync(join(sharedCodex, "config.toml"), `profile = "proxy"
+  writeFileSync(join(sharedCodex, "config.toml"), `developer_instructions = """
+[context]
+"""
+profile = "proxy"
 cli_auth_credentials_store = "keyring"
 [profiles.proxy]
 model_provider = "teleproxy"

@@ -2,6 +2,7 @@
 import { lstatSync, readFileSync, realpathSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join, resolve } from "node:path"
+import { parse as parseToml } from "smol-toml"
 import { codexMarketplaceArg, linkSharedHome } from "../../packages/ai-harnesses/src/codex-shadow.ts"
 
 const aliasPattern = /^[a-z0-9][a-z0-9_-]{0,47}$/
@@ -43,12 +44,12 @@ function profiles(home, args) {
     if (arg === "-p" || arg === "--profile") named.push(args[i + 1])
     else if (arg.startsWith("--profile=")) named.push(arg.slice(10))
   }
-  let config = ""
+  let top
   try {
-    config = readFileSync(join(home, "config.toml"), "utf8")
+    const config = readFileSync(join(home, "config.toml"), "utf8")
+    top = parseToml(config, { integersAsBigInt: "asNeeded" }).profile
   } catch {}
-  const top = config.split(/^\s*\[/m)[0].match(/^\s*profile\s*=\s*["']([^"']+)["']/m)?.[1]
-  return [...new Set([...named, top].filter(name => name && /^[\w-]+$/.test(name)))]
+  return [...new Set([...named, top].filter(name => typeof name === "string" && /^[\w-]+$/.test(name)))]
 }
 
 /** @returns {never} */
