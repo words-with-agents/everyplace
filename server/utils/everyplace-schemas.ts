@@ -8,7 +8,7 @@ import { connectionUrlError } from "../../shared/connection-url.ts"
 import * as v from "valibot"
 import { FILE_NAME, ImportProfile, MAX_BODY, SKILL_NAME } from "../../shared/item-rules.ts"
 import { agentIds } from "../../shared/agents.ts"
-import { AccountSelection } from "../../shared/account-selection.ts"
+import { AccountSelection, accountAlias } from "../../shared/account-selection.ts"
 import { ACTION_ACTORS, ACTION_CAUSES, ACTION_KINDS, ACTION_OUTCOMES, ACTION_SUBJECTS } from "../../cli/src/actions.mjs"
 
 const Id = (prefix: string) => v.pipe(v.string(), v.regex(new RegExp(`^${prefix}[a-z0-9]{1,40}$`)))
@@ -61,10 +61,15 @@ function isConnectionUrl(value: string) {
 
 const MachineName = v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(80))
 export const SyncScope = v.strictObject({ skillsOnly: v.boolean() })
+// Older clients send the entire selection. New clients edit one provider at a time.
+export const AccountEdit = v.union([
+  AccountSelection,
+  v.strictObject({ provider: v.picklist(["claude", "codex"]), choice: v.union([accountAlias, v.literal("auto")]) }),
+])
 export const MachineBody = v.union([
   v.strictObject({ name: MachineName, icon: DeviceIcon }),
   SyncScope,
-  v.strictObject({ accountSelection: AccountSelection }),
+  v.strictObject({ accountSelection: AccountEdit }),
 ])
 export { AccountSelection }
 /** A computer pairs with the device code Better Auth gave it. */
@@ -145,6 +150,8 @@ export const MachineSetup = v.strictObject({
   routing: v.strictObject({ claude: Route, codex: Route }),
   // Aliases of the Claude accounts signed in to this computer's Teleproxy pool. Absent without a pool.
   claudeAccounts: v.optional(v.pipe(v.array(v.pipe(v.string(), v.regex(/^[a-z0-9][a-z0-9_-]{0,47}$/))), v.maxLength(50))),
+  // Aliases of the manual Codex shadow-home accounts signed in on this computer. Absent without any.
+  codexAccounts: v.optional(v.pipe(v.array(v.pipe(v.string(), v.regex(/^[a-z0-9][a-z0-9_-]{0,47}$/))), v.maxLength(50))),
   // Whether the Teleproxy service answers on this computer. Automatic rotation needs it; a fixed account does not.
   teleproxyService: v.optional(v.boolean()),
 })

@@ -13,7 +13,10 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
 
   everyplace antigravity add --name <name> [--dry-run] -- /path/to/command [args...]  register one local MCP server
   everyplace antigravity remove --name <name> [--dry-run]       remove an unchanged server registered here
-  everyplace accounts [use claude <name|auto>]          show or set the Claude account new sessions use on this computer
+  everyplace accounts [use <claude|codex> <name|auto>]  show or set the account new sessions use on this computer
+  everyplace accounts login codex <name>                sign in a manual Codex shadow-home account
+  everyplace accounts logout codex <name>               sign out a manual Codex shadow-home account
+  everyplace accounts codex --launcher                  install and print the Codex launcher path
   everyplace accounts login|logout claude <name>        sign a Claude account in or out on this computer
   everyplace pair [--name <computer>] [--server <url>]          connect this computer: open the page it prints and approve it
   everyplace pair --skills-only                                pair without profile connections, instructions, scripts or model settings
@@ -295,7 +298,7 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
   }
   const base = machineSetup(store, home, env, cachedSkills)
   const pool = claudePool(home, env)
-  const setup = base.claudeAccounts ? { ...base, teleproxyService: await teleproxyService(pool) } : base
+  const setup = base.claudeAccounts || base.codexAccounts ? { ...base, teleproxyService: await teleproxyService(pool) } : base
   if (watchCache && !cachedSkills && rootStamp?.settled) {
     watchCache.skills = { stamp: rootStamp.stamp, value: setup.skills, at: Date.now() }
   }
@@ -482,7 +485,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
     const pool = claudePool(where.home, env)
     const config = readConfig(where.config)
     const refresh = () => syncOnce({ config, where, since: -1, applied: -1, log, env, reportAgentFiles: false })
-    return accounts(argv.slice(1), { pool, config, post, log, refresh, runPool: async (args, dir) => (await import("./teleproxy-commands.mjs")).poolCommand(args, { ...env, TELEPROXY_POOL_DIR: dir }) })
+    return accounts(argv.slice(1), { pool, config, post, log, home: where.home, env, refresh, runPool: async (args, dir) => (await import("./teleproxy-commands.mjs")).poolCommand(args, { ...env, TELEPROXY_POOL_DIR: dir }) })
   }
   if (argv[0] === "recovery") {
     const { recovery } = await import("./recovery.mjs")

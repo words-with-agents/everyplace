@@ -114,6 +114,10 @@ jobs:
           launcher=$(node_modules/.bin/everyplace teleproxy claude --launcher)
           test -x "$launcher"
           node --check "$launcher"
+          codex_launcher=$(node_modules/.bin/everyplace accounts codex --launcher)
+          test -x "$codex_launcher"
+          node --check "$codex_launcher"
+          ! grep -q 'from "\.\.' "$codex_launcher"
           node --input-type=module -e "import { parseSkillRef } from 'everyplace'; parseSkillRef('design/review@2')"
           node --input-type=module -e "import assert from 'node:assert/strict'; await assert.rejects(import('everyplace/vitehub'), { code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' })"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
