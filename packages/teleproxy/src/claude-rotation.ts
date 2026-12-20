@@ -1,7 +1,8 @@
-import { chmodSync, lstatSync, readdirSync, readFileSync, statSync } from "node:fs"
+import { lstatSync, readdirSync, readFileSync, statSync } from "node:fs"
 import { lstat, readdir, stat } from "node:fs/promises"
 import { join } from "node:path"
-import { DatabaseSync, type StatementSync } from "node:sqlite"
+import { maintain, openLocalStore } from "@everyplace/ai-recovery/local-store"
+import type { DatabaseSync, StatementSync } from "node:sqlite"
 import { claudeModels, fallbackRules, type ClaudeModel } from "./claude-fallback.ts"
 import { hash } from "./claude-launch.mjs"
 import { claudeProfiles, type ClaudeProfile } from "./claude.ts"
@@ -37,6 +38,17 @@ export interface ClaudeSelectionResult {
 
 const RACY_MS = 20
 const STORE_IDLE_MS = 60_000
+// selections is state (one row per profile) and needs no limit. A cooldown that ended a week ago blocks nothing.
+// owners, continuations and handoffs carry no timestamp, so they keep the newest rows: a live session is always among them.
+const COOLDOWN_KEEP_MS = 7 * 86_400_000
+const SESSION_ROWS = 10_000
+const rotationBudgets = (now: number) => [
+  { table: "cooldowns", column: "cooldown", before: now - COOLDOWN_KEEP_MS },
+  { table: "model_cooldowns", column: "cooldown", before: now - COOLDOWN_KEEP_MS },
+  { table: "owners", keep: SESSION_ROWS },
+  { table: "continuations", keep: SESSION_ROWS },
+  { table: "handoffs", keep: SESSION_ROWS },
+]
 const UUID_JSONL = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.jsonl$/i
 
 interface FolderIndex {
@@ -263,13 +275,9 @@ function closeStoreInstance(store: RotationStore) {
 
 function createStore(dir: string): RotationStore {
   const path = join(dir, "claude-rotation.db")
-  const db = new DatabaseSync(path)
+  const db = openLocalStore(path)
   try {
-    chmodSync(path, 0o600)
-    db.exec(`PRAGMA journal_mode = WAL;
-      PRAGMA synchronous = NORMAL;
-      PRAGMA busy_timeout = 5000;
-      CREATE TABLE IF NOT EXISTS selections (profile TEXT PRIMARY KEY, turn INTEGER);
+    db.exec(`CREATE TABLE IF NOT EXISTS selections (profile TEXT PRIMARY KEY, turn INTEGER);
       CREATE TABLE IF NOT EXISTS cooldowns (profile TEXT PRIMARY KEY, cooldown INTEGER, known INTEGER);
       CREATE TABLE IF NOT EXISTS model_cooldowns (profile TEXT, model TEXT, cooldown INTEGER, known INTEGER, PRIMARY KEY (profile, model));
       CREATE TABLE IF NOT EXISTS owners (key TEXT PRIMARY KEY, profile TEXT);
@@ -279,6 +287,7 @@ function createStore(dir: string): RotationStore {
       if (!db.prepare("SELECT 1 FROM pragma_table_info('cooldowns') WHERE name = 'rate_limit_type'").get())
         db.exec("ALTER TABLE cooldowns ADD COLUMN rate_limit_type TEXT")
     })
+    maintain(db, { name: "rotation", budgets: rotationBudgets(Date.now()) })
     const ino = lstatSync(path).ino
     const bind = db.prepare("INSERT OR IGNORE INTO owners VALUES (?, ?)")
     const limit = db.prepare(`INSERT INTO cooldowns (profile, cooldown, known, rate_limit_type) VALUES (?, ?, ?, ?)
@@ -337,6 +346,7 @@ function openStore(dir: string): RotationStore {
     const stat = lstatSync(existing.path, { throwIfNoEntry: false })
     if (stat?.ino === existing.ino) {
       existing.idleTimer?.refresh()
+      maintain(existing.db, { name: "rotation", budgets: rotationBudgets(Date.now()) })
       return existing
     }
     closeStoreInstance(existing)

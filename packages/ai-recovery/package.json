@@ -8,11 +8,12 @@
   "engines": { "node": ">=22.12.0" },
   "exports": {
     ".": { "types": "./index.d.mts", "import": "./index.mjs" },
-    "./claims": { "types": "./claims.d.mts", "import": "./claims.mjs" }
+    "./claims": { "types": "./claims.d.mts", "import": "./claims.mjs" },
+    "./local-store": { "types": "./local-store.d.mts", "import": "./local-store.mjs" }
   },
-  "files": ["index.mjs", "index.d.mts", "claims.mjs", "claims.d.mts"],
+  "files": ["index.mjs", "index.d.mts", "claims.mjs", "claims.d.mts", "local-store.mjs", "local-store.d.mts"],
   "scripts": {
-    "lint": "oxlint --deny-warnings index.mjs claims.mjs test",
+    "lint": "oxlint --deny-warnings index.mjs claims.mjs local-store.mjs test",
     "test": "node --test test/*.test.mjs"
   }
 }

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto"
-import { chmodSync, existsSync, mkdirSync } from "node:fs"
+import { maintain, openLocalStore } from "@everyplace/ai-recovery/local-store"
+import { existsSync, mkdirSync } from "node:fs"
 import { createRequire } from "node:module"
 import { join, resolve } from "node:path"
 import { DatabaseSync } from "node:sqlite"
@@ -38,13 +39,9 @@ const prunedDay = new Map()
 function update(folder, write, read) {
   mkdirSync(folder, { recursive: true, mode: 0o700 })
   const file = join(folder, "workflows.db")
-  const db = new DatabaseSync(file)
+  const db = openLocalStore(file)
   try {
-    chmodSync(file, 0o600)
     db.exec(`
-      PRAGMA busy_timeout = 5000;
-      PRAGMA journal_mode = WAL;
-      PRAGMA synchronous = NORMAL;
       PRAGMA secure_delete = ON;
       CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS days(day TEXT PRIMARY KEY, updated INTEGER NOT NULL);
@@ -57,8 +54,10 @@ function update(folder, write, read) {
       CREATE TRIGGER IF NOT EXISTS removed AFTER DELETE ON runs BEGIN
         UPDATE days SET updated = CAST(unixepoch('subsec') * 1000 AS INTEGER) WHERE day = old.day;
       END;
-      BEGIN IMMEDIATE;
     `)
+    // runs, days and limitation_days (and limitations, by cascade) already age out with the 90-day window below; meta, inputs and grants are state.
+    maintain(db, { name: "workflows" })
+    db.exec("BEGIN IMMEDIATE")
     const hash = hasher(db)
     const put = db.prepare("INSERT OR REPLACE INTO runs VALUES (?, ?, ?, ?)")
     const touch = db.prepare("INSERT OR REPLACE INTO days VALUES (?, ?)")
