@@ -69,6 +69,7 @@ test("malformed records only exclude their own transcript until it is repaired",
     encode({ type: "session_meta" }),
     encode(meta, { type: "turn_context", payload: null }),
     encode(meta, { type: "response_item" }),
+    encode(meta, { ...prompt, timestamp: { toString: null } }),
   ]) {
     writeFileSync(codex, damaged)
     const { matches, skipped } = search(query)

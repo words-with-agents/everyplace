@@ -29,6 +29,7 @@ function transcript(home, source, path, stat, projects, record, search) {
     if (!text.trim()) return
     const row = JSON.parse(text)
     if (!isRecord(row)) throw new SyntaxError("Expected a transcript record.")
+    if (row.timestamp !== null && typeof row.timestamp === "object") throw new SyntaxError("Invalid transcript timestamp.")
     const p = row.payload
     if ((row.type === "session_meta" || row.type === "turn_context" || row.type === "response_item") && !isRecord(p))
       throw new SyntaxError("Expected a transcript payload.")
