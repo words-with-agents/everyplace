@@ -6,6 +6,8 @@ import { claudeMessages, codexMessages } from "@loadsheet/harnesses/messages"
 import { sessionSteps, t3Steps } from "@loadsheet/harnesses/workflows"
 import { t3Database } from "@everyplace/t3-threads"
 
+export const SEARCH_TOOL_LIMIT = 20
+
 const TERMINAL_EVENTS = new Set(["task_complete", "turn_aborted", "task_failed"])
 const CODEX_CALL_EVENTS = new Set(["mcp_tool_call_begin", "mcp_tool_call_end", "item_completed"])
 const isRecord = value => value !== null && typeof value === "object" && !Array.isArray(value)
@@ -219,7 +221,8 @@ function readPrompts(id, items, messages, record) {
   for (const row of items.iterate(id)) {
     if (!row.run_id) continue
     const steps = byRun.get(row.run_id) ?? []
-    steps.push(...t3Steps(JSON.parse(row.payload_json), row.status))
+    if (steps.length >= SEARCH_TOOL_LIMIT) continue
+    steps.push(...t3Steps(JSON.parse(row.payload_json), row.status).slice(0, SEARCH_TOOL_LIMIT - steps.length))
     byRun.set(row.run_id, steps)
   }
   for (const row of messages.iterate(id)) {

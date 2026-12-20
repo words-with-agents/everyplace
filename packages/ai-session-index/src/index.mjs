@@ -4,7 +4,7 @@ import { homedir } from "node:os"
 import { join, resolve } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { hasT3, readT3, t3Environment, t3Home, threadLink } from "@everyplace/t3-threads"
-import { scanT3, scanTranscripts } from "./sources.mjs"
+import { scanT3, scanTranscripts, SEARCH_TOOL_LIMIT } from "./sources.mjs"
 
 const hash = input => createHash("sha256").update(JSON.stringify(input)).digest("hex")
 
@@ -58,7 +58,7 @@ function refresh(db, project, home, env) {
       read(({ session, runId, eventId, at, actor, prompt, steps }) => {
         if (actor || !Number.isFinite(at) || typeof prompt !== "string" || !prompt.trim()) return
         if (source !== "t3" && managed(session)) return
-        const tools = steps.slice(0, 20).map(({ server, tool, status }) => ({ server, tool, status }))
+        const tools = steps.slice(0, SEARCH_TOOL_LIMIT).map(({ server, tool, status }) => ({ server, tool, status }))
         const turn = runId ? JSON.parse(runId)[1] : eventId
         const row = insert.run(id, source, session, turn, eventId, at, JSON.stringify(tools))
         index.run(row.lastInsertRowid, prompt)
