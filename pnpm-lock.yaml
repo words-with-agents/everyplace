@@ -240,8 +240,8 @@ importers:
         specifier: 5.5.1
         version: 5.5.1(@vue/compiler-sfc@3.5.47)(esbuild@0.28.2)(rolldown@1.4.0)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))(vue@3.5.46(typescript@6.0.3))
       whatfrees:
-        specifier: https://pkg.pr.new/words-with-agents/whatfrees/whatfrees@aeda0f57149e84b3edf4f543e20023c92f72b52e
-        version: https://pkg.pr.new/words-with-agents/whatfrees/whatfrees@aeda0f57149e84b3edf4f543e20023c92f72b52e
+        specifier: 0.1.1
+        version: 0.1.1
       whoacted:
         specifier: 0.1.0
         version: 0.1.0
@@ -6542,9 +6542,8 @@ packages:
   webpack-virtual-modules@0.6.2:
     resolution: {integrity: sha512-66/V2i5hQanC51vBQKPH4aI8NMAcBW59FVBs+rC7eGHupMyfn34q7rZIE+ETlJ+XTevqfUhVVBgSUNSW2flEUQ==}
 
-  whatfrees@https://pkg.pr.new/words-with-agents/whatfrees/whatfrees@aeda0f57149e84b3edf4f543e20023c92f72b52e:
-    resolution: {integrity: sha512-k46YLNBGZGzbkaaEIWaZ1fP5iAWSZSyQxtMmyM6UxM+kZrn3jGmleolUDCGYk6DQMvky8Brl46PwTTeU8lkpEg==, tarball: https://pkg.pr.new/words-with-agents/whatfrees/whatfrees@aeda0f57149e84b3edf4f543e20023c92f72b52e}
-    version: 0.1.0
+  whatfrees@0.1.1:
+    resolution: {integrity: sha512-QFMfXMKSmSpPDMyCKS+FQfsnqPhzwCmCtPUdOiAUzO++IrMM7s1kx/6rezj2FE45wQS1WNWg3OBAEewjlspxdg==}
     engines: {node: '>=22.20.0'}
     hasBin: true
 
@@ -12681,7 +12680,7 @@ snapshots:
 
   webpack-virtual-modules@0.6.2: {}
 
-  whatfrees@https://pkg.pr.new/words-with-agents/whatfrees/whatfrees@aeda0f57149e84b3edf4f543e20023c92f72b52e:
+  whatfrees@0.1.1:
     dependencies:
       readerly: 0.1.2
 
