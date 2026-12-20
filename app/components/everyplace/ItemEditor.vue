@@ -3,9 +3,10 @@ import CopyPrompt from "./CopyPrompt.vue"
 // Edits one skill, instruction or script and publishes it to every computer in the profile. Skills and instructions
 // open in the visual editor, with Markdown one click away; scripts are code. An item without an id is a new draft.
 import { useEventListener, useTimeAgo } from "@vueuse/core"
-import { InlineEdit } from "vite-hub/ui"
+import InlineEdit from "../ui/InlineEdit.vue"
 import { SKILL_NAME } from "../../../shared/item-rules"
-import { FRONT, skillFields, withField } from "../../../shared/skill-fields"
+import { FRONT, skillFields } from "../../../shared/skill-fields"
+import { withField } from "../../../shared/skill-fields-write"
 import type { Item, WorkspaceDetail } from "../../../shared/workspace"
 import ChatSetup from "./ChatSetup.vue"
 import BlockEditor from "./BlockEditor.vue"

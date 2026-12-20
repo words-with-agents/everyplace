@@ -2,7 +2,6 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { test, type TestContext } from "node:test"
 import { transformSync } from "esbuild"
-import { Empty } from "vite-hub/ui"
 import * as vue from "vue"
 import { compileScript, parse } from "vue/compiler-sfc"
 import { renderToString } from "vue/server-renderer"
@@ -10,6 +9,11 @@ import * as usageCost from "../shared/usage-cost.ts"
 import * as usageView from "../shared/usage-view.ts"
 
 const loadError = parse(readFileSync(new URL("../app/components/everyplace/LoadError.vue", import.meta.url), "utf8")).descriptor
+const emptySfc = parse(readFileSync(new URL("../app/components/ui/Empty.vue", import.meta.url), "utf8")).descriptor
+const UiEmpty = {
+  props: { title: String, description: String, icon: String, tone: { default: "neutral" }, size: { default: "md" }, variant: { default: "ghost" } },
+  render: vue.compile(emptySfc.template!.content),
+}
 const workspace = { id: "personal", machines: [{ id: "one", name: "Laptop" }, { id: "two", name: "Desktop" }, { id: "three", skillsOnly: true }] }
 const machines = [{ id: "one", name: "Laptop", reporting: true }, { id: "two", name: "Desktop", reporting: false }]
 const report = {
@@ -46,7 +50,9 @@ function mount(t: TestContext, filename = "UsageLimitations.vue") {
   async function html() {
     const render = vue.compile(descriptor.template!.content)
     const preview = vue.createSSRApp({ setup: () => ({ ...view, workspace }), render })
-    preview.component("LoadError", { components: { Empty }, props: ["title", "description", "label", "loading"], render: vue.compile(loadError.template!.content) })
+    preview.component("LoadError", { components: { UiEmpty }, props: ["title", "description", "label", "loading"], render: vue.compile(loadError.template!.content) })
+    preview.component("UiEmpty", UiEmpty)
+    preview.component("UiIcon", { render: () => null })
     preview.component("UiButton", { props: ["label"], render() { return vue.h("button", this.label) } })
     return renderToString(preview)
   }

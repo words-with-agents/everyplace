@@ -1,9 +1,11 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
+import { isMap, isNode, parseDocument } from "yaml"
 import { defineSkill } from "vite-hub/skills"
 import { startupCost } from "../shared/doctor.ts"
 import { skillName } from "../shared/skill-import.ts"
-import { skillDescription, skillFields, withField } from "../shared/skill-fields.ts"
+import { FRONT, OPEN_FRONT, skillDescription, skillFields } from "../shared/skill-fields.ts"
+import { withField } from "../shared/skill-fields-write.ts"
 
 const notes = "---\nname: notes # team\ndescription: >-\n  Summarize the conversation\n  and highlight pending decisions.\n---\n\nBody"
 
@@ -75,4 +77,83 @@ test("skillDescription matches skillFields across valid, aliased, malformed and 
   assert.equal(skillDescription("---\nmetadata:\n  usage: &u Reusable description\nname: notes\ndescription: *u\n---\nBody"), "Reusable description")
   assert.equal(skillFields("Plain Markdown body").editable.description, true)
   assert.equal(skillFields("---\nname: notes\nBody").editable.description, false)
+})
+
+test("zero-dep frontmatter reader matches yaml parseDocument across edge cases", () => {
+  const reference = (body: string) => {
+    if (!body.startsWith("---") && !body.startsWith("\uFEFF---")) {
+      return { name: "", description: "", editable: { name: true, description: true } }
+    }
+    const front = body.match(FRONT)
+    if (!front) {
+      const blocked = OPEN_FRONT.test(body)
+      return { name: "", description: "", editable: { name: !blocked, description: !blocked } }
+    }
+    const doc = parseDocument(front[1] ?? "", { logLevel: "silent" })
+    const valid = !doc.errors.length && (!doc.contents || isMap(doc.contents)) ? doc : undefined
+    const canEdit = (key: "name" | "description") => {
+      if (!valid) return false
+      const field = valid.get(key, true)
+      return !isNode(field) || (!field.anchor && (!field.tag || field.tag === "tag:yaml.org,2002:str"))
+    }
+    let name = ""
+    let description = ""
+    if (valid?.contents) {
+      try {
+        const data = valid.toJS()
+        if (data && typeof data === "object" && !Array.isArray(data)) {
+          if (typeof data.name === "string") name = data.name
+          if (typeof data.description === "string") description = data.description
+        }
+      } catch {}
+    }
+    return { name, description, editable: { name: canEdit("name"), description: canEdit("description") } }
+  }
+
+  const cases = [
+    "",
+    "Plain markdown",
+    "---\n---\nBody",
+    "---\n# comment only\n---\nBody",
+    "---\nname: notes\nBody without closing fence",
+    "\uFEFF---\r\nname: notes # team\r\ndescription: \"Line 1\\nLine 2\\t\\u0041\"\r\n---\r\nBody",
+    "---\nname: 'quoted: # name'\ndescription: 'it''s\n  multi\n\n  line'\n---\nBody",
+    "---\ndescription: \"hello\\\n  world\"\n---\nBody",
+    "---\ndescription: |\n  line 1\n\n  line 2\n\n---\nBody",
+    "---\ndescription: |-\n  line 1\n\n  line 2\n\n---\nBody",
+    "---\ndescription: |+\n  line 1\n\n---\nBody",
+    "---\ndescription: >\n  line 1\n    indented\n  line 2\n---\nBody",
+    "---\ndescription: >-\n  line 1\n  line 2\n\n  para 2\n    indented\n  para 3\n---\nBody",
+    "---\ndescription: >2-\n    indented2\n  normal\n---\nBody",
+    "---\ndescription: |\n---\nBody",
+    "---\ndescription: |+\n\n---\nBody",
+    "---\nname: https://example.com/a:b\ndescription: foo#bar # real comment\n---\nBody",
+    "---\nname: foo: bar\n---\nBody",
+    "---\nname: true\ndescription: 123\n---\nBody",
+    "---\nname: !!str true\ndescription: !!int 4\n---\nBody",
+    "---\nname: !<tag:yaml.org,2002:str> 42\ndescription: !custom hello\n---\nBody",
+    "---\nname: null\ndescription: ~\n---\nBody",
+    "---\ndescription:\n  plain\n  multiline\n\n  para 2\n---\nBody",
+    "---\nname: notes\nname: dup\n---\nBody",
+    "---\n- a\n- b\n---\nBody",
+    "---\njust a scalar\n---\nBody",
+    "---\ntags:\n  - a\n  - name: nested\n    value: 1\nname: ok\ndescription: works\n---\nBody",
+    "---\ntags:\n- same-indent-seq\nname: ok\n---\nBody",
+    "---\ntags: [a, b]\nmeta: { x: 1, y: \"hi\" }\nname: ok\n---\nBody",
+    "---\n{ name: flow, description: \"hi\", extra: [1, 2] }\n---\nBody",
+    "---\nmetadata:\n  usage: &u Reusable description\nname: notes\ndescription: *u\n---\nBody",
+    "---\nname: notes\ndescription: &usage Original instructions\nmetadata:\n  usage: *usage\n---\nBody",
+    "---\nname: [notes\n---\nBody",
+    "---\ndescription: \"unclosed\n---\nBody",
+    "---\nname: notes\n\tbad: tab\n---\nBody",
+    "---\nname: notes\ndescription: \"ok\" trailing\n---\nBody",
+    "---\n\"name\": \"quoted key\"\n'description': 'single key'\n---\nBody",
+    "---\nname: notes\n...\n---\nBody",
+  ]
+
+  for (const body of cases) {
+    const expected = reference(body)
+    assert.deepEqual(skillFields(body), expected, `skillFields mismatch for ${JSON.stringify(body)}`)
+    assert.equal(skillDescription(body), expected.description, `skillDescription mismatch for ${JSON.stringify(body)}`)
+  }
 })

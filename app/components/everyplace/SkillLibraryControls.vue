@@ -26,7 +26,7 @@ async function load() {
   }
 }
 onMounted(load)
-watch(() => props.workspace, () => { if (!open.value) load() })
+watch(() => `${props.workspace.id}:${props.workspace.revision}`, () => { if (!open.value) load() })
 watch(open, visible => {
   issued.value = undefined
   preview.value = undefined

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { defineAsyncComponent } from "vue"
 import LoadError from "./LoadError.vue"
 import { skillSource } from "../../utils/skill-source"
 import { availableUpdates } from "../../utils/skill-review"
@@ -12,9 +13,11 @@ import AddSkillForm from "./AddSkillForm.vue"
 import AgentMatrix from "./AgentMatrix.vue"
 import CopyPrompt from "./CopyPrompt.vue"
 import DesignSheet from "./DesignSheet.vue"
-import ItemEditor from "./ItemEditor.vue"
+import type ItemEditorType from "./ItemEditor.vue"
 import SkillLibraryControls from "./SkillLibraryControls.vue"
 import PageHeader from "./PageHeader.vue"
+
+const ItemEditor = defineAsyncComponent(() => import("./ItemEditor.vue"))
 
 const props = defineProps<{ workspace: WorkspaceDetail; adding: boolean; itemId?: string }>()
 const emit = defineEmits<{ refresh: []; go: [view: "skills" | "add-skill"]; created: [itemId: string] }>()
@@ -27,7 +30,7 @@ const skills = computed(() => items.value
 const selection = ref<string | null>()
 const selectedId = computed(() => selection.value === undefined ? props.itemId : selection.value)
 const selected = computed(() => skills.value.find(skill => skill.id === selectedId.value))
-const editor = ref<InstanceType<typeof ItemEditor>>()
+const editor = ref<InstanceType<typeof ItemEditorType>>()
 const finishEditing = () => editor.value?.finishEditing() ?? Promise.resolve(true)
 const tree = useTemplateRef("tree")
 watch(selectedId, async id => {

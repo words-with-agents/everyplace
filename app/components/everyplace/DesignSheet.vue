@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { Empty } from "vite-hub/ui"
 import { DESIGN_SHEET } from "../../../shared/design-sheet"
 import { changedSinceDrawn, framedSheet } from "../../utils/design-sheet"
 import { skillFiles } from "../../utils/skill-review"
@@ -30,8 +29,8 @@ const prompt = computed(() => ({ workspace: props.workspace, item: { id: props.s
         class="min-h-[75dvh] w-full flex-1 border-0 lg:min-h-0"
       />
     </template>
-    <Empty v-else icon="i-mingcute-palette-line" title="See this design on one page" description="Your agent draws every value, logo and rule, and lists what is missing.">
+    <UiEmpty v-else icon="i-mingcute-palette-line" title="See this design on one page" description="Your agent draws every value, logo and rule, and lists what is missing.">
       <template #actions><CopyPrompt action="draw-design" v-bind="prompt" /></template>
-    </Empty>
+    </UiEmpty>
   </div>
 </template>

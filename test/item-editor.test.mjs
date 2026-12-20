@@ -2,23 +2,40 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { test } from "node:test"
 import { transformSync } from "esbuild"
-import { InlineEdit } from "vite-hub/ui"
+import { useInlineEdit } from "vite-hub/ui/headless"
 import * as vue from "vue"
 import { compileScript, parse } from "vue/compiler-sfc"
 import * as itemRules from "../shared/item-rules.ts"
 import * as skillFields from "../shared/skill-fields.ts"
+import * as skillFieldsWrite from "../shared/skill-fields-write.ts"
 
-const filename = "ItemEditor.vue"
-const source = readFileSync(new URL(`../app/components/everyplace/${filename}`, import.meta.url), "utf8")
-const script = compileScript(parse(source, { filename }).descriptor, { id: filename, inlineTemplate: true })
-const { code } = transformSync(`import { ref, shallowRef, computed, watch, onMounted, onBeforeUnmount } from "vue";\n${script.content}`, { loader: "ts", format: "cjs" })
+function compileSfc(path, filename, prelude = "") {
+  const source = readFileSync(new URL(path, import.meta.url), "utf8")
+  const script = compileScript(parse(source, { filename }).descriptor, { id: filename, inlineTemplate: true })
+  return transformSync(`${prelude}${script.content}`, { loader: "ts", format: "cjs" }).code
+}
+
+const inlineEditMod = { exports: {} }
+const inlineEditCode = compileSfc("../app/components/ui/InlineEdit.vue", "InlineEdit.vue")
+new Function("require", "module", inlineEditCode)(
+  name => ({ vue, "vite-hub/ui/headless": { useInlineEdit }, "vite-hub/ui/motion/core": { shake() {} } })[name],
+  inlineEditMod,
+)
+const InlineEdit = inlineEditMod.exports.default
+
+const code = compileSfc(
+  "../app/components/everyplace/ItemEditor.vue",
+  "ItemEditor.vue",
+  `import { ref, shallowRef, computed, watch, onMounted, onBeforeUnmount } from "vue";\n`,
+)
 const stub = { render: () => null }
 const modules = {
   vue,
   "@vueuse/core": { useEventListener() {}, useTimeAgo: () => vue.ref("") },
-  "vite-hub/ui": { InlineEdit },
+  "../ui/InlineEdit.vue": InlineEdit,
   "../../../shared/item-rules": itemRules,
   "../../../shared/skill-fields": skillFields,
+  "../../../shared/skill-fields-write": skillFieldsWrite,
   "../../utils/skill-import": {},
 }
 const load = name => modules[name] ?? (name.endsWith(".vue") ? stub : undefined)
