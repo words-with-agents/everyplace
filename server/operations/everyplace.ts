@@ -5,7 +5,7 @@ import * as v from "valibot"
 import { fallbackReport } from "../../shared/teleproxy.ts"
 import { doctorReport } from "../../shared/doctor.ts"
 import { connectionCatalog, searchCatalog } from "../../app/utils/connection-catalog.ts"
-import { createPairing, deleteItem, getDoctorWorkspace, getItem, getWorkspaceSummary, listConnections, listWorkspaces, removeMachine, requestDoctor, saveItem, setDiscovery, setPrimary, updateMachine } from "../utils/everyplace.ts"
+import { deleteItem, getDoctorWorkspace, getItem, getWorkspaceSummary, listConnections, listWorkspaces, removeMachine, requestDoctor, saveItem, setDiscovery, setPrimary, updateMachine } from "../utils/everyplace.ts"
 import { ActionLogQuery, Contribution, DiscoveryBody, FeedbackBody, ItemBody, ItemParams, LimitationQuery, MachineParams, PrimaryBody, SyncScope, UsageQuery, WorkspaceParams } from "../utils/everyplace-schemas.ts"
 import { OrganizationBody } from "../utils/organization-actions.ts"
 import { createOrganization } from "../utils/organizations.ts"
@@ -75,8 +75,9 @@ export default [
     description: "Create an organization for sharing skills with teammates.",
     input: OrganizationBody, cli: { positional: ["slug"] },
     async run({ slug }, { app }) {
-      const { db, user } = await session(app)
-      return createOrganization(db, user.id, slug)
+      const { user, event } = await session(app)
+      const { useAuth } = await import("vite-hub/auth/server")
+      return createOrganization(useAuth(event).api, user.id, slug)
     },
     report: (_, { slug }) => `Created the organization ${slug}.`,
   }),
@@ -167,16 +168,6 @@ export default [
       return deleteItem(db, user.id, id, itemId)
     },
     report: (_, { itemId }) => `Removed the entry ${itemId}.`,
-  }),
-  defineOperation({
-    name: "everyplace.pair", section, mcp, kind: "destructive",
-    description: "Issue a private, one-use code valid for ten minutes. Set skillsOnly to true to exclude connections, instructions, scripts and model settings from the first sync onward.",
-    input: v.strictObject({ ...WorkspaceParams.entries, skillsOnly: v.optional(v.boolean()) }), cli: workspace,
-    async run({ id, skillsOnly }, { app }) {
-      const { db, user } = await session(app)
-      return createPairing(db, user.id, id, skillsOnly)
-    },
-    report: () => "Issued a pairing code that is valid for ten minutes.",
   }),
   defineOperation({
     name: "everyplace.sync-scope", section, mcp, kind: "destructive",

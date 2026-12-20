@@ -10,7 +10,7 @@ import { hash } from "../cli/src/files.mjs"
 import { main } from "../cli/src/main.mjs"
 // @ts-expect-error plain JavaScript package
 import { refreshProviderModels, syncModels } from "../cli/src/models.mjs"
-import { createPairing, getWorkspace, initializeWorkspaces, saveModelRule } from "../server/utils/everyplace.ts"
+import { getWorkspace, initializeWorkspaces, saveModelRule } from "../server/utils/everyplace.ts"
 import { ModelReport } from "../shared/model-settings.ts"
 import { deviceServer, testDb } from "./helpers.ts"
 
@@ -44,8 +44,8 @@ test("pair installs the selected models, reports local limits, refreshes the sou
   const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: join(home, "data") }
   const run = (...args: string[]) => main(args, { env, log: () => {} })
   await saveModelRule(db, "owner", ws!.id, { target: "astra", defaults: rules.astra, machineId: null, remove: false, revision: 0 })
-  const { code } = await createPairing(db, "owner", ws!.id)
-  assert.equal(await run("pair", code, "--server", server.url), 0)
+  server.approve("owner", ws!.id)
+  assert.equal(await run("pair", "--server", server.url), 0)
   const installed = () => JSON.parse(readFileSync(catalog, "utf8"))
   assert.deepEqual(installed(), { models: [{ ...astra, context_window: 271000, max_context_window: 271000, auto_compact_token_limit: 230000 }, sol] })
   assert.equal(statSync(catalog).mode & 0o777, 0o600)

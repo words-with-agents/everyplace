@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { formatTimeAgo } from "@vueuse/core"
-import type { ComputerSession } from "../../../shared/computer-activity"
 import { diagnoseItems, diagnoseMachines, mergeFindings } from "../../../shared/doctor"
 import { chats } from "~~/shared/chat"
 import { online } from "../../utils/computer"
@@ -47,22 +46,20 @@ const pending = computed(() => [
   { done: count("connection") > 0, title: "Connect an app", view: "connections" as const },
 ].filter((step) => !step.done))
 
-const { data: activity, refresh: refreshActivity } = useLazyFetch<{ sessions: ComputerSession[] }>(
-  `/api/workspaces/${props.workspace.id}/activity`, { server: false, deep: false },
-)
-watch(now, () => { if (machines.value.length) void refreshActivity() })
+const { sessions: activity, links } = useComputerSessions(() => machines.value.map(m => m.id))
 // The row already names the computer.
 function shortTitle(title: string, name: string) {
   const prefix = [`${name} is `, `${name} `].find(text => title.startsWith(text)) ?? ""
   return title.slice(prefix.length, title.endsWith(` on ${name}`) ? -` on ${name}`.length : undefined)
 }
 const computers = computed(() => machines.value.map(machine => {
-  const sessions = activity.value?.sessions.filter(s => s.machineId === machine.id) ?? []
+  const sessions = activity.value.filter(s => s.machineId === machine.id)
   const findings = mergeFindings(diagnoseMachines({ revision: props.workspace.revision, items: items.value, machines: [machine] }, now.value.getTime()), [])
   return {
     machine, finding: findings[0], more: findings.length - 1,
     title: findings[0] ? shortTitle(findings[0].title, machine.name) : (machine.doctor?.result ? "No findings" : "Not checked"),
     online: online(machine, now.value),
+    live: links.value.get(machine.id) === "live",
     running: sessions.filter(s => s.status === "running").length,
     waiting: sessions.filter(s => s.status === "waiting").length,
   }
@@ -115,7 +112,7 @@ const computers = computed(() => machines.value.map(machine => {
                 </button>
               </td>
               <td class="tabular-nums">
-                <span :class="!row.running && 'text-dimmed'">{{ activity ? row.running : "–" }}</span>{{ " " }}
+                <span :class="!row.running && 'text-dimmed'">{{ row.live ? row.running : "–" }}</span>{{ " " }}
                 <span v-if="row.waiting" class="ml-2 text-xs text-action">{{ row.waiting }} {{ row.waiting === 1 ? "needs" : "need" }} input</span>
               </td>
               <td>

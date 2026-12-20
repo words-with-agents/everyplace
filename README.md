@@ -23,7 +23,7 @@ The chat gets a copy. To let an agent fetch later edits, [connect it to your pro
 
 Install Node.js 22.20 or newer. Open **Computers → Add computer** and choose **Manual** to pair this computer. The hosted app defaults to [Tailscale](docs/reference.md#pair-a-computer) for pairing another computer over SSH.
 
-For a personal laptop, choose **Skills only** to exclude profile MCP connections, instructions, scripts and model settings. Choose **Create pairing code** and copy both commands before the dialog closes. Run the first command and enter the one-time code when prompted.
+For a personal laptop, choose **Skills only** to exclude profile MCP connections, instructions, scripts and model settings. Copy both commands. Run the first one, open the page it prints and approve the computer there.
 
 To replace skill links another manager made, run `everyplace sync --adopt-links-from <folder>`. `everyplace unpair` puts them back. See [Pair a computer](docs/reference.md#pair-a-computer).
 
