@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { accessLevels, type Access } from "~/utils/consent-access"
-import type { WorkspaceDetail } from "../Workspace.vue"
+import type { WorkspaceDetail } from "../../../shared/workspace"
 
 const props = defineProps<{ workspaceId: string; access: WorkspaceDetail["agentAccess"]; descriptionId?: string }>()
 const emit = defineEmits<{ saved: [] }>()

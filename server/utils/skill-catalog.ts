@@ -5,7 +5,8 @@ import { HTTPError } from "h3"
 import { validateSkillFolder } from "../../cli/src/skill-folder.mjs"
 import type { SkillFolder } from "../../shared/skill-releases.ts"
 import { publicSkills, skillReleases as releases } from "../databases/default/everyplace.ts"
-import { etagMatches, sha256, type Db } from "./everyplace.ts"
+import { etagMatches, type Db } from "./everyplace.ts"
+import { sha256 } from "./tokens.ts"
 
 export function folderSkill(folder: SkillFolder) {
   try {

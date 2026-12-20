@@ -1,1 +1,0 @@
-ALTER TABLE `loadout_workspaces` ADD `agent_usage_access` integer DEFAULT false NOT NULL;

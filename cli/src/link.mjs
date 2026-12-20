@@ -7,9 +7,12 @@ import { buildPairingLink, createPairingAuthority, filePairingStore, loadMachine
 import { loopbackRoute, tailscaleRoute } from "fleetlink/routes"
 import { createEventLog, createMachineEndpoint } from "fleetlink/stream"
 import { createSpanRecorder } from "fleetlink/trace"
+import { linkEnabled } from "./link-policy.mjs"
+import { activityMethods } from "./link-activity.mjs"
 import { joinRoom, startConnect } from "./connect.mjs"
 import { connectDir, createHost } from "./connect-host.mjs"
 import { CONNECT_PORT, connectMethods, listenConnectPage } from "./link-connect.mjs"
+import { historyMethods } from "./link-history.mjs"
 import { createSender } from "./link-send.mjs"
 import { countedLog, createSessions, poolDir, sessionMethods, sessionSources, topicScope } from "./link-sessions.mjs"
 import { managedConfig, ownTunnel, releaseTunnels, tailscalePortTaken, tunnelRoute } from "./link-tunnel.mjs"
@@ -18,7 +21,9 @@ import { t3Home } from "./recovery-t3.mjs"
 // `everyplace link`: paired devices list this computer's agent sessions, watch one live and send it a message.
 
 const DEFAULT_PORT = 18477
+const EXIT_GRACE_MS = 500
 const TAILSCALE_DOWN = new Set(["tailscale_not_installed", "tailscale_logged_out", "tailscale_stopped"])
+const ALREADY_RUNNING = "everyplace link serve is already running."
 const LOCAL_ORIGIN = /^http:\/\/localhost:\d+$/
 
 /** True for an origin a page may reach the machine from: http on a localhost port, or one exact https origin. */
@@ -72,7 +77,7 @@ export async function startLink({ where, env, siteOrigin, logger, port = DEFAULT
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   chmodSync(dir, 0o700)
   if (existsSync(control)) {
-    if (await answers(control)) throw new Error("everyplace link serve is already running.")
+    if (await answers(control)) throw new Error(ALREADY_RUNNING)
     unlinkSync(control)
   }
 
@@ -85,7 +90,7 @@ export async function startLink({ where, env, siteOrigin, logger, port = DEFAULT
   const machine = hostname().slice(0, 80)
   const state = connectDir(where)
   const connect = startConnect({ dir: state, host: createHost({ dir: state, where, env, t3Dir, sessions, sender, logger }), logger, joinRoom, label: machine })
-  const table = { ...methods(sessions, sender), ...connectMethods({ connect, siteOrigin, logger }) }
+  const table = { ...methods(sessions, sender), ...connectMethods({ connect, siteOrigin, logger }), ...historyMethods({ where }), ...activityMethods({ where, env }) }
   const published = []
   const endpoints = () => published.map(route => route.endpoint)
   const endpoint = createMachineEndpoint({
@@ -219,10 +224,16 @@ async function serve(values, { where, env, siteOrigin, log, logger }) {
     process.once("SIGTERM", resolve)
   })
   await link.close()
+  // Node's WebSocket waits, with no timeout, for the app to close a room's connection after sending its close frame,
+  // and an app or proxy may take a minute. Everything serve started is closed by now, so the process ends shortly.
+  setTimeout(() => process.exit(), EXIT_GRACE_MS).unref()
   return 0
 }
 
-export async function link(argv, { where, env, siteOrigin, log }) {
+/**
+ * `share(enabled)` sets the account-wide session switch on the server; every computer on the account follows it on its next sync.
+ */
+export async function link(argv, { where, env, siteOrigin, log, share }) {
   // An id is random and about one in 64 starts with "-", which parseArgs would read as an option.
   const args = argv[0] === "revoke" && argv[1] !== "--" ? ["revoke", "--", ...argv.slice(1)] : argv
   const { values, positionals } = parseArgs({
@@ -242,7 +253,12 @@ export async function link(argv, { where, env, siteOrigin, log }) {
     log(released.length ? `Released ${released.join(" and ")}.` : "There is no managed tunnel to release.")
     return 0
   }
-  if (!["pair", "list", "revoke"].includes(command)) throw new Error("Use everyplace link serve|pair|list|revoke|tunnel release.")
+  if (command === "on" || command === "off") {
+    await share(command === "on")
+    log(`Session link ${command} for every computer on this account. Sessions are read live by paired devices and never uploaded; sync --watch ${command === "on" ? "serves" : "stops serving"} them after its next sync.`)
+    return 0
+  }
+  if (!["pair", "list", "revoke"].includes(command)) throw new Error("Use everyplace link serve|on|off|pair|list|revoke|tunnel release.")
   if (!existsSync(socket)) throw new Error("everyplace link serve is not running.")
   if (command === "pair") {
     const grant = await callControl(socket, "POST", "/grant", {
@@ -268,6 +284,41 @@ export async function link(argv, { where, env, siteOrigin, log }) {
   if (pending.length) log("Pending links")
   for (const grant of pending) log(`  ${grant.id}  ${grant.label ?? "unnamed"}  ${grant.scopes.join(",")}  expires ${when(grant.expiresAt)}`)
   return 0
+}
+
+/**
+ * Wait for a successful sync before hosting, then follow the shared policy.
+ * A host that already runs elsewhere is skipped quietly; any other failure logs one line per message and never throws.
+ */
+export function linkHost({ where, env, siteOrigin, log, start = startLink }) {
+  const quiet = { info() {}, warn() {} }
+  let running
+  let starting
+  let lastError
+  return {
+    async tick() {
+      if (!where.sessionPolicyKnown || !linkEnabled(where)) {
+        const stopping = running
+        running = undefined
+        lastError = undefined
+        await stopping?.close()
+        return
+      }
+      if (running || starting) return
+      starting = start({ where, env, siteOrigin, logger: quiet })
+      try {
+        running = await starting
+        lastError = undefined
+      } catch (error) {
+        if (error.message === ALREADY_RUNNING || error.message === lastError) return
+        lastError = error.message
+        log(`Session link is off for now: ${error.message}`)
+      } finally {
+        starting = undefined
+      }
+    },
+    close: () => running?.close(),
+  }
 }
 
 async function evlogLogger() {

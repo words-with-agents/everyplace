@@ -8,10 +8,10 @@ import { PassThrough, Readable } from "node:stream"
 import { parse } from "valibot"
 // @ts-expect-error plain JavaScript package
 import { main } from "../cli/src/main.mjs"
-import { claimPairing, createPairing, initializeWorkspaces, machineFromToken } from "../server/utils/everyplace.ts"
+import { initializeWorkspaces, machineFromToken } from "../server/utils/everyplace.ts"
 import { UsageBody } from "../server/utils/everyplace-schemas.ts"
 import { saveUsage, workspaceUsage } from "../server/utils/usage.ts"
-import { testDb } from "./helpers.ts"
+import { testDb, testKeys, pairComputer } from "./helpers.ts"
 import { usageShareCommand } from "../app/utils/action-prompt.ts"
 // @ts-expect-error plain JavaScript package
 import { toolFailure } from "../cli/src/usage/failure.mjs"
@@ -68,7 +68,7 @@ test("usage stays local until a paired sync explicitly shares it", async (t) => 
   const run = (...args: string[]) => main(args, { env, log: (line: string) => lines.push(line) })
   const db = testDb()
   const [ws] = await initializeWorkspaces(db, "owner")
-  const pairing = await claimPairing(db, (await createPairing(db, "owner", ws!.id)).code, "Studio")
+  const pairing = await pairComputer(db, "owner", ws!.id, "Studio")
   const folder = join(home, ".claude", "projects", "private-project")
   mkdirSync(folder, { recursive: true })
   const sessionId = "private-session"
@@ -85,7 +85,7 @@ test("usage stays local until a paired sync explicitly shares it", async (t) => 
   writeFileSync(join(folder, "session.jsonl"), events.map(e => JSON.stringify(e)).join("\n") + "\n")
   let uploads = 0
   t.mock.method(globalThis, "fetch", async (url: URL, init: RequestInit) => {
-    const machine = await machineFromToken(db, new Headers(init.headers).get("authorization"))
+    const machine = await machineFromToken(db, testKeys(db), new Headers(init.headers).get("authorization"))
     if (url.pathname === "/api/device/sync") return Response.json({ revision: 1 })
     assert.equal(url.pathname, "/api/device/usage")
     assert.doesNotMatch(String(init.body), /private-|sessionId|token|password/)
@@ -173,8 +173,9 @@ test("stdio and CLI page through the same local dates, and only the startup flag
   const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: data }
   const folder = join(data, "usage", "inbox")
   mkdirSync(folder, { recursive: true })
+  const date = new Date(Date.now() - 100 * 86_400_000).toISOString().slice(0, 10)
   const archive = Array.from({ length: 51 }, (_, i) => ({
-    v: 1, id: "old-" + i, ts: "2020-06-01T22:00:00Z", kind: "tool", name: "old_" + i,
+    v: 1, id: "old-" + i, ts: `${date}T22:00:00Z`, kind: "tool", name: "old_" + i,
   }))
   const current = { v: 1, id: "new", ts: Date.now(), kind: "skill", name: "today" }
   writeFileSync(join(folder, "proxy.jsonl"), [...archive, current].map(r => JSON.stringify(r)).join("\n") + "\n")
@@ -194,7 +195,6 @@ test("stdio and CLI page through the same local dates, and only the startup flag
     assert.doesNotMatch(text, /secret|example.test|proxy.jsonl/)
     return text.trim().split("\n").map(line => JSON.parse(line))
   }
-  const date = "2020-06-01"
   const call = (id: number, args: object) => ({ id, method: "tools/call", params: { name: "get_local_usage", arguments: args } })
   const share = { id: 8, method: "tools/call", params: { name: "share_usage" } }
   const replies = await send([
@@ -233,7 +233,7 @@ test("stdio and CLI page through the same local dates, and only the startup flag
   assert.equal(shared.result.structuredContent.output.synced, true)
   assert.equal(bodies.length, 1)
   assert.match(bodies[0]!, /today/)
-  assert.doesNotMatch(bodies[0]!, /old_|2020|secret/)
+  assert.doesNotMatch(bodies[0]!, new RegExp(`old_|${date}|secret`))
 })
 
 test("usage without a page prints every daily total to a person and one page to an agent", async t => {

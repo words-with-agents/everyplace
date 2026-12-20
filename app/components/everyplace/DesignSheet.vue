@@ -3,7 +3,7 @@ import { Empty } from "vite-hub/ui"
 import { DESIGN_SHEET } from "../../../shared/design-sheet"
 import { changedSinceDrawn, framedSheet } from "../../utils/design-sheet"
 import { skillFiles } from "../../utils/skill-review"
-import type { Item, WorkspaceDetail } from "../Workspace.vue"
+import type { Item, WorkspaceDetail } from "../../../shared/workspace"
 import CopyPrompt from "./CopyPrompt.vue"
 
 const props = defineProps<{ skill: Item; workspace: WorkspaceDetail }>()

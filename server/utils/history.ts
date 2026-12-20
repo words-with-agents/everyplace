@@ -1,0 +1,176 @@
+import { and, desc, eq, gte, inArray, like, lt, lte, notInArray, sql, type SQL } from "drizzle-orm"
+import * as v from "valibot"
+import { history, historyUsage } from "../databases/default/history.ts"
+import { HISTORY_QUOTA, historyAreas, historyTypes, readHistory, type HistoryData, type HistoryArea, type HistoryDefinition, type HistoryEntry, type HistoryType } from "../../shared/history/types.ts"
+import { batchQueries, type Db } from "./everyplace.ts"
+
+export { HISTORY_QUOTA }
+
+/** Who did it: the workspace owner, an agent by its client, a paired computer, or Everyplace itself. */
+export type Actor = "owner" | `agent:${string}` | `machine:${string}` | "system"
+export const OWNER: Actor = "owner"
+
+/** An agent by the MCP client it connected with, or by its harness. */
+export const agentActor = (client?: string, agent?: { harness?: string }): Actor => `agent:${client ?? agent?.harness ?? "unknown"}`
+
+/** The ViteHub Console's CLI is the owner. Its MCP and agent calls are agents. */
+export function operationActor(app: { surface?: string; actor?: { id: string; label?: string } }): Actor {
+  if (app.actor) return `agent:${app.actor.label ?? app.actor.id}`
+  return app.surface === "mcp" ? "agent:console" : OWNER
+}
+
+export interface HistoryInput<T extends HistoryType = HistoryType> {
+  workspaceId: string
+  type: T
+  data: HistoryData<T>
+  /** What the event is about, as `item:<id>`, `machine:<id>` or `account:<id>`. */
+  subject?: string | null
+  /** The subject's name at the time, kept after it is renamed or removed. */
+  label?: string | null
+  machineId?: string | null
+  at?: number
+}
+
+const MERGE_WINDOW = 10 * 60_000
+// Row headers and the three index entries: on SQLite, 20,000 rows with 143 bytes of text took 460 bytes each.
+const ROW_OVERHEAD = 320
+
+const CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+
+/** A ULID: 10 characters of time, then 16 random ones, or 16 derived from `seed` for an id that repeats. */
+export async function historyId(at: number, seed?: string) {
+  let time = ""
+  for (let rest = at, i = 0; i < 10; i++, rest = Math.floor(rest / 32)) time = CROCKFORD[rest % 32] + time
+  const bytes = seed
+    ? new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(seed)))
+    : crypto.getRandomValues(new Uint8Array(16))
+  let random = ""
+  for (let i = 0; i < 16; i++) random += CROCKFORD[bytes[i]! % 32]
+  return time + random
+}
+
+function rowBytes(row: { id: string; type: string; actor: string; subject?: string | null; label?: string | null; machineId?: string | null; data: unknown }) {
+  const text = [row.id, row.type, row.actor, row.subject, row.label, row.machineId, JSON.stringify(row.data)].join("")
+  return new TextEncoder().encode(text).length + ROW_OVERHEAD
+}
+
+const usageQuery = (db: Db, workspaceId: string) =>
+  db.select({ bytes: historyUsage.bytes, rows: historyUsage.rows }).from(historyUsage).where(eq(historyUsage.workspaceId, workspaceId))
+
+/**
+ * The statements that record `input`. With `guarded`, they only take effect when the statement run just before them
+ * in the same batch changed a row, so a write that matched nothing leaves no event. `seed` makes the id repeat, and a
+ * second record with the same seed is ignored.
+ */
+async function historyStatements(db: Db, input: HistoryInput, actor: Actor, guarded: boolean, seed?: string) {
+  const definition: HistoryDefinition = historyTypes[input.type]
+  const data = v.parse(definition.schema, input.data) as Record<string, unknown>
+  const at = input.at ?? Date.now()
+  const { workspaceId, type, subject = null, label = null, machineId = null } = input
+  const [previous, usage] = await Promise.all([
+    !seed && definition.merge && subject
+      ? db.select({ id: history.id, actor: history.actor, v: history.v, data: history.data, bytes: history.bytes }).from(history)
+          .where(and(eq(history.workspaceId, workspaceId), eq(history.subject, subject), eq(history.type, type),
+            lte(history.at, at), gte(history.at, at - MERGE_WINDOW)))
+          .orderBy(desc(history.id)).limit(1)
+      : [],
+    definition.volume ? usageQuery(db, workspaceId) : [],
+  ])
+  if (definition.volume && (usage[0]?.bytes ?? 0) >= HISTORY_QUOTA) return null
+  const guard = guarded ? sql`changes() > 0` : sql`1`
+  const merged = previous[0]
+  const id = await historyId(at, seed)
+  const next = merged && merged.actor === actor && merged.v === definition.v && definition.merge?.(merged.data, data)
+  const bytes = rowBytes({ id, type, actor, subject, label, machineId, data })
+  const insert = (key: SQL) => sql`INSERT OR IGNORE INTO ${history} (id, workspace_id, at, type, v, subject, label, actor, machine_id, data, bytes)
+    SELECT ${key}, ${workspaceId}, ${at}, ${type}, ${definition.v}, ${subject}, ${label}, ${actor}, ${machineId}, ${JSON.stringify(data)}, ${bytes}
+    WHERE ${guard}`
+  const usageChange = (values: SQL) => db.run(sql`INSERT INTO ${historyUsage} (workspace_id, bytes, rows)
+    ${values} ON CONFLICT (workspace_id) DO UPDATE SET bytes = bytes + excluded.bytes, rows = rows + excluded.rows`)
+
+  if (merged && next) {
+    // Resolve the candidate inside the guarded statement. If another batch moved it,
+    // insert the unmerged event under its own ID instead of losing the change.
+    const fallbackId = await historyId(at)
+    const key = sql`coalesce((SELECT id FROM ${history} WHERE id = ${merged.id}), ${fallbackId})`
+    const mergedBytes = rowBytes({ id, type, actor, subject, label, machineId, data: next })
+    return [
+      () => db.run(sql`${insert(key)} ON CONFLICT(id) DO UPDATE SET
+        id = ${id}, at = excluded.at, label = excluded.label, data = ${JSON.stringify(next)}, bytes = ${mergedBytes}`),
+      () => usageChange(sql`SELECT workspace_id,
+        CASE WHEN id = ${id} THEN bytes - ${merged.bytes} ELSE bytes END,
+        CASE WHEN id = ${id} THEN 0 ELSE 1 END
+        FROM ${history} WHERE id IN (${id}, ${fallbackId})`),
+    ]
+  }
+  const write = () => db.run(insert(sql`${id}`))
+  const count = () => usageChange(sql`SELECT ${workspaceId}, ${bytes}, 1 WHERE changes() > 0`)
+  return [write, count]
+}
+
+/** Runs `write` and records `input` in the same batch, only when `write` changed a row. Returns what `write` returns. */
+export async function withHistory<Result>(db: Db, write: () => Result, input: HistoryInput | null, actor: Actor, ...after: (() => unknown)[]): Promise<Awaited<Result>> {
+  const queries = input && await historyStatements(db, input, actor, true)
+  const [result] = await batchQueries(db, [write, ...queries ?? [], ...after])
+  return result as Awaited<Result>
+}
+
+/** Records an event that has no write of its own. With `seed`, recording the same event again does nothing. */
+export async function recordHistory(db: Db, input: HistoryInput, actor: Actor, seed?: string) {
+  const queries = await historyStatements(db, input, actor, false, seed)
+  if (queries) await batchQueries(db, queries)
+}
+
+const cursor = v.pipe(v.string(), v.regex(/^[0-9A-HJKMNP-TV-Z]{26}$/))
+const time = v.pipe(v.number(), v.integer(), v.minValue(0))
+const limit = v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(200))
+const filters = {
+  area: v.optional(v.picklist(historyAreas)),
+  type: v.optional(v.pipe(v.string(), v.maxLength(80))),
+  subject: v.optional(v.pipe(v.string(), v.maxLength(120))),
+  machineId: v.optional(v.pipe(v.string(), v.maxLength(64))),
+  actor: v.optional(v.picklist(["owner", "agent", "machine", "system"])),
+  q: v.optional(v.pipe(v.string(), v.maxLength(120))),
+  before: v.optional(cursor),
+}
+export const HistoryFilter = v.strictObject({ ...filters, from: v.optional(time), to: v.optional(time), limit: v.optional(limit, 50) })
+// A query string carries its numbers as text.
+const numeric = <S extends v.GenericSchema<number>>(schema: S) => v.pipe(v.string(), v.transform(Number), schema)
+export const HistoryQuery = v.object({ ...filters, from: v.optional(numeric(time)), to: v.optional(numeric(time)), limit: v.optional(numeric(limit), "50") })
+export type HistoryFilters = v.InferOutput<typeof HistoryFilter>
+
+export interface HistoryPage {
+  entries: HistoryEntry[]
+  next: string | null
+  usage: { bytes: number; rows: number; quota: number }
+}
+
+/** The newest events first, `limit` at a time. Pass `next` as `before` for the page after. */
+export async function historyPage(db: Db, workspaceId: string, filters: HistoryFilters, hide: HistoryArea[] = []): Promise<HistoryPage> {
+  const typesIn = (test: (area: HistoryArea) => boolean) => Object.entries(historyTypes).filter(([, d]) => test(d.area)).map(([t]) => t)
+  const where: (SQL | undefined)[] = [eq(history.workspaceId, workspaceId)]
+  if (hide.length) where.push(notInArray(history.type, typesIn(area => hide.includes(area))))
+  if (filters.area) where.push(inArray(history.type, typesIn(area => area === filters.area)))
+  if (filters.type) where.push(eq(history.type, filters.type))
+  if (filters.subject) where.push(eq(history.subject, filters.subject))
+  if (filters.machineId) where.push(eq(history.machineId, filters.machineId))
+  if (filters.actor) where.push(filters.actor === "owner" || filters.actor === "system" ? eq(history.actor, filters.actor) : like(history.actor, `${filters.actor}:%`))
+  if (filters.from !== undefined) where.push(gte(history.at, filters.from))
+  if (filters.to !== undefined) where.push(lte(history.at, filters.to))
+  const q = filters.q?.trim().toLowerCase()
+  if (q) where.push(sql`instr(lower(${history.label}), ${q}) > 0`)
+  if (filters.before) where.push(lt(history.id, filters.before))
+  const [rows, usage] = await batchQueries(db, [
+    () => db.select({
+      id: history.id, at: history.at, type: history.type, v: history.v, subject: history.subject, label: history.label,
+      actor: history.actor, machineId: history.machineId, data: history.data,
+    }).from(history).where(and(...where)).orderBy(desc(history.id)).limit(filters.limit + 1),
+    () => usageQuery(db, workspaceId),
+  ] as const)
+  const page = rows.slice(0, filters.limit)
+  return {
+    entries: page.map(row => readHistory(row)),
+    next: rows.length > filters.limit ? page.at(-1)!.id : null,
+    usage: { bytes: usage[0]?.bytes ?? 0, rows: usage[0]?.rows ?? 0, quota: HISTORY_QUOTA },
+  }
+}

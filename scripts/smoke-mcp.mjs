@@ -38,7 +38,7 @@ const data = local ? mkdtempSync(join(tmpdir(), "everyplace-smoke-")) : undefine
 try {
   if (local) {
     const env = { ...process.env, WRANGLER_SEND_METRICS: "false" }
-    const database = workerConfig.d1_databases.find(entry => entry.database_name === "wwa-loadout")
+    const database = workerConfig.d1_databases.find(entry => entry.database_name === "everyplace")
     if (!database) throw new Error("Missing Everyplace D1 database binding.")
     execFileSync(wrangler, ["d1", "migrations", "apply", database.binding, "-c", config, "--local", "--persist-to", data], {
       stdio: ["ignore", "inherit", "inherit"], env, timeout: 60_000,

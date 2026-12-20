@@ -3,13 +3,13 @@ import { createHmac } from "node:crypto"
 import { test } from "node:test"
 import { eq } from "drizzle-orm"
 import { webhookDeliveries, teleproxyReports, everyplaceWorkspaces } from "../server/databases/default/everyplace.ts"
-import { claimPairing, createPairing, deviceSync, machineFromToken, setPrimary } from "../server/utils/everyplace.ts"
+import { deviceSync, machineFromToken, setPrimary } from "../server/utils/everyplace.ts"
 import {
   claimDeliveries, createWebhook, deleteWebhook, listWebhooks, providerHasQuota, readLimited, receiveWebhook,
   reportDelivery, rotateWebhookToken, setWebhookEnabled, WebhookBody,
 } from "../server/utils/webhooks.ts"
 import * as v from "valibot"
-import { privateWorkspaces, testDb } from "./helpers.ts"
+import { privateWorkspaces, testDb, testKeys, pairComputer } from "./helpers.ts"
 
 const runners = { t3: true, claude: true, codex: true }
 const base = { name: "Pull requests", prompt: "Review the pull request.", provider: "claudeAgent", model: "claude-sonnet-5-5", project: "everyplace" }
@@ -17,7 +17,7 @@ const base = { name: "Pull requests", prompt: "Review the pull request.", provid
 async function setup() {
   const db = testDb()
   const [ws] = await privateWorkspaces(db, "owner")
-  const pair = async (name: string) => machineFromToken(db, "Bearer " + (await claimPairing(db, (await createPairing(db, "owner", ws!.id)).code, name)).token)
+  const pair = async (name: string) => machineFromToken(db, testKeys(db), "Bearer " + (await pairComputer(db, "owner", ws!.id, name)).token)
   const create = async (extra: Record<string, unknown> = {}) => {
     const input = v.parse(WebhookBody, { ...base, id: ws!.id, ...extra })
     const made = await createWebhook(db, "owner", input)
@@ -29,6 +29,33 @@ async function setup() {
 
 const post = (body: unknown, headers: Record<string, string> = {}) =>
   new Request("https://example.org/api/hooks/x", { method: "POST", headers, body: typeof body === "string" ? body : JSON.stringify(body) })
+
+// The memory limiter captures Date.now when the first webhook arrives.
+test("a new clock hour does not reset a webhook's quota", async (t) => {
+  const { create, db } = await setup()
+  const hook = await create({ maxPerHour: 1 })
+  const send = () => receiveWebhook(db, hook.params, post({}))
+  const clock = t.mock.method(Date, "now", () => Date.UTC(2026, 0, 1, 12, 59))
+  try {
+    assert.equal((await send()).status, 202)
+    clock.mock.mockImplementation(() => Date.UTC(2026, 0, 1, 13, 1))
+    assert.equal((await send()).status, 429)
+    clock.mock.mockImplementation(() => Date.UTC(2026, 0, 1, 14))
+    assert.equal((await send()).status, 202)
+  } finally {
+    clock.mock.restore()
+  }
+})
+
+test("a failed delivery insert leaves the slot available for retry", async () => {
+  const { create, db } = await setup()
+  const hook = await create({ maxPerHour: 1 })
+  const send = () => receiveWebhook(db, hook.params, post({}))
+  await db.run("CREATE TRIGGER reject_delivery BEFORE INSERT ON webhook_deliveries BEGIN SELECT RAISE(ABORT, 'write failed'); END")
+  await assert.rejects(send(), /write failed|Failed query/)
+  await db.run("DROP TRIGGER reject_delivery")
+  assert.equal((await send()).status, 202)
+})
 
 test("the token is stored hashed, shown once and checked on every request", async () => {
   const { db, ws, create } = await setup()
@@ -171,8 +198,8 @@ test("deliveries a computer cannot run do not hide the ones it can", async () =>
 
 test("a computer that syncs skills only never gets a delivery", async () => {
   const { db, ws, create } = await setup()
-  const { token, machineId } = await claimPairing(db, (await createPairing(db, "owner", ws.id, true)).code, "Shared")
-  const shared = await machineFromToken(db, "Bearer " + token)
+  const { token, machineId } = await pairComputer(db, "owner", ws.id, "Shared", true)
+  const shared = await machineFromToken(db, testKeys(db), "Bearer " + token)
   const hook = await create()
   await receiveWebhook(db, hook.params, post({ private: true }))
   assert.equal("hooks" in await deviceSync(db, shared, { since: -1, applied: -1 }), false)

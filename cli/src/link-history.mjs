@@ -1,0 +1,79 @@
+import { existsSync, readFileSync } from "node:fs"
+import { FleetlinkError } from "fleetlink"
+import { actionCursor } from "./actions.mjs"
+import { localActions } from "./actions-local.mjs"
+
+// `history.*`: the primary computer's local history, read by the web UI over FleetLink. A reader is a plain function
+// over local SQLite; this file owns validation of the call and the size caps, so every reader inherits them.
+
+export const MAX_ROWS = 200
+export const MAX_BYTES = 256 * 1024
+
+const refuse = (code, words) => new FleetlinkError(`host:${code}`, words)
+const isRecord = value => typeof value === "object" && value !== null && !Array.isArray(value)
+
+/** Readers call this for params they refuse. */
+export const invalid = words => refuse("invalid_params", words)
+
+/** Each reader is `(params, { where }) => { rows, ...rest }`; add one here to expose a history to the web UI. */
+export const readers = {
+  actions(params, { where }) {
+    const { kind, subject, after, before, limit } = params
+    try {
+      const { actions, nextCursor } = localActions(where.data, { kind, subject, after, before, limit })
+      return { rows: actions, nextCursor, cursorFor: actionCursor }
+    } catch (error) {
+      throw invalid(error.message)
+    }
+  },
+}
+
+function machineIds(where) {
+  if (!existsSync(where.config)) return { machineId: null, workspaceId: null }
+  try {
+    const config = JSON.parse(readFileSync(where.config, "utf8"))
+    return { machineId: config.machineId ?? null, workspaceId: config.workspaceId ?? null }
+  } catch {
+    return { machineId: null, workspaceId: null }
+  }
+}
+
+/** Rows past MAX_ROWS, then rows from the end until the answer fits MAX_BYTES; `truncated` says either happened. */
+export function capResult({ cursorFor, ...result }) {
+  const rows = Array.isArray(result.rows) ? result.rows : []
+  let kept = rows.slice(0, MAX_ROWS)
+  const page = () => {
+    const truncated = kept.length < rows.length
+    const out = { ...result, rows: kept, truncated }
+    if (truncated && cursorFor) {
+      if (!kept.length) throw refuse("result_too_large", "The first row exceeds the history limit.")
+      out.nextCursor = cursorFor(kept.at(-1))
+    }
+    return out
+  }
+  let out = page()
+  while (kept.length > 0 && Buffer.byteLength(JSON.stringify(out)) > MAX_BYTES) {
+    kept = kept.slice(0, Math.floor(kept.length / 2))
+    out = page()
+  }
+  if (Buffer.byteLength(JSON.stringify(out)) > MAX_BYTES) throw refuse("result_too_large", "This reader's answer is too large even without rows.")
+  return out
+}
+
+/** The method table for `history.describe` and `history.read`. Both need scope `read`. */
+export function historyMethods({ where, registry = readers }) {
+  return {
+    "history.describe": { scope: "read", run: () => ({ ...machineIds(where), readers: Object.keys(registry) }) },
+    "history.read": {
+      scope: "read",
+      run: (params) => {
+        if (!isRecord(params) || typeof params.reader !== "string") throw invalid("Name a reader.")
+        const { reader, ...rest } = params
+        if (!Object.hasOwn(registry, reader)) throw refuse("unknown_reader", `No reader named ${reader}.`)
+        const result = registry[reader](rest, { where })
+        if (!isRecord(result)) throw refuse("reader_failed", "The reader returned no result.")
+        return capResult(result)
+      },
+    },
+  }
+}

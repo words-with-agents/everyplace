@@ -1,1 +1,0 @@
-ALTER TABLE `direct_limitations` ADD `contributed` integer DEFAULT false NOT NULL;

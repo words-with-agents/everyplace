@@ -1,5 +1,7 @@
 import { and, asc, count, desc, eq, exists, gt, inArray, isNull, lt, lte, not, or, sql, type SQL } from "drizzle-orm"
+import { OWNER, withHistory, type Actor } from "./history.ts"
 import { HTTPError } from "h3"
+import { useRateLimit } from "vite-hub/rate-limit"
 import * as v from "valibot"
 import { HOSTED_ORIGIN } from "../../shared/origin.ts"
 import { nextRun, type TaskSchedule } from "../../shared/schedule.ts"
@@ -8,7 +10,8 @@ import {
   everyplaceMachines, everyplaceWorkspaces, teleproxyReports, webhookDeliveries as deliveries, webhooks,
   type WebhookFilter, type WebhookSignature,
 } from "../databases/default/everyplace.ts"
-import { batchQueries, type DeviceMachine, type Db, isUniqueViolation, newId, ownWorkspace, sha256 } from "./everyplace.ts"
+import { batchQueries, type DeviceMachine, type Db, isUniqueViolation, newId, ownWorkspace } from "./everyplace.ts"
+import { sha256, timingEqual } from "./tokens.ts"
 import { MachineParams, WorkspaceParams } from "./everyplace-schemas.ts"
 
 /** Parity with T3's own limits: a prompt and a body are each at most 64 KiB, and a webhook has up to 16 filters. */
@@ -94,19 +97,20 @@ export async function checkTarget(db: Db, workspaceId: string, machineId: string
   if (machine.skillsOnly) throw skillsOnlyComputer()
 }
 
-export async function createWebhook(db: Db, userId: string, body: v.InferOutput<typeof WebhookBody>) {
+export async function createWebhook(db: Db, userId: string, body: v.InferOutput<typeof WebhookBody>, by: Actor = OWNER) {
   const { id: workspaceId, machineId, signature, ...settings } = body
   await ownWorkspace(db, userId, workspaceId)
   if (machineId) await checkTarget(db, workspaceId, machineId)
   const id = newId("wh_")
   const token = newToken()
   const secret = signature && (signature.secret ?? newToken().slice(4))
-  await db.insert(webhooks).values({
-    ...settings, id, workspaceId, tokenHash: await sha256(token), createdAt: Date.now(),
+  const tokenHash = await sha256(token)
+  await withHistory(db, () => db.insert(webhooks).values({
+    ...settings, id, workspaceId, tokenHash, createdAt: Date.now(),
     machineId: machineId ?? null, anyComputer: !machineId,
     fields: settings.fields ?? null, worktreeBase: settings.worktreeBase ?? null, replayKey: settings.replayKey || null,
     signature: signature && { header: signature.header, encoding: signature.encoding, prefix: signature.prefix ?? "", secret: secret! },
-  })
+  }), { workspaceId, type: "webhook.created", data: { provider: settings.provider }, subject: `webhook:${id}`, label: settings.name, machineId }, by)
   // The URL and a generated secret are shown here and never again.
   return { id, url: hookUrl(id, token), ...(signature && !signature.secret && { signingSecret: secret }) }
 }
@@ -135,23 +139,28 @@ async function ownWebhook(db: Db, userId: string, workspaceId: string, webhookId
 const skillsOnlyComputer = () => new HTTPError({ status: 409, message: "This computer syncs skills only." })
 const missing = () => new HTTPError({ status: 404, message: "No webhook with that id." })
 
-export async function setWebhookEnabled(db: Db, userId: string, input: v.InferOutput<typeof WebhookEnabled>) {
-  const [saved] = await db.update(webhooks).set({ enabled: input.enabled })
-    .where(await ownWebhook(db, userId, input.id, input.webhookId)).returning({ id: webhooks.id })
+export async function setWebhookEnabled(db: Db, userId: string, input: v.InferOutput<typeof WebhookEnabled>, by: Actor = OWNER) {
+  const owned = await ownWebhook(db, userId, input.id, input.webhookId)
+  const [saved] = await withHistory(db, () => db.update(webhooks).set({ enabled: input.enabled }).where(owned).returning({ id: webhooks.id }),
+    { workspaceId: input.id, type: "webhook.updated", data: { enabled: input.enabled }, subject: `webhook:${input.webhookId}` }, by)
   if (!saved) throw missing()
   return { id: saved.id, enabled: input.enabled }
 }
 
-export async function rotateWebhookToken(db: Db, userId: string, workspaceId: string, webhookId: string) {
+export async function rotateWebhookToken(db: Db, userId: string, workspaceId: string, webhookId: string, by: Actor = OWNER) {
   const token = newToken()
-  const [saved] = await db.update(webhooks).set({ tokenHash: await sha256(token) })
-    .where(await ownWebhook(db, userId, workspaceId, webhookId)).returning({ id: webhooks.id })
+  const [owned, tokenHash] = await Promise.all([ownWebhook(db, userId, workspaceId, webhookId), sha256(token)])
+  const [saved] = await withHistory(db, () => db.update(webhooks).set({ tokenHash }).where(owned).returning({ id: webhooks.id }),
+    { workspaceId, type: "webhook.token.rotated", data: {}, subject: `webhook:${webhookId}` }, by)
   if (!saved) throw missing()
   return { id: saved.id, url: hookUrl(saved.id, token) }
 }
 
-export async function deleteWebhook(db: Db, userId: string, workspaceId: string, webhookId: string) {
-  const [removed] = await db.delete(webhooks).where(await ownWebhook(db, userId, workspaceId, webhookId)).returning({ id: webhooks.id })
+export async function deleteWebhook(db: Db, userId: string, workspaceId: string, webhookId: string, by: Actor = OWNER) {
+  const owned = await ownWebhook(db, userId, workspaceId, webhookId)
+  const [hook] = await db.select({ name: webhooks.name }).from(webhooks).where(owned)
+  const [removed] = await withHistory(db, () => db.delete(webhooks).where(owned).returning({ id: webhooks.id }),
+    hook ? { workspaceId, type: "webhook.deleted", data: {}, subject: `webhook:${webhookId}`, label: hook.name } : null, by)
   if (!removed) throw missing()
   return { id: removed.id, removed: true }
 }
@@ -259,8 +268,8 @@ export async function receiveWebhook(db: Db, params: unknown, request: Request, 
   const { id, token } = parsed.output
   const [hook] = await db.select().from(webhooks).where(eq(webhooks.id, id))
   const hash = await sha256(token)
-  // A wrong token looks like a missing webhook, and so does a scheduled task. Both digests have the same length.
-  if (!hook || hook.schedule || hook.tokenHash.length !== hash.length || !timingEqual(hook.tokenHash, hash)) throw missing()
+  // A wrong token looks like a missing webhook, and so does a scheduled task. 
+  if (!hook || hook.schedule || !timingEqual(hook.tokenHash, hash)) throw missing()
 
   const body = await readLimited(request)
   if (!body) throw new HTTPError({ status: 413, message: "A webhook body is at most 64 KiB." })
@@ -271,14 +280,11 @@ export async function receiveWebhook(db: Db, params: unknown, request: Request, 
 
   const thisHook = eq(deliveries.webhookId, id)
   const lastHour = and(thisHook, gt(deliveries.at, now - 3_600_000))
-  // An expired delivery still used its slot of the hour.
-  const wasAccepted = inArray(deliveries.outcome, ["accepted", "expired"])
   // Old rows and deliveries nobody picked up in time go on each request, so no schedule is needed.
-  const [, , [accepted], [refused]] = await batchQueries(db, [
+  const [, , [refused]] = await batchQueries(db, [
     () => db.delete(deliveries).where(and(thisHook, lt(deliveries.at, now - KEEP_DELIVERIES_MS))),
     () => expireQueued(db, thisHook, now),
-    () => db.select({ count: count() }).from(deliveries).where(and(lastHour, wasAccepted)),
-    () => db.select({ count: count() }).from(deliveries).where(and(lastHour, not(wasAccepted))),
+    () => db.select({ count: count() }).from(deliveries).where(and(lastHour, not(inArray(deliveries.outcome, ["accepted", "expired"])))),
   ] as const)
 
   const base = { id: newId("wd_"), webhookId: id, at: now }
@@ -290,31 +296,24 @@ export async function receiveWebhook(db: Db, params: unknown, request: Request, 
   if (hook.signature && !(await signatureValid(hook.signature, request.headers, body))) return reject("rejected_signature")
   if (!passesFilters(hook.filters, source)) return reject("filtered")
 
-  if (accepted!.count >= hook.maxPerHour) return reject("rate_limited")
+  // Only requests that would be queued use a slot of the hour, and each webhook has its own limit.
+  const [limit, slot] = await useRateLimit("webhook", { limit: 60, window: "1h", algorithm: "sliding-window" }).check(id, { limit: hook.maxPerHour })
+  if (limit?.code === "RATE_LIMIT_LIMITED") return reject("rate_limited")
+  if (limit) throw new HTTPError({ status: 503, message: "Rate limiting is unavailable." })
 
-  const replayKey = await renderKey(hook.replayKey, source)
-  // One statement decides rate limiting, so concurrent requests cannot both take the last slot.
-  const limited = sql`(SELECT count(*) FROM webhook_deliveries WHERE webhook_id = ${id} AND outcome IN ('accepted', 'expired') AND at > ${now - 3_600_000}) >= ${hook.maxPerHour}`
+  let replayKey: string | null = null
   let stored: { outcome: Outcome }[]
   try {
-    stored = await db.insert(deliveries).values({
-      ...base, replayKey,
-      outcome: sql`CASE WHEN ${limited} THEN 'rate_limited' ELSE 'accepted' END`,
-      state: sql`CASE WHEN ${limited} THEN NULL ELSE 'queued' END`,
-      payload: sql`CASE WHEN ${limited} THEN NULL ELSE ${payload(hook.fields, source, raw)} END`,
-    }).returning({ outcome: deliveries.outcome })
+    replayKey = await renderKey(hook.replayKey, source)
+    stored = await db.insert(deliveries).values({ ...base, replayKey, outcome: "accepted", state: "queued", payload: payload(hook.fields, source, raw) })
+      .returning({ outcome: deliveries.outcome })
   } catch (error) {
+    await slot.refund()
     if (!replayKey || !isUniqueViolation(error)) throw error
     return reject("duplicate", replayKey)
   }
   const outcome = stored[0]!.outcome
   return { id: base.id, outcome, status: answers[outcome] }
-}
-
-function timingEqual(a: string, b: string) {
-  let diff = 0
-  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i)
-  return diff === 0
 }
 
 const pastMaxAge = (now: number) => sql`${deliveries.at} + (SELECT ${webhooks.maxAgeSeconds} FROM ${webhooks} WHERE ${webhooks.id} = ${deliveries.webhookId}) * 1000 < ${now}`

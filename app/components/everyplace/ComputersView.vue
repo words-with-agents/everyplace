@@ -1,6 +1,5 @@
 <script setup lang="ts">
-import { useDocumentVisibility, useIntervalFn, useTimeAgo } from "@vueuse/core"
-import type { ComputerSession } from "../../../shared/computer-activity"
+import { useTimeAgo } from "@vueuse/core"
 import type { TailscalePeer, WorkspaceDetail } from "../Workspace.vue"
 import { initialComputerId, online, syncStatus } from "../../utils/computer"
 import ComputerActions from "./ComputerActions.vue"
@@ -28,7 +27,9 @@ const now = useClock(15_000)
 const seen = useTimeAgo(() => machine.value?.lastSeen ?? 0)
 const needsInput = ref(false)
 const labels = { overview: "Overview", sessions: "Sessions", jobs: "Jobs", actions: "Actions", sync: "Sync", settings: "Settings", capacity: "Capacity", storage: "Storage" }
-const hasJobs = computed(() => machine.value?.sharesJobs ?? props.workspace.machines.some(m => m.sharesJobs))
+const jobs = useComputerJobs(() => machine.value ? [machine.value.id] : props.workspace.machines.map(m => m.id), { poll: false })
+// Shown while a computer runs fleetjobs, or could once this browser reaches it.
+const hasJobs = computed(() => jobs.reports.value.length > 0 || [...jobs.links.value.values()].some(state => state !== "live"))
 const tabs = computed<(keyof typeof labels)[]>(() => [
   "overview", "sessions", ...(hasJobs.value ? ["jobs" as const] : []), "actions", "sync", ...(machine.value ? ["settings" as const] : ["capacity" as const, "storage" as const]),
 ])
@@ -82,21 +83,13 @@ function showJobs() {
   needsInput.value = false
   tab.value = "jobs"
 }
-defineExpose({ pair, showJobs })
-
-const { data, error, status, refresh: refreshActivity } = useLazyFetch<{ sessions: ComputerSession[] }>(
-  `/api/workspaces/${props.workspace.id}/activity`, { server: false, deep: false },
-)
-const sessions = computed(() => {
-  const ids = new Set(props.workspace.machines.map(m => m.id))
-  return data.value?.sessions.filter(session => ids.has(session.machineId)) ?? []
-})
-const visibility = useDocumentVisibility()
-function poll() {
-  if (visibility.value === "visible" && status.value !== "pending") void refreshActivity()
+function showSessions() {
+  needsInput.value = false
+  tab.value = "sessions"
 }
-watch(visibility, poll)
-useIntervalFn(poll, 5000)
+defineExpose({ pair, showJobs, showSessions })
+
+const { sessions, links, loaded, answer, canSend } = useComputerSessions(() => props.workspace.machines.map(m => m.id))
 const list = computed(() => ({ workspace: props.workspace, sessions: sessions.value, selected: machine.value?.id ?? null, needsInput: needsInput.value }))
 </script>
 
@@ -145,6 +138,7 @@ const list = computed(() => ({ workspace: props.workspace, sessions: sessions.va
           <ComputerSync v-else-if="tab === 'sync'" :workspace="workspace" :machine="machine" @refresh="refresh()" @machine="select" />
           <template v-else-if="tab === 'settings'">
             <ComputerSettings
+              :links="links"
               v-if="machine" :key="machine.id" :workspace="workspace" :machine="machine" :refresh="refresh"
               @edit="editing = true" @pair="pair($event, machine.name)"
             />
@@ -169,14 +163,10 @@ const list = computed(() => ({ workspace: props.workspace, sessions: sessions.va
                 </div>
               </div>
             </div>
-            <LoadError
-              v-if="error && tab !== 'capacity'" title="Computer activity unavailable" label="Retry activity"
-              :loading="status === 'pending'" @retry="refreshActivity()"
-            />
-            <p v-else-if="!data && tab !== 'capacity'" role="status" class="text-sm text-muted">Loading activity…</p>
+            <p v-if="!loaded && tab !== 'capacity'" role="status" class="text-sm text-muted">Loading activity…</p>
             <ComputerActivity
-              v-else :key="machine?.id" :workspace="workspace" :machine="machine" :sessions="sessions" :tab="tab" :needs-input="needsInput"
-              @machine="select" @sessions="tab = 'sessions'; needsInput = false" @capacity="tab = 'capacity'" @refresh="refreshActivity()"
+              v-else :key="machine?.id" :workspace="workspace" :machine="machine" :sessions="sessions" :links="links" :answer="answer" :can-send="canSend"
+              :tab="tab" :needs-input="needsInput" @machine="select" @sessions="tab = 'sessions'; needsInput = false" @capacity="tab = 'capacity'"
             />
             <JobMap v-if="tab === 'overview'" class="mt-8" :machines="machine ? [machine] : workspace.machines" />
           </template>

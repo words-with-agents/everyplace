@@ -1,15 +1,29 @@
-import { type AuthContext, betterAuth } from "better-auth"
+import { betterAuth } from "better-auth"
 import { APIError } from "better-auth/api"
-import { makeSignature } from "better-auth/crypto"
+import { createAccessControl } from "better-auth/plugins/access"
 import { organization } from "better-auth/plugins/organization"
+import { adminAc, defaultStatements, memberAc, ownerAc } from "better-auth/plugins/organization/access"
 import { HTTPError } from "h3"
+import type { MachineKeys } from "./machine-keys.ts"
 
 /**
  * Better Auth's organization plugin owns organizations, members and invitations. Everyplace calls its endpoints from
  * the server only, through `/api/workspaces/:id/organizations`, which adds the stricter admin rules and the skill
  * library on top. So the plugin's own HTTP paths stay disabled.
  */
+const ac = createAccessControl({ ...defaultStatements, apiKey: ["create", "read", "update", "delete"] })
+const apiKeys = { apiKey: ["create", "read", "update", "delete"] } as const
+
+/** The plugin's default roles, where owners and admins also manage the organization's agent tokens. */
+export const organizationRoles = {
+  owner: ac.newRole({ ...ownerAc.statements, ...apiKeys }),
+  admin: ac.newRole({ ...adminAc.statements, ...apiKeys }),
+  member: ac.newRole(memberAc.statements),
+}
+
 export const organizationPlugin = () => organization({
+  ac,
+  roles: organizationRoles,
   creatorRole: "owner",
   invitationExpiresIn: 7 * 86400,
   requireEmailVerificationOnInvitation: true,
@@ -23,34 +37,13 @@ export type OrganizationApi = Pick<
   "createOrganization" | "createInvitation" | "acceptInvitation" | "cancelInvitation" | "updateMemberRole" | "removeMember" | "leaveOrganization"
 >
 
-/** `auth.api`, and the request headers that carry the caller's session: the plugin reads the session from them. */
-export interface OrganizationAuth {
-  api: OrganizationApi
-  headers(): Promise<Headers>
-}
-
 /**
- * Signs `userId` in for a caller that holds an organization CLI token instead of a browser session, so the plugin's
- * member checks run the same way for both. The session exists from the first plugin call until `end()`.
+ * `auth.api`, and the request headers that carry the caller's session: the plugin reads the session from them. A CLI
+ * token in `Authorization` stands in for that session (`apiKeys()`).
  */
-export function signedInAs(
-  auth: { api: OrganizationApi; $context: Promise<Pick<AuthContext, "internalAdapter" | "secret" | "authCookies">> },
-  userId: string,
-): OrganizationAuth & { end(): Promise<void> } {
-  let session: Promise<{ token: string; headers: Headers }> | undefined
-  async function start() {
-    const context = await auth.$context
-    const { token } = await context.internalAdapter.createSession(userId)
-    const value = encodeURIComponent(`${token}.${await makeSignature(token, context.secret)}`)
-    return { token, headers: new Headers({ cookie: `${context.authCookies.sessionToken.name}=${value}` }) }
-  }
-  return {
-    api: auth.api,
-    headers: async () => (await (session ??= start())).headers,
-    async end() {
-      if (session) await (await auth.$context).internalAdapter.deleteSession((await session).token)
-    },
-  }
+export interface OrganizationAuth {
+  api: OrganizationApi & MachineKeys
+  headers(): Promise<Headers>
 }
 
 const conflicts = new Set([
