@@ -10,7 +10,7 @@ import { readResponsesStream, writeResponsesStream } from "ai-protocols/response
 import { translateRequest, translateResponse, translateStream, UnsupportedFeatureError, type StreamEventOf } from "ai-protocols/translate"
 import type { Route, TeleproxyConfig } from "./config.ts"
 import { actorCaller, type Caller } from "./routing.ts"
-import { anthropicDisabled, keepAliveFetch, retryAfter, usageError, type RequestBody } from "./pool.ts"
+import { anthropicDisabled, keepAliveFetch, retryAfter, usageError, type ParsedBody, type RequestBody } from "./pool.ts"
 import { upgradeResponses } from "./websocket.ts"
 import { codexResponseHeaders, turnStateHeader } from "./continuations.ts"
 import { parsePromptTurns, type PromptInput } from "./prompts.ts"
@@ -21,7 +21,7 @@ export type { Route, TeleproxyConfig } from "./config.ts"
 
 type Endpoint = keyof typeof endpoints
 type SelectUpstream = ReturnType<typeof createUpstreamRouter>
-type RequestInfo = { caller?: Caller, actions?: { repositoryId: string, runId: string }, path: Endpoint | "-", route: Route, client: string, bytes?: number, streamFailed?: boolean, replyTail?: string, delivered?: boolean }
+type RequestInfo = { caller?: Caller, actions?: { repositoryId: string, runId: string }, path: Endpoint | "-", route: Route, client: string, bytes?: number, streamFailed?: boolean, replyTail?: ReplyTail, delivered?: boolean }
 
 export interface TokenCounts {
   input: number
@@ -66,8 +66,126 @@ const tokenFields = {
   reasoning: /"reasoning_tokens": ?(\d+)/,
 }
 // JSON escapes quotes inside strings, so only the event's own type can match.
-const finalResponsesEvent = /"type": ?"response\.(?:completed|incomplete)"/
-const finalResponsesEventLength = '"type": "response.incomplete"'.length
+const mpleteNeedle = Buffer.from("mplete")
+const completedMarker = Buffer.from('response.completed"')
+const incompleteMarker = Buffer.from('response.incomplete"')
+const typePrefixNoSpace = Buffer.from('"type":"')
+const typePrefixSpace = Buffer.from('"type": "')
+const maxPrefixCarry = typePrefixSpace.length + incompleteMarker.length - 1
+
+class ReplyTail {
+  #single: Buffer | undefined
+  #ring: Buffer | undefined
+  #pos = 0
+  #filled = false
+
+  push(chunk: Buffer): void {
+    const len = chunk.length
+    if (len === 0) return
+    if (!this.#ring) {
+      if (!this.#single && len <= replyTailLength) {
+        this.#single = chunk
+        return
+      }
+      this.#ring = Buffer.allocUnsafe(replyTailLength)
+      if (this.#single) {
+        const prev = this.#single
+        this.#single = undefined
+        prev.copy(this.#ring, 0)
+        if (prev.length === replyTailLength) this.#filled = true
+        else this.#pos = prev.length
+      }
+    }
+    if (len >= replyTailLength) {
+      chunk.copy(this.#ring, 0, len - replyTailLength, len)
+      this.#pos = 0
+      this.#filled = true
+      return
+    }
+    const first = Math.min(len, replyTailLength - this.#pos)
+    chunk.copy(this.#ring, this.#pos, 0, first)
+    if (first < len) {
+      chunk.copy(this.#ring, 0, first, len)
+      this.#pos = len - first
+      this.#filled = true
+    } else {
+      this.#pos += first
+      if (this.#pos === replyTailLength) {
+        this.#pos = 0
+        this.#filled = true
+      }
+    }
+  }
+
+  toString(): string {
+    if (this.#single) return this.#single.toString("latin1")
+    if (!this.#ring) return ""
+    if (!this.#filled) return this.#ring.toString("latin1", 0, this.#pos)
+    if (this.#pos === 0) return this.#ring.toString("latin1")
+    return this.#ring.toString("latin1", this.#pos) + this.#ring.toString("latin1", 0, this.#pos)
+  }
+}
+
+function matchFinalPrefix(buf: Buffer, markerPos: number): boolean {
+  if (markerPos >= typePrefixNoSpace.length
+    && buf.compare(typePrefixNoSpace, 0, typePrefixNoSpace.length, markerPos - typePrefixNoSpace.length, markerPos) === 0) {
+    return true
+  }
+  if (markerPos >= typePrefixSpace.length
+    && buf.compare(typePrefixSpace, 0, typePrefixSpace.length, markerPos - typePrefixSpace.length, markerPos) === 0) {
+    return true
+  }
+  return false
+}
+
+function findFinalEventEnd(buf: Buffer): number {
+  let at = buf.indexOf(mpleteNeedle)
+  while (at !== -1) {
+    // "response.completed\"" has "mplete" at +11; "response.incomplete\"" has it at +13.
+    const completedStart = at - 11
+    if (completedStart >= typePrefixNoSpace.length
+      && completedStart + completedMarker.length <= buf.length
+      && buf.compare(completedMarker, 0, completedMarker.length, completedStart, completedStart + completedMarker.length) === 0
+      && matchFinalPrefix(buf, completedStart)) {
+      return completedStart + completedMarker.length
+    }
+    const incompleteStart = at - 13
+    if (incompleteStart >= typePrefixNoSpace.length
+      && incompleteStart + incompleteMarker.length <= buf.length
+      && buf.compare(incompleteMarker, 0, incompleteMarker.length, incompleteStart, incompleteStart + incompleteMarker.length) === 0
+      && matchFinalPrefix(buf, incompleteStart)) {
+      return incompleteStart + incompleteMarker.length
+    }
+    at = buf.indexOf(mpleteNeedle, at + 1)
+  }
+  return -1
+}
+
+function hasEventBreak(buf: Buffer): boolean {
+  let i = buf.indexOf(0x0a)
+  while (i !== -1 && i + 1 < buf.length) {
+    const next = buf[i + 1]
+    if (next === 0x0a || (next === 0x0d && i + 2 < buf.length && buf[i + 2] === 0x0a)) return true
+    i = buf.indexOf(0x0a, i + 1)
+  }
+  return false
+}
+
+function appendCarry(carry: Buffer, carryLen: number, chunk: Buffer, maxLen: number): number {
+  if (chunk.length >= maxLen) {
+    chunk.copy(carry, 0, chunk.length - maxLen, chunk.length)
+    return maxLen
+  }
+  const total = carryLen + chunk.length
+  if (total > maxLen) {
+    const keep = maxLen - chunk.length
+    carry.copy(carry, 0, carryLen - keep, carryLen)
+    chunk.copy(carry, keep)
+    return maxLen
+  }
+  chunk.copy(carry, carryLen)
+  return total
+}
 
 class HttpError extends Error {
   readonly status: number
@@ -103,7 +221,7 @@ export function createTeleproxy(
       const ms = Math.round(performance.now() - started)
       // Codex hangs up once it has the final event, before the upstream ends the stream.
       const complete = res.writableFinished || entry.delivered === true
-      const tokens = entry.replyTail === undefined ? undefined : tokenCounts(entry.replyTail)
+      const tokens = entry.replyTail === undefined ? undefined : tokenCounts(entry.replyTail.toString())
       log(JSON.stringify({ event: "request", id, ...entry.actions, method: req.method, path, route, status, ms, complete, client, tokens }))
       if (onRequest && bytes !== undefined && path !== "-") {
         try {
@@ -171,7 +289,14 @@ export function createTeleproxy(
         })
       }
       const upstream = await selectUpstream(path, headers)
-      if (!socket.destroyed) upgradeResponses(req, socket, head, { ...upstream, id, finish, onOpen: upstream.onTurnState })
+      if (!socket.destroyed) upgradeResponses(req, socket, head, {
+        ...upstream, id,
+        finish: status => {
+          if (status === 502 || status === 504) upstream.onFailure?.()
+          finish(status)
+        },
+        onOpen: upstream.onTurnState,
+      })
     } catch (error) {
       finish(error instanceof HttpError ? error.status : 502)
     }
@@ -180,8 +305,9 @@ export function createTeleproxy(
 }
 
 function validateOrigin(req: IncomingMessage): void {
+  const host = req.headers.host
   const port = req.socket.localPort
-  if (!new Set([`127.0.0.1:${port}`, `localhost:${port}`, `[::1]:${port}`]).has(req.headers.host ?? "")) {
+  if (host !== `127.0.0.1:${port}` && host !== `localhost:${port}` && host !== `[::1]:${port}`) {
     throw new HttpError(421, "invalid_request_error", "unexpected host")
   }
   if (req.headers.origin !== undefined) throw new HttpError(403, "permission_error", "browser requests are not accepted")
@@ -290,7 +416,7 @@ async function handle(
   }
 
   let body: Buffer | undefined
-  let parsedBody: { value: unknown, valid: boolean } | undefined
+  let parsedBody: ParsedBody | undefined
   if (method === "POST") {
     body = await readBody(req)
     if (endpoint !== "/v1/messages/count_tokens") {
@@ -312,8 +438,9 @@ async function handle(
   }
 
   if (!route || !body) {
-    const pending = passthrough(config, selectUpstream, http, res, endpoint, search, headers, body, entry)
+    const pending = passthrough(config, selectUpstream, http, res, endpoint, search, headers, body, entry, parsedBody)
     body = undefined
+    parsedBody = undefined
     return pending
   }
   entry.route = config.route
@@ -338,9 +465,11 @@ async function passthrough(
   headers: Headers,
   body: RequestBody,
   entry: RequestInfo,
+  parsedBody?: ParsedBody,
 ): Promise<void> {
-  const upstream = await send(config, selectUpstream, http, res, endpoint, search, headers, body, entry.caller)
+  const upstream = await send(config, selectUpstream, http, res, endpoint, search, headers, body, entry.caller, parsedBody)
   body = undefined
+  parsedBody = undefined
   const allowed = endpoint === "/v1/responses" ? [...returnedResponseHeaders, ...codexResponseHeaders] : returnedResponseHeaders
   res.writeHead(upstream.status, returned(upstream.headers, allowed))
   if (!upstream.body) return void res.end()
@@ -348,23 +477,54 @@ async function passthrough(
   const counting = upstream.ok && (endpoint === "/v1/responses" || endpoint === "/v1/chat/completions")
   const watchFinal = endpoint === "/v1/responses" && upstream.ok && upstream.headers.get("content-type")?.startsWith("text/event-stream") === true
   if (!counting && !watchFinal) return pipeline(source, res)
-  if (counting) entry.replyTail = ""
+  const tail = counting ? new ReplyTail() : undefined
+  if (tail) entry.replyTail = tail
+  const carry = watchFinal ? Buffer.allocUnsafe(maxPrefixCarry * 2) : undefined
   // The generator resumes after a chunk only once it was written to a client that is still connected.
   await pipeline(source, async function* (chunks: AsyncIterable<Buffer>) {
-    let text = ""
+    let carryLen = 0
     let final = false
     for await (const chunk of chunks) {
-      if (counting) entry.replyTail = (entry.replyTail + chunk.subarray(-replyTailLength).toString("latin1")).slice(-replyTailLength)
+      if (tail) tail.push(chunk)
       yield chunk
-      if (!watchFinal || entry.delivered) continue
-      text += chunk.toString("latin1")
+      if (!carry || entry.delivered || chunk.length === 0) continue
+      let view = chunk
       if (!final) {
-        const at = text.search(finalResponsesEvent)
-        final = at !== -1
-        text = text.slice(final ? at : -finalResponsesEventLength)
+        let hit = -1
+        if (carryLen > 0) {
+          const headLen = Math.min(chunk.length, maxPrefixCarry)
+          chunk.copy(carry, carryLen, 0, headLen)
+          const boundary = carryLen + headLen === carry.length ? carry : carry.subarray(0, carryLen + headLen)
+          hit = findFinalEventEnd(boundary)
+          if (hit !== -1) {
+            final = true
+            view = chunk.subarray(Math.max(0, hit - carryLen))
+            carryLen = 0
+          }
+        }
+        if (!final) {
+          hit = findFinalEventEnd(chunk)
+          if (hit !== -1) {
+            final = true
+            view = chunk.subarray(hit)
+            carryLen = 0
+          } else {
+            carryLen = appendCarry(carry, carryLen, chunk, maxPrefixCarry)
+            continue
+          }
+        }
       }
-      if (final && /\r?\n\r?\n/.test(text)) entry.delivered = true
-      else if (final) text = text.slice(-3)
+      if (view.length === 0) continue
+      if (carryLen > 0) {
+        const headLen = Math.min(view.length, 2)
+        view.copy(carry, carryLen, 0, headLen)
+        if (hasEventBreak(carry.subarray(0, carryLen + headLen))) {
+          entry.delivered = true
+          continue
+        }
+      }
+      if (hasEventBreak(view)) entry.delivered = true
+      else carryLen = appendCarry(carry, carryLen, view, 2)
     }
   }, res)
 }
@@ -454,33 +614,18 @@ async function translated(config: TeleproxyConfig, selectUpstream: SelectUpstrea
 }
 
 /** Treats upstream read and decode failures as EOF so the translator detects a missing terminator, and records translated errors. */
-async function* translateObserved<F extends Format, T extends Format>(
+function translateObserved<F extends Format, T extends Format>(
   from: F,
   to: T,
   source: AsyncIterable<StreamEventOf<F>>,
   entry: RequestInfo,
-): AsyncGenerator<StreamEventOf<T>> {
-  const safe: AsyncIterable<StreamEventOf<F>> = {
-    [Symbol.asyncIterator]() {
-      const iterator = source[Symbol.asyncIterator]()
-      return {
-        async next() {
-          try {
-            return await iterator.next()
-          } catch {
-            return { value: undefined, done: true }
-          }
-        },
-        return() {
-          return iterator.return ? iterator.return() : Promise.resolve({ value: undefined, done: true })
-        },
-      }
+): AsyncIterable<StreamEventOf<T>> {
+  return translateStream(from, to, source, {
+    onSourceError: () => "eof",
+    onEvent(event) {
+      if (event.type === "error" || event.type === "response.failed") entry.streamFailed = true
     },
-  }
-  for await (const event of translateStream(from, to, safe)) {
-    if (event.type === "error" || event.type === "response.failed") entry.streamFailed = true
-    yield event
-  }
+  })
 }
 
 /** Sends one request upstream with the configured credential. Refuses redirects and aborts when the client leaves. */
@@ -494,6 +639,7 @@ async function send(
   headers: Headers,
   body: RequestBody,
   caller?: Caller,
+  parsedBody?: ParsedBody,
 ): Promise<Response> {
   const controller = new AbortController()
   let timedOut = false
@@ -508,16 +654,21 @@ async function send(
   let upstream: Response
   try {
     if (config.pool) {
-      upstream = await config.pool.request(endpoint, search, headers, body, controller.signal, caller)
+      upstream = await config.pool.request(endpoint, search, headers, body, controller.signal, caller, parsedBody)
     } else {
-      const { target, onTurnState } = await selectUpstream(endpoint, headers)
+      const { target, onTurnState, onFailure } = await selectUpstream(endpoint, headers)
       target.search = search.toString()
       const reqBody = Buffer.isBuffer(body) ? bodyView(body) : body
       const init: RequestInit & { duplex?: "half" } = {
         method: body ? "POST" : "GET", headers, body: reqBody, redirect: "manual", signal: controller.signal,
         ...(reqBody instanceof ReadableStream ? { duplex: "half" } : {}),
       }
-      upstream = await http(target, init)
+      try {
+        upstream = await http(target, init)
+      } catch (error) {
+        if (!controller.signal.aborted || timedOut) onFailure?.()
+        throw error
+      }
       if (upstream.ok) onTurnState?.(upstream.headers.get(turnStateHeader))
     }
   } catch (error) {

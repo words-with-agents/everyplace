@@ -446,4 +446,28 @@ describe("cut off upstream responses", () => {
     }
     await assert.rejects(relay("messages", broken()), cause)
   })
+
+  it("preserves batching with onEvent and converts source errors when onSourceError returns eof", async () => {
+    const seen: string[] = []
+    const deltas = 'event: response.output_text.delta\ndata: {"delta":"hi","output_index":0}\n\n'.repeat(20)
+    const malformed = `${deltas}event: response.output_text.delta\ndata: {bad json\n\n`
+    const events = translateStream("responses", "messages", readResponsesStream(new Response(malformed).body!), {
+      onSourceError: () => "eof",
+      onEvent(event) {
+        seen.push(event.type)
+      },
+    })
+    const reader = writeMessagesStream(events).getReader()
+    const chunks: string[] = []
+    for (;;) {
+      const next = await reader.read()
+      if (next.done) break
+      chunks.push(new TextDecoder().decode(next.value))
+    }
+    // 20 deltas fit in one 16 KB batch; error event is emitted at EOF without shattering per-event.
+    assert.ok(chunks.length <= 3, `expected batched output, got ${chunks.length} chunks`)
+    assert.equal(seen.filter(t => t === "content_block_delta").length, 20)
+    assert.equal(seen.at(-1), "error")
+    assert.match(chunks.join(""), /event: error/)
+  })
 })
