@@ -16,7 +16,7 @@ export function authProviders(env: ReturnType<typeof useServerEnv>) {
 // New dashboard pages stay private until a role explicitly grants them.
 const access = createAccessControl({ dashboard: workspaceViews })
 const member = access.newRole({
-  dashboard: ["home", "computers", "skills", "add-skill", "connections", "models", "webhooks", "tasks", "scripts", "instructions", "usage", "logs", "doctor", "feedback"],
+  dashboard: ["home", "computers", "skills", "add-skill", "connections", "models", "webhooks", "tasks", "scripts", "instructions", "usage", "history", "doctor", "feedback"],
 })
 const operator = access.newRole({ dashboard: [...member.statements.dashboard, "teleproxy"] })
 // The `/link` playground is for product administrators (`EVERYPLACE_PRODUCT_ADMINS`) only.
@@ -60,8 +60,7 @@ export function isMember(person: { email: string; emailVerified?: boolean | null
   return isAllowedMember(person, parseMembers(env.everyplace.members.unseal()))
 }
 
-export function memberPolicy(raw: string): AuthAccessPolicy | undefined {
-  const allowed = parseMembers(raw)
+export function memberPolicy(allowed: ReadonlySet<string>): AuthAccessPolicy | undefined {
   if (!allowed.size) return
-  return { allow: ({ user }) => Boolean(user.emailVerified) && allowed.has(user.email.toLowerCase()), recheck: "0s" }
+  return { allow: ({ user }) => isAllowedMember(user, allowed), recheck: "0s" }
 }

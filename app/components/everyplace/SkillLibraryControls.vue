@@ -2,7 +2,7 @@
 import { skillFiles } from "../../utils/skill-review"
 import type { SkillLibrary, SkillRelease } from "../../../shared/skill-releases"
 import { cliPrefix } from "../../utils/action-prompt"
-import type { WorkspaceDetail } from "../Workspace.vue"
+import type { WorkspaceDetail } from "../../../shared/workspace"
 
 const props = defineProps<{ workspace: WorkspaceDetail }>()
 const emit = defineEmits<{ refresh: []; accepted: [itemId: string]; loaded: [skills: SkillLibrary["skills"]] }>()

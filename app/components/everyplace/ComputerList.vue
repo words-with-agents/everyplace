@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { ComputerSession } from "../../../shared/computer-activity"
-import type { WorkspaceDetail } from "../Workspace.vue"
+import type { WorkspaceDetail } from "../../../shared/workspace"
 import { online } from "../../utils/computer"
 import ComputerDevice from "./ComputerDevice.vue"
 
@@ -45,6 +45,11 @@ const running = computed(() => {
         />
       </span>
       <span>{{ m.name }}</span>
+      <span
+        v-if="m.accountSelection?.claude || m.accountSelection?.codex"
+        class="truncate text-xs text-muted"
+        :title="[m.accountSelection?.claude && `Claude: ${m.accountSelection.claude}`, m.accountSelection?.codex && `Codex: ${m.accountSelection.codex}`].filter(Boolean).join(', ')"
+      >{{ [m.accountSelection?.claude, m.accountSelection?.codex].filter(Boolean).join(" · ") }}</span>
       <span v-if="running.has(m.id)" class="ml-auto shrink-0 text-xs text-muted" :aria-label="`${running.get(m.id)} running`">{{ running.get(m.id) }}</span>
     </button>
     <button type="button" class="everyplace-nav mt-2" @click="emit('add')">

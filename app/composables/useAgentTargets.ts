@@ -1,7 +1,7 @@
 import { useIntervalFn } from "@vueuse/core"
 import type { Agent } from "../../shared/agents"
 import { online } from "../utils/computer"
-import type { Item, Machine, WorkspaceDetail } from "../components/Workspace.vue"
+import type { Item, Machine, WorkspaceDetail } from "../../shared/workspace"
 
 interface Change {
   enabled: boolean

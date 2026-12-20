@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useTimeAgo } from "@vueuse/core"
-import type { WorkspaceDetail } from "../Workspace.vue"
+import type { WorkspaceDetail } from "../../../shared/workspace"
 import type { ProxyAccount } from "../../../shared/teleproxy"
 import TeleproxyFallback from "./TeleproxyFallback.vue"
 import TeleproxyEndpoint from "./TeleproxyEndpoint.vue"

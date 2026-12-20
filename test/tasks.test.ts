@@ -1,16 +1,17 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { eq } from "drizzle-orm"
+import { history, historyUsage } from "../server/databases/default/history.ts"
 import * as v from "valibot"
 import { nextRun, Schedule } from "../shared/schedule.ts"
 import { webhookDeliveries, webhooks } from "../server/databases/default/everyplace.ts"
-import { claimPairing, createPairing, deviceSync, machineFromToken } from "../server/utils/everyplace.ts"
+import { deviceSync, machineFromToken } from "../server/utils/everyplace.ts"
 import { sha256 } from "../server/utils/tokens.ts"
 import { createTask, deleteTask, listTasks, runTask, TaskBody, TaskUpdate, updateTask } from "../server/utils/tasks.ts"
 import {
   claimDeliveries, createWebhook, deleteWebhook, listWebhooks, receiveWebhook, reportDelivery, setWebhookEnabled, WebhookBody,
 } from "../server/utils/webhooks.ts"
-import { privateWorkspaces, testDb } from "./helpers.ts"
+import { privateWorkspaces, testDb, testKeys, pairComputer } from "./helpers.ts"
 
 const at = (iso: string) => Date.parse(iso)
 const iso = (ms: number) => new Date(ms).toISOString()
@@ -70,7 +71,7 @@ const SLOT = at("2026-01-15T11:00:00Z")
 async function setup() {
   const db = testDb()
   const [ws] = await privateWorkspaces(db, "owner")
-  const pair = async (name: string) => machineFromToken(db, "Bearer " + (await claimPairing(db, (await createPairing(db, "owner", ws!.id)).code, name)).token)
+  const pair = async (name: string) => machineFromToken(db, testKeys(db), "Bearer " + (await pairComputer(db, "owner", ws!.id, name)).token)
   const laptop = await pair("Laptop")
   const create = (extra: Record<string, unknown> = {}) => createTask(db, "owner", v.parse(TaskBody, {
     id: ws!.id, name: "Morning review", prompt: "Review open pull requests.", provider: "claudeAgent", model: "claude-sonnet-5-5",
@@ -218,4 +219,21 @@ test("the task list keeps the last 12 runs of each task", async () => {
   assert.deepEqual(tasks.map(task => task.runs.length), [12, 1])
   assert.deepEqual(tasks[0]!.runs.map(run => run.at), Array.from({ length: 12 }, (_, i) => T0 + 14 - i))
   assert.equal(tasks[0]!.runs[0]!.scheduledFor, null)
+})
+
+test("concurrent task updates keep both changes when one replaces the merge target", async () => {
+  const { db, ws, create, update } = await setup()
+  const task = await create()
+  await update(task.id, { name: "Review" }, T0 + 1)
+  await Promise.all([
+    update(task.id, { prompt: "Review changes" }, T0 + 2),
+    update(task.id, { enabled: false }, T0 + 3),
+  ])
+
+  const rows = await db.select().from(history).where(eq(history.workspaceId, ws.id))
+  const edits = rows.filter(row => row.type === "task.updated")
+  assert.deepEqual(edits.flatMap(row => row.data.fields).sort(), ["enabled", "name", "prompt"])
+  const [usage] = await db.select().from(historyUsage).where(eq(historyUsage.workspaceId, ws.id))
+  assert.equal(usage!.rows, rows.length)
+  assert.equal(usage!.bytes, rows.reduce((sum, row) => sum + row.bytes, 0))
 })
