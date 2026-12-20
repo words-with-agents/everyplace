@@ -31,6 +31,7 @@ export function openHistory(data, { create = true } = {}) {
       plan TEXT, credits INTEGER, credit_kind TEXT, next_expiry INTEGER,
       PRIMARY KEY (account_id, hour)
     ) WITHOUT ROWID;
+    CREATE INDEX IF NOT EXISTS snapshots_hour ON snapshots (hour, account_id);
     CREATE TABLE IF NOT EXISTS daily (
       account_id TEXT NOT NULL, day INTEGER NOT NULL, provider TEXT NOT NULL, name TEXT NOT NULL,
       session_min REAL, week_min REAL, limit_min REAL, session_left REAL, week_left REAL, limit_left REAL,
@@ -188,7 +189,9 @@ export const clampLimit = (value, max) => Math.min(Math.max(1, Math.floor(value)
 export function readHistory(db, { account, from = 0, to = Date.now(), resolution = "hour", after = -1, afterAccount = "", limit = ROW_LIMIT } = {}) {
   const max = clampLimit(limit, ROW_LIMIT)
   const filter = account ? " AND account_id = ?" : ""
-  const args = account ? [from, to, account] : [from, to]
+  // Start the index scan at the cursor hour, including accounts still on that hour.
+  const start = resolution === "hour" ? Math.max(from, after) : from
+  const args = account ? [start, to, account] : [start, to]
   if (resolution === "hour") {
     return db.prepare(`SELECT account_id AS account, hour AS at, state, session_left AS session, week_left AS week, limit_left AS "limit",
       plan, credits, credit_kind AS creditKind, next_expiry AS nextExpiry FROM snapshots WHERE hour >= ? AND hour <= ?${filter}
