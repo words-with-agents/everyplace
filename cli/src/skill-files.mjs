@@ -27,14 +27,29 @@ export function validateSkillBody(body, options) {
   return bytes
 }
 
+/** A folder must have one spelling on every computer and cannot also be a file. */
+export function pathConflicts(files) {
+  const keys = new Map()
+  return (path, parts) => {
+    let prefix = ""
+    for (const part of parts) {
+      prefix = prefix ? prefix + "/" + part : part
+      const key = nameKey(prefix)
+      const previous = keys.get(key)
+      if ((previous !== undefined && previous !== prefix) || (prefix !== path && files.has(prefix))) return true
+      keys.set(key, prefix)
+    }
+    return false
+  }
+}
+
 /** Check the whole tree before any of it reaches the network or the profile. */
 export function releaseFiles({ name, body, files }) {
   if (name) checkPublishedName(name)
   const entries = Object.entries(files)
   if (entries.length >= 64) throw new Error("A skill can have up to 64 files and a 256 KiB SKILL.md.")
   let bytes = validateSkillBody(body)
-  const paths = new Set(Object.keys(files).map(nameKey))
-  if (paths.size !== entries.length) throw new Error("Invalid skill file: two paths have the same name.")
+  const conflicts = pathConflicts(new Map(entries))
   for (const [path, text] of entries) {
     if (!isAttachmentKey(path)) throw new Error(`Invalid skill file: unsupported root attachment name ${path}.`)
     const parts = path.split("/")
@@ -42,9 +57,10 @@ export function releaseFiles({ name, body, files }) {
       Buffer.byteLength(parts.slice(0, index).join("/")) <= 155 && Buffer.byteLength(parts.slice(index).join("/")) <= 100,
     )) throw new Error(`Invalid skill file: ${path} does not fit the archive path limits.`)
     for (const part of parts) checkPublishedName(part)
-    if (typeof text !== "string" || text.includes("\0") || !text.isWellFormed() || parts.some((part, i) =>
-      segmentProblem(part) || ["node_modules", "skill.md"].includes(nameKey(part)) || (i && paths.has(nameKey(parts.slice(0, i).join("/")))),
+    if (typeof text !== "string" || text.includes("\0") || !text.isWellFormed() || parts.some(part =>
+      segmentProblem(part) || ["node_modules", "skill.md"].includes(nameKey(part)),
     )) throw new Error(`Invalid skill file: ${path}`)
+    if (conflicts(path, parts)) throw new Error("Invalid skill file: two paths have the same name.")
     bytes += Buffer.byteLength(text)
     if (bytes > MAX_FOLDER) throw new Error("The skill folder exceeds 512 KiB.")
     checkContent(path, text)
