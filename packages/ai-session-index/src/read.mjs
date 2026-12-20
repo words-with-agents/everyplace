@@ -7,17 +7,17 @@ const MAX_LINE = 16 << 20
 const HEAD = 1024
 const EMPTY_HASH = createHash("sha256").digest("hex")
 
-export function* walk(root, match, depth = 8, strict = false) {
+export function* walk(root, match, depth = 8, strict = false, skipMissing = false) {
   let entries
   try {
     entries = readdirSync(root, { withFileTypes: true })
   } catch (error) {
-    if (strict) throw error
+    if (strict && !(skipMissing && error.code === "ENOENT")) throw error
     return
   }
   for (const entry of entries) {
     const path = join(root, entry.name)
-    if (entry.isDirectory() && depth > 0) yield* walk(path, match, depth - 1, strict)
+    if (entry.isDirectory() && depth > 0) yield* walk(path, match, depth - 1, strict, skipMissing)
     else if (entry.isFile() && match.test(entry.name)) yield path
   }
 }

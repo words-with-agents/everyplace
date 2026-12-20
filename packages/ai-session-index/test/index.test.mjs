@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
+import fs, { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { syncBuiltinESMExports } from "node:module"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
@@ -8,7 +9,7 @@ import { test } from "node:test"
 import { fileURLToPath } from "node:url"
 import { sessionSearch } from "@everyplace/ai-session-index"
 import { readNew } from "@everyplace/ai-session-index/read"
-import { scanT3 } from "@everyplace/ai-session-index/sources"
+import { scanT3, scanTranscripts } from "@everyplace/ai-session-index/sources"
 
 const timestamp = "2026-10-22T11:15:00Z"
 const encode = (...rows) => rows.map(row => JSON.stringify({ timestamp, ...row }) + "\n").join("")
@@ -55,6 +56,43 @@ test("per-project cache follows edits, deletions and late tool results, without 
   assert.throws(() => search({ query: "" }))
   assert.throws(() => search({ ...query, limit: 51 }))
 })
+
+for (const method of ["readdirSync", "statSync", "openSync"]) {
+  test(`search forgets a transcript moved just before ${method} while workflow scans stay strict`, t => {
+    const { project, home, file, env, search } = fixture(t)
+    const dir = join(home, "codex/sessions/day")
+    const rollout = join(dir, "rollout-user.jsonl")
+    const moved = join(home, "moved")
+    mkdirSync(dir)
+    writeFileSync(file, encode(claude(project, "needle claude")))
+    writeFileSync(rollout, encode(
+      { type: "session_meta", payload: { id: "codex", cwd: project } },
+      { type: "event_msg", payload: { type: "user_message", message: "needle codex" } },
+    ))
+    const query = { query: "needle" }
+    assert.equal(search(query).matches.length, 2)
+    appendFileSync(rollout, "\n")
+    const original = fs[method]
+    const mock = t.mock.method(fs, method, (path, ...args) => {
+      if (path === (method === "readdirSync" ? dir : rollout)) renameSync(dir, moved)
+      return original(path, ...args)
+    })
+    syncBuiltinESMExports()
+    try {
+      const { matches, skipped } = search(query)
+      assert.equal(skipped, 0)
+      assert.deepEqual(matches.map(hit => hit.excerpt), ["needle claude"])
+      renameSync(moved, dir)
+      assert.throws(() => scanTranscripts(home, "codex", new Set([project]),
+        (_path, _revision, read) => read(assert.fail), false, { env }), { code: "ENOENT" })
+    } finally {
+      mock.mock.restore()
+      syncBuiltinESMExports()
+    }
+    renameSync(moved, dir)
+    assert.equal(search(query).matches.length, 2)
+  })
+}
 
 test("malformed records only exclude their own transcript until it is repaired", t => {
   const { project, home, file, search } = fixture(t)
