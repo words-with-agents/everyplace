@@ -87,7 +87,7 @@ Select a computer and open **Sync** to check its revision and skill assignments.
 
 ### Agent activity
 
-Agent sessions are never uploaded to Everyplace. `everyplace sync --watch` serves each computer's sessions to browsers and computers you paired over `everyplace link`, which read them live while the computer is online. It is on by default and shows agent names, times, status and available Git project names for the last 30 days across all projects in your computer account. Chat transcripts and prompts stay local. Run `everyplace link off` to stop serving them and `everyplace link on` to resume.
+Agent sessions are never uploaded to Everyplace. `everyplace sync --watch` serves each computer's sessions to browsers and computers you paired over `everyplace link`, which read them live while the computer is online. It is on by default and shows agent names, times, status and available Git project names for the last 30 days across all projects in your computer account. Chat transcripts and prompts stay local. The fleetjobs queue and automatic actions are read the same way. Run `everyplace link off` to stop serving them and `everyplace link on` to resume.
 
 Run `everyplace link pair` and open the link in this browser. To answer questions, use `everyplace link pair --send` only on a trusted device because it can also send messages to agents.
 
@@ -144,6 +144,8 @@ Everyplace leaves an existing `model_catalog_json`, links and local edits alone.
 ## Accounts and apps
 
 **Settings → Sign-in** manages the ways you sign in to Everyplace and the agents you have authorized. Your Claude and OpenAI subscriptions stay with their providers. Computer pairing authorizes the computer to read the profile independently of chat permissions.
+
+To pick which Claude Code or Codex account new sessions use on one computer without running the Teleproxy service, open that computer's **Settings → Accounts** or run `everyplace accounts use <claude|codex> <alias>`. Choose **Auto** to return to automatic rotation or your default `config.toml` routing. The selector also shows each Claude account's latest status-line quota when available.
 
 For read-only access to one GitHub repository, sign in with GitHub CLI on this computer. Register `everyplace github --login <your-login> --repo <owner/name>` as a local stdio MCP server in your agent. Run `github_identity` to check the account. The tools `github_repo` and `github_last_commit` check the login before each read. They accept no arguments and stop returning data if the repository moves.
 

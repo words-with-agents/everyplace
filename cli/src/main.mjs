@@ -1,6 +1,5 @@
 import { execFile } from "node:child_process"
-import { randomUUID } from "node:crypto"
-import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, statfsSync, writeFileSync, renameSync, unlinkSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync, readFileSync, statfsSync, writeFileSync, renameSync, unlinkSync } from "node:fs"
 import { freemem, homedir, hostname } from "node:os"
 import { basename, join, resolve } from "node:path"
 import { createInterface } from "node:readline/promises"
@@ -114,11 +113,7 @@ to paired devices live over link. Turn that off with link off and back on with l
 Questions from ask expire after 300 seconds by default.
 Use --profile <id> and --server <url> together to require a specific pairing for sync.
 Add --jobs to share running fleetjobs project names with your profile.
-Run sync --share-jobs to share the fleetjobs queue, recent outcomes and seven days of project and timing
-summaries on future syncs. Run sync --no-share-jobs to stop and delete the shared report.
-Run sync --share-actions to share automatic actions (revives, rotations, warm-ups, webhook runs) with
-hashed subjects, times and outcomes on future syncs. Titles, paths and error text stay here. Run sync
---no-share-actions to stop and delete the shared actions.
+The fleetjobs queue and automatic actions are read the same way over link and never uploaded.
 Add --tailscale to sync to share peer names and availability when enabled in Computers.
 Sync writes your profile instructions into each agent's global instruction file, such as ~/.claude/CLAUDE.md,
 inside a marked block, and shares which instruction and memory files each agent has, with sizes only.
@@ -389,62 +384,6 @@ async function applySyncResponse({ config, where, res, log, adopt, prefetched })
   return { revision: conflict ? -1 : res.revision, conflict, settings, modelReport, digest }
 }
 
-function sharingClient(where, config, kind, { hash, pairingKey, writeFile }) {
-  const file = join(where.data, kind + ".json")
-  const pairing = pairingKey(config)
-  const epochFile = attempt => join(where.data, `${kind}-epoch-${hash(attempt)}.json`)
-  const setAttempt = attempt => {
-    const previous = readConfig(file)?.attempt
-    writeFile(file, JSON.stringify({ pairing, attempt }))
-    if (previous) rmSync(epochFile(previous), { force: true })
-  }
-  const consent = () => {
-    const saved = readConfig(file)
-    if (saved?.pairing !== pairing) return null
-    let epoch = saved.epoch
-    if (saved.attempt) {
-      try {
-        epoch = JSON.parse(readFileSync(epochFile(saved.attempt), "utf8"))
-      } catch (error) {
-        if (error.code === "ENOENT") return null
-        throw error
-      }
-    }
-    return Number.isSafeInteger(epoch) ? epoch : null
-  }
-  const request = (path, body, timeout = 10000) => {
-    if (readConfig(where.config)?.token !== config.token) throw new ApiError(401, "Pairing changed. Sync stopped.")
-    return post(config.server, "/api/device/" + path, body, config.token, "error", AbortSignal.timeout(Math.min(timeout, 10000)))
-  }
-  return {
-    enabled: () => consent() !== null,
-    async enable() {
-      const attempt = randomUUID()
-      setAttempt(attempt)
-      const { epoch } = await request(kind, { epoch: true })
-      if (!Number.isSafeInteger(epoch) || epoch < 0) throw new Error(`Everyplace did not return a sharing epoch for ${kind}.`)
-      writeFile(epochFile(attempt), JSON.stringify(epoch))
-      if (readConfig(file)?.attempt !== attempt) rmSync(epochFile(attempt), { force: true })
-    },
-    async disable() {
-      setAttempt(null)
-      if ((await request(kind, { clear: true })).ok !== true) throw new Error(`Everyplace did not clear ${kind}.`)
-    },
-    reporter() {
-      const epoch = consent()
-      return {
-        pairing, epoch,
-        async send(path, body, timeout) {
-          if (epoch === null || consent() !== epoch) throw new Error(`Enable ${kind} for this pairing with everyplace sync --share-${kind}.`)
-          const result = await request(path, path === kind ? { ...body, epoch } : body, timeout)
-          if (path === kind && result.ok !== true) throw new Error(`Everyplace did not save ${kind}.`)
-          return result
-        },
-      }
-    },
-  }
-}
-
 async function uploadUsage(where, config, usageDays) {
   const { collect, sharedSummary } = await import("./usage/index.mjs")
   await collect(where)
@@ -593,10 +532,6 @@ export async function main(argv, { env = process.env, log = console.log, input =
       workspace: { type: "string" },
       tailscale: { type: "boolean" },
       jobs: { type: "boolean" },
-      "share-jobs": { type: "boolean" },
-      "no-share-jobs": { type: "boolean" },
-      "share-actions": { type: "boolean" },
-      "no-share-actions": { type: "boolean" },
       actions: { type: "boolean" },
       kind: { type: "string" },
       subject: { type: "string" },
@@ -675,7 +610,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
         log("  everyplace teleproxy login <claude|codex> [name] | status [claude]")
         log("  everyplace teleproxy logout <id> | logout claude <name>")
         log("  everyplace teleproxy claude [--auto | name] [args...]      rotate on quota limits or pin an account")
-        log("  everyplace teleproxy claude --launcher                     install and print the T3 executable path")
+        log("  everyplace teleproxy claude --launcher                     install and print the Everyplace Claude launcher path")
       } else log("  everyplace teleproxy login <claude|codex>                   add an account on the primary server")
     }
     return 0
@@ -695,10 +630,6 @@ export async function main(argv, { env = process.env, log = console.log, input =
     return 0
   }
 
-  if (command !== "sync" && (values["share-jobs"] || values["no-share-jobs"]))
-    throw new Error("Job sharing is configured with everyplace sync.")
-  if (command !== "sync" && (values["share-actions"] || values["no-share-actions"]))
-    throw new Error("Action sharing is configured with everyplace sync.")
   if (command !== "ask" && (values.choice || values.timeout !== undefined))
     throw new Error("--choice and --timeout apply only to everyplace ask.")
 
@@ -984,9 +915,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
     if (config.privateFrom) log(`Private skill files from ${config.privateFrom} over SSH`)
     for (const { agent, dir, mine, elsewhere } of skillCounts(where.store, where.home))
       log(`${agent[0].toUpperCase() + agent.slice(1)} skills: ${mine} from Everyplace, ${elsewhere} from elsewhere (${dir})`)
-    log(`Job sharing: ${sharingClient(where, config, "jobs", files).enabled() ? "on" : "off"}`)
     log(`Session link: ${(await import("./link.mjs")).linkEnabled(where) ? "on" : "off"}`)
-    log(`Action sharing: ${sharingClient(where, config, "actions", files).enabled() ? "on" : "off"}`)
     return 0
   }
 
@@ -1022,12 +951,6 @@ export async function main(argv, { env = process.env, log = console.log, input =
 
   if (command === "sync") {
     const usageDays = values["share-usage"] ? Number(values["usage-days"] ?? 30) : 0
-    const shareJobs = values["share-jobs"]
-    const clearJobs = values["no-share-jobs"]
-    if (shareJobs && clearJobs) throw new Error("Choose whether to enable or disable job sharing.")
-    const shareActions = values["share-actions"]
-    const clearActions = values["no-share-actions"]
-    if (shareActions && clearActions) throw new Error("Choose whether to enable or disable action sharing.")
     const config = readConfig(where.config)
     checkDestination(config, values)
     if (!config) {
@@ -1051,19 +974,6 @@ export async function main(argv, { env = process.env, log = console.log, input =
     if (!Number.isFinite(interval)) throw new Error("Specify an interval in seconds.")
     const files = await import("./files.mjs")
     isSkillsOnly ??= makePairingChecks(where, skillsOnly, files).isSkillsOnly
-    const jobs = sharingClient(where, config, "jobs", files)
-    const actions = sharingClient(where, config, "actions", files)
-    const consentOnly = (shareJobs || clearJobs || shareActions || clearActions) && Object.keys(values).every(key =>
-      ["share-jobs", "no-share-jobs", "share-actions", "no-share-actions", "workspace", "server"].includes(key))
-    if (shareJobs) await jobs.enable()
-    if (clearJobs) await jobs.disable()
-    if (shareActions) {
-      await actions.enable()
-      // The server starts empty, so everything recorded so far goes up once.
-      const { resetUploaded } = await import("./actions.mjs")
-      resetUploaded(where.data)
-    }
-    if (clearActions) await actions.disable()
     const takeHooks = async () => {
       try {
         await (await import("./webhooks.mjs")).takeWebhooks({ post, config, where, env, log })
@@ -1094,39 +1004,16 @@ export async function main(argv, { env = process.env, log = console.log, input =
         nextRecovery = Date.now() + 30 * 60_000
       }
       try {
-        if (!consentOnly) {
-          applied = since = await syncOnce({ config, where, since, applied, log, env, jobs: values.jobs, tailscale: values.tailscale, shareAgentFiles: values["share-agent-files"], adopt, watchCache, hooks: values.watch ? takeHooks : undefined })
-          if (!restoringBundles && existsSync(join(where.data, "private/bundle-requests"))) {
-            restoringBundles = import("./bundle-transfer.mjs")
-              .then(({ retryBundles }) => retryBundles(where, config, { log, post }, restoreController.signal, bundleBackoff))
-              .catch(() => log("Could not retry private bundle restores."))
-              .finally(() => { restoringBundles = undefined })
-            if (!values.watch) await restoringBundles
-          }
+        applied = since = await syncOnce({ config, where, since, applied, log, env, jobs: values.jobs, tailscale: values.tailscale, shareAgentFiles: values["share-agent-files"], adopt, watchCache, hooks: values.watch ? takeHooks : undefined })
+        if (!restoringBundles && existsSync(join(where.data, "private/bundle-requests"))) {
+          restoringBundles = import("./bundle-transfer.mjs")
+            .then(({ retryBundles }) => retryBundles(where, config, { log, post }, restoreController.signal, bundleBackoff))
+            .catch(() => log("Could not retry private bundle restores."))
+            .finally(() => { restoringBundles = undefined })
+          if (!values.watch) await restoringBundles
         }
         failures = 0
         let reportFailed = false
-        if ((!consentOnly || shareJobs) && jobs.enabled()) {
-          const reporter = jobs.reporter()
-          try {
-            const { jobReport } = await import("./fleetjobs.mjs")
-            await reporter.send("jobs", { report: await jobReport(where.home, env) })
-          } catch (error) {
-            if (error instanceof ApiError && error.status === 401) throw error
-            log("Couldn't share jobs. Check fj status and the connection to Everyplace.")
-            reportFailed = true
-          }
-        }
-        if ((!consentOnly || shareActions) && actions.enabled()) {
-          try {
-            const { shareActions: send } = await import("./share-actions.mjs")
-            await send(where.data, actions.reporter())
-          } catch (error) {
-            if (error instanceof ApiError && error.status === 401) throw error
-            log("Couldn't share actions. Run the same command again to retry.")
-            reportFailed = true
-          }
-        }
         try {
           if (usageDays) await uploadUsage(where, config, usageDays)
         } catch (error) {
@@ -1134,7 +1021,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
           log("Couldn't share usage. Run the same command again to retry.")
           reportFailed = true
         }
-        if (!consentOnly && !isSkillsOnly() && existsSync(workflowsDbPath)) {
+        if (!isSkillsOnly() && existsSync(workflowsDbPath)) {
           const utcDay = new Date().toISOString().slice(0, 10)
           const limKey = `${watchFileStamp(workflowsDbPath)}|${watchFileStamp(workflowsDbPath + "-wal")}|${watchFileStamp(sharedLimitationsDbPath)}|${utcDay}`
           if (!values.watch || limKey !== lastLimitationsKey) {
@@ -1175,7 +1062,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
         failures++
         log(`Could not reach ${config.server}, retrying (${error.message})`)
       }
-      if (!values.watch) return !consentOnly && applied < 0 ? 2 : 0
+      if (!values.watch) return applied < 0 ? 2 : 0
       await supervisor?.tick()
       await sessionLink?.tick()
       await sleep(Math.min(interval * 2 ** failures, 5 * 60 * 1000))

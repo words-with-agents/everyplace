@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { is } from "valibot"
 import { efforts, families, maxAutoCompact, ModelId, verbosities, type ModelRule } from "../../../shared/model-settings"
-import type { WorkspaceDetail } from "../Workspace.vue"
+import type { WorkspaceDetail } from "../../../shared/workspace"
 
 const props = defineProps<{
   workspace: WorkspaceDetail

@@ -1,10 +1,10 @@
 import assert from "node:assert/strict"
-import { mkdtempSync, rmSync, statSync } from "node:fs"
+import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
 import { Worker } from "node:worker_threads"
-import { actionCursor, listActions, markUploaded, pendingUpload, recordAction, resetUploaded, updateAction } from "../cli/src/actions.mjs"
+import { actionCursor, listActions, recordAction, updateAction } from "../cli/src/actions.mjs"
 
 const uuid = n => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`
 const base = { kind: "revive", actor: "recovery", subjectKind: "thread", subject: "t-1", outcome: "pending" }
@@ -20,7 +20,7 @@ const withDir = (run) => {
 test("an action is saved once, in a private file, and a repeated id changes nothing", () => withDir((dir) => {
   const id = recordAction(dir, { ...base, at: 10, cause: "quota", detail: { title: "Fix login" } })
   assert.equal(recordAction(dir, { ...base, id, at: 99, outcome: "failed" }), id)
-  assert.deepEqual(listActions(dir), [{ id, at: 10, kind: "revive", actor: "recovery", subjectKind: "thread", subject: "t-1", cause: "quota", outcome: "pending", parentId: null, detail: { title: "Fix login" }, uploadedAt: null }])
+  assert.deepEqual(listActions(dir), [{ id, at: 10, kind: "revive", actor: "recovery", subjectKind: "thread", subject: "t-1", cause: "quota", outcome: "pending", parentId: null, detail: { title: "Fix login" } }])
   assert.equal(statSync(join(dir, "actions.db")).mode & 0o077, 0)
 }))
 
@@ -30,22 +30,12 @@ test("unknown kinds, causes and outcomes are refused before they reach the file"
   assert.deepEqual(listActions(dir), [])
 }))
 
-test("an update sets the outcome, merges detail and queues the action for upload again", () => withDir((dir) => {
+test("an update sets the outcome and merges detail", () => withDir((dir) => {
   const id = recordAction(dir, { ...base, at: 5, detail: { title: "T" } })
-  markUploaded(dir, [{ id, outcome: "pending" }], 6)
-  assert.equal(listActions(dir)[0].uploadedAt, 6)
   assert.equal(updateAction(dir, id, { outcome: "ok", detail: { attempt: 2 } }), true)
-  assert.deepEqual(listActions(dir)[0], { ...listActions(dir)[0], outcome: "ok", detail: { title: "T", attempt: 2 }, uploadedAt: null })
+  assert.deepEqual(listActions(dir)[0], { ...listActions(dir)[0], outcome: "ok", detail: { title: "T", attempt: 2 } })
   assert.equal(updateAction(dir, "missing", { outcome: "ok" }), false)
   assert.throws(() => updateAction(dir, id, { outcome: "nope" }), /outcome/)
-}))
-
-test("a result that changed while it was being uploaded stays queued", () => withDir((dir) => {
-  const id = recordAction(dir, { ...base, at: 5 })
-  const [sent] = pendingUpload(dir, { since: 0 })
-  updateAction(dir, id, { outcome: "ok" })
-  markUploaded(dir, [sent], 9)
-  assert.deepEqual(pendingUpload(dir, { since: 0 }).map(row => row.outcome), ["ok"])
 }))
 
 test("lists newest first, filtered, with a cursor for older pages", () => withDir((dir) => {
@@ -72,15 +62,7 @@ test("actions with the same time page without gaps", () => withDir((dir) => {
 
 test("reading a computer that never recorded anything returns nothing and creates no file", () => withDir((dir) => {
   assert.deepEqual(listActions(dir), [])
-  assert.deepEqual(pendingUpload(dir, { since: 0 }), [])
-}))
-
-test("enabling sharing again sends everything once more", () => withDir((dir) => {
-  const id = recordAction(dir, { ...base, at: 5 })
-  markUploaded(dir, [{ id, outcome: "pending" }])
-  assert.equal(pendingUpload(dir, { since: 0 }).length, 0)
-  resetUploaded(dir)
-  assert.equal(pendingUpload(dir, { since: 0 }).length, 1)
+  assert.equal(existsSync(join(dir, "actions.db")), false)
 }))
 
 test("writers that start together all record and read without a lock error", async (t) => {

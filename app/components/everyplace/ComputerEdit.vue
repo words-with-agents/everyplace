@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computerIcons, type ComputerIcon } from "../../../shared/computer-activity"
-import type { Machine, WorkspaceDetail } from "../Workspace.vue"
+import type { Machine, WorkspaceDetail } from "../../../shared/workspace"
 import ComputerDevice from "./ComputerDevice.vue"
 
 const props = defineProps<{ workspace: WorkspaceDetail; machine: Machine }>()

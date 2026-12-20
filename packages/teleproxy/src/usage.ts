@@ -75,7 +75,8 @@ export function recordUsage(directory: string, prompts = false, flushIntervalMs 
       ON CONFLICT(day, signal) DO UPDATE SET hits = hits + excluded.hits`)
   }
 
-  const tables = prompts ? ["requests", "client_tokens", "prompt_signals"] : ["requests", "client_tokens"]
+  const tables = ["requests", "client_tokens"]
+  if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'prompt_signals'").get()) tables.push("prompt_signals")
   // Teleproxy runs for weeks, so the hourly cleanup rides the flush timer instead of only the first open.
   const tidy = () => maintain(db, { name: "usage", budgets: usageBudgets(tables) })
   tidy()

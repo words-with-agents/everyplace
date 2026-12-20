@@ -346,6 +346,7 @@ function openStore(dir: string): RotationStore {
     const stat = lstatSync(existing.path, { throwIfNoEntry: false })
     if (stat?.ino === existing.ino) {
       existing.idleTimer?.refresh()
+      maintain(existing.db, { name: "rotation", budgets: rotationBudgets(Date.now()) })
       return existing
     }
     closeStoreInstance(existing)

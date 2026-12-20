@@ -19,11 +19,11 @@ function folder(t: TestContext) {
   return dir
 }
 
-/** Runs `change` on the file, then lets the next open run its hourly cleanup again. */
+/** Runs `change` on the file, then advances the maintenance clock to let the next access run its hourly cleanup again. */
 function edit(file: string, change: (db: DatabaseSync) => void) {
   const db = new DatabaseSync(file)
   change(db)
-  db.exec("DELETE FROM store_maintenance")
+  db.exec("UPDATE store_maintenance SET at = at - 3600000")
   db.close()
 }
 
@@ -37,7 +37,7 @@ test("teleproxy.db keeps 90 days of counters", (t) => {
       INSERT INTO client_tokens VALUES ('${day(120)}', 'e', 'c', 1, 1, 1, 1, 1), ('${day(10)}', 'e', 'c', 1, 1, 1, 1, 1);
       INSERT INTO prompt_signals VALUES ('${day(120)}', 's', 1), ('${day(10)}', 's', 1)`)
   })
-  recordUsage(dir, true).close()
+  recordUsage(dir, false).close()
   const db = new DatabaseSync(file, { readOnly: true })
   for (const table of ["requests", "client_tokens", "prompt_signals"])
     assert.deepEqual(db.prepare(`SELECT day FROM ${table}`).all().map((row: any) => row.day), [day(10)], table)
@@ -50,7 +50,6 @@ test("claude-rotation.db drops long-expired cooldowns and keeps the newest sessi
   mkdirSync(home, { recursive: true, mode: 0o700 })
   writeFileSync(join(home, "launch.mjs"), "", { mode: 0o700 })
   const { registration } = selectClaude(dir, new Router(), { model: "sonnet" })
-  closeClaudeRotation(dir)
   const now = Date.now()
   edit(join(dir, "claude-rotation.db"), (db) => {
     db.exec(`INSERT INTO cooldowns (profile, cooldown, known) VALUES ('stale', ${now - 8 * DAY}, 1), ('recent', ${now - DAY}, 1);

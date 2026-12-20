@@ -30,7 +30,7 @@ We use HTTPS for the hosted service and check account and profile permissions. C
 
 We keep account and profile data while you use the service. Removing access stops future requests but does not erase copies already synced to computers or shared with agents.
 
-Your profile's history of changes and activity is kept while you use the service. Recent months stay in our database, and older months move to compressed storage instead of being deleted. Each profile's history can grow to 25 GB. Past that, we stop recording high-volume events such as sessions and summaries, keep recording configuration changes, and tell you in the app.
+We keep profile events in our database without an age limit. When those events reach 25 GB for a profile, we stop recording high-volume events such as sessions and summaries. We continue recording configuration changes. Separate activity records, such as shared automatic actions, still expire as described above.
 
 Some records have a short, fixed lifetime on our servers:
 

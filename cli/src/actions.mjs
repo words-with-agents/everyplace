@@ -14,7 +14,7 @@ const MAX_LIMIT = 500
 // The server keeps 30 days of uploads and the list pages through local history, so 90 days is plenty.
 const ACTION_KEEP_MS = 90 * 86_400_000
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
-const columns = "id, at, kind, actor, subject_kind AS subjectKind, subject, cause, outcome, parent_id AS parentId, detail, uploaded_at AS uploadedAt"
+const columns = "id, at, kind, actor, subject_kind AS subjectKind, subject, cause, outcome, parent_id AS parentId, detail"
 
 function check(name, value, allowed, optional) {
   if (optional && value == null) return
@@ -33,7 +33,7 @@ function open(dir, { create = true } = {}) {
     CREATE TABLE IF NOT EXISTS actions (
       id TEXT PRIMARY KEY, at INTEGER NOT NULL, kind TEXT NOT NULL, actor TEXT NOT NULL,
       subject_kind TEXT NOT NULL, subject TEXT NOT NULL, cause TEXT, outcome TEXT NOT NULL,
-      parent_id TEXT, detail TEXT, uploaded_at INTEGER
+      parent_id TEXT, detail TEXT
     );
     CREATE INDEX IF NOT EXISTS actions_at ON actions (at DESC, id DESC);
     CREATE INDEX IF NOT EXISTS actions_subject ON actions (subject, at DESC);
@@ -54,7 +54,7 @@ function using(dir, options, run) {
 
 const parse = row => ({ ...row, detail: row.detail ? JSON.parse(row.detail) : null })
 
-/** Inserts one action and returns its id. A repeated id changes nothing. `detail` is a small object that stays on this computer unless a field is allow-listed for upload. */
+/** Inserts one action and returns its id. A repeated id changes nothing. `detail` is a small object that stays on this computer unless a field is allow-listed for link readers. */
 export function recordAction(dir, action) {
   check("kind", action.kind, ACTION_KINDS)
   check("actor", action.actor, ACTION_ACTORS)
@@ -73,14 +73,14 @@ export function recordAction(dir, action) {
   return id
 }
 
-/** Sets the outcome and merges `detail` into the stored detail. The action goes up again on the next upload. */
+/** Sets the outcome and merges `detail` into the stored detail. */
 export function updateAction(dir, id, { outcome, detail }) {
   check("outcome", outcome, ACTION_OUTCOMES, true)
   return using(dir, {}, (db) => {
     const row = db.prepare("SELECT outcome, detail FROM actions WHERE id = ?").get(id)
     if (!row) return false
     const merged = detail ? JSON.stringify({ ...(row.detail ? JSON.parse(row.detail) : {}), ...detail }) : row.detail
-    db.prepare("UPDATE actions SET outcome = ?, detail = ?, uploaded_at = NULL WHERE id = ?").run(outcome ?? row.outcome, merged, id)
+    db.prepare("UPDATE actions SET outcome = ?, detail = ? WHERE id = ?").run(outcome ?? row.outcome, merged, id)
     return true
   })
 }
@@ -119,24 +119,4 @@ function splitCursor(cursor) {
   const at = Number(String(cursor).slice(0, dot))
   if (dot < 1 || !Number.isSafeInteger(at)) throw new Error("Use a cursor from an earlier result.")
   return [at, cursor.slice(dot + 1)]
-}
-
-/** Actions not yet uploaded, oldest first. */
-export function pendingUpload(dir, { since, limit = 100 }) {
-  return using(dir, { create: false }, db => db.prepare(
-    `SELECT ${columns} FROM actions WHERE uploaded_at IS NULL AND at >= ? ORDER BY at, id LIMIT ?`,
-  ).all(since, limit).map(parse)) ?? []
-}
-
-/** Marks uploaded actions, unless an update changed the outcome while they were in flight. */
-export function markUploaded(dir, sent, now = Date.now()) {
-  using(dir, {}, (db) => {
-    const mark = db.prepare("UPDATE actions SET uploaded_at = ? WHERE id = ? AND outcome = ?")
-    for (const { id, outcome } of sent) mark.run(now, id, outcome)
-  })
-}
-
-/** After sharing is enabled again the server has nothing, so everything goes up once more. */
-export function resetUploaded(dir) {
-  using(dir, {}, db => db.exec("UPDATE actions SET uploaded_at = NULL"))
 }

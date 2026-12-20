@@ -6,11 +6,11 @@ Every stored value belongs to one of three layers. Decide the layer before you a
 
 | Layer | Where | What belongs there |
 | --- | --- | --- |
-| Hosted | Cloudflare D1 on everyplace.dev (`server/databases/default/`), with cold months in `vite-hub/blob` | The control plane: profiles, items, grants, pairings, tokens. The profile's event history: typed events (kind, version, data) through `vite-hub/events`. Short-lived queues between the web and computers, such as webhook deliveries and reset requests, with a short lifetime. The current state of each computer, one row per computer, overwritten on each report (`teleproxy_reports`, `computer_jobs`). |
+| Hosted | Cloudflare D1 on everyplace.dev (`server/databases/default/`) | The control plane: profiles, items, grants, pairings, tokens. The profile's event history: typed events (kind, version, data) through `vite-hub/events`. Short-lived queues between the web and computers, such as webhook deliveries and reset requests, with a short lifetime. The current state of each computer, one row per computer, overwritten on each report (`teleproxy_reports`, `computer_jobs`). |
 | Primary computer | The computer in `primaryMachineId`, local SQLite under `~/.local/share/everyplace/` | High-frequency history that only this computer produces, such as Teleproxy quota snapshots. The web reads it from that computer over FleetLink and never copies it to D1. |
 | Every computer | Local files on each paired computer | Credentials and secrets, caches, usage databases, scan cursors and short-lived state, such as cooldowns, recovery claims and the sync revision. |
 
-Why: D1 is billed per row read and written and is capped per database. The profile's event history is worth keeping, so it moves instead of expiring: each profile keeps up to 2 GB of recent months in D1, and older months move compressed to `vite-hub/blob`. Nothing in that history is deleted by age. A profile's history stops at 25 GB: Everyplace then stops recording high-volume events, such as sessions and summaries, keeps recording configuration changes, and says so in the UI. A sample taken every few minutes would fill that budget fast, so samples stay on the primary computer, where they cost megabytes the user already owns.
+Profile events stay in D1 and do not expire by age. At 25 GB per profile, Everyplace stops recording high-volume events and continues recording configuration changes. We plan to keep up to 2 GB of recent months in D1 and move older months to compressed storage in `vite-hub/blob`. Archiving has not shipped.
 
 To place a new value, ask in order:
 
@@ -21,7 +21,7 @@ To place a new value, ask in order:
 
 ## Storage rules
 
-These hold for D1 and local SQLite alike. The profile's event history follows its own budget above: it moves to cold storage instead of being deleted by age.
+These hold for D1 and local SQLite alike. The profile's event history follows its own budget above.
 
 1. **Record transitions.** Write a row when something changes: an account switched, a quota crossed a threshold, a skill was published. A poller that writes the same value every minute fills a table with duplicates. Compare with the last stored value and skip the write when nothing changed.
 2. **Compact series by age.** Keep hourly samples for 30 to 90 days, then fold each day into one row with its minimum, maximum and final value. `compactDaily` in `packages/ai-recovery/local-store.mjs` does this.
@@ -39,7 +39,7 @@ These hold for D1 and local SQLite alike. The profile's event history follows it
 
 | Table or file | Budget |
 | --- | --- |
-| Profile event history | up to 2 GB per profile in D1, older months compressed to `vite-hub/blob`, 25 GB in total, never deleted by age |
+| Profile event history | in D1, high-volume recording stops at 25 GB per profile, never deleted by age |
 | `webhook_deliveries` | 14 days, payload cleared once a computer reports on it |
 | `pairings`, `session` | used or expired rows swept 100 at a time when a new one is created |
 | `teleproxy_reports`, `computer_jobs`, `connection_inventory` | one row per computer or profile |
@@ -49,6 +49,6 @@ These hold for D1 and local SQLite alike. The profile's event history follows it
 | `usage/usage.db` | 2 years of events |
 | `workflows.db`, `*-shared.db` | 90 days |
 
-Tables that still expire activity by age (`computer_actions`, `computer_sessions`, `loadout_usage`, `workflow_days`, `limitation_days`, `direct_limitations`) are moving into the profile's event history. Don't add another table like them.
+Tables that still expire activity by age (`computer_actions`, `computer_sessions`, usage counters, `workflow_days`, `limitation_days`, `direct_limitations`) are candidates for migration into the profile's event history. Don't add another table like them.
 
 Change a budget here and beside the schema in the same commit.
