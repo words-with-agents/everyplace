@@ -68,7 +68,7 @@ async function historyStatements(db: Db, input: HistoryInput, actor: Actor, guar
   const at = input.at ?? Date.now()
   const { workspaceId, type, subject = null, label = null, machineId = null } = input
   const [previous, usage] = await Promise.all([
-    definition.merge && subject
+    !seed && definition.merge && subject
       ? db.select({ id: history.id, actor: history.actor, v: history.v, data: history.data, bytes: history.bytes }).from(history)
           .where(and(eq(history.workspaceId, workspaceId), eq(history.subject, subject), eq(history.type, type),
             lte(history.at, at), gte(history.at, at - MERGE_WINDOW)))
@@ -81,22 +81,30 @@ async function historyStatements(db: Db, input: HistoryInput, actor: Actor, guar
   const merged = previous[0]
   const id = await historyId(at, seed)
   const next = merged && merged.actor === actor && merged.v === definition.v && definition.merge?.(merged.data, data)
-  let write: () => unknown, added: number, rows: number
+  const bytes = rowBytes({ id, type, actor, subject, label, machineId, data })
+  const insert = (key: SQL) => sql`INSERT OR IGNORE INTO ${history} (id, workspace_id, at, type, v, subject, label, actor, machine_id, data, bytes)
+    SELECT ${key}, ${workspaceId}, ${at}, ${type}, ${definition.v}, ${subject}, ${label}, ${actor}, ${machineId}, ${JSON.stringify(data)}, ${bytes}
+    WHERE ${guard}`
+  const usageChange = (values: SQL) => db.run(sql`INSERT INTO ${historyUsage} (workspace_id, bytes, rows)
+    ${values} ON CONFLICT (workspace_id) DO UPDATE SET bytes = bytes + excluded.bytes, rows = rows + excluded.rows`)
+
   if (merged && next) {
-    const bytes = rowBytes({ id, type, actor, subject, label, machineId, data: next })
-    write = () => db.run(sql`UPDATE ${history} SET id = ${id}, at = ${at}, label = ${label}, data = ${JSON.stringify(next)}, bytes = ${bytes}
-      WHERE id = ${merged.id} AND ${guard}`)
-    added = bytes - merged.bytes
-    rows = 0
-  } else {
-    added = rowBytes({ id, type, actor, subject, label, machineId, data })
-    rows = 1
-    write = () => db.run(sql`INSERT OR IGNORE INTO ${history} (id, workspace_id, at, type, v, subject, label, actor, machine_id, data, bytes)
-      SELECT ${id}, ${workspaceId}, ${at}, ${type}, ${definition.v}, ${subject}, ${label}, ${actor}, ${machineId}, ${JSON.stringify(data)}, ${added}
-      WHERE ${guard}`)
+    // Resolve the candidate inside the guarded statement. If another batch moved it,
+    // insert the unmerged event under its own ID instead of losing the change.
+    const fallbackId = await historyId(at)
+    const key = sql`coalesce((SELECT id FROM ${history} WHERE id = ${merged.id}), ${fallbackId})`
+    const mergedBytes = rowBytes({ id, type, actor, subject, label, machineId, data: next })
+    return [
+      () => db.run(sql`${insert(key)} ON CONFLICT(id) DO UPDATE SET
+        id = ${id}, at = excluded.at, label = excluded.label, data = ${JSON.stringify(next)}, bytes = ${mergedBytes}`),
+      () => usageChange(sql`SELECT workspace_id,
+        CASE WHEN id = ${id} THEN bytes - ${merged.bytes} ELSE bytes END,
+        CASE WHEN id = ${id} THEN 0 ELSE 1 END
+        FROM ${history} WHERE id IN (${id}, ${fallbackId})`),
+    ]
   }
-  const count = () => db.run(sql`INSERT INTO ${historyUsage} (workspace_id, bytes, rows) SELECT ${workspaceId}, ${added}, ${rows}
-    WHERE changes() > 0 ON CONFLICT (workspace_id) DO UPDATE SET bytes = bytes + excluded.bytes, rows = rows + excluded.rows`)
+  const write = () => db.run(insert(sql`${id}`))
+  const count = () => usageChange(sql`SELECT ${workspaceId}, ${bytes}, 1 WHERE changes() > 0`)
   return [write, count]
 }
 
