@@ -1,4 +1,6 @@
 import { parseThread } from "@everyplace/t3-threads/links"
+import { agentActor, HistoryFilter, historyPage } from "./history.ts"
+import { historyAreas } from "../../shared/history/types.ts"
 import { toJsonSchemaDefs, toStandardJsonSchema, type JsonSchema, type OverrideSchemaContext, type StandardJsonSchema } from "@valibot/to-json-schema"
 import { defineHandler, HTTPError } from "h3"
 import { createMcpHandler } from "@vite-hub/mcp/runtime"
@@ -89,6 +91,9 @@ const usageQueryInput = schemaFor(v.partial(UsageQuery, ["id"]))
 const workflowQueryInput = schemaFor(v.partial(WorkflowQuery, ["id"]))
 const myLimitationsInput = schemaFor(v.strictObject({ ...readParams.entries, ...FleetFilters.entries }))
 const actionsInput = schemaFor(v.strictObject({ ...readParams.entries, ...ActionLogFilters.entries }))
+// Teleproxy stays with its operators in the dashboard.
+const agentAreas = historyAreas.filter(area => area !== "teleproxy")
+const historyInput = schemaFor(v.strictObject({ ...readParams.entries, ...HistoryFilter.entries, area: v.optional(v.picklist(agentAreas)) }))
 const productQueryInput = schemaFor(ProductQuery)
 const workspaceLogoInput = schemaFor(v.strictObject({ ...WorkspaceParams.entries, logo: WorkspaceSettings.entries.logo }))
 const computerIconInput = schemaFor(v.strictObject({ ...MachineParams.entries, icon: DeviceIcon }))
@@ -230,6 +235,16 @@ export function agentMcp(db: Db, caller: McpToolCaller, productAdmins = "", buil
             return doctorReport(await getDoctorWorkspace(db, userId, workspaceId))
           },
         }),
+        tool("list_history", "Read the profile history", {
+          description: "Read what changed in a profile, newest first: library edits, skill releases, computers, access and tasks. Each event has its type, text, subject, label (the subject's name at the time), actor (owner, agent:<client>, machine:<id> or system) and time. Filter by area, type, subject such as item:<id>, machineId, actor, from and to (epoch ms) or q in the label. Pass next as before, with the same profile id, for older events.",
+          annotations: read, input: historyInput,
+          async handler({ id, ...filters }) {
+            const workspaceId = readWorkspace(id)
+            if (!workspaces.some(w => w.id === workspaceId)) throw new HTTPError({ status: 404, message: "Profile unavailable." })
+            const page = await historyPage(db, workspaceId, filters, ["teleproxy"])
+            return !id && page.next ? { ...page, id: workspaceId } : page
+          },
+        }),
         tool("get_usage", "Review shared usage", {
           description: "Read shared daily totals for a profile that allows connector usage access. Filter by machineId or UTC day (YYYY-MM-DD). Pass the same profile id on every page and nextPage as page. If you omitted id on the first page, use the returned id for subsequent pages.",
           annotations: read, input: usageQueryInput,
@@ -295,7 +310,7 @@ export function agentMcp(db: Db, caller: McpToolCaller, productAdmins = "", buil
                 if (!space) await ownWorkspace(db, userId, id)
                 throw new HTTPError({ status: 403, message: "Publish access required." })
               }
-              return requestDoctor(db, userId, id, undefined, true)
+              return requestDoctor(db, userId, id, undefined, true, agentActor(caller.clientName))
             },
           }),
           tool("get_skill_proposal_base", "Read the source for a proposal", {

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { viewPath } from "../../../shared/workspace-routes"
-import type { Item, Machine, WorkspaceDetail } from "../Workspace.vue"
+import type { Item, Machine, WorkspaceDetail } from "../../../shared/workspace"
 import { syncStatus } from "../../utils/computer"
 import ComputerDevice from "./ComputerDevice.vue"
 import SyncButton from "./SyncButton.vue"

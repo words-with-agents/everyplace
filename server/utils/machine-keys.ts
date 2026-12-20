@@ -5,7 +5,7 @@ import { apikey } from "../databases/default/auth.ts"
 import { everyplaceMachines } from "../databases/default/everyplace.ts"
 import { bearerToken } from "./tokens.ts"
 
-/** Matches the `ep_` token of a CLI, agent or skill key. */
+/** Matches the `ep_` token of a CLI, agent or skill key, and the longer token the release before the plugin made. */
 export const EP_TOKEN = /^Bearer (ep_[A-Za-z0-9-]+)$/i
 
 /**
@@ -42,7 +42,7 @@ export interface MachineKeys {
     configId?: KeyConfig; userId: string; organizationId?: string; name?: string; prefix?: string; metadata: object
   } }): Promise<{ id: string; key: string }>
   verifyApiKey(input: { body: { key: string; configId?: KeyConfig } }): Promise<{
-    valid: boolean; key: { configId: string; referenceId: string; metadata?: unknown } | null
+    valid: boolean; key: { id: string; configId: string; referenceId: string; metadata?: unknown } | null
   }>
 }
 
@@ -52,12 +52,12 @@ export const keysInWorkspace = (configId: KeyConfig, referenceId: string, worksp
   sql`json_extract(${apikey.metadata}, '$.workspaceId') = ${workspaceId}`,
 )
 
-/** Where the computer of `Authorization: Bearer lo_...` is in `loadout_machines`, for the caller's own query. */
+/** Where the computer of `Authorization: Bearer lo_...` is in `machines`, for the caller's own query. */
 export async function machineWhere(keys: MachineKeys, authorization: string | null | undefined): Promise<SQL> {
   const token = bearerToken(authorization, /^Bearer\s+(lo_[A-Za-z0-9_-]+)$/)
   if (!token) throw new HTTPError({ status: 401, message: "Pair this computer first." })
   const { valid, key } = await keys.verifyApiKey({ body: { key: token, configId: "default" } })
   const machineId = valid ? (key?.metadata as Partial<MachineKeyMetadata> | null)?.machineId : undefined
-  // A key that is revoked, expired or unknown matches no computer, so the caller says it was removed.
-  return eq(everyplaceMachines.id, machineId ?? "")
+  if (machineId && key) return and(eq(everyplaceMachines.id, machineId), eq(everyplaceMachines.keyId, key.id))!
+  return sql`0`
 }

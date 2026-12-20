@@ -45,6 +45,7 @@ try {
     { entry: "continuity.mjs", external: [] },
     { entry: "t3-threads.mjs", external: [] },
     { entry: "shared.mjs", external: ["yaml"] },
+    { entry: "codex-launch.mjs", external: [] },
     { entry: "gateway-data.mjs", external: [] },
     { entry: "models.mjs", external: ["./files.mjs", "skillrc/*", "fleethosts/*"] },
     { entry: "automation.mjs", external: ["./t3-threads.mjs"] },
@@ -70,6 +71,7 @@ try {
     return `${name}@${version}\n${license}\n${bundled}`
   })
   notices.push(readFileSync("packages/ai-context/NOTICE", "utf8"))
+  notices.push(readFileSync("packages/ai-harnesses/NOTICE", "utf8"))
   writeFileSync(join(stage, "src/THIRD-PARTY-LICENSES.txt"), notices.join("\n"))
 
   const cli = manifest("cli")

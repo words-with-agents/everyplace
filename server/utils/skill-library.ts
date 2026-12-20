@@ -1,5 +1,6 @@
 import { forReader, formatAuthor, type Action } from "whoacted"
 import { skillActions, type SkillWriter } from "./skill-authorship.ts"
+import { agentActor, OWNER, recordHistory } from "./history.ts"
 import { alias } from "drizzle-orm/sqlite-core"
 import { and, desc, eq, isNotNull, isNull, or, sql } from "drizzle-orm"
 import { HTTPError } from "h3"
@@ -290,7 +291,7 @@ function buildLibrary(db: Db, userId: string, workspaceId: string, person: { ema
         const { name, version, body, files, digest } = await releaseAt(original.id, input.version)
         const [updated] = await db.update(items).set({ name, version, body, files, digest, following: input.following, updatedAt: Date.now() })
           .where(and(eq(items.id, item.id), eq(items.grantId, item.grantId),
-            input.following ? sql`exists (select 1 from loadout_items where id = ${original.id} and version = ${version})` : undefined))
+            input.following ? sql`exists (select 1 from ${items} where id = ${original.id} and version = ${version})` : undefined))
           .returning({ id: items.id })
         if (!updated) throw stale()
         break
@@ -353,7 +354,7 @@ function buildLibrary(db: Db, userId: string, workspaceId: string, person: { ema
       if (input.action === "decline") {
         const [removed] = await db.delete(grants).where(and(eq(grants.id, input.invitationId),
           or(invitation(input.invitationId), and(isNotNull(grants.memberId), eq(grants.email, workspaceId))),
-          sql`not exists (select 1 from loadout_items where grant_id = ${input.invitationId} and workspace_id != ${workspaceId})`))
+          sql`not exists (select 1 from ${items} where grant_id = ${input.invitationId} and workspace_id != ${workspaceId})`))
           .returning({ id: grants.id })
         if (!removed) throw missing()
         return { ok: true }
@@ -368,7 +369,13 @@ function buildLibrary(db: Db, userId: string, workspaceId: string, person: { ema
       if (input.action === "browse") {
         return { skills: (await publicIndex(db)).map(({ name, version, description, digest }) => ({ name, version, description, digest })) }
       }
-      return await run(input)
+      const result = await run(input)
+      // A person's own library only: a shared library's workspace id is not a workspace.
+      if (personal && input.action !== "target") {
+        await recordHistory(db, { workspaceId, type: "skill.action", data: { action: input.action, ..."version" in input && typeof input.version === "number" && { version: input.version } },
+          subject: `item:${result.itemId}`, label: "name" in input ? input.name : undefined }, writer ? agentActor(writer.client, writer.agent) : OWNER)
+      }
+      return result
     } catch (error) {
       if (isUniqueViolation(error)) throw new HTTPError({ status: 409, message: "This skill name or invitation is already in use." })
       throw error

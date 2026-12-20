@@ -2,7 +2,7 @@
 import { useCopy } from "vite-hub/ui"
 import { chats, chatPrompt, claudeConnector } from "~~/shared/chat"
 import AgentAccessSelect from "./AgentAccessSelect.vue"
-import type { Item, WorkspaceDetail } from "../Workspace.vue"
+import type { Item, WorkspaceDetail } from "../../../shared/workspace"
 
 const props = defineProps<{ workspace: WorkspaceDetail; item?: Item }>()
 const emit = defineEmits<{ refresh: [] }>()

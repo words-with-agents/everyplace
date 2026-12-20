@@ -248,6 +248,13 @@ test("the plugin creates one owner and the shared library, also without a browse
   assert.deepEqual(await db.select({ name: everyplaceWorkspaces.name }).from(everyplaceWorkspaces).where(eq(everyplaceWorkspaces.id, org!.id)), [{ name: slug }])
 })
 
+test("the old worker can still create an organization with an owner after migration", async () => {
+  const db = testDb()
+  await db.insert(user).values({ id: "owner", name: "owner", email: "owner@example.org", emailVerified: true })
+  await db.insert(organization).values({ id: "org_old", name: slug, slug, createdAt: new Date(), metadata: JSON.stringify({ createdBy: "owner" }) })
+  assert.deepEqual(await db.select({ userId: member.userId, role: member.role }).from(member), [{ userId: "owner", role: "owner" }])
+})
+
 test("organizations made before the plugin keep working after the migration", async () => {
   const { db, migrate } = seededDb("20261219125430_organization_plugin")
   for (const id of ["owner", "guest"])

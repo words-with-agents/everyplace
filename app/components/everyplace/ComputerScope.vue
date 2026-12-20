@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { WorkspaceDetail } from "../Workspace.vue"
+import type { WorkspaceDetail } from "../../../shared/workspace"
 import ComputerDevice from "./ComputerDevice.vue"
 
 const props = defineProps<{ workspace: WorkspaceDetail }>()

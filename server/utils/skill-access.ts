@@ -15,12 +15,12 @@ const unauthorized = () => new HTTPError({ status: 401, message: "Use a valid sk
 type Token = { configId: string; referenceId: string; metadata: { workspaceId?: string; itemId?: string | null; itemIds?: string[] } }
 
 /** The API key of an `Authorization: Bearer ep_...` header: a CLI, skill or agent token. */
-async function verifiedToken(db: Db, keys: MachineKeys, authorization: string | null): Promise<Token> {
+async function verifiedToken(keys: MachineKeys, authorization: string | null): Promise<Token> {
   const token = bearerToken(authorization, EP_TOKEN)
   if (!token) throw unauthorized()
   const { valid, key } = await keys.verifyApiKey({ body: { key: token } })
-  if (valid && key) return { configId: key.configId, referenceId: key.referenceId, metadata: (key.metadata ?? {}) as Token["metadata"] }
-  throw unauthorized()
+  if (!valid || !key) throw unauthorized()
+  return { configId: key.configId, referenceId: key.referenceId, metadata: (key.metadata ?? {}) as Token["metadata"] }
 }
 
 /**
@@ -41,7 +41,7 @@ async function profileOwner(db: Db, token: Token, workspaceId?: string, itemId?:
 }
 
 export async function organizationCliUser(db: Db, keys: MachineKeys, authorization: string | null, workspaceId: string | undefined, input: OrganizationAction) {
-  const token = await verifiedToken(db, keys, authorization)
+  const token = await verifiedToken(keys, authorization)
   if (token.configId !== "cli") throw unauthorized()
   const person = await profileOwner(db, token, workspaceId)
   if (["cli-token", "revoke-cli", "agent-token", "revoke-agent"].includes(input.action))
@@ -69,7 +69,7 @@ async function agentSkill(db: Db, token: Token, ref: string | { slug: string; na
 
 export async function readAgentRelease(db: Db, keys: MachineKeys, authorization: string | null, ref: string | { slug: string; name: string }, version: number) {
   if (!ref || !Number.isSafeInteger(version) || version < 1) throw unauthorized()
-  return skillRelease(db, await agentSkill(db, await verifiedToken(db, keys, authorization), ref), version)
+  return skillRelease(db, await agentSkill(db, await verifiedToken(keys, authorization), ref), version)
 }
 
 async function personalToken(db: Db, token: Token) {
@@ -79,7 +79,7 @@ async function personalToken(db: Db, token: Token) {
 }
 
 export async function skillToken(db: Db, keys: MachineKeys, authorization: string | null) {
-  return personalToken(db, await verifiedToken(db, keys, authorization))
+  return personalToken(db, await verifiedToken(keys, authorization))
 }
 
 export async function authorizedSkillToken(db: Db, keys: MachineKeys, event: H3Event) {
@@ -106,7 +106,7 @@ export async function requestedRelease(db: Db, keys: MachineKeys, event: H3Event
   const itemId = getRouterParam(event, "itemId") ?? ""
   const version = Number(getRouterParam(event, "version"))
   if (!itemId || !Number.isSafeInteger(version) || version < 1) throw unauthorized()
-  const token = await verifiedToken(db, keys, event.req.headers.get("authorization"))
+  const token = await verifiedToken(keys, event.req.headers.get("authorization"))
   if (token.configId === "agent") return skillRelease(db, await agentSkill(db, token, itemId), version)
   const person = await personalToken(db, token)
   if (!isMember(person, useServerEnv(event))) throw unauthorized()

@@ -1,0 +1,212 @@
+import assert from "node:assert/strict"
+import { test } from "node:test"
+import * as v from "valibot"
+import { apikey } from "../server/databases/default/auth.ts"
+import { historyUsage } from "../server/databases/default/history.ts"
+import { deleteItem, removeMachine, initializeWorkspaces, saveItem, setPrimary } from "../server/utils/everyplace.ts"
+import { closedHour, deviceQuota, queueReset } from "../server/utils/teleproxy.ts"
+import { HISTORY_QUOTA, historyPage, HistoryQuery, recordHistory } from "../server/utils/history.ts"
+import { defineHistory, readHistory } from "../shared/history/types.ts"
+import { pairComputer, testDb } from "./helpers.ts"
+
+const skill = { kind: "skill" as const, name: "pdf-tools", body: "---\nname: pdf-tools\n---\nUse it." }
+const page = (db: ReturnType<typeof testDb>, id: string, filters: Record<string, unknown> = {}) =>
+  historyPage(db, id, v.parse(HistoryQuery, filters))
+
+async function workspace() {
+  const db = testDb()
+  const [space] = await initializeWorkspaces(db, "u1")
+  return { db, id: space!.id }
+}
+
+test("an item's history outlives the item, and edits within ten minutes become one row", async () => {
+  const { db, id } = await workspace()
+  const created = await saveItem(db, "u1", id, skill)
+  const once = await saveItem(db, "u1", id, { ...skill, id: created.id, version: 1, body: skill.body + "\nAgain." })
+  await saveItem(db, "u1", id, { ...skill, id: created.id, version: once.version, body: skill.body + "\nThird." })
+  await deleteItem(db, "u1", id, created.id)
+
+  const { entries, usage } = await page(db, id, { subject: `item:${created.id}` })
+  assert.deepEqual(entries.map(e => [e.type, e.text, e.label, e.actor]), [
+    ["item.deleted", "Removed skill", "pdf-tools", "owner"],
+    ["item.updated", "Edited skill v1 → v3 ×2", "pdf-tools", "owner"],
+    ["item.created", "Added skill", "pdf-tools", "owner"],
+  ])
+  assert.equal(usage.rows, 3)
+  assert.ok(usage.bytes > 0)
+})
+
+test("a write that changes nothing leaves no event", async () => {
+  const { db, id } = await workspace()
+  const created = await saveItem(db, "u1", id, skill)
+  await assert.rejects(saveItem(db, "u1", id, { ...skill, id: created.id, version: 7 }), (error: any) => error.status === 409)
+  await assert.rejects(deleteItem(db, "u1", id, "it_missing"), (error: any) => error.status === 404)
+  assert.deepEqual((await page(db, id)).entries.map(e => e.type), ["item.created"])
+})
+
+test("an agent's edit is its own row, by its client", async () => {
+  const { db, id } = await workspace()
+  const created = await saveItem(db, "u1", id, skill)
+  await saveItem(db, "u1", id, { ...skill, id: created.id, version: 1, body: skill.body + "\nAgent." }, { client: "claude-code", agent: {} }, true)
+  const { entries } = await page(db, id, { actor: "agent" })
+  assert.deepEqual(entries.map(e => [e.type, e.actor]), [["item.updated", "agent:claude-code"]])
+})
+
+test("bulk events stop at the quota while configuration changes keep recording", async () => {
+  const { db, id } = await workspace()
+  await db.insert(historyUsage).values({ workspaceId: id, bytes: HISTORY_QUOTA, rows: 1 })
+  await recordHistory(db, { workspaceId: id, type: "teleproxy.hourly", data: { hour: 1, ok: 3, failed: 0 }, subject: "account:a" }, "system")
+  await saveItem(db, "u1", id, skill)
+  assert.deepEqual((await page(db, id)).entries.map(e => e.type), ["item.created"])
+})
+
+test("recording the same seeded event twice keeps one row", async () => {
+  const { db, id } = await workspace()
+  const input = { workspaceId: id, type: "teleproxy.hourly" as const, data: { hour: 5, ok: 2, failed: 1 }, subject: "account:a", at: 5 * 3_600_000 }
+  await recordHistory(db, input, "system", "a:5")
+  await recordHistory(db, input, "system", "a:5")
+  const { entries, usage } = await page(db, id)
+  assert.deepEqual(entries.map(e => e.text), ["3 requests, 1 failed in the hour"])
+  assert.equal(usage.rows, 1)
+})
+
+test("old rows upgrade on read, and rows this build can't read come back raw", () => {
+  const row = { id: "01", at: 1, type: "demo", v: 1, subject: null, label: null, actor: "owner", machineId: null, data: { n: 2 } }
+  const types = {
+    demo: defineHistory({
+      v: 2, area: "config", schema: v.object({ count: v.number() }), text: d => `count ${d.count}`,
+      upgrade: (data: any) => ({ count: data.n }),
+    }),
+  }
+  assert.deepEqual([readHistory(row, types).v, readHistory(row, types).text], [2, "count 2"])
+  assert.deepEqual(readHistory({ ...row, v: 3 }, types).data, { type: "demo", v: 3, data: { n: 2 } })
+  assert.equal(readHistory({ ...row, type: "gone" }, types).type, "$unknown")
+  assert.equal(readHistory({ ...row, data: "broken" }, types).type, "$unknown")
+})
+
+// Routes that change something leave a history event, or say here why they don't.
+const unrecorded: Record<string, string> = {
+  "api/console-link.post.ts": "links the account, not a workspace",
+  "api/feedback.post.ts": "sends feedback",
+  "api/telemetry.post.ts": "counts anonymous usage",
+  "api/organizations/index.post.ts": "creates an organization, not a workspace change",
+  "api/workspaces/[id]/organizations.post.ts": "acts on an organization",
+  "api/workspaces/initialize.post.ts": "creates the first workspaces",
+  "api/workspaces/[id]/inventory.post.ts": "a computer's scan of its connections",
+  "api/workspaces/[id]/items/[itemId]/github.post.ts": "checks a GitHub source without saving",
+  "api/hooks/[id]/[token].post.ts": "a webhook delivery, listed with its webhook",
+  "api/teleproxy/v1/actions-token/[id].post.ts": "exchanges a GitHub Actions token",
+  "api/device/actions.post.ts": "computer actions, moved into history with sessions",
+  "api/device/bundle-ticket.post.ts": "issues a short-lived proof for a bundle transfer without changing the profile",
+  "api/device/bundle-peer.post.ts": "checks another computer's bundle",
+  "api/device/hooks.post.ts": "webhook deliveries, listed with their webhook",
+  "api/device/jobs.post.ts": "a computer's job report",
+  "api/device/limitations.post.ts": "a computer's MCP limitation report",
+  "api/device/sync.post.ts": "a computer's sync poll",
+  "api/device/tailscale.post.ts": "a computer's Tailscale peers",
+  "api/device/usage.post.ts": "a computer's usage counts",
+  "api/device/workflows.post.ts": "a computer's workflow summary",
+}
+
+test("every route that changes a workspace records history or is listed as not recording", async () => {
+  const { readdirSync, readFileSync } = await import("node:fs")
+  const root = new URL("../server/", import.meta.url)
+  const read = (path: string) => readFileSync(new URL(path, root), "utf8")
+  const files = (dir: string): string[] => readdirSync(new URL(dir, root), { withFileTypes: true })
+    .flatMap(entry => entry.isDirectory() ? files(`${dir}${entry.name}/`) : [`${dir}${entry.name}`])
+  // A helper records when its body calls withHistory or recordHistory, or calls a helper that does.
+  const bodies = files("utils/").filter(f => f.endsWith(".ts")).flatMap(f => read(f).split(/\n(?=(?:export )?(?:async )?function )/))
+    .map(body => ({ name: body.match(/^(?:export )?(?:async )?function (\w+)/)?.[1], body })).filter(f => f.name)
+  const recording = new Set(["withHistory", "recordHistory"])
+  for (let size = 0; size !== recording.size;) {
+    size = recording.size
+    for (const { name, body } of bodies) if ([...recording].some(r => body.includes(`${r}(`))) recording.add(name!)
+  }
+  const routes = files("api/").filter(f => /\.(post|patch|put|delete)\.ts$/.test(f))
+  const silent = routes.filter(route => !unrecorded[route] && ![...recording].some(name => read(route).includes(`${name}(`)))
+  assert.deepEqual(silent, [])
+  assert.deepEqual(Object.keys(unrecorded).filter(route => !routes.includes(route)), [])
+})
+
+test("the hour that just closed comes from ten-minute windows that run back from now", () => {
+  const at = Date.parse("2026-12-19T10:23:00Z")
+  const clock = (minute: number) => `${String(Math.floor(minute / 60) % 24).padStart(2, "0")}:${String(minute % 60).padStart(2, "0")}`
+  // Twenty windows on a computer one hour ahead of UTC, the last one 11:20-11:30 local.
+  const windows = (offset = 60) => Array.from({ length: 20 }, (_, i) => {
+    const start = 10 * 60 + 20 + offset - (19 - i) * 10
+    return { time: `${clock(start)}-${clock(start + 10)}`, success: 2, failed: i % 2 }
+  })
+  assert.deepEqual(closedHour(windows(), at), { hour: Math.floor(at / 3_600_000) - 1, ok: 12, failed: 3 })
+  assert.equal(closedHour(windows(30), at), null)
+  assert.equal(closedHour(windows().filter((_, i) => i !== 10), at), null)
+  assert.equal(closedHour(windows().map(row => ({ ...row, success: 0, failed: 0 })), at), null)
+})
+
+test("a primary's report records account changes, and resets record who asked and how it ended", async () => {
+  const { db, id } = await workspace()
+  const { machineId } = await pairComputer(db, "u1", id, "Server")
+  await setPrimary(db, "u1", id, machineId, null)
+  const account = {
+    id: "a".repeat(32), name: "Studio", provider: "codex" as const, state: "ready" as const, checkedAt: Date.now(),
+    session: null, week: null, models: [], plan: null, credits: 1, eligible: true, activity: [],
+  }
+  const snapshot = crypto.randomUUID()
+  await deviceQuota(db, machineId, { action: "report", snapshot, accounts: [account] })
+  const reset = await queueReset(db, "u1", id, "u1", { snapshot, account: account.id })
+  await deviceQuota(db, machineId, { action: "claim", snapshot })
+  await deviceQuota(db, machineId, { action: "finish", request: reset.id, report: null, outcome: "not_applied" })
+  await deviceQuota(db, machineId, { action: "report", snapshot: crypto.randomUUID(), accounts: [{ ...account, state: "paused" }] })
+  const { entries } = await page(db, id, { area: "teleproxy" })
+  // Events within one millisecond have no order between them.
+  assert.deepEqual(entries.map(e => `${e.text} by ${e.actor.split(":")[0]}`).toSorted(), [
+    "Added, ready by machine",
+    "Asked for a quota reset by owner",
+    "Quota reset not applied by machine",
+    "ready → paused by machine",
+  ])
+  // Agents and people without Teleproxy access never see these.
+  assert.equal((await historyPage(db, id, v.parse(HistoryQuery, {}), ["teleproxy"])).entries.filter(e => e.area === "teleproxy").length, 0)
+})
+
+test("pairing and removal record their actors and revoke the machine key", async () => {
+  const { db, id } = await workspace()
+  const { machineId } = await pairComputer(db, "u1", id, "Server")
+  assert.equal((await db.select().from(apikey)).length, 1)
+  await removeMachine(db, "u1", id, machineId)
+  assert.deepEqual(await db.select().from(apikey), [])
+  const { entries } = await page(db, id, { area: "computers" })
+  assert.deepEqual(entries.map(e => `${e.type} by ${e.actor}`).sort(), [
+    `machine.paired by machine:${machineId}`,
+    "machine.removed by owner",
+    "pairing.created by owner",
+  ])
+})
+
+function edit(workspaceId: string, subject: string, from: number, at: number) {
+  return { workspaceId, subject, at, type: "item.updated" as const, data: { kind: "skill" as const, from, to: from + 1 } }
+}
+
+test("edits never merge across another writer or a version gap", async () => {
+  const { db, id } = await workspace()
+  await recordHistory(db, edit(id, "item:a", 1, 100), "owner")
+  await recordHistory(db, edit(id, "item:a", 2, 200), "agent:client")
+  await recordHistory(db, edit(id, "item:a", 3, 300), "owner")
+  await recordHistory(db, edit(id, "item:a", 5, 400), "owner")
+  assert.deepEqual((await page(db, id)).entries.map(e => [e.actor, e.text]), [
+    ["owner", "Edited skill v5 → v6"],
+    ["owner", "Edited skill v3 → v4"],
+    ["agent:client", "Edited skill v2 → v3"],
+    ["owner", "Edited skill v1 → v2"],
+  ])
+})
+
+test("a merged edit moves ahead of intervening subjects across pages", async () => {
+  const { db, id } = await workspace()
+  await recordHistory(db, edit(id, "item:a", 1, 100), "owner")
+  await recordHistory(db, edit(id, "item:b", 1, 200), "owner")
+  await recordHistory(db, edit(id, "item:a", 2, 300), "owner")
+  const first = await page(db, id, { limit: "1" })
+  const second = await page(db, id, { limit: "1", before: first.next })
+  assert.deepEqual([...first.entries, ...second.entries].map(e => [e.subject, e.at]), [["item:a", 300], ["item:b", 200]])
+  assert.equal(second.next, null)
+})

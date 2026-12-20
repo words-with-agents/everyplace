@@ -38,7 +38,7 @@ test("the package and both help screens advertise everyplace, including skills",
   assert.match(commands, /everyplace skills --help/)
   assert.match(commands, /everyplace teleproxy login/)
   assert.match(skills, /everyplace skills <command>/)
-  assert.doesNotMatch(commands + skills, /loadout/i)
+  assert.doesNotMatch(commands + skills, /load[o]ut/i)
 })
 
 test("writes skills and links them into each agent folder, never over an existing one", (t) => {
@@ -715,4 +715,33 @@ test("routing follows changes to symlinked agent settings", async t => {
   assert.equal(route(), "default")
   writeFileSync(target, JSON.stringify({ env: { ANTHROPIC_BASE_URL: "http://localhost:8318" } }))
   assert.equal(route(), "teleproxy")
+})
+
+test("account retry refreshes setup without replacing shared agent files", async t => {
+  const { home } = temp(t)
+  const env = { EVERYPLACE_TEST_HOME: home, TELEPROXY_POOL_DIR: join(home, "pool") }
+  const where = paths(env)
+  mkdirSync(where.data, { recursive: true })
+  writeFileSync(where.config, JSON.stringify({ server: "https://example.test", token: "token", workspaceId: "ws_test", machineId: "mc_test" }))
+  const account = join(env.TELEPROXY_POOL_DIR, "claude", "studio")
+  mkdirSync(account, { recursive: true, mode: 0o700 })
+  writeFileSync(join(account, "launch.mjs"), "")
+  const reports: Record<string, unknown>[] = []
+  let attempts = 0
+  t.mock.method(globalThis, "fetch", async (url: URL, init: RequestInit) => {
+    if (String(url).endsWith("/account-selection")) {
+      attempts++
+      return Response.json({ message: "unknown account" }, { status: 422 })
+    }
+    reports.push(JSON.parse(String(init.body)))
+    return Response.json({ revision: 1, items: reports.length === 1 ? [] : null })
+  })
+  await assert.rejects(main(["accounts", "use", "claude", "studio"], { env, log() {} }), /unknown account/)
+  assert.equal(attempts, 2)
+  assert.equal(reports.length, 2)
+  for (const report of reports) {
+    assert.ok(report.setup)
+    assert.equal("agentFiles" in report, false)
+  }
+  assert.equal(existsSync(join(where.data, "agent-files-sent")), false)
 })

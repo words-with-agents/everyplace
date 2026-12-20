@@ -1,13 +1,13 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { sql } from "drizzle-orm"
 import { defaultKeyHasher } from "@better-auth/api-key"
 import type { OrganizationList, OrganizationMembers } from "../shared/organizations.ts"
 import { apikey, organization, user } from "../server/databases/default/auth.ts"
+import { sql } from "drizzle-orm"
+import { machineFromToken } from "../server/utils/everyplace.ts"
 import { createOrganization, organizationRequest } from "../server/utils/organizations.ts"
 import { organizationCliUser, readAgentRelease, skillToken } from "../server/utils/skill-access.ts"
 import { skillLibrary, skillTokenRequest } from "../server/utils/skill-library.ts"
-import { machineFromToken } from "../server/utils/everyplace.ts"
 import { sha256 } from "../server/utils/tokens.ts"
 import { privateWorkspaces, seededDb, testAuth, testDb, testKeys } from "./helpers.ts"
 
@@ -78,7 +78,7 @@ test("a disabled or expired token key gets 401, and revoking reaches only its ow
 })
 
 test("tokens the old release minted after the first migration move into the api-key plugin and its tables go", async () => {
-  const { db, migrate } = seededDb("20261219160000_drop_old_token_stores")
+  const { db, migrate } = seededDb("20261220110000_drop_old_token_stores")
   const keys = testKeys(db)
   const { run, profile, orgItem, personalItem, orgId } = await owner(db)
   const [cli, agent, skill, machine] = [legacy(), legacy(), legacy(), "lo_" + crypto.randomUUID().replaceAll("-", "")]
@@ -86,7 +86,7 @@ test("tokens the old release minted after the first migration move into the api-
   await db.run(sql`insert into organization_tokens (id, workspace_id, name, token_hash, created_at) values ('ot_cli', ${profile}, 'CLI', ${await hash(cli)}, 1)`)
   await db.run(sql`insert into organization_tokens (id, workspace_id, name, item_ids, token_hash, created_at) values ('ot_agent', ${orgId}, 'Bot', ${JSON.stringify([orgItem])}, ${await hash(agent)}, 2)`)
   await db.run(sql`insert into skill_tokens (id, workspace_id, item_id, token_hash, created_at) values ('st_skill', ${profile}, ${personalItem}, ${await hash(skill)}, 3)`)
-  await db.run(sql`insert into loadout_machines (id, workspace_id, name, token_hash, last_seen, created_at) values ('mc_late', ${profile}, 'Late', ${await hash(machine)}, 0, 4)`)
+  await db.run(sql`insert into machines (id, workspace_id, name, token_hash, last_seen, created_at) values ('mc_late', ${profile}, 'Late', ${await hash(machine)}, 0, 4)`)
   migrate()
   assert.deepEqual(await db.all(sql`select name from sqlite_master where name in ('organization_tokens', 'skill_tokens')`), [])
   assert.equal((await organizationCliUser(db, keys, "Bearer " + cli, profile, list)).userId, "owner")
