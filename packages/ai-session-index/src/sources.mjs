@@ -110,7 +110,8 @@ function transcript(home, source, path, stat, projects, record, search) {
     const call = claude ? Array.isArray(content) && content.some(block => block?.type === "tool_use" || block?.type === "tool_result")
       : row.type === "response_item" && p.type === "function_call" || CODEX_CALL_EVENTS.has(event?.type)
     if (call) currentTurn().records.push(row)
-  }, { strict: true, returnCursor: false })
+  }, { strict: true, returnCursor: false, skipMissing: search })
+  if (!cursor) return false
   flush()
   if (!search && cursor.offset !== stat.size) throw new Error("A workflow transcript is incomplete. Retry after it finishes writing.")
 }
@@ -122,9 +123,9 @@ export function scanTranscripts(home, source, projects, visit, archived, { searc
   const archive = join(codexHome, "archived_sessions")
   if (!claude && (archived || existsSync(archive))) roots.push(archive)
   for (const root of roots) {
-    if (search && !existsSync(root)) continue
-    for (const path of walk(root, claude ? /\.jsonl$/ : /^rollout-.*\.jsonl$/, 8, true)) {
-      const stat = statSync(path)
+    for (const path of walk(root, claude ? /\.jsonl$/ : /^rollout-.*\.jsonl$/, 8, true, search)) {
+      const stat = statSync(path, { throwIfNoEntry: !search })
+      if (!stat) continue
       visit(path, [stat.ino, stat.size, stat.mtimeMs, ...(search ? [stat.ctimeMs] : [])], record => transcript(home, source, path, stat, projects, record, search))
     }
   }

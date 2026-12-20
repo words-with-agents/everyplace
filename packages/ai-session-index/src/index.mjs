@@ -50,12 +50,11 @@ function refresh(db, project, home, env) {
   let skipped = 0
   const visit = source => (path, revision, read) => {
     const id = hash(source === "t3" ? [source, resolve(dir), environmentId, path] : [source, path])
-    seen.run(id)
     const next = hash(revision)
-    if (stamp.get(id)?.stamp === next) return
+    if (stamp.get(id)?.stamp === next) return seen.run(id)
     replace.run(id, next)
     try {
-      read(({ session, runId, eventId, at, actor, prompt, steps }) => {
+      const found = read(({ session, runId, eventId, at, actor, prompt, steps }) => {
         if (actor || !Number.isFinite(at) || typeof prompt !== "string" || !prompt.trim()) return
         if (source !== "t3" && managed(session)) return
         const tools = steps.slice(0, SEARCH_TOOL_LIMIT).map(({ server, tool, status }) => ({ server, tool, status }))
@@ -63,11 +62,12 @@ function refresh(db, project, home, env) {
         const row = insert.run(id, source, session, turn, eventId, at, JSON.stringify(tools))
         index.run(row.lastInsertRowid, prompt)
       })
+      // A file moved between stat and open must not leave a stamp or its old prompts.
+      if (found !== false) seen.run(id)
     } catch (error) {
       // A damaged JSONL file must neither expose its previous contents nor
       // block searches of unrelated sessions. Retry it on the next scan.
       if (source === "t3" || (!(error instanceof SyntaxError) && error?.code !== "ERR_TRANSCRIPT_LINE_TOO_LARGE")) throw error
-      db.prepare("DELETE FROM inputs WHERE id = ?").run(id)
       skipped++
     }
   }
