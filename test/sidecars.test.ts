@@ -780,3 +780,36 @@ test("steady-state apply skips rewriting an identical manifest and preserves sid
   assert.equal(after.mtimeMs, before.mtimeMs)
   assert.equal(checkInstallation(store), 0)
 })
+
+test("cached ancestor checks still reject leaf symlinks and detect same-size and different-size edits", t => {
+  const { root, home, from, store, dir } = setup(t)
+  importSidecars({ from, dir, home, store })
+  const alpha = { ...skill("alpha body"), id: "alpha", name: "alpha" }
+  const beta = { ...skill("beta body!"), id: "beta", name: "beta" }
+  const gamma = { ...skill("gamma body"), id: "gamma", name: "gamma" }
+  const items = [skill(), alpha, beta, gamma]
+  assert.deepEqual(apply({ items, store, home, sidecars: dir }).conflicts, [])
+
+  // Replace beta's leaf SKILL.md with a symlink while alpha already cached `skills/`.
+  const target = join(root, "outside.md")
+  writeFileSync(target, "outside")
+  rmSync(join(store, "skills/beta/SKILL.md"))
+  symlinkSync(target, join(store, "skills/beta/SKILL.md"))
+  // Replace a sidecar attachment leaf with a symlink while sibling attachments cached parent dirs.
+  const logo = join(dir, "pdf/assets/logo.png")
+  rmSync(logo)
+  symlinkSync(target, logo)
+  // Same-size edit on alpha and different-size edit on gamma must both be kept, not overwritten.
+  writeFileSync(join(store, "skills/alpha/SKILL.md"), "ALPHA BODY")
+  writeFileSync(join(store, "skills/gamma/SKILL.md"), "short")
+
+  const report = apply({ items: [skill(), { ...alpha, body: "alpha v2!!" }, beta, { ...gamma, body: "gamma v2" }], store, home, sidecars: dir })
+  assert.equal(report.conflicts.length, 1)
+  assert.match(report.conflicts[0], /kept copy of assets\/logo\.png changed/)
+  assert.ok(report.kept.includes(join(store, "skills/beta/SKILL.md")))
+  assert.ok(report.kept.includes(join(store, "skills/alpha/SKILL.md")))
+  assert.ok(report.kept.includes(join(store, "skills/gamma/SKILL.md")))
+  assert.equal(readFileSync(target, "utf8"), "outside")
+  assert.equal(readFileSync(join(store, "skills/alpha/SKILL.md"), "utf8"), "ALPHA BODY")
+  assert.equal(readFileSync(join(store, "skills/gamma/SKILL.md"), "utf8"), "short")
+})

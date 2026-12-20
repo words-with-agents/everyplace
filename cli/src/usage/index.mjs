@@ -64,6 +64,7 @@ async function collectWith({ home, data, now = Date.now() }, onDb) {
     batch = []
   }
 
+  const projectCache = new Map()
   const sessionIds = new Map()
   const sessionHash = (source, session) => {
     const key = `${source}\0${session}`
@@ -142,8 +143,8 @@ async function collectWith({ home, data, now = Date.now() }, onDb) {
           if (!o || typeof o !== "object") return
           const copied = attribute && !attribute(o, line, ctx)
           if (legacy && (copied || (codex && (o.type === "session_meta" || o.type === "turn_context"))))
-            source.parse(o, legacy, discardCopy)
-          if (!copied) source.parse(o, ctx, emit)
+            source.parse(o, legacy, discardCopy, projectCache)
+          if (!copied) source.parse(o, ctx, emit, projectCache)
         }, { skipMissing: true })
         if (!next) continue
         for (const [sid, record] of sessions) {

@@ -433,3 +433,67 @@ test("serve refuses a machine key that others can read or that is a symlink", as
   symlinkSync(`${key}.real`, key)
   await assert.rejects(start(), /not a symlink/)
 })
+
+test("parallel recentFiles, heads and lookUp preserve deterministic order and reuse tool file lists", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-link-parallel-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const { env, where, project, claude, claudeLine } = fixtures(root)
+  const now = Date.now()
+  utimesSync(claude, new Date(now - DAY), new Date(now - DAY))
+  const ids = []
+  for (let n = 0; n < 30; n++) {
+    const id = `0199abcd-5555-4444-8444-${String(n).padStart(12, "0")}`
+    ids.push(id)
+    const file = join(project, `${id}.jsonl`)
+    writeFileSync(file, claudeLine(`u${n}`, null, 0, "user", `Session prompt ${n}`).replace(CLAUDE_ID, id))
+    const mtime = new Date(now - (30 - n) * 60_000)
+    utimesSync(file, mtime, mtime)
+  }
+  const base = sessionSources(env, where)
+  let inFlight = 0
+  let maxConcurrent = 0
+  let claudeFileCalls = 0
+  const wrap = (source, trackClaude = false) => ({
+    files: async () => {
+      if (trackClaude) claudeFileCalls++
+      inFlight++
+      maxConcurrent = Math.max(maxConcurrent, inFlight)
+      await new Promise(resolve => setTimeout(resolve, 15))
+      try {
+        return await source.files()
+      } finally {
+        inFlight--
+      }
+    },
+  })
+  const sessions = createSessions({
+    sources: { claude: wrap(base.claude, true), codex: wrap(base.codex), antigravity: wrap(base.antigravity) },
+    events: createEventLog(),
+    recorder: createSpanRecorder({ sink() {} }),
+    logger: quiet,
+    t3Dir: join(where.home, ".t3"),
+    sendable: () => null,
+    perTool: 20,
+  })
+  t.after(() => sessions.close())
+
+  const listed = (await sessions.list({ limit: 50 })).sessions.filter(s => s.tool === "claude")
+  assert.ok(maxConcurrent >= 2, `expected concurrent source.files(), saw max ${maxConcurrent}`)
+  assert.equal(listed.length, 20)
+  // Newest 20 sessions (n = 29 down to 10) in descending lastActivity order with matching titles.
+  assert.deepEqual(listed.map(s => [s.id, s.title]), ids.slice(-20).reverse().map((id, i) => [`claude:${id}`, `Session prompt ${29 - i}`]))
+
+  // Looking up 6 older sessions not in the top 20 preserves exact requested order and scans claude.files() once.
+  claudeFileCalls = 0
+  const requested = [ids[2], ids[0], ids[5], "claude:missing", ids[1], ids[4]].map(id => id.includes(":") ? id : `claude:${id}`)
+  const lookedUp = (await sessions.list({ ids: requested })).sessions
+  assert.equal(claudeFileCalls, 1)
+  assert.deepEqual(lookedUp.map(s => [s.id, s.title]), [
+    [`claude:${ids[2]}`, "Session prompt 2"],
+    [`claude:${ids[0]}`, "Session prompt 0"],
+    [`claude:${ids[5]}`, "Session prompt 5"],
+    [`claude:${ids[1]}`, "Session prompt 1"],
+    [`claude:${ids[4]}`, "Session prompt 4"],
+  ])
+  await assert.rejects(sessions.list({ ids: [`claude:${ids[0]}`, "bad-id"] }), { code: "invalid_request" })
+})

@@ -48,22 +48,42 @@ export function manifestFile(store) {
 export const hash = (text) => createHash("sha256").update(text).digest("hex")
 export const pairingKey = config => hash(JSON.stringify([config.server, config.workspaceId, config.machineId, config.token]))
 export const workflowFolder = (where, config) => join(where.data, "workflows", config ? pairingKey(config) : "local")
-export const lexists = (path) => {
+export const safeLstat = (path) => {
   try {
-    lstatSync(path)
-    return true
+    return lstatSync(path, { throwIfNoEntry: false })
   } catch {
-    return false
+    return undefined
   }
 }
 
-export function regularFile(store, rel) {
+export const lexists = (path) => safeLstat(path) !== undefined
+
+export function inspectPath(root, rel, dirCache) {
+  const parts = rel.split("/")
+  const leaf = parts.pop()
+  let at = root
+  for (const part of parts) {
+    at = join(at, part)
+    if (dirCache?.has(at)) continue
+    const stat = lstatSync(at, { throwIfNoEntry: false })
+    if (!stat) return { linked: false, stat: undefined }
+    if (stat.isSymbolicLink()) return { linked: true, stat: undefined }
+    if (stat.isDirectory()) dirCache?.add(at)
+  }
+  const stat = lstatSync(join(at, leaf), { throwIfNoEntry: false })
+  if (stat?.isSymbolicLink()) return { linked: true, stat: undefined }
+  return { linked: false, stat }
+}
+
+export function regularFile(store, rel, dirCache) {
   let path = store
   const parts = rel.split("/")
   const file = parts.pop()
   for (const part of parts) {
     path = join(path, part)
+    if (dirCache?.has(path)) continue
     if (!lstatSync(path, { throwIfNoEntry: false })?.isDirectory()) return false
+    dirCache?.add(path)
   }
   return lstatSync(join(path, file), { throwIfNoEntry: false })?.isFile()
 }
