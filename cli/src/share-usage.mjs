@@ -16,7 +16,13 @@ function pick({ kind, name, server, calls, errors, timed, durationMs, source, to
   return kind === "model" ? { ...row, source, tokens: Object.fromEntries(TOKENS.map(field => [field, tokens[field]])) } : row
 }
 
-function add(into, row) {
+function merge(rows, row) {
+  const key = rowKey(row)
+  const into = rows.get(key)
+  if (!into) {
+    rows.set(key, row)
+    return
+  }
   for (const field of ["calls", "errors", "timed", "durationMs"]) into[field] += row[field]
   if (row.tokens) for (const field of TOKENS) into.tokens[field] += row.tokens[field]
 }
@@ -24,24 +30,21 @@ function add(into, row) {
 // Keeps sessions and the busiest rows; the rest of each kind becomes one "Other" row.
 function bound(rows) {
   const merged = new Map()
-  for (const row of rows.map(pick)) {
-    const known = merged.get(rowKey(row))
-    if (known) add(known, row)
-    else merged.set(rowKey(row), row)
+  for (const row of rows) merge(merged, pick(row))
+  if (merged.size <= MAX_ROWS) return merged
+  const kept = new Map()
+  const rest = []
+  for (const entry of merged) {
+    const [key, row] = entry
+    if (row.kind === "session" || row.kind === "model") kept.set(key, row)
+    else rest.push(entry)
   }
-  const all = [...merged.values()]
-  if (all.length <= MAX_ROWS) return all
-  const sessions = all.filter((row) => row.kind === "session" || row.kind === "model")
-  const rest = all.filter((row) => row.kind !== "session" && row.kind !== "model").sort((a, b) => b.calls - a.calls || rowKey(a).localeCompare(rowKey(b)))
-  const room = MAX_ROWS - sessions.length - KINDS.length
-  const kept = new Map([...sessions, ...rest.slice(0, room)].map((row) => [rowKey(row), row]))
-  for (const row of rest.slice(room)) {
-    const other = { kind: row.kind, name: "Other", server: row.kind === "mcp" ? "Other" : "", calls: 0, errors: 0, timed: 0, durationMs: 0 }
-    const target = kept.get(rowKey(other)) ?? other
-    add(target, row)
-    kept.set(rowKey(target), target)
-  }
-  return [...kept.values()]
+  rest.sort(([keyA, a], [keyB, b]) => b.calls - a.calls || keyA.localeCompare(keyB))
+  const room = MAX_ROWS - kept.size - KINDS.length
+  for (const [key, row] of rest.slice(0, room)) kept.set(key, row)
+  for (const [, row] of rest.slice(room))
+    merge(kept, { ...row, name: "Other", server: row.kind === "mcp" ? "Other" : "" })
+  return kept
 }
 
 function load(file) {
@@ -72,7 +75,7 @@ export async function shareUsage(data, machineId, summary, send, updatedAt = Dat
   const sent = Object.fromEntries(Object.entries(previous).filter(([day]) => day >= first && !days.has(day)))
   const pending = []
   for (const day of [...days.keys()].sort()) {
-    const rows = bound(days.get(day)).sort((a, b) => rowKey(a).localeCompare(rowKey(b)))
+    const rows = [...bound(days.get(day))].sort(([a], [b]) => a.localeCompare(b)).map(([, row]) => row)
     const hash = createHmac("sha256", cache.salt).update(JSON.stringify(rows)).digest("hex")
     if (previous[day] === hash) {
       sent[day] = hash
