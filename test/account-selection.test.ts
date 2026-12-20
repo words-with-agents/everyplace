@@ -150,6 +150,9 @@ test("Codex shadow-home login, selection, setup reporting, and logout preserve C
       codexLogin,
     })
 
+    writeFileSync(join(pool, "codex-taken.json"), "{}")
+    await assert.rejects(run("login", "codex", "taken"), /Teleproxy already has a Codex account named taken/)
+    assert.equal(existsSync(join(pool, "codex", "taken")), false)
     await run("login", "codex", "work")
     assert.match(log.at(-1)!, /Everyplace Codex launcher: .*codex\/launch\.mjs/)
     assert.equal(realpathSync(join(pool, "codex", "work", "config.toml")), realpathSync(join(home, ".codex", "config.toml")))
