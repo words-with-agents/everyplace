@@ -4,11 +4,11 @@ import { safeParse } from "valibot"
 import { directLimitations, everyplaceLimitations } from "../server/databases/default/everyplace.ts"
 import { setAgentAccess } from "../server/utils/agent-library.ts"
 import { LimitationBody } from "../server/utils/everyplace-schemas.ts"
-import { claimPairing, createPairing, removeMachine, restrictToSkills } from "../server/utils/everyplace.ts"
+import { removeMachine, restrictToSkills } from "../server/utils/everyplace.ts"
 import { saveWorkflows } from "../server/utils/workflows.ts"
 import { clearLimitations, contributeLimitations, productLimitations, reportLimitation, saveLimitations, workspaceLimitations } from "../server/utils/limitations.ts"
 import { setAgentUsageAccess } from "../server/utils/usage.ts"
-import { privateWorkspaces, testDb } from "./helpers.ts"
+import { privateWorkspaces, testDb, pairComputer } from "./helpers.ts"
 
 const now = Date.parse("2026-12-10T12:00Z")
 const report = { feedback_type: "issue", tool_name: "drop.publish", summary: "Cannot preview", task_completed: false } as const
@@ -60,7 +60,7 @@ test("machine summaries mix with direct reports and observed workflows without l
   const db = testDb()
   const [first, second] = await privateWorkspaces(db, "owner")
   const id = first!.id
-  const pair = async (workspace: string) => (await claimPairing(db, (await createPairing(db, "owner", workspace)).code, "Laptop")).machineId
+  const pair = async (workspace: string) => (await pairComputer(db, "owner", workspace, "Laptop")).machineId
   const machine = await pair(id)
   const other = await pair(second!.id)
   const send = (body: Parameters<typeof saveLimitations>[2]) => saveLimitations(db, machine, body, now)
@@ -108,7 +108,7 @@ test("product admins receive only counts the owner contributed, with withdrawal 
     await reportLimitation(db, user, id, { ...report, tool_name: "everyplace.call" }, now)
     await reportLimitation(db, user, id, { ...report, tool_name: tool }, now - 8 * 86_400_000)
   }
-  const machine = await claimPairing(db, (await createPairing(db, "first", first)).code, "Laptop")
+  const machine = await pairComputer(db, "first", first, "Laptop")
   await saveLimitations(db, machine.machineId, snapshot(now, [{ ...row, server: "everyplace", tool: "search" }]), now)
   assert.deepEqual((await read()).rows, [])
   await assert.rejects(share("first", second, true), { status: 404 })

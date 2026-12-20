@@ -386,6 +386,32 @@ test("selectClaudeAsync revalidates handoff target after awaiting transcript loo
   }
 })
 
+test("new sessions drain the account that expires first, but not past the reserve", t => {
+  const { dir, root } = claudeFixture(t, ["alpha", "beta"])
+  const now = Date.now()
+  const quota = (name: string, left: number, days: number, checked: number) =>
+    replaceFile(join(root, name, "everyplace-quota.json"), JSON.stringify({ checked, week: { left, renews: now + days * 86_400_000 } }), 0o600)
+  quota("alpha", 4, 1, now - 1000)
+  quota("beta", 80, 5, now - 1000)
+  const router = new Router()
+  const pick = (input = {}) => selectClaude(dir, router, { model: "sonnet", ...input }).name
+  assert.equal(pick({ probe: true }), "alpha")
+  assert.equal(pick({ probe: true }), "alpha")
+  assert.deepEqual(Array.from({ length: 5 }, () => pick()), ["alpha", "alpha", "beta", "beta", "beta"])
+  const reading = () => {
+    for (const end = Date.now() + 2; Date.now() < end;);
+    return Date.now()
+  }
+  quota("alpha", 4, 1, reading())
+  assert.equal(pick(), "alpha")
+  quota("alpha", 1, 1, reading())
+  assert.equal(pick(), "beta")
+  assert.equal(pick({ caller: { kind: "automated", source: "babysitter" } }), "alpha")
+  for (const caller of [{ kind: "robot" }, { kind: "automated", source: "Not Valid" }, null]) {
+    assert.throws(() => selectClaude(dir, router, { model: "sonnet", caller } as never), /Invalid caller/)
+  }
+})
+
 test("failed rotation store initialization does not schedule a dangling idle timer", t => {
   const { dir } = claudeFixture(t, ["alpha"])
   const dbPath = join(dir, "claude-rotation.db")
@@ -690,4 +716,23 @@ test("T3 can resume on Sonnet in the same account only with a saved transcript a
   rmSync(path)
   assert.equal(await ready(), false)
   assert.equal(selectClaude(dir, router, { key, model, resume: true, client: "sdk" }).error, "session_limited")
+})
+
+test("a five-hour update leaves pending Sonnet usage until Sonnet refreshes", t => {
+  const { dir, root } = claudeFixture(t)
+  const now = Date.now()
+  t.mock.timers.enable({ apis: ["Date"], now })
+  const router = new Router()
+  const pick = () => selectClaude(dir, router, { model: "sonnet" }).name
+  const update = (sonnet: number) => replaceFile(join(root, "alpha", "everyplace-quota.json"), JSON.stringify({
+    checked: Date.now(), session: { left: 80, renews: now + 3600000 },
+    models: { sonnet: { left: 4, renews: now + 86400000 } }, modelChecked: { sonnet },
+  }), 0o600)
+  update(now)
+  assert.deepEqual([pick(), pick()], ["alpha", "alpha"])
+  t.mock.timers.tick(100)
+  update(now)
+  assert.equal(pick(), "beta")
+  update(Date.now())
+  assert.equal(pick(), "alpha")
 })

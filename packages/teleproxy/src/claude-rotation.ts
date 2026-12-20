@@ -5,7 +5,7 @@ import { DatabaseSync, type StatementSync } from "node:sqlite"
 import { claudeModels, fallbackRules, type ClaudeModel } from "./claude-fallback.ts"
 import { hash } from "./claude-launch.mjs"
 import { claudeProfiles, type ClaudeProfile } from "./claude.ts"
-import { backAt, modelFamily, remaining, type Router } from "./routing.ts"
+import { backAt, modelFamily, remaining, type Caller, type Candidate, type Router } from "./routing.ts"
 
 export interface ClaudeSelection {
   client?: "sdk" | "cli"
@@ -21,6 +21,7 @@ export interface ClaudeSelection {
   reset?: number
   rateLimitType?: "five_hour" | "seven_day"
   event?: "started" | "limited"
+  caller?: Caller
 }
 
 export interface ClaudeSelectionResult {
@@ -424,7 +425,9 @@ type SelectionPlan =
     needsTranscript: boolean
     sourceHome?: string
     session?: string
-    selected: { name: string, registration: string }
+    selected: Candidate & { name: string, registration: string }
+    model: string
+    fresh: boolean
     limited: boolean
     probe: boolean
   }
@@ -432,6 +435,11 @@ type SelectionPlan =
 function validateInput(input: ClaudeSelection) {
   for (const id of [input.key, input.registration, input.directory, input.interactiveDirectory]) {
     if (id !== undefined && (typeof id !== "string" || !/^[a-f0-9]{64}$/.test(id))) throw new Error("Invalid routing key")
+  }
+  const { caller } = input
+  if (caller !== undefined && (!caller || (caller.kind !== "interactive" && caller.kind !== "automated")
+    || (caller.source !== undefined && (typeof caller.source !== "string" || !/^[a-z0-9-]{1,32}$/.test(caller.source))))) {
+    throw new Error("Invalid caller")
   }
 }
 
@@ -601,7 +609,8 @@ function planSelection(
     if (usable(configured)) return
     return [model, ...alternativeOrder.map(alt => claudeModels[alt])].find(id => cooldownModel(id) && usable(id))
   }
-  const choose = (list: typeof candidates) => router.choose(list, "claude", model, undefined, now)
+  const fresh = !owner && !probe
+  const choose = (list: typeof candidates) => router.choose(list, "claude", model, undefined, now, { caller: input.caller, fresh })
   const ownerCandidates = owner ? candidates.filter(p => p.registration === (active ?? owner)) : candidates
   const preferred = choose(ownerCandidates)
   const selected = preferred ?? (resume && input.handoff ? choose(candidates) : undefined)
@@ -622,11 +631,12 @@ function planSelection(
   }
   const needsTranscript = Boolean(session && source && (!preferred || active || (fallbackModel && input.handoff)))
   const subagentModel = subagentFallback(selected)
-  return { fallbackModel, subagentModel, needsTranscript, sourceHome: source?.home, session: session || undefined, selected, limited: !preferred, probe: Boolean(probe) }
+  return { fallbackModel, subagentModel, needsTranscript, sourceHome: source?.home, session: session || undefined, selected, model, fresh, limited: !preferred, probe: Boolean(probe) }
 }
 
 function writeSelection(
   store: RotationStore,
+  router: Router,
   plan: Exclude<SelectionPlan, { done: ClaudeSelectionResult }>,
   now: number,
   transcript: string | undefined,
@@ -640,21 +650,23 @@ function writeSelection(
   if (plan.probe) return { ...result, limited: plan.limited }
   if (plan.needsTranscript && plan.limited) store.recordHandoff.run(plan.session!, plan.selected.registration)
   store.recordSelection.run(plan.selected.registration, now)
+  if (plan.fresh) router.place(plan.selected, now, plan.model)
   if (plan.session) store.bind.run(plan.session, plan.selected.registration)
   return { ...result, name: plan.selected.name }
 }
 
 function commitSelection(
   store: RotationStore,
+  router: Router,
   plan: Exclude<SelectionPlan, { done: ClaudeSelectionResult }>,
   now: number,
   transcript: string | undefined,
 ): ClaudeSelectionResult {
-  if ((plan.needsTranscript && !transcript) || plan.probe) return writeSelection(store, plan, now, transcript)
+  if ((plan.needsTranscript && !transcript) || plan.probe) return writeSelection(store, router, plan, now, transcript)
   if (plan.needsTranscript || plan.session) {
-    return runInTransaction(store.db, () => writeSelection(store, plan, now, transcript))
+    return runInTransaction(store.db, () => writeSelection(store, router, plan, now, transcript))
   }
-  return writeSelection(store, plan, now, transcript)
+  return writeSelection(store, router, plan, now, transcript)
 }
 
 export function selectClaude(dir: string, router: Router, input: ClaudeSelection): ClaudeSelectionResult {
@@ -670,7 +682,7 @@ export function selectClaude(dir: string, router: Router, input: ClaudeSelection
     : planSelection(store, router, profiles, input, now)
   if ("done" in plan) return plan.done
   const transcript = plan.needsTranscript ? transcriptPathSync(plan.sourceHome!, plan.session!) : undefined
-  return commitSelection(store, plan, now, transcript)
+  return commitSelection(store, router, plan, now, transcript)
 }
 
 export async function selectClaudeAsync(dir: string, router: Router, input: ClaudeSelection): Promise<ClaudeSelectionResult> {
@@ -690,7 +702,7 @@ export async function selectClaudeAsync(dir: string, router: Router, input: Clau
   const store = openStore(dir)
   const initial = planSelection(store, router, profiles, input, now)
   if ("done" in initial) return initial.done
-  if (!initial.needsTranscript) return commitSelection(store, initial, now, undefined)
+  if (!initial.needsTranscript) return commitSelection(store, router, initial, now, undefined)
   const transcript = await transcriptPathAsync(initial.sourceHome!, initial.session!)
   if (!transcript) return { error: "session_limited" }
   const ephemeral = store.closed ? createStore(dir) : undefined
@@ -701,11 +713,11 @@ export async function selectClaudeAsync(dir: string, router: Router, input: Clau
     const commitFresh = (): ClaudeSelectionResult => {
       const rechecked = planSelection(target, router, freshProfiles, input, freshNow)
       if ("done" in rechecked) return rechecked.done
-      if (!rechecked.needsTranscript) return writeSelection(target, rechecked, freshNow, undefined)
+      if (!rechecked.needsTranscript) return writeSelection(target, router, rechecked, freshNow, undefined)
       if (rechecked.session !== initial.session || rechecked.sourceHome !== initial.sourceHome) {
         return { error: "session_limited" }
       }
-      return writeSelection(target, rechecked, freshNow, transcript)
+      return writeSelection(target, router, rechecked, freshNow, transcript)
     }
     if (input.probe) return commitFresh()
     return runInTransaction(target.db, commitFresh)

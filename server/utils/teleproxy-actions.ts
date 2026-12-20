@@ -5,6 +5,7 @@ import { HOSTED_ORIGIN } from "../../shared/origin.ts"
 import { teleproxyActions as grants } from "../databases/default/everyplace.ts"
 import { canUseTeleproxy } from "./access.ts"
 import { ownWorkspace, type Db } from "./everyplace.ts"
+import { OWNER, withHistory, type Actor } from "./history.ts"
 import { MachineParams, WorkspaceParams } from "./everyplace-schemas.ts"
 
 const githubId = v.pipe(v.string(), v.regex(/^[1-9]\d{0,19}$/))
@@ -49,19 +50,22 @@ export async function actionsAccess(db: Db, userId: string, users: string, input
 }
 
 export async function changeActionsAccess(db: Db, userId: string, users: string,
-  input: v.InferOutput<typeof ActionsGrant> | v.InferOutput<typeof ActionsRevoke>) {
+  input: v.InferOutput<typeof ActionsGrant> | v.InferOutput<typeof ActionsRevoke>, by: Actor = OWNER) {
   const { primaryMachineId } = await ownWorkspace(db, userId, input.id)
   if (!canUseTeleproxy(userId, users)) throw new HTTPError({ status: 403, message: "Teleproxy is disabled." })
   const { id, machineId, repositoryId } = input
   if (!("repository" in input)) {
-    const removed = await db.delete(grants).where(and(eq(grants.workspaceId, id), eq(grants.machineId, machineId),
-      eq(grants.repositoryId, repositoryId))).returning({ repositoryId: grants.repositoryId })
+    const match = and(eq(grants.workspaceId, id), eq(grants.machineId, machineId), eq(grants.repositoryId, repositoryId))
+    const [grant] = await db.select({ repository: grants.repository }).from(grants).where(match)
+    const removed = await withHistory(db, () => db.delete(grants).where(match).returning({ repositoryId: grants.repositoryId }),
+      grant ? { workspaceId: id, type: "access.actions.changed", data: { granted: false }, subject: `repository:${repositoryId}`, label: grant.repository, machineId } : null, by)
     return { revoked: removed.length > 0, repositoryId }
   }
   if (machineId !== primaryMachineId) throw new HTTPError({ status: 409, message: "Check the primary server." })
   const { repository, ownerId, branch, workflow } = input
-  const [grant] = await db.insert(grants).values({ workspaceId: id, machineId, repositoryId, repository, ownerId, branch, workflow })
-    .onConflictDoNothing().returning()
+  const [grant] = await withHistory(db, () => db.insert(grants).values({ workspaceId: id, machineId, repositoryId, repository, ownerId, branch, workflow })
+    .onConflictDoNothing().returning(),
+  { workspaceId: id, type: "access.actions.changed", data: { granted: true }, subject: `repository:${repositoryId}`, label: repository, machineId }, by)
   if (!grant) throw new HTTPError({ status: 409, message: "Review and revoke the existing grant before replacing it." })
   return grant
 }

@@ -27,7 +27,7 @@ export interface MachineView {
 export interface LinkFailure { code: string, message: string, traceId: string | null, host: boolean }
 
 export interface PairingStep { name: string, state: "waiting" | "done" | "failed", detail?: string }
-export interface Pairing { label: string | null, steps: PairingStep[], failure: LinkFailure | null }
+export interface Pairing { source?: symbol, label: string | null, steps: PairingStep[], failure: LinkFailure | null }
 
 export interface Reconnect { machine: string, at: number, cause: string }
 
@@ -95,10 +95,10 @@ export function useLinkMachines() {
     selectedId.value ??= record.id
   }
 
-  async function pair(link: string, at: number) {
+  async function pair(link: string, at: number, source?: symbol) {
     const payload = readPairingLink(link)
     const steps: PairingStep[] = [{ name: "Choose a route", state: "waiting" }, { name: "Check the machine's identity", state: "waiting" }, { name: "Redeem the link", state: "waiting" }]
-    pairing.value = { label: payload?.label ?? null, steps, failure: null }
+    pairing.value = { source, label: payload?.label ?? null, steps, failure: null }
     const step = (index: number, state: PairingStep["state"], detail?: string) => {
       pairing.value = { ...pairing.value!, steps: pairing.value!.steps.map((s, i) => i === index ? { ...s, state, ...(detail && { detail }) } : s) }
     }
@@ -146,7 +146,7 @@ export function useLinkMachines() {
       void watchNetworkAccess(records.flatMap(record => record.credential.endpoints))
       onPairing((held) => {
         if (held.offered) offer.value = { link: held.link, label: readPairingLink(held.link)?.label ?? null }
-        else void pair(held.link, held.at)
+        else void pair(held.link, held.at, held.source)
       })
     })()
     return loaded

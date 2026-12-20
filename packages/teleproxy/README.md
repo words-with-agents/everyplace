@@ -101,6 +101,8 @@ Sign-in runs the installed Codex CLI in an isolated home. Choose a unique, non-s
 
 For automatic renewal set `TELEPROXY_CODEX_CLIENT_ID` to the registered OAuth client ID that issued the grant. Without a matching client ID, sign in again when the session expires. Never run two refresh owners for the same grant.
 
+After a confirmed Codex cancellation, stop the pool and set `cancelledSubscriptionEndsAt` in the private `codex-*.json` account file to the provider’s access end time in ISO 8601 format (for example, `2030-01-15T00:00:00Z`). Restart the pool to prioritize that deadline. Remove the field if you renew. The `expired` field tracks OAuth token expiry only.
+
 For a migration test, use `TELEPROXY_POOL_READ_ONLY=1` with an owner-only directory of existing `codex-*.json` subscription files. The process needs permission to create its control socket. It reads the current access grants once and disables refresh, logout, reset and automatic messages. Use a separate directory for new sign-ins. Before transferring ownership, stop the previous refresh owner and its weekly scheduler. After a successful refresh, only the updated records hold the current grants. Preserve them on rollback.
 
 To run the installed archive as a user service, use `systemd/everyplace-teleproxy-pool.service`. Put the settings in `~/.config/everyplace/teleproxy-pool.env` with mode 0600. Set absolute paths and literal values in that file. Keep the model port local. Other computers can reach the primary through their existing private tunnel.
