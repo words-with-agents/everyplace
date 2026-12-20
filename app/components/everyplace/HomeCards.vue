@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // One card per service. Each reads its own endpoint, so one that fails leaves the others in place.
-import { jobUsage, type MachineJobs } from "../../../shared/jobs"
+import { jobUsage } from "../../../shared/jobs"
 import { measuredQuota, remainingTime } from "../../../shared/teleproxy"
 import { formatTokens, mergeUsage } from "../../../shared/usage-cost"
 import type { UsageRow } from "../../../shared/usage-view"
@@ -17,10 +17,12 @@ const options = { server: false, deep: false } as const
 
 const teleproxy = useLazyFetch(`${api}/teleproxy` as const, { ...options, immediate: props.views.includes("teleproxy") })
 const usage = useLazyFetch<{ rows: UsageRow[] }>(`${api}/usage`, { ...options, query: { days: 7 } })
-const jobs = useLazyFetch<MachineJobs[]>(`${api}/jobs`, options)
+const live = useComputerJobs(() => props.machines.map(m => m.id))
+// Read over link, not from an endpoint; shaped like the fetches so the card reads the same way.
+const jobs = { data: computed(() => live.loaded.value ? live.reports.value : undefined), error: computed(() => undefined) }
 const webhooks = useLazyFetch<{ webhooks: unknown[]; deliveries: Delivery[] }>(`${api}/webhooks`, options)
 watch(clock, () => {
-  for (const source of [usage, jobs, webhooks]) void source.refresh()
+  for (const source of [usage, webhooks]) void source.refresh()
   if (props.views.includes("teleproxy")) void teleproxy.refresh()
 })
 
@@ -55,8 +57,8 @@ function usageCard() {
   return { value: formatTokens(days.at(-1)!), note: "tokens today", bars: scaled(days) }
 }
 function jobsCard() {
-  const reports = jobs.data.value!.filter(r => ids.value.has(r.machineId))
-  if (!reports.length) return { value: "–", note: "No jobs shared" }
+  const reports = jobs.data.value!
+  if (!reports.length) return { value: "–", note: "No live fleetjobs" }
   const fresh = reports.filter(r => now.value - r.reportedAt < 120_000)
   const queue = fresh.flatMap(r => r.queue)
   const running = queue.filter(job => job.startedAt != null).length
@@ -90,7 +92,7 @@ const cards = computed<Card[]>(() => ([
   { view: "computers", label: "Jobs", icon: "i-lucide-list-video", source: jobs, read: jobsCard },
   { view: "webhooks", label: "Webhooks", icon: "i-lucide-webhook", source: webhooks, read: webhooksCard },
 ] as const).filter(card => props.views.includes(card.view)).map(({ view, label, icon, source, read }) => ({
-  label, icon, open: () => label === "Jobs" && props.machines.some(m => m.sharesJobs) ? emit("jobs") : emit("go", view),
+  label, icon, open: () => label === "Jobs" && live.reports.value.length ? emit("jobs") : emit("go", view),
   ...(source.data.value ? read() : { value: "–", note: source.error.value ? "Couldn’t load" : "Loading…" }),
 })))
 </script>
