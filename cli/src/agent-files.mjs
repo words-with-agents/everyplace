@@ -308,13 +308,23 @@ function memoryOf(at, home, shareEntry) {
   const memory = {
     path: cell.dirs.map(dir => tilde(home, dir)).join(", "),
     inInstructions: cell.inInstructions,
-    folders: folders.length,
+    folders: 0,
     files: 0,
     bytes: 0,
     ...(shareEntry && { indexes: [] }),
   }
   for (const { dir, project } of folders) {
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    let entries
+    try {
+      entries = readdirSync(dir, { withFileTypes: true })
+    } catch (error) {
+      // Removing a project's memory folder doesn't change the projects directory's timestamp.
+      if (error.code !== "ENOENT") throw error
+      for (const pattern of cell.dirs) memoryDirsCache.delete(pattern)
+      continue
+    }
+    memory.folders++
+    for (const entry of entries) {
       if (!entry.isFile()) continue
       memory.files++
       memory.bytes += lstatSync(join(dir, entry.name)).size
