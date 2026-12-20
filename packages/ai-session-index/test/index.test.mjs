@@ -55,6 +55,37 @@ test("per-project cache follows edits, deletions and late tool results, without 
   assert.throws(() => search({ ...query, limit: 51 }))
 })
 
+test("malformed records only exclude their own transcript until it is repaired", t => {
+  const { project, home, file, search } = fixture(t)
+  const codex = join(home, "codex/sessions/rollout-user.jsonl")
+  const meta = { type: "session_meta", payload: { id: "codex", cwd: project } }
+  const prompt = { type: "event_msg", payload: { type: "user_message", message: "needle codex" } }
+  const query = { query: "needle" }
+  writeFileSync(file, encode(claude(project, "needle claude")))
+  writeFileSync(codex, encode(meta, prompt))
+  assert.equal(search(query).matches.length, 2)
+  for (const damaged of [
+    encode(meta, prompt, { type: "event_msg", payload: { type: "task_complete" } }) + "null\n",
+    encode({ type: "session_meta" }),
+    encode(meta, { type: "turn_context", payload: null }),
+    encode(meta, { type: "response_item" }),
+    encode(meta, { ...prompt, timestamp: { toString: null } }),
+  ]) {
+    writeFileSync(codex, damaged)
+    const { matches, skipped } = search(query)
+    assert.equal(skipped, 1)
+    assert.deepEqual(matches.map(hit => hit.excerpt), ["needle claude"])
+  }
+  writeFileSync(codex, encode(meta, prompt))
+  assert.equal(search(query).matches.length, 2)
+  for (const invalid of [{ sessionId: {} }, { uuid: [] }]) {
+    writeFileSync(file, encode({ ...claude(project, "needle claude"), ...invalid }))
+    const { matches, skipped } = search(query)
+    assert.equal(skipped, 1)
+    assert.deepEqual(matches.map(hit => hit.excerpt), ["needle codex"])
+  }
+})
+
 test("each ranked turn gets its own excerpt even when duplicates precede the limit", t => {
   const { project, file, search } = fixture(t)
   writeFileSync(file, encode(

@@ -8,6 +8,7 @@ import { t3Database } from "@everyplace/t3-threads"
 
 const TERMINAL_EVENTS = new Set(["task_complete", "turn_aborted", "task_failed"])
 const CODEX_CALL_EVENTS = new Set(["mcp_tool_call_begin", "mcp_tool_call_end", "item_completed"])
+const isRecord = value => value !== null && typeof value === "object" && !Array.isArray(value)
 
 // A changed file is replayed one turn at a time. No prompt or unresolved tool
 // output needs to be checkpointed to join a late result with its original call.
@@ -27,7 +28,11 @@ function transcript(home, source, path, stat, projects, record, search) {
     context.lineIndex++
     if (!text.trim()) return
     const row = JSON.parse(text)
+    if (!isRecord(row)) throw new SyntaxError("Expected a transcript record.")
+    if (row.timestamp !== null && typeof row.timestamp === "object") throw new SyntaxError("Invalid transcript timestamp.")
     const p = row.payload
+    if ((row.type === "session_meta" || row.type === "turn_context" || row.type === "response_item") && !isRecord(p))
+      throw new SyntaxError("Expected a transcript payload.")
     const event = row.type === "event_msg" && p
     if (claude) {
       if (row.forkedFrom) return
@@ -70,10 +75,13 @@ function transcript(home, source, path, stat, projects, record, search) {
     const at = Date.parse(row.timestamp)
     if (!Number.isFinite(at)) return
     const child = context.source.child || state.child || row.isSidechain
-    const start = key => ({
-      at, runId: key && JSON.stringify([session, key]), eventId: String(context.lineIndex),
-      actor: child ? "agent" : undefined, records: [],
-    })
+    const start = key => {
+      if (typeof session !== "string" || (key && typeof key !== "string")) throw new SyntaxError("Invalid transcript identifier.")
+      return {
+        at, runId: key && JSON.stringify([session, key]), eventId: String(context.lineIndex),
+        actor: child ? "agent" : undefined, records: [],
+      }
+    }
     if (taskStarted) {
       flush()
       pendingTurn = start(p.turn_id)
