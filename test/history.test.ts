@@ -117,7 +117,7 @@ test("every route that changes a workspace records history or is listed as not r
   // A helper records when its body calls withHistory or recordHistory, or calls a helper that does.
   const bodies = files("utils/").filter(f => f.endsWith(".ts")).flatMap(f => read(f).split(/\n(?=(?:export )?(?:async )?function )/))
     .map(body => ({ name: body.match(/^(?:export )?(?:async )?function (\w+)/)?.[1], body })).filter(f => f.name)
-  const recording = new Set(["withHistory", "recordHistory"])
+  const recording = new Set(["withHistory", "recordHistory", "recordHistoryBatch"])
   for (let size = 0; size !== recording.size;) {
     size = recording.size
     for (const { name, body } of bodies) if ([...recording].some(r => body.includes(`${r}(`))) recording.add(name!)

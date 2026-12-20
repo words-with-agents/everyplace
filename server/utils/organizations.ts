@@ -5,7 +5,7 @@ import { HTTPError } from "h3"
 import type { OrganizationAction, OrganizationRole } from "../../shared/organizations.ts"
 import { apikey, invitation, member, organization, user } from "../databases/default/auth.ts"
 import { everyplaceItems as items, everyplaceWorkspaces } from "../databases/default/everyplace.ts"
-import { type Db, batchQueries, isUniqueViolation } from "./everyplace.ts"
+import { type Db, batchQueries, initializeWorkspaces, isUniqueViolation, listWorkspaces } from "./everyplace.ts"
 import { keysInWorkspace } from "./machine-keys.ts"
 import { type OrganizationApi, type OrganizationAuth, organizationCall, organizationRoles } from "./organization-plugin.ts"
 
@@ -40,6 +40,22 @@ export async function organizationDirectory(db: Db, userId: string, verifiedEmai
     () => userInvitationsQuery(db, email),
   ] as const)
   return { organizations, invitations }
+}
+
+/** Loads the user's profiles, organizations, and invitations in a single D1 batch round-trip. */
+export async function workspaceIndex(db: Db, userId: string, verifiedEmail: string | null) {
+  const email = verifiedEmail?.toLowerCase() ?? null
+  if (!email) {
+    const workspaces = await initializeWorkspaces(db, userId)
+    return { workspaces, organizations: [], invitations: [] }
+  }
+  const [found, organizations, invitations] = await batchQueries(db, [
+    () => listWorkspaces(db, userId, true),
+    () => userOrganizationsQuery(db, userId),
+    () => userInvitationsQuery(db, email),
+  ] as const)
+  const workspaces = found.length ? found : await initializeWorkspaces(db, userId)
+  return { workspaces, organizations, invitations }
 }
 
 export async function createOrganization(api: OrganizationApi, userId: string, slug: string) {
