@@ -65,7 +65,8 @@ function applyTag(value: unknown, tag?: string): unknown {
   return value
 }
 
-function parseDoubleQuoted(lines: string[], startLine: number, startCol: number): { value: string; line: number; col: number } | null {
+function parseQuoted(lines: string[], startLine: number, startCol: number): { value: string; line: number; col: number } | null {
+  const quote = lines[startLine]![startCol]!
   let line = startLine
   let col = startCol + 1
   let out = ""
@@ -86,8 +87,15 @@ function parseDoubleQuoted(lines: string[], startLine: number, startCol: number)
       continue
     }
     const ch = text[col]!
-    if (ch === "\"") return { value: out, line, col: col + 1 }
-    if (ch === "\\") {
+    if (ch === quote) {
+      if (quote === "'" && text[col + 1] === "'") {
+        out += "'"
+        col += 2
+        continue
+      }
+      return { value: out, line, col: col + 1 }
+    }
+    if (quote === "\"" && ch === "\\") {
       col++
       if (col >= text.length) {
         line++
@@ -112,41 +120,6 @@ function parseDoubleQuoted(lines: string[], startLine: number, startCol: number)
         return null
       }
       continue
-    }
-    out += ch
-    col++
-  }
-  return null
-}
-
-function parseSingleQuoted(lines: string[], startLine: number, startCol: number): { value: string; line: number; col: number } | null {
-  let line = startLine
-  let col = startCol + 1
-  let out = ""
-  while (line < lines.length) {
-    const text = lines[line]!
-    if (col >= text.length) {
-      out = out.replace(/[ \t]+$/, "")
-      let empty = 0
-      line++
-      while (line < lines.length && isBlank(lines[line]!)) {
-        empty++
-        line++
-      }
-      if (line >= lines.length) return null
-      out += empty > 0 ? "\n".repeat(empty) : " "
-      col = 0
-      while (col < lines[line]!.length && (lines[line]![col] === " " || lines[line]![col] === "\t")) col++
-      continue
-    }
-    const ch = text[col]!
-    if (ch === "'") {
-      if (text[col + 1] === "'") {
-        out += "'"
-        col += 2
-        continue
-      }
-      return { value: out, line, col: col + 1 }
     }
     out += ch
     col++
@@ -304,16 +277,8 @@ function scanFlow(lines: string[], startLine: number, startCol: number): { endLi
       continue
     }
     const ch = text[col]!
-    if (ch === "\"") {
-      const q = parseDoubleQuoted(lines, line, col)
-      if (!q) return null
-      expectingEntry = false
-      line = q.line
-      col = q.col
-      continue
-    }
-    if (ch === "'") {
-      const q = parseSingleQuoted(lines, line, col)
+    if (ch === "\"" || ch === "'") {
+      const q = parseQuoted(lines, line, col)
       if (!q) return null
       expectingEntry = false
       line = q.line
@@ -403,7 +368,7 @@ function parseTopFlowMap(lines: string[], startLine: number, startCol: number): 
     }
     if (ch === "\"" || ch === "'") {
       const subLines = src.slice(i).split("\n")
-      const q = ch === "\"" ? parseDoubleQuoted(subLines, 0, 0) : parseSingleQuoted(subLines, 0, 0)
+      const q = parseQuoted(subLines, 0, 0)
       if (!q) return null
       let consumed = 0
       for (let l = 0; l < q.line; l++) consumed += subLines[l]!.length + 1
@@ -472,7 +437,7 @@ function splitMapKey(line: string, indent: number): { key: string; rest: string 
   const s = line.slice(indent)
   if (!s || s.startsWith("- ") || s === "-" || s.startsWith("? ") || s === "?") return null
   if (s[0] === "\"" || s[0] === "'") {
-    const q = s[0] === "\"" ? parseDoubleQuoted([s], 0, 0) : parseSingleQuoted([s], 0, 0)
+    const q = parseQuoted([s], 0, 0)
     if (!q) return null
     let j = q.col
     while (j < s.length && (s[j] === " " || s[j] === "\t")) j++
@@ -577,7 +542,7 @@ function parseValue(
       return { value: null, anchor, tag, nextLine: nested.nextLine }
     }
     if (trimmed[0] === "\"" || trimmed[0] === "'") {
-      const q = trimmed[0] === "\"" ? parseDoubleQuoted(lines, j, sp) : parseSingleQuoted(lines, j, sp)
+      const q = parseQuoted(lines, j, sp)
       if (!q || !checkTrailingComment(lines[q.line]!.slice(q.col))) return null
       const value = applyTag(q.value, tag)
       if (anchor) anchors.set(anchor, value)
@@ -605,7 +570,7 @@ function parseValue(
   }
   if (rest[0] === "\"" || rest[0] === "'") {
     const col = lines[lineIdx]!.length - rest.length
-    const q = rest[0] === "\"" ? parseDoubleQuoted(lines, lineIdx, col) : parseSingleQuoted(lines, lineIdx, col)
+    const q = parseQuoted(lines, lineIdx, col)
     if (!q || !checkTrailingComment(lines[q.line]!.slice(q.col))) return null
     const value = applyTag(q.value, tag)
     if (anchor) anchors.set(anchor, value)
