@@ -81,7 +81,11 @@ function showJobs() {
   needsInput.value = false
   tab.value = "jobs"
 }
-defineExpose({ pair, showJobs })
+function showSessions() {
+  needsInput.value = false
+  tab.value = "sessions"
+}
+defineExpose({ pair, showJobs, showSessions })
 
 const { sessions, links, loaded, answer, canSend } = useComputerSessions(() => props.workspace.machines.map(m => m.id))
 const list = computed(() => ({ workspace: props.workspace, sessions: sessions.value, selected: machine.value?.id ?? null, needsInput: needsInput.value }))

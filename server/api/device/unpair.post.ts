@@ -7,6 +7,6 @@ import { deleteMachine, machineFromToken } from "../../utils/everyplace"
 
 export default defineHandler(async (event) => {
   const machine = await machineFromToken(db, useAuth(event).api, event.req.headers.get("authorization"))
-  await deleteMachine(db, eq(everyplaceMachines.id, machine.id))
+  await deleteMachine(db, eq(everyplaceMachines.id, machine.id), `machine:${machine.id}`)
   return { ok: true }
 })
