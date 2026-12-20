@@ -662,7 +662,10 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
     const asking = Boolean(joinRoom) && !roomAsked && now() >= restUntil
     pollLong = !live && !asking
     const query = new URLSearchParams({ after: String(cursor), wait: String(live || asking ? 0 : waiting ? 2 : waitSeconds), ...self, starts: String(starts) })
-    if (starts) for (const project of projectNames((await host.projects?.()) ?? [])) query.append("project", project)
+    if (starts) {
+      // Older apps reject the entire read if a project contains a slash, but ignore unknown parameters.
+      for (const project of projectNames((await host.projects?.()) ?? [])) query.append(project.includes("/") ? "repo" : "project", project)
+    }
     const res = await send(`${FEED_PATH}?${query}`, { signal: AbortSignal.any([signal, poll.signal]) }).catch((error) => {
       if (signal.aborted || !poll?.signal.aborted) throw error
     })

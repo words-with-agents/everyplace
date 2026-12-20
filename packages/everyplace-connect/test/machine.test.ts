@@ -263,6 +263,29 @@ test("an app that names no room is long-polled, and one that names a room is joi
   assert.deepEqual(joined, ["owner-room"])
 })
 
+test("an older app can still deliver wakes when a machine offers owner/repo", async (t) => {
+  const app = createConnectApp({ store: memoryStore(), authenticate: () => OWNER })
+  const reads: string[][] = []
+  t.mock.method(globalThis, "fetch", async (input: URL, init: RequestInit) => {
+    const url = new URL(input)
+    if (url.pathname !== FEED_PATH) return new Response(null, { status: 204 })
+    const projects = url.searchParams.getAll("project")
+    reads.push(projects)
+    if (projects.some((name) => name.includes("/"))) return new Response(null, { status: 400 })
+    url.searchParams.delete("repo")
+    return app.feed(new Request(url, init))
+  })
+  const dir = tempDir(t)
+  connectState(dir).save(tokens("https://app.test"), { starts: true })
+  const { host, sent } = fakeHost()
+  const notice = await app.add(comment("m1"))
+  run(t, dir, { ...host, projects: () => ["site", "acme/app"] })
+  await until(() => reads.length)
+  assert.deepEqual(reads[0], ["site"])
+  await until(() => sent.includes(notice!.id))
+  assert.deepEqual(await app.projects(OWNER), ["site"])
+})
+
 test("a machine that may start sessions sends the names of its projects with each read, and one that may not sends none", async (t) => {
   const served = await serveApp(t)
   const dir = tempDir(t)

@@ -503,9 +503,17 @@ test("a project name that holds a path, a control character or more than 100 cha
   assert.deepEqual(await app.projects("ada"), ["my site", "café.v2", "x".repeat(100)])
 })
 
+test("legacy machines still receive events when some project names are no longer offered", async () => {
+  const { app } = setup()
+  await app.add(comment("m1"))
+  const result = await read(app, { starts: "1", projects: ["site", "site:dev", "~", ".", "..", "docs"] })
+  assert.equal(result.status, 200)
+  assert.deepEqual(await app.projects("ada"), ["site", "docs"])
+})
+
 test("a project may be named owner/repo, but not with a path's absolute, home, relative, parent, drive or nested form", async () => {
   const { app } = setup()
-  const paths = ["/abs/path", "~/proj", "./proj", "../proj", "a/../b", "a/b/c", "C:\\proj", "a\\b", "a//b", "a/", "/a", "a/.", "a/ ", "~", "c:proj", "a/b\u0000"]
+  const paths = ["/abs/path", "~/proj", "./proj", "../proj", "a/../b", "a/b/c", "C:\\proj", "a\\b", "a//b", "a/", "/a", "a/.", "a/ ", "a/b\u0000"]
   for (const name of paths) assert.equal((await read(app, { starts: "1", projects: [name] })).status, 400, JSON.stringify(name))
   assert.equal((await read(app, { starts: "1", projects: ["acme/app", "team/site.v2", "a/b"] })).status, 204)
   assert.deepEqual(await app.projects("ada"), ["acme/app", "team/site.v2", "a/b"])
