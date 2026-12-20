@@ -1,12 +1,13 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import * as v from "valibot"
+import { apikey } from "../server/databases/default/auth.ts"
 import { historyUsage } from "../server/databases/default/history.ts"
-import { claimPairing, createPairing, deleteItem, initializeWorkspaces, saveItem, setPrimary } from "../server/utils/everyplace.ts"
+import { deleteItem, removeMachine, initializeWorkspaces, saveItem, setPrimary } from "../server/utils/everyplace.ts"
 import { closedHour, deviceQuota, queueReset } from "../server/utils/teleproxy.ts"
 import { HISTORY_QUOTA, historyPage, HistoryQuery, recordHistory } from "../server/utils/history.ts"
 import { defineHistory, readHistory } from "../shared/history/types.ts"
-import { testDb } from "./helpers.ts"
+import { pairComputer, testDb } from "./helpers.ts"
 
 const skill = { kind: "skill" as const, name: "pdf-tools", body: "---\nname: pdf-tools\n---\nUse it." }
 const page = (db: ReturnType<typeof testDb>, id: string, filters: Record<string, unknown> = {}) =>
@@ -99,6 +100,7 @@ const unrecorded: Record<string, string> = {
   "api/device/actions.post.ts": "computer actions, moved into history with sessions",
   "api/device/activity.post.ts": "session activity, moved into history with sessions",
   "api/device/answer.post.ts": "reads the answer to a session question",
+  "api/device/bundle-ticket.post.ts": "issues a short-lived proof for a bundle transfer without changing the profile",
   "api/device/bundle-peer.post.ts": "checks another computer's bundle",
   "api/device/hooks.post.ts": "webhook deliveries, listed with their webhook",
   "api/device/jobs.post.ts": "a computer's job report",
@@ -145,7 +147,7 @@ test("the hour that just closed comes from ten-minute windows that run back from
 
 test("a primary's report records account changes, and resets record who asked and how it ended", async () => {
   const { db, id } = await workspace()
-  const { machineId } = await claimPairing(db, (await createPairing(db, "u1", id)).code, "Server")
+  const { machineId } = await pairComputer(db, "u1", id, "Server")
   await setPrimary(db, "u1", id, machineId, null)
   const account = {
     id: "a".repeat(32), name: "Studio", provider: "codex" as const, state: "ready" as const, checkedAt: Date.now(),
@@ -167,4 +169,18 @@ test("a primary's report records account changes, and resets record who asked an
   ])
   // Agents and people without Teleproxy access never see these.
   assert.equal((await historyPage(db, id, v.parse(HistoryQuery, {}), ["teleproxy"])).entries.filter(e => e.area === "teleproxy").length, 0)
+})
+
+test("pairing and removal record their actors and revoke the machine key", async () => {
+  const { db, id } = await workspace()
+  const { machineId } = await pairComputer(db, "u1", id, "Server")
+  assert.equal((await db.select().from(apikey)).length, 1)
+  await removeMachine(db, "u1", id, machineId)
+  assert.deepEqual(await db.select().from(apikey), [])
+  const { entries } = await page(db, id, { area: "computers" })
+  assert.deepEqual(entries.map(e => `${e.type} by ${e.actor}`).sort(), [
+    `machine.paired by machine:${machineId}`,
+    "machine.removed by owner",
+    "pairing.created by owner",
+  ])
 })

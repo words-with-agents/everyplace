@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { DatabaseSync } from "node:sqlite"
 import { test } from "node:test"
 // @ts-expect-error plain JavaScript script
-import { copyDatabase, migrations } from "../scripts/copy-database.mjs"
+import { copyDatabase, migrations, parseExport } from "../scripts/copy-database.mjs"
 
 const tables = (db: DatabaseSync) => (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all() as { name: string }[]).map(row => row.name)
 const rows = (db: DatabaseSync, table: string) => db.prepare(`SELECT * FROM "${table}" ORDER BY 1`).all()
@@ -38,4 +38,34 @@ test("copies an older database with prefixed table names without firing triggers
   assert.equal((copy.prepare("SELECT body FROM items").get() as { body: string }).body, body)
   assert.equal((copy.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type = 'trigger'").get() as { n: number }).n,
     (source.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type = 'trigger'").get() as { n: number }).n)
+})
+
+test("SQL exports preserve trigger examples in text and skip real triggers", () => {
+  const example = "CREATE TRIGGER example AFTER INSERT ON user BEGIN SELECT 1; END;"
+  const source = parseExport(`
+    CREATE TABLE user (id TEXT, name TEXT, email TEXT);
+    CREATE TRIGGER rewrite AFTER INSERT ON user BEGIN UPDATE user SET name = 'changed'; END;
+    INSERT INTO user VALUES ('x', '${example}', 'x@example.org');
+  `)
+  assert.equal((source.prepare("SELECT name FROM user").get() as { name: string }).name, example)
+})
+
+test("copies application rows without replacing migration history", () => {
+  const schema = ["CREATE TABLE notes (id INTEGER PRIMARY KEY)"]
+  const source = parseExport(schema[0] + "; INSERT INTO notes VALUES (1)")
+  const target = new DatabaseSync(":memory:")
+  target.exec(schema[0])
+  for (const ledger of ["__drizzle_migrations", "_hub_migrations", "__vitehub_d1_migration_identities", "d1_migrations"]) {
+    source.exec(`CREATE TABLE ${ledger} (id INTEGER); INSERT INTO ${ledger} VALUES (2)`)
+    target.exec(`CREATE TABLE ${ledger} (id INTEGER); INSERT INTO ${ledger} VALUES (3)`)
+  }
+  const { sql, counts } = copyDatabase(source, schema)
+  target.exec(sql)
+  assert.deepEqual(counts, { notes: 1 })
+  assert.deepEqual(rows(target, "notes"), rows(source, "notes"))
+  for (const table of tables(target)) {
+    if (table !== "notes") assert.equal(rows(target, table)[0].id, 3)
+  }
+  source.exec("CREATE TABLE _hub_migrations_extra (id INTEGER)")
+  assert.throws(() => copyDatabase(source, schema), /No table in the new schema matches "_hub_migrations_extra"/)
 })

@@ -9,7 +9,8 @@ import {
   everyplaceMachines, everyplaceWorkspaces, teleproxyReports, webhookDeliveries as deliveries, webhooks,
   type WebhookFilter, type WebhookSignature,
 } from "../databases/default/everyplace.ts"
-import { batchQueries, type DeviceMachine, type Db, isUniqueViolation, newId, ownWorkspace, sha256 } from "./everyplace.ts"
+import { batchQueries, type DeviceMachine, type Db, isUniqueViolation, newId, ownWorkspace } from "./everyplace.ts"
+import { sha256, timingEqual } from "./tokens.ts"
 import { MachineParams, WorkspaceParams } from "./everyplace-schemas.ts"
 
 /** Parity with T3's own limits: a prompt and a body are each at most 64 KiB, and a webhook has up to 16 filters. */
@@ -266,8 +267,8 @@ export async function receiveWebhook(db: Db, params: unknown, request: Request, 
   const { id, token } = parsed.output
   const [hook] = await db.select().from(webhooks).where(eq(webhooks.id, id))
   const hash = await sha256(token)
-  // A wrong token looks like a missing webhook, and so does a scheduled task. Both digests have the same length.
-  if (!hook || hook.schedule || hook.tokenHash.length !== hash.length || !timingEqual(hook.tokenHash, hash)) throw missing()
+  // A wrong token looks like a missing webhook, and so does a scheduled task. 
+  if (!hook || hook.schedule || !timingEqual(hook.tokenHash, hash)) throw missing()
 
   const body = await readLimited(request)
   if (!body) throw new HTTPError({ status: 413, message: "A webhook body is at most 64 KiB." })
@@ -316,12 +317,6 @@ export async function receiveWebhook(db: Db, params: unknown, request: Request, 
   }
   const outcome = stored[0]!.outcome
   return { id: base.id, outcome, status: answers[outcome] }
-}
-
-function timingEqual(a: string, b: string) {
-  let diff = 0
-  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i)
-  return diff === 0
 }
 
 const pastMaxAge = (now: number) => sql`${deliveries.at} + (SELECT ${webhooks.maxAgeSeconds} FROM ${webhooks} WHERE ${webhooks.id} = ${deliveries.webhookId}) * 1000 < ${now}`

@@ -4,7 +4,8 @@ import * as v from "valibot"
 import { user } from "../databases/default/auth.ts"
 import { everyplaceWorkspaces as spaces, teleproxyReaders as readers, teleproxyReports as reports } from "../databases/default/everyplace.ts"
 import { canUseTeleproxy } from "./access.ts"
-import { etagMatches, ownWorkspace, sha256, type Db } from "./everyplace.ts"
+import { etagMatches, ownWorkspace, type Db } from "./everyplace.ts"
+import { bearerToken, sha256 } from "./tokens.ts"
 import { OWNER, withHistory, type Actor } from "./history.ts"
 
 export const ReaderAction = v.strictObject({ action: v.picklist(["create", "revoke"]) })
@@ -26,7 +27,7 @@ export async function manageReader(db: Db, userId: string, workspaceId: string, 
 }
 
 export async function teleproxySummary(db: Db, authorization: string | null, users: string, member: (person: { email: string; emailVerified: boolean }) => boolean) {
-  const token = authorization?.match(/^Bearer (epq_[a-f0-9-]+)$/i)?.[1]
+  const token = bearerToken(authorization, /^Bearer (epq_[a-f0-9-]+)$/i)
   const unauthorized = () => new HTTPError({ status: 401, message: "Use a valid Teleproxy read key." })
   if (!token) throw unauthorized()
   const [row] = await db.select({ owner: { id: user.id, email: user.email, emailVerified: user.emailVerified }, updatedAt: reports.updatedAt, accounts: reports.accounts })

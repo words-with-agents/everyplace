@@ -80,7 +80,7 @@ export const historyTypes = {
   }),
   "pairing.created": defineHistory({
     v: 1, area: "computers", schema: v.object({ skillsOnly: v.boolean() }),
-    text: d => `Created a ${d.skillsOnly ? "skills-only " : ""}pairing code`,
+    text: d => `Approved a ${d.skillsOnly ? "skills-only " : ""}pairing`,
   }),
   "machine.paired": defineHistory({
     v: 1, area: "computers", schema: v.object({ skillsOnly: v.boolean() }),

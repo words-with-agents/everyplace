@@ -1,6 +1,7 @@
 import type { Action } from "whoacted"
 import type { ModelRule, ModelStatus } from "../../../shared/model-settings.ts"
 import type { ComputerIcon, ComputerSession } from "../../../shared/computer-activity.ts"
+import type { AccountSelection } from "../../../shared/account-selection.ts"
 import type { ClaudeFallback, ProxyAccount, ProxyEndpoint } from "../../../shared/teleproxy.ts"
 import type { Inventory } from "../../../shared/connection-inventory.ts"
 import type { ReadPreferenceSelection } from "../../../shared/read-preference.ts"
@@ -108,6 +109,7 @@ export const everyplaceMachines = sqliteTable(
     claudeFallback: text("claude_fallback", { mode: "json" }).$type<ClaudeFallback>(),
     claudeFallbackRevision: integer("claude_fallback_revision").notNull().default(0),
     claudeFallbackDeviceEdits: integer("claude_fallback_device_edits", { mode: "boolean" }).notNull().default(false),
+    accountSelection: text("account_selection", { mode: "json" }).$type<AccountSelection>(),
     proxyEndpoint: text("proxy_endpoint", { mode: "json" }).$type<ProxyEndpoint>(),
     discoveryId: text("discovery_id"),
     tailscale: text("tailscale", { mode: "json" }).$type<{
@@ -150,7 +152,7 @@ export const computerActions = sqliteTable(
   table => [primaryKey({ columns: [table.machineId, table.id] }), index("computer_actions_machine_at_idx").on(table.machineId, table.at)],
 )
 
-/** One-use pairing codes, stored as SHA-256. `usedAt` is set by the one request that claims it. */
+/** The workspace an approved device request joins, keyed by a hash of its user code. `usedAt` is set by the one claim. */
 export const everyplacePairings = sqliteTable(
   "pairings",
   {

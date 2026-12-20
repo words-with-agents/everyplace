@@ -98,20 +98,20 @@ The repository includes Claude and Codex marketplace manifests and plugin source
 
 ## Pair a computer
 
-Open **Computers → Add computer**. Use Node.js 22.20 or newer. Choose **Skills only** if needed, then **Create pairing code**. Copy both commands before the dialog closes.
+Open **Computers → Add computer**. Use Node.js 22.20 or newer. Choose **Skills only** if needed, then copy both commands. Run the first one on the new computer: it prints a page to open and shows a code. Check that the page shows the same code, choose the profile and approve.
 
-**Skills only** limits the server response to assigned skills and their supporting files, starting with the first sync. It excludes MCP connections, instructions, standalone scripts and model settings even with `--project`. Review the skills themselves for sensitive content. Activity sharing, usage sharing and separately authorized OAuth clients have independent permissions.
+**Skills only** limits the server response to assigned skills and their supporting files, starting with the first sync. It excludes MCP connections, instructions, standalone scripts and model settings even with `--project`. Review the skills themselves for sensitive content. Usage sharing and separately authorized OAuth clients have independent permissions.
 
-- Use `everyplace pair --skills-only` with a regular code or `everyplace sync --skills-only` on an existing computer. A restricted code works even if the CLI omits the flag. Future syncs and background services keep the restriction. Check the last applied mode with `everyplace status`.
+- Use `everyplace pair --skills-only`, choose **Skills only** on the approval page, or run `everyplace sync --skills-only` on an existing computer. A skills-only approval holds even if the CLI omits the flag. Future syncs and background services keep the restriction. Check the last applied mode with `everyplace status`.
 - Change the mode in **Computers → Settings → Skills only**. On the next sync Everyplace removes unchanged managed files and links for excluded items. Local edits, backups and manually configured servers remain. Previously applied agent preferences stay in place but no longer receive updates. Turning the setting off resumes the previous assignments and sends profile connection URLs again.
-- The OAuth MCP tool `list_computers` reports `skillsOnly`. With owner access, use the ViteHub CLI or Console MCP operations `everyplace.pair` with `skillsOnly: true` or `everyplace.sync-scope` with `id`, `machineId` and `skillsOnly`. Confirm the computer and the change before writing.
+- The OAuth MCP tool `list_computers` reports `skillsOnly`. With owner access, use the ViteHub CLI or Console MCP operation `everyplace.sync-scope` with `id`, `machineId` and `skillsOnly`. Confirm the computer and the change before writing.
 
-- **Tailscale** is the hosted default. Run `everyplace pair --tailscale` on a computer with trusted SSH access to the other one. Choose the computer to add by number. Both need Node.js and Tailscale. The initiating computer needs OpenSSH 8.7 or newer.
-- **Manual** pairs the computer you’re on. Run the displayed `everyplace pair --server <url>` command there. Self-hosted profiles use this method.
+- **Tailscale** is the hosted default. Run `everyplace pair --tailscale` on a computer with trusted SSH access to the other one. Choose the computer to add by number, then open the page it prints and approve that computer. The other computer gets the request over SSH on standard input (`everyplace pair --device-code-stdin`) and claims its own token. Both need Node.js and Tailscale. The initiating computer needs OpenSSH 8.7 or newer.
+- **Manual** pairs the computer you’re on. Run the displayed `everyplace pair --server <url>` command there, open the page it prints and approve it. The computer receives its own token, never a session of your account. Self-hosted profiles use this method.
 - **Take over another manager's skill links** with `everyplace sync --adopt-links-from <folder>`. Repeat it for each folder. A skill link that points into one of them is replaced with Everyplace's, and the old target is saved in `adopted-links.json` in the data folder. Regular folders and links elsewhere are left alone. `everyplace unpair` puts the old links back. Computers with `~/.gemini` also get skills in `~/.gemini/config/skills` for Antigravity, which follows the Codex setting. `everyplace status` counts the skills in each agent folder.
   For skills with required local files, pass `--sidecars-from <folder>` in the same command. Everyplace leaves Antigravity's other skill folders (`~/.gemini/antigravity-cli/skills` and `~/.gemini/skills`) untouched; same-name skills there can still take precedence.
 
-Enter the one-time code at the terminal prompt within ten minutes. Tailscale pairing sends it over SSH on standard input. Choose one watcher for the newly paired computer:
+Approve the computer within ten minutes. Choose one watcher for the newly paired computer:
 
 - **Foreground:** Run the second command (`everyplace sync --watch`).
 - **Background (Linux or macOS):** Instead of running the second command, run `everyplace service install --name <name>`. Stop an existing foreground watcher with Ctrl+C before installing, and repeat any `--adopt-links-from <folder>` options when installing. If you also need to import required local files, first run a one-time `sync` with `--sidecars-from` and `--adopt-links-from` without `--watch`.
@@ -222,6 +222,8 @@ The frame posts `{ type: "everyplace:link-embed", state, height }` to the allowe
 
 ### Reach this computer through a tunnel
 
+If the watcher already hosts the link, stop the foreground watcher or uninstall its background service first. Start `everyplace link serve --tunnel quick` and leave it running, then restart the watcher or reinstall the service. The watcher leaves the existing host in charge of activity.
+
 Loopback and Tailscale keep the traffic between the device and this computer. To reach it from anywhere, add `--tunnel quick` or `--tunnel managed` to `serve`. Serve then opens a second listener and publishes it through Cloudflare. If the tunnel fails, serve keeps running without it.
 
 Everyplace's servers never create a tunnel for you, and no tunnel runs on anyone else's Cloudflare account. You have three routes:
@@ -270,19 +272,17 @@ Everything lives in the `drop` folder of the Everyplace data folder. `listener.j
 
 ## Share agent activity
 
-Activity sharing is off by default. Select a computer and copy the command under **Settings → Share activity** to that computer. It checks the profile and server before uploading. You can also check `everyplace status` and run `everyplace sync --share-activity` with the saved pairing. Neither command starts a library sync or changes managed links. For ongoing updates, keep running sync with the current CLI and your existing options, such as `--watch --project .`.
+Sessions are never uploaded. Paired computers and browsers read them live over `everyplace link`, so a computer's sessions show only while it is online and linked. `everyplace sync --watch` hosts that link by default, so the installed service needs no extra flag. If `everyplace link serve` already runs, sync leaves it alone. If the link cannot start (Tailscale down, port taken), sync logs one line and keeps syncing. `everyplace status` shows `Session link: on` or `off`.
 
-Sharing stays on for this pairing across future syncs. Run `everyplace sync --no-share-activity` to stop sharing and delete this computer’s shared sessions and questions. This leaves local logs and shared usage totals intact.
+One switch controls it: `everyplace link off` stops serving sessions and `everyplace link on` resumes. Local logs and shared usage totals are not affected.
 
-Sharing covers sessions active in the last 30 days across all projects in the current OS account, including activity before pairing. The CLI sends a hashed session ID, agent, start and last activity times, status and available Git project names. Project names can reveal private work. Prompts, transcripts, tool arguments and full paths stay local.
-
-The 30-day window controls what you can see, not when rows are deleted. Later uploads clean up expired rows in batches. If uploads stop, expired sessions and questions may stay on the server until you clear sharing or remove the computer.
+Devices see sessions active in the last 30 days across all projects in the current OS account, including activity before pairing: agent, start and last activity times, status and available Git project names. Project names can reveal private work. Prompts, transcripts, tool arguments and full paths stay local.
 
 Select a computer or **All computers** and open **Sessions** to search and filter by agent or status. The 7-day and 30-day views group sessions by the UTC date of their last activity. **Running** changes to **Idle** after two minutes without an update.
 
 ### Ask for a choice
 
-With activity sharing on, an agent can explicitly send a question and its choices to the paired profile.
+An agent can explicitly ask a question with choices. It is stored on this computer and shown to paired devices over the link while `sync --watch` or `link serve` runs.
 
 ```sh
 everyplace ask "Which tests should I run?" --choice "Unit tests" --choice "All tests" --timeout 120
@@ -358,7 +358,11 @@ Copy the sign-in command from **Library → Teleproxy** and run it in a private 
 
 With the [native pool](../packages/teleproxy/README.md), set `TELEPROXY_POOL_DIR` to the private account directory in that terminal. Enter an alias you can share with the profile. The installed provider CLI opens sign-in. Use `everyplace teleproxy status` to list accounts on the primary.
 
-Run `everyplace teleproxy claude` for automatic account rotation. In T3 Code, run `everyplace teleproxy claude --launcher` and use the printed path as one Claude Code executable on the primary. New sessions prefer available Claude accounts closest to reset and rotate on ties. A conversation stays on its current Claude account while it has quota. With Claude Code 2.1.302 or newer, the standard interactive launcher and live Agent SDK queries can automatically finish an unanswered turn on another available Claude account when quota runs out. The session keeps its local transcript. After a tool call, the launcher leaves the decision to resume to you. Only pool accounts that may see the same conversation history. To pin an account, run `everyplace teleproxy claude <alias>`. Claude quota reports use the last interactive status line reading. A headless session may show no reading.
+Run `everyplace teleproxy claude` for automatic account rotation. In T3 Code, run `everyplace teleproxy claude --launcher` and use the printed path as one Claude Code executable on the primary. New sessions prefer available Claude accounts closest to reset and rotate on ties. A conversation stays on its current Claude account while it has quota. With Claude Code 2.1.302 or newer, the standard interactive launcher and live Agent SDK queries can automatically finish an unanswered turn on another available Claude account when quota runs out. The session keeps its local transcript. After a tool call, the launcher leaves the decision to resume to you. Only pool accounts that may see the same conversation history. To pin an account for one command, run `everyplace teleproxy claude <alias>`. Claude quota reports use the last interactive status line reading. A headless session may show no reading.
+
+To make every new session on a computer use one account, choose it under Settings in Everyplace or run `everyplace accounts use claude <alias>`. Sign an account in on that computer first with `everyplace accounts login claude <alias>`, which needs no Teleproxy service, and sign it out with `everyplace accounts logout claude <alias>`. Run `everyplace accounts use claude auto` to rotate again. The launcher then goes straight to that account, so the Teleproxy service does not need to run. A fixed account turns off rotation, quota handoff and the model fallback rule on that computer. When it runs out of quota, its sessions stop until you pick another account or Auto. Sessions already running keep their account, and the choice reaches the computer with its next sync.
+
+For manual Codex accounts without the Teleproxy service, run `everyplace accounts login codex <alias>` in a private terminal on that computer. Each account gets a shadow Codex home with its own `auth.json` while sharing sessions, `config.toml` and skills with `~/.codex`. Point T3 Code or another client at the launcher printed by `everyplace accounts codex --launcher`, then pick the account in Settings or with `everyplace accounts use codex <alias>`. Choosing `auto` runs plain `codex` with your existing `config.toml` routing. Keep manual Codex accounts separate from Teleproxy pool accounts (`codex-<name>.json`) so one rotating refresh token is never redeemed in two places.
 
 With CLIProxyAPI, the local OAuth panel is at `http://127.0.0.1:8317/management.html#/oauth`. The proxy must have a management key configured, but Everyplace does not need a key file for the panel handoff. Repeat for each account. For a remote machine, forward the proxy's loopback port 8317 over SSH to reach the panel. This does not forward the provider callback port. If the browser's loopback redirect fails to load, submit the full callback URL only in the same proxy panel.
 
@@ -502,7 +506,7 @@ To review usage locally, run this command from the [development checkout](#devel
 node cli/bin/everyplace.mjs usage
 ```
 
-In the examples below, substitute `node cli/bin/everyplace.mjs` for `everyplace` when running from the checkout. `everyplace usage` works offline without pairing. It reads Claude Code project logs and active and archived Codex rollouts across **all projects** in the current OS account. It imports the available history on first use and keeps it indefinitely. The database grows with use. An upgrade from the 30-day collector rescans available logs once. Deleted source files cannot restore previously discarded events. Sync reads these logs only when you share usage or agent activity.
+In the examples below, substitute `node cli/bin/everyplace.mjs` for `everyplace` when running from the checkout. `everyplace usage` works offline without pairing. It reads Claude Code project logs and active and archived Codex rollouts across **all projects** in the current OS account. It imports the available history on first use and keeps it indefinitely. The database grows with use. An upgrade from the 30-day collector rescans available logs once. Deleted source files cannot restore previously discarded events. Sync reads these logs when you share usage or serve sessions over link.
 
 With the npm package, use `npx --yes everyplace usage` to review locally or `npx --yes everyplace sync --watch --share-usage` to keep sharing from a paired computer.
 
@@ -693,7 +697,7 @@ pnpm test
 node --test test/agent-mcp.test.ts
 EVERYPLACE_LIVE=1 node --test test/import.test.ts
 pnpm typecheck
-EVERYPLACE_HOST=cloudflare VITEHUB_HOST=cloudflare pnpm build
+EVERYPLACE_D1_DATABASE_ID=00000000-0000-4000-8000-000000000001 EVERYPLACE_HOST=cloudflare VITEHUB_HOST=cloudflare pnpm build # local smoke test only
 ```
 
 `test/agent-mcp.test.ts` drives the hosted `/mcp` tools on a local database, without Executor or the live site. It covers choosing a profile, updating an owned skill folder with its current version, stale versions, read-only and other users' profiles, and a Doctor round trip with a paired computer.
@@ -720,7 +724,7 @@ Automatic production deployment is off by default. Before enabling it, reconcile
 
 If the deploy job fails, retry it within the Worker's seven-day artifact retention window. After the artifact expires, rerun all jobs to rebuild it, provided the commit is still the tip of `main`. An older run cannot deploy.
 
-Build from the pushed revision with `EVERYPLACE_HOST=cloudflare VITEHUB_HOST=cloudflare pnpm build`. Use the `everyplace` Worker and D1 database configured in `nuxt.config.ts`. Supply auth secrets and the ViteHub Console verification key through the deployment environment. Leave `VITEHUB_PUBLIC_URL` unset so the custom domain is the auth origin. Set `EVERYPLACE_BUILD_ID` to the short commit SHA for manual builds.
+Before the first production build, create the `everyplace` D1 database and set the repository Actions variable `EVERYPLACE_D1_DATABASE_ID` to its UUID. Export the same variable in your shell for manual builds. Build from the pushed revision with `EVERYPLACE_HOST=cloudflare VITEHUB_HOST=cloudflare pnpm build`. Use the `everyplace` Worker and D1 database configured in `nuxt.config.ts`. Supply auth secrets and the ViteHub Console verification key through the deployment environment. Leave `VITEHUB_PUBLIC_URL` unset so the custom domain is the auth origin. Set `EVERYPLACE_BUILD_ID` to the short commit SHA for manual builds.
 
 **Apply all pending migrations before publishing the Worker**, even when the connector is disabled. Signed-in profile reads and paired-device sync depend on the current schema. The ViteHub deploy flow applies migrations before publication. For Workers Builds or a direct Wrangler deployment, run these steps against the generated config from the revision you are publishing:
 
@@ -735,7 +739,7 @@ For each enabled social provider, register the exact HTTPS callback for the host
 
 ### Copy the data to a new database
 
-The migrations start from one baseline, so a database made by older migrations cannot be upgraded in place. Build an empty database from the current migrations and copy the rows into it:
+The migrations start from one baseline, so a database made by older migrations cannot be upgraded in place. Before the final export, block traffic to the old Worker on every route, pause scheduled jobs, queues and other writers, and let in-flight writes finish. For SQLite, stop the self-hosted app first. Keep both databases closed to application writes through verification and the traffic switch. Build an empty database from the current migrations and copy the rows into it:
 
 ```sh
 pnpm exec wrangler d1 export <old-database> --remote --output old.sql
@@ -744,7 +748,7 @@ pnpm exec wrangler d1 migrations apply everyplace --remote --config .output/serv
 pnpm exec wrangler d1 execute everyplace --remote --file copy.sql --config .output/server/wrangler.json
 ```
 
-The script also reads a SQLite file, such as a self-hosted `.data/everyplace.db`. It matches renamed tables, refuses a column the new schema lacks, and prints the rows per table after checking the copy in memory with foreign keys on. The copy turns the triggers off while it inserts, so it adds no revisions, releases or memberships. Compare its counts with `SELECT count(*)` on both databases before moving the domain.
+The script also reads a SQLite file, such as a self-hosted `.data/everyplace.db`. It matches renamed tables, refuses a column the new schema lacks, and prints the rows per table after checking the copy in memory with foreign keys on. The copy turns the triggers off while it inserts, so it adds no revisions, releases or memberships. If the source predates the `apikey` table, the copy creates one key per computer with a legacy token hash. Verify that count on the target. For copied tables, compare its counts with `SELECT count(*)` on both databases before moving the domain. If verification fails, keep traffic on the old deployment and resume writes there. Otherwise switch traffic, verify that requests reach the new Worker and database, then resume writes and jobs only on the new deployment.
 
 ## Self-host
 

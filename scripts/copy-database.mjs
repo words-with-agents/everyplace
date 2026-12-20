@@ -3,11 +3,11 @@
 // The source is a `wrangler d1 export` file or a SQLite file. Tables whose name lost a prefix are matched by the
 // rest of the name. The output drops the triggers, inserts every row with named columns and creates the triggers again,
 // so the copy writes no extra revisions, releases or memberships. It is checked against an in-memory copy first.
-import { DatabaseSync } from "node:sqlite"
+import { constants, DatabaseSync } from "node:sqlite"
 import { readdirSync, readFileSync, writeFileSync } from "node:fs"
 
 const RENAMED = { usage: "usage_days" }
-const SKIPPED = /^(sqlite_|_cf_|d1_migrations$)/
+const migrationTables = new Set(["d1_migrations", "__drizzle_migrations", "_hub_migrations", "__vitehub_d1_migration_identities"])
 // D1 refuses statements over 100 KB, so a long row goes in with empty text and then appended pieces.
 // A piece of 15,000 characters stays under the limit even when every character takes four bytes.
 const LIMIT = 90_000
@@ -20,10 +20,16 @@ export function migrations(root = new URL("../server/databases/default/migration
 
 function openSource(path) {
   if (!path.endsWith(".sql")) return new DatabaseSync(path, { readOnly: true })
+  return parseExport(readFileSync(path, "utf8"))
+}
+
+export function parseExport(sql) {
   // An export lists tables by name, so a row can come before the table it points to.
   const db = new DatabaseSync(":memory:", { enableForeignKeyConstraints: false })
-  // Leave the triggers out, so loading the rows here cannot add any.
-  db.exec(readFileSync(path, "utf8").replace(/CREATE TRIGGER[\s\S]*?\bEND;/gi, ""))
+  // Let SQLite distinguish trigger definitions from SQL examples stored in user content.
+  db.setAuthorizer(action => action === constants.SQLITE_CREATE_TRIGGER || action === constants.SQLITE_CREATE_TEMP_TRIGGER
+    ? constants.SQLITE_IGNORE : constants.SQLITE_OK)
+  db.exec(sql)
   return db
 }
 
@@ -86,7 +92,7 @@ export function copyDatabase(source, schema = migrations()) {
   const triggers = names(check, "trigger")
   const plans = []
   for (const { name: from } of names(source, "table")) {
-    if (SKIPPED.test(from)) continue
+    if (/^(sqlite_|_cf_)/.test(from) || migrationTables.has(from)) continue
     const to = tableName(from, tables)
     if (plans.some(plan => plan.to === to)) throw new Error(`Two source tables map to "${to}".`)
     const wanted = new Set(columns(check, to).map(column => column.name))
@@ -101,6 +107,7 @@ export function copyDatabase(source, schema = migrations()) {
   const counts = {}
   const statements = triggers.map(trigger => `DROP TRIGGER "${trigger.name}";`)
   const patches = []
+  const migrateKeys = tables.has("apikey") && !plans.some(plan => plan.to === "apikey")
   const sorted = order(plans, check)
   for (const [position, { from, to, present }] of sorted.entries()) {
     const list = present.map(column => `"${column}"`).join(", ")
@@ -110,6 +117,16 @@ export function copyDatabase(source, schema = migrations()) {
     counts[to] = 0
     for (const row of source.prepare(`SELECT * FROM "${from}"`).iterate()) {
       counts[to]++
+      // Sources predating API keys store the same digest in hex. Keep existing key IDs and revocations intact.
+      if (migrateKeys && to === "machines" && /^[0-9a-f]{64}$/.test(row.token_hash)) {
+        const digest = Buffer.from(row.token_hash, "hex").toString("base64url")
+        const metadata = JSON.stringify({ machineId: row.id, workspaceId: row.workspace_id })
+        patches.push(`INSERT INTO apikey (id, config_id, reference_id, prefix, key, enabled, rate_limit_enabled, request_count, created_at, updated_at, metadata)
+          SELECT ${literal(row.id)}, 'default', user_id, 'lo_', ${literal(digest)}, 1, 0, 0, ${literal(row.created_at)}, ${literal(row.created_at)}, ${literal(metadata)}
+          FROM workspaces WHERE id = ${literal(row.workspace_id)};`)
+        counts.apikey = (counts.apikey ?? 0) + 1
+        row.token_hash = row.id
+      }
       const where = () => {
         if (!key.length) throw new Error(`"${to}" has no primary key to update a copied row.`)
         return key.map(column => `"${column}" = ${literal(row[column])}`).join(" AND ")
