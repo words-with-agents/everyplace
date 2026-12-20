@@ -1,4 +1,4 @@
-import type { WorkspaceDetail } from "../components/Workspace.vue"
+import type { WorkspaceDetail } from "../../shared/workspace"
 
 const scopeKey: InjectionKey<Ref<string>> = Symbol("computer scope")
 

@@ -7,7 +7,7 @@ import type { ModelPrice, ModelTotals, TokenTotals, UsageProvider } from "../../
 import { machineIds, summarize, usageRanges, utcDay } from "../../../shared/usage-view"
 import type { UsageRange, UsageRow } from "../../../shared/usage-view"
 import { computerColor } from "../../utils/computer"
-import type { WorkspaceDetail } from "../Workspace.vue"
+import type { WorkspaceDetail } from "../../../shared/workspace"
 import CopyPrompt from "./CopyPrompt.vue"
 import FleetJobs from "./FleetJobs.vue"
 import LoadError from "./LoadError.vue"

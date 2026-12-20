@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // One computer's global instruction file and memory for each agent, as its last sync reported them.
 // Memory is read-only here: the agent writes it, and the computer shares its text only when asked to.
-import type { Machine, WorkspaceDetail } from "../Workspace.vue"
+import type { Machine, WorkspaceDetail } from "../../../shared/workspace"
 import { agents, type Agent } from "../../../shared/agents"
 import { readPreferenceComputer, readPreferenceName } from "../../../shared/read-preference"
 import { syncCommand } from "../../utils/action-prompt"

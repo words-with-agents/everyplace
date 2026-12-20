@@ -2,7 +2,7 @@
 import type { ComputerSession } from "../../../shared/computer-activity"
 import type { ComputerLink } from "../../utils/link-sessions"
 import { shortDay, utcDay, windowDays, type UsageRange } from "../../../shared/usage-view"
-import type { Machine, WorkspaceDetail } from "../Workspace.vue"
+import type { Machine, WorkspaceDetail } from "../../../shared/workspace"
 import { agentName, sessionDay, sessionStates as states, sessionTitle as title, sessionTrack } from "../../utils/computer-sessions"
 import ComputerLinkNote from "./ComputerLinkNote.vue"
 import ComputerCapacity from "./ComputerCapacity.vue"

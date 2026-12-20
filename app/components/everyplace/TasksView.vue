@@ -3,7 +3,7 @@ import { formatTimeAgo, useDocumentVisibility, useIntervalFn } from "@vueuse/cor
 import { describeSchedule } from "../../../shared/schedule"
 import { formatDuration } from "../../../shared/usage-view"
 import { deliveryFailed, deliveryStatus, exactTime as exact } from "../../utils/deliveries"
-import type { WorkspaceDetail } from "../Workspace.vue"
+import type { WorkspaceDetail } from "../../../shared/workspace"
 import LoadError from "./LoadError.vue"
 import PageHeader from "./PageHeader.vue"
 import TaskForm, { type TaskSettings } from "./TaskForm.vue"

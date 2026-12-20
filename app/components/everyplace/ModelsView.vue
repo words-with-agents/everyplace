@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { deviceRules, modelRuleFor, type ModelRule, type ModelStatus } from "../../../shared/model-settings"
-import type { WorkspaceDetail } from "../Workspace.vue"
+import type { WorkspaceDetail } from "../../../shared/workspace"
 import ComputerScope from "./ComputerScope.vue"
 import ModelEditor from "./ModelEditor.vue"
 import PageHeader from "./PageHeader.vue"
