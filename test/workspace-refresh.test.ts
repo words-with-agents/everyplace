@@ -1,8 +1,8 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { setAgentAccess } from "../server/utils/agent-library.ts"
-import { claimPairing, createPairing, createWorkspace, deleteItem, getWorkspace, requestDoctor, saveItem } from "../server/utils/everyplace.ts"
-import { testDb, testKeys } from "./helpers.ts"
+import { createWorkspace, deleteItem, getWorkspace, requestDoctor, saveItem } from "../server/utils/everyplace.ts"
+import { testDb, pairComputer } from "./helpers.ts"
 
 test("workspace polls keep the current library while refreshing computers and access", async () => {
   const db = testDb()
@@ -10,8 +10,7 @@ test("workspace polls keep the current library while refreshing computers and ac
   const skill = await saveItem(db, "owner", id, { kind: "skill", name: "notes", body: "First" })
   const before = await getWorkspace(db, "owner", id)
   const since = String(before.revision)
-  const { code } = await createPairing(db, "owner", id)
-  await claimPairing(db, testKeys(db), code, "laptop")
+  await pairComputer(db, "owner", id, "laptop")
   const doctor = await requestDoctor(db, "owner", id)
   await setAgentAccess(db, "owner", id, "read")
   const current = await getWorkspace(db, "owner", id, since)

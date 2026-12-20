@@ -6,10 +6,10 @@ import { everyplaceMachines } from "../server/databases/default/everyplace.ts"
 import { drizzle } from "drizzle-orm/node-sqlite"
 import { betterAuth } from "better-auth"
 import { drizzleAdapter } from "better-auth/adapters/drizzle"
-import { authSchema } from "../server/databases/default/auth.ts"
+import { authSchema, deviceCode } from "../server/databases/default/auth.ts"
 import { machineKeys, type MachineKeys } from "../server/utils/machine-keys.ts"
 import { claimDeliveries, reportDelivery } from "../server/utils/webhooks.ts"
-import { restrictToSkills, issueBundleTicket, verifyBundlePeer, claimPairing, createWorkspace, initializeWorkspaces, deleteMachine, deviceSync, machineFromToken, type Db } from "../server/utils/everyplace.ts"
+import { restrictToSkills, issueBundleTicket, verifyBundlePeer, bindDevice, claimDevice, createWorkspace, initializeWorkspaces, deleteMachine, deviceSync, machineFromToken, type Db } from "../server/utils/everyplace.ts"
 
 /** A fresh SQLite database with all application migrations applied, using the same Drizzle schema as D1. */
 export function testDb(logger?: { logQuery(query: string, params: unknown[]): void }): Db {
@@ -49,10 +49,53 @@ export async function privateWorkspaces(db: Db, userId: string) {
   return initializeWorkspaces(db, userId)
 }
 
+type Approval = { userId: string; workspaceId: string; skillsOnly?: boolean }
+let requests = 0
+
+/** Stores a device request as Better Auth would, already approved for `approval`'s workspace when given. */
+async function requestDevice(db: Db, approval?: Approval) {
+  const userCode = "TEST" + String(++requests).padStart(4, "0")
+  const code = `device-${userCode}-${crypto.randomUUID()}`
+  await db.insert(deviceCode).values({
+    id: crypto.randomUUID(), deviceCode: code, userCode, expiresAt: new Date(Date.now() + 600_000),
+    status: approval ? "approved" : "pending", clientId: "everyplace-cli",
+  })
+  if (approval) await bindDevice(db, approval.userId, approval.workspaceId, userCode, approval.skillsOnly)
+  return { deviceCode: code, userCode }
+}
+
+/** Pairs a computer through the device flow, as if its owner approved it, and returns its token. */
+export async function pairComputer(db: Db, userId: string, workspaceId: string, name: string, skillsOnly = false) {
+  const paired = await claimDevice(db, testKeys(db), (await requestDevice(db, { userId, workspaceId, skillsOnly })).deviceCode, name)
+  if ("pending" in paired) throw new Error("The device request was not approved.")
+  return paired
+}
+
+/**
+ * The pairing routes `everyplace pair` calls. Each `approve` approves the next device request for that workspace, so a
+ * CLI test pairs without a browser.
+ */
+export function pairingRoutes(db: Db) {
+  const approvals: Approval[] = []
+  return {
+    approve(userId: string, workspaceId: string, skillsOnly = false) {
+      approvals.push({ userId, workspaceId, skillsOnly })
+    },
+    async route(url: URL, input: any) {
+      if (url.pathname === "/api/auth/device/code") {
+        const { deviceCode: device_code, userCode } = await requestDevice(db, approvals.shift())
+        return { device_code, user_code: userCode, verification_uri_complete: `${url.origin}/device?user_code=${userCode}`, expires_in: 600, interval: 0 }
+      }
+      if (url.pathname === "/api/device/pair") return claimDevice(db, testKeys(db), input.deviceCode, input.name, input.skillsOnly)
+    },
+  }
+}
+
 /** Serves the device routes over HTTP, so the CLI talks to the real logic. */
 export const TEST_SECRET = "test-server-secret"
 
 export async function deviceServer(db: Db) {
+  const pairing = pairingRoutes(db)
   const server = createServer(async (req, res) => {
     let body = ""
     for await (const chunk of req) body += chunk
@@ -86,10 +129,8 @@ export async function deviceServer(db: Db) {
         res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(ticket))
         return
       }
-      const result =
-        req.url === "/api/device/pair"
-          ? await claimPairing(db, testKeys(db), input.code, input.name, input.skillsOnly)
-          : await deviceSync(db, await machineFromToken(db, testKeys(db), req.headers.authorization), input)
+      const result = await pairing.route(new URL(req.url!, `http://${req.headers.host}`), input)
+        ?? await deviceSync(db, await machineFromToken(db, testKeys(db), req.headers.authorization), input)
       res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(result))
     } catch (error: any) {
       res.writeHead(error.status ?? 500, { "content-type": "application/json" }).end(JSON.stringify({ message: error.message }))
@@ -97,5 +138,5 @@ export async function deviceServer(db: Db) {
   })
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
   const { port } = server.address() as { port: number }
-  return { url: `http://127.0.0.1:${port}`, close: () => new Promise((resolve) => server.close(resolve)) }
+  return { url: `http://127.0.0.1:${port}`, approve: pairing.approve, close: () => new Promise((resolve) => server.close(resolve)) }
 }

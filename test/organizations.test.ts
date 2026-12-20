@@ -8,7 +8,7 @@ import { organizationDirectory, organizationRequest } from "../server/utils/orga
 import { skillLibrary } from "../server/utils/skill-library.ts"
 import { publicReleases } from "../server/utils/skill-catalog.ts"
 import { organizationCliUser, readAgentRelease, skillToken } from "../server/utils/skill-access.ts"
-import { privateWorkspaces, testDb, testKeys } from "./helpers.ts"
+import { privateWorkspaces, testDb, testKeys, pairComputer } from "./helpers.ts"
 
 const slug = "design"
 const folder = (name = "review") => ({
@@ -186,13 +186,12 @@ test("CLI tokens manage one workspace and agent tokens only read selected releas
 
 test("one private computer syncs selected releases from two organizations independently", async () => {
   const { db, owner, guest, join } = await setup()
-  const { claimPairing, createPairing, machineFromToken, deviceSync } = await import("../server/utils/everyplace.ts")
+  const { machineFromToken, deviceSync } = await import("../server/utils/everyplace.ts")
   const memberId = await join()
   await owner.publish()
   await guest.run({ action: "create", slug: "studio" })
   await guest.run({ action: "skills", slug: "studio", input: { action: "publish", ...folder("notes") } })
-  const { code } = await createPairing(db, guest.id, guest.workspace)
-  const { token } = await claimPairing(db, testKeys(db), code, "Laptop")
+  const { token } = await pairComputer(db, guest.id, guest.workspace, "Laptop")
   const computer = await machineFromToken(db, testKeys(db), "Bearer " + token)
   const sync = async () => (await deviceSync(db, computer, {
     since: -1, applied: -1, skillTargets: true, skillFiles: true,

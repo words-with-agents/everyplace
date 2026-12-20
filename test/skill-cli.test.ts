@@ -10,7 +10,7 @@ import { apply } from "../cli/src/apply.mjs"
 import { main } from "../cli/src/main.mjs"
 import { releaseFiles } from "../cli/src/skill-files.mjs"
 import { user } from "../server/databases/default/auth.ts"
-import { createPairing, initializeWorkspaces } from "../server/utils/everyplace.ts"
+import { initializeWorkspaces } from "../server/utils/everyplace.ts"
 import { parse } from "valibot"
 import { skillToken } from "../server/utils/skill-access.ts"
 import { folderSkill } from "../server/utils/skill-catalog.ts"
@@ -107,8 +107,8 @@ async function cliUsers(t: TestContext) {
       return JSON.parse(lines.pop()!)
     }
     async function pair() {
-      const { code } = await createPairing(db, id, workspace!.id)
-      assert.equal(await main(["pair", code, "--server", server.url], { env, log: () => {} }), 0)
+      server.approve(id, workspace!.id)
+      assert.equal(await main(["pair", "--server", server.url], { env, log: () => {} }), 0)
     }
     const sync = () => main(["sync"], { env, log: () => {} })
     return { env, home, run, pair, sync }

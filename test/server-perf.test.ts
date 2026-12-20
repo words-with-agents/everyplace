@@ -7,7 +7,7 @@ import { drizzle } from "drizzle-orm/node-sqlite"
 import { doctorReport } from "../shared/doctor.ts"
 import { user } from "../server/databases/default/auth.ts"
 import {
-  batchQueries, claimPairing, createPairing, createWorkspace, deviceSyncFromToken,
+  batchQueries, createWorkspace, deviceSyncFromToken,
   getDoctorWorkspace, getItem, getWorkspace, getWorkspaceSummary, getWorkspaceWithInventory, listConnections,
   machineFromToken, requestDoctor, saveItem, setPrimary, setSkillTarget, teleproxyServer, type Db,
 } from "../server/utils/everyplace.ts"
@@ -28,7 +28,7 @@ import { skillLibrary } from "../server/utils/skill-library.ts"
 import { readRelease, releaseResponse, skillToken } from "../server/utils/skill-access.ts"
 import { serveCatalog } from "../server/utils/skill-catalog.ts"
 import { saveInventory } from "../server/utils/connection-inventory.ts"
-import { testDb, testKeys } from "./helpers.ts"
+import { testDb, testKeys, pairComputer } from "./helpers.ts"
 
 function trackedDb() {
   const queries: string[] = []
@@ -78,7 +78,7 @@ test("new D1 indexes eliminate full table scans on hot server queries", () => {
 test("device polling routes minimize queries and drop unused blobs", async () => {
   const { db, queries, reset } = trackedDb()
   const ws = await createWorkspace(db, "owner", "Personal")
-  const { token, machineId } = await claimPairing(db, testKeys(db), (await createPairing(db, "owner", ws.id)).code, "Laptop")
+  const { token, machineId } = await pairComputer(db, "owner", ws.id, "Laptop")
   const auth = `Bearer ${token}`
   await setPrimary(db, "owner", ws.id, machineId, null)
   const now = Date.parse("2026-12-15T12:00:00Z")
@@ -159,7 +159,7 @@ test("batchQueries dispatches one db.batch call on D1-compatible databases", asy
   const ws = await createWorkspace(d1Like, "owner", "Personal")
   await setAgentAccess(d1Like, "owner", ws.id, "publish")
   await setAgentUsageAccess(d1Like, "owner", ws.id, true)
-  const { machineId } = await claimPairing(d1Like, testKeys(d1Like), (await createPairing(d1Like, "owner", ws.id)).code, "Laptop")
+  const { machineId } = await pairComputer(d1Like, "owner", ws.id, "Laptop")
   const now = Date.parse("2026-12-15T12:00:00Z")
 
   batchCalls = 0
@@ -196,7 +196,7 @@ test("narrow workspace helpers match full getWorkspace output and cut redundant 
   const ws = await createWorkspace(db, "owner", "Personal")
   await setAgentAccess(db, "owner", ws.id, "publish")
   await setAgentUsageAccess(db, "owner", ws.id, true)
-  const { machineId } = await claimPairing(db, testKeys(db), (await createPairing(db, "owner", ws.id)).code, "Laptop")
+  const { machineId } = await pairComputer(db, "owner", ws.id, "Laptop")
 
   const skill = await saveItem(db, "owner", ws.id, { kind: "skill", name: "notes", body: "---\nname: notes\ndescription: Take notes\n---\nBody" })
   await saveItem(db, "owner", ws.id, { kind: "connection", name: "Docs", body: "https://docs.example.org/mcp" })
@@ -321,7 +321,7 @@ test("D1 batchQueries consolidation, folded workspace/teleproxy reads, org insta
   const ws = await createWorkspace(d1Like, "owner", "Personal")
   await setAgentAccess(d1Like, "owner", ws.id, "publish")
   await setAgentUsageAccess(d1Like, "owner", ws.id, true)
-  const { machineId } = await claimPairing(d1Like, testKeys(d1Like), (await createPairing(d1Like, "owner", ws.id)).code, "Laptop")
+  const { machineId } = await pairComputer(d1Like, "owner", ws.id, "Laptop")
   await setPrimary(d1Like, "owner", ws.id, machineId, null)
   await saveInventory(d1Like, "owner", ws.id, { profile: "Personal", version: 0, apps: [] })
   const now = Date.parse("2026-12-15T12:00:00Z")
@@ -532,7 +532,7 @@ test("ETag / If-None-Match 304 Not Modified with zero staleness on skill catalog
   assert.equal(rel304.headers.get("cache-control"), "private, no-store")
 
   // 3. Teleproxy summary ETag / 304 (after auth succeeds!)
-  const { machineId } = await claimPairing(db, testKeys(db), (await createPairing(db, "owner", ws.id)).code, "Server")
+  const { machineId } = await pairComputer(db, "owner", ws.id, "Server")
   await setPrimary(db, "owner", ws.id, machineId, null)
   const { token: readerToken } = await manageReader(db, "owner", ws.id, "owner", "create")
   const authHeader = `Bearer ${readerToken}`

@@ -11,7 +11,7 @@ import { main } from "../cli/src/main.mjs"
 // @ts-expect-error plain JavaScript package
 import { codexBaseUrl, machineSetup, routeOf } from "../cli/src/setup.mjs"
 import { setAgentAccess, agentLibrary } from "../server/utils/agent-library.ts"
-import { createPairing, initializeWorkspaces, saveItem } from "../server/utils/everyplace.ts"
+import { initializeWorkspaces, saveItem } from "../server/utils/everyplace.ts"
 import { SyncBody } from "../server/utils/everyplace-schemas.ts"
 import { deviceServer, testDb } from "./helpers.ts"
 
@@ -175,8 +175,8 @@ test("a paired computer stores its latest setup for list_computers", async (t) =
   const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: join(home, "data"), ANTHROPIC_BASE_URL: "http://localhost:8318", PATH: "" }
   const server = await deviceServer(db)
   t.after(() => server.close())
-  const { code } = await createPairing(db, "u1", ws!.id)
-  assert.equal(await main(["pair", code, "--name", "box", "--server", server.url], { env, log() {} }), 0)
+  server.approve("u1", ws!.id)
+  assert.equal(await main(["pair", "--name", "box", "--server", server.url], { env, log() {} }), 0)
   const [computer] = await agentLibrary(db, "u1").computers(ws!.id)
   assert.equal(computer!.name, "box")
   assert.equal(computer!.online, true)

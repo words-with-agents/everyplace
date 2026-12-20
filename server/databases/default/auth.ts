@@ -98,11 +98,25 @@ export const passkey = sqliteTable(
   (table) => [index("passkey_userId_idx").on(table.userId), index("passkey_credentialID_idx").on(table.credentialID)],
 )
 
+/** Better Auth's device authorization plugin: one row per `everyplace pair` waiting for a person to approve it. */
+export const deviceCode = sqliteTable("device_code", {
+  id: text("id").primaryKey(),
+  deviceCode: text("device_code").notNull().unique(),
+  userCode: text("user_code").notNull().unique(),
+  userId: text("user_id").references(() => user.id, { onDelete: "cascade" }),
+  expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
+  status: text("status").notNull(),
+  lastPolledAt: integer("last_polled_at", { mode: "timestamp_ms" }),
+  pollingInterval: integer("polling_interval"),
+  clientId: text("client_id"),
+  scope: text("scope"),
+})
+
 const { organization, member, invitation, jwks, oauthClient, oauthResource, oauthClientResource, oauthRefreshToken, oauthAccessToken, oauthConsent, oauthClientAssertion, apikey } = createAuthSqliteSchema({ plugins: ["apiKey"] })
 
 export { organization, member, invitation, apikey }
 
 /** Spread into the app's `defineDatabase({ schema })`; Better Auth finds its models there by these names. */
-export const authSchema = { organization, member, invitation, user, session, account, verification, passkey,
+export const authSchema = { organization, member, invitation, user, session, account, verification, passkey, deviceCode,
   jwks, oauthClient, oauthResource, oauthClientResource, oauthRefreshToken, oauthAccessToken, oauthConsent, oauthClientAssertion, apikey,
 }

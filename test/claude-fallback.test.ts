@@ -6,9 +6,9 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
 import operations from "../server/operations/everyplace.ts"
-import { claimPairing, createPairing, createWorkspace, deviceSync, machineFromToken, restrictToSkills, setPrimary, teleproxyServer } from "../server/utils/everyplace.ts"
+import { createWorkspace, deviceSync, machineFromToken, restrictToSkills, setPrimary, teleproxyServer } from "../server/utils/everyplace.ts"
 import { fallbackRules, maxFallbackRules, type ClaudeFallbackRule } from "../packages/teleproxy/src/claude-fallback.ts"
-import { testDb, testKeys } from "./helpers.ts"
+import { testDb, testKeys, pairComputer } from "./helpers.ts"
 // @ts-expect-error plain JavaScript package
 import { shareQuotas } from "../cli/src/teleproxy.mjs"
 
@@ -50,7 +50,7 @@ test("only a full primary can receive its own revision-checked rule", async () =
   const { claudeFallback } = await import("../server/utils/claude-fallback.ts")
   const db = testDb()
   const { id } = await createWorkspace(db, "owner", "Personal")
-  const pair = async () => claimPairing(db, testKeys(db), (await createPairing(db, "owner", id)).code, "Server")
+  const pair = async () => pairComputer(db, "owner", id, "Server")
   const first = await pair()
   const second = await pair()
   const initial = { machineId: first.machineId, revision: 0, rule: null, allowDeviceEdits: false }
@@ -86,7 +86,7 @@ test("every full computer with a Claude pool follows the primary's rule through 
   const { claudeFallback } = await import("../server/utils/claude-fallback.ts")
   const db = testDb()
   const { id } = await createWorkspace(db, "owner", "Personal")
-  const pair = async () => claimPairing(db, testKeys(db), (await createPairing(db, "owner", id)).code, "Computer")
+  const pair = async () => pairComputer(db, "owner", id, "Computer")
   const primary = await pair()
   const other = await pair()
   const poll = async (pool = true) => (await deviceSync(db, (await machineFromToken(db, testKeys(db), "Bearer " + other.token))!, { applied: 0, since: 0, ...(pool && { claudeFallback: true }) }))!
@@ -135,7 +135,7 @@ test("only an authorized full primary can change its rule, never its edit grant"
   const { claudeFallback, deviceClaudeFallback } = await import("../server/utils/claude-fallback.ts")
   const db = testDb()
   const { id } = await createWorkspace(db, "owner", "Personal")
-  const pair = async () => claimPairing(db, testKeys(db), (await createPairing(db, "owner", id)).code, "Server")
+  const pair = async () => pairComputer(db, "owner", id, "Server")
   const first = await pair()
   const other = await pair()
   const auth = "Bearer " + first.token

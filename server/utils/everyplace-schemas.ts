@@ -64,10 +64,16 @@ export const MachineBody = v.union([
   v.strictObject({ name: MachineName, icon: DeviceIcon }),
   SyncScope,
 ])
-export const PairBody = v.object({
+/** A computer pairs with the device code Better Auth gave it. */
+export const PairBody = v.strictObject({
   skillsOnly: v.optional(v.boolean()),
-  code: v.pipe(v.string(), v.maxLength(20)),
+  deviceCode: v.pipe(v.string(), v.minLength(8), v.maxLength(128)),
   name: MachineName,
+})
+export const DeviceApproveBody = v.strictObject({
+  userCode: v.pipe(v.string(), v.maxLength(20)),
+  workspaceId: Id("ws_"),
+  skillsOnly: v.optional(v.boolean()),
 })
 
 const Bytes = v.nullable(v.pipe(v.number(), v.integer(), v.minValue(0)))
