@@ -31,6 +31,7 @@ export const session = sqliteTable(
       .notNull(),
     ipAddress: text("ip_address"),
     userAgent: text("user_agent"),
+    activeOrganizationId: text("active_organization_id"),
     userId: text("user_id")
       .notNull()
       .references(() => user.id, { onDelete: "cascade" }),
@@ -112,11 +113,11 @@ export const deviceCode = sqliteTable("device_code", {
   scope: text("scope"),
 })
 
-const { organization, member, invitation, jwks, oauthClient, oauthResource, oauthClientResource, oauthRefreshToken, oauthAccessToken, oauthConsent, oauthClientAssertion } = createAuthSqliteSchema({})
+const { organization, member, invitation, jwks, oauthClient, oauthResource, oauthClientResource, oauthRefreshToken, oauthAccessToken, oauthConsent, oauthClientAssertion, apikey } = createAuthSqliteSchema({ plugins: ["apiKey"] })
 
-export { organization, member, invitation }
+export { organization, member, invitation, apikey }
 
 /** Spread into the app's `defineDatabase({ schema })`; Better Auth finds its models there by these names. */
 export const authSchema = { organization, member, invitation, user, session, account, verification, passkey, deviceCode,
-  jwks, oauthClient, oauthResource, oauthClientResource, oauthRefreshToken, oauthAccessToken, oauthConsent, oauthClientAssertion,
+  jwks, oauthClient, oauthResource, oauthClientResource, oauthRefreshToken, oauthAccessToken, oauthConsent, oauthClientAssertion, apikey,
 }

@@ -3,7 +3,7 @@ import ComputerScope from "./ComputerScope.vue"
 import ComputerDevice from "./ComputerDevice.vue"
 import { useMediaQuery } from "@vueuse/core"
 import { skillAgents as agents } from "../../../shared/agents"
-import type { Item, WorkspaceDetail } from "../Workspace.vue"
+import type { Item, WorkspaceDetail } from "../../../shared/workspace"
 
 const props = defineProps<{ rows: Row[]; workspace: WorkspaceDetail; rowKey: (row: Row) => string; rowName: (row: Row) => string; noun: "skill" | "connection"; rowLabel: string; sort?: "ascending" | "descending" }>()
 const emit = defineEmits<{ refresh: [] }>()

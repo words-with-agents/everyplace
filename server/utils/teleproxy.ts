@@ -1,10 +1,11 @@
 import { and, eq, exists, isNull, or, sql } from "drizzle-orm"
 import { HTTPError } from "h3"
 import * as v from "valibot"
-import { ResetBody, TeleproxyReport, type ProxyReport } from "../../shared/teleproxy.ts"
-import { everyplaceWorkspaces, teleproxyReaders, teleproxyReports as reports } from "../databases/default/everyplace.ts"
+import { ResetBody, TeleproxyReport, type ProxyAccount, type ProxyReport } from "../../shared/teleproxy.ts"
+import { everyplaceMachines, everyplaceWorkspaces, teleproxyReaders, teleproxyReports as reports } from "../databases/default/everyplace.ts"
 import { canUseTeleproxy } from "./access.ts"
 import type { Db } from "./everyplace.ts"
+import { OWNER, recordHistory, withHistory, type Actor } from "./history.ts"
 
 export const DeviceQuotaBody = v.variant("action", [
   v.strictObject({ action: v.literal("report"), ...TeleproxyReport.entries }),
@@ -46,7 +47,7 @@ export async function readTeleproxyWithReader(db: Db, userId: string, workspaceI
   return { report: row.report ?? null, hasReader: Boolean(row.readerWorkspaceId) }
 }
 
-export async function queueReset(db: Db, userId: string, workspaceId: string, users: string, body: v.InferOutput<typeof ResetBody>) {
+export async function queueReset(db: Db, userId: string, workspaceId: string, users: string, body: v.InferOutput<typeof ResetBody>, by: Actor = OWNER) {
   const report = await readTeleproxy(db, userId, workspaceId, users)
   const account = report?.accounts.find(row => row.id === body.account)
   const now = Date.now()
@@ -54,15 +55,18 @@ export async function queueReset(db: Db, userId: string, workspaceId: string, us
     || account.state !== "ready" || now - report.updatedAt >= 240_000 || now - account.checkedAt > 360_000)
     throw conflict()
   const reset = { id: crypto.randomUUID(), account: account.id, requestedAt: now, state: "queued" as const }
-  const [queued] = await db.update(reports).set({ reset }).where(and(
+  const [queued] = await withHistory(db, () => db.update(reports).set({ reset }).where(and(
     eq(reports.machineId, report.machineId), primary(db, report.machineId), eq(reports.snapshot, report.snapshot), isNull(reports.reset),
-  )).returning({ id: reports.machineId })
+  )).returning({ id: reports.machineId }),
+  { workspaceId, type: "teleproxy.reset.requested", data: { request: reset.id }, subject: `account:${account.id}`, label: account.name, machineId: report.machineId, at: now }, by)
   if (!queued) throw conflict()
   return reset
 }
 
 async function saveReport(db: Db, machineId: string, { snapshot, accounts }: ProxyReport) {
   const updatedAt = Date.now()
+  const [previous] = await db.select({ workspaceId: everyplaceMachines.workspaceId, accounts: reports.accounts, updatedAt: reports.updatedAt })
+    .from(everyplaceMachines).leftJoin(reports, eq(reports.machineId, everyplaceMachines.id)).where(eq(everyplaceMachines.id, machineId))
   const [saved] = await db.insert(reports).values({ machineId, snapshot, updatedAt, accounts })
     .onConflictDoUpdate({
       target: reports.machineId,
@@ -71,7 +75,50 @@ async function saveReport(db: Db, machineId: string, { snapshot, accounts }: Pro
         sql`json_extract(${reports.reset}, '$.requestedAt') < ${updatedAt - 180_000}`),
     }).returning({ snapshot: reports.snapshot })
   if (!saved) throw conflict()
+  if (previous) await reportHistory(db, previous.workspaceId, machineId, previous, accounts, updatedAt)
   return { stored: true }
+}
+
+const WINDOW = 600_000
+const HOUR = 3_600_000
+const minutes = (clock: string) => Number(clock.slice(0, 2)) * 60 + Number(clock.slice(3, 5))
+
+/**
+ * The requests of the hour that just closed, from the account's ten-minute windows. The windows carry the
+ * computer's local clock, so they count only when they run back from now without a gap and their minutes match ours.
+ */
+export function closedHour(activity: ProxyAccount["activity"], at: number) {
+  const last = activity.at(-1)
+  if (!last || minutes(last.time) % 60 !== new Date(at).getUTCMinutes() - new Date(at).getUTCMinutes() % 10) return null
+  const contiguous = activity.every((row, i) => i === 0 || minutes(activity[i - 1]!.time.slice(6)) === minutes(row.time))
+  if (!contiguous) return null
+  const hour = Math.floor(at / HOUR) - 1
+  const windows = activity.filter((_, i) => Math.floor((Math.floor(at / WINDOW) - (activity.length - 1 - i)) * WINDOW / HOUR) === hour)
+  if (windows.length !== HOUR / WINDOW) return null
+  const ok = windows.reduce((sum, row) => sum + row.success, 0)
+  const failed = windows.reduce((sum, row) => sum + row.failed, 0)
+  return ok + failed ? { hour, ok, failed } : null
+}
+
+/** Records account state changes, and once an hour each account's requests in the hour before. */
+async function reportHistory(db: Db, workspaceId: string, machineId: string,
+  previous: { accounts: ProxyAccount[] | null; updatedAt: number | null }, accounts: ProxyAccount[], at: number) {
+  const by: Actor = `machine:${machineId}`
+  const before = new Map((previous.accounts ?? []).map(account => [account.id, account]))
+  const changes = [
+    ...accounts.filter(account => before.get(account.id)?.state !== account.state)
+      .map(account => ({ account, from: before.get(account.id)?.state ?? null, to: account.state })),
+    ...[...before.values()].filter(old => !accounts.some(account => account.id === old.id))
+      .map(account => ({ account, from: account.state, to: null })),
+  ]
+  for (const { account, from, to } of changes) {
+    await recordHistory(db, { workspaceId, type: "teleproxy.account.changed", data: { from, to }, subject: `account:${account.id}`, label: account.name, machineId, at }, by)
+  }
+  if (previous.updatedAt && Math.floor(previous.updatedAt / HOUR) === Math.floor(at / HOUR)) return
+  for (const account of accounts) {
+    const data = closedHour(account.activity, at)
+    if (data) await recordHistory(db, { workspaceId, type: "teleproxy.hourly", data, subject: `account:${account.id}`, label: account.name, machineId, at: (data.hour + 1) * HOUR }, by, `${account.id}:${data.hour}`)
+  }
 }
 
 export async function deviceQuota(db: Db, machineId: string, body: v.InferOutput<typeof DeviceQuotaBody>) {
@@ -88,5 +135,11 @@ export async function deviceQuota(db: Db, machineId: string, body: v.InferOutput
       ? and(eq(reports.snapshot, body.snapshot), sql`json_extract(${reports.reset}, '$.requestedAt') >= ${Date.now() - 60_000}`)
       : sql`json_extract(${reports.reset}, '$.id') = ${body.request}`,
   )).returning({ reset: reports.reset })
-  return { reset: updated?.reset ?? null }
+  const reset = updated?.reset
+  if (reset && !claiming) {
+    const [machine] = await db.select({ workspaceId: everyplaceMachines.workspaceId }).from(everyplaceMachines).where(eq(everyplaceMachines.id, machineId))
+    await recordHistory(db, { workspaceId: machine!.workspaceId, type: "teleproxy.reset.finished", data: { request: reset.id, outcome: reset.state as "applied" | "not_applied" | "unconfirmed" },
+      subject: `account:${reset.account}`, machineId }, `machine:${machineId}`)
+  }
+  return { reset: reset ?? null }
 }

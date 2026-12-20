@@ -5,7 +5,7 @@ import * as v from "valibot"
 import { fallbackReport } from "../../shared/teleproxy.ts"
 import { doctorReport } from "../../shared/doctor.ts"
 import { connectionCatalog, searchCatalog } from "../../app/utils/connection-catalog.ts"
-import { createPairing, deleteItem, getDoctorWorkspace, getItem, getWorkspaceSummary, listConnections, listWorkspaces, removeMachine, requestDoctor, saveItem, setDiscovery, setPrimary, updateMachine } from "../utils/everyplace.ts"
+import { deleteItem, getDoctorWorkspace, getItem, getWorkspaceSummary, listConnections, listWorkspaces, removeMachine, requestDoctor, saveItem, setDiscovery, setPrimary, updateMachine } from "../utils/everyplace.ts"
 import { ActionLogQuery, Contribution, DiscoveryBody, FeedbackBody, ItemBody, ItemParams, LimitationQuery, MachineParams, PrimaryBody, SyncScope, UsageQuery, WorkspaceParams } from "../utils/everyplace-schemas.ts"
 import { OrganizationBody } from "../utils/organization-actions.ts"
 import { createOrganization } from "../utils/organizations.ts"
@@ -17,6 +17,7 @@ import { actionsAccess, ActionsGrant, ActionsQuery, ActionsRevoke, changeActions
 import { ClaudeFallbackBody, claudeFallback } from "../utils/claude-fallback.ts"
 import { EndpointBody, proxyEndpoint } from "../utils/teleproxy-endpoint.ts"
 import { operationUser } from "../utils/operation-user.ts"
+import { operationActor } from "../utils/history.ts"
 import { createTask, deleteTask, listTasks, runTask, TaskBody, TaskEnabled, TaskParams, TaskUpdate, updateTask } from "../utils/tasks.ts"
 import { createWebhook, deleteWebhook, listWebhooks, rotateWebhookToken, setWebhookEnabled, WebhookBody, WebhookEnabled, WebhookParams } from "../utils/webhooks.ts"
 
@@ -30,7 +31,7 @@ async function session(app: OperationApp) {
   const env = event && useServerEnv(event)
   if (!env || !isMember(user, env))
     throw new HTTPError({ status: 403, message: "This account does not have access to Everyplace." })
-  return { db, user, event, env }
+  return { db, user, event, env, by: operationActor(app) }
 }
 
 const section = "everyplace"
@@ -75,8 +76,9 @@ export default [
     description: "Create an organization for sharing skills with teammates.",
     input: OrganizationBody, cli: { positional: ["slug"] },
     async run({ slug }, { app }) {
-      const { db, user } = await session(app)
-      return createOrganization(db, user.id, slug)
+      const { user, event } = await session(app)
+      const { useAuth } = await import("vite-hub/auth/server")
+      return createOrganization(useAuth(event).api, user.id, slug)
     },
     report: (_, { slug }) => `Created the organization ${slug}.`,
   }),
@@ -152,8 +154,8 @@ export default [
     description: "Publish one entry to eligible computers. Pass item.kind, name and body. For edits include item.id, version and source from everyplace.item.",
     input: v.object({ ...WorkspaceParams.entries, item: ItemBody }), cli: workspace,
     async run({ id, item }, { app }) {
-      const { db, user } = await session(app)
-      const saved = await saveItem(db, user.id, id, item)
+      const { db, user, by } = await session(app)
+      const saved = await saveItem(db, user.id, id, item, undefined, false, by)
       return { id: saved.id, name: saved.name, version: saved.version }
     },
     report: ({ name, version }) => `Published ${name} as version ${version}.`,
@@ -163,28 +165,18 @@ export default [
     description: "Remove a library entry from the profile and every computer on its next sync.",
     input: ItemParams, cli: { positional: ["id", "itemId"] },
     async run({ id, itemId }, { app }) {
-      const { db, user } = await session(app)
-      return deleteItem(db, user.id, id, itemId)
+      const { db, user, by } = await session(app)
+      return deleteItem(db, user.id, id, itemId, by)
     },
     report: (_, { itemId }) => `Removed the entry ${itemId}.`,
-  }),
-  defineOperation({
-    name: "everyplace.pair", section, mcp, kind: "destructive",
-    description: "Issue a private, one-use code valid for ten minutes. Set skillsOnly to true to exclude connections, instructions, scripts and model settings from the first sync onward.",
-    input: v.strictObject({ ...WorkspaceParams.entries, skillsOnly: v.optional(v.boolean()) }), cli: workspace,
-    async run({ id, skillsOnly }, { app }) {
-      const { db, user } = await session(app)
-      return createPairing(db, user.id, id, skillsOnly)
-    },
-    report: () => "Issued a pairing code that is valid for ten minutes.",
   }),
   defineOperation({
     name: "everyplace.sync-scope", section, mcp, kind: "destructive",
     description: "Set skillsOnly for one computer. True removes unchanged managed non-skill files at next sync. False resumes profile sync, including connection URLs.",
     input: v.strictObject({ ...MachineParams.entries, ...SyncScope.entries }), cli: { positional: ["id", "machineId"] },
     async run({ id, machineId, skillsOnly }, { app }) {
-      const { db, user } = await session(app)
-      return updateMachine(db, user.id, id, machineId, { skillsOnly })
+      const { db, user, by } = await session(app)
+      return updateMachine(db, user.id, id, machineId, { skillsOnly }, false, by)
     },
     report: (_, { machineId, skillsOnly }) => `Set skillsOnly to ${skillsOnly} for ${machineId}.`,
   }),
@@ -193,8 +185,8 @@ export default [
     description: "Revoke a computer's access. Its existing local files stay in place.",
     input: MachineParams, cli: { positional: ["id", "machineId"] },
     async run({ id, machineId }, { app }) {
-      const { db, user } = await session(app)
-      return removeMachine(db, user.id, id, machineId)
+      const { db, user, by } = await session(app)
+      return removeMachine(db, user.id, id, machineId, by)
     },
     report: (_, { machineId }) => `Revoked the access of ${machineId}.`,
   }),
@@ -203,8 +195,8 @@ export default [
     description: "Choose a paired computer as primary. Pass primaryMachineId from everyplace.show as previous (null if unset). Set machineId to null to clear. This never publishes files.",
     input: v.object({ ...WorkspaceParams.entries, ...PrimaryBody.entries }), cli: workspace,
     async run({ id, machineId, previous }, { app }) {
-      const { db, user } = await session(app)
-      return setPrimary(db, user.id, id, machineId, previous)
+      const { db, user, by } = await session(app)
+      return setPrimary(db, user.id, id, machineId, previous, by)
     },
     report: (_, { machineId }) => machineId ? `Made ${machineId} the primary computer.` : "Cleared the primary computer.",
   }),
@@ -222,8 +214,8 @@ export default [
     description: "Allow one workflow_dispatch workflow to use the primary Teleproxy. Confirm machineId from actions-access, repository (owner/name), repositoryId and ownerId from GitHub, workflow filename and trusted branch. Defaults to pullfrog.yml on main. Never pass secrets.",
     input: ActionsGrant, cli: workspace,
     async run(input, { app }) {
-      const { db, user, env } = await session(app)
-      return changeActionsAccess(db, user.id, env.everyplace.teleproxyUsers.unseal(), input)
+      const { db, user, env, by } = await session(app)
+      return changeActionsAccess(db, user.id, env.everyplace.teleproxyUsers.unseal(), input, by)
     },
     report: (_, { repository, workflow }) => `Allowed ${workflow} of ${repository} to use the primary Teleproxy.`,
   }),
@@ -232,8 +224,8 @@ export default [
     description: "Stop new Teleproxy token exchanges for a repositoryId and machineId from actions-access. Issued tokens last two hours plus 30 seconds of clock tolerance.",
     input: ActionsRevoke, cli: workspace,
     async run(input, { app }) {
-      const { db, user, env } = await session(app)
-      return changeActionsAccess(db, user.id, env.everyplace.teleproxyUsers.unseal(), input)
+      const { db, user, env, by } = await session(app)
+      return changeActionsAccess(db, user.id, env.everyplace.teleproxyUsers.unseal(), input, by)
     },
     report: (_, { repositoryId }) => `Stopped new Teleproxy token exchanges for the repository ${repositoryId}.`,
   }),
@@ -251,8 +243,8 @@ export default [
     description: "Pass machineId and revision from everyplace.claude-fallback. Set rule to an ordered list of from, to, appliesTo (sdk for T3 and other SDK clients, cli for command line, all for both) and remainingPercent, or null to disable. Only set allowDeviceEdits when the owner wants to grant or revoke edits from this primary.",
     input: v.strictObject({ ...WorkspaceParams.entries, ...ClaudeFallbackBody.entries }), cli: workspace,
     async run({ id, ...edit }, { app }) {
-      const { db, user, env } = await session(app)
-      return claudeFallback(db, user.id, id, env.everyplace.teleproxyUsers.unseal(), edit)
+      const { db, user, env, by } = await session(app)
+      return claudeFallback(db, user.id, id, env.everyplace.teleproxyUsers.unseal(), edit, by)
     },
     report: (_, { rule }) => fallbackReport(rule),
   }),
@@ -270,8 +262,8 @@ export default [
     description: "Save a direct model gateway for the primary machineId. Pass endpoint with hostname and server IP address, or null to forget. Never pass keys. DNS, Caddy and client changes require separate approval.",
     input: v.strictObject({ ...WorkspaceParams.entries, ...EndpointBody.entries }), cli: workspace,
     async run({ id, ...edit }, { app }) {
-      const { db, user, env } = await session(app)
-      return proxyEndpoint(db, user.id, id, env.everyplace.teleproxyUsers.unseal(), edit)
+      const { db, user, env, by } = await session(app)
+      return proxyEndpoint(db, user.id, id, env.everyplace.teleproxyUsers.unseal(), edit, by)
     },
     report: (_, { endpoint }) => endpoint ? `Saved the direct model gateway ${endpoint.hostname}.` : "Forgot the direct model gateway.",
   }),
@@ -280,8 +272,8 @@ export default [
     description: "Enable or stop sharing Tailscale peers from one paired computer. Enabling also needs everyplace sync --tailscale --watch on that computer.",
     input: v.object({ ...MachineParams.entries, ...DiscoveryBody.entries }), cli: { positional: ["id", "machineId"] },
     async run({ id, machineId, enabled }, { app }) {
-      const { db, user } = await session(app)
-      return setDiscovery(db, user.id, id, machineId, enabled)
+      const { db, user, by } = await session(app)
+      return setDiscovery(db, user.id, id, machineId, enabled, by)
     },
     report: (_, { machineId, enabled }) => `${enabled ? "Started" : "Stopped"} sharing Tailscale peers from ${machineId}.`,
   }),
@@ -290,8 +282,8 @@ export default [
     description: "Check files and links on the next sync. Full pairings also scan for reclaimable space. Read results with everyplace.doctor.",
     input: WorkspaceParams, cli: workspace,
     async run({ id }, { app }) {
-      const { db, user } = await session(app)
-      return requestDoctor(db, user.id, id)
+      const { db, user, by } = await session(app)
+      return requestDoctor(db, user.id, id, undefined, false, by)
     },
     report: () => "Asked for a check on the next sync.",
   }),
@@ -318,8 +310,8 @@ export default [
     description: "Create a webhook. Pass name, prompt, provider, model, project and optionally machineId (omit for any computer with quota), worktreeBase, options, fields, filters, replayKey, signature, maxPerHour and maxAgeSeconds. The returned URL holds the only credential and is shown once.",
     input: WebhookBody, cli: workspace,
     async run(input, { app }) {
-      const { db, user } = await session(app)
-      return createWebhook(db, user.id, input)
+      const { db, user, by } = await session(app)
+      return createWebhook(db, user.id, input, by)
     },
     report: (_, { name }) => `Created the webhook ${name}.`,
   }),
@@ -328,8 +320,8 @@ export default [
     description: "Enable or disable a webhook. A disabled webhook answers 410 and starts nothing.",
     input: WebhookEnabled, cli: { positional: ["id", "webhookId"] },
     async run(input, { app }) {
-      const { db, user } = await session(app)
-      return setWebhookEnabled(db, user.id, input)
+      const { db, user, by } = await session(app)
+      return setWebhookEnabled(db, user.id, input, by)
     },
     report: (_, { webhookId, enabled }) => `${enabled ? "Enabled" : "Disabled"} the webhook ${webhookId}.`,
   }),
@@ -338,8 +330,8 @@ export default [
     description: "Replace a webhook's URL token. The old URL stops working at once; the new one is shown once.",
     input: WebhookParams, cli: { positional: ["id", "webhookId"] },
     async run({ id, webhookId }, { app }) {
-      const { db, user } = await session(app)
-      return rotateWebhookToken(db, user.id, id, webhookId)
+      const { db, user, by } = await session(app)
+      return rotateWebhookToken(db, user.id, id, webhookId, by)
     },
     report: (_, { webhookId }) => `Replaced the URL token of the webhook ${webhookId}.`,
   }),
@@ -348,8 +340,8 @@ export default [
     description: "Delete a webhook and its deliveries.",
     input: WebhookParams, cli: { positional: ["id", "webhookId"] },
     async run({ id, webhookId }, { app }) {
-      const { db, user } = await session(app)
-      return deleteWebhook(db, user.id, id, webhookId)
+      const { db, user, by } = await session(app)
+      return deleteWebhook(db, user.id, id, webhookId, by)
     },
     report: (_, { webhookId }) => `Deleted the webhook ${webhookId}.`,
   }),
@@ -367,8 +359,8 @@ export default [
     description: "Create a scheduled task. Pass name, prompt, provider, model, project, schedule ({ every: hour, 6h, day or week, at: HH:MM, days: 0-6 with 0 for Sunday, timeZone }) and optionally machineId (omit for any computer with quota), worktreeBase and options.",
     input: TaskBody, cli: workspace,
     async run(input, { app }) {
-      const { db, user } = await session(app)
-      return createTask(db, user.id, input)
+      const { db, user, by } = await session(app)
+      return createTask(db, user.id, input, undefined, by)
     },
     report: (_, { name }) => `Created the task ${name}.`,
   }),
@@ -377,8 +369,8 @@ export default [
     description: "Change a scheduled task. Pass only what changes: name, prompt, provider, model, options, project, worktreeBase, machineId (null for any computer), schedule or enabled.",
     input: TaskUpdate, cli: { positional: ["id", "taskId"] },
     async run(input, { app }) {
-      const { db, user } = await session(app)
-      return updateTask(db, user.id, input)
+      const { db, user, by } = await session(app)
+      return updateTask(db, user.id, input, undefined, by)
     },
     report: (_, { taskId }) => `Changed the task ${taskId}.`,
   }),
@@ -387,8 +379,8 @@ export default [
     description: "Pause or resume a scheduled task. A resumed task runs at its next slot after now, not for the slots it missed.",
     input: TaskEnabled, cli: { positional: ["id", "taskId"] },
     async run(input, { app }) {
-      const { db, user } = await session(app)
-      return updateTask(db, user.id, input)
+      const { db, user, by } = await session(app)
+      return updateTask(db, user.id, input, undefined, by)
     },
     report: (_, { taskId, enabled }) => `${enabled ? "Resumed" : "Paused"} the task ${taskId}.`,
   }),
@@ -397,8 +389,8 @@ export default [
     description: "Run a scheduled task once now, without changing its schedule.",
     input: TaskParams, cli: { positional: ["id", "taskId"] },
     async run({ id, taskId }, { app }) {
-      const { db, user } = await session(app)
-      return runTask(db, user.id, id, taskId)
+      const { db, user, by } = await session(app)
+      return runTask(db, user.id, id, taskId, undefined, by)
     },
     report: (_, { taskId }) => `Queued a run of the task ${taskId}.`,
   }),
@@ -407,8 +399,8 @@ export default [
     description: "Delete a scheduled task and its runs.",
     input: TaskParams, cli: { positional: ["id", "taskId"] },
     async run({ id, taskId }, { app }) {
-      const { db, user } = await session(app)
-      return deleteTask(db, user.id, id, taskId)
+      const { db, user, by } = await session(app)
+      return deleteTask(db, user.id, id, taskId, by)
     },
     report: (_, { taskId }) => `Deleted the task ${taskId}.`,
   }),

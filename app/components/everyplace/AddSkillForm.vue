@@ -7,7 +7,7 @@ import { useFileDialog } from "@vueuse/core"
 import { SKILL_NAME } from "../../../shared/item-rules"
 import { skillFields } from "../../../shared/skill-fields"
 import { skillName, skillSlug } from "../../../shared/skill-import"
-import type { Item, WorkspaceDetail } from "../Workspace.vue"
+import type { Item, WorkspaceDetail } from "../../../shared/workspace"
 
 const props = defineProps<{ workspace: WorkspaceDetail }>()
 const emit = defineEmits<{ created: [item: Item]; refresh: []; cancel: [] }>()

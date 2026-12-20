@@ -62,7 +62,6 @@ const syncFlags = {
   tailscale: "--tailscale --watch",
   files: "--watch --share-agent-files",
   usage: "--watch --share-usage",
-  activity: "--share-activity",
   jobs: "--share-jobs",
 }
 
@@ -75,10 +74,6 @@ export function syncCommand(kind: keyof typeof syncFlags, origin: string, worksp
 
 export function usageShareCommand(origin: string, workspaceId: string, archive?: string) {
   return syncCommand("usage", origin, workspaceId, archive)
-}
-
-export function activityShareCommand(origin: string, workspaceId: string, archive?: string) {
-  return syncCommand("activity", origin, workspaceId, archive)
 }
 
 export function pairedSyncCommand(origin: string, workspaceId: string, tailscale: boolean, archive?: string) {
@@ -104,7 +99,7 @@ export function actionPrompt({ action, workspace, item, appId, machineId, tailsc
   const target = `${task} at ${link.href}`
   if (action === "pair") {
     const sync = workspace ? ` After confirming the profile with \`${cliPrefix(origin, archive)} status\`, offer to run \`${pairedSyncCommand(origin, workspace.id, Boolean(tailscale || peerId), archive)}\`.` : ""
-    return `${target} using \`${pairingCommand(origin, archive, { tailscale, peerId, skillsOnly })}\`. Confirm the target. ${tailscale || peerId ? "Let me enter a fresh one-use code only at the terminal prompt." : "Show me the approval page it prints and let me approve it in my browser. Never approve it for me."}${sync}`
+    return `${target} using \`${pairingCommand(origin, archive, { tailscale, peerId, skillsOnly })}\`. Confirm the target. Show me the approval page it prints and let me approve it in my browser. Never approve it for me.${sync}`
   }
   if (["doctor", "usage", "feedback"].includes(action)) return target
   const version = item?.id ? `Stop unless it is version ${item.version}, then ask` : "Ask"

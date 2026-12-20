@@ -5,7 +5,7 @@ import { devicePair } from "../cli/src/device-pair.mjs"
 import { deviceCode, user } from "../server/databases/default/auth.ts"
 import { everyplaceMachines } from "../server/databases/default/everyplace.ts"
 import { bindDevice, claimDevice, createWorkspace, machineFromToken } from "../server/utils/everyplace.ts"
-import { testDb } from "./helpers.ts"
+import { testDb, testKeys } from "./helpers.ts"
 
 async function request(db: ReturnType<typeof testDb>, status: string, over: Partial<typeof deviceCode.$inferInsert> = {}) {
   await db.insert(user).values({ id: "owner", name: "Owner", email: "owner@example.com" }).onConflictDoNothing()
@@ -19,27 +19,27 @@ test("an approved device request becomes one computer token, once", async () => 
   const db = testDb()
   const { id } = await createWorkspace(db, "owner", "Work")
   await request(db, "approved")
-  assert.deepEqual(await claimDevice(db, "device-secret-1", "Laptop"), { pending: true }, "no workspace chosen yet")
+  assert.deepEqual(await claimDevice(db, testKeys(db), "device-secret-1", "Laptop"), { pending: true }, "no workspace chosen yet")
   await bindDevice(db, "owner", id, "abcd-2345", true)
-  const paired = await claimDevice(db, "device-secret-1", "Laptop")
+  const paired = await claimDevice(db, testKeys(db), "device-secret-1", "Laptop")
   assert.ok("token" in paired && paired.token.startsWith("lo_"))
   assert.equal(paired.workspaceId, id)
   assert.equal(paired.skillsOnly, true)
-  assert.equal((await machineFromToken(db, `Bearer ${paired.token}`)).workspaceId, id)
-  await assert.rejects(claimDevice(db, "device-secret-1", "Again"), { status: 400 })
+  assert.equal((await machineFromToken(db, testKeys(db), `Bearer ${paired.token}`)).workspaceId, id)
+  await assert.rejects(claimDevice(db, testKeys(db), "device-secret-1", "Again"), { status: 400 })
   assert.equal((await db.select().from(everyplaceMachines).where(eq(everyplaceMachines.workspaceId, id))).length, 1)
 })
 
 test("a device request waits, and a denied or expired one is gone", async () => {
   const db = testDb()
   await request(db, "pending")
-  assert.deepEqual(await claimDevice(db, "device-secret-1", "Laptop"), { pending: true })
+  assert.deepEqual(await claimDevice(db, testKeys(db), "device-secret-1", "Laptop"), { pending: true })
   await db.update(deviceCode).set({ status: "denied" })
-  await assert.rejects(claimDevice(db, "device-secret-1", "Laptop"), { status: 403 })
+  await assert.rejects(claimDevice(db, testKeys(db), "device-secret-1", "Laptop"), { status: 403 })
   assert.equal((await db.select().from(deviceCode)).length, 0)
   await request(db, "approved", { expiresAt: new Date(Date.now() - 1) })
-  await assert.rejects(claimDevice(db, "device-secret-1", "Laptop"), { status: 410 })
-  await assert.rejects(claimDevice(db, "unknown-device-code", "Laptop"), { status: 400 })
+  await assert.rejects(claimDevice(db, testKeys(db), "device-secret-1", "Laptop"), { status: 410 })
+  await assert.rejects(claimDevice(db, testKeys(db), "unknown-device-code", "Laptop"), { status: 400 })
 })
 
 test("only the owner of a workspace can choose it for a computer", async () => {
@@ -102,10 +102,11 @@ test("Better Auth issues, claims and approves the code this flow reads, and give
   await auth.api.deviceApprove({ body: { userCode: code.user_code }, headers })
 
   const { id } = await createWorkspace(db, signUp.response.user.id, "Work")
-  assert.deepEqual(await claimDevice(db, code.device_code, "Laptop"), { pending: true })
+  assert.deepEqual(await claimDevice(db, testKeys(db), code.device_code, "Laptop"), { pending: true })
   await bindDevice(db, signUp.response.user.id, id, code.user_code)
-  const paired = await claimDevice(db, code.device_code, "Laptop")
+  const paired = await claimDevice(db, testKeys(db), code.device_code, "Laptop", true)
   assert.ok("token" in paired && paired.workspaceId === id)
+  assert.equal(paired.skillsOnly, true, "the CLI can restrict a full browser approval to skills")
   const response = await auth.handler(new Request("https://everyplace.test/api/auth/device/token", { method: "POST" }))
   assert.equal(response.status, 404)
 })
