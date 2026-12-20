@@ -44,7 +44,13 @@ async function load(before?: string) {
     if (id === request) status.value = "error"
   }
 }
-watch(() => [props.workspace.id, JSON.stringify(props.filters)], () => load(), { immediate: true })
+const paged = ref(false)
+watch([() => props.workspace.id, () => JSON.stringify(props.filters)], () => {
+  paged.value = false
+  entries.value = []
+  next.value = null
+  void load()
+}, { immediate: true })
 
 const machines = computed(() => new Map(props.workspace.machines.map(m => [m.id, m.name])))
 const items = computed(() => new Set(props.workspace.items.map(i => i.id)))
@@ -80,8 +86,6 @@ function toggle(id: string) {
   open.value = ids
 }
 
-const paged = ref(false)
-watch(() => props.filters, () => { paged.value = false })
 defineExpose({ refresh: () => load(), entries, status, paged })
 </script>
 
@@ -91,6 +95,9 @@ defineExpose({ refresh: () => load(), entries, status, paged })
     <p v-else-if="status === 'pending' && !entries.length" role="status" class="text-muted">Loading…</p>
     <p v-else-if="!entries.length" class="text-muted">Nothing recorded yet.</p>
     <template v-else>
+      <p v-if="status === 'error'" role="alert" class="text-error">
+        {{ paged ? "Couldn’t load older events. Try Show older again." : "Refresh failed. Events may be out of date." }}
+      </p>
       <section v-for="group in days" :key="group.day" class="mb-5">
         <h2 class="pb-1 text-xs font-medium text-muted">{{ group.day }}</h2>
         <ul>

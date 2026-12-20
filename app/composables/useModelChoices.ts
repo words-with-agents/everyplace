@@ -1,5 +1,6 @@
 import { useLocalStorage } from "@vueuse/core"
 import { claudeModels, modelFamily } from "../../packages/teleproxy/src/claude-fallback"
+import { codexPickerFamily } from "../../shared/model-settings"
 import type { Machine } from "../../shared/workspace"
 import type { UsageRow } from "../../shared/usage-view"
 
@@ -21,15 +22,16 @@ export function useModelChoices(workspaceId: string, machines: () => Machine[]) 
       const byFamily = new Map<string, string[]>()
       for (const id of ids) {
         if (!id.startsWith(group.prefix)) continue
-        const family = group.provider === "codex" ? id.split("-").at(-1) : modelFamily(id)
+        const family = group.provider === "codex" ? codexPickerFamily(id) : modelFamily(id)
         if (!family) continue
         if (!byFamily.has(family)) byFamily.set(family, [])
         byFamily.get(family)!.push(id)
       }
       const models = [...byFamily].map(([family, options]) => {
         options.sort((a, b) => b.localeCompare(a, "en", { numeric: true }))
-        const key = group.prefix + family
-        const selected = versions.value[key]
+        const key = family === "GPT" ? "gpt" : group.prefix + family
+        const pin = versions.value[key]
+        const selected = pin && (group.provider !== "codex" || codexPickerFamily(pin) === family) ? pin : undefined
         return { key, name: family[0]!.toUpperCase() + family.slice(1), options, selected, id: selected ?? options[0]!, show: !hidden.value.includes(key) }
       })
       return models.length ? [{ ...group, models }] : []

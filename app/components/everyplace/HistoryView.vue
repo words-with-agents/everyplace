@@ -48,7 +48,7 @@ const history = useTemplateRef<InstanceType<typeof HistoryList>>("history")
 const paused = ref(false)
 const live = computed(() => !paused.value && !history.value?.paged && !to.value)
 useIntervalFn(() => {
-  if (!document.hidden && live.value && history.value?.status === "success") void history.value.refresh()
+  if (!document.hidden && live.value && history.value && history.value.status !== "pending") void history.value.refresh()
 }, 30_000)
 const entries = computed(() => history.value?.entries ?? [])
 const histogram = computed(() => {

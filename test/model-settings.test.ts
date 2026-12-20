@@ -3,7 +3,7 @@ import { test } from "node:test"
 import { parse, safeParse } from "valibot"
 import { deviceSync, getWorkspace, machineFromToken, saveModelRule } from "../server/utils/everyplace.ts"
 import { ModelEdit, SyncBody } from "../server/utils/everyplace-schemas.ts"
-import { ModelId, modelRuleFor } from "../shared/model-settings.ts"
+import { codexPickerFamily, ModelId, modelRuleFor } from "../shared/model-settings.ts"
 import { privateWorkspaces, testDb, testKeys, pairComputer } from "./helpers.ts"
 
 const defaults = { contextWindow: 271000, autoCompact: 230000, reasoning: "high", verbosity: "low", toolOutput: 10000 } as const
@@ -50,4 +50,12 @@ test("an exact model selection cannot edit a family and reports use the same pri
   assert.equal(modelRuleFor({ astra: defaults }, id), defaults)
   assert.equal(modelRuleFor({ astra: defaults, [id]: null }, id), null)
   assert.deepEqual(modelRuleFor({ astra: defaults, [id]: { contextWindow: 180000 } }, id), { contextWindow: 180000 })
+})
+
+test("Codex picker groups versions but preserves the entire variant", () => {
+  assert.equal(codexPickerFamily("gpt-5.5"), "GPT")
+  assert.equal(codexPickerFamily("gpt-6.3"), "GPT")
+  assert.equal(codexPickerFamily("gpt-5.1-codex-mini"), "codex-mini")
+  assert.equal(codexPickerFamily("gpt-5.5-mini"), "mini")
+  assert.equal(codexPickerFamily("gpt-4o-mini"), "4o-mini")
 })
