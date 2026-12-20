@@ -92,11 +92,11 @@ export function capResult({ cursorFor, ...result }) {
     return out
   }
   let out = page()
-  while (kept.length > 0 && Buffer.byteLength(JSON.stringify(out)) > MAX_BYTES) {
+  while (Buffer.byteLength(JSON.stringify(out)) > MAX_BYTES) {
+    if (!kept.length) throw refuse("result_too_large", "This reader's answer is too large even without rows.")
     kept = kept.slice(0, Math.floor(kept.length / 2))
     out = page()
   }
-  if (Buffer.byteLength(JSON.stringify(out)) > MAX_BYTES) throw refuse("result_too_large", "This reader's answer is too large even without rows.")
   return out
 }
 
