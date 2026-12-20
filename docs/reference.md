@@ -138,25 +138,19 @@ To list peers in the app, select a paired computer and choose **Settings → Lin
 - Skills are linked into `~/.agents/skills` and `~/.claude/skills`. Everyplace keeps any existing conflicting file or link. A sync that needs attention returns exit code 2 and lists the paths. Move or back up your changes before syncing again.
 - `unpair` disconnects the computer, removes the links Everyplace created and keeps a backup in its data directory. Pair again to change profiles. Removing a computer from the web app revokes access and leaves its existing files on disk.
 
-## Share fleetjobs
+## Fleetjobs
 
-On a paired computer with [fleetjobs](https://fleetjobs.wordswithagents.com) installed, open **Computers → Settings → Share fleetjobs** and run the command there. It checks the profile and server before uploading. You can also check `everyplace status` and run `everyplace sync --share-jobs`. Keep your usual watcher running with the current CLI. Sharing is off by default and independent of `--jobs`, which shares only running project names.
+On a paired computer with [fleetjobs](https://fleetjobs.wordswithagents.com) installed, **Computers → Jobs** reads the queue live over `everyplace link`, as sessions are read. Nothing is uploaded, so jobs show only while the computer is online and paired with this browser. The same `everyplace link on|off` switch controls it. `--jobs` is separate and shares only running project names.
 
-**Computers → Jobs** shows up to 100 queued and running jobs per computer and the 20 most recent results. The queue expires after two minutes without an update. **Usage → Jobs** compares average queue and run times by UTC day for the past seven days, including today. Select Heavy or Light to see that lane. Jobs that never started are counted separately. Remote attempts and retries count once per job.
+**Computers → Jobs** shows up to 100 queued and running jobs per computer and the 20 most recent results. **Usage → Jobs** compares average queue and run times by UTC day for the past seven days, including today. Select Heavy or Light to see that lane. Jobs that never started are counted separately. Remote attempts and retries count once per job.
 
-The CLI reads `fj status --json` and the current and rotated fleetjobs logs for this OS account, including jobs from before pairing. It sends project folder names, lanes, timings, outcomes, local or remote placement and retry counts. Project names can reveal private work. Commands, output, environment variables, full paths and remote host names stay on the computer.
+The link method `jobs.report` reads `fj status --json` and the current and rotated fleetjobs logs for this OS account, including jobs from before pairing. It returns project folder names, lanes, timings, outcomes, local or remote placement and retry counts, and `report: null` when fleetjobs is not installed. Commands, output, environment variables, full paths and remote host names stay on the computer.
 
-Each sync replaces the previous report. Reports disappear from the profile after seven days without a sync. Run `everyplace sync --no-share-jobs` to stop sharing and delete the stored report. Removing the computer also deletes the report. Local fleetjobs logs stay intact.
-
-## Share automatic actions
+## Automatic actions
 
 Everyplace records each thing it does on a computer without being asked, such as reviving or parking a thread, switching a Claude or Codex account, warming a weekly quota or running a webhook. Each action goes into `actions.db` in the CLI data directory with its kind, actor, cause, outcome and time. The local store always works and needs no pairing. Read it with `everyplace actions` (`--kind`, `--subject`, `--after`, `--before`, `--limit`, `--json`) or add `--actions` to `everyplace mcp` to expose `get_my_actions`. Both can show local detail.
 
-Sharing is off by default. Run `everyplace sync --share-actions` with the saved pairing to upload the last 29 days and keep uploading on later syncs. It checks the profile and server first and does not start a library sync. Run `everyplace sync --no-share-actions` to stop and delete this computer's shared actions. Local rows stay intact.
-
-The server receives the kind, actor, cause, outcome, times, parent action and a hashed subject. The hash uses the pairing key, so a thread's actions line up with its shared activity session without revealing its ID. It also receives the project name when the action records one. Thread titles, prompts, paths, error text and detail stay local. Shared actions older than 30 days are hidden, and later uploads from the same computer delete them.
-
-**Computers → Actions** lists them newest first for one computer or all of them. The same reader serves `GET /api/workspaces/<id>/actions`, the `everyplace.actions` operation for the signed-in CLI and Console MCP, and `get_actions` on the hosted connector, which needs the profile's usage grant. Pass the returned `nextCursor` as `before` for older pages.
+**Computers → Actions** reads the last 30 days live over `everyplace link` through the link method `actions.list` (`{ limit }`, up to 200 per computer), newest first, for one computer or all of them. Nothing is uploaded. Readers get the kind, actor, cause, outcome, times, parent action, the project name when the action records one, and a subject hashed with the pairing key. Thread titles, prompts, paths, error text and other detail stay local.
 
 ## Start agent sessions from webhooks
 
