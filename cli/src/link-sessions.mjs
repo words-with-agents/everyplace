@@ -5,6 +5,7 @@ import { createSource, listSourceSessions, readSourceSessionTail } from "@agntn/
 import { FleetlinkError } from "fleetlink"
 import { startSpan } from "fleetlink/trace"
 import { antigravitySource } from "./antigravity-sessions.mjs"
+import { mapConcurrent } from "./map-concurrent.mjs"
 import { t3Threads } from "./t3-threads.mjs"
 
 // The agent sessions on this computer as `everyplace link serve` shows them to paired devices.
@@ -58,25 +59,6 @@ function parseId(id) {
 const MAX_IDS = 50 // sessions one `sessions.list` may ask for by id
 const HEAD = 20 // messages read from the top of a new session file for its first prompt and folder
 const IO_CONCURRENCY = 12
-
-async function mapConcurrent(items, limit, fn) {
-  const results = Array.from({ length: items.length })
-  let next = 0
-  let failed = false
-  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
-    while (!failed && next < items.length) {
-      const index = next++
-      try {
-        results[index] = await fn(items[index], index)
-      } catch (error) {
-        failed = true
-        throw error
-      }
-    }
-  })
-  await Promise.all(workers)
-  return results
-}
 
 /** A source over one session file's folder, so finding the session does not walk every account. An Antigravity conversation reads only its own file already. */
 const near = (tool, file) => tool === "antigravity" ? antigravitySource(dirname(dirname(file.path))) : createSource(tool, { paths: [dirname(file.path)] })
