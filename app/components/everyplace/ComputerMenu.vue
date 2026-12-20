@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { MenuGroup, MenuItemIndicator, MenuRadioGroup, MenuRadioItem, MenuSub, MenuSubContent, MenuSubTrigger } from "@ui-sdk/vue/menu"
-import type { WorkspaceDetail } from "../Workspace.vue"
+import type { WorkspaceDetail } from "../../../shared/workspace"
 import ComputerDevice from "./ComputerDevice.vue"
 
 const props = defineProps<{ workspace: WorkspaceDetail; desktop: boolean }>()

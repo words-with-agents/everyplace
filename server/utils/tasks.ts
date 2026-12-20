@@ -1,9 +1,11 @@
 import { and, asc, desc, eq, isNotNull, lte, sql } from "drizzle-orm"
+import { OWNER, withHistory, type Actor } from "./history.ts"
 import { HTTPError } from "h3"
 import * as v from "valibot"
 import { nextRun, Schedule } from "../../shared/schedule.ts"
 import { webhookDeliveries as deliveries, webhooks } from "../databases/default/everyplace.ts"
-import { batchQueries, type Db, newId, ownWorkspace, sha256 } from "./everyplace.ts"
+import { batchQueries, type Db, newId, ownWorkspace } from "./everyplace.ts"
+import { sha256 } from "./tokens.ts"
 import { WorkspaceParams } from "./everyplace-schemas.ts"
 import { checkTarget, WebhookBody, WebhookParams } from "./webhooks.ts"
 
@@ -49,18 +51,20 @@ async function ownTask(db: Db, userId: string, workspaceId: string, taskId: stri
   return and(eq(webhooks.id, taskId), tasksIn(workspaceId))
 }
 
-export async function createTask(db: Db, userId: string, body: v.InferOutput<typeof TaskBody>, now = Date.now()) {
+export async function createTask(db: Db, userId: string, body: v.InferOutput<typeof TaskBody>, now = Date.now(), by: Actor = OWNER) {
   const { id: workspaceId, machineId, schedule, ...settings } = body
   await ownWorkspace(db, userId, workspaceId)
   if (machineId) await checkTarget(db, workspaceId, machineId)
-  const [task] = await db.insert(webhooks).values({
-    ...settings, id: newId("wh_"), workspaceId, schedule, nextRunAt: nextRun(schedule, now), createdAt: now,
+  const id = newId("wh_")
+  const tokenHash = await sha256(crypto.randomUUID())
+  const [task] = await withHistory(db, () => db.insert(webhooks).values({
+    ...settings, id, workspaceId, schedule, nextRunAt: nextRun(schedule, now), createdAt: now,
     worktreeBase: settings.worktreeBase ?? null, machineId: machineId ?? null, anyComputer: !machineId,
     // The column is unique and required. Nobody keeps this value, and the public URL refuses tasks anyway.
-    tokenHash: await sha256(crypto.randomUUID()),
+    tokenHash,
     // Webhook settings a task never reads. The age limit applies: a run nobody picks up in an hour expires.
     filters: [], maxPerHour: 20, maxAgeSeconds: 3600,
-  }).returning(taskColumns)
+  }).returning(taskColumns), { workspaceId, type: "task.created", data: {}, subject: `task:${id}`, label: settings.name, machineId, at: now }, by)
   return task!
 }
 
@@ -88,36 +92,41 @@ export async function listTasks(db: Db, userId: string, workspaceId: string) {
   }
 }
 
-export async function updateTask(db: Db, userId: string, input: v.InferOutput<typeof TaskUpdate>, now = Date.now()) {
+export async function updateTask(db: Db, userId: string, input: v.InferOutput<typeof TaskUpdate>, now = Date.now(), by: Actor = OWNER) {
   const { id: workspaceId, taskId, machineId, schedule, enabled, ...settings } = input
   const owned = await ownTask(db, userId, workspaceId, taskId)
-  const [task] = await db.select({ schedule: webhooks.schedule, enabled: webhooks.enabled }).from(webhooks).where(owned)
+  const [task] = await db.select({ name: webhooks.name, schedule: webhooks.schedule, enabled: webhooks.enabled }).from(webhooks).where(owned)
   if (!task) throw missing()
   if (machineId) await checkTarget(db, workspaceId, machineId)
   const active = enabled ?? task.enabled
   // A paused task has no next run. Resuming counts from now, so a paused week does not fire at once.
   const nextRunAt = !active ? null : schedule || !task.enabled ? nextRun(schedule ?? task.schedule!, now) : undefined
-  const [saved] = await db.update(webhooks).set({
+  const fields = Object.keys(input).filter(key => key !== "id" && key !== "taskId" && input[key as keyof typeof input] !== undefined)
+  const [saved] = await withHistory(db, () => db.update(webhooks).set({
     ...settings, schedule, enabled: active, nextRunAt,
     ...(machineId !== undefined && { machineId, anyComputer: machineId === null }),
-  }).where(owned).returning(taskColumns)
+  }).where(owned).returning(taskColumns), { workspaceId, type: "task.updated", data: { fields }, subject: `task:${taskId}`, label: settings.name ?? task.name, at: now }, by)
   if (!saved) throw missing()
   return saved
 }
 
 /** Queues one run now. The schedule and the next run stay as they are. */
-export async function runTask(db: Db, userId: string, workspaceId: string, taskId: string, now = Date.now()) {
-  const [task] = await db.select({ enabled: webhooks.enabled }).from(webhooks).where(await ownTask(db, userId, workspaceId, taskId))
+export async function runTask(db: Db, userId: string, workspaceId: string, taskId: string, now = Date.now(), by: Actor = OWNER) {
+  const [task] = await db.select({ name: webhooks.name, enabled: webhooks.enabled }).from(webhooks).where(await ownTask(db, userId, workspaceId, taskId))
   if (!task) throw missing()
   // Computers only claim runs of enabled tasks, so this run would wait and expire.
   if (!task.enabled) throw new HTTPError({ status: 409, message: "Resume the task to run it." })
   const id = newId("wd_")
-  await db.insert(deliveries).values({ id, webhookId: taskId, at: now, outcome: "accepted", state: "queued" })
+  await withHistory(db, () => db.insert(deliveries).values({ id, webhookId: taskId, at: now, outcome: "accepted", state: "queued" }),
+    { workspaceId, type: "task.run.requested", data: {}, subject: `task:${taskId}`, label: task.name, at: now }, by)
   return { id, at: now }
 }
 
-export async function deleteTask(db: Db, userId: string, workspaceId: string, taskId: string) {
-  const [removed] = await db.delete(webhooks).where(await ownTask(db, userId, workspaceId, taskId)).returning({ id: webhooks.id })
+export async function deleteTask(db: Db, userId: string, workspaceId: string, taskId: string, by: Actor = OWNER) {
+  const owned = await ownTask(db, userId, workspaceId, taskId)
+  const [task] = await db.select({ name: webhooks.name }).from(webhooks).where(owned)
+  const [removed] = await withHistory(db, () => db.delete(webhooks).where(owned).returning({ id: webhooks.id }),
+    task ? { workspaceId, type: "task.deleted", data: {}, subject: `task:${taskId}`, label: task.name } : null, by)
   if (!removed) throw missing()
   return { id: removed.id, removed: true }
 }

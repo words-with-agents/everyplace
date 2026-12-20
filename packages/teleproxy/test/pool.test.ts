@@ -1,6 +1,6 @@
 import test, { type TestContext } from "node:test"
 import assert from "node:assert/strict"
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { once } from "node:events"
@@ -8,10 +8,13 @@ import { createHash } from "node:crypto"
 import { gzipSync } from "node:zlib"
 import { createServer, request } from "node:http"
 import type { AddressInfo } from "node:net"
+import { DatabaseSync } from "node:sqlite"
 import { createTeleproxy, loadConfig } from "../src/server.ts"
 import { client, control, manage } from "../src/control.ts"
 import { keepAliveFetch, parseRequestBody, Pool, usageError } from "../src/pool.ts"
 import { chatReply } from "../src/chat.ts"
+import { claudeProfiles } from "../src/claude.ts"
+import { closeClaudeRotation } from "../src/claude-rotation.ts"
 import { fresh, login } from "../src/accounts.ts"
 import { observeWebSocketTurnState } from "../src/continuations.ts"
 
@@ -347,6 +350,43 @@ test("an invalid Claude account does not break quota reporting for other account
   const auth = await manage(pool, "/auth-files", {})
   assert.ok("files" in auth && auth.files)
   assert.deepEqual(auth.files.map(file => file.provider), ["codex", "codex", "claude"])
+})
+
+test("Claude reports show active account and model cooldowns from the rotation store", async t => {
+  const pool = new Pool(fixture(t), {})
+  t.after(() => closeClaudeRotation(pool.dir))
+  const now = Date.now()
+  for (const name of ["blocked", "model"]) {
+    const home = join(pool.dir, "claude", name)
+    mkdirSync(home, { recursive: true, mode: 0o700 })
+    writeFileSync(join(home, "launch.mjs"), "", { mode: 0o700 })
+    writeFileSync(join(home, "everyplace-quota.json"), JSON.stringify({
+      checked: now, sessionChecked: now, session: { left: 50, renews: now + 3600_000 },
+    }), { mode: 0o600 })
+  }
+  const claude = async () => {
+    const status = await manage(pool, "/status", {}) as Array<{ provider: string }>
+    const auth = await manage(pool, "/auth-files", {}) as { files: Array<{ localQuota?: object }> }
+    const quotas = auth.files.flatMap(file => file.localQuota ? [file.localQuota] : [])
+    assert.deepEqual(status.filter(row => row.provider === "claude"), quotas)
+    return quotas as Array<{ name: string, state: string, retriesAt?: number, modelCooldowns?: object }>
+  }
+  assert.deepEqual((await claude()).map(row => row.state), ["ready", "ready"])
+  const db = join(pool.dir, "claude-rotation.db")
+  assert.equal(existsSync(db), false)
+
+  const [blocked, model] = claudeProfiles(pool.dir).map(profile => profile.registration)
+  const store = new DatabaseSync(db)
+  store.exec(`CREATE TABLE cooldowns (profile TEXT PRIMARY KEY, cooldown INTEGER, known INTEGER);
+    CREATE TABLE model_cooldowns (profile TEXT, model TEXT, cooldown INTEGER, known INTEGER, PRIMARY KEY (profile, model));`)
+  const retriesAt = now + 600_000, fable = now + 900_000
+  store.prepare("INSERT INTO cooldowns VALUES (?, ?, 1), (?, ?, 1)").run(blocked, retriesAt, model, now - 1)
+  store.prepare("INSERT INTO model_cooldowns VALUES (?, 'fable', ?, 1), (?, 'opus', ?, 1)").run(model, fable, model, now - 1)
+  store.close()
+
+  const [first, second] = await claude()
+  assert.deepEqual([first.name, first.state, first.retriesAt, first.modelCooldowns], ["blocked", "cooldown", retriesAt, undefined])
+  assert.deepEqual([second.name, second.state, second.retriesAt, second.modelCooldowns], ["model", "ready", undefined, { fable }])
 })
 
 test("login records stay private, control uses opaque handles, logout removes only the chosen account", async t => {
@@ -1458,4 +1498,35 @@ test("an unpinned request gets 429 with the first renewal when every subscriptio
     assert.equal((await post()).status, status)
   }
   assert.equal((await post(new Headers({ "x-codex-turn-state": "unknown" }))).status, 503)
+})
+
+test("Codex loads confirmed cancellation dates separately from token expiry", async t => {
+  const dir = fixture(t)
+  const path = join(dir, "codex-c.json")
+  const day = 86400000, now = Date.now()
+  const record = JSON.parse(readFileSync(path, "utf8"))
+  writeFileSync(path, JSON.stringify({ ...record, cancelledSubscriptionEndsAt: new Date(now + day).toISOString() }))
+  const pool = new Pool(dir, {})
+  const [b, c] = pool.accounts
+  b.week = { left: 80, renews: now + 2 * day }
+  c.week = { left: 60, renews: now + 5 * day }
+  assert.equal(b.endsAt, undefined)
+  assert.equal((await pool.select({}, new Headers()))?.id, c.id)
+})
+
+test("a keyed retry avoids the reserve and charges the replacement", async t => {
+  const dir = fixture(t)
+  const record = JSON.parse(readFileSync(join(dir, "codex-c.json"), "utf8"))
+  writeFileSync(join(dir, "codex-d.json"), JSON.stringify({ ...record, account_id: "acct-d" }), { mode: 0o600 })
+  const pool = new Pool(dir, {})
+  const [first, tail, replacement] = pool.accounts
+  const now = Date.now()
+  first.week = { left: 80, renews: now + 86400000 }
+  tail.week = { left: 1, renews: now + 2 * 86400000 }
+  replacement.week = { left: 3, renews: now + 3 * 86400000 }
+  const pick = (key: string, exclude?: Set<string>) => pool.select({ prompt_cache_key: key }, new Headers(), exclude)
+  assert.equal((await pick("key"))?.id, first.id)
+  const excluded = new Set([first.id])
+  assert.equal((await pick("key", excluded))?.id, replacement.id)
+  assert.equal((await pick("next", excluded))?.id, tail.id)
 })
