@@ -164,8 +164,12 @@ test("standalone CLI finds a Codex request once despite replay, ignores inherite
 
 test("T3 owns provider copies and only active human turns in the selected project are searchable", t => {
   const { project, other, cache, env, home, file, search } = fixture(t)
-  writeFileSync(file, encode(claude(project, "needle managed")))
-  assert.equal(search({ query: "managed" }).matches.length, 1)
+  writeFileSync(file, encode(
+    claude(project, "needle managed"),
+    { ...claude(project, "needle managed too"), sessionId: "second" },
+    { ...claude(project, "independent"), sessionId: "local" },
+  ))
+  assert.equal(search({ query: "managed" }).matches.length, 2)
   writeFileSync(join(home, "t3/userdata/environment-id"), "env")
   const db = new DatabaseSync(join(home, "t3/userdata/statev2.sqlite"))
   t.after(() => db.close())
@@ -176,6 +180,7 @@ test("T3 owns provider copies and only active human turns in the selected projec
     CREATE TABLE orchestration_v2_projection_turn_items(thread_id,run_id,turn_item_id,ordinal,type,status,updated_at,payload_json);
     CREATE TABLE orchestration_v2_projection_provider_threads(payload_json);
     INSERT INTO orchestration_v2_projection_provider_threads VALUES ('{"nativeThreadRef":{"nativeId":"native"}}');
+    INSERT INTO orchestration_v2_projection_provider_threads VALUES ('{"nativeThreadRef":{"nativeId":"second"}}');
     INSERT INTO orchestration_v2_projection_threads VALUES ('mcp:t','a','now',NULL,NULL,'{}');
   `)
   db.prepare("INSERT INTO projection_projects VALUES('a',?,NULL,NULL)").run(project)
@@ -192,6 +197,7 @@ test("T3 owns provider copies and only active human turns in the selected projec
   const query = { query: "needle" }
   db.exec("UPDATE orchestration_v2_projection_messages SET streaming = 1 WHERE message_id='first'")
   assert.deepEqual(search(query).matches.map(hit => hit.event), ["second"])
+  assert.equal(search({ query: "independent" }).matches[0].link, "claude:local")
   db.exec("UPDATE orchestration_v2_projection_messages SET streaming = 0 WHERE message_id='first'")
   const { matches } = search(query)
   assert.deepEqual(matches.map(hit => hit.event), ["second", "first"])
