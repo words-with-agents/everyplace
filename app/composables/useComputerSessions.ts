@@ -43,6 +43,7 @@ export function useComputerSessions(machineIds: () => string[]) {
         answers.set(id, result)
         paired.value = { ...paired.value, [id]: result.computers }
       } catch (error) {
+        answers.delete(id)
         errors.push(error as LinkFailure)
       }
     }))
@@ -53,9 +54,12 @@ export function useComputerSessions(machineIds: () => string[]) {
 
   /** Answers an agent's question through the pairing that listed it. */
   async function answer(machineId: string, id: string, reply: string) {
-    const via = link.machines.value.find(m => m.status.state === "open" && answers.get(m.id)?.computers.includes(machineId))
-    if (!via) throw new Error("This computer is not connected from this browser.")
-    if (!via.scopes.includes("send")) throw new Error(REFUSALS.scope_denied)
+    const connected = link.machines.value.filter(m => m.status.state === "open" && answers.get(m.id)?.computers.includes(machineId))
+    if (!connected.length) throw new Error("This computer is not connected from this browser.")
+    const reporters = connected.filter(m => answers.get(m.id)?.sessions.some(session => session.id === id && session.question))
+    if (!reporters.length) throw new Error(REFUSALS.question_closed)
+    const via = reporters.find(m => m.scopes.includes("send"))
+    if (!via) throw new Error(REFUSALS.scope_denied)
     try {
       await link.request(via.id, "activity.answer", { id, answer: reply })
     } catch (error) {
