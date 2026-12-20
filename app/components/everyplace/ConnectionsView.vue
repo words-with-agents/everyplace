@@ -6,12 +6,15 @@ import { connectionConfig, logoStyle, searchCatalog, type CatalogApp } from "~/u
 import { availableConnectionApps, canRecordDirectRead, connectionHost as host, connectionSetupSource, indexCatalog, linkedConnection, matchesConnection, recordDirectRead, type ConnectionInventoryApp, type ConnectionRow } from "~/utils/connection-migration"
 import AgentMatrix from "./AgentMatrix.vue"
 import ConnectionAccountStatus from "./ConnectionAccountStatus.vue"
-import ConnectionDiagnostics from "./ConnectionDiagnostics.vue"
-import ExecutorImport from "./ExecutorImport.vue"
 import ReadPreference from "./ReadPreference.vue"
 import CopyPrompt from "./CopyPrompt.vue"
 import type { Item, WorkspaceDetail } from "../../../shared/workspace"
 import type { PaletteTarget } from "./CommandPalette.vue"
+
+const ConnectionDiagnostics = defineAsyncComponent(() => import("./ConnectionDiagnostics.vue"))
+const ExecutorImport = defineAsyncComponent(() => import("./ExecutorImport.vue"))
+const moreSetupOpen = ref(false)
+const diagnosticsOpen = ref(false)
 
 const props = defineProps<{
   workspace: WorkspaceDetail
@@ -363,18 +366,18 @@ const actions = (item: Item) => [
       </UiModal>
 
       <section v-if="!term && !selected" class="flex flex-col gap-3 border-t border-default pt-4 text-sm">
-        <details>
+        <details @toggle="moreSetupOpen = ($event.target as HTMLDetailsElement).open">
           <summary class="cursor-pointer font-medium">More ways to add and set up</summary>
-          <div class="mt-3 flex flex-wrap items-center gap-2">
+          <div v-if="moreSetupOpen" class="mt-3 flex flex-wrap items-center gap-2">
             <ExecutorImport :workspace="workspace" @find="query = $event" @refresh="emit('refresh')" />
             <ReadPreference :workspace="workspace" @refresh="emit('refresh')" />
             <CopyPrompt action="connection" :workspace="workspace" />
             <CopyPrompt v-if="connections.length" action="config" :workspace="workspace" />
           </div>
         </details>
-        <details>
+        <details @toggle="diagnosticsOpen = ($event.target as HTMLDetailsElement).open">
           <summary class="cursor-pointer font-medium">Developer tools</summary>
-          <ConnectionDiagnostics :key="workspace.id + workspace.revision" class="mt-3" :connections="connections" />
+          <ConnectionDiagnostics v-if="diagnosticsOpen" :key="workspace.id + workspace.revision" class="mt-3" :connections="connections" />
         </details>
       </section>
 

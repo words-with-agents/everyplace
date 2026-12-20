@@ -10,7 +10,8 @@ import SyncButton from "./SyncButton.vue"
 import PageHeader from "./PageHeader.vue"
 // Home answers two questions: is every computer current, and what's left to set up in this profile.
 import type { View, WorkspaceDetail } from "../../../shared/workspace"
-import ExecutorImport from "./ExecutorImport.vue"
+
+const ExecutorImport = defineAsyncComponent(() => import("./ExecutorImport.vue"))
 
 const props = defineProps<{ workspace: WorkspaceDetail; views: readonly View[] }>()
 const emit = defineEmits<{ go: [view: View]; computer: [id: string]; jobs: []; refresh: [] }>()
@@ -40,6 +41,8 @@ const itemCounts = computed(() => {
   return counts
 })
 const count = (kind: string) => itemCounts.value[kind] ?? 0
+// Saving the first connection refreshes Home while other rows may still need review.
+const importerMounted = computed<boolean>(previous => previous || !count("connection"))
 
 const pending = computed(() => [
   { done: count("skill") > 0, title: "Add a skill", view: "add-skill" as const },
@@ -82,7 +85,7 @@ const computers = computed(() => machines.value.map(machine => {
           </button>
         </li>
       </ul>
-      <div v-show="!count('connection')" class="border-t border-default pt-4">
+      <div v-if="importerMounted" v-show="!count('connection')" class="border-t border-default pt-4">
         <ExecutorImport :workspace="workspace" @refresh="emit('refresh')" />
       </div>
     </section>

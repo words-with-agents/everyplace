@@ -11,7 +11,7 @@ import * as skillFields from "../shared/skill-fields.ts"
 const filename = "ItemEditor.vue"
 const source = readFileSync(new URL(`../app/components/everyplace/${filename}`, import.meta.url), "utf8")
 const script = compileScript(parse(source, { filename }).descriptor, { id: filename, inlineTemplate: true })
-const { code } = transformSync(`import { ref, shallowRef, computed, watch, onMounted, onBeforeUnmount } from "vue";\n${script.content}`, { loader: "ts", format: "cjs" })
+const { code } = transformSync(`import { ref, shallowRef, useTemplateRef, computed, watch, onMounted, onBeforeUnmount } from "vue";\n${script.content}`, { loader: "ts", format: "cjs" })
 const stub = { render: () => null }
 const modules = {
   vue,
