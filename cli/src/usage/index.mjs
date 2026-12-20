@@ -145,7 +145,7 @@ async function collectWith({ home, data, now = Date.now() }, onDb) {
           if (legacy && (copied || (codex && (o.type === "session_meta" || o.type === "turn_context"))))
             source.parse(o, legacy, discardCopy)
           if (!copied) source.parse(o, ctx, emit)
-        })
+        }, { skipMissing: true })
         if (!next) continue
         for (const [sid, record] of sessions) {
           batch.push({ ...record, id: sid, session: sid })
