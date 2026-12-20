@@ -109,6 +109,7 @@ jobs:
           npm install --ignore-scripts --no-audit --no-fund "$archive"
           test ! -d node_modules/vite-hub
           node_modules/.bin/everyplace skills --help
+          EVERYPLACE_TEST_HOME="$PWD" node_modules/.bin/everyplace limitations --json
           export TELEPROXY_POOL_DIR="$PWD/pool"
           test "$(node_modules/.bin/everyplace teleproxy status claude)" = '[]'
           launcher=$(node_modules/.bin/everyplace teleproxy claude --launcher)
