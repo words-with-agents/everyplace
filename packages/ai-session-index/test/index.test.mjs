@@ -7,6 +7,7 @@ import { DatabaseSync } from "node:sqlite"
 import { test } from "node:test"
 import { fileURLToPath } from "node:url"
 import { sessionSearch } from "@everyplace/ai-session-index"
+import { readNew } from "@everyplace/ai-session-index/read"
 
 const timestamp = "2026-10-22T11:15:00Z"
 const encode = (...rows) => rows.map(row => JSON.stringify({ timestamp, ...row }) + "\n").join("")
@@ -52,6 +53,37 @@ test("per-project cache follows edits, deletions and late tool results, without 
   assert.deepEqual(search({ query: "new" }), { matches: [], skipped: 0 })
   assert.throws(() => search({ query: "" }))
   assert.throws(() => search({ ...query, limit: 51 }))
+})
+
+test("the reader joins split UTF-8 and resumes at the first unfinished line", t => {
+  const { file } = fixture(t)
+  const buffer = Buffer.alloc(1 << 20)
+  const line = "x".repeat(buffer.length - 1) + "🌿" + "y".repeat(buffer.length)
+  const complete = line + "\nnext\n"
+  writeFileSync(file, complete + "part")
+  const lines = []
+  const read = cursor => readNew(file, statSync(file), cursor, text => lines.push(text), { buffer, strict: true })
+  const cursor = read(null)
+  assert.equal(cursor.offset, Buffer.byteLength(complete))
+  assert.deepEqual(lines, [line, "next"])
+  appendFileSync(file, "ial\n")
+  assert.equal(read(cursor).offset, statSync(file).size)
+  assert.deepEqual(lines, [line, "next", "partial"])
+})
+
+test("the reader accepts 16 MiB and skips only the oversized line unless strict", t => {
+  const { file } = fixture(t)
+  const atLimit = Buffer.alloc(16 << 20, 120)
+  writeFileSync(file, atLimit)
+  appendFileSync(file, "\n")
+  appendFileSync(file, atLimit)
+  appendFileSync(file, "x\nok\n")
+  const lengths = []
+  const stat = statSync(file)
+  const cursor = readNew(file, stat, null, line => lengths.push(line.length))
+  assert.deepEqual(lengths, [atLimit.length, 2])
+  assert.equal(cursor.offset, stat.size)
+  assert.throws(() => readNew(file, stat, null, () => {}, true), { code: "ERR_TRANSCRIPT_LINE_TOO_LARGE" })
 })
 
 test("an oversized assistant reply in another project only skips its own transcript", t => {
