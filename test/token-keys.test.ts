@@ -77,7 +77,7 @@ test("a disabled or expired token key gets 401, and revoking reaches only its ow
   assert.equal((await skillToken(db, keys, "Bearer " + skill.token)).workspaceId, profile)
 })
 
-test("tokens the old release minted after the first migration move into the api-key plugin and its tables go", async () => {
+test("tokens the old release minted after the first migration move into the api-key plugin while the serving Worker keeps its SQL access", async () => {
   const { db, migrate } = seededDb("20261220110000_drop_old_token_stores")
   const keys = testKeys(db)
   const { run, profile, orgItem, personalItem, orgId } = await owner(db)
@@ -88,7 +88,11 @@ test("tokens the old release minted after the first migration move into the api-
   await db.run(sql`insert into skill_tokens (id, workspace_id, item_id, token_hash, created_at) values ('st_skill', ${profile}, ${personalItem}, ${await hash(skill)}, 3)`)
   await db.run(sql`insert into machines (id, workspace_id, name, token_hash, last_seen, created_at) values ('mc_late', ${profile}, 'Late', ${await hash(machine)}, 0, 4)`)
   migrate()
-  assert.deepEqual(await db.all(sql`select name from sqlite_master where name in ('organization_tokens', 'skill_tokens')`), [])
+  assert.equal((await db.all(sql`select id from machines where id = 'mc_late' and token_hash = 'mc_late'`)).length, 1)
+  assert.deepEqual(await db.all(sql`select id, created_at from organization_tokens where workspace_id = ${profile}`), [])
+  assert.deepEqual(await db.all(sql`select id, item_id from skill_tokens where workspace_id = ${profile}`), [])
+  await db.run(sql`delete from organization_tokens where workspace_id = ${profile} and id = 'ot_cli'`)
+  await db.run(sql`delete from skill_tokens where workspace_id = ${profile} and id = 'st_skill'`)
   assert.equal((await organizationCliUser(db, keys, "Bearer " + cli, profile, list)).userId, "owner")
   assert.equal((await readAgentRelease(db, keys, "Bearer " + agent, orgItem, 1)).itemId, orgItem)
   assert.equal((await skillToken(db, keys, "Bearer " + skill)).itemId, personalItem)

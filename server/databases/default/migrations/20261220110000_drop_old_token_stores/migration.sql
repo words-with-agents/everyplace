@@ -1,3 +1,4 @@
+-- Backfill legacy token stores without changing the serving Worker schema.
 -- Move remaining legacy tokens to the API key store. Re-encode hex SHA-256 as unpadded base64url.
 INSERT INTO `apikey` (`id`, `config_id`, `name`, `reference_id`, `prefix`, `key`, `enabled`, `rate_limit_enabled`, `request_count`, `created_at`, `updated_at`, `metadata`)
 WITH RECURSIVE hex(id, rest, out) AS (
@@ -42,10 +43,3 @@ UPDATE `machines` SET `token_hash` = `id` WHERE `id` IN (SELECT `id` FROM `apike
 DELETE FROM `organization_tokens`;
 --> statement-breakpoint
 DELETE FROM `skill_tokens`;
---> statement-breakpoint
-ALTER TABLE `machines` RENAME COLUMN `token_hash` TO `key_id`;--> statement-breakpoint
-DROP INDEX `organization_tokens_workspace_idx`;--> statement-breakpoint
-DROP INDEX `skill_tokens_workspace_idx`;--> statement-breakpoint
-DROP INDEX `skill_tokens_item_idx`;--> statement-breakpoint
-DROP TABLE `organization_tokens`;--> statement-breakpoint
-DROP TABLE `skill_tokens`;

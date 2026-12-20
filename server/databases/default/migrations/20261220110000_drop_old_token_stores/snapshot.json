@@ -107,6 +107,10 @@
       "entityType": "tables"
     },
     {
+      "name": "organization_tokens",
+      "entityType": "tables"
+    },
+    {
       "name": "passkey",
       "entityType": "tables"
     },
@@ -136,6 +140,10 @@
     },
     {
       "name": "skill_releases",
+      "entityType": "tables"
+    },
+    {
+      "name": "skill_tokens",
       "entityType": "tables"
     },
     {
@@ -1084,7 +1092,7 @@
     },
     {
       "table": "machines",
-      "name": "key_id",
+      "name": "token_hash",
       "type": "text",
       "notNull": true,
       "autoincrement": false,
@@ -2813,6 +2821,66 @@
       "entityType": "columns"
     },
     {
+      "table": "organization_tokens",
+      "name": "id",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "organization_tokens",
+      "name": "workspace_id",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "organization_tokens",
+      "name": "token_hash",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "organization_tokens",
+      "name": "name",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "organization_tokens",
+      "name": "item_ids",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "organization_tokens",
+      "name": "created_at",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
       "table": "passkey",
       "name": "id",
       "type": "text",
@@ -3366,6 +3434,56 @@
       "table": "skill_releases",
       "name": "publisher",
       "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "skill_tokens",
+      "name": "id",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "skill_tokens",
+      "name": "workspace_id",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "skill_tokens",
+      "name": "item_id",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "skill_tokens",
+      "name": "token_hash",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "skill_tokens",
+      "name": "created_at",
+      "type": "integer",
       "notNull": true,
       "autoincrement": false,
       "default": null,
@@ -4999,6 +5117,20 @@
       "entityType": "indexes"
     },
     {
+      "table": "organization_tokens",
+      "name": "organization_tokens_workspace_idx",
+      "columns": [
+        {
+          "value": "workspace_id",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
       "table": "passkey",
       "name": "passkey_userId_idx",
       "columns": [
@@ -5142,6 +5274,34 @@
       "columns": [
         {
           "value": "grant_id",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
+      "table": "skill_tokens",
+      "name": "skill_tokens_workspace_idx",
+      "columns": [
+        {
+          "value": "workspace_id",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
+      "table": "skill_tokens",
+      "name": "skill_tokens_item_idx",
+      "columns": [
+        {
+          "value": "item_id",
           "isExpression": false
         }
       ],
@@ -5847,6 +6007,21 @@
       "entityType": "fks"
     },
     {
+      "table": "organization_tokens",
+      "name": "fk_organization_tokens_workspace_id_workspaces_id_fk",
+      "columns": [
+        "workspace_id"
+      ],
+      "tableTo": "workspaces",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "nameExplicit": false,
+      "entityType": "fks"
+    },
+    {
       "table": "passkey",
       "name": "fk_passkey_user_id_user_id_fk",
       "columns": [
@@ -5999,6 +6174,36 @@
     {
       "table": "skill_releases",
       "name": "fk_skill_releases_item_id_items_id_fk",
+      "columns": [
+        "item_id"
+      ],
+      "tableTo": "items",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "nameExplicit": false,
+      "entityType": "fks"
+    },
+    {
+      "table": "skill_tokens",
+      "name": "fk_skill_tokens_workspace_id_workspaces_id_fk",
+      "columns": [
+        "workspace_id"
+      ],
+      "tableTo": "workspaces",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "nameExplicit": false,
+      "entityType": "fks"
+    },
+    {
+      "table": "skill_tokens",
+      "name": "fk_skill_tokens_item_id_items_id_fk",
       "columns": [
         "item_id"
       ],
@@ -6392,6 +6597,15 @@
       "entityType": "pks"
     },
     {
+      "table": "organization_tokens",
+      "name": "organization_tokens_pk",
+      "columns": [
+        "id"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
       "table": "passkey",
       "name": "passkey_pk",
       "columns": [
@@ -6439,6 +6653,15 @@
     {
       "table": "skill_proposals",
       "name": "skill_proposals_pk",
+      "columns": [
+        "id"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "table": "skill_tokens",
+      "name": "skill_tokens_pk",
       "columns": [
         "id"
       ],
@@ -6564,9 +6787,9 @@
     },
     {
       "table": "machines",
-      "name": "machines_key_id_unique",
+      "name": "machines_token_hash_unique",
       "columns": [
-        "key_id"
+        "token_hash"
       ],
       "nameExplicit": false,
       "entityType": "uniques"
@@ -6608,6 +6831,15 @@
       "entityType": "uniques"
     },
     {
+      "table": "organization_tokens",
+      "name": "organization_tokens_token_hash_unique",
+      "columns": [
+        "token_hash"
+      ],
+      "nameExplicit": false,
+      "entityType": "uniques"
+    },
+    {
       "table": "public_skills",
       "name": "public_skills_name_unique",
       "columns": [
@@ -6621,6 +6853,15 @@
       "name": "session_token_unique",
       "columns": [
         "token"
+      ],
+      "nameExplicit": false,
+      "entityType": "uniques"
+    },
+    {
+      "table": "skill_tokens",
+      "name": "skill_tokens_token_hash_unique",
+      "columns": [
+        "token_hash"
       ],
       "nameExplicit": false,
       "entityType": "uniques"

@@ -88,19 +88,20 @@ function foreignKeys(db, table) {
 /** Returns the SQL that fills an empty database built from `schema` with the rows of `source`, and the row count per table. */
 export function copyDatabase(source, schema = migrations()) {
   // Normalize older exports before applying the same token migration as a live upgrade.
-  const cleanup = schema.findIndex(sql => sql.includes("RENAME COLUMN `token_hash` TO `key_id`"))
-  if (cleanup >= 0 && names(source, "table").some(({ name }) =>
-    ["organization_tokens", "skill_tokens"].includes(name) ||
-    /(^|_)machines$/.test(name) && columns(source, name).some(column => column.name === "token_hash"))) {
-    const staged = target(schema.slice(0, cleanup))
-    try {
-      staged.exec(copyDatabase(source, schema.slice(0, cleanup)).sql)
-      for (const sql of schema.slice(cleanup)) staged.exec(sql)
-      return copyDatabase(staged, schema)
-    } finally {
-      staged.close()
-    }
+  const cleanup = schema.findIndex(sql => sql.startsWith("-- Backfill legacy token stores"))
+  if (cleanup < 0) return copyRows(source, schema)
+  const before = schema.slice(0, cleanup)
+  const staged = target(before)
+  try {
+    staged.exec(copyRows(source, before).sql)
+    staged.exec(schema[cleanup])
+    return copyRows(staged, schema)
+  } finally {
+    staged.close()
   }
+}
+
+function copyRows(source, schema) {
   const check = target(schema)
   const tables = new Set(names(check, "table").map(table => table.name))
   const triggers = names(check, "trigger")

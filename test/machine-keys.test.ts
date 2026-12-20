@@ -63,7 +63,7 @@ test("the migration moves hex token hashes into the api-key plugin", async () =>
   const sqlite = new DatabaseSync(":memory:")
   const source = new DatabaseSync(":memory:")
   for (const sql of migrations()) {
-    if (!sql.includes("RENAME COLUMN `token_hash`")) source.exec(sql)
+    source.exec(sql)
     sqlite.exec(sql)
   }
   source.exec("DROP TABLE apikey")
