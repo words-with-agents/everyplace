@@ -94,24 +94,23 @@ function folderOf(uris) {
   }
 }
 
-/** Title and folder by conversation id, from `conversation_summaries.db`. A missing or unreadable file gives none, and a bad row costs only its own title and folder. */
-function summaries(dataDir) {
+/** Read only this conversation's title and folder, even when resuming a single step. */
+function summary(dataDir, id) {
   const path = join(dataDir, "conversation_summaries.db")
-  const found = new Map()
-  if (!existsSync(path)) return found
+  if (!existsSync(path)) return {}
   let db
   try {
     db = new DatabaseSync(path, { readOnly: true })
-    for (const row of db.prepare("SELECT conversation_id AS id, title, workspace_uris AS uris FROM conversation_summaries").all()) {
-      const cwd = folderOf(row.uris)
-      found.set(row.id, { ...(typeof row.title === "string" && row.title && { title: row.title }), ...(cwd && { cwd }) })
-    }
+    const row = db.prepare("SELECT title, workspace_uris AS uris FROM conversation_summaries WHERE conversation_id = ?").get(id)
+    if (!row) return {}
+    const cwd = folderOf(row.uris)
+    return { ...(typeof row.title === "string" && row.title && { title: row.title }), ...(cwd && { cwd }) }
   } catch {
     // Without its summaries a conversation still lists, untitled.
+    return {}
   } finally {
     db?.close()
   }
-  return found
 }
 
 const digest = bytes => createHash("sha256").update(bytes).digest("base64url").slice(0, 22)
@@ -123,7 +122,7 @@ export function antigravitySource(dataDir) {
   /** The finished steps of one conversation as messages, and a digest per step so a resume sees a step rewritten in place. */
   function conversation(path) {
     const id = basename(path, ".db")
-    const context = summaries(dataDir).get(id) ?? {}
+    const context = summary(dataDir, id)
     const db = new DatabaseSync(path, { readOnly: true })
     const steps = []
     try {
