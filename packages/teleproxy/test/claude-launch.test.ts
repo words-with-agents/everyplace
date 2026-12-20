@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
 import { once } from "node:events"
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { createServer, type ServerResponse } from "node:http"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -47,6 +47,45 @@ test("the automatic launcher waits past five seconds and sends the prompt once",
   await launch()
   assert.deepEqual(requests, ["POST /claude"])
   assert.equal(readFileSync(join(home, "launches"), "utf8"), "-p private prompt\n")
+})
+
+test("interactive fallback keeps both handoff hooks in the same settings", async t => {
+  const { dir, home, listen, env } = fixture(t)
+  await listen(res => res.end(JSON.stringify({ name: "studio", registration: "test", subagentModel: "opus" })))
+  const script = `
+    process.stdin.isTTY = process.stdout.isTTY = true
+    const { runPoolClaude } = await import(process.argv[1])
+    process.exitCode = await runPoolClaude(process.env.HOME, [], process.env)
+  `
+  await promisify(execFile)(process.execPath, ["--input-type=module", "-e", script, join(dir, "claude", "auto.mjs")], { env })
+  const args = readFileSync(join(home, "launches"), "utf8").trim()
+  assert.equal(args.split("--settings ").length, 2)
+  const settings = JSON.parse(args.slice("--settings ".length))
+  assert.equal(settings.env.CLAUDE_CODE_SUBAGENT_MODEL, "opus")
+  for (const event of ["UserPromptSubmit", "PreToolUse"])
+    assert.match(settings.hooks[event][0].hooks[0].command, /--teleproxy-hook$/)
+})
+
+test("file settings stay private during fallback and are removed after exit", async t => {
+  const { dir, listen, args, launch, env } = fixture(t)
+  await listen(res => res.end(JSON.stringify({ name: "studio", registration: "test", subagentModel: "opus" })))
+  const original = join(dir, "client.json")
+  writeFileSync(original, JSON.stringify({ env: { TOKEN: "secret" } }))
+  args.push("--settings", original)
+  writeFileSync(join(env.PATH, "claude"), `#!${process.execPath}
+    const fs = require("node:fs")
+    const file = process.argv.at(-1)
+    fs.writeFileSync(process.env.HOME + "/record", JSON.stringify({
+      args: process.argv, file, mode: fs.statSync(file).mode & 0o777, settings: JSON.parse(fs.readFileSync(file))
+    }))
+  `)
+  await launch()
+  const record = JSON.parse(readFileSync(join(dir, "record"), "utf8"))
+  assert.ok(!record.args.join(" ").includes("secret"))
+  assert.equal(record.mode, 0o600)
+  assert.deepEqual(record.settings.env, { TOKEN: "secret", CLAUDE_CODE_SUBAGENT_MODEL: "opus" })
+  assert.equal(existsSync(record.file), false)
+  assert.deepEqual(JSON.parse(readFileSync(original, "utf8")), { env: { TOKEN: "secret" } })
 })
 
 test("a subagent fallback goes into the launch settings", async t => {
