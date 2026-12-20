@@ -128,20 +128,24 @@ export const skillSamplesQuery = `
   WITH activity AS (
     SELECT *, CASE WHEN server != '' THEN server || '/' || name ELSE name END AS label
     FROM (${rows(true)}) WHERE at >= ? AND at < ? AND kind != 'session'
-  ), context AS (
-    SELECT *, CASE WHEN session IS NOT NULL THEN lag(label) OVER history END AS previous,
-              CASE WHEN session IS NOT NULL THEN lead(label) OVER history END AS next,
-              CASE WHEN session IS NOT NULL THEN lag(kind) OVER history END AS previous_kind
-    FROM activity
+  ), calls AS (
+    SELECT * FROM activity
     WHERE id NOT IN (SELECT invocation_id FROM activity WHERE invocation_id IS NOT NULL)
-    WINDOW history AS (PARTITION BY source, session ORDER BY at, rowid)
   ), skills AS (
     SELECT *, row_number() OVER (PARTITION BY name ORDER BY at, rowid) AS occurrence
-    FROM context WHERE kind = 'skill'
+    FROM calls WHERE kind = 'skill'
+  ), samples AS (
+    SELECT * FROM skills WHERE occurrence % 3 = 1 ORDER BY at DESC, rowid DESC LIMIT ? OFFSET ?
+  ), context AS (
+    SELECT rowid, lag(label) OVER history AS previous, lead(label) OVER history AS next,
+           lag(kind) OVER history AS previous_kind
+    FROM calls WHERE (source, session) IN (SELECT source, session FROM samples)
+    WINDOW history AS (PARTITION BY source, session ORDER BY at, rowid)
   )
-  SELECT skills.*, call.error AS read_error
-  FROM skills LEFT JOIN events AS call ON call.id = skills.invocation_id
-  WHERE occurrence % 3 = 1 ORDER BY at DESC, skills.rowid DESC LIMIT ? OFFSET ?`
+  SELECT samples.*, context.previous, context.next, context.previous_kind, call.error AS read_error
+  FROM samples LEFT JOIN context ON context.rowid = samples.rowid
+  LEFT JOIN events AS call ON call.id = samples.invocation_id
+  ORDER BY samples.at DESC, samples.rowid DESC`
 
 // Streaming repeats a message, so each id keeps its largest count per field.
 export const tokensQuery = `
