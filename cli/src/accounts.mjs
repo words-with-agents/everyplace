@@ -1,15 +1,44 @@
 import { spawnSync } from "node:child_process"
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
-import { dirname, join } from "node:path"
+import { randomUUID } from "node:crypto"
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs"
+import { homedir } from "node:os"
+import { dirname, join, resolve } from "node:path"
 import { is } from "valibot"
-import { AccountSelection, accountAlias } from "./shared.mjs"
+import { AccountSelection, accountAlias, linkSharedHome } from "./shared.mjs"
 import { writeFile } from "./files.mjs"
-import { linkSharedHome, sharedCodexHome } from "./codex-launch.mjs"
-import { poolAccounts, poolCodexAccounts } from "./setup.mjs"
+import { codexPoolAccounts, poolAccounts } from "./setup.mjs"
 
 const selectionFile = pool => join(pool, "selection.json")
+const codexSource = new URL("./codex-launch.mjs", import.meta.url)
 
-/** The accounts this computer is fixed to. A provider that is missing rotates (Auto). */
+function codexLauncherScript() {
+  const text = readFileSync(codexSource, "utf8")
+  // In a packed CLI, esbuild bundles codex-shadow into codex-launch.mjs.
+  // In a source checkout, resolve the relative workspace import so the copied launcher runs from any pool folder.
+  return text.replace(
+    /from\s+"(\.\.\/[^"]+)"/,
+    (_, spec) => `from ${JSON.stringify(new URL(spec, codexSource).href)}`,
+  )
+}
+
+/** Installs or updates `<pool>/codex/launch.mjs` as a standalone executable script. */
+export function installCodexLauncher(pool) {
+  mkdirSync(pool, { recursive: true, mode: 0o700 })
+  const dir = join(pool, "codex")
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  const target = join(dir, "launch.mjs")
+  const tmp = target + "." + randomUUID()
+  try {
+    writeFileSync(tmp, codexLauncherScript(), { flag: "wx", mode: 0o700 })
+    renameSync(tmp, target)
+  } catch (error) {
+    rmSync(tmp, { force: true })
+    throw error
+  }
+  return target
+}
+
+/** The accounts this computer is fixed to. A provider that is missing uses Auto. */
 export function readSelection(pool) {
   try {
     const selection = JSON.parse(readFileSync(selectionFile(pool), "utf8"))
@@ -20,8 +49,9 @@ export function readSelection(pool) {
 }
 
 /** Keeps the launchers' file the same as the pick Everyplace holds. A computer that never made a pick gets no file. */
-export function saveSelection(pool, selection) {
+export async function saveSelection(pool, selection) {
   if (!is(AccountSelection, selection)) return
+  if (selection.claude) (await import("./teleproxy-commands.mjs")).ensureClaudeLauncher(pool)
   const text = JSON.stringify(selection)
   const file = selectionFile(pool)
   const current = existsSync(file) ? readFileSync(file, "utf8") : undefined
@@ -29,60 +59,101 @@ export function saveSelection(pool, selection) {
   writeFile(file, text)
 }
 
-/** Copies the Codex launcher into the pool, so the path Codex is started from stays the same across CLI upgrades. */
-export function installCodexLauncher(pool) {
-  const launcher = join(pool, "codex", "launch.mjs")
-  const source = readFileSync(new URL("./codex-launch.mjs", import.meta.url), "utf8")
-  mkdirSync(dirname(launcher), { recursive: true, mode: 0o700 })
-  if (!existsSync(launcher) || readFileSync(launcher, "utf8") !== source) writeFileSync(launcher, source, { mode: 0o700 })
-  chmodSync(launcher, 0o700)
-  return launcher
+function defaultCodexLogin(shadow, env) {
+  if (!process.stdin.isTTY || !process.stdout.isTTY)
+    throw new Error("Use a private terminal for Codex sign-in.")
+  const clean = { ...env }
+  for (const key of Object.keys(clean)) {
+    if (/^(OPENAI_BASE_URL|TELEPROXY_|EVERYPLACE_(POOL|TELEPROXY)_)/.test(key)) delete clean[key]
+  }
+  const result = spawnSync("codex", ["login", "--device-auth", "-c", 'cli_auth_credentials_store="file"'], {
+    stdio: "inherit",
+    env: { ...clean, CODEX_HOME: shadow },
+    cwd: shadow,
+  })
+  if (result.error) throw result.error
+  return result.status ?? 1
 }
 
-const runCodex = (args, env) => spawnSync("codex", args, { env, stdio: "inherit" }).status ?? 1
+const USAGE = "Use everyplace accounts, everyplace accounts use <claude|codex> <name|auto>, everyplace accounts login|logout <claude|codex> <name>, or everyplace accounts codex --launcher."
 
-function codexSignIn(action, alias, pool, { env, run, log }) {
-  const home = join(pool, "codex", alias)
-  if (action === "logout") return existsSync(home) ? run(["logout"], { ...env, CODEX_HOME: home }) : 0
-  // Teleproxy's own Codex accounts renew their sign-in in the service. One sign-in can't live in both places.
-  if (existsSync(join(pool, `codex-${alias}.json`))) throw new Error(`Teleproxy already has a Codex account named ${alias}. Choose another name.`)
-  linkSharedHome(sharedCodexHome(env), home)
-  const code = run(["login", "--device-auth", "-c", 'cli_auth_credentials_store="file"'], { ...env, CODEX_HOME: home })
-  if (code === 0) log(`Point the Codex executable at ${installCodexLauncher(pool)} to use the account picked for this computer.`)
-  return code
-}
-
-const providers = { claude: "Claude", codex: "Codex" }
-const usage = "Use everyplace accounts, everyplace accounts use claude|codex <name|auto>, or everyplace accounts login|logout claude|codex <name>."
-
-/** `everyplace accounts` shows the pick. `accounts use <provider> <name|auto>` changes it. `login` and `logout` add or remove an account without the Teleproxy service. */
-export async function accounts(argv, { pool, config, post, log, runPool, env = process.env, run = runCodex }) {
-  const signedIn = { claude: poolAccounts(pool) ?? [], codex: poolCodexAccounts(pool) ?? [] }
+/** Manages per-computer account picks and manual Codex shadow-home accounts. */
+export async function accounts(argv, { pool, config, post, log, runPool, refresh, home = homedir(), env = process.env, codexLogin = defaultCodexLogin }) {
+  const claudeSignedIn = poolAccounts(pool) ?? []
+  const codexSignedIn = codexPoolAccounts(pool) ?? []
   const current = readSelection(pool)
   if (!argv.length) {
-    for (const provider of Object.keys(providers))
-      log(`${provider}: ${current[provider] ?? "auto"}${signedIn[provider].length ? `  (signed in: ${signedIn[provider].join(", ")})` : ""}`)
+    log(`claude: ${current.claude ?? "auto"}${claudeSignedIn.length ? `  (signed in: ${claudeSignedIn.join(", ")})` : ""}`)
+    if (codexSignedIn.length || current.codex) {
+      log(`codex: ${current.codex ?? "auto"}${codexSignedIn.length ? `  (signed in: ${codexSignedIn.join(", ")})` : ""}`)
+    }
     return 0
   }
   const [action, provider, choice] = argv
-  if (argv.length !== 3 || !Object.hasOwn(providers, provider)) throw new Error(usage)
-  const name = providers[provider]
-  if (action === "login" || action === "logout") {
+  if (argv.length === 3 && provider === "claude" && (action === "login" || action === "logout")) {
     if (!is(accountAlias, choice)) throw new Error("Use an account name such as max-1.")
-    return provider === "claude" ? runPool([action, "claude", choice], pool) : codexSignIn(action, choice, pool, { env, run, log })
+    return runPool([action, "claude", choice], pool)
   }
-  if (action !== "use") throw new Error(usage)
+  if (action === "codex" && provider === "--launcher" && argv.length === 2) {
+    log(installCodexLauncher(pool))
+    return 0
+  }
+  if (action === "login" && provider === "codex" && argv.length === 3) {
+    if (!is(accountAlias, choice)) throw new Error("Use an account name such as work or personal.")
+    if (existsSync(join(pool, `codex-${choice}.json`)))
+      throw new Error(`Teleproxy already has a Codex account named ${choice}. Choose another name.`)
+    mkdirSync(pool, { recursive: true, mode: 0o700 })
+    const shadow = join(pool, "codex", choice)
+    const authFile = join(shadow, "auth.json")
+    if (lstatSync(authFile, { throwIfNoEntry: false }))
+      throw new Error("Use an unused Codex account name or sign out first.")
+    const shared = env.CODEX_HOME && dirname(resolve(env.CODEX_HOME)) !== resolve(pool, "codex")
+      ? resolve(env.CODEX_HOME)
+      : join(home, ".codex")
+    await linkSharedHome(shared, shadow)
+    const status = await codexLogin(shadow, env)
+    if (status !== 0) return status
+    const auth = lstatSync(authFile, { throwIfNoEntry: false })
+    if (!auth?.isFile() || auth.nlink > 1)
+      throw new Error("Codex sign-in did not create a private auth.json in the shadow home.")
+    const launcher = installCodexLauncher(pool)
+    log(`Everyplace Codex launcher: ${launcher}\nThis Codex account: ${choice}`)
+    return 0
+  }
+  if (action === "logout" && provider === "codex" && argv.length === 3) {
+    if (!is(accountAlias, choice)) throw new Error("Use an account name such as work or personal.")
+    const authFile = join(pool, "codex", choice, "auth.json")
+    const auth = lstatSync(authFile, { throwIfNoEntry: false })
+    if (!auth?.isFile()) throw new Error("Sign in to this Codex account first.")
+    unlinkSync(authFile)
+    log(`Signed out Codex account ${choice}.`)
+    return 0
+  }
+  if (argv.length !== 3 || action !== "use" || (provider !== "claude" && provider !== "codex"))
+    throw new Error(USAGE)
+  const signedIn = provider === "claude" ? claudeSignedIn : codexSignedIn
+  const label = provider === "claude" ? "Claude" : "Codex"
   if (choice !== "auto") {
     if (!is(accountAlias, choice)) throw new Error("Use auto or an account name such as max-1.")
-    if (!signedIn[provider].includes(choice)) throw new Error(`No ${name} account named ${choice} is signed in on this computer.`)
+    if (!signedIn.includes(choice)) throw new Error(`No ${label} account named ${choice} is signed in on this computer.`)
   }
   const { [provider]: _, ...others } = current
-  const next = choice === "auto" ? others : { ...others, [provider]: choice }
+  let next = choice === "auto" ? others : { ...others, [provider]: choice }
   // The server keeps the pick, so the Everyplace page and this terminal show the same account.
-  if (config) await post(config.server, "/api/device/account-selection", next, config.token, "error", AbortSignal.timeout(10_000))
-  saveSelection(pool, next)
-  const auto = provider === "claude" ? "Claude rotates on this computer again." : "Codex uses its usual sign-in on this computer again."
-  log(choice === "auto" ? auto : `${name} uses ${choice} on new sessions.`)
-  if (provider === "codex" && choice !== "auto") log(`Codex uses it when started from ${installCodexLauncher(pool)}.`)
+  if (config) {
+    const select = () => post(config.server, "/api/device/account-selection", { provider, choice }, config.token, "error", AbortSignal.timeout(10_000))
+    try {
+      next = (await select()).accountSelection
+    } catch (error) {
+      // Without a watcher the server may still have the pool from before login.
+      if (choice === "auto" || error.status !== 422) throw error
+      await refresh()
+      next = (await select()).accountSelection
+    }
+  }
+  await saveSelection(pool, next)
+  log(choice === "auto"
+    ? (provider === "claude" ? "Claude rotates on this computer again." : "Codex uses default routing on this computer again.")
+    : `${label} uses ${choice} on new sessions.`)
   return 0
 }

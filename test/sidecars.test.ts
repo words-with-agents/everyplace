@@ -655,6 +655,8 @@ test("pair fetches only missing private attachments from a trusted SSH source in
   const seen: string[] = []
   t.mock.method(globalThis, "fetch", async (url: URL, init: RequestInit) => {
     seen.push(String(init.body))
+    if (url.pathname === "/api/auth/device/code")
+      return Response.json({ device_code: "device-secret-1", user_code: "ABCD2345", verification_uri_complete: "https://everyplace.dev/device?user_code=ABCD2345", expires_in: 600, interval: 0 })
     return Response.json(url.pathname === "/api/device/pair"
       ? { workspaceId: "ws_test", machineId: "mc_new", token: "new-token", workspaceName: "Personal" }
       : { revision: 1, items })
@@ -662,7 +664,7 @@ test("pair fetches only missing private attachments from a trusted SSH source in
   const logs: string[] = []
   const log = (line: string) => logs.push(line)
   const run = (...argv: string[]) => main(argv, { env, log })
-  assert.equal(await run("pair", "ABCD-EFGH", "--server", "https://everyplace.dev", "--private-from", "desk"), 0)
+  assert.equal(await run("pair", "--server", "https://everyplace.dev", "--private-from", "desk"), 0)
   const installed = join(target, ".agents/skills/pdf")
   assert.deepEqual(readFileSync(join(installed, "assets/logo.png")), PNG)
   assert.equal(statSync(join(installed, "scripts/fill.sh")).mode & 0o777, 0o755)

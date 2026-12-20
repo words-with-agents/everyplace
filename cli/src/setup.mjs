@@ -127,11 +127,16 @@ export function poolAccounts(poolDir) {
   return readdirSync(dir).filter(alias => /^[a-z0-9][a-z0-9_-]{0,47}$/.test(alias) && existsSync(join(dir, alias, "launch.mjs"))).sort().slice(0, 50)
 }
 
-/** Aliases of the Codex accounts signed in with `everyplace accounts login codex`, each in its own Codex home in the pool. */
-export function poolCodexAccounts(poolDir) {
+/** Aliases of the manual Codex shadow-home accounts signed in on this computer. */
+export function codexPoolAccounts(poolDir) {
   const dir = join(poolDir, "codex")
   if (!existsSync(dir)) return
-  return readdirSync(dir).filter(alias => /^[a-z0-9][a-z0-9_-]{0,47}$/.test(alias) && lstatSync(join(dir, alias, "auth.json"), { throwIfNoEntry: false })?.isFile()).sort().slice(0, 50)
+  const accounts = readdirSync(dir).filter(alias => {
+    if (alias === "auto" || !/^[a-z0-9][a-z0-9_-]{0,47}$/.test(alias)) return false
+    const auth = lstatSync(join(dir, alias, "auth.json"), { throwIfNoEntry: false })
+    return Boolean(auth?.isFile() && auth.nlink === 1)
+  }).sort().slice(0, 50)
+  return accounts.length ? accounts : undefined
 }
 
 /** Whether the Teleproxy service answers on this computer. A fixed account runs without it. */
@@ -154,7 +159,7 @@ export function machineSetup(store, home, env, cachedSkills) {
   const codex = locations("codex", home, env)
   const pool = claudePool(home, env)
   const claudeAccounts = poolAccounts(pool)
-  const codexAccounts = poolCodexAccounts(pool)
+  const codexAccounts = codexPoolAccounts(pool)
   return {
     ...(claudeAccounts && { claudeAccounts }),
     ...(codexAccounts && { codexAccounts }),
