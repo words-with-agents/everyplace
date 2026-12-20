@@ -11,6 +11,7 @@ type Credentials = {
   refresh_token: string
   expired: string
   account_id: string
+  cancelledSubscriptionEndsAt?: string
   disabled?: boolean
   localName?: string
 }
@@ -91,7 +92,10 @@ export function readAccounts(dir: string): Account[] {
     const credentials = read(path)
     if (credentials.disabled) return []
     const id = createHash("sha256").update(JSON.stringify([file, credentials.account_id])).digest("hex").slice(0, 16)
-    return [{ path, id, provider: credentials.type, credentials, expiresAt: Date.parse(credentials.expired), expiresAtRaw: credentials.expired, lastUsed: 0, busy: 0, blockedUntil: 0 }]
+    const end = credentials.cancelledSubscriptionEndsAt
+    const timestamp = typeof end === "string" ? Date.parse(end) : NaN
+    const endsAt = Number.isFinite(timestamp) ? timestamp : undefined
+    return [{ path, id, endsAt, provider: credentials.type, credentials, expiresAt: Date.parse(credentials.expired), expiresAtRaw: credentials.expired, lastUsed: 0, busy: 0, blockedUntil: 0 }]
   })
 }
 

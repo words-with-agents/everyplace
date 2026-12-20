@@ -16,21 +16,35 @@ export type Candidate = Limits & {
   lastUsed: number
   endsAt?: number
   checked?: number
+  sessionChecked?: number
+  weekChecked?: number
+  modelChecked?: Record<string, number>
 }
 export type Caller = { kind: "interactive" | "automated", source?: string }
 
 const bucket = 6 * 3600_000
 
-export function remaining(account: Limits & { endsAt?: number }, now: number, model?: string) {
+function activeLimits(account: Limits, now: number, model?: string) {
   const family = modelFamily(model)
-  const limits = [account.session, account.week, model && account.models?.get(model), family && account.models?.get(family)]
+  const limits = new Map<string, Window>()
+  function add(key: string, limit?: Window) {
+    if (limit && (!limit.renews || limit.renews > now)) limits.set(key, limit)
+  }
+  add("session", account.session)
+  add("week", account.week)
+  if (model) add("model:" + model, account.models?.get(model))
+  if (family) add("model:" + family, account.models?.get(family))
   // An alias can have a versioned quota reading, even when no family reading exists.
   if (model && model === family && account.models) {
     for (const [id, limit] of account.models) {
-      if (id !== model && modelFamily(id) === model) limits.push(limit)
+      if (id !== model && modelFamily(id) === model) add("model:" + id, limit)
     }
   }
-  const active = limits.filter((limit): limit is Window => !!limit && (!limit.renews || limit.renews > now))
+  return limits
+}
+
+export function remaining(account: Limits & { endsAt?: number }, now: number, model?: string) {
+  const active = [...activeLimits(account, now, model).values()]
   // The 5 h window only paces use. What expires unspent is the subscription or the weekly windows.
   const lost = active.filter(limit => limit !== account.session).map(limit => limit.renews ?? Infinity)
   if (account.endsAt && account.endsAt > now) lost.push(account.endsAt)
@@ -65,7 +79,7 @@ function setting(value: string | undefined, fallback: number) {
 
 export class Router {
   private pins = new Map<string, { id: string, expires: number }>()
-  private pending = new Map<string, { count: number, at: number }>()
+  private pending = new Map<string, Map<string, { count: number, at: number }>>()
   private reserve: number
   private sessionCost: number
   log?: (line: string) => void
@@ -74,22 +88,29 @@ export class Router {
     this.sessionCost = setting(env.TELEPROXY_SESSION_COST, 1)
   }
 
-  holds(key: string | undefined, now: number) {
+  holds(key: string | undefined, now: number, candidates: Candidate[], model: string) {
     const pin = key && this.pins.get(key)
-    return !!pin && pin.expires > now
+    return !!pin && pin.expires > now && candidates.some(a =>
+      a.id === pin.id && a.blockedUntil <= now && remaining(a, now, model).left > 0)
   }
 
-  // A new session placed on an account counts against it until a newer quota reading arrives.
-  place(id: string, now: number) {
+  // Partial status updates refresh only the windows they observed.
+  private placed(account: Candidate, key: string) {
+    const entry = this.pending.get(account.id)?.get(key)
+    if (!entry) return 0
+    const checked = key === "session" ? account.sessionChecked : key === "week" ? account.weekChecked
+      : account.modelChecked?.[key.slice("model:".length)]
+    return (checked ?? account.checked ?? 0) > entry.at ? 0 : entry.count
+  }
+
+  place(account: Candidate, now: number, model?: string) {
+    const { id } = account
     if (this.pending.size >= 256 && !this.pending.has(id)) this.pending.delete(this.pending.keys().next().value!)
-    this.pending.set(id, { count: (this.pending.get(id)?.count ?? 0) + 1, at: now })
-  }
-
-  private placed(account: Candidate) {
-    const entry = this.pending.get(account.id)
-    if (entry && (account.checked ?? 0) > entry.at) this.pending.delete(account.id)
-    else if (entry) return entry.count
-    return 0
+    const windows = this.pending.get(id) ?? new Map()
+    for (const key of activeLimits(account, now, model).keys()) {
+      windows.set(key, { count: this.placed(account, key) + 1, at: now })
+    }
+    this.pending.set(id, windows)
   }
 
   choose<T extends Candidate>(
@@ -101,7 +122,9 @@ export class Router {
     const eligible = accounts.filter(a => a.provider === provider && a.blockedUntil <= now)
       .map(a => ({ account: a, ...remaining(a, now, model) })).filter(a => a.left > 0)
       .map(a => {
-        const effective = a.left - this.placed(a.account) * this.sessionCost
+        let effective = a.left
+        for (const [key, limit] of activeLimits(a.account, now, model))
+          effective = Math.min(effective, limit.left - this.placed(a.account, key) * this.sessionCost)
         const tier = !opts.fresh ? 0 : automated ? Number(a.left > this.reserve) : Number(effective <= this.reserve)
         return { ...a, tier, slot: Number.isFinite(a.deadline) ? Math.floor((a.deadline - now) / bucket) : Number.MAX_SAFE_INTEGER }
       })

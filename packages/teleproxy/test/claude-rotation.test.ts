@@ -692,3 +692,22 @@ test("T3 can resume on Sonnet in the same account only with a saved transcript a
   assert.equal(await ready(), false)
   assert.equal(selectClaude(dir, router, { key, model, resume: true, client: "sdk" }).error, "session_limited")
 })
+
+test("a five-hour update leaves pending Sonnet usage until Sonnet refreshes", t => {
+  const { dir, root } = claudeFixture(t)
+  const now = Date.now()
+  t.mock.timers.enable({ apis: ["Date"], now })
+  const router = new Router()
+  const pick = () => selectClaude(dir, router, { model: "sonnet" }).name
+  const update = (sonnet: number) => replaceFile(join(root, "alpha", "everyplace-quota.json"), JSON.stringify({
+    checked: Date.now(), session: { left: 80, renews: now + 3600000 },
+    models: { sonnet: { left: 4, renews: now + 86400000 } }, modelChecked: { sonnet },
+  }), 0o600)
+  update(now)
+  assert.deepEqual([pick(), pick()], ["alpha", "alpha"])
+  t.mock.timers.tick(100)
+  update(now)
+  assert.equal(pick(), "beta")
+  update(Date.now())
+  assert.equal(pick(), "alpha")
+})

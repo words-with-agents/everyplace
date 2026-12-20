@@ -5,7 +5,7 @@ import { DatabaseSync, type StatementSync } from "node:sqlite"
 import { claudeModels, fallbackRules, type ClaudeModel } from "./claude-fallback.ts"
 import { hash } from "./claude-launch.mjs"
 import { claudeProfiles, type ClaudeProfile } from "./claude.ts"
-import { backAt, modelFamily, remaining, type Caller, type Router } from "./routing.ts"
+import { backAt, modelFamily, remaining, type Caller, type Candidate, type Router } from "./routing.ts"
 
 export interface ClaudeSelection {
   client?: "sdk" | "cli"
@@ -423,7 +423,8 @@ type SelectionPlan =
     needsTranscript: boolean
     sourceHome?: string
     session?: string
-    selected: { name: string, registration: string }
+    selected: Candidate & { name: string, registration: string }
+    model: string
     fresh: boolean
     limited: boolean
     probe: boolean
@@ -561,7 +562,6 @@ function planSelection(
       const state = stateByProfile.get(p.registration)
       return {
         ...p, provider: "claude" as const, id: p.name, busy: 0,
-        checked: Math.max(p.checked ?? 0, p.sessionChecked ?? 0, p.weekChecked ?? 0, ...Object.values(p.modelChecked ?? {})),
         blockedUntil: Math.max(state?.cooldown ?? 0, modelBlocked.get(p.registration) ?? 0), lastUsed: state?.turn ?? 0,
       }
     })
@@ -606,7 +606,7 @@ function planSelection(
     return { done: { error: "session_limited", message } }
   }
   const needsTranscript = Boolean(session && source && (!preferred || active || (fallbackModel && input.handoff)))
-  return { fallbackModel, needsTranscript, sourceHome: source?.home, session: session || undefined, selected, fresh, limited: !preferred, probe: Boolean(probe) }
+  return { fallbackModel, needsTranscript, sourceHome: source?.home, session: session || undefined, selected, model, fresh, limited: !preferred, probe: Boolean(probe) }
 }
 
 function writeSelection(
@@ -621,7 +621,7 @@ function writeSelection(
   if (plan.probe) return { ...result, limited: plan.limited }
   if (plan.needsTranscript && plan.limited) store.recordHandoff.run(plan.session!, plan.selected.registration)
   store.recordSelection.run(plan.selected.registration, now)
-  if (plan.fresh) router.place(plan.selected.name, now)
+  if (plan.fresh) router.place(plan.selected, now, plan.model)
   if (plan.session) store.bind.run(plan.session, plan.selected.registration)
   return { ...result, name: plan.selected.name }
 }
