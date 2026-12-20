@@ -9,7 +9,7 @@ import { DatabaseSync } from "node:sqlite"
 import test, { type TestContext } from "node:test"
 import { hash, replaceFile, runPoolClaude, terminalEvent } from "../src/claude-launch.mjs"
 import { claudeCommand, claudeProfiles } from "../src/claude.ts"
-import { claudeIdle, closeClaudeRotation, reconcileClaudeCooldowns, recoverClaude, selectClaude, selectClaudeAsync } from "../src/claude-rotation.ts"
+import { claudeCooldowns, claudeIdle, closeClaudeRotation, reconcileClaudeCooldowns, recoverClaude, selectClaude, selectClaudeAsync } from "../src/claude-rotation.ts"
 import { Router } from "../src/routing.ts"
 import { recordUsage } from "../src/usage.ts"
 
@@ -802,4 +802,68 @@ test("a five-hour update leaves pending Sonnet usage until Sonnet refreshes", t 
   assert.equal(pick(), "beta")
   update(Date.now())
   assert.equal(pick(), "alpha")
+})
+
+test("cached claude-fallback.json and settings.json reflect immediate edits, symlinks, and removals", async t => {
+  const { dir, root } = claudeFixture(t, ["alpha"])
+  const router = new Router()
+  const now = Date.now()
+  const renews = now + 3600_000
+  replaceFile(join(root, "alpha", "everyplace-quota.json"), JSON.stringify({
+    checked: now,
+    week: { left: 50, renews },
+    models: { fable: { left: 5, renews }, opus: { left: 0, renews }, sonnet: { left: 80, renews } },
+  }), 0o600)
+
+  const fallbackPath = join(dir, "claude-fallback.json")
+  const settingsTarget = join(dir, "shared-settings.json")
+  const settingsPath = join(root, "alpha", "settings.json")
+  writeFileSync(fallbackPath, JSON.stringify({ appliesTo: "sdk", remainingPercent: 10 }), { mode: 0o600 })
+  writeFileSync(settingsTarget, JSON.stringify({ env: { CLAUDE_CODE_SUBAGENT_MODEL: "claude-opus-5-5" } }), { mode: 0o600 })
+  symlinkSync(settingsTarget, settingsPath)
+
+  // Age files past RACY_MS so both caches populate as steady-state clean hits.
+  await new Promise(resolve => setTimeout(resolve, 30))
+  const pick = (model = "claude-fable-5-2") => selectClaude(dir, router, { client: "sdk", model })
+  const first = pick()
+  assert.equal(first.fallbackModel, "claude-sonnet-5-5")
+  assert.equal(first.subagentModel, "claude-sonnet-5-5")
+
+  // In-place edit of symlinked settings.json target updates subagent routing immediately.
+  writeFileSync(settingsTarget, JSON.stringify({ env: { CLAUDE_CODE_SUBAGENT_MODEL: "claude-sonnet-5-5" } }), { mode: 0o600 })
+  assert.equal(pick().subagentModel, undefined)
+  // Immediate second in-place edit within the racy window also takes effect.
+  writeFileSync(settingsTarget, JSON.stringify({ env: { CLAUDE_CODE_SUBAGENT_MODEL: "claude-opus-5-5" } }), { mode: 0o600 })
+  assert.equal(pick().subagentModel, "claude-sonnet-5-5")
+  rmSync(settingsPath)
+  assert.equal(pick().subagentModel, undefined)
+
+  // In-place edit and removal of claude-fallback.json invalidate cache immediately.
+  writeFileSync(fallbackPath, JSON.stringify({ appliesTo: "sdk", remainingPercent: 1 }), { mode: 0o600 })
+  assert.equal(pick().fallbackModel, undefined)
+  writeFileSync(fallbackPath, JSON.stringify({ appliesTo: "sdk", remainingPercent: 9 }), { mode: 0o600 })
+  assert.equal(pick().fallbackModel, "claude-sonnet-5-5")
+  rmSync(fallbackPath)
+  assert.equal(pick().fallbackModel, undefined)
+})
+
+test("read-only rotation queries skip SQLite maintenance while writes still run it when due", t => {
+  const { dir } = claudeFixture(t, ["alpha"])
+  const router = new Router()
+  const { registration } = selectClaude(dir, router, { model: "sonnet" })
+  const dbPath = join(dir, "claude-rotation.db")
+  const ext = new DatabaseSync(dbPath)
+  t.after(() => ext.close())
+  const before = (ext.prepare("SELECT at FROM store_maintenance WHERE name = 'rotation'").get() as { at: number }).at
+  const backdated = before - 3_600_000
+  ext.prepare("UPDATE store_maintenance SET at = ? WHERE name = 'rotation'").run(backdated)
+
+  // Read-only queries do not trigger maintain().
+  assert.equal(claudeIdle(dir, registration!, Date.now() + 1000), true)
+  assert.equal(claudeCooldowns(dir).size, 0)
+  assert.equal((ext.prepare("SELECT at FROM store_maintenance WHERE name = 'rotation'").get() as { at: number }).at, backdated)
+
+  // A write query notices external change / due maintenance and runs maintain().
+  selectClaude(dir, router, { model: "sonnet" })
+  assert.ok((ext.prepare("SELECT at FROM store_maintenance WHERE name = 'rotation'").get() as { at: number }).at > backdated)
 })

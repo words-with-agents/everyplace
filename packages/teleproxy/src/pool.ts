@@ -625,9 +625,10 @@ export class Pool {
   }
 
   #owner(kind: string, value: string) {
+    const map = kind === "websocket-session" ? this.#wsOwners : this.#owners
+    if (!map.size) return
     const key = affinityKey("codex", kind, value)
     if (!key) return
-    const map = kind === "websocket-session" ? this.#wsOwners : this.#owners
     const entry = map.get(key)
     if (!entry) return
     if (entry.at + affinityTtl <= Date.now()) {
@@ -711,33 +712,35 @@ export class Pool {
     if (turnState) this.#bind("turn-state", turnState, account)
   }
 
-  #webSocketOwner(headers: Headers) {
-    const session = codexSession(headers)
+  #webSocketOwner(headers: Headers, session = codexSession(headers)) {
     if (session) return this.#owner("websocket-session", session)
   }
 
-  #continuation(payload: ModelBody, headers: Headers) {
+  #continuation(payload: ModelBody, headers: Headers, session = codexSession(headers)) {
     const turnState = headers.get(turnStateHeader)
-    const previous = payload.previous_response_id
     const turnOwner = turnState ? this.#owner("turn-state", turnState) : undefined
+    if (turnState && !turnOwner) return null
+    const previous = payload.previous_response_id
     const responseOwner = previous ? this.#owner("response", previous) : undefined
-    if ((turnState && !turnOwner) || (previous && !responseOwner) || (turnOwner && responseOwner && turnOwner !== responseOwner)) return null
-    return turnOwner || responseOwner || this.#webSocketOwner(headers)
+    if (previous && !responseOwner) return null
+    if (turnOwner && responseOwner && turnOwner !== responseOwner) return null
+    return turnOwner || responseOwner || this.#webSocketOwner(headers, session)
   }
 
   async select(payload: ModelBody, headers: Headers, exclude = new Set<string>(), caller?: Caller) {
-    const model = payload.model || ""
-    const key = affinityKey("codex", model, payload.prompt_cache_key || codexSession(headers))
-    const owner = this.#continuation(payload, headers)
+    const session = codexSession(headers)
+    const owner = this.#continuation(payload, headers, session)
     if (owner === null) return
+    const model = payload.model || ""
+    const key = affinityKey("codex", model, payload.prompt_cache_key || session)
     for (;;) {
       const now = Date.now()
       applySubscriptionEnds(this.dir, this.accounts, now)
-      const candidates = this.accounts.filter(account => !account.needsLogin && !exclude.has(account.id) && (!owner || account === owner))
-      const isNew = !owner && !this.router.holds(key, now, candidates, model)
-      const account = this.router.choose(candidates, "codex", model, key, now, { caller, fresh: isNew })
+      const candidates = owner
+        ? (!owner.needsLogin && !exclude.has(owner.id) ? [owner] : [])
+        : this.accounts.filter(account => !account.needsLogin && !exclude.has(account.id))
+      const account = this.router.choose(candidates, "codex", model, key, now, { caller, fresh: !owner, place: !owner })
       if (!account) return
-      if (isNew) this.router.place(account, now, model)
       try {
         await fresh(account, this.env, this.http)
         return account
