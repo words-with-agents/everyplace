@@ -33,7 +33,7 @@ These hold for D1 and local SQLite alike. The profile's event history follows it
 - **The primary computer.** `primaryMachineId` is chosen in **Computers** and through `everyplace.primary`. Read it; don't add a second "main computer" setting.
 - **FleetLink history.** The web reads the primary computer's local history through `history.describe` and `history.read` (`cli/src/link-history.mjs`), served by `everyplace link serve`. In the browser, `usePrimaryMachine(primaryMachineId)` finds the paired connection that is the primary and calls `read(reader, params)`. To expose a new history, add one function to `readers` in `link-history.mjs`. It inherits the 200-row and 256 KB cap and the `read` scope. Don't open a second channel or add a D1 endpoint for the same data.
 - **Local SQLite.** Open every file the CLI or Teleproxy writes with `openLocalStore` and call `maintain` with the file's budgets (`@everyplace/ai-recovery/local-store`). It sets WAL limits and runs batched deletes, `PRAGMA optimize` and a WAL truncate at most once an hour per file. `actions.db` holds automatic actions and recovery state, and `workflows.db` holds workflow runs.
-- **Pruning in D1.** Only queues, sign-in state and other short-lived rows are pruned. Prune on write, 100 rows per statement, inside the same batch as the insert: `rowid IN (SELECT rowid FROM t WHERE <expired> LIMIT 100)`. See `createPairing` in `server/utils/everyplace.ts` and `server/utils/sessions.ts`.
+- **Pruning in D1.** Only queues, sign-in state and other short-lived rows are pruned. Prune on write, 100 rows per statement, inside the same batch as the insert: `rowid IN (SELECT rowid FROM t WHERE <expired> LIMIT 100)`. See `bindDevice` in `server/utils/everyplace.ts` and `server/utils/sessions.ts`.
 
 ## Current budgets
 
@@ -41,7 +41,7 @@ These hold for D1 and local SQLite alike. The profile's event history follows it
 | --- | --- |
 | Profile event history | up to 2 GB per profile in D1, older months compressed to `vite-hub/blob`, 25 GB in total, never deleted by age |
 | `webhook_deliveries` | 14 days, payload cleared once a computer reports on it |
-| `loadout_pairings`, `session` | used or expired rows swept 100 at a time when a new one is created |
+| `pairings`, `session` | used or expired rows swept 100 at a time when a new one is created |
 | `teleproxy_reports`, `computer_jobs`, `connection_inventory` | one row per computer or profile |
 | `actions.db` | actions 90 days, recovery deaths and claims 7 days, closed threads 3 days |
 | `teleproxy.db` | 90 days of daily counters |

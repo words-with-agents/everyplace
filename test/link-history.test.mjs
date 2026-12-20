@@ -39,8 +39,10 @@ test("the shared cap limits rows and bytes for every reader", () => {
   const many = capResult({ rows: Array.from({ length: MAX_ROWS + 5 }, (_, i) => i) })
   assert.equal(many.rows.length, MAX_ROWS)
   assert.equal(many.truncated, true)
-  const fat = capResult({ rows: Array.from({ length: 100 }, () => "x".repeat(10_000)) })
-  assert.ok(JSON.stringify(fat).length <= MAX_BYTES && fat.rows.length < 100 && fat.truncated)
+  const fat = capResult({ rows: Array.from({ length: 100 }, () => "界".repeat(10_000)) })
+  assert.ok(Buffer.byteLength(JSON.stringify(fat)) <= MAX_BYTES && fat.rows.length < 100 && fat.truncated)
+  const page = capResult({ rows: ["a", "界".repeat(100_000)], nextCursor: null, cursorFor: row => row })
+  assert.equal(page.nextCursor, "a")
   assert.throws(() => capResult({ rows: [], note: "x".repeat(MAX_BYTES) }), { code: "host:result_too_large" })
 })
 

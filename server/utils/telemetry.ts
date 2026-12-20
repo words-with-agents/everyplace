@@ -6,19 +6,17 @@ import { browserEvent } from "../../shared/telemetry.ts"
 
 const paths = [
   ...workspaceViews.map(viewPath), "/api/session", "/api/workspaces", "/api/import", "/api/feedback", "/api/telemetry",
-  "/api/device/pair", "/api/device/unpair", "/api/device/skills-only", "/api/device/sync", "/api/device/tailscale", "/api/device/usage", "/api/device/workflows", "/api/device/activity", "/api/device/jobs", "/api/device/actions", "/api/device/answer", "/api/device/hooks", "/api/device/teleproxy", "/api/device/limitations",
+  "/api/device/pair", "/api/device/unpair", "/api/device/skills-only", "/api/device/sync", "/api/device/tailscale", "/api/device/usage", "/api/device/workflows", "/api/device/jobs", "/api/device/actions", "/api/device/hooks", "/api/device/teleproxy", "/api/device/limitations",
   "/api/teleproxy/v1/summary",
   "/api/auth/sign-in/social", "/api/auth/sign-out", "/api/auth/callback/github", "/api/auth/callback/google",
 ]
 
 const silentPolls = new Set([
   "POST /api/device/sync",
-  "POST /api/device/answer",
   "POST /api/device/hooks",
   "POST /api/device/teleproxy",
   "GET /api/teleproxy/v1/summary",
   "GET /api/workspaces/:workspace",
-  "GET /api/workspaces/:workspace/activity",
   "GET /api/workspaces/:workspace/jobs",
   "GET /api/workspaces/:workspace/teleproxy",
 ])

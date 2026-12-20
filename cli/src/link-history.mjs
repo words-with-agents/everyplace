@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from "node:fs"
 import { FleetlinkError } from "fleetlink"
+import { actionCursor } from "./actions.mjs"
 import { localActions } from "./actions-local.mjs"
 
 // `history.*`: the primary computer's local history, read by the web UI over FleetLink. A reader is a plain function
@@ -20,7 +21,7 @@ export const readers = {
     const { kind, subject, after, before, limit } = params
     try {
       const { actions, nextCursor } = localActions(where.data, { kind, subject, after, before, limit })
-      return { rows: actions, nextCursor }
+      return { rows: actions, nextCursor, cursorFor: actionCursor }
     } catch (error) {
       throw invalid(error.message)
     }
@@ -38,15 +39,24 @@ function machineIds(where) {
 }
 
 /** Rows past MAX_ROWS, then rows from the end until the answer fits MAX_BYTES; `truncated` says either happened. */
-export function capResult(result) {
+export function capResult({ cursorFor, ...result }) {
   const rows = Array.isArray(result.rows) ? result.rows : []
   let kept = rows.slice(0, MAX_ROWS)
-  let out = { ...result, rows: kept, truncated: kept.length < rows.length }
-  while (kept.length > 0 && JSON.stringify(out).length > MAX_BYTES) {
-    kept = kept.slice(0, Math.floor(kept.length / 2))
-    out = { ...result, rows: kept, truncated: true }
+  const page = () => {
+    const truncated = kept.length < rows.length
+    const out = { ...result, rows: kept, truncated }
+    if (truncated && cursorFor) {
+      if (!kept.length) throw refuse("result_too_large", "The first row exceeds the history limit.")
+      out.nextCursor = cursorFor(kept.at(-1))
+    }
+    return out
   }
-  if (JSON.stringify(out).length > MAX_BYTES) throw refuse("result_too_large", "This reader's answer is too large even without rows.")
+  let out = page()
+  while (kept.length > 0 && Buffer.byteLength(JSON.stringify(out)) > MAX_BYTES) {
+    kept = kept.slice(0, Math.floor(kept.length / 2))
+    out = page()
+  }
+  if (Buffer.byteLength(JSON.stringify(out)) > MAX_BYTES) throw refuse("result_too_large", "This reader's answer is too large even without rows.")
   return out
 }
 

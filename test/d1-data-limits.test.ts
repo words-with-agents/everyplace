@@ -2,9 +2,9 @@ import assert from "node:assert/strict"
 import type { DatabaseSync } from "node:sqlite"
 import { test } from "node:test"
 import { user } from "../server/databases/default/auth.ts"
-import { claimPairing, createPairing, initializeWorkspaces } from "../server/utils/everyplace.ts"
+import { bindDevice, initializeWorkspaces } from "../server/utils/everyplace.ts"
 import { sweepExpiredSessions } from "../server/utils/sessions.ts"
-import { testDb } from "./helpers.ts"
+import { pairComputer, testDb } from "./helpers.ts"
 
 async function setup() {
   const db = testDb()
@@ -18,12 +18,12 @@ const count = (sqlite: DatabaseSync, table: string) => (sqlite.prepare(`SELECT c
 
 test("a new pairing code removes used and expired ones", async () => {
   const { db, sqlite, workspaceId } = await setup()
-  await claimPairing(db, (await createPairing(db, "ana", workspaceId)).code, "Laptop")
-  await createPairing(db, "ana", workspaceId)
-  sqlite.prepare("UPDATE loadout_pairings SET expires_at = 1 WHERE used_at IS NULL").run()
-  const fresh = await createPairing(db, "ana", workspaceId)
-  assert.equal(count(sqlite, "loadout_pairings"), 1)
-  await claimPairing(db, fresh.code, "Desktop")
+  await bindDevice(db, "ana", workspaceId, "ABCD2345")
+  sqlite.prepare("UPDATE pairings SET expires_at = 1").run()
+  await pairComputer(db, "ana", workspaceId, "Laptop")
+  assert.equal(count(sqlite, "pairings"), 1)
+  await pairComputer(db, "ana", workspaceId, "Desktop")
+  assert.equal(count(sqlite, "pairings"), 1)
 })
 
 test("signing in sweeps expired sessions and keeps live ones", async () => {
