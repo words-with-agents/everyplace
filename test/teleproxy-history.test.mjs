@@ -1,0 +1,151 @@
+import assert from "node:assert/strict"
+import { mkdtempSync, rmSync, statSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { test } from "node:test"
+import { startLink } from "../cli/src/link.mjs"
+import { historyMethods } from "../cli/src/link-history.mjs"
+import { compact, openHistory, readEvents, readHistory, recordReport } from "../cli/src/teleproxy-history.mjs"
+import { SITE, fixtures, freePort, pairDevice } from "./link-fixtures.mjs"
+
+const HOUR = 3_600_000
+const DAY = 24 * HOUR
+const T0 = Date.UTC(2026, 11, 1, 10, 5)
+const ID = "a".repeat(32)
+const account = (patch = {}) => ({
+  id: ID, name: "work", provider: "codex", state: "ready", checkedAt: T0, session: { left: 80, renews: T0 + 3 * HOUR },
+  week: { left: 50, renews: T0 + 3 * DAY }, models: [], plan: "plus", credits: 1, creditKind: "Weekly", creditExpiries: [T0 + 5 * DAY], eligible: false, activity: [], ...patch,
+})
+const folder = t => {
+  const dir = mkdtempSync(join(tmpdir(), "everyplace-history-"))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  return dir
+}
+const kinds = db => readEvents(db).toReversed().map(e => e.kind)
+
+test("records one row per hour and an event for each change in credits", (t) => {
+  const dir = folder(t)
+  const db = openHistory(dir)
+  t.after(() => db.close())
+  assert.equal(statSync(join(dir, "teleproxy-history.sqlite")).mode & 0o777, 0o600)
+  recordReport(db, [account()], { now: T0 })
+  recordReport(db, [account({ week: { left: 45, renews: T0 + 3 * DAY } })], { now: T0 + 10 * 60_000 })
+  assert.deepEqual(readHistory(db, { resolution: "hour" }).map(r => [r.at, r.week]), [[Math.floor(T0 / HOUR) * HOUR, 45]])
+  assert.deepEqual(readEvents(db), [])
+
+  recordReport(db, [account({ credits: 0, creditExpiries: [] })], { now: T0 + HOUR, resetAccount: ID })
+  recordReport(db, [account({ credits: 2, creditExpiries: [T0 + 9 * DAY, T0 + 12 * DAY] })], { now: T0 + 2 * HOUR })
+  recordReport(db, [account({ credits: 1, creditExpiries: [T0 + 12 * DAY] })], { now: T0 + 9 * DAY + HOUR })
+  assert.deepEqual(readEvents(db).toReversed().map(e => [e.kind, e.source, e.creditKind]), [
+    ["credit_spent", "everyplace", "Weekly"], ["credit_granted", "observed", "Weekly"], ["credit_granted", "observed", "Weekly"], ["credit_expired", "observed", "Weekly"],
+  ])
+  assert.equal(readEvents(db).find(e => e.kind === "credit_granted").expiresAt, T0 + 12 * DAY)
+})
+
+test("notes early window resets, state and plan changes, and pages events", (t) => {
+  const db = openHistory(folder(t))
+  t.after(() => db.close())
+  recordReport(db, [account({ week: { left: 5, renews: T0 + 3 * DAY } })], { now: T0 })
+  recordReport(db, [account({ week: { left: 100, renews: T0 + 7 * DAY }, session: { left: 70, renews: T0 + 3 * HOUR }, state: "unavailable", plan: "promax" })], { now: T0 + HOUR })
+  assert.deepEqual(kinds(db), ["window_reset", "state_changed", "plan_changed"])
+  assert.equal(readEvents(db, { limit: 1 }).length, 1)
+  assert.equal(readEvents(db, { before: T0 }).length, 0)
+  assert.equal(readEvents(db, { account: "b".repeat(32) }).length, 0)
+  // A window that renews on time is not an event.
+  recordReport(db, [account({ week: { left: 100, renews: T0 + 14 * DAY }, session: { left: 100, renews: T0 + 9 * HOUR }, state: "unavailable", plan: "promax" })], { now: T0 + 4 * HOUR })
+  assert.equal(readEvents(db).length, 3)
+})
+
+test("folds hourly rows older than 90 days into days and keeps events", (t) => {
+  const db = openHistory(folder(t))
+  t.after(() => db.close())
+  const old = Math.floor(T0 / DAY) * DAY
+  recordReport(db, [account({ session: { left: 80, renews: null }, credits: 1 })], { now: old + HOUR })
+  recordReport(db, [account({ session: { left: 20, renews: null }, credits: 0, creditExpiries: [] })], { now: old + 5 * HOUR })
+  recordReport(db, [account({ session: { left: 60, renews: null }, credits: 0, creditExpiries: [] })], { now: old + 9 * HOUR })
+  const now = old + 100 * DAY
+  recordReport(db, [account({ session: { left: 90, renews: null }, credits: 0, creditExpiries: [] })], { now })
+  assert.equal(db.prepare("SELECT count(*) AS n FROM snapshots").get().n, 1)
+  const [day] = readHistory(db, { resolution: "day", to: old + DAY })
+  assert.deepEqual([day.at, day.session, day.sessionMin], [old, 60, 20])
+  assert.equal(readEvents(db).length, 1)
+  compact(db, now + 800 * DAY)
+  assert.equal(readHistory(db, { resolution: "day", from: 0, to: now }).length, 0)
+})
+
+test("a standard read pairing can read both Teleproxy histories without a hosted report", async (t) => {
+  const root = folder(t)
+  const { env, where } = fixtures(root)
+  const db = openHistory(where.data)
+  recordReport(db, [account()], { now: T0 })
+  recordReport(db, [account({ credits: 0, creditExpiries: [] })], { now: T0 + HOUR })
+  db.close()
+  const served = await startLink({ where, env, siteOrigin: SITE, logger: { info() {}, warn() {} }, port: await freePort(), tailscale: false })
+  t.after(() => served.close())
+  const reader = (await pairDevice(env, "reader")).open()
+  t.after(() => reader.close())
+  const read = (name, params = {}) => reader.request("history.read", { reader: name, ...params })
+  assert.equal((await read("teleproxy.history", { resolution: "hour", to: T0 + HOUR })).rows.length, 2)
+  assert.deepEqual((await read("teleproxy.events")).rows.map(e => e.kind), ["credit_spent"])
+  await assert.rejects(read("teleproxy.history", { account: "../x" }), { code: "host:invalid_params" })
+  await assert.rejects(read("teleproxy.history", { resolution: "minute" }), { code: "host:invalid_params" })
+})
+
+test("event pages resume at the shared row cap within the same timestamp", (t) => {
+  const data = folder(t)
+  const db = openHistory(data)
+  t.after(() => db.close())
+  const accounts = Array.from({ length: 70 }, (_, i) => account({ id: String(i).padStart(32, "0"), credits: 0, creditExpiries: [] }))
+  recordReport(db, accounts, { now: T0 })
+  recordReport(db, accounts.map(a => ({ ...a, credits: 3 })), { now: T0 + HOUR })
+  const read = historyMethods({ where: { data } })["history.read"]
+  const params = { reader: "teleproxy.events", limit: 500 }
+  const first = read.run(params)
+  assert.equal(first.rows.length, 200)
+  const second = read.run({ ...params, ...first.nextCursor })
+  assert.equal(second.rows.length, 10)
+  assert.deepEqual([...first.rows, ...second.rows], readEvents(db, { limit: 500 }))
+})
+
+test("unknown balances preserve the last known credits across pauses", (t) => {
+  const db = openHistory(folder(t))
+  t.after(() => db.close())
+  const paused = account({ state: "paused", credits: null, creditKind: null, creditExpiries: [] })
+  const two = account({ credits: 2, creditExpiries: [T0 + DAY, T0 + 5 * DAY] })
+  for (const [i, row] of [paused, two, paused, two, paused, account()].entries())
+    recordReport(db, [row], { now: T0 + i * HOUR })
+  assert.deepEqual(readHistory(db, { to: T0 + 6 * HOUR }).map(r => r.credits), [null, 2, null, 2, null, 1])
+  assert.deepEqual(kinds(db), ["state_changed", "state_changed", "state_changed", "state_changed", "credit_spent", "state_changed"])
+})
+
+test("replacement credits and concurrent spends keep their own attribution and cursor", (t) => {
+  const db = openHistory(folder(t))
+  t.after(() => db.close())
+  const other = "b".repeat(32)
+  recordReport(db, [account({ creditExpiries: [T0 + 8 * DAY] }), account({ id: other })], { now: T0 })
+  recordReport(db, [account({ credits: 0, creditExpiries: [] }), account({ id: other, creditExpiries: [T0 + 9 * DAY] })], { now: T0 + 6 * DAY, resetAccount: ID })
+  assert.deepEqual(readEvents(db).map(e => [e.kind, e.source]), [["credit_granted", "observed"], ["credit_expired", "observed"], ["credit_spent", "everyplace"]])
+  const [first] = readEvents(db, { limit: 1 })
+  assert.deepEqual(readEvents(db, { before: first.at, beforeId: first.id }), readEvents(db).slice(1))
+  const [row] = readHistory(db, { limit: 1, to: T0 })
+  assert.equal(readHistory(db, { after: row.at, afterAccount: row.account, to: T0 })[0].account, other)
+})
+
+test("the all-account chart pages through thirty days without skipping accounts in the same hour", (t) => {
+  const data = folder(t)
+  const db = openHistory(data)
+  t.after(() => db.close())
+  const accounts = Array.from({ length: 7 }, (_, i) => account({ id: String(i).repeat(32) }))
+  for (let i = 0; i < 720; i++) recordReport(db, accounts, { now: T0 + i * HOUR })
+  const history = historyMethods({ where: { data } })["history.read"]
+  const rows = []
+  let cursor
+  do {
+    const page = history.run({ reader: "teleproxy.history", to: T0 + 30 * DAY, ...cursor })
+    assert.ok(page.rows.length <= 200)
+    rows.push(...page.rows)
+    cursor = page.nextCursor
+  } while (cursor && rows.length <= 5040)
+  assert.equal(rows.length, 5040)
+  assert.equal(new Set(rows.map(r => [r.at, r.account].join("/"))).size, 5040)
+})

@@ -8,7 +8,7 @@ import { connectionUrlError } from "../../shared/connection-url.ts"
 import * as v from "valibot"
 import { FILE_NAME, ImportProfile, MAX_BODY, SKILL_NAME } from "../../shared/item-rules.ts"
 import { agentIds } from "../../shared/agents.ts"
-import { AccountSelection } from "../../shared/account-selection.ts"
+import { AccountQuota, AccountSelection, accountAlias } from "../../shared/account-selection.ts"
 import { ACTION_ACTORS, ACTION_CAUSES, ACTION_KINDS, ACTION_OUTCOMES, ACTION_SUBJECTS } from "../../cli/src/actions.mjs"
 
 const Id = (prefix: string) => v.pipe(v.string(), v.regex(new RegExp(`^${prefix}[a-z0-9]{1,40}$`)))
@@ -61,10 +61,15 @@ function isConnectionUrl(value: string) {
 
 const MachineName = v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(80))
 export const SyncScope = v.strictObject({ skillsOnly: v.boolean() })
+// Older clients send the entire selection. New clients edit one provider at a time.
+export const AccountEdit = v.union([
+  AccountSelection,
+  v.strictObject({ provider: v.picklist(["claude", "codex"]), choice: v.union([accountAlias, v.literal("auto")]) }),
+])
 export const MachineBody = v.union([
   v.strictObject({ name: MachineName, icon: DeviceIcon }),
   SyncScope,
-  v.strictObject({ accountSelection: AccountSelection }),
+  v.strictObject({ accountSelection: AccountEdit }),
 ])
 export { AccountSelection }
 /** A computer pairs with the device code Better Auth gave it. */
@@ -145,6 +150,10 @@ export const MachineSetup = v.strictObject({
   routing: v.strictObject({ claude: Route, codex: Route }),
   // Aliases of the Claude accounts signed in to this computer's Teleproxy pool. Absent without a pool.
   claudeAccounts: v.optional(v.pipe(v.array(v.pipe(v.string(), v.regex(/^[a-z0-9][a-z0-9_-]{0,47}$/))), v.maxLength(50))),
+  // Latest local status-line quota windows per Claude account, read without the Teleproxy service.
+  claudeQuotas: v.optional(v.pipe(v.array(AccountQuota), v.maxLength(50))),
+  // Aliases of the manual Codex shadow-home accounts signed in on this computer. Absent without any.
+  codexAccounts: v.optional(v.pipe(v.array(v.pipe(v.string(), v.regex(/^[a-z0-9][a-z0-9_-]{0,47}$/))), v.maxLength(50))),
   // Whether the Teleproxy service answers on this computer. Automatic rotation needs it; a fixed account does not.
   teleproxyService: v.optional(v.boolean()),
 })
@@ -208,6 +217,9 @@ export const SyncBody = v.object({
 const PrimaryId = v.nullable(Id("mc_"))
 export const AccessBody = v.object({ access: v.picklist(["off", "read", "publish"]) })
 export const UsageAccessBody = v.strictObject({ enabled: v.boolean() })
+export const ShareSessionsBody = v.strictObject({ enabled: v.boolean() })
+/** Without `enabled` the computer only reads the switch, for `everyplace status`. */
+export const DeviceShareSessionsBody = v.strictObject({ enabled: v.optional(v.boolean()) })
 export const PrimaryBody = v.object({ machineId: PrimaryId, previous: PrimaryId })
 export const DiscoveryBody = v.object({ enabled: v.boolean() })
 const Peer = v.strictObject({
@@ -346,39 +358,7 @@ export const LimitationBody = v.pipe(
   v.check(body => validDays(body, body.limitations.rows)),
 )
 
-const SessionId = v.pipe(v.string(), v.regex(/^[a-zA-Z0-9_-]{1,128}$/))
 const Timestamp = v.pipe(v.number(), v.safeInteger(), v.minValue(0))
-const label = (max: number) => v.pipe(v.string(), v.minLength(1), v.maxLength(max), v.check(text => text === text.trim()))
-const Choice = label(100)
-const Question = v.strictObject({
-  text: label(500),
-  choices: v.pipe(v.array(Choice), v.minLength(2), v.maxLength(6), v.check(choices => new Set(choices).size === choices.length)),
-  expiresAt: Timestamp,
-})
-const Session = v.pipe(
-  v.strictObject({
-    id: SessionId,
-    agent: label(48),
-    project: v.optional(label(100)),
-    title: v.optional(label(100)),
-    branch: v.optional(label(100)),
-    startedAt: Timestamp,
-    updatedAt: Timestamp,
-    status: v.picklist(["running", "waiting", "done", "failed", "idle"]),
-    question: v.optional(Question),
-  }),
-  v.check(row => row.startedAt <= row.updatedAt && (row.status === "waiting") === !!row.question),
-)
-export const ActivityBody = v.union([
-  v.strictObject({ clear: v.literal(true) }),
-  v.strictObject({ epoch: v.literal(true) }),
-  v.strictObject({
-    epoch: Timestamp,
-    sessions: v.pipe(v.array(Session), v.minLength(1), v.maxLength(100), v.check(rows => new Set(rows.map(r => r.id)).size === rows.length)),
-  }),
-])
-export const AnswerQuery = v.strictObject({ id: SessionId })
-export const AnswerBody = v.strictObject({ id: SessionId, machineId: MachineParams.entries.machineId, answer: Choice })
 
 export const BundleTicket = v.strictObject({
   source: Id("mc_"),

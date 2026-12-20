@@ -412,6 +412,73 @@ test("new sessions drain the account that expires first, but not past the reserv
   }
 })
 
+test("an automated agent that names itself drains an account the reserve keeps from interactive sessions", t => {
+  const { dir, root } = claudeFixture(t, ["alpha", "beta"])
+  const now = Date.now()
+  const quota = (name: string, left: number, days: number) =>
+    replaceFile(join(root, name, "everyplace-quota.json"), JSON.stringify({ checked: now - 1000, week: { left, renews: now + days * 86_400_000 } }), 0o600)
+  quota("alpha", 1, 1)
+  quota("beta", 80, 5)
+  const pick = (input = {}) => selectClaude(dir, new Router(), { model: "sonnet", ...input }).name
+  assert.equal(pick(), "beta")
+  assert.equal(pick({ actor: "kind=service; origin=babysitter" }), "alpha")
+  assert.equal(pick({ actor: "kind=service; harness=claude-code; origin=task", hints: { ci: false, terminal: false, stream: false } }), "alpha")
+  assert.equal(pick({ hints: { ci: true, terminal: false, stream: false } }), "alpha")
+  // `claude -p` alone is not enough: only an actor or CI says nobody is watching.
+  assert.equal(pick({ hints: { ci: false, terminal: false, stream: false } }), "beta")
+  assert.equal(pick({ actor: "kind=person; origin=babysitter", hints: { ci: false, terminal: true, stream: false } }), "beta")
+  // An actor that is not valid is ignored, and the session stays interactive.
+  for (const actor of ["", "garbage", "kind=service; origin=../etc/passwd", "kind=service; origin=" + "x".repeat(100), "kind=robot"]) {
+    assert.equal(pick({ actor }), "beta", actor)
+  }
+  for (const input of [{ actor: 5 }, { actor: "x".repeat(257) }, { hints: { ci: "yes" } }, { hints: null }, { hints: { stream: 1 } }]) {
+    assert.throws(() => selectClaude(dir, new Router(), { model: "sonnet", ...input } as never), /Invalid (actor|hints)/)
+  }
+})
+
+test("an interactive resume leaves an account at the reserve, and nothing else is moved", t => {
+  function setup(betaLeft = 80) {
+    const { dir, root } = claudeFixture(t, ["alpha", "beta"])
+    const now = Date.now()
+    const quota = (name: string, left: number, days: number) =>
+      replaceFile(join(root, name, "everyplace-quota.json"), JSON.stringify({ checked: now - 1000, week: { left, renews: now + days * 86_400_000 } }), 0o600)
+    quota("alpha", 1, 1)
+    quota("beta", betaLeft, 5)
+    const id = randomUUID()
+    const key = hash("session", id)
+    const folder = join(root, "alpha", "projects", "p")
+    mkdirSync(folder, { recursive: true, mode: 0o700 })
+    const transcript = join(folder, `${id}.jsonl`)
+    writeFileSync(transcript, "history\n", { mode: 0o600 })
+    const router = new Router()
+    const alpha = claudeProfiles(dir).find(p => p.name === "alpha")!
+    selectClaude(dir, router, { event: "started", registration: alpha.registration, key, directory: hash("cwd:all", "/tmp") })
+    const resume = (input = {}) => selectClaude(dir, router, { key, model: "sonnet", resume: true, canHandoff: true, ...input })
+    const handoff = () => {
+      const reader = new DatabaseSync(join(dir, "claude-rotation.db"), { readOnly: true })
+      try { return (reader.prepare("SELECT profile FROM handoffs WHERE session = ?").get(key) as { profile: string } | undefined)?.profile } finally { reader.close() }
+    }
+    return { resume, handoff, transcript, alpha: alpha.registration, beta: claudeProfiles(dir).find(p => p.name === "beta")!.registration }
+  }
+  const automated = { actor: "kind=service; origin=babysitter" }
+  const staying = setup()
+  assert.equal(staying.resume(automated).name, "alpha")
+  assert.equal(staying.resume({ hints: { ci: false, terminal: false, stream: true } }).name, "alpha")
+  assert.equal(staying.resume({ probe: true }).registration, staying.alpha)
+  assert.equal(staying.resume({ canHandoff: false }).name, "alpha")
+  assert.equal(staying.handoff(), undefined)
+  const moved = setup()
+  const hints = { ci: false, terminal: true, stream: false }
+  assert.equal(moved.resume({ hints }).error, "session_limited")
+  assert.equal(moved.resume({ hints, handoff: true, canHandoff: false, probe: true }).registration, moved.beta)
+  assert.equal(moved.handoff(), undefined)
+  const result = moved.resume({ hints, handoff: true, canHandoff: false })
+  assert.deepEqual([result.name, result.registration, result.transcript], ["beta", moved.beta, moved.transcript])
+  assert.equal(moved.handoff(), moved.beta)
+  // With no account above the reserve, the session stays where it is.
+  assert.equal(setup(2).resume().name, "alpha")
+})
+
 test("failed rotation store initialization does not schedule a dangling idle timer", t => {
   const { dir } = claudeFixture(t, ["alpha"])
   const dbPath = join(dir, "claude-rotation.db")
@@ -596,6 +663,31 @@ test("the Fable reserve applies to matching clients after rotating through eligi
     JSON.stringify({ checked, models: { fable: { left: 0, renews: checked - 1 } } }), 0o600)
   assert.equal(pick().name, "beta")
   assert.equal(pick().fallbackModel, undefined)
+})
+
+test("subagents leave a model the selected account has no quota for", t => {
+  const { dir, root } = claudeFixture(t, ["alpha"])
+  const router = new Router()
+  const checked = Date.now()
+  const renews = checked + 3600_000
+  const quota = (fable: number, opus = 100) => replaceFile(join(root, "alpha", "everyplace-quota.json"),
+    JSON.stringify({ checked, week: { left: 20, renews }, models: { fable: { left: fable, renews }, opus: { left: opus, renews } } }), 0o600)
+  replaceFile(join(root, "alpha", "settings.json"), JSON.stringify({ env: { CLAUDE_CODE_SUBAGENT_MODEL: "claude-fable-5-2" } }), 0o600)
+  const pick = (model = "claude-opus-5-5") => selectClaude(dir, router, { client: "sdk", model })
+  quota(30)
+  assert.equal(pick().subagentModel, undefined)
+  quota(0)
+  assert.equal(pick().subagentModel, "claude-opus-5-5")
+  assert.equal(pick("claude-haiku-5-5").subagentModel, "claude-haiku-5-5")
+  assert.equal(selectClaude(dir, router, { model: "claude-opus-5-5" }).subagentModel, undefined)
+  replaceFile(join(dir, "claude-fallback.json"), JSON.stringify({ appliesTo: "all", remainingPercent: 0 }), 0o600)
+  assert.equal(pick().subagentModel, "claude-sonnet-5-5")
+  quota(30)
+  replaceFile(join(dir, "claude-fallback.json"), JSON.stringify({ appliesTo: "all", remainingPercent: 50 }), 0o600)
+  assert.equal(pick().subagentModel, "claude-sonnet-5-5")
+  quota(0, 0)
+  replaceFile(join(dir, "claude-fallback.json"), "[]", 0o600)
+  assert.equal(pick("claude-sonnet-5-5").subagentModel, "claude-sonnet-5-5")
 })
 
 test("the Fable alias respects versioned quota readings during rotation and fallback", t => {

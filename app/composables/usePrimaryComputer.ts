@@ -1,4 +1,4 @@
-import type { WorkspaceDetail } from "../components/Workspace.vue"
+import type { WorkspaceDetail } from "../../shared/workspace"
 
 export function usePrimaryComputer(props: { workspace: WorkspaceDetail; refresh: () => Promise<void> }) {
   const toast = useToast()

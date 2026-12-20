@@ -289,13 +289,14 @@ async function canResume(dir, key, env, model, client) {
   return Boolean(next.transcript && supported && (next.fallbackModel || next.registration !== env.EVERYPLACE_CLAUDE_REGISTRATION))
 }
 
-async function terminalClaude(dir, args, env, model) {
+async function terminalClaude(dir, args, env, model, fallback) {
   const home = env.CLAUDE_CONFIG_DIR
   const marker = randomUUID()
   const path = join(home, ".rotation-" + marker)
   const command = quote(join(home, "rotation-hook.mjs")) + " --teleproxy-hook"
   const hook = [{ hooks: [{ type: "command", command }] }]
   const settings = { hooks: { UserPromptSubmit: hook, PreToolUse: hook } }
+  if (fallback) settings.env = { CLAUDE_CODE_SUBAGENT_MODEL: fallback }
   const child = spawn("claude", [...args, "--settings", JSON.stringify(settings)],
     { env: { ...env, EVERYPLACE_CLAUDE_TERMINAL: marker }, stdio: "inherit" })
   let retry, checking = false, cancelled = false
@@ -397,7 +398,7 @@ function sdkSession() {
       async function failRestore(message) {
         child.kill()
         await new Promise(resolve => process.stdout.write(quotaFailure, resolve))
-        throw new Error(message)
+        throw Object.assign(new Error(message), { resultEmitted: true })
       }
       let held = "", next
       for await (const line of createInterface({ input: child.stdout })) {
@@ -607,8 +608,134 @@ async function printClaude(dir, args, env, format, live, model) {
   if (!oversized) observeLine(pending)
   if (code && textLimit) report()
   await Promise.all([reported, bound])
-  if (signal) process.kill(process.pid, signal)
+  if (signal) setImmediate(() => process.kill(process.pid, signal)) // Let the caller remove private settings first.
   return retry ? handoffSelection(retry, activeModel, "sdk") : (code ?? 1)
+}
+
+// Settings passed with --settings outrank the account's settings.json, whose env pins the subagent model.
+function withSubagentModel(home, launch, model) {
+  const end = launch.indexOf("--")
+  const index = launch.findIndex((a, i) => (end < 0 || i < end) && (a === "--settings" || a.startsWith("--settings=")))
+  const inline = index >= 0 && launch[index] !== "--settings"
+  const value = index < 0 ? undefined : inline ? launch[index].slice("--settings=".length) : launch[index + 1]
+  const file = value !== undefined && !value.trimStart().startsWith("{")
+  const settings = value === undefined ? {} : JSON.parse(file ? readRegularFile(value) : value)
+  const merged = JSON.stringify({ ...settings, env: { ...settings.env, CLAUDE_CODE_SUBAGENT_MODEL: model } })
+  if (index < 0) return { args: ["--settings", merged, ...launch] }
+  // Keep file-backed credentials out of the process list.
+  const path = file ? join(home, ".settings-" + randomUUID() + ".json") : undefined
+  if (path) writeFileSync(path, merged, { mode: 0o600, flag: "wx" })
+  return { args: launch.toSpliced(index, inline ? 1 : 2, "--settings", path ?? merged), path }
+}
+
+// execve replaces the launcher, so supervise the child when a private file needs cleanup.
+async function supervisedClaude(args, env) {
+  const child = spawn("claude", args, { env, stdio: "inherit" })
+  const forward = signal => child.kill(signal)
+  const signals = ["SIGINT", "SIGTERM", "SIGHUP"]
+  for (const signal of signals) process.on(signal, forward)
+  try {
+    const [code] = await once(child, "close")
+    return code ?? 1
+  } finally {
+    for (const signal of signals) process.off(signal, forward)
+  }
+}
+
+function parseStreamFlags(args) {
+  const flags = args.includes("--") ? args.slice(0, args.indexOf("--")) : args
+  const value = i => i < 0 ? undefined : flags[i].split("=")[1] ?? flags[i + 1]
+  const option = name => value(flags.findIndex(a => a === name || a.startsWith(name + "=")))
+  const resume = flags.findIndex(a => a === "-r" || a === "--resume" || a.startsWith("--resume="))
+  const index = resume >= 0 ? resume : flags.findIndex(a => a === "--session-id" || a.startsWith("--session-id="))
+  const format = option("--output-format")
+  return {
+    flags, value, option, resume, index, id: value(index), format,
+    stream: format === "stream-json" && option("--input-format") === "stream-json",
+  }
+}
+
+function writeStdout(line) {
+  return new Promise(resolve => {
+    process.stdout.write(line, () => resolve())
+  })
+}
+
+async function waitForSdkPrompt(timeoutMs = 5_000) {
+  if (process.stdin.readableEnded || process.stdin.destroyed) return undefined
+  const input = createInterface({ input: process.stdin })
+  let userMessageUuid
+  let done
+  const finished = new Promise(resolve => { done = resolve })
+  const stop = () => done()
+  let timer = setTimeout(stop, timeoutMs)
+  const signals = ["SIGINT", "SIGTERM", "SIGHUP"]
+  for (const signal of signals) process.on(signal, stop)
+  input.on("line", line => {
+    const frame = parseFrame(line)
+    if (frame?.type === "control_request" && typeof frame.request_id === "string") {
+      clearTimeout(timer)
+      timer = setTimeout(stop, timeoutMs)
+      const kind = frame.request?.subtype
+      const response = kind === "initialize"
+        ? { commands: [], output_style: "default", available_output_styles: ["default"], hook_on_failure_supported: true }
+        : kind === "mcp_set_servers"
+          ? { added: [], removed: [], errors: {} }
+          : {}
+      if (!process.stdout.destroyed) {
+        process.stdout.write(JSON.stringify({
+          type: "control_response",
+          response: { subtype: "success", request_id: frame.request_id, response },
+        }) + "\n")
+      }
+    } else if (frame?.type === "user") {
+      if (typeof frame.uuid === "string") userMessageUuid = frame.uuid
+      stop()
+    }
+  })
+  input.once("close", stop)
+  try {
+    await finished
+  } finally {
+    clearTimeout(timer)
+    for (const signal of signals) process.off(signal, stop)
+    input.close()
+    process.stdin.pause()
+    process.stdin.unref?.()
+  }
+  return userMessageUuid
+}
+
+async function reportStreamError(args, error) {
+  if (error?.resultEmitted) return
+  const { format, stream, id } = parseStreamFlags(args)
+  if (format !== "stream-json") return
+  const ignorePipe = err => {
+    if (err.code !== "EPIPE") throw err
+  }
+  process.stdout.on("error", ignorePipe)
+  try {
+    const userMessageUuid = stream && !error?.turnStarted ? await waitForSdkPrompt() : undefined
+    await writeStdout(JSON.stringify({
+      type: "result",
+      subtype: "error_during_execution",
+      duration_ms: 0,
+      duration_api_ms: 0,
+      is_error: true,
+      num_turns: 0,
+      stop_reason: null,
+      total_cost_usd: 0,
+      usage: {},
+      modelUsage: {},
+      permission_denials: [],
+      errors: [error?.message ?? "No available Claude account"],
+      ...(userMessageUuid ? { user_message_uuid: userMessageUuid } : {}),
+      session_id: id && !id.startsWith("-") ? id : "",
+      uuid: randomUUID(),
+    }) + "\n")
+  } finally {
+    process.stdout.off("error", ignorePipe)
+  }
 }
 
 export async function runPoolClaude(dir, args, env) {
@@ -620,17 +747,10 @@ export async function runPoolClaude(dir, args, env) {
       throw new Error(`This computer is set to Claude account ${pinned}, which isn't signed in here. Run everyplace accounts use claude auto, or sign ${pinned} in again.`)
     return runClaude(home, args, env)
   }
-  const flags = args.includes("--") ? args.slice(0, args.indexOf("--")) : args
-  const resume = flags.findIndex(a => a === "-r" || a === "--resume" || a.startsWith("--resume="))
+  const { flags, value, option, resume, index, id, format, stream } = parseStreamFlags(args)
   const continuation = flags.findIndex(a => a === "-c" || a === "--continue")
   const continuing = continuation >= 0
-  const index = resume >= 0 ? resume : flags.findIndex(a => a === "--session-id" || a.startsWith("--session-id="))
-  const value = i => i < 0 ? undefined : flags[i].split("=")[1] ?? flags[i + 1]
-  const id = value(index)
-  const option = name => value(flags.findIndex(a => a === name || a.startsWith(name + "=")))
-  const format = option("--output-format")
   const handoff = !flags.includes("--no-session-persistence") && !env.CLAUDE_CODE_SKIP_PROMPT_HISTORY
-  const stream = format === "stream-json" && option("--input-format") === "stream-json"
   const live = handoff && stream
     && !flags.includes("--fork-session") && !option("--resume-session-at") && !option("--max-budget-usd")
   const headless = Boolean(format || flags.includes("-p") || flags.includes("--print"))
@@ -645,6 +765,9 @@ export async function runPoolClaude(dir, args, env) {
     key: continuing ? directoryKey(process.cwd(), headless) : id && hash("session", id),
     resume: resume >= 0 || continuing,
     probe: ["--version", "-v", "--help", "-h", "auth"].includes(args[0]),
+    // Raw signals only. The service decides whether this is an automated caller.
+    actor: env.WHOACTED_ACTOR && env.WHOACTED_ACTOR.length <= 256 ? env.WHOACTED_ACTOR : undefined,
+    hints: { ci: Boolean(env.CI || env.GITHUB_ACTIONS), terminal: Boolean(process.stdin.isTTY && process.stdout.isTTY), stream },
   }
   // The service may already have recorded the selection when a reply is slow.
   let result = await route(dir, { ...selection, canHandoff: selection.resume && handoff }, 20_000)
@@ -654,14 +777,14 @@ export async function runPoolClaude(dir, args, env) {
       supportsHandoff(claudeEnvironment(join(dir, "claude"), env)),
     ])
     if (next.error) result = next
-    else {
-      if (next.transcript && !supported)
+    else if (next.transcript && !supported) {
+      // The owner may still have usable quota inside the interactive reserve.
+      result = await route(dir, { ...selection, canHandoff: false }, 20_000)
+      if (result.error === "session_limited")
         throw new Error(`Resuming on another Claude account requires Claude Code 2.1.${minimumHandoffPatch} or newer`)
-      result = await route(dir, { ...selection, handoff: Boolean(next.transcript) })
-    }
+    } else result = await route(dir, { ...selection, handoff: Boolean(next.transcript) })
   }
-  const sdk = live && result.registration ? sdkSession() : undefined
-  let fallbackModel
+  let sdk, fallbackModel, launched = false
   try {
     for (;;) {
       const { name, error, registration, transcript } = result
@@ -685,11 +808,26 @@ export async function runPoolClaude(dir, args, env) {
         launch.splice(position < 0 ? 0 : position, count, "--resume", transcript)
       }
       if (fallbackModel && modelIndex < 0) launch.unshift("--model", fallbackModel)
-      if (!registration || (!headless && !terminal)) return runClaude(home, launch, env, registration)
-      const clean = claudeEnvironment(home, env, registration, headless)
-      const model = fallbackModel ?? selection.model
-      const outcome = terminal ? await terminalClaude(dir, launch, clean, model)
-        : await printClaude(dir, launch, clean, format, sdk, model)
+      const fallback = result.subagentModel
+      if (fallback) console.error(`Teleproxy switched subagents to ${fallback} under the quota rule.`)
+      // Plain terminal launches have no client settings. Emit the override with their handoff hooks.
+      const settings = fallback && !(terminal && registration) ? withSubagentModel(home, launch, fallback) : undefined
+      if (settings) launch = settings.args
+      let outcome
+      try {
+        if (!registration || (!headless && !terminal)) {
+          if (settings?.path) return await supervisedClaude(launch, claudeEnvironment(home, env, registration))
+          return runClaude(home, launch, env, registration)
+        }
+        const clean = claudeEnvironment(home, env, registration, headless)
+        const model = fallbackModel ?? selection.model
+        sdk ??= live ? sdkSession() : undefined
+        launched = true
+        outcome = terminal ? await terminalClaude(dir, launch, clean, model, fallback)
+          : await printClaude(dir, launch, clean, format, sdk, model)
+      } finally {
+        if (settings?.path) rmSync(settings.path, { force: true })
+      }
       if (typeof outcome === "number") return outcome
       result = await route(dir, outcome)
       if (!result.error && (!result.transcript || (!result.fallbackModel && result.registration === registration)))
@@ -697,6 +835,9 @@ export async function runPoolClaude(dir, args, env) {
       env = { ...env, CLAUDE_CODE_RESUME_INTERRUPTED_TURN: "1", CLAUDE_CODE_RESUME_REASON: "quota_handoff",
         MCP_CONNECTION_NONBLOCKING: env.MCP_CONNECTION_NONBLOCKING ?? "0" }
     }
+  } catch (error) {
+    if (launched && error && typeof error === "object") error.turnStarted = true
+    throw error
   } finally {
     sdk?.close()
   }
@@ -704,7 +845,9 @@ export async function runPoolClaude(dir, args, env) {
 
 if (import.meta.main ?? (process.argv[1] && realpathSync(process.argv[1]) === import.meta.filename)) {
   if (basename(import.meta.filename) === "auto.mjs") {
-    process.exitCode = await runPoolClaude(dirname(import.meta.dirname), process.argv.slice(2), process.env).catch(error => {
+    const args = process.argv.slice(2)
+    process.exitCode = await runPoolClaude(dirname(import.meta.dirname), args, process.env).catch(async error => {
+      await reportStreamError(args, error)
       console.error(error.message)
       return 1
     })

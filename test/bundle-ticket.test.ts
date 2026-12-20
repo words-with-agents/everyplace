@@ -23,9 +23,9 @@ test("a ticket from the server proves the receiving computer to the source", asy
   await assert.rejects(verifyBundlePeer(db, source, { ...ticket, revision: "b".repeat(64) }, TEST_SECRET), { status: 403 })
 })
 
-test("a proof keyed by the stored token hash is rejected", async () => {
+test("a proof keyed by the stored key id is rejected", async () => {
   const { db, source, target } = await computers()
-  const [row] = await db.select({ key: everyplaceMachines.tokenHash }).from(everyplaceMachines).where(eq(everyplaceMachines.id, target.id))
+  const [row] = await db.select({ key: everyplaceMachines.keyId }).from(everyplaceMachines).where(eq(everyplaceMachines.id, target.id))
   const expires = Date.now() + 60_000
   for (const label of ["bundle", "bundle-ticket"]) {
     const proof = createHmac("sha256", row!.key).update([label, source.id, target.id, revision, expires].join(":")).digest("hex")

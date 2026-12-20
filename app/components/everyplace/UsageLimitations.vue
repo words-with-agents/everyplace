@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import LoadError from "./LoadError.vue"
-import type { WorkspaceDetail } from "../Workspace.vue"
+import type { WorkspaceDetail } from "../../../shared/workspace"
 
 interface Group {
   tool_name: string | null

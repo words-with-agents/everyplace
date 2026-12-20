@@ -6,15 +6,17 @@ import { useEventListener, useTimeAgo } from "@vueuse/core"
 import { DocumentEditor, DocumentHeaderRow, InlineEdit } from "vite-hub/ui"
 import { SKILL_NAME } from "../../../shared/item-rules"
 import { FRONT, skillFields, withField } from "../../../shared/skill-fields"
-import type { Item, WorkspaceDetail } from "../Workspace.vue"
+import type { Item, WorkspaceDetail } from "../../../shared/workspace"
 import ChatSetup from "./ChatSetup.vue"
 import BlockEditor from "./BlockEditor.vue"
 import MachineStatus from "./MachineStatus.vue"
 import SkillGitHub from "./SkillGitHub.vue"
 import SkillSharing from "./SkillSharing.vue"
 import SkillComputers from "./SkillComputers.vue"
+import HistoryList from "./HistoryList.vue"
 
 const props = defineProps<{ item: Item; workspace: WorkspaceDetail; updateVersion?: number }>()
+const historyOpen = ref(false)
 const emit = defineEmits<{ saved: [item: Item]; deleted: []; refresh: []; close: [] }>()
 const setup = ref<InstanceType<typeof ChatSetup>>()
 const nameEditor = ref<InstanceType<typeof InlineEdit>>()
@@ -445,6 +447,11 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
         <ChatSetup ref="setup" :workspace="workspace" :item="item" @refresh="emit('refresh')" />
       </template>
     </footer>
+
+    <details v-if="!isNew" class="mt-8 text-sm" @toggle="historyOpen = ($event.target as HTMLDetailsElement).open">
+      <summary class="cursor-pointer font-medium text-muted">History</summary>
+      <HistoryList v-if="historyOpen" class="mt-3" :workspace="workspace" :filters="{ subject: `item:${item.id}` }" :limit="20" />
+    </details>
 
     <UiModal
       v-model:open="confirmDelete"

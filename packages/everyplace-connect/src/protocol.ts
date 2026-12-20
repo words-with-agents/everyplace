@@ -58,14 +58,29 @@ export const ListenerSchema = word(80)
 
 /** The most project names one feed read may carry. */
 export const MAX_PROJECTS = 30
-/** A project name a machine can start a session in. A name only: no slash, backslash or control character. */
-export const ProjectSchema = v.pipe(word(100), v.regex(/^[^/\\\p{Cc}]+$/u, "A project is a name, not a path."))
-/** The `project` query parameter, repeated: the projects a machine that may start sessions offers. */
-export const ProjectsSchema = v.pipe(v.array(ProjectSchema), v.maxLength(MAX_PROJECTS))
+const PROJECT_PART = /^[^/\\~:\p{Cc}]+$/u
+/**
+ * A project name a machine can start a session in: one name, or `owner/repo`. Never a path: no leading or doubled
+ * slash, no `.` or `..` part, no backslash, `~`, `:` or control character.
+ */
+export const ProjectSchema = v.pipe(
+  word(100),
+  v.check((name) => {
+    const parts = name.split("/")
+    return parts.length <= 2 && parts.every((part) => PROJECT_PART.test(part) && !["", ".", ".."].includes(part.trim()))
+  }, "A project is a name or owner/repo, not a path."),
+)
+// Older machines could advertise names like site:dev. Count them against the limit but omit them from discovery.
+const LegacyProjectSchema = v.pipe(word(100), v.regex(/^[^/\\\p{Cc}]+$/u))
+export const ProjectsSchema = v.pipe(
+  v.array(v.union([ProjectSchema, LegacyProjectSchema])),
+  v.maxLength(MAX_PROJECTS),
+  v.transform((names) => names.filter((name) => v.is(ProjectSchema, name))),
+)
 
 /**
  * A feed read. `id` is the listener id. Older readers send `machine`, which is accepted and ignored. A reader with
- * `starts=1` may also repeat `project`, read apart with `ProjectsSchema`.
+ * `starts=1` may also repeat `project` and `repo`, read apart with `ProjectsSchema`.
  */
 export const FeedQuerySchema = v.object({
   after: v.optional(whole(Number.MAX_SAFE_INTEGER), "0"),

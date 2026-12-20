@@ -163,10 +163,12 @@ async function login(args, { env, input, output, log }) {
   } })
   const [key] = positionals
   if (positionals.length !== 1 || !SERVER.test(key)) throw new Error(USAGE)
-  const url = codexServers(codexHome(env))[key]?.url
+  const home = codexHome(env)
+  const server = codexServers(home)[key]
+  const url = server?.url
   if (typeof url !== "string") throw new Error(`${key} is not registered in this Codex home. Run everyplace connections add first.`)
   const { signIn } = await import("./connection-oauth.mjs")
-  await signIn(key, url, { access: values.access, writes: values.write, scopes: values.scopes }, { env, input, output })
+  await signIn(key, server, { access: values.access, writes: values.write, scopes: values.scopes }, { home, env, input, output })
   log(`Signed in to ${key}. Grant its reads with everyplace connections grant ${key} --reads.`)
   return 0
 }

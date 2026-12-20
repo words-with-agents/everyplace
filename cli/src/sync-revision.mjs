@@ -4,6 +4,7 @@ import { pairingKey } from "./files.mjs"
 
 const SQLITE_BUSY = 5
 
+// applied is state (one row per pairing, overwritten), so it needs no age limit.
 /** Use one SQLite writer per store so concurrent CLI processes cannot interleave local applies. */
 export async function applySyncRevision(data, config, revision, apply) {
   const { DatabaseSync } = await import("node:sqlite")

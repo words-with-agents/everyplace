@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { eq } from "drizzle-orm"
+import { history, historyUsage } from "../server/databases/default/history.ts"
 import * as v from "valibot"
 import { nextRun, Schedule } from "../shared/schedule.ts"
 import { webhookDeliveries, webhooks } from "../server/databases/default/everyplace.ts"
@@ -218,4 +219,21 @@ test("the task list keeps the last 12 runs of each task", async () => {
   assert.deepEqual(tasks.map(task => task.runs.length), [12, 1])
   assert.deepEqual(tasks[0]!.runs.map(run => run.at), Array.from({ length: 12 }, (_, i) => T0 + 14 - i))
   assert.equal(tasks[0]!.runs[0]!.scheduledFor, null)
+})
+
+test("concurrent task updates keep both changes when one replaces the merge target", async () => {
+  const { db, ws, create, update } = await setup()
+  const task = await create()
+  await update(task.id, { name: "Review" }, T0 + 1)
+  await Promise.all([
+    update(task.id, { prompt: "Review changes" }, T0 + 2),
+    update(task.id, { enabled: false }, T0 + 3),
+  ])
+
+  const rows = await db.select().from(history).where(eq(history.workspaceId, ws.id))
+  const edits = rows.filter(row => row.type === "task.updated")
+  assert.deepEqual(edits.flatMap(row => row.data.fields).sort(), ["enabled", "name", "prompt"])
+  const [usage] = await db.select().from(historyUsage).where(eq(historyUsage.workspaceId, ws.id))
+  assert.equal(usage!.rows, rows.length)
+  assert.equal(usage!.bytes, rows.reduce((sum, row) => sum + row.bytes, 0))
 })

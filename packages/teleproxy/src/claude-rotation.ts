@@ -1,11 +1,12 @@
-import { chmodSync, lstatSync, readdirSync, readFileSync, statSync } from "node:fs"
+import { lstatSync, readdirSync, readFileSync, statSync } from "node:fs"
 import { lstat, readdir, stat } from "node:fs/promises"
 import { join } from "node:path"
-import { DatabaseSync, type StatementSync } from "node:sqlite"
+import { maintain, openLocalStore } from "@everyplace/ai-recovery/local-store"
+import type { DatabaseSync, StatementSync } from "node:sqlite"
 import { claudeModels, fallbackRules, type ClaudeModel } from "./claude-fallback.ts"
 import { hash } from "./claude-launch.mjs"
 import { claudeProfiles, type ClaudeProfile } from "./claude.ts"
-import { backAt, modelFamily, remaining, type Caller, type Candidate, type Router } from "./routing.ts"
+import { actorCaller, backAt, modelFamily, remaining, type Caller, type Candidate, type Router } from "./routing.ts"
 
 export interface ClaudeSelection {
   client?: "sdk" | "cli"
@@ -22,10 +23,14 @@ export interface ClaudeSelection {
   rateLimitType?: "five_hour" | "seven_day"
   event?: "started" | "limited"
   caller?: Caller
+  /** The launcher's `WHOACTED_ACTOR`, as is. The service reads it. */
+  actor?: string
+  hints?: { ci: boolean, terminal: boolean, stream: boolean }
 }
 
 export interface ClaudeSelectionResult {
   fallbackModel?: string
+  subagentModel?: string
   name?: string
   registration?: string
   transcript?: string
@@ -36,6 +41,17 @@ export interface ClaudeSelectionResult {
 
 const RACY_MS = 20
 const STORE_IDLE_MS = 60_000
+// selections is state (one row per profile) and needs no limit. A cooldown that ended a week ago blocks nothing.
+// owners, continuations and handoffs carry no timestamp, so they keep the newest rows: a live session is always among them.
+const COOLDOWN_KEEP_MS = 7 * 86_400_000
+const SESSION_ROWS = 10_000
+const rotationBudgets = (now: number) => [
+  { table: "cooldowns", column: "cooldown", before: now - COOLDOWN_KEEP_MS },
+  { table: "model_cooldowns", column: "cooldown", before: now - COOLDOWN_KEEP_MS },
+  { table: "owners", keep: SESSION_ROWS },
+  { table: "continuations", keep: SESSION_ROWS },
+  { table: "handoffs", keep: SESSION_ROWS },
+]
 const UUID_JSONL = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.jsonl$/i
 
 interface FolderIndex {
@@ -262,13 +278,9 @@ function closeStoreInstance(store: RotationStore) {
 
 function createStore(dir: string): RotationStore {
   const path = join(dir, "claude-rotation.db")
-  const db = new DatabaseSync(path)
+  const db = openLocalStore(path)
   try {
-    chmodSync(path, 0o600)
-    db.exec(`PRAGMA journal_mode = WAL;
-      PRAGMA synchronous = NORMAL;
-      PRAGMA busy_timeout = 5000;
-      CREATE TABLE IF NOT EXISTS selections (profile TEXT PRIMARY KEY, turn INTEGER);
+    db.exec(`CREATE TABLE IF NOT EXISTS selections (profile TEXT PRIMARY KEY, turn INTEGER);
       CREATE TABLE IF NOT EXISTS cooldowns (profile TEXT PRIMARY KEY, cooldown INTEGER, known INTEGER);
       CREATE TABLE IF NOT EXISTS model_cooldowns (profile TEXT, model TEXT, cooldown INTEGER, known INTEGER, PRIMARY KEY (profile, model));
       CREATE TABLE IF NOT EXISTS owners (key TEXT PRIMARY KEY, profile TEXT);
@@ -278,6 +290,7 @@ function createStore(dir: string): RotationStore {
       if (!db.prepare("SELECT 1 FROM pragma_table_info('cooldowns') WHERE name = 'rate_limit_type'").get())
         db.exec("ALTER TABLE cooldowns ADD COLUMN rate_limit_type TEXT")
     })
+    maintain(db, { name: "rotation", budgets: rotationBudgets(Date.now()) })
     const ino = lstatSync(path).ino
     const bind = db.prepare("INSERT OR IGNORE INTO owners VALUES (?, ?)")
     const limit = db.prepare(`INSERT INTO cooldowns (profile, cooldown, known, rate_limit_type) VALUES (?, ?, ?, ?)
@@ -336,6 +349,7 @@ function openStore(dir: string): RotationStore {
     const stat = lstatSync(existing.path, { throwIfNoEntry: false })
     if (stat?.ino === existing.ino) {
       existing.idleTimer?.refresh()
+      maintain(existing.db, { name: "rotation", budgets: rotationBudgets(Date.now()) })
       return existing
     }
     closeStoreInstance(existing)
@@ -420,6 +434,7 @@ type SelectionPlan =
   | { done: ClaudeSelectionResult }
   | {
     fallbackModel?: string
+    subagentModel?: string
     needsTranscript: boolean
     sourceHome?: string
     session?: string
@@ -439,6 +454,16 @@ function validateInput(input: ClaudeSelection) {
     || (caller.source !== undefined && (typeof caller.source !== "string" || !/^[a-z0-9-]{1,32}$/.test(caller.source))))) {
     throw new Error("Invalid caller")
   }
+  if (input.actor !== undefined && (typeof input.actor !== "string" || input.actor.length > 256)) throw new Error("Invalid actor")
+  const { hints } = input
+  if (hints !== undefined && (!hints || ["ci", "terminal", "stream"].some(name => typeof hints[name as keyof typeof hints] !== "boolean"))) {
+    throw new Error("Invalid hints")
+  }
+}
+
+// No signal means interactive, so an older launcher never drains an account to zero by accident.
+function callerOf(input: ClaudeSelection): Caller {
+  return input.caller ?? actorCaller(input.actor) ?? (input.hints?.ci ? { kind: "automated", source: "ci" } : { kind: "interactive" })
 }
 
 const alternativeOrder: ClaudeModel[] = ["opus", "sonnet", "haiku", "fable"]
@@ -491,6 +516,15 @@ function sessionLimitedMessage(
 // A session that another program wrote into an account's transcripts, such as a fork made by an Agent SDK client, has no owner yet.
 function unowned(store: RotationStore, { key, resume }: ClaudeSelection) {
   return key && resume && !store.owner.get(key) && !store.continuation.get(key) ? key : undefined
+}
+
+function subagentSetting(home: string) {
+  try {
+    const model = JSON.parse(readFileSync(join(home, "settings.json"), "utf8"))?.env?.CLAUDE_CODE_SUBAGENT_MODEL
+    return typeof model === "string" ? model : undefined
+  } catch {
+    return
+  }
 }
 
 function matchingRules(dir: string, model: string, client: ClaudeSelection["client"], now: number) {
@@ -585,11 +619,31 @@ function planSelection(
     break
   }
   const model = fallbackModel ?? requested
-  const fresh = !owner && !probe
-  const choose = (list: typeof candidates) => router.choose(list, "claude", model, undefined, now, { caller: input.caller, fresh })
-  const ownerCandidates = owner ? candidates.filter(p => p.registration === (active ?? owner)) : candidates
-  const preferred = choose(ownerCandidates)
-  const selected = preferred ?? (resume && input.handoff ? choose(candidates) : undefined)
+  // Claude Code starts subagents on the model in the account's settings, which the launch flag does not change.
+  function subagentFallback(selected: typeof candidates[number]) {
+    const configured = subagentSetting(selected.home)
+    if (!configured || !cooldownModel(configured) || (input.client !== "sdk" && input.client !== "cli")) return
+    const usable = (id: string) => candidatesFor(id).some(p => p.registration === selected.registration && available(p, id))
+    const left = remaining({ models: selected.models }, now, configured).left
+    for (const rule of matchingRules(store.dir, configured, input.client, now)) {
+      if (usable(configured) && left > rule.remainingPercent) continue
+      if (usable(claudeModels[rule.to])) return claudeModels[rule.to]
+    }
+    if (usable(configured)) return
+    return [model, ...alternativeOrder.map(alt => claudeModels[alt])].find(id => cooldownModel(id) && usable(id))
+  }
+  const caller = callerOf(input)
+  const choose = (list: typeof candidates, fresh = false) => router.choose(list, "claude", model, undefined, now, { caller, fresh })
+  // An interactive resume of a session whose account is down to its reserve moves to an account with room. Live streams and probes stay.
+  const ownerCandidates = candidates.filter(p => p.registration === (active ?? owner))
+  // The first call only reports the session as limited, so the launcher checks that Claude Code can resume on another account.
+  const leaving = Boolean(owner && !active && resume && (input.canHandoff || input.handoff) && !(probe && !input.handoff)
+    && !input.hints?.stream && caller.kind === "interactive" && !router.roomy(ownerCandidates, model, now).length)
+  const moved = leaving ? choose(router.roomy(candidates, model, now), true) : undefined
+  if (moved && !input.handoff) return { done: { error: "session_limited" } }
+  const fresh = !owner && !probe || Boolean(moved)
+  const preferred = moved ? undefined : choose(owner ? ownerCandidates : candidates, !owner && !probe)
+  const selected = moved ?? preferred ?? (resume && input.handoff ? choose(candidates) : undefined)
   if (!selected) {
     const scope = owner && !input.handoff ? ownerCandidates : candidates
     const family = cooldownModel(model)
@@ -606,7 +660,8 @@ function planSelection(
     return { done: { error: "session_limited", message } }
   }
   const needsTranscript = Boolean(session && source && (!preferred || active || (fallbackModel && input.handoff)))
-  return { fallbackModel, needsTranscript, sourceHome: source?.home, session: session || undefined, selected, model, fresh, limited: !preferred, probe: Boolean(probe) }
+  const subagentModel = subagentFallback(selected)
+  return { fallbackModel, subagentModel, needsTranscript, sourceHome: source?.home, session: session || undefined, selected, model, fresh, limited: !preferred, probe: Boolean(probe) }
 }
 
 function writeSelection(
@@ -617,7 +672,11 @@ function writeSelection(
   transcript: string | undefined,
 ): ClaudeSelectionResult {
   if (plan.needsTranscript && !transcript) return { error: "session_limited" }
-  const result = { registration: plan.selected.registration, transcript, ...(plan.fallbackModel && { fallbackModel: plan.fallbackModel }) }
+  const result = {
+    registration: plan.selected.registration, transcript,
+    ...(plan.fallbackModel && { fallbackModel: plan.fallbackModel }),
+    ...(plan.subagentModel && { subagentModel: plan.subagentModel }),
+  }
   if (plan.probe) return { ...result, limited: plan.limited }
   if (plan.needsTranscript && plan.limited) store.recordHandoff.run(plan.session!, plan.selected.registration)
   store.recordSelection.run(plan.selected.registration, now)

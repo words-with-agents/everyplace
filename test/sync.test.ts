@@ -1,11 +1,34 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { sql } from "drizzle-orm"
-import { deleteItem, deviceSync, getWorkspace, setSkillTarget, setTargetDefault, initializeWorkspaces, machineFromToken, requestSync, saveItem, updateMachine } from "../server/utils/everyplace.ts"
+import { parse, safeParse } from "valibot"
+import { MachineBody } from "../server/utils/everyplace-schemas.ts"
+import { eq, sql } from "drizzle-orm"
+import { createWorkspace, deleteItem, deviceShareSessions, deviceSync, getWorkspace, setSkillTarget, setTargetDefault, initializeWorkspaces, machineFromToken, requestSync, saveItem, setShareSessions, updateMachine } from "../server/utils/everyplace.ts"
 import { privateWorkspaces, testDb, testKeys, pairComputer } from "./helpers.ts"
+import { history } from "../server/databases/default/history.ts"
 import { readInventory, saveInventory } from "../server/utils/connection-inventory.ts"
 import { canRecordDirectRead, connectionRows, connectionSetupSource, inventoryDisplay, readPreference, readPreferenceName, recordDirectRead } from "../app/utils/connection-migration.ts"
 import { connectionCatalog } from "../app/utils/connection-catalog.ts"
+
+test("only the owner can edit a computer and its identity survives a sync", async () => {
+  const db = testDb()
+  const [ws, other] = await privateWorkspaces(db, "owner")
+  const workspaceId = ws!.id
+  const { token } = await pairComputer(db, "owner", workspaceId, "Laptop")
+  const machine = await machineFromToken(db, testKeys(db), "Bearer " + token)
+  assert.equal((await getWorkspace(db, "owner", workspaceId)).machines[0]!.icon, null)
+  for (const body of [{ name: " ", icon: "mini" }, { name: "Mac", icon: "other" }, { name: "Mac", icon: "ridge", revision: 1 }])
+    assert.equal(safeParse(MachineBody, body).success, false)
+  const edit = parse(MachineBody, { name: " Mac Studio ", icon: "desktop" })
+  await assert.rejects(updateMachine(db, "another", workspaceId, machine.id, edit), { status: 404 })
+  await assert.rejects(updateMachine(db, "owner", other!.id, machine.id, edit), { status: 404 })
+  await updateMachine(db, "owner", workspaceId, machine.id, edit)
+  await deviceSync(db, machine, { applied: 0, since: 0 })
+  const { machines, revision } = await getWorkspace(db, "owner", workspaceId)
+  assert.equal(machines[0]!.name, "Mac Studio")
+  assert.equal(machines[0]!.icon, "desktop")
+  assert.equal(revision, 0)
+})
 
 test("sync requests reach every paired computer on its next poll, even without content edits", async () => {
   const db = testDb()
@@ -28,6 +51,32 @@ test("sync requests reach every paired computer on its next poll, even without c
     assert.equal((await deviceSync(db, machine, { applied: 2, since: 2 })).items, null)
   }
   assert.equal((await deviceSync(db, isolated, { applied: 0, since: 0 })).items, null)
+})
+
+test("session sharing is one switch for the account that every computer reads on sync", async () => {
+  const db = testDb()
+  const [ws, other] = await privateWorkspaces(db, "owner")
+  const [stranger] = await privateWorkspaces(db, "stranger")
+  const pair = async (id: string) => {
+    const { token } = await pairComputer(db, "owner", id, "Laptop")
+    return { token: "Bearer " + token, machine: await machineFromToken(db, testKeys(db), "Bearer " + token) }
+  }
+  const first = await pair(ws!.id)
+  const second = await pair(other!.id)
+  const shared = async ({ machine }: { machine: Awaited<ReturnType<typeof machineFromToken>> }) => (await deviceSync(db, machine, { since: -1, applied: -1 })).shareSessions
+  assert.equal(await shared(first), undefined)
+  assert.deepEqual(await deviceShareSessions(db, testKeys(db), first.token, false), { enabled: false })
+  assert.equal(await shared(first), false)
+  assert.equal(await shared(second), false)
+  const added = await createWorkspace(db, "owner", "New")
+  assert.equal(await shared(await pair(added.id)), false)
+  assert.deepEqual(await deviceShareSessions(db, testKeys(db), second.token), { enabled: false })
+  assert.deepEqual((await db.select({ actor: history.actor }).from(history).where(eq(history.type, "access.sessions.changed"))).map(row => row.actor),
+    [`machine:${first.machine.id}`, `machine:${first.machine.id}`])
+  assert.equal((await getWorkspace(db, "stranger", stranger!.id)).shareSessions, true)
+  await setShareSessions(db, "owner", true)
+  assert.equal(await shared(second), undefined)
+  await assert.rejects(deviceShareSessions(db, testKeys(db), "Bearer lo_unknown", true), { status: 401 })
 })
 
 test("skill destinations are scoped to one workspace, computer and agent", async () => {
@@ -263,7 +312,7 @@ test("skills-only pairing filters the first response and every scope change refr
 test("a poll cannot combine an old scope with a newly published connection URL", async () => {
   let beforeItems: (() => void) | undefined
   const db = testDb({ logQuery(query) {
-    if (!query.includes('from "loadout_items"')) return
+    if (!query.includes('from "items"')) return
     const change = beforeItems
     beforeItems = undefined
     change?.()
@@ -274,8 +323,8 @@ test("a poll cannot combine an old scope with a newly published connection URL",
   const machine = await machineFromToken(db, testKeys(db), "Bearer " + token)
 
   beforeItems = () => {
-    void db.run(sql`update loadout_machines set skills_only = 1 where id = ${machine.id}`)
-    void db.run(sql`update loadout_items set body = 'https://new.example/mcp' where id = ${original.id}`)
+    void db.run(sql`update machines set skills_only = 1 where id = ${machine.id}`)
+    void db.run(sql`update items set body = 'https://new.example/mcp' where id = ${original.id}`)
   }
   const result = await deviceSync(db, machine, { since: -1, applied: -1 })
   assert.equal(beforeItems, undefined)
