@@ -6,6 +6,7 @@ import { listening } from "../../../utils/connected-apps"
 import { DROP_CONNECT_PATH, parseDropOrigin } from "../../../utils/drop-connect"
 import { failureWords } from "../../../utils/link-status"
 import type { MachineView } from "../../../composables/useLinkMachines"
+import LoadError from "../LoadError.vue"
 
 const props = defineProps<{ machine: MachineView }>()
 const { apps, failure, errors, allowed, online, refresh, set, disconnect } = useConnectedApps(() => props.machine)
@@ -53,10 +54,7 @@ async function confirmDisconnect(origin: string) {
     <template v-else>
       <p v-if="reason" :id="reasonId" class="text-xs" :class="machine.status.state === 'blocked' ? 'text-error' : 'text-muted'">{{ reason }}</p>
       <p v-else-if="failure?.code === 'unknown_method'" role="alert" class="text-xs text-muted">{{ machine.label }} is running an older version of Everyplace. Update Everyplace to manage its apps here.</p>
-      <div v-else-if="failure" class="flex items-center gap-2 text-xs">
-        <p role="alert" class="text-error">Couldn't load connected apps. {{ failureWords(failure.code, failure.message) }}</p>
-        <UiButton size="sm" variant="ghost" label="Retry" @click="refresh" />
-      </div>
+      <LoadError v-else-if="failure" title="Couldn’t load connected apps" :description="failureWords(failure.code, failure.message)" label="Retry" @retry="refresh()" />
       <p v-else-if="!apps" class="text-xs text-muted" aria-busy="true">Loading connected apps on {{ machine.label }}.</p>
       <p v-else-if="!apps.length" class="text-xs text-muted">No apps connected yet.</p>
 

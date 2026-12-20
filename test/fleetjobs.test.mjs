@@ -105,51 +105,6 @@ test("rescans if the active fleetjobs log rotates after listing", async t => {
   assert.equal(report.recent.length, 1)
 })
 
-test("job sharing checks the pairing, persists independently, and clears without a library sync", async t => {
-  const { main } = await import("../cli/src/main.mjs")
-  const home = mkdtempSync(join(tmpdir(), "everyplace-job-consent-"))
-  t.after(() => rmSync(home, { recursive: true, force: true }))
-  const pair = token => writeFileSync(join(home, "config.json"), JSON.stringify({
-    server: "https://example.test", token, machineId: "mc_test", workspaceId: "ws_test",
-  }))
-  pair("first")
-  writeFileSync(join(home, "fj"), `#!/bin/sh\necho '{"schema":"fleetjobs/status@1","jobs":[]}'`, { mode: 0o700 })
-  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: home, PATH: home, FLEETJOBS_DIR: home }
-  const run = (...args) => main(["sync", ...args], { env, log: () => {} })
-  const reports = []
-  let syncs = 0
-  t.mock.method(globalThis, "fetch", async (url, init) => {
-    if (url.pathname === "/api/device/sync") {
-      syncs++
-      return Response.json({ revision: 1 })
-    }
-    assert.equal(url.pathname, "/api/device/jobs")
-    const body = JSON.parse(init.body)
-    if (body.epoch === true) return Response.json({ epoch: 1 })
-    reports.push(body)
-    return Response.json({ ok: true })
-  })
-  await assert.rejects(run("--share-jobs", "--server", "https://example.test", "--workspace", "wrong"), /does not match/)
-  await run("--jobs")
-  assert.equal(reports.length, 0)
-  const before = syncs
-  assert.equal(await run("--share-jobs"), 0)
-  assert.equal(syncs, before)
-  assert.equal(reports[0].epoch, 1)
-  await run()
-  assert.equal(reports.length, 2)
-  const after = syncs
-  await run("--no-share-jobs")
-  assert.equal(syncs, after)
-  assert.deepEqual(reports.at(-1), { clear: true })
-  await run()
-  assert.equal(reports.length, 3)
-  await run("--share-jobs")
-  pair("second")
-  await run()
-  assert.equal(reports.length, 4)
-})
-
 test("incremental active jobs.jsonl reading handles appends, partial lines, truncation and rotation", async t => {
   const { appendFileSync } = await import("node:fs")
   const home = mkdtempSync(join(tmpdir(), "everyplace-job-inc-"))

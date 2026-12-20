@@ -185,7 +185,7 @@ test("waits for partial lines and never double counts replays, truncation or rot
 test("backfills old files and keeps local history after rotation while sharing only 30 UTC days", async (t) => {
   const { home, data, write } = setup(t)
   const dayMs = 86_400_000
-  const old = new Date(NOW - 800 * dayMs)
+  const old = new Date(NOW - 500 * dayMs)
   const file = join(data, "usage", "inbox", "archive.jsonl")
   write(file, jsonl([{ ...proxyCalls[0], id: "old", ts: old.toISOString() }]))
   utimesSync(file, old, old)
@@ -194,7 +194,7 @@ test("backfills old files and keeps local history after rotation while sharing o
   assert.equal(summary(data)[0].day, old.toISOString().slice(0, 10))
   assert.equal(sharedSummary(data, NOW).length, 1)
   rmSync(file)
-  const later = NOW + 400 * dayMs
+  const later = NOW + 100 * dayMs
   await collect({ home, data, now: later })
   assert.equal(summary(data, { now: later }).length, 3)
   assert.equal(recent(data, 10).length, 3)

@@ -4,13 +4,14 @@ import type { ActivityList } from "./link-sessions"
 type Request = ReturnType<typeof useLinkMachines>["request"]
 type Host = Pick<MachineView, "id" | "scopes">
 
-type ActivityResponse = { id: string, result: ActivityList, error?: never } | { id: string, error: unknown, result?: never }
+type LinkResponse<T> = { id: string, result: T, error?: never } | { id: string, error: unknown, result?: never }
 
-export function listActivity(request: Request, hosts: Host[], publish?: (response: ActivityResponse) => void) {
+/** Sends one read to every host at once and publishes each answer as it arrives, so a slow host holds back no other. */
+export function readLink<T>(request: Request, hosts: Host[], method: string, params: object = {}, publish?: (response: LinkResponse<T>) => void) {
   return Promise.all(hosts.map(async ({ id }) => {
-    let response: ActivityResponse
+    let response: LinkResponse<T>
     try {
-      const { result } = await request<ActivityList>(id, "activity.list", {})
+      const { result } = await request<T>(id, method, params)
       response = { id, result }
     } catch (error) {
       response = { id, error }

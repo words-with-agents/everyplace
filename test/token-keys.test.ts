@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
+import { sql } from "drizzle-orm"
 import { defaultKeyHasher } from "@better-auth/api-key"
 import type { OrganizationList, OrganizationMembers } from "../shared/organizations.ts"
 import { apikey, organization, user } from "../server/databases/default/auth.ts"
@@ -79,12 +80,14 @@ test("a disabled or expired token key gets 401, and revoking reaches only its ow
 test("the old worker can still revoke a token after migrations and before the switch", async () => {
   const { db, migrate } = seededDb("20261219125430_organization_plugin")
   await db.insert(user).values({ id: "owner", name: "owner", email: "owner@example.org", emailVerified: true })
-  const [profile] = await privateWorkspaces(db, "owner")
+  // A profile row as the old schema had it; today's insert writes columns that later migrations add.
+  await db.run(sql`INSERT INTO workspaces (id, user_id, name, created_at) VALUES ('ws_old', 'owner', 'Personal', 1)`)
+  const profile = { id: "ws_old" }
   const cli = legacy()
-  await db.insert(organizationTokens).values({ id: "old", workspaceId: profile!.id, name: "CLI", tokenHash: await sha256(cli), createdAt: 1 })
+  await db.insert(organizationTokens).values({ id: "old", workspaceId: profile.id, name: "CLI", tokenHash: await sha256(cli), createdAt: 1 })
   migrate()
   assert.deepEqual(await db.delete(organizationTokens).returning({ id: organizationTokens.id }), [{ id: "old" }])
-  await assert.rejects(organizationCliUser(db, testKeys(db), "Bearer " + cli, profile!.id, list), { status: 401 })
+  await assert.rejects(organizationCliUser(db, testKeys(db), "Bearer " + cli, profile.id, list), { status: 401 })
 })
 
 test("legacy tokens move into the plugin on first use", async () => {
