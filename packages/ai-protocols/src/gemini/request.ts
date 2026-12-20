@@ -1,4 +1,5 @@
 import { UnsupportedFeatureError, type Payload, type TranslateOptions } from "../contract.ts"
+import { encodeBase64 } from "../fields.ts"
 import { blocksToModelParts, mediaBlock, partsToBlocks } from "./parts.ts"
 import { GENERATED_ID_PREFIX, isRecord, records, reportUnknown, sanitizeId, stripModelPrefix } from "./shared.ts"
 
@@ -14,6 +15,22 @@ const CONFIG_KEYS = new Set([
 // Gemini can only produce these with server state or output Messages lacks.
 const STATEFUL = ["cachedContent", "continuationToken"]
 const OUTPUT_CONFIGS = ["speechConfig", "imageConfig", "translationConfig", "audioTranscriptionConfig", "enableAffectiveDialog", "enableEnhancedCivicAnswers"]
+const ALL_CONFIG_KEYS = new Set([...CONFIG_KEYS, ...OUTPUT_CONFIGS])
+const SYSTEM_INSTRUCTION_KEYS = new Set(["parts", "role"])
+const CONTENT_KEYS = new Set(["role", "parts"])
+const FUNCTION_RESPONSE_KEYS = new Set(["id", "name", "response", "parts", "willContinue", "scheduling"])
+const DECLARATION_KEYS = new Set(["name", "description", "parameters", "parametersJsonSchema", "response", "responseJsonSchema", "behavior"])
+const TOOL_CONFIG_KEYS = new Set(["functionCallingConfig", "retrievalConfig", "includeServerSideToolInvocations"])
+const FUNCTION_CALLING_CONFIG_KEYS = new Set(["mode", "allowedFunctionNames"])
+const THINKING_CONFIG_KEYS = new Set(["thinkingBudget", "thinkingLevel", "includeThoughts"])
+const MESSAGES_REQUEST_KEYS = new Set([
+  "model", "max_tokens", "messages", "system", "tools", "tool_choice", "temperature", "top_p", "top_k", "stop_sequences",
+  "stream", "metadata", "output_config", "thinking", "service_tier", "container", "mcp_servers", "context_management",
+])
+const OUTPUT_CONFIG_KEYS = new Set(["effort", "format"])
+const MESSAGE_KEYS = new Set(["role", "content"])
+const MESSAGES_TOOL_KEYS = new Set(["type", "name", "description", "input_schema", "strict", "cache_control"])
+const IMAGE_EXTENSIONS: Record<string, string> = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp" }
 const LEVELS: Record<string, string> = { MINIMAL: "low", LOW: "low", MEDIUM: "medium", HIGH: "high", XHIGH: "xhigh" }
 // Messages needs at least 1024 thinking tokens; same table as r2m.
 const BUDGETS: Record<string, number> = { low: 1024, medium: 8192, high: 24576, xhigh: 32768 }
@@ -21,6 +38,26 @@ const BUDGETS: Record<string, number> = { low: 1024, medium: 8192, high: 24576, 
 type Role = "user" | "assistant"
 interface Turn { role: Role; content: Payload[] }
 interface Call { id: string; raw: string | undefined; name: string; answered: boolean }
+interface CallQueue { list: Call[]; head: number }
+
+function enqueueCall(map: Map<string, CallQueue>, key: string, entry: Call): void {
+  let queue = map.get(key)
+  if (!queue) {
+    queue = { list: [], head: 0 }
+    map.set(key, queue)
+  }
+  queue.list.push(entry)
+}
+
+function dequeueCall(map: Map<string, CallQueue>, key: string): Call | undefined {
+  const queue = map.get(key)
+  if (!queue) return undefined
+  while (queue.head < queue.list.length) {
+    const entry = queue.list[queue.head++]!
+    if (!entry.answered) return entry
+  }
+  return undefined
+}
 
 /** Gemini generateContent body → Messages request. */
 export function toMessagesRequest(payload: Payload, options: TranslateOptions = {}): Payload {
@@ -64,7 +101,7 @@ function systemText(instruction: unknown, options: TranslateOptions): string | u
   if (instruction === undefined || instruction === null) return undefined
   if (typeof instruction === "string") return instruction || undefined
   if (!isRecord(instruction)) throw new UnsupportedFeatureError("systemInstruction")
-  reportUnknown(instruction, new Set(["parts", "role"]), "systemInstruction", options)
+  reportUnknown(instruction, SYSTEM_INSTRUCTION_KEYS, "systemInstruction", options)
   const texts = records(instruction.parts ?? [], "systemInstruction.parts").map((part, index) => {
     if (typeof part.text !== "string" || part.thought === true) throw new UnsupportedFeatureError(`systemInstruction.parts.${index}`)
     return part.text
@@ -76,7 +113,9 @@ function systemText(instruction: unknown, options: TranslateOptions): string | u
 function convertContents(contents: unknown, options: TranslateOptions): Turn[] {
   const items = records(contents, "contents")
   const turns: Turn[] = []
-  const calls: Call[] = []
+  const byRaw = new Map<string, CallQueue>()
+  const byNameWithoutRaw = new Map<string, CallQueue>()
+  const byName = new Map<string, CallQueue>()
   const used = new Set<string>()
 
   const declareCall = (call: Payload, path: string): string => {
@@ -85,7 +124,10 @@ function convertContents(contents: unknown, options: TranslateOptions): Turn[] {
     let id = base
     for (let suffix = 2; used.has(id); suffix++) id = `${base}_${suffix}`
     used.add(id)
-    calls.push({ id, raw, name: call.name as string, answered: false })
+    const entry: Call = { id, raw, name: call.name as string, answered: false }
+    if (raw !== undefined) enqueueCall(byRaw, raw, entry)
+    else enqueueCall(byNameWithoutRaw, entry.name, entry)
+    enqueueCall(byName, entry.name, entry)
     return id
   }
 
@@ -93,10 +135,9 @@ function convertContents(contents: unknown, options: TranslateOptions): Turn[] {
   // name in call order, so missing ids and parallel calls resolve the same way.
   const findCall = (response: Payload, path: string): Call => {
     const name = typeof response.name === "string" ? response.name : undefined
-    const open = calls.filter((call) => !call.answered)
     const call = typeof response.id === "string" && response.id
-      ? open.find((entry) => entry.raw === response.id) ?? open.find((entry) => entry.raw === undefined && entry.name === name)
-      : open.find((entry) => entry.name === name)
+      ? dequeueCall(byRaw, response.id) ?? (name !== undefined ? dequeueCall(byNameWithoutRaw, name) : undefined)
+      : (name !== undefined ? dequeueCall(byName, name) : undefined)
     if (!call) throw new UnsupportedFeatureError(`${path}.${response.id ? "id" : "name"}`)
     call.answered = true
     return call
@@ -104,7 +145,7 @@ function convertContents(contents: unknown, options: TranslateOptions): Turn[] {
 
   items.forEach((item, index) => {
     const path = `contents.${index}`
-    reportUnknown(item, new Set(["role", "parts"]), path, options)
+    reportUnknown(item, CONTENT_KEYS, path, options)
     const role: Role = item.role === "model" ? "assistant" : item.role === undefined || item.role === null || item.role === "user" || item.role === "function" ? "user" : invalidRole(path)
     const blocks = partsToBlocks(records(item.parts ?? [], `${path}.parts`), `${path}.parts`, role, {
       options,
@@ -134,7 +175,7 @@ function isResult(block: Payload): boolean {
 }
 
 function toolResult(response: Payload, path: string, findCall: (response: Payload, path: string) => Call, options: TranslateOptions): Payload {
-  reportUnknown(response, new Set(["id", "name", "response", "parts", "willContinue", "scheduling"]), path, options)
+  reportUnknown(response, FUNCTION_RESPONSE_KEYS, path, options)
   if (response.willContinue === true) throw new UnsupportedFeatureError(`${path}.willContinue`)
   if (response.scheduling !== undefined && response.scheduling !== null) options.onDropped?.(`${path}.scheduling`)
   const call = findCall(response, path)
@@ -174,7 +215,7 @@ function convertTools(tools: unknown, options: TranslateOptions): Payload[] {
     }
     records(tool.functionDeclarations ?? [], `${path}.functionDeclarations`).forEach((declaration, declarationIndex) => {
       const declarationPath = `${path}.functionDeclarations.${declarationIndex}`
-      reportUnknown(declaration, new Set(["name", "description", "parameters", "parametersJsonSchema", "response", "responseJsonSchema", "behavior"]), declarationPath, options)
+      reportUnknown(declaration, DECLARATION_KEYS, declarationPath, options)
       if (typeof declaration.name !== "string" || !declaration.name) throw new UnsupportedFeatureError(`${declarationPath}.name`)
       if (declaration.behavior === "NON_BLOCKING") throw new UnsupportedFeatureError(`${declarationPath}.behavior`)
       for (const key of ["response", "responseJsonSchema"]) if (declaration[key] !== undefined) options.onDropped?.(`${declarationPath}.${key}`)
@@ -235,14 +276,15 @@ export function openApiToJsonSchema(schema: Payload): Payload {
 
 function convertToolConfig(config: unknown, tools: readonly Payload[], options: TranslateOptions): Payload | undefined {
   if (!isRecord(config)) return undefined
-  reportUnknown(config, new Set(["functionCallingConfig", "retrievalConfig", "includeServerSideToolInvocations"]), "toolConfig", options)
+  reportUnknown(config, TOOL_CONFIG_KEYS, "toolConfig", options)
   if (config.retrievalConfig !== undefined) options.onDropped?.("toolConfig.retrievalConfig")
   if (config.includeServerSideToolInvocations === true) options.onDropped?.("toolConfig.includeServerSideToolInvocations")
   const calling = config.functionCallingConfig
   if (!isRecord(calling)) return undefined
-  reportUnknown(calling, new Set(["mode", "allowedFunctionNames"]), "toolConfig.functionCallingConfig", options)
+  reportUnknown(calling, FUNCTION_CALLING_CONFIG_KEYS, "toolConfig.functionCallingConfig", options)
   const allowed = Array.isArray(calling.allowedFunctionNames) ? calling.allowedFunctionNames.filter((name) => typeof name === "string") : []
-  const restricts = allowed.length > 0 && tools.some((tool) => !allowed.includes(tool.name as string))
+  const allowedSet = allowed.length > 0 ? new Set(allowed) : undefined
+  const restricts = allowedSet !== undefined && tools.some((tool) => !allowedSet.has(tool.name as string))
   switch (calling.mode) {
     case undefined:
     case null:
@@ -268,7 +310,7 @@ function convertToolConfig(config: unknown, tools: readonly Payload[], options: 
 
 function convertThinking(raw: unknown, maxTokens: number | undefined, options: TranslateOptions, outputConfig: Payload): Payload | undefined {
   if (!isRecord(raw)) return undefined
-  reportUnknown(raw, new Set(["thinkingBudget", "thinkingLevel", "includeThoughts"]), "generationConfig.thinkingConfig", options)
+  reportUnknown(raw, THINKING_CONFIG_KEYS, "generationConfig.thinkingConfig", options)
   if (raw.includeThoughts === false && raw.thinkingBudget !== 0) throw new UnsupportedFeatureError("generationConfig.thinkingConfig.includeThoughts")
   let effort: string | undefined
   let budget: number | undefined
@@ -302,7 +344,7 @@ function effortFor(budget: number): string {
 
 function convertGenerationConfig(config: Payload, out: Payload, outputConfig: Payload, options: TranslateOptions): void {
   for (const key of OUTPUT_CONFIGS) if (config[key] !== undefined && config[key] !== null && config[key] !== false) throw new UnsupportedFeatureError(`generationConfig.${key}`)
-  reportUnknown(config, new Set([...CONFIG_KEYS, ...OUTPUT_CONFIGS]), "generationConfig", options)
+  reportUnknown(config, ALL_CONFIG_KEYS, "generationConfig", options)
   if (typeof config.temperature === "number") out.temperature = config.temperature
   if (typeof config.topP === "number") out.top_p = config.topP
   if (typeof config.topK === "number") out.top_k = config.topK
@@ -334,10 +376,7 @@ function responseSchema(config: Payload): Payload | undefined {
 
 /** Messages request → Gemini generateContent body (flattened, with `model`). */
 export function fromMessagesRequest(payload: Payload, options: TranslateOptions = {}): Payload {
-  reportUnknown(payload, new Set([
-    "model", "max_tokens", "messages", "system", "tools", "tool_choice", "temperature", "top_p", "top_k", "stop_sequences",
-    "stream", "metadata", "output_config", "thinking", "service_tier", "container", "mcp_servers", "context_management",
-  ]), "", options)
+  reportUnknown(payload, MESSAGES_REQUEST_KEYS, "", options)
   for (const key of ["container", "mcp_servers", "context_management"]) if (payload[key] !== undefined && payload[key] !== null) throw new UnsupportedFeatureError(key)
   if (isRecord(payload.metadata) && payload.metadata.user_id !== undefined) options.onDropped?.("metadata.user_id")
   if (payload.service_tier !== undefined && payload.service_tier !== null) options.onDropped?.("service_tier")
@@ -364,7 +403,7 @@ export function fromMessagesRequest(payload: Payload, options: TranslateOptions 
   if (Array.isArray(payload.stop_sequences) && payload.stop_sequences.length) config.stopSequences = payload.stop_sequences
 
   const outputConfig = isRecord(payload.output_config) ? payload.output_config : {}
-  reportUnknown(outputConfig, new Set(["effort", "format"]), "output_config", options)
+  reportUnknown(outputConfig, OUTPUT_CONFIG_KEYS, "output_config", options)
   const thinking = thinkingConfig(payload.thinking, outputConfig.effort)
   if (thinking) config.thinkingConfig = thinking
   if (outputConfig.format !== undefined && outputConfig.format !== null) {
@@ -393,7 +432,7 @@ function messagesContents(messages: unknown, options: TranslateOptions): Payload
   const contents: Payload[] = []
   records(messages, "messages").forEach((message, index) => {
     const path = `messages.${index}`
-    reportUnknown(message, new Set(["role", "content"]), path, options)
+    reportUnknown(message, MESSAGE_KEYS, path, options)
     const blocks = typeof message.content === "string" ? [{ type: "text", text: message.content }] : records(message.content, `${path}.content`)
     blocks.forEach((block, blockIndex) => {
       if (block.cache_control !== undefined) options.onDropped?.(`${path}.content.${blockIndex}.cache_control`)
@@ -457,20 +496,13 @@ function mediaPart(block: Payload, path: string, options: TranslateOptions): Pay
 
 function imageType(url: string): string | undefined {
   const extension = /\.([a-z]+)(?:[?#]|$)/i.exec(url)?.[1]?.toLowerCase()
-  const types: Record<string, string> = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp" }
-  return extension ? types[extension] : undefined
-}
-
-function encodeBase64(text: string): string {
-  let binary = ""
-  for (const byte of new TextEncoder().encode(text)) binary += String.fromCharCode(byte)
-  return btoa(binary)
+  return extension && Object.hasOwn(IMAGE_EXTENSIONS, extension) ? IMAGE_EXTENSIONS[extension] : undefined
 }
 
 function geminiDeclaration(tool: Payload, path: string, options: TranslateOptions): Payload {
   // Server tools such as web_search carry a versioned type; custom tools may say "custom".
   if (tool.type !== undefined && tool.type !== "custom") throw new UnsupportedFeatureError(`${path}.type`)
-  reportUnknown(tool, new Set(["type", "name", "description", "input_schema", "strict", "cache_control"]), path, options)
+  reportUnknown(tool, MESSAGES_TOOL_KEYS, path, options)
   if (typeof tool.name !== "string" || !tool.name) throw new UnsupportedFeatureError(`${path}.name`)
   if (tool.strict === true) options.onDropped?.(`${path}.strict`)
   if (tool.cache_control !== undefined) options.onDropped?.(`${path}.cache_control`)

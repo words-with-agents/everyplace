@@ -18,3 +18,29 @@ export function reportUnknown(source: Payload, known: ReadonlySet<string> | read
     if (value !== undefined) options.onDropped(path ? `${path}.${key}` : key)
   }
 }
+
+interface NodeBuffer {
+  from(input: string, encoding: "utf8" | "base64"): { toString(encoding: "utf8" | "base64"): string }
+}
+
+const nodeBuffer = (globalThis as { Buffer?: NodeBuffer }).Buffer
+const textEncoder = new TextEncoder()
+const textDecoder = new TextDecoder()
+
+export function encodeBase64(text: string): string {
+  if (nodeBuffer) return nodeBuffer.from(text, "utf8").toString("base64")
+  const bytes = textEncoder.encode(text)
+  const chunks: string[] = []
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    chunks.push(String.fromCharCode(...bytes.subarray(i, i + 0x8000)))
+  }
+  return btoa(chunks.join(""))
+}
+
+export function decodeBase64(data: string): string {
+  if (nodeBuffer) return nodeBuffer.from(data, "base64").toString("utf8")
+  const binary = atob(data)
+  const bytes = new Uint8Array(binary.length)
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
+  return textDecoder.decode(bytes)
+}

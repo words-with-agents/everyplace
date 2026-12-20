@@ -1,3 +1,4 @@
+import { translateBatches } from "../batches.ts"
 import { UnsupportedFeatureError, type Payload, type TranslateOptions } from "../contract.ts"
 import { partBlocks, readThought, redactedPart } from "./parts.ts"
 import { callIdFromGemini, messageId } from "./response.ts"
@@ -6,12 +7,18 @@ import {
   messagesUsage, records, stripModelPrefix, usageFromGemini,
 } from "./shared.ts"
 
+const EMPTY: readonly Payload[] = []
+
 /**
  * Gemini streamGenerateContent chunks → Messages stream events. Text and
  * thoughts stream as deltas; Gemini sends each function call whole, so it
  * becomes one tool_use block with a single input_json_delta.
  */
-export async function* toMessagesStream(source: AsyncIterable<Payload>, options: TranslateOptions = {}): AsyncIterable<Payload> {
+export function toMessagesStream(source: AsyncIterable<Payload>, options: TranslateOptions = {}): AsyncIterable<Payload> {
+  return translateBatches(source, () => createToMessagesTranslator(options))
+}
+
+function createToMessagesTranslator(options: TranslateOptions) {
   let started = false
   let index = -1
   let open: "text" | "thinking" | undefined
@@ -68,11 +75,35 @@ export async function* toMessagesStream(source: AsyncIterable<Payload>, options:
     return events
   }
 
-  for await (const chunk of source) {
+  const translator = {
+    push,
+    finished: false,
+    end(): Payload[] {
+      if (finishReason === undefined && !blocked) {
+        // The Gemini stream ended without a finish reason: the connection dropped.
+        return [{ type: "error", error: { type: "api_error", message: "Gemini stream ended before finishReason" } }]
+      }
+      const out = close()
+      const end = finishReason === undefined ? { stop: "refusal" as const } : finishFromGemini(finishReason, finishMessage, hasToolUse, "candidates.0.finishReason", options)
+      if ("error" in end) {
+        out.push(end.error)
+        return out
+      }
+      out.push(
+        { type: "message_delta", delta: { stop_reason: end.stop, stop_sequence: null }, usage: messagesUsage(usage) },
+        { type: "message_stop" },
+      )
+      return out
+    },
+  }
+  return translator
+
+  function push(chunk: Payload): readonly Payload[] {
     if (isRecord(chunk.error)) {
-      yield messagesError(chunk.error)
-      return
+      translator.finished = true
+      return [messagesError(chunk.error)]
     }
+    const out: Payload[] = []
     usage = usageFromGemini(chunk.usageMetadata) ?? usage
     if (!started) {
       started = true
@@ -86,7 +117,7 @@ export async function* toMessagesStream(source: AsyncIterable<Payload>, options:
         stop_sequence: null,
         usage: messagesUsage({ ...usage, output: 0 }),
       }
-      yield { type: "message_start", message }
+      out.push({ type: "message_start", message })
     }
     if (isRecord(chunk.promptFeedback) && chunk.promptFeedback.blockReason) blocked = true
     const candidates = chunk.candidates === undefined || chunk.candidates === null ? [] : records(chunk.candidates, "candidates")
@@ -95,37 +126,24 @@ export async function* toMessagesStream(source: AsyncIterable<Payload>, options:
       options.onDropped?.("candidates.1")
     }
     const candidate = candidates.find((entry) => entry.index === undefined || entry.index === 0)
-    if (!candidate) continue
+    if (!candidate) return out
     const parts = isRecord(candidate.content) && candidate.content.parts !== undefined ? records(candidate.content.parts, "candidates.0.content.parts") : []
     for (let i = 0; i < parts.length; i++) {
       const part = parts[i]!
       const path = `candidates.0.content.parts.${i}`
       const thought = readThought(part, path, "assistant", options)
       if (thought) {
-        yield* thoughtEvents(thought.text, thought.signature)
+        out.push(...thoughtEvents(thought.text, thought.signature))
         continue
       }
-      for (const block of partBlocks(part, path, "assistant", { options, response: true, callId: callIdFromGemini })) yield* blockEvents(block)
+      for (const block of partBlocks(part, path, "assistant", { options, response: true, callId: callIdFromGemini })) out.push(...blockEvents(block))
     }
     if (candidate.finishReason && candidate.finishReason !== "FINISH_REASON_UNSPECIFIED") {
       finishReason = candidate.finishReason
       finishMessage = candidate.finishMessage
     }
+    return out
   }
-
-  if (finishReason === undefined && !blocked) {
-    // The Gemini stream ended without a finish reason: the connection dropped.
-    yield { type: "error", error: { type: "api_error", message: "Gemini stream ended before finishReason" } }
-    return
-  }
-  yield* close()
-  const end = finishReason === undefined ? { stop: "refusal" as const } : finishFromGemini(finishReason, finishMessage, hasToolUse, "candidates.0.finishReason", options)
-  if ("error" in end) {
-    yield end.error
-    return
-  }
-  yield { type: "message_delta", delta: { stop_reason: end.stop, stop_sequence: null }, usage: messagesUsage(usage) }
-  yield { type: "message_stop" }
 }
 
 interface Block {
@@ -142,7 +160,11 @@ interface Block {
  * thinking deltas become chunks as they arrive. Gemini needs a function
  * call's arguments whole, so input_json_delta is buffered until the block stops.
  */
-export async function* fromMessagesStream(events: AsyncIterable<Payload>, options: TranslateOptions = {}): AsyncIterable<Payload> {
+export function fromMessagesStream(events: AsyncIterable<Payload>, options: TranslateOptions = {}): AsyncIterable<Payload> {
+  return translateBatches(events, () => createFromMessagesTranslator(options))
+}
+
+function createFromMessagesTranslator(options: TranslateOptions) {
   let started = false
   let responseId: string | undefined
   let model: string | undefined = options.model
@@ -182,7 +204,15 @@ export async function* fromMessagesStream(events: AsyncIterable<Payload>, option
     }
   }
 
-  for await (const event of events) {
+  const translator = {
+    push,
+    finished: false,
+    // The Messages stream ended without message_stop: the connection dropped.
+    end: () => [geminiError({ type: "api_error", message: "Messages stream ended before message_stop" })],
+  }
+  return translator
+
+  function push(event: Payload): readonly Payload[] {
     switch (event.type) {
       case "message_start": {
         if (started) throw new Error("Messages stream sent message_start twice")
@@ -191,25 +221,26 @@ export async function* fromMessagesStream(events: AsyncIterable<Payload>, option
         if (typeof message.id === "string") responseId = message.id.replace(/^msg_/, "")
         if (typeof message.model === "string" && message.model) model = message.model
         mergeMessagesUsage(usage, message.usage)
-        break
+        return EMPTY
       }
       case "content_block_start": {
         requireStart(started, event.type)
         const block = isRecord(event.content_block) ? event.content_block : {}
         const state: Block = { type: "text", id: "", name: "", json: "", input: {}, signature: "" }
+        let emitted: readonly Payload[] = EMPTY
         switch (block.type) {
           case "text":
-            if (typeof block.text === "string" && block.text) yield chunk([{ text: block.text }])
+            if (typeof block.text === "string" && block.text) emitted = [chunk([{ text: block.text }])]
             break
           case "thinking":
             state.type = "thinking"
-            if (typeof block.thinking === "string" && block.thinking) yield chunk([{ text: block.thinking, thought: true }])
+            if (typeof block.thinking === "string" && block.thinking) emitted = [chunk([{ text: block.thinking, thought: true }])]
             if (typeof block.signature === "string") state.signature = block.signature
             break
           case "redacted_thinking":
             if (typeof block.data !== "string") throw new UnsupportedFeatureError("content_block.data")
             state.type = "redacted_thinking"
-            yield chunk([redactedPart(block.data)])
+            emitted = [chunk([redactedPart(block.data)])]
             break
           case "tool_use":
             if (typeof block.id !== "string" || typeof block.name !== "string") throw new UnsupportedFeatureError("content_block")
@@ -219,7 +250,7 @@ export async function* fromMessagesStream(events: AsyncIterable<Payload>, option
             throw new UnsupportedFeatureError("content_block.type")
         }
         blocks.set(blockIndexOf(event), state)
-        break
+        return emitted
       }
       case "content_block_delta": {
         requireStart(started, event.type)
@@ -227,44 +258,55 @@ export async function* fromMessagesStream(events: AsyncIterable<Payload>, option
         if (!state) throw new Error(`Messages stream delta for unknown content block ${String(event.index)}`)
         const delta = isRecord(event.delta) ? event.delta : {}
         if (delta.type === "text_delta" && typeof delta.text === "string") {
-          if (delta.text) yield chunk([{ text: delta.text }])
-        } else if (delta.type === "thinking_delta" && typeof delta.thinking === "string") {
-          if (delta.thinking) yield chunk([{ text: delta.thinking, thought: true }])
-        } else if (delta.type === "signature_delta" && typeof delta.signature === "string") state.signature += delta.signature
-        else if (delta.type === "input_json_delta" && typeof delta.partial_json === "string") state.json += delta.partial_json
-        else if (delta.type === "citations_delta") options.onDropped?.("content_block_delta.delta.citation")
-        else throw new UnsupportedFeatureError("content_block_delta.delta.type")
-        break
+          return delta.text ? [chunk([{ text: delta.text }])] : EMPTY
+        }
+        if (delta.type === "thinking_delta" && typeof delta.thinking === "string") {
+          return delta.thinking ? [chunk([{ text: delta.thinking, thought: true }])] : EMPTY
+        }
+        if (delta.type === "signature_delta" && typeof delta.signature === "string") {
+          state.signature += delta.signature
+          return EMPTY
+        }
+        if (delta.type === "input_json_delta" && typeof delta.partial_json === "string") {
+          state.json += delta.partial_json
+          return EMPTY
+        }
+        if (delta.type === "citations_delta") {
+          options.onDropped?.("content_block_delta.delta.citation")
+          return EMPTY
+        }
+        throw new UnsupportedFeatureError("content_block_delta.delta.type")
       }
       case "content_block_stop":
         requireStart(started, event.type)
-        yield* stopBlock(blockIndexOf(event))
-        break
+        return stopBlock(blockIndexOf(event))
       case "message_delta": {
         requireStart(started, event.type)
         const delta = isRecord(event.delta) ? event.delta : {}
         if (delta.stop_reason !== undefined) stopReason = delta.stop_reason
         if (delta.stop_sequence !== undefined && delta.stop_sequence !== null) options.onDropped?.("message_delta.delta.stop_sequence")
         mergeMessagesUsage(usage, event.usage)
-        break
+        return EMPTY
       }
-      case "message_stop":
+      case "message_stop": {
         requireStart(started, event.type)
+        const out: Payload[] = []
         // A block cut off without content_block_stop still ends its part.
-        for (const open of blocks.keys()) yield* stopBlock(open)
-        yield chunk([{ text: "" }], { finishReason: finishToGemini(stopReason, options) })
-        return
+        for (const open of blocks.keys()) out.push(...stopBlock(open))
+        translator.finished = true
+        out.push(chunk([{ text: "" }], { finishReason: finishToGemini(stopReason, options) }))
+        return out
+      }
       case "error":
-        yield geminiError(event.error)
-        return
+        translator.finished = true
+        return [geminiError(event.error)]
       case "ping":
-        break
+        return EMPTY
       default:
         options.onDropped?.(String(event.type))
+        return EMPTY
     }
   }
-  // The Messages stream ended without message_stop: the connection dropped.
-  yield geminiError({ type: "api_error", message: "Messages stream ended before message_stop" })
 }
 
 function requireStart(started: boolean, type: unknown): void {

@@ -1,5 +1,5 @@
 import { UnsupportedFeatureError, type Payload, type Protocol, type TranslateOptions } from "../contract.ts"
-import { isRecord, records, reportUnknown } from "../fields.ts"
+import { decodeBase64, isRecord, records, reportUnknown } from "../fields.ts"
 import { REDACTED_PREFIX } from "./shared.ts"
 
 const KNOWN = new Set([
@@ -12,6 +12,9 @@ const CALL_KEYS = new Set(["type", "call_id", "name", "arguments", "id", "status
 const OUTPUT_KEYS = new Set(["type", "call_id", "output", "id", "status"])
 const REASONING_KEYS = new Set(["type", "id", "summary", "content", "encrypted_content", "status"])
 const TOOL_KEYS = new Set(["type", "name", "description", "parameters", "strict"])
+const REASONING_CONFIG_KEYS = new Set(["effort", "summary", "generate_summary"])
+const TEXT_CONFIG_KEYS = new Set(["format", "verbosity"])
+const TEXT_FORMAT_KEYS = new Set(["type", "name", "schema", "strict"])
 const IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/gif", "image/webp"])
 // Messages needs at least 1024 thinking tokens; the levels follow the
 // effort-to-budget table of the upstream translator.
@@ -308,10 +311,6 @@ function convertFile(part: Payload, path: string): Payload {
   return block
 }
 
-function decodeBase64(data: string): string {
-  return new TextDecoder().decode(Uint8Array.from(atob(data), (char) => char.charCodeAt(0)))
-}
-
 function convertTool(tool: Payload, path: string, options: TranslateOptions): Payload {
   if (tool.type !== "function") throw new UnsupportedFeatureError(`${path}.type`)
   reportUnknown(tool, TOOL_KEYS, path, options)
@@ -333,7 +332,7 @@ function convertToolChoice(choice: unknown): Payload | undefined {
 
 function convertReasoning(reasoning: unknown, maxTokens: number | undefined, options: TranslateOptions, outputConfig: Payload): Payload | undefined {
   if (!isRecord(reasoning)) return undefined
-  reportUnknown(reasoning, new Set(["effort", "summary", "generate_summary"]), "reasoning", options)
+  reportUnknown(reasoning, REASONING_CONFIG_KEYS, "reasoning", options)
   // Messages returns its own thinking summary and has no length setting for it.
   if (reasoning.summary === "concise" || reasoning.summary === "detailed") options.onDropped?.("reasoning.summary")
   const effort = reasoning.effort
@@ -352,13 +351,13 @@ function convertReasoning(reasoning: unknown, maxTokens: number | undefined, opt
 
 function convertTextFormat(text: unknown, options: TranslateOptions): Payload | undefined {
   if (!isRecord(text)) return undefined
-  reportUnknown(text, new Set(["format", "verbosity"]), "text", options)
+  reportUnknown(text, TEXT_CONFIG_KEYS, "text", options)
   if (text.verbosity !== undefined && text.verbosity !== null && text.verbosity !== "medium") options.onDropped?.("text.verbosity")
   const format = text.format
   if (format === undefined || format === null) return undefined
   if (!isRecord(format)) throw new UnsupportedFeatureError("text.format")
   if (format.type === "text") return undefined
   if (format.type !== "json_schema" || !isRecord(format.schema)) throw new UnsupportedFeatureError("text.format")
-  reportUnknown(format, new Set(["type", "name", "schema", "strict"]), "text.format", options)
+  reportUnknown(format, TEXT_FORMAT_KEYS, "text.format", options)
   return { type: "json_schema", schema: format.schema }
 }

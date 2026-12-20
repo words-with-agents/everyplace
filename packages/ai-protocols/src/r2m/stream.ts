@@ -18,6 +18,25 @@ interface Open {
   outputIndex: number
 }
 
+const EMPTY: readonly Payload[] = []
+
+const DELTA_KINDS: Record<string, Block["kind"]> = {
+  text_delta: "text",
+  thinking_delta: "thinking",
+  signature_delta: "thinking",
+  input_json_delta: "tool",
+}
+
+function cloneItem(item: Payload): Payload {
+  if (item.type === "message") {
+    return { ...item, content: (item.content as Payload[]).map((part) => outputText(part.text as string)) }
+  }
+  if (item.type === "reasoning") {
+    return { ...item, summary: (item.summary as Payload[]).map((part) => ({ type: part.type, text: part.text })) }
+  }
+  return { ...item }
+}
+
 // Translates parsed Messages stream events into parsed Responses stream
 // events. A message item stays open across consecutive text blocks, and each
 // item's output_item.done waits until the next item starts or the stream ends,
@@ -40,13 +59,13 @@ function createTranslator(options: TranslateOptions) {
   let open: Open | undefined
 
   const emit = (type: string, fields: Payload): Payload => ({ type, sequence_number: sequence++, ...fields })
-  const snapshot = (status: string, extra: { incompleteDetails?: Payload | null; error?: Payload } = {}) =>
-    responseObject({ id, model, createdAt, status, output: structuredClone(output), usage: started && status !== "in_progress" ? responsesUsage(usage) : null, ...extra })
+  const snapshot = (status: string, items: Payload[], extra: { incompleteDetails?: Payload | null; error?: Payload } = {}) =>
+    responseObject({ id, model, createdAt, status, output: items, usage: started && status !== "in_progress" ? responsesUsage(usage) : null, ...extra })
 
   const closeOpen = (status: string): Payload[] => {
     if (!open) return []
     open.item.status = status
-    const event = emit("response.output_item.done", { output_index: open.outputIndex, item: structuredClone(open.item) })
+    const event = emit("response.output_item.done", { output_index: open.outputIndex, item: cloneItem(open.item) })
     open = undefined
     return [event]
   }
@@ -56,7 +75,7 @@ function createTranslator(options: TranslateOptions) {
     item.status = "in_progress"
     open = { item, outputIndex: output.length }
     output.push(item)
-    events.push(emit("response.output_item.added", { output_index: open.outputIndex, item: structuredClone(item) }))
+    events.push(emit("response.output_item.added", { output_index: open.outputIndex, item: cloneItem(item) }))
     return events
   }
 
@@ -70,7 +89,7 @@ function createTranslator(options: TranslateOptions) {
         content.push(part)
         const state: Block = { kind: "text", item: current.item, outputIndex: current.outputIndex, contentIndex: content.length - 1, text: "", signature: "" }
         blocks.set(index, state)
-        events.push(emit("response.content_part.added", { item_id: current.item.id, output_index: current.outputIndex, content_index: state.contentIndex, part: structuredClone(part) }))
+        events.push(emit("response.content_part.added", { item_id: current.item.id, output_index: current.outputIndex, content_index: state.contentIndex, part: outputText("") }))
         if (typeof block.text === "string" && block.text) events.push(...textDelta(state, block.text))
         return events
       }
@@ -81,7 +100,7 @@ function createTranslator(options: TranslateOptions) {
         current.item.summary = [part]
         const state: Block = { kind: "thinking", item: current.item, outputIndex: current.outputIndex, contentIndex: 0, text: "", signature: "" }
         blocks.set(index, state)
-        events.push(emit("response.reasoning_summary_part.added", { item_id: current.item.id, output_index: current.outputIndex, summary_index: 0, part: structuredClone(part) }))
+        events.push(emit("response.reasoning_summary_part.added", { item_id: current.item.id, output_index: current.outputIndex, summary_index: 0, part: { type: "summary_text", text: "" } }))
         if (typeof block.thinking === "string" && block.thinking) events.push(...thinkingDelta(state, block.thinking))
         if (typeof block.signature === "string") state.signature = block.signature
         return events
@@ -126,12 +145,11 @@ function createTranslator(options: TranslateOptions) {
   const applyDelta = (index: number, delta: Payload): Payload[] => {
     const state = blocks.get(index)
     if (!state) throw new Error(`Messages stream delta for unknown content block ${index}`)
-    const kinds: Record<string, Block["kind"]> = { text_delta: "text", thinking_delta: "thinking", signature_delta: "thinking", input_json_delta: "tool" }
     if (delta.type === "citations_delta") {
       options.onDropped?.("content_block_delta.delta.citation")
       return []
     }
-    const kind = typeof delta.type === "string" ? kinds[delta.type] : undefined
+    const kind = typeof delta.type === "string" && Object.hasOwn(DELTA_KINDS, delta.type) ? DELTA_KINDS[delta.type] : undefined
     if (!kind) throw new UnsupportedFeatureError("content_block_delta.delta.type")
     if (kind !== state.kind) throw new Error(`Messages stream sent ${String(delta.type)} to a ${state.kind} block`)
     if (delta.type === "text_delta" && typeof delta.text === "string") return textDelta(state, delta.text)
@@ -147,21 +165,17 @@ function createTranslator(options: TranslateOptions) {
     blocks.delete(index)
     const where = { item_id: state.item.id, output_index: state.outputIndex }
     switch (state.kind) {
-      case "text": {
-        const part = (state.item.content as Payload[])[state.contentIndex]!
+      case "text":
         return [
           emit("response.output_text.done", { ...where, content_index: state.contentIndex, text: state.text, logprobs: [] }),
-          emit("response.content_part.done", { ...where, content_index: state.contentIndex, part: structuredClone(part) }),
+          emit("response.content_part.done", { ...where, content_index: state.contentIndex, part: outputText(state.text) }),
         ]
-      }
-      case "thinking": {
+      case "thinking":
         if (state.signature) state.item.encrypted_content = state.signature
-        const part = (state.item.summary as Payload[])[0]!
         return [
           emit("response.reasoning_summary_text.done", { ...where, summary_index: 0, text: state.text }),
-          emit("response.reasoning_summary_part.done", { ...where, summary_index: 0, part: structuredClone(part) }),
+          emit("response.reasoning_summary_part.done", { ...where, summary_index: 0, part: { type: "summary_text", text: state.text } }),
         ]
-      }
       case "tool": {
         state.item.arguments = state.text || "{}"
         return [emit("response.function_call_arguments.done", { ...where, arguments: state.item.arguments })]
@@ -174,7 +188,7 @@ function createTranslator(options: TranslateOptions) {
   const fail = (error: Payload): Payload => {
     if (open) open.item.status = "incomplete"
     open = undefined
-    return emit("response.failed", { response: snapshot("failed", { error }) })
+    return emit("response.failed", { response: snapshot("failed", output, { error }) })
   }
 
   const translator = {
@@ -184,7 +198,7 @@ function createTranslator(options: TranslateOptions) {
   }
   return translator
 
-  function* push(event: Payload) {
+  function push(event: Payload): readonly Payload[] {
     switch (event.type) {
       case "message_start": {
         const message = isRecord(event.message) ? event.message : {}
@@ -195,48 +209,47 @@ function createTranslator(options: TranslateOptions) {
         id = `resp_${core}`
         model = message.model
         mergeUsage(usage, message.usage)
-        yield emit("response.created", { response: snapshot("in_progress") })
-        yield emit("response.in_progress", { response: snapshot("in_progress") })
-        break
+        return [
+          emit("response.created", { response: snapshot("in_progress", []) }),
+          emit("response.in_progress", { response: snapshot("in_progress", []) }),
+        ]
       }
       case "content_block_start":
         requireStart(started, event.type)
-        yield* startBlock(blockIndexOf(event), isRecord(event.content_block) ? event.content_block : {})
-        break
+        return startBlock(blockIndexOf(event), isRecord(event.content_block) ? event.content_block : {})
       case "content_block_delta":
         requireStart(started, event.type)
-        yield* applyDelta(blockIndexOf(event), isRecord(event.delta) ? event.delta : {})
-        break
+        return applyDelta(blockIndexOf(event), isRecord(event.delta) ? event.delta : {})
       case "content_block_stop":
         requireStart(started, event.type)
-        yield* stopBlock(blockIndexOf(event))
-        break
+        return stopBlock(blockIndexOf(event))
       case "message_delta": {
         requireStart(started, event.type)
         const delta = isRecord(event.delta) ? event.delta : {}
         if (delta.stop_reason !== undefined) stopReason = delta.stop_reason
         if (delta.stop_sequence !== undefined && delta.stop_sequence !== null) options.onDropped?.("message_delta.delta.stop_sequence")
         mergeUsage(usage, event.usage)
-        break
+        return EMPTY
       }
       case "message_stop": {
         requireStart(started, event.type)
+        const out: Payload[] = []
         // A block cut off without content_block_stop still ends its item.
-        for (const blockIndex of blocks.keys()) yield* stopBlock(blockIndex)
+        for (const blockIndex of blocks.keys()) out.push(...stopBlock(blockIndex))
         const end = finish(stopReason, options)
-        yield* closeOpen(end.status)
+        out.push(...closeOpen(end.status))
         translator.finished = true
-        yield emit(`response.${end.status}`, { response: snapshot(end.status, { incompleteDetails: end.incompleteDetails }) })
-        return
+        out.push(emit(`response.${end.status}`, { response: snapshot(end.status, output, { incompleteDetails: end.incompleteDetails }) }))
+        return out
       }
       case "error":
         translator.finished = true
-        yield fail(errorObject(event.error))
-        return
+        return [fail(errorObject(event.error))]
       case "ping":
-        break
+        return EMPTY
       default:
         options.onDropped?.(String(event.type))
+        return EMPTY
     }
   }
 }
