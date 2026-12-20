@@ -9,7 +9,7 @@ import { hash } from "../cli/src/files.mjs"
 // @ts-expect-error plain JavaScript package
 import { main } from "../cli/src/main.mjs"
 // @ts-expect-error plain JavaScript package
-import { refreshProviderModels, syncModels } from "../cli/src/models.mjs"
+import { cachedModelReport, refreshProviderModels, syncModels } from "../cli/src/models.mjs"
 import { getWorkspace, initializeWorkspaces, saveModelRule } from "../server/utils/everyplace.ts"
 import { ModelReport } from "../shared/model-settings.ts"
 import { deviceServer, testDb } from "./helpers.ts"
@@ -34,6 +34,13 @@ function setup(t: TestContext) {
   const sync = (settings: object, agentEnv = {}) => syncModels({ home, store, agentEnv }, settings)
   return { home, file, catalog, source, store, sync }
 }
+
+test("idle model probes fall back to sync when Codex home is inaccessible", t => {
+  const { home, file, store } = setup(t)
+  const where = { home, store, agentEnv: { CODEX_HOME: join(file, "codex") } }
+  assert.equal(cachedModelReport(where, rules), undefined)
+  assert.equal(syncModels(where, rules).status, "unavailable")
+})
 
 test("pair installs the selected models, reports local limits, refreshes the source and unpairs cleanly", async t => {
   const db = testDb()
