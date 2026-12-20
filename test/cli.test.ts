@@ -745,3 +745,29 @@ test("account retry refreshes setup without replacing shared agent files", async
   }
   assert.equal(existsSync(join(where.data, "agent-files-sent")), false)
 })
+
+test("idle sync polls skip opening sync-revision.db when nothing needs to be applied", async t => {
+  const { home } = temp(t)
+  const env = { EVERYPLACE_TEST_HOME: home }
+  const where = paths(env)
+  const config = { server: "https://example.test", token: "token", workspaceId: "ws_test", machineId: "mc_test" }
+  mkdirSync(where.data, { recursive: true })
+  writeFileSync(where.config, JSON.stringify(config))
+  const revDb = join(where.data, "sync-revision.db")
+  let response: Record<string, unknown> = { revision: 3, items: null }
+  t.mock.method(globalThis, "fetch", async () => Response.json(response))
+
+  // No items, no doctorId, no modelRules -> never touches sync-revision.db.
+  assert.equal(await syncOnce({ config, where, since: 3, applied: 3, env, reportAgentFiles: false, log() {} }), 3)
+  assert.equal(existsSync(revDb), false)
+
+  // First poll with modelRules warms lastModelReport and uses sync-revision.db.
+  response = { revision: 3, items: null, modelRules: {} }
+  assert.equal(await syncOnce({ config, where, since: 3, applied: 3, env, reportAgentFiles: false, log() {} }), 3)
+  assert.equal(existsSync(revDb), true)
+
+  // Subsequent idle poll with unchanged modelRules skips opening sync-revision.db completely.
+  rmSync(revDb, { force: true })
+  assert.equal(await syncOnce({ config, where, since: 3, applied: 3, env, reportAgentFiles: false, log() {} }), 3)
+  assert.equal(existsSync(revDb), false)
+})

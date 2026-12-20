@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
 import { Worker } from "node:worker_threads"
-import { actionCursor, listActions, recordAction, updateAction } from "../cli/src/actions.mjs"
+import { actionCursor, listActions, maintainActions, openActions, recordAction, updateAction } from "../cli/src/actions.mjs"
 
 const uuid = n => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`
 const base = { kind: "revive", actor: "recovery", subjectKind: "thread", subject: "t-1", outcome: "pending" }
@@ -62,7 +62,34 @@ test("actions with the same time page without gaps", () => withDir((dir) => {
 
 test("reading a computer that never recorded anything returns nothing and creates no file", () => withDir((dir) => {
   assert.deepEqual(listActions(dir), [])
+  assert.equal(updateAction(dir, uuid(1), { outcome: "ok" }), false)
   assert.equal(existsSync(join(dir, "actions.db")), false)
+}))
+
+test("reusing an open handle records, updates, lists and maintains without reopening", () => withDir((dir) => {
+  const db = openActions(dir)
+  try {
+    const now = Date.now()
+    const oldId = recordAction(db, { ...base, id: uuid(0), at: now - 95 * 86_400_000 })
+    const ids = []
+    for (let i = 1; i <= 100; i++) {
+      const id = recordAction(db, { ...base, id: uuid(i), at: now - (100 - i), subject: `t-${i}`, detail: { step: 1 } })
+      assert.equal(updateAction(db, id, { outcome: "ok", detail: { step: 2, i } }), true)
+      ids.push(id)
+    }
+    const rows = listActions(db, { limit: 200 })
+    assert.equal(rows.length, 101)
+    assert.equal(rows[0].id, ids.at(-1))
+    assert.deepEqual(rows[0].detail, { step: 2, i: 100 })
+    assert.equal(rows[0].outcome, "ok")
+    assert.equal(maintainActions(db, now), false)
+    assert.equal(maintainActions(db, now + 2 * 3_600_000), true)
+    const after = listActions(db, { limit: 200 })
+    assert.equal(after.length, 100)
+    assert.equal(after.some(row => row.id === oldId), false)
+  } finally {
+    db.close()
+  }
 }))
 
 test("writers that start together all record and read without a lock error", async (t) => {
