@@ -19,6 +19,7 @@ const HistoryList = defineAsyncComponent(() => import("./HistoryList.vue"))
 
 const props = defineProps<{ item: Item; workspace: WorkspaceDetail; updateVersion?: number }>()
 const historyOpen = ref(false)
+const sharing = useTemplateRef<InstanceType<typeof SkillSharing>>("sharing")
 const sharingOpen = ref(false)
 const sharingMounted = ref(false)
 function openSharing() {
@@ -298,12 +299,12 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
       />
       <template v-if="isSkill && !isNew">
         <UiButton
-          size="sm" variant="outline" :disabled="dirty || !!publishing"
+          size="sm" variant="outline" :disabled="dirty || !!publishing || !!sharing?.pending"
           :icon="item.shared ? 'i-lucide-history' : 'i-lucide-user-plus'" :label="item.shared ? 'Versions' : 'Share'"
           @click="openSharing"
         />
         <SkillSharing
-          v-if="sharingMounted" v-model:open="sharingOpen" :item="item" :workspace-id="workspace.id"
+          v-if="sharingMounted" ref="sharing" v-model:open="sharingOpen" :item="item" :workspace-id="workspace.id"
           @refresh="emit('refresh')" @left="emit('deleted')"
         />
       </template>

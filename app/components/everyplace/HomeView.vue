@@ -41,6 +41,8 @@ const itemCounts = computed(() => {
   return counts
 })
 const count = (kind: string) => itemCounts.value[kind] ?? 0
+// Saving the first connection refreshes Home while other rows may still need review.
+const importerMounted = computed<boolean>(previous => previous || !count("connection"))
 
 const pending = computed(() => [
   { done: count("skill") > 0, title: "Add a skill", view: "add-skill" as const },
@@ -83,7 +85,7 @@ const computers = computed(() => machines.value.map(machine => {
           </button>
         </li>
       </ul>
-      <div v-if="!count('connection')" class="border-t border-default pt-4">
+      <div v-if="importerMounted" v-show="!count('connection')" class="border-t border-default pt-4">
         <ExecutorImport :workspace="workspace" @refresh="emit('refresh')" />
       </div>
     </section>

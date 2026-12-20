@@ -10,6 +10,7 @@ const props = defineProps<{ workspaceId: string; item: Item }>()
 const emit = defineEmits<{ refresh: []; left: [] }>()
 const notice = ref("")
 const { run, pending, error } = useSkillActions(props.workspaceId)
+defineExpose({ pending })
 const detail = shallowRef<SkillDetails>()
 const selected = computed(() => detail.value?.history.find(row => row.version === detail.value?.release.version))
 const session = computed(() => {
