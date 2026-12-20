@@ -1,4 +1,5 @@
-import { and, eq, exists } from "drizzle-orm"
+import { defaultKeyHasher } from "@better-auth/api-key"
+import { and, eq, exists, sql } from "drizzle-orm"
 import { HTTPError, getRouterParam, type H3Event } from "h3"
 import { useServerEnv } from "vite-hub/env"
 import type { OrganizationAction } from "../../shared/organizations.ts"
@@ -20,12 +21,12 @@ async function verifiedToken(db: Db, keys: MachineKeys, authorization: string | 
   if (!token) throw unauthorized()
   const { valid, key } = await keys.verifyApiKey({ body: { key: token } })
   if (valid && key) return { configId: key.configId, referenceId: key.referenceId, metadata: (key.metadata ?? {}) as Token["metadata"] }
-  return legacyToken(db, token)
+  return legacyToken(db, keys, token)
 }
 
 // Remove with the migration that moves the rows left in `organization_tokens` and `skill_tokens` and drops both: only
 // a token minted by the release before the api-key plugin, after its migration ran, is still found here.
-async function legacyToken(db: Db, token: string): Promise<Token> {
+async function legacyToken(db: Db, keys: MachineKeys, token: string): Promise<Token> {
   const hash = await sha256(token)
   const [organizationRows, skillRows] = await batchQueries(db, [
     () => db.select({ workspaceId: organizationTokens.workspaceId, userId: everyplaceWorkspaces.userId, itemIds: organizationTokens.itemIds })
@@ -38,7 +39,22 @@ async function legacyToken(db: Db, token: string): Promise<Token> {
   const [org] = organizationRows
   const [skill] = skillRows
   if (org?.itemIds) return { configId: "agent", referenceId: org.workspaceId, metadata: { itemIds: org.itemIds } }
-  if (org) return { configId: "cli", referenceId: org.userId, metadata: { workspaceId: org.workspaceId } }
+  if (org) {
+    // The organization plugin authenticates the bearer again. Move late CLI keys before it does,
+    // selecting from the live row so a concurrent revocation cannot recreate a key.
+    const keyHash = await defaultKeyHasher(token)
+    await batchQueries(db, [
+      () => db.run(sql`INSERT INTO apikey (id, config_id, name, reference_id, prefix, key, enabled,
+          rate_limit_enabled, request_count, created_at, updated_at, metadata)
+        SELECT id, 'cli', name, ${org.userId}, 'ep_', ${keyHash}, 1, 0, 0, created_at, created_at,
+          json_object('workspaceId', workspace_id)
+        FROM organization_tokens WHERE token_hash = ${hash} AND item_ids IS NULL`),
+      () => db.delete(organizationTokens).where(eq(organizationTokens.tokenHash, hash)),
+    ])
+    const { valid, key } = await keys.verifyApiKey({ body: { key: token, configId: "cli" } })
+    if (!valid || !key) throw unauthorized()
+    return { configId: key.configId, referenceId: key.referenceId, metadata: key.metadata as Token["metadata"] }
+  }
   if (skill) return { configId: "skill", referenceId: skill.userId, metadata: { workspaceId: skill.workspaceId, itemId: skill.itemId } }
   throw unauthorized()
 }

@@ -102,3 +102,29 @@ test("tokens made before the api-key plugin keep working after the migration", a
   await run({ action: "revoke-cli", tokenId: "ot_cli" })
   await assert.rejects(organizationCliUser(db, keys, "Bearer " + cli, profile, list), { status: 401 })
 })
+
+test("tokens issued during deployment can use the organization plugin and remain visible and revocable", async () => {
+  const db = testDb()
+  const { api } = testAuth(db)
+  const { run, profile, orgId, orgItem } = await owner(db)
+  const [cli, agent, skill] = [legacy(), legacy(), legacy()]
+  await db.insert(organizationTokens).values([
+    { id: "late_cli", workspaceId: profile, name: "CLI", tokenHash: await sha256(cli), createdAt: 1 },
+    { id: "late_agent", workspaceId: orgId, name: "Bot", itemIds: [orgItem], tokenHash: await sha256(agent), createdAt: 2 },
+  ])
+  await db.insert(skillTokens).values({ id: "late_skill", workspaceId: profile, tokenHash: await sha256(skill), createdAt: 3 })
+  assert.deepEqual((await run(list) as OrganizationList).cliTokens, [{ id: "late_cli", createdAt: 1 }])
+  const authorization = "Bearer " + cli
+  const invite = { action: "invite", slug, email: "guest@example.org", role: "member" } as const
+  const person = await organizationCliUser(db, api, authorization, profile, invite)
+  await organizationRequest(db, { api, headers: async () => new Headers({ authorization }) }, person.userId, profile, invite)
+  assert.deepEqual((await run(list) as OrganizationList).cliTokens, [{ id: "late_cli", createdAt: 1 }])
+  assert.deepEqual((await run({ action: "members", slug }) as OrganizationMembers).tokens, [{ id: "late_agent", name: "Bot", itemIds: [orgItem] }])
+  assert.deepEqual((await (await skillLibrary(db, "owner", profile)).list()).tokens, [{ id: "late_skill", itemId: null, createdAt: 3 }])
+  await run({ action: "revoke-cli", tokenId: "late_cli" })
+  await run({ action: "revoke-agent", slug, tokenId: "late_agent" })
+  await skillTokenRequest(db, api, "owner", profile, { action: "revoke-token", tokenId: "late_skill" })
+  await assert.rejects(organizationCliUser(db, api, authorization, profile, list), { status: 401 })
+  await assert.rejects(readAgentRelease(db, api, "Bearer " + agent, orgItem, 1), { status: 401 })
+  await assert.rejects(skillToken(db, api, "Bearer " + skill), { status: 401 })
+})

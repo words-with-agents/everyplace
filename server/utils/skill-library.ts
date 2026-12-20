@@ -7,7 +7,7 @@ import { skillDigest } from "vite-hub/skills"
 import { folderSkill, publicEntry, publicIndex, publicReleases } from "./skill-catalog.ts"
 import { apikey, user, organization } from "../databases/default/auth.ts"
 import type { SkillAction, SkillLibrary, SkillDetails, SkillFolder, SkillSummary } from "../../shared/skill-releases.ts"
-import { everyplaceItems as items, skillGrants as grants, skillReleases as releases, skillActivity, publicSkills, skillProposals as proposals, everyplaceMachines, everyplaceWorkspaces } from "../databases/default/everyplace.ts"
+import { everyplaceItems as items, skillTokens, skillGrants as grants, skillReleases as releases, skillActivity, publicSkills, skillProposals as proposals, everyplaceMachines, everyplaceWorkspaces } from "../databases/default/everyplace.ts"
 import { type Db, batchQueries, newId, ownWorkspaceQuery, setSkillTarget, isUniqueViolation } from "./everyplace.ts"
 import { keysInWorkspace, type MachineKeys } from "./machine-keys.ts"
 import { sha256 } from "./tokens.ts"
@@ -198,6 +198,8 @@ function buildLibrary(db: Db, userId: string, workspaceId: string, person: { ema
     const tokensQuery = () => db.select({ id: apikey.id, itemId: items.id, createdAt: apikey.createdAt }).from(apikey)
       .leftJoin(items, and(local, eq(items.id, tokenItem)))
       .where(and(keysInWorkspace("skill", userId, workspaceId), or(isNull(tokenItem), isNotNull(items.id))))
+      .unionAll(db.select({ id: skillTokens.id, itemId: skillTokens.itemId, createdAt: sql<Date>`${skillTokens.createdAt}`.as("created_at") })
+        .from(skillTokens).where(eq(skillTokens.workspaceId, workspaceId)))
     let rows, machines, tokens
     let invitations: SkillLibrary["invitations"] = []
     if (personal && person.emailVerified) {
@@ -388,7 +390,10 @@ export async function skillTokenRequest(
 ) {
   const library = await skillLibrary(db, userId, workspaceId)
   if (input.action === "revoke-token") {
-    await db.delete(apikey).where(and(keysInWorkspace("skill", userId, workspaceId), eq(apikey.id, input.tokenId)))
+    await batchQueries(db, [
+      () => db.delete(skillTokens).where(and(eq(skillTokens.workspaceId, workspaceId), eq(skillTokens.id, input.tokenId))),
+      () => db.delete(apikey).where(and(keysInWorkspace("skill", userId, workspaceId), eq(apikey.id, input.tokenId))),
+    ])
     return { ok: true }
   }
   if (input.itemId) {
