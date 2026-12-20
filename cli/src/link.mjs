@@ -8,7 +8,7 @@ import { buildPairingLink, createPairingAuthority, filePairingStore, loadMachine
 import { loopbackRoute, tailscaleRoute } from "fleetlink/routes"
 import { createEventLog, createMachineEndpoint } from "fleetlink/stream"
 import { createSpanRecorder } from "fleetlink/trace"
-import { activityMethods } from "./link-activity.mjs"
+import { activityMethods, linkEnabled, offFile } from "./link-activity.mjs"
 import { joinRoom, startConnect } from "./connect.mjs"
 import { connectDir, createHost } from "./connect-host.mjs"
 import { CONNECT_PORT, connectMethods, listenConnectPage } from "./link-connect.mjs"
@@ -34,10 +34,7 @@ function pageOrigin(value) {
 
 const linkDir = where => join(where.data, "link")
 const controlSocket = where => join(linkDir(where), "control.sock")
-const offFile = where => join(linkDir(where), "off")
-
-/** The one switch for serving sessions to paired devices. On unless `everyplace link off` wrote the file. */
-export const linkEnabled = where => !existsSync(offFile(where))
+export { linkEnabled }
 
 /** One wide event per finished span: ids, hop, name, duration and code. Attributes stay in `trace.get`. */
 const spanEvent = logger => span => logger.info({

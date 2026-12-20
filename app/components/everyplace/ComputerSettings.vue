@@ -2,6 +2,7 @@
 import type { ComputerLink } from "../../utils/link-sessions"
 import type { Machine, TailscalePeer, WorkspaceDetail } from "../Workspace.vue"
 import { bytes } from "../../utils/computer"
+import ComputerAccounts from "./ComputerAccounts.vue"
 import ComputerActivitySharing from "./ComputerActivitySharing.vue"
 import ComputerDevice from "./ComputerDevice.vue"
 import CopyPrompt from "./CopyPrompt.vue"
@@ -58,6 +59,7 @@ async function remove() {
         <UiButton variant="outline" :disabled="busy" :label="primary ? 'Clear primary' : 'Make primary'" @click="changePrimary(primary ? null : machine.id)" />
       </div>
     </div>
+    <ComputerAccounts :machine="machine" :workspace="workspace" :refresh="refresh" />
     <label class="flex items-center justify-between gap-3 border-b border-default py-5">
       <span>
         <strong class="text-base font-semibold">Skills only</strong>

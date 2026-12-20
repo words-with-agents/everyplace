@@ -3,7 +3,7 @@
   "dialect": "sqlite",
   "id": "47fa092c-f20a-4b78-99d5-4a1034a16123",
   "prevIds": [
-    "875f4571-1e1f-4ea2-98d8-ee7c63de0b24"
+    "f8ce2b5e-b1e3-454c-ac33-c138c40225d1"
   ],
   "ddl": [
     {
@@ -1003,6 +1003,16 @@
       "notNull": true,
       "autoincrement": false,
       "default": "false",
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "loadout_machines",
+      "name": "account_selection",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
       "generated": null,
       "entityType": "columns"
     },

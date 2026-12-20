@@ -1,6 +1,7 @@
 import { useDocumentVisibility, useIntervalFn, useLocalStorage } from "@vueuse/core"
 import type { ComputerSession } from "../../shared/computer-activity"
 import { computerLinks, mergeSessions, sessionsOf, type ActivityList } from "../utils/link-sessions"
+import { answerActivity, listActivity, questionPairing } from "../utils/link-activity"
 import type { LinkFailure } from "./useLinkMachines"
 
 const answers = shallowReactive(new Map<string, ActivityList>())
@@ -23,7 +24,8 @@ export function useComputerSessions(machineIds: () => string[]) {
   let busy = false
 
   const ids = computed(() => new Set(machineIds()))
-  const openIds = computed(() => link.machines.value.filter(m => m.status.state === "open").map(m => m.id))
+  const hosts = computed(() => link.machines.value.filter(m => m.status.state === "open" && m.scopes.includes("read")))
+  const openIds = computed(() => hosts.value.map(m => m.id))
   const sessions = computed<ComputerSession[]>(() => mergeSessions(openIds.value.flatMap((id) => {
     const answer = answers.get(id)
     return answer ? [sessionsOf(answer, ids.value)] : []
@@ -37,19 +39,22 @@ export function useComputerSessions(machineIds: () => string[]) {
     if (busy || !link.ready.value) return
     busy = true
     const errors: LinkFailure[] = []
-    await Promise.all(openIds.value.map(async (id) => {
-      try {
-        const { result } = await link.request<ActivityList>(id, "activity.list", {})
+    for (const { id, result, error } of await listActivity(link.request, hosts.value)) {
+      if (result) {
         answers.set(id, result)
         paired.value = { ...paired.value, [id]: result.computers }
-      } catch (error) {
+      } else {
         answers.delete(id)
         errors.push(error as LinkFailure)
       }
-    }))
+    }
     failures.value = errors
     loaded.value = true
     busy = false
+  }
+
+  function canSend(machineId: string, id: string) {
+    return !!questionPairing(hosts.value, answers, machineId, id)
   }
 
   /** Answers an agent's question through the pairing that listed it. */
@@ -58,10 +63,10 @@ export function useComputerSessions(machineIds: () => string[]) {
     if (!connected.length) throw new Error("This computer is not connected from this browser.")
     const reporters = connected.filter(m => answers.get(m.id)?.sessions.some(session => session.id === id && session.question))
     if (!reporters.length) throw new Error(REFUSALS.question_closed)
-    const via = reporters.find(m => m.scopes.includes("send"))
+    const via = questionPairing(reporters, answers, machineId, id)
     if (!via) throw new Error(REFUSALS.scope_denied)
     try {
-      await link.request(via.id, "activity.answer", { id, answer: reply })
+      await answerActivity(link.request, via, id, reply)
     } catch (error) {
       const failure = error as LinkFailure
       throw new Error(REFUSALS[failure.code.replace(/^host:/, "")] ?? failure.message)
@@ -77,5 +82,5 @@ export function useComputerSessions(machineIds: () => string[]) {
   useIntervalFn(() => { if (visibility.value === "visible") void refresh() }, 5000)
   watch(visibility, () => { if (visibility.value === "visible") void refresh() })
 
-  return { sessions, links, loaded, failures, refresh, answer }
+  return { sessions, links, loaded, failures, refresh, answer, canSend }
 }

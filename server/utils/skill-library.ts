@@ -8,7 +8,8 @@ import { folderSkill, publicEntry, publicIndex, publicReleases } from "./skill-c
 import { user, organization } from "../databases/default/auth.ts"
 import type { SkillAction, SkillLibrary, SkillDetails, SkillFolder, SkillSummary } from "../../shared/skill-releases.ts"
 import { everyplaceItems as items, skillGrants as grants, skillReleases as releases, skillActivity, publicSkills, skillProposals as proposals, everyplaceMachines, everyplaceWorkspaces, skillTokens } from "../databases/default/everyplace.ts"
-import { type Db, batchQueries, newId, ownWorkspaceQuery, setSkillTarget, sha256, isUniqueViolation } from "./everyplace.ts"
+import { type Db, batchQueries, newId, ownWorkspaceQuery, setSkillTarget, isUniqueViolation } from "./everyplace.ts"
+import { sha256 } from "./tokens.ts"
 
 const missing = () => new HTTPError({ status: 404, message: "Skill or release unavailable." })
 const stale = () => new HTTPError({ status: 409, message: "The skill changed. Read the latest version and review your changes." })

@@ -4,7 +4,9 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
 import { activityMethods, ask } from "../cli/src/link-activity.mjs"
-import { linkHost } from "../cli/src/link.mjs"
+import { answerActivity, listActivity, questionPairing } from "../app/utils/link-activity.ts"
+import { freePort, pairDevice, SITE } from "./link-fixtures.mjs"
+import { startLink, linkHost } from "../cli/src/link.mjs"
 import { main, paths } from "../cli/src/main.mjs"
 
 function setup(t) {
@@ -61,11 +63,14 @@ test("ask reaches a paired device as a waiting row and returns the answer given 
   assert.deepEqual(row.question, { text: "Continue?", choices: ["Yes", "No"], expiresAt: row.startedAt + 60_000 })
   assert.throws(() => answer.run({ id: row.id, answer: "Maybe" }), { code: "question_closed" })
   assert.deepEqual(answer.run({ id: row.id, answer: "No" }), { ok: true })
+  const [accepted] = (await list.run()).sessions
+  assert.equal(accepted.status, "done")
   assert.equal(await asking, 0)
   assert.deepEqual(lines, ["No"])
   assert.throws(() => answer.run({ id: row.id, answer: "Yes" }), { code: "question_closed" })
   assert.throws(() => answer.run({ id: "../config", answer: "Yes" }), { code: "question_closed" })
   const after = (await list.run()).sessions.find(session => session.id === row.id)
+  assert.equal(after.updatedAt, accepted.updatedAt)
   assert.equal(after.status, "done")
   assert.equal(after.question, undefined)
 })
@@ -106,6 +111,7 @@ test("activity.list collects at most once every 30 seconds", async (t) => {
 test("link off and on switch the session link, and sync --watch hosts it only while on", async (t) => {
   const { where, env, lines, log } = setup(t)
   const started = []
+  const methods = activityMethods({ where })
   const host = linkHost({ where, env, siteOrigin: "https://example.test", log, start: async () => {
     started.push(1)
     return { close: async () => started.push("closed") }
@@ -114,6 +120,8 @@ test("link off and on switch the session link, and sync --watch hosts it only wh
   await host.tick()
   assert.deepEqual(started, [1])
   assert.equal(await main(["link", "off"], { env, log }), 0)
+  await assert.rejects(methods["activity.list"].run(), /Session link is off/)
+  assert.throws(() => methods["activity.answer"].run({ id: "q", answer: "yes" }), /Session link is off/)
   await host.tick()
   assert.deepEqual(started, [1, "closed"])
   await host.tick()
@@ -122,6 +130,7 @@ test("link off and on switch the session link, and sync --watch hosts it only wh
   await main(["status"], { env, log })
   assert.ok(lines.includes("Session link: off"))
   assert.equal(await main(["link", "on"], { env, log }), 0)
+  assert.deepEqual((await methods["activity.list"].run()).computers, ["host-1"])
   await host.tick()
   assert.deepEqual(started, [1, "closed", 1])
 })
@@ -137,4 +146,52 @@ test("a link that cannot start logs one line and never throws; one already servi
   error = new Error("everyplace link serve is already running.")
   await host.tick()
   assert.equal(lines.length, 1)
+})
+
+test("browser activity routes a question back through the paired send connection", async (t) => {
+  const { where, env, lines, log } = setup(t)
+  env.PATH = process.env.PATH
+  env.EVERYPLACE_SERVER = SITE
+  const logger = { info() {}, warn() {} }
+  const served = await startLink({ where, env, siteOrigin: SITE, logger, port: await freePort(), tailscale: false })
+  t.after(() => served.close())
+  const phone = await pairDevice(env, "phone", "--send")
+  const connection = phone.open()
+  t.after(() => connection.close())
+  const host = { id: phone.credential.sessionId, scopes: phone.credential.scopes }
+  const request = async (id, method, params) => {
+    assert.equal(id, host.id)
+    return { result: await connection.request(method, params) }
+  }
+  const asking = ask("Continue?", { choice: ["Yes", "No"], timeout: "10" }, where, log)
+  const [{ result }] = await listActivity(request, [host])
+  const row = result.sessions[0]
+  assert.equal(result.computers[0], "host-1")
+  assert.equal(row.question.text, "Continue?")
+  assert.throws(() => answerActivity(request, { ...host, scopes: ["read"] }, row.id, "No"), /send permission/)
+  await answerActivity(request, host, row.id, "Yes")
+  assert.equal(await asking, 0)
+  assert.deepEqual(lines, ["Yes"])
+})
+
+test("activity keeps the send pairing for duplicate rows and tolerates an unavailable host", async () => {
+  const calls = []
+  const request = async (id, method, params) => {
+    if (id === "offline") throw new Error("offline")
+    calls.push([id, method, params])
+    return { result: { computers: ["machine"], sessions: [{ id: "question", question: {} }] } }
+  }
+  const hosts = [
+    { id: "offline", scopes: ["read"] },
+    { id: "writer", scopes: ["read", "send"] },
+    { id: "reader", scopes: ["read"] },
+  ]
+  const results = await listActivity(request, hosts)
+  assert.match(results[0].error.message, /offline/)
+  const answers = new Map(results.filter(r => r.result).map(r => [r.id, r.result]))
+  const via = questionPairing(hosts, answers, "machine", "question")
+  await answerActivity(request, via, "question", "Yes")
+  answers.delete("writer")
+  assert.equal(questionPairing(hosts, answers, "machine", "question"), undefined)
+  assert.deepEqual(calls.at(-1), ["writer", "activity.answer", { id: "question", answer: "Yes" }])
 })
