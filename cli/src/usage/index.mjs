@@ -266,14 +266,22 @@ export function usageCosts(where, { groupBy = "actor", from, to } = {}) {
   if (start >= end) throw new Error("Choose an end date on or after the start date.")
   return collectWith(where, db => {
     const links = groupBy === "pr" ? pullRequests(where, hasher(db)) : null
+    // SQLite skips the session_state join unless the report needs its project.
+    const dimension = new Map([
+      ["actor", "a.actor"], ["run", "a.run"], ["project", "s.project"], ["session", "e.session"], ["pr", "e.session"],
+    ]).get(groupBy)
     const events = db.prepare(`
-      SELECT e.source, e.session, e.name AS model, a.actor, a.run, a.cost_usd AS costUsd, s.project,
+      SELECT e.source, e.name AS model, a.cost_usd AS costUsd, ${dimension ? dimension + "," : ""}
         e.input, e.cache_read AS cacheRead, e.cache_write AS cacheWrite, e.output
       FROM events e LEFT JOIN model_attribution a ON a.id = e.id LEFT JOIN session_state s ON s.id = e.session
       WHERE e.kind = 'model' AND e.ts >= ? AND e.ts < ?`)
     function* records() {
-      for (const { input, cacheRead, cacheWrite, output, ...row } of events.iterate(start, end))
-        yield { ...row, pr: links?.get(row.session), tokens: { input, cacheRead, cacheWrite, output } }
+      for (const row of events.iterate(start, end)) {
+        const { input, cacheRead, cacheWrite, output } = row
+        row.tokens = { input, cacheRead, cacheWrite, output }
+        if (links) row.pr = links.get(row.session)
+        yield row
+      }
     }
     return aggregateUsage(records(), { groupBy })
   })
