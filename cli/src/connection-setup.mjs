@@ -96,6 +96,19 @@ function registration(config, saved, as) {
   return { text, servers, adopted, key }
 }
 
+/** Saves `oauth` into the server's entry in config.toml, keeping what is already there. */
+export function saveOauth(home, key, oauth) {
+  const config = join(home, "config.toml")
+  if (insideCheckout(home)) throw new Error("The Codex home is inside a git checkout, where the sign-in client could be committed. Use a Codex home outside it.")
+  const stat = lstatSync(config)
+  if (!stat.isFile()) throw new Error("config.toml in the Codex home is a symlink or not a file. Everyplace edits only a plain file.")
+  const text = readFileSync(config, "utf8")
+  const existing = serversIn(text)[key]
+  const edit = setTomlTable(places, text, "mcp_servers", key, { ...existing, oauth: { ...existing.oauth, ...oauth } })
+  if ("refused" in edit) throw new Error(`Cannot edit config.toml: ${edit.refused}`)
+  if (!replaceIfUnchanged(places, config, text, edit.text)) throw new Error("config.toml changed while Everyplace was editing it. Nothing was written. Run the command again.")
+}
+
 export async function addConnection(options, { store, home, input, output, log }) {
   const saved = savedConnection(store, options.name)
   if (insideCheckout(home)) throw new Error("The Codex home is inside a git checkout, where the client secret could be committed. Use a Codex home outside it.")

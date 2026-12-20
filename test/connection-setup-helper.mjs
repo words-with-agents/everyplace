@@ -111,7 +111,8 @@ export async function sentinel(t, host = "127.0.0.1", port = 0) {
  * request that produced the code carried access_type=offline. It also answers MCP OAuth discovery, so
  * real Codex can sign in against it.
  */
-export async function authServer(t) {
+export async function authServer(t, { register = false } = {}) {
+  const registrations = []
   const authorizations = []
   const tokenRequests = []
   const requests = []
@@ -121,6 +122,7 @@ export async function authServer(t) {
     issuer: origin, authorization_endpoint: origin + "/authorize", token_endpoint: origin + "/token",
     response_types_supported: ["code"], grant_types_supported: ["authorization_code", "refresh_token"],
     code_challenge_methods_supported: ["S256"], token_endpoint_auth_methods_supported: ["client_secret_post", "client_secret_basic", "none"],
+    ...register && { registration_endpoint: origin + "/register" },
   })
   const server = createServer(async (req, res) => {
     const url = new URL(req.url, origin)
@@ -148,6 +150,11 @@ export async function authServer(t) {
       if (params.state !== undefined) target.searchParams.set("state", params.state)
       res.writeHead(302, { location: target.href })
       return res.end()
+    }
+    if (register === "refuse" && url.pathname === "/register") return send(400, { error: "invalid_client_metadata" })
+    if (register && req.method === "POST" && url.pathname === "/register") {
+      registrations.push(JSON.parse(body))
+      return send(201, { client_id: "client-" + registrations.length, ...JSON.parse(body) })
     }
     if (req.method === "POST" && url.pathname === "/token") {
       const form = Object.fromEntries(new URLSearchParams(body))
@@ -181,7 +188,7 @@ export async function authServer(t) {
     return response.headers.get("location")
   }
   const exchange = form => fetch(origin + "/token", { method: "POST", body: new URLSearchParams(form) }).then(response => response.json())
-  return { get origin() { return origin }, authorizations, tokenRequests, requests, browse, exchange }
+  return { get origin() { return origin }, registrations, authorizations, tokenRequests, requests, browse, exchange }
 }
 
 /** Registers a server table as Codex 0.177.4 writes it with `codex mcp add --url --oauth-client-id --oauth-client-secret`. */
@@ -492,8 +499,10 @@ export async function fakeCodexMain(bin) {
       res.end("You can close this window.")
       receive(new URL(req.url, redirect), "http")
     })
-    await new Promise(resolve => listener.listen(0, "127.0.0.1", resolve))
-    const redirect = `http://127.0.0.1:${listener.address().port}/callback/${randomBytes(9).toString("base64url")}`
+    // Codex 0.179 uses a callback_url that names its port as the redirect, and otherwise adds a random path.
+    const fixed = URL.parse(server.oauth?.callback_url ?? "")?.port ? new URL(server.oauth.callback_url) : undefined
+    await new Promise(resolve => listener.listen(fixed ? Number(fixed.port) : 0, "127.0.0.1", resolve))
+    const redirect = fixed?.href ?? `http://127.0.0.1:${listener.address().port}/callback/${randomBytes(9).toString("base64url")}`
     const authorize = new URL(google ? "https://accounts.google.com/o/oauth2/v2/auth" : (authOrigin ?? "https://auth.invalid") + "/authorize")
     for (const [key, value] of Object.entries({
       response_type: "code", client_id: server.oauth?.client_id ?? "dynamic-client", state, code_challenge: challenge,
