@@ -30,36 +30,63 @@ export type Caller = { kind: "interactive" | "automated", source?: string }
 
 const bucket = 6 * 3600_000
 
-function activeLimits(account: Limits, now: number, model?: string) {
-  const family = modelFamily(model)
-  const limits = new Map<string, Window>()
-  function add(key: string, limit?: Window) {
-    if (limit && (!limit.renews || limit.renews > now)) limits.set(key, limit)
+function isActive(limit: Window | undefined, now: number): limit is Window {
+  return Boolean(limit && (!limit.renews || limit.renews > now))
+}
+
+function forEachActiveModel(
+  models: Map<string, Window> | undefined,
+  model: string | undefined,
+  family: string | undefined,
+  now: number,
+  visit: (id: string, limit: Window) => boolean | void,
+): boolean {
+  if (!models || !models.size) return true
+  if (model) {
+    const limit = models.get(model)
+    if (isActive(limit, now) && visit(model, limit) === false) return false
   }
-  add("session", account.session)
-  add("week", account.week)
-  if (model) add("model:" + model, account.models?.get(model))
-  if (family) add("model:" + family, account.models?.get(family))
+  if (family && family !== model) {
+    const limit = models.get(family)
+    if (isActive(limit, now) && visit(family, limit) === false) return false
+  }
   // An alias can have a versioned quota reading, even when no family reading exists.
-  if (model && model === family && account.models) {
-    for (const [id, limit] of account.models) {
-      if (id !== model && modelFamily(id) === model) add("model:" + id, limit)
+  if (model && model === family) {
+    for (const [id, limit] of models) {
+      if (id !== model && modelFamily(id) === model && isActive(limit, now) && visit(id, limit) === false) return false
     }
   }
-  return limits
+  return true
+}
+
+function hasQuota(account: Limits, now: number, model: string | undefined, family: string | undefined): boolean {
+  if (isActive(account.session, now) && account.session.left <= 0) return false
+  if (isActive(account.week, now) && account.week.left <= 0) return false
+  return forEachActiveModel(account.models, model, family, now, (_, limit) => limit.left > 0)
+}
+
+function remainingWithFamily(account: Limits & { endsAt?: number }, now: number, model: string | undefined, family: string | undefined) {
+  let left = 100
+  // The 5 h window only paces use. What expires unspent is the subscription or the weekly windows.
+  let deadline = account.endsAt && account.endsAt > now ? account.endsAt : Infinity
+  let reset = Infinity
+  let refill = 0
+  const visit = (limit: Window | undefined) => {
+    if (!isActive(limit, now)) return
+    if (limit.left < left) left = limit.left
+    const renews = limit.renews ?? Infinity
+    if (renews < reset) reset = renews
+    if (limit !== account.session && renews < deadline) deadline = renews
+    if (limit.left <= 0 && renews > refill) refill = renews
+  }
+  visit(account.session)
+  visit(account.week)
+  forEachActiveModel(account.models, model, family, now, (_, limit) => { visit(limit) })
+  return { left, deadline, reset, refill }
 }
 
 export function remaining(account: Limits & { endsAt?: number }, now: number, model?: string) {
-  const active = [...activeLimits(account, now, model).values()]
-  // The 5 h window only paces use. What expires unspent is the subscription or the weekly windows.
-  const lost = active.filter(limit => limit !== account.session).map(limit => limit.renews ?? Infinity)
-  if (account.endsAt && account.endsAt > now) lost.push(account.endsAt)
-  return {
-    left: Math.min(100, ...active.map(limit => limit.left)),
-    deadline: Math.min(Infinity, ...lost),
-    reset: Math.min(Infinity, ...active.map(limit => limit.renews ?? Infinity)),
-    refill: Math.max(0, ...active.filter(limit => limit.left <= 0).map(limit => limit.renews ?? Infinity)),
-  }
+  return remainingWithFamily(account, now, model, modelFamily(model))
 }
 
 export function backAt(time: number, now: number) {
@@ -94,70 +121,139 @@ export class Router {
     this.sessionCost = setting(env.TELEPROXY_SESSION_COST, 1)
   }
 
-  private effective(account: Candidate, model: string, now: number, left = remaining(account, now, model).left) {
-    for (const [key, limit] of activeLimits(account, now, model))
-      left = Math.min(left, limit.left - this.placed(account, key) * this.sessionCost)
+  private refreshPin(key: string, id: string, now: number) {
+    this.pins.delete(key)
+    if (this.pins.size >= 4096) this.pins.delete(this.pins.keys().next().value!)
+    this.pins.set(key, { id, expires: now + affinityTtl })
+  }
+
+  // Partial status updates refresh only the windows they observed.
+  private placedIn(pending: Map<string, { count: number, at: number }>, account: Candidate, key: string, modelName?: string) {
+    const entry = pending.get(key)
+    if (!entry) return 0
+    const checked = key === "session" ? account.sessionChecked : key === "week" ? account.weekChecked
+      : account.modelChecked?.[modelName!]
+    return (checked ?? account.checked ?? 0) > entry.at ? 0 : entry.count
+  }
+
+  private effective(account: Candidate, model: string, now: number, left: number, family: string | undefined) {
+    if (this.sessionCost === 0) return left
+    const pending = this.pending.get(account.id)
+    if (!pending || !pending.size) return left
+    const adjust = (key: string, limit: Window | undefined, modelName?: string) => {
+      if (!isActive(limit, now)) return
+      const count = this.placedIn(pending, account, key, modelName)
+      if (count) {
+        const adjusted = limit.left - count * this.sessionCost
+        if (adjusted < left) left = adjusted
+      }
+    }
+    adjust("session", account.session)
+    adjust("week", account.week)
+    forEachActiveModel(account.models, model, family, now, (id, limit) => { adjust("model:" + id, limit, id) })
     return left
   }
 
   roomy<T extends Candidate>(accounts: T[], model: string, now: number) {
-    return accounts.filter(a => a.blockedUntil <= now && this.effective(a, model, now) > this.reserve)
+    const family = modelFamily(model)
+    return accounts.filter(a => {
+      if (a.blockedUntil > now) return false
+      const left = remainingWithFamily(a, now, model, family).left
+      return left > this.reserve && this.effective(a, model, now, left, family) > this.reserve
+    })
   }
 
   holds(key: string | undefined, now: number, candidates: Candidate[], model: string) {
-    const pin = key && this.pins.get(key)
-    return !!pin && pin.expires > now && candidates.some(a =>
-      a.id === pin.id && a.blockedUntil <= now && remaining(a, now, model).left > 0)
+    const pin = key ? this.pins.get(key) : undefined
+    if (!pin || pin.expires <= now) return false
+    const family = modelFamily(model)
+    for (const a of candidates) {
+      if (a.id === pin.id && a.blockedUntil <= now && hasQuota(a, now, model, family)) return true
+    }
+    return false
   }
 
-  // Partial status updates refresh only the windows they observed.
-  private placed(account: Candidate, key: string) {
-    const entry = this.pending.get(account.id)?.get(key)
-    if (!entry) return 0
-    const checked = key === "session" ? account.sessionChecked : key === "week" ? account.weekChecked
-      : account.modelChecked?.[key.slice("model:".length)]
-    return (checked ?? account.checked ?? 0) > entry.at ? 0 : entry.count
+  private placeWithFamily(account: Candidate, now: number, model: string | undefined, family: string | undefined) {
+    const { id } = account
+    let windows = this.pending.get(id)
+    if (!windows) {
+      if (this.pending.size >= 256) this.pending.delete(this.pending.keys().next().value!)
+      windows = new Map()
+      this.pending.set(id, windows)
+    }
+    const record = (key: string, limit: Window | undefined, modelName?: string) => {
+      if (!isActive(limit, now)) return
+      windows.set(key, { count: this.placedIn(windows, account, key, modelName) + 1, at: now })
+    }
+    record("session", account.session)
+    record("week", account.week)
+    forEachActiveModel(account.models, model, family, now, (name, limit) => { record("model:" + name, limit, name) })
   }
 
   place(account: Candidate, now: number, model?: string) {
-    const { id } = account
-    if (this.pending.size >= 256 && !this.pending.has(id)) this.pending.delete(this.pending.keys().next().value!)
-    const windows = this.pending.get(id) ?? new Map()
-    for (const key of activeLimits(account, now, model).keys()) {
-      windows.set(key, { count: this.placed(account, key) + 1, at: now })
-    }
-    this.pending.set(id, windows)
+    this.placeWithFamily(account, now, model, modelFamily(model))
   }
 
   choose<T extends Candidate>(
     accounts: T[], provider: Provider, model: string, key: string | undefined, now: number,
-    opts: { caller?: Caller, fresh?: boolean } = {},
+    opts: { caller?: Caller, fresh?: boolean, place?: boolean } = {},
   ) {
-    const pin = key && this.pins.get(key)
+    const family = modelFamily(model)
+    const pin = key ? this.pins.get(key) : undefined
+    if (pin && pin.expires > now) {
+      for (const a of accounts) {
+        if (a.id === pin.id && a.provider === provider && a.blockedUntil <= now && hasQuota(a, now, model, family)) {
+          a.lastUsed = now
+          this.refreshPin(key!, a.id, now)
+          return a
+        }
+      }
+    }
+    const fresh = Boolean(opts.fresh)
     const automated = opts.caller?.kind === "automated"
-    const eligible = accounts.filter(a => a.provider === provider && a.blockedUntil <= now)
-      .map(a => ({ account: a, ...remaining(a, now, model) })).filter(a => a.left > 0)
-      .map(a => {
-        const effective = this.effective(a.account, model, now, a.left)
-        const tier = !opts.fresh ? 0 : automated ? Number(a.left > this.reserve) : Number(effective <= this.reserve)
-        return { ...a, tier, slot: Number.isFinite(a.deadline) ? Math.floor((a.deadline - now) / bucket) : Number.MAX_SAFE_INTEGER }
-      })
-    const hit = pin && pin.expires > now && eligible.find(a => a.account.id === pin.id)
-    const best = hit || eligible.sort((a, b) => a.tier - b.tier || a.slot - b.slot || a.account.busy - b.account.busy
-      || b.left - a.left || a.account.lastUsed - b.account.lastUsed || a.account.id.localeCompare(b.account.id))[0]
+    let best: T | undefined
+    let bestTier = 0
+    let bestSlot = 0
+    let bestLeft = 0
+    let diffTier = false
+    let diffSlot = false
+    for (const a of accounts) {
+      if (a.provider !== provider || a.blockedUntil > now) continue
+      const rem = remainingWithFamily(a, now, model, family)
+      if (rem.left <= 0) continue
+      const tier = !fresh
+        ? 0
+        : automated
+          ? Number(rem.left > this.reserve)
+          : Number((rem.left <= this.reserve ? rem.left : this.effective(a, model, now, rem.left, family)) <= this.reserve)
+      const slot = Number.isFinite(rem.deadline) ? Math.floor((rem.deadline - now) / bucket) : Number.MAX_SAFE_INTEGER
+      if (!best) {
+        best = a
+        bestTier = tier
+        bestSlot = slot
+        bestLeft = rem.left
+        continue
+      }
+      if (tier !== bestTier) diffTier = true
+      if (slot !== bestSlot) diffSlot = true
+      const cmp = tier - bestTier || slot - bestSlot || a.busy - best.busy
+        || bestLeft - rem.left || a.lastUsed - best.lastUsed || a.id.localeCompare(best.id)
+      if (cmp < 0) {
+        best = a
+        bestTier = tier
+        bestSlot = slot
+        bestLeft = rem.left
+      }
+    }
     if (!best) return
-    if (!hit) {
-      const rule = eligible.some(a => a.tier !== best.tier) ? "reserve" : eligible.some(a => a.slot !== best.slot) ? "deadline" : "balance"
-      this.log?.(JSON.stringify({ event: "route", provider, rule, caller: opts.caller?.kind ?? "interactive", source: opts.caller?.source, fresh: !!opts.fresh }))
+    if (this.log) {
+      const rule = diffTier ? "reserve" : diffSlot ? "deadline" : "balance"
+      this.log(JSON.stringify({ event: "route", provider, rule, caller: opts.caller?.kind ?? "interactive", source: opts.caller?.source, fresh }))
     }
-    const account = best.account
-    account.lastUsed = now
-    if (key) {
-      this.pins.delete(key)
-      if (this.pins.size >= 4096) this.pins.delete(this.pins.keys().next().value!)
-      this.pins.set(key, { id: account.id, expires: now + affinityTtl })
-    }
-    return account
+    best.lastUsed = now
+    if (key) this.refreshPin(key, best.id, now)
+    if (opts.place) this.placeWithFamily(best, now, model, family)
+    return best
   }
 }
 

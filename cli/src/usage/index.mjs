@@ -112,16 +112,15 @@ async function collectWith({ home, data, now = Date.now() }, onDb) {
     function discardCopy({ source, session, key, kind }) {
       if (kind === "model") removeCopy.run(hash(source, sessionHash(source, session), "call", key))
     }
-    const fileCursors = new Map()
-    for (const row of db.prepare("SELECT id, cursor FROM files").all()) fileCursors.set(row.id, row.cursor)
+    const getCursor = db.prepare("SELECT cursor FROM files WHERE id = ?")
     const putCursor = db.prepare("INSERT OR REPLACE INTO files (id, cursor, mtime) VALUES (?, ?, ?)")
     for (const source of SOURCES) {
       for (const path of walk(source.root(home, data), source.match, source.depth)) {
         const stat = statSync(path, { throwIfNoEntry: false })
         if (!stat) continue
         const id = hash("file", path)
-        const raw = fileCursors.get(id)
-        const cursor = raw && JSON.parse(raw)
+        const row = getCursor.get(id)
+        const cursor = row && JSON.parse(row.cursor)
         const codex = source.parse === codexLine
         const transcript = source.parse !== proxyLine
         const resume = !transcript || cursor?.parserVersion === TRANSCRIPT_CURSOR_VERSION ? cursor : undefined
@@ -145,7 +144,7 @@ async function collectWith({ home, data, now = Date.now() }, onDb) {
           if (legacy && (copied || (codex && (o.type === "session_meta" || o.type === "turn_context"))))
             source.parse(o, legacy, discardCopy)
           if (!copied) source.parse(o, ctx, emit)
-        })
+        }, { skipMissing: true })
         if (!next) continue
         for (const [sid, record] of sessions) {
           batch.push({ ...record, id: sid, session: sid })
@@ -153,9 +152,7 @@ async function collectWith({ home, data, now = Date.now() }, onDb) {
         }
         sessions.clear()
         if (transcript) next.parserVersion = TRANSCRIPT_CURSOR_VERSION
-        const serialized = JSON.stringify(next)
-        putCursor.run(id, serialized, stat.mtimeMs)
-        fileCursors.set(id, serialized)
+        putCursor.run(id, JSON.stringify(next), stat.mtimeMs)
         stats.files++
         if (stats.files % 100 === 0) {
           flush()

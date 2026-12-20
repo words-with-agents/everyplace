@@ -31,7 +31,7 @@ export interface Pairing { source?: symbol, label: string | null, steps: Pairing
 
 export interface Reconnect { machine: string, at: number, cause: string }
 
-const machines = ref<MachineView[]>([])
+const machines = shallowRef<MachineView[]>([])
 const selectedId = ref<string | null>(null)
 const pairing = ref<Pairing | null>(null)
 const offer = ref<{ link: string, label: string | null } | null>(null)
@@ -216,7 +216,7 @@ const STALE_MS = 60_000
 /** The selected machine's agent sessions, listed again whenever the machine says the list changed. */
 export function useLinkSessionList() {
   const link = useLinkMachines()
-  const sessions = ref<SessionItem[]>([])
+  const sessions = shallowRef<SessionItem[]>([])
   const cachedAt = ref<number | null>(null)
   const loading = ref(false)
   const error = ref<LinkFailure | null>(null)

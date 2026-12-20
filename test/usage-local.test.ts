@@ -4,9 +4,9 @@ import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { test, type TestContext } from "node:test"
 // @ts-expect-error plain JavaScript package
-import { activitySessions, collect, recent, sharedSummary, summary } from "../cli/src/usage/index.mjs"
+import { activitySessions, collect, localUsage, recent, sharedSummary, summary } from "../cli/src/usage/index.mjs"
 // @ts-expect-error plain JavaScript package
-import { label } from "../cli/src/usage/parse.mjs"
+import { codexLine, label } from "../cli/src/usage/parse.mjs"
 
 const NOW = Date.now()
 const at = (ms: number) => new Date(NOW - 60_000 + ms).toISOString()
@@ -237,6 +237,24 @@ test("failed writes leave the cursor in place and idle polls don't write", async
   assert.equal(row(summary(data), "mcp", "publish", "drop").calls, 2)
 })
 
+test("skill sampling keeps session context across pages with tied timestamps", async t => {
+  const { home, data, write } = setup(t)
+  const calls = Array.from({ length: 154 }, (_, i) => {
+    const base = { v: 1, ts: NOW - 1000, session: i ? `session-${i}` : undefined }
+    return [
+      { ...base, id: `before-${i}`, kind: "tool", name: `read-${i}` },
+      { ...base, id: `skill-${i}`, kind: "skill", name: "review" },
+      { ...base, id: `after-${i}`, kind: "tool", name: `edit-${i}` },
+    ]
+  })
+  write(join(data, "usage", "inbox", "calls.jsonl"), jsonl(calls.flat()))
+  const page = await localUsage({ home, data }, { sampleSkills: true, page: 2 })
+  assert.equal(page.nextPage, null)
+  assert.equal(page.samples.length, 2)
+  assert.deepEqual([page.samples[0].previous, page.samples[0].next], ["read-3", "edit-3"])
+  assert.deepEqual([page.samples[1].previous, page.samples[1].next], [null, null])
+})
+
 test("a proxy can report a native call without doubling the session or the tool", async (t) => {
   const { home, data, write } = setup(t)
   write(join(home, ".claude", "projects", "p", "s.jsonl"), jsonl(claudeSession))
@@ -250,6 +268,48 @@ test("a proxy can report a native call without doubling the session or the tool"
   assert.equal(rows.filter((r: any) => r.kind === "session").length, 1)
   assert.equal(row(rows, "mcp", "create_issue", "github").calls, 1)
   assert.equal(row(rows, "mcp", "create_issue", "github").durationMs, 1800)
+})
+
+test("Codex distinguishes shell redirection and whitespace from Windows path components", () => {
+  const cmd = [
+    "cat <skills/review/SKILL.md",
+    "cat C:\\tools\\nskills\\extra\\SKILL.md C:\\tools\\tskills\\other\\SKILL.md C:\\tools\\rskills\\more\\SKILL.md",
+    "cat skills/folder/SKILL.md\\notes",
+    "cat\tskills/check/SKILL.md",
+    "skills/run/SKILL.md",
+  ].join("\n")
+  for (const payload of [
+    { type: "function_call", arguments: JSON.stringify({ cmd }) },
+    { type: "custom_tool_call", input: cmd },
+    { type: "local_shell_call", action: { command: ["sh", "-c", cmd] } },
+  ]) {
+    const skills: string[] = []
+    codexLine({ type: "response_item", timestamp: at(0), payload: { ...payload, call_id: "call", name: "shell" } }, { session: "s" }, (row: { kind: string, name: string }) => {
+      if (row.kind === "skill") skills.push(row.name)
+    })
+    assert.deepEqual(skills, ["review", "check", "run"])
+  }
+})
+
+test("Codex counts each distinct skill file in a command once, even after archiving", async t => {
+  const { home, data, write } = setup(t)
+  const cmd = [
+    "cat C:\\tools\\skills\\review\\SKILL.md",
+    "skills/deploy/SKILL.md skills/deploy/SKILL.md",
+    "skills/check/SKILL.md myskills/extra/SKILL.md skills/backup/SKILL.md.bak",
+  ].join(" ")
+  const contents = jsonl([
+    codexSession[0]!,
+    { timestamp: at(0), type: "response_item", payload: { type: "function_call", call_id: "call_shell", name: "shell", arguments: JSON.stringify({ cmd }) } },
+    codexSession[2]!,
+  ])
+  for (const folder of ["sessions", "archived_sessions"]) {
+    write(join(home, ".codex", folder, "rollout-skills.jsonl"), contents)
+    const { samples } = await localUsage({ home, data }, { sampleSkills: true })
+    assert.deepEqual(samples.map((s: any) => s.assessment), ["read-failed", "read-failed", "read-failed"])
+    const skills = summary(data).filter((r: any) => r.kind === "skill")
+    assert.deepEqual(skills.map((r: any) => [r.name, r.calls]), [["check", 1], ["deploy", 1], ["review", 1]])
+  }
 })
 
 test("Codex item_completed corrects an earlier generic call even after archiving the rollout", async (t) => {

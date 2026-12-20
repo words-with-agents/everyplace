@@ -35,7 +35,7 @@ function connectedTo(current: vue.Ref<Machine>, answer: Answer) {
   const { code } = transformSync(source, { loader: "ts", format: "cjs" })
   const module = { exports: {} as { useConnectedApps: (machine: () => Machine) => ConnectedApps } }
   const load = (name: string) => name === "../utils/connected-apps" ? connectedApps : name === "../utils/link-status" ? linkStatus : name === "@vueuse/core" ? { useIntervalFn() {} } : {}
-  new Function("require", "module", "ref", "computed", "watch", "useLinkMachines", code)(load, module, vue.ref, vue.computed, vue.watch, () => ({ request }))
+  new Function("require", "module", "ref", "shallowRef", "computed", "watch", "useLinkMachines", code)(load, module, vue.ref, vue.shallowRef, vue.computed, vue.watch, () => ({ request }))
   const scope = vue.effectScope()
   const apps = scope.run(() => module.exports.useConnectedApps(() => current.value))!
   return { apps, asked, scope }

@@ -143,6 +143,45 @@ export function mergeUsage(rows: UsageRow[], options: MergeOptions): MergedUsage
   }
 }
 
+export interface MachineTotals {
+  sessions: number
+  costUsd: number
+  totalTokens: number
+}
+
+export function mergeUsageByMachine(rows: UsageRow[], options: Omit<MergeOptions, "machineId">): Map<string, MachineTotals> {
+  const inWindow = new Set(windowDays(options.range, options.now ?? Date.now()))
+  const hidden = new Set(options.hidden ?? [])
+  const priceCache = new Map<string, ModelPrice | null>()
+  const totals = new Map<string, MachineTotals>()
+
+  for (const row of rows) {
+    if (!inWindow.has(row.day)) continue
+    const provider = row.kind === "session" ? row.name : row.source
+    if ((provider !== "claude" && provider !== "codex") || hidden.has(provider)) continue
+    if (row.kind !== "session" && (row.kind !== "model" || !row.tokens)) continue
+    let entry = totals.get(row.machineId)
+    if (!entry) {
+      entry = { sessions: 0, costUsd: 0, totalTokens: 0 }
+      totals.set(row.machineId, entry)
+    }
+    if (row.kind === "session") {
+      entry.sessions += row.calls
+      continue
+    }
+    let price = priceCache.get(row.name)
+    if (price === undefined) {
+      price = priceFor(row.name, options.prices)
+      priceCache.set(row.name, price)
+    }
+    const cost = price ? tokenCost(row.tokens!, price) : null
+    entry.totalTokens += processedTokens(row.tokens!)
+    if (cost) entry.costUsd += cost.input + cost.cacheRead + cost.cacheWrite + cost.output
+  }
+
+  return totals
+}
+
 const SUFFIXES = ["K", "M", "B", "T"]
 const trim = (value: number) => (Math.abs(value) >= 100 ? Math.round(value) : Math.round(value * 10) / 10).toString()
 

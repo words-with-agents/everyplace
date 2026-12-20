@@ -88,3 +88,29 @@ test("the account command writes a private file, validates the date and clears w
   assert.equal(subscriptionEnds(dir, Date.now()).size, 0)
   log.mock.restore()
 })
+
+test("cached subscriptions.json reflects immediate in-place edits, same-size edits, chmod, and removal", async t => {
+  const dir = pool(t)
+  const file = join(dir, "subscriptions.json")
+  const now = Date.now()
+  const endA = now + 2 * day
+  const endB = now + 4 * day
+  writeFileSync(file, JSON.stringify({ "claude:a": { endsAt: endA } }), { mode: 0o600 })
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(subscriptionEnds(dir, now).get("claude:a"), endA)
+  // Same-size in-place edit after the file has aged past the racy window.
+  writeFileSync(file, JSON.stringify({ "claude:b": { endsAt: endB } }), { mode: 0o600 })
+  assert.equal(subscriptionEnds(dir, now).get("claude:a"), undefined)
+  assert.equal(subscriptionEnds(dir, now).get("claude:b"), endB)
+  // Immediate second in-place edit within the racy window.
+  writeFileSync(file, JSON.stringify({ "claude:a": { endsAt: endB } }), { mode: 0o600 })
+  assert.equal(subscriptionEnds(dir, now).get("claude:a"), endB)
+  assert.equal(subscriptionEnds(dir, now).get("claude:b"), undefined)
+  // Loose permissions invalidate immediately, then removal clears cache.
+  chmodSync(file, 0o644)
+  assert.equal(subscriptionEnds(dir, now).size, 0)
+  chmodSync(file, 0o600)
+  assert.equal(subscriptionEnds(dir, now).get("claude:a"), endB)
+  rmSync(file)
+  assert.equal(subscriptionEnds(dir, now).size, 0)
+})

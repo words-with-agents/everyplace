@@ -2,6 +2,7 @@ import { globSync } from "node:fs"
 import tailwindcss from "@tailwindcss/vite"
 import evlog from "evlog/nitro/v3"
 import { env } from "vite-hub/env"
+import { SHARED_ICONS } from "./shared/icons.ts"
 import { LINK_EMBED_ORIGINS } from "./shared/link-embed.ts"
 import { HOSTED_ORIGIN, NON_BROWSER_WRITE_ROUTES } from "./shared/origin.ts"
 import { viewPath, workspaceViews } from "./shared/workspace-routes.ts"
@@ -29,7 +30,7 @@ export default defineNuxtConfig({
   },
   experimental: { emitRouteChunkError: "manual", checkOutdatedBuildInterval: 300_000 },
   colorMode: { classSuffix: "" },
-  icon: { serverBundle: { collections: ["lucide", "simple-icons", "mingcute"] } },
+  icon: { serverBundle: false, clientBundle: { scan: true, icons: [...SHARED_ICONS] } },
   vite: { plugins: [tailwindcss()] },
   hooks: {
     // Keep Nuxt from fetching the editor and every other lazy chunk on idle.

@@ -1,5 +1,5 @@
 // Bundle these imports once for the standalone CLI.
-export { defineSkill } from "vite-hub/skills"
+export { validatePrivateSkill, validateSkillFiles, validateSkillFolder } from "../../shared/skill-folder.ts"
 export { searchSkills } from "../../shared/skill-search.ts"
 export { ClaudeFallback, ClaudeFallbackState, DeviceFallbackEdit, fallbackReport } from "../../shared/teleproxy.ts"
 export { AGENT_SETTINGS } from "../../shared/item-rules.ts"

@@ -19,7 +19,12 @@ const fileIn = data => join(data, "teleproxy-history.sqlite")
 
 export function openHistory(data, { create = true } = {}) {
   const path = fileIn(data)
-  if (!create) return existsSync(path) ? new DatabaseSync(path, { readOnly: true }) : null
+  if (!create) {
+    if (!existsSync(path)) return null
+    const db = new DatabaseSync(path, { readOnly: true })
+    db.exec("PRAGMA busy_timeout = 5000;")
+    return db
+  }
   const db = openLocalStore(path)
   db.exec(`
     -- One maintenance marker per task. Hourly snapshots last 90 days, daily summaries two years.
@@ -38,6 +43,7 @@ export function openHistory(data, { create = true } = {}) {
       plan TEXT, credits INTEGER, credit_kind TEXT,
       PRIMARY KEY (account_id, day)
     ) WITHOUT ROWID;
+    CREATE INDEX IF NOT EXISTS daily_day ON daily (day, account_id);
     CREATE TABLE IF NOT EXISTS events (
       id INTEGER PRIMARY KEY, at INTEGER NOT NULL, account_id TEXT NOT NULL, kind TEXT NOT NULL, window TEXT,
       delta REAL, credit_kind TEXT, expires_at INTEGER, source TEXT NOT NULL
