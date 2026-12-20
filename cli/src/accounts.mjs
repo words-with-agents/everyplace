@@ -49,8 +49,9 @@ export function readSelection(pool) {
 }
 
 /** Keeps the launchers' file the same as the pick Everyplace holds. A computer that never made a pick gets no file. */
-export function saveSelection(pool, selection) {
+export async function saveSelection(pool, selection) {
   if (!is(AccountSelection, selection)) return
+  if (selection.claude) (await import("./teleproxy-commands.mjs")).ensureClaudeLauncher(pool)
   const text = JSON.stringify(selection)
   const file = selectionFile(pool)
   const current = existsSync(file) ? readFileSync(file, "utf8") : undefined
@@ -74,10 +75,10 @@ function defaultCodexLogin(shadow, env) {
   return result.status ?? 1
 }
 
-const USAGE = "Use everyplace accounts, everyplace accounts use <claude|codex> <name|auto>, everyplace accounts login codex <name>, everyplace accounts logout codex <name>, or everyplace accounts codex --launcher."
+const USAGE = "Use everyplace accounts, everyplace accounts use <claude|codex> <name|auto>, everyplace accounts login|logout <claude|codex> <name>, or everyplace accounts codex --launcher."
 
 /** Manages per-computer account picks and manual Codex shadow-home accounts. */
-export async function accounts(argv, { pool, config, post, log, home = homedir(), env = process.env, codexLogin = defaultCodexLogin }) {
+export async function accounts(argv, { pool, config, post, log, runPool, refresh, home = homedir(), env = process.env, codexLogin = defaultCodexLogin }) {
   const claudeSignedIn = poolAccounts(pool) ?? []
   const codexSignedIn = codexPoolAccounts(pool) ?? []
   const current = readSelection(pool)
@@ -89,6 +90,10 @@ export async function accounts(argv, { pool, config, post, log, home = homedir()
     return 0
   }
   const [action, provider, choice] = argv
+  if (argv.length === 3 && provider === "claude" && (action === "login" || action === "logout")) {
+    if (!is(accountAlias, choice)) throw new Error("Use an account name such as max-1.")
+    return runPool([action, "claude", choice], pool)
+  }
   if (action === "codex" && provider === "--launcher" && argv.length === 2) {
     log(installCodexLauncher(pool))
     return 0
@@ -133,8 +138,18 @@ export async function accounts(argv, { pool, config, post, log, home = homedir()
   const { [provider]: _, ...others } = current
   const next = choice === "auto" ? others : { ...others, [provider]: choice }
   // The server keeps the pick, so the Everyplace page and this terminal show the same account.
-  if (config) await post(config.server, "/api/device/account-selection", next, config.token, "error", AbortSignal.timeout(10_000))
-  saveSelection(pool, next)
+  if (config) {
+    const select = () => post(config.server, "/api/device/account-selection", next, config.token, "error", AbortSignal.timeout(10_000))
+    try {
+      await select()
+    } catch (error) {
+      // Without a watcher the server may still have the pool from before login.
+      if (choice === "auto" || error.status !== 422) throw error
+      await refresh()
+      await select()
+    }
+  }
+  await saveSelection(pool, next)
   log(choice === "auto"
     ? (provider === "claude" ? "Claude rotates on this computer again." : "Codex uses default routing on this computer again.")
     : `${label} uses ${choice} on new sessions.`)

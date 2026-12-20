@@ -2,7 +2,7 @@ import { chmodSync, lstatSync, readdirSync, readFileSync, statSync } from "node:
 import { lstat, readdir, stat } from "node:fs/promises"
 import { join } from "node:path"
 import { DatabaseSync, type StatementSync } from "node:sqlite"
-import { claudeModels, fallbackRules } from "./claude-fallback.ts"
+import { claudeModels, fallbackRules, type ClaudeModel } from "./claude-fallback.ts"
 import { hash } from "./claude-launch.mjs"
 import { claudeProfiles, type ClaudeProfile } from "./claude.ts"
 import { backAt, modelFamily, remaining, type Router } from "./routing.ts"
@@ -376,6 +376,21 @@ export function claudeIdle(dir: string, registration: string, since: number) {
   return !store.idleStmt.get(registration, since, registration, Date.now())
 }
 
+// Active account and model cooldowns by registration, for status reports. Never creates the store.
+export function claudeCooldowns(dir: string, now = Date.now()) {
+  const active = new Map<string, { retriesAt?: number, modelCooldowns?: Record<string, number> }>()
+  if (!lstatSync(join(dir, "claude-rotation.db"), { throwIfNoEntry: false })) return active
+  const { db } = openStore(dir)
+  const entry = (profile: string) => active.get(profile) ?? active.set(profile, {}).get(profile)!
+  const accounts = db.prepare("SELECT profile, cooldown FROM cooldowns WHERE cooldown > ?").all(now)
+  for (const { profile, cooldown } of accounts as Array<{ profile: string, cooldown: number }>)
+    entry(profile).retriesAt = cooldown
+  const models = db.prepare("SELECT profile, model, cooldown FROM model_cooldowns WHERE cooldown > ?").all(now)
+  for (const { profile, model, cooldown } of models as Array<{ profile: string, model: string, cooldown: number }>)
+    (entry(profile).modelCooldowns ??= {})[model] = cooldown
+  return active
+}
+
 function cooldownModel(model?: string) {
   const family = modelFamily(model)
   return family && /^[a-z0-9]{1,32}$/.test(family) ? family : undefined
@@ -418,13 +433,51 @@ function validateInput(input: ClaudeSelection) {
   }
 }
 
+const alternativeOrder: ClaudeModel[] = ["opus", "sonnet", "haiku", "fable"]
+const modelLabels: Record<ClaudeModel, string> = {
+  fable: "Fable",
+  opus: "Opus",
+  sonnet: "Sonnet",
+  haiku: "Haiku",
+}
+
+function alternativeHint(alternatives: string[]) {
+  if (!alternatives.length) return ""
+  const list = alternatives.length === 1
+    ? alternatives[0]
+    : alternatives.length === 2
+      ? `${alternatives[0]} and ${alternatives[1]}`
+      : `${alternatives.slice(0, -1).join(", ")}, and ${alternatives.at(-1)}`
+  return ` ${list} still ${alternatives.length === 1 ? "has" : "have"} quota — switch models to continue.`
+}
+
 // The launcher prints this as is, so it says why no Claude account can take the launch and when the first one is back.
-function noCapacity(candidates: Array<{ blockedUntil: number } & Parameters<typeof remaining>[0]>, model: string, now: number) {
+function noCapacity(
+  candidates: Array<{ blockedUntil: number } & Parameters<typeof remaining>[0]>,
+  model: string,
+  now: number,
+  alternatives: string[] = [],
+) {
   if (!candidates.length) return "No Claude account is registered. Run `everyplace teleproxy login claude <name>` to add one."
   const back = Math.min(...candidates.map(c => Math.max(c.blockedUntil, remaining(c, now, model).refill)))
   const only = candidates.length === 1
   const wait = `${only ? "The only Claude account is" : `All ${candidates.length} Claude accounts are`} out of quota${model ? ` for ${model}` : ""} or cooling down.`
-  return wait + (back > now && Number.isFinite(back) ? ` ${only ? "It is" : "The first one is"} back ${backAt(back, now)}.` : "")
+  const when = back > now && Number.isFinite(back) ? ` ${only ? "It is" : "The first one is"} back ${backAt(back, now)}.` : ""
+  return wait + when + alternativeHint(alternatives)
+}
+
+function sessionLimitedMessage(
+  candidates: Array<{ blockedUntil: number } & Parameters<typeof remaining>[0]>,
+  model: string,
+  now: number,
+  alternatives: string[] = [],
+) {
+  const back = Math.min(...candidates.map(c => Math.max(c.blockedUntil, remaining(c, now, model).refill)))
+  const wait = model
+    ? `This session's Claude account is out of quota for ${model} or cooling down.`
+    : "This session's Claude account has no available quota."
+  const when = back > now && Number.isFinite(back) ? ` It is back ${backAt(back, now)}.` : " Resume after the reset."
+  return wait + when + alternativeHint(alternatives)
 }
 
 // A session that another program wrote into an account's transcripts, such as a fork made by an Agent SDK client, has no owner yet.
@@ -525,9 +578,24 @@ function planSelection(
   }
   const model = fallbackModel ?? requested
   const choose = (list: typeof candidates) => router.choose(list, "claude", model, undefined, now)
-  const preferred = choose(owner ? candidates.filter(p => p.registration === (active ?? owner)) : candidates)
+  const ownerCandidates = owner ? candidates.filter(p => p.registration === (active ?? owner)) : candidates
+  const preferred = choose(ownerCandidates)
   const selected = preferred ?? (resume && input.handoff ? choose(candidates) : undefined)
-  if (!selected) return { done: owner ? { error: "session_limited" } : { error: "no_capacity", message: noCapacity(candidates, model, now) } }
+  if (!selected) {
+    const scope = owner && !input.handoff ? ownerCandidates : candidates
+    const family = cooldownModel(model)
+    const scopeRegs = new Set(scope.map(p => p.registration))
+    const alternatives = family
+      ? alternativeOrder
+          .filter(alt => alt !== family && candidatesFor(claudeModels[alt]).some(p => scopeRegs.has(p.registration) && available(p, claudeModels[alt])))
+          .map(alt => modelLabels[alt])
+      : []
+    if (!owner) return { done: { error: "no_capacity", message: noCapacity(candidates, model, now, alternatives) } }
+    const message = input.handoff
+      ? noCapacity(candidates, model, now, alternatives)
+      : sessionLimitedMessage(ownerCandidates, model, now, alternatives)
+    return { done: { error: "session_limited", message } }
+  }
   const needsTranscript = Boolean(session && source && (!preferred || active || (fallbackModel && input.handoff)))
   return { fallbackModel, needsTranscript, sourceHome: source?.home, session: session || undefined, selected, limited: !preferred, probe: Boolean(probe) }
 }

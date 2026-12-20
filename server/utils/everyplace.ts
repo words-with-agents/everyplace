@@ -675,8 +675,22 @@ export async function setPrimary(db: Db, userId: string, workspaceId: string, ma
   return updated
 }
 
+/** A fixed account must be one the computer reported signed in, so a pick never points at credentials it lacks. */
+function checkReported(setup: Machine["setup"] | undefined, selection: InferOutput<typeof AccountSelection>) {
+  if (selection.claude && !setup?.claudeAccounts?.includes(selection.claude))
+    throw new HTTPError({ status: 422, message: `No Claude account named ${selection.claude} is signed in on this computer.` })
+  if (selection.codex && !setup?.codexAccounts?.includes(selection.codex))
+    throw new HTTPError({ status: 422, message: `No Codex account named ${selection.codex} is signed in on this computer.` })
+}
+
 export async function updateMachine(db: Db, userId: string, workspaceId: string, machineId: string, edit: InferOutput<typeof MachineBody> | Pick<Machine, "icon">, owned = false) {
   if (!owned) await ownWorkspace(db, userId, workspaceId)
+  if ("accountSelection" in edit) {
+    const [machine] = await db.select({ setup: everyplaceMachines.setup }).from(everyplaceMachines)
+      .where(and(eq(everyplaceMachines.id, machineId), eq(everyplaceMachines.workspaceId, workspaceId)))
+    if (!machine) throw new HTTPError({ status: 404, message: "No computer with that id." })
+    checkReported(machine.setup, edit.accountSelection)
+  }
   const [updated] = await db.update(everyplaceMachines).set(edit)
     .where(and(eq(everyplaceMachines.id, machineId), eq(everyplaceMachines.workspaceId, workspaceId)))
     .returning({ id: everyplaceMachines.id })
@@ -687,6 +701,8 @@ export async function updateMachine(db: Db, userId: string, workspaceId: string,
 /** A computer reports a pick made in its own terminal. The server keeps it, so the UI and the terminal agree. */
 export async function setAccountSelection(db: Db, machine: DeviceMachine, accountSelection: InferOutput<typeof AccountSelection>) {
   if (machine.skillsOnly) throw new HTTPError({ status: 403, message: "This computer syncs skills only." })
+  const [row] = await db.select({ setup: everyplaceMachines.setup }).from(everyplaceMachines).where(eq(everyplaceMachines.id, machine.id))
+  checkReported(row?.setup, accountSelection)
   await db.update(everyplaceMachines).set({ accountSelection }).where(eq(everyplaceMachines.id, machine.id))
   return { accountSelection }
 }
