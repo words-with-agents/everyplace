@@ -442,10 +442,10 @@ describe("cut off upstream responses", () => {
     const delta = { type: "response.output_text.delta", delta: "Hel" }
     const source = () => readResponsesStream(wire([delta]))
     const errors: unknown[] = []
-    const relay = translateStream("responses", "responses", source(), {
+    const truncatedRelay = translateStream("responses", "responses", source(), {
       onSourceError(error) { errors.push(error) },
     })
-    await assert.rejects(Array.fromAsync(relay), error => error instanceof TruncatedStreamError && error === errors[0])
+    await assert.rejects(Array.fromAsync(truncatedRelay), error => error instanceof TruncatedStreamError && error === errors[0])
     assert.equal(errors.length, 1)
 
     const recovered = translateStream("responses", "responses", source(), {
