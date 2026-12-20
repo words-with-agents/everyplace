@@ -7,6 +7,7 @@ import { workflowWindow } from "../../cli/src/usage/workflow-report.mjs"
 import type { Contribution, FleetFilters, LimitationBody, LimitationQuery, ProductQuery } from "./everyplace-schemas.ts"
 import { directLimitations as reports, everyplaceMachines, everyplaceWorkspaces as spaces, everyplaceLimitations, everyplaceWorkflows } from "../databases/default/everyplace.ts"
 import { batchQueries, machineFromToken, ownWorkspace, ownWorkspaceQuery, type Db } from "./everyplace.ts"
+import type { MachineKeys } from "./machine-keys.ts"
 import { checkUsageAccess, usageWindow } from "./usage.ts"
 import { saveDays, workspaceDays } from "./workflows.ts"
 
@@ -28,8 +29,8 @@ export async function fleetCounts(db: Db, id: string, query: Filters, now = Date
   return { machines: [...computers.values()], coverage, rows, praise, nextPage }
 }
 
-export async function deviceLimitations(db: Db, authorization: string | null, query: Filters, now = Date.now()) {
-  const machine = await machineFromToken(db, authorization)
+export async function deviceLimitations(db: Db, keys: MachineKeys, authorization: string | null, query: Filters, now = Date.now()) {
+  const machine = await machineFromToken(db, keys, authorization)
   if (machine.skillsOnly) throw new HTTPError({ status: 403, message: "This computer syncs skills only." })
   return fleetCounts(db, machine.workspaceId, query, now)
 }

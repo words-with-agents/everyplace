@@ -18,6 +18,7 @@ const check = (installed) => execFileSync(process.execPath, ["--input-type=modul
       assert.equal(typeof host[method], "function", id)
     }
   }
+  assert.equal(typeof api.linkSharedHome, "function")
   assert.throws(() => api.getHarness("constructor"), /Unknown harness/)
   const inspection = await api.cursor({ environment: {} }).inspect()
   assert.equal(inspection.installed, ${installed}, inspection.message)

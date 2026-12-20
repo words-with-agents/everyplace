@@ -128,6 +128,8 @@ test("restore rejects adoption-only options", async t => {
     await assert.rejects(run("restore", "tools", "example", "source:revision", ...flags), /only with bundles adopt/)
 })
 
+const ticket = machineId => ({ machineId, revision: "a".repeat(64), expires: Date.now() + 60_000, proof: "0".repeat(64) })
+
 test("watch applies and acknowledges workspace updates without waiting for or duplicating a stalled restore", { timeout: 20_000 }, async t => {
   const { home, data, env } = setup(t)
   const pending = join(data, "private/bundle-requests")
@@ -159,7 +161,8 @@ test("watch applies and acknowledges workspace updates without waiting for or du
   })
   const polls = []
   const item = { id: "workspace.sh", kind: "script", name: "workspace.sh", body: "echo workspace", source: "", version: 1, updatedAt: 0 }
-  t.mock.method(globalThis, "fetch", async (_url, { body }) => {
+  t.mock.method(globalThis, "fetch", async (url, { body }) => {
+    if (url.pathname === "/api/device/bundle-ticket") return Response.json(ticket(machineId))
     polls.push(JSON.parse(body))
     if (polls.length === 1) return Response.json({ revision: 1, items: [item] })
     if (polls.length === 2) writeFileSync(acknowledged, "")
@@ -213,7 +216,9 @@ test("watch cancels a stalled restore and leaves later requests pending when pai
     else process.env.EVERYPLACE_SSH = old
   })
   let polls = 0
-  t.mock.method(globalThis, "fetch", async () => ++polls === 1
+  t.mock.method(globalThis, "fetch", async url => url.pathname === "/api/device/bundle-ticket"
+    ? Response.json(ticket(machineId))
+    : ++polls === 1
     ? Response.json({ revision: 1 })
     : Response.json({ message: "Pairing removed" }, { status: 401 }))
   assert.equal(await main(["sync", "--watch", "--interval", "5"], { env, log() {} }), 1)
@@ -226,15 +231,15 @@ test("watch cancels a stalled restore and leaves later requests pending when pai
 })
 
 test("only an approved, still-paired computer can restore a pinned private revision over SSH", async t => {
-  const { deviceServer, testDb } = await import("./helpers.ts")
-  const { claimPairing, createPairing, createWorkspace, removeMachine } = await import("../server/utils/everyplace.ts")
+  const { deviceServer, pairComputer, testDb } = await import("./helpers.ts")
+  const { createWorkspace, removeMachine } = await import("../server/utils/everyplace.ts")
   const db = testDb()
   const { id } = await createWorkspace(db, "owner", "Personal")
   const server = await deviceServer(db)
   t.after(() => server.close())
   async function paired(workspace = id) {
     const computer = setup(t)
-    const pairing = await claimPairing(db, (await createPairing(db, "owner", workspace)).code, "Laptop")
+    const pairing = await pairComputer(db, "owner", workspace, "Laptop")
     mkdirSync(computer.data, { recursive: true })
     writeFileSync(join(computer.data, "config.json"), JSON.stringify({ ...pairing, server: server.url }))
     return { ...computer, ...pairing }
@@ -268,13 +273,13 @@ test("only an approved, still-paired computer can restore a pinned private revis
   assert.equal(statSync(join(dest.skill, "run")).mode & 0o777, 0o700)
   const other = await paired((await createWorkspace(db, "owner", "Other")).id)
   await authorize(other)
-  assert.equal(await pending(other), 2)
+  await assert.rejects(pending(other), /No computer with that id/)
   await other.run("cancel", "tools")
   assert.ok(!existsSync(join(other.data, "private/bundle-requests/tools")))
   const removed = await paired()
   await authorize(removed)
   await removeMachine(db, "owner", id, removed.machineId)
-  assert.equal(await pending(removed), 2)
+  await assert.rejects(pending(removed), /Pair it again/)
   assert.ok(!existsSync(removed.skill))
   writeFileSync(join(source.skill, "run"), "changed")
   await assert.rejects(authorize(dest), /changed/)
@@ -588,15 +593,16 @@ test("retryBundles skips unreachable hosts within a pass and applies per-request
   })
   const backoff = new Map()
   const where = paths(env)
-  await retryBundles(where, config, () => {}, new AbortController().signal, backoff)
+  const io = { log() {}, post: async () => ticket(machineId) }
+  await retryBundles(where, config, io, new AbortController().signal, backoff)
   // Second request on the same unreachable host was skipped in the same pass.
   assert.equal(readFileSync(attempts, "utf8"), "hit\n")
   assert.equal(backoff.get("alpha")?.failures, 1)
   // Next pass while alpha is backed off skips alpha; beta tries once and backs off.
-  await retryBundles(where, config, () => {}, new AbortController().signal, backoff)
+  await retryBundles(where, config, io, new AbortController().signal, backoff)
   assert.equal(readFileSync(attempts, "utf8"), "hit\nhit\n")
   assert.equal(backoff.get("beta")?.failures, 1)
   // Immediate third pass skips both because both are in backoff.
-  await retryBundles(where, config, () => {}, new AbortController().signal, backoff)
+  await retryBundles(where, config, io, new AbortController().signal, backoff)
   assert.equal(readFileSync(attempts, "utf8"), "hit\nhit\n")
 })
