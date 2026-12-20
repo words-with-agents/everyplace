@@ -4,16 +4,17 @@ import { useServerEnv } from "vite-hub/env"
 import type { OrganizationAction } from "../../shared/organizations.ts"
 import { organization, user } from "../databases/default/auth.ts"
 import { everyplaceItems, everyplaceWorkspaces, organizationTokens, skillGrants, skillTokens } from "../databases/default/everyplace.ts"
-import { type Db, batchQueries, etagMatches, sha256 } from "./everyplace.ts"
+import { type Db, batchQueries, etagMatches } from "./everyplace.ts"
+import { bearerToken, sha256 } from "./tokens.ts"
 import { isMember } from "./access.ts"
 import { skillRelease } from "./skill-library.ts"
 
 const unauthorized = () => new HTTPError({ status: 401, message: "Use a valid skill token for this profile or skill." })
 
 function bearerHash(authorization: string | null) {
-  const match = authorization?.match(/^Bearer (ep_[a-f0-9-]+)$/i)
-  if (!match) throw unauthorized()
-  return sha256(match[1]!)
+  const token = bearerToken(authorization, /^Bearer (ep_[a-f0-9-]+)$/i)
+  if (!token) throw unauthorized()
+  return sha256(token)
 }
 
 export async function organizationCliUser(db: Db, authorization: string | null, workspaceId: string | undefined, input: OrganizationAction) {

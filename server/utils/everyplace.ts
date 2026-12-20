@@ -11,6 +11,7 @@ import { readPreference, readPreferenceComputer, readPreferenceName, verifiedRea
 import type { ReadPreferenceSelection } from "../../shared/read-preference.ts"
 import { canUseTeleproxy } from "./access.ts"
 import { waitingDeliveries } from "./webhooks.ts"
+import { bearerToken, sha256 } from "./tokens.ts"
 import { computerJobs, connectionInventory, everyplaceItems, everyplaceMachines, everyplacePairings, everyplaceWorkspaces, skillExclusions } from "../databases/default/everyplace.ts"
 
 // Works on D1 and local SQLite alike: no interactive transactions, so every check-and-write is one
@@ -100,11 +101,6 @@ const notFound = () => new HTTPError({ status: 404, message: "No profile with th
 export function newId(prefix: string): string {
   const bytes = crypto.getRandomValues(new Uint8Array(12))
   return prefix + Array.from(bytes, (b) => b.toString(36).padStart(2, "0")).join("").slice(0, 20)
-}
-
-export async function sha256(value: string): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value))
-  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("")
 }
 
 /** RFC 9110 weak ETag comparison for conditional GET/HEAD (`If-None-Match`). */
@@ -734,7 +730,7 @@ const deviceMachineColumns = {
 export type DeviceMachine = Pick<typeof everyplaceMachines.$inferSelect, keyof typeof deviceMachineColumns>
 
 export function deviceTokenHash(authorization: string | null | undefined) {
-  const token = authorization?.match(/^Bearer\s+(lo_[A-Za-z0-9_-]+)$/)?.[1]
+  const token = bearerToken(authorization, /^Bearer\s+(lo_[A-Za-z0-9_-]+)$/)
   if (!token) throw new HTTPError({ status: 401, message: "Pair this computer first." })
   return sha256(token)
 }
