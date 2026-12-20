@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { test, type TestContext } from "node:test"
 // @ts-expect-error plain JavaScript package
-import { activitySessions, collect, recent, sharedSummary, summary } from "../cli/src/usage/index.mjs"
+import { activitySessions, collect, localUsage, recent, sharedSummary, summary } from "../cli/src/usage/index.mjs"
 // @ts-expect-error plain JavaScript package
 import { label } from "../cli/src/usage/parse.mjs"
 
@@ -235,6 +235,24 @@ test("failed writes leave the cursor in place and idle polls don't write", async
   db.exec("DROP TRIGGER broken")
   await collect({ home, data })
   assert.equal(row(summary(data), "mcp", "publish", "drop").calls, 2)
+})
+
+test("skill sampling keeps session context across pages with tied timestamps", async t => {
+  const { home, data, write } = setup(t)
+  const calls = Array.from({ length: 154 }, (_, i) => {
+    const base = { v: 1, ts: NOW - 1000, session: i ? `session-${i}` : undefined }
+    return [
+      { ...base, id: `before-${i}`, kind: "tool", name: `read-${i}` },
+      { ...base, id: `skill-${i}`, kind: "skill", name: "review" },
+      { ...base, id: `after-${i}`, kind: "tool", name: `edit-${i}` },
+    ]
+  })
+  write(join(data, "usage", "inbox", "calls.jsonl"), jsonl(calls.flat()))
+  const page = await localUsage({ home, data }, { sampleSkills: true, page: 2 })
+  assert.equal(page.nextPage, null)
+  assert.equal(page.samples.length, 2)
+  assert.deepEqual([page.samples[0].previous, page.samples[0].next], ["read-3", "edit-3"])
+  assert.deepEqual([page.samples[1].previous, page.samples[1].next], [null, null])
 })
 
 test("a proxy can report a native call without doubling the session or the tool", async (t) => {
