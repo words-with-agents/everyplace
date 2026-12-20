@@ -4,7 +4,8 @@ import type { InferOutput } from "valibot"
 import type { ComputerSession } from "../../shared/computer-activity.ts"
 import { computerSessions as sessions, everyplaceMachines } from "../databases/default/everyplace.ts"
 import type { ActivityBody, AnswerBody } from "./everyplace-schemas.ts"
-import { type Db, batchQueries, deviceTokenHash, ownWorkspace, ownWorkspaceQuery } from "./everyplace.ts"
+import { type Db, batchQueries, ownWorkspace, ownWorkspaceQuery } from "./everyplace.ts"
+import { machineWhere, type MachineKeys } from "./machine-keys.ts"
 
 const RETENTION = 30 * 86_400_000
 const STALE_AFTER = 120_000
@@ -107,7 +108,7 @@ export async function deviceAnswer(db: Db, machineId: string, id: string, now = 
   return { answer: row?.answer ?? null }
 }
 
-export async function deviceAnswerFromToken(db: Db, authorization: string | null | undefined, id: string, now = Date.now()) {
+export async function deviceAnswerFromToken(db: Db, keys: MachineKeys, authorization: string | null | undefined, id: string, now = Date.now()) {
   const [row] = await db.select({
     machineId: everyplaceMachines.id,
     answer: sessions.answer,
@@ -118,7 +119,7 @@ export async function deviceAnswerFromToken(db: Db, authorization: string | null
       currentEpoch,
       sql`json_extract(${sessions.details}, '$.question.expiresAt') > ${now - DELIVERY_GRACE}`,
     ))
-    .where(eq(everyplaceMachines.tokenHash, await deviceTokenHash(authorization)))
+    .where(await machineWhere(keys, authorization))
   if (!row) throw new HTTPError({ status: 401, message: "This computer was removed. Pair it again." })
   return { answer: row.answer ?? null }
 }

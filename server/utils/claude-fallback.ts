@@ -5,6 +5,7 @@ import { ClaudeFallbackState, DeviceFallbackEdit } from "../../shared/teleproxy.
 import { everyplaceMachines as machines, everyplaceWorkspaces as spaces } from "../databases/default/everyplace.ts"
 import { canUseTeleproxy } from "./access.ts"
 import { ownWorkspace, teleproxyPrimary, type Db } from "./everyplace.ts"
+import type { MachineKeys } from "./machine-keys.ts"
 
 export const ClaudeFallbackBody = v.strictObject({
   ...ClaudeFallbackState.entries,
@@ -12,8 +13,8 @@ export const ClaudeFallbackBody = v.strictObject({
 })
 export const DeviceFallbackBody = v.union([v.strictObject({}), DeviceFallbackEdit])
 
-export async function deviceClaudeFallback(db: Db, auth: string | null, users: string, input: v.InferOutput<typeof DeviceFallbackBody>) {
-  const primary = await teleproxyPrimary(db, auth, users)
+export async function deviceClaudeFallback(db: Db, keys: MachineKeys, auth: string | null, users: string, input: v.InferOutput<typeof DeviceFallbackBody>) {
+  const primary = await teleproxyPrimary(db, keys, auth, users)
   const edit = "confirm" in input ? input : undefined
   if (primary.skillsOnly || (edit && (edit.machineId !== primary.machineId || !primary.allowDeviceEdits)))
     throw new HTTPError({ status: 403, message: "Check the primary pairing and device edit permission." })

@@ -98,20 +98,20 @@ The repository includes Claude and Codex marketplace manifests and plugin source
 
 ## Pair a computer
 
-Open **Computers → Add computer**. Use Node.js 22.20 or newer. Choose **Skills only** if needed, then **Create pairing code**. Copy both commands before the dialog closes.
+Open **Computers → Add computer**. Use Node.js 22.20 or newer. Choose **Skills only** if needed, then copy both commands. Run the first one on the new computer: it prints a page to open and shows a code. Check that the page shows the same code, choose the profile and approve.
 
 **Skills only** limits the server response to assigned skills and their supporting files, starting with the first sync. It excludes MCP connections, instructions, standalone scripts and model settings even with `--project`. Review the skills themselves for sensitive content. Usage sharing and separately authorized OAuth clients have independent permissions.
 
-- Use `everyplace pair --skills-only` with a regular code or `everyplace sync --skills-only` on an existing computer. A restricted code works even if the CLI omits the flag. Future syncs and background services keep the restriction. Check the last applied mode with `everyplace status`.
+- Use `everyplace pair --skills-only`, choose **Skills only** on the approval page, or run `everyplace sync --skills-only` on an existing computer. A skills-only approval holds even if the CLI omits the flag. Future syncs and background services keep the restriction. Check the last applied mode with `everyplace status`.
 - Change the mode in **Computers → Settings → Skills only**. On the next sync Everyplace removes unchanged managed files and links for excluded items. Local edits, backups and manually configured servers remain. Previously applied agent preferences stay in place but no longer receive updates. Turning the setting off resumes the previous assignments and sends profile connection URLs again.
-- The OAuth MCP tool `list_computers` reports `skillsOnly`. With owner access, use the ViteHub CLI or Console MCP operations `everyplace.pair` with `skillsOnly: true` or `everyplace.sync-scope` with `id`, `machineId` and `skillsOnly`. Confirm the computer and the change before writing.
+- The OAuth MCP tool `list_computers` reports `skillsOnly`. With owner access, use the ViteHub CLI or Console MCP operation `everyplace.sync-scope` with `id`, `machineId` and `skillsOnly`. Confirm the computer and the change before writing.
 
-- **Tailscale** is the hosted default. Run `everyplace pair --tailscale` on a computer with trusted SSH access to the other one. Choose the computer to add by number. Both need Node.js and Tailscale. The initiating computer needs OpenSSH 8.7 or newer.
-- **Manual** pairs the computer you’re on. Run the displayed `everyplace pair --server <url>` command there. Self-hosted profiles use this method.
+- **Tailscale** is the hosted default. Run `everyplace pair --tailscale` on a computer with trusted SSH access to the other one. Choose the computer to add by number, then open the page it prints and approve that computer. The other computer gets the request over SSH on standard input (`everyplace pair --device-code-stdin`) and claims its own token. Both need Node.js and Tailscale. The initiating computer needs OpenSSH 8.7 or newer.
+- **Manual** pairs the computer you’re on. Run the displayed `everyplace pair --server <url>` command there, open the page it prints and approve it. The computer receives its own token, never a session of your account. Self-hosted profiles use this method.
 - **Take over another manager's skill links** with `everyplace sync --adopt-links-from <folder>`. Repeat it for each folder. A skill link that points into one of them is replaced with Everyplace's, and the old target is saved in `adopted-links.json` in the data folder. Regular folders and links elsewhere are left alone. `everyplace unpair` puts the old links back. Computers with `~/.gemini` also get skills in `~/.gemini/config/skills` for Antigravity, which follows the Codex setting. `everyplace status` counts the skills in each agent folder.
   For skills with required local files, pass `--sidecars-from <folder>` in the same command. Everyplace leaves Antigravity's other skill folders (`~/.gemini/antigravity-cli/skills` and `~/.gemini/skills`) untouched; same-name skills there can still take precedence.
 
-Enter the one-time code at the terminal prompt within ten minutes. Tailscale pairing sends it over SSH on standard input. Choose one watcher for the newly paired computer:
+Approve the computer within ten minutes. Choose one watcher for the newly paired computer:
 
 - **Foreground:** Run the second command (`everyplace sync --watch`).
 - **Background (Linux or macOS):** Instead of running the second command, run `everyplace service install --name <name>`. Stop an existing foreground watcher with Ctrl+C before installing, and repeat any `--adopt-links-from <folder>` options when installing. If you also need to import required local files, first run a one-time `sync` with `--sidecars-from` and `--adopt-links-from` without `--watch`.

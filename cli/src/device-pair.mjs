@@ -1,0 +1,36 @@
+import { setTimeout as sleep } from "node:timers/promises"
+
+// The client id Better Auth accepts for `everyplace pair`. shared/device-pairing.ts holds the server's copy.
+const CLIENT_ID = "everyplace-cli"
+// shared/device-pairing.ts: how long a request lasts and how often to ask, for a computer that only got the device code.
+const DEVICE_CODE_TTL_S = 600
+const DEVICE_POLL_INTERVAL_S = 3
+
+/** Asks Everyplace for a device code and shows where a person approves `computer`. */
+export async function startDevicePair({ server, post, log, computer = "this computer" }) {
+  const { device_code: deviceCode, user_code: userCode, verification_uri_complete: url, expires_in: expiresIn, interval } =
+    await post(server, "/api/auth/device/code", { client_id: CLIENT_ID })
+  const link = new URL(url)
+  if (link.origin !== new URL(server).origin) throw new Error("Everyplace sent an approval page on another site. Pairing stopped.")
+  log(`Open ${link.href} and approve ${computer}.`)
+  log(`Check that the page shows the code ${userCode.slice(0, 4)}-${userCode.slice(4)}.`)
+  return { deviceCode, expiresIn, interval }
+}
+
+/**
+ * Asks until a person approved `deviceCode` and returns the computer's token. The approval chooses the workspace; this
+ * computer never holds a user session, only the token it gets at the end.
+ */
+export async function waitForApproval({ server, deviceCode, name, skillsOnly, post, expiresIn = DEVICE_CODE_TTL_S, interval = DEVICE_POLL_INTERVAL_S, wait = sleep, now = Date.now }) {
+  const deadline = now() + expiresIn * 1000
+  while (now() < deadline) {
+    const paired = await post(server, "/api/device/pair", { deviceCode, name, skillsOnly })
+    if (!paired.pending) return paired
+    await wait(interval * 1000)
+  }
+  throw new Error("Nobody approved this computer in time. Run everyplace pair again.")
+}
+
+export async function devicePair(options) {
+  return waitForApproval({ ...options, ...await startDevicePair(options) })
+}
