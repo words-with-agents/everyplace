@@ -76,8 +76,19 @@ test("a disabled or expired token key gets 401, and revoking reaches only its ow
   assert.equal((await skillToken(db, keys, "Bearer " + skill.token)).workspaceId, profile)
 })
 
-test("tokens made before the api-key plugin keep working after the migration", async () => {
-  const { db, migrate } = seededDb("20261219140000_token_api_keys")
+test("the old worker can still revoke a token after migrations and before the switch", async () => {
+  const { db, migrate } = seededDb("20261219125430_organization_plugin")
+  await db.insert(user).values({ id: "owner", name: "owner", email: "owner@example.org", emailVerified: true })
+  const [profile] = await privateWorkspaces(db, "owner")
+  const cli = legacy()
+  await db.insert(organizationTokens).values({ id: "old", workspaceId: profile!.id, name: "CLI", tokenHash: await sha256(cli), createdAt: 1 })
+  migrate()
+  assert.deepEqual(await db.delete(organizationTokens).returning({ id: organizationTokens.id }), [{ id: "old" }])
+  await assert.rejects(organizationCliUser(db, testKeys(db), "Bearer " + cli, profile!.id, list), { status: 401 })
+})
+
+test("legacy tokens move into the plugin on first use", async () => {
+  const db = testDb()
   const keys = testKeys(db)
   const { run, profile, orgItem, personalItem, orgId } = await owner(db)
   const [cli, agent, skill] = [legacy(), legacy(), legacy()]
@@ -86,12 +97,15 @@ test("tokens made before the api-key plugin keep working after the migration", a
     { id: "ot_agent", workspaceId: orgId, name: "Bot", itemIds: [orgItem], tokenHash: await sha256(agent), createdAt: 2 },
   ])
   await db.insert(skillTokens).values({ id: "st_skill", workspaceId: profile, itemId: personalItem, tokenHash: await sha256(skill), createdAt: 3 })
-  migrate()
-  assert.deepEqual(await db.select().from(organizationTokens), [])
-  assert.deepEqual(await db.select().from(skillTokens), [])
+  // The old worker still authenticates and revokes by hash until the deployment switches over.
+  assert.equal((await db.select().from(organizationTokens)).length, 2)
+  assert.equal((await db.select().from(skillTokens)).length, 1)
+  assert.deepEqual(await db.select().from(apikey), [])
   assert.equal((await organizationCliUser(db, keys, "Bearer " + cli, profile, list)).userId, "owner")
   assert.equal((await readAgentRelease(db, keys, "Bearer " + agent, orgItem, 1)).itemId, orgItem)
   assert.equal((await skillToken(db, keys, "Bearer " + skill)).itemId, personalItem)
+  assert.deepEqual(await db.select().from(organizationTokens), [])
+  assert.deepEqual(await db.select().from(skillTokens), [])
   assert.deepEqual((await run(list) as OrganizationList).cliTokens, [{ id: "ot_cli", createdAt: 1 }])
   assert.deepEqual((await run({ action: "members", slug }) as OrganizationMembers).tokens, [{ id: "ot_agent", name: "Bot", itemIds: [orgItem] }])
 

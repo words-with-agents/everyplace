@@ -19,44 +19,42 @@ type Token = { configId: string; referenceId: string; metadata: { workspaceId?: 
 async function verifiedToken(db: Db, keys: MachineKeys, authorization: string | null): Promise<Token> {
   const token = bearerToken(authorization, EP_TOKEN)
   if (!token) throw unauthorized()
-  const { valid, key } = await keys.verifyApiKey({ body: { key: token } })
-  if (valid && key) return { configId: key.configId, referenceId: key.referenceId, metadata: (key.metadata ?? {}) as Token["metadata"] }
-  return legacyToken(db, keys, token)
+  const verify = () => keys.verifyApiKey({ body: { key: token } })
+  let result = await verify()
+  // Legacy tokens are ep_ followed by two UUIDs. Never retry a rejected plugin-issued token.
+  if (!result.valid && token.length === 75) {
+    await migrateLegacyToken(db, token)
+    result = await verify()
+  }
+  const { valid, key } = result
+  if (!valid || !key) throw unauthorized()
+  return { configId: key.configId, referenceId: key.referenceId, metadata: (key.metadata ?? {}) as Token["metadata"] }
 }
 
-// Remove with the migration that moves the rows left in `organization_tokens` and `skill_tokens` and drops both: only
-// a token minted by the release before the api-key plugin, after its migration ran, is still found here.
-async function legacyToken(db: Db, keys: MachineKeys, token: string): Promise<Token> {
+// Migrations run before the worker switches. Leave old tokens usable and revocable until the new
+// worker first sees them. The next release can migrate unused tokens and drop both legacy tables.
+async function migrateLegacyToken(db: Db, token: string) {
   const hash = await sha256(token)
-  const [organizationRows, skillRows] = await batchQueries(db, [
-    () => db.select({ workspaceId: organizationTokens.workspaceId, userId: everyplaceWorkspaces.userId, itemIds: organizationTokens.itemIds })
-      .from(organizationTokens).innerJoin(everyplaceWorkspaces, eq(everyplaceWorkspaces.id, organizationTokens.workspaceId))
-      .where(eq(organizationTokens.tokenHash, hash)),
-    () => db.select({ workspaceId: skillTokens.workspaceId, userId: everyplaceWorkspaces.userId, itemId: skillTokens.itemId })
-      .from(skillTokens).innerJoin(everyplaceWorkspaces, eq(everyplaceWorkspaces.id, skillTokens.workspaceId))
-      .where(eq(skillTokens.tokenHash, hash)),
-  ] as const)
-  const [org] = organizationRows
-  const [skill] = skillRows
-  if (org?.itemIds) return { configId: "agent", referenceId: org.workspaceId, metadata: { itemIds: org.itemIds } }
-  if (org) {
-    // The organization plugin authenticates the bearer again. Move late CLI keys before it does,
-    // selecting from the live row so a concurrent revocation cannot recreate a key.
-    const keyHash = await defaultKeyHasher(token)
-    await batchQueries(db, [
-      () => db.run(sql`INSERT INTO apikey (id, config_id, name, reference_id, prefix, key, enabled,
-          rate_limit_enabled, request_count, created_at, updated_at, metadata)
-        SELECT id, 'cli', name, ${org.userId}, 'ep_', ${keyHash}, 1, 0, 0, created_at, created_at,
-          json_object('workspaceId', workspace_id)
-        FROM organization_tokens WHERE token_hash = ${hash} AND item_ids IS NULL`),
-      () => db.delete(organizationTokens).where(eq(organizationTokens.tokenHash, hash)),
-    ])
-    const { valid, key } = await keys.verifyApiKey({ body: { key: token, configId: "cli" } })
-    if (!valid || !key) throw unauthorized()
-    return { configId: key.configId, referenceId: key.referenceId, metadata: key.metadata as Token["metadata"] }
-  }
-  if (skill) return { configId: "skill", referenceId: skill.userId, metadata: { workspaceId: skill.workspaceId, itemId: skill.itemId } }
-  throw unauthorized()
+  const keyHash = await defaultKeyHasher(token)
+  // D1 batches are atomic. Select from the live row so a racing revocation cannot recreate a key.
+  await batchQueries(db, [
+    () => db.run(sql`INSERT INTO apikey (id, config_id, name, reference_id, prefix, key, enabled,
+        rate_limit_enabled, request_count, created_at, updated_at, metadata)
+      SELECT t.id, CASE WHEN t.item_ids IS NULL THEN 'cli' ELSE 'agent' END, t.name,
+        CASE WHEN t.item_ids IS NULL THEN w.user_id ELSE t.workspace_id END,
+        'ep_', ${keyHash}, 1, 0, 0, t.created_at, t.created_at,
+        CASE WHEN t.item_ids IS NULL THEN json_object('workspaceId', t.workspace_id)
+          ELSE json_object('itemIds', json(t.item_ids)) END
+      FROM organization_tokens t JOIN loadout_workspaces w ON w.id = t.workspace_id
+      WHERE t.token_hash = ${hash}
+      UNION ALL
+      SELECT t.id, 'skill', NULL, w.user_id, 'ep_', ${keyHash}, 1, 0, 0, t.created_at, t.created_at,
+        json_object('workspaceId', t.workspace_id, 'itemId', t.item_id)
+      FROM skill_tokens t JOIN loadout_workspaces w ON w.id = t.workspace_id
+      WHERE t.token_hash = ${hash}`),
+    () => db.delete(organizationTokens).where(eq(organizationTokens.tokenHash, hash)),
+    () => db.delete(skillTokens).where(eq(skillTokens.tokenHash, hash)),
+  ])
 }
 
 /**
