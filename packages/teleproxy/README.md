@@ -18,7 +18,7 @@ The build compiles the local `ai-protocols` package first. Run `node dist/src/cl
 
 ## Run Claude Code on a subscription
 
-Use the installed Claude Code binary and Node.js 24. Choose a private directory outside projects and synced folders. Start the [native service](#run-a-native-codex-pool) with this directory, even if you have no Codex accounts. Automatic rotation uses its private control socket. A named Claude account works independently.
+Use the installed Claude Code binary and Node.js 24. Choose a private directory outside projects and synced folders. A fixed account chosen with `everyplace accounts use claude <alias>` (or in computer Settings) runs without any service; start the [native service](#run-a-native-codex-pool) with this directory only when you want automatic rotation (`auto`) across accounts. A named Claude account (`everyplace teleproxy claude <alias>`) also works independently.
 
 ```sh
 export TELEPROXY_POOL_DIR="$HOME/.local/share/everyplace/accounts"
@@ -32,7 +32,7 @@ The standalone package accepts the same commands with `teleproxy-pilot` in place
 
 Choose a different alias for each account. Use lowercase letters, digits, underscores and hyphens, starting with a letter or digit. Sign-in runs `claude auth login --claudeai` in a [separate Claude configuration directory](https://code.claude.com/docs/en/authentication#log-in-with-multiple-accounts). Claude Code owns sign-in, storage and renewal. The launcher clears inherited Anthropic, gateway and Teleproxy credentials. Keep project and managed settings free of provider overrides.
 
-For T3 Code, add one Claude provider on the primary. Run `everyplace teleproxy claude --launcher` to install or update the shared launcher, including for previously registered Claude accounts. Use the printed absolute path (`$TELEPROXY_POOL_DIR/claude/auto.mjs`) as the Claude Code executable. Leave the home override empty. The launcher needs `node` and the original `claude` on PATH. It passes through arguments and standard streams.
+For T3 Code, add one Claude provider and run `everyplace teleproxy claude --launcher` to install or update the Everyplace Claude launcher (`$TELEPROXY_POOL_DIR/claude/auto.mjs`), including for previously registered Claude accounts. Use the printed absolute path as the Claude Code executable and leave the home override empty. In fixed-account mode it launches that account directly; in Auto mode it routes through the native service. The launcher needs `node` and the original `claude` on PATH. It passes through arguments and standard streams.
 
 The accounts of a pool keep their transcripts and project memory in one folder, `~/.claude/projects`. Each account's own `projects` folder is a link to it. Sign-in creates the link. For accounts registered earlier, `everyplace teleproxy claude --launcher` moves their transcripts there and links them, also while sessions are running. A file that differs from the one already in the shared folder stays in a `projects.<id>` folder beside the link, and the command prints that folder. Agent SDK clients such as T3 Code list, read and fork sessions in `~/.claude/projects` without the launcher, and `--resume <id>` starts a session that only exists there on an available account. Plain `claude` and every pool of the same user read that folder. To keep a pool's history apart, set `TELEPROXY_CLAUDE_PROJECTS` to another absolute folder for its `login` and `claude --launcher` commands, and set the client's home override to the folder that contains it.
 

@@ -44,12 +44,17 @@ const running = computed(() => {
           :class="!online(m, now) ? 'bg-quiet' : m.revision < 0 ? 'bg-action' : 'bg-inverted'"
         />
       </span>
-      <span>{{ m.name }}</span>
-      <span
-        v-if="m.accountSelection?.claude || m.accountSelection?.codex"
-        class="truncate text-xs text-muted"
-        :title="[m.accountSelection?.claude && `Claude: ${m.accountSelection.claude}`, m.accountSelection?.codex && `Codex: ${m.accountSelection.codex}`].filter(Boolean).join(', ')"
-      >{{ [m.accountSelection?.claude, m.accountSelection?.codex].filter(Boolean).join(" · ") }}</span>
+      <span class="min-w-0 flex-1 text-left">
+        <span class="block truncate">{{ m.name }}</span>
+        <span v-if="!m.skillsOnly && (m.accountSelection?.claude || m.accountSelection?.codex)" class="mt-0.5 flex flex-wrap gap-1">
+          <UiBadge v-if="m.accountSelection?.claude" class="max-w-full" :title="`Claude · ${m.accountSelection.claude}`">
+            <span class="truncate">Claude · {{ m.accountSelection.claude }}</span>
+          </UiBadge>
+          <UiBadge v-if="m.accountSelection?.codex" class="max-w-full" :title="`Codex · ${m.accountSelection.codex}`">
+            <span class="truncate">Codex · {{ m.accountSelection.codex }}</span>
+          </UiBadge>
+        </span>
+      </span>
       <span v-if="running.has(m.id)" class="ml-auto shrink-0 text-xs text-muted" :aria-label="`${running.get(m.id)} running`">{{ running.get(m.id) }}</span>
     </button>
     <button type="button" class="everyplace-nav mt-2" @click="emit('add')">
