@@ -62,6 +62,18 @@ test("alerts fire once per account transition and ignore stale or unknown sample
   assert.deepEqual(alerts(ok, change({ session: limit(1, -1) }), now), [])
 })
 
+test("the first report after a long sleep starts a new quota baseline", () => {
+  const yesterday = now - 86_400_000
+  const previous = {
+    ...change({ checkedAt: yesterday, session: { left: 5, renews: yesterday + 3_600_000 } }),
+    updatedAt: yesterday,
+  }
+  const fresh = report(account)
+  assert.deepEqual(alerts(previous, fresh, now), [])
+  assert.equal(alerts(fresh, change({ session: limit(5) }), now)[0].title, "Quota low")
+  assert.equal(alerts(previous, change({ state: "signin" }), now)[0].title, "Sign in again")
+})
+
 test("elapsed tickets drop out while the count remains useful without expiry dates", () => {
   const [codex] = groups(report({ ...account, creditExpiries: [now - 100, now + 100] }, { ...account, id: "b" }), now)
   assert.equal(codex.tickets, 3)

@@ -85,12 +85,13 @@ function lowLimits(account, now) {
 export function alerts(previous, next, now) {
   if (previous?.status !== "ready" || next.status !== "ready" || next.server !== previous.server) return []
   const notices = []
+  const staleBaseline = reportStale(previous.updatedAt, now)
   for (const a of next.accounts) {
     const old = previous.accounts.find(row => row.provider === a.provider && row.id === a.id)
     if (!old || stale(a, now, next.updatedAt) || stale(old, previous.updatedAt)) continue
     const body = providers[a.provider].name + " · " + a.name
     if (a.state === "signin" && old.state !== "signin") notices.push({ title: "Sign in again", body })
-    if (!hasReading(a) || !hasReading(old)) continue
+    if (staleBaseline || !hasReading(a) || !hasReading(old)) continue
 
     const before = lowLimits(old, previous.updatedAt)
     const after = lowLimits(a, now)
