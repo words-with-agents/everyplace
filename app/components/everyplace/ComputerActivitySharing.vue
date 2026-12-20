@@ -30,6 +30,6 @@ const command = computed(() => syncCommand("jobs", origin, props.workspace.id, a
       This browser reads {{ machine.name }}’s sessions straight from the computer, 30 days of times, status and project names.
       Nothing about them is stored on Everyplace. Conversations stay on the computer.
     </p>
-    <ComputerLinkNote v-else :workspace="workspace" :machines="[machine]" :links="links" />
+    <ComputerLinkNote v-else :key="machine.id" :workspace="workspace" :machines="[machine]" :links="links" />
   </div>
 </template>

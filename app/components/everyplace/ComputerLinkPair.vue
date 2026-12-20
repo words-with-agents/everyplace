@@ -6,15 +6,18 @@ import type { WorkspaceDetail } from "../Workspace.vue"
 import LinkPairing from "./link/LinkPairing.vue"
 
 const props = defineProps<{ workspace: WorkspaceDetail }>()
-const { pairing } = useLinkMachines()
+const { pairing: current } = useLinkMachines()
+const source = Symbol()
+const pairing = computed(() => current.value?.source === source ? current.value : null)
 const route = useRoute()
 const traces = useLinkTraces()
 const link = ref("")
 const command = "everyplace link pair"
-const busy = computed(() => Boolean(pairing.value && !pairing.value.failure && pairing.value.steps.some(step => step.state === "waiting")))
+const busy = computed(() => Boolean(current.value && !current.value.failure && current.value.steps.some(step => step.state === "waiting")))
 
 function pair() {
-  holdPairing(link.value.trim(), performance.now())
+  if (busy.value || !link.value.trim()) return
+  holdPairing(link.value.trim(), performance.now(), false, source)
   link.value = ""
 }
 
