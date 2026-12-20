@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { ProxyAccount } from "../../../shared/teleproxy"
-import type { HistoryEvent } from "../../composables/useTeleproxyHistory"
+import type { HistoryEvent, HistoryRow } from "../../composables/useTeleproxyHistory"
 
 const props = defineProps<{ accounts: ProxyAccount[]; account?: string; primaryMachineId?: string | null; primary?: string }>()
 const days = ref<7 | 30>(7)
@@ -10,8 +10,15 @@ const format = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeri
 const day = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" })
 
 const series = computed(() => {
-  const by = new Map<string, typeof rows.value>()
-  for (const row of rows.value) by.set(row.account, [...by.get(row.account) ?? [], row])
+  const by = new Map<string, HistoryRow[]>()
+  for (const row of rows.value) {
+    let bucket = by.get(row.account)
+    if (!bucket) {
+      bucket = []
+      by.set(row.account, bucket)
+    }
+    bucket.push(row)
+  }
   const end = Date.now()
   const start = end - days.value * 86_400_000
   return Array.from(by, ([id, list]) => ({
