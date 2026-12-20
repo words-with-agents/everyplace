@@ -1,10 +1,13 @@
 import { UnsupportedFeatureError, type Payload, type TranslateOptions } from "../contract.ts"
+import { decodeBase64 } from "../fields.ts"
 import { isRecord, REDACTED_PREFIX, reportUnknown } from "./shared.ts"
 
 const IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/gif", "image/webp"])
 const PART_KEYS = new Set(["text", "thought", "thoughtSignature", "inlineData", "fileData", "functionCall", "functionResponse"])
 // Hints about how Gemini should read media; Messages has no equivalent.
 const MEDIA_HINTS = new Set(["videoMetadata", "mediaResolution", "mediaProcessing", "partMetadata"])
+const KNOWN_PART_KEYS = new Set([...PART_KEYS, ...MEDIA_HINTS])
+const FUNCTION_CALL_KEYS = new Set(["id", "name", "args"])
 const UNSUPPORTED_PARTS = ["executableCode", "codeExecutionResult", "toolCall", "toolResponse"]
 
 export interface PartContext {
@@ -24,8 +27,10 @@ export interface Thought {
 /** Validates a part and returns it as a thought, or undefined when it is not one. */
 export function readThought(part: Payload, path: string, role: "user" | "assistant", options: TranslateOptions): Thought | undefined {
   for (const key of UNSUPPORTED_PARTS) if (part[key] !== undefined) throw new UnsupportedFeatureError(`${path}.${key}`)
-  for (const key of MEDIA_HINTS) if (part[key] !== undefined) options.onDropped?.(`${path}.${key}`)
-  reportUnknown(part, new Set([...PART_KEYS, ...MEDIA_HINTS]), path, options)
+  if (options.onDropped) {
+    for (const key of MEDIA_HINTS) if (part[key] !== undefined) options.onDropped(`${path}.${key}`)
+    reportUnknown(part, KNOWN_PART_KEYS, path, options)
+  }
   if (part.thought !== true) return undefined
   if (role !== "assistant") throw new UnsupportedFeatureError(`${path}.thought`)
   return { text: typeof part.text === "string" ? part.text : "", signature: signatureOf(part) }
@@ -52,7 +57,7 @@ export function partBlocks(part: Payload, path: string, role: "user" | "assistan
     if (role !== "assistant") throw new UnsupportedFeatureError(`${path}.functionCall`)
     const call = part.functionCall
     const callPath = `${path}.functionCall`
-    reportUnknown(call, new Set(["id", "name", "args"]), callPath, context.options)
+    reportUnknown(call, FUNCTION_CALL_KEYS, callPath, context.options)
     if (typeof call.name !== "string" || !call.name) throw new UnsupportedFeatureError(`${callPath}.name`)
     if (call.args !== undefined && call.args !== null && !isRecord(call.args)) throw new UnsupportedFeatureError(`${callPath}.args`)
     blocks.push({ type: "tool_use", id: context.callId(call, callPath), name: call.name, input: call.args ?? {} })
@@ -134,10 +139,6 @@ export function mediaBlock(part: Payload, path: string): Payload {
   if (IMAGE_TYPES.has(mimeType)) return { type: "image", source: { type: "url", url: uri } }
   if (mimeType === "application/pdf") return { type: "document", source: { type: "url", url: uri } }
   throw new UnsupportedFeatureError(`${path}.fileData.mimeType`)
-}
-
-function decodeBase64(data: string): string {
-  return new TextDecoder().decode(Uint8Array.from(atob(data), (char) => char.charCodeAt(0)))
 }
 
 /**

@@ -1,9 +1,11 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
 import { UnsupportedFeatureError, type Payload } from "../src/contract.ts"
+import { writeGeminiStream } from "../src/gemini.ts"
 import {
   fromMessagesRequest, fromMessagesResponse, fromMessagesStream, toMessagesRequest, toMessagesResponse, toMessagesStream,
 } from "../src/gemini/index.ts"
+import { readMessagesStream } from "../src/messages.ts"
 import { REDACTED_PREFIX } from "../src/r2m/shared.ts"
 
 async function* from(events: Payload[]): AsyncIterable<Payload> {
@@ -527,4 +529,46 @@ it("rejects unrepresentable thought controls and inherited mapping keys", () => 
   assert.throws(() => request({ thinkingLevel: "HIGH", includeThoughts: false }), unsupported("generationConfig.thinkingConfig.includeThoughts"))
   assert.deepEqual(fromMessagesResponse({ type: "error", error: { type: "constructor", message: "x" } }).error,
     { code: 500, status: "INTERNAL", message: "x" })
+})
+
+it("resolves mixed id/nameless tool calls in order and preserves multibyte base64 documents", () => {
+  const out = toMessagesRequest({
+    contents: [
+      user({ text: "go" }),
+      model(
+        { functionCall: { id: "c1", name: "dup", args: { n: 1 } } },
+        { functionCall: { name: "dup", args: { n: 2 } } },
+        { functionCall: { id: "c2", name: "dup", args: { n: 3 } } },
+      ),
+      user(
+        // Unknown id falls back to the unanswered nameless call with matching name.
+        { functionResponse: { id: "unseen", name: "dup", response: { output: "second" } } },
+        // Response without id matches the earliest remaining unanswered call by name (c1).
+        { functionResponse: { name: "dup", response: { output: "first" } } },
+        { functionResponse: { id: "c2", name: "dup", response: { output: "third" } } },
+      ),
+    ],
+  })
+  const messages = out.messages as Payload[]
+  const callIds = (messages[1]!.content as Payload[]).map((b) => b.id)
+  assert.deepEqual((messages[2]!.content as Payload[]).map((b) => [b.tool_use_id, b.content]), [
+    [callIds[1], "second"],
+    [callIds[0], "first"],
+    [callIds[2], "third"],
+  ])
+
+  const text = "héllo 日本語 🚀 ".repeat(500)
+  const geminiReq = fromMessagesRequest({
+    messages: [{ role: "user", content: [{ type: "document", source: { type: "text", media_type: "text/plain", data: text } }] }],
+  })
+  const back = toMessagesRequest(geminiReq)
+  assert.equal((((back.messages as Payload[])[0]!.content as Payload[])[0]!.source as Payload).data, text)
+})
+
+it("stops translating batched Gemini streams at message_stop even with trailing chunk data", async () => {
+  const input = 'event: message_start\ndata: {"message":{"id":"msg_1","model":"claude-x"}}\n\nevent: message_stop\ndata: {}\n\ndata: invalid\n\n'
+  const reader = writeGeminiStream(fromMessagesStream(readMessagesStream(new Response(input).body!))).getReader()
+  const first = new TextDecoder().decode((await reader.read()).value)
+  assert.match(first, /"finishReason":"STOP"/)
+  assert.equal((await reader.read()).done, true)
 })

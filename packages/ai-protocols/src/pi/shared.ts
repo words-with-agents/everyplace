@@ -120,46 +120,112 @@ export function finalArguments(source: string): { arguments: PiJsonObject, argum
 }
 
 /**
+ * Incremental parser for streamed JSON tool arguments. Lexer state advances
+ * only over new delta bytes, and parsing runs on demand with fallback caching.
+ */
+export class PartialArguments {
+  #source = ""
+  #stack: string[] = []
+  // Last position where the text can be cut and still parse once brackets close.
+  #cut = 0
+  #inString = false
+  #escaped = false
+  #lastNonWs = 0
+  #scanned = 0
+  #dirty = false
+  #cached: PiJsonObject = {}
+  #lastCut = -1
+  #lastCutSuffix = ""
+  #lastCutValue: PiJsonObject = {}
+
+  get source(): string {
+    return this.#source
+  }
+
+  push(delta: string): void {
+    if (!delta) return
+    this.#source += delta
+    this.#dirty = true
+  }
+
+  parse(): PiJsonObject {
+    if (!this.#dirty) return this.#cached
+    this.#dirty = false
+    const source = this.#source
+    for (let index = this.#scanned; index < source.length; index++) {
+      const code = source.charCodeAt(index)
+      if (this.#inString) {
+        if (this.#escaped) this.#escaped = false
+        else if (code === 92 /* \ */) this.#escaped = true
+        else if (code === 34 /* " */) this.#inString = false
+        continue
+      }
+      if (code === 34 /* " */) {
+        this.#inString = true
+        this.#lastNonWs = 34
+      } else if (code === 123 /* { */ || code === 91 /* [ */) {
+        this.#stack.push(code === 123 ? "}" : "]")
+        this.#cut = index + 1
+        this.#lastNonWs = code
+      } else if (code === 125 /* } */ || code === 93 /* ] */) {
+        this.#stack.pop()
+        this.#cut = index + 1
+        this.#lastNonWs = code
+      } else if (code === 44 /* , */) {
+        this.#cut = index
+        this.#lastNonWs = 44
+      } else if (code > 32) {
+        this.#lastNonWs = code
+      }
+    }
+    this.#scanned = source.length
+
+    let suffix = ""
+    for (let i = this.#stack.length - 1; i >= 0; i--) suffix += this.#stack[i]!
+
+    // A trailing `,` or `:` outside a string cannot parse before closing brackets.
+    if (this.#inString || (this.#lastNonWs !== 44 && this.#lastNonWs !== 58)) {
+      // A trailing backslash would escape the closing quote, so it goes.
+      const whole = this.#inString ? (this.#escaped ? source.slice(0, -1) : source) + "\"" : source
+      try {
+        const value: unknown = JSON.parse(whole + suffix)
+        if (isRecord(value)) {
+          this.#cached = value as PiJsonObject
+          return this.#cached
+        }
+      } catch {
+        // Fall through to the last safe cut.
+      }
+    }
+
+    if (this.#cut === this.#lastCut && suffix === this.#lastCutSuffix) {
+      this.#cached = this.#lastCutValue
+      return this.#cached
+    }
+    let fallback: PiJsonObject = {}
+    try {
+      const value: unknown = JSON.parse(source.slice(0, this.#cut) + suffix)
+      if (isRecord(value)) fallback = value as PiJsonObject
+    } catch {
+      // Unparseable prefix falls back to `{}`.
+    }
+    this.#lastCut = this.#cut
+    this.#lastCutSuffix = suffix
+    this.#lastCutValue = fallback
+    this.#cached = fallback
+    return fallback
+  }
+}
+
+/**
  * Parses the arguments streamed so far. An unfinished string is closed, an
  * unfinished key or literal is cut back to the last complete member, and open
  * brackets are closed, so `{"path": "/tm` reads as `{ path: "/tm" }`.
  */
 export function partialArguments(source: string): PiJsonObject {
-  const stack: string[] = []
-  // Positions where the text can be cut and still parse once brackets close.
-  let cut = 0
-  let inString = false
-  let escaped = false
-  for (let index = 0; index < source.length; index++) {
-    const char = source[index]
-    if (inString) {
-      if (escaped) escaped = false
-      else if (char === "\\") escaped = true
-      else if (char === "\"") inString = false
-      continue
-    }
-    if (char === "\"") inString = true
-    else if (char === "{" || char === "[") {
-      stack.push(char === "{" ? "}" : "]")
-      cut = index + 1
-    } else if (char === "}" || char === "]") {
-      stack.pop()
-      cut = index + 1
-    } else if (char === ",") cut = index
-  }
-  // A trailing backslash would escape the closing quote, so it goes.
-  const whole = inString ? (escaped ? source.slice(0, -1) : source) + "\"" : source
-  let suffix = ""
-  while (stack.length) suffix += stack.pop()
-  for (const candidate of [whole + suffix, source.slice(0, cut) + suffix]) {
-    try {
-      const value: unknown = JSON.parse(candidate)
-      if (isRecord(value)) return value as PiJsonObject
-    } catch {
-      // Try the shorter cut.
-    }
-  }
-  return {}
+  const parser = new PartialArguments()
+  parser.push(source)
+  return parser.parse()
 }
 
 export function assistantMeta(model: unknown, options: TranslateOptions): { api: string, provider: string, model: string } {
