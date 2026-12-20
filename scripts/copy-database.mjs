@@ -7,7 +7,7 @@ import { constants, DatabaseSync } from "node:sqlite"
 import { readdirSync, readFileSync, writeFileSync } from "node:fs"
 
 const RENAMED = { usage: "usage_days" }
-const SKIPPED = /^(sqlite_|_cf_|d1_migrations$)/
+const migrationTables = new Set(["d1_migrations", "__drizzle_migrations", "_hub_migrations", "__vitehub_d1_migration_identities"])
 // D1 refuses statements over 100 KB, so a long row goes in with empty text and then appended pieces.
 // A piece of 15,000 characters stays under the limit even when every character takes four bytes.
 const LIMIT = 90_000
@@ -92,7 +92,7 @@ export function copyDatabase(source, schema = migrations()) {
   const triggers = names(check, "trigger")
   const plans = []
   for (const { name: from } of names(source, "table")) {
-    if (SKIPPED.test(from)) continue
+    if (/^(sqlite_|_cf_)/.test(from) || migrationTables.has(from)) continue
     const to = tableName(from, tables)
     if (plans.some(plan => plan.to === to)) throw new Error(`Two source tables map to "${to}".`)
     const wanted = new Set(columns(check, to).map(column => column.name))

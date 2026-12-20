@@ -693,7 +693,7 @@ pnpm test
 node --test test/agent-mcp.test.ts
 EVERYPLACE_LIVE=1 node --test test/import.test.ts
 pnpm typecheck
-EVERYPLACE_HOST=cloudflare VITEHUB_HOST=cloudflare pnpm build
+EVERYPLACE_D1_DATABASE_ID=00000000-0000-4000-8000-000000000001 EVERYPLACE_HOST=cloudflare VITEHUB_HOST=cloudflare pnpm build # local smoke test only
 ```
 
 `test/agent-mcp.test.ts` drives the hosted `/mcp` tools on a local database, without Executor or the live site. It covers choosing a profile, updating an owned skill folder with its current version, stale versions, read-only and other users' profiles, and a Doctor round trip with a paired computer.
@@ -720,7 +720,7 @@ Automatic production deployment is off by default. Before enabling it, reconcile
 
 If the deploy job fails, retry it within the Worker's seven-day artifact retention window. After the artifact expires, rerun all jobs to rebuild it, provided the commit is still the tip of `main`. An older run cannot deploy.
 
-Build from the pushed revision with `EVERYPLACE_HOST=cloudflare VITEHUB_HOST=cloudflare pnpm build`. Use the `everyplace` Worker and D1 database configured in `nuxt.config.ts`. Supply auth secrets and the ViteHub Console verification key through the deployment environment. Leave `VITEHUB_PUBLIC_URL` unset so the custom domain is the auth origin. Set `EVERYPLACE_BUILD_ID` to the short commit SHA for manual builds.
+Before the first production build, create the `everyplace` D1 database and set the repository Actions variable `EVERYPLACE_D1_DATABASE_ID` to its UUID. Export the same variable in your shell for manual builds. Build from the pushed revision with `EVERYPLACE_HOST=cloudflare VITEHUB_HOST=cloudflare pnpm build`. Use the `everyplace` Worker and D1 database configured in `nuxt.config.ts`. Supply auth secrets and the ViteHub Console verification key through the deployment environment. Leave `VITEHUB_PUBLIC_URL` unset so the custom domain is the auth origin. Set `EVERYPLACE_BUILD_ID` to the short commit SHA for manual builds.
 
 **Apply all pending migrations before publishing the Worker**, even when the connector is disabled. Signed-in profile reads and paired-device sync depend on the current schema. The ViteHub deploy flow applies migrations before publication. For Workers Builds or a direct Wrangler deployment, run these steps against the generated config from the revision you are publishing:
 
@@ -735,7 +735,7 @@ For each enabled social provider, register the exact HTTPS callback for the host
 
 ### Copy the data to a new database
 
-The migrations start from one baseline, so a database made by older migrations cannot be upgraded in place. Build an empty database from the current migrations and copy the rows into it:
+The migrations start from one baseline, so a database made by older migrations cannot be upgraded in place. Before the final export, block traffic to the old Worker on every route, pause scheduled jobs, queues and other writers, and let in-flight writes finish. For SQLite, stop the self-hosted app first. Keep both databases closed to application writes through verification and the traffic switch. Build an empty database from the current migrations and copy the rows into it:
 
 ```sh
 pnpm exec wrangler d1 export <old-database> --remote --output old.sql
@@ -744,7 +744,7 @@ pnpm exec wrangler d1 migrations apply everyplace --remote --config .output/serv
 pnpm exec wrangler d1 execute everyplace --remote --file copy.sql --config .output/server/wrangler.json
 ```
 
-The script also reads a SQLite file, such as a self-hosted `.data/everyplace.db`. It matches renamed tables, refuses a column the new schema lacks, and prints the rows per table after checking the copy in memory with foreign keys on. The copy turns the triggers off while it inserts, so it adds no revisions, releases or memberships. Compare its counts with `SELECT count(*)` on both databases before moving the domain.
+The script also reads a SQLite file, such as a self-hosted `.data/everyplace.db`. It matches renamed tables, refuses a column the new schema lacks, and prints the rows per table after checking the copy in memory with foreign keys on. The copy turns the triggers off while it inserts, so it adds no revisions, releases or memberships. Compare its counts with `SELECT count(*)` on both databases before moving the domain. If verification fails, keep traffic on the old deployment and resume writes there. Otherwise switch traffic, verify that requests reach the new Worker and database, then resume writes and jobs only on the new deployment.
 
 ## Self-host
 

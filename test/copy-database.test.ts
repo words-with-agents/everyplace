@@ -49,3 +49,23 @@ test("SQL exports preserve trigger examples in text and skip real triggers", () 
   `)
   assert.equal((source.prepare("SELECT name FROM user").get() as { name: string }).name, example)
 })
+
+test("copies application rows without replacing migration history", () => {
+  const schema = ["CREATE TABLE notes (id INTEGER PRIMARY KEY)"]
+  const source = parseExport(schema[0] + "; INSERT INTO notes VALUES (1)")
+  const target = new DatabaseSync(":memory:")
+  target.exec(schema[0])
+  for (const ledger of ["__drizzle_migrations", "_hub_migrations", "__vitehub_d1_migration_identities", "d1_migrations"]) {
+    source.exec(`CREATE TABLE ${ledger} (id INTEGER); INSERT INTO ${ledger} VALUES (2)`)
+    target.exec(`CREATE TABLE ${ledger} (id INTEGER); INSERT INTO ${ledger} VALUES (3)`)
+  }
+  const { sql, counts } = copyDatabase(source, schema)
+  target.exec(sql)
+  assert.deepEqual(counts, { notes: 1 })
+  assert.deepEqual(rows(target, "notes"), rows(source, "notes"))
+  for (const table of tables(target)) {
+    if (table !== "notes") assert.equal(rows(target, table)[0].id, 3)
+  }
+  source.exec("CREATE TABLE _hub_migrations_extra (id INTEGER)")
+  assert.throws(() => copyDatabase(source, schema), /No table in the new schema matches "_hub_migrations_extra"/)
+})
