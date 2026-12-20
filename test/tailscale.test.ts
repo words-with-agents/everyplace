@@ -4,7 +4,6 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test, type TestContext } from "node:test"
-import { fileURLToPath } from "node:url"
 
 const cli = new URL("../cli/bin/everyplace.mjs", import.meta.url)
 const peer = { ID: "desk", DNSName: "desk.example.ts.net.", TailscaleIPs: ["100.64.0.2"], Online: true }
@@ -42,12 +41,12 @@ function fixture(t: TestContext) {
     import { writeFileSync } from "node:fs"
     writeFileSync("args", JSON.stringify(process.argv.slice(2)))
     if (process.env.DENIED) {
-      console.error("ABCD-EFGH")
+      console.error("device-secret-1")
       process.exit(255)
     }
     process.env.EVERYPLACE_HOME = "remote"
     globalThis.fetch = async (url, init) => {
-      if (url.pathname === "/api/device/pair" && JSON.parse(init.body).code === "ABCD-EFGH")
+      if (url.pathname === "/api/device/pair" && JSON.parse(init.body).deviceCode === "device-secret-1")
         return Response.json({ token: "peer-token", workspaceName: "Personal", workspaceId: "w", machineId: "m" })
       if (url.pathname === "/api/device/sync" && init.headers.authorization === "Bearer peer-token")
         return Response.json({ revision: 1, items: [{ kind: "instruction", name: "notes.md", body: "hello" }] })
@@ -56,18 +55,27 @@ function fixture(t: TestContext) {
     process.argv = [process.execPath, "everyplace", ...process.argv.at(-1).split(" everyplace ")[1].split(" ")]
     await import(${JSON.stringify(cli.href)})
   `)
-  const run = (input: string, extra = {}, args: string[] = []) => spawnSync(process.execPath, [fileURLToPath(cli), "pair", "--tailscale", ...args], {
+  // This computer asks Everyplace for the device request; the approval page must be on the same site.
+  writeFileSync(join(cwd, "local.mjs"), `
+    globalThis.fetch = async (url) => {
+      if (url.pathname !== "/api/auth/device/code") throw new Error("unexpected request")
+      return Response.json({ device_code: "device-secret-1", user_code: "ABCD2345", verification_uri_complete: "https://everyplace.dev/device?user_code=ABCD2345", expires_in: 600, interval: 3 })
+    }
+    await import(${JSON.stringify(cli.href)})
+  `)
+  const run = (input: string, extra = {}, args: string[] = []) => spawnSync(process.execPath, ["local.mjs", "pair", "--tailscale", ...args], {
     cwd, env: { ...env, ...extra }, input, encoding: "utf8", timeout: 10_000,
   })
   return { cwd, run, env }
 }
 
-test("lists online Tailscale peers and pairs only the selected one over trusted SSH with a code on stdin", (t) => {
+test("lists online Tailscale peers, shows the approval page and pairs only the selected one over trusted SSH with the device code on stdin", (t) => {
   const { cwd, run } = fixture(t)
-  const { stdout, stderr, status } = run("2\nABCD-EFGH\n")
+  const { stdout, stderr, status } = run("2\n")
   assert.equal(status, 0, stderr)
   assert.match(stdout, /1\. MacBook Air\n +2\. desk/)
-  assert.doesNotMatch(stdout + stderr, /self|asleep|invalid|ABCD-EFGH|peer-token|100\.64/)
+  assert.match(stdout, /Open https:\/\/everyplace\.dev\/device\?user_code=ABCD2345 and approve desk\.[\s\S]*ABCD-2345/)
+  assert.doesNotMatch(stdout + stderr, /self|asleep|invalid|device-secret|peer-token|100\.64/)
   const args: string[] = JSON.parse(readFileSync(join(cwd, "args"), "utf8"))
   assert.ok(args.includes("StrictHostKeyChecking=yes") && args.includes("BatchMode=yes"))
   for (const option of ["ConnectTimeout=10", "StdinNull=no", "ForwardAgent=no", "ClearAllForwardings=yes"]) assert.ok(args.includes(option), option)
@@ -75,19 +83,19 @@ test("lists online Tailscale peers and pairs only the selected one over trusted 
   assert.ok(args.includes("-x"))
   assert.deepEqual(args.slice(args.indexOf("-S"), args.indexOf("-S") + 2), ["-S", "none"])
   assert.equal(args.at(-2), "100.64.0.2")
-  assert.match(args.at(-1)!, /^npx --yes --package=https:\/\/everyplace\.dev\/everyplace\.tgz everyplace pair /)
-  assert.doesNotMatch(args.join(" "), /ABCD-EFGH|peer-token/)
+  assert.match(args.at(-1)!, /^npx --yes --package=https:\/\/everyplace\.dev\/everyplace\.tgz everyplace pair --device-code-stdin /)
+  assert.doesNotMatch(args.join(" "), /device-secret|peer-token/)
   assert.equal(readFileSync(join(cwd, "remote/workspace/instructions/notes.md"), "utf8"), "hello")
   assert.ok(!existsSync(join(cwd, "local")))
-  assert.match(run("2\nABCD-EFGH\n").stderr, /already paired/)
+  assert.match(run("2\n").stderr, /already paired/)
 })
 
 test("cancel, unknown selection and a reassigned IP never reach SSH", (t) => {
   const { cwd, run } = fixture(t)
   assert.equal(run("\n").status, 0)
-  assert.equal(run("other-host\nABCD-EFGH\n").status, 1)
+  assert.equal(run("other-host\n").status, 1)
   const NEXT = JSON.stringify({ Peer: { desk: { ...peer, ID: "different" } } })
-  assert.match(run("2\nABCD-EFGH\n", { NEXT }).stderr, /no longer available/)
+  assert.match(run("2\n", { NEXT }).stderr, /no longer available/)
   assert.ok(!existsSync(join(cwd, "args")))
 })
 
@@ -100,10 +108,10 @@ test("no peers or a signed-out Tailscale give a next step without contacting a c
 
 test("an SSH refusal suggests pairing locally without echoing remote output", (t) => {
   const { run } = fixture(t)
-  const result = run("2\nABCD-EFGH\n", { DENIED: "1" })
+  const result = run("2\n", { DENIED: "1" })
   assert.equal(result.status, 1)
   assert.match(result.stderr, /SSH.*everyplace pair/)
-  assert.doesNotMatch(result.stdout + result.stderr, /ABCD-EFGH/)
+  assert.doesNotMatch(result.stdout + result.stderr, /device-secret/)
 })
 
 test("a remote conflict reports that the machine paired but kept local work", (t) => {
@@ -111,7 +119,7 @@ test("a remote conflict reports that the machine paired but kept local work", (t
   const instructions = join(cwd, "remote", "workspace", "instructions")
   mkdirSync(instructions, { recursive: true })
   writeFileSync(join(instructions, "notes.md"), "mine")
-  const result = run("2\nABCD-EFGH\n")
+  const result = run("2\n")
   assert.equal(result.status, 2, result.stderr)
   assert.match(result.stdout, /kept local changes/)
   assert.equal(readFileSync(join(instructions, "notes.md"), "utf8"), "mine")
@@ -149,12 +157,12 @@ test("discovery requires both opt-ins and sends only bounded, anonymized peer re
   assert.equal(JSON.parse(sync(true, true, { Peer: Object.fromEntries(Array.from({ length: 110 }, (_, i) => [i, { ...peer, ID: String(i) }])) })).peers.length, 100)
   assert.match(sync(true, true, { BackendState: "NeedsLogin" }), /"peers":null/)
   const args = ["--peer", peers[0].id]
-  assert.equal(run("no\nABCD-EFGH\n", {}, args).status, 0)
-  assert.equal(run("yes\nABCD-EFGH\n", {}, ["--peer", peers[2].id]).status, 1)
+  assert.equal(run("no\n", {}, args).status, 0)
+  assert.equal(run("yes\n", {}, ["--peer", peers[2].id]).status, 1)
   assert.ok(!existsSync(join(cwd, "args")))
-  const confirmed = run("yes\nABCD-EFGH\n", {}, args)
+  const confirmed = run("yes\n", {}, args)
   assert.equal(confirmed.status, 0, confirmed.stderr)
   assert.match(confirmed.stdout, /Trust MacBook Air with this profile/)
-  assert.doesNotMatch(confirmed.stdout, /100\.64|ABCD-EFGH|local-token/)
+  assert.doesNotMatch(confirmed.stdout, /100\.64|device-secret|local-token/)
   assert.equal(JSON.parse(readFileSync(join(cwd, "args"), "utf8")).at(-2), "100.64.0.1")
 })

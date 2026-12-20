@@ -1,4 +1,5 @@
-import { chmodSync, existsSync, mkdirSync, unlinkSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, rmSync, unlinkSync } from "node:fs"
+import { writeFile } from "./files.mjs"
 import { createServer, request } from "node:http"
 import { hostname } from "node:os"
 import { join } from "node:path"
@@ -7,6 +8,7 @@ import { buildPairingLink, createPairingAuthority, filePairingStore, loadMachine
 import { loopbackRoute, tailscaleRoute } from "fleetlink/routes"
 import { createEventLog, createMachineEndpoint } from "fleetlink/stream"
 import { createSpanRecorder } from "fleetlink/trace"
+import { activityMethods, linkEnabled, offFile } from "./link-activity.mjs"
 import { joinRoom, startConnect } from "./connect.mjs"
 import { connectDir, createHost } from "./connect-host.mjs"
 import { CONNECT_PORT, connectMethods, listenConnectPage } from "./link-connect.mjs"
@@ -19,6 +21,7 @@ import { t3Home } from "./recovery-t3.mjs"
 
 const DEFAULT_PORT = 18477
 const TAILSCALE_DOWN = new Set(["tailscale_not_installed", "tailscale_logged_out", "tailscale_stopped"])
+const ALREADY_RUNNING = "everyplace link serve is already running."
 const LOCAL_ORIGIN = /^http:\/\/localhost:\d+$/
 
 /** True for an origin a page may reach the machine from: http on a localhost port, or one exact https origin. */
@@ -31,6 +34,7 @@ function pageOrigin(value) {
 
 const linkDir = where => join(where.data, "link")
 const controlSocket = where => join(linkDir(where), "control.sock")
+export { linkEnabled }
 
 /** One wide event per finished span: ids, hop, name, duration and code. Attributes stay in `trace.get`. */
 const spanEvent = logger => span => logger.info({
@@ -72,7 +76,7 @@ export async function startLink({ where, env, siteOrigin, logger, port = DEFAULT
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   chmodSync(dir, 0o700)
   if (existsSync(control)) {
-    if (await answers(control)) throw new Error("everyplace link serve is already running.")
+    if (await answers(control)) throw new Error(ALREADY_RUNNING)
     unlinkSync(control)
   }
 
@@ -85,7 +89,7 @@ export async function startLink({ where, env, siteOrigin, logger, port = DEFAULT
   const machine = hostname().slice(0, 80)
   const state = connectDir(where)
   const connect = startConnect({ dir: state, host: createHost({ dir: state, where, env, t3Dir, sessions, sender, logger }), logger, joinRoom, label: machine })
-  const table = { ...methods(sessions, sender), ...connectMethods({ connect, siteOrigin, logger }) }
+  const table = { ...methods(sessions, sender), ...connectMethods({ connect, siteOrigin, logger }), ...activityMethods({ where }) }
   const published = []
   const endpoints = () => published.map(route => route.endpoint)
   const endpoint = createMachineEndpoint({
@@ -242,7 +246,13 @@ export async function link(argv, { where, env, siteOrigin, log }) {
     log(released.length ? `Released ${released.join(" and ")}.` : "There is no managed tunnel to release.")
     return 0
   }
-  if (!["pair", "list", "revoke"].includes(command)) throw new Error("Use everyplace link serve|pair|list|revoke|tunnel release.")
+  if (command === "on" || command === "off") {
+    if (command === "off") writeFile(offFile(where), "")
+    else rmSync(offFile(where), { force: true })
+    log(`Session link ${command}. Sessions are read live by paired devices and never uploaded; sync --watch ${command === "on" ? "serves" : "stops serving"} them.`)
+    return 0
+  }
+  if (!["pair", "list", "revoke"].includes(command)) throw new Error("Use everyplace link serve|on|off|pair|list|revoke|tunnel release.")
   if (!existsSync(socket)) throw new Error("everyplace link serve is not running.")
   if (command === "pair") {
     const grant = await callControl(socket, "POST", "/grant", {
@@ -268,6 +278,41 @@ export async function link(argv, { where, env, siteOrigin, log }) {
   if (pending.length) log("Pending links")
   for (const grant of pending) log(`  ${grant.id}  ${grant.label ?? "unnamed"}  ${grant.scopes.join(",")}  expires ${when(grant.expiresAt)}`)
   return 0
+}
+
+/**
+ * What `sync --watch` runs: hosts the link endpoint in the sync process while the switch is on.
+ * A host that already runs elsewhere is skipped quietly; any other failure logs one line per message and never throws.
+ */
+export function linkHost({ where, env, siteOrigin, log, start = startLink }) {
+  const quiet = { info() {}, warn() {} }
+  let running
+  let starting
+  let lastError
+  return {
+    async tick() {
+      if (!linkEnabled(where)) {
+        const stopping = running
+        running = undefined
+        lastError = undefined
+        await stopping?.close()
+        return
+      }
+      if (running || starting) return
+      starting = start({ where, env, siteOrigin, logger: quiet })
+      try {
+        running = await starting
+        lastError = undefined
+      } catch (error) {
+        if (error.message === ALREADY_RUNNING || error.message === lastError) return
+        lastError = error.message
+        log(`Session link is off for now: ${error.message}`)
+      } finally {
+        starting = undefined
+      }
+    },
+    close: () => running?.close(),
+  }
 }
 
 async function evlogLogger() {

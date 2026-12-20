@@ -1,1 +1,0 @@
-ALTER TABLE `loadout_workspaces` ADD `primary_machine_id` text REFERENCES loadout_machines(id) ON DELETE SET NULL;

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { readPreference, readPreferenceComputer, readPreferenceName, verifiedReads } from "~~/shared/read-preference"
-import type { Item, WorkspaceDetail } from "../Workspace.vue"
+import type { Item, WorkspaceDetail } from "../../../shared/workspace"
 
 const props = defineProps<{ workspace: WorkspaceDetail }>()
 const emit = defineEmits<{ refresh: [] }>()

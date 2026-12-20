@@ -13,7 +13,12 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
 
   everyplace antigravity add --name <name> [--dry-run] -- /path/to/command [args...]  register one local MCP server
   everyplace antigravity remove --name <name> [--dry-run]       remove an unchanged server registered here
-  everyplace pair [--name <computer>] [--server <url>]          connect this computer using a code from Everyplace
+  everyplace accounts [use <claude|codex> <name|auto>]  show or set the account new sessions use on this computer
+  everyplace accounts login codex <name>                sign in a manual Codex shadow-home account
+  everyplace accounts logout codex <name>               sign out a manual Codex shadow-home account
+  everyplace accounts codex --launcher                  install and print the Codex launcher path
+  everyplace accounts login|logout claude <name>        sign a Claude account in or out on this computer
+  everyplace pair [--name <computer>] [--server <url>]          connect this computer: open the page it prints and approve it
   everyplace pair --skills-only                                pair without profile connections, instructions, scripts or model settings
   everyplace pair --private-from <user@host>                   fetch missing skill files from this trusted SSH account on future syncs
   everyplace pair --tailscale [--peer <id>]                    choose an online computer you trust over SSH
@@ -27,6 +32,7 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
   everyplace context <snapshot.json> [--prepare | --apply <prepared.json>]  budget or prepare a local conversation excerpt
   everyplace context --watch                                  prepare context from JSON snapshots on stdin
   everyplace handoff [--environment <id> [--project <id>]] [--prompt-file <path>]  propose moving this T3 thread for your approval
+  everyplace link on|off                                       serve sessions to paired devices from sync --watch (on by default)
   everyplace link serve [--port <port>] [--connect-port <port>] [--tailscale-port <port>] [--no-tailscale] [--tunnel quick|managed] [--origin <origin>]...
                                                                let paired devices list, watch and message this computer's agent sessions
   everyplace link pair [--send] [--drop] [--label <name>] [--ttl <seconds>] [--page <url>]  print a one-time pairing link
@@ -103,10 +109,9 @@ Use migrate with --profiles <file.json> --profile <name> to select skills for on
 Add --project <trusted directory> to sync to link Claude Code and Codex instructions and MCP settings there.
 Add --share-usage to sync to share 30 days of tool, MCP and skill names, counts, errors and timings
 from all projects on this computer with the paired profile. Add --usage-days 90 for 90 days.
-Run sync --share-activity to enable session status,
-project names and 30 days of history for this pairing, including future syncs and explicit ask questions.
-Use sync --no-share-activity to stop and delete shared activity. Run either command without library sync options
-to leave the library setup unchanged. Questions expire after 300 seconds by default.
+Sessions are never uploaded: sync --watch serves session status, project names and 30 days of history
+to paired devices live over link. Turn that off with link off and back on with link on.
+Questions from ask expire after 300 seconds by default.
 Use --profile <id> and --server <url> together to require a specific pairing for sync.
 Add --jobs to share running fleetjobs project names with your profile.
 Run sync --share-jobs to share the fleetjobs queue, recent outcomes and seven days of project and timing
@@ -200,6 +205,15 @@ const movedLimitations = {
   "--withdraw": "limitations sharing withdraw",
 }
 
+async function readStdinLine(input) {
+  const rl = createInterface({ input })
+  try {
+    for await (const line of rl) return line.trim()
+  } finally {
+    rl.close()
+  }
+}
+
 export class ApiError extends Error {
   constructor(status, message) {
     super(message)
@@ -265,10 +279,10 @@ function watchFileStamp(file) {
 }
 
 /** One poll. Returns the profile revision now on disk. */
-export async function syncOnce({ config, where, since, applied, log, jobs = false, tailscale = false, shareAgentFiles = false, adopt = [], env = process.env, watchCache, hooks }) {
+export async function syncOnce({ config, where, since, applied, log, jobs = false, tailscale = false, shareAgentFiles = false, reportAgentFiles = true, adopt = [], env = process.env, watchCache, hooks }) {
   const { config: file, store, home } = where
   if (readConfig(file)?.token !== config.token) throw new ApiError(401, "Pairing changed. Sync stopped.")
-  const [{ hash, writeFile }, { agentFiles, managedBlocks }, { claudePool, machineSetup, skillRootsStamp }, { applySyncRevision }] = await Promise.all([
+  const [{ hash, writeFile }, { agentFiles, managedBlocks }, { claudePool, machineSetup, skillRootsStamp, teleproxyService }, { applySyncRevision }] = await Promise.all([
     import("./files.mjs"),
     import("./agent-files.mjs"),
     import("./setup.mjs"),
@@ -282,15 +296,17 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
       cachedSkills = watchCache.skills.value
     }
   }
-  const setup = machineSetup(store, home, env, cachedSkills)
+  const base = machineSetup(store, home, env, cachedSkills)
+  const pool = claudePool(home, env)
+  const setup = base.claudeAccounts || base.codexAccounts ? { ...base, teleproxyService: await teleproxyService(pool) } : base
   if (watchCache && !cachedSkills && rootStamp?.settled) {
     watchCache.skills = { stamp: rootStamp.stamp, value: setup.skills, at: Date.now() }
   }
-  const pool = setup.claudeAccounts && claudePool(home, env)
-  const state = { ...await machineState(home, jobs, env), modelSettings: true, ...(pool && { claudeFallback: true }), setup, skillTargets: true, connectionTargets: true, skillFiles: true }
+  const state = { ...await machineState(home, jobs, env), modelSettings: true, ...(setup.claudeAccounts && { claudeFallback: true }), accountSelection: true, setup, skillTargets: true, connectionTargets: true, skillFiles: true }
   // The agents' files go up when they change, and on the first poll of a run.
   const sentFile = join(where.data, "agent-files-sent")
   const changedAgentFiles = (first) => {
+    if (!reportAgentFiles) return {}
     const files = agentFiles({ home, env: where.agentEnv, share: shareAgentFiles, managed: managedBlocks(store) })
     const digest = hash(JSON.stringify(files))
     const lastSent = where.lastAgentFilesDigest ?? (existsSync(sentFile) ? readFileSync(sentFile, "utf8") : undefined)
@@ -306,7 +322,8 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
   const before = changedAgentFiles(since === -1)
   const res = await post(config.server, "/api/device/sync", { applied, since, ...state, agentFiles: before.agentFiles }, config.token)
   before.sent?.()
-  if (pool) (await import("./teleproxy.mjs")).saveFallback(pool, res.claudeFallback)
+  if (setup.claudeAccounts) (await import("./teleproxy.mjs")).saveFallback(pool, res.claudeFallback)
+  if (res.accountSelection) await (await import("./accounts.mjs")).saveSelection(pool, res.accountSelection)
   if (res.hooks && hooks) await hooks()
   if (tailscale && res.discoveryId) {
     try {
@@ -331,7 +348,7 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
   const doctorFiles = doctor ? { settings, skills: (await import("./sidecars.mjs")).localSkills(where, config, "check") } : undefined
   const doctorDisk = diskPromise ? await diskPromise : undefined
   const after = res.items ? changedAgentFiles(false) : {}
-  const nextSetup = res.items || settings !== "off" ? machineSetup(store, home, env) : state.setup
+  const nextSetup = res.items || settings !== "off" ? { ...machineSetup(store, home, env), teleproxyService: setup.teleproxyService } : state.setup
   await post(config.server, "/api/device/sync", { applied: revision, since: res.revision, conflict, doctor, doctorMcp, doctorFiles, doctorDisk, ...state, modelReport, setup: nextSetup, agentFiles: after.agentFiles }, config.token)
   where.lastModelReport = digest
   after.sent?.()
@@ -411,7 +428,6 @@ function sharingClient(where, config, kind, { hash, pairingKey, writeFile }) {
     },
     async disable() {
       setAttempt(null)
-      if (kind === "activity") writeFile(join(where.data, "activity-shared.json"), "{}")
       if ((await request(kind, { clear: true })).ok !== true) throw new Error(`Everyplace did not clear ${kind}.`)
     },
     reporter() {
@@ -429,19 +445,13 @@ function sharingClient(where, config, kind, { hash, pairingKey, writeFile }) {
   }
 }
 
-async function uploadReports(where, config, usageDays, activity) {
-  const { collect, sharedSummary, activitySessions } = await import("./usage/index.mjs")
+async function uploadUsage(where, config, usageDays) {
+  const { collect, sharedSummary } = await import("./usage/index.mjs")
   await collect(where)
   if (readConfig(where.config)?.token !== config.token) throw new ApiError(401, "Pairing changed. Sync stopped.")
-  const results = await Promise.allSettled([
-    usageDays && import("./share-usage.mjs").then(({ shareUsage }) =>
-      shareUsage(where.data, config.machineId, sharedSummary(where.data, Date.now(), usageDays), body =>
-        post(config.server, "/api/device/usage", body, config.token, "error"))),
-    activity && import("./share-activity.mjs").then(({ shareActivity }) =>
-      shareActivity(where.data, activitySessions(where.data), activity)),
-  ])
-  const failure = results.find(r => r.reason?.status === 401) ?? results.find(r => r.status === "rejected")
-  if (failure) throw failure.reason
+  const { shareUsage } = await import("./share-usage.mjs")
+  await shareUsage(where.data, config.machineId, sharedSummary(where.data, Date.now(), usageDays), body =>
+    post(config.server, "/api/device/usage", body, config.token, "error"))
 }
 
 export async function main(argv, { env = process.env, log = console.log, input = process.stdin, output = process.stdout, service: serviceDeps = {} } = {}) {
@@ -468,6 +478,14 @@ export async function main(argv, { env = process.env, log = console.log, input =
   if (argv[0] === "antigravity") {
     const { antigravity } = await import("./antigravity.mjs")
     return antigravity(argv.slice(1), paths(env), log)
+  }
+  if (argv[0] === "accounts") {
+    const where = paths(env)
+    const [{ accounts }, { claudePool }] = await Promise.all([import("./accounts.mjs"), import("./setup.mjs")])
+    const pool = claudePool(where.home, env)
+    const config = readConfig(where.config)
+    const refresh = () => syncOnce({ config, where, since: -1, applied: -1, log, env, reportAgentFiles: false })
+    return accounts(argv.slice(1), { pool, config, post, log, home: where.home, env, refresh, runPool: async (args, dir) => (await import("./teleproxy-commands.mjs")).poolCommand(args, { ...env, TELEPROXY_POOL_DIR: dir }) })
   }
   if (argv[0] === "recovery") {
     const { recovery } = await import("./recovery.mjs")
@@ -569,6 +587,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
       "skills-from": { type: "string" },
       "skill-files": { type: "boolean" },
       "skills-only": { type: "boolean" },
+      "device-code-stdin": { type: "boolean" },
       "adopt-links-from": { type: "string", multiple: true },
       server: { type: "string" },
       workspace: { type: "string" },
@@ -589,8 +608,6 @@ export async function main(argv, { env = process.env, log = console.log, input =
       page: { type: "string" },
       choice: { type: "string", multiple: true },
       timeout: { type: "string" },
-      "share-activity": { type: "boolean" },
-      "no-share-activity": { type: "boolean" },
       "sample-skills": { type: "boolean" },
       "share-usage": { type: "boolean" },
       decisions: { type: "boolean" },
@@ -682,8 +699,6 @@ export async function main(argv, { env = process.env, log = console.log, input =
     throw new Error("Job sharing is configured with everyplace sync.")
   if (command !== "sync" && (values["share-actions"] || values["no-share-actions"]))
     throw new Error("Action sharing is configured with everyplace sync.")
-  if (command !== "sync" && (values["share-activity"] || values["no-share-activity"]))
-    throw new Error("Activity sharing is configured with everyplace sync.")
   if (command !== "ask" && (values.choice || values.timeout !== undefined))
     throw new Error("--choice and --timeout apply only to everyplace ask.")
 
@@ -801,7 +816,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
     const config = readConfig(where.config)
     checkDestination(config, values)
     if (command === "mcp" && values["share-usage"] && !config) throw new Error("Pair this computer before enabling sharing.")
-    const app = await operationApp(where, { grants, skillsOnly, upload: command === "mcp" && values["share-usage"] ? () => uploadReports(where, config, 30) : undefined })
+    const app = await operationApp(where, { grants, skillsOnly, upload: command === "mcp" && values["share-usage"] ? () => uploadUsage(where, config, 30) : undefined })
     if (grants.has("manage-claude-fallback")) grants.add("claude-fallback")
     if (grants.has("fleet-limitations") || grants.has("claude-fallback")) app.checkPairing(true)
     operations = (await import("./operations.mjs")).operationsServer(app)
@@ -836,22 +851,22 @@ export async function main(argv, { env = process.env, log = console.log, input =
 
   if (command === "pair") {
     if (values.tailscale) {
-      if (arg || values.name || values.server) throw new Error("Run everyplace pair --tailscale and enter the code when asked.")
+      if (arg || values.name || values.server) throw new Error("Run everyplace pair --tailscale and choose the computer when asked.")
       const { pairPeer } = await import("./tailscale.mjs")
-      return pairPeer({ input, output, log, skillsOnly, server: HOSTED_ORIGIN, selected: values.peer, token: values.peer && readConfig(where.config)?.token })
+      return pairPeer({ input, output, log, post, skillsOnly, server: HOSTED_ORIGIN, selected: values.peer, token: values.peer && readConfig(where.config)?.token })
     }
     if (existsSync(where.config)) {
       throw new Error("Already paired. Run everyplace unpair before switching profiles.")
     }
     const server = values.server || env.EVERYPLACE_SERVER || HOSTED_ORIGIN
-    let code = arg
-    if (!code) {
-      const rl = createInterface({ input, output })
-      code = await rl.question("Pairing code from Everyplace: ")
-      rl.close()
-    }
     const name = values.name || hostname()
-    const paired = await post(server, "/api/device/pair", { code: code.trim(), name, skillsOnly })
+    if (arg) throw new Error("everyplace pair takes no code. Run it, open the page it prints and approve this computer.")
+    const { devicePair, waitForApproval } = await import("./device-pair.mjs")
+    // `pair --tailscale` on another computer started the request and sends its device code over SSH on stdin, so it
+    // never shows in a process list.
+    const paired = values["device-code-stdin"]
+      ? await waitForApproval({ server, deviceCode: await readStdinLine(input), name, skillsOnly, post })
+      : await devicePair({ server, name, skillsOnly, post, log })
     if (skillsOnly && !paired.skillsOnly) throw new Error("Server did not confirm skills-only pairing. No files synced. Remove this computer and update the server.")
     const config = { server, token: paired.token, machineId: paired.machineId, workspaceId: paired.workspaceId, workspaceName: paired.workspaceName, privateFrom }
     writeConfig(where.config, config)
@@ -970,7 +985,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
     for (const { agent, dir, mine, elsewhere } of skillCounts(where.store, where.home))
       log(`${agent[0].toUpperCase() + agent.slice(1)} skills: ${mine} from Everyplace, ${elsewhere} from elsewhere (${dir})`)
     log(`Job sharing: ${sharingClient(where, config, "jobs", files).enabled() ? "on" : "off"}`)
-    log(`Activity sharing: ${sharingClient(where, config, "activity", files).enabled() ? "on" : "off"}`)
+    log(`Session link: ${(await import("./link.mjs")).linkEnabled(where) ? "on" : "off"}`)
     log(`Action sharing: ${sharingClient(where, config, "actions", files).enabled() ? "on" : "off"}`)
     return 0
   }
@@ -1001,10 +1016,8 @@ export async function main(argv, { env = process.env, log = console.log, input =
   if (command === "ask") {
     if (positionals.length !== 2 || Object.keys(values).some(key => !["choice", "timeout"].includes(key)))
       throw new Error("Run everyplace ask <question> --choice <option> --choice <option> [--timeout <seconds>].")
-    const config = readConfig(where.config)
-    if (!config) throw new Error("Pair this computer before asking a question.")
-    const [{ ask }, files] = await Promise.all([import("./share-activity.mjs"), import("./files.mjs")])
-    return ask(arg, values, sharingClient(where, config, "activity", files).reporter().send, log)
+    const { ask } = await import("./link-activity.mjs")
+    return ask(arg, values, where, log)
   }
 
   if (command === "sync") {
@@ -1015,9 +1028,6 @@ export async function main(argv, { env = process.env, log = console.log, input =
     const shareActions = values["share-actions"]
     const clearActions = values["no-share-actions"]
     if (shareActions && clearActions) throw new Error("Choose whether to enable or disable action sharing.")
-    const enable = values["share-activity"]
-    const disable = values["no-share-activity"]
-    if (enable && disable) throw new Error("Choose whether to enable or disable activity sharing.")
     const config = readConfig(where.config)
     checkDestination(config, values)
     if (!config) {
@@ -1041,11 +1051,10 @@ export async function main(argv, { env = process.env, log = console.log, input =
     if (!Number.isFinite(interval)) throw new Error("Specify an interval in seconds.")
     const files = await import("./files.mjs")
     isSkillsOnly ??= makePairingChecks(where, skillsOnly, files).isSkillsOnly
-    const activity = sharingClient(where, config, "activity", files)
     const jobs = sharingClient(where, config, "jobs", files)
     const actions = sharingClient(where, config, "actions", files)
-    const consentOnly = (enable || disable || shareJobs || clearJobs || shareActions || clearActions) && Object.keys(values).every(key =>
-      ["share-activity", "no-share-activity", "share-jobs", "no-share-jobs", "share-actions", "no-share-actions", "workspace", "server"].includes(key))
+    const consentOnly = (shareJobs || clearJobs || shareActions || clearActions) && Object.keys(values).every(key =>
+      ["share-jobs", "no-share-jobs", "share-actions", "no-share-actions", "workspace", "server"].includes(key))
     if (shareJobs) await jobs.enable()
     if (clearJobs) await jobs.disable()
     if (shareActions) {
@@ -1055,8 +1064,6 @@ export async function main(argv, { env = process.env, log = console.log, input =
       resetUploaded(where.data)
     }
     if (clearActions) await actions.disable()
-    if (enable) await activity.enable()
-    if (disable) await activity.disable()
     const takeHooks = async () => {
       try {
         await (await import("./webhooks.mjs")).takeWebhooks({ post, config, where, env, log })
@@ -1078,6 +1085,9 @@ export async function main(argv, { env = process.env, log = console.log, input =
     const sharedLimitationsDbPath = join(folder, "limitations-shared.db")
     let nextRecovery = Date.now() + 30 * 60_000
     const supervisor = values.watch ? (await import("./recovery.mjs")).watcher({ where, env, log }) : undefined
+    const sessionLink = values.watch
+      ? (await import("./link.mjs")).linkHost({ where, env, log, siteOrigin: pairingOrigin(env.EVERYPLACE_SERVER || config.server || HOSTED_ORIGIN) })
+      : undefined
     while (true) {
       if (Date.now() >= nextRecovery) {
         if (config.privateFrom || existsSync(join(where.data, "private", "skill-recovery", files.pairingKey(config)))) since = -1
@@ -1088,7 +1098,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
           applied = since = await syncOnce({ config, where, since, applied, log, env, jobs: values.jobs, tailscale: values.tailscale, shareAgentFiles: values["share-agent-files"], adopt, watchCache, hooks: values.watch ? takeHooks : undefined })
           if (!restoringBundles && existsSync(join(where.data, "private/bundle-requests"))) {
             restoringBundles = import("./bundle-transfer.mjs")
-              .then(({ retryBundles }) => retryBundles(where, config, log, restoreController.signal, bundleBackoff))
+              .then(({ retryBundles }) => retryBundles(where, config, { log, post }, restoreController.signal, bundleBackoff))
               .catch(() => log("Could not retry private bundle restores."))
               .finally(() => { restoringBundles = undefined })
             if (!values.watch) await restoringBundles
@@ -1118,11 +1128,10 @@ export async function main(argv, { env = process.env, log = console.log, input =
           }
         }
         try {
-          const sharing = activity.enabled()
-          if ((!consentOnly || enable) && (usageDays || sharing)) await uploadReports(where, config, usageDays, sharing && activity.reporter())
+          if (usageDays) await uploadUsage(where, config, usageDays)
         } catch (error) {
           if (error instanceof ApiError && error.status === 401) throw error
-          log("Couldn't share usage or activity. Run the same command again to retry.")
+          log("Couldn't share usage. Run the same command again to retry.")
           reportFailed = true
         }
         if (!consentOnly && !isSkillsOnly() && existsSync(workflowsDbPath)) {
@@ -1156,6 +1165,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
         if (error instanceof ApiError && error.status === 401) {
           restoreController.abort()
           await restoringBundles
+          await sessionLink?.close()
           log(`${error.message}`)
           return 1
         }
@@ -1167,6 +1177,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
       }
       if (!values.watch) return !consentOnly && applied < 0 ? 2 : 0
       await supervisor?.tick()
+      await sessionLink?.tick()
       await sleep(Math.min(interval * 2 ** failures, 5 * 60 * 1000))
     }
   }

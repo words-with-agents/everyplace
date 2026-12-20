@@ -2,7 +2,7 @@
 import CopyPrompt from "./CopyPrompt.vue"
 import { useTimeAgo } from "@vueuse/core"
 import { supportsTailscalePairing, syncCommand, tailscaleWatcherHandoff } from "../../utils/action-prompt"
-import type { Machine, TailscalePeer, WorkspaceDetail } from "../Workspace.vue"
+import type { Machine, TailscalePeer, WorkspaceDetail } from "../../../shared/workspace"
 
 const props = defineProps<{ workspace: WorkspaceDetail; machine: Machine }>()
 const emit = defineEmits<{ refresh: []; pair: [peer: TailscalePeer] }>()

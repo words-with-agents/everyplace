@@ -7,11 +7,10 @@ import { drizzle } from "drizzle-orm/node-sqlite"
 import { doctorReport } from "../shared/doctor.ts"
 import { user } from "../server/databases/default/auth.ts"
 import {
-  batchQueries, claimPairing, createPairing, createWorkspace, deviceSyncFromToken,
+  batchQueries, createWorkspace, deviceSyncFromToken,
   getDoctorWorkspace, getItem, getWorkspace, getWorkspaceSummary, getWorkspaceWithInventory, listConnections,
   machineFromToken, requestDoctor, saveItem, setPrimary, setSkillTarget, teleproxyServer, type Db,
 } from "../server/utils/everyplace.ts"
-import { answerQuestion, deviceAnswerFromToken, saveActivity, workspaceActivity } from "../server/utils/computer-activity.ts"
 import { saveActions, workspaceActions } from "../server/utils/actions.ts"
 import { saveJobs, workspaceJobs } from "../server/utils/jobs.ts"
 import { saveUsage, setAgentUsageAccess, workspaceUsage } from "../server/utils/usage.ts"
@@ -24,11 +23,11 @@ import { agentMcp } from "../server/utils/agent-mcp.ts"
 import { operationUser } from "../server/utils/operation-user.ts"
 import { acceptConsoleLink, requestConsoleLink } from "../server/utils/console-link.ts"
 import { createOrganization, organizationDirectory, organizationRequest } from "../server/utils/organizations.ts"
-import { skillLibrary } from "../server/utils/skill-library.ts"
+import { skillLibrary, skillTokenRequest } from "../server/utils/skill-library.ts"
 import { readRelease, releaseResponse, skillToken } from "../server/utils/skill-access.ts"
 import { serveCatalog } from "../server/utils/skill-catalog.ts"
 import { saveInventory } from "../server/utils/connection-inventory.ts"
-import { testDb } from "./helpers.ts"
+import { pairComputer, testAuth, testDb, testKeys } from "./helpers.ts"
 
 function trackedDb() {
   const queries: string[] = []
@@ -48,9 +47,6 @@ test("new D1 indexes eliminate full table scans on hot server queries", () => {
   for (const dir of dirs) sqlite.exec(readFileSync(new URL(dir + "/migration.sql", root), "utf8"))
 
   const cases: [string, string, (string | number)[]][] = [
-    ["computer_sessions_machine_epoch_updated_idx",
-      "SELECT * FROM computer_sessions JOIN loadout_machines ON loadout_machines.id = computer_sessions.machine_id WHERE loadout_machines.workspace_id = ? AND computer_sessions.epoch = loadout_machines.activity_epoch AND computer_sessions.updated_at >= ?",
-      ["ws_1", 1000]],
     ["skill_grants_email_member_idx", "SELECT * FROM skill_grants WHERE email = ? AND member_id IS NULL", ["a@example.org"]],
     ["skill_grants_member_idx", "SELECT * FROM skill_grants WHERE member_id = ?", ["mb_1"]],
     ["skill_proposals_item_idx", "SELECT * FROM skill_proposals WHERE item_id = ?", ["it_1"]],
@@ -59,10 +55,10 @@ test("new D1 indexes eliminate full table scans on hot server queries", () => {
     ["skill_tokens_item_idx", "SELECT * FROM skill_tokens WHERE item_id = ?", ["it_1"]],
     ["organization_tokens_workspace_idx", "SELECT * FROM organization_tokens WHERE workspace_id = ?", ["ws_1"]],
     ["skill_exclusions_item_idx", "SELECT * FROM skill_exclusions WHERE item_id = ?", ["it_1"]],
-    ["loadout_workspaces_primary_machine_idx", "SELECT id FROM loadout_workspaces WHERE primary_machine_id = ?", ["mc_1"]],
+    ["workspaces_primary_machine_idx", "SELECT id FROM workspaces WHERE primary_machine_id = ?", ["mc_1"]],
     ["direct_limitations_contributed_at_idx", "SELECT * FROM direct_limitations WHERE contributed = 1 AND at BETWEEN ? AND ?", [100, 200]],
     ["computer_actions_machine_at_idx",
-      "SELECT * FROM computer_actions JOIN loadout_machines ON loadout_machines.id = computer_actions.machine_id WHERE loadout_machines.workspace_id = ? AND computer_actions.at >= ? ORDER BY computer_actions.at DESC",
+      "SELECT * FROM computer_actions JOIN machines ON machines.id = computer_actions.machine_id WHERE machines.workspace_id = ? AND computer_actions.at >= ? ORDER BY computer_actions.at DESC",
       ["ws_1", 1000]],
     ["computer_actions_machine_at_idx", "SELECT rowid FROM computer_actions WHERE machine_id = ? AND at < ? LIMIT 100", ["mc_1", 1000]],
     ["teleproxy_actions_machine_idx", "SELECT * FROM teleproxy_actions WHERE machine_id = ?", ["mc_1"]],
@@ -78,13 +74,13 @@ test("new D1 indexes eliminate full table scans on hot server queries", () => {
 test("device polling routes minimize queries and drop unused blobs", async () => {
   const { db, queries, reset } = trackedDb()
   const ws = await createWorkspace(db, "owner", "Personal")
-  const { token, machineId } = await claimPairing(db, (await createPairing(db, "owner", ws.id)).code, "Laptop")
+  const { token, machineId } = await pairComputer(db, "owner", ws.id, "Laptop")
   const auth = `Bearer ${token}`
   await setPrimary(db, "owner", ws.id, machineId, null)
   const now = Date.parse("2026-12-15T12:00:00Z")
 
   // machineFromToken omits large blobs like icon, agentFiles, setup, modelReport
-  const machine = await machineFromToken(db, auth)
+  const machine = await machineFromToken(db, testKeys(db), auth)
   assert.equal("icon" in machine, false)
   assert.equal("agentFiles" in machine, false)
   assert.equal("setup" in machine, false)
@@ -92,7 +88,7 @@ test("device polling routes minimize queries and drop unused blobs", async () =>
 
   // deviceSyncFromToken unchanged poll: 1 token+workspace join + 1 UPDATE (no model_rules fetched)
   reset()
-  const syncResult = await deviceSyncFromToken(db, auth, { applied: 0, since: 0 })
+  const syncResult = await deviceSyncFromToken(db, testKeys(db), auth, { applied: 0, since: 0 })
   assert.deepEqual(syncResult, { revision: 0, items: null })
   assert.equal(queries.length, 2)
   assert.equal(queries[0]!.includes("model_rules"), false)
@@ -100,34 +96,20 @@ test("device polling routes minimize queries and drop unused blobs", async () =>
   // Doctor completion folds into the main UPDATE (still 2 queries total) and respects CAS guard
   const firstRun = await requestDoctor(db, "owner", ws.id)
   reset()
-  const completed = await deviceSyncFromToken(db, auth, { applied: 0, since: 0, doctor: { id: firstRun.id, changed: 2 } })
+  const completed = await deviceSyncFromToken(db, testKeys(db), auth, { applied: 0, since: 0, doctor: { id: firstRun.id, changed: 2 } })
   assert.deepEqual(completed, { revision: 0, items: null })
   assert.equal(queries.length, 2)
-  assert.equal((await machineFromToken(db, auth)).doctor?.result?.changed, 2)
-
-  // deviceAnswerFromToken: 1 LEFT JOIN query for auth + open question
-  await saveActivity(db, machineId, {
-    epoch: 0,
-    sessions: [{
-      id: "s1", agent: "codex", startedAt: now - 5_000, updatedAt: now, status: "waiting",
-      question: { text: "Continue?", choices: ["Yes", "No"], expiresAt: now + 60_000 },
-    }],
-  }, now)
-  await answerQuestion(db, "owner", ws.id, { machineId, id: "s1", answer: "Yes" }, now)
-  reset()
-  assert.deepEqual(await deviceAnswerFromToken(db, auth, "s1", now), { answer: "Yes" })
-  assert.equal(queries.length, 1)
-  await assert.rejects(deviceAnswerFromToken(db, "Bearer lo_unknown", "s1", now), { status: 401 })
+  assert.equal((await machineFromToken(db, testKeys(db), auth)).doctor?.result?.changed, 2)
 
   // teleproxyServer: 1 INNER JOIN query
   reset()
-  assert.deepEqual(await teleproxyServer(db, auth, "owner"), { machineId })
+  assert.deepEqual(await teleproxyServer(db, testKeys(db), auth, "owner"), { machineId })
   assert.equal(queries.length, 1)
 
   // readTeleproxy: 1 LEFT JOIN query
   await deviceQuota(db, machineId, {
     action: "report", snapshot: "snap-1",
-    accounts: [{ id: "acc-1", provider: "codex", state: "ready", eligible: true, credits: true, checkedAt: now }],
+    accounts: [{ id: "acc-1", provider: "codex", state: "ready", eligible: true, credits: true, checkedAt: now, activity: [] }],
   })
   reset()
   const report = await readTeleproxy(db, "owner", ws.id, "owner")
@@ -159,7 +141,7 @@ test("batchQueries dispatches one db.batch call on D1-compatible databases", asy
   const ws = await createWorkspace(d1Like, "owner", "Personal")
   await setAgentAccess(d1Like, "owner", ws.id, "publish")
   await setAgentUsageAccess(d1Like, "owner", ws.id, true)
-  const { machineId } = await claimPairing(d1Like, (await createPairing(d1Like, "owner", ws.id)).code, "Laptop")
+  const { machineId } = await pairComputer(d1Like, "owner", ws.id, "Laptop")
   const now = Date.parse("2026-12-15T12:00:00Z")
 
   batchCalls = 0
@@ -171,14 +153,6 @@ test("batchQueries dispatches one db.batch call on D1-compatible databases", asy
   await saveWorkflows(d1Like, machineId, { day: "2026-12-15", updatedAt: now, workflows: { version: 1, rows: [] } }, now)
   assert.equal(batchCalls, 1)
   assert.equal(lastBatchLen, 2)
-
-  batchCalls = 0
-  await saveActivity(d1Like, machineId, {
-    epoch: 0,
-    sessions: [{ id: "s1", agent: "codex", startedAt: now - 1000, updatedAt: now, status: "running" }],
-  }, now)
-  assert.equal(batchCalls, 1)
-  assert.equal(lastBatchLen, 3)
 
   batchCalls = 0
   await reportLimitation(d1Like, "owner", ws.id, {
@@ -196,7 +170,7 @@ test("narrow workspace helpers match full getWorkspace output and cut redundant 
   const ws = await createWorkspace(db, "owner", "Personal")
   await setAgentAccess(db, "owner", ws.id, "publish")
   await setAgentUsageAccess(db, "owner", ws.id, true)
-  const { machineId } = await claimPairing(db, (await createPairing(db, "owner", ws.id)).code, "Laptop")
+  const { machineId } = await pairComputer(db, "owner", ws.id, "Laptop")
 
   const skill = await saveItem(db, "owner", ws.id, { kind: "skill", name: "notes", body: "---\nname: notes\ndescription: Take notes\n---\nBody" })
   await saveItem(db, "owner", ws.id, { kind: "connection", name: "Docs", body: "https://docs.example.org/mcp" })
@@ -321,7 +295,7 @@ test("D1 batchQueries consolidation, folded workspace/teleproxy reads, org insta
   const ws = await createWorkspace(d1Like, "owner", "Personal")
   await setAgentAccess(d1Like, "owner", ws.id, "publish")
   await setAgentUsageAccess(d1Like, "owner", ws.id, true)
-  const { machineId } = await claimPairing(d1Like, (await createPairing(d1Like, "owner", ws.id)).code, "Laptop")
+  const { machineId } = await pairComputer(d1Like, "owner", ws.id, "Laptop")
   await setPrimary(d1Like, "owner", ws.id, machineId, null)
   await saveInventory(d1Like, "owner", ws.id, { profile: "Personal", version: 0, apps: [] })
   const now = Date.parse("2026-12-15T12:00:00Z")
@@ -331,7 +305,7 @@ test("D1 batchQueries consolidation, folded workspace/teleproxy reads, org insta
   await saveActions(d1Like, machineId, { epoch: 0, actions: [{ id: "00000000-0000-4000-8000-000000000001", at: now, kind: "revive", actor: "recovery", subjectKind: "thread", subject: "0".repeat(64), outcome: "ok" }] }, now)
   await deviceQuota(d1Like, machineId, {
     action: "report", snapshot: "snap-1",
-    accounts: [{ id: "acc-1", provider: "codex", state: "ready", eligible: true, credits: true, checkedAt: now }],
+    accounts: [{ id: "acc-1", provider: "codex", state: "ready", eligible: true, credits: true, checkedAt: now, activity: [] }],
   })
   await manageReader(d1Like, "owner", ws.id, "owner", "create")
 
@@ -351,9 +325,8 @@ test("D1 batchQueries consolidation, folded workspace/teleproxy reads, org insta
   assert.equal(rpcs(), 1)
   await assert.rejects(readTeleproxyWithReader(d1Like, "stranger", ws.id, "owner"), { status: 404 })
 
-  // workspaceActivity, workspaceJobs, workspaceUsage, workspaceLimitations, getWorkspaceSummary, getDoctorWorkspace: 1 batch RPC each + 404 for stranger
+  // workspaceJobs, workspaceUsage, workspaceLimitations, getWorkspaceSummary, getDoctorWorkspace: 1 batch RPC each + 404 for stranger
   for (const [name, fn, strangerFn] of [
-    ["workspaceActivity", () => workspaceActivity(d1Like, "owner", ws.id, now), () => workspaceActivity(d1Like, "stranger", ws.id, now)],
     ["workspaceJobs", () => workspaceJobs(d1Like, "owner", ws.id, now), () => workspaceJobs(d1Like, "stranger", ws.id, now)],
     ["workspaceActions", () => workspaceActions(d1Like, "owner", ws.id, {}, now), () => workspaceActions(d1Like, "stranger", ws.id, {}, now)],
     ["workspaceUsage", () => workspaceUsage(d1Like, "owner", ws.id, now), () => workspaceUsage(d1Like, "stranger", ws.id, now)],
@@ -380,9 +353,10 @@ test("D1 batchQueries consolidation, folded workspace/teleproxy reads, org insta
   assert.equal(batchCalls, 1)
   assert.equal(rpcs(), 2) // 1 resolve + 1 batch of show queries
 
-  // readRelease skips SELECT * on loadout_items (does not read body/files before skill_releases)
-  const { token: st } = await library.request({ action: "token", itemId }) as { id: string; token: string }
-  const parsedToken = await skillToken(d1Like, `Bearer ${st}`)
+  // readRelease skips SELECT * on items (does not read body/files before skill_releases)
+  const keys = testAuth(d1Like).api
+  const { token: st } = await skillTokenRequest(d1Like, keys, "owner", ws.id, { action: "token", itemId })
+  const parsedToken = await skillToken(d1Like, keys, `Bearer ${st}`)
   resetCounts()
   const rel = await readRelease(d1Like, parsedToken, itemId, 1)
   assert.equal(rel.name, "notes")
@@ -391,8 +365,9 @@ test("D1 batchQueries consolidation, folded workspace/teleproxy reads, org insta
   assert.equal(queries[0]!.includes('"files"'), false)
 
   // organizationDirectory, organization list/members, and installOrganizationSkill (3 RTTs on happy path)
-  await createOrganization(d1Like, "owner", "acme")
-  await organizationRequest(d1Like, "owner", ws.id, {
+  const auth = testAuth(d1Like).as("owner")
+  await createOrganization(auth.api, "owner", "acme")
+  await organizationRequest(d1Like, auth, "owner", ws.id, {
     action: "skills", slug: "acme",
     input: { action: "publish", name: "team-skill", body: "---\nname: team-skill\ndescription: Team\n---\nHi", files: {} },
   }, { email: "owner@example.org", emailVerified: true })
@@ -401,15 +376,15 @@ test("D1 batchQueries consolidation, folded workspace/teleproxy reads, org insta
   assert.equal(batchCalls, 1)
   assert.equal(rpcs(), 1)
   resetCounts()
-  await organizationRequest(d1Like, "owner", ws.id, { action: "list" }, { email: "owner@example.org", emailVerified: true })
+  await organizationRequest(d1Like, auth, "owner", ws.id, { action: "list" }, { email: "owner@example.org", emailVerified: true })
   assert.equal(batchCalls, 1)
   assert.equal(rpcs(), 1)
   resetCounts()
-  await organizationRequest(d1Like, "owner", ws.id, { action: "members", slug: "acme" }, { email: "owner@example.org", emailVerified: true })
+  await organizationRequest(d1Like, auth, "owner", ws.id, { action: "members", slug: "acme" }, { email: "owner@example.org", emailVerified: true })
   assert.equal(batchCalls, 1)
   assert.equal(rpcs(), 2) // 1 membership lookup + 1 batch of 3
   resetCounts()
-  const installed = await organizationRequest(d1Like, "owner", ws.id, { action: "install", slug: "acme", name: "team-skill" }, { email: "owner@example.org", emailVerified: true })
+  const installed = await organizationRequest(d1Like, auth, "owner", ws.id, { action: "install", slug: "acme", name: "team-skill" }, { email: "owner@example.org", emailVerified: true })
   assert.equal((installed as { ok: boolean }).ok, true)
   assert.equal(queries.length, 4) // 1 membership lookup + 3 install queries (original+release, insert grant returning, insert item returning)
 
@@ -429,7 +404,8 @@ test("D1 batchQueries consolidation, folded workspace/teleproxy reads, org insta
   assert.equal(iconRes.status, 200)
   const iconBody = await iconRes.json() as { result: { isError?: boolean } }
   assert.notEqual(iconBody.result.isError, true)
-  assert.equal(queries.length, 2)
+  // History adds a lookup for the row to merge into, and its row and quota count go in the write's batch.
+  assert.equal(queries.length, 5)
 
   resetCounts()
   const createRes = await mcpCall("create_skill", {
@@ -438,7 +414,7 @@ test("D1 batchQueries consolidation, folded workspace/teleproxy reads, org insta
   assert.equal(createRes.status, 200)
   const createBody = await createRes.json() as { result: { isError?: boolean } }
   assert.notEqual(createBody.result.isError, true)
-  assert.equal(queries.length, 2)
+  assert.equal(queries.length, 4) // plus the history row and quota count, in the same batch
 
   resetCounts()
   const createBodyOnlyRes = await mcpCall("create_skill", {
@@ -447,7 +423,7 @@ test("D1 batchQueries consolidation, folded workspace/teleproxy reads, org insta
   assert.equal(createBodyOnlyRes.status, 200)
   const createBodyOnly = await createBodyOnlyRes.json() as { result: { isError?: boolean } }
   assert.notEqual(createBodyOnly.result.isError, true)
-  assert.equal(queries.length, 2)
+  assert.equal(queries.length, 4) // plus the history row and quota count, in the same batch
 
   // Still enforces 404 on stranger workspace & 403 on read-only workspace
   const readOnlyWs = await createWorkspace(d1Like, "owner", "ReadOnly")
@@ -532,7 +508,7 @@ test("ETag / If-None-Match 304 Not Modified with zero staleness on skill catalog
   assert.equal(rel304.headers.get("cache-control"), "private, no-store")
 
   // 3. Teleproxy summary ETag / 304 (after auth succeeds!)
-  const { machineId } = await claimPairing(db, (await createPairing(db, "owner", ws.id)).code, "Server")
+  const { machineId } = await pairComputer(db, "owner", ws.id, "Server")
   await setPrimary(db, "owner", ws.id, machineId, null)
   const { token: readerToken } = await manageReader(db, "owner", ws.id, "owner", "create")
   const authHeader = `Bearer ${readerToken}`
@@ -560,7 +536,7 @@ test("ETag / If-None-Match 304 Not Modified with zero staleness on skill catalog
   const now = Date.parse("2026-12-15T12:00:00Z")
   await deviceQuota(db, machineId, {
     action: "report", snapshot: "snap-2",
-    accounts: [{ id: "acc-1", provider: "codex", state: "ready", eligible: true, credits: true, checkedAt: now }],
+    accounts: [{ id: "acc-1", provider: "codex", state: "ready", eligible: true, credits: true, checkedAt: now, activity: [] }],
   })
   const sum2 = await summaryReq(authHeader, sumEtag1)
   assert.equal(sum2.status, 200)

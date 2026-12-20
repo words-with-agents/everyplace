@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { formatTimeAgo } from "@vueuse/core"
-import type { WorkspaceDetail } from "../Workspace.vue"
+import type { WorkspaceDetail } from "../../../shared/workspace"
 import LoadError from "./LoadError.vue"
 import PageHeader from "./PageHeader.vue"
 import RunSettings from "./RunSettings.vue"
