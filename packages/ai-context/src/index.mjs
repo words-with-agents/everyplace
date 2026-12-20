@@ -31,12 +31,16 @@ export function contextBudget({
 
 function revision({ provider, model, sessionId, nativeId, messages }) {
   if (!Array.isArray(messages) || !messages.length) throw new TypeError("Expected conversation messages.")
-  const turns = messages.map(({ role, text }) => {
+  // Keep the saved JSON format [provider, model, sessionId, nativeId, turns] without building one string for the whole conversation.
+  const hash = createHash("sha256")
+  hash.update(JSON.stringify([provider, model, sessionId, nativeId, []]).slice(0, -2))
+  for (const [index, { role, text }] of messages.entries()) {
     if (!["user", "assistant"].includes(role) || typeof text !== "string")
       throw new TypeError("Expected user or assistant text.")
-    return [role, text]
-  })
-  return createHash("sha256").update(JSON.stringify([provider, model, sessionId, nativeId, turns])).digest("hex")
+    if (index) hash.update(",")
+    hash.update(JSON.stringify([role, text]))
+  }
+  return hash.update("]]").digest("hex")
 }
 
 function checked(text, maxBytes) {
