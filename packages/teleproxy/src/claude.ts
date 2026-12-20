@@ -6,6 +6,7 @@ import { isAbsolute, join } from "node:path"
 import { isPrivateDirectory, privateDirectory } from "./accounts.ts"
 import { activeQuotaWindow, claudeEnvironment, quote, refreshStatusLine, runClaude, runPoolClaude, snapshot } from "./claude-launch.mjs"
 import { remaining, type Window } from "./routing.ts"
+import { subscriptionEnds } from "./subscriptions.ts"
 
 const label = /^[a-z0-9][a-z0-9_-]{0,47}$/
 const RACY_MS = 20
@@ -98,6 +99,7 @@ export interface ClaudeProfile {
   modelChecked?: Record<string, number>
   plan?: "pro" | "team" | "max5" | "max20"
   checked?: number
+  endsAt?: number
 }
 
 export function claudeProfiles(dir: string): ClaudeProfile[] {
@@ -117,6 +119,7 @@ export function claudeProfiles(dir: string): ClaudeProfile[] {
     cachedRoot = { ino: rootStat.ino, mtimeMs: rootStat.mtimeMs, ctimeMs: rootStat.ctimeMs, scannedAt: now, names }
     rootCache.set(root, cachedRoot)
   }
+  const ends = subscriptionEnds(dir, now)
   return cachedRoot.names.flatMap(name => {
     const home = join(root, name)
     if (!isPrivateDirectory(home)) return []
@@ -137,7 +140,7 @@ export function claudeProfiles(dir: string): ClaudeProfile[] {
       registrationCache.set(executable, cachedReg)
     }
     const { models, ...limits } = readCachedQuota(home, now)
-    return [{ name, home, executable, registration: cachedReg.registration, ...limits, models: models ?? new Map<string, Window>() }]
+    return [{ name, home, executable, registration: cachedReg.registration, endsAt: ends.get("claude:" + name), ...limits, models: models ?? new Map<string, Window>() }]
   }).sort((a, b) => {
     const x = remaining(a, now), y = remaining(b, now)
     return Number(!x.left) - Number(!y.left) || x.deadline - y.deadline || a.name.localeCompare(b.name)
