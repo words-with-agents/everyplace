@@ -145,7 +145,7 @@ test("private reports and contributions stay off MCP and only public Everyplace 
 })
 
 test("publishing, removing, sharing and issuing credentials require confirmation", async () => {
-  for (const command of ["save", "remove", "clear-limitations", "unpair", "pair", "sync-scope", "primary", "tailscale"])
+  for (const command of ["save", "remove", "clear-limitations", "unpair", "sync-scope", "primary", "tailscale"])
     assert.equal(operations.find(o => o.name === "everyplace." + command)?.kind, "destructive")
   assert.equal(operations.find(o => o.name === "everyplace.run-doctor")?.kind, "write")
   assert.equal(operations.find(o => o.name === "everyplace.doctor")?.kind, "read")

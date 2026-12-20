@@ -162,13 +162,14 @@ export function useLinkMachines() {
   async function forget(id: string) {
     connections.get(id)?.close()
     connections.delete(id)
-    await machineStore.remove(id)
     machines.value = machines.value.filter(machine => machine.id !== id)
     if (selectedId.value === id) selectedId.value = machines.value[0]?.id ?? null
+    await machineStore.remove(id)
   }
 
   async function reconnect(id: string) {
     const record = (await machineStore.all()).find(machine => machine.id === id)
+    if (!machines.value.some(machine => machine.id === id)) return
     connections.get(id)?.close()
     if (record) open(record)
   }

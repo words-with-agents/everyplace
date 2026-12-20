@@ -107,6 +107,7 @@ export function copyDatabase(source, schema = migrations()) {
   const counts = {}
   const statements = triggers.map(trigger => `DROP TRIGGER "${trigger.name}";`)
   const patches = []
+  const migrateKeys = tables.has("apikey") && !plans.some(plan => plan.to === "apikey")
   const sorted = order(plans, check)
   for (const [position, { from, to, present }] of sorted.entries()) {
     const list = present.map(column => `"${column}"`).join(", ")
@@ -116,6 +117,16 @@ export function copyDatabase(source, schema = migrations()) {
     counts[to] = 0
     for (const row of source.prepare(`SELECT * FROM "${from}"`).iterate()) {
       counts[to]++
+      // Sources predating API keys store the same digest in hex. Keep existing key IDs and revocations intact.
+      if (migrateKeys && to === "machines" && /^[0-9a-f]{64}$/.test(row.token_hash)) {
+        const digest = Buffer.from(row.token_hash, "hex").toString("base64url")
+        const metadata = JSON.stringify({ machineId: row.id, workspaceId: row.workspace_id })
+        patches.push(`INSERT INTO apikey (id, config_id, reference_id, prefix, key, enabled, rate_limit_enabled, request_count, created_at, updated_at, metadata)
+          SELECT ${literal(row.id)}, 'default', user_id, 'lo_', ${literal(digest)}, 1, 0, 0, ${literal(row.created_at)}, ${literal(row.created_at)}, ${literal(metadata)}
+          FROM workspaces WHERE id = ${literal(row.workspace_id)};`)
+        counts.apikey = (counts.apikey ?? 0) + 1
+        row.token_hash = row.id
+      }
       const where = () => {
         if (!key.length) throw new Error(`"${to}" has no primary key to update a copied row.`)
         return key.map(column => `"${column}" = ${literal(row[column])}`).join(" AND ")
