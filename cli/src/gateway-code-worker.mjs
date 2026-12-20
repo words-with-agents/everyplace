@@ -1,12 +1,11 @@
-// The sandbox for one script. gateway-code.mjs starts this file as a worker thread and ends the
-// thread when the script finishes or runs out of time, so nothing here is disposed.
-// The script runs in QuickJS compiled to WebAssembly: it has no files, network, process or Node
-// modules, and its only way out is `call(path, input)`.
-import { once } from "node:events"
-import { parentPort, workerData } from "node:worker_threads"
+// The sandbox worker for gateway `execute` scripts. Compiles the QuickJS WebAssembly module once
+// per worker thread, then runs each script inside a brand-new QuickJS runtime and context that are
+// disposed before the next run. Untrusted code has no files, network, process or Node modules; its
+// only way out is `call(path, input)`.
+import { parentPort } from "node:worker_threads"
 import { parse as parseSource } from "acorn"
 import variant from "@jitl/quickjs-ng-wasmfile-release-sync"
-import { newQuickJSWASMModuleFromVariant, newVariant } from "quickjs-emscripten-core"
+import { newQuickJSWASMModuleFromVariant, newVariant, Scope } from "quickjs-emscripten-core"
 import { MAX_INPUT, MAX_OUTPUT, MAX_READS } from "./gateway-code.mjs"
 
 const MAX_PATH = 256
@@ -14,14 +13,10 @@ const STACK = 256 * 1024
 // WebAssembly memory comes in 64 KiB pages and cannot grow past its maximum, whatever the script
 // allocates. 1024 pages are 64 MiB, engine included.
 const wasmMemory = new WebAssembly.Memory({ initial: 256, maximum: 1024 })
+// WebAssembly linear memory never shrinks; ask the host to recycle the worker if a script grew it large.
+const RECYCLE_BYTES = 32 * 1024 * 1024
 
-// The engine reports the wrong line for most errors inside an async function, so before each
-// statement the script stores its line in a global whose name its source does not contain.
-// Directives and unbraced bodies get no marker, so the script means what it did.
-let mark = "$L"
-while (workerData.includes(mark)) mark += "$"
-
-function marked(source) {
+function marked(source, mark) {
   let program
   try {
     program = parseSource(source, { ecmaVersion: "latest", locations: true })
@@ -43,104 +38,228 @@ function marked(source) {
   const parts = statements.flatMap(({ start, loc }) => [source.slice(last, last = start), `${mark}=${loc.start.line};`])
   return parts.join("") + source.slice(last)
 }
-// Line 1 of the script is line 1 of the wrapped source.
-const wrapped = marked(`(async () => {${workerData}\n})()`)
+
+const incoming = []
+let waiter
+parentPort.on("message", message => {
+  if (waiter) {
+    const resolve = waiter
+    waiter = undefined
+    resolve(message)
+  } else {
+    incoming.push(message)
+  }
+})
+const nextMessage = () => incoming.length
+  ? Promise.resolve(incoming.shift())
+  : new Promise(resolve => { waiter = resolve })
 
 const engine = await newQuickJSWASMModuleFromVariant(newVariant(variant, { wasmMemory }))
-const runtime = engine.newRuntime()
-runtime.setMaxStackSize(STACK)
-const context = runtime.newContext()
-// Taken before the script runs, so the script cannot replace them.
-const json = context.getProp(context.global, "JSON")
-const parse = context.getProp(json, "parse")
-const stringify = context.getProp(json, "stringify")
-const slice = context.getProp(context.getProp(context.getProp(context.global, "String"), "prototype"), "slice")
 
-const stopped = message => ({ stopped: message })
-const isString = handle => context.typeof(handle) === "string"
-// A string leaves the sandbox only once its length is known to fit.
-const short = (handle, max) =>
-  isString(handle) && context.getNumber(context.getProp(handle, "length")) <= max ? context.getString(handle) : undefined
-const clip = handle => isString(handle)
-  ? context.getString(context.unwrapResult(context.callFunction(slice, handle, context.newNumber(0), context.newNumber(300))))
-  : undefined
+async function runOne(code, runId) {
+  // The engine reports the wrong line for most errors inside an async function, so before each
+  // statement the script stores its line in a global whose name its source does not contain.
+  // Directives and unbraced bodies get no marker, so the script means what it did.
+  let mark = "$L"
+  while (code.includes(mark)) mark += "$"
+  // Line 1 of the script is line 1 of the wrapped source.
+  const wrapped = marked(`(async () => {${code}\n})()`, mark)
 
-function scriptError(thrown, line) {
-  const object = context.typeof(thrown) === "object"
-  const name = (object ? clip(context.getProp(thrown, "name")) : undefined) ?? "Error"
-  const message = object ? clip(context.getProp(thrown, "message")) : clip(thrown)
-  const where = line ? ` at line ${line}` : ""
-  return stopped(message === undefined ? `Script error${where}: ${name}` : `Script error${where}: ${name}: ${message}`)
-}
+  const runtime = engine.newRuntime()
+  runtime.setMaxStackSize(STACK)
+  const context = runtime.newContext()
+  const waiting = []
+  const deferreds = []
+  try {
+    return await Scope.withScopeAsync(async scope => {
+      const manage = handle => scope.manage(handle)
+      // Taken before the script runs, so the script cannot replace them.
+      const json = manage(context.getProp(context.global, "JSON"))
+      const parse = manage(context.getProp(json, "parse"))
+      const stringify = manage(context.getProp(json, "stringify"))
+      const stringCtor = manage(context.getProp(context.global, "String"))
+      const stringProto = manage(context.getProp(stringCtor, "prototype"))
+      const slice = manage(context.getProp(stringProto, "slice"))
 
-// The wrapper's closing line is not one the client wrote.
-const syntaxLine = thrown => {
-  const line = /:(\d+):\d+/.exec(clip(context.getProp(thrown, "stack")))?.[1]
-  return line && Math.min(Number(line), workerData.split("\n").length)
-}
-const failedLine = () => {
-  const line = context.getProp(context.global, mark)
-  return context.typeof(line) === "number" ? context.getNumber(line) : undefined
-}
+      const stopped = message => ({ stopped: message })
+      const isString = handle => context.typeof(handle) === "string"
+      // A string leaves the sandbox only once its length is known to fit.
+      const short = (handle, max) => {
+        if (!isString(handle)) return undefined
+        const lengthHandle = context.getProp(handle, "length")
+        const length = context.getNumber(lengthHandle)
+        lengthHandle.dispose()
+        return length <= max ? context.getString(handle) : undefined
+      }
+      const clip = handle => {
+        if (!isString(handle)) return undefined
+        const start = context.newNumber(0)
+        const end = context.newNumber(300)
+        const res = context.callFunction(slice, handle, start, end)
+        start.dispose()
+        end.dispose()
+        const sliced = context.unwrapResult(res)
+        const text = context.getString(sliced)
+        sliced.dispose()
+        return text
+      }
 
-function returned(value) {
-  if (context.typeof(value) === "undefined") return { text: "null" }
-  const out = context.callFunction(stringify, context.undefined, value)
-  if (out.error || !isString(out.value)) return stopped("The script returned a value that is not JSON.")
-  const length = context.getNumber(context.getProp(out.value, "length"))
-  return length > MAX_OUTPUT
-    ? stopped(`The script returned ${length} characters; the limit is ${MAX_OUTPUT}. Return a part, such as text.slice(0, 60000), or filter.`)
-    : { text: context.getString(out.value) }
-}
+      function scriptError(thrown, line) {
+        const object = context.typeof(thrown) === "object"
+        let name = "Error"
+        let message
+        if (object) {
+          const nameHandle = context.getProp(thrown, "name")
+          name = clip(nameHandle) ?? "Error"
+          nameHandle.dispose()
+          const messageHandle = context.getProp(thrown, "message")
+          message = clip(messageHandle)
+          messageHandle.dispose()
+        } else {
+          message = clip(thrown)
+        }
+        const where = line ? ` at line ${line}` : ""
+        return stopped(message === undefined ? `Script error${where}: ${name}` : `Script error${where}: ${name}: ${message}`)
+      }
 
-const waiting = []
-let asked = 0
-context.setProp(context.global, "call", context.newFunction("call", (path, input) => {
-  // Past the limit nothing is queued, so a script cannot fill memory with requests.
-  if (++asked > MAX_READS) return
-  let body = "{}"
-  if (input && context.typeof(input) !== "undefined") {
-    const out = context.callFunction(stringify, context.undefined, input)
-    body = out.error ? undefined : short(out.value, MAX_INPUT)
-  }
-  const deferred = context.newPromise()
-  waiting.push({ path: path && short(path, MAX_PATH), body, deferred })
-  return deferred.handle
-}))
+      // The wrapper's closing line is not one the client wrote.
+      const syntaxLine = thrown => {
+        const stackHandle = context.getProp(thrown, "stack")
+        const stack = clip(stackHandle)
+        stackHandle.dispose()
+        const line = /:(\d+):\d+/.exec(stack)?.[1]
+        return line && Math.min(Number(line), code.split("\n").length)
+      }
+      const failedLine = () => {
+        const line = context.getProp(context.global, mark)
+        const value = context.typeof(line) === "number" ? context.getNumber(line) : undefined
+        line.dispose()
+        return value
+      }
 
-async function run() {
-  // Defined beforehand, so a marker in strict code is an assignment and not an error.
-  context.setProp(context.global, mark, context.newNumber(0))
-  const started = context.evalCode(wrapped)
-  if (started.error) return scriptError(started.error, syntaxLine(started.error))
-  for (let reads = 1; ; reads++) {
-    const jobs = runtime.executePendingJobs()
-    if (jobs.error) return scriptError(jobs.error, failedLine())
-    if (asked > MAX_READS) return stopped(`The script asked for more than ${MAX_READS} reads.`)
-    const state = context.getPromiseState(started.value)
-    if (state.type === "rejected") return scriptError(state.error, failedLine())
-    if (state.type === "fulfilled") return returned(state.value)
-    // Reads run one at a time, in the order the script asked for them.
-    const next = waiting.shift()
-    if (!next) return stopped("The script waited for something other than call(). Nothing else can resolve.")
-    let input
-    try {
-      input = JSON.parse(next.body)
-    } catch {}
-    if (next.path === undefined || input === null || typeof input !== "object" || Array.isArray(input)) {
-      return stopped(`Read ${reads} needs call(path, input) with a string path and a JSON object input of at most ${MAX_INPUT} characters. No further calls were made.`)
-    }
-    parentPort.postMessage({ read: { path: next.path, input } })
-    const [result] = await once(parentPort, "message")
-    const source = context.newString(result)
-    const parsed = context.callFunction(parse, context.undefined, source)
-    source.dispose()
-    if (parsed.error) return scriptError(parsed.error)
-    next.deferred.resolve(parsed.value)
-    // Otherwise every page stays in the script's memory after the script lets go of it.
-    parsed.value.dispose()
+      function returned(value) {
+        if (context.typeof(value) === "undefined") return { text: "null" }
+        const out = context.callFunction(stringify, context.undefined, value)
+        if (out.error) {
+          out.error.dispose()
+          return stopped("The script returned a value that is not JSON.")
+        }
+        try {
+          if (!isString(out.value)) return stopped("The script returned a value that is not JSON.")
+          const lengthHandle = context.getProp(out.value, "length")
+          const length = context.getNumber(lengthHandle)
+          lengthHandle.dispose()
+          return length > MAX_OUTPUT
+            ? stopped(`The script returned ${length} characters; the limit is ${MAX_OUTPUT}. Return a part, such as text.slice(0, 60000), or filter.`)
+            : { text: context.getString(out.value) }
+        } finally {
+          out.value.dispose()
+        }
+      }
+
+      let asked = 0
+      const callFn = context.newFunction("call", (path, input) => {
+        // Past the limit nothing is queued, so a script cannot fill memory with requests.
+        if (++asked > MAX_READS) return
+        let body = "{}"
+        if (input && context.typeof(input) !== "undefined") {
+          const out = context.callFunction(stringify, context.undefined, input)
+          if (out.error) {
+            out.error.dispose()
+            body = undefined
+          } else {
+            body = short(out.value, MAX_INPUT)
+            out.value.dispose()
+          }
+        }
+        const deferred = context.newPromise()
+        deferreds.push(deferred)
+        waiting.push({ path: path && short(path, MAX_PATH), body, deferred })
+        return deferred.handle
+      })
+      context.setProp(context.global, "call", callFn)
+      callFn.dispose()
+
+      // Defined beforehand, so a marker in strict code is an assignment and not an error.
+      const zero = context.newNumber(0)
+      context.setProp(context.global, mark, zero)
+      zero.dispose()
+
+      const started = context.evalCode(wrapped)
+      if (started.error) {
+        try {
+          return scriptError(started.error, syntaxLine(started.error))
+        } finally {
+          started.error.dispose()
+        }
+      }
+      manage(started.value)
+
+      for (let reads = 1; ; reads++) {
+        const jobs = runtime.executePendingJobs()
+        if (jobs.error) {
+          try {
+            return scriptError(jobs.error, failedLine())
+          } finally {
+            jobs.error.dispose()
+          }
+        }
+        if (asked > MAX_READS) return stopped(`The script asked for more than ${MAX_READS} reads.`)
+        const state = context.getPromiseState(started.value)
+        if (state.type === "rejected") {
+          try {
+            return scriptError(state.error, failedLine())
+          } finally {
+            state.error.dispose()
+          }
+        }
+        if (state.type === "fulfilled") {
+          try {
+            return returned(state.value)
+          } finally {
+            state.value.dispose()
+          }
+        }
+        // Reads run one at a time, in the order the script asked for them.
+        const next = waiting.shift()
+        if (!next) return stopped("The script waited for something other than call(). Nothing else can resolve.")
+        let input
+        try {
+          input = JSON.parse(next.body)
+        } catch {}
+        if (next.path === undefined || input === null || typeof input !== "object" || Array.isArray(input)) {
+          return stopped(`Read ${reads} needs call(path, input) with a string path and a JSON object input of at most ${MAX_INPUT} characters. No further calls were made.`)
+        }
+        parentPort.postMessage({ id: runId, read: { path: next.path, input } })
+        const reply = await nextMessage()
+        if (!reply || reply.id !== runId || reply.cancel) return { cancelled: true }
+        const source = context.newString(reply.result)
+        const parsed = context.callFunction(parse, context.undefined, source)
+        source.dispose()
+        if (parsed.error) {
+          try {
+            return scriptError(parsed.error)
+          } finally {
+            parsed.error.dispose()
+          }
+        }
+        next.deferred.resolve(parsed.value)
+        // Otherwise every page stays in the script's memory after the script lets go of it.
+        parsed.value.dispose()
+      }
+    })
+  } finally {
+    for (const deferred of deferreds) deferred.dispose()
+    context.dispose()
+    runtime.dispose()
   }
 }
 
 parentPort.postMessage({ ready: true })
-parentPort.postMessage(await run())
+while (true) {
+  const message = await nextMessage()
+  if (!message || typeof message.code !== "string") continue
+  const result = await runOne(message.code, message.id)
+  const recycle = wasmMemory.buffer.byteLength > RECYCLE_BYTES
+  parentPort.postMessage({ id: message.id, ...result, ...(recycle && { recycle: true }) })
+}
