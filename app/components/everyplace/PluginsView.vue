@@ -1,0 +1,114 @@
+<script setup lang="ts">
+import type { Item, View, WorkspaceDetail } from "../../../shared/workspace"
+import { viewPath } from "../../../shared/workspace-routes"
+import { skillFields } from "../../../shared/skill-fields"
+import { logoStyle } from "../../utils/connection-catalog"
+import type { ConnectionRow } from "../../utils/connection-migration"
+
+const props = defineProps<{ workspace: WorkspaceDetail; rows: ConnectionRow<Item>[]; views: readonly View[] }>()
+defineEmits<{ add: [view: View] }>()
+const route = useRoute()
+const router = useRouter()
+const limit = 24
+const expanded = ref(new Set<string>())
+const input = useTemplateRef("input")
+const query = ref(typeof route.query.search === "string" ? route.query.search : "")
+const searching = ref(!!query.value)
+const icons = {
+  connections: "i-mingcute-plugin-2-line", skills: "i-lucide-book-open",
+  instructions: "i-lucide-file-text", scripts: "i-lucide-terminal",
+}
+type Kind = keyof typeof icons
+type Plugin = { name: string; detail: string; view: Kind; item?: string; appId?: string; icon?: number; issue?: boolean }
+const cards = computed(() => {
+  const list: Plugin[] = []
+  for (const row of props.rows) {
+    const item = row.items[0]
+    const app = row.app
+    const issue = app?.status === "attention" ? "Check account sign-in"
+      : !item ? "Finish setting up this connection" : app?.status === "pending" ? "Verify this connection" : ""
+    list.push({
+      name: app?.name ?? item!.name, view: "connections", item: item?.id, appId: item ? undefined : app?.slug,
+      icon: row.icon, issue: !!issue, detail: issue || row.setup?.category || (item && URL.parse(item.body)?.host) || "Connection",
+    })
+  }
+  for (const item of props.workspace.items) {
+    if (item.kind === "connection") continue
+    const view = item.kind === "skill" ? "skills" : item.kind === "script" ? "scripts" : "instructions"
+    const detail = item.kind === "skill" ? skillFields(item.body).description : ""
+    list.push({ name: item.name, view, item: item.id, detail: detail || (view === "scripts" ? "Script" : view === "skills" ? "Skill" : "Instructions") + " · v" + item.version })
+  }
+  return list.filter(card => props.views.includes(card.view)).sort((a, b) => a.name.localeCompare(b.name))
+})
+const matching = computed(() => {
+  const term = query.value.trim().toLowerCase()
+  return cards.value.filter(card => (card.name + " " + card.detail).toLowerCase().includes(term))
+})
+const groups = computed(() => [
+  { id: "connections", name: "Connections", add: "connections", list: matching.value.filter(card => card.view === "connections") },
+  { id: "instructions", name: "Instructions", add: props.views.includes("instructions") ? "instructions" : "scripts", list: matching.value.filter(card => card.view === "instructions" || card.view === "scripts") },
+  { id: "skills", name: "Skills", add: "add-skill", list: matching.value.filter(card => card.view === "skills") },
+] as const)
+const tabs = computed(() => groups.value.filter(group => props.views.includes(group.id) || group.list.length))
+const tab = computed(() => tabs.value.find(group => group.id === route.query.tab)?.id ?? "all")
+const sections = computed(() => tabs.value.filter(group => tab.value === "all" || tab.value === group.id).flatMap(group => {
+  const attention = group.list.filter(card => card.issue)
+  return [
+    ...attention.length ? [{ id: "attention", name: "Needs you", list: attention, add: undefined }] : [],
+    { ...group, name: group.id === "instructions" ? "Instructions and settings" : group.name, list: group.list.filter(card => !card.issue) },
+  ]
+}).filter(section => section.list.length || !query.value.trim()))
+
+watch(query, search => {
+  void router.replace({ path: route.path, query: { ...route.query, search: search || undefined } })
+})
+function select(id?: string) {
+  void router.replace({ path: route.path, query: { ...route.query, tab: id } })
+}
+async function search() {
+  searching.value = true
+  await nextTick()
+  input.value?.focus()
+}
+</script>
+
+<template>
+  <div>
+    <h1 class="sr-only">Plugins</h1>
+    <div class="sticky top-0 z-10 flex flex-wrap items-center gap-2 bg-(--canvas) py-2 after:absolute after:inset-x-0 after:top-full after:h-4 after:bg-linear-to-b after:from-(--canvas) after:to-transparent after:pointer-events-none">
+      <div class="everyplace-segment max-w-full overflow-x-auto [&>button]:flex [&>button]:items-center [&>button]:gap-1.5 [&>button]:max-sm:px-2 [&>button]:max-sm:text-xs" role="group" aria-label="Plugin types">
+        <button type="button" :aria-pressed="tab === 'all'" @click="select()"><UiIcon name="i-lucide-layout-grid" class="max-sm:hidden" />All</button>
+        <button v-for="group in tabs" :key="group.id" type="button" :aria-pressed="tab === group.id" @click="select(group.id)">
+          <UiIcon :name="icons[group.id]" class="max-sm:hidden" />{{ group.name }}<span class="everyplace-count max-sm:hidden">{{ group.list.length }}</span>
+        </button>
+      </div>
+      <div class="ml-auto flex items-center">
+        <UiButton variant="ghost" icon="i-lucide-search" aria-label="Search plugins" @click="search" />
+        <input v-if="searching" ref="input" v-model="query" type="search" aria-label="Search plugins" placeholder="Search plugins" class="w-44 rounded-lg bg-elevated px-3 py-2 text-sm" @blur="searching = !!query" @keydown.esc="query = ''; searching = false">
+      </div>
+    </div>
+    <section v-for="section in sections" :key="section.id" class="mt-8 flex flex-col gap-3">
+      <h2 class="flex items-center gap-2 text-sm font-medium text-muted">
+        {{ section.name }}
+        <UiButton v-if="section.add && views.includes(section.add)" class="ml-auto" size="sm" variant="ghost" icon="i-lucide-plus" :aria-label="'Add to ' + section.name" @click="$emit('add', section.add)" />
+      </h2>
+      <div class="grid grid-cols-[repeat(auto-fill,minmax(min(100%,18rem),1fr))] gap-3">
+        <NuxtLink v-for="card in section.list.slice(0, expanded.has(section.id) ? undefined : limit)" :key="card.item ?? card.appId"
+          :to="router.resolve({ path: viewPath(card.view), query: { workspace: workspace.id, item: card.item, appId: card.appId } }).href"
+          class="flex min-w-0 items-center gap-3 rounded-xl p-3 no-underline! transition-colors hover:bg-elevated">
+          <span class="grid size-10 shrink-0 place-items-center rounded-lg bg-elevated">
+            <span v-if="card.icon !== undefined" class="app-logo" :style="logoStyle(card.icon)" />
+            <UiIcon v-else :name="icons[card.view]" class="size-5" />
+          </span>
+          <span class="min-w-0 flex-1">
+            <span class="block truncate text-sm font-medium">{{ card.name }}</span>
+            <span class="block truncate text-xs" :class="card.issue ? 'text-action' : 'text-muted'">{{ card.detail }}</span>
+          </span>
+          <UiIcon :name="card.item ? 'i-lucide-settings' : 'i-lucide-plus'" class="shrink-0 text-muted" />
+        </NuxtLink>
+      </div>
+      <UiButton v-if="section.list.length > limit && !expanded.has(section.id)" variant="ghost" class="self-start" icon="i-lucide-chevron-down" :label="'Show ' + (section.list.length - limit) + ' more'" @click="expanded.add(section.id)" />
+    </section>
+    <p v-if="!sections.length" class="mt-8 text-sm text-muted">No plugin matches “{{ query }}”.</p>
+  </div>
+</template>

@@ -4,6 +4,7 @@ import type { ComputerLink } from "../../utils/link-sessions"
 import { shortDay, utcDay, windowDays, type UsageRange } from "../../../shared/usage-view"
 import type { Machine, WorkspaceDetail } from "../../../shared/workspace"
 import { agentName, sessionDay, sessionStates as states, sessionTitle as title, sessionTrack } from "../../utils/computer-sessions"
+import { computerColor } from "../../utils/computer"
 import ComputerLinkNote from "./ComputerLinkNote.vue"
 import ComputerCapacity from "./ComputerCapacity.vue"
 import ComputerDevice from "./ComputerDevice.vue"
@@ -47,7 +48,7 @@ function duration(s: ComputerSession) {
   return minutes < 60 ? minutes + "m" : Math.floor(minutes / 60) + "h " + minutes % 60 + "m"
 }
 
-const range = ref<UsageRange>(30)
+const range = ref<UsageRange>(7)
 const day = ref("")
 const period = computed({
   get: () => day.value || String(range.value),
@@ -62,6 +63,13 @@ const query = ref("")
 const limit = ref(12)
 const todayMs = computed(() => Date.parse(utcDay(now.value.getTime())))
 const days = computed(() => new Set(windowDays(range.value, todayMs.value)))
+const shares = computed(() => {
+  const counts = (props.machine ? [props.machine] : props.workspace.machines).map(machine => ({
+    machine, count: sessionsByMachine.value.get(machine.id)?.filter(row => days.value.has(sessionDay(row))).length ?? 0,
+  }))
+  const total = counts.reduce((sum, row) => sum + row.count, 0)
+  return counts.map(row => ({ ...row, percent: row.count * 100 / (total || 1) }))
+})
 const agents = computed(() => [...new Set(rows.value.map(s => s.agent))].sort())
 const matches = computed(() => {
   const needle = query.value.trim().toLowerCase()
@@ -86,7 +94,7 @@ function reset() {
   day.value = agent.value = status.value = query.value = selected.value = ""
   limit.value = 12
 }
-watch([() => props.machine?.id, () => props.workspace.id], reset)
+watch([() => props.machine?.id, () => props.workspace.id, () => [...machines.value.keys()].join(",")], reset)
 watch([() => props.needsInput, () => props.tab], ([inbox, tab]) => {
   if (inbox || tab !== "sessions") reset()
 })
@@ -117,7 +125,7 @@ async function reply(row: ComputerSession, answer: string) {
 
 <template>
   <div class="activity min-w-0">
-    <ComputerCapacity v-if="tab === 'capacity'" :machines="workspace.machines" :sessions="sessions" @machine="emit('machine', $event)" />
+    <ComputerCapacity v-if="tab === 'capacity'" :machines="workspace.machines" :sessions="rows" @machine="emit('machine', $event)" />
     <template v-else>
       <template v-if="tab === 'sessions'">
         <header class="mb-6 flex flex-wrap items-center justify-between gap-2">
@@ -130,21 +138,25 @@ async function reply(row: ComputerSession, answer: string) {
             <option v-if="day" :value="day">{{ shortDay(day) }}</option>
           </select>
         </header>
-        <div class="filters flex flex-wrap gap-2">
-          <UiInput v-model="query" type="search" icon="i-lucide-search" aria-label="Search sessions" placeholder="Search sessions" class="flex-1" />
-          <select v-model="agent" aria-label="Agent" name="agent">
-            <option value="">All agents</option>
-            <option v-for="name in agents" :key="name" :value="name">{{ agentName(name) }}</option>
-          </select>
-          <select v-if="!needsInput" v-model="status" aria-label="Status" name="state">
-            <option value="">All states</option>
-            <option v-for="(state, id) in states" :key="id" :value="id">{{ state.label }}</option>
-          </select>
+        <div v-if="!needsInput && rows.length" class="mb-8">
+          <div class="grid gap-5 sm:grid-cols-[1fr_2fr]">
+            <div>
+              <p class="text-sm text-muted">Running now</p>
+              <strong class="text-3xl font-semibold tabular-nums">{{ active.filter(s => s.status === 'running').length }}</strong>
+              <p class="mt-1 text-xs text-muted">{{ active.filter(s => s.status === 'waiting').length }} need input</p>
+            </div>
+            <div>
+              <h2 class="mb-2">Sessions by computer</h2>
+              <button v-for="m in shares" :key="m.machine.id" type="button" class="flex w-full items-center gap-3 py-1 text-xs hover:underline" @click="emit('machine', m.machine.id)">
+                <span class="w-1/3 truncate text-left">{{ m.machine.name }}</span>
+                <span class="h-2 flex-1 overflow-hidden rounded-full bg-muted"><span class="block h-full" :style="{ width: m.percent + '%', background: computerColor(m.machine.icon) }" /></span>
+                <span class="w-8 text-right tabular-nums">{{ m.count }}</span>
+              </button>
+            </div>
+          </div>
+          <ComputerHistory :machines="machine ? [machine] : workspace.machines" v-model:range="range" :rows="rows" :now="now.getTime()" @history="history" />
         </div>
-      </template>
-      <template v-else>
-        <section v-if="!machine" class="mb-9">
-          <h1 class="mb-6 text-2xl font-semibold tracking-tight text-highlighted">All computers</h1>
+        <section v-if="!machine && !needsInput && rows.length" class="mb-9">
           <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
             <h2>Last 24 hours</h2>
             <button type="button" class="flex items-center gap-1 text-xs text-muted hover:underline" @click="emit('capacity')">
@@ -180,6 +192,19 @@ async function reply(row: ComputerSession, answer: string) {
             </span>
           </div>
         </section>
+        <div class="filters flex flex-wrap gap-2">
+          <UiInput v-model="query" type="search" icon="i-lucide-search" aria-label="Search sessions" placeholder="Search sessions" class="flex-1" />
+          <select v-model="agent" aria-label="Agent" name="agent">
+            <option value="">All agents</option>
+            <option v-for="name in agents" :key="name" :value="name">{{ agentName(name) }}</option>
+          </select>
+          <select v-if="!needsInput" v-model="status" aria-label="Status" name="state">
+            <option value="">All states</option>
+            <option v-for="(state, id) in states" :key="id" :value="id">{{ state.label }}</option>
+          </select>
+        </div>
+      </template>
+      <template v-else>
         <div class="mb-2 flex items-center gap-2">
           <h2>Agents</h2>
           <span v-if="active.length" class="text-xs text-muted">{{ active.filter(s => s.status === 'running').length }} running</span>

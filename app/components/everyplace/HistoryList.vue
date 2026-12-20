@@ -20,7 +20,7 @@ import type { WorkspaceDetail } from "../Workspace.vue"
 import { agentName } from "../../utils/computer-sessions"
 import LoadError from "./LoadError.vue"
 
-const props = defineProps<{ workspace: WorkspaceDetail; filters: HistoryListFilters; limit?: number }>()
+const props = defineProps<{ workspace: WorkspaceDetail; filters: HistoryListFilters; limit?: number; compact?: boolean }>()
 const emit = defineEmits<{ usage: [usage: HistoryPage["usage"]] }>()
 
 const entries = shallowRef<HistoryEntry[]>([])
@@ -28,20 +28,29 @@ const next = ref<string | null>(null)
 const status = ref<"pending" | "success" | "error">("pending")
 const open = ref(new Set<string>())
 
+let request = 0
 async function load(before?: string) {
+  const id = ++request
   status.value = "pending"
   const query = Object.fromEntries(Object.entries({ ...props.filters, before, limit: props.limit ?? 50 }).filter(([, value]) => value !== undefined && value !== ""))
   try {
     const page = await $fetch<HistoryPage>(`/api/workspaces/${props.workspace.id}/history`, { query })
+    if (id !== request) return
     entries.value = before ? [...entries.value, ...page.entries] : page.entries
     next.value = page.next
     status.value = "success"
     emit("usage", page.usage)
   } catch {
-    status.value = "error"
+    if (id === request) status.value = "error"
   }
 }
-watch(() => [props.workspace.id, JSON.stringify(props.filters)], () => load(), { immediate: true })
+const paged = ref(false)
+watch([() => props.workspace.id, () => JSON.stringify(props.filters)], () => {
+  paged.value = false
+  entries.value = []
+  next.value = null
+  void load()
+}, { immediate: true })
 
 const machines = computed(() => new Map(props.workspace.machines.map(m => [m.id, m.name])))
 const items = computed(() => new Set(props.workspace.items.map(i => i.id)))
@@ -77,7 +86,7 @@ function toggle(id: string) {
   open.value = ids
 }
 
-defineExpose({ refresh: () => load() })
+defineExpose({ refresh: () => load(), entries, status, paged })
 </script>
 
 <template>
@@ -86,12 +95,21 @@ defineExpose({ refresh: () => load() })
     <p v-else-if="status === 'pending' && !entries.length" role="status" class="text-muted">Loading…</p>
     <p v-else-if="!entries.length" class="text-muted">Nothing recorded yet.</p>
     <template v-else>
+      <p v-if="status === 'error'" role="alert" class="text-error">
+        {{ paged ? "Couldn’t load older events. Try Show older again." : "Refresh failed. Events may be out of date." }}
+      </p>
       <section v-for="group in days" :key="group.day" class="mb-5">
         <h2 class="pb-1 text-xs font-medium text-muted">{{ group.day }}</h2>
         <ul>
           <li v-for="entry in group.entries" :key="entry.id" class="border-b border-default">
             <button type="button" class="flex w-full items-baseline justify-between gap-3 py-2.5 text-left" :aria-expanded="open.has(entry.id)" @click="toggle(entry.id)">
-              <span class="min-w-0">
+              <span v-if="compact" class="grid w-full min-w-0 grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs md:grid-cols-[auto_7rem_8rem_1fr]">
+                <span class="text-muted">{{ TIME_FORMAT.format(entry.at) }}</span>
+                <span class="truncate">{{ entry.area ?? entry.type }}</span>
+                <span class="truncate text-muted">{{ entry.machineId ? machines.get(entry.machineId) ?? "Removed" : actorName(entry.actor) }}</span>
+                <span class="wrap-anywhere"><strong v-if="entry.label" class="font-medium">{{ entry.label }}{{ removed(entry.subject) ? " (removed)" : "" }} · </strong>{{ entry.text }}</span>
+              </span>
+              <span v-else class="min-w-0">
                 <span v-if="entry.label" class="font-medium" :class="removed(entry.subject) ? 'text-muted' : 'text-highlighted'">
                   {{ entry.label }}<span v-if="removed(entry.subject)" class="font-normal"> (removed)</span>
                 </span>
@@ -101,13 +119,13 @@ defineExpose({ refresh: () => load() })
                   {{ actorName(entry.actor) }}<template v-if="entry.machineId && !entry.actor.startsWith('machine:')"> · {{ machines.get(entry.machineId) ?? "A removed computer" }}</template>
                 </span>
               </span>
-              <span class="shrink-0 text-xs text-muted">{{ TIME_FORMAT.format(entry.at) }}</span>
+              <span v-if="!compact" class="shrink-0 text-xs text-muted">{{ TIME_FORMAT.format(entry.at) }}</span>
             </button>
             <pre v-if="open.has(entry.id)" class="mb-2.5 overflow-x-auto rounded-md bg-muted p-2 text-xs">{{ JSON.stringify({ type: entry.type, data: entry.data }, null, 2) }}</pre>
           </li>
         </ul>
       </section>
-      <UiButton v-if="next" variant="outline" label="Show older" :loading="status === 'pending'" @click="load(next)" />
+      <UiButton v-if="next" variant="outline" label="Show older" :loading="status === 'pending'" @click="paged = true; load(next)" />
     </template>
   </div>
 </template>

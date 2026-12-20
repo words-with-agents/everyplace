@@ -17,6 +17,8 @@ test("each section has its own reloadable path and a compatible legacy link", as
     if (path !== "/") assert.equal((await links(mockEvent(url(path + "/"))))?.headers.get("location"), path)
   }
   assert.equal(viewPath("home"), "/")
+  assert.equal(viewPath("plugins"), "/plugins")
+  assert.equal(viewPath("guide"), "/documentation")
   assert.equal(viewPath("add-skill"), "/skills/new")
   assert.equal(workspaceView("/unknown", workspaceViews), "home")
 })
@@ -26,7 +28,7 @@ test("dashboard links and Teleproxy endpoints follow the same account grants", (
     const views = dashboardRole("me", users).statements.dashboard
     assert.equal(canUseTeleproxy("me", users), false)
     assert.equal(workspaceView("/teleproxy", views), "home")
-    for (const view of ["skills", "add-skill", "connections", "models", "instructions", "computers", "usage", "history"] as const)
+    for (const view of ["plugins", "guide", "skills", "add-skill", "connections", "models", "instructions", "computers", "usage", "history"] as const)
       assert.equal(workspaceView(viewPath(view), views), view)
   }
   const users = "other, me "
