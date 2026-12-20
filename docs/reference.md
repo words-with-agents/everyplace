@@ -659,7 +659,7 @@ Use a stable call ID and start time in ISO 8601 or Unix milliseconds. Kinds are 
 
 ## See activity
 
-In Cloudflare Workers Logs for `everyplace`, filter for `everyplace` (server requests) or `everyplace-browser` (page views and browser error categories). Match a request to its `x-request-id` response header. The browser reports the view and error type, with up to ten errors per page load. A random visit cookie expires after 30 minutes and changes on sign-out.
+In Cloudflare Workers Logs for the `everyplace` Worker, filter for `everyplace` (server requests) or `everyplace-browser` (page views and browser error categories). Match a request to its `x-request-id` response header. The browser reports the view and error type, with up to ten errors per page load. A random visit cookie expires after 30 minutes and changes on sign-out.
 
 Set `POSTHOG_HOST` to the regional ingestion URL and `POSTHOG_PROJECT_TOKEN` to the project token on the server to forward these events to PostHog Logs over OTLP. Anonymous page views also appear in Product Analytics. The log filter removes request bodies, raw URLs, headers, error messages and stacks before logging or forwarding. Keep PostHog unset for local development.
 
@@ -695,12 +695,12 @@ pnpm test
 node --test test/agent-mcp.test.ts
 EVERYPLACE_LIVE=1 node --test test/import.test.ts
 pnpm typecheck
-EVERYPLACE_HOST=cloudflare VITEHUB_HOST=cloudflare pnpm build
+EVERYPLACE_D1_DATABASE_ID=00000000-0000-4000-8000-000000000001 EVERYPLACE_HOST=cloudflare VITEHUB_HOST=cloudflare pnpm build # local smoke test only
 ```
 
 `test/agent-mcp.test.ts` drives the hosted `/mcp` tools on a local database, without Executor or the live site. It covers choosing a profile, updating an owned skill folder with its current version, stale versions, read-only and other users' profiles, and a Doctor round trip with a paired computer.
 
-Nuxt 5 and Nitro 3 use ViteHub Auth, Database, Comments, rate limits, Console and the Comark-based Markdown editor. Feedback goes to the project's Console comments. Development applies SQLite migrations at startup. Run `pnpm db:generate --name <change>` after a schema change. The initial migration also advances the profile revision with SQLite triggers in the same statement as each edit.
+Nuxt 5 and Nitro 3 use ViteHub Auth, Database, Comments, rate limits, Console and the Comark-based Markdown editor. Feedback goes to the project's Console comments. Development applies SQLite migrations at startup. Run `pnpm db:generate --name <change>` after a schema change. The baseline migration also advances the profile revision with SQLite triggers in the same statement as each edit. A local database made before the baseline does not start; move it aside or [copy its data](#copy-the-data-to-a-new-database).
 
 The Cloudflare build requires `zip` and includes the CLI tarball and both plugin archives. Apply the D1 migrations for OAuth and profile access before enabling the connector. Set `EVERYPLACE_BUILD_ID` to the short commit SHA for manual builds. The sidebar offers to reload when Nuxt detects a newer manifest.
 
@@ -722,7 +722,7 @@ Automatic production deployment is off by default. Before enabling it, reconcile
 
 If the deploy job fails, retry it within the Worker's seven-day artifact retention window. After the artifact expires, rerun all jobs to rebuild it, provided the commit is still the tip of `main`. An older run cannot deploy.
 
-Build from the pushed revision with `EVERYPLACE_HOST=cloudflare VITEHUB_HOST=cloudflare pnpm build`. Use the existing Worker and `everyplace` D1 database configured in `nuxt.config.ts`. Supply auth secrets and the ViteHub Console verification key through the deployment environment. Leave `VITEHUB_PUBLIC_URL` unset so the custom domain is the auth origin. Set `EVERYPLACE_BUILD_ID` to the short commit SHA for manual builds.
+Before the first production build, create the `everyplace` D1 database and set the repository Actions variable `EVERYPLACE_D1_DATABASE_ID` to its UUID. Export the same variable in your shell for manual builds. Build from the pushed revision with `EVERYPLACE_HOST=cloudflare VITEHUB_HOST=cloudflare pnpm build`. Use the `everyplace` Worker and D1 database configured in `nuxt.config.ts`. Supply auth secrets and the ViteHub Console verification key through the deployment environment. Leave `VITEHUB_PUBLIC_URL` unset so the custom domain is the auth origin. Set `EVERYPLACE_BUILD_ID` to the short commit SHA for manual builds.
 
 **Apply all pending migrations before publishing the Worker**, even when the connector is disabled. Signed-in profile reads and paired-device sync depend on the current schema. The ViteHub deploy flow applies migrations before publication. For Workers Builds or a direct Wrangler deployment, run these steps against the generated config from the revision you are publishing:
 
@@ -731,11 +731,31 @@ pnpm exec wrangler d1 migrations apply everyplace --remote --config .output/serv
 pnpm exec wrangler d1 migrations list everyplace --remote --config .output/server/wrangler.json
 ```
 
-Databases created before this version must be recreated, because one baseline migration replaced the earlier ones.
-
 Continue to the Worker deploy only if both commands succeed and the list shows no pending migrations. Keep secrets out of Git and build artifacts. After deployment, check the signed-out API, OAuth callbacks and Console connection on the hosted domains.
 
 For each enabled social provider, register the exact HTTPS callback for the hostname where you offer that sign-in: `/api/auth/callback/google` for Google and `/api/auth/callback/github` for GitHub. Verify interactive sign-in on that hostname.
+
+### Move everyplace.dev to the new Worker
+
+Keep `EVERYPLACE_AUTO_DEPLOY` off until the handoff is complete. CI uploads and deploys versions of an existing Worker. It cannot create the Worker or transfer a custom domain.
+
+1. Build the candidate revision as above. Use a fresh D1 database even if an earlier baseline was already applied elsewhere. Confirm the generated DB binding has the new UUID. Follow the copy procedure below **before merging** and keep the write freeze in effect.
+2. In Cloudflare Workers & Pages, create the `everyplace` Worker with a placeholder response and no public routes. Disable workers.dev and preview URLs. Under Settings → Variables and Secrets, provision the existing `BETTER_AUTH_SECRET`, enabled OAuth client IDs and secrets, ViteHub Console verification key and all other configured secrets and access settings from the secure originals.
+3. For the first deployment, make a temporary copy of `.output/server/wrangler.json` in the same directory as `bootstrap.json`, with `routes` set to `[]`. Run `pnpm exec wrangler deploy --keep-vars --config .output/server/bootstrap.json`. Confirm the deployed Worker uses the verified D1 database and has no public routes.
+4. With maintenance controls still active, remove the `everyplace.dev` custom domain from the old Worker under Settings → Domains & Routes and add it as a Custom Domain on `everyplace`. Wait for TLS activation. Allow operator probes only. Confirm `https://everyplace.dev/_nuxt/builds/latest.json` reports the candidate's short SHA and check the new Worker logs and D1 binding before reopening traffic. If verification fails before writes resume, move the domain back and restore only the old writers. After accepting new writes, reconcile them before any rollback.
+
+### Copy the data to a new database
+
+The migrations start from one baseline, so a database made by older migrations cannot be upgraded in place. Before the final export, block traffic to the old Worker on every route, pause scheduled jobs, queues and other writers, and let in-flight writes finish. For SQLite, stop the self-hosted app first. Keep both databases closed to application writes through verification and the traffic switch. Build an empty database from the current migrations and copy the rows into it:
+
+```sh
+pnpm exec wrangler d1 export <old-database> --remote --output old.sql
+node scripts/copy-database.mjs old.sql copy.sql
+pnpm exec wrangler d1 migrations apply everyplace --remote --config .output/server/wrangler.json
+pnpm exec wrangler d1 execute everyplace --remote --file copy.sql --config .output/server/wrangler.json
+```
+
+The script also reads a SQLite file, such as a self-hosted `.data/everyplace.db`. It matches renamed tables, refuses a column the new schema lacks, and prints the rows per table after checking the copy in memory with foreign keys on. The copy turns the triggers off while it inserts, so it adds no revisions, releases or memberships. If the source predates the `apikey` table, the copy creates one key per computer with a legacy token hash. Verify that count on the target. Before merging or moving the domain, compare counts and every row. Apply the generated copy SQL to a local empty baseline to get the expected rows including key conversions. Export the remote target, load it separately and compare each application table by primary key and all column values against that local copy. Exclude migration bookkeeping. Keep exports private and delete them securely after verification. If verification fails, keep traffic on the old deployment and resume writes there. Otherwise switch traffic, verify that requests reach the new Worker and database, then resume writes and jobs only on the new deployment.
 
 ## Self-host
 
@@ -763,7 +783,9 @@ everyplace.example.com {
 
 `GET /_vitehub/health` answers `{ ok, checks }` without a sign-in and checks the database. The container's health check uses it. Run one instance because SQLite has one writer and rate limits count in memory.
 
-To update, `git pull`, then `pnpm install --frozen-lockfile && pnpm build && docker compose up -d --build`. Everyplace copies the database to `/app/.data/backups` before it applies new migrations. To back up everything, stop it and copy the volume. `docker compose down -v` deletes the data. Databases created before this version must be recreated, because one baseline migration replaced the earlier ones.
+Databases created before this version must be recreated, because one baseline migration replaced the earlier ones. [Copy the data to a new database](#copy-the-data-to-a-new-database) before starting the new version.
+
+To update, `git pull`, then `pnpm install --frozen-lockfile && pnpm build && docker compose up -d --build`. Everyplace copies the database to `/app/.data/backups` before it applies new migrations. To back up everything, stop it and copy the volume. `docker compose down -v` deletes the data.
 
 Use the command in **Computers → Add computer** to pair with your server. The Tailscale pairing shortcut works only with the hosted app.
 

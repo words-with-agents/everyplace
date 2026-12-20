@@ -9,6 +9,10 @@ import { viewPath, workspaceViews } from "./shared/workspace-routes.ts"
 const workspacePaths = [...workspaceViews.map(viewPath), "/dashboard"]
 
 const hosted = process.env.EVERYPLACE_HOST === "cloudflare"
+const databaseId = process.env.EVERYPLACE_D1_DATABASE_ID?.trim() ?? ""
+if (hosted && (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(databaseId) || !/[1-9a-f]/i.test(databaseId))) {
+  throw new Error("Set EVERYPLACE_D1_DATABASE_ID to the UUID of the everyplace D1 database")
+}
 const provider = (name: string) => ({
   clientId: env({ secret: true, source: env.source(name + "_CLIENT_ID"), default: "" }),
   clientSecret: env({ secret: true, source: env.source(name + "_CLIENT_SECRET"), default: "" }),
@@ -54,7 +58,7 @@ export default defineNuxtConfig({
     database: hosted ? {
       driver: "cloudflare",
       databaseName: "everyplace",
-      databaseId: "3608b5c5-d00d-402e-aaae-39538c042ab9",
+      databaseId,
       migrateOnDeploy: true,
     } : {
       connection: { url: "file:.data/everyplace.db" },

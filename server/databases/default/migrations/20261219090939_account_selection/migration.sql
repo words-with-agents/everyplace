@@ -1,1 +1,0 @@
-ALTER TABLE `everyplace_machines` ADD `account_selection` text;
