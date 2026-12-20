@@ -188,6 +188,16 @@ test("sync --watch follows the account switch across separate hosts", async (t) 
   assert.deepEqual(started, [1, "closed", 1])
 })
 
+test("unpair keeps standalone activity off after an account opt-out", async (t) => {
+  const { where, config, env, log } = setup(t)
+  const list = activityMethods({ where: paths(env) })["activity.list"]
+  saveSessionPolicy(where, config, { shareSessions: false })
+  t.mock.method(globalThis, "fetch", async () => Response.json({}))
+  await main(["unpair"], { env, log })
+  assert.equal(existsSync(where.config), false)
+  await assert.rejects(list.run(), { code: "link_off" })
+})
+
 test("a default-on sync preserves a legacy opt-out until explicit link on", async (t) => {
   const { where, config, env, log } = setup(t)
   const marker = join(where.data, "link", "off")
