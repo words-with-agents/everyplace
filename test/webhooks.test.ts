@@ -30,6 +30,33 @@ async function setup() {
 const post = (body: unknown, headers: Record<string, string> = {}) =>
   new Request("https://example.org/api/hooks/x", { method: "POST", headers, body: typeof body === "string" ? body : JSON.stringify(body) })
 
+// The memory limiter captures Date.now when the first webhook arrives.
+test("a new clock hour does not reset a webhook's quota", async (t) => {
+  const { create, db } = await setup()
+  const hook = await create({ maxPerHour: 1 })
+  const send = () => receiveWebhook(db, hook.params, post({}))
+  const clock = t.mock.method(Date, "now", () => Date.UTC(2026, 0, 1, 12, 59))
+  try {
+    assert.equal((await send()).status, 202)
+    clock.mock.mockImplementation(() => Date.UTC(2026, 0, 1, 13, 1))
+    assert.equal((await send()).status, 429)
+    clock.mock.mockImplementation(() => Date.UTC(2026, 0, 1, 14))
+    assert.equal((await send()).status, 202)
+  } finally {
+    clock.mock.restore()
+  }
+})
+
+test("a failed delivery insert leaves the slot available for retry", async () => {
+  const { create, db } = await setup()
+  const hook = await create({ maxPerHour: 1 })
+  const send = () => receiveWebhook(db, hook.params, post({}))
+  await db.run("CREATE TRIGGER reject_delivery BEFORE INSERT ON webhook_deliveries BEGIN SELECT RAISE(ABORT, 'write failed'); END")
+  await assert.rejects(send(), /write failed|Failed query/)
+  await db.run("DROP TRIGGER reject_delivery")
+  assert.equal((await send()).status, 202)
+})
+
 test("the token is stored hashed, shown once and checked on every request", async () => {
   const { db, ws, create } = await setup()
   const hook = await create()

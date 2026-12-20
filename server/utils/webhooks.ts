@@ -297,18 +297,19 @@ export async function receiveWebhook(db: Db, params: unknown, request: Request, 
   if (!passesFilters(hook.filters, source)) return reject("filtered")
 
   // Only requests that would be queued use a slot of the hour, and each webhook has its own limit.
-  const [limit, slot] = await useRateLimit("webhook", { limit: 60, window: "1h" }).check(id, { limit: hook.maxPerHour })
+  const [limit, slot] = await useRateLimit("webhook", { limit: 60, window: "1h", algorithm: "sliding-window" }).check(id, { limit: hook.maxPerHour })
   if (limit?.code === "RATE_LIMIT_LIMITED") return reject("rate_limited")
   if (limit) throw new HTTPError({ status: 503, message: "Rate limiting is unavailable." })
 
-  const replayKey = await renderKey(hook.replayKey, source)
+  let replayKey: string | null = null
   let stored: { outcome: Outcome }[]
   try {
+    replayKey = await renderKey(hook.replayKey, source)
     stored = await db.insert(deliveries).values({ ...base, replayKey, outcome: "accepted", state: "queued", payload: payload(hook.fields, source, raw) })
       .returning({ outcome: deliveries.outcome })
   } catch (error) {
-    if (!replayKey || !isUniqueViolation(error)) throw error
     await slot.refund()
+    if (!replayKey || !isUniqueViolation(error)) throw error
     return reject("duplicate", replayKey)
   }
   const outcome = stored[0]!.outcome
