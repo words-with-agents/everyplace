@@ -1,25 +1,19 @@
 import { isDeepStrictEqual as same } from "node:util"
-import { nameKey, skillBudget } from "skillrc/io"
+import { skillBudget } from "skillrc/io"
 import { incoming, saved } from "./bundle-files.mjs"
+import { pathConflicts } from "./skill-files.mjs"
 import { hash } from "./files.mjs"
 
 function mergeBundle(merged, manifestEntries, upstream) {
   const budget = skillBudget()
   const paths = [...merged.keys()].sort()
-  const keys = new Map()
+  const conflicts = pathConflicts(merged)
   const skills = new Set()
   const manifest = {}
   for (const path of paths) {
     const parts = path.split("/")
     const [name] = parts
-    let prefix = ""
-    for (const part of parts) {
-      prefix = prefix ? prefix + "/" + part : part
-      const key = nameKey(prefix)
-      if ((keys.has(key) && keys.get(key) !== prefix) || (prefix !== path && merged.has(prefix)))
-        throw new Error("Overlapping bundle paths.")
-      keys.set(key, prefix)
-    }
+    if (conflicts(path, parts)) throw new Error("Overlapping bundle paths.")
     const { bytes } = merged.get(path)
     budget.depth(path)
     budget.file(bytes.length)

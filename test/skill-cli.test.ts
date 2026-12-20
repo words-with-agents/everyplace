@@ -55,7 +55,14 @@ test("sync rejects invalid attachment paths before touching the installed revisi
   for (const name of ["../out", "/file", "refs\\file", ".env", "SKILL.md", "node_modules/file", "test/SKILL.md", "refs/../bad"]) {
     assert.throws(() => sync({ [name]: "bad" }, 2), /Invalid skill file/)
   }
-  const invalid: Record<string, string>[] = [{ "refs": "a", "refs/item": "b" }, { "Name": "a", "name": "b" }, { "bad": "a\0b" }]
+  const invalid: Record<string, string>[] = [
+    { "refs": "a", "refs/item": "b" },
+    { "refs/item": "a", "Refs": "b" },
+    { "Name": "a", "name": "b" },
+    { "bad": "a\0b" },
+    { "Refs/one": "a", "refs/two": "b" },
+    { "notes/café/one": "a", "notes/cafe\u0301/two": "b" },
+  ]
   for (const files of invalid) {
     assert.throws(() => sync(files, 2), /Invalid skill file/)
   }
