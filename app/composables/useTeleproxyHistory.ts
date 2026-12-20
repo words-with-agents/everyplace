@@ -1,4 +1,5 @@
-import { useLinkMachines, type LinkFailure } from "./useLinkMachines"
+import type { LinkFailure } from "./useLinkMachines"
+import { usePrimaryMachine } from "./usePrimaryMachine"
 
 export interface HistoryRow {
   account: string
@@ -24,16 +25,8 @@ export interface HistoryEvent {
 
 const DAY = 86_400_000
 
-/**
- * Teleproxy history from the primary, through the link this browser has with it for scope `teleproxy`. The
- * history stays on the primary, so there is nothing to read until the primary has shared its link identity
- * (`thumbprint`) and this browser is paired with it.
- */
-export function useTeleproxyHistory(thumbprint: Ref<string | null | undefined>, days: Ref<7 | 30>, account: Ref<string | undefined>) {
-  const link = useLinkMachines()
-  const paired = computed(() => link.machines.value.filter(m => m.scopes.includes("teleproxy")))
-  const machine = computed(() => paired.value.find(m => m.thumbprint === thumbprint.value) ?? null)
-  const state = computed(() => !link.ready.value ? "loading" : !thumbprint.value ? "unshared" : !machine.value ? "unpaired" : machine.value.status.state === "open" ? "open" : "offline")
+export function useTeleproxyHistory(primaryMachineId: Ref<string | null | undefined>, days: Ref<7 | 30>, account: Ref<string | undefined>) {
+  const { status: state, linkId, read, load } = usePrimaryMachine(primaryMachineId)
   const rows = ref<HistoryRow[]>([])
   const events = ref<HistoryEvent[]>([])
   const error = ref<LinkFailure | null>(null)
@@ -41,29 +34,31 @@ export function useTeleproxyHistory(thumbprint: Ref<string | null | undefined>, 
   let generation = 0
   async function refresh() {
     const current = ++generation
-    const id = machine.value?.id
-    if (!id || state.value !== "open") return
+    rows.value = []
+    events.value = []
+    error.value = null
+    if (state.value !== "ready") return
     const to = Date.now()
     const query = { account: account.value, from: to - days.value * DAY, to }
     type Cursor = { after: number, afterAccount: string }
-    async function readPages(machineId: string) {
+    async function readPages() {
       const all: HistoryRow[] = []
       let cursor: Cursor | undefined
       do {
-        const page = await link.request<{ rows: HistoryRow[], nextCursor?: Cursor }>(machineId, "teleproxy.history", { ...query, resolution: "hour", ...cursor })
-        all.push(...page.result.rows)
-        cursor = page.result.nextCursor
+        const page = await read<HistoryRow>("teleproxy.history", { ...query, resolution: "hour", ...cursor })
+        all.push(...page.rows)
+        cursor = page.nextCursor as Cursor | undefined
       } while (cursor && current === generation)
       return all
     }
     try {
       const [history, recent] = await Promise.all([
-        readPages(id),
-        link.request<{ events: HistoryEvent[] }>(id, "teleproxy.events", { account: account.value, limit: 100 }),
+        readPages(),
+        read<HistoryEvent>("teleproxy.events", { account: account.value, limit: 100 }),
       ])
       if (current !== generation) return
       rows.value = history
-      events.value = recent.result.events
+      events.value = recent.rows
       error.value = null
     } catch (failure) {
       if (current !== generation) return
@@ -71,7 +66,7 @@ export function useTeleproxyHistory(thumbprint: Ref<string | null | undefined>, 
     }
   }
 
-  onMounted(() => void link.load())
-  watch([() => machine.value?.id, state, days, account], () => void refresh(), { immediate: true })
-  return { state, machine, rows, events, error, refresh }
+  onMounted(() => void load())
+  watch([primaryMachineId, linkId, state, days, account], () => void refresh(), { immediate: true })
+  return { state, rows, events, error, refresh }
 }

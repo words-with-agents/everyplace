@@ -32,7 +32,6 @@ const unique = (rows: { id: string }[]) => new Set(rows.map(a => a.id)).size ===
 export const TeleproxyReport = v.strictObject({
   snapshot: v.pipe(v.string(), v.uuid()),
   accounts: v.pipe(v.array(account), v.maxLength(100), v.check(rows => unique(rows))),
-  link: v.optional(v.pipe(v.string(), v.regex(/^[A-Za-z0-9_-]{43}$/))),
 })
 export const TeleproxySummary = v.strictObject({
   updatedAt: v.nullable(count),

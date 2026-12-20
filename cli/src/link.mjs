@@ -12,7 +12,6 @@ import { activityMethods } from "./link-activity.mjs"
 import { joinRoom, startConnect } from "./connect.mjs"
 import { connectDir, createHost } from "./connect-host.mjs"
 import { CONNECT_PORT, connectMethods, listenConnectPage } from "./link-connect.mjs"
-import { teleproxyMethods } from "./link-teleproxy.mjs"
 import { historyMethods } from "./link-history.mjs"
 import { createSender } from "./link-send.mjs"
 import { countedLog, createSessions, poolDir, sessionMethods, sessionSources, topicScope } from "./link-sessions.mjs"
@@ -91,7 +90,7 @@ export async function startLink({ where, env, siteOrigin, logger, port = DEFAULT
   const machine = hostname().slice(0, 80)
   const state = connectDir(where)
   const connect = startConnect({ dir: state, host: createHost({ dir: state, where, env, t3Dir, sessions, sender, logger }), logger, joinRoom, label: machine })
-  const table = { ...methods(sessions, sender), ...connectMethods({ connect, siteOrigin, logger }), ...historyMethods({ where }), ...teleproxyMethods({ where }), ...activityMethods({ where, env }) }
+  const table = { ...methods(sessions, sender), ...connectMethods({ connect, siteOrigin, logger }), ...historyMethods({ where }), ...activityMethods({ where, env }) }
   const published = []
   const endpoints = () => published.map(route => route.endpoint)
   const endpoint = createMachineEndpoint({
@@ -242,7 +241,7 @@ export async function link(argv, { where, env, siteOrigin, log, share }) {
     allowPositionals: true,
     options: {
       port: { type: "string" }, "connect-port": { type: "string" }, "tailscale-port": { type: "string" }, "no-tailscale": { type: "boolean" }, tunnel: { type: "string" }, origin: { type: "string", multiple: true },
-      send: { type: "boolean" }, drop: { type: "boolean" }, teleproxy: { type: "boolean" }, label: { type: "string" }, ttl: { type: "string" }, page: { type: "string" },
+      send: { type: "boolean" }, drop: { type: "boolean" }, label: { type: "string" }, ttl: { type: "string" }, page: { type: "string" },
     },
   })
   const [command, id] = positionals
@@ -263,7 +262,7 @@ export async function link(argv, { where, env, siteOrigin, log, share }) {
   if (!existsSync(socket)) throw new Error("everyplace link serve is not running.")
   if (command === "pair") {
     const grant = await callControl(socket, "POST", "/grant", {
-      scopes: ["read", ...values.drop ? ["drop"] : [], ...values.teleproxy ? ["teleproxy"] : [], ...values.send ? ["send"] : []], label: values.label, ttlSeconds: values.ttl ? Number(values.ttl) : undefined, page: values.page,
+      scopes: ["read", ...values.drop ? ["drop"] : [], ...values.send ? ["send"] : []], label: values.label, ttlSeconds: values.ttl ? Number(values.ttl) : undefined, page: values.page,
     })
     log(grant.link)
     log(`Open it on the device before ${when(grant.expiresAt)}. It works once and allows ${grant.scopes.join(" and ")}.`)

@@ -614,7 +614,6 @@ export async function main(argv, { env = process.env, log = console.log, input =
       log("  everyplace mcp --teleproxy-usage                           read local Teleproxy request totals")
     }
     if (keyFile || poolDir) {
-      log("  everyplace link pair --teleproxy                            allow this device to read local quota history")
       log("  everyplace teleproxy share [--watch] [--allow-resets]      share account quotas and recent request counts")
       log("  everyplace teleproxy service install|uninstall|status      run the Claude pool and T3 recovery in the background")
       if (poolDir) {

@@ -1,1 +1,0 @@
-ALTER TABLE `teleproxy_reports` ADD `link_thumbprint` text;

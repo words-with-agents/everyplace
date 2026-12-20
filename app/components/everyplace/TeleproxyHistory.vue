@@ -1,12 +1,10 @@
 <script setup lang="ts">
-import { useTimeAgo } from "@vueuse/core"
 import type { ProxyAccount } from "../../../shared/teleproxy"
 import type { HistoryEvent } from "../../composables/useTeleproxyHistory"
 
-const props = defineProps<{ accounts: ProxyAccount[]; account?: string; thumbprint?: string | null; primary?: string }>()
+const props = defineProps<{ accounts: ProxyAccount[]; account?: string; primaryMachineId?: string | null; primary?: string }>()
 const days = ref<7 | 30>(7)
-const { state, machine, rows, events, error } = useTeleproxyHistory(computed(() => props.thumbprint), days, computed(() => props.account))
-const seen = useTimeAgo(() => machine.value?.lastAnsweredAt ?? 0)
+const { state, rows, events, error } = useTeleproxyHistory(computed(() => props.primaryMachineId), days, computed(() => props.account))
 const names = computed(() => new Map(props.accounts.map(a => [a.id, a.name])))
 const format = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })
 const day = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" })
@@ -51,20 +49,15 @@ function describe(e: HistoryEvent) {
   <section class="space-y-4 text-sm tabular-nums">
     <div class="flex flex-wrap items-center justify-between gap-2">
       <h2 class="font-medium">History</h2>
-      <div v-if="state === 'open'" class="everyplace-segment">
+      <div v-if="state === 'ready'" class="everyplace-segment">
         <button v-for="n in ([7, 30] as const)" :key="n" :aria-pressed="days === n" @click="days = n">{{ n }} days</button>
       </div>
     </div>
-    <p v-if="state === 'loading'" class="text-muted">Looking for the primary…</p>
-    <template v-else-if="state === 'unshared'">
-      <p class="text-muted">History is stored on {{ primary ?? 'the primary' }}, not on everyplace.dev.</p>
-      <p>Start <code>everyplace link serve</code> there and keep it running. The next quota report tells this page how to reach it.</p>
+    <p v-if="state === 'no-primary'" class="text-muted">Choose a primary computer to read its history.</p>
+    <p v-else-if="state === 'connecting'" class="text-muted">Waiting for {{ primary ?? 'the primary' }}. Check that it’s online and running <code>everyplace link serve</code>.</p>
+    <template v-else-if="state === 'not-paired' || state === 'wrong-machine'">
+      <p>To read history from {{ primary ?? 'the primary' }}, run <code>everyplace link serve</code> there. Then run <code>everyplace link pair</code> and open the link in this browser.</p>
     </template>
-    <template v-else-if="state === 'unpaired'">
-      <p class="text-muted">History is stored on {{ primary ?? 'the primary' }}, not on everyplace.dev. Pair this browser with it to read it.</p>
-      <p>Run <code>everyplace link pair --teleproxy</code> on {{ primary ?? 'the primary' }} and open the link in this browser.</p>
-    </template>
-    <p v-else-if="state === 'offline'" class="text-muted">History lives on {{ machine?.label }}, which isn't answering. Last seen {{ machine?.lastAnsweredAt ? seen : 'never' }}.</p>
     <p v-else-if="error" class="text-warning" role="alert">{{ error.message }}</p>
     <template v-else>
       <p v-if="!rows.length" class="text-muted">Nothing recorded for this period yet. The primary saves one reading per hour.</p>

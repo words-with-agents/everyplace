@@ -161,7 +161,8 @@ async function applyReset() {
         </UiButton>
       </header>
       <div :key="detail?.id ?? page" class="min-h-0 flex-1 space-y-6 overflow-auto p-4 lg:p-7">
-        <LoadError v-if="error" title="Teleproxy report unavailable" label="Reload report" :loading="loading" @retry="reload()" />
+        <TeleproxyHistory v-if="!detail && page === 'History'" :accounts="accounts" :primary-machine-id="workspace.primaryMachineId" :primary="primary?.name" />
+        <LoadError v-else-if="error" title="Teleproxy report unavailable" label="Reload report" :loading="loading" @retry="reload()" />
         <p v-else-if="!data && loading" role="status">Loading accounts…</p>
         <div v-else-if="!accounts.length" class="everyplace-empty">
           <h2 class="text-xl font-semibold">{{ !primary ? 'Choose your primary server' : report ? 'No accounts reported' : 'Waiting for the first report' }}</h2>
@@ -194,18 +195,17 @@ async function applyReset() {
               </p>
             </div>
             <TeleproxyActivity :accounts="[detail]" />
-            <TeleproxyHistory :accounts="[detail]" :account="detail.id" :thumbprint="report?.linkThumbprint" :primary="primary?.name" />
+            <TeleproxyHistory :accounts="[detail]" :account="detail.id" :primary-machine-id="workspace.primaryMachineId" :primary="primary?.name" />
           </template>
           <template v-else>
-            <div v-if="page !== 'History'" class="flex flex-wrap gap-2">
+            <div class="flex flex-wrap gap-2">
               <input v-model="search" type="search" placeholder="Search accounts" aria-label="Search accounts" class="min-w-0 flex-1 rounded-md sm:max-w-52 border border-default bg-default px-3 py-1.5" />
               <select v-model="filter" aria-label="Provider" class="rounded-md border border-default bg-default px-2 py-1.5">
                 <option value="">All providers</option>
                 <option v-for="(provider, id) in providers" :key="id" :value="id">{{ provider.label }}</option>
               </select>
             </div>
-            <TeleproxyHistory v-if="page === 'History'" :accounts="accounts" :thumbprint="report?.linkThumbprint" :primary="primary?.name" />
-            <p v-else-if="!visible.length" class="text-muted">No matching accounts.</p>
+            <p v-if="!visible.length" class="text-muted">No matching accounts.</p>
             <TeleproxyActivity v-else-if="page === 'Usage'" :accounts="visible" @select="open" />
             <div v-else class="@container divide-y divide-default">
               <div class="account-row hidden pb-3 text-xs text-muted @2xl:grid">

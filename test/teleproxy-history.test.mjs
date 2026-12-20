@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
 import { startLink } from "../cli/src/link.mjs"
-import { teleproxyMethods } from "../cli/src/link-teleproxy.mjs"
+import { historyMethods } from "../cli/src/link-history.mjs"
 import { compact, openHistory, readEvents, readHistory, recordReport } from "../cli/src/teleproxy-history.mjs"
 import { SITE, fixtures, freePort, pairDevice } from "./link-fixtures.mjs"
 
@@ -73,7 +73,7 @@ test("folds hourly rows older than 90 days into days and keeps events", (t) => {
   assert.equal(readHistory(db, { resolution: "day", from: 0, to: now }).length, 0)
 })
 
-test("teleproxy.history needs the teleproxy scope", async (t) => {
+test("a standard read pairing can read both Teleproxy histories without a hosted report", async (t) => {
   const root = folder(t)
   const { env, where } = fixtures(root)
   const db = openHistory(where.data)
@@ -83,14 +83,28 @@ test("teleproxy.history needs the teleproxy scope", async (t) => {
   const served = await startLink({ where, env, siteOrigin: SITE, logger: { info() {}, warn() {} }, port: await freePort(), tailscale: false })
   t.after(() => served.close())
   const reader = (await pairDevice(env, "reader")).open()
-  const teleproxy = (await pairDevice(env, "quotas", "--teleproxy")).open()
-  t.after(() => { reader.close(); teleproxy.close() })
-  await assert.rejects(reader.request("teleproxy.history", {}), { code: "insufficient_scope" })
-  await assert.rejects(reader.request("teleproxy.events", {}), { code: "insufficient_scope" })
-  assert.equal((await teleproxy.request("teleproxy.history", { resolution: "hour" })).rows.length, 2)
-  assert.deepEqual((await teleproxy.request("teleproxy.events", {})).events.map(e => e.kind), ["credit_spent"])
-  await assert.rejects(teleproxy.request("teleproxy.history", { account: "../x" }), { code: "host:bad_request" })
-  await assert.rejects(teleproxy.request("teleproxy.history", { resolution: "minute" }), { code: "host:bad_request" })
+  t.after(() => reader.close())
+  const read = (name, params = {}) => reader.request("history.read", { reader: name, ...params })
+  assert.equal((await read("teleproxy.history", { resolution: "hour", to: T0 + HOUR })).rows.length, 2)
+  assert.deepEqual((await read("teleproxy.events")).rows.map(e => e.kind), ["credit_spent"])
+  await assert.rejects(read("teleproxy.history", { account: "../x" }), { code: "host:invalid_params" })
+  await assert.rejects(read("teleproxy.history", { resolution: "minute" }), { code: "host:invalid_params" })
+})
+
+test("event pages resume at the shared row cap within the same timestamp", (t) => {
+  const data = folder(t)
+  const db = openHistory(data)
+  t.after(() => db.close())
+  const accounts = Array.from({ length: 70 }, (_, i) => account({ id: String(i).padStart(32, "0"), credits: 0, creditExpiries: [] }))
+  recordReport(db, accounts, { now: T0 })
+  recordReport(db, accounts.map(a => ({ ...a, credits: 3 })), { now: T0 + HOUR })
+  const read = historyMethods({ where: { data } })["history.read"]
+  const params = { reader: "teleproxy.events", limit: 500 }
+  const first = read.run(params)
+  assert.equal(first.rows.length, 200)
+  const second = read.run({ ...params, ...first.nextCursor })
+  assert.equal(second.rows.length, 10)
+  assert.deepEqual([...first.rows, ...second.rows], readEvents(db, { limit: 500 }))
 })
 
 test("unknown balances preserve the last known credits across pauses", (t) => {
@@ -123,11 +137,11 @@ test("the all-account chart pages through thirty days without skipping accounts 
   t.after(() => db.close())
   const accounts = Array.from({ length: 7 }, (_, i) => account({ id: String(i).repeat(32) }))
   for (let i = 0; i < 720; i++) recordReport(db, accounts, { now: T0 + i * HOUR })
-  const history = teleproxyMethods({ where: { data } })["teleproxy.history"]
+  const history = historyMethods({ where: { data } })["history.read"]
   const rows = []
   let cursor
   do {
-    const page = history.run({ to: T0 + 30 * DAY, ...cursor })
+    const page = history.run({ reader: "teleproxy.history", to: T0 + 30 * DAY, ...cursor })
     assert.ok(page.rows.length <= 200)
     rows.push(...page.rows)
     cursor = page.nextCursor

@@ -120,22 +120,6 @@ test("Claude distinguishes a hidden reset bank from an empty one without losing 
   assert.deepEqual(mixed.creditExpiries, [Date.parse(expiry)])
 })
 
-test("the report carries the link thumbprint only when the primary shares one", async () => {
-  const { report } = await quotaReport(service(), "machine", true)
-  const link = "a".repeat(43)
-  const db = testDb()
-  assert.ok(safeParse(DeviceQuotaBody, { action: "report", ...report, link }).success)
-  assert.ok(!safeParse(DeviceQuotaBody, { action: "report", ...report, link: "short" }).success)
-  const { id } = await createWorkspace(db, "owner", "Personal")
-  const { machineId } = await pairComputer(db, "owner", id, "Server")
-  await setPrimary(db, "owner", id, machineId, null)
-  const read = () => readTeleproxy(db, "owner", id, "owner")
-  await deviceQuota(db, machineId, { action: "report", ...report, link })
-  assert.equal((await read())?.linkThumbprint, link)
-  await deviceQuota(db, machineId, { action: "report", ...await makeReport() })
-  assert.equal((await read())?.linkThumbprint, null)
-})
-
 test("Claude model-only usage is ready without an account-wide weekly estimate", async () => {
   const limits = [{ kind: "weekly_scoped", scope: { model: { id: "opus" } }, percent: 40, resets_at: now + 3600 }]
   const proxy = async (path: string) => path === "auth-files" ? { files: [files[1]] }

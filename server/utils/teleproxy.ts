@@ -63,15 +63,14 @@ export async function queueReset(db: Db, userId: string, workspaceId: string, us
   return reset
 }
 
-async function saveReport(db: Db, machineId: string, { snapshot, accounts, link }: ProxyReport) {
-  const linkThumbprint = link ?? null
+async function saveReport(db: Db, machineId: string, { snapshot, accounts }: ProxyReport) {
   const updatedAt = Date.now()
   const [previous] = await db.select({ workspaceId: everyplaceMachines.workspaceId, accounts: reports.accounts, updatedAt: reports.updatedAt })
     .from(everyplaceMachines).leftJoin(reports, eq(reports.machineId, everyplaceMachines.id)).where(eq(everyplaceMachines.id, machineId))
-  const [saved] = await db.insert(reports).values({ machineId, snapshot, updatedAt, accounts, linkThumbprint })
+  const [saved] = await db.insert(reports).values({ machineId, snapshot, updatedAt, accounts })
     .onConflictDoUpdate({
       target: reports.machineId,
-      set: { snapshot, updatedAt, accounts, linkThumbprint, reset: null },
+      set: { snapshot, updatedAt, accounts, reset: null },
       setWhere: or(isNull(reports.reset), sql`json_extract(${reports.reset}, '$.state') in ('applied', 'not_applied', 'unconfirmed')`,
         sql`json_extract(${reports.reset}, '$.requestedAt') < ${updatedAt - 180_000}`),
     }).returning({ snapshot: reports.snapshot })
@@ -127,7 +126,7 @@ export async function deviceQuota(db: Db, machineId: string, body: v.InferOutput
   const claiming = body.action === "claim"
   const refreshed = !claiming && !body.outcome ? body.report : null
   const [updated] = await db.update(reports).set({
-    ...(refreshed ? { snapshot: refreshed.snapshot, accounts: refreshed.accounts, linkThumbprint: refreshed.link ?? null, updatedAt: Date.now() } : {}),
+    ...(refreshed ? { ...refreshed, updatedAt: Date.now() } : {}),
     reset: sql`json_set(${reports.reset}, '$.state', ${claiming ? "running" : body.outcome ?? (refreshed ? "applied" : "unconfirmed")})`,
   }).where(and(
     eq(reports.machineId, machineId), primary(db, machineId),
