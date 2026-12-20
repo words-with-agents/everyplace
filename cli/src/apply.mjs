@@ -229,9 +229,9 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
       preserveSkill(name, previous)
       // Older manifests tracked installed files without recording sidecar requirements.
       const requiredFiles = installedAttachments(attachments.map(rel => rel.slice(prefix.length)), oldRequirements[name], requirement)
-      const installed = requiredFiles?.length && previous.includes(skillPath) && regularFile(store, skillPath, storeDirs)
+      const installed = requiredFiles?.length && previous.includes(skillPath)
         && requiredFiles.every(rel => regularFile(store, prefix + rel, storeDirs))
-      if (requirement === undefined || installed) keepLinks.add(name)
+      if ((requirement === undefined || installed) && regularFile(store, skillPath, storeDirs)) keepLinks.add(name)
     } else {
       linkable.add(name)
       if (requirement) nextRequirements[name] = requirement
@@ -286,12 +286,14 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
       else add(".codex/config.toml", toml.join("\n"))
     }
   }
+  const targetStats = new Map()
   for (const [rel, text] of files) {
     const path = join(store, rel)
     const ours = manifest.files[rel]
-    // A link in the way, put there on this computer, is never written through.
     const { linked, stat } = inspectPath(store, rel, storeDirs)
-    if (linked) {
+    if (linked || (stat && !stat.isFile())) {
+      // Don't open a pipe or expose a blocked file through a project or skill link.
+      targetStats.set(rel.startsWith("skills/") ? dirname(path) : path, null)
       report.kept.push(path)
       if (ours) nextFiles[rel] = ours
       continue
@@ -303,7 +305,6 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
       report.written.push(path)
       continue
     }
-    if (!stat.isFile()) readFileSync(path)
     if (stat.size === desiredBytes.length) {
       const onDisk = readFileSync(path)
       if (onDisk.equals(desiredBytes)) {
@@ -356,7 +357,6 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
 
   const nextLinks = {}
   const linkDirs = new Set()
-  const targetStats = new Map()
   let adopted
   for (const [link, target, projectLink] of links) {
     let targetStat = targetStats.get(target)
