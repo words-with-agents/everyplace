@@ -598,6 +598,31 @@ test("the Fable reserve applies to matching clients after rotating through eligi
   assert.equal(pick().fallbackModel, undefined)
 })
 
+test("subagents leave a model the selected account has no quota for", t => {
+  const { dir, root } = claudeFixture(t, ["alpha"])
+  const router = new Router()
+  const checked = Date.now()
+  const renews = checked + 3600_000
+  const quota = (fable: number, opus = 100) => replaceFile(join(root, "alpha", "everyplace-quota.json"),
+    JSON.stringify({ checked, week: { left: 20, renews }, models: { fable: { left: fable, renews }, opus: { left: opus, renews } } }), 0o600)
+  replaceFile(join(root, "alpha", "settings.json"), JSON.stringify({ env: { CLAUDE_CODE_SUBAGENT_MODEL: "claude-fable-5-2" } }), 0o600)
+  const pick = (model = "claude-opus-5-5") => selectClaude(dir, router, { client: "sdk", model })
+  quota(30)
+  assert.equal(pick().subagentModel, undefined)
+  quota(0)
+  assert.equal(pick().subagentModel, "claude-opus-5-5")
+  assert.equal(pick("claude-haiku-5-5").subagentModel, "claude-haiku-5-5")
+  assert.equal(selectClaude(dir, router, { model: "claude-opus-5-5" }).subagentModel, undefined)
+  replaceFile(join(dir, "claude-fallback.json"), JSON.stringify({ appliesTo: "all", remainingPercent: 0 }), 0o600)
+  assert.equal(pick().subagentModel, "claude-sonnet-5-5")
+  quota(30)
+  replaceFile(join(dir, "claude-fallback.json"), JSON.stringify({ appliesTo: "all", remainingPercent: 50 }), 0o600)
+  assert.equal(pick().subagentModel, "claude-sonnet-5-5")
+  quota(0, 0)
+  replaceFile(join(dir, "claude-fallback.json"), "[]", 0o600)
+  assert.equal(pick("claude-sonnet-5-5").subagentModel, "claude-sonnet-5-5")
+})
+
 test("the Fable alias respects versioned quota readings during rotation and fallback", t => {
   const { dir, root } = claudeFixture(t)
   const router = new Router()
