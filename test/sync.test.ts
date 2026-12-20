@@ -1,11 +1,33 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
+import { parse, safeParse } from "valibot"
+import { MachineBody } from "../server/utils/everyplace-schemas.ts"
 import { sql } from "drizzle-orm"
 import { deleteItem, deviceSync, getWorkspace, setSkillTarget, setTargetDefault, initializeWorkspaces, machineFromToken, requestSync, saveItem, updateMachine } from "../server/utils/everyplace.ts"
 import { privateWorkspaces, testDb, testKeys, pairComputer } from "./helpers.ts"
 import { readInventory, saveInventory } from "../server/utils/connection-inventory.ts"
 import { canRecordDirectRead, connectionRows, connectionSetupSource, inventoryDisplay, readPreference, readPreferenceName, recordDirectRead } from "../app/utils/connection-migration.ts"
 import { connectionCatalog } from "../app/utils/connection-catalog.ts"
+
+test("only the owner can edit a computer and its identity survives a sync", async () => {
+  const db = testDb()
+  const [ws, other] = await privateWorkspaces(db, "owner")
+  const workspaceId = ws!.id
+  const { token } = await pairComputer(db, "owner", workspaceId, "Laptop")
+  const machine = await machineFromToken(db, testKeys(db), "Bearer " + token)
+  assert.equal((await getWorkspace(db, "owner", workspaceId)).machines[0]!.icon, null)
+  for (const body of [{ name: " ", icon: "mini" }, { name: "Mac", icon: "other" }, { name: "Mac", icon: "ridge", revision: 1 }])
+    assert.equal(safeParse(MachineBody, body).success, false)
+  const edit = parse(MachineBody, { name: " Mac Studio ", icon: "desktop" })
+  await assert.rejects(updateMachine(db, "another", workspaceId, machine.id, edit), { status: 404 })
+  await assert.rejects(updateMachine(db, "owner", other!.id, machine.id, edit), { status: 404 })
+  await updateMachine(db, "owner", workspaceId, machine.id, edit)
+  await deviceSync(db, machine, { applied: 0, since: 0 })
+  const { machines, revision } = await getWorkspace(db, "owner", workspaceId)
+  assert.equal(machines[0]!.name, "Mac Studio")
+  assert.equal(machines[0]!.icon, "desktop")
+  assert.equal(revision, 0)
+})
 
 test("sync requests reach every paired computer on its next poll, even without content edits", async () => {
   const db = testDb()

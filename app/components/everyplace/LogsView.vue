@@ -8,13 +8,12 @@ const SKILL_ACTIONS: Record<SkillActionName, string> = {
 
 <script setup lang="ts">
 import { useDocumentVisibility, useIntervalFn } from "@vueuse/core"
-import { useLinkActivity } from "../../composables/useLinkActivity"
 import type { ProxyAccount } from "../../../shared/teleproxy"
 import type { SkillActionName } from "../../../server/utils/skill-authorship"
 import type { WorkspaceDetail } from "../Workspace.vue"
 import { agentName, sessionStates, sessionTitle } from "../../utils/computer-sessions"
 import { syncStatus } from "../../utils/computer"
-import ComputerActivitySharing from "./ComputerActivitySharing.vue"
+import ComputerLinkNote from "./ComputerLinkNote.vue"
 import LoadError from "./LoadError.vue"
 import PageHeader from "./PageHeader.vue"
 
@@ -29,19 +28,19 @@ const sources: Source[] = ["Sessions", "Skills", ...(props.teleproxy ? ["Telepro
 const source = ref<Source>("Sessions")
 
 const path = `/api/workspaces/${props.workspace.id}`
-const sessions = useLinkActivity(() => props.workspace.machines)
+const { sessions, links, loaded } = useComputerSessions(() => props.workspace.machines.map(m => m.id))
 const skills = useLazyFetch<{ events: SkillEvent[] }>(`${path}/skill-log`, { server: false, deep: false })
 const teleproxy = useLazyFetch<{ report: { updatedAt: number; accounts: ProxyAccount[] } | null }>(`${path}/teleproxy`, {
   server: false, deep: false, immediate: props.teleproxy,
 })
-const active = computed(() => ({ Sessions: sessions, Skills: skills, Teleproxy: teleproxy })[source.value])
+const active = computed(() => source.value === "Sessions" ? null : ({ Skills: skills, Teleproxy: teleproxy })[source.value])
 
 const scope = useComputerScope()
 const now = useClock(15_000)
 const computers = useScopedMachines(() => props.workspace)
 const names = computed(() => new Map(props.workspace.machines.map(m => [m.id, m.name])))
 
-const sessionRows = computed<LogRow[]>(() => (sessions.data.value?.sessions ?? [])
+const sessionRows = computed<LogRow[]>(() => sessions.value
   .filter(s => !scope.value || s.machineId === scope.value)
   .toSorted((a, b) => b.updatedAt - a.updatedAt)
   .map(s => ({
@@ -75,6 +74,7 @@ const teleproxyRows = computed<LogRow[]>(() => (teleproxy.data.value?.report?.ac
       strong: bucket.failed > 0,
     }
   }))
+const notLive = computed(() => computers.value.filter(m => links.value.get(m.id) !== "live"))
 const rows = computed(() => ({ Sessions: sessionRows, Skills: skillRows, Teleproxy: teleproxyRows })[source.value].value)
 
 const limit = ref(50)
@@ -83,7 +83,7 @@ watch([source, scope], () => { limit.value = 50 })
 const visibility = useDocumentVisibility()
 function poll() {
   const request = active.value
-  if (visibility.value === "visible" && request.status.value !== "pending") void request.refresh()
+  if (request && visibility.value === "visible" && request.status.value !== "pending") void request.refresh()
 }
 watch([visibility, source], poll)
 useIntervalFn(poll, 30_000)
@@ -104,15 +104,15 @@ useIntervalFn(poll, 30_000)
       </li>
     </ul>
 
+    <ComputerLinkNote v-if="source === 'Sessions' && loaded" :workspace="workspace" :machines="notLive" :links="links" />
     <LoadError
-      v-if="active.error.value && !active.data.value" :title="`${source} log unavailable`" label="Retry log"
+      v-if="active?.error.value && !active.data.value" :title="`${source} log unavailable`" label="Retry log"
       :loading="active.status.value === 'pending'" @retry="active.refresh()"
     />
-    <p v-else-if="!active.data.value" role="status" class="text-muted">Loading…</p>
+    <p v-else-if="active ? !active.data.value : !loaded" role="status" class="text-muted">Loading…</p>
     <div v-else-if="!rows.length" class="text-muted">
       <template v-if="source === 'Sessions'">
-        <p>No linked sessions.</p>
-        <ComputerActivitySharing :workspace="workspace" class="mt-2" />
+        <p v-if="!notLive.length">No sessions.</p>
       </template>
       <p v-else-if="source === 'Skills'">No skill changes recorded.</p>
       <template v-else>

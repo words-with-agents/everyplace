@@ -794,7 +794,6 @@ const deviceMachineColumns = {
   workspaceId: everyplaceMachines.workspaceId,
   skillsOnly: everyplaceMachines.skillsOnly,
   discoveryId: everyplaceMachines.discoveryId,
-  activityEpoch: everyplaceMachines.activityEpoch,
   doctor: everyplaceMachines.doctor,
   accountSelection: everyplaceMachines.accountSelection,
 }

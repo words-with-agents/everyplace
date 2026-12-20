@@ -93,10 +93,12 @@ export function copyDatabase(source, schema = migrations()) {
   const plans = []
   for (const { name: from } of names(source, "table")) {
     if (/^(sqlite_|_cf_)/.test(from) || migrationTables.has(from)) continue
+    if (from === "computer_sessions" && !tables.has(from)) continue
     const to = tableName(from, tables)
     if (plans.some(plan => plan.to === to)) throw new Error(`Two source tables map to "${to}".`)
     const wanted = new Set(columns(check, to).map(column => column.name))
     const present = columns(source, from).map(column => column.name)
+      .filter(name => !(to === "machines" && name === "activity_epoch" && !wanted.has(name)))
     const extra = present.filter(column => !wanted.has(column))
     if (extra.length) throw new Error(`"${to}" has no column ${extra.join(", ")} from "${from}".`)
     const missing = columns(check, to).filter(column => column.notnull && column.dflt_value === null && !present.includes(column.name))
