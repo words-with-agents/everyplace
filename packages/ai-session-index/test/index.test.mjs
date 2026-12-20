@@ -55,6 +55,20 @@ test("per-project cache follows edits, deletions and late tool results, without 
   assert.throws(() => search({ ...query, limit: 51 }))
 })
 
+test("each ranked turn gets its own excerpt even when duplicates precede the limit", t => {
+  const { project, file, search } = fixture(t)
+  writeFileSync(file, encode(
+    { ...claude(project, "needle oldest"), uuid: "oldest" },
+    { ...claude(project, "needle second"), uuid: "second" },
+    claude(project, "needle duplicate"),
+    claude(project, "needle first"),
+  ))
+  const { matches } = search({ query: "needle", limit: 2 })
+  assert.deepEqual(matches.map(hit => [hit.turn, hit.excerpt]), [
+    ["turn", "needle first"], ["second", "needle second"],
+  ])
+})
+
 test("the reader joins split UTF-8 and resumes at the first unfinished line", t => {
   const { file } = fixture(t)
   const buffer = Buffer.alloc(1 << 20)

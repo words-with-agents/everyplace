@@ -100,18 +100,23 @@ export function sessionSearch({ project, home = homedir(), env = process.env, ca
       chmodSync(file, 0o600)
       db.exec("PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON; BEGIN IMMEDIATE")
       const { environmentId, skipped } = refresh(db, root, home, env)
+      const phrase = '"' + query.replaceAll('"', '""') + '"'
+      // FTS5 reads the prompt to make a snippet. Only do that for hits we return.
+      const snippet = db.prepare("SELECT snippet(prompts, 0, '', '', '…', 32) AS excerpt FROM prompts WHERE rowid = ? AND prompts MATCH ?")
       const rows = db.prepare(`
-        SELECT source, session, turn, event, at, tools, snippet(prompts, 0, '', '', '…', 32) AS excerpt
+        SELECT turns.id, source, session, turn, event, at, tools
         FROM prompts JOIN turns ON turns.id = prompts.rowid
         WHERE prompts MATCH ?
         ORDER BY rank, at DESC, turns.id DESC
-      `).iterate('"' + query.replaceAll('"', '""') + '"')
+      `).iterate(phrase)
       const matches = []
       const seen = new Set()
-      for (const { source, session, turn, event, at, tools, excerpt } of rows) {
+      for (const { id, source, session, turn, event, at, tools } of rows) {
         const key = JSON.stringify([source, session, turn, source === "t3" ? event : null])
         if (seen.has(key)) continue
         seen.add(key)
+        // Node binds numbers as REAL, but FTS5 needs an integer rowid alongside MATCH.
+        const { excerpt } = snippet.get(BigInt(id), phrase)
         const link = source === "t3" ? threadLink({ environmentId, threadId: session }) : source + ":" + session
         matches.push({ source, link, turn, event, at, excerpt: excerpt.slice(0, 640), tools: JSON.parse(tools) })
         if (matches.length === limit) break
