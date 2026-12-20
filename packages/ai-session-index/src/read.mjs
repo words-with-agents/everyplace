@@ -42,7 +42,13 @@ export function readNew(path, stat, cursor, onLine, options = false) {
   const sharedBuf = typeof options === "object" && options !== null ? options.buffer : undefined
   const ino = String(stat.ino)
   if (cursor && cursor.ino === ino && cursor.size === stat.size && cursor.mtime === stat.mtimeMs) return null
-  const fd = openSync(path, "r")
+  let fd
+  try {
+    fd = openSync(path, "r")
+  } catch (error) {
+    if (options?.skipMissing && error.code === "ENOENT") return null
+    throw error
+  }
   try {
     const headLen = Math.min(HEAD, stat.size)
     let offset = cursor?.offset ?? 0

@@ -100,6 +100,18 @@ test("each ranked turn gets its own excerpt even when duplicates precede the lim
   ])
 })
 
+test("the reader can skip a transcript moved after stat without hiding errors from the caller", t => {
+  const { file } = fixture(t)
+  writeFileSync(file, "line\n")
+  const stat = statSync(file)
+  rmSync(file)
+  assert.throws(() => readNew(file, stat, null, assert.fail), { code: "ENOENT" })
+  assert.equal(readNew(file, stat, null, assert.fail, { skipMissing: true }), null)
+  writeFileSync(file, "line\n")
+  const error = Object.assign(new Error("missing dependency"), { code: "ENOENT" })
+  assert.throws(() => readNew(file, statSync(file), null, () => { throw error }, { skipMissing: true }), error)
+})
+
 test("the reader joins split UTF-8 and resumes at the first unfinished line", t => {
   const { file } = fixture(t)
   const buffer = Buffer.alloc(1 << 20)
