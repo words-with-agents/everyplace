@@ -779,8 +779,10 @@ export async function bindDevice(db: Db, userId: string, workspaceId: string, us
   await ownWorkspace(db, userId, workspaceId)
   const codeHash = await deviceBinding(userCode)
   await db.delete(everyplacePairings).where(eq(everyplacePairings.codeHash, codeHash))
-  await withHistory(db, () => db.insert(everyplacePairings).values({ codeHash, workspaceId, skillsOnly, expiresAt: Date.now() + PAIRING_TTL_MS }),
-    { workspaceId, type: "pairing.created", data: { skillsOnly } }, OWNER)
+  const now = Date.now()
+  await withHistory(db, () => db.insert(everyplacePairings).values({ codeHash, workspaceId, skillsOnly, expiresAt: now + PAIRING_TTL_MS }),
+    { workspaceId, type: "pairing.created", data: { skillsOnly } }, OWNER,
+    () => db.delete(everyplacePairings).where(sql`rowid IN (SELECT rowid FROM ${everyplacePairings} WHERE ${everyplacePairings.usedAt} IS NOT NULL OR ${everyplacePairings.expiresAt} <= ${now} LIMIT 100)`))
 }
 
 /**

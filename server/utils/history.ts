@@ -109,9 +109,9 @@ async function historyStatements(db: Db, input: HistoryInput, actor: Actor, guar
 }
 
 /** Runs `write` and records `input` in the same batch, only when `write` changed a row. Returns what `write` returns. */
-export async function withHistory<Result>(db: Db, write: () => Result, input: HistoryInput | null, actor: Actor): Promise<Awaited<Result>> {
+export async function withHistory<Result>(db: Db, write: () => Result, input: HistoryInput | null, actor: Actor, ...after: (() => unknown)[]): Promise<Awaited<Result>> {
   const queries = input && await historyStatements(db, input, actor, true)
-  const [result] = await batchQueries(db, [write, ...queries ?? []])
+  const [result] = await batchQueries(db, [write, ...queries ?? [], ...after])
   return result as Awaited<Result>
 }
 
