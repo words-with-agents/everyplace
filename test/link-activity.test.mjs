@@ -4,12 +4,12 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
 import { recordAction } from "../cli/src/actions.mjs"
-import { saveSessionPolicy } from "../cli/src/link-policy.mjs"
+import { linkEnabled, saveSessionPolicy } from "../cli/src/link-policy.mjs"
 import { activityMethods, ask } from "../cli/src/link-activity.mjs"
 import { answerActivity, questionPairing, readLink } from "../app/utils/link-activity.ts"
 import { freePort, pairDevice, SITE } from "./link-fixtures.mjs"
 import { startLink, linkHost } from "../cli/src/link.mjs"
-import { main, paths } from "../cli/src/main.mjs"
+import { main, paths, syncOnce } from "../cli/src/main.mjs"
 
 function setup(t, synced = true) {
   const home = mkdtempSync(join(tmpdir(), "everyplace-activity-"))
@@ -162,7 +162,7 @@ test("jobs.report withholds an in-flight report when the link switches off", asy
 test("sync --watch follows the account switch across separate hosts", async (t) => {
   const { where, env, log, config } = setup(t, false)
   const started = []
-  const methods = activityMethods({ where: paths(env) })
+  const methods = activityMethods({ where: paths(env), env })
   const host = linkHost({ where, env, siteOrigin: "https://example.test", log, start: async () => {
     started.push(1)
     return { close: async () => started.push("closed") }
@@ -186,6 +186,33 @@ test("sync --watch follows the account switch across separate hosts", async (t) 
   assert.deepEqual(methods["actions.list"].run().computers, ["host-1"])
   await host.tick()
   assert.deepEqual(started, [1, "closed", 1])
+})
+
+test("a sync reply for a replaced pairing cannot change the account or run hooks", async (t) => {
+  const { config, where, env, log } = setup(t, false)
+  const pool = join(where.home, "pool")
+  const hooks = t.mock.fn()
+  t.mock.method(globalThis, "fetch", async () => {
+    writeFileSync(where.config, JSON.stringify({ ...config, token: "new" }))
+    return Response.json({ revision: 1, accountSelection: { codex: "work" }, hooks: true })
+  })
+  await assert.rejects(syncOnce({ config, where, env: { ...env, TELEPROXY_POOL_DIR: pool },
+    since: -1, applied: -1, log, hooks }), { status: 401 })
+  assert.equal(existsSync(join(pool, "selection.json")), false)
+  assert.equal(hooks.mock.callCount(), 0)
+  assert.equal(existsSync(join(where.data, "agent-files-sent")), false)
+})
+
+test("a late sync confirmation cannot replace the last session policy after unpairing", async (t) => {
+  const { config, where, env, log } = setup(t, false)
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    if (JSON.parse(init.body).since === -1) return Response.json({ revision: 1, items: [], skillsOnly: true, shareSessions: false })
+    rmSync(where.config)
+    return Response.json({ revision: 1 })
+  })
+  await assert.rejects(syncOnce({ config, where, env, since: -1, applied: -1, log }), { status: 401 })
+  writeFileSync(where.config, JSON.stringify(config))
+  assert.equal(linkEnabled(where), false)
 })
 
 test("unpair keeps standalone activity off after an account opt-out", async (t) => {

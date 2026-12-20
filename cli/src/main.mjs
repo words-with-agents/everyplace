@@ -273,10 +273,14 @@ function watchFileStamp(file) {
   return entry ? `${entry.dev}:${entry.ino}:${entry.size}:${entry.mtimeNs}:${entry.ctimeNs}` : "missing"
 }
 
+function checkSyncPairing(file, config) {
+  if (readConfig(file)?.token !== config.token) throw new ApiError(401, "Pairing changed. Sync stopped.")
+}
+
 /** One poll. Returns the profile revision now on disk. */
 export async function syncOnce({ config, where, since, applied, log, jobs = false, tailscale = false, shareAgentFiles = false, reportAgentFiles = true, adopt = [], env = process.env, watchCache, hooks }) {
   const { config: file, store, home } = where
-  if (readConfig(file)?.token !== config.token) throw new ApiError(401, "Pairing changed. Sync stopped.")
+  checkSyncPairing(file, config)
   const [{ hash, writeFile }, { agentFiles, managedBlocks }, { claudePool, machineSetup, skillRootsStamp, teleproxyService }, { applySyncRevision }] = await Promise.all([
     import("./files.mjs"),
     import("./agent-files.mjs"),
@@ -317,6 +321,7 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
   const before = changedAgentFiles(since === -1)
   const res = await post(config.server, "/api/device/sync", { applied, since, ...state, agentFiles: before.agentFiles }, config.token)
   const { saveSessionPolicy } = await import("./link-policy.mjs")
+  checkSyncPairing(file, config)
   saveSessionPolicy(where, config, res)
   before.sent?.()
   if (setup.claudeAccounts) (await import("./teleproxy.mjs")).saveFallback(pool, res.claudeFallback)
@@ -347,6 +352,7 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
   const after = res.items ? changedAgentFiles(false) : {}
   const nextSetup = res.items || settings !== "off" ? { ...machineSetup(store, home, env), teleproxyService: setup.teleproxyService } : state.setup
   const confirmed = await post(config.server, "/api/device/sync", { applied: revision, since: res.revision, conflict, doctor, doctorMcp, doctorFiles, doctorDisk, ...state, modelReport, setup: nextSetup, agentFiles: after.agentFiles }, config.token)
+  checkSyncPairing(file, config)
   saveSessionPolicy(where, config, confirmed)
   where.lastModelReport = digest
   after.sent?.()
@@ -355,7 +361,7 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
 
 async function applySyncResponse({ config, where, res, log, adopt, prefetched }) {
   const { config: file, store, home } = where
-  if (readConfig(file)?.token !== config.token) throw new ApiError(401, "Pairing changed. Sync stopped.")
+  checkSyncPairing(file, config)
   const modelReport = res.modelRules && (await import("./models.mjs")).syncModels(where, res.modelRules, prefetched)
   const digest = JSON.stringify(modelReport)
   if (!res.items && !res.doctorId && digest === where.lastModelReport) return { revision: res.revision, quiet: true }
@@ -372,7 +378,7 @@ async function applySyncResponse({ config, where, res, log, adopt, prefetched })
     if (config.privateFrom) {
       const { fetchPrivateFiles } = await import("./private-files.mjs")
       await fetchPrivateFiles(where, config, res.items, log, adopt)
-      if (readConfig(file)?.token !== config.token) throw new ApiError(401, "Pairing changed. Sync stopped.")
+      checkSyncPairing(file, config)
     }
     if (res.skillsOnly) log("Syncing skills only.")
     const report = apply({ items: res.items, skillsOnly: res.skillsOnly, store, home, env: where.agentEnv, project: where.project, sidecars: where.sidecars, adopt, adoptedFile: where.adopted })
@@ -390,7 +396,7 @@ async function applySyncResponse({ config, where, res, log, adopt, prefetched })
 async function uploadUsage(where, config, usageDays) {
   const { collect, sharedSummary } = await import("./usage/index.mjs")
   await collect(where)
-  if (readConfig(where.config)?.token !== config.token) throw new ApiError(401, "Pairing changed. Sync stopped.")
+  checkSyncPairing(where.config, config)
   const { shareUsage } = await import("./share-usage.mjs")
   await shareUsage(where.data, config.machineId, sharedSummary(where.data, Date.now(), usageDays), body =>
     post(config.server, "/api/device/usage", body, config.token, "error"))
