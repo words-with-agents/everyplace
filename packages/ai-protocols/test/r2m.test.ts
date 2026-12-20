@@ -87,6 +87,17 @@ describe("request", () => {
     assert.throws(() => request({ input: "Hi", max_output_tokens: 2048, reasoning: { effort: "constructor" } }), unsupported("reasoning.effort"))
   })
 
+  it("strips a UTF-8 BOM and rejects malformed base64 in text files", () => {
+    const translate = (data: string) => request({
+      max_output_tokens: 10,
+      input: [{ role: "user", content: [{ type: "input_file", file_data: `data:text/plain;base64,${data}` }] }],
+    })
+    assert.deepEqual((translate("77u/YQ==").messages as Payload[])[0]!.content, [
+      { type: "document", source: { type: "text", media_type: "text/plain", data: "a" } },
+    ])
+    assert.throws(() => translate("YQ==!"), { name: "InvalidCharacterError" })
+  })
+
   it("translates images and files", () => {
     const paths = droppedPaths((onDropped) => {
       const out = request({

@@ -20,7 +20,7 @@ export function reportUnknown(source: Payload, known: ReadonlySet<string> | read
 }
 
 interface NodeBuffer {
-  from(input: string, encoding: "utf8" | "base64"): { toString(encoding: "utf8" | "base64"): string }
+  from(input: string, encoding: "utf8"): { toString(encoding: "base64"): string }
 }
 
 const nodeBuffer = (globalThis as { Buffer?: NodeBuffer }).Buffer
@@ -38,7 +38,6 @@ export function encodeBase64(text: string): string {
 }
 
 export function decodeBase64(data: string): string {
-  if (nodeBuffer) return nodeBuffer.from(data, "base64").toString("utf8")
   const binary = atob(data)
   const bytes = new Uint8Array(binary.length)
   for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
