@@ -24,7 +24,9 @@ function refresh(db, project, home, env) {
     END;
     CREATE TEMP TABLE seen(id TEXT PRIMARY KEY);
     CREATE TABLE IF NOT EXISTS managed(digest TEXT PRIMARY KEY);
-    INSERT INTO prompts(prompts, rank) VALUES('secure-delete', 1);
+    -- Setting the same FTS5 option again would journal a write on every search.
+    INSERT INTO prompts(prompts, rank) SELECT 'secure-delete', 1
+      WHERE NOT EXISTS (SELECT 1 FROM prompts_config WHERE k = 'secure-delete' AND v = 1);
   `)
   const stamp = db.prepare("SELECT stamp FROM inputs WHERE id = ?")
   const seen = db.prepare("INSERT INTO seen VALUES (?)")
@@ -99,7 +101,7 @@ export function sessionSearch({ project, home = homedir(), env = process.env, ca
     mkdirSync(cache, { recursive: true, mode: 0o700 })
     const db = new DatabaseSync(file, { timeout: 5000 })
     try {
-      chmodSync(file, 0o600)
+      if ((statSync(file).mode & 0o7777) !== 0o600) chmodSync(file, 0o600)
       db.exec("PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON; BEGIN IMMEDIATE")
       const { environmentId, skipped } = refresh(db, root, home, env)
       const phrase = '"' + query.replaceAll('"', '""') + '"'
