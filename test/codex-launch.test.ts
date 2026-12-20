@@ -68,12 +68,36 @@ test("a fixed Codex account launches in its shadow home without the Teleproxy se
     "-c", "marketplaces.openai-bundled.source=" + JSON.stringify(join(shadow, ".tmp", "bundled-marketplaces", "openai-bundled")),
     "-c", 'model_provider="openai"',
     "-c", 'openai_base_url="https://chatgpt.com/backend-api/codex"',
+    "-c", 'cli_auth_credentials_store="file"',
     "app-server", "--flag",
   ])
   assert.equal(realpathSync(join(shadow, "sessions")), realpathSync(join(sharedCodex, "sessions")))
   assert.equal(readFileSync(join(shadow, "config.toml"), "utf8"), 'model_provider = "teleproxy"\nopenai_base_url = "http://127.0.0.1:8318"\n')
   assert.equal(readFileSync(join(shadow, "auth.json"), "utf8"), "work-auth")
   assert.equal(existsSync(join(shadow, "models_cache.json")), false)
+})
+
+test("pinned Codex bypasses proxy profiles and uses file credentials", { skip: process.platform === "win32" }, (t) => {
+  const { sharedCodex, pool, run } = fixture(t)
+  const shadow = join(pool, "codex", "work")
+  mkdirSync(shadow, { recursive: true })
+  writeFileSync(join(shadow, "auth.json"), "work-auth")
+  writeFileSync(join(pool, "selection.json"), JSON.stringify({ codex: "work" }))
+  writeFileSync(join(sharedCodex, "config.toml"), `developer_instructions = """
+[context]
+"""
+profile = "proxy"
+cli_auth_credentials_store = "keyring"
+[profiles.proxy]
+model_provider = "teleproxy"
+[profiles.fast]
+model_provider = "teleproxy"
+`)
+  for (const [profile, args] of [["proxy", []], ["fast", ["-p", "fast"]]] as const) {
+    const result = run([...args, "app-server"])
+    assert.ok(result.args.includes(`profiles.${profile}.model_provider="openai"`))
+    assert.ok(result.args.includes('cli_auth_credentials_store="file"'))
+  }
 })
 
 test("an explicit caller model_provider override is preserved on a pinned Codex account", { skip: process.platform === "win32" }, (t) => {

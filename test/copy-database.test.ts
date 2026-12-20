@@ -69,3 +69,13 @@ test("copies application rows without replacing migration history", () => {
   source.exec("CREATE TABLE _hub_migrations_extra (id INTEGER)")
   assert.throws(() => copyDatabase(source, schema), /No table in the new schema matches "_hub_migrations_extra"/)
 })
+
+test("copies legacy machines without retired session activity", () => {
+  const source = new DatabaseSync(":memory:")
+  source.exec("CREATE TABLE legacy_machines (id TEXT PRIMARY KEY, activity_epoch INTEGER); INSERT INTO legacy_machines VALUES ('mc1', 3)")
+  source.exec("CREATE TABLE computer_sessions (details TEXT); INSERT INTO computer_sessions VALUES ('private')")
+  const { sql, counts } = copyDatabase(source, ["CREATE TABLE machines (id TEXT PRIMARY KEY)"])
+  assert.deepEqual(counts, { machines: 1 })
+  assert.match(sql, /mc1/)
+  assert.doesNotMatch(sql, /private|activity_epoch/)
+})

@@ -66,12 +66,12 @@ test("MCP lists every tool and still validates rules JSON Schema cannot express"
   const connections = byName.list_connections
   assert.deepEqual(Object.keys(byName).sort(), [
     "create_skill", "get_actions", "get_agent_settings", "get_doctor", "get_my_limitations", "get_skill", "get_skill_proposal_base", "get_tool_friction", "get_usage", "get_workflows", "list_computers", "list_connections",
-    "list_workspaces", "propose_skill", "report_limitation", "run_doctor", "search_skills", "set_agent_setting", "set_computer_icon", "set_workspace_logo", "update_instruction", "update_skill",
+    "list_history", "list_workspaces", "propose_skill", "report_limitation", "run_doctor", "search_skills", "set_agent_setting", "set_computer_icon", "set_workspace_logo", "update_instruction", "update_skill",
   ])
   assert.ok(byName.get_usage.inputSchema.properties.day)
   assert.ok(byName.propose_skill.inputSchema.properties.files)
   assert.equal(connections.annotations.readOnlyHint, true)
-  for (const name of ["get_actions", "get_doctor", "get_my_limitations", "list_computers", "list_connections", "search_skills", "get_skill", "get_skill_proposal_base", "get_usage", "get_workflows", "get_tool_friction"])
+  for (const name of ["get_actions", "get_doctor", "get_my_limitations", "list_computers", "list_history", "list_connections", "search_skills", "get_skill", "get_skill_proposal_base", "get_usage", "get_workflows", "get_tool_friction"])
     assert.ok(!byName[name].inputSchema.required?.includes("id"))
   for (const name of ["create_skill", "update_skill", "update_instruction", "set_agent_setting", "get_agent_settings", "propose_skill", "run_doctor", "report_limitation"])
     assert.ok(byName[name].inputSchema.required.includes("id"))
@@ -323,6 +323,18 @@ test("list_computers shows each computer's setup only to agents with access", as
     { id: current.id, name: "current", skillsOnly: true, setup, online: true, primary: true },
     { id: older.id, name: "older", skillsOnly: false, setup: null, online: true, primary: false },
   ])
+})
+
+test("list_history shows a profile's changes only to agents with access, with the agent as actor", async () => {
+  const db = testDb()
+  const { id } = await createWorkspace(db, "owner", "First")
+  const call = (name: string, args: object, user = "owner") => client(db, user)("tools/call", { name, arguments: { id, ...args } })
+  assert.equal((await call("list_history", {})).isError, true)
+  await setAgentAccess(db, "owner", id, "publish")
+  assert.equal((await call("list_history", {}, "other")).isError, true)
+  await call("set_workspace_logo", { logo: null })
+  const { entries } = JSON.parse((await call("list_history", { area: "config" })).content[0].text)
+  assert.deepEqual(entries.map((e: { type: string; actor: string }) => [e.type, e.actor]), [["workspace.updated", "agent:test"]])
 })
 
 test("Doctor checks access on each call and never returns local file content", async () => {

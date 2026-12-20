@@ -4,6 +4,7 @@ import { HTTPError } from "h3"
 import * as v from "valibot"
 import { everyplaceItems as items, everyplaceMachines as machines, everyplaceWorkspaces as spaces } from "../databases/default/everyplace.ts"
 import { type Db, type Machine, ownWorkspace, saveItem, updateMachine, updateWorkspace } from "./everyplace.ts"
+import { agentActor, OWNER, withHistory, type Actor } from "./history.ts"
 import { skillLibrary } from "./skill-library.ts"
 import type { SkillFolder } from "../../shared/skill-releases.ts"
 import { searchSkills } from "../../shared/skill-search.ts"
@@ -18,10 +19,10 @@ type PreloadedAgent = {
   user?: { email: string; emailVerified: boolean }
 }
 
-export async function setAgentAccess(db: Db, userId: string, id: string, access: Access) {
-  const [updated] = await db.update(spaces).set({ agentAccess: access })
+export async function setAgentAccess(db: Db, userId: string, id: string, access: Access, by: Actor = OWNER) {
+  const [updated] = await withHistory(db, () => db.update(spaces).set({ agentAccess: access })
     .where(and(eq(spaces.id, id), eq(spaces.userId, userId)))
-    .returning({ access: spaces.agentAccess })
+    .returning({ access: spaces.agentAccess }), { workspaceId: id, type: "access.agents.changed", data: { access } }, by)
   if (!updated) throw new HTTPError({ status: 404, message: "No profile with that id." })
   return updated
 }
@@ -48,6 +49,7 @@ function keepSheet(files: Record<string, string>, current: Record<string, string
 
 export function agentLibrary(db: Db, userId: string, client?: string, preloaded?: PreloadedAgent) {
   const writer = (agent: Agent = {}) => ({ agent, client })
+  const by = agentActor(client)
   const visible = and(eq(spaces.userId, userId), ne(spaces.agentAccess, "off"))
   const summary = { id: items.id, kind: items.kind, name: items.name, version: items.version }
   const inSpace = (id: string) => and(visible, eq(spaces.id, id))
@@ -89,11 +91,11 @@ export function agentLibrary(db: Db, userId: string, client?: string, preloaded?
     },
     async setLogo(id: string, logo: string | null) {
       await requirePublishing(id)
-      return updateWorkspace(db, userId, id, { logo })
+      return updateWorkspace(db, userId, id, { logo }, by)
     },
     async setIcon(id: string, machineId: string, icon: Machine["icon"]) {
       await requirePublishing(id)
-      return updateMachine(db, userId, id, machineId, { icon }, true)
+      return updateMachine(db, userId, id, machineId, { icon }, true, by)
     },
     async computers(id: string) {
       const rows = await db.select({
@@ -121,7 +123,7 @@ export function agentLibrary(db: Db, userId: string, client?: string, preloaded?
         .where(and(eq(items.workspaceId, id), eq(items.id, edit.itemId), eq(items.kind, kind), kind === "script" ? eq(items.name, AGENT_SETTINGS) : undefined))
       if (!item) throw new HTTPError({ status: 404, message: kind === "script" ? "Settings unavailable. Read get_agent_settings for the current itemId." : "Instruction unavailable. Use search_skills to find its current itemId." })
       const input = v.parse(ItemBody, { kind, name: item.name, body: edit.body, source: item.source, id: edit.itemId, version: edit.version })
-      const saved = await saveItem(db, userId, id, input)
+      const saved = await saveItem(db, userId, id, input, undefined, false, by)
       return { id: saved.id, name: saved.name, version: saved.version }
     },
     /** Sets one value of one profile in the settings script, when a computer would still apply the profile. */

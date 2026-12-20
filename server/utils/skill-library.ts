@@ -1,5 +1,6 @@
 import { forReader, formatAuthor, type Action } from "whoacted"
 import { skillActions, type SkillWriter } from "./skill-authorship.ts"
+import { agentActor, OWNER, recordHistory } from "./history.ts"
 import { alias } from "drizzle-orm/sqlite-core"
 import { and, desc, eq, isNotNull, isNull, or, sql } from "drizzle-orm"
 import { HTTPError } from "h3"
@@ -370,7 +371,13 @@ function buildLibrary(db: Db, userId: string, workspaceId: string, person: { ema
       if (input.action === "browse") {
         return { skills: (await publicIndex(db)).map(({ name, version, description, digest }) => ({ name, version, description, digest })) }
       }
-      return await run(input)
+      const result = await run(input)
+      // A person's own library only: a shared library's workspace id is not a workspace.
+      if (personal && input.action !== "target") {
+        await recordHistory(db, { workspaceId, type: "skill.action", data: { action: input.action, ..."version" in input && typeof input.version === "number" && { version: input.version } },
+          subject: `item:${result.itemId}`, label: "name" in input ? input.name : undefined }, writer ? agentActor(writer.client, writer.agent) : OWNER)
+      }
+      return result
     } catch (error) {
       if (isUniqueViolation(error)) throw new HTTPError({ status: 409, message: "This skill name or invitation is already in use." })
       throw error

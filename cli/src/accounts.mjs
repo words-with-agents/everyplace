@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process"
 import { randomUUID } from "node:crypto"
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
-import { join, resolve } from "node:path"
+import { dirname, join, resolve } from "node:path"
 import { is } from "valibot"
 import { AccountSelection, accountAlias, linkSharedHome } from "./shared.mjs"
 import { writeFile } from "./files.mjs"
@@ -14,10 +14,10 @@ const codexSource = new URL("./codex-launch.mjs", import.meta.url)
 function codexLauncherScript() {
   const text = readFileSync(codexSource, "utf8")
   // In a packed CLI, esbuild bundles codex-shadow into codex-launch.mjs.
-  // In a source checkout, resolve the relative workspace import so the copied launcher runs from any pool folder.
+  // In a source checkout, resolve both imports so the copied launcher runs from any pool folder.
   return text.replace(
-    /from\s+"(\.\.\/[^"]+)"/,
-    (_, spec) => `from ${JSON.stringify(new URL(spec, codexSource).href)}`,
+    /from\s+"(\.\.\/[^"]+|smol-toml)"/g,
+    (_, spec) => `from ${JSON.stringify(import.meta.resolve(spec))}`,
   )
 }
 
@@ -66,7 +66,7 @@ function defaultCodexLogin(shadow, env) {
   for (const key of Object.keys(clean)) {
     if (/^(OPENAI_BASE_URL|TELEPROXY_|EVERYPLACE_(POOL|TELEPROXY)_)/.test(key)) delete clean[key]
   }
-  const result = spawnSync("codex", ["login", "--device-auth"], {
+  const result = spawnSync("codex", ["login", "--device-auth", "-c", 'cli_auth_credentials_store="file"'], {
     stdio: "inherit",
     env: { ...clean, CODEX_HOME: shadow },
     cwd: shadow,
@@ -100,12 +100,14 @@ export async function accounts(argv, { pool, config, post, log, runPool, refresh
   }
   if (action === "login" && provider === "codex" && argv.length === 3) {
     if (!is(accountAlias, choice)) throw new Error("Use an account name such as work or personal.")
+    if (existsSync(join(pool, `codex-${choice}.json`)))
+      throw new Error(`Teleproxy already has a Codex account named ${choice}. Choose another name.`)
     mkdirSync(pool, { recursive: true, mode: 0o700 })
     const shadow = join(pool, "codex", choice)
     const authFile = join(shadow, "auth.json")
     if (lstatSync(authFile, { throwIfNoEntry: false }))
       throw new Error("Use an unused Codex account name or sign out first.")
-    const shared = env.CODEX_HOME && resolve(env.CODEX_HOME) !== resolve(shadow)
+    const shared = env.CODEX_HOME && dirname(resolve(env.CODEX_HOME)) !== resolve(pool, "codex")
       ? resolve(env.CODEX_HOME)
       : join(home, ".codex")
     await linkSharedHome(shared, shadow)

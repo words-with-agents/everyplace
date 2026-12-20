@@ -141,7 +141,7 @@ export async function deviceServer(db: Db) {
       }
       if (req.url === "/api/device/unpair") {
         const machine = await machineFromToken(db, testKeys(db), req.headers.authorization)
-        await deleteMachine(db, eq(everyplaceMachines.id, machine.id))
+        await deleteMachine(db, eq(everyplaceMachines.id, machine.id), `machine:${machine.id}`)
         res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ ok: true }))
         return
       }
