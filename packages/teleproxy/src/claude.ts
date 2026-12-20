@@ -144,6 +144,15 @@ export function claudeProfiles(dir: string): ClaudeProfile[] {
   })
 }
 
+// T3 runs a standalone copy. Keep it current even when the selection itself has not changed.
+export function ensureClaudeLauncher(dir: string) {
+  const root = privateDirectory(join(privateDirectory(dir), "claude"))
+  const path = join(root, "auto.mjs")
+  const stat = lstatSync(path, { throwIfNoEntry: false })
+  if (stat?.isFile() && (stat.mode & 0o777) === 0o700 && readFileSync(path).equals(readFileSync(new URL("./claude-launch.mjs", import.meta.url)))) return
+  autoLauncher(root)
+}
+
 function autoLauncher(root: string) {
   const path = join(root, "auto.mjs")
   const tmp = path + "." + randomUUID()
@@ -270,7 +279,7 @@ export function claudeCommand(args: string[], dir: string, env: NodeJS.ProcessEn
     copyFileSync(new URL("./claude-launch.mjs", import.meta.url), executable, constants.COPYFILE_EXCL)
     chmodSync(executable, 0o700)
     shareTranscripts(home, sharedTranscripts(env))
-    console.log(`Automatic rotation: ${autoLauncher(root)}\nThis Claude account: ${executable}`)
+    console.log(`Everyplace Claude launcher: ${autoLauncher(root)}\nThis Claude account: ${executable}`)
   }
   return 0
 }

@@ -90,7 +90,7 @@ test("new interactive sessions stop piling onto an account at the reserve, until
   const router = new Router({ TELEPROXY_INTERACTIVE_RESERVE: "2", TELEPROXY_SESSION_COST: "1" })
   const picks = Array.from({ length: 5 }, () => {
     const picked = router.choose([a, b], "claude", "m", undefined, now, { fresh: true })!
-    router.place(picked.id, now)
+    router.place(picked, now)
     return picked.id
   })
   assert.deepEqual(picks, ["a", "a", "b", "b", "b"])

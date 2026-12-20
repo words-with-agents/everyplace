@@ -9,6 +9,10 @@ import { viewPath, workspaceViews } from "./shared/workspace-routes.ts"
 const workspacePaths = [...workspaceViews.map(viewPath), "/dashboard"]
 
 const hosted = process.env.EVERYPLACE_HOST === "cloudflare"
+const databaseId = process.env.EVERYPLACE_D1_DATABASE_ID?.trim() ?? ""
+if (hosted && (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(databaseId) || !/[1-9a-f]/i.test(databaseId))) {
+  throw new Error("Set EVERYPLACE_D1_DATABASE_ID to the UUID of the everyplace D1 database")
+}
 const provider = (name: string) => ({
   clientId: env({ secret: true, source: env.source(name + "_CLIENT_ID"), default: "" }),
   clientSecret: env({ secret: true, source: env.source(name + "_CLIENT_SECRET"), default: "" }),
@@ -53,12 +57,13 @@ export default defineNuxtConfig({
     health: !hosted,
     database: hosted ? {
       driver: "cloudflare",
-      databaseName: "wwa-loadout",
-      databaseId: "3c1e7cc6-0763-40f5-bae7-2121d7f4ed9d",
+      databaseName: "everyplace",
+      databaseId,
       migrateOnDeploy: true,
     } : {
       connection: { url: "file:.data/everyplace.db" },
-      migrateOnStart: { backup: true },
+      // Session activity now stays on each computer, so its server table and column can go.
+      migrateOnStart: { backup: true, allowDataLoss: ["20261219130000_drop_computer_sessions"] },
     },
     auth: true,
     console: true,
@@ -95,7 +100,7 @@ export default defineNuxtConfig({
     })],
     cloudflare: {
       wrangler: {
-        name: "wwa-loadout",
+        name: "everyplace",
         workers_dev: false,
         observability: { enabled: true, head_sampling_rate: 1, logs: { enabled: true, invocation_logs: false } },
         preview_urls: false,

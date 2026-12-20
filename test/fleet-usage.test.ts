@@ -31,6 +31,7 @@ function mount(t: TestContext, filename = "UsageLimitations.vue") {
   const scope = vue.ref("")
   const globals = {
     useEveryplaceSession: () => ({ data: vue.ref() }), useComputerScope: () => scope, useClock: () => vue.ref(new Date()),
+    useComputerJobs: () => ({ reports: vue.ref([]) }),
     $fetch: (url, options) => {
       const request = { ...Promise.withResolvers(), url, ...options }
       requests.push(request)

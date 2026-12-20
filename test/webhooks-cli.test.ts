@@ -13,7 +13,6 @@ import { main, paths, syncOnce } from "../cli/src/main.mjs"
 // @ts-expect-error plain JavaScript package
 import { buildPrompt, settled, takeWebhooks } from "../cli/src/webhooks.mjs"
 import { webhookDeliveries, webhooks } from "../server/databases/default/everyplace.ts"
-import { createPairing } from "../server/utils/everyplace.ts"
 import { createTask, TaskBody } from "../server/utils/tasks.ts"
 import { createWebhook, receiveWebhook, WebhookBody } from "../server/utils/webhooks.ts"
 import { deviceServer, privateWorkspaces, testDb } from "./helpers.ts"
@@ -51,7 +50,8 @@ async function setup(t: TestContext, names: string[], behavior: Record<string, s
   const where = paths(env)
   const logs: string[] = []
   const log = (line: string) => logs.push(line)
-  assert.equal(await main(["pair", (await createPairing(db, "owner", ws!.id)).code, "--server", server.url], { env, log }), 0)
+  server.approve("owner", ws!.id)
+  assert.equal(await main(["pair", "--server", server.url], { env, log }), 0)
   const config = JSON.parse(readFileSync(where.config, "utf8"))
   const send = async (extra: Record<string, unknown> = {}, body: unknown = { title: "Add webhooks", note: hostile }) => {
     const made = await createWebhook(db, "owner", v.parse(WebhookBody, { ...base, id: ws!.id, fields: { title: "body.title", note: "body.note" }, ...extra }))
@@ -65,7 +65,7 @@ async function setup(t: TestContext, names: string[], behavior: Record<string, s
   }
   const delivery = async () => (await db.select().from(webhookDeliveries).where(eq(webhookDeliveries.outcome, "accepted")))[0]!
   const read = (file: string) => readFileSync(join(root, file), "utf8")
-  return { db, root, env, where, config, logs, send, poll, delivery, read, ws: ws! }
+  return { db, root, env, where, config, approve: server.approve, logs, send, poll, delivery, read, ws: ws! }
 }
 
 const realPost = (server: string) => async (_server: string, path: string, body: unknown, token: string) => {
@@ -184,7 +184,8 @@ test("turning webhooks on covers one pairing, so another workspace can't run any
   await assert.rejects(run("webhooks", "enable"), /Pair this computer first/)
 
   const [, other] = await privateWorkspaces(s.db, "someone-else")
-  assert.equal(await run("pair", (await createPairing(s.db, "someone-else", other!.id)).code, "--server", s.config.server), 0)
+  s.approve("someone-else", other!.id)
+  assert.equal(await run("pair", "--server", s.config.server), 0)
   output.length = 0
   await run("webhooks", "status")
   assert.deepEqual(output, ["Webhooks on this computer: off"])

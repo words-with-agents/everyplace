@@ -592,12 +592,12 @@ test("model-scoped cooldowns block only that model family and clear when reconci
   selectClaude(dir, router, { event: "limited", registration: beta, reset, model: "fable" })
   const noFable = selectClaude(dir, router, { model: "claude-fable-5-2" })
   assert.equal(noFable.error, "no_capacity")
-  assert.match(noFable.message!, /out of quota for claude-fable-5-2/)
+  assert.match(noFable.message!, /out of quota for claude-fable-5-2.*Opus, Sonnet, and Haiku still have quota — switch models to continue\.$/)
   assert.ok(selectClaude(dir, router, { model: "claude-opus-5-5" }).name)
   assert.ok(selectClaude(dir, router, { model: "claude-haiku-5-5" }).name)
   assert.ok(selectClaude(dir, router, {}).name)
 
-  // A session owned by alpha can still resume on Opus, while Fable hands off once another profile has capacity.
+  // A session owned by alpha can still resume on Opus, while Fable names the available alternatives.
   const id = randomUUID()
   const key = hash("session", id)
   const project = join(root, "alpha", "projects", "p")
@@ -605,7 +605,12 @@ test("model-scoped cooldowns block only that model family and clear when reconci
   writeFileSync(join(project, `${id}.jsonl`), "history\n", { mode: 0o600 })
   selectClaude(dir, router, { event: "started", registration: alpha, key, directory: hash("cwd:all", "/tmp/p") })
   assert.equal(selectClaude(dir, router, { key, resume: true, model: "claude-opus-5-5" }).name, "alpha")
-  assert.equal(selectClaude(dir, router, { key, resume: true, model: "claude-fable-5-2" }).error, "session_limited")
+  const pinnedLimited = selectClaude(dir, router, { key, resume: true, model: "claude-fable-5-2" })
+  assert.equal(pinnedLimited.error, "session_limited")
+  assert.match(pinnedLimited.message!, /This session's Claude account is out of quota for claude-fable-5-2.*Opus, Sonnet, and Haiku still have quota — switch models to continue\.$/)
+  const handoffLimited = await selectClaudeAsync(dir, router, { key, resume: true, handoff: true, model: "claude-fable-5-2" })
+  assert.equal(handoffLimited.error, "session_limited")
+  assert.match(handoffLimited.message!, /^All 2 Claude accounts are out of quota for claude-fable-5-2.*Opus, Sonnet, and Haiku still have quota — switch models to continue\.$/)
 
   // Reconciling clears known Fable cooldown on beta and lets Fable resume via handoff.
   reconcileClaudeCooldowns(dir, beta, { session: false, week: false, models: ["fable"] })
@@ -658,6 +663,31 @@ test("the Fable reserve applies to matching clients after rotating through eligi
     JSON.stringify({ checked, models: { fable: { left: 0, renews: checked - 1 } } }), 0o600)
   assert.equal(pick().name, "beta")
   assert.equal(pick().fallbackModel, undefined)
+})
+
+test("subagents leave a model the selected account has no quota for", t => {
+  const { dir, root } = claudeFixture(t, ["alpha"])
+  const router = new Router()
+  const checked = Date.now()
+  const renews = checked + 3600_000
+  const quota = (fable: number, opus = 100) => replaceFile(join(root, "alpha", "everyplace-quota.json"),
+    JSON.stringify({ checked, week: { left: 20, renews }, models: { fable: { left: fable, renews }, opus: { left: opus, renews } } }), 0o600)
+  replaceFile(join(root, "alpha", "settings.json"), JSON.stringify({ env: { CLAUDE_CODE_SUBAGENT_MODEL: "claude-fable-5-2" } }), 0o600)
+  const pick = (model = "claude-opus-5-5") => selectClaude(dir, router, { client: "sdk", model })
+  quota(30)
+  assert.equal(pick().subagentModel, undefined)
+  quota(0)
+  assert.equal(pick().subagentModel, "claude-opus-5-5")
+  assert.equal(pick("claude-haiku-5-5").subagentModel, "claude-haiku-5-5")
+  assert.equal(selectClaude(dir, router, { model: "claude-opus-5-5" }).subagentModel, undefined)
+  replaceFile(join(dir, "claude-fallback.json"), JSON.stringify({ appliesTo: "all", remainingPercent: 0 }), 0o600)
+  assert.equal(pick().subagentModel, "claude-sonnet-5-5")
+  quota(30)
+  replaceFile(join(dir, "claude-fallback.json"), JSON.stringify({ appliesTo: "all", remainingPercent: 50 }), 0o600)
+  assert.equal(pick().subagentModel, "claude-sonnet-5-5")
+  quota(0, 0)
+  replaceFile(join(dir, "claude-fallback.json"), "[]", 0o600)
+  assert.equal(pick("claude-sonnet-5-5").subagentModel, "claude-sonnet-5-5")
 })
 
 test("the Fable alias respects versioned quota readings during rotation and fallback", t => {
@@ -753,4 +783,23 @@ test("T3 can resume on Sonnet in the same account only with a saved transcript a
   rmSync(path)
   assert.equal(await ready(), false)
   assert.equal(selectClaude(dir, router, { key, model, resume: true, client: "sdk" }).error, "session_limited")
+})
+
+test("a five-hour update leaves pending Sonnet usage until Sonnet refreshes", t => {
+  const { dir, root } = claudeFixture(t)
+  const now = Date.now()
+  t.mock.timers.enable({ apis: ["Date"], now })
+  const router = new Router()
+  const pick = () => selectClaude(dir, router, { model: "sonnet" }).name
+  const update = (sonnet: number) => replaceFile(join(root, "alpha", "everyplace-quota.json"), JSON.stringify({
+    checked: Date.now(), session: { left: 80, renews: now + 3600000 },
+    models: { sonnet: { left: 4, renews: now + 86400000 } }, modelChecked: { sonnet },
+  }), 0o600)
+  update(now)
+  assert.deepEqual([pick(), pick()], ["alpha", "alpha"])
+  t.mock.timers.tick(100)
+  update(now)
+  assert.equal(pick(), "beta")
+  update(Date.now())
+  assert.equal(pick(), "alpha")
 })

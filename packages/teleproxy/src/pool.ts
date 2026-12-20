@@ -731,10 +731,10 @@ export class Pool {
     for (;;) {
       const now = Date.now()
       const candidates = this.accounts.filter(account => !account.needsLogin && !exclude.has(account.id) && (!owner || account === owner))
-      const isNew = !owner && !this.router.holds(key, now)
+      const isNew = !owner && !this.router.holds(key, now, candidates, model)
       const account = this.router.choose(candidates, "codex", model, key, now, { caller, fresh: isNew })
       if (!account) return
-      if (isNew) this.router.place(account.id, now)
+      if (isNew) this.router.place(account, now, model)
       try {
         await fresh(account, this.env, this.http)
         return account

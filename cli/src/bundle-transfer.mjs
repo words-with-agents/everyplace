@@ -1,4 +1,3 @@
-import { createHmac } from "node:crypto"
 import { readFileSync, readdirSync, rmSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { hostProblem, sshRun, standardPlaces } from "fleethosts"
@@ -118,15 +117,14 @@ async function serve(where, root, config, { input, output, post }) {
   return 0
 }
 
-async function receive(where, config, request, log, signal, unreachableHosts) {
+async function receive(where, config, request, { log, post }, signal, unreachableHosts) {
   const saved = readFileSync(request, "utf8")
   const { name, host, source, revision, target } = JSON.parse(saved)
   if (config.machineId !== target || !SKILL_NAME.test(name) || !MACHINE.test(source) || !DIGEST.test(revision) || hostProblem(host))
     throw new Error("Invalid restore request.")
   if (unreachableHosts?.has(host)) return -1
-  const expires = Date.now() + 60_000
-  const proof = createHmac("sha256", hash(config.token)).update(["bundle", source, target, revision, expires].join(":")).digest("hex")
-  const input = JSON.stringify({ name, peer: { machineId: target, revision, expires, proof } })
+  const peer = await post(config.server, "/api/device/bundle-ticket", { source, revision }, config.token, "error", AbortSignal.timeout(10_000))
+  const input = JSON.stringify({ name, peer })
   const runSsh = () => sshRun(standardPlaces("everyplace"), host, 'PATH="$HOME/.local/bin:$PATH" everyplace bundles serve', 90_000, {
     once: { input, connectTimeoutMs: 10_000 },
   })
@@ -156,7 +154,7 @@ async function receive(where, config, request, log, signal, unreachableHosts) {
   return 0
 }
 
-export async function retryBundles(where, config, log, signal, backoff) {
+export async function retryBundles(where, config, io, signal, backoff) {
   const pending = join(where.data, "private/bundle-requests")
   if (!lexists(pending) || linkOnPath(where.data, "private/bundle-requests")) {
     backoff?.clear()
@@ -179,14 +177,14 @@ export async function retryBundles(where, config, log, signal, backoff) {
     if (!SKILL_NAME.test(name) || !regularFile(pending, name)) continue
     if (backoff && backoff.get(name)?.nextAt > Date.now()) continue
     try {
-      const code = await receive(where, config, join(pending, name), log, signal, unreachableHosts)
+      const code = await receive(where, config, join(pending, name), io, signal, unreachableHosts)
       if (code === -1) continue
       if (code === 0) backoff?.delete(name)
       else recordFailure(name)
     } catch {
       if (signal.aborted) return
       recordFailure(name)
-      log("Could not verify or install " + name + ". Check the restore request.")
+      io.log("Could not verify or install " + name + ". Check the restore request.")
     }
   }
 }
@@ -222,5 +220,5 @@ export async function transfer(args, where, root, io) {
   if (action !== "restore" || pin !== source + ":" + revision || !peer || hostProblem(peer) || !MACHINE.test(source) || !DIGEST.test(revision) || lexists(dir))
     throw new Error("Use bundles restore <new name> <trusted SSH host> <source:revision>.")
   writeFile(request, JSON.stringify({ name, host: peer, source, revision, target: config.machineId }))
-  return receive(where, config, request, io.log)
+  return receive(where, config, request, io)
 }
