@@ -75,9 +75,11 @@ function refresh(db, project, home, env) {
     for (const { id } of readT3(dir, `SELECT json_extract(payload_json, '$.nativeThreadRef.nativeId') AS id
       FROM orchestration_v2_projection_provider_threads WHERE id IS NOT NULL`)) providers.add(id)
     // T3 may claim a session without touching its transcript.
-    const remove = db.prepare("DELETE FROM turns WHERE source != 't3' AND session = ?")
+    const claimed = []
     for (const { session } of db.prepare("SELECT DISTINCT session FROM turns WHERE source != 't3'").all())
-      if (managed(session)) remove.run(session)
+      if (managed(session)) claimed.push(session)
+    if (claimed.length)
+      db.prepare("DELETE FROM turns WHERE source != 't3' AND session IN (SELECT value FROM json_each(?))").run(JSON.stringify(claimed))
     scanT3(home, projects, visit("t3"), { search: true, dir })
   }
   for (const source of ["claude", "codex"]) scanTranscripts(home, source, projects, visit(source), false, { search: true, env })
