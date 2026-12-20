@@ -55,10 +55,10 @@ test("new D1 indexes eliminate full table scans on hot server queries", () => {
     ["skill_tokens_item_idx", "SELECT * FROM skill_tokens WHERE item_id = ?", ["it_1"]],
     ["organization_tokens_workspace_idx", "SELECT * FROM organization_tokens WHERE workspace_id = ?", ["ws_1"]],
     ["skill_exclusions_item_idx", "SELECT * FROM skill_exclusions WHERE item_id = ?", ["it_1"]],
-    ["loadout_workspaces_primary_machine_idx", "SELECT id FROM loadout_workspaces WHERE primary_machine_id = ?", ["mc_1"]],
+    ["workspaces_primary_machine_idx", "SELECT id FROM workspaces WHERE primary_machine_id = ?", ["mc_1"]],
     ["direct_limitations_contributed_at_idx", "SELECT * FROM direct_limitations WHERE contributed = 1 AND at BETWEEN ? AND ?", [100, 200]],
     ["computer_actions_machine_at_idx",
-      "SELECT * FROM computer_actions JOIN loadout_machines ON loadout_machines.id = computer_actions.machine_id WHERE loadout_machines.workspace_id = ? AND computer_actions.at >= ? ORDER BY computer_actions.at DESC",
+      "SELECT * FROM computer_actions JOIN machines ON machines.id = computer_actions.machine_id WHERE machines.workspace_id = ? AND computer_actions.at >= ? ORDER BY computer_actions.at DESC",
       ["ws_1", 1000]],
     ["computer_actions_machine_at_idx", "SELECT rowid FROM computer_actions WHERE machine_id = ? AND at < ? LIMIT 100", ["mc_1", 1000]],
     ["teleproxy_actions_machine_idx", "SELECT * FROM teleproxy_actions WHERE machine_id = ?", ["mc_1"]],
@@ -353,7 +353,7 @@ test("D1 batchQueries consolidation, folded workspace/teleproxy reads, org insta
   assert.equal(batchCalls, 1)
   assert.equal(rpcs(), 2) // 1 resolve + 1 batch of show queries
 
-  // readRelease skips SELECT * on loadout_items (does not read body/files before skill_releases)
+  // readRelease skips SELECT * on items (does not read body/files before skill_releases)
   const { token: st } = await library.request({ action: "token", itemId }) as { id: string; token: string }
   const parsedToken = await skillToken(d1Like, `Bearer ${st}`)
   resetCounts()
