@@ -2,6 +2,7 @@
 import { lstatSync, readFileSync, realpathSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join, resolve } from "node:path"
+import { parse as parseToml } from "smol-toml"
 import { codexMarketplaceArg, linkSharedHome } from "../../packages/ai-harnesses/src/codex-shadow.ts"
 
 const aliasPattern = /^[a-z0-9][a-z0-9_-]{0,47}$/
@@ -35,6 +36,22 @@ function hasConfigOverride(args, key) {
   return false
 }
 
+/** The profiles a launch may use: the one on the command line, or the shared config's default. */
+function profiles(home, args) {
+  const named = []
+  for (const [i, arg] of args.entries()) {
+    if (arg === "--") break
+    if (arg === "-p" || arg === "--profile") named.push(args[i + 1])
+    else if (arg.startsWith("--profile=")) named.push(arg.slice(10))
+  }
+  let top
+  try {
+    const config = readFileSync(join(home, "config.toml"), "utf8")
+    top = parseToml(config, { integersAsBigInt: "asNeeded" }).profile
+  } catch {}
+  return [...new Set([...named, top].filter(name => typeof name === "string" && /^[\w-]+$/.test(name)))]
+}
+
 /** @returns {never} */
 function execCodex(args, env) {
   if (!process.execve) throw new Error("Use Node.js 24 on Linux or macOS")
@@ -51,10 +68,16 @@ export async function runPoolCodex(dir, args, env) {
   if (!auth.isFile() || auth.nlink > 1) throw new Error("Codex shadow auth.json must be a private file")
   const base = env.HOME || homedir()
   const configured = env.CODEX_HOME ? resolve(env.CODEX_HOME) : ""
-  const shared = configured && configured !== resolve(shadow) ? configured : join(base, ".codex")
+  const shared = configured && dirname(configured) !== resolve(dir, "codex") ? configured : join(base, ".codex")
   await linkSharedHome(shared, shadow)
   const launch = [...args]
-  if (!hasConfigOverride(args, "model_provider")) launch.unshift("-c", 'model_provider="openai"')
+  launch.unshift("-c", 'cli_auth_credentials_store="file"')
+  if (!hasConfigOverride(args, "model_provider")) {
+    for (const name of profiles(shared, args)) launch.unshift("-c", `profiles.${name}.model_provider="openai"`)
+    // The shared config can redirect even the built-in provider to Teleproxy.
+    if (!hasConfigOverride(args, "openai_base_url")) launch.unshift("-c", 'openai_base_url="https://chatgpt.com/backend-api/codex"')
+    launch.unshift("-c", 'model_provider="openai"')
+  }
   launch.unshift("-c", codexMarketplaceArg(shadow))
   return execCodex(launch, codexEnvironment(shadow, env))
 }

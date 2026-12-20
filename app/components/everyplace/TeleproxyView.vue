@@ -2,7 +2,7 @@
 import LoadError from "./LoadError.vue"
 import { useIntervalFn, useTimeAgo } from "@vueuse/core"
 import { pinnedComputers } from "../../../shared/account-selection"
-import { limitingQuota, quotaStale, remainingTime, type ProxyAccount } from "../../../shared/teleproxy"
+import { limitingQuota, quotaStale, remainingTime, savedResets, type ProxyAccount } from "../../../shared/teleproxy"
 import { formatPercent } from "../../../shared/usage-view"
 import type { WorkspaceDetail } from "../Workspace.vue"
 import TeleproxyActivity from "./TeleproxyActivity.vue"
@@ -47,18 +47,20 @@ const installers = [
 ]
 const menu = ref(false)
 const detail = computed(() => accounts.value.find(a => a.id === selected.value))
+const detailResets = computed(() => detail.value ? savedResets(detail.value, now.value) : null)
 const limits = computed(() => accounts.value.find(a => a.id === peek.value))
 const groups = computed(() => Object.entries(providers).map(([id, provider]) => ({
   ...provider, rows: accounts.value.filter(a => a.provider === id).map(a => ({ a, quota: limitingQuota(a) })),
 })).filter(group => group.rows.length))
 const visible = computed(() => accounts.value.filter(a => (!filter.value || a.provider === filter.value)
   && a.name.toLowerCase().includes(search.value.trim().toLowerCase())))
+const visibleRows = computed(() => visible.value.map(a => ({ a, resets: savedResets(a, now.value) })))
 const confirmation = ref<{ account: ProxyAccount; snapshot: string }>()
 const busy = ref(false)
 const toast = useToast()
 const stale = (a: ProxyAccount) => quotaStale(a, now.value)
 const pinnedOn = (a: ProxyAccount) => pinnedComputers(props.workspace.machines, a.provider, a.name)
-const canReset = (a: ProxyAccount) => a.eligible && report.value && now.value - report.value.updatedAt < 240_000 && !reset.value && !error.value
+const canReset = (a: ProxyAccount) => a.eligible && (savedResets(a, now.value)?.count ?? 0) > 0 && report.value && now.value - report.value.updatedAt < 240_000 && !reset.value && !error.value
 function state(a: ProxyAccount) {
   if (a.state !== "ready") return states[a.state]
   if (stale(a)) return "Out of date"
@@ -120,7 +122,7 @@ async function applyReset() {
               <button class="min-h-10 min-w-0 flex-1 truncate px-2 text-left text-sm" :title="a.name" :aria-current="detail?.id === a.id ? 'page' : undefined" @click="open(a.id)">
                 {{ a.name }}
                 <span v-if="pinnedOn(a).length" class="block truncate text-xs text-muted">Pinned on {{ pinnedOn(a).join(', ') }}</span>
-                <span v-else-if="a.models.some(m => m.left === 0)" class="block truncate text-xs text-warning">{{ state(a) }}</span>
+                <span v-if="a.models.some(m => m.left === 0)" class="block truncate text-xs text-warning">{{ state(a) }}</span>
               </button>
               <button v-if="quota" class="flex min-h-10 items-center gap-1.5 rounded-md px-2 text-right text-xs hover:bg-accented" :class="quota.left === 0 && 'font-medium text-warning'" :aria-label="`${a.name}, ${a.provider === 'antigravity' ? 'model group' : quota === a.week ? 'weekly' : '5-hour'} limit, ${quota.left}% left, view limits`" @click="peek = a.id">
                 <template v-if="!stale(a) && (!quota.renews || quota.renews > now)">
@@ -175,10 +177,21 @@ async function applyReset() {
               <UiBadge v-if="pinnedOn(detail).length" :label="`Pinned on ${pinnedOn(detail).join(', ')}`" />
             </p>
             <TeleproxyLimits v-if="limitingQuota(detail) || detail.models.length" :account="detail" :now="now" />
-            <p v-if="detail.credits != null" class="flex items-center gap-3">
-              {{ detail.credits }} saved resets
-              <UiButton v-if="canReset(detail) && report" label="Use reset" size="sm" variant="outline" @click="confirmation = { account: detail, snapshot: report.snapshot }" />
-            </p>
+            <div v-if="detailResets" class="space-y-1">
+              <p class="flex items-center gap-3">
+                <span>
+                  {{ detailResets.count }}
+                  {{ detailResets.kind
+                    ? `${detailResets.kind} ${detailResets.count === 1 ? 'reset' : 'resets'}`
+                    : detailResets.count === 1 ? 'saved reset' : 'saved resets' }}
+                </span>
+                <UiButton v-if="canReset(detail) && report" label="Use reset" size="sm" variant="outline" @click="confirmation = { account: detail, snapshot: report.snapshot }" />
+              </p>
+              <p v-if="detailResets.expiries.length" class="text-xs text-muted" :title="new Date(detailResets.expiries[0]!).toLocaleString()">
+                {{ detailResets.count === 1 ? 'Expires' : 'Next expiry' }} in {{ remainingTime(detailResets.expiries[0]!, now) }}
+                · {{ new Date(detailResets.expiries[0]!).toLocaleString() }}
+              </p>
+            </div>
             <TeleproxyActivity :accounts="[detail]" />
           </template>
           <template v-else>
@@ -195,7 +208,7 @@ async function applyReset() {
               <div class="account-row hidden pb-3 text-xs text-muted @2xl:grid">
                 <span>Account</span><span>5h left</span><span>Weekly left</span><span>Status</span><span>Resets</span>
               </div>
-              <div v-for="a in visible" :key="a.id" class="account-row grid grid-cols-2 items-center gap-y-3 py-4">
+              <div v-for="{ a, resets } in visibleRows" :key="a.id" class="account-row grid grid-cols-2 items-center gap-y-3 py-4">
                 <button class="col-span-2 flex min-w-0 items-center gap-3 text-left hover:underline @2xl:col-span-1" @click="open(a.id)">
                   <UiIcon :name="providers[a.provider].icon" class="size-5 shrink-0" />
                   <span class="min-w-0">
@@ -215,8 +228,14 @@ async function applyReset() {
                   <span v-else>—</span>
                 </div>
                 <span class="text-xs" :class="state(a) !== 'Available' && 'text-muted'">{{ state(a) }}</span>
-                <UiButton v-if="canReset(a) && report" size="sm" variant="outline" :label="`Use · ${a.credits} left`" @click="confirmation = { account: a, snapshot: report.snapshot }" />
-                <span v-else class="text-xs text-muted">{{ a.credits == null ? '—' : a.credits + ' saved' }}</span>
+                <div v-if="resets" class="text-xs text-muted">
+                  <UiButton v-if="canReset(a) && report" size="sm" variant="outline" :label="`Use · ${resets.count} left`" @click="confirmation = { account: a, snapshot: report.snapshot }" />
+                  <span v-else>{{ resets.count }} {{ resets.kind ?? 'saved' }}</span>
+                  <span v-if="resets.expiries.length" class="block" :title="new Date(resets.expiries[0]!).toLocaleString()">
+                    {{ resets.count === 1 ? 'Expires' : 'Next' }} in {{ remainingTime(resets.expiries[0]!, now) }}
+                  </span>
+                </div>
+                <span v-else class="text-xs text-muted">—</span>
               </div>
             </div>
           </template>
@@ -252,7 +271,7 @@ async function applyReset() {
     </UiModal>
     <UiModal :open="!!confirmation" title="Use one Codex reset?" description="The primary server will check that the account is still eligible." @update:open="confirmation = undefined">
       <template #body>
-        <p v-if="confirmation">This spends one of {{ confirmation.account.credits }} saved resets for <strong>{{ confirmation.account.name }}</strong> on {{ primary?.name }}. You can't undo it.</p>
+        <p v-if="confirmation">This spends one of {{ savedResets(confirmation.account, now)?.count }} saved resets for <strong>{{ confirmation.account.name }}</strong> on {{ primary?.name }}. You can't undo it.</p>
       </template>
       <template #footer>
         <UiButton variant="ghost" label="Cancel" @click="confirmation = undefined" />
@@ -265,7 +284,7 @@ async function applyReset() {
 <style scoped>
 @container (min-width: 42rem) {
   .account-row {
-    grid-template-columns: minmax(0, 1.5fr) repeat(3, minmax(0, 1fr)) 6rem;
+    grid-template-columns: minmax(0, 1.5fr) repeat(3, minmax(0, 1fr)) 7.5rem;
     column-gap: 1rem;
   }
 }

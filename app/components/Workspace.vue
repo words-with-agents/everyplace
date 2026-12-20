@@ -41,7 +41,7 @@ import ModelsView from "./everyplace/ModelsView.vue"
 import ComputerMenu from "./everyplace/ComputerMenu.vue"
 import ComputersView from "./everyplace/ComputersView.vue"
 import UsageView from "./everyplace/UsageView.vue"
-import LogsView from "./everyplace/LogsView.vue"
+import HistoryView from "./everyplace/HistoryView.vue"
 import DoctorView from "./everyplace/DoctorView.vue"
 import WebhooksView from "./everyplace/WebhooksView.vue"
 import TasksView from "./everyplace/TasksView.vue"
@@ -259,7 +259,7 @@ const searchPages = computed(() => [
   ...library.value,
   ...automation.value,
   { view: "usage" as const, label: "Usage", icon: "i-mingcute-chart-line-line" },
-  { view: "logs" as const, label: "Logs", icon: "i-lucide-scroll-text" },
+  { view: "history" as const, label: "History", icon: "i-lucide-history" },
   { view: "doctor" as const, label: "Doctor", icon: "i-mingcute-stethoscope-line" },
   { view: "feedback" as const, label: "Feedback", icon: "i-mingcute-comment-line" },
 ].filter(permitted))
@@ -270,7 +270,7 @@ function shortcut(view: View, label: string, icon: string, action?: () => void) 
 }
 const activity = computed(() => organization.value ? [] : [
   shortcut("usage", "Usage", "i-mingcute-chart-line-line"),
-  shortcut("logs", "Logs", "i-lucide-scroll-text"),
+  shortcut("history", "History", "i-lucide-history"),
 ].filter(permitted))
 
 const connectionRequest = shallowRef<Exclude<PaletteTarget, { view: View }>>()
@@ -596,7 +596,7 @@ const accountMenu = computed(() => [
           <WebhooksView v-else-if="view === 'webhooks'" :key="workspace.id" :workspace="workspace" />
           <TasksView v-else-if="view === 'tasks'" :key="workspace.id" :workspace="workspace" />
           <UsageView v-else-if="view === 'usage'" :key="workspace.id" :workspace="workspace" @refresh="refresh()" />
-          <LogsView v-else-if="view === 'logs'" :key="workspace.id" :workspace="workspace" :teleproxy="user.views.includes('teleproxy')" @go="go" />
+          <HistoryView v-else-if="view === 'history'" @sessions="visit('computers', () => computersView?.showSessions())" :key="workspace.id" :workspace="workspace" :teleproxy="user.views.includes('teleproxy')" />
           <DoctorView v-else-if="view === 'doctor'" :key="`d-${workspace.id}`" :workspace="workspace" :refresh="refresh" @go="go" />
           <ClientOnly v-else-if="view === 'link'"><LinkView /></ClientOnly>
           <FeedbackView v-else :workspace="workspace" />

@@ -3,6 +3,7 @@ import { connect } from "node:net"
 import { join } from "node:path"
 import { performance } from "node:perf_hooks"
 import { readToml } from "skillrc/io"
+import { quota } from "./claude-launch.mjs"
 import { locations } from "./agent-files.mjs"
 import { skillCounts } from "./apply.mjs"
 import { manifestFile } from "./files.mjs"
@@ -139,28 +140,16 @@ export function codexPoolAccounts(poolDir) {
   return accounts.length ? accounts : undefined
 }
 
-function activeQuotaWindow(window, now) {
-  if (window && Number.isFinite(window.left) && window.left >= 0 && window.left <= 100
-    && Number.isSafeInteger(window.renews) && window.renews > now) {
-    return { left: window.left, renews: window.renews }
-  }
-}
-
 /** Local status-line quota snapshots per Claude account, read without the Teleproxy service. */
 export function poolQuotas(poolDir, aliases = poolAccounts(poolDir), now = Date.now()) {
   if (!aliases?.length) return
   const quotas = []
   for (const alias of aliases) {
     if (alias === "auto") continue
-    const file = join(poolDir, "claude", alias, "everyplace-quota.json")
-    if (!lstatSync(file, { throwIfNoEntry: false })?.isFile()) continue
     try {
-      const { checked, session, week } = JSON.parse(readFileSync(file, "utf8"))
-      if (!Number.isSafeInteger(checked) || checked <= 0 || checked > now) continue
-      const activeSession = activeQuotaWindow(session, now)
-      const activeWeek = activeQuotaWindow(week, now)
-      if (activeSession || activeWeek) {
-        quotas.push({ alias, ...(activeSession && { session: activeSession }), ...(activeWeek && { week: activeWeek }) })
+      const { session, week } = quota(join(poolDir, "claude", alias), now)
+      if (session || week) {
+        quotas.push({ alias, ...(session && { session }), ...(week && { week }) })
       }
     } catch {
       // Ignore unreadable or partially written local snapshots.

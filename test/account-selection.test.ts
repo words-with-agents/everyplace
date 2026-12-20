@@ -4,20 +4,22 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
 import { safeParse } from "valibot"
-import { claimPairing, createPairing, createWorkspace, deviceSync, getWorkspace, machineFromToken, restrictToSkills, updateMachine } from "../server/utils/everyplace.ts"
+import { createWorkspace, deviceSync, getWorkspace, machineFromToken, restrictToSkills, setAccountSelection, updateMachine } from "../server/utils/everyplace.ts"
 import { formatAccountQuotaHint, pinnedComputers } from "../shared/account-selection.ts"
 import { MachineBody, SyncBody } from "../server/utils/everyplace-schemas.ts"
-import { testDb } from "./helpers.ts"
+import { pairComputer, testDb, testKeys } from "./helpers.ts"
 // @ts-expect-error plain JavaScript package
 import { accounts, readSelection, saveSelection } from "../cli/src/accounts.mjs"
 // @ts-expect-error plain JavaScript package
 import { codexPoolAccounts, machineSetup, poolQuotas } from "../cli/src/setup.mjs"
 
+const reported = { skills: {}, routing: { claude: "default", codex: "default" }, claudeAccounts: ["max-1", "max-2"] }
+
 async function setup() {
   const db = testDb()
   const { id } = await createWorkspace(db, "owner", "Personal")
-  const pair = async () => claimPairing(db, (await createPairing(db, "owner", id)).code, "Laptop")
-  const sync = async (token: string, report = {}) => deviceSync(db, await machineFromToken(db, "Bearer " + token), { applied: 0, since: 0, ...report })
+  const pair = async () => pairComputer(db, "owner", id, "Laptop")
+  const sync = async (token: string, report: Record<string, unknown> = {}) => deviceSync(db, await machineFromToken(db, testKeys(db), "Bearer " + token), { applied: 0, since: 0, setup: reported, ...report } as any)
   return { db, id, pair, sync }
 }
 
@@ -25,10 +27,17 @@ test("a computer gets its own pick on sync, without being the primary or a Telep
   const { db, id, pair, sync } = await setup()
   await pair()
   const laptop = await pair()
+  await assert.rejects(updateMachine(db, "owner", id, laptop.machineId, { accountSelection: { claude: "max-2" } }), /No Claude account named max-2/)
   assert.deepEqual((await sync(laptop.token, { accountSelection: true }) as any).accountSelection, {})
   await updateMachine(db, "owner", id, laptop.machineId, { accountSelection: { claude: "max-2" } })
   assert.deepEqual((await sync(laptop.token, { accountSelection: true }) as any).accountSelection, { claude: "max-2" })
   assert.equal("accountSelection" in await sync(laptop.token), false)
+  await assert.rejects(setAccountSelection(db, await machineFromToken(db, testKeys(db), "Bearer " + laptop.token), { claude: "max-9" }), /No Claude account named max-9/)
+  await assert.rejects(updateMachine(db, "owner", id, laptop.machineId, { accountSelection: { codex: "work" } }), /No Codex account named work/)
+  await sync(laptop.token, { setup: { ...reported, codexAccounts: ["work"] } })
+  await updateMachine(db, "owner", id, laptop.machineId, { accountSelection: { codex: "work" } })
+  assert.deepEqual(await setAccountSelection(db, await machineFromToken(db, testKeys(db), "Bearer " + laptop.token), { claude: "max-1" }), { accountSelection: { claude: "max-1" } })
+  await updateMachine(db, "owner", id, laptop.machineId, { accountSelection: { claude: "max-2" } })
   const listed = (await getWorkspace(db, "owner", id)).machines.find(m => m.id === laptop.machineId)
   assert.deepEqual(listed?.accountSelection, { claude: "max-2" })
 })
@@ -43,25 +52,26 @@ test("only a valid alias is accepted, and a skills-only computer gets nothing", 
   assert.equal(safeParse(MachineBody, { accountSelection: {} }).success, true)
   const { db, id, pair, sync } = await setup()
   const laptop = await pair()
+  await sync(laptop.token)
   await updateMachine(db, "owner", id, laptop.machineId, { accountSelection: { claude: "max-1" } })
   await restrictToSkills(db, laptop.machineId)
   assert.equal("accountSelection" in await sync(laptop.token, { accountSelection: true }), false)
 })
 
-test("the computer keeps the file the launchers read, and leaves it alone when nothing changed", () => {
+test("the computer keeps the file the launchers read, and leaves it alone when nothing changed", async () => {
   const pool = mkdtempSync(join(tmpdir(), "selection-"))
   try {
-    saveSelection(pool, {})
+    await saveSelection(pool, {})
     assert.equal(existsSync(join(pool, "selection.json")), false)
-    saveSelection(pool, { claude: "max-1" })
+    await saveSelection(pool, { claude: "max-1" })
     const file = join(pool, "selection.json")
     assert.equal(statSync(file).mode & 0o777, 0o600)
     const { ino } = statSync(file)
-    saveSelection(pool, { claude: "max-1" })
+    await saveSelection(pool, { claude: "max-1" })
     assert.equal(statSync(file).ino, ino)
-    saveSelection(pool, { claude: "bad alias" })
+    await saveSelection(pool, { claude: "bad alias" })
     assert.deepEqual(readSelection(pool), { claude: "max-1" })
-    saveSelection(pool, {})
+    await saveSelection(pool, {})
     assert.deepEqual(readSelection(pool), {})
     assert.equal(readFileSync(file, "utf8"), "{}")
   } finally {
@@ -69,22 +79,33 @@ test("the computer keeps the file the launchers read, and leaves it alone when n
   }
 })
 
+function selectionServer() {
+  const sent: unknown[] = []
+  const accountSelection: Record<string, string> = {}
+  const post = async (_server: string, path: string, body: { provider: string; choice: string }) => {
+    sent.push([path, body])
+    if (body.choice === "auto") delete accountSelection[body.provider]
+    else accountSelection[body.provider] = body.choice
+    return { accountSelection }
+  }
+  return { sent, post, accountSelection }
+}
+
 test("accounts use checks the name, tells the server first, then writes the file", async () => {
   const pool = mkdtempSync(join(tmpdir(), "selection-"))
   try {
     for (const alias of ["max-1", "max-2"]) {
-      mkdirSync(join(pool, "claude", alias), { recursive: true })
+      mkdirSync(join(pool, "claude", alias), { recursive: true, mode: 0o700 })
       writeFileSync(join(pool, "claude", alias, "launch.mjs"), "")
     }
-    const sent: unknown[] = []
+    const { sent, post } = selectionServer()
     const log: string[] = []
-    const post = async (...args: unknown[]) => void sent.push(args.slice(1, 3))
     const run = (...argv: string[]) => accounts(argv, { pool, config: { server: "https://example.test", token: "lo_x" }, post, log: (line: string) => log.push(line) })
     await assert.rejects(run("use", "claude", "max-9"), /No Claude account named max-9/)
     await assert.rejects(run("use", "gemini", "max-1"), /Use everyplace accounts/)
     assert.deepEqual(sent, [])
     await run("use", "claude", "max-2")
-    assert.deepEqual(sent, [["/api/device/account-selection", { claude: "max-2" }]])
+    assert.deepEqual(sent, [["/api/device/account-selection", { provider: "claude", choice: "max-2" }]])
     assert.deepEqual(readSelection(pool), { claude: "max-2" })
     await run()
     assert.match(log.at(-1)!, /^claude: max-2 {2}\(signed in: max-1, max-2\)$/)
@@ -93,6 +114,12 @@ test("accounts use checks the name, tells the server first, then writes the file
     assert.deepEqual(readSelection(pool), { claude: "max-2" })
     await run("use", "claude", "auto")
     assert.deepEqual(readSelection(pool), {})
+    const pooled: unknown[] = []
+    const login = (...argv: string[]) => accounts(argv, { pool, config: null, post, log: () => {}, runPool: async (...args: unknown[]) => { pooled.push(args); return 0 } })
+    await assert.rejects(login("login", "claude", "Max 1"), /account name/)
+    assert.equal(await login("login", "claude", "max-3"), 0)
+    await login("logout", "claude", "max-3")
+    assert.deepEqual(pooled, [[["login", "claude", "max-3"], pool], [["logout", "claude", "max-3"], pool]])
   } finally {
     rmSync(pool, { recursive: true, force: true })
   }
@@ -105,12 +132,11 @@ test("Codex shadow-home login, selection, setup reporting, and logout preserve C
   try {
     mkdirSync(join(home, ".codex"), { recursive: true })
     writeFileSync(join(home, ".codex", "config.toml"), 'model = "gpt-5"\n')
-    mkdirSync(join(pool, "claude", "max-1"), { recursive: true })
+    mkdirSync(join(pool, "claude", "max-1"), { recursive: true, mode: 0o700 })
     writeFileSync(join(pool, "claude", "max-1", "launch.mjs"), "")
 
-    const sent: unknown[] = []
+    const { sent, post, accountSelection } = selectionServer()
     const log: string[] = []
-    const post = async (...args: unknown[]) => void sent.push(args.slice(1, 3))
     const codexLogin = async (shadow: string) => {
       writeFileSync(join(shadow, "auth.json"), '{"tokens":{}}', { mode: 0o600 })
       return 0
@@ -125,6 +151,9 @@ test("Codex shadow-home login, selection, setup reporting, and logout preserve C
       codexLogin,
     })
 
+    writeFileSync(join(pool, "codex-taken.json"), "{}")
+    await assert.rejects(run("login", "codex", "taken"), /Teleproxy already has a Codex account named taken/)
+    assert.equal(existsSync(join(pool, "codex", "taken")), false)
     await run("login", "codex", "work")
     assert.match(log.at(-1)!, /Everyplace Codex launcher: .*codex\/launch\.mjs/)
     assert.equal(realpathSync(join(pool, "codex", "work", "config.toml")), realpathSync(join(home, ".codex", "config.toml")))
@@ -136,10 +165,10 @@ test("Codex shadow-home login, selection, setup reporting, and logout preserve C
     assert.deepEqual(codexPoolAccounts(pool), ["work"])
     assert.deepEqual(machineSetup(join(root, "store"), home, { TELEPROXY_POOL_DIR: pool }).codexAccounts, ["work"])
 
-    await run("use", "claude", "max-1")
+    accountSelection.claude = "max-1" // Settings changed before the next sync.
     await run("use", "codex", "work")
     assert.deepEqual(readSelection(pool), { claude: "max-1", codex: "work" })
-    assert.deepEqual(sent.at(-1), ["/api/device/account-selection", { claude: "max-1", codex: "work" }])
+    assert.deepEqual(sent.at(-1), ["/api/device/account-selection", { provider: "codex", choice: "work" }])
 
     log.length = 0
     await run()
@@ -161,6 +190,56 @@ test("Codex shadow-home login, selection, setup reporting, and logout preserve C
     assert.equal(existsSync(join(home, ".codex", "config.toml")), true)
   } finally {
     rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test("paired login then use refreshes stale setup and upgrades the installed T3 launcher without a service", async t => {
+  const pool = mkdtempSync(join(tmpdir(), "selection-"))
+  t.after(() => rmSync(pool, { recursive: true, force: true }))
+  const home = join(pool, "claude", "studio")
+  const launcher = join(pool, "claude", "auto.mjs")
+  const { db, pair, sync } = await setup()
+  const laptop = await pair()
+  await sync(laptop.token)
+  const config = { ...laptop, server: "https://example.test" }
+  const runPool = async () => {
+    mkdirSync(home, { recursive: true, mode: 0o700 })
+    writeFileSync(join(home, "launch.mjs"), "")
+    return 0
+  }
+  const post = async (_server: string, _path: string, body: { claude: string }) =>
+    setAccountSelection(db, await machineFromToken(db, testKeys(db), "Bearer " + laptop.token), body)
+  const refresh = () => sync(laptop.token, { setup: { ...reported, claudeAccounts: ["studio"] } })
+  const run = (action: string) => accounts([action, "claude", "studio"], { pool, config, runPool, post, refresh, log() {} })
+  await run("login")
+  writeFileSync(launcher, "throw Error('Teleproxy control socket unavailable')", { mode: 0o700 })
+  await run("use")
+  const installed = await import(launcher)
+  t.mock.method(process, "execve", (_file: string, _args?: readonly string[], env?: NodeJS.ProcessEnv) => {
+    assert.equal(env?.CLAUDE_CONFIG_DIR, home)
+    throw new Error("launch intercepted")
+  })
+  await assert.rejects(installed.runPoolClaude(pool, ["-p", "hello"], { HOME: pool }), /launch intercepted/)
+})
+
+test("Settings and device edits can clear stale pins independently", async () => {
+  const { db, id, pair, sync } = await setup()
+  const laptop = await pair()
+  const device = await machineFromToken(db, testKeys(db), "Bearer " + laptop.token)
+  const settings = (accountSelection: { claude?: string; codex?: string }) =>
+    updateMachine(db, "owner", id, laptop.machineId, { accountSelection })
+  for (const edit of [settings, (value: { claude?: string; codex?: string }) => setAccountSelection(db, device, value)]) {
+    await sync(laptop.token, { setup: { ...reported, codexAccounts: ["work"] } })
+    await settings({ claude: "max-1" })
+    assert.deepEqual(await setAccountSelection(db, device, { provider: "codex", choice: "work" }), {
+      accountSelection: { claude: "max-1", codex: "work" },
+    })
+    const setupWithoutAccounts = { ...reported, claudeAccounts: [] }
+    await sync(laptop.token, { setup: setupWithoutAccounts })
+    await assert.rejects(edit({ codex: "missing" }), /No Codex account/)
+    await edit({ codex: "work" })
+    await edit({})
+    assert.deepEqual((await sync(laptop.token, { accountSelection: true }) as any).accountSelection, {})
   }
 })
 

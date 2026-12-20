@@ -9,9 +9,9 @@ import { saveUsage, setAgentUsageAccess } from "../server/utils/usage.ts"
 import { saveWorkflows } from "../server/utils/workflows.ts"
 import { saveLimitations, workspaceLimitations } from "../server/utils/limitations.ts"
 import { agentMcp, type BuiltInSkill } from "../server/utils/agent-mcp.ts"
-import { getWorkspace, listWorkspaces, claimPairing, createPairing, createWorkspace, deviceSync, machineFromToken, saveItem, setPrimary } from "../server/utils/everyplace.ts"
+import { getWorkspace, listWorkspaces, createWorkspace, deviceSync, machineFromToken, saveItem, setPrimary } from "../server/utils/everyplace.ts"
 import { skillLibrary, skillLog } from "../server/utils/skill-library.ts"
-import { testDb } from "./helpers.ts"
+import { testDb, testKeys, pairComputer } from "./helpers.ts"
 
 function client(db = testDb(), id = "owner", productAdmins = "", builtInSkills: BuiltInSkill[] = []) {
   const handler = defineHandler(agentMcp(db, { user: { id }, scopes: [], clientId: "test", clientName: "test" }, productAdmins, builtInSkills))
@@ -66,12 +66,12 @@ test("MCP lists every tool and still validates rules JSON Schema cannot express"
   const connections = byName.list_connections
   assert.deepEqual(Object.keys(byName).sort(), [
     "create_skill", "get_actions", "get_agent_settings", "get_doctor", "get_my_limitations", "get_skill", "get_skill_proposal_base", "get_tool_friction", "get_usage", "get_workflows", "list_computers", "list_connections",
-    "list_workspaces", "propose_skill", "report_limitation", "run_doctor", "search_skills", "set_agent_setting", "set_computer_icon", "set_workspace_logo", "update_instruction", "update_skill",
+    "list_history", "list_workspaces", "propose_skill", "report_limitation", "run_doctor", "search_skills", "set_agent_setting", "set_computer_icon", "set_workspace_logo", "update_instruction", "update_skill",
   ])
   assert.ok(byName.get_usage.inputSchema.properties.day)
   assert.ok(byName.propose_skill.inputSchema.properties.files)
   assert.equal(connections.annotations.readOnlyHint, true)
-  for (const name of ["get_actions", "get_doctor", "get_my_limitations", "list_computers", "list_connections", "search_skills", "get_skill", "get_skill_proposal_base", "get_usage", "get_workflows", "get_tool_friction"])
+  for (const name of ["get_actions", "get_doctor", "get_my_limitations", "list_computers", "list_history", "list_connections", "search_skills", "get_skill", "get_skill_proposal_base", "get_usage", "get_workflows", "get_tool_friction"])
     assert.ok(!byName[name].inputSchema.required?.includes("id"))
   for (const name of ["create_skill", "update_skill", "update_instruction", "set_agent_setting", "get_agent_settings", "propose_skill", "run_doctor", "report_limitation"])
     assert.ok(byName[name].inputSchema.required.includes("id"))
@@ -152,7 +152,7 @@ test("usage pagination stays with the workspace selected on the first page", asy
   const work = await createWorkspace(db, "owner", "Work")
   await setAgentAccess(db, "owner", id, "read")
   await setAgentUsageAccess(db, "owner", id, true)
-  const { machineId } = await claimPairing(db, (await createPairing(db, "owner", id)).code, "Laptop")
+  const { machineId } = await pairComputer(db, "owner", id, "Laptop")
   const now = Date.now()
   for (const updatedAt of [now - 86_400_000, now])
     await saveUsage(db, machineId, { day: new Date(updatedAt).toISOString().slice(0, 10), updatedAt, rows: [] }, now)
@@ -172,7 +172,7 @@ test("usage pagination stays with the workspace selected on the first page", asy
 test("workflow tools paginate a granted workspace without exposing machines or accepting arbitrary filters", async () => {
   const db = testDb()
   const { id } = await createWorkspace(db, "owner", "First")
-  const { machineId } = await claimPairing(db, (await createPairing(db, "owner", id)).code, "Laptop")
+  const { machineId } = await pairComputer(db, "owner", id, "Laptop")
   const now = Date.now()
   const rows = Array.from({ length: 21 }, (_, i) => ({
     source: "gateway" as const, intent: "read" as const, actor: "agent" as const, server: "docs", tool: "read_" + i,
@@ -303,8 +303,8 @@ test("list_computers shows each computer's setup only to agents with access", as
   const db = testDb()
   const { id } = await createWorkspace(db, "owner", "First")
   const pair = async (name: string, skillsOnly = false) => {
-    const { token } = await claimPairing(db, (await createPairing(db, "owner", id, skillsOnly)).code, name)
-    return machineFromToken(db, `Bearer ${token}`)
+    const { token } = await pairComputer(db, "owner", id, name, skillsOnly)
+    return machineFromToken(db, testKeys(db), `Bearer ${token}`)
   }
   const current = await pair("current", true)
   const older = await pair("older")
@@ -325,11 +325,23 @@ test("list_computers shows each computer's setup only to agents with access", as
   ])
 })
 
+test("list_history shows a profile's changes only to agents with access, with the agent as actor", async () => {
+  const db = testDb()
+  const { id } = await createWorkspace(db, "owner", "First")
+  const call = (name: string, args: object, user = "owner") => client(db, user)("tools/call", { name, arguments: { id, ...args } })
+  assert.equal((await call("list_history", {})).isError, true)
+  await setAgentAccess(db, "owner", id, "publish")
+  assert.equal((await call("list_history", {}, "other")).isError, true)
+  await call("set_workspace_logo", { logo: null })
+  const { entries } = JSON.parse((await call("list_history", { area: "config" })).content[0].text)
+  assert.deepEqual(entries.map((e: { type: string; actor: string }) => [e.type, e.actor]), [["workspace.updated", "agent:test"]])
+})
+
 test("Doctor checks access on each call and never returns local file content", async () => {
   const db = testDb()
   const { id } = await createWorkspace(db, "owner", "First")
-  const { token } = await claimPairing(db, (await createPairing(db, "owner", id)).code, "Laptop")
-  const machine = () => machineFromToken(db, `Bearer ${token}`)
+  const { token } = await pairComputer(db, "owner", id, "Laptop")
+  const machine = () => machineFromToken(db, testKeys(db), `Bearer ${token}`)
   const call = (name: string, user = "owner") => client(db, user)("tools/call", { name, arguments: { id } })
   assert.equal((await call("get_doctor")).isError, true)
   await setAgentAccess(db, "owner", id, "read")
@@ -371,13 +383,13 @@ test("Doctor checks access on each call and never returns local file content", a
 test("Doctor prefers memory pressure to free bytes and falls back for older clients", async () => {
   const db = testDb()
   const { id } = await createWorkspace(db, "owner", "First")
-  const { token } = await claimPairing(db, (await createPairing(db, "owner", id)).code, "Laptop")
+  const { token } = await pairComputer(db, "owner", id, "Laptop")
   await setAgentAccess(db, "owner", id, "read")
   const setup = { skills: {}, routing: { claude: "default" as const, codex: "default" as const } }
   for (const [memoryPressure, memoryFree, expected] of [
     ["normal", 1024, false], ["warning", 2 ** 31, true], ["critical", 1024, true], [undefined, 1024, true],
   ] as const) {
-    await deviceSync(db, await machineFromToken(db, `Bearer ${token}`), { applied: 0, since: 0, memoryPressure, memoryFree, setup })
+    await deviceSync(db, await machineFromToken(db, testKeys(db), `Bearer ${token}`), { applied: 0, since: 0, memoryPressure, memoryFree, setup })
     const response = await client(db)("tools/call", { name: "get_doctor", arguments: { id } })
     assert.equal(JSON.parse(response.content[0].text).findings.length, Number(expected), memoryPressure)
   }
@@ -410,8 +422,7 @@ test("MCP publishes, reads and edits a whole skill folder that reaches paired co
   const read = await call("get_skill", { id, itemId: created.data.id })
   assert.deepEqual(read.data.files, folder("one").files)
 
-  const { code } = await createPairing(db, "owner", id)
-  const machine = await machineFromToken(db, `Bearer ${(await claimPairing(db, code, "Home")).token}`)
+  const machine = await machineFromToken(db, testKeys(db), `Bearer ${(await pairComputer(db, "owner", id, "Home")).token}`)
   const synced = await deviceSync(db, machine, { since: -1, applied: -1, skillTargets: true, skillFiles: true })
   assert.deepEqual(synced.items?.[0]?.files, folder("one").files)
 
@@ -636,8 +647,8 @@ test("an agent updates its own skill folder and checks the computers with Doctor
   assert.match((await call("search_skills", {})).data, /list_workspaces/)
 
   const { id: itemId } = (await call("create_skill", { id: personal.id, ...folder("one") })).data
-  const { token } = await claimPairing(db, (await createPairing(db, "owner", personal.id)).code, "Laptop")
-  const machine = () => machineFromToken(db, `Bearer ${token}`)
+  const { token } = await pairComputer(db, "owner", personal.id, "Laptop")
+  const machine = () => machineFromToken(db, testKeys(db), `Bearer ${token}`)
   const sync = async () => (await deviceSync(db, await machine(), { since: -1, applied: -1, skillTargets: true, skillFiles: true })).items
   assert.deepEqual((await call("search_skills", { id: personal.id, query: "check" })).data,
     [{ id: itemId, kind: "skill", name: "checkout", version: 1, description: "Check orders" }])
@@ -689,7 +700,7 @@ test("MCP image changes require publish access to the matching workspace and pre
   const db = testDb()
   const { id } = await createWorkspace(db, "owner", "First")
   const other = await createWorkspace(db, "owner", "Second")
-  const { machineId } = await claimPairing(db, (await createPairing(db, "owner", id)).code, "Laptop")
+  const { machineId } = await pairComputer(db, "owner", id, "Laptop")
   const logo = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
   const rpc = client(db)
   const call = (name: string, args: object) => rpc("tools/call", { name, arguments: args })
@@ -797,7 +808,7 @@ test("fleet limitations need workspace usage access on discovery and on every pa
   await assert.rejects(call({ id }), /Unknown tool/)
   await setAgentUsageAccess(db, "owner", id, true)
   assert.equal((await listed()).annotations.readOnlyHint, true)
-  const { machineId } = await claimPairing(db, (await createPairing(db, "owner", id)).code, "Laptop")
+  const { machineId } = await pairComputer(db, "owner", id, "Laptop")
   const updatedAt = Date.now()
   const rows = Array.from({ length: 21 }, (_, i) => ({
     server: "docs", tool: "read_" + i, feedback_type: "issue" as const, reports: i + 1, completed: i, blocked: 0,
