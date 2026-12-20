@@ -5,7 +5,7 @@ import { defineSkill } from "vite-hub/skills"
 import { startupCost } from "../shared/doctor.ts"
 import { skillName } from "../shared/skill-import.ts"
 import { FRONT, OPEN_FRONT, skillDescription, skillFields } from "../shared/skill-fields.ts"
-import { withField } from "../shared/skill-fields-write.ts"
+import { editorFields, withField } from "../shared/skill-fields-write.ts"
 
 const notes = "---\nname: notes # team\ndescription: >-\n  Summarize the conversation\n  and highlight pending decisions.\n---\n\nBody"
 
@@ -113,6 +113,8 @@ test("zero-dep frontmatter reader matches yaml parseDocument across edge cases",
   const cases = [
     "",
     "Plain markdown",
+    "---\nname: notes\nmetadata:\n  \"author\": me\n---\nBody",
+    "---\nname: notes\ntags: [a,,b]\n---\nBody",
     "---\n---\nBody",
     "---\n# comment only\n---\nBody",
     "---\nname: notes\nBody without closing fence",
@@ -153,6 +155,7 @@ test("zero-dep frontmatter reader matches yaml parseDocument across edge cases",
 
   for (const body of cases) {
     const expected = reference(body)
+    assert.deepEqual(editorFields(body), expected)
     assert.deepEqual(skillFields(body), expected, `skillFields mismatch for ${JSON.stringify(body)}`)
     assert.equal(skillDescription(body), expected.description, `skillDescription mismatch for ${JSON.stringify(body)}`)
   }

@@ -5,7 +5,7 @@ import { apikey } from "../server/databases/default/auth.ts"
 import { historyUsage } from "../server/databases/default/history.ts"
 import { deleteItem, removeMachine, initializeWorkspaces, saveItem, setPrimary } from "../server/utils/everyplace.ts"
 import { closedHour, deviceQuota, queueReset } from "../server/utils/teleproxy.ts"
-import { HISTORY_QUOTA, historyPage, HistoryQuery, recordHistory } from "../server/utils/history.ts"
+import { HISTORY_QUOTA, historyPage, HistoryQuery, recordHistory, recordHistoryBatch } from "../server/utils/history.ts"
 import { defineHistory, readHistory } from "../shared/history/types.ts"
 import { pairComputer, testDb } from "./helpers.ts"
 
@@ -58,6 +58,19 @@ test("bulk events stop at the quota while configuration changes keep recording",
   await recordHistory(db, { workspaceId: id, type: "teleproxy.hourly", data: { hour: 1, ok: 3, failed: 0 }, subject: "account:a" }, "system")
   await saveItem(db, "u1", id, skill)
   assert.deepEqual((await page(db, id)).entries.map(e => e.type), ["item.created"])
+})
+
+test("hourly inserts see quota consumed earlier in the batch", async () => {
+  const { db, id } = await workspace()
+  await db.insert(historyUsage).values({ workspaceId: id, bytes: HISTORY_QUOTA - 1, rows: 0 })
+  await recordHistoryBatch(db, [1, 2].map(hour => ({
+    input: { workspaceId: id, type: "teleproxy.hourly" as const, data: { hour, ok: 1, failed: 0 } },
+    actor: "system" as const,
+    seed: String(hour),
+  })))
+  const { entries, usage } = await page(db, id)
+  assert.equal(entries.length, 1)
+  assert.equal(usage.rows, 1)
 })
 
 test("recording the same seeded event twice keeps one row", async () => {
@@ -117,7 +130,7 @@ test("every route that changes a workspace records history or is listed as not r
   // A helper records when its body calls withHistory or recordHistory, or calls a helper that does.
   const bodies = files("utils/").filter(f => f.endsWith(".ts")).flatMap(f => read(f).split(/\n(?=(?:export )?(?:async )?function )/))
     .map(body => ({ name: body.match(/^(?:export )?(?:async )?function (\w+)/)?.[1], body })).filter(f => f.name)
-  const recording = new Set(["withHistory", "recordHistory"])
+  const recording = new Set(["withHistory", "recordHistory", "recordHistoryBatch"])
   for (let size = 0; size !== recording.size;) {
     size = recording.size
     for (const { name, body } of bodies) if ([...recording].some(r => body.includes(`${r}(`))) recording.add(name!)

@@ -69,7 +69,12 @@ test("SkillLibraryControls skips polling when workspace refreshes with the same 
   const { code } = transformSync(`import { computed, onMounted, ref, shallowRef, watch } from "vue";\n${script.content}`, { loader: "ts", format: "cjs" })
   const mod: { exports: { default?: any } } = { exports: {} }
   const calls: unknown[] = []
+  let focus!: () => void
   const globals = {
+    useEventListener(event: string, handler: () => void) {
+      strictEqual(event, "focus")
+      focus = handler
+    },
     useSkillActions: () => ({
       pending: vue.shallowRef(),
       error: vue.ref(""),
@@ -123,4 +128,8 @@ test("SkillLibraryControls skips polling when workspace refreshes with the same 
   workspace.value = { id: "ws_1", name: "Work", revision: 7 }
   await vue.nextTick()
   strictEqual(calls.length, 3)
+
+  focus()
+  await vue.nextTick()
+  strictEqual(calls.length, 4)
 })

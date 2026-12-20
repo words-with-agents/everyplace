@@ -26,7 +26,7 @@ const InlineEdit = inlineEditMod.exports.default
 const code = compileSfc(
   "../app/components/everyplace/ItemEditor.vue",
   "ItemEditor.vue",
-  `import { ref, shallowRef, computed, watch, onMounted, onBeforeUnmount } from "vue";\n`,
+  `import { ref, shallowRef, useTemplateRef, computed, watch, onMounted, onBeforeUnmount } from "vue";\n`,
 )
 const stub = { render: () => null }
 const modules = {

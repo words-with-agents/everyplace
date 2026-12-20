@@ -4,7 +4,7 @@ import { HTTPError } from "h3"
 import * as v from "valibot"
 import { nextRun, Schedule } from "../../shared/schedule.ts"
 import { webhookDeliveries as deliveries, webhooks } from "../databases/default/everyplace.ts"
-import { batchQueries, type Db, newId, ownWorkspace } from "./everyplace.ts"
+import { batchQueries, type Db, newId, ownWorkspace, ownWorkspaceQuery } from "./everyplace.ts"
 import { sha256 } from "./tokens.ts"
 import { WorkspaceParams } from "./everyplace-schemas.ts"
 import { checkTarget, WebhookBody, WebhookParams } from "./webhooks.ts"
@@ -69,17 +69,18 @@ export async function createTask(db: Db, userId: string, body: v.InferOutput<typ
 }
 
 export async function listTasks(db: Db, userId: string, workspaceId: string) {
-  await ownWorkspace(db, userId, workspaceId)
   const ranked = db.select({
     id: deliveries.id, taskId: deliveries.webhookId, at: deliveries.at, replayKey: deliveries.replayKey,
     outcome: deliveries.outcome, state: deliveries.state, machineId: deliveries.machineId, runner: deliveries.runner,
     sessionId: deliveries.sessionId, detail: deliveries.detail, claimedAt: deliveries.claimedAt, finishedAt: deliveries.finishedAt,
     rank: sql<number>`row_number() OVER (PARTITION BY ${deliveries.webhookId} ORDER BY ${deliveries.at} DESC)`.as("rank"),
   }).from(deliveries).innerJoin(webhooks, eq(webhooks.id, deliveries.webhookId)).where(tasksIn(workspaceId)).as("ranked")
-  const [rows, runs] = await batchQueries(db, [
+  const [owned, rows, runs] = await batchQueries(db, [
+    () => ownWorkspaceQuery(db, userId, workspaceId),
     () => db.select(taskColumns).from(webhooks).where(tasksIn(workspaceId)).orderBy(asc(webhooks.createdAt)),
     () => db.select().from(ranked).where(lte(ranked.rank, RUNS_LISTED)).orderBy(desc(ranked.at)),
   ] as const)
+  if (!owned[0]) throw new HTTPError({ status: 404, message: "No profile with that id." })
   const byTask = Map.groupBy(runs, run => run.taskId)
   return {
     tasks: rows.map(task => ({

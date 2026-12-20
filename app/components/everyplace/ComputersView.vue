@@ -5,7 +5,6 @@ import { initialComputerId, online, syncStatus } from "../../utils/computer"
 import ComputerActions from "./ComputerActions.vue"
 import ComputerActivity from "./ComputerActivity.vue"
 import ComputerDevice from "./ComputerDevice.vue"
-import ComputerEdit from "./ComputerEdit.vue"
 import ComputerList from "./ComputerList.vue"
 import ComputerSettings from "./ComputerSettings.vue"
 import ComputerStorage from "./ComputerStorage.vue"
@@ -14,7 +13,9 @@ import CopyPrompt from "./CopyPrompt.vue"
 import FleetJobs from "./FleetJobs.vue"
 import JobMap from "./JobMap.vue"
 import LoadError from "./LoadError.vue"
-import PairModal from "./PairModal.vue"
+
+const ComputerEdit = defineAsyncComponent(() => import("./ComputerEdit.vue"))
+const PairModal = defineAsyncComponent(() => import("./PairModal.vue"))
 
 const props = defineProps<{ workspace: WorkspaceDetail; refresh: () => Promise<void>; machineId?: string; linkedMachineId?: string | null }>()
 defineEmits<{ home: [] }>()
@@ -180,7 +181,7 @@ const list = computed(() => ({ workspace: props.workspace, sessions: sessions.va
       </template>
     </UiModal>
     <ComputerEdit v-if="editing && machine" :workspace="workspace" :machine="machine" @close="editing = false" @refresh="refresh()" />
-    <PairModal v-model:open="pairing" :target="target" :workspace="workspace" @refresh="refresh()" @joined="select($event); tab = 'overview'" />
+    <PairModal v-if="pairing" v-model:open="pairing" :target="target" :workspace="workspace" @refresh="refresh()" @joined="select($event); tab = 'overview'" />
   </div>
 </template>
 

@@ -293,6 +293,7 @@ function parsePlainScalar(lines: string[], startLine: number, firstText: string,
 
 function scanFlow(lines: string[], startLine: number, startCol: number): { endLine: number; endCol: number } | null {
   const stack: string[] = []
+  let expectingEntry = true
   let line = startLine
   let col = startCol
   while (line < lines.length) {
@@ -306,6 +307,7 @@ function scanFlow(lines: string[], startLine: number, startCol: number): { endLi
     if (ch === "\"") {
       const q = parseDoubleQuoted(lines, line, col)
       if (!q) return null
+      expectingEntry = false
       line = q.line
       col = q.col
       continue
@@ -313,6 +315,7 @@ function scanFlow(lines: string[], startLine: number, startCol: number): { endLi
     if (ch === "'") {
       const q = parseSingleQuoted(lines, line, col)
       if (!q) return null
+      expectingEntry = false
       line = q.line
       col = q.col
       continue
@@ -322,6 +325,8 @@ function scanFlow(lines: string[], startLine: number, startCol: number): { endLi
       col = 0
       continue
     }
+    if (ch === "," && expectingEntry) return null
+    if (!/\s/.test(ch)) expectingEntry = ch === "," || ch === "[" || ch === "{"
     if (ch === "[" || ch === "{") {
       stack.push(ch === "[" ? "]" : "}")
     } else if (ch === "]" || ch === "}") {
@@ -565,6 +570,12 @@ function parseValue(
       if (anchor) anchors.set(anchor, null)
       return { value: null, anchor, tag, nextLine: end.endLine + 1 }
     }
+    if (splitMapKey(next, sp)) {
+      const nested = parseBlockMap(lines, j, sp, anchors, false)
+      if (!nested) return null
+      if (anchor) anchors.set(anchor, null)
+      return { value: null, anchor, tag, nextLine: nested.nextLine }
+    }
     if (trimmed[0] === "\"" || trimmed[0] === "'") {
       const q = trimmed[0] === "\"" ? parseDoubleQuoted(lines, j, sp) : parseSingleQuoted(lines, j, sp)
       if (!q || !checkTrailingComment(lines[q.line]!.slice(q.col))) return null
@@ -578,12 +589,6 @@ function parseValue(
       const value = applyTag(b.value, tag)
       if (anchor) anchors.set(anchor, value)
       return { value, anchor, tag, nextLine: b.nextLine }
-    }
-    if (splitMapKey(next, sp)) {
-      const nested = parseBlockMap(lines, j, sp, anchors, false)
-      if (!nested) return null
-      if (anchor) anchors.set(anchor, null)
-      return { value: null, anchor, tag, nextLine: nested.nextLine }
     }
     const p = parsePlainScalar(lines, j, trimmed, parentIndent)
     if (!p) return null

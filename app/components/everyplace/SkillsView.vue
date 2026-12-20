@@ -9,14 +9,14 @@ import { estimateTokens } from "../../../shared/doctor"
 import { skillFields } from "../../../shared/skill-fields"
 import { summarize, utcDay, type UsageRow } from "../../../shared/usage-view"
 import type { Item, WorkspaceDetail } from "../../../shared/workspace"
-import AddSkillForm from "./AddSkillForm.vue"
+import type ItemEditorType from "./ItemEditor.vue"
 import AgentMatrix from "./AgentMatrix.vue"
 import CopyPrompt from "./CopyPrompt.vue"
-import DesignSheet from "./DesignSheet.vue"
-import type ItemEditorType from "./ItemEditor.vue"
 import SkillLibraryControls from "./SkillLibraryControls.vue"
 import PageHeader from "./PageHeader.vue"
 
+const AddSkillForm = defineAsyncComponent(() => import("./AddSkillForm.vue"))
+const DesignSheet = defineAsyncComponent(() => import("./DesignSheet.vue"))
 const ItemEditor = defineAsyncComponent(() => import("./ItemEditor.vue"))
 
 const props = defineProps<{ workspace: WorkspaceDetail; adding: boolean; itemId?: string }>()
@@ -48,6 +48,11 @@ watch(() => selected.value?.id, openFirst, { immediate: true })
 const attachment = computed(() => selected.value?.files?.[file.value])
 const sheetOpen = computed(() => file.value === DESIGN_SHEET && Boolean(selected.value?.design))
 const skillOpen = computed(() => !sheetOpen.value && attachment.value === undefined)
+const editorMounted = ref(false)
+watch([selectedId, skillOpen], ([id, open], [prevId]) => {
+  if (id !== prevId) editorMounted.value = false
+  if (open) editorMounted.value = true
+}, { immediate: true })
 // The design sheet has its own row above SKILL.md.
 const paths = computed(() => Object.keys(selected.value?.files ?? {}).filter(path => path !== DESIGN_SHEET))
 // Another agent can remove the open file. The picker has no option for it then, so go back to SKILL.md.
@@ -201,7 +206,7 @@ function deleted() {
         <div class="explorer-bar"><button type="button" @click="file = ''">{{ selected.name }}</button> / <span class="truncate">{{ file }}</span></div>
         <pre class="mt-4 text-sm whitespace-pre-wrap wrap-anywhere">{{ attachment }}</pre>
       </template>
-      <ItemEditor v-show="skillOpen" ref="editor" :item="selected" :update-version="updates.get(selected.id)" :workspace="workspace" @saved="emit('refresh')" @deleted="deleted" @refresh="emit('refresh')" />
+      <ItemEditor v-if="editorMounted" v-show="skillOpen" ref="editor" :item="selected" :update-version="updates.get(selected.id)" :workspace="workspace" @saved="emit('refresh')" @deleted="deleted" @refresh="emit('refresh')" />
     </div>
     <section v-else class="explorer-panel">
       <div class="my-4 flex flex-wrap items-center justify-between gap-2">

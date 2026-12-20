@@ -3,7 +3,7 @@ import { execFile } from "node:child_process"
 import { closeSync, fstatSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs"
 import { join } from "node:path"
 import { promisify } from "node:util"
-import { projectLabel } from "./usage/parse.mjs"
+import { projectLabel } from "./usage/project-label.mjs"
 
 const ms = seconds => Math.round(seconds * 1000)
 const utcDay = time => new Date(time).toISOString().slice(0, 10)
