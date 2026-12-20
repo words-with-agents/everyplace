@@ -3,21 +3,25 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
+import { recordAction } from "../cli/src/actions.mjs"
+import { saveSessionPolicy } from "../cli/src/link-policy.mjs"
 import { activityMethods, ask } from "../cli/src/link-activity.mjs"
-import { answerActivity, listActivity, questionPairing } from "../app/utils/link-activity.ts"
+import { answerActivity, questionPairing, readLink } from "../app/utils/link-activity.ts"
 import { freePort, pairDevice, SITE } from "./link-fixtures.mjs"
 import { startLink, linkHost } from "../cli/src/link.mjs"
 import { main, paths } from "../cli/src/main.mjs"
 
-function setup(t) {
+function setup(t, synced = true) {
   const home = mkdtempSync(join(tmpdir(), "everyplace-activity-"))
   t.after(() => rmSync(home, { recursive: true, force: true }))
   const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: join(home, "data") }
   const where = paths(env)
   mkdirSync(where.data, { recursive: true })
-  writeFileSync(where.config, JSON.stringify({ server: "https://example.test", token: "t", machineId: "host-1", workspaceId: "w1" }))
+  const config = { server: "https://example.test", token: "t", machineId: "host-1", workspaceId: "w1" }
+  writeFileSync(where.config, JSON.stringify(config))
+  if (synced) saveSessionPolicy(where, config, {})
   const lines = []
-  return { home, env, where, lines, log: line => lines.push(line) }
+  return { home, env, config, where, lines, log: line => lines.push(line) }
 }
 
 function codexSession(home, now) {
@@ -95,6 +99,45 @@ test("ask keeps its validation rules and works without pairing", async (t) => {
   assert.equal(readdirSync(join(where.data, "link", "questions")).length, 1)
 })
 
+test("jobs.report returns this computer's fleetjobs report, or none when fleetjobs is not installed", async (t) => {
+  const { home, where } = setup(t)
+  const now = Date.now()
+  const env = { PATH: home, FLEETJOBS_DIR: home }
+  const { "jobs.report": jobs } = activityMethods({ where, env, now: () => now })
+  assert.equal(jobs.scope, "read")
+  assert.deepEqual(await jobs.run(), { computers: ["host-1"], report: null })
+  const queued = { schema: "fleetjobs/job@1", lane: "light", cwd: "/private/app", argv: ["secret"], state: "queued", submittedAt: now / 1000 - 5 }
+  writeFileSync(join(home, "fj"), `#!/bin/sh\necho '${JSON.stringify({ schema: "fleetjobs/status@1", jobs: [queued] })}'`, { mode: 0o700 })
+  const { computers, report } = await jobs.run()
+  assert.deepEqual(computers, ["host-1"])
+  assert.equal(report.reportedAt, now)
+  assert.equal(report.liveCount, 1)
+  assert.deepEqual(report.queue.map(job => [job.project, job.lane]), [["app", "light"]])
+  assert.doesNotMatch(JSON.stringify(report), /secret|private/)
+})
+
+test("actions.list returns 30 days of actions with hashed subjects and no detail", async (t) => {
+  const { where } = setup(t)
+  const now = Date.now()
+  const uuid = n => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`
+  const base = { kind: "revive", actor: "recovery", subjectKind: "thread", outcome: "ok" }
+  recordAction(where.data, { ...base, id: uuid(1), at: now - 1000, subject: "private-thread", cause: "quota", detail: { title: "private title", project: "app" } })
+  recordAction(where.data, { ...base, id: uuid(2), at: now - 2000, subject: "private-thread" })
+  recordAction(where.data, { ...base, id: uuid(3), at: now - 31 * 86_400_000, subject: "old" })
+  const { "actions.list": list } = activityMethods({ where, now: () => now })
+  assert.equal(list.scope, "read")
+  const answer = list.run()
+  assert.deepEqual(answer.computers, ["host-1"])
+  assert.equal(answer.more, false)
+  assert.deepEqual(answer.actions.map(row => row.id), [uuid(1), uuid(2)])
+  assert.deepEqual(Object.keys(answer.actions[0]).sort(), ["actor", "at", "cause", "id", "kind", "outcome", "project", "subject", "subjectKind"])
+  assert.match(answer.actions[0].subject, /^[a-f0-9]{64}$/)
+  assert.equal(answer.actions[0].subject, answer.actions[1].subject)
+  assert.doesNotMatch(JSON.stringify(answer), /private/)
+  assert.equal(list.run({ limit: 1 }).more, true)
+  assert.throws(() => list.run({ limit: 201 }), { code: "invalid_request" })
+})
+
 test("activity.list collects at most once every 30 seconds", async (t) => {
   const { home, where } = setup(t)
   let now = Date.now()
@@ -108,31 +151,87 @@ test("activity.list collects at most once every 30 seconds", async (t) => {
   assert.equal((await list.run()).sessions[0].status, "done")
 })
 
-test("link off and on switch the session link, and sync --watch hosts it only while on", async (t) => {
-  const { where, env, lines, log } = setup(t)
+test("jobs.report withholds an in-flight report when the link switches off", async (t) => {
+  const { where, env } = setup(t)
+  const pending = activityMethods({ where, env })["jobs.report"].run()
+  mkdirSync(join(where.data, "link"), { recursive: true })
+  writeFileSync(join(where.data, "link", "off"), "")
+  await assert.rejects(pending, { code: "link_off" })
+})
+
+test("sync --watch follows the account switch across separate hosts", async (t) => {
+  const { where, env, log, config } = setup(t, false)
   const started = []
-  const methods = activityMethods({ where })
+  const methods = activityMethods({ where: paths(env) })
   const host = linkHost({ where, env, siteOrigin: "https://example.test", log, start: async () => {
     started.push(1)
     return { close: async () => started.push("closed") }
   } })
   await host.tick()
+  assert.deepEqual(started, [])
+  saveSessionPolicy(where, config, {})
   await host.tick()
   assert.deepEqual(started, [1])
-  assert.equal(await main(["link", "off"], { env, log }), 0)
+  saveSessionPolicy(where, config, { shareSessions: false })
+  await host.tick()
+  await host.tick()
+  assert.deepEqual(started, [1, "closed"])
   await assert.rejects(methods["activity.list"].run(), /Session link is off/)
+  await assert.rejects(methods["jobs.report"].run(), { code: "link_off" })
+  assert.throws(() => methods["actions.list"].run(), { code: "link_off" })
   assert.throws(() => methods["activity.answer"].run({ id: "q", answer: "yes" }), /Session link is off/)
-  await host.tick()
-  assert.deepEqual(started, [1, "closed"])
-  await host.tick()
-  assert.deepEqual(started, [1, "closed"])
-  assert.ok(existsSync(join(where.data, "link", "off")))
-  await main(["status"], { env, log })
-  assert.ok(lines.includes("Session link: off"))
-  assert.equal(await main(["link", "on"], { env, log }), 0)
+  saveSessionPolicy(where, config, {})
   assert.deepEqual((await methods["activity.list"].run()).computers, ["host-1"])
+  assert.deepEqual((await methods["jobs.report"].run()).computers, ["host-1"])
+  assert.deepEqual(methods["actions.list"].run().computers, ["host-1"])
   await host.tick()
   assert.deepEqual(started, [1, "closed", 1])
+})
+
+test("unpair keeps standalone activity off after an account opt-out", async (t) => {
+  const { where, config, env, log } = setup(t)
+  const list = activityMethods({ where: paths(env) })["activity.list"]
+  saveSessionPolicy(where, config, { shareSessions: false })
+  t.mock.method(globalThis, "fetch", async () => Response.json({}))
+  await main(["unpair"], { env, log })
+  assert.equal(existsSync(where.config), false)
+  await assert.rejects(list.run(), { code: "link_off" })
+})
+
+test("a default-on sync preserves a legacy opt-out until explicit link on", async (t) => {
+  const { where, config, env, log } = setup(t)
+  const marker = join(where.data, "link", "off")
+  writeFileSync(marker, "")
+  saveSessionPolicy(where, config, {})
+  const list = activityMethods({ where: paths(env) })["activity.list"]
+  await assert.rejects(list.run(), { code: "link_off" })
+  t.mock.method(globalThis, "fetch", async () => Response.json({ enabled: true }))
+  await main(["link", "on"], { env, log })
+  assert.equal(existsSync(marker), false)
+  assert.deepEqual((await list.run()).computers, ["host-1"])
+})
+
+test("link on and off set the switch for the whole account through the server", async (t) => {
+  const { where, env, lines, log } = setup(t)
+  let shared = true
+  const requests = []
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const body = JSON.parse(init.body)
+    requests.push({ url: String(url), auth: init.headers.authorization, body })
+    if (typeof body.enabled === "boolean") shared = body.enabled
+    return Response.json({ enabled: shared })
+  })
+  assert.equal(await main(["link", "off"], { env, log }), 0)
+  assert.deepEqual(requests[0], { url: "https://example.test/api/device/share-sessions", auth: "Bearer t", body: { enabled: false } })
+  await main(["status"], { env, log })
+  assert.ok(lines.includes("Session link: off for this account"))
+  assert.equal(await main(["link", "on"], { env, log }), 0)
+  assert.equal(shared, true)
+  await main(["status"], { env, log })
+  assert.ok(lines.includes("Session link: on for this account"))
+  rmSync(where.config)
+  await assert.rejects(main(["link", "off"], { env, log }), /isn't paired/)
+  assert.equal(shared, true)
 })
 
 test("a link that cannot start logs one line and never throws; one already serving is skipped quietly", async (t) => {
@@ -164,7 +263,7 @@ test("browser activity routes a question back through the paired send connection
     return { result: await connection.request(method, params) }
   }
   const asking = ask("Continue?", { choice: ["Yes", "No"], timeout: "10" }, where, log)
-  const [{ result }] = await listActivity(request, [host])
+  const [{ result }] = await readLink(request, [host], "activity.list")
   const row = result.sessions[0]
   assert.equal(result.computers[0], "host-1")
   assert.equal(row.question.text, "Continue?")
@@ -186,7 +285,7 @@ test("activity keeps the send pairing for duplicate rows and tolerates an unavai
     { id: "writer", scopes: ["read", "send"] },
     { id: "reader", scopes: ["read"] },
   ]
-  const results = await listActivity(request, hosts)
+  const results = await readLink(request, hosts, "activity.list")
   assert.match(results[0].error.message, /offline/)
   const answers = new Map(results.filter(r => r.result).map(r => [r.id, r.result]))
   const via = questionPairing(hosts, answers, "machine", "question")
@@ -199,8 +298,8 @@ test("activity keeps the send pairing for duplicate rows and tolerates an unavai
 test("activity publishes a healthy pairing while another request is pending", async () => {
   const slow = Promise.withResolvers()
   const seen = []
-  const batch = listActivity(async id => id === "slow" ? slow.promise : { result: {} },
-    [{ id: "slow" }, { id: "fast" }], entry => seen.push(entry.id))
+  const batch = readLink(async id => id === "slow" ? slow.promise : { result: {} },
+    [{ id: "slow" }, { id: "fast" }], "activity.list", {}, entry => seen.push(entry.id))
   await new Promise(resolve => setImmediate(resolve))
   assert.deepEqual(seen, ["fast"])
   slow.resolve({ result: {} })

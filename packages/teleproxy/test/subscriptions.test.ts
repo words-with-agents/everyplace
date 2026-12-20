@@ -1,0 +1,90 @@
+import assert from "node:assert/strict"
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import test, { type TestContext } from "node:test"
+import { readAccounts } from "../src/accounts.ts"
+import { claudeProfiles } from "../src/claude.ts"
+import { closeClaudeRotation, selectClaude } from "../src/claude-rotation.ts"
+import { poolCommand } from "../src/commands.ts"
+import { Router } from "../src/routing.ts"
+import { applySubscriptionEnds, subscriptionEnds } from "../src/subscriptions.ts"
+
+const day = 86_400_000
+
+function pool(t: TestContext) {
+  const dir = mkdtempSync(join(tmpdir(), "subs-"))
+  t.after(() => {
+    closeClaudeRotation(dir)
+    rmSync(dir, { recursive: true, force: true })
+  })
+  for (const name of ["a", "b"]) {
+    const home = join(dir, "claude", name)
+    mkdirSync(home, { recursive: true, mode: 0o700 })
+    writeFileSync(join(home, "launch.mjs"), "", { mode: 0o700 })
+    const now = Date.now()
+    writeFileSync(join(home, "everyplace-quota.json"), JSON.stringify({
+      checked: now, weekChecked: now, week: { left: name === "a" ? 80 : 60, renews: now + (name === "a" ? 5 : 9) * day },
+    }), { mode: 0o600 })
+  }
+  return dir
+}
+
+test("a subscription that ends tomorrow is spent first, through the real loaders", t => {
+  const dir = pool(t)
+  assert.equal(selectClaude(dir, new Router(), { model: "sonnet", probe: true } as never).name, "a")
+  writeFileSync(join(dir, "subscriptions.json"), JSON.stringify({ "claude:b": { endsAt: new Date(Date.now() + day).toISOString() } }), { mode: 0o600 })
+  assert.equal(claudeProfiles(dir).find(p => p.name === "b")?.endsAt !== undefined, true)
+  assert.equal(selectClaude(dir, new Router(), { model: "sonnet", probe: true } as never).name, "b")
+})
+
+test("expired, malformed and unreadable entries are ignored", t => {
+  const dir = pool(t)
+  const file = join(dir, "subscriptions.json")
+  const now = Date.now()
+  writeFileSync(file, JSON.stringify({
+    "claude:a": { endsAt: now - day }, "claude:b": { endsAt: "soon" }, "codex:x": { endsAt: now + day }, "claude:c": 5,
+    "claude:d": { endsAt: now + day * 4000 }, "codex:ok": { endsAt: now + day }, "bad key": { endsAt: now + day },
+  }), { mode: 0o600 })
+  assert.deepEqual([...subscriptionEnds(dir, now).keys()].sort(), ["codex:ok", "codex:x"])
+  writeFileSync(file, "{nope", { mode: 0o600 })
+  assert.equal(subscriptionEnds(dir, now).size, 0)
+  writeFileSync(file, JSON.stringify({ "claude:b": { endsAt: now + day } }), { mode: 0o600 })
+  chmodSync(file, 0o644)
+  assert.equal(subscriptionEnds(dir, now).size, 0)
+  assert.equal(claudeProfiles(dir).every(p => p.endsAt === undefined), true)
+  assert.equal(selectClaude(dir, new Router(), { model: "sonnet", probe: true } as never).name, "a")
+})
+
+test("Codex restores the confirmed cancellation when a manual override is cleared", async t => {
+  const dir = pool(t)
+  const confirmed = Date.now() + 5 * day
+  writeFileSync(join(dir, "codex-one.json"), JSON.stringify({
+    type: "codex", localName: "_work", cancelledSubscriptionEndsAt: new Date(confirmed).toISOString(),
+    account_id: "acct-one", access_token: "x", refresh_token: "y", expired: new Date(Date.now() + 3600000).toISOString(),
+  }), { mode: 0o600 })
+  const env = { TELEPROXY_POOL_DIR: dir }
+  const date = new Date(Date.now() + day).toISOString().slice(0, 10)
+  await poolCommand(["account", "_work", "ends", date], env)
+  const accounts = readAccounts(dir)
+  assert.equal(accounts[0].endsAt, Date.parse(date + "T23:59:59.999Z"))
+  await poolCommand(["account", "_work", "ends", "none"], env)
+  applySubscriptionEnds(dir, accounts, Date.now())
+  assert.equal(accounts[0].endsAt, confirmed)
+})
+
+test("the account command writes a private file, validates the date and clears with none", async t => {
+  const dir = pool(t)
+  const env = { TELEPROXY_POOL_DIR: dir }
+  const log = t.mock.method(console, "log", () => {})
+  const date = new Date(Date.now() + 3 * day).toISOString().slice(0, 10)
+  assert.equal(await poolCommand(["account", "b", "ends", date], env), 0)
+  assert.equal(statSync(join(dir, "subscriptions.json")).mode & 0o777, 0o600)
+  assert.equal(subscriptionEnds(dir, Date.now()).get("claude:b"), Date.parse(date + "T23:59:59.999Z"))
+  for (const bad of [new Date(Date.now() + 3651 * day).toISOString().slice(0, 10), "tomorrow", "2026-13-40", "2026-02-30", "2020-01-01"])
+    await assert.rejects(poolCommand(["account", "b", "ends", bad], env))
+  await assert.rejects(poolCommand(["account", "nobody", "ends", date], env))
+  assert.equal(await poolCommand(["account", "b", "ends", "none"], env), 0)
+  assert.equal(subscriptionEnds(dir, Date.now()).size, 0)
+  log.mock.restore()
+})

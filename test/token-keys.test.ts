@@ -77,6 +77,19 @@ test("a disabled or expired token key gets 401, and revoking reaches only its ow
   assert.equal((await skillToken(db, keys, "Bearer " + skill.token)).workspaceId, profile)
 })
 
+test("the serving worker can revoke a CLI token created before the organization plugin migration", async () => {
+  const { db, migrate } = seededDb("20261219125430_organization_plugin")
+  await db.insert(user).values({ id: "owner", name: "owner", email: "owner@example.org", emailVerified: true })
+  // A profile row as the old schema had it; today's insert writes columns that later migrations add.
+  await db.run(sql`INSERT INTO workspaces (id, user_id, name, created_at) VALUES ('ws_old', 'owner', 'Personal', 1)`)
+  const profile = { id: "ws_old" }
+  const cli = legacy()
+  await db.run(sql`INSERT INTO organization_tokens (id, workspace_id, name, token_hash, created_at) VALUES ('old', ${profile.id}, 'CLI', ${await sha256(cli)}, 1)`)
+  migrate()
+  assert.deepEqual(await db.all(sql`DELETE FROM apikey WHERE id = 'old' AND config_id = 'cli' RETURNING id`), [{ id: "old" }])
+  await assert.rejects(organizationCliUser(db, testKeys(db), "Bearer " + cli, profile.id, list), { status: 401 })
+})
+
 test("tokens the old release minted after the first migration move into the api-key plugin while the serving Worker keeps its SQL access", async () => {
   const { db, migrate } = seededDb("20261220110000_drop_old_token_stores")
   const keys = testKeys(db)

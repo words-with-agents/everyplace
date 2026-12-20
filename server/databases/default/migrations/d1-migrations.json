@@ -3,5 +3,6 @@
   "20261219125430_organization_plugin": "0001_organization_plugin.sql",
   "20261219130000_drop_computer_sessions": "0002_drop_computer_sessions.sql",
   "20261220100000_history": "0003_history.sql",
-  "20261220110000_drop_old_token_stores": "0004_drop_old_token_stores.sql"
+  "20261220100001_share_sessions": "0004_share_sessions.sql",
+  "20261220110000_drop_old_token_stores": "0005_drop_old_token_stores.sql"
 }

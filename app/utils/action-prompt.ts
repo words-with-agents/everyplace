@@ -62,7 +62,6 @@ const syncFlags = {
   tailscale: "--tailscale --watch",
   files: "--watch --share-agent-files",
   usage: "--watch --share-usage",
-  jobs: "--share-jobs",
 }
 
 export const tailscaleWatcherHandoff = "Before starting Tailscale sync, stop the existing foreground watcher or uninstall the background service for this pairing. Keep the same HOME, EVERYPLACE_HOME and --adopt-links-from options."
