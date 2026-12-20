@@ -2,8 +2,9 @@
 // Codex 0.177.4 with --no-browser takes the callback address on stdin as well as on its loopback listener;
 // this hands it over stdin, so a pasted address never reaches the network.
 import { spawn } from "node:child_process"
-import { presetScopes } from "./connection-presets.mjs"
-import { readLine } from "./connection-setup.mjs"
+import { createServer } from "node:net"
+import { needsClient, presetScopes } from "./connection-presets.mjs"
+import { readLine, saveOauth } from "./connection-setup.mjs"
 
 // A whole line only: output arrives in chunks, and an address cut at a chunk boundary must not match.
 export const URL_LINE = /^(https?:\/\/\S+)\r?\n/m
@@ -32,12 +33,56 @@ export function answer(pasted, redirect, state) {
   return url.searchParams.get("code") ? "code" : url.searchParams.has("error") ? "refused" : undefined
 }
 
-export async function signIn(key, serverUrl, { access, writes = [], scopes }, { env, input, output }) {
+async function json(url, failure, init) {
+  const res = await fetch(url, { redirect: "error", ...init, headers: { accept: "application/json", ...init?.headers } })
+  if (!res.ok) throw new Error(`${failure} (HTTP ${res.status}).`)
+  return res.json()
+}
+
+const freePort = () => new Promise((resolve, reject) => {
+  const probe = createServer().once("error", reject).listen(0, "127.0.0.1", () => {
+    const { port } = probe.address()
+    probe.close(() => resolve(port))
+  })
+})
+
+/**
+ * Registers Everyplace as the server's OAuth client and saves it in config.toml, so the server lists the sign-in
+ * as "Everyplace". Without it Codex registers itself as "Codex". Servers with no registration endpoint are left alone.
+ */
+async function registerClient(key, serverUrl, home) {
+  if (needsClient(serverUrl)) return
+  const { origin, pathname } = new URL(serverUrl)
+  const metadata = origin + "/.well-known/oauth-protected-resource"
+  let resource = await fetch(metadata + (pathname === "/" ? "" : pathname), { redirect: "error" })
+  if (resource.status === 404 && pathname !== "/") resource = await fetch(metadata, { redirect: "error" })
+  if (!resource.ok) return
+  const issuer = new URL((await resource.json()).authorization_servers?.[0] ?? origin)
+  const server = await fetch(new URL(`/.well-known/oauth-authorization-server${issuer.pathname.replace(/\/$/, "")}`, issuer), { redirect: "error" })
+  const registration = server.ok ? (await server.json()).registration_endpoint : undefined
+  if (!registration) return
+  const callback = `http://127.0.0.1:${await freePort()}/callback`
+  const client = await json(registration, `${origin} refused to register Everyplace for ${key}`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      client_name: "Everyplace",
+      redirect_uris: [callback],
+      token_endpoint_auth_method: "none",
+      grant_types: ["authorization_code", "refresh_token"],
+      response_types: ["code"],
+    }),
+  })
+  saveOauth(home, key, serverUrl, { client_id: client.client_id, callback_url: callback })
+}
+
+export async function signIn(key, { url: serverUrl, oauth }, { access, writes = [], scopes }, { home, env, input, output }) {
   if (scopes !== undefined && (access !== undefined || writes.length)) throw new Error("Use --scopes alone, or --access and --write.")
   const chosen = scopes !== undefined ? scopes.split(",").filter(Boolean) : presetScopes(serverUrl, access, writes)
   if (scopes !== undefined && !chosen.length) throw new Error("--scopes needs at least one scope.")
   if (!chosen && (access !== undefined || writes.length)) throw new Error("This service has no scope preset. Name its scopes with --scopes <a,b>.")
 
+  if (!oauth?.client_id) await registerClient(key, serverUrl, home)
   const codex = spawn("codex", ["mcp", "login", key, "--no-browser", ...chosen?.length ? ["--scopes", chosen.join(",")] : []], { env, stdio: "pipe" })
   codex.stdin.on("error", () => {})
   const exited = new Promise((resolve, reject) => {
