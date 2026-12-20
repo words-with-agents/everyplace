@@ -66,8 +66,9 @@ export function normalizeModel(model) {
   return model.trim().toLowerCase().replace(/\[[^\]]*\]$/, "").replace(/^.*[/]/, "").replace(/^anthropic\./, "").replace(/(?:[-@]\d{8}|-\d{4}-\d{2}-\d{2})$/, "")
 }
 
-export function priceFor(model, overrides = {}) {
-  if (Object.hasOwn(overrides, model)) return overrides[model]
+export function priceFor(model, overrides) {
+  if (overrides !== undefined && Object.hasOwn(overrides, model)) return overrides[model]
+  if (Object.hasOwn(MODEL_PRICES, model)) return MODEL_PRICES[model]
   const key = normalizeModel(model)
   return Object.hasOwn(MODEL_PRICES, key) ? MODEL_PRICES[key] : null
 }
