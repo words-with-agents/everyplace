@@ -4,6 +4,7 @@ import { join } from "node:path"
 import { expect, onTestFinished, test, vi } from "vitest"
 import { collect } from "./fixtures/events.js"
 import { opencode } from "../src/opencode.js"
+import { frames } from "../src/opencode-turn.js"
 
 async function fixture(v2: boolean) {
   const calls: { path: string, method?: string, body: unknown, connection?: string, port?: number, authorization?: string, directory: string | null }[] = []
@@ -180,4 +181,50 @@ test.each([false, true])("launches a private server with MCP, custom argv and a 
   expect(mcp?.authorization).toBe("Basic " + Buffer.from("opencode:private").toString("base64"))
   await expect(opened.start({ text: "fail" })).rejects.toThrow("500")
   expect(calls.filter(call => call.path === prompt)).toHaveLength(1)
+})
+
+async function collectFrames(chunks: Uint8Array[]) {
+  const received: Record<string, unknown>[] = []
+  async function* source() {
+    for (const chunk of chunks) yield chunk
+  }
+  await expect((async () => {
+    for await (const frame of frames(source())) received.push(frame)
+  })()).rejects.toThrow("OpenCode event stream disconnected")
+  return received
+}
+
+test("parses SSE frames across CRLF, LF, mixed and split chunk boundaries", async () => {
+  const encode = (text: string) => new TextEncoder().encode(text)
+  const payload = [
+    ": keepalive\n\n",
+    "event: message\r\nda",
+    "ta: {\"id\":1}\r",
+    "\n\r",
+    "\n",
+    "data: {\"id\":2}\n\n",
+    "data: {\r\n",
+    "data: \"id\":3,\"text\":\"héllo 🚀\"}\r\n\n",
+    "data:\n\n",
+    "data: {\"id\":4}\n\r\n",
+  ]
+  expect(await collectFrames(payload.map(encode))).toEqual([
+    { id: 1 },
+    { id: 2 },
+    { id: 3, text: "héllo 🚀" },
+    { id: 4 },
+  ])
+
+  const bytes = encode("event: msg\r\ndata: {\"split\":\"byte-by-byte\",\"emoji\":\"✨\"}\r\n\r\ndata: {\"n\":2}\n\n")
+  const singleBytes = Array.from(bytes, byte => new Uint8Array([byte]))
+  expect(await collectFrames(singleBytes)).toEqual([
+    { split: "byte-by-byte", emoji: "✨" },
+    { n: 2 },
+  ])
+
+  const bigValue = "a".repeat(64 * 1024)
+  const bigEvent = encode(`data: {"blob":"${bigValue}"}\r\n\r\n`)
+  const pieces: Uint8Array[] = []
+  for (let i = 0; i < bigEvent.length; i += 257) pieces.push(bigEvent.subarray(i, i + 257))
+  expect(await collectFrames(pieces)).toEqual([{ blob: bigValue }])
 })

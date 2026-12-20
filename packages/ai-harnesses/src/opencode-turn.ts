@@ -9,17 +9,34 @@ import type { Turn } from "./index.js"
 type Frame = Record<string, unknown>
 type Image = { mimeType: string, name?: string, uri: string }
 
-async function* frames(stream: Awaited<ReturnType<Server["subscribe"]>>) {
+export async function* frames(stream: AsyncIterable<Uint8Array>) {
   const decoder = new TextDecoder()
-  let buffer = ""
+  const lineParts: string[] = []
+  const dataLines: string[] = []
   for await (const chunk of stream) {
-    buffer += decoder.decode(chunk, { stream: true })
-    const messages = buffer.split(/\r?\n\r?\n/)
-    buffer = messages.pop()!
-    for (const message of messages) {
-      const data = message.split(/\r?\n/).filter(line => line.startsWith("data:")).map(line => line.slice(5)).join("\n")
-      if (data) yield object(JSON.parse(data))
+    const text = decoder.decode(chunk, { stream: true })
+    let start = 0
+    for (let nl = text.indexOf("\n"); nl !== -1; nl = text.indexOf("\n", start)) {
+      let line = text.slice(start, nl)
+      if (lineParts.length) {
+        lineParts.push(line)
+        line = lineParts.join("")
+        lineParts.length = 0
+      }
+      if (line.endsWith("\r")) line = line.slice(0, -1)
+      if (line === "") {
+        if (dataLines.length) {
+          const data = dataLines.join("\n")
+          dataLines.length = 0
+          if (data) yield object(JSON.parse(data))
+        }
+      }
+      else if (line.startsWith("data:")) {
+        dataLines.push(line.slice(5))
+      }
+      start = nl + 1
     }
+    if (start < text.length) lineParts.push(start === 0 ? text : text.slice(start))
   }
   throw new Error("OpenCode event stream disconnected")
 }
