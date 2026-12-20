@@ -3,7 +3,7 @@ import { test } from "node:test"
 import { parse, safeParse } from "valibot"
 import { MachineBody } from "../server/utils/everyplace-schemas.ts"
 import { eq, sql } from "drizzle-orm"
-import { deleteItem, deviceShareSessions, deviceSync, getWorkspace, setSkillTarget, setTargetDefault, initializeWorkspaces, machineFromToken, requestSync, saveItem, setShareSessions, updateMachine } from "../server/utils/everyplace.ts"
+import { createWorkspace, deleteItem, deviceShareSessions, deviceSync, getWorkspace, setSkillTarget, setTargetDefault, initializeWorkspaces, machineFromToken, requestSync, saveItem, setShareSessions, updateMachine } from "../server/utils/everyplace.ts"
 import { privateWorkspaces, testDb, testKeys, pairComputer } from "./helpers.ts"
 import { history } from "../server/databases/default/history.ts"
 import { readInventory, saveInventory } from "../server/utils/connection-inventory.ts"
@@ -68,6 +68,8 @@ test("session sharing is one switch for the account that every computer reads on
   assert.deepEqual(await deviceShareSessions(db, testKeys(db), first.token, false), { enabled: false })
   assert.equal(await shared(first), false)
   assert.equal(await shared(second), false)
+  const added = await createWorkspace(db, "owner", "New")
+  assert.equal(await shared(await pair(added.id)), false)
   assert.deepEqual(await deviceShareSessions(db, testKeys(db), second.token), { enabled: false })
   assert.deepEqual((await db.select({ actor: history.actor }).from(history).where(eq(history.type, "access.sessions.changed"))).map(row => row.actor),
     [`machine:${first.machine.id}`, `machine:${first.machine.id}`])

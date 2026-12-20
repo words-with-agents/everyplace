@@ -147,7 +147,8 @@ export async function initializeWorkspaces(db: Db, userId: string) {
 }
 
 export async function createWorkspace(db: Db, userId: string, name: string) {
-  const row = { id: newId("ws_"), userId, name, createdAt: Date.now() }
+  const shareSessions = sql`coalesce((select min(share_sessions) from ${everyplaceWorkspaces} where user_id = ${userId}), 1)`
+  const row = { id: newId("ws_"), userId, name, shareSessions, createdAt: Date.now() }
   try {
     const [created] = await db.insert(everyplaceWorkspaces).values({ ...row, importProfile: name })
       .onConflictDoNothing({ target: [everyplaceWorkspaces.userId, everyplaceWorkspaces.importProfile] })

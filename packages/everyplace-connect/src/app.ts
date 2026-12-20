@@ -170,7 +170,11 @@ export function createConnectApp<Context = void>({ store, authenticate, channel,
       const { searchParams } = new URL(request.url)
       const query = v.safeParse(FeedQuerySchema, Object.fromEntries(searchParams))
       if (!query.success) return problem(400, v.summarize(query.issues))
-      const projects = v.safeParse(ProjectsSchema, searchParams.getAll("project"))
+      const names = []
+      for (const [key, name] of searchParams) {
+        if (key === "project" || key === "repo") names.push(name)
+      }
+      const projects = v.safeParse(ProjectsSchema, names)
       if (!projects.success) return problem(400, v.summarize(projects.issues))
       const { after, wait, id, starts } = query.output
       const listener = listenerOf(request, id)

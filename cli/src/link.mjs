@@ -7,6 +7,7 @@ import { buildPairingLink, createPairingAuthority, filePairingStore, loadMachine
 import { loopbackRoute, tailscaleRoute } from "fleetlink/routes"
 import { createEventLog, createMachineEndpoint } from "fleetlink/stream"
 import { createSpanRecorder } from "fleetlink/trace"
+import { linkEnabled } from "./link-policy.mjs"
 import { activityMethods } from "./link-activity.mjs"
 import { joinRoom, startConnect } from "./connect.mjs"
 import { connectDir, createHost } from "./connect-host.mjs"
@@ -19,6 +20,7 @@ import { t3Home } from "./recovery-t3.mjs"
 // `everyplace link`: paired devices list this computer's agent sessions, watch one live and send it a message.
 
 const DEFAULT_PORT = 18477
+const EXIT_GRACE_MS = 500
 const TAILSCALE_DOWN = new Set(["tailscale_not_installed", "tailscale_logged_out", "tailscale_stopped"])
 const ALREADY_RUNNING = "everyplace link serve is already running."
 const LOCAL_ORIGIN = /^http:\/\/localhost:\d+$/
@@ -87,7 +89,7 @@ export async function startLink({ where, env, siteOrigin, logger, port = DEFAULT
   const machine = hostname().slice(0, 80)
   const state = connectDir(where)
   const connect = startConnect({ dir: state, host: createHost({ dir: state, where, env, t3Dir, sessions, sender, logger }), logger, joinRoom, label: machine })
-  const table = { ...methods(sessions, sender), ...connectMethods({ connect, siteOrigin, logger }), ...activityMethods({ where }) }
+  const table = { ...methods(sessions, sender), ...connectMethods({ connect, siteOrigin, logger }), ...activityMethods({ where, env }) }
   const published = []
   const endpoints = () => published.map(route => route.endpoint)
   const endpoint = createMachineEndpoint({
@@ -221,6 +223,9 @@ async function serve(values, { where, env, siteOrigin, log, logger }) {
     process.once("SIGTERM", resolve)
   })
   await link.close()
+  // Node's WebSocket waits, with no timeout, for the app to close a room's connection after sending its close frame,
+  // and an app or proxy may take a minute. Everything serve started is closed by now, so the process ends shortly.
+  setTimeout(() => process.exit(), EXIT_GRACE_MS).unref()
   return 0
 }
 
@@ -281,8 +286,7 @@ export async function link(argv, { where, env, siteOrigin, log, share }) {
 }
 
 /**
- * What `sync --watch` runs: hosts the link endpoint in the sync process unless `tick(shared)` gets the account switch off.
- * Sync only reports the switch when it is off, so `shared` is undefined while it is on, before the first sync and from older servers.
+ * Wait for a successful sync before hosting, then follow the shared policy.
  * A host that already runs elsewhere is skipped quietly; any other failure logs one line per message and never throws.
  */
 export function linkHost({ where, env, siteOrigin, log, start = startLink }) {
@@ -291,8 +295,8 @@ export function linkHost({ where, env, siteOrigin, log, start = startLink }) {
   let starting
   let lastError
   return {
-    async tick(shared) {
-      if (shared === false) {
+    async tick() {
+      if (!where.sessionPolicyKnown || !linkEnabled(where)) {
         const stopping = running
         running = undefined
         lastError = undefined

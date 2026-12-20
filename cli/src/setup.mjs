@@ -3,6 +3,7 @@ import { connect } from "node:net"
 import { join } from "node:path"
 import { performance } from "node:perf_hooks"
 import { readToml } from "skillrc/io"
+import { quota } from "./claude-launch.mjs"
 import { locations } from "./agent-files.mjs"
 import { skillCounts } from "./apply.mjs"
 import { manifestFile } from "./files.mjs"
@@ -139,6 +140,24 @@ export function codexPoolAccounts(poolDir) {
   return accounts.length ? accounts : undefined
 }
 
+/** Local status-line quota snapshots per Claude account, read without the Teleproxy service. */
+export function poolQuotas(poolDir, aliases = poolAccounts(poolDir), now = Date.now()) {
+  if (!aliases?.length) return
+  const quotas = []
+  for (const alias of aliases) {
+    if (alias === "auto") continue
+    try {
+      const { session, week } = quota(join(poolDir, "claude", alias), now)
+      if (session || week) {
+        quotas.push({ alias, ...(session && { session }), ...(week && { week }) })
+      }
+    } catch {
+      // Ignore unreadable or partially written local snapshots.
+    }
+  }
+  return quotas.length ? quotas : undefined
+}
+
 /** Whether the Teleproxy service answers on this computer. A fixed account runs without it. */
 export function teleproxyService(poolDir) {
   return new Promise(resolve => {
@@ -159,9 +178,11 @@ export function machineSetup(store, home, env, cachedSkills) {
   const codex = locations("codex", home, env)
   const pool = claudePool(home, env)
   const claudeAccounts = poolAccounts(pool)
+  const claudeQuotas = poolQuotas(pool, claudeAccounts)
   const codexAccounts = codexPoolAccounts(pool)
   return {
     ...(claudeAccounts && { claudeAccounts }),
+    ...(claudeQuotas && { claudeQuotas }),
     ...(codexAccounts && { codexAccounts }),
     skills: cachedSkills ?? installedSkills(store, home, claudeHome, codex),
     routing: {
