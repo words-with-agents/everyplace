@@ -40,7 +40,8 @@ export function useTeleproxyHistory(primaryMachineId: Ref<string | null | undefi
     if (state.value !== "ready") return
     const to = Date.now()
     const query = { account: account.value, from: to - days.value * DAY, to }
-    const resolution = days.value >= 30 ? "day" : "hour"
+    // Daily closing balances hide same-day changes in the single-account reset chart.
+    const resolution = !query.account && days.value >= 30 ? "day" : "hour"
     type Cursor = { after: number, afterAccount: string }
     async function readPages() {
       const all: HistoryRow[] = []
