@@ -9,7 +9,7 @@ const feedback = defineMcpFeedbackTool({
   annotations: { openWorldHint: false },
   handler() {},
 })
-export const reportingInstructions = "Call report_limitation once per problem when an MCP tool is missing, slow or fails, even after a workaround. Omit secrets, personal information and customer data. If reporting fails, continue the task without retrying or reporting that failure."
+export const reportingInstructions = "Call report_limitation once per MCP issue even after a workaround. Omit secrets and sensitive data. On failure continue."
 export const reportDescription = feedback.description
 
 // @vite-hub/mcp's feedback schema describes none of its fields, and the MCP check wants every property described.

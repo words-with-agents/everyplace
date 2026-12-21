@@ -145,7 +145,7 @@ test("private reports and contributions stay off MCP and only public Everyplace 
 })
 
 test("publishing, removing, sharing and issuing credentials require confirmation", async () => {
-  for (const command of ["save", "remove", "clear-limitations", "unpair", "sync-scope", "primary", "tailscale"])
+  for (const command of ["save", "remove", "clear-limitations", "unpair", "set-computer-use", "sync-scope", "primary", "tailscale"])
     assert.equal(operations.find(o => o.name === "everyplace." + command)?.kind, "destructive")
   assert.equal(operations.find(o => o.name === "everyplace.run-doctor")?.kind, "write")
   assert.equal(operations.find(o => o.name === "everyplace.doctor")?.kind, "read")
@@ -153,6 +153,13 @@ test("publishing, removing, sharing and issuing credentials require confirmation
   const target = { id: "ws_test", machineId: "mc_a" }
   assert.ok((await scope.input["~standard"].validate(target)).issues)
   assert.ok(!(await scope.input["~standard"].validate({ ...target, skillsOnly: false })).issues)
+  const use = operations.find(o => o.name === "everyplace.set-computer-use")!
+  assert.ok(use.mcp)
+  const validateUse = (cua: unknown) => use.input["~standard"].validate({ ...target, cua })
+  for (const cua of [null, { preference: "preferred", instructions: "Use the work profile" }, { preference: "available" }])
+    assert.ok(!(await validateUse(cua)).issues)
+  for (const cua of [undefined, { preference: "automatic" }, { preference: "preferred", instructions: "x".repeat(1001) }])
+    assert.ok((await validateUse(cua)).issues)
   const primary = operations.find(o => o.name === "everyplace.primary")!
   const validate = (input: unknown) => primary.input["~standard"].validate(input)
   assert.ok((await validate({ id: "ws_test", machineId: "mc_a" })).issues)

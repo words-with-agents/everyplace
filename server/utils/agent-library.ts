@@ -96,9 +96,9 @@ export function agentLibrary(db: Db, userId: string, client?: string, preloaded?
       await requirePublishing(id)
       return updateWorkspace(db, userId, id, { logo }, by)
     },
-    async setIcon(id: string, machineId: string, icon: Machine["icon"]) {
+    async editComputer(id: string, machineId: string, edit: Pick<Machine, "icon"> | { cua: NonNullable<Machine["cua"]> | null }) {
       await requirePublishing(id)
-      return updateMachine(db, userId, id, machineId, { icon }, true, by)
+      return updateMachine(db, userId, id, machineId, edit, true, by)
     },
     async computers(id: string) {
       const rows = await db.select({

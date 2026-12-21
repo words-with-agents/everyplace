@@ -1704,10 +1704,13 @@ test("list_computers reads current preferences only for the paired profile and n
     assert.equal(url.pathname, "/api/device/cua")
     return Response.json(reads++ === 0 ? targets : [])
   })
-  const [on, tools, first, disabled, bad, removed] = await run([
-    init, list, request("list_computers"), request("list_computers"), request("list_computers", { action: "click" }), request("cua", { action: "screenshot" }),
+  const [on] = await run([init], ["--codex-home", home, "--report-limitations"])
+  const [tools, first, disabled, bad, removed] = await run([
+    list, request("list_computers"), request("list_computers"), request("list_computers", { action: "click" }), request("cua", { action: "screenshot" }),
   ], ["--codex-home", home])
-  assert.match(on.result.instructions, /signed-in browser session.*call list_computers/)
+  assert.match(on.result.instructions, /report_limitation.*continue\.$/)
+  assert.ok(on.result.instructions.length <= 235)
+  assert.match(on.result.instructions, /signed-in browsing.*call list_computers/)
   assert.equal(tools.result.tools.find((tool: { name: string }) => tool.name === "list_computers").annotations.readOnlyHint, true)
   assert.ok(!tools.result.tools.some((tool: { name: string }) => tool.name === "cua"))
   assert.deepEqual(JSON.parse(first.result.content[0].text), targets)

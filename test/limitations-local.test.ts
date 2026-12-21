@@ -61,7 +61,7 @@ test("MCP and gateway only guide enabled writers and never expose the product qu
         assert.equal(names.includes("get_decisions"), flags.includes("--decisions"))
         assert.ok(!names.includes("get_limitations"))
         assert.equal(guessed.error.code, -32602)
-        if (reporting) assert.match(init.result.instructions, /report_limitation.*once per problem.*workaround.*secrets.*continue/i)
+        if (reporting) assert.match(init.result.instructions, /report_limitation.*once per MCP issue.*workaround.*secrets.*continue/i)
         else assert.equal(init.result.instructions, undefined)
       }
     }
