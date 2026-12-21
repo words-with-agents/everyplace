@@ -3,6 +3,7 @@ export interface Plugin {
   name: string
   description: string
   mcp?: string
+  storeId?: string
   chatgpt?: string
   claude?: string
   claudePlugin?: string
@@ -76,22 +77,48 @@ export interface CatalogUpdate {
 
 // Only use a store label in a setup prompt when it spells the public ID.
 // Descriptions, instructions and URLs from the feed never enter a chat.
-function promptName({ id, name }: Plugin) {
-  return getPlugin(id)?.name ?? (name.toLowerCase().replace(/[ .-]/g, "") === id.replaceAll("-", "") ? name : id)
+function promptName({ id, name, storeId = id }: Plugin) {
+  return getPlugin(id)?.name ?? (name.toLowerCase().replace(/[ .-]/g, "") === storeId.replaceAll("-", "") ? name : storeId)
 }
 
 export function publicCatalog(apps: readonly { id: string; name: string }[], update?: CatalogUpdate | null): readonly Plugin[] {
   if (!update) return plugins
   const connectors = new Map<string, CatalogUpdate["listings"][number]>()
   const extensions = new Map<string, CatalogUpdate["listings"][number]>()
-  for (const item of update.listings) {
+  const openai = new Map<string, NonNullable<CatalogUpdate["openai"]>[number]>()
+  const groups = new Map<string, Map<string, string>>()
+  function bookmark({ id, name }: Listing, fallback: string, destinations: ReadonlyMap<string, unknown>) {
+    const normalize = (label: string) => label.toLowerCase().replace(/[ .-]/g, "")
+    let group = groups.get(id)
+    if (!group) {
+      group = new Map()
+      const bundled = getPlugin(id)
+      if (bundled) group.set(normalize(bundled.name), id)
+      groups.set(id, group)
+    }
+    const label = normalize(name ?? getPlugin(id)?.name ?? id)
+    // Colons cannot occur in store slugs. Keep the original slug for setup URLs.
+    const key = group.get(label) ?? (group.size ? fallback : id)
+    group.set(label, key)
+    return destinations.has(key) ? fallback : key
+  }
+
+  // Prefer the reviewed connector, then the bare slug, independent of feed order.
+  const priority = ({ id, slug }: CatalogUpdate["listings"][number]) =>
+    slug === getPlugin(id)?.claude ? 0 : slug === id ? 1 : 2
+  for (const item of [...update.listings].sort((a, b) => priority(a) - priority(b))) {
     const { id, slug, kind } = item
     if (!/^[a-z0-9-]+$/.test(id)) continue
-    if (kind === "plugin" && slug === id) extensions.set(id, item)
-    else if (kind !== "plugin" && (slug === id || slug === id + "-connector")) connectors.set(id, item)
+    if (kind === "plugin" && slug === id) extensions.set(bookmark(item, "plugin:" + slug, extensions), item)
+    else if (kind !== "plugin" && (slug === id || slug === id + "-connector")) {
+      connectors.set(bookmark(item, "connector:" + slug, connectors), item)
+    }
   }
-  const openai = new Map(update.openai?.filter(({ id, pluginId }) =>
-    /^[a-z0-9-]+$/.test(id) && openaiPluginId.test(pluginId)).map(item => [item.id, item]))
+  for (const item of update.openai ?? []) {
+    if (/^[a-z0-9-]+$/.test(item.id) && openaiPluginId.test(item.pluginId)) {
+      openai.set(bookmark(item, "openai:" + item.id, openai), item)
+    }
+  }
   const checks = new Map(update.checks?.map(item => [item.id, item]))
   const names = new Map(apps.map(app => [app.id, app.name]))
   const catalog = [...plugins]
@@ -104,7 +131,7 @@ export function publicCatalog(apps: readonly { id: string; name: string }[], upd
     const name = legacy
       ? names.get(id) ?? (item.name?.toLowerCase() === id ? item.name : undefined)
       : item.name ?? names.get(id)
-    if (name) catalog.push({ id, name, description: item.description })
+    if (name) catalog.push({ id, name, description: item.description, storeId: item.id })
   }
   // Only the first page of OpenAI has a known position. Sitemap order is arbitrary.
   const rank = (id: string) => Math.min(connectors.get(id)?.rank ?? Infinity, extensions.get(id)?.rank ?? Infinity, openai.get(id)?.rank ?? Infinity)
@@ -139,7 +166,7 @@ export function pluginSetup(ids: readonly string[], catalog = plugins) {
   const sources: Record<string, string> = {}
   if (single?.claude) sources[single.desktop ? "Claude Desktop" : "Claude"] = "https://claude.com/marketplace/plugins/" + single.claude
   if (single?.claudePlugin) sources["Claude plugin"] = "https://claude.com/marketplace/plugins/" + single.claudePlugin
-  if (single?.chatgpt && openaiPluginId.test(single.chatgpt)) sources.OpenAI = "https://openai.com/business/plugins/" + single.id + "/"
+  if (single?.chatgpt && openaiPluginId.test(single.chatgpt)) sources.OpenAI = "https://openai.com/business/plugins/" + (single.storeId ?? single.id) + "/"
   if (single?.registry && registryName.test(single.registry)) {
     sources["MCP Registry"] = "https://registry.modelcontextprotocol.io/v0.1/servers/" + encodeURIComponent(single.registry) + "/versions/latest"
   }

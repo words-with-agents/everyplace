@@ -147,3 +147,33 @@ test("verified connectors and plugins keep both destinations under one bookmark 
   assert.equal(setup.sources["Claude plugin"], "https://claude.com/marketplace/plugins/file-app")
   assert.equal(pluginSetup(["device"], catalog)?.sources["Claude Desktop"], "https://claude.com/marketplace/plugins/device")
 })
+
+test("shared slugs cannot attach another product's install link", () => {
+  const pluginId = "Plugin_" + "a".repeat(32)
+  const catalog = publicCatalog([], {
+    version: 1, unavailable: [], notionInstall: false,
+    listings: [{ id: "atlas", slug: "atlas-connector", tier: "partner", name: "Atlas Maps", description: "Maps" }],
+    openai: [{ id: "atlas", pluginId, name: "Atlas Finance", description: "Finance" }],
+  })
+  const maps = catalog.find(item => item.name === "Atlas Maps")!
+  assert.equal(maps.chatgpt, undefined)
+  const finance = catalog.find(item => item.name === "Atlas Finance")!
+  assert.equal(finance.chatgpt, pluginId)
+  assert.equal(finance.claude, undefined)
+  assert.equal(pluginSetup([finance.id], catalog)?.sources.OpenAI, "https://openai.com/business/plugins/atlas/")
+})
+
+test("connector bookmarks preserve both destinations regardless of feed order", () => {
+  const listings = ["foo", "foo-connector"].map(slug => ({
+    id: "foo", slug, tier: "partner" as const, name: "Foo", description: "Files",
+  }))
+  function destinations() {
+    return publicCatalog([], { version: 1, unavailable: [], notionInstall: false, listings })
+      .filter(item => item.name === "Foo").map(item => [item.id, item.claude])
+  }
+  const first = destinations()
+  assert.equal(new Set(first.map(item => item[0])).size, 2)
+  assert.deepEqual(first.map(item => item[1]).sort(), ["foo", "foo-connector"])
+  listings.reverse()
+  assert.deepEqual(destinations(), first)
+})
