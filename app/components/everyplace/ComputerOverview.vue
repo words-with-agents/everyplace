@@ -12,9 +12,10 @@ defineEmits<{ select: [id: string] }>()
 const now = useClock(15_000)
 const computerColor = useComputerColor()
 const rows = computed(() => props.workspace.machines.map(machine => {
+  const isOnline = online(machine, now.value)
   const findings = diagnoseMachines({ ...props.workspace, machines: [machine] }, now.value.getTime())
   return {
-    machine, finding: findings[0], peak: machine.load, online: online(machine, now.value),
+    machine, finding: findings[0], online: isOnline, peak: isOnline ? machine.load : null,
     running: props.links.get(machine.id) === "live" ? props.sessions.filter(s => s.machineId === machine.id && s.status === "running").length : null,
   }
 }))

@@ -26,7 +26,7 @@ const rows = computed(() => props.machines.map(machine => ({
   online: online(machine, now.value),
   running: runningByMachine.value.get(machine.id) ?? null,
   pressure: machine.setup?.memoryPressure,
-  peak: machine.load,
+  peak: online(machine, now.value) ? machine.load : null,
 })).sort((a, b) => (b.machine[sort.value] ?? -1) - (a.machine[sort.value] ?? -1)))
 const best = computed(() => rows.value.find(r => r.online && r.machine[sort.value])?.machine.id)
 const top = (id: string, key: keyof typeof metrics) => sort.value === key && best.value === id
