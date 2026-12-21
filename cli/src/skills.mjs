@@ -3,6 +3,7 @@ import { lstatSync, mkdirSync, readdirSync, readFileSync } from "node:fs"
 import { basename, join, resolve } from "node:path"
 import { isDeepStrictEqual, parseArgs, stripVTControlCharacters } from "node:util"
 import { SKILL_NAME, writeFile } from "./files.mjs"
+import { mapConcurrent } from "./map-concurrent.mjs"
 import { ORG_HELP, describeOrganization, organizationInstall, organizationRequest, organizationSlug } from "./organizations.mjs"
 import { inspectSidecars } from "./sidecars.mjs"
 import { checkPublishedName, MAX_FOLDER, releaseFiles } from "./skill-files.mjs"
@@ -77,25 +78,6 @@ function collection(dir) {
 }
 
 const IMPORT_CONCURRENCY = 5
-
-async function mapConcurrent(items, limit, fn) {
-  const results = Array.from({ length: items.length })
-  let next = 0
-  let failed = false
-  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
-    while (!failed && next < items.length) {
-      const index = next++
-      try {
-        results[index] = await fn(items[index], index)
-      } catch (error) {
-        failed = true
-        throw error
-      }
-    }
-  })
-  await Promise.all(workers)
-  return results
-}
 
 async function importSkills(folders, send) {
   const { skills } = await send({ action: "list" })
