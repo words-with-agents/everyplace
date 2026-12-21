@@ -85,6 +85,7 @@ require("node:readline").createInterface({input:process.stdin}).on("line", line=
   const docs = {...baseDocs,authStatus:process.env.DOCS_AUTH || "unsupported",httpUrl,httpOrigin:httpUrl && new URL(httpUrl).origin}
   result=params.cursor ? {data:[docs,drop,{...drop,name:"signed-out",authStatus:"notLoggedIn"},
    {...drop,name:"unknown",authStatus:"unknown"},{...drop,name:"insecure",httpOrigin:"http://drop.example"}]} : {data:[
+   {...docs,name:"everyplace",httpOrigin:"https://everyplace.dev",httpUrl:"https://everyplace.dev/mcp"},
    {...docs,name:"local",httpOrigin:null,httpUrl:null},
    {...docs,name:"offline",runtimeStatus:"failed",toolsError:"private"},
    {...docs,name:"malformed",runtimeStatus:"failed",toolsError:"private",httpOrigin:null,httpUrl:"not a url"},
@@ -119,7 +120,7 @@ require("node:readline").createInterface({input:process.stdin}).on("line", line=
   result={content:[{type:"text",text:"sent"}],structuredContent:{sent:true}}
  }else if(method==="mcpServer/tool/call"){
   assert.equal(params.threadId,"ephemeral")
-  assert.equal(params.server,"my-docs")
+  assert.equal(params.server,params.arguments.page==="hosted"?"everyplace":"my-docs")
   assert.equal(params.environmentId,"scope")
   assert.ok(["get-page","read_drop","save","remove","publish","reply"].includes(params.tool))
   assert.ok(!Object.hasOwn(params.arguments,"expectedEndpoint"))
@@ -1662,4 +1663,24 @@ console.log(JSON.stringify({repository, active: operation === "grant-actions-acc
   for (const refused of [wrongTool, unconfirmed, extra]) assert.equal(refused.result.isError, true)
   assert.equal(granted.result.structuredContent.active, true)
   assert.equal(readFileSync(log, "utf8"), "actions-access\ngrant-actions-access\n")
+})
+
+test("local Actions tools coexist with a hosted Everyplace connection and another connector", async t => {
+  const { home, env, run, calls } = fixture(t)
+  const helper = join(home, "actions")
+  writeFileSync(helper, `#!${process.execPath}
+console.log(JSON.stringify({repository: process.argv[3], active: true}))
+`, { mode: 0o700 })
+  Object.assign(env, { EVERYPLACE_ACTIONS_HELPER: helper })
+  const hosted = { path: "everyplace.get-page", input: { page: "hosted" } }
+  const local = { path: "everyplace.actions-access", input: { repository: "example/project" } }
+  const paths = [local.path, hosted.path, read.path]
+  const [search, single, mixed] = await run([
+    request("search"), request("execute", one(hosted.path, hosted.input)),
+    request("execute", many([hosted, local, read])),
+  ], ["--codex-home", home, ...paths.flatMap(path => ["--allow", path])])
+  for (const path of paths) assert.ok(schema(search, path))
+  assert.equal(value(single.result).structuredContent.page, "hosted")
+  assert.equal(value(mixed.result)[1].structuredContent.active, true)
+  assert.deepEqual(calls(), ["hosted", "hosted", "hello"])
 })
