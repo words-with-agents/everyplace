@@ -60,7 +60,7 @@
     "@vite-hub/mcp": "0.15.0",
     "@vite-hub/rate-limit": "https://pkg.pr.new/vite-hub/vitehub/@vite-hub/rate-limit@8f3b577",
     "@vite-hub/realtime": "https://pkg.pr.new/vite-hub/vitehub/@vite-hub/realtime@0b115720b534764c2afd9ba8e1b00f69c4bc022a",
-    "@vite-hub/ui": "0.15.0",
+    "@vite-hub/ui": "https://pkg.pr.new/vite-hub/vitehub/@vite-hub/ui@23f8bce",
     "@vueuse/core": "^15.1.0",
     "@vueuse/nuxt": "^15.1.0",
     "@everyplace/ai-plugins": "workspace:*",

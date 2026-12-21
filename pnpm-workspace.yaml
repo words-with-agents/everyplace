@@ -88,7 +88,7 @@ overrides:
   "@vite-hub/schedule": 0.15.0
   "@vite-hub/shell": 0.15.0
   "@vite-hub/source": 0.15.0
-  "@vite-hub/ui": 0.15.0
+  "@vite-hub/ui": https://pkg.pr.new/vite-hub/vitehub/@vite-hub/ui@23f8bce
   "@vite-hub/web-container": 0.15.0
   "@vite-hub/workflow": 0.15.0
   "@vite-hub/workspace": 0.15.0
