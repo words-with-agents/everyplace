@@ -518,13 +518,15 @@ footer p { color: var(--soft); }
   .apps { justify-content: flex-start; margin-top: 14px; }
   .apps button { height: 40px; padding: 0 14px; font-size: 14px; background: color-mix(in srgb, var(--ink) 9%, var(--wall)); }
   .note { left: 57%; width: 20vw; min-width: 160px; padding: 10px 13px 12px; font-size: 13px; }
-  .repeat .tabletop { inset: 68px 32px 12px auto; grid-template-columns: 1fr; align-content: center; gap: 8px; width: 43vw; margin: 0; }
-  .repeat li { padding: 9px 14px 10px; }
+  .repeat.repeat { height: auto; padding-bottom: 60svh; }
+  .repeat .pin { position: static; display: flex; justify-content: space-between; height: auto; min-height: 100svh; padding-right: 32px; }
+  .repeat .tabletop { position: static; padding: 68px 0 12px; grid-template-columns: 1fr; align-content: center; gap: 8px; width: 43vw; margin: 0; }
+  .repeat li { padding: 9px 14px 10px; opacity: 1; translate: 0; }
   .repeat li p { margin-top: 0; font-size: 13.5px; line-height: 1.4; }
   .demo.demo { height: auto; padding-bottom: 60svh; }
   .demo .pin { position: static; height: auto; }
   .demo .tabletop { position: static; grid-template-columns: 5fr 6fr; align-items: start; gap: 16px; width: min(100% - 64px, 960px); margin: 20px auto 0; font-size: 14px; }
-  .flowing header::before { height: 68px; background: var(--wall); opacity: 1; }
+  .landing:has(.repeat.on) header::before, .flowing header::before { height: 68px; background: var(--wall); opacity: 1; }
 }
 @media (prefers-reduced-motion: reduce) {
   .landing, .landing *, .landing *::before { transition-duration: .01s !important; transition-delay: 0s !important; }
