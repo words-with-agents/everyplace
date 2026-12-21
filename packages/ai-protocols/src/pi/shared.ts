@@ -217,17 +217,6 @@ export class PartialArguments {
   }
 }
 
-/**
- * Parses the arguments streamed so far. An unfinished string is closed, an
- * unfinished key or literal is cut back to the last complete member, and open
- * brackets are closed, so `{"path": "/tm` reads as `{ path: "/tm" }`.
- */
-export function partialArguments(source: string): PiJsonObject {
-  const parser = new PartialArguments()
-  parser.push(source)
-  return parser.parse()
-}
-
 export function assistantMeta(model: unknown, options: TranslateOptions): { api: string, provider: string, model: string } {
   return {
     api: options.pi?.api ?? "anthropic-messages",

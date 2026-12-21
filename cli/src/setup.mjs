@@ -1,32 +1,17 @@
-import { existsSync, lstatSync, readdirSync, statSync, readFileSync } from "node:fs"
+import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs"
 import { connect } from "node:net"
 import { join } from "node:path"
-import { performance } from "node:perf_hooks"
 import { readToml } from "skillrc/io"
 import { quota } from "./claude-launch.mjs"
 import { locations } from "./agent-files.mjs"
 import { skillCounts } from "./skill-counts.mjs"
-import { manifestFile } from "./files.mjs"
+import { manifestFile, statStamp } from "./files.mjs"
 
 const TELEPROXY_PORT = "8318"
 const LOOPBACK = /^(localhost|127(\.\d{1,3}){3}|\[::1\])$/
-const RACY_MS = 20
 const MAX_CACHE_ENTRIES = 64
 const claudeUrlCache = new Map()
 const codexUrlCache = new Map()
-
-const realNow = () => performance.timeOrigin + performance.now()
-
-function fileStamp(file) {
-  const entry = statSync(file, { bigint: true, throwIfNoEntry: false })
-  if (!entry) return { stamp: "missing", settled: true }
-  const now = realNow()
-  const settled = now - Number(entry.mtimeNs) / 1e6 > RACY_MS && now - Number(entry.ctimeNs) / 1e6 > RACY_MS
-  return {
-    stamp: `${entry.dev}:${entry.ino}:${entry.mode}:${entry.size}:${entry.mtimeNs}:${entry.ctimeNs}`,
-    settled,
-  }
-}
 
 /** Where an agent sends model requests, as a category only. The URL never leaves this computer. */
 export function routeOf(url) {
@@ -46,7 +31,7 @@ const readText = (file) => {
 }
 
 function cachedUrl(cache, file, parse) {
-  const { stamp, settled } = fileStamp(file)
+  const { stamp, settled } = statStamp(file)
   if (stamp === "missing") return undefined
   const hit = cache.get(file)
   if (hit && hit.stamp === stamp) return hit.value
@@ -111,7 +96,7 @@ export function skillRootsStamp(store, home, env) {
     join(home, ".gemini"),
     join(home, ".gemini", "config", "skills"),
   ]
-  const stamps = paths.map(fileStamp)
+  const stamps = paths.map(statStamp)
   return {
     stamp: stamps.map(entry => entry.stamp).join("|"),
     settled: stamps.every(entry => entry.settled),

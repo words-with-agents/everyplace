@@ -6,10 +6,9 @@ import { isAbsolute, join } from "node:path"
 import { isPrivateDirectory, privateDirectory } from "./accounts.ts"
 import { activeQuotaWindow, claudeEnvironment, quote, refreshStatusLine, runClaude, runPoolClaude, snapshot } from "./claude-launch.mjs"
 import { remaining, type Window } from "./routing.ts"
-import { subscriptionEnds } from "./subscriptions.ts"
+import { isFreshMs, subscriptionEnds } from "./subscriptions.ts"
 
 const label = /^[a-z0-9][a-z0-9_-]{0,47}$/
-const RACY_MS = 20
 
 type RawQuota = {
   session?: { left?: number, renews?: number }
@@ -26,17 +25,6 @@ const rootCache = new Map<string, { ino: number, mtimeMs: number, ctimeMs: numbe
 const registrationCache = new Map<string, { ino: number, birthtimeMs: number, registration: string }>()
 const quotaCache = new Map<string, { ino: number, mtimeMs: number, ctimeMs: number, size: number, scannedAt: number, data: RawQuota | null }>()
 
-function isFresh(
-  stat: { ino: number, mtimeMs: number, ctimeMs: number, size?: number },
-  cached: { ino: number, mtimeMs: number, ctimeMs: number, size?: number, scannedAt: number },
-) {
-  return stat.ino === cached.ino
-    && stat.mtimeMs === cached.mtimeMs
-    && stat.ctimeMs === cached.ctimeMs
-    && (cached.size === undefined || stat.size === cached.size)
-    && cached.scannedAt - Math.max(stat.mtimeMs, stat.ctimeMs) >= RACY_MS
-}
-
 function readCachedQuota(home: string, now: number) {
   const file = snapshot(home)
   const stat = lstatSync(file, { throwIfNoEntry: false })
@@ -45,7 +33,7 @@ function readCachedQuota(home: string, now: number) {
     return {}
   }
   let cached = quotaCache.get(file)
-  if (!cached || !isFresh(stat, cached)) {
+  if (!cached || !isFreshMs(stat, cached)) {
     const scannedAt = Date.now()
     let data: RawQuota | null = null
     try {
@@ -111,7 +99,7 @@ export function claudeProfiles(dir: string): ClaudeProfile[] {
   }
   const now = Date.now()
   let cachedRoot = rootCache.get(root)
-  if (!cachedRoot || !isFresh(rootStat, cachedRoot)) {
+  if (!cachedRoot || !isFreshMs(rootStat, cachedRoot)) {
     const names = readdirSync(root, { withFileTypes: true })
       .filter(entry => entry.isDirectory() && label.test(entry.name))
       .map(entry => entry.name)

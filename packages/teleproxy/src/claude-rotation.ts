@@ -7,6 +7,7 @@ import { claudeModels, fallbackRules, type ClaudeFallbackRule, type ClaudeModel 
 import { hash } from "./claude-launch.mjs"
 import { claudeProfiles, type ClaudeProfile } from "./claude.ts"
 import { actorCaller, backAt, modelFamily, remaining, type Caller, type Candidate, type Router } from "./routing.ts"
+import { isFreshMs, isFreshStat, wallClockNs } from "./subscriptions.ts"
 
 export interface ClaudeSelection {
   client?: "sdk" | "cli"
@@ -39,8 +40,6 @@ export interface ClaudeSelectionResult {
   message?: string
 }
 
-const RACY_MS = 20
-const RACY_NS = 20_000_000n
 const STORE_IDLE_MS = 60_000
 const MAINTAIN_INTERVAL_MS = 60 * 60_000
 // selections is state (one row per profile) and needs no limit. A cooldown that ended a week ago blocks nothing.
@@ -113,32 +112,6 @@ const transcriptIndex = new Map<string, HomeTranscriptIndex>()
 const stores = new Map<string, RotationStore>()
 const settingsCache = new Map<string, CachedFile<string | undefined>>()
 const fallbackCache = new Map<string, CachedFile<ClaudeFallbackRule[]>>()
-
-function wallClockNs() {
-  return BigInt(Math.trunc(performance.timeOrigin + performance.now())) * 1_000_000n
-}
-
-function isFreshFile(
-  stat: { ino: bigint, mtimeNs: bigint, ctimeNs: bigint, size: bigint },
-  cached: { ino: bigint, mtimeNs: bigint, ctimeNs: bigint, size: bigint, scannedAtNs: bigint },
-) {
-  const latestNs = stat.mtimeNs > stat.ctimeNs ? stat.mtimeNs : stat.ctimeNs
-  return stat.ino === cached.ino
-    && stat.mtimeNs === cached.mtimeNs
-    && stat.ctimeNs === cached.ctimeNs
-    && stat.size === cached.size
-    && cached.scannedAtNs - latestNs >= RACY_NS
-}
-
-function isFreshDir(
-  stat: { ino: number, mtimeMs: number, ctimeMs: number },
-  cached: { ino: number, mtimeMs: number, ctimeMs: number, scannedAt: number },
-) {
-  return stat.ino === cached.ino
-    && stat.mtimeMs === cached.mtimeMs
-    && stat.ctimeMs === cached.ctimeMs
-    && cached.scannedAt - Math.max(stat.mtimeMs, stat.ctimeMs) >= RACY_MS
-}
 
 function buildFolderIndex(
   folderPath: string,
@@ -230,7 +203,7 @@ async function transcriptPathAsync(home: string, key: string) {
     return undefined
   }
   let index = transcriptIndex.get(home)
-  if (!index || !isFreshDir(rootStat, index)) {
+  if (!index || !isFreshMs(rootStat, index)) {
     const scannedAt = Date.now()
     const dirents = await readdir(root, { withFileTypes: true })
     index = syncRootIndex(home, rootStat, dirents.filter(d => d.isDirectory()).map(d => d.name), scannedAt)
@@ -244,7 +217,7 @@ async function transcriptPathAsync(home: string, key: string) {
       continue
     }
     let current = folder
-    if (!isFreshDir(stat, folder)) {
+    if (!isFreshMs(stat, folder)) {
       const scannedAt = Date.now()
       const files = await readdirSafe(folderPath)
       if (!files) {
@@ -272,7 +245,7 @@ function transcriptPathSync(home: string, key: string) {
     return undefined
   }
   let index = transcriptIndex.get(home)
-  if (!index || !isFreshDir(rootStat, index)) {
+  if (!index || !isFreshMs(rootStat, index)) {
     const scannedAt = Date.now()
     const dirents = readdirSync(root, { withFileTypes: true })
     index = syncRootIndex(home, rootStat, dirents.filter(d => d.isDirectory()).map(d => d.name), scannedAt)
@@ -286,7 +259,7 @@ function transcriptPathSync(home: string, key: string) {
       continue
     }
     let current = folder
-    if (!isFreshDir(stat, folder)) {
+    if (!isFreshMs(stat, folder)) {
       const scannedAt = Date.now()
       const files = readdirSync(folderPath)
       current = buildFolderIndex(folderPath, stat, files, scannedAt)
@@ -588,7 +561,7 @@ function subagentSetting(home: string) {
     return
   }
   let cached = settingsCache.get(path)
-  if (!cached || !isFreshFile(info, cached)) {
+  if (!cached || !isFreshStat(info, cached)) {
     const scannedAtNs = wallClockNs()
     let model: string | undefined
     try {
@@ -622,7 +595,7 @@ function matchingRules(dir: string, model: string, client: ClaudeSelection["clie
   }
   if (now - Number(info.mtimeNs) / 1e6 >= 20 * 60_000) return []
   let cached = fallbackCache.get(path)
-  if (!cached || !isFreshFile(info, cached)) {
+  if (!cached || !isFreshStat(info, cached)) {
     const scannedAtNs = wallClockNs()
     let rules: ClaudeFallbackRule[] = []
     try {
