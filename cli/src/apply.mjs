@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto"
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmdirSync, rmSync, symlinkSync } from "node:fs"
-import { dirname, join, posix, relative } from "node:path"
-import { AGENTS, writeGlobalInstructions } from "./agent-files.mjs"
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmdirSync, rmSync, symlinkSync } from "node:fs"
+import { basename, dirname, join, posix, relative, sep } from "node:path"
+import { linkOnPath, samePath } from "skillrc/io"
+import { AGENTS, locations, writeGlobalInstructions } from "./agent-files.mjs"
 import { adoptableTarget, regularFile, skillDestinations, hash, inspectPath, manifestFile, lexists, readLink, safeLstat, SKILL_NAME, writeFile } from "./files.mjs"
 import { releaseFiles } from "./skill-files.mjs"
 import { attachmentDigest, isDependencyDirectory, isTrackedDependency, sidecarFiles } from "./sidecars.mjs"
@@ -138,16 +139,41 @@ export function plan(items, enabled = () => true) {
  * folders (another manager's) is replaced and recorded in `adoptedFile`. `env` holds the variables
  * that move agents' folders, such as `CLAUDE_CONFIG_DIR`; without it every agent is in its default folder.
  */
-export function apply({ items, skillsOnly, store, home, env = {}, project, sidecars, adopt = [], adoptedFile }) {
+export function apply({ items, skillsOnly, store, home, env = {}, project, skillScope, sidecars, adopt = [], adoptedFile }) {
   const manifestPath = manifestFile(store)
   const rawManifest = readOrNull(manifestPath)
   const manifest = JSON.parse(rawManifest ?? '{"files":{},"links":{}}')
-  const disabled = new Map(items.filter(item => item.kind === "skill").map(item => [item.name, item.disabledAgents]))
+  const byName = new Map(items.filter(item => item.kind === "skill").map(item => [item.name, item]))
   // The server only knows claude and codex; Antigravity follows codex.
-  const off = (name, agent) => disabled.get(name)?.includes(agent === "antigravity" ? "codex" : agent)
+  const off = (name, agent) => byName.get(name)?.disabledAgents?.includes(agent === "antigravity" ? "codex" : agent)
   const destinations = Object.entries(skillDestinations(home))
   const enabled = name => destinations.some(([agent]) => !off(name, agent))
   const { files, skills, skipped, published } = plan(items, enabled)
+  // Follow the item across a rename without making the new name global.
+  const localSkills = new Map(Object.entries(manifest.localSkills ?? {}))
+  for (const { id, name } of byName.values()) {
+    if (localSkills.has(id)) localSkills.set(id, name)
+  }
+  const projectFolders = localSkills.size || skillScope
+    ? ["claude", "codex"].map(agent => [agent, locations(agent, home).project.skills[0]])
+    : []
+  const projectLinks = []
+  if (skillScope) {
+    const { name, directory } = skillScope
+    if (!skills.includes(name) || !enabled(name)) throw new Error("Choose a skill enabled on this computer.")
+    if (directory) {
+      if (samePath(directory, home)) throw new Error("Run --local-skill from a project folder. Your home folder holds global skills.")
+      const target = join(store, "skills", name)
+      for (const [agent, folder] of projectFolders) {
+        if (off(name, agent)) continue
+        const link = join(directory, folder, name)
+        if (linkOnPath(directory, folder) || (lexists(link) && readLink(link) !== target))
+          throw new Error(`Cannot link the skill without replacing local files or following a link: ${link}`)
+        projectLinks.push([link, target, true])
+      }
+      localSkills.set(byName.get(name).id, name)
+    } else localSkills.delete(byName.get(name).id)
+  }
   const report = { written: [], removed: [], kept: [], local: [], linked: [], adopted: [], skipped, conflicts: [], held: [] }
   // A skill's files kept on this computer (see sidecars.mjs) join it only while its SKILL.md matches.
   const requirements = new Map(items.filter(item => item.kind === "skill").map(item => [item.name, sidecarRequirement(item.source)]))
@@ -243,13 +269,14 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
   }
   const links = destinations.flatMap(([agent, dir]) =>
     skills.flatMap(name => {
-      if (off(name, agent)) return []
+      if (localSkills.has(byName.get(name)?.id) || off(name, agent)) return []
       const link = join(dir, name)
       const target = join(store, "skills", name)
       if (linkable.has(name)) return [[link, target]]
       return keepLinks.has(name) && manifest.links[link] === target && lexists(link) ? [[link, target]] : []
     }),
   )
+  if (skillScope && linkable.has(skillScope.name)) links.push(...projectLinks)
   const instructions = items.filter(item => item.kind === "instruction" && !item.optIn && files.has(`instructions/${item.name}`)).map(item => item.body)
   // Each agent's global file gets the instructions turned on for it on this computer.
   const texts = Object.fromEntries(Object.keys(AGENTS).map(agent => [agent, items
@@ -356,6 +383,16 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
   }
 
   const nextLinks = {}
+  // A normal sync updates the target only. Never recreate a removed checkout or a link the user deleted.
+  if (localSkills.size) {
+    for (const [link, target] of Object.entries(manifest.links)) {
+      const name = basename(target)
+      if (!localSkills.has(byName.get(name)?.id) || (!linkable.has(name) && !keepLinks.has(name))) continue
+      if (destinations.some(([, dir]) => link === join(dir, name))) continue
+      const match = projectFolders.find(([, folder]) => link.endsWith(sep + join(folder, name)))
+      if (match && !off(name, match[0]) && readLink(link) === target) nextLinks[link] = target
+    }
+  }
   const linkDirs = new Set()
   let adopted
   for (const [link, target, projectLink] of links) {
@@ -393,8 +430,8 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
     nextLinks[link] = target
     report.linked.push(link)
   }
-  removeLinks(manifest.links, nextLinks, report.removed)
-  const nextManifest = JSON.stringify({ skillsOnly, files: nextFiles, links: nextLinks, modes: nextModes, sidecarRequirements: nextRequirements, pendingSidecars, global: nextGlobal }, null, 2) + "\n"
+  removeLinks(manifest, nextLinks, report.removed)
+  const nextManifest = JSON.stringify({ skillsOnly, localSkills: localSkills.size ? Object.fromEntries(localSkills) : undefined, files: nextFiles, links: nextLinks, modes: nextModes, sidecarRequirements: nextRequirements, pendingSidecars, global: nextGlobal }, null, 2) + "\n"
   if (nextManifest !== rawManifest) writeFile(manifestPath, nextManifest)
   return report
 }
@@ -444,15 +481,18 @@ export { skillCounts } from "./skill-counts.mjs"
 export function detach(store, home, env = {}) {
   const manifest = readOrNull(manifestFile(store))
   if (!manifest) return
-  const { links, global } = JSON.parse(manifest)
-  removeLinks(links, {}, [])
-  writeGlobalInstructions({ texts: {}, home, env, previous: global, report: { written: [], removed: [], held: [] } })
+  const previous = JSON.parse(manifest)
+  removeLinks(previous, {}, [])
+  writeGlobalInstructions({ texts: {}, home, env, previous: previous.global, report: { written: [], removed: [], held: [] } })
 }
 
-function removeLinks(links, nextLinks, removed) {
+function removeLinks({ links, localSkills }, nextLinks, removed) {
+  const local = new Set(Object.values(localSkills ?? {}))
   for (const [link, target] of Object.entries(links)) {
     if (nextLinks[link]) continue
     if (readLink(link) === target) {
+      // Project links start at the physical cwd. A redirected parent now belongs to another checkout.
+      if (local.has(basename(target)) && realpathSync(dirname(link)) !== dirname(link)) continue
       rmSync(link)
       removed.push(link)
     }

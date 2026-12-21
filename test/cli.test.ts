@@ -53,6 +53,88 @@ test("writes skills and links them into each agent folder, never over an existin
   assert.ok(lstatSync(join(home, ".claude", "skills", "pdf-tools")).isSymbolicLink())
 })
 
+async function pairForSync(t: TestContext, db: ReturnType<typeof testDb>, id: string, run: (...args: string[]) => Promise<number>) {
+  const pairing = pairingRoutes(db)
+  t.mock.method(globalThis, "fetch", async (url: URL, init: RequestInit) => {
+    const body = JSON.parse(String(init.body))
+    const paired = await pairing.route(url, body)
+    if (paired) return Response.json(paired)
+    assert.equal(url.pathname, "/api/device/sync")
+    const machine = await machineFromToken(db, testKeys(db), new Headers(init.headers).get("authorization"))
+    return Response.json(await deviceSync(db, machine, body))
+  })
+  pairing.approve("u1", id)
+  assert.equal(await run("pair", "--server", "https://everyplace.test"), 0)
+}
+
+test("sync --local-skill moves a synced skill to selected folders until --global-skill", async t => {
+  const db = testDb()
+  const [ws] = await initializeWorkspaces(db, "u1")
+  const skill = await saveItem(db, "u1", ws!.id, { kind: "skill", name: "pdf", body: "first" })
+  const { home } = temp(t)
+  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: join(home, "data"), PATH: "" }
+  const run = (...args: string[]) => main(args, { env, log() {} })
+  mkdirSync(join(home, ".gemini"))
+  await pairForSync(t, db, ws!.id, run)
+  const repo = join(home, "repo")
+  const second = join(home, "second")
+  mkdirSync(repo)
+  mkdirSync(second)
+  const cwd = t.mock.method(process, "cwd", () => repo)
+  const local = () => run("sync", "--local-skill", "pdf")
+  await assert.rejects(run("sync", "--local-skill", "unknown"), /enabled on this computer/)
+  await assert.rejects(run("sync", "--local-skill", "pdf", "--watch"), /without --watch/)
+  const folders = [".agents/skills", ".claude/skills"]
+  assert.equal(await local(), 0)
+  for (const dir of [...folders, ".gemini/config/skills"]) assert.ok(!existsSync(join(home, dir, "pdf")))
+  for (const dir of folders) assert.ok(lstatSync(join(repo, dir, "pdf")).isSymbolicLink())
+  assert.ok(!existsSync(join(second, ".agents/skills/pdf")))
+  cwd.mock.mockImplementation(() => second)
+  assert.equal(await local(), 0)
+  await saveItem(db, "u1", ws!.id, { id: skill.id, version: skill.version, kind: "skill", name: "pdf", body: "edited" })
+  assert.equal(await run("sync"), 0)
+  for (const dir of folders) {
+    for (const root of [repo, second]) assert.equal(readFileSync(join(root, dir, "pdf/SKILL.md"), "utf8"), "edited")
+    assert.ok(!existsSync(join(home, dir, "pdf")))
+  }
+  rmSync(repo, { recursive: true })
+  assert.equal(await run("sync"), 0)
+  assert.ok(!existsSync(repo))
+  assert.equal(await run("sync", "--global-skill", "pdf"), 0)
+  for (const dir of folders) {
+    assert.ok(!existsSync(join(second, dir, "pdf")))
+    assert.equal(readFileSync(join(home, dir, "pdf/SKILL.md"), "utf8"), "edited")
+  }
+})
+
+test("local skill installs respect disabled agents and leave existing project files alone", t => {
+  const { home, store } = temp(t)
+  const directory = join(home, "repo")
+  const skillScope = { name: "pdf", directory }
+  const items = [{ ...item("skill", "pdf", "first"), disabledAgents: ["claude"] }]
+  const sync = () => apply({ items, store, home, skillScope })
+  mkdirSync(directory)
+  symlinkSync(home, join(directory, ".agents"))
+  assert.throws(sync, /following a link/)
+  rmSync(join(directory, ".agents"))
+  const link = join(directory, ".agents/skills/pdf")
+  mkdirSync(link, { recursive: true })
+  assert.throws(sync, /replacing local files/)
+  assert.ok(lstatSync(link).isDirectory())
+  rmSync(link, { recursive: true })
+  sync()
+  assert.ok(lstatSync(link).isSymbolicLink())
+  assert.ok(!existsSync(join(directory, ".claude")))
+  rmSync(link)
+  apply({ items, store, home })
+  assert.ok(!existsSync(link))
+  assert.ok(!existsSync(join(home, ".agents/skills/pdf")))
+  sync()
+  apply({ items: [{ ...items[0], name: "renamed" }], store, home })
+  assert.ok(!lstatSync(link, { throwIfNoEntry: false }))
+  assert.ok(!existsSync(join(home, ".agents/skills/renamed")))
+})
+
 test("keeps a file edited on this computer and removes only untouched ones", (t) => {
   const { home, store } = temp(t)
   apply({ items: [item("skill", "a", "a1"), item("skill", "b", "b1")], store, home })
@@ -198,17 +280,7 @@ test("sync acknowledges a disabled skill without its required local files", asyn
   const { home } = temp(t)
   const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: join(home, "data") }
   const run = (...args: string[]) => main(args, { env, log() {} })
-  const pairing = pairingRoutes(db)
-  t.mock.method(globalThis, "fetch", async (url: URL, init: RequestInit) => {
-    const body = JSON.parse(String(init.body))
-    const paired = await pairing.route(url, body)
-    if (paired) return Response.json(paired)
-    assert.equal(url.pathname, "/api/device/sync")
-    const machine = await machineFromToken(db, testKeys(db), new Headers(init.headers).get("authorization"))
-    return Response.json(await deviceSync(db, machine, body))
-  })
-  pairing.approve("u1", id)
-  assert.equal(await run("pair", "--server", "https://everyplace.test"), 0)
+  await pairForSync(t, db, id, run)
   const pdf = await saveItem(db, "u1", id, { kind: "skill", name: "pdf", body: "Requires a helper", source: `file:skillrc-local:${attachmentDigest(["helper.txt"])}` })
   const workspace = () => getWorkspace(db, "u1", id)
   const machineId = (await workspace()).machines[0]!.id

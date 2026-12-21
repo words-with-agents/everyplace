@@ -22,6 +22,8 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
   everyplace pair --private-from <user@host>                   fetch missing skill files from this trusted SSH account on future syncs
   everyplace pair --tailscale [--peer <id>]                    choose an online computer you trust over SSH
   everyplace sync [--watch] [--interval <seconds>] [--jobs] [--tailscale] sync now, and keep polling with --watch
+  everyplace sync --local-skill <name>                         use a skill only in this folder and others you select on this computer
+  everyplace sync --global-skill <name>                        restore a skill to all projects on this computer
   everyplace sync --skills-only                                limit this pairing to skills until changed in computer settings
   everyplace sync --adopt-links-from <dir>...                  replace another manager's skill links into <dir> with Everyplace's
   everyplace sidecars protect|check|export <directory>         keep a local recovery copy or transfer required files
@@ -392,7 +394,7 @@ async function applySyncResponse({ config, where, res, log, adopt, prefetched })
       checkSyncPairing(file, config)
     }
     if (res.skillsOnly) log("Syncing skills only.")
-    const report = apply({ items: res.items, skillsOnly: res.skillsOnly, store, home, env: where.agentEnv, project: where.project, sidecars: where.sidecars, adopt, adoptedFile: where.adopted })
+    const report = apply({ items: res.items, skillsOnly: res.skillsOnly, store, home, env: where.agentEnv, project: where.project, skillScope: where.skillScope, sidecars: where.sidecars, adopt, adoptedFile: where.adopted })
     for (const line of describe(report, store, home)) log(line)
     conflict = report.kept.length > 0 || report.skipped.length > 0 || report.conflicts.length > 0
   }
@@ -553,6 +555,8 @@ export async function main(argv, { env = process.env, log = console.log, input =
       "skills-from": { type: "string" },
       "skill-files": { type: "boolean" },
       "skills-only": { type: "boolean" },
+      "local-skill": { type: "string" },
+      "global-skill": { type: "string" },
       "device-code-stdin": { type: "boolean" },
       "adopt-links-from": { type: "string", multiple: true },
       server: { type: "string" },
@@ -616,6 +620,12 @@ export async function main(argv, { env = process.env, log = console.log, input =
   const [command, arg] = positionals
   if (values["reuse-pr"] && (command !== "webhooks" || arg !== "enable" || values["reuse-pr"].some(id => !/^wh_[a-z0-9]{1,40}$/.test(id))))
     throw new Error("Use webhooks enable --reuse-pr <webhook-id>.")
+  const localSkill = values["local-skill"]
+  const globalSkill = values["global-skill"]
+  if (localSkill !== undefined || globalSkill !== undefined) {
+    if (command !== "sync" || values.watch || positionals.length !== 1 || (localSkill !== undefined && globalSkill !== undefined) || !(localSkill ?? globalSkill))
+      throw new Error("Run sync --local-skill <name> or sync --global-skill <name> once, without --watch.")
+  }
   const skillsOnly = values["skills-only"]
   if (skillsOnly && command !== "pair" && command !== "sync") throw new Error("Use --skills-only with pair or sync.")
   if (values["usage-days"] !== undefined && (command !== "sync" || !values["share-usage"] || !["30", "90"].includes(values["usage-days"])))
@@ -1002,6 +1012,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
       if (!result.skillsOnly) throw new Error("Server did not confirm skills-only sync.")
     }
     if (privateFrom) config.privateFrom = privateFrom
+    if (localSkill || globalSkill) where.skillScope = { name: localSkill ?? globalSkill, directory: localSkill ? process.cwd() : undefined }
     if (values.project) where.project = resolve(values.project)
     const adopt = (values["adopt-links-from"] ?? []).map(dir => resolve(dir))
     if (values["refresh-sidecars"] && !values["sidecars-from"]) throw new Error("Choose a trusted folder with --sidecars-from.")
