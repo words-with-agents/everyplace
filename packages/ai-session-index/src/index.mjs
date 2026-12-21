@@ -7,10 +7,15 @@ import { hasT3, readT3, t3Environment, t3Home, threadLink } from "@everyplace/t3
 import { scanT3, scanTranscripts, SEARCH_TOOL_LIMIT } from "./sources.mjs"
 
 const hash = input => createHash("sha256").update(JSON.stringify(input)).digest("hex")
+const revisionStamp = revision => Array.isArray(revision) && revision.every(value => typeof value === "number")
+  ? `n:${revision.join(":")}`
+  : hash(revision)
+
+const ID_CACHE_MAX = 16_384
 
 // Each project owns a separate database. A source change replaces all its turns
 // in one transaction, including corrections and tool results that arrived later.
-function refresh(db, project, home, env) {
+function refresh(db, project, home, env, idCache) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS inputs(id TEXT PRIMARY KEY, stamp TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS turns(
@@ -22,19 +27,20 @@ function refresh(db, project, home, env) {
     CREATE TRIGGER IF NOT EXISTS forget AFTER DELETE ON turns BEGIN
       DELETE FROM prompts WHERE rowid = old.id;
     END;
-    CREATE TEMP TABLE seen(id TEXT PRIMARY KEY);
     CREATE TABLE IF NOT EXISTS managed(digest TEXT PRIMARY KEY);
     -- Setting the same FTS5 option again would journal a write on every search.
     INSERT INTO prompts(prompts, rank) SELECT 'secure-delete', 1
       WHERE NOT EXISTS (SELECT 1 FROM prompts_config WHERE k = 'secure-delete' AND v = 1);
   `)
-  const stamp = db.prepare("SELECT stamp FROM inputs WHERE id = ?")
-  const seen = db.prepare("INSERT INTO seen VALUES (?)")
+  const existing = new Map()
+  for (const row of db.prepare("SELECT id, stamp FROM inputs").iterate()) existing.set(row.id, row.stamp)
+  const removeInput = db.prepare("DELETE FROM inputs WHERE id = ?")
   const replace = db.prepare("INSERT OR REPLACE INTO inputs VALUES (?, ?)")
   const insert = db.prepare("INSERT INTO turns(origin, source, session, turn, event, at, tools) VALUES (?, ?, ?, ?, ?, ?, ?)")
   const index = db.prepare("INSERT INTO prompts(rowid, prompt) VALUES (?, ?)")
   const projects = new Set([project])
   const dir = t3Home(env, home)
+  const resolvedDir = resolve(dir)
   const environmentId = t3Environment(dir)
   // Retain a fingerprint for provider sessions seen in this project. A deleted
   // thread must not reappear via its native rollout when T3 goes offline.
@@ -49,11 +55,24 @@ function refresh(db, project, home, env) {
     known.add(digest)
     return true
   }
+  const inputId = (source, path) => {
+    const key = source === "t3" ? `t3\0${resolvedDir}\0${environmentId}\0${path}` : `${source}\0${path}`
+    let id = idCache.get(key)
+    if (id !== undefined) return id
+    id = hash(source === "t3" ? [source, resolvedDir, environmentId, path] : [source, path])
+    if (idCache.size >= ID_CACHE_MAX) idCache.clear()
+    idCache.set(key, id)
+    return id
+  }
   let skipped = 0
   const visit = source => (path, revision, read) => {
-    const id = hash(source === "t3" ? [source, resolve(dir), environmentId, path] : [source, path])
-    const next = hash(revision)
-    if (stamp.get(id)?.stamp === next) return seen.run(id)
+    const id = inputId(source, path)
+    const next = revisionStamp(revision)
+    if (existing.get(id) === next) {
+      existing.delete(id)
+      return
+    }
+    existing.delete(id)
     replace.run(id, next)
     try {
       const found = read(({ session, runId, eventId, at, actor, prompt, steps }) => {
@@ -65,11 +84,12 @@ function refresh(db, project, home, env) {
         index.run(row.lastInsertRowid, prompt)
       })
       // A file moved between stat and open must not leave a stamp or its old prompts.
-      if (found !== false) seen.run(id)
+      if (found === false) removeInput.run(id)
     } catch (error) {
       // A damaged JSONL file must neither expose its previous contents nor
       // block searches of unrelated sessions. Retry it on the next scan.
       if (source === "t3" || (!(error instanceof SyntaxError) && error?.code !== "ERR_TRANSCRIPT_LINE_TOO_LARGE")) throw error
+      removeInput.run(id)
       skipped++
     }
   }
@@ -85,7 +105,7 @@ function refresh(db, project, home, env) {
     scanT3(home, projects, visit("t3"), { search: true, dir })
   }
   for (const source of ["claude", "codex"]) scanTranscripts(home, source, projects, visit(source), false, { search: true, env })
-  db.exec("DELETE FROM inputs WHERE id NOT IN (SELECT id FROM seen)")
+  for (const id of existing.keys()) removeInput.run(id)
   return { environmentId, skipped }
 }
 
@@ -94,6 +114,7 @@ export function sessionSearch({ project, home = homedir(), env = process.env, ca
   if (!project || !statSync(project).isDirectory()) throw new Error("Choose a project directory.")
   const root = resolve(project)
   const file = join(cache, hash(root) + ".sqlite")
+  const idCache = new Map()
   return ({ query, limit = 10 }) => {
     if (typeof query !== "string" || !query.trim() || query.length > 256 || query.includes("\0"))
       throw new Error("Enter a search phrase of 1 to 256 characters.")
@@ -103,7 +124,7 @@ export function sessionSearch({ project, home = homedir(), env = process.env, ca
     try {
       if ((statSync(file).mode & 0o7777) !== 0o600) chmodSync(file, 0o600)
       db.exec("PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON; BEGIN IMMEDIATE")
-      const { environmentId, skipped } = refresh(db, root, home, env)
+      const { environmentId, skipped } = refresh(db, root, home, env, idCache)
       const phrase = '"' + query.replaceAll('"', '""') + '"'
       // FTS5 reads the prompt to make a snippet. Only do that for hits we return.
       const snippet = db.prepare("SELECT snippet(prompts, 0, '', '', '…', 32) AS excerpt FROM prompts WHERE rowid = ? AND prompts MATCH ?")

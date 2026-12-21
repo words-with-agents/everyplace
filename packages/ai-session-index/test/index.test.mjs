@@ -310,3 +310,44 @@ test("T3 owns provider copies and only active human turns in the selected projec
   writeFileSync(file, encode(claude(project, "needle managed after offline edit")))
   assert.deepEqual(search(query).matches, [])
 })
+
+test("transcript extraction ignores non-MCP tool records while preserving MCP outcomes and multi-block semantics", t => {
+  const { project, home, file, search } = fixture(t)
+  writeFileSync(file, encode(
+    claude(project, "needle mixed claude"),
+    { type: "assistant", sessionId: "native", cwd: project, message: { content: [
+      { type: "tool_use", id: "read-1", name: "Read", input: { file_path: "/large.txt" } },
+      { type: "tool_use", id: "mcp-1", name: "mcp__drop__publish", input: { body: "secret-input" } },
+      { type: "tool_use", id: "mcp-2", name: "mcp__drop__read", input: { id: "abc" } },
+    ] } },
+    { type: "user", sessionId: "native", cwd: project, toolUseResult: { isError: true }, message: { content: [
+      { type: "tool_result", tool_use_id: "read-1", content: "huge built-in output" },
+      { type: "tool_result", tool_use_id: "mcp-1", content: JSON.stringify({ id: "d1", version: 1 }) },
+    ] } },
+    { type: "user", sessionId: "native", cwd: project, toolUseResult: { isError: true }, message: { content: [
+      { type: "tool_result", tool_use_id: "mcp-2", content: "ok" },
+    ] } },
+  ))
+  const codex = join(home, "codex/sessions/rollout-mixed.jsonl")
+  writeFileSync(codex, encode(
+    { type: "session_meta", payload: { id: "codex-mixed", cwd: project } },
+    { type: "event_msg", payload: { type: "task_started", turn_id: "t1" } },
+    { type: "event_msg", payload: { type: "user_message", message: "needle mixed codex" } },
+    { type: "response_item", payload: { type: "function_call", call_id: "sh-1", name: "exec_command", arguments: "{}" } },
+    { type: "event_msg", payload: { type: "item_completed", item: { type: "CommandExecution", id: "sh-1", output: "big" } } },
+    { type: "response_item", payload: { type: "function_call", call_id: "mc-1", namespace: "mcp__drop", name: "read", arguments: "{}" } },
+    { type: "event_msg", payload: { type: "item_completed", item: { type: "McpToolCall", id: "mc-1", server: "drop", tool: "read", status: "completed" } } },
+    { type: "event_msg", payload: { type: "task_complete" } },
+  ))
+  const { matches } = search({ query: "needle mixed" })
+  const byLink = new Map(matches.map(m => [m.link, m.tools]))
+  // Multi-block tool_result does not apply row.toolUseResult (mcp-1 stays success),
+  // whereas single-block tool_result does (mcp-2 becomes failure).
+  assert.deepEqual(byLink.get("claude:native"), [
+    { server: "drop", tool: "publish", status: "success" },
+    { server: "drop", tool: "read", status: "failure" },
+  ])
+  assert.deepEqual(byLink.get("codex:codex-mixed"), [
+    { server: "drop", tool: "read", status: "success" },
+  ])
+})

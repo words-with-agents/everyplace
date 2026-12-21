@@ -9,8 +9,51 @@ import { t3Database } from "@everyplace/t3-threads"
 export const SEARCH_TOOL_LIMIT = 20
 
 const TERMINAL_EVENTS = new Set(["task_complete", "turn_aborted", "task_failed"])
-const CODEX_CALL_EVENTS = new Set(["mcp_tool_call_begin", "mcp_tool_call_end", "item_completed"])
 const isRecord = value => value !== null && typeof value === "object" && !Array.isArray(value)
+
+// Keep only the minimal MCP call/result fields that sessionSteps inspects so
+// long turns with large built-in Read/Bash/CommandExecution payloads do not
+// accumulate tens of megabytes in turn.records.
+function extractMcpRecord(claude, row, p, event, mcpIds) {
+  if (claude) {
+    const content = row.message?.content
+    if (!Array.isArray(content)) return null
+    if (row.type === "assistant") {
+      let uses
+      for (const block of content) {
+        if (block?.type === "tool_use" && typeof block.name === "string" && block.name.startsWith("mcp__")) {
+          uses ??= []
+          uses.push({ type: "tool_use", id: block.id, name: block.name })
+          if (typeof block.id === "string" && block.id) mcpIds.add(block.id)
+        }
+      }
+      return uses ? { type: "assistant", message: { content: uses } } : null
+    }
+    if (row.type === "user" && mcpIds.size > 0) {
+      let results
+      for (const block of content) {
+        if (block?.type === "tool_result" && typeof block.tool_use_id === "string" && mcpIds.has(block.tool_use_id)) {
+          results ??= []
+          results.push({ type: "tool_result", tool_use_id: block.tool_use_id, is_error: block.is_error, content: block.content })
+        }
+      }
+      if (!results) return null
+      return content.length === 1 && row.toolUseResult !== undefined
+        ? { type: "user", toolUseResult: row.toolUseResult, message: { content: results } }
+        : { type: "user", message: { content: results } }
+    }
+    return null
+  }
+  if (row.type === "response_item" && p.type === "function_call") {
+    const isMcp = (typeof p.namespace === "string" && p.namespace.startsWith("mcp__"))
+      || (typeof p.name === "string" && p.name.startsWith("mcp__"))
+    if (!isMcp) return null
+    return { type: "response_item", payload: { type: "function_call", call_id: p.call_id, namespace: p.namespace, name: p.name } }
+  }
+  if (event?.type === "mcp_tool_call_begin" || event?.type === "mcp_tool_call_end") return row
+  if (event?.type === "item_completed" && p.item?.type === "McpToolCall") return row
+  return null
+}
 
 // A changed file is replayed one turn at a time. No prompt or unresolved tool
 // output needs to be checkpointed to join a late result with its original call.
@@ -20,11 +63,13 @@ function transcript(home, source, path, stat, projects, record, search, buffer) 
   const state = reader.initial()
   const context = { place: { home, cwd: home, env: {} }, source: reader.fromPath(path), lineIndex: -1 }
   let session, cwd, turn, pendingTurn
+  let mcpIds = new Set()
   const flush = () => {
     if (!turn) return
     const { records, ...input } = turn
-    record({ source, ...input, ...(search && { session }), steps: sessionSteps(records) })
+    record({ source, ...input, ...(search && { session }), steps: records.length ? sessionSteps(records) : [] })
     turn = undefined
+    if (mcpIds.size) mcpIds = new Set()
   }
   const cursor = readNew(path, stat, null, text => {
     context.lineIndex++
@@ -106,10 +151,8 @@ function transcript(home, source, path, stat, projects, record, search, buffer) 
         currentTurn(row.uuid).actor = "automation"
       }
     }
-    const content = row.message?.content
-    const call = claude ? Array.isArray(content) && content.some(block => block?.type === "tool_use" || block?.type === "tool_result")
-      : row.type === "response_item" && p.type === "function_call" || CODEX_CALL_EVENTS.has(event?.type)
-    if (call) currentTurn().records.push(row)
+    const mcpRecord = extractMcpRecord(claude, row, p, event, mcpIds)
+    if (mcpRecord) currentTurn().records.push(mcpRecord)
   }, { strict: true, returnCursor: false, skipMissing: search, buffer })
   if (!cursor) return false
   flush()
