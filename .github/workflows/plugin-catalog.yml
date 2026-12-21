@@ -10,7 +10,6 @@ on:
       - scripts/*plugin-catalog.mjs
       - packages/ai-plugins/src/**
       - shared/plugin-catalog.ts
-      - public/executor-catalog.json
 
 permissions:
   contents: read
@@ -21,7 +20,7 @@ jobs:
   verify:
     if: github.ref == 'refs/heads/main' && github.repository == 'words-with-agents/everyplace'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     outputs:
       check: ${{ steps.check.outcome }}
     steps:

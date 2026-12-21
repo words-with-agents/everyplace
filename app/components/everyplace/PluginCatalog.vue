@@ -25,9 +25,17 @@ const matching = computed(() => {
   return (savedOnly.value ? saved.value : catalog.value).filter(plugin =>
     (plugin.name + " " + plugin.description).toLowerCase().includes(term))
 })
-const trustLabels = { corroborated: "Multiple directories", listed: "One directory", catalog: "Catalog only" }
+const trustLabels = { high: "High confidence", medium: "Medium confidence", basic: "Basic confidence" }
+const checkLabels = {
+  "HTTP response": "Server responded",
+  "OAuth discovery": "OAuth metadata verified",
+  "tools/list": "Tools listed",
+  "tools/call resolve-library-id": "Read-only test passed",
+  "tools/call search_docs_chunks": "Read-only test passed",
+}
 const setupIds = ref<string[]>()
 const setup = computed(() => setupIds.value && pluginSetup(setupIds.value, catalog.value))
+const check = computed(() => setup.value?.single?.mcpCheck)
 
 function toggle(id: string) {
   const ids = bookmarks.value
@@ -84,6 +92,9 @@ function toggle(id: string) {
           <span class="text-sm text-muted">{{ trustLabels[setup.trust] }}</span>
           <a v-for="(href, name) in setup.sources" :key="name" :href="href" target="_blank" rel="noreferrer" class="inline-flex min-h-11 items-center text-sm underline">{{ name }} ↗</a>
         </div>
+        <p v-if="check" class="mt-2 text-sm text-muted">
+          {{ check.source === 'Claude' ? 'Claude MCP' : check.source ?? 'MCP' }} · {{ check.step ? checkLabels[check.step] : 'Could not verify access' }}
+        </p>
         <p v-if="setup.single?.mcp" class="mt-2 text-sm text-muted">MCP <code class="select-all break-all text-xs">{{ setup.single.mcp }}</code></p>
       </template>
     </UiModal>
