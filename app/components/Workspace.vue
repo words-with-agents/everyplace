@@ -32,6 +32,7 @@ const OrganizationDialog = defineAsyncComponent(() => import("./everyplace/Organ
 const OrganizationView = defineAsyncComponent(() => import("./everyplace/OrganizationView.vue"))
 const PluginsView = defineAsyncComponent(() => import("./everyplace/PluginsView.vue"))
 const Guide = defineAsyncComponent(() => import("./everyplace/Guide.vue"))
+const GuidedSkill = defineAsyncComponent(() => import("./everyplace/GuidedSkill.vue"))
 const SkillsView = defineAsyncComponent(() => import("./everyplace/SkillsView.vue"))
 const ItemsView = defineAsyncComponent(() => import("./everyplace/ItemsView.vue"))
 const ConnectionsView = defineAsyncComponent(() => import("./everyplace/ConnectionsView.vue"))
@@ -138,6 +139,19 @@ watch([view, workspaceId, () => organization.value?.slug, section], () => main.v
 
 const computers = computed(() => view.value === "computers" && !!workspace.value && !error.value)
 const desktop = useMediaQuery(() => computers.value ? "(min-width: 661px)" : "(min-width: 64rem)", { ssrWidth: 1280 })
+const guided = ref(false)
+const skipped = new Set<string>()
+watch([view, () => workspace.value?.id], ([page, id]) => {
+  const profile = workspace.value
+  guided.value = !!id && !!profile && props.user.views.includes("connections") && (
+    page === "add-skill" || (page === "home" && !skipped.has(id) && !profile.items.length && !profile.machines.length
+      && props.user.views.includes("add-skill") && props.user.views.includes("computers"))
+  )
+}, { immediate: true })
+function exitGuide() {
+  if (workspace.value && view.value === "home") skipped.add(workspace.value.id)
+  guided.value = false
+}
 const explorer = computed(() => ["skills", "connections", "scripts", "instructions"].includes(view.value))
 const sidebarOpen = ref(false)
 const openMenu = ref<{ $el: HTMLElement }>()
@@ -300,6 +314,9 @@ const searchPages = computed(() => [
   { view: "feedback" as const, label: "Feedback", icon: "i-mingcute-comment-line" },
 ].filter(permitted))
 const computersView = useTemplateRef<InstanceType<typeof ComputersViewType>>("computersView")
+function pairComputer() {
+  return visit("computers", instance => instance?.pair(), computersView)
+}
 const connectionsView = useTemplateRef<InstanceType<typeof ConnectionsViewType>>("connectionsView")
 function shortcut<T>(view: View, label: string, icon: string, action?: (instance?: T) => void, target?: Ref<T | null | undefined>) {
   return { view, label, icon, onSelect: () => action ? visit(view, action, target) : go(view) }
@@ -406,8 +423,8 @@ const theme = computed(() => ({
 }))
 const createActions = [
   shortcut("add-skill", "Add a skill", "i-lucide-plus"),
-  shortcut("computers", "Add computer", "i-lucide-plus", view => view?.pair(), computersView),
-  shortcut("connections", "Add custom connection", "i-lucide-plus", view => view?.edit(), connectionsView),
+  { view: "computers" as const, label: "Add computer", icon: "i-lucide-plus", onSelect: pairComputer },
+  shortcut("connections", "Add connection", "i-lucide-plus", view => view?.browseApps(), connectionsView),
   shortcut("scripts", "New script", "i-lucide-plus", view => view?.create(), itemsView),
   shortcut("instructions", "New instructions", "i-lucide-plus", view => view?.create(), itemsView),
 ].filter(permitted)
@@ -603,7 +620,12 @@ const accountMenu = computed(() => [
         <p v-else-if="!workspace && workspaceId" role="status" class="text-sm text-muted">Loading library…</p>
         <LoadError v-else-if="!workspace" title="Couldn’t load your account" @retry="refreshList()" />
         <template v-else>
-          <HomeView v-if="view === 'home'" :key="`h-${workspace.id}`" :workspace="workspace" :views="user.views" @go="go" @computer="openComputer" @sessions="openSessions" @actions="openActions" @account="openAccount" @refresh="refresh" />
+          <GuidedSkill v-if="guided" :key="workspace.id + view" :workspace="workspace" :welcome="view === 'home'"
+            :catalog="catalog" :catalog-status="catalogStatus" :inventory="inventory"
+            @load-catalog="loadCatalog()" @refresh="refresh" @exit="exitGuide"
+            @pair="pairComputer"
+            @created="replaceWithCreatedSkill(router, workspace.id, $event)" />
+          <HomeView v-else-if="view === 'home'" :key="`h-${workspace.id}`" :workspace="workspace" :views="user.views" @go="go" @computer="openComputer" @sessions="openSessions" @actions="openActions" @account="openAccount" @refresh="refresh" />
           <Guide v-else-if="view === 'guide'" embedded />
           <PluginsView v-else-if="view === 'plugins'" :key="workspace.id" :workspace="workspace" :rows="rows" :views="user.views"
             @add="next => createActions.find(action => action.view === next)?.onSelect()" />
@@ -632,7 +654,6 @@ const accountMenu = computed(() => [
             @handled="connectionRequest = undefined"
             @load-catalog="loadCatalog()"
             @refresh="refresh"
-            @search="openSearch"
           />
           <ItemsView
             v-else-if="view === 'scripts' || view === 'instructions'" ref="itemsView"
