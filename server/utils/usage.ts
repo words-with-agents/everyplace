@@ -3,7 +3,7 @@ import { HTTPError } from "h3"
 import type { InferOutput } from "valibot"
 import { everyplaceMachines, everyplaceUsage, everyplaceWorkspaces } from "../databases/default/everyplace.ts"
 import type { UsageBody, UsageQuery } from "./everyplace-schemas.ts"
-import { batchQueries, ownWorkspace, ownWorkspaceQuery, type Db } from "./everyplace.ts"
+import { batchQueries, ownWorkspaceQuery, type Db } from "./everyplace.ts"
 import { OWNER, withHistory, type Actor } from "./history.ts"
 
 const USAGE_DAYS = 90
@@ -84,13 +84,6 @@ export function usageAccessQuery(db: Db, userId: string, id: string, surface: "c
       eq(everyplaceWorkspaces.userId, userId),
       surface === "oauth" ? and(ne(everyplaceWorkspaces.agentAccess, "off"), eq(everyplaceWorkspaces.agentUsageAccess, true)) : undefined,
     ))
-}
-
-export async function checkUsageAccess(db: Db, userId: string, id: string, surface: "console" | "oauth") {
-  const workspace = await ownWorkspace(db, userId, id)
-  if (surface === "oauth" && (workspace.agentAccess === "off" || !workspace.agentUsageAccess))
-    throw new HTTPError({ status: 404, message: "No profile with that id." })
-  return workspace
 }
 
 export async function usagePageForWorkspace(db: Db, query: Query, now = Date.now()) {

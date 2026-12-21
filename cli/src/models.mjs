@@ -1,7 +1,6 @@
 import { execFile, spawnSync } from "node:child_process"
 import { lstatSync, mkdtempSync, realpathSync, rmSync } from "node:fs"
 import { join, relative } from "node:path"
-import { performance } from "node:perf_hooks"
 import { isDeepStrictEqual } from "node:util"
 import { standardPlaces } from "fleethosts/places"
 import { agentLocations } from "@loadsheet/harnesses/locations"
@@ -10,28 +9,14 @@ import { codexModelWith } from "skillrc/definitions"
 import { lockFile, manageTomlString, readText, readToml, replaceIfUnchanged } from "skillrc/io"
 import * as v from "valibot"
 import { maxReportedModels, ModelDefaults, ModelId, modelRuleFor, ModelTarget, ReportedModel } from "../../shared/model-settings.ts"
-import { hash, writeFile } from "./files.mjs"
+import { fileStamp, hash, writeFile } from "./files.mjs"
 
 const places = standardPlaces("everyplace")
 const result = status => ({ status, models: [] })
 const stat = file => lstatSync(file, { throwIfNoEntry: false })
 const rulesSchema = v.record(ModelTarget, v.nullable(ModelDefaults))
-const RACY_MS = 20
 const MAX_CACHE_ENTRIES = 64
 const syncCache = new Map()
-
-const realNow = () => performance.timeOrigin + performance.now()
-
-function fileStamp(file) {
-  const entry = lstatSync(file, { bigint: true, throwIfNoEntry: false })
-  if (!entry) return { stamp: "missing", settled: true }
-  const now = realNow()
-  const settled = now - Number(entry.mtimeNs) / 1e6 > RACY_MS && now - Number(entry.ctimeNs) / 1e6 > RACY_MS
-  return {
-    stamp: `${entry.dev}:${entry.ino}:${entry.mode}:${entry.size}:${entry.mtimeNs}:${entry.ctimeNs}`,
-    settled,
-  }
-}
 
 function readModels(text) {
   try {

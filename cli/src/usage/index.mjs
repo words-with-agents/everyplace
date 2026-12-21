@@ -202,10 +202,6 @@ export function summary(data, opts) {
   return read(data, (db) => querySummary(db, opts))
 }
 
-export function tokenSummary(data, opts) {
-  return read(data, (db) => queryTokens(db, opts))
-}
-
 export function activitySessions(data, now = Date.now()) {
   return read(data, db => db.prepare(`
     SELECT id, source AS agent, ts AS startedAt, end_ts AS updatedAt, project,

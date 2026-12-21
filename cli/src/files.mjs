@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto"
-import { closeSync, existsSync, fchmodSync, lstatSync, mkdirSync, openSync, readlinkSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { closeSync, existsSync, fchmodSync, lstatSync, mkdirSync, openSync, readlinkSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
+import { performance } from "node:perf_hooks"
 
 export const SKILL_NAME = /^[a-z0-9]+(-[a-z0-9]+)*$/
 export const isRecord = value => typeof value === "object" && value !== null && !Array.isArray(value)
@@ -58,6 +59,23 @@ export const safeLstat = (path) => {
 }
 
 export const lexists = (path) => safeLstat(path) !== undefined
+
+const RACY_MS = 20
+
+export const realNow = () => performance.timeOrigin + performance.now()
+
+export function stampOf(entry) {
+  if (!entry) return { stamp: "missing", settled: true }
+  const now = realNow()
+  const settled = now - Number(entry.mtimeNs) / 1e6 > RACY_MS && now - Number(entry.ctimeNs) / 1e6 > RACY_MS
+  return {
+    stamp: `${entry.dev}:${entry.ino}:${entry.mode}:${entry.size}:${entry.mtimeNs}:${entry.ctimeNs}`,
+    settled,
+  }
+}
+
+export const fileStamp = file => stampOf(lstatSync(file, { bigint: true, throwIfNoEntry: false }))
+export const statStamp = file => stampOf(statSync(file, { bigint: true, throwIfNoEntry: false }))
 
 export function inspectPath(root, rel, dirCache) {
   const parts = rel.split("/")

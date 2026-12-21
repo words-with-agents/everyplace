@@ -4,6 +4,7 @@ import { join } from "node:path"
 import type { Account } from "./accounts.ts"
 
 const key = /^(?:claude:[a-z0-9][a-z0-9_-]{0,47}|codex:[a-z0-9_-]{1,48})$/
+const RACY_MS = 20
 const RACY_NS = 20_000_000n
 
 export function validSubscriptionEnd(at: number, now: number) {
@@ -23,11 +24,11 @@ type CachedSubscriptions = {
 
 const subscriptionsCache = new Map<string, CachedSubscriptions>()
 
-function wallClockNs() {
+export function wallClockNs() {
   return BigInt(Math.trunc(performance.timeOrigin + performance.now())) * 1_000_000n
 }
 
-function isFreshStat(
+export function isFreshStat(
   stat: { ino: bigint, mtimeNs: bigint, ctimeNs: bigint, size: bigint },
   cached: { ino: bigint, mtimeNs: bigint, ctimeNs: bigint, size: bigint, scannedAtNs: bigint },
 ) {
@@ -37,6 +38,17 @@ function isFreshStat(
     && stat.ctimeNs === cached.ctimeNs
     && stat.size === cached.size
     && cached.scannedAtNs - latestNs >= RACY_NS
+}
+
+export function isFreshMs(
+  stat: { ino: number, mtimeMs: number, ctimeMs: number, size?: number },
+  cached: { ino: number, mtimeMs: number, ctimeMs: number, size?: number, scannedAt: number },
+) {
+  return stat.ino === cached.ino
+    && stat.mtimeMs === cached.mtimeMs
+    && stat.ctimeMs === cached.ctimeMs
+    && (cached.size === undefined || stat.size === cached.size)
+    && cached.scannedAt - Math.max(stat.mtimeMs, stat.ctimeMs) >= RACY_MS
 }
 
 // Maxi-entered end dates, by "<provider>:<account name>". Anything unreadable, expired or odd is ignored.

@@ -4,9 +4,8 @@
 // file can't be written, or that the user took back, is reported and left alone.
 import { existsSync, lstatSync, readdirSync, readFileSync, rmSync } from "node:fs"
 import { join, relative } from "node:path"
-import { performance } from "node:perf_hooks"
 import { agentLocations } from "@loadsheet/harnesses/locations"
-import { hash, manifestFile, writeFile } from "./files.mjs"
+import { fileStamp, hash, manifestFile, realNow, stampOf, writeFile } from "./files.mjs"
 import { containsSecret } from "./redaction.mjs"
 
 /** Everyplace's agent ids (app/utils/agents.ts) and the loadsheet id of each. */
@@ -21,7 +20,6 @@ const MAX_SHARED = 25 * 1024
 /** The most text one report shares across every file, so a report stays small. */
 const MAX_SHARED_TOTAL = 100 * 1024
 const MAX_MEMORY_FILES = 20
-const RACY_MS = 20
 const MEMORY_DIRS_TTL = 300_000
 const MAX_CACHE_ENTRIES = 64
 const MAX_MEMORY_CACHE_ENTRIES = 256
@@ -31,28 +29,16 @@ const instructionCache = new Map()
 const memoryDirsCache = new Map()
 const memoryIndexCache = new Map()
 
-const realNow = () => performance.timeOrigin + performance.now()
+export const locations = (agent, home, env = {}) => agentLocations(AGENTS[agent], { home, env, cwd: home })
 
-function stampOf(entry) {
-  if (!entry) return { stamp: "missing", settled: true }
-  const now = realNow()
-  const settled = now - Number(entry.mtimeNs) / 1e6 > RACY_MS && now - Number(entry.ctimeNs) / 1e6 > RACY_MS
-  return {
-    stamp: `${entry.dev}:${entry.ino}:${entry.mode}:${entry.size}:${entry.mtimeNs}:${entry.ctimeNs}`,
-    settled,
-  }
-}
-
-const fileStamp = file => stampOf(lstatSync(file, { bigint: true, throwIfNoEntry: false }))
-
-function readManifestMeta(store) {
+/** The block Everyplace wrote in each file, by hash; `null` where the user removed it. */
+export function managedBlocks(store) {
   const file = manifestFile(store)
   const { stamp, settled } = fileStamp(file)
-  if (stamp === "missing") return { global: {}, skillsOnly: false }
+  if (stamp === "missing") return {}
   const hit = manifestCache.get(file)
   if (hit && hit.stamp === stamp) return hit.value
-  const parsed = JSON.parse(readFileSync(file, "utf8"))
-  const value = { global: parsed.global ?? {}, skillsOnly: Boolean(parsed.skillsOnly) }
+  const value = JSON.parse(readFileSync(file, "utf8")).global ?? {}
   if (settled) {
     if (manifestCache.size >= MAX_CACHE_ENTRIES) manifestCache.clear()
     manifestCache.set(file, { stamp, value })
@@ -60,18 +46,6 @@ function readManifestMeta(store) {
     manifestCache.delete(file)
   }
   return value
-}
-
-export const locations = (agent, home, env = {}) => agentLocations(AGENTS[agent], { home, env, cwd: home })
-
-/** The block Everyplace wrote in each file, by hash; `null` where the user removed it. */
-export function managedBlocks(store) {
-  return readManifestMeta(store).global
-}
-
-/** Whether the synced manifest marks this computer as skills-only. */
-export function manifestSkillsOnly(store) {
-  return readManifestMeta(store).skillsOnly
 }
 
 /** Why Everyplace leaves an agent's instruction file alone, or nothing when it may write it. */
