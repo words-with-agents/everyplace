@@ -86,21 +86,15 @@ export function publicCatalog(apps: readonly { id: string; name: string }[], upd
   const connectors = new Map<string, CatalogUpdate["listings"][number]>()
   const extensions = new Map<string, CatalogUpdate["listings"][number]>()
   const openai = new Map<string, NonNullable<CatalogUpdate["openai"]>[number]>()
-  const groups = new Map<string, Map<string, string>>()
+  const names = new Map(apps.map(app => [app.id, app.name]))
   function bookmark({ id, name }: Listing, fallback: string, destinations: ReadonlyMap<string, unknown>) {
     const normalize = (label: string) => label.toLowerCase().replace(/[ .-]/g, "")
-    let group = groups.get(id)
-    if (!group) {
-      group = new Map()
-      const bundled = getPlugin(id)
-      if (bundled) group.set(normalize(bundled.name), id)
-      groups.set(id, group)
-    }
-    const label = normalize(name ?? getPlugin(id)?.name ?? id)
-    // Colons cannot occur in store slugs. Keep the original slug for setup URLs.
-    const key = group.get(label) ?? (group.size ? fallback : id)
-    group.set(label, key)
-    return destinations.has(key) ? fallback : key
+    const canonical = normalize(getPlugin(id)?.name ?? id)
+    const label = name ? normalize(name) : canonical
+    // Reserve bare IDs for canonical names even when no competing listing exists yet.
+    // Store slugs cannot contain colons, so the label can safely follow the slug.
+    const key = label === canonical ? id : "product:" + id + ":" + label
+    return destinations.has(key) ? fallback + ":" + label : key
   }
 
   // Prefer the reviewed connector, then the bare slug, independent of feed order.
@@ -111,7 +105,8 @@ export function publicCatalog(apps: readonly { id: string; name: string }[], upd
     if (!/^[a-z0-9-]+$/.test(id)) continue
     if (kind === "plugin" && slug === id) extensions.set(bookmark(item, "plugin:" + slug, extensions), item)
     else if (kind !== "plugin" && (slug === id || slug === id + "-connector")) {
-      connectors.set(bookmark(item, "connector:" + slug, connectors), item)
+      const identity = !item.tier && !kind && !getPlugin(id) && names.has(id) ? { ...item, name: names.get(id) } : item
+      connectors.set(bookmark(identity, "connector:" + slug, connectors), item)
     }
   }
   for (const item of update.openai ?? []) {
@@ -120,7 +115,6 @@ export function publicCatalog(apps: readonly { id: string; name: string }[], upd
     }
   }
   const checks = new Map(update.checks?.map(item => [item.id, item]))
-  const names = new Map(apps.map(app => [app.id, app.name]))
   const catalog = [...plugins]
   for (const id of new Set([...connectors.keys(), ...extensions.keys(), ...openai.keys()])) {
     const item = connectors.get(id) ?? openai.get(id) ?? extensions.get(id)
@@ -129,8 +123,8 @@ export function publicCatalog(apps: readonly { id: string; name: string }[], upd
     const connector = connectors.get(id)
     const legacy = connector && !connector.tier && !connector.kind
     const name = legacy
-      ? names.get(id) ?? (item.name?.toLowerCase() === id ? item.name : undefined)
-      : item.name ?? names.get(id)
+      ? names.get(item.id) ?? (item.name?.toLowerCase() === item.id ? item.name : undefined)
+      : item.name ?? names.get(item.id)
     if (name) catalog.push({ id, name, description: item.description, storeId: item.id })
   }
   // Only the first page of OpenAI has a known position. Sitemap order is arbitrary.

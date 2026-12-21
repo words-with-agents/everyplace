@@ -59,7 +59,8 @@ test("the public feed can select a listing but cannot change a server or inject 
   assert.equal(setup.single?.mcp, undefined)
   assert.equal(setup.single?.chatgpt, undefined)
   assert.equal(pluginSetup(["unknown"], catalog), undefined)
-  assert.match(pluginSetup(["verified"], catalog)!.prompt, /set up verified in this account/)
+  const verified = catalog.find(item => item.storeId === "verified")!
+  assert.match(pluginSetup([verified.id], catalog)!.prompt, /set up verified in this account/)
   assert.equal(pluginSetup(["newbrand"], catalog)?.single?.name, "NewBrand")
   assert.equal(pluginSetup(["notion"], catalog)?.single?.mcp, getPlugin("notion")?.mcp)
   assert.equal(pluginSetup(["notion"], catalog)?.sources.Claude, undefined)
@@ -176,4 +177,17 @@ test("connector bookmarks preserve both destinations regardless of feed order", 
   assert.deepEqual(first.map(item => item[1]).sort(), ["foo", "foo-connector"])
   listings.reverse()
   assert.deepEqual(destinations(), first)
+})
+
+test("saved products survive conflicting listings arriving and leaving", () => {
+  const update = {
+    version: 1 as const, unavailable: [], notionInstall: false,
+    openai: [{ id: "atlas", pluginId: "Plugin_" + "a".repeat(32), name: "Atlas Finance", description: "Finance" }],
+  }
+  const before = publicCatalog([], { ...update, listings: [] })
+  const saved = before.find(item => item.name === "Atlas Finance")!.id
+  const listings = [{ id: "atlas", slug: "atlas-connector", tier: "partner" as const, name: "Atlas Maps", description: "Maps" }]
+  const after = publicCatalog([], { ...update, listings })
+  assert.equal(pluginSetup([saved], after)?.single?.name, "Atlas Finance")
+  assert.equal(pluginSetup([saved], publicCatalog([], { ...update, listings, openai: [] })), undefined)
 })
