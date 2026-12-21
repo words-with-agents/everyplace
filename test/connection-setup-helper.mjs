@@ -566,6 +566,7 @@ export async function fakeCodexMain(bin) {
   }
 
   if (command === "app-server") {
+    if (process.env.FAKE_CODEX_FAIL_START) throw new Error("PRIVATE")
     const statuses = fileJson(join(bin, "status.json"), {})
     const results = fileJson(join(bin, "results.json"), {})
     let thread

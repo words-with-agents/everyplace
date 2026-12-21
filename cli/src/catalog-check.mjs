@@ -32,7 +32,7 @@ const reads = {
 function githubBridge({ transport }, releases) {
   const { type, command, args } = transport
   return type === "stdio" && basename(command) === "node" && args?.[1] === "github"
-    && /^[a-z0-9_-]+\/package\/bin\/(everyplace|loadout)\.mjs$/i.test(relative(releases, args[0]))
+    && /^[a-z0-9_-]+\/package\/bin\/everyplace\.mjs$/i.test(relative(releases, args[0]))
     && args.includes("--login") && args.includes("--repo")
 }
 
@@ -82,7 +82,13 @@ async function inspect(env) {
     if (live && !sameEndpoint(live, url)) return { id, status: "unavailable" }
     return { id, status: await check(server, live, read, call) }
   }))
-  return waitForSet.size ? withCodexMcp(env, cwd, run, { waitForSet }) : run([])
+  if (!waitForSet.size) return run([])
+  try {
+    return await withCodexMcp(env, cwd, run, { waitForSet })
+  } catch {
+    // Keep configured bridges and distinguish missing or disabled servers from unreachable ones.
+    return run([])
+  }
 }
 
 export async function checkCatalog(data, env, log, json) {

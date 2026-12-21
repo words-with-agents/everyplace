@@ -93,8 +93,13 @@ args = ["/tmp/everyplace.mjs", "github", "--login", "PRIVATE", "--repo", "a/b"]
   const { results } = JSON.parse(result.stdout)
   assert.deepEqual(results.at(-1), { id: "github-local", status: "verified" })
   assert.ok(results.slice(0, -1).every((r: any) => r.status === "missing"))
-  assert.equal(box.toolCalls().length, 1)
   assert.doesNotMatch(result.stdout + result.stderr, /PRIVATE/)
+
+  const failed = await box.cli(cli, { env: { FAKE_CODEX_FAIL_START: "1" } })
+  assert.equal(failed.code, 1)
+  assert.deepEqual(JSON.parse(failed.stdout).results.at(-1), { id: "github-local", status: "unavailable" })
+  assert.doesNotMatch(failed.stdout + failed.stderr, /PRIVATE/)
+  assert.equal(box.toolCalls().length, 1)
 })
 
 test("failed discovery replaces a stale success without exposing Codex errors", async t => {
