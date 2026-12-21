@@ -190,14 +190,17 @@ const trends = computed(() => dailyTokens(rows.value ?? [], group.value, { ...op
 const colorOf = (key: string) => group.value === "computer" ? colors.value.get(key)
   : group.value === "provider" ? PROVIDERS[key as UsageProvider].color
     : (group.value === "type" ? typeColors : modelColors.value).get(key)
-const listed = computed(() => slices.value.map((s, i) => ({ ...s, color: slices.value.length > PARTS && i >= PARTS - 1 ? "var(--ui-text-dimmed)" : colorOf(s.key), trend: trends.value.get(s.key) ?? [] })))
+const charted = computed(() => slices.value.filter(s => trends.value.has(s.key) && (group.value !== "computer" || !machineId.value || s.key === machineId.value)))
+const combined = computed(() => new Set(charted.value.length > PARTS ? charted.value.slice(PARTS - 1).map(s => s.key) : []))
+const listed = computed(() => slices.value.map(s => ({ ...s, color: combined.value.has(s.key) ? "var(--ui-text-dimmed)" : colorOf(s.key), trend: trends.value.get(s.key) ?? [] })))
 const parts = computed(() => {
-  const shown = listed.value.filter(s => s.trend.length && (group.value !== "computer" || !machineId.value || s.key === machineId.value))
-  if (shown.length <= PARTS) return shown.map(({ key, label, color, trend }) => ({ key, label, color, tokens: trend }))
-  const rest = shown.slice(PARTS - 1)
+  const keys = new Set(charted.value.map(s => s.key))
+  const shown = listed.value.filter(s => keys.has(s.key)).map(({ key, label, color, trend }) => ({ key, label, color, tokens: trend }))
+  const rest = shown.filter(s => combined.value.has(s.key))
+  if (!rest.length) return shown
   return [
-    ...shown.slice(0, PARTS - 1).map(({ key, label, color, trend }) => ({ key, label, color, tokens: trend })),
-    { key: "rest", label: `${rest.length} more`, color: rest[0]!.color, tokens: merged.value.days.map((_, i) => rest.reduce((sum, s) => sum + s.trend[i]!, 0)) },
+    ...shown.filter(s => !combined.value.has(s.key)),
+    { key: "rest", label: `${rest.length} more`, color: rest[0]!.color, tokens: merged.value.days.map((_, i) => rest.reduce((sum, s) => sum + s.tokens[i]!, 0)) },
   ]
 })
 

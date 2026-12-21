@@ -29,23 +29,27 @@ function key(options) {
   return { ...options, defaultPrevented: false, preventDefault() { this.defaultPrevented = true } }
 }
 
-test("Usage range shortcuts use Control, not the macOS screenshot chords", async t => {
-  let onWindowKey
-  const view = mount(t, "everyplace/UsageView.vue", { workspace: { id: "work", machines: [] } }, {
+function mountUsage(t, props, { scope = vue.ref(""), rows = [{}], onKey = () => {} } = {}) {
+  return mount(t, "everyplace/UsageView.vue", props, {
     useEveryplaceSession: () => ({ data: vue.ref({ user: { views: [] } }) }),
-    useComputerScope: () => vue.ref(""),
+    useComputerScope: () => scope,
     useComputerColor: () => () => "",
     useComputerJobs: () => ({ reports: vue.ref([]) }),
     useClock: () => vue.ref(new Date()),
-    $fetch: async () => ({ rows: [{}] }),
+    $fetch: async () => ({ rows }),
     document: { querySelector: () => null },
     HTMLElement: class {},
   }, {
-    "@vueuse/core": { useEventListener: (_event, handler) => { onWindowKey = handler }, useLocalStorage: (_name, value) => vue.ref(value) },
+    "@vueuse/core": { useEventListener: (_event, handler) => onKey(handler), useLocalStorage: (_name, value) => vue.ref(value) },
     "../../../shared/usage-view": usageView,
     "../../../shared/usage-cost": usageCost,
     "../../utils/computer": computer,
   })
+}
+
+test("Usage range shortcuts use Control, not the macOS screenshot chords", async t => {
+  let onWindowKey
+  const view = mountUsage(t, { workspace: { id: "work", machines: [] } }, { onKey: handler => { onWindowKey = handler } })
   await vue.nextTick()
 
   for (const code of ["Digit3", "Digit4"]) {
@@ -63,6 +67,27 @@ test("Usage range shortcuts use Control, not the macOS screenshot chords", async
   const unrelated = key({ key: "t" })
   onWindowKey(unrelated)
   assert.equal(unrelated.defaultPrevented, false)
+})
+
+test("Usage only grays out the computers the chart combines", async t => {
+  const machines = Array.from({ length: 7 }, (_, i) => ({ id: `c${i}`, name: `Computer ${i}`, icon: null }))
+  const day = new Date().toISOString().slice(0, 10)
+  const rows = machines.map(({ id }, i) => ({
+    machineId: id, day, kind: "model", name: "claude-opus-5-6", server: "", source: "claude", calls: 1, errors: 0, timed: 0, durationMs: 0,
+    tokens: { input: 7 - i, output: 0, cacheRead: 0, cacheWrite: 0 },
+  }))
+  const scope = vue.ref("")
+  const view = mountUsage(t, { workspace: { id: "work", machines } }, { scope, rows })
+  await new Promise(setImmediate)
+  view.group = "computer"
+
+  assert.deepEqual(view.parts.map(part => part.label), ["Computer 0", "Computer 1", "Computer 2", "Computer 3", "Computer 4", "2 more"])
+  const gray = view.parts.at(-1).color
+  assert.deepEqual(view.listed.filter(row => row.color === gray).map(row => row.key), ["c5", "c6"])
+
+  scope.value = "c5"
+  assert.deepEqual(view.parts.map(part => part.label), ["Computer 5"])
+  assert.notEqual(view.parts[0].color, gray)
 })
 
 test("saving a profile updates the signed-in user without refetching the session", async t => {
