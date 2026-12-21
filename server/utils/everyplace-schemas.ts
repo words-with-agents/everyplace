@@ -68,7 +68,11 @@ export const AccountEdit = v.union([
 ])
 export const CuaSettings = v.strictObject({
   preference: v.picklist(["preferred", "available"]),
-  instructions: v.pipe(v.string(), v.maxLength(1000)),
+  instructions: v.optional(v.pipe(v.string(), v.maxLength(1000)), ""),
+})
+export const ComputerUseInput = v.strictObject({
+  ...MachineParams.entries,
+  cua: v.nullable(CuaSettings),
 })
 export const MachineBody = v.union([
   v.strictObject({ name: MachineName, icon: DeviceIcon }),

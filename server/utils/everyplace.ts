@@ -761,7 +761,8 @@ export async function updateMachine(db: Db, userId: string, workspaceId: string,
     changes = edit
   }
   const [updated] = await withHistory(db, () => db.update(everyplaceMachines).set(changes)
-    .where(and(eq(everyplaceMachines.id, machineId), eq(everyplaceMachines.workspaceId, workspaceId)))
+    .where(and(eq(everyplaceMachines.id, machineId), eq(everyplaceMachines.workspaceId, workspaceId),
+      "cua" in edit && edit.cua ? eq(everyplaceMachines.skillsOnly, false) : undefined))
     .returning({ id: everyplaceMachines.id }),
   { workspaceId, type: "machine.updated", data: { fields: Object.keys(edit) }, subject: `machine:${machineId}`, machineId, label: "name" in edit ? edit.name : undefined }, by)
   if (!updated) throw new HTTPError({ status: 404, message: "No computer with that id." })

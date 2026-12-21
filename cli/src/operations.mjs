@@ -296,8 +296,6 @@ export const reportTool = served(report)
 export function operationsServer(app) {
   return {
     operations: createMcpServer(registry, { context: () => ({ app }) }),
-    instructions: app.grants.has("report-limitations")
-      ? `${reportingInstructions} Report text stays on this computer. Only opted-in counts and approved tool names sync.`
-      : undefined,
+    instructions: app.grants.has("report-limitations") ? reportingInstructions : undefined,
   }
 }

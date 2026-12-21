@@ -339,6 +339,18 @@ On the Everyplace OAuth connector, read the same summary with `get_doctor`. Requ
 
 To edit, read `everyplace.item` first. Pass `{ "id": "<workspace-id>", "item": { ... } }` as the input to `everyplace.save`, preserving the item's id, source and version. The CLI accepts `--input @file.json`. If another edit wins, read the current version and review the difference before retrying.
 
+## Choose a computer for desktop tasks
+
+In **Computers**, choose a computer with full sync. Mark it as preferred or available and optionally add up to 1,000 characters of instructions. This setting is independent of the primary computer. It grants no access and installs no software.
+
+Use the profile and computer IDs from `everyplace.show` to replace the setting. Omitting `instructions` clears the text. Use `--cua null` to disable computer use.
+
+```sh
+pnpm vitehub everyplace set-computer-use ws_example mc_example --cua '{"preference":"preferred","instructions":"Use the remote-browser skill with the work profile."}' --url https://everyplace.dev
+```
+
+With **Read and publish** access, the Everyplace OAuth connector offers `set_computer_use` with `id`, `machineId` and `cua`. In ViteHub MCP use `everyplace.set-computer-use`. The local gateway only reads preferences. When computer use is configured, the MCP startup message suggests calling `list_computers` for desktop apps and signed-in browsing. That tool returns the per-computer instructions. Keep secrets out of them.
+
 ## Choose the primary computer
 
 In **Computers**, select a computer and open **Settings**. Use **Edit name & icon** to change how it appears in this profile. Its system name stays the same.

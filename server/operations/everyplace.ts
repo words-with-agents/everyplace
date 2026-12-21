@@ -6,7 +6,7 @@ import { fallbackReport } from "../../shared/teleproxy.ts"
 import { doctorReport } from "../../shared/doctor.ts"
 import { connectionCatalog, searchCatalog } from "../../app/utils/connection-catalog.ts"
 import { deleteItem, getDoctorWorkspace, getItem, getWorkspaceSummary, listConnections, listWorkspaces, removeMachine, requestDoctor, saveItem, setDiscovery, setPrimary, updateMachine } from "../utils/everyplace.ts"
-import { ActionLogQuery, Contribution, DiscoveryBody, FeedbackBody, ItemBody, ItemParams, LimitationQuery, MachineParams, PrimaryBody, SyncScope, UsageQuery, WorkspaceParams } from "../utils/everyplace-schemas.ts"
+import { ActionLogQuery, ComputerUseInput, Contribution, DiscoveryBody, FeedbackBody, ItemBody, ItemParams, LimitationQuery, MachineParams, PrimaryBody, SyncScope, UsageQuery, WorkspaceParams } from "../utils/everyplace-schemas.ts"
 import { OrganizationBody } from "../utils/organization-actions.ts"
 import { createOrganization } from "../utils/organizations.ts"
 import { workspaceActions } from "../utils/actions.ts"
@@ -169,6 +169,16 @@ export default [
       return deleteItem(db, user.id, id, itemId, by)
     },
     report: (_, { itemId }) => `Removed the entry ${itemId}.`,
+  }),
+  defineOperation({
+    name: "everyplace.set-computer-use", section, mcp, kind: "destructive",
+    description: "Replace a full computer's preference and optional instructions. Use ids from everyplace.show. Pass cua as null to disable. This grants no access.",
+    input: ComputerUseInput, cli: { positional: ["id", "machineId"] },
+    async run({ id, machineId, cua }, { app }) {
+      const { db, user, by } = await session(app)
+      return updateMachine(db, user.id, id, machineId, { cua }, false, by)
+    },
+    report: (_, { machineId, cua }) => `Set computer use to ${cua?.preference ?? "disabled"} for ${machineId}.`,
   }),
   defineOperation({
     name: "everyplace.sync-scope", section, mcp, kind: "destructive",

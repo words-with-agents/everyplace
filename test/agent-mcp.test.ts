@@ -66,7 +66,7 @@ test("MCP lists every tool and still validates rules JSON Schema cannot express"
   const connections = byName.list_connections
   assert.deepEqual(Object.keys(byName).sort(), [
     "create_skill", "get_actions", "get_agent_settings", "get_doctor", "get_my_limitations", "get_skill", "get_skill_proposal_base", "get_tool_friction", "get_usage", "get_workflows", "list_computers", "list_connections",
-    "list_history", "list_workspaces", "propose_skill", "report_limitation", "run_doctor", "search_skills", "set_agent_setting", "set_computer_icon", "set_workspace_logo", "update_instruction", "update_skill",
+    "list_history", "list_workspaces", "propose_skill", "report_limitation", "run_doctor", "search_skills", "set_agent_setting", "set_computer_icon", "set_computer_use", "set_workspace_logo", "update_instruction", "update_skill",
   ])
   assert.ok(byName.get_usage.inputSchema.properties.day)
   assert.ok(byName.propose_skill.inputSchema.properties.files)
@@ -332,6 +332,36 @@ test("list_computers shows each computer's setup only to agents with access", as
   await updateMachine(db, "owner", id, older.id, { cua: null })
   assert.doesNotMatch(await instructions(), /list_computers/)
   assert.ok(!("cua" in JSON.parse((await call()).content[0].text)[1]))
+})
+
+test("computer use edits require profile publish access and keep per-computer text out of startup instructions", async () => {
+  const db = testDb()
+  const { id } = await createWorkspace(db, "owner", "First")
+  const other = await createWorkspace(db, "owner", "Second")
+  const { machineId } = await pairComputer(db, "owner", id, "Laptop")
+  const limited = await pairComputer(db, "owner", id, "Limited", true)
+  const rpc = client(db)
+  const set = (cua: unknown, override = {}) => rpc("tools/call", { name: "set_computer_use", arguments: { id, machineId, cua, ...override } })
+  const read = async () => JSON.parse((await rpc("tools/call", { name: "list_computers", arguments: { id } })).content[0].text)[0].cua
+  const cua = { preference: "preferred", instructions: "x".repeat(1000) }
+  await setAgentAccess(db, "owner", other.id, "publish")
+  await setAgentAccess(db, "owner", id, "read")
+  assert.equal((await set(cua)).isError, true)
+  assert.equal((await set(cua, { id: other.id })).isError, true)
+  await setAgentAccess(db, "owner", id, "publish")
+  await setAgentUsageAccess(db, "owner", id, true)
+  assert.equal((await set(cua, { machineId: limited.machineId })).isError, true)
+  assert.equal((await set({ ...cua, instructions: cua.instructions + "!" })).isError, true)
+  assert.equal((await set(cua)).isError, false)
+  assert.deepEqual(await read(), cua)
+  const { instructions } = await rpc("initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "test", version: "1" } })
+  assert.ok(instructions.length <= 235)
+  assert.match(instructions, /list_computers.*report_limitation.*continue\.$/)
+  assert.doesNotMatch(instructions, /xxx/)
+  assert.equal((await set({ preference: "available" })).isError, false)
+  assert.deepEqual(await read(), { preference: "available", instructions: "" })
+  assert.equal((await set(null)).isError, false)
+  assert.equal(await read(), undefined)
 })
 
 test("list_history shows a profile's changes only to agents with access, with the agent as actor", async () => {
@@ -765,7 +795,7 @@ test("limitation reports are private writes and revoking either grant blocks the
   assert.equal(await listed(), undefined)
   assert.doesNotMatch(await instructions(), /report_limitation/)
   await setAgentUsageAccess(db, "owner", id, true)
-  assert.match(await instructions(), /report_limitation.*once per problem.*workaround.*secrets.*continue/i)
+  assert.match(await instructions(), /report_limitation.*once per MCP issue.*workaround.*secrets.*continue/i)
   const tool = await listed()
   assert.deepEqual(JSON.parse((await call("list_workspaces")).content[0].text), [{ id, name: "First", access: "publish" }])
   assert.equal(tool.annotations.readOnlyHint, false)
