@@ -96,6 +96,8 @@ export const everyplaceMachines = sqliteTable(
     conflict: integer("conflict", { mode: "boolean" }).notNull().default(false),
     diskFree: integer("disk_free"),
     memoryFree: integer("memory_free"),
+    /** One reading per computer, overwritten on each sync. The computer keeps the hours behind the peaks of its last day. */
+    load: text("load", { mode: "json" }).$type<{ cpu: number | null; cpuPeak: number | null; memoryFreeLow: number | null }>(),
     doctor: text("doctor", { mode: "json" }).$type<{
       id: string
       requestedAt: number

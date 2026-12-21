@@ -5,5 +5,6 @@
   "20261220100000_history": "0003_history.sql",
   "20261220100001_share_sessions": "0004_share_sessions.sql",
   "20261220110000_drop_old_token_stores": "0005_drop_old_token_stores.sql",
-  "20261221151533_computer_use": "0006_computer_use.sql"
+  "20261221151533_computer_use": "0006_computer_use.sql",
+  "20261221222614_computer_load": "0007_computer_load.sql"
 }
