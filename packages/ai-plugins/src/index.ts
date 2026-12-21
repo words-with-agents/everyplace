@@ -5,6 +5,8 @@ export interface Plugin {
   mcp?: string
   chatgpt?: string
   claude?: string
+  registry?: string
+  repository?: string
 }
 
 // Store listings are reviewed separately. A catalog ID need not be a store slug.
@@ -32,13 +34,6 @@ export const plugins: readonly Plugin[] = [
   { id: "mobbin", name: "Mobbin", description: "Find interface design examples", mcp: "https://api.mobbin.com/mcp" },
 ]
 
-// Some store connectors can be checked without offering them for automatic import.
-export const verificationServers = new Map([
-  ...plugins.flatMap(plugin => plugin.mcp ? [[plugin.id, plugin.mcp] as const] : []),
-  ["gmail", "https://gmailmcp.googleapis.com/mcp/v1"],
-  ["slack", "https://mcp.slack.com/mcp"],
-])
-
 export const chatUrls = { Claude: "https://claude.ai/new", ChatGPT: "https://chatgpt.com/" }
 
 export function claudeConnector(name: string, url: string) {
@@ -52,9 +47,27 @@ export function getPlugin(id: string) {
   return byId.get(id)
 }
 
+export const openaiPluginId = /^(?:plugin_(?:asdk_app|connector(?:_1p)?)|Plugin|plugins)_[a-f0-9]{32}$/
+export const githubRepository = /^[a-zA-Z0-9-]+\/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$/
+export const registryName = /^[a-z0-9-]+(?:\.[a-z0-9-]+)+\/[a-zA-Z0-9_-]+$/
+
+interface Listing {
+  id: string
+  rank?: number
+  name?: string
+  description: string
+}
+
 export interface CatalogUpdate {
   version: 1
-  listings: { id: string; slug: string; name?: string; description: string }[]
+  listings: (Listing & { slug: string; tier?: "partner" | "anthropic" })[]
+  openai?: (Listing & { pluginId: string })[]
+  checks?: {
+    id: string
+    step?: "OAuth discovery" | "tools/list" | "tools/call resolve-library-id" | "tools/call search_docs_chunks"
+    registry?: string
+    github?: { repo: string; stars: number; pushedAt: string }
+  }[]
   unavailable: string[]
   notionInstall: boolean
 }
@@ -69,18 +82,32 @@ export function publicCatalog(apps: readonly { id: string; name: string }[], upd
   if (!update) return plugins
   const listings = new Map(update.listings.filter(({ id, slug }) =>
     /^[a-z0-9-]+$/.test(id) && (slug === id || slug === id + "-connector")).map(item => [item.id, item]))
-  const catalog: Plugin[] = plugins.map(plugin => ({
-    ...plugin,
-    claude: listings.get(plugin.id)?.slug,
-    mcp: update.unavailable.includes(plugin.id) ? undefined : plugin.mcp,
-    chatgpt: plugin.id === "notion" && !update.notionInstall ? undefined : plugin.chatgpt,
-  }))
+  const openai = new Map(update.openai?.filter(({ id, pluginId }) =>
+    /^[a-z0-9-]+$/.test(id) && openaiPluginId.test(pluginId)).map(item => [item.id, item]))
+  const checks = new Map(update.checks?.map(item => [item.id, item]))
   const names = new Map(apps.map(app => [app.id, app.name]))
-  for (const { id, slug, name, description } of listings.values()) {
-    const title = names.get(id) ?? brandName(id, name)
-    if (title && !getPlugin(id)) catalog.push({ id, name: title, description, claude: slug })
+  const catalog = [...plugins]
+  for (const id of new Set([...listings.keys(), ...openai.keys()])) {
+    const item = listings.get(id) ?? openai.get(id)
+    if (!item || getPlugin(id)) continue
+    const name = names.get(id) ?? brandName(id, item.name)
+    if (name) catalog.push({ id, name, description: item.description })
   }
-  return catalog
+  // Only the first page of OpenAI has a known position. Sitemap order is arbitrary.
+  const rank = (id: string) => Math.min(listings.get(id)?.rank ?? Infinity, openai.get(id)?.rank ?? Infinity)
+  catalog.sort((a, b) => rank(a.id) - rank(b.id) || a.name.localeCompare(b.name, "en"))
+  return catalog.map(plugin => {
+    const { id } = plugin
+    const check = checks.get(id)
+    return {
+      ...plugin,
+      claude: listings.get(id)?.slug,
+      mcp: update.unavailable.includes(id) ? undefined : plugin.mcp,
+      chatgpt: openai.get(id)?.pluginId ?? (update.notionInstall ? plugin.chatgpt : undefined),
+      registry: check?.registry,
+      repository: check?.github?.repo,
+    }
+  })
 }
 
 // Only public catalog data may go into a chat URL, even when IDs come from local storage.
@@ -94,10 +121,21 @@ export function pluginSetup(ids: readonly string[], catalog = plugins) {
   const chatgpt = single?.chatgpt
     ? `https://chatgpt.com/plugins/${single.chatgpt}?` + new URLSearchParams({ install: "", prompt })
     : chatUrls.ChatGPT + "?" + query
+  const sources: Record<string, string> = {}
+  if (single?.claude) sources.Claude = "https://claude.com/marketplace/plugins/" + single.claude
+  if (single?.chatgpt && openaiPluginId.test(single.chatgpt)) sources.OpenAI = "https://openai.com/business/plugins/" + single.id + "/"
+  if (single?.registry && registryName.test(single.registry)) {
+    sources["MCP Registry"] = "https://registry.modelcontextprotocol.io/v0.1/servers/" + encodeURIComponent(single.registry) + "/versions/latest"
+  }
+  if (single?.repository && githubRepository.test(single.repository)) sources.GitHub = "https://github.com/" + single.repository
+  // A repository linked from the registry is not an independent identity check.
+  const directories = [sources.Claude, sources.OpenAI, sources["MCP Registry"]].filter(Boolean).length
+  const trust: "corroborated" | "listed" | "catalog" = directories > 1 ? "corroborated" : directories === 1 ? "listed" : "catalog"
   return {
     single,
+    trust: single ? trust : undefined,
+    sources,
     prompt,
     links: { ChatGPT: chatgpt, Claude: chatUrls.Claude + "?" + query },
-    claudeDirectory: single?.claude ? "https://claude.com/marketplace/plugins/" + single.claude : undefined,
   }
 }

@@ -73,7 +73,6 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
   everyplace triage [--json | --guide]                         check local migration settings or read the guide
   everyplace migrate [--json] [--skill <name>... | --all] [--out <file>] list local skills and MCP servers, bundle ready skills
   everyplace connections check [--probe] [--json]              compare synced connections with the current Codex home
-  everyplace connections check --catalog [--json]             verify authenticated catalog reads on this computer
   everyplace connections add <name> [--as <key>] [--client-id <id> [--client-secret-file <file>] | --client-from <key>]
                                                                register a saved connection in this Codex home, secret asked privately
   everyplace connections login <key> [--access metadata|read] [--write <tool>]... [--scopes <a,b>]
@@ -618,7 +617,6 @@ export async function main(argv, { env = process.env, log = console.log, input =
       out: { type: "string" },
       json: { type: "boolean" },
       probe: { type: "boolean" },
-      catalog: { type: "boolean" },
       "with-sidecars": { type: "boolean" },
       "refresh-sidecars": { type: "boolean" },
       "private-from": { type: "string" },
@@ -911,12 +909,8 @@ export async function main(argv, { env = process.env, log = console.log, input =
   }
 
   if (command === "connections") {
-    if (arg !== "check" || positionals.length !== 2 || Object.keys(values).some(key => !["json", "probe", "catalog"].includes(key)) || (values.catalog && values.probe)) {
-      throw new Error("Run everyplace connections check [--probe | --catalog] [--json].")
-    }
-    if (values.catalog) {
-      const { checkCatalog } = await import("./catalog-check.mjs")
-      return checkCatalog(where.data, env, log, values.json)
+    if (arg !== "check" || positionals.length !== 2 || Object.keys(values).some(key => !["json", "probe"].includes(key))) {
+      throw new Error("Run everyplace connections check [--probe] [--json].")
     }
     const { checkConnections } = await import("./connections.mjs")
     return checkConnections(where.store, env, log, values.json, values.probe)
