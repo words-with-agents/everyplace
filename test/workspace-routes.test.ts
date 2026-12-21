@@ -28,7 +28,7 @@ test("dashboard links and Teleproxy endpoints follow the same account grants", (
     const views = dashboardRole("me", users).statements.dashboard
     assert.equal(canUseTeleproxy("me", users), false)
     assert.equal(workspaceView("/teleproxy", views), "home")
-    for (const view of ["plugins", "guide", "skills", "add-skill", "connections", "models", "instructions", "computers", "usage", "history"] as const)
+    for (const view of ["workflows", "plugins", "guide", "skills", "add-skill", "connections", "models", "instructions", "computers", "usage", "history"] as const)
       assert.equal(workspaceView(viewPath(view), views), view)
   }
   const users = "other, me "

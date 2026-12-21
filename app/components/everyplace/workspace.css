@@ -290,3 +290,4 @@
 .everyplace-rail .vh-primitive-rail__group + .vh-primitive-rail__group::before { display: none; }
 .everyplace-rail .vh-primitive-rail__header .vh-primitive-rail__item { flex: 1; min-width: 0; }
 .everyplace-rail .vh-primitive-rail__footer [aria-current] { color: var(--accent-ink); }
+.everyplace-rail:not(.rail-pinned, [data-expanded]) .rail-shortcut { display: none; }

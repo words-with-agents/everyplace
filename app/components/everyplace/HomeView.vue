@@ -8,19 +8,22 @@ import ComputerDevice from "./ComputerDevice.vue"
 import HomeCards from "./HomeCards.vue"
 import SyncButton from "./SyncButton.vue"
 import QuotaTimeline from "./QuotaTimeline.vue"
-// Home answers two questions: is every computer current, and what's left to set up in this profile.
+import PageHeader from "./PageHeader.vue"
+import WorkflowsView from "./WorkflowsView.vue"
+import type { Workflow } from "../../utils/workflows"
+import { providers, weeklyQuota } from "../../utils/quota-window"
+import { remainingTime } from "../../../shared/teleproxy"
 import type { View, WorkspaceDetail } from "../../../shared/workspace"
 
 const ExecutorImport = defineAsyncComponent(() => import("./ExecutorImport.vue"))
 
 const props = defineProps<{ workspace: WorkspaceDetail; views: readonly View[] }>()
-const emit = defineEmits<{ go: [view: View]; computer: [id: string]; actions: []; sessions: []; account: [id?: string]; refresh: [] }>()
+const emit = defineEmits<{ start: [entry: Workflow]; go: [view: View]; computer: [id: string]; actions: []; sessions: []; account: [id?: string]; refresh: [] }>()
 
 if (import.meta.server) prioritizeText(injectHead())
 
 const setup = ref<InstanceType<typeof ChatSetup>>()
 const now = useClock(15_000)
-// Home always lists every computer. Opening one, or its Doctor, sets the computer filter for the other pages.
 const scope = useComputerScope()
 function openDoctor(id: string) {
   scope.value = id
@@ -29,6 +32,9 @@ function openDoctor(id: string) {
 const teleproxy = props.views.includes("teleproxy")
 const { data, refresh } = useLazyFetch(`/api/workspaces/${props.workspace.id}/teleproxy` as const, { server: false, immediate: teleproxy })
 const accounts = computed(() => data.value?.report?.machineId === props.workspace.primaryMachineId ? data.value?.report?.accounts ?? [] : [])
+const historyOpen = ref(false)
+const activityOpen = ref(false)
+const groups = computed(() => Object.groupBy(accounts.value.map(a => weeklyQuota(a, now.value.getTime())), row => row.a.provider))
 watch(now, () => { if (teleproxy && !document.hidden) void refresh({ dedupe: "defer" }) })
 function activityPage(page: "sessions" | "actions") {
   scope.value = ""
@@ -74,27 +80,38 @@ const computers = computed(() => machines.value.map(machine => {
 
 <template>
   <div class="flex flex-col gap-8">
-    <h1 class="sr-only">{{ workspace.name }}</h1>
-    <HomeCards v-if="machines.length" :computers="computers" :accounts="accounts" :teleproxy="teleproxy" :now="now.getTime()"
-      @sessions="activityPage('sessions')" @actions="activityPage('actions')" @account="emit('account', $event)" />
-
-    <section v-show="pending.length" class="flex flex-col gap-2">
-      <h2 class="text-lg font-semibold">Getting started</h2>
-      <ul>
-        <li v-for="step in pending" :key="step.title">
-          <button type="button" class="everyplace-row gap-3 py-3 font-medium text-action" @click="emit('go', step.view)">
-            <span class="flex-1">{{ step.title }}</span>
-            <UiIcon name="i-lucide-arrow-right" class="text-dimmed" />
-          </button>
-        </li>
-      </ul>
-      <div v-if="importerMounted" v-show="!count('connection')" class="border-t border-default pt-4">
-        <ExecutorImport :workspace="workspace" @refresh="emit('refresh')" />
+    <PageHeader title="Home" />
+    <section v-if="accounts.length" class="space-y-4 border-b border-default pb-7">
+      <div class="flex items-center justify-between">
+        <h2 class="text-lg font-semibold">Weekly quota</h2>
+        <UiButton v-if="accounts.length > 1" variant="ghost" size="sm" label="All accounts" @click="emit('account')" />
       </div>
+      <div class="grid gap-6 xl:grid-cols-2 xl:gap-12">
+        <div v-for="(rows, provider) in groups" :key="provider" class="min-w-0">
+          <h3 class="mb-2 flex items-center gap-2 text-sm font-medium">
+            <UiIcon :name="providers[provider][1]" class="size-5" />{{ providers[provider][0] }}
+          </h3>
+          <button v-for="{ a, limit, message } in rows" :key="a.id" type="button" class="grid min-h-11 w-full items-center gap-2 text-left text-sm tabular-nums"
+            :class="accounts.length === 1 ? 'max-w-xl grid-cols-[1fr_auto]' : 'grid-cols-[minmax(0,1fr)_auto] sm:grid-cols-[6rem_1fr_auto_8rem]'"
+            @click="emit('account', a.id)">
+            <span v-if="accounts.length > 1" class="truncate">{{ a.name }}</span>
+            <span v-if="limit" class="col-span-full row-start-2 h-2 overflow-hidden rounded-full bg-accented" :class="accounts.length > 1 && 'sm:col-span-1 sm:row-start-auto'">
+              <span class="block h-full rounded-full" :style="{ width: limit.left + '%', background: provider === 'claude' ? '#dc8d51' : '#ac82c4' }" />
+            </span>
+            <span class="font-medium" :class="[accounts.length === 1 && 'text-2xl', !limit && 'col-end-[-1] text-right']">{{ message }}</span>
+            <span v-if="limit?.renews" class="text-right text-xs text-muted" :class="accounts.length > 1 && 'max-sm:col-span-full'">Resets in {{ remainingTime(limit.renews, now.getTime()) }}</span>
+          </button>
+        </div>
+      </div>
+      <details v-if="accounts.length > 1" @toggle="historyOpen = ($event.target as HTMLDetailsElement).open">
+        <summary class="cursor-pointer text-sm font-medium text-muted">Quota history</summary>
+        <QuotaTimeline v-if="historyOpen" compact class="mt-4" :accounts="accounts" :now="now.getTime()" :primary="workspace.primaryMachineId" @select="emit('account', $event)" />
+      </details>
     </section>
 
-    <div class="flex min-w-0 flex-col gap-9">
-      <section v-if="machines.length" class="flex min-w-0 flex-col gap-2">
+    <div class="grid min-w-0 gap-9" :class="machines.length > 1 && 'xl:grid-cols-2'">
+      <WorkflowsView v-if="views.includes('workflows')" :workspace="workspace" compact @all="emit('go', 'workflows')" @start="emit('start', $event)" />
+      <section v-if="machines.length > 1" class="flex min-w-0 flex-col gap-2">
         <div class="flex min-h-8 items-center gap-2">
           <h2 class="text-lg font-semibold">Computers</h2>
           <UiButton class="-mr-3 rounded-full" variant="ghost" size="sm" icon="i-lucide-settings" aria-label="Manage computers" @click="emit('go', 'computers')" />
@@ -133,12 +150,29 @@ const computers = computed(() => machines.value.map(machine => {
           </tbody>
         </table>
       </section>
+    </div>
+    <details v-if="machines.length" @toggle="activityOpen = ($event.target as HTMLDetailsElement).open">
+      <summary class="cursor-pointer text-sm font-medium text-muted">Activity</summary>
+      <HomeCards v-if="activityOpen" class="mt-4" :computers="computers" :accounts="accounts" :teleproxy="teleproxy" :now="now.getTime()"
+        @sessions="activityPage('sessions')" @actions="activityPage('actions')" @account="emit('account', $event)" />
+    </details>
+    <details v-show="pending.length" class="text-sm">
+      <summary class="cursor-pointer font-medium">Getting started</summary>
+      <ul>
+        <li v-for="step in pending" :key="step.title">
+          <button type="button" class="everyplace-row gap-3 py-3 font-medium text-action" @click="emit('go', step.view)">
+            <span class="flex-1">{{ step.title }}</span>
+            <UiIcon name="i-lucide-arrow-right" class="text-dimmed" />
+          </button>
+        </li>
+      </ul>
+      <div v-if="importerMounted" v-show="!count('connection')" class="border-t border-default pt-4">
+        <ExecutorImport :workspace="workspace" @refresh="emit('refresh')" />
+      </div>
+    </details>
 
-      <section v-if="accounts.length" class="space-y-5">
-        <h2 class="flex items-center gap-2 text-lg font-semibold">Quota left <UiButton variant="ghost" size="sm" icon="i-lucide-settings" aria-label="Manage accounts" @click="emit('account')" /></h2>
-        <QuotaTimeline compact :accounts="accounts" :now="now.getTime()" :primary="workspace.primaryMachineId" @select="emit('account', $event)" />
-      </section>
-      <details :open="!machines.length" class="text-sm">
+    <div>
+      <details class="text-sm">
         <summary class="cursor-pointer font-medium">Use your plugins</summary>
         <div class="flex min-h-8 items-center justify-between gap-2">
           <a href="/docs" class="text-sm text-muted underline underline-offset-4">How sync works</a>

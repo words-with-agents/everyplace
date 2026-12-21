@@ -3,6 +3,7 @@ import type { Item, WorkspaceDetail } from "../../../shared/workspace"
 import { skillSlug } from "../../../shared/skill-import"
 import { SKILL_NAME } from "../../../shared/item-rules"
 import { examples, instructions, newDraft } from "~/utils/guided-skill"
+import { workflowBody, type Workflow } from "~/utils/workflows"
 import type { CatalogApp } from "~/utils/connection-catalog"
 import { availableConnectionApps, type ConnectionInventoryApp } from "~/utils/connection-migration"
 import AppChoices from "./AppChoices.vue"
@@ -11,6 +12,7 @@ import ConnectionEditor, { type ConnectionRequest } from "./ConnectionEditor.vue
 const props = defineProps<{
   workspace: WorkspaceDetail
   welcome: boolean
+  workflow?: Workflow
   catalog?: CatalogApp[]
   catalogStatus: string
   inventory: ConnectionInventoryApp[]
@@ -18,11 +20,17 @@ const props = defineProps<{
 const emit = defineEmits<{ exit: []; pair: []; loadCatalog: []; refresh: []; created: [id: string] }>()
 const step = ref<"welcome" | "choose" | "edit" | "review">(props.welcome ? "welcome" : "choose")
 const drafts = reactive(examples.map(newDraft))
+if (props.workflow) {
+  const { inputs, outputs, ...fields } = props.workflow.draft
+  drafts[0] = { ...fields, inputs: [...inputs], outputs: [...outputs], row: 4 }
+  step.value = "edit"
+  if (props.catalogStatus === "idle") emit("loadCatalog")
+}
 const index = ref(0)
 const draft = computed(() => drafts[index.value]!)
 const preview = computed(() => instructions(draft.value))
 const slug = computed(() => skillSlug(draft.value.title))
-const duplicate = computed(() => props.workspace.items.some(item => item.kind === "skill" && item.name === slug.value))
+const duplicate = computed(() => props.workspace.items.some(item => item.kind === "skill" && item.name === slug.value && item.id !== props.workflow?.item?.id))
 const saving = ref(false)
 const toast = useToast()
 const request = shallowRef<ConnectionRequest>()
@@ -46,7 +54,11 @@ const inputs = computed(() => [
 const outputs = computed(() => prioritize(["linear", "todoist", "gmail", "notion", "slack", "google-sheets"]))
 const required = computed(() => {
   const all = [...draft.value.inputs, ...draft.value.outputs]
-  return [...new Map(all.filter(a => !a.id.startsWith(":")).map(a => [a.id, a])).values()]
+  const unique = new Map(all.filter(a => !a.id.startsWith(":")).map(a => [a.id, a]))
+  return [...unique.values()].map(app => {
+    const catalog = props.catalog?.find(entry => entry.id === app.id)
+    return catalog ? { ...catalog, name: app.name } : app
+  })
 })
 const needsSetup = computed(() => availableConnectionApps(required.value, saved.value, []))
 function custom(field: typeof side.value) {
@@ -72,6 +84,7 @@ function choose(i: number) {
 }
 function back() {
   if (step.value === "review") step.value = "edit"
+  else if (props.workflow) emit("exit")
   else if (step.value === "edit") step.value = "choose"
   else if (step.value === "choose" && props.welcome) step.value = "welcome"
   else emit("exit")
@@ -80,17 +93,17 @@ async function save() {
   if (saving.value || duplicate.value || !SKILL_NAME.test(slug.value) || !draft.value.text.trim()) return
   saving.value = true
   try {
-    const { stringify } = await import("yaml")
     const name = slug.value
-    const title = draft.value.title.trim()
-    const body = ["---", stringify({ name, description: title }).trimEnd(), "---", "", "# " + title, "", preview.value, ""].join("\n")
+    const body = workflowBody(draft.value)
     const item = await $fetch<Item>(`/api/workspaces/${props.workspace.id}/items`, {
-      method: "POST", body: { kind: "skill", name, body, source: "" },
+      method: "POST", body: { ...props.workflow?.item, kind: "skill", name, body, source: "" },
     })
     emit("refresh")
     emit("created", item.id)
-  } catch {
-    toast.add({ title: "Couldn’t save this skill", description: "Check the name and try again.", color: "error" })
+  } catch (error) {
+    const conflict = (error as { statusCode?: number }).statusCode === 409
+    toast.add({ title: props.workflow ? "Couldn’t save this workflow" : "Couldn’t save this skill",
+      description: conflict ? "Reopen the latest version before editing." : "Check the name and try again.", color: "error" })
   } finally {
     saving.value = false
   }
@@ -169,7 +182,7 @@ async function save() {
         <p class="whitespace-pre-wrap wrap-anywhere">{{ preview }}</p>
       </div>
       <p class="text-sm text-muted">Saving syncs these instructions to your paired computers. It won’t run this task or grant app access.</p>
-      <UiButton class="self-end" label="Save skill" :loading="saving" :disabled="duplicate" @click="save" />
+      <UiButton class="self-end" :label="workflow?.item ? 'Save changes' : workflow ? 'Save workflow' : 'Save skill'" :loading="saving" :disabled="duplicate" @click="save" />
     </template>
     <ConnectionEditor :workspace="workspace" :inventory="inventory" :request="request" @refresh="emit('refresh')" @saved="added" />
   </section>

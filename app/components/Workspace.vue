@@ -23,6 +23,8 @@ import type ComputersViewType from "./everyplace/ComputersView.vue"
 import type ConnectionsViewType from "./everyplace/ConnectionsView.vue"
 import type ItemsViewType from "./everyplace/ItemsView.vue"
 import type SkillsViewType from "./everyplace/SkillsView.vue"
+import type { Workflow } from "../utils/workflows"
+import WorkflowsView from "./everyplace/WorkflowsView.vue"
 import HomeView from "./everyplace/HomeView.vue"
 
 const WorkspaceSettings = defineAsyncComponent(() => import("./everyplace/WorkspaceSettings.vue"))
@@ -140,15 +142,24 @@ watch([view, workspaceId, () => organization.value?.slug, section], () => main.v
 const computers = computed(() => view.value === "computers" && !!workspace.value && !error.value)
 const desktop = useMediaQuery(() => computers.value ? "(min-width: 661px)" : "(min-width: 64rem)", { ssrWidth: 1280 })
 const guided = ref(false)
+const workflow = shallowRef<Workflow>()
 const skipped = new Set<string>()
 watch([view, () => workspace.value?.id], ([page, id]) => {
+  workflow.value = undefined
   const profile = workspace.value
   guided.value = !!id && !!profile && props.user.views.includes("connections") && (
     page === "add-skill" || (page === "home" && !skipped.has(id) && !profile.items.length && !profile.machines.length
       && props.user.views.includes("add-skill") && props.user.views.includes("computers"))
   )
 }, { immediate: true })
+function startWorkflow(entry: Workflow) {
+  return visit("workflows", () => {
+    workflow.value = entry
+    main.value?.scrollTo(0, 0)
+  })
+}
 function exitGuide() {
+  workflow.value = undefined
   if (workspace.value && view.value === "home") skipped.add(workspace.value.id)
   guided.value = false
 }
@@ -162,6 +173,7 @@ function href(next: View) {
 
 function go(next: View, targetWorkspace?: string) {
   sidebarOpen.value = false
+  if (next === "workflows") workflow.value = undefined
   return navigateWorkspace(router, window, next, workspaceId.value, targetWorkspace)
 }
 
@@ -245,17 +257,35 @@ const library = computed(() => [
   { view: "connections" as const, label: "Connections", icon: "i-mingcute-plugin-2-line", count: rows.value.length },
   { view: "instructions" as const, label: "Instructions", icon: "i-mingcute-document-line", count: count("instruction") },
 ].filter(permitted))
-const plugins = { view: "plugins", label: "Plugins", icon: "i-mingcute-plugin-2-line", count: 0 } as const
-const automation = computed(() => [
-  { view: "models" as const, label: "Models", icon: "i-lucide-boxes", count: workspace.value?.modelRules?.length ?? 0 },
-  { view: "teleproxy" as const, label: "Teleproxy", icon: "i-lucide-route", count: 0 },
-  { view: "tasks" as const, label: "Tasks", icon: "i-lucide-calendar-clock", count: 0 },
-].filter(permitted))
 const sections = computed(() => ([
   { view: "home", label: "Home", icon: "i-mingcute-home-3-line", count: 0 },
-  { view: "computers", label: "Computers", icon: "i-mingcute-computer-line", count: workspace.value?.machines.length ?? 0 },
+  { view: "workflows", label: "Workflows", icon: "i-lucide-workflow", count: 0 },
+  { view: "plugins", label: "Plugins", icon: "i-mingcute-plugin-2-line", count: 0 },
 ] as const).filter(permitted))
-const privateGroups = computed(() => organization.value ? [] : [sections.value, [plugins].filter(permitted), automation.value])
+const tools = computed(() => ([
+  { view: "computers", label: "Computers", icon: "i-mingcute-computer-line", count: workspace.value?.machines.length ?? 0 },
+  { view: "models", label: "Models", icon: "i-lucide-boxes", count: workspace.value?.modelRules?.length ?? 0 },
+  { view: "teleproxy", label: "Teleproxy", icon: "i-lucide-route", count: 0 },
+  { view: "tasks", label: "Tasks", icon: "i-lucide-calendar-clock", count: 0 },
+  { view: "webhooks", label: "Webhooks", icon: "i-lucide-webhook", count: 0 },
+] as const).filter(permitted))
+const shortcuts = useCookie<View[]>("everyplace-shortcuts", { default: () => [], maxAge: 365 * 24 * 60 * 60, sameSite: "lax" })
+const more = ref(false)
+const privateGroups = computed(() => organization.value ? [] : [
+  [...sections.value, ...tools.value.filter(link => shortcuts.value.includes(link.view))],
+  tools.value.filter(link => !shortcuts.value.includes(link.view)),
+])
+watch(view, page => {
+  if (privateGroups.value[1]?.some(link => link.view === page)) more.value = true
+}, { immediate: true })
+async function toggleShortcut(page: View) {
+  if (shortcuts.value.includes(page)) {
+    more.value = true
+    shortcuts.value = shortcuts.value.filter(entry => entry !== page)
+  } else shortcuts.value = [...shortcuts.value, page]
+  await nextTick()
+  document.getElementById("pin-" + page)?.focus({ preventScroll: true })
+}
 const activeSection = computed(() => view.value === "add-skill" || library.value.some(link => link.view === view.value) ? "plugins" : view.value)
 
 const hasSidebar = computed(() => explorer.value || ["computers", "teleproxy", "guide"].includes(view.value))
@@ -306,9 +336,8 @@ watch([view, workspaceId, itemTargetKey], () => {
 }, { flush: "post" })
 const searchPages = computed(() => [
   ...sections.value,
-  plugins,
   ...library.value,
-  ...automation.value,
+  ...tools.value,
   ...activity.value,
   { view: "doctor" as const, label: "Doctor", icon: "i-mingcute-stethoscope-line" },
   { view: "feedback" as const, label: "Feedback", icon: "i-mingcute-comment-line" },
@@ -324,7 +353,6 @@ function shortcut<T>(view: View, label: string, icon: string, action?: (instance
 const activity = computed(() => organization.value ? [] : [
   shortcut("usage", "Usage", "i-lucide-chart-no-axes-column"),
   shortcut("history", "Logs", "i-lucide-scroll-text"),
-  shortcut("webhooks", "Webhooks", "i-lucide-webhook"),
   shortcut("scripts", "Scripts", "i-mingcute-terminal-box-line"),
   shortcut("guide", "Docs", "i-lucide-book-open-text"),
 ].filter(permitted))
@@ -452,6 +480,7 @@ const accountMenu = computed(() => [
     profile,
     settings,
     ...activity.value.filter(link => link.view !== "guide"),
+    ...(!organization.value && props.user.views.includes("webhooks") ? [shortcut("webhooks", "Webhooks", "i-lucide-webhook")] : []),
     props.user.emailVerified ? cli : organizationAccess,
   ],
   [
@@ -519,19 +548,28 @@ const accountMenu = computed(() => [
           <UiIcon :name="link.icon" />
         </PrimitiveRailItem>
       </PrimitiveRailGroup>
-      <PrimitiveRailGroup v-for="(group, index) in privateGroups" :key="index">
-        <PrimitiveRailItem v-for="link in group" :key="link.view" :current="activeSection === link.view" :label="link.label">
-          <UiIcon :name="link.icon" />
-          <template v-if="!desktop && link.count" #label>
-            <span class="flex items-center gap-2">{{ link.label }}<span class="everyplace-count">{{ link.count }}</span></span>
-          </template>
-          <template #render="{ props: attrs, children }">
-            <a v-bind="attrs" :href="href(link.view)" @click.exact.prevent="go(link.view)"><component :is="() => children" /></a>
-          </template>
+      <PrimitiveRailGroup v-for="(group, index) in privateGroups" v-show="!index || more" :key="index">
+        <div v-for="link in group" :key="link.view" class="group relative">
+          <PrimitiveRailItem :current="activeSection === link.view" :label="link.label">
+            <UiIcon :name="link.icon" />
+            <template v-if="!desktop && link.count" #label>
+              <span class="flex items-center gap-2">{{ link.label }}<span class="everyplace-count">{{ link.count }}</span></span>
+            </template>
+            <template #render="{ props: attrs, children }">
+              <a v-bind="attrs" :href="href(link.view)" @click.exact.prevent="go(link.view)"><component :is="() => children" /></a>
+            </template>
+          </PrimitiveRailItem>
+          <UiButton v-if="index || shortcuts.includes(link.view)" :id="'pin-' + link.view" variant="ghost" size="sm"
+            class="rail-shortcut absolute! top-1/2 right-0 -translate-y-1/2 pointer-fine:opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+            :icon="index ? 'i-lucide-pin' : 'i-lucide-pin-off'" :aria-label="(index ? 'Pin ' : 'Unpin ') + link.label" @click.stop="toggleShortcut(link.view)" />
+        </div>
+        <PrimitiveRailItem v-if="!index" label="More" :aria-expanded="more" @click.stop="more = !more">
+          <UiIcon name="i-lucide-ellipsis" />
+          <template #label><span class="flex items-center justify-between">More<UiIcon :name="more ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'" /></span></template>
         </PrimitiveRailItem>
       </PrimitiveRailGroup>
       <template #footer="{ expanded }">
-        <div v-if="(expanded || pinned) && activity.length" class="flex justify-between border-t border-default pt-2">
+        <div v-if="more && (expanded || pinned) && activity.length" class="flex justify-between border-t border-default pt-2">
           <UiTooltip v-for="link in activity" :key="link.view" v-slot="{ trigger }" :text="link.label">
             <UiButton v-bind="trigger" class="size-9 shrink-0 pointer-coarse:size-11" variant="ghost" :icon="link.icon" :aria-label="link.label"
               :aria-current="link.view === view ? 'page' : undefined" @click="link.onSelect()" />
@@ -593,7 +631,7 @@ const accountMenu = computed(() => [
             :aria-expanded="sidebarOpen"
             @click="sidebarOpen = true"
           />
-          <nav v-if="!['home', 'plugins', 'guide'].includes(view) && current" class="flex min-w-0 items-center gap-1.5 text-sm text-dimmed" aria-label="Breadcrumb">
+          <nav v-if="!['home', 'workflows', 'plugins', 'guide'].includes(view) && current" class="flex min-w-0 items-center gap-1.5 text-sm text-dimmed" aria-label="Breadcrumb">
             <button type="button" class="truncate hover:text-default" @click="followBreadcrumb('home')">{{ current.name }}</button>
             <template v-if="activeSection === 'plugins'">
               <UiIcon name="i-mingcute-right-line" />
@@ -620,12 +658,13 @@ const accountMenu = computed(() => [
         <p v-else-if="!workspace && workspaceId" role="status" class="text-sm text-muted">Loading library…</p>
         <LoadError v-else-if="!workspace" title="Couldn’t load your account" @retry="refreshList()" />
         <template v-else>
-          <GuidedSkill v-if="guided" :key="workspace.id + view" :workspace="workspace" :welcome="view === 'home'"
+          <GuidedSkill v-if="guided || workflow" :workflow="workflow" :key="workspace.id + view" :workspace="workspace" :welcome="view === 'home'"
             :catalog="catalog" :catalog-status="catalogStatus" :inventory="inventory"
             @load-catalog="loadCatalog()" @refresh="refresh" @exit="exitGuide"
             @pair="pairComputer"
-            @created="replaceWithCreatedSkill(router, workspace.id, $event)" />
-          <HomeView v-else-if="view === 'home'" :key="`h-${workspace.id}`" :workspace="workspace" :views="user.views" @go="go" @computer="openComputer" @sessions="openSessions" @actions="openActions" @account="openAccount" @refresh="refresh" />
+            @created="workflow ? exitGuide() : replaceWithCreatedSkill(router, workspace.id, $event)" />
+          <HomeView v-else-if="view === 'home'" @start="startWorkflow" :key="`h-${workspace.id}`" :workspace="workspace" :views="user.views" @go="go" @computer="openComputer" @sessions="openSessions" @actions="openActions" @account="openAccount" @refresh="refresh" />
+          <WorkflowsView v-else-if="view === 'workflows'" :key="workspace.id" :workspace="workspace" @start="startWorkflow" />
           <Guide v-else-if="view === 'guide'" embedded />
           <PluginsView v-else-if="view === 'plugins'" :key="workspace.id" :workspace="workspace" :rows="rows" :views="user.views"
             :inventory="inventory" :catalog="catalog" :catalog-status="catalogStatus" @load-catalog="loadCatalog()" @refresh="refresh"
