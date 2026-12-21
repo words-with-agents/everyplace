@@ -170,6 +170,7 @@ async function checkStore(provider, selected, prior, download, report) {
     description ??= plainText(heading?.[2])
     const pluginId = name && installId(page, name)
     if (!pluginId || !description) {
+      incomplete = true
       report(id, provider, "Title or install link unmatched", true)
       return
     }
@@ -435,9 +436,11 @@ export async function inspectCatalog(report, { download = read, documentation, p
     // on other pages are still safe to check against reviewed documentation.
     if (incomplete) report("directory", "OpenAI", "Incomplete publisher list", true)
     const sites = result.filter(item => item.publisher)
+    // An unparsed website can belong to any domain, even on a valid listing.
+    const knownPublishers = !incomplete && sites.length === result.length
     const groups = Map.groupBy(sites, item => new URL(item.publisher).hostname.replace(/^www\./, ""))
     for (const [domain, items] of groups) {
-      const unique = !incomplete && items.length === 1
+      const unique = knownPublishers && items.length === 1
       for (const item of items) publishers.set(item.id, { origin: item.publisher, domain, unique })
     }
   } catch {

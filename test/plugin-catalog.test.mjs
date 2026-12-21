@@ -335,7 +335,7 @@ test("probe verified connectors and unique OpenAI publisher matches without expo
   const all = [...slugs, ...extra]
   const calls = []
   const failures = []
-  const refresh = previous => inspectCatalog((id, source, result, failed) => {
+  const refresh = (previous, missingWebsite = false) => inspectCatalog((id, source, result, failed) => {
     if (failed && id === "directory") failures.push(source)
   }, {
     previous: previous ?? {
@@ -356,6 +356,9 @@ test("probe verified connectors and unique OpenAI publisher matches without expo
         if (previous && id === "other") throw new Error("timeout")
         const i = all.indexOf(id)
         const name = featured[i]?.layout.appName ?? id + " Finance"
+        if (missingWebsite && id === "other") {
+          return "<title>" + name + " for ChatGPT | OpenAI</title><h1>" + name + '</h1><p>Money</p><a aria-label="Website (opens in a new window)" href="https://www.card.com/">' + install(pluginId(i))
+        }
         const domain = providers[id]?.publisher ?? (id === "other" ? "shared" : id) + ".com"
         return "<title>" + name + " for ChatGPT | OpenAI</title><h1>" + name + '</h1><p>Money</p><a href="https://www.' + domain + '/" aria-label="Website (opens in a new window)">' + install(providers[id]?.pluginId ?? pluginId(i))
       }
@@ -398,6 +401,12 @@ test("probe verified connectors and unique OpenAI publisher matches without expo
   assert.equal(app("atlas Finance").registry, "com.atlas/mcp")
   assert.equal(app("atlas Finance").mcpCheck.source, "MCP Registry")
   assert.throws(() => parse(catalogFeed, { ...feed, checks: [...feed.checks, feed.checks.at(-1)] }))
+
+  calls.length = 0
+  const missing = await refresh(undefined, true)
+  assert.ok(missing.openai.some(item => item.id === "other"))
+  assert.ok(!missing.checks.some(check => check.id === "card"))
+  assert.ok(missing.checks.some(check => check.id === "webex" && check.step === "tools/list"))
 
   calls.length = 0
   const partial = await refresh(feed)
