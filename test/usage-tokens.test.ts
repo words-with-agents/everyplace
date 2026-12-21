@@ -7,7 +7,7 @@ import { safeParse } from "valibot"
 // @ts-expect-error plain JavaScript package
 import { collect, sharedSummary, summary } from "../cli/src/usage/index.mjs"
 import { UsageBody } from "../server/utils/everyplace-schemas.ts"
-import { formatShare, formatTokens, formatUsd, mergeUsage, mergeUsageByMachine, MODEL_PRICES, normalizeModel, priceFor } from "../shared/usage-cost.ts"
+import { dailyTokens, formatShare, formatTokens, formatUsd, mergeUsage, mergeUsageByMachine, MODEL_PRICES, normalizeModel, priceFor } from "../shared/usage-cost.ts"
 import type { UsageRow } from "../shared/usage-view.ts"
 import { summarize } from "../shared/usage-view.ts"
 
@@ -91,6 +91,17 @@ test("cost follows each model's price and unpriced models are left out of it", (
   assert.equal(merged.models.find(m => m.model === "claude-future-9")!.priced, false)
   assert.equal(merged.days.at(-1)!.costUsd.toFixed(4), "10.1000")
   assert.equal(merged.models.reduce((sum, m) => sum + m.costShare, 0).toFixed(6), "1.000000")
+})
+
+test("daily tokens add up to the same totals in every grouping", () => {
+  const rows = [row({}), row({ machineId: "b", name: "claude-haiku-4-5" }), row({ day: "2026-11-20" }), row({ source: "codex", name: "gpt-5" }), row({ kind: "session" })]
+  const { days } = mergeUsage(rows, { range: 30, now })
+  for (const group of ["model", "provider", "computer", "type"] as const) {
+    const parts = [...dailyTokens(rows, group, { range: 30, now }).values()]
+    assert.deepEqual(days.map((_, i) => parts.reduce((sum, part) => sum + part[i]!, 0)), days.map(day => day.totalTokens), group)
+  }
+  assert.deepEqual([...dailyTokens(rows, "provider", { range: 30, now, machineId: "b" }).keys()], ["claude"])
+  assert.deepEqual([...dailyTokens(rows, "computer", { range: 30, now, hidden: ["claude"] }).keys()], [row({}).machineId])
 })
 
 test("the period, computer and provider filters narrow the totals", () => {

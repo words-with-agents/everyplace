@@ -34,6 +34,9 @@ export function computerColors(machines: readonly { id: string; icon: ComputerIc
   }))
 }
 
+/** One color per key, for charts whose parts have no color of their own. */
+export const distinctColors = (keys: readonly string[]) => computerColors(keys.map(id => ({ id, icon: null })))
+
 export function syncStatus(machine: Machine, revision: number, now: Date) {
   if (machine.conflict) return { label: "Local changes kept", color: "warning" as const }
   if (machine.revision < 0) return { label: "Waiting for first sync", color: "neutral" as const }

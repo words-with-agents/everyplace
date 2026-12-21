@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { formatTokens, formatUsd, PROVIDERS } from "../../../shared/usage-cost"
-import type { PeriodTotals, UsageProvider } from "../../../shared/usage-cost"
+import { formatTokens, formatUsd } from "../../../shared/usage-cost"
+import type { PeriodTotals } from "../../../shared/usage-cost"
 import { shortDay } from "../../../shared/usage-view"
 
-const props = defineProps<{ days: PeriodTotals[]; providers: UsageProvider[] }>()
+/** Parts are stacked from the bottom up; each has one count per day. */
+const props = defineProps<{ days: PeriodTotals[]; parts: { key: string; label: string; color?: string; tokens: number[] }[] }>()
 const WEEKDAY = new Intl.DateTimeFormat("en", { weekday: "short", timeZone: "UTC" })
 // A round top for the axis close above the tallest bar, so the bars fill the height.
 const top = computed(() => {
@@ -18,11 +19,13 @@ const bars = computed(() => props.days.map((day, i) => {
   const fromEnd = props.days.length - 1 - i
   const date = new Date(`${day.day}T00:00:00Z`)
   const label = today ? "Today" : fromEnd % step.value ? "" : step.value === 1 ? WEEKDAY.format(date) : shortDay(day.day)
-  const split = props.providers.length > 1 ? ` · ${props.providers.map(p => `${PROVIDERS[p].label} ${formatTokens(day.byProvider[p]?.totalTokens ?? 0)}`).join(", ")}` : ""
+  const parts = props.parts.map(({ key, label, color, tokens }) => ({ key, label, color, tokens: tokens[i]! })).filter(part => part.tokens)
+  const name = `${shortDay(day.day)}${today ? " so far" : ""}`
+  const total = `${formatTokens(day.totalTokens)} tokens, ${formatUsd(day.costUsd)}`
   return {
-    day, today, label, wide: fromEnd % (step.value * 2) === 0,
+    day, today, label, name, total, parts, wide: fromEnd % (step.value * 2) === 0,
     height: top.value ? `${(day.totalTokens / top.value) * 100}%` : "0",
-    text: `${shortDay(day.day)}${today ? " so far" : ""}: ${formatTokens(day.totalTokens)} tokens, ${formatUsd(day.costUsd)}${split}`,
+    text: `${name}: ${total}${parts.length > 1 ? ` · ${parts.map(part => `${part.label} ${formatTokens(part.tokens)}`).join(", ")}` : ""}`,
   }
 }))
 
@@ -49,10 +52,20 @@ function move(event: KeyboardEvent) {
       <div class="relative h-44 min-w-0 flex-1">
         <div v-for="line in ['top-0', 'top-1/2', 'bottom-0']" :key="line" class="absolute inset-x-0 border-t border-default" :class="line" />
         <div class="absolute inset-0 flex items-end gap-px sm:gap-[3px]" role="group" aria-label="Tokens per day" @keydown="move">
-          <UiTooltip v-for="(bar, i) in bars" :key="bar.day.day" v-slot="{ trigger }" :text="bar.text">
-            <div v-bind="trigger" data-bar role="img" :tabindex="i === focused ? 0 : -1" :aria-label="bar.text" class="flex h-full min-w-0 flex-1 items-end rounded-xs outline-none hover:bg-elevated focus-visible:bg-elevated" @focus="focused = i">
-              <div class="usage-bar w-full rounded-t-xs" :data-today="bar.today || undefined" :style="{ height: bar.height }" />
-            </div>
+          <UiTooltip v-for="(bar, i) in bars" :key="bar.day.day">
+            <template #content>
+              <span class="flex justify-between gap-6 font-medium whitespace-nowrap"><span>{{ bar.name }}</span><span class="tabular-nums">{{ bar.total }}</span></span>
+              <span v-for="part in bar.parts.toReversed()" :key="part.key" class="mt-1 flex items-center gap-1.5">
+                <i class="size-2 shrink-0 rounded-full ring-1 ring-current/25" :style="{ background: part.color }" /><span class="min-w-0 flex-1 truncate">{{ part.label }}</span><span class="pl-4 tabular-nums">{{ formatTokens(part.tokens) }}</span>
+              </span>
+            </template>
+            <template #default="{ trigger }">
+              <div v-bind="trigger" data-bar role="img" :tabindex="i === focused ? 0 : -1" :aria-label="bar.text" class="flex h-full min-w-0 flex-1 items-end rounded-xs outline-none hover:bg-elevated focus-visible:bg-elevated" @focus="focused = i">
+                <div class="usage-bar flex w-full flex-col-reverse overflow-hidden rounded-t-xs" :data-today="bar.today || undefined" :style="{ height: bar.height }">
+                  <i v-for="part in bar.parts" :key="part.key" class="block min-h-0 basis-0" :style="{ flexGrow: part.tokens, background: part.color }" />
+                </div>
+              </div>
+            </template>
           </UiTooltip>
         </div>
       </div>
@@ -66,7 +79,6 @@ function move(event: KeyboardEvent) {
 </template>
 
 <style scoped>
-.usage-bar { background: var(--ui-bg-inverted); }
-/* Today is still counting, so its bar is drawn open. */
-.usage-bar[data-today] { background: repeating-linear-gradient(135deg, var(--ui-bg-inverted) 0 1.5px, transparent 1.5px 5px); box-shadow: inset 0 0 0 1px var(--ui-bg-inverted); }
+/* Today is still counting, so its bar is hatched. */
+.usage-bar[data-today] { mask: repeating-linear-gradient(135deg, black 0 2px, rgb(0 0 0 / 0.35) 2px 5px); }
 </style>

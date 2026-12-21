@@ -7,6 +7,7 @@ import { compileScript, parse } from "vue/compiler-sfc"
 import { renderToString } from "vue/server-renderer"
 import * as usageCost from "../shared/usage-cost.ts"
 import * as usageView from "../shared/usage-view.ts"
+import * as computer from "../app/utils/computer.ts"
 
 const loadError = parse(readFileSync(new URL("../app/components/everyplace/LoadError.vue", import.meta.url), "utf8")).descriptor
 const emptySfc = parse(readFileSync(new URL("../app/components/ui/Empty.vue", import.meta.url), "utf8")).descriptor
@@ -28,7 +29,7 @@ function mount(t: TestContext, filename = "UsageLimitations.vue") {
   const { code } = transformSync(`import { computed, defineAsyncComponent, onMounted, ref, shallowRef, watch } from "vue";\n${content}`, { loader: "ts", format: "cjs" })
   const module = { exports: {} }
   const modules = {
-    vue, "../../../shared/usage-view": usageView, "../../../shared/usage-cost": usageCost,
+    vue, "../../../shared/usage-view": usageView, "../../../shared/usage-cost": usageCost, "../../utils/computer": computer,
     "@vueuse/core": { useLocalStorage: (_, value) => vue.ref(value), useEventListener() {} },
   }
   const requests = []

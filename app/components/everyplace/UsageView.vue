@@ -2,12 +2,12 @@
 // The page started from T3 Code's usage page (https://github.com/pingdotgg/t3code, MIT License,
 // Copyright (c) 2025 T3 Tools Inc.).
 import { useEventListener, useLocalStorage } from "@vueuse/core"
-import { formatShare, formatTokens, formatUsd, mergeUsage, mergeUsageByMachine, PROVIDER_ORDER, PROVIDERS } from "../../../shared/usage-cost"
-import type { ModelPrice, ModelTotals, TokenTotals, UsageProvider } from "../../../shared/usage-cost"
+import { dailyTokens, formatShare, formatTokens, formatUsd, mergeUsage, mergeUsageByMachine, PROVIDER_ORDER, PROVIDERS } from "../../../shared/usage-cost"
+import type { ModelPrice, ModelTotals, TokenTotals, UsageGroup, UsageProvider } from "../../../shared/usage-cost"
 import { machineIds, summarize, usageRanges, utcDay } from "../../../shared/usage-view"
 import type { UsageRange, UsageRow } from "../../../shared/usage-view"
 import type { WorkspaceDetail } from "../../../shared/workspace"
-import { computerColors } from "../../utils/computer"
+import { computerColors, distinctColors } from "../../utils/computer"
 import CopyPrompt from "./CopyPrompt.vue"
 import FleetJobs from "./FleetJobs.vue"
 import LoadError from "./LoadError.vue"
@@ -15,6 +15,7 @@ import PageHeader from "./PageHeader.vue"
 import UsageActivity from "./UsageActivity.vue"
 import UsageBars from "./UsageBars.vue"
 import UsagePrices from "./UsagePrices.vue"
+import UsageTrend from "./UsageTrend.vue"
 import UsageSharing from "./UsageSharing.vue"
 
 const UsageLimitations = defineAsyncComponent(() => import("./UsageLimitations.vue"))
@@ -151,10 +152,9 @@ const filterItems = computed(() => tab.value === "tools" ? computerItems.value :
 ])
 
 // Where the tokens go, one row per model, provider, computer or token type.
-type Group = "model" | "provider" | "computer" | "type"
-const group = ref<Group>("model")
+const group = ref<UsageGroup>("model")
 const groups = [{ value: "model", label: "Model" }, { value: "provider", label: "Provider" }, { value: "computer", label: "Computer" }, { value: "type", label: "Type" }] as const
-interface Slice { key: string; label: string; tokens: number; cost: number | null; icon?: string; color?: string; note?: string; pressed?: boolean; open?: () => void }
+interface Slice { key: string; label: string; tokens: number; cost: number | null; icon?: string; note?: string; pressed?: boolean; open?: () => void }
 const types: [keyof TokenTotals, string][] = [["input", "Uncached input"], ["cacheRead", "Cache read"], ["cacheWrite", "Cache write"], ["output", "Output"]]
 const modelSlice = (m: ModelTotals): Slice => ({
   key: `${m.provider}:${m.model}`, label: m.model, icon: PROVIDERS[m.provider].icon, tokens: m.totalTokens, cost: m.priced ? m.costUsd : null,
@@ -169,7 +169,7 @@ const slices = computed<Slice[]>(() => {
     return machines.value.map((c) => {
       const own = byMachine.get(c.id)
       return {
-        key: c.id, label: c.name, color: colors.value.get(c.id), tokens: own?.totalTokens ?? 0, cost: own?.costUsd ?? 0, note: sessions(own?.sessions ?? 0),
+        key: c.id, label: c.name, tokens: own?.totalTokens ?? 0, cost: own?.costUsd ?? 0, note: sessions(own?.sessions ?? 0),
         pressed: machineId.value === c.id, open: () => selectComputer(machineId.value === c.id ? "" : c.id),
       }
     }).sort((a, b) => b.tokens - a.tokens)
@@ -177,7 +177,32 @@ const slices = computed<Slice[]>(() => {
   return m.models.toSorted((a, b) => b.totalTokens - a.totalTokens || b.costUsd - a.costUsd).map(modelSlice)
 })
 const slicesTotal = computed(() => slices.value.reduce((sum, s) => sum + s.tokens, 0))
-const slicesPeak = computed(() => Math.max(0, ...slices.value.map(s => s.tokens)))
+
+// The chart stacks the same rows the list shows. Small ones share the last part.
+const PARTS = 6
+const history = computed(() => dailyTokens(rows.value ?? [], "model", { range: 90, now: todayMs.value }))
+const modelColors = computed(() => {
+  const totals = [...history.value].map(([key, tokens]) => ({ key, total: tokens.reduce((a, b) => a + b, 0) }))
+  return distinctColors(totals.sort((a, b) => b.total - a.total || a.key.localeCompare(b.key)).map(model => model.key))
+})
+const typeColors = distinctColors(types.map(([field]) => field))
+const trends = computed(() => dailyTokens(rows.value ?? [], group.value, { ...options.value, machineId: group.value === "computer" ? undefined : options.value.machineId }))
+const colorOf = (key: string) => group.value === "computer" ? colors.value.get(key)
+  : group.value === "provider" ? PROVIDERS[key as UsageProvider].color
+    : (group.value === "type" ? typeColors : modelColors.value).get(key)
+const charted = computed(() => slices.value.filter(s => trends.value.has(s.key) && (group.value !== "computer" || !machineId.value || s.key === machineId.value)))
+const combined = computed(() => new Set(charted.value.length > PARTS ? charted.value.slice(PARTS - 1).map(s => s.key) : []))
+const listed = computed(() => slices.value.map(s => ({ ...s, color: combined.value.has(s.key) ? "var(--ui-text-dimmed)" : colorOf(s.key), trend: trends.value.get(s.key) ?? [] })))
+const parts = computed(() => {
+  const keys = new Set(charted.value.map(s => s.key))
+  const shown = listed.value.filter(s => keys.has(s.key)).map(({ key, label, color, trend }) => ({ key, label, color, tokens: trend }))
+  const rest = shown.filter(s => combined.value.has(s.key))
+  if (!rest.length) return shown
+  return [
+    ...shown.filter(s => !combined.value.has(s.key)),
+    { key: "rest", label: `${rest.length} more`, color: rest[0]!.color, tokens: merged.value.days.map((_, i) => rest.reduce((sum, s) => sum + s.tokens[i]!, 0)) },
+  ]
+})
 
 const cacheHitRate = (m: ModelTotals) => { const input = m.tokens.input + m.tokens.cacheRead + m.tokens.cacheWrite; return input ? m.tokens.cacheRead / input : null }
 const perMillion = (m: ModelTotals) => (m.priced && m.totalTokens ? formatUsd((m.costUsd / m.totalTokens) * 1_000_000) : "–")
@@ -253,34 +278,29 @@ const setPrice = (model: string) => { selected.value = undefined; priceFocus.val
           </dl>
 
           <section class="flex flex-col gap-3" aria-labelledby="usage-days">
-            <h2 id="usage-days" class="text-lg font-semibold">Tokens per day</h2>
-            <UsageBars :days="merged.days" :providers="merged.providers.map(p => p.provider)" />
-          </section>
-
-          <section class="flex flex-col gap-3" aria-labelledby="usage-where">
             <div class="flex flex-wrap items-center justify-between gap-3">
-              <h2 id="usage-where" class="text-lg font-semibold">Where it goes</h2>
+              <h2 id="usage-days" class="text-lg font-semibold">Tokens per day</h2>
               <div class="everyplace-segment" role="group" aria-label="Group by">
                 <button v-for="g in groups" :key="g.value" type="button" :aria-pressed="group === g.value" @click="group = g.value">{{ g.label }}</button>
               </div>
             </div>
-            <ul class="divide-y divide-default">
-              <li v-for="s in slices" :key="s.key">
+            <UsageBars :days="merged.days" :parts="parts" />
+            <ul class="mt-3 divide-y divide-default">
+              <li v-for="s in listed" :key="s.key">
                 <component
                   :is="s.open ? 'button' : 'div'" :type="s.open ? 'button' : undefined" :aria-pressed="s.pressed" :aria-haspopup="group === 'model' ? 'dialog' : undefined"
-                  class="grid w-full grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-4 gap-y-1.5 py-2.5 text-left text-sm tabular-nums sm:grid-cols-[minmax(0,16rem)_minmax(0,1fr)_4.5rem_6rem]"
+                  class="grid w-full grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-4 gap-y-1.5 py-2.5 text-left text-sm tabular-nums sm:grid-cols-[minmax(0,16rem)_minmax(0,1fr)_3rem_4.5rem_6rem]"
                   :class="s.open && 'hover:bg-elevated aria-pressed:bg-elevated'" @click="s.open?.()"
                 >
                   <span class="flex min-w-0 items-center gap-2 text-highlighted">
                     <UiIcon v-if="s.icon" :name="s.icon" class="size-3.5 shrink-0" />
-                    <span v-else-if="s.color" aria-hidden="true" class="size-2 shrink-0 rounded-full" :style="{ background: s.color }" />
+                    <span aria-hidden="true" class="size-2 shrink-0 rounded-full" :style="{ background: s.color }" />
                     <span class="truncate">{{ s.label }}</span>
                     <span v-if="s.note" class="shrink-0 text-xs text-muted">{{ s.note }}</span>
                   </span>
-                  <span aria-hidden="true" class="col-span-full row-start-2 h-1 rounded-full bg-accented sm:col-span-1 sm:row-start-auto">
-                    <span class="block h-full rounded-full" :class="!s.color && 'bg-inverted'" :style="{ width: slicesPeak ? `${(s.tokens / slicesPeak) * 100}%` : '0', background: s.color }" />
-                  </span>
-                  <span class="text-right text-highlighted">{{ formatTokens(s.tokens) }}<span class="sr-only"> tokens, {{ formatShare(slicesTotal ? s.tokens / slicesTotal : 0) }}</span></span>
+                  <UsageTrend :tokens="s.trend.slice(0, -1)" :color="s.color" class="col-span-full row-start-2 h-4 w-full sm:col-span-1 sm:row-start-auto" />
+                  <span class="text-right text-muted max-sm:sr-only">{{ formatShare(slicesTotal ? s.tokens / slicesTotal : 0, 0) }}</span>
+                  <span class="text-right text-highlighted">{{ formatTokens(s.tokens) }}<span class="sr-only"> tokens</span></span>
                   <span class="text-right text-muted">{{ s.cost === null ? "Unpriced" : formatUsd(s.cost) }}</span>
                 </component>
               </li>
