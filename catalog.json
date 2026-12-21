@@ -19965,7 +19965,7 @@
       "github": {
         "repo": "github/github-mcp-server",
         "stars": 35450,
-        "pushedAt": "2026-12-21T16:14:39Z"
+        "pushedAt": "2026-12-21T17:44:22Z"
       }
     },
     {
@@ -19975,7 +19975,7 @@
       "github": {
         "repo": "stripe/ai",
         "stars": 2152,
-        "pushedAt": "2026-12-19T00:27:03Z"
+        "pushedAt": "2026-12-21T17:37:52Z"
       }
     },
     {
@@ -19984,7 +19984,7 @@
       "registry": "com.posthog/mcp",
       "github": {
         "repo": "PostHog/posthog",
-        "stars": 41690,
+        "stars": 41691,
         "pushedAt": "2026-12-19T00:49:51Z"
       }
     },
@@ -19999,7 +19999,7 @@
       "github": {
         "repo": "supabase/mcp",
         "stars": 3071,
-        "pushedAt": "2026-12-21T17:12:11Z"
+        "pushedAt": "2026-12-21T18:01:44Z"
       }
     },
     {
@@ -20483,7 +20483,6 @@
     },
     {
       "id": "attentive",
-      "step": "OAuth discovery",
       "source": "Claude"
     },
     {
@@ -21030,7 +21029,6 @@
     },
     {
       "id": "civitatis",
-      "step": "tools/list",
       "source": "Claude"
     },
     {
@@ -21075,7 +21073,7 @@
     },
     {
       "id": "clearstreet",
-      "step": "HTTP response",
+      "step": "OAuth discovery",
       "source": "Claude"
     },
     {
@@ -22350,7 +22348,6 @@
     },
     {
       "id": "ice-data-services",
-      "step": "HTTP response",
       "source": "Claude"
     },
     {
@@ -23055,6 +23052,7 @@
     },
     {
       "id": "mastercard-developers",
+      "step": "tools/list",
       "source": "Claude"
     },
     {
@@ -23817,7 +23815,7 @@
     },
     {
       "id": "pending-check",
-      "step": "OAuth discovery",
+      "step": "HTTP response",
       "source": "Claude"
     },
     {
