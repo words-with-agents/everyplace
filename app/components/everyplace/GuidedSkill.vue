@@ -4,7 +4,7 @@ import { skillSlug } from "../../../shared/skill-import"
 import { SKILL_NAME } from "../../../shared/item-rules"
 import { examples, instructions, newDraft } from "~/utils/guided-skill"
 import type { CatalogApp } from "~/utils/connection-catalog"
-import type { ConnectionInventoryApp } from "~/utils/connection-migration"
+import { availableConnectionApps, type ConnectionInventoryApp } from "~/utils/connection-migration"
 import AppChoices from "./AppChoices.vue"
 import ConnectionEditor, { type ConnectionRequest } from "./ConnectionEditor.vue"
 
@@ -48,6 +48,7 @@ const required = computed(() => {
   const all = [...draft.value.inputs, ...draft.value.outputs]
   return [...new Map(all.filter(a => !a.id.startsWith(":")).map(a => [a.id, a])).values()]
 })
+const needsSetup = computed(() => availableConnectionApps(required.value, saved.value, []))
 function custom(field: typeof side.value) {
   side.value = field
   request.value = {}
@@ -159,7 +160,7 @@ async function save() {
         <p class="text-sm text-muted">Add connections now or later. Each app needs its own sign-in and permissions.</p>
         <div v-for="app in required" :key="app.id" class="flex items-center justify-between gap-2">
           <span class="truncate">{{ app.name }}</span>
-          <span v-if="saved.some(item => item.name === app.name)" class="text-sm text-muted">Connection saved</span>
+          <span v-if="!needsSetup.includes(app)" class="text-sm text-muted">Connection saved</span>
           <UiButton v-else label="Set up" variant="outline" @click="request = { app }" />
         </div>
       </div>

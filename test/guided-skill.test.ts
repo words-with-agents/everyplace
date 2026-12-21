@@ -1,5 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
+import { skillSlug } from "../shared/skill-import.ts"
+import { availableConnectionApps } from "../app/utils/connection-migration.ts"
 import { groupApps } from "../app/utils/app-groups.ts"
 import { examples, instructions, newDraft } from "../app/utils/guided-skill.ts"
 import { connectionCatalog } from "../app/utils/connection-catalog.ts"
@@ -34,4 +36,17 @@ test("preview includes the check and requested destinations but no connection ad
   const text = instructions(draft)
   for (const part of ["File", "Verify dates", "Notion", "Linear", "ask for approval"]) assert.ok(text.includes(part))
   assert.doesNotMatch(text, /https:|in chat/)
+})
+
+test("a task name truncated at a word boundary ends with a letter", () => {
+  const word = "a".repeat(63)
+  assert.equal(skillSlug(word + " task"), word)
+  assert.equal(skillSlug(word + "b task"), word + "b")
+})
+
+test("a renamed direct connection needs no second setup", () => {
+  const apps = connectionCatalog(catalog).filter(a => a.id === "linear")
+  assert.equal(apps.length, 1)
+  const saved = [{ name: "Team issues", body: "https://mcp.linear.app/mcp" }]
+  assert.deepEqual(availableConnectionApps(apps, saved, []), [])
 })
