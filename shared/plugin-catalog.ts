@@ -9,6 +9,17 @@ const listing = {
   description: v.pipe(v.string(), v.minLength(1), v.maxLength(240)),
 }
 
+export const catalogCheck = v.object({
+  id,
+  step: v.optional(v.picklist(["OAuth discovery", "tools/list", "tools/call resolve-library-id", "tools/call search_docs_chunks"])),
+  registry: v.optional(v.pipe(v.string(), v.maxLength(150), v.regex(registryName))),
+  github: v.optional(v.object({
+    repo: v.pipe(v.string(), v.maxLength(150), v.regex(githubRepository)),
+    stars: v.pipe(v.number(), v.integer(), v.minValue(0)),
+    pushedAt: v.pipe(v.string(), v.isoTimestamp()),
+  })),
+})
+
 export const catalogFeed = v.object({
   version: v.literal(1),
   listings: v.pipe(v.array(v.object({
@@ -21,16 +32,7 @@ export const catalogFeed = v.object({
     pluginId: v.pipe(v.string(), v.regex(openaiPluginId)),
   })), v.maxLength(100), v.check(items => new Set(items.map(item => item.pluginId)).size === items.length
     && new Set(items.map(item => item.id)).size === items.length))),
-  checks: v.optional(v.pipe(v.array(v.object({
-    id,
-    step: v.optional(v.picklist(["OAuth discovery", "tools/list", "tools/call resolve-library-id", "tools/call search_docs_chunks"])),
-    registry: v.optional(v.pipe(v.string(), v.maxLength(150), v.regex(registryName))),
-    github: v.optional(v.object({
-      repo: v.pipe(v.string(), v.maxLength(150), v.regex(githubRepository)),
-      stars: v.pipe(v.number(), v.integer(), v.minValue(0)),
-      pushedAt: v.pipe(v.string(), v.isoTimestamp()),
-    })),
-  })), v.maxLength(100))),
+  checks: v.optional(v.pipe(v.array(catalogCheck), v.maxLength(100))),
   unavailable: v.pipe(v.array(id), v.maxLength(100)),
   notionInstall: v.boolean(),
 })

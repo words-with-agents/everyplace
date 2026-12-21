@@ -1,6 +1,6 @@
 import { discoverMcpAuthorization, fetchMcpSession, McpFetchError } from "is-mcp-ok"
 import { parse } from "valibot"
-import { catalogFeed } from "../shared/plugin-catalog.ts"
+import { catalogCheck, catalogFeed } from "../shared/plugin-catalog.ts"
 import { brandName, getPlugin, githubRepository, openaiPluginId, plugins, pluginSetup, registryName } from "../packages/ai-plugins/src/index.ts"
 
 export const marketplace = "https://claude.com/marketplace/plugins"
@@ -121,8 +121,7 @@ async function checkChat(id, provider, link, download, report) {
   }
 }
 
-async function checkStore(provider, selected, previous, download, report) {
-  const prior = new Map(previous?.map(item => [item.id, item]))
+async function checkStore(provider, selected, prior, download, report) {
   const result = []
   for (const { id, title, name, description, slug, tier } of selected) {
     const url = slug ? marketplace + "/" + slug : openai + id + "/"
@@ -130,7 +129,8 @@ async function checkStore(provider, selected, previous, download, report) {
     try {
       page = await retry(() => download(url))
     } catch (error) {
-      if (![404, 410].includes(error.status) && prior.has(id)) result.push(prior.get(id))
+      if ([404, 410].includes(error.status)) prior.delete(id)
+      else if (prior.has(id)) result.push(prior.get(id))
       report(id, provider, "Listing unavailable", true)
       continue
     }
@@ -148,7 +148,10 @@ async function checkStore(provider, selected, previous, download, report) {
       }
       if (prior.has(id) && prior.get(id).pluginId !== pluginId) report(id, provider, "Install ID changed", true)
       const link = pluginSetup([id], [{ id, name: title, chatgpt: pluginId }]).links.ChatGPT
-      if (await checkChat(id, "ChatGPT install", link, download, report) === false) continue
+      if (await checkChat(id, "ChatGPT install", link, download, report) === false) {
+        prior.delete(id)
+        continue
+      }
       result.push({ id, name, description, pluginId })
     }
     report(id, provider, "Listing matched")
@@ -159,27 +162,27 @@ async function checkStore(provider, selected, previous, download, report) {
   return result
 }
 
-async function checkClaude(apps, local, previous, download, report) {
+async function checkClaude(apps, local, prior, download, report) {
   const html = await retry(() => download(marketplace))
   const selected = selectListings(listings(html), apps, local)
   const baseline = plugins.filter(plugin => plugin.claude)
   const missing = baseline.filter(plugin => !selected.some(item => item.id === plugin.id))
   if (missing.length > baseline.length / 2) throw new Error("Too few known listings")
   for (const plugin of missing) report(plugin.id, "Claude", "Listing or publisher changed", true)
-  const result = await checkStore("Claude", selected, previous, download, report)
+  const result = await checkStore("Claude", selected, prior, download, report)
   const remaining = baseline.filter(plugin => result.some(item => item.id === plugin.id))
   if (remaining.length < baseline.length / 2) throw new Error("Too few matching Claude pages")
-  return result
+  return parse(catalogFeed.entries.listings, result)
 }
 
-async function checkOpenAI(apps, local, claude, previous, download, report) {
-  const existing = new Set([...claude, ...(previous ?? [])].map(item => item.id))
+async function checkOpenAI(apps, local, claude, prior, download, report) {
+  const existing = new Set([...claude.map(item => item.id), ...prior.keys()])
   const html = await retry(() => download(openai))
   const selected = openaiListings(html, apps, local, existing)
-  const result = await checkStore("OpenAI", selected, previous, download, report)
-  if (result.length < Math.max(5, (previous?.length ?? 0) / 2)) throw new Error("Too few matching OpenAI pages")
-  if (new Set(result.map(item => item.pluginId)).size !== result.length) throw new Error("Conflicting install links")
-  return result
+  const minimum = Math.max(5, prior.size / 2)
+  const result = await checkStore("OpenAI", selected, prior, download, report)
+  if (result.length < minimum) throw new Error("Too few matching OpenAI pages")
+  return parse(catalogFeed.entries.openai, result)
 }
 
 // OAuth discovery can name a different server. Only contact the reviewed issuer for each service.
@@ -265,7 +268,7 @@ async function publicSources(id, mcp, previous, download, report) {
     const data = await download("https://registry.modelcontextprotocol.io/v0.1/servers?version=latest&search=" + id)
     const server = registryListing(JSON.parse(data).servers, mcp)
     if (server) {
-      registry = server.name
+      registry = parse(catalogCheck.entries.registry, server.name)
       report(id, "MCP Registry", "Publisher and endpoint matched")
       const source = server.repository
       if (source?.source === "github" && source.url?.startsWith("https://github.com/")) {
@@ -283,8 +286,9 @@ async function publicSources(id, mcp, previous, download, report) {
     const data = JSON.parse(await download("https://api.github.com/repos/" + repo))
     if (githubRepository.test(data.full_name) && data.full_name.split("/")[0] === repo.split("/")[0]
       && data.private === false && data.fork === false && data.archived === false && data.disabled === false) {
+      const github = parse(catalogCheck.entries.github, { repo: data.full_name, stars: data.stargazers_count, pushedAt: data.pushed_at })
       report(id, "GitHub", "Public repository active")
-      return { registry, github: { repo: data.full_name, stars: data.stargazers_count, pushedAt: data.pushed_at } }
+      return { registry, github }
     }
     report(id, "GitHub", "Repository changed or archived", true)
   } catch (error) {
@@ -298,17 +302,20 @@ async function publicSources(id, mcp, previous, download, report) {
 export async function inspectCatalog(local, report, { download = read, probe = checkMcp, previous } = {}) {
   const { apps } = JSON.parse(await retry(() => download("https://catalog.executor.sh/index.json")))
   const updates = { version: 1, unavailable: [], checks: [] }
+  // Store checks delete confirmed retirements from these fallback snapshots.
+  const claudePrior = new Map(previous?.listings.map(item => [item.id, item]))
+  const openaiPrior = new Map(previous?.openai?.map(item => [item.id, item]))
   try {
-    updates.listings = await checkClaude(apps, local, previous?.listings, download, report)
+    updates.listings = await checkClaude(apps, local, claudePrior, download, report)
   } catch (error) {
-    if (!previous?.listings.length) throw error
-    updates.listings = previous.listings
+    if (!claudePrior.size) throw error
+    updates.listings = [...claudePrior.values()]
     report("directory", "Claude", "Keeping previous listings", true)
   }
   try {
-    updates.openai = await checkOpenAI(apps, local, updates.listings, previous?.openai, download, report)
+    updates.openai = await checkOpenAI(apps, local, updates.listings, openaiPrior, download, report)
   } catch {
-    updates.openai = previous?.openai
+    updates.openai = previous?.openai && [...openaiPrior.values()]
     report("directory", "OpenAI", "Keeping previous listings", true)
   }
 

@@ -224,3 +224,34 @@ test("only a GitHub repository rename can redirect to a numeric GitHub API path"
   await assert.rejects(read(old), /301/)
   assert.deepEqual(requests, [old, target, openai, old])
 })
+
+for (const failure of ["retired install", "invalid metadata"]) {
+  test("store fallback preserves independent corrections after " + failure, async () => {
+    const items = structuredClone(featured.slice(0, 5))
+    const previous = {
+      listings: [{ id: "notion", slug: "notion", description: "Notes" }],
+      openai: items.map(({ layout }, i) => ({ id: layout.id, pluginId: pluginId(i), description: "Previous" })),
+      unavailable: [],
+    }
+    if (failure === "invalid metadata") items[0].layout.shortDescription = "x".repeat(241)
+    const result = await inspectCatalog([], () => {}, {
+      previous,
+      async download(url) {
+        if (url.endsWith("index.json")) return index
+        if (url === openai) return directory(items)
+        if (url.startsWith(openai)) {
+          const i = items.findIndex(item => url === openai + item.layout.id + "/")
+          return "<title>" + items[i].layout.appName + " plugin for ChatGPT | OpenAI</title>" + install(pluginId(i))
+        }
+        if (failure === "retired install" && url.includes(pluginId(4))) throw Object.assign(new Error(), { status: 410 })
+        return ""
+      },
+      async probe({ id }) {
+        if (id === "github") throw new McpFetchError("gone", "http", 410)
+        return "tools/list"
+      },
+    })
+    assert.deepEqual(result.openai, failure === "retired install" ? previous.openai.slice(0, 4) : previous.openai)
+    assert.deepEqual(result.unavailable, ["github"])
+  })
+}
