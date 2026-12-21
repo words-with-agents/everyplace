@@ -1,10 +1,9 @@
 import fs from "node:fs"
 import { dirname, join } from "node:path"
-import { isRecord, nameKey, segmentProblem } from "skillrc/io"
-import { hash, MAX_BODY, SKILL_NAME } from "./files.mjs"
+import { hash, isRecord, MAX_BODY, SKILL_NAME } from "./files.mjs"
 import { containsSecret, SENSITIVE_FILE } from "./redaction.mjs"
-import { rankEntries, REVISION } from "./gateway-data.mjs"
-import { searchSkills } from "./shared.mjs"
+import { rankEntries, REVISION, searchSkills } from "./gateway-data.mjs"
+import { nameKey, segmentProblem } from "./skill-files.mjs"
 
 const MAX_BODY_BIGINT = BigInt(MAX_BODY)
 const RACY_MS = 100

@@ -1,1 +1,1 @@
-export { validatePrivateSkill, validateSkillFiles, validateSkillFolder } from "./shared.mjs"
+export { validatePrivateSkill, validateSkillFiles, validateSkillFolder } from "../../shared/skill-folder.ts"

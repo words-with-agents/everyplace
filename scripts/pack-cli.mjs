@@ -39,7 +39,7 @@ try {
     {
       entries: [
         "usage/model-library.mjs", "usage/workflow-library.mjs", "usage/read.mjs", "usage/workflow-sources.mjs",
-        "local-store.mjs", "recovery-policy.mjs", "continuity.mjs", "t3-threads.mjs", "shared.mjs", "gateway-data.mjs", "connect.mjs",
+        "local-store.mjs", "recovery-policy.mjs", "continuity.mjs", "t3-threads.mjs", "shared.mjs", "teleproxy-shared.mjs", "skill-folder.mjs", "gateway-data.mjs", "connect.mjs",
       ],
       external: ["valibot", "yaml"],
     },
