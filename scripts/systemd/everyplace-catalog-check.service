@@ -1,0 +1,14 @@
+[Unit]
+Description=Check authenticated Everyplace catalog connections
+After=network-online.target
+StartLimitIntervalSec=1h
+StartLimitBurst=2
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/env everyplace connections check --catalog
+UMask=0077
+TimeoutStartSec=90s
+SuccessExitStatus=2
+Restart=on-failure
+RestartSec=15min

@@ -390,7 +390,7 @@ export async function withCodexMcp(env, cwd, use, {
   }
 }
 
-function status(server, live, tools, auth) {
+export function connectionStatus(server, live, tools, auth) {
   if (!server) return "missing"
   if (server.enabled === false || live?.runtimeStatus === "disabled") return "disabled"
   if (live?.runtimeStatus === "authenticationRequired" || auth === "notLoggedIn") return "login-required"
@@ -437,7 +437,7 @@ function describe(name, server, live, url) {
     origin: name ? "workspace" : "local",
     name: label(name ?? server.name),
     server: server ? label(server.name) : null,
-    status: status(server, live, tools, auth),
+    status: connectionStatus(server, live, tools, auth),
     auth: authStates.has(auth) ? auth : "unknown",
     tools, executor,
   }
@@ -449,6 +449,11 @@ function describe(name, server, live, url) {
   return row
 }
 
+export function canProbe(live, tool) {
+  const { readOnlyHint, destructiveHint } = live.tools?.[tool]?.annotations ?? {}
+  return readOnlyHint === true && !destructiveHint
+}
+
 /** Adds `access` to each row with a read to try, "unknown" when nothing was proven. Returns whether a tool was called. */
 async function probe(rows, call) {
   const tasks = []
@@ -457,8 +462,7 @@ async function probe(rows, call) {
     const read = READ_PROBES[host]
     if (row.status !== "discovered" || !read) continue
     row.access = "unknown"
-    const { readOnlyHint, destructiveHint } = live.tools?.[read.tool]?.annotations ?? {}
-    if (readOnlyHint !== true || destructiveHint) continue
+    if (!canProbe(live, read.tool)) continue
     tasks.push((async () => {
       try {
         const result = await call(live, read.tool, read.args)

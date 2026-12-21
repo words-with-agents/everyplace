@@ -16,6 +16,19 @@ In the organization, choose **CLI** to create a token. Preview a directory of sk
 npx everyplace skills import ./skills --org design
 ```
 
+## Check signed-in connections
+
+Run `everyplace connections check --catalog --json` in a trusted Codex home. It can start configured servers.
+It checks Gmail's inbox label, the connected Notion, GitHub and Linear users, and an empty Slack user search.
+The local GitHub bridge is reported separately. Only the time and latest outcomes go into
+`$EVERYPLACE_HOME/catalog-check.json`. These results stay off the public catalog.
+
+Exit 0 means every check passed. Exit 2 means only missing or disabled connections remain. Exit 1 means a
+check failed or could not verify access. The user units in `scripts/systemd` run at 08:00 local time and retry
+a failure once after 15 minutes. Install both under `~/.config/systemd/user`, set the service's `PATH`,
+`CODEX_HOME` and `EVERYPLACE_HOME` for the intended profile, then run
+`systemctl --user enable --now everyplace-catalog-check.timer`.
+
 ## Check a migration
 
 Run `everyplace triage` on each computer. Use `--json` for an agent or `--guide` for the
