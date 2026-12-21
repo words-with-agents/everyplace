@@ -71,7 +71,7 @@ test("static public routes skip session checks while root and app routes still c
 })
 
 test("public asset misses never enter signed-in workspace rendering", () => {
-  for (const path of ["/guide", "/guide/missing.webp", "/horizon/missing.webp", "/guides/migrate-from-executor/missing", "/everyplace-cli/missing.tgz", "/executor-logos-99.webp", "/executor-catalog.json/", "/plugin-catalog.json/"]) {
+  for (const path of ["/guide", "/guide/missing.webp", "/table/missing.webp", "/guides/migrate-from-executor/missing", "/everyplace-cli/missing.tgz", "/executor-logos-99.webp", "/executor-catalog.json/", "/plugin-catalog.json/"]) {
     assert.equal(staticPublicRoute(url(path)), "missing-asset", path)
     assert.equal(entryRoute(url(path), true), "missing-asset", path)
   }

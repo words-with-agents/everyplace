@@ -2,19 +2,19 @@
 
 ## Goal
 
-- **For:** People who use several AI agents or work across computers.
-- **Want:** Keep skills, instructions and app connections together when switching agents, providers or computers.
-- **Main action:** Open the [setup guide](https://everyplace.dev/docs) with the button “See how it works”.
-- **Visitors know:** They already work with agents and have felt the cost of repeating their setup.
-- **Lead:** product-led
-- **Added sections:** 17. Problems, after Hero. 18. Team sharing, between Problems and How it works.
+- **For:** People who use Claude or ChatGPT every day, at work and at home, and write no code. Developers come second.
+- **Want:** Stop explaining the same preferences in every new chat.
+- **Main action:** "Start your library", which opens sign-up at `/dashboard`.
+- **Visitors know:** How to chat with an AI. They have not heard "skill" in this sense, so the page explains it.
+- **Lead:** story-led, on one picture that changes.
 
-## Scope of the draft
+## Order
 
-Keep “One setup. Any agent.” and the closing link “Read the setup guide”. Use the jade routing diagram to show the range of sources and clients. The checkout review is one example of a workflow.
+1. **Hero.** What it is, the button, and the desk with five skills to try.
+2. **Every new chat forgets.** One person repeats the same rules three times in a week.
+3. **Write it once.** A card, a question and the reply it shapes, plus how the card reaches a chat.
+4. **Separate drawers.** Which app sees Work and which sees Personal.
+5. **How your skills travel.** Copy, connect or pair, each with its limit. Then developers and questions.
+6. **Closing action.** The desk again.
 
-Start with a skill that needs to work in a second agent. Compare versions across computers, then show the cost of registering MCP servers in another client. Someone who already manages MCP connections elsewhere can still need a shared place for skills and instructions.
-
-Keep the hero diagram to names and logos on the client side. Use the FAQ for differences between automatic sync, authorized access and manual sharing. Introduce team sharing in its own planned section. Show how three coworkers could use the checkout review skill in different agents. Keep the current limits in the FAQ. Link to [Docs](https://everyplace.dev/docs) and the [Dashboard](https://everyplace.dev/dashboard) from the header.
-
-Use the [feature inventory](../../features.md) for product claims. Direct skill sharing between people is planned. Each user still authorizes their own apps. Copilot is a manual copy and paste example.
+The words are in [copy.ts](../../../../app/components/landing/copy.ts) and [Home.vue](../../../../app/components/landing/Home.vue). Take product claims from the [feature inventory](../../features.md) and the look from [brand.md](../../brand.md). No price is published, so say it is free to use today and promise nothing about later.
