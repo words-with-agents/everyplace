@@ -2,7 +2,7 @@ import { getPlugin, plugins } from "@everyplace/ai-plugins"
 import whitePlates from "./logo-plates.json" with { type: "json" }
 import { isLandingfolioMcp, LANDINGFOLIO_MCP, SUPERX_MCP } from "../../shared/connection-url.ts"
 
-export type CatalogApp = { id: string; name: string; category: string; icon?: number; url?: string }
+export type CatalogApp = { id: string; name: string; category: string; icon?: number; url?: string; customUrl?: boolean }
 
 export const logosPerSide = 12
 export const logosPerSheet = logosPerSide ** 2

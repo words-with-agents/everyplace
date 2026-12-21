@@ -26,8 +26,7 @@ async function save(entry: { id?: string; version?: number; name: string; url: s
     })
     toast.add({ title: `${entry.id ? "Updated" : "Added"} ${entry.name}`, description: "Copy the configuration into your agent to use it." })
     emit("refresh")
-    emit("saved", saved)
-    return true
+    return saved
   } catch (error: unknown) {
     const conflict = (error as { statusCode?: number }).statusCode === 409
     toast.add({ title: conflict ? "Someone changed this connection" : `Couldn't save ${entry.name}`, description: "Try again in a moment.", color: "error" })
@@ -57,7 +56,7 @@ const selectedApp = shallowRef<CatalogApp>()
 const advanced = ref(false)
 const directApp = computed(() => selectedApp.value?.url)
 const fromInventory = computed(() => props.inventory?.some(app => app.slug === selectedApp.value?.id))
-const executorApp = computed(() => directApp.value ? "" : selectedApp.value?.name)
+const executorApp = computed(() => (directApp.value || selectedApp.value?.customUrl) ? "" : selectedApp.value?.name)
 const urlError = computed(() => {
   if (!form.url) return ""
   try {
@@ -90,8 +89,10 @@ watch(() => props.request, request => {
 async function submit() {
   if (!form.name.trim() || !form.url || urlError.value) return
   const source = selectedItem.value?.source ?? connectionSetupSource(selectedApp.value, props.inventory)
-  if (await save({ id: selectedItem.value?.id, version: selectedItem.value?.version, source, name: form.name.trim(), url: form.url.trim() })) {
+  const saved = await save({ id: selectedItem.value?.id, version: selectedItem.value?.version, source, name: form.name.trim(), url: form.url.trim() })
+  if (saved) {
     form.open = false
+    emit("saved", saved)
   }
 }
 </script>

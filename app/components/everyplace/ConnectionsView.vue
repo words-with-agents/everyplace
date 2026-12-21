@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import ConnectionEditor, { type ConnectionRequest } from "./ConnectionEditor.vue"
-import AppPicker from "./AppPicker.vue"
+import AddConnections from "./AddConnections.vue"
 import LoadError from "./LoadError.vue"
 import { isLandingfolioMcp } from "~~/shared/connection-url"
 import { claudeConnector } from "~~/shared/chat"
@@ -139,7 +139,6 @@ function configCopied(items: Item[]) {
 
 const picker = useTemplateRef("picker")
 function browseApps() {
-  if (props.catalogStatus === "idle") emit("loadCatalog")
   picker.value?.open()
 }
 defineExpose({ browseApps })
@@ -367,8 +366,8 @@ const actions = (item: Item) => [
       </section>
     </div>
 
-    <AppPicker ref="picker" title="Add connection" :apps="available" :loading="catalogStatus === 'pending'" :failed="catalogStatus === 'error'"
-      @retry="emit('loadCatalog')" @choose="edit({ app: $event[0] })" @custom="edit()" />
+    <AddConnections ref="picker" :term="term" :workspace="workspace" :inventory="inventory" :rows="rows" :catalog="catalog" :catalog-status="catalogStatus"
+      @load-catalog="emit('loadCatalog')" @refresh="query = ''; emit('refresh')" />
     <ConnectionEditor ref="editor" :request="request" :workspace="workspace" :inventory="inventory" :term="term" :panel="panel"
       @refresh="emit('refresh')" @saved="query = ''" />
   </div>

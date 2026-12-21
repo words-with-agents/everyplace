@@ -2,11 +2,20 @@
 import type { Item, View, WorkspaceDetail } from "../../../shared/workspace"
 import { viewPath } from "../../../shared/workspace-routes"
 import { skillFields } from "../../../shared/skill-fields"
-import { logoStyle } from "../../utils/connection-catalog"
-import type { ConnectionRow } from "../../utils/connection-migration"
+import { logoStyle, type CatalogApp } from "../../utils/connection-catalog"
+import AddConnections from "./AddConnections.vue"
+import type { ConnectionInventoryApp, ConnectionRow } from "../../utils/connection-migration"
 
-const props = defineProps<{ workspace: WorkspaceDetail; rows: ConnectionRow<Item>[]; views: readonly View[] }>()
-defineEmits<{ add: [view: View] }>()
+const props = defineProps<{
+  workspace: WorkspaceDetail
+  rows: ConnectionRow<Item>[]
+  views: readonly View[]
+  inventory: ConnectionInventoryApp[]
+  catalog?: CatalogApp[]
+  catalogStatus: string
+}>()
+defineEmits<{ add: [view: View]; loadCatalog: []; refresh: [] }>()
+const picker = useTemplateRef("picker")
 const route = useRoute()
 const router = useRouter()
 const limit = 24
@@ -51,7 +60,10 @@ const groups = computed(() => [
 ] as const)
 const tabs = computed(() => groups.value.filter(group => props.views.includes(group.id) || group.list.length))
 const tab = computed(() => tabs.value.find(group => group.id === route.query.tab)?.id ?? "all")
-const sections = computed(() => tabs.value.filter(group => tab.value === "all" || tab.value === group.id).flatMap(group => {
+const showAll = ref(false)
+const simple = computed(() => !showAll.value && !searching.value && tab.value === "all" && props.workspace.machines.length <= 1
+  && props.views.includes("connections") && props.workspace.items.every(item => item.kind === "connection") && props.rows.length <= limit)
+const sections = computed(() => tabs.value.filter(group => !simple.value || group.id === "connections").filter(group => tab.value === "all" || tab.value === group.id).flatMap(group => {
   const attention = group.list.filter(card => card.issue)
   return [
     ...attention.length ? [{ id: "attention", name: "Needs you", list: attention, add: undefined }] : [],
@@ -74,8 +86,8 @@ async function search() {
 
 <template>
   <div>
-    <h1 class="sr-only">Plugins</h1>
-    <div class="sticky top-0 z-10 flex flex-wrap items-center gap-2 bg-(--canvas) py-2 after:absolute after:inset-x-0 after:top-full after:h-4 after:bg-linear-to-b after:from-(--canvas) after:to-transparent after:pointer-events-none">
+    <h1 :class="simple ? 'text-2xl font-semibold tracking-tight' : 'sr-only'">Plugins</h1>
+    <div v-if="!simple" class="sticky top-0 z-10 flex flex-wrap items-center gap-2 bg-(--canvas) py-2 after:absolute after:inset-x-0 after:top-full after:h-4 after:bg-linear-to-b after:from-(--canvas) after:to-transparent after:pointer-events-none">
       <div class="everyplace-segment max-w-full overflow-x-auto [&>button]:flex [&>button]:items-center [&>button]:gap-1.5 [&>button]:max-sm:px-2 [&>button]:max-sm:text-xs" role="group" aria-label="Plugin types">
         <button type="button" :aria-pressed="tab === 'all'" @click="select()"><UiIcon name="i-lucide-layout-grid" class="max-sm:hidden" />All</button>
         <button v-for="group in tabs" :key="group.id" type="button" :aria-pressed="tab === group.id" @click="select(group.id)">
@@ -91,25 +103,32 @@ async function search() {
     <section v-for="section in sections" :key="section.id" class="mt-8 flex flex-col gap-3">
       <h2 class="flex items-center gap-2 text-sm font-medium text-muted">
         {{ section.name }}
-        <UiButton v-if="section.add && views.includes(section.add)" class="ml-auto" size="sm" variant="ghost" icon="i-lucide-plus" :aria-label="'Add to ' + section.name" @click="$emit('add', section.add)" />
+        <UiButton v-if="section.add && views.includes(section.add)" class="ml-auto" size="sm" variant="ghost" icon="i-lucide-plus" :aria-label="'Add to ' + section.name" @click="section.add === 'connections' ? picker?.open() : $emit('add', section.add)" />
       </h2>
+      <p v-if="simple && !rows.length" class="text-sm text-muted">No connections yet.</p>
       <div class="grid grid-cols-[repeat(auto-fill,minmax(min(100%,18rem),1fr))] gap-3">
-        <NuxtLink v-for="card in section.list.slice(0, expanded.has(section.id) ? undefined : limit)" :key="card.item ?? card.appId"
-          :to="router.resolve({ path: viewPath(card.view), query: { workspace: workspace.id, item: card.item, appId: card.appId } }).href"
-          class="flex min-w-0 items-center gap-3 rounded-xl p-3 no-underline! transition-colors hover:bg-elevated">
-          <span class="grid size-10 shrink-0 place-items-center rounded-lg bg-elevated">
-            <span v-if="card.icon !== undefined" class="app-logo" :style="logoStyle(card.icon)" />
-            <UiIcon v-else :name="icons[card.view]" class="size-5" />
-          </span>
-          <span class="min-w-0 flex-1">
-            <span class="block truncate text-sm font-medium">{{ card.name }}</span>
-            <span class="block truncate text-xs" :class="card.issue ? 'text-action' : 'text-muted'">{{ card.detail }}</span>
-          </span>
-          <UiIcon :name="card.item ? 'i-lucide-settings' : 'i-lucide-plus'" class="shrink-0 text-muted" />
-        </NuxtLink>
+        <div v-for="card in section.list.slice(0, expanded.has(section.id) ? undefined : limit)" :key="card.item ?? card.appId" class="flex min-w-0 items-center rounded-xl hover:bg-elevated">
+          <NuxtLink
+            :to="router.resolve({ path: viewPath(card.view), query: { workspace: workspace.id, item: card.item, appId: card.appId } }).href"
+            class="flex min-w-0 flex-1 items-center gap-3 rounded-xl p-3 no-underline!">
+            <span class="grid size-10 shrink-0 place-items-center rounded-lg bg-elevated">
+              <span v-if="card.icon !== undefined" class="app-logo" :style="logoStyle(card.icon)" />
+              <UiIcon v-else :name="icons[card.view]" class="size-5" />
+            </span>
+            <span class="min-w-0 flex-1">
+              <span class="block truncate text-sm font-medium">{{ card.name }}</span>
+              <span class="block truncate text-xs" :class="card.issue ? 'text-action' : 'text-muted'">{{ card.detail }}</span>
+            </span>
+            <UiIcon v-if="card.item" name="i-lucide-settings" class="shrink-0 text-muted" />
+          </NuxtLink>
+          <UiButton v-if="card.appId" variant="ghost" icon="i-lucide-plus" :aria-label="'Add ' + card.name" aria-haspopup="dialog" @click="picker?.open(card.appId)" />
+        </div>
       </div>
       <UiButton v-if="section.list.length > limit && !expanded.has(section.id)" variant="ghost" class="self-start" icon="i-lucide-chevron-down" :label="'Show ' + (section.list.length - limit) + ' more'" @click="expanded.add(section.id)" />
     </section>
+    <UiButton v-if="simple" class="mt-6" variant="ghost" label="Show all plugin types" @click="showAll = true" />
+    <AddConnections v-if="views.includes('connections')" ref="picker" :workspace="workspace" :inventory="inventory" :rows="rows" :catalog="catalog" :catalog-status="catalogStatus"
+      @load-catalog="$emit('loadCatalog')" @refresh="$emit('refresh')" />
     <p v-if="!sections.length" class="mt-8 text-sm text-muted">No plugin matches “{{ query }}”.</p>
   </div>
 </template>

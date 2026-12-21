@@ -14,7 +14,7 @@ type Connection = { name: string; body: string; source?: string }
 const appSetupSource = (slug: string) => `app-setup:${slug}`
 
 export function connectionSetupSource(app: CatalogApp | undefined, inventory: ConnectionInventoryApp[]) {
-  if (app?.url && inventory.some(entry => entry.slug === app.id)) return appSetupSource(app.id)
+  if ((app?.url || app?.customUrl) && inventory.some(entry => entry.slug === app.id)) return appSetupSource(app.id)
 }
 
 export function connectionHost(url: string) {
@@ -52,6 +52,14 @@ export function availableConnectionApps(catalog: CatalogApp[], connections: Conn
   const names = new Set(connections.map(connection => connection.name))
   const hosts = new Set(connections.map(connection => connectionHost(connection.body)))
   return catalog.filter(app => !slugs.has(app.id) && !names.has(app.name) && (!app.url || !hosts.has(connectionHost(app.url))))
+}
+
+export function pickerApps(catalog: CatalogApp[], rows: ConnectionRow<Connection>[], inventory: ConnectionInventoryApp[]) {
+  const pending = rows.flatMap(({ app, items, setup, icon }) => {
+    if (!app || items.length) return []
+    return [setup ? { ...setup, icon } : { id: app.slug, name: app.name, category: "Connections", customUrl: true, icon }]
+  })
+  return [...pending, ...availableConnectionApps(catalog, rows.flatMap(row => row.items), inventory)]
 }
 
 export function currentConnection(connection: Inventory["apps"][number]["connection"], items: { kind: string; id: string; version: number; body: string }[]) {

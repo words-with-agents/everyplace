@@ -4,7 +4,7 @@ import { groupApps } from "~/utils/app-groups"
 import AppPill from "./AppPill.vue"
 
 const props = defineProps<{ apps: CatalogApp[]; title: string; selected?: CatalogApp[]; loading?: boolean; failed?: boolean }>()
-const emit = defineEmits<{ choose: [apps: CatalogApp[]]; custom: []; retry: [] }>()
+const emit = defineEmits<{ choose: [apps: CatalogApp[]]; custom: [apps: CatalogApp[]]; retry: [] }>()
 const dialog = useTemplateRef("dialog")
 const results = useTemplateRef("results")
 const search = ref("")
@@ -28,10 +28,10 @@ watch(matches, () => {
   results.value?.scrollTo(0, 0)
   nextTick(measure)
 }, { flush: "post" })
-function open() {
+function open(initial = props.selected ?? []) {
   search.value = ""
   category.value = "All"
-  draft.value = props.selected ?? []
+  draft.value = initial
   dialog.value?.showModal()
   nextTick(measure)
 }
@@ -46,8 +46,7 @@ function choose(app: CatalogApp) {
 }
 function custom() {
   dialog.value?.close()
-  if (props.selected) emit("choose", draft.value)
-  emit("custom")
+  emit("custom", draft.value)
 }
 </script>
 
