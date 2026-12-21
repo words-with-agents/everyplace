@@ -142,7 +142,10 @@ export async function inspectCatalog(local, report, { download = read, probe = c
   }
 
   for (const [id, mcp] of servers) {
-    if (!getPlugin(id)?.mcp && !updates.listings.some(item => item.id === id)) continue
+    if (!getPlugin(id)?.mcp && !updates.listings.some(item => item.id === id)) {
+      if (previous?.unavailable.includes(id)) updates.unavailable.push(id)
+      continue
+    }
     try {
       report(id, "MCP", await retry(() => probe({ id, mcp })))
     } catch (error) {

@@ -63,7 +63,7 @@ test("a broken source cannot produce a replacement catalog", async () => {
 test("withdraw changed listings and confirmed removals while keeping transient failures separate", async () => {
   const reports = []
   const result = await inspectCatalog([], (...args) => reports.push(args), {
-    previous: { version: 1, listings: [], unavailable: ["figma", "notion"], notionInstall: true },
+    previous: { version: 1, listings: [], unavailable: ["figma", "notion", "dropbox"], notionInstall: true },
     async download(url) {
       if (url === marketplace) return page
       if (url.endsWith("index.json")) return index
@@ -81,7 +81,7 @@ test("withdraw changed listings and confirmed removals while keeping transient f
   assert.equal(result.listings.length, baseline.length - 2)
   assert.ok(!result.listings.some(item => item.id === "gmail"))
   assert.equal(result.notionInstall, false)
-  assert.deepEqual(result.unavailable, ["figma", "github"])
+  assert.deepEqual(result.unavailable, ["figma", "github", "dropbox"])
   assert.ok(result.listings.some(item => item.id === "notion"))
   assert.deepEqual(reports.filter(row => row[3]).map(row => row[0]).sort(), ["figma", "github", "gmail", "notion"])
 })

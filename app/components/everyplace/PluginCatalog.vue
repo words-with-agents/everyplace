@@ -25,7 +25,8 @@ const matching = computed(() => {
   return (savedOnly.value ? saved.value : catalog.value).filter(plugin =>
     (plugin.name + " " + plugin.description).toLowerCase().includes(term))
 })
-const setup = ref<ReturnType<typeof pluginSetup>>()
+const setupIds = ref<string[]>()
+const setup = computed(() => setupIds.value && pluginSetup(setupIds.value, catalog.value))
 
 function toggle(id: string) {
   const ids = bookmarks.value
@@ -39,7 +40,7 @@ function toggle(id: string) {
     <main class="mx-auto max-w-2xl">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <h1 class="text-2xl font-semibold tracking-tight">Plugin catalog</h1>
-        <UiButton v-if="saved.length" label="Set up saved" @click="setup = pluginSetup(bookmarks, catalog)" />
+        <UiButton v-if="saved.length" label="Set up saved" @click="setupIds = [...bookmarks]" />
       </div>
       <div class="my-5 flex items-center gap-2">
         <UiInput v-model="query" type="search" class="min-w-0 flex-1" placeholder="Search plugins" aria-label="Search plugins" />
@@ -47,7 +48,7 @@ function toggle(id: string) {
       </div>
       <ul class="divide-y divide-default">
         <li v-for="plugin in matching" :key="plugin.id" class="flex items-center gap-2">
-          <button type="button" class="group flex min-w-0 flex-1 items-center gap-3 py-3 text-left" @click="setup = pluginSetup([plugin.id], catalog)">
+          <button type="button" class="group flex min-w-0 flex-1 items-center gap-3 py-3 text-left" @click="setupIds = [plugin.id]">
             <span class="grid size-10 shrink-0 place-items-center rounded-lg bg-elevated" aria-hidden="true">
               <span v-if="logos.get(plugin.id)" class="app-logo" :style="logos.get(plugin.id)" />
               <UiIcon v-else name="i-mingcute-plugin-2-line" class="size-5" />
@@ -68,7 +69,7 @@ function toggle(id: string) {
         {{ savedOnly && !saved.length ? 'No plugins saved in this browser.' : 'No matching plugins.' }}
       </p>
     </main>
-    <UiModal v-if="setup" :open="true" :title="setup.single?.name ?? 'Saved plugins'" description="Setup prompt" hide-description @update:open="setup = undefined">
+    <UiModal v-if="setup" :open="true" :title="setup.single?.name ?? 'Saved plugins'" description="Setup prompt" hide-description @update:open="setupIds = undefined">
       <template #body>
         <p class="select-text rounded-lg bg-muted p-3 text-sm leading-relaxed">{{ setup.prompt }}</p>
         <div class="mt-3 flex flex-wrap items-center gap-2">
