@@ -5,6 +5,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { PassThrough } from "node:stream"
 import { test } from "node:test"
+import { rankEntries } from "../shared/command-palette.ts"
 // @ts-expect-error plain JavaScript package
 import { main } from "../cli/src/main.mjs"
 // @ts-expect-error plain JavaScript package
@@ -81,6 +82,24 @@ test("initialize, tools/list and ping speak MCP over stdio", async () => {
   }
   assert.deepEqual(replies[2].result, {})
   assert.equal(calls.length, 0)
+})
+
+test("gateway searches find GitHub pull request tools by full name or abbreviation", async () => {
+  const { replies } = await session([rpc(1, "tools/list")])
+  const entries = replies[0].result.tools.map((tool: { name: string, description: string }) => ({
+    label: `github.${tool.name}`, keywords: tool.description,
+  }))
+  for (const [query, name] of [
+    ["github open PRs", "github_open_pulls"],
+    ["github list pull requests", "github_open_pulls"],
+    ["github PR checks", "github_pull"],
+    ["github pull request checks", "github_pull"],
+    ["search github pull requests", "github_search_pulls"],
+    ["github search PRs", "github_search_pulls"],
+    ["github search PR titles", "github_search_pulls"],
+  ]) {
+    assert.equal(rankEntries(entries, query)[0]?.label, `github.${name}`, query)
+  }
 })
 
 test("identity reports whether the signed-in account is the expected one", async () => {
