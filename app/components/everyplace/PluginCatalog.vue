@@ -27,6 +27,7 @@ const matching = computed(() => {
 })
 const trustLabels = { high: "High confidence", medium: "Medium confidence", basic: "Basic confidence" }
 const checkLabels = {
+  "Account URL required": "Requires your account’s server URL",
   "HTTP response": "Server responded",
   "OAuth discovery": "OAuth metadata verified",
   "tools/list": "Tools listed",
