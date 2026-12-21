@@ -366,7 +366,7 @@ const actions = (item: Item) => [
       </section>
     </div>
 
-    <AddConnections ref="picker" :workspace="workspace" :inventory="inventory" :rows="rows" :catalog="catalog" :catalog-status="catalogStatus"
+    <AddConnections ref="picker" :term="term" :workspace="workspace" :inventory="inventory" :rows="rows" :catalog="catalog" :catalog-status="catalogStatus"
       @load-catalog="emit('loadCatalog')" @refresh="query = ''; emit('refresh')" />
     <ConnectionEditor ref="editor" :request="request" :workspace="workspace" :inventory="inventory" :term="term" :panel="panel"
       @refresh="emit('refresh')" @saved="query = ''" />

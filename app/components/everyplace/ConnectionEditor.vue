@@ -56,7 +56,7 @@ const selectedApp = shallowRef<CatalogApp>()
 const advanced = ref(false)
 const directApp = computed(() => selectedApp.value?.url)
 const fromInventory = computed(() => props.inventory?.some(app => app.slug === selectedApp.value?.id))
-const executorApp = computed(() => directApp.value ? "" : selectedApp.value?.name)
+const executorApp = computed(() => (directApp.value || selectedApp.value?.customUrl) ? "" : selectedApp.value?.name)
 const urlError = computed(() => {
   if (!form.url) return ""
   try {

@@ -11,6 +11,7 @@ const props = defineProps<{
   rows: ConnectionRow<Item>[]
   catalog?: CatalogApp[]
   catalogStatus: string
+  term?: string
 }>()
 const emit = defineEmits<{ refresh: []; loadCatalog: [] }>()
 const picker = useTemplateRef("picker")
@@ -33,6 +34,6 @@ function start(selected: CatalogApp[], custom = false) {
 <template>
   <AppPicker ref="picker" title="Add connections" :apps="apps" :selected="[]" :loading="catalogStatus === 'pending'" :failed="catalogStatus === 'error'"
     @retry="emit('loadCatalog')" @choose="start" @custom="start($event, true)" />
-  <ConnectionEditor :request="request" :workspace="workspace" :inventory="inventory"
+  <ConnectionEditor :term="term" :request="request" :workspace="workspace" :inventory="inventory"
     @refresh="emit('refresh')" @saved="request = queue.shift()" />
 </template>

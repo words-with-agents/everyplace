@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { pickerApps, currentConnection, indexCatalog, inventoryDisplay, connectionRows, linkedConnection, matchesConnection, readPreference, readPreferenceComputer, type ConnectionInventoryApp } from "../app/utils/connection-migration.ts"
+import { connectionSetupSource, pickerApps, currentConnection, indexCatalog, inventoryDisplay, connectionRows, linkedConnection, matchesConnection, readPreference, readPreferenceComputer, type ConnectionInventoryApp } from "../app/utils/connection-migration.ts"
 import { connectionCatalog } from "../app/utils/connection-catalog.ts"
 import snapshot from "../public/executor-catalog.json" with { type: "json" }
 
@@ -153,7 +153,11 @@ test("the picker includes pending and custom apps once, with the inventory setup
   const inventory = [{ ...github, url: "https://private.example/mcp" }, { ...github, slug: "internal", name: "Internal" }]
   const apps = pickerApps(catalog, connectionRows([], inventory, catalog), inventory)
   assert.deepEqual(apps.filter(app => app.id === "github").map(app => app.url), [inventory[0]!.url])
-  assert.equal(apps.find(app => app.id === "internal")?.name, "Internal")
+  const internal = apps.find(app => app.id === "internal")
+  assert.equal(internal?.name, "Internal")
+  assert.equal(internal?.customUrl, true)
+  const renamed = { name: "Team", body: "https://private.example/api/mcp", source: connectionSetupSource(internal, inventory) }
+  assert.equal(connectionRows([renamed], inventory, catalog).find(row => row.items.includes(renamed))?.app?.slug, "internal")
   assert.ok(apps.some(app => app.id === "drop"))
   const saved = pickerApps(catalog, connectionRows([legacy], inventory, catalog), inventory)
   assert.ok(!saved.some(app => app.id === "github"))
