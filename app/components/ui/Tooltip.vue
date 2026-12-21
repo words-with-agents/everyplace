@@ -7,7 +7,8 @@ defineProps<{ text: string }>()
 <template>
   <Tooltip :delay="350">
     <TooltipTrigger>
-      <template #render="{ props: { type, ...trigger } }">
+      <!-- The kit styles its trigger slot as a button, which hid the bars and marks that carry a tooltip. -->
+      <template #render="{ props: { type, 'data-slot': slot, ...trigger } }">
         <slot :trigger="trigger" />
       </template>
     </TooltipTrigger>

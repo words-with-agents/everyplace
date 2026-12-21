@@ -6,8 +6,8 @@ import { formatShare, formatTokens, formatUsd, mergeUsage, mergeUsageByMachine, 
 import type { ModelPrice, ModelTotals, TokenTotals, UsageProvider } from "../../../shared/usage-cost"
 import { machineIds, summarize, usageRanges, utcDay } from "../../../shared/usage-view"
 import type { UsageRange, UsageRow } from "../../../shared/usage-view"
-import { computerColor } from "../../utils/computer"
 import type { WorkspaceDetail } from "../../../shared/workspace"
+import { computerColors } from "../../utils/computer"
 import CopyPrompt from "./CopyPrompt.vue"
 import FleetJobs from "./FleetJobs.vue"
 import LoadError from "./LoadError.vue"
@@ -78,6 +78,8 @@ const machines = computed(() => machineIds(rows.value ?? []).map((id) => {
   const machine = props.workspace.machines.find(m => m.id === id)
   return { id, name: machine?.name ?? "Removed computer", icon: machine?.icon ?? null }
 }))
+// Computers that were removed come last, so the others keep the color they have everywhere else.
+const colors = computed(() => computerColors([...props.workspace.machines, ...machines.value.filter(({ id }) => !props.workspace.machines.some(m => m.id === id))]))
 const options = computed(() => ({ range: range.value, machineId: machineId.value || undefined, now: todayMs.value, hidden: hidden.value, prices: prices.value }))
 const merged = computed(() => mergeUsage(rows.value ?? [], options.value))
 const activity = computed(() => summarize(rows.value ?? [], options.value))
@@ -167,7 +169,7 @@ const slices = computed<Slice[]>(() => {
     return machines.value.map((c) => {
       const own = byMachine.get(c.id)
       return {
-        key: c.id, label: c.name, color: computerColor(c.icon), tokens: own?.totalTokens ?? 0, cost: own?.costUsd ?? 0, note: sessions(own?.sessions ?? 0),
+        key: c.id, label: c.name, color: colors.value.get(c.id), tokens: own?.totalTokens ?? 0, cost: own?.costUsd ?? 0, note: sessions(own?.sessions ?? 0),
         pressed: machineId.value === c.id, open: () => selectComputer(machineId.value === c.id ? "" : c.id),
       }
     }).sort((a, b) => b.tokens - a.tokens)

@@ -19,10 +19,19 @@ export function online(machine: Machine, now: Date) {
 
 const hues: Record<string, number> = { tide: 238, forest: 172, dusk: 310, server: 292, mini: 238, tower: 172 }
 
-/** The color that stands for a computer in a chart, close to its picture. */
-export function computerColor(icon: ComputerIcon | null) {
-  const hue = hues[icon ?? ""] ?? 35
-  return `light-dark(oklch(0.55 0.13 ${hue}), oklch(0.74 0.12 ${hue}))`
+/**
+ * A color per computer that no other computer shares. It starts from the picture's color.
+ * Pass every computer of the workspace, oldest first, so adding one keeps the colors people already know.
+ */
+export function computerColors(machines: readonly { id: string; icon: ComputerIcon | null }[]) {
+  const used: number[] = []
+  const gap = (hue: number) => Math.min(360, ...used.map(other => Math.abs((hue - other + 540) % 360 - 180)))
+  return new Map(machines.map(({ id, icon }) => {
+    let hue = hues[icon ?? ""] ?? 35
+    if (gap(hue) < 30) hue = Array.from({ length: 72 }, (_, i) => i * 5).reduce((best, next) => gap(next) > gap(best) ? next : best)
+    used.push(hue)
+    return [id, `light-dark(oklch(0.55 0.13 ${hue}), oklch(0.74 0.12 ${hue}))`]
+  }))
 }
 
 export function syncStatus(machine: Machine, revision: number, now: Date) {

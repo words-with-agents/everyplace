@@ -8,6 +8,7 @@ import ComputerDevice from "./ComputerDevice.vue"
 
 const props = defineProps<{ machines: Machine[] }>()
 const now = useClock(15_000)
+const computerColor = useComputerColor()
 const sorts = { full: "Most full", free: "Least free", freeable: "Most to free", name: "Name" }
 const sort = ref<keyof typeof sorts>("full")
 const opened = ref(new Set<string>())
@@ -64,6 +65,7 @@ function describe(disk: Disk) {
   if (disk.freeable) parts.push(`${bytes(disk.freeable)} can be freed`)
   return `${disk.machine.name}: ${[...parts, `${bytes(disk.free)} free`].join(", ")}`
 }
+const share = (disk: Disk) => `${disk.machine.name}: ${bytes(disk.space?.used ?? null)} used`
 function toggle(id: string) {
   const next = new Set(opened.value)
   if (!next.delete(id)) next.add(id)
@@ -92,6 +94,12 @@ function toggle(id: string) {
       </div>
     </dl>
 
+    <div v-if="measured.length > 1" role="img" :aria-label="'Used by computer. ' + measured.map(share).join(', ')" class="meter mt-6 h-3 gap-px rounded-full">
+      <UiTooltip v-for="disk in measured" :key="disk.machine.id" v-slot="{ trigger }" :text="share(disk)">
+        <i v-bind="trigger" :style="{ width: disk.space.used / summary.total * 100 + '%', background: computerColor(disk.machine.id) }" />
+      </UiTooltip>
+    </div>
+
     <div v-if="measured.length" class="mt-8 grid gap-4">
       <UiTooltip v-for="disk in measured" :key="disk.machine.id" v-slot="{ trigger }" :text="describe(disk)">
         <div class="grid grid-cols-[minmax(5rem,24%)_1fr] items-center gap-3 text-xs">
@@ -99,12 +107,12 @@ function toggle(id: string) {
           <div>
             <span
               v-bind="trigger" tabindex="0" role="img" :aria-label="describe(disk)" class="meter h-7 rounded-md"
-              :class="{ 'opacity-50': !disk.online }" :style="{ width: disk.space.total / largest * 100 + '%' }"
+              :class="{ 'opacity-50': !disk.online }" :style="{ '--fill': computerColor(disk.machine.id), width: disk.space.total / largest * 100 + '%' }"
             >
-              <i :class="{ low: disk.space.used / disk.space.total >= 0.9 }" :style="{ width: disk.space.kept }" />
+              <i :style="{ width: disk.space.kept }" />
               <i class="hatch" :style="{ width: disk.space.freeable }" />
             </span>
-            <span class="mt-1 block text-muted">{{ bytes(disk.free) }} free of {{ bytes(disk.space.total) }}</span>
+            <span class="mt-1 block" :class="disk.space.used / disk.space.total >= 0.9 ? 'text-action' : 'text-muted'">{{ bytes(disk.free) }} free of {{ bytes(disk.space.total) }}</span>
           </div>
         </div>
       </UiTooltip>
@@ -195,9 +203,9 @@ function toggle(id: string) {
   min-width: 0;
   background: var(--ui-bg-elevated);
 }
-.meter > i { background: var(--ui-text-muted); }
+.meter > i { background: var(--fill, var(--ui-text-muted)); }
 .meter > i.low { background: var(--accent-ink); }
-.meter > i.hatch { background: repeating-linear-gradient(135deg, var(--ui-text-muted) 0 2px, transparent 2px 5px); }
+.meter > i.hatch { background: repeating-linear-gradient(135deg, var(--fill, var(--ui-text-muted)) 0 2px, transparent 2px 5px); }
 .row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) 6.5rem;
