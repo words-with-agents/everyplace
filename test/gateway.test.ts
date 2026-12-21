@@ -1688,7 +1688,7 @@ console.log(JSON.stringify({repository: process.argv[3], active: true}))
 })
 
 const desktopAction = (action: string, args = {}) => request("cua", { action, ...args })
-function desktops(t: TestContext, revokeAfter = Infinity) {
+function desktops(t: TestContext, revokeAfter = Infinity, updatedInstructions?: string) {
   const { home, env, run } = fixture(t)
   const config = { server: "https://example.test", token: "token", workspaceId: "ws_test", machineId: "mc_test" }
   mkdirSync(env.EVERYPLACE_HOME, { recursive: true })
@@ -1702,7 +1702,9 @@ function desktops(t: TestContext, revokeAfter = Infinity) {
   ]
   t.mock.method(globalThis, "fetch", async (url: URL) => {
     assert.equal(url.pathname, "/api/device/cua")
-    return Response.json(revokeAfter-- > 0 ? targets : [])
+    const response = Response.json(revokeAfter-- > 0 ? targets : [])
+    if (updatedInstructions) targets[2]!.instructions = updatedInstructions
+    return response
   })
   const log = join(home, "desktop")
   writeFileSync(join(home, "ssh"), `#!${process.execPath}
@@ -1749,6 +1751,13 @@ test("a declined desktop session cannot receive keyboard input or fall back", as
   assert.match(screen.result.content[0].text, /declined/)
   assert.match(input.result.content[0].text, /screenshot first/)
   assert.equal(readFileSync(log, "utf8"), "owner@office screenshot\n")
+})
+
+test("screenshots follow updated instructions on the selected Mac", async t => {
+  const { run } = desktops(t, Infinity, "Use Finder")
+  const [first, second] = await run([desktopAction("screenshot"), desktopAction("screenshot")])
+  assert.equal(JSON.parse(first.result.content[0].text).instructions, "Use Preview")
+  assert.equal(JSON.parse(second.result.content[0].text).instructions, "Use Finder")
 })
 
 test("disabling a Mac stops input on an open connection", async t => {

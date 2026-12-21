@@ -103,7 +103,8 @@ export function computerSession(machines, env) {
     if (!selected && !["screenshot", "list"].includes(action)) return message("Request a screenshot first.")
     try {
       const targets = await machines()
-      if (selected && (connection.ended || !targets.some(t => t.id === selected.id && t.ssh === selected.ssh && t.online))) {
+      const current = selected && targets.find(t => t.id === selected.id && t.ssh === selected.ssh && t.online)
+      if (selected && (connection.ended || !current)) {
         close()
         return message("The selected computer is no longer available. Session stopped.")
       }
@@ -133,7 +134,7 @@ export function computerSession(machines, env) {
       }
       const result = await connection.send(args, action === "screenshot" ? 60000 : 15000)
       if (action === "screenshot" && result.startsWith("/9j/") && /^[A-Za-z0-9+/]+=*$/.test(result)) {
-        const { id, name, instructions } = selected
+        const { id, name, instructions } = current ?? selected
         return { result: { content: [
           { type: "text", text: JSON.stringify({ id, name, instructions }) },
           { type: "image", mimeType: "image/jpeg", data: result },

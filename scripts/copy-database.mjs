@@ -90,10 +90,10 @@ export function copyDatabase(source, schema = migrations()) {
   // Normalize older exports before applying the same token migration as a live upgrade.
   const cleanup = schema.findIndex(sql => sql.startsWith("-- Backfill legacy token stores"))
   if (cleanup < 0) return copyRows(source, schema)
-  const before = schema.slice(0, cleanup)
-  const staged = target(before)
+  // The token backfill only changes rows. Stage against the full schema to preserve later columns.
+  const staged = target(schema)
   try {
-    staged.exec(copyRows(source, before).sql)
+    staged.exec(copyRows(source, schema).sql)
     staged.exec(schema[cleanup])
     return copyRows(staged, schema)
   } finally {
