@@ -469,7 +469,7 @@ const accountMenu = computed(() => [
             <template #default="{ trigger }">
               <PrimitiveRailItem v-bind="trigger" @pointerdown.stop :label="title" :aria-label="`Switch profile or organization, ${title}`">
                 <UiIcon v-if="organization" name="i-lucide-building-2" />
-                <UiAvatar v-else-if="current.logo" :src="current.logo" :alt="current.name" size="sm" class="rounded-lg" />
+                <UiAvatar v-else-if="current.logo" :src="current.logo" :alt="current.name" size="sm" class="rounded-lg!" />
                 <span v-else class="grid size-7 shrink-0 place-items-center rounded-lg bg-inverted text-inverted">
                   <UiIcon :name="current.personal ? 'i-mingcute-home-3-line' : 'i-mingcute-briefcase-line'" />
                 </span>
