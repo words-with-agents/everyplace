@@ -71,21 +71,6 @@
   font-variant-numeric: tabular-nums;
   color: var(--ui-text-dimmed);
 }
-/* A logo from the Executor catalog sprite, set by logoStyle(). */
-.app-logo {
-  width: 1em;
-  height: 1em;
-  flex: none;
-  font-size: var(--text-lg);
-  background-repeat: no-repeat;
-  background-image: var(--logo-light);
-}
-.dark .app-logo {
-  background-image: var(--logo-dark);
-  background-color: var(--logo-plate);
-  border-radius: 0.125rem;
-  box-shadow: 0 0 0 2px var(--logo-plate);
-}
 .everyplace-kbd {
   margin-left: auto;
   padding: 0 0.25rem;
