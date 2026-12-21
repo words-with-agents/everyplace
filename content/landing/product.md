@@ -1,6 +1,6 @@
 # Everyplace
 
-Everyplace keeps your skills, instructions and app connections in one profile so you can use the same setup across agents, AI providers and computers.
+Everyplace is a library for your AI skills, instructions and app connections, so the way you like things done follows you between apps, computers, work and home.
 
 - **Live URL:** https://everyplace.dev
 - **Stage:** pre-launch
@@ -9,9 +9,9 @@ Everyplace keeps your skills, instructions and app connections in one profile so
 
 ## Positioning
 
-**One setup. Any agent.**
+**Teach AI once for work and home.**
 
-Start with a checkout bug spotted in ChatGPT. Save a reusable checklist in Everyplace, add the project’s test command and a Linear connection, then use that setup in Claude Code. The user chooses what to save from the chat and signs in to Linear in the agent.
+Someone who uses Claude at the office and ChatGPT at home explains the same preferences in every new chat. They save each one in Everyplace as a skill, keep work and personal skills apart, and use them in either app. They choose which profiles each app can see.
 
 ## Offer
 

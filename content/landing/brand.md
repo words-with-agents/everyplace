@@ -1,168 +1,179 @@
 ---
-version: alpha
+version: beta
 name: Everyplace
-description: A quiet interface with jade accents and a branching E.
+description: One table, photographed twice. The things on it are your skills, and only the light changes between Work and Personal.
 colors:
-  primary: "#007d6c"
-  jade-on-dark: "#5fd6bd"
-  main-action: "{colors.primary}"
-  on-main-action: "#ffffff"
-  ink: "#0a0a0a"
-  body: "#262626"
-  muted: "#525252"
-  background: "#ffffff"
-  surface: "#fafafa"
-  line: "#e6e6e6"
+  ink: "#13251f"
+  soft: "#283a34"
+  wall: "#b9beb2"
+  surface: "#e8eeeb"
+  rust: "#a43e20"
+  rust-over: "#8c3218"
+  paper: "#fcf7ea"
+  paper-ink: "#23302b"
+  mark: "#f6cf9b"
+  night-ink: "#fff3e0"
+  night-soft: "#d9d3c4"
+  night-wall: "#2c3c3e"
+  night-surface: "#17211f"
+  night-rust: "#b9482a"
+  night-rust-over: "#c24d2c"
+  night-paper: "#f3e6cb"
 typography:
   display:
-    fontFamily: Geist
+    fontFamily: Familjen Grotesk
     fontSize: 72px
     fontWeight: 600
-    lineHeight: 1.02
-    letterSpacing: -0.06em
+    lineHeight: 0.98
+    letterSpacing: -0.03em
   h2:
-    fontFamily: Geist
-    fontSize: 40px
+    fontFamily: Familjen Grotesk
+    fontSize: 60px
     fontWeight: 600
-    lineHeight: 1.1
-    letterSpacing: -0.04em
-  h3:
-    fontFamily: Geist
-    fontSize: 20px
+    lineHeight: 1.02
+    letterSpacing: -0.03em
+  card-title:
+    fontFamily: Familjen Grotesk
+    fontSize: 21px
     fontWeight: 600
-    lineHeight: 1.3
-  lede:
+    lineHeight: 1.15
+    letterSpacing: -0.02em
+  body:
     fontFamily: Geist
     fontSize: 18px
     fontWeight: 400
     lineHeight: 1.5
-  body:
-    fontFamily: Geist
-    fontSize: 16px
-    fontWeight: 400
-    lineHeight: 1.5
   label:
     fontFamily: Geist
-    fontSize: 14px
+    fontSize: 15px
     fontWeight: 500
     lineHeight: 1.4
+  command:
+    fontFamily: Geist Mono
+    fontSize: 15px
+    fontWeight: 400
+    lineHeight: 1.5
 rounded:
-  sm: 6px
-  md: 8px
-  lg: 12px
+  paper: 3px
+  panel: 10px
+  control: 99px
 spacing:
-  xs: 4px
   sm: 8px
   md: 16px
-  lg: 24px
-  xl: 48px
+  lg: 28px
+  xl: 56px
   section: 96px
 components:
   button-main:
-    backgroundColor: "{colors.main-action}"
-    textColor: "{colors.on-main-action}"
-    rounded: "{rounded.sm}"
+    backgroundColor: "{colors.rust}"
+    textColor: "#ffffff"
+    rounded: "{rounded.control}"
     typography: "{typography.label}"
-  route-on-dark:
-    textColor: "{colors.jade-on-dark}"
-  headline:
-    textColor: "{colors.ink}"
-    typography: "{typography.display}"
-  description:
-    textColor: "{colors.muted}"
-    typography: "{typography.lede}"
-  divider:
-    backgroundColor: "{colors.line}"
-  card:
-    backgroundColor: "{colors.background}"
-    textColor: "{colors.body}"
-    rounded: "{rounded.lg}"
+  index-card:
+    backgroundColor: "{colors.paper}"
+    textColor: "{colors.paper-ink}"
+    rounded: "{rounded.paper}"
+  selected-tab:
+    backgroundColor: "{colors.ink}"
+    textColor: "{colors.wall}"
+    rounded: "{rounded.control}"
 ---
 
 # Everyplace
 
-Use Rutas and the jade accent in [the selected split layout](brand/hero.html). [The app theme](../../app/assets/css/main.css) supplies the neutrals, fonts and control shapes. The live [sign-in](https://everyplace.dev) and [docs](https://everyplace.dev/docs) use the same Geist families and neutral text. Keep the white provider buttons on sign-in. The [homepage copy](pages/homepage/prototype.md) and [wireframe](pages/homepage/wireframe.html) define the content and order.
+## The idea
 
-## Overview
+One oak table, photographed twice from the same spot. By day it stands in an office. Turn the lamp on and it stands in a living room, with an armchair, a bookshelf and a sleeping cat. The notebook, the recipe box, the pencils, the map and the bell never move. Those things are your skills.
 
-People switching agents should recognize their own work at a glance. Lead with the task they recognize, then show what carries over. Keep the page as calm as an open editor. When space runs short, crop the interface until the one useful detail is easy to read.
+That is the whole product in one picture: the room changes, your things stay. Every page, slide or post starts from it.
 
-## Rutas
+The landing page is [Home.vue](../../app/components/landing/Home.vue). Its words live in [copy.ts](../../app/components/landing/copy.ts) and its pictures in [public/table](../../public/table).
 
-[The E](brand/rutas.svg) starts as one line and opens into three. Use the same curve in diagrams when a setup branches or several items meet. A line implies a real relationship. In the checkout example, the user saves a checklist from ChatGPT and adds the test command and Linear separately.
+## Who we talk to
 
-- Use the mark alone at 16 px in a tab and 32 px at sign-in. Keep the silhouette intact and the background transparent.
-- Pair a 20 px mark with a 14 px wordmark in the sidebar. On the site use 24 px and 18 px respectively. Set Everyplace in Geist 600 with −0.04em tracking, centered vertically with an 8 px gap.
-- Leave a quarter of the mark’s width clear on all sides. Use jade on light surfaces, light jade on dark surfaces and white inside a solid jade tile. Keep the logo still, including during sync.
+Someone who uses Claude or ChatGPT every day, at work and at home, and has explained the same preference twenty times. They write no code. Developers come second and get one clear place of their own, lower on the page.
 
-## Colors
+## Logo
 
-Use **jade** (`#007D6C`) for Rutas, the main button, focus rings and the selected route. Keep the button and center tile solid jade with white text or artwork in both themes. On dark surfaces, use **light jade** (`#5FD6BD`) for the standalone mark, focus rings and active lines.
+Keep [the branching E](brand/rutas.svg) exactly as it is: one line that opens into three.
 
-Keep headings, labels and supporting text neutral. Give selected items a 2 px outline and a subtle jade tint. Make the selected route thicker and its labels heavier. Keep the diagram free of checks, client sublabels and status captions. Preserve each provider’s official artwork.
+- Set it in the text colour around it: ink by day, cream by night. It has no colour of its own.
+- Beside the name, use a 24 px mark, an 18 px Geist 600 wordmark at −0.03em and a 9 px gap.
+- Leave a quarter of its width clear on every side. Never animate it.
 
-## Typography
+## Work and Personal
 
-Set the headline in two lines, breaking after “One setup.” Use h2 for each section, h3 for each problem and walkthrough step, lede for the opening paragraph and body for the rest. Use the label style for buttons and row names. Reserve Geist Mono for literal input such as `pnpm test`. Keep commands selectable.
+The switch sits in the centre of the header and the lamp does the same job. **Work** is day and **Personal** is night. The page opens on the visitor's own part of the day: Personal from 18:00 to 7:00.
+
+Use these two words, because the product's profiles have the same names. "Home" belongs in sentences, as in "for work and home". This is a story about two halves of a life, so never label it light and dark mode.
+
+## Photography
+
+The pictures were made in Nano Banana 3, starting from one still. Each new one edits a parent, so the camera, the table and the lamp line up to the pixel and one picture can dissolve into the next.
+
+- **Camera.** Eye level, straight on, 50 mm, with the table edge parallel to the frame. The empty wall fills the top 40%, and words go there.
+- **Table.** Pale oak, rust-red lamp left of centre, bottle-green notebook, wooden recipe box, white mug of pencils, folded road map, brass bell.
+- **Day.** Sage plaster wall, window light from the right with soft leaf shadows, grey office chair and binders at the edges.
+- **Night.** The same wall in blue-green, one warm pool of lamplight, mustard armchair with a throw, bookshelf, cat.
+- **Objects.** Real, slightly worn and unbranded. Leave out text, screens, robots, glowing lines and people.
+
+To add a scene, open the closest existing still and ask for one change:
+
+> Edit this photograph. Keep the camera, crop, table, wall, light, shadows and grain exactly as they are. Change only this: **[one change]**. No text, no logos, no people.
+
+Make the day picture first. Then make its night twin from the finished day picture:
+
+> Edit this photograph. Same camera, same table, same objects in the same positions. It is now evening: daylight and leaf shadows are gone, the desk lamp is on and lights the table in a warm pool, the wall is deep blue-green. Replace the office chair with a mustard armchair and a throw, and the binders with a bookshelf. Change nothing on the table.
+
+Lay both over the desk picture at half opacity. If the lamp or the table edge shows double, make it again. Each scene ships four WebP files: `name-day`, `name-night` and a narrow `-s` crop of each for phones.
+
+## Colour
+
+Colour comes from the photographs, so the interface stays quiet.
+
+- **Ink and cream** carry all text. Ink on the day wall, cream on the night wall.
+- **Rust** is the lamp. Use it for the main button, the numbers on a card and the selected object, and nowhere else.
+- **Paper** is anything the user wrote. If it is on paper, it is a skill, a message or a reply.
+- **Mark** is a highlighter. It shows which words repeat, or which line of a card produced which part of an answer.
+- **Surface** is the plain sheet that slides over the table for details. It is the same colour as the dashboard.
+
+Body text keeps at least 4.5:1 against the lightest or darkest part of the picture behind it. Check it over the picture, because the wall is not one flat colour.
+
+## Type
+
+Familjen Grotesk 600 for headings and card titles. Its slightly odd curves feel handmade beside the photographs. Geist for everything else, as in the dashboard, and Geist Mono only for commands and paths. Headings are sentence case, one or two lines, and never carry a full stop.
 
 ## Layout
 
-Center 1120 px of content with at least 24 px gutters. Give the hero five columns of copy and seven of illustration with a 48 px gap. Space sections 96 px apart. Below 900 px, stack the visual below the action, reduce gutters to 20 px and section spacing to 48 px. Scale the headline down to 44 px. Keep a single reading order on phones.
+Everything happens in the centre: heading, one short paragraph, one control, then the table. Change one thing on the table at a time. Never split the screen into words on one side and a picture on the other.
 
-## Elevation & Depth
+Objects stand on the table or are held in front of it. Cards, notes and drawers replace panels, so avoid glass, gradients, outlined boxes and icon grids. When there is more to say than the wall can hold, slide the plain sheet over the table and say it there.
 
-Use a 1 px rule between rows. A foreground panel may cast `0 1px 3px rgb(0 0 0 / 6%)`. Keep the page and step cards flat.
+Put a provider's real logo beside its name. Keep both the same size as the text around them.
 
-## Shapes
+## Motion
 
-Use 6 px corners on controls, 8 px on icon tiles and 12 px on the panel. Align each branch with the center of its row. Join the inputs and destinations at the Rutas tile.
+Motion is light. When the lamp turns on, its light spreads from the bulb over about a second and a half, and turning it off runs the same thing backwards. By day the leaf shadows sway, and the pointer stirs them. By night a warm glow follows the pointer. Between scenes, the table's contents dissolve in 0.7 s.
 
-## Components
+Paper drops a few pixels and settles. Nothing bounces, loops for attention or moves the text the visitor is reading. With reduced motion everything changes at once, and without WebGL the same pictures cross-fade.
 
-Use one solid main action per section. Secondary actions are text links. Give keyboard focus a 2 px outline with 3 px offset and touch targets at least 44 px. Pair simple line icons with labels. Keep static illustrations free of pretend controls.
+## Voice
 
-### Landing page sections
+A calm, bright friend. Short sentences, everyday words, British spelling, examples from life: a school newsletter, call notes, a landlord email.
 
-- **Navigation.** Align the Rutas lockup with the headline. Put Docs and Dashboard on the right.
-- **Hero.** Set “One setup. Any agent.” beside the routing diagram. Keep “See how it works” directly below the lede. Switch between Work and Personal above the diagram. Group sources under Skills, paired machines under Computers and app icons under Connections. Show catalog logos in grayscale and reveal color on hover, focus or selection. The 300+ label refers to the Executor catalog. Connect these to Claude Code, Codex, ChatGPT, Microsoft Copilot and MCP clients through Rutas. Use only the official icon and name for each destination. Explain the access methods in the FAQ. Select Skills and Codex by default.
-- **Problems.** Show one illustration per situation. Start with the same skill in two agent folders, compare versions across machines, then show scattered MCP settings. Keep the three cards in that order on phones.
-- **Team sharing.** Give “Share skills with your team” its own full-width section after Problems. Label it “Planned” and show one checkout review skill branching to three coworkers using different agents. Avoid live sharing controls.
-- **From ChatGPT to Claude Code.** Use three equal columns with one legible crop per step. Repeat “Checkout review” to connect the conversation, library and terminal. Stack in that order on phones.
-- **Features.** Pair each capability with one detail from the profile. Keep the four examples in a two-column grid on desktop.
-- **FAQ.** Use expandable questions with a visible focus ring and a thin divider between rows. Explain what syncs and what still needs the user’s permission.
-- **Closing action.** Use a single rule and “Read the setup guide”. Both actions lead to the docs.
+- Say what the person does and gets before naming the feature. Explain "skill" the first time it appears.
+- Name the limit in the same breath as the promise, as in "It stays a snapshot, so later edits will not follow it."
+- Everyplace is source available, so never call it open source. It is free to use today, so never promise that it always will be.
+- No invented customers, counts, quotes or awards. The product is new, and the page may say so.
 
-### CSS starter
+| Say | Instead of |
+| --- | --- |
+| Every new chat forgets how you like things | Context loss across sessions |
+| You choose which drawers each app can open | Granular access control |
+| Paste it into any chat | Seamless cross-platform integration |
 
-```css
-:root {
-  --primary: #007d6c; --jade-on-dark: #5fd6bd;
-  --active: var(--primary); --main-action: var(--primary); --on-main-action: #fff;
-  --ink: #0a0a0a; --body: #262626; --muted: #525252;
-  --background: #fff; --surface: #fafafa; --line: #e6e6e6;
-  --sans: Geist, "Geist Variable", system-ui, sans-serif;
-  --mono: "Geist Mono", "Geist Mono Variable", monospace;
-  --display: 600 clamp(44px, 6vw, 72px)/1.02 var(--sans);
-  --h2: 600 40px/1.1 var(--sans); --h3: 600 20px/1.3 var(--sans);
-  --lede: 400 18px/1.5 var(--sans); --copy: 400 16px/1.5 var(--sans);
-  --label: 500 14px/1.4 var(--sans);
-  --radius-sm: 6px; --radius-md: 8px; --radius-lg: 12px;
-  --xs: 4px; --sm: 8px; --md: 16px; --lg: 24px; --xl: 48px; --section: 96px;
-}
-```
+## Beyond the landing page
 
-## Do's and Don'ts
-
-- Choose a readable detail over a scaled-down dashboard. Show only data the user has chosen to share.
-- Avoid decorative gradients, provider logo walls and invented usage counts. Never imply that signing in to Everyplace signs the user in to Linear.
-
-### References
-
-- [Vercel on Landingfolio](https://www.landingfolio.com/inspiration/post/vercel) gives each short statement its own line. Keep that rhythm in plain ink.
-- [Lexboost on Landingfolio](https://www.landingfolio.com/inspiration/post/lexboost) pairs left-aligned text with a single cropped product panel. Use that balance with a tighter crop.
-- [Notion on Mobbin](https://mobbin.com/sites/sections/500bcd7c-e28b-426a-a011-d34194492cd2) gives a small illustration the other half of the opening. Let the branching lines play that role here.
-- [Linear on Mobbin](https://mobbin.com/sites/sections/2754727c-0d9b-426e-8f87-f3bf560afda4) isolates one interface detail per card. Bring that idea to the three steps on white.
-
-### Prompt for any agent
-
-> Design a calm Everyplace page in Geist. Place Rutas beside the name. Use white space, fine neutral dividers and one jade action. Make a single task easy to follow across providers. Draw only the rows that explain it, use Geist Mono for commands and keep the labels readable on a phone.
+- **Dashboard.** Plain surface, ink, Geist and one rust action. No photographs behind work.
+- **Onboarding and empty states.** One object from the table, one sentence, one button.
+- **Sharing.** The evening desk with the headline on the wall ([share.jpg](../../public/table/share.jpg)).
