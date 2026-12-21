@@ -943,7 +943,7 @@ export async function requestDoctor(db: Db, userId: string, workspaceId: string,
   return { ...doctor, computers: queued.length }
 }
 
-function cuaTargets(workspaceId: string) {
+export function cuaTargets(workspaceId: string | typeof everyplaceWorkspaces.id) {
   return and(eq(everyplaceMachines.workspaceId, workspaceId), eq(everyplaceMachines.skillsOnly, false), isNotNull(everyplaceMachines.cua))
 }
 

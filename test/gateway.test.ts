@@ -1690,7 +1690,9 @@ console.log(JSON.stringify({repository: process.argv[3], active: true}))
 test("list_computers reads current preferences only for the paired profile and never controls a desktop", async t => {
   const { home, env, run } = fixture(t)
   const list = { method: "tools/list" }
-  const [normal] = await run([list])
+  const init = { method: "initialize", params: {} }
+  const [off, normal] = await run([init, list])
+  assert.doesNotMatch(off.result.instructions ?? "", /list_computers/)
   assert.ok(!normal.result.tools.some((tool: { name: string }) => tool.name === "list_computers"))
   const config = { server: "https://example.test", token: "token", workspaceId: "ws_test", machineId: "mc_test" }
   mkdirSync(env.EVERYPLACE_HOME, { recursive: true })
@@ -1702,9 +1704,10 @@ test("list_computers reads current preferences only for the paired profile and n
     assert.equal(url.pathname, "/api/device/cua")
     return Response.json(reads++ === 0 ? targets : [])
   })
-  const [tools, first, disabled, bad, removed] = await run([
-    list, request("list_computers"), request("list_computers"), request("list_computers", { action: "click" }), request("cua", { action: "screenshot" }),
+  const [on, tools, first, disabled, bad, removed] = await run([
+    init, list, request("list_computers"), request("list_computers"), request("list_computers", { action: "click" }), request("cua", { action: "screenshot" }),
   ], ["--codex-home", home])
+  assert.match(on.result.instructions, /signed-in browser session.*call list_computers/)
   assert.equal(tools.result.tools.find((tool: { name: string }) => tool.name === "list_computers").annotations.readOnlyHint, true)
   assert.ok(!tools.result.tools.some((tool: { name: string }) => tool.name === "cua"))
   assert.deepEqual(JSON.parse(first.result.content[0].text), targets)

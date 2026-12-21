@@ -14,6 +14,7 @@ import { MAX_READS, MAX_SOURCE, runScript } from "./gateway-code.mjs"
 import { serveTools } from "./mcp-stdio.mjs"
 import { containsSecret } from "./redaction.mjs"
 import { rejection, rejectionMessage } from "./rejection.mjs"
+import { computerUseInstructions } from "./computer-use.mjs"
 import { rankEntries, skillsTool } from "./gateway-data.mjs"
 
 const path = { type: "string", description: "An exact server.tool path returned by search." }
@@ -847,7 +848,8 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
         return failure(codexFailure(error, subject, stopped))
       }
     }), {
-      prompts, instructions: operations?.instructions, operations: operations?.operations,
+      prompts, operations: operations?.operations,
+      instructions: cua ? [computerUseInstructions, operations?.instructions].filter(Boolean).join(" ") : operations?.instructions,
       refuse: (name, args) => name === "describe" || name === "call" || (name === "execute" && isRecord(args) && Object.hasOwn(args, "calls"))
         ? refuse(name) : undefined,
     })

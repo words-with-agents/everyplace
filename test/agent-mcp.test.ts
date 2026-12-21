@@ -308,8 +308,10 @@ test("list_computers shows each computer's setup only to agents with access", as
   }
   const current = await pair("current", true)
   const older = await pair("older")
+  const instructions = async () => (await client(db)("initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "test", version: "1" } })).instructions
   const cua = { preference: "available", instructions: "Use the work profile" } as const
   await updateMachine(db, "owner", id, older.id, { cua })
+  assert.doesNotMatch(await instructions(), /list_computers/)
   const setup = { skills: { claude: { everyplace: 4, elsewhere: 0 } }, routing: { claude: "teleproxy" as const, codex: "remote-proxy" as const } }
   await deviceSync(db, current, { applied: 0, since: 0, setup })
   await deviceSync(db, older, { applied: 0, since: 0 })
@@ -318,6 +320,8 @@ test("list_computers shows each computer's setup only to agents with access", as
   assert.equal((await call()).content[0].text, "[]")
   await setAgentAccess(db, "owner", id, "read")
   assert.equal((await call("other")).content[0].text, "[]")
+  assert.match(await instructions(), /desktop app.*call list_computers/)
+  assert.doesNotMatch(await instructions(), /Use the work profile/)
   const implicit = await client(db)("tools/call", { name: "list_computers", arguments: {} })
   assert.equal(implicit.content[0].text, (await call()).content[0].text)
   const computers = JSON.parse(implicit.content[0].text)
@@ -326,6 +330,7 @@ test("list_computers shows each computer's setup only to agents with access", as
     { id: older.id, name: "older", skillsOnly: false, setup: null, online: true, primary: false, cua },
   ])
   await updateMachine(db, "owner", id, older.id, { cua: null })
+  assert.doesNotMatch(await instructions(), /list_computers/)
   assert.ok(!("cua" in JSON.parse((await call()).content[0].text)[1]))
 })
 

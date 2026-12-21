@@ -1,9 +1,9 @@
 import type { Agent } from "whoacted"
-import { and, asc, eq, inArray, ne, sql } from "drizzle-orm"
+import { and, asc, eq, exists, inArray, ne, sql } from "drizzle-orm"
 import { HTTPError } from "h3"
 import * as v from "valibot"
 import { everyplaceItems as items, everyplaceMachines as machines, everyplaceWorkspaces as spaces } from "../databases/default/everyplace.ts"
-import { type Db, type Machine, ownWorkspace, saveItem, updateMachine, updateWorkspace } from "./everyplace.ts"
+import { type Db, type Machine, cuaTargets, ownWorkspace, saveItem, updateMachine, updateWorkspace } from "./everyplace.ts"
 import { agentActor, OWNER, withHistory, type Actor } from "./history.ts"
 import { skillLibrary } from "./skill-library.ts"
 import type { SkillFolder } from "../../shared/skill-releases.ts"
@@ -68,9 +68,12 @@ export function agentLibrary(db: Db, userId: string, client?: string, preloaded?
     return skillLibrary(db, userId, id, preloaded?.user, writer(agent))
   }
   return {
-    workspaces: (includeUsage = false) => db.select({
+    workspaces: (includeCapabilities = false) => db.select({
       id: spaces.id, name: spaces.name, access: spaces.agentAccess,
-      ...includeUsage && { usage: spaces.agentUsageAccess },
+      ...includeCapabilities && {
+        usage: spaces.agentUsageAccess,
+        cua: exists(db.select({ id: machines.id }).from(machines).where(cuaTargets(spaces.id))),
+      },
     }).from(spaces).where(visible),
     async list(id: string, kind: "content" | "connections", query?: string) {
       const filter = and(inSpace(id), kind === "connections" ? eq(items.kind, "connection") : inArray(items.kind, ["skill", "instruction"]))
