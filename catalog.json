@@ -3,138 +3,2459 @@
   "listings": [
     {
       "id": "google-drive",
+      "rank": 1,
+      "description": "Search, read, and upload files instantly",
       "slug": "google-drive",
-      "description": "Search, read, and upload files instantly"
+      "tier": "partner"
     },
     {
       "id": "gmail",
+      "rank": 2,
+      "description": "Draft replies, summarize threads, & search your inbox",
       "slug": "gmail",
-      "description": "Draft replies, summarize threads, & search your inbox"
+      "tier": "partner"
     },
     {
       "id": "google-calendar",
+      "rank": 3,
+      "description": "Manage your schedule and coordinate meetings effortlessly",
       "slug": "google-calendar",
-      "description": "Manage your schedule and coordinate meetings effortlessly"
+      "tier": "partner"
     },
     {
       "id": "canva",
+      "rank": 5,
+      "description": "Search, create, autofill, and export Canva designs",
       "slug": "canva-connector",
-      "description": "Search, create, autofill, and export Canva designs"
+      "tier": "partner"
     },
     {
       "id": "slack",
+      "rank": 6,
+      "description": "Send messages, create canvases, and fetch Slack data",
       "slug": "slack-connector",
-      "description": "Send messages, create canvases, and fetch Slack data"
+      "tier": "partner"
     },
     {
       "id": "notion",
+      "rank": 7,
+      "description": "Connect your Notion workspace to search, update, and power workflows across tools",
       "slug": "notion-connector",
-      "description": "Connect your Notion workspace to search, update, and power workflows across tools"
+      "tier": "partner"
     },
     {
       "id": "figma",
+      "rank": 9,
+      "description": "Generate diagrams and better code from Figma context",
       "slug": "figma-connector",
-      "description": "Generate diagrams and better code from Figma context"
+      "tier": "partner"
     },
     {
       "id": "supabase",
+      "rank": 11,
+      "description": "Manage databases, authentication, and storage",
       "slug": "supabase-connector",
-      "description": "Manage databases, authentication, and storage"
+      "tier": "partner"
     },
     {
       "id": "shopify",
+      "rank": 12,
+      "description": "Build, manage, and analyze your Shopify store",
       "slug": "shopify",
-      "description": "Build, manage, and analyze your Shopify store"
+      "tier": "partner"
     },
     {
       "id": "elevenlabs",
+      "rank": 13,
+      "description": "Manage your ElevenAgents voice agents in your chat",
       "slug": "elevenlabs",
-      "description": "Manage your ElevenAgents voice agents in your chat"
+      "tier": "partner"
     },
     {
       "id": "vidiq",
+      "rank": 15,
+      "description": "Research and create for YouTube, Instagram & TikTok",
       "slug": "vidiq-connector",
-      "description": "Research and create for YouTube, Instagram & TikTok"
+      "tier": "partner"
     },
     {
       "id": "vercel",
+      "rank": 16,
+      "description": "Analyze, debug, and manage projects and deployments",
       "slug": "vercel-connector",
-      "description": "Analyze, debug, and manage projects and deployments"
+      "tier": "partner"
     },
     {
       "id": "hubspot",
+      "rank": 17,
+      "description": "CRM context for every answer, insight, and action",
       "slug": "hubspot",
-      "description": "CRM context for every answer, insight, and action"
+      "tier": "partner"
     },
     {
       "id": "linear",
+      "rank": 18,
+      "description": "Manage issues, projects & team workflows in Linear",
       "slug": "linear-connector",
-      "description": "Manage issues, projects & team workflows in Linear"
+      "tier": "partner"
     },
     {
       "id": "granola",
+      "rank": 19,
+      "description": "The AI notepad for meetings, now in Claude. Ask about your notes, transcripts and meeting context.",
       "slug": "granola",
-      "description": "The AI notepad for meetings, now in Claude. Ask about your notes, transcripts and meeting context."
+      "tier": "partner"
     },
     {
       "id": "firecrawl",
+      "rank": 21,
+      "description": "Search and extract web data",
       "slug": "firecrawl-connector",
-      "description": "Search and extract web data"
+      "tier": "partner"
     },
     {
       "id": "dropbox",
+      "rank": 23,
+      "description": "Search, organize, and take action on your Dropbox content",
       "slug": "dropbox-connector",
-      "description": "Search, organize, and take action on your Dropbox content"
+      "tier": "partner"
     },
     {
       "id": "asana",
+      "rank": 24,
+      "description": "Connect to Asana to coordinate tasks, projects, and goals",
       "slug": "asana-connector",
-      "description": "Connect to Asana to coordinate tasks, projects, and goals"
+      "tier": "partner"
     },
     {
       "id": "context7",
+      "rank": 25,
+      "description": "Up-to-date docs for LLMs and AI code editors",
       "slug": "context7-connector",
-      "description": "Up-to-date docs for LLMs and AI code editors"
+      "tier": "partner"
+    },
+    {
+      "id": "clickup",
+      "rank": 27,
+      "description": "Project management & collaboration for teams & agents",
+      "slug": "clickup",
+      "tier": "partner"
+    },
+    {
+      "id": "spotify",
+      "rank": 28,
+      "description": "Music and podcast recommendations, just for you.",
+      "slug": "spotify",
+      "tier": "partner"
+    },
+    {
+      "id": "strava",
+      "rank": 32,
+      "description": "Analyze, summarize, and explore your Strava data",
+      "slug": "strava",
+      "tier": "partner"
     },
     {
       "id": "cloudflare",
+      "rank": 36,
+      "description": "Build websites and applications, and manage your Cloudflare account",
       "slug": "cloudflare-connector",
-      "description": "Build websites and applications, and manage your Cloudflare account"
+      "tier": "partner"
+    },
+    {
+      "id": "zapier",
+      "rank": 37,
+      "description": "Automate workflows across 10k+ apps. Run one-off actions or build automations with triggers and actions for Facebook Lead Ads, Typeform, LinkedIn, Instagram, YouTube, Google Ads, Telegram, webhooks.",
+      "slug": "zapier-connector",
+      "tier": "partner"
+    },
+    {
+      "id": "miro",
+      "rank": 39,
+      "description": "Access and create new content on Miro boards",
+      "slug": "miro-connector",
+      "tier": "partner"
     },
     {
       "id": "airtable",
+      "rank": 40,
+      "description": "Bring your structured data to Claude",
       "slug": "airtable-connector",
-      "description": "Bring your structured data to Claude"
+      "tier": "partner"
     },
     {
-      "id": "wispr-flow",
-      "slug": "wispr-flow",
-      "description": "Your meetings, notes, and tasks from Wispr Flow — now native context for Claude."
+      "id": "datadog",
+      "rank": 41,
+      "description": "Debug and resolve issues using Datadog telemetry",
+      "slug": "datadog-connector",
+      "tier": "partner"
     },
     {
       "id": "netlify",
+      "rank": 42,
+      "description": "Create, deploy, manage, and secure websites on Netlify.",
       "slug": "netlify",
-      "description": "Create, deploy, manage, and secure websites on Netlify."
+      "tier": "partner"
+    },
+    {
+      "id": "wispr-flow",
+      "rank": 43,
+      "description": "Your meetings, notes, and tasks from Wispr Flow — now native context for Claude.",
+      "slug": "wispr-flow",
+      "tier": "partner"
+    },
+    {
+      "id": "todoist",
+      "rank": 44,
+      "description": "Search, complete, and manage your tasks in Todoist",
+      "slug": "todoist",
+      "tier": "partner"
+    },
+    {
+      "id": "trello",
+      "rank": 45,
+      "description": "Get things done in Trello",
+      "slug": "trello",
+      "tier": "partner"
+    },
+    {
+      "id": "lovable",
+      "rank": 47,
+      "description": "Build, iterate, inspect, and deploy Lovable apps",
+      "slug": "lovable-connector",
+      "tier": "partner"
     },
     {
       "id": "stripe",
+      "rank": 48,
+      "description": "Payment processing and financial infrastructure tools",
       "slug": "stripe-connector",
-      "description": "Payment processing and financial infrastructure tools"
+      "tier": "partner"
     },
     {
       "id": "sentry",
+      "rank": 50,
+      "description": "Search, query, and debug errors intelligently",
       "slug": "sentry-connector",
-      "description": "Search, query, and debug errors intelligently"
+      "tier": "partner"
+    },
+    {
+      "id": "consensus",
+      "rank": 51,
+      "description": "Explore scientific research",
+      "slug": "consensus-connector",
+      "tier": "partner"
     },
     {
       "id": "posthog",
+      "rank": 57,
+      "description": "Query, analyze, and manage your PostHog insights",
       "slug": "posthog-connector",
-      "description": "Query, analyze, and manage your PostHog insights"
+      "tier": "partner"
+    },
+    {
+      "id": "gamma",
+      "rank": 59,
+      "description": "Create presentations, docs, socials, and sites with AI",
+      "slug": "gamma",
+      "tier": "partner"
+    },
+    {
+      "id": "buffer",
+      "rank": 62,
+      "description": "Plan, schedule and analyze your social media posts",
+      "slug": "buffer",
+      "tier": "partner"
+    },
+    {
+      "id": "fireflies",
+      "rank": 64,
+      "description": "Search, summarize and act on your Fireflies meetings, and send Fred, the Fireflies AI assistant, to work across every call.",
+      "slug": "fireflies",
+      "tier": "partner"
+    },
+    {
+      "id": "wix",
+      "rank": 65,
+      "description": "Create a website or online store, get a domain, and manage it all on Wix",
+      "slug": "wix-connector",
+      "tier": "partner"
+    },
+    {
+      "id": "xero",
+      "rank": 66,
+      "description": "Access your Xero financials from any conversation",
+      "slug": "xero",
+      "tier": "partner"
+    },
+    {
+      "id": "box",
+      "rank": 70,
+      "description": "Find, analyze and create with Box content in Claude",
+      "slug": "box-connector",
+      "tier": "partner"
+    },
+    {
+      "id": "exa",
+      "rank": 76,
+      "description": "Web Search + Code Docs Search",
+      "slug": "exa-connector",
+      "tier": "partner"
+    },
+    {
+      "id": "make",
+      "rank": 77,
+      "description": "Build Make automations and AI Agents from Claude",
+      "slug": "make-connector",
+      "tier": "partner"
+    },
+    {
+      "id": "klaviyo",
+      "rank": 78,
+      "description": "Report, strategize & create with real-time Klaviyo data",
+      "slug": "klaviyo",
+      "tier": "partner"
+    },
+    {
+      "id": "semrush",
+      "rank": 81,
+      "description": "SEO, keyword research, competitor analysis, traffic and market analytics, backlink analysis, domain analysis, and PPC",
+      "slug": "semrush",
+      "tier": "partner"
     },
     {
       "id": "mobbin",
+      "rank": 82,
+      "description": "Find UI & UX design references",
       "slug": "mobbin-connector",
-      "description": "Find UI & UX design references"
+      "tier": "partner"
+    },
+    {
+      "id": "ahrefs",
+      "rank": 84,
+      "description": "SEO & AI search analytics",
+      "slug": "ahrefs",
+      "tier": "partner"
+    },
+    {
+      "id": "intercom",
+      "rank": 86,
+      "description": "Access to Intercom data for better customer insights",
+      "slug": "intercom-connector",
+      "tier": "partner"
+    },
+    {
+      "id": "calendly",
+      "rank": 88,
+      "description": "Share availability, book meetings, and summarize calls",
+      "slug": "calendly",
+      "tier": "partner"
+    },
+    {
+      "id": "resend",
+      "rank": 93,
+      "description": "Email for developers. The best way to reach humans instead of spam folders. Deliver transactional and marketing emails at scale.",
+      "slug": "resend-connector",
+      "tier": "partner"
+    },
+    {
+      "id": "lucid",
+      "rank": 94,
+      "description": "Ideate, diagram, and align teams",
+      "slug": "lucid-connector",
+      "tier": "partner"
+    },
+    {
+      "id": "webflow",
+      "rank": 101,
+      "description": "Design pages, manage CMS content, add motion, analyze traffic, and launch the whole site, all from a prompt and all inside the permissions your workspace already has.",
+      "slug": "webflow",
+      "tier": "partner"
+    },
+    {
+      "id": "railway",
+      "rank": 109,
+      "description": "Deploy, manage, and debug your apps and infrastructure on Railway",
+      "slug": "railway-connector",
+      "tier": "partner"
+    },
+    {
+      "id": "descript",
+      "rank": 110,
+      "description": "Transcribe, edit, clean up, and clip videos and podcasts",
+      "slug": "descript",
+      "tier": "partner"
+    },
+    {
+      "id": "bird",
+      "rank": 113,
+      "description": "Send email, SMS, and WhatsApp, place calls, verify users, and run your agent's inbox",
+      "slug": "bird",
+      "tier": "partner"
+    },
+    {
+      "id": "jotform",
+      "rank": 115,
+      "description": "Create forms, surveys, quizzes & analyze submissions",
+      "slug": "jotform",
+      "tier": "partner"
+    },
+    {
+      "id": "tally",
+      "rank": 119,
+      "description": "Create beautiful forms",
+      "slug": "tally",
+      "tier": "partner"
+    },
+    {
+      "id": "neon",
+      "rank": 120,
+      "description": "Postgres, Object Storage, Managed Better Auth, and more",
+      "slug": "neon-connector",
+      "tier": "partner"
+    },
+    {
+      "id": "amplitude",
+      "rank": 121,
+      "description": "Search, access, and get insights on your Amplitude data",
+      "slug": "amplitude-connector",
+      "tier": "partner"
+    },
+    {
+      "id": "render",
+      "rank": 127,
+      "description": "Create, deploy, and manage your Render cloud infrastructure with natural language.",
+      "slug": "render-connector",
+      "tier": "partner"
+    },
+    {
+      "id": "zoominfo",
+      "rank": 129,
+      "description": "Find prospects. Research accounts. Enrich buyers with verified B2B data. Act on intent signals.",
+      "slug": "zoominfo-connector",
+      "tier": "partner"
+    },
+    {
+      "id": "brevo",
+      "rank": 131,
+      "description": "Analyze campaigns, know your audience and create drafts",
+      "slug": "brevo",
+      "tier": "partner"
+    },
+    {
+      "id": "gong",
+      "rank": 138,
+      "description": "Gong MCP Server",
+      "slug": "gong",
+      "tier": "partner"
+    },
+    {
+      "id": "openalex",
+      "rank": 144,
+      "description": "Search 250M+ research papers, citations and authors",
+      "slug": "openalex",
+      "tier": "partner"
+    },
+    {
+      "id": "attio",
+      "rank": 146,
+      "description": "Search, manage, and update your Attio CRM from Claude",
+      "slug": "attio",
+      "tier": "partner"
+    },
+    {
+      "id": "tinyfish",
+      "rank": 150,
+      "description": "Browser automation, web scraping, web search and fetch via a cloud browser agent: automate websites, log in to portals, submit forms, scrape social media, listings, prices, reviews, monitor changes.",
+      "slug": "tinyfish-connector",
+      "tier": "partner"
+    },
+    {
+      "id": "clay",
+      "rank": 152,
+      "description": "Find prospects. Research accounts. Personalize outreach",
+      "slug": "clay",
+      "tier": "partner"
+    },
+    {
+      "id": "mixpanel",
+      "rank": 155,
+      "description": "Analyze, query, and manage your Mixpanel data",
+      "slug": "mixpanel-connector",
+      "tier": "partner"
+    },
+    {
+      "id": "ramp",
+      "rank": 161,
+      "description": "Analyze spend and handle expenses, bills and approvals in Ramp",
+      "slug": "ramp",
+      "tier": "partner"
+    },
+    {
+      "id": "zohomail",
+      "rank": 163,
+      "description": "Zoho Mail MCP Server lets AI assistants access and manage emails using natural language.",
+      "slug": "zohomail",
+      "tier": "partner"
+    },
+    {
+      "id": "ziprecruiter",
+      "rank": 166,
+      "description": "Search ZipRecruiter jobs and apply without leaving Claude. Find remote, part time and full time jobs near you.",
+      "slug": "ziprecruiter",
+      "tier": "partner"
+    },
+    {
+      "id": "lusha",
+      "rank": 167,
+      "description": "Find and enrich B2B contacts and companies",
+      "slug": "lusha-connector",
+      "tier": "partner"
+    },
+    {
+      "id": "paypal",
+      "rank": 169,
+      "description": "Access PayPal payments platform",
+      "slug": "paypal-connector",
+      "tier": "partner"
+    },
+    {
+      "id": "square",
+      "rank": 171,
+      "description": "Search and manage transaction, merchant, and payment data",
+      "slug": "square",
+      "tier": "partner"
+    },
+    {
+      "id": "egnyte",
+      "rank": 173,
+      "description": "Securely search and analyze your Egnyte content",
+      "slug": "egnyte",
+      "tier": "partner"
+    },
+    {
+      "id": "twelvedata",
+      "rank": 182,
+      "description": "Real-time prices, 100+ technical indicators, and fundamentals for stocks, forex, crypto, and ETFs — ask in plain English, no API knowledge needed.",
+      "slug": "twelvedata",
+      "tier": "partner"
+    },
+    {
+      "id": "videodb",
+      "rank": 187,
+      "description": "Watch, search and edit videos with Claude. Find moments by what’s said or shown, then turn them into shareable clips.",
+      "slug": "videodb-connector",
+      "tier": "partner"
+    },
+    {
+      "id": "postman",
+      "rank": 189,
+      "description": "Give API context to your coding agents",
+      "slug": "postman-connector",
+      "tier": "partner"
+    },
+    {
+      "id": "mailerlite",
+      "rank": 191,
+      "description": "Turn Claude into your email marketing assistant",
+      "slug": "mailerlite",
+      "tier": "partner"
+    },
+    {
+      "id": "bigdata",
+      "rank": 194,
+      "description": "Financial news, SEC filings, earnings call transcripts, fundamentals, sentiment, market data and stock research for AI, with every answer cited. The sources that move markets.",
+      "slug": "bigdata",
+      "tier": "partner"
+    },
+    {
+      "id": "godaddy",
+      "rank": 202,
+      "description": "Find domains, explore products, set up email, and manage your GoDaddy store — all from chat.",
+      "slug": "godaddy",
+      "tier": "partner"
+    },
+    {
+      "id": "wrike",
+      "rank": 205,
+      "description": "Manage, update and move work forward from Claude",
+      "slug": "wrike",
+      "tier": "partner"
+    },
+    {
+      "id": "gusto",
+      "rank": 206,
+      "description": "Query and analyze your Gusto data",
+      "slug": "gusto",
+      "tier": "partner"
+    },
+    {
+      "id": "tavily",
+      "rank": 208,
+      "description": "Connect your AI agents to the web",
+      "slug": "tavily-connector",
+      "tier": "partner"
+    },
+    {
+      "id": "coingecko",
+      "rank": 210,
+      "description": "Live crypto prices, charts, trends, and sector rankings, powered by CoinGecko.",
+      "slug": "coingecko",
+      "tier": "partner"
+    },
+    {
+      "id": "squarespace",
+      "rank": 215,
+      "description": "Find a domain name for your next idea, and run your Squarespace store's orders, products and customers, all from Claude.",
+      "slug": "squarespace",
+      "tier": "partner"
+    },
+    {
+      "id": "quo",
+      "rank": 216,
+      "description": "Surface call insights and missed opportunities",
+      "slug": "quo",
+      "tier": "partner"
+    },
+    {
+      "id": "mercury",
+      "rank": 220,
+      "description": "Understand your finances, organize/categorize transactions, and set up payments and transfers for approval in Mercury.",
+      "slug": "mercury",
+      "tier": "partner"
+    },
+    {
+      "id": "agentmail",
+      "rank": 225,
+      "description": "Email inboxes for AI agents",
+      "slug": "agentmail-connector",
+      "tier": "partner"
+    },
+    {
+      "id": "sanity",
+      "rank": 226,
+      "description": "Create, query, and manage structured content in Sanity",
+      "slug": "sanity-connector",
+      "tier": "partner"
+    },
+    {
+      "id": "lemlist",
+      "rank": 229,
+      "description": "AI agents find signals, enrich leads, enable outreach",
+      "slug": "lemlist",
+      "tier": "partner"
+    },
+    {
+      "id": "pandadoc",
+      "rank": 238,
+      "description": "Create, send, sign and track documents",
+      "slug": "pandadoc-connector",
+      "tier": "partner"
+    },
+    {
+      "id": "dice",
+      "rank": 249,
+      "description": "Find active tech jobs on Dice",
+      "slug": "dice",
+      "tier": "partner"
+    },
+    {
+      "id": "legal-data-hunter",
+      "rank": 253,
+      "description": "Search 23M+ legal docs in 160+ jurisdictions.",
+      "slug": "legal-data-hunter",
+      "tier": "partner"
+    },
+    {
+      "id": "beehiiv",
+      "rank": 254,
+      "description": "Connect your beehiiv workspace to draft, design, analyze, and more.",
+      "slug": "beehiiv-connector",
+      "tier": "partner"
+    },
+    {
+      "id": "trivago",
+      "rank": 256,
+      "description": "Use trivago's powerful metasearch to find your ideal hotel and compare prices from multiple providers.",
+      "slug": "trivago",
+      "tier": "partner"
+    },
+    {
+      "id": "grain",
+      "rank": 259,
+      "description": "Put your meetings to work",
+      "slug": "grain",
+      "tier": "partner"
+    },
+    {
+      "id": "ashby",
+      "rank": 260,
+      "description": "Search, analyze, and act on your recruiting data",
+      "slug": "ashby",
+      "tier": "partner"
+    },
+    {
+      "id": "lattice",
+      "rank": 263,
+      "description": "Lattice, wherever you work.",
+      "slug": "lattice",
+      "tier": "partner"
+    },
+    {
+      "id": "guru",
+      "rank": 267,
+      "description": "Search and interact with your company knowledge",
+      "slug": "guru",
+      "tier": "partner"
+    },
+    {
+      "id": "pylon",
+      "rank": 278,
+      "description": "Search and manage Pylon support issues",
+      "slug": "pylon",
+      "tier": "partner"
+    },
+    {
+      "id": "vanta",
+      "rank": 279,
+      "description": "Connect to Vanta's trust management platform",
+      "slug": "vanta-connector",
+      "tier": "partner"
+    },
+    {
+      "id": "mermaid-chart",
+      "rank": 283,
+      "description": "Validates Mermaid syntax, renders diagrams as high-quality SVG, and displays them instantly in an interactive UI where users can preview, zoom, and iterate in real time.",
+      "slug": "mermaid-chart",
+      "tier": "partner"
+    },
+    {
+      "id": "activecampaign",
+      "rank": 284,
+      "description": "Create and send campaigns, build automations, automate reporting, and analyze performance",
+      "slug": "activecampaign-connector",
+      "tier": "partner"
+    },
+    {
+      "id": "tripadvisor",
+      "rank": 285,
+      "description": "Find your perfect hotel based on Tripadvisor reviews",
+      "slug": "tripadvisor",
+      "tier": "partner"
+    },
+    {
+      "id": "shortcut",
+      "rank": 289,
+      "description": "Manage Stories, Epics, Docs, and Workflows in Shortcut",
+      "slug": "shortcut",
+      "tier": "partner"
+    },
+    {
+      "id": "pagerduty",
+      "rank": 292,
+      "description": "Official PagerDuty-hosted MCP: Manage incidents, services and on-call schedules",
+      "slug": "pagerduty-connector",
+      "tier": "partner"
+    },
+    {
+      "id": "twilio",
+      "rank": 293,
+      "description": "Find the right Twilio API for SMS, voice AI agents, email and OTP",
+      "slug": "twilio",
+      "tier": "partner"
+    },
+    {
+      "id": "close",
+      "rank": 295,
+      "description": "Connect Claude to Close CRM to securely access and act on your sales data",
+      "slug": "close",
+      "tier": "partner"
+    },
+    {
+      "id": "affinity",
+      "rank": 298,
+      "description": "Search, update, and prep deals without switching tabs.",
+      "slug": "affinity",
+      "tier": "partner"
+    },
+    {
+      "id": "clickhouse",
+      "rank": 299,
+      "description": "Query and explore your ClickHouse Cloud data",
+      "slug": "clickhouse-connector",
+      "tier": "partner"
+    },
+    {
+      "id": "circleback",
+      "rank": 302,
+      "description": "Search and access context from meetings",
+      "slug": "circleback-connector",
+      "tier": "partner"
+    },
+    {
+      "id": "newrelic",
+      "rank": 305,
+      "description": "Query observability data, triage incidents, and analyze telemetry in Claude.",
+      "slug": "newrelic-connector",
+      "tier": "partner"
+    },
+    {
+      "id": "craft",
+      "rank": 306,
+      "description": "Notes & second brain",
+      "slug": "craft",
+      "tier": "partner"
+    },
+    {
+      "id": "rocketreach",
+      "rank": 314,
+      "description": "Verified work emails and phones from 700M+ contacts",
+      "slug": "rocketreach-connector",
+      "tier": "partner"
+    },
+    {
+      "id": "orshot",
+      "rank": 318,
+      "description": "Automate Videos, PDFs and Images from templates for marketing, post to social platforms, and track and grow engagement",
+      "slug": "orshot-connector",
+      "tier": "partner"
+    },
+    {
+      "id": "jobber",
+      "rank": 326,
+      "description": "Get answers and take action with context from your Jobber account",
+      "slug": "jobber",
+      "tier": "partner"
+    },
+    {
+      "id": "clerk",
+      "rank": 333,
+      "description": "Add authentication, organizations, and billing",
+      "slug": "clerk",
+      "tier": "partner"
+    },
+    {
+      "id": "honeycomb",
+      "rank": 341,
+      "description": "Query and explore observability data and SLOs",
+      "slug": "honeycomb-connector",
+      "tier": "partner"
+    },
+    {
+      "id": "circleci",
+      "rank": 343,
+      "description": "Manage CI/CD pipelines, debug failed builds, and optimize test suites directly from Claude - no terminal required.",
+      "slug": "circleci",
+      "tier": "partner"
+    },
+    {
+      "id": "cloudinary",
+      "rank": 346,
+      "description": "Manage, transform and deliver your images & videos",
+      "slug": "cloudinary-connector",
+      "tier": "partner"
+    },
+    {
+      "id": "coinmarketcap",
+      "rank": 351,
+      "description": "Real-time crypto market and on-chain data analysis",
+      "slug": "coinmarketcap",
+      "tier": "partner"
+    },
+    {
+      "id": "brex",
+      "rank": 371,
+      "description": "Intelligent finance automation",
+      "slug": "brex",
+      "tier": "partner"
+    },
+    {
+      "id": "bitly",
+      "rank": 375,
+      "description": "Shorten links, generate QR Codes, and track performance",
+      "slug": "bitly",
+      "tier": "partner"
+    },
+    {
+      "id": "expensify",
+      "rank": 380,
+      "description": "Search and analyze your Expensify data",
+      "slug": "expensify",
+      "tier": "partner"
+    },
+    {
+      "id": "attention",
+      "rank": 384,
+      "description": "Search, analyze, and act on client conversations",
+      "slug": "attention",
+      "tier": "partner"
+    },
+    {
+      "id": "zohobooks",
+      "rank": 388,
+      "description": "Accounting tasks made simple with Claude",
+      "slug": "zohobooks",
+      "tier": "partner"
+    },
+    {
+      "id": "nooks",
+      "rank": 389,
+      "description": "Nooks is the Revenue Agent Platform where human sellers and AI agents work together to drive pipeline and win more deals.",
+      "slug": "nooks",
+      "tier": "partner"
+    },
+    {
+      "id": "alltrails",
+      "rank": 391,
+      "description": "Find your next hike",
+      "slug": "alltrails",
+      "tier": "partner"
+    },
+    {
+      "id": "jam",
+      "rank": 393,
+      "description": "Record screen and collect automatic context for issues",
+      "slug": "jam",
+      "tier": "partner"
+    },
+    {
+      "id": "fibery",
+      "rank": 395,
+      "description": "Build your modular workspace with Claude: describe any process, from roadmaps and CRM to hiring and OKRs, and get it set up in Fibery, a work platform for orgs run by nerds",
+      "slug": "fibery-connector",
+      "tier": "partner"
+    },
+    {
+      "id": "outreach",
+      "rank": 396,
+      "description": "Unleash your team's best performance with Outreach AI",
+      "slug": "outreach",
+      "tier": "partner"
+    },
+    {
+      "id": "surveymonkey",
+      "rank": 398,
+      "description": "Design surveys, collect responses, and analyze results",
+      "slug": "surveymonkey",
+      "tier": "partner"
+    },
+    {
+      "id": "peec-ai",
+      "rank": 399,
+      "description": "Analyze your brand's visibility across LLMs",
+      "slug": "peec-ai",
+      "tier": "partner"
+    },
+    {
+      "id": "bill",
+      "rank": 402,
+      "description": "Finance answers, where you are",
+      "slug": "bill",
+      "tier": "partner"
+    },
+    {
+      "id": "deel",
+      "rank": 420,
+      "description": "Manage your global workforce, right in Claude.",
+      "slug": "deel",
+      "tier": "partner"
+    },
+    {
+      "id": "uber",
+      "rank": 422,
+      "description": "Get Uber price & time estimates for any ride option",
+      "slug": "uber",
+      "tier": "partner"
+    },
+    {
+      "id": "braze",
+      "rank": 423,
+      "description": "Braze Marketers can use this connector to answer questions, analyze trends, and provide insights.",
+      "slug": "braze",
+      "tier": "partner"
+    },
+    {
+      "id": "fullstory",
+      "rank": 424,
+      "description": "Product analytics with receipts. Build segments, compute metrics, and analyze conversions from your Fullstory behavioral data. Then pull the real sessions to back it up.",
+      "slug": "fullstory-connector",
+      "tier": "partner"
+    },
+    {
+      "id": "workos",
+      "rank": 428,
+      "description": "Manage your WorkOS workspace from Claude",
+      "slug": "workos-connector",
+      "tier": "partner"
+    },
+    {
+      "id": "productboard",
+      "rank": 435,
+      "description": "Analyze customer feedback, develop your product roadmap, and automate product ops with Claude.",
+      "slug": "productboard",
+      "tier": "partner"
+    },
+    {
+      "id": "malwarebytes",
+      "rank": 440,
+      "description": "Check links, phones, and emails for scams",
+      "slug": "malwarebytes",
+      "tier": "partner"
+    },
+    {
+      "id": "statsig",
+      "rank": 441,
+      "description": "Explore experiments, inspect feature flags, and manage Statsig project configuration from Claude.",
+      "slug": "statsig",
+      "tier": "partner"
+    },
+    {
+      "id": "mem",
+      "rank": 442,
+      "description": "The AI notebook for everything on your mind",
+      "slug": "mem",
+      "tier": "partner"
+    },
+    {
+      "id": "paddle",
+      "rank": 448,
+      "description": "Read your Paddle account data and take actions across pricing, billing, and integration workflows.",
+      "slug": "paddle",
+      "tier": "partner"
+    },
+    {
+      "id": "teamtailor",
+      "rank": 462,
+      "description": "Chat with your recruitment data: jobs, candidates, pipelines, and todos from Teamtailor.",
+      "slug": "teamtailor",
+      "tier": "partner"
+    },
+    {
+      "id": "workable",
+      "rank": 470,
+      "description": "Your AI assistant for Hiring and HR — inside Workable",
+      "slug": "workable",
+      "tier": "partner"
+    },
+    {
+      "id": "yelp",
+      "rank": 479,
+      "description": "Discover and connect with local services, restaurants, and nearby businesses",
+      "slug": "yelp",
+      "tier": "partner"
+    },
+    {
+      "id": "softr",
+      "rank": 480,
+      "description": "Build internal tools, workflows and databases all in one platform",
+      "slug": "softr",
+      "tier": "partner"
+    },
+    {
+      "id": "freshbooks",
+      "rank": 483,
+      "description": "Ask Claude how your business is really doing — straight from your FreshBooks financials",
+      "slug": "freshbooks",
+      "tier": "partner"
+    },
+    {
+      "id": "splice",
+      "rank": 488,
+      "description": "Search Splice's sounds catalog, build stacks & more!",
+      "slug": "splice",
+      "tier": "partner"
+    },
+    {
+      "id": "planetscale",
+      "rank": 490,
+      "description": "Authenticated access to your Postgres and MySQL DB's",
+      "slug": "planetscale-connector",
+      "tier": "partner"
+    },
+    {
+      "id": "razorpay",
+      "rank": 495,
+      "description": "Turn Claude into your Razorpay Dashboard Assistant",
+      "slug": "razorpay",
+      "tier": "partner"
+    },
+    {
+      "id": "brandfetch",
+      "rank": 499,
+      "description": "Make everything Claude creates on-brand",
+      "slug": "brandfetch",
+      "tier": "partner"
+    },
+    {
+      "id": "greenhouse",
+      "rank": 504,
+      "description": "Connect Claude to Greenhouse. Search, analyze and update candidates, applications, jobs, interviews, scorecards, offers and more in plain language.",
+      "slug": "greenhouse-connector",
+      "tier": "partner"
+    },
+    {
+      "id": "mintlify",
+      "rank": 520,
+      "description": "Search, read, and edit your documentation",
+      "slug": "mintlify-connector",
+      "tier": "partner"
+    },
+    {
+      "id": "salesloft",
+      "rank": 522,
+      "description": "Query live data about deals, engagement, and pipeline",
+      "slug": "salesloft",
+      "tier": "partner"
+    },
+    {
+      "id": "signnow",
+      "rank": 529,
+      "description": "Automate eSignature workflows directly from Claude",
+      "slug": "signnow",
+      "tier": "partner"
+    },
+    {
+      "id": "magic-patterns",
+      "rank": 531,
+      "description": "Discuss and iterate on Magic Patterns designs",
+      "slug": "magic-patterns",
+      "tier": "partner"
+    },
+    {
+      "id": "eraser",
+      "rank": 535,
+      "description": "Generate, manage, and update Eraser diagrams and files",
+      "slug": "eraser",
+      "tier": "partner"
+    },
+    {
+      "id": "drata",
+      "rank": 539,
+      "description": "Agentic Trust Management on demand.",
+      "slug": "drata",
+      "tier": "partner"
+    },
+    {
+      "id": "chargebee",
+      "rank": 543,
+      "description": "Live billing intelligence for your revenue team",
+      "slug": "chargebee",
+      "tier": "partner"
+    },
+    {
+      "id": "v0",
+      "rank": 547,
+      "description": "Build Full-Stack Web Apps with AI",
+      "slug": "v0",
+      "tier": "partner"
+    },
+    {
+      "id": "onesignal",
+      "rank": 549,
+      "description": "Agentic access to OneSignal’s customer engagement platform for messaging, users, and analytics.",
+      "slug": "onesignal-connector",
+      "tier": "partner"
+    },
+    {
+      "id": "rootly",
+      "rank": 558,
+      "description": "Connect AI agents to Rootly for incident management, on-call, and reliability data",
+      "slug": "rootly-connector",
+      "tier": "partner"
+    },
+    {
+      "id": "hubstaff",
+      "rank": 559,
+      "description": "AI-ready workforce insights",
+      "slug": "hubstaff",
+      "tier": "partner"
+    },
+    {
+      "id": "viator",
+      "rank": 563,
+      "description": "Book travel experiences around the world",
+      "slug": "viator",
+      "tier": "partner"
+    },
+    {
+      "id": "ordinal",
+      "rank": 580,
+      "description": "Create, schedule, and measure LinkedIn content for B2B teams",
+      "slug": "ordinal",
+      "tier": "partner"
+    },
+    {
+      "id": "mem0",
+      "rank": 584,
+      "description": "Persistent memory for AI agents & assistants",
+      "slug": "mem0",
+      "tier": "partner"
+    },
+    {
+      "id": "shippo",
+      "rank": 592,
+      "description": "Multi-carrier shipping, from a single package to high volume: compare live rates across USPS, UPS, FedEx, DHL, and 40+ carriers, then buy labels, validate addresses, and track packages.",
+      "slug": "shippo-connector",
+      "tier": "partner"
+    },
+    {
+      "id": "wealthbox",
+      "rank": 596,
+      "description": "Search, update, and manage Wealthbox data from inside Claude",
+      "slug": "wealthbox-connector",
+      "tier": "partner"
+    },
+    {
+      "id": "zohoinvoice",
+      "rank": 599,
+      "description": "Zoho Invoice MCP Server lets AI assistants manage invoices, payments, and billing data using natural language.",
+      "slug": "zohoinvoice",
+      "tier": "partner"
+    },
+    {
+      "id": "dovetail",
+      "rank": 609,
+      "description": "Turn scattered feedback into decisions grounded in customer evidence",
+      "slug": "dovetail",
+      "tier": "partner"
+    },
+    {
+      "id": "docuseal",
+      "rank": 613,
+      "description": "Sign, send & manage documents with DocuSeal",
+      "slug": "docuseal",
+      "tier": "partner"
+    },
+    {
+      "id": "didit",
+      "rank": 617,
+      "description": "Verify identities, screen for fraud, and monitor transactions in natural language",
+      "slug": "didit",
+      "tier": "partner"
+    },
+    {
+      "id": "contentsquare",
+      "rank": 623,
+      "description": "Experience analytics platform for digital businesses",
+      "slug": "contentsquare",
+      "tier": "partner"
+    },
+    {
+      "id": "clarify",
+      "rank": 630,
+      "description": "Query your CRM. Create records. Ask anything.",
+      "slug": "clarify",
+      "tier": "partner"
+    },
+    {
+      "id": "roboflow",
+      "rank": 635,
+      "description": "Build, search, and run computer vision with Roboflow",
+      "slug": "roboflow",
+      "tier": "partner"
+    },
+    {
+      "id": "granted",
+      "rank": 644,
+      "description": "Discover every grant opportunity in existence.",
+      "slug": "granted",
+      "tier": "partner"
+    },
+    {
+      "id": "myob",
+      "rank": 650,
+      "description": "Understand your MYOB business finances with Claude.",
+      "slug": "myob",
+      "tier": "partner"
+    },
+    {
+      "id": "chartmogul",
+      "rank": 652,
+      "description": "Analyze subscribers, recurring revenue, and churn",
+      "slug": "chartmogul",
+      "tier": "partner"
+    },
+    {
+      "id": "shipbob",
+      "rank": 653,
+      "description": "Your orders, inventory, and shipments from any prompt",
+      "slug": "shipbob",
+      "tier": "partner"
+    },
+    {
+      "id": "gocardless",
+      "rank": 664,
+      "description": "Build GoCardless payment API integrations",
+      "slug": "gocardless",
+      "tier": "partner"
+    },
+    {
+      "id": "mollie",
+      "rank": 669,
+      "description": "Online and in-person payments, subscriptions, funding, reconciliation, and fraud prevention – so growth never means more providers.",
+      "slug": "mollie",
+      "tier": "partner"
+    },
+    {
+      "id": "celigo",
+      "rank": 683,
+      "description": "Build and manage automations across hundreds of apps",
+      "slug": "celigo-connector",
+      "tier": "partner"
+    },
+    {
+      "id": "givebutter",
+      "rank": 686,
+      "description": "Manage your fundraising",
+      "slug": "givebutter",
+      "tier": "partner"
+    },
+    {
+      "id": "gem",
+      "rank": 698,
+      "description": "Access, analyze, and manage your Gem data in Claude",
+      "slug": "gem",
+      "tier": "partner"
+    },
+    {
+      "id": "manatal",
+      "rank": 705,
+      "description": "Your AI recruiting assistant, inside Manatal",
+      "slug": "manatal",
+      "tier": "partner"
+    },
+    {
+      "id": "leadfeeder",
+      "rank": 707,
+      "description": "Find, enrich, and act on the companies on your site",
+      "slug": "leadfeeder-connector",
+      "tier": "partner"
+    },
+    {
+      "id": "slidesgpt",
+      "rank": 708,
+      "description": "Make presentations and slides, export to PowerPoint",
+      "slug": "slidesgpt",
+      "tier": "partner"
+    },
+    {
+      "id": "hive",
+      "rank": 709,
+      "description": "Manage projects, tasks, approvals, resources, and customer work in Hive.",
+      "slug": "hive",
+      "tier": "partner"
+    },
+    {
+      "id": "airops",
+      "rank": 713,
+      "description": "Craft content that wins AI search",
+      "slug": "airops",
+      "tier": "partner"
+    },
+    {
+      "id": "ticketmaster",
+      "rank": 736,
+      "description": "Search Ticketmaster For Events And View Tickets",
+      "slug": "ticketmaster",
+      "tier": "partner"
+    },
+    {
+      "id": "harness",
+      "rank": 738,
+      "description": "Build, Ship and Secure your apps on Harness Platform",
+      "slug": "harness",
+      "tier": "partner"
+    },
+    {
+      "id": "lightfield",
+      "rank": 749,
+      "description": "CRM that remembers everything and works for you.",
+      "slug": "lightfield",
+      "tier": "partner"
+    },
+    {
+      "id": "bonsai",
+      "rank": 752,
+      "description": "CRM, proposals, contracts, time tracking and invoices for freelancers and consultants",
+      "slug": "bonsai",
+      "tier": "partner"
+    },
+    {
+      "id": "ticket-tailor",
+      "rank": 753,
+      "description": "Event platform for managing tickets, orders & more",
+      "slug": "ticket-tailor",
+      "tier": "partner"
+    },
+    {
+      "id": "honeybadger",
+      "rank": 799,
+      "description": "Investigate production errors, query logs, and manage dashboards and alarms from your AI assistant",
+      "slug": "honeybadger",
+      "tier": "partner"
+    },
+    {
+      "id": "zohodesk",
+      "rank": 803,
+      "description": "Zoho Desk MCP Server lets AI assistants access and manage customer support data using natural language.",
+      "slug": "zohodesk",
+      "tier": "partner"
+    },
+    {
+      "id": "candid",
+      "rank": 810,
+      "description": "Research nonprofits and funders using Candid's data",
+      "slug": "candid",
+      "tier": "partner"
+    },
+    {
+      "id": "cashfree",
+      "rank": 811,
+      "description": "Your All in One AI Assistant",
+      "slug": "cashfree",
+      "tier": "partner"
+    },
+    {
+      "id": "blackbaud",
+      "rank": 884,
+      "description": "Search, explore, and query Blackbaud data",
+      "slug": "blackbaud",
+      "tier": "partner"
+    },
+    {
+      "id": "mospi",
+      "rank": 885,
+      "description": "India's official statistics via natural language",
+      "slug": "mospi",
+      "tier": "partner"
+    },
+    {
+      "id": "digits",
+      "rank": 932,
+      "description": "Track and analyze your finances with Digits",
+      "slug": "digits",
+      "tier": "partner"
+    },
+    {
+      "id": "conductor",
+      "rank": 961,
+      "description": "Analyze your brand presence and sentiment in AI",
+      "slug": "conductor",
+      "tier": "partner"
+    },
+    {
+      "id": "aws-marketplace",
+      "rank": 1038,
+      "description": "Discover, evaluate, and buy solutions for the cloud",
+      "slug": "aws-marketplace",
+      "tier": "partner"
+    },
+    {
+      "id": "embat",
+      "rank": 1052,
+      "description": "Ask Embat about cash, debt, payments, and accounting",
+      "slug": "embat",
+      "tier": "partner"
+    },
+    {
+      "id": "easypost",
+      "rank": 1058,
+      "description": "Make smarter shipping decisions, instantly",
+      "slug": "easypost",
+      "tier": "partner"
+    },
+    {
+      "id": "anrok",
+      "rank": 1077,
+      "description": "Read and update Anrok tax data",
+      "slug": "anrok",
+      "tier": "partner"
+    },
+    {
+      "id": "salesflare",
+      "rank": 1133,
+      "description": "Manage and explore your CRM in Claude",
+      "slug": "salesflare",
+      "tier": "partner"
+    },
+    {
+      "id": "linkly",
+      "rank": 1170,
+      "description": "Create and manage short links, track click analytics, and automate URL management.",
+      "slug": "linkly-connector",
+      "tier": "partner"
+    },
+    {
+      "id": "chaser",
+      "rank": 1222,
+      "description": "Task management and project tracking inside Slack",
+      "slug": "chaser",
+      "tier": "partner"
+    },
+    {
+      "id": "lilt",
+      "rank": 1226,
+      "description": "High-quality translation with human verification",
+      "slug": "lilt",
+      "tier": "partner"
+    },
+    {
+      "id": "dualentry",
+      "rank": 1246,
+      "description": "Search, create, and manage your DualEntry accounting data",
+      "slug": "dualentry",
+      "tier": "partner"
+    },
+    {
+      "id": "stytch",
+      "rank": 1253,
+      "description": "Manage your Stytch Project",
+      "slug": "stytch",
+      "tier": "partner"
+    },
+    {
+      "id": "jentic",
+      "rank": 1299,
+      "description": "Search 10,000+ APIs and get the one you need",
+      "slug": "jentic",
+      "tier": "partner"
+    },
+    {
+      "id": "pophive",
+      "rank": 1383,
+      "description": "Yale's harmonized US public health surveillance data",
+      "slug": "pophive",
+      "tier": "partner"
+    },
+    {
+      "id": "bitdefender",
+      "rank": 1450,
+      "description": "Bitdefender connector has a collection of free tools which help users avoid malware, phishing attempts, and counterfeit websites which includes:",
+      "slug": "bitdefender",
+      "tier": "partner"
+    },
+    {
+      "id": "faraday",
+      "rank": 1451,
+      "description": "Get the context you need to engage your customers effectively",
+      "slug": "faraday",
+      "tier": "partner"
+    },
+    {
+      "id": "synthesize-bio",
+      "rank": 1457,
+      "description": "Generate gene expression from a virtual human",
+      "slug": "synthesize-bio",
+      "tier": "partner"
+    },
+    {
+      "id": "clarity-ai",
+      "rank": 1652,
+      "description": "Simulate fund classifications under proposed SFDR 2.0",
+      "slug": "clarity-ai",
+      "tier": "partner"
+    }
+  ],
+  "openai": [
+    {
+      "id": "gmail",
+      "rank": 1,
+      "description": "Find and reference emails from your inbox",
+      "pluginId": "plugin_connector_1p_95d39881713c8191931482a62d6edff9"
+    },
+    {
+      "id": "google-calendar",
+      "rank": 3,
+      "description": "Look up events and availability",
+      "pluginId": "plugin_connector_1p_f8509de903288191b14a160c6c5d20b0"
+    },
+    {
+      "id": "google-drive",
+      "rank": 2,
+      "description": "Search and reference files from your Drive",
+      "pluginId": "plugin_connector_1p_ab21a553bfbc81919ea8fd1858e3ffa7"
+    },
+    {
+      "id": "supabase",
+      "description": "Manage and query databases",
+      "pluginId": "plugin_asdk_app_69d3e5ee6a708191baa733f7b8931995"
+    },
+    {
+      "id": "notion",
+      "description": "Search and reference your Notion pages",
+      "pluginId": "plugin_asdk_app_69c18c28f1188191bf5b8445c4ab0a2e"
+    },
+    {
+      "id": "slack",
+      "rank": 8,
+      "description": "Look up chats and messages",
+      "pluginId": "plugin_asdk_app_69a1d78e929881919bba0dbda1f6436d"
+    },
+    {
+      "id": "airtable",
+      "description": "Add structured data to ChatGPT",
+      "pluginId": "plugin_asdk_app_693ca6ce2db08191bb52d66743c65184"
+    },
+    {
+      "id": "hubspot",
+      "rank": 23,
+      "description": "Analyze CRM data and surface insights",
+      "pluginId": "plugin_asdk_app_697acb8e53d88191bf7a79e62012ae14"
+    },
+    {
+      "id": "gong",
+      "description": "Gong MCP Server",
+      "pluginId": "plugin_asdk_app_6a589d56de588191a5023a243c7bcfd4"
+    },
+    {
+      "id": "asana",
+      "description": "Turn Asana tasks into clear updates and plans",
+      "pluginId": "plugin_asdk_app_69616780bd208191b4fb44ba44f72b61"
+    },
+    {
+      "id": "ashby",
+      "description": "Analyze and act on hiring data",
+      "pluginId": "plugin_asdk_app_6a33192d4f9481919b05403bdae08b95"
+    },
+    {
+      "id": "pipedrive",
+      "description": "Work with your Pipedrive CRM",
+      "pluginId": "plugin_asdk_app_6ad0b95f0a5481919d299d60b62ece32"
+    },
+    {
+      "id": "linear",
+      "description": "Find and reference issues and projects",
+      "pluginId": "plugin_asdk_app_69a089a326dc8191b32a3f2553f5be2c"
+    },
+    {
+      "id": "github",
+      "rank": 9,
+      "description": "Access repositories, issues, and pull requests",
+      "pluginId": "plugin_connector_1p_1a69035c238881919c4190932b2df699"
+    },
+    {
+      "id": "firecrawl",
+      "description": "Scrape, crawl, map, search and extract web data with Firecrawl: scrapes, crawls, batch scrapes, agents, interactive sessions, monitors and team usage.",
+      "pluginId": "plugin_asdk_app_6a314a73f8ac819195b0d55e36b9c609"
+    },
+    {
+      "id": "salesforce",
+      "rank": 22,
+      "description": "Use the Salesforce plugin in ChatGPT to prep for customer meetings, plan campaigns, and draft quotes.",
+      "pluginId": "plugin_asdk_app_697d413990c88191a2bf4799604f8f6c"
+    },
+    {
+      "id": "exa",
+      "description": "AI web search with Exa: search, find similar pages, fetch page contents, get cited answers, and manage monitors, agent runs, batches and websets.",
+      "pluginId": "plugin_asdk_app_69ea4ed2cf7c8191b742ef3622479ddd"
+    },
+    {
+      "id": "clickup",
+      "description": "Sync ClickUp tasks and docs for use in ChatGPT",
+      "pluginId": "plugin_asdk_app_69431e6d26b88191b4029488aeb42f5b"
+    },
+    {
+      "id": "figma",
+      "rank": 14,
+      "description": "Create designs, ship to code",
+      "pluginId": "plugin_connector_68df038e0ba48191908c8434991bbac2"
+    },
+    {
+      "id": "attio",
+      "description": "Attio CRM: records, objects, lists, entries, notes, tasks, comments, meetings and workspace members.",
+      "pluginId": "plugin_asdk_app_6981f663d5cc8191ae0d5717a05ccc89"
+    },
+    {
+      "id": "stripe",
+      "description": "Use the Stripe plugin for ChatGPT to analyze live revenue, customers, subscriptions, disputes, and refunds, and build payment integrations",
+      "pluginId": "plugin_connector_690ab09fa43c8191bca40280e4563238"
+    },
+    {
+      "id": "snowflake",
+      "rank": 17,
+      "description": "Ask governed analytics questions of Snowflake data",
+      "pluginId": "Plugin_2af00ca970e88191b55798e3995f2aa3"
+    },
+    {
+      "id": "posthog",
+      "description": "Product analytics, HogQL/SQL queries, insights, dashboards, feature flags, experiments, surveys, session replay, error tracking, logs and more through PostHog's official MCP server.",
+      "pluginId": "plugin_asdk_app_699caef2d680819188727b0ddbb349dd"
+    },
+    {
+      "id": "linkedin",
+      "description": "Find the right professional",
+      "pluginId": "plugin_asdk_app_69949aa62bf48191be5e57a01202beca"
+    },
+    {
+      "id": "activecampaign",
+      "description": "Autonomous marketing",
+      "pluginId": "plugin_asdk_app_6a4fb1116fe4819198f372bd1dc45baf"
+    },
+    {
+      "id": "affinity",
+      "description": "Affinity relationship intelligence CRM: companies, persons, opportunities, lists, notes, interactions and field data.",
+      "pluginId": "plugin_asdk_app_69f3d73626a48191bbd357acfd04db55"
+    },
+    {
+      "id": "ahrefs",
+      "description": "Marketing, SEO & AI analytics",
+      "pluginId": "plugin_asdk_app_6966958473488191b775fdb667c52eab"
+    },
+    {
+      "id": "amplitude",
+      "description": "Search and analyze analytics data",
+      "pluginId": "plugin_connector_690e2dabf430819196f8b3701ec838ec"
+    },
+    {
+      "id": "trello",
+      "description": "Get things done in Trello",
+      "pluginId": "plugin_asdk_app_6a20b18a639081918c1b438f8381b27e"
+    },
+    {
+      "id": "box",
+      "rank": 24,
+      "description": "Search and reference your documents",
+      "pluginId": "plugin_asdk_app_695bfc98071c8191bac7bc479aa27de7"
+    },
+    {
+      "id": "dropbox",
+      "description": "Find and access your stored files",
+      "pluginId": "plugin_asdk_app_69b31dc2110c8191b8b47dc98fe5a052"
+    },
+    {
+      "id": "vercel",
+      "description": "Search docs and deploy apps",
+      "pluginId": "plugin_connector_690a90ec05c881918afb6a55dc9bbaa1"
+    },
+    {
+      "id": "neon",
+      "description": "Manage Neon serverless Postgres: projects, branches, endpoints, databases, roles, operations, API keys and organizations.",
+      "pluginId": "plugin_asdk_app_69e0086d87088191a3edc052fa50c29f"
+    },
+    {
+      "id": "zoom",
+      "description": "Insights from Zoom",
+      "pluginId": "plugin_asdk_app_69373a13116c819189d046aea1278836"
+    },
+    {
+      "id": "brex",
+      "description": "Automate expense workflows",
+      "pluginId": "plugin_asdk_app_6961bc9309ec819199ce7ce38b7d3bf1"
+    },
+    {
+      "id": "todoist",
+      "description": "Tasks, projects, sections, labels, comments, reminders, filters and workspaces from the Todoist API.",
+      "pluginId": "plugin_asdk_app_6943b73823548191a9f9216c6790c453"
+    },
+    {
+      "id": "heygen",
+      "description": "Create videos, voice & avatars",
+      "pluginId": "plugin_asdk_app_69418aad55e08191aa5e437b649ca2e4"
+    },
+    {
+      "id": "datadog",
+      "description": "Query and visualize data",
+      "pluginId": "plugin_asdk_app_69e8c7f174a08191a28b6da96c8062c4"
+    },
+    {
+      "id": "resend",
+      "description": "Send and manage email with Resend: emails, domains, audiences, contacts, broadcasts, templates and webhooks.",
+      "pluginId": "plugin_asdk_app_6a3c407853888191beddc2151c2b6f8b"
+    },
+    {
+      "id": "webflow",
+      "description": "Manage Webflow sites",
+      "pluginId": "plugin_asdk_app_6a0783a98c4c8191841404d786d4a4b9"
+    },
+    {
+      "id": "calendly",
+      "description": "Calendly scheduling: event types, scheduled events, invitees, availability, routing forms, webhooks and organization management.",
+      "pluginId": "plugin_asdk_app_69d7f67021c88191bb8aac736eff6cb3"
+    },
+    {
+      "id": "xero",
+      "description": "Check your business finances",
+      "pluginId": "plugin_asdk_app_6a7ee05cee1881918dbfaba26fb555e1"
+    },
+    {
+      "id": "digitalocean",
+      "description": "Droplets, Kubernetes, databases, Spaces, domains, networking, App Platform and the rest of the DigitalOcean API.",
+      "pluginId": "plugin_asdk_app_6a3c278c93ac8191b29768648d63a754"
+    },
+    {
+      "id": "canva",
+      "rank": 12,
+      "description": "Search, create, and edit designs",
+      "pluginId": "plugin_connector_68df33b1a2d081918778431a9cfca8ba"
+    },
+    {
+      "id": "brevo",
+      "description": "Brevo email, SMS and WhatsApp marketing: contacts, lists, campaigns, transactional messaging, senders, webhooks, CRM and ecommerce.",
+      "pluginId": "plugin_asdk_app_6a8d9699480c8191b355912591c99178"
+    },
+    {
+      "id": "cloudflare",
+      "description": "Manage Cloudflare resources",
+      "pluginId": "plugin_asdk_app_6abc2a9552748191b465859a06e90da3"
+    },
+    {
+      "id": "typeform",
+      "description": "Forms, themes, automations, contacts and response insights in Typeform, through Typeform's official MCP server.",
+      "pluginId": "plugin_asdk_app_6a3e889766b481919d6b2861e94a8afa"
+    },
+    {
+      "id": "fireflies",
+      "description": "Meeting transcripts, summaries, action items, soundbites, and bot controls through Fireflies.ai's GraphQL API.",
+      "pluginId": "plugin_connector_6912075cb358819187346bcafb601db8"
+    },
+    {
+      "id": "tally",
+      "description": "Create and manage Tally forms, submissions, workspaces, webhooks and analytics.",
+      "pluginId": "plugin_asdk_app_69d66f1e2abc8191b041e1dd10105a3e"
+    },
+    {
+      "id": "zoominfo",
+      "description": "B2B data and GTM insights",
+      "pluginId": "plugin_asdk_app_698a340b9230819188ba5a5eea79022d"
+    },
+    {
+      "id": "clickhouse",
+      "rank": 20,
+      "description": "Explore ClickHouse Cloud",
+      "pluginId": "plugin_asdk_app_6a57330f603c8191928119af462402b2"
+    },
+    {
+      "id": "shopify",
+      "description": "Create and manage your store",
+      "pluginId": "plugin_asdk_app_69e65c430b3081919aa4d962ab5d1698"
+    },
+    {
+      "id": "klaviyo",
+      "description": "AI marketing for email & SMS",
+      "pluginId": "plugin_asdk_app_694421e60cc88191a1e5bb4aa79950e4"
+    },
+    {
+      "id": "highlevel",
+      "description": "HighLevel (GoHighLevel) CRM: contacts, conversations, calendars, opportunities, invoices, payments, workflows, social planner and the rest of the HighLevel API.",
+      "pluginId": "plugin_asdk_app_6ad9f85520ec8191b0d2d35c2bca36bf"
+    },
+    {
+      "id": "metabase",
+      "description": "Metabase questions, dashboards, collections, databases, tables, users, permissions and queries on your own Metabase instance.",
+      "pluginId": "Plugin_b823126599908191973c3f6b7592b1c5"
+    },
+    {
+      "id": "gusto",
+      "description": "Ask payroll, benefits, and HR questions using your Gusto data",
+      "pluginId": "plugin_asdk_app_6941e1d349208191b984b93cb344be5b"
+    },
+    {
+      "id": "servicenow",
+      "description": "Incidents, problems, changes, requests, the service catalog, CMDB, knowledge and any table of a ServiceNow instance.",
+      "pluginId": "plugins_6adfd8bbec1481919d115666f1edac67"
+    },
+    {
+      "id": "elevenlabs",
+      "description": "ElevenLabs AI audio: text to speech, speech to text, voices, dubbing, sound effects, music, conversational agents and workspace management.",
+      "pluginId": "plugin_asdk_app_6a8d784b60cc81919aeafbfaeda5fbcf"
+    },
+    {
+      "id": "wix",
+      "description": "Create your own website",
+      "pluginId": "plugin_asdk_app_6947eaa4edd081919561e4ee3a2e5dcc"
+    },
+    {
+      "id": "wrike",
+      "description": "Tasks, folders, projects, spaces, comments, timelogs, custom fields, users and the rest of the Wrike REST API v4.",
+      "pluginId": "plugin_asdk_app_69df5cd50c68819189d47543ff2279e1"
+    },
+    {
+      "id": "postman",
+      "description": "API Engineering for Agents",
+      "pluginId": "plugin_asdk_app_6a6b12e06c5c8191ac5d5252fa5f92c8"
+    },
+    {
+      "id": "ramp",
+      "description": "Automate finance tasks",
+      "pluginId": "plugin_asdk_app_69250fb6281c819195b52a1556b0060c"
+    },
+    {
+      "id": "coda",
+      "description": "Coda (Superhuman Docs): docs, pages, tables, rows, formulas, controls, permissions and publishing.",
+      "pluginId": "plugin_asdk_app_69bd90ac5acc8191ba9dcd990ef07b84"
+    },
+    {
+      "id": "cloudinary",
+      "description": "Manage, modify, and host your images and videos",
+      "pluginId": "plugin_asdk_app_691f245d4070819184e05b4889161ba8"
+    },
+    {
+      "id": "render",
+      "description": "Manage Render services, deploys, Postgres, key-value stores, environment variables, domains, jobs and projects.",
+      "pluginId": "plugin_asdk_app_6a624c56bfe081918f7544f7d58f6faf"
+    },
+    {
+      "id": "mailerlite",
+      "description": "Manage MailerLite subscribers, groups, segments, campaigns, automations, forms and e-commerce through MailerLite's official MCP server.",
+      "pluginId": "plugin_asdk_app_6a6b2a7035c08191914a7c6ead20af80"
+    },
+    {
+      "id": "miro",
+      "description": "Visualize and structure ideas",
+      "pluginId": "plugin_asdk_app_6a392799cb58819185f82dc01ac13dad"
+    },
+    {
+      "id": "onenote",
+      "description": "OneNote notebooks, section groups, sections and pages through Microsoft Graph.",
+      "pluginId": "plugin_connector_6a6917bfa0d8819082c3a0425e82cade"
+    },
+    {
+      "id": "paypal",
+      "description": "Payments and business tools",
+      "pluginId": "plugin_asdk_app_6a9b5923744081919700d462374ad1b6"
+    },
+    {
+      "id": "egnyte",
+      "description": "Egnyte files, folders, search, links, comments, projects, workflows and Copilot answers, through Egnyte's official remote MCP server.",
+      "pluginId": "plugin_connector_691f749cd9088191befeb1d543c37d98"
+    },
+    {
+      "id": "lemlist",
+      "description": "Multichannel sales outreach with lemlist: campaigns, leads, sequences, enrichment, inbox and team.",
+      "pluginId": "plugin_asdk_app_6a33955cc65c819187f06301e9ea1a3e"
+    },
+    {
+      "id": "mixpanel",
+      "description": "Query and analyze Mixpanel",
+      "pluginId": "plugin_asdk_app_69b2e9aed45c8191b254b207dfcc2bb4"
+    },
+    {
+      "id": "gorgias",
+      "description": "Manage your support helpdesk",
+      "pluginId": "plugin_asdk_app_6ac6d6b117c48191b4bf735f974961a8"
+    },
+    {
+      "id": "omnisend",
+      "description": "Contacts, campaigns, automations, segments, products, forms and analytics in Omnisend, through Omnisend's official MCP server.",
+      "pluginId": "plugin_asdk_app_69ce67bdd5308191a2840b993cf325e5"
+    },
+    {
+      "id": "semrush",
+      "description": "Research keywords & traffic",
+      "pluginId": "plugin_connector_691fa57b709c8191b61c48b1f78dce21"
+    },
+    {
+      "id": "jobber",
+      "description": "Clients, requests, quotes, jobs, visits, invoices and payments from Jobber's GraphQL API.",
+      "pluginId": "plugin_asdk_app_6a7a4428a3b08191a880934cf874b88f"
+    },
+    {
+      "id": "servicem8",
+      "description": "Field service jobs, clients, quotes, invoices, scheduling, staff, assets, attachments and messaging in ServiceM8.",
+      "pluginId": "plugin_asdk_app_6a02b5f3d34c819197c6049d0263ac89"
+    },
+    {
+      "id": "hex",
+      "description": "Hex data workspace: projects, runs, cells, threads, collections, groups, data connections, users and suggestions.",
+      "pluginId": "plugin_connector_690a9430a270819196671dcb4c95898e"
+    },
+    {
+      "id": "mural",
+      "description": "Murals, widgets, rooms, workspaces, templates and users from the Mural public API.",
+      "pluginId": "plugin_asdk_app_6ab2e55c9fb0819196ac76e711f5aac5"
+    },
+    {
+      "id": "jotform",
+      "description": "Jotform forms, questions, submissions, reports, folders and webhooks.",
+      "pluginId": "plugin_asdk_app_6940945609248191a4986e5d23cb2529"
+    },
+    {
+      "id": "webex",
+      "description": "Webex messaging, meetings, admin, devices and calling REST APIs: spaces, messages, people, meetings, recordings, transcripts, webhooks, workspaces and more.",
+      "pluginId": "plugin_asdk_app_6a82cea9fcf48191878002603b9bfb96"
+    },
+    {
+      "id": "companycam",
+      "description": "Projects, photos, videos, documents, checklists, users, groups, tags and webhooks in CompanyCam.",
+      "pluginId": "plugin_asdk_app_6ace91fc584c8191814a8daef4ed231c"
+    },
+    {
+      "id": "google-contacts",
+      "description": "Manage Google Contacts: people, contact groups, other contacts and directory search via the Google People API.",
+      "pluginId": "plugin_connector_1p_c97194162860819190a6f840a61b9889"
+    },
+    {
+      "id": "sanity",
+      "description": "Sanity content, schemas, GROQ queries and releases, through Sanity's official remote MCP server.",
+      "pluginId": "plugin_asdk_app_69ceae6d8d78819192e59f76b8e170b5"
+    },
+    {
+      "id": "close",
+      "description": "Close CRM: leads, contacts, opportunities, activities (calls, emails, SMS, notes), tasks, sequences and custom fields.",
+      "pluginId": "plugin_asdk_app_694574813e548191bac45327be0a61d1"
+    },
+    {
+      "id": "pandadoc",
+      "description": "Send documents for signature",
+      "pluginId": "plugin_asdk_app_6a96ec86423c8191a13c7369bba45295"
+    },
+    {
+      "id": "rocketreach",
+      "description": "Find and verify professional contact details with RocketReach: people and company search, lookups, bulk lookups, Universal Credits and email verification.",
+      "pluginId": "plugin_asdk_app_6a468a78894081919919e148c11638cf"
+    },
+    {
+      "id": "beehiiv",
+      "description": "Manage beehiiv newsletters: publications, posts, subscriptions, segments, automations, polls, referral programs, webhooks and more.",
+      "pluginId": "plugin_asdk_app_6a999c9511808191affcabcf3962c9d1"
+    },
+    {
+      "id": "circleback",
+      "description": "Circleback meetings, transcripts, action items, calendar events, emails, people and companies, through Circleback's official remote MCP server.",
+      "pluginId": "plugin_asdk_app_695308f21c648191a0dd48dc9965f4bb"
+    },
+    {
+      "id": "freshbooks",
+      "description": "Invoices, clients, expenses, payments, estimates, bills, projects, time entries and reports in FreshBooks.",
+      "pluginId": "plugin_asdk_app_6ace3f5e24b88191aab972f6ba2ac894"
+    },
+    {
+      "id": "tableau",
+      "description": "See and understand data",
+      "pluginId": "plugin_asdk_app_6a5937013728819186b9de76e1f68de1"
+    },
+    {
+      "id": "statsig",
+      "description": "Manage Statsig feature gates, experiments, dynamic configs, layers, metrics, segments and project settings through the Console API.",
+      "pluginId": "plugin_asdk_app_6967f065ac9481918969c660ff7686e9"
+    },
+    {
+      "id": "clay",
+      "description": "Find your next customers",
+      "pluginId": "plugin_asdk_app_6aedf6ea2fac819180910f8b98663c77"
+    },
+    {
+      "id": "granola",
+      "description": "Granola meeting notes, transcripts and folders, through Granola's official remote MCP server.",
+      "pluginId": "plugin_asdk_app_697761cab6f48191b5ed345919a3ce8b"
+    },
+    {
+      "id": "gamma",
+      "description": "Generate, edit, export and analyze presentations, documents, websites and social posts in Gamma through its official REST API.",
+      "pluginId": "plugin_asdk_app_698a098735908191989f5788d7ee317e"
+    },
+    {
+      "id": "dataforseo",
+      "description": "Get SEO, GEO & marketing data",
+      "pluginId": "plugin_asdk_app_6ab0e0a944648191a24130a4a65a1311"
+    },
+    {
+      "id": "gleap",
+      "description": "Manage support tickets & CRM",
+      "pluginId": "plugin_asdk_app_6a84539026a88191aa8c1db752eec1c6"
+    },
+    {
+      "id": "longbridge",
+      "description": "Market data, research, portfolio, trading and alerts in Longbridge, through Longbridge's official MCP server.",
+      "pluginId": "plugin_asdk_app_6a2baf2fad748191812393c3e00308ef"
+    },
+    {
+      "id": "vidiq",
+      "description": "YouTube and Instagram research, keywords, trends, titles, thumbnails and channel analytics in vidIQ, through vidIQ's official MCP server.",
+      "pluginId": "plugin_asdk_app_69dd11f3e50c8191b1ca48d03cf7e2ad"
+    },
+    {
+      "id": "temporal",
+      "description": "Manage Temporal Cloud control plane resources: namespaces, users, service accounts, API keys, connectivity rules and audit logs.",
+      "pluginId": "Plugin_3e13d15b5ae4819196b61eb770c858e8"
+    },
+    {
+      "id": "coingecko",
+      "description": "Cryptocurrency prices, market data, exchanges, NFTs and onchain DEX data from CoinGecko, for Demo and Pro API keys.",
+      "pluginId": "plugin_asdk_app_6a4f02d735388191959c8328877e0bbd"
+    },
+    {
+      "id": "railway",
+      "description": "Projects, services, deployments, environments, variables, domains and the rest of Railway's GraphQL API.",
+      "pluginId": "plugin_asdk_app_6a502589384081919c5decf93496c9d1"
+    },
+    {
+      "id": "hunter",
+      "description": "Find and verify professional email addresses with Hunter: domain search, email finder, verifier, leads, campaigns and sequences.",
+      "pluginId": "plugin_asdk_app_6943c7d34d94819182a0b9acdc1ee952"
+    },
+    {
+      "id": "quo",
+      "description": "Quo (formerly OpenPhone) business phone: calls, messages, contacts, conversations, tasks, users, phone numbers and webhooks.",
+      "pluginId": "plugin_asdk_app_69e6af3297d88191b4925772c50df286"
+    },
+    {
+      "id": "lucid",
+      "description": "Search, read, create, share and export Lucid documents and diagrams through Lucid's official remote MCP server.",
+      "pluginId": "plugin_asdk_app_69c597eebdd4819194fd9c4d03acedb6"
+    },
+    {
+      "id": "honeycomb",
+      "description": "Analyze observability data",
+      "pluginId": "plugin_asdk_app_6a51b29fa2d48191b215ff28f9a64fb4"
+    },
+    {
+      "id": "fullstory",
+      "description": "Product analytics for agents.",
+      "pluginId": "plugin_asdk_app_6a9a1ebb11fc81919ef2aa7231b9b068"
+    },
+    {
+      "id": "fibery",
+      "description": "Fibery workspaces: spaces, databases, entities, documents, views and workflows, through Fibery's official MCP server.",
+      "pluginId": "plugin_asdk_app_6a2ab6b4009c8191b74cb3b2c70025e3"
+    },
+    {
+      "id": "tinyfish",
+      "description": "TinyFish web agents: browser automation runs, web search, page fetch and extraction, research, remote browser sessions, browser profiles and vault.",
+      "pluginId": "plugin_asdk_app_695325bae7348191b58ae9349a963d22"
+    },
+    {
+      "id": "runway",
+      "description": "Generate with every AI model",
+      "pluginId": "plugin_asdk_app_6a05e3b201788191be12b590b43e6ce3"
+    },
+    {
+      "id": "softr",
+      "description": "Manage Softr databases, tables, fields and records with the Softr Database API.",
+      "pluginId": "plugin_asdk_app_6aa42fc7bb8c8191a23a2979f3b05e44"
+    },
+    {
+      "id": "audioscrape",
+      "description": "Transcribe & search audio",
+      "pluginId": "plugin_asdk_app_6a59f09745e481918959f434e0d6bee8"
+    },
+    {
+      "id": "conductor",
+      "description": "Run coding agents in Conductor Cloud: projects, workspaces, sessions, messages, routines and transcript search.",
+      "pluginId": "plugin_asdk_app_6a6a413007988191a083457966e3ff4f"
+    },
+    {
+      "id": "slite",
+      "description": "Search, read, create and update notes in your Slite knowledge base, and ask questions of it.",
+      "pluginId": "plugin_asdk_app_6a9ec8ee07d881918194d97ac5f48e8d"
+    },
+    {
+      "id": "descript",
+      "description": "Edit video by chatting",
+      "pluginId": "plugin_asdk_app_69f0dc45f6048191876c14c1016fe778"
+    },
+    {
+      "id": "manus",
+      "description": "Run and manage Manus AI agent tasks, projects, files, webhooks and websites.",
+      "pluginId": "plugin_asdk_app_694e289261b08191b244259e30ce0836"
+    },
+    {
+      "id": "wispr-flow",
+      "description": "Wispr Flow meeting notes, transcripts, scratchpad notes and calendar context, through Wispr's official remote MCP server.",
+      "pluginId": "plugin_asdk_app_6a5ae9736be0819199d06d61ac171080"
+    },
+    {
+      "id": "lusha",
+      "description": "B2B contact and company enrichment, prospecting, signals and tables with Lusha.",
+      "pluginId": "plugin_asdk_app_69e5f69b54d8819185e1638e73c15e3b"
+    },
+    {
+      "id": "higgsfield",
+      "description": "Every image and video model",
+      "pluginId": "plugin_asdk_app_6a3293e129088191abf0875820e839da"
+    },
+    {
+      "id": "coinmarketcap",
+      "description": "Cryptocurrency market data from CoinMarketCap: listings, quotes, OHLCV, exchanges, global metrics, DEX data and tools.",
+      "pluginId": "plugin_asdk_app_6a172fe86f5481919f73cbc3bc3ad5bb"
+    },
+    {
+      "id": "netlify",
+      "description": "Sites, deploys, builds, DNS, forms, environment variables, functions and team accounts on Netlify.",
+      "pluginId": "plugin_asdk_app_691f1f8f72408191afdbbdf8242bdf86"
+    },
+    {
+      "id": "firebase",
+      "description": "Build and deploy apps faster",
+      "pluginId": "plugins_6a8ddf314ab88191864c208fda197798"
+    },
+    {
+      "id": "legal-data-hunter",
+      "description": "Find laws and cases worldwide",
+      "pluginId": "plugin_asdk_app_6a09fca2104c8191b160df27196228dd"
+    },
+    {
+      "id": "malwarebytes",
+      "description": "Verify links, domains, phones.",
+      "pluginId": "plugin_asdk_app_6943d1778c8c81918f4c9ddf4849ca41"
+    },
+    {
+      "id": "read-ai",
+      "description": "Meeting transcripts, summaries, action items and analytics in Read AI, through Read AI's official MCP server.",
+      "pluginId": "plugin_asdk_app_69af36d580288191a1bfe1e39c4e2ef0"
+    },
+    {
+      "id": "mobbin",
+      "description": "Search Mobbin's library of real-world app screens and flows, through Mobbin's official MCP server.",
+      "pluginId": "plugin_asdk_app_69fdb9081018819193707354f21b366e"
+    },
+    {
+      "id": "context7",
+      "description": "Look up up-to-date library documentation and manage Context7 libraries: search libraries, fetch docs context, add repositories, websites and files, and check usage.",
+      "pluginId": "plugin_asdk_app_69ef18c674308191a2f952431f91ea61"
+    },
+    {
+      "id": "godaddy",
+      "description": "Find your dream domain",
+      "pluginId": "plugin_asdk_app_697b9ea0c7f0819183c54233b42cd3a6"
+    },
+    {
+      "id": "consensus",
+      "description": "Search peer-reviewed research",
+      "pluginId": "plugin_asdk_app_6943e6f4a928819195962de16fb9ffe4"
+    },
+    {
+      "id": "mermaid-chart",
+      "description": "Validate and render Mermaid diagrams as SVG with Mermaid Chart's official MCP server.",
+      "pluginId": "plugin_asdk_app_696609ce0304819185fafa6a660e0f1e"
+    },
+    {
+      "id": "amplemarket",
+      "description": "Prospect, research and engage",
+      "pluginId": "plugin_asdk_app_699d70a4f4588191822e8eb29f9900b3"
+    },
+    {
+      "id": "bill",
+      "description": "Finance answers, where you are",
+      "pluginId": "plugin_asdk_app_6ae242a4b220819185dfe6a08c2be5b2"
+    },
+    {
+      "id": "expensify",
+      "description": "Search expenses and more",
+      "pluginId": "plugin_asdk_app_6a56a498be548191bdf3743878810456"
+    },
+    {
+      "id": "front",
+      "description": "Triage and reply to customers",
+      "pluginId": "plugin_asdk_app_6aaab462482c819183764e2f6a72e8e9"
+    },
+    {
+      "id": "grain",
+      "description": "Meeting recordings, transcripts, notes and workspace data in Grain, through Grain's official MCP server.",
+      "pluginId": "plugin_asdk_app_6a025f63da4081918e377c25a7481614"
+    },
+    {
+      "id": "guru",
+      "description": "Search and manage Guru knowledge: cards, collections, boards, groups, members, teams and analytics.",
+      "pluginId": "plugin_asdk_app_6aebb48ad41c8191a260dd178eca686a"
+    },
+    {
+      "id": "jiminny",
+      "description": "Search calls, deals, customers",
+      "pluginId": "plugin_asdk_app_6a6096b051c081919a0cc023674f86a0"
+    },
+    {
+      "id": "lattice",
+      "description": "Lattice, wherever you work.",
+      "pluginId": "plugin_asdk_app_6a27216254c88191b7b96690c296a550"
+    },
+    {
+      "id": "lightfield",
+      "description": "Work with the Lightfield CRM: accounts, contacts, opportunities, meetings, notes, tasks, lists, emails, files and sequences.",
+      "pluginId": "plugin_asdk_app_6abad3064a548191b6ebf6bfc72264ef"
+    },
+    {
+      "id": "lovable",
+      "description": "Lovable projects, agent messages, code, database, analytics and connectors, through Lovable's official MCP server.",
+      "pluginId": "plugin_asdk_app_693a0a79ffe48191901173077edcf914"
+    },
+    {
+      "id": "manatal",
+      "description": "Manage your recruiting process",
+      "pluginId": "plugin_asdk_app_6a86e63a115481919e1692b9e96a72c6"
+    },
+    {
+      "id": "mercury",
+      "description": "Understand & manage your money",
+      "pluginId": "plugin_asdk_app_6a17ae803744819187a3079d37479dae"
+    },
+    {
+      "id": "nooks",
+      "description": "Nooks sales engagement: sequences, steps, prospects, accounts, enrollments, calls, emails, tasks, notes, mailboxes and users.",
+      "pluginId": "plugin_asdk_app_6a4ee75119e48191b0832dc73a65400d"
+    },
+    {
+      "id": "omni",
+      "description": "Omni business intelligence: query the semantic layer, manage documents, models, connections, schedules, users, groups, AI and content.",
+      "pluginId": "plugin_asdk_app_694e8b8715108191a49fe2db4398d9e2"
+    },
+    {
+      "id": "outreach",
+      "description": "AI Agents for Revenue Teams",
+      "pluginId": "plugin_asdk_app_6a0783e216e48191957d34a5381e3b06"
+    },
+    {
+      "id": "pendo",
+      "description": "Product analytics, guides and feedback in Pendo, through Pendo's official MCP server.",
+      "pluginId": "plugin_asdk_app_69976e01c1ac8191aeb96b4bfbd34905"
+    },
+    {
+      "id": "pylon",
+      "description": "Manage Pylon support issues",
+      "pluginId": "plugin_asdk_app_6981220f09208191afc299c6cb7a4979"
+    },
+    {
+      "id": "salesloft",
+      "description": "Query your sales data",
+      "pluginId": "plugin_asdk_app_6a988345a05c819190cdcd213b2f86dc"
+    },
+    {
+      "id": "stedi",
+      "description": "Stedi healthcare EDI: eligibility checks, claims, payers, enrollments, transactions and event destinations.",
+      "pluginId": "plugin_asdk_app_6a16dab7032c8191b30da94e32de5dc7"
+    },
+    {
+      "id": "streak",
+      "description": "Streak CRM for Gmail",
+      "pluginId": "plugin_asdk_app_697a6fa71cf0819180be837fb974e099"
+    },
+    {
+      "id": "teamtailor",
+      "description": "Manage recruiting data",
+      "pluginId": "plugin_asdk_app_6a211a11248081918af1b295078b7a19"
+    },
+    {
+      "id": "vanta",
+      "description": "Security and compliance",
+      "pluginId": "plugin_asdk_app_6a033addd77881918cea85cd71109f80"
+    }
+  ],
+  "checks": [
+    {
+      "id": "notion",
+      "step": "OAuth discovery",
+      "registry": "com.notion/mcp"
+    },
+    {
+      "id": "wispr-flow",
+      "step": "OAuth discovery"
+    },
+    {
+      "id": "linear",
+      "step": "OAuth discovery",
+      "registry": "app.linear/linear"
+    },
+    {
+      "id": "figma",
+      "step": "OAuth discovery",
+      "registry": "com.figma.mcp/mcp"
+    },
+    {
+      "id": "airtable",
+      "step": "OAuth discovery",
+      "registry": "com.airtable/mcp"
+    },
+    {
+      "id": "github",
+      "step": "OAuth discovery"
+    },
+    {
+      "id": "stripe",
+      "step": "OAuth discovery",
+      "registry": "com.stripe/mcp"
+    },
+    {
+      "id": "posthog",
+      "step": "OAuth discovery",
+      "registry": "com.posthog/mcp"
+    },
+    {
+      "id": "sentry",
+      "step": "OAuth discovery"
+    },
+    {
+      "id": "supabase",
+      "step": "OAuth discovery",
+      "registry": "com.supabase/mcp"
+    },
+    {
+      "id": "vercel",
+      "step": "OAuth discovery"
+    },
+    {
+      "id": "netlify",
+      "step": "OAuth discovery"
+    },
+    {
+      "id": "cloudflare",
+      "step": "OAuth discovery"
+    },
+    {
+      "id": "productlane",
+      "step": "OAuth discovery"
+    },
+    {
+      "id": "mobbin",
+      "step": "OAuth discovery",
+      "registry": "com.mobbin/mobbin"
+    },
+    {
+      "id": "gmail",
+      "step": "tools/list"
+    },
+    {
+      "id": "slack",
+      "step": "OAuth discovery"
+    },
+    {
+      "id": "google-drive",
+      "step": "tools/list"
+    },
+    {
+      "id": "google-calendar",
+      "step": "tools/list"
+    },
+    {
+      "id": "canva",
+      "step": "OAuth discovery",
+      "registry": "com.canva.mcp/mcp"
+    },
+    {
+      "id": "shopify",
+      "step": "tools/call search_docs_chunks"
+    },
+    {
+      "id": "elevenlabs",
+      "step": "OAuth discovery"
+    },
+    {
+      "id": "vidiq",
+      "step": "OAuth discovery",
+      "registry": "com.vidiq/mcp"
+    },
+    {
+      "id": "hubspot",
+      "step": "OAuth discovery"
+    },
+    {
+      "id": "granola",
+      "step": "OAuth discovery"
+    },
+    {
+      "id": "firecrawl",
+      "step": "OAuth discovery"
+    },
+    {
+      "id": "dropbox",
+      "step": "OAuth discovery"
+    },
+    {
+      "id": "asana",
+      "step": "OAuth discovery"
+    },
+    {
+      "id": "context7",
+      "step": "tools/call resolve-library-id"
     }
   ],
   "unavailable": [],
