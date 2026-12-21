@@ -79,7 +79,9 @@ function toggle(id: string) {
           </a>
           <UiCopyButton variant="ghost" label="Copy prompt" :value="setup.prompt" />
         </div>
-        <a v-if="setup.claudeDirectory" :href="setup.claudeDirectory" target="_blank" rel="noreferrer" class="mt-2 inline-flex min-h-11 items-center text-sm underline">Claude connector ↗</a>
+        <div v-if="Object.keys(setup.sources).length" class="mt-2 flex flex-wrap gap-x-4">
+          <a v-for="(href, name) in setup.sources" :key="name" :href="href" target="_blank" rel="noreferrer" class="inline-flex min-h-11 items-center text-sm underline">{{ name }} ↗</a>
+        </div>
         <p v-if="setup.single?.mcp" class="mt-2 text-sm text-muted">MCP <code class="select-all break-all text-xs">{{ setup.single.mcp }}</code></p>
       </template>
     </UiModal>

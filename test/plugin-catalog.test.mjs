@@ -1,8 +1,10 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { McpFetchError } from "is-mcp-ok"
+import { parse } from "valibot"
+import { catalogFeed } from "../shared/plugin-catalog.ts"
 import { plugins } from "../packages/ai-plugins/src/index.ts"
-import { checkMcp, inspectCatalog, listings, marketplace, selectListings, servers } from "../scripts/plugin-catalog.mjs"
+import { checkMcp, inspectCatalog, installId, listings, marketplace, openai, openaiListings, read, registryListing, selectListings, servers } from "../scripts/plugin-catalog.mjs"
 
 const remote = {
   slug: "dropbox-connector", title: "Dropbox", rank: 1, verifiedTier: "partner", type: "remote",
@@ -11,7 +13,11 @@ const remote = {
 const apps = [{ id: "dropbox", name: "Dropbox", package: "@executor.sh/dropbox" }]
 
 function stream(items) {
-  const row = "25:" + JSON.stringify([{ data: { items } }]) + "\n"
+  return flight([{ data: { items } }])
+}
+
+function flight(data) {
+  const row = "25:" + JSON.stringify(data) + "\n"
   return [row.slice(0, 40), row.slice(40)].map(part => "<script>self.__next_f.push(" + JSON.stringify([1, part]) + ")</script>").join("")
 }
 
@@ -78,12 +84,14 @@ test("withdraw changed listings and confirmed removals while keeping transient f
       return "tools/list"
     },
   })
-  assert.equal(result.listings.length, baseline.length - 2)
+  assert.equal(result.listings.length, baseline.length - 1)
   assert.ok(!result.listings.some(item => item.id === "gmail"))
+  assert.ok(result.listings.some(item => item.id === "figma" && item.tier === "partner"))
+  assert.equal(result.checks.find(item => item.id === "figma").step, undefined)
   assert.equal(result.notionInstall, false)
   assert.deepEqual(result.unavailable, ["figma", "github", "dropbox"])
   assert.ok(result.listings.some(item => item.id === "notion"))
-  assert.deepEqual(reports.filter(row => row[3]).map(row => row[0]).sort(), ["figma", "github", "gmail", "notion"])
+  assert.deepEqual(reports.filter(row => row[3]).map(row => row[0]).sort(), ["directory", "figma", "github", "gmail", "notion"])
 })
 
 test("documentation checks require the expected answer and never run a tool that lost its read-only hint", async () => {
@@ -113,4 +121,106 @@ test("documentation checks require the expected answer and never run a tool that
   readOnlyHint = false
   await assert.rejects(checkMcp(plugin, respond), /query failed/)
   assert.equal(calls, 2)
+})
+
+const featured = baseline.slice(0, 6).map(({ id, name }) => ({
+  slug: "business/plugins/" + id,
+  layout: { id, __typename: "layoutApps", appName: name, shortDescription: "Connect " + name },
+}))
+const directory = (...groups) => flight([null, null, null, { initialResults: groups.map(items => ({ items })) }])
+const install = id => '<a href="https://chatgpt.com/plugins/' + id + '?install&amp;prompt=untrusted">'
+const pluginId = n => "plugin_connector_1p_" + String(n).padStart(32, "0")
+
+test("OpenAI discovery requires matching packages, unique identities and a featured or known app", () => {
+  const dropbox = { slug: "business/plugins/dropbox", layout: { ...featured[0].layout, id: "a", appName: "Dropbox" } }
+  const discover = (html, existing = new Set()) => openaiListings(html, [...JSON.parse(index).apps, ...apps], [], existing)
+  assert.throws(() => discover(directory([dropbox])), /Incomplete/)
+  assert.equal(discover(directory(featured, [dropbox])).length, featured.length)
+  assert.equal(discover(directory(featured, [dropbox]), new Set(["dropbox"])).at(-1).name, "Dropbox")
+  assert.equal(discover(directory([...featured, dropbox], [dropbox])).length, featured.length + 1)
+  for (const change of [{ id: "other" }, { appName: "Other" }]) {
+    const conflict = { ...dropbox, layout: { ...dropbox.layout, ...change } }
+    assert.equal(discover(directory([...featured, dropbox], [conflict])).length, featured.length)
+  }
+})
+
+test("install targets must be unambiguous and on ChatGPT", () => {
+  const title = "<title>Slack plugin for ChatGPT | OpenAI</title>"
+  for (const prefix of ["plugin_asdk_app_", "plugin_connector_", "plugin_connector_1p_", "Plugin_"]) {
+    const id = prefix + "a".repeat(32)
+    assert.equal(installId(title + install(id).repeat(2), "Slack"), id)
+  }
+  assert.equal(installId(title + install(pluginId(1)) + install(pluginId(2)), "Slack"), undefined)
+  assert.equal(installId(title + install(pluginId(1)).replace("chatgpt.com", "chatgpt.com.example"), "Slack"), undefined)
+  assert.equal(installId(title + install(pluginId(1)), "Gmail"), undefined)
+})
+
+const entry = {
+  _meta: { "io.modelcontextprotocol.registry/official": { status: "active", isLatest: true } },
+  server: {
+    name: "com.notion/mcp",
+    remotes: [{ type: "streamable-http", url: servers.get("notion") }],
+    repository: { source: "github", url: "https://github.com/notion/example" },
+  },
+}
+
+test("registry evidence requires a unique active publisher and the exact reviewed endpoint", () => {
+  const match = (...items) => registryListing(items, servers.get("notion"))
+  assert.equal(match(entry), entry.server)
+  assert.equal(match(entry, entry), undefined)
+  for (const name of ["io.github.notion/mcp", "com.otion/mcp", "com.notion.example/mcp"]) {
+    assert.equal(match({ ...entry, server: { ...entry.server, name } }), undefined)
+  }
+  assert.equal(match({ ...entry, _meta: {} }), undefined)
+  assert.equal(registryListing([entry], "https://mcp.notion.com/other"), undefined)
+})
+
+test("an outage in Claude preserves only its old listings while the other public checks advance", async () => {
+  const previous = { version: 1, listings: [{ id: "notion", slug: "notion", description: "Notes" }], unavailable: [], notionInstall: true }
+  const repo = { full_name: "notion/renamed", private: false, fork: false, archived: false, disabled: false, stargazers_count: 21, pushed_at: "2026-01-02T00:00:00Z" }
+  const result = await inspectCatalog([], () => {}, {
+    previous,
+    async download(url) {
+      if (url.endsWith("index.json")) return index
+      if (url === marketplace) return "offline"
+      if (url === openai) return directory(featured)
+      if (url.startsWith("https://chatgpt.com/plugins/" + pluginId(5))) throw Object.assign(new Error(), { status: 410 })
+      if (url.startsWith(openai)) {
+        const i = featured.findIndex(item => url === openai + item.layout.id + "/")
+        return "<title>" + featured[i].layout.appName + " plugin for ChatGPT | OpenAI</title>" + install(pluginId(i))
+      }
+      if (url.startsWith("https://registry.modelcontextprotocol.io/")) return JSON.stringify({ servers: [entry] })
+      if (url === "https://api.github.com/repos/notion/example") return JSON.stringify(repo)
+      if (url === "https://api.github.com/repos/github/github-mcp-server") return JSON.stringify({ ...repo, full_name: "github/github-mcp-server", archived: true })
+      return ""
+    },
+    probe: async () => "OAuth discovery",
+  })
+  assert.deepEqual(result.listings, previous.listings)
+  assert.deepEqual(result.openai.map(item => item.pluginId), featured.slice(0, 5).map((_, i) => pluginId(i)))
+  const notion = result.checks.find(item => item.id === "notion")
+  assert.equal(notion.step, "OAuth discovery")
+  assert.equal(notion.registry, "com.notion/mcp")
+  assert.deepEqual(notion.github, { repo: "notion/renamed", stars: 21, pushedAt: repo.pushed_at })
+  assert.equal(result.checks.find(item => item.id === "github").github, undefined)
+  assert.throws(() => parse(catalogFeed, { ...result, openai: [result.openai[0], result.openai[0]] }))
+  assert.throws(() => parse(catalogFeed, { ...result, checks: [{ ...notion, github: { ...notion.github, repo: "owner/.." } }] }))
+})
+
+test("only a GitHub repository rename can redirect to a numeric GitHub API path", async t => {
+  const old = "https://api.github.com/repos/stripe/agent-toolkit"
+  const target = "https://api.github.com/repositories/123"
+  let location = target
+  const requests = []
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    requests.push(url)
+    assert.equal(options.redirect, "manual")
+    if (url === target) return new Response("renamed")
+    return Response.redirect(location, 301)
+  })
+  assert.equal(await read(old), "renamed")
+  await assert.rejects(read(openai), /301/)
+  location = "https://api.github.com.example/repositories/123"
+  await assert.rejects(read(old), /301/)
+  assert.deepEqual(requests, [old, target, openai, old])
 })
