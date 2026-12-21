@@ -145,7 +145,7 @@ Familjen Grotesk 600 for headings and card titles. Its slightly odd curves feel 
 
 ## Layout
 
-Everything happens in the centre: heading, one short paragraph, one control, then the table. Change one thing on the table at a time. Never split the screen into words on one side and a picture on the other.
+Everything happens in the centre: heading, one short paragraph, one control, then the table. Change one thing on the table at a time. Never split the screen into words on one side and a picture on the other. The one exception is a very low screen, such as a phone held sideways, where the words need the left and the table moves right.
 
 Objects stand on the table or are held in front of it. Cards, notes and drawers replace panels, so avoid glass, gradients, outlined boxes and icon grids. When there is more to say than the wall can hold, slide the plain sheet over the table and say it there.
 
