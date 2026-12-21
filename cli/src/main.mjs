@@ -258,14 +258,16 @@ async function diskCheck(home, env) {
   }
 }
 
-async function machineState(home, jobs, env) {
+async function machineState(home, data, jobs, env) {
   let diskFree = null
   try {
     const stats = statfsSync(home)
     diskFree = stats.bavail * stats.bsize
   } catch {}
   const memoryPressure = process.platform === "darwin" ? await macMemoryPressure() : undefined
-  return { diskFree, memoryFree: freemem(), memoryPressure, jobs: jobs ? await fleetJobs(env) : [] }
+  const memoryFree = freemem()
+  const { computerLoad } = await import("./load.mjs")
+  return { diskFree, memoryFree, load: computerLoad(data, memoryFree), memoryPressure, jobs: jobs ? await fleetJobs(env) : [] }
 }
 
 function watchFileStamp(file) {
@@ -301,7 +303,7 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
   if (watchCache && !cachedSkills && rootStamp?.settled) {
     watchCache.skills = { stamp: rootStamp.stamp, value: setup.skills, at: Date.now() }
   }
-  const state = { ...await machineState(home, jobs, env), modelSettings: true, ...(setup.claudeAccounts && { claudeFallback: true }), accountSelection: true, cua: true, setup, skillTargets: true, connectionTargets: true, skillFiles: true }
+  const state = { ...await machineState(home, where.data, jobs, env), modelSettings: true, ...(setup.claudeAccounts && { claudeFallback: true }), accountSelection: true, cua: true, setup, skillTargets: true, connectionTargets: true, skillFiles: true }
   // The agents' files go up when they change, and on the first poll of a run.
   const sentFile = join(where.data, "agent-files-sent")
   const changedAgentFiles = (first) => {

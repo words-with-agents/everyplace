@@ -69,6 +69,7 @@ export interface Machine {
   conflict: boolean
   diskFree: number | null
   memoryFree: number | null
+  load: typeof everyplaceMachines.$inferSelect.load
   setup: typeof everyplaceMachines.$inferSelect.setup
   cua?: typeof everyplaceMachines.$inferSelect.cua
   accountSelection: typeof everyplaceMachines.$inferSelect.accountSelection
@@ -314,6 +315,7 @@ const workspaceMachineColumns = {
   conflict: everyplaceMachines.conflict,
   diskFree: everyplaceMachines.diskFree,
   memoryFree: everyplaceMachines.memoryFree,
+  load: everyplaceMachines.load,
   setup: everyplaceMachines.setup,
   cua: everyplaceMachines.cua,
   accountSelection: everyplaceMachines.accountSelection,
@@ -364,6 +366,7 @@ function buildWorkspaceUpdate<T>(
         conflict: m.conflict,
         diskFree: m.diskFree,
         memoryFree: m.memoryFree,
+        load: m.load,
         setup: m.setup,
         cua: m.cua,
         accountSelection: m.accountSelection,
@@ -538,7 +541,7 @@ export async function getDoctorWorkspace(db: Db, userId: string, workspaceId: st
     machines: machines.map((m): Machine => ({
       ...m,
       icon: null, accountSelection: null, skillsOnly: false, skillFiles: false, skillTargets: false, connectionTargets: false,
-      overrides: [], jobs: [], sharesJobs: false, modelReport: null, tailscale: null,
+      overrides: [], jobs: [], sharesJobs: false, load: null, modelReport: null, tailscale: null,
       exclusions: (byMachine.get(m.id) ?? []).map(({ itemId, agent }) => ({ itemId, agent })),
     })),
   }
@@ -1053,6 +1056,7 @@ async function readDeviceSync(db: Db, machine: DeviceMachine, report: DeviceRepo
       conflict: report.conflict,
       diskFree: report.diskFree ?? null,
       memoryFree: report.memoryFree ?? null,
+      load: report.load ?? null,
       jobs: JSON.stringify(report.jobs ?? []),
       // A poll without them means nothing changed since the last report.
       ...(report.modelReport && { modelReport: report.modelReport }),

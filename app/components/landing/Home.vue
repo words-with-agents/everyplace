@@ -1,269 +1,534 @@
 <script setup lang="ts">
-import { useElementVisibility, useMounted } from "@vueuse/core"
-import { computed, ref, useTemplateRef } from "vue"
+import { useClipboard, useEventListener, useMounted } from "@vueuse/core"
+import { computed, onMounted, reactive, ref, useTemplateRef } from "vue"
 import { useClock } from "../../composables/useClock"
-import Sky from "./Sky.vue"
-import Walkthrough from "./Walkthrough.vue"
+import { objects, questions, repeats, skills, ways } from "./copy"
+import Table, { type Scene } from "./Table.vue"
 
 const mounted = useMounted()
 const now = useClock(60_000)
 const choice = ref<boolean>()
+// The words change colour together with the picture behind them.
+const dark = ref<boolean>()
+// The page opens on the visitor's own part of the day.
 const night = computed(() => {
   const hour = now.value.getHours()
-  return choice.value ?? (mounted.value && (hour < 7 || hour >= 17))
+  return choice.value ?? (mounted.value && (hour < 7 || hour >= 18))
 })
-const routesEntered = useElementVisibility(useTemplateRef<HTMLDivElement>("routes"), { once: true })
-const sources = [
-  "M310 0C310 24 478 12 478 100", "M690 0C690 24 522 12 522 100",
-  "M130 50C130 85 420 72 440 100", "M870 50C870 85 580 72 560 100",
-]
-const agents = [
-  ["Claude Code", "claude.svg", "M500 0C412 50 100 8 100 100"],
-  ["Codex", "codex.webp", "M500 0C457 60 300 43 300 100"],
-  ["ChatGPT", "chatgpt.svg", "M500 0V100"],
-  ["Copilot", "copilot.png", "M500 0C538 57 700 31 700 100"],
-  ["Other agents", "mcp.svg", "M500 0C622 39 900 14 900 100"],
-]
-function pulseTiming() {
-  const duration = 2.8 + Math.random() * 1.8
-  return { animationDuration: duration + "s", animationDelay: Math.random() * 0.3 + "s" }
+let audio: AudioContext | undefined
+function turn(value: boolean) {
+  if (value === night.value) return
+  choice.value = value
+  // The soft click of a lamp switch.
+  audio ??= new AudioContext()
+  const tone = audio.createOscillator(), volume = audio.createGain(), at = audio.currentTime
+  tone.type = "triangle"
+  tone.frequency.setValueAtTime(value ? 1900 : 1300, at)
+  tone.frequency.exponentialRampToValueAtTime(180, at + 0.03)
+  volume.gain.setValueAtTime(0.05, at)
+  volume.gain.exponentialRampToValueAtTime(0.0001, at + 0.05)
+  tone.connect(volume).connect(audio.destination)
+  tone.start(at)
+  tone.stop(at + 0.06)
 }
-const pulses = computed(() => routesEntered.value
-  ? { incoming: sources.map(pulseTiming), outgoing: agents.map(pulseTiming) }
-  : null)
-const problems = [
-  ["journals.webp", "Same rules, different tools", "You tell every agent how to write in your voice."],
-  ["watch.webp", "Skills fall out of sync", "You update a skill on your laptop. Your desktop still has the old one."],
-  ["puzzle.webp", "Connecting apps twice", "You set up Notion in ChatGPT, then again in Claude Code."],
-  ["signpost.webp", "No shared source for team skills", "You can send a skill to your team, but edits don’t sync."],
-]
-const features = [
-  ["Skills", "Save how you write a weekly update so each agent can follow the same steps."],
-  ["Instructions", "Set your tone and preferred format once for the agents you use."],
-  ["Connections", "Save app addresses once. Sync them to linked projects and sign in to each app yourself."],
-  ["Agent settings", "Choose whether agents can read your skills or publish changes too. Access starts off."],
-]
-const questions = [
-  ["What syncs automatically?", "Turn on automatic sync on each paired computer to get published changes. Offline machines catch up when they reconnect. Web chats don’t refresh automatically."],
-  ["What can my agents see?", "Every agent you authorize through the Everyplace connector can read published skills, instructions and connection names in every profile you enable, including profiles you enable later. Copilot sees only what you paste."],
-  ["Can agents edit my skills?", "Access starts off. Choose Read only or allow Read and publish. Published edits can reach all paired computers."],
-  ["Do I still sign in to each app?", "Yes. Everyplace syncs connection details. You still decide which apps each agent can access."],
-  ["What does Google sign-in share?", "Everyplace uses your Google profile and email address to sign you in. You can separately let an agent list your Gmail labels or calendars without giving it access to messages or events."],
-  ["How can my team use one source for a skill?", "Create an organization, invite teammates and publish a skill. Each member chooses a version and which computers receive it."],
-  ["What if a teammate updates a skill on GitHub?", "GitHub import and refresh only work with public repositories. Open the imported skill’s Source tab to review what changed, then decide when to publish the update to your paired computers."],
-]
 
+// Sections overlap by one screen, so each stays put while it is read and the table changes underneath.
+const names = ["hero", "repeat", "demo", "drawers", "ways", "sheet", "close"] as const
+type Name = (typeof names)[number]
+const main = useTemplateRef<HTMLElement>("main")
+const active = ref<Name>("hero")
+const step = ref(0)
+// How the sheet with the details lies over the table: over all of it, over the header, or past the top of the screen.
+const sheet = reactive({ covers: false, header: false, passed: false })
+const picked = reactive<{ step?: number, app?: number }>({})
+function follow() {
+  // A frame asked for just before leaving the page still runs.
+  if (!main.value) return
+  const height = innerHeight
+  const { top, bottom } = main.value.querySelector(".sheet")!.getBoundingClientRect()
+  Object.assign(sheet, { covers: top <= 0 && bottom >= height, header: top < 48 && bottom > 48, passed: top <= 0 })
+  let current: HTMLElement | undefined
+  for (const section of main.value.querySelectorAll<HTMLElement>("[data-section]")) {
+    if (section.offsetTop - height * 0.01 <= scrollY) current = section
+  }
+  if (!current) return
+  const name = current.dataset.section as Name
+  if (name !== active.value) Object.assign(picked, { step: undefined, app: undefined })
+  active.value = name
+  const dwell = Math.max(height * 0.5, current.offsetHeight - height * 2)
+  step.value = Math.max(0, Math.min(2, Math.floor((scrollY - current.offsetTop) / dwell * 3)))
+}
+let queued = false
+useEventListener(["scroll", "resize"], () => {
+  if (queued) return
+  queued = true
+  requestAnimationFrame(() => { queued = false; follow() })
+}, { passive: true })
+onMounted(follow)
+// The keyboard can reach a section before the page has scrolled to it.
+function reach(event: FocusEvent) {
+  const target = event.target as HTMLElement
+  const section = target.closest<HTMLElement>("section[data-section]")
+  if (!section || section.dataset.section === active.value) return
+  scrollTo({ top: section.offsetTop + innerHeight * 0.1, behavior: "instant" })
+  target.scrollIntoView({ block: "nearest", behavior: "instant" })
+  follow()
+}
+
+const object = ref<string>()
+const card = computed(() => objects.find(({ id }) => id === (object.value ?? (night.value ? "recipes" : "notebook")))!)
+
+const tab = ref(0)
+const skill = computed(() => skills[tab.value]!)
+const rule = computed(() => picked.step ?? step.value)
+
+const apps = reactive([
+  { name: "Claude", logo: "claude.svg", work: true, personal: false },
+  { name: "ChatGPT", logo: "chatgpt.svg", work: false, personal: true },
+  { name: "Claude Code", logo: "claude.svg", work: true, personal: true },
+  { name: "Codex", logo: "codex.webp", work: true, personal: false },
+])
+// Work opens on an app that sees Work, Personal on one that sees Personal.
+const offered = computed(() => picked.app ?? (night.value ? [1, 0, 2] : [0, 1, 2])[step.value]!)
+const app = computed(() => apps[offered.value]!)
+const drawers = [["work", "Work"], ["personal", "Personal"]] as const
+function pull(drawer: "work" | "personal") {
+  picked.app = offered.value
+  app.value[drawer] = !app.value[drawer]
+}
+
+const scene = computed<Scene>(() => {
+  if (active.value === "hero" || active.value === "close" || sheet.passed) return "desk"
+  if (active.value === "repeat" || active.value === "demo") return "empty"
+  if (active.value !== "drawers") return "box"
+  if (app.value.work) return app.value.personal ? "both" : "work"
+  return app.value.personal ? "personal" : "closed"
+})
+
+const command = "claude mcp add --transport http everyplace https://everyplace.dev/mcp"
+const { copy, copied } = useClipboard({ legacy: true })
+
+const title = "Everyplace: teach AI once for work and home"
+const description = "Keep your AI skills in one library for Claude, ChatGPT, Claude Code and Codex. Save instructions for a task once and use them at work and home."
 useHead({
-  title: "Everyplace · One setup. Any agent.",
-  meta: [{ name: "description", content: "Keep skills, instructions and app connections in sync across AI agents and computers." }],
-  link: [{ rel: "preload", as: "font", type: "font/woff2", href: "/horizon/fraunces.woff2", crossorigin: "anonymous" }],
+  title,
+  meta: [
+    { name: "description", content: description },
+    { property: "og:title", content: "Teach AI once for work and home" },
+    { property: "og:description", content: description },
+    { property: "og:image", content: "https://everyplace.dev/table/share.jpg" },
+    { property: "og:image:width", content: "1200" },
+    { property: "og:image:height", content: "630" },
+    { property: "og:image:alt", content: "An oak table in the evening, lit by a red desk lamp" },
+    { name: "twitter:card", content: "summary_large_image" },
+  ],
+  link: [{ rel: "preload", as: "font", type: "font/woff2", href: "/table/familjen-grotesk.woff2", crossorigin: "anonymous" }],
 })
 </script>
 
 <template>
-  <main class="landing" :class="night ? 'dark' : 'light'">
-    <div class="hero">
-      <Sky :night="night" />
-      <header>
-        <b class="brand"><span class="everyplace-mark" />Everyplace</b>
-        <nav>
-          <a href="#how-it-works">How it works</a>
-          <a href="/docs">Docs</a>
-        </nav>
-      </header>
-      <div class="intro">
-        <h1>One setup. <br>Any agent.</h1>
-        <p>Keep skills, instructions and app connections in sync across agents and computers.</p>
-        <a class="pill" href="/dashboard">Open dashboard <span aria-hidden="true">↗</span></a>
+  <div class="landing" :class="[dark ? 'dark' : 'light', { personal: night, live: mounted, bare: dark === undefined, away: active !== 'hero', solid: sheet.header, flowing: active === 'demo' }]">
+    <main ref="main" @focusin="reach">
+    <div class="bar"><header>
+      <a class="brand" href="#top" aria-label="Everyplace"><span class="mark" /><span>Everyplace</span></a>
+      <div class="switch" role="group" aria-label="Work or Personal">
+        <button type="button" :aria-pressed="!night" @click="turn(false)">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" /><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5" /></svg>Work
+        </button>
+        <button type="button" :aria-pressed="night" @click="turn(true)">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z" /></svg>Personal
+        </button>
       </div>
-    </div>
+      <nav>
+        <a href="#how">How it works</a><a href="/catalog">Plugins</a><a href="/docs">Docs</a>
+        <a class="sign-in" href="/dashboard">Sign in</a>
+        <a class="button" href="/dashboard" :tabindex="active === 'hero' ? -1 : undefined" aria-label="Start your library">Start<span>&nbsp;your library</span></a>
+      </nav>
+    </header></div>
 
-    <div class="wrap">
-      <div ref="routes" class="routes">
-        <div class="sources">
-          <svg class="branches" viewBox="0 0 1000 100" preserveAspectRatio="none" aria-hidden="true">
-            <g v-for="(route, index) in sources" :key="route">
-              <path :d="route" vector-effect="non-scaling-stroke" />
-              <path v-if="pulses" class="pulse" :d="route" pathLength="100" :style="pulses.incoming[index]" />
-            </g>
-          </svg>
-          <ul aria-label="Your Everyplace setup">
-            <li>
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 22H6a3 3 0 0 1-3-3V5a3 3 0 0 1 3-3h14v16H6a2 2 0 0 0 0 4M18 18v4M8 7h7m-7 4h4" /></svg>
-              Skills
-            </li>
-            <li>
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 2H5v20h14V7zm0 0v6h5M9 12h6m-6 4h4" /></svg>
-              Instructions
-            </li>
-            <li>
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5a2.5 2.5 0 1 1 5 0h4a1 1 0 0 1 1 1v4a2.5 2.5 0 1 1 0 5v4a1 1 0 0 1-1 1h-4a2.5 2.5 0 1 0-5 0H5a1 1 0 0 1-1-1v-4a2.5 2.5 0 1 0 0-5V6a1 1 0 0 1 1-1z" /></svg>
-              Connections
-            </li>
-            <li>
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h3m5 0h10M3 17h10m5 0h3"/><circle cx="8.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/></svg>
-              Agent settings
-            </li>
-          </ul>
+    <Table v-model:dark="dark" :scene="scene" :night="night" :covered="sheet.covers" />
+
+    <section id="top" data-section="hero" class="hero" :class="{ on: active === 'hero' }">
+      <div class="pin">
+        <div class="words">
+          <h1>Teach AI once <br>for work and home</h1>
+          <p>
+            Save how you want a task done, like meeting notes, and use it in
+            <span class="with"><img src="/table/claude.svg" alt="">Claude</span> or <span class="with"><img class="mono" src="/table/chatgpt.svg" alt="">ChatGPT</span>. Everyplace keeps each set of instructions as a skill.
+          </p>
+          <a class="button big" href="/dashboard">Start your library</a>
+          <small>Free to use today with Google, GitHub or a passkey. No card needed.</small>
         </div>
-        <svg aria-hidden="true" viewBox="0 0 1000 100" preserveAspectRatio="none">
-          <g v-for="([name, , route], index) in agents" :key="name">
-            <path :d="route" vector-effect="non-scaling-stroke" />
-            <path v-if="pulses" class="pulse" :d="route" pathLength="100" :style="pulses.outgoing[index]" />
-          </g>
-        </svg>
-        <div class="workspace" role="group" aria-label="Profile preview">
-          <button type="button" :aria-pressed="!night" @click="choice = false">
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <circle cx="12" cy="12" r="4" />
-              <path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5" />
-            </svg>
-            Work
-          </button>
-          <button type="button" :aria-pressed="night" @click="choice = true">
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z" />
-            </svg>
-            Personal
-          </button>
+        <div class="frame">
+          <button class="lamp" type="button" :aria-label="night ? 'Switch the desk lamp off to see Work' : 'Switch the desk lamp on to see Personal'" @click="turn(!night)" />
+          <button
+            v-for="{ id, name, at } in objects" :key="id" type="button" class="thing" :class="{ held: card.id === id }" :aria-label="name" :aria-pressed="card.id === id"
+            :style="{ left: at[0] + '%', top: at[1] + '%', width: at[2] + '%', height: at[3] + '%' }"
+            @pointerenter="object = id" @focus="object = id" @click="object = id"
+          />
+          <Transition name="swap" mode="out-in">
+            <div :key="card.id" class="paper note" aria-live="polite"><b>{{ card.name }}</b><p>{{ card.line }}</p></div>
+          </Transition>
         </div>
-        <ul class="agents" aria-label="Agents and clients for your Everyplace setup">
-          <li v-for="[name, icon] in agents" :key="name"><img :src="'/horizon/' + icon" :class="{ mono: name === 'ChatGPT' || name === 'Other agents' }" alt="" width="26" height="26">{{ name }}</li>
-        </ul>
       </div>
-      <section class="problems">
-        <h2>What breaks when you switch agents</h2>
-        <div class="cards">
-          <article v-for="[icon, title, text] in problems" :key="title">
-            <img :src="'/horizon/' + icon" alt="" loading="lazy" width="112" height="112">
-            <div><h3>{{ title }}</h3><p>{{ text }}</p></div>
-          </article>
+    </section>
+
+    <section data-section="repeat" class="repeat" :class="{ on: active === 'repeat' }">
+      <div class="pin">
+        <div class="words">
+          <h2>Every new chat forgets how you like things</h2>
+          <p>Start a fresh conversation and it forgets your spelling and how you want notes laid out. So you type the same rules on Monday morning, and again by Friday.</p>
         </div>
-      </section>
-      <Walkthrough />
-      <section class="features">
-        <img src="/horizon/kit.webp" alt="" width="1080" height="720" loading="lazy">
+        <ol class="tabletop">
+          <li v-for="({ when, text }, index) in repeats" :key="when" class="paper" :class="{ down: active === 'repeat' && step >= index }">
+            <small>{{ when }}</small>
+            <p><template v-for="(part, at) in text.split('*')" :key="at"><mark v-if="at % 2">{{ part }}</mark><template v-else>{{ part }}</template></template></p>
+          </li>
+        </ol>
+      </div>
+    </section>
+
+    <section id="how" data-section="demo" class="demo" :class="{ on: active === 'demo' }">
+      <div class="pin">
+        <div class="words">
+          <h2>Write it once, like an index card</h2>
+          <p>You can paste a card into any chat, or connect Claude or ChatGPT once and ask for it. Pick an example below to see how it shapes a reply.</p>
+          <div class="tabs" role="group" aria-label="Skills">
+            <button v-for="(item, index) in skills" :key="item.id" type="button" :aria-pressed="tab === index" @click="tab = index">{{ item.tab }}</button>
+          </div>
+        </div>
+        <div class="tabletop">
+          <article class="paper index">
+            <h3>{{ skill.task }}</h3>
+            <p>{{ skill.when }}</p>
+            <ol>
+              <li v-for="(text, index) in skill.steps" :key="text">
+                <button type="button" :aria-pressed="rule === index" @pointerenter="picked.step = index" @focus="picked.step = index" @click="picked.step = index">{{ text }}</button>
+              </li>
+            </ol>
+          </article>
+          <div class="chat">
+            <p class="ask">{{ skill.ask }}</p>
+            <article class="paper reply" aria-label="Reply">
+              <div v-for="(part, index) in skill.reply" :key="index" :class="{ caused: part.by.includes(rule) }">
+                <template v-if="part.lines"><b>{{ part.title }}</b><ul><li v-for="line in part.lines" :key="line">{{ line }}</li></ul></template>
+                <p v-else>{{ part.text }}</p>
+              </div>
+              <small>Example reply showing how the card guides the answer.</small>
+            </article>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section data-section="drawers" class="drawers" :class="{ on: active === 'drawers' }">
+      <div class="pin">
+        <div class="words">
+          <h2>Keep work and personal in separate drawers</h2>
+          <p>Group your skills into profiles like Work and Personal. You choose which profiles each app or computer can see, so family plans stay out of office chats.</p>
+          <div class="apps" role="group" aria-label="Pick an app to see which drawers open.">
+            <button v-for="(item, index) in apps" :key="item.name" type="button" :aria-pressed="item === app" @click="picked.app = index">
+              <img :src="'/table/' + item.logo" :class="{ mono: item.name === 'ChatGPT' }" alt="" width="24" height="24">{{ item.name }}
+            </button>
+          </div>
+          <small>Pick an app to see which drawers open.</small>
+        </div>
+        <div class="frame">
+          <button
+            v-for="[id, label] in drawers" :key="id" type="button" class="drawer" :class="[id, { open: app[id] }]" :aria-pressed="app[id]"
+            :aria-label="`${label}, ${app.name}`" @click="pull(id)"
+          ><span>{{ label }}</span></button>
+        </div>
+      </div>
+    </section>
+
+    <section data-section="ways" class="travel" :class="{ on: active === 'ways' }">
+      <div class="pin">
+        <div class="words">
+          <h2>How your skills travel</h2>
+          <p>Start by pasting a skill into any chat. When you are tired of copying, connect your chat app or pair your computer.</p>
+        </div>
+      </div>
+    </section>
+
+    <div data-section="sheet" class="sheet">
+      <ul class="ways">
+        <li v-for="{ name, line, best, logos } in ways" :key="name">
+          <div><img v-for="logo in logos" :key="logo" :src="'/table/' + logo" :class="{ mono: logo === 'chatgpt.svg' }" alt="" width="32" height="32"></div>
+          <h3>{{ name }}</h3><p>{{ line }}</p><small>{{ best }}</small>
+        </li>
+      </ul>
+      <section class="developers">
         <div>
-          <h2>What goes with you</h2>
-          <article v-for="[title, text] in features" :key="title"><h3>{{ title }}</h3><p>{{ text }}</p></article>
+          <h2>If you also write code</h2>
+          <p>When you pair a computer, Everyplace links your skills into <code>~/.claude/skills</code> and <code>~/.agents/skills</code> for Claude Code and Codex. You can also self-host with Docker, and the source is available under BSL 1.1.</p>
+          <nav><a href="/docs">Read the docs</a><a href="https://github.com/words-with-agents/everyplace">View on GitHub</a><a href="/catalog">Browse plugin catalogue</a></nav>
+        </div>
+        <div>
+          <h3>Connect Claude Code to the hosted library without pairing</h3>
+          <div class="command"><code>{{ command }}</code><button type="button" @click="copy(command)">{{ copied ? "Copied" : "Copy" }}</button></div>
         </div>
       </section>
       <section class="faq">
         <h2>Questions before you start</h2>
-        <div>
-          <details v-for="[question, answer] in questions" :key="question">
-            <summary>{{ question }}</summary><p>{{ answer }}</p>
-          </details>
-        </div>
+        <div><details v-for="[question, answer] in questions" :key="question"><summary>{{ question }}</summary><p>{{ answer }}</p></details></div>
       </section>
     </div>
-    <footer>
-      <div>
-        <img src="/horizon/valley.webp" alt="" loading="lazy" decoding="async">
-        <a href="/docs" class="pill">Read the setup guide <span aria-hidden="true">→</span></a>
+
+    <section data-section="close" class="close" :class="{ on: active === 'close' }">
+      <div class="pin">
+        <div class="words">
+          <h2>Save a skill once, use it in any chat</h2>
+          <p>Start with one instruction you are tired of repeating, and keep it ready for work and home.</p>
+          <a class="button big" href="/dashboard">Start your library</a>
+        </div>
       </div>
-      <nav>
-        <b class="brand"><span class="everyplace-mark" />Everyplace</b>
-        <a href="/catalog">Plugins</a><a href="/docs">Docs</a><a href="/privacy">Privacy policy</a><a href="/terms">Terms</a><a href="/dashboard">Dashboard ↗</a>
-      </nav>
+    </section>
+    </main>
+    <footer>
+      <span class="brand"><span class="mark" /><span>Everyplace</span></span>
+      <p>One place for the instructions you give AI.</p>
+      <nav><a href="/catalog">Plugins</a><a href="/docs">Docs</a><a href="/privacy">Privacy</a><a href="/terms">Terms</a></nav>
     </footer>
-  </main>
+  </div>
 </template>
 
 <style scoped>
-@font-face { font-family: Horizon; src: url('/horizon/fraunces.woff2') format('woff2'); font-weight: 100 900; font-display: swap; }
-.landing { color: var(--ink); background: var(--canvas); }
-.landing.dark { --mono: invert(1); }
-header,.wrap,footer { width: min(100% - 40px, 72rem); margin: auto; }
-.hero { position: relative; isolation: isolate; text-align: center; color: white; padding-bottom: 232px; }
-.hero .everyplace-mark { background: currentColor; }
-.hero :focus-visible { outline-color: white; }
-.intro { margin: clamp(40px, 5vw, 88px) auto 0; padding: 0 20px; }
-header,nav,.brand,.pill,.sources li { display: flex; align-items: center; }
-header { justify-content: space-between; padding-top: 24px; }
-.brand { gap: 8px; font-size: var(--text-xl); letter-spacing: -.04em; }
-.brand .everyplace-mark { width: 24px; height: 24px; }
-nav { gap: 24px; font-size: var(--text-sm); font-weight: 500; }
-footer nav a:hover,summary:hover { color: var(--accent-ink); }
-nav a:hover,summary:hover { text-decoration: underline; text-underline-offset: 4px; }
-h1,h2,.walk :deep(h2) { font-family: Horizon, serif; font-weight: 500; line-height: 1.1; letter-spacing: -.04em; }
-h1 { font-size: var(--text-7xl); line-height: 1; }
-h2,.walk :deep(h2) { font-size: var(--text-4xl); }
-h3 { font-weight: 600; font-size: var(--text-lg); letter-spacing: -.02em; }
-p { color: var(--quiet); margin-top: 8px; }
-.intro p { color: inherit; margin: 20px auto 24px; font-size: var(--text-lg); max-width: 44ch; text-wrap: balance; }
-.intro .pill { background: white; color: #172b26; }
-.intro .pill:hover { background: #e8eeeb; }
-.pill { display: inline-flex; gap: 12px; padding: 12px 20px; font-weight: 550; border-radius: 999px; background: var(--ink); color: var(--canvas); }
-.pill:hover { background: var(--accent-ink); }
-.wrap { text-align: center; }
-.routes { --height: 144px; position: relative; max-width: 56rem; margin: calc(-1 * var(--height)) auto 0; }
-.sources { height: var(--height); position: relative; }
-.branches,.routes > svg { width: 100%; height: 100%; stroke: var(--quiet); fill: none; }
-.routes > svg { height: 80px; }
-.branches { stroke: var(--ink); filter: drop-shadow(0 1px 1px var(--canvas)); }
-.sources li { position: absolute; translate: -50% -50%; gap: 8px; padding: 8px 12px; font-weight: 500; font-size: var(--text-sm); text-align: left; color: white; background: #101f2eed; border: 1px solid #ffffff52; border-radius: 12px; white-space: nowrap; }
-.sources svg:not(.branches) { width: 16px; height: 16px; stroke: #ffba91; stroke-width: 2; stroke-linejoin: round; fill: none; }
-.sources li:nth-child(1) { left: 31%; top: 0; }
-.sources li:nth-child(2) { left: 69%; top: 0; }
-.sources li:nth-child(3) { left: 13%; top: 50%; }
-.sources li:nth-child(4) { left: 87%; top: 50%; }
-.workspace { display: grid; grid-template-columns: repeat(2, 1fr); position: absolute; width: max-content; left: 50%; top: var(--height); translate: -50% -50%; padding: 4px; gap: 4px; font-size: var(--text-sm); font-weight: 500; white-space: nowrap; background: var(--surface); border-radius: 999px; }
-.workspace button { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 44px; padding: 0 14px; border-radius: 999px; }
-.workspace svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
-@media (hover: hover) and (pointer: fine) {
-  .workspace button:hover { color: var(--accent-ink); }
+@font-face { font-family: "Familjen Grotesk"; src: url("/table/familjen-grotesk.woff2") format("woff2"); font-weight: 600; font-display: swap; }
+
+.landing {
+  --ink: #13251f; --soft: #283a34; --wall: #b9beb2; --surface: #e8eeeb; --line: #172b2626; --rust: #a43e20; --rust-over: #8c3218;
+  --paper: #fcf7ea; --paper-ink: #23302b; --paper-line: #b9c9cf; --mark: #f6cf9b;
+  --display: "Familjen Grotesk", "Geist Variable", system-ui, sans-serif;
+  /* The picture is 16:9 and stands on the floor of the screen. `--text` is the room kept for words above the lamp. */
+  --drop: 0px; --text: 385px;
+  --wide: max(100vw, min(300vw, 142svh, (100svh - var(--text)) / .3375)); --tall: calc(var(--wide) * .5625);
+  --top: calc(100lvh + var(--drop) - var(--tall));
+  position: relative; overflow-x: clip; color: var(--ink); background: var(--wall);
+  font-size: 17px; line-height: 1.5; -webkit-font-smoothing: antialiased;
 }
-.workspace button[aria-pressed="true"] { background: var(--ink); color: var(--canvas); }
-.pulse { display: none; }
-@media (prefers-reduced-motion: no-preference) {
-  .pulse { display: block; vector-effect: non-scaling-stroke; stroke: var(--accent-ink); stroke-width: 3; stroke-linecap: round; stroke-dasharray: 5 110; animation: travel ease-in-out both; }
+.landing.dark {
+  --ink: #fff3e0; --soft: #d9d3c4; --wall: #2c3c3e; --surface: #17211f; --line: #fff3e026; --rust: #b9482a; --rust-over: #c24d2c;
+  --paper: #f3e6cb;
 }
-@keyframes travel { from { stroke-dashoffset: 5; } to { stroke-dashoffset: -105; } }
-.agents { display: grid; grid-template-columns: repeat(5,1fr); font-size: var(--text-sm); font-weight: 500; }
-.agents img { margin: 12px auto 8px; }
-.agents .mono { filter: var(--mono, none); }
-.wrap > section,footer { margin-top: 96px; }
-.cards { display: grid; grid-template-columns: repeat(2,1fr); gap: 32px 48px; margin: 40px auto 0; max-width: 64rem; }
-.cards article { display: flex; align-items: center; gap: 20px; text-align: left; }
-.features,.faq { display: grid; grid-template-columns: repeat(2,1fr); text-align: left; gap: 48px; }
-.features { align-items: center; }
-.features img { border-radius: 16px; }
-.features article { margin-top: 20px; }
-details { border-bottom: 1px solid var(--surface); padding: 16px 0; }
-details:first-child { padding-top: 0; }
-summary { cursor: pointer; font-weight: 550; }
-footer > div { position: relative; overflow: hidden; display: grid; place-items: center; height: 240px; border-radius: 16px; }
-footer > div > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: center 77%; }
-footer > div > a { position: relative; }
-footer nav { padding: 32px 0; }
-footer b { margin-right: auto; }
-@media (max-width: 60rem) {
-  h1 { font-size: var(--text-5xl); }
-  h2,.walk :deep(h2) { font-size: var(--text-3xl); }
-  .intro p { font-size: var(--text-base); margin: 16px auto; }
-  .cards,.features,.faq { gap: 24px; }
-  .cards img { width: 80px; }
+.landing, .landing :is(h1, h2, h3, p, small, a, button, .with) { transition: color .9s ease; }
+:deep(.frame), .frame {
+  position: absolute; top: var(--top); left: clamp(100vw - var(--wide), 50vw - var(--wide) * .53, 0px); width: var(--wide); height: var(--tall);
 }
-@media (max-width: 46rem) {
-  .cards,.features,.faq { grid-template-columns: 1fr; }
-  .hero { padding-bottom: 204px; }
-  header { padding: 16px 0 8px; }
-  .intro p { margin: 12px auto 16px; max-width: 40ch; }
-  .brand { font-size: var(--text-lg); }
-  nav { gap: 12px; }
-  .routes { --height: 128px; }
-  .sources li { font-size: var(--text-xs); gap: 4px; padding: 8px clamp(4px, 10vw - 28px, 8px); }
-  .sources li:nth-child(3) { left: 0; translate: 0 -50%; }
-  .sources li:nth-child(4) { left: auto; right: 0; translate: 0 -50%; }
-  .routes > svg { height: 56px; }
-  .agents { font-size: var(--text-xs); }
-  .agents img { margin: 8px auto 4px; width: 24px; height: 24px; }
-  .wrap > section,footer { margin-top: 64px; }
-  .cards { margin-top: 24px; }
-  .cards article { gap: 12px; }
-  footer nav { flex-wrap: wrap; column-gap: 8px; }
-  footer b { flex-basis: 100%; }
-  footer > div { height: 160px; }
+.landing a:not(.developers a) { text-decoration: none; }
+.landing code { padding: 0; border: 0; background: none; color: inherit; }
+h1, h2 { font-family: var(--display); font-weight: 600; letter-spacing: -.03em; text-wrap: balance; }
+h1 { font-size: clamp(34px, 10.4vw, 72px); line-height: .98; }
+h2 { font-size: clamp(31px, 8.6vw, 60px); line-height: 1.02; }
+small { font-size: 14px; line-height: 1.4; }
+.mono { filter: brightness(0); }
+.dark .mono, .light [aria-pressed=true] .mono { filter: brightness(0) invert(1); }
+.dark [aria-pressed=true] .mono { filter: brightness(0); }
+:is(a, button, summary):focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
+
+main { position: relative; }
+.bar { position: absolute; z-index: 4; inset: 0; pointer-events: none; }
+/* As tall as the screen, so it leaves together with the last picture instead of sliding over the footer. */
+header { position: sticky; top: 0; display: grid; grid-template: 68px / 1fr auto 1fr; align-items: center; height: 100svh; padding: 0 20px; }
+header > * { pointer-events: auto; }
+header::before { content: ""; position: absolute; z-index: -1; inset: 0 0 auto; height: 68px; background: var(--surface); opacity: 0; transition: opacity .3s ease; }
+.solid header::before { opacity: 1; }
+.brand { display: flex; align-items: center; gap: 9px; justify-self: start; font-weight: 600; font-size: 18px; letter-spacing: -.03em; }
+.mark { width: 24px; height: 24px; background: currentcolor; mask: url("/favicon.svg") center / contain no-repeat; }
+header nav { display: flex; align-items: center; justify-self: end; gap: 26px; font-size: 15px; font-weight: 500; }
+header nav a:not(.button) { padding: 10px 0; }
+header nav a:not(.button, .sign-in) { display: none; }
+header .button { display: none; }
+.away header .sign-in { display: none; }
+.switch { position: relative; display: flex; padding: 3px; border-radius: 99px; background: color-mix(in srgb, var(--ink) 11%, transparent); }
+.switch::before {
+  content: ""; position: absolute; inset: 3px 50% 3px 3px; border-radius: 99px; background: var(--ink);
+  transition: translate .5s cubic-bezier(.3, 1.3, .5, 1), background-color .5s;
+}
+.personal .switch::before { translate: 100%; }
+.switch button { position: relative; display: flex; align-items: center; justify-content: center; gap: 6px; width: 98px; height: 38px; border-radius: 99px; font-size: 14px; font-weight: 500; }
+.switch button[aria-pressed=true] { color: var(--wall); }
+svg { width: 16px; height: 16px; fill: none; stroke: currentcolor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+
+.button { display: inline-flex; align-items: center; height: 40px; padding: 0 18px; border-radius: 99px; background: var(--rust); color: #fff; font-size: 15px; font-weight: 500; white-space: nowrap; transition: background-color .2s, scale .15s; }
+.button:hover { background: var(--rust-over); }
+.button:active { scale: .97; }
+.button.big { height: 52px; padding: 0 28px; font-size: 17px; }
+
+section[data-section] { position: relative; z-index: 1; height: 230svh; margin-top: -100svh; pointer-events: none; }
+section.hero { height: 170svh; margin-top: 0; }
+section.travel { height: 230svh; }
+section.close { height: 225svh; }
+.pin { position: sticky; top: 0; height: 100svh; }
+.live section[data-section] .pin { opacity: 0; transition: opacity .25s ease; }
+.live section[data-section].on .pin { opacity: 1; transition: opacity .5s ease .15s; }
+.on { z-index: 2 !important; }
+.on :is(a, button, .paper) { pointer-events: auto; }
+.words { position: relative; z-index: 1; display: flex; flex-direction: column; align-items: center; padding: 80px 20px 0; text-align: center; }
+.words > p { max-width: 38em; margin-top: 14px; color: var(--soft); text-wrap: pretty; }
+:is(.hero, .close) .words > p { text-wrap: balance; }
+.words > small { max-width: 24em; margin-top: 10px; text-wrap: balance; color: var(--soft); }
+.words > .button { margin-top: 16px; }
+.with { white-space: nowrap; color: var(--ink); font-weight: 500; }
+.with img { display: inline; width: 1.05em; height: 1.05em; margin: -.15em .28em 0 .1em; vertical-align: middle; }
+.paper { background: var(--paper); color: var(--paper-ink); border-radius: 3px; box-shadow: 0 1px 1px #0003, 0 10px 24px -8px #0005; transition: background-color .9s ease; }
+
+.hero .frame { transition: opacity .5s ease; }
+.bare .hero .frame { opacity: 0; }
+.lamp { position: absolute; left: 44.6%; top: 39.6%; width: 9%; height: 16%; border-radius: 40% 40% 50% 50%; cursor: pointer; }
+.thing { position: absolute; cursor: pointer; }
+.thing::after {
+  content: ""; position: absolute; top: 34%; left: 50%; width: 10px; height: 10px; margin: -5px; border-radius: 50%; background: var(--paper);
+  box-shadow: 0 0 0 1px #0004, 0 1px 4px #0006; transition: scale .25s, box-shadow .25s;
+}
+.thing.held::after { scale: 1.25; box-shadow: 0 0 0 4px var(--rust), 0 2px 8px #0008; }
+.note { position: absolute; left: 54.6%; top: 44%; width: 170px; padding: 11px 13px 13px; font-size: 13px; line-height: 1.38; text-align: left; }
+.note b { font: 600 15px/1.2 var(--display); }
+.note p { margin-top: 4px; text-wrap: pretty; }
+.swap-enter-active, .swap-leave-active { transition: opacity .16s ease, translate .22s cubic-bezier(.2, .8, .3, 1); }
+.swap-enter-from { opacity: 0; translate: 0 6px; }
+.swap-leave-to { opacity: 0; }
+
+.repeat .tabletop { position: absolute; inset: auto 0 max(20px, 100svh - var(--top) - var(--tall) * .83); display: grid; gap: 8px; width: min(100% - 40px, 440px); margin: auto; }
+.repeat li { padding: 11px 15px 13px; opacity: 0; translate: 0 -28px; transition: opacity .3s, translate .55s cubic-bezier(.2, .9, .3, 1), background-color .9s; }
+.repeat li.down { opacity: 1; translate: 0; }
+.repeat li small { font-size: 12.5px; color: #6a6f62; }
+.repeat li p { font-size: 14px; line-height: 1.42; }
+mark { padding: 1px 0; color: inherit; background: var(--mark); }
+
+.demo.demo { height: auto; padding-bottom: 60svh; }
+.demo .pin { position: static; height: auto; min-height: 100svh; }
+.demo .tabletop { display: grid; gap: 18px; width: min(100% - 40px, 460px); margin: 22px auto 0; font-size: 15px; }
+.tabs, .apps { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin-top: 18px; }
+.tabs button, .apps button { display: flex; align-items: center; gap: 9px; height: 44px; padding: 0 16px; border-radius: 99px; font-size: 15px; font-weight: 500; background: color-mix(in srgb, var(--ink) 9%, transparent); transition: background-color .2s, color .2s; }
+.tabs button:hover, .apps button:hover { background: color-mix(in srgb, var(--ink) 17%, transparent); }
+.tabs button[aria-pressed=true], .apps button[aria-pressed=true] { background: var(--ink); color: var(--wall); }
+.index { padding: 16px 18px 14px; }
+.index h3 { padding-bottom: 9px; border-bottom: 2px solid #d9785a; font: 600 1.4em/1.15 var(--display); letter-spacing: -.02em; }
+.index > p { padding: 8px 0; border-bottom: 1px solid var(--paper-line); font-size: .94em; color: #5b6259; }
+.index ol { counter-reset: step; }
+.index li { border-bottom: 1px solid var(--paper-line); }
+.index li button { position: relative; width: calc(100% + 16px); margin: 0 -8px; padding: .6em 8px .6em 32px; font-size: 1em; line-height: 1.35; text-align: left; cursor: pointer; transition: background-color .25s; }
+.index li button::before { counter-increment: step; content: counter(step); position: absolute; left: 10px; font-weight: 600; color: var(--rust); }
+.index li button[aria-pressed=true], .reply .caused { background: var(--mark); }
+.chat { display: grid; gap: 10px; }
+.ask { justify-self: end; max-width: 88%; padding: 10px 15px; border-radius: 18px 18px 4px; background: #172b26; color: #fff3e0; font-size: .97em; line-height: 1.42; }
+.dark .ask { background: #0d1615; }
+.reply { padding: 11px 10px; line-height: 1.45; }
+.reply > div { padding: 5px 9px; transition: background-color .25s; }
+.reply ul { padding-left: 17px; list-style: disc; }
+.reply small { display: block; margin: 6px 9px 2px; font-size: 13px; color: #5b6259; }
+
+.drawer { position: absolute; left: 41%; width: 18%; cursor: pointer; }
+.drawer.work { top: 54%; height: 15.5%; }
+.drawer.personal { top: 69.5%; height: 15%; }
+.drawer span { position: absolute; left: 103%; top: 50%; translate: 0 -50%; font: 600 clamp(17px, 1.7vw, 26px)/1 var(--display); letter-spacing: -.02em; opacity: .84; transition: opacity .3s, color .9s; }
+.drawer.open span { opacity: 1; }
+
+/* Slides over the picture and its words, which stay where they are, and uncovers the last ones the same way. */
+.sheet { position: relative; margin-top: -100svh; z-index: 3; background: var(--surface); transition: background-color .9s ease; }
+.sheet > * { width: min(100% - 40px, 1160px); margin: auto; padding: 64px 0; }
+.sheet > * + * { border-top: 1px solid var(--line); }
+.sheet p, .sheet small { color: var(--soft); }
+.ways { display: grid; gap: 44px; }
+.ways div { display: flex; gap: 10px; }
+.ways h3 { margin: 16px 0 6px; font: 600 26px/1.1 var(--display); letter-spacing: -.02em; }
+.ways small { display: block; margin-top: 12px; color: var(--ink); font-weight: 500; }
+.developers { display: grid; gap: 28px; }
+.developers p { max-width: 34em; margin-top: 14px; }
+.developers code, .command { font-family: "Geist Mono Variable", ui-monospace, monospace; font-size: .88em; }
+.developers h3 { margin-bottom: 12px; font-weight: 500; text-wrap: balance; }
+.developers nav { display: flex; flex-wrap: wrap; gap: 4px 22px; margin-top: 14px; }
+.developers nav a { padding: 8px 0; font-weight: 500; text-decoration: underline; text-decoration-color: var(--rust); text-decoration-thickness: 2px; text-underline-offset: 5px; }
+.command { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 18px 20px; border-radius: 10px; background: #172b26; color: #fff3e0; overflow-wrap: anywhere; }
+.dark .command { background: #0d1615; }
+.command button { flex: none; min-height: 40px; padding: 0 14px; border-radius: 99px; background: #fff3e01f; font: 500 14px/1 "Geist Variable", sans-serif; }
+.command button:hover { background: #fff3e033; }
+.command button:focus-visible { outline-color: #fff3e0; }
+.faq { display: grid; gap: 24px; }
+details { border-bottom: 1px solid var(--line); }
+summary { display: flex; justify-content: space-between; gap: 16px; padding: 17px 0; font-size: 18px; font-weight: 500; cursor: pointer; list-style: none; }
+summary::-webkit-details-marker { display: none; }
+summary::after { content: "+"; font: 400 24px/1 var(--display); transition: rotate .25s; }
+[open] summary::after { rotate: 45deg; }
+details p { max-width: 40em; padding-bottom: 20px; }
+
+footer { position: relative; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 12px 32px; padding: 26px 20px; background: var(--surface); font-size: 15px; transition: background-color .9s ease; }
+footer nav { display: flex; gap: 22px; }
+footer nav a { padding: 8px 0; }
+footer p { color: var(--soft); }
+
+@media (max-width: 599px) {
+  .landing { font-size: 16px; }
+  header .brand span + span { display: none; }
+  .away header .button { display: flex; padding: 0 16px; }
+  header .button span { display: none; }
+  .away .switch button { width: 78px; }
+  .away .switch svg { display: none; }
+}
+@media (min-width: 600px) {
+  .landing { font-size: 18px; }
+  header { padding: 0 32px; }
+  .away header .button { display: flex; }
+  .words { padding-top: max(80px, 15svh - 24px); }
+  .words > p { font-size: 18px; }
+  .words > small { max-width: none; }
+  .note { left: 57%; width: max(230px, 18%); padding: 1.1em 1.3em 1.2em; font-size: clamp(14px, 1.12vw, 20px); }
+  .note b { font-size: 1.3em; }
+}
+@media (max-width: 959px) {
+  .flowing header::before { height: 84px; background: linear-gradient(var(--wall) 75%, transparent); opacity: 1; }
+}
+@media (min-width: 960px) {
+  .landing { --text: 372px; --drop: max(var(--tall) * .07, min(var(--tall) * .18, var(--text) - 100lvh + var(--tall) * .6)); }
+  .repeat .tabletop { grid-template-columns: repeat(3, 1fr); align-items: end; gap: 22px; width: min(84vw, 1500px); }
+  .repeat li { padding: 1.4vw 1.6vw 1.8vw; }
+  .repeat li:nth-child(1) { rotate: -1.2deg; }
+  .repeat li:nth-child(3) { rotate: .9deg; }
+  .repeat li p { margin-top: 8px; font-size: clamp(15px, 1.42vw, 26px); line-height: 1.45; }
+  .demo.demo { height: 230svh; padding: 0; }
+  .demo .pin { position: sticky; height: 100svh; }
+  .demo .tabletop { position: absolute; inset: auto 0 max(28px, 100svh - var(--top) - var(--tall) * .85); grid-template-columns: 5fr 6fr; align-items: end; gap: 2vw; width: min(80vw, 1440px); font-size: clamp(15px, min(1.2vw, 2.1svh), 22px); }
+  .sheet > * { width: min(100% - 96px, 1160px); padding: 96px 0; }
+  .ways { grid-template-columns: repeat(3, 1fr); gap: 56px; }
+  .developers { grid-template-columns: 1fr 1fr; align-items: center; gap: 72px; }
+  .faq { grid-template-columns: 1fr 1.7fr; gap: 72px; }
+  footer { padding: 26px 48px; }
+  footer nav { margin-left: auto; }
+}
+@media (min-width: 1080px) {
+  header nav a:not(.button, .sign-in) { display: block; }
+}
+@media (min-width: 960px) and (min-aspect-ratio: 14/10) {
+  h1 { font-size: min(5.7vw, 10.6svh, 116px); }
+  h1 br { display: none; }
+  h2 { font-size: min(4vw, 72px); }
+}
+/* A phone held sideways or a zoomed-in laptop: the words stand on the left and the table moves to the right of them. */
+@media (max-height: 560px) and (min-aspect-ratio: 14/10) {
+  .landing { --wide: max(100vw, min(130vw, 285svh)); --drop: calc(var(--tall) * .1); font-size: 16px; }
+  .landing .frame, .landing :deep(.frame) { left: 0; }
+  h1 { font-size: min(4.9vw, 13svh); }
+  h2 { font-size: min(3.7vw, 11svh); }
+  h1 br { display: block; }
+  section:not(.demo) > .pin > .words { align-items: flex-start; width: 45vw; padding: 76px 0 0 32px; text-align: left; }
+  .words > p { font-size: 15px; }
+  .words > .button.big { height: 46px; }
+  .words > small { font-size: 13px; }
+  .apps { justify-content: flex-start; margin-top: 14px; }
+  .apps button { height: 40px; padding: 0 14px; font-size: 14px; background: color-mix(in srgb, var(--ink) 9%, var(--wall)); }
+  .note { left: 57%; width: 20vw; min-width: 160px; padding: 10px 13px 12px; font-size: 13px; }
+  .repeat.repeat { height: auto; padding-bottom: 60svh; }
+  .repeat .pin { position: static; display: flex; justify-content: space-between; height: auto; min-height: 100svh; padding-right: 32px; }
+  .repeat .tabletop { position: static; padding: 68px 0 12px; grid-template-columns: 1fr; align-content: center; gap: 8px; width: 43vw; margin: 0; }
+  .repeat li { padding: 9px 14px 10px; opacity: 1; translate: 0; }
+  .repeat li p { margin-top: 0; font-size: 13.5px; line-height: 1.4; }
+  .demo.demo { height: auto; padding-bottom: 60svh; }
+  .demo .pin { position: static; height: auto; }
+  .demo .tabletop { position: static; grid-template-columns: 5fr 6fr; align-items: start; gap: 16px; width: min(100% - 64px, 960px); margin: 20px auto 0; font-size: 14px; }
+  .landing:has(.repeat.on) header::before, .flowing header::before { height: 68px; background: var(--wall); opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .landing, .landing *, .landing *::before { transition-duration: .01s !important; transition-delay: 0s !important; }
 }
 </style>

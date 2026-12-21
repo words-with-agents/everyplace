@@ -102,9 +102,10 @@ test("a paired computer syncs, and removal revokes its token", async () => {
   assert.equal(paired.workspaceName, "Personal")
 
   const machine = await machineFromToken(db, testKeys(db), `Bearer ${paired.token}`)
-  const full = await deviceSync(db, machine, { applied: -1, since: -1, diskFree: 10, memoryFree: 20, jobs: ["drop"] })
+  const full = await deviceSync(db, machine, { applied: -1, since: -1, diskFree: 10, memoryFree: 20, load: { cpu: 35, cpuPeak: 80, memoryFreeLow: 15 }, jobs: ["drop"] })
   assert.equal(full.items!.length, 1)
-  assert.deepEqual(await deviceSync(db, machine, { applied: full.revision, since: full.revision }), { revision: full.revision, items: null })
+  assert.deepEqual((await getWorkspace(db, "u1", ws!.id)).machines[0]!.load, { cpu: 35, cpuPeak: 80, memoryFreeLow: 15 })
+  assert.deepEqual(await deviceSync(db, await machineFromToken(db, testKeys(db), `Bearer ${paired.token}`), { applied: full.revision, since: full.revision }), { revision: full.revision, items: null })
   const view = await getWorkspace(db, "u1", ws!.id)
   assert.equal(view.machines[0]!.revision, full.revision)
   assert.equal(view.machines[0]!.name, "laptop")
