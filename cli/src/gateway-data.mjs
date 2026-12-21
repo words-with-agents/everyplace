@@ -1,4 +1,3 @@
-export { verificationServers } from "../../packages/ai-plugins/src/index.ts"
 export { LANDINGFOLIO_MCP } from "../../shared/connection-url.ts"
 export { rankEntries } from "../../shared/command-palette.ts"
 export { searchSkills } from "../../shared/skill-search.ts"
