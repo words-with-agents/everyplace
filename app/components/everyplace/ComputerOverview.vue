@@ -3,13 +3,14 @@ import { diagnoseMachines } from "../../../shared/doctor"
 import type { WorkspaceDetail } from "../../../shared/workspace"
 import type { ComputerSession } from "../../../shared/computer-activity"
 import type { ComputerLink } from "../../utils/link-sessions"
-import { computerColor, online } from "../../utils/computer"
+import { online } from "../../utils/computer"
 import ComputerGauge from "./ComputerGauge.vue"
 import ComputerDevice from "./ComputerDevice.vue"
 
 const props = defineProps<{ workspace: WorkspaceDetail; sessions: ComputerSession[]; links: Map<string, ComputerLink> }>()
 defineEmits<{ select: [id: string] }>()
 const now = useClock(15_000)
+const computerColor = useComputerColor()
 const rows = computed(() => props.workspace.machines.map(machine => {
   const findings = diagnoseMachines({ ...props.workspace, machines: [machine] }, now.value.getTime())
   return {
@@ -29,7 +30,7 @@ const rows = computed(() => props.workspace.machines.map(machine => {
         <span class="col-span-3 flex min-w-0 items-center gap-3 text-left @2xl:col-span-1">
           <ComputerDevice :icon="machine.icon" class="w-16 shrink-0 @3xl:w-24" />
           <span class="min-w-0">
-            <span class="block truncate text-base font-semibold"><i class="mr-1 inline-block size-1.5 rounded-full align-middle" :style="{ background: computerColor(machine.icon) }" />{{ machine.name }}</span>
+            <span class="block truncate text-base font-semibold"><i class="mr-1 inline-block size-1.5 rounded-full align-middle" :style="{ background: computerColor(machine.id) }" />{{ machine.name }}</span>
             <span class="text-muted">{{ online ? workspace.primaryMachineId === machine.id ? 'Primary' : 'Online' : 'Offline' }}</span>
           </span>
         </span>

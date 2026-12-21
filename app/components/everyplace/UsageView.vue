@@ -6,7 +6,6 @@ import { formatShare, formatTokens, formatUsd, mergeUsage, mergeUsageByMachine, 
 import type { ModelPrice, ModelTotals, TokenTotals, UsageProvider } from "../../../shared/usage-cost"
 import { machineIds, summarize, usageRanges, utcDay } from "../../../shared/usage-view"
 import type { UsageRange, UsageRow } from "../../../shared/usage-view"
-import { computerColor } from "../../utils/computer"
 import type { WorkspaceDetail } from "../../../shared/workspace"
 import CopyPrompt from "./CopyPrompt.vue"
 import FleetJobs from "./FleetJobs.vue"
@@ -31,6 +30,7 @@ const rows = shallowRef<UsageRow[]>()
 const failed = ref(false)
 const loading = ref(false)
 const scope = useComputerScope()
+const computerColor = useComputerColor()
 const removedId = ref("")
 const machineId = computed(() => scope.value || removedId.value)
 function selectComputer(id: string) {
@@ -167,7 +167,7 @@ const slices = computed<Slice[]>(() => {
     return machines.value.map((c) => {
       const own = byMachine.get(c.id)
       return {
-        key: c.id, label: c.name, color: computerColor(c.icon), tokens: own?.totalTokens ?? 0, cost: own?.costUsd ?? 0, note: sessions(own?.sessions ?? 0),
+        key: c.id, label: c.name, color: computerColor(c.id), tokens: own?.totalTokens ?? 0, cost: own?.costUsd ?? 0, note: sessions(own?.sessions ?? 0),
         pressed: machineId.value === c.id, open: () => selectComputer(machineId.value === c.id ? "" : c.id),
       }
     }).sort((a, b) => b.tokens - a.tokens)

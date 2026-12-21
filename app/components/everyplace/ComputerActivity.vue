@@ -4,7 +4,6 @@ import type { ComputerLink } from "../../utils/link-sessions"
 import { shortDay, utcDay, windowDays, type UsageRange } from "../../../shared/usage-view"
 import type { Machine, WorkspaceDetail } from "../../../shared/workspace"
 import { agentName, sessionDay, sessionStates as states, sessionTitle as title, sessionTrack } from "../../utils/computer-sessions"
-import { computerColor } from "../../utils/computer"
 import ComputerLinkNote from "./ComputerLinkNote.vue"
 import ComputerCapacity from "./ComputerCapacity.vue"
 import ComputerDevice from "./ComputerDevice.vue"
@@ -23,6 +22,7 @@ const props = defineProps<{
 const emit = defineEmits<{ sessions: []; machine: [id: string]; capacity: [] }>()
 const toast = useToast()
 const now = useClock(15_000)
+const computerColor = useComputerColor()
 const machines = computed(() => new Map(props.workspace.machines.map(m => [m.id, m])))
 const rows = computed(() => props.sessions.filter(s => props.machine ? s.machineId === props.machine.id : machines.value.has(s.machineId)))
 const active = computed(() => rows.value.filter(s => s.status === "running" || s.status === "waiting")
@@ -149,7 +149,7 @@ async function reply(row: ComputerSession, answer: string) {
               <h2 class="mb-2">Sessions by computer</h2>
               <button v-for="m in shares" :key="m.machine.id" type="button" class="flex w-full items-center gap-3 py-1 text-xs hover:underline" @click="emit('machine', m.machine.id)">
                 <span class="w-1/3 truncate text-left">{{ m.machine.name }}</span>
-                <span class="h-2 flex-1 overflow-hidden rounded-full bg-muted"><span class="block h-full" :style="{ width: m.percent + '%', background: computerColor(m.machine.icon) }" /></span>
+                <span class="h-2 flex-1 overflow-hidden rounded-full bg-muted"><span class="block h-full" :style="{ width: m.percent + '%', background: computerColor(m.machine.id) }" /></span>
                 <span class="w-8 text-right tabular-nums">{{ m.count }}</span>
               </button>
             </div>

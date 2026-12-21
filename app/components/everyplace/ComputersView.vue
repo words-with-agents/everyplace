@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { useTimeAgo } from "@vueuse/core"
 import type { TailscalePeer, WorkspaceDetail } from "../Workspace.vue"
-import { computerColor, initialComputerId, online, syncStatus } from "../../utils/computer"
+import { initialComputerId, online, syncStatus } from "../../utils/computer"
 import ComputerActions from "./ComputerActions.vue"
 import ComputerActivity from "./ComputerActivity.vue"
 import ComputerDevice from "./ComputerDevice.vue"
@@ -21,6 +21,7 @@ const props = defineProps<{ workspace: WorkspaceDetail; refresh: () => Promise<v
 defineEmits<{ home: [] }>()
 const linkedSelection = computed(() => initialComputerId(props.workspace, props.linkedMachineId))
 const scope = useComputerScope()
+const computerColor = useComputerColor()
 const selected = ref<string | null>(scope.value || null)
 watch(scope, id => { if (id !== (selected.value ?? "")) select(id || null) })
 const machine = computed(() => props.workspace.machines.find(m => m.id === selected.value) ?? null)
@@ -151,7 +152,7 @@ const list = computed(() => ({ workspace: props.workspace, sessions: sessions.va
           </button>
           <div v-if="!machine && tab !== 'overview' && workspace.machines.length > 1" role="group" aria-label="Filter by computer" class="mb-5 flex flex-wrap gap-1.5">
             <button v-for="m in workspace.machines" :key="m.id" type="button" :aria-pressed="filter.has(m.id)" class="flex min-h-8 max-w-full items-center gap-1.5 rounded-full border border-default px-2.5 text-xs hover:bg-muted aria-pressed:bg-elevated pointer-coarse:min-h-11" :class="filter.size > 0 && !filter.has(m.id) && 'text-muted'" @click="toggle(m.id)">
-              <span class="size-1.5 shrink-0 rounded-full" :style="{ background: computerColor(m.icon) }" /><span class="truncate">{{ m.name }}</span>
+              <span class="size-1.5 shrink-0 rounded-full" :style="{ background: computerColor(m.id) }" /><span class="truncate">{{ m.name }}</span>
             </button>
           </div>
           <p v-if="linkedMachineId !== undefined && !linkedSelection" role="status" class="mb-4 text-sm text-muted">The linked computer is unavailable.</p>
