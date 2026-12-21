@@ -947,14 +947,14 @@ function cuaTargets(workspaceId: string) {
   return and(eq(everyplaceMachines.workspaceId, workspaceId), eq(everyplaceMachines.skillsOnly, false), isNotNull(everyplaceMachines.cua))
 }
 
-// Only the enable bit rides on sync. Resolve destinations again before each desktop action.
+// Only the enable bit rides on sync. Read current preferences when the agent lists computers.
 export async function cuaMachines(db: Db, machine: DeviceMachine) {
   if (machine.skillsOnly) return []
   const rows = await db.select({
     id: everyplaceMachines.id, name: everyplaceMachines.name, lastSeen: everyplaceMachines.lastSeen, settings: everyplaceMachines.cua,
   }).from(everyplaceMachines).where(cuaTargets(machine.workspaceId)).orderBy(asc(everyplaceMachines.id))
   return rows.map(({ id, name, lastSeen, settings }) => ({
-    id, name, online: Date.now() - lastSeen < 120_000, ...settings,
+    id, name, online: Date.now() - lastSeen < 120_000, cua: settings,
   }))
 }
 

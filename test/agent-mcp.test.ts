@@ -9,7 +9,7 @@ import { saveUsage, setAgentUsageAccess } from "../server/utils/usage.ts"
 import { saveWorkflows } from "../server/utils/workflows.ts"
 import { saveLimitations, workspaceLimitations } from "../server/utils/limitations.ts"
 import { agentMcp, type BuiltInSkill } from "../server/utils/agent-mcp.ts"
-import { getWorkspace, listWorkspaces, createWorkspace, deviceSync, machineFromToken, saveItem, setPrimary } from "../server/utils/everyplace.ts"
+import { getWorkspace, listWorkspaces, createWorkspace, deviceSync, machineFromToken, saveItem, setPrimary, updateMachine } from "../server/utils/everyplace.ts"
 import { skillLibrary, skillLog } from "../server/utils/skill-library.ts"
 import { testDb, testKeys, pairComputer } from "./helpers.ts"
 
@@ -308,6 +308,8 @@ test("list_computers shows each computer's setup only to agents with access", as
   }
   const current = await pair("current", true)
   const older = await pair("older")
+  const cua = { preference: "available", instructions: "Use the work profile" } as const
+  await updateMachine(db, "owner", id, older.id, { cua })
   const setup = { skills: { claude: { everyplace: 4, elsewhere: 0 } }, routing: { claude: "teleproxy" as const, codex: "remote-proxy" as const } }
   await deviceSync(db, current, { applied: 0, since: 0, setup })
   await deviceSync(db, older, { applied: 0, since: 0 })
@@ -321,8 +323,10 @@ test("list_computers shows each computer's setup only to agents with access", as
   const computers = JSON.parse(implicit.content[0].text)
   assert.deepEqual(computers.map(({ lastSeen, ...rest }: { lastSeen: string }) => (assert.ok(Date.parse(lastSeen)), rest)), [
     { id: current.id, name: "current", skillsOnly: true, setup, online: true, primary: true },
-    { id: older.id, name: "older", skillsOnly: false, setup: null, online: true, primary: false },
+    { id: older.id, name: "older", skillsOnly: false, setup: null, online: true, primary: false, cua },
   ])
+  await updateMachine(db, "owner", id, older.id, { cua: null })
+  assert.ok(!("cua" in JSON.parse((await call()).content[0].text)[1]))
 })
 
 test("list_history shows a profile's changes only to agents with access, with the agent as actor", async () => {

@@ -681,8 +681,9 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
   // Grants from a file can gain a write without a restart, so such a gateway always offers write.
   const writable = writes.size > 0 || grantsFrom !== undefined
   const offered = gatewayTools(writable)
-  const desktop = cua === undefined ? undefined : (await import("./computer.mjs")).computerSession(cua, childEnv)
-  if (desktop) offered.push(desktop.tool)
+  if (cua) offered.push(tool("list_computers", "Find computers for computer use",
+    "List computers enabled for computer use (CUA) in this profile. Respect a named target. Otherwise try online preferred computers before available ones. Follow the computer's instructions using existing skills or tools. Online means recent sync only. Verify access and permissions separately.",
+    { type: "object", properties: {}, additionalProperties: false }))
   if (manifest !== undefined) offered.push(skills(skillFiles))
   if (writable) {
     offered.push({
@@ -708,7 +709,6 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
   const onSignal = signal => {
     process.off("SIGINT", onSignal)
     process.off("SIGTERM", onSignal)
-    desktop?.close()
     session.close({ force: true }).finally(() => process.kill(process.pid, signal))
   }
   process.on("SIGINT", onSignal)
@@ -729,10 +729,15 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
         if (reply === undefined) return invalid
         return reply.startsWith("Requested.") ? { result: { content: [{ type: "text", text: reply }] } } : failure(reply)
       }
-      if (name === "cua" && args.action === "stop") return desktop.call(args)
       reloadGrants()
       if (grantsBroken) return grantsUnusable
-      if (name === "cua") return desktop.call(args)
+      if (name === "list_computers") {
+        try {
+          return json(await cua())
+        } catch {
+          return failure("Could not read computer preferences. Check the pairing and connection before choosing a computer.")
+        }
+      }
       const writing = name === "write"
       let calls
       if (name === "search") {
@@ -849,7 +854,6 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
   } finally {
     process.off("SIGINT", onSignal)
     process.off("SIGTERM", onSignal)
-    desktop?.close()
     await Promise.all([session.close(), ...retired])
   }
   return 0

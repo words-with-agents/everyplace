@@ -319,7 +319,7 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
       },
     }
   }
-  // One discovery marker per profile. No targets, actions or images are cached.
+  // One discovery marker per profile. The computer list is always read live.
   function saveCua(response) {
     const file = join(where.data, "cua-enabled")
     const enabled = response.cua && !response.skillsOnly ? pairingKey(config) : ""
@@ -810,9 +810,9 @@ export async function main(argv, { env = process.env, log = console.log, input =
       if (config && !checks.isSkillsOnly() && readFileSync(marker, "utf8") === files.pairingKey(config)) {
         cua = async () => {
           checks.checkPairing(config, true)
-          const targets = await post(config.server, "/api/device/cua", {}, config.token, "error", AbortSignal.timeout(8000))
+          const computers = await post(config.server, "/api/device/cua", {}, config.token, "error", AbortSignal.timeout(8000))
           checks.checkPairing(config, true)
-          return targets.map(machine => ({ ...machine, local: machine.id === config.machineId }))
+          return computers
         }
       }
     }

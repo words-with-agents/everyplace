@@ -222,7 +222,7 @@ export function agentMcp(db: Db, caller: McpToolCaller, productAdmins = "", buil
           handler: async ({ id }) => library.list(readWorkspace(id), "connections"),
         }),
         tool("list_computers", "List paired computers", {
-          description: "List paired computers: online state, last seen, primary flag, skillsOnly and setup. When skillsOnly is true the computer receives only skills from the profile. setup counts each agent's skills from Everyplace and from elsewhere, and says whether Claude Code and Codex use a local proxy, a remote proxy or the default endpoint. setup is null until the computer's CLI reports it.",
+          description: "List paired computers, online state, last seen, primary flag, skillsOnly and setup. For computer use (CUA), only consider computers with cua. Respect a named target, otherwise prefer online preferred computers over available ones. Follow their instructions with existing tools or skills. Online means recent sync, not permission or readiness. When skillsOnly is true the computer receives only skills from the profile. setup counts each agent's skills from Everyplace and from elsewhere, and says whether Claude Code and Codex use a local proxy, a remote proxy or the default endpoint. setup is null until the computer's CLI reports it.",
           annotations: read, input: readParamsInput,
           handler: async ({ id }) => library.computers(readWorkspace(id)),
         }),

@@ -118,14 +118,10 @@ In the workspace script `agent-settings.json`, add this top-level property along
 
 Enroll the intended Codex profile with `everyplace settings enable <profile>`. Run `everyplace settings check` to preview drift on an enrolled computer. Sync checks even when the workspace revision stays the same. It backs up changed files under `private/settings-backups`, disables Codex apps and removes those two helpers. A missing or disabled Everyplace entry, an unfamiliar server, or an unsupported policy needs review. Restart affected clients to reload the changes. This covers the enrolled Codex file. It cannot change tools a host injects at runtime.
 
-## Use a fleet Mac through Everyplace
+## Choose computers for computer use
 
-In Computers → Settings, set Computer use to Preferred or Available on each Mac you want agents to use. Enter a trusted SSH destination such as `owner@studio` and optional instructions for that Mac. Keep secrets out of the instructions. Full computers in the same profile receive the `cua` tool after sync and an agent restart. Skills-only computers are excluded. Use a release that supports computer use for both sync and the gateway.
+In Computers → Settings, set Computer use to Preferred or Available on any full computer. Leave it disabled to exclude the computer from selection. Add optional instructions, for example “For signed-in sites, use the remote-browser skill with the work profile. Open a separate tab and close it when done.” Keep secrets out of these instructions.
 
-Each Mac needs macOS 14 or newer, Swift from the Command Line Tools, and Screen Recording and Accessibility access for the launching process. Remote agents need noninteractive SSH access with a verified host key. The helper checks the active, unlocked user and the Everyplace pairing in the standard data or profile directory. It runs locally on the paired Mac and over SSH elsewhere.
+After sync and an agent restart, the local gateway offers `list_computers` on full computers when the profile has an enabled computer. The hosted `list_computers` includes the same preferences for agents with profile access. A named computer takes priority. Otherwise try online preferred computers first, then available ones.
 
-For web tasks, prefer browser automation. For desktop tasks, call `cua` with `{"action":"list"}` to check readiness and read instructions without displaying an approval dialog. Start with `{"action":"screenshot"}` to try ready preferred Macs first, then available Macs. To target a specific computer, pass its exact name, ID or SSH host in `machine`. An explicit choice or a declined request never falls back to another Mac.
-
-Approve only an expected request on the Mac. The agent can see the main display and act in any app. Screenshots may enter the client's conversation history. Keep private windows closed and never type credentials. Everyplace saves no screenshots or desktop action history.
-
-Click in returned image pixels with `{"action":"click","x":100,"y":50}`. Use `{"action":"scroll","lines":-3}` to scroll down, `{"action":"type","text":"hello"}` for short text or `{"action":"key","key":"enter"}`. Check the result with another screenshot. Call `{"action":"stop"}` when done or before switching Macs. Approval expires after five minutes. Disabling a Mac blocks the next action.
+Online means the computer synced recently. Verify the required tool, session and permissions before acting. Everyplace installs no driver and grants no desktop access.

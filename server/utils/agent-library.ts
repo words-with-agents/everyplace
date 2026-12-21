@@ -99,13 +99,13 @@ export function agentLibrary(db: Db, userId: string, client?: string, preloaded?
     },
     async computers(id: string) {
       const rows = await db.select({
-        id: machines.id, name: machines.name, skillsOnly: machines.skillsOnly, lastSeen: machines.lastSeen, setup: machines.setup, primaryMachineId: spaces.primaryMachineId,
+        id: machines.id, name: machines.name, cua: machines.cua, skillsOnly: machines.skillsOnly, lastSeen: machines.lastSeen, setup: machines.setup, primaryMachineId: spaces.primaryMachineId,
       }).from(machines).innerJoin(spaces, eq(spaces.id, machines.workspaceId))
         .where(inSpace(id)).orderBy(asc(machines.createdAt))
       const now = Date.now()
       // Same two-minute window as the Computers page.
-      return rows.map(({ primaryMachineId, lastSeen, ...machine }) => ({
-        ...machine, online: now - lastSeen < 120_000, lastSeen: new Date(lastSeen).toISOString(), primary: machine.id === primaryMachineId,
+      return rows.map(({ primaryMachineId, lastSeen, cua, ...machine }) => ({
+        ...machine, ...(cua && !machine.skillsOnly && { cua }), online: now - lastSeen < 120_000, lastSeen: new Date(lastSeen).toISOString(), primary: machine.id === primaryMachineId,
       }))
     },
     /** The settings script, the only script an agent reads. Other scripts can hold anything. */

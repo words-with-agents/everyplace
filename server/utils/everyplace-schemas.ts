@@ -68,7 +68,6 @@ export const AccountEdit = v.union([
 ])
 export const CuaSettings = v.strictObject({
   preference: v.picklist(["preferred", "available"]),
-  ssh: v.pipe(v.string(), v.maxLength(255), v.regex(/^[a-zA-Z0-9_][a-zA-Z0-9_.-]*@[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/)),
   instructions: v.pipe(v.string(), v.maxLength(1000)),
 })
 export const MachineBody = v.union([

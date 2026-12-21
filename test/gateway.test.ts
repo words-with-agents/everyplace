@@ -1687,103 +1687,32 @@ console.log(JSON.stringify({repository: process.argv[3], active: true}))
   assert.deepEqual(calls(), ["hosted", "hosted", "hello"])
 })
 
-const desktopAction = (action: string, args = {}) => request("cua", { action, ...args })
-function desktops(t: TestContext, revokeAfter = Infinity, updatedInstructions?: string) {
+test("list_computers reads current preferences only for the paired profile and never controls a desktop", async t => {
   const { home, env, run } = fixture(t)
+  const list = { method: "tools/list" }
+  const [normal] = await run([list])
+  assert.ok(!normal.result.tools.some((tool: { name: string }) => tool.name === "list_computers"))
   const config = { server: "https://example.test", token: "token", workspaceId: "ws_test", machineId: "mc_test" }
   mkdirSync(env.EVERYPLACE_HOME, { recursive: true })
   writeFileSync(join(env.EVERYPLACE_HOME, "config.json"), JSON.stringify(config))
   writeFileSync(join(env.EVERYPLACE_HOME, "cua-enabled"), pairingKey(config))
-  const mac = { id: "a", name: "Office Mac", ssh: "owner@office", preference: "available", online: true, instructions: "" }
-  const targets = [
-    mac, { ...mac, id: "e", name: "Busy", ssh: "owner@busy", preference: "preferred" },
-    { ...mac, id: "b", name: "Studio", ssh: "owner@studio", preference: "preferred", instructions: "Use Preview" },
-    { ...mac, id: "c", name: "Travel", ssh: "owner@travel", online: false }, { ...mac, id: "d", name: "Locked", ssh: "owner@locked" },
-  ]
+  const targets = [{ id: "a", name: "Laptop", online: true, cua: { preference: "preferred", instructions: "Use the remote-browser skill" } }]
+  let reads = 0
   t.mock.method(globalThis, "fetch", async (url: URL) => {
     assert.equal(url.pathname, "/api/device/cua")
-    const response = Response.json(revokeAfter-- > 0 ? targets : [])
-    if (updatedInstructions) targets[2]!.instructions = updatedInstructions
-    return response
+    return Response.json(reads++ === 0 ? targets : [])
   })
-  const log = join(home, "desktop")
-  writeFileSync(join(home, "ssh"), `#!${process.execPath}
-const assert = require("node:assert/strict")
-assert.ok(!process.argv.join(" ").includes("hello"))
-const host = process.argv.at(-2)
-require("node:readline").createInterface({input:process.stdin}).on("line", line => {
-  const {action, user} = JSON.parse(line)
-  if (!action) {
-    assert.equal(user, "owner")
-    return console.log(host === "owner@busy" ? "busy" : host === "owner@locked" ? "inactive" : "ready")
-  }
-  require("node:fs").appendFileSync(${JSON.stringify(log)}, host+" "+action+"\\n")
-  console.log(host === "owner@office" ? "denied" : action === "screenshot" ? "/9j/AA==" : "ok")
-})
-`, { mode: 0o700 })
-  return { home, env, run: (requests: object[]) => run(requests, ["--codex-home", home]), log }
-}
-
-test("cua discovers opted-in Macs, prefers ready desktops and pins approved sessions", async t => {
-  const list = { method: "tools/list" }
-  const [normal] = await fixture(t).run([list])
-  assert.ok(!normal.result.tools.some((tool: { name: string }) => tool.name === "cua"))
-  const { run, log } = desktops(t)
-  const action = desktopAction
-  const [tools, machines, first, bad, offline, screen, change, click, type, key, scroll, stop, after] = await run([
-    list, action("list"), action("type", { text: "hello" }), action("scroll", { lines: 31 }),
-    action("screenshot", { machine: "Travel" }), action("screenshot"), action("screenshot", { machine: "a" }),
-    action("click", { x: 45, y: 23 }), action("type", { text: "hello" }), action("key", { key: "enter" }),
-    action("scroll", { lines: -3 }), action("stop"), action("key", { key: "enter" }),
-  ])
-  assert.ok(tools.result.tools.some((tool: { name: string }) => tool.name === "cua"))
-  assert.deepEqual(JSON.parse(machines.result.content[0].text).map((m: { status: string }) => m.status), ["ready", "busy", "ready", "offline", "inactive"])
-  for (const reply of [first, bad, offline, change, after]) assert.equal(reply.result.isError, true)
-  assert.match(screen.result.content[0].text, /Use Preview/)
-  assert.deepEqual(screen.result.content[1], { type: "image", mimeType: "image/jpeg", data: "/9j/AA==" })
-  for (const reply of [click, type, key, scroll, stop]) assert.equal(reply.result.isError, false)
-  assert.equal(readFileSync(log, "utf8"), "owner@studio screenshot\nowner@studio click\nowner@studio type\nowner@studio key\nowner@studio scroll\n")
-})
-
-test("a declined desktop session cannot receive keyboard input or fall back", async t => {
-  const { run, log } = desktops(t)
-  const [screen, input] = await run([desktopAction("screenshot", { machine: "office" }), desktopAction("type", { text: "hello" })])
-  assert.match(screen.result.content[0].text, /declined/)
-  assert.match(input.result.content[0].text, /screenshot first/)
-  assert.equal(readFileSync(log, "utf8"), "owner@office screenshot\n")
-})
-
-test("screenshots follow updated instructions on the selected Mac", async t => {
-  const { run } = desktops(t, Infinity, "Use Finder")
-  const [first, second] = await run([desktopAction("screenshot"), desktopAction("screenshot")])
-  assert.equal(JSON.parse(first.result.content[0].text).instructions, "Use Preview")
-  assert.equal(JSON.parse(second.result.content[0].text).instructions, "Use Finder")
-})
-
-test("disabling a Mac stops input on an open connection", async t => {
-  const { run, log } = desktops(t, 1)
-  const [, input] = await run([desktopAction("screenshot"), desktopAction("key", { key: "tab" })])
-  assert.match(input.result.content[0].text, /no longer available/)
-  assert.equal(readFileSync(log, "utf8"), "owner@studio screenshot\n")
-})
-
-test("broken grants block desktop access but still allow stop", async t => {
-  const { home, env } = desktops(t)
-  const file = join(home, "grants.json")
-  writeFileSync(file, JSON.stringify({ version: 1, reads: [], prompts: [], writes: {} }), { mode: 0o600 })
-  const input = new PassThrough()
-  const output = new PassThrough()
-  const served = main(["gateway", "--codex-home", home, "--grants-from", file], { env, input, output })
-  const ask = (id: number, call: object) => new Promise<any>(resolve => {
-    output.once("data", chunk => resolve(JSON.parse(chunk)))
-    input.write(JSON.stringify({ jsonrpc: "2.0", id, ...call }) + "\n")
-  })
-  await ask(1, { method: "tools/list" })
-  writeFileSync(file, "{")
-  const screen = await ask(2, request("cua", { action: "screenshot" }))
-  const stop = await ask(3, request("cua", { action: "stop" }))
-  input.end()
-  assert.equal(await served, 0)
-  assert.match(screen.result.content[0].text, /grants file/)
-  assert.equal(stop.result.content[0].text, "Stopped.")
+  const [tools, first, disabled, bad, removed] = await run([
+    list, request("list_computers"), request("list_computers"), request("list_computers", { action: "click" }), request("cua", { action: "screenshot" }),
+  ], ["--codex-home", home])
+  assert.equal(tools.result.tools.find((tool: { name: string }) => tool.name === "list_computers").annotations.readOnlyHint, true)
+  assert.ok(!tools.result.tools.some((tool: { name: string }) => tool.name === "cua"))
+  assert.deepEqual(JSON.parse(first.result.content[0].text), targets)
+  assert.deepEqual(JSON.parse(disabled.result.content[0].text), [])
+  assert.equal(bad.error.code, -32602)
+  assert.equal(removed.error.code, -32602)
+  assert.equal(reads, 2)
+  writeFileSync(join(env.EVERYPLACE_HOME, "config.json"), JSON.stringify({ ...config, machineId: "another" }))
+  const [changed] = await run([list])
+  assert.ok(!changed.result.tools.some((tool: { name: string }) => tool.name === "list_computers"))
 })
