@@ -3,9 +3,11 @@ import { test } from "node:test"
 import { McpFetchError } from "is-mcp-ok"
 import { parse } from "valibot"
 import { catalogFeed } from "../shared/plugin-catalog.ts"
-import { plugins, publicCatalog } from "../packages/ai-plugins/src/index.ts"
+import { openaiPluginId, plugins, pluginSetup, publicCatalog } from "../packages/ai-plugins/src/index.ts"
+import providers from "../scripts/plugin-catalog-docs.json" with { type: "json" }
+import { documentedServer, publishedServer } from "../scripts/docs-plugin-catalog.mjs"
 import { publicAddress, publicUrl } from "../scripts/public-plugin-catalog.mjs"
-import { checkMcp, inspectCatalog, installId, listings, marketplace, openai, openaiListings, read, registryListing, selectListings, servers } from "../scripts/plugin-catalog.mjs"
+import { checkMcp, inspectCatalog, installId, listings, marketplace, openai, openaiListings, read, registryListing, researchBatch, selectListings, servers } from "../scripts/plugin-catalog.mjs"
 
 const remote = {
   slug: "dropbox-connector", title: "Dropbox", rank: 1, verifiedTier: "partner", type: "remote",
@@ -265,15 +267,75 @@ test("registry evidence requires a unique active publisher and the exact reviewe
   assert.equal(registryListing([entry], "https://mcp.notion.com/other"), undefined)
 })
 
+test("reviewed documentation pins one installation, publisher and public URL or workspace template", async () => {
+  for (const [id, { pluginId, publisher, page, endpoint, template }] of Object.entries(providers)) {
+    assert.match(id, /^[a-z0-9-]{1,80}$/)
+    assert.match(pluginId, openaiPluginId)
+    assert.equal(publicUrl("https://" + publisher)?.hostname, publisher)
+    assert.ok(publicUrl(page))
+    assert.notEqual(Boolean(endpoint), Boolean(template))
+    if (endpoint) {
+      assert.equal(publicUrl(endpoint)?.href, endpoint)
+      assert.doesNotMatch(endpoint, /[?%{}]|sandbox/i)
+    } else assert.match(template, /^https:\/\/(?:YOUR_|<|\{)/)
+  }
+  const { pluginId, publisher, endpoint } = providers.webex
+  const read = async () => "[" + endpoint + "](" + endpoint + ")"
+  assert.deepEqual(await documentedServer("webex", pluginId, publisher, read), { mcp: endpoint })
+  await assert.rejects(documentedServer("webex", pluginId, "other.example", read), /changed/)
+  await assert.rejects(documentedServer("webex", "other", publisher, read), /changed/)
+  for (const text of ["", endpoint + "?token=secret", endpoint + "/private", "https://example.org/" + endpoint]) {
+    await assert.rejects(documentedServer("webex", pluginId, publisher, async () => text), /changed/)
+  }
+  const snow = providers.snowflake
+  const html = snow.template.replace("<", "&lt;").replace(">", "&gt;")
+  assert.deepEqual(await documentedServer("snowflake", snow.pluginId, snow.publisher, async () => html), { step: "Account URL required" })
+})
+
+function card(endpoint) {
+  return JSON.stringify({ transport: { type: "streamable-http", endpoint } })
+}
+
+test("automatic discovery requires one public first-party declaration", async () => {
+  const origin = "https://www.example.org"
+  const mcp = "https://mcp.example.org/mcp"
+  assert.deepEqual(await publishedServer(origin, async () => card(mcp)), { mcp })
+  for (const url of ["https://example.org.other.com/mcp", "https://notexample.org/mcp", mcp + "?key=x", mcp + "/{tenant}", [mcp]]) {
+    assert.equal(await publishedServer(origin, async () => card(url)), undefined)
+  }
+  const fromIndex = text => publishedServer(origin, async url => url === origin + "/llms.txt" ? text : "")
+  assert.deepEqual(await fromIndex("MCP server: " + mcp), { mcp })
+  assert.equal(await fromIndex("See " + mcp), undefined)
+  assert.equal(await fromIndex("MCP server: " + mcp + " or " + origin + "/mcp"), undefined)
+})
+
+test("weekly research rotates unresolved slugs and skips matched installs across all sources", () => {
+  const openai = Array.from({ length: 29 }, (_, i) => ({ id: "app-" + i, name: "Untrusted $() " + i, pluginId: pluginId(i) }))
+  const feed = {
+    listings: [{ ...openai[0], slug: "app-0-connector", tier: "partner" }],
+    openai, unavailable: [],
+    checks: [
+      { id: "app-0-connector", source: "Claude" },
+      { id: "app-1", source: "MCP Registry" },
+      { id: "app-2", source: "Provider docs", step: "Account URL required" },
+    ],
+  }
+  const batch = week => researchBatch(feed, week * 7 * 86400000)
+  assert.deepEqual([0, 1, 2].map(week => batch(week).length), [12, 12, 2])
+  assert.deepEqual([0, 1, 2].flatMap(batch), openai.slice(3).map(item => item.id).sort())
+  assert.deepEqual(batch(3), batch(0))
+  assert.deepEqual(researchBatch({ ...feed, openai: openai.slice(0, 3) }), [])
+})
+
 test("probe verified connectors and unique OpenAI publisher matches without exposing URLs or mixing identities", async () => {
   const items = [...listings(page).items, ...["atlas", "copy", "offline"].map(slug => ({
     ...remote, slug, title: slug + " Maps", serverUrl: "https://maps.example/" + (slug === "offline" ? "offline" : "mcp"),
   }))]
-  const extra = ["atlas", "shared", "other", "ambiguous", "mismatch"]
+  const extra = ["atlas", "shared", "other", "ambiguous", "mismatch", "webex", "dbt", "card", "bare"]
   const all = [...slugs, ...extra]
   const calls = []
   const failures = []
-  const refresh = previous => inspectCatalog((id, source, result, failed) => {
+  const refresh = (previous, missingWebsite = false) => inspectCatalog((id, source, result, failed) => {
     if (failed && id === "directory") failures.push(source)
   }, {
     previous: previous ?? {
@@ -294,17 +356,29 @@ test("probe verified connectors and unique OpenAI publisher matches without expo
         if (previous && id === "other") throw new Error("timeout")
         const i = all.indexOf(id)
         const name = featured[i]?.layout.appName ?? id + " Finance"
-        const domain = id === "other" ? "shared" : id
-        return "<title>" + name + " for ChatGPT | OpenAI</title><h1>" + name + '</h1><p>Money</p><a href="https://www.' + domain + '.com/" aria-label="Website (opens in a new window)">' + install(pluginId(i))
+        if (missingWebsite && id === "other") {
+          return "<title>" + name + " for ChatGPT | OpenAI</title><h1>" + name + '</h1><p>Money</p><a aria-label="Website (opens in a new window)" href="https://www.card.com/">' + install(pluginId(i))
+        }
+        const domain = providers[id]?.publisher ?? (id === "other" ? "shared" : id) + ".com"
+        return "<title>" + name + " for ChatGPT | OpenAI</title><h1>" + name + '</h1><p>Money</p><a href="https://www.' + domain + '/" aria-label="Website (opens in a new window)">' + install(providers[id]?.pluginId ?? pluginId(i))
       }
       if (url.includes("search=com.")) {
         const domain = new URL(url).searchParams.get("search").split(".")[1].slice(0, -1)
+        if (["card", "bare"].includes(domain)) return JSON.stringify({ servers: [] })
         const server = { name: "com." + domain + "/mcp", remotes: [{ type: "streamable-http", url: "https://mcp." + (domain === "mismatch" ? "wrong" : domain) + ".com/mcp" }] }
         return JSON.stringify({ servers: Array(domain === "ambiguous" ? 2 : 1).fill({ ...entry, server }) })
       }
       return ""
     },
+    async documentation(url) {
+      if (url === providers.webex.page) return providers.webex.endpoint
+      if (url === providers.dbt.page) return providers.dbt.template
+      if (url === "https://www.card.com/.well-known/mcp.json") return card("https://mcp.card.com/mcp")
+      if (url === "https://www.bare.com/llms.txt") return "MCP server: https://mcp.bare.com/mcp"
+      return ""
+    },
     async probe({ id, mcp }) {
+      if (id === "openai:bare") return "HTTP response"
       if (!servers.has(id)) calls.push(mcp)
       if (id === "connector:offline") throw new Error("timeout")
       return "tools/list"
@@ -312,10 +386,15 @@ test("probe verified connectors and unique OpenAI publisher matches without expo
   })
   const feed = await refresh()
   assert.deepEqual(failures, ["MCP Registry"])
-  assert.deepEqual(calls.sort(), ["https://maps.example/mcp", "https://maps.example/offline", "https://mcp.atlas.com/mcp"])
-  assert.doesNotMatch(JSON.stringify(feed), /maps\.example|mcp\.atlas|publisher|endpoint/)
+  assert.deepEqual(calls.sort(), ["https://maps.example/mcp", "https://maps.example/offline", "https://mcp.atlas.com/mcp", "https://mcp.card.com/mcp", providers.webex.endpoint].sort())
+  assert.doesNotMatch(JSON.stringify(feed), /maps\.example|mcp\.atlas|webexapis|mcp\.card|YOUR_DBT|publisher|endpoint/)
   const catalog = publicCatalog([], feed)
   const app = name => catalog.find(item => item.name === name)
+  assert.equal(app("webex Finance").mcpCheck.source, "Provider docs")
+  assert.equal(app("dbt Finance").mcpCheck.step, "Account URL required")
+  assert.equal(app("card Finance").mcpCheck.step, "tools/list")
+  assert.equal(app("bare Finance").mcpCheck, undefined)
+  assert.doesNotMatch(JSON.stringify(pluginSetup([app("webex Finance").id], catalog)), /webexapis/)
   assert.equal(app("atlas Maps").mcpCheck.source, "Claude")
   assert.equal(app("copy Maps").mcpCheck.step, "tools/list")
   assert.equal(app("offline Maps").mcpCheck.step, undefined)
@@ -324,10 +403,17 @@ test("probe verified connectors and unique OpenAI publisher matches without expo
   assert.throws(() => parse(catalogFeed, { ...feed, checks: [...feed.checks, feed.checks.at(-1)] }))
 
   calls.length = 0
+  const missing = await refresh(undefined, true)
+  assert.ok(missing.openai.some(item => item.id === "other"))
+  assert.ok(!missing.checks.some(check => check.id === "card"))
+  assert.ok(missing.checks.some(check => check.id === "webex" && check.step === "tools/list"))
+
+  calls.length = 0
   const partial = await refresh(feed)
+  assert.ok(failures.includes("OpenAI"))
   assert.ok(partial.openai.some(item => item.id === "other"))
   assert.ok(!partial.checks.some(check => check.source === "MCP Registry" && check.id === "shared"))
-  assert.deepEqual(calls.sort(), ["https://maps.example/mcp", "https://maps.example/offline"])
+  assert.deepEqual(calls.sort(), ["https://maps.example/mcp", "https://maps.example/offline", providers.webex.endpoint])
 })
 
 test("an outage in Claude preserves only its old listings while the other public checks advance", async () => {

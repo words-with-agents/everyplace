@@ -13,7 +13,7 @@ const listing = {
 export const catalogCheck = v.object({
   id: v.pipe(v.string(), v.regex(/^[a-z0-9-]{1,90}$/)),
   step: v.optional(v.picklist(mcpSteps)),
-  source: v.optional(v.picklist(["Claude", "MCP Registry"])),
+  source: v.optional(v.picklist(["Claude", "MCP Registry", "Provider docs"])),
   registry: v.optional(v.pipe(v.string(), v.maxLength(150), v.regex(registryName))),
   github: v.optional(v.object({
     repo: v.pipe(v.string(), v.maxLength(150), v.regex(githubRepository)),

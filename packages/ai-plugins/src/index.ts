@@ -1,8 +1,8 @@
-export const mcpSteps = ["HTTP response", "OAuth discovery", "tools/list", "tools/call resolve-library-id", "tools/call search_docs_chunks"] as const
+export const mcpSteps = ["Account URL required", "HTTP response", "OAuth discovery", "tools/list", "tools/call resolve-library-id", "tools/call search_docs_chunks"] as const
 
 interface McpCheck {
   step?: typeof mcpSteps[number]
-  source?: "Claude" | "MCP Registry"
+  source?: "Claude" | "MCP Registry" | "Provider docs"
 }
 
 export interface Plugin {
@@ -143,7 +143,7 @@ export function publicCatalog(apps: readonly { id: string; name: string }[], upd
     const app = openai.get(id)
     const check = checks.get(":" + id)
       ?? (connector && checks.get("Claude:" + connector.slug))
-      ?? (app && checks.get("MCP Registry:" + app.id))
+      ?? (app && (checks.get("MCP Registry:" + app.id) ?? checks.get("Provider docs:" + app.id)))
     return {
       ...plugin,
       claude: connector?.slug,

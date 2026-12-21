@@ -1,6 +1,7 @@
 import { Readable } from "node:stream"
 import { discoverMcpAuthorization, fetchMcpSession, McpFetchError } from "is-mcp-ok"
 import { parse } from "valibot"
+import { documentedServer, publishedServer } from "./docs-plugin-catalog.mjs"
 import { publicRequest, publicUrl } from "./public-plugin-catalog.mjs"
 import { catalogCheck, catalogFeed } from "../shared/plugin-catalog.ts"
 import { getPlugin, githubRepository, openaiPluginId, plugins, pluginSetup, publicCatalog, registryName } from "../packages/ai-plugins/src/index.ts"
@@ -169,6 +170,7 @@ async function checkStore(provider, selected, prior, download, report) {
     description ??= plainText(heading?.[2])
     const pluginId = name && installId(page, name)
     if (!pluginId || !description) {
+      incomplete = true
       report(id, provider, "Title or install link unmatched", true)
       return
     }
@@ -180,7 +182,7 @@ async function checkStore(provider, selected, prior, download, report) {
     }
     report(id, provider, "Listing matched")
     const website = page.match(/<a href="(https:\/\/[^"]+)"[^>]*aria-label="Website /)?.[1]
-    const publisher = publicUrl(website)?.hostname.replace(/^www\./, "")
+    const publisher = publicUrl(website)?.origin
     return { id, name, description, pluginId, rank, publisher }
   }, { concurrency: 8 })
   const result = (await pages.toArray()).filter(Boolean)
@@ -365,42 +367,52 @@ async function publisherServer(domain, download) {
   }
 }
 
-async function publicChecks(feed, endpoints, publishers, { download, probe, report }) {
+async function openaiServer(key, chatgpt, { origin, domain, unique }, { documentation, download, report }) {
+  try {
+    const reviewed = await documentedServer(key, chatgpt, domain, documentation)
+    if (reviewed) return reviewed
+    if (!unique) return
+    const registered = await publisherServer(domain, download).catch(() => {
+      report(key, "MCP Registry", "Registry unavailable")
+    })
+    if (registered) return registered
+    const published = await publishedServer(origin, documentation)
+    if (published) return { ...published, automatic: true }
+  } catch {
+    report(key, "Provider docs", "Could not confirm documentation")
+  }
+}
+
+async function publicChecks(feed, endpoints, publishers, options) {
+  const { probe, report } = options
   const checks = []
-  const domains = [...publishers.values()]
   const probes = new Map()
   const catalog = publicCatalog([], feed)
   await Readable.from(catalog).forEach(async ({ id, storeId, claude, chatgpt }) => {
     if (servers.has(id)) return
-    const app = storeId ?? id
-    let mcp = endpoints.get(claude)
-    let registry
-    if (!mcp && chatgpt) {
-      const domain = publishers.get(app)
-      if (!domain || domains.indexOf(domain) !== domains.lastIndexOf(domain)) return
-      try {
-        const match = await publisherServer(domain, download)
-        if (!match) return
-        mcp = match.mcp
-        registry = match.registry
-      } catch {
-        report(app, "MCP Registry", "Registry unavailable")
-        return
-      }
+    const endpoint = endpoints.get(claude)
+    const key = endpoint ? claude : storeId ?? id
+    const publisher = publishers.get(key)
+    const match = endpoint ? { mcp: endpoint } : chatgpt && publisher && await openaiServer(key, chatgpt, publisher, options)
+    if (!match) return
+    const { mcp, registry } = match
+    const source = endpoint ? "Claude" : registry ? "MCP Registry" : "Provider docs"
+    let step = match.step
+    if (mcp) {
+      const url = publicUrl(mcp)
+      if (!url) return
+      const probeId = (endpoint ? "connector:" : "openai:") + key
+      if (!probes.has(url.href)) probes.set(url.href, probe({ id: probeId, mcp }).catch(() => undefined))
+      step = await probes.get(url.href)
+      if (match.automatic && (!step || step === "HTTP response")) return
     }
-    const url = publicUrl(mcp)
-    if (!url) return
-    const key = registry ? app : claude
-    if (!probes.has(url.href)) probes.set(url.href, probe({ id: (registry ? "openai:" : "connector:") + key, mcp }).catch(() => undefined))
-    const step = await probes.get(url.href)
-    const source = registry ? "MCP Registry" : "Claude"
     report(key, source === "Claude" ? "Claude MCP" : source, step ?? "Could not verify access")
     checks.push({ id: key, step, registry, source })
   }, { concurrency: 12 })
   return checks.sort((a, b) => a.id.localeCompare(b.id, "en") || a.source.localeCompare(b.source, "en"))
 }
 
-export async function inspectCatalog(report, { download = read, probe = checkMcp, previous } = {}) {
+export async function inspectCatalog(report, { download = read, documentation, probe = checkMcp, previous } = {}) {
   const updates = { version: 1, unavailable: [], checks: [] }
   // Keep discovery inputs in memory only. Never probe a URL from a saved feed.
   const endpoints = new Map()
@@ -420,9 +432,16 @@ export async function inspectCatalog(report, { download = read, probe = checkMcp
   try {
     const { result, incomplete } = await checkOpenAI(openaiPrior, download, report)
     updates.openai = parse(catalogFeed.entries.openai, result)
-    // An unavailable page could share any of the publishers we saw.
-    if (!incomplete) {
-      for (const item of result) if (item.publisher) publishers.set(item.id, item.publisher)
+    // A missing page can hide a shared domain. Exact installation matches
+    // on other pages are still safe to check against reviewed documentation.
+    if (incomplete) report("directory", "OpenAI", "Incomplete publisher list", true)
+    const sites = result.filter(item => item.publisher)
+    // An unparsed website can belong to any domain, even on a valid listing.
+    const knownPublishers = !incomplete && sites.length === result.length
+    const groups = Map.groupBy(sites, item => new URL(item.publisher).hostname.replace(/^www\./, ""))
+    for (const [domain, items] of groups) {
+      const unique = knownPublishers && items.length === 1
+      for (const item of items) publishers.set(item.id, { origin: item.publisher, domain, unique })
     }
   } catch {
     updates.openai = previous?.openai && [...openaiPrior.values()]
@@ -448,14 +467,14 @@ export async function inspectCatalog(report, { download = read, probe = checkMcp
     updates.checks.push(check)
   }
 
-  const discovered = await publicChecks(updates, endpoints, publishers, { download, probe, report })
+  const discovered = await publicChecks(updates, endpoints, publishers, { download, documentation, probe, report })
   updates.checks.push(...discovered)
-  for (const source of ["Claude", "MCP Registry"]) {
+  for (const source of ["Claude", "MCP Registry", "Provider docs"]) {
     const current = discovered.filter(check => check.source === source)
     const prior = previous?.checks?.filter(check => check.source === source && check.step).length ?? 0
     if (!current.length && !prior) continue
     const responses = current.filter(check => check.step).length
-    report("directory", source === "Claude" ? "Claude MCP" : source, responses + " of " + current.length + " responded (previously " + prior + ")", !responses || responses < prior / 2)
+    report("directory", source === "Claude" ? "Claude MCP" : source, responses + " of " + current.length + " confirmed (previously " + prior + ")", !responses || responses < prior / 2)
   }
 
   for (const [provider, link] of Object.entries(pluginSetup(["gmail"]).links)) {
@@ -474,4 +493,17 @@ export async function inspectCatalog(report, { download = read, probe = checkMcp
     report("notion", "ChatGPT", "Provider documentation unavailable", true)
   }
   return parse(catalogFeed, updates)
+}
+
+// Rotate through the unresolved store slugs. Keep all page text, names and
+// URLs out of the workflow output and the agent's instructions.
+export function researchBatch(feed, now = Date.now()) {
+  const resolved = new Set(publicCatalog([], feed)
+    .filter(app => app.mcpCheck)
+    .map(app => app.chatgpt))
+  const pending = (feed.openai ?? []).filter(app => !resolved.has(app.pluginId)).map(app => app.id).sort()
+  if (!pending.length) return []
+  const week = Math.floor(now / (7 * 86400000))
+  const start = week % Math.ceil(pending.length / 12) * 12
+  return pending.slice(start, start + 12)
 }
