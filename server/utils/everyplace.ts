@@ -1,7 +1,6 @@
 import { skillActions, type SkillWriter } from "./skill-authorship.ts"
 import { agentActor, OWNER, recordHistoryBatch, withHistory, type Actor } from "./history.ts"
 import { Buffer } from "node:buffer"
-import { recordLoad, type ComputerLoad } from "../../shared/computer-load.ts"
 import { deviceRules } from "../../shared/model-settings.ts"
 import { and, asc, eq, exists, gt, inArray, isNotNull, isNull, ne, sql, type SQL } from "drizzle-orm"
 import { alias, type SQLiteAsyncDatabase } from "drizzle-orm/sqlite-core"
@@ -70,7 +69,7 @@ export interface Machine {
   conflict: boolean
   diskFree: number | null
   memoryFree: number | null
-  load: ComputerLoad | null
+  load: typeof everyplaceMachines.$inferSelect.load
   setup: typeof everyplaceMachines.$inferSelect.setup
   cua?: typeof everyplaceMachines.$inferSelect.cua
   accountSelection: typeof everyplaceMachines.$inferSelect.accountSelection
@@ -882,7 +881,6 @@ const deviceMachineColumns = {
   discoveryId: everyplaceMachines.discoveryId,
   doctor: everyplaceMachines.doctor,
   accountSelection: everyplaceMachines.accountSelection,
-  load: everyplaceMachines.load,
 }
 export type DeviceMachine = Pick<typeof everyplaceMachines.$inferSelect, keyof typeof deviceMachineColumns>
 
@@ -1058,7 +1056,7 @@ async function readDeviceSync(db: Db, machine: DeviceMachine, report: DeviceRepo
       conflict: report.conflict,
       diskFree: report.diskFree ?? null,
       memoryFree: report.memoryFree ?? null,
-      load: recordLoad(machine.load, report.cpuLoad ?? null, report.memoryFree ?? null, now),
+      load: report.load ?? null,
       jobs: JSON.stringify(report.jobs ?? []),
       // A poll without them means nothing changed since the last report.
       ...(report.modelReport && { modelReport: report.modelReport }),

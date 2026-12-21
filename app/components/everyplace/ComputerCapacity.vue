@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { formatTimeAgo } from "@vueuse/core"
-import { dayPeak } from "../../../shared/computer-load"
 import type { ComputerSession } from "../../../shared/computer-activity"
 import type { Machine } from "../Workspace.vue"
 import { bytes, online } from "../../utils/computer"
@@ -27,7 +26,7 @@ const rows = computed(() => props.machines.map(machine => ({
   online: online(machine, now.value),
   running: runningByMachine.value.get(machine.id) ?? null,
   pressure: machine.setup?.memoryPressure,
-  peak: dayPeak(machine.load, now.value.getTime()),
+  peak: machine.load,
 })).sort((a, b) => (b.machine[sort.value] ?? -1) - (a.machine[sort.value] ?? -1)))
 const best = computed(() => rows.value.find(r => r.online && r.machine[sort.value])?.machine.id)
 const top = (id: string, key: keyof typeof metrics) => sort.value === key && best.value === id
@@ -45,8 +44,8 @@ const top = (id: string, key: keyof typeof metrics) => sort.value === key && bes
   <div v-if="chart" class="grid grid-cols-2 gap-3 @2xl:grid-cols-4">
     <button v-for="{ machine, running, peak } in rows" :key="machine.id" type="button" class="flex min-w-0 flex-col items-center gap-2 rounded-xl border border-default p-3 text-xs tabular-nums hover:bg-muted" @click="$emit('machine', machine.id)">
       <span class="flex gap-3">
-        <ComputerGauge name="CPU" :cpu="machine.load?.cpu ?? null" :cores="machine.setup?.cores" :peak="peak.cpu" />
-        <ComputerGauge name="Memory" :free="machine.memoryFree" :total="machine.setup?.memoryTotal" :peak="peak.memoryFree" />
+        <ComputerGauge name="CPU" :cpu="machine.load?.cpu ?? null" :cores="machine.setup?.cores" :peak="peak?.cpuPeak" />
+        <ComputerGauge name="Memory" :free="machine.memoryFree" :total="machine.setup?.memoryTotal" :peak="peak?.memoryFreeLow" />
       </span>
       <span class="flex max-w-full items-center gap-2 text-sm font-medium"><ComputerDevice :icon="machine.icon" class="w-9 shrink-0" /><span class="truncate">{{ machine.name }}</span></span>
       <span class="text-muted">{{ bytes(machine.memoryFree) }} free · {{ running ?? '–' }} running</span>
@@ -75,13 +74,13 @@ const top = (id: string, key: keyof typeof metrics) => sort.value === key && bes
         </span>
         <span>
           {{ machine.load?.cpu == null ? "–" : `${machine.load.cpu}%` }}
-          <small class="note"><span v-if="machine.setup?.cores" class="cores">{{ machine.setup.cores }} cores</span><span v-if="peak.cpu != null">peak {{ peak.cpu }}%</span></small>
+          <small class="note"><span v-if="machine.setup?.cores" class="cores">{{ machine.setup.cores }} cores</span><span v-if="peak?.cpuPeak != null">peak {{ peak.cpuPeak }}%</span></small>
         </span>
         <span>{{ running ?? "–" }}</span>
         <span :class="top(machine.id, 'memoryFree') && 'font-medium text-highlighted'">
           {{ bytes(machine.memoryFree) }}<span v-if="top(machine.id, 'memoryFree')" class="sr-only">, the most among online computers</span>
           <small v-if="pressure && pressure !== 'normal'" class="note text-warning!">{{ pressures[pressure] }}<span class="sr-only"> memory pressure</span></small>
-          <small v-else-if="peak.memoryFree != null" class="note">low {{ bytes(peak.memoryFree) }}</small>
+          <small v-else-if="peak?.memoryFreeLow != null" class="note">low {{ bytes(peak.memoryFreeLow) }}</small>
         </span>
         <span :class="top(machine.id, 'diskFree') && 'font-medium text-highlighted'">
           {{ bytes(machine.diskFree) }}<span v-if="top(machine.id, 'diskFree')" class="sr-only">, the most among online computers</span>

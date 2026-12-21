@@ -1,6 +1,5 @@
 import type { Action } from "whoacted"
 import type { ModelRule, ModelStatus } from "../../../shared/model-settings.ts"
-import type { ComputerLoad } from "../../../shared/computer-load.ts"
 import type { ComputerIcon } from "../../../shared/computer-activity.ts"
 import type { AccountSelection } from "../../../shared/account-selection.ts"
 import type { ClaudeFallback, ProxyAccount, ProxyEndpoint } from "../../../shared/teleproxy.ts"
@@ -97,8 +96,8 @@ export const everyplaceMachines = sqliteTable(
     conflict: integer("conflict", { mode: "boolean" }).notNull().default(false),
     diskFree: integer("disk_free"),
     memoryFree: integer("memory_free"),
-    /** CPU use and the peak of each of the last 24 hours. */
-    load: text("load", { mode: "json" }).$type<ComputerLoad>(),
+    /** One reading per computer, overwritten on each sync. The computer keeps the hours behind the peaks of its last day. */
+    load: text("load", { mode: "json" }).$type<{ cpu: number | null; cpuPeak: number | null; memoryFreeLow: number | null }>(),
     doctor: text("doctor", { mode: "json" }).$type<{
       id: string
       requestedAt: number

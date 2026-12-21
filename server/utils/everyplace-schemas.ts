@@ -94,6 +94,7 @@ export const DeviceApproveBody = v.strictObject({
 })
 
 const Bytes = v.nullable(v.pipe(v.number(), v.integer(), v.minValue(0)))
+const Percent = v.nullable(v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(100)))
 export const SkillTargetBody = v.strictObject({
   itemId: Id("it_"),
   agent: v.picklist(agentIds),
@@ -219,7 +220,7 @@ export const SyncBody = v.object({
     changed: v.nullable(v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(1_000_000))),
   })),
   diskFree: v.optional(Bytes),
-  cpuLoad: v.optional(v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(100))),
+  load: v.optional(v.object({ cpu: Percent, cpuPeak: Percent, memoryFreeLow: Bytes })),
   memoryFree: v.optional(Bytes),
   memoryPressure: v.optional(v.picklist(["normal", "warning", "critical"])),
   jobs: v.optional(v.pipe(v.array(v.pipe(v.string(), v.maxLength(120))), v.maxLength(50))),

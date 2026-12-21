@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { dayPeak } from "../../../shared/computer-load"
 import { diagnoseMachines } from "../../../shared/doctor"
 import type { WorkspaceDetail } from "../../../shared/workspace"
 import type { ComputerSession } from "../../../shared/computer-activity"
@@ -15,7 +14,7 @@ const computerColor = useComputerColor()
 const rows = computed(() => props.workspace.machines.map(machine => {
   const findings = diagnoseMachines({ ...props.workspace, machines: [machine] }, now.value.getTime())
   return {
-    machine, finding: findings[0], peak: dayPeak(machine.load, now.value.getTime()), online: online(machine, now.value),
+    machine, finding: findings[0], peak: machine.load, online: online(machine, now.value),
     running: props.links.get(machine.id) === "live" ? props.sessions.filter(s => s.machineId === machine.id && s.status === "running").length : null,
   }
 }))
@@ -35,14 +34,14 @@ const rows = computed(() => props.workspace.machines.map(machine => {
             <span class="text-muted">{{ online ? workspace.primaryMachineId === machine.id ? 'Primary' : 'Online' : 'Offline' }}</span>
           </span>
         </span>
-        <ComputerGauge name="CPU" :cpu="machine.load?.cpu ?? null" :cores="machine.setup?.cores" :peak="peak.cpu" />
+        <ComputerGauge name="CPU" :cpu="machine.load?.cpu ?? null" :cores="machine.setup?.cores" :peak="peak?.cpuPeak" />
         <span class="flex flex-col gap-1">
           <span class="text-muted">Running</span>
           <strong class="flex h-16 items-center justify-center gap-1.5 text-xl font-semibold" :class="!running && 'text-muted'">
             <i v-if="running" class="size-2 rounded-full bg-success" />{{ running ?? '–' }}
           </strong>
         </span>
-        <ComputerGauge name="Memory" :free="machine.memoryFree" :total="machine.setup?.memoryTotal" :peak="peak.memoryFree" />
+        <ComputerGauge name="Memory" :free="machine.memoryFree" :total="machine.setup?.memoryTotal" :peak="peak?.memoryFreeLow" />
         <ComputerGauge name="Disk" :free="machine.diskFree" :total="machine.doctor?.result?.disk?.total" />
         <span class="row-start-1 col-start-4 text-right @2xl:row-auto @2xl:col-auto" :class="finding ? 'text-action' : 'text-muted'" :title="finding?.detail">
           {{ finding ? 'Needs you' : machine.doctor?.result ? 'Healthy' : 'Not checked' }}

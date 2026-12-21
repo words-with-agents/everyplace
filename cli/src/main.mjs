@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process"
 import { existsSync, lstatSync, mkdirSync, readFileSync, statfsSync, writeFileSync, renameSync, unlinkSync } from "node:fs"
-import { availableParallelism, cpus, freemem, homedir, hostname, totalmem } from "node:os"
+import { availableParallelism, freemem, homedir, hostname, totalmem } from "node:os"
 import { basename, join, resolve } from "node:path"
 import { createInterface } from "node:readline/promises"
 import { setTimeout as sleep } from "node:timers/promises"
@@ -258,24 +258,16 @@ async function diskCheck(home, env) {
   }
 }
 
-let lastCpu
-/** Average CPU use since the previous sync of this process, so a single `sync` reports none. */
-function cpuLoad() {
-  const next = cpus().reduce((sum, { times }) => ({ idle: sum.idle + times.idle, total: sum.total + Object.values(times).reduce((a, b) => a + b, 0) }), { idle: 0, total: 0 })
-  const total = next.total - (lastCpu?.total ?? next.total)
-  const idle = next.idle - (lastCpu?.idle ?? next.idle)
-  lastCpu = next
-  return total > 0 ? Math.min(100, Math.max(0, Math.round((1 - idle / total) * 100))) : undefined
-}
-
-async function machineState(home, jobs, env) {
+async function machineState(home, data, jobs, env) {
   let diskFree = null
   try {
     const stats = statfsSync(home)
     diskFree = stats.bavail * stats.bsize
   } catch {}
   const memoryPressure = process.platform === "darwin" ? await macMemoryPressure() : undefined
-  return { diskFree, cpuLoad: cpuLoad(), memoryFree: freemem(), memoryPressure, jobs: jobs ? await fleetJobs(env) : [] }
+  const memoryFree = freemem()
+  const { computerLoad } = await import("./load.mjs")
+  return { diskFree, memoryFree, load: computerLoad(data, memoryFree), memoryPressure, jobs: jobs ? await fleetJobs(env) : [] }
 }
 
 function watchFileStamp(file) {
@@ -311,7 +303,7 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
   if (watchCache && !cachedSkills && rootStamp?.settled) {
     watchCache.skills = { stamp: rootStamp.stamp, value: setup.skills, at: Date.now() }
   }
-  const state = { ...await machineState(home, jobs, env), modelSettings: true, ...(setup.claudeAccounts && { claudeFallback: true }), accountSelection: true, cua: true, setup, skillTargets: true, connectionTargets: true, skillFiles: true }
+  const state = { ...await machineState(home, where.data, jobs, env), modelSettings: true, ...(setup.claudeAccounts && { claudeFallback: true }), accountSelection: true, cua: true, setup, skillTargets: true, connectionTargets: true, skillFiles: true }
   // The agents' files go up when they change, and on the first poll of a run.
   const sentFile = join(where.data, "agent-files-sent")
   const changedAgentFiles = (first) => {

@@ -44,6 +44,7 @@ These hold for D1 and local SQLite alike. The profile's event history follows it
 | `pairings`, `session` | used or expired rows swept 100 at a time when a new one is created |
 | `teleproxy_reports`, `computer_jobs`, `connection_inventory` | one row per computer or profile |
 | `machines.cua`, local `cua-enabled` | one preference per computer until disabled or removed, one discovery marker per profile replaced on sync |
+| `machines.load`, local `load.json` | the latest reading and day peaks per computer, overwritten on sync; the hourly readings behind them stay on the computer for 24 hours |
 | `actions.db` | actions 90 days, recovery deaths and claims 7 days, closed threads 3 days |
 | `teleproxy.db` | 90 days of daily counters |
 | `teleproxy-history.sqlite` | hourly readings 90 days, daily summaries 2 years, reset and state events indefinitely, one baseline per retained account |
