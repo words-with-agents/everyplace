@@ -118,6 +118,7 @@ export default defineNuxtConfig({
     "/mcp": { headers: { "cache-control": "private, no-store" } },
     "/api/**": { headers: { "cache-control": "private, no-store" } },
     "/landing": { headers: { "cache-control": "public, max-age=300, stale-while-revalidate=3600", "x-frame-options": "DENY" } },
+    "/catalog": { headers: { "cache-control": "public, max-age=300, stale-while-revalidate=3600", "x-frame-options": "DENY" } },
     "/docs": { headers: { "cache-control": "public, max-age=300, stale-while-revalidate=3600", "x-frame-options": "DENY" } },
     "/privacy": { headers: { "cache-control": "public, max-age=300, stale-while-revalidate=3600", "x-frame-options": "DENY" } },
     "/terms": { headers: { "cache-control": "public, max-age=300, stale-while-revalidate=3600", "x-frame-options": "DENY" } },

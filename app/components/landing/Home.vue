@@ -164,7 +164,7 @@ useHead({
       </div>
       <nav>
         <b class="brand"><span class="everyplace-mark" />Everyplace</b>
-        <a href="/docs">Docs</a><a href="/privacy">Privacy policy</a><a href="/terms">Terms</a><a href="/dashboard">Dashboard ↗</a>
+        <a href="/catalog">Plugins</a><a href="/docs">Docs</a><a href="/privacy">Privacy policy</a><a href="/terms">Terms</a><a href="/dashboard">Dashboard ↗</a>
       </nav>
     </footer>
   </main>

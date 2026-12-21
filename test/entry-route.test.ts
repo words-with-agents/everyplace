@@ -58,7 +58,7 @@ test("the web chats guide links to the dashboard instead of the public homepage"
 })
 
 test("static public routes skip session checks while root and app routes still check", () => {
-  for (const page of ["docs", "privacy", "terms", "landing"]) {
+  for (const page of ["docs", "privacy", "terms", "landing", "catalog"]) {
     for (const suffix of ["", "/", "/?account=1"]) {
       const request = url("/" + page + suffix)
       assert.equal(staticPublicRoute(request), page)

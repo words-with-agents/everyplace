@@ -60,6 +60,7 @@ const preloadWorkspace = () => import("./components/Workspace.vue").catch(() => 
     <ClientOnly v-if="linkEmbed"><LinkEmbed /></ClientOnly>
     <ClientOnly v-else-if="dropConnect"><DropConnectView /></ClientOnly>
     <LazyLandingHome v-else-if="entry === 'landing'" />
+    <LazyEveryplacePluginCatalog v-else-if="entry === 'catalog'" />
     <LazyEveryplaceGuide v-else-if="entry === 'docs' || entry === 'privacy' || entry === 'terms'" :page="entry" />
     <LazyAccountAgentConsent v-else-if="user && path === '/oauth'" :email="user.email" />
     <LazyAccountDeviceApproval v-else-if="user && path === DEVICE_PATH" :email="user.email" />

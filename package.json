@@ -63,6 +63,7 @@
     "@vite-hub/ui": "0.15.0",
     "@vueuse/core": "^15.1.0",
     "@vueuse/nuxt": "^15.1.0",
+    "@everyplace/ai-plugins": "workspace:*",
     "@everyplace/ai-recovery": "workspace:*",
     "@everyplace/ai-usage": "workspace:*",
     "acorn": "8.19.0",

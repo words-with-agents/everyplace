@@ -1,11 +1,9 @@
-export const chats = {
-  Claude: { icon: "i-simple-icons-claude", url: "https://claude.ai/new" },
-  ChatGPT: { icon: "i-simple-icons-openai", url: "https://chatgpt.com/" },
-}
+import { chatUrls } from "@everyplace/ai-plugins"
+export { claudeConnector } from "@everyplace/ai-plugins"
 
-export function claudeConnector(name: string, url: string) {
-  const params = new URLSearchParams({ modal: "add-custom-connector", connectorName: name, connectorUrl: url })
-  return "https://claude.ai/customize/connectors?" + params
+export const chats = {
+  Claude: { icon: "i-simple-icons-claude", url: chatUrls.Claude },
+  ChatGPT: { icon: "i-simple-icons-openai", url: chatUrls.ChatGPT },
 }
 
 type Entry = { kind: string; name: string; body: string; version: number }
