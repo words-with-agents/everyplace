@@ -102,3 +102,29 @@ test("both stores share one bookmark and setup uses only the local prompt", () =
   assert.equal(pluginSetup(["box"], catalog)?.single?.name, "Box")
   assert.deepEqual(pluginSetup(["box", "dropbox"], catalog)?.sources, {})
 })
+
+test("directory matches determine identity confidence while placement only affects order", () => {
+  const catalog = publicCatalog([], {
+    version: 1, unavailable: ["linear"], notionInstall: false,
+    listings: [
+      { id: "linear", slug: "linear-connector", description: "Projects", rank: 600 },
+      { id: "gmail", slug: "gmail", description: "Mail", rank: 2 },
+    ],
+    openai: [
+      { id: "linear", pluginId: "plugins_" + "a".repeat(32), description: "Projects", rank: 1 },
+      { id: "box", name: "Box", pluginId: "Plugin_" + "b".repeat(32), description: "Files" },
+    ],
+    checks: [
+      { id: "github", step: "OAuth discovery", github: { repo: "github/github-mcp-server", stars: 10000, pushedAt: "2026-01-01T00:00:00Z" } },
+      { id: "notion", registry: "com.notion/mcp", github: { repo: "notion/mcp", stars: 50, pushedAt: "2026-01-01T00:00:00Z" } },
+    ],
+  })
+  assert.deepEqual(catalog.slice(0, 2).map(item => item.id), ["linear", "gmail"])
+  assert.equal(pluginSetup(["linear"], catalog)?.trust, "corroborated")
+  assert.equal(pluginSetup(["linear"], catalog)?.single?.mcp, undefined)
+  assert.equal(pluginSetup(["gmail"], catalog)?.trust, "listed")
+  assert.equal(pluginSetup(["box"], catalog)?.trust, "listed")
+  assert.equal(pluginSetup(["notion"], catalog)?.trust, "listed")
+  assert.equal(pluginSetup(["github"], catalog)?.trust, "catalog")
+  assert.equal(pluginSetup(["box", "notion"], catalog)?.trust, undefined)
+})

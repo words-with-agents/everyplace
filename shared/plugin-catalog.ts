@@ -5,6 +5,7 @@ const id = v.pipe(v.string(), v.regex(/^[a-z0-9-]{1,80}$/))
 
 const listing = {
   id,
+  rank: v.optional(v.pipe(v.number(), v.integer(), v.minValue(1))),
   name: v.optional(v.pipe(v.string(), v.regex(/^[A-Za-z][A-Za-z0-9]{1,39}$/))),
   description: v.pipe(v.string(), v.minLength(1), v.maxLength(240)),
 }
@@ -26,11 +27,11 @@ export const catalogFeed = v.object({
     ...listing,
     slug: v.pipe(v.string(), v.regex(/^[a-z0-9-]{1,90}$/)),
     tier: v.optional(v.picklist(["partner", "anthropic"])),
-  })), v.minLength(1), v.maxLength(100)),
+  })), v.minLength(1), v.maxLength(2000)),
   openai: v.optional(v.pipe(v.array(v.object({
     ...listing,
     pluginId: v.pipe(v.string(), v.regex(openaiPluginId)),
-  })), v.maxLength(100), v.check(items => new Set(items.map(item => item.pluginId)).size === items.length
+  })), v.maxLength(2000), v.check(items => new Set(items.map(item => item.pluginId)).size === items.length
     && new Set(items.map(item => item.id)).size === items.length))),
   checks: v.optional(v.pipe(v.array(catalogCheck), v.maxLength(100))),
   unavailable: v.pipe(v.array(id), v.maxLength(100)),

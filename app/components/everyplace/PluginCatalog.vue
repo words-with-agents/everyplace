@@ -25,6 +25,7 @@ const matching = computed(() => {
   return (savedOnly.value ? saved.value : catalog.value).filter(plugin =>
     (plugin.name + " " + plugin.description).toLowerCase().includes(term))
 })
+const trustLabels = { corroborated: "Multiple directories", listed: "One directory", catalog: "Catalog only" }
 const setupIds = ref<string[]>()
 const setup = computed(() => setupIds.value && pluginSetup(setupIds.value, catalog.value))
 
@@ -79,7 +80,8 @@ function toggle(id: string) {
           </a>
           <UiCopyButton variant="ghost" label="Copy prompt" :value="setup.prompt" />
         </div>
-        <div v-if="Object.keys(setup.sources).length" class="mt-2 flex flex-wrap gap-x-4">
+        <div v-if="setup.trust" class="mt-2 flex flex-wrap items-center gap-x-4">
+          <span class="text-sm text-muted">{{ trustLabels[setup.trust] }}</span>
           <a v-for="(href, name) in setup.sources" :key="name" :href="href" target="_blank" rel="noreferrer" class="inline-flex min-h-11 items-center text-sm underline">{{ name }} ↗</a>
         </div>
         <p v-if="setup.single?.mcp" class="mt-2 text-sm text-muted">MCP <code class="select-all break-all text-xs">{{ setup.single.mcp }}</code></p>

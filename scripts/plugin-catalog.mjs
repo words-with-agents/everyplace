@@ -1,3 +1,4 @@
+import { Readable } from "node:stream"
 import { discoverMcpAuthorization, fetchMcpSession, McpFetchError } from "is-mcp-ok"
 import { parse } from "valibot"
 import { catalogCheck, catalogFeed } from "../shared/plugin-catalog.ts"
@@ -67,37 +68,57 @@ export function selectListings(items, apps, local) {
     const id = item.slug.replace(/-connector$/, "")
     const match = identify(id, item.title)
     if (!match) continue
-    if (!getPlugin(id) && !(Number.isInteger(item.rank) && item.rank >= 1 && item.rank <= 25)) continue
     if (servers.has(id) && new URL(servers.get(id)).href !== new URL(item.serverUrl).href) continue
     // Conflicting store entries cannot establish a unique destination.
-    matches.set(id, matches.has(id) ? null : { ...match, slug: item.slug, tier: item.verifiedTier, title: item.title, description: item.oneLiner })
+    const rank = Number.isSafeInteger(item.rank) && item.rank > 0 ? item.rank : undefined
+    matches.set(id, matches.has(id) ? null : { ...match, slug: item.slug, tier: item.verifiedTier, title: item.title, description: item.oneLiner, rank })
   }
   return [...matches.values()].filter(Boolean)
 }
 
 export const openai = "https://openai.com/business/plugins/"
 
-export function openaiListings(html, apps, local, existing) {
+// The HTML only contains the first page of each category. The public sitemaps
+// enumerate every slug. Rebuild URLs on the known origin and check the total.
+export async function openaiListings(html, apps, local, download) {
   const line = records(html).find(row => row.includes('"initialResults":') && row.includes('"business/plugins/'))
   const groups = line && JSON.parse(line.slice(line.indexOf(":") + 1))[3]?.initialResults
-  if (!groups?.[0]?.items?.length) throw new Error("Missing OpenAI directory")
+  const main = groups?.[0]
+  if (!main?.items?.length || !Number.isSafeInteger(main.total)) throw new Error("Missing OpenAI directory")
+  const index = await retry(() => download("https://openai.com/sitemap.xml"))
+  const categories = new Set(Array.from(index.matchAll(/<loc>https:\/\/openai\.com\/sitemap\.xml\/(plugins-[a-z0-9-]+)\/<\/loc>/g), m => m[1]))
+  const ids = new Set()
+  for (const category of categories) {
+    const xml = await retry(() => download("https://openai.com/sitemap.xml/" + category + "/"))
+    const paths = xml.matchAll(/<loc>https:\/\/openai\.com\/business\/plugins\/([a-z0-9-]{1,80})\/<\/loc>/g)
+    for (const [, id] of paths) ids.add(id)
+  }
+  if (ids.size !== main.total) throw new Error("Incomplete OpenAI sitemaps")
+
   const identify = identities(apps, local)
-  const matches = new Map()
+  const cards = new Map()
   for (const group of groups) {
-    for (const { slug, layout } of group.items) {
+    for (const [i, { slug, layout }] of group.items.entries()) {
       if (!slug?.startsWith("business/plugins/") || layout?.__typename !== "layoutApps") continue
       const id = slug.slice("business/plugins/".length)
-      // Only the main featured list can introduce an app on its own.
-      if (group !== groups[0] && !matches.has(id) && !getPlugin(id) && !existing.has(id)) continue
-      const match = identify(id, layout.appName)
-      const prior = matches.get(id)
-      if (!match || !layout.id || prior === null || (prior && prior.key !== layout.id)) matches.set(id, null)
-      else matches.set(id, { ...match, key: layout.id, title: layout.appName, description: layout.shortDescription })
+      if (!ids.has(id)) throw new Error("OpenAI directory and sitemaps disagree")
+      const prior = cards.get(id)
+      if (!layout.id || prior === null || (prior && (prior.id !== layout.id || prior.appName !== layout.appName))) cards.set(id, null)
+      else if (!prior) cards.set(id, { ...layout, rank: group === main ? i + 1 : undefined })
     }
   }
-  const found = [...matches.values()].filter(Boolean)
-  if (found.filter(item => getPlugin(item.id)).length < 5) throw new Error("Incomplete OpenAI directory")
-  return found
+  const selected = []
+  for (const app of apps) {
+    if (!ids.has(app.id) || app.package !== "@executor.sh/" + app.id) continue
+    const card = cards.get(app.id)
+    if (card === null) continue
+    // For sitemap-only entries the detail page must confirm the Executor name.
+    const title = card?.appName ?? app.name
+    const match = identify(app.id, title)
+    if (match) selected.push({ ...match, title, description: card?.shortDescription ?? app.description, rank: card?.rank })
+  }
+  if (selected.filter(item => getPlugin(item.id)).length < 5) throw new Error("Incomplete OpenAI directory")
+  return { selected, total: ids.size }
 }
 
 export function installId(html, title) {
@@ -122,40 +143,40 @@ async function checkChat(id, provider, link, download, report) {
 }
 
 async function checkStore(provider, selected, prior, download, report) {
-  const result = []
-  for (const { id, title, name, description, slug, tier } of selected) {
+  // Bound requests while keeping feed order independent of network latency.
+  const pages = Readable.from(selected).map(async ({ id, title, name, description, slug, tier, rank }) => {
     const url = slug ? marketplace + "/" + slug : openai + id + "/"
     let page
     try {
       page = await retry(() => download(url))
     } catch (error) {
-      if ([404, 410].includes(error.status)) prior.delete(id)
-      else if (prior.has(id)) result.push(prior.get(id))
       report(id, provider, "Listing unavailable", true)
-      continue
+      if ([404, 410].includes(error.status)) prior.delete(id)
+      return prior.get(id)
     }
     if (slug) {
       if (!page.includes("<title>" + title + " plugin | Claude by Anthropic</title>")) {
         report(id, provider, "Listing title changed", true)
-        continue
+        return
       }
-      result.push({ id, name, description, slug, tier })
-    } else {
-      const pluginId = installId(page, title)
-      if (!pluginId) {
-        report(id, provider, "Install link missing or ambiguous", true)
-        continue
-      }
-      if (prior.has(id) && prior.get(id).pluginId !== pluginId) report(id, provider, "Install ID changed", true)
-      const link = pluginSetup([id], [{ id, name: title, chatgpt: pluginId }]).links.ChatGPT
-      if (await checkChat(id, "ChatGPT install", link, download, report) === false) {
-        prior.delete(id)
-        continue
-      }
-      result.push({ id, name, description, pluginId })
+      report(id, provider, "Listing matched")
+      return { id, name, description, slug, tier, rank }
+    }
+    const pluginId = installId(page, title)
+    if (!pluginId) {
+      report(id, provider, "Title or install link unmatched", prior.has(id))
+      return
+    }
+    if (prior.has(id) && prior.get(id).pluginId !== pluginId) report(id, provider, "Install ID changed", true)
+    const link = pluginSetup([id], [{ id, name: title, chatgpt: pluginId }]).links.ChatGPT
+    if (await checkChat(id, "ChatGPT install", link, download, report) === false) {
+      prior.delete(id)
+      return
     }
     report(id, provider, "Listing matched")
-  }
+    return { id, name, description, pluginId, rank }
+  }, { concurrency: 4 })
+  const result = (await pages.toArray()).filter(Boolean)
   for (const id of prior.keys()) {
     if (!selected.some(item => item.id === id)) report(id, provider, "Listing removed")
   }
@@ -169,16 +190,17 @@ async function checkClaude(apps, local, prior, download, report) {
   const missing = baseline.filter(plugin => !selected.some(item => item.id === plugin.id))
   if (missing.length > baseline.length / 2) throw new Error("Too few known listings")
   for (const plugin of missing) report(plugin.id, "Claude", "Listing or publisher changed", true)
+  const minimum = prior.size / 2
   const result = await checkStore("Claude", selected, prior, download, report)
   const remaining = baseline.filter(plugin => result.some(item => item.id === plugin.id))
-  if (remaining.length < baseline.length / 2) throw new Error("Too few matching Claude pages")
+  if (remaining.length < baseline.length / 2 || result.length < minimum) throw new Error("Too few matching Claude pages")
   return parse(catalogFeed.entries.listings, result)
 }
 
-async function checkOpenAI(apps, local, claude, prior, download, report) {
-  const existing = new Set([...claude.map(item => item.id), ...prior.keys()])
+async function checkOpenAI(apps, local, prior, download, report) {
   const html = await retry(() => download(openai))
-  const selected = openaiListings(html, apps, local, existing)
+  const { selected, total } = await openaiListings(html, apps, local, download)
+  report("directory", "OpenAI", total + " entries, " + selected.length + " candidates")
   const minimum = Math.max(5, prior.size / 2)
   const result = await checkStore("OpenAI", selected, prior, download, report)
   if (result.length < minimum) throw new Error("Too few matching OpenAI pages")
@@ -313,7 +335,7 @@ export async function inspectCatalog(local, report, { download = read, probe = c
     report("directory", "Claude", "Keeping previous listings", true)
   }
   try {
-    updates.openai = await checkOpenAI(apps, local, updates.listings, openaiPrior, download, report)
+    updates.openai = await checkOpenAI(apps, local, openaiPrior, download, report)
   } catch {
     updates.openai = previous?.openai && [...openaiPrior.values()]
     report("directory", "OpenAI", "Keeping previous listings", true)

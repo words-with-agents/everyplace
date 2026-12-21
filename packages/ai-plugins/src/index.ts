@@ -47,12 +47,13 @@ export function getPlugin(id: string) {
   return byId.get(id)
 }
 
-export const openaiPluginId = /^(?:plugin_(?:asdk_app|connector(?:_1p)?)|Plugin)_[a-f0-9]{32}$/
+export const openaiPluginId = /^(?:plugin_(?:asdk_app|connector(?:_1p)?)|Plugin|plugins)_[a-f0-9]{32}$/
 export const githubRepository = /^[a-zA-Z0-9-]+\/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$/
 export const registryName = /^[a-z0-9-]+(?:\.[a-z0-9-]+)+\/[a-zA-Z0-9_-]+$/
 
 interface Listing {
   id: string
+  rank?: number
   name?: string
   description: string
 }
@@ -92,6 +93,9 @@ export function publicCatalog(apps: readonly { id: string; name: string }[], upd
     const name = names.get(id) ?? brandName(id, item.name)
     if (name) catalog.push({ id, name, description: item.description })
   }
+  // Only the first page of OpenAI has a known position. Sitemap order is arbitrary.
+  const rank = (id: string) => Math.min(listings.get(id)?.rank ?? Infinity, openai.get(id)?.rank ?? Infinity)
+  catalog.sort((a, b) => rank(a.id) - rank(b.id) || a.name.localeCompare(b.name, "en"))
   return catalog.map(plugin => {
     const { id } = plugin
     const check = checks.get(id)
@@ -124,8 +128,12 @@ export function pluginSetup(ids: readonly string[], catalog = plugins) {
     sources["MCP Registry"] = "https://registry.modelcontextprotocol.io/v0.1/servers/" + encodeURIComponent(single.registry) + "/versions/latest"
   }
   if (single?.repository && githubRepository.test(single.repository)) sources.GitHub = "https://github.com/" + single.repository
+  // A repository linked from the registry is not an independent identity check.
+  const directories = [sources.Claude, sources.OpenAI, sources["MCP Registry"]].filter(Boolean).length
+  const trust: "corroborated" | "listed" | "catalog" = directories > 1 ? "corroborated" : directories === 1 ? "listed" : "catalog"
   return {
     single,
+    trust: single ? trust : undefined,
     sources,
     prompt,
     links: { ChatGPT: chatgpt, Claude: chatUrls.Claude + "?" + query },
