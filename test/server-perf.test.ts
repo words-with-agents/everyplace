@@ -1,10 +1,8 @@
 import assert from "node:assert/strict"
-import { readdirSync, readFileSync } from "node:fs"
-import { DatabaseSync } from "node:sqlite"
+import type { DatabaseSync } from "node:sqlite"
 import { test } from "node:test"
 import { defineHandler } from "h3"
 import { drizzle as drizzleD1 } from "drizzle-orm/d1"
-import { drizzle } from "drizzle-orm/node-sqlite"
 import * as v from "valibot"
 import { doctorReport } from "../shared/doctor.ts"
 import { readPreference, readPreferenceName } from "../shared/read-preference.ts"
@@ -37,6 +35,25 @@ import { serveCatalog } from "../server/utils/skill-catalog.ts"
 import { saveInventory } from "../server/utils/connection-inventory.ts"
 import { pairComputer, testAuth, testDb, testKeys } from "./helpers.ts"
 
+function sqliteClient(db: Db) {
+  return (db as Db & { $client: DatabaseSync }).$client
+}
+
+function trackedBatches(db: Db) {
+  const batchSizes: number[] = []
+  const d1Like = Object.create(db, {
+    batch: {
+      async value(items: unknown[]) {
+        batchSizes.push(items.length)
+        const out = []
+        for (const item of items) out.push(await item)
+        return out
+      },
+    },
+  }) as Db
+  return { d1Like, batchSizes }
+}
+
 function trackedDb() {
   const queries: string[] = []
   const db = testDb({ logQuery(q) { queries.push(q) } })
@@ -48,11 +65,7 @@ function trackedDb() {
 }
 
 test("new D1 indexes eliminate full table scans on hot server queries", () => {
-  const sqlite = new DatabaseSync(":memory:")
-  sqlite.exec("PRAGMA foreign_keys = ON")
-  const root = new URL("../server/databases/default/migrations/", import.meta.url)
-  const dirs = readdirSync(root, { withFileTypes: true }).filter(e => e.isDirectory()).map(e => e.name).sort()
-  for (const dir of dirs) sqlite.exec(readFileSync(new URL(dir + "/migration.sql", root), "utf8"))
+  const sqlite = sqliteClient(testDb())
 
   const cases: [string, string, (string | number)[]][] = [
     ["skill_grants_email_member_idx", "SELECT * FROM skill_grants WHERE email = ? AND member_id IS NULL", ["a@example.org"]],
@@ -123,25 +136,7 @@ test("device polling routes minimize queries and drop unused blobs", async () =>
 })
 
 test("batchQueries dispatches one db.batch call on D1-compatible databases", async () => {
-  const sqlite = new DatabaseSync(":memory:")
-  sqlite.exec("PRAGMA foreign_keys = ON")
-  const root = new URL("../server/databases/default/migrations/", import.meta.url)
-  const dirs = readdirSync(root, { withFileTypes: true }).filter(e => e.isDirectory()).map(e => e.name).sort()
-  for (const dir of dirs) sqlite.exec(readFileSync(new URL(dir + "/migration.sql", root), "utf8"))
-  const baseDb = drizzle({ client: sqlite }) as unknown as Db
-  let batchCalls = 0
-  let lastBatchLen = 0
-  const d1Like = Object.create(baseDb, {
-    batch: {
-      async value(items: unknown[]) {
-        batchCalls++
-        lastBatchLen = items.length
-        const out = []
-        for (const item of items) out.push(await item)
-        return out
-      },
-    },
-  }) as Db
+  const { d1Like, batchSizes } = trackedBatches(testDb())
 
   const ws = await createWorkspace(d1Like, "owner", "Personal")
   await setAgentAccess(d1Like, "owner", ws.id, "publish")
@@ -149,22 +144,22 @@ test("batchQueries dispatches one db.batch call on D1-compatible databases", asy
   const { machineId } = await pairComputer(d1Like, "owner", ws.id, "Laptop")
   const now = Date.parse("2026-12-15T12:00:00Z")
 
-  batchCalls = 0
+  batchSizes.length = 0
   await saveUsage(d1Like, machineId, { day: "2026-12-15", updatedAt: now, rows: [] }, now)
-  assert.equal(batchCalls, 1)
-  assert.equal(lastBatchLen, 2)
+  assert.equal(batchSizes.length, 1)
+  assert.equal(batchSizes[0], 2)
 
-  batchCalls = 0
+  batchSizes.length = 0
   await saveWorkflows(d1Like, machineId, { day: "2026-12-15", updatedAt: now, workflows: { version: 1, rows: [] } }, now)
-  assert.equal(batchCalls, 1)
-  assert.equal(lastBatchLen, 2)
+  assert.equal(batchSizes.length, 1)
+  assert.equal(batchSizes[0], 2)
 
-  batchCalls = 0
+  batchSizes.length = 0
   await reportLimitation(d1Like, "owner", ws.id, {
     feedback_type: "issue", tool_name: "drop.publish", summary: "Timeout", task_completed: false,
   }, now)
-  assert.equal(batchCalls, 1)
-  assert.equal(lastBatchLen, 2)
+  assert.equal(batchSizes.length, 1)
+  assert.equal(batchSizes[0], 2)
 
   assert.deepEqual(await batchQueries(d1Like, []), [])
 })
@@ -220,30 +215,10 @@ test("narrow workspace helpers match full getWorkspace output and cut redundant 
 })
 
 test("operationUser uses index-only queries with zero SCAN user in EXPLAIN QUERY PLAN and 1 batch RPC", async () => {
-  const sqlite = new DatabaseSync(":memory:")
-  sqlite.exec("PRAGMA foreign_keys = ON")
-  const root = new URL("../server/databases/default/migrations/", import.meta.url)
-  const dirs = readdirSync(root, { withFileTypes: true }).filter(e => e.isDirectory()).map(e => e.name).sort()
-  for (const dir of dirs) sqlite.exec(readFileSync(new URL(dir + "/migration.sql", root), "utf8"))
-
   const logged: { sql: string; params: unknown[] }[] = []
-  const baseDb = drizzle({
-    client: sqlite,
-    logger: { logQuery(sql, params) { logged.push({ sql, params }) } },
-  }) as unknown as Db
-  let batchCalls = 0
-  let lastBatchLen = 0
-  const d1Like = Object.create(baseDb, {
-    batch: {
-      async value(items: unknown[]) {
-        batchCalls++
-        lastBatchLen = items.length
-        const out = []
-        for (const item of items) out.push(await item)
-        return out
-      },
-    },
-  }) as Db
+  const db = testDb({ logQuery(sql, params) { logged.push({ sql, params }) } })
+  const sqlite = sqliteClient(db)
+  const { d1Like, batchSizes } = trackedBatches(db)
 
   await d1Like.insert(user).values([
     { id: "owner", name: "Owner", email: "owner@example.org", emailVerified: true },
@@ -258,10 +233,10 @@ test("operationUser uses index-only queries with zero SCAN user in EXPLAIN QUERY
   await acceptConsoleLink(d1Like, linkedCtx, "owner@example.org")
 
   logged.length = 0
-  batchCalls = 0
+  batchSizes.length = 0
   assert.equal((await operationUser(d1Like, linkedCtx)).id, "owner")
-  assert.equal(batchCalls, 1)
-  assert.equal(lastBatchLen, 2)
+  assert.equal(batchSizes.length, 1)
+  assert.equal(batchSizes[0], 2)
   assert.equal(logged.length, 2)
   for (const { sql, params } of logged) {
     const plan = (sqlite.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params as (string | number)[]) as { detail: string }[])
@@ -272,29 +247,10 @@ test("operationUser uses index-only queries with zero SCAN user in EXPLAIN QUERY
 })
 
 test("D1 batchQueries consolidation, folded workspace/teleproxy reads, org install, and MCP write query counts", async () => {
-  const sqlite = new DatabaseSync(":memory:")
-  sqlite.exec("PRAGMA foreign_keys = ON")
-  const root = new URL("../server/databases/default/migrations/", import.meta.url)
-  const dirs = readdirSync(root, { withFileTypes: true }).filter(e => e.isDirectory()).map(e => e.name).sort()
-  for (const dir of dirs) sqlite.exec(readFileSync(new URL(dir + "/migration.sql", root), "utf8"))
-
-  const queries: string[] = []
-  const baseDb = drizzle({ client: sqlite, logger: { logQuery(q) { queries.push(q) } } }) as unknown as Db
-  let batchCalls = 0
-  let batchQueriesCount = 0
-  const d1Like = Object.create(baseDb, {
-    batch: {
-      async value(items: unknown[]) {
-        batchCalls++
-        batchQueriesCount += items.length
-        const out = []
-        for (const item of items) out.push(await item)
-        return out
-      },
-    },
-  }) as Db
-  const resetCounts = () => { queries.length = 0; batchCalls = 0; batchQueriesCount = 0 }
-  const rpcs = () => queries.length - batchQueriesCount + batchCalls
+  const { db, queries } = trackedDb()
+  const { d1Like, batchSizes } = trackedBatches(db)
+  const resetCounts = () => { queries.length = 0; batchSizes.length = 0 }
+  const rpcs = () => queries.length - batchSizes.reduce((sum, size) => sum + size, 0) + batchSizes.length
 
   await d1Like.insert(user).values({ id: "owner", name: "Owner", email: "owner@example.org", emailVerified: true })
   const ws = await createWorkspace(d1Like, "owner", "Personal")
@@ -318,7 +274,7 @@ test("D1 batchQueries consolidation, folded workspace/teleproxy reads, org insta
   resetCounts()
   const fullWithInv = await getWorkspaceWithInventory(d1Like, "owner", ws.id)
   assert.equal(fullWithInv.inventory.version, 1)
-  assert.equal(batchCalls, 1)
+  assert.equal(batchSizes.length, 1)
   assert.equal(rpcs(), 1)
   await assert.rejects(getWorkspaceWithInventory(d1Like, "stranger", ws.id), { status: 404 })
 
@@ -341,7 +297,7 @@ test("D1 batchQueries consolidation, folded workspace/teleproxy reads, org insta
   ] as const) {
     resetCounts()
     await fn()
-    assert.equal(batchCalls, 1, `${name} should use 1 batchQueries call`)
+    assert.equal(batchSizes.length, 1, `${name} should use 1 batchQueries call`)
     assert.equal(rpcs(), 1, `${name} should take 1 D1 RPC`)
     await assert.rejects(strangerFn(), { status: 404 }, `${name} must 404 on stranger`)
   }
@@ -351,11 +307,11 @@ test("D1 batchQueries consolidation, folded workspace/teleproxy reads, org insta
   const { itemId } = await library.run({ action: "publish", name: "notes", body: "---\nname: notes\ndescription: First\n---\nHi", files: { "a.md": "A" } })
   resetCounts()
   await library.list()
-  assert.equal(batchCalls, 1)
+  assert.equal(batchSizes.length, 1)
   assert.equal(rpcs(), 1)
   resetCounts()
   await library.show(itemId)
-  assert.equal(batchCalls, 1)
+  assert.equal(batchSizes.length, 1)
   assert.equal(rpcs(), 2) // 1 resolve + 1 batch of show queries
 
   // readRelease skips SELECT * on items (does not read body/files before skill_releases)
@@ -378,15 +334,15 @@ test("D1 batchQueries consolidation, folded workspace/teleproxy reads, org insta
   }, { email: "owner@example.org", emailVerified: true })
   resetCounts()
   await organizationDirectory(d1Like, "owner", "owner@example.org")
-  assert.equal(batchCalls, 1)
+  assert.equal(batchSizes.length, 1)
   assert.equal(rpcs(), 1)
   resetCounts()
   await organizationRequest(d1Like, auth, "owner", ws.id, { action: "list" }, { email: "owner@example.org", emailVerified: true })
-  assert.equal(batchCalls, 1)
+  assert.equal(batchSizes.length, 1)
   assert.equal(rpcs(), 1)
   resetCounts()
   await organizationRequest(d1Like, auth, "owner", ws.id, { action: "members", slug: "acme" }, { email: "owner@example.org", emailVerified: true })
-  assert.equal(batchCalls, 1)
+  assert.equal(batchSizes.length, 1)
   assert.equal(rpcs(), 2) // 1 membership lookup + 1 batch of 3
   resetCounts()
   const installed = await organizationRequest(d1Like, auth, "owner", ws.id, { action: "install", slug: "acme", name: "team-skill" }, { email: "owner@example.org", emailVerified: true })
@@ -550,11 +506,8 @@ test("ETag / If-None-Match 304 Not Modified with zero staleness on skill catalog
 })
 
 test("hot routes eliminate redundant D1 round-trips and N+1 history/task loops", async () => {
-  const sqlite = new DatabaseSync(":memory:")
-  sqlite.exec("PRAGMA foreign_keys = ON")
-  const root = new URL("../server/databases/default/migrations/", import.meta.url)
-  const dirs = readdirSync(root, { withFileTypes: true }).filter(e => e.isDirectory()).map(e => e.name).sort()
-  for (const dir of dirs) sqlite.exec(readFileSync(new URL(dir + "/migration.sql", root), "utf8"))
+  const authDb = testDb()
+  const sqlite = sqliteClient(authDb)
 
   const queries: { sql: string; params: unknown[] }[] = []
   let batchCalls = 0
@@ -584,7 +537,6 @@ test("hot routes eliminate redundant D1 round-trips and N+1 history/task loops",
     },
   }
   const d1Like = drizzleD1(client as unknown as Parameters<typeof drizzleD1>[0]) as unknown as Db
-  const authDb = drizzle({ client: sqlite }) as unknown as Db
   const resetCounts = () => { queries.length = 0; batchCalls = 0; batchQueriesCount = 0 }
   const rpcs = () => queries.length - batchQueriesCount + batchCalls
 
