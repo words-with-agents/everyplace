@@ -138,6 +138,7 @@ async function checkChat(id, provider, link, download, report) {
 }
 
 async function checkStore(provider, selected, prior, download, report) {
+  let incomplete = false
   // Bound requests while keeping feed order independent of network latency.
   const pages = Readable.from(selected).map(async ({ id, name, description, slug, tier, rank, kind, endpoint }) => {
     const key = slug ?? id
@@ -148,6 +149,7 @@ async function checkStore(provider, selected, prior, download, report) {
     } catch (error) {
       report(id, provider, "Listing unavailable", true)
       if ([404, 410].includes(error.status)) prior.delete(key)
+      else incomplete = true
       const saved = prior.get(key)
       return saved && { ...saved, endpoint: undefined, publisher: undefined }
     }
@@ -186,7 +188,7 @@ async function checkStore(provider, selected, prior, download, report) {
   for (const key of prior.keys()) {
     if (!current.has(key)) report(key, provider, "Listing removed")
   }
-  return result
+  return { result, incomplete }
 }
 
 async function checkClaude(prior, download, report) {
@@ -199,7 +201,7 @@ async function checkClaude(prior, download, report) {
   if (missing.length > baseline.length / 2) throw new Error("Too few known listings")
   for (const plugin of missing) report(plugin.id, "Claude", "Listing or publisher changed", true)
   const previous = [...prior.values()]
-  const result = await checkStore("Claude", selected, prior, download, report)
+  const { result } = await checkStore("Claude", selected, prior, download, report)
   // Losing the plugin verification field alone can leave most of the directory intact.
   for (const isPlugin of [true, false]) {
     const count = entries => entries.filter(item => (item.kind === "plugin") === isPlugin).length
@@ -215,9 +217,9 @@ async function checkOpenAI(prior, download, report) {
   const { selected, total } = await openaiListings(html, download)
   report("directory", "OpenAI", total + " entries, " + selected.length + " candidates")
   const minimum = Math.max(5, prior.size / 2, total / 2)
-  const result = await checkStore("OpenAI", selected, prior, download, report)
+  const { result, incomplete } = await checkStore("OpenAI", selected, prior, download, report)
   if (result.length < minimum) throw new Error("Too few matching OpenAI pages")
-  return result
+  return { result, incomplete }
 }
 
 // Keep pinned servers on their reviewed issuers. New connectors can only read standard metadata across origins.
@@ -416,9 +418,12 @@ export async function inspectCatalog(report, { download = read, probe = checkMcp
     report("directory", "Claude", "Keeping previous listings", true)
   }
   try {
-    const result = await checkOpenAI(openaiPrior, download, report)
+    const { result, incomplete } = await checkOpenAI(openaiPrior, download, report)
     updates.openai = parse(catalogFeed.entries.openai, result)
-    for (const item of result) if (item.publisher) publishers.set(item.id, item.publisher)
+    // An unavailable page could share any of the publishers we saw.
+    if (!incomplete) {
+      for (const item of result) if (item.publisher) publishers.set(item.id, item.publisher)
+    }
   } catch {
     updates.openai = previous?.openai && [...openaiPrior.values()]
     report("directory", "OpenAI", "Keeping previous listings", true)

@@ -273,10 +273,10 @@ test("probe verified connectors and unique OpenAI publisher matches without expo
   const all = [...slugs, ...extra]
   const calls = []
   const failures = []
-  const feed = await inspectCatalog((id, source, result, failed) => {
+  const refresh = previous => inspectCatalog((id, source, result, failed) => {
     if (failed && id === "directory") failures.push(source)
   }, {
-    previous: {
+    previous: previous ?? {
       listings: [], unavailable: [],
       checks: Array.from({ length: 3 }, (_, i) => ({ id: "app-" + i, source: "MCP Registry", step: "tools/list" })),
     },
@@ -291,6 +291,7 @@ test("probe verified connectors and unique OpenAI publisher matches without expo
       if (url.startsWith("https://openai.com/sitemap.xml")) return sitemaps(all)(url)
       if (url.startsWith(openai)) {
         const id = url.split("/").at(-2)
+        if (previous && id === "other") throw new Error("timeout")
         const i = all.indexOf(id)
         const name = featured[i]?.layout.appName ?? id + " Finance"
         const domain = id === "other" ? "shared" : id
@@ -309,6 +310,7 @@ test("probe verified connectors and unique OpenAI publisher matches without expo
       return "tools/list"
     },
   })
+  const feed = await refresh()
   assert.deepEqual(failures, ["MCP Registry"])
   assert.deepEqual(calls.sort(), ["https://maps.example/mcp", "https://maps.example/offline", "https://mcp.atlas.com/mcp"])
   assert.doesNotMatch(JSON.stringify(feed), /maps\.example|mcp\.atlas|publisher|endpoint/)
@@ -320,6 +322,12 @@ test("probe verified connectors and unique OpenAI publisher matches without expo
   assert.equal(app("atlas Finance").registry, "com.atlas/mcp")
   assert.equal(app("atlas Finance").mcpCheck.source, "MCP Registry")
   assert.throws(() => parse(catalogFeed, { ...feed, checks: [...feed.checks, feed.checks.at(-1)] }))
+
+  calls.length = 0
+  const partial = await refresh(feed)
+  assert.ok(partial.openai.some(item => item.id === "other"))
+  assert.ok(!partial.checks.some(check => check.source === "MCP Registry" && check.id === "shared"))
+  assert.deepEqual(calls.sort(), ["https://maps.example/mcp", "https://maps.example/offline"])
 })
 
 test("an outage in Claude preserves only its old listings while the other public checks advance", async () => {
