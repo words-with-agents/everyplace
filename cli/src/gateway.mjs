@@ -730,6 +730,7 @@ export async function serveGateway({ env, computer, workflows, operations, prepa
         if (reply === undefined) return invalid
         return reply.startsWith("Requested.") ? { result: { content: [{ type: "text", text: reply }] } } : failure(reply)
       }
+      if (name === "computer" && args.action === "stop") return desktop.call(args)
       reloadGrants()
       if (grantsBroken) return grantsUnusable
       if (name === "computer") return desktop.call(args)
