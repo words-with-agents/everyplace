@@ -3,6 +3,7 @@ import { closeSync, existsSync, fchmodSync, lstatSync, mkdirSync, openSync, read
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 
 export const SKILL_NAME = /^[a-z0-9]+(-[a-z0-9]+)*$/
+export const isRecord = value => typeof value === "object" && value !== null && !Array.isArray(value)
 export { MAX_BODY } from "./skill-files.mjs"
 
 export const PRIVATE_BUNDLES = "private/bundles"

@@ -3,7 +3,7 @@ import { existsSync, lstatSync, readFileSync, rmSync, unlinkSync, writeFileSync 
 import { join } from "node:path"
 import timers from "node:timers/promises"
 import { is } from "valibot"
-import { ClaudeFallback } from "./shared.mjs"
+import { ClaudeFallback } from "./teleproxy-shared.mjs"
 import { writeFile } from "./files.mjs"
 import { claudeResets } from "./claude-resets.mjs"
 import { localProxy, nativePool } from "./pool.mjs"

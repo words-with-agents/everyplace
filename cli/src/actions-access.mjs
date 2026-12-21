@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process"
 import { isAbsolute } from "node:path"
 import { promisify } from "node:util"
-import { isRecord } from "skillrc/io"
+import { isRecord } from "./files.mjs"
 import { HOSTED_ORIGIN } from "./origin.mjs"
 
 const run = promisify(execFile)

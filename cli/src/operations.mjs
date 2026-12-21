@@ -5,11 +5,8 @@ import * as v from "valibot"
 import { createMcpServer, toolOf } from "whocalls/mcp"
 import { createRegistry, defineOperation, OperationError, unchanged } from "whocalls"
 import pkg from "../package.json" with { type: "json" }
-import { ClaudeFallbackState, DeviceFallbackEdit, fallbackReport } from "./shared.mjs"
-import { decisionReport } from "./usage/decisions.mjs"
+import { ClaudeFallbackState, DeviceFallbackEdit, fallbackReport } from "./teleproxy-shared.mjs"
 import { toolFailure } from "./usage/failure.mjs"
-import { fleetLimitations } from "./usage/fleet-limitations.mjs"
-import { localUsage, usageCosts } from "./usage/index.mjs"
 import { feedbackInput, parseFeedback, reportDescription, reportingInstructions } from "./usage/limitations.mjs"
 import { usageText } from "./usage/text.mjs"
 import { workflowDescriptions } from "./usage/workflow-report.mjs"
@@ -64,6 +61,7 @@ const usage = operation({
   run: reading("get_local_usage", async (input, { app, caller }) => {
     const first = app.usage.collectedAt === 0
     const skipCollect = !first && ((input.page ?? 1) > 1 || Date.now() - app.usage.collectedAt < 5_000)
+    const { localUsage } = await import("./usage/index.mjs")
     // An agent gets pages that fit its context. A person who names no page gets every daily total.
     const value = await localUsage(app.where, { ...(caller === "mcp" && { page: 1 }), ...input, skipCollect })
     if (!skipCollect) app.usage.collectedAt = Date.now()
@@ -83,7 +81,7 @@ const costs = operation({
     to: v.optional(day),
     groupBy: v.optional(v.picklist(["actor", "project", "run", "pr", "session", "source", "model"])),
   })),
-  run: reading("usage.costs", (input, { app }) => usageCosts(app.where, input)),
+  run: reading("usage.costs", async (input, { app }) => (await import("./usage/index.mjs")).usageCosts(app.where, input)),
   cli: { command: ["usage", "costs"] },
   exclude: { mcp: "The local user alone can inspect per-project and per-run costs." },
 })
@@ -206,9 +204,10 @@ const decisions = operation({
   description: "Count deferred decision rounds by observed stage, including outstanding answers and resumptions, in this profile's local log.",
   input: json(v.strictObject(destination)),
   ...grant("decisions"),
-  run: reading("get_decisions", (input, { app }) => {
+  run: reading("get_decisions", async (input, { app }) => {
     app.checkDestination(input)
     app.checkPairing(false)
+    const { decisionReport } = await import("./usage/decisions.mjs")
     return decisionReport(app.where.data, app.config?.workspaceId)
   }),
   mcp: { tool: "get_decisions", title: "Count decisions" },
@@ -231,9 +230,10 @@ const fleet = operation({
     impact: v.optional(v.pipe(v.picklist(["blocked", "completed", "unknown"]), v.description("Keep groups with at least one report with this outcome."))),
   })),
   ...grant("fleet-limitations"),
-  run: reading("get_my_limitations", ({ workspace, pairingServer, ...query }, { app }) => {
+  run: reading("get_my_limitations", async ({ workspace, pairingServer, ...query }, { app }) => {
     app.checkDestination({ workspace, server: pairingServer })
     app.checkPairing(false)
+    const { fleetLimitations } = await import("./usage/fleet-limitations.mjs")
     return fleetLimitations(app.config, full => app.checkPairing(full), query)
   }),
   mcp: { tool: "get_my_limitations", title: "Read fleet limitations" },

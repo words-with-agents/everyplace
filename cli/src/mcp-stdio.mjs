@@ -1,5 +1,5 @@
 import { createInterface } from "node:readline"
-import { isRecord } from "skillrc/io"
+import { isRecord } from "./files.mjs"
 
 const error = (code, message) => ({ error: { code, message } })
 const versions = ["2025-11-25", "2025-06-18"]

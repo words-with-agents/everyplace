@@ -7,9 +7,9 @@ const MAX_SEGMENT_BYTES = 255
 const RESERVED_DEVICE_NAME = /^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(\..*)?$/i
 const encoder = new TextEncoder()
 const byteLength = (text: string) => encoder.encode(text).byteLength
-const nameKey = (name: string) => name.normalize("NFC").toLowerCase().replace(/[. ]+$/, "")
+export const nameKey = (name: string) => name.normalize("NFC").toLowerCase().replace(/[. ]+$/, "")
 
-function segmentProblem(name: string) {
+export function segmentProblem(name: string) {
   if (name === "") return "is empty"
   if (name === "." || name === "..") return "is a relative folder"
   if (/[/\\]/.test(name)) return "contains a slash"
