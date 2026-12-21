@@ -17,6 +17,7 @@ import {
   teleproxyServer,
   updateWorkspace,
 } from "../server/utils/everyplace.ts"
+import { dayPeak } from "../shared/computer-load.ts"
 import { ItemBody, SyncBody, WorkspaceSettings } from "../server/utils/everyplace-schemas.ts"
 import { privateWorkspaces, testDb, testKeys, pairComputer } from "./helpers.ts"
 
@@ -102,11 +103,13 @@ test("a paired computer syncs, and removal revokes its token", async () => {
   assert.equal(paired.workspaceName, "Personal")
 
   const machine = await machineFromToken(db, testKeys(db), `Bearer ${paired.token}`)
-  const full = await deviceSync(db, machine, { applied: -1, since: -1, diskFree: 10, memoryFree: 20, jobs: ["drop"] })
+  const full = await deviceSync(db, machine, { applied: -1, since: -1, diskFree: 10, cpuLoad: 80, memoryFree: 20, jobs: ["drop"] })
   assert.equal(full.items!.length, 1)
-  assert.deepEqual(await deviceSync(db, machine, { applied: full.revision, since: full.revision }), { revision: full.revision, items: null })
+  assert.deepEqual(await deviceSync(db, await machineFromToken(db, testKeys(db), `Bearer ${paired.token}`), { applied: full.revision, since: full.revision }), { revision: full.revision, items: null })
   const view = await getWorkspace(db, "u1", ws!.id)
   assert.equal(view.machines[0]!.revision, full.revision)
+  assert.equal(view.machines[0]!.load!.cpu, null)
+  assert.deepEqual(dayPeak(view.machines[0]!.load, Date.now()), { cpu: 80, memoryFree: 20 })
   assert.equal(view.machines[0]!.name, "laptop")
 
   await removeMachine(db, "u1", ws!.id, paired.machineId)

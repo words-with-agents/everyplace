@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process"
 import { existsSync, lstatSync, mkdirSync, readFileSync, statfsSync, writeFileSync, renameSync, unlinkSync } from "node:fs"
-import { availableParallelism, freemem, homedir, hostname, totalmem } from "node:os"
+import { availableParallelism, cpus, freemem, homedir, hostname, totalmem } from "node:os"
 import { basename, join, resolve } from "node:path"
 import { createInterface } from "node:readline/promises"
 import { setTimeout as sleep } from "node:timers/promises"
@@ -258,6 +258,16 @@ async function diskCheck(home, env) {
   }
 }
 
+let lastCpu
+/** Average CPU use since the previous sync of this process, so a single `sync` reports none. */
+function cpuLoad() {
+  const next = cpus().reduce((sum, { times }) => ({ idle: sum.idle + times.idle, total: sum.total + Object.values(times).reduce((a, b) => a + b, 0) }), { idle: 0, total: 0 })
+  const total = next.total - (lastCpu?.total ?? next.total)
+  const idle = next.idle - (lastCpu?.idle ?? next.idle)
+  lastCpu = next
+  return total > 0 ? Math.min(100, Math.max(0, Math.round((1 - idle / total) * 100))) : undefined
+}
+
 async function machineState(home, jobs, env) {
   let diskFree = null
   try {
@@ -265,7 +275,7 @@ async function machineState(home, jobs, env) {
     diskFree = stats.bavail * stats.bsize
   } catch {}
   const memoryPressure = process.platform === "darwin" ? await macMemoryPressure() : undefined
-  return { diskFree, memoryFree: freemem(), memoryPressure, jobs: jobs ? await fleetJobs(env) : [] }
+  return { diskFree, cpuLoad: cpuLoad(), memoryFree: freemem(), memoryPressure, jobs: jobs ? await fleetJobs(env) : [] }
 }
 
 function watchFileStamp(file) {

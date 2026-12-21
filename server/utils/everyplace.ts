@@ -1,6 +1,7 @@
 import { skillActions, type SkillWriter } from "./skill-authorship.ts"
 import { agentActor, OWNER, recordHistoryBatch, withHistory, type Actor } from "./history.ts"
 import { Buffer } from "node:buffer"
+import { recordLoad, type ComputerLoad } from "../../shared/computer-load.ts"
 import { deviceRules } from "../../shared/model-settings.ts"
 import { and, asc, eq, exists, gt, inArray, isNotNull, isNull, ne, sql, type SQL } from "drizzle-orm"
 import { alias, type SQLiteAsyncDatabase } from "drizzle-orm/sqlite-core"
@@ -69,6 +70,7 @@ export interface Machine {
   conflict: boolean
   diskFree: number | null
   memoryFree: number | null
+  load: ComputerLoad | null
   setup: typeof everyplaceMachines.$inferSelect.setup
   cua?: typeof everyplaceMachines.$inferSelect.cua
   accountSelection: typeof everyplaceMachines.$inferSelect.accountSelection
@@ -314,6 +316,7 @@ const workspaceMachineColumns = {
   conflict: everyplaceMachines.conflict,
   diskFree: everyplaceMachines.diskFree,
   memoryFree: everyplaceMachines.memoryFree,
+  load: everyplaceMachines.load,
   setup: everyplaceMachines.setup,
   cua: everyplaceMachines.cua,
   accountSelection: everyplaceMachines.accountSelection,
@@ -364,6 +367,7 @@ function buildWorkspaceUpdate<T>(
         conflict: m.conflict,
         diskFree: m.diskFree,
         memoryFree: m.memoryFree,
+        load: m.load,
         setup: m.setup,
         cua: m.cua,
         accountSelection: m.accountSelection,
@@ -538,7 +542,7 @@ export async function getDoctorWorkspace(db: Db, userId: string, workspaceId: st
     machines: machines.map((m): Machine => ({
       ...m,
       icon: null, accountSelection: null, skillsOnly: false, skillFiles: false, skillTargets: false, connectionTargets: false,
-      overrides: [], jobs: [], sharesJobs: false, modelReport: null, tailscale: null,
+      overrides: [], jobs: [], sharesJobs: false, load: null, modelReport: null, tailscale: null,
       exclusions: (byMachine.get(m.id) ?? []).map(({ itemId, agent }) => ({ itemId, agent })),
     })),
   }
@@ -878,6 +882,7 @@ const deviceMachineColumns = {
   discoveryId: everyplaceMachines.discoveryId,
   doctor: everyplaceMachines.doctor,
   accountSelection: everyplaceMachines.accountSelection,
+  load: everyplaceMachines.load,
 }
 export type DeviceMachine = Pick<typeof everyplaceMachines.$inferSelect, keyof typeof deviceMachineColumns>
 
@@ -1053,6 +1058,7 @@ async function readDeviceSync(db: Db, machine: DeviceMachine, report: DeviceRepo
       conflict: report.conflict,
       diskFree: report.diskFree ?? null,
       memoryFree: report.memoryFree ?? null,
+      load: recordLoad(machine.load, report.cpuLoad ?? null, report.memoryFree ?? null, now),
       jobs: JSON.stringify(report.jobs ?? []),
       // A poll without them means nothing changed since the last report.
       ...(report.modelReport && { modelReport: report.modelReport }),
