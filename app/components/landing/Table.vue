@@ -44,7 +44,7 @@ function show() {
   const source = images.get(shown.value)
   if (!source || !light.value) return
   const narrow = source.currentSrc.endsWith("-s.webp")
-  light.value.show({ key: shown.value, source, night: shown.value.endsWith("-night"), left: narrow ? 0.28 : 0, width: narrow ? 0.5 : 1 })
+  light.value.show({ key: shown.value + (narrow ? "-s" : ""), source, night: shown.value.endsWith("-night"), left: narrow ? 0.28 : 0, width: narrow ? 0.5 : 1 })
   lit.value = true
 }
 watch(shown, show, { flush: "post" })

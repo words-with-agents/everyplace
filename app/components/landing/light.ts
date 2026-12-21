@@ -94,8 +94,9 @@ export function createLight(canvas: HTMLCanvasElement, still: boolean) {
     const eased = progress * progress * (3 - 2 * progress)
     gl!.viewport(0, 0, canvas.width, canvas.height)
     for (const [unit, name, picture] of [[0, "from", from], [1, "to", to]] as const) {
-      const map = texture(picture)
+      // Select the unit first: a new picture binds itself while it uploads.
       gl!.activeTexture(gl!.TEXTURE0 + unit)
+      const map = texture(picture)
       gl!.bindTexture(gl!.TEXTURE_2D, map)
       gl!.uniform1i(uniforms[name]!, unit)
       gl!.uniform4f(uniforms[unit ? "cropTo" : "cropFrom"]!, picture.left, picture.width, 0, 0)

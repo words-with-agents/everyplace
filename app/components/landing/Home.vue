@@ -42,11 +42,13 @@ const step = ref(0)
 const sheet = reactive({ covers: false, header: false, passed: false })
 const picked = reactive<{ step?: number, app?: number }>({})
 function follow() {
+  // A frame asked for just before leaving the page still runs.
+  if (!main.value) return
   const height = innerHeight
-  const { top, bottom } = main.value!.querySelector(".sheet")!.getBoundingClientRect()
+  const { top, bottom } = main.value.querySelector(".sheet")!.getBoundingClientRect()
   Object.assign(sheet, { covers: top <= 0 && bottom >= height, header: top < 48 && bottom > 48, passed: top <= 0 })
   let current: HTMLElement | undefined
-  for (const section of main.value!.querySelectorAll<HTMLElement>("[data-section]")) {
+  for (const section of main.value.querySelectorAll<HTMLElement>("[data-section]")) {
     if (section.offsetTop - height * 0.01 <= scrollY) current = section
   }
   if (!current) return
