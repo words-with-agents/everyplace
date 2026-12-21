@@ -1,14 +1,17 @@
 <script setup lang="ts">
-import { getPlugin, plugins, pluginSetup } from "@everyplace/ai-plugins"
+import { pluginSetup, publicCatalog, type CatalogUpdate } from "@everyplace/ai-plugins"
 import { chats } from "~~/shared/chat"
 import { logoStyle, type CatalogApp } from "~/utils/connection-catalog"
 
 useHead({ title: "Plugin catalog · Everyplace" })
 const { data: snapshot } = useFetch<CatalogApp[]>("/executor-catalog.json", { server: false, deep: false })
+const { data: update } = useFetch<CatalogUpdate>("/plugin-catalog.json", { server: false, deep: false })
+const catalog = computed(() => publicCatalog(snapshot.value ?? [], update.value))
 const logos = computed(() => {
+  const ids = new Set(catalog.value.map(plugin => plugin.id))
   const styles = new Map<string, ReturnType<typeof logoStyle>>()
   for (const app of snapshot.value ?? []) {
-    if (app.icon !== undefined && getPlugin(app.id)) styles.set(app.id, logoStyle(app.icon))
+    if (app.icon !== undefined && ids.has(app.id)) styles.set(app.id, logoStyle(app.icon))
   }
   return styles
 })
@@ -16,16 +19,16 @@ const query = ref("")
 const savedOnly = ref(false)
 // One public ID per bookmark, until removed in this browser.
 const bookmarks = useLocalStorage<string[]>("everyplace:plugins:v1", [], { initOnMounted: true })
-const saved = computed(() => plugins.filter(plugin => bookmarks.value.includes(plugin.id)))
+const saved = computed(() => catalog.value.filter(plugin => bookmarks.value.includes(plugin.id)))
 const matching = computed(() => {
   const term = query.value.trim().toLowerCase()
-  return (savedOnly.value ? saved.value : plugins).filter(plugin =>
+  return (savedOnly.value ? saved.value : catalog.value).filter(plugin =>
     (plugin.name + " " + plugin.description).toLowerCase().includes(term))
 })
 const setup = ref<ReturnType<typeof pluginSetup>>()
 
 function toggle(id: string) {
-  const ids = saved.value.map(plugin => plugin.id)
+  const ids = bookmarks.value
   bookmarks.value = ids.includes(id) ? ids.filter(item => item !== id) : [...ids, id]
 }
 </script>
@@ -36,7 +39,7 @@ function toggle(id: string) {
     <main class="mx-auto max-w-2xl">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <h1 class="text-2xl font-semibold tracking-tight">Plugin catalog</h1>
-        <UiButton v-if="saved.length" label="Set up saved" @click="setup = pluginSetup(saved.map(plugin => plugin.id))" />
+        <UiButton v-if="saved.length" label="Set up saved" @click="setup = pluginSetup(bookmarks, catalog)" />
       </div>
       <div class="my-5 flex items-center gap-2">
         <UiInput v-model="query" type="search" class="min-w-0 flex-1" placeholder="Search plugins" aria-label="Search plugins" />
@@ -44,7 +47,7 @@ function toggle(id: string) {
       </div>
       <ul class="divide-y divide-default">
         <li v-for="plugin in matching" :key="plugin.id" class="flex items-center gap-2">
-          <button type="button" class="group flex min-w-0 flex-1 items-center gap-3 py-3 text-left" @click="setup = pluginSetup([plugin.id])">
+          <button type="button" class="group flex min-w-0 flex-1 items-center gap-3 py-3 text-left" @click="setup = pluginSetup([plugin.id], catalog)">
             <span class="grid size-10 shrink-0 place-items-center rounded-lg bg-elevated" aria-hidden="true">
               <span v-if="logos.get(plugin.id)" class="app-logo" :style="logos.get(plugin.id)" />
               <UiIcon v-else name="i-mingcute-plugin-2-line" class="size-5" />

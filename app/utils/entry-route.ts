@@ -6,7 +6,7 @@ const assetRoots = ["/horizon", "/guide", "/guides/migrate-from-executor", "/eve
 export function staticPublicRoute(url: URL) {
   const path = url.pathname.replace(/\/$/, "")
   if (assetRoots.some(root => path === root || path.startsWith(root + "/"))
-    || path === "/executor-catalog.json" || /^\/executor-logos-[^/]*\.webp$/.test(path)) return "missing-asset"
+    || path === "/plugin-catalog.json" || path === "/executor-catalog.json" || /^\/executor-logos-[^/]*\.webp$/.test(path)) return "missing-asset"
   return publicPages.find(page => path === "/" + page)
 }
 

@@ -1,0 +1,78 @@
+name: Plugin catalog
+on:
+  schedule:
+    - cron: "23 6 * * 1"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/plugin-catalog.yml
+      - scripts/*plugin-catalog.mjs
+      - packages/ai-plugins/src/**
+      - shared/plugin-catalog.ts
+      - public/executor-catalog.json
+
+permissions:
+  contents: read
+
+concurrency: plugin-catalog
+
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main' && github.repository == 'words-with-agents/everyplace'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      check: ${{ steps.check.outcome }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: corepack enable
+      - run: pnpm --filter everyplace install --frozen-lockfile --ignore-scripts --prod
+      - run: node --test packages/ai-plugins/test/*.test.ts test/plugin-catalog.test.mjs
+      - id: check
+        continue-on-error: true
+        run: node scripts/check-plugin-catalog.mjs "$RUNNER_TEMP/catalog.json"
+      # A retired link produces a corrected catalog and a failed check. An
+      # incomplete source produces no file, leaving the last good revision live.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: plugin-catalog
+          path: ${{ runner.temp }}/catalog.json
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: plugin-catalog
+          path: data
+      - name: Publish only catalog.json on its own branch
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          blob=$(git hash-object -w data/catalog.json)
+          tree=$(printf '100644 blob %s\tcatalog.json\n' "$blob" | git mktree)
+          parent=()
+          if git ls-remote --exit-code origin refs/heads/plugin-catalog; then
+            git fetch --depth=1 origin refs/heads/plugin-catalog
+            if [[ "$tree" == "$(git rev-parse 'FETCH_HEAD^{tree}')" ]]; then exit 0; fi
+            parent=(-p FETCH_HEAD)
+          fi
+          commit=$(git commit-tree "$tree" "${parent[@]}" -m 'chore(plugins): refresh verified listings')
+          git push origin "$commit:refs/heads/plugin-catalog"
+      - name: Flag failed checks after publishing corrections
+        if: needs.verify.outputs.check == 'failure'
+        run: exit 1
