@@ -1,8 +1,9 @@
 import { Readable } from "node:stream"
 import { discoverMcpAuthorization, fetchMcpSession, McpFetchError } from "is-mcp-ok"
 import { parse } from "valibot"
+import { publicRequest, publicUrl } from "./public-plugin-catalog.mjs"
 import { catalogCheck, catalogFeed } from "../shared/plugin-catalog.ts"
-import { getPlugin, githubRepository, openaiPluginId, plugins, pluginSetup, registryName } from "../packages/ai-plugins/src/index.ts"
+import { getPlugin, githubRepository, openaiPluginId, plugins, pluginSetup, publicCatalog, registryName } from "../packages/ai-plugins/src/index.ts"
 
 export const marketplace = "https://claude.com/marketplace/plugins"
 
@@ -56,7 +57,8 @@ export function selectListings({ items, plugins }) {
     const id = kind === "plugin" ? slug : slug.replace(/-connector$/, "")
     if (kind !== "plugin" && servers.has(id) && (!item.serverUrl || new URL(servers.get(id)).href !== new URL(item.serverUrl).href)) return
     const rank = Number.isSafeInteger(item.rank) && item.rank > 0 ? item.rank : undefined
-    matches.set(slug, matches.has(slug) ? null : { id, slug, name: title, description, rank, kind, tier: item.verifiedTier })
+    const endpoint = !kind && item.type === "remote" ? item.serverUrl : undefined
+    matches.set(slug, matches.has(slug) ? null : { id, slug, name: title, description, rank, kind, tier: item.verifiedTier, endpoint })
   }
   for (const item of items) {
     if (!["partner", "anthropic"].includes(item.verifiedTier) || !["remote", "local"].includes(item.type)) continue
@@ -137,7 +139,7 @@ async function checkChat(id, provider, link, download, report) {
 
 async function checkStore(provider, selected, prior, download, report) {
   // Bound requests while keeping feed order independent of network latency.
-  const pages = Readable.from(selected).map(async ({ id, name, description, slug, tier, rank, kind }) => {
+  const pages = Readable.from(selected).map(async ({ id, name, description, slug, tier, rank, kind, endpoint }) => {
     const key = slug ?? id
     const url = slug ? marketplace + "/" + slug : openai + id + "/"
     let page
@@ -146,7 +148,8 @@ async function checkStore(provider, selected, prior, download, report) {
     } catch (error) {
       report(id, provider, "Listing unavailable", true)
       if ([404, 410].includes(error.status)) prior.delete(key)
-      return prior.get(key)
+      const saved = prior.get(key)
+      return saved && { ...saved, endpoint: undefined, publisher: undefined }
     }
     if (slug) {
       const title = plainText(page.match(/<title>([^<]+) [|] Claude by Anthropic<\/title>/)?.[1])
@@ -157,7 +160,7 @@ async function checkStore(provider, selected, prior, download, report) {
         return
       }
       report(id, provider, "Listing matched")
-      return { id, name, description, slug, tier, rank, kind }
+      return { id, name, description, slug, tier, rank, kind, endpoint }
     }
     const heading = page.match(/<h1[^>]*>([^<]+)<\/h1>(?:<p[^>]*>([^<]+)<\/p>)?/)
     name ??= plainText(heading?.[1])
@@ -174,7 +177,9 @@ async function checkStore(provider, selected, prior, download, report) {
       return
     }
     report(id, provider, "Listing matched")
-    return { id, name, description, pluginId, rank }
+    const website = page.match(/<a href="(https:\/\/[^"]+)"[^>]*aria-label="Website /)?.[1]
+    const publisher = publicUrl(website)?.hostname.replace(/^www\./, "")
+    return { id, name, description, pluginId, rank, publisher }
   }, { concurrency: 8 })
   const result = (await pages.toArray()).filter(Boolean)
   const current = new Set(selected.map(item => item.slug ?? item.id))
@@ -202,7 +207,7 @@ async function checkClaude(prior, download, report) {
   }
   const remaining = baseline.filter(plugin => result.some(item => item.slug === plugin.claude))
   if (remaining.length < baseline.length / 2) throw new Error("Too few known Claude pages")
-  return parse(catalogFeed.entries.listings, result)
+  return result
 }
 
 async function checkOpenAI(prior, download, report) {
@@ -212,10 +217,10 @@ async function checkOpenAI(prior, download, report) {
   const minimum = Math.max(5, prior.size / 2, total / 2)
   const result = await checkStore("OpenAI", selected, prior, download, report)
   if (result.length < minimum) throw new Error("Too few matching OpenAI pages")
-  return parse(catalogFeed.entries.openai, result)
+  return result
 }
 
-// OAuth discovery can name a different server. Only contact the reviewed issuer for each service.
+// Keep pinned servers on their reviewed issuers. New connectors can only read standard metadata across origins.
 const issuers = {
   elevenlabs: "api.us.elevenlabs.io", granola: "mcp-auth.granola.ai", firecrawl: "www.firecrawl.dev",
   dropbox: "www.dropbox.com", asana: "app.asana.com",
@@ -231,16 +236,22 @@ const examples = {
   shopify: { call: { name: "search_docs_chunks", arguments: { prompt: "Product GraphQL Admin API" } }, expected: "Product" },
 }
 
-export async function checkMcp(plugin, request = fetch) {
+export async function checkMcp(plugin, request = publicRequest) {
   const origin = new URL(plugin.mcp).origin
+  const pinned = servers.get(plugin.id) === plugin.mcp
+  const signal = AbortSignal.timeout(15000)
   const allowed = async (input, init) => {
     const url = new URL(input)
-    if (url.origin !== origin && (!issuers[plugin.id] || url.origin !== "https://" + issuers[plugin.id])) throw new Error("Unreviewed issuer")
+    if (url.origin !== origin) {
+      const metadata = (init.method ?? "GET") === "GET" && /^\/\.well-known\/(oauth-authorization-server|openid-configuration)(\/|$)/.test(url.pathname)
+      const reviewed = issuers[plugin.id] && url.origin === "https://" + issuers[plugin.id]
+      if (pinned ? !reviewed : !metadata) throw new Error("Unreviewed issuer")
+    }
     return request(input, { ...init, redirect: "manual" })
   }
-  const example = examples[plugin.id]
+  const example = pinned && examples[plugin.id]
   try {
-    const { session } = await fetchMcpSession(plugin.mcp, { fetch: allowed, calls: example ? [example.call] : [] })
+    const { session } = await fetchMcpSession(plugin.mcp, { fetch: allowed, signal, calls: example ? [example.call] : [] })
     if (!session.tools.length) throw new Error("No tools")
     if (!example) return "tools/list"
     const result = session.calls[0]?.result
@@ -249,9 +260,15 @@ export async function checkMcp(plugin, request = fetch) {
     }
     return "tools/call " + example.call.name
   } catch (error) {
-    if (example || !(error instanceof McpFetchError) || error.status !== 401 || !error.wwwAuthenticate) throw error
-    await discoverMcpAuthorization(plugin.mcp, { wwwAuthenticate: error.wwwAuthenticate, fetch: allowed })
-    return "OAuth discovery"
+    if (example || !(error instanceof McpFetchError) || ![401, 403].includes(error.status)) throw error
+    if (pinned && !error.wwwAuthenticate) throw error
+    try {
+      await discoverMcpAuthorization(plugin.mcp, { wwwAuthenticate: error.wwwAuthenticate, fetch: allowed, signal })
+      return "OAuth discovery"
+    } catch (failure) {
+      if (pinned) throw failure
+      return "HTTP response"
+    }
   }
 }
 
@@ -329,20 +346,79 @@ async function publicSources(id, mcp, previous, download, report) {
   return { registry }
 }
 
+// A developer website is not itself an MCP URL. Use only a single active
+// server in that exact publisher namespace with a matching public host.
+async function publisherServer(domain, download) {
+  const namespace = domain.split(".").reverse().join(".") + "/"
+  const url = "https://registry.modelcontextprotocol.io/v0.1/servers?version=latest&search=" + encodeURIComponent(namespace)
+  const { servers, metadata } = JSON.parse(await download(url))
+  if (metadata?.nextCursor) return
+  const matches = servers.filter(({ server }) => server.name.startsWith(namespace))
+  if (matches.length !== 1) return
+  const remotes = matches[0].server.remotes?.filter(remote => remote.type === "streamable-http")
+  if (remotes?.length !== 1) return
+  const mcp = remotes[0].url
+  if (publicUrl(mcp) && !/[{}]/.test(mcp) && registryListing(matches, mcp)) {
+    return { mcp, registry: parse(catalogCheck.entries.registry, matches[0].server.name) }
+  }
+}
+
+async function publicChecks(feed, endpoints, publishers, { download, probe, report }) {
+  const checks = []
+  const domains = [...publishers.values()]
+  const probes = new Map()
+  const catalog = publicCatalog([], feed)
+  await Readable.from(catalog).forEach(async ({ id, storeId, claude, chatgpt }) => {
+    if (servers.has(id)) return
+    const app = storeId ?? id
+    let mcp = endpoints.get(claude)
+    let registry
+    if (!mcp && chatgpt) {
+      const domain = publishers.get(app)
+      if (!domain || domains.indexOf(domain) !== domains.lastIndexOf(domain)) return
+      try {
+        const match = await publisherServer(domain, download)
+        if (!match) return
+        mcp = match.mcp
+        registry = match.registry
+      } catch {
+        report(app, "MCP Registry", "Registry unavailable")
+        return
+      }
+    }
+    const url = publicUrl(mcp)
+    if (!url) return
+    const key = registry ? app : claude
+    if (!probes.has(url.href)) probes.set(url.href, probe({ id: (registry ? "openai:" : "connector:") + key, mcp }).catch(() => undefined))
+    const step = await probes.get(url.href)
+    const source = registry ? "MCP Registry" : "Claude"
+    report(key, source === "Claude" ? "Claude MCP" : source, step ?? "Could not verify access")
+    checks.push({ id: key, step, registry, source })
+  }, { concurrency: 12 })
+  return checks.sort((a, b) => a.id.localeCompare(b.id, "en") || a.source.localeCompare(b.source, "en"))
+}
+
 export async function inspectCatalog(report, { download = read, probe = checkMcp, previous } = {}) {
   const updates = { version: 1, unavailable: [], checks: [] }
+  // Keep discovery inputs in memory only. Never probe a URL from a saved feed.
+  const endpoints = new Map()
+  const publishers = new Map()
   // Store checks delete confirmed retirements from these fallback snapshots.
   const claudePrior = new Map(previous?.listings.map(item => [item.slug, item]))
   const openaiPrior = new Map(previous?.openai?.map(item => [item.id, item]))
   try {
-    updates.listings = await checkClaude(claudePrior, download, report)
+    const result = await checkClaude(claudePrior, download, report)
+    updates.listings = parse(catalogFeed.entries.listings, result)
+    for (const item of result) if (item.endpoint) endpoints.set(item.slug, item.endpoint)
   } catch (error) {
     if (!claudePrior.size) throw error
     updates.listings = [...claudePrior.values()]
     report("directory", "Claude", "Keeping previous listings", true)
   }
   try {
-    updates.openai = await checkOpenAI(openaiPrior, download, report)
+    const result = await checkOpenAI(openaiPrior, download, report)
+    updates.openai = parse(catalogFeed.entries.openai, result)
+    for (const item of result) if (item.publisher) publishers.set(item.id, item.publisher)
   } catch {
     updates.openai = previous?.openai && [...openaiPrior.values()]
     report("directory", "OpenAI", "Keeping previous listings", true)
@@ -354,7 +430,7 @@ export async function inspectCatalog(report, { download = read, probe = checkMcp
       if (previous?.unavailable.includes(id)) updates.unavailable.push(id)
       continue
     }
-    const last = previous?.checks?.find(item => item.id === id)
+    const last = previous?.checks?.find(item => !item.source && item.id === id)
     const check = { id, ...await publicSources(id, mcp, last, download, report) }
     try {
       check.step = await retry(() => probe({ id, mcp }))
@@ -365,6 +441,16 @@ export async function inspectCatalog(report, { download = read, probe = checkMcp
       report(id, "MCP", gone ? "Endpoint retired" : "Could not verify access", true)
     }
     updates.checks.push(check)
+  }
+
+  const discovered = await publicChecks(updates, endpoints, publishers, { download, probe, report })
+  updates.checks.push(...discovered)
+  for (const source of ["Claude", "MCP Registry"]) {
+    const current = discovered.filter(check => check.source === source)
+    const prior = previous?.checks?.filter(check => check.source === source && check.step).length ?? 0
+    if (!current.length && !prior) continue
+    const responses = current.filter(check => check.step).length
+    report("directory", source === "Claude" ? "Claude MCP" : source, responses + " of " + current.length + " responded (previously " + prior + ")", !responses || responses < prior / 2)
   }
 
   for (const [provider, link] of Object.entries(pluginSetup(["gmail"]).links)) {

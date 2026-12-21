@@ -1,5 +1,5 @@
 import * as v from "valibot"
-import { githubRepository, openaiPluginId, registryName } from "../packages/ai-plugins/src/index.ts"
+import { githubRepository, mcpSteps, openaiPluginId, registryName } from "../packages/ai-plugins/src/index.ts"
 
 const id = v.pipe(v.string(), v.regex(/^[a-z0-9-]{1,80}$/))
 
@@ -11,8 +11,9 @@ const listing = {
 }
 
 export const catalogCheck = v.object({
-  id,
-  step: v.optional(v.picklist(["OAuth discovery", "tools/list", "tools/call resolve-library-id", "tools/call search_docs_chunks"])),
+  id: v.pipe(v.string(), v.regex(/^[a-z0-9-]{1,90}$/)),
+  step: v.optional(v.picklist(mcpSteps)),
+  source: v.optional(v.picklist(["Claude", "MCP Registry"])),
   registry: v.optional(v.pipe(v.string(), v.maxLength(150), v.regex(registryName))),
   github: v.optional(v.object({
     repo: v.pipe(v.string(), v.maxLength(150), v.regex(githubRepository)),
@@ -34,7 +35,8 @@ export const catalogFeed = v.object({
     pluginId: v.pipe(v.string(), v.regex(openaiPluginId)),
   })), v.maxLength(2000), v.check(items => new Set(items.map(item => item.pluginId)).size === items.length
     && new Set(items.map(item => item.id)).size === items.length))),
-  checks: v.optional(v.pipe(v.array(catalogCheck), v.maxLength(100))),
+  checks: v.optional(v.pipe(v.array(catalogCheck), v.maxLength(7100),
+    v.check(items => new Set(items.map(item => (item.source ?? "") + ":" + item.id)).size === items.length))),
   unavailable: v.pipe(v.array(id), v.maxLength(100)),
   notionInstall: v.boolean(),
 })

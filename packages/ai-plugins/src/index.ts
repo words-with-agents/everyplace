@@ -1,8 +1,16 @@
+export const mcpSteps = ["HTTP response", "OAuth discovery", "tools/list", "tools/call resolve-library-id", "tools/call search_docs_chunks"] as const
+
+interface McpCheck {
+  step?: typeof mcpSteps[number]
+  source?: "Claude" | "MCP Registry"
+}
+
 export interface Plugin {
   id: string
   name: string
   description: string
   mcp?: string
+  mcpCheck?: McpCheck
   storeId?: string
   chatgpt?: string
   claude?: string
@@ -65,12 +73,11 @@ export interface CatalogUpdate {
   version: 1
   listings: (Listing & { slug: string; kind?: "desktop" | "plugin"; tier?: "partner" | "anthropic" })[]
   openai?: (Listing & { pluginId: string })[]
-  checks?: {
+  checks?: (McpCheck & {
     id: string
-    step?: "OAuth discovery" | "tools/list" | "tools/call resolve-library-id" | "tools/call search_docs_chunks"
     registry?: string
     github?: { repo: string; stars: number; pushedAt: string }
-  }[]
+  })[]
   unavailable: string[]
   notionInstall: boolean
 }
@@ -114,7 +121,7 @@ export function publicCatalog(apps: readonly { id: string; name: string }[], upd
       openai.set(bookmark(item, "openai:" + item.id, openai), item)
     }
   }
-  const checks = new Map(update.checks?.map(item => [item.id, item]))
+  const checks = new Map(update.checks?.map(item => [(item.source ?? "") + ":" + item.id, item]))
   const catalog = [...plugins]
   for (const id of new Set([...connectors.keys(), ...extensions.keys(), ...openai.keys()])) {
     const item = connectors.get(id) ?? openai.get(id) ?? extensions.get(id)
@@ -132,14 +139,19 @@ export function publicCatalog(apps: readonly { id: string; name: string }[], upd
   catalog.sort((a, b) => rank(a.id) - rank(b.id) || a.name.localeCompare(b.name, "en"))
   return catalog.map(plugin => {
     const { id } = plugin
-    const check = checks.get(id)
+    const connector = connectors.get(id)
+    const app = openai.get(id)
+    const check = checks.get(":" + id)
+      ?? (connector && checks.get("Claude:" + connector.slug))
+      ?? (app && checks.get("MCP Registry:" + app.id))
     return {
       ...plugin,
-      claude: connectors.get(id)?.slug,
-      desktop: connectors.get(id)?.kind === "desktop",
+      claude: connector?.slug,
+      desktop: connector?.kind === "desktop",
       claudePlugin: extensions.get(id)?.slug,
+      mcpCheck: check,
       mcp: update.unavailable.includes(id) ? undefined : plugin.mcp,
-      chatgpt: openai.get(id)?.pluginId ?? (update.notionInstall ? plugin.chatgpt : undefined),
+      chatgpt: app?.pluginId ?? (update.notionInstall ? plugin.chatgpt : undefined),
       registry: check?.registry,
       repository: check?.github?.repo,
     }
