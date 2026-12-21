@@ -32,6 +32,13 @@ export const plugins: readonly Plugin[] = [
   { id: "mobbin", name: "Mobbin", description: "Find interface design examples", mcp: "https://api.mobbin.com/mcp" },
 ]
 
+// Some store connectors can be checked without offering them for automatic import.
+export const verificationServers = new Map([
+  ...plugins.flatMap(plugin => plugin.mcp ? [[plugin.id, plugin.mcp] as const] : []),
+  ["gmail", "https://gmailmcp.googleapis.com/mcp/v1"],
+  ["slack", "https://mcp.slack.com/mcp"],
+])
+
 export const chatUrls = { Claude: "https://claude.ai/new", ChatGPT: "https://chatgpt.com/" }
 
 export function claudeConnector(name: string, url: string) {

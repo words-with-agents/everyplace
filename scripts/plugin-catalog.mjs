@@ -1,19 +1,17 @@
 import { discoverMcpAuthorization, fetchMcpSession, McpFetchError } from "is-mcp-ok"
 import { parse } from "valibot"
 import { catalogFeed } from "../shared/plugin-catalog.ts"
-import { brandName, getPlugin, plugins, pluginSetup } from "../packages/ai-plugins/src/index.ts"
+import { brandName, getPlugin, plugins, pluginSetup, verificationServers } from "../packages/ai-plugins/src/index.ts"
 
 export const marketplace = "https://claude.com/marketplace/plugins"
 
 // These marketplace servers are pinned for verification only. They are never
 // imported into a user's workspace or fetched from a URL supplied by the feed.
 export const servers = new Map([
-  ...plugins.filter(plugin => plugin.mcp).map(plugin => [plugin.id, plugin.mcp]),
+  ...verificationServers,
   ["google-drive", "https://drivemcp.googleapis.com/mcp/v1"],
-  ["gmail", "https://gmailmcp.googleapis.com/mcp/v1"],
   ["google-calendar", "https://calendarmcp.googleapis.com/mcp/v1"],
   ["canva", "https://mcp.canva.com/mcp"],
-  ["slack", "https://mcp.slack.com/mcp"],
   ["shopify", "https://setup.shopify.com/mcp"],
   ["elevenlabs", "https://api.elevenlabs.io/v1/mcp-claude-marketplace"],
   ["vidiq", "https://mcp.vidiq.com/mcp"],
