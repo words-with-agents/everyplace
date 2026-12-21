@@ -110,6 +110,7 @@ const unrecorded: Record<string, string> = {
   "api/hooks/[id]/[token].post.ts": "a webhook delivery, listed with its webhook",
   "api/teleproxy/v1/actions-token/[id].post.ts": "exchanges a GitHub Actions token",
   "api/device/actions.post.ts": "computer actions, moved into history with sessions",
+  "api/device/cua.post.ts": "reads computer use preferences without changing the profile",
   "api/device/bundle-ticket.post.ts": "issues a short-lived proof for a bundle transfer without changing the profile",
   "api/device/bundle-peer.post.ts": "checks another computer's bundle",
   "api/device/hooks.post.ts": "webhook deliveries, listed with their webhook",

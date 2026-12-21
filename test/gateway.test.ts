@@ -10,6 +10,8 @@ import { test, type TestContext } from "node:test"
 // @ts-expect-error plain JavaScript package
 import { main } from "../cli/src/main.mjs"
 // @ts-expect-error plain JavaScript package
+import { pairingKey } from "../cli/src/files.mjs"
+// @ts-expect-error plain JavaScript package
 import { preparedSearch } from "../cli/src/gateway-search.mjs"
 // @ts-expect-error plain JavaScript package
 import { codexFailure, throughEveryplace } from "../cli/src/gateway.mjs"
@@ -1683,4 +1685,37 @@ console.log(JSON.stringify({repository: process.argv[3], active: true}))
   assert.equal(value(single.result).structuredContent.page, "hosted")
   assert.equal(value(mixed.result)[1].structuredContent.active, true)
   assert.deepEqual(calls(), ["hosted", "hosted", "hello"])
+})
+
+test("list_computers reads current preferences only for the paired profile and never controls a desktop", async t => {
+  const { home, env, run } = fixture(t)
+  const list = { method: "tools/list" }
+  const init = { method: "initialize", params: {} }
+  const [off, normal] = await run([init, list])
+  assert.doesNotMatch(off.result.instructions ?? "", /list_computers/)
+  assert.ok(!normal.result.tools.some((tool: { name: string }) => tool.name === "list_computers"))
+  const config = { server: "https://example.test", token: "token", workspaceId: "ws_test", machineId: "mc_test" }
+  mkdirSync(env.EVERYPLACE_HOME, { recursive: true })
+  writeFileSync(join(env.EVERYPLACE_HOME, "config.json"), JSON.stringify(config))
+  writeFileSync(join(env.EVERYPLACE_HOME, "cua-enabled"), pairingKey(config))
+  const targets = [{ id: "a", name: "Laptop", online: true, cua: { preference: "preferred", instructions: "Use the remote-browser skill" } }]
+  let reads = 0
+  t.mock.method(globalThis, "fetch", async (url: URL) => {
+    assert.equal(url.pathname, "/api/device/cua")
+    return Response.json(reads++ === 0 ? targets : [])
+  })
+  const [on, tools, first, disabled, bad, removed] = await run([
+    init, list, request("list_computers"), request("list_computers"), request("list_computers", { action: "click" }), request("cua", { action: "screenshot" }),
+  ], ["--codex-home", home])
+  assert.match(on.result.instructions, /signed-in browser session.*call list_computers/)
+  assert.equal(tools.result.tools.find((tool: { name: string }) => tool.name === "list_computers").annotations.readOnlyHint, true)
+  assert.ok(!tools.result.tools.some((tool: { name: string }) => tool.name === "cua"))
+  assert.deepEqual(JSON.parse(first.result.content[0].text), targets)
+  assert.deepEqual(JSON.parse(disabled.result.content[0].text), [])
+  assert.equal(bad.error.code, -32602)
+  assert.equal(removed.error.code, -32602)
+  assert.equal(reads, 2)
+  writeFileSync(join(env.EVERYPLACE_HOME, "config.json"), JSON.stringify({ ...config, machineId: "another" }))
+  const [changed] = await run([list])
+  assert.ok(!changed.result.tools.some((tool: { name: string }) => tool.name === "list_computers"))
 })

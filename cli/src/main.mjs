@@ -281,7 +281,7 @@ function checkSyncPairing(file, config) {
 export async function syncOnce({ config, where, since, applied, log, jobs = false, tailscale = false, shareAgentFiles = false, reportAgentFiles = true, adopt = [], env = process.env, watchCache, hooks }) {
   const { config: file, store, home } = where
   checkSyncPairing(file, config)
-  const [{ hash, writeFile }, { agentFiles, managedBlocks }, { claudePool, machineSetup, skillRootsStamp, teleproxyService }] = await Promise.all([
+  const [{ hash, writeFile, pairingKey }, { agentFiles, managedBlocks }, { claudePool, machineSetup, skillRootsStamp, teleproxyService }] = await Promise.all([
     import("./files.mjs"),
     import("./agent-files.mjs"),
     import("./setup.mjs"),
@@ -301,7 +301,7 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
   if (watchCache && !cachedSkills && rootStamp?.settled) {
     watchCache.skills = { stamp: rootStamp.stamp, value: setup.skills, at: Date.now() }
   }
-  const state = { ...await machineState(home, jobs, env), modelSettings: true, ...(setup.claudeAccounts && { claudeFallback: true }), accountSelection: true, setup, skillTargets: true, connectionTargets: true, skillFiles: true }
+  const state = { ...await machineState(home, jobs, env), modelSettings: true, ...(setup.claudeAccounts && { claudeFallback: true }), accountSelection: true, cua: true, setup, skillTargets: true, connectionTargets: true, skillFiles: true }
   // The agents' files go up when they change, and on the first poll of a run.
   const sentFile = join(where.data, "agent-files-sent")
   const changedAgentFiles = (first) => {
@@ -318,11 +318,18 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
       },
     }
   }
+  // One discovery marker per profile. The computer list is always read live.
+  function saveCua(response) {
+    const file = join(where.data, "cua-enabled")
+    const enabled = response.cua && !response.skillsOnly ? pairingKey(config) : ""
+    if (enabled !== (existsSync(file) ? readFileSync(file, "utf8") : "")) writeFile(file, enabled)
+  }
   const before = changedAgentFiles(since === -1)
   const res = await post(config.server, "/api/device/sync", { applied, since, ...state, agentFiles: before.agentFiles }, config.token)
   const { saveSessionPolicy } = await import("./link-policy.mjs")
   checkSyncPairing(file, config)
   saveSessionPolicy(where, config, res)
+  saveCua(res)
   before.sent?.()
   if (setup.claudeAccounts) (await import("./teleproxy.mjs")).saveFallback(pool, res.claudeFallback)
   if (res.accountSelection) await (await import("./accounts.mjs")).saveSelection(pool, res.accountSelection)
@@ -336,6 +343,11 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
     } catch {
       log("Couldn't update the Tailscale list. Library sync will continue.")
     }
+  }
+  if (!res.items && !res.skillsOnly) {
+    checkSyncPairing(file, config)
+    if ((await import("./settings.mjs")).syncSettings(where, config, "enforce") === "conflict")
+      log("Review the enrolled Codex MCP policy and local configuration.")
   }
   if (!res.items && !res.doctorId) {
     const modelReport = res.modelRules
@@ -364,6 +376,7 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
   const confirmed = await post(config.server, "/api/device/sync", { applied: revision, since: res.revision, conflict, doctor, doctorMcp, doctorFiles, doctorDisk, ...state, modelReport, setup: nextSetup, agentFiles: after.agentFiles }, config.token)
   checkSyncPairing(file, config)
   saveSessionPolicy(where, config, confirmed)
+  saveCua(confirmed)
   where.lastModelReport = digest
   after.sent?.()
   return revision
@@ -786,7 +799,22 @@ export async function main(argv, { env = process.env, log = console.log, input =
       throw new Error("Run everyplace gateway --codex-home <dir> with --allow <server.tool> or --prompt <server.tool>.")
     }
     const { serveGateway } = await import("./gateway.mjs")
-    return serveGateway({ env, workflows, operations, prepare, data: where.data, store: where.store, netlifyTeam: values["netlify-team"], home: values["codex-home"], allowed: values.allow, writesFrom: values["writes-from"], grantsFrom: values["grants-from"], accessRequests: values["access-requests"], promptGrants: values.prompt, manifest: values["skills-from"], skillFiles: values["skill-files"], input, output })
+    let cua
+    const marker = join(where.data, "cua-enabled")
+    if (!prepare && values["netlify-team"] === undefined && existsSync(marker)) {
+      const files = await import("./files.mjs")
+      const config = readConfig(where.config)
+      const checks = makePairingChecks(where, false, files)
+      if (config && !checks.isSkillsOnly() && readFileSync(marker, "utf8") === files.pairingKey(config)) {
+        cua = async () => {
+          checks.checkPairing(config, true)
+          const computers = await post(config.server, "/api/device/cua", {}, config.token, "error", AbortSignal.timeout(8000))
+          checks.checkPairing(config, true)
+          return computers
+        }
+      }
+    }
+    return serveGateway({ env, cua, workflows, operations, prepare, data: where.data, store: where.store, netlifyTeam: values["netlify-team"], home: values["codex-home"], allowed: values.allow, writesFrom: values["writes-from"], grantsFrom: values["grants-from"], accessRequests: values["access-requests"], promptGrants: values.prompt, manifest: values["skills-from"], skillFiles: values["skill-files"], input, output })
   }
 
   if (command === "github") {

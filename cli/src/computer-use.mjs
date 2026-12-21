@@ -1,0 +1,1 @@
+export const computerUseInstructions = "The user has configured computer use preferences. When a task needs a desktop app or a signed-in browser session, call list_computers first to check the user's preferred computer and instructions, then verify access with existing tools."

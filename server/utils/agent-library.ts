@@ -1,9 +1,9 @@
 import type { Agent } from "whoacted"
-import { and, asc, eq, inArray, ne, sql } from "drizzle-orm"
+import { and, asc, eq, exists, inArray, ne, sql } from "drizzle-orm"
 import { HTTPError } from "h3"
 import * as v from "valibot"
 import { everyplaceItems as items, everyplaceMachines as machines, everyplaceWorkspaces as spaces } from "../databases/default/everyplace.ts"
-import { type Db, type Machine, ownWorkspace, saveItem, updateMachine, updateWorkspace } from "./everyplace.ts"
+import { type Db, type Machine, cuaTargets, ownWorkspace, saveItem, updateMachine, updateWorkspace } from "./everyplace.ts"
 import { agentActor, OWNER, withHistory, type Actor } from "./history.ts"
 import { skillLibrary } from "./skill-library.ts"
 import type { SkillFolder } from "../../shared/skill-releases.ts"
@@ -68,9 +68,12 @@ export function agentLibrary(db: Db, userId: string, client?: string, preloaded?
     return skillLibrary(db, userId, id, preloaded?.user, writer(agent))
   }
   return {
-    workspaces: (includeUsage = false) => db.select({
+    workspaces: (includeCapabilities = false) => db.select({
       id: spaces.id, name: spaces.name, access: spaces.agentAccess,
-      ...includeUsage && { usage: spaces.agentUsageAccess },
+      ...includeCapabilities && {
+        usage: spaces.agentUsageAccess,
+        cua: exists(db.select({ id: machines.id }).from(machines).where(cuaTargets(spaces.id))),
+      },
     }).from(spaces).where(visible),
     async list(id: string, kind: "content" | "connections", query?: string) {
       const filter = and(inSpace(id), kind === "connections" ? eq(items.kind, "connection") : inArray(items.kind, ["skill", "instruction"]))
@@ -99,13 +102,13 @@ export function agentLibrary(db: Db, userId: string, client?: string, preloaded?
     },
     async computers(id: string) {
       const rows = await db.select({
-        id: machines.id, name: machines.name, skillsOnly: machines.skillsOnly, lastSeen: machines.lastSeen, setup: machines.setup, primaryMachineId: spaces.primaryMachineId,
+        id: machines.id, name: machines.name, cua: machines.cua, skillsOnly: machines.skillsOnly, lastSeen: machines.lastSeen, setup: machines.setup, primaryMachineId: spaces.primaryMachineId,
       }).from(machines).innerJoin(spaces, eq(spaces.id, machines.workspaceId))
         .where(inSpace(id)).orderBy(asc(machines.createdAt))
       const now = Date.now()
       // Same two-minute window as the Computers page.
-      return rows.map(({ primaryMachineId, lastSeen, ...machine }) => ({
-        ...machine, online: now - lastSeen < 120_000, lastSeen: new Date(lastSeen).toISOString(), primary: machine.id === primaryMachineId,
+      return rows.map(({ primaryMachineId, lastSeen, cua, ...machine }) => ({
+        ...machine, ...(cua && !machine.skillsOnly && { cua }), online: now - lastSeen < 120_000, lastSeen: new Date(lastSeen).toISOString(), primary: machine.id === primaryMachineId,
       }))
     },
     /** The settings script, the only script an agent reads. Other scripts can hold anything. */

@@ -14,6 +14,7 @@ import { MAX_READS, MAX_SOURCE, runScript } from "./gateway-code.mjs"
 import { serveTools } from "./mcp-stdio.mjs"
 import { containsSecret } from "./redaction.mjs"
 import { rejection, rejectionMessage } from "./rejection.mjs"
+import { computerUseInstructions } from "./computer-use.mjs"
 import { rankEntries, skillsTool } from "./gateway-data.mjs"
 
 const path = { type: "string", description: "An exact server.tool path returned by search." }
@@ -452,7 +453,7 @@ function savedConnections(store) {
 const usage = "Run gateway --codex-home <absolute Codex home> --allow <server.tool> or --prompt <server.tool> for direct tools only."
 const grantsUnusable = failure("The gateway grants file cannot be used, so this gateway serves nothing. Fix it with everyplace connections grants. No calls were made.")
 
-export async function serveGateway({ env, workflows, operations, prepare, data, store, home, netlifyTeam, allowed: allowFlags = [], writesFrom, grantsFrom, promptGrants: promptFlags = [], accessRequests = false, manifest, skillFiles = false, input, output }) {
+export async function serveGateway({ env, cua, workflows, operations, prepare, data, store, home, netlifyTeam, allowed: allowFlags = [], writesFrom, grantsFrom, promptGrants: promptFlags = [], accessRequests = false, manifest, skillFiles = false, input, output }) {
   if (grantsFrom !== undefined && !isAbsolute(grantsFrom)) throw new Error("--grants-from requires an absolute path.")
   if (accessRequests && grantsFrom === undefined) throw new Error("--access-requests needs --grants-from <file>, so a grant can reach this gateway.")
   const flagWrites = writeGrants(writesFrom)
@@ -492,7 +493,7 @@ export async function serveGateway({ env, workflows, operations, prepare, data, 
   }
   let grantsStamp = stampGrants()
   let grants = resolveGrants()
-  if (!grants.allowed.length && !grants.promptGrants.length && grantsFrom === undefined) throw new Error(usage)
+  if (cua === undefined && !grants.allowed.length && !grants.promptGrants.length && grantsFrom === undefined) throw new Error(usage)
   let grantsBroken = false
   const { EVERYPLACE_CF_ACCESS_TOKEN, EVERYPLACE_CF_ACCOUNT, EVERYPLACE_ACTIONS_HELPER, ...childEnv } = env
   const local = [cloudflareAccess(EVERYPLACE_CF_ACCOUNT, EVERYPLACE_CF_ACCESS_TOKEN, data), actionsAccess(EVERYPLACE_ACTIONS_HELPER)].filter(Boolean)
@@ -681,6 +682,9 @@ export async function serveGateway({ env, workflows, operations, prepare, data, 
   // Grants from a file can gain a write without a restart, so such a gateway always offers write.
   const writable = writes.size > 0 || grantsFrom !== undefined
   const offered = gatewayTools(writable)
+  if (cua) offered.push(tool("list_computers", "Find computers for computer use",
+    "List computers enabled for computer use (CUA) in this profile. Respect a named target. Otherwise try online preferred computers before available ones. Follow the computer's instructions using existing skills or tools. Online means recent sync only. Verify access and permissions separately.",
+    { type: "object", properties: {}, additionalProperties: false }))
   if (manifest !== undefined) offered.push(skills(skillFiles))
   if (writable) {
     offered.push({
@@ -728,6 +732,13 @@ export async function serveGateway({ env, workflows, operations, prepare, data, 
       }
       reloadGrants()
       if (grantsBroken) return grantsUnusable
+      if (name === "list_computers") {
+        try {
+          return json(await cua())
+        } catch {
+          return failure("Could not read computer preferences. Check the pairing and connection before choosing a computer.")
+        }
+      }
       const writing = name === "write"
       let calls
       if (name === "search") {
@@ -837,7 +848,8 @@ export async function serveGateway({ env, workflows, operations, prepare, data, 
         return failure(codexFailure(error, subject, stopped))
       }
     }), {
-      prompts, instructions: operations?.instructions, operations: operations?.operations,
+      prompts, operations: operations?.operations,
+      instructions: cua ? [computerUseInstructions, operations?.instructions].filter(Boolean).join(" ") : operations?.instructions,
       refuse: (name, args) => name === "describe" || name === "call" || (name === "execute" && isRecord(args) && Object.hasOwn(args, "calls"))
         ? refuse(name) : undefined,
     })

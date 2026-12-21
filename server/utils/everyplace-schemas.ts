@@ -66,10 +66,15 @@ export const AccountEdit = v.union([
   AccountSelection,
   v.strictObject({ provider: v.picklist(["claude", "codex"]), choice: v.union([accountAlias, v.literal("auto")]) }),
 ])
+export const CuaSettings = v.strictObject({
+  preference: v.picklist(["preferred", "available"]),
+  instructions: v.pipe(v.string(), v.maxLength(1000)),
+})
 export const MachineBody = v.union([
   v.strictObject({ name: MachineName, icon: DeviceIcon }),
   SyncScope,
   v.strictObject({ accountSelection: AccountEdit }),
+  v.strictObject({ cua: v.nullable(CuaSettings) }),
 ])
 export { AccountSelection }
 /** A computer pairs with the device code Better Auth gave it. */
@@ -183,6 +188,7 @@ export const SyncBody = v.object({
   modelSettings: v.optional(v.boolean()),
   claudeFallback: v.optional(v.boolean()),
   accountSelection: v.optional(v.boolean()),
+  cua: v.optional(v.boolean()),
   modelReport: v.optional(ModelReport),
   skillFiles: v.optional(v.boolean()),
   skillTargets: v.optional(v.boolean()),

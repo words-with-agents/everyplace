@@ -18,7 +18,7 @@ test("copies an older database with prefixed table names without firing triggers
     INSERT INTO user (id, name, email) VALUES ('u1', 'Ada', 'ada@example.org');
     INSERT INTO organization (id, name, slug, created_at, metadata) VALUES ('org1', 'Team', 'team', 1, '{"createdBy":"u1"}');
     INSERT INTO legacy_workspaces (id, user_id, name, created_at) VALUES ('ws1', 'u1', 'Personal', 1);
-    INSERT INTO legacy_machines (id, workspace_id, name, token_hash, last_seen, created_at) VALUES ('mc1', 'ws1', 'Laptop', 'hash', 2, 2);
+    INSERT INTO legacy_machines (id, workspace_id, name, token_hash, last_seen, created_at, cua) VALUES ('mc1', 'ws1', 'Laptop', 'hash', 2, 2, '{"instructions":"Use Preview"}');
     UPDATE legacy_workspaces SET primary_machine_id = 'mc1' WHERE id = 'ws1';
     INSERT INTO legacy_items (id, workspace_id, kind, name, body, files, digest, publisher, opt_in, updated_at) VALUES ('it1', 'ws1', 'skill', 'notes', '${body.replaceAll("'", "''")}', '{}', 'sha', 'ada', 1, 3);
     INSERT INTO legacy_usage (machine_id, day, updated_at, rows) VALUES ('mc1', '2026-12-19', 4, '[]');
