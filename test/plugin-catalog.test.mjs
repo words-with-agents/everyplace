@@ -10,10 +10,10 @@ const remote = {
   slug: "dropbox-connector", title: "Dropbox", rank: 1, verifiedTier: "partner", type: "remote",
   serverUrl: servers.get("dropbox"), worksWith: ["claude"], beta: false, oneLiner: "Find files",
 }
-const apps = [{ id: "dropbox", name: "Dropbox", package: "@executor.sh/dropbox" }]
+const extension = { slug: "plugin-dev", title: "plugin-dev", anthropicVerified: true }
 
-function stream(items) {
-  return flight([{ data: { items } }])
+function stream(items, plugins = [extension]) {
+  return flight([{ data: { items, plugins } }])
 }
 
 function flight(data) {
@@ -23,25 +23,26 @@ function flight(data) {
 
 test("read split records without evaluating page scripts and reject incomplete snapshots", () => {
   const items = [remote, ...Array(100).fill({})]
-  assert.deepEqual(listings("<script>throw 1</script>" + stream(items)), items)
+  assert.deepEqual(listings("<script>throw 1</script>" + stream(items)), { items, plugins: [extension] })
+  assert.throws(() => listings(stream(items, [])), /Incomplete/)
   assert.throws(() => listings(stream([remote])), /Incomplete/)
   assert.throws(() => listings(stream(Array(100).fill({ ...remote, rank: null }))), /Incomplete/)
   assert.throws(() => listings("unavailable"), /Missing/)
 })
 
-test("Claude requires a unique partner listing and matching package regardless of rank", () => {
-  assert.equal(selectListings([remote], apps, [])[0].name, "Dropbox")
-  assert.equal(selectListings([{ ...remote, rank: 1000 }], apps, apps)[0].rank, 1000)
-  assert.equal(selectListings([{ ...remote, rank: null }], apps, apps)[0].id, "dropbox")
+test("Claude uses the verification flag for each kind of listing without an Executor match", () => {
+  const desktop = { ...remote, slug: "desktop-app", type: "local", serverUrl: null }
+  const items = [remote, desktop, { ...remote, slug: "preview", beta: true, rank: 1000, serverUrl: null }]
+  const selected = selectListings({ items, plugins: [extension, { ...extension, slug: "other", anthropicVerified: false }] })
+  assert.deepEqual(selected.map(item => item.id), ["dropbox", "desktop-app", "preview", "plugin-dev"])
+  assert.equal(selected[1].kind, "desktop")
+  assert.equal(selected[2].rank, 1000)
+  assert.equal(selected[3].kind, "plugin")
   for (const change of [
-    { type: "local" }, { verifiedTier: "community" }, { beta: true },
-    { title: "Other" }, { slug: "../dropbox" }, { worksWith: ["claude-code"] }, { serverUrl: "http://example.org" },
-  ]) assert.deepEqual(selectListings([{ ...remote, ...change }], apps, apps), [])
-  assert.deepEqual(selectListings([remote, remote], apps, apps), [])
-  assert.deepEqual(selectListings([remote], [{ ...apps[0], package: "unrelated" }], apps), [])
-  assert.deepEqual(selectListings([remote], apps, [{ id: "dropbox", name: "Other" }]), [])
-  const notion = { id: "notion", name: "Notion", package: "@executor.sh/notion" }
-  assert.deepEqual(selectListings([{ ...remote, title: "Notion", slug: "notion" }], [notion], []), [])
+    { verifiedTier: "community" }, { slug: "../dropbox" }, { serverUrl: "http://example.org" },
+    { slug: "notion", title: "Notion" },
+  ]) assert.deepEqual(selectListings({ items: [{ ...remote, ...change }], plugins: [] }), [])
+  assert.deepEqual(selectListings({ items: [remote, remote], plugins: [] }), [])
 })
 
 test("an HTML response, a bare 401 or an unreviewed OAuth destination is not proof of MCP support", async () => {
@@ -58,23 +59,40 @@ test("an HTML response, a bare 401 or an unreviewed OAuth destination is not pro
 })
 
 const baseline = plugins.filter(plugin => plugin.claude)
-const index = JSON.stringify({ apps: baseline.map(({ id, name }) => ({ id, name, package: "@executor.sh/" + id })) })
 const page = stream([...baseline.map(plugin => ({
   ...remote, slug: plugin.claude, title: plugin.name, serverUrl: servers.get(plugin.id),
 })), ...Array(100).fill({})])
 
 test("a broken source cannot produce a replacement catalog", async () => {
-  await assert.rejects(inspectCatalog([], assert.fail, { download: async url => url === marketplace ? page : '{"apps":[]}' }), /Too few known/)
+  await assert.rejects(inspectCatalog(() => {}, { download: async () => stream([remote, ...Array(100).fill({})]) }), /Too few known/)
+})
+
+test("losing Claude plugin verification cannot silently remove plugins while connectors still match", async () => {
+  const previous = {
+    listings: [{ id: "plugin-dev", slug: "plugin-dev", kind: "plugin", name: "Developer Toolkit", description: "Build plugins" }],
+    unavailable: [],
+  }
+  const result = await inspectCatalog(() => {}, {
+    previous,
+    async download(url) {
+      if (url === marketplace) return page.replace("anthropicVerified", "missingVerification")
+      const plugin = baseline.find(item => url === marketplace + "/" + item.claude)
+      if (plugin) return "<title>" + plugin.name + " plugin | Claude by Anthropic</title>"
+      return ""
+    },
+    probe: async () => "tools/list",
+  })
+  assert.deepEqual(result.listings, previous.listings)
 })
 
 test("withdraw changed listings and confirmed removals while keeping transient failures separate", async () => {
   const reports = []
   const saved = [{ id: "gmail", pluginId: pluginId(1), description: "Mail" }]
-  const result = await inspectCatalog([], (...args) => reports.push(args), {
+  const result = await inspectCatalog((...args) => reports.push(args), {
     previous: { version: 1, listings: [], openai: saved, unavailable: ["figma", "notion", "dropbox"], notionInstall: true },
     async download(url) {
       if (url === marketplace) return page
-      if (url.endsWith("index.json")) return index
+      if (url === marketplace + "/plugin-dev") return '<title>Plugin Developer Toolkit | Claude by Anthropic</title><link rel="canonical" href="' + url + '">'
       if (!url.startsWith(marketplace + "/")) return ""
       const plugin = baseline.find(item => url === marketplace + "/" + item.claude)
       if (plugin.id === "gmail") return "<title>Different app</title>"
@@ -87,7 +105,8 @@ test("withdraw changed listings and confirmed removals while keeping transient f
     },
   })
   assert.deepEqual(result.openai, saved)
-  assert.equal(result.listings.length, baseline.length - 1)
+  assert.equal(result.listings.length, baseline.length)
+  assert.equal(result.listings.at(-1).name, "Plugin Developer Toolkit")
   assert.ok(!result.listings.some(item => item.id === "gmail"))
   assert.ok(result.listings.some(item => item.id === "figma" && item.tier === "partner"))
   assert.equal(result.checks.find(item => item.id === "figma").step, undefined)
@@ -159,29 +178,32 @@ test("the public feed accepts large directories and preserves only positive rank
 
 test("OpenAI enumerates all categories, deduplicates entries and checks the directory total", async () => {
   const all = [...slugs, "dropbox", "unmatched"]
-  const discover = (html, ids = all) => openaiListings(html, [...JSON.parse(index).apps, ...apps, { ...apps[0], package: "unrelated" }], [], sitemaps(ids))
+  const discover = (html, ids = all) => openaiListings(html, sitemaps(ids))
   await assert.rejects(discover(directory(featured, all.length), slugs), /Incomplete/)
   await assert.rejects(discover(directory(featured), [...slugs.slice(1), "unknown"]), /disagree/)
   const result = await discover(directory(featured, all.length))
   assert.equal(result.total, all.length)
-  assert.equal(result.selected.length, featured.length + 1)
+  assert.equal(result.selected.length, all.length)
   assert.equal(result.selected[0].rank, 1)
-  assert.equal(result.selected.at(-1).name, "Dropbox")
+  assert.equal(result.selected.at(-1).id, "unmatched")
   assert.equal(result.selected.at(-1).rank, undefined)
   const dropbox = { slug: "business/plugins/dropbox", layout: { ...featured[0].layout, id: "a", appName: "Dropbox" } }
   for (const change of [{ id: "other" }, { appName: "Other" }]) {
     const conflict = { ...dropbox, layout: { ...dropbox.layout, ...change } }
     const data = await discover(directory([...featured, dropbox], all.length, [conflict]))
-    assert.equal(data.selected.length, featured.length)
+    assert.equal(data.selected.length, all.length - 1)
   }
 })
 
 test("install targets must be unambiguous and on ChatGPT", () => {
   const title = "<title>Slack plugin for ChatGPT | OpenAI</title>"
-  for (const prefix of ["plugin_asdk_app_", "plugin_connector_", "plugin_connector_1p_", "Plugin_", "plugins_"]) {
+  for (const prefix of ["plugin_asdk_app_", "plugin_templated_apps_", "plugin_connector_", "plugin_connector_1p_", "Plugin_", "plugins_"]) {
     const id = prefix + "a".repeat(32)
     assert.equal(installId(title + install(id).repeat(2), "Slack"), id)
   }
+  const direct = '<a href="https://chatgpt.com/plugins/' + pluginId(1) + '" data-analytics="apps-page-hero-add-app">'
+  assert.equal(installId(title + direct, "Slack"), pluginId(1))
+  assert.equal(installId(title + direct.replace("apps-page-hero-add-app", "related"), "Slack"), undefined)
   assert.equal(installId(title + install(pluginId(1)) + install(pluginId(2)), "Slack"), undefined)
   assert.equal(installId(title + install(pluginId(1)).replace("chatgpt.com", "chatgpt.com.example"), "Slack"), undefined)
   assert.equal(installId(title + install(pluginId(1)), "Gmail"), undefined)
@@ -210,13 +232,13 @@ test("registry evidence requires a unique active publisher and the exact reviewe
 test("an outage in Claude preserves only its old listings while the other public checks advance", async () => {
   const previous = { version: 1, listings: [{ id: "notion", slug: "notion", description: "Notes" }], unavailable: [], notionInstall: true }
   const repo = { full_name: "notion/renamed", private: false, fork: false, archived: false, disabled: false, stargazers_count: 21, pushed_at: "2026-01-02T00:00:00Z" }
-  const result = await inspectCatalog([], () => {}, {
+  const result = await inspectCatalog(() => {}, {
     previous,
     async download(url) {
-      if (url.endsWith("index.json")) return index
       if (url === marketplace) return "offline"
-      if (url === openai) return directory(featured)
-      if (url.startsWith("https://openai.com/sitemap.xml")) return sitemaps(slugs)(url)
+      if (url === openai) return directory(featured, slugs.length + 1)
+      if (url.startsWith("https://openai.com/sitemap.xml")) return sitemaps([...slugs, "new-app"])(url)
+      if (url === openai + "new-app/") return "<title>New &amp; Co plugin for ChatGPT | OpenAI</title><h1>New &amp; Co</h1><p>Find files</p>" + install(pluginId(8))
       if (url.startsWith("https://chatgpt.com/plugins/" + pluginId(5))) throw Object.assign(new Error(), { status: 410 })
       if (url.startsWith(openai)) {
         const i = featured.findIndex(item => url === openai + item.layout.id + "/")
@@ -230,7 +252,9 @@ test("an outage in Claude preserves only its old listings while the other public
     probe: async () => "OAuth discovery",
   })
   assert.deepEqual(result.listings, previous.listings)
-  assert.deepEqual(result.openai.map(item => item.pluginId), featured.slice(0, 5).map((_, i) => pluginId(i)))
+  assert.deepEqual(result.openai.map(item => item.pluginId), [0, 1, 2, 3, 4, 8].map(pluginId))
+  assert.equal(result.openai.at(-1).name, "New & Co")
+  assert.equal(result.openai.at(-1).description, "Find files")
   const notion = result.checks.find(item => item.id === "notion")
   assert.equal(notion.step, "OAuth discovery")
   assert.equal(notion.registry, "com.notion/mcp")
@@ -266,11 +290,10 @@ for (const failure of ["retired install", "invalid metadata"]) {
       openai: items.map(({ layout }, i) => ({ id: layout.id, pluginId: pluginId(i), description: "Previous" })),
       unavailable: [],
     }
-    if (failure === "invalid metadata") items[0].layout.shortDescription = "x".repeat(241)
-    const result = await inspectCatalog([], () => {}, {
+    if (failure === "invalid metadata") items[0].layout.shortDescription = "x".repeat(501)
+    const result = await inspectCatalog(() => {}, {
       previous,
       async download(url) {
-        if (url.endsWith("index.json")) return index
         if (url === openai) return directory(items)
         if (url.startsWith("https://openai.com/sitemap.xml")) return sitemaps(items.map(item => item.layout.id))(url)
         if (url.startsWith(openai)) {

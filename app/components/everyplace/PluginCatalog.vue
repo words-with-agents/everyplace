@@ -25,7 +25,7 @@ const matching = computed(() => {
   return (savedOnly.value ? saved.value : catalog.value).filter(plugin =>
     (plugin.name + " " + plugin.description).toLowerCase().includes(term))
 })
-const trustLabels = { corroborated: "Multiple directories", listed: "One directory", catalog: "Catalog only" }
+const trustLabels = { high: "High confidence", medium: "Medium confidence", basic: "Basic confidence" }
 const setupIds = ref<string[]>()
 const setup = computed(() => setupIds.value && pluginSetup(setupIds.value, catalog.value))
 

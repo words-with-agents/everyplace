@@ -47,6 +47,7 @@ test("the public feed can select a listing but cannot change a server or inject 
     listings: [
       { id: "notion", slug: "../other", ...extra },
       { id: "unknown", slug: "unknown", ...extra },
+      { id: "verified", slug: "verified", tier: "partner", ...extra },
       { id: "dropbox", slug: "dropbox-connector", ...extra },
       { id: "newbrand", slug: "newbrand", ...extra, name: "NewBrand" },
     ],
@@ -58,6 +59,7 @@ test("the public feed can select a listing but cannot change a server or inject 
   assert.equal(setup.single?.mcp, undefined)
   assert.equal(setup.single?.chatgpt, undefined)
   assert.equal(pluginSetup(["unknown"], catalog), undefined)
+  assert.match(pluginSetup(["verified"], catalog)!.prompt, /set up verified in this account/)
   assert.equal(pluginSetup(["newbrand"], catalog)?.single?.name, "NewBrand")
   assert.equal(pluginSetup(["notion"], catalog)?.single?.mcp, getPlugin("notion")?.mcp)
   assert.equal(pluginSetup(["notion"], catalog)?.sources.Claude, undefined)
@@ -120,11 +122,28 @@ test("directory matches determine identity confidence while placement only affec
     ],
   })
   assert.deepEqual(catalog.slice(0, 2).map(item => item.id), ["linear", "gmail"])
-  assert.equal(pluginSetup(["linear"], catalog)?.trust, "corroborated")
+  assert.equal(pluginSetup(["linear"], catalog)?.trust, "high")
   assert.equal(pluginSetup(["linear"], catalog)?.single?.mcp, undefined)
-  assert.equal(pluginSetup(["gmail"], catalog)?.trust, "listed")
-  assert.equal(pluginSetup(["box"], catalog)?.trust, "listed")
-  assert.equal(pluginSetup(["notion"], catalog)?.trust, "listed")
-  assert.equal(pluginSetup(["github"], catalog)?.trust, "catalog")
+  assert.equal(pluginSetup(["gmail"], catalog)?.trust, "high")
+  assert.equal(pluginSetup(["box"], catalog)?.trust, "high")
+  assert.equal(pluginSetup(["notion"], catalog)?.trust, "medium")
+  assert.equal(pluginSetup(["github"], catalog)?.trust, "basic")
   assert.equal(pluginSetup(["box", "notion"], catalog)?.trust, undefined)
+})
+
+test("verified connectors and plugins keep both destinations under one bookmark without Executor", () => {
+  const catalog = publicCatalog([], {
+    version: 1, unavailable: [], notionInstall: false,
+    listings: [
+      { id: "file-app", slug: "file-app-connector", tier: "partner", name: "File App", description: "Search files" },
+      { id: "file-app", slug: "file-app", kind: "plugin", name: "File App", description: "File skills" },
+      { id: "device", slug: "device", kind: "desktop", name: "Device", description: "Read devices" },
+    ],
+  })
+  assert.equal(catalog.filter(item => item.id === "file-app").length, 1)
+  const setup = pluginSetup(["file-app"], catalog)!
+  assert.equal(setup.trust, "high")
+  assert.equal(setup.sources.Claude, "https://claude.com/marketplace/plugins/file-app-connector")
+  assert.equal(setup.sources["Claude plugin"], "https://claude.com/marketplace/plugins/file-app")
+  assert.equal(pluginSetup(["device"], catalog)?.sources["Claude Desktop"], "https://claude.com/marketplace/plugins/device")
 })
