@@ -78,11 +78,13 @@
   flex: none;
   font-size: var(--text-lg);
   background-repeat: no-repeat;
+  background-image: var(--logo-light);
 }
 .dark .app-logo {
-  background-color: var(--ink);
+  background-image: var(--logo-dark);
+  background-color: var(--logo-plate);
   border-radius: 0.125rem;
-  box-shadow: 0 0 0 2px var(--ink);
+  box-shadow: 0 0 0 2px var(--logo-plate);
 }
 .everyplace-kbd {
   margin-left: auto;

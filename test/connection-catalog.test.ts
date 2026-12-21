@@ -13,11 +13,22 @@ test("the public Executor snapshot keeps the catalog order with one local logo p
   for (const [index, app] of catalog.entries()) {
     assert.equal(app.icon, index)
     const sheet = Math.floor(index / logosPerSheet)
-    assert.equal(logoStyle(app.icon).backgroundImage, `url(/executor-logos-${sheet}.webp)`)
-    if (index % logosPerSheet === 0) assert.ok(existsSync(new URL(`../public/executor-logos-${sheet}.webp`, import.meta.url)))
+    assert.equal(logoStyle(app.icon)["--logo-light"], `url(/executor-logos-${sheet}.webp)`)
+    assert.equal(logoStyle(app.icon)["--logo-dark"], `url(/executor-logos-dark-${sheet}.webp)`)
+    if (index % logosPerSheet === 0) {
+      assert.ok(existsSync(new URL(`../public/executor-logos-${sheet}.webp`, import.meta.url)))
+      assert.ok(existsSync(new URL(`../public/executor-logos-dark-${sheet}.webp`, import.meta.url)))
+    }
   }
   assert.equal(logoStyle(logosPerSheet - 1).backgroundPosition, "-11em -11em")
   assert.equal(logoStyle(logosPerSheet).backgroundPosition, "-0em -0em")
+})
+
+test("only low-contrast marks get a white backing on the dark canvas", () => {
+  const plate = (id: string) => logoStyle(catalog.find(app => app.id === id)!.icon)["--logo-plate"]
+  assert.equal(plate("ashby"), "#fff")
+  assert.equal(plate("twitter"), "transparent")
+  assert.equal(plate("gmail"), "transparent")
 })
 
 test("catalog search combines names, IDs and categories with the active filter", () => {
