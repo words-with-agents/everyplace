@@ -39,7 +39,6 @@ export interface PeriodTotals {
   day: string
   costUsd: number
   totalTokens: number
-  byProvider: Partial<Record<UsageProvider, { costUsd: number; totalTokens: number }>>
 }
 export interface MergedUsage {
   days: PeriodTotals[]
@@ -71,7 +70,7 @@ export function mergeUsage(rows: UsageRow[], options: MergeOptions): MergedUsage
   const days = windowDays(options.range, options.now ?? Date.now())
   const inWindow = new Set(days)
   const hidden = new Set(options.hidden ?? [])
-  const periods = new Map<string, PeriodTotals>(days.map(day => [day, { day, costUsd: 0, totalTokens: 0, byProvider: {} }]))
+  const periods = new Map<string, PeriodTotals>(days.map(day => [day, { day, costUsd: 0, totalTokens: 0 }]))
   const sessionCounts: Partial<Record<UsageProvider, number>> = {}
   const byModel = new Map<string, ModelTotals>()
   const priceCache = new Map<string, ModelPrice | null>()
@@ -112,9 +111,6 @@ export function mergeUsage(rows: UsageRow[], options: MergeOptions): MergedUsage
     if (price) cacheSavingsUsd += (row.tokens.cacheRead * (price.input - price.cacheRead)) / 1_000_000
     else unpricedTokens += total
     const period = periods.get(row.day)!
-    const slot = (period.byProvider[provider] ??= { costUsd: 0, totalTokens: 0 })
-    slot.costUsd += costUsd
-    slot.totalTokens += total
     period.costUsd += costUsd
     period.totalTokens += total
   }
@@ -141,6 +137,27 @@ export function mergeUsage(rows: UsageRow[], options: MergeOptions): MergedUsage
     models,
     empty: models.length === 0 && providers.length === 0,
   }
+}
+
+export type UsageGroup = "model" | "provider" | "computer" | "type"
+
+/** Tokens of every day in the range for each model, provider, computer or token type. */
+export function dailyTokens(rows: UsageRow[], group: UsageGroup, options: Pick<MergeOptions, "range" | "machineId" | "hidden" | "now">) {
+  const days = new Map(windowDays(options.range, options.now ?? Date.now()).map((day, i) => [day, i]))
+  const parts = new Map<string, number[]>()
+  const add = (key: string, day: number, tokens: number) => {
+    let part = parts.get(key)
+    if (!part) parts.set(key, part = Array.from<number>({ length: days.size }).fill(0))
+    part[day]! += tokens
+  }
+  for (const { kind, source, name, machineId, tokens, ...row } of rows) {
+    const day = days.get(row.day)
+    if (day === undefined || kind !== "model" || !tokens || (options.machineId && machineId !== options.machineId)) continue
+    if ((source !== "claude" && source !== "codex") || options.hidden?.includes(source)) continue
+    if (group === "type") for (const field of TOKEN_FIELDS) add(field, day, tokens[field])
+    else add(group === "model" ? `${source}:${name}` : group === "provider" ? source : machineId, day, processedTokens(tokens))
+  }
+  return parts
 }
 
 export interface MachineTotals {

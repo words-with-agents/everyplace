@@ -7,6 +7,8 @@ import { compileScript, parse } from "vue/compiler-sfc"
 import * as palette from "../shared/command-palette.ts"
 import * as catalog from "../app/utils/connection-catalog.ts"
 import * as usageView from "../shared/usage-view.ts"
+import * as usageCost from "../shared/usage-cost.ts"
+import * as computer from "../app/utils/computer.ts"
 
 const renderer = vue.createRenderer({ createComment: () => ({}), insert() {}, remove() {} })
 
@@ -41,6 +43,8 @@ test("Usage range shortcuts use Control, not the macOS screenshot chords", async
   }, {
     "@vueuse/core": { useEventListener: (_event, handler) => { onWindowKey = handler }, useLocalStorage: (_name, value) => vue.ref(value) },
     "../../../shared/usage-view": usageView,
+    "../../../shared/usage-cost": usageCost,
+    "../../utils/computer": computer,
   })
   await vue.nextTick()
 
