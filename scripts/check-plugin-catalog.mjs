@@ -1,6 +1,6 @@
 import { appendFile, writeFile } from "node:fs/promises"
 import { fetchCatalogUpdate } from "../shared/plugin-catalog.ts"
-import { inspectCatalog, researchBatch } from "./plugin-catalog.mjs"
+import { inspectCatalog, unresolvedApps } from "./plugin-catalog.mjs"
 
 const rows = ["| Plugin | Provider | Verified step |", "| --- | --- | --- |"]
 let problems = 0
@@ -16,7 +16,7 @@ try {
   }, { previous })
   if (process.argv[2]) await writeFile(process.argv[2], JSON.stringify(catalog, null, 2) + "\n")
   if (complete && process.env.GITHUB_OUTPUT) {
-    await appendFile(process.env.GITHUB_OUTPUT, "research=" + researchBatch(catalog).join(",") + "\n")
+    await appendFile(process.env.GITHUB_OUTPUT, "research=" + unresolvedApps(catalog).join(",") + "\n")
   }
   if (problems) process.exitCode = 1
 } finally {

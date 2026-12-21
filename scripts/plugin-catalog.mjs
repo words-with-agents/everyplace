@@ -495,15 +495,10 @@ export async function inspectCatalog(report, { download = read, documentation, p
   return parse(catalogFeed, updates)
 }
 
-// Rotate through the unresolved store slugs. Keep all page text, names and
-// URLs out of the workflow output and the agent's instructions.
-export function researchBatch(feed, now = Date.now()) {
+// Keep page text, names and URLs out of the workflow output and agent prompt.
+export function unresolvedApps(feed) {
   const resolved = new Set(publicCatalog([], feed)
     .filter(app => app.mcpCheck)
     .map(app => app.chatgpt))
-  const pending = (feed.openai ?? []).filter(app => !resolved.has(app.pluginId)).map(app => app.id).sort()
-  if (!pending.length) return []
-  const week = Math.floor(now / (7 * 86400000))
-  const start = week % Math.ceil(pending.length / 12) * 12
-  return pending.slice(start, start + 12)
+  return (feed.openai ?? []).filter(app => !resolved.has(app.pluginId)).map(app => app.id).sort()
 }

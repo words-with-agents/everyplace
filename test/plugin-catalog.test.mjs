@@ -7,7 +7,7 @@ import { openaiPluginId, plugins, pluginSetup, publicCatalog } from "../packages
 import providers from "../scripts/plugin-catalog-docs.json" with { type: "json" }
 import { documentedServer, publishedServer } from "../scripts/docs-plugin-catalog.mjs"
 import { publicAddress, publicUrl } from "../scripts/public-plugin-catalog.mjs"
-import { checkMcp, inspectCatalog, installId, listings, marketplace, openai, openaiListings, read, registryListing, researchBatch, selectListings, servers } from "../scripts/plugin-catalog.mjs"
+import { checkMcp, inspectCatalog, installId, listings, marketplace, openai, openaiListings, read, registryListing, selectListings, servers, unresolvedApps } from "../scripts/plugin-catalog.mjs"
 
 const remote = {
   slug: "dropbox-connector", title: "Dropbox", rank: 1, verifiedTier: "partner", type: "remote",
@@ -309,8 +309,8 @@ test("automatic discovery requires one public first-party declaration", async ()
   assert.equal(await fromIndex("MCP server: " + mcp + " or " + origin + "/mcp"), undefined)
 })
 
-test("weekly research rotates unresolved slugs and skips matched installs across all sources", () => {
-  const openai = Array.from({ length: 29 }, (_, i) => ({ id: "app-" + i, name: "Untrusted $() " + i, pluginId: pluginId(i) }))
+test("one research run includes every unresolved slug and skips matched installs across all sources", () => {
+  const openai = Array.from({ length: 165 }, (_, i) => ({ id: "app-" + i, name: "Untrusted $() " + i, pluginId: pluginId(i) }))
   const feed = {
     listings: [{ ...openai[0], slug: "app-0-connector", tier: "partner" }],
     openai, unavailable: [],
@@ -320,11 +320,8 @@ test("weekly research rotates unresolved slugs and skips matched installs across
       { id: "app-2", source: "Provider docs", step: "Account URL required" },
     ],
   }
-  const batch = week => researchBatch(feed, week * 7 * 86400000)
-  assert.deepEqual([0, 1, 2].map(week => batch(week).length), [12, 12, 2])
-  assert.deepEqual([0, 1, 2].flatMap(batch), openai.slice(3).map(item => item.id).sort())
-  assert.deepEqual(batch(3), batch(0))
-  assert.deepEqual(researchBatch({ ...feed, openai: openai.slice(0, 3) }), [])
+  assert.deepEqual(unresolvedApps(feed), openai.slice(3).map(item => item.id).sort())
+  assert.deepEqual(unresolvedApps({ ...feed, openai: openai.slice(0, 3) }), [])
 })
 
 test("probe verified connectors and unique OpenAI publisher matches without exposing URLs or mixing identities", async () => {
