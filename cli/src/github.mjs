@@ -22,19 +22,19 @@ const TOOLS = [
   { name: "github_last_commit", description: "Read the latest commit of the one pinned repository, after the signed-in account matches the expected one.", inputSchema: NO_ARGUMENTS, annotations: { title: "Latest commit", ...READ_ONLY } },
   {
     name: "github_open_pulls",
-    description: "List open pull requests in the pinned repository, newest first. Pages start at 1 and contain up to 20 results.",
+    description: "List open pull requests (PRs) in the pinned repository, newest first. Pages start at 1 and contain up to 20 results.",
     inputSchema: { type: "object", properties: { page: POSITIVE_INTEGER }, additionalProperties: false },
     annotations: { title: "Open pull requests", ...READ_ONLY },
   },
   {
     name: "github_pull",
-    description: "Read a pull request in the pinned repository and count its latest head check runs. Counts cover up to 100 runs. Check truncated before relying on them.",
+    description: "Read a pull request (PR) in the pinned repository and count checks on its latest commit. Counts cover up to 100 check runs. Check truncated before relying on them.",
     inputSchema: { type: "object", properties: { number: POSITIVE_INTEGER }, required: ["number"], additionalProperties: false },
     annotations: { title: "Pull request and checks", ...READ_ONLY },
   },
   {
     name: "github_search_pulls",
-    description: "Search open and closed PR titles in the pinned repository for a phrase. Use letters, numbers, spaces and punctuation from ._()-:!,?'. Up to 50 pages of 20 summaries.",
+    description: "Search open and closed pull requests (PRs) in the pinned repository for a phrase in their titles. Use letters, numbers, spaces and punctuation from ._()-:!,?'. Up to 50 pages of 20 summaries.",
     inputSchema: { type: "object", properties: { title: { type: "string", minLength: 1, maxLength: 100 }, page: { ...POSITIVE_INTEGER, maximum: 50 } }, required: ["title"], additionalProperties: false },
     annotations: { title: "Search pull request titles", ...READ_ONLY },
   },
