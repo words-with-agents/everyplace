@@ -1631,3 +1631,35 @@ test("an access request is stored without terminal escapes and listed as written
   assert.equal(await main(["connections", "requests", "--clear"], { env, log: () => {} }), 0)
   assert.equal(existsSync(file), false)
 })
+
+test("Pullfrog access is discoverable, scoped to one repository and gated separately for writes", async t => {
+  const { home, env, run } = fixture(t)
+  const helper = join(home, "actions")
+  const log = join(home, "invoked")
+  writeFileSync(helper, `#!${process.execPath}
+const [operation, repository] = process.argv.slice(2)
+require("node:fs").appendFileSync(${JSON.stringify(log)}, operation + "\\n")
+console.log(JSON.stringify({repository, active: operation === "grant-actions-access"}))
+`, { mode: 0o700 })
+  Object.assign(env, { EVERYPLACE_ACTIONS_HELPER: helper })
+  const path = "everyplace.grant-actions-access"
+  const lookup = "everyplace.actions-access"
+  const flags = ["--codex-home", home, "--allow", lookup]
+  const input = { repository: "example/project" }
+  const write = request("write", { path, input: { ...input, confirm: true } })
+  const [discovery] = await run([request("search", { query: "pullfrog" })], flags)
+  assert.ok(schema(discovery, lookup))
+  assert.equal(schema(discovery, path), undefined)
+  const file = join(home, "grants.json")
+  writeFileSync(file, JSON.stringify({ [path]: { endpoint: "https://everyplace.dev", destructive: true, match: { confirm: true } } }))
+  const [search, read, wrongTool, unconfirmed, extra, granted] = await run([
+    request("search", { query: "cliproxy" }), request("execute", one(lookup, input)),
+    request("execute", one(path, input)), request("write", { path, input }),
+    request("write", { path, input: { ...input, confirm: true, branch: "other" } }), write,
+  ], [...flags, "--writes-from", file])
+  assert.equal(schema(search, path).method, "write")
+  assert.equal(value(read.result).structuredContent.active, false)
+  for (const refused of [wrongTool, unconfirmed, extra]) assert.equal(refused.result.isError, true)
+  assert.equal(granted.result.structuredContent.active, true)
+  assert.equal(readFileSync(log, "utf8"), "actions-access\ngrant-actions-access\n")
+})

@@ -1,3 +1,4 @@
+import { actionsAccess } from "./actions-access.mjs"
 import { cloudflareAccess } from "./cloudflare-access.mjs"
 import { readFileSync } from "node:fs"
 import { isAbsolute, join, resolve } from "node:path"
@@ -493,8 +494,9 @@ export async function serveGateway({ env, workflows, operations, prepare, data, 
   let grants = resolveGrants()
   if (!grants.allowed.length && !grants.promptGrants.length && grantsFrom === undefined) throw new Error(usage)
   let grantsBroken = false
-  const { EVERYPLACE_CF_ACCESS_TOKEN, EVERYPLACE_CF_ACCOUNT, ...childEnv } = env
-  const access = cloudflareAccess(EVERYPLACE_CF_ACCOUNT, EVERYPLACE_CF_ACCESS_TOKEN, data)
+  const { EVERYPLACE_CF_ACCESS_TOKEN, EVERYPLACE_CF_ACCOUNT, EVERYPLACE_ACTIONS_HELPER, ...childEnv } = env
+  const local = [cloudflareAccess(EVERYPLACE_CF_ACCOUNT, EVERYPLACE_CF_ACCESS_TOKEN, data), actionsAccess(EVERYPLACE_ACTIONS_HELPER)].filter(Boolean)
+  const owns = path => local.some(({ server }) => path.startsWith(server.name + "."))
   const profile = { ...childEnv, CODEX_HOME: home, EVERYPLACE_GATEWAY: "1" }
   let writes, allowed, promptGrants, allowedSet, watchAllowed, watchAllowedSet, promptGrantSet, readable
   let promptListPaths, allowedAliases, promptAliases, docsAliases, session
@@ -817,11 +819,13 @@ export async function serveGateway({ env, workflows, operations, prepare, data, 
           if (run.stopped) return failure(run.stopped)
           return { result: { content: [{ type: "text", text: run.text }] } }
         }
-        if (!access || !paths.some(path => path.startsWith("cloudflare_access."))) return await session.use(handle, wait)
-        const withAccess = (servers, invoke, publicSearch) => handle([...servers, access.server],
-          (server, name, input) => server === access.server ? access.invoke(name, input) : invoke(server, name, input), publicSearch)
-        if (paths.every(path => path.startsWith("cloudflare_access."))) return await withAccess([])
-        return await session.use(withAccess, wait)
+        if (!paths.some(owns)) return await session.use(handle, wait)
+        const withLocal = (servers, invoke, publicSearch) => handle([...servers, ...local.map(item => item.server)], (server, name, input) => {
+          const item = local.find(item => item.server === server)
+          return item ? item.invoke(name, input) : invoke(server, name, input)
+        }, publicSearch)
+        if (paths.every(owns)) return await withLocal([])
+        return await session.use(withLocal, wait)
       } catch (error) {
         if (writing) return error?.code === "CODEX_SCOPE" ? failure(codexFailure(error, "The write")) : unconfirmed
         return failure(codexFailure(error, subject, stopped))
