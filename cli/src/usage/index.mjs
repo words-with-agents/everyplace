@@ -115,6 +115,7 @@ async function collectWith({ home, data, now = Date.now() }, onDb) {
     }
     const getCursor = db.prepare("SELECT cursor FROM files WHERE id = ?")
     const putCursor = db.prepare("INSERT OR REPLACE INTO files (id, cursor, mtime) VALUES (?, ?, ?)")
+    let sharedBuf
     for (const source of SOURCES) {
       for (const path of walk(source.root(home, data), source.match, source.depth)) {
         const stat = statSync(path, { throwIfNoEntry: false })
@@ -131,6 +132,7 @@ async function collectWith({ home, data, now = Date.now() }, onDb) {
         const attribute = transcript && attribution({ home, path, codex, hash })
         // Reconstruct the old parser's keys for skipped rows without changing the live session.
         const legacy = transcript && !resume && { session: rollout ? digest(rollout) : undefined }
+        sharedBuf ??= Buffer.allocUnsafe(1 << 20)
         const next = readNew(path, stat, resume, (line, ctx) => {
           stats.lines++
           if (!ctx.session && rollout) ctx.session = digest(rollout)
@@ -141,11 +143,11 @@ async function collectWith({ home, data, now = Date.now() }, onDb) {
             return
           }
           if (!o || typeof o !== "object") return
-          const copied = attribute && !attribute(o, line, ctx)
+          const copied = attribute && !attribute(o, ctx)
           if (legacy && (copied || (codex && (o.type === "session_meta" || o.type === "turn_context"))))
             source.parse(o, legacy, discardCopy, projectCache)
           if (!copied) source.parse(o, ctx, emit, projectCache)
-        }, { skipMissing: true })
+        }, { skipMissing: true, buffer: sharedBuf })
         if (!next) continue
         for (const [sid, record] of sessions) {
           batch.push({ ...record, id: sid, session: sid })

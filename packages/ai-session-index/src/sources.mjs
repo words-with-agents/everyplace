@@ -14,7 +14,7 @@ const isRecord = value => value !== null && typeof value === "object" && !Array.
 
 // A changed file is replayed one turn at a time. No prompt or unresolved tool
 // output needs to be checkpointed to join a late result with its original call.
-function transcript(home, source, path, stat, projects, record, search) {
+function transcript(home, source, path, stat, projects, record, search, buffer) {
   const claude = source === "claude"
   const reader = claude ? claudeMessages : codexMessages
   const state = reader.initial()
@@ -110,7 +110,7 @@ function transcript(home, source, path, stat, projects, record, search) {
     const call = claude ? Array.isArray(content) && content.some(block => block?.type === "tool_use" || block?.type === "tool_result")
       : row.type === "response_item" && p.type === "function_call" || CODEX_CALL_EVENTS.has(event?.type)
     if (call) currentTurn().records.push(row)
-  }, { strict: true, returnCursor: false, skipMissing: search })
+  }, { strict: true, returnCursor: false, skipMissing: search, buffer })
   if (!cursor) return false
   flush()
   if (!search && cursor.offset !== stat.size) throw new Error("A workflow transcript is incomplete. Retry after it finishes writing.")
@@ -122,11 +122,15 @@ export function scanTranscripts(home, source, projects, visit, archived, { searc
   const roots = [claude ? join(env.CLAUDE_CONFIG_DIR || join(home, ".claude"), "projects") : join(codexHome, "sessions")]
   const archive = join(codexHome, "archived_sessions")
   if (!claude && (archived || existsSync(archive))) roots.push(archive)
+  let sharedBuf
   for (const root of roots) {
     for (const path of walk(root, claude ? /\.jsonl$/ : /^rollout-.*\.jsonl$/, 8, true, search)) {
       const stat = statSync(path, { throwIfNoEntry: !search })
       if (!stat) continue
-      visit(path, [stat.ino, stat.size, stat.mtimeMs, ...(search ? [stat.ctimeMs] : [])], record => transcript(home, source, path, stat, projects, record, search))
+      visit(path, [stat.ino, stat.size, stat.mtimeMs, ...(search ? [stat.ctimeMs] : [])], record => {
+        sharedBuf ??= Buffer.allocUnsafe(1 << 20)
+        return transcript(home, source, path, stat, projects, record, search, sharedBuf)
+      })
     }
   }
   return roots.includes(archive)

@@ -7,13 +7,13 @@ export function attribution({ home, path, codex, hash }) {
   const reader = codex ? codexMessages : claudeMessages
   const context = { place: { home, cwd: home, env: {} }, source: reader.fromPath(path), lineIndex: -1 }
   const state = reader.initial()
-  return (row, line, ctx) => {
+  return (row, ctx) => {
     context.lineIndex++
     const event = row.type === "event_msg" && row.payload
     if (codex && (row.type === "session_meta" || event?.type === "task_started")) {
       if (row.type === "session_meta" && ctx.started) return false
       Object.assign(state, { started: ctx.started, copying: ctx.copying, since: ctx.since })
-      reader.parse(line, state, context)
+      reader.parseRecord(row, state, context)
       ctx.started = state.started
       ctx.copying = state.copying
       ctx.since = state.since
@@ -29,7 +29,7 @@ export function attribution({ home, path, codex, hash }) {
     if (context.source.child || ctx.child) ctx.actor = "delegated"
     if (row.type === "user" || row.type === "attachment" || (row.type === "response_item" && row.payload?.role === "user")) {
       state.via = ctx.t3 ? "t3-code" : "unknown"
-      const message = reader.parse(line, state, context)[0]?.message
+      const message = reader.parseRecord(row, state, context)[0]?.message
       if (message?.by === "wake" || ["prompt", "queued", "command", "brief"].includes(message?.kind)) {
         if (!codex) ctx.run = typeof row.uuid === "string" ? hash("claude", row.sessionId, "run", row.uuid) : null
         if (!ctx.child && !context.source.child && !row.isSidechain)
