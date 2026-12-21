@@ -1,11 +1,17 @@
 // Icons referenced in TypeScript modules outside @nuxt/icon's default clientBundle.scan extensions.
 export const SHARED_ICONS = [
+  "lucide:calendar",
   "lucide:file-text",
   "lucide:files",
   "lucide:hard-drive",
+  "lucide:inbox",
+  "lucide:list-checks",
+  "lucide:mail",
   "lucide:memory-stick",
   "lucide:moon",
+  "lucide:pencil",
   "lucide:plug",
+  "lucide:plus",
   "lucide:refresh-cw",
   "lucide:refresh-cw-off",
   "lucide:settings",

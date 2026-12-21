@@ -139,8 +139,9 @@ export const skillSlug = (text: string) =>
     .toLowerCase()
     .normalize("NFKD")
     .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
+    .replace(/^-/, "")
     .slice(0, 64)
+    .replace(/-$/, "")
 
 export function skillName(body: string, folder: string) {
   return skillSlug(skillFields(body).name || folder) || "skill"
