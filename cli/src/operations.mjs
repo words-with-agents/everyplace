@@ -245,7 +245,7 @@ const report = operation({
   kind: "write",
   additive: true,
   openWorld: false,
-  description: reportDescription + " Text stays local. Only opted-in counts and approved tool names sync.",
+  description: reportDescription,
   input: feedbackInput,
   ...grant("report-limitations"),
   run: guarded("report_limitation", async (input, { app }) => {
