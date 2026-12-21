@@ -2,7 +2,7 @@ import { lstatSync, readFileSync, rmSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { standardPlaces } from "fleethosts/places"
-import { editJsonText, isRecord, linkOnPath, lockFile, readText, readToml, replaceIfUnchanged } from "skillrc/io"
+import { editJsonText, isRecord, linkOnPath, lockFile, readText, readToml, replaceIfUnchanged, setTomlTable } from "skillrc/io"
 import { parseDocument } from "yaml"
 import { locations } from "./agent-files.mjs"
 import { hash, manifestFile, pairingKey, regularFile, writeFile } from "./files.mjs"
@@ -50,8 +50,8 @@ function cloneRecord(value) {
   return value
 }
 
-function editTomlScalar(text, doc, key, value) {
-  const expected = Object.assign(Object.create(null), doc, { [key]: value })
+function editTomlScalar(text, doc, key, value, nested = false) {
+  const expected = nested ? doc : Object.assign(Object.create(null), doc, { [key]: value })
   const assignments = /^[ \t]*([\w-]+|"(?:[^"\\\r\n]|\\[^\r\n])*"|'[^'\r\n]*')[ \t]*=[ \t]*/gm
   const scalar = /(?:"""(?:\\[\s\S]|[^"\\]|"{1,2}(?!"))*?"{3,5}|'''[\s\S]*?'{3,5}|"(?:[^"\\\r\n]|\\[^\r\n])*"|'[^'\r\n]*'|[^\s#"']+)(?=[ \t]*(?:#|\r?$))/my
   for (const match of text.matchAll(assignments)) {
@@ -71,7 +71,39 @@ function editTomlScalar(text, doc, key, value) {
   check(false)
 }
 
-function plan(file, agent, previous, desired, enrolling) {
+function enforceMcp(text, policy) {
+  check(isDeepStrictEqual(policy, { apps: false, only: "everyplace", remove: ["node_repl", "cua_repl"] }))
+  const doc = readToml(text)
+  const servers = doc.mcp_servers
+  check(isRecord(servers?.everyplace) && (servers.everyplace.enabled ?? true) === true)
+  for (const name of Object.keys(servers)) {
+    if (name === policy.only) continue
+    check(policy.remove.includes(name))
+    const edit = setTomlTable(places, text, "mcp_servers", name, undefined)
+    check(edit.text)
+    text = edit.text
+    delete servers[name]
+  }
+  if (doc.features?.apps === false) return text
+  const newline = text.includes("\r\n") ? "\r\n" : "\n"
+  if (!Object.hasOwn(doc, "features")) {
+    text += newline + "[features]" + newline + "apps = false" + newline
+    doc.features = Object.create(null)
+  } else {
+    check(isRecord(doc.features))
+    if (doc.features.apps === true) {
+      doc.features.apps = false
+      return editTomlScalar(text, doc, "apps", false, true).text
+    }
+    check(!Object.hasOwn(doc.features, "apps"))
+    text = text.replace(/^[ \t]*\[features\][ \t]*(?:#[^\r\n]*)?(?=\r?$)/m, "$&" + newline + "apps = false")
+  }
+  doc.features.apps = false
+  check(isDeepStrictEqual(readToml(text), doc))
+  return text
+}
+
+function plan(file, agent, previous, desired, enrolling, policy) {
   check(lstatSync(file).isFile())
   const before = readFileSync(file, "utf8")
   const parse = agent === "codex" ? readToml : readSettings
@@ -83,7 +115,7 @@ function plan(file, agent, previous, desired, enrolling) {
       if (Object.hasOwn(editable.codex, key)) editTomlScalar(before, current, key, typeof value === "string" ? "" : 0)
     }
   }
-  if (isDeepStrictEqual(current, next)) return
+  if (policy === undefined && isDeepStrictEqual(current, next)) return
   let after = before
   if (agent === "claude") {
     after = editJsonText(before, current, next)
@@ -97,8 +129,9 @@ function plan(file, agent, previous, desired, enrolling) {
       updated = result.doc
     }
     check(after && isDeepStrictEqual(updated, next))
+    if (policy !== undefined) after = enforceMcp(after, policy)
   }
-  return { file, before, after, agent }
+  if (before !== after) return { file, before, after, agent }
 }
 
 export function syncSettings({ data, store, home, agentEnv }, config, mode = "sync", profile) {
@@ -130,13 +163,17 @@ export function syncSettings({ data, store, home, agentEnv }, config, mode = "sy
     check(profile || isDeepStrictEqual(paths, saved.paths))
     const edits = []
     for (const [agent, file] of Object.entries(paths)) {
+      const policy = agent === "codex" ? profiles._codexMcp : undefined
+      if (mode === "enforce" && policy === undefined) continue
       check(lstatSync(dirname(file)).isDirectory())
       if (mode !== "check") {
         const release = lockFile(file)
         check(release)
         releases.push(release)
       }
-      const edit = plan(file, agent, previous[agent], desired[agent], Boolean(profile))
+      const edit = mode === "enforce"
+        ? plan(file, agent, {}, {}, false, policy)
+        : plan(file, agent, previous[agent], desired[agent], Boolean(profile), policy)
       if (edit) edits.push(edit)
     }
     if (mode === "check") return edits.length ? "pending" : "synced"
@@ -145,7 +182,7 @@ export function syncSettings({ data, store, home, agentEnv }, config, mode = "sy
       writeFile(join(data, "private", "settings-backups", agent + "-" + hash(before)), before)
       check(lstatSync(file).isFile() && replaceIfUnchanged(places, file, before, after, 0o600))
     }
-    if (profile || !isDeepStrictEqual(previous, desired))
+    if (mode !== "enforce" && (profile || !isDeepStrictEqual(previous, desired)))
       writeFile(receipt, JSON.stringify({ pairing, key, paths, values: desired }))
     return "synced"
   } catch {

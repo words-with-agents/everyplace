@@ -792,3 +792,36 @@ test("idle sync polls skip opening sync-revision.db when nothing needs to be app
   assert.equal(await syncOnce({ config, where, since: 3, applied: 3, env, reportAgentFiles: false, log() {} }), 3)
   assert.equal(existsSync(revDb), false)
 })
+
+test("idle sync repairs restored Codex helpers only on enrolled computers", async t => {
+  const { home } = temp(t)
+  const env = { EVERYPLACE_TEST_HOME: home }
+  const where = paths(env)
+  const config = { server: "https://example.test", token: "token", workspaceId: "ws_test", machineId: "mc_test" }
+  mkdirSync(where.data, { recursive: true })
+  writeFileSync(where.config, JSON.stringify(config))
+  mkdirSync(join(home, ".codex"))
+  const file = join(home, ".codex/config.toml")
+  const base = '[mcp_servers.everyplace]\ncommand = "gateway"\n'
+  const policy = { apps: false, only: "everyplace", remove: ["node_repl", "cua_repl"] }
+  const body = JSON.stringify({ laptop: { codex: {} }, _codexMcp: policy })
+  apply({ items: [item("script", "agent-settings.json", body)], store: where.store, home })
+  t.mock.method(globalThis, "fetch", async () => Response.json({ revision: 3, items: null }))
+  const poll = () => syncOnce({ config, where, since: 3, applied: 3, env, reportAgentFiles: false, log() {} })
+  writeFileSync(file, base)
+  await poll()
+  assert.equal(readFileSync(file, "utf8"), base)
+  assert.equal(await main(["settings", "enable", "laptop"], { env, log() {} }), 0)
+  assert.match(readFileSync(file, "utf8"), /\[features\]\napps = false/)
+  const restored = base + '[features]\napps = true # keep\n[mcp_servers.node_repl.env]\nX = "y"\n[mcp_servers.cua_repl]\nenabled = false\n'
+  writeFileSync(file, restored)
+  await poll()
+  assert.equal(readFileSync(file, "utf8"), base + "[features]\napps = false # keep\n")
+  const backups = join(where.data, "private/settings-backups")
+  assert.ok(readdirSync(backups).some(name => readFileSync(join(backups, name), "utf8") === restored))
+  for (const unsafe of [restored.replace("everyplace", "other"), restored + "[mcp_servers.extra]\n"]) {
+    writeFileSync(file, unsafe)
+    await poll()
+    assert.equal(readFileSync(file, "utf8"), unsafe)
+  }
+})

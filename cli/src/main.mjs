@@ -62,6 +62,7 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
   everyplace mcp [--share-usage] [--workflows] [--decisions] [--actions] [--report-limitations] [--fleet-limitations]   serve local usage over stdio (read only by default)
   everyplace github --login <login> --repo <owner/name> [--file <path>]... serve read-only GitHub tools for one repo over MCP stdio, using gh
   everyplace gateway --codex-home <dir> --netlify-team <alias>:<slug>  list Netlify teams and projects for one team
+  everyplace gateway --codex-home <dir> --computer <local|ssh-host>  offer approved macOS desktop control
   everyplace gateway launcher                                  install one gateway launcher in the data folder for every profile
   everyplace gateway prepare --codex-home <dir> --allow <server.tool>...  prepare a private search index for public docs and local Node servers
   everyplace gateway --codex-home <dir> [--allow <server.tool> | --prompt <server.tool>]... [--writes-from <file>] [--grants-from <file> [--access-requests]] [--skills-from <manifest> [--skill-files]] serve selected tools over stdio
@@ -338,6 +339,11 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
       log("Couldn't update the Tailscale list. Library sync will continue.")
     }
   }
+  if (!res.items && !res.skillsOnly) {
+    checkSyncPairing(file, config)
+    if ((await import("./settings.mjs")).syncSettings(where, config, "enforce") === "conflict")
+      log("Review the enrolled Codex MCP policy and local configuration.")
+  }
   if (!res.items && !res.doctorId) {
     const modelReport = res.modelRules
       ? (await import("./models.mjs")).cachedModelReport(where, res.modelRules)
@@ -548,6 +554,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
       "grants-from": { type: "string" },
       "access-requests": { type: "boolean" },
       prompt: { type: "string", multiple: true },
+      computer: { type: "string" },
       "codex-home": { type: "string" },
       "netlify-team": { type: "string" },
       "skills-from": { type: "string" },
@@ -697,8 +704,8 @@ export async function main(argv, { env = process.env, log = console.log, input =
     return login(positionals[2], command === "pool" ? poolKey : keyFile, output, command)
   }
 
-  if (command !== "gateway" && (values.allow || values.prompt || values["writes-from"] !== undefined || values["grants-from"] !== undefined || values["access-requests"] !== undefined || values["netlify-team"] !== undefined || values["codex-home"] !== undefined || values["skills-from"] !== undefined || values["skill-files"] !== undefined)) {
-    throw new Error("--allow, --prompt, --writes-from, --grants-from, --access-requests, --netlify-team, --codex-home, --skills-from and --skill-files apply only to everyplace gateway.")
+  if (command !== "gateway" && (values.computer !== undefined || values.allow || values.prompt || values["writes-from"] !== undefined || values["grants-from"] !== undefined || values["access-requests"] !== undefined || values["netlify-team"] !== undefined || values["codex-home"] !== undefined || values["skills-from"] !== undefined || values["skill-files"] !== undefined)) {
+    throw new Error("--computer, --allow, --prompt, --writes-from, --grants-from, --access-requests, --netlify-team, --codex-home, --skills-from and --skill-files apply only to everyplace gateway.")
   }
   if (command === "limitations") {
     if (positionals.length !== 1 || Object.keys(values).some(key => !["days", "limitation-server", "include-details", "page", "workspace", "server", "json"].includes(key)))
@@ -784,11 +791,11 @@ export async function main(argv, { env = process.env, log = console.log, input =
   }
   if (command === "gateway") {
     const prepare = positionals.length === 2 && positionals[1] === "prepare"
-    if ((!prepare && positionals.length !== 1) || Object.keys(values).some(key => !["allow", "prompt", "writes-from", "grants-from", "access-requests", "netlify-team", "codex-home", "skills-from", "skill-files", "decisions", "workflows", "collect-workflows", "report-limitations", "fleet-limitations", "claude-fallback", "manage-claude-fallback"].includes(key))) {
+    if ((!prepare && positionals.length !== 1) || Object.keys(values).some(key => !["computer", "allow", "prompt", "writes-from", "grants-from", "access-requests", "netlify-team", "codex-home", "skills-from", "skill-files", "decisions", "workflows", "collect-workflows", "report-limitations", "fleet-limitations", "claude-fallback", "manage-claude-fallback"].includes(key))) {
       throw new Error("Run everyplace gateway --codex-home <dir> with --allow <server.tool> or --prompt <server.tool>.")
     }
     const { serveGateway } = await import("./gateway.mjs")
-    return serveGateway({ env, workflows, operations, prepare, data: where.data, store: where.store, netlifyTeam: values["netlify-team"], home: values["codex-home"], allowed: values.allow, writesFrom: values["writes-from"], grantsFrom: values["grants-from"], accessRequests: values["access-requests"], promptGrants: values.prompt, manifest: values["skills-from"], skillFiles: values["skill-files"], input, output })
+    return serveGateway({ env, computer: values.computer, workflows, operations, prepare, data: where.data, store: where.store, netlifyTeam: values["netlify-team"], home: values["codex-home"], allowed: values.allow, writesFrom: values["writes-from"], grantsFrom: values["grants-from"], accessRequests: values["access-requests"], promptGrants: values.prompt, manifest: values["skills-from"], skillFiles: values["skill-files"], input, output })
   }
 
   if (command === "github") {

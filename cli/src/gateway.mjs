@@ -452,9 +452,10 @@ function savedConnections(store) {
 const usage = "Run gateway --codex-home <absolute Codex home> --allow <server.tool> or --prompt <server.tool> for direct tools only."
 const grantsUnusable = failure("The gateway grants file cannot be used, so this gateway serves nothing. Fix it with everyplace connections grants. No calls were made.")
 
-export async function serveGateway({ env, workflows, operations, prepare, data, store, home, netlifyTeam, allowed: allowFlags = [], writesFrom, grantsFrom, promptGrants: promptFlags = [], accessRequests = false, manifest, skillFiles = false, input, output }) {
+export async function serveGateway({ env, computer, workflows, operations, prepare, data, store, home, netlifyTeam, allowed: allowFlags = [], writesFrom, grantsFrom, promptGrants: promptFlags = [], accessRequests = false, manifest, skillFiles = false, input, output }) {
   if (grantsFrom !== undefined && !isAbsolute(grantsFrom)) throw new Error("--grants-from requires an absolute path.")
   if (accessRequests && grantsFrom === undefined) throw new Error("--access-requests needs --grants-from <file>, so a grant can reach this gateway.")
+  if (computer !== undefined && (prepare || netlifyTeam !== undefined)) throw new Error("Use --computer with a regular gateway.")
   const flagWrites = writeGrants(writesFrom)
   const lists = netlifyTeam === undefined ? null : netlifyLists(netlifyTeam)
   if (lists) {
@@ -492,7 +493,7 @@ export async function serveGateway({ env, workflows, operations, prepare, data, 
   }
   let grantsStamp = stampGrants()
   let grants = resolveGrants()
-  if (!grants.allowed.length && !grants.promptGrants.length && grantsFrom === undefined) throw new Error(usage)
+  if (computer === undefined && !grants.allowed.length && !grants.promptGrants.length && grantsFrom === undefined) throw new Error(usage)
   let grantsBroken = false
   const { EVERYPLACE_CF_ACCESS_TOKEN, EVERYPLACE_CF_ACCOUNT, EVERYPLACE_ACTIONS_HELPER, ...childEnv } = env
   const local = [cloudflareAccess(EVERYPLACE_CF_ACCOUNT, EVERYPLACE_CF_ACCESS_TOKEN, data), actionsAccess(EVERYPLACE_ACTIONS_HELPER)].filter(Boolean)
@@ -681,6 +682,8 @@ export async function serveGateway({ env, workflows, operations, prepare, data, 
   // Grants from a file can gain a write without a restart, so such a gateway always offers write.
   const writable = writes.size > 0 || grantsFrom !== undefined
   const offered = gatewayTools(writable)
+  const desktop = computer === undefined ? undefined : (await import("./computer.mjs")).computerSession(computer, childEnv)
+  if (desktop) offered.push(desktop.tool)
   if (manifest !== undefined) offered.push(skills(skillFiles))
   if (writable) {
     offered.push({
@@ -706,6 +709,7 @@ export async function serveGateway({ env, workflows, operations, prepare, data, 
   const onSignal = signal => {
     process.off("SIGINT", onSignal)
     process.off("SIGTERM", onSignal)
+    desktop?.close()
     session.close({ force: true }).finally(() => process.kill(process.pid, signal))
   }
   process.on("SIGINT", onSignal)
@@ -728,6 +732,7 @@ export async function serveGateway({ env, workflows, operations, prepare, data, 
       }
       reloadGrants()
       if (grantsBroken) return grantsUnusable
+      if (name === "computer") return desktop.call(args)
       const writing = name === "write"
       let calls
       if (name === "search") {
@@ -844,6 +849,7 @@ export async function serveGateway({ env, workflows, operations, prepare, data, 
   } finally {
     process.off("SIGINT", onSignal)
     process.off("SIGTERM", onSignal)
+    desktop?.close()
     await Promise.all([session.close(), ...retired])
   }
   return 0

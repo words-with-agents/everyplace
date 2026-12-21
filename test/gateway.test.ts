@@ -1684,3 +1684,45 @@ console.log(JSON.stringify({repository: process.argv[3], active: true}))
   assert.equal(value(mixed.result)[1].structuredContent.active, true)
   assert.deepEqual(calls(), ["hosted", "hosted", "hello"])
 })
+
+test("computer use requires opt-in and a screenshot before input, with one Mac per gateway", async t => {
+  const { home, run } = fixture(t)
+  const list = { method: "tools/list" }
+  const action = (action: string, args = {}) => request("computer", { action, ...args })
+  const flags = ["--codex-home", home, "--computer", "studio"]
+  const [normal] = await run([list])
+  assert.ok(!normal.result.tools.some((tool: { name: string }) => tool.name === "computer"))
+  await assert.rejects(run([list], [...flags.slice(0, -2), "--computer=-oProxyCommand=bad"]), /trusted Mac/)
+  const log = join(home, "desktop")
+  writeFileSync(join(home, "ssh"), `#!${process.execPath}
+const assert = require("node:assert/strict")
+assert.equal(process.argv.at(-2), "studio")
+assert.ok(!process.argv.join(" ").includes("hello"))
+require("node:readline").createInterface({input:process.stdin}).on("line", line => {
+  require("node:fs").appendFileSync(${JSON.stringify(log)}, line+"\\n")
+  console.log(JSON.parse(line).action === "screenshot" ? "/9j/AA==" : "ok")
+})
+`, { mode: 0o700 })
+  const [tools, first, bad, screen, click, type, key, stop, after] = await run([
+    list, action("type", { text: "hello" }), action("click", { x: -1, y: 1 }), action("screenshot"),
+    action("click", { x: 45, y: 23 }), action("type", { text: "hello" }), action("key", { key: "enter" }),
+    action("stop"), action("key", { key: "enter" }),
+  ], flags)
+  assert.ok(tools.result.tools.some((tool: { name: string }) => tool.name === "computer"))
+  for (const reply of [first, bad, after]) assert.equal(reply.result.isError, true)
+  assert.deepEqual(screen.result.content, [{ type: "image", mimeType: "image/jpeg", data: "/9j/AA==" }])
+  for (const reply of [click, type, key, stop]) assert.equal(reply.result.isError, false)
+  assert.deepEqual(readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line).action), ["screenshot", "click", "type", "key"])
+})
+
+test("a declined desktop session cannot receive keyboard input", async t => {
+  const { home, run } = fixture(t)
+  writeFileSync(join(home, "ssh"), `#!${process.execPath}
+process.stdin.once("data", () => console.log("denied"))
+`, { mode: 0o700 })
+  const [screen, input] = await run([
+    request("computer", { action: "screenshot" }), request("computer", { action: "type", text: "hello" }),
+  ], ["--codex-home", home, "--computer", "studio"])
+  assert.match(screen.result.content[0].text, /declined/)
+  assert.match(input.result.content[0].text, /screenshot first/)
+})
