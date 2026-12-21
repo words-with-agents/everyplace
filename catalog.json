@@ -1,0 +1,142 @@
+{
+  "version": 1,
+  "listings": [
+    {
+      "id": "google-drive",
+      "slug": "google-drive",
+      "description": "Search, read, and upload files instantly"
+    },
+    {
+      "id": "gmail",
+      "slug": "gmail",
+      "description": "Draft replies, summarize threads, & search your inbox"
+    },
+    {
+      "id": "google-calendar",
+      "slug": "google-calendar",
+      "description": "Manage your schedule and coordinate meetings effortlessly"
+    },
+    {
+      "id": "canva",
+      "slug": "canva-connector",
+      "description": "Search, create, autofill, and export Canva designs"
+    },
+    {
+      "id": "slack",
+      "slug": "slack-connector",
+      "description": "Send messages, create canvases, and fetch Slack data"
+    },
+    {
+      "id": "notion",
+      "slug": "notion-connector",
+      "description": "Connect your Notion workspace to search, update, and power workflows across tools"
+    },
+    {
+      "id": "figma",
+      "slug": "figma-connector",
+      "description": "Generate diagrams and better code from Figma context"
+    },
+    {
+      "id": "supabase",
+      "slug": "supabase-connector",
+      "description": "Manage databases, authentication, and storage"
+    },
+    {
+      "id": "shopify",
+      "slug": "shopify",
+      "description": "Build, manage, and analyze your Shopify store"
+    },
+    {
+      "id": "elevenlabs",
+      "slug": "elevenlabs",
+      "description": "Manage your ElevenAgents voice agents in your chat"
+    },
+    {
+      "id": "vidiq",
+      "slug": "vidiq-connector",
+      "description": "Research and create for YouTube, Instagram & TikTok"
+    },
+    {
+      "id": "vercel",
+      "slug": "vercel-connector",
+      "description": "Analyze, debug, and manage projects and deployments"
+    },
+    {
+      "id": "hubspot",
+      "slug": "hubspot",
+      "description": "CRM context for every answer, insight, and action"
+    },
+    {
+      "id": "linear",
+      "slug": "linear-connector",
+      "description": "Manage issues, projects & team workflows in Linear"
+    },
+    {
+      "id": "granola",
+      "slug": "granola",
+      "description": "The AI notepad for meetings, now in Claude. Ask about your notes, transcripts and meeting context."
+    },
+    {
+      "id": "firecrawl",
+      "slug": "firecrawl-connector",
+      "description": "Search and extract web data"
+    },
+    {
+      "id": "dropbox",
+      "slug": "dropbox-connector",
+      "description": "Search, organize, and take action on your Dropbox content"
+    },
+    {
+      "id": "asana",
+      "slug": "asana-connector",
+      "description": "Connect to Asana to coordinate tasks, projects, and goals"
+    },
+    {
+      "id": "context7",
+      "slug": "context7-connector",
+      "description": "Up-to-date docs for LLMs and AI code editors"
+    },
+    {
+      "id": "cloudflare",
+      "slug": "cloudflare-connector",
+      "description": "Build websites and applications, and manage your Cloudflare account"
+    },
+    {
+      "id": "airtable",
+      "slug": "airtable-connector",
+      "description": "Bring your structured data to Claude"
+    },
+    {
+      "id": "wispr-flow",
+      "slug": "wispr-flow",
+      "description": "Your meetings, notes, and tasks from Wispr Flow — now native context for Claude."
+    },
+    {
+      "id": "netlify",
+      "slug": "netlify",
+      "description": "Create, deploy, manage, and secure websites on Netlify."
+    },
+    {
+      "id": "stripe",
+      "slug": "stripe-connector",
+      "description": "Payment processing and financial infrastructure tools"
+    },
+    {
+      "id": "sentry",
+      "slug": "sentry-connector",
+      "description": "Search, query, and debug errors intelligently"
+    },
+    {
+      "id": "posthog",
+      "slug": "posthog-connector",
+      "description": "Query, analyze, and manage your PostHog insights"
+    },
+    {
+      "id": "mobbin",
+      "slug": "mobbin-connector",
+      "description": "Find UI & UX design references"
+    }
+  ],
+  "unavailable": [],
+  "notionInstall": true
+}
