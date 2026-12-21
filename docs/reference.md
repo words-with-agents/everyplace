@@ -684,7 +684,7 @@ The libraries under `packages/` share the root pnpm lockfile. The desktop app ha
 
 `pnpm cli:pack` rebuilds ai-protocols and Teleproxy, then bundles the Teleproxy commands and launcher in the CLI. It writes the npm package in `.data/everyplace-<version>.tgz` and the offline archives in `public/`. The source package stays private because the CLI needs the bundled skill validator.
 
-Run `node scripts/update-connection-catalog.mjs` to refresh the public catalog and logo sheets from Executor. Review `public/executor-catalog.json` and `public/executor-logos-*.webp` together before committing. Standalone MCP endpoints are maintained separately in `app/utils/connection-catalog.ts`.
+Run `node scripts/update-connection-catalog.mjs` to refresh the public catalog and logo sheets from Executor. Review `public/executor-catalog.json`, both themes of `public/executor-logos-*.webp` and `app/utils/logo-plates.json` together before committing. Standalone MCP endpoints are maintained separately in `app/utils/connection-catalog.ts`.
 
 Set each provider's ID and secret together. Configure its callback at `/api/auth/callback/github` or `/api/auth/callback/google` on the deployment origin. For local device tests use `node cli/bin/everyplace.mjs pair --server http://localhost:3000` with an isolated home directory. The Tailscale shortcut targets the hosted app.
 

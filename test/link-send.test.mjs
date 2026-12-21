@@ -18,13 +18,16 @@ const HOSTILE = "-p --help \"double\" 'single' $(touch pwned) `touch pwned` ; ec
 
 /** One script for `t3`, `claude`, the pool's `auto.mjs` and `codex`: records argv, stdin and cwd, then writes the turn into the transcript. */
 const FAKE = `#!/usr/bin/env node
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs"
+import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { basename, join } from "node:path"
 const tool = basename(process.argv[1])
 const args = process.argv.slice(2)
 const stdin = readFileSync(0)
 const env = process.env
-writeFileSync(join(env.FAKE_LOG, tool + "-" + process.pid + ".json"), JSON.stringify({ tool, args, stdin: stdin.toString("base64"), cwd: process.cwd(), config: env.CLAUDE_CONFIG_DIR ?? null, pid: process.pid }))
+// Publish complete records so polling never reads a partial JSON file.
+const log = join(env.FAKE_LOG, tool + "-" + process.pid + ".json")
+writeFileSync(log + ".tmp", JSON.stringify({ tool, args, stdin: stdin.toString("base64"), cwd: process.cwd(), config: env.CLAUDE_CONFIG_DIR ?? null, pid: process.pid }))
+renameSync(log + ".tmp", log)
 const target = tool === "t3" ? args[4] : tool === "codex" ? args.at(-2) : args[args.indexOf("--resume") + 1]
 const { path, format, session, cwd } = JSON.parse(env.FAKE_TRANSCRIPTS)[target]
 const now = new Date().toISOString()
@@ -76,7 +79,7 @@ function setup(root) {
       [CODEX_ID]: { path: codex, format: "codex" },
     }),
   })
-  const calls = () => readdirSync(log).map(name => JSON.parse(readFileSync(join(log, name), "utf8")))
+  const calls = () => readdirSync(log).filter(name => name.endsWith(".json")).map(name => JSON.parse(readFileSync(join(log, name), "utf8")))
   return { ...base, work, account, linked, calls }
 }
 

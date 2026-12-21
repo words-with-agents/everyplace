@@ -1,3 +1,4 @@
+import whitePlates from "./logo-plates.json" with { type: "json" }
 import { isLandingfolioMcp, LANDINGFOLIO_MCP, SUPERX_MCP } from "../../shared/connection-url.ts"
 
 export type CatalogApp = { id: string; name: string; category: string; icon?: number; url?: string }
@@ -5,11 +6,16 @@ export type CatalogApp = { id: string; name: string; category: string; icon?: nu
 export const logosPerSide = 12
 export const logosPerSheet = logosPerSide ** 2
 
+const needsWhitePlate = new Set(whitePlates)
+
 export function logoStyle(icon: number) {
   const x = icon % logosPerSide
   const y = Math.floor(icon / logosPerSide) % logosPerSide
+  const sheet = Math.floor(icon / logosPerSheet)
   return {
-    backgroundImage: `url(/executor-logos-${Math.floor(icon / logosPerSheet)}.webp)`,
+    "--logo-light": `url(/executor-logos-${sheet}.webp)`,
+    "--logo-dark": `url(/executor-logos-dark-${sheet}.webp)`,
+    "--logo-plate": needsWhitePlate.has(icon) ? "#fff" : "transparent",
     backgroundSize: `${logosPerSide}em`,
     backgroundPosition: `-${x}em -${y}em`,
   }

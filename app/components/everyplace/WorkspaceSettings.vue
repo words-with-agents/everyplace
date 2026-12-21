@@ -44,7 +44,7 @@ async function save() {
     <template #body>
       <form id="edit-workspace" class="flex flex-col gap-2" @submit.prevent="save">
         <div class="mb-4 flex flex-wrap items-center gap-2">
-          <UiAvatar :src="logo ?? undefined" :alt="name" size="lg" class="rounded-lg" />
+          <UiAvatar :src="logo ?? undefined" :alt="name" size="lg" class="rounded-lg!" />
           <UiButton variant="outline" :label="logo ? 'Change logo' : 'Upload logo'" :disabled="busy" @click="choose()" />
           <UiButton v-if="logo" variant="ghost" label="Remove logo" :disabled="busy" @click="logo = null" />
         </div>

@@ -2,6 +2,7 @@ packages:
   - packages/*
 
 minimumReleaseAgeExclude:
+  - unlogo@0.1.0
   - whoacted@0.1.0
   - whocalls@0.0.3 || 0.1.0
   - fleethosts@0.4.0
