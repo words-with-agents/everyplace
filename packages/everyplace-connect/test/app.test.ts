@@ -635,3 +635,56 @@ test("sweep closes a pending start that blocks new ones", async () => {
   await app.sweep(Date.now())
   assert.ok(await app.add(start()))
 })
+
+test("elsewhere does not mark an event gone after another machine already took it", async () => {
+  const { channel } = fakeChannel()
+  let takenByTwo: Awaited<ReturnType<typeof read>> | undefined
+  let raced = false
+  const { app, store } = setup({
+    channel: {
+      ...channel,
+      async connections(owner) {
+        if (!raced) {
+          raced = true
+          takenByTwo = await read(app, { id: "two" })
+        }
+        return channel.connections(owner)
+      },
+    },
+  })
+  const { id } = (await app.add(comment("m1")))!
+  await read(app, { id: "one" })
+  const declined = await ack(app, { id, status: "elsewhere", listener: "one" })
+  assert.equal(takenByTwo?.body.events[0].id, id)
+  assert.deepEqual(declined.body, { recorded: true, status: "sent" })
+  assert.equal(await statusOf(store, id), "sent")
+  assert.deepEqual((await ack(app, { id, status: "delivered", session: "s1" })).body, { recorded: true, status: "delivered" })
+  assert.equal(await statusOf(store, id), "delivered")
+})
+
+test("a feed request aborted while checking room connections ends at once without waiting", async () => {
+  const { channel } = fakeChannel()
+  const controller = new AbortController()
+  const { app } = setup({
+    channel: {
+      ...channel,
+      async connections(owner) {
+        controller.abort()
+        return channel.connections(owner)
+      },
+    },
+  })
+  let settled = false
+  const pending = answer(
+    app.feed(new Request(`${ORIGIN}/api/agent/feed?after=0&wait=10`, {
+      headers: { authorization: "Bearer ada" },
+      signal: controller.signal,
+    })),
+  ).then((res) => {
+    settled = true
+    return res
+  })
+  await flush()
+  assert.equal(settled, true)
+  assert.equal((await pending).status, 204)
+})

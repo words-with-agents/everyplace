@@ -101,6 +101,7 @@ export function createConnectApp<Context = void>({ store, authenticate, channel,
   const wake = (owner: string) => waiters.get(owner)?.forEach((done) => done())
 
   function nap(owner: string, ms: number, signal: AbortSignal) {
+    if (signal.aborted) return Promise.resolve(false)
     return new Promise<boolean>((resolve) => {
       const mine = waiters.get(owner) ?? new Set()
       waiters.set(owner, mine)
@@ -154,8 +155,9 @@ export function createConnectApp<Context = void>({ store, authenticate, channel,
     // A channel counts sockets without naming them: each may belong to a listener that hasn't read lately.
     const unwilling = new Set([...declined, ...cannotStart]).size
     if (able.every((one) => declined.includes(one)) && (await connections(owner)) <= unwilling) {
-      const [gone] = await store.update(owner, { ids: [id], status: ["sent"] }, { status: "gone", ackedAt: now })
+      const [gone] = await store.update(owner, { ids: [id], status: ["sent"], untaken: true }, { status: "gone", ackedAt: now })
       if (gone) return "gone"
+      return (await statusOf(owner, id)) ?? "sent"
     }
     wake(owner)
     await channel?.notify(owner, { type: "feed", id })
