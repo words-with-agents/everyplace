@@ -12,9 +12,28 @@ func stop(_ reason: String) -> Never {
     exit(1)
 }
 
+struct Target: Decodable { let id, user: String }
+struct Pairing: Decodable { let machineId: String }
+func active() -> Bool {
+    var info = stat()
+    guard stat("/dev/console", &info) == 0, info.st_uid == getuid(),
+          let session = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
+    return session["CGSSessionScreenIsLocked"] as? Bool != true
+}
+alarm(45)
+guard let hello = readLine(), let target = try? JSONDecoder().decode(Target.self, from: Data(hello.utf8)),
+      target.user == NSUserName(), active() else { stop("inactive") }
+let root = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/share/everyplace")
+let profiles = (try? FileManager.default.contentsOfDirectory(at: root.appendingPathComponent("profiles"), includingPropertiesForKeys: nil)) ?? []
+guard ([root] + profiles.map { $0.appendingPathComponent("data") }).contains(where: { dir in
+    guard let data = try? Data(contentsOf: dir.appendingPathComponent("config.json")) else { return false }
+    return (try? JSONDecoder().decode(Pairing.self, from: data))?.machineId == target.id
+}) else { stop("unpaired") }
 let lock = open(NSTemporaryDirectory() + "everyplace-desktop.lock", O_CREAT | O_NOFOLLOW | O_RDWR, 0o600)
 guard lock >= 0, flock(lock, LOCK_EX | LOCK_NB) == 0 else { stop("busy") }
-alarm(45)
+guard CGPreflightScreenCaptureAccess(), AXIsProcessTrusted() else { stop("permissions") }
+reply("ready")
+guard let first = readLine(), active() else { exit(0) }
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 app.activate(ignoringOtherApps: true)
@@ -24,12 +43,11 @@ alert.informativeText = "The connected agent can see your main screen, click and
 alert.addButton(withTitle: "Deny")
 alert.addButton(withTitle: "Allow")
 guard alert.runModal() == .alertSecondButtonReturn else { stop("denied") }
-guard CGPreflightScreenCaptureAccess(), AXIsProcessTrusted() else { stop("permissions") }
 alarm(300)
 
 struct Action: Decodable {
     let action: String
-    let x, y: Int?
+    let x, y, lines: Int?
     let text, key: String?
 }
 let display = CGMainDisplayID()
@@ -39,7 +57,10 @@ let width = Int(bounds.width * scale)
 let height = Int(bounds.height * scale)
 let keys: [String: CGKeyCode] = ["enter": 36, "tab": 48, "escape": 53, "backspace": 51,
                                 "left": 123, "right": 124, "down": 125, "up": 126]
-while let line = readLine() {
+var pending: String? = first
+while let line = pending {
+    defer { pending = readLine() }
+    guard active() else { stop("inactive") }
     guard display == CGMainDisplayID(), bounds == CGDisplayBounds(display),
           let input = try? JSONDecoder().decode(Action.self, from: Data(line.utf8)) else { stop("invalid") }
     switch input.action {
@@ -58,8 +79,14 @@ while let line = readLine() {
         }
         guard let jpeg = NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor: 0.8]),
               jpeg.count <= 3000000 else { stop("capture") }
+        guard active() else { stop("inactive") }
         reply(jpeg.base64EncodedString())
         continue
+    case "scroll":
+        guard let lines = input.lines, (-30...30).contains(lines),
+              let event = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1,
+                                  wheel1: Int32(lines), wheel2: 0, wheel3: 0) else { stop("invalid") }
+        event.post(tap: .cghidEventTap)
     case "click":
         guard let x = input.x, let y = input.y, (0..<width).contains(x), (0..<height).contains(y) else { stop("invalid") }
         let point = CGPoint(x: CGFloat(x) * bounds.width / CGFloat(width), y: CGFloat(y) * bounds.height / CGFloat(height))

@@ -9,7 +9,7 @@ import type { TaskSchedule } from "../../../shared/schedule.ts"
 import type { McpFeedbackReport } from "@vite-hub/mcp"
 import type { LimitationRow } from "../../../cli/src/usage/limitations.mjs"
 import type { Row as WorkflowRow } from "@loadsheet/harnesses/workflows"
-import type { AgentFiles, DoctorMcp, JobReport, MachineSetup, SyncBody, UsageBody } from "../../utils/everyplace-schemas.ts"
+import type { CuaSettings, AgentFiles, DoctorMcp, JobReport, MachineSetup, SyncBody, UsageBody } from "../../utils/everyplace-schemas.ts"
 import type { InferOutput } from "valibot"
 import { agentIds, type SkillAgent } from "../../../shared/agents.ts"
 import type { SkillIndexEntry } from "vite-hub/skills"
@@ -110,6 +110,8 @@ export const everyplaceMachines = sqliteTable(
     claudeFallback: text("claude_fallback", { mode: "json" }).$type<ClaudeFallback>(),
     claudeFallbackRevision: integer("claude_fallback_revision").notNull().default(0),
     claudeFallbackDeviceEdits: integer("claude_fallback_device_edits", { mode: "boolean" }).notNull().default(false),
+    // One owner preference per machine, cleared on disable or machine removal.
+    cua: text("cua", { mode: "json" }).$type<InferOutput<typeof CuaSettings>>(),
     accountSelection: text("account_selection", { mode: "json" }).$type<AccountSelection>(),
     proxyEndpoint: text("proxy_endpoint", { mode: "json" }).$type<ProxyEndpoint>(),
     discoveryId: text("discovery_id"),

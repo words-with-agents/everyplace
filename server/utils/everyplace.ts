@@ -2,7 +2,7 @@ import { skillActions, type SkillWriter } from "./skill-authorship.ts"
 import { agentActor, OWNER, recordHistoryBatch, withHistory, type Actor } from "./history.ts"
 import { Buffer } from "node:buffer"
 import { deviceRules } from "../../shared/model-settings.ts"
-import { and, asc, eq, exists, gt, inArray, isNull, ne, sql, type SQL } from "drizzle-orm"
+import { and, asc, eq, exists, gt, inArray, isNotNull, isNull, ne, sql, type SQL } from "drizzle-orm"
 import { alias, type SQLiteAsyncDatabase } from "drizzle-orm/sqlite-core"
 import type { InferOutput } from "valibot"
 import type { AccountEdit, AccountSelection, AgentFiles, BundlePeer, BundleTicket, MachineBody, ModelEdit, MachineTarget, TargetDefault, SyncBody, TailscaleBody, WorkspaceSettings } from "./everyplace-schemas.ts"
@@ -70,6 +70,7 @@ export interface Machine {
   diskFree: number | null
   memoryFree: number | null
   setup: typeof everyplaceMachines.$inferSelect.setup
+  cua?: typeof everyplaceMachines.$inferSelect.cua
   accountSelection: typeof everyplaceMachines.$inferSelect.accountSelection
   doctor: typeof everyplaceMachines.$inferSelect.doctor
   jobs: string[]
@@ -314,6 +315,7 @@ const workspaceMachineColumns = {
   diskFree: everyplaceMachines.diskFree,
   memoryFree: everyplaceMachines.memoryFree,
   setup: everyplaceMachines.setup,
+  cua: everyplaceMachines.cua,
   accountSelection: everyplaceMachines.accountSelection,
   doctor: everyplaceMachines.doctor,
   jobs: everyplaceMachines.jobs,
@@ -363,6 +365,7 @@ function buildWorkspaceUpdate<T>(
         diskFree: m.diskFree,
         memoryFree: m.memoryFree,
         setup: m.setup,
+        cua: m.cua,
         accountSelection: m.accountSelection,
         doctor: m.doctor,
         jobs: JSON.parse(m.jobs),
@@ -940,6 +943,21 @@ export async function requestDoctor(db: Db, userId: string, workspaceId: string,
   return { ...doctor, computers: queued.length }
 }
 
+function cuaTargets(workspaceId: string) {
+  return and(eq(everyplaceMachines.workspaceId, workspaceId), eq(everyplaceMachines.skillsOnly, false), isNotNull(everyplaceMachines.cua))
+}
+
+// Only the enable bit rides on sync. Resolve destinations again before each desktop action.
+export async function cuaMachines(db: Db, machine: DeviceMachine) {
+  if (machine.skillsOnly) return []
+  const rows = await db.select({
+    id: everyplaceMachines.id, name: everyplaceMachines.name, lastSeen: everyplaceMachines.lastSeen, settings: everyplaceMachines.cua,
+  }).from(everyplaceMachines).where(cuaTargets(machine.workspaceId)).orderBy(asc(everyplaceMachines.id))
+  return rows.map(({ id, name, lastSeen, settings }) => ({
+    id, name, online: Date.now() - lastSeen < 120_000, ...settings,
+  }))
+}
+
 const primaryMachine = alias(everyplaceMachines, "primary_machine")
 
 type SyncState = {
@@ -1045,10 +1063,14 @@ async function readDeviceSync(db: Db, machine: DeviceMachine, report: DeviceRepo
       }),
     })
     .where(and(eq(everyplaceMachines.id, machine.id), sameRevision))
-    .returning({ id: everyplaceMachines.id, hooks: waitingDeliveries(db, machine, now) })
+    .returning({
+      id: everyplaceMachines.id, hooks: waitingDeliveries(db, machine, now),
+      ...(report.cua && !skillsOnly && { cua: exists(db.select({ id: everyplaceMachines.id }).from(everyplaceMachines).where(cuaTargets(machine.workspaceId))) }),
+    })
   if (!recorded) return
   const response = {
     revision, items, ...(recorded.hooks && { hooks: true }), ...(!workspace.shareSessions && { shareSessions: false }), ...(skillsOnly && { skillsOnly }),
+    ...(Boolean(recorded.cua) && { cua: true }),
     ...(machine.discoveryId && { discoveryId: machine.discoveryId }),
     ...(report.modelSettings && { modelRules: skillsOnly ? {} : deviceRules(workspace.modelRules ?? [], machine.id) }),
     // Every full computer with a Claude pool follows the rule kept on the primary. Without a primary there is nothing to follow.

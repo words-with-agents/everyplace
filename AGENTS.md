@@ -43,6 +43,7 @@ These hold for D1 and local SQLite alike. The profile's event history follows it
 | `webhook_deliveries` | 14 days, payload cleared once a computer reports on it |
 | `pairings`, `session` | used or expired rows swept 100 at a time when a new one is created |
 | `teleproxy_reports`, `computer_jobs`, `connection_inventory` | one row per computer or profile |
+| `machines.cua`, local `cua-enabled` | one preference per Mac until disabled or removed, one discovery marker per profile replaced on sync |
 | `actions.db` | actions 90 days, recovery deaths and claims 7 days, closed threads 3 days |
 | `teleproxy.db` | 90 days of daily counters |
 | `teleproxy-history.sqlite` | hourly readings 90 days, daily summaries 2 years, reset and state events indefinitely, one baseline per retained account |
