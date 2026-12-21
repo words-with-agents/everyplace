@@ -16,6 +16,8 @@ export const SHARED_ICONS = [
   "lucide:refresh-cw-off",
   "lucide:settings",
   "lucide:text-cursor-input",
+  "lucide:workflow",
+  "simple-icons:anthropic",
   "simple-icons:claude",
   "simple-icons:claudecode",
   "simple-icons:google",

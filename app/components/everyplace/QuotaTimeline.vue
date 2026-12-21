@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { quotaStale, remainingTime, type ProxyAccount } from "../../../shared/teleproxy"
-import { quotaWindow } from "../../utils/quota-window"
+import { remainingTime, type ProxyAccount } from "../../../shared/teleproxy"
+import { providers, weeklyQuota } from "../../utils/quota-window"
 
 const props = defineProps<{ accounts: ProxyAccount[]; now: number; compact?: boolean; primary?: string | null }>()
 defineEmits<{ select: [id: string] }>()
@@ -9,10 +9,6 @@ const day = 86_400_000
 const start = computed(() => Math.floor(props.now / day) * day - 7 * day)
 const x = (at: number) => (at - start.value) / (day * 15) * 100
 const dates = computed(() => Array.from({ length: 15 }, (_, i) => new Date(start.value + day * i).toLocaleDateString("en", { weekday: "short", day: "numeric", timeZone: "UTC" })))
-const providers = {
-  claude: ["Claude", "i-simple-icons-claude"], codex: ["Codex", "i-simple-icons-openai"],
-  anthropic: ["Anthropic API", "i-simple-icons-anthropic"], antigravity: ["Antigravity", "i-simple-icons-google"],
-} as const
 const groups = computed(() => Object.values(providers).flatMap(([name, icon]) => {
   const accounts = props.accounts.filter(a => providers[a.provider][0] === name)
   if (!accounts.length) return []
@@ -26,15 +22,8 @@ const groups = computed(() => Object.values(providers).flatMap(([name, icon]) =>
   }
   const points = [...samples].sort(([a], [b]) => a - b).map(([at, values]) =>
     x(at) + "," + (100 - [...values.values()].reduce((a, b) => a + b, 0) / values.size)).join(" ")
-  const list = accounts.map(a => {
-    const stale = quotaStale(a, props.now)
-    const limit = a.state === "ready" && !stale ? a.week : null
-    const period = limit && quotaWindow(limit, props.now)
-    const message = a.state !== "ready" ? a.state : stale ? "Out of date" : !limit ? "No weekly limit"
-      : limit.renews && limit.renews <= props.now ? "Updating" : Math.round(limit.left) + "% left"
-    return { a, limit, period, message }
-  })
-  const values = list.flatMap(({ limit }) => limit && (!limit.renews || limit.renews > props.now) ? [limit.left] : [])
+  const list = accounts.map(a => weeklyQuota(a, props.now))
+  const values = list.flatMap(({ limit }) => limit ? [limit.left] : [])
   const average = values.length ? Math.round(values.reduce((a, b) => a + b) / values.length) : null
   return [{ name, icon, list, average, points }]
 }))
