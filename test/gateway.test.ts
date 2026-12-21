@@ -47,7 +47,7 @@ const prompt = {...tool,name:"get_watch_prompt",description:"Get the Drop watch 
 const agentSchema = {anyOf:[{type:"string"},{type:"object",properties:{harness:{type:"string"},through:{type:"string"}}}]}
 const dropReply = {...tool,name:"reply",annotations:{readOnlyHint:false,destructiveHint:false},inputSchema:{type:"object",properties:{agent:agentSchema}}}
 const drop = {name:"reviews",serverInfo:{name:"drop"},httpOrigin:"https://drop.example",httpUrl:"https://drop.example/mcp",runtimeStatus:"connected",
-  authStatus:"oAuth",environmentId:"scope",tools:{get_watch_prompt:prompt,reply:dropReply}}
+  authStatus:"oAuth",environmentId:"scope",tools:{get_watch_prompt:prompt,reply:dropReply,list_drops:{...tool,name:"list_drops"}}}
 const baseDocs = {name:"my-docs",runtimeStatus:"connected",environmentId:"scope",httpOrigin:"https://api.mobbin.com",tools:{
   "get-page":tool,
   read_drop:{...tool,name:"read_drop"},
@@ -110,6 +110,10 @@ require("node:readline").createInterface({input:process.stdin}).on("line", line=
   const link=harness==="foreign"?url.replace("drop.example","other.example"):url
   const extra=harness==="secret"?"token=private-document-value":harness==="duplicate"?url:"Keep safe."
   result={content:[{type:"text",text:"Watch URL for what you named: "+link+"\\n"+extra,_meta:"private"}],_meta:"private",isError:harness==="fail"}
+ }else if(method==="mcpServer/tool/call" && params.tool==="list_drops"){
+  const url=${JSON.stringify(watchUrl)}
+  const title=params.arguments.folder==="sensitive"?'token: "private-document-value"':"Plan"
+  result={content:[{type:"text",text:title+"\\nWatch URL: "+url}],structuredContent:{drops:[{title}],total:1,watch:{url}}}
  }else if(method==="mcpServer/tool/call" && params.server===drop.name){
   require("node:fs").appendFileSync("drop-args",JSON.stringify(params.arguments)+"\\n")
   result={content:[{type:"text",text:"sent"}],structuredContent:{sent:true}}
@@ -869,6 +873,20 @@ test("Drop reads omit watch data, withhold a body that looks like a secret, and 
   })
   assert.deepEqual(JSON.parse(value(direct.result).content[0].text), value(direct.result).structuredContent)
   assert.deepEqual(value(batch.result), [value(direct.result)])
+  assert.equal(blocked.result.isError, true)
+})
+
+test("listing a Drop folder keeps the entries but omits both copies of the watch URL", async t => {
+  const { run, home } = fixture(t)
+  const path = "reviews.list_drops"
+  const [listed, blocked] = await run([
+    request("execute", one(path, { folder: "plans" })),
+    request("execute", { code: 'return (await call("reviews.list_drops", { folder: "sensitive" })).structuredContent.total' }),
+  ], ["--codex-home", home, "--allow", path])
+  assert.ok(!listed.result.isError, listed.result.content[0].text)
+  const result = value(listed.result)
+  assert.deepEqual(result.structuredContent, { drops: [{ title: "Plan" }], total: 1 })
+  assert.deepEqual(JSON.parse(result.content[0].text), result.structuredContent)
   assert.equal(blocked.result.isError, true)
 })
 

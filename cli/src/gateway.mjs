@@ -134,14 +134,14 @@ function toolResult(target, input, content, structuredContent) {
     return { result: { content: [{ type: "text", text }], structuredContent: d1 }, screened: true }
   }
   const dropBody = target.name === "read_drop" && isRecord(structuredContent) && typeof structuredContent.content === "string" && containsSecret(structuredContent.content)
-  if (dropBody || (["read_drop", "publish", "reply"].includes(target.name) && isRecord(structuredContent) && Object.hasOwn(structuredContent, "watch"))) {
+  if (dropBody || (["read_drop", "list_drops", "publish", "reply"].includes(target.name) && isRecord(structuredContent) && Object.hasOwn(structuredContent, "watch"))) {
     // Drop duplicates watch credentials in the text representation. Rebuild it from the document.
     const document = { ...structuredContent }
     delete document.watch
     // A drop's own page can look like a secret, such as a script bundle. Its comments and page errors are still needed.
     if (dropBody) document.content = DROP_BODY_WITHHELD
     const text = JSON.stringify(document)
-    if (containsSecret(text)) return null
+    if (valueContainsSecret(text)) return null
     return { result: { content: [{ type: "text", text }], structuredContent: document }, screened: true }
   }
   return { result: { content, structuredContent }, screened: false }
