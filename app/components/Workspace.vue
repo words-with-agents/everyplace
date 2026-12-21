@@ -628,6 +628,7 @@ const accountMenu = computed(() => [
           <HomeView v-else-if="view === 'home'" :key="`h-${workspace.id}`" :workspace="workspace" :views="user.views" @go="go" @computer="openComputer" @sessions="openSessions" @actions="openActions" @account="openAccount" @refresh="refresh" />
           <Guide v-else-if="view === 'guide'" embedded />
           <PluginsView v-else-if="view === 'plugins'" :key="workspace.id" :workspace="workspace" :rows="rows" :views="user.views"
+            :inventory="inventory" :catalog="catalog" :catalog-status="catalogStatus" @load-catalog="loadCatalog()" @refresh="refresh"
             @add="next => createActions.find(action => action.view === next)?.onSelect()" />
           <SkillsView
             v-else-if="view === 'skills' || view === 'add-skill'"

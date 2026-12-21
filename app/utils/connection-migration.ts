@@ -54,6 +54,14 @@ export function availableConnectionApps(catalog: CatalogApp[], connections: Conn
   return catalog.filter(app => !slugs.has(app.id) && !names.has(app.name) && (!app.url || !hosts.has(connectionHost(app.url))))
 }
 
+export function pickerApps(catalog: CatalogApp[], rows: ConnectionRow<Connection>[], inventory: ConnectionInventoryApp[]) {
+  const pending = rows.flatMap(({ app, items, setup, icon }) => {
+    if (!app || items.length) return []
+    return [setup ? { ...setup, icon } : { id: app.slug, name: app.name, category: "Connections", icon }]
+  })
+  return [...pending, ...availableConnectionApps(catalog, rows.flatMap(row => row.items), inventory)]
+}
+
 export function currentConnection(connection: Inventory["apps"][number]["connection"], items: { kind: string; id: string; version: number; body: string }[]) {
   if (!connection) return
   const item = items.find(item => item.kind === "connection" && item.id === connection.itemId)

@@ -31,6 +31,6 @@ function toggle(app: CatalogApp, remove: boolean) {
     </div>
     <UiButton variant="ghost" class="shrink-0" :label="(selected.length > visible ? '+' + (selected.length - visible) + ' · ' : '') + 'See more'" @click="picker?.open()" />
     <AppPicker ref="picker" :title="title" :apps="apps" :selected="selected" :loading="loading" :failed="failed"
-      @choose="selected = $event" @custom="$emit('custom')" @retry="$emit('retry')" />
+      @choose="selected = $event" @custom="selected = $event; $emit('custom')" @retry="$emit('retry')" />
   </div>
 </template>
