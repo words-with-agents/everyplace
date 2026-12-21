@@ -1,3 +1,4 @@
+import { actionsAccess } from "./actions-access.mjs"
 import { cloudflareAccess } from "./cloudflare-access.mjs"
 import { readFileSync } from "node:fs"
 import { isAbsolute, join, resolve } from "node:path"
@@ -493,8 +494,11 @@ export async function serveGateway({ env, workflows, operations, prepare, data, 
   let grants = resolveGrants()
   if (!grants.allowed.length && !grants.promptGrants.length && grantsFrom === undefined) throw new Error(usage)
   let grantsBroken = false
-  const { EVERYPLACE_CF_ACCESS_TOKEN, EVERYPLACE_CF_ACCOUNT, ...childEnv } = env
-  const access = cloudflareAccess(EVERYPLACE_CF_ACCOUNT, EVERYPLACE_CF_ACCESS_TOKEN, data)
+  const { EVERYPLACE_CF_ACCESS_TOKEN, EVERYPLACE_CF_ACCOUNT, EVERYPLACE_ACTIONS_HELPER, ...childEnv } = env
+  const local = [cloudflareAccess(EVERYPLACE_CF_ACCOUNT, EVERYPLACE_CF_ACCESS_TOKEN, data), actionsAccess(EVERYPLACE_ACTIONS_HELPER)].filter(Boolean)
+  const localServers = local.map(item => item.server)
+  const localPaths = new Set(localServers.flatMap(server => Object.keys(server.tools).map(name => server.name + "." + name)))
+  const remotePaths = paths => paths.filter(path => !localPaths.has(path))
   const profile = { ...childEnv, CODEX_HOME: home, EVERYPLACE_GATEWAY: "1" }
   let writes, allowed, promptGrants, allowedSet, watchAllowed, watchAllowedSet, promptGrantSet, readable
   let promptListPaths, allowedAliases, promptAliases, docsAliases, session
@@ -508,7 +512,7 @@ export async function serveGateway({ env, workflows, operations, prepare, data, 
     // A script may read only granted tools whose path it spells out, so each is checked before it starts.
     readable = allowed.filter(path => !writes.has(path))
     promptListPaths = [...new Set([...watchAllowed, ...promptGrants])]
-    allowedAliases = new Set(allowed.map(path => path.slice(0, path.indexOf("."))))
+    allowedAliases = new Set(remotePaths(allowed).map(path => path.slice(0, path.indexOf("."))))
     promptAliases = new Set(promptListPaths.map(path => path.slice(0, path.indexOf("."))))
     docsAliases = allowed.some(path => /\.(get-page|list-pages)$/.test(path)) ? allowedAliases : undefined
     if (session) retired.push(session.close())
@@ -750,14 +754,18 @@ export async function serveGateway({ env, workflows, operations, prepare, data, 
       searchIndex = undefined
       if (writing && !writes.has(args.path)) return wrongTool
       const paths = calls ? calls.map(call => call.path) : allowed
+      const remote = remotePaths(paths)
+      const aliases = calls ? new Set(remote.map(path => path.slice(0, path.indexOf(".")))) : allowedAliases
       const wait = calls
-        ? waitTarget(new Set(paths.map(callPath => callPath.slice(0, callPath.indexOf(".")))))
+        ? waitTarget(aliases)
         : { ...waitTarget(allowedAliases), search: true, publicOnly: Boolean(prepared) }
       let subject = name === "execute" ? "Listing the connections" : `The ${name} request`
       let stopped = false
       try {
         const handle = async (servers, invoke, publicSearch) => {
-          const available = catalog(servers, paths, writes)
+          const available = catalog(servers, remote, writes)
+          const owned = paths.filter(path => localPaths.has(path))
+          for (const [path, target] of catalog(localServers, owned, writes)) available.set(path, target)
           if (lists) {
             for (const [path, target] of available) {
               const { httpOrigin, httpUrl, authStatus, pluginId } = target.server
@@ -780,7 +788,7 @@ export async function serveGateway({ env, workflows, operations, prepare, data, 
           }
           if (writing) steps.push(planned(available.get(args.path)))
           if (!calls.every(call => available.has(call.path))) {
-            const faults = connectorFaults(servers, new Set(paths.map(callPath => callPath.slice(0, callPath.indexOf(".")))))
+            const faults = connectorFaults(servers, aliases)
             const named = Array.from(faults, ([alias, { why, next }]) => `Connector ${alias} ${why}. ${next}`)
             return failure(named.length ? `${named.join(" ")} No calls were made.` : "Tool unavailable. Search this gateway for allowed tools.")
           }
@@ -817,11 +825,13 @@ export async function serveGateway({ env, workflows, operations, prepare, data, 
           if (run.stopped) return failure(run.stopped)
           return { result: { content: [{ type: "text", text: run.text }] } }
         }
-        if (!access || !paths.some(path => path.startsWith("cloudflare_access."))) return await session.use(handle, wait)
-        const withAccess = (servers, invoke, publicSearch) => handle([...servers, access.server],
-          (server, name, input) => server === access.server ? access.invoke(name, input) : invoke(server, name, input), publicSearch)
-        if (paths.every(path => path.startsWith("cloudflare_access."))) return await withAccess([])
-        return await session.use(withAccess, wait)
+        if (remote.length === paths.length) return await session.use(handle, wait)
+        const withLocal = (servers, invoke, publicSearch) => handle(servers, (server, name, input) => {
+          const item = local.find(item => item.server === server)
+          return item ? item.invoke(name, input) : invoke(server, name, input)
+        }, publicSearch)
+        if (!remote.length) return await withLocal([])
+        return await session.use(withLocal, wait)
       } catch (error) {
         if (writing) return error?.code === "CODEX_SCOPE" ? failure(codexFailure(error, "The write")) : unconfirmed
         return failure(codexFailure(error, subject, stopped))

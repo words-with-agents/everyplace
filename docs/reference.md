@@ -481,6 +481,10 @@ Run a separate [Teleproxy upstream listener](../packages/teleproxy/README.md) wi
 3. In the approved job, grant `id-token: write`. Insert the `step` returned by `everyplace.actions-access` before the proxy check and Pullfrog. Set `OPENAI_COMPATIBLE_BASE_URL` to the dedicated HTTPS URL ending in `/v1`. Set `OPENAI_COMPATIBLE_API_KEY` to `${{ steps.teleproxy.outputs.token }}` only on the steps that need it. Remove the Cloudflare Access headers from those calls. Keep the existing model, effort and completion check.
 4. Dispatch the workflow on the approved branch. Check `lastRunId` and `lastUsedAt` with `everyplace.actions-access`. They confirm a token exchange. Check the completion step in GitHub to confirm model access.
 
+A local gateway can delegate these two operations to an owner-installed executable. Set `EVERYPLACE_ACTIONS_HELPER` to its absolute path and allow `everyplace.actions-access`. For writes, grant `everyplace.grant-actions-access` with `endpoint` set to `https://everyplace.dev`, `destructive: true` and `match: { "confirm": true }`. Both tools take `repository` as `owner/name`. Only the write accepts and requires `confirm: true`.
+
+The gateway passes the operation name without the `everyplace.` prefix and the repository as two arguments. The helper must authenticate to the Console, verify the owner, repository IDs, trusted default branch and workflow, and refuse grants outside the owner's policy. Return a JSON object containing the same `repository` and the access status on stdout. Keep credentials and issued tokens out of the result. Exit nonzero on failure.
+
 To stop new exchanges, approve `everyplace.revoke-actions-access` with `id`, `machineId` and `repositoryId` from the grant. Issued tokens work until expiry, with 30 seconds of clock tolerance. Stop the dedicated listener to cut off all running jobs immediately. Switching primary suspends the old grant. To change the server, workflow or branch, revoke and grant again.
 
 ### Read-only Teleproxy API

@@ -95,6 +95,7 @@ async function search() {
         </button>
       </div>
       <div class="ml-auto flex items-center">
+        <a href="/catalog" class="inline-flex min-h-11 items-center px-3 text-sm font-medium hover:text-action">Catalog</a>
         <UiButton variant="ghost" icon="i-lucide-search" aria-label="Search plugins" @click="search" />
         <input v-if="searching" ref="input" v-model="query" type="search" aria-label="Search plugins" placeholder="Search plugins" class="w-44 rounded-lg bg-elevated px-3 py-2 text-sm" @blur="searching = !!query" @keydown.esc="query = ''; searching = false">
       </div>

@@ -1,3 +1,4 @@
+import { getPlugin, plugins } from "@everyplace/ai-plugins"
 import whitePlates from "./logo-plates.json" with { type: "json" }
 import { isLandingfolioMcp, LANDINGFOLIO_MCP, SUPERX_MCP } from "../../shared/connection-url.ts"
 
@@ -22,22 +23,15 @@ export function logoStyle(icon: number) {
 }
 
 // Import callers must verify the app is official. A slug match alone does not verify its owner.
-export const directServers = new Map([
-  ["airtable", "https://mcp.airtable.com/mcp"],
-  ["cloudflare", "https://mcp.cloudflare.com/mcp"],
-  ["posthog", "https://mcp.posthog.com/mcp"],
-  ["netlify", "https://mcp.netlify.com/mcp"],
-  ["productlane", "https://productlane.com/api/mcp"],
-  ["mobbin", "https://api.mobbin.com/mcp"],
-  ["github", "https://api.githubcopilot.com/mcp/"],
-  ["linear", "https://mcp.linear.app/mcp"],
-  ["notion", "https://mcp.notion.com/mcp"],
-  ["sentry", "https://mcp.sentry.dev/mcp"],
-  ["figma", "https://mcp.figma.com/mcp"],
-  ["stripe", "https://mcp.stripe.com"],
-  ["vercel", "https://mcp.vercel.com"],
-  ["supabase", "https://mcp.supabase.com/mcp"],
+// A public MCP address alone does not make an Executor import safe to map automatically.
+const importable = new Set([
+  "airtable", "cloudflare", "posthog", "netlify", "productlane", "mobbin", "github",
+  "linear", "notion", "sentry", "figma", "stripe", "vercel", "supabase",
 ])
+export const directServers = new Map<string, string>()
+for (const { id, mcp } of plugins) {
+  if (mcp && importable.has(id)) directServers.set(id, mcp)
+}
 
 // Custom Executor apps can use these same names for private installations. Keep them manual.
 export function connectionCatalog(snapshot: CatalogApp[]): CatalogApp[] {
@@ -49,7 +43,7 @@ export function connectionCatalog(snapshot: CatalogApp[]): CatalogApp[] {
     { id: "vitehub", name: "ViteHub Console", category: "Developer tools", url: "https://console.vitehub.dev/mcp/account" },
     ...snapshot.map(app => ({
       ...app,
-      url: app.id === "wispr-flow" ? "https://api.wisprflow.ai/connect/mcp" : directServers.get(app.id),
+      url: getPlugin(app.id)?.mcp,
     })),
   ]
 }
