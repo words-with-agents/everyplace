@@ -9,7 +9,7 @@ import { replaceFile } from "./claude-launch.mjs"
 import { chatRequest, chatReply } from "./chat.ts"
 import { applySubscriptionEnds } from "./subscriptions.ts"
 import { accountExpiresAt, fresh, readAccounts, type Account } from "./accounts.ts"
-import { discardLimitResponse, trackResponseIds, turnStateHeader } from "./continuations.ts"
+import { discardLimitResponse, pinnedRejection, trackResponseIds, turnStateHeader } from "./continuations.ts"
 import { affinityKey, affinityTtl, backAt, parseLimits, remaining, Router, type Caller, type Window } from "./routing.ts"
 
 const codexApi = "https://chatgpt.com/backend-api/codex"
@@ -492,12 +492,13 @@ export const anthropicDisabled = "Anthropic API access is disabled. This endpoin
 
 // Without `pinned`, every subscription is out of quota and `until` is when the first one is back.
 // With it, only the subscription the conversation is pinned to is, and `others` says whether a new conversation would get another now.
+// Clients such as T3 Code hold every new Codex session until `resets_at`, so it is left out while another subscription can answer.
 export function usageError(until: number, pinned?: { others: boolean }) {
   const back = backAt(until, Date.now())
   const message = !pinned ? `Every Codex subscription is out of quota. The first one is back ${back}.`
     : `This conversation is pinned to a Codex subscription that is out of quota. It is back ${back}. `
       + (pinned.others ? "A new conversation can use another subscription." : "No other Codex subscription has quota right now either.")
-  return { error: { type: "usage_limit_reached", message, resets_at: Math.floor(until / 1000) } }
+  return { error: { type: "usage_limit_reached", message, ...(!pinned?.others && { resets_at: Math.floor(until / 1000) }) } }
 }
 
 export function usageResponse(until: number, body = usageError(until)) {
@@ -894,7 +895,13 @@ export class Pool {
         // No replay of a continuation, a network failure, or a started stream.
         if (continuation || !this.accounts.some(a => !a.needsLogin && !excluded.has(a.id)
           && a.blockedUntil <= Date.now() && remaining(a, Date.now(), payload.model).left > 0)) {
-          return endpoint === "/v1/responses" ? trackResponseIds(result, () => {}, limited) : result
+          if (endpoint !== "/v1/responses") return result
+          if (!continuation) return trackResponseIds(result, () => {}, limited)
+          return pinnedRejection(result, limited, () => {
+            const until = account.usageBlockedUntil!
+            const body = this.pinnedUsageError(until, payload.model)
+            return body.error.resets_at === undefined ? usageResponse(until, body) : undefined
+          })
         }
         // A retry can still succeed, so record exhaustion only for the account while overlapping the drain with the retry.
         const drain = endpoint === "/v1/responses"

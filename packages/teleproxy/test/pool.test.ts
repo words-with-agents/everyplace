@@ -172,13 +172,15 @@ test("permission refusals do not disable otherwise usable accounts", async t => 
 })
 
 test("Responses preserves stream bytes and never sends continuations to another account", async t => {
+  const reset = Math.floor(Date.now() / 1000) + 3600
   const dir = fixture(t)
   const calls: Array<[string | null, string | null]> = []
   const event = 'event: response.created\r\ndata: {"type":"response.created","response":{"id":"resp_original"}}\r\n\r\n'
   const pool = new Pool(dir, {}, async (_, init) => {
     const headers = new Headers(init?.headers)
     calls.push([headers.get("authorization"), headers.get("x-codex-turn-state")])
-    if (calls.length > 1) return new Response(null, { status: 429 })
+    if (calls.length === 2) return new Response(null, { status: 429 })
+    if (calls.length === 3) return Response.json({ error: { type: "usage_limit_reached", resets_at: reset } }, { status: 429 })
     const stream = new ReadableStream({ start(controller) {
       controller.enqueue(Buffer.from(event.slice(0, -2)))
       controller.enqueue(Buffer.from(event.slice(-2)))
@@ -200,7 +202,13 @@ test("Responses preserves stream bytes and never sends continuations to another 
   assert.equal((await send({ previous_response_id: "unknown" })).status, 503)
   assert.equal(calls.length, 2)
   owner.blockedUntil = 0
-  assert.equal((await send({ previous_response_id: "resp_original" })).status, 429)
+  const reply = await send({ previous_response_id: "resp_original" })
+  assert.equal(reply.status, 429)
+  const limit = (await reply.json()).error
+  assert.equal(limit.resets_at, undefined)
+  assert.match(limit.message, /It is back in/)
+  assert.equal(owner.blockedUntil, reset * 1000)
+  assert.equal(calls.length, 3)
   assert.deepEqual(calls[2], [calls[0][0], null])
 })
 
@@ -730,7 +738,7 @@ test("HTTP failover preserves the account reset without authorizing recovery for
   assert.equal(recover("fresh"), false)
   const sibling = await post("sibling")
   assert.equal(sibling.status, 429)
-  assert.equal((await sibling.json()).error.resets_at, reset)
+  assert.equal((await sibling.json()).error.resets_at, undefined)
   assert.equal(owner.blockedUntil, reset * 1000)
   assert.equal(recover("sibling"), true)
   assert.equal(await pool.select({}, new Headers({ "thread-id": "sibling" })), other)
@@ -906,7 +914,7 @@ test("other sessions pinned to a depleted subscription also get an actionable qu
   assert.equal(reply.status, 429)
   const limit = (await reply.json()).error
   assert.equal(limit.type, "usage_limit_reached")
-  assert.equal(limit.resets_at, Math.floor(reset / 1000))
+  assert.equal(limit.resets_at, undefined)
   assert.match(limit.message, /^This conversation is pinned to a Codex subscription that is out of quota\. It is back in 1 h 0 min \(.+\)\. A new conversation can use another subscription\.$/)
   other.checked = Date.now()
   other.week = { left: 100, renews: reset }
@@ -947,11 +955,15 @@ test("a usage limit only offers another subscription when one has quota", async 
   const pool = new Pool(fixture(t), {})
   const [owner, other] = pool.accounts
   pool.usageLimit(undefined, owner, until)
-  const open = pool.pinnedUsageError(until).error.message
-  assert.match(open, back)
-  assert.match(open, /^This conversation is pinned to a Codex subscription that is out of quota\..+A new conversation can use another subscription\.$/)
+  const open = pool.pinnedUsageError(until).error
+  assert.equal(open.type, "usage_limit_reached")
+  assert.equal("resets_at" in open, false)
+  assert.match(open.message, back)
+  assert.match(open.message, /^This conversation is pinned to a Codex subscription that is out of quota\..+A new conversation can use another subscription\.$/)
   other.needsLogin = true
-  assert.match(pool.pinnedUsageError(until).error.message, /pinned.+No other Codex subscription has quota right now either\.$/)
+  const closed = pool.pinnedUsageError(until).error
+  assert.equal(closed.resets_at, Math.floor(until / 1000))
+  assert.match(closed.message, /pinned.+No other Codex subscription has quota right now either\.$/)
   other.needsLogin = false
   other.week = { left: 0, renews: until }
   assert.match(pool.pinnedUsageError(until).error.message, /No other Codex subscription has quota right now either\.$/)
