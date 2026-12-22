@@ -23,6 +23,7 @@ const emit = defineEmits<{ start: [entry: Workflow]; go: [view: View]; computer:
 if (import.meta.server) prioritizeText(injectHead())
 
 const setup = ref<InstanceType<typeof ChatSetup>>()
+const { everyplaceBuilt } = useRuntimeConfig().public
 const now = useClock(15_000)
 const scope = useComputerScope()
 function openDoctor(id: string) {
@@ -66,7 +67,7 @@ function shortTitle(title: string, name: string) {
 }
 const computers = computed(() => machines.value.map(machine => {
   const sessions = activity.value.filter(s => s.machineId === machine.id)
-  const findings = mergeFindings(diagnoseMachines({ revision: props.workspace.revision, items: items.value, machines: [machine] }, now.value.getTime()), [])
+  const findings = mergeFindings(diagnoseMachines({ revision: props.workspace.revision, items: items.value, machines: [machine] }, now.value.getTime(), everyplaceBuilt), [])
   return {
     machine, finding: findings[0], more: findings.length - 1,
     title: findings[0] ? shortTitle(findings[0].title, machine.name) : (machine.doctor?.result ? "No findings" : "Not checked"),

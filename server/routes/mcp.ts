@@ -1,3 +1,4 @@
+import { useRuntimeConfig } from "nuxt/server"
 import { defineHandler, HTTPError } from "h3"
 import { verifyMcpRequest } from "vite-hub/auth/mcp"
 import { db } from "vite-hub/database"
@@ -23,5 +24,5 @@ export default defineHandler(async event => {
   if (!isMember({ email: user.email ?? "", emailVerified: user.emailVerified === true }, env))
     throw new HTTPError({ status: 403, message: "Account unavailable." })
 
-  return agentMcp(db, caller, env.everyplace.productAdmins.unseal(), builtInSkills)(event)
+  return agentMcp(db, caller, env.everyplace.productAdmins.unseal(), builtInSkills, useRuntimeConfig().public.everyplaceBuilt)(event)
 })

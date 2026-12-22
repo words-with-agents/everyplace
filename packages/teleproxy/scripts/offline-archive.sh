@@ -3,8 +3,10 @@
 set -eu
 cd "$(dirname "$0")/.."
 stage=$(mktemp -d)
-trap 'rm -rf "$stage"' EXIT
+trap 'rm -rf "$stage" dist/src/built.json' EXIT
 mkdir "$stage/teleproxy-pilot"
+mkdir -p dist/src
+echo "$(git log -1 --format=%ct)000" > dist/src/built.json
 pnpm pack --pack-destination "$stage/teleproxy-pilot"
 npm pack ./node_modules/ai-protocols --offline --ignore-scripts --silent --pack-destination "$stage/teleproxy-pilot" >/dev/null
 npm pack ./node_modules/@everyplace/ai-recovery --offline --ignore-scripts --silent --pack-destination "$stage/teleproxy-pilot" >/dev/null

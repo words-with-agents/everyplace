@@ -154,6 +154,7 @@ export type AgentFiles = v.InferOutput<typeof AgentFilesBody>
 const SkillCount = v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(100_000))
 const SkillFolder = v.optional(v.strictObject({ everyplace: SkillCount, elsewhere: SkillCount }))
 const Route = v.picklist(["teleproxy", "local-proxy", "remote-proxy", "default"])
+const Built = v.optional(v.nullable(v.pipe(v.number(), v.safeInteger(), v.minValue(0))))
 /** What `everyplace sync` reports about this computer's setup: counts and categories only, never paths or URLs. */
 export const MachineSetup = v.strictObject({
   cores: v.optional(v.pipe(v.number(), v.integer(), v.minValue(1))),
@@ -168,6 +169,8 @@ export const MachineSetup = v.strictObject({
   codexAccounts: v.optional(v.pipe(v.array(v.pipe(v.string(), v.regex(/^[a-z0-9][a-z0-9_-]{0,47}$/))), v.maxLength(50))),
   // Whether the Teleproxy service answers on this computer. Automatic rotation needs it; a fixed account does not.
   teleproxyService: v.optional(v.boolean()),
+  // When each running Everyplace program was built, or null for a Teleproxy too old to say. A CLI too old to say sends no `builds`.
+  builds: v.optional(v.strictObject({ everyplace: Built, claude: Built, codex: Built, pool: Built })),
 })
 
 const Registrations = v.nullable(v.strictObject({ configured: Count, executor: Count }))

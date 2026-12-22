@@ -14,6 +14,7 @@ import PairModal from "./PairModal.vue"
 const props = defineProps<{ workspace: WorkspaceDetail; refresh: () => Promise<void> }>()
 const emit = defineEmits<{ go: [view: View] }>()
 const toast = useToast()
+const { everyplaceBuilt } = useRuntimeConfig().public
 const now = useClock(5000)
 const pairing = ref(false)
 const sending = ref<string | null>(null)
@@ -27,7 +28,7 @@ const startup = computed(() => startupCost({ items: items.value }))
 const empty = computed(() => !props.workspace.machines.length && !itemFindings.value.length && !startup.value.rows.length)
 const routes = { teleproxy: "Teleproxy", "local-proxy": "Local proxy", "remote-proxy": "Remote proxy", default: "Default" }
 const rows = computed(() => machines.value.map(machine => {
-  const findings = diagnoseMachines({ revision: props.workspace.revision, items: items.value, machines: [machine] }, now.value.getTime())
+  const findings = diagnoseMachines({ revision: props.workspace.revision, items: items.value, machines: [machine] }, now.value.getTime(), everyplaceBuilt)
   return {
     machine,
     online: online(machine, now.value),

@@ -2,6 +2,7 @@ import { chmodSync, lstatSync, unlinkSync } from "node:fs"
 import { createServer, request } from "node:http"
 import { join } from "node:path"
 import { logout, readAccounts } from "./accounts.ts"
+import { built } from "./built.ts"
 import { claudeProfiles } from "./claude.ts"
 import { claudeCooldowns, closeClaudeRotation, selectClaudeAsync, type ClaudeSelection } from "./claude-rotation.ts"
 import type { Pool } from "./pool.ts"
@@ -12,6 +13,7 @@ const socket = (dir: string) => join(dir, "control.sock")
 export function control(pool: Pool) {
   const path = socket(pool.dir)
   const service = createServer(async (req, res) => {
+    res.setHeader("x-teleproxy-built", built ?? "unknown")
     try {
       if (req.method !== "POST") throw new Error()
       let body = ""

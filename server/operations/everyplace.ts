@@ -303,7 +303,8 @@ export default [
     input: WorkspaceParams, cli: workspace,
     async run({ id }, { app }) {
       const { db, user } = await session(app)
-      return doctorReport(await getDoctorWorkspace(db, user.id, id))
+      const { useRuntimeConfig } = await import("nuxt/server")
+      return doctorReport(await getDoctorWorkspace(db, user.id, id), useRuntimeConfig().public.everyplaceBuilt)
     },
   }),
   defineOperation({
