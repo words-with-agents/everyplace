@@ -246,7 +246,8 @@ async function run(machineId?: string) {
   border-radius: 999px;
   background: var(--ink);
 }
-.doctor-mark[data-state="behind"] { background: var(--accent-ink); }
+/* Half filled: phones hide the revision beside it, and color alone can't set it apart from the full dot. */
+.doctor-mark[data-state="behind"] { background: linear-gradient(90deg, var(--accent-ink) 50%, transparent 50%); box-shadow: inset 0 0 0 1.5px var(--accent-ink); }
 .doctor-mark[data-state="attention"] { background: var(--accent-ink); border-radius: 1px; transform: rotate(45deg); }
 .doctor-mark[data-state="none"] { height: 1.5px; border-radius: 0; background: var(--quiet); opacity: 0.6; }
 .doctor-mark[data-state="unknown"] { background: none; border: 1.5px dotted var(--quiet); }
