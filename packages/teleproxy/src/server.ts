@@ -8,6 +8,7 @@ import type { ReadableStream as NodeReadableStream } from "node:stream/web"
 import { readMessagesStream, writeMessagesStream } from "ai-protocols/messages"
 import { readResponsesStream, writeResponsesStream } from "ai-protocols/responses"
 import { translateRequest, translateResponse, translateStream, UnsupportedFeatureError, type StreamEventOf } from "ai-protocols/translate"
+import { built } from "./built.ts"
 import type { Route, TeleproxyConfig } from "./config.ts"
 import { actorCaller, type Caller } from "./routing.ts"
 import { anthropicDisabled, keepAliveFetch, retryAfter, usageError, type ParsedBody, type RequestBody } from "./pool.ts"
@@ -215,6 +216,7 @@ export function createTeleproxy(
     const started = performance.now()
     const entry: RequestInfo = { path: "-", route: "native", client: "unknown" }
     res.setHeader("x-teleproxy-request-id", id)
+    if (built) res.setHeader("x-teleproxy-built", built)
     res.on("close", () => {
       const { path, route, bytes, client } = entry
       const status = res.statusCode

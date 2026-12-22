@@ -56,12 +56,12 @@ export function agentCells(machine: Machine, revision: number, items: Item[]): A
   })
 }
 /** The same summary for Console and OAuth. Keep file contents, paths, peers and jobs out. */
-export function doctorReport(workspace: Report) {
+export function doctorReport(workspace: Report, built?: number) {
   const computers = workspace.machines.map(machine => {
     const { id, name, revision, lastSeen, conflict, diskFree, memoryFree, setup, doctor } = machine
     return { id, name, revision, lastSeen, conflict, diskFree, memoryFree, setup, doctor, agents: agentSetup(machine) }
   })
-  return { revision: workspace.revision, computers, findings: diagnose(workspace), startup: startupCost(workspace) }
+  return { revision: workspace.revision, computers, findings: diagnose(workspace, Date.now(), built), startup: startupCost(workspace) }
 }
 
 const GB = 1024 ** 3
@@ -86,7 +86,21 @@ export function diagnoseItems(items: Item[]): Finding[] {
   return list
 }
 
-export function diagnoseMachines(workspace: Report, t = Date.now()): Finding[] {
+const programs = { everyplace: "Everyplace sync", claude: "Claude's Teleproxy", codex: "Codex's Teleproxy", pool: "the Teleproxy account pool" }
+/** Main changes daily, so a computer a few days behind is normal. */
+const STALE_BUILD = 3 * 86_400_000
+
+/** The programs on a computer that are more than a few days older than the site, which was built at `built`. */
+function staleBuilds({ setup }: Machine, built: number) {
+  if (!setup) return []
+  const builds = setup.builds ?? { everyplace: null }
+  return (Object.keys(programs) as (keyof typeof programs)[])
+    .filter(key => builds[key] !== undefined && built - (builds[key] ?? 0) > STALE_BUILD)
+    .map(key => builds[key] ? `${programs[key]} (${hours(built - builds[key])} behind)` : programs[key])
+}
+
+/** `built` is when the site itself was built. Without it, old programs aren't reported. */
+export function diagnoseMachines(workspace: Report, t = Date.now(), built?: number): Finding[] {
   const list: Finding[] = []
   if (!workspace.machines.length) return list
   let instructions: Item[] | undefined
@@ -101,6 +115,9 @@ export function diagnoseMachines(workspace: Report, t = Date.now()): Finding[] {
       list.push({ level: "act", icon: "i-lucide-refresh-cw", title: `${m.name} is online but behind`, detail: `It runs r${m.revision}; the profile is at r${workspace.revision}. Restart everyplace sync --watch on it.`, view: "computers", action: "Open computers" })
     else if (!online && away > 7 * 86_400_000)
       list.push({ level: "watch", icon: "i-lucide-moon", title: `${m.name} has been away for ${hours(away)}`, detail: "It catches up when it reconnects. Remove it if you no longer use it.", view: "computers", action: "Open computers" })
+    const stale = built ? staleBuilds(m, built) : []
+    if (stale.length)
+      list.push({ level: "watch", icon: "i-lucide-package", title: `${m.name} runs an old Everyplace build`, detail: `It misses recent fixes. Install the current version and restart: ${stale.join(", ")}.`, view: "computers", action: "Open computers" })
     const result = m.doctor?.result
     if (result?.changed === null)
       list.push({ level: "act", icon: "i-lucide-files", title: `Couldn’t check files on ${m.name}`, detail: "Check that Everyplace can read its profile folder, then run Doctor again.", view: "computers", action: "Open computers" })
@@ -147,8 +164,8 @@ export function mergeFindings(machineFindings: readonly Finding[], itemFindings:
   return [...act, ...watch]
 }
 
-export function diagnose(workspace: Report, t = Date.now()) {
-  return mergeFindings(diagnoseMachines(workspace, t), diagnoseItems(workspace.items))
+export function diagnose(workspace: Report, t = Date.now(), built?: number) {
+  return mergeFindings(diagnoseMachines(workspace, t, built), diagnoseItems(workspace.items))
 }
 
 // What every session pays up front: each skill's description, plus instructions in full.

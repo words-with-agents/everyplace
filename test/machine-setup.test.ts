@@ -1,5 +1,7 @@
 import assert from "node:assert/strict"
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { createServer } from "node:http"
+import type { AddressInfo } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test, type TestContext } from "node:test"
@@ -9,7 +11,7 @@ import { apply } from "../cli/src/apply.mjs"
 // @ts-expect-error plain JavaScript package
 import { main } from "../cli/src/main.mjs"
 // @ts-expect-error plain JavaScript package
-import { codexBaseUrl, machineSetup, routeOf } from "../cli/src/setup.mjs"
+import { codexBaseUrl, machineSetup, routeOf, runningBuilds } from "../cli/src/setup.mjs"
 import { setAgentAccess, agentLibrary } from "../server/utils/agent-library.ts"
 import { initializeWorkspaces, saveItem } from "../server/utils/everyplace.ts"
 import { SyncBody } from "../server/utils/everyplace-schemas.ts"
@@ -31,6 +33,25 @@ test("model routes become categories", () => {
   assert.equal(routeOf("http://localhost"), "local-proxy")
   assert.equal(routeOf("https://proxy.example.com:8318"), "remote-proxy")
   assert.equal(routeOf("not a url"), "remote-proxy")
+})
+
+test("each Teleproxy says when it was built, and an old one says nothing", async t => {
+  const home = temp(t)
+  mkdirSync(join(home, ".codex"))
+  const headers: Record<string, string> = { "x-teleproxy-request-id": "1", "x-teleproxy-built": "1766000000000" }
+  const server = createServer((_, res) => void res.writeHead(401, headers).end())
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve))
+  t.after(() => server.close())
+  const codex = async () => {
+    writeFileSync(join(home, ".codex", "config.toml"), `openai_base_url = "http://127.0.0.1:${(server.address() as AddressInfo).port}/v1"\n`)
+    return (await runningBuilds(home, {})).codex
+  }
+  assert.equal(await codex(), 1766000000000)
+  delete headers["x-teleproxy-built"]
+  assert.equal(await codex(), null)
+  // Another local proxy.
+  delete headers["x-teleproxy-request-id"]
+  assert.equal(await codex(), undefined)
 })
 
 test("Codex routing reads model_provider and that provider's base_url only", () => {

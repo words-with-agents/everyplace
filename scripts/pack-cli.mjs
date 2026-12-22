@@ -79,6 +79,8 @@ try {
   notices.push(readFileSync("packages/ai-harnesses/NOTICE", "utf8"))
   writeFileSync(join(stage, "src/THIRD-PARTY-LICENSES.txt"), notices.join("\n"))
 
+  writeFileSync(join(stage, "src/built.json"), execFileSync("git", ["log", "-1", "--format=%ct000"], { encoding: "utf8" }))
+
   const cli = manifest("cli")
   delete cli.private
   delete cli.scripts

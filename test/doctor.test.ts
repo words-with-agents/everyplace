@@ -97,6 +97,23 @@ test("diagnoseMachines skips held instructions when workspace has no instruction
   assert.equal(startupCost({ items }).rows.length, 1)
 })
 
+test("Doctor names the programs on a computer that are days older than the site", () => {
+  const day = 86_400_000
+  const setup = { skills: {}, routing: { claude: "default", codex: "local-proxy" } } as const
+  const found = (builds?: NonNullable<Machine["setup"]>["builds"], built: number | undefined = now) =>
+    diagnoseMachines({ revision: 5, items: [], machines: [makeMachine({ setup: { ...setup, builds } })] }, now, built).map(f => f.detail)
+  const names = (list: string) => [`It misses recent fixes. Install the current version and restart: ${list}.`]
+  assert.deepEqual(found({ everyplace: now, codex: now - 5 * day }), names("Codex's Teleproxy (5 days behind)"))
+  assert.deepEqual(found({ everyplace: now, codex: null, pool: now - 4 * day }), names("Codex's Teleproxy, the Teleproxy account pool (4 days behind)"))
+  // A CLI from before builds were reported.
+  assert.deepEqual(found(), names("Everyplace sync"))
+  assert.deepEqual(found({ everyplace: now - 2 * day, codex: now }), [])
+  // A source checkout, a computer without a report yet, and a site that doesn't know its own build.
+  assert.deepEqual(found({}), [])
+  assert.deepEqual(diagnoseMachines({ revision: 5, items: [], machines: [makeMachine({})] }, now, now), [])
+  assert.deepEqual(diagnose({ revision: 5, items: [], machines: [makeMachine({ setup: { ...setup } })] }, now), [])
+})
+
 test("agentCells marks each agent as in sync, behind, needing a look, missing or unreported", () => {
   const setup = { skills: { claude: { everyplace: 3, elsewhere: 0 }, codex: { everyplace: 3, elsewhere: 0 } }, routing: { claude: "default", codex: "default" } } as Machine["setup"]
   const instruction = makeItem({ id: "it_rules", kind: "instruction", name: "rules" })

@@ -283,7 +283,7 @@ function checkSyncPairing(file, config) {
 export async function syncOnce({ config, where, since, applied, log, jobs = false, tailscale = false, shareAgentFiles = false, reportAgentFiles = true, adopt = [], env = process.env, watchCache, hooks }) {
   const { config: file, store, home } = where
   checkSyncPairing(file, config)
-  const [{ hash, writeFile, pairingKey }, { agentFiles, managedBlocks }, { claudePool, machineSetup, skillRootsStamp, teleproxyService }] = await Promise.all([
+  const [{ hash, writeFile, pairingKey }, { agentFiles, managedBlocks }, { claudePool, machineSetup, runningBuilds, skillRootsStamp, teleproxyService }] = await Promise.all([
     import("./files.mjs"),
     import("./agent-files.mjs"),
     import("./setup.mjs"),
@@ -299,7 +299,11 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
   const hardware = { cores: availableParallelism(), memoryTotal: totalmem() }
   const base = { ...machineSetup(store, home, env, cachedSkills), ...hardware }
   const pool = claudePool(home, env)
-  const setup = base.claudeAccounts || base.codexAccounts ? { ...base, teleproxyService: await teleproxyService(pool) } : base
+  // A watcher asks every ten minutes: each Teleproxy logs the request.
+  const cachedBuilds = watchCache?.builds && Date.now() - watchCache.builds.at < 600_000 ? watchCache.builds.value : undefined
+  const builds = cachedBuilds ?? await runningBuilds(home, env)
+  if (watchCache && !cachedBuilds) watchCache.builds = { value: builds, at: Date.now() }
+  const setup = { ...base, builds, ...((base.claudeAccounts || base.codexAccounts) && { teleproxyService: await teleproxyService(pool) }) }
   if (watchCache && !cachedSkills && rootStamp?.settled) {
     watchCache.skills = { stamp: rootStamp.stamp, value: setup.skills, at: Date.now() }
   }
@@ -374,7 +378,7 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
   const doctorFiles = doctor ? { settings, skills: (await import("./sidecars.mjs")).localSkills(where, config, "check") } : undefined
   const doctorDisk = diskPromise ? await diskPromise : undefined
   const after = res.items ? changedAgentFiles(false) : {}
-  const nextSetup = res.items || settings !== "off" ? { ...machineSetup(store, home, env), ...hardware, teleproxyService: setup.teleproxyService } : state.setup
+  const nextSetup = res.items || settings !== "off" ? { ...machineSetup(store, home, env), ...hardware, builds: setup.builds, teleproxyService: setup.teleproxyService } : state.setup
   const confirmed = await post(config.server, "/api/device/sync", { applied: revision, since: res.revision, conflict, doctor, doctorMcp, doctorFiles, doctorDisk, ...state, modelReport, setup: nextSetup, agentFiles: after.agentFiles }, config.token)
   checkSyncPairing(file, config)
   saveSessionPolicy(where, config, confirmed)

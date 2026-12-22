@@ -134,7 +134,7 @@ const reportInput: StandardJsonSchema<unknown, McpFeedbackReport & { id: string 
 /** A skill that comes with Everyplace. Every profile can read it and no profile holds it. */
 export type BuiltInSkill = SkillFolder & { id: `it_${string}` }
 
-export function agentMcp(db: Db, caller: McpToolCaller, productAdmins = "", builtInSkills: BuiltInSkill[] = []) {
+export function agentMcp(db: Db, caller: McpToolCaller, productAdmins = "", builtInSkills: BuiltInSkill[] = [], built?: number) {
   function tool<T>(name: string, title: string, definition: McpToolDefinition<StandardJsonSchema<unknown, T>>) {
     return [name, defineMcpTool({
       ...definition, title,
@@ -235,7 +235,7 @@ export function agentMcp(db: Db, caller: McpToolCaller, productAdmins = "", buil
           async handler({ id }) {
             const workspaceId = readWorkspace(id)
             if (!workspaces.some(w => w.id === workspaceId)) throw new HTTPError({ status: 404, message: "Profile unavailable." })
-            return doctorReport(await getDoctorWorkspace(db, userId, workspaceId))
+            return doctorReport(await getDoctorWorkspace(db, userId, workspaceId), built)
           },
         }),
         tool("list_history", "Read the profile history", {
