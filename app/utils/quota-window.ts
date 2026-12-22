@@ -29,7 +29,7 @@ const sum = (values: number[]) => values.reduce((total, value) => total + value,
 
 /** Percent used per millisecond so far this week. The first day counts as a full one, so one busy hour isn't a trend. */
 function pace({ left, renews }: Limit, now: number) {
-  return renews === null || renews <= now || renews - now > week ? 0 : (100 - left) / Math.max(day, now - (renews - week))
+  return renews === null || renews <= now || renews - now > week ? null : (100 - left) / Math.max(day, now - (renews - week))
 }
 
 /**
@@ -38,7 +38,8 @@ function pace({ left, renews }: Limit, now: number) {
  */
 export function quotaForecast(limits: readonly Limit[], now: number) {
   const left = limits.map(limit => limit.left)
-  const paces = limits.map(limit => pace(limit, now))
+  const rates = limits.map(limit => pace(limit, now))
+  const paces = rates.map(rate => rate ?? 0)
   const demand = sum(paces)
   const resets = [...new Set(limits.flatMap(({ renews }) => renews && renews > now && renews <= now + week ? [renews] : []))].sort((a, b) => a - b)
   const points: { x: number; y: number; accounts: number[] }[] = []
@@ -68,11 +69,11 @@ export function quotaForecast(limits: readonly Limit[], now: number) {
       add(next)
     }
   }
-  return { points, gaps, resets, left: points[0]!.y, perDay: demand * day / limits.length }
+  return { points, gaps, resets, paceKnown: !rates.includes(null), left: points[0]!.y, perDay: demand * day / limits.length }
 }
 
 /** What the forecast means, in one line. */
-export function quotaOutlook({ points, gaps, resets, perDay }: ReturnType<typeof quotaForecast>, now: number) {
+export function quotaOutlook({ points, gaps, resets, paceKnown, perDay }: ReturnType<typeof quotaForecast>, now: number) {
   const gap = gaps[0]
   if (gap) {
     const wait = resets.find(reset => reset > gap.from)
@@ -80,7 +81,7 @@ export function quotaOutlook({ points, gaps, resets, perDay }: ReturnType<typeof
     const text = `Runs out in ${remainingTime(gap.from, now)}`
     return { out: true, text: wait ? `${text}, ${remainingTime(wait, gap.from)} before the next reset` : text }
   }
-  if (!perDay) return { out: false, text: "Idle" }
+  if (!perDay) return { out: false, text: paceKnown ? "Idle" : "Pace unknown" }
   return { out: false, text: `About ${Math.round(points.find(point => point.x === resets[0])!.y)}% left at the next reset` }
 }
 

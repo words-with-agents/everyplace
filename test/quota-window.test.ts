@@ -18,7 +18,14 @@ test("the first busy hour of a week isn't a trend", () => {
 })
 
 test("an account without a current weekly window has no pace", () => {
-  for (const end of [null, 0, day, 9 * day]) assert.equal(quotaForecast([{ left: 40, renews: end }], day).perDay, 0)
+  for (const end of [null, 0, day, 9 * day]) {
+    const forecast = quotaForecast([{ left: 40, renews: end }], day)
+    assert.equal(forecast.perDay, 0)
+    assert.equal(quotaOutlook(forecast, day).text, "Pace unknown")
+  }
+  const mixed = quotaForecast([{ left: 100, renews }, { left: 40, renews: null }], day)
+  assert.equal(quotaOutlook(mixed, day).text, "Pace unknown")
+  assert.equal(quotaOutlook(quotaForecast([{ left: 0, renews: null }], day), day).text, "Used up")
 })
 
 test("a reset lifts the average, and the other accounts cover one that runs out", () => {
