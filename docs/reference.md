@@ -56,7 +56,7 @@ Sign in to [Everyplace](https://everyplace.dev) and choose **Personal**. Each pr
 
 | Where you work | What the agent gets | How to use it |
 | --- | --- | --- |
-| A chat in Claude or ChatGPT | A copy of the skills and instructions you select, plus the names of selected apps. | On **Home**, under **Use your library**, choose **Claude** or **ChatGPT**. Review the selection, choose **Copy & open** and paste it into the chat. |
+| A chat in Claude or ChatGPT | A copy of the skills and instructions you select, plus the names of selected apps. | In **Plugins**, choose **Use in a chat**, then **Claude** or **ChatGPT**. Review the selection, choose **Copy & open** and paste it into the chat. |
 | An agent connected over MCP | The current published skills, instructions and app names in an authorized profile. | [Connect the agent](https://everyplace.dev/docs#connect-an-agent) and ask it to read the latest version. |
 | Claude Code or Codex on a paired computer | Published skills on disk, plus instructions and MCP server addresses when you link a project. | [Pair the computer](#pair-a-computer) and run sync in your project. |
 
@@ -88,7 +88,7 @@ The instruction names the computer ID that `everyplace status` prints and the pr
 
 ## Use a web chat
 
-On Home, under **Use your library**, choose **Claude** or **ChatGPT**. Review the selected text and choose **Copy & open**. Paste and send it yourself. A prompt applies to that conversation. The link leaves the content out of the URL.
+In **Plugins**, choose **Use in a chat**, then **Claude** or **ChatGPT**. Review the selected text and choose **Copy & open**. Paste and send it yourself. A prompt applies to that conversation. The link leaves the content out of the URL.
 
 For current data, authorize the OAuth connector at `/mcp` and choose each profile's **Agent access** (Off, Read only, Read and publish) on the consent page. On your first visit, choose **Set up Personal** if prompted. **Allow access** saves the access choices; **Deny** saves none. You can change them later under **Library settings → Agent access**, or under **Connect for live access** in a profile's chat setup. Changes in Library settings save immediately, separate from name and logo edits.
 

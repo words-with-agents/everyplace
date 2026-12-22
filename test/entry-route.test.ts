@@ -51,10 +51,11 @@ test("dashboard sign-in returns to the workspace root", () => {
   assert.equal(signInTarget(url("/dashboard"), true), "/?auth_error=1")
 })
 
-test("the web chats guide links to the dashboard instead of the public homepage", () => {
+test("the web chats guide links to a workspace view instead of the public homepage", () => {
   const guide = readFileSync(new URL("../docs/guide.md", import.meta.url), "utf8")
   const target = guide.match(/## Web chats\s+1\..*?\[[^\]]+\]\(([^)]+)\)/)?.[1]
-  assert.equal(target, "/dashboard")
+  assert.equal(target, "/plugins")
+  assert.equal(staticPublicRoute(url(target)), undefined)
 })
 
 test("static public routes skip session checks while root and app routes still check", () => {
