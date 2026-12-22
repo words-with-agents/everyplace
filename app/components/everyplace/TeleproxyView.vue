@@ -5,11 +5,12 @@ import { computersUsingAlias } from "../../../shared/account-selection"
 import { limitingQuota, quotaStale, remainingTime, savedResets, type ProxyAccount } from "../../../shared/teleproxy"
 import { formatPercent } from "../../../shared/usage-view"
 import type { WorkspaceDetail } from "../../../shared/workspace"
+import { accountStates } from "../../utils/quota-window"
 import TeleproxyActivity from "./TeleproxyActivity.vue"
 import TeleproxyHistory from "./TeleproxyHistory.vue"
 import TeleproxyLimits from "./TeleproxyLimits.vue"
 import TeleproxySettings from "./TeleproxySettings.vue"
-import QuotaTimeline from "./QuotaTimeline.vue"
+import QuotaForecast from "./QuotaForecast.vue"
 
 const props = defineProps<{ workspace: WorkspaceDetail; refresh: () => Promise<void> }>()
 defineEmits<{ computers: [] }>()
@@ -19,7 +20,6 @@ const providers = {
   anthropic: { label: "Anthropic API", icon: "i-simple-icons-anthropic" },
   antigravity: { label: "Antigravity", icon: "i-simple-icons-google" },
 }
-const states = { ready: "Available", signin: "Sign in", paused: "Paused", unavailable: "Unavailable", untracked: "No quota data", metered: "Metered" }
 const primary = computed(() => props.workspace.machines.find(m => m.id === props.workspace.primaryMachineId))
 const path = `/api/workspaces/${props.workspace.id}/teleproxy` as const
 const { data, error, status, refresh: reload } = useFetch(path, { server: false, watch: [() => primary.value?.id] })
@@ -65,13 +65,13 @@ const stale = (a: ProxyAccount) => quotaStale(a, now.value)
 const aliasMatches = (a: ProxyAccount) => computersUsingAlias(props.workspace.machines, a.provider, a.name)
 const canReset = (a: ProxyAccount) => a.eligible && (savedResets(a, now.value)?.count ?? 0) > 0 && report.value && now.value - report.value.updatedAt < 240_000 && !reset.value && !error.value
 function state(a: ProxyAccount) {
-  if (a.state !== "ready") return states[a.state]
+  if (a.state !== "ready") return accountStates[a.state]
   if (stale(a)) return "Out of date"
   const limit = limitingQuota(a)
   if (limit?.renews && limit.renews <= now.value) return "Updating"
   if (a.provider !== "antigravity" && limit?.left === 0) return limit === a.week ? "Weekly limit" : "5h limit"
   const blocked = a.models.find(m => m.left === 0)
-  return blocked ? blocked.name + " limited" : states.ready
+  return blocked ? blocked.name + " limited" : accountStates.ready
 }
 function open(id = "") {
   selected.value = id
@@ -203,7 +203,7 @@ async function applyReset() {
           <template v-else>
             <div class="flex flex-wrap gap-2">
               <input v-model="search" type="search" placeholder="Search accounts" aria-label="Search accounts" class="min-w-0 flex-1 rounded-md sm:max-w-52 border border-default bg-default px-3 py-1.5" />
-              <UiButton v-if="page === 'All accounts'" class="order-last sm:ml-auto" variant="ghost" :icon="table ? 'i-lucide-chart-gantt' : 'i-lucide-table'" :label="table ? 'View timeline' : 'View as table'" @click="table = !table" />
+              <UiButton v-if="page === 'All accounts'" class="order-last sm:ml-auto" variant="ghost" :icon="table ? 'i-lucide-chart-line' : 'i-lucide-table'" :label="table ? 'View chart' : 'View as table'" @click="table = !table" />
               <select v-model="filter" aria-label="Provider" class="rounded-md border border-default bg-default px-2 py-1.5">
                 <option value="">All providers</option>
                 <option v-for="(provider, id) in providers" :key="id" :value="id">{{ provider.label }}</option>
@@ -211,7 +211,7 @@ async function applyReset() {
             </div>
             <p v-if="!visible.length" class="text-muted">No matching accounts.</p>
             <TeleproxyActivity v-else-if="page === 'Usage'" :accounts="visible" @select="open" />
-            <QuotaTimeline v-else-if="!table" :accounts="visible" :primary="workspace.primaryMachineId" :now="now" @select="open" />
+            <QuotaForecast v-else-if="!table" :accounts="visible" :primary="workspace.primaryMachineId" :now="now" @select="open" />
             <div v-else class="@container divide-y divide-default">
               <div class="account-row hidden pb-3 text-xs text-muted @2xl:grid">
                 <span>Account</span><span>5h left</span><span>Weekly left</span><span>Status</span><span>Resets</span>

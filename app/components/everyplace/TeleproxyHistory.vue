@@ -1,6 +1,7 @@
 <script setup lang="ts">
+import { LineChart } from "vite-hub/ui"
 import type { ProxyAccount } from "../../../shared/teleproxy"
-import type { HistoryEvent, HistoryRow } from "../../composables/useTeleproxyHistory"
+import type { HistoryEvent } from "../../composables/useTeleproxyHistory"
 
 const props = defineProps<{ accounts: ProxyAccount[]; account?: string; primaryMachineId?: string | null; primary?: string }>()
 const days = ref<7 | 30>(7)
@@ -9,36 +10,29 @@ const names = computed(() => new Map(props.accounts.map(a => [a.id, a.name])))
 const format = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })
 const day = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" })
 
-const series = computed(() => {
-  const by = new Map<string, HistoryRow[]>()
-  for (const row of rows.value) {
-    let bucket = by.get(row.account)
-    if (!bucket) {
-      bucket = []
-      by.set(row.account, bucket)
-    }
-    bucket.push(row)
-  }
-  const end = Date.now()
-  const start = end - days.value * 86_400_000
-  return Array.from(by, ([id, list]) => ({
-    id, name: names.value.get(id) ?? id.slice(0, 8),
-    points: list.filter(r => (r.week ?? r.limit) !== null).map(r => `${((r.at - start) / (end - start) * 100).toFixed(2)},${(100 - (r.week ?? r.limit)!).toFixed(1)}`).join(" "),
-  })).filter(line => line.points)
+const percent = (value: number) => `${Math.round(value)}%`
+const ticks = computed(() => {
+  const step = days.value === 7 ? 1 : 5
+  const today = new Date().setHours(0, 0, 0, 0)
+  const from = Math.min(...rows.value.map(r => r.at))
+  return Array.from({ length: Math.floor(days.value / step) }, (_, i) => today - i * step * 86_400_000)
+    .filter(x => x >= from).map(x => ({ x, label: day.format(x) }))
 })
+const series = computed(() => Array.from(Map.groupBy(rows.value.filter(r => (r.week ?? r.limit) !== null), r => r.account), ([id, list], i) => {
+  const hue = (35 + i * 137.5) % 360
+  return {
+    id, label: names.value.get(id) ?? id.slice(0, 8), points: list.map(r => ({ x: r.at, y: r.week ?? r.limit })),
+    color: `light-dark(oklch(0.55 0.13 ${hue}), oklch(0.74 0.12 ${hue}))`,
+  }
+}))
 
 /** Resets left over the period as steps, for one account. Empty when the account never had any. */
 const balance = computed(() => {
   if (!props.account) return null
   const list = rows.value.filter(r => r.credits !== null)
-  const most = Math.max(0, ...list.map(r => r.credits!))
-  if (!most) return null
-  const end = Date.now()
-  const start = end - days.value * 86_400_000
-  const x = (at: number) => ((at - start) / (end - start) * 100).toFixed(2)
-  const y = (n: number) => (100 - n / most * 100).toFixed(1)
-  const points = list.flatMap((r, i) => [...i ? [`${x(r.at)},${y(list[i - 1]!.credits!)}`] : [], `${x(r.at)},${y(r.credits!)}`])
-  return { points: points.join(" "), most, now: list.at(-1)!.credits!, kind: list.at(-1)!.creditKind }
+  if (!list.some(r => r.credits)) return null
+  const label = `${list.at(-1)!.creditKind ?? "Reset"} resets left`
+  return { id: "resets", label, points: list.flatMap((r, i) => [...i ? [{ x: r.at, y: list[i - 1]!.credits }] : [], { x: r.at, y: r.credits }]) }
 })
 
 function describe(e: HistoryEvent) {
@@ -69,15 +63,10 @@ function describe(e: HistoryEvent) {
     <template v-else>
       <p v-if="!rows.length" class="text-muted">Nothing recorded for this period yet. The primary saves one reading per hour.</p>
       <template v-else>
-        <svg viewBox="0 0 100 100" preserveAspectRatio="none" class="h-40 w-full border-b border-default" role="img" aria-label="Weekly quota left over time">
-          <polyline v-for="line in series" :key="line.id" :points="line.points" fill="none" stroke="currentColor" stroke-width="1" vector-effect="non-scaling-stroke" class="text-quiet"><title>{{ line.name }}</title></polyline>
-        </svg>
-        <p class="text-xs text-muted">Weekly quota left, one line per account. Full is at the top.</p>
+        <LineChart v-if="series.length" label="Weekly quota left" :series="series" :ticks="ticks" :max="100" :legend="series.length > 1" :format="percent" :format-x="x => format.format(x)" />
         <template v-if="balance">
-          <svg viewBox="0 0 100 100" preserveAspectRatio="none" class="h-16 w-full border-b border-default" role="img" :aria-label="`${balance.kind ?? 'Reset'} resets left over time`">
-            <polyline :points="balance.points" fill="none" stroke="currentColor" stroke-width="1" vector-effect="non-scaling-stroke" class="text-quiet" />
-          </svg>
-          <p class="text-xs text-muted">{{ balance.kind ?? "Reset" }} resets left, {{ balance.now }} now. The top line is {{ balance.most }}.</p>
+          <h3 class="font-medium">{{ balance.label }}</h3>
+          <LineChart :label="balance.label" :series="[balance]" :ticks="ticks" :format-x="x => format.format(x)" style="height: 7rem" />
         </template>
       </template>
       <h3 class="pt-2 font-medium">Events</h3>
