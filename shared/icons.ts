@@ -9,6 +9,7 @@ export const SHARED_ICONS = [
   "lucide:mail",
   "lucide:memory-stick",
   "lucide:moon",
+  "lucide:package",
   "lucide:pencil",
   "lucide:plug",
   "lucide:plus",

@@ -47,6 +47,8 @@ test("each Teleproxy says when it was built, and an old one says nothing", async
     return (await runningBuilds(home, {})).codex
   }
   assert.equal(await codex(), 1766000000000)
+  headers["x-teleproxy-built"] = "unknown"
+  assert.equal(await codex(), undefined)
   delete headers["x-teleproxy-built"]
   assert.equal(await codex(), null)
   // Another local proxy.

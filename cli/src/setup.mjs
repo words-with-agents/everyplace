@@ -158,12 +158,19 @@ export function teleproxyService(poolDir) {
   })
 }
 
+// A running watcher keeps its own build even if the installation is replaced.
+const stamp = new URL("./built.json", import.meta.url)
+const cliBuilt = existsSync(stamp) ? JSON.parse(readFileSync(stamp, "utf8")) : undefined
+
 /** When the Teleproxy at `target` was built: null for one too old to say, nothing when no Teleproxy answers. */
 function teleproxyBuilt(target) {
   return new Promise(resolve => {
     const req = request({ ...target, method: "HEAD", timeout: 2000 }, ({ headers }) => {
-      if (headers["x-teleproxy-built"]) resolve(Number(headers["x-teleproxy-built"]))
-      else resolve(target.socketPath || headers["x-teleproxy-request-id"] ? null : undefined)
+      const value = headers["x-teleproxy-built"]
+      if (value !== undefined) {
+        const timestamp = Number(value)
+        resolve(Number.isSafeInteger(timestamp) && timestamp > 0 ? timestamp : undefined)
+      } else resolve(target.socketPath || headers["x-teleproxy-request-id"] ? null : undefined)
       req.destroy()
     })
     req.once("timeout", () => req.destroy())
@@ -174,7 +181,6 @@ function teleproxyBuilt(target) {
 
 /** When this CLI and each Teleproxy its agents use on this computer were built. They are installed separately, so each can fall behind. */
 export async function runningBuilds(home, env) {
-  const own = new URL("./built.json", import.meta.url)
   const at = url => {
     if (!["teleproxy", "local-proxy"].includes(routeOf(url))) return
     const { hostname, port } = new URL(url)
@@ -185,7 +191,7 @@ export async function runningBuilds(home, env) {
     at(codexBaseUrlFromFile(locations("codex", home, env).mcp.files[0])),
     teleproxyBuilt({ socketPath: join(claudePool(home, env), "control.sock") }),
   ])
-  return { everyplace: existsSync(own) ? JSON.parse(readFileSync(own, "utf8")) : undefined, claude, codex, pool }
+  return { everyplace: cliBuilt, claude, codex, pool }
 }
 
 /** Skill counts per agent folder and model routing categories, sent with each sync. */

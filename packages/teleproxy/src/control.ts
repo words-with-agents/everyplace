@@ -13,7 +13,7 @@ const socket = (dir: string) => join(dir, "control.sock")
 export function control(pool: Pool) {
   const path = socket(pool.dir)
   const service = createServer(async (req, res) => {
-    if (built) res.setHeader("x-teleproxy-built", built)
+    res.setHeader("x-teleproxy-built", built ?? "unknown")
     try {
       if (req.method !== "POST") throw new Error()
       let body = ""

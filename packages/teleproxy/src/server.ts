@@ -216,7 +216,7 @@ export function createTeleproxy(
     const started = performance.now()
     const entry: RequestInfo = { path: "-", route: "native", client: "unknown" }
     res.setHeader("x-teleproxy-request-id", id)
-    if (built) res.setHeader("x-teleproxy-built", built)
+    res.setHeader("x-teleproxy-built", built ?? "unknown")
     res.on("close", () => {
       const { path, route, bytes, client } = entry
       const status = res.statusCode
