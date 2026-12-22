@@ -74,7 +74,7 @@ const computers = computed(() => machines.value.map(machine => ({
 const allShown = ref(false)
 const attention = computed(() => [
   ...activity.value.filter(s => s.status === "waiting").map(s => ({
-    icon: "i-lucide-message-circle-question", title: sessionTitle(s), urgent: true, open: () => emit("sessions"),
+    icon: "i-lucide-message-circle-question", title: sessionTitle(s), urgent: true, open: () => activityPage("sessions"),
     detail: [`${agentName(s.agent)} needs input`, machines.value.length > 1 && machines.value.find(m => m.id === s.machineId)?.name].filter(Boolean).join(" · "),
   })),
   ...[
