@@ -109,7 +109,7 @@ To run the installed archive as a user service, use `systemd/everyplace-teleprox
 
 ### Recover a Codex session after a usage limit
 
-The native pool recognizes `usage_limit_reached` in Responses errors, including errors inside an HTTP stream or WebSocket. The subscription waits until the provider's reset, or 15 minutes without a reset time. Other sessions pinned to a subscription that reported exhaustion or has an active zero-quota window receive the same limit signal. Teleproxy never resends a started turn. A generic 429, a permission denial or a broken connection cannot authorize a session move.
+The native pool recognizes `usage_limit_reached` in Responses errors, including errors inside an HTTP stream or WebSocket. The subscription waits until the provider's reset, or 15 minutes without a reset time. Other sessions pinned to a subscription that reported exhaustion or has an active zero-quota window receive the same limit signal. That signal carries the reset time only when no other subscription has quota, because clients such as T3 Code hold every new Codex session until then. Teleproxy never resends a started turn. A generic 429, a permission denial or a broken connection cannot authorize a session move.
 
 On the primary, a trusted runner can pipe one JSON line into `teleproxy-pilot recover-codex` with `TELEPROXY_POOL_DIR` set. Send the native Codex thread ID as `sessionId`, the terminal failure time in ISO 8601 as `failedAt`, and the requested `model`. Use a direct connection or a private tunnel to the native pool so it sees the Codex thread ID. Keep the control socket private.
 

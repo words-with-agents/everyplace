@@ -492,12 +492,13 @@ export const anthropicDisabled = "Anthropic API access is disabled. This endpoin
 
 // Without `pinned`, every subscription is out of quota and `until` is when the first one is back.
 // With it, only the subscription the conversation is pinned to is, and `others` says whether a new conversation would get another now.
+// Clients such as T3 Code hold every new Codex session until `resets_at`, so it is left out while another subscription can answer.
 export function usageError(until: number, pinned?: { others: boolean }) {
   const back = backAt(until, Date.now())
   const message = !pinned ? `Every Codex subscription is out of quota. The first one is back ${back}.`
     : `This conversation is pinned to a Codex subscription that is out of quota. It is back ${back}. `
       + (pinned.others ? "A new conversation can use another subscription." : "No other Codex subscription has quota right now either.")
-  return { error: { type: "usage_limit_reached", message, resets_at: Math.floor(until / 1000) } }
+  return { error: { type: "usage_limit_reached", message, ...(!pinned?.others && { resets_at: Math.floor(until / 1000) }) } }
 }
 
 export function usageResponse(until: number, body = usageError(until)) {
