@@ -23,15 +23,23 @@ new Function("require", "module", inlineEditCode)(
 )
 const InlineEdit = inlineEditMod.exports.default
 
-const code = compileSfc(
-  "../app/components/everyplace/ItemEditor.vue",
-  "ItemEditor.vue",
-  `import { ref, shallowRef, useTemplateRef, computed, watch, onMounted, onBeforeUnmount } from "vue";\n`,
-)
+function compile(filename) {
+  return compileSfc(
+    `../app/components/everyplace/${filename}`,
+    filename,
+    `import { ref, shallowRef, useTemplateRef, computed, watch, onMounted, onBeforeUnmount } from "vue";\n`,
+  )
+}
+const itemCode = compile("ItemEditor.vue")
 const stub = { render: () => null }
+// The fake renderer has no document for the mode switch, so the layout only renders its slots.
+const layout = { inheritAttrs: false, render() { return Object.values(this.$slots).map(slot => slot({})) } }
 const modules = {
   vue,
+  "@comark/vue": { Markdown: stub },
+  "./BlockEditor.vue": { render: () => vue.h("textarea") },
   "@vueuse/core": { useEventListener() {}, useTimeAgo: () => vue.ref("") },
+  "vite-hub/ui": { DocumentEditor: layout, DocumentHeaderRow: layout },
   "../ui/InlineEdit.vue": InlineEdit,
   "../../../shared/item-rules": itemRules,
   "../../../shared/skill-fields": skillFields,
@@ -54,7 +62,7 @@ class Element {
   removeEventListener() {}
 }
 
-function mountEditor(t, { kind = "script", id = "", save = request => request } = {}) {
+function mountEditor(t, { path, kind = "script", id = "", save = request => request } = {}) {
   const globals = { HTMLInputElement: Element, HTMLElement: Element, window: {}, requestAnimationFrame: () => 0 }
   for (const [key, value] of Object.entries(globals)) {
     Object.defineProperty(globalThis, key, { value, configurable: true })
@@ -67,7 +75,15 @@ function mountEditor(t, { kind = "script", id = "", save = request => request } 
     requests.push(body)
     return save({ ...item, ...body, id: "saved", version: 2 })
   }
-  new Function("require", "module", "useToast", "useRouter", "$fetch", code)(load, module, () => ({ add() {} }), () => ({ beforeEach: () => () => {} }), fetch)
+  let guard
+  const code = path ? compile("SkillFile.vue") : itemCode
+  const router = {
+    beforeEach(callback) {
+      guard = callback
+      return () => {}
+    },
+  }
+  new Function("require", "module", "useToast", "useRouter", "$fetch", code)(load, module, () => ({ add() {} }), () => router, fetch)
   const renderer = vue.createRenderer({
     createElement: () => new Element(), createText: () => new Element(), createComment: () => new Element(),
     setText() {}, setElementText() {},
@@ -83,7 +99,8 @@ function mountEditor(t, { kind = "script", id = "", save = request => request } 
     nextSibling: node => node?.parent?.children[node.parent.children.indexOf(node) + 1] ?? null,
   })
   const button = { props: ["label", "disabled"], render() { return vue.h("button", { label: this.label, disabled: this.disabled }) } }
-  const app = renderer.createApp(module.exports.default, { item, workspace })
+  const skill = { ...item, managed: true, files: { [path]: "original" } }
+  const app = renderer.createApp(module.exports.default, path ? { skill, path, workspace } : { item, workspace })
   for (const component of ["UiIcon", "UiBadge", "UiModal", "UiTextarea"]) app.component(component, stub)
   app.component("UiButton", button)
   const root = new Element()
@@ -108,7 +125,7 @@ function mountEditor(t, { kind = "script", id = "", save = request => request } 
     input.parent.parent.props.onInput?.(event)
     await vue.nextTick()
   }
-  return { requests, field, type, find, finishEditing: instance.finishEditing, button: label => find(props => props.label === label) }
+  return { guard, requests, field, type, find, finishEditing: instance.finishEditing, button: label => find(props => props.label === label) }
 }
 
 test("clicking Publish directly rejects a duplicate draft and saves a corrected name", async t => {
@@ -176,3 +193,19 @@ for (const outcome of ["saved", "failed", "newer draft"]) {
     assert.deepEqual(editor.requests.map(request => request.name), ["renamed-skill"])
   })
 }
+
+test("an unpublished skill file blocks navigation until discard or publish", async t => {
+  const path = "references/example.md"
+  const editor = mountEditor(t, { kind: "skill", id: "skill", path })
+  for (const action of ["Discard", "Publish changes"]) {
+    editor.find(props => props["onUpdate:modelValue"]).props["onUpdate:modelValue"]("edited")
+    await vue.nextTick()
+    assert.equal(editor.finishEditing(), false)
+    assert.equal(editor.guard(), false)
+    await editor.button(action).props.onClick()
+    assert.equal(editor.finishEditing(), true)
+    assert.equal(editor.guard(), true)
+  }
+  assert.equal(editor.requests.length, 1)
+  assert.equal(editor.requests[0].files[path], "edited")
+})

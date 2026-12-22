@@ -4,6 +4,7 @@ import CopyPrompt from "./CopyPrompt.vue"
 // Edits one skill, instruction or script and publishes it to every computer in the profile. Skills and instructions
 // open in the visual editor, with Markdown one click away; scripts are code. An item without an id is a new draft.
 import { useEventListener, useTimeAgo } from "@vueuse/core"
+import { DocumentEditor, DocumentHeaderRow } from "vite-hub/ui"
 import InlineEdit from "../ui/InlineEdit.vue"
 import { SKILL_NAME } from "../../../shared/item-rules"
 import { FRONT } from "../../../shared/skill-fields"
@@ -83,7 +84,7 @@ function acceptName(value: string) {
 }
 
 const tab = ref<"edit" | "source" | "computers">(isSkill.value && !isNew.value ? "computers" : "edit")
-const mode = ref<"visual" | "markdown">("visual")
+const mode = ref<"rich" | "source">("rich")
 const tabs = computed(() => [
   { value: "edit" as const, label: props.item.shared ? "Read" : "Edit" },
   ...(isSkill.value && !props.item.shared ? [{ value: "source" as const, label: "Source" }] : []),
@@ -257,7 +258,7 @@ function takeUpstream(body: string) {
   reviewing.value = true
   draft.value = body
   tab.value = "edit"
-  mode.value = "markdown"
+  mode.value = "source"
 }
 
 const updated = useTimeAgo(() => props.item.updatedAt)
@@ -267,191 +268,194 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
 
 <template>
   <section class="mx-auto flex w-full min-w-0 max-w-4xl flex-col">
-    <header class="flex flex-wrap items-center gap-3 border-b border-default py-4">
-      <UiIcon
-        :name="item.kind === 'script' ? 'i-lucide-square-terminal' : item.kind === 'instruction' ? 'i-lucide-scroll-text' : 'i-lucide-book-open'"
-        class="shrink-0 text-muted"
-      />
-      <div class="min-w-32 flex-1" @input="trackNameInput">
-        <InlineEdit
-          ref="nameEditor"
-          :model-value="name"
-          :save="saveName"
-          :validate="checkName"
-          :readonly="item.managed || item.shared || (isSkill && !fields.editable.name)"
-          class="text-base font-semibold"
-          :class="isSkill && 'font-mono text-sm'"
-          :placeholder="isSkill ? 'skill-name' : 'Name'"
-          :label="`Name of this ${kindLabel}`"
-          @cancel="typedName = undefined"
-        />
-        <p v-if="nameError && dirty && !name.trim()" class="text-xs text-error">{{ nameError }}</p>
-      </div>
-      <UiBadge v-if="!isNew" :label="`v${base.version}`" variant="subtle" size="sm" class="rounded-full font-mono" />
-      <UiBadge v-if="isNew" label="Draft" variant="outline" size="sm" class="rounded-full" />
-      <span v-else-if="automatic" role="status" class="text-xs text-muted">
-        {{ publishing ? "Saving…" : failed || outdated || nameError ? "Unsaved" : dirty ? "Waiting to save" : "Saved" }}
-      </span>
-      <UiBadge v-else-if="dirty" label="Unpublished edits" color="warning" variant="subtle" size="sm" class="rounded-full" />
-      <SkillGitHub
-        v-if="automatic && base.source.startsWith('github:')" :key="base.id + base.version"
-        :item="base" :workspace-id="workspace.id" :disabled="dirty || !!publishing || outdated"
-        @pull="takeUpstream"
-      />
-      <template v-if="isSkill && !isNew">
-        <UiButton
-          size="sm" variant="outline" :disabled="dirty || !!publishing || !!sharing?.pending"
-          :icon="item.shared ? 'i-lucide-history' : 'i-lucide-user-plus'" :label="item.shared ? 'Versions' : 'Share'"
-          @click="openSharing"
-        />
-        <SkillSharing
-          v-if="sharingMounted" ref="sharing" v-model:open="sharingOpen" :item="item" :workspace-id="workspace.id"
-          @refresh="emit('refresh')" @left="emit('deleted')"
-        />
-      </template>
-    </header>
     <div v-if="outdated" role="alert" class="flex flex-wrap items-center gap-3 py-3 text-sm text-warning">
       <span>A newer version is available. Copy your edits before reloading.</span>
       <UiButton label="Load latest version" variant="outline" class="rounded-full" @click="discard" />
     </div>
 
-    <div class="flex flex-wrap items-center gap-2 py-2.5">
-      <div class="everyplace-segment" role="group" aria-label="Section">
-        <button v-for="t in tabs" :key="t.value" type="button" :aria-pressed="tab === t.value" @click="tab = t.value">
-          {{ t.label }}
-        </button>
-      </div>
-      <div v-if="tab === 'edit' && item.kind !== 'script' && !item.shared" class="everyplace-segment sm:ml-auto" role="group" aria-label="Editor">
-        <button type="button" :aria-pressed="mode === 'visual'" @click="mode = 'visual'">Visual</button>
-        <button type="button" :aria-pressed="mode === 'markdown'" @click="mode = 'markdown'">Markdown</button>
-      </div>
-    </div>
-
-    <div class="min-h-80 flex-1 py-5">
-      <div v-if="tab === 'edit' && item.shared" class="space-y-4">
-        <p class="text-sm text-muted">{{ organization ? `Shared by ${organization}.` : "Shared with you." }} Choose Computers to install this skill.</p>
-        <p v-if="updateVersion" class="text-sm text-success">v{{ updateVersion }} available. Open Versions to review the files.</p>
-        <pre class="rounded-lg bg-muted p-4 text-sm whitespace-pre-wrap wrap-anywhere">{{ item.body }}</pre>
-      </div>
-      <template v-else-if="tab === 'edit'">
-        <textarea
-          v-if="item.kind === 'script'"
-          v-model="draft"
-          spellcheck="false"
-          rows="14"
-          class="everyplace-grow min-h-72 rounded-lg p-4 font-mono text-sm leading-relaxed"
-          placeholder="#!/usr/bin/env bash"
-          aria-label="Script"
-        />
-        <textarea
-          v-else-if="mode === 'markdown'"
-          v-model="draft"
-          spellcheck="false"
-          rows="14"
-          class="everyplace-grow min-h-72 rounded-lg p-4 font-mono text-sm leading-relaxed"
-          aria-label="Markdown"
-        />
-        <div v-else class="flex flex-col gap-5">
-          <div v-if="isSkill" class="flex flex-col gap-1.5">
-            <label :for="`desc-${item.id || 'new'}`" class="text-sm font-medium">
-              When to use it
-            </label>
-            <UiTextarea
-              :id="`desc-${item.id || 'new'}`"
-              v-model="description"
-              :rows="2"
-              :disabled="!fields.editable.description"
-              placeholder="Use this when you turn meeting notes into decisions and owners"
-            />
-          </div>
-          <BlockEditor v-model="content" />
-        </div>
-        <p v-if="isSkill && (!fields.editable.name || !fields.editable.description)" class="mt-3 text-xs text-warning">
-          Use Markdown to edit the YAML header.
-        </p>
-        <p v-else-if="missingFields" class="mt-3 text-xs text-warning">
-          To share this skill, start SKILL.md with YAML frontmatter. In Markdown, put <code>name: {{ name }}</code>
-          and a <code>description</code> on separate lines between two <code>---</code> lines.
-        </p>
-        <p v-if="item.kind === 'script'" class="mt-3 text-xs text-muted">
-          Scripts sync automatically. Run them manually on each computer.
-        </p>
+    <DocumentEditor
+      v-model="draft"
+      :mode="item.kind === 'script' ? 'source' : mode"
+      :source-toggle="tab === 'edit' && item.kind !== 'script' && !item.shared"
+      :source-label="item.kind === 'script' ? 'Script' : 'Markdown'"
+      class="pt-4 [&>[data-slot=document-editor-body]]:min-h-80"
+      @update:mode="mode = $event"
+    >
+      <template #eyebrow>
+        <UiBadge v-if="!isNew" :label="`v${base.version}`" variant="subtle" size="sm" class="rounded-full font-mono" />
+        <UiBadge v-if="isNew" label="Draft" variant="outline" size="sm" class="rounded-full" />
+        <span v-else-if="automatic" role="status" class="text-xs text-muted">
+          {{ publishing ? "Saving…" : failed || outdated || nameError ? "Unsaved" : dirty ? "Waiting to save" : "Saved" }}
+        </span>
+        <UiBadge v-else-if="dirty" label="Unpublished edits" color="warning" variant="subtle" size="sm" class="rounded-full" />
       </template>
-
-      <div v-else-if="tab === 'source'" class="flex flex-col gap-4">
-        <dl class="grid grid-cols-[8rem_1fr] gap-x-4 gap-y-3 text-sm">
-          <dt class="text-muted">Origin</dt>
-          <dd class="min-w-0 break-all font-mono text-sm">{{ sourceLabel }}</dd>
-          <template v-if="!isNew">
-            <dt class="text-muted">Version</dt>
-            <dd class="tabular-nums">v{{ item.version }}, published {{ updated }}</dd>
-          </template>
-        </dl>
-        <div v-if="checkable && !isNew" class="pt-2">
-          <div class="flex flex-wrap items-center gap-3">
-            <p class="min-w-0 flex-1 text-sm">
-              <template v-if="upstreamState === 'idle'">Compare this skill with its origin.</template>
-              <template v-else-if="upstreamState === 'checking'">Checking {{ source }}…</template>
-              <template v-else-if="upstreamState === 'same'">Matches its origin.</template>
-              <template v-else-if="upstreamState === 'changed'">The origin has a different version.</template>
-              <template v-else-if="upstreamState === 'missing'">The origin no longer has a skill named {{ item.name }}.</template>
-              <template v-else>{{ upstreamError }}</template>
-            </p>
-            <CopyPrompt action="refresh" :workspace="workspace" :item="item" />
-            <UiButton
-              v-if="upstreamState === 'changed'"
-              class="rounded-full"
-              size="sm"
-              label="Review in editor"
-              :disabled="dirty || !!publishing"
-              @click="upstream && takeUpstream(upstream.body)"
+      <template #title>
+        <div class="flex items-center gap-3">
+          <UiIcon
+            :name="item.kind === 'script' ? 'i-lucide-square-terminal' : item.kind === 'instruction' ? 'i-lucide-scroll-text' : 'i-lucide-book-open'"
+            class="shrink-0 text-muted"
+          />
+          <div class="min-w-32 flex-1" @input="trackNameInput">
+            <InlineEdit
+              ref="nameEditor"
+              :model-value="name"
+              :save="saveName"
+              :validate="checkName"
+              :readonly="item.managed || item.shared || (isSkill && !fields.editable.name)"
+              class="text-xl font-semibold"
+              :class="isSkill && 'font-mono text-lg'"
+              :placeholder="isSkill ? 'skill-name' : 'Name'"
+              :label="`Name of this ${kindLabel}`"
+              @cancel="typedName = undefined"
             />
-            <UiButton
-              class="rounded-full"
-              variant="outline"
-              size="sm"
-              icon="i-lucide-refresh-cw"
-              label="Check origin"
-              :loading="upstreamState === 'checking'"
-              @click="checkSource"
-            />
+            <p v-if="nameError && dirty && !name.trim()" class="text-xs text-error">{{ nameError }}</p>
           </div>
-          <p v-if="upstreamState === 'changed'" class="mt-2 text-xs text-muted">
-            Opens the origin's version in Markdown as a draft. Your profile keeps v{{ item.version }} until you publish.
-          </p>
         </div>
-      </div>
-
-      <template v-else-if="isSkill && !isNew">
-        <PluginTargets :items="[item]" :workspace="workspace" @refresh="emit('refresh')" />
-        <section class="py-4">
-          <div class="mb-3 flex items-center justify-between gap-3">
-            <h2 class="text-lg font-semibold">SKILL.md</h2>
-            <UiButton v-if="!item.shared" icon="i-lucide-pencil" size="sm" label="Edit" variant="outline" @click="tab = 'edit'" />
-          </div>
-          <pre class="max-h-80 overflow-auto rounded-lg bg-muted p-4 text-sm whitespace-pre-wrap wrap-anywhere">{{ item.body }}</pre>
-        </section>
       </template>
-      <div v-else class="flex flex-col gap-4">
-        <p class="text-sm text-muted">
-          Publishing makes revision {{ workspace.revision + 1 }} of {{ workspace.name }}. Online computers apply it within
-          seconds. Offline ones catch up when they reconnect.
-        </p>
-        <p v-if="!workspace.machines.length" class="text-sm text-muted">
-          No computers yet. Pair one from Computers to receive this {{ kindLabel }}.
-        </p>
-        <template v-else>
-          <p class="text-sm font-medium tabular-nums">{{ current }} of {{ workspace.machines.length }} on the latest revision</p>
-          <ul>
-            <li v-for="machine in workspace.machines" :key="machine.id" class="flex flex-wrap items-center gap-3 py-3">
-              <UiIcon name="i-lucide-monitor" class="text-muted" />
-              <span class="min-w-0 flex-1 truncate text-sm">{{ machine.name }}</span>
-              <MachineStatus :machine="machine" :revision="workspace.revision" />
-            </li>
-          </ul>
+      <template #actions>
+        <SkillGitHub
+          v-if="automatic && base.source.startsWith('github:')" :key="base.id + base.version"
+          :item="base" :workspace-id="workspace.id" :disabled="dirty || !!publishing || outdated"
+          @pull="takeUpstream"
+        />
+        <template v-if="isSkill && !isNew">
+          <UiButton
+            size="sm" variant="outline" :disabled="dirty || !!publishing || !!sharing?.pending"
+            :icon="item.shared ? 'i-lucide-history' : 'i-lucide-user-plus'" :label="item.shared ? 'Versions' : 'Share'"
+            @click="openSharing"
+          />
+          <SkillSharing
+            v-if="sharingMounted" ref="sharing" v-model:open="sharingOpen" :item="item" :workspace-id="workspace.id"
+            @refresh="emit('refresh')" @left="emit('deleted')"
+          />
         </template>
-      </div>
-    </div>
+        <template v-if="!item.shared">
+          <CopyPrompt v-if="!item.managed" :action="isNew ? item.kind : 'edit'" :workspace="workspace" :item="item" />
+          <UiButton v-if="(dirty || namePending) && (!automatic || failed || nameError || outdated)" :disabled="!!publishing" class="rounded-full" variant="ghost" size="sm" :label="isNew ? 'Cancel' : 'Discard'" @click="discard" />
+          <UiButton
+            v-if="!automatic || failed"
+            class="rounded-full"
+            size="sm"
+            :label="failed ? 'Retry save' : isNew ? 'Publish' : 'Publish changes'"
+            :disabled="(!dirty && !namePending) || outdated"
+            :loading="!!publishing"
+            @click="publishFromFooter"
+          />
+        </template>
+      </template>
+      <template v-if="isSkill && !item.shared && tab === 'edit' && mode === 'rich'" #properties>
+        <DocumentHeaderRow label="When to use it" :control="`desc-${item.id || 'new'}`" wide>
+          <UiTextarea
+            :id="`desc-${item.id || 'new'}`"
+            v-model="description"
+            :rows="2"
+            class="w-full"
+            :disabled="!fields.editable.description"
+            placeholder="Use this when you turn meeting notes into decisions and owners"
+          />
+        </DocumentHeaderRow>
+      </template>
+      <template #toolbar>
+        <div class="everyplace-segment" role="group" aria-label="Section">
+          <button v-for="t in tabs" :key="t.value" type="button" :aria-pressed="tab === t.value" @click="tab = t.value">
+            {{ t.label }}
+          </button>
+        </div>
+      </template>
+      <template v-if="tab !== 'edit' || item.shared" #body>
+        <div v-if="tab === 'edit'" class="space-y-4">
+          <p class="text-sm text-muted">{{ organization ? `Shared by ${organization}.` : "Shared with you." }} Choose Computers to install this skill.</p>
+          <p v-if="updateVersion" class="text-sm text-success">v{{ updateVersion }} available. Open Versions to review the files.</p>
+          <pre class="rounded-lg bg-muted p-4 text-sm whitespace-pre-wrap wrap-anywhere">{{ item.body }}</pre>
+        </div>
+        <div v-else-if="tab === 'source'" class="flex flex-col gap-4">
+          <dl class="grid grid-cols-[8rem_1fr] gap-x-4 gap-y-3 text-sm">
+            <dt class="text-muted">Origin</dt>
+            <dd class="min-w-0 break-all font-mono text-sm">{{ sourceLabel }}</dd>
+            <template v-if="!isNew">
+              <dt class="text-muted">Version</dt>
+              <dd class="tabular-nums">v{{ item.version }}, published {{ updated }}</dd>
+            </template>
+          </dl>
+          <div v-if="checkable && !isNew" class="pt-2">
+            <div class="flex flex-wrap items-center gap-3">
+              <p class="min-w-0 flex-1 text-sm">
+                <template v-if="upstreamState === 'idle'">Compare this skill with its origin.</template>
+                <template v-else-if="upstreamState === 'checking'">Checking {{ source }}…</template>
+                <template v-else-if="upstreamState === 'same'">Matches its origin.</template>
+                <template v-else-if="upstreamState === 'changed'">The origin has a different version.</template>
+                <template v-else-if="upstreamState === 'missing'">The origin no longer has a skill named {{ item.name }}.</template>
+                <template v-else>{{ upstreamError }}</template>
+              </p>
+              <CopyPrompt action="refresh" :workspace="workspace" :item="item" />
+              <UiButton
+                v-if="upstreamState === 'changed'"
+                class="rounded-full"
+                size="sm"
+                label="Review in editor"
+                :disabled="dirty || !!publishing"
+                @click="upstream && takeUpstream(upstream.body)"
+              />
+              <UiButton
+                class="rounded-full"
+                variant="outline"
+                size="sm"
+                icon="i-lucide-refresh-cw"
+                label="Check origin"
+                :loading="upstreamState === 'checking'"
+                @click="checkSource"
+              />
+            </div>
+            <p v-if="upstreamState === 'changed'" class="mt-2 text-xs text-muted">
+              Opens the origin's version in Markdown as a draft. Your profile keeps v{{ item.version }} until you publish.
+            </p>
+          </div>
+        </div>
+
+        <template v-else-if="isSkill && !isNew">
+          <PluginTargets :items="[item]" :workspace="workspace" @refresh="emit('refresh')" />
+          <section class="py-4">
+            <div class="mb-3 flex items-center justify-between gap-3">
+              <h2 class="text-lg font-semibold">SKILL.md</h2>
+              <UiButton v-if="!item.shared" icon="i-lucide-pencil" size="sm" label="Edit" variant="outline" @click="tab = 'edit'" />
+            </div>
+            <pre class="max-h-80 overflow-auto rounded-lg bg-muted p-4 text-sm whitespace-pre-wrap wrap-anywhere">{{ item.body }}</pre>
+          </section>
+        </template>
+        <div v-else class="flex flex-col gap-4">
+          <p class="text-sm text-muted">
+            Publishing makes revision {{ workspace.revision + 1 }} of {{ workspace.name }}. Online computers apply it within
+            seconds. Offline ones catch up when they reconnect.
+          </p>
+          <p v-if="!workspace.machines.length" class="text-sm text-muted">
+            No computers yet. Pair one from Computers to receive this {{ kindLabel }}.
+          </p>
+          <template v-else>
+            <p class="text-sm font-medium tabular-nums">{{ current }} of {{ workspace.machines.length }} on the latest revision</p>
+            <ul>
+              <li v-for="machine in workspace.machines" :key="machine.id" class="flex flex-wrap items-center gap-3 py-3">
+                <UiIcon name="i-lucide-monitor" class="text-muted" />
+                <span class="min-w-0 flex-1 truncate text-sm">{{ machine.name }}</span>
+                <MachineStatus :machine="machine" :revision="workspace.revision" />
+              </li>
+            </ul>
+          </template>
+        </div>
+      </template>
+      <BlockEditor v-model="content" />
+    </DocumentEditor>
+    <template v-if="tab === 'edit' && !item.shared">
+      <p v-if="isSkill && (!fields.editable.name || !fields.editable.description)" class="mt-3 text-xs text-warning">
+        Use Markdown to edit the YAML header.
+      </p>
+      <p v-else-if="missingFields" class="mt-3 text-xs text-warning">
+        To share this skill, start SKILL.md with YAML frontmatter. In Markdown, put <code>name: {{ name }}</code>
+        and a <code>description</code> on separate lines between two <code>---</code> lines.
+      </p>
+      <p v-if="item.kind === 'script'" class="mt-3 text-xs text-muted">
+        Scripts sync automatically. Run them manually on each computer.
+      </p>
+    </template>
 
     <footer class="flex flex-wrap items-center gap-2 py-3">
       <UiButton
@@ -469,19 +473,6 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
         <UiButton size="sm" class="rounded-full" variant="outline" label="Use in ChatGPT" @click="setup?.open('ChatGPT')" />
         <ChatSetup ref="setup" :workspace="workspace" :item="item" @refresh="emit('refresh')" />
       </template>
-      <div v-if="!item.shared" class="ml-auto flex flex-wrap items-center justify-end gap-2">
-        <CopyPrompt v-if="!item.managed" :action="isNew ? item.kind : 'edit'" :workspace="workspace" :item="item" />
-        <UiButton v-if="(dirty || namePending) && (!automatic || failed || nameError || outdated)" :disabled="!!publishing" class="rounded-full" variant="ghost" size="sm" :label="isNew ? 'Cancel' : 'Discard'" @click="discard" />
-        <UiButton
-          v-if="!automatic || failed"
-          class="rounded-full"
-          size="sm"
-          :label="failed ? 'Retry save' : isNew ? 'Publish' : 'Publish changes'"
-          :disabled="(!dirty && !namePending) || outdated"
-          :loading="!!publishing"
-          @click="publishFromFooter"
-        />
-      </div>
     </footer>
 
     <details v-if="!isNew" class="mt-8 text-sm" @toggle="historyOpen = ($event.target as HTMLDetailsElement).open">
