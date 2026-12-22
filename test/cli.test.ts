@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { execFileSync } from "node:child_process"
+import { execFileSync, spawnSync } from "node:child_process"
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, utimesSync, writeFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
@@ -22,6 +22,23 @@ const temp = (t: TestContext) => {
   t.after(() => rmSync(home, { recursive: true, force: true }))
   return { home, store: join(home, "store") }
 }
+
+test("the command hides only the node:sqlite experimental warning that Node.js 22 prints", (t) => {
+  const { home } = temp(t)
+  const env = { HOME: home, XDG_DATA_HOME: join(home, "data"), XDG_CONFIG_HOME: join(home, "config") }
+  const stderr = (args: string[]) => {
+    const result = spawnSync(process.execPath, args, { encoding: "utf8", env })
+    assert.equal(result.status, 0, result.stderr)
+    return result.stderr
+  }
+  const emit = (feature: string) => `process.emitWarning("${feature} is an experimental feature and might change at any time", "ExperimentalWarning")`
+  const filter = new URL("../cli/src/sqlite-warning.mjs", import.meta.url).href
+  const output = stderr(["--input-type=module", "-e", `import ${JSON.stringify(filter)}; ${emit("SQLite")}; ${emit("Other")}`])
+  assert.doesNotMatch(output, /SQLite/)
+  assert.match(output, /ExperimentalWarning: Other is an experimental feature/)
+  // Reads actions.db through node:sqlite, which warns on Node.js 22.
+  assert.equal(stderr([fileURLToPath(new URL("../cli/bin/everyplace.mjs", import.meta.url)), "actions", "--json"]), "")
+})
 
 test("the package and both help screens advertise everyplace, including skills", (t) => {
   const { home } = temp(t)
