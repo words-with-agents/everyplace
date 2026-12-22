@@ -9,7 +9,7 @@ import { replaceFile } from "./claude-launch.mjs"
 import { chatRequest, chatReply } from "./chat.ts"
 import { applySubscriptionEnds } from "./subscriptions.ts"
 import { accountExpiresAt, fresh, readAccounts, type Account } from "./accounts.ts"
-import { discardLimitResponse, trackResponseIds, turnStateHeader } from "./continuations.ts"
+import { discardLimitResponse, pinnedRejection, trackResponseIds, turnStateHeader } from "./continuations.ts"
 import { affinityKey, affinityTtl, backAt, parseLimits, remaining, Router, type Caller, type Window } from "./routing.ts"
 
 const codexApi = "https://chatgpt.com/backend-api/codex"
@@ -895,7 +895,13 @@ export class Pool {
         // No replay of a continuation, a network failure, or a started stream.
         if (continuation || !this.accounts.some(a => !a.needsLogin && !excluded.has(a.id)
           && a.blockedUntil <= Date.now() && remaining(a, Date.now(), payload.model).left > 0)) {
-          return endpoint === "/v1/responses" ? trackResponseIds(result, () => {}, limited) : result
+          if (endpoint !== "/v1/responses") return result
+          if (!continuation) return trackResponseIds(result, () => {}, limited)
+          return pinnedRejection(result, limited, () => {
+            const until = account.usageBlockedUntil!
+            const body = this.pinnedUsageError(until, payload.model)
+            return body.error.resets_at === undefined ? usageResponse(until, body) : undefined
+          })
         }
         // A retry can still succeed, so record exhaustion only for the account while overlapping the drain with the retry.
         const drain = endpoint === "/v1/responses"

@@ -172,13 +172,15 @@ test("permission refusals do not disable otherwise usable accounts", async t => 
 })
 
 test("Responses preserves stream bytes and never sends continuations to another account", async t => {
+  const reset = Math.floor(Date.now() / 1000) + 3600
   const dir = fixture(t)
   const calls: Array<[string | null, string | null]> = []
   const event = 'event: response.created\r\ndata: {"type":"response.created","response":{"id":"resp_original"}}\r\n\r\n'
   const pool = new Pool(dir, {}, async (_, init) => {
     const headers = new Headers(init?.headers)
     calls.push([headers.get("authorization"), headers.get("x-codex-turn-state")])
-    if (calls.length > 1) return new Response(null, { status: 429 })
+    if (calls.length === 2) return new Response(null, { status: 429 })
+    if (calls.length === 3) return Response.json({ error: { type: "usage_limit_reached", resets_at: reset } }, { status: 429 })
     const stream = new ReadableStream({ start(controller) {
       controller.enqueue(Buffer.from(event.slice(0, -2)))
       controller.enqueue(Buffer.from(event.slice(-2)))
@@ -200,7 +202,13 @@ test("Responses preserves stream bytes and never sends continuations to another 
   assert.equal((await send({ previous_response_id: "unknown" })).status, 503)
   assert.equal(calls.length, 2)
   owner.blockedUntil = 0
-  assert.equal((await send({ previous_response_id: "resp_original" })).status, 429)
+  const reply = await send({ previous_response_id: "resp_original" })
+  assert.equal(reply.status, 429)
+  const limit = (await reply.json()).error
+  assert.equal(limit.resets_at, undefined)
+  assert.match(limit.message, /It is back in/)
+  assert.equal(owner.blockedUntil, reset * 1000)
+  assert.equal(calls.length, 3)
   assert.deepEqual(calls[2], [calls[0][0], null])
 })
 
