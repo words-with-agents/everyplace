@@ -20,6 +20,34 @@ function observeLimit(event: LimitError & { status?: number, error?: LimitError,
   const at = error.resets_at
   const seconds = error.resets_in_seconds
   onLimit(typeof at === "number" ? at * 1000 : typeof seconds === "number" ? Date.now() + seconds * 1000 : undefined)
+  return error
+}
+
+// Only immediate JSON rejections can be rewritten. Keep the same observation cap as stream tracking.
+export async function pinnedRejection(response: Response, onLimit: OnLimit, replacement: () => Response | undefined) {
+  const type = response.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase()
+  if (!response.body || type !== "application/json") return trackResponseIds(response, () => {}, onLimit)
+  const reader = response.clone().body!.getReader()
+  const chunks: Uint8Array[] = []
+  let size = 0
+  while (true) {
+    const { done, value } = await reader.read()
+    if (done) break
+    size += value.byteLength
+    if (size > maxObservedBytes) {
+      void reader.cancel().catch(() => {})
+      return response
+    }
+    chunks.push(value)
+  }
+  let event
+  try {
+    event = JSON.parse(Buffer.concat(chunks).toString())
+  } catch {
+    return response
+  }
+  const error = observeLimit(event, onLimit)
+  return typeof error?.resets_at === "number" ? replacement() ?? response : response
 }
 
 /** Observe complete upstream text messages without buffering or changing the relayed frames. */
