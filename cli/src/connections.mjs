@@ -199,12 +199,16 @@ async function openCodexMcp(env, cwd, { overrides = [], deadline, startupWaitMs 
 
   // Codex answers for a connection once it has started and its sign-in is checked, which can take longer than every
   // other connection together. Each one is asked on its own, so a slow one is left out and named instead of failing all.
-  async function ask(alias, deadline) {
+  async function ask(alias, deadline, previous) {
     const limit = performance.now() + connectionWaitMs
     try {
       return (await snapshot(alias, Math.min(deadline, limit))).filter(server => server.name === alias)
     } catch (error) {
-      if (error?.code !== "CODEX_TIMEOUT" || limit > deadline) throw error
+      if (error?.code !== "CODEX_TIMEOUT") throw error
+      if (limit > deadline) {
+        if (previous) return previous.filter(server => server.name === alias)
+        throw error
+      }
       return [{ name: alias, runtimeStatus: UNANSWERED }]
     }
   }
@@ -213,7 +217,7 @@ async function openCodexMcp(env, cwd, { overrides = [], deadline, startupWaitMs 
     // An unfiltered status request waits on authentication for servers outside the grants.
     const aliases = waitFor !== undefined ? [waitFor] : useTargetedSet(waitFor, waitForSet) ? [...waitForSet] : undefined
     const list = aliases
-      ? async (deadline, names = aliases) => (await Promise.all(names.map(alias => ask(alias, deadline)))).flat()
+      ? async (deadline, names = aliases, previous) => (await Promise.all(names.map(alias => ask(alias, deadline, previous)))).flat()
       : deadline => snapshot(undefined, deadline)
     let servers = await list(reqDeadline)
     const starting = () => aliases || !waitForSet ? servers.filter(server => server.runtimeStatus === "starting").map(server => server.name) : []
@@ -227,7 +231,7 @@ async function openCodexMcp(env, cwd, { overrides = [], deadline, startupWaitMs 
       if (performance.now() >= startupDeadline) break
       try {
         // Only the connections still starting are asked again, so one that already answered keeps its answer.
-        const again = await list(startupDeadline, names)
+        const again = await list(startupDeadline, names, startupDeadline < reqDeadline ? servers : undefined)
         servers = aliases ? [...servers.filter(server => !names.includes(server.name)), ...again] : again
       } catch (error) {
         if (error?.code === "CODEX_TIMEOUT" && performance.now() < reqDeadline) break

@@ -347,17 +347,17 @@ test("startup wait expiry keeps the Codex reader open for subsequent tool calls"
   const root = mkdtempSync(join(tmpdir(), "everyplace-startup-reader-"))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   writeFileSync(join(root, "codex"), `#!${process.execPath}
-let statusCalls = 0
+const seen = new Set()
 require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
   const { id, method, params } = JSON.parse(line)
   if (method === "initialized") return
   if (method === "thread/start") return console.log(JSON.stringify({ id, result: { thread: { id: "t1" } } }))
   if (method === "mcpServerStatus/list") {
-    statusCalls++
-    if (statusCalls === 1) {
-      return console.log(JSON.stringify({ id, result: { data: [{ name: "busy", runtimeStatus: "starting", environmentId: "scope", tools: { ping: { name: "ping" } } }] } }))
-    }
-    return // Stall on refresh so startup wait expires.
+    const name = params.serverName
+    if (seen.has(name) && name === "busy") return
+    const runtimeStatus = seen.has(name) ? "connected" : "starting"
+    seen.add(name)
+    return console.log(JSON.stringify({ id, result: { data: [{ name, runtimeStatus, environmentId: "scope", tools: { ping: { name: "ping" } } }] } }))
   }
   if (method === "mcpServer/tool/call") {
     return console.log(JSON.stringify({ id, result: { content: [{ type: "text", text: "pong:" + params.tool }] } }))
@@ -367,8 +367,13 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
 `, { mode: 0o700 })
 
   const env = { PATH: root, CODEX_HOME: root }
-  const reply = await withCodexMcp(env, root, (servers: any[], invoke: any) => invoke(servers[0], "ping", {}), {
-    waitFor: "busy", startupWaitMs: 120,
+  const reply = await withCodexMcp(env, root, (servers: any[], invoke: any) => {
+    const ready = servers.find(server => server.name === "ready")
+    assert.equal(ready.runtimeStatus, "connected")
+    assert.equal(servers.find(server => server.name === "busy").runtimeStatus, "starting")
+    return invoke(ready, "ping", {})
+  }, {
+    waitForSet: new Set(["busy", "ready"]), startupWaitMs: 300,
   })
   assert.deepEqual(reply, { content: [{ type: "text", text: "pong:ping" }] })
 })
