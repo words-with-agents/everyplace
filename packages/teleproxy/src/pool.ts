@@ -435,7 +435,7 @@ export function parseRequestBody(body: Buffer | undefined, chat: boolean, pullfr
     streaming = data.stream === true
     includeUsage = data.stream_options?.include_usage === true
     data = chatRequest(data, pullfrogModel)
-    if (!data) return Response.json({ error: { message: "Unsupported chat request: Chat Completions accepts only text messages, function tools and tool results. It rejects unknown options, non-text content and a model Teleproxy cannot resolve (the pullfrog alias needs TELEPROXY_PULLFROG_MODEL)." } }, { status: 400 })
+    if (typeof data === "string") return Response.json({ error: { message: `Unsupported chat request: ${data}. Chat Completions accepts only text messages, function tools and tool results.` } }, { status: 400 })
     rewritten = Buffer.from(JSON.stringify(data))
   }
   const payload: ModelBody = {
