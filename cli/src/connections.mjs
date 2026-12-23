@@ -19,10 +19,19 @@ const DEFAULT_IDLE_MS = 60_000
 const BACKOFF_MS = [25, 50, 100, 200]
 
 class CodexError extends Error {
-  constructor(message, code) {
+  constructor(message, code, { unsent = false } = {}) {
     super(message)
     this.code = code
+    this.unsent = unsent
   }
+}
+
+// Only the cause class is kept, because the error text can hold account details. Invalid params (-32602) is how a
+// server refuses arguments before it runs the tool, so that text is kept for the gateway to screen and show.
+function requestError({ code, message }) {
+  if (/insufficient[ _]scope/i.test(message)) return new CodexError("Codex request failed", "CODEX_SCOPE")
+  if (code !== -32602) return new CodexError("Codex request failed", "CODEX_RPC")
+  return Object.assign(new CodexError("Codex request failed", "CODEX_INVALID"), { said: message })
 }
 
 export function fileStamp(path) {
@@ -113,8 +122,7 @@ async function openCodexMcp(env, cwd, { overrides = [], deadline, startupWaitMs 
     const entry = pending.get(message.id)
     if (!entry) return
     pending.delete(message.id)
-    // Only the cause class is kept. The error text can hold account details.
-    if (message.error) entry.reject(new CodexError("Codex request failed", /insufficient[ _]scope/i.test(message.error.message) ? "CODEX_SCOPE" : "CODEX_RPC"))
+    if (message.error) entry.reject(requestError(message.error))
     else entry.resolve(message.result)
   })
 
@@ -122,9 +130,9 @@ async function openCodexMcp(env, cwd, { overrides = [], deadline, startupWaitMs 
   const send = message => child.stdin.write(JSON.stringify(message) + "\n")
 
   function request(method, params, requestDeadline) {
-    if (dead) return Promise.reject(new CodexError("Missing Codex response", "CODEX_TRANSPORT"))
+    if (dead) return Promise.reject(new CodexError("Missing Codex response", "CODEX_TRANSPORT", { unsent: true }))
     const remaining = requestDeadline - performance.now()
-    if (remaining <= 0) return Promise.reject(new CodexError("Codex request timed out", "CODEX_TIMEOUT"))
+    if (remaining <= 0) return Promise.reject(new CodexError("Codex request timed out", "CODEX_TIMEOUT", { unsent: true }))
     const reqId = ++id
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {

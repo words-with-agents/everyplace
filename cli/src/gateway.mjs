@@ -13,7 +13,7 @@ import { preparedSearch } from "./gateway-search.mjs"
 import { MAX_READS, MAX_SOURCE, runScript } from "./gateway-code.mjs"
 import { serveTools } from "./mcp-stdio.mjs"
 import { containsSecret } from "./redaction.mjs"
-import { rejection, rejectionMessage } from "./rejection.mjs"
+import { rejection, rejectionMessage, safeReason } from "./rejection.mjs"
 import { computerUseInstructions } from "./computer-use.mjs"
 import { rankEntries, skillsTool } from "./gateway-data.mjs"
 
@@ -53,6 +53,7 @@ const invalid = { error: { code: -32602, message: "Invalid gateway arguments." }
 const failure = message => ({ result: { isError: true, content: [{ type: "text", text: message }] } })
 const endpointMismatch = failure("Could not verify the expected endpoint for the selected tool. No calls were made.")
 const unconfirmed = failure("Could not confirm the change. Verify the result before retrying.")
+const unanswered = failure(`Could not confirm the change, because the tool did not answer within ${REQUEST_TIMEOUT_MS / 1000} s. Verify the result before retrying.`)
 const sensitive = failure("Stopped before returning potentially sensitive data.")
 const DROP_BODY_WITHHELD = "Withheld: this drop's content looks like it holds a secret. The rest of the read is complete."
 const watchAlone = failure("Read the Drop watch prompt in a script of its own. No reads were made.")
@@ -391,6 +392,10 @@ export function codexFailure(error, subject, stopped = false) {
       return `${subject} lost the Codex app-server.${after} Retry once. If it repeats, check that codex starts in the selected Codex home.`
     case "CODEX_SCOPE":
       return `${subject} was refused because the connection's sign-in lacks a scope the tool needs.${after} Sign in again listing every scope the connection needs, since it replaces the old list: everyplace connections login <key> --scopes <a,b>.`
+    case "CODEX_INVALID": {
+      const reason = typeof error.said === "string" ? safeReason(error.said).replace(/[.\s]+$/, "") : ""
+      return `${subject} was refused because its input is invalid${reason ? `: ${reason}` : ""}. A server answers this before it runs the tool.${after} Fix the input with the tool's schema from search, then retry.`
+    }
     case "CODEX_RPC":
       return `${subject} was refused by Codex, for example when the connector is offline or signed out.${after} Check that server's sign-in in the selected Codex home, then retry.`
     case "ENOENT":
@@ -773,6 +778,7 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
         : { ...waitTarget(allowedAliases), search: true, publicOnly: Boolean(prepared) }
       let subject = name === "execute" ? "Listing the connections" : `The ${name} request`
       let stopped = false
+      let dispatching = false
       try {
         const handle = async (servers, invoke, publicSearch) => {
           const available = catalog(servers, remote, writes)
@@ -814,6 +820,7 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
             if (target.grant.match !== "any" && !Object.entries(target.grant.match).every(([key, value]) => Object.hasOwn(input, key) && isDeepStrictEqual(input[key], value)))
               return failure("The input does not match the write grant. No change was attempted.")
             if (containsSecret(JSON.stringify(input))) return failure("Stopped before sending potentially sensitive data.")
+            dispatching = true
             const { content, structuredContent, isError } = await dispatch(invoke, target, input, steps[0])
             if (isError) {
               const refused = rejection({ content, structuredContent, isError })
@@ -847,7 +854,12 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
         if (!remote.length) return await withLocal([])
         return await session.use(withLocal, wait)
       } catch (error) {
-        if (writing) return error?.code === "CODEX_SCOPE" ? failure(codexFailure(error, "The write")) : unconfirmed
+        if (writing && (!dispatching || error?.unsent)) {
+          const stage = dispatching ? "The write" : "Listing the connections"
+          return failure(`${codexFailure(error, stage)} The change was not sent.`)
+        }
+        if (writing && error?.code === "CODEX_TIMEOUT") return unanswered
+        if (writing) return ["CODEX_SCOPE", "CODEX_INVALID"].includes(error?.code) ? failure(codexFailure(error, "The write")) : unconfirmed
         return failure(codexFailure(error, subject, stopped))
       }
     }), {
