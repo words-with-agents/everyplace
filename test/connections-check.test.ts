@@ -306,6 +306,35 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
   assert.equal(spawnCount(), 6)
 })
 
+test("a call to a connection that failed to start gets a new Codex process instead of the same failure", async t => {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-failed-start-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  writeFileSync(join(root, "config.toml"), 'mcp_oauth_credentials_store = "file"\n')
+  const spawns = join(root, "spawns")
+  // Only the first process fails to start the connection, as when its server is briefly unreachable.
+  writeFileSync(join(root, "codex"), `#!${process.execPath}
+const fs = require("node:fs")
+const first = !fs.existsSync(${JSON.stringify(spawns)})
+fs.appendFileSync(${JSON.stringify(spawns)}, "1")
+const server = { name: "docs", runtimeStatus: first ? "failed" : "connected", authStatus: "bearerToken", tools: first ? {} : { echo: { name: "echo" } } }
+require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
+  const { id, method } = JSON.parse(line)
+  if (method === "initialized") return
+  if (method === "thread/start") return console.log(JSON.stringify({ id, result: { thread: { id: "t1" } } }))
+  if (method === "mcpServerStatus/list") return console.log(JSON.stringify({ id, result: { data: [server] } }))
+  console.log(JSON.stringify({ id, result: {} }))
+})
+`, { mode: 0o700 })
+  const session = createCodexMcpSession({ PATH: root, CODEX_HOME: root }, root)
+  t.after(() => session.close())
+  const status = (options: object) => session.use((servers: any[]) => servers[0].runtimeStatus, options)
+  assert.equal(await status({ waitFor: "docs" }), "failed")
+  // A search keeps the process, so one broken connection does not restart Codex on every search.
+  assert.equal(await status({ waitForSet: new Set(["docs"]), search: true }), "failed")
+  assert.equal(await status({ waitFor: "docs" }), "connected")
+  assert.equal(readFileSync(spawns, "utf8"), "11")
+})
+
 for (const store of ["file", "keyring", "auto"]) {
   test(`warm session respects MCP account replacement and logout with ${store} storage`, async t => {
     const home = mkdtempSync(join(tmpdir(), "everyplace-account-"))

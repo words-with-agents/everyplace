@@ -7,7 +7,7 @@ import { createInterface } from "node:readline"
 import { setTimeout as delay } from "node:timers/promises"
 import { promisify } from "node:util"
 import { parse as parseToml } from "smol-toml"
-import { missingStep, setupCommand, UNANSWERED } from "./connection-state.mjs"
+import { liveFault, missingStep, setupCommand, UNANSWERED } from "./connection-state.mjs"
 import { containsSecret } from "./redaction.mjs"
 import { LANDINGFOLIO_MCP } from "./gateway-data.mjs"
 
@@ -368,6 +368,12 @@ export function createCodexMcpSession(env, cwd, {
         const retryable = reused && error?.code === "CODEX_TRANSPORT"
         await evict({ force: error?.code === "CODEX_TIMEOUT" })
         if (!retryable) throw error
+        ;({ conn } = await ensure(deadline, waitFor, waitForSet, search, publicOnly))
+        servers = await conn.listServers({ waitFor, waitForSet, deadline })
+      }
+      // A connection that fails to start stays failed for as long as its Codex thread lives, so a call to it starts a new one.
+      if (reused && !search && servers.some(server => liveFault(server) === "failed")) {
+        await evict()
         ;({ conn } = await ensure(deadline, waitFor, waitForSet, search, publicOnly))
         servers = await conn.listServers({ waitFor, waitForSet, deadline })
       }
