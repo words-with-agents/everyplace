@@ -1004,7 +1004,7 @@ test("codex failures name the cause class and next step and never echo the error
   assert.match(failed("CODEX_TRANSPORT"), /lost the Codex app-server\. Nothing after it ran\./)
   assert.match(failed("ENOENT"), /not on PATH or the Codex home is missing/)
   assert.match(failed(undefined), /failed for a reason the gateway does not report\./)
-  for (const code of ["CODEX_TIMEOUT", "CODEX_TRANSPORT", "CODEX_SCOPE", "CODEX_RPC", "ENOENT", undefined]) assert.doesNotMatch(failed(code), /a@b/)
+  for (const code of ["CODEX_TIMEOUT", "CODEX_TRANSPORT", "CODEX_SCOPE", "CODEX_INVALID", "CODEX_RPC", "ENOENT", undefined]) assert.doesNotMatch(failed(code), /a@b/)
 })
 
 test("the first search replies before saving counts and the next request can read them", async t => {
@@ -1721,4 +1721,59 @@ test("list_computers reads current preferences only for the paired profile and n
   writeFileSync(join(env.EVERYPLACE_HOME, "config.json"), JSON.stringify({ ...config, machineId: "another" }))
   const [changed] = await run([list])
   assert.ok(!changed.result.tools.some((tool: { name: string }) => tool.name === "list_computers"))
+})
+
+test("a write says when it was never sent and when its input was refused as invalid", async t => {
+  const home = mkdtempSync(join(tmpdir(), "gateway-unsent-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const endpoint = "https://docs.example/mcp"
+  const sent = join(home, "sent")
+  // Once the "down" file exists the status request fails, as when Codex cannot list the connections. An "invalid" page is refused as a server refuses bad arguments.
+  writeFileSync(join(home, "codex"), `#!${process.execPath}
+const fs = require("node:fs")
+const tool = { name: "get", description: "Read a page", annotations: { readOnlyHint: true }, inputSchema: { type: "object" } }
+const save = { ...tool, name: "save", annotations: { readOnlyHint: false, destructiveHint: false } }
+const server = { name: "docs", runtimeStatus: "connected", authStatus: "oAuth", httpOrigin: "https://docs.example", httpUrl: ${JSON.stringify(endpoint)}, environmentId: "scope", tools: { get: tool, save } }
+require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
+  const { id, method, params } = JSON.parse(line)
+  if (method === "initialized") return
+  let result = {}
+  if (method === "thread/start") result = { thread: { id: "ephemeral" } }
+  else if (method === "mcpServerStatus/list") {
+    if (fs.existsSync(${JSON.stringify(join(home, "down"))})) return console.log(JSON.stringify({ id, error: { code: -32603, message: "account ana@example.com" } }))
+    result = { data: [server] }
+  } else if (method === "mcpServer/tool/call") {
+    fs.appendFileSync(${JSON.stringify(sent)}, params.tool + ":" + params.arguments.page + "\\n")
+    if (params.arguments.page === "invalid") return console.log(JSON.stringify({ id, error: { code: -32602, message: 'Invalid arguments for ' + params.tool + ': decisionKey: Invalid format, received "personal/ana@example.com"' } }))
+    result = { content: [{ type: "text", text: "saved" }], structuredContent: { saved: true } }
+  }
+  console.log(JSON.stringify({ id, result }))
+})
+`, { mode: 0o700 })
+  const file = join(home, "writes.json")
+  writeFileSync(file, JSON.stringify({ "docs.save": { endpoint, match: "any" } }))
+  const write = (page: string) => request("write", { path: "docs.save", input: { page } })
+  let text = ""
+  const run = async (requests: object[]) => {
+    const input = Readable.from(requests.map((r, id) => JSON.stringify({ jsonrpc: "2.0", id, ...r }) + "\n"))
+    const output = new PassThrough()
+    let replies = ""
+    output.on("data", chunk => replies += chunk)
+    const flags = ["--codex-home", home, "--writes-from", file, "--allow", "docs.get"]
+    assert.equal(await main(["gateway", ...flags], { env: { PATH: home, CODEX_HOME: home }, input, output }), 0)
+    text += replies
+    return replies.trim().split("\n").map(line => JSON.parse(line).result)
+  }
+  const [first, invalid, read] = await run([write("first"), write("invalid"), request("execute", one("docs.get", { page: "invalid" }))])
+  writeFileSync(join(home, "down"), "")
+  const [unsent] = await run([write("unsent")])
+  assert.equal(first.isError, undefined)
+  assert.equal(invalid.content[0].text, "The write was refused because its input is invalid: Invalid arguments for save: decisionKey: Invalid format, received [text]. "
+    + "A server answers this before it runs the tool. Fix the input with the tool's schema from search, then retry.")
+  assert.equal(unsent.content[0].text, "Listing the connections was refused by Codex, for example when the connector is offline or signed out. "
+    + "Check that server's sign-in in the selected Codex home, then retry. The change was not sent.")
+  assert.match(read.content[0].text, /^Read 1 \(docs\.get\) was refused because its input is invalid: Invalid arguments for get: .* Nothing after it ran\. Fix the input/)
+  assert.doesNotMatch(text, /ana@|Could not confirm/)
+  // The write that was not sent never reached the tool.
+  assert.deepEqual(readFileSync(sent, "utf8").trim().split("\n"), ["save:first", "save:invalid", "get:invalid"])
 })

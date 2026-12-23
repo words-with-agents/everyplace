@@ -19,7 +19,7 @@ export function rejection({ content, structuredContent, isError }) {
 }
 
 // Keeps the words that say what to fix and drops whatever could name a person, an account or the content.
-function safeReason(text) {
+export function safeReason(text) {
   if (containsSecret(text)) return ""
   // Mask quotes before links can consume their closing delimiter. A line break can cut a quote short.
   const reason = text.split(/[\r\n\u2028\u2029]/, 1)[0]

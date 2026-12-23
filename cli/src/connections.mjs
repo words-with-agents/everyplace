@@ -23,6 +23,14 @@ class CodexError extends Error {
   }
 }
 
+// Only the cause class is kept, because the error text can hold account details. Invalid params (-32602) is how a
+// server refuses arguments before it runs the tool, so that text is kept for the gateway to screen and show.
+function requestError({ code, message }) {
+  if (/insufficient[ _]scope/i.test(message)) return new CodexError("Codex request failed", "CODEX_SCOPE")
+  if (code !== -32602) return new CodexError("Codex request failed", "CODEX_RPC")
+  return Object.assign(new CodexError("Codex request failed", "CODEX_INVALID"), { said: message })
+}
+
 export function fileStamp(path) {
   const stat = statSync(path, { bigint: true, throwIfNoEntry: false })
   return stat ? `${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}` : ""
@@ -111,8 +119,7 @@ async function openCodexMcp(env, cwd, { overrides = [], deadline, startupWaitMs 
     const entry = pending.get(message.id)
     if (!entry) return
     pending.delete(message.id)
-    // Only the cause class is kept. The error text can hold account details.
-    if (message.error) entry.reject(new CodexError("Codex request failed", /insufficient[ _]scope/i.test(message.error.message) ? "CODEX_SCOPE" : "CODEX_RPC"))
+    if (message.error) entry.reject(requestError(message.error))
     else entry.resolve(message.result)
   })
 
