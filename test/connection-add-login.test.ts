@@ -8,6 +8,8 @@ import { test } from "node:test"
 import { readLine } from "../cli/src/connection-setup.mjs"
 // @ts-expect-error plain JavaScript package
 import { presetScopes } from "../cli/src/connection-presets.mjs"
+// @ts-expect-error plain JavaScript package
+import { callbackId } from "../cli/src/connection-oauth.mjs"
 // @ts-expect-error plain JavaScript helper
 import * as harness from "./connection-setup-helper.mjs"
 const { CALENDAR_URL, CLIENT_ID, CLIENT_SECRET, authServer, sandbox } = harness as any
@@ -139,11 +141,14 @@ test("login registers Everyplace as the client once, and later logins reuse it",
   assert.equal(registered.client_name, "Everyplace")
   assert.equal(registered.token_endpoint_auth_method, "none")
   assert.match(oauth.callback_url, /^http:\/\/127\.0\.0\.1:\d+\/callback$/)
-  assert.deepEqual(registered.redirect_uris, [oauth.callback_url])
   assert.deepEqual(oauth, { client_id: "client-1", callback_url: oauth.callback_url })
-  const authorize = new URL(box.events("login-url")[1].url).searchParams
-  assert.equal(authorize.get("client_id"), "client-1")
-  assert.equal(authorize.get("redirect_uri"), oauth.callback_url)
+  // Codex 0.179 adds an ID to the callback path and picks a port per sign-in, so both logins must stay inside the registration.
+  assert.deepEqual(registered.redirect_uris, [oauth.callback_url, `${oauth.callback_url}/${callbackId(server.origin + "/mcp")}`])
+  for (const { url } of box.events("login-url")) {
+    const authorize = new URL(url).searchParams
+    assert.equal(authorize.get("client_id"), "client-1")
+    assert.equal(authorize.get("redirect_uri"), registered.redirect_uris[1])
+  }
 })
 
 test("login keeps the client of an entry that has one, and a server without registration", { timeout: 60_000 }, async t => {

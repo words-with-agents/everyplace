@@ -501,10 +501,12 @@ export async function fakeCodexMain(bin) {
       res.end("You can close this window.")
       receive(new URL(req.url, redirect), "http")
     })
-    // Codex 0.179 uses a callback_url that names its port as the redirect, and otherwise adds a random path.
-    const fixed = URL.parse(server.oauth?.callback_url ?? "")?.port ? new URL(server.oauth.callback_url) : undefined
-    await new Promise(resolve => listener.listen(fixed ? Number(fixed.port) : 0, "127.0.0.1", resolve))
-    const redirect = fixed?.href ?? `http://127.0.0.1:${listener.address().port}/callback/${randomBytes(9).toString("base64url")}`
+    // Codex 0.179.0 listens on mcp_oauth_callback_port or a new port, ignores the entry's callback_url, and adds
+    // an ID derived from the server address to the path.
+    const pinned = /^mcp_oauth_callback_port=(\d+)$/.exec(argv[argv.indexOf("-c") + 1] ?? "")?.[1]
+    await new Promise(resolve => listener.listen(argv.includes("-c") && pinned ? Number(pinned) : 0, "127.0.0.1", resolve))
+    const id = createHash("sha256").update(new URL(server.url).href).digest().subarray(0, 9).toString("base64url")
+    const redirect = `http://127.0.0.1:${listener.address().port}/callback/${id}`
     const authorize = new URL(google ? "https://accounts.google.com/o/oauth2/v2/auth" : (authOrigin ?? "https://auth.invalid") + "/authorize")
     for (const [key, value] of Object.entries({
       response_type: "code", client_id: server.oauth?.client_id ?? "dynamic-client", state, code_challenge: challenge,
