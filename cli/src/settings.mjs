@@ -1,5 +1,5 @@
-import { lstatSync, readFileSync, rmSync } from "node:fs"
-import { dirname, join } from "node:path"
+import { lstatSync, readdirSync, readFileSync, rmSync } from "node:fs"
+import { dirname, join, relative } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { standardPlaces } from "fleethosts/places"
 import { editJsonText, isRecord, linkOnPath, lockFile, readText, readToml, replaceIfUnchanged, setTomlTable } from "skillrc/io"
@@ -134,6 +134,31 @@ function plan(file, agent, previous, desired, enrolling, policy) {
   if (before !== after) return { file, before, after, agent }
 }
 
+const inside = (dir, path) => !relative(dir, path).startsWith("..")
+
+function fill(target, previous, desired, allowed) {
+  for (const [key, value] of Object.entries(desired)) {
+    if (Object.hasOwn(allowed, key) && (!Object.hasOwn(target, key) || target[key] === previous?.[key])) target[key] = value
+  }
+}
+
+// A session the account launcher starts reads the settings.json in its account folder, not the enrolled one.
+// It gets the values an agent may change. One changed by hand in that folder is kept.
+function planAccount(file, previous, desired) {
+  const before = readFileSync(file, "utf8")
+  const current = readSettings(before)
+  const next = structuredClone(current)
+  fill(next, previous, desired, editable.claude)
+  if (isRecord(desired.env) && Object.keys(desired.env).some(key => Object.hasOwn(editable.env, key))) {
+    check(next.env === undefined || isRecord(next.env))
+    next.env ??= {}
+    fill(next.env, previous?.env, desired.env, editable.env)
+  }
+  if (isDeepStrictEqual(current, next)) return
+  const after = JSON.stringify(next, null, 2) + "\n"
+  return { file, before, after, agent: "claude" }
+}
+
 export function syncSettings({ data, store, home, agentEnv }, config, mode = "sync", profile) {
   const receipt = join(data, "agent-settings-local.json")
   const releases = []
@@ -155,8 +180,11 @@ export function syncSettings({ data, store, home, agentEnv }, config, mode = "sy
     check(isRecord(desired))
     const agents = ["codex", "claude"].filter(agent => Object.hasOwn(desired, agent))
     check(agents.length > 0 && agents.length === Object.keys(desired).length)
+    // Inside a session of the account launcher, CLAUDE_CONFIG_DIR names that account's folder, never the enrolled one.
+    const accounts = join(agentEnv.TELEPROXY_POOL_DIR || join(data, "accounts"), "claude")
+    const launched = agentEnv.CLAUDE_CONFIG_DIR && inside(accounts, agentEnv.CLAUDE_CONFIG_DIR)
     const paths = Object.fromEntries(agents.map(agent => {
-      const at = locations(agent, home, agentEnv)
+      const at = locations(agent, home, launched ? { ...agentEnv, CLAUDE_CONFIG_DIR: undefined } : agentEnv)
       return [agent, agent === "codex" ? at.mcp.files[0] : join(at.home, "settings.json")]
     }))
     const previous = profile ? desired : saved.values
@@ -175,6 +203,20 @@ export function syncSettings({ data, store, home, agentEnv }, config, mode = "sy
         ? plan(file, agent, {}, {}, false, policy)
         : plan(file, agent, previous[agent], desired[agent], Boolean(profile), policy)
       if (edit) edits.push(edit)
+    }
+    if (mode !== "enforce" && desired.claude) {
+      const entries = lstatSync(accounts, { throwIfNoEntry: false })?.isDirectory() ? readdirSync(accounts, { withFileTypes: true }) : []
+      for (const entry of entries) {
+        const file = join(accounts, entry.name, "settings.json")
+        if (!entry.isDirectory() || !lstatSync(file, { throwIfNoEntry: false })?.isFile()) continue
+        if (mode !== "check") {
+          const release = lockFile(file)
+          check(release)
+          releases.push(release)
+        }
+        const edit = planAccount(file, previous.claude, desired.claude)
+        if (edit) edits.push(edit)
+      }
     }
     if (mode === "check") return edits.length ? "pending" : "synced"
     for (const { file, before, after, agent } of edits) {

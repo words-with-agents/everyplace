@@ -541,6 +541,39 @@ for (const { agent, file, preference, before, after } of [
   })
 }
 
+test("Claude account folders get the synced preferences and keep the ones changed by hand", async t => {
+  const { home } = temp(t)
+  const env: Record<string, string> = { EVERYPLACE_TEST_HOME: home }
+  const where = paths(env)
+  mkdirSync(where.data, { recursive: true })
+  writeFileSync(where.config, JSON.stringify({ server: "https://example.com", workspaceId: "ws_one", machineId: "mc_one", token: "pair" }))
+  const enrolled = join(home, ".claude/settings.json")
+  const account = (name: string) => join(where.data, "accounts/claude", name, "settings.json")
+  for (const [file, text] of [
+    [enrolled, '{"theme":"dark","promptCacheTtl":"5m"}'],
+    [account("one"), '{"theme":"dark","model":"kept","permissions":{"allow":[]}}'],
+    [account("two"), '{"theme":"auto","promptCacheTtl":"5m"}'],
+  ] as const) {
+    mkdirSync(dirname(file), { recursive: true })
+    writeFileSync(file, text)
+  }
+  const publish = (claude: object) => apply({ items: [item("script", "agent-settings.json", JSON.stringify({ laptop: { claude } }))], store: where.store, home })
+  const run = (...args: string[]) => main(["settings", ...args], { env, log() {} })
+  publish({ theme: "dark", promptCacheTtl: "5m" })
+  assert.equal(await run("enable", "laptop"), 0)
+  assert.equal(JSON.parse(readFileSync(account("one"), "utf8")).promptCacheTtl, "5m")
+  publish({ theme: "light", promptCacheTtl: "1h" })
+  assert.equal(await run("check"), 2)
+  assert.equal(await run("apply"), 0)
+  assert.deepEqual(JSON.parse(readFileSync(enrolled, "utf8")), { theme: "light", promptCacheTtl: "1h" })
+  assert.deepEqual(JSON.parse(readFileSync(account("one"), "utf8")), { theme: "light", model: "kept", permissions: { allow: [] }, promptCacheTtl: "1h" })
+  assert.deepEqual(JSON.parse(readFileSync(account("two"), "utf8")), { theme: "auto", promptCacheTtl: "1h" })
+
+  // A session the launcher started points CLAUDE_CONFIG_DIR at its account folder. The enrolled file stays the same one.
+  env.CLAUDE_CONFIG_DIR = dirname(account("one"))
+  assert.equal(await run("check"), 0)
+})
+
 test("only enrolled preferences follow the paired workspace and local edits win", async t => {
   const { home } = temp(t)
   const env = { EVERYPLACE_TEST_HOME: home }
