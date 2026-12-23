@@ -14,7 +14,7 @@ import { pairingKey } from "../cli/src/files.mjs"
 // @ts-expect-error plain JavaScript package
 import { preparedSearch } from "../cli/src/gateway-search.mjs"
 // @ts-expect-error plain JavaScript package
-import { codexFailure, throughEveryplace } from "../cli/src/gateway.mjs"
+import { codexFailure, serveGateway, throughEveryplace } from "../cli/src/gateway.mjs"
 // @ts-expect-error plain JavaScript package
 import { containsSecret } from "../cli/src/redaction.mjs"
 // @ts-expect-error plain JavaScript package
@@ -1721,4 +1721,56 @@ test("list_computers reads current preferences only for the paired profile and n
   writeFileSync(join(env.EVERYPLACE_HOME, "config.json"), JSON.stringify({ ...config, machineId: "another" }))
   const [changed] = await run([list])
   assert.ok(!changed.result.tools.some((tool: { name: string }) => tool.name === "list_computers"))
+})
+
+test("a connection that is slow to answer is named and left out while the others still answer", async t => {
+  const home = mkdtempSync(join(tmpdir(), "gateway-slow-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  // Eleven granted connections, like a real profile. Codex never answers for "slow".
+  const fast = Array.from({ length: 10 }, (_, index) => `fast${index}`)
+  writeFileSync(join(home, "codex"), `#!${process.execPath}
+const fs = require("node:fs")
+const tool = { name: "get-page", description: "Read a page", annotations: { readOnlyHint: true }, inputSchema: { type: "object" } }
+require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
+  const { id, method, params } = JSON.parse(line)
+  if (method === "initialized") return
+  let result = {}
+  if (method === "thread/start") result = { thread: { id: "ephemeral" } }
+  else if (method === "mcpServerStatus/list") {
+    fs.appendFileSync(${JSON.stringify(join(home, "asked"))}, (params.serverName ?? "*") + "\\n")
+    if (params.serverName === "slow") return
+    result = { data: [{ name: params.serverName, runtimeStatus: "connected", authStatus: "oAuth", httpOrigin: "https://docs.example", environmentId: "scope", tools: { "get-page": tool } }] }
+  } else if (method === "mcpServer/tool/call") result = { content: [{ type: "text", text: params.server }], structuredContent: { server: params.server } }
+  console.log(JSON.stringify({ id, result }))
+})
+`, { mode: 0o700 })
+  const page = (alias: string) => `${alias}.get-page`
+  const requests = [
+    request("search", {}), request("search", {}),
+    request("execute", one(page("fast0"))), request("execute", many([{ path: page("fast1") }, { path: page("slow") }])),
+  ]
+  const input = Readable.from(requests.map((r, id) => JSON.stringify({ jsonrpc: "2.0", id, ...r }) + "\n"))
+  const output = new PassThrough()
+  let text = ""
+  output.on("data", chunk => text += chunk)
+  await serveGateway({ env: { PATH: home }, home, allowed: [...fast, "slow"].map(page), connectionWaitMs: 150, input, output })
+  const [search, again, read, both] = text.trim().split("\n").map(line => JSON.parse(line))
+  for (const reply of [search, again]) {
+    assert.deepEqual(value(reply.result).map((entry: { path: string }) => entry.path), fast.map(page))
+    assert.equal(reply.result.content[1].text, "Not loaded, so their tools are missing from this list although they may exist: slow (did not answer within 15 s). Retry once. If it repeats, sign in to or check that server in the selected Codex home.")
+  }
+  assert.equal(value(read.result).structuredContent.server, "fast0")
+  assert.equal(both.result.content[0].text, "Connector slow did not answer within 15 s. Retry once. If it repeats, check that server's connection in the selected Codex home. No calls were made.")
+  const asked = readFileSync(join(home, "asked"), "utf8").trim().split("\n")
+  // Each search asks again for the slow one, and nothing waits on connections outside the grants.
+  assert.equal(asked.filter(name => name === "slow").length, 3)
+  assert.ok(!asked.includes("*"))
+})
+
+test("search reuses the list when a granted tool is missing from a connection that loaded", async t => {
+  const { home, run, checks } = fixture(t)
+  const search = request("search", {})
+  const replies = await run([search, search], ["--codex-home", home, "--allow", read.path, "--allow", "my-docs.gone"])
+  for (const reply of replies) assert.deepEqual(value(reply.result).map((entry: { path: string }) => entry.path), [read.path])
+  assert.equal(checks(), 1)
 })

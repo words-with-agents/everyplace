@@ -7,12 +7,14 @@ import { createInterface } from "node:readline"
 import { setTimeout as delay } from "node:timers/promises"
 import { promisify } from "node:util"
 import { parse as parseToml } from "smol-toml"
-import { missingStep, setupCommand } from "./connection-state.mjs"
+import { missingStep, setupCommand, UNANSWERED } from "./connection-state.mjs"
 import { containsSecret } from "./redaction.mjs"
 import { LANDINGFOLIO_MCP } from "./gateway-data.mjs"
 
 export const REQUEST_TIMEOUT_MS = 45_000
 const STARTUP_WAIT_MS = 5_000
+// How long one connection may take to report its status before the request goes on without it.
+export const CONNECTION_WAIT_MS = 15_000
 const DEFAULT_IDLE_MS = 60_000
 const BACKOFF_MS = [25, 50, 100, 200]
 
@@ -67,11 +69,11 @@ function publicCatalog(config, aliases) {
 }
 
 function useTargetedSet(waitFor, waitForSet) {
-  return waitFor === undefined && waitForSet !== undefined && waitForSet.size > 0 && waitForSet.size <= 8
+  return waitFor === undefined && waitForSet !== undefined && waitForSet.size > 0
 }
 
 // An ephemeral thread starts Codex's configured MCP clients. Never start a turn or answer approvals.
-async function openCodexMcp(env, cwd, { overrides = [], deadline, startupWaitMs = STARTUP_WAIT_MS, docsAliases, search }) {
+async function openCodexMcp(env, cwd, { overrides = [], deadline, startupWaitMs = STARTUP_WAIT_MS, connectionWaitMs = CONNECTION_WAIT_MS, docsAliases, search }) {
   const child = spawn("codex", [...overrides, "app-server", "--stdio"], {
     env, cwd, stdio: ["pipe", "pipe", "ignore"],
   })
@@ -195,30 +197,38 @@ async function openCodexMcp(env, cwd, { overrides = [], deadline, startupWaitMs 
     return servers
   }
 
+  // Codex answers for a connection once it has started and its sign-in is checked, which can take longer than every
+  // other connection together. Each one is asked on its own, so a slow one is left out and named instead of failing all.
+  async function ask(alias, deadline) {
+    const limit = performance.now() + connectionWaitMs
+    try {
+      return (await snapshot(alias, Math.min(deadline, limit))).filter(server => server.name === alias)
+    } catch (error) {
+      if (error?.code !== "CODEX_TIMEOUT" || limit > deadline) throw error
+      return [{ name: alias, runtimeStatus: UNANSWERED }]
+    }
+  }
+
   async function listServers({ waitFor, waitForSet, deadline: reqDeadline }) {
     // An unfiltered status request waits on authentication for servers outside the grants.
-    const targetedSet = useTargetedSet(waitFor, waitForSet)
-    const list = targetedSet
-      ? async deadline => (await Promise.all([...waitForSet].map(async alias =>
-        (await snapshot(alias, deadline)).filter(server => server.name === alias)))).flat()
-      : deadline => snapshot(waitFor, deadline)
+    const aliases = waitFor !== undefined ? [waitFor] : useTargetedSet(waitFor, waitForSet) ? [...waitForSet] : undefined
+    const list = aliases
+      ? async (deadline, names = aliases) => (await Promise.all(names.map(alias => ask(alias, deadline)))).flat()
+      : deadline => snapshot(undefined, deadline)
     let servers = await list(reqDeadline)
-    const pendingServers = () => servers.some(server => server.runtimeStatus === "starting" && (
-      waitFor !== undefined ? server.name === waitFor
-        : waitForSet !== undefined ? waitForSet.has(server.name)
-          : true
-    ))
-    if (!pendingServers()) return servers
+    const starting = () => aliases || !waitForSet ? servers.filter(server => server.runtimeStatus === "starting").map(server => server.name) : []
     const startupDeadline = Math.min(reqDeadline, performance.now() + startupWaitMs)
     let attempt = 0
-    while (pendingServers()) {
+    for (let names = starting(); names.length; names = starting()) {
       const remaining = startupDeadline - performance.now()
       if (remaining <= 0) break
       const waitMs = Math.min(BACKOFF_MS[Math.min(attempt++, BACKOFF_MS.length - 1)], remaining)
       await delay(waitMs)
       if (performance.now() >= startupDeadline) break
       try {
-        servers = await list(startupDeadline)
+        // Only the connections still starting are asked again, so one that already answered keeps its answer.
+        const again = await list(startupDeadline, names)
+        servers = aliases ? [...servers.filter(server => !names.includes(server.name)), ...again] : again
       } catch (error) {
         if (error?.code === "CODEX_TIMEOUT" && performance.now() < reqDeadline) break
         throw error
@@ -244,6 +254,7 @@ async function openCodexMcp(env, cwd, { overrides = [], deadline, startupWaitMs 
 
 export function createCodexMcpSession(env, cwd, {
   docsAliases, overrides = [], idleMs = DEFAULT_IDLE_MS, timeoutMs = REQUEST_TIMEOUT_MS, startupWaitMs = STARTUP_WAIT_MS,
+  connectionWaitMs = CONNECTION_WAIT_MS,
 } = {}) {
   const home = env?.CODEX_HOME || join(env?.HOME || homedir(), ".codex")
   let current = null
@@ -300,7 +311,7 @@ export function createCodexMcpSession(env, cwd, {
       void evict(undefined, { wait: false })
     }
     if (current) return { conn: current.conn, reused: true }
-    const conn = await openCodexMcp(env, cwd, { overrides, deadline, startupWaitMs, docsAliases, search })
+    const conn = await openCodexMcp(env, cwd, { overrides, deadline, startupWaitMs, connectionWaitMs, docsAliases, search })
     if (closed) {
       await conn.close({ force: true })
       throw new CodexError("Codex session closed", "CODEX_TRANSPORT")
@@ -349,6 +360,8 @@ export function createCodexMcpSession(env, cwd, {
         servers = await conn.listServers({ waitFor, waitForSet, deadline })
       }
       if (current) recordReusable(current, servers, waitFor, waitForSet)
+      // When no connection answered, Codex itself may be stuck, so the next request starts a new one.
+      if (servers.length && servers.every(server => server.runtimeStatus === UNANSWERED)) void evict({ force: true }, { wait: false })
       if (search) return await callback(servers, undefined, conn.publicSearch)
       return await callback(servers, (server, tool, args) => conn.callTool(server, tool, args, deadline))
     } catch (error) {
