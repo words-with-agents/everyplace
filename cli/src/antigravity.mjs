@@ -2,10 +2,11 @@ import { lstatSync, mkdirSync, rmSync } from "node:fs"
 import { dirname, isAbsolute, join } from "node:path"
 import { parseArgs } from "node:util"
 import { decideEntry, editConfigFile, lockFile, readConfigFile, valueAt } from "skillrc/io"
+import { locations } from "./agent-files.mjs"
 import { hash, writeFile } from "./files.mjs"
 import { containsSecret } from "./redaction.mjs"
 
-export const antigravityFile = home => join(home, ".gemini", "config", "mcp_config.json")
+export const antigravityFile = home => locations("antigravity", home).mcp.files[0]
 
 function request(argv) {
   const split = argv.indexOf("--")

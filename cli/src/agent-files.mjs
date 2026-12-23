@@ -29,7 +29,7 @@ const instructionCache = new Map()
 const memoryDirsCache = new Map()
 const memoryIndexCache = new Map()
 
-export const locations = (agent, home, env = {}) => agentLocations(AGENTS[agent], { home, env, cwd: home })
+export const locations = (agent, home, env = {}, cwd = home) => agentLocations(AGENTS[agent], { home, env, cwd })
 
 /** The block Everyplace wrote in each file, by hash; `null` where the user removed it. */
 export function managedBlocks(store) {

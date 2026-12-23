@@ -8,7 +8,11 @@ import { parse } from "valibot"
 // @ts-expect-error plain JavaScript package
 import { apply, detach } from "../cli/src/apply.mjs"
 // @ts-expect-error plain JavaScript package
-import { AGENTS, agentFiles, managedBlocks } from "../cli/src/agent-files.mjs"
+import { AGENTS, agentFiles, locations, managedBlocks } from "../cli/src/agent-files.mjs"
+// @ts-expect-error plain JavaScript package
+import { antigravityFile } from "../cli/src/antigravity.mjs"
+// @ts-expect-error plain JavaScript package
+import { codexHome } from "../cli/src/connection-commands.mjs"
 import { agentIds } from "../shared/agents.ts"
 import { AgentFilesBody } from "../server/utils/everyplace-schemas.ts"
 
@@ -256,4 +260,12 @@ test("an edited instruction separator marker stays user-owned", (t) => {
   assert.equal(report.held[0]?.path, claude)
   detach(store, home)
   assert.equal(readFileSync(claude, "utf8"), edited)
+})
+
+test("antigravityFile and codexHome delegate to whohosts/paths via locations", () => {
+  const home = "/tmp/example-home"
+  assert.equal(antigravityFile(home), locations("antigravity", home).mcp.files[0])
+  assert.equal(codexHome({ HOME: home }), locations("codex", home, {}).home)
+  assert.equal(codexHome({ HOME: home, CODEX_HOME: "profiles/work" }, "/tmp/workspace"), "/tmp/workspace/profiles/work")
+  assert.equal(codexHome({ HOME: home, CODEX_HOME: "" }, "/tmp/workspace"), `${home}/.codex`)
 })

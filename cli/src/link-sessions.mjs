@@ -4,6 +4,7 @@ import { basename, dirname, join } from "node:path"
 import { createSource, listSourceSessions, readSourceSessionTail } from "@agntn/sessions"
 import { FleetlinkError } from "fleetlink"
 import { startSpan } from "fleetlink/trace"
+import { locations } from "./agent-files.mjs"
 import { antigravitySource } from "./antigravity-sessions.mjs"
 import { mapConcurrent } from "./map-concurrent.mjs"
 import { t3Threads } from "./t3-threads.mjs"
@@ -18,11 +19,11 @@ const cut = (text, max) => (text.length > max ? text.slice(0, max - 1) + "…" :
 /** Every Claude Code `projects` folder: the home one and one per Teleproxy account, each listed once. */
 function claudeProjects(env, where) {
   const accounts = join(poolDir(env, where), "claude")
-  const home = join(where.home, ".claude")
+  const home = locations("claude", where.home, env).home
   const dirs = [join(home, "projects"), ...(existsSync(accounts) ? readdirSync(accounts).map(name => join(accounts, name, "projects")) : [])]
   const projects = dirs.filter(dir => existsSync(dir)).map(dir => realpathSync(dir))
   // An empty paths array would make the reader scan the process's own Claude profile.
-  return projects.length ? [...new Set(projects)] : [join(env.CLAUDE_CONFIG_DIR?.trim() || home, "projects")]
+  return projects.length ? [...new Set(projects)] : [join(home, "projects")]
 }
 
 /** The Teleproxy pool sits in `<data>/accounts` unless TELEPROXY_POOL_DIR moves it. */
@@ -30,7 +31,7 @@ export const poolDir = (env, where) => env.TELEPROXY_POOL_DIR || join(where.data
 
 /** Where the transcripts live. */
 export function sessionSources(env, where) {
-  const codexHome = env.CODEX_HOME || join(where.home, ".codex")
+  const codexHome = locations("codex", where.home, env).home
   return {
     claude: createSource("claude", { paths: claudeProjects(env, where) }),
     codex: createSource("codex", { paths: [join(codexHome, "sessions"), join(codexHome, "archived_sessions")] }),
