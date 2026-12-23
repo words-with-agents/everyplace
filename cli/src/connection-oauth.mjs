@@ -2,6 +2,7 @@
 // Codex 0.177.4 with --no-browser takes the callback address on stdin as well as on its loopback listener;
 // this hands it over stdin, so a pasted address never reaches the network.
 import { spawn } from "node:child_process"
+import { createHash } from "node:crypto"
 import { createServer } from "node:net"
 import { needsClient, presetScopes } from "./connection-presets.mjs"
 import { readLine, saveOauth } from "./connection-setup.mjs"
@@ -47,8 +48,19 @@ const freePort = () => new Promise((resolve, reject) => {
 })
 
 /**
+ * The path segment Codex 0.179 adds to its callback for one server: nine bytes of the SHA-256 of the server address.
+ * Codex leaves it out when the authorization server names itself in its answer, so both addresses are registered.
+ */
+export function callbackId(serverUrl) {
+  const url = new URL(serverUrl)
+  url.hash = ""
+  return createHash("sha256").update(url.href).digest().subarray(0, 9).toString("base64url")
+}
+
+/**
  * Registers Everyplace as the server's OAuth client and saves it in config.toml, so the server lists the sign-in
  * as "Everyplace". Without it Codex registers itself as "Codex". Servers with no registration endpoint are left alone.
+ * Returns the registered callback address, or undefined when nothing was registered.
  */
 async function registerClient(key, serverUrl, home) {
   if (needsClient(serverUrl)) return
@@ -67,13 +79,14 @@ async function registerClient(key, serverUrl, home) {
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
       client_name: "Everyplace",
-      redirect_uris: [callback],
+      redirect_uris: [callback, `${callback}/${callbackId(serverUrl)}`],
       token_endpoint_auth_method: "none",
       grant_types: ["authorization_code", "refresh_token"],
       response_types: ["code"],
     }),
   })
   saveOauth(home, key, serverUrl, { client_id: client.client_id, callback_url: callback })
+  return callback
 }
 
 export async function signIn(key, { url: serverUrl, oauth }, { access, writes = [], scopes }, { home, env, input, output }) {
@@ -82,8 +95,10 @@ export async function signIn(key, { url: serverUrl, oauth }, { access, writes = 
   if (scopes !== undefined && !chosen.length) throw new Error("--scopes needs at least one scope.")
   if (!chosen && (access !== undefined || writes.length)) throw new Error("This service has no scope preset. Name its scopes with --scopes <a,b>.")
 
-  if (!oauth?.client_id) await registerClient(key, serverUrl, home)
-  const codex = spawn("codex", ["mcp", "login", key, "--no-browser", ...chosen?.length ? ["--scopes", chosen.join(",")] : []], { env, stdio: "pipe" })
+  const callback = URL.parse((oauth?.client_id ? oauth.callback_url : await registerClient(key, serverUrl, home)) ?? "")
+  // Codex listens on a new port for each sign-in, and a server may accept only the port its client registered.
+  const port = callback?.hostname === "127.0.0.1" && callback.port ? ["-c", `mcp_oauth_callback_port=${callback.port}`] : []
+  const codex = spawn("codex", ["mcp", "login", key, "--no-browser", ...port, ...chosen?.length ? ["--scopes", chosen.join(",")] : []], { env, stdio: "pipe" })
   codex.stdin.on("error", () => {})
   const exited = new Promise((resolve, reject) => {
     codex.once("error", () => reject(new Error("Cannot run codex. Install Codex and try again.")))
