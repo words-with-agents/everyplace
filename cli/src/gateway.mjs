@@ -777,8 +777,7 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
         : { ...waitTarget(allowedAliases), search: true, publicOnly: Boolean(prepared) }
       let subject = name === "execute" ? "Listing the connections" : `The ${name} request`
       let stopped = false
-      // Set when the change goes to the tool. Until then a failure cannot have changed anything.
-      let sent = false
+      let dispatching = false
       try {
         const handle = async (servers, invoke, publicSearch) => {
           const available = catalog(servers, remote, writes)
@@ -818,7 +817,7 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
             if (target.grant.match !== "any" && !Object.entries(target.grant.match).every(([key, value]) => Object.hasOwn(input, key) && isDeepStrictEqual(input[key], value)))
               return failure("The input does not match the write grant. No change was attempted.")
             if (containsSecret(JSON.stringify(input))) return failure("Stopped before sending potentially sensitive data.")
-            sent = true
+            dispatching = true
             const { content, structuredContent, isError } = await dispatch(invoke, target, input, steps[0])
             if (isError) {
               const refused = rejection({ content, structuredContent, isError })
@@ -852,7 +851,10 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
         if (!remote.length) return await withLocal([])
         return await session.use(withLocal, wait)
       } catch (error) {
-        if (writing && !sent) return failure(`${codexFailure(error, "Listing the connections")} The change was not sent.`)
+        if (writing && (!dispatching || error?.unsent)) {
+          const stage = dispatching ? "The write" : "Listing the connections"
+          return failure(`${codexFailure(error, stage)} The change was not sent.`)
+        }
         if (writing && error?.code === "CODEX_TIMEOUT") return unanswered
         if (writing) return ["CODEX_SCOPE", "CODEX_INVALID"].includes(error?.code) ? failure(codexFailure(error, "The write")) : unconfirmed
         return failure(codexFailure(error, subject, stopped))

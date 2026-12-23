@@ -1727,6 +1727,7 @@ test("a write says when it was never sent and when its input was refused as inva
   const home = mkdtempSync(join(tmpdir(), "gateway-unsent-"))
   t.after(() => rmSync(home, { recursive: true, force: true }))
   const endpoint = "https://docs.example/mcp"
+  const listed = join(home, "listed")
   const sent = join(home, "sent")
   // Once the "down" file exists the status request fails, as when Codex cannot list the connections. An "invalid" page is refused as a server refuses bad arguments.
   writeFileSync(join(home, "codex"), `#!${process.execPath}
@@ -1741,9 +1742,11 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
   if (method === "thread/start") result = { thread: { id: "ephemeral" } }
   else if (method === "mcpServerStatus/list") {
     if (fs.existsSync(${JSON.stringify(join(home, "down"))})) return console.log(JSON.stringify({ id, error: { code: -32603, message: "account ana@example.com" } }))
+    fs.writeFileSync(${JSON.stringify(listed)}, "")
     result = { data: [server] }
   } else if (method === "mcpServer/tool/call") {
     fs.appendFileSync(${JSON.stringify(sent)}, params.tool + ":" + params.arguments.page + "\\n")
+    if (params.arguments.page === "silent") return
     if (params.arguments.page === "invalid") return console.log(JSON.stringify({ id, error: { code: -32602, message: 'Invalid arguments for ' + params.tool + ': decisionKey: Invalid format, received "personal/ana@example.com"' } }))
     result = { content: [{ type: "text", text: "saved" }], structuredContent: { saved: true } }
   }
@@ -1776,4 +1779,17 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
   assert.doesNotMatch(text, /ana@|Could not confirm/)
   // The write that was not sent never reached the tool.
   assert.deepEqual(readFileSync(sent, "utf8").trim().split("\n"), ["save:first", "save:invalid", "get:invalid"])
+
+  // Advance the shared clock only once the server has handled the list request.
+  rmSync(join(home, "down"))
+  rmSync(listed)
+  let elapsed = 45_000
+  t.mock.method(performance, "now", () => existsSync(listed) ? elapsed : 0)
+  const [expired] = await run([write("expired")])
+  assert.match(expired.content[0].text, /^The write timed out.*The change was not sent\.$/)
+  rmSync(listed)
+  elapsed = 44_800
+  const [silent] = await run([write("silent")])
+  assert.match(silent.content[0].text, /tool did not answer within 45 s\. Verify the result before retrying\./)
+  assert.deepEqual(readFileSync(sent, "utf8").trim().split("\n"), ["save:first", "save:invalid", "get:invalid", "save:silent"])
 })

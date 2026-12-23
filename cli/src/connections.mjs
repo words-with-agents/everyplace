@@ -17,9 +17,10 @@ const DEFAULT_IDLE_MS = 60_000
 const BACKOFF_MS = [25, 50, 100, 200]
 
 class CodexError extends Error {
-  constructor(message, code) {
+  constructor(message, code, { unsent = false } = {}) {
     super(message)
     this.code = code
+    this.unsent = unsent
   }
 }
 
@@ -127,9 +128,9 @@ async function openCodexMcp(env, cwd, { overrides = [], deadline, startupWaitMs 
   const send = message => child.stdin.write(JSON.stringify(message) + "\n")
 
   function request(method, params, requestDeadline) {
-    if (dead) return Promise.reject(new CodexError("Missing Codex response", "CODEX_TRANSPORT"))
+    if (dead) return Promise.reject(new CodexError("Missing Codex response", "CODEX_TRANSPORT", { unsent: true }))
     const remaining = requestDeadline - performance.now()
-    if (remaining <= 0) return Promise.reject(new CodexError("Codex request timed out", "CODEX_TIMEOUT"))
+    if (remaining <= 0) return Promise.reject(new CodexError("Codex request timed out", "CODEX_TIMEOUT", { unsent: true }))
     const reqId = ++id
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
