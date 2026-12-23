@@ -137,8 +137,8 @@ require("node:readline").createInterface({input:process.stdin}).on("line", line=
   if(page==="down")return console.log(JSON.stringify({id,error:{message:"private"}}))
   if(page==="scope")return console.log(JSON.stringify({id,error:{message:"tool call failed for a@b.example: Transport send error: Insufficient scope"}}))
   if(page==="exit")process.exit(1)
-  const fail=page==="fail"
-  result={content:[{type:"text",text:fail?"private":page}],structuredContent:{page},isError:fail,_meta:"private"}
+  const fail=page==="fail"||page==="refused"
+  result={content:[{type:"text",text:page==="refused"?"404 No such page: 'private-page' for ana@example.com":fail?"private":page}],structuredContent:{page},isError:fail,_meta:"private"}
   if(page==="json-text"){
    result={content:[{type:"text",text:"hello"},{type:"text",text:JSON.stringify({token:"synthetic-value"})}]}
   }
@@ -996,6 +996,13 @@ test("an upstream error stops the script and neither errors nor metadata leak", 
   assert.match(text[1]!, /^Read 1 \(my-docs\.get-page\) was refused by Codex.* sign-in/)
   assert.match(text[2]!, /^Read 1 \(my-docs\.get-page\) lost the Codex app-server\. Nothing after it ran\. Retry once\./)
   assert.match(text[3]!, /^Read 1 \(my-docs\.get-page\) returned an error\. Nothing after it ran\. The tool's own message is withheld\./)
+})
+
+test("a read the tool refuses with a 4xx says why, without private data", async t => {
+  const { run } = fixture(t)
+  const [reply] = await run([request("execute", one(read.path, { page: "refused" }))])
+  assert.equal(reply.result.isError, true)
+  assert.equal(reply.result.content[0].text, "Read 1 (my-docs.get-page) was rejected by the tool (404): No such page: [text] for [email]. Nothing after it ran. Fix the input with the tool's schema from search, then retry.")
 })
 
 test("codex failures name the cause class and next step and never echo the error text", () => {
