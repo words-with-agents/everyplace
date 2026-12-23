@@ -24,6 +24,6 @@
   },
   "dependencies": {
     "@everyplace/t3-threads": "workspace:*",
-    "@loadsheet/harnesses": "https://pkg.pr.new/words-with-agents/loadsheet/@loadsheet/harnesses@6576dc1f52cc8d2b89df7e6e929fd088165ee45e"
+    "@loadsheet/harnesses": "^0.5.0"
   }
 }
