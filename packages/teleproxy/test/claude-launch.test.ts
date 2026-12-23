@@ -314,13 +314,28 @@ test("stream-json SDK refusal completes control handshake and emits an error res
   assert.equal(init.type, "control_response")
   assert.equal(init.response.request_id, "r1")
   assert.equal(init.response.subtype, "success")
-  assert.equal(init.response.response.hook_on_failure_supported, true)
+  assert.deepEqual(init.response.response, {
+    commands: [],
+    agents: [],
+    output_style: "default",
+    available_output_styles: ["default"],
+    models: [],
+    account: {},
+    hook_on_failure_supported: true,
+  })
 
   child.stdin.write(JSON.stringify({ type: "control_request", request_id: "r2", request: { subtype: "mcp_set_servers", servers: {} } }) + "\n")
   const mcp = await nextFrame()
   assert.equal(mcp.type, "control_response")
   assert.equal(mcp.response.request_id, "r2")
   assert.deepEqual(mcp.response.response.errors, {})
+
+  child.stdin.write(JSON.stringify({ type: "control_request", request_id: "r3", request: { subtype: "set_model", model: "opus" } }) + "\n")
+  const unsupported = await nextFrame()
+  assert.equal(unsupported.type, "control_response")
+  assert.equal(unsupported.response.request_id, "r3")
+  assert.equal(unsupported.response.subtype, "error")
+  assert.equal(unsupported.response.error, "Unsupported control request: set_model")
 
   const promptUuid = "11111111-1111-4111-8111-111111111111"
   child.stdin.write(JSON.stringify({ type: "user", uuid: promptUuid, message: { role: "user", content: "hi" } }) + "\n")
@@ -329,6 +344,21 @@ test("stream-json SDK refusal completes control handshake and emits an error res
   assert.equal(result.subtype, "error_during_execution")
   assert.equal(result.is_error, true)
   assert.equal(result.num_turns, 0)
+  assert.deepEqual(result.usage, {
+    input_tokens: 0,
+    output_tokens: 0,
+    cache_creation_input_tokens: 0,
+    cache_read_input_tokens: 0,
+    cache_creation: {
+      ephemeral_1h_input_tokens: 0,
+      ephemeral_5m_input_tokens: 0,
+    },
+    server_tool_use: {
+      web_search_requests: 0,
+      web_fetch_requests: 0,
+    },
+    service_tier: "standard",
+  })
   assert.deepEqual(result.errors, [message])
   assert.equal(result.user_message_uuid, promptUuid)
   assert.equal(result.session_id, "sess-123")
@@ -336,6 +366,23 @@ test("stream-json SDK refusal completes control handshake and emits an error res
   const [code] = await once(child, "close")
   assert.equal(code, 1)
   assert.equal(stderr, message + "\n")
+})
+
+test("stream-json keeps unexpected launcher exceptions out of the result frame", async t => {
+  const { home, listen, launch } = fixture(t)
+  writeFileSync(join(home, "settings.json"), '{"env":{"API_KEY":PRIVATE_DEMO}}')
+  await listen(res => res.end(JSON.stringify({ name: "studio", registration: "test" })))
+  let failure: { code?: number, stdout?: string, stderr?: string } | undefined
+  try {
+    await launch(["-p", "--output-format=stream-json", "hello"])
+  } catch (error) {
+    failure = error as typeof failure
+  }
+  assert.equal(failure?.code, 1)
+  assert.match(failure?.stderr ?? "", /PRIVATE_DE/)
+  const frame = JSON.parse(failure?.stdout?.trim() ?? "")
+  assert.deepEqual(frame.errors, ["Claude launcher failed before starting. Check the server logs."])
+  assert.doesNotMatch(failure?.stdout ?? "", /PRIVATE_DE|API_KEY/)
 })
 
 test("one-shot stream-json refusal emits an error result immediately without waiting on stdin", async t => {

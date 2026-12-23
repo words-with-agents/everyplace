@@ -175,9 +175,11 @@ export function claudeEnvironment(home, env, registration = undefined, headless 
   return { ...clean, CLAUDE_CONFIG_DIR: home }
 }
 
+class LauncherError extends Error {}
+
 /** @returns {never} */
 export function runClaude(home, args, env, registration = undefined) {
-  if (!process.execve) throw new Error("Use Node.js 24 on Linux or macOS")
+  if (!process.execve) throw new LauncherError("Use Node.js 24 on Linux or macOS")
   return process.execve("/usr/bin/env", ["env", "claude", ...args], claudeEnvironment(home, env, registration))
 }
 
@@ -207,15 +209,15 @@ async function route(dir, selection, timeoutMs = 5000) {
   } catch (error) {
     if (signal.aborted) {
       const action = selection.event ? "record a Claude event" : "select a Claude account"
-      throw new Error(`Timed out after ${timeoutMs / 1000}s waiting for Teleproxy to ${action}`)
+      throw new LauncherError(`Timed out after ${timeoutMs / 1000}s waiting for Teleproxy to ${action}`)
     }
     if (error.code === "ENOENT" || error.code === "ECONNREFUSED")
-      throw new Error(`Teleproxy control socket unavailable (${error.code}). Start the native Teleproxy service for automatic Claude rotation`)
-    throw new Error(`Teleproxy control socket failed (${error.code})`)
+      throw new LauncherError(`Teleproxy control socket unavailable (${error.code}). Start the native Teleproxy service for automatic Claude rotation`)
+    throw new LauncherError(`Teleproxy control socket failed (${error.code})`)
   }
-  if (response.statusCode !== 200) throw new Error(`Teleproxy refused Claude rotation (HTTP ${response.statusCode}). Check that the launcher and the native Teleproxy service run the same version, and that this Claude account is still registered`)
+  if (response.statusCode !== 200) throw new LauncherError(`Teleproxy refused Claude rotation (HTTP ${response.statusCode}). Check that the launcher and the native Teleproxy service run the same version, and that this Claude account is still registered`)
   const result = parseFrame(body)
-  if (!result) throw new Error("Invalid Teleproxy response for Claude rotation")
+  if (!result) throw new LauncherError("Invalid Teleproxy response for Claude rotation")
   return result
 }
 
@@ -661,6 +663,22 @@ function writeStdout(line) {
   })
 }
 
+const zeroUsage = {
+  input_tokens: 0,
+  output_tokens: 0,
+  cache_creation_input_tokens: 0,
+  cache_read_input_tokens: 0,
+  cache_creation: {
+    ephemeral_1h_input_tokens: 0,
+    ephemeral_5m_input_tokens: 0,
+  },
+  server_tool_use: {
+    web_search_requests: 0,
+    web_fetch_requests: 0,
+  },
+  service_tier: "standard",
+}
+
 async function waitForSdkPrompt(timeoutMs = 5_000) {
   if (process.stdin.readableEnded || process.stdin.destroyed) return undefined
   const input = createInterface({ input: process.stdin })
@@ -677,16 +695,33 @@ async function waitForSdkPrompt(timeoutMs = 5_000) {
       clearTimeout(timer)
       timer = setTimeout(stop, timeoutMs)
       const kind = frame.request?.subtype
-      const response = kind === "initialize"
-        ? { commands: [], output_style: "default", available_output_styles: ["default"], hook_on_failure_supported: true }
+      const reply = kind === "initialize"
+        ? {
+            subtype: "success",
+            request_id: frame.request_id,
+            response: {
+              commands: [],
+              agents: [],
+              output_style: "default",
+              available_output_styles: ["default"],
+              models: [],
+              account: {},
+              hook_on_failure_supported: true,
+            },
+          }
         : kind === "mcp_set_servers"
-          ? { added: [], removed: [], errors: {} }
-          : {}
+          ? {
+              subtype: "success",
+              request_id: frame.request_id,
+              response: { added: [], removed: [], errors: {} },
+            }
+          : {
+              subtype: "error",
+              request_id: frame.request_id,
+              error: `Unsupported control request: ${typeof kind === "string" && kind ? kind : "unknown"}`,
+            }
       if (!process.stdout.destroyed) {
-        process.stdout.write(JSON.stringify({
-          type: "control_response",
-          response: { subtype: "success", request_id: frame.request_id, response },
-        }) + "\n")
+        process.stdout.write(JSON.stringify({ type: "control_response", response: reply }) + "\n")
       }
     } else if (frame?.type === "user") {
       if (typeof frame.uuid === "string") userMessageUuid = frame.uuid
@@ -710,6 +745,9 @@ async function reportStreamError(args, error) {
   if (error?.resultEmitted) return
   const { format, stream, id } = parseStreamFlags(args)
   if (format !== "stream-json") return
+  const message = error instanceof LauncherError && error.message
+    ? error.message
+    : "Claude launcher failed before starting. Check the server logs."
   const ignorePipe = err => {
     if (err.code !== "EPIPE") throw err
   }
@@ -725,10 +763,10 @@ async function reportStreamError(args, error) {
       num_turns: 0,
       stop_reason: null,
       total_cost_usd: 0,
-      usage: {},
+      usage: zeroUsage,
       modelUsage: {},
       permission_denials: [],
-      errors: [error?.message ?? "No available Claude account"],
+      errors: [message],
       ...(userMessageUuid ? { user_message_uuid: userMessageUuid } : {}),
       session_id: id && !id.startsWith("-") ? id : "",
       uuid: randomUUID(),
@@ -744,7 +782,7 @@ export async function runPoolClaude(dir, args, env) {
   if (pinned) {
     const home = join(dir, "claude", pinned)
     if (!existsSync(join(home, "launch.mjs")))
-      throw new Error(`This computer is set to Claude account ${pinned}, which isn't signed in here. Run everyplace accounts use claude auto, or sign ${pinned} in again.`)
+      throw new LauncherError(`This computer is set to Claude account ${pinned}, which isn't signed in here. Run everyplace accounts use claude auto, or sign ${pinned} in again.`)
     return runClaude(home, args, env)
   }
   const { flags, value, option, resume, index, id, format, stream } = parseStreamFlags(args)
@@ -755,7 +793,7 @@ export async function runPoolClaude(dir, args, env) {
     && !flags.includes("--fork-session") && !option("--resume-session-at") && !option("--max-budget-usd")
   const headless = Boolean(format || flags.includes("-p") || flags.includes("--print"))
   if (flags.some(a => a === "--from-pr" || a.startsWith("--from-pr=")) || (args[0] === "auth" && args[1] !== "status") || args[0] === "setup-token")
-    throw new Error("Choose a named Claude account for this command")
+    throw new LauncherError("Choose a named Claude account for this command")
   const terminal = handoff && process.stdin.isTTY && process.stdout.isTTY && (args.length === 0
     || (continuing && args.length === 1) || (resume === 0 && args.length === (flags[0].includes("=") ? 1 : 2)))
   const modelIndex = flags.findIndex(a => a === "--model" || a.startsWith("--model="))
@@ -781,16 +819,16 @@ export async function runPoolClaude(dir, args, env) {
       // The owner may still have usable quota inside the interactive reserve.
       result = await route(dir, { ...selection, canHandoff: false }, 20_000)
       if (result.error === "session_limited")
-        throw new Error(`Resuming on another Claude account requires Claude Code 2.1.${minimumHandoffPatch} or newer`)
+        throw new LauncherError(`Resuming on another Claude account requires Claude Code 2.1.${minimumHandoffPatch} or newer`)
     } else result = await route(dir, { ...selection, handoff: Boolean(next.transcript) })
   }
   let sdk, fallbackModel, launched = false
   try {
     for (;;) {
       const { name, error, registration, transcript } = result
-      if (error === "unknown_session") throw new Error("No signed-in Claude account owns this session")
-      if (error === "session_limited") throw new Error(result.message ?? "This session's Claude account has no available quota. Resume after the reset.")
-      if (!name || !/^[a-z0-9][a-z0-9_-]{0,47}$/.test(name)) throw new Error(result.message ?? "No available Claude account")
+      if (error === "unknown_session") throw new LauncherError("No signed-in Claude account owns this session")
+      if (error === "session_limited") throw new LauncherError(result.message ?? "This session's Claude account has no available quota. Resume after the reset.")
+      if (!name || !/^[a-z0-9][a-z0-9_-]{0,47}$/.test(name)) throw new LauncherError(result.message ?? "No available Claude account")
       const home = join(dir, "claude", name)
       let launch = registration ? installHooks(home, args, flags) : args
       if (result.fallbackModel) {
@@ -831,7 +869,7 @@ export async function runPoolClaude(dir, args, env) {
       if (typeof outcome === "number") return outcome
       result = await route(dir, outcome)
       if (!result.error && (!result.transcript || (!result.fallbackModel && result.registration === registration)))
-        throw new Error(`Claude handoff unavailable: ${result.transcript ? "no other Claude account can take this session" : "Teleproxy found no transcript to move to another Claude account"}`)
+        throw new LauncherError(`Claude handoff unavailable: ${result.transcript ? "no other Claude account can take this session" : "Teleproxy found no transcript to move to another Claude account"}`)
       env = { ...env, CLAUDE_CODE_RESUME_INTERRUPTED_TURN: "1", CLAUDE_CODE_RESUME_REASON: "quota_handoff",
         MCP_CONNECTION_NONBLOCKING: env.MCP_CONNECTION_NONBLOCKING ?? "0" }
     }
