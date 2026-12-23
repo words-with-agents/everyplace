@@ -442,6 +442,7 @@ const liveOf = new WeakMap()
 const READ_PROBES = {
   "calendarmcp.googleapis.com": { tool: "list_events", args: { calendarId: "primary", pageSize: 1 } },
   "gmailmcp.googleapis.com": { tool: "search_threads", args: { query: "newer_than:1d", pageSize: 1 } },
+  "searchconsole.googleapis.com": { tool: "sites_list", args: {} },
 }
 
 function describe(name, server, live, url) {
