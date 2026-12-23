@@ -3,7 +3,7 @@ import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { readNew, walk } from "./read.mjs"
 import { claudeMessages, codexMessages } from "@loadsheet/harnesses/messages"
-import { sessionSteps, t3Steps } from "@loadsheet/harnesses/workflows"
+import { hostSteps, sessionSteps } from "@loadsheet/harnesses/workflows"
 import { t3Database } from "@everyplace/t3-threads"
 
 export const SEARCH_TOOL_LIMIT = 20
@@ -192,7 +192,7 @@ function readThread(thread, items, messages, record) {
   }
   for (const row of items.iterate(thread.thread_id)) {
     const payload = JSON.parse(row.payload_json)
-    const steps = t3Steps(payload, row.status)
+    const steps = hostSteps(payload, row.status)
     if (!steps.length) continue
     attempted.add(row.run_id)
     const name = payload.toolName
@@ -270,7 +270,7 @@ function readPrompts(id, items, messages, record) {
     if (!row.run_id) continue
     const steps = byRun.get(row.run_id) ?? []
     if (steps.length >= SEARCH_TOOL_LIMIT) continue
-    steps.push(...t3Steps(JSON.parse(row.payload_json), row.status).slice(0, SEARCH_TOOL_LIMIT - steps.length))
+    steps.push(...hostSteps(JSON.parse(row.payload_json), row.status).slice(0, SEARCH_TOOL_LIMIT - steps.length))
     byRun.set(row.run_id, steps)
   }
   for (const row of messages.iterate(id)) {
