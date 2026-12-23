@@ -993,7 +993,7 @@ test("an upstream error stops the script and neither errors nor metadata leak", 
   assert.ok(replies.every(r => r.result.isError))
   assert.deepEqual(calls(), ["hello", "fail", "down", "exit", "fail"])
   assert.match(text[0]!, /^Read 2 \(my-docs\.get-page\) returned an error\. Nothing after it ran\. The tool's own message is withheld\./)
-  assert.match(text[1]!, /^Read 1 \(my-docs\.get-page\) was refused by Codex.* sign-in/)
+  assert.equal(text[1], "Read 1 (my-docs.get-page) was refused by Codex. Nothing after it ran. Retry once. If it repeats, check that server's connection and sign-in in the selected Codex home.")
   assert.match(text[2]!, /^Read 1 \(my-docs\.get-page\) lost the Codex app-server\. Nothing after it ran\. Retry once\./)
   assert.match(text[3]!, /^Read 1 \(my-docs\.get-page\) returned an error\. Nothing after it ran\. The tool's own message is withheld\./)
 })
@@ -1857,8 +1857,8 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
   assert.equal(first.isError, undefined)
   assert.equal(invalid.content[0].text, "The write was refused because its input is invalid: Invalid arguments for save: decisionKey: Invalid format, received [text]. "
     + "A server answers this before it runs the tool. Fix the input with the tool's schema from search, then retry.")
-  assert.equal(unsent.content[0].text, "Listing the connections was refused by Codex, for example when the connector is offline or signed out. "
-    + "Check that server's sign-in in the selected Codex home, then retry. The change was not sent.")
+  assert.equal(unsent.content[0].text, "Listing the connections was refused by Codex. Retry once. "
+    + "If it repeats, check that server's connection and sign-in in the selected Codex home. The change was not sent.")
   assert.match(read.content[0].text, /^Read 1 \(docs\.get\) was refused because its input is invalid: Invalid arguments for get: .* Nothing after it ran\. Fix the input/)
   assert.doesNotMatch(text, /ana@|Could not confirm/)
   // The write that was not sent never reached the tool.
