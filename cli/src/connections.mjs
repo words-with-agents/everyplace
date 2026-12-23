@@ -7,6 +7,7 @@ import { createInterface } from "node:readline"
 import { setTimeout as delay } from "node:timers/promises"
 import { promisify } from "node:util"
 import { parse as parseToml } from "smol-toml"
+import { locations } from "./agent-files.mjs"
 import { liveFault, missingStep, setupCommand, UNANSWERED } from "./connection-state.mjs"
 import { containsSecret } from "./redaction.mjs"
 import { LANDINGFOLIO_MCP } from "./gateway-data.mjs"
@@ -268,7 +269,7 @@ export function createCodexMcpSession(env, cwd, {
   docsAliases, overrides = [], idleMs = DEFAULT_IDLE_MS, timeoutMs = REQUEST_TIMEOUT_MS, startupWaitMs = STARTUP_WAIT_MS,
   connectionWaitMs = CONNECTION_WAIT_MS,
 } = {}) {
-  const home = env?.CODEX_HOME || join(env?.HOME || homedir(), ".codex")
+  const home = locations("codex", env?.HOME || homedir(), env ?? {}, cwd).home
   let current = null
   let idleTimer = null
   let closed = false

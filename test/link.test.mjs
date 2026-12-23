@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
 import { once } from "node:events"
-import { appendFileSync, chmodSync, copyFileSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
+import { appendFileSync, chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
@@ -158,6 +158,30 @@ test("an empty Claude home sees its first session without reading the process pr
   assert.equal((await explicit.claude.files()).length, 1)
   renameSync(external, join(where.home, ".claude"))
   assert.equal((await claude.files()).length, 1)
+})
+
+test("sessionSources resolves CLAUDE_CONFIG_DIR and relative CODEX_HOME through whohosts/paths", async t => {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-link-paths-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const { env, where, claudeLine } = fixtures(root)
+  const customClaude = join(where.home, "custom-claude")
+  renameSync(join(where.data, "accounts", "claude", "work"), customClaude)
+  // Keep a second pool account present so claudeProjects does not take its empty-list fallback.
+  const poolProject = join(where.data, "accounts", "claude", "other", "projects", "p")
+  const poolFile = join(poolProject, "0199abcd-0000-4000-8000-000000000099.jsonl")
+  mkdirSync(poolProject, { recursive: true })
+  writeFileSync(poolFile, claudeLine("u1", null, 0, "user", "Pool prompt"))
+
+  const customCodex = join(where.home, "nested", "codex-profile")
+  mkdirSync(customCodex, { recursive: true })
+  renameSync(join(where.home, ".codex", "sessions"), join(customCodex, "sessions"))
+
+  const sources = sessionSources({ ...env, CLAUDE_CONFIG_DIR: "~/custom-claude", CODEX_HOME: "nested/codex-profile" }, where)
+  const claudeFiles = (await sources.claude.files()).map(file => file.path)
+  assert.ok(claudeFiles.some(path => path.includes("custom-claude")), `expected ~/custom-claude session, got ${claudeFiles.join(", ")}`)
+  assert.ok(claudeFiles.some(path => path.includes("0199abcd-0000-4000-8000-000000000099.jsonl")))
+  const codexFiles = (await sources.codex.files()).map(file => file.path)
+  assert.ok(codexFiles.some(path => path.includes("nested/codex-profile")), `expected relative CODEX_HOME session, got ${codexFiles.join(", ")}`)
 })
 
 test("a T3 thread names the session its latest run uses, and none once it is deleted", async (t) => {

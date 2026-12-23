@@ -6,13 +6,14 @@ import { isDeepStrictEqual, parseArgs } from "node:util"
 import { isRecord } from "./files.mjs"
 import { parse as parseToml } from "smol-toml"
 import { listedRequests, requestsFile } from "./access-requests.mjs"
+import { locations } from "./agent-files.mjs"
 import { checkSeparate, checkWriteGrant, editGrants, gatewayGrants as readGrants, grantRows, grantsFile, isToolPath } from "./gateway-grants.mjs"
 
 const USAGE = "Run everyplace connections add <name> [--as <key>] [--client-id <id> [--client-secret-file <file>] | --client-from <key>], login <key> [--access metadata|read] [--write <tool>]... [--scopes <a,b>], grant|revoke <key> (<tool>... | --reads), grant <key>.<tool> --write --match ('<json>' | any) [--destructive], revoke <key>.<tool> --write, grants [import -- <gateway flags>], or requests [--clear]."
 // Wider than the keys `add` makes, so a name registered by hand can still be signed in, granted and revoked.
 const SERVER = /^[A-Za-z0-9_][A-Za-z0-9_-]*$/
 
-export const codexHome = env => env.CODEX_HOME || join(env.HOME || homedir(), ".codex")
+export const codexHome = (env, cwd = process.cwd()) => locations("codex", env.HOME || homedir(), env, cwd).home
 
 /** `mcp_servers` from the Codex home's config.toml, or none when it has no file. */
 export function codexServers(home) {
