@@ -302,7 +302,7 @@ In **Scripts**, save a plain JSON file named `agent-settings.json`. Give each co
 
 Run `everyplace sync` and then `everyplace settings enable laptop` on that computer. Future syncs apply changes to those keys only. You can edit the script through ViteHub MCP with `everyplace.item` and `everyplace.save`. Settings stay off on other pairings. Provider, proxy and retention settings can be checked but cannot be changed through the script.
 
-Use `everyplace settings check` to compare, `everyplace settings apply` to retry and `everyplace settings disable` to stop following the settings profile. A local edit stops the update. Adding or removing an agent or setting key requires enrolling again with matching local preferences. Everyplace saves a private copy of each file it changes under `private/settings-backups` in its data directory.
+Use `everyplace settings check` to compare, `everyplace settings apply` to retry and `everyplace settings disable` to stop following the settings profile. A local edit stops the update. Adding or removing an agent or setting key requires enrolling again with matching local preferences. Each Claude account folder that `everyplace accounts` launches from gets the same Claude preferences in its own `settings.json`. There, a value you changed by hand is kept. Everyplace saves a private copy of each file it changes under `private/settings-backups` in its data directory.
 
 ## Protect local skill files
 
