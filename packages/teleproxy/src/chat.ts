@@ -30,39 +30,49 @@ const messageKeys = new Set(["role", "content", "tool_calls", "tool_call_id"])
 const modelPattern = /^([\w.-]+)(?:\((low|medium|high|xhigh)\))?$/
 const terminalEventNames = new Set(["response.completed", "response.incomplete", "response.failed", "error"])
 
+// A name from the request is repeated only when it is a short plain word, so the answer never carries content.
+const named = (value: unknown) => typeof value === "string" && /^[\w.-]{1,40}$/.test(value) ? `"${value}"` : "an unnamed value"
+
+/** The Responses request for a Chat Completions request, or a string that says what Teleproxy does not support in it. */
 export function chatRequest(chat: Chat, alias?: string) {
-  if (!Array.isArray(chat?.messages) || !chat.messages.length || typeof chat.model !== "string"
-    || (chat.stream !== undefined && typeof chat.stream !== "boolean")
-    || (chat.tools && (!Array.isArray(chat.tools) || chat.tools.some(t => t?.type !== "function" || !t.function?.name)))) return
-  for (const k in chat) if (!fields.has(k)) return
+  if (!Array.isArray(chat?.messages) || !chat.messages.length) return '"messages" must be a list with at least one message'
+  if (typeof chat.model !== "string") return '"model" must be a string'
+  if (chat.stream !== undefined && typeof chat.stream !== "boolean") return '"stream" must be true or false'
+  if (chat.tools && (!Array.isArray(chat.tools) || chat.tools.some(t => t?.type !== "function" || !t.function?.name)))
+    return '"tools" must be a list of function tools with a name'
+  for (const k in chat) if (!fields.has(k)) return `the option ${named(k)} is not supported`
   const match = modelPattern.exec(chat.model)
   const model = match?.[1] === "pullfrog" ? alias : match?.[1]
-  if (!model || (chat.max_tokens != null && chat.max_completion_tokens != null)) return
+  if (!model) return match ? "the pullfrog alias needs TELEPROXY_PULLFROG_MODEL" : "Teleproxy cannot resolve the model"
+  if (chat.max_tokens != null && chat.max_completion_tokens != null) return 'send "max_tokens" or "max_completion_tokens", not both'
   const input: ResponsesInputItem[] = []
-  for (const m of chat.messages) {
-    if (!m || !roles.has(m.role)) return
-    for (const k in m) if (!messageKeys.has(k)) return
+  for (const [index, m] of chat.messages.entries()) {
+    const message = `message ${index + 1}`
+    if (!m || !roles.has(m.role)) return `${message} has a role that is not supported`
+    for (const k in m) if (!messageKeys.has(k)) return `${message} has the field ${named(k)}, which is not supported`
     let content = m.content
     if (Array.isArray(content)) {
-      if (content.some(part => part?.type !== "text" || typeof part.text !== "string")) return
+      const other = content.find(part => part?.type !== "text" || typeof part.text !== "string")
+      if (other !== undefined) return `${message} has content of type ${named(other?.type)}, and only text is accepted`
       content = content.map(part => part.text).join("")
     }
     if (m.role === "tool") {
-      if (typeof content !== "string" || !m.tool_call_id || m.tool_calls) return
+      if (typeof content !== "string" || !m.tool_call_id || m.tool_calls) return `${message} is a tool result, which needs text content and a "tool_call_id" and no "tool_calls"`
       input.push({ type: "function_call_output", call_id: m.tool_call_id, output: content })
       continue
     }
     if (typeof content === "string") input.push({ role: m.role, content })
-    else if (content != null || !m.tool_calls?.length) return
+    else if (content != null || !m.tool_calls?.length) return `${message} needs text content or tool calls`
     if (!m.tool_calls) continue
-    if (m.role !== "assistant" || !Array.isArray(m.tool_calls)) return
+    if (m.role !== "assistant" || !Array.isArray(m.tool_calls)) return `${message} has "tool_calls", which only an assistant message can carry as a list`
     for (const call of m.tool_calls) {
-      if (call?.type !== "function" || !call.id || !call.function?.name || typeof call.function.arguments !== "string") return
+      if (call?.type !== "function" || !call.id || !call.function?.name || typeof call.function.arguments !== "string")
+        return `${message} has a tool call that is not a function call with an id, a name and string arguments`
       input.push({ type: "function_call", call_id: call.id, name: call.function.name, arguments: call.function.arguments })
     }
   }
   const choice = chat.tool_choice
-  if (typeof choice === "object" && (choice?.type !== "function" || !choice.function?.name)) return
+  if (typeof choice === "object" && (choice?.type !== "function" || !choice.function?.name)) return '"tool_choice" must be a word or name one function'
   const effort = match?.[1] === "pullfrog" && match[2] ? match[2] : chat.reasoning_effort ?? match?.[2]
   return {
     model, stream: true, store: false, instructions: "", input,

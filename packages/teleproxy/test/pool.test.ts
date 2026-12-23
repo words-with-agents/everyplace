@@ -500,6 +500,24 @@ test("text chat compatibility maps a configured alias, effort, limit and the fin
   assert.equal(calls, 1)
 })
 
+test("a refused chat request names what was refused and never repeats content", async () => {
+  const refused = async (body: object, alias?: string) => {
+    const res = parseRequestBody(Buffer.from(JSON.stringify({ model: "demo", messages: [{ role: "user", content: "ok" }], ...body })), true, alias)
+    assert.ok(res instanceof Response)
+    assert.equal(res.status, 400)
+    return (await res.json()).error.message
+  }
+  const image = [{ role: "user", content: [{ type: "text", text: "private words" }, { type: "image_url", image_url: { url: "data:private" } }] }]
+  assert.equal(await refused({ messages: image }),
+    'Unsupported chat request: message 1 has content of type "image_url", and only text is accepted. Chat Completions accepts only text messages, function tools and tool results.')
+  assert.match(await refused({ logprobs: true }), /: the option "logprobs" is not supported\. /)
+  assert.match(await refused({ "private words": 1 }), /: the option an unnamed value is not supported\. /)
+  assert.match(await refused({ model: "pullfrog" }), /: the pullfrog alias needs TELEPROXY_PULLFROG_MODEL\. /)
+  assert.match(await refused({ model: "not a model" }), /: Teleproxy cannot resolve the model\. /)
+  assert.match(await refused({ messages: [{ role: "user", content: "ok" }, { role: "user", content: "ok", name: "ana" }] }), /: message 2 has the field "name", which is not supported\. /)
+  assert.ok(!(parseRequestBody(Buffer.from(JSON.stringify({ model: "pullfrog", messages: image.map(m => ({ ...m, content: "ok" })) })), true, "demo") instanceof Response))
+})
+
 test("native pool chat ignores unsupported sampling options", async t => {
   const pool = new Pool(fixture(t), {}, async (url, opts) => {
     assert.ok(String(url).endsWith("/responses"))
