@@ -10,6 +10,8 @@ import { apply } from "../cli/src/apply.mjs"
 // @ts-expect-error plain JavaScript package
 import { main, paths, syncOnce } from "../cli/src/main.mjs"
 // @ts-expect-error plain JavaScript package
+import { syncSettings } from "../cli/src/settings.mjs"
+// @ts-expect-error plain JavaScript package
 import { attachmentDigest } from "../cli/src/sidecars.mjs"
 import { executorImport, importSource } from "../app/utils/executor-import.ts"
 import { deviceSync, getWorkspace, initializeWorkspaces, machineFromToken, removeMachine, requestDoctor, saveItem, setSkillTarget } from "../server/utils/everyplace.ts"
@@ -570,8 +572,38 @@ test("Claude account folders get the synced preferences and keep the ones change
   assert.deepEqual(JSON.parse(readFileSync(account("two"), "utf8")), { theme: "auto", promptCacheTtl: "1h" })
 
   // A session the launcher started points CLAUDE_CONFIG_DIR at its account folder. The enrolled file stays the same one.
-  env.CLAUDE_CONFIG_DIR = dirname(account("one"))
-  assert.equal(await run("check"), 0)
+  const config = JSON.parse(readFileSync(where.config, "utf8"))
+  const agentEnv = { CLAUDE_CONFIG_DIR: dirname(account("one")) }
+  assert.equal(syncSettings({ ...where, agentEnv }, config, "check"), "synced")
+})
+
+test("Claude login cache defaults follow enrollment once and later manual overrides survive", t => {
+  const { home } = temp(t)
+  const where = paths({ EVERYPLACE_TEST_HOME: home })
+  const config = { server: "https://example.com", workspaceId: "ws_one", machineId: "mc_one", token: "pair" }
+  const enrolled = join(home, ".claude/settings.json")
+  const account = join(where.data, "accounts/claude/one/settings.json")
+  const claude = { promptCacheTtl: "5m", subagentPromptCacheTtl: "5m" }
+  const login = {
+    forceLoginMethod: "claudeai", autoContinueAtUsageLimit: true,
+    statusLine: { type: "command", command: `'${join(dirname(account), "launch.mjs")}' --teleproxy-status-line` },
+    promptCacheTtl: "1h", subagentPromptCacheTtl: "1h",
+  }
+  mkdirSync(dirname(enrolled), { recursive: true })
+  mkdirSync(dirname(account), { recursive: true })
+  writeFileSync(enrolled, JSON.stringify(claude))
+  writeFileSync(account, JSON.stringify(login))
+  apply({ items: [item("script", "agent-settings.json", JSON.stringify({ laptop: { claude } }))], store: where.store, home })
+  assert.equal(syncSettings(where, config, "sync", "laptop"), "synced")
+  assert.deepEqual(JSON.parse(readFileSync(account, "utf8")), { ...login, ...claude })
+  writeFileSync(account, JSON.stringify(login))
+  const later = join(where.data, "accounts/claude/two/settings.json")
+  mkdirSync(dirname(later))
+  writeFileSync(later, JSON.stringify({ ...login, promptCacheTtl: "5m" }))
+  assert.equal(syncSettings(where, config, "check"), "pending")
+  assert.equal(syncSettings(where, config), "synced")
+  assert.deepEqual(JSON.parse(readFileSync(account, "utf8")), login)
+  assert.deepEqual(JSON.parse(readFileSync(later, "utf8")), { ...login, ...claude })
 })
 
 test("only enrolled preferences follow the paired workspace and local edits win", async t => {

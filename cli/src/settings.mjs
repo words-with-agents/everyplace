@@ -144,10 +144,15 @@ function fill(target, previous, desired, allowed) {
 
 // A session the account launcher starts reads the settings.json in its account folder, not the enrolled one.
 // It gets the values an agent may change. One changed by hand in that folder is kept.
-function planAccount(file, previous, desired) {
+function planAccount(file, previous, desired, firstSync) {
   const before = readFileSync(file, "utf8")
   const current = readSettings(before)
   const next = structuredClone(current)
+  // Login seeds both TTLs. Only use that baseline on first contact with a launcher account.
+  if (firstSync && current.forceLoginMethod === "claudeai" && current.autoContinueAtUsageLimit === true
+    && current.statusLine?.type === "command" && typeof current.statusLine.command === "string"
+    && current.statusLine.command.endsWith(" --teleproxy-status-line"))
+    previous = { ...previous, promptCacheTtl: "1h", subagentPromptCacheTtl: "1h" }
   fill(next, previous, desired, editable.claude)
   if (isRecord(desired.env) && Object.keys(desired.env).some(key => Object.hasOwn(editable.env, key))) {
     check(next.env === undefined || isRecord(next.env))
@@ -204,6 +209,9 @@ export function syncSettings({ data, store, home, agentEnv }, config, mode = "sy
         : plan(file, agent, previous[agent], desired[agent], Boolean(profile), policy)
       if (edit) edits.push(edit)
     }
+    // The local receipt retains one hash per present account file until removal or disable.
+    const accountFiles = []
+    const known = new Set(saved?.accountFiles)
     if (mode !== "enforce" && desired.claude) {
       const entries = lstatSync(accounts, { throwIfNoEntry: false })?.isDirectory() ? readdirSync(accounts, { withFileTypes: true }) : []
       for (const entry of entries) {
@@ -214,7 +222,9 @@ export function syncSettings({ data, store, home, agentEnv }, config, mode = "sy
           check(release)
           releases.push(release)
         }
-        const edit = planAccount(file, previous.claude, desired.claude)
+        const id = hash(file)
+        accountFiles.push(id)
+        const edit = planAccount(file, previous.claude, desired.claude, !known.has(id))
         if (edit) edits.push(edit)
       }
     }
@@ -224,8 +234,9 @@ export function syncSettings({ data, store, home, agentEnv }, config, mode = "sy
       writeFile(join(data, "private", "settings-backups", agent + "-" + hash(before)), before)
       check(lstatSync(file).isFile() && replaceIfUnchanged(places, file, before, after, 0o600))
     }
-    if (mode !== "enforce" && (profile || !isDeepStrictEqual(previous, desired)))
-      writeFile(receipt, JSON.stringify({ pairing, key, paths, values: desired }))
+    accountFiles.sort()
+    if (mode !== "enforce" && (profile || !isDeepStrictEqual(previous, desired) || !isDeepStrictEqual(saved.accountFiles ?? [], accountFiles)))
+      writeFile(receipt, JSON.stringify({ pairing, key, paths, values: desired, accountFiles }))
     return "synced"
   } catch {
     return "conflict"
