@@ -1760,7 +1760,32 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
   const output = new PassThrough()
   let text = ""
   output.on("data", chunk => text += chunk)
-  await serveGateway({ env: { PATH: home }, home, allowed: [...fast, "slow"].map(page), connectionWaitMs: 150, input, output })
+  // No clock decides this test. The wait for a connection is held, and it ends only once every other answer of that
+  // round has reached the gateway and Codex has the question for "slow".
+  const wait = 1000
+  const held = new Map<object, () => void>()
+  const timers = { set: globalThis.setTimeout, clear: globalThis.clearTimeout }
+  let ended = 0
+  const watch = setInterval(() => {
+    if (held.size !== 1 || !existsSync(join(home, "asked"))) return
+    if (readFileSync(join(home, "asked"), "utf8").split("\n").filter(name => name === "slow").length <= ended) return
+    ended++
+    const [[timer, end]] = held
+    held.delete(timer)
+    end()
+  }, 5)
+  t.after(() => {
+    clearInterval(watch)
+    Object.assign(globalThis, { setTimeout: timers.set, clearTimeout: timers.clear })
+  })
+  globalThis.setTimeout = ((run: () => void, ms?: number, ...rest: unknown[]) => {
+    if (!(ms! > wait - 100 && ms! <= wait)) return timers.set(run, ms, ...rest)
+    const timer = { unref() {} }
+    held.set(timer, run)
+    return timer
+  }) as typeof setTimeout
+  globalThis.clearTimeout = (timer => { if (!held.delete(timer as object)) timers.clear(timer) }) as typeof clearTimeout
+  await serveGateway({ env: { PATH: home }, home, allowed: [...fast, "slow"].map(page), connectionWaitMs: wait, input, output })
   const [search, again, read, both] = text.trim().split("\n").map(line => JSON.parse(line))
   for (const reply of [search, again]) {
     assert.deepEqual(value(reply.result).map((entry: { path: string }) => entry.path), fast.map(page))
