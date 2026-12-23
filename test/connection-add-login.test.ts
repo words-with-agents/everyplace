@@ -6,6 +6,8 @@ import { PassThrough } from "node:stream"
 import { test } from "node:test"
 // @ts-expect-error plain JavaScript package
 import { readLine } from "../cli/src/connection-setup.mjs"
+// @ts-expect-error plain JavaScript package
+import { presetScopes } from "../cli/src/connection-presets.mjs"
 // @ts-expect-error plain JavaScript helper
 import * as harness from "./connection-setup-helper.mjs"
 const { CALENDAR_URL, CLIENT_ID, CLIENT_SECRET, authServer, sandbox } = harness as any
@@ -37,6 +39,23 @@ test("add --client-from refuses a host anyone can publish on, and a plain HTTP a
     assert.match(result.stderr, /same service/)
     assert.equal(readFileSync(box.config, "utf8"), before)
   }
+})
+
+test("add --client-from reuses a Google client for Search Console, which signs in with its read scope", { timeout: 30_000 }, async t => {
+  // Google hosts this server on the API's own host, without the mcp in gmailmcp or calendarmcp.
+  const url = "https://searchconsole.googleapis.com/mcp"
+  const box = sandbox(t)
+  box.connections([{ name: "search_console", url }])
+  box.register("google_calendar", CALENDAR_URL)
+  const result = await box.cli(["connections", "add", "search_console", "--client-from", "google_calendar"])
+  assert.equal(result.code, 0, result.stderr)
+  const { search_console: added, google_calendar: source } = box.readToml().mcp_servers
+  assert.equal(added.url, url)
+  assert.equal(added.oauth.client_id, source.oauth.client_id)
+  assert.equal(added.oauth.client_secret, source.oauth.client_secret)
+  const readOnly = ["https://www.googleapis.com/auth/webmasters.readonly"]
+  assert.deepEqual(presetScopes(url), readOnly)
+  assert.deepEqual(presetScopes(url, "metadata"), readOnly)
 })
 
 test("login refuses an empty scope list instead of asking for the default scopes", { timeout: 30_000 }, async t => {
