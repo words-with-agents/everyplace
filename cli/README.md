@@ -3,12 +3,12 @@
 Manage skills from the [Everyplace](https://everyplace.dev) CLI. Requires Node.js 22.20 or later.
 
 ```sh
-npm install everyplace@^0.2.0
+npm install everyplace@^0.3.0
 npx everyplace org --help
 npx everyplace skills --help
 ```
 
-Use 0.1.1 or later for organization imports. Before the npm release, install the archive produced by `pnpm cli:pack` instead: `npm install /path/to/everyplace/.data/everyplace-0.2.0.tgz`.
+Use 0.1.1 or later for organization imports. Before the npm release, install the archive produced by `pnpm cli:pack` instead: `npm install /path/to/everyplace/.data/everyplace-0.3.0.tgz`.
 
 In the organization, choose **CLI** to create a token. Preview a directory of skill folders locally, then repeat with `--yes` and an organization management token in `EVERYPLACE_ORG_TOKEN` to publish.
 
