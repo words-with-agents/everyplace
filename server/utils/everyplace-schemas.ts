@@ -1,4 +1,4 @@
-import type { Row as WorkflowRow } from "@loadsheet/harnesses/workflows"
+import type { Row } from "@loadsheet/harnesses/workflows"
 import { distinctLimitationRows, type LimitationRow, validLimitationRow } from "../../cli/src/usage/limitations.mjs"
 import { label as usageLabel } from "../../cli/src/usage/label.mjs"
 import { distinctWorkflowRows, maxWorkflowRows, validWorkflowRow } from "../../cli/src/usage/workflow-rows.mjs"
@@ -314,6 +314,9 @@ const revision = {
 function validDays({ day, emptyDays }: { day: string, emptyDays?: string[] }, rows: unknown[]) {
   return !emptyDays || (!rows.length && new Set([day, ...emptyDays]).size === emptyDays.length + 1)
 }
+
+// Everyplace reads T3 Code's own database and names that source "t3". loadsheet 0.5 calls it "host".
+export type WorkflowRow = Omit<Row, "source"> & { source: Exclude<Row["source"], "host"> | "t3" }
 
 export const WorkflowBody = v.pipe(
   v.strictObject({

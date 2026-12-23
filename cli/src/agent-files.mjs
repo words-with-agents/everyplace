@@ -1,14 +1,14 @@
-// Each agent's global instruction file and its memory, at the paths @loadsheet/harnesses/locations
+// Each agent's global instruction file and its memory, at the paths whohosts/paths
 // names. The profile’s instructions go into a marked block of the instruction file; the user's own
 // text around it is never touched. Memory is only read. Nothing here fails a sync: an agent whose
 // file can't be written, or that the user took back, is reported and left alone.
 import { existsSync, lstatSync, readdirSync, readFileSync, rmSync } from "node:fs"
 import { join, relative } from "node:path"
-import { agentLocations } from "@loadsheet/harnesses/locations"
+import { agentLocations } from "whohosts/paths"
 import { fileStamp, hash, manifestFile, realNow, stampOf, writeFile } from "./files.mjs"
 import { containsSecret } from "./redaction.mjs"
 
-/** Everyplace's agent ids (app/utils/agents.ts) and the loadsheet id of each. */
+/** Everyplace's agent ids (app/utils/agents.ts) and the whohosts id of each. */
 export const AGENTS = { codex: "codex", claude: "claude-code", gemini: "gemini-cli", antigravity: "antigravity-cli" }
 
 const BEGIN = "<!-- everyplace:begin (edit in Everyplace; text outside this block is yours)"

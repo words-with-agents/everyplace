@@ -8,10 +8,10 @@ minimumReleaseAgeExclude:
   - fleethosts@0.4.0
   - fleetlink@0.0.1
   - is-mcp-ok@0.3.1 || 0.3.2
-  - '@loadsheet/core@0.4.2'
-  - '@loadsheet/harnesses@0.4.2'
-  - '@loadsheet/kit@0.4.2'
-  - '@loadsheet/schema@0.4.2'
+  - '@loadsheet/core@0.5.0'
+  - '@loadsheet/harnesses@0.5.0'
+  - '@loadsheet/kit@0.5.0'
+  - '@loadsheet/schema@0.5.0'
   - "vite-hub@0.15.0"
   - "@vite-hub/agent@0.15.0"
   - "@vite-hub/auth@0.15.0"
