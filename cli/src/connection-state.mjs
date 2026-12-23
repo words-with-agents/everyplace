@@ -5,6 +5,8 @@
 import { containsSecret } from "./redaction.mjs"
 
 export const KEY = /^[a-z0-9_][a-z0-9_-]*$/
+// The status the Codex session gives a connection that did not report within its wait. Codex never sends it.
+export const UNANSWERED = "unanswered"
 
 const DESCRIPTIONS = {
   registration: "Saved connection. Not registered on this computer.",
@@ -25,6 +27,7 @@ export function liveFault(server) {
   if (!server || server.runtimeStatus === "disabled") return "disabled"
   if (server.authStatus === "notLoggedIn" || server.runtimeStatus === "authenticationRequired") return "sign-in"
   if (server.runtimeStatus === "starting") return "starting"
+  if (server.runtimeStatus === UNANSWERED) return "slow"
   if (server.runtimeStatus !== "connected") return "failed"
   // Codex also fills toolsError when startup fails, so this only means a tools error once connected.
   if (server.toolsError) return "tools"
@@ -35,7 +38,7 @@ export function liveFault(server) {
  * - `key`: its registered name, undefined when it is not registered.
  * - `live`: its row in Codex's status list, when known. Otherwise `authStatus` from `codex mcp list` decides sign-in.
  * - `granted`: whether a gateway may use it. Undefined skips the grant step.
- * A server the owner disabled, or one still starting, needs no command from here.
+ * A server the owner disabled, or one still starting or slow to answer, needs no command from here.
  */
 export function missingStep({ key, live, authStatus, enabled = true, granted }) {
   if (key === undefined) return "registration"
@@ -43,7 +46,7 @@ export function missingStep({ key, live, authStatus, enabled = true, granted }) 
   if (!enabled || fault === "disabled") return
   if (live ? fault === "sign-in" : authStatus === "notLoggedIn") return "sign-in"
   if (granted === false) return "grant"
-  if (fault && fault !== "starting") return "connection"
+  if (fault && fault !== "starting" && fault !== "slow") return "connection"
 }
 
 /** The command that does `missing` for `key`, or undefined when the key cannot be named safely. */

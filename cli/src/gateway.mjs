@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs"
 import { isAbsolute, join, resolve } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { isRecord } from "./files.mjs"
-import { configuredMcpServers, createCodexMcpSession, fileStamp, isExecutorUrl, REQUEST_TIMEOUT_MS } from "./connections.mjs"
+import { configuredMcpServers, CONNECTION_WAIT_MS, createCodexMcpSession, fileStamp, isExecutorUrl, REQUEST_TIMEOUT_MS } from "./connections.mjs"
 import { codexHome, codexServers } from "./connection-commands.mjs"
 import { liveFault, setupStep } from "./connection-state.mjs"
 import { recordRequest, requestsFile } from "./access-requests.mjs"
@@ -263,6 +263,7 @@ const FAULTS = {
   disabled: { why: "is not enabled in the selected Codex home", next: "Enable it there, then retry." },
   "sign-in": { why: "is not signed in", next: "Sign in to that server in the selected Codex home, then retry." },
   starting: { why: "was still starting when the startup wait ended", next: "Retry once." },
+  slow: { why: `did not answer within ${CONNECTION_WAIT_MS / 1000} s`, next: "Retry once. If it repeats, check that server's connection in the selected Codex home." },
   failed: { why: "did not start", next: "Check that the server starts in the selected Codex home, then retry." },
   tools: { why: "answered an error when asked for its tools", next: "Retry once. If it repeats, check that server's connection in the selected Codex home." },
 }
@@ -458,7 +459,7 @@ function savedConnections(store) {
 const usage = "Run gateway --codex-home <absolute Codex home> --allow <server.tool> or --prompt <server.tool> for direct tools only."
 const grantsUnusable = failure("The gateway grants file cannot be used, so this gateway serves nothing. Fix it with everyplace connections grants. No calls were made.")
 
-export async function serveGateway({ env, cua, workflows, operations, prepare, data, store, home, netlifyTeam, allowed: allowFlags = [], writesFrom, grantsFrom, promptGrants: promptFlags = [], accessRequests = false, manifest, skillFiles = false, input, output }) {
+export async function serveGateway({ env, cua, workflows, operations, prepare, data, store, home, netlifyTeam, allowed: allowFlags = [], writesFrom, grantsFrom, promptGrants: promptFlags = [], accessRequests = false, manifest, skillFiles = false, connectionWaitMs, input, output }) {
   if (grantsFrom !== undefined && !isAbsolute(grantsFrom)) throw new Error("--grants-from requires an absolute path.")
   if (accessRequests && grantsFrom === undefined) throw new Error("--access-requests needs --grants-from <file>, so a grant can reach this gateway.")
   const flagWrites = writeGrants(writesFrom)
@@ -522,7 +523,7 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
     promptAliases = new Set(promptListPaths.map(path => path.slice(0, path.indexOf("."))))
     docsAliases = allowed.some(path => /\.(get-page|list-pages)$/.test(path)) ? allowedAliases : undefined
     if (session) retired.push(session.close())
-    session = createCodexMcpSession(profile, home, { docsAliases })
+    session = createCodexMcpSession(profile, home, { docsAliases, connectionWaitMs })
   }
   useGrants()
   // `connections grant` and `revoke` replace the file, so a changed stamp applies them before the next request.
@@ -793,7 +794,9 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
           }
           if (!calls) {
             const entries = searchEntries(available)
-            if (entries.length === allowedSet.size) searchIndex = index(entries, servers)
+            const faults = connectorFaults(servers, allowedAliases)
+            // A granted tool its server does not offer stays missing, so only a connection that did not load keeps the list from being reused.
+            if (!faults.size) searchIndex = index(entries, servers)
             if (prepared) {
               try {
                 if (!saveSearch(available, publicSearch, entries)) prepared = undefined
@@ -801,7 +804,7 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
                 process.stderr.write("Could not refresh the local gateway search index. Run gateway prepare again.\n")
               }
             }
-            return search(entries, args.query, steps, connectorFaults(servers, allowedAliases), await setupEntries(servers))
+            return search(entries, args.query, steps, faults, await setupEntries(servers))
           }
           if (writing) steps.push(planned(available.get(args.path)))
           if (!calls.every(call => available.has(call.path))) {
