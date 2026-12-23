@@ -397,7 +397,9 @@ export function codexFailure(error, subject, stopped = false) {
       return `${subject} was refused because its input is invalid${reason ? `: ${reason}` : ""}. A server answers this before it runs the tool.${after} Fix the input with the tool's schema from search, then retry.`
     }
     case "CODEX_RPC":
-      return `${subject} was refused by Codex, for example when the connector is offline or signed out.${after} Check that server's sign-in in the selected Codex home, then retry.`
+      // Codex gives the same error for a connector that failed once and for one that needs attention, and a write never
+      // gets this text after it was sent, so one retry comes first.
+      return `${subject} was refused by Codex.${after} Retry once. If it repeats, check that server's connection and sign-in in the selected Codex home.`
     case "ENOENT":
       return `${subject} could not start codex: it is not on PATH or the Codex home is missing.${after} Install Codex or fix the gateway's PATH and --codex-home.`
     default:
