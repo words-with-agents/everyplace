@@ -108,13 +108,13 @@ const scene = computed<Scene>(() => {
 const command = "claude mcp add --transport http everyplace https://everyplace.dev/mcp"
 const { copy, copied } = useClipboard({ legacy: true })
 
-const title = "Everyplace: teach AI once for work and home"
+const title = "Everyplace: set up AI once for work and home"
 const description = "Keep your AI skills in one library for Claude, ChatGPT, Claude Code and Codex. Save instructions for a task once and use them at work and home."
 useHead({
   title,
   meta: [
     { name: "description", content: description },
-    { property: "og:title", content: "Teach AI once for work and home" },
+    { property: "og:title", content: "Set up AI once for work and home" },
     { property: "og:description", content: description },
     { property: "og:image", content: "https://everyplace.dev/table/share.jpg" },
     { property: "og:image:width", content: "1200" },
@@ -151,7 +151,7 @@ useHead({
     <section id="top" data-section="hero" class="hero" :class="{ on: active === 'hero' }">
       <div class="pin">
         <div class="words">
-          <h1>Teach AI once <br>for work and home</h1>
+          <h1>Set up AI once <br>for work and home</h1>
           <p>
             Save how you want a task done, like meeting notes, and use it in
             <span class="with"><img src="/table/claude.svg" alt="">Claude</span> or <span class="with"><img class="mono" src="/table/chatgpt.svg" alt="">ChatGPT</span>. Everyplace keeps each set of instructions as a skill.
@@ -301,7 +301,7 @@ useHead({
   --paper: #fcf7ea; --paper-ink: #23302b; --paper-line: #b9c9cf; --mark: #f6cf9b;
   --display: "Familjen Grotesk", "Geist Variable", system-ui, sans-serif;
   /* The picture is 16:9 and stands on the floor of the screen. `--text` is the room kept for words above the lamp. */
-  --drop: 0px; --text: 385px;
+  --drop: 0px; --text: 397px;
   --wide: max(100vw, min(300vw, 142svh, (100svh - var(--text)) / .3375)); --tall: calc(var(--wide) * .5625);
   --top: calc(100lvh + var(--drop) - var(--tall));
   position: relative; overflow-x: clip; color: var(--ink); background: var(--wall);
@@ -365,6 +365,7 @@ section.close { height: 225svh; }
 .on { z-index: 2 !important; }
 .on :is(a, button, .paper) { pointer-events: auto; }
 .words { position: relative; z-index: 1; display: flex; flex-direction: column; align-items: center; padding: 80px 20px 0; text-align: center; }
+.hero .words { padding-top: max(92px, 12svh); }
 .words > p { max-width: 38em; margin-top: 14px; color: var(--soft); text-wrap: pretty; }
 :is(.hero, .close) .words > p { text-wrap: balance; }
 .words > small { max-width: 24em; margin-top: 10px; text-wrap: balance; color: var(--soft); }
@@ -471,6 +472,7 @@ footer p { color: var(--soft); }
   header { padding: 0 32px; }
   .away header .button { display: flex; }
   .words { padding-top: max(80px, 15svh - 24px); }
+  .hero .words { padding-top: max(100px, 15svh); }
   .words > p { font-size: 18px; }
   .words > small { max-width: none; }
   .note { left: 57%; width: max(230px, 18%); padding: 1.1em 1.3em 1.2em; font-size: clamp(14px, 1.12vw, 20px); }
@@ -480,7 +482,7 @@ footer p { color: var(--soft); }
   .flowing header::before { height: 84px; background: linear-gradient(var(--wall) 75%, transparent); opacity: 1; }
 }
 @media (min-width: 960px) {
-  .landing { --text: 372px; --drop: max(var(--tall) * .07, min(var(--tall) * .18, var(--text) - 100lvh + var(--tall) * .6)); }
+  .landing { --text: 392px; --drop: max(var(--tall) * .07, min(var(--tall) * .2, var(--text) - 100lvh + var(--tall) * .6)); }
   .repeat .tabletop { grid-template-columns: repeat(3, 1fr); align-items: end; gap: 22px; width: min(84vw, 1500px); }
   .repeat li { padding: 1.4vw 1.6vw 1.8vw; }
   .repeat li:nth-child(1) { rotate: -1.2deg; }
@@ -500,7 +502,7 @@ footer p { color: var(--soft); }
   header nav a:not(.button, .sign-in) { display: block; }
 }
 @media (min-width: 960px) and (min-aspect-ratio: 14/10) {
-  h1 { font-size: min(5.7vw, 10.6svh, 116px); }
+  h1 { font-size: min(5.4vw, 9.4svh, 108px); }
   h1 br { display: none; }
   h2 { font-size: min(4vw, 72px); }
 }

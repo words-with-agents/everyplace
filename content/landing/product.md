@@ -9,7 +9,7 @@ Everyplace is a library for your AI skills, instructions and app connections, so
 
 ## Positioning
 
-**Teach AI once for work and home.**
+**Set up AI once for work and home.**
 
 Someone who uses Claude at the office and ChatGPT at home explains the same preferences in every new chat. They save each one in Everyplace as a skill, keep work and personal skills apart, and use them in either app. They choose which profiles each app can see.
 
