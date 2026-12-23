@@ -25,7 +25,7 @@ export const editable: Record<SettingsAgent | "env", Record<string, Check>> = {
   claude: {
     theme: choice("dark", "light", "dark-daltonized", "light-daltonized"), awaySummaryEnabled: bool,
     autoCompactWindow: limit, promptCacheTtl: choice("5m", "1h"), subagentPromptCacheTtl: choice("5m", "1h"),
-    disableBundledSkills: bool,
+    disableBundledSkills: bool, syncClaudeAiSkills: bool,
   },
   env: { ANTHROPIC_SMALL_FAST_MODEL: model, CLAUDE_CODE_SUBAGENT_MODEL: model },
 }
