@@ -1,6 +1,6 @@
 import { actionsAccess } from "./actions-access.mjs"
 import { cloudflareAccess } from "./cloudflare-access.mjs"
-import { readFileSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 import { isAbsolute, join, resolve } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { isRecord } from "./files.mjs"
@@ -513,7 +513,11 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
   const localServers = local.map(item => item.server)
   const localPaths = new Set(localServers.flatMap(server => Object.keys(server.tools).map(name => server.name + "." + name)))
   const remotePaths = paths => paths.filter(path => !localPaths.has(path))
+  // Codex opens its databases before it answers, and on a busy disk that alone can outlast a request.
+  // The gateway keeps nothing in them, so they go to the user's in-memory folder. Codex starts the gateway without XDG_RUNTIME_DIR.
+  const runtime = env.XDG_RUNTIME_DIR || (process.platform === "linux" ? "/run/user/" + process.getuid() : undefined)
   const profile = { ...childEnv, CODEX_HOME: home, EVERYPLACE_GATEWAY: "1" }
+  if (runtime && existsSync(runtime)) profile.CODEX_SQLITE_HOME = join(runtime, "everyplace", "codex")
   let writes, allowed, promptGrants, allowedSet, watchAllowed, watchAllowedSet, promptGrantSet, readable
   let promptListPaths, allowedAliases, promptAliases, docsAliases, session
   const retired = []
