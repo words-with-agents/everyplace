@@ -6,6 +6,7 @@ import { editJsonText, isRecord, linkOnPath, lockFile, readText, readToml, repla
 import { parseDocument } from "yaml"
 import { locations } from "./agent-files.mjs"
 import { hash, manifestFile, pairingKey, regularFile, writeFile } from "./files.mjs"
+import { claudePool } from "./setup.mjs"
 import { AGENT_SETTINGS, editable, pinned } from "./shared.mjs"
 
 const places = standardPlaces("everyplace")
@@ -186,7 +187,8 @@ export function syncSettings({ data, store, home, agentEnv }, config, mode = "sy
     const agents = ["codex", "claude"].filter(agent => Object.hasOwn(desired, agent))
     check(agents.length > 0 && agents.length === Object.keys(desired).length)
     // Inside a session of the account launcher, CLAUDE_CONFIG_DIR names that account's folder, never the enrolled one.
-    const accounts = join(agentEnv.TELEPROXY_POOL_DIR || join(data, "accounts"), "claude")
+    // The account folders belong to the computer, not to one profile's data folder.
+    const accounts = join(claudePool(home, agentEnv), "claude")
     const launched = agentEnv.CLAUDE_CONFIG_DIR && inside(accounts, agentEnv.CLAUDE_CONFIG_DIR)
     const paths = Object.fromEntries(agents.map(agent => {
       const at = locations(agent, home, launched ? { ...agentEnv, CLAUDE_CONFIG_DIR: undefined } : agentEnv)

@@ -577,6 +577,26 @@ test("Claude account folders get the synced preferences and keep the ones change
   assert.equal(syncSettings({ ...where, agentEnv }, config, "check"), "synced")
 })
 
+test("a profile with its own data folder still syncs the computer's Claude account folders", t => {
+  const { home } = temp(t)
+  const where = paths({ EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: join(home, ".local/share/everyplace/profiles/Personal/data") })
+  const config = { server: "https://example.com", workspaceId: "ws_one", machineId: "mc_one", token: "pair" }
+  const enrolled = join(home, ".claude/settings.json")
+  const account = join(home, ".local/share/everyplace/accounts/claude/one/settings.json")
+  for (const file of [enrolled, account]) {
+    mkdirSync(dirname(file), { recursive: true })
+    writeFileSync(file, '{"theme":"dark"}')
+  }
+  const publish = (theme: string) => apply({ items: [item("script", "agent-settings.json", JSON.stringify({ laptop: { claude: { theme } } }))], store: where.store, home })
+  publish("dark")
+  assert.equal(syncSettings(where, config, "sync", "laptop"), "synced")
+  publish("light")
+  assert.equal(syncSettings(where, config), "synced")
+  assert.deepEqual(JSON.parse(readFileSync(account, "utf8")), { theme: "light" })
+  // Inside a session of that account the enrolled file is still the one in the home folder.
+  assert.equal(syncSettings({ ...where, agentEnv: { CLAUDE_CONFIG_DIR: dirname(account) } }, config, "check"), "synced")
+})
+
 test("Claude login cache defaults follow enrollment once and later manual overrides survive", t => {
   const { home } = temp(t)
   const where = paths({ EVERYPLACE_TEST_HOME: home })
