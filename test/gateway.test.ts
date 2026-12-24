@@ -42,6 +42,7 @@ const assert = require("node:assert/strict")
 assert.deepEqual(process.argv.slice(2), ["app-server", "--stdio"])
 assert.equal(process.env.CODEX_HOME, ${JSON.stringify(home)})
 assert.equal(process.cwd(), require("node:fs").realpathSync(process.env.CODEX_HOME))
+require("node:fs").writeFileSync("databases", process.env.CODEX_SQLITE_HOME ?? "")
 const tool = {name:"get-page",inputSchema:process.env.SCHEMA_BYTES ? {type:"object",description:"x".repeat(+process.env.SCHEMA_BYTES)} : {type:"object"},annotations:{readOnlyHint:true},description:"Read a document",_meta:"private"}
 const prompt = {...tool,name:"get_watch_prompt",description:"Get the Drop watch prompt",inputSchema:{
   type:"object",properties:Object.fromEntries(["drops","folder","events","from","harness"].map(field=>[field,{type:"string"}]))
@@ -204,6 +205,14 @@ test("write grants pin the endpoint and input and never run as reads or prompts"
   const [changed] = await run([request("write", { path, input })], flags)
   assert.equal(changed.result.isError, true)
   assert.deepEqual(calls(), ["hello", "json-text", "down"])
+})
+
+test("codex keeps its databases in the user's in-memory folder, so a busy disk cannot hold up its start", async t => {
+  const { home, env, run } = fixture(t)
+  Object.assign(env, { XDG_RUNTIME_DIR: home })
+  const [answer] = await run([request("execute", one(read.path, read.input))])
+  assert.equal(answer.result.isError, undefined)
+  assert.equal(readFileSync(join(home, "databases"), "utf8"), join(home, "everyplace", "codex"))
 })
 
 test("write rejection reasons mask quoted data before trimming and replacing links", () => {
