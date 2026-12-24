@@ -128,6 +128,17 @@ test("a stalled selection times out without selecting again", async t => {
   assert.deepEqual(requests, ["POST /claude"])
 })
 
+test("a stalled handoff selection gets the same 20 s as the first one", async t => {
+  const { dir, args, env, listen, requests } = fixture(t)
+  args.splice(0, args.length, "--resume", "original")
+  const deadline = new AbortController()
+  const timeout = t.mock.method(AbortSignal, "timeout", () => deadline.signal)
+  await listen(res => requests.length === 1 ? res.end(JSON.stringify({ error: "session_limited" })) : deadline.abort())
+  await assert.rejects(runPoolClaude(dir, args, env), { message: "Timed out after 20s waiting for Teleproxy to select a Claude account" })
+  assert.deepEqual(timeout.mock.calls.map(call => call.arguments[0]), [20_000, 20_000])
+  assert.deepEqual(requests, ["POST /claude", "POST /claude"])
+})
+
 test("only a missing or refused control socket suggests starting Teleproxy", async t => {
   const { socket, launch } = fixture(t)
   await assert.rejects(launch(), { code: 1, stderr: /^Teleproxy control socket unavailable \(ENOENT\).+Start the native Teleproxy service/ })
