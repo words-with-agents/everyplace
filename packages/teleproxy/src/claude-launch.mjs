@@ -196,7 +196,8 @@ export function pinnedAccount(dir, provider) {
 
 export const hash = (type, id) => createHash("sha256").update(type + "\0" + id).digest("hex")
 
-async function route(dir, selection, timeoutMs = 5000) {
+// A selection may look up the session's transcript on a busy disk, and a turn that loses it fails. Events are hooks and stay short.
+async function route(dir, selection, timeoutMs = selection.event ? 5000 : 20_000) {
   const signal = AbortSignal.timeout(timeoutMs)
   let response, body = ""
   try {
@@ -808,7 +809,7 @@ export async function runPoolClaude(dir, args, env) {
     hints: { ci: Boolean(env.CI || env.GITHUB_ACTIONS), terminal: Boolean(process.stdin.isTTY && process.stdout.isTTY), stream },
   }
   // The service may already have recorded the selection when a reply is slow.
-  let result = await route(dir, { ...selection, canHandoff: selection.resume && handoff }, 20_000)
+  let result = await route(dir, { ...selection, canHandoff: selection.resume && handoff })
   if (result.error === "session_limited" && selection.resume && handoff) {
     const [next, supported] = await Promise.all([
       route(dir, { ...selection, handoff: true, probe: true }),
@@ -817,7 +818,7 @@ export async function runPoolClaude(dir, args, env) {
     if (next.error) result = next
     else if (next.transcript && !supported) {
       // The owner may still have usable quota inside the interactive reserve.
-      result = await route(dir, { ...selection, canHandoff: false }, 20_000)
+      result = await route(dir, { ...selection, canHandoff: false })
       if (result.error === "session_limited")
         throw new LauncherError(`Resuming on another Claude account requires Claude Code 2.1.${minimumHandoffPatch} or newer`)
     } else result = await route(dir, { ...selection, handoff: Boolean(next.transcript) })
