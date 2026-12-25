@@ -22,7 +22,7 @@ import { deviceQuota, readTeleproxy, readTeleproxyWithReader } from "../server/u
 import { actionsAccess } from "../server/utils/teleproxy-actions.ts"
 import { manageReader, teleproxySummaryResponse } from "../server/utils/teleproxy-reader.ts"
 import { HistoryQuery, workspaceHistoryPage } from "../server/utils/history.ts"
-import { claimDeliveries, createWebhook, listWebhooks } from "../server/utils/webhooks.ts"
+import { claimDeliveries, createWebhook, listWebhooks, waitingDeliveries } from "../server/utils/webhooks.ts"
 import { createTask, listTasks } from "../server/utils/tasks.ts"
 import { setAgentAccess } from "../server/utils/agent-library.ts"
 import { agentMcp } from "../server/utils/agent-mcp.ts"
@@ -92,6 +92,24 @@ test("new D1 indexes eliminate full table scans on hot server queries", () => {
       .map(r => r.detail).join(" | ")
     assert.ok(plan.includes(indexName), `Expected ${indexName} in plan: ${plan}`)
     assert.ok(!plan.includes("SCAN "), `Unexpected table SCAN in plan: ${plan}`)
+  }
+})
+
+test("a computer's poll reads only the deliveries that wait, not a webhook's whole history", async () => {
+  const log: [string, (string | number)[]][] = []
+  const db = testDb({ logQuery: (query, params) => log.push([query, params as (string | number)[]]) })
+  const workspace = await createWorkspace(db, "owner", "Personal")
+  const machine = { id: "mc_1", workspaceId: workspace.id, skillsOnly: false }
+  log.length = 0
+  const now = Date.now()
+  await db.select({ waiting: waitingDeliveries(db, machine, now) }).from(user)
+  await createWebhook(db, "owner", { id: workspace.id, name: "Hook", prompt: "x", provider: "claude", model: "claude-sonnet", options: {}, project: "/r", filters: [], maxPerHour: 20, maxAgeSeconds: 3600 })
+  await claimDeliveries(db, machine, { t3: true, claude: true, codex: true }, now)
+  const queries = log.filter(([query]) => /^(select|update)/.test(query) && query.includes('"webhook_deliveries"'))
+  assert.equal(queries.length, 4)
+  for (const [query, params] of queries) {
+    const plan = (sqliteClient(db).prepare(`EXPLAIN QUERY PLAN ${query}`).all(...params) as { detail: string }[]).map(row => row.detail).join("; ")
+    assert.match(plan, /webhook_deliveries USING INDEX webhook_deliveries_pending_idx/, query)
   }
 })
 

@@ -122,7 +122,7 @@ Use `--data <dir>` to select the pairing's data folder (`EVERYPLACE_HOME`), `--h
 
 When switching watchers, keep the same home and pairing data folder, and repeat any `--adopt-links-from <folder>` options. If the service used `--home <dir>`, set `HOME` to that same directory for the foreground command so sync keeps managing links in that home. Set `EVERYPLACE_HOME` to the same data directory the service used.
 
-If you use `npx`, replace `everyplace` in the examples with the full command prefix shown in your profile. Run `everyplace --help` to see which commands your version supports.
+If you use `npx`, replace `everyplace` in the examples with the full command prefix shown in your profile. It includes `--allow-remote=root` because npm 12 refuses to run a package from a URL without it. Some npm 11 versions do not know the option and print a warning you can ignore. Run `everyplace --help` to see which commands your version supports.
 
 The offline archive at `/everyplace.tgz` installs as `everyplace` and matches the server that serves it. The `everyplace` package on npm can be older than the server and unable to pair with it.
 

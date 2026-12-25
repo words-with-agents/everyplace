@@ -55,7 +55,7 @@ export function supportsTailscalePairing(origin: string) {
   return isHostedOrigin(origin)
 }
 
-export const cliPrefix = (origin: string, archive = "everyplace.tgz") => `npx --yes --package=${origin}/${archive} everyplace`
+export const cliPrefix = (origin: string, archive = "everyplace.tgz") => `npx --yes --allow-remote=root --package=${origin}/${archive} everyplace`
 
 const syncFlags = {
   library: "--watch",

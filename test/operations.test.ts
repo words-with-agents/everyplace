@@ -81,8 +81,8 @@ test("prompts never copy user text, pairing codes, draft bodies or connection UR
 })
 
 test("usage commands use the current installation and its versioned CLI", () => {
-  assert.equal(cliPrefix("https://preview.example", "everyplace-cli/abc.tgz"), "npx --yes --package=https://preview.example/everyplace-cli/abc.tgz everyplace")
-  assert.equal(cliPrefix("https://preview.example"), "npx --yes --package=https://preview.example/everyplace.tgz everyplace")
+  assert.equal(cliPrefix("https://preview.example", "everyplace-cli/abc.tgz"), "npx --yes --allow-remote=root --package=https://preview.example/everyplace-cli/abc.tgz everyplace")
+  assert.equal(cliPrefix("https://preview.example"), "npx --yes --allow-remote=root --package=https://preview.example/everyplace.tgz everyplace")
 })
 
 test("dashboard sync commands check the selected workspace and server", () => {
