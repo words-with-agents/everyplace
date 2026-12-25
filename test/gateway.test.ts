@@ -1288,6 +1288,12 @@ test("containsSecret matches every secret pattern and preserves case sensitivity
     for (const [label, sample] of negatives) assert.equal(containsSecret(body(sample)), false, `${label} after ${JSON.stringify(before)}`)
     assert.throws(() => checkWriteGrant({ endpoint: "https://docs.example/mcp", match: { body: `first line${before}${positives[0][1]}` } }), /cannot hold a secret/)
   }
+  // A long run of backslashes costs time in proportion to its length. The limit is loose: the same input used to take over half a minute.
+  const run = "\\".repeat(200_000)
+  const started = performance.now()
+  assert.equal(containsSecret(`${run}x`), false)
+  assert.equal(containsSecret(`${run}n${positives[0][1]}`), true)
+  assert.ok(performance.now() - started < 5000, "a long backslash run is screened in linear time")
   const prose = [
     "Notes\nToken budgets and passwords are covered in the next section.\n\tSecretary: Ana",
     "C:\\repos\\notes\\todo.md and C:\\temp\\broken.txt",
