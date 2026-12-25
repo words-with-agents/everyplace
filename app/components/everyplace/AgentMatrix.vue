@@ -52,6 +52,8 @@ const matrixRows = computed(() => {
     return { row, key, name, overrides: cells }
   })
 })
+// Rows are grids, not table rows, so the browser can skip the layout and style of the ones off screen. The roles keep the table for screen readers.
+const rowGrid = "grid grid-rows-[auto] grid-cols-[minmax(0,1fr)] grid-flow-col auto-cols-(--col)"
 const waiting = computed(() => machine.value && machine.value.revision < props.workspace.revision)
 </script>
 
@@ -73,15 +75,15 @@ const waiting = computed(() => machine.value && machine.value.revision < props.w
   <p v-if="assignments" class="text-xs text-muted">
     {{ machine ? "Changes override the default on this computer only." : "Defaults apply to current and future computers. Individual overrides stay in place." }}
   </p>
-  <table class="w-full table-fixed text-left text-sm">
-    <thead>
-      <tr>
-        <th scope="col" :aria-sort="sort" class="pr-3 pb-2 align-bottom text-xs font-medium text-muted">
+  <table role="table" class="block w-full text-left text-sm md:[--col:7rem]" :class="activity && !assignments ? '[--col:5rem]' : '[--col:4.75rem]'">
+    <thead role="rowgroup" class="block">
+      <tr role="row" :class="rowGrid" class="items-end">
+        <th scope="col" role="columnheader" :aria-sort="sort" class="pr-3 pb-2 align-bottom text-xs font-medium text-muted">
           <slot name="corner">{{ rowLabel }}</slot>
         </th>
         <slot v-if="activity" name="lead-head" />
         <template v-if="assignments">
-          <th v-for="agent in agents" :key="agent.id" scope="col" class="w-19 pb-2 text-center text-xs font-medium text-muted md:w-28">
+          <th v-for="agent in agents" :key="agent.id" scope="col" role="columnheader" class="w-19 pb-2 text-center text-xs font-medium text-muted md:w-28">
             <span class="inline-flex flex-col items-center gap-1" :title="agent.hint">
               <UiIcon :name="agent.icon" class="text-base" />{{ agent.name }}
             </span>
@@ -89,14 +91,14 @@ const waiting = computed(() => machine.value && machine.value.revision < props.w
         </template>
       </tr>
     </thead>
-    <tbody>
-      <tr v-for="entry in matrixRows" :key="entry.key" class="group border-t border-default hover:bg-muted">
-        <th scope="row" class="pr-2 text-left font-normal">
+    <tbody role="rowgroup" class="block">
+      <tr v-for="entry in matrixRows" :key="entry.key" role="row" :class="rowGrid" class="group items-center border-t border-default [contain-intrinsic-size:auto_3.3rem] [content-visibility:auto] hover:bg-muted">
+        <th scope="row" role="rowheader" class="pr-2 text-left font-normal">
           <slot name="row-head" :row="entry.row" />
         </th>
         <slot v-if="activity" name="lead" :row="entry.row" />
         <template v-if="assignments">
-          <td v-for="(agent, agentIndex) in agents" :key="agent.id" class="text-center">
+          <td v-for="(agent, agentIndex) in agents" :key="agent.id" role="cell" class="text-center">
             <span v-if="!entry.row.items.length" class="text-dimmed" aria-hidden="true">—</span>
             <span v-else-if="machine?.skillsOnly && noun === 'connection'" class="text-xs text-muted">Skills only</span>
             <span v-else-if="machine && !targets.supported(machine, entry.row.items)" class="text-xs text-warning">Update CLI</span>

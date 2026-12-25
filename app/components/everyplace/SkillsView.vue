@@ -228,7 +228,7 @@ function deleted() {
         </template>
         <template #lead-head>
           <th
-            v-for="col in columns.slice(1)" :key="col.key" scope="col" class="w-20 px-1 pb-2 md:w-28 text-right align-bottom text-xs font-medium whitespace-nowrap text-muted"
+            v-for="col in columns.slice(1)" :key="col.key" scope="col" role="columnheader" class="w-20 px-1 pb-2 md:w-28 text-right align-bottom text-xs font-medium whitespace-nowrap text-muted"
             :aria-sort="sort === col.key ? (descending ? 'descending' : 'ascending') : undefined"
           >
             <button type="button" class="cursor-pointer hover:text-default" @click="sortBy(col.key)">
@@ -247,11 +247,11 @@ function deleted() {
           </button>
         </template>
         <template #lead="{ row }">
-          <td class="px-1 text-right tabular-nums">
+          <td role="cell" class="px-1 text-right tabular-nums">
             {{ row.calls ?? "—" }}
             <span v-if="row.errors" class="block text-xs text-error">{{ row.errors }} reported {{ row.errors === 1 ? "error" : "errors" }}</span>
           </td>
-          <td class="px-1 text-right tabular-nums">{{ row.tokens }}</td>
+          <td role="cell" class="px-1 text-right tabular-nums">{{ row.tokens }}</td>
         </template>
       </AgentMatrix>
       <p v-if="!rows.length" class="py-4 text-sm text-muted">No matching skills. <button class="underline" @click="filter = 'all'">Show all skills</button></p>
