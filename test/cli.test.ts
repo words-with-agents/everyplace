@@ -329,7 +329,7 @@ test("pair --watch run again on a paired computer starts the watcher again", { t
     while (!existsSync(skill)) await sleep(50, undefined, { signal: t.signal })
   })()])
   assert.equal(readFileSync(skill, "utf8"), "later")
-  assert.deepEqual(log.slice(0, 2), [`Already paired with ${ws!.name}.`, "Keeping it in sync. Leave this running, or press Ctrl+C to stop."])
+  assert.deepEqual(log.slice(0, 2), [`Already paired with ${ws!.name}, so its settings stay as they are. To switch profiles, run everyplace unpair first.`, "Keeping it in sync. Leave this running, or press Ctrl+C to stop."])
 
   const [machine] = (await getWorkspace(db, "u1", ws!.id)).machines
   await removeMachine(db, "u1", ws!.id, machine!.id)

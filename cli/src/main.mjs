@@ -878,7 +878,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
     if (current) {
       // The Manual command run again, such as from the shell history, starts the watcher again and pairs nothing.
       if (!values.watch || current.server !== server) throw new Error(`Already paired. Keep it in sync with: ${cli} sync --watch\nRun ${cli} unpair before switching profiles.`)
-      log(`Already paired with ${current.workspaceName}.`)
+      log(`Already paired with ${current.workspaceName}, so its settings stay as they are. To switch profiles, run ${cli} unpair first.`)
     } else {
       const name = values.name || hostname()
       if (arg) throw new Error("everyplace pair takes no code. Run it, open the page it prints and approve this computer.")
