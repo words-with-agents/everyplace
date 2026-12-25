@@ -289,7 +289,7 @@ Open **Computers → Needs input**, select the question and choose one answer. T
 
 ## Follow agent preferences
 
-In **Scripts**, save a plain JSON file named `agent-settings.json`. Give each computer a settings profile with the settings it should follow for Codex, Claude or both. Omit any agent the computer should not manage. Start with values that already match the computer. Leave credentials, hooks, permissions and trust settings out.
+In **Scripts**, save a plain JSON file named `agent-settings.json`. Give each computer a settings profile with the settings it should follow for Codex, Claude or both. Omit any agent the computer should not manage. Start with values that already match the computer. Leave credentials, permissions and trust settings out.
 
 ```json
 {
@@ -301,6 +301,22 @@ In **Scripts**, save a plain JSON file named `agent-settings.json`. Give each co
 ```
 
 Run `everyplace sync` and then `everyplace settings enable laptop` on that computer. Future syncs apply changes to those keys only. You can edit the script through ViteHub MCP with `everyplace.item` and `everyplace.save`. Settings stay off on other pairings. Provider, proxy and retention settings can be checked but cannot be changed through the script.
+
+To give every enrolled computer the same [Claude Code](https://code.claude.com/docs/en/hooks) or [Codex](https://learn.chatgpt.com/docs/hooks) hooks, add `_shared` beside `"laptop"`. For Claude it can also set `attribution`, the text Claude Code adds to commits and pull requests.
+
+```json
+"_shared": {
+  "claude": {
+    "attribution": { "commit": "", "pr": "" },
+    "hooks": { "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "echo 'Answer in English.'" }] }] }
+  },
+  "codex": {
+    "hooks": { "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "echo 'Answer in English.'" }] }] }
+  }
+}
+```
+
+Hooks run commands on your computer, so a computer only applies the version you enabled there. After any change to `_shared`, read it and run `everyplace settings enable laptop` again on each computer. Until then sync reports a conflict and leaves the agent settings alone. Hooks you added by hand stay. Codex also skips a new or changed hook until you trust it with `/hooks` in the Codex CLI. To remove shared hooks, take them out of `_shared` and enable again. `everyplace settings disable` leaves them in place. Older clients ignore `_shared`.
 
 Use `everyplace settings check` to compare, `everyplace settings apply` to retry and `everyplace settings disable` to stop following the settings profile. A local edit stops the update. Adding or removing an agent or setting key requires enrolling again with matching local preferences. Each Claude account folder that `everyplace accounts` launches from gets the same Claude preferences in its own `settings.json`. There, a value you changed by hand is kept. Everyplace saves a private copy of each file it changes under `private/settings-backups` in its data directory.
 

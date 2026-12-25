@@ -135,6 +135,42 @@ function plan(file, agent, previous, desired, enrolling, policy) {
   if (before !== after) return { file, before, after, agent }
 }
 
+// Codex has no hooks.json until something writes one.
+const ownFile = file => lstatSync(file, { throwIfNoEntry: false })?.isFile() ?? true
+const without = (groups, others) => groups.filter(group => !others.some(other => isDeepStrictEqual(group, other)))
+
+// `_shared` holds what every enrolled computer gets. Its hooks run commands, so a computer applies only the version
+// that was enabled on it.
+function readShared(shared = {}) {
+  check(isRecord(shared) && Object.keys(shared).every(agent => ["codex", "claude"].includes(agent)))
+  for (const [agent, values] of Object.entries(shared)) {
+    check(isRecord(values) && Object.keys(values).every(key => key === "hooks" || agent === "claude" && key === "attribution"))
+    const { attribution = {}, hooks = {} } = values
+    check(isRecord(attribution) && Object.entries(attribution).every(([key, value]) => ["commit", "pr"].includes(key) && typeof value === "string"))
+    check(isRecord(hooks) && Object.values(hooks).every(groups => Array.isArray(groups) && groups.every(group =>
+      isRecord(group) && Array.isArray(group.hooks) && group.hooks.length > 0
+      && group.hooks.every(hook => isRecord(hook) && hook.type === "command" && typeof hook.command === "string" && hook.command))))
+  }
+  return shared
+}
+
+// Hooks that were added on this computer stay. Only the ones Everyplace added before are taken out.
+function planShared(file, agent, previous = {}, desired = {}, before = readText(file)) {
+  check(ownFile(file))
+  const current = readSettings(before ?? "{}")
+  const next = structuredClone(current)
+  if (desired.attribution) next.attribution = { ...next.attribution, ...desired.attribution }
+  const events = new Set([...Object.keys(previous.hooks ?? {}), ...Object.keys(desired.hooks ?? {})])
+  if (events.size) next.hooks ??= {}
+  for (const event of events) {
+    const wanted = desired.hooks?.[event] ?? []
+    const kept = without(next.hooks[event] ?? [], without(previous.hooks?.[event] ?? [], wanted))
+    next.hooks[event] = [...kept, ...without(wanted, kept)]
+    if (!next.hooks[event].length) delete next.hooks[event]
+  }
+  if (!isDeepStrictEqual(current, next)) return { file, before, after: JSON.stringify(next, null, 2) + "\n", agent }
+}
+
 const inside = (dir, path) => !relative(dir, path).startsWith("..")
 
 function fill(target, previous, desired, allowed) {
@@ -196,7 +232,15 @@ export function syncSettings({ data, store, home, agentEnv }, config, mode = "sy
     }))
     const previous = profile ? desired : saved.values
     check(profile || isDeepStrictEqual(paths, saved.paths))
+    const shared = mode === "enforce" ? {} : readShared(profiles._shared)
+    check(profile || mode === "enforce" || isDeepStrictEqual(shared, saved.shared ?? {}))
     const edits = []
+    // The shared part goes on top of the edit already planned for the same file.
+    const share = (file, agent, edit) => {
+      const added = planShared(file, agent, saved?.shared?.[agent], shared[agent], edit?.after)
+      const result = added && edit ? { ...added, before: edit.before } : added ?? edit
+      if (result) edits.push(result)
+    }
     for (const [agent, file] of Object.entries(paths)) {
       const policy = agent === "codex" ? profiles._codexMcp : undefined
       if (mode === "enforce" && policy === undefined) continue
@@ -209,7 +253,19 @@ export function syncSettings({ data, store, home, agentEnv }, config, mode = "sy
       const edit = mode === "enforce"
         ? plan(file, agent, {}, {}, false, policy)
         : plan(file, agent, previous[agent], desired[agent], Boolean(profile), policy)
+      if (agent === "claude") {
+        share(file, agent, edit)
+        continue
+      }
       if (edit) edits.push(edit)
+      if (!shared.codex && !saved?.shared?.codex) continue
+      const hooksFile = join(dirname(file), "hooks.json")
+      if (mode !== "check") {
+        const release = lockFile(hooksFile)
+        check(release)
+        releases.push(release)
+      }
+      share(hooksFile, agent)
     }
     // The local receipt retains one hash per present account file until removal or disable.
     const accountFiles = []
@@ -226,19 +282,20 @@ export function syncSettings({ data, store, home, agentEnv }, config, mode = "sy
         }
         const id = hash(file)
         accountFiles.push(id)
-        const edit = planAccount(file, previous.claude, desired.claude, !known.has(id))
-        if (edit) edits.push(edit)
+        share(file, "claude", planAccount(file, previous.claude, desired.claude, !known.has(id)))
       }
     }
     if (mode === "check") return edits.length ? "pending" : "synced"
     for (const { file, before, after, agent } of edits) {
-      check(!linkOnPath(data, "private/settings-backups"))
-      writeFile(join(data, "private", "settings-backups", agent + "-" + hash(before)), before)
-      check(lstatSync(file).isFile() && replaceIfUnchanged(places, file, before, after, 0o600))
+      if (before !== undefined) {
+        check(!linkOnPath(data, "private/settings-backups"))
+        writeFile(join(data, "private", "settings-backups", agent + "-" + hash(before)), before)
+      }
+      check(ownFile(file) && replaceIfUnchanged(places, file, before, after, 0o600))
     }
     accountFiles.sort()
     if (mode !== "enforce" && (profile || !isDeepStrictEqual(previous, desired) || !isDeepStrictEqual(saved.accountFiles ?? [], accountFiles)))
-      writeFile(receipt, JSON.stringify({ pairing, key, paths, values: desired, accountFiles }))
+      writeFile(receipt, JSON.stringify({ pairing, key, paths, values: desired, shared, accountFiles }))
     return "synced"
   } catch {
     return "conflict"
