@@ -66,14 +66,14 @@ test("MCP lists every tool and still validates rules JSON Schema cannot express"
   const connections = byName.list_connections
   assert.deepEqual(Object.keys(byName).sort(), [
     "create_skill", "get_actions", "get_agent_settings", "get_doctor", "get_my_limitations", "get_skill", "get_skill_proposal_base", "get_tool_friction", "get_usage", "get_workflows", "list_computers", "list_connections",
-    "list_history", "list_workspaces", "propose_skill", "report_limitation", "run_doctor", "search_skills", "set_agent_setting", "set_computer_icon", "set_computer_use", "set_workspace_logo", "update_instruction", "update_skill",
+    "list_history", "list_workspaces", "propose_skill", "report_limitation", "run_doctor", "search_skills", "set_agent_setting", "set_computer_icon", "set_computer_use", "set_history_retention", "set_workspace_logo", "update_instruction", "update_skill",
   ])
   assert.ok(byName.get_usage.inputSchema.properties.day)
   assert.ok(byName.propose_skill.inputSchema.properties.files)
   assert.equal(connections.annotations.readOnlyHint, true)
   for (const name of ["get_actions", "get_doctor", "get_my_limitations", "list_computers", "list_history", "list_connections", "search_skills", "get_skill", "get_skill_proposal_base", "get_usage", "get_workflows", "get_tool_friction"])
     assert.ok(!byName[name].inputSchema.required?.includes("id"))
-  for (const name of ["create_skill", "update_skill", "update_instruction", "set_agent_setting", "get_agent_settings", "propose_skill", "run_doctor", "report_limitation"])
+  for (const name of ["create_skill", "update_skill", "update_instruction", "set_agent_setting", "set_history_retention", "get_agent_settings", "propose_skill", "run_doctor", "report_limitation"])
     assert.ok(byName[name].inputSchema.required.includes("id"))
   const invalidDate = await rpc("tools/call", { name: "get_usage", arguments: { id: "ws_test", day: "2026-02-30" } })
   assert.equal(invalidDate.isError, true)
@@ -259,7 +259,7 @@ test("an agent with publish access edits an instruction and single settings, and
   }
   await setAgentAccess(db, "owner", id, "read")
   const rule = { id, itemId: note.id, version: 1, body: "Batch reads and commands." }
-  assert.doesNotMatch(JSON.stringify((await rpc("tools/list")).tools), /update_instruction|agent_setting/)
+  assert.doesNotMatch(JSON.stringify((await rpc("tools/list")).tools), /update_instruction|agent_setting|set_history_retention/)
   await setAgentAccess(db, "owner", id, "publish")
 
   assert.deepEqual(JSON.parse((await call("update_instruction", rule)).text), { id: note.id, name: "fleet.md", version: 2 })
@@ -296,6 +296,14 @@ test("an agent with publish access edits an instruction and single settings, and
   profiles.laptop.codex.model_auto_compact_token_limit = 120000
   profiles.laptop.claude.env.CLAUDE_CODE_SUBAGENT_MODEL = "claude-opus-5-5"
   assert.equal((await read()).body, JSON.stringify(profiles, null, 2) + "\n")
+  const keep = (days: number, confirm = true) => call("set_history_retention", { id, days, confirm })
+  for (const days of [0, 29, 30.5, 3651]) assert.equal((await keep(days)).isError, true)
+  assert.equal((await keep(365, false)).isError, true)
+  assert.equal(JSON.parse((await keep(365)).text).version, 4)
+  assert.equal(JSON.parse((await keep(365)).text).version, 4)
+  assert.match((await keep(184)).text, /can only increase/)
+  assert.equal(JSON.parse((await keep(730)).text).from, 365)
+  assert.deepEqual(JSON.parse((await read()).body), { ...profiles, _historyDays: 730 })
   await assert.rejects(client(db, "other")("tools/call", { name: "set_agent_setting", arguments: { id, profile: "laptop", agent: "codex", key: "model", value: "x" } }), /Unknown tool/)
 })
 
@@ -415,6 +423,14 @@ test("Doctor checks access on each call and never returns local file content", a
   assert.equal(computers[0].doctor.result.files?.skills.protected, 1)
   assert.equal(findings[2].view, "scripts")
   assert.equal(findings[3].view, "skills")
+  await setAgentAccess(db, "owner", id, "publish")
+  const retry = JSON.parse((await call("run_doctor")).content[0].text)
+  await deviceSync(db, await machine(), {
+    applied: 0, since: 0, setup, doctor: { id: retry.id, changed: 0 },
+    doctorFiles: { settings: "synced", historyDays: 365, skills: null },
+  })
+  const verified = JSON.parse((await call("get_doctor")).content[0].text)
+  assert.equal(verified.computers[0].doctor.result.files.historyDays, 365)
   await setAgentAccess(db, "owner", id, "off")
   assert.equal((await call("get_doctor")).isError, true)
 })

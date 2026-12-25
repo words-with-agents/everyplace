@@ -129,11 +129,12 @@ export function agentLibrary(db: Db, userId: string, client?: string, preloaded?
       const saved = await saveItem(db, userId, id, input, undefined, false, by)
       return { id: saved.id, name: saved.name, version: saved.version }
     },
-    /** Sets one value of one profile in the settings script, when a computer would still apply the profile. */
+    /** Change one preference or the shared history minimum without changing enrollment. */
     async setSetting(id: string, change: SettingChange) {
       const script = await this.settings(id)
       const next = setSetting(script.body, change)
       if ("refused" in next) throw new HTTPError({ status: 400, message: "Nothing changed. " + next.refused })
+      if ("days" in change && next.text === script.body) return { id: script.id, name: script.name, version: script.version, ...change, from: next.from }
       const saved = await this.editText(id, "script", { itemId: script.id, version: script.version, body: next.text })
       return { ...saved, ...change, from: next.from }
     },

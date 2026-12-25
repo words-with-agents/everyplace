@@ -369,13 +369,13 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
   const result = await applySyncRevision(where.data, config, res.revision,
     () => applySyncResponse({ config, where, res, log, adopt, prefetched }))
   if (!result) return -1
-  const { revision, conflict, settings, modelReport, digest, quiet } = result
+  const { revision, conflict, settings, historyDays, modelReport, digest, quiet } = result
   if (quiet) return revision
   if (watchCache && (res.items || res.doctorId)) watchCache.skills = undefined
   const diskPromise = res.doctorId && !res.skillsOnly ? diskCheck(home, env) : undefined
   const doctor = res.doctorId ? { id: res.doctorId, changed: (await import("./apply.mjs")).checkInstallation(store) } : undefined
   const doctorMcp = doctor ? (await import("./migrate.mjs")).doctorMcp(home, env) : undefined
-  const doctorFiles = doctor ? { settings, skills: (await import("./sidecars.mjs")).localSkills(where, config, "check") } : undefined
+  const doctorFiles = doctor ? { settings, historyDays, skills: (await import("./sidecars.mjs")).localSkills(where, config, "check") } : undefined
   const doctorDisk = diskPromise ? await diskPromise : undefined
   const after = res.items ? changedAgentFiles(false) : {}
   const nextSetup = res.items || settings !== "off" ? { ...machineSetup(store, home, env), ...hardware, builds: setup.builds, teleproxyService: setup.teleproxyService } : state.setup
@@ -414,12 +414,13 @@ async function applySyncResponse({ config, where, res, log, adopt, prefetched })
     for (const line of describe(report, store, home)) log(line)
     conflict = report.kept.length > 0 || report.skipped.length > 0 || report.conflicts.length > 0
   }
-  const settings = res.skillsOnly ? "off" : (await import("./settings.mjs")).syncSettings(where, config, res.items ? "sync" : "check")
+  const report = {}
+  const settings = res.skillsOnly ? "off" : (await import("./settings.mjs")).syncSettings(where, config, res.items ? "sync" : "check", undefined, report)
   if (settings === "conflict") {
     log("Agent settings differ. Review agent-settings.json and the enrolled preferences on this computer.")
     if (res.items) conflict = true
   }
-  return { revision: conflict ? -1 : res.revision, conflict, settings, modelReport, digest }
+  return { revision: conflict ? -1 : res.revision, conflict, settings, historyDays: report.historyDays, modelReport, digest }
 }
 
 async function uploadUsage(where, config, usageDays) {
