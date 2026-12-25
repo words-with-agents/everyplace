@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { eq } from "drizzle-orm"
 import type { OperationApp } from "vite-hub/operations"
-import { actionPrompt, cliPrefix, migrationPrompt, pairingCommand, resolvePromptItemId, syncCommand, type PromptContext } from "../app/utils/action-prompt.ts"
+import { actionPrompt, cliPrefix, firstPairingMethod, migrationPrompt, pairingCommand, resolvePromptItemId, syncCommand, type PromptContext } from "../app/utils/action-prompt.ts"
 import { user } from "../server/databases/default/auth.ts"
 import operations, { searchConnectionCatalog } from "../server/operations/everyplace.ts"
 import { operationUser } from "../server/utils/operation-user.ts"
@@ -248,6 +248,12 @@ test("the Manual pairing command also keeps the computer in sync, and an agent's
   assert.equal(pairingCommand(origin, "everyplace-cli/abc.tgz", { watch: true, skillsOnly: true }), `${cliPrefix(origin, "everyplace-cli/abc.tgz")} pair --server ${origin} --watch --skills-only`)
   assert.equal(pairingCommand(origin, undefined, { watch: true, tailscale: true }), `${cliPrefix(origin)} pair --tailscale`)
   assert.match(actionPrompt({ action: "pair", workspace: { id: "ws_demo" } }, origin), /everyplace pair --server https:\/\/everyplace\.dev`/)
+})
+
+test("the Add computer dialog opens on Manual until a paired computer reports Tailscale peers", () => {
+  assert.equal(firstPairingMethod("https://everyplace.dev", false), "local")
+  assert.equal(firstPairingMethod("https://everyplace.dev", true), "tailscale")
+  assert.equal(firstPairingMethod("https://preview.example", true), "local")
 })
 
 test("the pairing prompt preserves skills-only for manual and Tailscale pairing", () => {
