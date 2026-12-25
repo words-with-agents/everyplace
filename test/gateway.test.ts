@@ -1035,6 +1035,9 @@ test("a read the tool refuses with a 4xx says why, without private data", async 
 test("codex failures name the cause class and next step and never echo the error text", () => {
   const failed = (code: string | undefined) => codexFailure(Object.assign(new Error("account a@b.example"), { code }), "Read 2 (docs.get)", true)
   assert.equal(failed("CODEX_TIMEOUT"), "Read 2 (docs.get) timed out after 45 s. Nothing after it ran. Retry once. If it repeats, check that server's connection in the selected Codex home.")
+  const timeout = Object.assign(new Error("timeout"), { code: "CODEX_TIMEOUT" })
+  assert.match(codexFailure(timeout, "Read 1 (docs.get)", true, { ms: 44_000, before: 0 }), /^Read 1 \(docs\.get\) timed out after 45 s\./)
+  assert.match(codexFailure(timeout, "Read 1 (docs.get)", true, { ms: 3000, before: 0 }), /^Read 1 \(docs\.get\) ran out of time, .* Nothing after it ran\. Retry once\.$/)
   assert.match(failed("CODEX_TRANSPORT"), /lost the Codex app-server\. Nothing after it ran\./)
   assert.match(failed("ENOENT"), /not on PATH or the Codex home is missing/)
   assert.match(failed(undefined), /failed for a reason the gateway does not report\./)
@@ -1901,6 +1904,11 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
   rmSync(listed)
   elapsed = 44_800
   const [silent] = await run([write("silent")])
-  assert.match(silent.content[0].text, /tool did not answer within 45 s\. Verify the result before retrying\./)
+  assert.match(silent.content[0].text, /listing the connections used most of the request's 45 s and the tool did not answer in what was left\. Verify the result before retrying\./)
   assert.deepEqual(readFileSync(sent, "utf8").trim().split("\n"), ["save:first", "save:invalid", "get:invalid", "save:silent"])
+  // A read that got only the end of the request is not blamed on its server.
+  rmSync(listed)
+  const [late] = await run([request("execute", { code: 'await call("docs.get", { page: "a" }); return await call("docs.get", { page: "silent" })' })])
+  assert.equal(late.content[0].text, "Read 2 (docs.get) ran out of time, because one request has 45 s for listing the connections and all of its reads, "
+    + "and most of it was used before this read. The 1 read before it finished. Nothing after it ran. Retry with fewer reads in one script.")
 })
