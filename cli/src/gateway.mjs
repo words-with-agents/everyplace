@@ -13,7 +13,7 @@ import { preparedSearch } from "./gateway-search.mjs"
 import { MAX_READS, MAX_SOURCE, runScript } from "./gateway-code.mjs"
 import { serveTools } from "./mcp-stdio.mjs"
 import { containsSecret } from "./redaction.mjs"
-import { rejection, rejectionMessage, safeReason } from "./rejection.mjs"
+import { quotaRefusal, rejection, rejectionMessage, safeReason } from "./rejection.mjs"
 import { computerUseInstructions } from "./computer-use.mjs"
 import { rankEntries, skillsTool } from "./gateway-data.mjs"
 
@@ -420,8 +420,12 @@ export function codexFailure(error, subject, stopped = false, read) {
 }
 
 // A 4xx the tool answers is about the input, so its reason is shown once it is screened. Any other error text stays withheld.
-function toolFailure(subject, stopped, refused) {
+function toolFailure(subject, stopped, refused, limited) {
   const after = stopped ? " Nothing after it ran." : ""
+  if (limited) {
+    const said = limited.reason.replace(/[.\s]+$/, "")
+    return `${subject} was refused because the tool's quota is used up (429)${said ? `: ${said}` : ""}.${after} Wait before retrying. Signing in again does not help.`
+  }
   const reason = refused?.reason.replace(/[.\s]+$/, "")
   if (reason) return `${subject} was rejected by the tool (${refused.status}): ${reason}.${after} Fix the input with the tool's schema from search, then retry.`
   return `${subject} returned an error.${after} The tool's own message is withheld. Check its input, then retry. If it repeats, check that server's sign-in in the selected Codex home.`
@@ -457,7 +461,10 @@ async function dispatch(invoke, target, input, step) {
 // One read as the script may see it: `{ result }`, or `{ reply }` when the script has to stop.
 async function readOne(invoke, target, input, step, subject) {
   const { content, structuredContent, isError } = await dispatch(invoke, target, input, step)
-  if (isError) return { reply: failure(toolFailure(subject, true, rejection({ content, structuredContent, isError }))) }
+  if (isError) {
+    const error = { content, structuredContent, isError }
+    return { reply: failure(toolFailure(subject, true, rejection(error), quotaRefusal(error))) }
+  }
   if (target.watch) return { reply: watchResult(target.server.httpOrigin, content) }
   const read = toolResult(target, input, content, structuredContent)
   if (!read || (!read.screened && resultContainsSecret(read.result))) return { reply: sensitive }

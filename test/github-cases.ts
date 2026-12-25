@@ -108,6 +108,53 @@ test("identity reports whether the signed-in account is the expected one", async
   assert.deepEqual(calls, [["api", "--hostname", "github.com", "--method", "GET", "user"]])
 })
 
+test("a used-up REST quota is named with its reset time instead of a sign-in problem", async () => {
+  const limited = (core: object | null) => async (args: string[]) => {
+    if (args.at(-1) === "rate_limit" && core) return JSON.stringify(core)
+    throw Object.assign(new Error("Command failed"), { stderr: `gh: API rate limit exceeded for user ID 1234567. ${SECRET} (HTTP 403)` })
+  }
+  const identity = async (run: (args: string[]) => Promise<string>) => {
+    const input = new PassThrough()
+    const output = new PassThrough()
+    let text = ""
+    output.on("data", chunk => (text += chunk))
+    const done = serveGithub({ login: "octo", repo: "acme/widgets", input, output, run })
+    input.end(JSON.stringify(call(1, "github_identity")) + "\n")
+    await done
+    assert.ok(!text.includes(SECRET) && !text.includes("1234567"))
+    return JSON.parse(text).result
+  }
+  assert.deepEqual(await identity(limited({ remaining: 0, reset: Date.UTC(2026, 11, 24, 19, 45) / 1000 })), { isError: true, content: [{ type: "text",
+    text: "429: GitHub's REST quota for this account is used up until 19:45 UTC. The sign-in is fine, and GraphQL has its own quota." }] })
+  for (const core of [{ remaining: 12, reset: 1 }, null]) {
+    assert.equal((await identity(limited(core))).content[0].text, "429: GitHub's REST quota for this account is limited for a few minutes. The sign-in is fine, and GraphQL has its own quota.")
+  }
+})
+
+test("a used-up search quota is named with its own reset time, not the one for other reads", async () => {
+  // Other reads still work and reset at 19:45. Search is used up until 19:02, unless its quota cannot be read.
+  const search = (known: boolean) => async (args: string[]) => {
+    const path = args.at(-1)!
+    if (path === "user") return JSON.stringify({ login: "Octo" })
+    if (path === "rate_limit" && args.includes(".resources.core | {remaining, reset}")) return JSON.stringify({ remaining: 0, reset: Date.UTC(2026, 11, 24, 19, 45) / 1000 })
+    if (path === "rate_limit" && known) return JSON.stringify({ remaining: 0, reset: Date.UTC(2026, 11, 24, 19, 2) / 1000 })
+    throw Object.assign(new Error("Command failed"), { stderr: `gh: API rate limit exceeded for user ID 1234567. ${SECRET} (HTTP 403)` })
+  }
+  const said = async (run: (args: string[]) => Promise<string>) => {
+    const input = new PassThrough()
+    const output = new PassThrough()
+    let text = ""
+    output.on("data", chunk => (text += chunk))
+    const done = serveGithub({ login: "octo", repo: "acme/widgets", input, output, run })
+    input.end(JSON.stringify(call(1, "github_search_pulls", { title: "Test change" })) + "\n")
+    await done
+    assert.ok(!text.includes(SECRET) && !text.includes("1234567"))
+    return JSON.parse(text).result.content[0].text
+  }
+  assert.equal(await said(search(true)), "429: GitHub's search quota for this account is used up until 19:02 UTC. The sign-in is fine, and other reads have their own quota.")
+  assert.equal(await said(search(false)), "429: GitHub's search quota for this account is limited for a few minutes. The sign-in is fine, and other reads have their own quota.")
+})
+
 test("repo metadata and last commit come from the pinned repository after an identity check", async () => {
   const { replies, calls, text } = await session([call(1, "github_repo"), call(2, "github_last_commit")])
   assert.deepEqual(payload(replies[0]), { fullName: "acme/widgets", visibility: "private", defaultBranch: "main", description: "Widgets", archived: false, pushedAt: "2026-01-02T03:04:05Z", language: "TypeScript", url: "https://github.com/acme/widgets" })
