@@ -46,7 +46,13 @@ function trackedBatches(db: Db) {
       async value(items: unknown[]) {
         batchSizes.push(items.length)
         const out = []
-        for (const item of items) out.push(await item)
+        for (const item of items) {
+          // D1 returns batch rows keyed by column name, so two columns with one name become one and the rest shift.
+          const sql = (item as { toSQL?(): { sql: string } }).toSQL?.().sql
+          const names = sql ? sqliteClient(db).prepare(sql).columns().map(column => column.name) : []
+          assert.deepEqual(names.filter((name, at) => names.indexOf(name) !== at), [], sql)
+          out.push(await item)
+        }
         return out
       },
     },
@@ -98,7 +104,7 @@ test("device polling routes minimize queries and drop unused blobs", async () =>
   const now = Date.parse("2026-12-15T12:00:00Z")
 
   // machineFromToken omits large blobs like icon, agentFiles, setup, modelReport
-  const machine = await machineFromToken(db, testKeys(db), auth)
+  const machine = await machineFromToken(db, auth)
   assert.equal("icon" in machine, false)
   assert.equal("agentFiles" in machine, false)
   assert.equal("setup" in machine, false)
@@ -106,7 +112,7 @@ test("device polling routes minimize queries and drop unused blobs", async () =>
 
   // deviceSyncFromToken unchanged poll: 1 token+workspace join + 1 UPDATE (no model_rules fetched)
   reset()
-  const syncResult = await deviceSyncFromToken(db, testKeys(db), auth, { applied: 0, since: 0 })
+  const syncResult = await deviceSyncFromToken(db, auth, { applied: 0, since: 0 })
   assert.deepEqual(syncResult, { revision: 0, items: null })
   assert.equal(queries.length, 2)
   assert.equal(queries[0]!.includes("model_rules"), false)
@@ -114,14 +120,14 @@ test("device polling routes minimize queries and drop unused blobs", async () =>
   // Doctor completion folds into the main UPDATE (still 2 queries total) and respects CAS guard
   const firstRun = await requestDoctor(db, "owner", ws.id)
   reset()
-  const completed = await deviceSyncFromToken(db, testKeys(db), auth, { applied: 0, since: 0, doctor: { id: firstRun.id, changed: 2 } })
+  const completed = await deviceSyncFromToken(db, auth, { applied: 0, since: 0, doctor: { id: firstRun.id, changed: 2 } })
   assert.deepEqual(completed, { revision: 0, items: null })
   assert.equal(queries.length, 2)
-  assert.equal((await machineFromToken(db, testKeys(db), auth)).doctor?.result?.changed, 2)
+  assert.equal((await machineFromToken(db, auth)).doctor?.result?.changed, 2)
 
   // teleproxyServer: 1 INNER JOIN query
   reset()
-  assert.deepEqual(await teleproxyServer(db, testKeys(db), auth, "owner"), { machineId })
+  assert.deepEqual(await teleproxyServer(db, auth, "owner"), { machineId })
   assert.equal(queries.length, 1)
 
   // readTeleproxy: 1 LEFT JOIN query
@@ -133,6 +139,15 @@ test("device polling routes minimize queries and drop unused blobs", async () =>
   const report = await readTeleproxy(db, "owner", ws.id, "owner")
   assert.equal(report?.snapshot, "snap-1")
   assert.equal(queries.length, 1)
+})
+
+test("a skill token lists with its own id in a D1 batch", async () => {
+  const { d1Like } = trackedBatches(testDb())
+  await d1Like.insert(user).values({ id: "owner", name: "Owner", email: "owner@example.org", emailVerified: true })
+  const ws = await createWorkspace(d1Like, "owner", "Personal")
+  const { id } = await skillTokenRequest(d1Like, testKeys(d1Like), "owner", ws.id, { action: "token" })
+  const { tokens } = await (await skillLibrary(d1Like, "owner", ws.id)).list()
+  assert.deepEqual(tokens.map(token => [token.id, token.itemId]), [[id, null]])
 })
 
 test("batchQueries dispatches one db.batch call on D1-compatible databases", async () => {
@@ -546,25 +561,24 @@ test("hot routes eliminate redundant D1 round-trips and N+1 history/task loops",
   await setAgentUsageAccess(d1Like, "owner", ws.id, true)
   const primary = await pairComputer(authDb, "owner", ws.id, "Server")
   const laptop = await pairComputer(authDb, "owner", ws.id, "Laptop")
-  const keys = testKeys(authDb)
   const laptopAuth = `Bearer ${laptop.token}`
   const rule = { appliesTo: "sdk" as const, remainingPercent: 5 }
 
   // 1. POST /api/device/sync with claudeFallback: 2 D1 RPCs (down from 3), preserving presence semantics
   resetCounts()
-  const syncNoPrimary = await deviceSyncFromToken(d1Like, keys, laptopAuth, { applied: 0, since: 0, claudeFallback: true })
+  const syncNoPrimary = await deviceSyncFromToken(d1Like, laptopAuth, { applied: 0, since: 0, claudeFallback: true })
   assert.equal("claudeFallback" in syncNoPrimary, false)
   assert.equal(rpcs(), 2)
 
   await setPrimary(d1Like, "owner", ws.id, primary.machineId, null)
   resetCounts()
-  const syncNullRule = await deviceSyncFromToken(d1Like, keys, laptopAuth, { applied: 0, since: 0, claudeFallback: true })
+  const syncNullRule = await deviceSyncFromToken(d1Like, laptopAuth, { applied: 0, since: 0, claudeFallback: true })
   assert.equal(syncNullRule.claudeFallback, null)
   assert.equal(rpcs(), 2)
 
   await claudeFallback(d1Like, "owner", ws.id, "owner", { machineId: primary.machineId, revision: 0, rule, allowDeviceEdits: false })
   resetCounts()
-  const syncWithRule = await deviceSyncFromToken(d1Like, keys, laptopAuth, { applied: 0, since: 0, claudeFallback: true })
+  const syncWithRule = await deviceSyncFromToken(d1Like, laptopAuth, { applied: 0, since: 0, claudeFallback: true })
   assert.deepEqual(syncWithRule.claudeFallback, rule)
   assert.equal(rpcs(), 2)
 
@@ -727,6 +741,6 @@ test("hot routes eliminate redundant D1 round-trips and N+1 history/task loops",
 
   // Also verify restrictToSkills primary omits claudeFallback on sync
   await restrictToSkills(d1Like, primary.machineId)
-  const syncSkillsOnlyPrimary = await deviceSyncFromToken(d1Like, keys, laptopAuth, { applied: 0, since: 0, claudeFallback: true })
+  const syncSkillsOnlyPrimary = await deviceSyncFromToken(d1Like, laptopAuth, { applied: 0, since: 0, claudeFallback: true })
   assert.equal("claudeFallback" in syncSkillsOnlyPrimary, false)
 })

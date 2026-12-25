@@ -3,7 +3,7 @@ import test from "node:test"
 import { safeParse } from "valibot"
 import { createWorkspace, cuaMachines, deviceSync, getWorkspace, machineFromToken, restrictToSkills, updateMachine } from "../server/utils/everyplace.ts"
 import { MachineBody } from "../server/utils/everyplace-schemas.ts"
-import { pairComputer, testDb, testKeys } from "./helpers.ts"
+import { pairComputer, testDb } from "./helpers.ts"
 
 test("computer use is opt-in, scoped to full computers in one profile and revocable", async () => {
   const db = testDb()
@@ -12,7 +12,7 @@ test("computer use is opt-in, scoped to full computers in one profile and revoca
   const studio = await pairComputer(db, "owner", id, "Studio")
   const client = await pairComputer(db, "owner", id, "Server")
   const outside = await pairComputer(db, "owner", other.id, "Office")
-  const device = (token: string) => machineFromToken(db, testKeys(db), "Bearer " + token)
+  const device = (token: string) => machineFromToken(db, "Bearer " + token)
   const poll = async (token: string) => deviceSync(db, await device(token), { applied: 0, since: 0, cua: true })
   const cua = { preference: "preferred", instructions: "Use the remote-browser skill" } as const
   assert.ok(!("cua" in await poll(client.token)))

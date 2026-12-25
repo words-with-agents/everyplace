@@ -13,7 +13,7 @@ import { preparedSearch } from "./gateway-search.mjs"
 import { MAX_READS, MAX_SOURCE, runScript } from "./gateway-code.mjs"
 import { serveTools } from "./mcp-stdio.mjs"
 import { containsSecret } from "./redaction.mjs"
-import { rejection, rejectionMessage, safeReason } from "./rejection.mjs"
+import { quotaRefusal, rejection, rejectionMessage, safeReason } from "./rejection.mjs"
 import { computerUseInstructions } from "./computer-use.mjs"
 import { rankEntries, skillsTool } from "./gateway-data.mjs"
 
@@ -53,7 +53,12 @@ const invalid = { error: { code: -32602, message: "Invalid gateway arguments." }
 const failure = message => ({ result: { isError: true, content: [{ type: "text", text: message }] } })
 const endpointMismatch = failure("Could not verify the expected endpoint for the selected tool. No calls were made.")
 const unconfirmed = failure("Could not confirm the change. Verify the result before retrying.")
-const unanswered = failure(`Could not confirm the change, because the tool did not answer within ${REQUEST_TIMEOUT_MS / 1000} s. Verify the result before retrying.`)
+// One request has a single deadline for starting Codex, listing the connections and every call. A call that had less than
+// half of it to itself was cut off by the request, not by a slow tool.
+const cutShort = ms => ms < REQUEST_TIMEOUT_MS / 2
+const unanswered = ms => failure(cutShort(ms)
+  ? `Could not confirm the change, because listing the connections used most of the request's ${REQUEST_TIMEOUT_MS / 1000} s and the tool did not answer in what was left. Verify the result before retrying.`
+  : `Could not confirm the change, because the tool did not answer within ${REQUEST_TIMEOUT_MS / 1000} s. Verify the result before retrying.`)
 const sensitive = failure("Stopped before returning potentially sensitive data.")
 const DROP_BODY_WITHHELD = "Withheld: this drop's content looks like it holds a secret. The rest of the read is complete."
 const watchAlone = failure("Read the Drop watch prompt in a script of its own. No reads were made.")
@@ -403,10 +408,17 @@ function netlifyLists(scope) {
 const planned = target => ({ server: target?.server.name ?? "unknown", tool: target?.name ?? "unknown", status: "skipped" })
 
 // Name the cause class from Codex's own error codes. Codex and upstream text can hold account details, so it is never echoed.
-export function codexFailure(error, subject, stopped = false) {
+// `read` is how long the failed read of a script ran and how many reads finished before it.
+export function codexFailure(error, subject, stopped = false, read) {
   const after = stopped ? " Nothing after it ran." : ""
   switch (error?.code) {
     case "CODEX_TIMEOUT":
+      // A long script is not a slow server, so the advice is fewer reads and not a connection check.
+      if (read && cutShort(read.ms)) {
+        const done = read.before ? ` The ${read.before} read${read.before === 1 ? "" : "s"} before it finished.` : ""
+        return `${subject} ran out of time, because one request has ${REQUEST_TIMEOUT_MS / 1000} s for listing the connections and all of its reads, and most of it was used before this read.${done} `
+          + `Nothing after it ran. ${read.before ? "Retry with fewer reads in one script." : "Retry once."}`
+      }
       return `${subject} timed out after ${REQUEST_TIMEOUT_MS / 1000} s.${after} Retry once. If it repeats, check that server's connection in the selected Codex home.`
     case "CODEX_TRANSPORT":
       return `${subject} lost the Codex app-server.${after} Retry once. If it repeats, check that codex starts in the selected Codex home.`
@@ -428,8 +440,12 @@ export function codexFailure(error, subject, stopped = false) {
 }
 
 // A 4xx the tool answers is about the input, so its reason is shown once it is screened. Any other error text stays withheld.
-function toolFailure(subject, stopped, refused) {
+function toolFailure(subject, stopped, refused, limited) {
   const after = stopped ? " Nothing after it ran." : ""
+  if (limited) {
+    const said = limited.reason.replace(/[.\s]+$/, "")
+    return `${subject} was refused because the tool's quota is used up (429)${said ? `: ${said}` : ""}.${after} Wait before retrying. Signing in again does not help.`
+  }
   const reason = refused?.reason.replace(/[.\s]+$/, "")
   if (reason) return `${subject} was rejected by the tool (${refused.status}): ${reason}.${after} Fix the input with the tool's schema from search, then retry.`
   return `${subject} returned an error.${after} The tool's own message is withheld. Check its input, then retry. If it repeats, check that server's sign-in in the selected Codex home.`
@@ -465,7 +481,10 @@ async function dispatch(invoke, target, input, step) {
 // One read as the script may see it: `{ result }`, or `{ reply }` when the script has to stop.
 async function readOne(invoke, target, input, step, subject) {
   const { content, structuredContent, isError } = await dispatch(invoke, target, input, step)
-  if (isError) return { reply: failure(toolFailure(subject, true, rejection({ content, structuredContent, isError }))) }
+  if (isError) {
+    const error = { content, structuredContent, isError }
+    return { reply: failure(toolFailure(subject, true, rejection(error), quotaRefusal(error))) }
+  }
   if (target.watch) return { reply: watchResult(target.server.httpOrigin, content) }
   const read = toolResult(target, input, content, structuredContent)
   if (!read || (!read.screened && resultContainsSecret(read.result))) return { reply: sensitive }
@@ -774,8 +793,10 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
       if (name === "list_computers") {
         try {
           return json(await cua())
-        } catch {
-          return failure("Could not read computer preferences. Check the pairing and connection before choosing a computer.")
+        } catch (error) {
+          return failure(error?.unanswered
+            ? "Could not read computer preferences, because Everyplace did not answer twice. This says nothing about the pairing. Retry once."
+            : "Could not read computer preferences. Check the pairing and connection before choosing a computer.")
         }
       }
       const writing = name === "write"
@@ -821,6 +842,7 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
         : { ...waitTarget(aliases), search: true, publicOnly: Boolean(prepared) }
       let subject = name === "execute" ? "Listing the connections" : `The ${name} request`
       let stopped = false
+      let reading
       let dispatching = false
       try {
         const handle = async (servers, invoke, publicSearch) => {
@@ -883,7 +905,8 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
             subject = `Read ${position} (${path})`
             stopped = true
             steps.push(planned(target))
-            return readOne(invoke, target, input, steps.at(-1), subject)
+            reading = { step: steps.at(-1), before: position - 1 }
+            return readOne(invoke, target, input, reading.step, subject)
           })
           if (run.reply) return run.reply
           // A script can join screened pieces into a secret, so its own words are screened again.
@@ -903,9 +926,9 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
           const stage = dispatching ? "The write" : "Listing the connections"
           return failure(`${codexFailure(error, stage)} The change was not sent.`)
         }
-        if (writing && error?.code === "CODEX_TIMEOUT") return unanswered
+        if (writing && error?.code === "CODEX_TIMEOUT") return unanswered(steps[0].durationMs)
         if (writing) return ["CODEX_SCOPE", "CODEX_INVALID"].includes(error?.code) ? failure(codexFailure(error, "The write")) : unconfirmed
-        return failure(codexFailure(error, subject, stopped))
+        return failure(codexFailure(error, subject, stopped, reading && { ms: reading.step.durationMs, before: reading.before }))
       }
     }), {
       prompts, operations: operations?.operations,

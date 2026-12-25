@@ -25,7 +25,7 @@ test("an approved device request becomes one computer token, once", async () => 
   assert.ok("token" in paired && paired.token.startsWith("lo_"))
   assert.equal(paired.workspaceId, id)
   assert.equal(paired.skillsOnly, true)
-  assert.equal((await machineFromToken(db, testKeys(db), `Bearer ${paired.token}`)).workspaceId, id)
+  assert.equal((await machineFromToken(db, `Bearer ${paired.token}`)).workspaceId, id)
   await assert.rejects(claimDevice(db, testKeys(db), "device-secret-1", "Again"), { status: 400 })
   assert.equal((await db.select().from(everyplaceMachines).where(eq(everyplaceMachines.workspaceId, id))).length, 1)
 })

@@ -15,7 +15,7 @@ import { syncSettings } from "../cli/src/settings.mjs"
 import { attachmentDigest } from "../cli/src/sidecars.mjs"
 import { executorImport, importSource } from "../app/utils/executor-import.ts"
 import { deviceSync, getWorkspace, initializeWorkspaces, machineFromToken, removeMachine, requestDoctor, saveItem, setSkillTarget } from "../server/utils/everyplace.ts"
-import { deviceServer, testDb, testKeys, pairingRoutes } from "./helpers.ts"
+import { deviceServer, testDb, pairingRoutes } from "./helpers.ts"
 import "./github-cases.ts"
 
 const item = (kind: string, name: string, body: string) => ({ id: name, kind, name, body, source: "", version: 1, updatedAt: 0 })
@@ -223,7 +223,7 @@ test("sync acknowledges a disabled skill without its required local files", asyn
     const paired = await pairing.route(url, body)
     if (paired) return Response.json(paired)
     assert.equal(url.pathname, "/api/device/sync")
-    const machine = await machineFromToken(db, testKeys(db), new Headers(init.headers).get("authorization"))
+    const machine = await machineFromToken(db, new Headers(init.headers).get("authorization"))
     return Response.json(await deviceSync(db, machine, body))
   })
   pairing.approve("u1", id)
