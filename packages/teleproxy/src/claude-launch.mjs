@@ -2,7 +2,6 @@
 import { execFile, spawn } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
 import { once } from "node:events"
-import { request } from "node:http"
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, watch, writeFileSync } from "node:fs"
 import { basename, dirname, join } from "node:path"
 import { createInterface } from "node:readline"
@@ -198,6 +197,8 @@ export const hash = (type, id) => createHash("sha256").update(type + "\0" + id).
 
 // A selection may look up the session's transcript on a busy disk, and a turn that loses it fails. Events are hooks and stay short.
 async function route(dir, selection, timeoutMs = selection.event ? 5000 : 20_000) {
+  // Hooks and the status line start this file many times a turn, and most of those starts never reach the service.
+  const { request } = await import("node:http")
   const signal = AbortSignal.timeout(timeoutMs)
   let response, body = ""
   try {
@@ -297,8 +298,12 @@ async function terminalClaude(dir, args, env, model, fallback) {
   const marker = randomUUID()
   const path = join(home, ".rotation-" + marker)
   const command = quote(join(home, "rotation-hook.mjs")) + " --teleproxy-hook"
-  const hook = [{ hooks: [{ type: "command", command }] }]
-  const settings = { hooks: { UserPromptSubmit: hook, PreToolUse: hook } }
+  const hook = run => [{ hooks: [{ type: "command", command: run }] }]
+  // Claude Code runs hooks through sh. Only the first tool call of a turn finds something to clear, so sh
+  // makes the same test as terminalEvent and starts node only then.
+  const file = quote(path)
+  const pending = `[ ! -e ${file} ] || [ -f ${file} ] && [ ! -L ${file} ] && [ ! -s ${file} ] || exec ${command}`
+  const settings = { hooks: { UserPromptSubmit: hook(command), PreToolUse: hook(pending) } }
   if (fallback) settings.env = { CLAUDE_CODE_SUBAGENT_MODEL: fallback }
   const child = spawn("claude", [...args, "--settings", JSON.stringify(settings)],
     { env: { ...env, EVERYPLACE_CLAUDE_TERMINAL: marker }, stdio: "inherit" })

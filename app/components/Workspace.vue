@@ -4,9 +4,7 @@ export type { Item, Kind, Machine, TailscalePeer, View, WorkspaceDetail } from "
 
 <script setup lang="ts">
 import type { Ref } from "vue"
-import type { Inventory } from "../../shared/connection-inventory"
-import type { Kind, WorkspaceDetail } from "../../shared/workspace"
-import type { WorkspaceUpdate } from "../../server/utils/everyplace"
+import { applyWorkspacePoll, type Kind, type WorkspaceDetail, type WorkspacePoll } from "../../shared/workspace"
 import LoadError from "./everyplace/LoadError.vue"
 import type { OrganizationList } from "../../shared/organizations"
 import { PrimitiveRail, PrimitiveRailGroup, PrimitiveRailItem } from "vite-hub/ui/primitive-rail"
@@ -120,8 +118,8 @@ const {
     const path = `/api/workspaces/${id}`
     const previous = cached.value
     if (previous?.id !== id) return requestFetch<WorkspaceDetail>(path, { signal })
-    const update = await requestFetch<WorkspaceUpdate & { inventory: Inventory }>(path, { signal, query: { since: previous.revision } })
-    return { ...update, items: update.items ?? previous.items }
+    const update = await requestFetch<WorkspacePoll>(path, { signal, query: { have: previous.revision } })
+    return applyWorkspacePoll(previous, update) ?? requestFetch<WorkspaceDetail>(path, { signal })
   },
   { watch: [workspaceId, () => organization.value?.slug], deep: false },
 )

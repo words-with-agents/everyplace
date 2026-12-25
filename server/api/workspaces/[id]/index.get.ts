@@ -8,6 +8,6 @@ import { WorkspaceParams } from "../../../utils/everyplace-schemas"
 export default defineHandler(async (event) => {
   const user = await requireUser(event)
   const { id } = await getValidatedRouterParams(event, WorkspaceParams)
-  const since = event.url.searchParams.get("since")
-  return getWorkspaceWithInventory(db, user.id, id, since)
+  const query = event.url.searchParams
+  return getWorkspaceWithInventory(db, user.id, id, query.get("since"), query.get("have"))
 })
