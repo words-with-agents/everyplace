@@ -885,14 +885,14 @@ const deviceMachineColumns = {
 export type DeviceMachine = Pick<typeof everyplaceMachines.$inferSelect, keyof typeof deviceMachineColumns>
 
 /** Reads `Authorization: Bearer lo_...`. A removed computer gets 401 and must pair again. */
-export async function machineFromToken(db: Db, keys: MachineKeys, authorization: string | null | undefined): Promise<DeviceMachine> {
+export async function machineFromToken(db: Db, authorization: string | null | undefined): Promise<DeviceMachine> {
   const [machine] = await db.select(deviceMachineColumns).from(everyplaceMachines)
-    .where(await machineWhere(keys, authorization))
+    .where(await machineWhere(authorization))
   if (!machine) throw new HTTPError({ status: 401, message: "This computer was removed. Pair it again." })
   return machine
 }
 
-export async function teleproxyPrimary(db: Db, keys: MachineKeys, authorization: string | null, users: string) {
+export async function teleproxyPrimary(db: Db, authorization: string | null, users: string) {
   const [row] = await db.select({
     machineId: everyplaceMachines.id,
     skillsOnly: everyplaceMachines.skillsOnly,
@@ -903,7 +903,7 @@ export async function teleproxyPrimary(db: Db, keys: MachineKeys, authorization:
     primaryMachineId: everyplaceWorkspaces.primaryMachineId,
   }).from(everyplaceMachines)
     .innerJoin(everyplaceWorkspaces, eq(everyplaceWorkspaces.id, everyplaceMachines.workspaceId))
-    .where(await machineWhere(keys, authorization))
+    .where(await machineWhere(authorization))
   if (!row) throw new HTTPError({ status: 401, message: "This computer was removed. Pair it again." })
   if (!canUseTeleproxy(row.userId, users))
     throw new HTTPError({ status: 403, message: "Teleproxy is disabled for this profile." })
@@ -912,8 +912,8 @@ export async function teleproxyPrimary(db: Db, keys: MachineKeys, authorization:
   return row
 }
 
-export async function teleproxyServer(db: Db, keys: MachineKeys, authorization: string | null, users: string) {
-  const row = await teleproxyPrimary(db, keys, authorization, users)
+export async function teleproxyServer(db: Db, authorization: string | null, users: string) {
+  const row = await teleproxyPrimary(db, authorization, users)
   return { machineId: row.machineId, ...(!row.skillsOnly && row.claudeFallback && { claudeFallback: row.claudeFallback }) }
 }
 
@@ -927,10 +927,10 @@ export async function setShareSessions(db: Db, userId: string, enabled: boolean,
 }
 
 /** `everyplace link on|off`: the computer token stands for its owner. */
-export async function deviceShareSessions(db: Db, keys: MachineKeys, authorization: string | null | undefined, enabled?: boolean) {
+export async function deviceShareSessions(db: Db, authorization: string | null | undefined, enabled?: boolean) {
   const [row] = await db.select({ machineId: everyplaceMachines.id, userId: everyplaceWorkspaces.userId, enabled: everyplaceWorkspaces.shareSessions }).from(everyplaceMachines)
     .innerJoin(everyplaceWorkspaces, eq(everyplaceWorkspaces.id, everyplaceMachines.workspaceId))
-    .where(await machineWhere(keys, authorization))
+    .where(await machineWhere(authorization))
   if (!row) throw new HTTPError({ status: 401, message: "This computer was removed. Pair it again." })
   return enabled === undefined ? { enabled: row.enabled } : setShareSessions(db, row.userId, enabled, `machine:${row.machineId}`)
 }
@@ -986,8 +986,8 @@ export async function deviceSync(db: Db, machine: DeviceMachine, report: DeviceR
   throw new HTTPError({ status: 503, message: "The profile changed during sync. Try again." })
 }
 
-export async function deviceSyncFromToken(db: Db, keys: MachineKeys, authorization: string | null | undefined, report: DeviceReport) {
-  const machine = await machineWhere(keys, authorization)
+export async function deviceSyncFromToken(db: Db, authorization: string | null | undefined, report: DeviceReport) {
+  const machine = await machineWhere(authorization)
   const base = db.select({
     ...deviceMachineColumns,
     revision: everyplaceWorkspaces.revision,
