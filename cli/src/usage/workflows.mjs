@@ -36,10 +36,13 @@ const codexTranscriptVersion = 1
 const hasLimitations = db => db?.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='limitation_days'").get()
 const prunedDay = new Map()
 
-function update(folder, write, read) {
+function openWorkflows(folder) {
   mkdirSync(folder, { recursive: true, mode: 0o700 })
-  const file = join(folder, "workflows.db")
-  const db = openLocalStore(file)
+  return openLocalStore(join(folder, "workflows.db"))
+}
+
+function update(folder, write, read, connection) {
+  const db = connection ?? openWorkflows(folder)
   try {
     db.exec(`
       PRAGMA secure_delete = ON;
@@ -87,7 +90,7 @@ function update(folder, write, read) {
     }
     return result
   } finally {
-    db.close()
+    if (!connection) db.close()
   }
 }
 
@@ -267,8 +270,16 @@ export function workflowClient(where, config, values, checkPairing, send) {
       throw error
     }
   }
+  // Closing the last connection checkpoints the WAL. Share a handle for a burst of
+  // replies, with a fixed deadline so unpair can still take its exclusive lock.
+  let recorder, release
+  function close() {
+    clearTimeout(release)
+    recorder?.close()
+    recorder = undefined
+  }
   return {
-    configureLimitations, syncLimitations,
+    configureLimitations, syncLimitations, close,
     async refresh() {
       checkPairing()
       const sourcesMod = (sources.size || share) && !values["clear-workflows"]
@@ -302,9 +313,14 @@ export function workflowClient(where, config, values, checkPairing, send) {
     record: values["collect-workflows"] && ((at, steps) => {
       try {
         checkPairing()
+        if (!recorder) {
+          recorder = openWorkflows(folder)
+          release = setTimeout(close, 250).unref()
+        }
         // The gateway identifies this operation, never the caller's thread or retry.
-        update(folder, (_db, _hash, save) => save({ source: "gateway", at, steps, eventId: randomUUID(), trusted: safe }))
+        update(folder, (_db, _hash, save) => save({ source: "gateway", at, steps, eventId: randomUUID(), trusted: safe }), undefined, recorder)
       } catch {
+        close()
         process.stderr.write("Could not save local workflow counts. Check the pairing and data directory.\n")
       }
     }),

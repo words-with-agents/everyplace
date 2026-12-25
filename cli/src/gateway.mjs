@@ -39,7 +39,7 @@ const script = tool("execute", "Read with a script", "Run a short JavaScript scr
     },
   }, required: ["code"], additionalProperties: false,
 })
-const SHORTENED = "Every match is listed, but only the first ones are complete. Search for an exact path to get its full description and schemas."
+const SHORTENED = "Word searches list every match, with complete details for the first few. An exact granted path looks up just that tool and its schemas."
 export const gatewayTools = writable => [
   tool("search", "Find tools", writable
     ? `Find tools by words in the path and description. ${SHORTENED} Use write only for paths marked with method write.`
@@ -645,7 +645,7 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
       }, name)
     }),
   } : undefined
-  const index = (entries, live = []) => ({ entries, live, expires: Date.now() + 30_000 })
+  const index = (entries, live = [], partial = false) => ({ entries, live, partial, expires: Date.now() + 30_000 })
   let searchIndex
   let firstRequest = true
   let listing
@@ -686,7 +686,9 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
     const reply = json([...matches, ...missing])
     const note = text => reply.result.content.push({ type: "text", text })
     // With nothing loaded, the connector note below is the whole answer, and a setup entry already names the next step.
-    if (!matches.length && !missing.length && (entries.length || !faults.size)) note(emptySearch(entries, writes))
+    if (!matches.length && !missing.length && (entries.length || !faults.size)) {
+      note(allowedSet.has(query?.trim()) ? "Tool unavailable. Search by server name to check the connection." : emptySearch(entries, writes))
+    }
     if (!faults.size) return reply
     const names = Array.from(faults, ([alias, { why }]) => `${alias} (${why})`).join(", ")
     note(`Not loaded, so their tools are missing from this list although they may exist: ${names}. Retry once. If it repeats, sign in to or check that server in the selected Codex home.`)
@@ -757,7 +759,7 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
         }
       }
       const writing = name === "write"
-      let calls
+      let calls, exact
       if (name === "search") {
         if (args.query !== undefined && typeof args.query !== "string") return invalid
         if (!allowed.length) return search([], args.query, steps, undefined, await setupEntries([]))
@@ -766,7 +768,17 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
           prepared = openIndex()
           if (prepared?.entries) searchIndex = index(prepared.entries)
         }
-        if (searchIndex?.expires > Date.now()) return search(searchIndex.entries, args.query, steps, undefined, await setupEntries(searchIndex.live))
+        const query = args.query?.trim()
+        if (allowedSet.has(query)) exact = query
+        if (searchIndex?.expires > Date.now()) {
+          const { entries, live, partial } = searchIndex
+          if (exact) {
+            const hit = entries.find(entry => entry.label === exact)
+            if (hit) return search([hit], exact, steps)
+          } else if (!partial) {
+            return search(entries, args.query, steps, undefined, await setupEntries(live))
+          }
+        }
       } else if (writing) {
         if (!validCall(args)) return invalid
         calls = [args]
@@ -781,12 +793,12 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
       firstRequest = false
       searchIndex = undefined
       if (writing && !writes.has(args.path)) return wrongTool
-      const paths = calls ? calls.map(call => call.path) : allowed
+      const paths = calls ? calls.map(call => call.path) : exact ? [exact] : allowed
       const remote = remotePaths(paths)
-      const aliases = calls ? new Set(remote.map(path => path.slice(0, path.indexOf(".")))) : allowedAliases
+      const aliases = calls || exact ? new Set(remote.map(path => path.slice(0, path.indexOf(".")))) : allowedAliases
       const wait = calls
         ? waitTarget(aliases)
-        : { ...waitTarget(allowedAliases), search: true, publicOnly: Boolean(prepared) }
+        : { ...waitTarget(aliases), search: true, publicOnly: Boolean(prepared) }
       let subject = name === "execute" ? "Listing the connections" : `The ${name} request`
       let stopped = false
       let dispatching = false
@@ -805,9 +817,10 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
           }
           if (!calls) {
             const entries = searchEntries(available)
-            const faults = connectorFaults(servers, allowedAliases)
-            // A granted tool its server does not offer stays missing, so only a connection that did not load keeps the list from being reused.
-            if (!faults.size) searchIndex = index(entries, servers)
+            const faults = connectorFaults(servers, aliases)
+            // Partial lists can answer exact hits, never word searches or a prepared catalog.
+            searchIndex = index(entries, servers, Boolean(exact || faults.size))
+            if (exact) return search(entries, exact, steps, faults)
             if (prepared) {
               try {
                 if (!saveSearch(available, publicSearch, entries)) prepared = undefined
@@ -882,6 +895,7 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
   } finally {
     process.off("SIGINT", onSignal)
     process.off("SIGTERM", onSignal)
+    workflows?.close?.()
     await Promise.all([session.close(), ...retired])
   }
   return 0
