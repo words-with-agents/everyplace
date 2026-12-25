@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from "node:fs"
 import { isAbsolute, join, resolve } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { isRecord } from "./files.mjs"
-import { configuredMcpServers, CONNECTION_WAIT_MS, createCodexMcpSession, fileStamp, isExecutorUrl, REQUEST_TIMEOUT_MS } from "./connections.mjs"
+import { configStamp, configuredMcpServers, CONNECTION_WAIT_MS, createCodexMcpSession, fileStamp, isExecutorUrl, REQUEST_TIMEOUT_MS } from "./connections.mjs"
 import { codexHome, codexServers } from "./connection-commands.mjs"
 import { liveFault, setupStep } from "./connection-state.mjs"
 import { recordRequest, requestsFile } from "./access-requests.mjs"
@@ -39,7 +39,7 @@ const script = tool("execute", "Read with a script", "Run a short JavaScript scr
     },
   }, required: ["code"], additionalProperties: false,
 })
-const SHORTENED = "Word searches list every match, with complete details for the first few. An exact granted path looks up just that tool and its schemas."
+const SHORTENED = "Word searches list every match, with complete details for the first few. An exact granted path looks up just that tool and its schemas. Schemas may be cached."
 export const gatewayTools = writable => [
   tool("search", "Find tools", writable
     ? `Find tools by words in the path and description. ${SHORTENED} Use write only for paths marked with method write.`
@@ -684,14 +684,20 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
       }, name)
     }),
   } : undefined
-  const index = (entries, live = [], partial = false) => ({ entries, live, partial, expires: Date.now() + 30_000 })
+  const index = (entries, stamp, { live = [], faults = new Map(), exact, publicSearch } = {}) => ({
+    entries, stamp, live, faults, publicSearch,
+    // Exact lookups and transient failures can supply an exact hit, never a word search.
+    partial: Boolean(exact || [...faults.values()].some(fault => fault !== FAULTS.disabled && fault !== FAULTS["sign-in"])),
+    // A keyring sign-in has no file stamp.
+    expires: Date.now() + (faults.size ? 5_000 : 30_000),
+  })
   let searchIndex
   let firstRequest = true
   let listing
   // The store's saved connections belong to the Codex home this data folder syncs, not to other profiles' homes.
   const ownHome = store !== undefined && resolve(codexHome(env)) === resolve(home)
   // Saved connections that still need a step on this computer. `codex mcp list` covers keys with no live status.
-  async function setupEntries(live) {
+  async function setupEntries(live, stamp) {
     const saved = ownHome ? savedConnections(store) : []
     if (!saved.length) return []
     let servers
@@ -701,9 +707,13 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
       // Codex reports a broken config.toml itself. Setup hints must not end the gateway.
       return []
     }
-    if (!(listing?.expires > Date.now()))
-      listing = { rows: configuredMcpServers(profile, home).catch(() => []), expires: Date.now() + 30_000 }
-    const sources = { servers, listed: await listing.rows, live, granted: [...allowed, ...promptGrants] }
+    let listed = []
+    if (Object.keys(servers).some(key => servers[key]?.enabled !== false && !live.some(row => row.name === key))) {
+      if (!(listing?.expires > Date.now()) || listing.stamp !== stamp)
+        listing = { rows: configuredMcpServers(profile, home).catch(() => []), stamp, expires: Date.now() + 30_000 }
+      listed = await listing.rows
+    }
+    const sources = { servers, listed, live, granted: [...allowed, ...promptGrants] }
     const steps = new Map()
     for (const row of saved) {
       const step = setupStep(row, sources)
@@ -711,7 +721,7 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
     }
     return [...steps.values()]
   }
-  function search(entries, query, steps, faults = new Map(), setup = []) {
+  function search(entries, query, steps, faults = new Map(), setup = [], cached = false) {
     const ranked = rankEntries(entries, query ?? "")
     const schemas = query?.trim() ? SCHEMAS : ranked.length <= SCHEMAS ? ranked.length : 0
     const matches = shorten(ranked, schemas).map(({ path: label, ...entry }) => ({
@@ -721,6 +731,7 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
     steps.push({ server: "everyplace", tool: "search", status: matches.length ? "success" : "empty" })
     // Setup entries follow the tools, and a connector one of them names leaves the note below.
     const missing = rankEntries(setup.map(entry => ({ label: entry.path, keywords: entry.description, entry })), query ?? "").map(({ entry }) => entry)
+    if (missing.length) faults = new Map(faults)
     for (const { path } of missing) faults.delete(path)
     const reply = json([...matches, ...missing])
     const note = text => reply.result.content.push({ type: "text", text })
@@ -728,9 +739,11 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
     if (!matches.length && !missing.length && (entries.length || !faults.size)) {
       note(allowedSet.has(query?.trim()) ? "Tool unavailable. Search by server name to check the connection." : emptySearch(entries, writes))
     }
-    if (!faults.size) return reply
-    const names = Array.from(faults, ([alias, { why }]) => `${alias} (${why})`).join(", ")
-    note(`Not loaded, so their tools are missing from this list although they may exist: ${names}. Retry once. If it repeats, sign in to or check that server in the selected Codex home.`)
+    if (faults.size) {
+      const names = Array.from(faults, ([alias, { why }]) => `${alias} (${why})`).join(", ")
+      note(`Not loaded, so their tools are missing from this list although they may exist: ${names}. Retry once. If it repeats, sign in to or check that server in the selected Codex home.`)
+    }
+    if (cached && matches.length) note("Cached tool list. Schemas may have changed since discovery.")
     return reply
   }
   const refuse = observe((steps, name) => {
@@ -800,24 +813,25 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
         }
       }
       const writing = name === "write"
-      let calls, exact
+      let calls, exact, stamp
       if (name === "search") {
         if (args.query !== undefined && typeof args.query !== "string") return invalid
-        if (!allowed.length) return search([], args.query, steps, undefined, await setupEntries([]))
+        stamp = configStamp(home)
+        if (!allowed.length) return search([], args.query, steps, undefined, await setupEntries([], stamp))
         if (firstRequest) {
           firstRequest = false
           prepared = openIndex()
-          if (prepared?.entries) searchIndex = index(prepared.entries)
+          if (prepared?.entries) searchIndex = index(prepared.entries, stamp)
         }
         const query = args.query?.trim()
         if (allowedSet.has(query)) exact = query
-        if (searchIndex?.expires > Date.now()) {
-          const { entries, live, partial } = searchIndex
+        if (searchIndex?.expires > Date.now() && searchIndex.stamp === stamp) {
+          const { entries, live, partial, faults } = searchIndex
           if (exact) {
             const hit = entries.find(entry => entry.label === exact)
             if (hit) return search([hit], exact, steps)
           } else if (!partial) {
-            return search(entries, args.query, steps, undefined, await setupEntries(live))
+            return search(entries, args.query, steps, faults, await setupEntries(live, stamp), true)
           }
         }
       } else if (writing) {
@@ -832,6 +846,7 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
       }
 
       firstRequest = false
+      const previous = searchIndex
       searchIndex = undefined
       if (writing && !writes.has(args.path)) return wrongTool
       const paths = calls ? calls.map(call => call.path) : exact ? [exact] : allowed
@@ -860,8 +875,7 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
           if (!calls) {
             const entries = searchEntries(available)
             const faults = connectorFaults(servers, aliases)
-            // Partial lists can answer exact hits, never word searches or a prepared catalog.
-            searchIndex = index(entries, servers, Boolean(exact || faults.size))
+            searchIndex = index(entries, stamp, { live: servers, faults, exact, publicSearch })
             if (exact) return search(entries, exact, steps, faults)
             if (prepared) {
               try {
@@ -870,7 +884,7 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
                 process.stderr.write("Could not refresh the local gateway search index. Run gateway prepare again.\n")
               }
             }
-            return search(entries, args.query, steps, faults, await setupEntries(servers))
+            return search(entries, args.query, steps, faults, await setupEntries(servers, stamp))
           }
           if (writing) steps.push(planned(available.get(args.path)))
           if (!calls.every(call => available.has(call.path))) {
@@ -912,6 +926,9 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
           // A script can join screened pieces into a secret, so its own words are screened again.
           if (run.stopped ? containsSecret(run.stopped) : valueContainsSecret(run.text)) return sensitive
           if (run.stopped) return failure(run.stopped)
+          // A successful read already checked each requested connection against its live catalog.
+          if (previous && !previous.publicSearch && servers.every(server => previous.live.some(row => isDeepStrictEqual(row, server))))
+            searchIndex = previous
           return { result: { content: [{ type: "text", text: run.text }] } }
         }
         if (remote.length === paths.length) return await session.use(handle, wait)
