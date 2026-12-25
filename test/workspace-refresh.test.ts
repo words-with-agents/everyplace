@@ -3,8 +3,8 @@ import { test } from "node:test"
 import { setAgentAccess } from "../server/utils/agent-library.ts"
 import { everyplaceMachines } from "../server/databases/default/everyplace.ts"
 import { createWorkspace, deleteItem, getWorkspace, getWorkspaceWithInventory, removeMachine, requestDoctor, restrictToSkills, saveItem, setSkillTarget, setTargetDefault, type Db } from "../server/utils/everyplace.ts"
-import { applyWorkspacePoll, type WorkspaceDetail } from "../shared/workspace.ts"
-import { testDb, pairComputer } from "./helpers.ts"
+import { applyWorkspacePoll, type WorkspaceDetail, type WorkspacePoll } from "../shared/workspace.ts"
+import { seededDb, testDb, pairComputer } from "./helpers.ts"
 
 /** Runs a batch the way D1 does and records how many rows each statement returned. */
 function countedRows(db: Db) {
@@ -62,8 +62,8 @@ test("an idle poll reads and sends no items or targets, and the dashboard keeps 
   assert.deepEqual(applyWorkspacePoll(full, idle), full)
   assert.equal(applyWorkspacePoll(full, { ...idle, revision: idle.revision + 1 }), null)
 
-  const stale = await getWorkspaceWithInventory(db, "owner", id, null, String(full.revision - 1))
-  assert.deepEqual(stale, full)
+  // A revision this database never handed out, as after a restore: the answer is the whole workspace.
+  assert.deepEqual(await getWorkspaceWithInventory(db, "owner", id, null, String(full.revision + 5)), full)
   await assert.rejects(getWorkspaceWithInventory(db, "other", id, null, String(full.revision)), { status: 404 })
 })
 
@@ -113,6 +113,94 @@ test("a dashboard that polls with its revision ends with the same workspace as a
     held = merged ?? await read()
     assert.deepEqual(held, await read(), name)
   }
-  // Pairing does not move the revision, so the new computer's targets come from one full read.
-  assert.equal(fullReads, 1)
+  // Pairing does not move the revision, so the new computer's targets come from a full read. So does a removed item.
+  assert.equal(fullReads, 2)
+})
+
+test("a refresh after a save reads and sends only the saved item", async () => {
+  const { d1Like: db, rows } = countedRows(testDb())
+  const { id } = await createWorkspace(db, "owner", "Work")
+  const laptop = await pairComputer(db, "owner", id, "laptop")
+  await pairComputer(db, "owner", id, "desktop")
+  const skills = []
+  for (let i = 0; i < 30; i++) skills.push(await saveItem(db, "owner", id, { kind: "skill", name: `skill-${i}`, body: "Body ".repeat(200), ...(i % 2 && { machineId: laptop.machineId }) }))
+  const read = () => getWorkspaceWithInventory(db, "owner", id) as Promise<WorkspaceDetail>
+  const poll = (held: WorkspaceDetail) => getWorkspaceWithInventory(db, "owner", id, null, String(held.revision)) as Promise<WorkspacePoll>
+  const held = await read()
+  const bodies = (update: { items: unknown, delta?: { items: { body: string }[] } }) => JSON.stringify(update).match(/Body Body/g)?.length ?? 0
+
+  await saveItem(db, "owner", id, { ...skills[7]!, body: "Body Body typed" })
+  rows.length = 0
+  const saved = await poll(held)
+  assert.deepEqual(rows, [[1, 30, 2, 60]])
+  assert.equal(saved.items, null)
+  assert.deepEqual(saved.delta?.items.map(item => [item.name, item.body]), [["skill-7", "Body Body typed"]])
+  assert.equal(saved.delta?.count, 30)
+  assert.equal(bodies(saved), 1)
+  assert.ok(JSON.stringify(saved).length * 4 < JSON.stringify(await read()).length)
+  const merged = applyWorkspacePoll(held, saved)!
+  assert.deepEqual(merged, await read())
+  assert.equal(merged.items[0], held.items[0])
+
+  // A tab that is several saves behind gets each of them once.
+  await saveItem(db, "owner", id, { ...skills[8]!, name: "a-renamed", body: "Renamed" })
+  await saveItem(db, "owner", id, { kind: "instruction", name: "rules.md", body: "Rules" })
+  const behind = await poll(held)
+  assert.deepEqual(behind.delta?.items.map(item => item.name), ["rules.md", "a-renamed", "skill-7"])
+  assert.deepEqual(applyWorkspacePoll(held, behind), await read())
+  assert.deepEqual(applyWorkspacePoll(merged, await poll(merged)), await read())
+
+  // The delta carries no removals: the count gives one away, even when another item took its place.
+  const current = await read()
+  await deleteItem(db, "owner", id, skills[3]!.id)
+  await saveItem(db, "owner", id, { kind: "skill", name: "skill-3", body: "Again" })
+  const removed = await poll(current)
+  assert.equal(removed.delta?.count, 31)
+  assert.equal(applyWorkspacePoll(current, removed), null)
+})
+
+test("a merged refresh lists items in the order the server does", async () => {
+  const db = testDb()
+  const { id } = await createWorkspace(db, "owner", "Work")
+  const read = () => getWorkspaceWithInventory(db, "owner", id) as Promise<WorkspaceDetail>
+  await saveItem(db, "owner", id, { kind: "instruction", name: "b.md", body: "B" })
+  let held = await read()
+  for (const name of ["Z.md", "a.md", "ab.md", "\u{1F600}.md", "\u00E9.md", "a", "\u{1F600}\u{1F601}.md", "_.md"]) {
+    await saveItem(db, "owner", id, { kind: "instruction", name, body: name })
+    held = applyWorkspacePoll(held, await getWorkspaceWithInventory(db, "owner", id, null, String(held.revision)))!
+    assert.deepEqual(held.items.map(item => item.name), (await read()).items.map(item => item.name))
+  }
+})
+
+test("a dashboard and a server of different releases end with the same workspace", async () => {
+  const db = testDb()
+  const { id } = await createWorkspace(db, "owner", "Work")
+  const skill = await saveItem(db, "owner", id, { kind: "skill", name: "notes", body: "First" })
+  await pairComputer(db, "owner", id, "laptop")
+  const read = () => getWorkspaceWithInventory(db, "owner", id) as Promise<WorkspaceDetail>
+  const held = await read()
+  await setTargetDefault(db, "owner", id, { itemIds: [skill.id], agent: "claude", enabled: false })
+  const current = await read()
+
+  // An older server answers a moved revision with everything, and an older dashboard still sends `since` and gets every item.
+  assert.deepEqual(applyWorkspacePoll(held, current), current)
+  assert.deepEqual((await getWorkspaceWithInventory(db, "owner", id, String(held.revision))).items, current.items)
+})
+
+test("items saved before the item revision existed still reach a dashboard that polls", async () => {
+  const { db, migrate } = seededDb("20261225120000_item_revision")
+  const { id } = await createWorkspace(db, "owner", "Work")
+  for (const name of ["old", "untouched"])
+    db.$client.prepare("INSERT INTO items (id, workspace_id, kind, name, body, updated_at) VALUES (?, ?, 'skill', ?, 'Old', 1)").run(name, id, name)
+  migrate()
+  const read = () => getWorkspaceWithInventory(db, "owner", id) as Promise<WorkspaceDetail>
+  const held = await read()
+  // A dashboard that last read before the migration cannot tell which items were written since, so it gets them all once.
+  const poll = (have: number) => getWorkspaceWithInventory(db, "owner", id, null, String(have)) as Promise<WorkspacePoll>
+  const older = await poll(held.revision - 1)
+  assert.deepEqual(older.delta?.items.map(item => item.name), ["old", "untouched"])
+  await saveItem(db, "owner", id, { ...held.items[0]!, body: "New" })
+  const saved = await poll(held.revision)
+  assert.deepEqual(saved.delta?.items.map(item => item.body), ["New"])
+  assert.deepEqual(applyWorkspacePoll(held, saved), await read())
 })

@@ -3,7 +3,7 @@ import { chmodSync, mkdirSync, statSync } from "node:fs"
 import { homedir } from "node:os"
 import { join, resolve } from "node:path"
 import { DatabaseSync } from "node:sqlite"
-import { hasT3, readT3, t3Environment, t3Home, threadLink } from "@everyplace/t3-threads"
+import { hasT3, t3Environment, t3Home, t3NativeIds, threadLink } from "@everyplace/t3-threads"
 import { scanT3, scanTranscripts, SEARCH_TOOL_LIMIT } from "./sources.mjs"
 
 const hash = input => createHash("sha256").update(JSON.stringify(input)).digest("hex")
@@ -94,8 +94,7 @@ function refresh(db, project, home, env, idCache) {
     }
   }
   if (hasT3(dir)) {
-    for (const { id } of readT3(dir, `SELECT json_extract(payload_json, '$.nativeThreadRef.nativeId') AS id
-      FROM orchestration_v2_projection_provider_threads WHERE id IS NOT NULL`)) providers.add(id)
+    for (const id of t3NativeIds(dir)) providers.add(id)
     // T3 may claim a session without touching its transcript.
     const claimed = []
     for (const { session } of db.prepare("SELECT DISTINCT session FROM turns WHERE source != 't3'").all())

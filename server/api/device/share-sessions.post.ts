@@ -1,4 +1,3 @@
-import { useAuth } from "vite-hub/auth/server"
 import { defineValidatedHandler } from "h3"
 import { db } from "vite-hub/database"
 import { deviceShareSessions } from "../../utils/everyplace"
@@ -8,6 +7,6 @@ export default defineValidatedHandler({
   validate: { body: DeviceShareSessionsBody },
   async handler(event) {
     const { enabled } = await event.req.json()
-    return deviceShareSessions(db, useAuth(event).api, event.req.headers.get("authorization"), enabled)
+    return deviceShareSessions(db, event.req.headers.get("authorization"), enabled)
   },
 })

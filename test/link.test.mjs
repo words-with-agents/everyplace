@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
 import { once } from "node:events"
 import { appendFileSync, chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
+import { createServer } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
@@ -10,9 +11,9 @@ import { readPairingLink } from "fleetlink/pairing"
 import { createEventLog } from "fleetlink/stream"
 import { createSpanRecorder, newTrace } from "fleetlink/trace"
 import { findSession } from "../app/utils/link-resume.ts"
-import { startLink } from "../cli/src/link.mjs"
+import { linkHost, startLink } from "../cli/src/link.mjs"
 import { createSender } from "../cli/src/link-send.mjs"
-import { createSessions, poolDir, sessionMethods, sessionSources } from "../cli/src/link-sessions.mjs"
+import { countedLog, createSessions, poolDir, sessionMethods, sessionSources } from "../cli/src/link-sessions.mjs"
 import { ANTIGRAVITY_ID, CLAUDE_ID, CODEX_ID, SITE, antigravity, antigravityStep, cli, fixtures, freePort, linkCommand, pairDevice, portRefuses, run, until } from "./link-fixtures.mjs"
 
 test("link serves agent sessions to paired devices and survives a restart", async (t) => {
@@ -192,6 +193,7 @@ test("a T3 thread names the session its latest run uses, and none once it is del
   const events = createEventLog()
   const sessions = createSessions({ sources: sessionSources(env, where), events, recorder: createSpanRecorder({ sink() {} }), logger: { info() {}, warn() {} }, t3Dir, sendable: () => null, pollMs: 30 })
   t.after(() => sessions.close())
+  t.after(countedLog(events, sessions).subscribe("sessions", () => {}))
   const named = async id => findSession((await sessions.list()).sessions, id)?.id
   assert.equal(await named("t3:thread-1"), `claude:${CLAUDE_ID}`)
   assert.equal(await named("t3-thread://v2/env/thread-1"), `claude:${CLAUDE_ID}`)
@@ -212,6 +214,169 @@ test("a T3 thread names the session its latest run uses, and none once it is del
 
 const quiet = { info() {}, warn() {} }
 const DAY = 24 * 60 * 60 * 1000
+
+test("the session list is checked while a device watches it, and on a read when nobody does", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-link-idle-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const { env, where, claude, claudeLine } = fixtures(root)
+  const base = sessionSources(env, where)
+  const events = createEventLog()
+  let walks = 0
+  const counted = { files: () => { walks++; return base.claude.files() } }
+  const sessions = createSessions({ sources: { ...base, claude: counted }, events, recorder: createSpanRecorder({ sink() {} }), logger: quiet, t3Dir: join(where.home, ".t3"), sendable: () => null, pollMs: 40 })
+  t.after(() => sessions.close())
+  const idle = () => new Promise(resolve => setTimeout(resolve, 400))
+
+  await sessions.list()
+  await idle()
+  assert.equal(walks, 1)
+
+  // Readers that find the list old share one check.
+  const [listed, entry, snapshot] = await Promise.all([sessions.list(), sessions.entry(`claude:${CLAUDE_ID}`), sessions.snapshot("sessions", {})])
+  assert.equal(walks, 2)
+  assert.equal(listed.sessions.length, 2)
+  assert.equal(entry.path, claude)
+  assert.equal(snapshot.data.cachedAt, listed.cachedAt)
+
+  // A change made while nobody watched reaches the next subscriber without a read.
+  appendFileSync(claude, claudeLine("u2", "a2", 5, "user", "Now count the hidden ones"))
+  await idle()
+  assert.equal(events.head("sessions"), 0)
+  const seen = []
+  const detach = countedLog(events, sessions).subscribe("sessions", event => seen.push(event.data.type))
+  await until(() => seen.length === 1, "the change")
+  assert.deepEqual(seen, ["changed"])
+  const subscribed = walks
+  await until(() => walks >= subscribed + 2, "two polls")
+
+  detach()
+  const released = walks
+  await idle()
+  assert.equal(walks, released)
+})
+
+test("a device watching the list gets the cached one at once, then one changed from the check behind it", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-link-behind-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const { env, where, claude, claudeLine } = fixtures(root)
+  const base = sessionSources(env, where)
+  const events = createEventLog()
+  const warned = []
+  let walks = 0
+  let checked = 0
+  let gate
+  let broken = false
+  const slow = { files: async () => {
+    walks++
+    await gate
+    if (broken) throw new Error("unreadable")
+    return base.claude.files()
+  } }
+  const sessions = createSessions({ sources: { ...base, claude: slow }, events, recorder: createSpanRecorder({ sink: span => span.name === "sessions.refresh" && checked++ }), logger: { info() {}, warn: event => warned.push(event.link.event) }, t3Dir: join(where.home, ".t3"), sendable: () => null, pollMs: 100 })
+  t.after(() => sessions.close())
+  const idle = () => new Promise(resolve => setTimeout(resolve, 300))
+  // Long enough after the last check for the list to count as old.
+  const rest = async () => {
+    await until(() => checked === walks, "the check to end")
+    await idle()
+  }
+  const hold = () => {
+    let open
+    gate = new Promise((resolve) => { open = resolve })
+    return open
+  }
+  const at = list => list.sessions.find(session => session.id === `claude:${CLAUDE_ID}`).lastActivity
+  const seen = []
+  const watch = () => countedLog(events, sessions).subscribe("sessions", event => seen.push(event.data.type))
+
+  const first = await sessions.list()
+  await rest()
+  appendFileSync(claude, claudeLine("u2", "a2", 5, "user", "Now count the hidden ones"))
+
+  // The check has not ended when the list and the snapshot answer.
+  let open = hold()
+  let detach = watch()
+  const [cached, snapshot] = await Promise.all([sessions.list(), sessions.snapshot("sessions", {})])
+  assert.equal(walks, 2)
+  assert.equal(at(cached), at(first))
+  assert.equal(snapshot.data.cachedAt, first.cachedAt)
+  assert.ok(cached.ageMs >= 300)
+  assert.equal(events.head("sessions"), 0)
+  open()
+  await until(() => seen.length === 1, "the change")
+  const relisted = await sessions.list()
+  assert.ok(at(relisted) > at(first) && relisted.cachedAt > first.cachedAt)
+  await idle()
+  assert.deepEqual(seen, ["changed"])
+
+  // Nothing differs this time, and the device still hears it, so it can show when the list was last checked.
+  detach()
+  await rest()
+  open = hold()
+  detach = watch()
+  assert.ok((await sessions.list()).ageMs >= 300)
+  assert.equal(seen.length, 1)
+  open()
+  await until(() => seen.length === 2, "the check behind an unchanged list")
+  await idle()
+  assert.equal(seen.length, 2)
+
+  // A failed check keeps the old list and is not repeated by the next read. The device hears once it works again.
+  detach()
+  await rest()
+  broken = true
+  const kept = await sessions.list()
+  assert.deepEqual([kept.sessions.length, kept.ageMs >= 300, warned.at(-1)], [2, true, "sessions_refresh_failed"])
+  const failed = walks
+  await sessions.list()
+  assert.equal(walks, failed)
+  await rest()
+  detach = watch()
+  await sessions.list()
+  await until(() => walks > failed + 1, "a failed poll")
+  assert.equal(seen.length, 2)
+  broken = false
+  await until(() => seen.length === 3, "the check that works again")
+  detach()
+
+  // With nobody subscribed, a reader waits for the check, as does a read by id while someone is.
+  await rest()
+  open = hold()
+  let answered = 0
+  const waiting = sessions.list().then(() => answered++)
+  await idle()
+  detach = watch()
+  const byId = sessions.list({ ids: [`claude:${CLAUDE_ID}`] }).then(() => answered++)
+  await idle()
+  assert.equal(answered, 0)
+  open()
+  await Promise.all([waiting, byId])
+  detach()
+})
+
+test("a device that joins after the first check failed hears once a check works", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-link-first-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const { env, where } = fixtures(root)
+  const base = sessionSources(env, where)
+  const events = createEventLog()
+  let broken = true
+  let failed = 0
+  const claude = { ...base.claude, files: async () => {
+    if (broken) throw new Error("unreadable")
+    return base.claude.files()
+  } }
+  const sessions = createSessions({ sources: { ...base, claude }, events, recorder: createSpanRecorder(), logger: { info() {}, warn: () => failed++ }, t3Dir: join(where.home, ".t3"), sendable: () => null, pollMs: 300 })
+  t.after(() => sessions.close())
+  await until(() => failed === 1, "the first check to fail")
+  const seen = []
+  const detach = countedLog(events, sessions).subscribe("sessions", event => seen.push(event.data.type))
+  assert.deepEqual((await sessions.list()).sessions, [])
+  broken = false
+  await until(() => seen.length === 1, "the check that works")
+  assert.equal((await sessions.list()).sessions.length, 2)
+  detach()
+})
 
 test("a session older than the newest 200, or than the week the list covers, resolves by id", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "everyplace-link-old-"))
@@ -484,6 +649,55 @@ test("serve refuses a machine key that others can read or that is a symlink", as
   renameSync(key, `${key}.real`)
   symlinkSync(`${key}.real`, key)
   await assert.rejects(start(), /not a symlink/)
+})
+
+test("a start against a taken port costs no session work, and the next tick serves once the port frees", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-link-port-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const { env, where } = fixtures(root)
+  where.sessionPolicyKnown = true
+  const holder = createServer().listen(0, "127.0.0.1")
+  t.after(() => holder.close())
+  await once(holder, "listening")
+  const { port } = holder.address()
+  const built = []
+  const lines = []
+  let served
+  const methods = (sessions, sender) => {
+    built.push(sessions)
+    return sessionMethods(sessions, sender)
+  }
+  const host = linkHost({ where, env, siteOrigin: SITE, log: line => lines.push(line), start: async options => (served = await startLink({ ...options, port, tailscale: false, methods })) })
+  t.after(() => host.close())
+
+  for (let i = 0; i < 50; i++) await host.tick()
+  assert.equal(built.length, 0)
+  assert.equal(existsSync(join(where.data, "link", "machine-key.json")), false)
+  assert.equal(lines.length, 1)
+  assert.match(lines[0], /EADDRINUSE/)
+
+  await new Promise(resolve => holder.close(resolve))
+  await host.tick()
+  assert.equal(built.length, 1)
+  assert.equal(served.endpoints().length, 1)
+  assert.equal(await portRefuses(port), false)
+})
+
+test("a port taken between the check and the listen still fails the start and leaves nothing behind", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-link-race-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const { env, where } = fixtures(root)
+  const port = await freePort()
+  let thief
+  t.after(() => thief?.close())
+  const methods = (sessions, sender) => {
+    thief = createServer().listen(port, "127.0.0.1")
+    return sessionMethods(sessions, sender)
+  }
+  await assert.rejects(startLink({ where, env, siteOrigin: SITE, logger: { info() {}, warn() {} }, port, tailscale: false, methods }), /EADDRINUSE/)
+  assert.equal(existsSync(join(where.data, "link", "control.sock")), false)
+  await new Promise(resolve => thief.close(resolve))
+  await (await startLink({ where, env, siteOrigin: SITE, logger: { info() {}, warn() {} }, port, tailscale: false })).close()
 })
 
 test("parallel recentFiles, heads and lookUp preserve deterministic order and reuse tool file lists", async (t) => {
