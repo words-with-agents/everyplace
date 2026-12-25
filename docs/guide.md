@@ -74,7 +74,7 @@ Open [Computers](/computers) → **Add computer**. Install Node.js 22.20 or newe
 Approve the computer yourself in your browser, never through an agent. The request expires in ten minutes. On the newly paired computer, leave the second command (`sync --watch`) running. It checks for changes every 30 seconds and catches up after a disconnection. For example, on the hosted service:
 
 ```sh
-npx --yes --package=https://everyplace.dev/everyplace.tgz everyplace sync --watch
+npx --yes --allow-remote=root --package=https://everyplace.dev/everyplace.tgz everyplace sync --watch
 ```
 
 Change **Skills only** in the computer’s **Settings**. The next sync removes unchanged files and links that Everyplace managed for excluded items. Local edits and backups remain. Review the skills you assign, including their supporting files. A skill can contain work information.
@@ -106,7 +106,7 @@ Everyplace writes between `<!-- everyplace:begin … -->` and `<!-- everyplace:e
 **Instructions → On your computers** lists each agent's instruction file and memory folder for each computer, with their sizes. Everyplace never changes an agent's memory. Text stays on the computer until you share it from there:
 
 ```sh
-npx --yes --package=https://everyplace.dev/everyplace.tgz everyplace sync --watch --share-agent-files
+npx --yes --allow-remote=root --package=https://everyplace.dev/everyplace.tgz everyplace sync --watch --share-agent-files
 ```
 
 With the flag, each sync sends the instruction files and each memory folder's index file, such as Claude Code's `MEMORY.md`, up to 25 KB each and 100 KB in all. A file that looks like it holds a token or private key stays on the computer. Memory folders are named after project paths, so project names are sent only with the flag. Run sync without the flag to clear the shared text.
@@ -114,7 +114,7 @@ With the flag, each sync sends the instruction files and each memory folder's in
 To apply instructions and MCP settings to one trusted project, run the watcher there with the optional flag below, in place of the ordinary watcher.
 
 ```sh
-npx --yes --package=https://everyplace.dev/everyplace.tgz everyplace sync --watch --project .
+npx --yes --allow-remote=root --package=https://everyplace.dev/everyplace.tgz everyplace sync --watch --project .
 ```
 
 Everyplace links combined instructions as `AGENTS.md` and `CLAUDE.md`. It links HTTP server definitions as `.codex/config.toml` and `.mcp.json`. Review the links and keep personal configuration out of Git. Existing project settings take precedence. The terminal lists the files it kept. New servers use `everyplace_<connection-id>` as their key. Existing servers keep their keys so your saved sign-ins still work. Running sync without the flag removes the project links it owns. Agents may require project trust, a restart and separate sign-in to each service.
