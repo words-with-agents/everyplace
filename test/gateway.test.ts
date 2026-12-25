@@ -788,19 +788,37 @@ test("search reuses a complete list briefly, but a read checks the live endpoint
   assert.deepEqual(calls(), [])
 })
 
+test("exact search checks only its granted connector and never supplies a partial list for a word search", async t => {
+  const { run, checks } = fixture(t)
+  const exact = request("search", { query: ` ${read.path} ` })
+  const [hit, repeat, all, missing] = await run([exact, exact, request("search"), request("search", { query: "my-docs.missing" })])
+  assert.equal(value(hit.result)[0].path, read.path)
+  assert.deepEqual(repeat.result, hit.result)
+  assert.match(all.result.content[1].text, /offline/)
+  assert.deepEqual(value(missing.result), [])
+  assert.match(missing.result.content[1].text, /unavailable/)
+  assert.equal(checks(), 7)
+})
+
 test("search retries incomplete discovery and keeps the cache local to one client", async t => {
   const { home, run, starts, checks } = fixture(t)
   const search = request("search", {})
-  await run([search, search])
+  const exact = request("search", { query: read.path })
+  const [, hit, retry, again] = await run([search, exact, request("search", { query: "offline.get-page" }), search])
+  assert.deepEqual(value(hit.result).map((tool: { path: string }) => tool.path), [read.path])
+  assert.equal(hit.result.content.length, 1)
+  assert.deepEqual(value(retry.result), [])
+  assert.match(retry.result.content[1].text, /offline/)
+  assert.match(again.result.content[1].text, /offline/)
   assert.equal(starts(), 1)
-  assert.equal(checks(), 10)
+  assert.equal(checks(), 11)
   const flags = ["--codex-home", home, "--allow", read.path]
   await run([search, search], flags)
   assert.equal(starts(), 2)
-  assert.equal(checks(), 11)
+  assert.equal(checks(), 12)
   await run([search], flags)
   assert.equal(starts(), 3)
-  assert.equal(checks(), 12)
+  assert.equal(checks(), 13)
 })
 
 test("profiles with the same server alias keep separate grants and calls", async t => {
