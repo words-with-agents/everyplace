@@ -353,6 +353,30 @@ test("a device watching the list gets the cached one at once, then one changed f
   detach()
 })
 
+test("a device that joins after the first check failed hears once a check works", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-link-first-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const { env, where } = fixtures(root)
+  const base = sessionSources(env, where)
+  const events = createEventLog()
+  let broken = true
+  let failed = 0
+  const claude = { ...base.claude, files: async () => {
+    if (broken) throw new Error("unreadable")
+    return base.claude.files()
+  } }
+  const sessions = createSessions({ sources: { ...base, claude }, events, recorder: createSpanRecorder(), logger: { info() {}, warn: () => failed++ }, t3Dir: join(where.home, ".t3"), sendable: () => null, pollMs: 300 })
+  t.after(() => sessions.close())
+  await until(() => failed === 1, "the first check to fail")
+  const seen = []
+  const detach = countedLog(events, sessions).subscribe("sessions", event => seen.push(event.data.type))
+  assert.deepEqual((await sessions.list()).sessions, [])
+  broken = false
+  await until(() => seen.length === 1, "the check that works")
+  assert.equal((await sessions.list()).sessions.length, 2)
+  detach()
+})
+
 test("a session older than the newest 200, or than the week the list covers, resolves by id", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "everyplace-link-old-"))
   t.after(() => rmSync(root, { recursive: true, force: true }))

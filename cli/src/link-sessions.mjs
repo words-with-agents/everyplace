@@ -186,7 +186,7 @@ export function createSessions({ sources, events, recorder, logger, t3Dir, senda
         span.end()
       } catch (error) {
         span.end("internal_error")
-        owed ||= listeners > 0
+        owed = true
         logger.warn({ link: { event: "sessions_refresh_failed", message: error.message } })
       } finally {
         endedAt = Date.now()
