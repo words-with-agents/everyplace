@@ -216,14 +216,18 @@ export class ApiError extends Error {
   }
 }
 
-async function post(server, path, body, token, redirect, signal) {
+// With `whole`, a 200 whose body cannot be read fails instead of counting as an empty answer.
+async function post(server, path, body, token, redirect, signal, whole) {
   const res = await fetch(new URL(path, server), {
     method: "POST",
     redirect, signal,
     headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
     body: JSON.stringify(body),
   })
-  const data = await res.json().catch(() => ({}))
+  const data = await res.json().catch(error => {
+    if (whole && res.ok) throw error
+    return {}
+  })
   if (!res.ok) throw new ApiError(res.status, data.message || data.statusText || `${res.status} ${res.statusText}`)
   return data
 }
@@ -814,7 +818,12 @@ export async function main(argv, { env = process.env, log = console.log, input =
       if (config && !checks.isSkillsOnly() && readFileSync(marker, "utf8") === files.pairingKey(config)) {
         cua = async () => {
           checks.checkPairing(config, true)
-          const computers = await post(config.server, "/api/device/cua", {}, config.token, "error", AbortSignal.timeout(8000))
+          const read = () => post(config.server, "/api/device/cua", {}, config.token, "error", AbortSignal.timeout(8000), true)
+          // Only an answer from the server says anything about the pairing. A busy computer can miss one, so it is asked twice.
+          const computers = await read().catch(error => {
+            if (error instanceof ApiError) throw error
+            return read().catch(again => { throw again instanceof ApiError ? again : Object.assign(again, { unanswered: true }) })
+          })
           checks.checkPairing(config, true)
           return computers
         }
