@@ -1883,7 +1883,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
   const secret = "api_key = 4f9a8b7c6d5e4f3a"
   const stoppedAt = async (input: object) => (await run([request("write", { path: "docs.save", input })]))[0].content[0].text
   const place = (where: string) => `Stopped before sending potentially sensitive data. It is in ${where}. Remove or reword that part, then retry. No change was sent.`
-  assert.equal(await stoppedAt({ page: "a", files: [{ name: "a.md", content: "fine" }, { name: "b.md", content: `one\n${secret}\nthree\n${secret}` }] }), place("input.files[1].content, lines 2, 4"))
+  assert.equal(await stoppedAt({ page: "a", files: [{ name: "a.md", content: "fine" }, { name: "b.md", content: `one\n  ${secret}\nthree\n  ${secret}` }] }), place("input.files[1].content, lines 2, 4"))
   assert.equal(await stoppedAt({ page: secret }), place("input.page"))
   assert.equal(await stoppedAt({ page: "a", settings: { token: "4f9a8b7c6d5e4f3a" } }), place("input.settings.token"))
   assert.equal(await stoppedAt({ page: "a", [secret]: 1 }), place("input"))
