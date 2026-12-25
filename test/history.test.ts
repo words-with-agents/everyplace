@@ -2,11 +2,11 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import * as v from "valibot"
 import { apikey } from "../server/databases/default/auth.ts"
-import { historyUsage } from "../server/databases/default/history.ts"
+import { history, historyUsage } from "../server/databases/default/history.ts"
 import { deleteItem, removeMachine, initializeWorkspaces, saveItem, setPrimary } from "../server/utils/everyplace.ts"
 import { closedHour, deviceQuota, queueReset } from "../server/utils/teleproxy.ts"
-import { HISTORY_QUOTA, historyPage, HistoryQuery, recordHistory, recordHistoryBatch } from "../server/utils/history.ts"
-import { defineHistory, readHistory } from "../shared/history/types.ts"
+import { HISTORY_QUOTA, historyId, historyPage, HistoryQuery, recordHistory, recordHistoryBatch } from "../server/utils/history.ts"
+import { defineHistory, historyTypes, readHistory } from "../shared/history/types.ts"
 import { pairComputer, testDb } from "./helpers.ts"
 
 const skill = { kind: "skill" as const, name: "pdf-tools", body: "---\nname: pdf-tools\n---\nUse it." }
@@ -223,4 +223,55 @@ test("a merged edit moves ahead of intervening subjects across pages", async () 
   const second = await page(db, id, { limit: "1", before: first.next })
   assert.deepEqual([...first.entries, ...second.entries].map(e => [e.subject, e.at]), [["item:a", 300], ["item:b", 200]])
   assert.equal(second.next, null)
+})
+
+test("every filter combination returns the rows the filters describe, and a time range seeks the id index", async () => {
+  const logged: { sql: string; params: unknown[] }[] = []
+  const db = testDb({ logQuery(sql, params) { logged.push({ sql, params }) } })
+  const [space] = await initializeWorkspaces(db, "u1")
+  const workspaceId = space!.id
+  let seed = 7
+  const random = (n: number) => (seed = (seed * 1_103_515_245 + 12_345) % 2 ** 31) % n
+  const pick = <T,>(values: readonly T[]) => values[random(values.length)]!
+  const typeNames = ["item.created", "task.created", "machine.paired", "access.agents.changed", "teleproxy.hourly"] as const
+  const actors = ["owner", "agent:codex", "machine:m1", "system"]
+  const stored = Array.from({ length: 300 }, () => ({
+    at: pick([0, 1, 31, 32, 1_000, 1_024]) + random(3) * 32 ** 4 + random(40), type: pick(typeNames), subject: pick(["item:a", "item:b", null]),
+    label: pick(["Alpha", "beta", null]), actor: pick(actors), machineId: pick(["mc_1", "mc_2", null]),
+  }))
+  await db.insert(history).values(await Promise.all(stored.map(async row => ({
+    ...row, id: await historyId(row.at), workspaceId, v: 1, data: {}, bytes: 1,
+  }))))
+  // A merged edit takes a later `at` and an id made from it.
+  await recordHistory(db, edit(workspaceId, "item:a", 1, 100), "owner")
+  await recordHistory(db, edit(workspaceId, "item:a", 2, 1_100), "owner")
+  stored.push({ at: 1_100, type: "item.updated" as never, subject: "item:a", label: null, actor: "owner", machineId: null })
+
+  const area = (name: string) => Object.entries(historyTypes).filter(([, d]) => d.area === name).map(([type]) => type)
+  const edges = [0, 1, 31, 32, 33, 1_000, 1_023, 1_024, 32 ** 4, 32 ** 4 + 5, 2 * 32 ** 4 + 39, 32 ** 10 - 2, 32 ** 10 - 1, 32 ** 10, 2 ** 52]
+  for (let run = 0; run < 150; run++) {
+    const filters: Record<string, string> = {}
+    if (random(3) === 0) filters.from = String(pick(edges))
+    if (random(3) === 0) filters.to = String(pick(edges))
+    if (random(4) === 0) filters.type = pick(typeNames)
+    if (random(5) === 0) filters.area = pick(["config", "computers", "tasks", "teleproxy"])
+    if (random(4) === 0) filters.subject = "item:a"
+    if (random(4) === 0) filters.machineId = "mc_1"
+    if (random(5) === 0) filters.actor = pick(["owner", "agent", "machine", "system"])
+    if (random(6) === 0) filters.q = "ALP"
+    const expected = stored.filter(row =>
+      (!filters.from || row.at >= Number(filters.from)) && (!filters.to || row.at <= Number(filters.to))
+      && (!filters.type || row.type === filters.type) && (!filters.area || area(filters.area).includes(row.type))
+      && (!filters.subject || row.subject === filters.subject) && (!filters.machineId || row.machineId === filters.machineId)
+      && (!filters.actor || (filters.actor === "owner" || filters.actor === "system" ? row.actor === filters.actor : row.actor.startsWith(filters.actor + ":")))
+      && (!filters.q || row.label?.toLowerCase().includes("alp")))
+    logged.length = 0
+    const { entries } = await page(db, workspaceId, { limit: "200", ...filters })
+    assert.deepEqual(entries.map(e => e.at).sort((a, b) => a - b), expected.map(row => row.at).sort((a, b) => a - b).slice(-200), JSON.stringify(filters))
+    const select = logged.find(entry => /from ["`]history["`]/.test(entry.sql))!
+    const plan = (db.$client.prepare(`EXPLAIN QUERY PLAN ${select.sql}`).all(...select.params as string[]) as { detail: string }[]).map(r => r.detail).join(" | ")
+    const seek = String.raw`workspace_id=\? AND (type=\? AND |subject=\? AND )?`
+    if (filters.from && Number(filters.from) < 32 ** 10) assert.match(plan, new RegExp(seek + String.raw`id>\?`), plan)
+    if (filters.to && Number(filters.to) < 32 ** 10 - 1) assert.match(plan, new RegExp(seek + String.raw`(id>\? AND )?id<\?`), plan)
+  }
 })
