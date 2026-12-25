@@ -99,9 +99,10 @@ test("session.send hands a message to T3, Claude Code and Codex and follows its 
   t.after(() => served.close())
 
   const reader = (await pairDevice(env, "reader")).open()
+  t.after(() => reader.close())
   const writerDevice = await pairDevice(env, "writer", "--send")
   const writer = writerDevice.open()
-  t.after(() => { reader.close(); writer.close() })
+  t.after(() => writer.close())
 
   const sends = async () => Object.fromEntries((await writer.request("sessions.list", {})).sessions.map(session => [session.id, session.send]))
   assert.deepEqual(await sends(), {
@@ -184,6 +185,9 @@ test("session.send hands a message to T3, Claude Code and Codex and follows its 
   assert.deepEqual(await writer.request("session.send", { ...plain, text: "third" }), { accepted: true, via: "claude" })
   await until(() => exited().length === 5, "the third turn to end")
 
+  // Stop automatic reconnects before reusing the port and writer credential in the CLI.
+  reader.close()
+  writer.close()
   await served.close()
   writeFileSync(env.FAKE_HOLD, "")
   const child = spawn(process.execPath, [cli, "link", "serve", "--no-tailscale", "--port", String(port)], { env, stdio: ["ignore", "pipe", "inherit"] })
@@ -197,8 +201,9 @@ test("session.send hands a message to T3, Claude Code and Codex and follows its 
   const before = calls().length
   assert.deepEqual(await again.request("session.send", { id: `codex:${CODEX_ID}`, text: "held" }), { accepted: true, via: "codex" })
   const held = await until(() => calls().length > before && calls().find(entry => entry.tool === "codex" && Buffer.from(entry.stdin, "base64").toString() === "held"), "the held codex call")
+  const exitedServe = once(child, "exit", { signal: AbortSignal.timeout(15_000) })
   child.kill("SIGTERM")
-  const [code] = await once(child, "exit")
+  const [code] = await exitedServe
   assert.equal(code, 0)
   assert.throws(() => process.kill(held.pid, 0), { code: "ESRCH" })
 })
