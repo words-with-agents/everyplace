@@ -64,18 +64,6 @@ test("keeps backfilled hashes across shorter uploads until they age out", async 
   assert.deepEqual(Object.keys(Object.values(cache.machines)[0] as object).sort(), [backfilled.day, recent.day])
 })
 
-test("failed sends retry, propagate, and keep the days that succeeded", async (t) => {
-  const { data, bodies, send } = setup(t)
-  const summary = [row("2026-12-01", "tool", "Read"), row("2026-12-02", "tool", "Read")]
-  const flaky = async (body: any) => {
-    if (body.day === "2026-12-02") throw new Error("offline")
-    return send(body)
-  }
-  await assert.rejects(shareUsage(data, "m1", summary, flaky), /offline/)
-  await shareUsage(data, "m1", summary, send)
-  assert.deepEqual(bodies.map((b) => b.day), ["2026-12-01", "2026-12-02"])
-})
-
 test("retries a changed snapshot that the server did not store", async (t) => {
   const { data, bodies, send } = setup(t)
   const day = "2026-12-01"

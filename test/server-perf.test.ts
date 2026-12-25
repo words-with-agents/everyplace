@@ -175,7 +175,6 @@ test("narrow workspace helpers match full getWorkspace output and cut redundant 
   const skill = await saveItem(db, "owner", ws.id, { kind: "skill", name: "notes", body: "---\nname: notes\ndescription: Take notes\n---\nBody" })
   await saveItem(db, "owner", ws.id, { kind: "connection", name: "Docs", body: "https://docs.example.org/mcp" })
   const inst = await saveItem(db, "owner", ws.id, { kind: "instruction", name: "style.md", body: "Be concise." })
-  await setSkillTarget(db, "owner", ws.id, machineId, { itemId: skill.id, agent: "codex", enabled: false }).catch(() => {})
 
   // getItem: 1 query
   reset()

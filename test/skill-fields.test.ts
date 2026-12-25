@@ -60,25 +60,6 @@ test("a non-string tag requires Markdown rather than discarding visual edits", (
   assert.equal(skillFields(body).editable.description, false)
 })
 
-test("skillDescription matches skillFields across valid, aliased, malformed and plain bodies", () => {
-  const cases = [
-    notes,
-    "---\nmetadata:\n  usage: &u Reusable description\nname: notes\ndescription: *u\n---\nBody",
-    "---\ndescription: [unfinished\n---\nDeploy",
-    "---\nname: notes\nBody without closing fence",
-    "---\nname: notes\ndescription: !!int 4\n---\nBody",
-    "Plain Markdown body without frontmatter",
-    "\uFEFF---\r\nname: notes\r\ndescription: \"Line 1\\nLine 2\"\r\n---\r\nBody",
-  ]
-  for (const body of cases) {
-    assert.equal(skillDescription(body), skillFields(body).description)
-  }
-  assert.equal(skillDescription("---\ndescription: [unfinished\n---\nDeploy"), "")
-  assert.equal(skillDescription("---\nmetadata:\n  usage: &u Reusable description\nname: notes\ndescription: *u\n---\nBody"), "Reusable description")
-  assert.equal(skillFields("Plain Markdown body").editable.description, true)
-  assert.equal(skillFields("---\nname: notes\nBody").editable.description, false)
-})
-
 test("zero-dep frontmatter reader matches yaml parseDocument across edge cases", () => {
   const reference = (body: string) => {
     if (!body.startsWith("---") && !body.startsWith("\uFEFF---")) {

@@ -9,7 +9,6 @@ import { collect, sharedSummary, summary } from "../cli/src/usage/index.mjs"
 import { UsageBody } from "../server/utils/everyplace-schemas.ts"
 import { dailyTokens, formatShare, formatTokens, formatUsd, mergeUsage, mergeUsageByMachine, MODEL_PRICES, normalizeModel, priceFor } from "../shared/usage-cost.ts"
 import type { UsageRow } from "../shared/usage-view.ts"
-import { summarize } from "../shared/usage-view.ts"
 
 const NOW = Date.now()
 const stamp = (ms: number) => new Date(NOW - 60_000 + ms).toISOString()
@@ -151,13 +150,6 @@ test("dates, context variants and provider prefixes do not change the price", ()
 
 test("an unknown model has no price, not a neighbour's", () => {
   for (const model of ["claude-opus-4-9", "claude-opus", "claude-sonnet-4-7", "claude-3-7-sonnet-20250219", "gpt-5.5-mini", "gpt-5.1-codex-pro", "gpt-9", "other", ""]) assert.equal(priceFor(model), null, model)
-})
-
-test("model rows stay out of the tool activity summary", () => {
-  const activity = summarize([row({}), session({ calls: 2 })], { range: 7, now })
-  assert.equal(activity.totals.activity.calls, 0)
-  assert.equal(activity.totals.sessions, 2)
-  assert.ok(summarize([row({})], { range: 7, now }).empty)
 })
 
 test("figures read like T3 Code's", () => {

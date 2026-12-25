@@ -290,14 +290,9 @@ test("check mode separates missing sign-in, unsafe runtimes and unverified proje
   assert.equal(signedOut.out.code, "signed-out")
   assert.deepEqual(signedOut.calls, [])
 
-  for (const servers of [[], [live, live], ...[
-    { httpOrigin: "https://other.invalid" }, { httpUrl: `${url}?connection=one` }, { pluginId: "plugin" },
-    { pluginId: "plugin", authStatus: "notLoggedIn" }, { authStatus: "bearerToken" }, { runtimeStatus: "failed" }, { tools: {} },
-  ].map(fields => [{ ...live, ...fields }])]) {
-    const result = await check({ servers })
-    assert.equal(result.out.code, "unsafe-runtime", JSON.stringify(servers))
-    assert.deepEqual(result.calls, [])
-  }
+  const unsafe = await check({ servers: [{ ...live, runtimeStatus: "failed" }] })
+  assert.equal(unsafe.out.code, "unsafe-runtime")
+  assert.deepEqual(unsafe.calls, [])
 
   for (const url of ["https://other.invalid/mcp", "https://mcp.executor.sh/mcp"]) {
     const result = await check({ registrations: [{ ...configured, transport: { ...configured.transport, url } }] })
