@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto"
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmdirSync, rmSync, symlinkSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmdirSync, rmSync, symlinkSync } from "node:fs"
 import { dirname, join, posix, relative } from "node:path"
 import { AGENTS, writeGlobalInstructions } from "./agent-files.mjs"
 import { adoptableTarget, regularFile, skillDestinations, hash, inspectPath, manifestFile, lexists, readLink, safeLstat, SKILL_NAME, writeFile } from "./files.mjs"
@@ -380,6 +380,8 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
         nextLinks[link] = target
         report.adopted.push([link, old])
       } else if (current === target) nextLinks[link] = target
+      // The store was reached through another path this time, such as a linked data folder. The link Everyplace made still leads to it.
+      else if (current && current === manifest.links[link] && existsSync(current) && realpathSync(current) === realpathSync(target)) nextLinks[link] = current
       else if (projectLink && !manifest.links[link]) report.local.push(link)
       else report.kept.push(link)
       continue
