@@ -84,6 +84,35 @@ test("a symlinked file and an edited block are left alone without making the syn
   parse(AgentFilesBody, JSON.parse(JSON.stringify(reported)))
 })
 
+test("a sync from a session whose config folder links to the usual file updates that file and keeps its record", (t) => {
+  const { home, store, claude, sync } = setup(t)
+  sync("One.")
+  const account = join(home, "accounts", "claude", "one")
+  mkdirSync(account, { recursive: true })
+  symlinkSync(claude, join(account, "CLAUDE.md"))
+  const inSession = (body: string) => apply({ home, store, env: { CLAUDE_CONFIG_DIR: account }, items: [instruction(body)] })
+
+  const report = inSession("Two.")
+  assert.deepEqual(report.held, [])
+  assert.match(readFileSync(claude, "utf8"), /Two\./)
+  assert.deepEqual(agentFiles({ home, env: { CLAUDE_CONFIG_DIR: account }, managed: managedBlocks(store) })
+    .map((entry: { agent: string, instructions: { path: string, held?: string } }) => [entry.agent, entry.instructions.path, entry.instructions.held]), [["codex", "~/.codex/AGENTS.md", undefined], ["claude", "~/.claude/CLAUDE.md", undefined]])
+
+  // A folder of its own is a different file. The usual one is not visited, and is still Everyplace's afterwards.
+  const apart = join(home, "apart")
+  mkdirSync(apart)
+  apply({ home, store, env: { CLAUDE_CONFIG_DIR: apart }, items: [instruction("Three.")] })
+  assert.match(readFileSync(join(apart, "CLAUDE.md"), "utf8"), /Three\./)
+  assert.match(readFileSync(claude, "utf8"), /Two\./)
+  assert.deepEqual(sync("Four.").held, [])
+  assert.match(readFileSync(claude, "utf8"), /Four\./)
+
+  // A block the user changed is still theirs.
+  writeFileSync(claude, readFileSync(claude, "utf8").replace("Four.", "Four, my way."))
+  assert.deepEqual(inSession("Five.").held.map((entry: { path: string }) => entry.path), [claude])
+  assert.match(readFileSync(claude, "utf8"), /Four, my way\./)
+})
+
 test("a block the user deleted stays out on that computer until the agent is turned off and on", (t) => {
   const { home, store, claude, sync } = setup(t)
   writeFileSync(claude, "# Mine\n")
