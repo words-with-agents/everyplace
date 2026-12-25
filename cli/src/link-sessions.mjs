@@ -171,15 +171,15 @@ export function createSessions({ sources, events, recorder, logger, t3Dir, senda
         const files = [...recent.values()]
         const threads = t3Threads(t3Dir, files.map(file => file.sessionId))
         const next = JSON.stringify(files.map(file => [file.path, file.size, file.mtime, threads.get(file.sessionId)]))
-        let changed = owed
+        let changed = false
         if (next !== stamp) {
-          changed ||= stamp !== undefined
+          changed = stamp !== undefined
           await relist(threads)
           stamp = next
           span.annotate({ relisted: true, sessions: cache.sessions.length })
         }
         cache.checkedAt = Date.now()
-        if (changed) {
+        if (changed || owed) {
           owed = false
           events.append("sessions", { type: "changed" }, { trace: span.context })
         }
