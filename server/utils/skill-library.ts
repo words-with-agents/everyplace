@@ -196,7 +196,8 @@ function buildLibrary(db: Db, userId: string, workspaceId: string, person: { ema
       .where(eq(everyplaceMachines.workspaceId, workspaceId))
     // A skill token outlives its skill, as the key has no foreign key, so it lists only while the skill is there.
     const tokenItem = sql<string | null>`json_extract(${apikey.metadata}, '$.itemId')`
-    const tokensQuery = () => db.select({ id: apikey.id, itemId: items.id, createdAt: apikey.createdAt }).from(apikey)
+    // D1 keys a batch row by column name, so the skill's id needs a name of its own next to the key's.
+    const tokensQuery = () => db.select({ id: apikey.id, itemId: sql<string | null>`${items.id}`.as("item_id"), createdAt: apikey.createdAt }).from(apikey)
       .leftJoin(items, and(local, eq(items.id, tokenItem)))
       .where(and(keysInWorkspace("skill", userId, workspaceId), or(isNull(tokenItem), isNotNull(items.id))))
     let rows, machines, tokens

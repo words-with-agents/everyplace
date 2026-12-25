@@ -138,8 +138,8 @@ require("node:readline").createInterface({input:process.stdin}).on("line", line=
   if(page==="down")return console.log(JSON.stringify({id,error:{message:"private"}}))
   if(page==="scope")return console.log(JSON.stringify({id,error:{message:"tool call failed for a@b.example: Transport send error: Insufficient scope"}}))
   if(page==="exit")process.exit(1)
-  const fail=page==="fail"||page==="refused"
-  result={content:[{type:"text",text:page==="refused"?"404 No such page: 'private-page' for ana@example.com":fail?"private":page}],structuredContent:{page},isError:fail,_meta:"private"}
+  const fail=page==="fail"||page==="refused"||page==="limited"||page==="bare"
+  result={content:[{type:"text",text:page==="refused"?"404 No such page: 'private-page' for ana@example.com":page==="limited"?"429: GitHub's REST quota for this account is used up until 19:45 UTC. The sign-in is fine.":page==="bare"?"429":fail?"private":page}],structuredContent:{page},isError:fail,_meta:"private"}
   if(page==="json-text"){
    result={content:[{type:"text",text:"hello"},{type:"text",text:JSON.stringify({token:"synthetic-value"})}]}
   }
@@ -1031,14 +1031,22 @@ test("an upstream error stops the script and neither errors nor metadata leak", 
 
 test("a read the tool refuses with a 4xx says why, without private data", async t => {
   const { run } = fixture(t)
-  const [reply] = await run([request("execute", one(read.path, { page: "refused" }))])
+  const [reply, limited, bare] = await run(["refused", "limited", "bare"].map(page => request("execute", one(read.path, { page }))))
   assert.equal(reply.result.isError, true)
+  // A 429 is about the tool's quota, so it is told apart from a sign-in problem and keeps the time to retry.
+  assert.equal(limited.result.content[0].text, "Read 1 (my-docs.get-page) was refused because the tool's quota is used up (429): "
+    + "GitHub's REST quota for this account is used up until 19:45 UTC. The sign-in is fine. Nothing after it ran. Wait before retrying. Signing in again does not help.")
+  // The status alone, with no words, still says to wait and not to sign in again.
+  assert.equal(bare.result.content[0].text, "Read 1 (my-docs.get-page) was refused because the tool's quota is used up (429). Nothing after it ran. Wait before retrying. Signing in again does not help.")
   assert.equal(reply.result.content[0].text, "Read 1 (my-docs.get-page) was rejected by the tool (404): No such page: [text] for [email]. Nothing after it ran. Fix the input with the tool's schema from search, then retry.")
 })
 
 test("codex failures name the cause class and next step and never echo the error text", () => {
   const failed = (code: string | undefined) => codexFailure(Object.assign(new Error("account a@b.example"), { code }), "Read 2 (docs.get)", true)
   assert.equal(failed("CODEX_TIMEOUT"), "Read 2 (docs.get) timed out after 45 s. Nothing after it ran. Retry once. If it repeats, check that server's connection in the selected Codex home.")
+  const timeout = Object.assign(new Error("timeout"), { code: "CODEX_TIMEOUT" })
+  assert.match(codexFailure(timeout, "Read 1 (docs.get)", true, { ms: 44_000, before: 0 }), /^Read 1 \(docs\.get\) timed out after 45 s\./)
+  assert.match(codexFailure(timeout, "Read 1 (docs.get)", true, { ms: 3000, before: 0 }), /^Read 1 \(docs\.get\) ran out of time, .* Nothing after it ran\. Retry once\.$/)
   assert.match(failed("CODEX_TRANSPORT"), /lost the Codex app-server\. Nothing after it ran\./)
   assert.match(failed("ENOENT"), /not on PATH or the Codex home is missing/)
   assert.match(failed(undefined), /failed for a reason the gateway does not report\./)
@@ -1920,6 +1928,21 @@ test("list_computers reads current preferences only for the paired profile and n
   assert.equal(bad.error.code, -32602)
   assert.equal(removed.error.code, -32602)
   assert.equal(reads, 2)
+  // One missed answer is asked again. Two say nothing about the pairing, and a refusal from the server is not asked again.
+  const late = () => { throw new DOMException("timeout", "TimeoutError") }
+  // The deadline can also pass after the 200 arrived, while its body is read.
+  const cut = () => Object.assign(Response.json(targets), { json: async () => late() })
+  const answers: (() => Response)[] = [late, () => Response.json(targets), cut, () => Response.json(targets)]
+  t.mock.method(globalThis, "fetch", async () => (answers.shift() ?? late)())
+  const [retried, cutOff, silent] = await run([request("list_computers"), request("list_computers"), request("list_computers")], ["--codex-home", home])
+  assert.deepEqual(JSON.parse(retried.result.content[0].text), targets)
+  assert.deepEqual(JSON.parse(cutOff.result.content[0].text), targets)
+  assert.equal(silent.result.content[0].text, "Could not read computer preferences, because Everyplace did not answer twice. This says nothing about the pairing. Retry once.")
+  reads = 0
+  t.mock.method(globalThis, "fetch", async () => (reads++, Response.json({ message: "Unauthorized" }, { status: 401 })))
+  const [refused] = await run([request("list_computers")], ["--codex-home", home])
+  assert.equal(refused.result.content[0].text, "Could not read computer preferences. Check the pairing and connection before choosing a computer.")
+  assert.equal(reads, 1)
   writeFileSync(join(env.EVERYPLACE_HOME, "config.json"), JSON.stringify({ ...config, machineId: "another" }))
   const [changed] = await run([list])
   assert.ok(!changed.result.tools.some((tool: { name: string }) => tool.name === "list_computers"))
@@ -2074,6 +2097,11 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
   rmSync(listed)
   elapsed = 44_800
   const [silent] = await run([write("silent")])
-  assert.match(silent.content[0].text, /tool did not answer within 45 s\. Verify the result before retrying\./)
+  assert.match(silent.content[0].text, /listing the connections used most of the request's 45 s and the tool did not answer in what was left\. Verify the result before retrying\./)
   assert.deepEqual(readFileSync(sent, "utf8").trim().split("\n"), ["save:first", "save:invalid", "get:invalid", "save:silent"])
+  // A read that got only the end of the request is not blamed on its server.
+  rmSync(listed)
+  const [late] = await run([request("execute", { code: 'await call("docs.get", { page: "a" }); return await call("docs.get", { page: "silent" })' })])
+  assert.equal(late.content[0].text, "Read 2 (docs.get) ran out of time, because one request has 45 s for listing the connections and all of its reads, "
+    + "and most of it was used before this read. The 1 read before it finished. Nothing after it ran. Retry with fewer reads in one script.")
 })
