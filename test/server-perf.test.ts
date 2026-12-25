@@ -33,7 +33,7 @@ import { skillLibrary, skillTokenRequest } from "../server/utils/skill-library.t
 import { readRelease, releaseResponse, skillToken } from "../server/utils/skill-access.ts"
 import { serveCatalog } from "../server/utils/skill-catalog.ts"
 import { saveInventory } from "../server/utils/connection-inventory.ts"
-import { pairComputer, testAuth, testDb } from "./helpers.ts"
+import { pairComputer, testAuth, testDb, testKeys } from "./helpers.ts"
 
 function sqliteClient(db: Db) {
   return (db as Db & { $client: DatabaseSync }).$client
@@ -46,7 +46,13 @@ function trackedBatches(db: Db) {
       async value(items: unknown[]) {
         batchSizes.push(items.length)
         const out = []
-        for (const item of items) out.push(await item)
+        for (const item of items) {
+          // D1 returns batch rows keyed by column name, so two columns with one name become one and the rest shift.
+          const sql = (item as { toSQL?(): { sql: string } }).toSQL?.().sql
+          const names = sql ? sqliteClient(db).prepare(sql).columns().map(column => column.name) : []
+          assert.deepEqual(names.filter((name, at) => names.indexOf(name) !== at), [], sql)
+          out.push(await item)
+        }
         return out
       },
     },
@@ -133,6 +139,15 @@ test("device polling routes minimize queries and drop unused blobs", async () =>
   const report = await readTeleproxy(db, "owner", ws.id, "owner")
   assert.equal(report?.snapshot, "snap-1")
   assert.equal(queries.length, 1)
+})
+
+test("a skill token lists with its own id in a D1 batch", async () => {
+  const { d1Like } = trackedBatches(testDb())
+  await d1Like.insert(user).values({ id: "owner", name: "Owner", email: "owner@example.org", emailVerified: true })
+  const ws = await createWorkspace(d1Like, "owner", "Personal")
+  const { id } = await skillTokenRequest(d1Like, testKeys(d1Like), "owner", ws.id, { action: "token" })
+  const { tokens } = await (await skillLibrary(d1Like, "owner", ws.id)).list()
+  assert.deepEqual(tokens.map(token => [token.id, token.itemId]), [[id, null]])
 })
 
 test("batchQueries dispatches one db.batch call on D1-compatible databases", async () => {
