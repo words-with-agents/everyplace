@@ -83,7 +83,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
       - run: pnpm --filter '@everyplace/ai-*' --filter @everyplace/t3-threads test
-      - run: pnpm test
+      # Not `pnpm test`: it builds Teleproxy and Connect again, and the install's postinstall just built them.
+      - run: node --test test/*.test.*
       - run: pnpm typecheck
       - name: Build and verify the Cloudflare worker
         run: |
@@ -136,7 +137,9 @@ jobs:
           # The Docker Hub login that GitHub's runners carry can be refused, so pull the same image from Google's mirror.
           VITEHUB_NODE_IMAGE: mirror.gcr.io/library/node:24-slim
         run: |
-          pnpm build
+          # The build above already packed the CLI. The plugins carry the origin, so they are packed again for this host.
+          pnpm plugins:pack
+          pnpm exec nuxt build
           sh scripts/check-image.sh
 
   release-version:
