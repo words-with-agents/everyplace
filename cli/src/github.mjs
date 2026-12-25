@@ -75,10 +75,23 @@ const text = (value, max = 500) => (typeof value === "string" ? value.slice(0, m
 const gitSha = (value) => typeof value === "string" && /^[a-f0-9]{40}$/.test(value)
 
 function githubReader(target, run, objectCache) {
+  // A used-up quota fails every REST read while the sign-in is fine. The status comes first, so a gateway can tell it from a sign-in problem.
+  const quota = async () => {
+    let core
+    try {
+      // GitHub does not count this read against the quota.
+      core = JSON.parse(await run(api("rate_limit", ".resources.core | {remaining, reset}")))
+    } catch {}
+    const until = core?.remaining === 0 && Number.isSafeInteger(core.reset)
+      ? `is used up until ${new Date(core.reset * 1000).toISOString().slice(11, 16)} UTC`
+      : "is limited for a few minutes"
+    return new Refusal(`429: GitHub's REST quota for this account ${until}. The sign-in is fine, and GraphQL has its own quota.`)
+  }
   const read = async (args) => {
     try {
       return JSON.parse(await run(args))
-    } catch {
+    } catch (error) {
+      if (/rate limit/i.test(error?.stderr)) throw await quota()
       throw new Refusal("GitHub CLI is unavailable, not signed in to github.com, or could not read this.")
     }
   }
