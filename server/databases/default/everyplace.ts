@@ -70,6 +70,8 @@ export const everyplaceItems = sqliteTable(
     source: text("source").notNull().default(""),
     version: integer("version").notNull().default(1),
     updatedAt: integer("updated_at").notNull(),
+    // The workspace revision at this item's last write, set by the item_revision triggers. One value per item, overwritten.
+    revision: integer("revision").notNull().default(0),
   },
   (table) => [uniqueIndex("items_name_idx").on(table.workspaceId, table.kind, table.name)],
 )
