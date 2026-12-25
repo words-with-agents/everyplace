@@ -82,6 +82,8 @@ jobs:
       - run: echo "BETTER_AUTH_SECRET=$(openssl rand -hex 32)" >> "$GITHUB_ENV"
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
+      - name: Check that the docs name a version npm serves
+        run: node scripts/check-npm-docs.mjs
       - run: pnpm --filter '@everyplace/ai-*' --filter @everyplace/t3-threads test
       # Not `pnpm test`: it builds Teleproxy and Connect again, and the install's postinstall just built them.
       - run: node --test test/*.test.*
