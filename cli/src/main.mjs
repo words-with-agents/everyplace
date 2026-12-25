@@ -888,6 +888,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
       const paired = values["device-code-stdin"]
         ? await waitForApproval({ server, deviceCode: await readStdinLine(input), name, skillsOnly, post })
         : await devicePair({ server, name, skillsOnly, post, log })
+      if (values.workspace && paired.workspaceId !== values.workspace) throw new Error(`Approved for a different profile (${paired.workspaceName}). No files synced. Remove this computer from Computers in that profile, then run the command again and approve the requested profile.`)
       if (skillsOnly && !paired.skillsOnly) throw new Error("Server did not confirm skills-only pairing. No files synced. Remove this computer and update the server.")
       const config = { server, token: paired.token, machineId: paired.machineId, workspaceId: paired.workspaceId, workspaceName: paired.workspaceName, privateFrom }
       writeConfig(where.config, config)

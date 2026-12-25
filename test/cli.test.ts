@@ -283,6 +283,20 @@ test("a local file named like a temporary download survives sync", (t) => {
   assert.equal(readFileSync(sibling, "utf8"), "my local file")
 })
 
+test("pair rejects approval for a different profile before saving credentials or syncing", { timeout: 5000 }, async (t) => {
+  const db = testDb()
+  const [ws] = await initializeWorkspaces(db, "u1")
+  const { home } = temp(t)
+  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: join(home, "data"), PATH: "" }
+  const pairing = pairingRoutes(db)
+  pairing.approve("u1", ws!.id)
+  t.mock.method(globalThis, "fetch", async (url: URL, init: RequestInit) => {
+    return Response.json(await pairing.route(url, JSON.parse(String(init.body))))
+  })
+  await assert.rejects(main(["pair", "--watch", "--server", "https://example.com", "--profile", "another-profile"], { env, log() {} }), /Remove this computer from Computers/)
+  assert.equal(existsSync(join(home, "data", "config.json")), false)
+})
+
 test("pair --watch keeps the new computer in sync until its pairing is removed", { timeout: 30_000 }, async (t) => {
   const db = testDb()
   const [ws] = await initializeWorkspaces(db, "u1")
@@ -293,7 +307,7 @@ test("pair --watch keeps the new computer in sync until its pairing is removed",
   const server = await deviceServer(db)
   t.after(() => server.close())
   server.approve("u1", ws!.id)
-  const watching: Promise<number> = main(["pair", "--watch", "--interval", "5", "--server", server.url], { env, log: (line: string) => log.push(line) })
+  const watching: Promise<number> = main(["pair", "--watch", "--profile", ws!.id, "--interval", "5", "--server", server.url], { env, log: (line: string) => log.push(line) })
   const skill = (name: string) => join(home, ".claude", "skills", name, "SKILL.md")
   const arrives = async (name: string) => {
     while (!existsSync(skill(name))) await sleep(50, undefined, { signal: t.signal })
