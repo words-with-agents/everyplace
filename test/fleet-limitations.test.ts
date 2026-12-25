@@ -6,7 +6,7 @@ import { FleetSearch } from "../server/utils/everyplace-schemas.ts"
 import { removeMachine, restrictToSkills } from "../server/utils/everyplace.ts"
 import { deviceLimitations, fleetLimitations, reportLimitation, saveLimitations } from "../server/utils/limitations.ts"
 import { setAgentUsageAccess } from "../server/utils/usage.ts"
-import { privateWorkspaces, testDb, testKeys, pairComputer } from "./helpers.ts"
+import { privateWorkspaces, testDb, pairComputer } from "./helpers.ts"
 
 const now = Date.parse("2026-12-10T12:00Z")
 const day = "2026-12-10"
@@ -30,7 +30,7 @@ test("fleet reads expose only the selected workspace's full pairings and shared 
   const empty = await pair("Empty")
   const silent = await pair("Silent")
   const other = await pair("Other", work!.id)
-  const read = (filters: Parameters<typeof deviceLimitations>[2] = {}) => deviceLimitations(db, testKeys(db), "Bearer " + laptop.token, filters, now)
+  const read = (filters: Parameters<typeof deviceLimitations>[2] = {}) => deviceLimitations(db, "Bearer " + laptop.token, filters, now)
   const upload = (machine: typeof laptop, rows: typeof row[]) => saveLimitations(db, machine.machineId, { day, updatedAt: now, limitations: { version: 1, rows } }, now)
   await upload(laptop, [row])
   await upload(desktop, [{ ...row, reports: 1, completed: 0, blocked: 1 }])
