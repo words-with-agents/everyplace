@@ -6,7 +6,7 @@ import { createInterface } from "node:readline/promises"
 import { setTimeout as sleep } from "node:timers/promises"
 import { fileURLToPath } from "node:url"
 import { parseArgs, promisify } from "node:util"
-import { HOSTED_ORIGIN, pairingOrigin } from "./origin.mjs"
+import { HOSTED_ORIGIN, npxCli, pairingOrigin } from "./origin.mjs"
 
 const HELP = `everyplace: your Everyplace skills, scripts, instructions and connections on this computer
 
@@ -18,6 +18,7 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
   everyplace accounts codex --launcher                  install and print the Codex launcher path
   everyplace accounts login|logout claude <name>        sign a Claude account in or out on this computer
   everyplace pair [--name <computer>] [--server <url>]          connect this computer: open the page it prints and approve it
+  everyplace pair --watch                                      connect this computer and keep it in sync, as sync --watch does
   everyplace pair --skills-only                                pair without profile connections, instructions, scripts or model settings
   everyplace pair --private-from <user@host>                   fetch missing skill files from this trusted SSH account on future syncs
   everyplace pair --tailscale [--peer <id>]                    choose an online computer you trust over SSH
@@ -870,26 +871,36 @@ export async function main(argv, { env = process.env, log = console.log, input =
       const { pairPeer } = await import("./tailscale.mjs")
       return pairPeer({ input, output, log, post, skillsOnly, server: HOSTED_ORIGIN, selected: values.peer, token: values.peer && readConfig(where.config)?.token })
     }
-    if (existsSync(where.config)) {
-      throw new Error("Already paired. Run everyplace unpair before switching profiles.")
-    }
+    const current = readConfig(where.config)
     const server = values.server || env.EVERYPLACE_SERVER || HOSTED_ORIGIN
-    const name = values.name || hostname()
-    if (arg) throw new Error("everyplace pair takes no code. Run it, open the page it prints and approve this computer.")
-    const { devicePair, waitForApproval } = await import("./device-pair.mjs")
-    // `pair --tailscale` on another computer started the request and sends its device code over SSH on stdin, so it
-    // never shows in a process list.
-    const paired = values["device-code-stdin"]
-      ? await waitForApproval({ server, deviceCode: await readStdinLine(input), name, skillsOnly, post })
-      : await devicePair({ server, name, skillsOnly, post, log })
-    if (skillsOnly && !paired.skillsOnly) throw new Error("Server did not confirm skills-only pairing. No files synced. Remove this computer and update the server.")
-    const config = { server, token: paired.token, machineId: paired.machineId, workspaceId: paired.workspaceId, workspaceName: paired.workspaceName, privateFrom }
-    writeConfig(where.config, config)
-    log(`Paired ${name} with ${paired.workspaceName}.`)
-    const revision = await syncOnce({ config, where, since: -1, applied: -1, log, env })
-    if (revision < 0) return 2
-    log("Keep it in sync with: everyplace sync --watch")
-    return 0
+    // Under npx there is no `everyplace` on the PATH, so a bare command would send the reader to "command not found".
+    const cli = env.npm_command === "exec" ? npxCli(current?.server ?? server) : "everyplace"
+    if (current) {
+      // The Manual command run again, such as from the shell history, starts the watcher again and pairs nothing.
+      if (!values.watch || current.server !== server || (values.workspace && current.workspaceId !== values.workspace)) throw new Error(`Already paired. Keep it in sync with: ${cli} sync --watch\nRun ${cli} unpair before switching profiles.`)
+      log(`Already paired with ${current.workspaceName}, so its settings in Computers stay as they are. To switch profiles, run ${cli} unpair first.`)
+    } else {
+      const name = values.name || hostname()
+      if (arg) throw new Error("everyplace pair takes no code. Run it, open the page it prints and approve this computer.")
+      const { devicePair, waitForApproval } = await import("./device-pair.mjs")
+      // `pair --tailscale` on another computer started the request and sends its device code over SSH on stdin, so it
+      // never shows in a process list.
+      const paired = values["device-code-stdin"]
+        ? await waitForApproval({ server, deviceCode: await readStdinLine(input), name, skillsOnly, post })
+        : await devicePair({ server, name, skillsOnly, post, log })
+      if (values.workspace && paired.workspaceId !== values.workspace) throw new Error(`Approved for a different profile (${paired.workspaceName}). No files synced. Remove this computer from Computers in that profile, then run the command again and approve the requested profile.`)
+      if (skillsOnly && !paired.skillsOnly) throw new Error("Server did not confirm skills-only pairing. No files synced. Remove this computer and update the server.")
+      const config = { server, token: paired.token, machineId: paired.machineId, workspaceId: paired.workspaceId, workspaceName: paired.workspaceName, privateFrom }
+      writeConfig(where.config, config)
+      log(`Paired ${name} with ${paired.workspaceName}.`)
+      if (!values.watch) {
+        const revision = await syncOnce({ config, where, since: -1, applied: -1, log, env })
+        if (revision < 0) return 2
+        log(`Keep it in sync with: ${cli} sync --watch`)
+        return 0
+      }
+    }
+    log("Keeping it in sync. Leave this running, or press Ctrl+C to stop.")
   }
 
   if (command === "mcp") {
@@ -1039,15 +1050,16 @@ export async function main(argv, { env = process.env, log = console.log, input =
     return ask(arg, values, where, log)
   }
 
-  if (command === "sync") {
+  // `pair --watch` arrives here paired, and from here on it is `sync --watch`.
+  if (command === "sync" || command === "pair") {
     const usageDays = values["share-usage"] ? Number(values["usage-days"] ?? 30) : 0
     const config = readConfig(where.config)
-    checkDestination(config, values)
+    if (command === "sync") checkDestination(config, values)
     if (!config) {
       log("Not paired. Run: everyplace pair")
       return 1
     }
-    if (skillsOnly) {
+    if (skillsOnly && command === "sync") {
       const result = await post(config.server, "/api/device/skills-only", {}, config.token)
       if (!result.skillsOnly) throw new Error("Server did not confirm skills-only sync.")
     }

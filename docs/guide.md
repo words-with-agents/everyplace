@@ -66,12 +66,12 @@ To reuse a workflow, ask “Show me the skill you would save from this chat. Wai
 
 ## Computers
 
-Open [Computers](/computers) → **Add computer**. Install Node.js 22.20 or newer. Choose how to pair. For a personal laptop, select **Skills only** to keep profile MCP connections, instructions, scripts and model settings off the computer. Copy both commands. The first prints a page to approve the computer in your browser. They use the Everyplace server shown in your profile.
+Open [Computers](/computers) → **Add computer**. Install Node.js 22.20 or newer. Choose how to pair. For a personal laptop, select **Skills only** to keep profile MCP connections, instructions, scripts and model settings off the computer. Copy the first command. It prints a page to approve the computer in your browser, and it uses the Everyplace server shown in your profile.
 
-- **Tailscale** opens by default on the hosted app. Run the first command on a computer that already has SSH access to the one you want to add. Choose the trusted computer by number, then approve it on the page the command prints. Both need Node.js and Tailscale.
-- **Manual** lets you run the first command directly on the computer you want to add. Self-hosted profiles show this command automatically.
+- **Tailscale** is on the hosted app, and opens first once a paired computer reports Tailscale peers. Run the first command on a computer that already has SSH access to the one you want to add. Choose the trusted computer by number, then approve it on the page the command prints. Both need Node.js and Tailscale.
+- **Manual** shows one command to run directly on the computer you want to add. It pairs the computer and keeps it in sync while it runs. Self-hosted profiles show this command automatically.
 
-Approve the computer yourself in your browser, never through an agent. The request expires in ten minutes. On the newly paired computer, leave the second command (`sync --watch`) running. It checks for changes every 30 seconds and catches up after a disconnection. For example, on the hosted service:
+Approve the computer yourself in your browser, never through an agent. The request expires in ten minutes. Leave the **Manual** command running on the newly paired computer. It checks for changes every 30 seconds and catches up after a disconnection. Run it again to start watching again later. After pairing over Tailscale, run `sync --watch` there. For example, on the hosted service:
 
 ```sh
 npx --yes --allow-remote=root --package=https://everyplace.dev/everyplace.tgz everyplace sync --watch

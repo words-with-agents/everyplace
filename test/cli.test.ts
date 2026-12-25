@@ -3,6 +3,7 @@ import { execFileSync, spawnSync } from "node:child_process"
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, utimesSync, writeFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
+import { setTimeout as sleep } from "node:timers/promises"
 import { fileURLToPath } from "node:url"
 import { test, type TestContext } from "node:test"
 // @ts-expect-error plain JavaScript package
@@ -280,6 +281,94 @@ test("a local file named like a temporary download survives sync", (t) => {
   writeFileSync(sibling, "my local file")
   apply({ items: [item("script", "release.sh", "echo hello")], store, home })
   assert.equal(readFileSync(sibling, "utf8"), "my local file")
+})
+
+test("pair rejects approval for a different profile before saving credentials or syncing", { timeout: 5000 }, async (t) => {
+  const db = testDb()
+  const [ws] = await initializeWorkspaces(db, "u1")
+  const { home } = temp(t)
+  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: join(home, "data"), PATH: "" }
+  const pairing = pairingRoutes(db)
+  pairing.approve("u1", ws!.id)
+  t.mock.method(globalThis, "fetch", async (url: URL, init: RequestInit) => {
+    return Response.json(await pairing.route(url, JSON.parse(String(init.body))))
+  })
+  await assert.rejects(main(["pair", "--watch", "--server", "https://example.com", "--profile", "another-profile"], { env, log() {} }), /Remove this computer from Computers/)
+  assert.equal(existsSync(join(home, "data", "config.json")), false)
+})
+
+test("pair --watch keeps the new computer in sync until its pairing is removed", { timeout: 30_000 }, async (t) => {
+  const db = testDb()
+  const [ws] = await initializeWorkspaces(db, "u1")
+  await saveItem(db, "u1", ws!.id, { kind: "skill", name: "pdf-tools", body: "pdf" })
+  const { home } = temp(t)
+  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: join(home, "data"), PATH: "" }
+  const log: string[] = []
+  const server = await deviceServer(db)
+  t.after(() => server.close())
+  server.approve("u1", ws!.id)
+  const watching: Promise<number> = main(["pair", "--watch", "--profile", ws!.id, "--interval", "5", "--server", server.url], { env, log: (line: string) => log.push(line) })
+  const skill = (name: string) => join(home, ".claude", "skills", name, "SKILL.md")
+  const arrives = async (name: string) => {
+    while (!existsSync(skill(name))) await sleep(50, undefined, { signal: t.signal })
+  }
+  await Promise.race([watching, arrives("pdf-tools")])
+  await saveItem(db, "u1", ws!.id, { kind: "skill", name: "later", body: "later" })
+  await Promise.race([watching, arrives("later")])
+  assert.equal(readFileSync(skill("later"), "utf8"), "later")
+  assert.ok(!log.some(line => line.startsWith("Keep it in sync with")))
+
+  const [machine] = (await getWorkspace(db, "u1", ws!.id)).machines
+  await removeMachine(db, "u1", ws!.id, machine!.id)
+  assert.equal(await watching, 1)
+})
+
+test("pair --watch run again on a paired computer starts the watcher again", { timeout: 30_000 }, async (t) => {
+  const db = testDb()
+  const [ws] = await initializeWorkspaces(db, "u1")
+  const { home } = temp(t)
+  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: join(home, "data"), PATH: "" }
+  const log: string[] = []
+  const server = await deviceServer(db)
+  t.after(() => server.close())
+  server.approve("u1", ws!.id)
+  const run = (origin: string, profile = ws!.id) => main(["pair", "--watch", "--skills-only", "--interval", "5", "--server", origin, "--profile", profile], { env, log: (line: string) => log.push(line) })
+  assert.equal(await main(["pair", "--server", server.url], { env, log() {} }), 0)
+  await assert.rejects(run("https://other.example"), /^Error: Already paired\. Keep it in sync with: everyplace sync --watch/)
+  await assert.rejects(run(server.url, "another-profile"), /^Error: Already paired\. /)
+
+  await saveItem(db, "u1", ws!.id, { kind: "skill", name: "later", body: "later" })
+  const watching: Promise<number> = run(server.url)
+  const skill = join(home, ".claude", "skills", "later", "SKILL.md")
+  await Promise.race([watching, (async () => {
+    while (!existsSync(skill)) await sleep(50, undefined, { signal: t.signal })
+  })()])
+  assert.equal(readFileSync(skill, "utf8"), "later")
+  assert.deepEqual(log.slice(0, 2), [`Already paired with ${ws!.name}, so its settings in Computers stay as they are. To switch profiles, run everyplace unpair first.`, "Keeping it in sync. Leave this running, or press Ctrl+C to stop."])
+
+  const [machine] = (await getWorkspace(db, "u1", ws!.id)).machines
+  assert.ok(!machine!.skillsOnly)
+  await removeMachine(db, "u1", ws!.id, machine!.id)
+  assert.equal(await watching, 1)
+})
+
+test("pair names a sync command that runs: through npx when it was run through npx", async (t) => {
+  const db = testDb()
+  const [ws] = await initializeWorkspaces(db, "u1")
+  const server = await deviceServer(db)
+  t.after(() => server.close())
+  for (const [npm, cli] of [[{ npm_command: "exec" }, `npx --yes --allow-remote=root --package=${server.url}/everyplace.tgz everyplace`], [{}, "everyplace"]] as const) {
+    const { home } = temp(t)
+    const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: join(home, "data"), PATH: "", ...npm }
+    const log: string[] = []
+    const run = () => main(["pair", "--server", server.url], { env, log: (line: string) => log.push(line) })
+    server.approve("u1", ws!.id)
+    assert.equal(await run(), 0)
+    assert.equal(log.at(-1), `Keep it in sync with: ${cli} sync --watch`)
+    const paired = { message: `Already paired. Keep it in sync with: ${cli} sync --watch\nRun ${cli} unpair before switching profiles.` }
+    await assert.rejects(run(), paired)
+    await assert.rejects(main(["pair", "--watch", "--server", "https://other.example"], { env, log() {} }), paired)
+  }
 })
 
 test("Doctor verifies installed files and skill links on an unchanged poll without repairing or uploading them", async (t) => {
