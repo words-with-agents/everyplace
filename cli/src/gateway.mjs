@@ -928,6 +928,7 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
         }
         if (writing && error?.code === "CODEX_TIMEOUT") return unanswered(steps[0].durationMs)
         if (writing) return ["CODEX_SCOPE", "CODEX_INVALID"].includes(error?.code) ? failure(codexFailure(error, "The write")) : unconfirmed
+        if (error?.alias) subject = `Connector ${error.alias}`
         return failure(codexFailure(error, subject, stopped, reading && { ms: reading.step.durationMs, before: reading.before }))
       }
     }), {
