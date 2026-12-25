@@ -71,7 +71,7 @@ Open [Computers](/computers) → **Add computer**. Install Node.js 22.20 or newe
 - **Tailscale** opens by default on the hosted app. Run the first command on a computer that already has SSH access to the one you want to add. Choose the trusted computer by number, then approve it on the page the command prints. Both need Node.js and Tailscale.
 - **Manual** shows one command to run directly on the computer you want to add. It pairs the computer and keeps it in sync while it runs. Self-hosted profiles show this command automatically.
 
-Approve the computer yourself in your browser, never through an agent. The request expires in ten minutes. Leave the **Manual** command running on the newly paired computer. It checks for changes every 30 seconds and catches up after a disconnection. After pairing over Tailscale, or to start watching again later, run `sync --watch` there. For example, on the hosted service:
+Approve the computer yourself in your browser, never through an agent. The request expires in ten minutes. Leave the **Manual** command running on the newly paired computer. It checks for changes every 30 seconds and catches up after a disconnection. Run it again to start watching again later. After pairing over Tailscale, run `sync --watch` there. For example, on the hosted service:
 
 ```sh
 npx --yes --allow-remote=root --package=https://everyplace.dev/everyplace.tgz everyplace sync --watch
