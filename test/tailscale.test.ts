@@ -83,7 +83,7 @@ test("lists online Tailscale peers, shows the approval page and pairs only the s
   assert.ok(args.includes("-x"))
   assert.deepEqual(args.slice(args.indexOf("-S"), args.indexOf("-S") + 2), ["-S", "none"])
   assert.equal(args.at(-2), "100.64.0.2")
-  assert.match(args.at(-1)!, /^npx --yes --package=https:\/\/everyplace\.dev\/everyplace\.tgz everyplace pair --device-code-stdin /)
+  assert.match(args.at(-1)!, /^npx --yes --allow-remote=root --package=https:\/\/everyplace\.dev\/everyplace\.tgz everyplace pair --device-code-stdin /)
   assert.doesNotMatch(args.join(" "), /device-secret|peer-token/)
   assert.equal(readFileSync(join(cwd, "remote/workspace/instructions/notes.md"), "utf8"), "hello")
   assert.ok(!existsSync(join(cwd, "local")))
