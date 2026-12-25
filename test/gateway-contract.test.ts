@@ -482,6 +482,16 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
   assert.match(lost.result.content[0].text, /^Connector lost /)
 })
 
+test("a tool with an unreadable description does not hide the others", async t => {
+  const names = Array.from({ length: 9 }, (_, i) => `tool-${i}`)
+  const tools = Object.fromEntries(names.map((name, i) => [name, { ...pageTool, name, description: i === 8 ? null : "Read a page" }]))
+  const { run } = fixture(t, [{ ...docs, tools }])
+  const paths = names.map(name => `docs.${name}`)
+  const [all] = await run([call("search")], allow(...paths))
+  assert.equal(all.result.isError, undefined)
+  assert.deepEqual(JSON.parse(all.result.content[0].text).map((entry: any) => entry.path).sort(), paths)
+})
+
 test("live setup hints need no second listing and keep the sign-in note for other queries", async t => {
   const { home, env, run } = fixture(t, [docs, { ...notes, authStatus: "notLoggedIn" }])
   env.CODEX_HOME = home

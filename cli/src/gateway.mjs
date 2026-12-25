@@ -333,7 +333,8 @@ function catalog(servers, paths, writes) {
       if (server.httpUrl !== grant.endpoint || server.pluginId != null || !["oAuth", "bearerToken"].includes(server.authStatus)
           || tool.annotations?.readOnlyHint !== false || (tool.annotations.destructiveHint !== false && !grant.destructive)) continue
     } else if (tool.annotations?.readOnlyHint !== true || tool.annotations.destructiveHint) continue
-    const { description = "", inputSchema, outputSchema } = tool
+    const { inputSchema, outputSchema } = tool
+    const description = typeof tool.description === "string" ? tool.description : ""
     if (containsSecret(JSON.stringify({ description, inputSchema }))) continue
     const watch = name === "get_watch_prompt" && server.serverInfo?.name === "drop"
     if (watch && (!server.httpOrigin?.startsWith("https://") || !["oAuth", "bearerToken"].includes(server.authStatus))) continue
@@ -696,6 +697,15 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
   let listing
   // The store's saved connections belong to the Codex home this data folder syncs, not to other profiles' homes.
   const ownHome = store !== undefined && resolve(codexHome(env)) === resolve(home)
+  // Codex cannot start from a config.toml it cannot parse, so the known list stays until the file reads again.
+  function readableConfig() {
+    try {
+      codexServers(home)
+      return true
+    } catch {
+      return false
+    }
+  }
   // Saved connections that still need a step on this computer. `codex mcp list` covers keys with no live status.
   async function setupEntries(live, stamp) {
     const saved = ownHome ? savedConnections(store) : []
@@ -825,7 +835,7 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
         }
         const query = args.query?.trim()
         if (allowedSet.has(query)) exact = query
-        if (searchIndex?.expires > Date.now() && searchIndex.stamp === stamp) {
+        if (searchIndex?.expires > Date.now() && (searchIndex.stamp === stamp || !readableConfig())) {
           const { entries, live, partial, faults } = searchIndex
           if (exact) {
             const hit = entries.find(entry => entry.label === exact)
