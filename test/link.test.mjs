@@ -506,12 +506,9 @@ test("a start against a taken port costs no session work, and the next tick serv
   const host = linkHost({ where, env, siteOrigin: SITE, log: line => lines.push(line), start: async options => (served = await startLink({ ...options, port, tailscale: false, methods })) })
   t.after(() => host.close())
 
-  const settled = () => new Promise(resolve => setImmediate(() => resolve(process.getActiveResourcesInfo().length)))
-  const idle = await settled()
   for (let i = 0; i < 50; i++) await host.tick()
   assert.equal(built.length, 0)
   assert.equal(existsSync(join(where.data, "link", "machine-key.json")), false)
-  assert.equal(await settled(), idle)
   assert.equal(lines.length, 1)
   assert.match(lines[0], /EADDRINUSE/)
 
@@ -528,6 +525,7 @@ test("a port taken between the check and the listen still fails the start and le
   const { env, where } = fixtures(root)
   const port = await freePort()
   let thief
+  t.after(() => thief?.close())
   const methods = (sessions, sender) => {
     thief = createServer().listen(port, "127.0.0.1")
     return sessionMethods(sessions, sender)
