@@ -172,6 +172,26 @@ function valueContainsSecret(text) {
   return false
 }
 
+// Where a write's input looks like a secret: the smallest field that still does and, in a text, its lines.
+// The text itself is never repeated, and a field name that could be one is left out.
+function secretPlace(input) {
+  let value = input
+  let place = "input"
+  while (typeof value === "object" && value !== null) {
+    const fields = Array.isArray(value) ? value.map((item, index) => [`[${index}]`, item, item]) : Object.keys(value).map(key => [`.${key}`, value[key], { [key]: value[key] }])
+    const found = fields.find(([, , part]) => containsSecret(JSON.stringify(part)))
+    if (!found || !/^(?:\.[\w-]{1,40}|\[\d+\])$/.test(found[0]) || containsSecret(place + found[0])) break
+    place += found[0]
+    value = found[1]
+  }
+  if (typeof value !== "string" || !value.includes("\n")) return place
+  // Each line is screened as it is sent, with its quotes escaped.
+  const lines = value.split("\n").flatMap((line, index) => containsSecret(JSON.stringify(line)) ? [index + 1] : [])
+  if (!lines.length) return place
+  const shown = lines.slice(0, 5).join(", ")
+  return `${place}, line${lines.length === 1 ? "" : "s"} ${shown}${lines.length > 5 ? ` and ${lines.length - 5} more` : ""}`
+}
+
 function resultContainsSecret({ content, structuredContent }) {
   if (Array.isArray(content)) {
     for (const block of content) {
@@ -865,7 +885,8 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
             const input = args.input ?? {}
             if (target.grant.match !== "any" && !Object.entries(target.grant.match).every(([key, value]) => Object.hasOwn(input, key) && isDeepStrictEqual(input[key], value)))
               return failure("The input does not match the write grant. No change was attempted.")
-            if (containsSecret(JSON.stringify(input))) return failure("Stopped before sending potentially sensitive data.")
+            if (containsSecret(JSON.stringify(input)))
+              return failure(`Stopped before sending potentially sensitive data. It is in ${secretPlace(input)}. Remove or reword that part, then retry. No change was sent.`)
             dispatching = true
             const { content, structuredContent, isError } = await dispatch(invoke, target, input, steps[0])
             if (isError) {
