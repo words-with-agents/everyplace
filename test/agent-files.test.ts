@@ -8,7 +8,7 @@ import { parse } from "valibot"
 // @ts-expect-error plain JavaScript package
 import { apply, detach } from "../cli/src/apply.mjs"
 // @ts-expect-error plain JavaScript package
-import { AGENTS, agentFiles, locations, managedBlocks } from "../cli/src/agent-files.mjs"
+import { AGENTS, agentFiles, locations, managedBlocks, writeGlobalInstructions } from "../cli/src/agent-files.mjs"
 // @ts-expect-error plain JavaScript package
 import { antigravityFile } from "../cli/src/antigravity.mjs"
 // @ts-expect-error plain JavaScript package
@@ -111,6 +111,19 @@ test("a sync from a session whose config folder links to the usual file updates 
   writeFileSync(claude, readFileSync(claude, "utf8").replace("Four.", "Four, my way."))
   assert.deepEqual(inSession("Five.").held.map((entry: { path: string }) => entry.path), [claude])
   assert.match(readFileSync(claude, "utf8"), /Four, my way\./)
+})
+
+test("a config folder that can't be read is reported and doesn't stop the other agents", (t) => {
+  const { home, store, claude, codex, sync } = setup(t)
+  sync("One.")
+  const broken = join(home, "not-a-folder")
+  writeFileSync(broken, "")
+  const report = { held: [], written: [], removed: [] } as { held: { path: string, note: string }[], written: string[], removed: string[] }
+  const previous = managedBlocks(store)
+  const next = writeGlobalInstructions({ texts: { claude: "Two.", codex: "Two." }, home, env: { CLAUDE_CONFIG_DIR: broken }, previous, report })
+  assert.deepEqual(report.held, [{ path: join(broken, "CLAUDE.md"), note: "couldn't update it (ENOTDIR)" }])
+  assert.match(readFileSync(codex, "utf8"), /Two\./)
+  assert.equal(next[claude], previous[claude])
 })
 
 test("a block the user deleted stays out on that computer until the agent is turned off and on", (t) => {

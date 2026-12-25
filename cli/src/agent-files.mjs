@@ -90,13 +90,13 @@ const NOTES = {
 export function writeGlobalInstructions({ texts, home, env, previous = {}, report }) {
   const next = { ...previous }
   for (const agent of Object.keys(AGENTS)) {
-    const at = instructionsAt(agent, home, env)
-    const file = at.instructions?.file
+    let file = locations(agent, home, env).instructions?.file
     if (!file) continue
     const text = texts[agent]?.trim()
-    const ours = previous[file]
     try {
-      const outcome = writeBlock({ file, text, ours, home: at.home })
+      const at = instructionsAt(agent, home, env)
+      file = at.instructions.file
+      const outcome = writeBlock({ file, text, ours: previous[file], home: at.home })
       if (outcome.held) report.held.push({ path: file, note: NOTES[outcome.held] })
       if (outcome.wrote) report.written.push(file)
       if (outcome.removed) report.removed.push(file)
