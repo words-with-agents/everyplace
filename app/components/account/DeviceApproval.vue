@@ -52,7 +52,7 @@ async function deny() {
   <main class="mx-auto flex min-h-dvh max-w-xl flex-col justify-center gap-4 px-5 py-8 text-sm leading-relaxed">
     <h1 class="text-2xl font-semibold">Add a computer</h1>
     <p v-if="request === 'invalid'" role="alert">This link is invalid or has expired. Run <code>everyplace pair</code> on the computer again.</p>
-    <p v-else-if="finished === 'approved'" role="status">Approved. The computer joins in a few seconds. Run <code>everyplace sync --watch</code> there to keep it up to date.</p>
+    <p v-else-if="finished === 'approved'" role="status">Approved. The computer joins in a few seconds. You can close this page.</p>
     <p v-else-if="finished === 'denied'" role="status">Denied. The computer was not added.</p>
     <template v-else>
       <p class="break-words">You’re signed in as <strong>{{ email }}</strong>. Approve only a computer you are using right now.</p>
