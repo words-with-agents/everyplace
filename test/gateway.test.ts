@@ -138,8 +138,8 @@ require("node:readline").createInterface({input:process.stdin}).on("line", line=
   if(page==="down")return console.log(JSON.stringify({id,error:{message:"private"}}))
   if(page==="scope")return console.log(JSON.stringify({id,error:{message:"tool call failed for a@b.example: Transport send error: Insufficient scope"}}))
   if(page==="exit")process.exit(1)
-  const fail=page==="fail"||page==="refused"||page==="limited"
-  result={content:[{type:"text",text:page==="refused"?"404 No such page: 'private-page' for ana@example.com":page==="limited"?"429: GitHub's REST quota for this account is used up until 19:45 UTC. The sign-in is fine.":fail?"private":page}],structuredContent:{page},isError:fail,_meta:"private"}
+  const fail=page==="fail"||page==="refused"||page==="limited"||page==="bare"
+  result={content:[{type:"text",text:page==="refused"?"404 No such page: 'private-page' for ana@example.com":page==="limited"?"429: GitHub's REST quota for this account is used up until 19:45 UTC. The sign-in is fine.":page==="bare"?"429":fail?"private":page}],structuredContent:{page},isError:fail,_meta:"private"}
   if(page==="json-text"){
    result={content:[{type:"text",text:"hello"},{type:"text",text:JSON.stringify({token:"synthetic-value"})}]}
   }
@@ -1027,11 +1027,13 @@ test("an upstream error stops the script and neither errors nor metadata leak", 
 
 test("a read the tool refuses with a 4xx says why, without private data", async t => {
   const { run } = fixture(t)
-  const [reply, limited] = await run([request("execute", one(read.path, { page: "refused" })), request("execute", one(read.path, { page: "limited" }))])
+  const [reply, limited, bare] = await run(["refused", "limited", "bare"].map(page => request("execute", one(read.path, { page }))))
   assert.equal(reply.result.isError, true)
   // A 429 is about the tool's quota, so it is told apart from a sign-in problem and keeps the time to retry.
   assert.equal(limited.result.content[0].text, "Read 1 (my-docs.get-page) was refused because the tool's quota is used up (429): "
     + "GitHub's REST quota for this account is used up until 19:45 UTC. The sign-in is fine. Nothing after it ran. Wait before retrying. Signing in again does not help.")
+  // The status alone, with no words, still says to wait and not to sign in again.
+  assert.equal(bare.result.content[0].text, "Read 1 (my-docs.get-page) was refused because the tool's quota is used up (429). Nothing after it ran. Wait before retrying. Signing in again does not help.")
   assert.equal(reply.result.content[0].text, "Read 1 (my-docs.get-page) was rejected by the tool (404): No such page: [text] for [email]. Nothing after it ran. Fix the input with the tool's schema from search, then retry.")
 })
 

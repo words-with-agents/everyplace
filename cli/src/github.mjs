@@ -76,22 +76,24 @@ const gitSha = (value) => typeof value === "string" && /^[a-f0-9]{40}$/.test(val
 
 function githubReader(target, run, objectCache) {
   // A used-up quota fails every REST read while the sign-in is fine. The status comes first, so a gateway can tell it from a sign-in problem.
-  const quota = async () => {
-    let core
+  // Search has a quota of its own, so its reset time is read from there and never from the one for other reads.
+  const quota = async (search) => {
+    let left
     try {
       // GitHub does not count this read against the quota.
-      core = JSON.parse(await run(api("rate_limit", ".resources.core | {remaining, reset}")))
+      left = JSON.parse(await run(api("rate_limit", `.resources.${search ? "search" : "core"} | {remaining, reset}`)))
     } catch {}
-    const until = core?.remaining === 0 && Number.isSafeInteger(core.reset)
-      ? `is used up until ${new Date(core.reset * 1000).toISOString().slice(11, 16)} UTC`
+    const until = left?.remaining === 0 && Number.isSafeInteger(left.reset)
+      ? `is used up until ${new Date(left.reset * 1000).toISOString().slice(11, 16)} UTC`
       : "is limited for a few minutes"
-    return new Refusal(`429: GitHub's REST quota for this account ${until}. The sign-in is fine, and GraphQL has its own quota.`)
+    const other = search ? "other reads have their own quota" : "GraphQL has its own quota"
+    return new Refusal(`429: GitHub's ${search ? "search" : "REST"} quota for this account ${until}. The sign-in is fine, and ${other}.`)
   }
   const read = async (args) => {
     try {
       return JSON.parse(await run(args))
     } catch (error) {
-      if (/rate limit/i.test(error?.stderr)) throw await quota()
+      if (/rate limit/i.test(error?.stderr)) throw await quota(args.at(-1).startsWith("search/"))
       throw new Refusal("GitHub CLI is unavailable, not signed in to github.com, or could not read this.")
     }
   }

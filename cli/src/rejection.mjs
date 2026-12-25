@@ -6,7 +6,8 @@ const STATUS = /^\[?(?:(?:error|http|status)[ \t:]+)*(4\d\d)\b\]?[ \t]*(?:[:-][ 
 const MAX_REASON = 200
 
 // The 4xx a tool error names and what it says, screened: `{ status, reason }`, or null for any other error.
-function refusal({ content, structuredContent, isError }) {
+// With `bare`, a status that comes with no words still counts, with an empty reason.
+function refusal({ content, structuredContent, isError }, bare) {
   if (!isError) return null
   const text = Array.isArray(content) ? content.find(block => block?.type === "text" && typeof block.text === "string")?.text : undefined
   const structured = Number(structuredContent?.statusCode ?? structuredContent?.status)
@@ -14,7 +15,7 @@ function refusal({ content, structuredContent, isError }) {
   const status = Number.isInteger(structured) ? structured : fromText && Number(fromText[1])
   if (!status || status < 400 || status > 499) return null
   const said = [structuredContent?.message, structuredContent?.error].find(value => typeof value === "string") ?? fromText?.[2] ?? text
-  if (!said?.trim()) return null
+  if (!said?.trim()) return bare ? { status, reason: "" } : null
   return { status, reason: safeReason(said) }
 }
 
@@ -24,9 +25,9 @@ export function rejection(result) {
   return refused && !NOT_ABOUT_INPUT.has(refused.status) ? refused : null
 }
 
-// A 429 is about the tool's quota, not the input or the sign-in, so a read shows its reason too.
+// A 429 is about the tool's quota, not the input or the sign-in, so a read shows its reason too. The status alone is enough to say wait.
 export function quotaRefusal(result) {
-  const refused = refusal(result)
+  const refused = refusal(result, true)
   return refused?.status === 429 ? refused : null
 }
 
