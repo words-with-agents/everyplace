@@ -77,7 +77,8 @@ test("cached claudeProfiles detects immediate writes, replacements, profile chan
   const soon = Date.now() + 200
   replaceFile(quotaFile, JSON.stringify({ checked: Date.now() - 100, session: { left: 50, renews: soon } }), 0o600)
   assert.equal(claudeProfiles(dir)[0].session?.left, 50)
-  await new Promise(resolve => setTimeout(resolve, 250))
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() })
+  t.mock.timers.tick(250)
   assert.equal(claudeProfiles(dir)[0].session, undefined)
 })
 

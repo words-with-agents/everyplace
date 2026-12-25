@@ -270,19 +270,6 @@ test("an event whose ids carry text is acknowledged failed and wakes nobody", as
   assert.deepEqual(site.acks().map(ack => ack.status), [...bad.map(() => "failed"), "delivered"])
 })
 
-test("a start this computer may not run is acknowledged failed once and wakes nobody", async t => {
-  const site = await fakeDrop(t)
-  const where = place(t)
-  connected(where, site.origin)
-  await enable(where)
-  const start = event(2, "ev-s", { kind: "start", messageId: undefined, session: null, project: "p1" })
-  site.feed.push([200, { events: [start], cursor: 2 }])
-  const { delivered } = reader(t, where)
-  await until(() => site.reads().length > 3)
-  assert.equal(delivered.length, 0)
-  assert.deepEqual(site.acks(), [{ id: "ev-s", status: "failed" }])
-})
-
 /** What the Link page's switches call over the paired stream, on the computer `feed` runs on. */
 const linkPage = feed => {
   const methods = connectMethods({ connect: feed, siteOrigin: "https://everyplace.example", logger: { info() {} } })

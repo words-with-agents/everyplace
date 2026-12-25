@@ -293,7 +293,7 @@ test("a machine that may start sessions sends the names of its projects with eac
   state.save(tokens(served.origin), { starts: true })
   const { host } = fakeHost()
   const names = ["site", "acme/app", "docs", "site", "", "x".repeat(101), "/srv/code/site", "C:\\code\\docs", "~/code", "code/site/app", "line\nbreak", ...Array.from({ length: 40 }, (_, index) => `p${index}`)]
-  const connect = run(t, dir, { ...host, projects: () => names })
+  const connect = run(t, dir, { ...host, projects: () => names }, { waitSeconds: 0 })
   await until(() => served.reads.length)
   const expected = ["site", "acme/app", "docs", ...Array.from({ length: 27 }, (_, index) => `p${index}`)]
   assert.deepEqual(await served.app.projects(OWNER), expected)

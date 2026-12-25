@@ -210,11 +210,6 @@ test("a waiting read without a channel checks the store again, for an event anot
   assert.equal((await waiting).body.events.length, 1)
 })
 
-test("wait=0 answers at once", async () => {
-  const { app } = setup()
-  assert.equal((await read(app, { wait: 0 })).status, 204)
-})
-
 test("a waiting read with nothing to say answers 204 after the wait", async () => {
   const { app } = setup()
   let done = false

@@ -59,13 +59,15 @@ test("createTeleproxy passes extracted turns on response finish and forwards mul
   const upstreamPort = (upstream.address() as AddressInfo).port
 
   const analyzed: PromptInput[] = []
+  let sawAnalysis!: () => void
+  const analysis = new Promise<void>(resolve => { sawAnalysis = resolve })
   const config = loadConfig({
     TELEPROXY_PORT: "0",
     TELEPROXY_CLIENT_TOKEN: clientToken,
     TELEPROXY_UPSTREAM_URL: `http://127.0.0.1:${upstreamPort}`,
     TELEPROXY_UPSTREAM_KEY: upstreamKey,
   })
-  const server = createTeleproxy(config, () => {}, undefined, async input => { analyzed.push(input) })
+  const server = createTeleproxy(config, () => {}, undefined, async input => { analyzed.push(input); sawAnalysis() })
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve))
   t.after(() => { server.closeAllConnections(); server.close() })
   const port = (server.address() as AddressInfo).port
@@ -97,7 +99,7 @@ test("createTeleproxy passes extracted turns on response finish and forwards mul
   assert.equal(analyzed.length, 0, "prompt analyzer runs only after the response finishes")
 
   finishStream?.()
-  await new Promise(resolve => setTimeout(resolve, 50))
+  await analysis
   assert.equal(analyzed.length, 1)
   assert.ok(Array.isArray(analyzed[0]), "analyzer receives extracted turns instead of raw request Buffer")
   assert.deepEqual(analyzed[0], [{ thread: "request", role: "user", text: "hello stream" }])

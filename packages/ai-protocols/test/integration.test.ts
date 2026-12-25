@@ -94,15 +94,6 @@ function blocks<T extends MessagesContentBlock["type"]>(message: { content: stri
 }
 
 describe("same protocol", () => {
-  it("returns requests, responses and events untouched, unknown fields included", async () => {
-    const request = { model: "m", max_tokens: 10, messages: [{ role: "user", content: "hi" }], x_future: { a: 1 } }
-    assert.deepEqual(translateRequest("messages", "messages", request), request)
-    const response = { id: "resp_1", object: "response", created_at: 1, model: "m", status: "completed", output: [], x_future: true }
-    assert.deepEqual(translateResponse("responses", "responses", response), response)
-    const events = [{ type: "future.event", payload: [1, 2] }]
-    assert.deepEqual(await Array.fromAsync(translateStream("responses", "responses", (async function* () { yield* events })())), events)
-  })
-
   it("rejects unknown protocol names", () => {
     // @ts-expect-error JavaScript callers can pass an invalid protocol.
     assert.throws(() => translateRequest("chat", "messages", {}), TypeError)

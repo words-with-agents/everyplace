@@ -279,7 +279,8 @@ test("skills list caches descriptions so a follow-up query over >16 skills perfo
     files[`skills/${name}/SKILL.md`] = `---\nname: ${name}\ndescription: Deploy workflow helper ${i}\n---\nInstructions ${i}`
   }
   const { manifest } = store(t, files)
-  await new Promise(resolve => setTimeout(resolve, 150))
+  const written = Date.now()
+  t.mock.method(Date, "now", () => written + 1000)
 
   const listed = parsed(profileSkills(manifest, {}))
   assert.equal(listed.length, 25)

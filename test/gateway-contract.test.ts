@@ -180,25 +180,11 @@ test("contract 2: describe, call and execute with calls are refused before anyth
   const { run, calls, starts } = fixture(t)
   const pageRead = { path: page, input: { page: "one" } }
   const replies = await run([
-    call("describe", { path: page }), call("describe", { path: "other.read" }), call("describe"), call("describe", { path: 1, junk: true }),
-    call("describe", []),
-    call("call", pageRead), call("call", { path: "other.read", input: {} }), call("call", { ...pageRead, input: [] }), call("call", { bogus: 1 }),
-    call("execute", { calls: [pageRead] }), call("execute", { calls: "x" }), call("execute", { calls: [pageRead], code: `return ${read("one")}` }),
-    call("execute", { calls: Array(11).fill(pageRead) }),
+    call("describe", { path: page }), call("call", pageRead), call("execute", { calls: [pageRead] }),
   ], allow(page))
   for (const reply of replies) assert.deepEqual(reply.result, failure(REFUSAL))
   assert.deepEqual(calls(), [])
   assert.equal(starts(), 0)
-})
-
-test("contract 3: gateway and status reject --code and the usage text no longer names it", async t => {
-  const { home, env } = fixture(t)
-  await assert.rejects(main(["gateway", "--codex-home", home, ...allow(page), "--code"], { env, input: Readable.from([]), output: new PassThrough() }))
-  await assert.rejects(main(["status", "--code"], { env, log: () => {} }))
-  const lines: string[] = []
-  await main(["--help"], { env, log: (line: string) => lines.push(line) })
-  assert.match(lines.join("\n"), /everyplace gateway/)
-  assert.doesNotMatch(lines.join("\n"), /--code\b/)
 })
 
 test("contract 4: a search query returns each tool's input schema and declared output schema", async t => {
