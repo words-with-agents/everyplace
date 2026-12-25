@@ -116,7 +116,7 @@ export async function serveTools(input, output, name, tools, call, { prompts, in
     if (valid && request.id === undefined) continue
     if (valid && ["number", "string"].includes(typeof request.id) && await overlaps(request)) {
       if (running.size >= MAX_IN_FLIGHT) await Promise.race(running)
-      start(() => answer(request, valid))
+      if (!failure) start(() => answer(request, valid))
     } else {
       await alone(() => answer(request, valid))
     }

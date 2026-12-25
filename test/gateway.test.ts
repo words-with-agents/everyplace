@@ -1345,6 +1345,19 @@ test("stdio server keeps answering while one call fails, then reports the failur
   assert.deepEqual(s.replies.map(reply => reply.id), [3, 1])
 })
 
+test("stdio server starts no waiting call after another one failed", async () => {
+  const s = gatedServer()
+  s.failures.add("read1")
+  for (let id = 1; id <= 5; id++) s.send(id, "read", String(id))
+  await s.settle()
+  s.finish("read1")
+  await s.settle()
+  assert.deepEqual(s.started, ["read1", "read2", "read3", "read4"])
+  for (const label of ["read2", "read3", "read4"]) s.finish(label)
+  await assert.rejects(s.served, /boom/)
+  assert.deepEqual(s.replies.map(reply => reply.id), [2, 3, 4])
+})
+
 test("stdio server answers calls still running when input closes, then returns", async () => {
   const s = gatedServer()
   s.send(1, "read", "1")

@@ -351,7 +351,7 @@ export function createCodexMcpSession(env, cwd, {
         return { state: current, reused: true }
       }
       if (!opening) {
-        const start = { waiters: 0 }
+        const start = { stamp, search, waiters: 0 }
         start.promise = openCodexMcp(env, cwd, { overrides, deadline, startupWaitMs, connectionWaitMs, docsAliases, search }).then(async conn => {
           if (opening === start) opening = null
           if (closed) {
@@ -371,9 +371,11 @@ export function createCodexMcpSession(env, cwd, {
         opening = start
       }
       // The start counts its waiters, so a request that arrives right after it cannot close the connection under them.
-      opening.waiters++
-      const state = await opening.promise
-      if (state.conn.canServe(search, publicOnly)) return { state, reused: false }
+      const start = opening
+      start.waiters++
+      const state = await start.promise
+      // A start for the same settings and kind of request gives what this request's own start would have given.
+      if (start.stamp === stamp && (start.search === search || state.conn.canServe(search, publicOnly))) return { state, reused: false }
       release(state)
     }
   }

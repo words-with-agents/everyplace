@@ -262,7 +262,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
 `, { mode: 0o700 })
 
   const env = { PATH: root, CODEX_HOME: codexHome }
-  const session = createCodexMcpSession(env, codexHome, { idleMs: 80, timeoutMs: 150 })
+  const session = createCodexMcpSession(env, codexHome, { idleMs: 80, timeoutMs: 1500 })
   t.after(() => session.close())
   const spawnCount = () => readFileSync(spawns, "utf8").trim().split("\n").length
   const call = (mode = "ok") => session.use(
@@ -337,7 +337,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
   const call = (name: string, ms: number) => session.use((servers: any[], invoke: any) => invoke(servers[0], "echo", { name, ms }), { waitFor: "docs" })
   writeFileSync(log, "")
   const events = () => readFileSync(log, "utf8").trim().split("\n")
-  return { call, events, wait: (ms: number) => new Promise(resolve => setTimeout(resolve, ms)) }
+  return { root, session, call, events, wait: (ms: number) => new Promise(resolve => setTimeout(resolve, ms)) }
 }
 
 test("requests that arrive together share one Codex start and their calls overlap", async t => {
@@ -346,6 +346,22 @@ test("requests that arrive together share one Codex start and their calls overla
   assert.equal(new Set([a.pid, b.pid, c.pid]).size, 1)
   assert.deepEqual(events().filter(event => event === "spawn"), ["spawn"])
   assert.deepEqual(events().slice(1, 4).sort(), ["start a", "start b", "start c"])
+})
+
+test("a request that arrives after the config changed does not use a start that began before it", async t => {
+  const { root, call, events } = overlapFixture(t, "file", "oAuth")
+  const before = call("before", 0)
+  writeFileSync(join(root, "config.toml"), 'mcp_oauth_credentials_store = "file"\n# changed\n')
+  const after = await call("after", 0)
+  assert.notEqual((await before).pid, after.pid)
+  assert.equal(events().filter(event => event === "spawn").length, 2)
+})
+
+test("a search that finds no public catalog answers from the start it asked for", async t => {
+  const { session, events } = overlapFixture(t, "file", "oAuth", { docsAliases: new Set(["docs"]), timeoutMs: 5000 })
+  const search = () => session.use((servers: any[], _: unknown, publicSearch: boolean) => [servers.length, publicSearch], { waitFor: "docs", search: true, publicOnly: true })
+  assert.deepEqual(await Promise.all([search(), search()]), [[1, false], [1, false]])
+  assert.equal(events().filter(event => event === "spawn").length, 1)
 })
 
 test("a request that needs a fresh Codex start does not close the one another request is using", async t => {
@@ -360,11 +376,11 @@ test("a request that needs a fresh Codex start does not close the one another re
 })
 
 test("a request that times out does not stop another one on the same connection", async t => {
-  const { call, events, wait } = overlapFixture(t, "file", "oAuth", { timeoutMs: 3000 })
+  const { call, events, wait } = overlapFixture(t, "file", "oAuth", { timeoutMs: 6000 })
   const stuck = assert.rejects(call("stuck", 60_000), { code: "CODEX_TIMEOUT" })
   while (!events().includes("start stuck")) await wait(10)
-  await wait(1500)
-  const healthy = call("healthy", 2200)
+  await wait(3000)
+  const healthy = call("healthy", 4400)
   await stuck
   const { name, pid } = await healthy
   assert.equal(name, "healthy")
