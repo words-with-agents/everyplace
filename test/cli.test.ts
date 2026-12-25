@@ -626,6 +626,73 @@ test("Claude login cache defaults follow enrollment once and later manual overri
   assert.deepEqual(JSON.parse(readFileSync(later, "utf8")), { ...login, ...claude })
 })
 
+test("shared hooks reach both agents once enabled, keep local ones and wait for approval when they change", t => {
+  const { home } = temp(t)
+  const where = paths({ EVERYPLACE_TEST_HOME: home })
+  const config = { server: "https://example.com", workspaceId: "ws_one", machineId: "mc_one", token: "pair" }
+  const enrolled = join(home, ".claude/settings.json")
+  const account = join(where.data, "accounts/claude/one/settings.json")
+  const codexHooks = join(home, ".codex/hooks.json")
+  const group = (command: string) => ({ hooks: [{ type: "command", command }] })
+  const local = { PreToolUse: [{ matcher: "Bash", ...group("gate") }], UserPromptSubmit: [group("mine")] }
+  for (const [file, text] of [
+    [enrolled, JSON.stringify({ theme: "dark", attribution: { commit: "" }, hooks: local })],
+    [account, '{"theme":"dark"}'],
+    [join(home, ".codex/config.toml"), 'model_reasoning_effort = "high"\n[mcp_servers.everyplace]\ncommand = "everyplace"\n'],
+  ] as const) {
+    mkdirSync(dirname(file), { recursive: true })
+    writeFileSync(file, text)
+  }
+  const _codexMcp = { only: "everyplace", apps: false, remove: ["node_repl", "cua_repl"] }
+  const publish = (theme: string, _shared?: object) => apply({ items: [item("script", "agent-settings.json",
+    JSON.stringify({ laptop: { codex: { model_reasoning_effort: "high" }, claude: { theme } }, _shared, _codexMcp }))], store: where.store, home })
+  const shared = (command: string) => ({ claude: { attribution: { pr: "" }, hooks: { UserPromptSubmit: [group(command)] } }, codex: { hooks: { UserPromptSubmit: [group(command)] } } })
+  const read = (file: string) => JSON.parse(readFileSync(file, "utf8"))
+
+  publish("dark", shared("first"))
+  assert.equal(syncSettings(where, config, "sync", "laptop"), "synced")
+  assert.deepEqual(read(enrolled), { theme: "dark", attribution: { commit: "", pr: "" }, hooks: { ...local, UserPromptSubmit: [group("mine"), group("first")] } })
+  assert.deepEqual(read(account), { theme: "dark", attribution: { pr: "" }, hooks: { UserPromptSubmit: [group("first")] } })
+  assert.deepEqual(read(codexHooks), { hooks: { UserPromptSubmit: [group("first")] } })
+  assert.equal(syncSettings(where, config, "check"), "synced")
+  // A sync without new items only enforces the MCP policy.
+  assert.equal(syncSettings(where, config, "enforce"), "synced")
+  assert.deepEqual(read(codexHooks), { hooks: { UserPromptSubmit: [group("first")] } })
+
+  // Ordinary settings still follow the workspace, together with the approved hooks.
+  publish("light", shared("first"))
+  assert.equal(syncSettings(where, config), "synced")
+  assert.equal(read(enrolled).theme, "light")
+
+  publish("light", shared("second"))
+  assert.equal(syncSettings(where, config), "conflict")
+  assert.equal(syncSettings(where, config, "enforce"), "synced")
+  assert.deepEqual(read(codexHooks), { hooks: { UserPromptSubmit: [group("first")] } })
+  assert.equal(syncSettings(where, config, "sync", "laptop"), "synced")
+  assert.deepEqual(read(enrolled).hooks, { ...local, UserPromptSubmit: [group("mine"), group("second")] })
+  assert.deepEqual(read(codexHooks), { hooks: { UserPromptSubmit: [group("second")] } })
+
+  // A shared hook that matches a local one does not take it over.
+  publish("light", shared("mine"))
+  assert.equal(syncSettings(where, config, "sync", "laptop"), "synced")
+  assert.deepEqual(read(enrolled).hooks, local)
+  assert.deepEqual(read(codexHooks), { hooks: { UserPromptSubmit: [group("mine")] } })
+  // Deleted here, it comes back as a shared one and leaves with it.
+  writeFileSync(enrolled, JSON.stringify({ ...read(enrolled), hooks: { PreToolUse: local.PreToolUse } }))
+  assert.equal(syncSettings(where, config), "synced")
+  assert.deepEqual(read(enrolled).hooks, local)
+
+  publish("light")
+  assert.equal(syncSettings(where, config, "sync", "laptop"), "synced")
+  assert.deepEqual(read(enrolled).hooks, { PreToolUse: local.PreToolUse })
+  assert.deepEqual(read(codexHooks), { hooks: {} })
+
+  for (const bad of [{ gemini: {} }, { codex: { attribution: {} } }, { claude: { permissions: {} } }, { claude: { hooks: { Stop: [{ hooks: [{ type: "http", url: "x" }] }] } } }]) {
+    publish("light", bad)
+    assert.equal(syncSettings(where, config, "sync", "laptop"), "conflict")
+  }
+})
+
 test("only enrolled preferences follow the paired workspace and local edits win", async t => {
   const { home } = temp(t)
   const env = { EVERYPLACE_TEST_HOME: home }

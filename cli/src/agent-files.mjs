@@ -2,7 +2,7 @@
 // names. The profile’s instructions go into a marked block of the instruction file; the user's own
 // text around it is never touched. Memory is only read. Nothing here fails a sync: an agent whose
 // file can't be written, or that the user took back, is reported and left alone.
-import { existsSync, lstatSync, readdirSync, readFileSync, rmSync } from "node:fs"
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs"
 import { join, relative } from "node:path"
 import { agentLocations } from "whohosts/paths"
 import { fileStamp, hash, manifestFile, realNow, stampOf, writeFile } from "./files.mjs"
@@ -30,6 +30,20 @@ const memoryDirsCache = new Map()
 const memoryIndexCache = new Map()
 
 export const locations = (agent, home, env = {}, cwd = home) => agentLocations(AGENTS[agent], { home, env, cwd })
+
+/**
+ * Where an agent's instruction file is. A launcher can give a session its own config folder whose
+ * instruction file links to the agent's usual one; that usual file is then the one to read and write.
+ */
+function instructionsAt(agent, home, env) {
+  const at = locations(agent, home, env)
+  const usual = locations(agent, home)
+  const file = at.instructions?.file
+  const to = usual.instructions?.file
+  if (!file || !to || file === to || !lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink()) return at
+  const linked = lstatSync(to, { throwIfNoEntry: false })?.isFile() && existsSync(file) && realpathSync(file) === realpathSync(to)
+  return linked ? usual : at
+}
 
 /** The block Everyplace wrote in each file, by hash; `null` where the user removed it. */
 export function managedBlocks(store) {
@@ -69,25 +83,27 @@ const NOTES = {
  * the hash of the block Everyplace last wrote there; the returned map is the next one. A file that
  * is a link, a block the user edited, and a block the user removed are left alone; a removed block
  * stays out until the agent is turned off and on again for this computer. Each one and each error
- * goes to `report.held` and never makes the sync a conflict.
+ * goes to `report.held` and never makes the sync a conflict. A file this run doesn't visit, because
+ * the agent's folder is somewhere else this time, keeps its entry: without it the block would later
+ * look like the user's edit.
  */
 export function writeGlobalInstructions({ texts, home, env, previous = {}, report }) {
-  const next = {}
+  const next = { ...previous }
   for (const agent of Object.keys(AGENTS)) {
-    const at = locations(agent, home, env)
-    const file = at.instructions?.file
+    let file = locations(agent, home, env).instructions?.file
     if (!file) continue
     const text = texts[agent]?.trim()
-    const ours = previous[file]
     try {
-      const outcome = writeBlock({ file, text, ours, home: at.home })
+      const at = instructionsAt(agent, home, env)
+      file = at.instructions.file
+      const outcome = writeBlock({ file, text, ours: previous[file], home: at.home })
       if (outcome.held) report.held.push({ path: file, note: NOTES[outcome.held] })
       if (outcome.wrote) report.written.push(file)
       if (outcome.removed) report.removed.push(file)
       if (outcome.next !== undefined) next[file] = outcome.next
+      else delete next[file]
     } catch (error) {
       report.held.push({ path: file, note: `couldn't update it (${error.code ?? error.message})` })
-      if (ours !== undefined) next[file] = ours
     }
   }
   return next
@@ -217,7 +233,7 @@ export function agentFiles({ home, env, share = false, managed = {} }) {
     const at = locations(agent, home, env)
     try {
       if (!existsSync(at.home)) return []
-      return [{ agent, ...instructionsOf(at, home, managed, share && shareEntry), ...memoryOf(at, home, share && shareEntry) }]
+      return [{ agent, ...instructionsOf(instructionsAt(agent, home, env), home, managed, share && shareEntry), ...memoryOf(at, home, share && shareEntry) }]
     } catch (error) {
       return [{ agent, error: String(error.code ?? "unreadable").slice(0, 40) }]
     }

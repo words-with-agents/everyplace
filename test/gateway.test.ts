@@ -18,6 +18,8 @@ import { codexFailure, serveGateway, throughEveryplace } from "../cli/src/gatewa
 // @ts-expect-error plain JavaScript package
 import { containsSecret } from "../cli/src/redaction.mjs"
 // @ts-expect-error plain JavaScript package
+import { checkWriteGrant } from "../cli/src/gateway-grants.mjs"
+// @ts-expect-error plain JavaScript package
 import { rejection } from "../cli/src/rejection.mjs"
 // @ts-expect-error plain JavaScript package
 import { recordRequest } from "../cli/src/access-requests.mjs"
@@ -1451,6 +1453,33 @@ test("containsSecret matches every secret pattern and preserves case sensitivity
   for (const [label, sample] of negatives) {
     assert.equal(containsSecret(sample), false, label)
   }
+
+  // Serialized JSON is screened as the text it holds, wherever the sample starts: after a line break or a tab, and serialized twice.
+  for (const before of [" ", "\n", "\r", "\r\n", "\t"]) {
+    const body = (sample: string) => JSON.stringify({ body: `first line${before}${sample}` })
+    for (const [label, sample] of positives) {
+      assert.equal(containsSecret(body(sample)), true, `${label} after ${JSON.stringify(before)}`)
+      assert.equal(containsSecret(JSON.stringify(body(sample))), true, `${label} after ${JSON.stringify(before)}, twice`)
+    }
+    for (const [label, sample] of negatives) assert.equal(containsSecret(body(sample)), false, `${label} after ${JSON.stringify(before)}`)
+    assert.throws(() => checkWriteGrant({ endpoint: "https://docs.example/mcp", match: { body: `first line${before}${positives[0][1]}` } }), /cannot hold a secret/)
+  }
+  // A long run of backslashes costs time in proportion to its length. The limit is loose: the same input used to take over half a minute.
+  const run = "\\".repeat(200_000)
+  const started = performance.now()
+  assert.equal(containsSecret(`${run}x`), false)
+  assert.equal(containsSecret(`${run}n${positives[0][1]}`), true)
+  assert.ok(performance.now() - started < 5000, "a long backslash run is screened in linear time")
+  const prose = [
+    "Notes\nToken budgets and passwords are covered in the next section.\n\tSecretary: Ana",
+    "C:\\repos\\notes\\todo.md and C:\\temp\\broken.txt",
+    "a pattern such as \\bword\\b or \\n, and a \"quoted\" word",
+    "skip\nrisk-free and pk-less names\tbearer of news",
+  ]
+  for (const sample of prose) {
+    assert.equal(containsSecret(JSON.stringify({ body: sample })), false, sample)
+    assert.equal(containsSecret(JSON.stringify(JSON.stringify({ body: sample }))), false, sample)
+  }
 })
 
 test("a script that names only ungranted reads short-circuits without starting Codex", async t => {
@@ -1934,7 +1963,9 @@ test("list_computers reads current preferences only for the paired profile and n
   const cut = () => Object.assign(Response.json(targets), { json: async () => late() })
   const answers: (() => Response)[] = [late, () => Response.json(targets), cut, () => Response.json(targets)]
   t.mock.method(globalThis, "fetch", async () => (answers.shift() ?? late)())
-  const [retried, cutOff, silent] = await run([request("list_computers"), request("list_computers"), request("list_computers")], ["--codex-home", home])
+  // Reads overlap, so each request runs alone to get the answers meant for it.
+  const ask = async () => (await run([request("list_computers")], ["--codex-home", home]))[0]
+  const retried = await ask(), cutOff = await ask(), silent = await ask()
   assert.deepEqual(JSON.parse(retried.result.content[0].text), targets)
   assert.deepEqual(JSON.parse(cutOff.result.content[0].text), targets)
   assert.equal(silent.result.content[0].text, "Could not read computer preferences, because Everyplace did not answer twice. This says nothing about the pairing. Retry once.")
@@ -2075,6 +2106,15 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
     return replies.trim().split("\n").map(line => JSON.parse(line).result)
   }
   const [first, invalid, read] = await run([write("first"), write("invalid"), request("execute", one("docs.get", { page: "invalid" }))])
+  // A write that looks like it holds a secret says where, and never repeats the text.
+  const secret = "api_key = 4f9a8b7c6d5e4f3a"
+  const stoppedAt = async (input: object) => (await run([request("write", { path: "docs.save", input })]))[0].content[0].text
+  const place = (where: string) => `Stopped before sending potentially sensitive data. It is in ${where}. Remove or reword that part, then retry. No change was sent.`
+  assert.equal(await stoppedAt({ page: "a", files: [{ name: "a.md", content: "fine" }, { name: "b.md", content: `one\n  ${secret}\nthree\n  ${secret}` }] }), place("input.files[1].content, lines 2, 4"))
+  assert.equal(await stoppedAt({ page: secret }), place("input.page"))
+  assert.equal(await stoppedAt({ page: "a", settings: { token: "4f9a8b7c6d5e4f3a" } }), place("input.settings.token"))
+  assert.equal(await stoppedAt({ page: "a", [secret]: 1 }), place("input"))
+  assert.doesNotMatch(text, /4f9a8b7c/)
   writeFileSync(join(home, "down"), "")
   const [unsent] = await run([write("unsent")])
   assert.equal(first.isError, undefined)
