@@ -12,7 +12,7 @@ import { createSpanRecorder, newTrace } from "fleetlink/trace"
 import { findSession } from "../app/utils/link-resume.ts"
 import { startLink } from "../cli/src/link.mjs"
 import { createSender } from "../cli/src/link-send.mjs"
-import { createSessions, poolDir, sessionMethods, sessionSources } from "../cli/src/link-sessions.mjs"
+import { countedLog, createSessions, poolDir, sessionMethods, sessionSources } from "../cli/src/link-sessions.mjs"
 import { ANTIGRAVITY_ID, CLAUDE_ID, CODEX_ID, SITE, antigravity, antigravityStep, cli, fixtures, freePort, linkCommand, pairDevice, portRefuses, run, until } from "./link-fixtures.mjs"
 
 test("link serves agent sessions to paired devices and survives a restart", async (t) => {
@@ -192,6 +192,7 @@ test("a T3 thread names the session its latest run uses, and none once it is del
   const events = createEventLog()
   const sessions = createSessions({ sources: sessionSources(env, where), events, recorder: createSpanRecorder({ sink() {} }), logger: { info() {}, warn() {} }, t3Dir, sendable: () => null, pollMs: 30 })
   t.after(() => sessions.close())
+  t.after(countedLog(events, sessions).subscribe("sessions", () => {}))
   const named = async id => findSession((await sessions.list()).sessions, id)?.id
   assert.equal(await named("t3:thread-1"), `claude:${CLAUDE_ID}`)
   assert.equal(await named("t3-thread://v2/env/thread-1"), `claude:${CLAUDE_ID}`)
@@ -212,6 +213,46 @@ test("a T3 thread names the session its latest run uses, and none once it is del
 
 const quiet = { info() {}, warn() {} }
 const DAY = 24 * 60 * 60 * 1000
+
+test("the session list is checked while a device watches it, and on a read when nobody does", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-link-idle-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const { env, where, claude, claudeLine } = fixtures(root)
+  const base = sessionSources(env, where)
+  const events = createEventLog()
+  let walks = 0
+  const counted = { files: () => { walks++; return base.claude.files() } }
+  const sessions = createSessions({ sources: { ...base, claude: counted }, events, recorder: createSpanRecorder({ sink() {} }), logger: quiet, t3Dir: join(where.home, ".t3"), sendable: () => null, pollMs: 40 })
+  t.after(() => sessions.close())
+  const idle = () => new Promise(resolve => setTimeout(resolve, 400))
+
+  await sessions.list()
+  await idle()
+  assert.equal(walks, 1)
+
+  // Readers that find the list old share one check.
+  const [listed, entry, snapshot] = await Promise.all([sessions.list(), sessions.entry(`claude:${CLAUDE_ID}`), sessions.snapshot("sessions", {})])
+  assert.equal(walks, 2)
+  assert.equal(listed.sessions.length, 2)
+  assert.equal(entry.path, claude)
+  assert.equal(snapshot.data.cachedAt, listed.cachedAt)
+
+  // A change made while nobody watched reaches the next subscriber without a read.
+  appendFileSync(claude, claudeLine("u2", "a2", 5, "user", "Now count the hidden ones"))
+  await idle()
+  assert.equal(events.head("sessions"), 0)
+  const seen = []
+  const detach = countedLog(events, sessions).subscribe("sessions", event => seen.push(event.data.type))
+  await until(() => seen.length === 1, "the change")
+  assert.deepEqual(seen, ["changed"])
+  const subscribed = walks
+  await until(() => walks >= subscribed + 2, "two polls")
+
+  detach()
+  const released = walks
+  await idle()
+  assert.equal(walks, released)
+})
 
 test("a session older than the newest 200, or than the week the list covers, resolves by id", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "everyplace-link-old-"))
