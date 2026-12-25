@@ -3,7 +3,8 @@
 // its own fake Codex app server and request helper, so rewrites of the other gateway tests cannot
 // change what it pins. Every gateway here runs without --code.
 import assert from "node:assert/strict"
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
+import { once } from "node:events"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { PassThrough, Readable } from "node:stream"
@@ -76,6 +77,10 @@ const codex = `#!${process.execPath}
 const fs = require("node:fs")
 const home = process.env.CODEX_HOME
 const file = name => home + "/" + name
+if (process.argv[2] === "mcp") {
+  fs.writeFileSync(file("listed"), "")
+  return console.log("[]")
+}
 require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
   const { id, method, params } = JSON.parse(line)
   if (method === "initialized") return
@@ -421,4 +426,82 @@ test("contract 14: a search over many tools stays small, lists every match and c
   assert.ok(all.every((entry: object) => !Object.hasOwn(entry, "inputSchema")))
   assert.deepEqual(exact[0], complete(2))
   assert.deepEqual(calls(), [])
+})
+
+test("warm searches discard schemas on a profile change and remove revoked paths", async t => {
+  const { home, env, calls } = fixture(t)
+  const grants = join(home, "grants.json")
+  const save = (reads: string[]) => writeFileSync(grants, JSON.stringify({ version: 1, reads }), { mode: 0o600 })
+  save([page])
+  const input = new PassThrough()
+  const output = new PassThrough()
+  const gateway = main(["gateway", "--codex-home", home, "--grants-from", grants], { env, input, output })
+  t.after(async () => {
+    input.end()
+    await gateway
+  })
+  async function send(request: object) {
+    const reply = once(output, "data")
+    input.write(JSON.stringify({ jsonrpc: "2.0", id: 1, ...request }) + "\n")
+    return JSON.parse((await reply)[0].toString()).result
+  }
+  const search = async () => JSON.parse((await send(call("search"))).content[0].text)
+  assert.deepEqual((await search())[0].inputSchema, pageInput)
+  const cached = await send(call("search"))
+  assert.match(cached.content[1]?.text ?? "", /cached/i)
+  writeFileSync(join(home, "servers.json"), JSON.stringify([{ ...docs, tools: { "get-page": { ...pageTool, inputSchema: listInput } } }]))
+  writeFileSync(join(home, "config.toml"), 'mcp_oauth_credentials_store = "file"\n[mcp_servers.docs]\nurl = "https://new.example/mcp"\n')
+  assert.deepEqual((await search())[0].inputSchema, listInput)
+  save([])
+  assert.deepEqual(await search(), [])
+  assert.equal((await send(script(read("revoked")))).isError, true)
+  assert.deepEqual(calls(), [])
+})
+
+test("search isolates an unreadable page and a failed second page from healthy tools", async t => {
+  const { home, run } = fixture(t)
+  writeFileSync(join(home, "codex"), `#!${process.execPath}
+require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
+  const { id, method, params } = JSON.parse(line)
+  if (method === "initialized") return
+  const send = result => console.log(JSON.stringify({ id, result }))
+  if (method === "thread/start") return send({ thread: { id: "fixture" } })
+  if (method !== "mcpServerStatus/list") return send({})
+  if (params.serverName === "bad") return send({ data: [null] })
+  if (params.cursor) return console.log(JSON.stringify({ id, error: { code: -32603, message: "private" } }))
+  const data = [{ ...${JSON.stringify(docs)}, name: params.serverName }]
+  send({ data, nextCursor: params.serverName === "lost" ? "more" : null })
+})
+`)
+  const [found, bad, lost] = await run([call("search"), script('return await call("bad.get-page")'), script('return await call("lost.get-page")')],
+    allow(page, "bad.get-page", "lost.get-page"))
+  assert.equal(found.result.isError, undefined)
+  assert.deepEqual(JSON.parse(found.result.content[0].text).map((entry: any) => entry.path), [page])
+  assert.match(found.result.content[1].text, /bad.*lost/)
+  assert.match(bad.result.content[0].text, /^Connector bad /)
+  assert.match(lost.result.content[0].text, /^Connector lost /)
+})
+
+test("a tool with an unreadable description does not hide the others", async t => {
+  const names = Array.from({ length: 9 }, (_, i) => `tool-${i}`)
+  const tools = Object.fromEntries(names.map((name, i) => [name, { ...pageTool, name, description: i === 8 ? null : "Read a page" }]))
+  const { run } = fixture(t, [{ ...docs, tools }])
+  const paths = names.map(name => `docs.${name}`)
+  const [all] = await run([call("search")], allow(...paths))
+  assert.equal(all.result.isError, undefined)
+  assert.deepEqual(JSON.parse(all.result.content[0].text).map((entry: any) => entry.path).sort(), paths)
+})
+
+test("live setup hints need no second listing and keep the sign-in note for other queries", async t => {
+  const { home, env, run } = fixture(t, [docs, { ...notes, authStatus: "notLoggedIn" }])
+  env.CODEX_HOME = home
+  const store = join(env.EVERYPLACE_HOME, "workspace")
+  mkdirSync(store, { recursive: true })
+  writeFileSync(join(store, "connections.json"), JSON.stringify([{ name: "notes", url: notesEndpoint }]))
+  writeFileSync(join(home, "config.toml"), `[mcp_servers.notes]\nurl = "${notesEndpoint}"\n`)
+  const [all, match] = await run([call("search"), call("search", { query: "document" })], allow(page, "notes.note-1"))
+  assert.equal(JSON.parse(all.result.content[0].text)[1].setup.missing, "sign-in")
+  assert.match(match.result.content[1].text, /notes \(is not signed in/)
+  assert.match(match.result.content[2].text, /cached/i)
+  assert.equal(existsSync(join(home, "listed")), false)
 })

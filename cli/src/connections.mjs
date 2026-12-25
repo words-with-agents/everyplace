@@ -196,6 +196,8 @@ async function openCodexMcp(env, cwd, { overrides = [], deadline, startupWaitMs 
       const page = await request("mcpServerStatus/list", {
         threadId: thread.id, serverName, detail: "toolsAndAuthOnly", cursor,
       }, requestDeadline)
+      if (!Array.isArray(page?.data) || page.data.some(server => typeof server?.name !== "string"))
+        throw new CodexError("Invalid server status page", "CODEX_RPC")
       servers.push(...page.data)
       cursor = page.nextCursor
     } while (cursor)
@@ -208,11 +210,15 @@ async function openCodexMcp(env, cwd, { overrides = [], deadline, startupWaitMs 
 
   // Codex answers for a connection once it has started and its sign-in is checked, which can take longer than every
   // other connection together. Each one is asked on its own, so a slow one is left out and named instead of failing all.
-  async function ask(alias, deadline, previous) {
+  async function ask(alias, deadline, previous, partial) {
     const limit = performance.now() + connectionWaitMs
     try {
       return (await snapshot(alias, Math.min(deadline, limit))).filter(server => server.name === alias)
     } catch (error) {
+      if (["CODEX_RPC", "CODEX_INVALID", "CODEX_SCOPE"].includes(error?.code)) {
+        if (partial) return [{ name: alias, runtimeStatus: "connected", toolsError: true }]
+        throw Object.assign(error, { alias })
+      }
       if (error?.code !== "CODEX_TIMEOUT") throw error
       if (limit > deadline) {
         if (previous) return previous.filter(server => server.name === alias)
@@ -222,11 +228,11 @@ async function openCodexMcp(env, cwd, { overrides = [], deadline, startupWaitMs 
     }
   }
 
-  async function listServers({ waitFor, waitForSet, deadline: reqDeadline }) {
+  async function listServers({ waitFor, waitForSet, deadline: reqDeadline, partial }) {
     // An unfiltered status request waits on authentication for servers outside the grants.
     const aliases = waitFor !== undefined ? [waitFor] : useTargetedSet(waitFor, waitForSet) ? [...waitForSet] : undefined
     const list = aliases
-      ? async (deadline, names = aliases, previous) => (await Promise.all(names.map(alias => ask(alias, deadline, previous)))).flat()
+      ? async (deadline, names = aliases, previous) => (await Promise.all(names.map(alias => ask(alias, deadline, previous, partial)))).flat()
       : deadline => snapshot(undefined, deadline)
     let servers = await list(reqDeadline)
     const starting = () => aliases || !waitForSet ? servers.filter(server => server.runtimeStatus === "starting").map(server => server.name) : []
@@ -411,7 +417,7 @@ export function createCodexMcpSession(env, cwd, {
     let servers
     try {
       try {
-        servers = await state.conn.listServers({ waitFor, waitForSet, deadline })
+        servers = await state.conn.listServers({ waitFor, waitForSet, deadline, partial: search })
       } catch (error) {
         const retryable = reused && error?.code === "CODEX_TRANSPORT"
         const failed = state
@@ -419,7 +425,7 @@ export function createCodexMcpSession(env, cwd, {
         await drop(failed, { force: error?.code === "CODEX_TIMEOUT" })
         if (!retryable) throw error
         ;({ state } = await ensure(deadline, waitFor, waitForSet, search, publicOnly))
-        servers = await state.conn.listServers({ waitFor, waitForSet, deadline })
+        servers = await state.conn.listServers({ waitFor, waitForSet, deadline, partial: search })
       }
       // A connection that fails to start stays failed for as long as its Codex thread lives, so a call to it starts a new one.
       if (reused && !search && servers.some(server => liveFault(server) === "failed")) {
