@@ -10,6 +10,7 @@ test("finds the commands that fetch everyplace from npm", () => {
     "npm install everyplace@^0.3.1",
     "npm i -g everyplace",
     "pnpm dlx everyplace usage",
+    "npx everyplace@latest pair",
   ].join("\n")
   assert.deepEqual(npmReferences(text), [
     { line: 1, spec: "everyplace" },
@@ -17,6 +18,7 @@ test("finds the commands that fetch everyplace from npm", () => {
     { line: 2, spec: "everyplace@^0.3.1" },
     { line: 3, spec: "everyplace" },
     { line: 4, spec: "everyplace" },
+    { line: 5, spec: "everyplace@latest" },
   ])
 })
 
@@ -37,6 +39,10 @@ test("fails when npm serves an older version than the docs describe", () => {
     ["docs/reference.md:2 sends readers to npm, which serves 0.1.0. This is 0.3.1."],
   )
   assert.deepEqual(disagreements({ files, version: "0.3.1", released: true, resolve: npm({ everyplace: "0.3.1" }) }), [])
+  assert.deepEqual(
+    disagreements({ files: { "README.md": "npx everyplace@latest pair" }, version: "0.3.1", released: true, resolve: npm({ "everyplace@latest": "0.1.0" }) }),
+    ["README.md:1 sends readers to npm, which serves 0.1.0. This is 0.3.1."],
+  )
 })
 
 test("fails when the docs name a version npm does not have", () => {

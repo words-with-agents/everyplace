@@ -4,7 +4,7 @@ import { globSync, readFileSync } from "node:fs"
 const DOCS = ["README.md", "cli/README.md", "cli/MIGRATION.md", "docs/*.md"]
 // A command that makes npm fetch the package by name. `npx everyplace` alone runs an installed copy, and
 // `--package=<url>` names the site's archive, so neither counts.
-const FETCH = /\b(?:npx (?:--yes|-y)|npm (?:install|i|exec)(?: (?:-g|--global|--yes|-y))*|pnpm (?:add|dlx)(?: -g)?|yarn (?:add|dlx)|bunx|bun add) (everyplace(?:@[^\s`"']+)?)(?=[\s`"']|$)/g
+const FETCH = /\b(?:npx(?: --yes| -y|(?= everyplace@))|npm (?:install|i|exec)(?: (?:-g|--global|--yes|-y))*|pnpm (?:add|dlx)(?: -g)?|yarn (?:add|dlx)|bunx|bun add) (everyplace(?:@[^\s`"']+)?)(?=[\s`"']|$)/g
 
 /** Every place in `text` that tells a reader to get `everyplace` from the npm registry. */
 export function npmReferences(text) {
@@ -21,7 +21,7 @@ export function disagreements({ files, version, released, resolve }) {
   return Object.entries(files).flatMap(([file, text]) => npmReferences(text).flatMap(({ line, spec }) => {
     const found = resolve(spec)
     if (!found) return [`${file}:${line} names ${spec}, and npm has no such version.`]
-    if (spec === "everyplace" && found !== version)
+    if ((spec === "everyplace" || spec === "everyplace@latest") && found !== version)
       return [`${file}:${line} sends readers to npm, which serves ${found}. This is ${version}.`]
     return []
   }))
