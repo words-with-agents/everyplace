@@ -68,6 +68,38 @@ test("MCP and gateway only guide enabled writers and never expose the product qu
   }
 })
 
+test("a server filter keeps its examples and observed runs without dropping days from coverage", async t => {
+  const { home, mcp } = fixture(t)
+  for (const name of ["drop", "dropbox"]) await mcp(write, "report_limitation", { ...sample, tool_name: name + ".publish" })
+  const file = join(home, "workflows", "local", "workflows.db")
+  const db = new DatabaseSync(file)
+  const day = new Date().toISOString().slice(0, 10)
+  db.prepare("INSERT INTO days VALUES (?, ?)").run(day, Date.now())
+  const attempts = ["drop", "dropbox"].map(server => ({ key: server, server, tool: "publish", status: "success", clientStatus: "success" }))
+  const run = { key: "run", day, source: "gateway", attributed: true, intent: "publish", actor: "agent", attempts }
+  db.prepare("INSERT INTO runs VALUES ('run', NULL, ?, ?)").run(day, JSON.stringify(run))
+  // Active and archived transcripts can contain different copies of the same turn.
+  const copy = db.prepare("INSERT INTO runs VALUES ('turn', ?, ?, ?)")
+  copy.run("active", day, JSON.stringify({ ...run, key: "turn", attempts: attempts.slice(0, 1) }))
+  copy.run("archive", day, JSON.stringify({ ...run, key: "turn", attempts: attempts.slice(1) }))
+  db.close()
+  const report = async (...flags: string[]) => {
+    const lines: string[] = []
+    await main(["limitations", "--include-details", ...flags], { env: { EVERYPLACE_HOME: home, EVERYPLACE_TEST_HOME: home }, log: (line: string) => lines.push(line) })
+    return JSON.parse(lines[0]!)
+  }
+  const all = await report()
+  const one = await report("--limitation-server", "drop")
+  assert.equal(one.rows[0].examples[0].summary, sample.summary)
+  assert.equal(one.observed.rows[0].attempts, 1)
+  assert.deepEqual(one.rows, all.rows.filter((row: { server: string }) => row.server === "drop"))
+  assert.deepEqual(one.observed.rows, all.observed.rows.filter((row: { server: string }) => row.server === "drop"))
+  const empty = await report("--limitation-server", "docs")
+  assert.deepEqual(empty.coverage, all.coverage)
+  assert.equal(empty.observed.coverage.completeDays, 1)
+  assert.deepEqual(empty.observed.rows, [])
+})
+
 test("reports are private to the pairing and require explicit grants for writes and details", async t => {
   const { home, pair, run, mcp, get } = fixture(t)
   for (const flags of [[], read]) assert.equal((await mcp(flags, "report_limitation", sample)).error.code, -32602)

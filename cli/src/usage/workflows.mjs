@@ -94,14 +94,19 @@ function update(folder, write, read, connection) {
   }
 }
 
-function readDays(db, { from = firstDay(), to = utcDay(Date.now()) } = {}) {
+function readDays(db, { from = firstDay(), to = utcDay(Date.now()) } = {}, server) {
   if (!db) return []
   const days = db.prepare("SELECT day, updated FROM days WHERE day BETWEEN ? AND ? ORDER BY day").all(from, to)
   if (!days.length) return []
   // Use the day index so only one day of raw evidence stays in memory.
-  const runs = db.prepare("SELECT evidence FROM runs WHERE day = ?")
+  // Match whole runs before decoding, keeping every copy in insertion order
+  // so summarizeWorkflows picks the same last copy as the unfiltered report.
+  const runs = db.prepare(server
+    ? "SELECT evidence FROM runs WHERE day = ? AND id IN (SELECT id FROM runs WHERE day = ? AND instr(evidence, ?)) ORDER BY rowid"
+    : "SELECT evidence FROM runs WHERE day = ? ORDER BY rowid")
+  const name = server && JSON.stringify(server)
   return days.map(({ day, updated }) => ({
-    day, complete: true, updatedAt: updated, rows: summarizeWorkflows(runs.all(day).map(row => JSON.parse(row.evidence))),
+    day, complete: true, updatedAt: updated, rows: summarizeWorkflows((name ? runs.all(day, day, name) : runs.all(day)).map(row => JSON.parse(row.evidence))),
   }))
 }
 
@@ -145,16 +150,17 @@ function saveLimitation(db, report) {
   db.prepare("INSERT INTO limitations VALUES (?, ?)").run(day, JSON.stringify({ ...report, at }))
 }
 
-function readLimitations(db, { allowed, includeDetails, from = firstDay(), to = utcDay(Date.now()) } = {}) {
+function readLimitations(db, { allowed, includeDetails, server, from = firstDay(), to = utcDay(Date.now()) } = {}) {
   if (!hasLimitations(db)) return []
   const days = db.prepare("SELECT day, updated FROM limitation_days WHERE day BETWEEN ? AND ? ORDER BY day").all(from, to)
   if (!days.length) return []
   const { summarizeLimitations } = loadLimitations()
-  const query = db.prepare(includeDetails
-    ? "SELECT report FROM limitations WHERE day = ?"
-    : "SELECT json_remove(report, '$.summary', '$.details') AS report FROM limitations WHERE day = ?")
+  const fields = includeDetails ? "report" : "json_remove(report, '$.summary', '$.details')"
+  const query = db.prepare(`SELECT ${fields} AS report FROM limitations WHERE day = ?`
+    + (server ? " AND instr(json_extract(report, '$.tool_name'), ?) = 1" : ""))
+  const filter = server ? [server + "."] : []
   return days.map(({ day, updated }) => {
-    const reports = query.all(day).map(row => JSON.parse(row.report))
+    const reports = query.all(day, ...filter).map(row => JSON.parse(row.report))
     return { day, complete: true, updatedAt: updated, rows: summarizeLimitations(reports, allowed), ...(includeDetails && { reports }) }
   })
 }
@@ -163,7 +169,7 @@ export function localLimitations(where, config, query) {
   const { limitationReport } = loadLimitations()
   const range = workflowWindow(query?.days)
   return readSnapshot(workflowFolder(where, config), db =>
-    limitationReport(readLimitations(db, { includeDetails: query?.includeDetails, ...range }), readDays(db, range), query))
+    limitationReport(readLimitations(db, { includeDetails: query?.includeDetails, server: query?.server, ...range }), readDays(db, range, query?.server), query))
 }
 
 const syncSetting = db => db?.prepare("SELECT value FROM meta WHERE key = 'limitationSync'").get()?.value
