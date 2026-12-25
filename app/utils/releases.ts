@@ -1,5 +1,16 @@
 export const releases = [
   {
+    version: "0.1.9",
+    date: "2026-12-25",
+    title: "See what needs your attention on Home",
+    changes: [
+      "Open Home to find sessions waiting for an answer and problems with computers, skills and apps in one list. Select a row to open the place to fix it. Sessions appear for computers paired with this browser. Install the current Everyplace version on each computer so Home can tell you when one runs an old build.",
+      "Open Plugins to see skills, connections and instructions together and add apps from a picker. Setting up Claude or ChatGPT chats moved there, under Use in a chat.",
+      "Logs now records every change to the profile and who made it: you, an agent or a computer. In Usage, split the daily chart by model, provider, computer or type.",
+      "Add computer now asks you to approve the computer in the browser instead of typing a code. In Computers, Capacity shows CPU use and the peaks of the last 24 hours once a computer runs the current version.",
+    ],
+  },
+  {
     version: "0.1.8",
     date: "2026-12-18",
     title: "Run a prompt on a schedule",
