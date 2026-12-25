@@ -814,7 +814,12 @@ export async function main(argv, { env = process.env, log = console.log, input =
       if (config && !checks.isSkillsOnly() && readFileSync(marker, "utf8") === files.pairingKey(config)) {
         cua = async () => {
           checks.checkPairing(config, true)
-          const computers = await post(config.server, "/api/device/cua", {}, config.token, "error", AbortSignal.timeout(8000))
+          const read = () => post(config.server, "/api/device/cua", {}, config.token, "error", AbortSignal.timeout(8000))
+          // Only an answer from the server says anything about the pairing. A busy computer can miss one, so it is asked twice.
+          const computers = await read().catch(error => {
+            if (error instanceof ApiError) throw error
+            return read().catch(again => { throw again instanceof ApiError ? again : Object.assign(again, { unanswered: true }) })
+          })
           checks.checkPairing(config, true)
           return computers
         }

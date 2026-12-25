@@ -1752,6 +1752,17 @@ test("list_computers reads current preferences only for the paired profile and n
   assert.equal(bad.error.code, -32602)
   assert.equal(removed.error.code, -32602)
   assert.equal(reads, 2)
+  // One missed answer is asked again. Two say nothing about the pairing, and a refusal from the server is not asked again.
+  const answers: (() => Response)[] = [() => { throw new DOMException("timeout", "TimeoutError") }, () => Response.json(targets)]
+  t.mock.method(globalThis, "fetch", async () => (answers.shift() ?? (() => { throw new DOMException("timeout", "TimeoutError") }))())
+  const [retried, silent] = await run([request("list_computers"), request("list_computers")], ["--codex-home", home])
+  assert.deepEqual(JSON.parse(retried.result.content[0].text), targets)
+  assert.equal(silent.result.content[0].text, "Could not read computer preferences, because Everyplace did not answer twice. This says nothing about the pairing. Retry once.")
+  reads = 0
+  t.mock.method(globalThis, "fetch", async () => (reads++, Response.json({ message: "Unauthorized" }, { status: 401 })))
+  const [refused] = await run([request("list_computers")], ["--codex-home", home])
+  assert.equal(refused.result.content[0].text, "Could not read computer preferences. Check the pairing and connection before choosing a computer.")
+  assert.equal(reads, 1)
   writeFileSync(join(env.EVERYPLACE_HOME, "config.json"), JSON.stringify({ ...config, machineId: "another" }))
   const [changed] = await run([list])
   assert.ok(!changed.result.tools.some((tool: { name: string }) => tool.name === "list_computers"))

@@ -754,8 +754,10 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
       if (name === "list_computers") {
         try {
           return json(await cua())
-        } catch {
-          return failure("Could not read computer preferences. Check the pairing and connection before choosing a computer.")
+        } catch (error) {
+          return failure(error?.unanswered
+            ? "Could not read computer preferences, because Everyplace did not answer twice. This says nothing about the pairing. Retry once."
+            : "Could not read computer preferences. Check the pairing and connection before choosing a computer.")
         }
       }
       const writing = name === "write"
