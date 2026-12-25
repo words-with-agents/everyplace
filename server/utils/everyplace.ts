@@ -409,8 +409,9 @@ function workspaceItemsQuery(db: Db, userId: string, workspaceId: string, since?
   const haveRevision = parseSinceRevision(have)
   const sinceRevision = haveRevision ?? parseSinceRevision(since)
   if (sinceRevision === null) return itemRows(db, workspaceId)
-  const unchanged = eq(everyplaceWorkspaces.revision, sinceRevision)
-  // Omit item bodies and files in SQL when `since` already matches the stored revision, keeping one D1 batch round-trip.
+  // One D1 batch round-trip either way. `since` omits bodies and files in SQL while it matches the stored revision.
+  // `have` returns no rows while it matches, then bodies and files only for the items written after it.
+  const changed = haveRevision === null ? ne(everyplaceWorkspaces.revision, sinceRevision) : gt(everyplaceItems.revision, haveRevision)
   return db.select({
     id: everyplaceItems.id,
     kind: everyplaceItems.kind,
@@ -421,8 +422,9 @@ function workspaceItemsQuery(db: Db, userId: string, workspaceId: string, since?
     grantId: everyplaceItems.grantId,
     optIn: everyplaceItems.optIn,
     targetDefaults: everyplaceItems.targetDefaults,
-    body: sql<string>`CASE WHEN ${unchanged} THEN '' ELSE ${everyplaceItems.body} END`,
-    files: sql`CASE WHEN ${unchanged} THEN NULL ELSE ${everyplaceItems.files} END`.mapWith(everyplaceItems.files),
+    body: sql<string>`CASE WHEN ${changed} THEN ${everyplaceItems.body} ELSE '' END`,
+    files: sql`CASE WHEN ${changed} THEN ${everyplaceItems.files} END`.mapWith(everyplaceItems.files),
+    changed: sql<boolean>`${changed}`.mapWith(Boolean),
   }).from(everyplaceItems)
     .innerJoin(everyplaceWorkspaces, eq(everyplaceWorkspaces.id, everyplaceItems.workspaceId))
     .where(and(eq(everyplaceItems.workspaceId, workspaceId), eq(everyplaceWorkspaces.userId, userId),
@@ -430,13 +432,15 @@ function workspaceItemsQuery(db: Db, userId: string, workspaceId: string, since?
     .orderBy(asc(everyplaceItems.kind), asc(everyplaceItems.name))
 }
 
-function buildWorkspaceItems(
-  rows: (ItemRow & Pick<typeof everyplaceItems.$inferSelect, "targetDefaults">)[],
-  revision: number,
-  since?: string | null,
-) {
+type WorkspaceItemRow = ItemRow & Pick<typeof everyplaceItems.$inferSelect, "targetDefaults">
+
+function buildWorkspaceItems(rows: WorkspaceItemRow[], revision: number, since?: string | null) {
   if (since === String(revision)) return null
-  return rows.map(row => ({ ...toItem(row), ...(row.targetDefaults && { targetDefaults: row.targetDefaults }) }))
+  return rows.map(toWorkspaceItem)
+}
+
+function toWorkspaceItem(row: WorkspaceItemRow): Item {
+  return { ...toItem(row), ...(row.targetDefaults && { targetDefaults: row.targetDefaults }) }
 }
 
 export function getWorkspace(db: Db, userId: string, workspaceId: string): Promise<WorkspaceUpdate & { items: Item[] }>
@@ -456,8 +460,11 @@ export async function getWorkspace(db: Db, userId: string, workspaceId: string, 
 }
 
 /**
- * `since` is the revision whose items the caller holds: when it still matches, `items` is null. `have` says the caller
- * also holds each computer's `exclusions` and `overrides` for that revision, so a match reads and sends neither.
+ * `since` is the revision whose items the caller holds: when it still matches, `items` is null.
+ *
+ * `have` says the caller holds the whole workspace at that revision. A match reads and sends no items and no computer
+ * `exclusions` or `overrides`. After that revision, `items` is null and `delta` carries the items written since, with
+ * the number of items there are now: the caller that ends with another number missed a removal and reads in full.
  */
 export async function getWorkspaceWithInventory(db: Db, userId: string, workspaceId: string, since?: string | null, have?: string | null) {
   const [owned, rows, machines, exclusions] = await batchQueries(db, [
@@ -473,10 +480,16 @@ export async function getWorkspaceWithInventory(db: Db, userId: string, workspac
   ] as const)
   const row = owned[0]
   if (!row) throw notFound()
+  const { revision } = row.workspace
+  const haveRevision = parseSinceRevision(have)
+  // No revision this database has handed out: the caller's copy is not from here.
+  if (haveRevision !== null && haveRevision > revision) return getWorkspaceWithInventory(db, userId, workspaceId)
+  const delta = haveRevision !== null && haveRevision < revision
   const inventory = row.inventory ?? { version: 0, apps: [] }
-  const update = buildWorkspaceUpdate(row.workspace, rows, buildWorkspaceItems(rows, row.workspace.revision, have ?? since), machines, exclusions)
-  if (parseSinceRevision(have) !== row.workspace.revision) return { ...update, inventory }
-  return { ...update, machines: update.machines.map((machine): MachineUpdate => ({ ...machine, exclusions: undefined, overrides: undefined })), inventory }
+  const update = buildWorkspaceUpdate(row.workspace, rows, delta ? null : buildWorkspaceItems(rows, revision, have ?? since), machines, exclusions)
+  if (haveRevision === revision) return { ...update, machines: update.machines.map((machine): MachineUpdate => ({ ...machine, exclusions: undefined, overrides: undefined })), inventory }
+  if (!delta) return { ...update, inventory }
+  return { ...update, delta: { items: rows.filter(item => "changed" in item && item.changed).map(toWorkspaceItem), count: rows.length }, inventory }
 }
 
 export async function getWorkspaceSummary(db: Db, userId: string, workspaceId: string) {
