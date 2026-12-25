@@ -319,10 +319,13 @@ export async function receiveWebhook(db: Db, params: unknown, request: Request, 
 
 const pastMaxAge = (now: number) => sql`${deliveries.at} + (SELECT ${webhooks.maxAgeSeconds} FROM ${webhooks} WHERE ${webhooks.id} = ${deliveries.webhookId}) * 1000 < ${now}`
 
+// SQLite uses the partial index on waiting deliveries only when a query repeats its condition word for word.
+const waiting = sql`${deliveries.state} IN ('queued', 'claimed')`
+
 /** A queued delivery older than its webhook's maximum age will not run any more. */
 function expireQueued(db: Db, scope: SQL | undefined, now: number) {
   return db.update(deliveries).set({ outcome: "expired", state: null, payload: null, detail: "Not picked up in time." })
-    .where(and(scope, eq(deliveries.state, "queued"), pastMaxAge(now)))
+    .where(and(scope, waiting, eq(deliveries.state, "queued"), pastMaxAge(now)))
 }
 
 // --- Computers pick work up ----------------------------------------------------------------
@@ -335,7 +338,7 @@ export function waitingDeliveries(db: Db, machine: Pick<DeviceMachine, "id" | "w
   const mine = and(eq(webhooks.workspaceId, machine.workspaceId), eq(webhooks.enabled, true), targeted(machine.id))
   return sql<number>`${or(
     exists(db.select({ id: deliveries.id }).from(deliveries).innerJoin(webhooks, eq(webhooks.id, deliveries.webhookId))
-      .where(and(mine, or(eq(deliveries.state, "queued"), and(eq(deliveries.state, "claimed"), lt(deliveries.claimedAt, now - CLAIM_LEASE_MS)))))),
+      .where(and(mine, waiting, or(eq(deliveries.state, "queued"), lt(deliveries.claimedAt, now - CLAIM_LEASE_MS))))),
     exists(db.select({ id: webhooks.id }).from(webhooks).where(and(mine, lte(webhooks.nextRunAt, now)))),
   )}`
 }
@@ -403,7 +406,7 @@ export async function claimDeliveries(db: Db, machine: Pick<DeviceMachine, "id" 
   const inWorkspace = inArray(deliveries.webhookId, db.select({ id: webhooks.id }).from(webhooks).where(eq(webhooks.workspaceId, machine.workspaceId)))
   const [, , hooks, [report]] = await batchQueries(db, [
     () => db.update(deliveries).set({ state: "queued", machineId: null, claimedAt: null })
-      .where(and(inWorkspace, eq(deliveries.state, "claimed"), lt(deliveries.claimedAt, now - CLAIM_LEASE_MS))),
+      .where(and(inWorkspace, waiting, eq(deliveries.state, "claimed"), lt(deliveries.claimedAt, now - CLAIM_LEASE_MS))),
     () => expireQueued(db, inWorkspace, now),
     () => db.select({ id: webhooks.id, provider: webhooks.provider, schedule: webhooks.schedule, nextRunAt: webhooks.nextRunAt }).from(webhooks)
       .where(and(eq(webhooks.workspaceId, machine.workspaceId), eq(webhooks.enabled, true), targeted(machine.id))),
@@ -428,7 +431,7 @@ export async function claimDeliveries(db: Db, machine: Pick<DeviceMachine, "id" 
       options: webhooks.options, project: webhooks.project, worktreeBase: webhooks.worktreeBase,
     },
   }).from(deliveries).innerJoin(webhooks, eq(webhooks.id, deliveries.webhookId))
-    .where(and(sql`${webhooks.id} IN (SELECT value FROM json_each(${JSON.stringify(runnable.map(hook => hook.id))}))`, eq(deliveries.state, "queued")))
+    .where(and(sql`${webhooks.id} IN (SELECT value FROM json_each(${JSON.stringify(runnable.map(hook => hook.id))}))`, waiting, eq(deliveries.state, "queued")))
     .orderBy(asc(deliveries.at)).limit(20)
   const rows = due.length
     ? (await batchQueries(db, [...dueTaskStatements(db, due, now), queuedQuery])).at(-1) as Awaited<ReturnType<typeof queuedQuery>>
