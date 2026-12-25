@@ -1753,10 +1753,14 @@ test("list_computers reads current preferences only for the paired profile and n
   assert.equal(removed.error.code, -32602)
   assert.equal(reads, 2)
   // One missed answer is asked again. Two say nothing about the pairing, and a refusal from the server is not asked again.
-  const answers: (() => Response)[] = [() => { throw new DOMException("timeout", "TimeoutError") }, () => Response.json(targets)]
-  t.mock.method(globalThis, "fetch", async () => (answers.shift() ?? (() => { throw new DOMException("timeout", "TimeoutError") }))())
-  const [retried, silent] = await run([request("list_computers"), request("list_computers")], ["--codex-home", home])
+  const late = () => { throw new DOMException("timeout", "TimeoutError") }
+  // The deadline can also pass after the 200 arrived, while its body is read.
+  const cut = () => Object.assign(Response.json(targets), { json: async () => late() })
+  const answers: (() => Response)[] = [late, () => Response.json(targets), cut, () => Response.json(targets)]
+  t.mock.method(globalThis, "fetch", async () => (answers.shift() ?? late)())
+  const [retried, cutOff, silent] = await run([request("list_computers"), request("list_computers"), request("list_computers")], ["--codex-home", home])
   assert.deepEqual(JSON.parse(retried.result.content[0].text), targets)
+  assert.deepEqual(JSON.parse(cutOff.result.content[0].text), targets)
   assert.equal(silent.result.content[0].text, "Could not read computer preferences, because Everyplace did not answer twice. This says nothing about the pairing. Retry once.")
   reads = 0
   t.mock.method(globalThis, "fetch", async () => (reads++, Response.json({ message: "Unauthorized" }, { status: 401 })))
