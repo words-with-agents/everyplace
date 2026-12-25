@@ -78,6 +78,10 @@ test("a server filter keeps its examples and observed runs without dropping days
   const attempts = ["drop", "dropbox"].map(server => ({ key: server, server, tool: "publish", status: "success", clientStatus: "success" }))
   const run = { key: "run", day, source: "gateway", attributed: true, intent: "publish", actor: "agent", attempts }
   db.prepare("INSERT INTO runs VALUES ('run', NULL, ?, ?)").run(day, JSON.stringify(run))
+  // Active and archived transcripts can contain different copies of the same turn.
+  const copy = db.prepare("INSERT INTO runs VALUES ('turn', ?, ?, ?)")
+  copy.run("active", day, JSON.stringify({ ...run, key: "turn", attempts: attempts.slice(0, 1) }))
+  copy.run("archive", day, JSON.stringify({ ...run, key: "turn", attempts: attempts.slice(1) }))
   db.close()
   const report = async (...flags: string[]) => {
     const lines: string[] = []

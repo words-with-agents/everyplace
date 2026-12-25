@@ -96,12 +96,14 @@ function readDays(db, { from = firstDay(), to = utcDay(Date.now()) } = {}, serve
   const days = db.prepare("SELECT day, updated FROM days WHERE day BETWEEN ? AND ? ORDER BY day").all(from, to)
   if (!days.length) return []
   // Use the day index so only one day of raw evidence stays in memory.
-  // Evidence is JSON.stringify(run). Skip runs without the name before decoding,
-  // but keep whole runs for attribution and let the report match the exact server.
-  const runs = db.prepare("SELECT evidence FROM runs WHERE day = ?" + (server ? " AND instr(evidence, ?)" : ""))
-  const filter = server ? [JSON.stringify(server)] : []
+  // Match whole runs before decoding, keeping every copy in insertion order
+  // so summarizeWorkflows picks the same last copy as the unfiltered report.
+  const runs = db.prepare(server
+    ? "SELECT evidence FROM runs WHERE day = ? AND id IN (SELECT id FROM runs WHERE day = ? AND instr(evidence, ?)) ORDER BY rowid"
+    : "SELECT evidence FROM runs WHERE day = ? ORDER BY rowid")
+  const name = server && JSON.stringify(server)
   return days.map(({ day, updated }) => ({
-    day, complete: true, updatedAt: updated, rows: summarizeWorkflows(runs.all(day, ...filter).map(row => JSON.parse(row.evidence))),
+    day, complete: true, updatedAt: updated, rows: summarizeWorkflows((name ? runs.all(day, day, name) : runs.all(day)).map(row => JSON.parse(row.evidence))),
   }))
 }
 
