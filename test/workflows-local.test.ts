@@ -7,6 +7,8 @@ import { PassThrough, Readable } from "node:stream"
 import { test, type TestContext } from "node:test"
 // @ts-expect-error plain JavaScript package
 import { main } from "../cli/src/main.mjs"
+// @ts-expect-error plain JavaScript package
+import { workflowClient } from "../cli/src/usage/workflows.mjs"
 
 const project = "/private-project"
 const flags = ["--workflow-project", project, "--workflow-tool", "drop.publish"]
@@ -42,6 +44,27 @@ function fixture(t: TestContext) {
   }
   return { home, data, collect, mcp, checkFiles }
 }
+
+test("gateway bursts commit each count and release the workflow database even under steady traffic", t => {
+  const { data } = fixture(t)
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const client = workflowClient({ data }, null, { "collect-workflows": true }, () => {})
+  t.after(() => client.close())
+  const file = join(data, "workflows", "local", "workflows.db")
+  const record = () => client.record(Date.now(), [{ server: "docs", tool: "read", status: "success", clientStatus: "success" }])
+  record()
+  assert.ok(existsSync(file + "-wal"))
+  t.mock.timers.tick(200)
+  record()
+  const reader = new DatabaseSync(file, { readOnly: true })
+  assert.equal(reader.prepare("SELECT count(*) AS n FROM runs").get()!.n, 2)
+  reader.close()
+  t.mock.timers.tick(50)
+  assert.ok(!existsSync(file + "-wal"))
+  record()
+  client.close()
+  assert.ok(!existsSync(file + "-wal"))
+})
 
 test("only an explicit local read sees workflow data and pairings never inherit it", async t => {
   const { home, data, collect, mcp, checkFiles } = fixture(t)
