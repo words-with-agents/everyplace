@@ -245,8 +245,8 @@ test("an expired request cannot be approved or replace a matching verified accou
 
 test("the Manual pairing command also keeps the computer in sync, and an agent's prompt still pairs and returns", () => {
   const origin = "https://everyplace.dev"
-  assert.equal(pairingCommand(origin, "everyplace-cli/abc.tgz", { watch: true, skillsOnly: true }), `${cliPrefix(origin, "everyplace-cli/abc.tgz")} pair --server ${origin} --watch --skills-only`)
-  assert.equal(pairingCommand(origin, undefined, { watch: true, tailscale: true }), `${cliPrefix(origin)} pair --tailscale`)
+  assert.equal(pairingCommand(origin, "everyplace-cli/abc.tgz", { watch: "ws_demo", skillsOnly: true }), `${cliPrefix(origin, "everyplace-cli/abc.tgz")} pair --server ${origin} --watch --profile 'ws_demo' --skills-only`)
+  assert.equal(pairingCommand(origin, undefined, { watch: "ws_demo", tailscale: true }), `${cliPrefix(origin)} pair --tailscale`)
   assert.match(actionPrompt({ action: "pair", workspace: { id: "ws_demo" } }, origin), /everyplace pair --server https:\/\/everyplace\.dev`/)
 })
 

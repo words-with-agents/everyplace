@@ -46,7 +46,7 @@ watch(joined, (machine) => {
 const archive = useRuntimeConfig().public.everyplaceCliArchive || undefined
 const commands = computed(() => {
   const tailscale = method.value === "tailscale"
-  const pair = pairingCommand(origin, archive, { tailscale, peerId: activeTarget.value?.peer.id, skillsOnly: skillsOnly.value, watch: !tailscale })
+  const pair = pairingCommand(origin, archive, { tailscale, peerId: activeTarget.value?.peer.id, skillsOnly: skillsOnly.value, watch: tailscale ? undefined : props.workspace.id })
   if (!tailscale) return [{ label: "Pair this computer and keep it in sync", command: pair }]
   return [
     { label: activeTarget.value ? `Pair ${activeTarget.value.peer.name} from ${activeTarget.value.source}` : "Find computers on Tailscale", command: pair },

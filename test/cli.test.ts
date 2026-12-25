@@ -318,9 +318,10 @@ test("pair --watch run again on a paired computer starts the watcher again", { t
   const server = await deviceServer(db)
   t.after(() => server.close())
   server.approve("u1", ws!.id)
-  const run = (origin: string) => main(["pair", "--watch", "--interval", "5", "--server", origin], { env, log: (line: string) => log.push(line) })
+  const run = (origin: string, profile = ws!.id) => main(["pair", "--watch", "--skills-only", "--interval", "5", "--server", origin, "--profile", profile], { env, log: (line: string) => log.push(line) })
   assert.equal(await main(["pair", "--server", server.url], { env, log() {} }), 0)
   await assert.rejects(run("https://other.example"), /^Error: Already paired\. Keep it in sync with: everyplace sync --watch/)
+  await assert.rejects(run(server.url, "another-profile"), /^Error: Already paired\. /)
 
   await saveItem(db, "u1", ws!.id, { kind: "skill", name: "later", body: "later" })
   const watching: Promise<number> = run(server.url)
@@ -329,9 +330,10 @@ test("pair --watch run again on a paired computer starts the watcher again", { t
     while (!existsSync(skill)) await sleep(50, undefined, { signal: t.signal })
   })()])
   assert.equal(readFileSync(skill, "utf8"), "later")
-  assert.deepEqual(log.slice(0, 2), [`Already paired with ${ws!.name}, so its settings stay as they are. To switch profiles, run everyplace unpair first.`, "Keeping it in sync. Leave this running, or press Ctrl+C to stop."])
+  assert.deepEqual(log.slice(0, 2), [`Already paired with ${ws!.name}, so its settings in Computers stay as they are. To switch profiles, run everyplace unpair first.`, "Keeping it in sync. Leave this running, or press Ctrl+C to stop."])
 
   const [machine] = (await getWorkspace(db, "u1", ws!.id)).machines
+  assert.ok(!machine!.skillsOnly)
   await removeMachine(db, "u1", ws!.id, machine!.id)
   assert.equal(await watching, 1)
 })

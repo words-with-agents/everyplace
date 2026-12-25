@@ -877,8 +877,8 @@ export async function main(argv, { env = process.env, log = console.log, input =
     const cli = env.npm_command === "exec" ? npxCli(current?.server ?? server) : "everyplace"
     if (current) {
       // The Manual command run again, such as from the shell history, starts the watcher again and pairs nothing.
-      if (!values.watch || current.server !== server) throw new Error(`Already paired. Keep it in sync with: ${cli} sync --watch\nRun ${cli} unpair before switching profiles.`)
-      log(`Already paired with ${current.workspaceName}, so its settings stay as they are. To switch profiles, run ${cli} unpair first.`)
+      if (!values.watch || current.server !== server || (values.workspace && current.workspaceId !== values.workspace)) throw new Error(`Already paired. Keep it in sync with: ${cli} sync --watch\nRun ${cli} unpair before switching profiles.`)
+      log(`Already paired with ${current.workspaceName}, so its settings in Computers stay as they are. To switch profiles, run ${cli} unpair first.`)
     } else {
       const name = values.name || hostname()
       if (arg) throw new Error("everyplace pair takes no code. Run it, open the page it prints and approve this computer.")
@@ -1058,7 +1058,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
       log("Not paired. Run: everyplace pair")
       return 1
     }
-    if (skillsOnly) {
+    if (skillsOnly && command === "sync") {
       const result = await post(config.server, "/api/device/skills-only", {}, config.token)
       if (!result.skillsOnly) throw new Error("Server did not confirm skills-only sync.")
     }

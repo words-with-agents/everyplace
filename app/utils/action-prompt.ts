@@ -62,6 +62,8 @@ export function firstPairingMethod(origin: string, hasPeers: boolean) {
 
 export const cliPrefix = (origin: string, archive = "everyplace.tgz") => `npx --yes --allow-remote=root --package=${origin}/${archive} everyplace`
 
+const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`
+
 const syncFlags = {
   library: "--watch",
   tailscale: "--tailscale --watch",
@@ -72,7 +74,6 @@ const syncFlags = {
 export const tailscaleWatcherHandoff = "Before starting Tailscale sync, stop the existing foreground watcher or uninstall the background service for this pairing. Keep the same HOME, EVERYPLACE_HOME and --adopt-links-from options."
 
 export function syncCommand(kind: keyof typeof syncFlags, origin: string, workspaceId: string, archive?: string) {
-  const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`
   return `${cliPrefix(origin, archive)} sync ${syncFlags[kind]} --profile ${quote(workspaceId)} --server ${quote(origin)}`
 }
 
@@ -85,11 +86,11 @@ export function pairedSyncCommand(origin: string, workspaceId: string, tailscale
   return syncCommand("library", tailscale && supportsTailscalePairing(origin) ? HOSTED_ORIGIN : origin, workspaceId, archive)
 }
 
-/** With `watch` the command keeps running and keeps the computer it pairs in sync. `pair --tailscale` pairs another computer and has no such mode. */
-export function pairingCommand(origin: string, archive: string | undefined, { tailscale, peerId, skillsOnly, watch }: Pick<PromptContext, "tailscale" | "peerId" | "skillsOnly"> & { watch?: boolean }) {
+/** With `watch` the command keeps the computer it pairs in sync, and resumes only a pairing with that profile. `pair --tailscale` pairs another computer and has no such mode. */
+export function pairingCommand(origin: string, archive: string | undefined, { tailscale, peerId, skillsOnly, watch }: Pick<PromptContext, "tailscale" | "peerId" | "skillsOnly"> & { watch?: string }) {
   const args = supportsTailscalePairing(origin) && (peerId || tailscale)
     ? `--tailscale${peerId ? ` --peer ${peerId}` : ""}`
-    : `--server ${origin}${watch ? " --watch" : ""}`
+    : `--server ${origin}${watch ? ` --watch --profile ${quote(watch)}` : ""}`
   return `${cliPrefix(origin, archive)} pair ${args}${skillsOnly ? " --skills-only" : ""}`
 }
 
