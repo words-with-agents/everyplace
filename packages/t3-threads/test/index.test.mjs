@@ -4,8 +4,9 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { test } from "node:test"
-import { hasT3, readT3, showThreadLater, t3Database, t3ProjectNames, threadRuns } from "@everyplace/t3-threads"
+import { hasT3, readLatestRuns, readT3, showThreadLater, t3Database, t3NativeIds, t3ProjectNames, t3Threads, threadRuns } from "@everyplace/t3-threads"
 import { parseThread, threadLink } from "@everyplace/t3-threads/links"
+import { latestRunsQuery, NATIVE_IDS, T3_THREADS } from "../src/queries.mjs"
 
 test("scope and literal percent escapes survive a round trip", () => {
   for (const ref of [{ threadId: "mcp%3Aa" }, { environmentId: "work:1", threadId: "mcp:a/b%3A" }]) {
@@ -80,3 +81,148 @@ test("threadRuns counts a thread's runs and says whether one is active", t => {
     db.exec("DELETE FROM orchestration_v2_projection_runs WHERE run_id = 'a2'")
   }
 })
+
+// The queries as they were before they used T3's indexes. The new ones must return the same rows in the same order.
+const SCANNED_RUNS = `
+  SELECT t.thread_id AS thread, t.title, t.archived_at AS archivedAt,
+    json_extract(t.payload_json, '$.lineage.parentThreadId') AS parent,
+    json_extract(t.payload_json, '$.snoozedUntil') AS snoozedUntil,
+    json_extract(t.payload_json, '$.limitRecovery') AS limitRecovery,
+    r.run_id AS run, r.ordinal, r.status, r.completed_at AS completedAt,
+    json_extract(r.payload_json, '$.startedAt') AS startedAt,
+    COALESCE(r.provider_instance_id, json_extract(r.payload_json, '$.modelSelection.instanceId')) AS provider,
+    json_extract(r.payload_json, '$.modelSelection.model') AS model
+  FROM orchestration_v2_projection_threads t
+  JOIN orchestration_v2_projection_runs r ON r.run_id =
+    (SELECT run_id FROM orchestration_v2_projection_runs WHERE thread_id = t.thread_id ORDER BY ordinal DESC LIMIT 1)
+  WHERE t.deleted_at IS NULL AND (t.updated_at >= ?`
+const SCANNED_THREADS = `
+  SELECT json_extract(p.payload_json, '$.nativeThreadRef.nativeId') AS native, p.thread_id AS threadId, t.title,
+    p.provider_thread_id = (SELECT r.provider_thread_id FROM orchestration_v2_projection_runs r WHERE r.thread_id = t.thread_id ORDER BY r.ordinal DESC LIMIT 1) AS current
+  FROM orchestration_v2_projection_provider_threads p
+  JOIN orchestration_v2_projection_threads t ON t.thread_id = p.thread_id
+  WHERE t.deleted_at IS NULL AND json_extract(p.payload_json, '$.nativeThreadRef.nativeId') IN (SELECT value FROM json_each(?))
+  ORDER BY p.updated_at DESC`
+const SCANNED_IDS = `SELECT json_extract(payload_json, '$.nativeThreadRef.nativeId') AS id
+  FROM orchestration_v2_projection_provider_threads WHERE id IS NOT NULL`
+
+// T3's indexes, as its migrations create them.
+const T3_INDEXES = `
+  CREATE INDEX orchestration_v2_projection_threads_project_updated_idx ON orchestration_v2_projection_threads(project_id, updated_at);
+  CREATE INDEX orchestration_v2_projection_provider_threads_native_id_idx
+    ON orchestration_v2_projection_provider_threads(
+      driver,
+      provider_instance_id,
+      CASE
+        WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.nativeThreadRef.nativeId')
+      END,
+      thread_id
+    )
+    WHERE (
+      CASE
+        WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.nativeThreadRef.nativeId')
+      END
+    ) IS NOT NULL`
+
+function t3Fixture(t, indexed) {
+  const dir = mkdtempSync(join(tmpdir(), "t3-threads-"))
+  t.after(() => rmSync(dir, { recursive: true }))
+  mkdirSync(join(dir, "userdata"))
+  const db = new DatabaseSync(t3Database(dir))
+  t.after(() => db.close())
+  db.exec(`
+    CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, project_id TEXT, title TEXT NOT NULL,
+      updated_at TEXT, archived_at TEXT, deleted_at TEXT, payload_json TEXT NOT NULL);
+    CREATE TABLE orchestration_v2_projection_runs (run_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, ordinal INTEGER NOT NULL,
+      provider_thread_id TEXT, status TEXT NOT NULL, completed_at TEXT, payload_json TEXT NOT NULL, provider_instance_id TEXT);
+    CREATE UNIQUE INDEX orchestration_v2_projection_runs_thread_ordinal_idx ON orchestration_v2_projection_runs(thread_id, ordinal);
+    CREATE TABLE orchestration_v2_projection_provider_threads (provider_thread_id TEXT PRIMARY KEY, thread_id TEXT,
+      updated_at TEXT NOT NULL, payload_json TEXT NOT NULL, driver TEXT, provider_instance_id TEXT);
+    CREATE TABLE orchestration_v2_projection_turn_items (thread_id TEXT, run_id TEXT, type TEXT, status TEXT, updated_at TEXT, payload_json TEXT);
+    ${indexed ? T3_INDEXES : ""}`)
+  return { dir, db }
+}
+
+/** `count` threads over 7 projects, one every minute backwards from `NOW`, each with a provider session. */
+const NOW = Date.parse("2026-06-01T12:00:00.000Z")
+const at = minutes => new Date(NOW - minutes * 60_000).toISOString()
+function fill(db, count) {
+  const thread = db.prepare("INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, ?, ?, ?, ?, ?)")
+  const run = db.prepare("INSERT INTO orchestration_v2_projection_runs VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+  const provider = db.prepare("INSERT INTO orchestration_v2_projection_provider_threads VALUES (?, ?, ?, ?, ?, ?)")
+  db.exec("BEGIN")
+  // Insert out of time order, so rowid order and time order differ.
+  for (let n = 0; n < count; n++) {
+    const i = (n * 7919) % count
+    const id = "thread-" + i
+    thread.run(id, i % 11 === 0 ? null : "project-" + i % 7, "title " + i, at(i), i % 5 === 0 ? at(i) : null, i % 13 === 0 ? at(i) : null,
+      JSON.stringify({ lineage: i % 3 ? {} : { parentThreadId: "thread-" + (i + 1) }, snoozedUntil: i % 4 ? undefined : at(-60), limitRecovery: i % 6 ? undefined : { runId: `run-${i}-1`, resetAt: at(-5) } }))
+    if (i % 17 === 0) continue // a thread that never ran
+    for (let ordinal = 0; ordinal < 1 + i % 3; ordinal++) {
+      run.run(`run-${i}-${ordinal}`, id, ordinal, `provider-${i}-${ordinal % 2}`, ["completed", "failed", "running"][(i + ordinal) % 3], ordinal ? null : at(i),
+        JSON.stringify({ startedAt: at(i), modelSelection: { instanceId: "instance-" + i % 2, model: "model-" + i % 3 } }), i % 2 ? "codex" : null)
+    }
+    for (let session = 0; session < 1 + i % 2; session++) {
+      provider.run(`provider-${i}-${session}`, id, at(i - session), JSON.stringify(i % 19 === 0 ? {} : { nativeThreadRef: { nativeId: "native-" + (i % 23 === 0 ? i - 1 : i) + "-" + session } }),
+        i % 4 ? "driver-" + i % 2 : null, i % 3 ? "instance-" + i % 2 : null)
+    }
+  }
+  db.exec("COMMIT")
+}
+
+const plan = (db, sql, ...params) => db.prepare("EXPLAIN QUERY PLAN " + sql).all(...params).map(row => row.detail)
+// "SCAN t" reads the whole table. "SCAN p USING COVERING INDEX" and "SEARCH t USING INDEX" do not.
+const tableScans = details => details.filter(detail => /^SCAN (?:[tpr]|orchestration\w+)$/.test(detail))
+
+for (const indexed of [true, false]) {
+  test(`latest runs match the scan ${indexed ? "through T3's project index" : "on a T3 without that index"}`, (t) => {
+    const { dir, db } = t3Fixture(t, indexed)
+    fill(db, 600)
+    db.exec(`INSERT INTO orchestration_v2_projection_turn_items VALUES ('thread-1', 'run-1-1', 'error', 'failed', 'now', '{"failure":{"class":"usage_limit"}}'),
+      ('thread-2', 'run-2-2', 'run_interrupt_request', 'done', 'now', '{}')`)
+    const since = at(40)
+    const recent = db.prepare("SELECT count(*) AS n FROM orchestration_v2_projection_threads WHERE updated_at >= ?").get(since).n
+    assert.equal(recent, 41)
+    // Old, deleted, never run, unknown, without a project, already inside the window and named twice.
+    const tracked = ["thread-500", "thread-599", "thread-13", "thread-585", "thread-17", "thread-510", "nowhere", "thread-11", "thread-550", "thread-3", "thread-500"]
+    for (const ids of [[], tracked]) {
+      const marks = ids.map(() => "?").join(",")
+      const scanned = db.prepare(SCANNED_RUNS + (ids.length ? ` OR t.thread_id IN (${marks})` : "") + ")").all(since, ...ids)
+      const found = readLatestRuns(dir, since, ids)
+      assert.deepEqual(found.map(({ failure: _failure, stopped: _stopped, ...row }) => ({ ...row, limitRecovery: row.limitRecovery && JSON.stringify(row.limitRecovery) })),
+        scanned.map(row => ({ ...row, limitRecovery: row.limitRecovery && JSON.stringify(JSON.parse(row.limitRecovery)) })))
+      assert.equal(new Set(found.map(row => row.thread)).size, found.length)
+      assert.equal(tableScans(plan(db, latestRunsQuery(db, ids), since, ...ids)).length, indexed ? 0 : 1)
+    }
+    const found = readLatestRuns(dir, since, tracked)
+    assert.ok(found.length > 30 && ["thread-500", "thread-599", "thread-550"].every(id => found.some(row => row.thread === id)))
+    assert.ok(!found.some(row => ["thread-13", "thread-585", "thread-17", "thread-510"].includes(row.thread)))
+    assert.deepEqual(found.find(row => row.thread === "thread-1").failure, { class: "usage_limit" })
+    assert.equal(found.find(row => row.thread === "thread-2").stopped, true)
+    // A broken payload outside the window is never read, by either query.
+    db.exec("UPDATE orchestration_v2_projection_threads SET payload_json = '{broken' WHERE thread_id = 'thread-400'")
+    assert.equal(readLatestRuns(dir, since, tracked).length, found.length)
+  })
+
+  test(`provider sessions match the scan ${indexed ? "through T3's native id index" : "on a T3 without that index"}`, (t) => {
+    const { dir, db } = t3Fixture(t, indexed)
+    fill(db, 600)
+    const all = db.prepare(SCANNED_IDS).all().map(row => row.id)
+    assert.deepEqual(t3NativeIds(dir).toSorted(), all.toSorted())
+    // Known ids, ones of deleted threads, one two threads share, unknown ones and a repeat.
+    const ids = [...all.filter((_, i) => i % 3 === 0), "native-13-0", "native-22-0", "nowhere", all[0]]
+    const scanned = db.prepare(SCANNED_THREADS).all(JSON.stringify(ids))
+    assert.ok(scanned.length > 150 && scanned.some(row => row.current === 1) && scanned.some(row => row.current === 0))
+    assert.deepEqual(db.prepare(T3_THREADS).all(JSON.stringify(ids)), scanned)
+    const first = new Map()
+    for (const row of scanned.toReversed()) first.set(row.native, { environmentId: undefined, threadId: row.threadId, title: row.title, current: row.current === 1 })
+    assert.deepEqual([...t3Threads(dir, ids)].toSorted(), [...first].toSorted())
+    assert.equal(t3Threads(dir, ["native-22-0"]).get("native-22-0").threadId, "thread-22")
+    for (const sql of [T3_THREADS, NATIVE_IDS])
+      assert.equal(tableScans(plan(db, sql, ...(sql === T3_THREADS ? ["[]"] : []))).length, indexed ? 0 : 1)
+    // T3 skips a payload that is not JSON when it builds its index, and so do these reads.
+    db.exec("INSERT INTO orchestration_v2_projection_provider_threads VALUES ('broken', 'thread-1', 'now', '{broken', 'driver-1', NULL)")
+    assert.deepEqual(db.prepare(T3_THREADS).all(JSON.stringify(ids)), scanned)
+    assert.deepEqual(t3NativeIds(dir).toSorted(), all.toSorted())
+  })
+}
