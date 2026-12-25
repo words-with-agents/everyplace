@@ -1279,7 +1279,7 @@ test("containsSecret matches every secret pattern and preserves case sensitivity
   }
 
   // Serialized JSON is screened as the text it holds, wherever the sample starts: after a line break or a tab, and serialized twice.
-  for (const before of ["", "\n", "\r", "\r\n", "\t"]) {
+  for (const before of [" ", "\n", "\r", "\r\n", "\t"]) {
     const body = (sample: string) => JSON.stringify({ body: `first line${before}${sample}` })
     for (const [label, sample] of positives) {
       assert.equal(containsSecret(body(sample)), true, `${label} after ${JSON.stringify(before)}`)
