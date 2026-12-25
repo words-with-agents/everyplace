@@ -677,10 +677,14 @@ test("shared hooks reach both agents once enabled, keep local ones and wait for 
   assert.equal(syncSettings(where, config, "sync", "laptop"), "synced")
   assert.deepEqual(read(enrolled).hooks, local)
   assert.deepEqual(read(codexHooks), { hooks: { UserPromptSubmit: [group("mine")] } })
+  // Deleted here, it comes back as a shared one and leaves with it.
+  writeFileSync(enrolled, JSON.stringify({ ...read(enrolled), hooks: { PreToolUse: local.PreToolUse } }))
+  assert.equal(syncSettings(where, config), "synced")
+  assert.deepEqual(read(enrolled).hooks, local)
 
   publish("light")
   assert.equal(syncSettings(where, config, "sync", "laptop"), "synced")
-  assert.deepEqual(read(enrolled).hooks, local)
+  assert.deepEqual(read(enrolled).hooks, { PreToolUse: local.PreToolUse })
   assert.deepEqual(read(codexHooks), { hooks: {} })
 
   for (const bad of [{ gemini: {} }, { codex: { attribution: {} } }, { claude: { permissions: {} } }, { claude: { hooks: { Stop: [{ hooks: [{ type: "http", url: "x" }] }] } } }]) {

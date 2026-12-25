@@ -303,8 +303,8 @@ export function syncSettings({ data, store, home, agentEnv }, config, mode = "sy
       check(ownFile(file) && replaceIfUnchanged(places, file, before, after, 0o600))
     }
     accountFiles.sort()
-    if (mode !== "enforce" && (profile || !isDeepStrictEqual(previous, desired) || !isDeepStrictEqual(saved.accountFiles ?? [], accountFiles)))
-      writeFile(receipt, JSON.stringify({ pairing, key, paths, values: desired, shared, addedHooks, accountFiles }))
+    const current = { pairing, key, paths, values: desired, shared, addedHooks, accountFiles }
+    if (mode !== "enforce" && !isDeepStrictEqual(saved, current)) writeFile(receipt, JSON.stringify(current))
     return "synced"
   } catch {
     return "conflict"
