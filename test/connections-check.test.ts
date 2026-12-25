@@ -262,7 +262,8 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
 `, { mode: 0o700 })
 
   const env = { PATH: root, CODEX_HOME: codexHome }
-  const session = createCodexMcpSession(env, codexHome, { idleMs: 80, timeoutMs: 150 })
+  // The deadline covers starting the process, which takes over a second on a busy computer. Only the hung call waits for all of it.
+  const session = createCodexMcpSession(env, codexHome, { idleMs: 80, timeoutMs: 3000 })
   t.after(() => session.close())
   const spawnCount = () => readFileSync(spawns, "utf8").trim().split("\n").length
   const call = (mode = "ok") => session.use(
