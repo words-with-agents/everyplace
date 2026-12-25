@@ -2,6 +2,7 @@ import { createHmac } from "node:crypto"
 import { isIP } from "node:net"
 import { createInterface } from "node:readline/promises"
 import { sshRun, standardPlaces, tailnet } from "fleethosts"
+import { npxCli } from "./origin.mjs"
 
 const places = () => standardPlaces("everyplace")
 
@@ -69,7 +70,7 @@ export async function pairPeer({ input, output, log, post, skillsOnly, server, s
   // This computer starts the request and shows the approval page; the other one claims its own token with the device code.
   const { startDevicePair } = await import("./device-pair.mjs")
   const { deviceCode, expiresIn } = await startDevicePair({ server, post, log, computer: peer.label })
-  const cli = `npx --yes --allow-remote=root --package=${server}/everyplace.tgz everyplace`
+  const cli = npxCli(server)
   const tried = await sshRun(places(), peer.ip, `${cli} pair --device-code-stdin --server ${server}${skillsOnly ? " --skills-only" : ""}`, (expiresIn + 60) * 1000, {
     once: { input: deviceCode + "\n", connectTimeoutMs: 10_000 },
   })

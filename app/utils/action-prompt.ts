@@ -80,10 +80,11 @@ export function pairedSyncCommand(origin: string, workspaceId: string, tailscale
   return syncCommand("library", tailscale && supportsTailscalePairing(origin) ? HOSTED_ORIGIN : origin, workspaceId, archive)
 }
 
-export function pairingCommand(origin: string, archive: string | undefined, { tailscale, peerId, skillsOnly }: Pick<PromptContext, "tailscale" | "peerId" | "skillsOnly">) {
+/** With `watch` the command keeps running and keeps the computer it pairs in sync. `pair --tailscale` pairs another computer and has no such mode. */
+export function pairingCommand(origin: string, archive: string | undefined, { tailscale, peerId, skillsOnly, watch }: Pick<PromptContext, "tailscale" | "peerId" | "skillsOnly"> & { watch?: boolean }) {
   const args = supportsTailscalePairing(origin) && (peerId || tailscale)
     ? `--tailscale${peerId ? ` --peer ${peerId}` : ""}`
-    : `--server ${origin}`
+    : `--server ${origin}${watch ? " --watch" : ""}`
   return `${cliPrefix(origin, archive)} pair ${args}${skillsOnly ? " --skills-only" : ""}`
 }
 
