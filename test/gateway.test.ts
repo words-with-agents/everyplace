@@ -18,6 +18,8 @@ import { codexFailure, serveGateway, throughEveryplace } from "../cli/src/gatewa
 // @ts-expect-error plain JavaScript package
 import { containsSecret } from "../cli/src/redaction.mjs"
 // @ts-expect-error plain JavaScript package
+import { checkWriteGrant } from "../cli/src/gateway-grants.mjs"
+// @ts-expect-error plain JavaScript package
 import { rejection } from "../cli/src/rejection.mjs"
 // @ts-expect-error plain JavaScript package
 import { recordRequest } from "../cli/src/access-requests.mjs"
@@ -1274,6 +1276,27 @@ test("containsSecret matches every secret pattern and preserves case sensitivity
   ] as const
   for (const [label, sample] of negatives) {
     assert.equal(containsSecret(sample), false, label)
+  }
+
+  // Serialized JSON is screened as the text it holds, wherever the sample starts: after a line break or a tab, and serialized twice.
+  for (const before of ["", "\n", "\r", "\r\n", "\t"]) {
+    const body = (sample: string) => JSON.stringify({ body: `first line${before}${sample}` })
+    for (const [label, sample] of positives) {
+      assert.equal(containsSecret(body(sample)), true, `${label} after ${JSON.stringify(before)}`)
+      assert.equal(containsSecret(JSON.stringify(body(sample))), true, `${label} after ${JSON.stringify(before)}, twice`)
+    }
+    for (const [label, sample] of negatives) assert.equal(containsSecret(body(sample)), false, `${label} after ${JSON.stringify(before)}`)
+    assert.throws(() => checkWriteGrant({ endpoint: "https://docs.example/mcp", match: { body: `first line${before}${positives[0][1]}` } }), /cannot hold a secret/)
+  }
+  const prose = [
+    "Notes\nToken budgets and passwords are covered in the next section.\n\tSecretary: Ana",
+    "C:\\repos\\notes\\todo.md and C:\\temp\\broken.txt",
+    "a pattern such as \\bword\\b or \\n, and a \"quoted\" word",
+    "skip\nrisk-free and pk-less names\tbearer of news",
+  ]
+  for (const sample of prose) {
+    assert.equal(containsSecret(JSON.stringify({ body: sample })), false, sample)
+    assert.equal(containsSecret(JSON.stringify(JSON.stringify({ body: sample }))), false, sample)
   }
 })
 
