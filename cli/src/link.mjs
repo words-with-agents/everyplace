@@ -87,6 +87,11 @@ function callControl(socketPath, method, path, body) {
 
 const answers = socketPath => callControl(socketPath, "GET", "/list").then(() => true, () => false)
 
+/** Rejects as the endpoint's own listen would while another process holds `port`, before a start reads, joins or writes anything for it. */
+const portFree = port => new Promise((resolve, reject) => {
+  const probe = createServer().once("error", reject).listen(port, "127.0.0.1", () => probe.close(resolve))
+})
+
 /**
  * Starts the machine endpoint, publishes it on loopback and, when Tailscale is up, through
  * `tailscale serve`, and opens the control socket the other `link` commands use.
@@ -116,6 +121,7 @@ export async function startLink({ where, env, siteOrigin, logger, port = DEFAULT
     if (await answers(control)) throw new Error(ALREADY_RUNNING)
     unlinkSync(control)
   }
+  await portFree(port)
 
   const recorder = createSpanRecorder({ sink: spanEvent(logger) })
   const pairing = await createPairingAuthority({ machineKey: await loadMachineKey(join(dir, "machine-key.json")), store: await filePairingStore(join(dir, "pairing.json")), trace: recorder })

@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
 import { once } from "node:events"
 import { appendFileSync, chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
+import { createServer } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
@@ -10,7 +11,7 @@ import { readPairingLink } from "fleetlink/pairing"
 import { createEventLog } from "fleetlink/stream"
 import { createSpanRecorder, newTrace } from "fleetlink/trace"
 import { findSession } from "../app/utils/link-resume.ts"
-import { startLink } from "../cli/src/link.mjs"
+import { linkHost, startLink } from "../cli/src/link.mjs"
 import { createSender } from "../cli/src/link-send.mjs"
 import { createSessions, poolDir, sessionMethods, sessionSources } from "../cli/src/link-sessions.mjs"
 import { ANTIGRAVITY_ID, CLAUDE_ID, CODEX_ID, SITE, antigravity, antigravityStep, cli, fixtures, freePort, linkCommand, pairDevice, portRefuses, run, until } from "./link-fixtures.mjs"
@@ -484,6 +485,57 @@ test("serve refuses a machine key that others can read or that is a symlink", as
   renameSync(key, `${key}.real`)
   symlinkSync(`${key}.real`, key)
   await assert.rejects(start(), /not a symlink/)
+})
+
+test("a start against a taken port costs no session work, and the next tick serves once the port frees", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-link-port-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const { env, where } = fixtures(root)
+  where.sessionPolicyKnown = true
+  const holder = createServer().listen(0, "127.0.0.1")
+  t.after(() => holder.close())
+  await once(holder, "listening")
+  const { port } = holder.address()
+  const built = []
+  const lines = []
+  let served
+  const methods = (sessions, sender) => {
+    built.push(sessions)
+    return sessionMethods(sessions, sender)
+  }
+  const host = linkHost({ where, env, siteOrigin: SITE, log: line => lines.push(line), start: async options => (served = await startLink({ ...options, port, tailscale: false, methods })) })
+  t.after(() => host.close())
+
+  const settled = () => new Promise(resolve => setImmediate(() => resolve(process.getActiveResourcesInfo().length)))
+  const idle = await settled()
+  for (let i = 0; i < 50; i++) await host.tick()
+  assert.equal(built.length, 0)
+  assert.equal(existsSync(join(where.data, "link", "machine-key.json")), false)
+  assert.equal(await settled(), idle)
+  assert.equal(lines.length, 1)
+  assert.match(lines[0], /EADDRINUSE/)
+
+  await new Promise(resolve => holder.close(resolve))
+  await host.tick()
+  assert.equal(built.length, 1)
+  assert.equal(served.endpoints().length, 1)
+  assert.equal(await portRefuses(port), false)
+})
+
+test("a port taken between the check and the listen still fails the start and leaves nothing behind", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-link-race-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const { env, where } = fixtures(root)
+  const port = await freePort()
+  let thief
+  const methods = (sessions, sender) => {
+    thief = createServer().listen(port, "127.0.0.1")
+    return sessionMethods(sessions, sender)
+  }
+  await assert.rejects(startLink({ where, env, siteOrigin: SITE, logger: { info() {}, warn() {} }, port, tailscale: false, methods }), /EADDRINUSE/)
+  assert.equal(existsSync(join(where.data, "link", "control.sock")), false)
+  await new Promise(resolve => thief.close(resolve))
+  await (await startLink({ where, env, siteOrigin: SITE, logger: { info() {}, warn() {} }, port, tailscale: false })).close()
 })
 
 test("parallel recentFiles, heads and lookUp preserve deterministic order and reuse tool file lists", async (t) => {
