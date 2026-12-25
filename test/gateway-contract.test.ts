@@ -124,7 +124,7 @@ function fixture(t: TestContext, servers: object[] = [docs, notes, drop, netlify
     output.on("data", chunk => text += chunk)
     assert.equal(await main(["gateway", "--codex-home", home, ...flags], { env, input, output }), 0)
     assert.doesNotMatch(allowedUrl ? text.replaceAll(allowedUrl, "") : text, /private|ephemeral|https?:/)
-    const replies = text.trim().split("\n").filter(Boolean).map(line => JSON.parse(line))
+    const replies = text.trim().split("\n").filter(Boolean).map(line => JSON.parse(line)).sort((a, b) => a.id - b.id)
     assert.equal(replies.length, requests.length)
     return replies
   }
@@ -298,7 +298,7 @@ test("contract 8: script errors name the line the client wrote", async t => {
     value('["one",true]'),
     failure("Stopped before returning potentially sensitive data."),
   ])
-  assert.deepEqual(calls().map(([, input]) => input.page), ["one", "one", "two", "one", "one", "one", "one", "thrown"])
+  assert.deepEqual(calls().map(([, input]) => input.page).sort(), ["one", "one", "one", "one", "one", "one", "thrown", "two"])
 })
 
 test("contract 9: a script may return 65,536 characters and a longer value gets a sized error", async t => {
@@ -329,8 +329,8 @@ test("contract 10: the Drop watch prompt is read by a script of its own", async 
   const unsafe = await run(["foreign", "secret", "duplicate", "fail"].map(harness =>
     script(`return await call("${watchPath}", ${JSON.stringify({ ...watchInput, harness })})`)), flags)
   for (const reply of unsafe) assert.equal(reply.result?.isError, true)
-  assert.deepEqual(calls().slice(1).map(([path, input]) => [path, input.harness]),
-    [[watchPath, "foreign"], [watchPath, "secret"], [watchPath, "duplicate"], [watchPath, "fail"]])
+  assert.deepEqual(calls().slice(1).map(([path, input]) => [path, input.harness]).sort((a, b) => a[1].localeCompare(b[1])),
+    [[watchPath, "duplicate"], [watchPath, "fail"], [watchPath, "foreign"], [watchPath, "secret"]])
 })
 
 test("contract 11: a --netlify-team gateway reads both lists in one script and nothing else", async t => {

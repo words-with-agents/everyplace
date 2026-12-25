@@ -93,7 +93,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
     output.on("data", chunk => text += chunk)
     const flags = ["--codex-home", home, ...args]
     assert.equal(await main(["gateway", ...flags], { env, input, output }), 0)
-    return text.trim().split("\n").map(line => JSON.parse(line).result)
+    return text.trim().split("\n").map(line => JSON.parse(line)).sort((a, b) => a.id - b.id).map(reply => reply.result)
   }
   const report = async () => {
     const lines: string[] = []

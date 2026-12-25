@@ -3,6 +3,7 @@ import { isRecord } from "./files.mjs"
 
 const error = (code, message) => ({ error: { code, message } })
 const versions = ["2025-11-25", "2025-06-18"]
+const MAX_IN_FLIGHT = 4
 
 function writeReply(output, message) {
   const data = JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n"
@@ -71,17 +72,15 @@ export async function serveTools(input, output, name, tools, call, { prompts, in
     return call(tool, args)
   }
 
-  const lines = createInterface({ input, crlfDelay: Infinity })
-  for await (const line of lines) {
-    let request
-    try {
-      request = JSON.parse(line)
-    } catch {
-      await writeReply(output, { id: null, ...error(-32700, "Parse error") })
-      continue
-    }
-    const valid = request?.jsonrpc === "2.0" && typeof request.method === "string"
-    if (valid && request.id === undefined) continue
+  // A call to a tool that declares itself read-only may overlap with other such calls. Everything else waits for
+  // the requests before it, and the requests after it wait for it, as they did when each request ran alone.
+  async function overlaps({ method, params }) {
+    if (method !== "tools/call") return false
+    if (operations && (await ask("tools/list")).result.tools.some(t => t.name === params?.name)) return false
+    return tools.find(t => t.name === params?.name)?.annotations?.readOnlyHint === true
+  }
+
+  async function answer(request, valid) {
     const { afterReply, ...reply } = valid && ["number", "string"].includes(typeof request.id)
       ? { id: request.id, ...await handle(request) }
       : { id: null, ...error(-32600, "Invalid Request") }
@@ -89,4 +88,39 @@ export async function serveTools(input, output, name, tools, call, { prompts, in
     // Finish local bookkeeping before the next request can inspect it.
     afterReply?.()
   }
+
+  const lines = createInterface({ input, crlfDelay: Infinity })
+  const running = new Set()
+  let failure
+  const start = work => {
+    const task = work().catch(err => {
+      failure ??= err
+      lines.close()
+    }).finally(() => running.delete(task))
+    running.add(task)
+    return task
+  }
+  const alone = async work => {
+    await Promise.all(running)
+    if (!failure) await start(work)
+  }
+  for await (const line of lines) {
+    let request
+    try {
+      request = JSON.parse(line)
+    } catch {
+      await alone(() => writeReply(output, { id: null, ...error(-32700, "Parse error") }))
+      continue
+    }
+    const valid = request?.jsonrpc === "2.0" && typeof request.method === "string"
+    if (valid && request.id === undefined) continue
+    if (valid && ["number", "string"].includes(typeof request.id) && await overlaps(request)) {
+      if (running.size >= MAX_IN_FLIGHT) await Promise.race(running)
+      start(() => answer(request, valid))
+    } else {
+      await alone(() => answer(request, valid))
+    }
+  }
+  await Promise.all(running)
+  if (failure) throw failure
 }

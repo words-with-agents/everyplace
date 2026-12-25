@@ -75,7 +75,7 @@ async function run(env: object, home: string, flags: string[], requests: object[
   output.on("data", chunk => text += chunk)
   assert.equal(await main(["gateway", "--codex-home", home, ...flags], { env, input, output }), 0)
   assert.ok(!/private|ephemeral|executor|https?:/.test(text))
-  return text.trim().split("\n").map(line => JSON.parse(line))
+  return text.trim().split("\n").map(line => JSON.parse(line)).sort((a, b) => a.id - b.id)
 }
 
 const get = (name: unknown, args?: unknown) => ({ method: "prompts/get", params: { name, arguments: args } })
