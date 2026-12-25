@@ -217,13 +217,21 @@ export class ApiError extends Error {
 }
 
 // With `whole`, a 200 whose body cannot be read fails instead of counting as an empty answer.
-async function post(server, path, body, token, redirect, signal, whole) {
-  const res = await fetch(new URL(path, server), {
-    method: "POST",
-    redirect, signal,
-    headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
-    body: JSON.stringify(body),
-  })
+// `answerWithin` limits the wait for the response to start, so a slow download that keeps arriving is never cut off.
+async function post(server, path, body, token, redirect, signal, whole, answerWithin) {
+  const control = answerWithin ? new AbortController() : undefined
+  const timer = control && setTimeout(() => control.abort(new DOMException("The server did not answer", "TimeoutError")), answerWithin)
+  let res
+  try {
+    res = await fetch(new URL(path, server), {
+      method: "POST",
+      redirect, signal: control?.signal ?? signal,
+      headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
+      body: JSON.stringify(body),
+    })
+  } finally {
+    clearTimeout(timer)
+  }
   const data = await res.json().catch(error => {
     if (whole && res.ok) throw error
     return {}
@@ -278,6 +286,9 @@ function watchFileStamp(file) {
   const entry = lstatSync(file, { bigint: true, throwIfNoEntry: false })
   return entry ? `${entry.dev}:${entry.ino}:${entry.size}:${entry.mtimeNs}:${entry.ctimeNs}` : "missing"
 }
+
+// An upload is at most about 260 KB, so this is generous for a slow link and still far under Node's 300 s.
+const SYNC_ANSWER_MS = 90_000
 
 function checkSyncPairing(file, config) {
   if (readConfig(file)?.token !== config.token) throw new ApiError(401, "Pairing changed. Sync stopped.")
@@ -335,7 +346,9 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
     if (enabled !== (existsSync(file) ? readFileSync(file, "utf8") : "")) writeFile(file, enabled)
   }
   const before = changedAgentFiles(since === -1)
-  const res = await post(config.server, "/api/device/sync", { applied, since, ...state, agentFiles: before.agentFiles }, config.token)
+  // Nothing was applied if this fails, so the caller may keep `since`.
+  const res = await post(config.server, "/api/device/sync", { applied, since, ...state, agentFiles: before.agentFiles }, config.token, undefined, undefined, true, SYNC_ANSWER_MS)
+    .catch(error => { throw Object.assign(error, { unapplied: true }) })
   const { saveSessionPolicy } = await import("./link-policy.mjs")
   checkSyncPairing(file, config)
   saveSessionPolicy(where, config, res)
@@ -383,7 +396,7 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
   const doctorDisk = diskPromise ? await diskPromise : undefined
   const after = res.items ? changedAgentFiles(false) : {}
   const nextSetup = res.items || settings !== "off" ? { ...machineSetup(store, home, env), ...hardware, builds: setup.builds, teleproxyService: setup.teleproxyService } : state.setup
-  const confirmed = await post(config.server, "/api/device/sync", { applied: revision, since: res.revision, conflict, doctor, doctorMcp, doctorFiles, doctorDisk, ...state, modelReport, setup: nextSetup, agentFiles: after.agentFiles }, config.token)
+  const confirmed = await post(config.server, "/api/device/sync", { applied: revision, since: res.revision, conflict, doctor, doctorMcp, doctorFiles, doctorDisk, ...state, modelReport, setup: nextSetup, agentFiles: after.agentFiles }, config.token, undefined, undefined, true, SYNC_ANSWER_MS)
   checkSyncPairing(file, config)
   saveSessionPolicy(where, config, confirmed)
   saveCua(confirmed)
@@ -1134,8 +1147,8 @@ export async function main(argv, { env = process.env, log = console.log, input =
           return 1
         }
         if (!values.watch) throw error
-        // Offline: fetch everything again once the server answers.
-        since = -1
+        // A request that failed before any answer changed nothing here. Otherwise an apply may have been cut short: fetch everything again.
+        if (!error.unapplied) since = -1
         failures++
         log(`Could not reach ${config.server}, retrying (${error.message})`)
       }
