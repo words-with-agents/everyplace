@@ -137,7 +137,8 @@ jobs:
           # The Docker Hub login that GitHub's runners carry can be refused, so pull the same image from Google's mirror.
           VITEHUB_NODE_IMAGE: mirror.gcr.io/library/node:24-slim
         run: |
-          # The build above already packed the CLI and the plugins; only the Node host's Nuxt build differs.
+          # The build above already packed the CLI. The plugins carry the origin, so they are packed again for this host.
+          pnpm plugins:pack
           pnpm exec nuxt build
           sh scripts/check-image.sh
 
