@@ -124,7 +124,7 @@ When switching watchers, keep the same home and pairing data folder, and repeat 
 
 If you use `npx`, replace `everyplace` in the examples with the full command prefix shown in your profile. It includes `--allow-remote=root` because npm 12 refuses to run a package from a URL without it. Some npm 11 versions do not know the option and print a warning you can ignore. Run `everyplace --help` to see which commands your version supports.
 
-For the hosted service, you can also use the [npm package](../cli/README.md): run `npx --yes everyplace pair` and, for a foreground watcher, `npx --yes everyplace sync --watch`. The offline archive at `/everyplace.tgz` installs as `everyplace`.
+The offline archive at `/everyplace.tgz` installs as `everyplace` and matches the server that serves it. The `everyplace` package on npm can be older than the server and unable to pair with it.
 
 To list peers in the app, select a paired computer and choose **Settings → Link Tailscale**. Peer sharing uses a foreground watcher; the background service does not share peers. Before running `everyplace sync --tailscale --watch` on that computer, stop any existing foreground watcher with Ctrl+C or uninstall the background service with `everyplace service uninstall --name <name>` (include `--label` on macOS if you set a custom label). Carry over the old watcher's `HOME`, `EVERYPLACE_HOME` and any `--adopt-links-from <folder>` options as described above. The profile sees up to 100 peer names, opaque identifiers and online status. IP addresses stay on the computer. On the hosted app, select an online peer, run the suggested command on the computer that shared the list and confirm the peer before entering the code. **Disconnect** clears the list and leaves Tailscale connected.
 
@@ -537,7 +537,7 @@ node cli/bin/everyplace.mjs usage
 
 In the examples below, substitute `node cli/bin/everyplace.mjs` for `everyplace` when running from the checkout. `everyplace usage` works offline without pairing. It reads Claude Code project logs and active and archived Codex rollouts across **all projects** in the current OS account. It imports the available history on first use and keeps it indefinitely. The database grows with use. An upgrade from the 30-day collector rescans available logs once. Deleted source files cannot restore previously discarded events. Sync reads these logs when you share usage or serve sessions over link.
 
-With the npm package, use `npx --yes everyplace usage` to review locally or `npx --yes everyplace sync --watch --share-usage` to keep sharing from a paired computer.
+Without an installation, use `npx --yes --allow-remote=root --package=https://everyplace.dev/everyplace.tgz everyplace usage` to review locally. Add `--share-usage` to the watcher command from your profile to keep sharing from a paired computer.
 
 Use `everyplace usage --from 2025-01-01 --to 2025-12-31` for a text summary, or add `--json` (or pipe it) for the full result, whose `output` holds the daily totals and the 50 latest events in that inclusive UTC range. Omit dates for all history. Add `--page 1` for up to 50 totals and 50 events per page, then follow `nextPage`. Each page reads live history, so new activity can move rows between pages. Events include timestamps and hashed session IDs.
 
