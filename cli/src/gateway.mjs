@@ -882,6 +882,7 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
   } finally {
     process.off("SIGINT", onSignal)
     process.off("SIGTERM", onSignal)
+    workflows?.close?.()
     await Promise.all([session.close(), ...retired])
   }
   return 0
