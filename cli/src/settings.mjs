@@ -154,21 +154,27 @@ function readShared(shared = {}) {
   return shared
 }
 
-// Hooks that were added on this computer stay. Only the ones Everyplace added before are taken out.
-function planShared(file, agent, previous = {}, desired = {}, before = readText(file)) {
+// `mine` is what Everyplace added to this file before. Only those hooks are taken out, so a hook that was already
+// on this computer stays, even when a shared one matches it.
+function planShared(file, agent, mine = {}, desired = {}, before = readText(file)) {
   check(ownFile(file))
   const current = readSettings(before ?? "{}")
   const next = structuredClone(current)
   if (desired.attribution) next.attribution = { ...next.attribution, ...desired.attribution }
-  const events = new Set([...Object.keys(previous.hooks ?? {}), ...Object.keys(desired.hooks ?? {})])
+  const events = new Set([...Object.keys(mine), ...Object.keys(desired.hooks ?? {})])
   if (events.size) next.hooks ??= {}
+  const added = {}
   for (const event of events) {
     const wanted = desired.hooks?.[event] ?? []
-    const kept = without(next.hooks[event] ?? [], without(previous.hooks?.[event] ?? [], wanted))
-    next.hooks[event] = [...kept, ...without(wanted, kept)]
+    const old = mine[event] ?? []
+    const retired = without(old, wanted)
+    const kept = without(next.hooks[event] ?? [], retired)
+    const missing = without(wanted, kept)
+    next.hooks[event] = [...kept, ...missing]
+    added[event] = [...without(old, [...retired, ...missing]), ...missing]
     if (!next.hooks[event].length) delete next.hooks[event]
   }
-  if (!isDeepStrictEqual(current, next)) return { file, before, after: JSON.stringify(next, null, 2) + "\n", agent }
+  return { added, edit: isDeepStrictEqual(current, next) ? undefined : { file, before, after: JSON.stringify(next, null, 2) + "\n", agent } }
 }
 
 const inside = (dir, path) => !relative(dir, path).startsWith("..")
@@ -235,10 +241,13 @@ export function syncSettings({ data, store, home, agentEnv }, config, mode = "sy
     const shared = mode === "enforce" ? {} : readShared(profiles._shared)
     check(profile || mode === "enforce" || isDeepStrictEqual(shared, saved.shared ?? {}))
     const edits = []
+    const addedHooks = {}
     // The shared part goes on top of the edit already planned for the same file.
     const share = (file, agent, edit) => {
-      const added = planShared(file, agent, saved?.shared?.[agent], shared[agent], edit?.after)
-      const result = added && edit ? { ...added, before: edit.before } : added ?? edit
+      const id = hash(file)
+      const planned = planShared(file, agent, saved?.addedHooks?.[id], shared[agent], edit?.after)
+      addedHooks[id] = planned.added
+      const result = planned.edit && edit ? { ...planned.edit, before: edit.before } : planned.edit ?? edit
       if (result) edits.push(result)
     }
     for (const [agent, file] of Object.entries(paths)) {
@@ -258,7 +267,7 @@ export function syncSettings({ data, store, home, agentEnv }, config, mode = "sy
         continue
       }
       if (edit) edits.push(edit)
-      if (!shared.codex && !saved?.shared?.codex) continue
+      if (mode === "enforce" || !shared.codex && !saved?.shared?.codex) continue
       const hooksFile = join(dirname(file), "hooks.json")
       if (mode !== "check") {
         const release = lockFile(hooksFile)
@@ -295,7 +304,7 @@ export function syncSettings({ data, store, home, agentEnv }, config, mode = "sy
     }
     accountFiles.sort()
     if (mode !== "enforce" && (profile || !isDeepStrictEqual(previous, desired) || !isDeepStrictEqual(saved.accountFiles ?? [], accountFiles)))
-      writeFile(receipt, JSON.stringify({ pairing, key, paths, values: desired, shared, accountFiles }))
+      writeFile(receipt, JSON.stringify({ pairing, key, paths, values: desired, shared, addedHooks, accountFiles }))
     return "synced"
   } catch {
     return "conflict"

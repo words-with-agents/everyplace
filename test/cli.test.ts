@@ -638,13 +638,14 @@ test("shared hooks reach both agents once enabled, keep local ones and wait for 
   for (const [file, text] of [
     [enrolled, JSON.stringify({ theme: "dark", attribution: { commit: "" }, hooks: local })],
     [account, '{"theme":"dark"}'],
-    [join(home, ".codex/config.toml"), 'model_reasoning_effort = "high"\n'],
+    [join(home, ".codex/config.toml"), 'model_reasoning_effort = "high"\n[mcp_servers.everyplace]\ncommand = "everyplace"\n'],
   ] as const) {
     mkdirSync(dirname(file), { recursive: true })
     writeFileSync(file, text)
   }
+  const _codexMcp = { only: "everyplace", apps: false, remove: ["node_repl", "cua_repl"] }
   const publish = (theme: string, _shared?: object) => apply({ items: [item("script", "agent-settings.json",
-    JSON.stringify({ laptop: { codex: { model_reasoning_effort: "high" }, claude: { theme } }, _shared }))], store: where.store, home })
+    JSON.stringify({ laptop: { codex: { model_reasoning_effort: "high" }, claude: { theme } }, _shared, _codexMcp }))], store: where.store, home })
   const shared = (command: string) => ({ claude: { attribution: { pr: "" }, hooks: { UserPromptSubmit: [group(command)] } }, codex: { hooks: { UserPromptSubmit: [group(command)] } } })
   const read = (file: string) => JSON.parse(readFileSync(file, "utf8"))
 
@@ -654,6 +655,9 @@ test("shared hooks reach both agents once enabled, keep local ones and wait for 
   assert.deepEqual(read(account), { theme: "dark", attribution: { pr: "" }, hooks: { UserPromptSubmit: [group("first")] } })
   assert.deepEqual(read(codexHooks), { hooks: { UserPromptSubmit: [group("first")] } })
   assert.equal(syncSettings(where, config, "check"), "synced")
+  // A sync without new items only enforces the MCP policy.
+  assert.equal(syncSettings(where, config, "enforce"), "synced")
+  assert.deepEqual(read(codexHooks), { hooks: { UserPromptSubmit: [group("first")] } })
 
   // Ordinary settings still follow the workspace, together with the approved hooks.
   publish("light", shared("first"))
@@ -667,6 +671,12 @@ test("shared hooks reach both agents once enabled, keep local ones and wait for 
   assert.equal(syncSettings(where, config, "sync", "laptop"), "synced")
   assert.deepEqual(read(enrolled).hooks, { ...local, UserPromptSubmit: [group("mine"), group("second")] })
   assert.deepEqual(read(codexHooks), { hooks: { UserPromptSubmit: [group("second")] } })
+
+  // A shared hook that matches a local one does not take it over.
+  publish("light", shared("mine"))
+  assert.equal(syncSettings(where, config, "sync", "laptop"), "synced")
+  assert.deepEqual(read(enrolled).hooks, local)
+  assert.deepEqual(read(codexHooks), { hooks: { UserPromptSubmit: [group("mine")] } })
 
   publish("light")
   assert.equal(syncSettings(where, config, "sync", "laptop"), "synced")
