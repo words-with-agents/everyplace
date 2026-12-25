@@ -858,29 +858,33 @@ export async function main(argv, { env = process.env, log = console.log, input =
       const { pairPeer } = await import("./tailscale.mjs")
       return pairPeer({ input, output, log, post, skillsOnly, server: HOSTED_ORIGIN, selected: values.peer, token: values.peer && readConfig(where.config)?.token })
     }
+    const current = readConfig(where.config)
     const server = values.server || env.EVERYPLACE_SERVER || HOSTED_ORIGIN
     // Under npx there is no `everyplace` on the PATH, so a bare command would send the reader to "command not found".
-    const syncWatch = `${env.npm_command === "exec" ? npxCli(server) : "everyplace"} sync --watch`
-    if (existsSync(where.config)) {
-      throw new Error(`Already paired. Keep it in sync with: ${syncWatch}\nRun everyplace unpair before switching profiles.`)
-    }
-    const name = values.name || hostname()
-    if (arg) throw new Error("everyplace pair takes no code. Run it, open the page it prints and approve this computer.")
-    const { devicePair, waitForApproval } = await import("./device-pair.mjs")
-    // `pair --tailscale` on another computer started the request and sends its device code over SSH on stdin, so it
-    // never shows in a process list.
-    const paired = values["device-code-stdin"]
-      ? await waitForApproval({ server, deviceCode: await readStdinLine(input), name, skillsOnly, post })
-      : await devicePair({ server, name, skillsOnly, post, log })
-    if (skillsOnly && !paired.skillsOnly) throw new Error("Server did not confirm skills-only pairing. No files synced. Remove this computer and update the server.")
-    const config = { server, token: paired.token, machineId: paired.machineId, workspaceId: paired.workspaceId, workspaceName: paired.workspaceName, privateFrom }
-    writeConfig(where.config, config)
-    log(`Paired ${name} with ${paired.workspaceName}.`)
-    if (!values.watch) {
-      const revision = await syncOnce({ config, where, since: -1, applied: -1, log, env })
-      if (revision < 0) return 2
-      log(`Keep it in sync with: ${syncWatch}`)
-      return 0
+    const cli = env.npm_command === "exec" ? npxCli(current?.server ?? server) : "everyplace"
+    if (current) {
+      // The Manual command run again, such as from the shell history, starts the watcher again and pairs nothing.
+      if (!values.watch || current.server !== server) throw new Error(`Already paired. Keep it in sync with: ${cli} sync --watch\nRun ${cli} unpair before switching profiles.`)
+      log(`Already paired with ${current.workspaceName}.`)
+    } else {
+      const name = values.name || hostname()
+      if (arg) throw new Error("everyplace pair takes no code. Run it, open the page it prints and approve this computer.")
+      const { devicePair, waitForApproval } = await import("./device-pair.mjs")
+      // `pair --tailscale` on another computer started the request and sends its device code over SSH on stdin, so it
+      // never shows in a process list.
+      const paired = values["device-code-stdin"]
+        ? await waitForApproval({ server, deviceCode: await readStdinLine(input), name, skillsOnly, post })
+        : await devicePair({ server, name, skillsOnly, post, log })
+      if (skillsOnly && !paired.skillsOnly) throw new Error("Server did not confirm skills-only pairing. No files synced. Remove this computer and update the server.")
+      const config = { server, token: paired.token, machineId: paired.machineId, workspaceId: paired.workspaceId, workspaceName: paired.workspaceName, privateFrom }
+      writeConfig(where.config, config)
+      log(`Paired ${name} with ${paired.workspaceName}.`)
+      if (!values.watch) {
+        const revision = await syncOnce({ config, where, since: -1, applied: -1, log, env })
+        if (revision < 0) return 2
+        log(`Keep it in sync with: ${cli} sync --watch`)
+        return 0
+      }
     }
     log("Keeping it in sync. Leave this running, or press Ctrl+C to stop.")
   }

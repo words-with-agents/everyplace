@@ -29,7 +29,7 @@ To replace skill links another manager made, run `everyplace sync --adopt-links-
 
 Choose one watcher per pairing:
 
-- **Foreground:** Leave the command running on the paired computer. To start watching again later, run `everyplace sync --watch`.
+- **Foreground:** Leave the command running on the paired computer. Run it again to start watching again later.
 - **Background (Linux or macOS):** Stop the foreground command with Ctrl+C, then run `everyplace service install --name <name>` from a stable installation of the CLI. Repeat any `--adopt-links-from <folder>` options from the foreground command when installing. Check the service with `everyplace service status --name <name>`.
 
 When **Computers** shows **Up to date**, start a new agent session and ask it to use `meeting-notes`.

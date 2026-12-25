@@ -309,6 +309,33 @@ test("pair --watch keeps the new computer in sync until its pairing is removed",
   assert.equal(await watching, 1)
 })
 
+test("pair --watch run again on a paired computer starts the watcher again", { timeout: 30_000 }, async (t) => {
+  const db = testDb()
+  const [ws] = await initializeWorkspaces(db, "u1")
+  const { home } = temp(t)
+  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: join(home, "data"), PATH: "" }
+  const log: string[] = []
+  const server = await deviceServer(db)
+  t.after(() => server.close())
+  server.approve("u1", ws!.id)
+  const run = (origin: string) => main(["pair", "--watch", "--interval", "5", "--server", origin], { env, log: (line: string) => log.push(line) })
+  assert.equal(await main(["pair", "--server", server.url], { env, log() {} }), 0)
+  await assert.rejects(run("https://other.example"), /^Error: Already paired\. Keep it in sync with: everyplace sync --watch/)
+
+  await saveItem(db, "u1", ws!.id, { kind: "skill", name: "later", body: "later" })
+  const watching: Promise<number> = run(server.url)
+  const skill = join(home, ".claude", "skills", "later", "SKILL.md")
+  await Promise.race([watching, (async () => {
+    while (!existsSync(skill)) await sleep(50, undefined, { signal: t.signal })
+  })()])
+  assert.equal(readFileSync(skill, "utf8"), "later")
+  assert.deepEqual(log.slice(0, 2), [`Already paired with ${ws!.name}.`, "Keeping it in sync. Leave this running, or press Ctrl+C to stop."])
+
+  const [machine] = (await getWorkspace(db, "u1", ws!.id)).machines
+  await removeMachine(db, "u1", ws!.id, machine!.id)
+  assert.equal(await watching, 1)
+})
+
 test("pair names a sync command that runs: through npx when it was run through npx", async (t) => {
   const db = testDb()
   const [ws] = await initializeWorkspaces(db, "u1")
@@ -322,7 +349,9 @@ test("pair names a sync command that runs: through npx when it was run through n
     server.approve("u1", ws!.id)
     assert.equal(await run(), 0)
     assert.equal(log.at(-1), `Keep it in sync with: ${cli} sync --watch`)
-    await assert.rejects(run(), { message: `Already paired. Keep it in sync with: ${cli} sync --watch\nRun everyplace unpair before switching profiles.` })
+    const paired = { message: `Already paired. Keep it in sync with: ${cli} sync --watch\nRun ${cli} unpair before switching profiles.` }
+    await assert.rejects(run(), paired)
+    await assert.rejects(main(["pair", "--watch", "--server", "https://other.example"], { env, log() {} }), paired)
   }
 })
 
