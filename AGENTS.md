@@ -2,15 +2,17 @@
 
 ## Focused CLI tests
 
-For `test/gateway.test.ts` or `test/workflows-local.test.ts` alone, a fresh worktree needs only `fj pnpm install --frozen-lockfile --ignore-scripts`. Both files run without Nuxt preparation or package builds. Use the normal install for other suites. For example, the unpair tests in `test/limitations-local.test.ts` load the built Teleproxy launcher.
+For `test/gateway.test.ts` or `test/workflows-local.test.ts` alone, a fresh worktree needs only `pnpm install --frozen-lockfile --ignore-scripts`. Both files run without Nuxt preparation or package builds. Use the normal install for other suites. For example, the unpair tests in `test/limitations-local.test.ts` load the built Teleproxy launcher.
 
 On a busy Linux disk, flushing disposable SQLite databases can take minutes. If `TMPDIR` is unset and `XDG_RUNTIME_DIR` is a private, writable tmpfs with space and execution enabled, use it for that test process only. The gateway fixtures run a temporary executable.
 
 ```sh
-fj --light env TMPDIR="$XDG_RUNTIME_DIR" node --test test/workflows-local.test.ts
+env TMPDIR="$XDG_RUNTIME_DIR" node --test test/workflows-local.test.ts
 ```
 
-Otherwise use `fj --light node --test` with the same file.
+Otherwise run `node --test test/workflows-local.test.ts`. For gateway tests, substitute `test/gateway.test.ts`.
+
+If you use Fleetjobs, prefix the install command with `fj` and the test commands with `fj --light`.
 
 ## Where data lives
 
