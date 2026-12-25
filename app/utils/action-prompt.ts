@@ -55,6 +55,11 @@ export function supportsTailscalePairing(origin: string) {
   return isHostedOrigin(origin)
 }
 
+/** Tailscale pairs another computer over SSH, so it opens first only once a paired computer reports peers to choose from. */
+export function firstPairingMethod(origin: string, hasPeers: boolean) {
+  return supportsTailscalePairing(origin) && hasPeers ? "tailscale" : "local"
+}
+
 export const cliPrefix = (origin: string, archive = "everyplace.tgz") => `npx --yes --allow-remote=root --package=${origin}/${archive} everyplace`
 
 const syncFlags = {

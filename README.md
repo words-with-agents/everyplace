@@ -21,7 +21,7 @@ The chat gets a copy. To let an agent fetch later edits, [connect it to your pro
 
 ## Sync with Codex or Claude Code
 
-Install Node.js 22.20 or newer. Open **Computers → Add computer** and choose **Manual** to pair this computer. The hosted app defaults to [Tailscale](docs/reference.md#pair-a-computer) for pairing another computer over SSH.
+Install Node.js 22.20 or newer. Open **Computers → Add computer** to pair this computer. On the hosted app, the [Tailscale](docs/reference.md#pair-a-computer) tab pairs another computer over SSH.
 
 For a personal laptop, choose **Skills only** to exclude profile MCP connections, instructions, scripts and model settings. Copy the command and run it, open the page it prints and approve the computer there.
 

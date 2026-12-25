@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import CopyPrompt from "./CopyPrompt.vue"
 import { useIntervalFn } from "@vueuse/core"
-import { pairedSyncCommand, pairingCommand, supportsTailscalePairing } from "../../utils/action-prompt"
+import { firstPairingMethod, pairedSyncCommand, pairingCommand, supportsTailscalePairing } from "../../utils/action-prompt"
 import type { TailscalePeer, WorkspaceDetail } from "../../../shared/workspace"
 
 const open = defineModel<boolean>("open", { required: true })
@@ -27,7 +27,7 @@ const peers = computed(() => props.workspace.machines.flatMap(({ id, name, tails
 }))
 watch(open, (value) => {
   if (!value) return
-  method.value = supportsTailscale ? "tailscale" : "local"
+  method.value = firstPairingMethod(origin, Boolean(props.target || peers.value.length))
   selected.value = props.target
   known.value = new Set(props.workspace.machines.map((m) => m.id))
   skillsOnly.value = false
