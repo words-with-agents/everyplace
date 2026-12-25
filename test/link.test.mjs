@@ -254,6 +254,105 @@ test("the session list is checked while a device watches it, and on a read when 
   assert.equal(walks, released)
 })
 
+test("a device watching the list gets the cached one at once, then one changed from the check behind it", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-link-behind-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const { env, where, claude, claudeLine } = fixtures(root)
+  const base = sessionSources(env, where)
+  const events = createEventLog()
+  const warned = []
+  let walks = 0
+  let checked = 0
+  let gate
+  let broken = false
+  const slow = { files: async () => {
+    walks++
+    await gate
+    if (broken) throw new Error("unreadable")
+    return base.claude.files()
+  } }
+  const sessions = createSessions({ sources: { ...base, claude: slow }, events, recorder: createSpanRecorder({ sink: span => span.name === "sessions.refresh" && checked++ }), logger: { info() {}, warn: event => warned.push(event.link.event) }, t3Dir: join(where.home, ".t3"), sendable: () => null, pollMs: 100 })
+  t.after(() => sessions.close())
+  const idle = () => new Promise(resolve => setTimeout(resolve, 300))
+  // Long enough after the last check for the list to count as old.
+  const rest = async () => {
+    await until(() => checked === walks, "the check to end")
+    await idle()
+  }
+  const hold = () => {
+    let open
+    gate = new Promise((resolve) => { open = resolve })
+    return open
+  }
+  const at = list => list.sessions.find(session => session.id === `claude:${CLAUDE_ID}`).lastActivity
+  const seen = []
+  const watch = () => countedLog(events, sessions).subscribe("sessions", event => seen.push(event.data.type))
+
+  const first = await sessions.list()
+  await rest()
+  appendFileSync(claude, claudeLine("u2", "a2", 5, "user", "Now count the hidden ones"))
+
+  // The check has not ended when the list and the snapshot answer.
+  let open = hold()
+  let detach = watch()
+  const [cached, snapshot] = await Promise.all([sessions.list(), sessions.snapshot("sessions", {})])
+  assert.equal(walks, 2)
+  assert.equal(at(cached), at(first))
+  assert.equal(snapshot.data.cachedAt, first.cachedAt)
+  assert.ok(cached.ageMs >= 300)
+  assert.equal(events.head("sessions"), 0)
+  open()
+  await until(() => seen.length === 1, "the change")
+  const relisted = await sessions.list()
+  assert.ok(at(relisted) > at(first) && relisted.cachedAt > first.cachedAt)
+  await idle()
+  assert.deepEqual(seen, ["changed"])
+
+  // Nothing differs this time, and the device still hears it, so it can show when the list was last checked.
+  detach()
+  await rest()
+  open = hold()
+  detach = watch()
+  assert.ok((await sessions.list()).ageMs >= 300)
+  assert.equal(seen.length, 1)
+  open()
+  await until(() => seen.length === 2, "the check behind an unchanged list")
+  await idle()
+  assert.equal(seen.length, 2)
+
+  // A failed check keeps the old list and is not repeated by the next read. The device hears once it works again.
+  detach()
+  await rest()
+  broken = true
+  const kept = await sessions.list()
+  assert.deepEqual([kept.sessions.length, kept.ageMs >= 300, warned.at(-1)], [2, true, "sessions_refresh_failed"])
+  const failed = walks
+  await sessions.list()
+  assert.equal(walks, failed)
+  await rest()
+  detach = watch()
+  await sessions.list()
+  await until(() => walks > failed + 1, "a failed poll")
+  assert.equal(seen.length, 2)
+  broken = false
+  await until(() => seen.length === 3, "the check that works again")
+  detach()
+
+  // With nobody subscribed, a reader waits for the check, as does a read by id while someone is.
+  await rest()
+  open = hold()
+  let answered = 0
+  const waiting = sessions.list().then(() => answered++)
+  await idle()
+  detach = watch()
+  const byId = sessions.list({ ids: [`claude:${CLAUDE_ID}`] }).then(() => answered++)
+  await idle()
+  assert.equal(answered, 0)
+  open()
+  await Promise.all([waiting, byId])
+  detach()
+})
+
 test("a session older than the newest 200, or than the week the list covers, resolves by id", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "everyplace-link-old-"))
   t.after(() => rmSync(root, { recursive: true, force: true }))

@@ -101,8 +101,9 @@ async function heads(tool, files) {
 
 /**
  * Recent sessions from a cache, transcript tails, and one file watcher per watched session. The cache
- * is checked every `pollMs` while a device is subscribed to `sessions`. With nobody subscribed, a read
- * checks it first when the last check is older than that. `retain` and `release` count the
+ * is checked every `pollMs` while a device is subscribed to `sessions`, and a read by that device
+ * answers from the cache while the check runs behind it. With nobody subscribed, a read checks it
+ * first when the last check is older than that. `retain` and `release` count the
  * subscribers of a topic. `sendable` names how a listed session takes a message, or null.
  */
 export function createSessions({ sources, events, recorder, logger, t3Dir, sendable, windowMs = 7 * DAY, perTool = 200, pollMs = 15_000 }) {
@@ -113,6 +114,7 @@ export function createSessions({ sources, events, recorder, logger, t3Dir, senda
   let running
   let endedAt = 0 // the last refresh, failed ones too, so a broken source is not walked again on every read
   let listeners = 0
+  let owed = false // subscribers were answered from an old list, or a check failed, and have not heard from a check since
   let timer
   const watchers = new Map()
   // Where the last watcher of a transcript stopped reading and the messages it held, if it read them, newest path last.
@@ -169,17 +171,22 @@ export function createSessions({ sources, events, recorder, logger, t3Dir, senda
         const files = [...recent.values()]
         const threads = t3Threads(t3Dir, files.map(file => file.sessionId))
         const next = JSON.stringify(files.map(file => [file.path, file.size, file.mtime, threads.get(file.sessionId)]))
+        let changed = owed
         if (next !== stamp) {
-          const first = stamp === undefined
+          changed ||= stamp !== undefined
           await relist(threads)
           stamp = next
-          if (!first) events.append("sessions", { type: "changed" }, { trace: span.context })
           span.annotate({ relisted: true, sessions: cache.sessions.length })
         }
         cache.checkedAt = Date.now()
+        if (changed) {
+          owed = false
+          events.append("sessions", { type: "changed" }, { trace: span.context })
+        }
         span.end()
       } catch (error) {
         span.end("internal_error")
+        owed ||= listeners > 0
         logger.warn({ link: { event: "sessions_refresh_failed", message: error.message } })
       } finally {
         endedAt = Date.now()
@@ -196,7 +203,10 @@ export function createSessions({ sources, events, recorder, logger, t3Dir, senda
   /** The recent sessions, or with `ids` those sessions wherever they are, however old. */
   async function list({ sinceMs = 0, limit = 50, ids } = {}, ctx) {
     const span = startSpan(recorder, { parent: ctx?.trace, hop: "handler", name: "sessions.cache.read" })
-    await current(ctx?.trace)
+    const checking = current(ctx?.trace)
+    // A device watching the list gets the cached one at once, and hears `changed` when the check ends.
+    if (checking && ids === undefined && listeners > 0 && cache.checkedAt > 0) owed = true
+    else await checking
     if (ids !== undefined && (!Array.isArray(ids) || ids.length > MAX_IDS || ids.some(id => typeof id !== "string"))) {
       throw new FleetlinkError("invalid_request", `ids is a list of at most ${MAX_IDS} session ids.`)
     }
