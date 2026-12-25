@@ -997,3 +997,51 @@ test("idle sync repairs restored Codex helpers only on enrolled computers", asyn
     assert.equal(readFileSync(file, "utf8"), unsafe)
   }
 })
+
+test("a sync poll that got no answer leaves the revision in place, and one that may have applied does not", async t => {
+  const { home } = temp(t)
+  const env = { EVERYPLACE_TEST_HOME: home }
+  const where = paths(env)
+  mkdirSync(where.data, { recursive: true })
+  const config = { server: "https://example.test", token: "token", workspaceId: "ws_test", machineId: "mc_test" }
+  writeFileSync(where.config, JSON.stringify(config))
+  const plan = (body: string) => item("skill", "plan", `---\nname: plan\ndescription: Plan.\n---\n${body}`)
+  const answers: Array<(init: RequestInit) => Response | Promise<Response>> = []
+  const sent: number[] = []
+  t.mock.method(globalThis, "fetch", async (_url: URL, init: RequestInit) => {
+    sent.push(JSON.parse(String(init.body)).since)
+    return answers.shift()!(init)
+  })
+  const poll = (since: number) => syncOnce({ config, where, since, applied: since, env, log() {} })
+  const flag = async (since: number, ...next: typeof answers) => {
+    answers.push(...next)
+    try {
+      await poll(since)
+    } catch (error: any) {
+      return Boolean(error.unapplied)
+    }
+    throw new Error("The poll should have failed.")
+  }
+  const hang = (init: RequestInit) => new Promise<Response>((_, reject) => init.signal!.addEventListener("abort", () => reject(init.signal!.reason)))
+  const cutOff = () => new Response(new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode('{"revision":')); controller.error(new TypeError("terminated")) } }), { headers: { "content-type": "application/json" } })
+  const timers = t.mock.timers
+  timers.enable({ apis: ["setTimeout"] })
+
+  answers.push(() => Response.json({ revision: 3, items: [plan("Plan.")] }), () => Response.json({}))
+  assert.equal(await poll(-1), 3)
+
+  // No answer, a server error, a cut-off answer and a silent server all happen before anything is applied.
+  for (const failure of [() => { throw new TypeError("fetch failed") }, () => Response.json({ message: "boom" }, { status: 500 }), cutOff]) {
+    assert.equal(await flag(3, failure), true, String(failure))
+  }
+  const silent = flag(3, hang)
+  await new Promise(resolve => setImmediate(resolve))
+  timers.tick(90_000)
+  assert.equal(await silent, true)
+  timers.reset()
+
+  // A library change made while offline arrives with the next poll, and a lost confirmation asks for a refetch.
+  answers.push(() => Response.json({ revision: 4, items: [plan("Plan v2.")] }), () => { throw new TypeError("fetch failed") })
+  assert.equal(await flag(3), false)
+  assert.match(readFileSync(join(where.store, "skills/plan/SKILL.md"), "utf8"), /Plan v2\./)
+})
