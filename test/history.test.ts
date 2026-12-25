@@ -231,7 +231,8 @@ test("every filter combination returns the rows the filters describe, and a time
   const [space] = await initializeWorkspaces(db, "u1")
   const workspaceId = space!.id
   let seed = 7
-  const random = (n: number) => (seed = (seed * 1_103_515_245 + 12_345) % 2 ** 31) % n
+  // Math.imul keeps the low bits that a plain product loses, and the high bits vary more than the low ones.
+  const random = (n: number) => ((seed = (Math.imul(seed, 1_103_515_245) + 12_345) >>> 0) >>> 16) % n
   const pick = <T,>(values: readonly T[]) => values[random(values.length)]!
   const typeNames = ["item.created", "task.created", "machine.paired", "access.agents.changed", "teleproxy.hourly"] as const
   const actors = ["owner", "agent:codex", "machine:m1", "system"]
@@ -249,6 +250,7 @@ test("every filter combination returns the rows the filters describe, and a time
 
   const area = (name: string) => Object.entries(historyTypes).filter(([, d]) => d.area === name).map(([type]) => type)
   const edges = [0, 1, 31, 32, 33, 1_000, 1_023, 1_024, 32 ** 4, 32 ** 4 + 5, 2 * 32 ** 4 + 39, 32 ** 10 - 2, 32 ** 10 - 1, 32 ** 10, 2 ** 52]
+  let dateOnly = 0
   for (let run = 0; run < 150; run++) {
     const filters: Record<string, string> = {}
     if (random(3) === 0) filters.from = String(pick(edges))
@@ -259,6 +261,7 @@ test("every filter combination returns the rows the filters describe, and a time
     if (random(4) === 0) filters.machineId = "mc_1"
     if (random(5) === 0) filters.actor = pick(["owner", "agent", "machine", "system"])
     if (random(6) === 0) filters.q = "ALP"
+    if (Object.keys(filters).every(key => key === "from" || key === "to") && (filters.from || filters.to)) dateOnly++
     const expected = stored.filter(row =>
       (!filters.from || row.at >= Number(filters.from)) && (!filters.to || row.at <= Number(filters.to))
       && (!filters.type || row.type === filters.type) && (!filters.area || area(filters.area).includes(row.type))
@@ -274,4 +277,5 @@ test("every filter combination returns the rows the filters describe, and a time
     if (filters.from && Number(filters.from) < 32 ** 10) assert.match(plan, new RegExp(seek + String.raw`id>\?`), plan)
     if (filters.to && Number(filters.to) < 32 ** 10 - 1) assert.match(plan, new RegExp(seek + String.raw`(id>\? AND )?id<\?`), plan)
   }
+  assert.ok(dateOnly > 5, `only ${dateOnly} cases had a date range and no other filter`)
 })
