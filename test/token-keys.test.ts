@@ -109,7 +109,7 @@ test("tokens the old release minted after the first migration move into the api-
   assert.equal((await organizationCliUser(db, keys, "Bearer " + cli, profile, list)).userId, "owner")
   assert.equal((await readAgentRelease(db, keys, "Bearer " + agent, orgItem, 1)).itemId, orgItem)
   assert.equal((await skillToken(db, keys, "Bearer " + skill)).itemId, personalItem)
-  assert.equal((await machineFromToken(db, keys, "Bearer " + machine)).id, "mc_late")
+  assert.equal((await machineFromToken(db, "Bearer " + machine)).id, "mc_late")
   assert.deepEqual((await run(list) as OrganizationList).cliTokens, [{ id: "ot_cli", createdAt: 1 }])
   assert.deepEqual((await run({ action: "members", slug }) as OrganizationMembers).tokens, [{ id: "ot_agent", name: "Bot", itemIds: [orgItem] }])
   await run({ action: "revoke-cli", tokenId: "ot_cli" })

@@ -8,7 +8,7 @@ import test from "node:test"
 import operations from "../server/operations/everyplace.ts"
 import { createWorkspace, deviceSync, machineFromToken, restrictToSkills, setPrimary, teleproxyServer } from "../server/utils/everyplace.ts"
 import { fallbackRules, maxFallbackRules, type ClaudeFallbackRule } from "../packages/teleproxy/src/claude-fallback.ts"
-import { testDb, testKeys, pairComputer } from "./helpers.ts"
+import { testDb, pairComputer } from "./helpers.ts"
 // @ts-expect-error plain JavaScript package
 import { shareQuotas } from "../cli/src/teleproxy.mjs"
 
@@ -56,7 +56,7 @@ test("only a full primary can receive its own revision-checked rule", async () =
   const initial = { machineId: first.machineId, revision: 0, rule: null, allowDeviceEdits: false }
   const save = { ...initial, rule }
   const read = () => claudeFallback(db, "owner", id, "owner")
-  const delivered = () => teleproxyServer(db, testKeys(db), "Bearer " + first.token, "owner")
+  const delivered = () => teleproxyServer(db, "Bearer " + first.token, "owner")
   assert.deepEqual(await read(), { ...initial, machineId: null })
   await setPrimary(db, "owner", id, first.machineId, null)
   for (const edit of [undefined, save]) {
@@ -89,7 +89,7 @@ test("every full computer with a Claude pool follows the primary's rule through 
   const pair = async () => pairComputer(db, "owner", id, "Computer")
   const primary = await pair()
   const other = await pair()
-  const poll = async (pool = true) => (await deviceSync(db, (await machineFromToken(db, testKeys(db), "Bearer " + other.token))!, { applied: 0, since: 0, ...(pool && { claudeFallback: true }) }))!
+  const poll = async (pool = true) => (await deviceSync(db, (await machineFromToken(db, "Bearer " + other.token))!, { applied: 0, since: 0, ...(pool && { claudeFallback: true }) }))!
   assert.equal("claudeFallback" in await poll(), false)
   await setPrimary(db, "owner", id, primary.machineId, null)
   assert.equal((await poll()).claudeFallback, null)
@@ -143,22 +143,22 @@ test("only an authorized full primary can change its rule, never its edit grant"
     claudeFallback(db, "owner", id, "owner", { machineId: first.machineId, revision, rule: null, allowDeviceEdits })
   const edit = { machineId: first.machineId, revision: 0, rule, confirm: true } as const
   await setPrimary(db, "owner", id, first.machineId, null)
-  assert.deepEqual(await deviceClaudeFallback(db, testKeys(db), auth, "owner", {}), { machineId: first.machineId, revision: 0, rule: null })
-  await assert.rejects(deviceClaudeFallback(db, testKeys(db), auth, "owner", edit), { status: 403 })
+  assert.deepEqual(await deviceClaudeFallback(db, auth, "owner", {}), { machineId: first.machineId, revision: 0, rule: null })
+  await assert.rejects(deviceClaudeFallback(db, auth, "owner", edit), { status: 403 })
   await owner(true, 0)
-  await assert.rejects(deviceClaudeFallback(db, testKeys(db), "Bearer " + other.token, "owner", {}), { status: 403 })
-  await assert.rejects(deviceClaudeFallback(db, testKeys(db), auth, "", {}), { status: 403 })
-  await assert.rejects(deviceClaudeFallback(db, testKeys(db), auth, "owner", { ...edit, machineId: other.machineId }), { status: 403 })
-  await assert.rejects(deviceClaudeFallback(db, testKeys(db), auth, "owner", edit), { status: 409 })
-  const saved = await deviceClaudeFallback(db, testKeys(db), auth, "owner", { ...edit, revision: 1, rule: rules })
+  await assert.rejects(deviceClaudeFallback(db, "Bearer " + other.token, "owner", {}), { status: 403 })
+  await assert.rejects(deviceClaudeFallback(db, auth, "", {}), { status: 403 })
+  await assert.rejects(deviceClaudeFallback(db, auth, "owner", { ...edit, machineId: other.machineId }), { status: 403 })
+  await assert.rejects(deviceClaudeFallback(db, auth, "owner", edit), { status: 409 })
+  const saved = await deviceClaudeFallback(db, auth, "owner", { ...edit, revision: 1, rule: rules })
   assert.deepEqual(saved, { machineId: first.machineId, revision: 2, rule: rules })
-  assert.deepEqual((await teleproxyServer(db, testKeys(db), auth, "owner")).claudeFallback, rules)
+  assert.deepEqual((await teleproxyServer(db, auth, "owner")).claudeFallback, rules)
   const reordered = { ...saved, rule: rules.toReversed() }
   assert.deepEqual(await claudeFallback(db, "owner", id, "owner", reordered), { ...reordered, revision: 3, allowDeviceEdits: true })
-  assert.deepEqual((await deviceClaudeFallback(db, testKeys(db), auth, "owner", {})).rule, reordered.rule)
-  await deviceClaudeFallback(db, testKeys(db), auth, "owner", { ...edit, revision: 3, rule: null })
+  assert.deepEqual((await deviceClaudeFallback(db, auth, "owner", {})).rule, reordered.rule)
+  await deviceClaudeFallback(db, auth, "owner", { ...edit, revision: 3, rule: null })
   await owner(false, 4)
-  await assert.rejects(deviceClaudeFallback(db, testKeys(db), auth, "owner", { ...edit, revision: 5 }), { status: 403 })
+  await assert.rejects(deviceClaudeFallback(db, auth, "owner", { ...edit, revision: 5 }), { status: 403 })
   await restrictToSkills(db, first.machineId)
-  await assert.rejects(deviceClaudeFallback(db, testKeys(db), auth, "owner", {}), { status: 403 })
+  await assert.rejects(deviceClaudeFallback(db, auth, "owner", {}), { status: 403 })
 })

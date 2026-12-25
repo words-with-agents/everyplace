@@ -11,7 +11,7 @@ import { createTask, deleteTask, listTasks, runTask, TaskBody, TaskUpdate, updat
 import {
   claimDeliveries, createWebhook, deleteWebhook, listWebhooks, receiveWebhook, reportDelivery, setWebhookEnabled, WebhookBody,
 } from "../server/utils/webhooks.ts"
-import { privateWorkspaces, testDb, testKeys, pairComputer } from "./helpers.ts"
+import { privateWorkspaces, testDb, pairComputer } from "./helpers.ts"
 
 const at = (iso: string) => Date.parse(iso)
 const iso = (ms: number) => new Date(ms).toISOString()
@@ -71,7 +71,7 @@ const SLOT = at("2026-01-15T11:00:00Z")
 async function setup() {
   const db = testDb()
   const [ws] = await privateWorkspaces(db, "owner")
-  const pair = async (name: string) => machineFromToken(db, testKeys(db), "Bearer " + (await pairComputer(db, "owner", ws!.id, name)).token)
+  const pair = async (name: string) => machineFromToken(db, "Bearer " + (await pairComputer(db, "owner", ws!.id, name)).token)
   const laptop = await pair("Laptop")
   const create = (extra: Record<string, unknown> = {}) => createTask(db, "owner", v.parse(TaskBody, {
     id: ws!.id, name: "Morning review", prompt: "Review open pull requests.", provider: "claudeAgent", model: "claude-sonnet-5-5",
