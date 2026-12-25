@@ -38,10 +38,17 @@ const ROW_OVERHEAD = 320
 
 const CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
+const TIME_CHARS = 10
+
+function idTime(at: number) {
+  let time = ""
+  for (let rest = at, i = 0; i < TIME_CHARS; i++, rest = Math.floor(rest / 32)) time = CROCKFORD[rest % 32] + time
+  return time
+}
+
 /** A ULID: 10 characters of time, then 16 random ones, or 16 derived from `seed` for an id that repeats. */
 export async function historyId(at: number, seed?: string) {
-  let time = ""
-  for (let rest = at, i = 0; i < 10; i++, rest = Math.floor(rest / 32)) time = CROCKFORD[rest % 32] + time
+  const time = idTime(at)
   const bytes = seed
     ? new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(seed)))
     : crypto.getRandomValues(new Uint8Array(16))
@@ -198,8 +205,16 @@ function historyPageQueries(db: Db, workspaceId: string, filters: HistoryFilters
   if (filters.subject) where.push(eq(history.subject, filters.subject))
   if (filters.machineId) where.push(eq(history.machineId, filters.machineId))
   if (filters.actor) where.push(filters.actor === "owner" || filters.actor === "system" ? eq(history.actor, filters.actor) : like(history.actor, `${filters.actor}:%`))
-  if (filters.from !== undefined) where.push(gte(history.at, filters.from))
-  if (filters.to !== undefined) where.push(lte(history.at, filters.to))
+  // Every id starts with its event's `at`, so a time range is also a range of ids that the index can seek.
+  // The exact `at` filter stays, and a time too large for the 10 characters adds no id bound.
+  if (filters.from !== undefined) {
+    where.push(gte(history.at, filters.from))
+    if (filters.from < 32 ** TIME_CHARS) where.push(gte(history.id, idTime(filters.from)))
+  }
+  if (filters.to !== undefined) {
+    where.push(lte(history.at, filters.to))
+    if (filters.to < 32 ** TIME_CHARS - 1) where.push(lt(history.id, idTime(filters.to + 1)))
+  }
   const q = filters.q?.trim().toLowerCase()
   if (q) where.push(sql`instr(lower(${history.label}), ${q}) > 0`)
   if (filters.before) where.push(lt(history.id, filters.before))
