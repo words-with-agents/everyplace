@@ -404,7 +404,7 @@ test("scanT3 uses T3's workspace and worktree indexes, avoids duplicates, and fa
   assert.deepEqual(idsFor([project, other]), ["t-main", "t-same-wt", "t-wt"])
 })
 
-test("Claude project-dir narrowing skips unrelated dirs in search while keeping ancestors, descendants, symlinks, non-standard, truncated dirs, and full workflow scans", t => {
+test("Claude search finds cwd changes regardless of launch directory", t => {
   const { home, project, cache, env } = fixture(t)
   const encodeDir = p => p.replace(/[^a-zA-Z0-9]/g, "-")
   const claudeRoot = join(home, ".claude/projects")
@@ -422,7 +422,7 @@ test("Claude project-dir narrowing skips unrelated dirs in search while keeping 
   writeFileSync(join(descendantDir, "child.jsonl"), encode({ ...claude(join(project, "packages/app"), "child"), sessionId: "s-descendant" }, { ...claude(project, "needle descendant"), sessionId: "s-descendant" }))
   writeFileSync(join(nonStandardDir, "ns.jsonl"), encode({ ...claude(project, "needle nonstandard"), sessionId: "s-nonstandard" }))
   writeFileSync(join(truncatedDir, "tr.jsonl"), encode({ ...claude(project, "needle truncated"), sessionId: "s-truncated" }))
-  // 20 unrelated encoded project directories that must never be entered during search.
+  // Unrelated transcripts should not need JSON parsing.
   const unrelatedDirs = []
   for (let i = 0; i < 20; i++) {
     const dir = join(claudeRoot, encodeDir(`${unrelatedBase}-${i}`))
@@ -430,46 +430,36 @@ test("Claude project-dir narrowing skips unrelated dirs in search while keeping 
     writeFileSync(join(dir, "s.jsonl"), encode(claude(`${unrelatedBase}-${i}`, "needle unrelated")))
     unrelatedDirs.push(dir)
   }
-  // A cross-project cd inside an unrelated dir must still be picked up by workflow scans (search: false).
+  // A session launched elsewhere can switch into this project.
   writeFileSync(join(unrelatedDirs[0], "cd-into-project.jsonl"), encode(
     { ...claude(`${unrelatedBase}-0`, "start elsewhere"), sessionId: "s-cross" },
     { ...claude(project, "needle cross workflow"), sessionId: "s-cross" },
   ))
 
-  const entered = []
-  const origReaddir = fs.readdirSync
-  const mock = t.mock.method(fs, "readdirSync", (path, ...args) => {
-    entered.push(String(path))
-    return origReaddir(path, ...args)
-  })
-  syncBuiltinESMExports()
-  try {
-    const search = sessionSearch({ project: project + "/", home, cache, env })
-    const { matches } = search({ query: "needle" })
-    assert.deepEqual(
-      matches.map(m => m.excerpt).sort(),
-      ["needle ancestor", "needle descendant", "needle direct", "needle nonstandard", "needle truncated"],
-    )
-    for (const dir of unrelatedDirs) {
-      assert.equal(entered.includes(dir), false, `should not enter unrelated dir ${dir}`)
-    }
-    // Searching via symlinked project path still finds sessions stored under the realpath directory.
-    const symlinkMatches = sessionSearch({ project: linkProject, home, cache: join(home, "cache2"), env })({ query: "needle" }).matches
-    assert.equal(symlinkMatches.some(m => m.excerpt === "needle direct"), false)
-    writeFileSync(join(targetDir, "via-link.jsonl"), encode(claude(linkProject, "needle symlink")))
-    const foundLink = sessionSearch({ project: linkProject, home, cache: join(home, "cache3"), env })({ query: "needle symlink" }).matches
-    assert.equal(foundLink.length, 1)
+  const parse = JSON.parse
+  const mock = t.mock.method(JSON, "parse", (text, ...args) => parse(text, ...args))
+  const search = sessionSearch({ project: project + "/", home, cache, env })
+  const { matches } = search({ query: "needle" })
+  assert.deepEqual(
+    matches.map(m => m.excerpt).sort(),
+    ["needle ancestor", "needle cross workflow", "needle descendant", "needle direct", "needle nonstandard", "needle truncated"],
+  )
+  assert.equal(mock.mock.calls.some(call => String(call.arguments[0]).includes("needle unrelated")), false)
+  mock.mock.restore()
 
-    // Non-search workflow scans walk all Claude dirs so cross-project cd turns are never missed.
-    const workflowPrompts = []
-    scanTranscripts(home, "claude", new Set([project]), (_p, _r, read) => read(turn => {
-      if (turn.prompt) workflowPrompts.push(turn.prompt)
-    }), false, { env })
-    assert.ok(workflowPrompts.includes("needle cross workflow"), `missing cross-project workflow turn: ${workflowPrompts.join(", ")}`)
-  } finally {
-    mock.mock.restore()
-    syncBuiltinESMExports()
-  }
+  // Searching via symlinked project path still finds sessions stored under the realpath directory.
+  const symlinkMatches = sessionSearch({ project: linkProject, home, cache: join(home, "cache2"), env })({ query: "needle" }).matches
+  assert.equal(symlinkMatches.some(m => m.excerpt === "needle direct"), false)
+  writeFileSync(join(targetDir, "via-link.jsonl"), encode(claude(linkProject, "needle symlink")))
+  const foundLink = sessionSearch({ project: linkProject, home, cache: join(home, "cache3"), env })({ query: "needle symlink" }).matches
+  assert.equal(foundLink.length, 1)
+
+  // Non-search workflow scans walk all Claude dirs so cross-project cd turns are never missed.
+  const workflowPrompts = []
+  scanTranscripts(home, "claude", new Set([project]), (_p, _r, read) => read(turn => {
+    if (turn.prompt) workflowPrompts.push(turn.prompt)
+  }), false, { env })
+  assert.ok(workflowPrompts.includes("needle cross workflow"), `missing cross-project workflow turn: ${workflowPrompts.join(", ")}`)
 })
 
 test("Codex search prefilter skips unrelated rollouts while catching turn_context switches, Unicode escapes, oversized lines and keeping workflows strict", t => {

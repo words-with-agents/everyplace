@@ -1518,6 +1518,7 @@ test("containsSecret windowed backslash path is sound across every pattern, esca
     ["acc escaped", `foo\\tacc_12345678\\nbar`],
     ["bearer \\t", `foo\\nbearer\\t${"z".repeat(20)}`],
     ["bearer \\u000a", `foo\\nBearer\\u000a${"z".repeat(20)}`],
+    ["bearer ASCII whitespace", `bearer${"\f\v".repeat(150)}${"z".repeat(20)}\\n`],
     ["bearer 400 escapes", `bearer${"\\n".repeat(400)}${"z".repeat(20)}`],
     ["bearer >8KB escapes", `bearer${"\\n".repeat(5000)}${"z".repeat(20)}`],
     ["api_key escaped quotes", `{\\"api_key\\":\\"12345678\\"}`],

@@ -1,5 +1,5 @@
-import { closeSync, existsSync, openSync, readdirSync, readSync, realpathSync, statSync } from "node:fs"
-import { dirname, join, resolve } from "node:path"
+import { closeSync, existsSync, openSync, readSync, statSync } from "node:fs"
+import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { MAX_LINE, readNew, walk } from "./read.mjs"
 import { claudeMessages, codexMessages } from "@loadsheet/harnesses/messages"
@@ -159,59 +159,11 @@ function transcript(home, source, path, stat, projects, record, search, buffer) 
   if (!search && cursor.offset !== stat.size) throw new Error("A workflow transcript is incomplete. Retry after it finishes writing.")
 }
 
-const encodeClaudeDir = path => path.replace(/[^a-zA-Z0-9]/g, "-")
 const UNICODE_ESCAPE = Buffer.from("\\u")
 const SLASH_ESCAPE = Buffer.from("\\/")
 
-function claudeAllowedDirs(projects) {
-  const allowed = new Set()
-  const prefixes = new Set()
-  for (const raw of projects) {
-    const trimmed = raw.length > 1 ? raw.replace(/[\\/]+$/, "") : raw
-    const candidates = new Set([trimmed, resolve(raw)])
-    try {
-      candidates.add(realpathSync(raw))
-    } catch {}
-    for (let cur of candidates) {
-      const encoded = encodeClaudeDir(cur)
-      prefixes.add(cur === dirname(cur) ? encoded : encoded + "-")
-      while (true) {
-        allowed.add(encodeClaudeDir(cur))
-        const parent = dirname(cur)
-        if (parent === cur) break
-        cur = parent
-      }
-    }
-  }
-  return { allowed, prefixes: [...prefixes] }
-}
-
-function* walkClaude(root, projects, strict = false, skipMissing = false) {
-  if (!projects?.size) {
-    yield* walk(root, /\.jsonl$/, 8, strict, skipMissing)
-    return
-  }
-  let entries
-  try {
-    entries = readdirSync(root, { withFileTypes: true })
-  } catch (error) {
-    if (strict && !(skipMissing && error.code === "ENOENT")) throw error
-    return
-  }
-  const { allowed, prefixes } = claudeAllowedDirs(projects)
-  for (const entry of entries) {
-    const path = join(root, entry.name)
-    if (entry.isFile() && entry.name.endsWith(".jsonl")) {
-      yield path
-    } else if (entry.isDirectory()) {
-      const standard = entry.name.length < 190 && (entry.name.startsWith("-") || /^[A-Za-z]-/.test(entry.name))
-      if (!standard || allowed.has(entry.name) || prefixes.some(prefix => entry.name.startsWith(prefix)))
-        yield* walk(path, /\.jsonl$/, 7, strict, skipMissing)
-    }
-  }
-}
-
-function codexPrefilter(path, stat, projects, needles, maxOverlap, buffer) {
+// Claude sessions can change cwd after launch, so the directory alone cannot exclude them.
+function projectPrefilter(path, stat, claude, projects, needles, maxOverlap, buffer) {
   if (maxOverlap >= buffer.length >> 1) return "parse"
   let fd
   try {
@@ -226,7 +178,7 @@ function codexPrefilter(path, stat, projects, needles, maxOverlap, buffer) {
     let pos = 0
     let overlap = 0
     let carried = 0
-    let checkedHead = false
+    let checkedHead = claude
     while (pos < stat.size) {
       const n = readSync(fd, buffer, overlap, Math.min(buffer.length - overlap, stat.size - pos), pos)
       if (n === 0) break
@@ -294,7 +246,7 @@ export function scanTranscripts(home, source, projects, visit, archived, { searc
   let sharedBuf
   let needles
   let maxOverlap = 0
-  if (!claude && search && projects.size) {
+  if (search && projects.size) {
     const list = []
     for (const project of projects) {
       if (!project) {
@@ -311,16 +263,14 @@ export function scanTranscripts(home, source, projects, visit, archived, { searc
     }
   }
   for (const root of roots) {
-    const files = claude && search
-      ? walkClaude(root, projects, true, true)
-      : walk(root, claude ? /\.jsonl$/ : /^rollout-.*\.jsonl$/, 8, true, search)
+    const files = walk(root, claude ? /\.jsonl$/ : /^rollout-.*\.jsonl$/, 8, true, search)
     for (const path of files) {
       const stat = statSync(path, { throwIfNoEntry: !search })
       if (!stat) continue
       visit(path, [stat.ino, stat.size, stat.mtimeMs, ...(search ? [stat.ctimeMs] : [])], record => {
         sharedBuf ??= Buffer.allocUnsafe(1 << 20)
         if (needles) {
-          const status = codexPrefilter(path, stat, projects, needles, maxOverlap, sharedBuf)
+          const status = projectPrefilter(path, stat, claude, projects, needles, maxOverlap, sharedBuf)
           if (status === "missing") return false
           if (status === "skip") return
         }
