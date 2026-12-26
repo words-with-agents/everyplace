@@ -2,20 +2,23 @@ import { forReader, formatAuthor, type Action } from "whoacted"
 import { skillActions, type SkillWriter } from "./skill-authorship.ts"
 import { agentActor, OWNER, recordHistory } from "./history.ts"
 import { alias } from "drizzle-orm/sqlite-core"
-import { and, desc, eq, isNotNull, isNull, or, sql } from "drizzle-orm"
+import { and, desc, eq, exists, isNotNull, isNull, or, sql } from "drizzle-orm"
 import { HTTPError } from "h3"
 import { skillDigest } from "vite-hub/skills"
 import { folderSkill, publicEntry, publicIndex, publicReleases } from "./skill-catalog.ts"
 import { apikey, user, organization } from "../databases/default/auth.ts"
 import type { SkillAction, SkillLibrary, SkillDetails, SkillFolder, SkillSummary } from "../../shared/skill-releases.ts"
 import { everyplaceItems as items, skillGrants as grants, skillReleases as releases, skillActivity, publicSkills, skillProposals as proposals, everyplaceMachines, everyplaceWorkspaces } from "../databases/default/everyplace.ts"
-import { type Db, batchQueries, newId, ownWorkspaceQuery, parseIfNoneMatch, setSkillTarget, isUniqueViolation } from "./everyplace.ts"
+import { type Db, batchQueries, newId, ownWorkspace, ownWorkspaceQuery, parseIfNoneMatch, setSkillTarget, isUniqueViolation } from "./everyplace.ts"
 import { keysInWorkspace, type MachineKeys } from "./machine-keys.ts"
 import { sha256 } from "./tokens.ts"
 
 const missing = () => new HTTPError({ status: 404, message: "Skill or release unavailable." })
+const notFound = () => new HTTPError({ status: 404, message: "No profile with that id." })
 const stale = () => new HTTPError({ status: 409, message: "The skill changed. Read the latest version and review your changes." })
 const forbidden = () => new HTTPError({ status: 403, message: "You do not have permission for this skill action." })
+
+export type VerifiedSkillUser = { email: string; emailVerified: boolean; checkOwnership?: boolean }
 
 export function releasePayloadColumns(ifNoneMatch?: string | null) {
   const { wildcard, digests } = parseIfNoneMatch(ifNoneMatch)
@@ -48,8 +51,8 @@ export async function skillRelease(db: Db, itemId: string, version: number, ifNo
   return { ...release, files: release.files ?? {} }
 }
 
-export async function skillLibrary(db: Db, userId: string, workspaceId: string, verifiedUser?: { email: string; emailVerified: boolean }, writer?: SkillWriter) {
-  if (verifiedUser) return buildLibrary(db, userId, workspaceId, verifiedUser, "owner", writer)
+export async function skillLibrary(db: Db, userId: string, workspaceId: string, verifiedUser?: VerifiedSkillUser, writer?: SkillWriter) {
+  if (verifiedUser) return buildLibrary(db, userId, workspaceId, verifiedUser, "owner", writer, Boolean(verifiedUser.checkOwnership))
   const [row] = await db.select({
     workspaceId: everyplaceWorkspaces.id,
     email: user.email,
@@ -57,7 +60,7 @@ export async function skillLibrary(db: Db, userId: string, workspaceId: string, 
   }).from(everyplaceWorkspaces)
     .leftJoin(user, eq(user.id, everyplaceWorkspaces.userId))
     .where(and(eq(everyplaceWorkspaces.id, workspaceId), eq(everyplaceWorkspaces.userId, userId)))
-  if (!row) throw new HTTPError({ status: 404, message: "No profile with that id." })
+  if (!row) throw notFound()
   if (row.email === null || row.emailVerified === null) throw forbidden()
   return buildLibrary(db, userId, workspaceId, { email: row.email, emailVerified: row.emailVerified }, "owner", writer)
 }
@@ -90,11 +93,18 @@ export async function organizationSkills(db: Db, userId: string, workspaceId: st
   return buildLibrary(db, userId, workspaceId, { email, emailVerified: true }, canManage ? "publish" : "propose").request(input)
 }
 
-function buildLibrary(db: Db, userId: string, workspaceId: string, person: { email: string; emailVerified: boolean }, localRole: "owner" | "publish" | "propose", writer?: SkillWriter) {
+function buildLibrary(db: Db, userId: string, workspaceId: string, person: { email: string; emailVerified: boolean }, localRole: "owner" | "publish" | "propose", writer?: SkillWriter, checkOwnership = false) {
   const personal = localRole === "owner"
   const email = person.email.toLowerCase()
   const releaseAt = skillRelease.bind(null, db)
   const local = and(eq(items.workspaceId, workspaceId), eq(items.kind, "skill"))
+  let ownershipPending = checkOwnership
+
+  async function ensureOwned() {
+    if (!ownershipPending) return
+    await ownWorkspace(db, userId, workspaceId)
+    ownershipPending = false
+  }
 
   function record(action: keyof typeof skillActions, subject: string) {
     return skillActions[action]({ ...writer, principal: { id: userId }, subject })
@@ -106,7 +116,18 @@ function buildLibrary(db: Db, userId: string, workspaceId: string, person: { ema
   }
 
   async function resolve(itemId: string) {
-    const [item] = await db.select().from(items).where(and(local, eq(items.id, itemId)))
+    let item: typeof items.$inferSelect | undefined
+    if (ownershipPending) {
+      const [owned, rows] = await batchQueries(db, [
+        () => ownWorkspaceQuery(db, userId, workspaceId),
+        () => db.select().from(items).where(and(local, eq(items.id, itemId))),
+      ] as const)
+      if (!owned[0]) throw notFound()
+      ownershipPending = false
+      item = rows[0]
+    } else {
+      ;[item] = await db.select().from(items).where(and(local, eq(items.id, itemId)))
+    }
     if (!item) throw missing()
     if (!item.grantId) return { item, original: item, role: localRole, memberId: null }
     const [shared] = await db.select({ original: items, role: grants.role, memberId: grants.memberId,
@@ -230,20 +251,44 @@ function buildLibrary(db: Db, userId: string, workspaceId: string, person: { ema
     let rows, machines, tokens
     let invitations: SkillLibrary["invitations"] = []
     if (personal && person.emailVerified) {
-      [rows, invitations, machines, tokens] = await batchQueries(db, [
+      const invitationsQuery = () => db.select({
+        id: grants.id, name: source.name, role: grants.role, from: user.email, version: source.version,
+      }).from(grants).innerJoin(source, eq(source.id, grants.itemId))
+        .innerJoin(everyplaceWorkspaces, eq(everyplaceWorkspaces.id, source.workspaceId))
+        .innerJoin(user, eq(user.id, everyplaceWorkspaces.userId))
+        .where(and(eq(grants.email, email), isNull(grants.memberId),
+          sql`not exists (select 1 from ${items} where ${items.grantId} = ${grants.id})`))
+      if (ownershipPending) {
+        let owned
+        ;[owned, rows, invitations, machines, tokens] = await batchQueries(db, [
+          () => ownWorkspaceQuery(db, userId, workspaceId),
+          skillsQuery,
+          invitationsQuery,
+          machinesQuery,
+          tokensQuery,
+        ] as const)
+        if (!owned[0]) throw notFound()
+        ownershipPending = false
+      } else {
+        ;[rows, invitations, machines, tokens] = await batchQueries(db, [
+          skillsQuery,
+          invitationsQuery,
+          machinesQuery,
+          tokensQuery,
+        ] as const)
+      }
+    } else if (ownershipPending) {
+      let owned
+      ;[owned, rows, machines, tokens] = await batchQueries(db, [
+        () => ownWorkspaceQuery(db, userId, workspaceId),
         skillsQuery,
-        () => db.select({
-          id: grants.id, name: source.name, role: grants.role, from: user.email, version: source.version,
-        }).from(grants).innerJoin(source, eq(source.id, grants.itemId))
-          .innerJoin(everyplaceWorkspaces, eq(everyplaceWorkspaces.id, source.workspaceId))
-          .innerJoin(user, eq(user.id, everyplaceWorkspaces.userId))
-          .where(and(eq(grants.email, email), isNull(grants.memberId),
-            sql`not exists (select 1 from ${items} where ${items.grantId} = ${grants.id})`)),
         machinesQuery,
         tokensQuery,
       ] as const)
+      if (!owned[0]) throw notFound()
+      ownershipPending = false
     } else {
-      [rows, machines, tokens] = await batchQueries(db, [skillsQuery, machinesQuery, tokensQuery] as const)
+      ;[rows, machines, tokens] = await batchQueries(db, [skillsQuery, machinesQuery, tokensQuery] as const)
     }
     return { invitations, machines, tokens: tokens.map(token => ({ ...token, createdAt: token.createdAt.getTime() })), skills: rows.map(({ upstream, visible, role, ...row }) => ({
       ...row, role: role ?? localRole, latest: upstream ?? row.version, public: Boolean(visible), publicVersion: visible ?? undefined,
@@ -269,8 +314,23 @@ function buildLibrary(db: Db, userId: string, workspaceId: string, person: { ema
 
   async function run(input: SkillAction) {
     if (input.action === "accept") {
+      if (!person.emailVerified) {
+        await ensureOwned()
+        throw forbidden()
+      }
       const match = invitation(input.invitationId)
-      const [grant] = await db.select({ id: grants.id }).from(grants).where(match)
+      let grant: { id: string } | undefined
+      if (ownershipPending) {
+        const [owned, found] = await batchQueries(db, [
+          () => ownWorkspaceQuery(db, userId, workspaceId),
+          () => db.select({ id: grants.id }).from(grants).where(match),
+        ] as const)
+        if (!owned[0]) throw notFound()
+        ownershipPending = false
+        grant = found[0]
+      } else {
+        ;[grant] = await db.select({ id: grants.id }).from(grants).where(match)
+      }
       if (!grant) throw missing()
       const itemId = newId("it_")
       const [saved] = await db.insert(items).select(db.select({
@@ -284,7 +344,19 @@ function buildLibrary(db: Db, userId: string, workspaceId: string, person: { ema
       return { ok: true, itemId }
     }
     if (input.action === "install") {
-      const [entry] = await publicReleases(db, input.name)
+      let entries: Awaited<ReturnType<typeof publicReleases>>
+      if (ownershipPending) {
+        const [owned, found] = await batchQueries(db, [
+          () => ownWorkspaceQuery(db, userId, workspaceId),
+          () => publicReleases(db, input.name),
+        ] as const)
+        if (!owned[0]) throw notFound()
+        ownershipPending = false
+        entries = found
+      } else {
+        entries = await publicReleases(db, input.name)
+      }
+      const [entry] = entries
       if (!entry || entry.release.version !== input.version) throw missing()
       const itemId = newId("it_")
       await db.insert(items).values({ id: itemId, workspaceId, kind: "skill", optIn: true,
@@ -293,13 +365,17 @@ function buildLibrary(db: Db, userId: string, workspaceId: string, person: { ema
     }
     if (input.action === "publish") {
       const itemId = "itemId" in input ? input.itemId : newId("it_")
+      if (!("itemId" in input)) await ensureOwned()
       const result = "itemId" in input
         ? await publish(await resolve(input.itemId), input.version, input, "skill.updated")
         : (await db.insert(items).values({ id: itemId, kind: "skill", workspaceId, ...await publication(input, record("skill.created", itemId)) })
             .returning({ version: items.version, digest: items.digest }))[0]
       return { ok: true, itemId, ...(!personal && result) }
     }
-    if (!("itemId" in input) || !input.itemId) throw forbidden()
+    if (!("itemId" in input) || !input.itemId) {
+      await ensureOwned()
+      throw forbidden()
+    }
     const access = await resolve(input.itemId)
     const { item, original, role } = access
     switch (input.action) {
@@ -380,21 +456,53 @@ function buildLibrary(db: Db, userId: string, workspaceId: string, person: { ema
       if (input.action === "list") return list()
       if (input.action === "show") return show(input.itemId, input.version)
       if (input.action === "decline") {
-        const [removed] = await db.delete(grants).where(and(eq(grants.id, input.invitationId),
+        if (!person.emailVerified) {
+          await ensureOwned()
+          throw forbidden()
+        }
+        const match = and(eq(grants.id, input.invitationId),
           or(invitation(input.invitationId), and(isNotNull(grants.memberId), eq(grants.email, workspaceId))),
-          sql`not exists (select 1 from ${items} where grant_id = ${input.invitationId} and workspace_id != ${workspaceId})`))
-          .returning({ id: grants.id })
+          sql`not exists (select 1 from ${items} where grant_id = ${input.invitationId} and workspace_id != ${workspaceId})`)
+        let removed: { id: string } | undefined
+        if (ownershipPending) {
+          const [owned, deleted] = await batchQueries(db, [
+            () => ownWorkspaceQuery(db, userId, workspaceId),
+            () => db.delete(grants).where(and(match, exists(ownWorkspaceQuery(db, userId, workspaceId)))).returning({ id: grants.id }),
+          ] as const)
+          if (!owned[0]) throw notFound()
+          ownershipPending = false
+          removed = deleted[0]
+        } else {
+          ;[removed] = await db.delete(grants).where(match).returning({ id: grants.id })
+        }
         if (!removed) throw missing()
         return { ok: true }
       }
       if (input.action === "preview") {
-        const [preview] = await db.select({
+        if (!person.emailVerified) {
+          await ensureOwned()
+          throw forbidden()
+        }
+        const previewQuery = () => db.select({
           name: items.name, version: items.version, body: items.body, files: items.files, digest: items.digest, createdAt: items.updatedAt,
         }).from(grants).innerJoin(items, eq(items.id, grants.itemId)).where(invitation(input.invitationId))
+        let preview: Awaited<ReturnType<typeof previewQuery>>[number] | undefined
+        if (ownershipPending) {
+          const [owned, rows] = await batchQueries(db, [
+            () => ownWorkspaceQuery(db, userId, workspaceId),
+            previewQuery,
+          ] as const)
+          if (!owned[0]) throw notFound()
+          ownershipPending = false
+          preview = rows[0]
+        } else {
+          ;[preview] = await previewQuery()
+        }
         if (!preview) throw missing()
         return preview
       }
       if (input.action === "browse") {
+        await ensureOwned()
         return { skills: (await publicIndex(db)).map(({ name, version, description, digest }) => ({ name, version, description, digest })) }
       }
       const result = await run(input)
@@ -413,22 +521,38 @@ function buildLibrary(db: Db, userId: string, workspaceId: string, person: { ema
   return { run, show, list, request, resolve, manage, releaseAt, proposalBase }
 }
 
-export async function skillRequest(db: Db, userId: string, workspaceId: string, input: SkillAction, verifiedUser?: { email: string; emailVerified: boolean }) {
+export async function skillRequest(db: Db, userId: string, workspaceId: string, input: SkillAction, verifiedUser?: VerifiedSkillUser) {
   return (await skillLibrary(db, userId, workspaceId, verifiedUser)).request(input)
 }
 
 /** Issues or revokes a personal skill token: an API key the profile owner owns, for one skill or the whole profile. */
 export async function skillTokenRequest(
   db: Db, keys: MachineKeys, userId: string, workspaceId: string, input: Extract<SkillAction, { action: "token" | "revoke-token" }>,
+  verifiedUser?: VerifiedSkillUser,
 ) {
-  const library = await skillLibrary(db, userId, workspaceId)
   if (input.action === "revoke-token") {
+    if (verifiedUser?.checkOwnership) {
+      const [owned] = await batchQueries(db, [
+        () => ownWorkspaceQuery(db, userId, workspaceId),
+        () => db.delete(apikey).where(and(
+          keysInWorkspace("skill", userId, workspaceId),
+          eq(apikey.id, input.tokenId),
+          exists(ownWorkspaceQuery(db, userId, workspaceId)),
+        )),
+      ] as const)
+      if (!owned[0]) throw notFound()
+      return { ok: true }
+    }
+    await skillLibrary(db, userId, workspaceId, verifiedUser)
     await db.delete(apikey).where(and(keysInWorkspace("skill", userId, workspaceId), eq(apikey.id, input.tokenId)))
     return { ok: true }
   }
+  const library = await skillLibrary(db, userId, workspaceId, verifiedUser)
   if (input.itemId) {
     const access = await library.resolve(input.itemId)
     if (!access.item.digest) await library.manage(access)
+  } else if (verifiedUser?.checkOwnership) {
+    await ownWorkspace(db, userId, workspaceId)
   }
   const { id, key } = await keys.createApiKey({ body: { configId: "skill", userId, metadata: { workspaceId, itemId: input.itemId ?? null } } })
   return { id, token: key }

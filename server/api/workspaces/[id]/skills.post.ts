@@ -19,9 +19,10 @@ export default defineValidatedHandler({
       return skillRequest(db, token.userId, id, input, { email: token.email, emailVerified: token.emailVerified })
     }
     const user = await requireUser(event)
+    const verified = { email: user.email, emailVerified: user.emailVerified, checkOwnership: true }
     if (input.action === "token" || input.action === "revoke-token")
-      return skillTokenRequest(db, useAuth(event).api, user.id, id, input)
-    if (input.action === "show") return (await skillLibrary(db, user.id, id)).show(input.itemId, input.version, true)
-    return skillRequest(db, user.id, id, input)
+      return skillTokenRequest(db, useAuth(event).api, user.id, id, input, verified)
+    if (input.action === "show") return (await skillLibrary(db, user.id, id, verified)).show(input.itemId, input.version, true)
+    return skillRequest(db, user.id, id, input, verified)
   },
 })
