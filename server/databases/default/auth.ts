@@ -36,7 +36,11 @@ export const session = sqliteTable(
       .notNull()
       .references(() => user.id, { onDelete: "cascade" }),
   },
-  (table) => [index("session_userId_idx").on(table.userId)],
+  (table) => [
+    index("session_userId_idx").on(table.userId),
+    // Seeks expired sessions on sign-in sweeps without scanning the session table.
+    index("session_expires_at_idx").on(table.expiresAt),
+  ],
 )
 
 export const account = sqliteTable(
