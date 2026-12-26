@@ -1,7 +1,8 @@
 import assert from "node:assert/strict"
 import { randomUUID } from "node:crypto"
 import { once } from "node:events"
-import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, watch, writeFileSync } from "node:fs"
+import fs, { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, watch, writeFileSync } from "node:fs"
+import fsp from "node:fs/promises"
 import { createServer } from "node:http"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -866,4 +867,178 @@ test("read-only rotation queries skip SQLite maintenance while writes still run 
   // A write query notices external change / due maintenance and runs maintain().
   selectClaude(dir, router, { model: "sonnet" })
   assert.ok((ext.prepare("SELECT at FROM store_maintenance WHERE name = 'rotation'").get() as { at: number }).at > backdated)
+})
+
+test("symlinked accounts share one transcript index and deduplicate folder scans", async t => {
+  const { dir, root } = claudeFixture(t, ["alpha", "beta", "gamma"])
+  const store = join(dir, "shared-projects")
+  mkdirSync(store, { recursive: true, mode: 0o700 })
+  const folderCount = 12
+  const ids: string[] = []
+  for (let i = 0; i < folderCount; i++) {
+    const folder = join(store, `proj-${i}`)
+    mkdirSync(folder, { recursive: true, mode: 0o700 })
+    const id = randomUUID()
+    ids.push(id)
+    writeFileSync(join(folder, `${id}.jsonl`), "history\n", { mode: 0o600 })
+  }
+  for (const name of ["alpha", "beta", "gamma"]) {
+    symlinkSync(store, join(root, name, "projects"))
+  }
+  await new Promise(resolve => setTimeout(resolve, 30))
+
+  const router = new Router()
+  const missingKey = hash("session", randomUUID())
+  const hitKey = hash("session", ids[5])
+
+  const readdirMock = t.mock.method(fsp, "readdir")
+  const lstatMock = t.mock.method(fsp, "lstat")
+
+  // Cold unowned miss across 3 symlinked accounts scans the shared root once, not 3x.
+  assert.equal((await selectClaudeAsync(dir, router, { key: missingKey, resume: true, probe: true })).error, "unknown_session")
+  assert.equal(readdirMock.mock.callCount(), 1 + folderCount)
+  assert.equal(lstatMock.mock.callCount(), folderCount)
+
+  // Warm unowned miss across 3 symlinked accounts skips all readdirs and stats each folder once.
+  readdirMock.mock.resetCalls()
+  lstatMock.mock.resetCalls()
+  assert.equal((await selectClaudeAsync(dir, router, { key: missingKey, resume: true, probe: true })).error, "unknown_session")
+  assert.equal(readdirMock.mock.callCount(), 0)
+  assert.equal(lstatMock.mock.callCount(), folderCount)
+
+  // Warm unowned hit across 3 symlinked accounts finds the session with 0 readdirs and folderCount + 1 lstats.
+  readdirMock.mock.resetCalls()
+  lstatMock.mock.resetCalls()
+  const hit = await selectClaudeAsync(dir, router, { key: hitKey, resume: true })
+  assert.ok(hit.name && hit.registration)
+  assert.equal(readdirMock.mock.callCount(), 0)
+  assert.equal(lstatMock.mock.callCount(), folderCount + 1)
+
+  // Sync selection also deduplicates symlinked accounts onto the shared realpath index.
+  closeClaudeRotation(dir)
+  const storePrefix = store + "/"
+  const readdirSyncMock = t.mock.method(fs, "readdirSync")
+  const lstatSyncMock = t.mock.method(fs, "lstatSync")
+  const storeCalls = (mock: { mock: { calls: ReadonlyArray<{ arguments: readonly unknown[] }> } }) =>
+    mock.mock.calls.filter(c => {
+      const arg = String(c.arguments[0])
+      return arg === store || arg.startsWith(storePrefix)
+    }).length
+
+  assert.equal(selectClaude(dir, router, { key: missingKey, resume: true, probe: true }).error, "unknown_session")
+  assert.equal(storeCalls(readdirSyncMock), 1 + folderCount)
+  assert.equal(storeCalls(lstatSyncMock), folderCount)
+
+  readdirSyncMock.mock.resetCalls()
+  lstatSyncMock.mock.resetCalls()
+  assert.equal(selectClaude(dir, router, { key: missingKey, resume: true, probe: true }).error, "unknown_session")
+  assert.equal(storeCalls(readdirSyncMock), 0)
+  assert.equal(storeCalls(lstatSyncMock), folderCount)
+})
+
+test("transcript index picks up symlink retargeting, moved files, deleted files, and broken symlinks immediately", async t => {
+  const { dir, root } = claudeFixture(t, ["alpha", "beta"])
+  const router = new Router()
+  const alphaHome = join(root, "alpha")
+  const alphaProjects = join(alphaHome, "projects")
+  const alphaReg = claudeProfiles(dir).find(p => p.name === "alpha")!.registration
+
+  const storeA = join(dir, "store-a")
+  const storeB = join(dir, "store-b")
+  mkdirSync(join(storeA, "p1"), { recursive: true, mode: 0o700 })
+  mkdirSync(join(storeA, "p2"), { recursive: true, mode: 0o700 })
+  mkdirSync(join(storeB, "q1"), { recursive: true, mode: 0o700 })
+
+  const id1 = randomUUID()
+  const key1 = hash("session", id1)
+  const id2 = randomUUID()
+  const key2 = hash("session", id2)
+
+  writeFileSync(join(storeA, "p1", `${id1}.jsonl`), "history-1\n", { mode: 0o600 })
+  writeFileSync(join(storeB, "q1", `${id2}.jsonl`), "history-2\n", { mode: 0o600 })
+  symlinkSync(storeA, alphaProjects)
+
+  selectClaude(dir, router, { event: "started", registration: alphaReg, key: key1, directory: hash("cwd:all", "/tmp/1") })
+  selectClaude(dir, router, { event: "started", registration: alphaReg, key: key2, directory: hash("cwd:all", "/tmp/2") })
+  selectClaude(dir, router, { event: "limited", registration: alphaReg })
+
+  await new Promise(resolve => setTimeout(resolve, 30))
+  const probe = (key: string) => selectClaudeAsync(dir, router, { key, resume: true, handoff: true, probe: true })
+
+  // Initial lookup resolves through symlink and preserves the caller's symlink path.
+  assert.equal((await probe(key1)).transcript, join(alphaProjects, "p1", `${id1}.jsonl`))
+
+  // Moving the transcript to another project folder updates the index immediately.
+  renameSync(join(storeA, "p1", `${id1}.jsonl`), join(storeA, "p2", `${id1}.jsonl`))
+  assert.equal((await probe(key1)).transcript, join(alphaProjects, "p2", `${id1}.jsonl`))
+
+  // Retargeting the projects symlink to storeB switches immediately.
+  rmSync(alphaProjects)
+  symlinkSync(storeB, alphaProjects)
+  assert.equal((await probe(key1)).error, "session_limited")
+  assert.equal((await probe(key2)).transcript, join(alphaProjects, "q1", `${id2}.jsonl`))
+
+  // Deleting the transcript fails closed immediately.
+  rmSync(join(storeB, "q1", `${id2}.jsonl`))
+  assert.equal((await probe(key2)).error, "session_limited")
+
+  // Broken symlink fails closed cleanly without throwing.
+  rmSync(alphaProjects)
+  symlinkSync(join(dir, "does-not-exist"), alphaProjects)
+  assert.equal((await probe(key2)).error, "session_limited")
+})
+
+test("concurrent async lookups on a shared root serialize cold builds without duplicating scans", async t => {
+  const { dir, root } = claudeFixture(t, ["alpha", "beta", "gamma"])
+  const store = join(dir, "shared-concurrent")
+  mkdirSync(store, { recursive: true, mode: 0o700 })
+  const folderCount = 10
+  const ids: string[] = []
+  for (let i = 0; i < folderCount; i++) {
+    const folder = join(store, `p-${i}`)
+    mkdirSync(folder, { recursive: true, mode: 0o700 })
+    const id = randomUUID()
+    ids.push(id)
+    writeFileSync(join(folder, `${id}.jsonl`), "history\n", { mode: 0o600 })
+  }
+  for (const name of ["alpha", "beta", "gamma"]) {
+    symlinkSync(store, join(root, name, "projects"))
+  }
+  await new Promise(resolve => setTimeout(resolve, 30))
+
+  const router = new Router()
+  const readdirMock = t.mock.method(fsp, "readdir")
+
+  const [miss, hit1, hit2] = await Promise.all([
+    selectClaudeAsync(dir, router, { key: hash("session", randomUUID()), resume: true, probe: true }),
+    selectClaudeAsync(dir, router, { key: hash("session", ids[2]), resume: true }),
+    selectClaudeAsync(dir, router, { key: hash("session", ids[7]), resume: true }),
+  ])
+
+  assert.equal(miss.error, "unknown_session")
+  assert.ok(hit1.name && hit1.registration)
+  assert.ok(hit2.name && hit2.registration)
+  assert.equal(readdirMock.mock.callCount(), 1 + folderCount)
+})
+
+test("failed transcript scans drain folder workers before reporting the error", async t => {
+  const { dir, root } = claudeFixture(t, ["alpha"])
+  const projects = join(root, "alpha", "projects")
+  for (const name of ["a", "b"]) mkdirSync(join(projects, name), { recursive: true })
+
+  const denied = Object.assign(new Error("permission denied"), { code: "EACCES" })
+  const original = fsp.lstat
+  let calls = 0
+  let completed = 0
+  t.mock.method(fsp, "lstat", async (path: string) => {
+    if (++calls === 1) throw denied
+    const stat = await original(path)
+    completed++
+    return stat
+  })
+
+  const lookup = () => selectClaudeAsync(dir, new Router(), { key: hash("session", randomUUID()), resume: true, probe: true })
+  await assert.rejects(lookup(), denied)
+  assert.equal(completed, 1)
+  assert.equal((await lookup()).error, "unknown_session")
 })
