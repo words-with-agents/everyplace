@@ -170,14 +170,14 @@ test("without T3's database, a lookup retries invalid output, a stopped server a
   writeFileSync(join(options.t3Dir, "userdata", "environment-id"), "env\n")
   let calls = 0
   let answer
-  mockProcess(t, "spawnSync", () => {
+  mockProcess(t, "execFile", (_file, _args, _options, done) => {
     calls++
-    return answer
+    setImmediate(done, answer.error, answer.stdout, answer.stderr)
   })
   const failures = [
-    ["t3-thread://v2/env/thr", { status: 0, stdout: "invalid" }],
-    ["t3:thr", { status: 1, stdout: "", stderr: "T3 Code is not running." }],
-    ["t3:unknown", { status: null, stdout: "", error: { code: "ETIMEDOUT" } }],
+    ["t3-thread://v2/env/thr", { error: null, stdout: "invalid", stderr: "" }],
+    ["t3:thr", { error: Object.assign(new Error("T3 Code is not running."), { code: 1 }), stdout: "", stderr: "T3 Code is not running." }],
+    ["t3:unknown", { error: Object.assign(new Error("Command timed out"), { killed: true, code: null, signal: "SIGTERM" }), stdout: "", stderr: "" }],
   ]
   for (const [index, [session, result]] of failures.entries()) {
     answer = result
@@ -195,6 +195,10 @@ test("a deleted or unknown T3 thread is gone without asking the CLI", async t =>
   mockProcess(t, "spawnSync", (_, args) => {
     calls++
     return { status: 1, stdout: "", stderr: GONE(args.at(-1)) }
+  })
+  mockProcess(t, "execFile", (_file, args, _options, done) => {
+    calls++
+    setImmediate(done, Object.assign(new Error(GONE(args.at(-1))), { code: 1 }), "", GONE(args.at(-1)))
   })
   for (const session of ["t3:old", "t3-thread://v2/env/unknown"]) assert.equal((await deliver(EVENT, { ...options, session })).status, "gone")
   assert.equal(calls, 0)
@@ -255,8 +259,8 @@ test("reused Drop sessions cannot answer a pending T3 request or resend an ambig
   const { options } = await setup(t, 1)
   const thread = { threadId: "thr", activeRunId: null, archived: false, settled: false, snoozed: false, parentThreadId: null, pendingRequestCount: 1 }
   let sends = 0
-  mockProcess(t, "spawnSync", () => ({ status: 0, stdout: JSON.stringify({ thread }) }))
-  mockProcess(t, "execFile", (_file, _args, _options, done) => {
+  mockProcess(t, "execFile", (_file, args, _options, done) => {
+    if (args[1] === "show") return setImmediate(done, null, JSON.stringify({ thread }), "")
     sends++
     setImmediate(done, Object.assign(new Error("connection lost"), { code: 1 }))
   })
@@ -279,8 +283,8 @@ test("an active T3 run preserves the Drop route for an untargeted retry", async 
   const { options } = await setup(t, 1)
   const thread = { threadId: "thr", activeRunId: null, archived: false, settled: false, snoozed: false, parentThreadId: null, pendingRequestCount: 0 }
   let sends = 0
-  mockProcess(t, "spawnSync", () => ({ status: 0, stdout: JSON.stringify({ thread }) }))
-  mockProcess(t, "execFile", (_file, _args, _options, done) => {
+  mockProcess(t, "execFile", (_file, args, _options, done) => {
+    if (args[1] === "show") return setImmediate(done, null, JSON.stringify({ thread }), "")
     sends++
     setImmediate(done, null, "", "")
   })
@@ -318,8 +322,8 @@ test("a reused T3 thread is checked again before a retry", async t => {
   const { options } = await setup(t, 1)
   const thread = { threadId: "thr", activeRunId: null, archived: false, settled: false, snoozed: false, parentThreadId: null, pendingRequestCount: 0 }
   let sends = 0
-  mockProcess(t, "spawnSync", () => ({ status: 0, stdout: JSON.stringify({ thread }) }))
-  mockProcess(t, "execFile", (_file, _args, _options, done) => {
+  mockProcess(t, "execFile", (_file, args, _options, done) => {
+    if (args[1] === "show") return setImmediate(done, null, JSON.stringify({ thread }), "")
     sends++
     // The first send never starts, and meanwhile the thread starts waiting for an answer.
     thread.pendingRequestCount = 1
@@ -449,7 +453,6 @@ for (const source of ["database", "CLI"]) test(`a T3 wake's turn ends once a run
   const db = new DatabaseSync(join(found.t3Dir, "userdata", "statev2.sqlite"))
   t.after(() => db.close())
   for (const run of [1, 2, 3, 4]) db.prepare("INSERT INTO orchestration_v2_projection_runs VALUES (?, 'thr', ?, NULL, 'completed')").run(`r${run}`, run)
-  mockProcess(t, "spawnSync", () => ({ status: 0, stdout: JSON.stringify({ thread }) }))
   mockProcess(t, "execFile", (_file, _args, _options, done) => setImmediate(done, null, JSON.stringify({ thread })))
   let ended = 0
   let woke
@@ -637,4 +640,177 @@ test("the host passes the resolver saved with drop enable to every wake", async 
   const host = createHost({ ...options, dir: connectDir(where), sessions, sender, logger: { info() {} } })
   const result = await host.send({ ...EVENT, session: null }, { origin, account: JSON.stringify([origin, "client-1"]), queued: false, busy: () => false, onTurn() {} })
   assert.deepEqual([result.status, woken], ["delivered", ["claude:found"]])
+})
+
+test("concurrent resolveSession reuse calls run concurrently without blocking the event loop", async t => {
+  const { options, root } = await setup(t, 1)
+  const slow = join(root, "bin", "slow-show-t3")
+  writeFileSync(slow, `#!/usr/bin/env node
+const threadId = process.argv.at(-1)
+setTimeout(() => {
+  console.log(JSON.stringify({ thread: { threadId, activeRunId: null, archived: false, settled: false, snoozed: false, parentThreadId: null, pendingRequestCount: 0, runCount: 2, projectId: "p1" } }))
+}, 200)
+`, { mode: 0o755 })
+  let ticks = 0
+  const timer = setInterval(() => ticks++, 10)
+  t.after(() => clearInterval(timer))
+  const start = performance.now()
+  const ids = ["t3:thr-1", "t3:thr-2", "t3:thr-3", "t3:thr-4"]
+  const resolved = await Promise.all(ids.map(id => resolveSession(id, { ...options, env: { ...options.env, EVERYPLACE_T3: slow }, reuse: true })))
+  const elapsed = performance.now() - start
+  assert.deepEqual(resolved.map(s => s?.id), ids)
+  assert.ok(resolved.every(s => s.runs === 2 && s.busy === false && Boolean(s.binding)))
+  assert.ok(ticks >= 8, `expected event loop to tick during concurrent t3 show calls, got ${ticks} ticks`)
+  assert.ok(elapsed < 650, `expected concurrent execution (~200ms), took ${Math.round(elapsed)}ms`)
+})
+
+test("host.projects caches statev2 reads, invalidates on WAL/DELETE changes and file removal, and reacts to PATH changes", t => {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-projects-cache-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const bin = join(root, "bin")
+  const emptyBin = join(root, "empty-bin")
+  mkdirSync(bin)
+  mkdirSync(emptyBin)
+  writeFileSync(join(bin, "t3"), "#!/bin/sh\nexit 0\n", { mode: 0o755 })
+  const where = { data: join(root, "data"), home: join(root, "home") }
+  const env = { PATH: bin }
+  const host = createHost({ dir: connectDir(where), where, env, logger: { info() {} } })
+
+  // Missing statev2.sqlite returns [] without caching stale entries.
+  assert.deepEqual(host.projects(), [])
+
+  const dbDir = join(where.home, ".t3", "userdata")
+  const dbFile = join(dbDir, "statev2.sqlite")
+  mkdirSync(dbDir, { recursive: true })
+  let db = new DatabaseSync(dbFile)
+  const closeDb = () => {
+    try {
+      db?.close()
+    } catch {}
+    db = null
+  }
+  t.after(closeDb)
+  db.exec(`
+    PRAGMA journal_mode = WAL;
+    CREATE TABLE projection_projects (project_id TEXT PRIMARY KEY, title TEXT NOT NULL, workspace_root TEXT NOT NULL, deleted_at TEXT, archived_at TEXT);
+    CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, created_at TEXT NOT NULL, deleted_at TEXT);
+    INSERT INTO projection_projects VALUES ('p1', 'alpha', '/a', NULL, NULL), ('p2', 'beta', '/b', NULL, NULL);
+    INSERT INTO orchestration_v2_projection_threads VALUES ('t1', 'p1', '2026-12-10T00:00:00Z', NULL), ('t2', 'p2', '2026-12-12T00:00:00Z', NULL);
+  `)
+  const first = host.projects()
+  assert.deepEqual(first, ["beta", "alpha"])
+  // Mutating the returned array does not corrupt the cache.
+  first.push("tampered")
+  assert.deepEqual(host.projects(), ["beta", "alpha"])
+
+  // WAL write (uncheckpointed) invalidates immediately.
+  db.exec(`
+    INSERT INTO projection_projects VALUES ('p3', 'gamma', '/g', NULL, NULL);
+    INSERT INTO orchestration_v2_projection_threads VALUES ('t3', 'p3', '2026-12-15T00:00:00Z', NULL);
+  `)
+  assert.deepEqual(host.projects(), ["gamma", "beta", "alpha"])
+
+  // WAL rename invalidates immediately.
+  db.exec("UPDATE projection_projects SET title = 'alpha-renamed' WHERE project_id = 'p1'")
+  assert.deepEqual(host.projects(), ["gamma", "beta", "alpha-renamed"])
+
+  // Checkpoint + switch to DELETE mode + insert reflects immediately.
+  db.exec("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode = DELETE;")
+  assert.deepEqual(host.projects(), ["gamma", "beta", "alpha-renamed"])
+  db.exec("INSERT INTO projection_projects VALUES ('p4', 'delta', '/d', NULL, NULL)")
+  assert.deepEqual(host.projects(), ["gamma", "beta", "alpha-renamed", "delta"])
+
+  // PATH change invalidates immediately.
+  env.PATH = emptyBin
+  assert.deepEqual(host.projects(), [])
+  env.PATH = bin
+  assert.deepEqual(host.projects(), ["gamma", "beta", "alpha-renamed", "delta"])
+
+  // Deleting statev2.sqlite invalidates immediately, and recreating picks up new data.
+  closeDb()
+  rmSync(dbFile, { force: true })
+  rmSync(`${dbFile}-wal`, { force: true })
+  rmSync(`${dbFile}-shm`, { force: true })
+  assert.deepEqual(host.projects(), [])
+
+  // Corrupt statev2.sqlite returns [] without poisoning the cache when valid data returns.
+  writeFileSync(dbFile, "not a database")
+  assert.deepEqual(host.projects(), [])
+  rmSync(dbFile, { force: true })
+
+  db = new DatabaseSync(dbFile)
+  db.exec(`
+    CREATE TABLE projection_projects (project_id TEXT PRIMARY KEY, title TEXT NOT NULL, workspace_root TEXT NOT NULL, deleted_at TEXT, archived_at TEXT);
+    CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, created_at TEXT NOT NULL, deleted_at TEXT);
+    INSERT INTO projection_projects VALUES ('p-new', 'reborn', '/r', NULL, NULL);
+  `)
+  assert.deepEqual(host.projects(), ["reborn"])
+
+  // Within the 30s PATH TTL, removing t3 under the same PATH string hits the cache until PATH changes.
+  rmSync(join(bin, "t3"), { force: true })
+  assert.deepEqual(host.projects(), ["reborn"])
+  env.PATH = `${bin}:${emptyBin}`
+  assert.deepEqual(host.projects(), [])
+})
+
+for (const mode of ["WAL", "DELETE"]) {
+  test(`turnEnded handles 20 concurrent active T3 turns in ${mode} mode`, async t => {
+    const { options } = await setup(t, 1)
+    const dbFile = join(options.t3Dir, "userdata", "statev2.sqlite")
+    const db = new DatabaseSync(dbFile)
+    t.after(() => db.close())
+    db.exec(`PRAGMA journal_mode = ${mode}`)
+    const insertThread = db.prepare("INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, NULL)")
+    const insertRun = db.prepare("INSERT INTO orchestration_v2_projection_runs VALUES (?, ?, ?, NULL, ?)")
+    const count = 20
+    for (let i = 0; i < count; i++) {
+      insertThread.run(`conc-${i}`, `Thread ${i}`)
+      insertRun.run(`r-${i}-1`, `conc-${i}`, 1, "completed")
+    }
+    let finished = 0
+    const waits = Array.from({ length: count }, (_, i) =>
+      turnEnded({ session: `t3:conc-${i}`, runs: 1 }, { ...options, pollMs: 10 }).then(done => {
+        if (done) finished++
+        return done
+      }),
+    )
+    for (let i = 0; i < count; i++) insertRun.run(`r-${i}-2`, `conc-${i}`, 2, "running")
+    await sleep(50)
+    assert.equal(finished, 0)
+    db.exec("UPDATE orchestration_v2_projection_runs SET status = 'completed' WHERE ordinal = 2")
+    const results = await Promise.all(waits)
+    assert.equal(results.length, count)
+    assert.ok(results.every(Boolean))
+  })
+}
+
+test("turnEnded recovers cleanly if statev2.sqlite is deleted and recreated while polling", async t => {
+  const { options } = await setup(t, 1)
+  const dbFile = join(options.t3Dir, "userdata", "statev2.sqlite")
+  let db = new DatabaseSync(dbFile)
+  db.exec(`
+    PRAGMA journal_mode = WAL;
+    INSERT INTO orchestration_v2_projection_threads VALUES ('thr-rec', 'Recover', NULL);
+    INSERT INTO orchestration_v2_projection_runs VALUES ('r1', 'thr-rec', 1, NULL, 'completed');
+  `)
+  db.close()
+  db = null
+  const ended = turnEnded({ session: "t3:thr-rec", runs: 1 }, { ...options, pollMs: 10 })
+  await sleep(40)
+  // Delete the DB (and WAL/SHM) while the cached read-only handle is warm.
+  rmSync(dbFile, { force: true })
+  rmSync(`${dbFile}-wal`, { force: true })
+  rmSync(`${dbFile}-shm`, { force: true })
+  await sleep(40)
+  // Recreate a fresh DB at the same path (new inode) with the new completed run.
+  db = new DatabaseSync(dbFile)
+  t.after(() => db?.close())
+  db.exec(`
+    PRAGMA journal_mode = WAL;
+    CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, title TEXT, deleted_at TEXT);
+    CREATE TABLE orchestration_v2_projection_runs (run_id TEXT PRIMARY KEY, thread_id TEXT, ordinal INTEGER, provider_thread_id TEXT, status TEXT);
+    INSERT INTO orchestration_v2_projection_threads VALUES ('thr-rec', 'Recover', NULL);
+    INSERT INTO orchestration_v2_projection_runs VALUES ('r1', 'thr-rec', 1, NULL, 'completed'), ('r2', 'thr-rec', 2, NULL, 'completed');
+  `)
+  assert.equal(await ended, true)
 })

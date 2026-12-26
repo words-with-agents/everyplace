@@ -84,6 +84,52 @@ test("threadRuns counts a thread's runs and says whether one is active", t => {
   }
 })
 
+test("threadRuns reuses a read-only handle without blocking WAL checkpoints and recovers from delete/recreate", t => {
+  const dir = mkdtempSync(join(tmpdir(), "t3-threads-"))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  mkdirSync(join(dir, "userdata"))
+  const file = t3Database(dir)
+  let db = new DatabaseSync(file)
+  const close = () => {
+    try {
+      db?.close()
+    } catch {}
+    db = null
+  }
+  t.after(close)
+  db.exec(`
+    PRAGMA journal_mode = WAL;
+    CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, deleted_at TEXT);
+    CREATE TABLE orchestration_v2_projection_runs (run_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, status TEXT NOT NULL);
+    INSERT INTO orchestration_v2_projection_threads VALUES ('t1', NULL);
+    INSERT INTO orchestration_v2_projection_runs VALUES ('r1', 't1', 'running');
+  `)
+  assert.deepEqual(threadRuns(dir, "t1"), { exists: true, runs: 1, busy: true })
+  db.exec("UPDATE orchestration_v2_projection_runs SET status = 'completed' WHERE run_id = 'r1'")
+  assert.deepEqual(threadRuns(dir, "t1"), { exists: true, runs: 1, busy: false })
+  // Idle cached read-only handle must never block WAL checkpoints.
+  assert.equal(db.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get().busy, 0)
+  db.exec("INSERT INTO orchestration_v2_projection_runs VALUES ('r2', 't1', 'running')")
+  assert.deepEqual(threadRuns(dir, "t1"), { exists: true, runs: 2, busy: true })
+
+  // Deleting and recreating the DB within the idle window replaces the cached handle cleanly.
+  close()
+  rmSync(file, { force: true })
+  rmSync(`${file}-wal`, { force: true })
+  rmSync(`${file}-shm`, { force: true })
+  assert.equal(threadRuns(dir, "t1"), null)
+
+  db = new DatabaseSync(file)
+  db.exec(`
+    PRAGMA journal_mode = WAL;
+    CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, deleted_at TEXT);
+    CREATE TABLE orchestration_v2_projection_runs (run_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, status TEXT NOT NULL);
+    INSERT INTO orchestration_v2_projection_threads VALUES ('t1', NULL);
+    INSERT INTO orchestration_v2_projection_runs VALUES ('r1', 't1', 'completed'), ('r2', 't1', 'completed'), ('r3', 't1', 'completed');
+  `)
+  assert.deepEqual(threadRuns(dir, "t1"), { exists: true, runs: 3, busy: false })
+})
+
 // The queries as they were before they used T3's indexes. The new ones must return the same rows in the same order.
 const SCANNED_RUNS = `
   SELECT t.thread_id AS thread, t.title, t.archived_at AS archivedAt,

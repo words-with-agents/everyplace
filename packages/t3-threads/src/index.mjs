@@ -64,16 +64,64 @@ const RUNS = `
     COUNT(*) AS runs, COUNT(CASE WHEN status IN ('queued', 'preparing', 'starting', 'running', 'waiting') THEN 1 END) AS active
   FROM orchestration_v2_projection_runs WHERE thread_id = ?`
 
+const RUNS_IDLE_MS = 250
+const RUNS_CACHE_MAX = 8
+const runsHandles = new Map()
+
+function closeRunsHandle(file) {
+  const entry = runsHandles.get(file)
+  if (!entry) return
+  runsHandles.delete(file)
+  clearTimeout(entry.timer)
+  try {
+    entry.db.close()
+  } catch {}
+}
+
+function openRunsHandle(file, st) {
+  const cached = runsHandles.get(file)
+  if (cached) {
+    if (cached.dev === st.dev && cached.ino === st.ino) {
+      cached.timer.refresh()
+      return cached
+    }
+    closeRunsHandle(file)
+  }
+  while (runsHandles.size >= RUNS_CACHE_MAX) {
+    closeRunsHandle(runsHandles.keys().next().value)
+  }
+  const db = new DatabaseSync(file, { readOnly: true, timeout: 5000 })
+  try {
+    const stmt = db.prepare(RUNS)
+    const timer = setTimeout(() => closeRunsHandle(file), RUNS_IDLE_MS).unref()
+    const entry = { db, stmt, dev: st.dev, ino: st.ino, timer }
+    runsHandles.set(file, entry)
+    return entry
+  } catch (error) {
+    try {
+      db.close()
+    } catch {}
+    throw error
+  }
+}
+
 /**
  * Whether T3 has the thread, how many runs it has had and whether one is queued or running now, read
  * from T3's database in about a millisecond. Null when the database is missing or can't be read.
  */
 export function threadRuns(dir, id) {
-  if (!hasT3(dir)) return null
+  const file = t3Database(dir)
+  const st = statSync(file, { bigint: true, throwIfNoEntry: false })
+  if (!st) {
+    closeRunsHandle(file)
+    return null
+  }
   try {
-    const [row] = readT3(dir, RUNS, id, id)
+    const { stmt } = openRunsHandle(file, st)
+    const row = stmt.get(id, id)
     return { exists: row.found === 1, runs: row.runs, busy: row.active > 0 }
   } catch {
+    closeRunsHandle(file)
     return null
   }
 }

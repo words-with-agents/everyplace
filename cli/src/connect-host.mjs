@@ -1,14 +1,14 @@
 import { spawn } from "node:child_process"
 import { once } from "node:events"
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs"
+import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs"
 import { dirname, isAbsolute, join } from "node:path"
 import { setTimeout as wait } from "node:timers/promises"
 import { availableThread, route, runnerScope, threadBinding } from "./automation.mjs"
 import { hash, writeFile } from "./files.mjs"
 import { running } from "./link-send.mjs"
-import { parseThread, showThreadLater, t3Environment, threadRuns } from "./t3-threads.mjs"
-import { sendMessageLater, showThread, t3Home, t3ProjectNames, t3Projects, t3StartModel } from "./recovery-t3.mjs"
-import { directory, installedRunners, plan, runners } from "./webhooks.mjs"
+import { parseThread, showThreadLater, t3Database, t3Environment, threadRuns } from "./t3-threads.mjs"
+import { sendMessageLater, t3Home, t3ProjectNames, t3Projects, t3StartModel } from "./recovery-t3.mjs"
+import { directory, hasRunner, installedRunners, plan, runners } from "./webhooks.mjs"
 
 // The host Everyplace Connect wakes sessions through. An app only knows a session id; this finds the
 // session on this machine, whatever tool runs it, and hands it a short message that names ids and
@@ -28,6 +28,7 @@ const POLL_MS = 1000
 // Without T3's database a poll runs `t3 thread show`, which costs most of a second. One poll in 15 asks.
 const SHOW_EVERY = 15
 const T3_FOLLOW_MS = 2 * 60 * 60_000
+const T3_PATH_TTL_MS = 30_000
 
 // Only the drop's owner can cause these two, so a woken Claude Code turn may use the Everyplace gateway.
 const OWNER_KINDS = new Set(["private-message", "action"])
@@ -72,8 +73,8 @@ async function lookup([command, ...args], dropId) {
 }
 
 /** The thread as `t3 thread show` reports it, or null when T3 has none. */
-function shown(id, thread, t3, options) {
-  const view = showThread({ t3, dir: options.t3Dir, thread })
+async function shown(id, thread, t3, options) {
+  const view = await showThreadLater({ t3, dir: options.t3Dir, thread })
   if (view === null) return null
   if (view?.threadId !== thread) {
     throw Object.assign(new Error("Could not verify the T3 thread"), { code: "t3_lookup_failed", session: id })
@@ -82,10 +83,10 @@ function shown(id, thread, t3, options) {
 }
 
 /** How many runs a T3 thread has had and whether one runs now, or null when T3 has no such thread. `t3 thread show` answers when the database can't. */
-function runsOf(id, thread, t3, options) {
+async function runsOf(id, thread, t3, options) {
   const state = threadRuns(options.t3Dir, thread)
   if (state) return state.exists ? state : null
-  const view = shown(id, thread, t3, options)
+  const view = await shown(id, thread, t3, options)
   return view && { runs: view.runCount, busy: Boolean(view.activeRunId) }
 }
 
@@ -107,11 +108,11 @@ export async function resolveSession(id, options) {
     const thread = ref.threadId
     const found = { tool: "t3", id: `t3:${thread}`, thread, t3 }
     if (!options.reuse) {
-      const state = runsOf(id, thread, t3, options)
+      const state = await runsOf(id, thread, t3, options)
       return state && { ...found, busy: state.busy, runs: state.runs }
     }
     // Reuse also asks whether the thread is settled, snoozed or waiting for an answer, which only `t3 thread show` says.
-    const view = shown(id, thread, t3, options)
+    const view = await shown(id, thread, t3, options)
     if (!view || !availableThread(view, thread, { allowActive: true })) return null
     const binding = threadBinding(view)
     if (options.binding && options.binding !== binding) return null
@@ -125,7 +126,7 @@ export async function resolveSession(id, options) {
   }
   if (!session) return null
   // T3 runs this session, so the sender hands the wake to its thread. The run count from before the wake tells its run apart.
-  const state = session.t3 && runsOf(id, session.t3.threadId, t3, options)
+  const state = session.t3 && await runsOf(id, session.t3.threadId, t3, options)
   if (state) return { tool: session.tool, id, via: "t3", thread: session.t3.threadId, t3, busy: state.busy, runs: state.runs }
   const binding = options.reuse && hash(JSON.stringify([session.tool, session.folder, session.path]))
   if (options.binding && options.binding !== binding) return null
@@ -336,6 +337,15 @@ export function startHandler({ dir, where, env, logger, now = Date.now }) {
   }
 }
 
+/** Stat stamp for a SQLite file and any non-empty WAL, or null when the database file is missing. */
+function sqliteStamp(file) {
+  const db = statSync(file, { bigint: true, throwIfNoEntry: false })
+  if (!db) return null
+  const wal = statSync(`${file}-wal`, { bigint: true, throwIfNoEntry: false })
+  const base = `${db.dev}:${db.ino}:${db.size}:${db.mtimeNs}`
+  return wal && wal.size > 0n ? `${base}|${wal.dev}:${wal.ino}:${wal.size}:${wal.mtimeNs}` : base
+}
+
 /**
  * The host `startConnect` takes: `find`, `send`, `start`, `turnEnded` and `projects` over this computer's sessions,
  * T3 and the start runners. `feed.json` in `dir` holds the resolver, the session reuse and the start runner, read on every wake.
@@ -345,6 +355,16 @@ export function createHost({ dir, where, env, t3Dir, sessions, sender, logger })
   const start = startHandler({ dir, where, env, logger })
   const wake = (event, session, context, options = {}) =>
     deliver({ ...event, session }, { session, resolver: readJson(config)?.resolver, onTurn: context.onTurn, where, env, t3Dir, sessions, sender, ...options })
+  let t3PathCache
+  let projectsCache
+  const hasT3Binary = () => {
+    const path = env?.PATH ?? ""
+    const now = Date.now()
+    if (t3PathCache && t3PathCache.path === path && now < t3PathCache.expiresAt) return t3PathCache.found
+    const found = hasRunner("t3", env)
+    t3PathCache = { path, found, expiresAt: now + T3_PATH_TTL_MS }
+    return found
+  }
   return {
     // A session this computer can't check right now may still be here, so `send` tries it and reports what happened.
     find: session => resolveSession(session, { env, t3Dir, sessions }).then(Boolean, () => true),
@@ -362,10 +382,21 @@ export function createHost({ dir, where, env, t3Dir, sessions, sender, logger })
     turnEnded: turn => turnEnded(turn, { env, t3Dir }),
     // Without T3 a start needs a folder, and a path never leaves this computer.
     projects() {
-      if (!installedRunners(env).t3) return []
+      if (!hasT3Binary()) return []
+      const t3 = t3Home(env, where.home)
+      const file = t3Database(t3)
+      const stamp = sqliteStamp(file)
+      if (!stamp) {
+        projectsCache = undefined
+        return []
+      }
+      if (projectsCache && projectsCache.file === file && projectsCache.stamp === stamp) return projectsCache.names.slice()
       try {
-        return t3ProjectNames(t3Home(env, where.home))
+        const names = t3ProjectNames(t3)
+        projectsCache = { file, stamp, names }
+        return names.slice()
       } catch {
+        projectsCache = undefined
         return []
       }
     },
