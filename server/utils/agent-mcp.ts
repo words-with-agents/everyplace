@@ -209,10 +209,10 @@ export function agentMcp(db: Db, caller: McpToolCaller, productAdmins = "", buil
             // No profile holds a built-in skill, so an account with no profile enabled still finds it.
             if (!id && !workspaces.length && builtIn.length) return builtIn
             const profile = readWorkspace(id)
-            const saved = await library.list(profile, "content", query)
+            if (!query?.trim()) return library.list(profile, "content")
+            const { items: saved, names } = await library.searchContent(profile, query)
             if (!builtIn.length) return saved
-            const own = new Set((await library.list(profile, "content")).map(item => item.name))
-            return [...saved, ...builtIn.filter(({ name }) => !own.has(name))]
+            return [...saved, ...builtIn.filter(({ name }) => !names.has(name))]
           },
         }),
         tool("get_skill", "Read a skill or instruction", {

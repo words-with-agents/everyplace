@@ -889,7 +889,9 @@ async function preferenceSelection(db: Db, workspaceId: string, profile: string,
 /** Creates an item without `id`, or updates one when `version` matches the stored one; else 409 with the stored item. */
 export async function saveItem(db: Db, userId: string, workspaceId: string, input: ItemInput, writer?: SkillWriter, owned = false, by?: Actor): Promise<Item> {
   const actor = by ?? (writer ? agentActor(writer.client, writer.agent) : OWNER)
-  const needWorkspace = !owned || input.profile !== undefined || input.kind !== "skill"
+  const checkCreatePreference = !input.id && Boolean(input.machineId) && input.name === readPreferenceName
+  const checkPreference = Boolean(input.id) && input.kind === "instruction" && input.name === readPreferenceName
+  const needWorkspace = !owned || input.profile !== undefined || checkCreatePreference || checkPreference
   const workspace = needWorkspace ? await ownWorkspace(db, userId, workspaceId) : null
   if (input.profile !== undefined && input.profile !== workspace!.importProfile) {
     throw new HTTPError({ status: 409, message: "This import targets a different profile." })
@@ -908,7 +910,7 @@ export async function saveItem(db: Db, userId: string, workspaceId: string, inpu
           .where(and(eq(everyplaceMachines.workspaceId, workspaceId), eq(everyplaceMachines.id, input.machineId)))
         if (!machine) throw new HTTPError({ status: 404, message: "No computer with that id in this profile." })
       }
-      const readPreference = needWorkspace && input.machineId && input.name === readPreferenceName
+      const readPreference = checkCreatePreference
         ? await preferenceSelection(db, workspaceId, workspace!.importProfile, input)
         : undefined
       const [created] = await withHistory(db, () => db.insert(everyplaceItems).values({ ...row, authorship: authorship(row.id), optIn: !!input.machineId, readPreference }).returning(),
@@ -917,7 +919,6 @@ export async function saveItem(db: Db, userId: string, workspaceId: string, inpu
       saved = toItem(created!)
     } else {
       if (input.version === undefined) throw new HTTPError({ status: 400, message: "Pass the version you edited." })
-      const checkPreference = needWorkspace && input.kind === "instruction" && input.name === readPreferenceName
       const readPreference = checkPreference ? await preferenceSelection(db, workspaceId, workspace!.importProfile, input) : undefined
       const [row] = await withHistory(db, () => db
         .update(everyplaceItems)

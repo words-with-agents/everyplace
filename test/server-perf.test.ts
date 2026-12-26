@@ -8,12 +8,14 @@ import * as v from "valibot"
 import { doctorReport } from "../shared/doctor.ts"
 import { readPreference, readPreferenceName } from "../shared/read-preference.ts"
 import { apikey, user } from "../server/databases/default/auth.ts"
+import { publicSkills } from "../server/databases/default/everyplace.ts"
 import {
   batchQueries, bindDevice, createWorkspace, deviceSyncFromToken,
   getDoctorWorkspace, getItem, getWorkspace, getWorkspaceSummary, getWorkspaceWithInventory, listConnections,
   machineFromToken, removeMachine, requestDoctor, restrictToSkills, saveItem, setPrimary, setSkillTarget, setTargetDefault, teleproxyPrimary, teleproxyServer, updateMachine, type Db,
 } from "../server/utils/everyplace.ts"
 import { claudeFallback } from "../server/utils/claude-fallback.ts"
+import { proxyEndpoint } from "../server/utils/teleproxy-endpoint.ts"
 import { saveActions, saveActionsFromToken, workspaceActions } from "../server/utils/actions.ts"
 import { cuaMachinesFromToken, issueBundleTicketFromToken, reportTailscaleFromToken, validateForDevice, verifyBundlePeerFromToken } from "../server/utils/device-inline.ts"
 import { saveJobs, saveJobsFromToken, workspaceJobs } from "../server/utils/jobs.ts"
@@ -26,8 +28,8 @@ import { manageReader, teleproxySummaryResponse } from "../server/utils/teleprox
 import { HistoryQuery, workspaceHistoryPage } from "../server/utils/history.ts"
 import { claimDeliveries, claimDeliveriesFromToken, createWebhook, listWebhooks, reportDeliveryFromToken, waitingDeliveries } from "../server/utils/webhooks.ts"
 import { createTask, listTasks } from "../server/utils/tasks.ts"
-import { setAgentAccess } from "../server/utils/agent-library.ts"
-import { agentMcp } from "../server/utils/agent-mcp.ts"
+import { agentLibrary, setAgentAccess } from "../server/utils/agent-library.ts"
+import { agentMcp, type BuiltInSkill } from "../server/utils/agent-mcp.ts"
 import { operationUser } from "../server/utils/operation-user.ts"
 import { acceptConsoleLink, requestConsoleLink } from "../server/utils/console-link.ts"
 import { createOrganization, organizationDirectory, organizationRequest, workspaceIndex } from "../server/utils/organizations.ts"
@@ -433,7 +435,10 @@ test("D1 batchQueries consolidation, folded workspace/teleproxy reads, org insta
 })
 
 test("ETag / If-None-Match 304 Not Modified with zero staleness on skill catalog, skill releases, and Teleproxy summary", async () => {
-  const { db, queries, reset } = trackedDb()
+  const logged: { sql: string; params: unknown[] }[] = []
+  const db = testDb({ logQuery(sql, params) { logged.push({ sql, params }) } })
+  const sqlite = sqliteClient(db)
+  const reset = () => { logged.length = 0 }
   await db.insert(user).values({ id: "owner", name: "Owner", email: "owner@example.org", emailVerified: true })
   const ws = await createWorkspace(db, "owner", "Work")
   const library = await skillLibrary(db, "owner", ws.id, { email: "owner@example.org", emailVerified: true })
@@ -463,9 +468,11 @@ test("ETag / If-None-Match 304 Not Modified with zero staleness on skill catalog
   assert.equal(arch304.status, 304)
   assert.equal(arch304.headers.get("etag"), archEtag1)
   assert.equal(arch304.headers.get("cache-control"), "public, no-cache")
-  // Verify archive BLOB was NOT selected on 304 hit!
-  assert.equal(queries.length, 1)
-  assert.equal(queries[0]!.includes('"archive"'), false)
+  // Verify 1 query and 0 archive/release bytes transferred on 304 hit!
+  assert.equal(logged.length, 1)
+  const hitRow = sqlite.prepare(logged[0]!.sql).get(...logged[0]!.params.map(p => typeof p === "string" || typeof p === "number" ? p : null))
+  assert.equal(hitRow?.archive, null)
+  assert.equal(hitRow?.body, null)
 
   const file1 = (await catalogReq("skills/notes/a.md"))!
   assert.equal(file1.status, 200)
@@ -473,14 +480,16 @@ test("ETag / If-None-Match 304 Not Modified with zero staleness on skill catalog
   assert.equal((await catalogReq("skills/notes/a.md", fileEtag1))!.status, 304)
   assert.equal((await catalogReq("skills/notes/missing.md", fileEtag1))!.status, 404)
 
-  // Publish v2 -> zero staleness: old ETags immediately get 200 with new content & ETag
+  // Publish v2 -> zero staleness: old ETags immediately get 200 with new content & ETag in 1 query
   await library.run({ action: "publish", itemId, version: 1, ...folder, body: "---\nname: notes\ndescription: Second\n---\nV2", files: {} })
   await library.run({ action: "visibility", itemId, version: 2, public: true })
   const idx2 = (await catalogReq("agent-skills/index.json", idxEtag1))!
   assert.equal(idx2.status, 200)
   assert.notEqual(idx2.headers.get("etag"), idxEtag1)
+  reset()
   const arch2 = (await catalogReq("agent-skills/notes.tar.gz", archEtag1))!
   assert.equal(arch2.status, 200)
+  assert.equal(logged.length, 1)
   assert.notEqual(arch2.headers.get("etag"), archEtag1)
   assert.equal((await catalogReq("skills/notes/a.md", fileEtag1))!.status, 404)
 
@@ -1548,4 +1557,376 @@ test("device endpoints authenticate inline via machineWhere in 1 D1 trip with ze
   reset()
   assert.equal(await validateForDevice(d1, auth1, () => "ok", { fullAccess: true }), "ok")
   assert.equal(rpcs(), 0)
+})
+
+test("serveCatalog uses 1 D1 query on conditional miss and transfers 0 archive/release bytes on 304 across edge cases", async () => {
+  const logged: { sql: string; params: unknown[] }[] = []
+  const db = testDb({ logQuery(sql, params) { logged.push({ sql, params }) } })
+  const sqlite = sqliteClient(db)
+  const runLogged = () => {
+    const entry = logged[0]!
+    const params = entry.params.map(p => typeof p === "string" || typeof p === "number" ? p : null)
+    return sqlite.prepare(entry.sql).get(...params)
+  }
+
+  await db.insert(user).values({ id: "owner", name: "Owner", email: "owner@example.org", emailVerified: true })
+  const ws = await createWorkspace(db, "owner", "Catalog")
+  const library = await skillLibrary(db, "owner", ws.id, { email: "owner@example.org", emailVerified: true })
+
+  // Large multi-file skill (~200 KB incompressible archive payload) + single-file skill + legacy row
+  let seed = 0x12345678
+  const bigChunk = Array.from({ length: 260_000 }, () => {
+    seed ^= seed << 13
+    seed ^= seed >>> 17
+    seed ^= seed << 5
+    return String.fromCharCode(33 + ((seed >>> 0) % 90))
+  }).join("")
+  const multi = await library.run({
+    action: "publish",
+    name: "big-skill",
+    body: "---\nname: big-skill\ndescription: Large skill\n---\nBody",
+    files: { "nested/a.md": "Nested file", "data.txt": bigChunk },
+  })
+  await library.run({ action: "visibility", itemId: multi.itemId, version: 1, public: true })
+
+  const single = await library.run({
+    action: "publish",
+    name: "single-skill",
+    body: "---\nname: single-skill\ndescription: Single file\n---\nOnly SKILL.md",
+    files: {},
+  })
+  await library.run({ action: "visibility", itemId: single.itemId, version: 1, public: true })
+
+  const legacy = await library.run({
+    action: "publish",
+    name: "legacy-skill",
+    body: "---\nname: legacy-skill\ndescription: Legacy\n---\nLegacy body",
+    files: { "ref.md": "Ref" },
+  })
+  await db.insert(publicSkills).values({ itemId: legacy.itemId, name: "legacy-skill", version: 1 })
+
+  const catalogReq = (path: string, ifNoneMatch?: string, method = "GET") =>
+    serveCatalog(db, new Request("https://example.test/.well-known/" + path, {
+      method,
+      headers: ifNoneMatch !== undefined ? { "if-none-match": ifNoneMatch } : undefined,
+    }))
+
+  // Warm baseline ETags
+  const bigArch = (await catalogReq("agent-skills/big-skill.tar.gz"))!
+  assert.equal(bigArch.status, 200)
+  const bigEtag = bigArch.headers.get("etag")!
+  const bigArchBytes = (await bigArch.arrayBuffer()).byteLength
+  assert.ok(bigArchBytes > 200_000, `expected >200 KB archive, got ${bigArchBytes} bytes`)
+
+  const singleArch = (await catalogReq("agent-skills/single-skill.tar.gz"))!
+  assert.equal(singleArch.status, 200)
+  const singleEtag = singleArch.headers.get("etag")!
+
+  const legacyArch = (await catalogReq("agent-skills/legacy-skill.tar.gz"))!
+  assert.equal(legacyArch.status, 200)
+  const legacyEtag = legacyArch.headers.get("etag")!
+
+  // 1. 304 hits (exact, weak W/, comma-separated list, wildcard *, HEAD): 1 query, 0 archive/release bytes!
+  for (const [label, header, method] of [
+    ["exact", bigEtag, "GET"],
+    ["weak", `W/${bigEtag}`, "GET"],
+    ["comma list", `"sha256:stale", W/${bigEtag}, "other"`, "GET"],
+    ["wildcard *", "*", "GET"],
+    ["HEAD exact", bigEtag, "HEAD"],
+  ] as const) {
+    logged.length = 0
+    const res = (await catalogReq("agent-skills/big-skill.tar.gz", header, method))!
+    assert.equal(res.status, 304, `${label} archive should 304`)
+    assert.equal(res.headers.get("etag"), bigEtag)
+    assert.equal(logged.length, 1, `${label} archive 304 should take 1 query`)
+    const row = runLogged()
+    assert.equal(row?.archive, null, `${label} archive 304 must return NULL archive (0 bytes)`)
+    assert.equal(row?.body, null, `${label} archive 304 must not join release`)
+  }
+
+  // 2. Conditional GET misses (stale, weak stale, multi-tag miss, unquoted): 1 query (down from 2!)
+  for (const [label, header] of [
+    ["stale", '"sha256:0000"'],
+    ["weak stale", 'W/"sha256:0000"'],
+    ["multi miss", '"sha256:1111", W/"sha256:2222"'],
+    ["unquoted", "sha256:0000"],
+  ] as const) {
+    logged.length = 0
+    const res = (await catalogReq("agent-skills/big-skill.tar.gz", header))!
+    assert.equal(res.status, 200, `${label} archive miss should return 200`)
+    assert.equal(res.headers.get("etag"), bigEtag)
+    assert.equal((await res.arrayBuffer()).byteLength, bigArchBytes)
+    assert.equal(logged.length, 1, `${label} archive miss should take 1 query`)
+  }
+
+  // 3. Single-file skill archive: 304 hit (1 query, 0 release bytes) & conditional miss (1 query)
+  logged.length = 0
+  assert.equal((await catalogReq("agent-skills/single-skill.tar.gz", singleEtag))!.status, 304)
+  assert.equal(logged.length, 1)
+  assert.equal(runLogged()?.body, null)
+
+  logged.length = 0
+  const singleMiss = (await catalogReq("agent-skills/single-skill.tar.gz", '"sha256:stale"'))!
+  assert.equal(singleMiss.status, 200)
+  assert.equal(singleMiss.headers.get("etag"), singleEtag)
+  assert.equal(logged.length, 1)
+
+  // 4. File routes (SKILL.md & nested/a.md): 304 hit (0 release bytes), conditional miss (1 query), 404 (0 release bytes)
+  for (const path of ["agent-skills/big-skill/SKILL.md", "skills/big-skill/nested/a.md"]) {
+    logged.length = 0
+    const hit = (await catalogReq(path, `"stale", W/${bigEtag}`))!
+    assert.equal(hit.status, 304)
+    assert.equal(logged.length, 1)
+    assert.equal(runLogged()?.body, null)
+
+    logged.length = 0
+    const miss = (await catalogReq(path, '"sha256:stale"'))!
+    assert.equal(miss.status, 200)
+    assert.equal(miss.headers.get("etag"), bigEtag)
+    assert.equal(logged.length, 1)
+  }
+  assert.equal(await (await catalogReq("skills/big-skill/nested/a.md", '"sha256:stale"'))!.text(), "Nested file")
+
+  // Wildcard * and matching ETag on missing file or missing skill STILL return 404 in 1 query with 0 release bytes
+  for (const [path, header] of [
+    ["skills/big-skill/missing.md", "*"],
+    ["skills/big-skill/missing.md", bigEtag],
+    ["agent-skills/missing-skill.tar.gz", "*"],
+    ["skills/missing-skill/SKILL.md", "*"],
+  ] as const) {
+    logged.length = 0
+    const res = (await catalogReq(path, header))!
+    assert.equal(res.status, 404, `${path} with ${header} must 404`)
+    assert.equal(logged.length, 1)
+    const row = runLogged()
+    assert.equal(row?.body ?? null, null)
+  }
+
+  // 5. Legacy row (discovery: null): conditional hit (304) and miss (200) both take 1 query
+  logged.length = 0
+  assert.equal((await catalogReq("agent-skills/legacy-skill.tar.gz", legacyEtag))!.status, 304)
+  assert.equal(logged.length, 1)
+  logged.length = 0
+  const legacyMiss = (await catalogReq("agent-skills/legacy-skill.tar.gz", '"sha256:stale"'))!
+  assert.equal(legacyMiss.status, 200)
+  assert.equal(legacyMiss.headers.get("etag"), legacyEtag)
+  assert.equal(logged.length, 1)
+  logged.length = 0
+  assert.equal((await catalogReq("skills/legacy-skill/ref.md", '"sha256:stale"'))!.status, 200)
+  assert.equal(logged.length, 1)
+  logged.length = 0
+  assert.equal((await catalogReq("skills/legacy-skill/missing.md", "*"))!.status, 404)
+  assert.equal(logged.length, 1)
+})
+
+test("search_skills built-in match uses 1 workspace item query and MCP text/setting edits drop redundant D1 trips", async () => {
+  const logged: { sql: string; params: unknown[] }[] = []
+  const db = testDb({ logQuery(sql, params) { logged.push({ sql, params }) } })
+  const { d1Like, batchSizes } = trackedBatches(db)
+  const reset = () => { logged.length = 0; batchSizes.length = 0 }
+  const rpcs = () => logged.length - batchSizes.reduce((sum, size) => sum + size, 0) + batchSizes.length
+
+  const ws = await createWorkspace(d1Like, "owner", "Personal")
+  const readOnlyWs = await createWorkspace(d1Like, "owner", "ReadOnly")
+  const strangerWs = await createWorkspace(d1Like, "other", "Other")
+  await setAgentAccess(d1Like, "owner", ws.id, "publish")
+  await setAgentAccess(d1Like, "owner", readOnlyWs.id, "read")
+  const primary = await pairComputer(d1Like, "owner", ws.id, "Laptop")
+
+  const note = await saveItem(d1Like, "owner", ws.id, { kind: "instruction", name: "fleet.md", body: "Initial rule." })
+  const settings = await saveItem(d1Like, "owner", ws.id, {
+    kind: "script",
+    name: "agent-settings.json",
+    body: JSON.stringify({ laptop: { codex: { model_auto_compact_token_limit: 200000 } } }, null, 2) + "\n",
+    source: "manual",
+  })
+  const conn = await saveItem(d1Like, "owner", ws.id, { kind: "connection", name: "Docs", body: "https://docs.example.org/mcp" })
+  await saveInventory(d1Like, "owner", ws.id, {
+    profile: "Personal", version: 0,
+    apps: [{ slug: "docs", name: "Docs", connection: { itemId: conn.id, readVersion: conn.version } }],
+  })
+  const prefBody = readPreference([{ status: "direct", name: "Docs" }], "Personal", primary.machineId)!
+  const pref = await saveItem(d1Like, "owner", ws.id, {
+    kind: "instruction", name: readPreferenceName, body: prefBody, profile: "Personal", machineId: primary.machineId,
+  })
+
+  const builtIn: BuiltInSkill = {
+    id: "it_designsheet",
+    name: "design-sheet",
+    body: "---\nname: design-sheet\ndescription: Draw a design system as one page\n---\nInstructions",
+    files: {},
+  }
+  const handler = defineHandler(agentMcp(d1Like, {
+    user: { id: "owner", email: "owner@example.org", emailVerified: true },
+    scopes: [], clientId: "test", clientName: "test",
+  }, "", [builtIn]))
+  const callTool = async (name: string, args: Record<string, unknown>) => {
+    const res = await handler.fetch(new Request("https://example.test/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json", "mcp-protocol-version": "2025-11-25" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+    }))
+    assert.equal(res.status, 200)
+    const json: unknown = await res.json()
+    assert.ok(json && typeof json === "object" && "result" in json)
+    const result = json.result
+    assert.ok(result && typeof result === "object" && "content" in result && Array.isArray(result.content))
+    const text = String(result.content[0]?.text ?? "")
+    const isError = "isError" in result && result.isError === true
+    return { isError, text }
+  }
+
+  // 1. search_skills matching built-in: 1 workspace item query (down from 2!)
+  reset()
+  const searchRes = await callTool("search_skills", { id: ws.id, query: "design" })
+  assert.equal(searchRes.isError, false)
+  const found: unknown = JSON.parse(searchRes.text)
+  assert.ok(Array.isArray(found) && found.length === 1 && found[0]?.name === "design-sheet" && found[0]?.builtIn === true)
+  const itemQueries = logged.filter(q => q.sql.includes('from "items"'))
+  assert.equal(itemQueries.length, 1)
+
+  // Shadowing built-in when workspace owns same name with non-matching description: STILL 1 item query & empty result
+  const ownDesign = await saveItem(d1Like, "owner", ws.id, {
+    kind: "skill", name: "design-sheet", body: "---\nname: design-sheet\ndescription: Custom tokens\n---\nUse them",
+  })
+  reset()
+  const shadowed = await callTool("search_skills", { id: ws.id, query: "one page" })
+  assert.equal(shadowed.isError, false)
+  assert.deepEqual(JSON.parse(shadowed.text), [])
+  assert.equal(logged.filter(q => q.sql.includes('from "items"')).length, 1)
+  assert.ok(ownDesign.id)
+
+  // 2. get_agent_settings keeps exact shape (no source field leaked)
+  const readSettings = await callTool("get_agent_settings", { id: ws.id })
+  assert.equal(readSettings.isError, false)
+  const settingsObj: unknown = JSON.parse(readSettings.text)
+  assert.ok(settingsObj && typeof settingsObj === "object")
+  assert.deepEqual(Object.keys(settingsObj).sort(), ["body", "id", "name", "version"])
+
+  // 3. set_agent_setting: 1 items SELECT, 0 ownWorkspace queries (4 RPCs total, down from 6)
+  reset()
+  const setRes = await callTool("set_agent_setting", {
+    id: ws.id, profile: "laptop", agent: "codex", key: "model_auto_compact_token_limit", value: 120000,
+  })
+  assert.equal(setRes.isError, false)
+  assert.equal(JSON.parse(setRes.text).version, 2)
+  assert.equal(logged.filter(q => q.sql.startsWith("select ") && q.sql.includes('from "items"')).length, 1)
+  assert.equal(logged.filter(q => q.sql.includes('from "workspaces"')).length, 1) // only MCP initial workspaces()
+  assert.equal(rpcs(), 4)
+  // Source is preserved on the saved settings script
+  assert.equal((await getItem(d1Like, "owner", ws.id, settings.id))?.source, "manual")
+
+  // 4. set_history_retention: 1 items SELECT, 0 ownWorkspace queries (4 RPCs total, down from 6)
+  reset()
+  const retRes = await callTool("set_history_retention", { id: ws.id, days: 365, confirm: true })
+  assert.equal(retRes.isError, false)
+  assert.equal(JSON.parse(retRes.text).version, 3)
+  assert.equal(logged.filter(q => q.sql.startsWith("select ") && q.sql.includes('from "items"')).length, 1)
+  assert.equal(logged.filter(q => q.sql.includes('from "workspaces"')).length, 1)
+  assert.equal(rpcs(), 4)
+
+  // 5. update_instruction: 1 items SELECT, 0 ownWorkspace queries (4 RPCs total, down from 5)
+  reset()
+  const instRes = await callTool("update_instruction", { id: ws.id, itemId: note.id, version: 1, body: "Updated rule." })
+  assert.equal(instRes.isError, false)
+  assert.equal(JSON.parse(instRes.text).version, 2)
+  assert.equal(logged.filter(q => q.sql.startsWith("select ") && q.sql.includes('from "items"')).length, 1)
+  assert.equal(logged.filter(q => q.sql.includes('from "workspaces"')).length, 1)
+  assert.equal(rpcs(), 4)
+
+  // 6. Bad conditions preserved: read-only 403, stranger/missing 404, managed readPreference 409
+  const roEdit = await callTool("update_instruction", { id: readOnlyWs.id, itemId: note.id, version: 2, body: "Nope" })
+  assert.equal(roEdit.isError, true)
+  assert.match(roEdit.text, /Read and publish/)
+  const strangerEdit = await callTool("set_agent_setting", {
+    id: strangerWs.id, profile: "laptop", agent: "codex", key: "model_auto_compact_token_limit", value: 120000,
+  })
+  assert.equal(strangerEdit.isError, true)
+  assert.match(strangerEdit.text, /No profile/)
+  const prefEdit = await callTool("update_instruction", { id: ws.id, itemId: pref.id, version: pref.version, body: "Tampered" })
+  assert.equal(prefEdit.isError, true)
+  assert.match(prefEdit.text, /Refresh the verified reads/)
+
+  // Direct agentLibrary without preloaded workspaces also avoids redundant ownWorkspace + item re-select
+  const directLib = agentLibrary(d1Like, "owner")
+  reset()
+  const directSaved = await directLib.setSetting(ws.id, { profile: "laptop", agent: "codex", key: "model_auto_compact_token_limit", value: 150000 })
+  assert.equal(directSaved.version, 4)
+  assert.equal(logged.filter(q => q.sql.includes('from "workspaces"')).length, 1)
+  assert.equal(logged.filter(q => q.sql.startsWith("select ") && q.sql.includes('from "items"')).length, 1)
+})
+
+test("claudeFallback and proxyEndpoint reads take 1 D1 query with PK seeks and exact 404/403/409/default semantics", async () => {
+  const logged: { sql: string; params: unknown[] }[] = []
+  const db = testDb({ logQuery(sql, params) { logged.push({ sql, params }) } })
+  const sqlite = sqliteClient(db)
+  const explain = (query: string, params: unknown[]) => {
+    const bound = params.map(p => typeof p === "string" || typeof p === "number" ? p : null)
+    return sqlite.prepare(`EXPLAIN QUERY PLAN ${query}`).all(...bound).map(row => String(row.detail ?? "")).join(" | ")
+  }
+
+  const ws = await createWorkspace(db, "owner", "Personal")
+  const primary = await pairComputer(db, "owner", ws.id, "Server")
+
+  // 1. Empty fleet / no primary: 1 query each, exact defaults
+  logged.length = 0
+  assert.deepEqual(await claudeFallback(db, "owner", ws.id, "owner"), {
+    machineId: null, revision: 0, rule: null, allowDeviceEdits: false,
+  })
+  assert.equal(logged.length, 1)
+  assert.doesNotMatch(explain(logged[0]!.sql, logged[0]!.params), /\bSCAN /)
+
+  logged.length = 0
+  assert.deepEqual(await proxyEndpoint(db, "owner", ws.id, "owner"), { machineId: null, endpoint: null })
+  assert.equal(logged.length, 1)
+  assert.doesNotMatch(explain(logged[0]!.sql, logged[0]!.params), /\bSCAN /)
+
+  // 2. Primary configured with values: 1 query each
+  await setPrimary(db, "owner", ws.id, primary.machineId, null)
+  const rule = { appliesTo: "sdk" as const, remainingPercent: 10 }
+  await claudeFallback(db, "owner", ws.id, "owner", { machineId: primary.machineId, revision: 0, rule, allowDeviceEdits: true })
+  await proxyEndpoint(db, "owner", ws.id, "owner", { machineId: primary.machineId, endpoint: { hostname: "models.example.org", address: "203.0.113.4" } })
+
+  logged.length = 0
+  assert.deepEqual(await claudeFallback(db, "owner", ws.id, "owner"), {
+    machineId: primary.machineId, revision: 1, rule, allowDeviceEdits: true,
+  })
+  assert.equal(logged.length, 1)
+
+  logged.length = 0
+  const ep = await proxyEndpoint(db, "owner", ws.id, "owner")
+  assert.equal(ep.machineId, primary.machineId)
+  assert.equal(ep.endpoint?.gateway, "https://models.example.org")
+  assert.equal(logged.length, 1)
+
+  // 3. Unowned/missing workspace -> 404 (even if Teleproxy disabled!) and disabled Teleproxy -> 403, all in 1 query
+  for (const [fn, label] of [
+    [() => claudeFallback(db, "other", ws.id, "other"), "claudeFallback stranger"],
+    [() => claudeFallback(db, "other", ws.id, ""), "claudeFallback stranger+disabled"],
+    [() => claudeFallback(db, "owner", "ws_missing", "owner"), "claudeFallback missing"],
+    [() => proxyEndpoint(db, "other", ws.id, "other"), "proxyEndpoint stranger"],
+    [() => proxyEndpoint(db, "other", ws.id, ""), "proxyEndpoint stranger+disabled"],
+    [() => proxyEndpoint(db, "owner", "ws_missing", "owner"), "proxyEndpoint missing"],
+  ] as const) {
+    logged.length = 0
+    await assert.rejects(fn(), { status: 404 }, label)
+    assert.equal(logged.length, 1, `${label} should take 1 query`)
+  }
+  for (const [fn, label] of [
+    [() => claudeFallback(db, "owner", ws.id, ""), "claudeFallback disabled"],
+    [() => proxyEndpoint(db, "owner", ws.id, ""), "proxyEndpoint disabled"],
+  ] as const) {
+    logged.length = 0
+    await assert.rejects(fn(), { status: 403 }, label)
+    assert.equal(logged.length, 1, `${label} should take 1 query`)
+  }
+
+  // 4. skillsOnly primary: claudeFallback rejects with 409 in 1 query; proxyEndpoint still returns endpoint in 1 query
+  await restrictToSkills(db, primary.machineId)
+  logged.length = 0
+  await assert.rejects(claudeFallback(db, "owner", ws.id, "owner"), { status: 409 })
+  assert.equal(logged.length, 1)
+  logged.length = 0
+  assert.equal((await proxyEndpoint(db, "owner", ws.id, "owner")).machineId, primary.machineId)
+  assert.equal(logged.length, 1)
 })

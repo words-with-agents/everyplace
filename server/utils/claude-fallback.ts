@@ -23,9 +23,29 @@ export async function deviceClaudeFallback(db: Db, auth: string | null, users: s
 }
 
 export async function claudeFallback(db: Db, userId: string, workspaceId: string, users: string, edit?: v.InferOutput<typeof ClaudeFallbackBody>, by: Actor = OWNER) {
+  if (!edit) {
+    const [row] = await db.select({
+      primaryMachineId: spaces.primaryMachineId,
+      machineId: machines.id,
+      revision: machines.claudeFallbackRevision,
+      rule: machines.claudeFallback,
+      allowDeviceEdits: machines.claudeFallbackDeviceEdits,
+    }).from(spaces)
+      .leftJoin(machines, and(
+        eq(machines.id, spaces.primaryMachineId),
+        eq(machines.workspaceId, spaces.id),
+        eq(machines.skillsOnly, false),
+      ))
+      .where(and(eq(spaces.id, workspaceId), eq(spaces.userId, userId)))
+    if (!row) throw new HTTPError({ status: 404, message: "No profile with that id." })
+    if (!canUseTeleproxy(userId, users)) throw new HTTPError({ status: 403, message: "Teleproxy is disabled." })
+    if (!row.primaryMachineId) return { machineId: null, revision: 0, rule: null, allowDeviceEdits: false }
+    if (!row.machineId) throw new HTTPError({ status: 409, message: "Check that the primary has a full pairing and reload the rule." })
+    return { machineId: row.machineId, revision: row.revision ?? 0, rule: row.rule, allowDeviceEdits: row.allowDeviceEdits ?? false }
+  }
   const { primaryMachineId } = await ownWorkspace(db, userId, workspaceId)
   if (!canUseTeleproxy(userId, users)) throw new HTTPError({ status: 403, message: "Teleproxy is disabled." })
-  const machineId = edit?.machineId ?? primaryMachineId
+  const machineId = edit.machineId ?? primaryMachineId
   if (!machineId) return { machineId: null, revision: 0, rule: null, allowDeviceEdits: false }
   return primaryRule(db, workspaceId, machineId, edit, false, by)
 }
