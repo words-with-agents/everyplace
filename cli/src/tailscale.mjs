@@ -69,7 +69,7 @@ export async function pairPeer({ input, output, log, post, skillsOnly, server, s
 
   // This computer starts the request and shows the approval page; the other one claims its own token with the device code.
   const { startDevicePair } = await import("./device-pair.mjs")
-  const { deviceCode, expiresIn } = await startDevicePair({ server, post, log, computer: peer.label })
+  const { deviceCode, expiresIn } = await startDevicePair({ server, skillsOnly, post, log, computer: peer.label })
   const cli = npxCli(server)
   const tried = await sshRun(places(), peer.ip, `${cli} pair --device-code-stdin --server ${server}${skillsOnly ? " --skills-only" : ""}`, (expiresIn + 60) * 1000, {
     once: { input: deviceCode + "\n", connectTimeoutMs: 10_000 },

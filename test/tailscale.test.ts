@@ -57,8 +57,10 @@ function fixture(t: TestContext) {
   `)
   // This computer asks Everyplace for the device request; the approval page must be on the same site.
   writeFileSync(join(cwd, "local.mjs"), `
-    globalThis.fetch = async (url) => {
+    import { writeFileSync } from "node:fs"
+    globalThis.fetch = async (url, init) => {
       if (url.pathname !== "/api/auth/device/code") throw new Error("unexpected request")
+      writeFileSync("request", init.body)
       return Response.json({ device_code: "device-secret-1", user_code: "ABCD2345", verification_uri_complete: "https://everyplace.dev/device?user_code=ABCD2345", expires_in: 600, interval: 3 })
     }
     await import(${JSON.stringify(cli.href)})
@@ -88,6 +90,12 @@ test("lists online Tailscale peers, shows the approval page and pairs only the s
   assert.equal(readFileSync(join(cwd, "remote/workspace/instructions/notes.md"), "utf8"), "hello")
   assert.ok(!existsSync(join(cwd, "local")))
   assert.match(run("2\n").stderr, /already paired/)
+})
+
+test("a skills-only pairing over Tailscale tells the approval page", (t) => {
+  const { cwd, run } = fixture(t)
+  run("2\n", {}, ["--skills-only"])
+  assert.deepEqual(JSON.parse(readFileSync(join(cwd, "request"), "utf8")), { client_id: "everyplace-cli", scope: "skills-only" })
 })
 
 test("cancel, unknown selection and a reassigned IP never reach SSH", (t) => {
