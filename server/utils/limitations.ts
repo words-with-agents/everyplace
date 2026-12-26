@@ -1,20 +1,87 @@
 import type { McpFeedbackReport } from "@vite-hub/mcp"
-import { and, between, eq, exists, sql } from "drizzle-orm"
+import { and, asc, between, eq, exists, sql } from "drizzle-orm"
 import { HTTPError } from "h3"
 import type { InferOutput } from "valibot"
 import { limitationReport } from "../../cli/src/usage/limitations.mjs"
 import { workflowWindow } from "../../cli/src/usage/workflow-report.mjs"
 import type { Contribution, FleetFilters, LimitationBody, LimitationQuery, ProductQuery } from "./everyplace-schemas.ts"
-import { directLimitations as reports, everyplaceMachines, everyplaceWorkspaces as spaces, everyplaceLimitations, everyplaceWorkflows } from "../databases/default/everyplace.ts"
-import { batchQueries, machineFromToken, ownWorkspaceQuery, type Db } from "./everyplace.ts"
+import { directLimitations as reports, everyplaceMachines, everyplaceWorkspaces as spaces, everyplaceLimitations } from "../databases/default/everyplace.ts"
+import { batchQueries, etagMatches, machineFromToken, ownWorkspaceQuery, type Db } from "./everyplace.ts"
+import { sha256 } from "./tokens.ts"
 import { usageAccessQuery, usageWindow } from "./usage.ts"
-import { saveDays, workspaceDays } from "./workflows.ts"
+import { rawWorkflowDaysQuery, saveDays, workspaceDays } from "./workflows.ts"
+
+export const LIMITATIONS_CACHE_CONTROL = "private, no-cache"
 
 export function saveLimitations(db: Db, machineId: string, body: InferOutput<typeof LimitationBody>, now = Date.now()) {
   return saveDays(db, everyplaceLimitations, machineId, body, body.limitations.rows, now)
 }
 
 type Filters = InferOutput<typeof FleetFilters>
+type FleetReport = ReturnType<typeof buildFleetCounts>
+
+export type FleetLimitationsResponse =
+  | { status: 304; etag: string }
+  | { status: 200; etag: string; body: FleetReport }
+
+interface LimitationMeta {
+  count: number
+  maxUpdatedAt: number
+  sumUpdatedAt: string
+  minMachineId: string
+  maxMachineId: string
+}
+
+function fullMachinesQuery(db: Db, id: string) {
+  return db.select({ id: everyplaceMachines.id, name: everyplaceMachines.name })
+    .from(everyplaceMachines)
+    .where(and(eq(everyplaceMachines.workspaceId, id), eq(everyplaceMachines.skillsOnly, false)))
+    .orderBy(asc(everyplaceMachines.id))
+}
+
+function limitationMetaQuery(db: Db, id: string, from: string, to: string) {
+  return db.select({
+    count: sql<number>`count(*)`.mapWith(Number),
+    maxUpdatedAt: sql<number>`coalesce(max(${everyplaceLimitations.updatedAt}), 0)`.mapWith(Number),
+    sumUpdatedAt: sql<string>`cast(coalesce(sum(${everyplaceLimitations.updatedAt}), 0) as text)`,
+    minMachineId: sql<string>`coalesce(min(${everyplaceLimitations.machineId}), '')`,
+    maxMachineId: sql<string>`coalesce(max(${everyplaceLimitations.machineId}), '')`,
+  }).from(everyplaceLimitations)
+    .innerJoin(everyplaceMachines, eq(everyplaceMachines.id, everyplaceLimitations.machineId))
+    .where(and(eq(everyplaceMachines.workspaceId, id), eq(everyplaceMachines.skillsOnly, false), between(everyplaceLimitations.day, from, to)))
+}
+
+function metaFromLimitationSnapshots(snapshots: readonly { machineId: string; machineName: string; day: string | null; updatedAt: number | null }[]) {
+  const machines = new Map<string, string>()
+  let count = 0
+  let maxUpdatedAt = 0
+  let sumUpdatedAt = 0n
+  let minMachineId = ""
+  let maxMachineId = ""
+  for (const s of snapshots) {
+    if (!machines.has(s.machineId)) machines.set(s.machineId, s.machineName)
+    if (s.day === null) continue
+    count++
+    const at = s.updatedAt ?? 0
+    if (at > maxUpdatedAt) maxUpdatedAt = at
+    sumUpdatedAt += BigInt(at)
+    if (!minMachineId || s.machineId < minMachineId) minMachineId = s.machineId
+    if (!maxMachineId || s.machineId > maxMachineId) maxMachineId = s.machineId
+  }
+  const sortedMachines = [...machines].map(([id, name]) => ({ id, name }))
+    .sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+  return {
+    machines: sortedMachines,
+    meta: { count, maxUpdatedAt, sumUpdatedAt: sumUpdatedAt.toString(), minMachineId, maxMachineId } satisfies LimitationMeta,
+  }
+}
+
+async function formatLimitationsEtag(machines: readonly { id: string; name: string }[], meta: LimitationMeta | undefined, scopeKey: string) {
+  const m = meta ?? { count: 0, maxUpdatedAt: 0, sumUpdatedAt: "0", minMachineId: "", maxMachineId: "" }
+  const machineKey = machines.map(row => `${row.id}\x01${row.name}`).join("\x02")
+  const digest = await sha256(`${scopeKey}\0${machineKey}\0${m.count}\0${m.maxUpdatedAt}\0${m.sumUpdatedAt}\0${m.minMachineId}\0${m.maxMachineId}`)
+  return `W/"${digest}"`
+}
 
 function buildFleetCounts(snapshots: Awaited<ReturnType<typeof workspaceDays>>, query: Filters, now: number) {
   const computers = new Map(snapshots.map(s => [s.machineId, { id: s.machineId, name: s.machineName, reporting: s.complete }]))
@@ -37,17 +104,60 @@ export async function deviceLimitations(db: Db, authorization: string | null, qu
   return fleetCounts(db, machine.workspaceId, query, now)
 }
 
-export async function fleetLimitations(db: Db, userId: string, id: string, query: Filters, surface: "console" | "oauth", now = Date.now()) {
+export async function fleetLimitationsResponse(
+  db: Db,
+  userId: string,
+  id: string,
+  query: Filters,
+  surface: "console" | "oauth",
+  ifNoneMatch?: string | null,
+  now = Date.now(),
+): Promise<FleetLimitationsResponse> {
   const { from, to } = workflowWindow(query.days, now)
+  const scopeKey = JSON.stringify({
+    id,
+    from,
+    to,
+    surface,
+    machineId: query.machineId ?? null,
+    server: query.server ?? null,
+    tool: query.tool ?? null,
+    minReports: query.minReports ?? null,
+    impact: query.impact ?? null,
+    page: query.page ?? 1,
+  })
+  if (ifNoneMatch) {
+    const [owned, machines, [meta]] = await batchQueries(db, [
+      () => usageAccessQuery(db, userId, id, surface),
+      () => fullMachinesQuery(db, id),
+      () => limitationMetaQuery(db, id, from, to),
+    ] as const)
+    if (!owned[0]) throw new HTTPError({ status: 404, message: "No profile with that id." })
+    if (query.machineId && !machines.some(m => m.id === query.machineId))
+      throw new HTTPError({ status: 400, message: "Choose a computer with full access to this profile." })
+    const etag = await formatLimitationsEtag(machines, meta, scopeKey)
+    if (etagMatches(ifNoneMatch, etag)) return { status: 304, etag }
+    const rawSnapshots = await dayQuery(db, everyplaceLimitations, id, from, to)
+    const fresh = metaFromLimitationSnapshots(rawSnapshots)
+    const body = buildFleetCounts(rawSnapshots.map(s => ({ ...s, complete: s.day !== null })), query, now)
+    return { status: 200, etag: await formatLimitationsEtag(fresh.machines, fresh.meta, scopeKey), body }
+  }
   const [owned, rawSnapshots] = await batchQueries(db, [
     () => usageAccessQuery(db, userId, id, surface),
     () => dayQuery(db, everyplaceLimitations, id, from, to),
   ] as const)
   if (!owned[0]) throw new HTTPError({ status: 404, message: "No profile with that id." })
-  return buildFleetCounts(rawSnapshots.map(s => ({ ...s, complete: s.day !== null })), query, now)
+  const body = buildFleetCounts(rawSnapshots.map(s => ({ ...s, complete: s.day !== null })), query, now)
+  const fresh = metaFromLimitationSnapshots(rawSnapshots)
+  return { status: 200, etag: await formatLimitationsEtag(fresh.machines, fresh.meta, scopeKey), body }
 }
 
-function dayQuery(db: Db, table: typeof everyplaceLimitations | typeof everyplaceWorkflows, id: string, from: string, to: string) {
+export async function fleetLimitations(db: Db, userId: string, id: string, query: Filters, surface: "console" | "oauth", now = Date.now()) {
+  const result = await fleetLimitationsResponse(db, userId, id, query, surface, null, now)
+  return (result as Extract<FleetLimitationsResponse, { status: 200 }>).body
+}
+
+function dayQuery(db: Db, table: typeof everyplaceLimitations, id: string, from: string, to: string) {
   return db.select({
     machineId: everyplaceMachines.id, machineName: everyplaceMachines.name, day: table.day, rows: table.rows, updatedAt: table.updatedAt,
   }).from(everyplaceMachines)
@@ -61,7 +171,7 @@ export async function workspaceLimitations(db: Db, userId: string, query: InferO
   const [owned, rawSnapshots, rawWorkflows, direct] = await batchQueries(db, [
     () => ownWorkspaceQuery(db, userId, id),
     () => dayQuery(db, everyplaceLimitations, id, from, to),
-    () => dayQuery(db, everyplaceWorkflows, id, from, to),
+    () => rawWorkflowDaysQuery(db, id, from, to),
     () => db.select({
       at: reports.at,
       report: includeDetails ? reports.report : sql`json_remove(${reports.report}, '$.summary', '$.details')`.mapWith(reports.report),

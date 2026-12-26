@@ -1,4 +1,5 @@
-import { and, desc, eq, gte, gt, lt, or, sql } from "drizzle-orm"
+import { and, desc, eq, gte, gt, lt, lte, or, sql } from "drizzle-orm"
+import { alias } from "drizzle-orm/sqlite-core"
 import { HTTPError } from "h3"
 import type { InferOutput } from "valibot"
 import { computerActions as actions, everyplaceMachines as machines } from "../databases/default/everyplace.ts"
@@ -49,17 +50,23 @@ export async function saveActions(db: Db, machineId: string, body: InferOutput<t
 export async function workspaceActions(db: Db, userId: string, workspaceId: string, query: InferOutput<typeof ActionLogFilters> = {}, now = Date.now()) {
   const limit = query.limit ?? DEFAULT_LIMIT
   const [at, id] = query.before ? [Number(query.before.split(".")[0]), query.before.slice(query.before.indexOf(".") + 1)] : []
+  const a2 = alias(actions, "a2")
+  const perMachine = db.select({ rowid: sql`"a2"."rowid"` }).from(a2)
+    .where(and(
+      eq(a2.machineId, machines.id),
+      gte(a2.at, now - ACTIONS_RETENTION),
+      query.kind ? eq(a2.kind, query.kind) : undefined,
+      query.after === undefined ? undefined : gt(a2.at, query.after),
+      at === undefined ? undefined : and(lte(a2.at, at), or(lt(a2.at, at), and(eq(a2.at, at), lt(a2.id, id!)))),
+    ))
+    .orderBy(desc(a2.at), desc(a2.id)).limit(limit + 1)
   const [owned, rows] = await batchQueries(db, [
     () => ownWorkspaceQuery(db, userId, workspaceId),
-    () => db.select({ action: actions }).from(actions)
-      .innerJoin(machines, eq(machines.id, actions.machineId))
+    () => db.select({ action: actions }).from(machines)
+      .innerJoin(actions, sql`${actions}."rowid" in (${perMachine})`)
       .where(and(
         eq(machines.workspaceId, workspaceId),
-        gte(actions.at, now - ACTIONS_RETENTION),
-        query.machineId ? eq(actions.machineId, query.machineId) : undefined,
-        query.kind ? eq(actions.kind, query.kind) : undefined,
-        query.after === undefined ? undefined : gt(actions.at, query.after),
-        at === undefined ? undefined : or(lt(actions.at, at), and(eq(actions.at, at), lt(actions.id, id!))),
+        query.machineId ? eq(machines.id, query.machineId) : undefined,
       ))
       .orderBy(desc(actions.at), desc(actions.id)).limit(limit + 1),
   ] as const)

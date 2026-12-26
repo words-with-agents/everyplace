@@ -1,9 +1,10 @@
-import { and, eq, exists } from "drizzle-orm"
+import { and, eq, exists, gte, inArray, isNull, or, sql, type SQL } from "drizzle-orm"
+import { defaultKeyHasher } from "@better-auth/api-key"
 import { HTTPError, getRouterParam, type H3Event } from "h3"
 import { useServerEnv } from "vite-hub/env"
 import type { OrganizationAction } from "../../shared/organizations.ts"
-import { organization, user } from "../databases/default/auth.ts"
-import { everyplaceItems, everyplaceWorkspaces, skillGrants } from "../databases/default/everyplace.ts"
+import { apikey, organization, user } from "../databases/default/auth.ts"
+import { everyplaceItems, everyplaceWorkspaces, skillGrants, skillReleases as releases } from "../databases/default/everyplace.ts"
 import { type Db, etagMatches } from "./everyplace.ts"
 import { EP_TOKEN, type MachineKeys } from "./machine-keys.ts"
 import { bearerToken } from "./tokens.ts"
@@ -11,10 +12,29 @@ import { isMember } from "./access.ts"
 import { skillRelease } from "./skill-library.ts"
 
 const unauthorized = () => new HTTPError({ status: 401, message: "Use a valid skill token for this profile or skill." })
+const missing = () => new HTTPError({ status: 404, message: "Skill or release unavailable." })
 
 type Token = { configId: string; referenceId: string; metadata: { workspaceId?: string; itemId?: string | null; itemIds?: string[] } }
 
-/** The API key of an `Authorization: Bearer ep_...` header: a CLI, skill or agent token. */
+function parseMetadata(raw: unknown): Token["metadata"] {
+  if (!raw) return {}
+  if (typeof raw === "string") {
+    try { return (JSON.parse(raw) ?? {}) as Token["metadata"] } catch { return {} }
+  }
+  return raw as Token["metadata"]
+}
+
+const usableEpKey = (hashed: string, config: SQL, now: number) => and(
+  eq(apikey.key, hashed),
+  config,
+  sql`${apikey.enabled} is not false`,
+  or(isNull(apikey.expiresAt), gte(apikey.expiresAt, new Date(now))),
+)
+
+const tokenWorkspace = sql<string | null>`json_extract(${apikey.metadata}, '$.workspaceId')`
+const tokenItem = sql<string | null>`json_extract(${apikey.metadata}, '$.itemId')`
+
+/** Fallback to Better Auth's verifyApiKey when a key carries a `remaining` quota so usage still decrements. */
 async function verifiedToken(keys: MachineKeys, authorization: string | null): Promise<Token> {
   const token = bearerToken(authorization, EP_TOKEN)
   if (!token) throw unauthorized()
@@ -41,9 +61,29 @@ async function profileOwner(db: Db, token: Token, workspaceId?: string, itemId?:
 }
 
 export async function organizationCliUser(db: Db, keys: MachineKeys, authorization: string | null, workspaceId: string | undefined, input: OrganizationAction) {
-  const token = await verifiedToken(keys, authorization)
-  if (token.configId !== "cli") throw unauthorized()
-  const person = await profileOwner(db, token, workspaceId)
+  const raw = bearerToken(authorization, EP_TOKEN)
+  if (!raw) throw unauthorized()
+  const [row] = await db.select({
+    remaining: apikey.remaining,
+    workspaceId: everyplaceWorkspaces.id,
+    userId: user.id,
+    email: user.email,
+    emailVerified: user.emailVerified,
+  }).from(apikey)
+    .leftJoin(everyplaceWorkspaces, and(eq(everyplaceWorkspaces.id, tokenWorkspace), eq(everyplaceWorkspaces.userId, apikey.referenceId)))
+    .leftJoin(user, eq(user.id, everyplaceWorkspaces.userId))
+    .where(usableEpKey(await defaultKeyHasher(raw), eq(apikey.configId, "cli"), Date.now()))
+  if (!row) throw unauthorized()
+  let person: { workspaceId: string; userId: string; email: string; emailVerified: boolean }
+  if (row.remaining !== null) {
+    const token = await verifiedToken(keys, authorization)
+    if (token.configId !== "cli") throw unauthorized()
+    person = await profileOwner(db, token, workspaceId)
+  } else {
+    if (!row.workspaceId || (workspaceId !== undefined && row.workspaceId !== workspaceId) || !row.userId || row.email === null || row.emailVerified === null)
+      throw unauthorized()
+    person = { workspaceId: row.workspaceId, userId: row.userId, email: row.email, emailVerified: row.emailVerified }
+  }
   if (["cli-token", "revoke-cli", "agent-token", "revoke-agent"].includes(input.action))
     throw new HTTPError({ status: 403, message: "Manage tokens on the website." })
   return person
@@ -69,7 +109,36 @@ async function agentSkill(db: Db, token: Token, ref: string | { slug: string; na
 
 export async function readAgentRelease(db: Db, keys: MachineKeys, authorization: string | null, ref: string | { slug: string; name: string }, version: number) {
   if (!ref || !Number.isSafeInteger(version) || version < 1) throw unauthorized()
-  return skillRelease(db, await agentSkill(db, await verifiedToken(keys, authorization), ref), version)
+  const raw = bearerToken(authorization, EP_TOKEN)
+  if (!raw) throw unauthorized()
+  const match = typeof ref === "string" ? eq(everyplaceItems.id, ref)
+    : and(eq(organization.slug, ref.slug), eq(everyplaceItems.name, ref.name))
+  const [row] = await db.select({
+    remaining: apikey.remaining,
+    metadata: apikey.metadata,
+    orgId: organization.id,
+    matchedItemId: everyplaceItems.id,
+    releaseItemId: releases.itemId,
+    version: releases.version,
+    name: releases.name,
+    body: releases.body,
+    files: releases.files,
+    digest: releases.digest,
+    createdAt: releases.createdAt,
+  }).from(apikey)
+    .leftJoin(organization, eq(organization.id, apikey.referenceId))
+    .leftJoin(everyplaceItems, and(eq(everyplaceItems.workspaceId, organization.id), eq(everyplaceItems.kind, "skill"), match))
+    .leftJoin(releases, and(eq(releases.itemId, everyplaceItems.id), eq(releases.version, version)))
+    .where(usableEpKey(await defaultKeyHasher(raw), eq(apikey.configId, "agent"), Date.now()))
+  if (!row) throw unauthorized()
+  if (row.remaining !== null) return skillRelease(db, await agentSkill(db, await verifiedToken(keys, authorization), ref), version)
+  const metadata = parseMetadata(row.metadata)
+  if (!row.orgId || !row.matchedItemId || !metadata.itemIds?.includes(row.matchedItemId)) throw unauthorized()
+  if (!row.releaseItemId) throw missing()
+  return {
+    itemId: row.releaseItemId, version: row.version!, name: row.name!, body: row.body!,
+    files: row.files!, digest: row.digest!, createdAt: row.createdAt!,
+  }
 }
 
 async function personalToken(db: Db, token: Token) {
@@ -79,7 +148,24 @@ async function personalToken(db: Db, token: Token) {
 }
 
 export async function skillToken(db: Db, keys: MachineKeys, authorization: string | null) {
-  return personalToken(db, await verifiedToken(keys, authorization))
+  const raw = bearerToken(authorization, EP_TOKEN)
+  if (!raw) throw unauthorized()
+  const [row] = await db.select({
+    remaining: apikey.remaining,
+    workspaceId: everyplaceWorkspaces.id,
+    userId: user.id,
+    email: user.email,
+    emailVerified: user.emailVerified,
+    itemId: tokenItem,
+    hasItem: sql<boolean>`case when ${tokenItem} is null or ${tokenItem} = '' then 1 else exists (select 1 from ${everyplaceItems} where ${everyplaceItems.id} = ${tokenItem} and ${everyplaceItems.workspaceId} = ${everyplaceWorkspaces.id}) end`.mapWith(Boolean),
+  }).from(apikey)
+    .leftJoin(everyplaceWorkspaces, and(eq(everyplaceWorkspaces.id, tokenWorkspace), eq(everyplaceWorkspaces.userId, apikey.referenceId)))
+    .leftJoin(user, eq(user.id, everyplaceWorkspaces.userId))
+    .where(usableEpKey(await defaultKeyHasher(raw), eq(apikey.configId, "skill"), Date.now()))
+  if (!row) throw unauthorized()
+  if (row.remaining !== null) return personalToken(db, await verifiedToken(keys, authorization))
+  if (!row.workspaceId || !row.userId || row.email === null || row.emailVerified === null || !row.hasItem) throw unauthorized()
+  return { workspaceId: row.workspaceId, userId: row.userId, email: row.email, emailVerified: row.emailVerified, itemId: row.itemId ?? null }
 }
 
 export async function authorizedSkillToken(db: Db, keys: MachineKeys, event: H3Event) {
@@ -90,27 +176,90 @@ export async function authorizedSkillToken(db: Db, keys: MachineKeys, event: H3E
 
 export async function readRelease(db: Db, token: Awaited<ReturnType<typeof skillToken>>, itemId: string, version: number) {
   if (!itemId || token.itemId !== itemId || !Number.isSafeInteger(version) || version < 1) throw unauthorized()
-  const [row] = await db.select({
-    id: everyplaceItems.id,
-    grantId: everyplaceItems.grantId,
-    originalId: skillGrants.itemId,
+  const targetId = sql<string | null>`case when ${everyplaceItems.grantId} is not null then ${skillGrants.itemId} else ${everyplaceItems.id} end`
+  const [release] = await db.select({
+    itemId: releases.itemId, version: releases.version, name: releases.name, body: releases.body,
+    files: releases.files, digest: releases.digest, createdAt: releases.createdAt,
   }).from(everyplaceItems)
     .leftJoin(skillGrants, eq(skillGrants.id, everyplaceItems.grantId))
+    .innerJoin(releases, and(eq(releases.itemId, targetId), eq(releases.version, version)))
     .where(and(eq(everyplaceItems.workspaceId, token.workspaceId), eq(everyplaceItems.kind, "skill"), eq(everyplaceItems.id, itemId)))
-  if (!row || (row.grantId && !row.originalId)) throw new HTTPError({ status: 404, message: "Skill or release unavailable." })
-  const release = await skillRelease(db, row.originalId ?? row.id, version)
+  if (!release) throw missing()
   return { ...release, itemId }
+}
+
+export async function releaseForToken(
+  db: Db,
+  keys: MachineKeys,
+  authorization: string | null,
+  itemId: string,
+  version: number,
+  allowMember: (person: { email: string; emailVerified: boolean }) => boolean = () => true,
+) {
+  if (!itemId || !Number.isSafeInteger(version) || version < 1) throw unauthorized()
+  const raw = bearerToken(authorization, EP_TOKEN)
+  if (!raw) throw unauthorized()
+  const targetId = sql<string | null>`case when ${apikey.configId} = 'agent' then ${everyplaceItems.id} when ${everyplaceItems.grantId} is not null then ${skillGrants.itemId} else ${everyplaceItems.id} end`
+  const [row] = await db.select({
+    configId: apikey.configId,
+    remaining: apikey.remaining,
+    metadata: apikey.metadata,
+    workspaceId: everyplaceWorkspaces.id,
+    userId: user.id,
+    email: user.email,
+    emailVerified: user.emailVerified,
+    orgId: organization.id,
+    matchedItemId: everyplaceItems.id,
+    itemKind: everyplaceItems.kind,
+    releaseItemId: releases.itemId,
+    version: releases.version,
+    name: releases.name,
+    body: releases.body,
+    files: releases.files,
+    digest: releases.digest,
+    createdAt: releases.createdAt,
+  }).from(apikey)
+    .leftJoin(everyplaceWorkspaces, and(eq(apikey.configId, "skill"), eq(everyplaceWorkspaces.id, tokenWorkspace), eq(everyplaceWorkspaces.userId, apikey.referenceId)))
+    .leftJoin(user, eq(user.id, everyplaceWorkspaces.userId))
+    .leftJoin(organization, and(eq(apikey.configId, "agent"), eq(organization.id, apikey.referenceId)))
+    .leftJoin(everyplaceItems, and(
+      eq(everyplaceItems.id, itemId),
+      eq(everyplaceItems.workspaceId, sql<string | null>`case when ${apikey.configId} = 'agent' then ${organization.id} else ${everyplaceWorkspaces.id} end`),
+    ))
+    .leftJoin(skillGrants, eq(skillGrants.id, everyplaceItems.grantId))
+    .leftJoin(releases, and(eq(releases.itemId, targetId), eq(releases.version, version)))
+    .where(usableEpKey(await defaultKeyHasher(raw), inArray(apikey.configId, ["skill", "agent"]), Date.now()))
+  if (!row) throw unauthorized()
+  if (row.remaining !== null) {
+    const token = await verifiedToken(keys, authorization)
+    if (token.configId === "agent") return skillRelease(db, await agentSkill(db, token, itemId), version)
+    const person = await personalToken(db, token)
+    if (!allowMember(person)) throw unauthorized()
+    return readRelease(db, person, itemId, version)
+  }
+  const metadata = parseMetadata(row.metadata)
+  if (row.configId === "agent") {
+    if (!row.orgId || !row.matchedItemId || row.itemKind !== "skill" || !metadata.itemIds?.includes(row.matchedItemId)) throw unauthorized()
+    if (!row.releaseItemId) throw missing()
+    return {
+      itemId: row.releaseItemId, version: row.version!, name: row.name!, body: row.body!,
+      files: row.files!, digest: row.digest!, createdAt: row.createdAt!,
+    }
+  }
+  if (!row.workspaceId || !row.userId || row.email === null || row.emailVerified === null || metadata.itemId !== itemId || !row.matchedItemId)
+    throw unauthorized()
+  if (!allowMember({ email: row.email, emailVerified: row.emailVerified })) throw unauthorized()
+  if (row.itemKind !== "skill" || !row.releaseItemId) throw missing()
+  return {
+    itemId, version: row.version!, name: row.name!, body: row.body!,
+    files: row.files!, digest: row.digest!, createdAt: row.createdAt!,
+  }
 }
 
 export async function requestedRelease(db: Db, keys: MachineKeys, event: H3Event) {
   const itemId = getRouterParam(event, "itemId") ?? ""
   const version = Number(getRouterParam(event, "version"))
-  if (!itemId || !Number.isSafeInteger(version) || version < 1) throw unauthorized()
-  const token = await verifiedToken(keys, event.req.headers.get("authorization"))
-  if (token.configId === "agent") return skillRelease(db, await agentSkill(db, token, itemId), version)
-  const person = await personalToken(db, token)
-  if (!isMember(person, useServerEnv(event))) throw unauthorized()
-  return readRelease(db, person, itemId, version)
+  return releaseForToken(db, keys, event.req.headers.get("authorization"), itemId, version, person => isMember(person, useServerEnv(event)))
 }
 
 export function releaseResponse<T>(event: H3Event, digest: string, body: T) {

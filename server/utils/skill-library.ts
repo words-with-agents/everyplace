@@ -111,8 +111,8 @@ function buildLibrary(db: Db, userId: string, workspaceId: string, person: { ema
       .where(eq(publicSkills.itemId, original.id)), [])
     const readRelease = enqueue(Boolean(original.digest), () => skillReleaseQuery(db, original.id, version ?? item.version), [])
     const readGrants = enqueue(access.role === "owner", () => db.select({ id: grants.id, email: grants.email, role: grants.role,
-      accepted: sql<boolean>`${items.id} is not null`.mapWith(Boolean) }).from(grants)
-      .leftJoin(items, eq(items.grantId, grants.id)).where(eq(grants.itemId, original.id)), [])
+      accepted: sql<boolean>`exists (select 1 from ${items} where ${items.grantId} = ${grants.id})`.mapWith(Boolean) }).from(grants)
+      .where(eq(grants.itemId, original.id)), [])
     const readProposals = enqueue(access.role === "owner" || access.role === "publish",
       () => db.select().from(proposals).where(eq(proposals.itemId, original.id)), [])
     const readEvents = enqueue(Boolean(visible && original.digest), () => db.select({ version: skillActivity.version, event: skillActivity.event })
@@ -210,8 +210,8 @@ function buildLibrary(db: Db, userId: string, workspaceId: string, person: { ema
         }).from(grants).innerJoin(source, eq(source.id, grants.itemId))
           .innerJoin(everyplaceWorkspaces, eq(everyplaceWorkspaces.id, source.workspaceId))
           .innerJoin(user, eq(user.id, everyplaceWorkspaces.userId))
-          .leftJoin(items, eq(items.grantId, grants.id))
-          .where(and(eq(grants.email, email), isNull(grants.memberId), isNull(items.id))),
+          .where(and(eq(grants.email, email), isNull(grants.memberId),
+            sql`not exists (select 1 from ${items} where ${items.grantId} = ${grants.id})`)),
         machinesQuery,
         tokensQuery,
       ] as const)
