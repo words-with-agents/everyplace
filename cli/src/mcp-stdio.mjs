@@ -45,6 +45,16 @@ function writeReply(output, message) {
 // `operations` is a whocalls MCP server: it answers tools/list and tools/call for the registry's tools, beside `tools`.
 export async function serveTools(input, output, name, tools, call, { prompts, instructions, operations, refuse }) {
   const ask = (method, params) => operations.handle({ jsonrpc: "2.0", id: 0, method, params }).then(reply => { delete reply.id; delete reply.jsonrpc; return reply })
+  let operationNames
+  const listOperationTools = () => ask("tools/list").then(reply => {
+    const list = reply.result.tools
+    operationNames = Promise.resolve(new Set(list.map(t => t.name)))
+    return list
+  })
+  const getOperationNames = () => (operationNames ??= ask("tools/list").then(
+    reply => new Set(reply.result.tools.map(t => t.name)),
+    err => { operationNames = undefined; throw err },
+  ))
   async function handle({ method, params }) {
     if (method === "initialize") return { result: {
       protocolVersion: versions.includes(params?.protocolVersion) ? params.protocolVersion : versions[0],
@@ -53,7 +63,7 @@ export async function serveTools(input, output, name, tools, call, { prompts, in
       instructions,
     } }
     if (method === "ping") return { result: {} }
-    if (method === "tools/list") return { result: { tools: operations ? [...(await ask(method)).result.tools, ...tools] : tools } }
+    if (method === "tools/list") return { result: { tools: operations ? [...await listOperationTools(), ...tools] : tools } }
     if (prompts && method === "prompts/list") return prompts.list()
     if (prompts && method === "prompts/get") {
       const args = params?.arguments === undefined ? {} : params.arguments
@@ -62,7 +72,7 @@ export async function serveTools(input, output, name, tools, call, { prompts, in
       return prompts.get(params.name, args)
     }
     if (method !== "tools/call") return error(-32601, "Method not found")
-    if (operations && (await ask("tools/list")).result.tools.some(t => t.name === params?.name)) return ask(method, params)
+    if (operations && (await getOperationNames()).has(params?.name)) return ask(method, params)
     const args = params?.arguments === undefined ? {} : params.arguments
     const refused = refuse?.(params?.name, args)
     if (refused) return refused
@@ -76,7 +86,7 @@ export async function serveTools(input, output, name, tools, call, { prompts, in
   // the requests before it, and the requests after it wait for it, as they did when each request ran alone.
   async function overlaps({ method, params }) {
     if (method !== "tools/call") return false
-    if (operations && (await ask("tools/list")).result.tools.some(t => t.name === params?.name)) return false
+    if (operations && (await getOperationNames()).has(params?.name)) return false
     return tools.find(t => t.name === params?.name)?.annotations?.readOnlyHint === true
   }
 
