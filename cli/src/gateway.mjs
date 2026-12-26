@@ -6,7 +6,7 @@ import { isDeepStrictEqual } from "node:util"
 import { isRecord } from "./files.mjs"
 import { configStamp, configuredMcpServers, CONNECTION_WAIT_MS, createCodexMcpSession, fileStamp, isExecutorUrl, REQUEST_TIMEOUT_MS } from "./connections.mjs"
 import { codexHome, codexServers } from "./connection-commands.mjs"
-import { liveFault, setupStep } from "./connection-state.mjs"
+import { liveFault, missingStep, setupCommand } from "./connection-state.mjs"
 import { recordRequest, requestsFile } from "./access-requests.mjs"
 import { checkWriteGrant, gatewayGrants, isToolPath } from "./gateway-grants.mjs"
 import { preparedSearch } from "./gateway-search.mjs"
@@ -133,13 +133,14 @@ function d1PreviewStep(step) {
 function toolResult(target, input, content, structuredContent) {
   const d1 = d1Document(target, input, structuredContent)
   if (d1) {
-    if (containsSecret(JSON.stringify(d1)) || d1StepContainsSecret(d1) || d1StepContainsSecret(d1.answer)) return null
+    const d1Json = JSON.stringify(d1)
+    if (containsSecret(d1Json) || d1StepContainsSecret(d1) || d1StepContainsSecret(d1.answer)) return null
     const preview = d1PreviewStep(d1)
     if (isRecord(d1.answer)) preview.answer = d1PreviewStep(d1.answer)
     if (Array.isArray(d1.tables)) preview.tables = d1.tables.slice(0, 20)
     const text = JSON.stringify(preview)
     if (containsSecret(text)) return null
-    return { result: { content: [{ type: "text", text }], structuredContent: d1 }, screened: true }
+    return { result: { content: [{ type: "text", text }], structuredContent: d1 }, screened: true, structuredJson: d1Json }
   }
   const dropBody = target.name === "read_drop" && isRecord(structuredContent) && typeof structuredContent.content === "string" && containsSecret(structuredContent.content)
   if (dropBody || (["read_drop", "list_drops", "publish", "reply"].includes(target.name) && isRecord(structuredContent) && Object.hasOwn(structuredContent, "watch"))) {
@@ -149,8 +150,8 @@ function toolResult(target, input, content, structuredContent) {
     // A drop's own page can look like a secret, such as a script bundle. Its comments and page errors are still needed.
     if (dropBody) document.content = DROP_BODY_WITHHELD
     const text = JSON.stringify(document)
-    if (valueContainsSecret(text)) return null
-    return { result: { content: [{ type: "text", text }], structuredContent: document }, screened: true }
+    if (valueContainsSecret(text, document)) return null
+    return { result: { content: [{ type: "text", text }], structuredContent: document }, screened: true, structuredJson: text }
   }
   return { result: { content, structuredContent }, screened: false }
 }
@@ -160,14 +161,34 @@ function isPlainTextBlock(block) {
 }
 
 // JSON escapes quotes and line breaks, which can hide a secret inside a string, so each string is screened as written too.
-function valueContainsSecret(text) {
+export function valueContainsSecret(text, parsed) {
   if (containsSecret(text)) return true
-  const pending = [JSON.parse(text)]
+  const pending = [parsed !== undefined ? parsed : JSON.parse(text)]
   while (pending.length) {
     const value = pending.pop()
-    if (typeof value === "string" && containsSecret(value)) return true
-    if (isRecord(value)) pending.push(...Object.keys(value), ...Object.values(value))
-    else if (Array.isArray(value)) pending.push(...value)
+    if (typeof value === "string") {
+      if (containsSecret(value)) return true
+    } else if (Array.isArray(value)) {
+      for (let i = 0; i < value.length; i++) {
+        const item = value[i]
+        if (typeof item === "string") {
+          if (containsSecret(item)) return true
+        } else if (item !== null && typeof item === "object") {
+          pending.push(item)
+        }
+      }
+    } else if (isRecord(value)) {
+      for (const key in value) {
+        if (!Object.hasOwn(value, key)) continue
+        if (containsSecret(key)) return true
+        const item = value[key]
+        if (typeof item === "string") {
+          if (containsSecret(item)) return true
+        } else if (item !== null && typeof item === "object") {
+          pending.push(item)
+        }
+      }
+    }
   }
   return false
 }
@@ -192,7 +213,12 @@ function secretPlace(input) {
   return `${place}, line${lines.length === 1 ? "" : "s"} ${shown}${lines.length > 5 ? ` and ${lines.length - 5} more` : ""}`
 }
 
-function resultContainsSecret({ content, structuredContent }) {
+function resultContainsSecret({ content, structuredContent }, structuredJson = structuredContent !== undefined ? JSON.stringify(structuredContent) : undefined) {
+  if (structuredJson !== undefined && containsSecret(structuredJson)) return true
+  if (structuredJson !== undefined && Array.isArray(content) && content.length === 1
+      && isPlainTextBlock(content[0]) && content[0].text === structuredJson) {
+    return false
+  }
   if (Array.isArray(content)) {
     for (const block of content) {
       if (isPlainTextBlock(block)) {
@@ -206,7 +232,7 @@ function resultContainsSecret({ content, structuredContent }) {
   } else if (content !== undefined && containsSecret(JSON.stringify(content))) {
     return true
   }
-  return structuredContent !== undefined && containsSecret(JSON.stringify(structuredContent))
+  return false
 }
 
 function watchResult(origin, content) {
@@ -307,6 +333,8 @@ function connectorFaults(servers, aliases) {
   return faults
 }
 
+const screenedTools = new WeakMap()
+
 function catalog(servers, paths, writes) {
   const available = new Map()
   if (!paths.length) return available
@@ -333,13 +361,27 @@ function catalog(servers, paths, writes) {
       if (server.httpUrl !== grant.endpoint || server.pluginId != null || !["oAuth", "bearerToken"].includes(server.authStatus)
           || tool.annotations?.readOnlyHint !== false || (tool.annotations.destructiveHint !== false && !grant.destructive)) continue
     } else if (tool.annotations?.readOnlyHint !== true || tool.annotations.destructiveHint) continue
-    const { inputSchema, outputSchema } = tool
-    const description = typeof tool.description === "string" ? tool.description : ""
-    if (containsSecret(JSON.stringify({ description, inputSchema }))) continue
-    const watch = name === "get_watch_prompt" && server.serverInfo?.name === "drop"
-    if (watch && (!server.httpOrigin?.startsWith("https://") || !["oAuth", "bearerToken"].includes(server.authStatus))) continue
-    const output = outputSchema !== undefined && !containsSecret(JSON.stringify(outputSchema)) && { outputSchema }
-    available.set(path, { server, name, description, inputSchema, ...output, watch, grant })
+    let serverCache = screenedTools.get(server)
+    if (!serverCache) {
+      serverCache = new Map()
+      screenedTools.set(server, serverCache)
+    }
+    let screened = serverCache.get(name)
+    if (screened === undefined) {
+      const { inputSchema, outputSchema } = tool
+      const description = typeof tool.description === "string" ? tool.description : ""
+      const watch = name === "get_watch_prompt" && server.serverInfo?.name === "drop"
+      if (containsSecret(JSON.stringify({ description, inputSchema }))
+          || (watch && (!server.httpOrigin?.startsWith("https://") || !["oAuth", "bearerToken"].includes(server.authStatus)))) {
+        screened = null
+      } else {
+        const output = outputSchema !== undefined && !containsSecret(JSON.stringify(outputSchema)) && { outputSchema }
+        screened = { description, inputSchema, ...output, watch }
+      }
+      serverCache.set(name, screened)
+    }
+    if (!screened) continue
+    available.set(path, { server, name, ...screened, grant })
   }
   return available
 }
@@ -488,8 +530,31 @@ async function readOne(invoke, target, input, step, subject) {
   }
   if (target.watch) return { reply: watchResult(target.server.httpOrigin, content) }
   const read = toolResult(target, input, content, structuredContent)
-  if (!read || (!read.screened && resultContainsSecret(read.result))) return { reply: sensitive }
-  return { result: read.result }
+  if (!read) return { reply: sensitive }
+  const structuredJson = read.structuredJson
+    ?? (read.result.structuredContent !== undefined ? JSON.stringify(read.result.structuredContent) : undefined)
+  if (!read.screened && resultContainsSecret(read.result, structuredJson)) return { reply: sensitive }
+  return structuredJson !== undefined ? { result: read.result, structuredJson } : { result: read.result }
+}
+
+const SETUP_DESCRIPTIONS = {
+  registration: "Saved connection. Not registered on this computer.",
+  "sign-in": "Saved connection. Not signed in on this computer.",
+  grant: "Saved connection. Not granted to this gateway.",
+  connection: "Saved connection. Cannot connect on this computer.",
+}
+
+const QUOTED_PATH = /(["'`])([a-z0-9_-]+\.[a-z0-9_-]+)(?=\1)/gi
+
+// Quoted, so naming my-docs.get-page does not also name docs.get-page.
+function quoted(source, allowedMapOrSet) {
+  if (!allowedMapOrSet.size) return []
+  const found = new Set()
+  QUOTED_PATH.lastIndex = 0
+  for (let match; (match = QUOTED_PATH.exec(source));) {
+    if (allowedMapOrSet.has(match[2])) found.add(match[2])
+  }
+  return [...found]
 }
 
 // The profile's saved connections, or none before the first sync. Executor is never served, so it is left out.
@@ -558,8 +623,8 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
   const runtime = env.XDG_RUNTIME_DIR || (process.platform === "linux" ? "/run/user/" + process.getuid() : undefined)
   const profile = { ...childEnv, CODEX_HOME: home, EVERYPLACE_GATEWAY: "1" }
   if (runtime && existsSync(runtime)) profile.CODEX_SQLITE_HOME = join(runtime, "everyplace", "codex")
-  let writes, allowed, promptGrants, allowedSet, watchAllowed, watchAllowedSet, promptGrantSet, readable
-  let promptListPaths, allowedAliases, promptAliases, docsAliases, session
+  let writes, allowed, promptGrants, allowedSet, watchAllowed, watchAllowedSet, promptGrantSet, readable, readableSet
+  let promptListPaths, allowedAliases, promptAliases, grantedAliases, docsAliases, session
   const retired = []
   function useGrants() {
     ;({ writes, allowed, promptGrants } = grants)
@@ -569,9 +634,11 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
     promptGrantSet = new Set(promptGrants)
     // A script may read only granted tools whose path it spells out, so each is checked before it starts.
     readable = allowed.filter(path => !writes.has(path))
+    readableSet = new Set(readable)
     promptListPaths = [...new Set([...watchAllowed, ...promptGrants])]
     allowedAliases = new Set(remotePaths(allowed).map(path => path.slice(0, path.indexOf("."))))
     promptAliases = new Set(promptListPaths.map(path => path.slice(0, path.indexOf("."))))
+    grantedAliases = new Set([...allowed, ...promptGrants].map(path => path.slice(0, path.indexOf("."))))
     docsAliases = allowed.some(path => /\.(get-page|list-pages)$/.test(path)) ? allowedAliases : undefined
     if (session) retired.push(session.close())
     session = createCodexMcpSession(profile, home, { docsAliases, connectionWaitMs })
@@ -594,12 +661,11 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
     prepared = undefined
     firstRequest = true
   }
-  // Quoted, so naming my-docs.get-page does not also name docs.get-page.
-  const quoted = (source, paths) => paths.filter(path => [`"`, "'", "`"].some(quote => source.includes(quote + path + quote)))
   const scriptCalls = ({ code: source, endpoints = {} }) => {
     if (typeof source !== "string" || !source.trim() || source.length > MAX_SOURCE || !isRecord(endpoints)) return
-    const named = quoted(source, [...new Set(readable)])
-    if (Object.entries(endpoints).some(([path, endpoint]) => !named.includes(path) || !validEndpoint(endpoint))) return
+    const named = quoted(source, readableSet)
+    const namedSet = new Set(named)
+    if (Object.entries(endpoints).some(([path, endpoint]) => !namedSet.has(path) || !validEndpoint(endpoint))) return
     return named.map(path => ({ path, expectedEndpoint: endpoints[path] }))
   }
   const openIndex = () => data && docsAliases && !writes.size && !promptListPaths.length
@@ -617,7 +683,7 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
       const saved = prepared && await session.use((servers, _, publicSearch) => {
         const available = catalog(servers, allowed)
         return saveSearch(available, publicSearch, searchEntries(available))
-      }, { ...waitTarget(allowedAliases), search: true })
+      }, { ...waitTarget(allowedAliases), search: true, publicOnly: true })
       if (!saved) throw new Error("Cannot prepare search. Check all grants and use public docs with optional local Node servers.")
       return 0
     } finally {
@@ -685,51 +751,135 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
       }, name)
     }),
   } : undefined
-  const index = (entries, stamp, { live = [], faults = new Map(), exact, publicSearch } = {}) => ({
-    entries, stamp, live, faults, publicSearch,
-    // Exact lookups and transient failures can supply an exact hit, never a word search.
-    partial: Boolean(exact || [...faults.values()].some(fault => fault !== FAULTS.disabled && fault !== FAULTS["sign-in"])),
-    // A keyring sign-in has no file stamp.
-    expires: Date.now() + (faults.size ? 5_000 : 30_000),
-  })
+  const index = (entries, stamp, { live = [], faults = new Map(), exact, publicSearch } = {}) => {
+    const liveByName = new Map()
+    for (const row of live) {
+      const bucket = liveByName.get(row.name)
+      if (bucket) bucket.push(row)
+      else liveByName.set(row.name, [row])
+    }
+    return {
+      entries, stamp, live, liveByName, faults, publicSearch, setup: undefined,
+      // Exact lookups and transient failures can supply an exact hit, never a word search.
+      partial: Boolean(exact || [...faults.values()].some(fault => fault !== FAULTS.disabled && fault !== FAULTS["sign-in"])),
+      // A keyring sign-in has no file stamp.
+      expires: Date.now() + (faults.size ? 5_000 : 30_000),
+    }
+  }
   let searchIndex
   let firstRequest = true
   let listing
+  let savedCache
+  let codexConfigCache
   // The store's saved connections belong to the Codex home this data folder syncs, not to other profiles' homes.
   const ownHome = store !== undefined && resolve(codexHome(env)) === resolve(home)
+  const connectionsFile = ownHome ? join(store, "connections.json") : ""
+  const configFile = join(home, "config.toml")
+  function cachedSavedConnections() {
+    if (!ownHome) return { stamp: "", rows: [] }
+    const stamp = fileStamp(connectionsFile)
+    if (savedCache && savedCache.stamp === stamp) return savedCache
+    const rows = savedConnections(store).map(row => ({ ...row, address: URL.parse(row.url)?.href }))
+    savedCache = { stamp, rows }
+    return savedCache
+  }
+  function cachedCodexServers() {
+    const stamp = fileStamp(configFile)
+    if (codexConfigCache && codexConfigCache.stamp === stamp) return codexConfigCache
+    try {
+      const servers = codexServers(home)
+      const byUrl = new Map()
+      const enabledKeys = []
+      for (const [key, server] of Object.entries(servers)) {
+        const enabled = server?.enabled !== false
+        if (enabled) enabledKeys.push(key)
+        const address = URL.parse(server?.url)?.href
+        if (address === undefined) continue
+        let bucket = byUrl.get(address)
+        if (!bucket) {
+          bucket = { keys: [], enabled: [] }
+          byUrl.set(address, bucket)
+        }
+        bucket.keys.push(key)
+        if (enabled) bucket.enabled.push(key)
+      }
+      codexConfigCache = { stamp, ok: true, servers, byUrl, enabledKeys }
+    } catch {
+      codexConfigCache = { stamp, ok: false, servers: null, byUrl: null, enabledKeys: [] }
+    }
+    return codexConfigCache
+  }
   // Codex cannot start from a config.toml it cannot parse, so the known list stays until the file reads again.
   function readableConfig() {
-    try {
-      codexServers(home)
-      return true
-    } catch {
-      return false
-    }
+    return cachedCodexServers().ok
+  }
+  function ensureListing(stamp) {
+    if (!(listing?.expires > Date.now()) || listing.stamp !== stamp)
+      listing = { rows: configuredMcpServers(profile, home).catch(() => []), stamp, expires: Date.now() + 30_000 }
+    return listing
   }
   // Saved connections that still need a step on this computer. `codex mcp list` covers keys with no live status.
-  async function setupEntries(live, stamp) {
-    const saved = ownHome ? savedConnections(store) : []
-    if (!saved.length) return []
-    let servers
-    try {
-      servers = codexServers(home)
-    } catch {
+  async function setupEntries(live, stamp, targetIndex) {
+    if (!ownHome) return []
+    const saved = cachedSavedConnections()
+    if (targetIndex?.setup && targetIndex.setup.savedStamp === saved.stamp && targetIndex.setup.configStamp === stamp
+        && (!targetIndex.setup.listingRef || targetIndex.setup.listingRef.expires > Date.now())) {
+      return targetIndex.setup.entries
+    }
+    if (!saved.rows.length) {
+      if (targetIndex) targetIndex.setup = { savedStamp: saved.stamp, configStamp: stamp, listingRef: null, entries: [] }
+      return []
+    }
+    const cfg = cachedCodexServers()
+    if (!cfg.ok) {
       // Codex reports a broken config.toml itself. Setup hints must not end the gateway.
       return []
     }
+    const liveByName = new Map()
+    for (const row of live) if (!liveByName.has(row.name)) liveByName.set(row.name, row)
     let listed = []
-    if (Object.keys(servers).some(key => servers[key]?.enabled !== false && !live.some(row => row.name === key))) {
-      if (!(listing?.expires > Date.now()) || listing.stamp !== stamp)
-        listing = { rows: configuredMcpServers(profile, home).catch(() => []), stamp, expires: Date.now() + 30_000 }
-      listed = await listing.rows
+    let listingRef = null
+    if (cfg.enabledKeys.some(key => !liveByName.has(key))) {
+      listingRef = ensureListing(stamp)
+      listed = await listingRef.rows
     }
-    const sources = { servers, listed, live, granted: [...allowed, ...promptGrants] }
+    const listedByName = new Map()
+    for (const row of listed) if (!listedByName.has(row.name)) listedByName.set(row.name, row)
     const steps = new Map()
-    for (const row of saved) {
-      const step = setupStep(row, sources)
-      if (step) steps.set(step.path, step)
+    for (const row of saved.rows) {
+      const bucket = cfg.byUrl.get(row.address)
+      const keys = bucket?.keys ?? []
+      const enabled = bucket?.enabled ?? []
+      if (keys.length && !enabled.length) continue
+      let missing
+      if (keys.length) {
+        let firstStep
+        let allMissing = true
+        for (let i = 0; i < enabled.length; i++) {
+          const key = enabled[i]
+          const step = missingStep({
+            key,
+            live: liveByName.get(key),
+            authStatus: listedByName.get(key)?.auth_status === "not_logged_in" ? "notLoggedIn" : undefined,
+            granted: grantedAliases.has(key),
+          })
+          if (!step) {
+            allMissing = false
+            break
+          }
+          if (i === 0) firstStep = step
+        }
+        missing = allMissing && firstStep
+      } else {
+        missing = "registration"
+      }
+      const path = enabled[0] ?? row.name
+      const command = missing && setupCommand(missing, path)
+      if (command) steps.set(path, { path, description: SETUP_DESCRIPTIONS[missing], setup: { missing, command } })
     }
-    return [...steps.values()]
+    const entries = [...steps.values()]
+    if (targetIndex) targetIndex.setup = { savedStamp: saved.stamp, configStamp: stamp, listingRef, entries }
+    return entries
   }
   function search(entries, query, steps, faults = new Map(), setup = [], cached = false) {
     const ranked = rankEntries(entries, query ?? "")
@@ -836,12 +986,13 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
         const query = args.query?.trim()
         if (allowedSet.has(query)) exact = query
         if (searchIndex?.expires > Date.now() && (searchIndex.stamp === stamp || !readableConfig())) {
-          const { entries, live, partial, faults } = searchIndex
+          const currentIndex = searchIndex
+          const { entries, live, partial, faults } = currentIndex
           if (exact) {
             const hit = entries.find(entry => entry.label === exact)
             if (hit) return search([hit], exact, steps)
           } else if (!partial) {
-            return search(entries, args.query, steps, faults, await setupEntries(live, stamp), true)
+            return search(entries, args.query, steps, faults, await setupEntries(live, stamp, currentIndex), true)
           }
         }
       } else if (writing) {
@@ -850,7 +1001,7 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
       } else {
         calls = scriptCalls(args)
         if (!calls) return invalid
-        if (!calls.length && quoted(args.code, [...writes.keys()]).length) return wrongTool
+        if (!calls.length && quoted(args.code, writes).length) return wrongTool
         if (!calls.length) return failure("No allowed read path is written as a quoted string in the script. Find paths with search. No reads were made.")
         if (calls.length > 1 && calls.some(call => watchAllowedSet.has(call.path))) return watchAlone
       }
@@ -859,11 +1010,18 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
       const previous = searchIndex
       const invalidateSearch = () => { if (searchIndex === previous) searchIndex = undefined }
       const fresh = writing || Boolean(calls?.some(call => call.expectedEndpoint !== undefined))
-      if (!calls || fresh || previous?.publicSearch || !previous?.live.length) searchIndex = undefined
+      if (!calls || fresh || !previous?.live.length) searchIndex = undefined
       if (writing && !writes.has(args.path)) return wrongTool
       const paths = calls ? calls.map(call => call.path) : exact ? [exact] : allowed
       const remote = remotePaths(paths)
       const aliases = calls || exact ? new Set(remote.map(path => path.slice(0, path.indexOf(".")))) : allowedAliases
+      if (!calls && !exact && ownHome) {
+        const saved = cachedSavedConnections()
+        if (saved.rows.length) {
+          const cfg = cachedCodexServers()
+          if (cfg.ok && cfg.enabledKeys.some(key => !aliases.has(key))) ensureListing(stamp)
+        }
+      }
       const wait = calls
         ? { ...waitTarget(aliases), fresh }
         : { ...waitTarget(aliases), search: true, publicOnly: Boolean(prepared) }
@@ -887,16 +1045,17 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
           if (!calls) {
             const entries = searchEntries(available)
             const faults = connectorFaults(servers, aliases)
-            searchIndex = index(entries, stamp, { live: servers, faults, exact, publicSearch })
+            const nextIndex = index(entries, stamp, { live: servers, faults, exact, publicSearch })
+            searchIndex = nextIndex
             if (exact) return search(entries, exact, steps, faults)
-            if (prepared) {
+            if (prepared && publicSearch) {
               try {
                 if (!saveSearch(available, publicSearch, entries)) prepared = undefined
               } catch {
                 process.stderr.write("Could not refresh the local gateway search index. Run gateway prepare again.\n")
               }
             }
-            return search(entries, args.query, steps, faults, await setupEntries(servers, stamp))
+            return search(entries, args.query, steps, faults, await setupEntries(servers, stamp, nextIndex))
           }
           if (writing) steps.push(planned(available.get(args.path)))
           if (!calls.every(call => available.has(call.path))) {
@@ -951,8 +1110,10 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
             invalidateSearch()
             return failure(run.stopped)
           }
-          if (previous && !servers.every(server => previous.live.some(row => isDeepStrictEqual(row, server))))
-            invalidateSearch()
+          if (previous && !servers.every(server => {
+            const rows = previous.liveByName.get(server.name)
+            return rows !== undefined && rows.some(row => row === server || isDeepStrictEqual(row, server))
+          })) invalidateSearch()
           return { result: { content: [{ type: "text", text: run.text }] } }
         }
         if (remote.length === paths.length) return await session.use(handle, wait)

@@ -78,6 +78,28 @@ export async function closeWarm() {
   }))
 }
 
+function encodeResult(result, preStructuredJson) {
+  if (result && typeof result === "object" && !Array.isArray(result)
+      && result.content !== undefined && result.structuredContent !== undefined) {
+    const keys = Object.keys(result)
+    if (keys.length === 2 && Object.hasOwn(result, "content") && Object.hasOwn(result, "structuredContent")) {
+      const structuredJson = preStructuredJson !== undefined ? preStructuredJson : JSON.stringify(result.structuredContent)
+      if (structuredJson !== undefined) {
+        const c = result.content
+        const sameText = Array.isArray(c) && c.length === 1
+          && c[0] && typeof c[0] === "object" && !Array.isArray(c[0])
+          && c[0].type === "text" && typeof c[0].text === "string"
+          && Object.keys(c[0]).length === 2 && c[0].text === structuredJson
+        const reversed = keys[0] === "structuredContent"
+        if (sameText) return { split: { structuredJson, sameText: true, reversed } }
+        const contentJson = JSON.stringify(c)
+        if (contentJson !== undefined) return { split: { contentJson, structuredJson, sameText: false, reversed } }
+      }
+    }
+  }
+  return { result: JSON.stringify(result) }
+}
+
 /**
  * `read(path, input, position)` resolves to `{ result }` or `{ reply }`. A reply ends the run and
  * is returned as it is, so a script can neither catch a refused read nor learn why it was refused.
@@ -149,7 +171,7 @@ export async function runScript(code, read) {
         }
         return outcome
       }
-      worker.postMessage({ id: runId, result: JSON.stringify(outcome.result) })
+      worker.postMessage({ id: runId, ...encodeResult(outcome.result, outcome.structuredJson) })
       message = await turn(true)
     }
     if (!broken && message.id === runId && !message.recycle) reusable = true

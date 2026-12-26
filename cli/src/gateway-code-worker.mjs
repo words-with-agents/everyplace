@@ -15,6 +15,64 @@ const STACK = 256 * 1024
 const wasmMemory = new WebAssembly.Memory({ initial: 256, maximum: 1024 })
 // WebAssembly linear memory never shrinks; ask the host to recycle the worker if a script grew it large.
 const RECYCLE_BYTES = 32 * 1024 * 1024
+const encoder = new TextEncoder()
+
+function fastNewString(context, text) {
+  const mod = context.module
+  const ffi = context.ffi
+  const memory = context.memory
+  if (!mod?._malloc || !mod?._free || !ffi?.QTS_NewString || !memory?.heapValueHandle || context.ctx?.value === undefined)
+    return context.newString(text)
+  const byteLen = Buffer.byteLength(text, "utf8")
+  const ptr = mod._malloc(byteLen + 1)
+  if (!ptr) return context.newString(text)
+  let valPtr = 0
+  let ok = false
+  try {
+    const target = new Uint8Array(wasmMemory.buffer, ptr, byteLen + 1)
+    const { read, written } = encoder.encodeInto(text, target)
+    if (read === text.length && written === byteLen) {
+      target[byteLen] = 0
+      valPtr = ffi.QTS_NewString(context.ctx.value, ptr)
+      ok = true
+    }
+  } finally {
+    mod._free(ptr)
+  }
+  return ok ? memory.heapValueHandle(valPtr) : context.newString(text)
+}
+
+// quickjs-emscripten-core@0.32.0 reads ctxPtrOut from a pre-call Int32Array view that memory.grow detaches,
+// which leaks a fresh JSContext and aborts JS_FreeRuntime whenever an async job grows wasmMemory.
+function executePendingJobs(runtime, context) {
+  const mod = runtime.module
+  const ffi = runtime.ffi
+  if (!mod?._malloc || !mod?._free || !ffi?.QTS_ExecutePendingJob || !ffi?.QTS_FreeValuePointerRuntime || runtime.rt?.value === undefined)
+    return runtime.executePendingJobs()
+  const outPtr = mod._malloc(4)
+  if (!outPtr) return runtime.executePendingJobs()
+  let valuePtr
+  let ctxPtr
+  try {
+    new Int32Array(wasmMemory.buffer, outPtr, 1)[0] = 0
+    valuePtr = ffi.QTS_ExecutePendingJob(runtime.rt.value, -1, outPtr)
+    ctxPtr = new Int32Array(wasmMemory.buffer, outPtr, 1)[0]
+  } finally {
+    mod._free(outPtr)
+  }
+  if (ctxPtr === 0) {
+    ffi.QTS_FreeValuePointerRuntime(runtime.rt.value, valuePtr)
+    return { value: 0 }
+  }
+  const target = runtime.contextMap?.get(ctxPtr) ?? context
+  const resultValue = target.memory.heapValueHandle(valuePtr)
+  if (target.typeof(resultValue) === "number") {
+    const executed = target.getNumber(resultValue)
+    resultValue.dispose()
+    return { value: executed }
+  }
+  return { error: resultValue }
+}
 
 function marked(source, mark) {
   let program
@@ -80,6 +138,40 @@ async function runOne(code, runId) {
       const stringCtor = manage(context.getProp(context.global, "String"))
       const stringProto = manage(context.getProp(stringCtor, "prototype"))
       const slice = manage(context.getProp(stringProto, "slice"))
+      const makeLazyResult = manage(context.unwrapResult(context.evalCode(`((defineProperty, parse) => (getContent, getStructured, sameText, reversed) => {
+        const obj = {}
+        const def = (name, load) => {
+          let loaded = false
+          let cached
+          defineProperty(obj, name, {
+            enumerable: true,
+            configurable: true,
+            get() {
+              if (!loaded) {
+                cached = load()
+                loaded = true
+              }
+              defineProperty(obj, name, { value: cached, writable: true, enumerable: true, configurable: true })
+              return cached
+            },
+            set(value) {
+              cached = value
+              loaded = true
+              defineProperty(obj, name, { value, writable: true, enumerable: true, configurable: true })
+            },
+          })
+        }
+        const loadContent = () => sameText ? [{ type: "text", text: getContent() }] : parse(getContent())
+        const loadStructured = () => parse(getStructured())
+        if (reversed) {
+          def("structuredContent", loadStructured)
+          def("content", loadContent)
+        } else {
+          def("content", loadContent)
+          def("structuredContent", loadStructured)
+        }
+        return obj
+      })(Object.defineProperty, JSON.parse)`)))
 
       const stopped = message => ({ stopped: message })
       const isString = handle => context.typeof(handle) === "string"
@@ -196,7 +288,7 @@ async function runOne(code, runId) {
       manage(started.value)
 
       for (let reads = 1; ; reads++) {
-        const jobs = runtime.executePendingJobs()
+        const jobs = executePendingJobs(runtime, context)
         if (jobs.error) {
           try {
             return scriptError(jobs.error, failedLine())
@@ -233,19 +325,56 @@ async function runOne(code, runId) {
         parentPort.postMessage({ id: runId, read: { path: next.path, input } })
         const reply = await nextMessage()
         if (!reply || reply.id !== runId || reply.cancel) return { cancelled: true }
-        const source = context.newString(reply.result)
-        const parsed = context.callFunction(parse, context.undefined, source)
-        source.dispose()
-        if (parsed.error) {
-          try {
-            return scriptError(parsed.error)
-          } finally {
-            parsed.error.dispose()
+        if (reply.split) {
+          let { contentJson, structuredJson, sameText, reversed } = reply.split
+          let sharedLeft = sameText ? 2 : 0
+          const getContent = context.newFunction("getContent", () => {
+            const text = sameText ? structuredJson : contentJson
+            if (sameText) { if (--sharedLeft === 0) structuredJson = undefined }
+            else contentJson = undefined
+            return fastNewString(context, text)
+          })
+          const getStructured = context.newFunction("getStructured", () => {
+            const text = structuredJson
+            if (sameText) { if (--sharedLeft === 0) structuredJson = undefined }
+            else structuredJson = undefined
+            return fastNewString(context, text)
+          })
+          const created = context.callFunction(
+            makeLazyResult,
+            context.undefined,
+            getContent,
+            getStructured,
+            sameText ? context.true : context.false,
+            reversed ? context.true : context.false,
+          )
+          getContent.dispose()
+          getStructured.dispose()
+          if (created.error) {
+            try {
+              return scriptError(created.error)
+            } finally {
+              created.error.dispose()
+            }
           }
+          next.deferred.resolve(created.value)
+          // Otherwise every page stays in the script's memory after the script lets go of it.
+          created.value.dispose()
+        } else {
+          const source = fastNewString(context, reply.result)
+          const parsed = context.callFunction(parse, context.undefined, source)
+          source.dispose()
+          if (parsed.error) {
+            try {
+              return scriptError(parsed.error)
+            } finally {
+              parsed.error.dispose()
+            }
+          }
+          next.deferred.resolve(parsed.value)
+          // Otherwise every page stays in the script's memory after the script lets go of it.
+          parsed.value.dispose()
         }
-        next.deferred.resolve(parsed.value)
-        // Otherwise every page stays in the script's memory after the script lets go of it.
-        parsed.value.dispose()
       }
     })
   } finally {

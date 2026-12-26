@@ -209,12 +209,26 @@ async function openCodexMcp(env, cwd, { overrides = [], deadline, startupWaitMs 
     return servers
   }
 
+  const inFlight = new Map()
+
   // Codex answers for a connection once it has started and its sign-in is checked, which can take longer than every
   // other connection together. Each one is asked on its own, so a slow one is left out and named instead of failing all.
-  async function ask(alias, deadline, previous, partial) {
+  async function ask(alias, deadline, previous, partial, fresh = false) {
     const limit = performance.now() + connectionWaitMs
+    const coalesce = !fresh && !previous
+    let promise = coalesce ? inFlight.get(alias) : undefined
+    if (!promise) {
+      const run = snapshot(alias, Math.min(deadline, limit)).then(rows => rows.filter(server => server.name === alias))
+      if (coalesce) {
+        inFlight.set(alias, run)
+        run.finally(() => {
+          if (inFlight.get(alias) === run) inFlight.delete(alias)
+        }).catch(() => {})
+      }
+      promise = run
+    }
     try {
-      return (await snapshot(alias, Math.min(deadline, limit))).filter(server => server.name === alias)
+      return await promise
     } catch (error) {
       if (["CODEX_RPC", "CODEX_INVALID", "CODEX_SCOPE"].includes(error?.code)) {
         if (partial) return [{ name: alias, runtimeStatus: "connected", toolsError: true }]
@@ -229,11 +243,11 @@ async function openCodexMcp(env, cwd, { overrides = [], deadline, startupWaitMs 
     }
   }
 
-  async function listServers({ waitFor, waitForSet, deadline: reqDeadline, partial }) {
+  async function listServers({ waitFor, waitForSet, deadline: reqDeadline, partial, fresh = false }) {
     // An unfiltered status request waits on authentication for servers outside the grants.
     const aliases = waitFor !== undefined ? [waitFor] : useTargetedSet(waitFor, waitForSet) ? [...waitForSet] : undefined
     const list = aliases
-      ? async (deadline, names = aliases, previous) => (await Promise.all(names.map(alias => ask(alias, deadline, previous, partial)))).flat()
+      ? async (deadline, names = aliases, previous) => (await Promise.all(names.map(alias => ask(alias, deadline, previous, partial, fresh)))).flat()
       : deadline => snapshot(undefined, deadline)
     let servers = await list(reqDeadline)
     const starting = () => aliases || !waitForSet ? servers.filter(server => server.runtimeStatus === "starting").map(server => server.name) : []
@@ -265,6 +279,7 @@ async function openCodexMcp(env, cwd, { overrides = [], deadline, startupWaitMs 
   return {
     get dead() { return dead },
     publicSearch,
+    inFlight,
     canServe: (nextSearch, requirePublic = false) => (!publicSearch || nextSearch) && (!requirePublic || publicSearch),
     listServers,
     callTool,
@@ -338,9 +353,10 @@ export function createCodexMcpSession(env, cwd, {
 
   // Auto storage can use the OS keyring. A thread starts clients even for aliases
   // omitted from a targeted status request, so unseen aliases need a fresh child too.
-  function canReuse({ conn, fileCredentials, reusable }, waitFor, waitForSet, search, publicOnly) {
+  function canReuse({ conn, fileCredentials, reusable }, waitFor, waitForSet, search) {
     // A public catalog thread must never serve a read or a prompt.
-    if (!conn.canServe(search, publicOnly)) return false
+    // A live reusable non-public thread can still serve search without tearing down for a public-only child.
+    if (!conn.canServe(search, false)) return false
     if (fileCredentials) return true
     if (waitFor !== undefined) return reusable.has(waitFor)
     return waitForSet !== undefined && [...waitForSet].every(alias => reusable.has(alias))
@@ -350,7 +366,7 @@ export function createCodexMcpSession(env, cwd, {
   async function ensure(deadline, waitFor, waitForSet, search, publicOnly) {
     for (;;) {
       const stamp = configStamp(home)
-      if (current && (current.conn.dead || current.stamp !== stamp || !canReuse(current, waitFor, waitForSet, search, publicOnly))) {
+      if (current && (current.conn.dead || current.stamp !== stamp || !canReuse(current, waitFor, waitForSet, search))) {
         void retire(current, undefined, { wait: false })
       }
       if (current) {
@@ -366,7 +382,7 @@ export function createCodexMcpSession(env, cwd, {
             throw new CodexError("Codex session closed", "CODEX_TRANSPORT")
           }
           void retire(current, undefined, { wait: false })
-          const state = { conn, stamp, fileCredentials: !overrides.length && usesFileCredentials(home), reusable: new Set(), servers: new Map(), users: start.waiters }
+          const state = { conn, stamp, fileCredentials: !overrides.length && usesFileCredentials(home), reusable: new Set(), servers: new Map(), inFlight: conn.inFlight, users: start.waiters }
           state.done = new Promise(resolve => { state.finish = resolve })
           holding.add(state)
           current = state
@@ -451,7 +467,7 @@ export function createCodexMcpSession(env, cwd, {
     const aliases = waitFor !== undefined ? [waitFor] : useTargetedSet(waitFor, waitForSet) ? [...waitForSet] : undefined
     let servers
     try {
-      let { cached, missing } = reused && !search && !fresh && aliases
+      let { cached, missing } = reused && !fresh && !state.conn.publicSearch && aliases
         ? readCachedServers(state, aliases)
         : { cached: [], missing: aliases }
       let fetched = []
@@ -460,7 +476,7 @@ export function createCodexMcpSession(env, cwd, {
         : names.length === 1 ? { waitFor: names[0] } : { waitForSet: new Set(names) }
       try {
         if (!cached.length || missing.length) {
-          fetched = await state.conn.listServers({ ...targetFor(cached.length ? missing : undefined), deadline, partial: search })
+          fetched = await state.conn.listServers({ ...targetFor(cached.length ? missing : undefined), deadline, partial: search, fresh })
         }
         servers = cached.length ? [...cached, ...fetched] : fetched
       } catch (error) {
@@ -472,7 +488,7 @@ export function createCodexMcpSession(env, cwd, {
         ;({ state } = await ensure(deadline, waitFor, waitForSet, search, publicOnly))
         cached = []
         missing = aliases
-        fetched = await state.conn.listServers({ waitFor, waitForSet, deadline, partial: search })
+        fetched = await state.conn.listServers({ waitFor, waitForSet, deadline, partial: search, fresh })
         servers = fetched
       }
       // A connection that fails to start stays failed for as long as its Codex thread lives, so a call to it starts a new one.
@@ -483,7 +499,7 @@ export function createCodexMcpSession(env, cwd, {
         ;({ state } = await ensure(deadline, waitFor, waitForSet, search, publicOnly))
         cached = []
         missing = aliases
-        fetched = await state.conn.listServers({ waitFor, waitForSet, deadline })
+        fetched = await state.conn.listServers({ waitFor, waitForSet, deadline, fresh })
         servers = fetched
       }
       if (!cached.length || missing.length) {

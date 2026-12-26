@@ -14,7 +14,7 @@ import { pairingKey } from "../cli/src/files.mjs"
 // @ts-expect-error plain JavaScript package
 import { preparedSearch } from "../cli/src/gateway-search.mjs"
 // @ts-expect-error plain JavaScript package
-import { codexFailure, serveGateway, throughEveryplace } from "../cli/src/gateway.mjs"
+import { codexFailure, serveGateway, throughEveryplace, valueContainsSecret } from "../cli/src/gateway.mjs"
 // @ts-expect-error plain JavaScript package
 import { containsSecret } from "../cli/src/redaction.mjs"
 // @ts-expect-error plain JavaScript package
@@ -800,22 +800,39 @@ test("exact search checks only its granted connector and never supplies a partia
   assert.match(all.result.content[1].text, /offline/)
   assert.deepEqual(value(missing.result), [])
   assert.match(missing.result.content[1].text, /unavailable/)
-  assert.ok(checks() >= 7)
+  assert.equal(checks(), 5)
 })
 
 test("search retries incomplete discovery and keeps the cache local to one client", async t => {
-  const { home, run, starts, checks } = fixture(t)
+  const { home, env, run, starts, checks } = fixture(t)
   const search = request("search", {})
   const exact = request("search", { query: read.path })
-  const [, hit, retry, again] = await run([search, exact, request("search", { query: "offline.get-page" }), search])
+  const paths = [read.path, "my-docs.write", "my-docs.missing", "my-docs.ambiguous", "offline.get-page", "logged-out.get-page", "masked.get-page", "repeated.get-page"]
+  const allFlags = ["--codex-home", home, ...paths.flatMap(p => ["--allow", p])]
+  const input = new PassThrough()
+  const output = new PassThrough()
+  const gw = main(["gateway", ...allFlags], { env, input, output })
+  let reqId = 0
+  const send = async (req: object) => {
+    const reply = once(output, "data")
+    input.write(JSON.stringify({ jsonrpc: "2.0", id: ++reqId, ...req }) + "\n")
+    return JSON.parse((await reply)[0].toString())
+  }
+  await send(search)
+  const hit = await send(exact)
+  const retry = await send(request("search", { query: "offline.get-page" }))
+  const again = await send(search)
+  input.end()
+  await gw
   assert.deepEqual(value(hit.result).map((tool: { path: string }) => tool.path), [read.path])
   assert.equal(hit.result.content.length, 1)
   assert.deepEqual(value(retry.result), [])
   assert.match(retry.result.content[1].text, /offline/)
   assert.match(again.result.content[1].text, /offline/)
   assert.equal(starts(), 1)
+  // 5 initial + 0 exact hit + 1 faulted offline retry + 3 uncached faulted/duplicated on second search.
   const first = checks()
-  assert.ok(first >= 11)
+  assert.equal(first, 9)
   const flags = ["--codex-home", home, "--allow", read.path]
   await run([search, search], flags)
   assert.equal(starts(), 2)
@@ -2294,4 +2311,147 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
   const [late] = await run([request("execute", { code: 'await call("docs.get", { page: "a" }); return await call("docs.get", { page: "silent" })' })])
   assert.equal(late.content[0].text, "Read 2 (docs.get) ran out of time, because one request has 45 s for listing the connections and all of its reads, "
     + "and most of it was used before this read. The 1 read before it finished. Nothing after it ran. Retry with fewer reads in one script.")
+})
+
+test("valueContainsSecret handles 150k-element arrays and objects without stack overflow and still detects secrets at index 149999", () => {
+  const cleanArr = Array.from({ length: 150_000 }, (_, i) => i)
+  const cleanArrJson = JSON.stringify(cleanArr)
+  assert.equal(valueContainsSecret(cleanArrJson), false)
+  assert.equal(valueContainsSecret(cleanArrJson, cleanArr), false)
+
+  const secret = "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"
+  // Escaped newline inside string forces detection inside the traversal, not only the raw JSON scan.
+  const dirtyArr: unknown[] = Array.from({ length: 150_000 }, (_, i) => i)
+  dirtyArr[149_999] = `line1\n${secret}`
+  const dirtyArrJson = JSON.stringify(dirtyArr)
+  assert.equal(valueContainsSecret(dirtyArrJson), true)
+  assert.equal(valueContainsSecret(dirtyArrJson, dirtyArr), true)
+
+  const cleanObj: Record<string, number> = {}
+  for (let i = 0; i < 150_000; i++) cleanObj["k" + i] = i
+  const cleanObjJson = JSON.stringify(cleanObj)
+  assert.equal(valueContainsSecret(cleanObjJson), false)
+  assert.equal(valueContainsSecret(cleanObjJson, cleanObj), false)
+
+  const dirtyObj: Record<string, unknown> = { ...cleanObj, k149999: `token\n${secret}` }
+  const dirtyObjJson = JSON.stringify(dirtyObj)
+  assert.equal(valueContainsSecret(dirtyObjJson), true)
+  assert.equal(valueContainsSecret(dirtyObjJson, dirtyObj), true)
+})
+
+test("serveTools caches operations tools/list once across repeated tools/call requests", async () => {
+  let listCalls = 0
+  let opCalls = 0
+  const operations = {
+    async handle(req: { id: number, method: string, params?: any }) {
+      if (req.method === "tools/list") {
+        listCalls++
+        return { jsonrpc: "2.0", id: req.id, result: { tools: [{ name: "op_status", inputSchema: { type: "object", properties: {} } }] } }
+      }
+      opCalls++
+      return { jsonrpc: "2.0", id: req.id, result: { content: [{ type: "text", text: "op:" + req.params?.name }] } }
+    },
+  }
+  const tools = [{ name: "gw_read", inputSchema: { type: "object", properties: {} }, annotations: { readOnlyHint: true } }]
+  const input = new PassThrough()
+  const output = new PassThrough()
+  let replies = ""
+  output.on("data", chunk => replies += chunk)
+  const served = serveTools(input, output, "cached-ops", tools, async tool => ({ result: { content: [{ type: "text", text: "gw:" + tool.name }] } }), { operations })
+  for (let i = 1; i <= 10; i++) {
+    const name = i % 2 === 0 ? "op_status" : "gw_read"
+    input.write(JSON.stringify({ jsonrpc: "2.0", id: i, method: "tools/call", params: { name, arguments: {} } }) + "\n")
+  }
+  input.end()
+  await served
+  const parsed = replies.trim().split("\n").map(line => JSON.parse(line)).sort((a, b) => a.id - b.id)
+  assert.equal(parsed.length, 10)
+  assert.equal(listCalls, 1)
+  assert.equal(opCalls, 5)
+  assert.equal(parsed[0].result.content[0].text, "gw:gw_read")
+  assert.equal(parsed[1].result.content[0].text, "op:op_status")
+})
+
+test("large dual-payload execute preserves exact JS object parity, UTF-8/emoji, and keeps warm worker below recycle threshold", async t => {
+  const { createHook } = await import("node:async_hooks")
+  const { runScript, closeWarm } = await import("../cli/src/gateway-code.mjs")
+  await closeWarm()
+  t.after(() => closeWarm())
+
+  const makeDual = (targetBytes: number) => {
+    const items = []
+    let approx = 0
+    for (let i = 0; approx < targetBytes; i++) {
+      items.push({ id: i, label: `🚀漢字 item-${i}`, body: "a".repeat(400) })
+      approx += 450
+    }
+    const structuredContent = { count: items.length, marker: "🚀漢字", items }
+    const text = JSON.stringify(structuredContent)
+    return { content: [{ type: "text", text }], structuredContent, text }
+  }
+
+  // Exact object semantics parity on small dual-payload (sameText and distinct content, normal and reversed keys).
+  const smallStructured = { greeting: "🚀漢字", ok: true }
+  const smallSame = { content: [{ type: "text", text: JSON.stringify(smallStructured) }], structuredContent: smallStructured }
+  const parity = await runScript(`
+    const r = await call("s.same", {})
+    const keysBefore = Object.keys(r)
+    const hasIn = ["content" in r, "structuredContent" in r]
+    const hasOwn = [Object.hasOwn(r, "content"), Object.hasOwn(r, "structuredContent")]
+    const text = r.content[0].text
+    const greeting = r.structuredContent.greeting
+    const serialized = JSON.stringify(r)
+    const r2 = await call("s.same", {})
+    r2.content = "overwritten"
+    const overwritten = [r2.content, r2.structuredContent.ok]
+    const r3 = await call("s.same", {})
+    const deleted = delete r3.structuredContent
+    const afterDelete = [deleted, Object.keys(r3), "structuredContent" in r3]
+    const r4 = await call("s.distinct", {})
+    const distinct = [r4.content[0].text, r4.structuredContent.greeting]
+    const r5 = await call("s.reversed", {})
+    const revKeys = Object.keys(r5)
+    return { keysBefore, hasIn, hasOwn, text, greeting, serialized, overwritten, afterDelete, distinct, revKeys }
+  `, async path => {
+    if (path === "s.distinct") return { result: { content: [{ type: "text", text: "summary 🚀漢字" }], structuredContent: smallStructured } }
+    if (path === "s.reversed") return { result: { structuredContent: smallStructured, content: [{ type: "text", text: JSON.stringify(smallStructured) }] } }
+    return { result: smallSame }
+  })
+  assert.equal(parity.stopped, undefined, parity.stopped)
+  const parsed = JSON.parse(parity.text)
+  assert.deepEqual(parsed.keysBefore, ["content", "structuredContent"])
+  assert.deepEqual(parsed.hasIn, [true, true])
+  assert.deepEqual(parsed.hasOwn, [true, true])
+  assert.equal(parsed.text, JSON.stringify(smallStructured))
+  assert.equal(parsed.greeting, "🚀漢字")
+  assert.equal(parsed.serialized, JSON.stringify(smallSame))
+  assert.deepEqual(parsed.overwritten, ["overwritten", true])
+  assert.deepEqual(parsed.afterDelete, [true, ["content"], false])
+  assert.deepEqual(parsed.distinct, ["summary 🚀漢字", "🚀漢字"])
+  assert.deepEqual(parsed.revKeys, ["structuredContent", "content"])
+
+  // Large 2.5 MB (5.5k objects) and 6 MB dual-payloads: verify reading either property succeeds and keeps the warm worker below RECYCLE_BYTES.
+  const dual25 = makeDual(2_500_000)
+  const dual60Obj = makeDual(6_000_000)
+  let spawns = 0
+  const hook = createHook({ init(_id, type) { if (type === "WORKER") spawns++ } }).enable()
+  t.after(() => hook.disable())
+
+  const r25s = await runScript('const r = await call("s.big", {}); return [r.structuredContent.count, r.structuredContent.marker]', async () => ({ result: { content: dual25.content, structuredContent: dual25.structuredContent } }))
+  assert.deepEqual(JSON.parse(r25s.text), [dual25.structuredContent.count, "🚀漢字"])
+
+  const r25t = await runScript('const r = await call("s.big", {}); return [r.content[0].text.length, r.content[0].text.includes("🚀漢字")]', async () => ({ result: { content: dual25.content, structuredContent: dual25.structuredContent } }))
+  assert.deepEqual(JSON.parse(r25t.text), [dual25.text.length, true])
+
+  const r60t = await runScript('const r = await call("s.big", {}); return [r.content[0].text.length, r.content[0].text.includes("🚀漢字")]', async () => ({ result: { content: dual60Obj.content, structuredContent: dual60Obj.structuredContent } }))
+  assert.deepEqual(JSON.parse(r60t.text), [dual60Obj.text.length, true])
+
+  // Follow-up script reuses the SAME warm worker (0 extra spawns -> worker was NOT evicted by RECYCLE_BYTES).
+  const warmFollowUp = await runScript("return 42", async () => ({ result: {} }))
+  assert.equal(warmFollowUp.text, "42")
+  assert.equal(spawns, 0)
+
+  // 6 MB dense array-of-objects structuredContent also succeeds without WASM OOM.
+  const r60s = await runScript('const r = await call("s.big", {}); return [r.structuredContent.count, r.structuredContent.marker]', async () => ({ result: { content: dual60Obj.content, structuredContent: dual60Obj.structuredContent } }))
+  assert.deepEqual(JSON.parse(r60s.text), [dual60Obj.structuredContent.count, "🚀漢字"])
 })

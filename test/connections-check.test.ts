@@ -380,21 +380,21 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
   await callOne("alpha")
   assert.equal(statusCount("alpha"), 5)
 
-  // search: true refreshes live and repopulates the cache for subsequent reads.
+  // search: true reuses warm cached status for healthy aliases and keeps the cache warm for subsequent reads.
   await session.use(() => {}, { waitFor: "alpha", search: true })
-  assert.equal(statusCount("alpha"), 6)
+  assert.equal(statusCount("alpha"), 5)
   await callOne("alpha")
-  assert.equal(statusCount("alpha"), 6)
+  assert.equal(statusCount("alpha"), 5)
 
   // Advancing past the 30 s TTL forces a refresh.
   t.mock.timers.tick(30_001)
   await callOne("alpha")
-  assert.equal(statusCount("alpha"), 7)
+  assert.equal(statusCount("alpha"), 6)
 
   // Updating .credentials.json recycles the session and refreshes status.
   writeFileSync(join(codexHome, ".credentials.json"), '{"mcp":{}}')
   await callOne("alpha")
-  assert.equal(statusCount("alpha"), 8)
+  assert.equal(statusCount("alpha"), 7)
   assert.equal(readEvents().filter(e => e === "spawn").length, 2)
 })
 
