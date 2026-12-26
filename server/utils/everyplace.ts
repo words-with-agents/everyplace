@@ -2,7 +2,7 @@ import { skillActions, type SkillWriter } from "./skill-authorship.ts"
 import { agentActor, OWNER, recordHistoryBatch, withHistory, type Actor } from "./history.ts"
 import { Buffer } from "node:buffer"
 import { deviceRules } from "../../shared/model-settings.ts"
-import { and, asc, eq, exists, gt, inArray, isNotNull, isNull, ne, sql, type SQL } from "drizzle-orm"
+import { and, asc, eq, exists, getTableColumns, gt, inArray, isNotNull, isNull, lte, ne, sql, type SQL } from "drizzle-orm"
 import { alias, type SQLiteAsyncDatabase } from "drizzle-orm/sqlite-core"
 import type { InferOutput } from "valibot"
 import type { AccountEdit, AccountSelection, AgentFiles, BundlePeer, BundleTicket, MachineBody, ModelEdit, MachineTarget, TargetDefault, SyncBody, TailscaleBody, WorkspaceSettings } from "./everyplace-schemas.ts"
@@ -230,6 +230,19 @@ async function workspaceRevision(db: Db, userId: string, workspaceId: string) {
 function itemRows(db: Db, workspaceId: string, skillsOnly = false) {
   return db.select()
     .from(everyplaceItems)
+    .where(and(eq(everyplaceItems.workspaceId, workspaceId), skillsOnly ? eq(everyplaceItems.kind, "skill") : undefined))
+    .orderBy(asc(everyplaceItems.kind), asc(everyplaceItems.name))
+}
+
+/** Every item, but a skill written at or before `held` comes without body or files: the computer already has them. */
+function itemRowsHeld(db: Db, workspaceId: string, skillsOnly: boolean, held: number) {
+  const same = and(eq(everyplaceItems.kind, "skill"), lte(everyplaceItems.revision, held))
+  return db.select({
+    ...getTableColumns(everyplaceItems),
+    body: sql<string>`CASE WHEN ${same} THEN '' ELSE ${everyplaceItems.body} END`,
+    files: sql`CASE WHEN ${same} THEN NULL ELSE ${everyplaceItems.files} END`.mapWith(everyplaceItems.files),
+    held: sql<boolean>`${same}`.mapWith(Boolean),
+  }).from(everyplaceItems)
     .where(and(eq(everyplaceItems.workspaceId, workspaceId), skillsOnly ? eq(everyplaceItems.kind, "skill") : undefined))
     .orderBy(asc(everyplaceItems.kind), asc(everyplaceItems.name))
 }
@@ -1050,7 +1063,9 @@ async function readDeviceSync(db: Db, machine: DeviceMachine, report: DeviceRepo
   })())[0]
   if (!workspace) throw new HTTPError({ status: 401, message: "This computer was removed. Pair it again." })
   const { revision, skillsOnly } = workspace
-  const items = report.since === revision ? null : await deviceItems(db, machine.id, machine.workspaceId, workspace.importProfile, skillsOnly, report)
+  // A computer that keeps its last list gets only the skills written since, as long as it can store their files.
+  const held = report.holdsItems && report.skillFiles && report.since >= 0 && report.since < revision ? report.since : undefined
+  const items = report.since === revision ? null : await deviceItems(db, machine.id, machine.workspaceId, workspace.importProfile, skillsOnly, report, held)
   const sameRevision = exists(db.select({ id: everyplaceWorkspaces.id }).from(everyplaceWorkspaces)
     .where(and(eq(everyplaceWorkspaces.id, machine.workspaceId), eq(everyplaceWorkspaces.revision, revision))))
   const now = Date.now()
@@ -1112,16 +1127,17 @@ async function readDeviceSync(db: Db, machine: DeviceMachine, report: DeviceRepo
   return { ...response, doctorId: check.id }
 }
 
-async function deviceItems(db: Db, machineId: string, workspaceId: string, profile: string, skillsOnly: boolean, { skillTargets, connectionTargets, skillFiles }: DeviceReport) {
+async function deviceItems(db: Db, machineId: string, workspaceId: string, profile: string, skillsOnly: boolean, { skillTargets, connectionTargets, skillFiles }: DeviceReport, held?: number) {
   // A concurrent insert must not appear in the item list after we read its exclusions.
   const [rows, exclusions] = await batchQueries(db, [
-    () => itemRows(db, workspaceId, skillsOnly),
+    () => held === undefined ? itemRows(db, workspaceId, skillsOnly) : itemRowsHeld(db, workspaceId, skillsOnly, held),
     () => db.select(targetColumns).from(skillExclusions).where(eq(skillExclusions.machineId, machineId)),
   ] as const)
+  const unchanged = new Set(rows.flatMap(row => "held" in row && row.held ? [row.id] : []))
   const byItem = Map.groupBy(exclusions, e => e.itemId)
   const active = rows.some(row => row.readPreference?.machineId === machineId)
     ? verifiedReads((await workspaceInventoryQuery(db, workspaceId))[0]?.apps ?? [], rows) : []
-  return rows.flatMap(row => {
+  const items = rows.flatMap((row): Array<Item & { disabledAgents?: string[] }> => {
     const item = toItem(row)
     if (item.optIn && item.kind === "instruction" && item.name === readPreferenceName) {
       const selection = row.readPreference
@@ -1145,6 +1161,8 @@ async function deviceItems(db: Db, machineId: string, workspaceId: string, profi
     if ((item.kind === "connection" || item.optIn) && disabledAgents.length === skillAgents.length) return []
     return [{ ...item, disabledAgents }]
   })
+  // The computer fills a held skill from its copy, so the answer keeps the type of a full item.
+  return items.map(item => unchanged.has(item.id) ? { id: item.id, held: true, ...(item.disabledAgents && { disabledAgents: item.disabledAgents }) } as unknown as (typeof items)[number] : item)
 }
 
 export async function setDiscovery(db: Db, userId: string, workspaceId: string, machineId: string, enabled: boolean, by: Actor = OWNER) {

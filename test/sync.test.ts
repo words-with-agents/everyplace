@@ -367,3 +367,33 @@ test("agent defaults reach new computers, keep overrides and reset without chang
   await override(null)
   assert.deepEqual((await deviceSync(db, first, poll)).items?.[0], off)
 })
+
+test("a computer that keeps its list gets a body only for the skills written since", async () => {
+  const db = testDb()
+  const [ws] = await privateWorkspaces(db, "owner")
+  const machine = await machineFromToken(db, "Bearer " + (await pairComputer(db, "owner", ws!.id, "Laptop")).token)
+  const skill = (name: string, body = name) => ({ kind: "skill" as const, name, body: `---\nname: ${name}\ndescription: ${name}\n---\n${body}` })
+  const a = await saveItem(db, "owner", ws!.id, skill("a"))
+  const b = await saveItem(db, "owner", ws!.id, skill("b"))
+  const gone = await saveItem(db, "owner", ws!.id, skill("gone"))
+  await saveItem(db, "owner", ws!.id, { kind: "script", name: "run.sh", body: "echo" })
+  const held = (await getWorkspace(db, "owner", ws!.id)).revision
+  const poll = { applied: held, since: held, skillFiles: true, skillTargets: true, connectionTargets: true, holdsItems: true }
+
+  assert.equal((await deviceSync(db, machine, poll)).items, null)
+  await saveItem(db, "owner", ws!.id, { ...skill("b", "new"), id: b.id, version: b.version })
+  await deleteItem(db, "owner", ws!.id, gone.id)
+  await setSkillTarget(db, "owner", ws!.id, machine.id, { itemId: a.id, agent: "codex", enabled: false })
+  const answer = (await deviceSync(db, machine, poll)).items!
+  const [script, ...skills] = answer as Array<{ id: string, body: string }>
+  assert.equal(script!.body, "echo")
+  assert.deepEqual(skills[0], { id: a.id, held: true, disabledAgents: ["codex"] })
+  assert.equal(skills[1]!.id, b.id)
+  assert.match(skills[1]!.body, /new$/)
+  assert.equal(skills.length, 2)
+
+  // Anything else is a full list, so an old client and a restored backup see what they always saw.
+  for (const full of [{ ...poll, holdsItems: undefined }, { ...poll, skillFiles: false }, { ...poll, since: held + 100 }, { ...poll, since: -1 }]) {
+    assert.equal((await deviceSync(db, machine, full)).items!.some(item => "held" in item), false)
+  }
+})
