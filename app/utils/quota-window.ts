@@ -87,13 +87,41 @@ export function quotaOutlook({ points, gaps, resets, paceKnown, perDay }: Return
 
 /** The average left per hour. An account keeps its last reading until the next one. */
 export function quotaPast(rows: readonly { account: string; at: number; week: number | null }[], accounts: readonly string[], now: number) {
-  const last = new Map<string, number>()
-  const points = new Map<number, { x: number; y: number; accounts: (number | null)[] }>()
-  for (const row of rows.toSorted((a, b) => a.at - b.at)) {
-    if (row.week === null || row.at >= now || !accounts.includes(row.account)) continue
-    last.set(row.account, row.week)
-    const x = Math.floor(row.at / hour) * hour
-    points.set(x, { x, y: sum([...last.values()]) / last.size, accounts: accounts.map(id => last.get(id) ?? null) })
+  if (!rows.length || !accounts.length) return []
+  const index = new Map<string, number>()
+  for (let i = 0; i < accounts.length; i++) index.set(accounts[i]!, i)
+  let ordered = rows
+  for (let i = 1; i < rows.length; i++) {
+    if (rows[i]!.at < rows[i - 1]!.at) {
+      ordered = rows.toSorted((a, b) => a.at - b.at)
+      break
+    }
   }
-  return [...points.values()]
+  const last = Array.from<number | null>({ length: accounts.length }).fill(null)
+  const points: { x: number; y: number; accounts: (number | null)[] }[] = []
+  let curHour: number | null = null
+  const flush = () => {
+    let total = 0
+    let count = 0
+    for (let i = 0; i < last.length; i++) {
+      const value = last[i]!
+      if (value !== null) {
+        total += value
+        count++
+      }
+    }
+    points.push({ x: curHour!, y: total / count, accounts: last.slice() })
+  }
+  for (let i = 0; i < ordered.length; i++) {
+    const row = ordered[i]!
+    if (row.week === null || row.at >= now) continue
+    const slot = index.get(row.account)
+    if (slot === undefined) continue
+    const x = Math.floor(row.at / hour) * hour
+    if (curHour !== null && x !== curHour) flush()
+    curHour = x
+    last[slot] = row.week
+  }
+  if (curHour !== null) flush()
+  return points
 }

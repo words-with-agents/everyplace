@@ -1,6 +1,11 @@
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
 import { register } from "node:module"
 import { test } from "node:test"
+import { transformSync } from "esbuild"
+import * as vue from "vue"
+import * as linkActivity from "../app/utils/link-activity.ts"
+import * as linkSessions from "../app/utils/link-sessions.ts"
 
 // The composable leans on Nuxt auto-imports and browser packages, so the test supplies small stand-ins.
 const stubs: Record<string, string> = {
@@ -9,10 +14,10 @@ const stubs: Record<string, string> = {
   "fleetlink/pairing": "export const readPairingLink = () => null; export const redeemPairing = async () => ({})",
   "fleetlink/routes": "export const loopbackRoute = () => ({}); export const tailscaleRoute = () => ({}); export const tunnelRoute = () => ({}); export const networkPermission = async () => null",
   "fleetlink/stream": "export const connect = (...a) => globalThis.__connect(...a)",
-  "fleetlink/trace": "export const startSpan = () => ({})",
+  "fleetlink/trace": "export const startSpan = () => ({ context: { traceId: 't1' }, end() {} })",
 }
 const local: Record<string, string> = {
-  "../utils/link-store": "export const machineStore = globalThis.__store",
+  "../utils/link-store": "export const machineStore = { all: (...a) => globalThis.__store.all(...a), put: (...a) => globalThis.__store.put(...a), remove: (...a) => globalThis.__store.remove(...a) }",
   "../utils/link-pairing": "export const onPairing = () => {}",
   "../utils/link-status": "export const routeName = String",
   "../utils/link-trace": "export const formatMs = String",
@@ -26,13 +31,13 @@ export async function resolve(specifier, context, next) {
 }`
 register(`data:text/javascript,${encodeURIComponent(source({ ...stubs, ...local }))}`)
 
-const box = <T>(value: T) => ({ value })
 Object.assign(globalThis, {
-  ref: box,
-  shallowRef: box,
-  reactive: (value: object) => value,
-  shallowReactive: (value: object) => value,
-  computed: (get: () => unknown) => ({ get value() { return get() } }),
+  ref: vue.ref,
+  shallowRef: vue.shallowRef,
+  reactive: vue.reactive,
+  shallowReactive: vue.shallowReactive,
+  computed: vue.computed,
+  watch: vue.watch,
 })
 
 test("a forget that lands while a reconnect reads the store does not bring the machine back", async () => {
@@ -72,4 +77,155 @@ test("a forget that lands while a reconnect reads the store does not bring the m
   assert.deepEqual(link.machines.value, [])
   assert.equal(link.connection("m1"), undefined)
   assert.ok(opened.every(connection => connection.closed), "no connection is left open for the forgotten machine")
+})
+
+test("answered and request update lastAnsweredAt reactively without recomputing machine lists or open-id watches", async (t) => {
+  const records = Array.from({ length: 20 }, (_, i) => ({
+    id: `m_${i}`,
+    credential: { label: `Mac-${i}`, machine: { thumbprint: `thumb_${i}____` }, scopes: ["read"], expiresAt: 0, endpoints: [] },
+    key: {},
+    pairedAt: 0,
+  }))
+  const stateHandlers = new Map<string, (status: { state: string }) => void>()
+  Object.assign(globalThis, {
+    __store: {
+      all: async () => [...records],
+      put: async () => {},
+      remove: async () => {},
+    },
+    __connect: ({ credential }: { credential: { label: string } }) => {
+      const id = records.find(r => r.credential.label === credential.label)!.id
+      return {
+        status: { state: "open" },
+        onState(cb: (status: { state: string }) => void) { stateHandlers.set(id, cb) },
+        onEndpoints() {},
+        async request() { return { ok: true } },
+        close() {},
+      }
+    },
+  })
+  const { useLinkMachines } = await import("../app/composables/useLinkMachines.ts?reactivity")
+  const link = useLinkMachines()
+  await link.load()
+  assert.equal(link.machines.value.length, 20)
+
+  const scope = vue.effectScope()
+  t.after(() => scope.stop())
+
+  let hostsRuns = 0
+  let openIdsWatchRuns = 0
+  let selectedLastAnsweredRuns = 0
+  let otherMachineAnsweredRuns = 0
+  let selectedLastAnswered!: vue.ComputedRef<number | null>
+  let otherMachineAnswered!: vue.ComputedRef<number | null>
+
+  scope.run(() => {
+    const hosts = vue.computed(() => {
+      hostsRuns++
+      return link.machines.value.filter(m => m.status.state === "open" && m.scopes.includes("read"))
+    })
+    vue.watch(
+      () => link.machines.value.filter(m => m.status.state === "open").map(m => m.id),
+      () => { openIdsWatchRuns++ },
+      { flush: "sync" },
+    )
+    vue.watchEffect(() => { void hosts.value }, { flush: "sync" })
+    selectedLastAnswered = vue.computed(() => {
+      selectedLastAnsweredRuns++
+      return link.selected.value?.lastAnsweredAt ?? null
+    })
+    otherMachineAnswered = vue.computed(() => {
+      otherMachineAnsweredRuns++
+      return link.machines.value[1]?.lastAnsweredAt ?? null
+    })
+    vue.watchEffect(() => { void selectedLastAnswered.value; void otherMachineAnswered.value }, { flush: "sync" })
+  })
+
+  hostsRuns = 0
+  openIdsWatchRuns = 0
+  selectedLastAnsweredRuns = 0
+  otherMachineAnsweredRuns = 0
+
+  for (let i = 0; i < 100; i++) {
+    link.answered(`m_${i % 20}`)
+  }
+  await link.request("m_0", "activity.list", {})
+
+  assert.equal(hostsRuns, 0, "answered/request must not invalidate downstream hosts computeds")
+  assert.equal(openIdsWatchRuns, 0, "answered/request must not trigger usePrimaryMachine open-id watches")
+  assert.ok(selectedLastAnswered.value !== null && selectedLastAnswered.value > 0, "selected machine lastAnsweredAt updates")
+  assert.ok(selectedLastAnsweredRuns >= 1, "LinkEmbed-style lastAnsweredAt computed reacts to updates")
+  assert.ok(otherMachineAnswered.value !== null && otherMachineAnswered.value > 0, "LinkMachines-style per-machine lastAnsweredAt updates")
+  assert.ok(otherMachineAnsweredRuns >= 1, "LinkMachines-style per-machine lastAnsweredAt computed reacts to updates")
+
+  // Updating m_1 alone does not trigger m_0's lastAnsweredAt computed.
+  const prevSelectedRuns = selectedLastAnsweredRuns
+  const prevOther = otherMachineAnswered.value
+  const now = Date.now()
+  while (Date.now() === now) {}
+  link.answered("m_1")
+  assert.equal(selectedLastAnsweredRuns, prevSelectedRuns, "updating another machine does not trigger m_0 lastAnsweredAt")
+  assert.ok(otherMachineAnswered.value! > prevOther!)
+
+  // A status transition preserves the reactive lastAnsweredAt getter.
+  stateHandlers.get("m_0")?.({ state: "connecting" })
+  stateHandlers.get("m_0")?.({ state: "open" })
+  const afterReconnect = selectedLastAnswered.value!
+  const beforeTick = Date.now()
+  while (Date.now() === beforeTick) {}
+  link.answered("m_0")
+  assert.ok(selectedLastAnswered.value! > afterReconnect, "lastAnsweredAt stays reactive after status updates")
+
+  await link.forget("m_1")
+  assert.equal(link.machines.value.some(m => m.id === "m_1"), false)
+})
+
+test("useLinkRead skips writing paired localStorage when computers are unchanged", async (t) => {
+  const source = readFileSync(new URL("../app/composables/useLinkRead.ts", import.meta.url), "utf8")
+  const { code } = transformSync(source, { loader: "ts", format: "cjs" })
+  let pairedWrites = 0
+  const pairedInner = vue.ref<Record<string, string[]>>({})
+  const paired = vue.computed({
+    get: () => pairedInner.value,
+    set: (next) => {
+      pairedWrites++
+      pairedInner.value = next
+    },
+  })
+  let currentComputers = ["mc_1"]
+  const machines = vue.shallowRef([{ id: "link_1", label: "Mac", scopes: ["read"], status: { state: "open" }, lastAnsweredAt: null, expiresAt: 0 }])
+  const mockLink = {
+    machines,
+    ready: vue.ref(true),
+    load: async () => {},
+    request: async () => ({ result: { computers: [...currentComputers], checkedAt: Date.now() }, traceId: "t1" }),
+  }
+  const mod = { exports: {} as typeof import("../app/composables/useLinkRead.ts") }
+  const load = (name: string) => {
+    if (name === "@vueuse/core") return { useDocumentVisibility: () => vue.ref("visible"), useIntervalFn: () => {}, useLocalStorage: () => paired }
+    if (name === "../utils/link-activity") return linkActivity
+    if (name === "../utils/link-sessions") return linkSessions
+    return {}
+  }
+  new Function("require", "module", "ref", "computed", "watch", "shallowReactive", "onMounted", "useLinkMachines", code)(
+    load, mod, vue.ref, vue.computed, vue.watch, vue.shallowReactive, () => {}, () => mockLink,
+  )
+
+  const scope = vue.effectScope()
+  t.after(() => scope.stop())
+  let reader!: ReturnType<typeof mod.exports.useLinkRead>
+  scope.run(() => {
+    reader = mod.exports.useLinkRead("activity.list", () => ["mc_1", "mc_2"], { every: 5000, poll: false })
+  })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(pairedWrites, 1)
+  assert.deepEqual(pairedInner.value, { link_1: ["mc_1"] })
+
+  for (let i = 0; i < 5; i++) await reader.refresh()
+  assert.equal(pairedWrites, 1, "unchanged computers must not rewrite localStorage")
+
+  currentComputers = ["mc_1", "mc_2"]
+  await reader.refresh()
+  assert.equal(pairedWrites, 2, "changed computers must update localStorage")
+  assert.deepEqual(pairedInner.value, { link_1: ["mc_1", "mc_2"] })
 })

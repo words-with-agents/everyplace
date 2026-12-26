@@ -1,6 +1,6 @@
 export const FRONT = /^\uFEFF?---\r?\n([\s\S]*?\n)?---(?:\r?\n|$)/
 export const OPEN_FRONT = /^\uFEFF?---\r?\n/
-const MAX_FIELD_CACHE = 512
+const MAX_FIELD_CACHE = 4096
 const MAX_CACHED_HEADER = 4096
 
 export type Field = "name" | "description"

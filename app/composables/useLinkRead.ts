@@ -10,6 +10,10 @@ function answersOf(method: string) {
   return answers.get(method)!
 }
 
+function sameComputers(a: readonly string[] | undefined, b: readonly string[]) {
+  return a !== undefined && a.length === b.length && a.every((id, index) => id === b[index])
+}
+
 /**
  * Reads one link method from every open pairing of this browser with read access, again every `every` ms while
  * the page is visible, and says how each of this workspace's computers is reached. Nothing is kept on the server.
@@ -49,7 +53,9 @@ export function useLinkRead<T extends LinkAnswer>(method: string, machineIds: ()
     await readLink<T>(link.request, hosts.value, method, options.params?.(), ({ id, result, error }) => {
       if (result) {
         results.set(id, result)
-        paired.value = { ...paired.value, [id]: result.computers }
+        if (!sameComputers(paired.value[id], result.computers)) {
+          paired.value = { ...paired.value, [id]: result.computers }
+        }
       } else {
         results.delete(id)
         errors.push(error as LinkFailure)
@@ -66,7 +72,7 @@ export function useLinkRead<T extends LinkAnswer>(method: string, machineIds: ()
   }
 
   onMounted(() => void link.load())
-  // Every successful request updates lastAnsweredAt. Only changes in open IDs need a new read.
+  // Only changes in open IDs need a new read.
   watch([link.ready, () => JSON.stringify(openIds.value)], () => void refresh(), { immediate: true })
   if (options.poll !== false) {
     const visibility = useDocumentVisibility()
