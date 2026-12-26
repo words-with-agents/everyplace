@@ -390,34 +390,6 @@ export const T3_SEARCH_THREADS = `WITH wanted(path) AS (SELECT value FROM json_e
     AND (${T3_WORKTREE}) IS NOT NULL AND (${T3_WORKTREE}) IN (SELECT path FROM wanted)
     AND p.deleted_at IS NULL AND p.archived_at IS NULL`
 
-const ITEM_REVISIONS_SQL = `SELECT i.thread_id,
-  COUNT(*) AS n,
-  MAX(i.ordinal) AS max_ord,
-  SUM(i.ordinal) AS sum_ord,
-  MAX(i.updated_at) AS max_u,
-  MAX(i.turn_item_id) AS max_id,
-  MAX(i.run_id) AS max_run,
-  COUNT(i.run_id) AS n_run,
-  SUM(i.status = 'completed') AS n_ok,
-  SUM(i.status = 'failed') AS n_fail,
-  SUM(i.status = 'running') AS n_run_st,
-  SUM(octet_length(i.status)) AS st_len
-  FROM orchestration_v2_projection_turn_items i
-  WHERE i.type = 'dynamic_tool' AND i.thread_id IN (SELECT value FROM json_each(?))
-  GROUP BY i.thread_id`
-
-const messageRevisionsSql = userMessages => `SELECT m.thread_id,
-  COUNT(*) AS n,
-  MAX(m.updated_at) AS max_u,
-  MAX(m.created_at) AS max_c,
-  MAX(m.message_id) AS max_id,
-  MAX(m.run_id) AS max_run,
-  COUNT(m.run_id) AS n_run,
-  SUM(octet_length(m.payload_json)) AS plen
-  FROM orchestration_v2_projection_messages m
-  WHERE ${userMessages} AND m.thread_id IN (SELECT value FROM json_each(?))
-  GROUP BY m.thread_id`
-
 export function scanT3(home, projects, visit, { search, dir = join(home, ".t3"), db: existingDb } = {}) {
   const db = existingDb ?? new DatabaseSync(t3Database(dir), { readOnly: true, timeout: 5000 })
   const ownsDb = !existingDb
@@ -439,17 +411,20 @@ export function scanT3(home, projects, visit, { search, dir = join(home, ".t3"),
     const threadList = JSON.stringify(matched.map(thread => thread.thread_id))
     const userMessages = search ? "role = 'user' AND streaming = 0" : "role = 'user'"
     const itemRevisions = new Map()
-    for (const row of db.prepare(ITEM_REVISIONS_SQL).iterate(threadList)) {
-      itemRevisions.set(row.thread_id, [
-        row.n, row.max_ord, row.sum_ord, row.max_u, row.max_id, row.max_run,
-        row.n_run, row.n_ok, row.n_fail, row.n_run_st, row.st_len,
-      ])
+    for (const row of db.prepare(`SELECT i.thread_id,
+      json_group_array(json_array(i.turn_item_id, i.run_id, i.ordinal, i.status, i.updated_at) ORDER BY i.ordinal, i.turn_item_id) AS revision
+      FROM orchestration_v2_projection_turn_items i
+      WHERE type = 'dynamic_tool' AND thread_id IN (SELECT value FROM json_each(?))
+      GROUP BY i.thread_id`).iterate(threadList)) {
+      itemRevisions.set(row.thread_id, row.revision)
     }
     const messageRevisions = new Map()
-    for (const row of db.prepare(messageRevisionsSql(userMessages)).iterate(threadList)) {
-      messageRevisions.set(row.thread_id, [
-        row.n, row.max_u, row.max_c, row.max_id, row.max_run, row.n_run, row.plen,
-      ])
+    for (const row of db.prepare(`SELECT m.thread_id,
+      json_group_array(json_array(m.message_id, m.run_id, m.updated_at) ORDER BY m.created_at, m.message_id) AS revision
+      FROM orchestration_v2_projection_messages m
+      WHERE ${userMessages} AND thread_id IN (SELECT value FROM json_each(?))
+      GROUP BY m.thread_id`).iterate(threadList)) {
+      messageRevisions.set(row.thread_id, row.revision)
     }
     const items = db.prepare(`SELECT turn_item_id, run_id, status, updated_at, payload_json
       FROM orchestration_v2_projection_turn_items WHERE thread_id = ? AND type = 'dynamic_tool' ORDER BY ordinal, turn_item_id`)

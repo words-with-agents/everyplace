@@ -1,5 +1,6 @@
 import { execFile, spawnSync } from "node:child_process"
 import { existsSync, readFileSync, statSync } from "node:fs"
+import { homedir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 
@@ -106,7 +107,7 @@ export function showThreadLater({ t3, dir, thread }) {
   }))
 }
 
-const GIT_ENV_OVERRIDES = ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT"]
+const GIT_ENV_OVERRIDES = ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"]
 const BARE_HEAD = /^(?:ref:|[\da-f]{40,64}\r?\n?$)/i
 
 function isBareGitDir(dir) {
@@ -304,7 +305,26 @@ function spawnOriginUrl(root) {
   return status === 0 ? stdout?.trim() || undefined : undefined
 }
 
-function readOriginUrl(root) {
+// Let Git resolve includes, URL rewriting and origin settings outside the repository.
+function needsGitConfigResolution() {
+  const env = process.env
+  if (env.GIT_CONFIG_COUNT || env.GIT_CONFIG_PARAMETERS) return true
+  const home = homedir()
+  const files = env.GIT_CONFIG_GLOBAL
+    ? [env.GIT_CONFIG_GLOBAL]
+    : [join(home, ".gitconfig"), join(env.XDG_CONFIG_HOME || join(home, ".config"), "git/config")]
+  if (!env.GIT_CONFIG_NOSYSTEM) files.push(env.GIT_CONFIG_SYSTEM || "/etc/gitconfig")
+  for (const file of files) {
+    try {
+      if (/^\s*\[\s*(?:url|include|includeif|remote)\b/im.test(readFileSync(file, "utf8"))) return true
+    } catch (error) {
+      if (error.code !== "ENOENT") return true
+    }
+  }
+  return false
+}
+
+function readOriginUrl(root, useGit) {
   if (typeof root !== "string" || !root) return undefined
   const found = findGitDirs(root)
   if (found.kind === "none") return undefined
@@ -318,7 +338,7 @@ function readOriginUrl(root) {
     return spawnOriginUrl(root)
   }
   const parsed = parseGitConfigFile(configText)
-  if (parsed.fallback) return spawnOriginUrl(root)
+  if (parsed.fallback || useGit) return spawnOriginUrl(root)
   let url = parsed.originUrl
   if (parsed.worktreeConfig && parsed.repoFormatVersion >= 1 && found.gitDir !== found.commonDir) {
     const wtConfigFile = join(found.gitDir, "config.worktree")
@@ -338,8 +358,8 @@ function readOriginUrl(root) {
 }
 
 /** `owner/repo` of a folder's `origin` remote. */
-function originRepo(root) {
-  const url = readOriginUrl(root)
+function originRepo(root, useGit) {
+  const url = readOriginUrl(root, useGit)
   return /^(?:\w+:\/\/[^/]+\/|[^/]*:)(.+?)(?:\.git)?\/?$/.exec(url ?? "")?.[1]
 }
 
@@ -350,8 +370,9 @@ function originRepo(root) {
 export function t3Projects(dir, name) {
   if (!hasT3(dir)) return []
   const projects = readT3(dir, "SELECT project_id AS id, title, workspace_root AS root FROM projection_projects WHERE deleted_at IS NULL AND archived_at IS NULL")
+  const useGit = name.includes("/") && needsGitConfigResolution()
   const found = projects.filter(project => project.id === name || project.title === name
-    || (name.includes("/") && originRepo(project.root) === name))
+    || (name.includes("/") && originRepo(project.root, useGit) === name))
   return found.map(project => project.id)
 }
 

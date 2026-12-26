@@ -1,21 +1,17 @@
 import { createHash } from "node:crypto"
-import { chmodSync, mkdirSync, statSync } from "node:fs"
+import { mkdirSync, statSync } from "node:fs"
 import { dirname, resolve } from "node:path"
-import { DatabaseSync } from "node:sqlite"
+import { maintain, openLocalStore } from "@everyplace/ai-recovery/local-store"
 
 const IDLE_CLOSE_MS = 250
-const WAL_LIMIT = 4 * 1024 * 1024
 const queues = new Map()
 const pool = new Map()
 const digest = value => createHash("sha256").update(value).digest("hex")
 const uncertain = Object.freeze({ status: "uncertain" })
 
+// Keep the latest route per subject until unbound and one receipt per delivery
+// indefinitely for replay protection. Pending claims survive until resolved.
 const SCHEMA = `
-  PRAGMA busy_timeout = 5000;
-  PRAGMA journal_size_limit = ${WAL_LIMIT};
-  PRAGMA wal_autocheckpoint = 1000;
-  PRAGMA journal_mode = WAL;
-  PRAGMA synchronous = NORMAL;
   CREATE TABLE IF NOT EXISTS routes (
     scope TEXT, subject TEXT, session TEXT, binding TEXT, PRIMARY KEY (scope, subject)
   );
@@ -53,10 +49,10 @@ process.on("beforeExit", () => closeAutomationStores())
 
 function openEntry(resolved) {
   mkdirSync(dirname(resolved), { recursive: true, mode: 0o700 })
-  const db = new DatabaseSync(resolved, { timeout: 5000 })
+  const db = openLocalStore(resolved)
   try {
-    chmodSync(resolved, 0o600)
     db.exec(SCHEMA)
+    maintain(db, { budgets: [] })
     const stmts = {
       findEvent: db.prepare("SELECT * FROM events WHERE scope = ? AND delivery = ?"),
       findPending: db.prepare("SELECT pid, delivery FROM events WHERE scope = ? AND subject = ? AND receipt IS NULL"),

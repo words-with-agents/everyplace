@@ -279,6 +279,19 @@ test("latest run failures and stops use T3's covering turn-item indexes in batch
 test("t3Projects reads origin remotes directly from git config with zero spawns and falls back on includes", t => {
   const root = mkdtempSync(join(tmpdir(), "t3-projects-git-"))
   t.after(() => rmSync(root, { recursive: true, force: true }))
+  const globalConfig = join(root, "global-config")
+  writeFileSync(globalConfig, "")
+  for (const [key, value] of Object.entries({
+    GIT_CONFIG_GLOBAL: globalConfig, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_COUNT: "", GIT_CONFIG_PARAMETERS: "",
+  })) {
+    const previous = process.env[key]
+    if (value) process.env[key] = value
+    else delete process.env[key]
+    t.after(() => {
+      if (previous === undefined) delete process.env[key]
+      else process.env[key] = previous
+    })
+  }
   const t3Dir = join(root, "t3")
   mkdirSync(join(t3Dir, "userdata"), { recursive: true })
   const db = new DatabaseSync(t3Database(t3Dir))
@@ -411,6 +424,9 @@ test("t3Projects reads origin remotes directly from git config with zero spawns 
     ins.run("p-url", "url", urlRepo)
     assert.deepEqual(t3Projects(t3Dir, "acme/rewritten"), ["p-url"])
     assert.equal(spawns, 3, `expected fallback git spawns for [include] + [url], got ${spawns}`)
+    writeFileSync(globalConfig, '[url "https://github.com/acme/"]\n  insteadOf = shortcut:\n')
+    writeFileSync(join(urlRepo, ".git/config"), '[remote "origin"]\n  url = shortcut:global.git\n')
+    assert.deepEqual(t3Projects(t3Dir, "acme/global"), ["p-url"])
   } finally {
     spy.mock.restore()
     syncBuiltinESMExports()

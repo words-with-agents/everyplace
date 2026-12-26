@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto"
-import { chmodSync, mkdirSync, statSync } from "node:fs"
+import { mkdirSync, statSync } from "node:fs"
 import { homedir } from "node:os"
 import { join, resolve } from "node:path"
 import { DatabaseSync } from "node:sqlite"
+import { maintain, openLocalStore } from "@everyplace/ai-recovery/local-store"
 import { t3Database, t3Environment, t3Home, threadLink } from "@everyplace/t3-threads"
 import { scanT3, scanTranscripts, SEARCH_TOOL_LIMIT } from "./sources.mjs"
 
@@ -20,6 +21,8 @@ const MATCHING_NATIVE_IDS_SQL = `SELECT DISTINCT (${NATIVE}) AS id
   FROM orchestration_v2_projection_provider_threads p
   WHERE (${NATIVE}) IS NOT NULL AND (${NATIVE}) IN (SELECT value FROM json_each(?))`
 
+// Reconcile inputs, turns and prompts against live sources on each scan.
+// Keep managed digests indefinitely so deleted T3 threads stay suppressed.
 const CACHE_SCHEMA = `
   CREATE TABLE IF NOT EXISTS inputs(id TEXT PRIMARY KEY, stamp TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS turns(
@@ -144,11 +147,11 @@ export function sessionSearch({ project, home = homedir(), env = process.env, ca
       lastT3 = null
     }
     mkdirSync(cache, { recursive: true, mode: 0o700 })
-    const db = new DatabaseSync(file, { timeout: 5000 })
+    const db = openLocalStore(file, { wal: false })
     try {
       const st = statSync(file, { bigint: true })
-      if ((Number(st.mode) & 0o7777) !== 0o600) chmodSync(file, 0o600)
       db.exec("PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON")
+      maintain(db, { budgets: [] })
       const dataVersionStmt = db.prepare("PRAGMA data_version")
       const conn = {
         db,
@@ -211,7 +214,13 @@ export function sessionSearch({ project, home = homedir(), env = process.env, ca
     }
     if (!reused) {
       const db = new DatabaseSync(dbPath, { readOnly: true, timeout: 5000 })
-      const dataVersionStmt = db.prepare("PRAGMA data_version")
+      let dataVersionStmt
+      try {
+        dataVersionStmt = db.prepare("PRAGMA data_version")
+      } catch (error) {
+        db.close()
+        throw error
+      }
       const conn = {
         db,
         path: dbPath,
@@ -239,7 +248,6 @@ export function sessionSearch({ project, home = homedir(), env = process.env, ca
       exists: true,
       unchanged,
       db: t3Conn.db,
-      conn: t3Conn,
       resolvedDir,
       dbPath,
       dbStamp,
@@ -263,8 +271,6 @@ export function sessionSearch({ project, home = homedir(), env = process.env, ca
 
     const { conn, intact } = acquireCacheConn()
     const db = conn.db
-    const dir = t3Home(env, home)
-    const t3 = acquireT3State(dir, intact)
     let inWriteTx = false
     let failed = false
 
@@ -280,6 +286,8 @@ export function sessionSearch({ project, home = homedir(), env = process.env, ca
     }
 
     try {
+      const dir = t3Home(env, home)
+      const t3 = acquireT3State(dir, intact)
       if (!conn.schemaReady) {
         if (isSchemaReady(db)) {
           conn.schemaReady = true
@@ -495,7 +503,7 @@ export function sessionSearch({ project, home = homedir(), env = process.env, ca
     } finally {
       if (!failed) releaseCacheConn(conn)
       else if (cacheConn === conn) releaseCacheConn(conn)
-      releaseT3Conn(t3.conn)
+      releaseT3Conn(t3Conn)
     }
   }
 }

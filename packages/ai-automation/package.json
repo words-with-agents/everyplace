@@ -13,6 +13,9 @@
   "engines": { "node": ">=22.20.0" },
   "files": ["src"],
   "exports": { ".": "./src/index.mjs" },
+  "dependencies": {
+    "@everyplace/ai-recovery": "workspace:*"
+  },
   "scripts": {
     "lint": "oxlint --deny-warnings src test",
     "test": "node --test test/*.test.mjs"

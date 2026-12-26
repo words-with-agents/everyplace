@@ -89,6 +89,7 @@ test("pooled WAL store recovers after file deletion and handles a 50-delivery bu
 
   const check = new DatabaseSync(input.file, { readOnly: true })
   assert.equal(check.prepare("PRAGMA journal_mode").get().journal_mode, "wal")
+  assert.ok(check.prepare("SELECT at FROM store_maintenance").get().at)
   check.close()
 
   // Unlink the database while the pooled handle is still warm; the next call must reopen cleanly.

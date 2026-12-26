@@ -570,6 +570,7 @@ test("warm sessionSearch skips T3 scans and write locks when unchanged and catch
     const cachePath = join(cache, readdirSync(cache)[0])
     const cacheReader = new DatabaseSync(cachePath)
     t.after(() => cacheReader.close())
+    assert.ok(cacheReader.prepare("SELECT at FROM store_maintenance").get().at)
     const versionStmt = cacheReader.prepare("PRAGMA data_version")
     const beforeVersion = versionStmt.get()
     cacheReader.exec("BEGIN")
@@ -582,15 +583,20 @@ test("warm sessionSearch skips T3 scans and write locks when unchanged and catch
     }
     assert.deepEqual(versionStmt.get(), beforeVersion, `cache data_version must not bump on warm search (${journalMode})`)
 
+    // A later message masks an earlier edit in MAX(updated_at) and length summaries.
+    t3Db.prepare("INSERT INTO orchestration_v2_projection_messages VALUES ('m2', 't1', 'r2', 'user', ?, '2026-10-22T11:16:00.000Z', 0, ?)")
+      .run(timestamp, JSON.stringify({ createdBy: "user", text: "later" }))
+    assert.equal(search({ query: "needle" }).matches[0].excerpt, "needle initial")
+
     // Same-ms in-place UPDATE on turn_items status and message text must be detected immediately.
     t3Db.exec("UPDATE orchestration_v2_projection_turn_items SET status = 'completed', updated_at = '2026-10-22T11:15:00.001Z' WHERE turn_item_id = 'i1'")
     const afterTool = search({ query: "needle" })
     assert.equal(afterTool.matches[0].tools[0].status, "success", `tool status update in ${journalMode}`)
 
     t3Db.prepare("UPDATE orchestration_v2_projection_messages SET updated_at = '2026-10-22T11:15:00.002Z', payload_json = ? WHERE message_id = 'm1'")
-      .run(JSON.stringify({ createdBy: "user", text: "needle edited in place" }))
+      .run(JSON.stringify({ createdBy: "user", text: "needle revised" }))
     const afterMsg = search({ query: "needle" })
-    assert.equal(afterMsg.matches[0].excerpt, "needle edited in place", `message update in ${journalMode}`)
+    assert.equal(afterMsg.matches[0].excerpt, "needle revised", `message update in ${journalMode}`)
   }
 })
 
