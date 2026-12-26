@@ -1,0 +1,4 @@
+CREATE INDEX IF NOT EXISTS `items_workspace_revision_idx` ON `items` (`workspace_id`,`revision`);--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS `items_workspace_targets_idx` ON `items` (`workspace_id`,`kind`,`name`,`id`,`opt_in`,`target_defaults`);--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS `history_workspace_machine_idx` ON `history` (`workspace_id`,`machine_id`,`id`) WHERE "history"."machine_id" IS NOT NULL;--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS `history_workspace_actor_kind_idx` ON `history` (`workspace_id`,(CASE WHEN instr("actor", ':') > 0 THEN substr("actor", 1, instr("actor", ':') - 1) ELSE "actor" END),`id`);

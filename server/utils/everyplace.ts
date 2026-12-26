@@ -4,7 +4,7 @@ import { Buffer } from "node:buffer"
 import { createHash } from "node:crypto"
 import { deviceRules } from "../../shared/model-settings.ts"
 import { combinedMachineBlobsTag } from "../../shared/workspace.ts"
-import { and, asc, eq, exists, gt, inArray, isNotNull, isNull, lte, ne, sql, type SQL } from "drizzle-orm"
+import { and, asc, eq, exists, gt, inArray, isNotNull, isNull, ne, sql, type SQL } from "drizzle-orm"
 import { alias, type SQLiteAsyncDatabase } from "drizzle-orm/sqlite-core"
 import type { InferOutput } from "valibot"
 import type { AccountEdit, AccountSelection, AgentFiles, BundlePeer, BundleTicket, MachineBody, ModelEdit, MachineTarget, TargetDefault, SyncBody, TailscaleBody, WorkspaceSettings } from "./everyplace-schemas.ts"
@@ -253,21 +253,49 @@ function itemRows(db: Db, workspaceId: string, skillsOnly = false) {
     .orderBy(asc(everyplaceItems.kind), asc(everyplaceItems.name))
 }
 
-/** Every item, except items written at or before `held` come without body or files: the computer already has them. */
-function itemRowsHeld(db: Db, workspaceId: string, skillsOnly: boolean, held: number) {
-  const isReadPreference = sql`(${everyplaceItems.readPreference} IS NOT NULL OR (${everyplaceItems.kind} = 'instruction' AND ${everyplaceItems.optIn} = 1 AND ${everyplaceItems.name} = ${readPreferenceName}))`
-  const same = and(lte(everyplaceItems.revision, held), sql`NOT ${isReadPreference}`)
-  // Keep connection URLs in SQL so `verifiedReads` can validate them when a computer has a read preference;
-  // `deviceItems` still omits their body from the wire response for held connections.
-  const blankBody = and(same, ne(everyplaceItems.kind, "connection"))
+/** Only items written after `held`, seeking `items_workspace_revision_idx` instead of scanning unchanged bodies. */
+function itemRowsSince(db: Db, workspaceId: string, skillsOnly: boolean, held: number) {
+  return db.select(syncItemColumns)
+    .from(everyplaceItems)
+    .where(and(
+      eq(everyplaceItems.workspaceId, workspaceId),
+      gt(everyplaceItems.revision, held),
+      skillsOnly ? eq(everyplaceItems.kind, "skill") : undefined,
+    ))
+}
+
+/** Item target metadata from covering index `items_workspace_targets_idx` without reading body/files overflow pages. */
+function itemTargetRows(db: Db, workspaceId: string, skillsOnly = false) {
   return db.select({
-    ...syncItemColumns,
-    body: sql<string>`CASE WHEN ${blankBody} THEN '' ELSE ${everyplaceItems.body} END`.as("body"),
-    files: sql`CASE WHEN ${same} THEN NULL ELSE ${everyplaceItems.files} END`.mapWith(everyplaceItems.files).as("files"),
-    held: sql<boolean>`${same}`.mapWith(Boolean).as("held"),
+    id: everyplaceItems.id,
+    kind: everyplaceItems.kind,
+    name: everyplaceItems.name,
+    optIn: everyplaceItems.optIn,
+    targetDefaults: everyplaceItems.targetDefaults,
   }).from(everyplaceItems)
     .where(and(eq(everyplaceItems.workspaceId, workspaceId), skillsOnly ? eq(everyplaceItems.kind, "skill") : undefined))
     .orderBy(asc(everyplaceItems.kind), asc(everyplaceItems.name))
+}
+
+function itemReadPreferenceRow(db: Db, workspaceId: string) {
+  return db.select(syncItemColumns)
+    .from(everyplaceItems)
+    .where(and(
+      eq(everyplaceItems.workspaceId, workspaceId),
+      eq(everyplaceItems.kind, "instruction"),
+      eq(everyplaceItems.name, readPreferenceName),
+    ))
+}
+
+function connectionRowsForPreference(db: Db, workspaceId: string) {
+  return db.select({
+    id: everyplaceItems.id,
+    kind: everyplaceItems.kind,
+    name: everyplaceItems.name,
+    version: everyplaceItems.version,
+    body: everyplaceItems.body,
+  }).from(everyplaceItems)
+    .where(and(eq(everyplaceItems.workspaceId, workspaceId), eq(everyplaceItems.kind, "connection")))
 }
 
 const targetColumns = { itemId: skillExclusions.itemId, agent: skillExclusions.agent, enabled: skillExclusions.enabled, automatic: skillExclusions.automatic }
@@ -547,36 +575,75 @@ function workspaceExclusions(db: Db, workspaceId: string, have?: string | null) 
 const revisionMoved = (workspaceId: string, revision: number) =>
   sql`(SELECT ${everyplaceWorkspaces.revision} FROM ${everyplaceWorkspaces} WHERE ${everyplaceWorkspaces.id} = ${workspaceId}) <> ${revision}`
 
+const ownedRevisionMoved = (userId: string, workspaceId: string, revision: number) =>
+  sql`(SELECT ${everyplaceWorkspaces.revision} FROM ${everyplaceWorkspaces} WHERE ${everyplaceWorkspaces.id} = ${workspaceId} AND ${everyplaceWorkspaces.userId} = ${userId}) <> ${revision}`
+
+const byKindAndName = (a: { kind: string; name: string }, b: { kind: string; name: string }) =>
+  a.kind === b.kind ? Number(a.name > b.name) - Number(a.name < b.name) : Number(a.kind > b.kind) - Number(a.kind < b.kind)
+
 function parseSinceRevision(since?: string | null) {
   if (since === null || since === undefined || !/^\d+$/.test(since)) return null
   const revision = Number(since)
   return Number.isSafeInteger(revision) && String(revision) === since ? revision : null
 }
 
-function workspaceItemsQuery(db: Db, userId: string, workspaceId: string, since?: string | null, have?: string | null) {
-  const haveRevision = parseSinceRevision(have)
-  const sinceRevision = haveRevision ?? parseSinceRevision(since)
+const workspaceItemColumns = {
+  id: everyplaceItems.id,
+  kind: everyplaceItems.kind,
+  name: everyplaceItems.name,
+  source: everyplaceItems.source,
+  version: everyplaceItems.version,
+  updatedAt: everyplaceItems.updatedAt,
+  grantId: everyplaceItems.grantId,
+  optIn: everyplaceItems.optIn,
+  targetDefaults: everyplaceItems.targetDefaults,
+}
+
+function workspaceItemsQuery(db: Db, userId: string, workspaceId: string, since?: string | null) {
+  const sinceRevision = parseSinceRevision(since)
   if (sinceRevision === null) return itemRows(db, workspaceId)
   // One D1 batch round-trip either way. `since` omits bodies and files in SQL while it matches the stored revision.
-  // `have` returns no rows while it matches, then bodies and files only for the items written after it.
-  const changed = haveRevision === null ? ne(everyplaceWorkspaces.revision, sinceRevision) : gt(everyplaceItems.revision, haveRevision)
+  const changed = ne(everyplaceWorkspaces.revision, sinceRevision)
+  return db.select({
+    ...workspaceItemColumns,
+    body: sql<string>`CASE WHEN ${changed} THEN ${everyplaceItems.body} ELSE '' END`.as("body"),
+    files: sql`CASE WHEN ${changed} THEN ${everyplaceItems.files} END`.mapWith(everyplaceItems.files).as("files"),
+  }).from(everyplaceItems)
+    .innerJoin(everyplaceWorkspaces, eq(everyplaceWorkspaces.id, everyplaceItems.workspaceId))
+    .where(and(eq(everyplaceItems.workspaceId, workspaceId), eq(everyplaceWorkspaces.userId, userId)))
+    .orderBy(asc(everyplaceItems.kind), asc(everyplaceItems.name))
+}
+
+function workspaceChangedItemsQuery(db: Db, userId: string, workspaceId: string, haveRevision: number) {
+  return db.select({
+    ...workspaceItemColumns,
+    body: everyplaceItems.body,
+    files: everyplaceItems.files,
+  }).from(everyplaceItems)
+    .where(and(
+      eq(everyplaceItems.workspaceId, workspaceId),
+      gt(everyplaceItems.revision, haveRevision),
+      ownedRevisionMoved(userId, workspaceId, haveRevision),
+    ))
+}
+
+function workspaceItemTargetsQuery(db: Db, userId: string, workspaceId: string, haveRevision: number) {
+  // Use the owned workspace as the index key. An idle poll yields a NULL key,
+  // so SQLite skips the target seek entirely.
+  const changedWorkspace = db.select({ id: everyplaceWorkspaces.id })
+    .from(everyplaceWorkspaces)
+    .where(and(
+      eq(everyplaceWorkspaces.id, workspaceId),
+      eq(everyplaceWorkspaces.userId, userId),
+      ne(everyplaceWorkspaces.revision, haveRevision),
+    ))
   return db.select({
     id: everyplaceItems.id,
     kind: everyplaceItems.kind,
-    name: everyplaceItems.name,
-    source: everyplaceItems.source,
-    version: everyplaceItems.version,
-    updatedAt: everyplaceItems.updatedAt,
-    grantId: everyplaceItems.grantId,
     optIn: everyplaceItems.optIn,
     targetDefaults: everyplaceItems.targetDefaults,
-    body: sql<string>`CASE WHEN ${changed} THEN ${everyplaceItems.body} ELSE '' END`.as("body"),
-    files: sql`CASE WHEN ${changed} THEN ${everyplaceItems.files} END`.mapWith(everyplaceItems.files).as("files"),
-    changed: sql<boolean>`${changed}`.mapWith(Boolean).as("changed"),
   }).from(everyplaceItems)
-    .innerJoin(everyplaceWorkspaces, eq(everyplaceWorkspaces.id, everyplaceItems.workspaceId))
-    .where(and(eq(everyplaceItems.workspaceId, workspaceId), eq(everyplaceWorkspaces.userId, userId),
-      haveRevision === null ? undefined : ne(everyplaceWorkspaces.revision, haveRevision)))
+    .where(eq(everyplaceItems.workspaceId, changedWorkspace))
     .orderBy(asc(everyplaceItems.kind), asc(everyplaceItems.name))
 }
 
@@ -623,21 +690,38 @@ export async function getWorkspace(db: Db, userId: string, workspaceId: string, 
  * `overrides` on delta polls without expanding them.
  */
 export async function getWorkspaceWithInventory(db: Db, userId: string, workspaceId: string, since?: string | null, have?: string | null, blobs?: string | null, targets?: string | null) {
-  const [owned, rows, machines, exclusions] = await batchQueries(db, [
-    () => db.select({
-      workspace: { ...workspaceColumns, modelRules: everyplaceWorkspaces.modelRules },
-      inventory: { version: connectionInventory.version, apps: connectionInventory.apps },
-    }).from(everyplaceWorkspaces)
-      .leftJoin(connectionInventory, eq(connectionInventory.workspaceId, everyplaceWorkspaces.id))
-      .where(and(eq(everyplaceWorkspaces.id, workspaceId), eq(everyplaceWorkspaces.userId, userId))),
-    () => workspaceItemsQuery(db, userId, workspaceId, since, have),
-    () => workspaceMachinesRaw(db, workspaceId),
-    () => workspaceExclusions(db, workspaceId, have),
-  ] as const)
+  const haveRevision = parseSinceRevision(have)
+  const ownQuery = () => db.select({
+    workspace: { ...workspaceColumns, modelRules: everyplaceWorkspaces.modelRules },
+    inventory: { version: connectionInventory.version, apps: connectionInventory.apps },
+  }).from(everyplaceWorkspaces)
+    .leftJoin(connectionInventory, eq(connectionInventory.workspaceId, everyplaceWorkspaces.id))
+    .where(and(eq(everyplaceWorkspaces.id, workspaceId), eq(everyplaceWorkspaces.userId, userId)))
+  let owned: Awaited<ReturnType<typeof ownQuery>>
+  let changedRows: WorkspaceItemRow[]
+  let targetRows: Pick<typeof everyplaceItems.$inferSelect, "id" | "kind" | "optIn" | "targetDefaults">[]
+  let machines: Awaited<ReturnType<typeof workspaceMachinesRaw>>
+  let exclusions: Awaited<ReturnType<typeof workspaceExclusions>>
+  if (haveRevision !== null) {
+    ;[owned, changedRows, targetRows, machines, exclusions] = await batchQueries(db, [
+      ownQuery,
+      () => workspaceChangedItemsQuery(db, userId, workspaceId, haveRevision),
+      () => workspaceItemTargetsQuery(db, userId, workspaceId, haveRevision),
+      () => workspaceMachinesRaw(db, workspaceId),
+      () => workspaceExclusions(db, workspaceId, have),
+    ] as const)
+  } else {
+    ;[owned, changedRows, machines, exclusions] = await batchQueries(db, [
+      ownQuery,
+      () => workspaceItemsQuery(db, userId, workspaceId, since),
+      () => workspaceMachinesRaw(db, workspaceId),
+      () => workspaceExclusions(db, workspaceId),
+    ] as const)
+    targetRows = changedRows
+  }
   const row = owned[0]
   if (!row) throw notFound()
   const { revision } = row.workspace
-  const haveRevision = parseSinceRevision(have)
   // No revision this database has handed out: the caller's copy is not from here.
   if (haveRevision !== null && haveRevision > revision) return getWorkspaceWithInventory(db, userId, workspaceId)
   const delta = haveRevision !== null && haveRevision < revision
@@ -646,7 +730,7 @@ export async function getWorkspaceWithInventory(db: Db, userId: string, workspac
   const heldBlobs = parseHeldTags(blobs)
   const heldTargets = idle ? null : parseHeldTags(targets)
   const exclusionsByMachine = idle ? null : Map.groupBy(exclusions, e => e.machineId)
-  const itemsTag = idle ? "" : itemsTargetsDigest(rows)
+  const itemsTag = idle ? "" : itemsTargetsDigest(targetRows)
   const tagged = machines.map(entry => ({
     ...entry,
     tag: machineBlobTag(entry.machine),
@@ -660,7 +744,7 @@ export async function getWorkspaceWithInventory(db: Db, userId: string, workspac
     && heldTargets.all === combinedMachineBlobsTag(tagged.map(({ machine, targetTag }) => [machine.id, targetTag]))
   const machineIds = new Set(tagged.map(({ machine }) => machine.id))
   const jobsCutoff = Date.now() - 7 * 86_400_000
-  const items = delta ? null : buildWorkspaceItems(rows, revision, have ?? since)
+  const items = delta ? null : buildWorkspaceItems(changedRows, revision, have ?? since)
   let everyBlobOmitted = tagged.length > 0
   let everyTargetOmitted = tagged.length > 0
   const builtMachines = tagged.map(({ machine: m, jobsAt, tag, targetTag }): MachineUpdate => {
@@ -673,7 +757,7 @@ export async function getWorkspaceWithInventory(db: Db, userId: string, workspac
     return {
       ...machineLiveFields(m, jobsAt, jobsCutoff),
       ...(!omitTargets && {
-        exclusions: rows.flatMap(item => excludedAgents(item, byItem!).map(agent => ({ itemId: item.id, agent }))),
+        exclusions: targetRows.flatMap(item => excludedAgents(item, byItem!).map(agent => ({ itemId: item.id, agent }))),
         overrides: choices.filter(e => !e.automatic).map(({ itemId, agent }) => ({ itemId, agent })),
       }),
       ...(!omitBlobs && {
@@ -695,7 +779,7 @@ export async function getWorkspaceWithInventory(db: Db, userId: string, workspac
     ...(!everyTargetOmitted && { targetTags: tagged.map(({ targetTag }) => targetTag) }),
   }
   if (!delta) return update
-  return { ...update, delta: { items: rows.filter(item => "changed" in item && item.changed).map(toWorkspaceItem), count: rows.length } }
+  return { ...update, delta: { items: changedRows.toSorted(byKindAndName).map(toWorkspaceItem), count: targetRows.length } }
 }
 
 export async function getWorkspaceSummary(db: Db, userId: string, workspaceId: string) {
@@ -1353,15 +1437,57 @@ async function readDeviceSync(db: Db, machine: DeviceMachine, report: DeviceRepo
 }
 
 async function deviceItems(db: Db, machineId: string, workspaceId: string, profile: string, skillsOnly: boolean, { skillTargets, connectionTargets, skillFiles }: DeviceReport, held?: number) {
-  // A concurrent insert must not appear in the item list after we read its exclusions.
-  const [rows, exclusions] = await batchQueries(db, [
-    () => held === undefined ? itemRows(db, workspaceId, skillsOnly) : itemRowsHeld(db, workspaceId, skillsOnly, held),
-    () => db.select(targetColumns).from(skillExclusions).where(eq(skillExclusions.machineId, machineId)),
-  ] as const)
-  const unchanged = new Set(rows.flatMap(row => "held" in row && row.held ? [row.id] : []))
+  type SyncRow = Awaited<ReturnType<typeof itemRows>>[number]
+  let rows: SyncRow[]
+  let exclusions: Target[]
+  const unchanged = new Set<string>()
+  let active: ReturnType<typeof verifiedReads> = []
+  if (held === undefined) {
+    // A concurrent insert must not appear in the item list after we read its exclusions.
+    ;[rows, exclusions] = await batchQueries(db, [
+      () => itemRows(db, workspaceId, skillsOnly),
+      () => db.select(targetColumns).from(skillExclusions).where(eq(skillExclusions.machineId, machineId)),
+    ] as const)
+    if (rows.some(row => row.readPreference?.machineId === machineId)) {
+      active = verifiedReads((await workspaceInventoryQuery(db, workspaceId))[0]?.apps ?? [], rows)
+    }
+  } else {
+    let changedRows: SyncRow[]
+    let metaRows: Awaited<ReturnType<typeof itemTargetRows>>
+    let prefRows: SyncRow[]
+    if (skillsOnly) {
+      ;[changedRows, metaRows, exclusions] = await batchQueries(db, [
+        () => itemRowsSince(db, workspaceId, true, held),
+        () => itemTargetRows(db, workspaceId, true),
+        () => db.select(targetColumns).from(skillExclusions).where(eq(skillExclusions.machineId, machineId)),
+      ] as const)
+      prefRows = []
+    } else {
+      ;[changedRows, metaRows, prefRows, exclusions] = await batchQueries(db, [
+        () => itemRowsSince(db, workspaceId, false, held),
+        () => itemTargetRows(db, workspaceId, false),
+        () => itemReadPreferenceRow(db, workspaceId),
+        () => db.select(targetColumns).from(skillExclusions).where(eq(skillExclusions.machineId, machineId)),
+      ] as const)
+    }
+    const changedById = new Map(changedRows.map(row => [row.id, row]))
+    const pref = prefRows[0]
+    if (pref?.readPreference?.machineId === machineId) {
+      const [inventoryRows, connections] = await batchQueries(db, [
+        () => workspaceInventoryQuery(db, workspaceId),
+        () => connectionRowsForPreference(db, workspaceId),
+      ] as const)
+      active = verifiedReads(inventoryRows[0]?.apps ?? [], connections)
+    }
+    rows = metaRows.map((meta): SyncRow => {
+      if (pref && pref.id === meta.id) return pref
+      const changed = changedById.get(meta.id)
+      if (changed) return changed
+      unchanged.add(meta.id)
+      return { ...meta, body: "", files: null, grantId: null, readPreference: null, source: "", version: 0, updatedAt: 0 }
+    })
+  }
   const byItem = Map.groupBy(exclusions, e => e.itemId)
-  const active = rows.some(row => row.readPreference?.machineId === machineId)
-    ? verifiedReads((await workspaceInventoryQuery(db, workspaceId))[0]?.apps ?? [], rows) : []
   const items = rows.flatMap((row): Array<Item & { disabledAgents?: string[] }> => {
     const item = toItem(row)
     if (item.optIn && item.kind === "instruction" && item.name === readPreferenceName) {

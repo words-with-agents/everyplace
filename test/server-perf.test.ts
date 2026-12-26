@@ -88,6 +88,11 @@ test("new D1 indexes eliminate full table scans on hot server queries", () => {
       ["ws_1", 1000]],
     ["computer_actions_machine_at_idx", "SELECT rowid FROM computer_actions WHERE machine_id = ? AND at < ? LIMIT 100", ["mc_1", 1000]],
     ["teleproxy_actions_machine_idx", "SELECT * FROM teleproxy_actions WHERE machine_id = ?", ["mc_1"]],
+    ["items_workspace_revision_idx", "SELECT * FROM items WHERE workspace_id = ? AND revision > ?", ["ws_1", 5]],
+    ["items_workspace_revision_idx", "SELECT count(*) FROM items WHERE workspace_id = ?", ["ws_1"]],
+    ["items_workspace_targets_idx", "SELECT id, kind, opt_in, target_defaults FROM items WHERE workspace_id = ? ORDER BY kind ASC, name ASC", ["ws_1"]],
+    ["history_workspace_machine_idx", "SELECT id FROM history WHERE workspace_id = ? AND machine_id = ? ORDER BY id DESC LIMIT 51", ["ws_1", "mc_1"]],
+    ["history_workspace_actor_kind_idx", "SELECT id FROM history WHERE workspace_id = ? AND (CASE WHEN instr(\"actor\", ':') > 0 THEN substr(\"actor\", 1, instr(\"actor\", ':') - 1) ELSE \"actor\" END) = ? ORDER BY id DESC LIMIT 51", ["ws_1", "agent"]],
   ]
   for (const [indexName, sql, params] of cases) {
     const plan = (sqlite.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params) as { detail: string }[])
@@ -1548,4 +1553,76 @@ test("device endpoints authenticate inline via machineWhere in 1 D1 trip with ze
   reset()
   assert.equal(await validateForDevice(d1, auth1, () => "ok", { fullAccess: true }), "ok")
   assert.equal(rpcs(), 0)
+})
+
+test("delta workspace polls and held device syncs seek items_workspace_revision_idx and cover targets without table scans", async () => {
+  const logged: { sql: string; params: unknown[] }[] = []
+  const db = testDb({ logQuery(sql, params) { logged.push({ sql, params }) } })
+  const sqlite = sqliteClient(db)
+  const explain = (query: string, params: unknown[]) =>
+    (sqlite.prepare(`EXPLAIN QUERY PLAN ${query}`).all(...params as (string | number | null)[]) as { detail: string }[]).map(r => r.detail).join(" | ")
+
+  const ws = await createWorkspace(db, "owner", "DeltaIdx")
+  const laptop = await pairComputer(db, "owner", ws.id, "Laptop")
+  const skillsOnly = await pairComputer(db, "owner", ws.id, "SkillsOnly", true)
+  const skills = []
+  for (let i = 0; i < 40; i++) {
+    skills.push(await saveItem(db, "owner", ws.id, { kind: "skill", name: `skill-${String(i).padStart(2, "0")}`, body: "x".repeat(4_000) }))
+  }
+  await saveItem(db, "owner", ws.id, { kind: "connection", name: "Docs", body: "https://docs.example.org/mcp" })
+  const before = await getWorkspaceWithInventory(db, "owner", ws.id)
+  const heldRev = before.revision
+  await saveItem(db, "owner", ws.id, { ...skills[5]!, body: "edited" })
+
+  for (const phase of ["un-analyzed", "analyzed"] as const) {
+    if (phase === "analyzed") sqlite.exec("ANALYZE")
+
+    // Dashboard delta poll: changed items seek items_workspace_revision_idx; target metadata uses covering items_workspace_targets_idx.
+    logged.length = 0
+    const delta = await getWorkspaceWithInventory(db, "owner", ws.id, null, String(heldRev))
+    assert.equal(delta.delta?.items.length, 1)
+    assert.equal(delta.delta?.count, 41)
+    const itemQueries = logged.filter(q => q.sql.includes('from "items"'))
+    assert.equal(itemQueries.length, 2, `${phase}: expected changed + covering target queries`)
+    const plans = itemQueries.map(q => explain(q.sql, q.params))
+    assert.ok(plans.some(p => /USING INDEX items_workspace_revision_idx \(workspace_id=\? AND revision>\?\)/.test(p)), `${phase} delta changed: ${plans.join(" || ")}`)
+    assert.ok(plans.some(p => /USING COVERING INDEX items_workspace_targets_idx \(workspace_id=\?\)/.test(p)), `${phase} delta targets: ${plans.join(" || ")}`)
+    assert.ok(plans.every(p => !p.includes("SCAN items")), `${phase} unexpected SCAN: ${plans.join(" || ")}`)
+
+    // Idle polls return zero rows even if SQLite walks every target. The
+    // NULL key jump must bypass the entire covering index loop.
+    const targets = itemQueries[plans.findIndex(p => p.includes("items_workspace_targets_idx"))]!
+    const ops = sqlite.prepare(`EXPLAIN ${targets.sql}`).all(...targets.params as (string | number)[]) as { addr: number; opcode: string; p1: number; p2: number; p3: number }[]
+    const root = sqlite.prepare("SELECT rootpage FROM sqlite_schema WHERE name = 'items_workspace_targets_idx'").get()!
+    const cursor = ops.find(op => op.opcode === "OpenRead" && op.p2 === root.rootpage)!.p1
+    const seek = ops.find(op => op.opcode === "SeekGE" && op.p1 === cursor)!
+    const next = ops.find(op => op.opcode === "Next" && op.p1 === cursor)!
+    assert.ok(ops.some(op => op.opcode === "IsNull" && op.p1 === seek.p3 && op.addr < seek.addr && op.p2 > next.addr), `${phase}: idle poll must skip target seek and iteration`)
+
+    // Device sync held poll (full machine): seeks revision index + covering targets index + name index for read-preference, no connections scan.
+    logged.length = 0
+    const synced = await deviceSyncFromToken(db, `Bearer ${laptop.token}`, {
+      applied: heldRev, since: heldRev, holdsItems: true, skillFiles: true, skillTargets: true, connectionTargets: true,
+    })
+    assert.equal(synced.items?.length, 41)
+    assert.equal(synced.items?.filter(i => !("held" in i)).length, 1)
+    const syncItemQueries = logged.filter(q => q.sql.includes('from "items"'))
+    assert.equal(syncItemQueries.length, 3, `${phase}: expected changed + covering meta + pref lookup`)
+    const syncPlans = syncItemQueries.map(q => explain(q.sql, q.params))
+    assert.ok(syncPlans.some(p => /USING INDEX items_workspace_revision_idx \(workspace_id=\? AND revision>\?\)/.test(p)), `${phase} sync changed: ${syncPlans.join(" || ")}`)
+    assert.ok(syncPlans.some(p => /USING COVERING INDEX items_workspace_targets_idx \(workspace_id=\?\)/.test(p)), `${phase} sync meta: ${syncPlans.join(" || ")}`)
+    assert.ok(syncPlans.some(p => /USING INDEX items_name_idx \(workspace_id=\? AND kind=\? AND name=\?\)/.test(p)), `${phase} sync pref: ${syncPlans.join(" || ")}`)
+
+    // Device sync held poll (skillsOnly machine): 2 item queries (changed + covering meta), skips read-preference lookup.
+    logged.length = 0
+    const syncedSkills = await deviceSyncFromToken(db, `Bearer ${skillsOnly.token}`, {
+      applied: heldRev, since: heldRev, holdsItems: true, skillFiles: true, skillTargets: true,
+    })
+    assert.equal(syncedSkills.items?.length, 40)
+    const skillsQueries = logged.filter(q => q.sql.includes('from "items"'))
+    assert.equal(skillsQueries.length, 2, `${phase}: skillsOnly should skip read-preference lookup`)
+    const skillsPlans = skillsQueries.map(q => explain(q.sql, q.params))
+    assert.ok(skillsPlans.some(p => /USING INDEX items_workspace_revision_idx \(workspace_id=\? AND revision>\?\)/.test(p)), `${phase} skillsOnly changed: ${skillsPlans.join(" || ")}`)
+    assert.ok(skillsPlans.some(p => /USING COVERING INDEX items_workspace_targets_idx \(workspace_id=\? AND kind=\?\)/.test(p)), `${phase} skillsOnly meta: ${skillsPlans.join(" || ")}`)
+  }
 })

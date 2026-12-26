@@ -273,7 +273,7 @@ test("every filter combination returns the rows the filters describe, and a time
     assert.deepEqual(entries.map(e => e.at).sort((a, b) => a - b), expected.map(row => row.at).sort((a, b) => a - b).slice(-200), JSON.stringify(filters))
     const select = logged.find(entry => /from ["`]history["`]/.test(entry.sql))!
     const plan = (db.$client.prepare(`EXPLAIN QUERY PLAN ${select.sql}`).all(...select.params as string[]) as { detail: string }[]).map(r => r.detail).join(" | ")
-    const seek = String.raw`workspace_id=\? AND (type=\? AND |subject=\? AND )?`
+    const seek = String.raw`workspace_id=\? AND (type=\? AND |subject=\? AND |machine_id=\? AND |<expr>=\? AND )?`
     if (filters.from && Number(filters.from) < 32 ** 10) assert.match(plan, new RegExp(seek + String.raw`id>\?`), plan)
     if (filters.to && Number(filters.to) < 32 ** 10 - 1) assert.match(plan, new RegExp(seek + String.raw`(id>\? AND )?id<\?`), plan)
   }
@@ -382,4 +382,50 @@ test("area filters seek history_type_idx per type and match full-scan pagination
   // Empty time window (from > to) and large timestamps past 10 ULID chars.
   assert.deepEqual((await page(db, workspaceId, { area: "tasks", from: "1500", to: "1200" })).entries, [])
   assert.deepEqual((await page(db, workspaceId, { area: "tasks", from: String(32 ** 10) })).entries, [])
+})
+
+test("machineId and actor filters seek their dedicated indexes with and without time/cursor bounds and ANALYZE", async () => {
+  const logged: { sql: string; params: unknown[] }[] = []
+  const db = testDb({ logQuery(sql, params) { logged.push({ sql, params }) } })
+  const [space] = await initializeWorkspaces(db, "u1")
+  const workspaceId = space!.id
+  const rows = [
+    { at: 1_000, type: "machine.paired", subject: "machine:mc_quiet", label: "Quiet", actor: "machine:mc_quiet", machineId: "mc_quiet", data: { skillsOnly: false } },
+    { at: 1_100, type: "item.created", subject: "item:1", label: "Alpha", actor: "owner", machineId: null, data: { kind: "skill", version: 1 } },
+    { at: 1_200, type: "item.updated", subject: "item:1", label: "Alpha", actor: "agent:claude:v2", machineId: "mc_busy", data: { kind: "skill", from: 1, to: 2 } },
+    { at: 1_300, type: "teleproxy.hourly", subject: "account:a", label: "Studio", actor: "system", machineId: "mc_busy", data: { hour: 1, ok: 5, failed: 0 } },
+    { at: 1_400, type: "machine.updated", subject: "machine:mc_quiet", label: "Quiet", actor: "owner", machineId: "mc_quiet", data: { fields: ["name"] } },
+  ] as const
+  const inserted = await Promise.all(rows.map(async (row, i) => ({
+    ...row, id: await historyId(row.at, `idx-seed-${i}`), workspaceId, v: 1, bytes: 100,
+  })))
+  await db.insert(history).values(inserted)
+  const cursor = await historyId(1_500, "cursor")
+
+  const planFor = async (filters: Record<string, string>) => {
+    logged.length = 0
+    const res = await page(db, workspaceId, filters)
+    const select = logged.find(entry => /from ["`]history["`]/.test(entry.sql))!
+    const plan = (db.$client.prepare(`EXPLAIN QUERY PLAN ${select.sql}`).all(...select.params as string[]) as { detail: string }[])
+      .map(r => r.detail).join(" | ")
+    return { res, plan }
+  }
+
+  for (const phase of ["un-analyzed", "analyzed"] as const) {
+    if (phase === "analyzed") db.$client.exec("ANALYZE")
+    for (const extra of [{}, { from: "900" }, { to: "1500" }, { from: "900", to: "1500" }, { before: cursor }, { from: "900", before: cursor }] as Record<string, string>[]) {
+      const m = await planFor({ machineId: "mc_quiet", ...extra })
+      assert.match(m.plan, /USING INDEX history_workspace_machine_idx \(workspace_id=\? AND machine_id=\?/, `${phase} machineId ${JSON.stringify(extra)}: ${m.plan}`)
+      assert.equal(m.res.entries.length, 2, `${phase} machineId ${JSON.stringify(extra)}`)
+
+      for (const [actor, expected] of [["owner", 2], ["agent", 1], ["machine", 1], ["system", 1]] as const) {
+        const a = await planFor({ actor, ...extra })
+        assert.match(a.plan, /USING INDEX history_workspace_actor_kind_idx \(workspace_id=\? AND <expr>=\?/, `${phase} actor=${actor} ${JSON.stringify(extra)}: ${a.plan}`)
+        assert.equal(a.res.entries.length, expected, `${phase} actor=${actor} ${JSON.stringify(extra)}`)
+      }
+    }
+    // Date-only query still seeks history_workspace_idx with id bounds.
+    const d = await planFor({ from: "1000", to: "1400" })
+    assert.match(d.plan, /USING INDEX history_workspace_idx \(workspace_id=\? AND id>\? AND id<\?\)/, `${phase} date-only: ${d.plan}`)
+  }
 })

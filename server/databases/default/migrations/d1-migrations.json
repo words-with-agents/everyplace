@@ -7,5 +7,6 @@
   "20261220110000_drop_old_token_stores": "0005_drop_old_token_stores.sql",
   "20261221151533_computer_use": "0006_computer_use.sql",
   "20261221222614_computer_load": "0007_computer_load.sql",
-  "20261225120000_item_revision": "0008_item_revision.sql"
+  "20261225120000_item_revision": "0008_item_revision.sql",
+  "20261226162734_additive_d1_indexes": "0009_additive_d1_indexes.sql"
 }
