@@ -4,7 +4,7 @@ import { Buffer } from "node:buffer"
 import { createHash } from "node:crypto"
 import { deviceRules } from "../../shared/model-settings.ts"
 import { combinedMachineBlobsTag } from "../../shared/workspace.ts"
-import { and, asc, eq, exists, getTableColumns, gt, inArray, isNotNull, isNull, lte, ne, sql, type SQL } from "drizzle-orm"
+import { and, asc, eq, exists, gt, inArray, isNotNull, isNull, lte, ne, sql, type SQL } from "drizzle-orm"
 import { alias, type SQLiteAsyncDatabase } from "drizzle-orm/sqlite-core"
 import type { InferOutput } from "valibot"
 import type { AccountEdit, AccountSelection, AgentFiles, BundlePeer, BundleTicket, MachineBody, ModelEdit, MachineTarget, TargetDefault, SyncBody, TailscaleBody, WorkspaceSettings } from "./everyplace-schemas.ts"
@@ -231,21 +231,40 @@ async function workspaceRevision(db: Db, userId: string, workspaceId: string) {
   return row
 }
 
+const syncItemColumns = {
+  id: everyplaceItems.id,
+  kind: everyplaceItems.kind,
+  name: everyplaceItems.name,
+  body: everyplaceItems.body,
+  files: everyplaceItems.files,
+  grantId: everyplaceItems.grantId,
+  targetDefaults: everyplaceItems.targetDefaults,
+  optIn: everyplaceItems.optIn,
+  readPreference: everyplaceItems.readPreference,
+  source: everyplaceItems.source,
+  version: everyplaceItems.version,
+  updatedAt: everyplaceItems.updatedAt,
+}
+
 function itemRows(db: Db, workspaceId: string, skillsOnly = false) {
-  return db.select()
+  return db.select(syncItemColumns)
     .from(everyplaceItems)
     .where(and(eq(everyplaceItems.workspaceId, workspaceId), skillsOnly ? eq(everyplaceItems.kind, "skill") : undefined))
     .orderBy(asc(everyplaceItems.kind), asc(everyplaceItems.name))
 }
 
-/** Every item, but a skill written at or before `held` comes without body or files: the computer already has them. */
+/** Every item, except items written at or before `held` come without body or files: the computer already has them. */
 function itemRowsHeld(db: Db, workspaceId: string, skillsOnly: boolean, held: number) {
-  const same = and(eq(everyplaceItems.kind, "skill"), lte(everyplaceItems.revision, held))
+  const isReadPreference = sql`(${everyplaceItems.readPreference} IS NOT NULL OR (${everyplaceItems.kind} = 'instruction' AND ${everyplaceItems.optIn} = 1 AND ${everyplaceItems.name} = ${readPreferenceName}))`
+  const same = and(lte(everyplaceItems.revision, held), sql`NOT ${isReadPreference}`)
+  // Keep connection URLs in SQL so `verifiedReads` can validate them when a computer has a read preference;
+  // `deviceItems` still omits their body from the wire response for held connections.
+  const blankBody = and(same, ne(everyplaceItems.kind, "connection"))
   return db.select({
-    ...getTableColumns(everyplaceItems),
-    body: sql<string>`CASE WHEN ${same} THEN '' ELSE ${everyplaceItems.body} END`,
-    files: sql`CASE WHEN ${same} THEN NULL ELSE ${everyplaceItems.files} END`.mapWith(everyplaceItems.files),
-    held: sql<boolean>`${same}`.mapWith(Boolean),
+    ...syncItemColumns,
+    body: sql<string>`CASE WHEN ${blankBody} THEN '' ELSE ${everyplaceItems.body} END`.as("body"),
+    files: sql`CASE WHEN ${same} THEN NULL ELSE ${everyplaceItems.files} END`.mapWith(everyplaceItems.files).as("files"),
+    held: sql<boolean>`${same}`.mapWith(Boolean).as("held"),
   }).from(everyplaceItems)
     .where(and(eq(everyplaceItems.workspaceId, workspaceId), skillsOnly ? eq(everyplaceItems.kind, "skill") : undefined))
     .orderBy(asc(everyplaceItems.kind), asc(everyplaceItems.name))
@@ -455,19 +474,63 @@ function machineBlobTag(m: Pick<RawWorkspaceMachine, "icon" | "setup" | "doctor"
   return hash.digest("base64url").slice(0, 12)
 }
 
-function parseHeldBlobs(blobs?: string | null): { all: string | null; byId: Map<string, string> } | null {
-  if (!blobs) return null
-  if (blobs.startsWith("*:")) {
-    const tag = blobs.slice(2)
+function parseHeldTags(encoded?: string | null): { all: string | null; byId: Map<string, string> } | null {
+  if (!encoded) return null
+  if (encoded.startsWith("*:")) {
+    const tag = encoded.slice(2)
     return tag ? { all: tag, byId: new Map() } : null
   }
   const byId = new Map<string, string>()
-  for (const entry of blobs.split(",")) {
+  for (const entry of encoded.split(",")) {
     const sep = entry.indexOf(":")
     if (sep <= 0 || sep === entry.length - 1) continue
     byId.set(entry.slice(0, sep), entry.slice(sep + 1))
   }
   return byId.size ? { all: null, byId } : null
+}
+
+function itemsTargetsDigest(rows: readonly Pick<typeof everyplaceItems.$inferSelect, "id" | "kind" | "optIn" | "targetDefaults">[]): string {
+  const hash = createHash("sha256")
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i]!
+    let line = `${row.id}\0${row.kind}\0${row.optIn ? "1" : "0"}`
+    if (row.targetDefaults) {
+      for (let j = 0; j < sortedSkillAgents.length; j++) {
+        const setting = row.targetDefaults[sortedSkillAgents[j]!]
+        line += setting === true ? "1" : setting === false ? "0" : "-"
+      }
+    }
+    hash.update(line + "\n")
+  }
+  return hash.digest("base64url").slice(0, 16)
+}
+
+function sortedChoices(choices: Target[]): Target[] {
+  for (let i = 1; i < choices.length; i++) {
+    const prev = choices[i - 1]!
+    const cur = choices[i]!
+    if (prev.itemId > cur.itemId || (prev.itemId === cur.itemId && prev.agent > cur.agent)) {
+      return [...choices].sort((a, b) => a.itemId === b.itemId
+        ? Number(a.agent > b.agent) - Number(a.agent < b.agent)
+        : Number(a.itemId > b.itemId) - Number(a.itemId < b.itemId))
+    }
+  }
+  return choices
+}
+
+function machineTargetsTag(itemsTag: string, choices: Target[]): string {
+  const hash = createHash("sha256")
+  hash.update(itemsTag)
+  const ordered = sortedChoices(choices)
+  if (ordered.length) {
+    let chunk = ""
+    for (let i = 0; i < ordered.length; i++) {
+      const e = ordered[i]!
+      chunk += `\n${e.itemId}\0${e.agent}\0${e.enabled ? "1" : "0"}${e.automatic ? "1" : "0"}`
+    }
+    hash.update(chunk)
+  }
+  return hash.digest("base64url").slice(0, 12)
 }
 
 function parseJson<T>(raw: string | null): T | null {
@@ -507,9 +570,9 @@ function workspaceItemsQuery(db: Db, userId: string, workspaceId: string, since?
     grantId: everyplaceItems.grantId,
     optIn: everyplaceItems.optIn,
     targetDefaults: everyplaceItems.targetDefaults,
-    body: sql<string>`CASE WHEN ${changed} THEN ${everyplaceItems.body} ELSE '' END`,
-    files: sql`CASE WHEN ${changed} THEN ${everyplaceItems.files} END`.mapWith(everyplaceItems.files),
-    changed: sql<boolean>`${changed}`.mapWith(Boolean),
+    body: sql<string>`CASE WHEN ${changed} THEN ${everyplaceItems.body} ELSE '' END`.as("body"),
+    files: sql`CASE WHEN ${changed} THEN ${everyplaceItems.files} END`.mapWith(everyplaceItems.files).as("files"),
+    changed: sql<boolean>`${changed}`.mapWith(Boolean).as("changed"),
   }).from(everyplaceItems)
     .innerJoin(everyplaceWorkspaces, eq(everyplaceWorkspaces.id, everyplaceItems.workspaceId))
     .where(and(eq(everyplaceItems.workspaceId, workspaceId), eq(everyplaceWorkspaces.userId, userId),
@@ -554,8 +617,12 @@ export async function getWorkspace(db: Db, userId: string, workspaceId: string, 
  * `blobs` carries the per-machine static blob digests (`id:tag,...`, or `*:combined`) the caller already holds. Any
  * computer whose stored blobs still hash to the same digest omits `icon`, `setup`, `doctor`, `modelReport`,
  * `agentFiles` and `tailscale` from the response without parsing them.
+ *
+ * `targets` carries the per-machine target digests (`id:tag,...`, or `*:combined`) the caller already holds. Any
+ * computer whose item target rules and `skill_exclusions` still hash to the same digest omits `exclusions` and
+ * `overrides` on delta polls without expanding them.
  */
-export async function getWorkspaceWithInventory(db: Db, userId: string, workspaceId: string, since?: string | null, have?: string | null, blobs?: string | null) {
+export async function getWorkspaceWithInventory(db: Db, userId: string, workspaceId: string, since?: string | null, have?: string | null, blobs?: string | null, targets?: string | null) {
   const [owned, rows, machines, exclusions] = await batchQueries(db, [
     () => db.select({
       workspace: { ...workspaceColumns, modelRules: everyplaceWorkspaces.modelRules },
@@ -574,22 +641,34 @@ export async function getWorkspaceWithInventory(db: Db, userId: string, workspac
   // No revision this database has handed out: the caller's copy is not from here.
   if (haveRevision !== null && haveRevision > revision) return getWorkspaceWithInventory(db, userId, workspaceId)
   const delta = haveRevision !== null && haveRevision < revision
-  const omitTargets = haveRevision === revision
+  const idle = haveRevision === revision
   const inventory = row.inventory ?? { version: 0, apps: [] }
-  const heldBlobs = parseHeldBlobs(blobs)
-  const tagged = machines.map(entry => ({ ...entry, tag: machineBlobTag(entry.machine) }))
+  const heldBlobs = parseHeldTags(blobs)
+  const heldTargets = idle ? null : parseHeldTags(targets)
+  const exclusionsByMachine = idle ? null : Map.groupBy(exclusions, e => e.machineId)
+  const itemsTag = idle ? "" : itemsTargetsDigest(rows)
+  const tagged = machines.map(entry => ({
+    ...entry,
+    tag: machineBlobTag(entry.machine),
+    targetTag: idle ? "" : machineTargetsTag(itemsTag, exclusionsByMachine?.get(entry.machine.id) ?? []),
+  }))
   const allBlobsMatched = heldBlobs?.all !== null && heldBlobs?.all !== undefined
     && tagged.length > 0
     && heldBlobs.all === combinedMachineBlobsTag(tagged.map(({ machine, tag }) => [machine.id, tag]))
-  const exclusionsByMachine = omitTargets ? null : Map.groupBy(exclusions, e => e.machineId)
+  const allTargetsMatched = !idle && heldTargets?.all !== null && heldTargets?.all !== undefined
+    && tagged.length > 0
+    && heldTargets.all === combinedMachineBlobsTag(tagged.map(({ machine, targetTag }) => [machine.id, targetTag]))
   const machineIds = new Set(tagged.map(({ machine }) => machine.id))
   const jobsCutoff = Date.now() - 7 * 86_400_000
   const items = delta ? null : buildWorkspaceItems(rows, revision, have ?? since)
   let everyBlobOmitted = tagged.length > 0
-  const builtMachines = tagged.map(({ machine: m, jobsAt, tag }): MachineUpdate => {
+  let everyTargetOmitted = tagged.length > 0
+  const builtMachines = tagged.map(({ machine: m, jobsAt, tag, targetTag }): MachineUpdate => {
     const omitBlobs = allBlobsMatched || heldBlobs?.byId.get(m.id) === tag
     if (!omitBlobs) everyBlobOmitted = false
-    const choices = exclusionsByMachine?.get(m.id) ?? []
+    const omitTargets = idle || allTargetsMatched || heldTargets?.byId.get(m.id) === targetTag
+    if (!omitTargets) everyTargetOmitted = false
+    const choices = omitTargets ? [] : exclusionsByMachine?.get(m.id) ?? []
     const byItem = omitTargets ? null : Map.groupBy(choices, e => e.itemId)
     return {
       ...machineLiveFields(m, jobsAt, jobsCutoff),
@@ -613,6 +692,7 @@ export async function getWorkspaceWithInventory(db: Db, userId: string, workspac
     machines: builtMachines,
     inventory,
     ...(!everyBlobOmitted && { blobTags: tagged.map(({ tag }) => tag) }),
+    ...(!everyTargetOmitted && { targetTags: tagged.map(({ targetTag }) => targetTag) }),
   }
   if (!delta) return update
   return { ...update, delta: { items: rows.filter(item => "changed" in item && item.changed).map(toWorkspaceItem), count: rows.length } }
@@ -662,11 +742,30 @@ export async function listConnections(db: Db, userId: string, workspaceId: strin
   return rows.flatMap(row => row.name !== null && row.body !== null ? [{ name: row.name, body: row.body }] : [])
 }
 
+const doctorSkillFrontmatter = sql<string>`CASE
+  WHEN ${everyplaceItems.kind} <> 'skill'
+    OR (substr(${everyplaceItems.body}, 1, 3) <> '---' AND substr(${everyplaceItems.body}, 1, 4) <> char(65279) || '---')
+    THEN ''
+  WHEN instr(${everyplaceItems.body}, char(10) || '---' || char(10)) > 0
+    THEN substr(${everyplaceItems.body}, 1, instr(${everyplaceItems.body}, char(10) || '---' || char(10)) + 4)
+  WHEN instr(${everyplaceItems.body}, char(10) || '---' || char(13) || char(10)) > 0
+    THEN substr(${everyplaceItems.body}, 1, instr(${everyplaceItems.body}, char(10) || '---' || char(13) || char(10)) + 5)
+  WHEN substr(${everyplaceItems.body}, -4) = char(10) || '---'
+    THEN ${everyplaceItems.body}
+  ELSE ''
+END`
+
 export async function getDoctorWorkspace(db: Db, userId: string, workspaceId: string) {
   const [owned, rows, machines, exclusions] = await batchQueries(db, [
     () => db.select({ revision: everyplaceWorkspaces.revision }).from(everyplaceWorkspaces)
       .where(and(eq(everyplaceWorkspaces.id, workspaceId), eq(everyplaceWorkspaces.userId, userId))),
-    () => db.select({ id: everyplaceItems.id, kind: everyplaceItems.kind, name: everyplaceItems.name, body: everyplaceItems.body })
+    () => db.select({
+      id: everyplaceItems.id,
+      kind: everyplaceItems.kind,
+      name: everyplaceItems.name,
+      body: doctorSkillFrontmatter.as("body"),
+      bodyLength: sql<number>`length(${everyplaceItems.body})`.mapWith(Number).as("body_length"),
+    })
       .from(everyplaceItems)
       .where(and(eq(everyplaceItems.workspaceId, workspaceId), inArray(everyplaceItems.kind, ["skill", "instruction"]))),
     () => db.select({
@@ -688,7 +787,7 @@ export async function getDoctorWorkspace(db: Db, userId: string, workspaceId: st
   const byMachine = Map.groupBy(exclusions, e => e.machineId)
   return {
     revision: workspace.revision,
-    items: rows.map((row): Item => ({ ...row, source: "", version: 0, updatedAt: 0 })),
+    items: rows.map(({ bodyLength, ...row }) => ({ ...row, bodyLength, source: "", version: 0, updatedAt: 0 })),
     machines: machines.map((m): Machine => ({
       ...m,
       icon: null, accountSelection: null, skillsOnly: false, skillFiles: false, skillTargets: false, connectionTargets: false,

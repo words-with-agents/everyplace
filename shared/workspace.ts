@@ -16,12 +16,15 @@ export interface WorkspaceDetail extends WorkspaceUpdate {
   inventory?: Inventory
   /** Per-machine static blob digests, aligned with `machines`. */
   blobTags?: string[]
+  /** Per-machine target/exclusion digests, aligned with `machines`. */
+  targetTags?: string[]
 }
 
 export type WorkspacePoll = Omit<WorkspaceUpdate, "machines"> & {
   machines: MachineUpdate[]
   inventory?: Inventory
   blobTags?: string[]
+  targetTags?: string[]
   /** The items written after the revision the poll sent, and how many items the workspace has now. */
   delta?: { items: Item[]; count: number }
 }
@@ -47,13 +50,16 @@ export function combinedMachineBlobsTag(entries: readonly (readonly [string, str
   return (h1 >>> 0).toString(16).padStart(8, "0") + (h2 >>> 0).toString(16).padStart(8, "0")
 }
 
-/** Encodes the held per-machine blob digests for the `blobs` poll query parameter. */
-export function encodeMachineBlobs(machines: readonly { id: string }[], blobTags?: readonly string[]): string | undefined {
-  if (!blobTags || blobTags.length !== machines.length || !machines.length) return undefined
-  const entries = machines.map((machine, i) => [machine.id, blobTags[i]!] as const)
+/** Encodes held per-machine digests for a poll query parameter (`blobs` or `targets`). */
+export function encodeMachineTags(machines: readonly { id: string }[], tags?: readonly string[]): string | undefined {
+  if (!tags || tags.length !== machines.length || !machines.length) return undefined
+  const entries = machines.map((machine, i) => [machine.id, tags[i]!] as const)
   const encoded = entries.map(([id, tag]) => `${id}:${tag}`).join(",")
   return encoded.length <= MAX_PER_MACHINE_BLOBS_PARAM ? encoded : `*:${combinedMachineBlobsTag(entries)}`
 }
+
+export const encodeMachineBlobs = encodeMachineTags
+export const encodeMachineTargets = encodeMachineTags
 
 function sameRecord(a: Record<string, unknown> | null | undefined, b: Record<string, unknown> | null | undefined): boolean {
   if (a === b) return true
@@ -119,15 +125,18 @@ export function applyWorkspacePoll(previous: WorkspaceDetail, update: WorkspaceP
     items = [...previous.items.filter(item => !changed.has(item.id)), ...delta.items].sort(byKindAndName)
     if (items.length !== delta.count) return null
   }
-  const known = new Map(previous.machines.map((machine, i) => [machine.id, { machine, tag: previous.blobTags?.[i] }]))
+  const known = new Map(previous.machines.map((machine, i) => [machine.id, { machine, tag: previous.blobTags?.[i], targetTag: previous.targetTags?.[i] }]))
   const machines: Machine[] = []
   let allMachinesSame = update.machines.length === previous.machines.length
   let anyOmittedBlobs = false
+  let anyOmittedTargets = false
   const restoredTags: string[] = []
+  const restoredTargetTags: string[] = []
   for (let i = 0; i < update.machines.length; i++) {
     const machine = update.machines[i]!
     const entry = known.get(machine.id)
     const held = entry?.machine
+    if (machine.exclusions === undefined || machine.overrides === undefined) anyOmittedTargets = true
     const { exclusions = held?.exclusions, overrides = held?.overrides } = machine
     if (!exclusions || !overrides) return null
     const omittedBlobs = MACHINE_BLOB_FIELDS.some(field => machine[field] === undefined)
@@ -136,6 +145,7 @@ export function applyWorkspacePoll(previous: WorkspaceDetail, update: WorkspaceP
       anyOmittedBlobs = true
     }
     if (!update.blobTags && entry?.tag !== undefined) restoredTags.push(entry.tag)
+    if (!update.targetTags && entry?.targetTag !== undefined) restoredTargetTags.push(entry.targetTag)
     const merged: Machine = {
       ...machine,
       exclusions,
@@ -157,6 +167,11 @@ export function applyWorkspacePoll(previous: WorkspaceDetail, update: WorkspaceP
   }
   const blobTags = update.blobTags ?? (anyOmittedBlobs && restoredTags.length === machines.length ? restoredTags : undefined)
   const hasBlobTags = blobTags !== undefined
+  const targetTags = update.targetTags ?? (anyOmittedTargets && restoredTargetTags.length === machines.length ? restoredTargetTags : undefined)
+  const hasTargetTags = targetTags !== undefined
+  const sameInventory = Object.hasOwn(previous, "inventory") === Object.hasOwn(rest, "inventory")
+    && sameOptionalJson(previous.inventory, rest.inventory)
+  const sameModelRules = sameOptionalJson(previous.modelRules, rest.modelRules)
   if (
     allMachinesSame
     && items === previous.items
@@ -168,13 +183,22 @@ export function applyWorkspacePoll(previous: WorkspaceDetail, update: WorkspaceP
     && previous.agentUsageAccess === rest.agentUsageAccess
     && previous.shareSessions === rest.shareSessions
     && previous.primaryMachineId === rest.primaryMachineId
-    && Object.hasOwn(previous, "inventory") === Object.hasOwn(rest, "inventory")
-    && sameOptionalJson(previous.inventory, rest.inventory)
+    && sameInventory
     && Object.hasOwn(previous, "blobTags") === hasBlobTags
     && sameStrings(previous.blobTags, blobTags)
-    && sameOptionalJson(previous.modelRules, rest.modelRules)
+    && Object.hasOwn(previous, "targetTags") === hasTargetTags
+    && sameStrings(previous.targetTags, targetTags)
+    && sameModelRules
   ) {
     return previous
   }
-  return { ...rest, items, machines, ...(hasBlobTags && { blobTags }) }
+  return {
+    ...rest,
+    ...(sameInventory && Object.hasOwn(previous, "inventory") && { inventory: previous.inventory }),
+    modelRules: sameModelRules ? previous.modelRules : rest.modelRules,
+    items,
+    machines,
+    ...(hasBlobTags && { blobTags }),
+    ...(hasTargetTags && { targetTags }),
+  }
 }

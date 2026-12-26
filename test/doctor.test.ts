@@ -187,3 +187,18 @@ test("doctor caches exclusion lookups and instruction filtering per array identi
   assert.match(findings[0]!.detail, /Codex/)
   assert.equal(agentCells(updated, 5, items).find(c => c.id === "codex")?.word, "Kept local")
 })
+
+test("diagnoseItems and startupCost use bodyLength when items carry frontmatter-only bodies", () => {
+  const fullBody = `---\nname: huge\ndescription: Huge skill\n---\n${"x".repeat(45_000)}`
+  const fullInstr = "y".repeat(8_000)
+  const fullItems = [
+    makeItem({ id: "sk_1", name: "huge", body: fullBody }),
+    makeItem({ id: "ins_1", kind: "instruction", name: "rules.md", body: fullInstr }),
+  ]
+  const trimmedItems = [
+    { ...makeItem({ id: "sk_1", name: "huge", body: "---\nname: huge\ndescription: Huge skill\n---\n" }), bodyLength: fullBody.length },
+    { ...makeItem({ id: "ins_1", kind: "instruction", name: "rules.md", body: "" }), bodyLength: fullInstr.length },
+  ]
+  assert.deepEqual(diagnoseItems(trimmedItems), diagnoseItems(fullItems))
+  assert.deepEqual(startupCost({ items: trimmedItems }), startupCost({ items: fullItems }))
+})
