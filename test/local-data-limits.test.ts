@@ -100,6 +100,39 @@ test("usage.db keeps two years of events and drops attribution rows left without
   db.close()
 })
 
+test("usage.db hourly maintenance uses the events_ts index and skips orphan scans when nothing expired", (t) => {
+  const data = tmp(t)
+  open(data).close()
+  const file = join(data, "usage", "usage.db")
+  const now = Date.now()
+  sql(file, `
+    INSERT INTO events (id, source, kind, ts, end_ts) VALUES ('recent', 'claude', 'model', ${now - 10 * DAY}, ${now - 10 * DAY});
+    INSERT INTO model_attribution VALUES ('recent', 'human', 'r1', 1);
+    INSERT INTO session_state VALUES ('sentinel', 'p', 'idle', 1);`)
+  const check = new DatabaseSync(file, { readOnly: true })
+  const plan = check.prepare("EXPLAIN QUERY PLAN SELECT 1 FROM events WHERE coalesce(ts, end_ts) < ? AND coalesce(end_ts, ts) < ? LIMIT 1")
+    .all(now - 730 * DAY, now - 730 * DAY)
+    .map((row: any) => String(row.detail))
+    .join(" | ")
+  check.close()
+  assert.match(plan, /USING INDEX events_ts/)
+
+  // When 0 events are expired, maintenance must not scan model_attribution or session_state.
+  rewind(file)
+  open(data).close()
+  assert.equal(count(file, "session_state"), 1)
+
+  // Once an event expires, both the expired event and orphaned child rows are cleaned up.
+  sql(file, `
+    INSERT INTO events (id, source, kind, ts, end_ts) VALUES ('expired', 'claude', 'model', ${now - 800 * DAY}, ${now - 800 * DAY});
+    INSERT INTO model_attribution VALUES ('expired', 'human', 'r0', 1);`)
+  rewind(file)
+  open(data).close()
+  assert.equal(count(file, "events"), 1)
+  assert.equal(count(file, "model_attribution"), 1)
+  assert.equal(count(file, "session_state"), 0)
+})
+
 test("workflows.db is opened through the shared store, so it is cleaned and its log truncated", async (t) => {
   const home = tmp(t)
   const data = join(home, "data")
