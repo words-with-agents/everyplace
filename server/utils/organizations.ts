@@ -1,6 +1,6 @@
 import { organizationSkills } from "./skill-library.ts"
 import { installOrganizationSkill, updateOrganizationSkills } from "./organization-install.ts"
-import { and, eq, gt, inArray, type SQL } from "drizzle-orm"
+import { and, eq, gt, inArray, sql, type SQL } from "drizzle-orm"
 import { HTTPError } from "h3"
 import type { OrganizationAction, OrganizationRole } from "../../shared/organizations.ts"
 import { apikey, invitation, member, organization, user } from "../databases/default/auth.ts"
@@ -19,7 +19,8 @@ async function revoke(db: Db, where: SQL | undefined, tokenId: string) {
   return { ok: true }
 }
 
-const pendingInvitations = () => and(eq(invitation.status, "pending"), gt(invitation.expiresAt, new Date()))
+// SQLite matches the partial index invitation_pending_email_idx only when the predicate matches literally.
+const pendingInvitations = () => and(sql`${invitation.status} = 'pending'`, gt(invitation.expiresAt, new Date()))
 
 function userOrganizationsQuery(db: Db, userId: string) {
   return db.select({ slug: organization.slug, role: member.role }).from(member)
