@@ -840,7 +840,7 @@ test("backward JSONL tail matches full scan across UTF-8 splits, tools, Codex mi
   assert.equal(singleTail.messages[0].blocks[0].text, "only line 🚀")
   assert.equal(singleTail.complete, true)
 
-  // End-to-end sessions.tail and cold watch read a bounded suffix rather than the whole >1 MB file.
+  // Warm sessions.tail and cold watch read a bounded suffix rather than the whole >1 MB file.
   // Restore final newline on claude so subsequent appends start on a fresh line.
   appendFileSync(claude, "\n")
   const events = createEventLog()
@@ -852,10 +852,13 @@ test("backward JSONL tail matches full scan across UTF-8 splits, tools, Codex mi
     ["claude", `claude:${CLAUDE_ID}`, claude],
     ["codex", `codex:${CODEX_ID}`, codex],
   ]) {
+    const first = await sessions.tail({ id, limit: 12 })
+    assert.equal(first.total, fullByTool[tool].total)
     const expected = fullByTool[tool].messages.slice(-10)
     const r0 = readProcRchar()
     const got = await sessions.tail({ id, limit: 10 })
     const r1 = readProcRchar()
+    assert.equal(got.total, fullByTool[tool].total)
     assert.deepEqual(got.messages.map(m => [m.role, m.text]), expected.map(m => [m.role, m.blocks.filter(b => b.type === "text").map(b => b.text).join("\n\n")]))
     if (r0 !== null && r1 !== null) {
       assert.ok(r1 - r0 < statSync(filePath).size * 0.6, `${tool} tail read ${r1 - r0} bytes of ${statSync(filePath).size}-byte file`)
@@ -879,6 +882,7 @@ test("backward JSONL tail matches full scan across UTF-8 splits, tools, Codex mi
   appendFileSync(claude, claudeLine("u-next-1", "u-last", 701, "user", "Appended after cold watch ✓"))
   appendFileSync(claude, claudeLine("u-next-2", "u-next-1", 702, "assistant", [{ type: "text", text: "Streamed cleanly 🚀" }]))
   await until(() => live.length >= 2, "appended messages after cold watch")
+  assert.equal((await sessions.tail({ id: `claude:${CLAUDE_ID}`, limit: 1 })).total, fullByTool.claude.total + 2)
   assert.deepEqual(live.map(d => [d.type, d.message.role, d.message.text]), [
     ["message", "user", "Appended after cold watch ✓"],
     ["message", "assistant", "Streamed cleanly 🚀"],
@@ -986,9 +990,16 @@ test("Antigravity resume supports from:end, incremental appends, unfinished tran
   assert.equal(editedTail.restarted, true)
   assert.equal(editedTail.messages.at(-1).blocks[0].text, "Step SIX")
 
+  conversation.add(antigravityStep(6, { prompt: "Step seven" }))
+  const seventh = await source.resume(path, { position: editedTail.position })
+  db.prepare("UPDATE steps SET step_payload = ? WHERE idx = 6").run(antigravityStep(5, { prompt: "Step six" })[1])
+  const editedPrefix = await source.resume(path, { position: seventh.position })
+  assert.equal(editedPrefix.restarted, true)
+  assert.equal(editedPrefix.messages.at(-2).blocks[0].text, "Step six")
+
   // Shrinking the DB triggers a full restart and returns the remaining messages.
   db.prepare("DELETE FROM steps WHERE idx > 2").run()
-  const shrunk = await source.resume(path, { position: editedTail.position })
+  const shrunk = await source.resume(path, { position: editedPrefix.position })
   assert.equal(shrunk.restarted, true)
   assert.equal(shrunk.messages.length, 2)
 })

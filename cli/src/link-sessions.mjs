@@ -262,14 +262,26 @@ function decodePositionOffset(position, maxSize) {
   return undefined
 }
 
-async function readTailFast(tool, source, path, limit) {
-  if ((tool !== "claude" && tool !== "codex") || !path.endsWith(".jsonl") || typeof source.lines !== "function") {
-    return undefined
+async function readTail({ tool, source, path, native }, limit, counts) {
+  const full = () => readSourceSessionTail(source, native, { limit })
+  if ((tool !== "claude" && tool !== "codex") || !path.endsWith(".jsonl") || typeof source.lines !== "function") return full()
+  const version = () => stat(path, { bigint: true }).catch(() => undefined)
+  const info = await version()
+  if (!info || info.size <= TAIL_CHUNK_START) return full()
+  const matches = other => other && ["dev", "ino", "size", "mtimeNs", "ctimeNs"].every(key => info[key] === other[key])
+  const cached = counts.get(path)
+  if (matches(cached?.info)) {
+    const tail = await readJsonlTail(tool, source, path, { limit, endOffset: Number(info.size), mtime: Number(info.mtimeNs) / 1e6 })
+    if (matches(await version())) return { total: cached.total, messages: tail.messages }
   }
-  const info = await stat(path).catch(() => undefined)
-  if (!info || info.size <= TAIL_CHUNK_START) return undefined
-  const tail = await readJsonlTail(tool, source, path, { limit, endOffset: info.size, mtime: info.mtimeMs })
-  return { total: tail.complete ? tail.total : tail.messages.length, messages: tail.messages }
+
+  // A suffix cannot tell us how many messages the parser emitted before it.
+  const read = await full()
+  if (read && matches(await version())) {
+    counts.set(path, { info, total: read.total })
+    if (counts.size > 200) counts.delete(counts.keys().next().value)
+  }
+  return read
 }
 
 async function readRecent(tool, source, path, limit) {
@@ -382,6 +394,7 @@ async function heads(tool, files) {
 export function createSessions({ sources, events, recorder, logger, t3Dir, sendable, windowMs = 7 * DAY, perTool = 200, pollMs = 15_000 }) {
   const cache = { sessions: [], paths: new Map(), checkedAt: 0 }
   const summaries = new Map()
+  const counts = new Map()
   let recent = new Map()
   let stamp
   let running
@@ -530,7 +543,7 @@ export function createSessions({ sources, events, recorder, logger, t3Dir, senda
     const span = startSpan(recorder, { parent: ctx?.trace, hop: "handler", name: "session.file.read" })
     const found = await locate(id)
     const cap = Math.min(Math.max(1, limit), 500)
-    const read = found && (await readTailFast(found.tool, found.source, found.path, cap) ?? await readSourceSessionTail(found.source, found.native, { limit: cap }))
+    const read = found && await readTail(found, cap, counts)
     span.end(read ? "ok" : "not_found")
     if (!read) throw new FleetlinkError("not_found", "There is no session with that id.")
     return { id, total: read.total, messages: read.messages.map(shapeMessage) }

@@ -113,42 +113,6 @@ function summary(dataDir, id) {
   }
 }
 
-const UNFINISHED_SQL = [...UNFINISHED].join(", ")
-const WEIGHT_MASK = 0xfffff
-const TERM_MOD = 1_000_000_007
-const AGG_COLUMNS = `count(*) AS n, min(idx) AS lo, max(idx) AS hi, sum(coalesce(step_type, 0) * 131 + coalesce(status, 0)) AS ts, sum((coalesce(length(step_payload), 0) * ((idx & ${WEIGHT_MASK}) + 1)) % ${TERM_MOD}) AS wl`
-
-const stepDigest = (row, payload) => createHash("sha256").update(`${row.type}:${row.status}:`).update(payload).digest("base64url").slice(0, 22)
-const emptyState = () => ({ count: 0, lo: null, hi: null, ts: 0, wl: 0, tail: "" })
-const encodePosition = state => (state.count === 0
-  ? "v2:0"
-  : `v2:${state.count}:${state.lo}:${state.hi}:${state.ts}:${state.wl}:${state.tail}`)
-
-function decodePosition(position) {
-  if (position === "v2:0") return emptyState()
-  if (typeof position !== "string" || !position.startsWith("v2:")) return undefined
-  const parts = position.split(":")
-  if (parts.length !== 7) return undefined
-  const count = Number(parts[1])
-  const lo = Number(parts[2])
-  const hi = Number(parts[3])
-  const ts = Number(parts[4])
-  const wl = Number(parts[5])
-  const tail = parts[6]
-  if (!Number.isSafeInteger(count) || count < 1 || !Number.isSafeInteger(lo) || !Number.isSafeInteger(hi) || !Number.isSafeInteger(ts) || !Number.isSafeInteger(wl) || !tail) {
-    return undefined
-  }
-  return { count, lo, hi, ts, wl, tail }
-}
-
-function advanceState(state, row, payload) {
-  state.count += 1
-  if (state.lo === null) state.lo = row.idx
-  state.hi = row.idx
-  state.ts += (row.type ?? 0) * 131 + (row.status ?? 0)
-  state.wl += (payload.length * ((row.idx & WEIGHT_MASK) + 1)) % TERM_MOD
-}
-
 function decodeMessage(id, context, row, payload) {
   const fields = wireFields(payload)
   const [role, blocks] = turn({ type: row.type, status: row.status, fields }) ?? []
@@ -212,67 +176,42 @@ export function antigravitySource(dataDir) {
       const id = basename(path, ".db")
       const db = new DatabaseSync(path, { readOnly: true })
       try {
-        if (!position && from === "end") {
-          const stop = db.prepare(`SELECT min(idx) AS stop FROM steps WHERE status IN (${UNFINISHED_SQL})`).get()?.stop
-          const agg = stop === null || stop === undefined
-            ? db.prepare(`SELECT ${AGG_COLUMNS} FROM steps`).get()
-            : db.prepare(`SELECT ${AGG_COLUMNS} FROM steps WHERE idx < ?`).get(stop)
-          if (!agg || agg.n === 0) return { messages: [], position: encodePosition(emptyState()), restarted: false }
-          const last = db.prepare("SELECT step_type AS type, status, step_payload AS payload FROM steps WHERE idx = ?").get(agg.hi)
-          const tail = stepDigest(last, last.payload ?? new Uint8Array())
-          return {
-            messages: [],
-            position: encodePosition({ count: agg.n, lo: agg.lo, hi: agg.hi, ts: agg.ts, wl: agg.wl, tail }),
-            restarted: false,
-          }
-        }
-
-        const prev = position === undefined ? undefined : decodePosition(position)
-        let restarted = position !== undefined && !prev
-        let state = prev ? { ...prev } : emptyState()
-
-        if (prev && prev.count > 0) {
-          const agg = db.prepare(
-            `SELECT ${AGG_COLUMNS}, sum(CASE WHEN status IN (${UNFINISHED_SQL}) THEN 1 ELSE 0 END) AS unfinished FROM steps WHERE idx <= ?`,
-          ).get(prev.hi)
-          const unchanged = agg
-            && agg.unfinished === 0
-            && agg.n === prev.count
-            && agg.lo === prev.lo
-            && agg.hi === prev.hi
-            && agg.ts === prev.ts
-            && agg.wl === prev.wl
-          if (!unchanged) {
-            restarted = true
-            state = emptyState()
-          } else {
-            const last = db.prepare("SELECT step_type AS type, status, step_payload AS payload FROM steps WHERE idx = ?").get(prev.hi)
-            if (!last || stepDigest(last, last.payload ?? new Uint8Array()) !== prev.tail) {
-              restarted = true
-              state = emptyState()
-            }
-          }
-        }
-
-        const rows = state.count > 0
-          ? db.prepare("SELECT idx, step_type AS type, status, step_payload AS payload FROM steps WHERE idx > ? ORDER BY idx").iterate(state.hi)
-          : db.prepare("SELECT idx, step_type AS type, status, step_payload AS payload FROM steps ORDER BY idx").iterate()
+        // Keep validation and any replay on the same snapshot, including pending steps.
+        db.exec("BEGIN")
+        const steps = db.prepare("SELECT idx, step_type AS type, status, step_payload AS payload FROM steps ORDER BY idx")
+        const seek = position === undefined && from === "end"
+        const skip = typeof position === "string" ? Number(position.split(":")[0]) : 0
         let context
-        let lastRow
-        let lastPayload
-        const messages = []
-        for (const row of rows) {
-          if (UNFINISHED.has(row.status)) break
-          const payload = row.payload ?? new Uint8Array()
-          advanceState(state, row, payload)
-          lastRow = row
-          lastPayload = payload
-          context ??= summary(dataDir, id)
-          const message = decodeMessage(id, context, row, payload)
-          if (message) messages.push(message)
+
+        function scan(validate) {
+          const hash = createHash("sha256")
+          const cursor = () => `${count}:${hash.copy().digest("base64url")}`
+          const messages = []
+          let count = 0
+          let verified = !validate || (skip === 0 && cursor() === position)
+          for (const row of steps.iterate()) {
+            if (UNFINISHED.has(row.status)) break
+            const payload = row.payload ?? new Uint8Array()
+            // Frame each payload so equal-length edits anywhere invalidate the cursor.
+            hash.update(`${row.idx}:${row.type}:${row.status}:${payload.length}:`).update(payload)
+            count++
+            if (!verified) {
+              if (count === skip) {
+                if (cursor() !== position) return undefined
+                verified = true
+              }
+              continue
+            }
+            if (seek) continue
+            context ??= summary(dataDir, id)
+            const message = decodeMessage(id, context, row, payload)
+            if (message) messages.push(message)
+          }
+          return verified ? { messages, position: cursor() } : undefined
         }
-        if (lastRow) state.tail = stepDigest(lastRow, lastPayload)
-        return { messages, position: encodePosition(state), restarted }
+
+        const result = scan(position !== undefined)
+        return result ? { ...result, restarted: false } : { ...scan(false), restarted: true }
       } finally {
         db.close()
       }
