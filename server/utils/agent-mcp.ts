@@ -105,6 +105,11 @@ const createSkillInput = schemaFor(create)
 const editSkillInput = schemaFor(edit)
 const editTextInput = schemaFor(editText)
 const settingInput = schemaFor(setting)
+const retentionInput = schemaFor(v.strictObject({
+  ...WorkspaceParams.entries,
+  days: v.pipe(v.number(), v.integer(), v.minValue(30), v.maxValue(3650)),
+  confirm: v.literal(true),
+}))
 
 // Workspace selection is a transport field. ViteHub validates the remaining report unchanged.
 const feedback: JsonSchema = reportTool.inputSchema
@@ -345,12 +350,18 @@ export function agentMcp(db: Db, caller: McpToolCaller, productAdmins = "", buil
             handler: ({ id, ...change }) => library.editText(id, "instruction", change),
           }),
           tool("get_agent_settings", "Read agent settings", {
-            description: `Read ${AGENT_SETTINGS}, the config that gives each computer its Codex and Claude settings profile: model, reasoning effort, auto-compact token limit and similar. Change one value with set_agent_setting. list_workspaces gives the profile id. Requires publish access.`,
+            description: `Read ${AGENT_SETTINGS}, the config that gives each computer its Codex and Claude settings profile: model, reasoning effort, auto-compact token limit and similar. Read _historyDays for the shared history minimum. Use set_history_retention to extend it or set_agent_setting for one preference. list_workspaces gives the profile id. Requires publish access.`,
             annotations: read, input: workspaceParamsInput,
             handler: ({ id }) => library.settings(id),
           }),
+          tool("set_history_retention", "Extend agent history retention", {
+            description: "After explicit approval, set a minimum number of days for conversation history on all computers following agent settings. Read get_agent_settings first. Updated clients extend Claude Code history including launcher accounts, disable Gemini CLI cleanup and check for Codex history limits. Longer local history stays. After sync, use run_doctor and get_doctor to verify doctor.result.files.historyDays on each computer. Does not recover deleted sessions or manage Antigravity.",
+            annotations: { destructiveHint: true, readOnlyHint: false, openWorldHint: false },
+            input: retentionInput,
+            handler: ({ id, days }) => library.setSetting(id, { days }),
+          }),
           tool("set_agent_setting", "Change one agent setting", {
-            description: "After explicit approval, change one Codex or Claude config value in one settings profile, such as the model, reasoning effort or auto-compact token limit. Read the profiles and their settings with get_agent_settings first. Only a setting the profile already has can change, and only to a value it accepts. Provider, proxy and retention settings stay with the owner. The reply gives the old and new value, or says why nothing changed. A computer applies the change at its next sync and keeps a value that was changed locally.",
+            description: "After explicit approval, change one Codex or Claude config value in one settings profile, such as the model, reasoning effort or auto-compact token limit. Read the profiles and their settings with get_agent_settings first. Only a setting the profile already has can change, and only to a value it accepts. For history use set_history_retention. Provider and proxy settings stay with the owner. The reply gives the old and new value, or says why nothing changed. A computer applies the change at its next sync and keeps a value that was changed locally.",
             annotations: { destructiveHint: true, readOnlyHint: false, openWorldHint: false },
             input: settingInput,
             handler: ({ id, ...change }) => library.setSetting(id, change),

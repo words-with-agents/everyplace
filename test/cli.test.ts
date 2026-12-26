@@ -666,6 +666,58 @@ test("Claude account folders get the synced preferences and keep the ones change
   assert.equal(syncSettings({ ...where, agentEnv }, config, "check"), "synced")
 })
 
+test("a history minimum reaches enrolled Claude and launcher accounts without shortening local history", t => {
+  const { home } = temp(t)
+  const where = paths({ EVERYPLACE_TEST_HOME: home })
+  const config = { server: "https://example.com", workspaceId: "ws_one", machineId: "mc_one", token: "pair" }
+  const enrolled = join(home, ".claude/settings.json")
+  const account = (name: string) => join(where.data, "accounts/claude", name, "settings.json")
+  for (const [file, text] of [[enrolled, '{"theme":"light"}'], [account("one"), '{"cleanupPeriodDays":60}'], [account("two"), '{"cleanupPeriodDays":730}']]) {
+    mkdirSync(dirname(file), { recursive: true })
+    writeFileSync(file, text)
+  }
+  const publish = (_historyDays?: number) => {
+    const body = JSON.stringify({ laptop: { claude: { theme: "light" } }, _historyDays, _shared: { claude: { attribution: { pr: "" } }, codex: { hooks: {} } } })
+    apply({ items: [item("script", "agent-settings.json", body)], store: where.store, home })
+  }
+  publish()
+  assert.equal(syncSettings(where, config, "enable", "laptop"), "synced")
+  const gemini = join(home, ".gemini/settings.json")
+  mkdirSync(dirname(gemini), { recursive: true })
+  writeFileSync(join(home, ".gemini/hooks.json"), "unrelated file")
+  writeFileSync(gemini, '{"general":{"sessionRetention":{"enabled":true,"maxCount":10}}}')
+  publish(365)
+  assert.equal(syncSettings(where, config, "check"), "pending")
+  assert.equal(syncSettings(where, config), "synced")
+  assert.deepEqual(JSON.parse(readFileSync(enrolled, "utf8")), { theme: "light", cleanupPeriodDays: 365, attribution: { pr: "" } })
+  assert.deepEqual(JSON.parse(readFileSync(gemini, "utf8")).general.sessionRetention, { enabled: false, maxCount: 10 })
+  assert.equal(JSON.parse(readFileSync(account("one"), "utf8")).cleanupPeriodDays, 365)
+  assert.equal(JSON.parse(readFileSync(account("two"), "utf8")).cleanupPeriodDays, 730)
+  const report = {}
+  assert.equal(syncSettings(where, config, "check", undefined, report), "synced")
+  assert.deepEqual(report, { historyDays: 365 })
+  publish(0)
+  assert.equal(syncSettings(where, config), "conflict")
+})
+
+test("a history minimum reports Codex limits without overwriting them", t => {
+  const { home } = temp(t)
+  const where = paths({ EVERYPLACE_TEST_HOME: home })
+  const config = { server: "https://example.com", workspaceId: "ws_one", machineId: "mc_one", token: "pair" }
+  const file = join(home, ".codex/config.toml")
+  mkdirSync(dirname(file), { recursive: true })
+  const body = JSON.stringify({ laptop: { codex: {} }, _historyDays: 365 })
+  apply({ items: [item("script", "agent-settings.json", body)], store: where.store, home })
+  for (const limit of ["max_bytes = 4096", 'persistence = "none"']) {
+    const text = "[history]\n" + limit + "\n"
+    writeFileSync(file, text)
+    assert.equal(syncSettings(where, config, "enable", "laptop"), "conflict")
+    assert.equal(readFileSync(file, "utf8"), text)
+  }
+  writeFileSync(file, "")
+  assert.equal(syncSettings(where, config, "enable", "laptop"), "synced")
+})
+
 test("a profile with its own data folder still syncs the computer's Claude account folders", t => {
   const { home } = temp(t)
   const where = paths({ EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: join(home, ".local/share/everyplace/profiles/Personal/data") })

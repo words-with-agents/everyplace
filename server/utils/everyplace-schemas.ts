@@ -216,6 +216,7 @@ export const SyncBody = v.object({
   })),
   doctorFiles: v.optional(v.strictObject({
     settings: v.picklist(["off", "synced", "pending", "conflict"]),
+    historyDays: v.optional(v.pipe(v.number(), v.integer(), v.minValue(30), v.maxValue(3650))),
     skills: v.nullable(v.strictObject({ required: SkillCount, protected: SkillCount, issues: SkillCount })),
   })),
   doctor: v.optional(v.strictObject({

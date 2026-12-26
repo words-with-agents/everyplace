@@ -30,22 +30,32 @@ export const editable: Record<SettingsAgent | "env", Record<string, Check>> = {
   env: { ANTHROPIC_SMALL_FAST_MODEL: model, CLAUDE_CODE_SUBAGENT_MODEL: model },
 }
 
-export interface SettingChange { profile: string; agent: SettingsAgent; key: string; value: string | number | boolean }
+export type SettingChange = { profile: string; agent: SettingsAgent; key: string; value: string | number | boolean } | { days: number }
 
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value)
 const names = (value: object) => Object.keys(value).join(", ")
 
 /**
  * Sets one value in the text of agent-settings.json. A computer stops applying a profile whose set of settings changed,
- * so the setting must already be in the profile. Claude's env settings are addressed by their name alone.
+ * so the history minimum lives outside individual profiles. Claude's env settings are addressed by their name alone.
  */
-export function setSetting(text: string, { profile, agent, key, value }: SettingChange): { text: string; from: unknown } | { refused: string } {
+export function setSetting(text: string, change: SettingChange): { text: string; from: unknown } | { refused: string } {
   let profiles: unknown
   try {
     profiles = JSON.parse(text)
   } catch {
     return { refused: "The saved settings are not valid JSON. The owner fixes them under Scripts in Everyplace." }
   }
+  if ("days" in change) {
+    if (!record(profiles)) return { refused: "Expected a settings file with computer profiles." }
+    const from = profiles._historyDays ?? null
+    if (from !== null && (typeof from !== "number" || !Number.isSafeInteger(from) || from > change.days))
+      return { refused: "The history minimum can only increase. Check _historyDays under Scripts." }
+    if (from === change.days) return { text, from }
+    profiles._historyDays = change.days
+    return { from, text: JSON.stringify(profiles, null, 2) + (text.endsWith("\n") ? "\n" : "") }
+  }
+  const { profile, agent, key, value } = change
   if (!record(profiles) || !Object.hasOwn(profiles, profile) || !record(profiles[profile]))
     return { refused: `No settings profile named ${profile}. Profiles: ${record(profiles) ? names(profiles) : "none"}.` }
   const env = agent === "claude" && Object.hasOwn(editable.env, key)

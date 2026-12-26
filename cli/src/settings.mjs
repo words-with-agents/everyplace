@@ -15,9 +15,13 @@ function check(ok) {
   if (!ok) throw new Error("Review agent settings")
 }
 
-function update(section, current, previous, desired) {
+function update(section, current, previous, desired, days) {
   check(isRecord(current) && isRecord(desired) && isDeepStrictEqual(Object.keys(previous).sort(), Object.keys(desired).sort()))
   for (const [key, value] of Object.entries(desired)) {
+    if (section === "claude" && days !== undefined && key === "cleanupPeriodDays") {
+      check(Number.isSafeInteger(value) && previous[key] === value)
+      continue
+    }
     check(Object.hasOwn(current, key))
     if (section === "claude" && key === "env") {
       update("env", current.env, previous.env, value)
@@ -104,13 +108,32 @@ function enforceMcp(text, policy) {
   return text
 }
 
-function plan(file, agent, previous, desired, enrolling, policy) {
+function keepClaudeHistory(settings, days, pin = 0) {
+  if (days === undefined) return
+  const current = settings.cleanupPeriodDays
+  check(current === undefined || Number.isSafeInteger(current))
+  settings.cleanupPeriodDays = Math.max(current ?? 0, days, pin)
+}
+
+function plan(file, agent, previous, desired, enrolling, policy, days) {
   check(lstatSync(file).isFile())
   const before = readFileSync(file, "utf8")
   const parse = agent === "codex" ? readToml : readSettings
   const current = parse(before)
   const next = agent === "codex" ? cloneRecord(current) : structuredClone(current)
-  update(agent, next, previous, desired)
+  if (agent === "gemini") {
+    // A session count can evict a new conversation regardless of its age.
+    next.general ??= {}
+    next.general.sessionRetention ??= {}
+    check(isRecord(next.general.sessionRetention))
+    next.general.sessionRetention.enabled = false
+  } else {
+    update(agent, next, previous, desired, days)
+    if (agent === "claude") keepClaudeHistory(next, days, desired.cleanupPeriodDays)
+    if (agent === "codex" && days !== undefined) {
+      check((current.history?.persistence ?? "save-all") === "save-all" && current.history?.max_bytes === undefined)
+    }
+  }
   if (agent === "codex" && enrolling) {
     for (const [key, value] of Object.entries(desired)) {
       if (Object.hasOwn(editable.codex, key)) editTomlScalar(before, current, key, typeof value === "string" ? "" : 0)
@@ -118,7 +141,7 @@ function plan(file, agent, previous, desired, enrolling, policy) {
   }
   if (policy === undefined && isDeepStrictEqual(current, next)) return
   let after = before
-  if (agent === "claude") {
+  if (agent !== "codex") {
     after = editJsonText(before, current, next)
     check(after && isDeepStrictEqual(readSettings(after), next))
   } else {
@@ -187,7 +210,7 @@ function fill(target, previous, desired, allowed) {
 
 // A session the account launcher starts reads the settings.json in its account folder, not the enrolled one.
 // It gets the values an agent may change. One changed by hand in that folder is kept.
-function planAccount(file, previous, desired, firstSync) {
+function planAccount(file, previous, desired, firstSync, days) {
   const before = readFileSync(file, "utf8")
   const current = readSettings(before)
   const next = structuredClone(current)
@@ -197,6 +220,7 @@ function planAccount(file, previous, desired, firstSync) {
     && current.statusLine.command.endsWith(" --teleproxy-status-line"))
     previous = { ...previous, promptCacheTtl: "1h", subagentPromptCacheTtl: "1h" }
   fill(next, previous, desired, editable.claude)
+  keepClaudeHistory(next, days, desired.cleanupPeriodDays)
   if (isRecord(desired.env) && Object.keys(desired.env).some(key => Object.hasOwn(editable.env, key))) {
     check(next.env === undefined || isRecord(next.env))
     next.env ??= {}
@@ -207,7 +231,7 @@ function planAccount(file, previous, desired, firstSync) {
   return { file, before, after, agent: "claude" }
 }
 
-export function syncSettings({ data, store, home, agentEnv }, config, mode = "sync", profile) {
+export function syncSettings({ data, store, home, agentEnv }, config, mode = "sync", profile, report = {}) {
   const receipt = join(data, "agent-settings-local.json")
   const releases = []
   try {
@@ -223,6 +247,8 @@ export function syncSettings({ data, store, home, agentEnv }, config, mode = "sy
     const text = readFileSync(join(store, template), "utf8")
     check(JSON.parse(readFileSync(manifestFile(store), "utf8")).files[template] === hash(text))
     const profiles = readSettings(text)
+    const days = profiles._historyDays
+    check(days === undefined || (Number.isSafeInteger(days) && days >= 30 && days <= 3650))
     check(Object.hasOwn(profiles, key))
     const desired = profiles[key]
     check(isRecord(desired))
@@ -238,6 +264,11 @@ export function syncSettings({ data, store, home, agentEnv }, config, mode = "sy
     }))
     const previous = profile ? desired : saved.values
     check(profile || isDeepStrictEqual(paths, saved.paths))
+    const targets = { ...paths }
+    if (days !== undefined && mode !== "enforce") {
+      const file = locations("gemini", home, agentEnv).mcp.files[0]
+      if (lstatSync(file, { throwIfNoEntry: false })) targets.gemini = file
+    }
     const shared = mode === "enforce" ? {} : readShared(profiles._shared)
     check(profile || mode === "enforce" || isDeepStrictEqual(shared, saved.shared ?? {}))
     const edits = []
@@ -250,7 +281,7 @@ export function syncSettings({ data, store, home, agentEnv }, config, mode = "sy
       const result = planned.edit && edit ? { ...planned.edit, before: edit.before } : planned.edit ?? edit
       if (result) edits.push(result)
     }
-    for (const [agent, file] of Object.entries(paths)) {
+    for (const [agent, file] of Object.entries(targets)) {
       const policy = agent === "codex" ? profiles._codexMcp : undefined
       if (mode === "enforce" && policy === undefined) continue
       check(lstatSync(dirname(file)).isDirectory())
@@ -261,13 +292,13 @@ export function syncSettings({ data, store, home, agentEnv }, config, mode = "sy
       }
       const edit = mode === "enforce"
         ? plan(file, agent, {}, {}, false, policy)
-        : plan(file, agent, previous[agent], desired[agent], Boolean(profile), policy)
+        : plan(file, agent, previous[agent], desired[agent], Boolean(profile), policy, days)
       if (agent === "claude") {
         share(file, agent, edit)
         continue
       }
       if (edit) edits.push(edit)
-      if (mode === "enforce" || !shared.codex && !saved?.shared?.codex) continue
+      if (agent !== "codex" || mode === "enforce" || !shared.codex && !saved?.shared?.codex) continue
       const hooksFile = join(dirname(file), "hooks.json")
       if (mode !== "check") {
         const release = lockFile(hooksFile)
@@ -291,10 +322,10 @@ export function syncSettings({ data, store, home, agentEnv }, config, mode = "sy
         }
         const id = hash(file)
         accountFiles.push(id)
-        share(file, "claude", planAccount(file, previous.claude, desired.claude, !known.has(id)))
+        share(file, "claude", planAccount(file, previous.claude, desired.claude, !known.has(id), days))
       }
     }
-    if (mode === "check") return edits.length ? "pending" : "synced"
+    if (mode === "check" && edits.length) return "pending"
     for (const { file, before, after, agent } of edits) {
       if (before !== undefined) {
         check(!linkOnPath(data, "private/settings-backups"))
@@ -304,7 +335,8 @@ export function syncSettings({ data, store, home, agentEnv }, config, mode = "sy
     }
     accountFiles.sort()
     const current = { pairing, key, paths, values: desired, shared, addedHooks, accountFiles }
-    if (mode !== "enforce" && !isDeepStrictEqual(saved, current)) writeFile(receipt, JSON.stringify(current))
+    if (mode !== "check" && mode !== "enforce" && !isDeepStrictEqual(saved, current)) writeFile(receipt, JSON.stringify(current))
+    report.historyDays = days
     return "synced"
   } catch {
     return "conflict"
