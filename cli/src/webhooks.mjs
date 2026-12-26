@@ -74,7 +74,7 @@ export function buildPrompt({ prompt, payload, task }, nonce = randomBytes(12).t
 }
 
 /** Runs a program without a shell. The prompt goes in on stdin, and values never reach arguments. */
-function execute(file, args, { cwd, input, env, onLine }) {
+export function execute(file, args, { cwd, input, env, onLine } = {}) {
   return new Promise((resolve) => {
     const out = { stdout: "", stderr: "" }
     let timedOut = false
@@ -84,22 +84,41 @@ function execute(file, args, { cwd, input, env, onLine }) {
       child.kill("SIGTERM")
     }, RUN_LIMIT_MS)
     const watch = (name, stream) => {
-      let pending = ""
       stream.setEncoding("utf8")
+      if (!onLine) {
+        stream.on("data", (chunk) => {
+          if (out[name].length < OUTPUT_LIMIT) out[name] += chunk
+        })
+        return
+      }
+      const parts = []
       stream.on("data", (chunk) => {
         if (out[name].length < OUTPUT_LIMIT) out[name] += chunk
-        pending += chunk
-        const lines = pending.split("\n")
-        pending = lines.pop()
-        for (const line of lines) onLine?.(name, line)
+        let start = 0
+        for (let nl = chunk.indexOf("\n"); nl !== -1; nl = chunk.indexOf("\n", start)) {
+          let line = chunk.slice(start, nl)
+          if (parts.length) {
+            parts.push(line)
+            line = parts.join("")
+            parts.length = 0
+          }
+          onLine(name, line)
+          start = nl + 1
+        }
+        if (start < chunk.length) parts.push(start === 0 ? chunk : chunk.slice(start))
       })
-      stream.on("end", () => pending && onLine?.(name, pending))
+      stream.on("end", () => {
+        if (parts.length) onLine(name, parts.join(""))
+      })
     }
     watch("stdout", child.stdout)
     watch("stderr", child.stderr)
     child.stdin.on("error", () => {})
     child.stdin.end(input)
-    child.on("error", error => resolve({ code: null, ...out, stderr: error.message, timedOut }))
+    child.on("error", (error) => {
+      clearTimeout(timer)
+      resolve({ code: null, ...out, stderr: error.message, timedOut })
+    })
     child.on("close", (code) => {
       clearTimeout(timer)
       resolve({ code, ...out, timedOut })
