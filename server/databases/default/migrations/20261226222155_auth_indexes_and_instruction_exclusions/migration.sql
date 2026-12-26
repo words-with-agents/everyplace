@@ -30,3 +30,15 @@ BEGIN
 END;
 --> statement-breakpoint
 DELETE FROM `skill_exclusions` WHERE `automatic` = 1 AND `item_id` IN (SELECT `id` FROM `items` WHERE `kind` <> 'instruction');
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS skill_change_kind;
+--> statement-breakpoint
+-- Kind edits bypass both insert triggers. Keep manual targets and default converted instructions to off.
+CREATE TRIGGER skill_change_kind AFTER UPDATE OF kind ON items WHEN OLD.kind <> NEW.kind AND NEW.opt_in
+BEGIN
+  DELETE FROM skill_exclusions WHERE item_id = NEW.id AND automatic = 1 AND NEW.kind <> 'instruction';
+  INSERT OR IGNORE INTO skill_exclusions(machine_id, item_id, agent, automatic)
+  SELECT machines.id, NEW.id, agents.agent, true
+  FROM machines CROSS JOIN (SELECT 'codex' AS agent UNION ALL SELECT 'claude' UNION ALL SELECT 'gemini' UNION ALL SELECT 'antigravity') AS agents
+  WHERE machines.workspace_id = NEW.workspace_id AND NEW.kind = 'instruction';
+END;

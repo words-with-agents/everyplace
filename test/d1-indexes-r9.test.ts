@@ -361,3 +361,20 @@ test("scoped skill_choose triggers create automatic rows only for opt-in instruc
   const m3SyncDefault = await deviceSync(db, m3Machine, syncPoll)
   assert.deepEqual(m3SyncDefault.items?.find((i) => i.id === optInSkill.id)?.disabledAgents, ["codex"])
 })
+
+test("converting an opt-in skill to an instruction keeps paired computers opted out", async () => {
+  const { db } = openLoggedDb()
+  await db.insert(user).values({ id: "owner", name: "Owner", email: "owner@example.org", emailVerified: true })
+  const ws = await createWorkspace(db, "owner", "Work")
+  const laptop = await pairComputer(db, "owner", ws.id, "Laptop")
+  const initial = await saveItem(db, "owner", ws.id, { kind: "instruction", name: "private.md", body: "Private", machineId: laptop.machineId })
+  const skill = await saveItem(db, "owner", ws.id, { id: initial.id, version: initial.version, kind: "skill", name: "private", body: "Private" })
+  const desktop = await pairComputer(db, "owner", ws.id, "Desktop")
+  await saveItem(db, "owner", ws.id, { id: skill.id, version: skill.version, kind: "instruction", name: "private.md", body: "Private" })
+
+  for (const computer of [laptop, desktop]) {
+    const machine = await machineFromToken(db, `Bearer ${computer.token}`)
+    const sync = await deviceSync(db, machine, { since: -1, applied: -1, skillTargets: true, connectionTargets: true, skillFiles: true })
+    assert.deepEqual(sync.items, [])
+  }
+})
