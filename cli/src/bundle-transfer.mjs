@@ -1,11 +1,12 @@
 import { readFileSync, readdirSync, rmSync } from "node:fs"
 import { join, resolve } from "node:path"
-import { hostProblem, sshRun, standardPlaces } from "fleethosts"
-import { withExecSignal } from "fleethosts/exec"
-import { linkOnPath } from "skillrc/io"
-import { hash, lexists, PRIVATE_BUNDLES, regularFile, SKILL_NAME, writeFile } from "./files.mjs"
-import { inspect, saved } from "./bundle-files.mjs"
+import { hash, lexists, linkOnPath, PRIVATE_BUNDLES, regularFile, SKILL_NAME, writeFile } from "./files.mjs"
 import { destinations, install } from "./bundles.mjs"
+
+let hostsMod, execMod, bundleFilesMod
+const loadHosts = () => (hostsMod ??= import("fleethosts"))
+const loadExec = () => (execMod ??= import("fleethosts/exec"))
+const loadBundleFiles = () => (bundleFilesMod ??= import("./bundle-files.mjs"))
 
 const MACHINE = /^mc_[a-z0-9]{1,40}$/
 const DIGEST = /^[a-f0-9]{64}$/
@@ -69,7 +70,8 @@ function pairing(where) {
   return config
 }
 
-function approved(dir) {
+async function approved(dir) {
+  const { saved } = await loadBundleFiles()
   const bundle = saved(dir)
   if (bundle.digest !== hash(JSON.stringify(bundle.baseline))) throw new Error("The saved bundle changed.")
   return bundle
@@ -96,7 +98,7 @@ async function serve(where, root, config, { input, output, post }) {
   if (verified.machineId !== peer.machineId || verified.source !== config.machineId || pairing(where).token !== config.token)
     throw new Error("Pairing changed.")
   check()
-  const bundle = approved(dir)
+  const bundle = await approved(dir)
   if (bundle.digest !== peer.revision) throw new Error("Review the current revision.")
   let totalBytes = 2 + Math.max(0, bundle.files.size - 1)
   for (const [path, { bytes, execute }] of bundle.files) {
@@ -118,6 +120,9 @@ async function serve(where, root, config, { input, output, post }) {
 }
 
 async function receive(where, config, request, { log, post }, signal, unreachableHosts) {
+  const [{ hostProblem, sshRun, standardPlaces }, { withExecSignal }, { inspect }] = await Promise.all([
+    loadHosts(), loadExec(), loadBundleFiles(),
+  ])
   const saved = readFileSync(request, "utf8")
   const { name, host, source, revision, target } = JSON.parse(saved)
   if (config.machineId !== target || !SKILL_NAME.test(name) || !MACHINE.test(source) || !DIGEST.test(revision) || hostProblem(host))
@@ -204,7 +209,7 @@ export async function transfer(args, where, root, io) {
     const file = join(dir, "allow", peer)
     if (action === "revoke") rmSync(file, { force: true })
     else {
-      const revision = config.machineId + ":" + approved(dir).digest
+      const revision = config.machineId + ":" + (await approved(dir)).digest
       writeFile(file, revision)
       io.log("Approved " + name + " for " + peer + ". Restore with " + revision)
     }
@@ -217,6 +222,7 @@ export async function transfer(args, where, root, io) {
     return 0
   }
   const [source, revision] = (pin ?? "").split(":")
+  const { hostProblem } = await loadHosts()
   if (action !== "restore" || pin !== source + ":" + revision || !peer || hostProblem(peer) || !MACHINE.test(source) || !DIGEST.test(revision) || lexists(dir))
     throw new Error("Use bundles restore <new name> <trusted SSH host> <source:revision>.")
   writeFile(request, JSON.stringify({ name, host: peer, source, revision, target: config.machineId }))

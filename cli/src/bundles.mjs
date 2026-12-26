@@ -1,11 +1,14 @@
 import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, unlinkSync } from "node:fs"
+import { createRequire } from "node:module"
 import { basename, dirname, join, relative, resolve } from "node:path"
 import { isDeepStrictEqual, parseArgs } from "node:util"
-import { linkOnPath, lockFile } from "skillrc/io"
-import { agentSkillDirs, hash, lexists, PRIVATE_BUNDLES, readLink, regularFile, SKILL_NAME, writeFile } from "./files.mjs"
-import { changes, rollback, update } from "./bundle-update.mjs"
-import { incoming, saved } from "./bundle-files.mjs"
-import { inspectSidecars } from "./sidecars.mjs"
+import { agentSkillDirs, hash, lexists, linkOnPath, PRIVATE_BUNDLES, readLink, regularFile, SKILL_NAME, writeFile } from "./files.mjs"
+
+const requireHere = createRequire(import.meta.url)
+let ioMod, sidecarsMod, bundleFilesMod
+const loadIo = () => (ioMod ??= requireHere("skillrc/io"))
+const loadSidecars = () => (sidecarsMod ??= requireHere("./sidecars.mjs"))
+const loadBundleFiles = () => (bundleFilesMod ??= requireHere("./bundle-files.mjs"))
 
 const HELP = `everyplace bundles list
 everyplace bundles adopt <name> <folder-or-tar> [--snapshot] [--approve <digest>]
@@ -28,7 +31,7 @@ function currentMatches(dir, current) {
   let matched = 0
   let ok = true
   try {
-    inspectSidecars(root, (path, stat) => {
+    loadSidecars().inspectSidecars(root, (path, stat) => {
       if (!ok || stat.isDirectory()) return
       if (!stat.isFile()) {
         ok = false
@@ -49,7 +52,7 @@ function currentMatches(dir, current) {
 
 export function install(dir, bundle, links, current) {
   mkdirSync(dir, { recursive: true, mode: 0o700 })
-  const unlock = lockFile(join(dir, "current"))
+  const unlock = loadIo().lockFile(join(dir, "current"))
   if (!unlock) throw new Error("Another bundle operation is running.")
   const active = join(dir, "current")
   const added = []
@@ -65,7 +68,7 @@ export function install(dir, bundle, links, current) {
         const previous = current.damaged ? undefined : { id: current.id, digest: current.digest }
         writeFile(join(revision, "history.json"), JSON.stringify({ previous, upstream: bundle.upstream }))
         if (current.damaged) {
-          const live = saved(dir, undefined, { allowDamaged: true })
+          const live = loadBundleFiles().saved(dir, undefined, { allowDamaged: true })
           if (live.id !== current.id || live.digest !== current.digest) throw new Error("The installation changed during review.")
         } else if (!currentMatches(dir, current)) {
           throw new Error("The installation changed during review.")
@@ -119,7 +122,7 @@ export function destinations(where, dir, bundle, log, applying, snapshot, curren
   return links
 }
 
-export function bundles(argv, where, io) {
+export async function bundles(argv, where, io) {
   const { log } = io
   const { positionals, values } = parseArgs({ args: argv, allowPositionals: true, options: {
     keep: { type: "string", multiple: true }, take: { type: "string", multiple: true },
@@ -141,19 +144,22 @@ export function bundles(argv, where, io) {
   if (["allow", "revoke", "restore", "identity", "serve", "cancel"].includes(action)) {
     if (values.snapshot !== undefined || values.approve !== undefined)
       throw new Error("Use --snapshot and --approve only with bundles adopt.")
-    return import("./bundle-transfer.mjs").then(({ transfer }) => transfer(positionals, where, root, io))
+    const { transfer } = await import("./bundle-transfer.mjs")
+    return transfer(positionals, where, root, io)
   }
   if (!["adopt", "update", "rollback"].includes(action) || !name || !SKILL_NAME.test(name)
     || positionals.length !== (action === "rollback" ? 2 : 3) || (values.snapshot && action !== "adopt")
     || ((values.keep || values.take) && action !== "update")) throw new Error(HELP)
   const dir = join(root, name)
   if (linkOnPath(root, name)) throw new Error("Unsafe bundle directory.")
+  const { incoming, saved } = await import("./bundle-files.mjs")
+  const bundleUpdate = action === "adopt" ? undefined : await import("./bundle-update.mjs")
   const current = action === "adopt" ? undefined : saved(dir, undefined, { allowDamaged: action === "rollback" })
-  const bundle = action === "rollback" ? rollback(dir, current) : current ? update(current, source, values, log) : incoming(source)
+  const bundle = action === "rollback" ? bundleUpdate.rollback(dir, current) : current ? bundleUpdate.update(current, source, values, log) : incoming(source)
   if (current?.damaged) {
     log("The active revision is damaged. Review the files to restore:")
     for (const path of bundle.files.keys()) log("restore " + path)
-  } else if (current) changes(current, bundle, log)
+  } else if (current) bundleUpdate.changes(current, bundle, log)
   const links = destinations(where, dir, bundle, log, Boolean(values.approve), values.snapshot, current)
   if (action === "update" && current.digest === bundle.digest && isDeepStrictEqual(current.upstream, bundle.upstream)
     && [...links].every(([link, target]) => readLink(link) === target)) {

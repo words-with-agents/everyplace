@@ -177,7 +177,7 @@ async function operationApp(where, { grants = new Set(), upload, skillsOnly = fa
   const files = await import("./files.mjs")
   const checks = makePairingChecks(where, skillsOnly, files)
   const config = readConfig(where.config)
-  const { workflowClient } = await import("./usage/workflows.mjs")
+  let workflowsMod
   const send = (pairing, body) => {
     checks.checkPairing(config, true)
     return post(pairing.server, body.limitations ? "/api/device/limitations" : "/api/device/workflows", body, pairing.token, "error",
@@ -188,7 +188,7 @@ async function operationApp(where, { grants = new Set(), upload, skillsOnly = fa
     checkPairing: full => checks.checkPairing(config, full),
     fallback: input => post(config.server, "/api/device/claude-fallback", input, config.token, "error", AbortSignal.timeout(10_000)),
     checkDestination: values => checkDestination(config, values),
-    client: values => workflowClient(where, config, values, full => checks.checkPairing(config, full), send),
+    client: async values => (await (workflowsMod ??= import("./usage/workflows.mjs"))).workflowClient(where, config, values, full => checks.checkPairing(config, full), send),
   }
 }
 
@@ -670,13 +670,16 @@ export async function main(argv, { env = process.env, log = console.log, input =
     if (old) throw new Error(`everyplace limitations ${old} is now everyplace ${movedLimitations[old]}.`)
   }
   const runOperation = async args => {
-    const [{ createCli }, { registry }] = await Promise.all([import("whocalls/cli"), import("./operations.mjs")])
-    const app = await operationApp(paths(env))
     // The dashboard and the docs write --profile; the operations take the id as workspace.
     const flagged = name => args.filter(arg => arg === name || arg.startsWith(`${name}=`)).length
     if (flagged("--profile") > 1 || (flagged("--profile") && flagged("--workspace"))) throw new Error("Use --profile <id> once, without --workspace.")
     const named = args.map(arg => arg === "--profile" ? "--workspace" : arg.startsWith("--profile=") ? `--workspace=${arg.slice(10)}` : arg)
-    return createCli(registry, { context: () => ({ app }), io: { env, stdin: input, stdout: { write: chunk => log(chunk.replace(/\n$/, "")), isTTY: output.isTTY } } }).run(named)
+    const [{ createCli }, { cliRegistry }] = await Promise.all([import("whocalls/cli"), import("./operations-cli.mjs")])
+    let appPromise
+    return createCli(cliRegistry, {
+      context: async () => ({ app: await (appPromise ??= operationApp(paths(env))) }),
+      io: { env, stdin: input, stdout: { write: chunk => log(chunk.replace(/\n$/, "")), isTTY: output.isTTY } },
+    }).run(named)
   }
   if (argv[0] === "usage" || argv[0] === "decisions" || (argv[0] === "limitations" && ["fleet", "sharing"].includes(argv[1]))) return runOperation(argv)
   const poolDir = env.TELEPROXY_POOL_DIR
@@ -928,7 +931,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
     if (workflows) return workflows
     const app = await operationApp(where, { skillsOnly })
     isSkillsOnly = app.isSkillsOnly
-    workflows = app.client(values)
+    workflows = await app.client(values)
     return workflows
   }
   if (command === "workflows" || values["collect-workflows"] || (command === "sync" && scan)) {
