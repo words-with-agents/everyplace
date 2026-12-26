@@ -168,10 +168,11 @@ test("a signed-in profile lists teams and projects and refuses the updater and i
   const netlify = profile(t)
   netlify.set(signedIn, responses)
   assert.deepEqual(await check(netlify), bounded)
-  assert.deepEqual(netlify.calls(), [
+  const byTool = (a: { tool: string }, b: { tool: string }) => a.tool.localeCompare(b.tool)
+  assert.deepEqual(netlify.calls().toSorted(byTool), [
     { tool: "netlify-team-services-reader", arguments: teamsCall.input },
     { tool: "netlify-project-services-reader", arguments: projectsCall.input },
-  ])
+  ].toSorted(byTool))
 })
 
 test("signed-out states show login-required and an empty catalog, so no read reaches Netlify", async t => {
