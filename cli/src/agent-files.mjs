@@ -23,11 +23,14 @@ const MAX_MEMORY_FILES = 20
 const MEMORY_DIRS_TTL = 300_000
 const MAX_CACHE_ENTRIES = 64
 const MAX_MEMORY_CACHE_ENTRIES = 256
+const MAX_EMPTY_MEMORY_DIRS = 4096
 
 const manifestCache = new Map()
 const instructionCache = new Map()
 const memoryDirsCache = new Map()
 const memoryIndexCache = new Map()
+const emptyMemoryDirsCache = new Map()
+const memorySummaryCache = new Map()
 
 export const locations = (agent, home, env = {}, cwd = home) => agentLocations(AGENTS[agent], { home, env, cwd })
 
@@ -160,14 +163,27 @@ function memoryDirs(pattern) {
   const rest = pattern.slice(at + 3)
   const { stamp, settled } = fileStamp(parent)
   if (stamp === "missing") return []
+  const now = realNow()
   const hit = memoryDirsCache.get(pattern)
-  if (hit && hit.stamp === stamp && realNow() - hit.at < MEMORY_DIRS_TTL) return hit.dirs
-  const dirs = readdirSync(parent, { withFileTypes: true })
-    .filter(entry => entry.isDirectory() && existsSync(join(parent, entry.name, rest)))
-    .map(entry => ({ dir: join(parent, entry.name, rest), project: entry.name }))
+  if (hit && hit.stamp === stamp && now - hit.at < MEMORY_DIRS_TTL) return hit.dirs
+  const entries = readdirSync(parent, { withFileTypes: true })
+  const dirs = []
+  const names = new Set()
+  const incremental = Boolean(hit && now - hit.at < MEMORY_DIRS_TTL)
+  const prevWithMemory = incremental ? new Set(hit.dirs.map(entry => entry.project)) : undefined
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue
+    names.add(entry.name)
+    if (incremental && hit.names.has(entry.name)) {
+      if (prevWithMemory.has(entry.name)) dirs.push({ dir: join(parent, entry.name, rest), project: entry.name })
+    } else if (existsSync(join(parent, entry.name, rest))) {
+      dirs.push({ dir: join(parent, entry.name, rest), project: entry.name })
+    }
+  }
+  const fullAt = incremental ? hit.at : now
   if (settled) {
     if (memoryDirsCache.size >= MAX_CACHE_ENTRIES) memoryDirsCache.clear()
-    memoryDirsCache.set(pattern, { stamp, at: realNow(), dirs })
+    memoryDirsCache.set(pattern, { stamp, at: fullAt, dirs, names })
   } else {
     memoryDirsCache.delete(pattern)
   }
@@ -218,7 +234,7 @@ function readSharedCache(file, stat, cache, maxEntries) {
  * all, except a file that looks like it holds a secret. An agent whose files can't be read reports
  * the error code alone.
  */
-export function agentFiles({ home, env, share = false, managed = {} }) {
+export function agentFiles({ home, env, share = false, managed = {}, memoryTtlMs = 0 }) {
   let budget = MAX_SHARED_TOTAL
   const shareEntry = (readEntry) => {
     if (!budget) return {}
@@ -233,7 +249,7 @@ export function agentFiles({ home, env, share = false, managed = {} }) {
     const at = locations(agent, home, env)
     try {
       if (!existsSync(at.home)) return []
-      return [{ agent, ...instructionsOf(instructionsAt(agent, home, env), home, managed, share && shareEntry), ...memoryOf(at, home, share && shareEntry) }]
+      return [{ agent, ...instructionsOf(instructionsAt(agent, home, env), home, managed, share && shareEntry), ...memoryOf(at, home, share && shareEntry, memoryTtlMs) }]
     } catch (error) {
       return [{ agent, error: String(error.code ?? "unreadable").slice(0, 40) }]
     }
@@ -291,43 +307,91 @@ function instructionsOf(at, home, managed, shareEntry) {
   }
 }
 
-function memoryOf(at, home, shareEntry) {
+function memoryOf(at, home, shareEntry, memoryTtlMs = 0) {
   const cell = at.memory
   if (!cell) return {}
-  const folders = cell.dirs.flatMap(memoryDirs)
+  const cacheKey = `${home}\0${cell.dirs.join("\0")}\0${cell.index ?? ""}`
+  const now = realNow()
+  let summary = memoryTtlMs > 0 ? memorySummaryCache.get(cacheKey) : undefined
+  if (summary && now - summary.at >= memoryTtlMs) summary = undefined
+  let indexEntries
+  if (!summary) {
+    const folders = cell.dirs.flatMap(memoryDirs)
+    let folderCount = 0
+    let fileCount = 0
+    let bytes = 0
+    indexEntries = []
+    for (const { dir, project } of folders) {
+      const dirStat = lstatSync(dir, { bigint: true, throwIfNoEntry: false })
+      if (!dirStat) {
+        for (const pattern of cell.dirs) memoryDirsCache.delete(pattern)
+        emptyMemoryDirsCache.delete(dir)
+        continue
+      }
+      const { stamp, settled } = stampOf(dirStat)
+      if (emptyMemoryDirsCache.get(dir) === stamp) {
+        folderCount++
+        continue
+      }
+      let entries
+      try {
+        entries = readdirSync(dir, { withFileTypes: true })
+      } catch (error) {
+        // Removing a project's memory folder doesn't change the projects directory's timestamp.
+        if (error.code !== "ENOENT") throw error
+        for (const pattern of cell.dirs) memoryDirsCache.delete(pattern)
+        emptyMemoryDirsCache.delete(dir)
+        continue
+      }
+      folderCount++
+      let dirFiles = 0
+      for (const entry of entries) {
+        if (!entry.isFile()) continue
+        dirFiles++
+        fileCount++
+        const filePath = join(dir, entry.name)
+        const fileStat = lstatSync(filePath, { bigint: true })
+        bytes += Number(fileStat.size)
+        if (cell.index && entry.name === cell.index && indexEntries.length < MAX_MEMORY_FILES) {
+          indexEntries.push({ project, path: filePath, stat: fileStat })
+        }
+      }
+      if (dirFiles === 0 && settled && dirStat.isDirectory()) {
+        if (emptyMemoryDirsCache.size >= MAX_EMPTY_MEMORY_DIRS) emptyMemoryDirsCache.clear()
+        emptyMemoryDirsCache.set(dir, stamp)
+      } else if (dirFiles > 0) {
+        emptyMemoryDirsCache.delete(dir)
+      }
+    }
+    summary = {
+      at: now,
+      folders: folderCount,
+      files: fileCount,
+      bytes,
+      indexFiles: indexEntries.map(({ project, path }) => ({ project, path })),
+    }
+    if (memorySummaryCache.size >= MAX_CACHE_ENTRIES) memorySummaryCache.clear()
+    memorySummaryCache.set(cacheKey, summary)
+  } else {
+    indexEntries = summary.indexFiles
+  }
   const memory = {
     path: cell.dirs.map(dir => tilde(home, dir)).join(", "),
     inInstructions: cell.inInstructions,
-    folders: 0,
-    files: 0,
-    bytes: 0,
+    folders: summary.folders,
+    files: summary.files,
+    bytes: summary.bytes,
     ...(shareEntry && { indexes: [] }),
   }
-  for (const { dir, project } of folders) {
-    let entries
-    try {
-      entries = readdirSync(dir, { withFileTypes: true })
-    } catch (error) {
-      // Removing a project's memory folder doesn't change the projects directory's timestamp.
-      if (error.code !== "ENOENT") throw error
-      for (const pattern of cell.dirs) memoryDirsCache.delete(pattern)
-      continue
-    }
-    memory.folders++
-    for (const entry of entries) {
-      if (!entry.isFile()) continue
-      memory.files++
-      memory.bytes += lstatSync(join(dir, entry.name)).size
-    }
-    const index = cell.index && join(dir, cell.index)
-    const indexStat = shareEntry && index && memory.indexes.length < MAX_MEMORY_FILES
-      ? lstatSync(index, { bigint: true, throwIfNoEntry: false })
-      : undefined
-    if (indexStat?.isFile()) {
+  if (shareEntry) {
+    for (const { project, path, stat } of indexEntries) {
+      if (memory.indexes.length >= MAX_MEMORY_FILES) break
+      const indexStat = stat ?? lstatSync(path, { bigint: true, throwIfNoEntry: false })
+      if (!indexStat?.isFile()) continue
       memory.indexes.push({
         project: project && projectName(home, project),
         file: cell.index,
-        ...shareEntry(() => readSharedCache(index, indexStat, memoryIndexCache, MAX_MEMORY_CACHE_ENTRIES)),
+        ...shareEntry(() => readSharedCache(path, indexStat, memoryIndexCache, MAX_MEMORY_CACHE_ENTRIES)),
       })
     }
   }

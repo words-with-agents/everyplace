@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process"
 import { existsSync, lstatSync, mkdirSync, readFileSync, statfsSync, writeFileSync, renameSync, unlinkSync } from "node:fs"
 import { availableParallelism, freemem, homedir, hostname, totalmem } from "node:os"
-import { basename, join, resolve } from "node:path"
+import { basename, dirname, join, resolve } from "node:path"
 import { createInterface } from "node:readline/promises"
 import { setTimeout as sleep } from "node:timers/promises"
 import { fileURLToPath } from "node:url"
@@ -290,6 +290,75 @@ function watchFileStamp(file) {
 
 // An upload is at most about 260 KB, so this is generous for a slow link and still far under Node's 300 s.
 const SYNC_ANSWER_MS = 90_000
+const CONFLICT_RETRY_MS = 15 * 60_000
+const AGENT_FILES_MEMORY_TTL = 300_000
+const MAX_CONFLICT_WATCH_PATHS = 256
+
+function isConflictUnchanged(cached, res, fileStamp, realNow) {
+  if (!cached) return false
+  if (cached.revision !== res.revision || cached.skillsOnly !== Boolean(res.skillsOnly)) return false
+  if (realNow() - cached.checkedAt >= CONFLICT_RETRY_MS) return false
+  for (let i = 0; i < cached.paths.length; i++) {
+    if (fileStamp(cached.paths[i]).stamp !== cached.stamps[i]) return false
+  }
+  return true
+}
+
+function stampConflictPaths(paths, fileStamp) {
+  const stamps = []
+  let settled = true
+  for (const path of paths) {
+    const entry = fileStamp(path)
+    stamps.push(entry.stamp)
+    if (!entry.settled) settled = false
+  }
+  return { stamps, settled }
+}
+
+function collectConflictPaths({ where, config, applyReport, settings, pairingKey, manifestFile, SKILL_NAME, settingsConflictPaths }) {
+  const watched = new Set([manifestFile(where.store)])
+  if (applyReport) {
+    for (const path of applyReport.kept) {
+      watched.add(path)
+      watched.add(dirname(path))
+    }
+    if (applyReport.conflicts.length) {
+      if (where.sidecars) watched.add(where.sidecars)
+      watched.add(join(where.data, "private", "skill-recovery", pairingKey(config)))
+      for (const message of applyReport.conflicts) {
+        const name = message.split(" ", 1)[0]
+        if (!where.sidecars || !SKILL_NAME.test(name)) continue
+        const skillDir = join(where.sidecars, name)
+        const indexPath = join(skillDir, ".everyplace-sidecars.json")
+        watched.add(skillDir)
+        watched.add(indexPath)
+        watched.add(join(skillDir, "SKILL.md"))
+        try {
+          const kept = JSON.parse(readFileSync(indexPath, "utf8"))
+          if (kept?.files && typeof kept.files === "object") {
+            for (const rel of Object.keys(kept.files)) watched.add(join(skillDir, rel))
+          }
+        } catch {}
+      }
+    }
+  }
+  if (settings === "conflict") {
+    for (const path of settingsConflictPaths(where)) watched.add(path)
+  }
+  return watched.size <= MAX_CONFLICT_WATCH_PATHS ? [...watched] : null
+}
+
+function mtimeStamp(file, emptyWhenZero = false) {
+  const entry = lstatSync(file, { bigint: true, throwIfNoEntry: false })
+  if (!entry || (emptyWhenZero && entry.size === 0n)) return "empty"
+  return `${entry.dev}:${entry.ino}:${entry.size}:${entry.mtimeNs}`
+}
+
+function usageDbStamp(data) {
+  const db = join(data, "usage", "usage.db")
+  const shared = join(data, "usage-shared.json")
+  return `${mtimeStamp(db)}|${mtimeStamp(db + "-wal", true)}|${mtimeStamp(shared)}`
+}
 
 function checkSyncPairing(file, config) {
   if (readConfig(file)?.token !== config.token) throw new ApiError(401, "Pairing changed. Sync stopped.")
@@ -299,7 +368,7 @@ function checkSyncPairing(file, config) {
 export async function syncOnce({ config, where, since, applied, log, jobs = false, tailscale = false, shareAgentFiles = false, reportAgentFiles = true, adopt = [], env = process.env, watchCache, hooks }) {
   const { config: file, store, home } = where
   checkSyncPairing(file, config)
-  const [{ hash, writeFile, pairingKey }, { agentFiles, managedBlocks }, { claudePool, machineSetup, runningBuilds, skillRootsStamp, teleproxyService }] = await Promise.all([
+  const [{ fileStamp, hash, manifestFile, pairingKey, realNow, SKILL_NAME, writeFile }, { agentFiles, managedBlocks }, { claudePool, machineSetup, runningBuilds, skillRootsStamp, teleproxyService }] = await Promise.all([
     import("./files.mjs"),
     import("./agent-files.mjs"),
     import("./setup.mjs"),
@@ -326,9 +395,10 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
   const state = { ...await machineState(home, where.data, jobs, env), modelSettings: true, ...(setup.claudeAccounts && { claudeFallback: true }), accountSelection: true, cua: true, setup, skillTargets: true, connectionTargets: true, skillFiles: true }
   // The agents' files go up when they change, and on the first poll of a run.
   const sentFile = join(where.data, "agent-files-sent")
-  const changedAgentFiles = (first) => {
+  const changedAgentFiles = (first, reuseMemory = false) => {
     if (!reportAgentFiles) return {}
-    const files = agentFiles({ home, env: where.agentEnv, share: shareAgentFiles, managed: managedBlocks(store) })
+    const memoryTtlMs = watchCache || reuseMemory ? AGENT_FILES_MEMORY_TTL : 0
+    const files = agentFiles({ home, env: where.agentEnv, share: shareAgentFiles, managed: managedBlocks(store), memoryTtlMs })
     const digest = hash(JSON.stringify(files))
     const lastSent = where.lastAgentFilesDigest ?? (existsSync(sentFile) ? readFileSync(sentFile, "utf8") : undefined)
     if (!first && lastSent === digest) return {}
@@ -361,9 +431,20 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
       res = await ask()
     }
   }
-  if (watchCache && res.items) watchCache.held = { revision: res.revision, items: res.items }
+  let conflictUnchanged = false
+  if (watchCache && res.items) {
+    watchCache.held = { revision: res.revision, items: res.items }
+    watchCache.conflict = undefined
+  }
   // The caller wants the list applied again (a conflict, an interrupted apply) and none was sent.
-  else if (watchCache?.held && since === -1 && !res.items) res.items = watchCache.held.items
+  else if (watchCache?.held && since === -1 && !res.items) {
+    if (!res.doctorId && isConflictUnchanged(watchCache.conflict, res, fileStamp, realNow)) {
+      conflictUnchanged = true
+    } else {
+      watchCache.conflict = undefined
+      res.items = watchCache.held.items
+    }
+  }
   const { saveSessionPolicy } = await import("./link-policy.mjs")
   checkSyncPairing(file, config)
   saveSessionPolicy(where, config, res)
@@ -393,24 +474,52 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
       : res.modelRules
     if ((!res.modelRules || modelReport !== undefined) && JSON.stringify(modelReport) === where.lastModelReport) {
       checkSyncPairing(file, config)
-      return res.revision
+      return conflictUnchanged ? -1 : res.revision
     }
+  }
+  if (conflictUnchanged) {
+    watchCache.conflict = undefined
+    res.items = watchCache.held.items
   }
   const prefetched = res.modelRules ? await (await import("./models.mjs")).refreshProviderModels(where, res.modelRules) : undefined
   const { applySyncRevision } = await import("./sync-revision.mjs")
   const result = await applySyncRevision(where.data, config, res.revision,
-    () => applySyncResponse({ config, where, res, log, adopt, prefetched }))
-  if (!result) return -1
-  const { revision, conflict, settings, historyDays, modelReport, digest, quiet } = result
+    () => applySyncResponse({ config, where, res, log, adopt, prefetched, pairingKey, manifestFile, SKILL_NAME }))
+  if (!result) {
+    if (watchCache) watchCache.conflict = undefined
+    return -1
+  }
+  const { revision, conflict, conflictPaths, settings, historyDays, modelReport, digest, quiet } = result
   if (quiet) return revision
-  if (watchCache && (res.items || res.doctorId)) watchCache.skills = undefined
+  if (watchCache) {
+    if (conflict && conflictPaths) {
+      const { stamps, settled } = stampConflictPaths(conflictPaths, fileStamp)
+      watchCache.conflict = settled
+        ? { revision: res.revision, skillsOnly: Boolean(res.skillsOnly), paths: conflictPaths, stamps, checkedAt: realNow() }
+        : undefined
+    } else if (res.items || !conflict) {
+      watchCache.conflict = undefined
+    }
+    if (res.items || res.doctorId) watchCache.skills = undefined
+  }
   const diskPromise = res.doctorId && !res.skillsOnly ? diskCheck(home, env) : undefined
   const doctor = res.doctorId ? { id: res.doctorId, changed: (await import("./apply.mjs")).checkInstallation(store) } : undefined
   const doctorMcp = doctor ? (await import("./migrate.mjs")).doctorMcp(home, env) : undefined
   const doctorFiles = doctor ? { settings, historyDays, skills: (await import("./sidecars.mjs")).localSkills(where, config, "check") } : undefined
   const doctorDisk = diskPromise ? await diskPromise : undefined
-  const after = res.items ? changedAgentFiles(false) : {}
-  const nextSetup = res.items || settings !== "off" ? { ...machineSetup(store, home, env), ...hardware, builds: setup.builds, teleproxyService: setup.teleproxyService } : state.setup
+  const after = res.items ? changedAgentFiles(false, true) : {}
+  const refreshSetup = res.items || settings !== "off"
+  const refreshSkills = Boolean(res.items || res.doctorId)
+  const afterSkillsBefore = watchCache && refreshSetup && refreshSkills ? skillRootsStamp(store, home, env) : undefined
+  const nextSetup = refreshSetup
+    ? { ...machineSetup(store, home, env, refreshSkills ? undefined : cachedSkills), ...hardware, builds: setup.builds, teleproxyService: setup.teleproxyService }
+    : state.setup
+  if (afterSkillsBefore) {
+    const afterSkills = skillRootsStamp(store, home, env)
+    if (afterSkills.settled && afterSkills.stamp === afterSkillsBefore.stamp) {
+      watchCache.skills = { stamp: afterSkills.stamp, value: nextSetup.skills, at: Date.now() }
+    }
+  }
   const confirmed = await post(config.server, "/api/device/sync", { applied: revision, since: res.revision, conflict, doctor, doctorMcp, doctorFiles, doctorDisk, ...state, modelReport, setup: nextSetup, agentFiles: after.agentFiles }, config.token, undefined, undefined, true, SYNC_ANSWER_MS)
   checkSyncPairing(file, config)
   saveSessionPolicy(where, config, confirmed)
@@ -420,7 +529,7 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
   return revision
 }
 
-async function applySyncResponse({ config, where, res, log, adopt, prefetched }) {
+async function applySyncResponse({ config, where, res, log, adopt, prefetched, pairingKey, manifestFile, SKILL_NAME }) {
   const { config: file, store, home } = where
   checkSyncPairing(file, config)
   const modelReport = res.modelRules && (await import("./models.mjs")).syncModels(where, res.modelRules, prefetched)
@@ -430,6 +539,7 @@ async function applySyncResponse({ config, where, res, log, adopt, prefetched })
   if (modelReport?.unmatchedTargets?.length) log(`Not in this Codex catalog: ${modelReport.unmatchedTargets.join(", ")}`)
   if (modelReport?.incompatibleModels?.length) log(`Selected settings not supported by: ${modelReport.incompatibleModels.join(", ")}`)
   let conflict
+  let applyReport
   if (res.items) {
     const [{ localSkills }, { apply, describe }] = await Promise.all([
       import("./sidecars.mjs"),
@@ -442,26 +552,48 @@ async function applySyncResponse({ config, where, res, log, adopt, prefetched })
       checkSyncPairing(file, config)
     }
     if (res.skillsOnly) log("Syncing skills only.")
-    const report = apply({ items: res.items, skillsOnly: res.skillsOnly, store, home, env: where.agentEnv, project: where.project, sidecars: where.sidecars, adopt, adoptedFile: where.adopted })
-    for (const line of describe(report, store, home)) log(line)
-    conflict = report.kept.length > 0 || report.skipped.length > 0 || report.conflicts.length > 0
+    applyReport = apply({ items: res.items, skillsOnly: res.skillsOnly, store, home, env: where.agentEnv, project: where.project, sidecars: where.sidecars, adopt, adoptedFile: where.adopted })
+    for (const line of describe(applyReport, store, home)) log(line)
+    conflict = applyReport.kept.length > 0 || applyReport.skipped.length > 0 || applyReport.conflicts.length > 0
   }
   const report = {}
-  const settings = res.skillsOnly ? "off" : (await import("./settings.mjs")).syncSettings(where, config, res.items ? "sync" : "check", undefined, report)
+  const settingsMod = res.skillsOnly ? undefined : await import("./settings.mjs")
+  const settings = res.skillsOnly ? "off" : settingsMod.syncSettings(where, config, res.items ? "sync" : "check", undefined, report)
   if (settings === "conflict") {
     log("Agent settings differ. Review agent-settings.json and the enrolled preferences on this computer.")
     if (res.items) conflict = true
   }
-  return { revision: conflict ? -1 : res.revision, conflict, settings, historyDays: report.historyDays, modelReport, digest }
+  const conflictPaths = conflict
+    ? collectConflictPaths({ where, config, applyReport, settings, pairingKey, manifestFile, SKILL_NAME, settingsConflictPaths: settingsMod?.settingsConflictPaths })
+    : undefined
+  return { revision: conflict ? -1 : res.revision, conflict, conflictPaths, settings, historyDays: report.historyDays, modelReport, digest }
 }
 
-async function uploadUsage(where, config, usageDays) {
+export async function uploadUsage(where, config, usageDays, cache, now = Date.now()) {
   const { collect, sharedSummary } = await import("./usage/index.mjs")
-  await collect(where)
+  const stats = await collect(where)
   checkSyncPairing(where.config, config)
+  const utcDay = new Date(now).toISOString().slice(0, 10)
+  const dbStamp = cache ? usageDbStamp(where.data) : undefined
+  if (
+    cache
+    && stats.records === 0
+    && cache.utcDay === utcDay
+    && cache.usageDays === usageDays
+    && cache.machineId === config.machineId
+    && cache.dbStamp === dbStamp
+  ) return false
+  if (cache) cache.utcDay = undefined
   const { shareUsage } = await import("./share-usage.mjs")
-  await shareUsage(where.data, config.machineId, sharedSummary(where.data, Date.now(), usageDays), body =>
-    post(config.server, "/api/device/usage", body, config.token, "error"))
+  await shareUsage(where.data, config.machineId, sharedSummary(where.data, now, usageDays), body =>
+    post(config.server, "/api/device/usage", body, config.token, "error"), now)
+  if (cache) {
+    cache.utcDay = utcDay
+    cache.usageDays = usageDays
+    cache.machineId = config.machineId
+    cache.dbStamp = usageDbStamp(where.data)
+  }
+  return true
 }
 
 export async function main(argv, { env = process.env, log = console.log, input = process.stdin, output = process.stdout, service: serviceDeps = {} } = {}) {
@@ -1105,6 +1237,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
     let restoringBundles
     const restoreController = new AbortController()
     const watchCache = values.watch ? {} : undefined
+    const usageCache = values.watch ? {} : undefined
     const bundleBackoff = values.watch ? new Map() : undefined
     let lastLimitationsKey
     const folder = files.workflowFolder(where, config)
@@ -1117,7 +1250,10 @@ export async function main(argv, { env = process.env, log = console.log, input =
       : undefined
     while (true) {
       if (Date.now() >= nextRecovery) {
-        if (config.privateFrom || existsSync(join(where.data, "private", "skill-recovery", files.pairingKey(config)))) since = -1
+        if (config.privateFrom || existsSync(join(where.data, "private", "skill-recovery", files.pairingKey(config)))) {
+          since = -1
+          if (watchCache) watchCache.conflict = undefined
+        }
         nextRecovery = Date.now() + 30 * 60_000
       }
       try {
@@ -1132,7 +1268,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
         failures = 0
         let reportFailed = false
         try {
-          if (usageDays) await uploadUsage(where, config, usageDays)
+          if (usageDays) await uploadUsage(where, config, usageDays, usageCache)
         } catch (error) {
           if (error instanceof ApiError && error.status === 401) throw error
           log("Couldn't share usage. Run the same command again to retry.")

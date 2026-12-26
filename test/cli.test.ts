@@ -1,8 +1,10 @@
 import assert from "node:assert/strict"
 import { execFileSync, spawnSync } from "node:child_process"
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, utimesSync, writeFileSync, rmSync } from "node:fs"
+import fs, { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, utimesSync, writeFileSync, rmSync } from "node:fs"
+import { syncBuiltinESMExports } from "node:module"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
+import { performance } from "node:perf_hooks"
 import { setTimeout as sleep } from "node:timers/promises"
 import { fileURLToPath } from "node:url"
 import { test, type TestContext } from "node:test"
@@ -1259,4 +1261,215 @@ test("a watcher downloads only the skills that changed and ends with the files a
   assert.ok(answers[0].items.some((entry: any) => entry.held))
   assert.deepEqual(downloaded(answers[1]).sort(), ["notes", "pdf", "plan"])
   assert.match(readFileSync(skillFile("plan"), "utf8"), /Again$/)
+})
+
+test("conflict steady-state skips redundant apply and second POST until files change, server updates, or fallback expires", async t => {
+  const db = testDb()
+  const [ws] = await initializeWorkspaces(db, "u1")
+  const id = ws!.id
+  const server = await deviceServer(db)
+  t.after(() => server.close())
+  const skill = (name: string, body = "Original") => ({ kind: "skill" as const, name, body: `---\nname: ${name}\ndescription: ${name}.\n---\n${body}` })
+  const pdf = await saveItem(db, "u1", id, skill("pdf"))
+  const plan = await saveItem(db, "u1", id, skill("plan"))
+  const { home } = temp(t)
+  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: join(home, "data") }
+  server.approve("u1", id)
+  assert.equal(await main(["pair", "--server", server.url], { env, log() {} }), 0)
+  const where = paths(env)
+  const config = JSON.parse(readFileSync(where.config, "utf8"))
+  const revDb = join(where.data, "sync-revision.db")
+  const answers: any[] = []
+  const fetched = globalThis.fetch
+  t.mock.method(globalThis, "fetch", async (url: URL, init: RequestInit) => {
+    const response = await fetched(url, init)
+    if (String(url).endsWith("/api/device/sync")) answers.push(await response.clone().json())
+    return response
+  })
+  let nowOffset = 0
+  const baseNow = performance.now.bind(performance)
+  t.mock.method(performance, "now", () => baseNow() + nowOffset)
+
+  const watchCache: Record<string, any> = {}
+  let since = -1
+  let applied = -1
+  const poll = async () => {
+    answers.length = 0
+    applied = since = await syncOnce({ config, where, since, applied, env, watchCache, log() {} })
+    return answers
+  }
+  const skillFile = (name: string) => join(where.store, "skills", name, "SKILL.md")
+
+  await poll()
+  assert.ok(since > 0)
+
+  // Trigger a local SKILL.md conflict and let file timestamps settle.
+  writeFileSync(skillFile("pdf"), "local-edit")
+  await saveItem(db, "u1", id, { ...skill("pdf", "Remote v2"), id: pdf.id, version: 1 })
+  nowOffset += 1000
+  await poll()
+  assert.equal(since, -1)
+  assert.equal(answers.length, 2)
+
+  // Steady-state conflict tick: only 1 HTTP POST and sync-revision.db is never opened.
+  rmSync(revDb, { force: true })
+  await poll()
+  assert.equal(since, -1)
+  assert.equal(answers.length, 1)
+  assert.equal(existsSync(revDb), false)
+
+  // Instant heal when the user edits the conflicting file back to match.
+  writeFileSync(skillFile("pdf"), skill("pdf", "Remote v2").body)
+  await poll()
+  assert.equal(since, (await getWorkspace(db, "u1", id)).revision)
+  assert.equal(answers.length, 2)
+
+  // Trigger another conflict on plan, verify steady-state skip, then heal on file deletion.
+  writeFileSync(skillFile("plan"), "local-edit-2")
+  await saveItem(db, "u1", id, { ...skill("plan", "Remote v2"), id: plan.id, version: 1 })
+  nowOffset += 1000
+  await poll()
+  assert.equal(since, -1)
+  rmSync(revDb, { force: true })
+  await poll()
+  assert.equal(answers.length, 1)
+  assert.equal(existsSync(revDb), false)
+  rmSync(skillFile("plan"))
+  await poll()
+  assert.equal(since, (await getWorkspace(db, "u1", id)).revision)
+  assert.equal(answers.length, 2)
+
+  // Trigger conflict again, verify server revision bump and 15-minute fallback both trigger full apply.
+  writeFileSync(skillFile("pdf"), "local-edit-3")
+  await saveItem(db, "u1", id, { ...skill("pdf", "Remote v3"), id: pdf.id, version: 2 })
+  nowOffset += 1000
+  await poll()
+  assert.equal(since, -1)
+  await poll()
+  assert.equal(answers.length, 1)
+
+  // Server revision bump invalidates cached conflict immediately.
+  await saveItem(db, "u1", id, { ...skill("plan", "Remote v3"), id: plan.id, version: 2 })
+  nowOffset += 1000
+  await poll()
+  assert.equal(since, -1)
+  assert.equal(answers.length, 2)
+
+  // 15-minute periodic fallback forces a retry even with no file or server change.
+  await poll()
+  assert.equal(answers.length, 1)
+  nowOffset += 15 * 60_000 + 1000
+  await poll()
+  assert.equal(since, -1)
+  assert.equal(answers.length, 2)
+
+  // Heal pdf conflict, then test settings conflict steady-state skip and instant heal.
+  writeFileSync(skillFile("pdf"), skill("pdf", "Remote v3").body)
+  await poll()
+  assert.equal(since, (await getWorkspace(db, "u1", id)).revision)
+
+  for (const dir of [".claude", ".codex"]) mkdirSync(join(home, dir), { recursive: true })
+  const claude = join(home, ".claude/settings.json")
+  const codex = join(home, ".codex/config.toml")
+  writeFileSync(claude, '{"theme":"dark"}')
+  writeFileSync(codex, 'model_reasoning_effort = "high"\n')
+  const settingsItem = await saveItem(db, "u1", id, {
+    kind: "script",
+    name: "agent-settings.json",
+    body: JSON.stringify({ laptop: { codex: { model_reasoning_effort: "high" }, claude: { theme: "dark" } } }),
+  })
+  await poll()
+  assert.equal(syncSettings(where, config, "enable", "laptop"), "synced")
+  writeFileSync(claude, '{"theme":"auto"}')
+  await saveItem(db, "u1", id, {
+    id: settingsItem.id,
+    version: settingsItem.version,
+    kind: "script",
+    name: "agent-settings.json",
+    body: JSON.stringify({ laptop: { codex: { model_reasoning_effort: "high" }, claude: { theme: "light" } } }),
+  })
+  nowOffset += 1000
+  await poll()
+  assert.equal(since, -1)
+  rmSync(revDb, { force: true })
+  await poll()
+  assert.equal(answers.length, 1)
+  assert.equal(existsSync(revDb), false)
+  writeFileSync(claude, '{"theme":"dark"}')
+  await poll()
+  assert.equal(since, (await getWorkspace(db, "u1", id)).revision)
+  assert.equal(JSON.parse(readFileSync(claude, "utf8")).theme, "light")
+})
+
+test("syncSettings enforce short-circuits on settled stamps and invalidates immediately on edits", t => {
+  const { home } = temp(t)
+  const where = paths({ EVERYPLACE_TEST_HOME: home })
+  const config = { server: "https://example.com", workspaceId: "ws_one", machineId: "mc_one", token: "pair" }
+  mkdirSync(join(home, ".codex"), { recursive: true })
+  const codex = join(home, ".codex/config.toml")
+  const base = '[mcp_servers.everyplace]\ncommand = "gateway"\n[features]\napps = false\n'
+  const policy = { apps: false, only: "everyplace", remove: ["node_repl", "cua_repl"] }
+  const publish = (historyDays = 365) => apply({
+    items: [item("script", "agent-settings.json", JSON.stringify({ laptop: { codex: {} }, _historyDays: historyDays, _codexMcp: policy }))],
+    store: where.store,
+    home,
+  })
+  writeFileSync(codex, base)
+  publish(365)
+  assert.equal(syncSettings(where, config, "enable", "laptop"), "synced")
+
+  let nowOffset = 0
+  const baseNow = performance.now.bind(performance)
+  t.mock.method(performance, "now", () => baseNow() + nowOffset)
+
+  // Unsettled files right after write must not populate the cache.
+  const origRead = fs.readFileSync
+  let reads = 0
+  fs.readFileSync = function (...args: Parameters<typeof fs.readFileSync>) {
+    reads++
+    return origRead.apply(this, args)
+  } as typeof fs.readFileSync
+  syncBuiltinESMExports()
+  t.after(() => {
+    fs.readFileSync = origRead
+    syncBuiltinESMExports()
+  })
+
+  reads = 0
+  assert.equal(syncSettings(where, config, "enforce"), "synced")
+  assert.ok(reads > 0)
+  reads = 0
+  assert.equal(syncSettings(where, config, "enforce"), "synced")
+  assert.ok(reads > 0, "unsettled stamps should not be cached")
+
+  // Once settled, enforce primes the cache and subsequent calls read zero files.
+  nowOffset += 1000
+  const primeReport: { historyDays?: number } = {}
+  assert.equal(syncSettings(where, config, "enforce", undefined, primeReport), "synced")
+  assert.equal(primeReport.historyDays, 365)
+  reads = 0
+  const cachedReport: { historyDays?: number } = {}
+  assert.equal(syncSettings(where, config, "enforce", undefined, cachedReport), "synced")
+  assert.equal(reads, 0)
+  assert.equal(cachedReport.historyDays, 365)
+
+  // Editing config.toml invalidates immediately and repairs the MCP policy.
+  writeFileSync(codex, base.replace("apps = false", "apps = true"))
+  reads = 0
+  assert.equal(syncSettings(where, config, "enforce"), "synced")
+  assert.ok(reads > 0)
+  assert.match(readFileSync(codex, "utf8"), /apps = false/)
+
+  // Updating agent-settings.json invalidates immediately.
+  nowOffset += 1000
+  assert.equal(syncSettings(where, config, "enforce"), "synced")
+  reads = 0
+  assert.equal(syncSettings(where, config, "enforce"), "synced")
+  assert.equal(reads, 0)
+  publish(180)
+  const updatedReport: { historyDays?: number } = {}
+  reads = 0
+  assert.equal(syncSettings(where, config, "enforce", undefined, updatedReport), "synced")
+  assert.ok(reads > 0)
+  assert.equal(updatedReport.historyDays, 180)
 })

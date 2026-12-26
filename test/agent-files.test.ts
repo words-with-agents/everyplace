@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { syncBuiltinESMExports } from "node:module"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { performance } from "node:perf_hooks"
@@ -310,4 +311,72 @@ test("antigravityFile and codexHome delegate to whohosts/paths via locations", (
   assert.equal(codexHome({ HOME: home }), locations("codex", home, {}).home)
   assert.equal(codexHome({ HOME: home, CODEX_HOME: "profiles/work" }, "/tmp/workspace"), "/tmp/workspace/profiles/work")
   assert.equal(codexHome({ HOME: home, CODEX_HOME: "" }, "/tmp/workspace"), `${home}/.codex`)
+})
+
+test("agentFiles reuses memory summary within memoryTtlMs, refreshes after expiry, and updates project dirs incrementally", (t) => {
+  const { home } = setup(t)
+  const projects = join(home, ".claude", "projects")
+  const memOne = join(projects, "one", "memory")
+  const memEmpty = join(projects, "two", "memory")
+  mkdirSync(memOne, { recursive: true })
+  mkdirSync(memEmpty, { recursive: true })
+  mkdirSync(join(projects, "three"), { recursive: true })
+  writeFileSync(join(memOne, "MEMORY.md"), "alpha")
+
+  let nowOffset = 1000
+  const baseNow = performance.now.bind(performance)
+  t.mock.method(performance, "now", () => baseNow() + nowOffset)
+
+  // Warm the memory summary and empty-dir caches.
+  const first = agentFiles({ home, env: {}, memoryTtlMs: 300_000 })[1]
+  assert.deepEqual([first.memory.folders, first.memory.files, first.memory.bytes], [2, 1, 5])
+
+  const origReaddir = fs.readdirSync
+  const origExists = fs.existsSync
+  const readdirs: string[] = []
+  const existsProbes: string[] = []
+  fs.readdirSync = function (path: fs.PathLike, ...rest: unknown[]) {
+    readdirs.push(String(path))
+    return (origReaddir as (...args: unknown[]) => unknown).apply(this, [path, ...rest])
+  } as typeof fs.readdirSync
+  fs.existsSync = function (path: fs.PathLike) {
+    existsProbes.push(String(path))
+    return origExists.call(this, path)
+  }
+  syncBuiltinESMExports()
+  t.after(() => {
+    fs.readdirSync = origReaddir
+    fs.existsSync = origExists
+    syncBuiltinESMExports()
+  })
+
+  // Cache hit within memoryTtlMs performs zero memory readdirSync calls.
+  readdirs.length = 0
+  const cached = agentFiles({ home, env: {}, memoryTtlMs: 300_000 })[1]
+  assert.deepEqual([cached.memory.folders, cached.memory.files, cached.memory.bytes], [2, 1, 5])
+  assert.equal(readdirs.length, 0)
+
+  // Standalone scan skips readdirSync on the unchanged empty memory dir and incrementally probes only new projects.
+  const memNew = join(projects, "four", "memory")
+  mkdirSync(memNew, { recursive: true })
+  writeFileSync(join(memNew, "MEMORY.md"), "beta")
+  nowOffset += 1000
+  readdirs.length = 0
+  existsProbes.length = 0
+  const incremental = agentFiles({ home, env: {} })[1]
+  assert.deepEqual([incremental.memory.folders, incremental.memory.files, incremental.memory.bytes], [3, 2, 9])
+  assert.equal(readdirs.includes(memEmpty), false, "unchanged empty memory dir skips readdirSync")
+  assert.equal(existsProbes.includes(join(projects, "three", "memory")), false, "known project without memory is not re-probed before TTL")
+  assert.equal(existsProbes.includes(memNew), true, "new project directory is probed immediately")
+
+  // Adding a file to a previously empty memory dir invalidates the empty-dir stamp immediately.
+  writeFileSync(join(memEmpty, "MEMORY.md"), "gamma")
+  const filled = agentFiles({ home, env: {} })[1]
+  assert.deepEqual([filled.memory.folders, filled.memory.files, filled.memory.bytes], [3, 3, 14])
+
+  // Advancing past memoryTtlMs refreshes the cached summary in watch mode.
+  nowOffset += 300_000 + 1000
+  writeFileSync(join(memEmpty, "extra.md"), "123456")
+  const refreshed = agentFiles({ home, env: {}, memoryTtlMs: 300_000 })[1]
+  assert.deepEqual([refreshed.memory.folders, refreshed.memory.files, refreshed.memory.bytes], [3, 4, 20])
 })
