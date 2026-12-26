@@ -22,8 +22,9 @@ import type ConnectionsViewType from "./everyplace/ConnectionsView.vue"
 import type ItemsViewType from "./everyplace/ItemsView.vue"
 import type SkillsViewType from "./everyplace/SkillsView.vue"
 import type { Workflow } from "../utils/workflows"
-import WorkflowsView from "./everyplace/WorkflowsView.vue"
-import HomeView from "./everyplace/HomeView.vue"
+
+const HomeView = defineAsyncComponent(() => import("./everyplace/HomeView.vue"))
+const WorkflowsView = defineAsyncComponent(() => import("./everyplace/WorkflowsView.vue"))
 
 const WorkspaceSettings = defineAsyncComponent(() => import("./everyplace/WorkspaceSettings.vue"))
 const Changelog = defineAsyncComponent(() => import("./everyplace/Changelog.vue"))
@@ -266,7 +267,10 @@ const { data: catalog, status: catalogStatus, execute: loadCatalog } = useFetch<
   server: false, deep: false, transform: connectionCatalog, immediate: false,
 })
 const catalogIndex = computed(() => catalog.value ? indexCatalog(catalog.value) : undefined)
-const needsCatalog = computed(() => inventory.value.length > 0 || ((view.value === "connections" || view.value === "plugins") && (connections.value.length > 0 || !!linkedAppId.value)))
+const needsCatalog = computed(() =>
+  (view.value === "connections" || view.value === "plugins")
+  && (inventory.value.length > 0 || connections.value.length > 0 || !!linkedAppId.value),
+)
 function loadCatalogIfNeeded() {
   if (needsCatalog.value && catalogStatus.value === "idle") void loadCatalog()
 }

@@ -1,11 +1,9 @@
 <script setup lang="ts">
-import { formatTimeAgo } from "@vueuse/core"
+import { formatTimeAgo, useEventListener, useIntervalFn } from "@vueuse/core"
 import { diagnoseItems, diagnoseMachines } from "../../../shared/doctor"
 import { online } from "../../utils/computer"
 import { agentName, sessionTitle } from "../../utils/computer-sessions"
 import ComputerDevice from "./ComputerDevice.vue"
-import HomeCards from "./HomeCards.vue"
-import QuotaForecast from "./QuotaForecast.vue"
 import PageHeader from "./PageHeader.vue"
 import WorkflowsView from "./WorkflowsView.vue"
 import type { Workflow } from "../../utils/workflows"
@@ -14,6 +12,8 @@ import { remainingTime } from "../../../shared/teleproxy"
 import type { View, WorkspaceDetail } from "../../../shared/workspace"
 
 const ExecutorImport = defineAsyncComponent(() => import("./ExecutorImport.vue"))
+const HomeCards = defineAsyncComponent(() => import("./HomeCards.vue"))
+const QuotaForecast = defineAsyncComponent(() => import("./QuotaForecast.vue"))
 
 const props = defineProps<{ workspace: WorkspaceDetail; views: readonly View[] }>()
 const emit = defineEmits<{ start: [entry: Workflow]; go: [view: View]; computer: [id: string]; actions: []; sessions: []; account: [id?: string]; refresh: [] }>()
@@ -27,8 +27,12 @@ function openDoctor(id: string) {
   scope.value = id
   emit("go", "doctor")
 }
-const teleproxy = props.views.includes("teleproxy")
-const { data, refresh } = useLazyFetch(`/api/workspaces/${props.workspace.id}/teleproxy` as const, { server: false, deep: false, immediate: teleproxy })
+const TELEPROXY_POLL_MS = 60_000
+const teleproxy = computed(() => props.views.includes("teleproxy"))
+const { data, refresh } = useLazyFetch(
+  () => `/api/workspaces/${props.workspace.id}/teleproxy` as const,
+  { server: false, deep: false, immediate: teleproxy.value, watch: false },
+)
 const accounts = computed(() => data.value?.report?.machineId === props.workspace.primaryMachineId ? data.value?.report?.accounts ?? [] : [])
 const forecastOpen = ref(false)
 const activityOpen = ref(false)
@@ -40,7 +44,25 @@ const groups = computed(() => {
     return { provider, rows, warning: outlook?.out ? outlook.text : "" }
   })
 })
-watch(now, () => { if (teleproxy && !document.hidden) void refresh({ dedupe: "defer" }) })
+let lastTeleproxyRefresh = teleproxy.value ? Date.now() : 0
+function refreshTeleproxy() {
+  if (!teleproxy.value || (typeof document !== "undefined" && document.hidden)) return
+  lastTeleproxyRefresh = Date.now()
+  void refresh({ dedupe: "defer" })
+}
+useIntervalFn(refreshTeleproxy, TELEPROXY_POLL_MS)
+if (typeof document !== "undefined") {
+  useEventListener(document, "visibilitychange", () => {
+    if (!document.hidden && Date.now() - lastTeleproxyRefresh >= TELEPROXY_POLL_MS) refreshTeleproxy()
+  })
+}
+watch([() => props.workspace.id, teleproxy], ([id, enabled], [prevId, prevEnabled]) => {
+  if (!enabled) return
+  if (id !== prevId || !prevEnabled) {
+    lastTeleproxyRefresh = Date.now()
+    void refresh({ dedupe: "defer" })
+  }
+})
 function activityPage(page: "sessions" | "actions") {
   scope.value = ""
   if (page === "sessions") emit("sessions")
