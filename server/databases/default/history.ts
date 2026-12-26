@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm"
 import { index, integer, sqliteTable, text } from "drizzle-orm/sqlite-core"
 import { everyplaceWorkspaces } from "./everyplace.ts"
 
@@ -25,6 +26,14 @@ export const history = sqliteTable(
     index("history_workspace_idx").on(table.workspaceId, table.id),
     index("history_subject_idx").on(table.workspaceId, table.subject, table.id),
     index("history_type_idx").on(table.workspaceId, table.type, table.id),
+    // Seeks per-computer history pages without scanning the whole workspace.
+    index("history_workspace_machine_idx").on(table.workspaceId, table.machineId, table.id).where(sql`${table.machineId} IS NOT NULL`),
+    // Seeks actor-kind filters (`owner`, `agent`, `machine`, `system`) by the prefix before `:`.
+    index("history_workspace_actor_kind_idx").on(
+      table.workspaceId,
+      sql`(CASE WHEN instr("actor", ':') > 0 THEN substr("actor", 1, instr("actor", ':') - 1) ELSE "actor" END)`,
+      table.id,
+    ),
   ],
 )
 

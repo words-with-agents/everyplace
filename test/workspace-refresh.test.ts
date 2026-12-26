@@ -57,7 +57,7 @@ test("an idle poll reads and sends no items or targets, and the dashboard keeps 
 
   rows.length = 0
   const idle = await getWorkspaceWithInventory(db, "owner", id, null, String(full.revision))
-  assert.deepEqual(rows, [[1, 0, 2, 0]])
+  assert.deepEqual(rows, [[1, 0, 0, 2, 0]])
   assert.equal(idle.items, null)
   assert.ok(!/exclusions|overrides/.test(JSON.stringify(idle)))
   assert.ok(JSON.stringify(idle).length * 5 < JSON.stringify(await getWorkspaceWithInventory(db, "owner", id, String(full.revision))).length)
@@ -134,7 +134,7 @@ test("a refresh after a save reads and sends only the saved item", async () => {
   await saveItem(db, "owner", id, { ...skills[7]!, body: "Body Body typed" })
   rows.length = 0
   const saved = await poll(held)
-  assert.deepEqual(rows, [[1, 30, 2, 60]])
+  assert.deepEqual(rows, [[1, 1, 30, 2, 60]])
   assert.equal(saved.items, null)
   assert.deepEqual(saved.delta?.items.map(item => [item.name, item.body]), [["skill-7", "Body Body typed"]])
   assert.equal(saved.delta?.count, 30)
@@ -234,7 +234,7 @@ test("idle and delta polls omit unchanged static machine blobs, reuse references
   // Idle poll: omits all static blobs, blobTags and targets, shrinks payload dramatically, and reuses the held workspace reference.
   rows.length = 0
   const idle = await pollWithBlobs(held)
-  assert.deepEqual(rows, [[1, 0, 6, 0]])
+  assert.deepEqual(rows, [[1, 0, 0, 6, 0]])
   const idleJson = JSON.stringify(idle)
   assert.ok(!/icon|setup|doctor|modelReport|agentFiles|tailscale|exclusions|overrides|blobTags/.test(idleJson))
   assert.ok(idleJson.length * 40 < JSON.stringify(held).length)

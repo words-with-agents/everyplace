@@ -73,7 +73,13 @@ export const everyplaceItems = sqliteTable(
     // The workspace revision at this item's last write, set by the item_revision triggers. One value per item, overwritten.
     revision: integer("revision").notNull().default(0),
   },
-  (table) => [uniqueIndex("items_name_idx").on(table.workspaceId, table.kind, table.name)],
+  (table) => [
+    uniqueIndex("items_name_idx").on(table.workspaceId, table.kind, table.name),
+    // Seeks only items written after a client's revision on dashboard delta polls and held device syncs.
+    index("items_workspace_revision_idx").on(table.workspaceId, table.revision),
+    // Covers item target metadata and ordering without touching body/files overflow pages on delta polls and held syncs.
+    index("items_workspace_targets_idx").on(table.workspaceId, table.kind, table.name, table.id, table.optIn, table.targetDefaults),
+  ],
 )
 
 /** A paired computer. Only the SHA-256 of its token is stored. `revision` is -1 until it applies one. */
