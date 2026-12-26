@@ -277,10 +277,15 @@ function loadCatalogIfNeeded() {
 onMounted(loadCatalogIfNeeded)
 watch(needsCatalog, loadCatalogIfNeeded)
 const rows = computed(() => connectionRows(connections.value, inventory.value, catalogIndex.value ?? []))
+const connectionCount = computed(() => {
+  // Catalog URLs and setup names can merge saved connections into inventory rows.
+  if (!catalogIndex.value && connections.value.length && inventory.value.some(app => !app.url)) return 0
+  return rows.value.length
+})
 const permitted = (link: { view: View }) => props.user.views.includes(link.view)
 const library = computed(() => [
   { view: "skills" as const, label: "Skills", icon: "i-mingcute-book-6-line", count: count("skill") },
-  { view: "connections" as const, label: "Connections", icon: "i-mingcute-plugin-2-line", count: rows.value.length },
+  { view: "connections" as const, label: "Connections", icon: "i-mingcute-plugin-2-line", count: connectionCount.value },
   { view: "instructions" as const, label: "Instructions", icon: "i-mingcute-document-line", count: count("instruction") },
 ].filter(permitted))
 const sections = computed(() => ([

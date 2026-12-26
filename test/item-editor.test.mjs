@@ -264,3 +264,19 @@ test("editing a script never loads skill-fields-write", async t => {
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(writeLoads, 0, "script editing must never load skill-fields-write")
 })
+
+test("description autosave retries a failed writer import without another edit", async t => {
+  const body = "---\nname: old-skill\ndescription: Old\n---\n\n# Body\n"
+  const editor = mountEditor(t, { kind: "skill", id: "skill-id", body })
+  editor.find(props => props["aria-pressed"] === false).props.onClick()
+  await vue.nextTick()
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  writeResolver = () => { throw new Error("Chunk unavailable") }
+  t.after(() => { writeResolver = null })
+  editor.find(props => props.id === "desc-skill-id").props.onUpdateModelValue("Updated")
+  await new Promise(resolve => setImmediate(resolve))
+  writeResolver = null
+  t.mock.timers.tick(500)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(editor.requests.map(request => request.body), [skillFieldsWrite.withField(body, "description", "Updated")])
+})

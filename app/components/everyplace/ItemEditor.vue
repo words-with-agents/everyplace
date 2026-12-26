@@ -207,7 +207,7 @@ async function publishName(value: string) {
   acceptName(value)
   return true
 }
-watch([draft, publishing, automatic], () => {
+watch([draft, pendingDescription, publishing, automatic], () => {
   clearTimeout(timer)
   if (automatic.value && !publishing.value && dirty.value && !failed.value && !outdated.value && !nameError.value) {
     timer = setTimeout(publish, 500)
