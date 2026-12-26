@@ -196,6 +196,8 @@ async function openCodexMcp(env, cwd, { overrides = [], deadline, startupWaitMs 
       const page = await request("mcpServerStatus/list", {
         threadId: thread.id, serverName, detail: "toolsAndAuthOnly", cursor,
       }, requestDeadline)
+      if (!Array.isArray(page?.data) || page.data.some(server => typeof server?.name !== "string"))
+        throw new CodexError("Invalid server status page", "CODEX_RPC")
       servers.push(...page.data)
       cursor = page.nextCursor
     } while (cursor)
@@ -208,11 +210,15 @@ async function openCodexMcp(env, cwd, { overrides = [], deadline, startupWaitMs 
 
   // Codex answers for a connection once it has started and its sign-in is checked, which can take longer than every
   // other connection together. Each one is asked on its own, so a slow one is left out and named instead of failing all.
-  async function ask(alias, deadline, previous) {
+  async function ask(alias, deadline, previous, partial) {
     const limit = performance.now() + connectionWaitMs
     try {
       return (await snapshot(alias, Math.min(deadline, limit))).filter(server => server.name === alias)
     } catch (error) {
+      if (["CODEX_RPC", "CODEX_INVALID", "CODEX_SCOPE"].includes(error?.code)) {
+        if (partial) return [{ name: alias, runtimeStatus: "connected", toolsError: true }]
+        throw Object.assign(error, { alias })
+      }
       if (error?.code !== "CODEX_TIMEOUT") throw error
       if (limit > deadline) {
         if (previous) return previous.filter(server => server.name === alias)
@@ -222,11 +228,11 @@ async function openCodexMcp(env, cwd, { overrides = [], deadline, startupWaitMs 
     }
   }
 
-  async function listServers({ waitFor, waitForSet, deadline: reqDeadline }) {
+  async function listServers({ waitFor, waitForSet, deadline: reqDeadline, partial }) {
     // An unfiltered status request waits on authentication for servers outside the grants.
     const aliases = waitFor !== undefined ? [waitFor] : useTargetedSet(waitFor, waitForSet) ? [...waitForSet] : undefined
     const list = aliases
-      ? async (deadline, names = aliases, previous) => (await Promise.all(names.map(alias => ask(alias, deadline, previous)))).flat()
+      ? async (deadline, names = aliases, previous) => (await Promise.all(names.map(alias => ask(alias, deadline, previous, partial)))).flat()
       : deadline => snapshot(undefined, deadline)
     let servers = await list(reqDeadline)
     const starting = () => aliases || !waitForSet ? servers.filter(server => server.runtimeStatus === "starting").map(server => server.name) : []
@@ -270,10 +276,13 @@ export function createCodexMcpSession(env, cwd, {
   connectionWaitMs = CONNECTION_WAIT_MS,
 } = {}) {
   const home = locations("codex", env?.HOME || homedir(), env ?? {}, cwd).home
+  // Requests may overlap. `users` counts the requests on a connection, and one that stops being `current` closes with its last.
   let current = null
+  let opening = null
   let idleTimer = null
   let closed = false
   const closing = new Set()
+  const holding = new Set()
 
   function trackClose(promise) {
     const tracked = promise.catch(() => {}).finally(() => closing.delete(tracked))
@@ -289,23 +298,41 @@ export function createCodexMcpSession(env, cwd, {
 
   function armIdle() {
     clearIdle()
-    if (closed || !current || idleMs <= 0) return
+    if (closed || !current || current.users || idleMs <= 0) return
     idleTimer = setTimeout(() => {
       idleTimer = null
-      const stale = current
-      current = null
-      if (stale) trackClose(stale.conn.close())
+      void retire(current)
     }, idleMs)
     idleTimer.unref?.()
   }
 
-  async function evict(options, { wait = true } = {}) {
-    clearIdle()
-    const stale = current
-    current = null
-    if (!stale) return
-    const promise = trackClose(stale.conn.close(options))
+  const shut = (state, options) => trackClose(state.conn.close(options)).then(() => {
+    holding.delete(state)
+    state.finish()
+  })
+
+  // Stops `state` from serving new requests. It closes now when no request is on it or when `force` is set.
+  async function retire(state, options, { wait = true } = {}) {
+    if (!state) return
+    if (current === state) {
+      clearIdle()
+      current = null
+    }
+    if (state.users && !options?.force) return
+    const promise = shut(state, options)
     if (wait) await promise
+  }
+
+  // A request that timed out must not stop the ones still running on its connection, so only the last one forces the close.
+  async function drop(state, { force = false } = {}) {
+    state.users--
+    await retire(state, { force: force && !state.users })
+  }
+
+  function release(state) {
+    if (--state.users) return
+    if (state === current) armIdle()
+    else void shut(state)
   }
 
   // Auto storage can use the OS keyring. A thread starts clients even for aliases
@@ -318,19 +345,45 @@ export function createCodexMcpSession(env, cwd, {
     return waitForSet !== undefined && [...waitForSet].every(alias => reusable.has(alias))
   }
 
+  // Requests that arrive together on a closed session wait for one start, which is as fresh for each of them as its own.
   async function ensure(deadline, waitFor, waitForSet, search, publicOnly) {
-    const stamp = configStamp(home)
-    if (current && (current.conn.dead || current.stamp !== stamp || !canReuse(current, waitFor, waitForSet, search, publicOnly))) {
-      void evict(undefined, { wait: false })
+    for (;;) {
+      const stamp = configStamp(home)
+      if (current && (current.conn.dead || current.stamp !== stamp || !canReuse(current, waitFor, waitForSet, search, publicOnly))) {
+        void retire(current, undefined, { wait: false })
+      }
+      if (current) {
+        current.users++
+        return { state: current, reused: true }
+      }
+      if (!opening) {
+        const start = { stamp, search, waiters: 0 }
+        start.promise = openCodexMcp(env, cwd, { overrides, deadline, startupWaitMs, connectionWaitMs, docsAliases, search }).then(async conn => {
+          if (opening === start) opening = null
+          if (closed) {
+            await conn.close({ force: true })
+            throw new CodexError("Codex session closed", "CODEX_TRANSPORT")
+          }
+          void retire(current, undefined, { wait: false })
+          const state = { conn, stamp, fileCredentials: !overrides.length && usesFileCredentials(home), reusable: new Set(), users: start.waiters }
+          state.done = new Promise(resolve => { state.finish = resolve })
+          holding.add(state)
+          current = state
+          return state
+        }, error => {
+          if (opening === start) opening = null
+          throw error
+        })
+        opening = start
+      }
+      // The start counts its waiters, so a request that arrives right after it cannot close the connection under them.
+      const start = opening
+      start.waiters++
+      const state = await start.promise
+      // A start for the same settings and kind of request gives what this request's own start would have given.
+      if (start.stamp === stamp && (start.search === search || state.conn.canServe(search, publicOnly))) return { state, reused: false }
+      release(state)
     }
-    if (current) return { conn: current.conn, reused: true }
-    const conn = await openCodexMcp(env, cwd, { overrides, deadline, startupWaitMs, connectionWaitMs, docsAliases, search })
-    if (closed) {
-      await conn.close({ force: true })
-      throw new CodexError("Codex session closed", "CODEX_TRANSPORT")
-    }
-    current = { conn, stamp, fileCredentials: !overrides.length && usesFileCredentials(home), reusable: new Set() }
-    return { conn, reused: false }
   }
 
   function recordReusable(state, servers, waitFor, waitForSet) {
@@ -360,44 +413,52 @@ export function createCodexMcpSession(env, cwd, {
     if (closed) throw new CodexError("Codex session closed", "CODEX_TRANSPORT")
     clearIdle()
     const deadline = performance.now() + timeoutMs
-    let { conn, reused } = await ensure(deadline, waitFor, waitForSet, search, publicOnly)
+    let { state, reused } = await ensure(deadline, waitFor, waitForSet, search, publicOnly)
     let servers
     try {
       try {
-        servers = await conn.listServers({ waitFor, waitForSet, deadline })
+        servers = await state.conn.listServers({ waitFor, waitForSet, deadline, partial: search })
       } catch (error) {
         const retryable = reused && error?.code === "CODEX_TRANSPORT"
-        await evict({ force: error?.code === "CODEX_TIMEOUT" })
+        const failed = state
+        state = null
+        await drop(failed, { force: error?.code === "CODEX_TIMEOUT" })
         if (!retryable) throw error
-        ;({ conn } = await ensure(deadline, waitFor, waitForSet, search, publicOnly))
-        servers = await conn.listServers({ waitFor, waitForSet, deadline })
+        ;({ state } = await ensure(deadline, waitFor, waitForSet, search, publicOnly))
+        servers = await state.conn.listServers({ waitFor, waitForSet, deadline, partial: search })
       }
       // A connection that fails to start stays failed for as long as its Codex thread lives, so a call to it starts a new one.
       if (reused && !search && servers.some(server => liveFault(server) === "failed")) {
-        await evict()
-        ;({ conn } = await ensure(deadline, waitFor, waitForSet, search, publicOnly))
-        servers = await conn.listServers({ waitFor, waitForSet, deadline })
+        const failed = state
+        state = null
+        await drop(failed)
+        ;({ state } = await ensure(deadline, waitFor, waitForSet, search, publicOnly))
+        servers = await state.conn.listServers({ waitFor, waitForSet, deadline })
       }
-      if (current) recordReusable(current, servers, waitFor, waitForSet)
+      recordReusable(state, servers, waitFor, waitForSet)
       // When no connection answered, Codex itself may be stuck, so the next request starts a new one.
-      if (servers.length && servers.every(server => server.runtimeStatus === UNANSWERED)) void evict({ force: true }, { wait: false })
+      if (servers.length && servers.every(server => server.runtimeStatus === UNANSWERED)) void retire(state, { force: state.users === 1 }, { wait: false })
+      const { conn } = state
       if (search) return await callback(servers, undefined, conn.publicSearch)
       return await callback(servers, (server, tool, args) => conn.callTool(server, tool, args, deadline))
     } catch (error) {
-      if (conn.dead || error?.code === "CODEX_TIMEOUT" || error?.code === "CODEX_TRANSPORT") {
-        await evict({ force: error?.code === "CODEX_TIMEOUT" })
+      if (state && (state.conn.dead || error?.code === "CODEX_TIMEOUT" || error?.code === "CODEX_TRANSPORT")) {
+        const failed = state
+        state = null
+        await drop(failed, { force: error?.code === "CODEX_TIMEOUT" })
       }
       throw error
     } finally {
-      if (current?.conn.dead) await evict()
-      else armIdle()
+      if (state?.conn.dead) await drop(state)
+      else if (state) release(state)
     }
   }
 
   async function close(options) {
     closed = true
-    await evict(options)
-    while (closing.size) await Promise.all(closing)
+    clearIdle()
+    for (const state of holding) void retire(state, options, { wait: false })
+    while (closing.size || holding.size) await Promise.all([...closing, ...Array.from(holding, state => state.done)])
   }
 
   return { use, close }

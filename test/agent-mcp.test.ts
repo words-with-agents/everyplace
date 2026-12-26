@@ -11,7 +11,7 @@ import { saveLimitations, workspaceLimitations } from "../server/utils/limitatio
 import { agentMcp, type BuiltInSkill } from "../server/utils/agent-mcp.ts"
 import { getWorkspace, listWorkspaces, createWorkspace, deviceSync, machineFromToken, saveItem, setPrimary, updateMachine } from "../server/utils/everyplace.ts"
 import { skillLibrary, skillLog } from "../server/utils/skill-library.ts"
-import { testDb, testKeys, pairComputer } from "./helpers.ts"
+import { testDb, pairComputer } from "./helpers.ts"
 
 function client(db = testDb(), id = "owner", productAdmins = "", builtInSkills: BuiltInSkill[] = []) {
   const handler = defineHandler(agentMcp(db, { user: { id }, scopes: [], clientId: "test", clientName: "test" }, productAdmins, builtInSkills))
@@ -312,7 +312,7 @@ test("list_computers shows each computer's setup only to agents with access", as
   const { id } = await createWorkspace(db, "owner", "First")
   const pair = async (name: string, skillsOnly = false) => {
     const { token } = await pairComputer(db, "owner", id, name, skillsOnly)
-    return machineFromToken(db, testKeys(db), `Bearer ${token}`)
+    return machineFromToken(db, `Bearer ${token}`)
   }
   const current = await pair("current", true)
   const older = await pair("older")
@@ -388,7 +388,7 @@ test("Doctor checks access on each call and never returns local file content", a
   const db = testDb()
   const { id } = await createWorkspace(db, "owner", "First")
   const { token } = await pairComputer(db, "owner", id, "Laptop")
-  const machine = () => machineFromToken(db, testKeys(db), `Bearer ${token}`)
+  const machine = () => machineFromToken(db, `Bearer ${token}`)
   const call = (name: string, user = "owner") => client(db, user)("tools/call", { name, arguments: { id } })
   assert.equal((await call("get_doctor")).isError, true)
   await setAgentAccess(db, "owner", id, "read")
@@ -444,7 +444,7 @@ test("Doctor prefers memory pressure to free bytes and falls back for older clie
   for (const [memoryPressure, memoryFree, expected] of [
     ["normal", 1024, false], ["warning", 2 ** 31, true], ["critical", 1024, true], [undefined, 1024, true],
   ] as const) {
-    await deviceSync(db, await machineFromToken(db, testKeys(db), `Bearer ${token}`), { applied: 0, since: 0, memoryPressure, memoryFree, setup })
+    await deviceSync(db, await machineFromToken(db, `Bearer ${token}`), { applied: 0, since: 0, memoryPressure, memoryFree, setup })
     const response = await client(db)("tools/call", { name: "get_doctor", arguments: { id } })
     assert.equal(JSON.parse(response.content[0].text).findings.length, Number(expected), memoryPressure)
   }
@@ -477,7 +477,7 @@ test("MCP publishes, reads and edits a whole skill folder that reaches paired co
   const read = await call("get_skill", { id, itemId: created.data.id })
   assert.deepEqual(read.data.files, folder("one").files)
 
-  const machine = await machineFromToken(db, testKeys(db), `Bearer ${(await pairComputer(db, "owner", id, "Home")).token}`)
+  const machine = await machineFromToken(db, `Bearer ${(await pairComputer(db, "owner", id, "Home")).token}`)
   const synced = await deviceSync(db, machine, { since: -1, applied: -1, skillTargets: true, skillFiles: true })
   assert.deepEqual(synced.items?.[0]?.files, folder("one").files)
 
@@ -703,7 +703,7 @@ test("an agent updates its own skill folder and checks the computers with Doctor
 
   const { id: itemId } = (await call("create_skill", { id: personal.id, ...folder("one") })).data
   const { token } = await pairComputer(db, "owner", personal.id, "Laptop")
-  const machine = () => machineFromToken(db, testKeys(db), `Bearer ${token}`)
+  const machine = () => machineFromToken(db, `Bearer ${token}`)
   const sync = async () => (await deviceSync(db, await machine(), { since: -1, applied: -1, skillTargets: true, skillFiles: true })).items
   assert.deepEqual((await call("search_skills", { id: personal.id, query: "check" })).data,
     [{ id: itemId, kind: "skill", name: "checkout", version: 1, description: "Check orders" }])

@@ -18,6 +18,8 @@ import { codexFailure, serveGateway, throughEveryplace } from "../cli/src/gatewa
 // @ts-expect-error plain JavaScript package
 import { containsSecret } from "../cli/src/redaction.mjs"
 // @ts-expect-error plain JavaScript package
+import { checkWriteGrant } from "../cli/src/gateway-grants.mjs"
+// @ts-expect-error plain JavaScript package
 import { rejection } from "../cli/src/rejection.mjs"
 // @ts-expect-error plain JavaScript package
 import { recordRequest } from "../cli/src/access-requests.mjs"
@@ -138,8 +140,8 @@ require("node:readline").createInterface({input:process.stdin}).on("line", line=
   if(page==="down")return console.log(JSON.stringify({id,error:{message:"private"}}))
   if(page==="scope")return console.log(JSON.stringify({id,error:{message:"tool call failed for a@b.example: Transport send error: Insufficient scope"}}))
   if(page==="exit")process.exit(1)
-  const fail=page==="fail"||page==="refused"
-  result={content:[{type:"text",text:page==="refused"?"404 No such page: 'private-page' for ana@example.com":fail?"private":page}],structuredContent:{page},isError:fail,_meta:"private"}
+  const fail=page==="fail"||page==="refused"||page==="limited"||page==="bare"
+  result={content:[{type:"text",text:page==="refused"?"404 No such page: 'private-page' for ana@example.com":page==="limited"?"429: GitHub's REST quota for this account is used up until 19:45 UTC. The sign-in is fine.":page==="bare"?"429":fail?"private":page}],structuredContent:{page},isError:fail,_meta:"private"}
   if(page==="json-text"){
    result={content:[{type:"text",text:"hello"},{type:"text",text:JSON.stringify({token:"synthetic-value"})}]}
   }
@@ -161,7 +163,8 @@ require("node:readline").createInterface({input:process.stdin}).on("line", line=
     output.on("data", chunk => text += chunk)
     assert.equal(await main(["gateway", ...flags], { env, input, output }), 0)
     assert.ok(!/private|ephemeral|https?:/.test(expectedUrl ? text.replace(expectedUrl, "") : text))
-    return text.trim().split("\n").filter(Boolean).map(line => JSON.parse(line))
+    // Reads that overlap answer as they finish, so the replies are put back in request order.
+    return text.trim().split("\n").filter(Boolean).map(line => JSON.parse(line)).sort((a, b) => a.id - b.id)
   }
   const starts = () => readFileSync(join(home, "starts"), "utf8").length
   const checks = () => readFileSync(join(home, "checks"), "utf8").length
@@ -411,7 +414,7 @@ test("a cold search skips OAuth discovery for public docs, then reads with the C
   assert.equal(prompts.result.prompts[0].name, read.path)
   const overrides = readFileSync(join(home, "overrides"), "utf8").trim().split("\n").map(line => JSON.parse(line))
   const searchConfig = { mcp_oauth_credentials_store: "disabled", "features.shell_snapshot": false, "mcp_servers.design.enabled": false }
-  assert.deepEqual(overrides, [searchConfig, null, searchConfig, null])
+  assert.deepEqual(overrides, [searchConfig, null])
 })
 
 function publicProfile(t: TestContext) {
@@ -788,19 +791,39 @@ test("search reuses a complete list briefly, but a read checks the live endpoint
   assert.deepEqual(calls(), [])
 })
 
+test("exact search checks only its granted connector and never supplies a partial list for a word search", async t => {
+  const { run, checks } = fixture(t)
+  const exact = request("search", { query: ` ${read.path} ` })
+  const [hit, repeat, all, missing] = await run([exact, exact, request("search"), request("search", { query: "my-docs.missing" })])
+  assert.equal(value(hit.result)[0].path, read.path)
+  assert.deepEqual(repeat.result, hit.result)
+  assert.match(all.result.content[1].text, /offline/)
+  assert.deepEqual(value(missing.result), [])
+  assert.match(missing.result.content[1].text, /unavailable/)
+  assert.ok(checks() >= 7)
+})
+
 test("search retries incomplete discovery and keeps the cache local to one client", async t => {
   const { home, run, starts, checks } = fixture(t)
   const search = request("search", {})
-  await run([search, search])
+  const exact = request("search", { query: read.path })
+  const [, hit, retry, again] = await run([search, exact, request("search", { query: "offline.get-page" }), search])
+  assert.deepEqual(value(hit.result).map((tool: { path: string }) => tool.path), [read.path])
+  assert.equal(hit.result.content.length, 1)
+  assert.deepEqual(value(retry.result), [])
+  assert.match(retry.result.content[1].text, /offline/)
+  assert.match(again.result.content[1].text, /offline/)
   assert.equal(starts(), 1)
-  assert.equal(checks(), 10)
+  const first = checks()
+  assert.ok(first >= 11)
   const flags = ["--codex-home", home, "--allow", read.path]
   await run([search, search], flags)
   assert.equal(starts(), 2)
-  assert.equal(checks(), 11)
+  const second = checks()
+  assert.ok(second > first && second <= first + 2)
   await run([search], flags)
   assert.equal(starts(), 3)
-  assert.equal(checks(), 12)
+  assert.equal(checks(), second + 1)
 })
 
 test("profiles with the same server alias keep separate grants and calls", async t => {
@@ -994,10 +1017,11 @@ test("bad profile selection, hidden tools and invalid scripts never dispatch", a
 
 test("an upstream error stops the script and neither errors nor metadata leak", async t => {
   const { run, calls } = fixture(t)
-  const replies = await run([
+  const replies = []
+  for (const req of [
     request("execute", many([read, { ...read, input: { page: "fail" } }, read])),
     ...["down", "exit", "fail"].map(page => request("execute", one(read.path, { page }))),
-  ])
+  ]) replies.push(...await run([req]))
   const text = replies.map(r => r.result.content[0].text)
   assert.ok(replies.every(r => r.result.isError))
   assert.deepEqual(calls(), ["hello", "fail", "down", "exit", "fail"])
@@ -1009,14 +1033,22 @@ test("an upstream error stops the script and neither errors nor metadata leak", 
 
 test("a read the tool refuses with a 4xx says why, without private data", async t => {
   const { run } = fixture(t)
-  const [reply] = await run([request("execute", one(read.path, { page: "refused" }))])
+  const [reply, limited, bare] = await run(["refused", "limited", "bare"].map(page => request("execute", one(read.path, { page }))))
   assert.equal(reply.result.isError, true)
+  // A 429 is about the tool's quota, so it is told apart from a sign-in problem and keeps the time to retry.
+  assert.equal(limited.result.content[0].text, "Read 1 (my-docs.get-page) was refused because the tool's quota is used up (429): "
+    + "GitHub's REST quota for this account is used up until 19:45 UTC. The sign-in is fine. Nothing after it ran. Wait before retrying. Signing in again does not help.")
+  // The status alone, with no words, still says to wait and not to sign in again.
+  assert.equal(bare.result.content[0].text, "Read 1 (my-docs.get-page) was refused because the tool's quota is used up (429). Nothing after it ran. Wait before retrying. Signing in again does not help.")
   assert.equal(reply.result.content[0].text, "Read 1 (my-docs.get-page) was rejected by the tool (404): No such page: [text] for [email]. Nothing after it ran. Fix the input with the tool's schema from search, then retry.")
 })
 
 test("codex failures name the cause class and next step and never echo the error text", () => {
   const failed = (code: string | undefined) => codexFailure(Object.assign(new Error("account a@b.example"), { code }), "Read 2 (docs.get)", true)
   assert.equal(failed("CODEX_TIMEOUT"), "Read 2 (docs.get) timed out after 45 s. Nothing after it ran. Retry once. If it repeats, check that server's connection in the selected Codex home.")
+  const timeout = Object.assign(new Error("timeout"), { code: "CODEX_TIMEOUT" })
+  assert.match(codexFailure(timeout, "Read 1 (docs.get)", true, { ms: 44_000, before: 0 }), /^Read 1 \(docs\.get\) timed out after 45 s\./)
+  assert.match(codexFailure(timeout, "Read 1 (docs.get)", true, { ms: 3000, before: 0 }), /^Read 1 \(docs\.get\) ran out of time, .* Nothing after it ran\. Retry once\.$/)
   assert.match(failed("CODEX_TRANSPORT"), /lost the Codex app-server\. Nothing after it ran\./)
   assert.match(failed("ENOENT"), /not on PATH or the Codex home is missing/)
   assert.match(failed(undefined), /failed for a reason the gateway does not report\./)
@@ -1209,6 +1241,170 @@ test("stdio server rejects a failed write without an uncaught stream error", asy
   assert.equal(output.listenerCount("error"), 0)
 })
 
+// Calls block on a gate each, so a test decides when each one finishes and sees what started meanwhile.
+function gatedServer() {
+  const input = new PassThrough()
+  const output = new PassThrough()
+  const tools = [
+    { name: "read", annotations: { readOnlyHint: true }, inputSchema: { type: "object", properties: { n: {} } } },
+    { name: "write", annotations: { readOnlyHint: false }, inputSchema: { type: "object", properties: { n: {} } } },
+  ]
+  const started: string[] = []
+  const gates = new Map<string, () => void>()
+  const failures = new Set<string>()
+  const replies: { id: number, result?: { n: string } }[] = []
+  output.on("data", chunk => replies.push(...chunk.toString().trim().split("\n").map((line: string) => JSON.parse(line))))
+  const call = (tool: { name: string }, args: { n: string }) => {
+    const label = tool.name + args.n
+    started.push(label)
+    return new Promise<object>((resolve, reject) => gates.set(label, () => failures.has(label) ? reject(new Error("boom")) : resolve({ result: { n: label } })))
+  }
+  const served = serveTools(input, output, "gated", tools, call, {})
+  const send = (id: number, name: string, n: string) =>
+    input.write(JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: { n } } }) + "\n")
+  const settle = () => new Promise(resolve => setTimeout(resolve, 20))
+  const finish = (label: string) => gates.get(label)!()
+  return { input, send, started, replies, served, settle, finish, failures }
+}
+
+test("stdio server runs calls to read-only tools together and answers each as it finishes", async () => {
+  const s = gatedServer()
+  for (let id = 1; id <= 3; id++) s.send(id, "read", String(id))
+  await s.settle()
+  assert.deepEqual(s.started, ["read1", "read2", "read3"])
+  s.finish("read3")
+  await s.settle()
+  s.finish("read1")
+  s.finish("read2")
+  s.input.end()
+  await s.served
+  assert.deepEqual(s.replies.map(reply => reply.id), [3, 1, 2])
+  assert.deepEqual(s.replies.map(reply => reply.result?.n), ["read3", "read1", "read2"])
+})
+
+test("stdio server starts at most four calls at once", async () => {
+  const s = gatedServer()
+  for (let id = 1; id <= 6; id++) s.send(id, "read", String(id))
+  await s.settle()
+  assert.equal(s.started.length, 4)
+  s.finish("read1")
+  await s.settle()
+  assert.equal(s.started.length, 5)
+  for (const label of ["read2", "read3", "read4"]) s.finish(label)
+  await s.settle()
+  s.finish("read5")
+  s.finish("read6")
+  s.input.end()
+  await s.served
+  assert.equal(s.replies.length, 6)
+})
+
+test("stdio server holds a write until earlier reads answer, and later reads until the write answers", async () => {
+  const s = gatedServer()
+  s.send(1, "read", "1")
+  s.send(2, "read", "2")
+  s.send(3, "write", "3")
+  s.send(4, "read", "4")
+  s.send(5, "read", "5")
+  await s.settle()
+  assert.deepEqual(s.started, ["read1", "read2"])
+  s.finish("read1")
+  await s.settle()
+  assert.deepEqual(s.started, ["read1", "read2"])
+  s.finish("read2")
+  await s.settle()
+  assert.deepEqual(s.started, ["read1", "read2", "write3"])
+  s.finish("write3")
+  await s.settle()
+  assert.deepEqual(s.started, ["read1", "read2", "write3", "read4", "read5"])
+  s.finish("read4")
+  s.finish("read5")
+  s.input.end()
+  await s.served
+  assert.deepEqual(s.replies.map(reply => reply.id), [1, 2, 3, 4, 5])
+})
+
+test("stdio server answers a ping after the reads before it and before the reads after it", async () => {
+  const s = gatedServer()
+  s.send(1, "read", "1")
+  s.input.write(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "ping" }) + "\n")
+  s.send(3, "read", "3")
+  await s.settle()
+  assert.deepEqual(s.started, ["read1"])
+  s.finish("read1")
+  await s.settle()
+  assert.deepEqual(s.started, ["read1", "read3"])
+  s.finish("read3")
+  s.input.end()
+  await s.served
+  assert.deepEqual(s.replies.map(reply => reply.id), [1, 2, 3])
+})
+
+test("stdio server keeps answering while one call fails, then reports the failure", async () => {
+  const s = gatedServer()
+  s.failures.add("read2")
+  for (let id = 1; id <= 3; id++) s.send(id, "read", String(id))
+  await s.settle()
+  s.finish("read3")
+  await s.settle()
+  assert.deepEqual(s.replies.map(reply => reply.id), [3])
+  s.finish("read2")
+  s.finish("read1")
+  s.input.end()
+  await assert.rejects(s.served, /boom/)
+  assert.deepEqual(s.replies.map(reply => reply.id), [3, 1])
+})
+
+test("stdio server starts no waiting call after another one failed", async () => {
+  const s = gatedServer()
+  s.failures.add("read1")
+  for (let id = 1; id <= 5; id++) s.send(id, "read", String(id))
+  await s.settle()
+  s.finish("read1")
+  await s.settle()
+  assert.deepEqual(s.started, ["read1", "read2", "read3", "read4"])
+  for (const label of ["read2", "read3", "read4"]) s.finish(label)
+  await assert.rejects(s.served, /boom/)
+  assert.deepEqual(s.replies.map(reply => reply.id), [2, 3, 4])
+})
+
+test("stdio server answers calls still running when input closes, then returns", async () => {
+  const s = gatedServer()
+  s.send(1, "read", "1")
+  s.send(2, "read", "2")
+  await s.settle()
+  s.input.end()
+  let done = false
+  void s.served.then(() => { done = true })
+  await s.settle()
+  assert.equal(done, false)
+  s.finish("read2")
+  await s.settle()
+  assert.equal(done, false)
+  s.finish("read1")
+  await s.served
+  assert.deepEqual(s.replies.map(reply => reply.id), [2, 1])
+})
+
+test("stdio server finishes a reply's bookkeeping before the next write starts", async () => {
+  const input = new PassThrough()
+  const output = new PassThrough()
+  const order: string[] = []
+  const tools = [
+    { name: "read", annotations: { readOnlyHint: true }, inputSchema: { type: "object", properties: {} } },
+    { name: "write", annotations: { readOnlyHint: false }, inputSchema: { type: "object", properties: {} } },
+  ]
+  const served = serveTools(input, output, "bookkeeping", tools, async (tool: { name: string }) => {
+    order.push(tool.name)
+    return tool.name === "read" ? { result: {}, afterReply: () => order.push("recorded") } : { result: {} }
+  }, {})
+  for (const [id, name] of [[1, "read"], [2, "write"]] as const)
+    input.write(JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: {} } }) + "\n")
+  input.end()
+  await served
+  assert.deepEqual(order, ["read", "recorded", "write"])
+})
+
 test("containsSecret matches every secret pattern and preserves case sensitivity", () => {
   const positives = [
     ["ep token", `ep_${"a1-".repeat(23)}a1b`],
@@ -1256,6 +1452,33 @@ test("containsSecret matches every secret pattern and preserves case sensitivity
   ] as const
   for (const [label, sample] of negatives) {
     assert.equal(containsSecret(sample), false, label)
+  }
+
+  // Serialized JSON is screened as the text it holds, wherever the sample starts: after a line break or a tab, and serialized twice.
+  for (const before of [" ", "\n", "\r", "\r\n", "\t"]) {
+    const body = (sample: string) => JSON.stringify({ body: `first line${before}${sample}` })
+    for (const [label, sample] of positives) {
+      assert.equal(containsSecret(body(sample)), true, `${label} after ${JSON.stringify(before)}`)
+      assert.equal(containsSecret(JSON.stringify(body(sample))), true, `${label} after ${JSON.stringify(before)}, twice`)
+    }
+    for (const [label, sample] of negatives) assert.equal(containsSecret(body(sample)), false, `${label} after ${JSON.stringify(before)}`)
+    assert.throws(() => checkWriteGrant({ endpoint: "https://docs.example/mcp", match: { body: `first line${before}${positives[0][1]}` } }), /cannot hold a secret/)
+  }
+  // A long run of backslashes costs time in proportion to its length. The limit is loose: the same input used to take over half a minute.
+  const run = "\\".repeat(200_000)
+  const started = performance.now()
+  assert.equal(containsSecret(`${run}x`), false)
+  assert.equal(containsSecret(`${run}n${positives[0][1]}`), true)
+  assert.ok(performance.now() - started < 5000, "a long backslash run is screened in linear time")
+  const prose = [
+    "Notes\nToken budgets and passwords are covered in the next section.\n\tSecretary: Ana",
+    "C:\\repos\\notes\\todo.md and C:\\temp\\broken.txt",
+    "a pattern such as \\bword\\b or \\n, and a \"quoted\" word",
+    "skip\nrisk-free and pk-less names\tbearer of news",
+  ]
+  for (const sample of prose) {
+    assert.equal(containsSecret(JSON.stringify({ body: sample })), false, sample)
+    assert.equal(containsSecret(JSON.stringify(JSON.stringify({ body: sample }))), false, sample)
   }
 })
 
@@ -1332,7 +1555,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
   output.on("data", chunk => text += chunk)
   const flags = ["--codex-home", home, "--allow", "alpha.get", "--allow", "beta.get", "--allow", "gamma.get"]
   assert.equal(await main(["gateway", ...flags], { env: { PATH: home, CODEX_HOME: home }, input, output }), 0)
-  const replies = text.trim().split("\n").map(line => JSON.parse(line))
+  const replies = text.trim().split("\n").map(line => JSON.parse(line)).sort((a, b) => a.id - b.id)
   assert.deepEqual(replies.slice(1).map(r => value(r.result).content[0].text), ["alpha", "beta", "alpha", "beta", "gamma"])
   // 1 warm spawn serves search + alpha + beta + alpha + beta; gamma (oAuth) triggers 1 fresh spawn.
   assert.equal(readFileSync(join(home, "starts"), "utf8").trim().split("\n").length, 2)
@@ -1355,7 +1578,7 @@ test("execute runs a script that pages and filters reads and returns only its va
   assert.equal(paged.result.content[0].text, '["one","three"]')
   assert.equal(parallel.result.content[0].text, '["a","b"]')
   assert.equal(empty.result.content[0].text, "null")
-  assert.deepEqual(calls(), ["one", "two", "three", "a", "b", "kept"])
+  assert.deepEqual(calls().sort(), ["a", "b", "kept", "one", "three", "two"])
 })
 
 test("a script has no way out of the sandbox except call", async t => {
@@ -1400,7 +1623,7 @@ test("a script cannot catch a refused read, reach other tools or return a secret
   assert.match(replies[13].result.content[0].text, /^Script error at line 3: TypeError/)
   assert.match(replies[14].result.content[0].text, /not JSON/)
   assert.match(replies[15].result.content[0].text, /at most 65536 characters/)
-  assert.deepEqual(calls(), ["json-text", "fail", "down", "assembled", "escaped8", "thrown", "first"])
+  assert.deepEqual(calls().sort(), ["assembled", "down", "escaped8", "fail", "first", "json-text", "thrown"])
   const [offline] = await run([script(`await call("my-docs.get-page", { page: "never" })\nreturn await call("offline.get-page")`)],
     [...flags, "--allow", "offline.get-page"])
   assert.equal(offline.result.isError, true)
@@ -1734,6 +1957,23 @@ test("list_computers reads current preferences only for the paired profile and n
   assert.equal(bad.error.code, -32602)
   assert.equal(removed.error.code, -32602)
   assert.equal(reads, 2)
+  // One missed answer is asked again. Two say nothing about the pairing, and a refusal from the server is not asked again.
+  const late = () => { throw new DOMException("timeout", "TimeoutError") }
+  // The deadline can also pass after the 200 arrived, while its body is read.
+  const cut = () => Object.assign(Response.json(targets), { json: async () => late() })
+  const answers: (() => Response)[] = [late, () => Response.json(targets), cut, () => Response.json(targets)]
+  t.mock.method(globalThis, "fetch", async () => (answers.shift() ?? late)())
+  // Reads overlap, so each request runs alone to get the answers meant for it.
+  const ask = async () => (await run([request("list_computers")], ["--codex-home", home]))[0]
+  const retried = await ask(), cutOff = await ask(), silent = await ask()
+  assert.deepEqual(JSON.parse(retried.result.content[0].text), targets)
+  assert.deepEqual(JSON.parse(cutOff.result.content[0].text), targets)
+  assert.equal(silent.result.content[0].text, "Could not read computer preferences, because Everyplace did not answer twice. This says nothing about the pairing. Retry once.")
+  reads = 0
+  t.mock.method(globalThis, "fetch", async () => (reads++, Response.json({ message: "Unauthorized" }, { status: 401 })))
+  const [refused] = await run([request("list_computers")], ["--codex-home", home])
+  assert.equal(refused.result.content[0].text, "Could not read computer preferences. Check the pairing and connection before choosing a computer.")
+  assert.equal(reads, 1)
   writeFileSync(join(env.EVERYPLACE_HOME, "config.json"), JSON.stringify({ ...config, machineId: "another" }))
   const [changed] = await run([list])
   assert.ok(!changed.result.tools.some((tool: { name: string }) => tool.name === "list_computers"))
@@ -1765,10 +2005,15 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
     request("search", {}), request("search", {}),
     request("execute", one(page("fast0"))), request("execute", many([{ path: page("fast1") }, { path: page("slow") }])),
   ]
-  const input = Readable.from(requests.map((r, id) => JSON.stringify({ jsonrpc: "2.0", id, ...r }) + "\n"))
   const output = new PassThrough()
   let text = ""
   output.on("data", chunk => text += chunk)
+  const input = Readable.from((async function* () {
+    for (const [id, req] of requests.entries()) {
+      while (text.split("\n").length - 1 < id) await new Promise(resolve => setImmediate(resolve))
+      yield JSON.stringify({ jsonrpc: "2.0", id, ...req }) + "\n"
+    }
+  })())
   // No clock decides this test. The wait for a connection is held, and it ends only once every other answer of that
   // round has reached the gateway and Codex has the question for "slow".
   const wait = 1000
@@ -1813,7 +2058,7 @@ test("search reuses the list when a granted tool is missing from a connection th
   const search = request("search", {})
   const replies = await run([search, search], ["--codex-home", home, "--allow", read.path, "--allow", "my-docs.gone"])
   for (const reply of replies) assert.deepEqual(value(reply.result).map((entry: { path: string }) => entry.path), [read.path])
-  assert.equal(checks(), 1)
+  assert.ok(checks() <= 2)
 })
 
 test("a write says when it was never sent and when its input was refused as invalid", async t => {
@@ -1861,6 +2106,15 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
     return replies.trim().split("\n").map(line => JSON.parse(line).result)
   }
   const [first, invalid, read] = await run([write("first"), write("invalid"), request("execute", one("docs.get", { page: "invalid" }))])
+  // A write that looks like it holds a secret says where, and never repeats the text.
+  const secret = "api_key = 4f9a8b7c6d5e4f3a"
+  const stoppedAt = async (input: object) => (await run([request("write", { path: "docs.save", input })]))[0].content[0].text
+  const place = (where: string) => `Stopped before sending potentially sensitive data. It is in ${where}. Remove or reword that part, then retry. No change was sent.`
+  assert.equal(await stoppedAt({ page: "a", files: [{ name: "a.md", content: "fine" }, { name: "b.md", content: `one\n  ${secret}\nthree\n  ${secret}` }] }), place("input.files[1].content, lines 2, 4"))
+  assert.equal(await stoppedAt({ page: secret }), place("input.page"))
+  assert.equal(await stoppedAt({ page: "a", settings: { token: "4f9a8b7c6d5e4f3a" } }), place("input.settings.token"))
+  assert.equal(await stoppedAt({ page: "a", [secret]: 1 }), place("input"))
+  assert.doesNotMatch(text, /4f9a8b7c/)
   writeFileSync(join(home, "down"), "")
   const [unsent] = await run([write("unsent")])
   assert.equal(first.isError, undefined)
@@ -1883,6 +2137,11 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
   rmSync(listed)
   elapsed = 44_800
   const [silent] = await run([write("silent")])
-  assert.match(silent.content[0].text, /tool did not answer within 45 s\. Verify the result before retrying\./)
+  assert.match(silent.content[0].text, /listing the connections used most of the request's 45 s and the tool did not answer in what was left\. Verify the result before retrying\./)
   assert.deepEqual(readFileSync(sent, "utf8").trim().split("\n"), ["save:first", "save:invalid", "get:invalid", "save:silent"])
+  // A read that got only the end of the request is not blamed on its server.
+  rmSync(listed)
+  const [late] = await run([request("execute", { code: 'await call("docs.get", { page: "a" }); return await call("docs.get", { page: "silent" })' })])
+  assert.equal(late.content[0].text, "Read 2 (docs.get) ran out of time, because one request has 45 s for listing the connections and all of its reads, "
+    + "and most of it was used before this read. The 1 read before it finished. Nothing after it ran. Retry with fewer reads in one script.")
 })

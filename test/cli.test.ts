@@ -3,6 +3,7 @@ import { execFileSync, spawnSync } from "node:child_process"
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, utimesSync, writeFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
+import { setTimeout as sleep } from "node:timers/promises"
 import { fileURLToPath } from "node:url"
 import { test, type TestContext } from "node:test"
 // @ts-expect-error plain JavaScript package
@@ -15,7 +16,7 @@ import { syncSettings } from "../cli/src/settings.mjs"
 import { attachmentDigest } from "../cli/src/sidecars.mjs"
 import { executorImport, importSource } from "../app/utils/executor-import.ts"
 import { deviceSync, getWorkspace, initializeWorkspaces, machineFromToken, removeMachine, requestDoctor, saveItem, setSkillTarget } from "../server/utils/everyplace.ts"
-import { deviceServer, testDb, testKeys, pairingRoutes } from "./helpers.ts"
+import { deviceServer, testDb, pairingRoutes } from "./helpers.ts"
 import "./github-cases.ts"
 
 const item = (kind: string, name: string, body: string) => ({ id: name, kind, name, body, source: "", version: 1, updatedAt: 0 })
@@ -223,7 +224,7 @@ test("sync acknowledges a disabled skill without its required local files", asyn
     const paired = await pairing.route(url, body)
     if (paired) return Response.json(paired)
     assert.equal(url.pathname, "/api/device/sync")
-    const machine = await machineFromToken(db, testKeys(db), new Headers(init.headers).get("authorization"))
+    const machine = await machineFromToken(db, new Headers(init.headers).get("authorization"))
     return Response.json(await deviceSync(db, machine, body))
   })
   pairing.approve("u1", id)
@@ -280,6 +281,94 @@ test("a local file named like a temporary download survives sync", (t) => {
   writeFileSync(sibling, "my local file")
   apply({ items: [item("script", "release.sh", "echo hello")], store, home })
   assert.equal(readFileSync(sibling, "utf8"), "my local file")
+})
+
+test("pair rejects approval for a different profile before saving credentials or syncing", { timeout: 5000 }, async (t) => {
+  const db = testDb()
+  const [ws] = await initializeWorkspaces(db, "u1")
+  const { home } = temp(t)
+  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: join(home, "data"), PATH: "" }
+  const pairing = pairingRoutes(db)
+  pairing.approve("u1", ws!.id)
+  t.mock.method(globalThis, "fetch", async (url: URL, init: RequestInit) => {
+    return Response.json(await pairing.route(url, JSON.parse(String(init.body))))
+  })
+  await assert.rejects(main(["pair", "--watch", "--server", "https://example.com", "--profile", "another-profile"], { env, log() {} }), /Remove this computer from Computers/)
+  assert.equal(existsSync(join(home, "data", "config.json")), false)
+})
+
+test("pair --watch keeps the new computer in sync until its pairing is removed", { timeout: 30_000 }, async (t) => {
+  const db = testDb()
+  const [ws] = await initializeWorkspaces(db, "u1")
+  await saveItem(db, "u1", ws!.id, { kind: "skill", name: "pdf-tools", body: "pdf" })
+  const { home } = temp(t)
+  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: join(home, "data"), PATH: "" }
+  const log: string[] = []
+  const server = await deviceServer(db)
+  t.after(() => server.close())
+  server.approve("u1", ws!.id)
+  const watching: Promise<number> = main(["pair", "--watch", "--profile", ws!.id, "--interval", "5", "--server", server.url], { env, log: (line: string) => log.push(line) })
+  const skill = (name: string) => join(home, ".claude", "skills", name, "SKILL.md")
+  const arrives = async (name: string) => {
+    while (!existsSync(skill(name))) await sleep(50, undefined, { signal: t.signal })
+  }
+  await Promise.race([watching, arrives("pdf-tools")])
+  await saveItem(db, "u1", ws!.id, { kind: "skill", name: "later", body: "later" })
+  await Promise.race([watching, arrives("later")])
+  assert.equal(readFileSync(skill("later"), "utf8"), "later")
+  assert.ok(!log.some(line => line.startsWith("Keep it in sync with")))
+
+  const [machine] = (await getWorkspace(db, "u1", ws!.id)).machines
+  await removeMachine(db, "u1", ws!.id, machine!.id)
+  assert.equal(await watching, 1)
+})
+
+test("pair --watch run again on a paired computer starts the watcher again", { timeout: 30_000 }, async (t) => {
+  const db = testDb()
+  const [ws] = await initializeWorkspaces(db, "u1")
+  const { home } = temp(t)
+  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: join(home, "data"), PATH: "" }
+  const log: string[] = []
+  const server = await deviceServer(db)
+  t.after(() => server.close())
+  server.approve("u1", ws!.id)
+  const run = (origin: string, profile = ws!.id) => main(["pair", "--watch", "--skills-only", "--interval", "5", "--server", origin, "--profile", profile], { env, log: (line: string) => log.push(line) })
+  assert.equal(await main(["pair", "--server", server.url], { env, log() {} }), 0)
+  await assert.rejects(run("https://other.example"), /^Error: Already paired\. Keep it in sync with: everyplace sync --watch/)
+  await assert.rejects(run(server.url, "another-profile"), /^Error: Already paired\. /)
+
+  await saveItem(db, "u1", ws!.id, { kind: "skill", name: "later", body: "later" })
+  const watching: Promise<number> = run(server.url)
+  const skill = join(home, ".claude", "skills", "later", "SKILL.md")
+  await Promise.race([watching, (async () => {
+    while (!existsSync(skill)) await sleep(50, undefined, { signal: t.signal })
+  })()])
+  assert.equal(readFileSync(skill, "utf8"), "later")
+  assert.deepEqual(log.slice(0, 2), [`Already paired with ${ws!.name}, so its settings in Computers stay as they are. To switch profiles, run everyplace unpair first.`, "Keeping it in sync. Leave this running, or press Ctrl+C to stop."])
+
+  const [machine] = (await getWorkspace(db, "u1", ws!.id)).machines
+  assert.ok(!machine!.skillsOnly)
+  await removeMachine(db, "u1", ws!.id, machine!.id)
+  assert.equal(await watching, 1)
+})
+
+test("pair names a sync command that runs: through npx when it was run through npx", async (t) => {
+  const db = testDb()
+  const [ws] = await initializeWorkspaces(db, "u1")
+  const server = await deviceServer(db)
+  t.after(() => server.close())
+  for (const [npm, cli] of [[{ npm_command: "exec" }, `npx --yes --allow-remote=root --package=${server.url}/everyplace.tgz everyplace`], [{}, "everyplace"]] as const) {
+    const { home } = temp(t)
+    const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: join(home, "data"), PATH: "", ...npm }
+    const log: string[] = []
+    const run = () => main(["pair", "--server", server.url], { env, log: (line: string) => log.push(line) })
+    server.approve("u1", ws!.id)
+    assert.equal(await run(), 0)
+    assert.equal(log.at(-1), `Keep it in sync with: ${cli} sync --watch`)
+    const paired = { message: `Already paired. Keep it in sync with: ${cli} sync --watch\nRun ${cli} unpair before switching profiles.` }
+    await assert.rejects(run(), paired)
+    await assert.rejects(main(["pair", "--watch", "--server", "https://other.example"], { env, log() {} }), paired)
+  }
 })
 
 test("Doctor verifies installed files and skill links on an unchanged poll without repairing or uploading them", async (t) => {
@@ -588,18 +677,19 @@ test("a history minimum reaches enrolled Claude and launcher accounts without sh
     writeFileSync(file, text)
   }
   const publish = (_historyDays?: number) => {
-    const body = JSON.stringify({ laptop: { claude: { theme: "light" } }, _historyDays })
+    const body = JSON.stringify({ laptop: { claude: { theme: "light" } }, _historyDays, _shared: { claude: { attribution: { pr: "" } }, codex: { hooks: {} } } })
     apply({ items: [item("script", "agent-settings.json", body)], store: where.store, home })
   }
   publish()
   assert.equal(syncSettings(where, config, "enable", "laptop"), "synced")
   const gemini = join(home, ".gemini/settings.json")
   mkdirSync(dirname(gemini), { recursive: true })
+  writeFileSync(join(home, ".gemini/hooks.json"), "unrelated file")
   writeFileSync(gemini, '{"general":{"sessionRetention":{"enabled":true,"maxCount":10}}}')
   publish(365)
   assert.equal(syncSettings(where, config, "check"), "pending")
   assert.equal(syncSettings(where, config), "synced")
-  assert.deepEqual(JSON.parse(readFileSync(enrolled, "utf8")), { theme: "light", cleanupPeriodDays: 365 })
+  assert.deepEqual(JSON.parse(readFileSync(enrolled, "utf8")), { theme: "light", cleanupPeriodDays: 365, attribution: { pr: "" } })
   assert.deepEqual(JSON.parse(readFileSync(gemini, "utf8")).general.sessionRetention, { enabled: false, maxCount: 10 })
   assert.equal(JSON.parse(readFileSync(account("one"), "utf8")).cleanupPeriodDays, 365)
   assert.equal(JSON.parse(readFileSync(account("two"), "utf8")).cleanupPeriodDays, 730)
@@ -675,6 +765,73 @@ test("Claude login cache defaults follow enrollment once and later manual overri
   assert.equal(syncSettings(where, config), "synced")
   assert.deepEqual(JSON.parse(readFileSync(account, "utf8")), login)
   assert.deepEqual(JSON.parse(readFileSync(later, "utf8")), { ...login, ...claude })
+})
+
+test("shared hooks reach both agents once enabled, keep local ones and wait for approval when they change", t => {
+  const { home } = temp(t)
+  const where = paths({ EVERYPLACE_TEST_HOME: home })
+  const config = { server: "https://example.com", workspaceId: "ws_one", machineId: "mc_one", token: "pair" }
+  const enrolled = join(home, ".claude/settings.json")
+  const account = join(where.data, "accounts/claude/one/settings.json")
+  const codexHooks = join(home, ".codex/hooks.json")
+  const group = (command: string) => ({ hooks: [{ type: "command", command }] })
+  const local = { PreToolUse: [{ matcher: "Bash", ...group("gate") }], UserPromptSubmit: [group("mine")] }
+  for (const [file, text] of [
+    [enrolled, JSON.stringify({ theme: "dark", attribution: { commit: "" }, hooks: local })],
+    [account, '{"theme":"dark"}'],
+    [join(home, ".codex/config.toml"), 'model_reasoning_effort = "high"\n[mcp_servers.everyplace]\ncommand = "everyplace"\n'],
+  ] as const) {
+    mkdirSync(dirname(file), { recursive: true })
+    writeFileSync(file, text)
+  }
+  const _codexMcp = { only: "everyplace", apps: false, remove: ["node_repl", "cua_repl"] }
+  const publish = (theme: string, _shared?: object) => apply({ items: [item("script", "agent-settings.json",
+    JSON.stringify({ laptop: { codex: { model_reasoning_effort: "high" }, claude: { theme } }, _shared, _codexMcp }))], store: where.store, home })
+  const shared = (command: string) => ({ claude: { attribution: { pr: "" }, hooks: { UserPromptSubmit: [group(command)] } }, codex: { hooks: { UserPromptSubmit: [group(command)] } } })
+  const read = (file: string) => JSON.parse(readFileSync(file, "utf8"))
+
+  publish("dark", shared("first"))
+  assert.equal(syncSettings(where, config, "sync", "laptop"), "synced")
+  assert.deepEqual(read(enrolled), { theme: "dark", attribution: { commit: "", pr: "" }, hooks: { ...local, UserPromptSubmit: [group("mine"), group("first")] } })
+  assert.deepEqual(read(account), { theme: "dark", attribution: { pr: "" }, hooks: { UserPromptSubmit: [group("first")] } })
+  assert.deepEqual(read(codexHooks), { hooks: { UserPromptSubmit: [group("first")] } })
+  assert.equal(syncSettings(where, config, "check"), "synced")
+  // A sync without new items only enforces the MCP policy.
+  assert.equal(syncSettings(where, config, "enforce"), "synced")
+  assert.deepEqual(read(codexHooks), { hooks: { UserPromptSubmit: [group("first")] } })
+
+  // Ordinary settings still follow the workspace, together with the approved hooks.
+  publish("light", shared("first"))
+  assert.equal(syncSettings(where, config), "synced")
+  assert.equal(read(enrolled).theme, "light")
+
+  publish("light", shared("second"))
+  assert.equal(syncSettings(where, config), "conflict")
+  assert.equal(syncSettings(where, config, "enforce"), "synced")
+  assert.deepEqual(read(codexHooks), { hooks: { UserPromptSubmit: [group("first")] } })
+  assert.equal(syncSettings(where, config, "sync", "laptop"), "synced")
+  assert.deepEqual(read(enrolled).hooks, { ...local, UserPromptSubmit: [group("mine"), group("second")] })
+  assert.deepEqual(read(codexHooks), { hooks: { UserPromptSubmit: [group("second")] } })
+
+  // A shared hook that matches a local one does not take it over.
+  publish("light", shared("mine"))
+  assert.equal(syncSettings(where, config, "sync", "laptop"), "synced")
+  assert.deepEqual(read(enrolled).hooks, local)
+  assert.deepEqual(read(codexHooks), { hooks: { UserPromptSubmit: [group("mine")] } })
+  // Deleted here, it comes back as a shared one and leaves with it.
+  writeFileSync(enrolled, JSON.stringify({ ...read(enrolled), hooks: { PreToolUse: local.PreToolUse } }))
+  assert.equal(syncSettings(where, config), "synced")
+  assert.deepEqual(read(enrolled).hooks, local)
+
+  publish("light")
+  assert.equal(syncSettings(where, config, "sync", "laptop"), "synced")
+  assert.deepEqual(read(enrolled).hooks, { PreToolUse: local.PreToolUse })
+  assert.deepEqual(read(codexHooks), { hooks: {} })
+
+  for (const bad of [{ gemini: {} }, { codex: { attribution: {} } }, { claude: { permissions: {} } }, { claude: { hooks: { Stop: [{ hooks: [{ type: "http", url: "x" }] }] } } }]) {
+    publish("light", bad)
+    assert.equal(syncSettings(where, config, "sync", "laptop"), "conflict")
+  }
 })
 
 test("only enrolled preferences follow the paired workspace and local edits win", async t => {
@@ -980,4 +1137,52 @@ test("idle sync repairs restored Codex helpers only on enrolled computers", asyn
     await poll()
     assert.equal(readFileSync(file, "utf8"), unsafe)
   }
+})
+
+test("a sync poll that got no answer leaves the revision in place, and one that may have applied does not", async t => {
+  const { home } = temp(t)
+  const env = { EVERYPLACE_TEST_HOME: home }
+  const where = paths(env)
+  mkdirSync(where.data, { recursive: true })
+  const config = { server: "https://example.test", token: "token", workspaceId: "ws_test", machineId: "mc_test" }
+  writeFileSync(where.config, JSON.stringify(config))
+  const plan = (body: string) => item("skill", "plan", `---\nname: plan\ndescription: Plan.\n---\n${body}`)
+  const answers: Array<(init: RequestInit) => Response | Promise<Response>> = []
+  const sent: number[] = []
+  t.mock.method(globalThis, "fetch", async (_url: URL, init: RequestInit) => {
+    sent.push(JSON.parse(String(init.body)).since)
+    return answers.shift()!(init)
+  })
+  const poll = (since: number) => syncOnce({ config, where, since, applied: since, env, log() {} })
+  const flag = async (since: number, ...next: typeof answers) => {
+    answers.push(...next)
+    try {
+      await poll(since)
+    } catch (error: any) {
+      return Boolean(error.unapplied)
+    }
+    throw new Error("The poll should have failed.")
+  }
+  const hang = (init: RequestInit) => new Promise<Response>((_, reject) => init.signal!.addEventListener("abort", () => reject(init.signal!.reason)))
+  const cutOff = () => new Response(new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode('{"revision":')); controller.error(new TypeError("terminated")) } }), { headers: { "content-type": "application/json" } })
+  const timers = t.mock.timers
+  timers.enable({ apis: ["setTimeout"] })
+
+  answers.push(() => Response.json({ revision: 3, items: [plan("Plan.")] }), () => Response.json({}))
+  assert.equal(await poll(-1), 3)
+
+  // No answer, a server error, a cut-off answer and a silent server all happen before anything is applied.
+  for (const failure of [() => { throw new TypeError("fetch failed") }, () => Response.json({ message: "boom" }, { status: 500 }), cutOff]) {
+    assert.equal(await flag(3, failure), true, String(failure))
+  }
+  const silent = flag(3, hang)
+  await new Promise(resolve => setImmediate(resolve))
+  timers.tick(90_000)
+  assert.equal(await silent, true)
+  timers.reset()
+
+  // A library change made while offline arrives with the next poll, and a lost confirmation asks for a refetch.
+  answers.push(() => Response.json({ revision: 4, items: [plan("Plan v2.")] }), () => { throw new TypeError("fetch failed") })
+  assert.equal(await flag(3), false)
+  assert.match(readFileSync(join(where.store, "skills/plan/SKILL.md"), "utf8"), /Plan v2\./)
 })

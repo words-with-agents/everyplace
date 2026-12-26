@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
-import { execFile, spawn } from "node:child_process"
+import { execFile, spawn, spawnSync } from "node:child_process"
 import { once } from "node:events"
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { createServer, type ServerResponse } from "node:http"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -10,8 +10,8 @@ import test, { type TestContext } from "node:test"
 import { promisify } from "node:util"
 import { rateLimitScope, runPoolClaude } from "../src/claude-launch.mjs"
 
-function fixture(t: TestContext) {
-  const dir = mkdtempSync(join(tmpdir(), "claude-launch-"))
+function fixture(t: TestContext, prefix = "claude-launch-") {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
   const socket = join(dir, "control.sock")
   const requests: string[] = []
   const bodies: string[] = []
@@ -37,9 +37,18 @@ function fixture(t: TestContext) {
   mkdirSync(home, { recursive: true })
   copyFileSync(new URL("../src/claude-launch.mjs", import.meta.url), launcher)
   mkdirSync(env.PATH)
-  writeFileSync(join(env.PATH, "claude"), '#!/bin/sh\necho "$@" >> "$CLAUDE_CONFIG_DIR/launches"\n', { mode: 0o700 })
+  writeFileSync(join(env.PATH, "claude"), '#!/bin/sh\nprintf "%s\\n" "$*" >> "$CLAUDE_CONFIG_DIR/launches"\n', { mode: 0o700 })
   const launch = (extraArgs = args) => promisify(execFile)(process.execPath, [launcher, ...extraArgs], { env, timeout: 30_000 })
   return { dir, home, launcher, socket, requests, bodies, listen, env, args, launch }
+}
+
+function terminalLaunch(dir: string, env: NodeJS.ProcessEnv) {
+  const script = `
+    process.stdin.isTTY = process.stdout.isTTY = true
+    const { runPoolClaude } = await import(process.argv[1])
+    process.exitCode = await runPoolClaude(process.env.HOME, [], process.env)
+  `
+  return promisify(execFile)(process.execPath, ["--input-type=module", "-e", script, join(dir, "claude", "auto.mjs")], { env })
 }
 
 test("the automatic launcher waits past five seconds and sends the prompt once", async t => {
@@ -55,18 +64,63 @@ test("the automatic launcher waits past five seconds and sends the prompt once",
 test("interactive fallback keeps both handoff hooks in the same settings", async t => {
   const { dir, home, listen, env } = fixture(t)
   await listen(res => res.end(JSON.stringify({ name: "studio", registration: "test", subagentModel: "opus" })))
-  const script = `
-    process.stdin.isTTY = process.stdout.isTTY = true
-    const { runPoolClaude } = await import(process.argv[1])
-    process.exitCode = await runPoolClaude(process.env.HOME, [], process.env)
-  `
-  await promisify(execFile)(process.execPath, ["--input-type=module", "-e", script, join(dir, "claude", "auto.mjs")], { env })
+  await terminalLaunch(dir, env)
   const args = readFileSync(join(home, "launches"), "utf8").trim()
   assert.equal(args.split("--settings ").length, 2)
   const settings = JSON.parse(args.slice("--settings ".length))
   assert.equal(settings.env.CLAUDE_CODE_SUBAGENT_MODEL, "opus")
   for (const event of ["UserPromptSubmit", "PreToolUse"])
     assert.match(settings.hooks[event][0].hooks[0].command, /--teleproxy-hook$/)
+})
+
+test("a tool call starts the hook only when the terminal marker has something to clear", async t => {
+  const { dir, home, listen, env } = fixture(t, "claude it's \"$HOME\" `x` ")
+  await listen(res => res.end(JSON.stringify({ name: "studio", registration: "test" })))
+  await terminalLaunch(dir, env)
+  const settings = JSON.parse(readFileSync(join(home, "launches"), "utf8").trim().slice("--settings ".length))
+  const command: string = settings.hooks.PreToolUse[0].hooks[0].command
+  const id = /\.rotation-([a-f0-9-]{36})/.exec(command)![1]!
+  const marker = join(home, ".rotation-" + id)
+  const hook = join(home, "rotation-hook.mjs")
+  const source = readFileSync(hook)
+  const starts = hook + ".starts"
+  const run = (input: string) => spawnSync("/bin/sh", ["-c", command], { input, encoding: "utf8", maxBuffer: 16 * 1024 * 1024,
+    env: { PATH: process.env.PATH, EVERYPLACE_CLAUDE_REGISTRATION: "test", EVERYPLACE_CLAUDE_TERMINAL: id } })
+  const event = JSON.stringify({ hook_event_name: "PreToolUse", tool_input: { content: "x".repeat(5_000_000) } })
+
+  writeFileSync(hook, '#!/bin/sh\necho "$@" >> "$0.starts"\ncat\necho failed >&2\nexit 7\n', { mode: 0o700 })
+  const idle = () => {
+    const result = run(event)
+    assert.deepEqual([result.status, result.stdout, result.stderr], [0, "", ""])
+  }
+  idle()
+  writeFileSync(marker, "", { mode: 0o600 })
+  idle()
+  chmodSync(marker, 0)
+  idle()
+  assert.equal(existsSync(starts), false)
+
+  const other = join(home, "other")
+  writeFileSync(other, "")
+  const pending = [
+    () => writeFileSync(marker, "limited:key"),
+    () => writeFileSync(marker, "prompt", { mode: 0 }),
+    () => symlinkSync(other, marker),
+    () => symlinkSync(join(home, "missing"), marker),
+    () => mkdirSync(marker),
+  ]
+  for (const prepare of pending) {
+    rmSync(marker, { recursive: true, force: true })
+    prepare()
+    const result = run(event)
+    assert.deepEqual([result.status, result.stdout === event, result.stderr], [7, true, "failed\n"])
+  }
+  assert.equal(readFileSync(starts, "utf8"), "--teleproxy-hook\n".repeat(pending.length))
+
+  writeFileSync(hook, source, { mode: 0o700 })
+  rmSync(marker, { recursive: true, force: true })
+  writeFileSync(marker, "limited:key")
+  assert.deepEqual([run(event).status, readFileSync(marker, "utf8")], [0, ""])
 })
 
 test("file settings stay private during fallback and are removed after exit", async t => {

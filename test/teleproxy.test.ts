@@ -17,7 +17,7 @@ import { hasQuota, limitingQuota, measuredQuota, remainingTime, savedResets, Tel
 import { machineFromToken, createWorkspace, removeMachine, setPrimary } from "../server/utils/everyplace.ts"
 import { deviceQuota, DeviceQuotaBody, queueReset, readTeleproxy } from "../server/utils/teleproxy.ts"
 import { teleproxyReports } from "../server/databases/default/everyplace.ts"
-import { testDb, testKeys, pairComputer } from "./helpers.ts"
+import { testDb, pairComputer } from "./helpers.ts"
 
 const now = Math.floor(Date.now() / 1000)
 test("savedResets counts unexpired tickets and keeps reset kind only when tickets remain", () => {
@@ -469,7 +469,7 @@ test("a read key follows the workspace primary and cannot act as a device or exp
   const auth = "Bearer " + token
   const read = () => teleproxySummary(db, auth, "owner", () => true)
   await assert.rejects(manageReader(db, "owner", id, "owner", "create"), { status: 409 })
-  await assert.rejects(machineFromToken(db, testKeys(db), auth), { status: 401 })
+  await assert.rejects(machineFromToken(db, auth), { status: 401 })
   await assert.rejects(teleproxySummary(db, auth, "", () => true), { status: 401 })
   await assert.rejects(teleproxySummary(db, auth, "owner", () => false), { status: 401 })
   assert.deepEqual(await read(), { updatedAt: null, accounts: [] })

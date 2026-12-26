@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import CopyPrompt from "./CopyPrompt.vue"
 import { useIntervalFn } from "@vueuse/core"
-import { pairedSyncCommand, pairingCommand, supportsTailscalePairing } from "../../utils/action-prompt"
+import { firstPairingMethod, pairedSyncCommand, pairingCommand, supportsTailscalePairing } from "../../utils/action-prompt"
 import type { TailscalePeer, WorkspaceDetail } from "../../../shared/workspace"
 
 const open = defineModel<boolean>("open", { required: true })
@@ -27,7 +27,7 @@ const peers = computed(() => props.workspace.machines.flatMap(({ id, name, tails
 }))
 watch(open, (value) => {
   if (!value) return
-  method.value = supportsTailscale ? "tailscale" : "local"
+  method.value = firstPairingMethod(origin, Boolean(props.target || peers.value.length))
   selected.value = props.target
   known.value = new Set(props.workspace.machines.map((m) => m.id))
   skillsOnly.value = false
@@ -38,20 +38,21 @@ watch(open, (value) => (value ? resume() : pause()), { immediate: true })
 const joined = computed(() => (open.value ? props.workspace.machines.find((m) => !known.value.has(m.id)) : undefined))
 watch(joined, (machine) => {
   if (!machine) return
-  toast.add({ title: `${machine.name} joined ${props.workspace.name}`, description: "Run sync --watch on the paired computer to keep it up to date." })
+  toast.add({ title: `${machine.name} joined ${props.workspace.name}`, description: method.value === "tailscale" ? "Run sync --watch on the paired computer to keep it up to date." : "It stays up to date while the command runs." })
   emit("joined", machine.id)
   open.value = false
 })
 
 const archive = useRuntimeConfig().public.everyplaceCliArchive || undefined
-const commands = computed(() => [
-  {
-    label: activeTarget.value ? `Pair ${activeTarget.value.peer.name} from ${activeTarget.value.source}`
-      : method.value === "tailscale" ? "Find computers on Tailscale" : "Pair this computer",
-    command: pairingCommand(origin, archive, { tailscale: method.value === "tailscale", peerId: activeTarget.value?.peer.id, skillsOnly: skillsOnly.value }),
-  },
-  { label: "Keep syncing on the paired computer", command: pairedSyncCommand(origin, props.workspace.id, method.value === "tailscale", archive) },
-])
+const commands = computed(() => {
+  const tailscale = method.value === "tailscale"
+  const pair = pairingCommand(origin, archive, { tailscale, peerId: activeTarget.value?.peer.id, skillsOnly: skillsOnly.value, watch: tailscale ? undefined : props.workspace.id })
+  if (!tailscale) return [{ label: "Pair this computer and keep it in sync", command: pair }]
+  return [
+    { label: activeTarget.value ? `Pair ${activeTarget.value.peer.name} from ${activeTarget.value.source}` : "Find computers on Tailscale", command: pair },
+    { label: "Keep syncing on the paired computer", command: pairedSyncCommand(origin, props.workspace.id, true, archive) },
+  ]
+})
 </script>
 
 <template>
@@ -80,7 +81,8 @@ const commands = computed(() => [
             Both computers need Tailscale and Node.js. SSH access must already work.
           </p>
           <p v-else class="text-sm text-muted">
-            Open Terminal on the computer you want to add and run the first command. It prints a page to open here, where you approve it.
+            Open Terminal on the computer you want to add and run the command. It prints a page to open here, where you approve it.
+            Leave it running: it checks for changes every 30 seconds.
           </p>
         </div>
 
@@ -91,10 +93,10 @@ const commands = computed(() => [
             <span class="block text-xs text-muted">Keep MCP connections, instructions, scripts and model settings off this computer.</span>
           </span>
         </label>
-        <p class="text-xs text-muted">Everyplace reports free memory and disk space. Add <code>--jobs</code> to the sync command to share running fleetjobs project names.</p>
+        <p class="text-xs text-muted">Everyplace reports free memory and disk space. Add <code>--jobs</code> to the {{ commands.length > 1 ? "sync command" : "command" }} to share running fleetjobs project names.</p>
         <ol class="flex flex-col gap-4">
           <li v-for="(step, index) in commands" :key="step.command" class="flex min-w-0 flex-col gap-1.5 wrap-anywhere">
-            <p class="text-sm font-medium">{{ index + 1 }}. {{ step.label }}</p>
+            <p class="text-sm font-medium">{{ commands.length > 1 ? `${index + 1}. ` : "" }}{{ step.label }}</p>
             <div class="flex items-center gap-2 rounded-lg bg-muted py-1.5 pr-1.5 pl-3">
               <code class="min-w-0 flex-1 overflow-x-auto font-mono text-xs whitespace-nowrap">{{ step.command }}</code>
               <CopyButton :value="step.command" :copy-label="`Copy: ${step.label}`" :duration="1500" />
@@ -102,7 +104,7 @@ const commands = computed(() => [
           </li>
         </ol>
         <p v-if="!skillsOnly" class="text-xs text-muted">
-          To link instructions and MCP settings too, run the second command in a trusted project with
+          To link instructions and MCP settings too, run the {{ commands.length > 1 ? "second command" : "command" }} in a trusted project with
           <code>--project .</code> <a class="underline" href="/docs#computers" target="_blank" rel="noreferrer">See which files change</a>
         </p>
         <div class="flex flex-wrap items-center justify-between gap-2">

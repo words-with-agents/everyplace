@@ -80,6 +80,8 @@ export interface Machine {
   agentFiles: AgentFiles | null
   tailscale: { checkedAt: number | null; peers: InferOutput<typeof TailscaleBody>["peers"] } | null
 }
+/** A computer in a poll. Its targets are left out when the caller already holds them for this revision. */
+export type MachineUpdate = Omit<Machine, "exclusions" | "overrides"> & Partial<Pick<Machine, "exclusions" | "overrides">>
 export type WorkspaceUpdate = Pick<typeof everyplaceWorkspaces.$inferSelect,
   "id" | "name" | "importProfile" | "revision" | "agentAccess" | "agentUsageAccess" | "shareSessions" | "primaryMachineId" | "modelRules"
 > & {
@@ -387,11 +389,15 @@ function workspaceMachines(db: Db, workspaceId: string) {
     .where(eq(everyplaceMachines.workspaceId, workspaceId)).orderBy(asc(everyplaceMachines.createdAt))
 }
 
-function workspaceExclusions(db: Db, workspaceId: string) {
+function workspaceExclusions(db: Db, workspaceId: string, have?: string | null) {
+  const haveRevision = parseSinceRevision(have)
   return db.select({ ...targetColumns, machineId: skillExclusions.machineId }).from(skillExclusions)
     .innerJoin(everyplaceMachines, eq(everyplaceMachines.id, skillExclusions.machineId))
-    .where(eq(everyplaceMachines.workspaceId, workspaceId))
+    .where(and(eq(everyplaceMachines.workspaceId, workspaceId), haveRevision === null ? undefined : revisionMoved(workspaceId, haveRevision)))
 }
+
+const revisionMoved = (workspaceId: string, revision: number) =>
+  sql`(SELECT ${everyplaceWorkspaces.revision} FROM ${everyplaceWorkspaces} WHERE ${everyplaceWorkspaces.id} = ${workspaceId}) <> ${revision}`
 
 function parseSinceRevision(since?: string | null) {
   if (since === null || since === undefined || !/^\d+$/.test(since)) return null
@@ -399,11 +405,13 @@ function parseSinceRevision(since?: string | null) {
   return Number.isSafeInteger(revision) && String(revision) === since ? revision : null
 }
 
-function workspaceItemsQuery(db: Db, userId: string, workspaceId: string, since?: string | null) {
-  const sinceRevision = parseSinceRevision(since)
+function workspaceItemsQuery(db: Db, userId: string, workspaceId: string, since?: string | null, have?: string | null) {
+  const haveRevision = parseSinceRevision(have)
+  const sinceRevision = haveRevision ?? parseSinceRevision(since)
   if (sinceRevision === null) return itemRows(db, workspaceId)
-  const unchanged = eq(everyplaceWorkspaces.revision, sinceRevision)
-  // Omit item bodies and files in SQL when `since` already matches the stored revision, keeping one D1 batch round-trip.
+  // One D1 batch round-trip either way. `since` omits bodies and files in SQL while it matches the stored revision.
+  // `have` returns no rows while it matches, then bodies and files only for the items written after it.
+  const changed = haveRevision === null ? ne(everyplaceWorkspaces.revision, sinceRevision) : gt(everyplaceItems.revision, haveRevision)
   return db.select({
     id: everyplaceItems.id,
     kind: everyplaceItems.kind,
@@ -414,21 +422,25 @@ function workspaceItemsQuery(db: Db, userId: string, workspaceId: string, since?
     grantId: everyplaceItems.grantId,
     optIn: everyplaceItems.optIn,
     targetDefaults: everyplaceItems.targetDefaults,
-    body: sql<string>`CASE WHEN ${unchanged} THEN '' ELSE ${everyplaceItems.body} END`,
-    files: sql`CASE WHEN ${unchanged} THEN NULL ELSE ${everyplaceItems.files} END`.mapWith(everyplaceItems.files),
+    body: sql<string>`CASE WHEN ${changed} THEN ${everyplaceItems.body} ELSE '' END`,
+    files: sql`CASE WHEN ${changed} THEN ${everyplaceItems.files} END`.mapWith(everyplaceItems.files),
+    changed: sql<boolean>`${changed}`.mapWith(Boolean),
   }).from(everyplaceItems)
     .innerJoin(everyplaceWorkspaces, eq(everyplaceWorkspaces.id, everyplaceItems.workspaceId))
-    .where(and(eq(everyplaceItems.workspaceId, workspaceId), eq(everyplaceWorkspaces.userId, userId)))
+    .where(and(eq(everyplaceItems.workspaceId, workspaceId), eq(everyplaceWorkspaces.userId, userId),
+      haveRevision === null ? undefined : ne(everyplaceWorkspaces.revision, haveRevision)))
     .orderBy(asc(everyplaceItems.kind), asc(everyplaceItems.name))
 }
 
-function buildWorkspaceItems(
-  rows: (ItemRow & Pick<typeof everyplaceItems.$inferSelect, "targetDefaults">)[],
-  revision: number,
-  since?: string | null,
-) {
+type WorkspaceItemRow = ItemRow & Pick<typeof everyplaceItems.$inferSelect, "targetDefaults">
+
+function buildWorkspaceItems(rows: WorkspaceItemRow[], revision: number, since?: string | null) {
   if (since === String(revision)) return null
-  return rows.map(row => ({ ...toItem(row), ...(row.targetDefaults && { targetDefaults: row.targetDefaults }) }))
+  return rows.map(toWorkspaceItem)
+}
+
+function toWorkspaceItem(row: WorkspaceItemRow): Item {
+  return { ...toItem(row), ...(row.targetDefaults && { targetDefaults: row.targetDefaults }) }
 }
 
 export function getWorkspace(db: Db, userId: string, workspaceId: string): Promise<WorkspaceUpdate & { items: Item[] }>
@@ -447,7 +459,14 @@ export async function getWorkspace(db: Db, userId: string, workspaceId: string, 
   return buildWorkspaceUpdate(workspace, rows, buildWorkspaceItems(rows, workspace.revision, since), machines, exclusions)
 }
 
-export async function getWorkspaceWithInventory(db: Db, userId: string, workspaceId: string, since?: string | null) {
+/**
+ * `since` is the revision whose items the caller holds: when it still matches, `items` is null.
+ *
+ * `have` says the caller holds the whole workspace at that revision. A match reads and sends no items and no computer
+ * `exclusions` or `overrides`. After that revision, `items` is null and `delta` carries the items written since, with
+ * the number of items there are now: the caller that ends with another number missed a removal and reads in full.
+ */
+export async function getWorkspaceWithInventory(db: Db, userId: string, workspaceId: string, since?: string | null, have?: string | null) {
   const [owned, rows, machines, exclusions] = await batchQueries(db, [
     () => db.select({
       workspace: { ...workspaceColumns, modelRules: everyplaceWorkspaces.modelRules },
@@ -455,16 +474,22 @@ export async function getWorkspaceWithInventory(db: Db, userId: string, workspac
     }).from(everyplaceWorkspaces)
       .leftJoin(connectionInventory, eq(connectionInventory.workspaceId, everyplaceWorkspaces.id))
       .where(and(eq(everyplaceWorkspaces.id, workspaceId), eq(everyplaceWorkspaces.userId, userId))),
-    () => workspaceItemsQuery(db, userId, workspaceId, since),
+    () => workspaceItemsQuery(db, userId, workspaceId, since, have),
     () => workspaceMachines(db, workspaceId),
-    () => workspaceExclusions(db, workspaceId),
+    () => workspaceExclusions(db, workspaceId, have),
   ] as const)
   const row = owned[0]
   if (!row) throw notFound()
-  return {
-    ...buildWorkspaceUpdate(row.workspace, rows, buildWorkspaceItems(rows, row.workspace.revision, since), machines, exclusions),
-    inventory: row.inventory ?? { version: 0, apps: [] },
-  }
+  const { revision } = row.workspace
+  const haveRevision = parseSinceRevision(have)
+  // No revision this database has handed out: the caller's copy is not from here.
+  if (haveRevision !== null && haveRevision > revision) return getWorkspaceWithInventory(db, userId, workspaceId)
+  const delta = haveRevision !== null && haveRevision < revision
+  const inventory = row.inventory ?? { version: 0, apps: [] }
+  const update = buildWorkspaceUpdate(row.workspace, rows, delta ? null : buildWorkspaceItems(rows, revision, have ?? since), machines, exclusions)
+  if (haveRevision === revision) return { ...update, machines: update.machines.map((machine): MachineUpdate => ({ ...machine, exclusions: undefined, overrides: undefined })), inventory }
+  if (!delta) return { ...update, inventory }
+  return { ...update, delta: { items: rows.filter(item => "changed" in item && item.changed).map(toWorkspaceItem), count: rows.length }, inventory }
 }
 
 export async function getWorkspaceSummary(db: Db, userId: string, workspaceId: string) {
@@ -885,14 +910,14 @@ const deviceMachineColumns = {
 export type DeviceMachine = Pick<typeof everyplaceMachines.$inferSelect, keyof typeof deviceMachineColumns>
 
 /** Reads `Authorization: Bearer lo_...`. A removed computer gets 401 and must pair again. */
-export async function machineFromToken(db: Db, keys: MachineKeys, authorization: string | null | undefined): Promise<DeviceMachine> {
+export async function machineFromToken(db: Db, authorization: string | null | undefined): Promise<DeviceMachine> {
   const [machine] = await db.select(deviceMachineColumns).from(everyplaceMachines)
-    .where(await machineWhere(keys, authorization))
+    .where(await machineWhere(authorization))
   if (!machine) throw new HTTPError({ status: 401, message: "This computer was removed. Pair it again." })
   return machine
 }
 
-export async function teleproxyPrimary(db: Db, keys: MachineKeys, authorization: string | null, users: string) {
+export async function teleproxyPrimary(db: Db, authorization: string | null, users: string) {
   const [row] = await db.select({
     machineId: everyplaceMachines.id,
     skillsOnly: everyplaceMachines.skillsOnly,
@@ -903,7 +928,7 @@ export async function teleproxyPrimary(db: Db, keys: MachineKeys, authorization:
     primaryMachineId: everyplaceWorkspaces.primaryMachineId,
   }).from(everyplaceMachines)
     .innerJoin(everyplaceWorkspaces, eq(everyplaceWorkspaces.id, everyplaceMachines.workspaceId))
-    .where(await machineWhere(keys, authorization))
+    .where(await machineWhere(authorization))
   if (!row) throw new HTTPError({ status: 401, message: "This computer was removed. Pair it again." })
   if (!canUseTeleproxy(row.userId, users))
     throw new HTTPError({ status: 403, message: "Teleproxy is disabled for this profile." })
@@ -912,8 +937,8 @@ export async function teleproxyPrimary(db: Db, keys: MachineKeys, authorization:
   return row
 }
 
-export async function teleproxyServer(db: Db, keys: MachineKeys, authorization: string | null, users: string) {
-  const row = await teleproxyPrimary(db, keys, authorization, users)
+export async function teleproxyServer(db: Db, authorization: string | null, users: string) {
+  const row = await teleproxyPrimary(db, authorization, users)
   return { machineId: row.machineId, ...(!row.skillsOnly && row.claudeFallback && { claudeFallback: row.claudeFallback }) }
 }
 
@@ -927,10 +952,10 @@ export async function setShareSessions(db: Db, userId: string, enabled: boolean,
 }
 
 /** `everyplace link on|off`: the computer token stands for its owner. */
-export async function deviceShareSessions(db: Db, keys: MachineKeys, authorization: string | null | undefined, enabled?: boolean) {
+export async function deviceShareSessions(db: Db, authorization: string | null | undefined, enabled?: boolean) {
   const [row] = await db.select({ machineId: everyplaceMachines.id, userId: everyplaceWorkspaces.userId, enabled: everyplaceWorkspaces.shareSessions }).from(everyplaceMachines)
     .innerJoin(everyplaceWorkspaces, eq(everyplaceWorkspaces.id, everyplaceMachines.workspaceId))
-    .where(await machineWhere(keys, authorization))
+    .where(await machineWhere(authorization))
   if (!row) throw new HTTPError({ status: 401, message: "This computer was removed. Pair it again." })
   return enabled === undefined ? { enabled: row.enabled } : setShareSessions(db, row.userId, enabled, `machine:${row.machineId}`)
 }
@@ -986,8 +1011,8 @@ export async function deviceSync(db: Db, machine: DeviceMachine, report: DeviceR
   throw new HTTPError({ status: 503, message: "The profile changed during sync. Try again." })
 }
 
-export async function deviceSyncFromToken(db: Db, keys: MachineKeys, authorization: string | null | undefined, report: DeviceReport) {
-  const machine = await machineWhere(keys, authorization)
+export async function deviceSyncFromToken(db: Db, authorization: string | null | undefined, report: DeviceReport) {
+  const machine = await machineWhere(authorization)
   const base = db.select({
     ...deviceMachineColumns,
     revision: everyplaceWorkspaces.revision,

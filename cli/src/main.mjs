@@ -6,7 +6,7 @@ import { createInterface } from "node:readline/promises"
 import { setTimeout as sleep } from "node:timers/promises"
 import { fileURLToPath } from "node:url"
 import { parseArgs, promisify } from "node:util"
-import { HOSTED_ORIGIN, pairingOrigin } from "./origin.mjs"
+import { HOSTED_ORIGIN, npxCli, pairingOrigin } from "./origin.mjs"
 
 const HELP = `everyplace: your Everyplace skills, scripts, instructions and connections on this computer
 
@@ -18,6 +18,7 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
   everyplace accounts codex --launcher                  install and print the Codex launcher path
   everyplace accounts login|logout claude <name>        sign a Claude account in or out on this computer
   everyplace pair [--name <computer>] [--server <url>]          connect this computer: open the page it prints and approve it
+  everyplace pair --watch                                      connect this computer and keep it in sync, as sync --watch does
   everyplace pair --skills-only                                pair without profile connections, instructions, scripts or model settings
   everyplace pair --private-from <user@host>                   fetch missing skill files from this trusted SSH account on future syncs
   everyplace pair --tailscale [--peer <id>]                    choose an online computer you trust over SSH
@@ -216,14 +217,26 @@ export class ApiError extends Error {
   }
 }
 
-async function post(server, path, body, token, redirect, signal) {
-  const res = await fetch(new URL(path, server), {
-    method: "POST",
-    redirect, signal,
-    headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
-    body: JSON.stringify(body),
+// With `whole`, a 200 whose body cannot be read fails instead of counting as an empty answer.
+// `answerWithin` limits the wait for the response to start, so a slow download that keeps arriving is never cut off.
+async function post(server, path, body, token, redirect, signal, whole, answerWithin) {
+  const control = answerWithin ? new AbortController() : undefined
+  const timer = control && setTimeout(() => control.abort(new DOMException("The server did not answer", "TimeoutError")), answerWithin)
+  let res
+  try {
+    res = await fetch(new URL(path, server), {
+      method: "POST",
+      redirect, signal: control?.signal ?? signal,
+      headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
+      body: JSON.stringify(body),
+    })
+  } finally {
+    clearTimeout(timer)
+  }
+  const data = await res.json().catch(error => {
+    if (whole && res.ok) throw error
+    return {}
   })
-  const data = await res.json().catch(() => ({}))
   if (!res.ok) throw new ApiError(res.status, data.message || data.statusText || `${res.status} ${res.statusText}`)
   return data
 }
@@ -274,6 +287,9 @@ function watchFileStamp(file) {
   const entry = lstatSync(file, { bigint: true, throwIfNoEntry: false })
   return entry ? `${entry.dev}:${entry.ino}:${entry.size}:${entry.mtimeNs}:${entry.ctimeNs}` : "missing"
 }
+
+// An upload is at most about 260 KB, so this is generous for a slow link and still far under Node's 300 s.
+const SYNC_ANSWER_MS = 90_000
 
 function checkSyncPairing(file, config) {
   if (readConfig(file)?.token !== config.token) throw new ApiError(401, "Pairing changed. Sync stopped.")
@@ -331,7 +347,9 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
     if (enabled !== (existsSync(file) ? readFileSync(file, "utf8") : "")) writeFile(file, enabled)
   }
   const before = changedAgentFiles(since === -1)
-  const res = await post(config.server, "/api/device/sync", { applied, since, ...state, agentFiles: before.agentFiles }, config.token)
+  // Nothing was applied if this fails, so the caller may keep `since`.
+  const res = await post(config.server, "/api/device/sync", { applied, since, ...state, agentFiles: before.agentFiles }, config.token, undefined, undefined, true, SYNC_ANSWER_MS)
+    .catch(error => { throw Object.assign(error, { unapplied: true }) })
   const { saveSessionPolicy } = await import("./link-policy.mjs")
   checkSyncPairing(file, config)
   saveSessionPolicy(where, config, res)
@@ -379,7 +397,7 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
   const doctorDisk = diskPromise ? await diskPromise : undefined
   const after = res.items ? changedAgentFiles(false) : {}
   const nextSetup = res.items || settings !== "off" ? { ...machineSetup(store, home, env), ...hardware, builds: setup.builds, teleproxyService: setup.teleproxyService } : state.setup
-  const confirmed = await post(config.server, "/api/device/sync", { applied: revision, since: res.revision, conflict, doctor, doctorMcp, doctorFiles, doctorDisk, ...state, modelReport, setup: nextSetup, agentFiles: after.agentFiles }, config.token)
+  const confirmed = await post(config.server, "/api/device/sync", { applied: revision, since: res.revision, conflict, doctor, doctorMcp, doctorFiles, doctorDisk, ...state, modelReport, setup: nextSetup, agentFiles: after.agentFiles }, config.token, undefined, undefined, true, SYNC_ANSWER_MS)
   checkSyncPairing(file, config)
   saveSessionPolicy(where, config, confirmed)
   saveCua(confirmed)
@@ -815,7 +833,12 @@ export async function main(argv, { env = process.env, log = console.log, input =
       if (config && !checks.isSkillsOnly() && readFileSync(marker, "utf8") === files.pairingKey(config)) {
         cua = async () => {
           checks.checkPairing(config, true)
-          const computers = await post(config.server, "/api/device/cua", {}, config.token, "error", AbortSignal.timeout(8000))
+          const read = () => post(config.server, "/api/device/cua", {}, config.token, "error", AbortSignal.timeout(8000), true)
+          // Only an answer from the server says anything about the pairing. A busy computer can miss one, so it is asked twice.
+          const computers = await read().catch(error => {
+            if (error instanceof ApiError) throw error
+            return read().catch(again => { throw again instanceof ApiError ? again : Object.assign(again, { unanswered: true }) })
+          })
           checks.checkPairing(config, true)
           return computers
         }
@@ -849,26 +872,36 @@ export async function main(argv, { env = process.env, log = console.log, input =
       const { pairPeer } = await import("./tailscale.mjs")
       return pairPeer({ input, output, log, post, skillsOnly, server: HOSTED_ORIGIN, selected: values.peer, token: values.peer && readConfig(where.config)?.token })
     }
-    if (existsSync(where.config)) {
-      throw new Error("Already paired. Run everyplace unpair before switching profiles.")
-    }
+    const current = readConfig(where.config)
     const server = values.server || env.EVERYPLACE_SERVER || HOSTED_ORIGIN
-    const name = values.name || hostname()
-    if (arg) throw new Error("everyplace pair takes no code. Run it, open the page it prints and approve this computer.")
-    const { devicePair, waitForApproval } = await import("./device-pair.mjs")
-    // `pair --tailscale` on another computer started the request and sends its device code over SSH on stdin, so it
-    // never shows in a process list.
-    const paired = values["device-code-stdin"]
-      ? await waitForApproval({ server, deviceCode: await readStdinLine(input), name, skillsOnly, post })
-      : await devicePair({ server, name, skillsOnly, post, log })
-    if (skillsOnly && !paired.skillsOnly) throw new Error("Server did not confirm skills-only pairing. No files synced. Remove this computer and update the server.")
-    const config = { server, token: paired.token, machineId: paired.machineId, workspaceId: paired.workspaceId, workspaceName: paired.workspaceName, privateFrom }
-    writeConfig(where.config, config)
-    log(`Paired ${name} with ${paired.workspaceName}.`)
-    const revision = await syncOnce({ config, where, since: -1, applied: -1, log, env })
-    if (revision < 0) return 2
-    log("Keep it in sync with: everyplace sync --watch")
-    return 0
+    // Under npx there is no `everyplace` on the PATH, so a bare command would send the reader to "command not found".
+    const cli = env.npm_command === "exec" ? npxCli(current?.server ?? server) : "everyplace"
+    if (current) {
+      // The Manual command run again, such as from the shell history, starts the watcher again and pairs nothing.
+      if (!values.watch || current.server !== server || (values.workspace && current.workspaceId !== values.workspace)) throw new Error(`Already paired. Keep it in sync with: ${cli} sync --watch\nRun ${cli} unpair before switching profiles.`)
+      log(`Already paired with ${current.workspaceName}, so its settings in Computers stay as they are. To switch profiles, run ${cli} unpair first.`)
+    } else {
+      const name = values.name || hostname()
+      if (arg) throw new Error("everyplace pair takes no code. Run it, open the page it prints and approve this computer.")
+      const { devicePair, waitForApproval } = await import("./device-pair.mjs")
+      // `pair --tailscale` on another computer started the request and sends its device code over SSH on stdin, so it
+      // never shows in a process list.
+      const paired = values["device-code-stdin"]
+        ? await waitForApproval({ server, deviceCode: await readStdinLine(input), name, skillsOnly, post })
+        : await devicePair({ server, name, skillsOnly, post, log })
+      if (values.workspace && paired.workspaceId !== values.workspace) throw new Error(`Approved for a different profile (${paired.workspaceName}). No files synced. Remove this computer from Computers in that profile, then run the command again and approve the requested profile.`)
+      if (skillsOnly && !paired.skillsOnly) throw new Error("Server did not confirm skills-only pairing. No files synced. Remove this computer and update the server.")
+      const config = { server, token: paired.token, machineId: paired.machineId, workspaceId: paired.workspaceId, workspaceName: paired.workspaceName, privateFrom }
+      writeConfig(where.config, config)
+      log(`Paired ${name} with ${paired.workspaceName}.`)
+      if (!values.watch) {
+        const revision = await syncOnce({ config, where, since: -1, applied: -1, log, env })
+        if (revision < 0) return 2
+        log(`Keep it in sync with: ${cli} sync --watch`)
+        return 0
+      }
+    }
+    log("Keeping it in sync. Leave this running, or press Ctrl+C to stop.")
   }
 
   if (command === "mcp") {
@@ -1018,15 +1051,16 @@ export async function main(argv, { env = process.env, log = console.log, input =
     return ask(arg, values, where, log)
   }
 
-  if (command === "sync") {
+  // `pair --watch` arrives here paired, and from here on it is `sync --watch`.
+  if (command === "sync" || command === "pair") {
     const usageDays = values["share-usage"] ? Number(values["usage-days"] ?? 30) : 0
     const config = readConfig(where.config)
-    checkDestination(config, values)
+    if (command === "sync") checkDestination(config, values)
     if (!config) {
       log("Not paired. Run: everyplace pair")
       return 1
     }
-    if (skillsOnly) {
+    if (skillsOnly && command === "sync") {
       const result = await post(config.server, "/api/device/skills-only", {}, config.token)
       if (!result.skillsOnly) throw new Error("Server did not confirm skills-only sync.")
     }
@@ -1126,8 +1160,8 @@ export async function main(argv, { env = process.env, log = console.log, input =
           return 1
         }
         if (!values.watch) throw error
-        // Offline: fetch everything again once the server answers.
-        since = -1
+        // A request that failed before any answer changed nothing here. Otherwise an apply may have been cut short: fetch everything again.
+        if (!error.unapplied) since = -1
         failures++
         log(`Could not reach ${config.server}, retrying (${error.message})`)
       }

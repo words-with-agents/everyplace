@@ -98,7 +98,7 @@ The repository includes Claude and Codex marketplace manifests and plugin source
 
 ## Pair a computer
 
-Open **Computers → Add computer**. Use Node.js 22.20 or newer. Choose **Skills only** if needed, then copy both commands. Run the first one on the new computer: it prints a page to open and shows a code. Check that the page shows the same code, choose the profile and approve.
+Open **Computers → Add computer**. Use Node.js 22.20 or newer. Choose **Skills only** if needed, then copy the first command and run it: it prints a page to open and shows a code. Check that the page shows the same code, choose the profile and approve.
 
 **Skills only** limits the server response to assigned skills and their supporting files, starting with the first sync. It excludes MCP connections, instructions, standalone scripts and model settings even with `--project`. Review the skills themselves for sensitive content. Usage sharing and separately authorized OAuth clients have independent permissions.
 
@@ -106,15 +106,15 @@ Open **Computers → Add computer**. Use Node.js 22.20 or newer. Choose **Skills
 - Change the mode in **Computers → Settings → Skills only**. On the next sync Everyplace removes unchanged managed files and links for excluded items. Local edits, backups and manually configured servers remain. Previously applied agent preferences stay in place but no longer receive updates. Turning the setting off resumes the previous assignments and sends profile connection URLs again.
 - The OAuth MCP tool `list_computers` reports `skillsOnly`. With owner access, use the ViteHub CLI or Console MCP operation `everyplace.sync-scope` with `id`, `machineId` and `skillsOnly`. Confirm the computer and the change before writing.
 
-- **Tailscale** is the hosted default. Run `everyplace pair --tailscale` on a computer with trusted SSH access to the other one. Choose the computer to add by number, then open the page it prints and approve that computer. The other computer gets the request over SSH on standard input (`everyplace pair --device-code-stdin`) and claims its own token. Both need Node.js and Tailscale. The initiating computer needs OpenSSH 8.7 or newer.
-- **Manual** pairs the computer you’re on. Run the displayed `everyplace pair --server <url>` command there, open the page it prints and approve it. The computer receives its own token, never a session of your account. Self-hosted profiles use this method.
+- **Tailscale** is on the hosted app, and opens first once a paired computer reports Tailscale peers. Run `everyplace pair --tailscale` on a computer with trusted SSH access to the other one. Choose the computer to add by number, then open the page it prints and approve that computer. The other computer gets the request over SSH on standard input (`everyplace pair --device-code-stdin`) and claims its own token. Both need Node.js and Tailscale. The initiating computer needs OpenSSH 8.7 or newer.
+- **Manual** pairs the computer you’re on. Run the displayed `everyplace pair --server <url> --watch --profile <id>` command there, open the page it prints and approve it. The command then keeps running and keeps the computer in sync. When the computer is already paired with that profile, the command pairs nothing and keeps it in sync again. The computer receives its own token, never a session of your account. Self-hosted profiles use this method.
 - **Take over another manager's skill links** with `everyplace sync --adopt-links-from <folder>`. Repeat it for each folder. A skill link that points into one of them is replaced with Everyplace's, and the old target is saved in `adopted-links.json` in the data folder. Regular folders and links elsewhere are left alone. `everyplace unpair` puts the old links back. Computers with `~/.gemini` also get skills in `~/.gemini/config/skills` for Antigravity, which follows the Codex setting. `everyplace status` counts the skills in each agent folder.
   For skills with required local files, pass `--sidecars-from <folder>` in the same command. Everyplace leaves Antigravity's other skill folders (`~/.gemini/antigravity-cli/skills` and `~/.gemini/skills`) untouched; same-name skills there can still take precedence.
 
 Approve the computer within ten minutes. Choose one watcher for the newly paired computer:
 
-- **Foreground:** Run the second command (`everyplace sync --watch`).
-- **Background (Linux or macOS):** Instead of running the second command, run `everyplace service install --name <name>`. Stop an existing foreground watcher with Ctrl+C before installing, and repeat any `--adopt-links-from <folder>` options when installing. If you also need to import required local files, first run a one-time `sync` with `--sidecars-from` and `--adopt-links-from` without `--watch`.
+- **Foreground:** Leave the **Manual** command running, and run it again to start watching again later. After pairing over Tailscale, run `everyplace sync --watch` on that computer.
+- **Background (Linux or macOS):** Instead of a foreground watcher, run `everyplace service install --name <name>`. Stop an existing foreground watcher with Ctrl+C before installing, and repeat any `--adopt-links-from <folder>` options when installing. If you also need to import required local files, first run a one-time `sync` with `--sidecars-from` and `--adopt-links-from` without `--watch`.
 
 On Linux, the installer writes `~/.config/systemd/user/everyplace-<name>.service` (under `$XDG_CONFIG_HOME` if set) and runs `systemctl --user enable --now`. On macOS, it writes `~/Library/LaunchAgents/dev.everyplace.<name>.plist` and enables the label before bootstrapping it. Both launch `sync --watch --interval 90` directly with the Node.js and CLI paths used at install time, so use a stable installation rather than `npx`.
 
@@ -122,9 +122,9 @@ Use `--data <dir>` to select the pairing's data folder (`EVERYPLACE_HOME`), `--h
 
 When switching watchers, keep the same home and pairing data folder, and repeat any `--adopt-links-from <folder>` options. If the service used `--home <dir>`, set `HOME` to that same directory for the foreground command so sync keeps managing links in that home. Set `EVERYPLACE_HOME` to the same data directory the service used.
 
-If you use `npx`, replace `everyplace` in the examples with the full command prefix shown in your profile. Run `everyplace --help` to see which commands your version supports.
+If you use `npx`, replace `everyplace` in the examples with the full command prefix shown in your profile. It includes `--allow-remote=root` because npm 12 refuses to run a package from a URL without it. Some npm 11 versions do not know the option and print a warning you can ignore. Run `everyplace --help` to see which commands your version supports.
 
-For the hosted service, you can also use the [npm package](../cli/README.md): run `npx --yes everyplace pair` and, for a foreground watcher, `npx --yes everyplace sync --watch`. The offline archive at `/everyplace.tgz` installs as `everyplace`.
+The offline archive at `/everyplace.tgz` installs as `everyplace` and matches the server that serves it. The `everyplace` package on npm can be older than the server and unable to pair with it.
 
 To list peers in the app, select a paired computer and choose **Settings → Link Tailscale**. Peer sharing uses a foreground watcher; the background service does not share peers. Before running `everyplace sync --tailscale --watch` on that computer, stop any existing foreground watcher with Ctrl+C or uninstall the background service with `everyplace service uninstall --name <name>` (include `--label` on macOS if you set a custom label). Carry over the old watcher's `HOME`, `EVERYPLACE_HOME` and any `--adopt-links-from <folder>` options as described above. The profile sees up to 100 peer names, opaque identifiers and online status. IP addresses stay on the computer. On the hosted app, select an online peer, run the suggested command on the computer that shared the list and confirm the peer before entering the code. **Disconnect** clears the list and leaves Tailscale connected.
 
@@ -289,7 +289,7 @@ Open **Computers → Needs input**, select the question and choose one answer. T
 
 ## Follow agent preferences
 
-In **Scripts**, save a plain JSON file named `agent-settings.json`. Give each computer a settings profile with the settings it should follow for Codex, Claude or both. Omit any agent the computer should not manage. Start with values that already match the computer. Leave credentials, hooks, permissions and trust settings out.
+In **Scripts**, save a plain JSON file named `agent-settings.json`. Give each computer a settings profile with the settings it should follow for Codex, Claude or both. Omit any agent the computer should not manage. Start with values that already match the computer. Leave credentials, permissions and trust settings out.
 
 ```json
 {
@@ -307,6 +307,22 @@ To keep at least a year of history, add `"_historyDays": 365` beside `"laptop"` 
 Updated clients extend Claude Code retention for enrolled profiles and launcher accounts, preserving longer settings. They turn off automatic cleanup in existing Gemini CLI settings because a session count can remove recent chats. If an enrolled Codex configuration disables history or caps its size, sync reports a conflict and leaves the files alone. This setting cannot restore deleted sessions or control Antigravity.
 
 After sync, call `run_doctor` and check `get_doctor` for the same run. Each computer that verified the minimum reports `doctor.result.files.historyDays`. A missing value leaves retention unverified, including on older clients.
+
+To give every enrolled computer the same [Claude Code](https://code.claude.com/docs/en/hooks) or [Codex](https://learn.chatgpt.com/docs/hooks) hooks, add `_shared` beside `"laptop"`. For Claude it can also set `attribution`, the text Claude Code adds to commits and pull requests.
+
+```json
+"_shared": {
+  "claude": {
+    "attribution": { "commit": "", "pr": "" },
+    "hooks": { "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "echo 'Answer in English.'" }] }] }
+  },
+  "codex": {
+    "hooks": { "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "echo 'Answer in English.'" }] }] }
+  }
+}
+```
+
+Hooks run commands on your computer, so a computer only applies the version you enabled there. After any change to `_shared`, read it and run `everyplace settings enable laptop` again on each computer. Until then sync reports a conflict and leaves the agent settings alone. Hooks you added by hand stay. Codex also skips a new or changed hook until you trust it with `/hooks` in the Codex CLI. To remove shared hooks, take them out of `_shared` and enable again. `everyplace settings disable` leaves them in place. Older clients ignore `_shared`.
 
 Use `everyplace settings check` to compare, `everyplace settings apply` to retry and `everyplace settings disable` to stop following the settings profile. A local edit stops the update. Adding or removing an agent or setting key requires enrolling again with matching local preferences. Each Claude account folder that `everyplace accounts` launches from gets the same Claude preferences in its own `settings.json`. There, a value you changed by hand is kept. Everyplace saves a private copy of each file it changes under `private/settings-backups` in its data directory.
 
@@ -527,7 +543,7 @@ node cli/bin/everyplace.mjs usage
 
 In the examples below, substitute `node cli/bin/everyplace.mjs` for `everyplace` when running from the checkout. `everyplace usage` works offline without pairing. It reads Claude Code project logs and active and archived Codex rollouts across **all projects** in the current OS account. It imports the available history on first use and keeps it indefinitely. The database grows with use. An upgrade from the 30-day collector rescans available logs once. Deleted source files cannot restore previously discarded events. Sync reads these logs when you share usage or serve sessions over link.
 
-With the npm package, use `npx --yes everyplace usage` to review locally or `npx --yes everyplace sync --watch --share-usage` to keep sharing from a paired computer.
+Without an installation, use `npx --yes --allow-remote=root --package=https://everyplace.dev/everyplace.tgz everyplace usage` to review locally. Add `--share-usage` to the watcher command from your profile to keep sharing from a paired computer.
 
 Use `everyplace usage --from 2025-01-01 --to 2025-12-31` for a text summary, or add `--json` (or pipe it) for the full result, whose `output` holds the daily totals and the 50 latest events in that inclusive UTC range. Omit dates for all history. Add `--page 1` for up to 50 totals and 50 events per page, then follow `nextPage`. Each page reads live history, so new activity can move rows between pages. Events include timestamps and hashed session IDs.
 

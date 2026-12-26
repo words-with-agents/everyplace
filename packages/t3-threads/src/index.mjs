@@ -3,6 +3,8 @@ import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 
+import { latestRunsQuery, NATIVE_IDS, T3_THREADS } from "./queries.mjs"
+
 export { parseThread, threadLink } from "./links.mjs"
 
 export function t3Environment(dir) {
@@ -30,20 +32,6 @@ export function readT3(dir, sql, ...params) {
   }
 }
 
-const LATEST = `
-  SELECT t.thread_id AS thread, t.title, t.archived_at AS archivedAt,
-    json_extract(t.payload_json, '$.lineage.parentThreadId') AS parent,
-    json_extract(t.payload_json, '$.snoozedUntil') AS snoozedUntil,
-    json_extract(t.payload_json, '$.limitRecovery') AS limitRecovery,
-    r.run_id AS run, r.ordinal, r.status, r.completed_at AS completedAt,
-    json_extract(r.payload_json, '$.startedAt') AS startedAt,
-    COALESCE(r.provider_instance_id, json_extract(r.payload_json, '$.modelSelection.instanceId')) AS provider,
-    json_extract(r.payload_json, '$.modelSelection.model') AS model
-  FROM orchestration_v2_projection_threads t
-  JOIN orchestration_v2_projection_runs r ON r.run_id =
-    (SELECT run_id FROM orchestration_v2_projection_runs WHERE thread_id = t.thread_id ORDER BY ordinal DESC LIMIT 1)
-  WHERE t.deleted_at IS NULL AND (t.updated_at >= ?`
-
 /**
  * The latest run of every thread touched since `since` (ISO time) and of each thread in `tracked`.
  * Opened read-only: this never writes to T3.
@@ -51,8 +39,7 @@ const LATEST = `
 export function readLatestRuns(dir, since, tracked = []) {
   const db = new DatabaseSync(t3Database(dir), { readOnly: true, timeout: 5000 })
   try {
-    const marks = tracked.map(() => "?").join(",")
-    const rows = db.prepare(LATEST + (tracked.length ? ` OR t.thread_id IN (${marks})` : "") + ")").all(since, ...tracked)
+    const rows = db.prepare(latestRunsQuery(db, tracked)).all(since, ...tracked)
     const failure = db.prepare(`SELECT json_extract(payload_json, '$.failure') AS failure FROM orchestration_v2_projection_turn_items
       WHERE thread_id = ? AND run_id = ? AND type = 'error' AND status = 'failed' ORDER BY updated_at DESC LIMIT 1`)
     const stop = db.prepare("SELECT 1 FROM orchestration_v2_projection_turn_items WHERE thread_id = ? AND run_id = ? AND type = 'run_interrupt_request' LIMIT 1")
@@ -152,13 +139,10 @@ export function t3ProjectNames(dir) {
   return titles.filter(title => counts.get(title) === 1)
 }
 
-const T3_THREADS = `
-  SELECT json_extract(p.payload_json, '$.nativeThreadRef.nativeId') AS native, p.thread_id AS threadId, t.title,
-    p.provider_thread_id = (SELECT r.provider_thread_id FROM orchestration_v2_projection_runs r WHERE r.thread_id = t.thread_id ORDER BY r.ordinal DESC LIMIT 1) AS current
-  FROM orchestration_v2_projection_provider_threads p
-  JOIN orchestration_v2_projection_threads t ON t.thread_id = p.thread_id
-  WHERE t.deleted_at IS NULL AND json_extract(p.payload_json, '$.nativeThreadRef.nativeId') IN (SELECT value FROM json_each(?))
-  ORDER BY p.updated_at DESC`
+/** Every native session id a T3 provider thread runs. */
+export function t3NativeIds(dir) {
+  return readT3(dir, NATIVE_IDS).map(row => row.id)
+}
 
 /**
  * T3 Code threads by the native session id their provider runs. A thread that moved provider has several

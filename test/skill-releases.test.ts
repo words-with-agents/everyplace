@@ -228,7 +228,7 @@ test("an accepted folder requires explicit destinations on existing and future c
   const { machineFromToken, deviceSync } = await import("../server/utils/everyplace.ts")
   async function pair(name: string) {
     const { token } = await pairComputer(db, "luis", guest.id, name)
-    return machineFromToken(db, testKeys(db), "Bearer " + token)
+    return machineFromToken(db, "Bearer " + token)
   }
   const first = await pair("Home")
   const { itemId } = await owner.library.run({ action: "publish", ...folder("one") })

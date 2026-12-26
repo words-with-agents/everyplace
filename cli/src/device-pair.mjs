@@ -1,15 +1,16 @@
 import { setTimeout as sleep } from "node:timers/promises"
 
-// The client id Better Auth accepts for `everyplace pair`. shared/device-pairing.ts holds the server's copy.
+// The client id and scope Better Auth stores for `everyplace pair`. shared/device-pairing.ts holds the server's copy.
 const CLIENT_ID = "everyplace-cli"
+const SKILLS_ONLY_SCOPE = "skills-only"
 // shared/device-pairing.ts: how long a request lasts and how often to ask, for a computer that only got the device code.
 const DEVICE_CODE_TTL_S = 600
 const DEVICE_POLL_INTERVAL_S = 3
 
 /** Asks Everyplace for a device code and shows where a person approves `computer`. */
-export async function startDevicePair({ server, post, log, computer = "this computer" }) {
+export async function startDevicePair({ server, skillsOnly, post, log, computer = "this computer" }) {
   const { device_code: deviceCode, user_code: userCode, verification_uri_complete: url, expires_in: expiresIn, interval } =
-    await post(server, "/api/auth/device/code", { client_id: CLIENT_ID })
+    await post(server, "/api/auth/device/code", { client_id: CLIENT_ID, ...(skillsOnly && { scope: SKILLS_ONLY_SCOPE }) })
   const link = new URL(url)
   if (link.origin !== new URL(server).origin) throw new Error("Everyplace sent an approval page on another site. Pairing stopped.")
   log(`Open ${link.href} and approve ${computer}.`)

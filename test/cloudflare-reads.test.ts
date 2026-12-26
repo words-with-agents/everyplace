@@ -41,7 +41,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
     output.on("data", chunk => text += chunk)
     const flags = ["--codex-home", home, ...allowed.flatMap(name => ["--allow", `cloudflare.${name}`])]
     assert.equal(await main(["gateway", ...flags], { env: { PATH: home }, input, output }), 0)
-    return text.trim().split("\n").map(line => JSON.parse(line))
+    return text.trim().split("\n").map(line => JSON.parse(line)).sort((a, b) => a.id - b.id)
   }
   const calls = () => readFileSync(join(home, "calls"), "utf8").trim().split("\n").map(line => JSON.parse(line))
   return { run, calls }

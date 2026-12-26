@@ -197,7 +197,7 @@ test("one private computer syncs selected releases from two organizations indepe
   await guest.run({ action: "create", slug: "studio" })
   await guest.run({ action: "skills", slug: "studio", input: { action: "publish", ...folder("notes") } })
   const { token } = await pairComputer(db, guest.id, guest.workspace, "Laptop")
-  const computer = await machineFromToken(db, testKeys(db), "Bearer " + token)
+  const computer = await machineFromToken(db, "Bearer " + token)
   const sync = async () => (await deviceSync(db, computer, {
     since: -1, applied: -1, skillTargets: true, skillFiles: true,
   })).items?.map(item => item.name).sort()

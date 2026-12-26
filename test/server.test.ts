@@ -18,7 +18,7 @@ import {
   updateWorkspace,
 } from "../server/utils/everyplace.ts"
 import { ItemBody, SyncBody, WorkspaceSettings } from "../server/utils/everyplace-schemas.ts"
-import { privateWorkspaces, testDb, testKeys, pairComputer } from "./helpers.ts"
+import { privateWorkspaces, testDb, pairComputer } from "./helpers.ts"
 
 const skill = { kind: "skill" as const, name: "pdf-tools", body: "---\nname: pdf-tools\n---\nUse it." }
 const rejects = (promise: Promise<unknown>, status: number) => assert.rejects(promise, (error: any) => error.status === status)
@@ -101,18 +101,18 @@ test("a paired computer syncs, and removal revokes its token", async () => {
   const paired = await pairComputer(db, "u1", ws!.id, "laptop")
   assert.equal(paired.workspaceName, "Personal")
 
-  const machine = await machineFromToken(db, testKeys(db), `Bearer ${paired.token}`)
+  const machine = await machineFromToken(db, `Bearer ${paired.token}`)
   const full = await deviceSync(db, machine, { applied: -1, since: -1, diskFree: 10, memoryFree: 20, load: { cpu: 35, cpuPeak: 80, memoryFreeLow: 15 }, jobs: ["drop"] })
   assert.equal(full.items!.length, 1)
   assert.deepEqual((await getWorkspace(db, "u1", ws!.id)).machines[0]!.load, { cpu: 35, cpuPeak: 80, memoryFreeLow: 15 })
-  assert.deepEqual(await deviceSync(db, await machineFromToken(db, testKeys(db), `Bearer ${paired.token}`), { applied: full.revision, since: full.revision }), { revision: full.revision, items: null })
+  assert.deepEqual(await deviceSync(db, await machineFromToken(db, `Bearer ${paired.token}`), { applied: full.revision, since: full.revision }), { revision: full.revision, items: null })
   const view = await getWorkspace(db, "u1", ws!.id)
   assert.equal(view.machines[0]!.revision, full.revision)
   assert.equal(view.machines[0]!.name, "laptop")
 
   await removeMachine(db, "u1", ws!.id, paired.machineId)
-  await rejects(machineFromToken(db, testKeys(db), `Bearer ${paired.token}`), 401)
-  await rejects(machineFromToken(db, testKeys(db), "Bearer nope"), 401)
+  await rejects(machineFromToken(db, `Bearer ${paired.token}`), 401)
+  await rejects(machineFromToken(db, "Bearer nope"), 401)
 })
 
 test("item validation", () => {
@@ -135,7 +135,7 @@ test("Teleproxy only authorizes the current primary of an enabled account", asyn
   const pair = async () => pairComputer(db, "owner", id, "Server")
   const first = await pair()
   const second = await pair()
-  const check = (token: string, users = "other, owner") => teleproxyServer(db, testKeys(db), "Bearer " + token, users)
+  const check = (token: string, users = "other, owner") => teleproxyServer(db, "Bearer " + token, users)
   await rejects(check(first.token), 403)
   await setPrimary(db, "owner", id, first.machineId, null)
   for (const list of ["", "other", "owner2", "*"]) await rejects(check(first.token, list), 403)
@@ -180,7 +180,7 @@ test("Doctor requests stay in the owner's workspace and accept each device's cur
   const id = work!.id
   const pair = async (ws: string, name: string) => {
     const { token } = await pairComputer(db, "u1", ws, name)
-    return () => machineFromToken(db, testKeys(db), "Bearer " + token)
+    return () => machineFromToken(db, "Bearer " + token)
   }
   const first = await pair(id, "A")
   const second = await pair(id, "B")

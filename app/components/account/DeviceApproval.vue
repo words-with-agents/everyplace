@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { ConsentWorkspace } from "~/utils/consent-access"
+import { SKILLS_ONLY_SCOPE } from "../../../shared/device-pairing"
 
 defineProps<{ email: string }>()
 const auth = useAuthClient()
@@ -12,6 +13,8 @@ const failed = ref(false)
 const finished = ref<"approved" | "denied">()
 const workspaceId = ref("")
 const skillsOnly = ref(false)
+// The computer keeps to skills once it asked for that, whatever is approved here, so the box only shows it.
+const asked = ref(false)
 const { data: listed } = await useFetch<{ workspaces: ConsentWorkspace[] }>("/api/workspaces/access")
 const workspaces = computed(() => listed.value?.workspaces ?? [])
 watchEffect(() => { if (!workspaceId.value) workspaceId.value = workspaces.value[0]?.id ?? "" })
@@ -20,6 +23,7 @@ watchEffect(() => { if (!workspaceId.value) workspaceId.value = workspaces.value
 onMounted(async () => {
   if (!userCode) return
   const { data } = await auth.device({ query: { user_code: userCode } })
+  if (data?.scope === SKILLS_ONLY_SCOPE) skillsOnly.value = asked.value = true
   request.value = data ? "ready" : "invalid"
 })
 
@@ -52,7 +56,7 @@ async function deny() {
   <main class="mx-auto flex min-h-dvh max-w-xl flex-col justify-center gap-4 px-5 py-8 text-sm leading-relaxed">
     <h1 class="text-2xl font-semibold">Add a computer</h1>
     <p v-if="request === 'invalid'" role="alert">This link is invalid or has expired. Run <code>everyplace pair</code> on the computer again.</p>
-    <p v-else-if="finished === 'approved'" role="status">Approved. The computer joins in a few seconds. Run <code>everyplace sync --watch</code> there to keep it up to date.</p>
+    <p v-else-if="finished === 'approved'" role="status">Approved. The computer joins in a few seconds. You can close this page.</p>
     <p v-else-if="finished === 'denied'" role="status">Denied. The computer was not added.</p>
     <template v-else>
       <p class="break-words">You’re signed in as <strong>{{ email }}</strong>. Approve only a computer you are using right now.</p>
@@ -68,10 +72,10 @@ async function deny() {
       </label>
       <p v-else class="text-muted">Set up a profile in Everyplace first, then run <code>everyplace pair</code> again.</p>
       <label class="flex items-start gap-2">
-        <UiCheckbox v-model="skillsOnly" class="mt-0.5" :disabled="pending" />
+        <UiCheckbox v-model="skillsOnly" class="mt-0.5" :disabled="pending || asked" />
         <span>
           <strong class="font-medium">Skills only</strong>
-          <span class="block text-xs text-muted">Keep MCP connections, instructions, scripts and model settings off this computer.</span>
+          <span class="block text-xs text-muted">Keep MCP connections, instructions, scripts and model settings off this computer.<template v-if="asked"> The computer asked for this. You can change it later in its settings.</template></span>
         </span>
       </label>
       <p v-if="failed" role="alert">That didn’t work. Check the code on the computer and try again.</p>

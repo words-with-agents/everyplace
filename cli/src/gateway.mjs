@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from "node:fs"
 import { isAbsolute, join, resolve } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { isRecord } from "./files.mjs"
-import { configuredMcpServers, CONNECTION_WAIT_MS, createCodexMcpSession, fileStamp, isExecutorUrl, REQUEST_TIMEOUT_MS } from "./connections.mjs"
+import { configStamp, configuredMcpServers, CONNECTION_WAIT_MS, createCodexMcpSession, fileStamp, isExecutorUrl, REQUEST_TIMEOUT_MS } from "./connections.mjs"
 import { codexHome, codexServers } from "./connection-commands.mjs"
 import { liveFault, setupStep } from "./connection-state.mjs"
 import { recordRequest, requestsFile } from "./access-requests.mjs"
@@ -13,7 +13,7 @@ import { preparedSearch } from "./gateway-search.mjs"
 import { MAX_READS, MAX_SOURCE, runScript } from "./gateway-code.mjs"
 import { serveTools } from "./mcp-stdio.mjs"
 import { containsSecret } from "./redaction.mjs"
-import { rejection, rejectionMessage, safeReason } from "./rejection.mjs"
+import { quotaRefusal, rejection, rejectionMessage, safeReason } from "./rejection.mjs"
 import { computerUseInstructions } from "./computer-use.mjs"
 import { rankEntries, skillsTool } from "./gateway-data.mjs"
 
@@ -39,7 +39,7 @@ const script = tool("execute", "Read with a script", "Run a short JavaScript scr
     },
   }, required: ["code"], additionalProperties: false,
 })
-const SHORTENED = "Every match is listed, but only the first ones are complete. Search for an exact path to get its full description and schemas."
+const SHORTENED = "Word searches list every match, with complete details for the first few. An exact granted path looks up just that tool and its schemas. Schemas may be cached."
 export const gatewayTools = writable => [
   tool("search", "Find tools", writable
     ? `Find tools by words in the path and description. ${SHORTENED} Use write only for paths marked with method write.`
@@ -53,7 +53,12 @@ const invalid = { error: { code: -32602, message: "Invalid gateway arguments." }
 const failure = message => ({ result: { isError: true, content: [{ type: "text", text: message }] } })
 const endpointMismatch = failure("Could not verify the expected endpoint for the selected tool. No calls were made.")
 const unconfirmed = failure("Could not confirm the change. Verify the result before retrying.")
-const unanswered = failure(`Could not confirm the change, because the tool did not answer within ${REQUEST_TIMEOUT_MS / 1000} s. Verify the result before retrying.`)
+// One request has a single deadline for starting Codex, listing the connections and every call. A call that had less than
+// half of it to itself was cut off by the request, not by a slow tool.
+const cutShort = ms => ms < REQUEST_TIMEOUT_MS / 2
+const unanswered = ms => failure(cutShort(ms)
+  ? `Could not confirm the change, because listing the connections used most of the request's ${REQUEST_TIMEOUT_MS / 1000} s and the tool did not answer in what was left. Verify the result before retrying.`
+  : `Could not confirm the change, because the tool did not answer within ${REQUEST_TIMEOUT_MS / 1000} s. Verify the result before retrying.`)
 const sensitive = failure("Stopped before returning potentially sensitive data.")
 const DROP_BODY_WITHHELD = "Withheld: this drop's content looks like it holds a secret. The rest of the read is complete."
 const watchAlone = failure("Read the Drop watch prompt in a script of its own. No reads were made.")
@@ -165,6 +170,26 @@ function valueContainsSecret(text) {
     else if (Array.isArray(value)) pending.push(...value)
   }
   return false
+}
+
+// Where a write's input looks like a secret: the smallest field that still does and, in a text, its lines.
+// The text itself is never repeated, and a field name that could be one is left out.
+function secretPlace(input) {
+  let value = input
+  let place = "input"
+  while (typeof value === "object" && value !== null) {
+    const fields = Array.isArray(value) ? value.map((item, index) => [`[${index}]`, item, item]) : Object.keys(value).map(key => [`.${key}`, value[key], { [key]: value[key] }])
+    const found = fields.find(([, , part]) => containsSecret(JSON.stringify(part)))
+    if (!found || !/^(?:\.[\w-]{1,40}|\[\d+\])$/.test(found[0]) || containsSecret(place + found[0])) break
+    place += found[0]
+    value = found[1]
+  }
+  if (typeof value !== "string" || !value.includes("\n")) return place
+  // Each line is screened as it is sent, with its quotes escaped.
+  const lines = value.split("\n").flatMap((line, index) => containsSecret(JSON.stringify(line)) ? [index + 1] : [])
+  if (!lines.length) return place
+  const shown = lines.slice(0, 5).join(", ")
+  return `${place}, line${lines.length === 1 ? "" : "s"} ${shown}${lines.length > 5 ? ` and ${lines.length - 5} more` : ""}`
 }
 
 function resultContainsSecret({ content, structuredContent }) {
@@ -308,7 +333,8 @@ function catalog(servers, paths, writes) {
       if (server.httpUrl !== grant.endpoint || server.pluginId != null || !["oAuth", "bearerToken"].includes(server.authStatus)
           || tool.annotations?.readOnlyHint !== false || (tool.annotations.destructiveHint !== false && !grant.destructive)) continue
     } else if (tool.annotations?.readOnlyHint !== true || tool.annotations.destructiveHint) continue
-    const { description = "", inputSchema, outputSchema } = tool
+    const { inputSchema, outputSchema } = tool
+    const description = typeof tool.description === "string" ? tool.description : ""
     if (containsSecret(JSON.stringify({ description, inputSchema }))) continue
     const watch = name === "get_watch_prompt" && server.serverInfo?.name === "drop"
     if (watch && (!server.httpOrigin?.startsWith("https://") || !["oAuth", "bearerToken"].includes(server.authStatus))) continue
@@ -383,10 +409,17 @@ function netlifyLists(scope) {
 const planned = target => ({ server: target?.server.name ?? "unknown", tool: target?.name ?? "unknown", status: "skipped" })
 
 // Name the cause class from Codex's own error codes. Codex and upstream text can hold account details, so it is never echoed.
-export function codexFailure(error, subject, stopped = false) {
+// `read` is how long the failed read of a script ran and how many reads finished before it.
+export function codexFailure(error, subject, stopped = false, read) {
   const after = stopped ? " Nothing after it ran." : ""
   switch (error?.code) {
     case "CODEX_TIMEOUT":
+      // A long script is not a slow server, so the advice is fewer reads and not a connection check.
+      if (read && cutShort(read.ms)) {
+        const done = read.before ? ` The ${read.before} read${read.before === 1 ? "" : "s"} before it finished.` : ""
+        return `${subject} ran out of time, because one request has ${REQUEST_TIMEOUT_MS / 1000} s for listing the connections and all of its reads, and most of it was used before this read.${done} `
+          + `Nothing after it ran. ${read.before ? "Retry with fewer reads in one script." : "Retry once."}`
+      }
       return `${subject} timed out after ${REQUEST_TIMEOUT_MS / 1000} s.${after} Retry once. If it repeats, check that server's connection in the selected Codex home.`
     case "CODEX_TRANSPORT":
       return `${subject} lost the Codex app-server.${after} Retry once. If it repeats, check that codex starts in the selected Codex home.`
@@ -408,8 +441,12 @@ export function codexFailure(error, subject, stopped = false) {
 }
 
 // A 4xx the tool answers is about the input, so its reason is shown once it is screened. Any other error text stays withheld.
-function toolFailure(subject, stopped, refused) {
+function toolFailure(subject, stopped, refused, limited) {
   const after = stopped ? " Nothing after it ran." : ""
+  if (limited) {
+    const said = limited.reason.replace(/[.\s]+$/, "")
+    return `${subject} was refused because the tool's quota is used up (429)${said ? `: ${said}` : ""}.${after} Wait before retrying. Signing in again does not help.`
+  }
   const reason = refused?.reason.replace(/[.\s]+$/, "")
   if (reason) return `${subject} was rejected by the tool (${refused.status}): ${reason}.${after} Fix the input with the tool's schema from search, then retry.`
   return `${subject} returned an error.${after} The tool's own message is withheld. Check its input, then retry. If it repeats, check that server's sign-in in the selected Codex home.`
@@ -445,7 +482,10 @@ async function dispatch(invoke, target, input, step) {
 // One read as the script may see it: `{ result }`, or `{ reply }` when the script has to stop.
 async function readOne(invoke, target, input, step, subject) {
   const { content, structuredContent, isError } = await dispatch(invoke, target, input, step)
-  if (isError) return { reply: failure(toolFailure(subject, true, rejection({ content, structuredContent, isError }))) }
+  if (isError) {
+    const error = { content, structuredContent, isError }
+    return { reply: failure(toolFailure(subject, true, rejection(error), quotaRefusal(error))) }
+  }
   if (target.watch) return { reply: watchResult(target.server.httpOrigin, content) }
   const read = toolResult(target, input, content, structuredContent)
   if (!read || (!read.screened && resultContainsSecret(read.result))) return { reply: sensitive }
@@ -645,14 +685,29 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
       }, name)
     }),
   } : undefined
-  const index = (entries, live = []) => ({ entries, live, expires: Date.now() + 30_000 })
+  const index = (entries, stamp, { live = [], faults = new Map(), exact, publicSearch } = {}) => ({
+    entries, stamp, live, faults, publicSearch,
+    // Exact lookups and transient failures can supply an exact hit, never a word search.
+    partial: Boolean(exact || [...faults.values()].some(fault => fault !== FAULTS.disabled && fault !== FAULTS["sign-in"])),
+    // A keyring sign-in has no file stamp.
+    expires: Date.now() + (faults.size ? 5_000 : 30_000),
+  })
   let searchIndex
   let firstRequest = true
   let listing
   // The store's saved connections belong to the Codex home this data folder syncs, not to other profiles' homes.
   const ownHome = store !== undefined && resolve(codexHome(env)) === resolve(home)
+  // Codex cannot start from a config.toml it cannot parse, so the known list stays until the file reads again.
+  function readableConfig() {
+    try {
+      codexServers(home)
+      return true
+    } catch {
+      return false
+    }
+  }
   // Saved connections that still need a step on this computer. `codex mcp list` covers keys with no live status.
-  async function setupEntries(live) {
+  async function setupEntries(live, stamp) {
     const saved = ownHome ? savedConnections(store) : []
     if (!saved.length) return []
     let servers
@@ -662,9 +717,13 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
       // Codex reports a broken config.toml itself. Setup hints must not end the gateway.
       return []
     }
-    if (!(listing?.expires > Date.now()))
-      listing = { rows: configuredMcpServers(profile, home).catch(() => []), expires: Date.now() + 30_000 }
-    const sources = { servers, listed: await listing.rows, live, granted: [...allowed, ...promptGrants] }
+    let listed = []
+    if (Object.keys(servers).some(key => servers[key]?.enabled !== false && !live.some(row => row.name === key))) {
+      if (!(listing?.expires > Date.now()) || listing.stamp !== stamp)
+        listing = { rows: configuredMcpServers(profile, home).catch(() => []), stamp, expires: Date.now() + 30_000 }
+      listed = await listing.rows
+    }
+    const sources = { servers, listed, live, granted: [...allowed, ...promptGrants] }
     const steps = new Map()
     for (const row of saved) {
       const step = setupStep(row, sources)
@@ -672,7 +731,7 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
     }
     return [...steps.values()]
   }
-  function search(entries, query, steps, faults = new Map(), setup = []) {
+  function search(entries, query, steps, faults = new Map(), setup = [], cached = false) {
     const ranked = rankEntries(entries, query ?? "")
     const schemas = query?.trim() ? SCHEMAS : ranked.length <= SCHEMAS ? ranked.length : 0
     const matches = shorten(ranked, schemas).map(({ path: label, ...entry }) => ({
@@ -682,14 +741,19 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
     steps.push({ server: "everyplace", tool: "search", status: matches.length ? "success" : "empty" })
     // Setup entries follow the tools, and a connector one of them names leaves the note below.
     const missing = rankEntries(setup.map(entry => ({ label: entry.path, keywords: entry.description, entry })), query ?? "").map(({ entry }) => entry)
+    if (missing.length) faults = new Map(faults)
     for (const { path } of missing) faults.delete(path)
     const reply = json([...matches, ...missing])
     const note = text => reply.result.content.push({ type: "text", text })
     // With nothing loaded, the connector note below is the whole answer, and a setup entry already names the next step.
-    if (!matches.length && !missing.length && (entries.length || !faults.size)) note(emptySearch(entries, writes))
-    if (!faults.size) return reply
-    const names = Array.from(faults, ([alias, { why }]) => `${alias} (${why})`).join(", ")
-    note(`Not loaded, so their tools are missing from this list although they may exist: ${names}. Retry once. If it repeats, sign in to or check that server in the selected Codex home.`)
+    if (!matches.length && !missing.length && (entries.length || !faults.size)) {
+      note(allowedSet.has(query?.trim()) ? "Tool unavailable. Search by server name to check the connection." : emptySearch(entries, writes))
+    }
+    if (faults.size) {
+      const names = Array.from(faults, ([alias, { why }]) => `${alias} (${why})`).join(", ")
+      note(`Not loaded, so their tools are missing from this list although they may exist: ${names}. Retry once. If it repeats, sign in to or check that server in the selected Codex home.`)
+    }
+    if (cached && matches.length) note("Cached tool list. Schemas may have changed since discovery.")
     return reply
   }
   const refuse = observe((steps, name) => {
@@ -752,21 +816,34 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
       if (name === "list_computers") {
         try {
           return json(await cua())
-        } catch {
-          return failure("Could not read computer preferences. Check the pairing and connection before choosing a computer.")
+        } catch (error) {
+          return failure(error?.unanswered
+            ? "Could not read computer preferences, because Everyplace did not answer twice. This says nothing about the pairing. Retry once."
+            : "Could not read computer preferences. Check the pairing and connection before choosing a computer.")
         }
       }
       const writing = name === "write"
-      let calls
+      let calls, exact, stamp
       if (name === "search") {
         if (args.query !== undefined && typeof args.query !== "string") return invalid
-        if (!allowed.length) return search([], args.query, steps, undefined, await setupEntries([]))
+        stamp = configStamp(home)
+        if (!allowed.length) return search([], args.query, steps, undefined, await setupEntries([], stamp))
         if (firstRequest) {
           firstRequest = false
           prepared = openIndex()
-          if (prepared?.entries) searchIndex = index(prepared.entries)
+          if (prepared?.entries) searchIndex = index(prepared.entries, stamp)
         }
-        if (searchIndex?.expires > Date.now()) return search(searchIndex.entries, args.query, steps, undefined, await setupEntries(searchIndex.live))
+        const query = args.query?.trim()
+        if (allowedSet.has(query)) exact = query
+        if (searchIndex?.expires > Date.now() && (searchIndex.stamp === stamp || !readableConfig())) {
+          const { entries, live, partial, faults } = searchIndex
+          if (exact) {
+            const hit = entries.find(entry => entry.label === exact)
+            if (hit) return search([hit], exact, steps)
+          } else if (!partial) {
+            return search(entries, args.query, steps, faults, await setupEntries(live, stamp), true)
+          }
+        }
       } else if (writing) {
         if (!validCall(args)) return invalid
         calls = [args]
@@ -779,16 +856,18 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
       }
 
       firstRequest = false
+      const previous = searchIndex
       searchIndex = undefined
       if (writing && !writes.has(args.path)) return wrongTool
-      const paths = calls ? calls.map(call => call.path) : allowed
+      const paths = calls ? calls.map(call => call.path) : exact ? [exact] : allowed
       const remote = remotePaths(paths)
-      const aliases = calls ? new Set(remote.map(path => path.slice(0, path.indexOf(".")))) : allowedAliases
+      const aliases = calls || exact ? new Set(remote.map(path => path.slice(0, path.indexOf(".")))) : allowedAliases
       const wait = calls
         ? waitTarget(aliases)
-        : { ...waitTarget(allowedAliases), search: true, publicOnly: Boolean(prepared) }
+        : { ...waitTarget(aliases), search: true, publicOnly: Boolean(prepared) }
       let subject = name === "execute" ? "Listing the connections" : `The ${name} request`
       let stopped = false
+      let reading
       let dispatching = false
       try {
         const handle = async (servers, invoke, publicSearch) => {
@@ -805,9 +884,9 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
           }
           if (!calls) {
             const entries = searchEntries(available)
-            const faults = connectorFaults(servers, allowedAliases)
-            // A granted tool its server does not offer stays missing, so only a connection that did not load keeps the list from being reused.
-            if (!faults.size) searchIndex = index(entries, servers)
+            const faults = connectorFaults(servers, aliases)
+            searchIndex = index(entries, stamp, { live: servers, faults, exact, publicSearch })
+            if (exact) return search(entries, exact, steps, faults)
             if (prepared) {
               try {
                 if (!saveSearch(available, publicSearch, entries)) prepared = undefined
@@ -815,7 +894,7 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
                 process.stderr.write("Could not refresh the local gateway search index. Run gateway prepare again.\n")
               }
             }
-            return search(entries, args.query, steps, faults, await setupEntries(servers))
+            return search(entries, args.query, steps, faults, await setupEntries(servers, stamp))
           }
           if (writing) steps.push(planned(available.get(args.path)))
           if (!calls.every(call => available.has(call.path))) {
@@ -830,7 +909,8 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
             const input = args.input ?? {}
             if (target.grant.match !== "any" && !Object.entries(target.grant.match).every(([key, value]) => Object.hasOwn(input, key) && isDeepStrictEqual(input[key], value)))
               return failure("The input does not match the write grant. No change was attempted.")
-            if (containsSecret(JSON.stringify(input))) return failure("Stopped before sending potentially sensitive data.")
+            if (containsSecret(JSON.stringify(input)))
+              return failure(`Stopped before sending potentially sensitive data. It is in ${secretPlace(input)}. Remove or reword that part, then retry. No change was sent.`)
             dispatching = true
             const { content, structuredContent, isError } = await dispatch(invoke, target, input, steps[0])
             if (isError) {
@@ -849,12 +929,16 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
             subject = `Read ${position} (${path})`
             stopped = true
             steps.push(planned(target))
-            return readOne(invoke, target, input, steps.at(-1), subject)
+            reading = { step: steps.at(-1), before: position - 1 }
+            return readOne(invoke, target, input, reading.step, subject)
           })
           if (run.reply) return run.reply
           // A script can join screened pieces into a secret, so its own words are screened again.
           if (run.stopped ? containsSecret(run.stopped) : valueContainsSecret(run.text)) return sensitive
           if (run.stopped) return failure(run.stopped)
+          // A successful read already checked each requested connection against its live catalog.
+          if (previous && !previous.publicSearch && servers.every(server => previous.live.some(row => isDeepStrictEqual(row, server))))
+            searchIndex = previous
           return { result: { content: [{ type: "text", text: run.text }] } }
         }
         if (remote.length === paths.length) return await session.use(handle, wait)
@@ -869,9 +953,10 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
           const stage = dispatching ? "The write" : "Listing the connections"
           return failure(`${codexFailure(error, stage)} The change was not sent.`)
         }
-        if (writing && error?.code === "CODEX_TIMEOUT") return unanswered
+        if (writing && error?.code === "CODEX_TIMEOUT") return unanswered(steps[0].durationMs)
         if (writing) return ["CODEX_SCOPE", "CODEX_INVALID"].includes(error?.code) ? failure(codexFailure(error, "The write")) : unconfirmed
-        return failure(codexFailure(error, subject, stopped))
+        if (error?.alias) subject = `Connector ${error.alias}`
+        return failure(codexFailure(error, subject, stopped, reading && { ms: reading.step.durationMs, before: reading.before }))
       }
     }), {
       prompts, operations: operations?.operations,
@@ -882,6 +967,7 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
   } finally {
     process.off("SIGINT", onSignal)
     process.off("SIGTERM", onSignal)
+    workflows?.close?.()
     await Promise.all([session.close(), ...retired])
   }
   return 0

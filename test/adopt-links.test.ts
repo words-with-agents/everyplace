@@ -53,6 +53,29 @@ test("adopt replaces a link into the named folder only, then unpair restores it"
   assert.ok(!existsSync(adoptedFile))
 })
 
+test("a sync that reaches the store through a linked folder keeps the skill links", (t) => {
+  const { home } = temp(t)
+  mkdirSync(join(home, "real"))
+  symlinkSync("real", join(home, "linked"))
+  const store = join(home, "real", "store")
+  const link = join(home, ".claude", "skills", "a")
+  const items = [item("a")]
+  apply({ items, store, home })
+  assert.equal(readlinkSync(link), join(store, "skills", "a"))
+
+  const report = apply({ items, store: join(home, "linked", "store"), home })
+  assert.deepEqual([report.removed, report.kept], [[], []])
+  assert.equal(readlinkSync(link), join(store, "skills", "a"))
+  assert.deepEqual(apply({ items, store, home }).linked, [])
+
+  // A link to some other folder is still not Everyplace's.
+  rmSync(link)
+  mkdirSync(join(home, "other"))
+  symlinkSync(join(home, "other"), link)
+  assert.deepEqual(apply({ items, store: join(home, "linked", "store"), home }).kept, [link])
+  assert.equal(readlinkSync(link), join(home, "other"))
+})
+
 test("a looping link leaves other skills in local and shared counts", (t) => {
   const { home, store } = temp(t)
   apply({ items: [item("synced")], store, home })

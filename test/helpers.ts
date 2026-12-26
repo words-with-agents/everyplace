@@ -135,35 +135,35 @@ export async function deviceServer(db: Db) {
     try {
       const input = JSON.parse(body)
       if (req.url === "/api/device/skills-only") {
-        const machine = await machineFromToken(db, testKeys(db), req.headers.authorization)
+        const machine = await machineFromToken(db, req.headers.authorization)
         res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(await restrictToSkills(db, machine.id)))
         return
       }
       if (req.url === "/api/device/unpair") {
-        const machine = await machineFromToken(db, testKeys(db), req.headers.authorization)
+        const machine = await machineFromToken(db, req.headers.authorization)
         await deleteMachine(db, eq(everyplaceMachines.id, machine.id), `machine:${machine.id}`)
         res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ ok: true }))
         return
       }
       if (req.url === "/api/device/hooks") {
-        const machine = await machineFromToken(db, testKeys(db), req.headers.authorization)
+        const machine = await machineFromToken(db, req.headers.authorization)
         const result = input.action === "claim" ? await claimDeliveries(db, machine, input.runners, Date.now(), input.limit) : await reportDelivery(db, machine, input)
         res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(result))
         return
       }
       if (req.url === "/api/device/bundle-peer") {
-        const source = await machineFromToken(db, testKeys(db), req.headers.authorization)
+        const source = await machineFromToken(db, req.headers.authorization)
         const verified = await verifyBundlePeer(db, source, input, TEST_SECRET)
         res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(verified))
         return
       }
       if (req.url === "/api/device/bundle-ticket") {
-        const ticket = await issueBundleTicket(db, await machineFromToken(db, testKeys(db), req.headers.authorization), input, TEST_SECRET)
+        const ticket = await issueBundleTicket(db, await machineFromToken(db, req.headers.authorization), input, TEST_SECRET)
         res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(ticket))
         return
       }
       const result = await pairing.route(new URL(req.url!, `http://${req.headers.host}`), input)
-        ?? await deviceSync(db, await machineFromToken(db, testKeys(db), req.headers.authorization), input)
+        ?? await deviceSync(db, await machineFromToken(db, req.headers.authorization), input)
       res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(result))
     } catch (error: any) {
       res.writeHead(error.status ?? 500, { "content-type": "application/json" }).end(JSON.stringify({ message: error.message }))
