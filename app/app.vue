@@ -30,13 +30,23 @@ const entry = entryRoute(url, Boolean(user.value))
 if (entry === "redirect") await navigateTo("/dashboard" + url.search, { redirectCode: 302, replace: true })
 
 const accountOpen = ref<"Account" | "Profile">()
+const accountMounted = ref(false)
 const workspace = ref<InstanceType<typeof Workspace>>()
+
+function openAccount(section: "Account" | "Profile" = "Account") {
+  accountMounted.value = true
+  accountOpen.value = section
+}
+
+watch(user, (signedIn) => {
+  if (!signedIn) accountMounted.value = false
+})
 
 // Connecting GitHub or Google from Account comes back to /?account=1, so the dialog reopens where it was.
 onMounted(() => {
   const url = new URL(location.href)
   if (!url.searchParams.has("account") && !url.searchParams.has("auth_error")) return
-  if (user.value && url.searchParams.has("account")) accountOpen.value = "Account"
+  if (user.value && url.searchParams.has("account")) openAccount("Account")
   if (url.searchParams.has("auth_error") && user.value)
     useToast().add({ title: "That account didn't connect. It may belong to another Everyplace user.", color: "error" })
   url.searchParams.delete("account")
@@ -65,8 +75,8 @@ const preloadWorkspace = () => import("./components/Workspace.vue").catch(() => 
     <LazyAccountAgentConsent v-else-if="user && path === '/oauth'" :email="user.email" />
     <LazyAccountDeviceApproval v-else-if="user && path === DEVICE_PATH" :email="user.email" />
     <template v-else-if="user">
-      <LazyWorkspace ref="workspace" :user="user" :providers="providers" @account="accountOpen = $event ?? 'Account'" @logout="logout" />
-      <LazyAccountSettings :open="!!accountOpen" :initial-section="accountOpen" @update:open="accountOpen = undefined" :user="user" :providers="providers" @logout="logout" />
+      <LazyWorkspace ref="workspace" :user="user" :providers="providers" @account="openAccount($event ?? 'Account')" @logout="logout" />
+      <LazyAccountSettings v-if="accountMounted" :open="!!accountOpen" :initial-section="accountOpen" @update:open="accountOpen = undefined" :user="user" :providers="providers" @logout="logout" />
     </template>
     <AccountSignIn v-else :providers="providers" @signed-in="refresh" @passkey-intent="preloadWorkspace" />
   </UiApp>
