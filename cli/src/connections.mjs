@@ -509,7 +509,7 @@ export function createCodexMcpSession(env, cwd, {
           currentState.servers.delete(server.name)
           throw error
         }
-      })
+      }, undefined, alias => currentState.servers.delete(alias))
     } catch (error) {
       if (state && (state.conn.dead || error?.code === "CODEX_TIMEOUT" || error?.code === "CODEX_TRANSPORT")) {
         const failed = state

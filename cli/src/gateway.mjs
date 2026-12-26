@@ -872,7 +872,7 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
       let reading
       let dispatching = false
       try {
-        const handle = async (servers, invoke, publicSearch) => {
+        const handle = async (servers, invoke, publicSearch, invalidateStatus) => {
           const available = catalog(servers, remote, writes)
           const owned = paths.filter(path => localPaths.has(path))
           for (const [path, target] of catalog(localServers, owned, writes)) available.set(path, target)
@@ -900,6 +900,9 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
           }
           if (writing) steps.push(planned(available.get(args.path)))
           if (!calls.every(call => available.has(call.path))) {
+            for (const path of remote) {
+              if (!available.has(path)) invalidateStatus(path.slice(0, path.indexOf(".")))
+            }
             invalidateSearch()
             const faults = connectorFaults(servers, aliases)
             const named = Array.from(faults, ([alias, { why, next }]) => `Connector ${alias} ${why}. ${next}`)
@@ -953,10 +956,10 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
           return { result: { content: [{ type: "text", text: run.text }] } }
         }
         if (remote.length === paths.length) return await session.use(handle, wait)
-        const withLocal = (servers, invoke, publicSearch) => handle(servers, (server, name, input) => {
+        const withLocal = (servers, invoke, publicSearch, invalidateStatus) => handle(servers, (server, name, input) => {
           const item = local.find(item => item.server === server)
           return item ? item.invoke(name, input) : invoke(server, name, input)
-        }, publicSearch)
+        }, publicSearch, invalidateStatus)
         if (!remote.length) return await withLocal([])
         return await session.use(withLocal, wait)
       } catch (error) {

@@ -101,6 +101,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
   }
   if (method !== "mcpServerStatus/list") return send({})
   fs.appendFileSync("status.log", (params.serverName ?? "*") + "\\n")
+  if (fs.existsSync("missing")) return send({ data: [{ ...servers[0], tools: {} }] })
   send({ data: params.serverName ? servers.filter(s => s.name === params.serverName) : servers })
 })
 `, { mode: 0o700 })
@@ -159,4 +160,14 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
   assert.equal(JSON.parse(pinned.content[0].text), "srv_0")
   assert.equal(statusCalls().length, 6)
   assert.equal(statusCalls().at(-1), "srv_0")
+
+  // The pin cleared srv_0's cache. Retry a missing tool without searching.
+  const read = { code: 'return (await call("srv_0.read", {})).structuredContent.server' }
+  writeFileSync(join(home, "missing"), "")
+  assert.equal((await send("execute", read)).isError, true)
+  rmSync(join(home, "missing"))
+  const retry = await send("execute", read)
+  assert.equal(retry.isError, undefined, retry.content[0].text)
+  assert.equal(JSON.parse(retry.content[0].text), "srv_0")
+  assert.deepEqual(statusCalls().slice(6), ["srv_0", "srv_0"])
 })
