@@ -113,41 +113,72 @@ function summary(dataDir, id) {
   }
 }
 
-const digest = bytes => createHash("sha256").update(bytes).digest("base64url").slice(0, 22)
+const UNFINISHED_SQL = [...UNFINISHED].join(", ")
+const WEIGHT_MASK = 0xfffff
+const TERM_MOD = 1_000_000_007
+const AGG_COLUMNS = `count(*) AS n, min(idx) AS lo, max(idx) AS hi, sum(coalesce(step_type, 0) * 131 + coalesce(status, 0)) AS ts, sum((coalesce(length(step_payload), 0) * ((idx & ${WEIGHT_MASK}) + 1)) % ${TERM_MOD}) AS wl`
+
+const stepDigest = (row, payload) => createHash("sha256").update(`${row.type}:${row.status}:`).update(payload).digest("base64url").slice(0, 22)
+const emptyState = () => ({ count: 0, lo: null, hi: null, ts: 0, wl: 0, tail: "" })
+const encodePosition = state => (state.count === 0
+  ? "v2:0"
+  : `v2:${state.count}:${state.lo}:${state.hi}:${state.ts}:${state.wl}:${state.tail}`)
+
+function decodePosition(position) {
+  if (position === "v2:0") return emptyState()
+  if (typeof position !== "string" || !position.startsWith("v2:")) return undefined
+  const parts = position.split(":")
+  if (parts.length !== 7) return undefined
+  const count = Number(parts[1])
+  const lo = Number(parts[2])
+  const hi = Number(parts[3])
+  const ts = Number(parts[4])
+  const wl = Number(parts[5])
+  const tail = parts[6]
+  if (!Number.isSafeInteger(count) || count < 1 || !Number.isSafeInteger(lo) || !Number.isSafeInteger(hi) || !Number.isSafeInteger(ts) || !Number.isSafeInteger(wl) || !tail) {
+    return undefined
+  }
+  return { count, lo, hi, ts, wl, tail }
+}
+
+function advanceState(state, row, payload) {
+  state.count += 1
+  if (state.lo === null) state.lo = row.idx
+  state.hi = row.idx
+  state.ts += (row.type ?? 0) * 131 + (row.status ?? 0)
+  state.wl += (payload.length * ((row.idx & WEIGHT_MASK) + 1)) % TERM_MOD
+}
+
+function decodeMessage(id, context, row, payload) {
+  const fields = wireFields(payload)
+  const [role, blocks] = turn({ type: row.type, status: row.status, fields }) ?? []
+  if (!blocks?.length) return undefined
+  const time = child(child(fields, 5), 1)
+  const seconds = number(time, 1)
+  if (seconds === undefined) return undefined
+  const timestamp = seconds * 1000 + Math.floor((number(time, 2) ?? 0) / 1e6)
+  return { source: "antigravity", sessionId: id, role, timestamp, timestampSource: "message", date: new Date(timestamp).toISOString().slice(0, 10), blocks, ...(Object.keys(context).length && { context }) }
+}
 
 /** A source over the Antigravity CLI's data folder, which holds `conversations/<id>.db`. */
 export function antigravitySource(dataDir) {
   const directory = join(dataDir, "conversations")
 
-  /** Listings stop after the first few messages. Only a watcher needs a digest of every finished step. */
-  function* conversation(path, digests, skip = 0) {
+  /** Listings stop after the first few messages. */
+  function* conversation(path) {
     const id = basename(path, ".db")
     const context = summary(dataDir, id)
     const db = new DatabaseSync(path, { readOnly: true })
     try {
       for (const row of db.prepare("SELECT step_type AS type, status, step_payload AS payload FROM steps ORDER BY idx").iterate()) {
         if (UNFINISHED.has(row.status)) break
-        const payload = row.payload ?? new Uint8Array()
-        if (digests) {
-          digests.push(`${row.type}:${row.status}:${digest(payload)}`)
-          if (digests.length <= skip) continue
-        }
-        const fields = wireFields(payload)
-        const [role, blocks] = turn({ type: row.type, status: row.status, fields }) ?? []
-        if (!blocks?.length) continue
-        const time = child(child(fields, 5), 1)
-        const seconds = number(time, 1)
-        if (seconds === undefined) continue
-        const timestamp = seconds * 1000 + Math.floor((number(time, 2) ?? 0) / 1e6)
-        yield { source: "antigravity", sessionId: id, role, timestamp, timestampSource: "message", date: new Date(timestamp).toISOString().slice(0, 10), blocks, ...(Object.keys(context).length && { context }) }
+        const message = decodeMessage(id, context, row, row.payload ?? new Uint8Array())
+        if (message) yield message
       }
     } finally {
       db.close()
     }
   }
-
-  /** `<count>:<hash of the steps read>`, so the next read knows whether those steps are unchanged. */
-  const positionOf = digests => `${digests.length}:${digest(digests.join("\n"))}`
 
   return {
     name: "antigravity",
@@ -176,18 +207,75 @@ export function antigravitySource(dataDir) {
       }
     },
 
-    /** Messages past `position`. A conversation whose earlier steps changed is read again from the top. */
-    async resume(path, { position } = {}) {
-      const count = Number(position?.split(":")[0] ?? 0)
-      const digests = []
-      let messages = [...conversation(path, digests, count)]
-      const restarted = !!position && positionOf(digests.slice(0, count)) !== position
-      if (restarted) {
-        // Rebuild messages and position together in case the conversation grew between reads.
-        digests.length = 0
-        messages = [...conversation(path, digests)]
+    /** Messages past `position`, or seek to end with `{ from: "end" }`. A conversation whose earlier steps changed is read again from the top. */
+    async resume(path, { position, from } = {}) {
+      const id = basename(path, ".db")
+      const db = new DatabaseSync(path, { readOnly: true })
+      try {
+        if (!position && from === "end") {
+          const stop = db.prepare(`SELECT min(idx) AS stop FROM steps WHERE status IN (${UNFINISHED_SQL})`).get()?.stop
+          const agg = stop === null || stop === undefined
+            ? db.prepare(`SELECT ${AGG_COLUMNS} FROM steps`).get()
+            : db.prepare(`SELECT ${AGG_COLUMNS} FROM steps WHERE idx < ?`).get(stop)
+          if (!agg || agg.n === 0) return { messages: [], position: encodePosition(emptyState()), restarted: false }
+          const last = db.prepare("SELECT step_type AS type, status, step_payload AS payload FROM steps WHERE idx = ?").get(agg.hi)
+          const tail = stepDigest(last, last.payload ?? new Uint8Array())
+          return {
+            messages: [],
+            position: encodePosition({ count: agg.n, lo: agg.lo, hi: agg.hi, ts: agg.ts, wl: agg.wl, tail }),
+            restarted: false,
+          }
+        }
+
+        const prev = position === undefined ? undefined : decodePosition(position)
+        let restarted = position !== undefined && !prev
+        let state = prev ? { ...prev } : emptyState()
+
+        if (prev && prev.count > 0) {
+          const agg = db.prepare(
+            `SELECT ${AGG_COLUMNS}, sum(CASE WHEN status IN (${UNFINISHED_SQL}) THEN 1 ELSE 0 END) AS unfinished FROM steps WHERE idx <= ?`,
+          ).get(prev.hi)
+          const unchanged = agg
+            && agg.unfinished === 0
+            && agg.n === prev.count
+            && agg.lo === prev.lo
+            && agg.hi === prev.hi
+            && agg.ts === prev.ts
+            && agg.wl === prev.wl
+          if (!unchanged) {
+            restarted = true
+            state = emptyState()
+          } else {
+            const last = db.prepare("SELECT step_type AS type, status, step_payload AS payload FROM steps WHERE idx = ?").get(prev.hi)
+            if (!last || stepDigest(last, last.payload ?? new Uint8Array()) !== prev.tail) {
+              restarted = true
+              state = emptyState()
+            }
+          }
+        }
+
+        const rows = state.count > 0
+          ? db.prepare("SELECT idx, step_type AS type, status, step_payload AS payload FROM steps WHERE idx > ? ORDER BY idx").iterate(state.hi)
+          : db.prepare("SELECT idx, step_type AS type, status, step_payload AS payload FROM steps ORDER BY idx").iterate()
+        let context
+        let lastRow
+        let lastPayload
+        const messages = []
+        for (const row of rows) {
+          if (UNFINISHED.has(row.status)) break
+          const payload = row.payload ?? new Uint8Array()
+          advanceState(state, row, payload)
+          lastRow = row
+          lastPayload = payload
+          context ??= summary(dataDir, id)
+          const message = decodeMessage(id, context, row, payload)
+          if (message) messages.push(message)
+        }
+        if (lastRow) state.tail = stepDigest(lastRow, lastPayload)
+        return { messages, position: encodePosition(state), restarted }
+      } finally {
+        db.close()
       }
-      return { messages, position: positionOf(digests), restarted }
     },
   }
 }

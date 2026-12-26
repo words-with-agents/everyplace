@@ -246,3 +246,71 @@ test("T3 gets a message while the session's transcript is still being read", asy
   await follows[2].read.promise
   assert.equal(follows[2].stopped, 1)
 })
+
+const readProcSyscr = () => {
+  try {
+    const match = /^syscr:\s*(\d+)$/m.exec(readFileSync("/proc/self/io", "utf8"))
+    return match ? Number(match[1]) : null
+  } catch {
+    return null
+  }
+}
+
+test("describe.batch hoists pool and open-session scans across sessions without going stale", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-link-send-batch-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const home = join(root, "home")
+  const pool = join(root, "pool")
+  const sharedProjects = join(home, ".claude", "projects")
+  const projDir = join(sharedProjects, "proj-a")
+  mkdirSync(projDir, { recursive: true })
+  mkdirSync(join(home, ".claude", "sessions"), { recursive: true })
+  for (let p = 0; p < 30; p++) {
+    writeFileSync(join(home, ".claude", "sessions", `${100000 + p}.json`), JSON.stringify({ pid: process.pid, procStart: "1", sessionId: `idle-${p}` }))
+  }
+  mkdirSync(join(pool, "claude"), { recursive: true })
+  writeFileSync(join(pool, "claude", "auto.mjs"), "#!/bin/sh\n")
+  for (let a = 1; a <= 3; a++) {
+    const acc = join(pool, "claude", `acct-${a}`)
+    mkdirSync(join(acc, "sessions"), { recursive: true })
+    writeFileSync(join(acc, "launch.mjs"), "#!/bin/sh\n")
+    symlinkSync(sharedProjects, join(acc, "projects"))
+    for (let p = 0; p < 20; p++) {
+      writeFileSync(join(acc, "sessions", `${200000 + a * 100 + p}.json`), JSON.stringify({ pid: process.pid, procStart: "1", sessionId: `acct-${a}-${p}` }))
+    }
+  }
+  const liveFile = join(pool, "claude", "acct-2", "sessions", `${process.pid}.json`)
+  writeFileSync(liveFile, JSON.stringify({ pid: process.pid, procStart: procStart(process.pid), sessionId: "sess-3" }))
+
+  const sender = createSender({ env: {}, home, pool, t3Dir: join(root, "t3"), recorder: createSpanRecorder({ sink() {} }), logger: { info() {}, warn() {} } })
+  const list = Array.from({ length: 30 }, (_, i) => ({
+    id: `claude:sess-${i}`,
+    tool: "claude",
+    folder: projDir,
+    path: join(projDir, `sess-${i}.jsonl`),
+  }))
+
+  // Exact parity with single describe() calls.
+  const batched = sender.describe.batch()
+  assert.deepEqual(list.map(batched), list.map(sender.describe))
+  assert.deepEqual(batched(list[3]), { via: "claude", caveat: "open-elsewhere" })
+  assert.deepEqual(batched(list[0]), { via: "claude" })
+
+  // Work count: 30 sessions in one batch reads pid files once per config, not 30x.
+  const s0 = readProcSyscr()
+  const single = sender.describe.batch()
+  single(list[0])
+  const s1 = readProcSyscr()
+  const many = sender.describe.batch()
+  for (const session of list) many(session)
+  const s2 = readProcSyscr()
+  if (s0 !== null && s1 !== null && s2 !== null) {
+    const oneCost = Math.max(1, s1 - s0)
+    const thirtyCost = s2 - s1
+    assert.ok(thirtyCost <= oneCost * 2 + 20, `expected batched describe to reuse snapshot (1 session=${oneCost} syscr, 30 sessions=${thirtyCost} syscr)`)
+  }
+
+  // Freshness: a new batch sees pid-file removal immediately.
+  unlinkSync(liveFile)
+  assert.deepEqual(sender.describe.batch()(list[3]), { via: "claude" })
+})
