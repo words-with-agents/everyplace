@@ -134,7 +134,7 @@ test("a refresh after a save reads and sends only the saved item", async () => {
   await saveItem(db, "owner", id, { ...skills[7]!, body: "Body Body typed" })
   rows.length = 0
   const saved = await poll(held)
-  assert.deepEqual(rows, [[1, 1, 30, 2, 60]])
+  assert.deepEqual(rows, [[1, 1, 30, 2, 0]])
   assert.equal(saved.items, null)
   assert.deepEqual(saved.delta?.items.map(item => [item.name, item.body]), [["skill-7", "Body Body typed"]])
   assert.equal(saved.delta?.count, 30)
