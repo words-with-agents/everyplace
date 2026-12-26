@@ -4,7 +4,8 @@ import { join } from "node:path"
 import { expect, onTestFinished, test, vi } from "vitest"
 import { collect } from "./fixtures/events.js"
 import { opencode } from "../src/opencode.js"
-import { frames } from "../src/opencode-turn.js"
+import type { Server } from "../src/opencode-server.js"
+import { frames, openCodeTurn } from "../src/opencode-turn.js"
 
 async function fixture(v2: boolean) {
   const calls: { path: string, method?: string, body: unknown, connection?: string, port?: number, authorization?: string, directory: string | null }[] = []
@@ -227,4 +228,101 @@ test("parses SSE frames across CRLF, LF, mixed and split chunk boundaries", asyn
   const pieces: Uint8Array[] = []
   for (let i = 0; i < bigEvent.length; i += 257) pieces.push(bigEvent.subarray(i, i + 257))
   expect(await collectFrames(pieces)).toEqual([{ blob: bigValue }])
+})
+
+function mockOpenCodeStream(v2: boolean, events: { type: string, payload: Record<string, unknown> }[]) {
+  const encoder = new TextEncoder()
+  const stream = new ReadableStream<Uint8Array<ArrayBuffer>>({
+    start(controller) {
+      for (const { type, payload } of events) {
+        const line = `data: ${JSON.stringify({ type, [v2 ? "data" : "properties"]: payload })}\n\n`
+        controller.enqueue(encoder.encode(line))
+      }
+      controller.close()
+    },
+  })
+  const api: Server = {
+    close: async () => {},
+    v2,
+    external: undefined,
+    prefix: v2 ? "/api" : "",
+    async json() { return {} },
+    async subscribe() { return stream },
+  }
+  return openCodeTurn(api, "s1", undefined, "hi", [], true)
+}
+
+test.each([false, true])("preserves OpenCode reasoning delta and snapshot semantics (v2=%s)", async v2 => {
+  const feed = v2
+    ? [
+        { type: "session.reasoning.delta", payload: { sessionID: "s1", assistantMessageID: "m1", ordinal: 0, delta: "step " } },
+        { type: "session.reasoning.delta", payload: { sessionID: "s1", assistantMessageID: "m1", ordinal: 0, delta: "" } },
+        { type: "session.reasoning.delta", payload: { sessionID: "s1", assistantMessageID: "m1", ordinal: 0, delta: "one" } },
+        { type: "session.reasoning.ended", payload: { sessionID: "s1", assistantMessageID: "m1", ordinal: 0, text: "step one" } },
+        { type: "session.reasoning.ended", payload: { sessionID: "s1", assistantMessageID: "m1", ordinal: 0, text: "step one!" } },
+        { type: "session.reasoning.ended", payload: { sessionID: "s1", assistantMessageID: "m1", ordinal: 0, text: "short" } },
+        { type: "session.reasoning.delta", payload: { sessionID: "s1", assistantMessageID: "m1", ordinal: 0, delta: "er" } },
+        { type: "session.text.delta", payload: { sessionID: "s1", assistantMessageID: "m1", ordinal: 1, delta: "done" } },
+        { type: "session.execution.succeeded", payload: { sessionID: "s1" } },
+      ]
+    : [
+        { type: "message.part.updated", payload: { part: { sessionID: "s1", messageID: "m1", id: "r0", type: "reasoning", text: "" } } },
+        { type: "message.part.delta", payload: { sessionID: "s1", messageID: "m1", partID: "r0", field: "text", delta: "step " } },
+        { type: "message.part.delta", payload: { sessionID: "s1", messageID: "m1", partID: "r0", field: "text", delta: "" } },
+        { type: "message.part.delta", payload: { sessionID: "s1", messageID: "m1", partID: "r0", field: "text", delta: "one" } },
+        { type: "message.part.updated", payload: { part: { sessionID: "s1", messageID: "m1", id: "r0", type: "reasoning", text: "step one" } } },
+        { type: "message.part.updated", payload: { part: { sessionID: "s1", messageID: "m1", id: "r0", type: "reasoning", text: "step one!" } } },
+        { type: "message.part.updated", payload: { part: { sessionID: "s1", messageID: "m1", id: "r0", type: "reasoning", text: "short" } } },
+        { type: "message.part.delta", payload: { sessionID: "s1", messageID: "m1", partID: "r0", field: "text", delta: "er" } },
+        { type: "message.part.updated", payload: { part: { sessionID: "s1", messageID: "m1", id: "t1", type: "text", text: "" } } },
+        { type: "message.part.delta", payload: { sessionID: "s1", messageID: "m1", partID: "t1", field: "text", delta: "done" } },
+        { type: "session.idle", payload: { sessionID: "s1" } },
+      ]
+  const turn = mockOpenCodeStream(v2, feed)
+  await turn.ready
+  const id = v2 ? "m1:reasoning:0" : "r0"
+  const textId = v2 ? "m1:text:1" : "t1"
+  expect(await collect(turn.events)).toEqual([
+    { type: "reasoning", id, text: "step " },
+    { type: "reasoning", id, text: "one" },
+    { type: "reasoning", id, text: "!" },
+    { type: "reasoning", id, text: "er" },
+    { type: "text", id: textId, phase: "final", messageId: "m1", text: "done" },
+    { type: "terminal", outcome: "completed", reason: undefined },
+  ])
+})
+
+test.each([false, true])("streams large OpenCode reasoning deltas without slicing accumulated text (v2=%s)", async v2 => {
+  const count = 1000
+  const chunk = "reasoning delta text"
+  const feed: { type: string, payload: Record<string, unknown> }[] = []
+  if (!v2) feed.push({ type: "message.part.updated", payload: { part: { sessionID: "s1", messageID: "m1", id: "r0", type: "reasoning", text: "" } } })
+  for (let i = 0; i < count; i++) {
+    feed.push(v2
+      ? { type: "session.reasoning.delta", payload: { sessionID: "s1", assistantMessageID: "m1", ordinal: 0, delta: chunk } }
+      : { type: "message.part.delta", payload: { sessionID: "s1", messageID: "m1", partID: "r0", field: "text", delta: chunk } })
+  }
+  feed.push(v2
+    ? { type: "session.reasoning.ended", payload: { sessionID: "s1", assistantMessageID: "m1", ordinal: 0, text: chunk.repeat(count) + "!" } }
+    : { type: "message.part.updated", payload: { part: { sessionID: "s1", messageID: "m1", id: "r0", type: "reasoning", text: chunk.repeat(count) + "!" } } })
+  feed.push({ type: v2 ? "session.execution.succeeded" : "session.idle", payload: { sessionID: "s1" } })
+
+  const origSlice = String.prototype.slice
+  let accumulatedSlices = 0
+  const sliceSpy = vi.spyOn(String.prototype, "slice").mockImplementation(function (this: string, start?: number, end?: number) {
+    if (start !== undefined && start > 200 && end === undefined) accumulatedSlices++
+    return origSlice.call(this, start, end)
+  })
+  try {
+    const turn = mockOpenCodeStream(v2, feed)
+    await turn.ready
+    const events = await collect(turn.events)
+    const reasoning = events.filter(event => event.type === "reasoning")
+    expect(reasoning).toHaveLength(count + 1)
+    expect(reasoning.map(event => event.text).join("")).toBe(chunk.repeat(count) + "!")
+    expect(accumulatedSlices).toBe(1)
+  }
+  finally {
+    sliceSpy.mockRestore()
+  }
 })
