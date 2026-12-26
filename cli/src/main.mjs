@@ -315,7 +315,7 @@ function stampConflictPaths(paths, fileStamp) {
   return { stamps, settled }
 }
 
-function collectConflictPaths({ where, config, applyReport, settings, pairingKey, manifestFile, SKILL_NAME, settingsConflictPaths }) {
+function collectConflictPaths({ where, config, applyReport, settings, pairingKey, manifestFile, sidecarWatch, settingsConflictPaths }) {
   const watched = new Set([manifestFile(where.store)])
   if (applyReport) {
     for (const path of applyReport.kept) {
@@ -325,21 +325,7 @@ function collectConflictPaths({ where, config, applyReport, settings, pairingKey
     if (applyReport.conflicts.length) {
       if (where.sidecars) watched.add(where.sidecars)
       watched.add(join(where.data, "private", "skill-recovery", pairingKey(config)))
-      for (const message of applyReport.conflicts) {
-        const name = message.split(" ", 1)[0]
-        if (!where.sidecars || !SKILL_NAME.test(name)) continue
-        const skillDir = join(where.sidecars, name)
-        const indexPath = join(skillDir, ".everyplace-sidecars.json")
-        watched.add(skillDir)
-        watched.add(indexPath)
-        watched.add(join(skillDir, "SKILL.md"))
-        try {
-          const kept = JSON.parse(readFileSync(indexPath, "utf8"))
-          if (kept?.files && typeof kept.files === "object") {
-            for (const rel of Object.keys(kept.files)) watched.add(join(skillDir, rel))
-          }
-        } catch {}
-      }
+      for (const path of sidecarWatch.paths) watched.add(path)
     }
   }
   if (settings === "conflict") {
@@ -356,8 +342,7 @@ function mtimeStamp(file, emptyWhenZero = false) {
 
 function usageDbStamp(data) {
   const db = join(data, "usage", "usage.db")
-  const shared = join(data, "usage-shared.json")
-  return `${mtimeStamp(db)}|${mtimeStamp(db + "-wal", true)}|${mtimeStamp(shared)}`
+  return `${mtimeStamp(db)}|${mtimeStamp(db + "-wal", true)}`
 }
 
 function checkSyncPairing(file, config) {
@@ -368,7 +353,7 @@ function checkSyncPairing(file, config) {
 export async function syncOnce({ config, where, since, applied, log, jobs = false, tailscale = false, shareAgentFiles = false, reportAgentFiles = true, adopt = [], env = process.env, watchCache, hooks }) {
   const { config: file, store, home } = where
   checkSyncPairing(file, config)
-  const [{ fileStamp, hash, manifestFile, pairingKey, realNow, SKILL_NAME, writeFile }, { agentFiles, managedBlocks }, { claudePool, machineSetup, runningBuilds, skillRootsStamp, teleproxyService }] = await Promise.all([
+  const [{ fileStamp, hash, manifestFile, pairingKey, realNow, writeFile }, { agentFiles, managedBlocks }, { claudePool, machineSetup, runningBuilds, skillRootsStamp, teleproxyService }] = await Promise.all([
     import("./files.mjs"),
     import("./agent-files.mjs"),
     import("./setup.mjs"),
@@ -484,7 +469,7 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
   const prefetched = res.modelRules ? await (await import("./models.mjs")).refreshProviderModels(where, res.modelRules) : undefined
   const { applySyncRevision } = await import("./sync-revision.mjs")
   const result = await applySyncRevision(where.data, config, res.revision,
-    () => applySyncResponse({ config, where, res, log, adopt, prefetched, pairingKey, manifestFile, SKILL_NAME }))
+    () => applySyncResponse({ config, where, res, log, adopt, prefetched, pairingKey, manifestFile, sidecarWatch: watchCache ? { paths: [] } : undefined }))
   if (!result) {
     if (watchCache) watchCache.conflict = undefined
     return -1
@@ -529,7 +514,7 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
   return revision
 }
 
-async function applySyncResponse({ config, where, res, log, adopt, prefetched, pairingKey, manifestFile, SKILL_NAME }) {
+async function applySyncResponse({ config, where, res, log, adopt, prefetched, pairingKey, manifestFile, sidecarWatch }) {
   const { config: file, store, home } = where
   checkSyncPairing(file, config)
   const modelReport = res.modelRules && (await import("./models.mjs")).syncModels(where, res.modelRules, prefetched)
@@ -552,7 +537,7 @@ async function applySyncResponse({ config, where, res, log, adopt, prefetched, p
       checkSyncPairing(file, config)
     }
     if (res.skillsOnly) log("Syncing skills only.")
-    applyReport = apply({ items: res.items, skillsOnly: res.skillsOnly, store, home, env: where.agentEnv, project: where.project, sidecars: where.sidecars, adopt, adoptedFile: where.adopted })
+    applyReport = apply({ items: res.items, skillsOnly: res.skillsOnly, store, home, env: where.agentEnv, project: where.project, sidecars: where.sidecars, sidecarWatch, adopt, adoptedFile: where.adopted })
     for (const line of describe(applyReport, store, home)) log(line)
     conflict = applyReport.kept.length > 0 || applyReport.skipped.length > 0 || applyReport.conflicts.length > 0
   }
@@ -563,8 +548,8 @@ async function applySyncResponse({ config, where, res, log, adopt, prefetched, p
     log("Agent settings differ. Review agent-settings.json and the enrolled preferences on this computer.")
     if (res.items) conflict = true
   }
-  const conflictPaths = conflict
-    ? collectConflictPaths({ where, config, applyReport, settings, pairingKey, manifestFile, SKILL_NAME, settingsConflictPaths: settingsMod?.settingsConflictPaths })
+  const conflictPaths = conflict && sidecarWatch && !sidecarWatch.unsafe
+    ? collectConflictPaths({ where, config, applyReport, settings, pairingKey, manifestFile, sidecarWatch, settingsConflictPaths: settingsMod?.settingsConflictPaths })
     : undefined
   return { revision: conflict ? -1 : res.revision, conflict, conflictPaths, settings, historyDays: report.historyDays, modelReport, digest }
 }
@@ -575,6 +560,7 @@ export async function uploadUsage(where, config, usageDays, cache, now = Date.no
   checkSyncPairing(where.config, config)
   const utcDay = new Date(now).toISOString().slice(0, 10)
   const dbStamp = cache ? usageDbStamp(where.data) : undefined
+  const receipt = join(where.data, "usage-shared.json")
   if (
     cache
     && stats.records === 0
@@ -582,16 +568,19 @@ export async function uploadUsage(where, config, usageDays, cache, now = Date.no
     && cache.usageDays === usageDays
     && cache.machineId === config.machineId
     && cache.dbStamp === dbStamp
+    && cache.receiptStamp === mtimeStamp(receipt)
   ) return false
   if (cache) cache.utcDay = undefined
   const { shareUsage } = await import("./share-usage.mjs")
   await shareUsage(where.data, config.machineId, sharedSummary(where.data, now, usageDays), body =>
     post(config.server, "/api/device/usage", body, config.token, "error"), now)
-  if (cache) {
+  // Another collector may have committed records while the upload was in flight.
+  if (cache && dbStamp === usageDbStamp(where.data)) {
     cache.utcDay = utcDay
     cache.usageDays = usageDays
     cache.machineId = config.machineId
-    cache.dbStamp = usageDbStamp(where.data)
+    cache.dbStamp = dbStamp
+    cache.receiptStamp = mtimeStamp(receipt)
   }
   return true
 }

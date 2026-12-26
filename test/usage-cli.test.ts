@@ -473,4 +473,19 @@ test("uploadUsage skips idle watch ticks and still uploads after failed uploads,
   assert.ok(ext.records > 0)
   assert.equal(await uploadUsage(where, config, 90, cache, day1 + 60_000), true)
   assert.equal(uploads, 4)
+
+  // A second collector commits after the summary is built but before the POST finishes.
+  writeFileSync(transcript, makeEvent("t4", day1 + 7000, "sess-3") + "\n", { flag: "a" })
+  t.mock.method(globalThis, "fetch", async () => {
+    uploads++
+    if (uploads === 5) {
+      writeFileSync(transcript, makeEvent("t5", day1 + 8000, "sess-4") + "\n", { flag: "a" })
+      assert.ok((await collect({ ...where, now: day1 + 90_000 })).records > 0)
+    }
+    return Response.json({ stored: true })
+  })
+  assert.equal(await uploadUsage(where, config, 90, cache, day1 + 90_000), true)
+  assert.equal(await uploadUsage(where, config, 90, cache, day1 + 120_000), true)
+  assert.equal(uploads, 6)
+  assert.equal(await uploadUsage(where, config, 90, cache, day1 + 150_000), false)
 })

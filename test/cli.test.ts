@@ -1401,6 +1401,24 @@ test("conflict steady-state skips redundant apply and second POST until files ch
   assert.equal(JSON.parse(readFileSync(claude, "utf8")).theme, "light")
 })
 
+test("sync skips conflict caching for a rejected sidecar index", async t => {
+  const { home } = temp(t)
+  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: join(home, "data") }
+  const where = paths(env)
+  const config = { server: "https://example.test", workspaceId: "ws_one", machineId: "mc_one", token: "pair" }
+  const sidecar = join(where.sidecars, "pdf")
+  mkdirSync(sidecar, { recursive: true })
+  writeFileSync(where.config, JSON.stringify(config))
+  symlinkSync(where.config, join(sidecar, ".everyplace-sidecars.json"))
+  const items = [{ kind: "skill", name: "pdf", body: "Original" }]
+  t.mock.method(globalThis, "fetch", async () => Response.json({ revision: 1, items }))
+  const watchCache: Record<string, unknown> = {}
+  const baseNow = performance.now.bind(performance)
+  t.mock.method(performance, "now", () => baseNow() + 1000)
+  assert.equal(await syncOnce({ config, where, since: -1, applied: -1, env, watchCache, log() {} }), -1)
+  assert.equal(watchCache.conflict, undefined)
+})
+
 test("syncSettings enforce short-circuits on settled stamps and invalidates immediately on edits", t => {
   const { home } = temp(t)
   const where = paths({ EVERYPLACE_TEST_HOME: home })
