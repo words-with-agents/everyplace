@@ -8,8 +8,8 @@ import { nameKey, segmentProblem } from "./skill-files.mjs"
 const MAX_BODY_BIGINT = BigInt(MAX_BODY)
 const RACY_MS = 100
 const MAX_MANIFEST_CACHE = 16
-const MAX_DIGEST_CACHE = 512
-const MAX_STAT_CACHE = 2048
+const MAX_DIGEST_CACHE = 4096
+const MAX_STAT_CACHE = 8192
 const MAX_TEXT_CACHE = 16
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
 

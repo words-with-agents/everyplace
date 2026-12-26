@@ -17,6 +17,7 @@ const STARTUP_WAIT_MS = 5_000
 // How long one connection may take to report its status before the request goes on without it.
 export const CONNECTION_WAIT_MS = 15_000
 const DEFAULT_IDLE_MS = 60_000
+const STATUS_CACHE_MS = 30_000
 const BACKOFF_MS = [25, 50, 100, 200]
 
 class CodexError extends Error {
@@ -365,7 +366,7 @@ export function createCodexMcpSession(env, cwd, {
             throw new CodexError("Codex session closed", "CODEX_TRANSPORT")
           }
           void retire(current, undefined, { wait: false })
-          const state = { conn, stamp, fileCredentials: !overrides.length && usesFileCredentials(home), reusable: new Set(), users: start.waiters }
+          const state = { conn, stamp, fileCredentials: !overrides.length && usesFileCredentials(home), reusable: new Set(), servers: new Map(), users: start.waiters }
           state.done = new Promise(resolve => { state.finish = resolve })
           holding.add(state)
           current = state
@@ -409,15 +410,59 @@ export function createCodexMcpSession(env, cwd, {
     }
   }
 
-  async function use(callback, { waitFor, waitForSet, search = false, publicOnly = false } = {}) {
+  function readCachedServers(state, aliases) {
+    const now = Date.now()
+    const cached = []
+    const missing = []
+    for (const alias of aliases) {
+      const entry = state.servers.get(alias)
+      if (entry && entry.expires > now) cached.push(entry.server)
+      else {
+        if (entry) state.servers.delete(alias)
+        missing.push(alias)
+      }
+    }
+    return { cached, missing }
+  }
+
+  function recordCachedServers(state, servers, aliases) {
+    if (state.conn.publicSearch) return
+    const counts = new Map()
+    for (const server of servers) counts.set(server.name, (counts.get(server.name) ?? 0) + 1)
+    const expires = Date.now() + STATUS_CACHE_MS
+    const seen = new Set()
+    for (const server of servers) {
+      seen.add(server.name)
+      if (counts.get(server.name) === 1 && !liveFault(server)) state.servers.set(server.name, { server, expires })
+      else state.servers.delete(server.name)
+    }
+    if (aliases) {
+      for (const alias of aliases) {
+        if (!seen.has(alias)) state.servers.delete(alias)
+      }
+    }
+  }
+
+  async function use(callback, { waitFor, waitForSet, search = false, publicOnly = false, fresh = false } = {}) {
     if (closed) throw new CodexError("Codex session closed", "CODEX_TRANSPORT")
     clearIdle()
     const deadline = performance.now() + timeoutMs
     let { state, reused } = await ensure(deadline, waitFor, waitForSet, search, publicOnly)
+    const aliases = waitFor !== undefined ? [waitFor] : useTargetedSet(waitFor, waitForSet) ? [...waitForSet] : undefined
     let servers
     try {
+      let { cached, missing } = reused && !search && !fresh && aliases
+        ? readCachedServers(state, aliases)
+        : { cached: [], missing: aliases }
+      let fetched = []
+      const targetFor = names => names === undefined
+        ? { waitFor, waitForSet }
+        : names.length === 1 ? { waitFor: names[0] } : { waitForSet: new Set(names) }
       try {
-        servers = await state.conn.listServers({ waitFor, waitForSet, deadline, partial: search })
+        if (!cached.length || missing.length) {
+          fetched = await state.conn.listServers({ ...targetFor(cached.length ? missing : undefined), deadline, partial: search })
+        }
+        servers = cached.length ? [...cached, ...fetched] : fetched
       } catch (error) {
         const retryable = reused && error?.code === "CODEX_TRANSPORT"
         const failed = state
@@ -425,27 +470,53 @@ export function createCodexMcpSession(env, cwd, {
         await drop(failed, { force: error?.code === "CODEX_TIMEOUT" })
         if (!retryable) throw error
         ;({ state } = await ensure(deadline, waitFor, waitForSet, search, publicOnly))
-        servers = await state.conn.listServers({ waitFor, waitForSet, deadline, partial: search })
+        cached = []
+        missing = aliases
+        fetched = await state.conn.listServers({ waitFor, waitForSet, deadline, partial: search })
+        servers = fetched
       }
       // A connection that fails to start stays failed for as long as its Codex thread lives, so a call to it starts a new one.
-      if (reused && !search && servers.some(server => liveFault(server) === "failed")) {
+      if (reused && !search && fetched.some(server => liveFault(server) === "failed")) {
         const failed = state
         state = null
         await drop(failed)
         ;({ state } = await ensure(deadline, waitFor, waitForSet, search, publicOnly))
-        servers = await state.conn.listServers({ waitFor, waitForSet, deadline })
+        cached = []
+        missing = aliases
+        fetched = await state.conn.listServers({ waitFor, waitForSet, deadline })
+        servers = fetched
       }
-      recordReusable(state, servers, waitFor, waitForSet)
+      if (!cached.length || missing.length) {
+        const fetchedTarget = targetFor(cached.length ? missing : undefined)
+        recordReusable(state, fetched, fetchedTarget.waitFor, fetchedTarget.waitForSet)
+        if (fresh) {
+          for (const alias of aliases ?? servers.map(server => server.name)) state.servers.delete(alias)
+        } else {
+          recordCachedServers(state, fetched, cached.length ? missing : aliases)
+        }
+      }
       // When no connection answered, Codex itself may be stuck, so the next request starts a new one.
       if (servers.length && servers.every(server => server.runtimeStatus === UNANSWERED)) void retire(state, { force: state.users === 1 }, { wait: false })
       const { conn } = state
       if (search) return await callback(servers, undefined, conn.publicSearch)
-      return await callback(servers, (server, tool, args) => conn.callTool(server, tool, args, deadline))
+      const currentState = state
+      return await callback(servers, async (server, tool, args) => {
+        try {
+          const result = await conn.callTool(server, tool, args, deadline)
+          if (result?.isError || fresh) currentState.servers.delete(server.name)
+          return result
+        } catch (error) {
+          currentState.servers.delete(server.name)
+          throw error
+        }
+      })
     } catch (error) {
       if (state && (state.conn.dead || error?.code === "CODEX_TIMEOUT" || error?.code === "CODEX_TRANSPORT")) {
         const failed = state
         state = null
         await drop(failed, { force: error?.code === "CODEX_TIMEOUT" })
+      } else if (state && aliases) {
+        for (const alias of aliases) state.servers.delete(alias)
       }
       throw error
     } finally {

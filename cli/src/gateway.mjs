@@ -631,7 +631,7 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
       : watchAllowedSet.has(path) || promptGrantSet.has(path) ? [path] : []
     if (!paths.length) return await read(new Map())
     const wait = path === undefined
-      ? waitTarget(promptAliases)
+      ? { ...waitTarget(promptAliases), fresh: true }
       : { waitFor: path.slice(0, path.indexOf(".")) }
     try {
       return await session.use(async (servers, invoke) => {
@@ -857,13 +857,15 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
 
       firstRequest = false
       const previous = searchIndex
-      searchIndex = undefined
+      const invalidateSearch = () => { if (searchIndex === previous) searchIndex = undefined }
+      const fresh = writing || Boolean(calls?.some(call => call.expectedEndpoint !== undefined))
+      if (!calls || fresh || previous?.publicSearch || !previous?.live.length) searchIndex = undefined
       if (writing && !writes.has(args.path)) return wrongTool
       const paths = calls ? calls.map(call => call.path) : exact ? [exact] : allowed
       const remote = remotePaths(paths)
       const aliases = calls || exact ? new Set(remote.map(path => path.slice(0, path.indexOf(".")))) : allowedAliases
       const wait = calls
-        ? waitTarget(aliases)
+        ? { ...waitTarget(aliases), fresh }
         : { ...waitTarget(aliases), search: true, publicOnly: Boolean(prepared) }
       let subject = name === "execute" ? "Listing the connections" : `The ${name} request`
       let stopped = false
@@ -898,6 +900,7 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
           }
           if (writing) steps.push(planned(available.get(args.path)))
           if (!calls.every(call => available.has(call.path))) {
+            invalidateSearch()
             const faults = connectorFaults(servers, aliases)
             const named = Array.from(faults, ([alias, { why, next }]) => `Connector ${alias} ${why}. ${next}`)
             return failure(named.length ? `${named.join(" ")} No calls were made.` : "Tool unavailable. Search this gateway for allowed tools.")
@@ -932,13 +935,21 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
             reading = { step: steps.at(-1), before: position - 1 }
             return readOne(invoke, target, input, reading.step, subject)
           })
-          if (run.reply) return run.reply
+          if (run.reply) {
+            if (run.reply.result?.isError) invalidateSearch()
+            return run.reply
+          }
           // A script can join screened pieces into a secret, so its own words are screened again.
-          if (run.stopped ? containsSecret(run.stopped) : valueContainsSecret(run.text)) return sensitive
-          if (run.stopped) return failure(run.stopped)
-          // A successful read already checked each requested connection against its live catalog.
-          if (previous && !previous.publicSearch && servers.every(server => previous.live.some(row => isDeepStrictEqual(row, server))))
-            searchIndex = previous
+          if (run.stopped ? containsSecret(run.stopped) : valueContainsSecret(run.text)) {
+            invalidateSearch()
+            return sensitive
+          }
+          if (run.stopped) {
+            invalidateSearch()
+            return failure(run.stopped)
+          }
+          if (previous && !servers.every(server => previous.live.some(row => isDeepStrictEqual(row, server))))
+            invalidateSearch()
           return { result: { content: [{ type: "text", text: run.text }] } }
         }
         if (remote.length === paths.length) return await session.use(handle, wait)
@@ -949,6 +960,7 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
         if (!remote.length) return await withLocal([])
         return await session.use(withLocal, wait)
       } catch (error) {
+        invalidateSearch()
         if (writing && (!dispatching || error?.unsent)) {
           const stage = dispatching ? "The write" : "Listing the connections"
           return failure(`${codexFailure(error, stage)} The change was not sent.`)

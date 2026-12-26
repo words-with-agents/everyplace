@@ -289,3 +289,20 @@ test("skills list caches descriptions so a follow-up query over >16 skills perfo
   assert.equal(matched.length, 25)
   assert.equal(readSpy.mock.callCount(), 0)
 })
+
+test("warm skill list and search over 600 skills perform zero file re-reads", async t => {
+  const files: Record<string, string> = {}
+  for (let i = 0; i < 600; i++) {
+    const name = `large-skill-${String(i).padStart(4, "0")}`
+    files[`skills/${name}/SKILL.md`] = `---\nname: ${name}\ndescription: Deploy workflow helper ${i}\n---\nInstructions ${i}`
+  }
+  const { manifest } = store(t, files)
+  await new Promise(resolve => setTimeout(resolve, 150))
+
+  assert.equal(parsed(profileSkills(manifest, {})).length, 600)
+
+  const readSpy = t.mock.method(fs, "readFileSync")
+  assert.equal(parsed(profileSkills(manifest, {})).length, 600)
+  assert.equal(parsed(profileSkills(manifest, { query: "workflow" })).length, 600)
+  assert.equal(readSpy.mock.callCount(), 0)
+})

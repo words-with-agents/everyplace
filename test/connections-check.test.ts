@@ -307,6 +307,97 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
   assert.equal(spawnCount(), 6)
 })
 
+test("warm Codex session caches healthy per-alias status and invalidates on error, fresh, TTL or config change", async t => {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-status-cache-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const codexHome = join(root, "codex-home")
+  mkdirSync(codexHome)
+  writeFileSync(join(codexHome, "config.toml"), 'mcp_oauth_credentials_store = "file"\n')
+  const eventsFile = join(root, "events")
+  writeFileSync(join(root, "codex"), `#!${process.execPath}
+const fs = require("node:fs")
+const log = entry => fs.appendFileSync(${JSON.stringify(eventsFile)}, entry + "\\n")
+log("spawn")
+const servers = [
+  { name: "alpha", runtimeStatus: "connected", authStatus: "oAuth", environmentId: "scope", tools: { echo: { name: "echo" } } },
+  { name: "beta", runtimeStatus: "connected", authStatus: "oAuth", environmentId: "scope", tools: { echo: { name: "echo" } } },
+]
+require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
+  const { id, method, params } = JSON.parse(line)
+  if (method === "initialized") return
+  if (method === "thread/start") return console.log(JSON.stringify({ id, result: { thread: { id: "t1" } } }))
+  if (method === "mcpServerStatus/list") {
+    log("status:" + (params.serverName ?? "*"))
+    return console.log(JSON.stringify({ id, result: { data: params.serverName ? servers.filter(s => s.name === params.serverName) : servers } }))
+  }
+  if (method === "mcpServer/tool/call") {
+    if (params.arguments.mode === "rpc-error") return console.log(JSON.stringify({ id, error: { code: -32603, message: "boom" } }))
+    if (params.arguments.mode === "tool-error") return console.log(JSON.stringify({ id, result: { isError: true, content: [{ type: "text", text: "err" }] } }))
+    return console.log(JSON.stringify({ id, result: { ok: params.server } }))
+  }
+  console.log(JSON.stringify({ id, result: {} }))
+})
+`, { mode: 0o700 })
+
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() })
+  const session = createCodexMcpSession({ PATH: root, CODEX_HOME: codexHome }, codexHome, { idleMs: 60_000 })
+  t.after(() => session.close())
+  const readEvents = () => readFileSync(eventsFile, "utf8").trim().split("\n")
+  const statusCount = (name: string) => readEvents().filter(e => e === `status:${name}`).length
+  const callOne = (alias: string, mode = "ok", opts: object = {}) => session.use(
+    (servers: any[], invoke: any) => invoke(servers.find(s => s.name === alias), "echo", { mode }),
+    { waitFor: alias, ...opts },
+  )
+
+  await callOne("alpha")
+  await callOne("alpha")
+  await callOne("alpha")
+  assert.equal(statusCount("alpha"), 1)
+  assert.equal(readEvents().filter(e => e === "spawn").length, 1)
+
+  // Partial cache hit on waitForSet queries only the uncached alias.
+  await session.use(
+    (servers: any[]) => assert.deepEqual(servers.map(s => s.name).sort(), ["alpha", "beta"]),
+    { waitForSet: new Set(["alpha", "beta"]) },
+  )
+  assert.equal(statusCount("alpha"), 1)
+  assert.equal(statusCount("beta"), 1)
+
+  // Tool isError invalidates only that alias.
+  await callOne("alpha", "tool-error")
+  await callOne("alpha")
+  assert.equal(statusCount("alpha"), 2)
+  assert.equal(statusCount("beta"), 1)
+
+  // Codex RPC error invalidates that alias.
+  await assert.rejects(callOne("alpha", "rpc-error"), { code: "CODEX_RPC" })
+  await callOne("alpha")
+  assert.equal(statusCount("alpha"), 3)
+
+  // fresh: true bypasses and clears the cached status for that alias.
+  await callOne("alpha", "ok", { fresh: true })
+  assert.equal(statusCount("alpha"), 4)
+  await callOne("alpha")
+  assert.equal(statusCount("alpha"), 5)
+
+  // search: true refreshes live and repopulates the cache for subsequent reads.
+  await session.use(() => {}, { waitFor: "alpha", search: true })
+  assert.equal(statusCount("alpha"), 6)
+  await callOne("alpha")
+  assert.equal(statusCount("alpha"), 6)
+
+  // Advancing past the 30 s TTL forces a refresh.
+  t.mock.timers.tick(30_001)
+  await callOne("alpha")
+  assert.equal(statusCount("alpha"), 7)
+
+  // Updating .credentials.json recycles the session and refreshes status.
+  writeFileSync(join(codexHome, ".credentials.json"), '{"mcp":{}}')
+  await callOne("alpha")
+  assert.equal(statusCount("alpha"), 8)
+  assert.equal(readEvents().filter(e => e === "spawn").length, 2)
+})
+
 // Calls take `ms` and log when they start and end, so a test sees which ones overlapped and which process served them.
 function overlapFixture(t: TestContext, store: "file" | "auto", authStatus: string, options = {}) {
   const root = mkdtempSync(join(tmpdir(), "everyplace-overlap-"))
