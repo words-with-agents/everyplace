@@ -170,7 +170,8 @@ async function peekMcpRequest(request: Request): Promise<PeekedMcp | null> {
         if (done) break
         size += value.byteLength
         if (size > MAX_PEEK_BYTES) {
-          await reader.cancel().catch(() => {})
+          // Cancellation can wait for the original branch, which the handler reads after this peek.
+          void reader.cancel().catch(() => {})
           return null
         }
         chunks.push(value)

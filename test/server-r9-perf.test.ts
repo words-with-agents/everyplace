@@ -224,6 +224,30 @@ test("teleproxySummaryResponse SQL CASE 304 transfers 0 accounts bytes and prese
   assert.deepEqual(await afterUnset.json(), { updatedAt: null, accounts: [] })
 })
 
+test("agentMcp returns 413 for a chunked body over 2 MiB", { timeout: 5000 }, async () => {
+  const handler = defineHandler(agentMcp(trackedD1().d1, {
+    user: { id: "owner", email: "owner@example.org", emailVerified: true },
+    scopes: [],
+    clientId: "test",
+    clientName: "test",
+  }, "", []))
+  const request = new Request("https://example.test/mcp", {
+    method: "POST",
+    headers: { "content-type": "application/json", accept: "application/json", "mcp-protocol-version": "2025-11-25" },
+    body: new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array(2 * 1024 * 1024))
+        controller.enqueue(new Uint8Array(1))
+        controller.enqueue(new Uint8Array(2))
+        controller.close()
+      },
+    }),
+    duplex: "half",
+  } as RequestInit)
+  assert.equal(request.headers.has("content-length"), false)
+  assert.equal((await handler.fetch(request)).status, 413)
+})
+
 test("agentMcp skips upfront workspaces scan on explicit-id read calls while preserving gating and CUA instructions", async () => {
   const tracked = trackedD1()
   const db = tracked.d1
