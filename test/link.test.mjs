@@ -7,14 +7,15 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { test } from "node:test"
-import { createSource, readSourceSessionTail } from "@agntn/sessions"
+import { createSource, listSourceSessions, readSourceSessionTail } from "@agntn/sessions"
 import { readPairingLink } from "fleetlink/pairing"
 import { createEventLog } from "fleetlink/stream"
 import { createSpanRecorder, newTrace } from "fleetlink/trace"
 import { findSession } from "../app/utils/link-resume.ts"
+import { antigravitySource } from "../cli/src/antigravity-sessions.mjs"
 import { linkHost, startLink } from "../cli/src/link.mjs"
 import { createSender } from "../cli/src/link-send.mjs"
-import { countedLog, createClaudeFiles, createSessions, poolDir, readJsonlTail, sessionMethods, sessionSources } from "../cli/src/link-sessions.mjs"
+import { countedLog, createClaudeFiles, createCodexFiles, createDirWatcher, createSessions, poolDir, readJsonlHead, readJsonlTail, sessionMethods, sessionSources } from "../cli/src/link-sessions.mjs"
 import { ANTIGRAVITY_ID, CLAUDE_ID, CODEX_ID, SITE, antigravity, antigravityStep, cli, fixtures, freePort, linkCommand, pairDevice, portRefuses, run, until } from "./link-fixtures.mjs"
 
 test("link serves agent sessions to paired devices and survives a restart", async (t) => {
@@ -1002,4 +1003,340 @@ test("Antigravity resume supports from:end, incremental appends, unfinished tran
   const shrunk = await source.resume(path, { position: editedPrefix.position })
   assert.equal(shrunk.restarted, true)
   assert.equal(shrunk.messages.length, 2)
+})
+
+test("readHead matches @agntn/sessions across Claude (0 subagent walks), Codex (.jsonl + .json) and Antigravity batch summaries", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-link-head-"))
+  const { env, where, project, claude, claudeLine, codex } = fixtures(root)
+  const lockedSub = join(project, CLAUDE_ID, "subagents")
+  let titledDb
+  t.after(() => {
+    if (existsSync(lockedSub)) chmodSync(lockedSub, 0o755)
+    if (titledDb && existsSync(titledDb)) chmodSync(titledDb, 0o600)
+    rmSync(root, { recursive: true, force: true })
+  })
+
+  // Claude: multi-chunk (>64 KB) with split UTF-8, non-message lines before first 20 messages, and a locked subagents dir.
+  mkdirSync(lockedSub, { recursive: true })
+  writeFileSync(join(lockedSub, "agent-1.jsonl"), claudeLine("sub1", null, 0, "user", "subagent line"))
+  chmodSync(lockedSub, 0o000)
+
+  const bigPad = "é✓🚀漢字".repeat(600)
+  const lines = [JSON.stringify({ type: "progress", data: bigPad }) + "\n"]
+  for (let i = 0; i < 30; i++) {
+    lines.push(claudeLine(`h${i}`, i ? `h${i - 1}` : null, i, i % 2 === 0 ? "user" : "assistant", i % 2 === 0 ? `Head prompt ${i} ${bigPad}` : [{ type: "text", text: `Head reply ${i}` }]))
+  }
+  // Trailing line without newline on a tiny file as well.
+  writeFileSync(claude, lines.join(""))
+  assert.ok(statSync(claude).size > 100_000)
+
+  const claudeSrc = createSource("claude", { paths: [project] })
+  const claudeSt = statSync(claude)
+  const fastClaude = await readJsonlHead(claudeSrc, { path: claude, sessionId: CLAUDE_ID, mtime: claudeSt.mtimeMs }, { limit: 20, chunkStart: 4096 })
+  // Compare against @agntn/sessions read (temporarily restore subagents dir for the slow oracle only).
+  chmodSync(lockedSub, 0o755)
+  const slowClaude = []
+  for await (const m of claudeSrc.read({ sessionId: CLAUDE_ID })) {
+    slowClaude.push(m)
+    if (slowClaude.length === 20) break
+  }
+  chmodSync(lockedSub, 0o000)
+  assert.deepStrictEqual(fastClaude, slowClaude)
+
+  const summarize = async (name, msgs) => (await listSourceSessions({ name, available: () => true, async *read() { yield* msgs } }, 0, 1)).sessions[0]
+  assert.deepStrictEqual(await summarize("claude", fastClaude), await summarize("claude", slowClaude))
+
+  // Codex: .jsonl parity + legacy .json fallback.
+  const codexDir = join(codex, "..")
+  const codexSrc = createSource("codex", { paths: [codexDir] })
+  const codexSt = statSync(codex)
+  const fastCodex = await readJsonlHead(codexSrc, { path: codex, sessionId: CODEX_ID, mtime: codexSt.mtimeMs }, { limit: 20, chunkStart: 64 })
+  const slowCodex = []
+  for await (const m of codexSrc.read({ sessionId: CODEX_ID })) {
+    slowCodex.push(m)
+    if (slowCodex.length === 20) break
+  }
+  assert.deepStrictEqual(fastCodex, slowCodex)
+  assert.deepStrictEqual(await summarize("codex", fastCodex), await summarize("codex", slowCodex))
+
+  const legacyId = "0199abcd-7777-4777-8777-777777777777"
+  writeFileSync(join(codexDir, `rollout-2026-12-16T09-00-00-${legacyId}.json`), JSON.stringify({
+    session: { id: legacyId, timestamp: new Date().toISOString() },
+    items: [{ type: "message", role: "user", content: [{ type: "input_text", text: "Legacy JSON prompt" }] }],
+  }))
+
+  // Antigravity: titled session skips opening <id>.db completely (proven via chmod 0o000); untitled falls back to <id>.db.
+  const conversation = antigravity(where.home, root)
+  conversation.close()
+  const agData = join(where.home, ".gemini", "antigravity-cli")
+  const titledId = "0199abcd-8888-4888-8888-888888888888"
+  titledDb = join(agData, "conversations", `${titledId}.db`)
+  copyFileSync(conversation.path, titledDb)
+  chmodSync(titledDb, 0o000)
+  const noRowId = "0199abcd-8888-4888-8888-888888888889"
+  copyFileSync(conversation.path, join(agData, "conversations", `${noRowId}.db`))
+  const sumDb = new DatabaseSync(join(agData, "conversation_summaries.db"))
+  sumDb.prepare("INSERT INTO conversation_summaries VALUES (?, ?, ?, NULL)").run(titledId, "Batch title from summaries", JSON.stringify([`file://${root}/titled`]))
+  sumDb.close()
+
+  // Listing succeeds with subagents/ AND titledDb both chmod 0o000 — proves 0 subagent walks and 0 titled <id>.db opens.
+  const sessions = createSessions({ sources: sessionSources(env, where), events: createEventLog(), recorder: createSpanRecorder({ sink() {} }), logger: quiet, t3Dir: join(where.home, ".t3"), sendable: () => null })
+  t.after(() => sessions.close())
+  const listed = (await sessions.list({ limit: 50 })).sessions
+  const byId = new Map(listed.map(s => [s.id, s]))
+  assert.equal(byId.get(`claude:${CLAUDE_ID}`).folder, "/work/demo")
+  assert.ok(byId.get(`claude:${CLAUDE_ID}`).title.startsWith("Head prompt 0"))
+  assert.equal(byId.get(`codex:${legacyId}`).title, "Legacy JSON prompt")
+  assert.deepEqual([byId.get(`antigravity:${titledId}`).title, byId.get(`antigravity:${titledId}`).folder], ["Batch title from summaries", `${root}/titled`])
+  assert.deepEqual([byId.get(`antigravity:${ANTIGRAVITY_ID}`).title, byId.get(`antigravity:${ANTIGRAVITY_ID}`).folder], ["Which tests are slow?", root])
+  assert.deepEqual([byId.get(`antigravity:${noRowId}`).title, byId.get(`antigravity:${noRowId}`).folder], ["Which tests are slow?", null])
+})
+
+test("readTail incremental 64-byte guard handles appends and falls back cleanly on rewrite or truncation", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-link-inc-tail-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const { env, where, claude, claudeLine, codex } = fixtures(root)
+  const pad = "Z".repeat(800)
+
+  // >350 KB Claude & Codex transcripts so both enter the counts cache (>256 KB).
+  const cLines = []
+  for (let i = 0; i < 450; i++) cLines.push(claudeLine(`c${i}`, i ? `c${i - 1}` : null, i, i % 2 === 0 ? "user" : "assistant", i % 2 === 0 ? `cp ${i} ${pad}` : [{ type: "text", text: `cr ${i} ${pad}` }]))
+  writeFileSync(claude, cLines.join(""))
+  assert.ok(statSync(claude).size > 350_000)
+
+  const xLines = [JSON.stringify({ timestamp: new Date(1700000000000).toISOString(), type: "session_meta", payload: { id: CODEX_ID, cwd: "/work/other" } })]
+  for (let i = 0; i < 450; i++) {
+    const ts = new Date(1700000000000 + i * 1000).toISOString()
+    xLines.push(JSON.stringify({ timestamp: ts, type: "response_item", payload: { type: "message", role: i % 2 === 0 ? "user" : "assistant", content: [{ type: i % 2 === 0 ? "input_text" : "output_text", text: `xp ${i} ${pad}` }] } }))
+  }
+  writeFileSync(codex, xLines.join("\n") + "\n")
+  assert.ok(statSync(codex).size > 350_000)
+
+  const sessions = createSessions({ sources: sessionSources(env, where), events: createEventLog(), recorder: createSpanRecorder({ sink() {} }), logger: quiet, t3Dir: join(where.home, ".t3"), sendable: () => null })
+  t.after(() => sessions.close())
+  await sessions.list()
+
+  // Warm counts cache for both.
+  assert.equal((await sessions.tail({ id: `claude:${CLAUDE_ID}`, limit: 5 })).total, 450)
+  assert.equal((await sessions.tail({ id: `codex:${CODEX_ID}`, limit: 5 })).total, 450)
+
+  // Small append on Claude & Codex takes the incremental 64-byte guard path (reads far less than full file).
+  appendFileSync(claude, claudeLine("c450", "c449", 450, "user", "Incremental Claude 1") + claudeLine("c451", "c450", 451, "assistant", [{ type: "text", text: "Incremental Claude 2" }]))
+  const r0 = readProcRchar()
+  const cApp = await sessions.tail({ id: `claude:${CLAUDE_ID}`, limit: 3 })
+  const r1 = readProcRchar()
+  assert.equal(cApp.total, 452)
+  assert.deepEqual(cApp.messages.slice(-2).map(m => m.text), ["Incremental Claude 1", "Incremental Claude 2"])
+  if (r0 !== null && r1 !== null) assert.ok(r1 - r0 < statSync(claude).size * 0.85, `Claude incremental tail read ${r1 - r0} of ${statSync(claude).size}`)
+
+  appendFileSync(codex, JSON.stringify({ timestamp: new Date(1700000900000).toISOString(), type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "Incremental Codex 1" }] } }) + "\n")
+  const xr0 = readProcRchar()
+  const xApp = await sessions.tail({ id: `codex:${CODEX_ID}`, limit: 2 })
+  const xr1 = readProcRchar()
+  assert.equal(xApp.total, 451)
+  assert.equal(xApp.messages.at(-1).text, "Incremental Codex 1")
+  if (xr0 !== null && xr1 !== null) assert.ok(xr1 - xr0 < statSync(codex).size * 0.85, `Codex incremental tail read ${xr1 - xr0} of ${statSync(codex).size}`)
+
+  // Trailing line without newline, then newline + another line: must neither double-count nor miss.
+  appendFileSync(claude, claudeLine("c452", "c451", 452, "user", "No newline yet").slice(0, -1))
+  assert.equal((await sessions.tail({ id: `claude:${CLAUDE_ID}`, limit: 2 })).total, 453)
+  appendFileSync(claude, "\n" + claudeLine("c453", "c452", 453, "assistant", [{ type: "text", text: "After newline" }]))
+  const afterNl = await sessions.tail({ id: `claude:${CLAUDE_ID}`, limit: 2 })
+  assert.equal(afterNl.total, 454)
+  assert.deepEqual(afterNl.messages.map(m => m.text), ["No newline yet", "After newline"])
+
+  // Bad condition 1: in-place rewrite mutating the tail guard bytes AND growing file size -> invalidates guard -> full scan.
+  const rewritten = cLines.slice(0, 440).join("") + claudeLine("rw1", null, 500, "user", "Rewritten bigger " + "Q".repeat(20_000))
+  writeFileSync(claude, rewritten)
+  assert.ok(statSync(claude).size > 350_000)
+  const afterRewrite = await sessions.tail({ id: `claude:${CLAUDE_ID}`, limit: 2 })
+  assert.equal(afterRewrite.total, 441)
+  assert.ok(afterRewrite.messages.at(-1).text.startsWith("Rewritten bigger"))
+
+  // Bad condition 2: truncation -> invalidates cache -> full scan.
+  writeFileSync(claude, cLines.slice(0, 5).join(""))
+  const afterTrunc = await sessions.tail({ id: `claude:${CLAUDE_ID}`, limit: 10 })
+  assert.equal(afterTrunc.total, 5)
+  assert.equal(afterTrunc.messages.length, 5)
+})
+
+test("createCodexFiles, async antigravity files, source.locate and multiplexed dir watcher work cleanly", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-link-caches-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const now = Date.now()
+  const today = new Date(now)
+  const y = String(today.getUTCFullYear())
+  const mo = String(today.getUTCMonth() + 1).padStart(2, "0")
+  const da = String(today.getUTCDate()).padStart(2, "0")
+
+  const codexSessions = join(root, "codex", "sessions")
+  const codexArchived = join(root, "codex", "archived_sessions")
+  const oldDay = join(codexSessions, "2024", "01", "15")
+  const curDay = join(codexSessions, y, mo, da)
+  mkdirSync(oldDay, { recursive: true })
+  mkdirSync(curDay, { recursive: true })
+  mkdirSync(codexArchived, { recursive: true })
+
+  const oldId = "0199aaaa-1111-4111-8111-000000000001"
+  const curId = "0199aaaa-1111-4111-8111-000000000002"
+  const zstOnlyId = "0199aaaa-1111-4111-8111-000000000003"
+  const legacyJsonId = "custom-legacy-id-99"
+  const oldFile = join(oldDay, `rollout-2024-01-15T10-00-00-${oldId}.jsonl`)
+  const curFile = join(curDay, `rollout-${y}-${mo}-${da}T10-00-00-${curId}.jsonl`)
+  const shadowedZst = `${curFile}.zst`
+  const zstOnly = join(codexArchived, `rollout-${y}-${mo}-${da}T10-00-00-${zstOnlyId}.jsonl.zst`)
+  const legacyJson = join(codexArchived, "rollout-legacy.json")
+  writeFileSync(oldFile, "{}\n")
+  writeFileSync(curFile, "{}\n")
+  writeFileSync(shadowedZst, "compressed")
+  writeFileSync(zstOnly, "compressed")
+  writeFileSync(legacyJson, JSON.stringify({ session: { id: legacyJsonId }, items: [] }))
+
+  const oldDate = new Date(now - 60 * DAY)
+  const settled = new Date(now - 10_000)
+  utimesSync(oldFile, oldDate, oldDate)
+  for (const dir of [oldDay, join(codexSessions, "2024", "01"), join(codexSessions, "2024"), curDay, codexArchived]) {
+    utimesSync(dir, settled, settled)
+  }
+
+  const codexFiles = createCodexFiles([codexSessions, codexArchived], { fullSweepMs: 80 })
+  const since = now - 7 * DAY
+  const first = await codexFiles({ since })
+  assert.deepEqual(first.map(f => f.sessionId).sort(), [curId, legacyJsonId, zstOnlyId].sort())
+
+  // Touching the old file in a settled 2024/01/15 dir is skipped until fullSweepMs.
+  utimesSync(oldFile, new Date(), new Date())
+  assert.deepEqual((await codexFiles({ since })).map(f => f.sessionId).sort(), [curId, legacyJsonId, zstOnlyId].sort())
+
+  // Creating a brand-new date dir + file is seen immediately.
+  const nextDay = join(codexSessions, y, mo, da === "28" ? "27" : "28")
+  mkdirSync(nextDay, { recursive: true })
+  const brandNewId = "0199aaaa-1111-4111-8111-000000000004"
+  writeFileSync(join(nextDay, `rollout-${y}-${mo}-28T10-00-00-${brandNewId}.jsonl`), "{}\n")
+  assert.ok((await codexFiles({ since })).some(f => f.sessionId === brandNewId))
+
+  // locate() finds old session directly without full sweep, and rejects traversal.
+  const locatedOld = await codexFiles.locate(oldId)
+  assert.equal(locatedOld?.path, oldFile)
+  assert.equal(await codexFiles.locate("../escape"), undefined)
+  assert.equal(await codexFiles.locate("nonexistent"), undefined)
+
+  // Periodic sweep catches the resumed old file.
+  await new Promise(resolve => setTimeout(resolve, 100))
+  assert.ok((await codexFiles({ since })).some(f => f.sessionId === oldId))
+
+  // Async Antigravity files() leaves event loop free, caches settled dir, handles -wal and locate().
+  const agHome = join(root, "ag-home")
+  const agConv = antigravity(agHome, root)
+  t.after(() => agConv.close())
+  const agData = join(agHome, ".gemini", "antigravity-cli")
+  const agOldId = "0199bbbb-2222-4222-8222-000000000001"
+  const agOldPath = join(agData, "conversations", `${agOldId}.db`)
+  copyFileSync(agConv.path, agOldPath)
+  utimesSync(agOldPath, oldDate, oldDate)
+  utimesSync(join(agData, "conversations"), settled, settled)
+
+  const agSrc = antigravitySource(agData, { fullSweepMs: 80 })
+  let turns = 0
+  let done = false
+  const spin = () => done || setImmediate(() => { turns += 1; spin() })
+  const agListing = agSrc.files({ since })
+  spin()
+  const agRecent = await agListing
+  done = true
+  assert.ok(turns > 0, "antigravitySource.files() blocked the event loop synchronously")
+  assert.deepEqual(agRecent.map(f => f.sessionId), [ANTIGRAVITY_ID])
+  assert.equal((await agSrc.locate(agOldId))?.path, agOldPath)
+  assert.equal(await agSrc.locate("../escape"), undefined)
+
+  // Multiplexed createDirWatcher: 25 sessions in 1 dir = 1 watch(), isolated dispatch, cleans up on last unwatch.
+  const opened = []
+  let closed = 0
+  const dw = createDirWatcher((dir, listener) => {
+    const entry = { dir, listener, close() { closed++ } }
+    opened.push(entry)
+    return entry
+  })
+  const hits = Array.from({ length: 25 }, () => 0)
+  const unwatch = hits.map((_, i) => dw.watch(join(root, "shared-dir", `s${i}.db`), () => { hits[i]++ }))
+  assert.equal(opened.length, 1)
+  assert.equal(dw.dirs(), 1)
+  opened[0].listener("change", "s7.db")
+  opened[0].listener("change", "s7.db-wal")
+  opened[0].listener("change", "s7.db-shm")
+  opened[0].listener("change", null)
+  assert.equal(hits[7], 2)
+  assert.equal(hits.reduce((a, b) => a + b, 0), 2)
+  for (let i = 0; i < 24; i++) unwatch[i]()
+  assert.equal(closed, 0)
+  assert.equal(dw.dirs(), 1)
+  unwatch[24]()
+  assert.equal(closed, 1)
+  assert.equal(dw.dirs(), 0)
+})
+
+test("Antigravity reverse-order tail and incremental resume match full decode across non-message steps, unfinished steps and early mutations", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-link-ag-tail-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const agConv = antigravity(root, root)
+  t.after(() => agConv.close())
+  const agData = join(root, ".gemini", "antigravity-cli")
+  const source = antigravitySource(agData)
+  const { path } = agConv
+
+  const db = new DatabaseSync(path)
+  t.after(() => db.close())
+  const ins = db.prepare("INSERT INTO steps (step_type, status, step_payload) VALUES (?, ?, ?)")
+  for (let i = 0; i < 40; i++) {
+    if (i % 5 === 0) ins.run(999, 3, Buffer.from("meta"))
+    else if (i % 7 === 0) ins.run(14, 3, Buffer.alloc(0))
+    else if (i % 2 === 0) {
+      const [type, payload] = antigravityStep(10 + i, { prompt: `Turn ${i}` })
+      ins.run(type, 3, payload)
+    } else {
+      const [type, payload] = antigravityStep(10 + i, { reply: `Reply ${i}`, calls: [[`tc-${i}`, "Bash", `{"cmd":"ls ${i}"}`]] })
+      ins.run(type, 3, payload)
+    }
+  }
+  // Trailing unfinished step (status = 2) plus a finished step after it that must remain hidden.
+  const [pendType, pendPayload] = antigravityStep(100, { prompt: "Streaming unfinished" })
+  ins.run(pendType, 2, pendPayload)
+  const [hiddenType, hiddenPayload] = antigravityStep(101, { prompt: "After unfinished" })
+  ins.run(hiddenType, 3, hiddenPayload)
+
+  const full = await readSourceSessionTail(source, ANTIGRAVITY_ID, { limit: 100 })
+  for (const limit of [1, 3, 10, 25, 100]) {
+    const fast = await source.tail(path, limit)
+    assert.equal(fast.total, full.total, `tail total diverged at limit=${limit}`)
+    assert.deepStrictEqual(fast.messages, full.messages.slice(-limit), `tail messages diverged at limit=${limit}`)
+  }
+
+  // tail.position seamlessly resumes with 0 restarts when unfinished step finishes.
+  const tailSnap = await source.tail(path, 10)
+  const noop = await source.resume(path, { position: tailSnap.position })
+  assert.deepEqual([noop.restarted, noop.messages.length, noop.position], [false, 0, tailSnap.position])
+
+  db.prepare("UPDATE steps SET status = 3 WHERE step_type = ? AND status = 2").run(pendType)
+  const resumed = await source.resume(path, { position: tailSnap.position })
+  assert.equal(resumed.restarted, false)
+  assert.deepEqual(resumed.messages.map(m => m.blocks[0].text), ["Streaming unfinished", "After unfinished"])
+
+  // Bad condition 1: resize an EARLY step (idx = 1, well outside 4-row boundary) -> full replay reset.
+  const [, resizedPayload] = antigravityStep(0, { prompt: "Which tests are slow? (resized early step!)" })
+  db.prepare("UPDATE steps SET step_payload = ? WHERE idx = 1").run(resizedPayload)
+  const afterResize = await source.resume(path, { position: resumed.position })
+  assert.equal(afterResize.restarted, true)
+  assert.equal(afterResize.messages[0].blocks[0].text, "Which tests are slow? (resized early step!)")
+
+  // Bad condition 2: mutate status of an EARLY step (idx = 2 -> unfinished) -> full replay reset stopping before idx = 2.
+  db.prepare("UPDATE steps SET status = 2 WHERE idx = 2").run()
+  const afterEarlyStatus = await source.resume(path, { position: afterResize.position })
+  assert.equal(afterEarlyStatus.restarted, true)
+  assert.equal(afterEarlyStatus.messages.length, 1)
+
+  // Restore idx = 2, verify corrupt/legacy cursor also cleanly restarts.
+  db.prepare("UPDATE steps SET status = 3 WHERE idx = 2").run()
+  const fromLegacy = await source.resume(path, { position: "5:legacyhash" })
+  assert.equal(fromLegacy.restarted, true)
+  assert.equal(fromLegacy.messages.length, full.total + 2)
 })
