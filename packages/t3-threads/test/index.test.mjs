@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import childProcess, { execFileSync } from "node:child_process"
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { syncBuiltinESMExports } from "node:module"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -82,6 +82,14 @@ test("threadRuns counts a thread's runs and says whether one is active", t => {
     assert.deepEqual(threadRuns(dir, "active"), { exists: true, runs: 2, busy: true }, status)
     db.exec("DELETE FROM orchestration_v2_projection_runs WHERE run_id = 'a2'")
   }
+})
+
+test("threadRuns allows CLI fallback when stat fails", t => {
+  const dir = mkdtempSync(join(tmpdir(), "t3-threads-"))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  mkdirSync(join(dir, "userdata"))
+  symlinkSync(t3Database(dir), t3Database(dir))
+  assert.equal(threadRuns(dir, "t1"), null)
 })
 
 test("threadRuns reuses a read-only handle without blocking WAL checkpoints and recovers from delete/recreate", t => {

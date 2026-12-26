@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import childProcess from "node:child_process"
 import { EventEmitter } from "node:events"
 import { syncBuiltinESMExports } from "node:module"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { basename, dirname, join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
@@ -682,6 +682,10 @@ test("host.projects caches statev2 reads, invalidates on WAL/DELETE changes and 
   const dbDir = join(where.home, ".t3", "userdata")
   const dbFile = join(dbDir, "statev2.sqlite")
   mkdirSync(dbDir, { recursive: true })
+  // A symlink loop makes stat throw even with throwIfNoEntry disabled.
+  symlinkSync(dbFile, dbFile)
+  assert.deepEqual(host.projects(), [])
+  rmSync(dbFile)
   let db = new DatabaseSync(dbFile)
   const closeDb = () => {
     try {

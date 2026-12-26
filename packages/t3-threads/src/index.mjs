@@ -111,12 +111,12 @@ function openRunsHandle(file, st) {
  */
 export function threadRuns(dir, id) {
   const file = t3Database(dir)
-  const st = statSync(file, { bigint: true, throwIfNoEntry: false })
-  if (!st) {
-    closeRunsHandle(file)
-    return null
-  }
   try {
+    const st = statSync(file, { bigint: true, throwIfNoEntry: false })
+    if (!st) {
+      closeRunsHandle(file)
+      return null
+    }
     const { stmt } = openRunsHandle(file, st)
     const row = stmt.get(id, id)
     return { exists: row.found === 1, runs: row.runs, busy: row.active > 0 }

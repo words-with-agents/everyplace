@@ -383,15 +383,15 @@ export function createHost({ dir, where, env, t3Dir, sessions, sender, logger })
     // Without T3 a start needs a folder, and a path never leaves this computer.
     projects() {
       if (!hasT3Binary()) return []
-      const t3 = t3Home(env, where.home)
-      const file = t3Database(t3)
-      const stamp = sqliteStamp(file)
-      if (!stamp) {
-        projectsCache = undefined
-        return []
-      }
-      if (projectsCache && projectsCache.file === file && projectsCache.stamp === stamp) return projectsCache.names.slice()
       try {
+        const t3 = t3Home(env, where.home)
+        const file = t3Database(t3)
+        const stamp = sqliteStamp(file)
+        if (!stamp) {
+          projectsCache = undefined
+          return []
+        }
+        if (projectsCache && projectsCache.file === file && projectsCache.stamp === stamp) return projectsCache.names.slice()
         const names = t3ProjectNames(t3)
         projectsCache = { file, stamp, names }
         return names.slice()
