@@ -54,60 +54,64 @@ function command(bin: string, args: string[], input?: string, env = process.env)
   }
 }
 
-function recover(t3: DatabaseSync, claims: ReturnType<typeof openQuotaClaims>) {
+function recover(t3: DatabaseSync) {
   t3.exec("PRAGMA busy_timeout = 5000")
   const since = new Date(Date.now() - 15 * 60_000).toISOString()
   const until = new Date(Date.now() - 10_000).toISOString()
   const window = { 1: since, 2: until }
   const rows = t3.prepare(failures + " ORDER BY r.completed_at").all(window)
-  const latest = t3.prepare(failures + " AND t.thread_id = ?3 AND r.run_id = ?4")
-  let attempts = 0
-  let sent = 0
-  for (const { threadId, runId, sessionId, failedAt, model, instance, snoozedUntil, recovery } of rows) {
-    if (typeof threadId !== "string" || typeof runId !== "string" || (snoozedUntil !== null && typeof snoozedUntil !== "string")
-      || typeof sessionId !== "string" || !sessionId
-      || typeof model !== "string" || claims.held(threadId)) continue
-    const claude = instance === "claudeAgent"
-    // Claude sessions live with the profiles on this computer, so another host cannot vouch for them.
-    if (claude ? primary : !/^gpt-[\d.]+-astra$/.test(model)) continue
-    const wake = recovery && JSON.parse(String(recovery))
-    if (!mayUsePool(runId, snoozedUntil, wake)) continue
-    const current = () => {
-      const thread = command("t3", ["thread", "show", "--json", "--messages", "1", "--base-dir", home, threadId])?.thread
-      return leaveAlone(thread, threadId, runId, snoozedUntil) === null
-        && thread.status === "failed" && thread.providerInstanceId === instance && thread.model === model
-    }
-    if (!current()) continue
-    const input = JSON.stringify({ sessionId, failedAt, model }) + "\n"
-    const result = primary
-      ? command("ssh", ["-o", "BatchMode=yes", "--", primary, ".local/bin/everyplace-recover-codex"], input)
-      : claude
-        ? command("teleproxy-pilot", ["recover-claude"], input, { ...process.env, TELEPROXY_POOL_DIR: claudePool })
-        : command("teleproxy-pilot", ["recover-codex"], input)
-    if (result?.ready !== true) continue
-    const eligible = () => {
-      const checked = latest.get({ ...window, 3: threadId, 4: runId })
-      return checked?.sessionId === sessionId && checked.snoozedUntil === snoozedUntil && checked.recovery === recovery
-    }
-    // The CLI lookup can take seconds and does not report auto-resume permission.
-    if (!eligible() || !current() || !eligible()) continue
+  if (!rows.length) return { attempts: 0, sent: 0 }
+  const claims = openQuotaClaims(home)
+  try {
+    const latest = t3.prepare(failures + " AND t.thread_id = ?3 AND r.run_id = ?4")
+    let attempts = 0
+    let sent = 0
+    for (const { threadId, runId, sessionId, failedAt, model, instance, snoozedUntil, recovery } of rows) {
+      if (typeof threadId !== "string" || typeof runId !== "string" || (snoozedUntil !== null && typeof snoozedUntil !== "string")
+        || typeof sessionId !== "string" || !sessionId
+        || typeof model !== "string" || claims.held(threadId)) continue
+      const claude = instance === "claudeAgent"
+      // Claude sessions live with the profiles on this computer, so another host cannot vouch for them.
+      if (claude ? primary : !/^gpt-[\d.]+-astra$/.test(model)) continue
+      const wake = recovery && JSON.parse(String(recovery))
+      if (!mayUsePool(runId, snoozedUntil, wake)) continue
+      const current = () => {
+        const thread = command("t3", ["thread", "show", "--json", "--messages", "1", "--base-dir", home, threadId])?.thread
+        return leaveAlone(thread, threadId, runId, snoozedUntil) === null
+          && thread.status === "failed" && thread.providerInstanceId === instance && thread.model === model
+      }
+      if (!current()) continue
+      const input = JSON.stringify({ sessionId, failedAt, model }) + "\n"
+      const result = primary
+        ? command("ssh", ["-o", "BatchMode=yes", "--", primary, ".local/bin/everyplace-recover-codex"], input)
+        : claude
+          ? command("teleproxy-pilot", ["recover-claude"], input, { ...process.env, TELEPROXY_POOL_DIR: claudePool })
+          : command("teleproxy-pilot", ["recover-codex"], input)
+      if (result?.ready !== true) continue
+      const eligible = () => {
+        const checked = latest.get({ ...window, 3: threadId, 4: runId })
+        return checked?.sessionId === sessionId && checked.snoozedUntil === snoozedUntil && checked.recovery === recovery
+      }
+      // The CLI lookup can take seconds and does not report auto-resume permission.
+      if (!eligible() || !current() || !eligible()) continue
 
-    // A timeout can mean T3 accepted the message. Commit before dispatch and
-    // retain the claim even when the response is lost.
-    if (!claims.claim(runId, threadId)) continue
-    const send = spawnSync("t3", ["thread", "send", "--base-dir", home, threadId, resume], { timeout: 30_000, stdio: "ignore" })
-    if (send.status === 0) sent++
-    else if (failedToStart(send)) claims.release(runId)
-    if (++attempts === 3) break
+      // A timeout can mean T3 accepted the message. Commit before dispatch and
+      // retain the claim even when the response is lost.
+      if (!claims.claim(runId, threadId)) continue
+      const send = spawnSync("t3", ["thread", "send", "--base-dir", home, threadId, resume], { timeout: 30_000, stdio: "ignore" })
+      if (send.status === 0) sent++
+      else if (failedToStart(send)) claims.release(runId)
+      if (++attempts === 3) break
+    }
+    return { attempts, sent }
+  } finally {
+    claims.close()
   }
-  return { attempts, sent }
 }
 
 const t3 = new DatabaseSync(join(home, "userdata", "statev2.sqlite"), { readOnly: true })
-const claims = openQuotaClaims(home)
 try {
-  console.log(JSON.stringify(recover(t3, claims)))
+  console.log(JSON.stringify(recover(t3)))
 } finally {
-  claims.close()
   t3.close()
 }

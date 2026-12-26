@@ -1013,3 +1013,169 @@ test("collectWith batch coalescing and attribution fast-path match uncoalesced r
     assert.deepStrictEqual(actual, expected, `table ${table} diverged between coalesced and uncoalesced writes`)
   }
 })
+
+test("deferred daily rollup across yieldNow commits maintains mid-collect read accuracy, final parity, and detects external writes", async t => {
+  const { DatabaseSync } = await import("node:sqlite")
+  const { home, data, write } = setup(t)
+  const DAY = 86_400_000
+  const todayMid = Math.floor(NOW / DAY) * DAY
+  const d0 = todayMid - 5 * DAY
+  const d1 = todayMid - 3 * DAY
+  const d2 = todayMid - 1 * DAY
+  const dExt = todayMid - 20 * DAY
+
+  const assertDbParity = (tag: string) => {
+    const ro = openUsage(data, { create: false })
+    try {
+      const end = todayMid + DAY
+      const expectedSummary = ro.prepare(summaryQuery).all(0, end, -1, 0).map((r: any) => ({ ...r }))
+      const expectedTokens = ro.prepare(tokensQuery).all(0, end).map((r: any) => ({ ...r }))
+      assert.deepStrictEqual(summary(data, { start: 0, end }), expectedSummary, `${tag}: summary`)
+      const expectedModels = expectedTokens.map(({ calls, input, cacheRead, cacheWrite, output, ...rest }: any) => ({
+        ...rest, kind: "model", server: "", calls, errors: 0, timed: 0, durationMs: 0, tokens: { input, cacheRead, cacheWrite, output },
+      }))
+      assert.deepStrictEqual(sharedSummary(data, NOW, 30), [
+        ...ro.prepare(summaryQuery).all(end - 30 * DAY, end, -1, 0).map((r: any) => ({ ...r })),
+        ...ro.prepare(tokensQuery).all(end - 30 * DAY, end).map(({ calls, input, cacheRead, cacheWrite, output, ...rest }: any) => ({
+          ...rest, kind: "model", server: "", calls, errors: 0, timed: 0, durationMs: 0, tokens: { input, cacheRead, cacheWrite, output },
+        })),
+      ], `${tag}: sharedSummary`)
+      assert.ok(expectedModels.length > 0, `${tag}: expected model rows`)
+    } finally {
+      ro.close()
+    }
+  }
+
+  // 1. Exact multiple of 100 files (200 files): triggers intermediate yieldNow() commits at 100 and 200,
+  // leaving final commit(true) with !inTransaction && dailyCachePending === true.
+  for (let i = 0; i < 200; i++) {
+    const dayBase = i % 3 === 0 ? d0 : i % 3 === 1 ? d1 : d2
+    const ts = new Date(dayBase + (i + 1) * 1000).toISOString()
+    write(join(home, ".claude", "projects", "batch", `s-${String(i).padStart(3, "0")}.jsonl`), jsonl([
+      {
+        type: "assistant",
+        sessionId: `sess-${i}`,
+        timestamp: ts,
+        message: {
+          id: `msg-${i}`,
+          model: "claude-sonnet-4-5-20250929",
+          usage: { input_tokens: 10 + i, cache_creation_input_tokens: 2, cache_read_input_tokens: 5, output_tokens: 7 },
+          content: [{ type: "tool_use", id: `tu-${i}`, name: i % 2 === 0 ? "Read" : "Bash", input: {} }],
+        },
+      },
+      {
+        type: "user",
+        sessionId: `sess-${i}`,
+        timestamp: new Date(dayBase + (i + 1) * 1000 + 250).toISOString(),
+        message: { content: [{ type: "tool_result", tool_use_id: `tu-${i}`, is_error: i % 10 === 0, content: "ok" }] },
+      },
+    ]))
+  }
+
+  // Also include a concurrent read-only check during yield ticks mid-collect.
+  const dbPath = join(data, "usage", "usage.db")
+  let sawYieldUncachedRead = false
+  let midReadError: unknown = null
+  let collecting = true
+  const probeMidCollect = () => {
+    if (!collecting) return
+    try {
+      const ro = openUsage(data, { create: false })
+      if (ro) {
+        try {
+          if (!dailyCacheReady(ro)) {
+            sawYieldUncachedRead = true
+            const end = todayMid + DAY
+            const raw = ro.prepare(summaryQuery).all(0, end, -1, 0).map((r: any) => ({ ...r }))
+            assert.deepStrictEqual(summary(data, { start: 0, end }), raw)
+          }
+        } finally {
+          ro.close()
+        }
+      }
+    } catch (err) {
+      midReadError = err
+    }
+    setImmediate(probeMidCollect)
+  }
+  setImmediate(probeMidCollect)
+
+  const stats1 = await collect({ home, data, now: NOW })
+  collecting = false
+  if (midReadError) throw midReadError
+  assert.equal(stats1.files, 200)
+  assert.equal(sawYieldUncachedRead, true, "expected at least one yielded intermediate commit with daily_cache_ok cleared")
+
+  const ro1 = new DatabaseSync(dbPath, { readOnly: true })
+  assert.equal(dailyCacheReady(ro1), true, "final commit must restore daily_cache_ok even after trailing yield")
+  ro1.close()
+  assertDbParity("200-file-cold")
+
+  // 2. External concurrent INSERT into events on an unrelated day between intermediate yield commits:
+  // collect must detect PRAGMA data_version shift and rebuild daily_summary/daily_tokens cleanly.
+  for (let i = 200; i < 450; i++) {
+    const dayBase = i % 2 === 0 ? d1 : d2
+    const ts = new Date(dayBase + (i + 1) * 1000).toISOString()
+    write(join(home, ".claude", "projects", "batch2", `s-${String(i).padStart(3, "0")}.jsonl`), jsonl([
+      {
+        type: "assistant",
+        sessionId: `sess-${i}`,
+        timestamp: ts,
+        message: {
+          id: `msg-${i}`,
+          model: "claude-opus-4-1",
+          usage: { input_tokens: 20, cache_creation_input_tokens: 0, cache_read_input_tokens: 3, output_tokens: 9 },
+          content: [{ type: "tool_use", id: `tu-${i}`, name: "Edit", input: {} }],
+        },
+      },
+    ]))
+  }
+
+  let injectedExternal = false
+  let injectError: unknown = null
+  let collecting2 = true
+  const injectBetweenYields = () => {
+    if (!collecting2 || injectedExternal) return
+    try {
+      const check = new DatabaseSync(dbPath, { readOnly: true })
+      const uncached = !dailyCacheReady(check)
+      check.close()
+      if (uncached) {
+        const ext = new DatabaseSync(dbPath)
+        try {
+          ext.exec(`
+            PRAGMA busy_timeout = 5000;
+            INSERT INTO events (id, source, kind, name, server, ts, end_ts, duration_ms, error)
+              VALUES ('ext-yield-tool', 'proxy', 'tool', 'ExternalProbe', '', ${dExt + 5000}, ${dExt + 5400}, 400, 1);
+            INSERT INTO events (id, source, kind, name, ts, input, cache_read, cache_write, output)
+              VALUES ('ext-yield-model', 'claude', 'model', 'ext-model', ${dExt + 6000}, 111, 222, 333, 444);
+          `)
+          injectedExternal = true
+        } finally {
+          ext.close()
+        }
+        return
+      }
+    } catch (err) {
+      injectError = err
+      return
+    }
+    setImmediate(injectBetweenYields)
+  }
+  setImmediate(injectBetweenYields)
+
+  const stats2 = await collect({ home, data, now: NOW })
+  collecting2 = false
+  if (injectError) throw injectError
+  assert.equal(stats2.files, 250)
+  assert.equal(injectedExternal, true, "expected external INSERT to land between yield commits")
+
+  const ro2 = new DatabaseSync(dbPath, { readOnly: true })
+  assert.equal(dailyCacheReady(ro2), true)
+  const extSummaryRow = ro2.prepare("SELECT calls, errors, duration_ms FROM daily_summary WHERE name = 'ExternalProbe'").get()
+  const extTokenRow = ro2.prepare("SELECT calls, input, output FROM daily_tokens WHERE name = 'ext-model'").get()
+  ro2.close()
+  assert.deepStrictEqual({ ...extSummaryRow }, { calls: 1, errors: 1, duration_ms: 400 })
+  assert.deepStrictEqual({ ...extTokenRow }, { calls: 1, input: 111, output: 444 })
+  assertDbParity("external-insert-between-yields")
+})

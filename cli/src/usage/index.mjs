@@ -200,11 +200,14 @@ async function collectWith({ home, data, now = Date.now() }, onDb) {
   const write = writer(db)
   const stats = { files: 0, lines: 0, records: 0 }
   const batchMap = new Map()
-  const dirtyDayNums = new Set()
+  const allDirtyDayNums = new Set()
+  const getDataVersion = db.prepare("PRAGMA data_version")
   let logger
   let inTransaction = false
   let wrote = false
-  let cacheValidInTx = false
+  let dailyCachePending = false
+  let dailyCacheValid = false
+  let lastCommitDataVersion = null
   let movedTrackingReady = false
   let readMoved
   let clearMoved
@@ -228,27 +231,52 @@ async function collectWith({ home, data, now = Date.now() }, onDb) {
     db.exec("BEGIN IMMEDIATE")
     inTransaction = true
     wrote = true
-    cacheValidInTx = isDailyCacheOk(db)
-    if (cacheValidInTx) clearDailyCacheOk(db)
+    if (!dailyCachePending) {
+      dailyCacheValid = isDailyCacheOk(db)
+      if (dailyCacheValid) clearDailyCacheOk(db)
+      dailyCachePending = true
+    } else if (getDataVersion.get().data_version !== lastCommitDataVersion) {
+      dailyCacheValid = false
+      if (isDailyCacheOk(db)) clearDailyCacheOk(db)
+    }
   }
 
-  const commit = () => {
-    if (!inTransaction) return
-    if (cacheValidInTx) {
-      for (const row of readMoved.all()) dirtyDayNums.add(row.day_num)
+  const commit = (final = false) => {
+    if (!final) {
+      if (!inTransaction) return
+      if (dailyCacheValid) {
+        for (const row of readMoved.all()) allDirtyDayNums.add(row.day_num)
+      } else {
+        allDirtyDayNums.clear()
+      }
       clearMoved.run()
-      if (dirtyDayNums.size) {
-        refreshDailyDays(db, dirtyDayNums)
-        dirtyDayNums.clear()
+      lastCommitDataVersion = getDataVersion.get().data_version
+      db.exec("COMMIT")
+      inTransaction = false
+      return
+    }
+    if (!inTransaction && !dailyCachePending) return
+    if (!inTransaction) {
+      db.exec("BEGIN IMMEDIATE")
+      inTransaction = true
+      if (dailyCacheValid && getDataVersion.get().data_version !== lastCommitDataVersion) dailyCacheValid = false
+    }
+    if (dailyCacheValid) {
+      for (const row of readMoved.all()) allDirtyDayNums.add(row.day_num)
+      clearMoved.run()
+      if (allDirtyDayNums.size) {
+        refreshDailyDays(db, allDirtyDayNums)
+        allDirtyDayNums.clear()
       }
       setDailyCacheOk(db)
     } else {
       clearMoved.run()
-      dirtyDayNums.clear()
+      allDirtyDayNums.clear()
       rebuildDailyCacheInTx(db)
     }
     db.exec("COMMIT")
     inTransaction = false
+    dailyCachePending = false
   }
 
   function flush() {
@@ -282,7 +310,7 @@ async function collectWith({ home, data, now = Date.now() }, onDb) {
         name: record.name == null ? record.name : label(record.name),
         server: record.server ? label(record.server) : record.server,
       })
-      if (at != null && at >= 0) dirtyDayNums.add(Math.floor(at / DAY))
+      if (at != null && at >= 0) allDirtyDayNums.add(Math.floor(at / DAY))
     }
     stats.records += sanitized.length
     batchMap.clear()
@@ -385,7 +413,7 @@ async function collectWith({ home, data, now = Date.now() }, onDb) {
     let visited = 0
     const yieldNow = async () => {
       flush()
-      commit()
+      commit(false)
       await new Promise(resolve => setImmediate(resolve))
       sliceStart = performance.now()
     }
@@ -405,7 +433,7 @@ async function collectWith({ home, data, now = Date.now() }, onDb) {
       if (kind === "model") {
         begin()
         const removed = removeCopy.get(hash(source, sessionHash(source, session), "call", key))
-        if (removed?.ts != null && removed.ts >= 0) dirtyDayNums.add(Math.floor(removed.ts / DAY))
+        if (removed?.ts != null && removed.ts >= 0) allDirtyDayNums.add(Math.floor(removed.ts / DAY))
       }
     }
     const getCursor = db.prepare("SELECT cursor FROM files WHERE id = ?")
@@ -581,7 +609,7 @@ async function collectWith({ home, data, now = Date.now() }, onDb) {
 
     dbStamps = null
     flush()
-    commit()
+    commit(true)
     result = onDb ? onDb(db) : stats
     if (wrote || preFileToken === null || openFileToken !== preFileToken) {
       db.exec("PRAGMA busy_timeout = 0")
