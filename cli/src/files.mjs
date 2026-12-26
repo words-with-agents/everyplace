@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto"
-import { closeSync, existsSync, fchmodSync, lstatSync, mkdirSync, openSync, readlinkSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { closeSync, existsSync, fchmodSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { performance } from "node:perf_hooks"
 
@@ -50,9 +50,9 @@ export function manifestFile(store) {
 export const hash = (text) => createHash("sha256").update(text).digest("hex")
 export const pairingKey = config => hash(JSON.stringify([config.server, config.workspaceId, config.machineId, config.token]))
 export const workflowFolder = (where, config) => join(where.data, "workflows", config ? pairingKey(config) : "local")
-export const safeLstat = (path) => {
+export const safeLstat = (path, bigint = false) => {
   try {
-    return lstatSync(path, { throwIfNoEntry: false })
+    return lstatSync(path, { bigint, throwIfNoEntry: false })
   } catch {
     return undefined
   }
@@ -61,6 +61,10 @@ export const safeLstat = (path) => {
 export const lexists = (path) => safeLstat(path) !== undefined
 
 const RACY_MS = 20
+const MAX_VERIFIED_FILES = 16_384
+const MAX_MANIFEST_CACHE = 32
+const verifiedFiles = new Map()
+const manifestCache = new Map()
 
 export const realNow = () => performance.timeOrigin + performance.now()
 
@@ -77,7 +81,52 @@ export function stampOf(entry) {
 export const fileStamp = file => stampOf(lstatSync(file, { bigint: true, throwIfNoEntry: false }))
 export const statStamp = file => stampOf(statSync(file, { bigint: true, throwIfNoEntry: false }))
 
-export function inspectPath(root, rel, dirCache) {
+export function readCachedManifest(store) {
+  const path = manifestFile(store)
+  const { stamp, settled } = fileStamp(path)
+  if (stamp === "missing") {
+    manifestCache.delete(path)
+    return null
+  }
+  const hit = manifestCache.get(path)
+  if (hit && hit.stamp === stamp) return hit
+  const raw = readFileSync(path, "utf8")
+  const parsed = JSON.parse(raw)
+  const entry = { stamp, raw, parsed, linkCount: Object.keys(parsed?.links ?? {}).length }
+  if (settled) {
+    if (manifestCache.size >= MAX_MANIFEST_CACHE) manifestCache.clear()
+    manifestCache.set(path, entry)
+  } else {
+    manifestCache.delete(path)
+  }
+  return entry
+}
+
+export function verifiedFileMatch(path, stamp, digest) {
+  const hit = verifiedFiles.get(path)
+  return Boolean(hit && hit.stamp === stamp && hit.digest === digest)
+}
+
+export function rememberVerifiedFile(path, stamp, settled, digest) {
+  if (settled) {
+    if (verifiedFiles.size >= MAX_VERIFIED_FILES) verifiedFiles.clear()
+    verifiedFiles.set(path, { stamp, digest })
+  } else {
+    verifiedFiles.delete(path)
+  }
+}
+
+export function inspectPath(root, rel, dirCache, bigint = false) {
+  const lastSlash = rel.lastIndexOf("/")
+  if (lastSlash !== -1 && dirCache) {
+    const base = root.endsWith(sep) ? root.slice(0, -1) : root
+    const parent = `${base}${sep}${rel.slice(0, lastSlash)}`
+    if (dirCache.has(parent)) {
+      const stat = lstatSync(`${parent}${sep}${rel.slice(lastSlash + 1)}`, { bigint, throwIfNoEntry: false })
+      if (stat?.isSymbolicLink()) return { linked: true, stat: undefined }
+      return { linked: false, stat }
+    }
+  }
   const parts = rel.split("/")
   const leaf = parts.pop()
   let at = root
@@ -89,7 +138,7 @@ export function inspectPath(root, rel, dirCache) {
     if (stat.isSymbolicLink()) return { linked: true, stat: undefined }
     if (stat.isDirectory()) dirCache?.add(at)
   }
-  const stat = lstatSync(join(at, leaf), { throwIfNoEntry: false })
+  const stat = lstatSync(join(at, leaf), { bigint, throwIfNoEntry: false })
   if (stat?.isSymbolicLink()) return { linked: true, stat: undefined }
   return { linked: false, stat }
 }
@@ -120,6 +169,8 @@ export function writeFile(path, text, mode = 0o600) {
       closeSync(fd)
     }
     renameSync(tmp, path)
+    verifiedFiles.delete(path)
+    manifestCache.delete(path)
   } catch (error) {
     rmSync(tmp, { force: true })
     throw error

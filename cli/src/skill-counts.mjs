@@ -1,36 +1,102 @@
-import { existsSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs"
-import { join, relative } from "node:path"
-import { manifestFile, readLink, skillDestinations } from "./files.mjs"
+import { lstatSync, readdirSync, readlinkSync, realpathSync, statSync } from "node:fs"
+import { join, relative, sep } from "node:path"
+import { readCachedManifest, readLink, skillDestinations } from "./files.mjs"
 
-const readOrNull = (path) => (existsSync(path) ? readFileSync(path, "utf8") : null)
+function createStoreLookup(store) {
+  const storeSkillsDir = join(store, "skills")
+  const storeSkillsPrefix = storeSkillsDir + sep
+  let storeSkillsReal = null
+  let storeRealDirs = null
+  try {
+    storeSkillsReal = realpathSync(storeSkillsDir)
+    storeRealDirs = new Set()
+    for (const entry of readdirSync(storeSkillsReal, { withFileTypes: true })) {
+      if (entry.isDirectory()) storeRealDirs.add(entry.name)
+    }
+  } catch {}
+  const mdCache = new Map()
 
-function codexInventory(roots, ours) {
-  const pending = roots.map(path => ({ path, depth: 0 }))
+  const storeSkillName = (target) => {
+    if (!storeRealDirs || !target.startsWith(storeSkillsPrefix)) return null
+    const name = target.slice(storeSkillsPrefix.length)
+    if (!name || name.includes(sep) || !storeRealDirs.has(name)) return null
+    return name
+  }
+
+  const skillMdInfo = (name) => {
+    let info = mdCache.get(name)
+    if (info !== undefined) return info
+    const dirReal = join(storeSkillsReal, name)
+    const file = join(dirReal, "SKILL.md")
+    const st = lstatSync(file, { throwIfNoEntry: false })
+    if (st?.isFile()) {
+      info = { isFile: true, key: file, resolved: dirReal }
+    } else if (st?.isSymbolicLink()) {
+      try {
+        info = statSync(file, { throwIfNoEntry: false })?.isFile()
+          ? { isFile: true, key: realpathSync(file), resolved: dirReal }
+          : { isFile: false, key: null, resolved: dirReal }
+      } catch {
+        info = { isFile: false, key: null, resolved: dirReal }
+      }
+    } else {
+      info = { isFile: false, key: null, resolved: dirReal }
+    }
+    mdCache.set(name, info)
+    return info
+  }
+
+  return { storeSkillName, skillMdInfo }
+}
+
+function codexInventory(roots, ours, storeLookup) {
+  const pending = roots.map(path => ({ path, depth: 0, isSymlink: undefined }))
   const visited = new Set()
   const skills = new Map()
   for (let index = 0; index < pending.length && index < 2000; index++) {
-    const { path, depth } = pending[index]
+    const { path, depth, isSymlink } = pending[index]
     try {
-      const resolved = realpathSync(path)
-      const managed = Boolean(ours[path] && readLink(path) === ours[path])
-      const seen = visited.has(resolved)
-      if (seen && !managed) continue
-      try {
-        const file = join(resolved, "SKILL.md")
-        if (statSync(file, { throwIfNoEntry: false })?.isFile()) {
-          const key = realpathSync(file)
-          skills.set(key, managed || skills.get(key) === true)
-          visited.add(resolved)
+      const expected = ours[path]
+      let target
+      let managed = false
+      if (expected) {
+        if (isSymlink === true) target = readlinkSync(path)
+        else if (isSymlink === undefined) target = readLink(path)
+        managed = target === expected
+      }
+      const storeName = managed ? storeLookup.storeSkillName(target) : null
+      let resolved
+      if (storeName !== null) {
+        const info = storeLookup.skillMdInfo(storeName)
+        if (info.isFile) {
+          skills.set(info.key, true)
+          visited.add(info.resolved)
           continue
         }
-      } catch {}
+        resolved = info.resolved
+      } else {
+        resolved = realpathSync(path)
+      }
+      const seen = visited.has(resolved)
+      if (seen && !managed) continue
+      if (storeName === null) {
+        try {
+          const file = join(resolved, "SKILL.md")
+          if (statSync(file, { throwIfNoEntry: false })?.isFile()) {
+            const key = realpathSync(file)
+            skills.set(key, managed || skills.get(key) === true)
+            visited.add(resolved)
+            continue
+          }
+        } catch {}
+      }
       if (seen) continue
       const entries = readdirSync(resolved, { withFileTypes: true })
       visited.add(resolved)
       if (depth >= 6) continue
       for (const entry of entries) {
         if (!entry.name.startsWith(".") && (entry.isDirectory() || entry.isSymbolicLink()))
-          pending.push({ path: join(path, entry.name), depth: depth + 1 })
+          pending.push({ path: join(path, entry.name), depth: depth + 1, isSymlink: entry.isSymbolicLink() })
       }
     } catch {}
   }
@@ -44,16 +110,17 @@ function codexInventory(roots, ours) {
 export function skillCounts(store, home, { installedOnly = false, claudeHome, codexSkillDirs = [] } = {}) {
   let ours
   try {
-    ours = JSON.parse(readOrNull(manifestFile(store)) ?? "null")?.links ?? {}
+    ours = readCachedManifest(store)?.parsed?.links ?? {}
   } catch {
     return []
   }
+  const storeLookup = installedOnly ? createStoreLookup(store) : null
   const folders = skillDestinations(home)
   if (claudeHome) folders.claude = join(claudeHome, "skills")
   return Object.entries(folders).flatMap(([agent, dir]) => {
     const display = "~/" + relative(home, dir)
     if (agent === "codex" && installedOnly) {
-      const counts = codexInventory([dir, ...codexSkillDirs], ours)
+      const counts = codexInventory([dir, ...codexSkillDirs], ours, storeLookup)
       return counts ? [{ agent, dir: display, ...counts }] : []
     }
     let mine = 0
@@ -68,10 +135,24 @@ export function skillCounts(store, home, { installedOnly = false, claudeHome, co
       if (entry.name.startsWith(".") || (!entry.isDirectory() && !entry.isSymbolicLink())) continue
       const path = join(dir, entry.name)
       try {
+        const expected = ours[path]
+        if (entry.isSymbolicLink() && expected) {
+          const target = readlinkSync(path)
+          if (target === expected) {
+            if (installedOnly) {
+              const storeName = storeLookup.storeSkillName(target)
+              const hasSkillMd = storeName !== null
+                ? storeLookup.skillMdInfo(storeName).isFile
+                : Boolean(statSync(join(path, "SKILL.md"), { throwIfNoEntry: false })?.isFile())
+              if (!hasSkillMd) continue
+            }
+            mine++
+            continue
+          }
+        }
         // Local status also reports replaced links. Only installed skills enter the shared inventory.
-        if ((installedOnly || !ours[path]) && !statSync(join(path, "SKILL.md"), { throwIfNoEntry: false })?.isFile()) continue
-        if (entry.isSymbolicLink() && ours[path] && readlinkSync(path) === ours[path]) mine++
-        else elsewhere++
+        if ((installedOnly || !expected) && !statSync(join(path, "SKILL.md"), { throwIfNoEntry: false })?.isFile()) continue
+        elsewhere++
       } catch (error) {
         // A looping or disappearing link says nothing about the other skills.
         if (error.code !== "ELOOP" && error.code !== "ENOENT" && error.code !== "ENOTDIR") return []
