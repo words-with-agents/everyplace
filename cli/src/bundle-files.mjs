@@ -3,7 +3,7 @@ import { basename, join, resolve } from "node:path"
 import { standardPlaces } from "fleethosts"
 import { readTarFiles, segmentProblem, skillBudget } from "skillrc/io"
 import { pathConflicts } from "./skill-files.mjs"
-import { hash, lexists, readLink, regularFile, SKILL_NAME } from "./files.mjs"
+import { hash, isRecord, lexists, readLink, regularFile, SKILL_NAME } from "./files.mjs"
 import { containsSecret, SENSITIVE_FILE } from "./redaction.mjs"
 import { inspectSidecars } from "./sidecars.mjs"
 import { validatePrivateSkill } from "./skill-folder.mjs"
@@ -60,6 +60,50 @@ export function incoming(source) {
   return inspect(files)
 }
 
+const SHA256_HEX = /^[a-f0-9]{64}$/
+
+function inspectBaseline(files, baseline) {
+  if (!isRecord(baseline)) return null
+  const baselineKeys = Object.keys(baseline)
+  if (baselineKeys.length === 0 || files.size !== baselineKeys.length) return null
+  const paths = [...files.keys()].sort()
+  const conflicts = pathConflicts(files)
+  const budget = skillBudget()
+  const skills = new Set()
+  for (const path of paths) {
+    if (!Object.hasOwn(baseline, path)) return null
+    const expected = baseline[path]
+    if (!Array.isArray(expected) || expected.length !== 2 || typeof expected[0] !== "string" || !SHA256_HEX.test(expected[0])
+      || !Number.isInteger(expected[1]) || (expected[1] & 0o111) !== expected[1]) return null
+    const parts = path.split("/")
+    const [name] = parts
+    if (!SKILL_NAME.test(name) || parts.length < 2 || parts.some(p => segmentProblem(p) || SENSITIVE_FILE.test(p) || p === "node_modules"))
+      return null
+    if (conflicts(path, parts)) return null
+    const { bytes, execute } = files.get(path)
+    if (execute !== expected[1]) return null
+    try {
+      budget.depth(path)
+      budget.file(bytes.length)
+    } catch {
+      return null
+    }
+    skills.add(name)
+  }
+  if (!skills.size) return null
+  for (const name of skills) {
+    if (!files.has(name + "/SKILL.md")) return null
+  }
+  const manifest = {}
+  for (const path of paths) {
+    const { bytes, execute } = files.get(path)
+    const digest = hash(bytes)
+    if (digest !== baseline[path][0]) return null
+    manifest[path] = [digest, execute]
+  }
+  return { files, manifest, skills, digest: hash(JSON.stringify(manifest)) }
+}
+
 export function saved(dir, id = readLink(join(dir, "current")), { allowDamaged = false } = {}) {
   if (!/^revision-[a-zA-Z0-9]+$/.test(id) || !regularFile(dir, id + "/baseline.json")) throw new Error("No saved bundle.")
   const root = join(dir, id)
@@ -71,7 +115,8 @@ export function saved(dir, id = readLink(join(dir, "current")), { allowDamaged =
     ? [...new Set(Object.keys(baseline).map(path => path.split("/")[0]).filter(name => SKILL_NAME.test(name)))]
     : []
   try {
-    const live = inspect(folderFiles(join(root, "files")))
+    const files = folderFiles(join(root, "files"))
+    const live = inspectBaseline(files, baseline) ?? inspect(files)
     if (baselineSkills.some(name => !live.skills.has(name))) {
       return { ...live, ...metadata, damaged: true, skills: new Set([...live.skills, ...baselineSkills]) }
     }

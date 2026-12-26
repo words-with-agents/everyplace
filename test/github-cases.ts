@@ -9,7 +9,7 @@ import { rankEntries } from "../shared/command-palette.ts"
 // @ts-expect-error plain JavaScript package
 import { main } from "../cli/src/main.mjs"
 // @ts-expect-error plain JavaScript package
-import { serveGithub } from "../cli/src/github.mjs"
+import { checkPublishPaths, serveGithub } from "../cli/src/github.mjs"
 
 const SECRET = "secret-commit-body"
 const rootTree = "1".repeat(40)
@@ -157,10 +157,14 @@ test("a used-up search quota is named with its own reset time, not the one for o
 
 test("repo metadata and last commit come from the pinned repository after an identity check", async () => {
   const { replies, calls, text } = await session([call(1, "github_repo"), call(2, "github_last_commit")])
-  assert.deepEqual(payload(replies[0]), { fullName: "acme/widgets", visibility: "private", defaultBranch: "main", description: "Widgets", archived: false, pushedAt: "2026-01-02T03:04:05Z", language: "TypeScript", url: "https://github.com/acme/widgets" })
-  assert.deepEqual(payload(replies[1]), { sha: "a".repeat(40), subject: "feat: add widget", date: "2026-01-02T03:04:05Z", url: "https://github.com/acme/widgets/commit/aaa" })
+  const byId = [...replies].sort((a, b) => a.id - b.id)
+  assert.deepEqual(payload(byId[0]), { fullName: "acme/widgets", visibility: "private", defaultBranch: "main", description: "Widgets", archived: false, pushedAt: "2026-01-02T03:04:05Z", language: "TypeScript", url: "https://github.com/acme/widgets" })
+  assert.deepEqual(payload(byId[1]), { sha: "a".repeat(40), subject: "feat: add widget", date: "2026-01-02T03:04:05Z", url: "https://github.com/acme/widgets/commit/aaa" })
   assert.ok(!text.includes(SECRET) && !text.includes("x@y.z"))
-  assert.deepEqual(calls.map((args) => args.at(-1)), ["user", "repos/acme/widgets", "user", "repos/acme/widgets/commits?per_page=1"])
+  const paths = calls.map((args) => args.at(-1))
+  assert.deepEqual([...paths].sort(), ["repos/acme/widgets", "repos/acme/widgets/commits?per_page=1", "user", "user"])
+  assert.ok(paths.indexOf("user") < paths.indexOf("repos/acme/widgets"))
+  assert.ok(paths.indexOf("user") < paths.indexOf("repos/acme/widgets/commits?per_page=1"))
   for (const args of calls) assert.deepEqual(args.slice(0, 4), ["api", "--hostname", "github.com", "--method"])
 })
 
@@ -325,8 +329,8 @@ test("only exact regular files are eligible for a blob read", async () => {
   const { replies, calls } = await session(files.map((path, index) => readFile(index + 1, path)), { files, bodies })
   assert.deepEqual(replies.map((reply) => reply.result.isError), files.map(() => true))
   assert.deepEqual(
-    calls.map((args) => args.at(-1)),
-    files.flatMap((_, index) => index === 0 ? ["user", "repos/acme/widgets/commits?per_page=1", treePath] : ["user", "repos/acme/widgets/commits?per_page=1"]),
+    calls.map((args) => args.at(-1)).sort(),
+    files.flatMap((_, index) => index === 0 ? ["user", "repos/acme/widgets/commits?per_page=1", treePath] : ["user", "repos/acme/widgets/commits?per_page=1"]).sort(),
   )
 })
 
@@ -349,8 +353,9 @@ test("regular blobs must be small UTF-8 text with matching sizes", async () => {
     [gitPath("blobs", fileSha(5))]: blobBody(fileSha(5), "a".repeat(64 * 1024)),
   }
   const { replies } = await session(files.map((path, index) => readFile(index + 1, path)), { files, bodies })
-  assert.deepEqual(replies.map((reply) => reply.result.isError), [true, true, true, true, undefined])
-  assert.equal(payload(replies[4]).content.length, 64 * 1024)
+  const byId = [...replies].sort((a, b) => a.id - b.id)
+  assert.deepEqual(byId.map((reply) => reply.result.isError), [true, true, true, true, undefined])
+  assert.equal(payload(byId[4]).content.length, 64 * 1024)
 })
 
 test("a repository redirect or foreign host in Git read responses is refused", async () => {
@@ -483,9 +488,10 @@ const listPath = "repos/acme/widgets/pulls?state=open&per_page=20&page="
 test("open PRs use the pinned base repo even for forks and return only summaries", async () => {
   const bodies = { [listPath + 1]: [pull], [listPath + 2]: [] }
   const { calls, replies, text } = await session([call(1, "github_open_pulls"), call(2, "github_open_pulls", { page: 2 })], { bodies })
-  assert.deepEqual(payload(replies[0]), [{ number: 42, title: "Test change", state: "open", draft: true, url: "https://github.com/acme/widgets/pull/42" }])
-  assert.deepEqual(payload(replies[1]), [])
-  assert.deepEqual(calls.map(args => args.at(-1)), ["user", listPath + 1, "user", listPath + 2])
+  const byId = [...replies].sort((a, b) => a.id - b.id)
+  assert.deepEqual(payload(byId[0]), [{ number: 42, title: "Test change", state: "open", draft: true, url: "https://github.com/acme/widgets/pull/42" }])
+  assert.deepEqual(payload(byId[1]), [])
+  assert.deepEqual(calls.map(args => args.at(-1)).sort(), [listPath + 1, listPath + 2, "user", "user"])
   assert.ok(!text.includes(SECRET) && !text.includes("fork/widgets"))
 })
 
@@ -527,7 +533,7 @@ test("PR tools reject other identities, repos, numbers, invalid heads and extra 
   const moved = { ...pull, base: { repo: { full_name: "other/widgets" } } }
   for (const bad of [moved, { ...pull, number: 43 }, { ...pull, head: { sha: "../other" } }]) {
     const { calls, replies } = await session(requests, { bodies: { [listPath + 1]: [moved], [pullPath]: bad } })
-    assert.deepEqual(calls.map(args => args.at(-1)), ["user", listPath + 1, "user", pullPath])
+    assert.deepEqual(calls.map(args => args.at(-1)).sort(), [listPath + 1, pullPath, "user", "user"].sort())
     assert.ok(replies.every(reply => reply.result.isError))
   }
   const invalid = [0, -1, 0.1, "1", null, 2 ** 53].flatMap(n => [call(1, "github_open_pulls", { page: n }), call(2, "github_pull", { number: n })])
@@ -578,4 +584,161 @@ test("title search rejects a mismatched account, unsafe phrases and extra fields
   const { calls, replies } = await session(bad)
   assert.ok(replies.every(reply => reply.error.code === -32602))
   assert.equal(calls.length, 0)
+})
+
+test("serveGithub runs up to 4 read-only tool calls concurrently and verifies identity on every call", async () => {
+  let inFlight = 0
+  let maxInFlight = 0
+  let userChecks = 0
+  const gates: (() => void)[] = []
+  const run = async (args: string[]) => {
+    const path = args.at(-1)!
+    if (path === "user") {
+      userChecks++
+      return JSON.stringify({ login: "Octo" })
+    }
+    inFlight++
+    maxInFlight = Math.max(maxInFlight, inFlight)
+    await new Promise<void>(resolve => { gates.push(resolve) })
+    inFlight--
+    return JSON.stringify(repoBody)
+  }
+  const input = new PassThrough()
+  const output = new PassThrough()
+  let text = ""
+  output.on("data", chunk => { text += chunk })
+  const done = serveGithub({ login: "octo", repo: "acme/widgets", input, output, run })
+  for (let id = 1; id <= 6; id++) input.write(JSON.stringify(call(id, "github_repo")) + "\n")
+  input.end()
+  const settle = () => new Promise(resolve => setTimeout(resolve, 20))
+  await settle()
+  assert.equal(maxInFlight, 4)
+  assert.equal(gates.length, 4)
+  gates.shift()!()
+  await settle()
+  assert.equal(gates.length, 4)
+  assert.equal(maxInFlight, 4)
+  while (gates.length) {
+    gates.shift()!()
+    await settle()
+  }
+  await done
+  const replies = text.split("\n").filter(Boolean).map(line => JSON.parse(line))
+  assert.equal(replies.length, 6)
+  assert.equal(userChecks, 6)
+  assert.deepEqual(replies.map(r => r.id).sort((a, b) => a - b), [1, 2, 3, 4, 5, 6])
+})
+
+test("concurrent cold github_read_file calls deduplicate gitObject tree fetches and recover after errors", async () => {
+  const treePath = gitPath("trees", rootTree)
+  const docsPath = gitPath("trees", docsTree)
+  const files = ["docs/a.md", "docs/b.md", "docs/c.md", "docs/d.md"]
+  const bodies: Record<string, unknown> = {
+    [treePath]: treeBody(rootTree, [entry("docs", docsTree, "040000", "tree")]),
+    [docsPath]: treeBody(docsTree, [
+      entry("a.md", fileSha(1)), entry("b.md", fileSha(2)), entry("c.md", fileSha(3)), entry("d.md", fileSha(4)),
+    ]),
+    [gitPath("blobs", fileSha(1))]: blobBody(fileSha(1), "a"),
+    [gitPath("blobs", fileSha(2))]: blobBody(fileSha(2), "b"),
+    [gitPath("blobs", fileSha(3))]: blobBody(fileSha(3), "c"),
+    [gitPath("blobs", fileSha(4))]: blobBody(fileSha(4), "d"),
+  }
+  let failRootOnce = true
+  const counts = new Map<string, number>()
+  const run = async (args: string[]) => {
+    const path = args.at(-1)!
+    counts.set(path, (counts.get(path) ?? 0) + 1)
+    if (path === "user") return JSON.stringify({ login: "Octo" })
+    if (path === "repos/acme/widgets/commits?per_page=1") return JSON.stringify(commitBody)
+    await new Promise(resolve => setTimeout(resolve, 15))
+    if (path === treePath && failRootOnce) {
+      failRootOnce = false
+      throw new Error("transient gh failure")
+    }
+    return JSON.stringify(bodies[path])
+  }
+  const input = new PassThrough()
+  const output = new PassThrough()
+  let text = ""
+  output.on("data", chunk => { text += chunk })
+  const done = serveGithub({ login: "octo", repo: "acme/widgets", files, input, output, run })
+
+  // Bad condition: 2 concurrent cold reads hit a failing gitObject; both fail without poisoning inflight.
+  input.write(JSON.stringify(readFile(1, "docs/a.md")) + "\n")
+  input.write(JSON.stringify(readFile(2, "docs/b.md")) + "\n")
+  await new Promise(resolve => setTimeout(resolve, 60))
+  assert.equal(counts.get(treePath), 1)
+
+  // Retry wave: 4 concurrent cold reads deduplicate rootTree and docsTree to 1 fetch each.
+  for (let i = 0; i < files.length; i++) input.write(JSON.stringify(readFile(10 + i, files[i])) + "\n")
+  input.end()
+  await done
+
+  const replies = text.split("\n").filter(Boolean).map(line => JSON.parse(line)).sort((a, b) => a.id - b.id)
+  assert.equal(replies.length, 6)
+  assert.equal(replies[0].result.isError, true)
+  assert.equal(replies[1].result.isError, true)
+  assert.deepEqual(replies.slice(2).map(r => payload(r).content), ["a", "b", "c", "d"])
+  assert.equal(counts.get("user"), 6)
+  assert.equal(counts.get(treePath), 2, "1 failed cold wave + 1 deduplicated retry wave")
+  assert.equal(counts.get(docsPath), 1, "4 concurrent reads share 1 docsTree fetch")
+})
+
+test("checkPublishPaths batches directory fetches by depth while preserving exact collision order", async () => {
+  const shaOf = (ch: string) => ch.repeat(40)
+  const trees: Record<string, { path: string, type: string, sha: string }[]> = {
+    [shaOf("0")]: [{ path: "skills", type: "tree", sha: shaOf("1") }],
+    [shaOf("1")]: [{ path: "review", type: "tree", sha: shaOf("2") }],
+    [shaOf("2")]: [
+      { path: "a", type: "tree", sha: shaOf("a") },
+      { path: "b", type: "tree", sha: shaOf("b") },
+      { path: "c", type: "tree", sha: shaOf("c") },
+      { path: "d", type: "tree", sha: shaOf("d") },
+    ],
+    [shaOf("a")]: [{ path: "file.md", type: "blob", sha: shaOf("9") }],
+    [shaOf("b")]: [{ path: "file.md", type: "blob", sha: shaOf("9") }],
+    [shaOf("c")]: [{ path: "file.md", type: "blob", sha: shaOf("9") }],
+    [shaOf("d")]: [{ path: "file.md", type: "blob", sha: shaOf("9") }],
+  }
+  let inFlight = 0
+  let maxInFlight = 0
+  const fetched: string[] = []
+  const directory = async (sha: string) => {
+    fetched.push(sha)
+    inFlight++
+    maxInFlight = Math.max(maxInFlight, inFlight)
+    await new Promise(resolve => setTimeout(resolve, 15))
+    inFlight--
+    return trees[sha]
+  }
+  await checkPublishPaths(
+    ["skills/review/a/file.md", "skills/review/b/file.md", "skills/review/c/file.md", "skills/review/d/file.md"],
+    shaOf("0"),
+    directory,
+  )
+  assert.equal(maxInFlight, 4, "all 4 sibling directories at depth 3 fetch concurrently")
+  assert.equal(fetched.length, 7, "each unique directory sha fetched once")
+
+  // Collision order: earlier path colliding at depth 4 wins over later path colliding at depth 2.
+  const collisionTrees: Record<string, { path: string, type: string, sha: string }[]> = {
+    [shaOf("0")]: [{ path: "skills", type: "tree", sha: shaOf("1") }],
+    [shaOf("1")]: [
+      { path: "deep", type: "tree", sha: shaOf("2") },
+      { path: "shallow.md", type: "tree", sha: shaOf("8") },
+    ],
+    [shaOf("2")]: [{ path: "sub", type: "tree", sha: shaOf("3") }],
+    [shaOf("3")]: [{ path: "leaf.md", type: "tree", sha: shaOf("4") }],
+  }
+  const readCollision = async (sha: string) => collisionTrees[sha]
+  await assert.rejects(
+    checkPublishPaths(["skills/deep/sub/leaf.md", "skills/shallow.md"], shaOf("0"), readCollision),
+    /GitHub path collision at skills\/deep\/sub\/leaf\.md\./,
+  )
+
+  // When earlier path does not collide, later path's depth-2 collision is still reported.
+  collisionTrees[shaOf("3")] = [{ path: "leaf.md", type: "blob", sha: shaOf("4") }]
+  await assert.rejects(
+    checkPublishPaths(["skills/deep/sub/leaf.md", "skills/shallow.md"], shaOf("0"), readCollision),
+    /GitHub path collision at skills\/shallow\.md\./,
+  )
 })

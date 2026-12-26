@@ -632,3 +632,88 @@ test("serve rechecks approval after loading the bundle reader", async t => {
     post: async () => ({ machineId, source }),
   }), /Transfer is not approved/)
 })
+
+test("saved() uses cryptographic baseline fast-path matching inspect() and falls back on any tampering", async t => {
+  const { inspect, saved } = await import("../cli/src/bundle-files.mjs")
+  const { home, data, run, review } = setup(t)
+  const collection = join(home, "multi")
+  mkdirSync(join(collection, "notes/sub"), { recursive: true })
+  mkdirSync(join(collection, "extra"), { recursive: true })
+  writeFileSync(join(collection, "notes/SKILL.md"), "---\nname: notes\ndescription: Notes\n---\nPrivate notes")
+  writeFileSync(join(collection, "notes/run"), Buffer.from([0, 255, 1, 2]), { mode: 0o700 })
+  writeFileSync(join(collection, "notes/sub/payload.js"), "const x = \"hello\\\\nworld\";\n".repeat(1000))
+  writeFileSync(join(collection, "extra/SKILL.md"), "---\nname: extra\ndescription: Extra\n---\nExtra skill")
+  writeFileSync(join(collection, "extra/data.bin"), Buffer.alloc(4096, 0xab))
+  const adopt = ["adopt", "tools", collection, "--snapshot"]
+  await run(...adopt, "--approve", await review(...adopt))
+
+  const dir = join(data, "private/bundles/tools")
+  const filesRoot = join(dir, "current/files")
+
+  // Spy on Buffer.prototype.toString to prove unmodified saved() never UTF-8 decodes file Buffers.
+  let utf8BufferDecodes = 0
+  const origToString = Buffer.prototype.toString
+  t.mock.method(Buffer.prototype, "toString", function (encoding, start, end) {
+    if (encoding === "utf8" || encoding === "utf-8") utf8BufferDecodes++
+    return origToString.call(this, encoding, start, end)
+  })
+
+  const fast = saved(dir)
+  assert.equal(utf8BufferDecodes, 0, "unmodified saved() should skip Buffer.toString('utf8') and containsSecret")
+
+  // Compare bit-for-bit against direct inspect() on the same files.
+  const full = inspect(fast.files)
+  assert.deepEqual(fast.manifest, full.manifest)
+  assert.deepEqual(Object.keys(fast.manifest), Object.keys(full.manifest))
+  assert.deepEqual(fast.skills, full.skills)
+  assert.equal(fast.digest, full.digest)
+  assert.deepEqual(fast.files, full.files)
+
+  // 1. 1-byte modification falls back to inspect() and updates digest.
+  const payloadFile = join(filesRoot, "notes/sub/payload.js")
+  const origPayload = readFileSync(payloadFile)
+  writeFileSync(payloadFile, Buffer.concat([origPayload.subarray(0, -1), Buffer.from("!")]))
+  utf8BufferDecodes = 0
+  const modified = saved(dir)
+  assert.ok(utf8BufferDecodes > 0, "tampered file must fall back to full inspect()")
+  assert.notEqual(modified.digest, fast.digest)
+
+  // 2. Secret injected into a file is caught identically by inspect().
+  writeFileSync(payloadFile, "Bearer " + "x".repeat(24))
+  assert.throws(() => saved(dir), /Remove private credentials/)
+  writeFileSync(payloadFile, origPayload)
+
+  // 3. Execute-bit chmod change falls back to inspect().
+  const runFile = join(filesRoot, "notes/run")
+  chmodSync(runFile, 0o600)
+  utf8BufferDecodes = 0
+  const chmodded = saved(dir)
+  assert.ok(utf8BufferDecodes > 0, "chmod change must fall back to full inspect()")
+  assert.equal(chmodded.manifest["notes/run"][1], 0)
+  assert.notEqual(chmodded.digest, fast.digest)
+  chmodSync(runFile, 0o700)
+
+  // 4. Added file (including one with a secret) falls back to inspect().
+  const addedFile = join(filesRoot, "notes/added.txt")
+  writeFileSync(addedFile, "Bearer " + "y".repeat(24))
+  assert.throws(() => saved(dir), /Remove private credentials/)
+  rmSync(addedFile)
+
+  // 5. Removed file falls back to inspect().
+  rmSync(runFile)
+  utf8BufferDecodes = 0
+  const removed = saved(dir)
+  assert.ok(utf8BufferDecodes > 0, "removed file must fall back to full inspect()")
+  assert.equal(removed.manifest["notes/run"], undefined)
+  writeFileSync(runFile, Buffer.from([0, 255, 1, 2]), { mode: 0o700 })
+
+  // 6. Malformed baseline.json falls back to inspect() cleanly.
+  const baselinePath = join(realpathSync(join(dir, "current")), "baseline.json")
+  const origBaseline = readFileSync(baselinePath, "utf8")
+  writeFileSync(baselinePath, JSON.stringify({ "notes/SKILL.md": ["not-a-sha", 0] }))
+  utf8BufferDecodes = 0
+  const malformed = saved(dir)
+  assert.ok(utf8BufferDecodes > 0, "malformed baseline.json must fall back to full inspect()")
+  assert.equal(malformed.digest, fast.digest)
+  writeFileSync(baselinePath, origBaseline)
+})

@@ -14,6 +14,7 @@ const POSITIVE_INTEGER = { type: "integer", minimum: 1 }
 const positiveInteger = value => Number.isSafeInteger(value) && value > 0
 const MAX_FILE_BYTES = 64 * 1024
 const MAX_GIT_OBJECTS = 256
+const MAX_IN_FLIGHT = 4
 const UTF8_DECODER = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
 
 const TOOLS = [
@@ -122,6 +123,7 @@ function githubReader(target, run, objectCache) {
     checkRepositoryLink(commit.html_url, "github.com")
     return commit
   }
+  const inflight = new Map()
   const gitObject = async (kind, sha) => {
     if (!gitSha(sha)) throw new Refusal("GitHub returned an unexpected Git object.")
     const cacheKey = objectCache ? `${kind}/${sha}` : null
@@ -131,18 +133,29 @@ function githubReader(target, run, objectCache) {
       objectCache.set(cacheKey, cached)
       return cached
     }
-    const data = await read(api(`repos/${target.repo}/git/${kind}/${sha}`))
-    if (data?.sha !== sha) throw new Refusal("GitHub returned an unexpected Git object.")
-    checkRepositoryLink(data.url, "api.github.com", "repos/")
-    if (cacheKey) {
-      const cacheableTree = kind === "trees" && !data.truncated && Array.isArray(data.tree)
-      const cacheableBlob = kind === "blobs" && data.encoding === "base64" && typeof data.size === "number" && data.size <= MAX_FILE_BYTES && typeof data.content === "string" && data.content.length <= MAX_FILE_BYTES * 2
-      if (cacheableTree || cacheableBlob) {
-        if (objectCache.size >= MAX_GIT_OBJECTS) objectCache.delete(objectCache.keys().next().value)
-        objectCache.set(cacheKey, data)
+    const flightKey = `${kind}/${sha}`
+    const pending = inflight.get(flightKey)
+    if (pending) return pending
+    const request = (async () => {
+      const data = await read(api(`repos/${target.repo}/git/${kind}/${sha}`))
+      if (data?.sha !== sha) throw new Refusal("GitHub returned an unexpected Git object.")
+      checkRepositoryLink(data.url, "api.github.com", "repos/")
+      if (cacheKey) {
+        const cacheableTree = kind === "trees" && !data.truncated && Array.isArray(data.tree)
+        const cacheableBlob = kind === "blobs" && data.encoding === "base64" && typeof data.size === "number" && data.size <= MAX_FILE_BYTES && typeof data.content === "string" && data.content.length <= MAX_FILE_BYTES * 2
+        if (cacheableTree || cacheableBlob) {
+          if (objectCache.size >= MAX_GIT_OBJECTS) objectCache.delete(objectCache.keys().next().value)
+          objectCache.set(cacheKey, data)
+        }
       }
+      return data
+    })()
+    inflight.set(flightKey, request)
+    try {
+      return await request
+    } finally {
+      if (inflight.get(flightKey) === request) inflight.delete(flightKey)
     }
-    return data
   }
   const directory = async (sha) => {
     const { tree, truncated } = await gitObject("trees", sha)
@@ -152,22 +165,40 @@ function githubReader(target, run, objectCache) {
   return { read, identity, verified, checkRepository, checkRepositoryLink, latestCommit, gitObject, directory }
 }
 
-async function checkPublishPaths(paths, root, directory) {
+export async function checkPublishPaths(paths, root, directory) {
   const directories = new Map()
-  for (const path of paths) {
-    let sha = root
-    const segments = path.split("/")
-    for (const [index, segment] of segments.entries()) {
-      if (!directories.has(sha)) {
-        directories.set(sha, new Map((await directory(sha)).map(entry => [entry.path, entry])))
+  let active = paths.map((path, pathIndex) => ({ pathIndex, segments: path.split("/"), sha: root }))
+  let firstError = null
+  for (let index = 0; active.length > 0; index++) {
+    const missing = [...new Set(active.map(item => item.sha).filter(sha => !directories.has(sha)))]
+    const errors = new Map()
+    if (missing.length) {
+      const settled = await Promise.allSettled(missing.map(async sha => new Map((await directory(sha)).map(entry => [entry.path, entry]))))
+      for (const [offset, result] of settled.entries()) {
+        if (result.status === "fulfilled") directories.set(missing[offset], result.value)
+        else errors.set(missing[offset], result.reason)
       }
-      const entry = directories.get(sha).get(segment)
-      if (!entry) break
-      const expected = index === segments.length - 1 ? "blob" : "tree"
-      if (entry.type !== expected) throw new Refusal(`GitHub path collision at ${segments.slice(0, index + 1).join("/")}. Rename the conflicting path before publishing.`)
-      sha = entry.sha
     }
+    const nextActive = []
+    for (const item of active) {
+      if (firstError && item.pathIndex >= firstError.pathIndex) break
+      if (errors.has(item.sha)) {
+        firstError = { pathIndex: item.pathIndex, error: errors.get(item.sha) }
+        break
+      }
+      const entry = directories.get(item.sha).get(item.segments[index])
+      if (!entry) continue
+      const expected = index === item.segments.length - 1 ? "blob" : "tree"
+      if (entry.type !== expected) {
+        firstError = { pathIndex: item.pathIndex, error: new Refusal(`GitHub path collision at ${item.segments.slice(0, index + 1).join("/")}. Rename the conflicting path before publishing.`) }
+        break
+      }
+      if (index + 1 < item.segments.length) nextActive.push({ ...item, sha: entry.sha })
+    }
+    if (firstError && nextActive.length === 0) throw firstError.error
+    active = nextActive
   }
+  if (firstError) throw firstError.error
 }
 
 export async function publishGithubSkill(folder, { login, github: repo, yes, pr, direct }) {
@@ -363,36 +394,86 @@ export async function serveGithub({ login, repo, files = [], input = process.std
     }
   }
 
-  const writeLine = (payload) => new Promise((resolve, reject) => {
-    const ok = output.write(JSON.stringify(payload) + "\n", (error) => {
-      if (error) reject(error)
-      else if (ok) resolve()
-    })
-    if (!ok) {
+  let writeChain = Promise.resolve()
+  const writeLine = (payload) => {
+    const data = JSON.stringify(payload) + "\n"
+    const next = writeChain.then(() => new Promise((resolve, reject) => {
+      let flushed = false
+      let drained = false
       const cleanup = () => {
-        output.off("drain", done)
-        output.off("error", fail)
-        output.off("close", done)
+        output.off("drain", onDrain)
+        output.off("error", onError)
+        output.off("close", onClose)
       }
-      const done = () => { cleanup(); resolve() }
-      const fail = (error) => { cleanup(); reject(error) }
-      output.once("drain", done)
-      output.once("error", fail)
-      output.once("close", done)
-    }
-  })
+      const finish = () => {
+        if (!flushed || !drained) return
+        cleanup()
+        resolve()
+      }
+      const onDrain = () => { drained = true; finish() }
+      const onError = (error) => { cleanup(); reject(error) }
+      const onClose = () => { cleanup(); resolve() }
+      output.once("error", onError)
+      output.once("close", onClose)
+      const ok = output.write(data, (error) => {
+        if (error) return reject(error)
+        flushed = true
+        finish()
+      })
+      if (ok) {
+        drained = true
+        finish()
+      } else {
+        output.once("drain", onDrain)
+      }
+    }))
+    writeChain = next.catch(() => {})
+    return next
+  }
 
-  for await (const line of createInterface({ input, crlfDelay: Infinity })) {
+  const lines = createInterface({ input, crlfDelay: Infinity })
+  const running = new Set()
+  let streamError
+  const start = (work) => {
+    const task = work().catch((error) => {
+      streamError ??= error
+      lines.close()
+    }).finally(() => running.delete(task))
+    running.add(task)
+    return task
+  }
+  const alone = async (work) => {
+    await Promise.all(running)
+    if (!streamError) await start(work)
+  }
+  const dispatch = async (message) => {
+    const reply = await handle(message)
+    if (reply) await writeLine(reply)
+  }
+  const overlaps = (message) => Boolean(
+    message && typeof message === "object" && !Array.isArray(message)
+    && message.jsonrpc === "2.0" && message.id !== undefined
+    && message.method === "tools/call" && tools.some((tool) => tool.name === message.params?.name),
+  )
+
+  for await (const line of lines) {
+    if (streamError) break
     if (!line.trim()) continue
     let message
     try {
       message = JSON.parse(line)
     } catch {
-      await writeLine(failure(null, -32700, "Parse error."))
+      await alone(() => writeLine(failure(null, -32700, "Parse error.")))
       continue
     }
-    const reply = await handle(message)
-    if (reply) await writeLine(reply)
+    if (overlaps(message)) {
+      if (running.size >= MAX_IN_FLIGHT) await Promise.race(running)
+      if (!streamError) start(() => dispatch(message))
+    } else {
+      await alone(() => dispatch(message))
+    }
   }
+  await Promise.all(running)
+  if (streamError) throw streamError
   return 0
 }
