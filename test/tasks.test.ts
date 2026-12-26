@@ -237,3 +237,80 @@ test("concurrent task updates keep both changes when one replaces the merge targ
   assert.equal(usage!.rows, rows.length)
   assert.equal(usage!.bytes, rows.reduce((sum, row) => sum + row.bytes, 0))
 })
+
+test("listTasks returns the top 12 runs per task across edge cases without a full window sort", async () => {
+  const logged: { sql: string; params: unknown[] }[] = []
+  const db = testDb({ logQuery(sql, params) { logged.push({ sql, params }) } })
+  const [ws, otherWs] = await privateWorkspaces(db, "owner")
+  const laptop = await machineFromToken(db, "Bearer " + (await pairComputer(db, "owner", ws!.id, "Laptop")).token)
+  const make = (workspaceId: string, name: string, offset: number) => createTask(db, "owner", v.parse(TaskBody, {
+    id: workspaceId, name, prompt: "Check.", provider: "claudeAgent", model: "claude-sonnet-5-5",
+    project: "everyplace", schedule: hourly,
+  }), T0 + offset)
+
+  const zero = await make(ws!.id, "Zero runs", 0)
+  const few = await make(ws!.id, "Few runs", 1)
+  const exact = await make(ws!.id, "Exact 12", 2)
+  const boundary = await make(ws!.id, "Across 14d", 3)
+  const tied = await make(ws!.id, "Tied times", 4)
+  const otherTask = await make(otherWs!.id, "Other workspace", 5)
+  const hook = await createWebhook(db, "owner", v.parse(WebhookBody, {
+    id: ws!.id, name: "Plain hook", prompt: "Look.", provider: "codex", model: "gpt-6.3", project: "everyplace",
+  }))
+
+  const day = 86_400_000
+  const seed: (typeof webhookDeliveries.$inferInsert)[] = []
+  for (let i = 0; i < 5; i++) {
+    seed.push({ id: `wd_few_${i}`, webhookId: few.id, at: T0 + i * 1000, outcome: "accepted", state: "finished", replayKey: i % 2 === 0 ? `schedule:${T0 + i * 1000}` : null, machineId: laptop.id, runner: "t3", sessionId: `s_${i}`, detail: `d_${i}`, claimedAt: T0 + i * 1000 + 10, finishedAt: T0 + i * 1000 + 50 })
+  }
+  for (let i = 0; i < 12; i++) {
+    seed.push({ id: `wd_exact_${i}`, webhookId: exact.id, at: T0 + i * 1000, outcome: "accepted", state: "finished" })
+  }
+  // 6 runs within 14 days and 12 older runs across the 14-day boundary: top 12 must span both sides.
+  for (let i = 0; i < 18; i++) {
+    const atMs = i < 12 ? T0 - (26 - i) * day : T0 - (6 - (i - 12)) * day
+    seed.push({ id: `wd_bound_${String(i).padStart(2, "0")}`, webhookId: boundary.id, at: atMs, outcome: "accepted", state: "finished", replayKey: `schedule:${atMs}` })
+  }
+  // 20 runs with identical timestamps + 2 newer runs: must keep both newer runs and 10 of the tied runs.
+  for (let i = 0; i < 20; i++) {
+    seed.push({ id: `wd_tie_${String(i).padStart(2, "0")}`, webhookId: tied.id, at: T0 + 5000, outcome: "accepted", state: "finished" })
+  }
+  seed.push({ id: "wd_tie_new_1", webhookId: tied.id, at: T0 + 6000, outcome: "accepted", state: "finished" })
+  seed.push({ id: "wd_tie_new_2", webhookId: tied.id, at: T0 + 7000, outcome: "accepted", state: "queued" })
+  // Non-task webhook deliveries and another workspace's task runs must not appear.
+  for (let i = 0; i < 15; i++) {
+    seed.push({ id: `wd_hook_${i}`, webhookId: hook.id, at: T0 + i * 1000, outcome: "accepted", state: "finished" })
+    seed.push({ id: `wd_other_${i}`, webhookId: otherTask.id, at: T0 + i * 1000, outcome: "accepted", state: "finished" })
+  }
+  await db.insert(webhookDeliveries).values(seed)
+
+  logged.length = 0
+  const { tasks } = await listTasks(db, "owner", ws!.id)
+  assert.deepEqual(tasks.map(t => t.id), [zero.id, few.id, exact.id, boundary.id, tied.id])
+  assert.deepEqual(tasks.map(t => t.runs.length), [0, 5, 12, 12, 12])
+
+  // Check field mapping and no leaked internal keys (taskId, rank, replayKey).
+  const firstFew = tasks[1]!.runs[0]!
+  assert.deepEqual(firstFew, {
+    id: "wd_few_4", at: T0 + 4000, outcome: "accepted", state: "finished", machineId: laptop.id,
+    runner: "t3", sessionId: "s_4", detail: "d_4", claimedAt: T0 + 4010, finishedAt: T0 + 4050, scheduledFor: T0 + 4000,
+  })
+  assert.equal(tasks[1]!.runs[1]!.scheduledFor, null)
+
+  // Boundary task returns 6 recent + 6 oldest-above-cutoff runs in strictly descending order.
+  assert.deepEqual(tasks[3]!.runs.map(r => r.id), Array.from({ length: 12 }, (_, i) => `wd_bound_${String(17 - i).padStart(2, "0")}`))
+  assert.deepEqual(tasks[3]!.runs.map(r => r.scheduledFor), tasks[3]!.runs.map(r => r.at))
+
+  // Tied task puts the two newer runs first, followed by 10 tied runs, with no duplicates.
+  assert.deepEqual(tasks[4]!.runs.slice(0, 2).map(r => r.id), ["wd_tie_new_2", "wd_tie_new_1"])
+  assert.equal(new Set(tasks[4]!.runs.map(r => r.id)).size, 12)
+  assert.ok(tasks[4]!.runs.slice(2).every(r => r.at === T0 + 5000))
+
+  // EXPLAIN QUERY PLAN uses webhook_deliveries_webhook_at_idx in a correlated subquery without TEMP B-TREE or row_number().
+  const runsQuery = logged.find(q => q.sql.includes('"webhook_deliveries"'))!
+  assert.ok(!/row_number/i.test(runsQuery.sql), runsQuery.sql)
+  const plan = (db.$client.prepare(`EXPLAIN QUERY PLAN ${runsQuery.sql}`).all(...runsQuery.params as string[]) as { detail: string }[]).map(r => r.detail).join(" | ")
+  assert.match(plan, /USING INDEX webhook_deliveries_webhook_at_idx/, plan)
+  assert.ok(!plan.includes("TEMP B-TREE"), plan)
+  assert.ok(!plan.includes("SCAN webhook_deliveries"), plan)
+})
