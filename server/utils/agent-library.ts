@@ -67,6 +67,13 @@ export function agentLibrary(db: Db, userId: string, client?: string, preloaded?
     await requirePublishing(id)
     return skillLibrary(db, userId, id, preloaded?.user, writer(agent))
   }
+  async function loadSettings(id: string) {
+    await requirePublishing(id)
+    const [script] = await db.select({ id: items.id, name: items.name, version: items.version, body: items.body, source: items.source }).from(items)
+      .where(and(eq(items.workspaceId, id), eq(items.kind, "script"), eq(items.name, AGENT_SETTINGS)))
+    if (!script) throw new HTTPError({ status: 404, message: `This profile has no ${AGENT_SETTINGS}. The owner creates it under Scripts in Everyplace.` })
+    return script
+  }
   return {
     workspaces: (includeCapabilities = false) => db.select({
       id: spaces.id, name: spaces.name, access: spaces.agentAccess,
@@ -75,16 +82,17 @@ export function agentLibrary(db: Db, userId: string, client?: string, preloaded?
         cua: exists(db.select({ id: machines.id }).from(machines).where(cuaTargets(spaces.id))),
       },
     }).from(spaces).where(visible),
+    async searchContent(id: string, query: string) {
+      const filter = and(inSpace(id), inArray(items.kind, ["skill", "instruction"]))
+      // Fetch through the closing --- and its line ending, leaving long instructions in the database.
+      const body = sql<string>`case when ${items.kind} = 'skill' then substr(${items.body}, 1, instr(${items.body}, char(10) || '---') + 5) else '' end`
+      const rows = await db.select({ ...summary, body }).from(items).innerJoin(spaces, eq(spaces.id, items.workspaceId)).where(filter).orderBy(items.name)
+      return { items: searchSkills(rows, query), names: new Set(rows.map(item => item.name)) }
+    },
     async list(id: string, kind: "content" | "connections", query?: string) {
+      if (kind === "content" && query?.trim()) return (await this.searchContent(id, query)).items
       const filter = and(inSpace(id), kind === "connections" ? eq(items.kind, "connection") : inArray(items.kind, ["skill", "instruction"]))
-      const join = eq(spaces.id, items.workspaceId)
-      if (kind === "content" && query?.trim()) {
-        // Fetch through the closing --- and its line ending, leaving long instructions in the database.
-        const body = sql<string>`case when ${items.kind} = 'skill' then substr(${items.body}, 1, instr(${items.body}, char(10) || '---') + 5) else '' end`
-        const rows = await db.select({ ...summary, body }).from(items).innerJoin(spaces, join).where(filter).orderBy(items.name)
-        return searchSkills(rows, query)
-      }
-      return db.select(summary).from(items).innerJoin(spaces, join).where(filter).orderBy(items.name)
+      return db.select(summary).from(items).innerJoin(spaces, eq(spaces.id, items.workspaceId)).where(filter).orderBy(items.name)
     },
     async read(id: string, itemId: string) {
       const [item] = await db.select({ ...summary, body: items.body, files: items.files }).from(items)
@@ -113,10 +121,7 @@ export function agentLibrary(db: Db, userId: string, client?: string, preloaded?
     },
     /** The settings script, the only script an agent reads. Other scripts can hold anything. */
     async settings(id: string) {
-      await requirePublishing(id)
-      const [script] = await db.select({ id: items.id, name: items.name, version: items.version, body: items.body }).from(items)
-        .where(and(eq(items.workspaceId, id), eq(items.kind, "script"), eq(items.name, AGENT_SETTINGS)))
-      if (!script) throw new HTTPError({ status: 404, message: `This profile has no ${AGENT_SETTINGS}. The owner creates it under Scripts in Everyplace.` })
+      const { source: _, ...script } = await loadSettings(id)
       return script
     },
     /** Replaces the text of an instruction, or of the settings script. The saved name stays. */
@@ -126,17 +131,18 @@ export function agentLibrary(db: Db, userId: string, client?: string, preloaded?
         .where(and(eq(items.workspaceId, id), eq(items.id, edit.itemId), eq(items.kind, kind), kind === "script" ? eq(items.name, AGENT_SETTINGS) : undefined))
       if (!item) throw new HTTPError({ status: 404, message: kind === "script" ? "Settings unavailable. Read get_agent_settings for the current itemId." : "Instruction unavailable. Use search_skills to find its current itemId." })
       const input = v.parse(ItemBody, { kind, name: item.name, body: edit.body, source: item.source, id: edit.itemId, version: edit.version })
-      const saved = await saveItem(db, userId, id, input, undefined, false, by)
+      const saved = await saveItem(db, userId, id, input, undefined, true, by)
       return { id: saved.id, name: saved.name, version: saved.version }
     },
     /** Change one preference or the shared history minimum without changing enrollment. */
     async setSetting(id: string, change: SettingChange) {
-      const script = await this.settings(id)
+      const script = await loadSettings(id)
       const next = setSetting(script.body, change)
       if ("refused" in next) throw new HTTPError({ status: 400, message: "Nothing changed. " + next.refused })
       if ("days" in change && next.text === script.body) return { id: script.id, name: script.name, version: script.version, ...change, from: next.from }
-      const saved = await this.editText(id, "script", { itemId: script.id, version: script.version, body: next.text })
-      return { ...saved, ...change, from: next.from }
+      const input = v.parse(ItemBody, { kind: "script", name: script.name, body: next.text, source: script.source, id: script.id, version: script.version })
+      const saved = await saveItem(db, userId, id, input, undefined, true, by)
+      return { id: saved.id, name: saved.name, version: saved.version, ...change, from: next.from }
     },
     proposalBase: async (id: string, itemId: string) => withoutSheet(await (await proposalLibrary(id)).proposalBase(itemId)),
     async propose(id: string, { agent, ...proposal }: SkillFolder & { itemId: string; version: number; agent?: Agent }) {

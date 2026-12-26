@@ -90,6 +90,33 @@ function emptyCatalog(request: Request) {
   return serveSkills(request, { list: () => [], archive: () => undefined, get: () => undefined }, { cacheControl: CATALOG_CACHE_CONTROL })
 }
 
+function parseIfNoneMatch(header: string | null): { wildcard: boolean; digests: string[] } {
+  const trimmed = header?.trim()
+  if (!trimmed) return { wildcard: false, digests: [] }
+  if (trimmed === "*") return { wildcard: true, digests: [] }
+  const digests = new Set<string>()
+  for (const part of trimmed.split(",")) {
+    const tag = part.trim()
+    const unweak = tag.startsWith("W/") ? tag.slice(2) : tag
+    if (unweak.length >= 2 && unweak.startsWith("\"") && unweak.endsWith("\"")) {
+      digests.add(unweak.slice(1, -1))
+    }
+  }
+  return { wildcard: false, digests: [...digests] }
+}
+
+function discoveryMatchedSql(header: string | null) {
+  const { wildcard, digests } = parseIfNoneMatch(header)
+  if (wildcard) return currentDiscovery
+  if (digests.length === 1) {
+    return sql`(${currentDiscovery} and json_extract(${publicSkills.discovery}, '$.metadata.digest') is ${digests[0]})`
+  }
+  if (digests.length > 1) {
+    return sql`(${currentDiscovery} and coalesce(json_extract(${publicSkills.discovery}, '$.metadata.digest') in (select value from json_each(${JSON.stringify(digests)})), 0))`
+  }
+  return sql`0`
+}
+
 export async function serveCatalog(db: Db, request: Request) {
   const { pathname } = new URL(request.url)
   const canRevalidate = request.method === "GET" || request.method === "HEAD"
@@ -120,48 +147,66 @@ export async function serveCatalog(db: Db, request: Request) {
     } catch {
       return emptyCatalog(request)
     }
-    if (ifNoneMatch) {
-      const [meta] = await db.select({ version: publicSkills.version, discovery: publicSkills.discovery })
-        .from(publicSkills).where(eq(publicSkills.name, name))
-      if (!meta) return emptyCatalog(request)
-      if (meta.discovery?.version === meta.version) {
-        if (filePath !== undefined && !meta.discovery.metadata.files.includes(filePath)) return emptyCatalog(request)
-        const etag = `"${meta.discovery.metadata.digest}"`
+    const discoveryMatched = discoveryMatchedSql(ifNoneMatch)
+    let digest: string | undefined
+    let archiveBytes: Uint8Array<ArrayBuffer> | null | undefined
+    let releaseRow: typeof releases.$inferSelect | null | undefined
+
+    if (filePath === undefined) {
+      const fetchArchive = sql`${currentArchive} and not (${discoveryMatched})`
+      const needRelease = sql`not (${currentArchive}) and not (${discoveryMatched})`
+      const [row] = await db.select({
+        version: publicSkills.version,
+        discovery: publicSkills.discovery,
+        archive: sql`case when ${fetchArchive} then ${publicSkills.archive} end`.mapWith(publicSkills.archive).as("archive"),
+        release: releases,
+      }).from(publicSkills)
+        .leftJoin(releases, and(needRelease, visibleRelease))
+        .where(eq(publicSkills.name, name))
+      if (!row) return emptyCatalog(request)
+      if (row.discovery?.version === row.version) {
+        digest = row.discovery.metadata.digest
+        const etag = `"${digest}"`
         if (etagMatches(ifNoneMatch, etag)) return notModified(etag)
       }
+      archiveBytes = row.archive
+      releaseRow = row.release
+    } else {
+      const hasFile = sql`exists (select 1 from json_each(json_extract(${publicSkills.discovery}, '$.metadata.files')) where value = ${filePath})`
+      const needRelease = sql`not (${currentDiscovery}) or (${hasFile} and not (${discoveryMatched}))`
+      const [row] = await db.select({
+        version: publicSkills.version,
+        discovery: publicSkills.discovery,
+        release: releases,
+      }).from(publicSkills)
+        .leftJoin(releases, and(needRelease, visibleRelease))
+        .where(eq(publicSkills.name, name))
+      if (!row) return emptyCatalog(request)
+      if (row.discovery?.version === row.version) {
+        if (!row.discovery.metadata.files.includes(filePath)) return emptyCatalog(request)
+        digest = row.discovery.metadata.digest
+        const etag = `"${digest}"`
+        if (etagMatches(ifNoneMatch, etag)) return notModified(etag)
+      }
+      releaseRow = row.release
     }
-    let digest: string | undefined
+
     const response = await serveSkills(request, {
       list: () => [],
-      async archive(skillName) {
+      async archive() {
         if (filePath !== undefined) return
-        const [row] = await db.select({
-          version: publicSkills.version,
-          discovery: publicSkills.discovery,
-          archive: sql`case when ${currentArchive} then ${publicSkills.archive} end`.mapWith(publicSkills.archive),
-          release: releases,
-        }).from(publicSkills).leftJoin(releases, and(not(currentArchive), visibleRelease))
-          .where(eq(publicSkills.name, skillName))
-        if (!row) return
-        if (row.discovery?.version === row.version) digest = row.discovery.metadata.digest
-        if (row.archive) return row.archive
+        if (archiveBytes) return archiveBytes
         // Legacy rows and single-file skills have no stored archive.
-        if (row.release) {
-          const skill = folderSkill(row.release)
+        if (releaseRow) {
+          const skill = folderSkill(releaseRow)
           if (!digest) digest = await skillDigest(skill)
           return skillArchive(skill)
         }
       },
-      async get(skillName) {
-        const [entry] = await db.select({
-          version: publicSkills.version,
-          discovery: publicSkills.discovery,
-          release: releases,
-        }).from(publicSkills).innerJoin(releases, visibleRelease)
-          .where(eq(publicSkills.name, skillName))
-        if (!entry) return
-        const skill = folderSkill(entry.release)
-        digest = entry.discovery?.version === entry.version ? entry.discovery.metadata.digest : await skillDigest(skill)
+      async get() {
+        if (!releaseRow) return
+        const skill = folderSkill(releaseRow)
+        if (!digest) digest = await skillDigest(skill)
         return skill
       },
     }, { cacheControl: CATALOG_CACHE_CONTROL })
