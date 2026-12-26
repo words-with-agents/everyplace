@@ -156,7 +156,7 @@ export function sidecarFiles(dir, name, body, requirement, dirCache) {
     const kept = JSON.parse(readFileSync(index, "utf8"))
     return matchingFiles(dir, name, body, kept, requirement, dirs)
   } catch {
-    return { files: [], conflict: `${name} as they were: unreadable local files, reimport with --refresh-sidecars` }
+    return { files: [], watchPath: null, conflict: `${name} as they were: unreadable local files, reimport with --refresh-sidecars` }
   }
 }
 
@@ -180,10 +180,10 @@ function matchingFiles(dir, name, body, kept, requirement, dirCache) {
     if (isTrackedDependency(rel, tracked))
       return { files: [], conflict: `${name} pending: re-export without installed dependencies and reimport with --refresh-sidecars` }
     // The index is ours, but a path in it still has to stay inside the skill's folder.
-    if (!safeAttachment(rel)) return { files: [], conflict: `${name} as they were: the kept copy of ${rel} changed on this computer` }
+    if (!safeAttachment(rel)) return { files: [], watchPath: null, conflict: `${name} as they were: the kept copy of ${rel} changed on this computer` }
     const { linked, stat } = inspectPath(skillDir, rel, dirCache)
     const data = !linked && stat?.isFile() ? readFileSync(join(skillDir, rel)) : null
-    if (!data || hash(data) !== expected) return { files: [], conflict: `${name} as they were: the kept copy of ${rel} changed on this computer` }
+    if (!data || hash(data) !== expected) return { files: [], watchPath: linked ? null : join(skillDir, rel), conflict: `${name} as they were: the kept copy of ${rel} changed on this computer` }
     files.push([`skills/${name}/${rel}`, data, (mode & 0o755) | 0o600, expected])
   }
   return { files, bodyHash }
