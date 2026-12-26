@@ -144,13 +144,11 @@ export function codexOutput(output) {
   if (output.startsWith("{") && output.length < 1 << 20) {
     const metaIdx = output.lastIndexOf("\"metadata\"")
     if (metaIdx !== -1) {
-      let meta = output.length > 4096 ? parseTrailingMetadata(output, metaIdx) : undefined
-      if (meta === undefined) {
-        try {
-          meta = JSON.parse(output).metadata
-        } catch {}
-      }
-      if (meta) return { error: Number.isInteger(meta.exit_code) ? meta.exit_code !== 0 : undefined, durationMs: duration(meta.duration_seconds * 1000) }
+      try {
+        const trailing = output.length > 4096 ? parseTrailingMetadata(output, metaIdx) : undefined
+        const meta = trailing ?? JSON.parse(output).metadata
+        if (meta) return { error: Number.isInteger(meta.exit_code) ? meta.exit_code !== 0 : undefined, durationMs: duration(meta.duration_seconds * 1000) }
+      } catch {}
     }
   }
   const [header] = output.slice(0, 4096).split(/^(?:Final output|Output):/m, 1)

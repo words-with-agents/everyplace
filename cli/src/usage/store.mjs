@@ -133,19 +133,20 @@ export function open(data, { create = true } = {}) {
   }
   const maintained = maintain(db, { name: "usage", budgets, now })
   if (maintained && expiredDayNums?.size) {
-    const dvAfter = db.prepare("PRAGMA data_version").get().data_version
-    if (dvAfter === dvBefore) {
-      db.exec("BEGIN IMMEDIATE")
-      try {
+    db.exec("BEGIN IMMEDIATE")
+    try {
+      // Hold the writer lock from the version check through cache publication.
+      const dvAfter = db.prepare("PRAGMA data_version").get().data_version
+      if (dvAfter === dvBefore) {
         refreshDailyDays(db, expiredDayNums)
         setDailyCacheOk(db)
-        db.exec("COMMIT")
-      } catch (error) {
-        try { db.exec("ROLLBACK") } catch {}
-        throw error
+      } else {
+        rebuildDailyCacheInTx(db)
       }
-    } else {
-      rebuildDailyCache(db)
+      db.exec("COMMIT")
+    } catch (error) {
+      try { db.exec("ROLLBACK") } catch {}
+      throw error
     }
   } else if (!isDailyCacheOk(db)) {
     rebuildDailyCache(db)
@@ -217,7 +218,7 @@ export const summaryQuery = `
   SELECT strftime('%Y-%m-%d', at / 1000, 'unixepoch') AS day, kind, name, coalesce(server, '') AS server,
     count(*) AS calls, sum(error) AS errors, count(dur) AS timed, coalesce(sum(dur), 0) AS durationMs
   FROM (${rows}) WHERE at >= ? AND at < ?
-  GROUP BY day, kind, name, server ORDER BY day, kind, name, server LIMIT ? OFFSET ?`
+  GROUP BY day, kind, name, coalesce(server, '') ORDER BY day, kind, name, server LIMIT ? OFFSET ?`
 
 export const recentQuery = `SELECT * FROM (${rows}) WHERE at >= ? AND at < ? ORDER BY at DESC, rowid DESC LIMIT ? OFFSET ?`
 
@@ -299,7 +300,7 @@ export function refreshDailyDays(db, dayNums) {
     SELECT strftime('%Y-%m-%d', at / 1000, 'unixepoch') AS day, kind, name, coalesce(server, '') AS server,
       count(*) AS calls, sum(error) AS errors, count(dur) AS timed, coalesce(sum(dur), 0) AS duration_ms
     FROM (${rows}) WHERE at >= ? AND at < ?
-    GROUP BY day, kind, name, server`)
+    GROUP BY day, kind, name, coalesce(server, '')`)
   const delTokens = db.prepare("DELETE FROM daily_tokens WHERE day = ?")
   const insTokens = db.prepare(`
     INSERT INTO daily_tokens (day, source, name, calls, input, cache_read, cache_write, output)
@@ -326,7 +327,7 @@ export function rebuildDailyCacheInTx(db) {
     SELECT strftime('%Y-%m-%d', at / 1000, 'unixepoch') AS day, kind, name, coalesce(server, '') AS server,
       count(*) AS calls, sum(error) AS errors, count(dur) AS timed, coalesce(sum(dur), 0) AS duration_ms
     FROM (${rows}) WHERE at >= 0 AND at < ?
-    GROUP BY day, kind, name, server`).run(MAX_UTC_MS)
+    GROUP BY day, kind, name, coalesce(server, '')`).run(MAX_UTC_MS)
   db.prepare(`
     INSERT INTO daily_tokens (day, source, name, calls, input, cache_read, cache_write, output)
     SELECT strftime('%Y-%m-%d', ts / 1000, 'unixepoch') AS day, source, name, count(*) AS calls,

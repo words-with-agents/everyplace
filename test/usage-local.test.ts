@@ -772,7 +772,7 @@ test("daily_summary and daily_tokens match raw events across ranges, mutations, 
   for (const [op, mutation] of [
     ["insert-null-server-and-null-tokens", `
       INSERT INTO events (id, source, kind, name, server, ts, end_ts, duration_ms, error)
-        VALUES ('ext-tool', 'proxy', 'tool', 'ExtTool', NULL, ${d2 + 3000}, ${d2 + 3500}, NULL, 1);
+        VALUES ('ext-tool', 'proxy', 'tool', 'Instant', NULL, ${d2 + 3000}, ${d2 + 3500}, NULL, 1);
       INSERT INTO events (id, source, kind, name, ts, input, cache_read, cache_write, output)
         VALUES ('ext-model', 'claude', 'model', 'null-tokens-model', ${d2 + 3000}, NULL, NULL, NULL, NULL);
     `],
@@ -836,6 +836,8 @@ test("codexOutput fast path matches full JSON.parse across normal, huge, nested,
     "Exit code: 0\nWall time: 1.25 seconds\nOutput:\nok",
     "Process exited with code 2\nWall time: 0.4 seconds\nFinal output:\nboom",
     JSON.stringify({ output: big }), // 500 KB JSON without "metadata"
+    JSON.stringify({ metadata: { duration_seconds: { toString: null } } }),
+    JSON.stringify({ output: big, metadata: { duration_seconds: { toString: null } } }),
     JSON.stringify({ output: big, metadata: { exit_code: 0, duration_seconds: 1.234 } }),
     JSON.stringify({ output: big, metadata: { exit_code: 1, duration_seconds: 0 } }),
     JSON.stringify({ output: big, metadata: { exit_code: -1, duration_seconds: -0.5 } }),
