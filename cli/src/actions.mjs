@@ -23,6 +23,7 @@ const SCHEMA = `
   );
   CREATE INDEX IF NOT EXISTS actions_at ON actions (at DESC, id DESC);
   CREATE INDEX IF NOT EXISTS actions_subject ON actions (subject, at DESC);
+  CREATE INDEX IF NOT EXISTS actions_kind ON actions (kind, at DESC, id DESC);
 `
 
 const INSERT_SQL = `
@@ -30,7 +31,7 @@ const INSERT_SQL = `
   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 const SELECT_FOR_UPDATE_SQL = "SELECT outcome, detail FROM actions WHERE id = ?"
 const UPDATE_SQL = "UPDATE actions SET outcome = ?, detail = ? WHERE id = ?"
-const SCHEMA_CHECK_SQL = "SELECT count(*) AS n FROM sqlite_master WHERE name IN ('actions', 'actions_at', 'actions_subject')"
+const SCHEMA_CHECK_SQL = "SELECT count(*) AS n FROM sqlite_master WHERE name IN ('actions', 'actions_at', 'actions_subject', 'actions_kind')"
 const TABLE_CHECK_SQL = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'actions'"
 const MAINTAIN_CHECK_SQL = "SELECT at FROM store_maintenance WHERE name = 'actions'"
 
@@ -67,9 +68,9 @@ function hasTable(db) {
 function ensureSchema(db, { seedMaintain = false } = {}) {
   const state = handleState(db)
   if (state.schemaReady) return state
-  if (db.prepare(SCHEMA_CHECK_SQL).get().n !== 3) {
+  if (db.prepare(SCHEMA_CHECK_SQL).get().n !== 4) {
     const create = () => {
-      if (db.prepare(SCHEMA_CHECK_SQL).get().n === 3) return
+      if (db.prepare(SCHEMA_CHECK_SQL).get().n === 4) return
       db.exec(SCHEMA)
       if (seedMaintain) {
         db.exec("CREATE TABLE IF NOT EXISTS store_maintenance (name TEXT PRIMARY KEY, at INTEGER NOT NULL)")
@@ -190,8 +191,8 @@ export function listActions(target, { after, before, limit = 100, subject, kind 
   }
   if (before) {
     const [at, id] = splitCursor(before)
-    where.push("(at < ? OR (at = ? AND id < ?))")
-    values.push(at, at, id)
+    where.push("(at, id) < (?, ?)")
+    values.push(at, id)
   }
   if (subject) {
     where.push("subject = ?")

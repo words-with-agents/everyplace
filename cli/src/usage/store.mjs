@@ -9,11 +9,15 @@ export const DAY = 86_400_000
 // Local usage reads all of history by default, so events stay two years. Their attribution and session rows go with them.
 // meta (salt) and files (one scan cursor per transcript) are state, not history: dropping a cursor would re-read the whole transcript.
 export const EVENT_KEEP_MS = 730 * DAY
-const usageBudgets = now => [
-  { table: "events", column: "coalesce(end_ts, ts)", before: now - EVENT_KEEP_MS },
-  { table: "model_attribution", where: "id NOT IN (SELECT id FROM events)" },
-  { table: "session_state", where: "id NOT IN (SELECT id FROM events)" },
-]
+const usageBudgets = (db, now) => {
+  const cutoff = Math.trunc(now - EVENT_KEEP_MS)
+  if (!db.prepare("SELECT 1 FROM events WHERE coalesce(ts, end_ts) < ? AND coalesce(end_ts, ts) < ? LIMIT 1").get(cutoff, cutoff)) return []
+  return [
+    { table: "events", column: "coalesce(ts, end_ts)", before: cutoff, where: `coalesce(end_ts, ts) < ${cutoff}` },
+    { table: "model_attribution", where: "id NOT IN (SELECT id FROM events)" },
+    { table: "session_state", where: "id NOT IN (SELECT id FROM events)" },
+  ]
+}
 
 const TOKENS = ["input", "cache_read", "cache_write", "output"]
 
@@ -54,7 +58,12 @@ export function open(data, { create = true } = {}) {
       throw error
     }
   }
-  maintain(db, { name: "usage", budgets: usageBudgets(Date.now()) })
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS events_skill_ts ON events (coalesce(ts, end_ts)) WHERE kind = 'skill' AND name IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS events_invocation ON events (invocation_id) WHERE invocation_id IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS events_session_activity ON events (source, session, coalesce(ts, end_ts)) WHERE kind IS NOT NULL AND kind NOT IN ('model', 'session') AND name IS NOT NULL;
+  `)
+  maintain(db, { name: "usage", budgets: usageBudgets(db, Date.now()) })
   return db
 }
 
@@ -111,35 +120,56 @@ export const writer = (db) => {
 }
 
 // A tool row's duration is the explicit one, or the gap between its call and its result.
-const rows = (includeInvocation = false) => `
-  SELECT rowid, ${includeInvocation ? "id, invocation_id, end_ts, " : ""}coalesce(ts, end_ts) AS at, source, session, kind, name, server, error,
+const rows = `
+  SELECT rowid, coalesce(ts, end_ts) AS at, source, session, kind, name, server, error,
     CASE WHEN duration_ms IS NOT NULL THEN duration_ms WHEN end_ts > ts THEN end_ts - ts END AS dur
   FROM events WHERE kind IS NOT NULL AND kind != 'model' AND name IS NOT NULL`
 
 export const summaryQuery = `
   SELECT strftime('%Y-%m-%d', at / 1000, 'unixepoch') AS day, kind, name, coalesce(server, '') AS server,
     count(*) AS calls, sum(error) AS errors, count(dur) AS timed, coalesce(sum(dur), 0) AS durationMs
-  FROM (${rows()}) WHERE at >= ? AND at < ?
+  FROM (${rows}) WHERE at >= ? AND at < ?
   GROUP BY day, kind, name, server ORDER BY day, kind, name, server LIMIT ? OFFSET ?`
 
-export const recentQuery = `SELECT * FROM (${rows()}) WHERE at >= ? AND at < ? ORDER BY at DESC, rowid DESC LIMIT ? OFFSET ?`
+export const recentQuery = `SELECT * FROM (${rows}) WHERE at >= ? AND at < ? ORDER BY at DESC, rowid DESC LIMIT ? OFFSET ?`
 
 export const skillSamplesQuery = `
-  WITH activity AS (
-    SELECT *, CASE WHEN server != '' THEN server || '/' || name ELSE name END AS label
-    FROM (${rows(true)}) WHERE at >= ? AND at < ? AND kind != 'session'
-  ), calls AS (
-    SELECT * FROM activity
-    WHERE id NOT IN (SELECT invocation_id FROM activity WHERE invocation_id IS NOT NULL)
-  ), skills AS (
-    SELECT *, row_number() OVER (PARTITION BY name ORDER BY at, rowid) AS occurrence
-    FROM calls WHERE kind = 'skill'
+  WITH skills AS (
+    SELECT e.rowid, e.id, e.invocation_id, e.end_ts, coalesce(e.ts, e.end_ts) AS at, e.source, e.session, e.kind, e.name, e.server, e.error,
+      CASE WHEN e.duration_ms IS NOT NULL THEN e.duration_ms WHEN e.end_ts > e.ts THEN e.end_ts - e.ts END AS dur,
+      CASE WHEN e.server != '' THEN e.server || '/' || e.name ELSE e.name END AS label,
+      row_number() OVER (PARTITION BY e.name ORDER BY coalesce(e.ts, e.end_ts), e.rowid) AS occurrence
+    FROM events e
+    WHERE e.kind = 'skill' AND e.name IS NOT NULL
+      AND coalesce(e.ts, e.end_ts) >= ?1 AND coalesce(e.ts, e.end_ts) < ?2
+      AND NOT EXISTS (
+        SELECT 1 FROM events inv
+        WHERE inv.invocation_id = e.id
+          AND coalesce(inv.ts, inv.end_ts) >= ?1 AND coalesce(inv.ts, inv.end_ts) < ?2
+          AND inv.kind IS NOT NULL AND inv.kind NOT IN ('model', 'session') AND inv.name IS NOT NULL
+      )
   ), samples AS (
-    SELECT * FROM skills WHERE occurrence % 3 = 1 ORDER BY at DESC, rowid DESC LIMIT ? OFFSET ?
+    SELECT * FROM skills WHERE occurrence % 3 = 1 ORDER BY at DESC, rowid DESC LIMIT ?3 OFFSET ?4
+  ), sample_sessions AS MATERIALIZED (
+    SELECT DISTINCT source, session FROM samples WHERE session IS NOT NULL
+  ), session_calls AS (
+    SELECT e.rowid, e.source, e.session, e.kind, coalesce(e.ts, e.end_ts) AS at,
+      CASE WHEN e.server != '' THEN e.server || '/' || e.name ELSE e.name END AS label
+    FROM sample_sessions ss
+    CROSS JOIN events e
+    WHERE e.source = ss.source AND e.session = ss.session
+      AND e.kind IS NOT NULL AND e.kind NOT IN ('model', 'session') AND e.name IS NOT NULL
+      AND coalesce(e.ts, e.end_ts) >= ?1 AND coalesce(e.ts, e.end_ts) < ?2
+      AND NOT EXISTS (
+        SELECT 1 FROM events inv
+        WHERE inv.invocation_id = e.id
+          AND coalesce(inv.ts, inv.end_ts) >= ?1 AND coalesce(inv.ts, inv.end_ts) < ?2
+          AND inv.kind IS NOT NULL AND inv.kind NOT IN ('model', 'session') AND inv.name IS NOT NULL
+      )
   ), context AS (
     SELECT rowid, lag(label) OVER history AS previous, lead(label) OVER history AS next,
            lag(kind) OVER history AS previous_kind
-    FROM calls WHERE (source, session) IN (SELECT source, session FROM samples)
+    FROM session_calls
     WINDOW history AS (PARTITION BY source, session ORDER BY at, rowid)
   )
   SELECT samples.*, context.previous, context.next, context.previous_kind, call.error AS read_error

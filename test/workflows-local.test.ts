@@ -8,7 +8,7 @@ import { test, type TestContext } from "node:test"
 // @ts-expect-error plain JavaScript package
 import { main } from "../cli/src/main.mjs"
 // @ts-expect-error plain JavaScript package
-import { workflowClient } from "../cli/src/usage/workflows.mjs"
+import { localLimitations, workflowClient, workflowDays } from "../cli/src/usage/workflows.mjs"
 
 const project = "/private-project"
 const flags = ["--workflow-project", project, "--workflow-tool", "drop.publish"]
@@ -290,4 +290,73 @@ test("a malformed transcript replacement fails closed and keeps prior snapshots 
   writeFileSync(codexFile, messages({ type: "session_meta", payload: { id: "s2", cwd: "/unrelated" } }) + "not-json\n")
   await assert.rejects(collect(...flags, "--workflow-source", "codex"), /Could not parse/)
   assert.deepEqual((await mcp("get_workflows")).rows, codexFirst.rows)
+})
+
+test("daily workflow summaries cache per day, invalidate on run mutations, and read legacy stores", async t => {
+  const { home, data, collect } = fixture(t)
+  const folder = join(home, ".claude", "projects")
+  mkdirSync(folder, { recursive: true })
+  const file = join(folder, "cached.jsonl")
+  const sessionId = "cached-session"
+  writeFileSync(file, messages(
+    { type: "user", uuid: "u1", sessionId, cwd: project, message: { content: "publish note" } },
+    { type: "assistant", sessionId, cwd: project, message: { content: [{ type: "tool_use", name: "mcp__drop__publish", id: "c1", input: {} }] } },
+    { type: "user", sessionId, cwd: project, message: { content: [{ type: "tool_result", tool_use_id: "c1", content: "ok" }] } },
+  ))
+  const first = await collect(...flags, "--workflow-source", "claude")
+  assert.equal(first.rows.length, 1)
+  assert.equal(first.rows[0].attempts, 1)
+
+  const dbFolder = join(data, "workflows", "local")
+  const dbPath = join(dbFolder, "workflows.db")
+  const db = new DatabaseSync(dbPath)
+  t.after(() => db.close())
+  const day = timestamp.slice(0, 10)
+  const cachedRow = db.prepare("SELECT summary FROM day_summaries WHERE day = ?").get(day) as { summary: string } | undefined
+  assert.ok(cachedRow, "refresh should populate day_summaries")
+  assert.equal(JSON.parse(cachedRow.summary).length, 1)
+
+  // Reading via workflowDays and localLimitations (with server filter) uses the cache and matches uncached output.
+  const cachedDays = workflowDays(dbFolder)
+  const cachedLim = localLimitations({ data }, null, { days: 7, server: "drop" })
+
+  // Direct INSERT, UPDATE, and DELETE on runs must invalidate the cached day via triggers.
+  const extraRun = {
+    key: "extra", day, source: "gateway", attributed: true, intent: "publish", actor: "agent",
+    attempts: [{ key: "a1", server: "docs", tool: "read", status: "success", clientStatus: "success" }],
+  }
+  db.prepare("INSERT INTO runs VALUES ('extra', NULL, ?, ?)").run(day, JSON.stringify(extraRun))
+  assert.equal(db.prepare("SELECT count(*) AS n FROM day_summaries WHERE day = ?").get(day)!.n, 0)
+  assert.equal(workflowDays(dbFolder)[0].rows.length, 2)
+
+  // Repopulate cache via refresh, then verify UPDATE and DELETE triggers invalidate it.
+  await collect(...flags, "--workflow-source", "claude")
+  assert.equal(db.prepare("SELECT count(*) AS n FROM day_summaries WHERE day = ?").get(day)!.n, 1)
+  db.prepare("UPDATE runs SET evidence = ? WHERE id = 'extra'").run(JSON.stringify({
+    ...extraRun,
+    attempts: [...extraRun.attempts, { key: "a2", server: "docs", tool: "read", status: "failure", clientStatus: "failure" }],
+  }))
+  assert.equal(db.prepare("SELECT count(*) AS n FROM day_summaries WHERE day = ?").get(day)!.n, 0)
+
+  await collect(...flags, "--workflow-source", "claude")
+  assert.equal(db.prepare("SELECT count(*) AS n FROM day_summaries WHERE day = ?").get(day)!.n, 1)
+  db.prepare("DELETE FROM runs WHERE id = 'extra'").run()
+  assert.equal(db.prepare("SELECT count(*) AS n FROM day_summaries WHERE day = ?").get(day)!.n, 0)
+  const afterDelete = workflowDays(dbFolder)
+  assert.deepEqual(afterDelete.map((d: { day: string, rows: unknown[] }) => ({ day: d.day, rows: d.rows })),
+    cachedDays.map((d: { day: string, rows: unknown[] }) => ({ day: d.day, rows: d.rows })))
+  assert.deepEqual(localLimitations({ data }, null, { days: 7, server: "drop" }).rows, cachedLim.rows)
+  assert.deepEqual(localLimitations({ data }, null, { days: 7, server: "drop" }).observed.rows, cachedLim.observed.rows)
+
+  // A legacy workflows.db without day_summaries still reads cleanly and migrates on the next write.
+  db.exec("DROP TRIGGER run_inserted; DROP TRIGGER run_updated; DROP TRIGGER run_deleted; DROP TRIGGER day_deleted; DROP TABLE day_summaries")
+  assert.deepEqual(workflowDays(dbFolder), afterDelete)
+  assert.deepEqual(localLimitations({ data }, null, { days: 7, server: "drop" }).observed.rows, cachedLim.observed.rows)
+  await collect(...flags, "--workflow-source", "claude")
+  assert.equal(db.prepare("SELECT count(*) AS n FROM day_summaries WHERE day = ?").get(day)!.n, 1)
+
+  // Clearing workflows invalidates cached summaries and returns empty rows.
+  const cleared = await collect("--clear-workflows")
+  assert.deepEqual(cleared.rows, [])
+  assert.deepEqual(workflowDays(dbFolder)[0].rows, [])
 })
