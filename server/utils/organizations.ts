@@ -1,15 +1,16 @@
 import { organizationSkills } from "./skill-library.ts"
 import { installOrganizationSkill, updateOrganizationSkills } from "./organization-install.ts"
-import { and, eq, gt, inArray, type SQL } from "drizzle-orm"
+import { and, eq, exists, gt, inArray, type SQL } from "drizzle-orm"
 import { HTTPError } from "h3"
 import type { OrganizationAction, OrganizationRole } from "../../shared/organizations.ts"
 import { apikey, invitation, member, organization, user } from "../databases/default/auth.ts"
 import { everyplaceItems as items, everyplaceWorkspaces } from "../databases/default/everyplace.ts"
-import { type Db, batchQueries, initializeWorkspaces, isUniqueViolation, listWorkspaces } from "./everyplace.ts"
+import { type Db, batchQueries, initializeWorkspaces, isUniqueViolation, listWorkspaces, ownWorkspace, ownWorkspaceQuery } from "./everyplace.ts"
 import { keysInWorkspace } from "./machine-keys.ts"
 import { type OrganizationApi, type OrganizationAuth, organizationCall, organizationRoles } from "./organization-plugin.ts"
 
 const forbidden = () => new HTTPError({ status: 403, message: "You cannot perform this organization action." })
+const notFound = () => new HTTPError({ status: 404, message: "No profile with that id." })
 const unavailable = () => new HTTPError({ status: 404, message: "Organization, member or invitation unavailable." })
 
 const agentKeys = (orgId: string) => and(eq(apikey.configId, "agent"), eq(apikey.referenceId, orgId))
@@ -65,9 +66,10 @@ export async function createOrganization(api: OrganizationApi, userId: string, s
 
 export async function organizationRequest(
   db: Db, auth: OrganizationAuth, userId: string, workspaceId: string, input: OrganizationAction,
-  verifiedUser?: { email: string; emailVerified: boolean },
+  verifiedUser?: { email: string; emailVerified: boolean; checkOwnership?: boolean },
 ) {
   let owner: { email: string | null; emailVerified: boolean | null }
+  const needsOwnership = Boolean(verifiedUser?.checkOwnership)
   if (verifiedUser) {
     owner = verifiedUser
   } else {
@@ -78,38 +80,85 @@ export async function organizationRequest(
     }).from(everyplaceWorkspaces)
       .leftJoin(user, eq(user.id, everyplaceWorkspaces.userId))
       .where(and(eq(everyplaceWorkspaces.id, workspaceId), eq(everyplaceWorkspaces.userId, userId)))
-    if (!row) throw new HTTPError({ status: 404, message: "No profile with that id." })
+    if (!row) throw notFound()
     owner = row
   }
-  if (!owner.email || !owner.emailVerified) throw new HTTPError({ status: 403, message: "Verify your email to use organizations." })
+  if (!owner.email || !owner.emailVerified) {
+    if (needsOwnership) await ownWorkspace(db, userId, workspaceId)
+    throw new HTTPError({ status: 403, message: "Verify your email to use organizations." })
+  }
   const email = owner.email.toLowerCase()
   const pending = pendingInvitations()
   const mine = eq(member.userId, userId)
   try {
     switch (input.action) {
       case "list": {
-        const [organizations, invitations, cliTokens] = await batchQueries(db, [
-          () => userOrganizationsQuery(db, userId),
-          () => userInvitationsQuery(db, email, pending),
-          () => db.select({ id: apikey.id, createdAt: apikey.createdAt }).from(apikey)
-            .where(keysInWorkspace("cli", userId, workspaceId)),
-        ] as const)
+        const cliTokensQuery = () => db.select({ id: apikey.id, createdAt: apikey.createdAt }).from(apikey)
+          .where(keysInWorkspace("cli", userId, workspaceId))
+        let organizations, invitations, cliTokens
+        if (needsOwnership) {
+          let owned
+          ;[owned, organizations, invitations, cliTokens] = await batchQueries(db, [
+            () => ownWorkspaceQuery(db, userId, workspaceId),
+            () => userOrganizationsQuery(db, userId),
+            () => userInvitationsQuery(db, email, pending),
+            cliTokensQuery,
+          ] as const)
+          if (!owned[0]) throw notFound()
+        } else {
+          ;[organizations, invitations, cliTokens] = await batchQueries(db, [
+            () => userOrganizationsQuery(db, userId),
+            () => userInvitationsQuery(db, email, pending),
+            cliTokensQuery,
+          ] as const)
+        }
         return { organizations, invitations, cliTokens: cliTokens.map(token => ({ ...token, createdAt: token.createdAt.getTime() })) }
       }
-      case "create": return createOrganization(auth.api, userId, input.slug)
+      case "create":
+        if (needsOwnership) await ownWorkspace(db, userId, workspaceId)
+        return createOrganization(auth.api, userId, input.slug)
       case "accept":
+        if (needsOwnership) await ownWorkspace(db, userId, workspaceId)
         await organizationCall(auth.api.acceptInvitation({ headers: await auth.headers(), body: { invitationId: input.invitationId } }))
         return { ok: true }
       case "cli-token": {
+        if (needsOwnership) await ownWorkspace(db, userId, workspaceId)
         const { id, key } = await auth.api.createApiKey({ body: { configId: "cli", userId, name: "CLI", metadata: { workspaceId } } })
         return { id, token: key }
       }
-      case "revoke-cli": return await revoke(db, keysInWorkspace("cli", userId, workspaceId), input.tokenId)
-      case "update": return await updateOrganizationSkills(db, userId, workspaceId, input)
+      case "revoke-cli": {
+        if (needsOwnership) {
+          const [owned] = await batchQueries(db, [
+            () => ownWorkspaceQuery(db, userId, workspaceId),
+            () => db.delete(apikey).where(and(
+              keysInWorkspace("cli", userId, workspaceId),
+              eq(apikey.id, input.tokenId),
+              exists(ownWorkspaceQuery(db, userId, workspaceId)),
+            )),
+          ] as const)
+          if (!owned[0]) throw notFound()
+          return { ok: true }
+        }
+        return await revoke(db, keysInWorkspace("cli", userId, workspaceId), input.tokenId)
+      }
+      case "update":
+        if (needsOwnership) await ownWorkspace(db, userId, workspaceId)
+        return await updateOrganizationSkills(db, userId, workspaceId, input)
     }
 
-    const [self] = await db.select({ id: member.id, orgId: member.organizationId, role: member.role }).from(member)
+    const selfQuery = () => db.select({ id: member.id, orgId: member.organizationId, role: member.role }).from(member)
       .innerJoin(organization, eq(organization.id, member.organizationId)).where(and(mine, eq(organization.slug, input.slug)))
+    let self: Awaited<ReturnType<typeof selfQuery>>[number] | undefined
+    if (needsOwnership) {
+      const [owned, rows] = await batchQueries(db, [
+        () => ownWorkspaceQuery(db, userId, workspaceId),
+        selfQuery,
+      ] as const)
+      if (!owned[0]) throw notFound()
+      self = rows[0]
+    } else {
+      ;[self] = await selfQuery()
+    }
     if (!self) throw unavailable()
     const { orgId } = self
     const inOrg = eq(member.organizationId, orgId)

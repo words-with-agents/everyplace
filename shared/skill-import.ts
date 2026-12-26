@@ -91,6 +91,27 @@ export function formatSource(source: Source, path?: string): string {
   return `github:${source.owner}/${source.repo}${full ? `/${full}` : ""}${source.ref ? `#${source.ref}` : ""}`
 }
 
+/** Pipes a stream through a byte-counting TransformStream, failing with 413 once it passes `limit` bytes. */
+export function limitStream(
+  stream: ReadableStream<Uint8Array> | null,
+  limit: number,
+  what: string,
+): ReadableStream<Uint8Array> {
+  if (!stream) return new ReadableStream<Uint8Array>({ start(controller) { controller.close() } })
+  let size = 0
+  const maxMb = Math.round(limit / 1024 ** 2) || 1
+  return stream.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      size += chunk.byteLength
+      if (size > limit) {
+        controller.error(new ImportError(`${what} is larger than ${maxMb} MB, which is more than Everyplace imports.`, 413))
+        return
+      }
+      controller.enqueue(chunk)
+    },
+  }))
+}
+
 /** Reads a response body, failing once it passes `limit` bytes instead of buffering the rest. */
 export async function readLimited(stream: ReadableStream<Uint8Array> | null, limit: number, what: string): Promise<Uint8Array> {
   if (!stream) return new Uint8Array()
@@ -285,32 +306,12 @@ function sanitizeTarPath(path: string): string {
   return result
 }
 
-function openTarReader(data: Uint8Array) {
-  if (!isGzip(data)) {
-    if (data.byteLength > LIMITS.unpacked) throw new ImportError("The unpacked archive is too large.", 413)
-    let served = false
-    return {
-      async next(): Promise<Uint8Array | null> {
-        if (served || data.byteLength === 0) return null
-        served = true
-        return data
-      },
-      async close() {},
-    }
-  }
-  const view = toArrayBufferView(data)
-  let srcAt = 0
-  const compressed = new ReadableStream<Uint8Array<ArrayBuffer>>({
-    pull(controller) {
-      if (srcAt >= view.byteLength) {
-        controller.close()
-        return
-      }
-      const end = Math.min(srcAt + GZIP_FEED_CHUNK, view.byteLength)
-      controller.enqueue(view.subarray(srcAt, end))
-      srcAt = end
-    },
-  })
+export type ArchiveInput = Uint8Array | ReadableStream<Uint8Array> | null
+
+function openDecompressedReader(
+  compressed: ReadableStream<Uint8Array<ArrayBuffer>>,
+  getSourceError?: () => ImportError | undefined,
+) {
   const reader = compressed.pipeThrough(new DecompressionStream("gzip")).getReader()
   const maxMb = Math.round(LIMITS.unpacked / 1024 ** 2) || 1
   let totalRead = 0
@@ -321,8 +322,11 @@ function openTarReader(data: Uint8Array) {
         let step: ReadableStreamReadResult<Uint8Array<ArrayBuffer>>
         try {
           step = await reader.read()
-        } catch {
+        } catch (error) {
           finished = true
+          const upstream = getSourceError?.()
+          if (upstream) throw upstream
+          if (error instanceof ImportError) throw error
           throw new ImportError(CORRUPT_TAR, 422)
         }
         if (step.done) {
@@ -348,9 +352,174 @@ function openTarReader(data: Uint8Array) {
   }
 }
 
+async function openTarReader(data: ArchiveInput) {
+  if (!data) {
+    return {
+      async next(): Promise<Uint8Array | null> { return null },
+      async close() {},
+    }
+  }
+  if (data instanceof Uint8Array) {
+    if (!isGzip(data)) {
+      if (data.byteLength > LIMITS.unpacked) throw new ImportError("The unpacked archive is too large.", 413)
+      let served = false
+      return {
+        async next(): Promise<Uint8Array | null> {
+          if (served || data.byteLength === 0) return null
+          served = true
+          return data
+        },
+        async close() {},
+      }
+    }
+    const view = toArrayBufferView(data)
+    let srcAt = 0
+    const compressed = new ReadableStream<Uint8Array<ArrayBuffer>>({
+      pull(controller) {
+        if (srcAt >= view.byteLength) {
+          controller.close()
+          return
+        }
+        const end = Math.min(srcAt + GZIP_FEED_CHUNK, view.byteLength)
+        controller.enqueue(view.subarray(srcAt, end))
+        srcAt = end
+      },
+    })
+    return openDecompressedReader(compressed)
+  }
+
+  const srcReader = data.getReader()
+  const initial: Uint8Array[] = []
+  let initialBytes = 0
+  let streamEnded = false
+  try {
+    while (initialBytes < 2) {
+      const step = await srcReader.read()
+      if (step.done) {
+        streamEnded = true
+        break
+      }
+      if (step.value.byteLength === 0) continue
+      initial.push(step.value)
+      initialBytes += step.value.byteLength
+    }
+  } catch (error) {
+    await srcReader.cancel().catch(() => {})
+    if (error instanceof ImportError) throw error
+    throw new ImportError(CORRUPT_TAR, 422)
+  }
+
+  if (initialBytes === 0) {
+    return {
+      async next(): Promise<Uint8Array | null> { return null },
+      async close() {},
+    }
+  }
+
+  let first: Uint8Array
+  if (initial.length === 1) {
+    first = initial[0]!
+  } else {
+    first = new Uint8Array(initialBytes)
+    let at = 0
+    for (const part of initial) {
+      first.set(part, at)
+      at += part.byteLength
+    }
+  }
+
+  if (!isGzip(first)) {
+    const maxMb = Math.round(LIMITS.unpacked / 1024 ** 2) || 1
+    if (first.byteLength > LIMITS.unpacked) {
+      await srcReader.cancel().catch(() => {})
+      throw new ImportError(`The unpacked archive is larger than ${maxMb} MB, which is more than Everyplace imports.`, 413)
+    }
+    let servedFirst = false
+    let totalRead = first.byteLength
+    let finished = streamEnded
+    return {
+      async next(): Promise<Uint8Array | null> {
+        if (!servedFirst) {
+          servedFirst = true
+          return first
+        }
+        if (finished) return null
+        for (;;) {
+          let step: ReadableStreamReadResult<Uint8Array>
+          try {
+            step = await srcReader.read()
+          } catch (error) {
+            finished = true
+            if (error instanceof ImportError) throw error
+            throw new ImportError(CORRUPT_TAR, 422)
+          }
+          if (step.done) {
+            finished = true
+            return null
+          }
+          if (step.value.byteLength === 0) continue
+          totalRead += step.value.byteLength
+          if (totalRead > LIMITS.unpacked) {
+            finished = true
+            await srcReader.cancel().catch(() => {})
+            throw new ImportError(`The unpacked archive is larger than ${maxMb} MB, which is more than Everyplace imports.`, 413)
+          }
+          return step.value
+        }
+      },
+      async close() {
+        if (!finished) {
+          finished = true
+          await srcReader.cancel().catch(() => {})
+        }
+      },
+    }
+  }
+
+  let sourceError: ImportError | undefined
+  let ended = streamEnded
+  const compressed = new ReadableStream<Uint8Array<ArrayBuffer>>({
+    start(controller) {
+      controller.enqueue(toArrayBufferView(first))
+      if (ended) controller.close()
+    },
+    async pull(controller) {
+      if (ended) {
+        controller.close()
+        return
+      }
+      for (;;) {
+        try {
+          const step = await srcReader.read()
+          if (step.done) {
+            ended = true
+            controller.close()
+            return
+          }
+          if (step.value.byteLength === 0) continue
+          controller.enqueue(toArrayBufferView(step.value))
+          return
+        } catch (error) {
+          ended = true
+          if (error instanceof ImportError) sourceError = error
+          controller.error(error)
+          return
+        }
+      }
+    },
+    async cancel() {
+      if (!ended) {
+        ended = true
+        await srcReader.cancel().catch(() => {})
+      }
+    },
+  })
+  return openDecompressedReader(compressed, () => sourceError)
+}
+
 /** Unpacks a tar or gzipped tar, streaming headers and keeping bytes only for the paths `keep` wants. */
-export async function untar(data: Uint8Array, keep: (path: string) => boolean, maxFileSize = LIMITS.unpacked): Promise<TarFile[]> {
-  const source = openTarReader(data)
+export async function untar(data: ArchiveInput, keep: (path: string) => boolean, maxFileSize = LIMITS.unpacked): Promise<TarFile[]> {
+  const source = await openTarReader(data)
   const headerBuf = new Uint8Array(TAR_BLOCK)
   let chunk: Uint8Array = EMPTY_BYTES
   let offset = 0
@@ -544,7 +713,7 @@ const decoder = new TextDecoder("utf-8", { fatal: true })
  * GitHub) is dropped when `stripTop`. Skills inside node_modules or .git are skipped; when two share a name,
  * the one nearer the top wins, as an `.agents/skills` copy of `skills/x` does not count twice.
  */
-export async function skillsInArchive(data: Uint8Array, options: { base: string; stripTop: boolean; source: (dir: string) => string }) {
+export async function skillsInArchive(data: ArchiveInput, options: { base: string; stripTop: boolean; source: (dir: string) => string }) {
   const base = options.base ? `${options.base}/` : ""
   const relative = (name: string) => {
     const path = name.replace(/^\.\//, "")

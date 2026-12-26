@@ -2,7 +2,7 @@
 // codeload.github.com, builds each URL from validated parts, refuses redirects, and runs no code it downloads.
 import { forgeArchive, forgeErrorStatus, repoRef } from "vite-hub/forge"
 import { skillGithubProvider } from "./github.ts"
-import { formatSource, ImportError, LIMITS, readLimited, skillsInArchive, type ImportedSkill, type Source } from "../../shared/skill-import.ts"
+import { formatSource, ImportError, LIMITS, limitStream, readLimited, skillsInArchive, type ImportedSkill, type Source } from "../../shared/skill-import.ts"
 
 const REGISTRY = "https://registry.npmjs.org/"
 
@@ -22,14 +22,18 @@ export async function importNpm(source: Extract<Source, { kind: "npm" }>): Promi
   const what = `npm package ${source.name}`
   const name = source.name.replace("/", "%2f")
   const manifest = await get(`${REGISTRY}${name}/${encodeURIComponent(source.version ?? "latest")}`, what, "application/json")
-  const dist = (JSON.parse(new TextDecoder().decode(await readLimited(manifest.body, LIMITS.index, what))) as { dist?: { tarball?: unknown; unpackedSize?: unknown } }).dist
-  const tarball = typeof dist?.tarball === "string" ? dist.tarball : ""
+  const parsed: unknown = JSON.parse(new TextDecoder().decode(await readLimited(manifest.body, LIMITS.index, what)))
+  const dist = parsed && typeof parsed === "object" && "dist" in parsed && parsed.dist && typeof parsed.dist === "object"
+    ? parsed.dist
+    : undefined
+  const tarball = dist && "tarball" in dist && typeof dist.tarball === "string" ? dist.tarball : ""
   // The tarball URL comes from the registry, so it must stay on the registry and name this package.
   if (!tarball.startsWith(`${REGISTRY}${source.name}/-/`))
     throw new ImportError(`${what} has a download Everyplace won't follow.`, 422)
-  if (typeof dist?.unpackedSize === "number" && dist.unpackedSize > LIMITS.unpacked) throw new ImportError(`${what} is too large to import.`, 413)
-  const archive = await readLimited((await get(tarball, what, "application/octet-stream")).body, LIMITS.download, what)
-  return skillsInArchive(archive, { base: source.path, stripTop: true, source: (dir) => formatSource(source, dir) })
+  if (dist && "unpackedSize" in dist && typeof dist.unpackedSize === "number" && dist.unpackedSize > LIMITS.unpacked)
+    throw new ImportError(`${what} is too large to import.`, 413)
+  const response = await get(tarball, what, "application/octet-stream")
+  return skillsInArchive(limitStream(response.body, LIMITS.download, what), { base: source.path, stripTop: true, source: (dir) => formatSource(source, dir) })
 }
 
 export async function importGithub(source: Extract<Source, { kind: "github" }>): Promise<ImportedSkill[]> {
@@ -40,6 +44,5 @@ export async function importGithub(source: Extract<Source, { kind: "github" }>):
     if (forgeErrorStatus(error) === 404) throw new ImportError(`${what} doesn't exist or isn't public.`, 404)
     throw new ImportError(`Couldn't reach ${what}. Try again in a minute.`, 502)
   })
-  const archive = await readLimited(stream, LIMITS.download, what)
-  return skillsInArchive(archive, { base: source.path, stripTop: true, source: (dir) => formatSource(source, dir) })
+  return skillsInArchive(limitStream(stream, LIMITS.download, what), { base: source.path, stripTop: true, source: (dir) => formatSource(source, dir) })
 }

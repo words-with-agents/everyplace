@@ -20,6 +20,10 @@ export default defineValidatedHandler({
       return organizationRequest(db, auth, person.userId, id, input, { email: person.email, emailVerified: person.emailVerified })
     }
     const user = await requireUser(event)
-    return organizationRequest(db, auth, user.id, id, input)
+    return organizationRequest(db, auth, user.id, id, input, {
+      email: user.email,
+      emailVerified: user.emailVerified,
+      checkOwnership: true,
+    })
   },
 })

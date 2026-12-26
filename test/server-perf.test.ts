@@ -534,7 +534,7 @@ test("ETag / If-None-Match 304 Not Modified with zero staleness on skill catalog
   assert.equal(sum1.status, 200)
   assert.equal(sum1.headers.get("cache-control"), "private, no-store")
   const sumEtag1 = sum1.headers.get("etag")!
-  assert.match(sumEtag1, /^W\/"[0-9a-f]{64}"$/)
+  assert.equal(sumEtag1, '"empty"')
   const sum304 = await summaryReq(authHeader, sumEtag1)
   assert.equal(sum304.status, 304)
   assert.equal(sum304.headers.get("etag"), sumEtag1)

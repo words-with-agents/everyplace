@@ -75,13 +75,15 @@ export function agentLibrary(db: Db, userId: string, client?: string, preloaded?
     return script
   }
   return {
-    workspaces: (includeCapabilities = false) => db.select({
-      id: spaces.id, name: spaces.name, access: spaces.agentAccess,
-      ...includeCapabilities && {
-        usage: spaces.agentUsageAccess,
-        cua: exists(db.select({ id: machines.id }).from(machines).where(cuaTargets(spaces.id))),
-      },
-    }).from(spaces).where(visible),
+    workspaces: (options: boolean | { usage?: boolean; cua?: boolean } = false) => {
+      const includeUsage = typeof options === "boolean" ? options : Boolean(options.usage)
+      const includeCua = typeof options === "boolean" ? options : Boolean(options.cua)
+      return db.select({
+        id: spaces.id, name: spaces.name, access: spaces.agentAccess,
+        ...includeUsage && { usage: spaces.agentUsageAccess },
+        ...includeCua && { cua: exists(db.select({ id: machines.id }).from(machines).where(cuaTargets(spaces.id))) },
+      }).from(spaces).where(visible)
+    },
     async searchContent(id: string, query: string) {
       const filter = and(inSpace(id), inArray(items.kind, ["skill", "instruction"]))
       // Fetch through the closing --- and its line ending, leaving long instructions in the database.
