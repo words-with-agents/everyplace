@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { summarize, shortDay, type UsageRow } from "../../../shared/usage-view"
+import { shortDay, windowDays, type PluginUsageSummary } from "../../../shared/usage-view"
 import { skillAgents } from "../../../shared/agents"
 import type { Item, WorkspaceDetail } from "../../../shared/workspace"
 import ComputerDevice from "./ComputerDevice.vue"
@@ -11,13 +11,32 @@ const targets = useAgentTargets(() => props.workspace, () => emit("refresh"))
 const computers = computed(() => [undefined, ...props.workspace.machines])
 const { data: session } = useEveryplaceSession()
 const allowed = session.value?.user?.views.includes("usage") === true
-const { data, error, status } = useLazyFetch<{ rows: UsageRow[] }>(`/api/workspaces/${props.workspace.id}/usage`, { server: false, immediate: allowed })
+const usageQuery = computed(() => ({
+  summary: "plugin" as const,
+  days: "30" as const,
+  kind: props.items[0]?.kind === "skill" ? "skill" as const : "mcp" as const,
+  name: [...new Set(props.items.map(item => item.name))],
+}))
+const { data, error, status } = useLazyFetch<PluginUsageSummary>(`/api/workspaces/${props.workspace.id}/usage`, {
+  query: usageQuery, server: false, deep: false, immediate: allowed && props.items.length > 0, watch: allowed ? undefined : false,
+})
 const usage = computed(() => {
-  const names = new Set(props.items.map(item => item.name))
-  const skill = props.items[0]?.kind === "skill"
-  const rows = (data.value?.rows ?? []).filter(row => skill ? row.kind === "skill" && names.has(row.name) : row.kind === "mcp" && names.has(row.server))
-  const { days, totals } = summarize(rows, { range: 30 })
-  return { days, peak: Math.max(1, ...days.map(d => d.calls)), ...totals.activity, last: days.findLast(d => d.calls)?.day }
+  const byDay = new Map((data.value?.days ?? []).map(row => [row.day, row]))
+  const days = windowDays(30, Date.now()).map(day => {
+    const hit = byDay.get(day)
+    return { day, calls: hit?.calls ?? 0, errors: hit?.errors ?? 0 }
+  })
+  let calls = 0
+  let errors = 0
+  let peak = 1
+  let last: string | undefined
+  for (const day of days) {
+    calls += day.calls
+    errors += day.errors
+    if (day.calls > peak) peak = day.calls
+    if (day.calls) last = day.day
+  }
+  return { days, peak, calls, errors, last }
 })
 </script>
 

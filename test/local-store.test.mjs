@@ -75,3 +75,40 @@ test("compactDaily folds old hourly rows into one row per day with min, max and 
   // The second day is not over at the cut, so its sample stays hourly.
   assert.equal(db.prepare("SELECT count(*) AS n FROM q").get().n, 1)
 })
+
+test("compactDaily handles empty keys, NULL key values, negative values and unsorted timestamps", (t) => {
+  const { db } = store(t)
+  db.exec("CREATE TABLE m (ts INTEGER, account TEXT, metric TEXT, value REAL)")
+  const day1 = Date.UTC(2026, 0, 1)
+  const add = db.prepare("INSERT INTO m VALUES (?, ?, ?, ?)")
+  // Insert out of timestamp order, with NULL key, negative and zero values.
+  add.run(day1 + 5 * HOUR, "a", null, -3)
+  add.run(day1 + 1 * HOUR, "a", null, 10)
+  add.run(day1 + 3 * HOUR, "a", null, 0)
+  add.run(day1 + 2 * HOUR, "b", "cpu", 4)
+  add.run(day1 + 4 * HOUR, "b", "cpu", 0)
+  const plans = []
+  const prepare = db.prepare.bind(db)
+  db.prepare = (sql) => {
+    if (/^\s*(?:WITH|INSERT)\b/i.test(sql)) plans.push(...prepare("EXPLAIN QUERY PLAN " + sql).all().map(r => r.detail))
+    return prepare(sql)
+  }
+  try {
+    compactDaily(db, { source: "m", target: "m_daily", keys: ["account", "metric"], before: day1 + DAY })
+  } finally {
+    db.prepare = prepare
+  }
+  assert.ok(plans.length > 0 && !plans.some(d => d.includes("CORRELATED")), plans.join(" | "))
+  assert.deepEqual(db.prepare("SELECT day, account, metric, min, max, final FROM m_daily ORDER BY account, metric").all().map(row => ({ ...row })), [
+    { day: "2026-01-01", account: "a", metric: null, min: -3, max: 10, final: -3 },
+    { day: "2026-01-01", account: "b", metric: "cpu", min: 0, max: 4, final: 0 },
+  ])
+
+  // Also works with no key columns (keys = []).
+  db.exec("CREATE TABLE s (ts INTEGER, value REAL)")
+  db.prepare("INSERT INTO s VALUES (?, ?), (?, ?), (?, ?)").run(day1 + 3 * HOUR, -1, day1 + 1 * HOUR, 8, day1 + 2 * HOUR, 2)
+  compactDaily(db, { source: "s", target: "s_daily", before: day1 + DAY })
+  assert.deepEqual(db.prepare("SELECT day, min, max, final FROM s_daily").all().map(row => ({ ...row })), [
+    { day: "2026-01-01", min: -1, max: 8, final: -1 },
+  ])
+})

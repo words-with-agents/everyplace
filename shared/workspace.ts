@@ -1,5 +1,5 @@
 import type { Inventory } from "./connection-inventory"
-import type { Item, Machine, MachineUpdate, WorkspaceUpdate } from "../server/utils/everyplace"
+import type { Item, Machine, MachineBlobField, MachineUpdate, WorkspaceUpdate } from "../server/utils/everyplace"
 
 export type { Item, Machine }
 export type { View } from "./workspace-routes"
@@ -14,13 +14,91 @@ export interface TailscalePeer {
 export interface WorkspaceDetail extends WorkspaceUpdate {
   items: Item[]
   inventory?: Inventory
+  /** Per-machine static blob digests, aligned with `machines`. */
+  blobTags?: string[]
 }
 
 export type WorkspacePoll = Omit<WorkspaceUpdate, "machines"> & {
   machines: MachineUpdate[]
   inventory?: Inventory
+  blobTags?: string[]
   /** The items written after the revision the poll sent, and how many items the workspace has now. */
   delta?: { items: Item[]; count: number }
+}
+
+const MAX_PER_MACHINE_BLOBS_PARAM = 3500
+const MACHINE_BLOB_FIELDS: readonly MachineBlobField[] = ["icon", "setup", "doctor", "modelReport", "agentFiles", "tailscale"]
+
+/** Order-independent 64-bit fingerprint over per-machine blob tags, for workspaces too large for per-machine query entries. */
+export function combinedMachineBlobsTag(entries: readonly (readonly [string, string])[]): string {
+  const sorted = [...entries].sort(([a], [b]) => Number(a > b) - Number(a < b))
+  let h1 = 0xdeadbeef
+  let h2 = 0x41c6ce57
+  for (const [id, tag] of sorted) {
+    const part = `${id}:${tag}\0`
+    for (let i = 0; i < part.length; i++) {
+      const ch = part.charCodeAt(i)
+      h1 = Math.imul(h1 ^ ch, 2654435761)
+      h2 = Math.imul(h2 ^ ch, 1597334677)
+    }
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909)
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909)
+  return (h1 >>> 0).toString(16).padStart(8, "0") + (h2 >>> 0).toString(16).padStart(8, "0")
+}
+
+/** Encodes the held per-machine blob digests for the `blobs` poll query parameter. */
+export function encodeMachineBlobs(machines: readonly { id: string }[], blobTags?: readonly string[]): string | undefined {
+  if (!blobTags || blobTags.length !== machines.length || !machines.length) return undefined
+  const entries = machines.map((machine, i) => [machine.id, blobTags[i]!] as const)
+  const encoded = entries.map(([id, tag]) => `${id}:${tag}`).join(",")
+  return encoded.length <= MAX_PER_MACHINE_BLOBS_PARAM ? encoded : `*:${combinedMachineBlobsTag(entries)}`
+}
+
+function sameRecord(a: Record<string, unknown> | null | undefined, b: Record<string, unknown> | null | undefined): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  const keys = Object.keys(a)
+  if (keys.length !== Object.keys(b).length) return false
+  return keys.every(key => Object.hasOwn(b, key) && a[key] === b[key])
+}
+
+function sameStrings(a: readonly string[] | undefined, b: readonly string[] | undefined): boolean {
+  if (a === b) return true
+  if (!a || !b || a.length !== b.length) return false
+  return a.every((value, i) => value === b[i])
+}
+
+function sameMachine(a: Machine, b: Machine): boolean {
+  return a.id === b.id
+    && a.name === b.name
+    && a.icon === b.icon
+    && a.lastSeen === b.lastSeen
+    && a.revision === b.revision
+    && a.skillsOnly === b.skillsOnly
+    && a.skillFiles === b.skillFiles
+    && a.skillTargets === b.skillTargets
+    && a.connectionTargets === b.connectionTargets
+    && a.conflict === b.conflict
+    && a.diskFree === b.diskFree
+    && a.memoryFree === b.memoryFree
+    && a.sharesJobs === b.sharesJobs
+    && a.exclusions === b.exclusions
+    && a.overrides === b.overrides
+    && a.setup === b.setup
+    && a.doctor === b.doctor
+    && a.modelReport === b.modelReport
+    && a.agentFiles === b.agentFiles
+    && a.tailscale === b.tailscale
+    && Object.hasOwn(a, "cua") === Object.hasOwn(b, "cua")
+    && sameStrings(a.jobs, b.jobs)
+    && sameRecord(a.load, b.load)
+    && sameRecord(a.cua, b.cua)
+    && sameRecord(a.accountSelection, b.accountSelection)
+}
+
+function sameOptionalJson(a: unknown, b: unknown): boolean {
+  return a === b || (a !== undefined && b !== undefined && a !== null && b !== null && JSON.stringify(a) === JSON.stringify(b))
 }
 
 /** The server's order for kind and name: SQLite compares them as plain text. */
@@ -28,9 +106,9 @@ const byKindAndName = (a: Item, b: Item) => a.kind === b.kind ? Number(a.name > 
 
 /**
  * The workspace after a poll that sent `have: previous.revision`, or null when the caller has to read it in full: an item
- * was removed (the delta carries no removals, so the count differs), the poll left out the targets of a computer
- * `previous` lacks (pairing a computer does not move the revision), or it left out the items of another revision in a
- * way this build does not know.
+ * was removed (the delta carries no removals, so the count differs), the poll left out the targets or static blobs of a
+ * computer `previous` lacks (pairing a computer does not move the revision), or it left out the items of another revision
+ * in a way this build does not know.
  */
 export function applyWorkspacePoll(previous: WorkspaceDetail, update: WorkspacePoll): WorkspaceDetail | null {
   const { delta, ...rest } = update
@@ -41,13 +119,62 @@ export function applyWorkspacePoll(previous: WorkspaceDetail, update: WorkspaceP
     items = [...previous.items.filter(item => !changed.has(item.id)), ...delta.items].sort(byKindAndName)
     if (items.length !== delta.count) return null
   }
-  const known = new Map(previous.machines.map(machine => [machine.id, machine]))
+  const known = new Map(previous.machines.map((machine, i) => [machine.id, { machine, tag: previous.blobTags?.[i] }]))
   const machines: Machine[] = []
-  for (const machine of update.machines) {
-    const held = known.get(machine.id)
+  let allMachinesSame = update.machines.length === previous.machines.length
+  let anyOmittedBlobs = false
+  const restoredTags: string[] = []
+  for (let i = 0; i < update.machines.length; i++) {
+    const machine = update.machines[i]!
+    const entry = known.get(machine.id)
+    const held = entry?.machine
     const { exclusions = held?.exclusions, overrides = held?.overrides } = machine
     if (!exclusions || !overrides) return null
-    machines.push({ ...machine, exclusions, overrides })
+    const omittedBlobs = MACHINE_BLOB_FIELDS.some(field => machine[field] === undefined)
+    if (omittedBlobs) {
+      if (!held) return null
+      anyOmittedBlobs = true
+    }
+    if (!update.blobTags && entry?.tag !== undefined) restoredTags.push(entry.tag)
+    const merged: Machine = {
+      ...machine,
+      exclusions,
+      overrides,
+      icon: machine.icon !== undefined ? machine.icon : held!.icon,
+      setup: machine.setup !== undefined ? machine.setup : held!.setup,
+      doctor: machine.doctor !== undefined ? machine.doctor : held!.doctor,
+      modelReport: machine.modelReport !== undefined ? machine.modelReport : held!.modelReport,
+      agentFiles: machine.agentFiles !== undefined ? machine.agentFiles : held!.agentFiles,
+      tailscale: machine.tailscale !== undefined ? machine.tailscale : held!.tailscale,
+    }
+    if (held && sameMachine(held, merged)) {
+      machines.push(held)
+      if (previous.machines[i] !== held) allMachinesSame = false
+    } else {
+      machines.push(merged)
+      allMachinesSame = false
+    }
   }
-  return { ...rest, items, machines }
+  const blobTags = update.blobTags ?? (anyOmittedBlobs && restoredTags.length === machines.length ? restoredTags : undefined)
+  const hasBlobTags = blobTags !== undefined
+  if (
+    allMachinesSame
+    && items === previous.items
+    && previous.id === rest.id
+    && previous.name === rest.name
+    && previous.importProfile === rest.importProfile
+    && previous.revision === rest.revision
+    && previous.agentAccess === rest.agentAccess
+    && previous.agentUsageAccess === rest.agentUsageAccess
+    && previous.shareSessions === rest.shareSessions
+    && previous.primaryMachineId === rest.primaryMachineId
+    && Object.hasOwn(previous, "inventory") === Object.hasOwn(rest, "inventory")
+    && sameOptionalJson(previous.inventory, rest.inventory)
+    && Object.hasOwn(previous, "blobTags") === hasBlobTags
+    && sameStrings(previous.blobTags, blobTags)
+    && sameOptionalJson(previous.modelRules, rest.modelRules)
+  ) {
+    return previous
+  }
+  return { ...rest, items, machines, ...(hasBlobTags && { blobTags }) }
 }

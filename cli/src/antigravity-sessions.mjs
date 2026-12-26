@@ -113,41 +113,36 @@ function summary(dataDir, id) {
   }
 }
 
-const digest = bytes => createHash("sha256").update(bytes).digest("base64url").slice(0, 22)
+function decodeMessage(id, context, row, payload) {
+  const fields = wireFields(payload)
+  const [role, blocks] = turn({ type: row.type, status: row.status, fields }) ?? []
+  if (!blocks?.length) return undefined
+  const time = child(child(fields, 5), 1)
+  const seconds = number(time, 1)
+  if (seconds === undefined) return undefined
+  const timestamp = seconds * 1000 + Math.floor((number(time, 2) ?? 0) / 1e6)
+  return { source: "antigravity", sessionId: id, role, timestamp, timestampSource: "message", date: new Date(timestamp).toISOString().slice(0, 10), blocks, ...(Object.keys(context).length && { context }) }
+}
 
 /** A source over the Antigravity CLI's data folder, which holds `conversations/<id>.db`. */
 export function antigravitySource(dataDir) {
   const directory = join(dataDir, "conversations")
 
-  /** Listings stop after the first few messages. Only a watcher needs a digest of every finished step. */
-  function* conversation(path, digests, skip = 0) {
+  /** Listings stop after the first few messages. */
+  function* conversation(path) {
     const id = basename(path, ".db")
     const context = summary(dataDir, id)
     const db = new DatabaseSync(path, { readOnly: true })
     try {
       for (const row of db.prepare("SELECT step_type AS type, status, step_payload AS payload FROM steps ORDER BY idx").iterate()) {
         if (UNFINISHED.has(row.status)) break
-        const payload = row.payload ?? new Uint8Array()
-        if (digests) {
-          digests.push(`${row.type}:${row.status}:${digest(payload)}`)
-          if (digests.length <= skip) continue
-        }
-        const fields = wireFields(payload)
-        const [role, blocks] = turn({ type: row.type, status: row.status, fields }) ?? []
-        if (!blocks?.length) continue
-        const time = child(child(fields, 5), 1)
-        const seconds = number(time, 1)
-        if (seconds === undefined) continue
-        const timestamp = seconds * 1000 + Math.floor((number(time, 2) ?? 0) / 1e6)
-        yield { source: "antigravity", sessionId: id, role, timestamp, timestampSource: "message", date: new Date(timestamp).toISOString().slice(0, 10), blocks, ...(Object.keys(context).length && { context }) }
+        const message = decodeMessage(id, context, row, row.payload ?? new Uint8Array())
+        if (message) yield message
       }
     } finally {
       db.close()
     }
   }
-
-  /** `<count>:<hash of the steps read>`, so the next read knows whether those steps are unchanged. */
-  const positionOf = digests => `${digests.length}:${digest(digests.join("\n"))}`
 
   return {
     name: "antigravity",
@@ -176,18 +171,50 @@ export function antigravitySource(dataDir) {
       }
     },
 
-    /** Messages past `position`. A conversation whose earlier steps changed is read again from the top. */
-    async resume(path, { position } = {}) {
-      const count = Number(position?.split(":")[0] ?? 0)
-      const digests = []
-      let messages = [...conversation(path, digests, count)]
-      const restarted = !!position && positionOf(digests.slice(0, count)) !== position
-      if (restarted) {
-        // Rebuild messages and position together in case the conversation grew between reads.
-        digests.length = 0
-        messages = [...conversation(path, digests)]
+    /** Messages past `position`, or seek to end with `{ from: "end" }`. A conversation whose earlier steps changed is read again from the top. */
+    async resume(path, { position, from } = {}) {
+      const id = basename(path, ".db")
+      const db = new DatabaseSync(path, { readOnly: true })
+      try {
+        // Keep validation and any replay on the same snapshot, including pending steps.
+        db.exec("BEGIN")
+        const steps = db.prepare("SELECT idx, step_type AS type, status, step_payload AS payload FROM steps ORDER BY idx")
+        const seek = position === undefined && from === "end"
+        const skip = typeof position === "string" ? Number(position.split(":")[0]) : 0
+        let context
+
+        function scan(validate) {
+          const hash = createHash("sha256")
+          const cursor = () => `${count}:${hash.copy().digest("base64url")}`
+          const messages = []
+          let count = 0
+          let verified = !validate || (skip === 0 && cursor() === position)
+          for (const row of steps.iterate()) {
+            if (UNFINISHED.has(row.status)) break
+            const payload = row.payload ?? new Uint8Array()
+            // Frame each payload so equal-length edits anywhere invalidate the cursor.
+            hash.update(`${row.idx}:${row.type}:${row.status}:${payload.length}:`).update(payload)
+            count++
+            if (!verified) {
+              if (count === skip) {
+                if (cursor() !== position) return undefined
+                verified = true
+              }
+              continue
+            }
+            if (seek) continue
+            context ??= summary(dataDir, id)
+            const message = decodeMessage(id, context, row, payload)
+            if (message) messages.push(message)
+          }
+          return verified ? { messages, position: cursor() } : undefined
+        }
+
+        const result = scan(position !== undefined)
+        return result ? { ...result, restarted: false } : { ...scan(false), restarted: true }
+      } finally {
+        db.close()
       }
-      return { messages, position: positionOf(digests), restarted }
     },
   }
 }

@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 
-import { latestRunsQuery, NATIVE_IDS, T3_THREADS } from "./queries.mjs"
+import { latestRunsQuery, NATIVE_IDS, RUN_FAILURES, RUN_STOPS, T3_THREADS } from "./queries.mjs"
 
 export { parseThread, threadLink } from "./links.mjs"
 
@@ -40,18 +40,19 @@ export function readLatestRuns(dir, since, tracked = []) {
   const db = new DatabaseSync(t3Database(dir), { readOnly: true, timeout: 5000 })
   try {
     const rows = db.prepare(latestRunsQuery(db, tracked)).all(since, ...tracked)
-    const failure = db.prepare(`SELECT json_extract(payload_json, '$.failure') AS failure FROM orchestration_v2_projection_turn_items
-      WHERE thread_id = ? AND run_id = ? AND type = 'error' AND status = 'failed' ORDER BY updated_at DESC LIMIT 1`)
-    const stop = db.prepare("SELECT 1 FROM orchestration_v2_projection_turn_items WHERE thread_id = ? AND run_id = ? AND type = 'run_interrupt_request' LIMIT 1")
-    return rows.map((row) => {
-      const found = failure.get(row.thread, row.run)?.failure
-      return {
-        ...row,
-        failure: found ? JSON.parse(found) : null,
-        stopped: !!stop.get(row.thread, row.run),
-        limitRecovery: row.limitRecovery ? JSON.parse(row.limitRecovery) : null,
-      }
-    })
+    if (!rows.length) return []
+    const pairs = JSON.stringify(rows.map(row => [row.thread, row.run]))
+    const failures = new Map()
+    for (const row of db.prepare(RUN_FAILURES).all(pairs)) {
+      if (row.failure) failures.set(row.thread_id, JSON.parse(row.failure))
+    }
+    const stops = new Set(db.prepare(RUN_STOPS).all(pairs).map(row => row.thread_id))
+    return rows.map((row) => ({
+      ...row,
+      failure: failures.get(row.thread) ?? null,
+      stopped: stops.has(row.thread),
+      limitRecovery: row.limitRecovery ? JSON.parse(row.limitRecovery) : null,
+    }))
   } finally {
     db.close()
   }

@@ -52,3 +52,30 @@ export const T3_THREADS = `
   JOIN orchestration_v2_projection_threads t ON t.thread_id = p.thread_id
   WHERE t.deleted_at IS NULL
   ORDER BY p.updated_at DESC, p.rowid`
+
+export const RUN_FAILURES = `
+  WITH pairs(thread_id, run_id) AS (
+    SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?)
+  ),
+  hit AS (
+    SELECT i.rowid AS id, i.thread_id,
+      ROW_NUMBER() OVER (PARTITION BY i.thread_id ORDER BY i.updated_at DESC) AS rn
+    FROM pairs p
+    JOIN orchestration_v2_projection_turn_items i
+      ON i.thread_id = p.thread_id AND i.run_id = p.run_id
+    WHERE i.type = 'error' AND i.status = 'failed'
+  )
+  SELECT h.thread_id, json_extract(i.payload_json, '$.failure') AS failure
+  FROM hit h
+  JOIN orchestration_v2_projection_turn_items i ON i.rowid = h.id
+  WHERE h.rn = 1`
+
+export const RUN_STOPS = `
+  WITH pairs(thread_id, run_id) AS (
+    SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?)
+  )
+  SELECT DISTINCT i.thread_id
+  FROM pairs p
+  JOIN orchestration_v2_projection_turn_items i
+    ON i.thread_id = p.thread_id AND i.run_id = p.run_id
+  WHERE i.type = 'run_interrupt_request'`

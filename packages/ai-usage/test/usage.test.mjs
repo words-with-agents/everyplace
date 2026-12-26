@@ -45,3 +45,23 @@ test("missing attribution and unpriced costs are explicit, a measured zero wins 
   assert.equal(charged.measuredUsd, 0)
   assert.equal(charged.estimatedUsd, null)
 })
+
+test("aggregateUsage caches model price lookups once per distinct model", () => {
+  let lookups = 0
+  const prices = new Proxy({ "claude-sonnet-4-5": { input: 1, output: 2, cacheRead: 0, cacheWrite: 1 }, "custom-undef": undefined }, {
+    getOwnPropertyDescriptor(target, prop) {
+      lookups++
+      return Reflect.getOwnPropertyDescriptor(target, prop)
+    },
+  })
+  const models = ["claude-sonnet-4-5", "anthropic/claude-sonnet-4-5-20250929", "future-model", "custom-undef"]
+  const events = Array.from({ length: 400 }, (_, i) => ({
+    source: "claude", actor: "human", session: "s1", model: models[i % models.length],
+    tokens: { input: 1000, cacheRead: 2000, cacheWrite: 500, output: 100 },
+  }))
+  const [row] = aggregateUsage(events, { prices })
+  assert.equal(lookups, models.length)
+  assert.equal(row.calls, 400)
+  assert.equal(row.unpricedTokens, 200 * 3600)
+  assert.ok(row.estimatedUsd > 0)
+})

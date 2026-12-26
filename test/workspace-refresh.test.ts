@@ -1,9 +1,10 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
+import { eq } from "drizzle-orm"
 import { setAgentAccess } from "../server/utils/agent-library.ts"
 import { everyplaceMachines } from "../server/databases/default/everyplace.ts"
-import { createWorkspace, deleteItem, getWorkspace, getWorkspaceWithInventory, removeMachine, requestDoctor, restrictToSkills, saveItem, setSkillTarget, setTargetDefault, type Db } from "../server/utils/everyplace.ts"
-import { applyWorkspacePoll, type WorkspaceDetail, type WorkspacePoll } from "../shared/workspace.ts"
+import { createWorkspace, deleteItem, getWorkspace, getWorkspaceWithInventory, removeMachine, reportTailscale, requestDoctor, restrictToSkills, saveItem, setDiscovery, setSkillTarget, setTargetDefault, updateMachine, type Db } from "../server/utils/everyplace.ts"
+import { applyWorkspacePoll, encodeMachineBlobs, type WorkspaceDetail, type WorkspacePoll } from "../shared/workspace.ts"
 import { seededDb, testDb, pairComputer } from "./helpers.ts"
 
 /** Runs a batch the way D1 does and records how many rows each statement returned. */
@@ -203,4 +204,149 @@ test("items saved before the item revision existed still reach a dashboard that 
   const saved = await poll(held.revision)
   assert.deepEqual(saved.delta?.items.map(item => item.body), ["New"])
   assert.deepEqual(applyWorkspacePoll(held, saved), await read())
+})
+
+test("idle and delta polls omit unchanged static machine blobs, reuse references, and resend on any 1-byte change", async () => {
+  const { d1Like: db, rows } = countedRows(testDb())
+  const { id } = await createWorkspace(db, "owner", "Work")
+  const computers = []
+  for (let i = 0; i < 6; i++) computers.push(await pairComputer(db, "owner", id, `box-${i}`))
+  const skill = await saveItem(db, "owner", id, { kind: "skill", name: "notes", body: "First" })
+
+  const png = `data:image/png;base64,iVBORw0KGgo${"A".repeat(20_000)}` as const
+  const setup = {
+    cores: 8, memoryTotal: 16e9,
+    skills: { claude: { everyplace: 1, elsewhere: 0 }, codex: { everyplace: 1, elsewhere: 0 }, antigravity: { everyplace: 0, elsewhere: 0 } },
+    routing: { claude: "default" as const, codex: "default" as const },
+  }
+  const modelReport = { status: "applied" as const, models: [{ slug: "gpt-6.3-astra" }] }
+  const agentFiles = [{ agent: "claude" as const, instructions: { path: "~/.claude/CLAUDE.md", exists: true, text: "x".repeat(20_000) } }]
+  await db.update(everyplaceMachines).set({ icon: png, setup, modelReport, agentFiles, load: { cpu: 10, cpuPeak: 40, memoryFreeLow: 1e9 } })
+
+  const read = () => getWorkspaceWithInventory(db, "owner", id) as Promise<WorkspaceDetail>
+  const pollWithBlobs = (held: WorkspaceDetail) =>
+    getWorkspaceWithInventory(db, "owner", id, null, String(held.revision), encodeMachineBlobs(held.machines, held.blobTags)) as Promise<WorkspacePoll>
+
+  let held = await read()
+  assert.equal(held.blobTags?.length, 6)
+
+  // Idle poll: omits all static blobs, blobTags and targets, shrinks payload dramatically, and reuses the held workspace reference.
+  rows.length = 0
+  const idle = await pollWithBlobs(held)
+  assert.deepEqual(rows, [[1, 0, 6, 0]])
+  const idleJson = JSON.stringify(idle)
+  assert.ok(!/icon|setup|doctor|modelReport|agentFiles|tailscale|exclusions|overrides|blobTags/.test(idleJson))
+  assert.ok(idleJson.length * 40 < JSON.stringify(held).length)
+  // Simulate HTTP JSON round-trip.
+  const idleParsed = JSON.parse(idleJson) as WorkspacePoll
+  assert.equal(applyWorkspacePoll(held, idleParsed), held)
+
+  // Backward compatibility: omitting `blobs` still sends every static blob.
+  const legacyIdle = await getWorkspaceWithInventory(db, "owner", id, null, String(held.revision))
+  assert.equal(legacyIdle.machines[0]!.icon, png)
+  assert.deepEqual(legacyIdle.machines[0]!.agentFiles, agentFiles)
+
+  // Malformed `blobs` safely falls back to sending blobs.
+  const badBlobs = await getWorkspaceWithInventory(db, "owner", id, null, String(held.revision), "bad-format,mc_none:")
+  assert.equal(badBlobs.machines[0]!.icon, png)
+
+  // Live fields changed on 1 machine: still omits blobs for all 6 machines and reuses the 5 unchanged machine references.
+  const firstId = computers[0]!.machineId
+  await db.update(everyplaceMachines).set({
+    lastSeen: held.machines[0]!.lastSeen + 30_000,
+    load: { cpu: 25, cpuPeak: 60, memoryFreeLow: 8e8 },
+    jobs: JSON.stringify(["job-a"]),
+  }).where(eq(everyplaceMachines.id, firstId))
+  const livePoll = JSON.parse(JSON.stringify(await pollWithBlobs(held))) as WorkspacePoll
+  assert.ok(!/icon|setup|doctor|modelReport|agentFiles|tailscale/.test(JSON.stringify(livePoll)))
+  const afterLive = applyWorkspacePoll(held, livePoll)!
+  assert.deepEqual(afterLive, await read())
+  assert.equal(afterLive.machines[0]!.jobs[0], "job-a")
+  assert.equal(afterLive.machines[0]!.agentFiles, held.machines[0]!.agentFiles)
+  for (let i = 1; i < 6; i++) assert.equal(afterLive.machines[i], held.machines[i])
+  held = afterLive
+
+  // 1-byte change to each blob field resends ONLY that 1 computer's blobs and matches a full read.
+  const blobChanges: [string, () => Promise<unknown>][] = [
+    ["icon 1-byte edit", () => updateMachine(db, "owner", id, firstId, { icon: `data:image/png;base64,iVBORw0KGgo${"A".repeat(19_999)}B` })],
+    ["icon cleared to null", () => updateMachine(db, "owner", id, firstId, { icon: null })],
+    ["agentFiles 1-byte edit", () => db.update(everyplaceMachines).set({ agentFiles: [{ agent: "claude", instructions: { path: "~/.claude/CLAUDE.md", exists: true, text: `${"x".repeat(19_999)}y` } }] }).where(eq(everyplaceMachines.id, firstId))],
+    ["modelReport 1-byte edit", () => db.update(everyplaceMachines).set({ modelReport: { status: "applied", models: [{ slug: "gpt-6.3-astrb" }] } }).where(eq(everyplaceMachines.id, firstId))],
+    ["setup 1-byte edit", () => db.update(everyplaceMachines).set({ setup: { ...setup, cores: 9 } }).where(eq(everyplaceMachines.id, firstId))],
+    ["doctor requested", () => requestDoctor(db, "owner", id, firstId)],
+    ["tailscale discovery enabled", () => setDiscovery(db, "owner", id, firstId, true)],
+    ["tailscale peers reported", async () => {
+      const [row] = await db.select({ discoveryId: everyplaceMachines.discoveryId }).from(everyplaceMachines).where(eq(everyplaceMachines.id, firstId))
+      await reportTailscale(db, firstId, { discoveryId: row!.discoveryId!, peers: [{ id: "a".repeat(32), name: "peer-1", online: true }] })
+    }],
+    ["tailscale discovery disabled", () => setDiscovery(db, "owner", id, firstId, false)],
+  ]
+  for (const [label, mutate] of blobChanges) {
+    await mutate()
+    const poll = JSON.parse(JSON.stringify(await pollWithBlobs(held))) as WorkspacePoll
+    assert.notEqual(poll.machines[0]!.icon, undefined, `${label}: edited computer must include blobs`)
+    for (let i = 1; i < 6; i++) assert.equal(poll.machines[i]!.icon, undefined, `${label}: untouched computer ${i} must omit blobs`)
+    const merged = applyWorkspacePoll(held, poll)!
+    assert.deepEqual(merged, await read(), label)
+    for (let i = 1; i < 6; i++) assert.equal(merged.machines[i], held.machines[i], `${label}: untouched computer ${i} reference reused`)
+    held = merged
+  }
+
+  // Delta poll (item saved) with unchanged machine blobs still omits all static machine blobs.
+  await saveItem(db, "owner", id, { ...skill, body: "Second" })
+  const deltaPoll = JSON.parse(JSON.stringify(await pollWithBlobs(held))) as WorkspacePoll
+  assert.equal(deltaPoll.items, null)
+  assert.equal(deltaPoll.delta?.items[0]?.body, "Second")
+  assert.ok(!/icon|setup|doctor|modelReport|agentFiles|tailscale/.test(JSON.stringify(deltaPoll)))
+  held = applyWorkspacePoll(held, deltaPoll)!
+  assert.deepEqual(held, await read())
+
+  // Removing a machine keeps parity without resending remaining machines' blobs.
+  await removeMachine(db, "owner", id, computers[5]!.machineId)
+  const afterRemovePoll = JSON.parse(JSON.stringify(await pollWithBlobs(held))) as WorkspacePoll
+  assert.ok(!/icon|setup|doctor|modelReport|agentFiles|tailscale/.test(JSON.stringify(afterRemovePoll)))
+  held = applyWorkspacePoll(held, afterRemovePoll)!
+  assert.deepEqual(held, await read())
+
+  // Pairing a new machine: server sends its blobs, omits existing machines' blobs; missing targets trigger null fallback.
+  const added = await pairComputer(db, "owner", id, "box-new")
+  const afterAddPoll = JSON.parse(JSON.stringify(await pollWithBlobs(held))) as WorkspacePoll
+  const addedMachine = afterAddPoll.machines.find(m => m.id === added.machineId)!
+  assert.equal(addedMachine.icon, null)
+  assert.equal(afterAddPoll.machines[0]!.icon, undefined)
+  assert.equal(applyWorkspacePoll(held, afterAddPoll), null)
+
+  // Unknown machine with omitted blobs triggers null fallback even when targets are present.
+  const unknownOmitted: WorkspacePoll = {
+    ...held,
+    machines: [...held.machines, { ...addedMachine, exclusions: [], overrides: [], icon: undefined }],
+  }
+  assert.equal(applyWorkspacePoll(held, unknownOmitted), null)
+
+  // Older server without `blobTags` merges cleanly without leaving stale keys.
+  const { blobTags: _ignored, ...olderServer } = await read()
+  assert.deepEqual(applyWorkspacePoll(held, olderServer), olderServer)
+})
+
+test("huge workspace switches to compact combined blobs tag and invalidates on any 1-byte change", async () => {
+  const db = testDb()
+  const { id } = await createWorkspace(db, "owner", "Fleet")
+  const ids: string[] = []
+  for (let i = 0; i < 100; i++) ids.push((await pairComputer(db, "owner", id, `node-${i}`)).machineId)
+  await db.update(everyplaceMachines).set({ icon: "ridge" })
+
+  const read = () => getWorkspaceWithInventory(db, "owner", id) as Promise<WorkspaceDetail>
+  const held = await read()
+  const encoded = encodeMachineBlobs(held.machines, held.blobTags)!
+  assert.match(encoded, /^\*:[0-9a-f]{16}$/)
+
+  const idle = JSON.parse(JSON.stringify(await getWorkspaceWithInventory(db, "owner", id, null, String(held.revision), encoded))) as WorkspacePoll
+  assert.ok(!/icon|setup|doctor|modelReport|agentFiles|tailscale|blobTags/.test(JSON.stringify(idle)))
+  assert.equal(applyWorkspacePoll(held, idle), held)
+
+  // Any 1-byte change on 1 of the 100 computers invalidates the combined tag immediately.
+  await updateMachine(db, "owner", id, ids[99]!, { icon: "tower" })
+  const changed = JSON.parse(JSON.stringify(await getWorkspaceWithInventory(db, "owner", id, null, String(held.revision), encoded))) as WorkspacePoll
+  assert.equal(changed.machines[99]!.icon, "tower")
+  assert.deepEqual(applyWorkspacePoll(held, changed), await read())
 })

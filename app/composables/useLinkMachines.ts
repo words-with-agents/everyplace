@@ -40,6 +40,7 @@ const networkAccess = ref<NetworkPermission["state"] | null>(null)
 const ready = ref(false)
 const checks = reactive({ pairToConnectedMs: null as number | null, reconnects: [] as Reconnect[], writtenToShownMs: [] as number[] })
 const connections = shallowReactive(new Map<string, Connection>())
+const lastAnswered = shallowReactive(new Map<string, number>())
 const recorders = new Map<string, SpanRecorder>()
 let loaded: Promise<void> | undefined
 
@@ -48,8 +49,17 @@ const failure = (error: unknown, traceId: string | null): LinkFailure => {
   return { code: e.code ?? "internal_error", message: e.message ?? String(error), traceId: e.traceId || traceId, host: isHostError(error) }
 }
 
-function update(id: string, patch: Partial<MachineView>) {
-  machines.value = machines.value.map(machine => machine.id === id ? { ...machine, ...patch } : machine)
+function machineView(base: Omit<MachineView, "lastAnsweredAt">): MachineView {
+  return {
+    ...base,
+    get lastAnsweredAt() { return lastAnswered.get(base.id) ?? null },
+  }
+}
+
+function update(id: string, patch: Partial<Omit<MachineView, "lastAnsweredAt">>) {
+  machines.value = machines.value.map(machine => machine.id === id
+    ? machineView({ id: machine.id, label: machine.label, scopes: machine.scopes, status: machine.status, expiresAt: machine.expiresAt, ...patch })
+    : machine)
 }
 
 /** Follows the browser's permission to reach the machine on a private network, for as long as the page is open. */
@@ -69,28 +79,28 @@ export function useLinkMachines() {
   function open(record: PairedMachine, pairedAt?: number) {
     const recorder = recorders.get(record.id) ?? traces.recorder(record.id)
     recorders.set(record.id, recorder)
+    lastAnswered.delete(record.id)
     const connection = connect({ credential: record.credential, key: record.key, routes: ROUTES, trace: recorder })
     connections.set(record.id, connection)
     const label = record.credential.label ?? `Machine ${record.credential.machine.thumbprint.slice(0, 8)}`
     let previous = connection.status.state
     connection.onState((status) => {
+      if (status.state === "open") lastAnswered.set(record.id, Date.now())
       update(record.id, { status })
       if (status.state === "open" && pairedAt !== undefined && checks.pairToConnectedMs === null)
         checks.pairToConnectedMs = performance.now() - pairedAt
       if (previous === "open" && status.state !== "open" && status.state !== "closed")
         checks.reconnects = [...checks.reconnects, { machine: label, at: Date.now(), cause: status.error?.code ?? "connection_closed" }]
-      if (status.state === "open") update(record.id, { lastAnsweredAt: Date.now() })
       previous = status.state
     })
     connection.onEndpoints(endpoints => void machineStore.put({ ...record, credential: { ...record.credential, endpoints } }))
-    const view: MachineView = {
+    const view = machineView({
       id: record.id,
       label,
       scopes: record.credential.scopes,
       status: connection.status,
-      lastAnsweredAt: null,
       expiresAt: record.credential.expiresAt,
-    }
+    })
     machines.value = [...machines.value.filter(machine => machine.id !== record.id), view]
     selectedId.value ??= record.id
   }
@@ -162,6 +172,7 @@ export function useLinkMachines() {
   async function forget(id: string) {
     connections.get(id)?.close()
     connections.delete(id)
+    lastAnswered.delete(id)
     machines.value = machines.value.filter(machine => machine.id !== id)
     if (selectedId.value === id) selectedId.value = machines.value[0]?.id ?? null
     await machineStore.remove(id)
@@ -184,7 +195,7 @@ export function useLinkMachines() {
     try {
       const result = await connections.get(id)!.request<T>(method, params, { trace: span.context })
       span.end("ok")
-      update(id, { lastAnsweredAt: Date.now() })
+      lastAnswered.set(id, Date.now())
       return { result, traceId: span.context.traceId }
     } catch (error) {
       span.end((error as { code?: "internal_error" }).code ?? "internal_error")
@@ -192,7 +203,7 @@ export function useLinkMachines() {
     }
   }
 
-  const answered = (id: string) => update(id, { lastAnsweredAt: Date.now() })
+  const answered = (id: string) => { lastAnswered.set(id, Date.now()) }
   const selected = computed(() => machines.value.find(machine => machine.id === selectedId.value) ?? null)
 
   return {

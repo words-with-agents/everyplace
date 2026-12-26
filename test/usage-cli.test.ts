@@ -404,7 +404,7 @@ test("Codex skill samples skip their own tool call, not separate calls at the sa
   const report = JSON.parse(JSON.parse(output.read().toString()).result.content[0].text)
   assert.deepEqual(report.samples.map((row: { assessment: string }) => row.assessment), ["inferred", "read-failed"])
   const legacyDb = new DatabaseSync(database)
-  legacyDb.exec("ALTER TABLE events DROP COLUMN invocation_id; PRAGMA user_version = 1")
+  legacyDb.exec("DROP INDEX IF EXISTS events_invocation; ALTER TABLE events DROP COLUMN invocation_id; PRAGMA user_version = 1")
   legacyDb.close()
   assert.deepEqual(await samples(), expected)
 })

@@ -57,7 +57,9 @@ const SCHEMA = `
     failures INTEGER NOT NULL DEFAULT 0, after_icu INTEGER NOT NULL DEFAULT 0, tried INTEGER NOT NULL DEFAULT 0,
     wake TEXT, next_at INTEGER, entered_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
   );
+  CREATE INDEX IF NOT EXISTS recovery_threads_state_died_idx ON recovery_threads(state, died_at);
   CREATE TABLE IF NOT EXISTS recovery_deaths (run TEXT PRIMARY KEY, thread TEXT NOT NULL, provider TEXT, cause TEXT NOT NULL, at INTEGER NOT NULL);
+  CREATE INDEX IF NOT EXISTS recovery_deaths_provider_cause_at_idx ON recovery_deaths(provider, cause, at);
   CREATE TABLE IF NOT EXISTS recovery_breakers (
     provider TEXT PRIMARY KEY, state TEXT NOT NULL, opened_at INTEGER NOT NULL,
     probe_thread TEXT, probes INTEGER NOT NULL DEFAULT 0, next_probe_at INTEGER NOT NULL
@@ -66,17 +68,20 @@ const SCHEMA = `
   CREATE TABLE IF NOT EXISTS recovery_kv (key TEXT PRIMARY KEY, value TEXT);
 `
 
-const RECOVERY_TABLES = ["recovery_threads", "recovery_deaths", "recovery_breakers", "recovery_claims", "recovery_kv"]
-const RECOVERY_SCHEMA_CHECK = `SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name IN (${RECOVERY_TABLES.map(name => `'${name}'`).join(", ")})`
+const RECOVERY_OBJECTS = [
+  "recovery_threads", "recovery_deaths", "recovery_breakers", "recovery_claims", "recovery_kv",
+  "recovery_threads_state_died_idx", "recovery_deaths_provider_cause_at_idx",
+]
+const RECOVERY_SCHEMA_CHECK = `SELECT count(*) AS n FROM sqlite_master WHERE type IN ('table', 'index') AND name IN (${RECOVERY_OBJECTS.map(name => `'${name}'`).join(", ")})`
 
 function openState(dir) {
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   const file = join(dir, "actions.db")
   const db = openLocalStore(file)
-  if (db.prepare(RECOVERY_SCHEMA_CHECK).get().n !== RECOVERY_TABLES.length) {
+  if (db.prepare(RECOVERY_SCHEMA_CHECK).get().n !== RECOVERY_OBJECTS.length) {
     db.exec("BEGIN IMMEDIATE")
     try {
-      if (db.prepare(RECOVERY_SCHEMA_CHECK).get().n !== RECOVERY_TABLES.length) db.exec(SCHEMA)
+      if (db.prepare(RECOVERY_SCHEMA_CHECK).get().n !== RECOVERY_OBJECTS.length) db.exec(SCHEMA)
       db.exec("COMMIT")
     } catch (error) {
       try { db.exec("ROLLBACK") } catch {}
@@ -340,6 +345,7 @@ async function wake(c) {
   const rows = inWard(c).filter(row => row.state === "icu" && stillDead(c, row))
   const lowFor = c.memorySince
   const waking = { memory: 0, capacity: new Set() }
+  const capacities = new Map()
   for (const row of rows) {
     const w = json(row)
     if (w.kind === "rest" && w.until <= c.now) await release(c, row)
@@ -348,7 +354,8 @@ async function wake(c) {
       stmt(c, "INSERT OR REPLACE INTO recovery_kv (key, value) VALUES ('memory_released_at', ?)").run(String(c.now))
       await release(c, row)
     } else if (w.kind === "capacity" && !(row.next_at > c.now)) {
-      const capacity = await c.capacity(row.provider)
+      if (!capacities.has(row.provider)) capacities.set(row.provider, await c.capacity(row.provider))
+      const capacity = capacities.get(row.provider)
       const resetAt = capacity?.resetAt ?? w.resetAt
       if (resetAt !== w.resetAt) put(c, row.thread, { wake: { ...w, resetAt } })
       if (!waking.capacity.has(row.provider) && (capacity?.available || (resetAt && resetAt <= c.now))) {
@@ -378,16 +385,24 @@ async function wake(c) {
 const kv = (c, key) => stmt(c, "SELECT value FROM recovery_kv WHERE key = ?").get(key)?.value
 
 function sampleMemory(c) {
+  const waiting = inWard(c).some(row => row.state === "icu" && stillDead(c, row) && json(row)?.kind === "memory")
+  const seen = kv(c, "memory_seen")
+  const prevSince = kv(c, "memory_low_since")
+  if (!waiting) {
+    if (seen !== undefined || prevSince !== undefined)
+      stmt(c, "DELETE FROM recovery_kv WHERE key IN ('memory_seen', 'memory_low_since')").run()
+    return undefined
+  }
   const { low } = c.memory()
-  const seen = Number(kv(c, "memory_seen") ?? 0)
-  let since = kv(c, "memory_low_since")
   // After a gap in sampling the pressure in between is unknown.
-  if (!low) since = undefined
-  else if (since === undefined || c.now - seen > SAMPLE_GAP) since = String(c.now)
+  const since = !low ? undefined : (prevSince === undefined || c.now - Number(seen ?? 0) > SAMPLE_GAP ? String(c.now) : prevSince)
   const set = stmt(c, "INSERT OR REPLACE INTO recovery_kv (key, value) VALUES (?, ?)")
   set.run("memory_seen", String(c.now))
-  if (since === undefined) stmt(c, "DELETE FROM recovery_kv WHERE key = 'memory_low_since'").run()
-  else set.run("memory_low_since", since)
+  if (since === undefined) {
+    if (prevSince !== undefined) stmt(c, "DELETE FROM recovery_kv WHERE key = 'memory_low_since'").run()
+  } else if (since !== prevSince) {
+    set.run("memory_low_since", since)
+  }
   return since === undefined ? undefined : Number(since)
 }
 
