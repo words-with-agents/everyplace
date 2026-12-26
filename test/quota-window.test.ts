@@ -1,5 +1,11 @@
 import test from "node:test"
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
+import { transformSync } from "esbuild"
+import * as vue from "vue"
+import { compileScript, parse } from "vue/compiler-sfc"
+import * as teleproxy from "../shared/teleproxy.ts"
+import * as quotaWindow from "../app/utils/quota-window.ts"
 import { quotaForecast, quotaOutlook, quotaPast, weeklyQuota } from "../app/utils/quota-window.ts"
 
 const day = 86_400_000
@@ -147,4 +153,136 @@ test("quotaPast matches reference output across edge cases without scanning acco
   const expectedLarge = reference(largeRows, accounts, now)
   assert.deepEqual(actualLarge, expectedLarge)
   assert.ok(accountReads <= accounts.length * 4, `expected O(A) reads of accounts, got ${accountReads}`)
+})
+
+test("QuotaForecast buckets forecast to 5 min and ticks to local day while preserving DST and local-midnight parity", async (t) => {
+  const hour = 3_600_000
+  const source = readFileSync(new URL("../app/components/everyplace/QuotaForecast.vue", import.meta.url), "utf8")
+  const script = compileScript(parse(source, { filename: "QuotaForecast.vue" }).descriptor, { id: "QuotaForecast.vue", inlineTemplate: true })
+  const { code } = transformSync(
+    `import { computed, ref, watch } from "vue";\n${script.content}`,
+    { loader: "ts", format: "cjs" },
+  )
+
+  let forecastCalls = 0
+  let pastCalls = 0
+  const trackedQuotaWindow = {
+    ...quotaWindow,
+    quotaForecast(limits: readonly quotaWindow.Limit[], at: number) {
+      forecastCalls++
+      return quotaWindow.quotaForecast(limits, at)
+    },
+    quotaPast(rows: readonly { account: string; at: number; week: number | null }[], accounts: readonly string[], at: number) {
+      pastCalls++
+      return quotaWindow.quotaPast(rows, accounts, at)
+    },
+  }
+
+  let latestTicks: { x: number; label: string }[] = []
+  let lineChartRenders = 0
+  const LineChart = vue.defineComponent({
+    props: ["ticks", "series", "bands", "markers", "format", "formatX", "label", "description", "max", "legend"],
+    setup(props) {
+      return () => {
+        lineChartRenders++
+        if (Array.isArray(props.ticks)) latestTicks = props.ticks
+        return null
+      }
+    },
+  })
+
+  const baseNow = new Date(2026, 2, 28, 23, 55, 0, 0).getTime()
+  const accounts = Array.from({ length: 6 }, (_, i) => ({
+    id: `acc_${i}`.padEnd(32, "0"),
+    name: `Account ${i}`,
+    provider: i < 3 ? "claude" as const : "codex" as const,
+    state: "ready" as const,
+    checkedAt: baseNow - 30_000,
+    session: { left: 60, renews: baseNow + 3 * hour },
+    week: { left: 30 + i * 10, renews: baseNow + ((i % 5) + 1) * day },
+    models: [{ name: "Fable", left: 40, renews: baseNow + 3 * day }],
+    plan: "max20" as const,
+    credits: null,
+    eligible: true,
+    activity: [],
+  }))
+  const historyRows = vue.shallowRef(
+    accounts.flatMap(a => Array.from({ length: 48 }, (_, h) => ({
+      account: a.id,
+      at: baseNow - (48 - h) * hour,
+      week: 80 - h * 0.5,
+    }))),
+  )
+
+  const mod: { exports: { default?: vue.Component } } = { exports: {} }
+  const load = (name: string) => {
+    if (name === "vue") return vue
+    if (name === "vite-hub/ui") return { LineChart }
+    if (name === "../../../shared/teleproxy") return teleproxy
+    if (name === "../../utils/quota-window") return trackedQuotaWindow
+    return {}
+  }
+  new Function("require", "module", "useTeleproxyHistory", code)(
+    load,
+    mod,
+    () => ({ rows: historyRows }),
+  )
+  const QuotaForecast = mod.exports.default
+  if (!QuotaForecast) throw new Error("failed to compile QuotaForecast.vue")
+
+  const nowRef = vue.ref(baseNow)
+  const renderer = vue.createRenderer({
+    createElement: (tag: string) => ({ tag, children: [] as unknown[] }),
+    createText: (text: string) => ({ text }),
+    createComment: () => ({}),
+    setText() {},
+    setElementText() {},
+    patchProp() {},
+    insert() {},
+    remove() {},
+    parentNode: () => null,
+    nextSibling: () => null,
+  })
+  const app = renderer.createApp({
+    render: () => vue.h(QuotaForecast, { accounts, now: nowRef.value, primary: "mc_1" }),
+  })
+  app.config.warnHandler = () => {}
+  app.component("UiIcon", { render: () => null })
+  app.mount({ tag: "root", children: [] })
+  t.after(() => app.unmount())
+
+  const initialForecasts = forecastCalls
+  const initialPasts = pastCalls
+  assert.ok(initialForecasts > 0 && initialPasts > 0)
+
+  // 29 ticks of 10s within the same 5-min bucket (23:55:10 .. 23:59:50) must NOT recompute forecast or past!
+  for (let tick = 1; tick <= 29; tick++) {
+    nowRef.value = baseNow + tick * 10_000
+    await vue.nextTick()
+  }
+  assert.equal(forecastCalls, initialForecasts, `quotaForecast must not recompute on 10s ticks within 5 min (got ${forecastCalls} vs ${initialForecasts})`)
+  assert.equal(pastCalls, initialPasts, `quotaPast must not recompute on 10s ticks within 5 min (got ${pastCalls} vs ${initialPasts})`)
+
+  // Crossing local midnight (2026-03-29 00:00:00 local, EU DST transition date!) must recompute once
+  // and produce exact local-midnight ticks matching Date.setHours(0,0,0,0) + setDate(+offset).
+  const midnightLocal = baseNow + 300_000
+  nowRef.value = midnightLocal
+  await vue.nextTick()
+  assert.equal(forecastCalls, initialForecasts * 2, "quotaForecast must recompute once on the 5-min boundary")
+  assert.equal(pastCalls, initialPasts * 2, "quotaPast must recompute once on the 5-min boundary")
+
+  const dateFmt = new Intl.DateTimeFormat("en", { month: "short", day: "numeric" })
+  const expectedTicks = [-6, -4, -2, 2, 4, 6].map(offset => {
+    const at = new Date(midnightLocal)
+    at.setHours(0, 0, 0, 0)
+    at.setDate(at.getDate() + offset)
+    return { x: at.getTime(), label: dateFmt.format(at) }
+  })
+  const minX = latestTicks[0]?.x ?? 0
+  assert.deepEqual(
+    latestTicks,
+    expectedTicks.filter(tick => tick.x >= minX),
+    "ticks must match exact local-midnight boundaries across DST/day rollover",
+  )
+  assert.ok(lineChartRenders > 0)
 })

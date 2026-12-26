@@ -1,3 +1,14 @@
+<script lang="ts">
+const FORECAST_BUCKET_MS = 300_000
+const MINUTE_MS = 60_000
+const TIME_FORMAT = new Intl.DateTimeFormat("en", { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })
+const DATE_FORMAT = new Intl.DateTimeFormat("en", { month: "short", day: "numeric" })
+const COMPACT_STYLE = { height: "12rem" }
+const FULL_STYLE = { height: "16rem" }
+const percent = (value: number) => `${Math.round(value)}%`
+const formatTime = (x: number) => TIME_FORMAT.format(x)
+</script>
+
 <script setup lang="ts">
 import { LineChart } from "vite-hub/ui"
 import { remainingTime, type ProxyAccount } from "../../../shared/teleproxy"
@@ -6,50 +17,57 @@ import { providers, quotaColor, quotaForecast, quotaOutlook, quotaPast, weeklyQu
 const props = defineProps<{ accounts: ProxyAccount[]; now: number; compact?: boolean; primary?: string | null }>()
 defineEmits<{ select: [id: string] }>()
 const { rows } = useTeleproxyHistory(computed(() => props.primary), ref(7), ref())
-const time = new Intl.DateTimeFormat("en", { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })
-const date = new Intl.DateTimeFormat("en", { month: "short", day: "numeric" })
-const percent = (value: number) => `${Math.round(value)}%`
 
-const groups = computed(() => Object.values(providers).flatMap(([name, icon]) => {
-  const list = props.accounts.filter(a => providers[a.provider][0] === name).map(a => weeklyQuota(a, props.now))
-  if (!list.length) return []
-  const pooled = list.filter(row => row.limit)
-  const pool = (id: string, label: string, color: string, limits: Limit[]) => {
-    const forecast = quotaForecast(limits, props.now)
-    return { id, label, color, forecast, outlook: quotaOutlook(forecast, props.now) }
-  }
-  const models = Map.groupBy(list.flatMap(row => row.models), model => model.name)
-  const pools = [
-    ...pooled.length ? [pool("all", models.size ? "All models" : "All accounts", quotaColor(list[0]!.a.provider), pooled.map(row => row.limit!))] : [],
-    ...Array.from(models, ([model, limits]) => pool(model, model, "var(--ui-text-highlighted)", limits)),
-  ]
-  const ids = pooled.map(row => row.a.id)
-  const past = quotaPast(rows.value, ids, props.now)
-  const main = pools.find(({ id }) => id === "all")?.forecast
-  const from = past[0]?.x ?? props.now
-  return [{
-    name, icon, list, pools,
-    ticks: ticks.value.filter(tick => tick.x >= from),
-    names: pooled.map(row => row.a.name),
-    byTime: new Map([...past, ...main?.points ?? []].map(point => [point.x, point.accounts])),
-    series: pools.map(({ id, label, color, forecast }) => ({
-      id, label, color, area: id === "all", dashedFrom: props.now,
-      points: id === "all" ? [...past, ...forecast.points] : forecast.points,
-    })),
-    bands: (main?.gaps ?? []).map(gap => ({ ...gap, tone: "error" as const })),
-    markers: [
-      ...(main?.resets ?? []).map(x => ({ x, dashed: true })),
-      { x: props.now, label: "Now" },
-      ...pools.flatMap(({ forecast }) => forecast.gaps.slice(0, 1).map(gap => ({ x: gap.from, y: 0, tone: "error" as const }))),
-    ],
-  }]
-}))
-const ticks = computed(() => [-6, -4, -2, 2, 4, 6].map((offset) => {
-  const at = new Date(props.now)
+const forecastNow = computed(() => Math.floor(props.now / FORECAST_BUCKET_MS) * FORECAST_BUCKET_MS)
+const minuteNow = computed(() => Math.floor(props.now / MINUTE_MS) * MINUTE_MS)
+const localDay = computed(() => {
+  const at = new Date(forecastNow.value)
   at.setHours(0, 0, 0, 0)
+  return at.getTime()
+})
+const ticks = computed(() => [-6, -4, -2, 2, 4, 6].map((offset) => {
+  const at = new Date(localDay.value)
   at.setDate(at.getDate() + offset)
-  return { x: at.getTime(), label: date.format(at) }
+  return { x: at.getTime(), label: DATE_FORMAT.format(at) }
 }))
+
+const groups = computed(() => {
+  const at = forecastNow.value
+  return Object.values(providers).flatMap(([name, icon]) => {
+    const list = props.accounts.filter(a => providers[a.provider][0] === name).map(a => weeklyQuota(a, at))
+    if (!list.length) return []
+    const pooled = list.filter(row => row.limit)
+    const pool = (id: string, label: string, color: string, limits: Limit[]) => {
+      const forecast = quotaForecast(limits, at)
+      return { id, label, color, forecast, outlook: quotaOutlook(forecast, at) }
+    }
+    const models = Map.groupBy(list.flatMap(row => row.models), model => model.name)
+    const pools = [
+      ...pooled.length ? [pool("all", models.size ? "All models" : "All accounts", quotaColor(list[0]!.a.provider), pooled.map(row => row.limit!))] : [],
+      ...Array.from(models, ([model, limits]) => pool(model, model, "var(--ui-text-highlighted)", limits)),
+    ]
+    const ids = pooled.map(row => row.a.id)
+    const past = quotaPast(rows.value, ids, at)
+    const main = pools.find(({ id }) => id === "all")?.forecast
+    const from = past[0]?.x ?? at
+    return [{
+      name, icon, list, pools,
+      ticks: ticks.value.filter(tick => tick.x >= from),
+      names: pooled.map(row => row.a.name),
+      byTime: new Map([...past, ...main?.points ?? []].map(point => [point.x, point.accounts])),
+      series: pools.map(({ id, label, color, forecast }) => ({
+        id, label, color, area: id === "all", dashedFrom: at,
+        points: id === "all" ? [...past, ...forecast.points] : forecast.points,
+      })),
+      bands: (main?.gaps ?? []).map(gap => ({ ...gap, tone: "error" as const })),
+      markers: [
+        ...(main?.resets ?? []).map(x => ({ x, dashed: true })),
+        { x: at, label: "Now" },
+        ...pools.flatMap(({ forecast }) => forecast.gaps.slice(0, 1).map(gap => ({ x: gap.from, y: 0, tone: "error" as const }))),
+      ],
+    }]
+  })
+})
 </script>
 
 <template>
@@ -68,11 +86,11 @@ const ticks = computed(() => [-6, -4, -2, 2, 4, 6].map((offset) => {
       <div class="grid gap-6" :class="!compact && 'lg:grid-cols-[minmax(0,1fr)_15rem]'">
         <LineChart
           v-if="group.series.length" :label="`${group.name} weekly quota left`" description="The dotted line continues at this week's pace. Red marks time without quota."
-          :series="group.series" :bands="group.bands" :markers="group.markers" :ticks="group.ticks" :max="100" :legend="group.series.length > 1" :format="percent" :format-x="x => time.format(x)"
-          :style="{ height: compact ? '12rem' : '16rem' }"
+          :series="group.series" :bands="group.bands" :markers="group.markers" :ticks="group.ticks" :max="100" :legend="group.series.length > 1" :format="percent" :format-x="formatTime"
+          :style="compact ? COMPACT_STYLE : FULL_STYLE"
         >
           <template #tooltip="{ x, values }">
-            <span data-slot="line-chart-tooltip-title">{{ time.format(x) }}</span>
+            <span data-slot="line-chart-tooltip-title">{{ formatTime(x) }}</span>
             <span v-for="{ series, value } in values" :key="series.id" data-slot="line-chart-tooltip-row">
               <span data-slot="line-chart-key" :style="{ '--line-chart-color': series.color }">{{ series.label }}</span>
               <span data-slot="line-chart-tooltip-value">{{ percent(value) }}</span>
@@ -91,7 +109,7 @@ const ticks = computed(() => [-6, -4, -2, 2, 4, 6].map((offset) => {
               <span class="min-w-0 flex-1 truncate">{{ a.name }}</span>
               <span class="text-right" :class="!limit && 'text-muted'">
                 {{ message }}
-                <span v-if="limit?.renews" class="block text-xs text-muted">Resets in {{ remainingTime(limit.renews, now) }}</span>
+                <span v-if="limit?.renews" class="block text-xs text-muted">Resets in {{ remainingTime(limit.renews, minuteNow) }}</span>
               </span>
             </button>
           </li>

@@ -33,7 +33,6 @@ const more = computed(() => limit.value < 200 && live.value.some(({ answer }) =>
 const notLive = computed(() => props.workspace.machines.filter(m => ids().includes(m.id) && links.value.get(m.id) !== "live"))
 const names = computed(() => new Map(props.workspace.machines.map(m => [m.id, m.name])))
 
-const now = useClock(30_000)
 const outcome = ref("")
 const kind = ref("")
 const kinds = computed(() => [...new Set(rows.value.map(row => row.kind))])
@@ -81,7 +80,7 @@ const detail = (row: ComputerAction) => [
           <option v-for="(label, id) in OUTCOMES" :key="id" :value="id">{{ label }}</option>
         </select>
       </div>
-      <ActionChart :rows="matches" :now="now.getTime()" :partial="notLive.length > 0 || live.some(({ answer }) => answer.more)" class="mb-6" />
+      <ActionChart :rows="matches" :partial="notLive.length > 0 || live.some(({ answer }) => answer.more)" class="mb-6" />
       <h2 class="mb-2 text-base font-semibold">Activity <span class="text-xs font-normal text-muted">{{ matches.length }} of {{ rows.length }} loaded · Last 30 days</span></h2>
       <p v-if="!matches.length" class="text-muted">No loaded actions match these filters.</p>
       <div v-for="row in matches" :key="`${row.machineId}:${row.id}`" class="flex flex-wrap justify-between gap-2 border-b border-default py-2.5">

@@ -1,12 +1,15 @@
 <script setup lang="ts">
 import type { ComputerAction } from "../../utils/link-sessions"
 
-const props = defineProps<{ rows: ComputerAction[]; now: number; partial: boolean }>()
+const props = defineProps<{ rows: ComputerAction[]; now?: number; partial: boolean }>()
+const clock = props.now === undefined ? useClock(30_000) : null
+const currentNow = computed(() => props.now ?? clock?.value.getTime() ?? Date.now())
 const hour = 3600000
 const chart = computed(() => {
+  const now = currentNow.value
   const bins = Array.from({ length: 24 }, () => ({ total: 0, failed: 0, ok: 0 }))
   for (const row of props.rows) {
-    const bin = bins[23 - Math.floor((props.now - row.at) / hour)]
+    const bin = bins[23 - Math.floor((now - row.at) / hour)]
     if (!bin) continue
     bin.total++
     if (row.outcome === "failed") bin.failed++
