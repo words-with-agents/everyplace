@@ -31,10 +31,21 @@ const ticks = computed(() => [-6, -4, -2, 2, 4, 6].map((offset) => {
   return { x: at.getTime(), label: DATE_FORMAT.format(at) }
 }))
 
+// Check eligibility on every tick, but only invalidate curves when a row changes.
+const quotas = computed<ReturnType<typeof weeklyQuota>[]>((previous) => {
+  const next = props.accounts.map(a => weeklyQuota(a, props.now))
+  if (previous && previous.length === next.length && next.every((row, i) => {
+    const old = previous[i]!
+    return row.a === old.a && row.message === old.message && row.limit === old.limit
+      && row.models.length === old.models.length && row.models.every((model, j) => model === old.models[j])
+  })) return previous
+  return next
+})
+
 const groups = computed(() => {
   const at = forecastNow.value
   return Object.values(providers).flatMap(([name, icon]) => {
-    const list = props.accounts.filter(a => providers[a.provider][0] === name).map(a => weeklyQuota(a, at))
+    const list = quotas.value.filter(({ a }) => providers[a.provider][0] === name)
     if (!list.length) return []
     const pooled = list.filter(row => row.limit)
     const pool = (id: string, label: string, color: string, limits: Limit[]) => {

@@ -166,6 +166,7 @@ test("QuotaForecast buckets forecast to 5 min and ticks to local day while prese
 
   let forecastCalls = 0
   let pastCalls = 0
+  const pooledAccounts: string[][] = []
   const trackedQuotaWindow = {
     ...quotaWindow,
     quotaForecast(limits: readonly quotaWindow.Limit[], at: number) {
@@ -173,6 +174,7 @@ test("QuotaForecast buckets forecast to 5 min and ticks to local day while prese
       return quotaWindow.quotaForecast(limits, at)
     },
     quotaPast(rows: readonly { account: string; at: number; week: number | null }[], accounts: readonly string[], at: number) {
+      pooledAccounts.push([...accounts])
       pastCalls++
       return quotaWindow.quotaPast(rows, accounts, at)
     },
@@ -206,6 +208,7 @@ test("QuotaForecast buckets forecast to 5 min and ticks to local day while prese
     eligible: true,
     activity: [],
   }))
+  accounts[0]!.week.renews = baseNow + 360_000
   const historyRows = vue.shallowRef(
     accounts.flatMap(a => Array.from({ length: 48 }, (_, h) => ({
       account: a.id,
@@ -285,4 +288,19 @@ test("QuotaForecast buckets forecast to 5 min and ticks to local day while prese
     "ticks must match exact local-midnight boundaries across DST/day rollover",
   )
   assert.ok(lineChartRenders > 0)
+
+  // Codex reports become stale just after midnight + 30s. Claude resets at +60s.
+  nowRef.value = midnightLocal + 30_000
+  await vue.nextTick()
+  assert.equal(pastCalls, initialPasts * 2)
+  nowRef.value += 10_000
+  await vue.nextTick()
+  assert.deepEqual(pooledAccounts.at(-1), [])
+  nowRef.value = midnightLocal + 60_000
+  await vue.nextTick()
+  assert.deepEqual(pooledAccounts.at(-2), accounts.slice(1, 3).map(a => a.id))
+  const afterReset = forecastCalls
+  nowRef.value += 10_000
+  await vue.nextTick()
+  assert.equal(forecastCalls, afterReset)
 })
