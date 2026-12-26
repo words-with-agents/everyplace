@@ -84,27 +84,40 @@ test("public asset misses never enter signed-in workspace rendering", () => {
   }
 })
 
-function compileApp(requestUrl: URL, sessionRef: vue.Ref<{ user: { id: string; email: string }; providers: null } | null>) {
+function compileApp(
+  requestUrl: URL,
+  sessionRef: vue.Ref<{ user: { id: string; email: string }; providers: null } | null>,
+  options: { onAuthImport?: () => void; onSignOut?: () => void } = {},
+) {
   const source = readFileSync(new URL("../app/app.vue", import.meta.url), "utf8")
   const script = compileScript(parse(source, { filename: "app.vue" }).descriptor, { id: "app.vue", inlineTemplate: true })
   const { code } = transformSync(
     `import { computed, defineAsyncComponent, onMounted, ref, watch } from "vue";\n${script.content}`,
-    { loader: "ts", format: "cjs" },
+    { loader: "ts", format: "cjs", supported: { "dynamic-import": false } },
   )
-  const mod = { exports: {} as { default?: vue.Component } }
+  const mod: { exports: { default?: vue.Component } } = { exports: {} }
   const load = (name: string) => {
     if (name === "vue") return vue
     if (name === "./utils/entry-route") return { entryRoute, staticPublicRoute }
     if (name === "../shared/link-embed") return linkEmbed
     if (name === "../shared/device-pairing") return devicePairing
     if (name === "./utils/drop-connect") return dropConnect
+    if (name === "vite-hub/auth/vue") {
+      options.onAuthImport?.()
+      return {
+        useAuthClient: () => ({
+          signOut: async () => {
+            options.onSignOut?.()
+          },
+        }),
+      }
+    }
     return {}
   }
   const globals: Record<string, unknown> = {
     useHead() {},
     useRequestURL: () => requestUrl,
     useRouter: () => ({ replace: async () => {} }),
-    useAuthClient: () => ({ signOut: async () => {} }),
     useResponseHeader: () => vue.ref(""),
     useEveryplaceSession: async () => ({ data: sessionRef, refresh: async () => { sessionRef.value = null } }),
     useToast: () => ({ add() {} }),
@@ -179,7 +192,7 @@ test("app.vue defers mounting LazyAccountSettings until opened and keeps it moun
   app.config.warnHandler = () => {}
   app.component("UiApp", { render(this: { $slots: { default?: () => unknown } }) { return this.$slots.default?.() ?? null } })
   app.component("ClientOnly", { render() { return null } })
-  app.component("AccountSignIn", { render() { return null } })
+  app.component("LazyAccountSignIn", { render() { return null } })
   app.component("LazyWorkspace", {
     emits: ["account", "logout"],
     setup(_, { emit, expose }) {
@@ -244,7 +257,7 @@ test("app.vue mounts LazyAccountSettings immediately when returning with ?accoun
   app.config.warnHandler = () => {}
   app.component("UiApp", { render(this: { $slots: { default?: () => unknown } }) { return this.$slots.default?.() ?? null } })
   app.component("ClientOnly", { render() { return null } })
-  app.component("AccountSignIn", { render() { return null } })
+  app.component("LazyAccountSignIn", { render() { return null } })
   app.component("LazyWorkspace", { render: () => null })
   app.component("LazyAccountSettings", {
     props: ["open", "initialSection", "user", "providers"],
@@ -263,4 +276,61 @@ test("app.vue mounts LazyAccountSettings immediately when returning with ?accoun
 
   assert.equal(settingsMounts, 1)
   assert.deepEqual(latestSettingsProps, { open: true, initialSection: "Account" })
+})
+
+test("app.vue uses LazyAccountSignIn and loads auth client only on logout", async (t) => {
+  const prevLocation = Reflect.get(globalThis, "location")
+  Reflect.set(globalThis, "location", { href: "https://everyplace.example/dashboard" })
+  t.after(() => { Reflect.set(globalThis, "location", prevLocation) })
+
+  let authImports = 0
+  let signOuts = 0
+  let emitLogout!: () => void
+  let signInMounts = 0
+
+  const session = vue.ref<{ user: { id: string; email: string }; providers: null } | null>({
+    user: { id: "u1", email: "user@example.test" },
+    providers: null,
+  })
+  const AppComp = compileApp(url("/dashboard"), session, {
+    onAuthImport: () => { authImports++ },
+    onSignOut: () => { signOuts++ },
+  })
+
+  const app = createNodeRenderer().createApp({
+    render: () => vue.h(vue.Suspense, null, { default: () => vue.h(AppComp) }),
+  })
+  app.config.warnHandler = () => {}
+  app.component("UiApp", { render(this: { $slots: { default?: () => unknown } }) { return this.$slots.default?.() ?? null } })
+  app.component("ClientOnly", { render() { return null } })
+  app.component("LazyAccountSignIn", {
+    setup() {
+      signInMounts++
+      return () => null
+    },
+  })
+  app.component("LazyWorkspace", {
+    emits: ["account", "logout"],
+    setup(_, { emit, expose }) {
+      emitLogout = () => emit("logout")
+      expose({ finishEditing: async () => true })
+      return () => null
+    },
+  })
+  app.component("LazyAccountSettings", { render: () => null })
+  app.mount({ tag: "root", parent: null, children: [] })
+  t.after(() => app.unmount())
+  await new Promise(resolve => setImmediate(resolve))
+  await vue.nextTick()
+
+  assert.equal(authImports, 0, "auth client must not be imported during initial setup")
+  assert.equal(signInMounts, 0, "LazyAccountSignIn must not mount when signed in")
+
+  emitLogout()
+  await new Promise(resolve => setImmediate(resolve))
+  await vue.nextTick()
+
+  assert.equal(authImports, 1, "logout dynamically imports auth client on demand")
+  assert.equal(signOuts, 1, "logout invokes signOut()")
+  assert.equal(signInMounts, 1, "signing out reveals LazyAccountSignIn")
 })

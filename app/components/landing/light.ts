@@ -2,11 +2,13 @@
 export interface Picture { source: TexImageSource, key: string, night: boolean, left: number, width: number }
 export interface Frame { left: number, top: number, width: number, height: number }
 
+export const IDLE_FRAME_MS = 42
+
 const vertex = `attribute vec2 a; void main() { gl_Position = vec4(a, 0., 1.); }`
 // `p` runs 0..1 across the picture and down from its top edge; the painted wall continues above it to -EXTRA.
 const fragment = `precision highp float;
 uniform sampler2D from, to; uniform vec4 frame, cropFrom, cropTo; uniform vec2 view, pointer, nights;
-uniform float mixed, spread, time, gust, glow;
+uniform float mixed, spread, time, gust, glow, single;
 const float EXTRA = .45; const vec2 BULB = vec2(.49, .53);
 float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
 vec3 look(sampler2D map, vec4 crop, vec2 p) {
@@ -24,12 +26,16 @@ vec3 scene(sampler2D map, vec4 crop, vec2 p, float night) {
 }
 void main() {
   vec2 px = vec2(gl_FragCoord.x, view.y - gl_FragCoord.y), p = (px - frame.xy) / frame.zw;
-  vec3 a = scene(from, cropFrom, p, nights.x), b = scene(to, cropTo, p, nights.y);
-  float reach = length((p - BULB) * vec2(1., frame.w / frame.z)), turned = nights.y - nights.x;
-  float edge = spread * 1.5;
-  float inside = turned == 0. ? mixed : turned > 0. ? smoothstep(edge, edge - .34, reach) : smoothstep(1.16 - edge, 1.5 - edge, reach);
-  float ring = turned == 0. ? 0. : inside * (1. - inside) * exp(-reach * 2.4);
-  vec3 c = mix(a, b, inside) + ring * vec3(.5, .3, .1);
+  vec3 b = scene(to, cropTo, p, nights.y);
+  vec3 c = b;
+  if (single < .5) {
+    vec3 a = scene(from, cropFrom, p, nights.x);
+    float reach = length((p - BULB) * vec2(1., frame.w / frame.z)), turned = nights.y - nights.x;
+    float edge = spread * 1.5;
+    float inside = turned == 0. ? mixed : turned > 0. ? smoothstep(edge, edge - .34, reach) : smoothstep(1.16 - edge, 1.5 - edge, reach);
+    float ring = turned == 0. ? 0. : inside * (1. - inside) * exp(-reach * 2.4);
+    c = mix(a, b, inside) + ring * vec3(.5, .3, .1);
+  }
   gl_FragColor = vec4(c + (hash(px + fract(time) * 61.) - .5) * .022, 1.);
 }`
 
@@ -52,7 +58,7 @@ export function createLight(canvas: HTMLCanvasElement, still: boolean) {
   gl.bindAttribLocation(program, 0, "a")
   gl.vertexAttribPointer(gl.getAttribLocation(program, "a"), 2, gl.FLOAT, false, 0, 0)
   const at = (name: string) => gl.getUniformLocation(program, name)
-  const uniforms = Object.fromEntries(["from", "to", "frame", "cropFrom", "cropTo", "view", "pointer", "nights", "mixed", "spread", "time", "gust", "glow"].map(name => [name, at(name)]))
+  const uniforms = Object.fromEntries(["from", "to", "frame", "cropFrom", "cropTo", "view", "pointer", "nights", "mixed", "spread", "time", "gust", "glow", "single"].map(name => [name, at(name)]))
 
   // Pictures are 20 MB each once unpacked, so only the latest few stay on the graphics card.
   const textures = new Map<string, WebGLTexture>()
@@ -77,7 +83,19 @@ export function createLight(canvas: HTMLCanvasElement, still: boolean) {
 
   let from: Picture | undefined, to: Picture | undefined, frame: Frame | undefined
   let progress = 1, last = 0, request = 0, paused = false
+  let idleTimer: ReturnType<typeof setTimeout> | undefined
   const pointer = { x: 0.5, y: 0.5, toX: 0.5, toY: 0.5, gust: 0, glow: 0, toGlow: 0 }
+
+  function cancelScheduled() {
+    if (request) {
+      cancelAnimationFrame(request)
+      request = 0
+    }
+    if (idleTimer !== undefined) {
+      clearTimeout(idleTimer)
+      idleTimer = undefined
+    }
+  }
 
   function draw(now: number) {
     request = 0
@@ -92,14 +110,20 @@ export function createLight(canvas: HTMLCanvasElement, still: boolean) {
     pointer.glow += (pointer.toGlow - pointer.glow) * Math.min(1, step * 4)
     const ratio = canvas.width / canvas.clientWidth
     const eased = progress * progress * (3 - 2 * progress)
+    const single = from === to || (progress === 1 && !turning)
     gl!.viewport(0, 0, canvas.width, canvas.height)
-    for (const [unit, name, picture] of [[0, "from", from], [1, "to", to]] as const) {
-      // Select the unit first: a new picture binds itself while it uploads.
-      gl!.activeTexture(gl!.TEXTURE0 + unit)
-      const map = texture(picture)
-      gl!.bindTexture(gl!.TEXTURE_2D, map)
-      gl!.uniform1i(uniforms[name]!, unit)
-      gl!.uniform4f(uniforms[unit ? "cropTo" : "cropFrom"]!, picture.left, picture.width, 0, 0)
+    // Select the unit first: a new picture binds itself while it uploads.
+    gl!.activeTexture(gl!.TEXTURE0)
+    gl!.bindTexture(gl!.TEXTURE_2D, texture(to))
+    gl!.uniform1i(uniforms.to!, 0)
+    gl!.uniform4f(uniforms.cropTo!, to.left, to.width, 0, 0)
+    if (single) {
+      gl!.uniform1i(uniforms.from!, 0)
+    } else {
+      gl!.activeTexture(gl!.TEXTURE1)
+      gl!.bindTexture(gl!.TEXTURE_2D, texture(from))
+      gl!.uniform1i(uniforms.from!, 1)
+      gl!.uniform4f(uniforms.cropFrom!, from.left, from.width, 0, 0)
     }
     gl!.uniform4f(uniforms.frame!, frame.left * ratio, frame.top * ratio, frame.width * ratio, frame.height * ratio)
     gl!.uniform2f(uniforms.view!, canvas.width, canvas.height)
@@ -110,13 +134,29 @@ export function createLight(canvas: HTMLCanvasElement, still: boolean) {
     gl!.uniform1f(uniforms.time!, still ? 0 : (now / 1000) % 1000)
     gl!.uniform1f(uniforms.gust!, pointer.gust)
     gl!.uniform1f(uniforms.glow!, pointer.glow)
+    gl!.uniform1f(uniforms.single!, single ? 1 : 0)
     gl!.drawArrays(gl!.TRIANGLES, 0, 3)
     if (progress === 1) from = to
     const settled = Math.abs(pointer.toGlow - pointer.glow) < 0.01 && Math.abs(pointer.toX - pointer.x) + Math.abs(pointer.toY - pointer.y) < 0.001
-    if (!still && (progress < 1 || !to.night || !settled)) wake()
+    if (!still) {
+      if (progress < 1 || !settled || (!to.night && pointer.gust >= 0.01)) wake()
+      else if (!to.night) wakeIdle()
+    }
   }
   function wake() {
-    if (!request && !paused) request = requestAnimationFrame(draw)
+    if (paused) return
+    if (idleTimer !== undefined) {
+      clearTimeout(idleTimer)
+      idleTimer = undefined
+    }
+    if (!request) request = requestAnimationFrame(draw)
+  }
+  function wakeIdle() {
+    if (paused || request || idleTimer !== undefined) return
+    idleTimer = setTimeout(() => {
+      idleTimer = undefined
+      wake()
+    }, IDLE_FRAME_MS)
   }
 
   return {
@@ -146,13 +186,15 @@ export function createLight(canvas: HTMLCanvasElement, still: boolean) {
     },
     pause(value: boolean) {
       paused = value
-      if (paused) cancelAnimationFrame(request)
-      request = 0
-      last = performance.now()
-      wake()
+      if (paused) cancelScheduled()
+      else {
+        last = performance.now()
+        wake()
+      }
     },
     destroy() {
-      cancelAnimationFrame(request)
+      paused = true
+      cancelScheduled()
       gl.getExtension("WEBGL_lose_context")?.loseContext()
     },
   }

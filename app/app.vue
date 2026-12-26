@@ -10,7 +10,6 @@ useHead({ htmlAttrs: { lang: "en" }, title: "Everyplace" })
 const url = useRequestURL()
 const path = url.pathname
 const router = useRouter()
-const $auth = useAuthClient()
 const staticPublic = staticPublicRoute(url)
 // The framed Link view is a shell with no Everyplace data: it reads only from a machine this browser paired.
 const linkEmbed = path === LINK_EMBED_PATH
@@ -57,7 +56,8 @@ onMounted(() => {
 async function logout() {
   accountOpen.value = undefined
   if (workspace.value && !await workspace.value.finishEditing()) return
-  await $auth.signOut()
+  const { useAuthClient: getAuthClient } = await import("vite-hub/auth/vue")
+  await getAuthClient().signOut()
   await refresh()
 }
 
@@ -78,6 +78,6 @@ const preloadWorkspace = () => import("./components/Workspace.vue").catch(() => 
       <LazyWorkspace ref="workspace" :user="user" :providers="providers" @account="openAccount($event ?? 'Account')" @logout="logout" />
       <LazyAccountSettings v-if="accountMounted" :open="!!accountOpen" :initial-section="accountOpen" @update:open="accountOpen = undefined" :user="user" :providers="providers" @logout="logout" />
     </template>
-    <AccountSignIn v-else :providers="providers" @signed-in="refresh" @passkey-intent="preloadWorkspace" />
+    <LazyAccountSignIn v-else :providers="providers" @signed-in="refresh" @passkey-intent="preloadWorkspace" />
   </UiApp>
 </template>
