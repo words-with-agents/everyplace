@@ -455,6 +455,108 @@ export function scanPluginSummary(
     .sort((a, b) => a.day < b.day ? -1 : a.day > b.day ? 1 : 0)
 }
 
+function tryScanModelSnapshot(s: string, outNames: string[]): boolean {
+  outNames.length = 0
+  const needle = '"kind":"model"'
+  let pos = s.indexOf(needle)
+  if (pos === -1) return true
+  if (s.indexOf("[", 1) !== -1) return false
+  const len = s.length
+  while (pos !== -1) {
+    const prev = s.charCodeAt(pos - 1)
+    const afterNeedle = s.charCodeAt(pos + needle.length)
+    if ((prev !== 44 && prev !== 123) || (afterNeedle !== 44 && afterNeedle !== 125)) return false
+    let start = -1
+    let depth = 0
+    let inString = false
+    for (let i = pos - 1; i >= 1; i--) {
+      const ch = s.charCodeAt(i)
+      if (ch === 34) {
+        inString = !inString
+      } else if (!inString) {
+        if (ch === 125) depth++
+        else if (ch === 123) {
+          if (depth === 0) {
+            start = i
+            break
+          }
+          depth--
+        }
+      }
+    }
+    if (start === -1 || inString) return false
+    if (start !== 1 && (start < 2 || s.charCodeAt(start - 1) !== 44 || s.charCodeAt(start - 2) !== 125)) return false
+
+    let end = -1
+    let name: string | null = null
+    depth = 0
+    let i = start + 1
+    while (i < len) {
+      const ch = s.charCodeAt(i)
+      if (ch === 34) {
+        if (depth === 0 && name === null && s.startsWith('"name":"', i)) {
+          const beforeKey = s.charCodeAt(i - 1)
+          if (beforeKey === 44 || beforeKey === 123) {
+            const q1 = i + 8
+            const q2 = s.indexOf('"', q1)
+            if (q2 === -1) return false
+            const afterVal = s.charCodeAt(q2 + 1)
+            if (afterVal !== 44 && afterVal !== 125) return false
+            name = s.slice(q1, q2)
+            i = q2 + 1
+            continue
+          }
+        }
+        const close = s.indexOf('"', i + 1)
+        if (close === -1) return false
+        i = close + 1
+        continue
+      }
+      if (ch === 123) {
+        depth++
+      } else if (ch === 125) {
+        if (depth === 0) {
+          end = i
+          break
+        }
+        depth--
+      }
+      i++
+    }
+    if (end === -1 || name === null) return false
+    const after = s.charCodeAt(end + 1)
+    if (after === 93) {
+      if (end + 1 !== len - 1) return false
+    } else if (after !== 44 || s.charCodeAt(end + 2) !== 123) {
+      return false
+    }
+    outNames.push(name)
+    pos = s.indexOf(needle, end + 1)
+  }
+  return true
+}
+
+export function scanModelSummary(days: readonly { rows: string }[]): string[] {
+  const models = new Set<string>()
+  const snapNames: string[] = []
+  for (let i = 0; i < days.length; i++) {
+    const s = days[i]!.rows
+    if (s === "[]") continue
+    if (isCompactJsonArray(s) && tryScanModelSnapshot(s, snapNames)) {
+      for (let j = 0; j < snapNames.length; j++) models.add(snapNames[j]!)
+      continue
+    }
+    const parsed: unknown = JSON.parse(s)
+    if (!Array.isArray(parsed)) continue
+    for (let j = 0; j < parsed.length; j++) {
+      const row = parsed[j]
+      if (!isRecord(row) || row.kind !== "model") continue
+      if (typeof row.name === "string") models.add(row.name)
+    }
+  }
+  return Array.from(models).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+}
+
 function stitchSnapshots(days: { machineId: string; day: string; rows: string }[]) {
   days.sort(compareSnapshots)
   return `{"snapshots":[${days.map(d => `{"machineId":${JSON.stringify(d.machineId)},"day":${JSON.stringify(d.day)},"rows":${d.rows}}`).join(",")}]}`
@@ -533,6 +635,12 @@ export async function workspaceUsageResponse(
       return { status: 200, etag, body: summary, logRows: summary.skills.length }
     }
     if (mode === "models") {
+      if (useFastSummary) {
+        const days = await rawSnapshots(db, workspaceId, first, today)
+        const freshEtag = await formatUsageEtag(metaFromSnapshots(days), scopeKey)
+        const models = scanModelSummary(days)
+        return { status: 200, etag: freshEtag, body: { models }, logRows: models.length }
+      }
       const models = (await modelSummaryQuery(db, workspaceId, first, today)).map(row => row.name)
       return { status: 200, etag, body: { models }, logRows: models.length }
     }
@@ -578,6 +686,15 @@ export async function workspaceUsageResponse(
     return { status: 200, etag: await formatUsageEtag(meta, scopeKey), body: summary, logRows: summary.skills.length }
   }
   if (mode === "models") {
+    if (useFastSummary) {
+      const [owned, days] = await batchQueries(db, [
+        () => ownWorkspaceQuery(db, userId, workspaceId),
+        () => rawSnapshots(db, workspaceId, first, today),
+      ] as const)
+      if (!owned[0]) throw new HTTPError({ status: 404, message: "No profile with that id." })
+      const models = scanModelSummary(days)
+      return { status: 200, etag: await formatUsageEtag(metaFromSnapshots(days), scopeKey), body: { models }, logRows: models.length }
+    }
     const [owned, [meta], rows] = await batchQueries(db, [
       () => ownWorkspaceQuery(db, userId, workspaceId),
       () => usageMetaQuery(db, workspaceId, first, today),

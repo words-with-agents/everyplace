@@ -9,7 +9,7 @@ import { type Db, etagMatches } from "./everyplace.ts"
 import { EP_TOKEN, type MachineKeys } from "./machine-keys.ts"
 import { bearerToken } from "./tokens.ts"
 import { isMember } from "./access.ts"
-import { skillRelease } from "./skill-library.ts"
+import { releasePayloadColumns, skillRelease } from "./skill-library.ts"
 
 const unauthorized = () => new HTTPError({ status: 401, message: "Use a valid skill token for this profile or skill." })
 const missing = () => new HTTPError({ status: 404, message: "Skill or release unavailable." })
@@ -107,7 +107,7 @@ async function agentSkill(db: Db, token: Token, ref: string | { slug: string; na
   return item.id
 }
 
-export async function readAgentRelease(db: Db, keys: MachineKeys, authorization: string | null, ref: string | { slug: string; name: string }, version: number) {
+export async function readAgentRelease(db: Db, keys: MachineKeys, authorization: string | null, ref: string | { slug: string; name: string }, version: number, ifNoneMatch?: string | null) {
   if (!ref || !Number.isSafeInteger(version) || version < 1) throw unauthorized()
   const raw = bearerToken(authorization, EP_TOKEN)
   if (!raw) throw unauthorized()
@@ -121,8 +121,7 @@ export async function readAgentRelease(db: Db, keys: MachineKeys, authorization:
     releaseItemId: releases.itemId,
     version: releases.version,
     name: releases.name,
-    body: releases.body,
-    files: releases.files,
+    ...releasePayloadColumns(ifNoneMatch),
     digest: releases.digest,
     createdAt: releases.createdAt,
   }).from(apikey)
@@ -131,13 +130,13 @@ export async function readAgentRelease(db: Db, keys: MachineKeys, authorization:
     .leftJoin(releases, and(eq(releases.itemId, everyplaceItems.id), eq(releases.version, version)))
     .where(usableEpKey(await defaultKeyHasher(raw), eq(apikey.configId, "agent"), Date.now()))
   if (!row) throw unauthorized()
-  if (row.remaining !== null) return skillRelease(db, await agentSkill(db, await verifiedToken(keys, authorization), ref), version)
+  if (row.remaining !== null) return skillRelease(db, await agentSkill(db, await verifiedToken(keys, authorization), ref), version, ifNoneMatch)
   const metadata = parseMetadata(row.metadata)
   if (!row.orgId || !row.matchedItemId || !metadata.itemIds?.includes(row.matchedItemId)) throw unauthorized()
   if (!row.releaseItemId) throw missing()
   return {
     itemId: row.releaseItemId, version: row.version!, name: row.name!, body: row.body!,
-    files: row.files!, digest: row.digest!, createdAt: row.createdAt!,
+    files: row.files ?? {}, digest: row.digest!, createdAt: row.createdAt!,
   }
 }
 
@@ -174,18 +173,18 @@ export async function authorizedSkillToken(db: Db, keys: MachineKeys, event: H3E
   return token
 }
 
-export async function readRelease(db: Db, token: Awaited<ReturnType<typeof skillToken>>, itemId: string, version: number) {
+export async function readRelease(db: Db, token: Awaited<ReturnType<typeof skillToken>>, itemId: string, version: number, ifNoneMatch?: string | null) {
   if (!itemId || token.itemId !== itemId || !Number.isSafeInteger(version) || version < 1) throw unauthorized()
   const targetId = sql<string | null>`case when ${everyplaceItems.grantId} is not null then ${skillGrants.itemId} else ${everyplaceItems.id} end`
   const [release] = await db.select({
-    itemId: releases.itemId, version: releases.version, name: releases.name, body: releases.body,
-    files: releases.files, digest: releases.digest, createdAt: releases.createdAt,
+    itemId: releases.itemId, version: releases.version, name: releases.name, ...releasePayloadColumns(ifNoneMatch),
+    digest: releases.digest, createdAt: releases.createdAt,
   }).from(everyplaceItems)
     .leftJoin(skillGrants, eq(skillGrants.id, everyplaceItems.grantId))
     .innerJoin(releases, and(eq(releases.itemId, targetId), eq(releases.version, version)))
     .where(and(eq(everyplaceItems.workspaceId, token.workspaceId), eq(everyplaceItems.kind, "skill"), eq(everyplaceItems.id, itemId)))
   if (!release) throw missing()
-  return { ...release, itemId }
+  return { ...release, files: release.files ?? {}, itemId }
 }
 
 export async function releaseForToken(
@@ -195,6 +194,7 @@ export async function releaseForToken(
   itemId: string,
   version: number,
   allowMember: (person: { email: string; emailVerified: boolean }) => boolean = () => true,
+  ifNoneMatch?: string | null,
 ) {
   if (!itemId || !Number.isSafeInteger(version) || version < 1) throw unauthorized()
   const raw = bearerToken(authorization, EP_TOKEN)
@@ -214,8 +214,7 @@ export async function releaseForToken(
     releaseItemId: releases.itemId,
     version: releases.version,
     name: releases.name,
-    body: releases.body,
-    files: releases.files,
+    ...releasePayloadColumns(ifNoneMatch),
     digest: releases.digest,
     createdAt: releases.createdAt,
   }).from(apikey)
@@ -232,10 +231,10 @@ export async function releaseForToken(
   if (!row) throw unauthorized()
   if (row.remaining !== null) {
     const token = await verifiedToken(keys, authorization)
-    if (token.configId === "agent") return skillRelease(db, await agentSkill(db, token, itemId), version)
+    if (token.configId === "agent") return skillRelease(db, await agentSkill(db, token, itemId), version, ifNoneMatch)
     const person = await personalToken(db, token)
     if (!allowMember(person)) throw unauthorized()
-    return readRelease(db, person, itemId, version)
+    return readRelease(db, person, itemId, version, ifNoneMatch)
   }
   const metadata = parseMetadata(row.metadata)
   if (row.configId === "agent") {
@@ -243,7 +242,7 @@ export async function releaseForToken(
     if (!row.releaseItemId) throw missing()
     return {
       itemId: row.releaseItemId, version: row.version!, name: row.name!, body: row.body!,
-      files: row.files!, digest: row.digest!, createdAt: row.createdAt!,
+      files: row.files ?? {}, digest: row.digest!, createdAt: row.createdAt!,
     }
   }
   if (!row.workspaceId || !row.userId || row.email === null || row.emailVerified === null || metadata.itemId !== itemId || !row.matchedItemId)
@@ -252,14 +251,14 @@ export async function releaseForToken(
   if (row.itemKind !== "skill" || !row.releaseItemId) throw missing()
   return {
     itemId, version: row.version!, name: row.name!, body: row.body!,
-    files: row.files!, digest: row.digest!, createdAt: row.createdAt!,
+    files: row.files ?? {}, digest: row.digest!, createdAt: row.createdAt!,
   }
 }
 
-export async function requestedRelease(db: Db, keys: MachineKeys, event: H3Event) {
+export async function requestedRelease(db: Db, keys: MachineKeys, event: H3Event, ifNoneMatch?: string | null) {
   const itemId = getRouterParam(event, "itemId") ?? ""
   const version = Number(getRouterParam(event, "version"))
-  return releaseForToken(db, keys, event.req.headers.get("authorization"), itemId, version, person => isMember(person, useServerEnv(event)))
+  return releaseForToken(db, keys, event.req.headers.get("authorization"), itemId, version, person => isMember(person, useServerEnv(event)), ifNoneMatch)
 }
 
 export function releaseResponse<T>(event: H3Event, digest: string, body: T) {

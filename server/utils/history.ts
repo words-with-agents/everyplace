@@ -100,7 +100,9 @@ async function historyStatements(db: Db, input: HistoryInput, actor: Actor, guar
     !seed && definition.merge && subject
       ? db.select({ id: history.id, actor: history.actor, v: history.v, data: history.data, bytes: history.bytes }).from(history)
           .where(and(eq(history.workspaceId, workspaceId), eq(history.subject, subject), eq(history.type, type),
-            lte(history.at, at), gte(history.at, at - MERGE_WINDOW)))
+            lte(history.at, at), gte(history.at, at - MERGE_WINDOW),
+            at - MERGE_WINDOW >= 0 && at - MERGE_WINDOW < 32 ** TIME_CHARS ? gte(history.id, idTime(at - MERGE_WINDOW)) : undefined,
+            at >= 0 && at < 32 ** TIME_CHARS - 1 ? lt(history.id, idTime(at + 1)) : undefined))
           .orderBy(desc(history.id)).limit(1)
       : [],
     definition.volume ? usageQuery(db, workspaceId) : [],

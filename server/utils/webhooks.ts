@@ -1,4 +1,4 @@
-import { and, asc, count, desc, eq, exists, gt, inArray, isNull, lt, lte, not, or, sql, type SQL } from "drizzle-orm"
+import { and, asc, desc, eq, exists, gt, inArray, isNull, lt, lte, or, sql, type SQL } from "drizzle-orm"
 import { OWNER, withHistory, type Actor } from "./history.ts"
 import { HTTPError } from "h3"
 import { useRateLimit } from "vite-hub/rate-limit"
@@ -282,16 +282,26 @@ export async function receiveWebhook(db: Db, params: unknown, request: Request, 
 
   const thisHook = eq(deliveries.webhookId, id)
   const lastHour = and(thisHook, gt(deliveries.at, now - 3_600_000))
-  // Old rows and deliveries nobody picked up in time go on each request, so no schedule is needed.
-  const [, , [refused]] = await batchQueries(db, [
-    () => db.delete(deliveries).where(and(thisHook, lt(deliveries.at, now - KEEP_DELIVERIES_MS))),
-    () => expireQueued(db, thisHook, now),
-    () => db.select({ count: count() }).from(deliveries).where(and(lastHour, not(inArray(deliveries.outcome, ["accepted", "expired"])))),
-  ] as const)
-
   const base = { id: newId("wd_"), webhookId: id, at: now }
+  // Check the unique replay index first so a backlog cannot hide an expired key.
+  const pruneOld = (key: string | null = null) => {
+    const old = and(thisHook, lt(deliveries.at, now - KEEP_DELIVERIES_MS))
+    const priority = key ? sql`SELECT rowid FROM ${deliveries} WHERE ${old}
+      AND ${deliveries.outcome} = 'accepted' AND ${deliveries.replayKey} = ${key} UNION ALL ` : sql``
+    return db.delete(deliveries).where(
+      sql`rowid IN (${priority}SELECT rowid FROM ${deliveries} WHERE ${old} LIMIT 100)`,
+    )
+  }
   const reject = async (outcome: Outcome, replayKey: string | null = null) => {
-    if (refused!.count < REFUSALS_PER_HOUR) await db.insert(deliveries).values({ ...base, outcome, replayKey })
+    await batchQueries(db, [
+      pruneOld,
+      () => expireQueued(db, thisHook, now),
+      () => db.run(sql`
+        INSERT INTO ${deliveries} (id, webhook_id, at, outcome, replay_key)
+        SELECT ${base.id}, ${id}, ${now}, ${outcome}, ${replayKey}
+        WHERE (SELECT count(*) FROM ${deliveries} WHERE ${lastHour} AND ${deliveries.outcome} NOT IN ('accepted', 'expired')) < ${REFUSALS_PER_HOUR}
+      `),
+    ] as const)
     return { id: base.id, outcome, status: answers[outcome] }
   }
   if (!hook.enabled) return reject("disabled")
@@ -307,8 +317,12 @@ export async function receiveWebhook(db: Db, params: unknown, request: Request, 
   let stored: { outcome: Outcome }[]
   try {
     replayKey = await renderKey(hook.replayKey, source)
-    stored = await db.insert(deliveries).values({ ...base, replayKey, outcome: "accepted", state: "queued", payload: payload(hook.fields, source, raw) })
-      .returning({ outcome: deliveries.outcome })
+    ;[, , stored] = await batchQueries(db, [
+      () => pruneOld(replayKey),
+      () => expireQueued(db, thisHook, now),
+      () => db.insert(deliveries).values({ ...base, replayKey, outcome: "accepted", state: "queued", payload: payload(hook.fields, source, raw) })
+        .returning({ outcome: deliveries.outcome }),
+    ] as const)
   } catch (error) {
     await slot.refund()
     if (!replayKey || !isUniqueViolation(error)) throw error
@@ -342,6 +356,20 @@ export function waitingDeliveries(db: Db, machine: Pick<DeviceMachine, "id" | "w
       .where(and(mine, waiting, or(eq(deliveries.state, "queued"), lt(deliveries.claimedAt, now - CLAIM_LEASE_MS))))),
     exists(db.select({ id: webhooks.id }).from(webhooks).where(and(mine, lte(webhooks.nextRunAt, now)))),
   )}`
+}
+
+/** Correlated `waitingDeliveries` for the speculative sync UPDATE whose machine row is not loaded yet. */
+export function waitingDeliveriesForRow(db: Db, now: number) {
+  const mine = and(
+    eq(webhooks.workspaceId, everyplaceMachines.workspaceId),
+    eq(webhooks.enabled, true),
+    or(eq(webhooks.machineId, everyplaceMachines.id), eq(webhooks.anyComputer, true)),
+  )
+  return sql<number>`CASE WHEN ${everyplaceMachines.skillsOnly} THEN 0 ELSE (${or(
+    exists(db.select({ id: deliveries.id }).from(deliveries).innerJoin(webhooks, eq(webhooks.id, deliveries.webhookId))
+      .where(and(mine, waiting, or(eq(deliveries.state, "queued"), lt(deliveries.claimedAt, now - CLAIM_LEASE_MS))))),
+    exists(db.select({ id: webhooks.id }).from(webhooks).where(and(mine, lte(webhooks.nextRunAt, now)))),
+  )}) END`.as("hooks")
 }
 
 /**

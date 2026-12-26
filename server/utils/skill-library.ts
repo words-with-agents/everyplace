@@ -9,7 +9,7 @@ import { folderSkill, publicEntry, publicIndex, publicReleases } from "./skill-c
 import { apikey, user, organization } from "../databases/default/auth.ts"
 import type { SkillAction, SkillLibrary, SkillDetails, SkillFolder, SkillSummary } from "../../shared/skill-releases.ts"
 import { everyplaceItems as items, skillGrants as grants, skillReleases as releases, skillActivity, publicSkills, skillProposals as proposals, everyplaceMachines, everyplaceWorkspaces } from "../databases/default/everyplace.ts"
-import { type Db, batchQueries, newId, ownWorkspaceQuery, setSkillTarget, isUniqueViolation } from "./everyplace.ts"
+import { type Db, batchQueries, newId, ownWorkspaceQuery, parseIfNoneMatch, setSkillTarget, isUniqueViolation } from "./everyplace.ts"
 import { keysInWorkspace, type MachineKeys } from "./machine-keys.ts"
 import { sha256 } from "./tokens.ts"
 
@@ -17,17 +17,35 @@ const missing = () => new HTTPError({ status: 404, message: "Skill or release un
 const stale = () => new HTTPError({ status: 409, message: "The skill changed. Read the latest version and review your changes." })
 const forbidden = () => new HTTPError({ status: 403, message: "You do not have permission for this skill action." })
 
-function skillReleaseQuery(db: Db, itemId: string, version: number) {
+export function releasePayloadColumns(ifNoneMatch?: string | null) {
+  const { wildcard, digests } = parseIfNoneMatch(ifNoneMatch)
+  const matched = wildcard
+    ? sql`1`
+    : digests.length === 1
+      ? sql`${releases.digest} is ${digests[0]}`
+      : digests.length > 1
+        ? sql`coalesce(${releases.digest} in (select value from json_each(${JSON.stringify(digests)})), 0)`
+        : null
+  return matched
+    ? {
+        body: sql<string>`case when ${matched} then '' else ${releases.body} end`.as("body"),
+        files: sql<Record<string, string> | null>`case when ${matched} then null else ${releases.files} end`.mapWith(releases.files).as("files"),
+      }
+    : { body: releases.body, files: releases.files }
+}
+
+function skillReleaseQuery(db: Db, itemId: string, version: number, ifNoneMatch?: string | null) {
   return db.select({
-    itemId: releases.itemId, version: releases.version, name: releases.name, body: releases.body,
-    files: releases.files, digest: releases.digest, createdAt: releases.createdAt,
+    itemId: releases.itemId, version: releases.version, name: releases.name,
+    ...releasePayloadColumns(ifNoneMatch),
+    digest: releases.digest, createdAt: releases.createdAt,
   }).from(releases).where(and(eq(releases.itemId, itemId), eq(releases.version, version)))
 }
 
-export async function skillRelease(db: Db, itemId: string, version: number) {
-  const [release] = await skillReleaseQuery(db, itemId, version)
+export async function skillRelease(db: Db, itemId: string, version: number, ifNoneMatch?: string | null) {
+  const [release] = await skillReleaseQuery(db, itemId, version, ifNoneMatch)
   if (!release) throw missing()
-  return release
+  return { ...release, files: release.files ?? {} }
 }
 
 export async function skillLibrary(db: Db, userId: string, workspaceId: string, verifiedUser?: { email: string; emailVerified: boolean }, writer?: SkillWriter) {
@@ -46,11 +64,19 @@ export async function skillLibrary(db: Db, userId: string, workspaceId: string, 
 
 /** The newest recorded skill changes in a profile. */
 export async function skillLog(db: Db, userId: string, workspaceId: string) {
+  const latest = db.select({ id: skillActivity.id, name: items.name })
+    .from(skillActivity)
+    .innerJoin(items, eq(items.id, skillActivity.itemId))
+    .where(eq(items.workspaceId, workspaceId))
+    .orderBy(desc(skillActivity.id))
+    .limit(200)
+    .as("latest")
   const [owned, rows] = await batchQueries(db, [
     () => ownWorkspaceQuery(db, userId, workspaceId),
-    () => db.select({ id: skillActivity.id, name: items.name, version: skillActivity.version, event: skillActivity.event })
-      .from(skillActivity).innerJoin(items, eq(items.id, skillActivity.itemId))
-      .where(eq(items.workspaceId, workspaceId)).orderBy(desc(skillActivity.id)).limit(200),
+    () => db.select({ id: latest.id, name: latest.name, version: skillActivity.version, event: skillActivity.event })
+      .from(latest)
+      .innerJoin(skillActivity, eq(skillActivity.id, latest.id))
+      .orderBy(desc(latest.id)),
   ] as const)
   if (!owned[0]) throw new HTTPError({ status: 404, message: "No profile with that id." })
   return {
@@ -121,8 +147,9 @@ function buildLibrary(db: Db, userId: string, workspaceId: string, person: { ema
     const results = await batchQueries(db, batch)
     const versions = readVersions(results)
     const [publicRow] = readPublic(results)
+    const foundRelease = readRelease(results)[0]
     const release = original.digest
-      ? readRelease(results)[0] ?? (() => { throw missing() })()
+      ? foundRelease ? { ...foundRelease, files: foundRelease.files ?? {} } : (() => { throw missing() })()
       : { version: item.version, name: item.name, body: item.body, files: {}, digest: "", createdAt: item.updatedAt }
     const recipients = readGrants(results)
     const pending = readProposals(results)

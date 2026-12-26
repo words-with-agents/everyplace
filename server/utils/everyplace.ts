@@ -13,7 +13,7 @@ import { agentIds, skillAgents, type SkillAgent } from "../../shared/agents.ts"
 import { readPreference, readPreferenceComputer, readPreferenceName, verifiedReads } from "../../shared/read-preference.ts"
 import type { ReadPreferenceSelection } from "../../shared/read-preference.ts"
 import { canUseTeleproxy } from "./access.ts"
-import { waitingDeliveries } from "./webhooks.ts"
+import { waitingDeliveries, waitingDeliveriesForRow } from "./webhooks.ts"
 import { sha256 } from "./tokens.ts"
 import { machineWhere, type MachineKeys } from "./machine-keys.ts"
 import { apikey, deviceCode as deviceRequests } from "../databases/default/auth.ts"
@@ -112,6 +112,22 @@ const notFound = () => new HTTPError({ status: 404, message: "No profile with th
 export function newId(prefix: string): string {
   const bytes = crypto.getRandomValues(new Uint8Array(12))
   return prefix + Array.from(bytes, (b) => b.toString(36).padStart(2, "0")).join("").slice(0, 20)
+}
+
+/** Parses `If-None-Match` into wildcard (`*`) or candidate unquoted ETag values (ignoring `W/` weakness). */
+export function parseIfNoneMatch(header: string | null | undefined): { wildcard: boolean; digests: string[] } {
+  const trimmed = header?.trim()
+  if (!trimmed) return { wildcard: false, digests: [] }
+  if (trimmed === "*") return { wildcard: true, digests: [] }
+  const digests = new Set<string>()
+  for (const part of trimmed.split(",")) {
+    const tag = part.trim()
+    const unweak = tag.startsWith("W/") ? tag.slice(2) : tag
+    if (unweak.length >= 2 && unweak.startsWith("\"") && unweak.endsWith("\"")) {
+      digests.add(unweak.slice(1, -1))
+    }
+  }
+  return { wildcard: false, digests: [...digests] }
 }
 
 /** RFC 9110 weak ETag comparison for conditional GET/HEAD (`If-None-Match`). */
@@ -1240,7 +1256,8 @@ export async function machineFromToken(db: Db, authorization: string | null | un
   return machine
 }
 
-export async function teleproxyPrimary(db: Db, authorization: string | null, users: string) {
+export async function teleproxyPrimary(db: Db, authorization: string | null | SQL, users: string) {
+  const where = authorization && typeof authorization === "object" ? authorization : await machineWhere(authorization)
   const [row] = await db.select({
     machineId: everyplaceMachines.id,
     skillsOnly: everyplaceMachines.skillsOnly,
@@ -1251,7 +1268,7 @@ export async function teleproxyPrimary(db: Db, authorization: string | null, use
     primaryMachineId: everyplaceWorkspaces.primaryMachineId,
   }).from(everyplaceMachines)
     .innerJoin(everyplaceWorkspaces, eq(everyplaceWorkspaces.id, everyplaceMachines.workspaceId))
-    .where(await machineWhere(authorization))
+    .where(where)
   if (!row) throw new HTTPError({ status: 401, message: "This computer was removed. Pair it again." })
   if (!canUseTeleproxy(row.userId, users))
     throw new HTTPError({ status: 403, message: "Teleproxy is disabled for this profile." })
@@ -1334,21 +1351,101 @@ export async function deviceSync(db: Db, machine: DeviceMachine, report: DeviceR
   throw new HTTPError({ status: 503, message: "The profile changed during sync. Try again." })
 }
 
+function machineSyncSet(report: DeviceReport, revision: number, now: number) {
+  return {
+    lastSeen: now,
+    skillFiles: report.skillFiles ?? false,
+    skillTargets: report.skillTargets ?? false,
+    connectionTargets: report.connectionTargets ?? false,
+    revision: Math.min(report.applied, revision),
+    conflict: report.conflict,
+    diskFree: report.diskFree ?? null,
+    memoryFree: report.memoryFree ?? null,
+    load: report.load ?? null,
+    jobs: JSON.stringify(report.jobs ?? []),
+    // A poll without them means nothing changed since the last report.
+    ...(report.modelReport && { modelReport: report.modelReport }),
+    ...(report.agentFiles && { agentFiles: report.agentFiles }),
+    setup: report.setup ? { ...report.setup, memoryPressure: report.memoryPressure } : null,
+  }
+}
+
+function buildSyncResponse(
+  machine: DeviceMachine,
+  workspace: SyncState,
+  report: DeviceReport,
+  items: Awaited<ReturnType<typeof deviceItems>> | null,
+  recorded: { hooks: number; cua?: unknown },
+  completingDoctor: boolean,
+) {
+  const { revision, skillsOnly } = workspace
+  const check = machine.doctor
+  const response = {
+    revision, items, ...(recorded.hooks && { hooks: true }), ...(!workspace.shareSessions && { shareSessions: false }), ...(skillsOnly && { skillsOnly }),
+    ...(Boolean(recorded.cua) && { cua: true }),
+    ...(machine.discoveryId && { discoveryId: machine.discoveryId }),
+    ...(report.modelSettings && { modelRules: skillsOnly ? {} : deviceRules(workspace.modelRules ?? [], machine.id) }),
+    // Every full computer with a Claude pool follows the rule kept on the primary. Without a primary there is nothing to follow.
+    ...(report.claudeFallback && !skillsOnly && workspace.primaryId && { claudeFallback: workspace.primaryClaudeFallback ?? null }),
+    // Each computer follows its own pick, even without Teleproxy, so a fixed account never waits on the primary.
+    ...(report.accountSelection && !skillsOnly && { accountSelection: machine.accountSelection ?? {} }),
+  }
+  if (!check || check.result || completingDoctor) return response
+  return { ...response, doctorId: check.id }
+}
+
+const cuaMachine = alias(everyplaceMachines, "cua_machine")
+
 export async function deviceSyncFromToken(db: Db, authorization: string | null | undefined, report: DeviceReport) {
   const machine = await machineWhere(authorization)
-  const base = db.select({
-    ...deviceMachineColumns,
-    revision: everyplaceWorkspaces.revision,
-    importProfile: everyplaceWorkspaces.importProfile,
-    shareSessions: everyplaceWorkspaces.shareSessions,
-    ...(report.modelSettings && { modelRules: everyplaceWorkspaces.modelRules }),
-    ...(report.claudeFallback && { primaryId: primaryMachine.id, primaryClaudeFallback: primaryMachine.claudeFallback }),
-  }).from(everyplaceMachines)
-    .innerJoin(everyplaceWorkspaces, eq(everyplaceWorkspaces.id, everyplaceMachines.workspaceId))
-  const [initial] = await (report.claudeFallback
-    ? base.leftJoin(primaryMachine, and(eq(primaryMachine.id, everyplaceWorkspaces.primaryMachineId), eq(primaryMachine.skillsOnly, false)))
-    : base).where(machine)
-  if (!initial) throw new HTTPError({ status: 401, message: "This computer was removed. Pair it again." })
+  const selectInitial = () => {
+    const base = db.select({
+      ...deviceMachineColumns,
+      revision: everyplaceWorkspaces.revision,
+      importProfile: everyplaceWorkspaces.importProfile,
+      shareSessions: everyplaceWorkspaces.shareSessions,
+      ...(report.modelSettings && { modelRules: everyplaceWorkspaces.modelRules }),
+      ...(report.claudeFallback && {
+        primaryId: sql<string | null>`${primaryMachine.id}`.as("primary_id"),
+        primaryClaudeFallback: primaryMachine.claudeFallback,
+      }),
+    }).from(everyplaceMachines)
+      .innerJoin(everyplaceWorkspaces, eq(everyplaceWorkspaces.id, everyplaceMachines.workspaceId))
+    return (report.claudeFallback
+      ? base.leftJoin(primaryMachine, and(eq(primaryMachine.id, everyplaceWorkspaces.primaryMachineId), eq(primaryMachine.skillsOnly, false)))
+      : base).where(machine)
+  }
+
+  let initial: Awaited<ReturnType<typeof selectInitial>>[number] | undefined
+  if (report.since >= 0 && !report.doctor) {
+    const now = Date.now()
+    const sameRevision = exists(db.select({ id: everyplaceWorkspaces.id }).from(everyplaceWorkspaces)
+      .where(and(eq(everyplaceWorkspaces.id, everyplaceMachines.workspaceId), eq(everyplaceWorkspaces.revision, report.since))))
+    const cuaForRow = sql<number>`CASE WHEN ${everyplaceMachines.skillsOnly} THEN 0 ELSE (${exists(
+      db.select({ id: cuaMachine.id }).from(cuaMachine)
+        .where(and(eq(cuaMachine.workspaceId, everyplaceMachines.workspaceId), eq(cuaMachine.skillsOnly, false), isNotNull(cuaMachine.cua))),
+    )}) END`.as("cua")
+    const [[loaded], [recorded]] = await batchQueries(db, [
+      selectInitial,
+      () => db.update(everyplaceMachines)
+        .set(machineSyncSet(report, report.since, now))
+        .where(and(machine, sameRevision))
+        .returning({
+          id: everyplaceMachines.id,
+          hooks: waitingDeliveriesForRow(db, now),
+          ...(report.cua && { cua: cuaForRow }),
+        }),
+    ] as const)
+    if (!loaded) throw new HTTPError({ status: 401, message: "This computer was removed. Pair it again." })
+    if (recorded && loaded.revision === report.since) {
+      return buildSyncResponse(loaded, loaded, report, null, recorded, false)
+    }
+    initial = loaded
+  } else {
+    ;[initial] = await selectInitial()
+    if (!initial) throw new HTTPError({ status: 401, message: "This computer was removed. Pair it again." })
+  }
+
   for (let attempt = 0; attempt < 3; attempt++) {
     const response = await readDeviceSync(db, initial, report, attempt === 0 ? initial : undefined)
     if (response) return response
@@ -1398,20 +1495,7 @@ async function readDeviceSync(db: Db, machine: DeviceMachine, report: DeviceRepo
   const [recorded] = await db
     .update(everyplaceMachines)
     .set({
-      lastSeen: now,
-      skillFiles: report.skillFiles ?? false,
-      skillTargets: report.skillTargets ?? false,
-      connectionTargets: report.connectionTargets ?? false,
-      revision: Math.min(report.applied, revision),
-      conflict: report.conflict,
-      diskFree: report.diskFree ?? null,
-      memoryFree: report.memoryFree ?? null,
-      load: report.load ?? null,
-      jobs: JSON.stringify(report.jobs ?? []),
-      // A poll without them means nothing changed since the last report.
-      ...(report.modelReport && { modelReport: report.modelReport }),
-      ...(report.agentFiles && { agentFiles: report.agentFiles }),
-      setup: report.setup ? { ...report.setup, memoryPressure: report.memoryPressure } : null,
+      ...machineSyncSet(report, revision, now),
       // Match both the authenticated machine and its pending request, even if another run started during this poll.
       ...(completingDoctor && {
         doctor: sql`CASE WHEN ${everyplaceMachines.doctor} = ${completingDoctor.expected} THEN ${completingDoctor.next} ELSE ${everyplaceMachines.doctor} END`,
@@ -1423,18 +1507,7 @@ async function readDeviceSync(db: Db, machine: DeviceMachine, report: DeviceRepo
       ...(report.cua && !skillsOnly && { cua: exists(db.select({ id: everyplaceMachines.id }).from(everyplaceMachines).where(cuaTargets(machine.workspaceId))) }),
     })
   if (!recorded) return
-  const response = {
-    revision, items, ...(recorded.hooks && { hooks: true }), ...(!workspace.shareSessions && { shareSessions: false }), ...(skillsOnly && { skillsOnly }),
-    ...(Boolean(recorded.cua) && { cua: true }),
-    ...(machine.discoveryId && { discoveryId: machine.discoveryId }),
-    ...(report.modelSettings && { modelRules: skillsOnly ? {} : deviceRules(workspace.modelRules ?? [], machine.id) }),
-    // Every full computer with a Claude pool follows the rule kept on the primary. Without a primary there is nothing to follow.
-    ...(report.claudeFallback && !skillsOnly && workspace.primaryId && { claudeFallback: workspace.primaryClaudeFallback ?? null }),
-    // Each computer follows its own pick, even without Teleproxy, so a fixed account never waits on the primary.
-    ...(report.accountSelection && !skillsOnly && { accountSelection: machine.accountSelection ?? {} }),
-  }
-  if (!check || check.result || completingDoctor) return response
-  return { ...response, doctorId: check.id }
+  return buildSyncResponse(machine, workspace, report, items, recorded, Boolean(completingDoctor))
 }
 
 async function deviceItems(db: Db, machineId: string, workspaceId: string, profile: string, skillsOnly: boolean, { skillTargets, connectionTargets, skillFiles }: DeviceReport, held?: number) {

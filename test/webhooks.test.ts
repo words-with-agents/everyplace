@@ -303,3 +303,55 @@ test("a webhook belongs to its owner's workspace and goes away with its deliveri
   assert.deepEqual(await deleteWebhook(db, "owner", ws.id, hook.id), { id: hook.id, removed: true })
   assert.deepEqual(await db.select().from(webhookDeliveries), [])
 })
+
+test("receiveWebhook validates before writes, skips COUNT on accepted, and bounds prune deletes to 100", async () => {
+  const logged: { sql: string; params: unknown[] }[] = []
+  const db = testDb({ logQuery(sql, params) { logged.push({ sql, params }) } })
+  const [ws] = await privateWorkspaces(db, "owner")
+  const made = await createWebhook(db, "owner", v.parse(WebhookBody, {
+    ...base, id: ws!.id,
+    signature: { header: "x-sig", encoding: "hex", prefix: "sha256=", secret: "s".repeat(20) },
+    filters: [{ path: "body.ok", equals: true }],
+  }))
+  const [, , , id, token] = new URL(made.url).pathname.split("/")
+  const params = { id: id!, token: token! }
+  const sign = (body: string) => "sha256=" + createHmac("sha256", "s".repeat(20)).update(body).digest("hex")
+
+  // Invalid token & >64KiB body do zero writes
+  logged.length = 0
+  await assert.rejects(receiveWebhook(db, { id: id!, token: "whk_" + "a".repeat(43) }, post({ ok: true })), { status: 404 })
+  assert.equal(logged.filter(q => /^(insert|update|delete)/i.test(q.sql)).length, 0)
+  logged.length = 0
+  await assert.rejects(receiveWebhook(db, params, post("x".repeat(65 * 1024))), { status: 413 })
+  assert.equal(logged.filter(q => /^(insert|update|delete)/i.test(q.sql)).length, 0)
+
+  // Accepted webhook skips COUNT(*) and uses LIMIT 100 on prune delete
+  const goodBody = JSON.stringify({ ok: true })
+  logged.length = 0
+  assert.equal((await receiveWebhook(db, params, post(goodBody, { "x-sig": sign(goodBody) }))).outcome, "accepted")
+  assert.equal(logged.some(q => /count\(\*\)/i.test(q.sql)), false)
+  const del = logged.find(q => /^delete /i.test(q.sql))!
+  assert.match(del.sql, /rowid IN \(SELECT rowid FROM .* LIMIT 100\)/i)
+
+  // Refusals also clear overdue payloads while the computer is offline.
+  const later = Date.now() + 3_600_001
+  assert.equal((await receiveWebhook(db, params, post(goodBody, { "x-sig": "sha256=deadbeef" }), later)).outcome, "rejected_signature")
+  const [expired] = await db.select().from(webhookDeliveries).where(eq(webhookDeliveries.outcome, "expired"))
+  assert.equal(expired?.payload, null)
+})
+
+test("an accepted replay key past retention cannot block delivery behind a cleanup backlog", async () => {
+  const { db, create } = await setup()
+  const hook = await create({ replayKey: "{{body.id}}" })
+  const now = Date.now()
+  const old = now - 15 * 86_400_000
+  for (let i = 0; i < 101; i++) {
+    await db.insert(webhookDeliveries).values({
+      id: String(i), webhookId: hook.params.id!, at: old + i, outcome: "accepted", replayKey: String(i), finishedAt: old + i,
+    })
+  }
+  const send = () => receiveWebhook(db, hook.params, post({ id: "100" }), now)
+  assert.equal((await send()).outcome, "accepted")
+  assert.equal((await db.select().from(webhookDeliveries)).length, 2)
+  assert.equal((await send()).outcome, "duplicate")
+})

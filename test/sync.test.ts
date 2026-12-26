@@ -3,7 +3,8 @@ import { test } from "node:test"
 import { parse, safeParse } from "valibot"
 import { MachineBody } from "../server/utils/everyplace-schemas.ts"
 import { eq, sql } from "drizzle-orm"
-import { createWorkspace, deleteItem, deviceShareSessions, deviceSync, getWorkspace, setSkillTarget, setTargetDefault, initializeWorkspaces, machineFromToken, requestSync, saveItem, setShareSessions, updateMachine } from "../server/utils/everyplace.ts"
+import { createWorkspace, deleteItem, deviceShareSessions, deviceSync, deviceSyncFromToken, getWorkspace, setPrimary, setSkillTarget, setTargetDefault, initializeWorkspaces, machineFromToken, removeMachine, requestDoctor, requestSync, saveItem, setShareSessions, updateMachine } from "../server/utils/everyplace.ts"
+import { createWebhook, receiveWebhook, WebhookBody } from "../server/utils/webhooks.ts"
 import { privateWorkspaces, testDb, pairComputer } from "./helpers.ts"
 import { history } from "../server/databases/default/history.ts"
 import { readInventory, saveInventory } from "../server/utils/connection-inventory.ts"
@@ -425,4 +426,69 @@ test("a computer that keeps its list gets bodies only for items written since an
   for (const full of [{ ...poll, holdsItems: undefined }, { ...poll, skillFiles: false }, { ...poll, since: held + 100 }, { ...poll, since: -1 }]) {
     assert.equal((await deviceSync(db, machine, full)).items!.some(item => "held" in item), false)
   }
+})
+
+test("deviceSyncFromToken 1-trip steady-state matches full sync across flags, stale revision, doctor, skillsOnly and 401", async () => {
+  const db = testDb()
+  const [ws] = await privateWorkspaces(db, "owner")
+  const id = ws!.id
+  const primary = await pairComputer(db, "owner", id, "Primary")
+  const full = await pairComputer(db, "owner", id, "Laptop")
+  const skills = await pairComputer(db, "owner", id, "SkillsOnly", true)
+  await setPrimary(db, "owner", id, primary.machineId, null)
+  await updateMachine(db, "owner", id, primary.machineId, { cua: { preference: "preferred", instructions: "ok" } })
+  const hook = await createWebhook(db, "owner", parse(WebhookBody, {
+    id, name: "H", prompt: "go", provider: "claude", model: "claude-sonnet", project: "repo",
+  }))
+  const [, , , whId, whTok] = new URL(hook.url).pathname.split("/")
+  await receiveWebhook(db, { id: whId!, token: whTok! }, new Request("https://example.org/h", { method: "POST", body: "{}" }))
+
+  await saveItem(db, "owner", id, { kind: "skill", name: "notes", body: "Notes" })
+  const fullAuth = `Bearer ${full.token}`
+  const skillsAuth = `Bearer ${skills.token}`
+
+  // Initial cold sync (`since: -1`) gets items
+  const init = await deviceSyncFromToken(db, fullAuth, { since: -1, applied: -1 })
+  assert.equal(init.revision, 1)
+  assert.equal(init.items?.length, 1)
+
+  // Steady-state (`since === revision`) returns hooks, cua, claudeFallback, modelRules, accountSelection, and records report fields
+  const steadyReport = {
+    since: init.revision, applied: init.revision,
+    cua: true, claudeFallback: true, modelSettings: true, accountSelection: true,
+    diskFree: 1234, memoryFree: 5678, load: { cpu: 12, cpuPeak: 34, memoryFreeLow: 4000 },
+    jobs: ["j1"],
+  }
+  const steady = await deviceSyncFromToken(db, fullAuth, steadyReport)
+  assert.deepEqual(steady, {
+    revision: 1, items: null, hooks: true, cua: true, modelRules: {}, claudeFallback: null, accountSelection: {},
+  })
+  const stored = (await getWorkspace(db, "owner", id)).machines.find(m => m.id === full.machineId)!
+  assert.equal(stored.diskFree, 1234)
+  assert.equal(stored.memoryFree, 5678)
+  assert.deepEqual(stored.load, { cpu: 12, cpuPeak: 34, memoryFreeLow: 4000 })
+  assert.deepEqual(stored.jobs, ["j1"])
+
+  // skillsOnly steady-state never receives hooks, cua, claudeFallback, accountSelection
+  const skillsSteady = await deviceSyncFromToken(db, skillsAuth, {
+    since: init.revision, applied: init.revision, cua: true, claudeFallback: true, modelSettings: true, accountSelection: true,
+  })
+  assert.deepEqual(skillsSteady, { revision: 1, items: null, skillsOnly: true, modelRules: {} })
+
+  // Pending doctor surfaces doctorId on steady-state and completes cleanly when reported
+  const doc = await requestDoctor(db, "owner", id, full.machineId)
+  assert.equal((await deviceSyncFromToken(db, fullAuth, { since: 1, applied: 1 })).doctorId, doc.id)
+  const completed = await deviceSyncFromToken(db, fullAuth, { since: 1, applied: 1, doctor: { id: doc.id, changed: 3 } })
+  assert.equal("doctorId" in completed, false)
+  assert.equal((await machineFromToken(db, fullAuth)).doctor?.result?.changed, 3)
+
+  // Stale `since < revision` falls through cleanly and returns updated items
+  await saveItem(db, "owner", id, { kind: "instruction", name: "a.md", body: "Hello" })
+  const stale = await deviceSyncFromToken(db, fullAuth, { since: 1, applied: 1 })
+  assert.equal(stale.revision, 2)
+  assert.equal(stale.items?.length, 2)
+
+  // Revoked token gets 401
+  await removeMachine(db, "owner", id, full.machineId)
+  await assert.rejects(deviceSyncFromToken(db, fullAuth, { since: 2, applied: 2 }), { status: 401 })
 })
