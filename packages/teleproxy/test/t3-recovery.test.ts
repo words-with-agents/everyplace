@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { extname, join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
@@ -177,4 +177,37 @@ JS
   const claims = new DatabaseSync(join(home, "everyplace-recovery.sqlite"), { readOnly: true })
   t.after(() => claims.close())
   assert.deepEqual(claims.prepare("SELECT thread FROM attempts").all(), [])
+})
+
+test("idle tick with zero failures skips opening or touching everyplace-recovery.sqlite", async t => {
+  const { add, run, db, home, lines } = fixture(t)
+  const claimsFile = join(home, "everyplace-recovery.sqlite")
+
+  // 1. Empty statev2.sqlite -> returns { attempts: 0, sent: 0 } and never creates the claims DB.
+  const empty = await run()
+  assert.deepEqual(JSON.parse(empty.stdout), { attempts: 0, sent: 0 })
+  assert.equal(existsSync(claimsFile), false)
+
+  // 2. Non-matching rows (archived, old, auth error) -> still does not create the claims DB.
+  add("old-only")
+  db.exec("UPDATE orchestration_v2_projection_runs SET completed_at = '2020' WHERE thread_id = 'old-only'")
+  const nonMatching = await run()
+  assert.deepEqual(JSON.parse(nonMatching.stdout), { attempts: 0, sent: 0 })
+  assert.equal(existsSync(claimsFile), false)
+
+  // 3. A real matching failure opens, claims, sends, and closes cleanly.
+  add("wake-me")
+  const recovered = await run()
+  assert.deepEqual(JSON.parse(recovered.stdout), { attempts: 1, sent: 1 })
+  assert.equal(existsSync(claimsFile), true)
+  assert.deepEqual(lines(), ["wake-me"])
+
+  // 4. Subsequent idle tick leaves existing everyplace-recovery.sqlite completely untouched.
+  db.exec("DELETE FROM orchestration_v2_projection_runs")
+  const before = statSync(claimsFile, { bigint: true })
+  const idleAfter = await run()
+  assert.deepEqual(JSON.parse(idleAfter.stdout), { attempts: 0, sent: 0 })
+  const after = statSync(claimsFile, { bigint: true })
+  assert.equal(after.mtimeNs, before.mtimeNs)
+  assert.equal(after.size, before.size)
 })

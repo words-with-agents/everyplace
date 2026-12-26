@@ -22,11 +22,12 @@ export function openHistory(data, { create = true } = {}) {
   if (!create) {
     if (!existsSync(path)) return null
     const db = new DatabaseSync(path, { readOnly: true })
-    db.exec("PRAGMA busy_timeout = 5000;")
+    db.exec("PRAGMA busy_timeout = 5000; PRAGMA temp_store = MEMORY;")
     return db
   }
   const db = openLocalStore(path)
   db.exec(`
+    PRAGMA temp_store = MEMORY;
     -- One maintenance marker per task. Hourly snapshots last 90 days, daily summaries two years.
     -- Keep transition events indefinitely and one baseline per account while readings remain.
     CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -141,32 +142,7 @@ export function recordReport(db, accounts, { now = Date.now(), resetAccount } = 
 
 const meta = (db, key) => db.prepare("SELECT value FROM meta WHERE key = ?").get(key)?.value
 const setMeta = (db, key, value) => db.prepare("INSERT OR REPLACE INTO meta VALUES (?, ?)").run(key, String(value))
-const least = (a, b) => a === null ? b : b === null ? a : Math.min(a, b)
-
-/** One row per account and day from hourly rows in time order: the lowest value of the day and the last reading. */
-function* rollup(rows, { after = -Infinity, afterAccount = "", limit = Infinity } = {}) {
-  const accounts = new Map()
-  let day
-  for (const row of rows) {
-    const at = Math.floor(row.hour / DAY) * DAY
-    if (at < after || (at === after && row.account_id <= afterAccount)) continue
-    if (at !== day) {
-      // Finish the whole day: a later hour can change a minimum or add an earlier account.
-      yield* accounts.values()
-      limit -= accounts.size
-      if (limit <= 0) return
-      accounts.clear()
-      day = at
-    }
-    const was = accounts.get(row.account_id)
-    accounts.set(row.account_id, {
-      account_id: row.account_id, day, provider: row.provider, name: row.name,
-      session_min: least(was?.session_min ?? null, row.session_left), week_min: least(was?.week_min ?? null, row.week_left), limit_min: least(was?.limit_min ?? null, row.limit_left),
-      session_left: row.session_left, week_left: row.week_left, limit_left: row.limit_left, plan: row.plan, credits: row.credits, credit_kind: row.credit_kind,
-    })
-  }
-  yield* accounts.values()
-}
+const WIDE_ROLLUP_DAYS = 20
 
 /**
  * Once a day: hourly rows older than 90 days become one row per account and day, daily rows older than two
@@ -179,9 +155,25 @@ export function compact(db, now = Date.now()) {
   const cutoff = Math.floor((now - HOURLY_DAYS * DAY) / DAY) * DAY
   db.exec("BEGIN IMMEDIATE")
   try {
-    const put = db.prepare("INSERT OR REPLACE INTO daily VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
-    for (const r of rollup(db.prepare("SELECT * FROM snapshots WHERE hour < ? ORDER BY hour").iterate(cutoff)))
-      put.run(r.account_id, r.day, r.provider, r.name, r.session_min, r.week_min, r.limit_min, r.session_left, r.week_left, r.limit_left, r.plan, r.credits, r.credit_kind)
+    db.prepare(`
+      INSERT OR REPLACE INTO daily (
+        account_id, day, provider, name,
+        session_min, week_min, limit_min,
+        session_left, week_left, limit_left, plan, credits, credit_kind
+      )
+      SELECT g.account_id, g.day, s.provider, s.name,
+        g.session_min, g.week_min, g.limit_min,
+        s.session_left, s.week_left, s.limit_left, s.plan, s.credits, s.credit_kind
+      FROM (
+        SELECT account_id, (hour / 86400000) * 86400000 AS day,
+          min(session_left) AS session_min, min(week_left) AS week_min, min(limit_left) AS limit_min,
+          max(hour) AS last_hour
+        FROM snapshots
+        WHERE +hour < ?
+        GROUP BY account_id, (hour / 86400000)
+      ) g
+      JOIN snapshots s ON s.account_id = g.account_id AND s.hour = g.last_hour
+    `).run(cutoff)
     db.prepare("DELETE FROM snapshots WHERE hour < ?").run(cutoff)
     db.prepare("DELETE FROM daily WHERE day < ?").run(now - DAILY_DAYS * DAY)
     db.exec("DELETE FROM last_state WHERE account_id NOT IN (SELECT account_id FROM snapshots UNION SELECT account_id FROM daily)")
@@ -199,6 +191,35 @@ export function compact(db, now = Date.now()) {
 }
 
 export const clampLimit = (value, max) => Math.min(Math.max(1, Math.floor(value)), max)
+
+function readSnapshotDays(db, { account, start, to, after, afterAccount, limit }) {
+  // Single-account seeks PK (account_id, hour); wide multi-account scans WITHOUT ROWID PK
+  // sequentially (+hour bypasses snapshots_hour); narrow windows use snapshots_hour.
+  const where = account
+    ? "account_id = ? AND hour >= ? AND hour <= ?"
+    : to - start >= WIDE_ROLLUP_DAYS * DAY
+      ? "+hour >= ? AND +hour <= ?"
+      : "hour >= ? AND hour <= ?"
+  const whereArgs = account ? [account, start, to] : [start, to]
+  return db.prepare(`
+    SELECT g.account_id, g.day,
+      g.session_min, g.week_min, g.limit_min,
+      s.session_left, s.week_left, s.limit_left, s.plan, s.credits, s.credit_kind
+    FROM (
+      SELECT account_id, (hour / 86400000) * 86400000 AS day,
+        min(session_left) AS session_min, min(week_left) AS week_min, min(limit_left) AS limit_min,
+        max(hour) AS last_hour
+      FROM snapshots
+      WHERE ${where}
+      GROUP BY account_id, (hour / 86400000)
+      HAVING ((hour / 86400000) * 86400000, account_id) > (?, ?)
+      ORDER BY day, account_id
+      LIMIT ?
+    ) g
+    JOIN snapshots s ON s.account_id = g.account_id AND s.hour = g.last_hour
+    ORDER BY g.day, g.account_id
+  `).all(...whereArgs, after, afterAccount, limit)
+}
 
 /** Rows between `from` and `to` (ms). `hour` reads the hourly table; `day` also folds in the hours not yet compacted. */
 export function readHistory(db, { account, from = 0, to = Date.now(), resolution = "hour", after = -1, afterAccount = "", limit = ROW_LIMIT } = {}) {
@@ -220,9 +241,11 @@ export function readHistory(db, { account, from = 0, to = Date.now(), resolution
   const skipRecent = old.length === max && (firstSnap === undefined || old[max - 1].day < Math.floor(firstSnap / DAY) * DAY)
   const recent = skipRecent
     ? []
-    : rollup(db.prepare(`SELECT * FROM snapshots WHERE hour >= ? AND hour <= ?${filter} ORDER BY hour`).iterate(...args), { after, afterAccount, limit: max })
-  return [...old, ...recent]
-    .sort((a, b) => a.day - b.day || a.account_id.localeCompare(b.account_id)).slice(0, max).map(r => ({
+    : readSnapshotDays(db, { account, start, to, after, afterAccount, limit: max })
+  const rows = old.length && recent.length
+    ? [...old, ...recent].sort((a, b) => a.day - b.day || a.account_id.localeCompare(b.account_id)).slice(0, max)
+    : old.length ? old : recent
+  return rows.map(r => ({
     account: r.account_id, at: r.day, session: r.session_left, week: r.week_left, limit: r.limit_left,
     sessionMin: r.session_min, weekMin: r.week_min, limitMin: r.limit_min, plan: r.plan, credits: r.credits, creditKind: r.credit_kind,
   }))
