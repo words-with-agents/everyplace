@@ -1,4 +1,4 @@
-import { and, desc, eq, gte, inArray, like, lt, lte, notInArray, sql, type SQL } from "drizzle-orm"
+import { and, desc, eq, gte, inArray, lt, lte, notInArray, sql, type SQL } from "drizzle-orm"
 import { unionAll } from "drizzle-orm/sqlite-core"
 import { HTTPError } from "h3"
 import * as v from "valibot"
@@ -202,6 +202,8 @@ const historyColumns = {
   actor: history.actor, machineId: history.machineId, data: history.data,
 }
 
+const historyActorKind = sql<string>`(CASE WHEN instr(${history.actor}, ':') > 0 THEN substr(${history.actor}, 1, instr(${history.actor}, ':') - 1) ELSE ${history.actor} END)`
+
 function historyPageQueries(db: Db, workspaceId: string, filters: HistoryFilters, hide: HistoryArea[]) {
   const typesIn = (test: (area: HistoryArea) => boolean) => Object.entries(historyTypes).filter(([, d]) => test(d.area)).map(([t]) => t)
   const where: (SQL | undefined)[] = [eq(history.workspaceId, workspaceId)]
@@ -214,20 +216,22 @@ function historyPageQueries(db: Db, workspaceId: string, filters: HistoryFilters
   }
   if (filters.subject) where.push(eq(history.subject, filters.subject))
   if (filters.machineId) where.push(eq(history.machineId, filters.machineId))
-  if (filters.actor) where.push(filters.actor === "owner" || filters.actor === "system" ? eq(history.actor, filters.actor) : like(history.actor, `${filters.actor}:%`))
+  if (filters.actor) where.push(eq(historyActorKind, filters.actor))
   // Every id starts with its event's `at`, so a time range is also a range of ids that the index can seek.
   // The exact `at` filter stays, and a time too large for the 10 characters adds no id bound.
+  // `likely()` keeps SQLite on the selective filter indexes (type, subject, machine, actor kind) even with
+  // both range bounds when table statistics are absent, while still seeking `id` on `history_workspace_idx`.
   if (filters.from !== undefined) {
     where.push(gte(history.at, filters.from))
-    if (filters.from < 32 ** TIME_CHARS) where.push(gte(history.id, idTime(filters.from)))
+    if (filters.from < 32 ** TIME_CHARS) where.push(sql`likely(${gte(history.id, idTime(filters.from))})`)
   }
   if (filters.to !== undefined) {
     where.push(lte(history.at, filters.to))
-    if (filters.to < 32 ** TIME_CHARS - 1) where.push(lt(history.id, idTime(filters.to + 1)))
+    if (filters.to < 32 ** TIME_CHARS - 1) where.push(sql`likely(${lt(history.id, idTime(filters.to + 1))})`)
   }
   const q = filters.q?.trim().toLowerCase()
   if (q) where.push(sql`instr(lower(${history.label}), ${q}) > 0`)
-  if (filters.before) where.push(lt(history.id, filters.before))
+  if (filters.before) where.push(sql`likely(${lt(history.id, filters.before)})`)
   const pageLimit = filters.limit + 1
   const pageQuery = () => {
     if (areaTypes && !areaTypes.length) return db.select(historyColumns).from(history).where(sql`0`).limit(0)
