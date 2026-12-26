@@ -125,13 +125,16 @@ export function finalArguments(source: string): { arguments: PiJsonObject, argum
  */
 export class PartialArguments {
   #source = ""
+  #chunks: string[] = []
+  #pending: string[] = []
+  #length = 0
   #stack: string[] = []
   // Last position where the text can be cut and still parse once brackets close.
   #cut = 0
   #inString = false
   #escaped = false
+  #expectingKey = false
   #lastNonWs = 0
-  #scanned = 0
   #dirty = false
   #cached: PiJsonObject = {}
   #lastCut = -1
@@ -139,52 +142,73 @@ export class PartialArguments {
   #lastCutValue: PiJsonObject = {}
 
   get source(): string {
-    return this.#source
+    if (this.#chunks.length) {
+      this.#source += this.#chunks.join("")
+      this.#chunks.length = 0
+    }
+    return this.#pending.length ? this.#source + this.#pending.join("") : this.#source
   }
 
   push(delta: string): void {
     if (!delta) return
-    this.#source += delta
+    this.#pending.push(delta)
     this.#dirty = true
   }
 
   parse(): PiJsonObject {
     if (!this.#dirty) return this.#cached
     this.#dirty = false
-    const source = this.#source
-    for (let index = this.#scanned; index < source.length; index++) {
-      const code = source.charCodeAt(index)
-      if (this.#inString) {
-        if (this.#escaped) this.#escaped = false
-        else if (code === 92 /* \ */) this.#escaped = true
-        else if (code === 34 /* " */) this.#inString = false
-        continue
+    for (let p = 0; p < this.#pending.length; p++) {
+      const chunk = this.#pending[p]!
+      const base = this.#length
+      for (let i = 0; i < chunk.length; i++) {
+        const code = chunk.charCodeAt(i)
+        if (this.#inString) {
+          if (this.#escaped) this.#escaped = false
+          else if (code === 92 /* \ */) this.#escaped = true
+          else if (code === 34 /* " */) this.#inString = false
+          continue
+        }
+        if (code === 34 /* " */) {
+          this.#inString = true
+          this.#lastNonWs = 34
+        } else if (code === 123 /* { */) {
+          this.#stack.push("}")
+          this.#cut = base + i + 1
+          this.#lastNonWs = 123
+          this.#expectingKey = true
+        } else if (code === 91 /* [ */) {
+          this.#stack.push("]")
+          this.#cut = base + i + 1
+          this.#lastNonWs = 91
+          this.#expectingKey = false
+        } else if (code === 125 /* } */ || code === 93 /* ] */) {
+          this.#stack.pop()
+          this.#cut = base + i + 1
+          this.#lastNonWs = code
+          this.#expectingKey = false
+        } else if (code === 44 /* , */) {
+          this.#cut = base + i
+          this.#lastNonWs = 44
+          this.#expectingKey = this.#stack[this.#stack.length - 1] === "}"
+        } else if (code === 58 /* : */) {
+          this.#lastNonWs = 58
+          this.#expectingKey = false
+        } else if (code > 32) {
+          this.#lastNonWs = code
+        }
       }
-      if (code === 34 /* " */) {
-        this.#inString = true
-        this.#lastNonWs = 34
-      } else if (code === 123 /* { */ || code === 91 /* [ */) {
-        this.#stack.push(code === 123 ? "}" : "]")
-        this.#cut = index + 1
-        this.#lastNonWs = code
-      } else if (code === 125 /* } */ || code === 93 /* ] */) {
-        this.#stack.pop()
-        this.#cut = index + 1
-        this.#lastNonWs = code
-      } else if (code === 44 /* , */) {
-        this.#cut = index
-        this.#lastNonWs = 44
-      } else if (code > 32) {
-        this.#lastNonWs = code
-      }
+      this.#length = base + chunk.length
+      this.#chunks.push(chunk)
     }
-    this.#scanned = source.length
+    this.#pending.length = 0
 
     let suffix = ""
     for (let i = this.#stack.length - 1; i >= 0; i--) suffix += this.#stack[i]!
 
-    // A trailing `,` or `:` outside a string cannot parse before closing brackets.
-    if (this.#inString || (this.#lastNonWs !== 44 && this.#lastNonWs !== 58)) {
+    // An incomplete object key or a trailing `,` or `:` outside a string cannot parse before closing brackets.
+    if (!this.#expectingKey && (this.#inString || (this.#lastNonWs !== 44 && this.#lastNonWs !== 58))) {
+      const source = this.source
       // A trailing backslash would escape the closing quote, so it goes.
       const whole = this.#inString ? (this.#escaped ? source.slice(0, -1) : source) + "\"" : source
       try {
@@ -204,7 +228,7 @@ export class PartialArguments {
     }
     let fallback: PiJsonObject = {}
     try {
-      const value: unknown = JSON.parse(source.slice(0, this.#cut) + suffix)
+      const value: unknown = JSON.parse(this.source.slice(0, this.#cut) + suffix)
       if (isRecord(value)) fallback = value as PiJsonObject
     } catch {
       // Unparseable prefix falls back to `{}`.

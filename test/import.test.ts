@@ -2,9 +2,9 @@ import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
 import { test } from "node:test"
 import { gzipSync } from "node:zlib"
-import { createTar } from "nanotar"
+import { createTar, parseTar } from "nanotar"
 import { importIndex, indexCandidates } from "../app/utils/skill-import.ts"
-import { formatSource, ImportError, LIMITS, parseSource, readLimited, skillsInArchive } from "../shared/skill-import.ts"
+import { formatSource, ImportError, LIMITS, parseSource, readLimited, skillsInArchive, untar } from "../shared/skill-import.ts"
 import { importGithub, importNpm } from "../server/utils/skill-sources.ts"
 
 const skill = (name: string, text = "Body") => `---\nname: ${name}\ndescription: Use for ${name}\n---\n\n${text}\n`
@@ -176,4 +176,139 @@ test("one malformed skill URL does not prevent loading a valid index entry", asy
     "https://skills.example/notes.md": () => new Response(skill("notes")),
   }))
   assert.deepEqual(skills.map(item => item.name), ["notes"])
+})
+
+function buildRawTarEntry(opts: {
+  name: string
+  prefix?: string
+  typeflag?: string
+  data?: Uint8Array
+  base256Size?: boolean
+  sizeOverride?: number
+}): Uint8Array {
+  const te = new TextEncoder()
+  const payload = opts.data ?? new Uint8Array(0)
+  const size = opts.sizeOverride ?? payload.byteLength
+  const pad = (512 - (payload.byteLength % 512)) % 512
+  const block = new Uint8Array(512 + payload.byteLength + pad)
+  te.encodeInto(opts.name, block.subarray(0, 100))
+  te.encodeInto("0000644\0", block.subarray(100, 108))
+  te.encodeInto("0001750\0", block.subarray(108, 116))
+  te.encodeInto("0001750\0", block.subarray(116, 124))
+  if (opts.base256Size) {
+    block[124] = 0x80
+    let rem = size
+    for (let i = 135; i >= 125; i--) {
+      block[i] = rem & 0xff
+      rem = Math.floor(rem / 256)
+    }
+  } else {
+    te.encodeInto(`${size.toString(8).padStart(11, "0")}\0`, block.subarray(124, 136))
+  }
+  te.encodeInto("14500000000\0", block.subarray(136, 148))
+  block.fill(0x20, 148, 156)
+  block[156] = (opts.typeflag ?? "0").charCodeAt(0)
+  te.encodeInto("ustar\0", block.subarray(257, 263))
+  te.encodeInto("00", block.subarray(263, 265))
+  if (opts.prefix) te.encodeInto(opts.prefix, block.subarray(345, 500))
+  let sum = 0
+  for (let i = 0; i < 512; i++) sum += block[i]!
+  te.encodeInto(`${sum.toString(8).padStart(6, "0")}\0 `, block.subarray(148, 156))
+  block.set(payload, 512)
+  return block
+}
+
+function concatBytes(parts: Uint8Array[]): Uint8Array {
+  let total = 0
+  for (const part of parts) total += part.byteLength
+  const out = new Uint8Array(total)
+  let at = 0
+  for (const part of parts) {
+    out.set(part, at)
+    at += part.byteLength
+  }
+  return out
+}
+
+function paxRecord(key: string, value: string): Uint8Array {
+  const te = new TextEncoder()
+  const body = ` ${key}=${value}\n`
+  const bodyLen = te.encode(body).byteLength
+  let len = String(bodyLen).length + bodyLen
+  while (String(len).length + bodyLen !== len) len = String(len).length + bodyLen
+  return te.encode(`${len}${body}`)
+}
+
+test("untar handles ustar prefix, GNU L long names, PAX x/g records, and GNU base-256 sizes", async () => {
+  const te = new TextEncoder()
+  const ustarBody = te.encode(skill("ustar-skill"))
+  const gnuLongPath = `repo-sha/skills/${"long-folder/".repeat(4)}gnu-skill/SKILL.md`
+  const gnuBody = te.encode(skill("gnu-skill"))
+  const paxPath = "repo-sha/skills/café = notes/SKILL.md"
+  const paxBody = te.encode(skill("pax-skill"))
+  const b256Body = te.encode(skill("b256-skill"))
+  const normalBody = te.encode(skill("after-pax"))
+
+  const archive = concatBytes([
+    buildRawTarEntry({ name: "my-skill/SKILL.md", prefix: "repo-sha/skills/nested", data: ustarBody }),
+    buildRawTarEntry({ name: "././@LongLink", typeflag: "L", data: te.encode(`${gnuLongPath}\0`) }),
+    buildRawTarEntry({ name: "truncated-name", data: gnuBody }),
+    buildRawTarEntry({ name: "pax_global", typeflag: "g", data: paxRecord("comment", "global") }),
+    buildRawTarEntry({ name: "pax_header", typeflag: "x", data: concatBytes([paxRecord("path", paxPath), paxRecord("size", String(paxBody.byteLength))]) }),
+    buildRawTarEntry({ name: "ignored-short", data: paxBody, sizeOverride: 0 }),
+    buildRawTarEntry({ name: "repo-sha/skills/after/SKILL.md", data: normalBody }),
+    buildRawTarEntry({ name: "repo-sha/skills/b256/SKILL.md", data: b256Body, base256Size: true }),
+    new Uint8Array(1024),
+  ])
+
+  for (const input of [archive, gzipSync(archive)]) {
+    const found = await skillsInArchive(input, { base: "", stripTop: true, source: dir => dir })
+    assert.deepEqual(
+      found.map(item => [item.name, item.source]),
+      [
+        ["after-pax", "skills/after"],
+        ["b256-skill", "skills/b256"],
+        ["pax-skill", "skills/café = notes"],
+        ["ustar-skill", "skills/nested/my-skill"],
+        ["gnu-skill", "skills/long-folder/long-folder/long-folder/long-folder/gnu-skill"],
+      ],
+    )
+  }
+})
+
+test("untar skips non-matching entries with nanotar parity and rejects corrupt or oversized archives", async () => {
+  const entries: { name: string; data?: string }[] = []
+  for (let i = 0; i < 400; i++) {
+    entries.push({ name: `repo-abc/src/dir-${i % 10}/file-${i}.ts`, data: `export const x${i} = "${"a".repeat(200)}"\n` })
+  }
+  entries.push(
+    { name: "repo-abc/skills/alpha/SKILL.md", data: skill("alpha") },
+    { name: "./repo-abc/skills/beta/SKILL.md", data: skill("beta") },
+    { name: "repo-abc/skills/empty/SKILL.md", data: "" },
+    { name: "repo-abc/skills/dir-only/" },
+    { name: "repo-abc/skills/too-big/SKILL.md", data: skill("big", "z".repeat(LIMITS.skillFile + 128)) },
+  )
+  const archive = createTar(entries)
+  const keep = (name: string) => name.endsWith("/SKILL.md")
+
+  const expected = parseTar(archive, { filter: f => f.type === "file" && keep(f.name) })
+  const actual = await untar(gzipSync(archive), keep)
+  assert.deepEqual(
+    actual.map(f => ({ name: f.name, size: f.size, data: f.data ? Buffer.from(f.data) : undefined })),
+    expected.map(f => ({ name: f.name, size: f.size, data: f.data ? Buffer.from(f.data) : undefined })),
+  )
+
+  const skills = await skillsInArchive(gzipSync(archive), { base: "", stripTop: true, source: dir => dir })
+  assert.deepEqual(skills.map(s => s.name), ["alpha", "beta"])
+
+  // Corrupt gzip
+  await assert.rejects(untar(new Uint8Array([0x1f, 0x8b, 0x08, 0x00, 0xff, 0xff]), () => true), (e: ImportError) => e.status === 422)
+  // Corrupt tar header checksum
+  const garbage = new Uint8Array(1024).fill(0x41)
+  await assert.rejects(untar(garbage, () => true), (e: ImportError) => e.status === 422)
+  // Truncated tar payload
+  const valid = buildRawTarEntry({ name: "a/SKILL.md", data: new TextEncoder().encode("hello".repeat(200)) })
+  await assert.rejects(untar(valid.subarray(0, 700), () => true), (e: ImportError) => e.status === 422)
+  // Oversized uncompressed tar
+  await assert.rejects(untar(new Uint8Array(LIMITS.unpacked + 512), () => true), (e: ImportError) => e.status === 413)
 })

@@ -1,6 +1,6 @@
 // Reads skills out of downloaded archives and index files. Runs unchanged in the Worker (npm and GitHub
 // imports) and in the browser (skill indexes). Downloads and gzip output stop at their byte limits
-// before nanotar sees the archive.
+// while streaming tar entries directly without buffering the unpacked archive.
 import { skillFields } from "./skill-fields.ts"
 
 export interface ImportedSkill {
@@ -116,21 +116,411 @@ export async function readLimited(stream: ReadableStream<Uint8Array> | null, lim
   return out
 }
 
-const isGzip = (data: Uint8Array) => data[0] === 0x1f && data[1] === 0x8b
+const isGzip = (data: Uint8Array) => data.byteLength >= 2 && data[0] === 0x1f && data[1] === 0x8b
+const headerDecoder = new TextDecoder()
+const EMPTY_BYTES = new Uint8Array(0)
+const TAR_BLOCK = 512
+const MAX_TAR_METADATA = 1024 * 1024
+const GZIP_FEED_CHUNK = 64 * 1024
+const CORRUPT_TAR = "That archive isn't a tar file Everyplace can read."
 
-/** Unpacks a tar or gzipped tar, keeping each file's bytes only for the paths `keep` wants. */
-export async function untar(data: Uint8Array, keep: (path: string) => boolean) {
-  const tar = isGzip(data)
-    ? await readLimited(new Blob([data as BlobPart]).stream().pipeThrough(new DecompressionStream("gzip")), LIMITS.unpacked, "The unpacked archive")
-    : data
-  if (tar.byteLength > LIMITS.unpacked) throw new ImportError("The unpacked archive is too large.", 413)
-  // nanotar reads `data.buffer` from offset 0, so it needs a view that owns its whole buffer.
-  const own = tar.byteOffset === 0 && tar.byteLength === tar.buffer.byteLength ? tar : tar.slice()
+export interface TarFile {
+  name: string
+  type: "file"
+  size: number
+  data?: Uint8Array
+}
+
+function toArrayBufferView(data: Uint8Array): Uint8Array<ArrayBuffer> {
+  if (data.buffer instanceof ArrayBuffer) return new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+  return new Uint8Array(data)
+}
+
+function isZeroBlock(block: Uint8Array): boolean {
+  for (let i = 0; i < TAR_BLOCK; i++) if (block[i] !== 0) return false
+  return true
+}
+
+function parseTarOctal(block: Uint8Array, offset: number, length: number, allowEmpty: boolean): number | null {
+  const end = offset + length
+  let i = offset
+  while (i < end && (block[i] === 0x20 || block[i] === 0)) i++
+  let value = 0
+  let digits = 0
+  while (i < end) {
+    const b = block[i]!
+    if (b === 0 || b === 0x20) break
+    if (b < 0x30 || b > 0x37) return null
+    value = value * 8 + (b - 0x30)
+    digits++
+    i++
+  }
+  while (i < end) {
+    const b = block[i]!
+    if (b !== 0 && b !== 0x20) return null
+    i++
+  }
+  if (digits === 0) return allowEmpty ? 0 : null
+  return Number.isSafeInteger(value) ? value : null
+}
+
+function parseTarSize(header: Uint8Array): number | null {
+  const first = header[124]!
+  if ((first & 0x80) !== 0) {
+    if (first === 0xff) return null
+    let value = first & 0x7f
+    for (let i = 125; i < 136; i++) value = value * 256 + header[i]!
+    return Number.isSafeInteger(value) ? value : null
+  }
+  return parseTarOctal(header, 124, 12, true)
+}
+
+function validTarChecksum(header: Uint8Array): boolean {
+  const stored = parseTarOctal(header, 148, 8, false)
+  if (stored === null) return false
+  let unsigned = 256
+  for (let i = 0; i < 148; i++) unsigned += header[i]!
+  for (let i = 156; i < TAR_BLOCK; i++) unsigned += header[i]!
+  if (stored === unsigned) return true
+  let signed = 256
+  for (let i = 0; i < 148; i++) {
+    const b = header[i]!
+    signed += b < 128 ? b : b - 256
+  }
+  for (let i = 156; i < TAR_BLOCK; i++) {
+    const b = header[i]!
+    signed += b < 128 ? b : b - 256
+  }
+  return stored === signed
+}
+
+function isUstar(header: Uint8Array): boolean {
+  return header[257] === 0x75 && header[258] === 0x73 && header[259] === 0x74 && header[260] === 0x61 && header[261] === 0x72
+}
+
+function readCString(block: Uint8Array, offset: number, length: number): string {
+  const limit = offset + length
+  let end = offset
+  let ascii = true
+  while (end < limit) {
+    const b = block[end]!
+    if (b === 0) break
+    if (b >= 0x80) ascii = false
+    end++
+  }
+  if (end === offset) return ""
+  if (!ascii) return headerDecoder.decode(block.subarray(offset, end))
+  let out = ""
+  for (let i = offset; i < end; i++) out += String.fromCharCode(block[i]!)
+  return out
+}
+
+interface PaxHeader {
+  path?: string
+  size?: number
+}
+
+function parsePaxRecords(bytes: Uint8Array): PaxHeader {
+  const result: PaxHeader = {}
+  let pos = 0
+  while (pos < bytes.byteLength) {
+    let space = pos
+    while (space < bytes.byteLength && bytes[space] !== 0x20) space++
+    if (space === pos || space >= bytes.byteLength) break
+    let len = 0
+    for (let i = pos; i < space; i++) {
+      const digit = bytes[i]! - 0x30
+      if (digit < 0 || digit > 9) return result
+      len = len * 10 + digit
+    }
+    if (len <= space - pos + 1 || pos + len > bytes.byteLength) break
+    const recordEnd = pos + len
+    const valueEnd = bytes[recordEnd - 1] === 0x0a ? recordEnd - 1 : recordEnd
+    let eq = space + 1
+    while (eq < valueEnd && bytes[eq] !== 0x3d) eq++
+    if (eq < valueEnd) {
+      const key = headerDecoder.decode(bytes.subarray(space + 1, eq))
+      if (key === "path") {
+        result.path = headerDecoder.decode(bytes.subarray(eq + 1, valueEnd))
+      } else if (key === "size") {
+        const parsed = Number(headerDecoder.decode(bytes.subarray(eq + 1, valueEnd)))
+        if (Number.isSafeInteger(parsed) && parsed >= 0) result.size = parsed
+      }
+    }
+    pos = recordEnd
+  }
+  return result
+}
+
+function sanitizeTarPath(path: string): string {
+  if (!path) return ""
+  const c0 = path.charCodeAt(0)
+  if (
+    c0 !== 47 &&
+    c0 !== 46 &&
+    path.charCodeAt(1) !== 58 &&
+    !path.includes("\\") &&
+    !path.includes("//") &&
+    !path.includes("/.")
+  ) {
+    return path
+  }
+  let normalized = path.replaceAll("\\", "/")
+  if (normalized.length >= 3 && normalized[1] === ":" && normalized[2] === "/" && /^[a-zA-Z]$/.test(normalized[0]!)) {
+    normalized = normalized.slice(3)
+  }
+  let start = 0
+  while (start < normalized.length && normalized[start] === "/") start++
+  if (start > 0) normalized = normalized.slice(start)
+  const hasLeadingDotSlash = normalized.startsWith("./")
+  const parts = normalized.split("/")
+  const resolved: string[] = []
+  for (const part of parts) {
+    if (part === "..") resolved.pop()
+    else if (part !== "." && part !== "") resolved.push(part)
+  }
+  let result = resolved.join("/")
+  if (hasLeadingDotSlash && !result.startsWith("./")) result = `./${result}`
+  if (path.endsWith("/") && !result.endsWith("/")) result += "/"
+  return result
+}
+
+function openTarReader(data: Uint8Array) {
+  if (!isGzip(data)) {
+    if (data.byteLength > LIMITS.unpacked) throw new ImportError("The unpacked archive is too large.", 413)
+    let served = false
+    return {
+      async next(): Promise<Uint8Array | null> {
+        if (served || data.byteLength === 0) return null
+        served = true
+        return data
+      },
+      async close() {},
+    }
+  }
+  const view = toArrayBufferView(data)
+  let srcAt = 0
+  const compressed = new ReadableStream<Uint8Array<ArrayBuffer>>({
+    pull(controller) {
+      if (srcAt >= view.byteLength) {
+        controller.close()
+        return
+      }
+      const end = Math.min(srcAt + GZIP_FEED_CHUNK, view.byteLength)
+      controller.enqueue(view.subarray(srcAt, end))
+      srcAt = end
+    },
+  })
+  const reader = compressed.pipeThrough(new DecompressionStream("gzip")).getReader()
+  const maxMb = Math.round(LIMITS.unpacked / 1024 ** 2) || 1
+  let totalRead = 0
+  let finished = false
+  return {
+    async next(): Promise<Uint8Array | null> {
+      for (;;) {
+        let step: ReadableStreamReadResult<Uint8Array<ArrayBuffer>>
+        try {
+          step = await reader.read()
+        } catch {
+          finished = true
+          throw new ImportError(CORRUPT_TAR, 422)
+        }
+        if (step.done) {
+          finished = true
+          return null
+        }
+        if (step.value.byteLength === 0) continue
+        totalRead += step.value.byteLength
+        if (totalRead > LIMITS.unpacked) {
+          finished = true
+          await reader.cancel().catch(() => {})
+          throw new ImportError(`The unpacked archive is larger than ${maxMb} MB, which is more than Everyplace imports.`, 413)
+        }
+        return step.value
+      }
+    },
+    async close() {
+      if (!finished) {
+        finished = true
+        await reader.cancel().catch(() => {})
+      }
+    },
+  }
+}
+
+/** Unpacks a tar or gzipped tar, streaming headers and keeping bytes only for the paths `keep` wants. */
+export async function untar(data: Uint8Array, keep: (path: string) => boolean, maxFileSize = LIMITS.unpacked): Promise<TarFile[]> {
+  const source = openTarReader(data)
+  const headerBuf = new Uint8Array(TAR_BLOCK)
+  let chunk: Uint8Array = EMPTY_BYTES
+  let offset = 0
+
+  const pull = async (): Promise<boolean> => {
+    const next = await source.next()
+    if (!next) {
+      chunk = EMPTY_BYTES
+      offset = 0
+      return false
+    }
+    chunk = next
+    offset = 0
+    return true
+  }
+
+  const readHeaderSlow = async (): Promise<Uint8Array | null> => {
+    let filled = 0
+    while (filled < TAR_BLOCK) {
+      const avail = chunk.byteLength - offset
+      if (avail === 0) {
+        if (!(await pull())) {
+          if (filled === 0) return null
+          throw new ImportError(CORRUPT_TAR, 422)
+        }
+        continue
+      }
+      const take = Math.min(TAR_BLOCK - filled, avail)
+      headerBuf.set(chunk.subarray(offset, offset + take), filled)
+      offset += take
+      filled += take
+    }
+    return headerBuf
+  }
+
+  const skipSlow = async (bytes: number): Promise<void> => {
+    let remaining = bytes
+    while (remaining > 0) {
+      const avail = chunk.byteLength - offset
+      if (avail === 0) {
+        if (!(await pull())) throw new ImportError(CORRUPT_TAR, 422)
+        continue
+      }
+      const take = remaining < avail ? remaining : avail
+      offset += take
+      remaining -= take
+    }
+  }
+
+  const readExact = async (bytes: number): Promise<Uint8Array> => {
+    const out = new Uint8Array(bytes)
+    let filled = 0
+    while (filled < bytes) {
+      const avail = chunk.byteLength - offset
+      if (avail === 0) {
+        if (!(await pull())) throw new ImportError(CORRUPT_TAR, 422)
+        continue
+      }
+      const take = Math.min(bytes - filled, avail)
+      out.set(chunk.subarray(offset, offset + take), filled)
+      offset += take
+      filled += take
+    }
+    return out
+  }
+
+  const files: TarFile[] = []
+  let nextPax: PaxHeader | undefined
+  let globalPax: PaxHeader | undefined
+  let nextLongName: string | undefined
+
   try {
-    const { parseTar } = await import("nanotar")
-    return parseTar(own, { filter: (file) => file.type === "file" && keep(file.name) })
-  } catch {
-    throw new ImportError("That archive isn't a tar file Everyplace can read.", 422)
+    for (;;) {
+      let header: Uint8Array | null
+      if (chunk.byteLength - offset >= TAR_BLOCK) {
+        header = chunk.subarray(offset, offset + TAR_BLOCK)
+        offset += TAR_BLOCK
+      } else {
+        header = await readHeaderSlow()
+      }
+      if (!header) break
+      if (isZeroBlock(header)) {
+        offset = chunk.byteLength
+        while (await pull()) offset = chunk.byteLength
+        break
+      }
+      if (!validTarChecksum(header)) throw new ImportError(CORRUPT_TAR, 422)
+      const rawSize = parseTarSize(header)
+      if (rawSize === null) throw new ImportError(CORRUPT_TAR, 422)
+      const typeflag = header[156]!
+
+      if (typeflag === 0x78 /* x */ || typeflag === 0x67 /* g */) {
+        if (rawSize > MAX_TAR_METADATA) throw new ImportError(CORRUPT_TAR, 422)
+        const payload = rawSize === 0 ? EMPTY_BYTES : await readExact(rawSize)
+        const pad = (TAR_BLOCK - (rawSize % TAR_BLOCK)) % TAR_BLOCK
+        if (pad > 0) {
+          if (chunk.byteLength - offset >= pad) offset += pad
+          else await skipSlow(pad)
+        }
+        const parsed = parsePaxRecords(payload)
+        if (typeflag === 0x78) {
+          nextPax = parsed
+        } else {
+          nextPax = undefined
+          globalPax = { ...globalPax, ...parsed }
+        }
+        continue
+      }
+
+      if (typeflag === 0x4c /* L */ || typeflag === 0x4e /* N */) {
+        if (rawSize > MAX_TAR_METADATA) throw new ImportError(CORRUPT_TAR, 422)
+        const payload = rawSize === 0 ? EMPTY_BYTES : await readExact(rawSize)
+        const pad = (TAR_BLOCK - (rawSize % TAR_BLOCK)) % TAR_BLOCK
+        if (pad > 0) {
+          if (chunk.byteLength - offset >= pad) offset += pad
+          else await skipSlow(pad)
+        }
+        nextLongName = headerDecoder.decode(payload).replace(/\0+$/, "")
+        continue
+      }
+
+      const size = nextPax?.size ?? globalPax?.size ?? rawSize
+      const pad = (TAR_BLOCK - (size % TAR_BLOCK)) % TAR_BLOCK
+      const totalSkip = size + pad
+      const isFile = typeflag === 0 || typeflag === 0x30 /* 0 */
+      if (!isFile) {
+        nextPax = undefined
+        nextLongName = undefined
+        if (chunk.byteLength - offset >= totalSkip) offset += totalSkip
+        else await skipSlow(totalSkip)
+        continue
+      }
+
+      let rawPath: string
+      if (nextPax?.path !== undefined) {
+        rawPath = nextPax.path
+      } else if (nextLongName !== undefined) {
+        rawPath = nextLongName
+      } else if (globalPax?.path !== undefined) {
+        rawPath = globalPax.path
+      } else {
+        const baseName = readCString(header, 0, 100)
+        const prefix = isUstar(header) && header[345] !== 0 ? readCString(header, 345, 155) : ""
+        rawPath = prefix ? (prefix.endsWith("/") ? prefix + baseName : `${prefix}/${baseName}`) : baseName
+      }
+      nextPax = undefined
+      nextLongName = undefined
+
+      if (!rawPath) {
+        if (chunk.byteLength - offset >= totalSkip) offset += totalSkip
+        else await skipSlow(totalSkip)
+        continue
+      }
+      const name = sanitizeTarPath(rawPath)
+      if (size <= maxFileSize && keep(name)) {
+        const entryData = size === 0 ? undefined : await readExact(size)
+        if (pad > 0) {
+          if (chunk.byteLength - offset >= pad) offset += pad
+          else await skipSlow(pad)
+        }
+        files.push({ name, type: "file", size, data: entryData })
+      } else if (chunk.byteLength - offset >= totalSkip) {
+        offset += totalSkip
+      } else {
+        await skipSlow(totalSkip)
+      }
+    }
+    return files
+  } finally {
+    await source.close()
   }
 }
 
@@ -166,7 +556,7 @@ export async function skillsInArchive(data: Uint8Array, options: { base: string;
     const parts = path.split("/")
     return parts.length <= LIMITS.depth && !parts.some((part) => part === "node_modules" || part === ".git")
   }
-  const files = await untar(data, wanted)
+  const files = await untar(data, wanted, LIMITS.skillFile)
   const found = new Map<string, ImportedSkill & { depth: number }>()
   for (const file of files.sort((a, b) => a.name.split("/").length - b.name.split("/").length || a.name.localeCompare(b.name))) {
     if (!file.data || file.data.byteLength > LIMITS.skillFile) continue

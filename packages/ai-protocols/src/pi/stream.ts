@@ -118,7 +118,7 @@ function createToMessagesTranslator(options: TranslateOptions) {
         }
         const input = call.input as Payload
         if (!lane.streamed) append(lane, Object.keys(input).length ? JSON.stringify(input) : "")
-        else if (!sameJson(lane.streamed, input)) options.onDropped?.(`${path}.arguments`)
+        else if (options.onDropped && !sameJson(lane.streamed, input)) options.onDropped(`${path}.arguments`)
         break
       }
       case "redacted":
