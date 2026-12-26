@@ -70,8 +70,7 @@ function pairing(where) {
   return config
 }
 
-async function approved(dir) {
-  const { saved } = await loadBundleFiles()
+function approved(dir, saved) {
   const bundle = saved(dir)
   if (bundle.digest !== hash(JSON.stringify(bundle.baseline))) throw new Error("The saved bundle changed.")
   return bundle
@@ -95,10 +94,11 @@ async function serve(where, root, config, { input, output, post }) {
   }
   check()
   const verified = await post(config.server, "/api/device/bundle-peer", peer, config.token, "error", AbortSignal.timeout(10_000))
+  const { saved } = await loadBundleFiles()
   if (verified.machineId !== peer.machineId || verified.source !== config.machineId || pairing(where).token !== config.token)
     throw new Error("Pairing changed.")
   check()
-  const bundle = await approved(dir)
+  const bundle = approved(dir, saved)
   if (bundle.digest !== peer.revision) throw new Error("Review the current revision.")
   let totalBytes = 2 + Math.max(0, bundle.files.size - 1)
   for (const [path, { bytes, execute }] of bundle.files) {
@@ -196,6 +196,7 @@ export async function retryBundles(where, config, io, signal, backoff) {
 
 export async function transfer(args, where, root, io) {
   const [action, name, peer, pin] = args
+  const reader = action === "allow" ? await loadBundleFiles() : undefined
   const config = pairing(where)
   if (action === "serve") return serve(where, root, config, io)
   if (action === "identity") {
@@ -209,7 +210,7 @@ export async function transfer(args, where, root, io) {
     const file = join(dir, "allow", peer)
     if (action === "revoke") rmSync(file, { force: true })
     else {
-      const revision = config.machineId + ":" + (await approved(dir)).digest
+      const revision = config.machineId + ":" + approved(dir, reader.saved).digest
       writeFile(file, revision)
       io.log("Approved " + name + " for " + peer + ". Restore with " + revision)
     }
