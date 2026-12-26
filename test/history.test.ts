@@ -308,6 +308,13 @@ test("area filters seek history_type_idx per type and match full-scan pagination
 
   const planFor = () => {
     const select = logged.find(entry => /from ["`]history["`]/.test(entry.sql))!
+    // Local SQLite accepts larger compounds than D1. Count terms separately in each subquery.
+    const terms = [1]
+    for (const token of select.sql.match(/[(]|[)]|union all/gi) ?? []) {
+      if (token === "(") terms.push(1)
+      else if (token === ")") terms.pop()
+      else assert.ok(++terms[terms.length - 1]! <= 5, "D1 allows five SELECT terms per compound")
+    }
     return (db.$client.prepare(`EXPLAIN QUERY PLAN ${select.sql}`).all(...select.params as string[]) as { detail: string }[]).map(r => r.detail)
   }
 

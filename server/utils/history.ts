@@ -238,11 +238,19 @@ function historyPageQueries(db: Db, workspaceId: string, filters: HistoryFilters
       // SQLite ignores `history_type_idx` for `type IN (...) ORDER BY id DESC` and scans the workspace instead.
       // Per-type top pages merged with UNION ALL let every branch seek `history_type_idx`; `unlikely()` keeps
       // SQLite on `history_type_idx` even with both `from` and `to` bounds when table stats are absent.
-      const [first, second, ...rest] = areaTypes.map((type, i) =>
+      const branches = areaTypes.map((type, i) =>
         db.select().from(
           db.select(historyColumns).from(history).where(and(...where, byType(type))).orderBy(desc(history.id)).limit(pageLimit).as(`h${i}`),
         ),
       )
+      // D1 permits at most five SELECT terms per compound. Keep the newest page
+      // from each group since older rows cannot enter the global page.
+      while (branches.length > 5) {
+        const [a, b, ...others] = branches.splice(0, 5)
+        const group = unionAll(a!, b!, ...others).orderBy(desc(history.id)).limit(pageLimit)
+        branches.push(db.select().from(group.as(`h${areaTypes.length + branches.length}`)))
+      }
+      const [first, second, ...rest] = branches
       return unionAll(first!, second!, ...rest).orderBy(desc(history.id)).limit(pageLimit)
     }
     return db.select(historyColumns).from(history).where(and(...where)).orderBy(desc(history.id)).limit(pageLimit)
