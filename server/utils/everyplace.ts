@@ -1207,7 +1207,7 @@ export async function bindDevice(db: Db, userId: string, workspaceId: string, us
   await withHistory(db, () => db.insert(everyplacePairings).values({ codeHash, workspaceId, skillsOnly, expiresAt })
     .onConflictDoUpdate({ target: everyplacePairings.codeHash, set: { workspaceId, skillsOnly, expiresAt, usedAt: null } }),
     { workspaceId, type: "pairing.created", data: { skillsOnly } }, OWNER,
-    () => db.delete(everyplacePairings).where(sql`rowid IN (SELECT rowid FROM ${everyplacePairings} WHERE ${everyplacePairings.usedAt} IS NOT NULL OR ${everyplacePairings.expiresAt} <= ${now} LIMIT 100)`))
+    () => db.delete(everyplacePairings).where(sql`rowid IN (SELECT rowid FROM (SELECT rowid FROM ${everyplacePairings} WHERE ${everyplacePairings.usedAt} IS NOT NULL LIMIT 100) UNION ALL SELECT rowid FROM (SELECT rowid FROM ${everyplacePairings} WHERE ${everyplacePairings.expiresAt} <= ${now} LIMIT 100) LIMIT 100)`))
 }
 
 /**

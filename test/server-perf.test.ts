@@ -118,7 +118,7 @@ test("a computer's poll reads only the deliveries that wait, not a webhook's who
   assert.equal(queries.length, 4)
   for (const [query, params] of queries) {
     const plan = (sqliteClient(db).prepare(`EXPLAIN QUERY PLAN ${query}`).all(...params) as { detail: string }[]).map(row => row.detail).join("; ")
-    assert.match(plan, /webhook_deliveries USING INDEX webhook_deliveries_pending_idx/, query)
+    assert.match(plan, /webhook_deliveries USING (?:COVERING )?INDEX webhook_deliveries_webhook_pending_idx/, query)
   }
 })
 
@@ -1481,7 +1481,7 @@ test("device endpoints authenticate inline via machineWhere in 1 D1 trip with ze
   assert.equal(rpcs(), 1)
   for (const q of queries.filter(q => q.sql.includes('"webhook_deliveries"') && q.sql.startsWith("update"))) {
     const plan = (sqlite.prepare(`EXPLAIN QUERY PLAN ${q.sql}`).all(...q.params as (string | number | null)[]) as { detail: string }[]).map(r => r.detail).join("; ")
-    assert.match(plan, /webhook_deliveries USING INDEX webhook_deliveries_pending_idx/, q.sql)
+    assert.match(plan, /webhook_deliveries USING (?:COVERING )?INDEX webhook_deliveries_webhook_pending_idx/, q.sql)
   }
   const claimed = await claimDeliveriesFromToken(d1, auth1, { t3: true, claude: true, codex: true }, now, 2)
   assert.equal(claimed.deliveries.length, 1)

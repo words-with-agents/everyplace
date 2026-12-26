@@ -23,6 +23,7 @@
     "ai-session-index": "./src/cli.mjs"
   },
   "dependencies": {
+    "@everyplace/ai-recovery": "workspace:*",
     "@everyplace/t3-threads": "workspace:*",
     "@loadsheet/harnesses": "^0.5.0"
   }

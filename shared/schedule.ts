@@ -45,8 +45,21 @@ function wall(at: number, timeZone: string) {
     format = new Intl.DateTimeFormat("en-US", { timeZone, hourCycle: "h23", year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric" })
     formats.set(timeZone, format)
   }
-  const part = Object.fromEntries(format.formatToParts(at).map(({ type, value }) => [type, Number(value)]))
-  return Date.UTC(part.year!, part.month! - 1, part.day!, part.hour!, part.minute!)
+  let year = 0
+  let month = 0
+  let day = 0
+  let hour = 0
+  let minute = 0
+  for (const part of format.formatToParts(at)) {
+    switch (part.type) {
+      case "year": year = Number(part.value); break
+      case "month": month = Number(part.value); break
+      case "day": day = Number(part.value); break
+      case "hour": hour = Number(part.value); break
+      case "minute": minute = Number(part.value); break
+    }
+  }
+  return Date.UTC(year, month - 1, day, hour, minute)
 }
 
 const offset = (at: number, timeZone: string) => wall(at, timeZone) - Math.floor(at / MINUTE) * MINUTE
@@ -58,10 +71,14 @@ const offset = (at: number, timeZone: string) => wall(at, timeZone) - Math.floor
 function instant(local: number, timeZone: string) {
   const before = local - offset(local - DAY, timeZone)
   const after = local - offset(local + DAY, timeZone)
-  const matches = [before, after].filter(at => wall(at, timeZone) === local)
-  if (matches.length) return Math.min(...matches)
+  if (before === after) return before
+  const beforeMatches = wall(before, timeZone) === local
+  const afterMatches = wall(after, timeZone) === local
+  if (beforeMatches && afterMatches) return before < after ? before : after
+  if (beforeMatches) return before
+  if (afterMatches) return after
   // In the gap: `after` still reads the old offset and `before` already the new one, so search the minute between them.
-  let [low, high] = [Math.min(before, after), Math.max(before, after)]
+  let [low, high] = before < after ? [before, after] : [after, before]
   while (high - low > MINUTE) {
     const middle = low + Math.floor((high - low) / 2 / MINUTE) * MINUTE
     if (wall(middle, timeZone) > local) high = middle
@@ -74,15 +91,26 @@ function instant(local: number, timeZone: string) {
 export function nextRun(schedule: TaskSchedule, after: number) {
   const { timeZone } = schedule
   const daily = schedule.every === "day" || schedule.every === "week" ? schedule : null
-  const step = schedule.every === "6h" ? 6 : 1
-  const times = daily ? [Number(daily.at.slice(0, 2)) * 60 + Number(daily.at.slice(3))] : Array.from({ length: 24 / step }, (_, i) => i * step * 60)
-  const days = daily?.days
-  const today = Math.floor(wall(after, timeZone) / DAY) * DAY
-  // A week and a day cover every weekday, plus a day for a run that a clock change pushed past midnight.
-  for (let day = today; day <= today + 8 * DAY; day += DAY) {
-    if (days && !days.includes(new Date(day).getUTCDay())) continue
-    for (const minutes of times) {
+  const nowWall = wall(after, timeZone)
+  const today = Math.floor(nowWall / DAY) * DAY
+  if (daily) {
+    const minutes = Number(daily.at.slice(0, 2)) * 60 + Number(daily.at.slice(3))
+    const { days } = daily
+    // A week and a day cover every weekday, plus a day for a run that a clock change pushed past midnight.
+    for (let day = today; day <= today + 8 * DAY; day += DAY) {
+      if (!days.includes(new Date(day).getUTCDay())) continue
       const at = instant(day + minutes * MINUTE, timeZone)
+      if (at > after) return at
+    }
+    throw new Error("No run within a week.")
+  }
+  const stepMin = schedule.every === "6h" ? 360 : 60
+  const slots = 1440 / stepMin
+  const nowMin = Math.floor((nowWall - today) / MINUTE)
+  const firstSlot = Math.max(0, Math.floor(nowMin / stepMin) - 1)
+  for (let day = today; day <= today + 8 * DAY; day += DAY) {
+    for (let slot = day === today ? firstSlot : 0; slot < slots; slot++) {
+      const at = instant(day + slot * stepMin * MINUTE, timeZone)
       if (at > after) return at
     }
   }

@@ -1,6 +1,7 @@
 import { execFile, spawnSync } from "node:child_process"
-import { existsSync, readFileSync } from "node:fs"
-import { join } from "node:path"
+import { existsSync, readFileSync, statSync } from "node:fs"
+import { homedir } from "node:os"
+import { dirname, join, resolve } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 
 import { latestRunsQuery, NATIVE_IDS, RUN_FAILURES, RUN_STOPS, T3_THREADS } from "./queries.mjs"
@@ -106,10 +107,260 @@ export function showThreadLater({ t3, dir, thread }) {
   }))
 }
 
+const GIT_ENV_OVERRIDES = ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"]
+const BARE_HEAD = /^(?:ref:|[\da-f]{40,64}\r?\n?$)/i
+
+function isBareGitDir(dir) {
+  const head = join(dir, "HEAD")
+  const config = join(dir, "config")
+  if (!statSync(head, { throwIfNoEntry: false })?.isFile() || !statSync(config, { throwIfNoEntry: false })?.isFile())
+    return false
+  try {
+    return BARE_HEAD.test(readFileSync(head, "utf8").trim())
+  } catch {
+    return false
+  }
+}
+
+function findGitDirs(root) {
+  if (GIT_ENV_OVERRIDES.some(key => process.env[key])) return { kind: "fallback" }
+  const rootStat = statSync(root, { throwIfNoEntry: false })
+  if (!rootStat?.isDirectory()) return { kind: "none" }
+  const resolvedRoot = resolve(root)
+  if (isBareGitDir(resolvedRoot)) return { kind: "repo", gitDir: resolvedRoot, commonDir: resolvedRoot }
+  for (let dir = resolvedRoot; ;) {
+    const dotGit = join(dir, ".git")
+    const st = statSync(dotGit, { throwIfNoEntry: false })
+    if (st?.isDirectory()) return { kind: "repo", gitDir: dotGit, commonDir: dotGit }
+    if (st?.isFile()) {
+      let content
+      try {
+        content = readFileSync(dotGit, "utf8")
+      } catch {
+        return { kind: "fallback" }
+      }
+      const match = /^gitdir:[ \t]*(.+?)[ \t]*\r?(?:\n|$)/.exec(content)
+      if (!match) return { kind: "fallback" }
+      const gitDir = resolve(dir, match[1])
+      let commonDir = gitDir
+      const commondirFile = join(gitDir, "commondir")
+      if (statSync(commondirFile, { throwIfNoEntry: false })?.isFile()) {
+        try {
+          const rel = readFileSync(commondirFile, "utf8").trim()
+          if (!rel) return { kind: "fallback" }
+          commonDir = resolve(gitDir, rel)
+        } catch {
+          return { kind: "fallback" }
+        }
+      }
+      return { kind: "repo", gitDir, commonDir }
+    }
+    const parent = dirname(dir)
+    if (parent === dir) return { kind: "none" }
+    dir = parent
+  }
+}
+
+function parseGitConfigHeader(line) {
+  let i = 1
+  const len = line.length
+  const sectionStart = i
+  while (i < len && /[A-Za-z0-9-]/.test(line[i])) i++
+  if (i === sectionStart) return { fallback: true }
+  const section = line.slice(sectionStart, i).toLowerCase()
+  while (i < len && (line[i] === " " || line[i] === "\t")) i++
+  let subsection = null
+  if (i < len && line[i] === '"') {
+    i++
+    let sub = ""
+    while (i < len && line[i] !== '"') {
+      if (line[i] === "\\") {
+        i++
+        if (i >= len) return { fallback: true }
+        sub += line[i]
+      } else {
+        sub += line[i]
+      }
+      i++
+    }
+    if (i >= len || line[i] !== '"') return { fallback: true }
+    i++
+    subsection = sub
+    while (i < len && (line[i] === " " || line[i] === "\t")) i++
+  }
+  if (i >= len || line[i] !== "]") return { fallback: true }
+  i++
+  while (i < len && (line[i] === " " || line[i] === "\t")) i++
+  if (i < len && line[i] !== "#" && line[i] !== ";") return { fallback: true }
+  return { section, subsection }
+}
+
+function unescapeGitChar(ch) {
+  if (ch === "\\" || ch === '"') return ch
+  if (ch === "n") return "\n"
+  if (ch === "t") return "\t"
+  if (ch === "b") return "\b"
+  return null
+}
+
+function parseGitConfigValue(raw) {
+  let i = 0
+  const len = raw.length
+  while (i < len && (raw[i] === " " || raw[i] === "\t")) i++
+  let out = ""
+  let lastNonSpace = 0
+  let inQuotes = false
+  while (i < len) {
+    const ch = raw[i]
+    if (!inQuotes) {
+      if (ch === "#" || ch === ";") break
+      if (ch === '"') {
+        inQuotes = true
+        i++
+        continue
+      }
+      if (ch === "\\") {
+        if (i + 1 >= len) return { fallback: true }
+        const unescaped = unescapeGitChar(raw[i + 1])
+        if (unescaped === null) return { fallback: true }
+        out += unescaped
+        lastNonSpace = out.length
+        i += 2
+        continue
+      }
+      out += ch
+      if (ch !== " " && ch !== "\t") lastNonSpace = out.length
+      i++
+    } else {
+      if (ch === '"') {
+        inQuotes = false
+        lastNonSpace = out.length
+        i++
+        continue
+      }
+      if (ch === "\\") {
+        if (i + 1 >= len) return { fallback: true }
+        const unescaped = unescapeGitChar(raw[i + 1])
+        if (unescaped === null) return { fallback: true }
+        out += unescaped
+        lastNonSpace = out.length
+        i += 2
+        continue
+      }
+      out += ch
+      lastNonSpace = out.length
+      i++
+    }
+  }
+  if (inQuotes) return { fallback: true }
+  return { value: out.slice(0, lastNonSpace) }
+}
+
+function parseGitConfigFile(text) {
+  let section = null
+  let subsection = null
+  let originUrl
+  let worktreeConfig = false
+  let repoFormatVersion = 0
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trimStart()
+    if (!line || line[0] === "#" || line[0] === ";") continue
+    if (line[0] === "[") {
+      const header = parseGitConfigHeader(line)
+      if (header.fallback) return { fallback: true }
+      section = header.section
+      subsection = header.subsection
+      if (section === "include" || section === "includeif" || section === "url") return { fallback: true }
+      continue
+    }
+    if (!section) return { fallback: true }
+    const eq = line.indexOf("=")
+    let key
+    let val
+    if (eq === -1) {
+      const comment = line.search(/[#;]/)
+      key = (comment === -1 ? line : line.slice(0, comment)).trim()
+      if (key.endsWith("\\")) return { fallback: true }
+      val = { value: "true" }
+    } else {
+      key = line.slice(0, eq).trim()
+      val = parseGitConfigValue(line.slice(eq + 1))
+      if (val.fallback) return { fallback: true }
+    }
+    const keyLower = key.toLowerCase()
+    if (section === "remote" && subsection === "origin" && keyLower === "url") {
+      if (!val.value) return { fallback: true }
+      if (originUrl === undefined) originUrl = val.value
+    } else if (section === "extensions" && subsection === null && keyLower === "worktreeconfig") {
+      worktreeConfig = /^(?:true|yes|on|1)$/i.test(val.value)
+    } else if (section === "core" && subsection === null && keyLower === "repositoryformatversion") {
+      repoFormatVersion = Number.parseInt(val.value, 10) || 0
+    }
+  }
+  return { originUrl, worktreeConfig, repoFormatVersion }
+}
+
+function spawnOriginUrl(root) {
+  const { status, stdout } = spawnSync("git", ["-C", root, "remote", "get-url", "origin"], { encoding: "utf8" })
+  return status === 0 ? stdout?.trim() || undefined : undefined
+}
+
+// Let Git resolve includes, URL rewriting and origin settings outside the repository.
+function needsGitConfigResolution() {
+  const env = process.env
+  if (env.GIT_CONFIG_COUNT || env.GIT_CONFIG_PARAMETERS) return true
+  const home = homedir()
+  const files = env.GIT_CONFIG_GLOBAL
+    ? [env.GIT_CONFIG_GLOBAL]
+    : [join(home, ".gitconfig"), join(env.XDG_CONFIG_HOME || join(home, ".config"), "git/config")]
+  if (!env.GIT_CONFIG_NOSYSTEM) files.push(env.GIT_CONFIG_SYSTEM || "/etc/gitconfig")
+  for (const file of files) {
+    try {
+      if (/^\s*\[\s*(?:url|include|includeif|remote)\b/im.test(readFileSync(file, "utf8"))) return true
+    } catch (error) {
+      if (error.code !== "ENOENT") return true
+    }
+  }
+  return false
+}
+
+function readOriginUrl(root, useGit) {
+  if (typeof root !== "string" || !root) return undefined
+  const found = findGitDirs(root)
+  if (found.kind === "none") return undefined
+  if (found.kind === "fallback") return spawnOriginUrl(root)
+  const configFile = join(found.commonDir, "config")
+  let configText
+  try {
+    configText = readFileSync(configFile, "utf8")
+  } catch (error) {
+    if (error.code === "ENOENT") return undefined
+    return spawnOriginUrl(root)
+  }
+  const parsed = parseGitConfigFile(configText)
+  if (parsed.fallback || useGit) return spawnOriginUrl(root)
+  let url = parsed.originUrl
+  if (parsed.worktreeConfig && parsed.repoFormatVersion >= 1 && found.gitDir !== found.commonDir) {
+    const wtConfigFile = join(found.gitDir, "config.worktree")
+    if (statSync(wtConfigFile, { throwIfNoEntry: false })?.isFile()) {
+      let wtText
+      try {
+        wtText = readFileSync(wtConfigFile, "utf8")
+      } catch {
+        return spawnOriginUrl(root)
+      }
+      const wt = parseGitConfigFile(wtText)
+      if (wt.fallback) return spawnOriginUrl(root)
+      if (url === undefined && wt.originUrl !== undefined) url = wt.originUrl
+    }
+  }
+  return url
+}
+
 /** `owner/repo` of a folder's `origin` remote. */
-function originRepo(root) {
-  const { stdout } = spawnSync("git", ["-C", root, "remote", "get-url", "origin"], { encoding: "utf8" })
-  return /^(?:\w+:\/\/[^/]+\/|[^/]*:)(.+?)(?:\.git)?\/?$/.exec(stdout?.trim() ?? "")?.[1]
+function originRepo(root, useGit) {
+  const url = readOriginUrl(root, useGit)
+  return /^(?:\w+:\/\/[^/]+\/|[^/]*:)(.+?)(?:\.git)?\/?$/.exec(url ?? "")?.[1]
 }
 
 /**
@@ -119,8 +370,9 @@ function originRepo(root) {
 export function t3Projects(dir, name) {
   if (!hasT3(dir)) return []
   const projects = readT3(dir, "SELECT project_id AS id, title, workspace_root AS root FROM projection_projects WHERE deleted_at IS NULL AND archived_at IS NULL")
+  const useGit = name.includes("/") && needsGitConfigResolution()
   const found = projects.filter(project => project.id === name || project.title === name
-    || (name.includes("/") && originRepo(project.root) === name))
+    || (name.includes("/") && originRepo(project.root, useGit) === name))
   return found.map(project => project.id)
 }
 

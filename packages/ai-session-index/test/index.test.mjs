@@ -538,3 +538,129 @@ test("Codex search prefilter skips unrelated rollouts while catching turn_contex
   appendFileSync(unrelatedRollout, "not-json\n")
   assert.throws(() => scanTranscripts(home, "codex", new Set([project]), (_p, _r, read) => read(() => {}), false, { env }), SyntaxError)
 })
+
+test("warm sessionSearch skips T3 scans and write locks when unchanged and catches same-ms in-place UPDATEs in DELETE and WAL modes", t => {
+  for (const journalMode of ["DELETE", "WAL"]) {
+    const { project, cache, home, search } = fixture(t)
+    writeFileSync(join(home, "t3/userdata/environment-id"), "env")
+    const t3Path = join(home, "t3/userdata/statev2.sqlite")
+    const t3Db = new DatabaseSync(t3Path)
+    t.after(() => t3Db.close())
+    t3Db.exec(`
+      PRAGMA journal_mode = ${journalMode};
+      CREATE TABLE projection_projects(project_id TEXT PRIMARY KEY, workspace_root TEXT, deleted_at TEXT, archived_at TEXT);
+      CREATE TABLE orchestration_v2_projection_threads(thread_id TEXT PRIMARY KEY, project_id TEXT, updated_at TEXT, deleted_at TEXT, archived_at TEXT, payload_json TEXT);
+      CREATE TABLE orchestration_v2_projection_messages(message_id TEXT PRIMARY KEY, thread_id TEXT, run_id TEXT, role TEXT, created_at TEXT, updated_at TEXT, streaming INTEGER, payload_json TEXT);
+      CREATE TABLE orchestration_v2_projection_turn_items(turn_item_id TEXT PRIMARY KEY, thread_id TEXT, run_id TEXT, ordinal INTEGER, type TEXT, status TEXT, updated_at TEXT, payload_json TEXT);
+      CREATE TABLE orchestration_v2_projection_provider_threads(payload_json TEXT);
+    `)
+    t3Db.prepare("INSERT INTO projection_projects VALUES ('p1', ?, NULL, NULL)").run(project)
+    t3Db.prepare("INSERT INTO orchestration_v2_projection_threads VALUES ('t1', 'p1', '2026-10-22T11:15:00.000Z', NULL, NULL, '{}')").run()
+    t3Db.prepare("INSERT INTO orchestration_v2_projection_messages VALUES ('m1', 't1', 'r1', 'user', ?, '2026-10-22T11:15:00.000Z', 0, ?)")
+      .run(timestamp, JSON.stringify({ createdBy: "user", text: "needle initial" }))
+    t3Db.prepare("INSERT INTO orchestration_v2_projection_turn_items VALUES ('i1', 't1', 'r1', 1, 'dynamic_tool', 'running', '2026-10-22T11:15:00.000Z', ?)")
+      .run(JSON.stringify({ toolName: "mcp__drop__publish" }))
+
+    const first = search({ query: "needle" })
+    assert.equal(first.matches.length, 1, journalMode)
+    assert.equal(first.matches[0].excerpt, "needle initial")
+    assert.equal(first.matches[0].tools[0].status, "unknown")
+
+    // Hold a shared read transaction on the cache DB: a warm search must not acquire BEGIN IMMEDIATE.
+    const cachePath = join(cache, readdirSync(cache)[0])
+    const cacheReader = new DatabaseSync(cachePath)
+    t.after(() => cacheReader.close())
+    assert.ok(cacheReader.prepare("SELECT at FROM store_maintenance").get().at)
+    const versionStmt = cacheReader.prepare("PRAGMA data_version")
+    const beforeVersion = versionStmt.get()
+    cacheReader.exec("BEGIN")
+    cacheReader.prepare("SELECT count(*) FROM inputs").get()
+    try {
+      const warm = search({ query: "needle" })
+      assert.deepEqual(warm, first, `warm search should succeed read-only in ${journalMode}`)
+    } finally {
+      cacheReader.exec("COMMIT")
+    }
+    assert.deepEqual(versionStmt.get(), beforeVersion, `cache data_version must not bump on warm search (${journalMode})`)
+
+    // A later message masks an earlier edit in MAX(updated_at) and length summaries.
+    t3Db.prepare("INSERT INTO orchestration_v2_projection_messages VALUES ('m2', 't1', 'r2', 'user', ?, '2026-10-22T11:16:00.000Z', 0, ?)")
+      .run(timestamp, JSON.stringify({ createdBy: "user", text: "later" }))
+    assert.equal(search({ query: "needle" }).matches[0].excerpt, "needle initial")
+
+    // Same-ms in-place UPDATE on turn_items status and message text must be detected immediately.
+    t3Db.exec("UPDATE orchestration_v2_projection_turn_items SET status = 'completed', updated_at = '2026-10-22T11:15:00.001Z' WHERE turn_item_id = 'i1'")
+    const afterTool = search({ query: "needle" })
+    assert.equal(afterTool.matches[0].tools[0].status, "success", `tool status update in ${journalMode}`)
+
+    t3Db.prepare("UPDATE orchestration_v2_projection_messages SET updated_at = '2026-10-22T11:15:00.002Z', payload_json = ? WHERE message_id = 'm1'")
+      .run(JSON.stringify({ createdBy: "user", text: "needle revised" }))
+    const afterMsg = search({ query: "needle" })
+    assert.equal(afterMsg.matches[0].excerpt, "needle revised", `message update in ${journalMode}`)
+  }
+})
+
+test("projectPrefilter skips unrelated files with ANSI \\u001b and \\/ escapes while catching escaped cwd across 1 MiB chunk boundaries", t => {
+  const { home, other, env, search } = fixture(t)
+  const ansiPayload = "log: \\u001b[32mOK\\u001b[0m regex: \\/foo\\/bar\\/baz " + "x".repeat(4000)
+
+  // Unrelated Claude and Codex files packed with \u001b and \/ in tool outputs.
+  const unrelatedClaude = join(home, ".claude/projects/ansi-unrelated.jsonl")
+  const unrelatedCodex = join(home, "codex/sessions/rollout-ansi-unrelated.jsonl")
+  const claudeLines = [
+    JSON.stringify({ timestamp, type: "user", uuid: "u1", sessionId: "s-ansi-c", cwd: other, message: { content: "needle unrelated" } }),
+    ...Array.from({ length: 30 }, (_, i) =>
+      `{"timestamp":"${timestamp}","type":"assistant","sessionId":"s-ansi-c","cwd":${JSON.stringify(other)},"message":{"content":"${ansiPayload} ${i}"}}`),
+  ]
+  writeFileSync(unrelatedClaude, claudeLines.join("\n") + "\n")
+  const codexLines = [
+    JSON.stringify({ timestamp, type: "session_meta", payload: { id: "s-ansi-x", cwd: other } }),
+    ...Array.from({ length: 30 }, (_, i) =>
+      `{"timestamp":"${timestamp}","type":"event_msg","payload":{"type":"user_message","message":"${ansiPayload} ${i}"}}`),
+  ]
+  writeFileSync(unrelatedCodex, codexLines.join("\n") + "\n")
+
+  let parses = 0
+  const origParse = JSON.parse
+  const parseMock = t.mock.method(JSON, "parse", (...args) => {
+    parses++
+    return origParse(...args)
+  })
+  try {
+    const res = search({ query: "needle" })
+    assert.deepEqual(res, { matches: [], skipped: 0 })
+    // Claude skips with 0 JSON.parse calls; Codex parses only line 1 (session_meta).
+    assert.equal(parses, 1, `expected exactly 1 JSON.parse call (Codex session_meta), got ${parses}`)
+  } finally {
+    parseMock.mock.restore()
+  }
+
+  // Escaped \u00e9 and \/ inside "cwd" straddling a 1 MiB chunk boundary must still be found.
+  const cafe = join(home, "café")
+  mkdirSync(cafe, { recursive: true })
+  const escapedCafe = JSON.stringify(cafe).replace("é", "\\u00e9")
+  const slashCafe = JSON.stringify(cafe).replaceAll("/", "\\/")
+  const chunkPad = "a".repeat((1 << 20) - 64)
+
+  const claudeBoundary = join(home, ".claude/projects/boundary-cafe.jsonl")
+  writeFileSync(claudeBoundary, [
+    JSON.stringify({ timestamp, type: "assistant", sessionId: "b-c", cwd: other, message: { content: chunkPad } }),
+    `{"timestamp":"${timestamp}","type":"user","uuid":"bc1","sessionId":"b-c","cwd":${escapedCafe},"message":{"content":"needle boundary claude"}}`,
+  ].join("\n") + "\n")
+
+  const codexBoundary = join(home, "codex/sessions/rollout-boundary-cafe.jsonl")
+  writeFileSync(codexBoundary, [
+    JSON.stringify({ timestamp, type: "session_meta", payload: { id: "b-x", cwd: other } }),
+    JSON.stringify({ timestamp, type: "event_msg", payload: { type: "user_message", message: chunkPad } }),
+    `{"timestamp":"${timestamp}","type":"turn_context","payload":{"cwd":${slashCafe}}}`,
+    JSON.stringify({ timestamp, type: "event_msg", payload: { type: "user_message", message: "needle boundary codex" } }),
+  ].join("\n") + "\n")
+
+  const cafeSearch = sessionSearch({ project: cafe, home, cache: join(home, "cache-boundary"), env })
+  const found = cafeSearch({ query: "needle boundary" })
+  assert.equal(found.skipped, 0)
+  assert.deepEqual(
+    found.matches.map(m => m.excerpt).sort(),
+    ["needle boundary claude", "needle boundary codex"],
+  )
+})

@@ -176,7 +176,12 @@ export const everyplacePairings = sqliteTable(
     expiresAt: integer("expires_at").notNull(),
     usedAt: integer("used_at"),
   },
-  (table) => [index("pairings_workspace_idx").on(table.workspaceId)],
+  (table) => [
+    index("pairings_workspace_idx").on(table.workspaceId),
+    // Seeks expired or claimed pairings on bindDevice sweeps without scanning pairings.
+    index("pairings_expires_at_idx").on(table.expiresAt),
+    index("pairings_used_at_idx").on(table.usedAt).where(sql`${table.usedAt} IS NOT NULL`),
+  ],
 )
 
 export const everyplaceUsage = sqliteTable(
@@ -309,7 +314,10 @@ export const publicSkills = sqliteTable("public_skills", {
   discovery: text("discovery", { mode: "json" }).$type<{ version: number; metadata: Omit<SkillIndexEntry, "name"> }>(),
   archive: blob("archive", { mode: "buffer" }).$type<Uint8Array<ArrayBuffer>>(),
   version: integer("version").notNull(),
-})
+}, t => [
+  // Covers publicIndex without reading archive BLOB overflow pages.
+  index("public_skills_discovery_idx").on(t.name, t.itemId, t.version, t.discovery),
+])
 
 // Keep both empty tables until the preceding Worker stops listing and revoking tokens.
 export const skillTokens = sqliteTable("skill_tokens", {
@@ -425,5 +433,8 @@ export const webhookDeliveries = sqliteTable("webhook_deliveries", {
 }, t => [
   index("webhook_deliveries_webhook_at_idx").on(t.webhookId, t.at),
   uniqueIndex("webhook_deliveries_replay_idx").on(t.webhookId, t.replayKey).where(sql`${t.outcome} = 'accepted' AND ${t.replayKey} IS NOT NULL`),
-  index("webhook_deliveries_pending_idx").on(t.state, t.at).where(sql`${t.state} IN ('queued', 'claimed')`),
+  // Scopes waiting-delivery lookups and cleanup to the caller's webhooks instead of scanning every workspace's pending queue.
+  index("webhook_deliveries_webhook_pending_idx").on(t.webhookId, t.state, t.at).where(sql`${t.state} IN ('queued', 'claimed')`),
+  // Supports ON DELETE SET NULL on machines without scanning webhook_deliveries.
+  index("webhook_deliveries_machine_idx").on(t.machineId).where(sql`${t.machineId} IS NOT NULL`),
 ])

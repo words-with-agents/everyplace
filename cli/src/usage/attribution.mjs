@@ -28,6 +28,14 @@ export function attribution({ home, path, codex, hash }) {
     if (row.forkedFrom || (ctx.copying && row.type !== "session_meta")) return false
     if (context.source.child || ctx.child) ctx.actor = "delegated"
     if (row.type === "user" || row.type === "attachment" || (row.type === "response_item" && row.payload?.role === "user")) {
+      if (!codex && (
+        (row.type === "attachment" && row.attachment?.type !== "queued_command")
+        || (row.type === "user" && row.isMeta !== true && (
+          row.toolUseResult !== undefined
+          || (Array.isArray(row.message?.content) && row.message.content.length > 0
+            && row.message.content.every(b => b !== null && typeof b === "object" && !Array.isArray(b) && b.type === "tool_result"))
+        ))
+      )) return true
       state.via = ctx.t3 ? "t3-code" : "unknown"
       const message = reader.parseRecord(row, state, context)[0]?.message
       if (message?.by === "wake" || ["prompt", "queued", "command", "brief"].includes(message?.kind)) {

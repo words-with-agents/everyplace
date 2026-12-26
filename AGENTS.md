@@ -63,7 +63,7 @@ These hold for D1 and local SQLite alike. The profile's event history follows it
 | `teleproxy.db` | 90 days of daily counters |
 | `teleproxy-history.sqlite` | hourly readings 90 days, daily summaries 2 years, reset and state events indefinitely, one baseline per retained account |
 | `claude-rotation.db` | cooldowns 7 days after they end, newest 10,000 session owners |
-| `usage/usage.db` | 2 years of events |
+| `usage/usage.db` | 2 years of events and daily rollups (`daily_summary`, `daily_tokens`) |
 | `workflows.db`, `*-shared.db` | 90 days |
 
 Tables that still expire activity by age (`computer_actions`, `computer_sessions`, usage counters, `workflow_days`, `limitation_days`, `direct_limitations`) are candidates for migration into the profile's event history. Don't add another table like them.
