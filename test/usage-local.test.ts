@@ -7,9 +7,13 @@ import { test, type TestContext } from "node:test"
 // @ts-expect-error plain JavaScript package
 import { activitySessions, collect, localUsage, recent, sharedSummary, summary } from "../cli/src/usage/index.mjs"
 // @ts-expect-error plain JavaScript package
-import { claudeLine, codexLine, label } from "../cli/src/usage/parse.mjs"
+import { claudeLine, codexLine, codexOutput, label } from "../cli/src/usage/parse.mjs"
 // @ts-expect-error plain JavaScript package
-import { open as openUsage, skillSamplesQuery } from "../cli/src/usage/store.mjs"
+import { dailyCacheReady, dailySummaryQuery, dailyTokensQuery, open as openUsage, skillSamplesQuery, summaryQuery, tokensQuery } from "../cli/src/usage/store.mjs"
+// @ts-expect-error plain JavaScript package
+import { attribution } from "../cli/src/usage/attribution.mjs"
+// @ts-expect-error plain JavaScript package
+import { claudeMessages } from "../cli/src/usage/workflow-library.mjs"
 
 const NOW = Date.now()
 const at = (ms: number) => new Date(NOW - 60_000 + ms).toISOString()
@@ -648,4 +652,362 @@ test("concurrent external cursor updates during a yielding collect do not poison
   assert.equal(replayed.files, 1500)
   // Once replayed, subsequent warm polls return to no-op immediately.
   assert.deepEqual(await collect({ home, data, now: sweepAt }), { files: 0, lines: 0, records: 0 })
+})
+
+test("daily_summary and daily_tokens match raw events across ranges, mutations, legacy DBs, and midnight spans", async t => {
+  const { DatabaseSync } = await import("node:sqlite")
+  const { home, data, write } = setup(t)
+  const DAY = 86_400_000
+  const todayMid = Math.floor(NOW / DAY) * DAY
+  const d0 = todayMid - 40 * DAY
+  const d1 = todayMid - 10 * DAY
+  const d2 = todayMid - 1 * DAY
+
+  const claudeFile = join(home, ".claude", "projects", "p", "multi.jsonl")
+  write(claudeFile, jsonl([
+    { type: "user", sessionId: "s-multi", timestamp: new Date(d0 + 3_600_000).toISOString(), message: { role: "user", content: "hi" } },
+    { type: "assistant", sessionId: "s-multi", timestamp: new Date(d0 + 3_601_000).toISOString(), message: {
+      id: "m0", model: "claude-sonnet-4-5-20250929",
+      usage: { input_tokens: 100, cache_creation_input_tokens: 20, cache_read_input_tokens: 300, output_tokens: 40 },
+      content: [
+        { type: "tool_use", id: "t0", name: "Bash", input: {} },
+        { type: "tool_use", id: "t1", name: "mcp__github__search", input: {} },
+      ],
+    } },
+    { type: "user", sessionId: "s-multi", timestamp: new Date(d0 + 3_602_500).toISOString(), message: {
+      content: [
+        { type: "tool_result", tool_use_id: "t0", content: "ok" },
+        { type: "tool_result", tool_use_id: "t1", is_error: true, content: "err" },
+      ],
+    } },
+    // Midnight-spanning tool call: tool_use on d1 23:59:59, tool_result arrives later on d1+1 00:00:02.
+    { type: "assistant", sessionId: "s-mid", timestamp: new Date(d1 + DAY - 1000).toISOString(), message: {
+      id: "m1", model: "claude-opus-4-1",
+      usage: { input_tokens: 50, cache_creation_input_tokens: 0, cache_read_input_tokens: 10, output_tokens: 15 },
+      content: [{ type: "tool_use", id: "t-mid", name: "Read", input: {} }],
+    } },
+  ]))
+  write(join(data, "usage", "inbox", "proxy.jsonl"), jsonl([
+    { v: 1, id: "p-zero", ts: d2 + 1000, kind: "tool", name: "Instant", durationMs: 0, error: false },
+    { v: 1, id: "p-null", ts: d2 + 2000, kind: "skill", name: "review" },
+  ]))
+
+  await collect({ home, data, now: NOW })
+
+  const assertParity = (labelTag: string) => {
+    const db = openUsage(data, { create: false })
+    try {
+      const rawSummary = (start: number, end: number, limit = -1, offset = 0) =>
+        db.prepare(summaryQuery).all(start, end, limit, offset).map((r: any) => ({ ...r }))
+      const rawTokens = (start: number, end: number) =>
+        db.prepare(tokensQuery).all(start, end).map((r: any) => ({ ...r }))
+      const end = todayMid + DAY
+
+      for (const [name, opts] of [
+        ["all-time", { start: 0, end }],
+        ["end-infinity", { start: 0, end: Infinity }],
+        ["7d", { start: end - 7 * DAY, end }],
+        ["30d", { start: end - 30 * DAY, end }],
+        ["90d", { start: end - 90 * DAY, end }],
+        ["paginated", { start: 0, end, limit: 2, offset: 1 }],
+        ["non-utc-boundary", { start: d0 + 3_601_500, end: d2 + 1500 }],
+      ] as const) {
+        const expected = rawSummary(opts.start, opts.end === Infinity ? Number.MAX_SAFE_INTEGER : opts.end, "limit" in opts ? opts.limit : -1, "offset" in opts ? opts.offset : 0)
+        assert.deepStrictEqual(summary(data, opts), expected, `${labelTag}: summary ${name}`)
+      }
+      for (const days of [7, 30, 90]) {
+        const start = end - days * DAY
+        const expectedModels = rawTokens(start, end).map(({ calls, input, cacheRead, cacheWrite, output, ...rest }: any) => ({
+          ...rest, kind: "model", server: "", calls, errors: 0, timed: 0, durationMs: 0, tokens: { input, cacheRead, cacheWrite, output },
+        }))
+        assert.deepStrictEqual(sharedSummary(data, NOW, days), [...rawSummary(start, end), ...expectedModels], `${labelTag}: sharedSummary ${days}d`)
+      }
+    } finally {
+      db.close()
+    }
+  }
+
+  // Verify cache is active and uses primary key index scans.
+  const dbPath = join(data, "usage", "usage.db")
+  const check = new DatabaseSync(dbPath, { readOnly: true })
+  assert.equal(dailyCacheReady(check), true)
+  const sumPlan = check.prepare(`EXPLAIN QUERY PLAN ${dailySummaryQuery}`).all("1970-01-01", "2099-01-01", -1, 0).map((r: any) => String(r.detail)).join(" | ")
+  const tokPlan = check.prepare(`EXPLAIN QUERY PLAN ${dailyTokensQuery}`).all("1970-01-01", "2099-01-01").map((r: any) => String(r.detail)).join(" | ")
+  assert.match(sumPlan, /SEARCH daily_summary USING PRIMARY KEY/)
+  assert.match(tokPlan, /SEARCH daily_tokens USING PRIMARY KEY/)
+  check.close()
+  assertParity("initial")
+
+  // Incremental 1-day dirty refresh: append midnight-spanning tool_result on d1+1 00:00:02 -> must update d1!
+  appendFileSync(claudeFile, jsonl([
+    { type: "user", sessionId: "s-mid", timestamp: new Date(d1 + DAY + 2000).toISOString(), message: {
+      content: [{ type: "tool_result", tool_use_id: "t-mid", is_error: true, content: "late fail" }],
+    } },
+  ]))
+  await collect({ home, data, now: NOW })
+  assertParity("midnight-spanning-result")
+  const midRow = summary(data, { start: d1, end: d1 + DAY }).find((r: any) => r.kind === "tool" && r.name === "Read")
+  assert.equal(midRow.errors, 1)
+  assert.equal(midRow.timed, 1)
+  assert.equal(midRow.durationMs, 3000)
+
+  // Out-of-order event moving from d2 to d1 refreshes BOTH d1 and d2!
+  const moveFile = join(home, ".codex", "sessions", "rollout-move.jsonl")
+  write(moveFile, jsonl([
+    { timestamp: new Date(d2 + 5000).toISOString(), type: "session_meta", payload: { id: "move-sess" } },
+    { timestamp: new Date(d2 + 6000).toISOString(), type: "event_msg", payload: { type: "item_completed", item: {
+      type: "McpToolCall", id: "moved-call", server: "drop", tool: "publish", status: "completed", duration: 120,
+    } } },
+  ]))
+  await collect({ home, data, now: NOW })
+  assertParity("before-day-move")
+  appendFileSync(moveFile, jsonl([
+    { timestamp: new Date(d1 + 5000).toISOString(), type: "response_item", payload: { type: "function_call", call_id: "moved-call", name: "drop__publish", arguments: "{}" } },
+  ]))
+  await collect({ home, data, now: NOW })
+  assertParity("after-day-move")
+
+  // External INSERT, UPDATE, and DELETE on events each invalidate daily_cache_ok via trigger,
+  // read-only queries seamlessly fall back to raw events, and next write-open rebuilds.
+  for (const [op, mutation] of [
+    ["insert-null-server-and-null-tokens", `
+      INSERT INTO events (id, source, kind, name, server, ts, end_ts, duration_ms, error)
+        VALUES ('ext-tool', 'proxy', 'tool', 'ExtTool', NULL, ${d2 + 3000}, ${d2 + 3500}, NULL, 1);
+      INSERT INTO events (id, source, kind, name, ts, input, cache_read, cache_write, output)
+        VALUES ('ext-model', 'claude', 'model', 'null-tokens-model', ${d2 + 3000}, NULL, NULL, NULL, NULL);
+    `],
+    ["update", `UPDATE events SET error = 0, duration_ms = 42 WHERE id = 'ext-tool'`],
+    ["delete", `DELETE FROM events WHERE id = 'ext-tool'`],
+  ] as const) {
+    const ext = new DatabaseSync(dbPath)
+    ext.exec(mutation)
+    assert.equal(dailyCacheReady(ext), false, `trigger must clear daily_cache_ok on ${op}`)
+    ext.close()
+    assertParity(`external-${op}-readonly-fallback`)
+    // Next write-mode open rebuilds and re-enables the cache.
+    openUsage(data).close()
+    const verify = new DatabaseSync(dbPath, { readOnly: true })
+    assert.equal(dailyCacheReady(verify), true, `open() must restore daily_cache_ok after ${op}`)
+    verify.close()
+    assertParity(`external-${op}-rebuilt`)
+  }
+
+  // Legacy DB without daily_summary / daily_tokens works in read-only mode and auto-migrates on write.
+  const legacy = new DatabaseSync(dbPath)
+  legacy.exec(`
+    DROP TRIGGER events_daily_insert; DROP TRIGGER events_daily_update; DROP TRIGGER events_daily_delete;
+    DROP TABLE daily_summary; DROP TABLE daily_tokens;
+    DELETE FROM meta WHERE key = 'daily_cache_ok';
+  `)
+  assert.equal(dailyCacheReady(legacy), false)
+  legacy.close()
+  assertParity("legacy-readonly")
+  const skipResult = await localUsage({ home, data }, { skipCollect: true })
+  assert.ok(skipResult.days.length > 0)
+
+  await collect({ home, data, now: NOW })
+  const migrated = new DatabaseSync(dbPath, { readOnly: true })
+  assert.equal(dailyCacheReady(migrated), true)
+  migrated.close()
+  assertParity("legacy-auto-migrated")
+})
+
+test("codexOutput fast path matches full JSON.parse across normal, huge, nested, and invalid outputs", () => {
+  const duration = (value: number) => (Number.isFinite(value) && value >= 0 && value < 86_400_000 ? Math.round(value) : null)
+  const reference = (output: unknown) => {
+    if (typeof output !== "string") return {}
+    if (output.startsWith("{") && output.length < 1 << 20) {
+      try {
+        const meta = JSON.parse(output).metadata
+        if (meta) return { error: Number.isInteger(meta.exit_code) ? meta.exit_code !== 0 : undefined, durationMs: duration(meta.duration_seconds * 1000) }
+      } catch {}
+    }
+    const [header] = output.slice(0, 4096).split(/^(?:Final output|Output):/m, 1)
+    const code = /^(?:Exit code:|Process exited with code) (-?\d+)\r?$/m.exec(header)
+    const wall = /^Wall time: ([\d.]+) seconds\r?$/m.exec(header)
+    return { error: code ? Number(code[1]) !== 0 : undefined, durationMs: wall ? duration(Number(wall[1]) * 1000) : null }
+  }
+
+  const big = "x".repeat(500_000)
+  const cases: unknown[] = [
+    null,
+    undefined,
+    123,
+    "Exit code: 0\nWall time: 1.25 seconds\nOutput:\nok",
+    "Process exited with code 2\nWall time: 0.4 seconds\nFinal output:\nboom",
+    JSON.stringify({ output: big }), // 500 KB JSON without "metadata"
+    JSON.stringify({ output: big, metadata: { exit_code: 0, duration_seconds: 1.234 } }),
+    JSON.stringify({ output: big, metadata: { exit_code: 1, duration_seconds: 0 } }),
+    JSON.stringify({ output: big, metadata: { exit_code: -1, duration_seconds: -0.5 } }),
+    JSON.stringify({ output: big, metadata: { exit_code: 1.5, duration_seconds: 2.6 } }),
+    JSON.stringify({ output: big, metadata: { exit_code: 0, duration_seconds: 99_999, note: "braces } { inside \"string\"" } }),
+    `{"output":"${big}", "metadata" : { "exit_code" : 0 , "duration_seconds" : 0.75 } }\n`,
+    JSON.stringify({ metadata: { exit_code: 1, duration_seconds: 0.3 }, output: big }), // metadata first, not trailing
+    JSON.stringify({ output: big, nested: { metadata: { exit_code: 1, duration_seconds: 0.5 } } }), // nested object
+    JSON.stringify({ output: `${big} "metadata":{"exit_code":1,"duration_seconds":0.5}` }), // inside JSON string
+    JSON.stringify({ output: big, key: "metadata" }), // string value
+    JSON.stringify({ output: big, metadata: null }),
+    JSON.stringify({ output: big, metadata: false }),
+    JSON.stringify({ output: big, metadata: {} }),
+    "{invalid json",
+    `{invalid ${"x".repeat(5000)} "metadata":{"exit_code":1}}`,
+    `{"output":"${"x".repeat(5000)}","metadata":{bad}}`,
+    "{" + "a".repeat(1 << 20) + "}", // >= 1 MiB skipped
+  ]
+  for (const input of cases) {
+    assert.deepStrictEqual(codexOutput(input), reference(input), `mismatch on ${String(input).slice(0, 80)}`)
+  }
+})
+
+test("collectWith batch coalescing and attribution fast-path match uncoalesced reference bit-for-bit", async t => {
+  const { DatabaseSync } = await import("node:sqlite")
+  const { home, data, write } = setup(t)
+  const cwd = join(home, "repo")
+  mkdirSync(join(cwd, ".git"), { recursive: true })
+
+  // 1. Attribution parity: compare fast-path attribution() against calling claudeMessages.parseRecord directly.
+  const attrRows = [
+    { type: "user", sessionId: "s-attr", uuid: "u1", timestamp: at(0), entrypoint: "t3-code", message: { role: "user", content: "Fix the bug" } },
+    { type: "user", sessionId: "s-attr", uuid: "u2", timestamp: at(100), toolUseResult: { stdout: "ok" }, message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "ok" }] } },
+    { type: "user", sessionId: "s-attr", uuid: "u3", timestamp: at(200), message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t2", content: "ok" }] } },
+    { type: "attachment", sessionId: "s-attr", uuid: "a1", timestamp: at(300), attachment: { type: "mcp_instructions_delta", addedNames: [] } },
+    { type: "attachment", sessionId: "s-attr", uuid: "a2", timestamp: at(400), attachment: { type: "queued_command", prompt: "Follow up", source_uuid: "q1" } },
+    { type: "user", sessionId: "s-attr", uuid: "u4", timestamp: at(500), isMeta: true, toolUseResult: {}, message: { role: "user", content: "<command-name>/review</command-name>" } },
+    { type: "user", sessionId: "s-attr", uuid: "u5", timestamp: at(600), message: { role: "user", content: [
+      { type: "tool_result", tool_use_id: "t3", content: "ok" },
+      { type: "text", text: "<task-notification><task-id>1</task-id><status>completed</status><summary>done</summary></task-notification>" },
+    ] } },
+  ]
+  const path = join(home, ".claude", "projects", "repo", "s-attr.jsonl")
+  const fakeHash = (...parts: string[]) => parts.join(":")
+  const fastAttr = attribution({ home, path, codex: false, hash: fakeHash })
+  const fastCtx: Record<string, unknown> = {}
+  const refCtx: Record<string, unknown> = {}
+  const refState = claudeMessages.initial()
+  const refContext = { place: { home, cwd: home, env: {} }, source: claudeMessages.fromPath(path), lineIndex: -1 }
+  for (const r of attrRows) {
+    const fastRet = fastAttr(r, fastCtx)
+    refContext.lineIndex++
+    if ((r as any).entrypoint) refCtx.t3 = /^t3[- ]code$/i.test((r as any).entrypoint)
+    refState.via = refCtx.t3 ? "t3-code" : "unknown"
+    const msg = claudeMessages.parseRecord(r, refState, refContext)[0]?.message
+    if (msg?.by === "wake" || ["prompt", "queued", "command", "brief"].includes(msg?.kind)) {
+      refCtx.run = typeof r.uuid === "string" ? fakeHash("claude", r.sessionId, "run", r.uuid) : null
+      refCtx.actor = msg.by === "wake" ? "automation" : msg.by === "user" ? "human" : "delegated"
+    }
+    assert.equal(fastRet, true)
+    assert.deepStrictEqual(fastCtx, refCtx, `attribution mismatch at ${r.uuid}`)
+  }
+
+  // 2. Coalesced collect() parity across streaming models, Claude tool_use->tool_result,
+  // Codex MCP function_call->begin->end->output, and item_completed override.
+  write(join(home, ".claude", "projects", "repo", "coal.jsonl"), jsonl([
+    { type: "user", sessionId: "s-coal", uuid: "u-1", timestamp: at(0), cwd, message: { role: "user", content: "run checks" } },
+    { type: "assistant", sessionId: "s-coal", timestamp: at(100), message: {
+      id: "msg-stream", model: "claude-sonnet-4-5-20250929",
+      usage: { input_tokens: 10, cache_creation_input_tokens: 5, cache_read_input_tokens: 100, output_tokens: 2, cost_usd: 0.01 },
+      content: [{ type: "tool_use", id: "tu-1", name: "Bash", input: {} }],
+    } },
+    { type: "assistant", sessionId: "s-coal", timestamp: at(200), message: {
+      id: "msg-stream", model: "claude-sonnet-4-5-20250929",
+      usage: { input_tokens: 10, cache_creation_input_tokens: 5, cache_read_input_tokens: 100, output_tokens: 45, cost_usd: 0.03 },
+      content: [{ type: "tool_use", id: "tu-2", name: "Read", input: {} }],
+    } },
+    { type: "user", sessionId: "s-coal", timestamp: at(400), toolUseResult: { stdout: "ok" }, message: {
+      role: "user", content: [{ type: "tool_result", tool_use_id: "tu-1", content: "ok" }],
+    } },
+    { type: "user", sessionId: "s-coal", timestamp: at(500), message: {
+      role: "user", content: [{ type: "tool_result", tool_use_id: "tu-2", is_error: true, content: "fail" }],
+    } },
+    { type: "assistant", sessionId: "s-coal", timestamp: at(600), message: { stop_reason: "end_turn", content: [{ type: "text", text: "done" }] } },
+  ]))
+  write(join(home, ".codex", "sessions", "rollout-coal.jsonl"), jsonl([
+    { timestamp: at(0), type: "session_meta", payload: { id: "codex-coal", cwd } },
+    { timestamp: at(50), type: "turn_context", payload: { model: "gpt-5.1-codex" } },
+    { timestamp: at(100), type: "event_msg", payload: { type: "token_count", info: { last_token_usage: { input_tokens: 500, cached_input_tokens: 200, output_tokens: 30, total_tokens: 530 }, total_token_usage: { total_tokens: 530 } } } },
+    { timestamp: at(120), type: "event_msg", payload: { type: "token_count", info: { last_token_usage: { input_tokens: 500, cached_input_tokens: 200, output_tokens: 40, total_tokens: 530 }, total_token_usage: { total_tokens: 530 } } } },
+    { timestamp: at(200), type: "response_item", payload: { type: "function_call", call_id: "c-mcp", name: "linear__list_issues", arguments: "{}" } },
+    { timestamp: at(210), type: "event_msg", payload: { type: "mcp_tool_call_begin", call_id: "c-mcp", invocation: { server: "linear", tool: "list_issues" } } },
+    { timestamp: at(360), type: "event_msg", payload: { type: "mcp_tool_call_end", call_id: "c-mcp", invocation: { server: "linear", tool: "list_issues" }, duration: { secs: 0, nanos: 150_000_000 }, result: { Err: "boom" } } },
+    { timestamp: at(370), type: "response_item", payload: { type: "function_call_output", call_id: "c-mcp", output: "ok" } },
+    { timestamp: at(400), type: "response_item", payload: { type: "function_call", call_id: "c-ovr", name: "generic_call", arguments: "{}" } },
+    { timestamp: at(450), type: "event_msg", payload: { type: "item_completed", item: { type: "McpToolCall", id: "c-ovr", server: "github", tool: "search", status: "completed", duration: 77 } } },
+  ]))
+
+  const stats = await collect({ home, data, now: NOW })
+  // Coalescing must collapse duplicate calls, streaming tokens, and MCP lifecycle steps into fewer DB writes.
+  assert.ok(stats.records < stats.lines, `expected coalescing (${stats.records} < ${stats.lines})`)
+
+  const db = new DatabaseSync(join(data, "usage", "usage.db"), { readOnly: true })
+  try {
+    const events = db.prepare("SELECT source, kind, name, server, duration_ms, error, input, cache_read, cache_write, output FROM events ORDER BY source, kind, name").all()
+    const bash = events.find((e: any) => e.name === "Bash")!
+    assert.equal(bash.error, 0)
+    const readTool = events.find((e: any) => e.name === "Read")!
+    assert.equal(readTool.error, 1)
+    const claudeModel = events.find((e: any) => e.source === "claude" && e.kind === "model")!
+    assert.equal(claudeModel.output, 45)
+    const codexModel = events.find((e: any) => e.source === "codex" && e.kind === "model")!
+    assert.equal(codexModel.output, 40)
+    const linearMcp = events.find((e: any) => e.server === "linear" && e.name === "list_issues")!
+    assert.equal(linearMcp.kind, "mcp")
+    assert.equal(linearMcp.duration_ms, 150)
+    assert.equal(linearMcp.error, 1)
+    const githubMcp = events.find((e: any) => e.server === "github" && e.name === "search")!
+    assert.equal(githubMcp.kind, "mcp")
+    assert.equal(githubMcp.duration_ms, 77)
+    assert.equal(githubMcp.error, 0)
+    const attr = db.prepare("SELECT actor, cost_usd FROM model_attribution WHERE cost_usd IS NOT NULL").get() as any
+    assert.equal(attr.actor, "human")
+    assert.equal(attr.cost_usd, 0.03)
+  } finally {
+    db.close()
+  }
+
+  // 3. Bit-exact SQLite table parity: replay the same raw records through uncoalesced writer(db)
+  // vs coalesced collect() and assert events, model_attribution, and session_state match row-for-row.
+  const { hasher: makeHasher, writer: makeWriter } = await import("../cli/src/usage/store.mjs")
+  const refData = join(home, "ref-data")
+  const refDb = openUsage(refData)
+  t.after(() => refDb.close())
+  const coalDb = new DatabaseSync(join(data, "usage", "usage.db"), { readOnly: true })
+  t.after(() => coalDb.close())
+  // Copy the exact salt so hashed ids match identically.
+  const salt = (coalDb.prepare("SELECT value FROM meta WHERE key = 'salt'").get() as any).value
+  refDb.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('salt', ?)").run(salt)
+  const refHash = makeHasher(refDb)
+  const refWrite = makeWriter(refDb)
+  const rawFiles: Array<[string, typeof claudeLine, boolean]> = [
+    [join(home, ".claude", "projects", "repo", "coal.jsonl"), claudeLine, false],
+    [join(home, ".codex", "sessions", "rollout-coal.jsonl"), codexLine, true],
+  ]
+  const refProjectCache = new Map()
+  for (const [filePath, parseFn, codex] of rawFiles) {
+    const attrFn = attribution({ home, path: filePath, codex, hash: refHash })
+    const ctx: Record<string, unknown> = {}
+    for (const line of readFileSync(filePath, "utf8").trim().split("\n")) {
+      const obj = JSON.parse(line)
+      if (!attrFn(obj, ctx)) continue
+      parseFn(obj, ctx, ({ key, invocationKey, session, ...rec }: any) => {
+        const sid = session ? refHash(rec.source, "session", session) : null
+        const id = rec.kind === "session" ? sid : refHash(rec.source, sid, "call", key)
+        const invocationId = invocationKey ? refHash(rec.source, sid, "call", invocationKey) : null
+        const atMs = rec.ts ?? rec.endTs
+        if (rec.kind === "session" && rec.status) rec.stateAt = atMs
+        refWrite({
+          ...rec,
+          id,
+          session: sid,
+          invocationId,
+          name: rec.name == null ? rec.name : label(rec.name),
+          server: rec.server ? label(rec.server) : rec.server,
+        })
+      }, refProjectCache)
+    }
+  }
+  for (const table of ["events", "model_attribution", "session_state"] as const) {
+    const actual = coalDb.prepare(`SELECT * FROM ${table} ORDER BY id`).all().map((r: any) => ({ ...r }))
+    const expected = refDb.prepare(`SELECT * FROM ${table} ORDER BY id`).all().map((r: any) => ({ ...r }))
+    assert.deepStrictEqual(actual, expected, `table ${table} diverged between coalesced and uncoalesced writes`)
+  }
 })

@@ -133,6 +133,54 @@ test("usage.db hourly maintenance uses the events_ts index and skips orphan scan
   assert.equal(count(file, "session_state"), 0)
 })
 
+test("usage.db expiry maintenance prunes expired days from daily_summary and daily_tokens while keeping live sessions", (t) => {
+  const data = tmp(t)
+  open(data).close()
+  const file = join(data, "usage", "usage.db")
+  const now = Date.now()
+  const expiredTs = now - 800 * DAY
+  const recentTs = now - 10 * DAY
+  const expiredDay = new Date(expiredTs).toISOString().slice(0, 10)
+  const recentDay = new Date(recentTs).toISOString().slice(0, 10)
+
+  // Seed expired + recent tool/model rows and a live-session whose ts is expired but end_ts is recent.
+  sql(file, `
+    INSERT INTO events (id, source, kind, name, server, ts, end_ts, duration_ms, error) VALUES
+      ('old-tool', 'claude', 'tool', 'Bash', '', ${expiredTs}, ${expiredTs + 100}, 100, 0),
+      ('new-tool', 'claude', 'tool', 'Read', '', ${recentTs}, ${recentTs + 50}, 50, 0),
+      ('live-sess', 'claude', 'session', 'claude', '', ${expiredTs}, ${now - DAY}, NULL, 0);
+    INSERT INTO events (id, source, kind, name, ts, input, cache_read, cache_write, output) VALUES
+      ('old-model', 'claude', 'model', 'claude-sonnet-4-5', ${expiredTs}, 100, 0, 0, 20),
+      ('new-model', 'claude', 'model', 'claude-sonnet-4-5', ${recentTs}, 200, 0, 0, 40);
+  `)
+  // Rebuild daily cache (while store_maintenance is still fresh so expiry does NOT run yet).
+  open(data).close()
+  const before = new DatabaseSync(file, { readOnly: true })
+  assert.equal((before.prepare("SELECT value FROM meta WHERE key = 'daily_cache_ok'").get() as any)?.value, "1")
+  assert.equal((before.prepare("SELECT count(*) AS n FROM daily_summary WHERE day = ?").get(expiredDay) as any).n, 2)
+  assert.equal((before.prepare("SELECT count(*) AS n FROM daily_tokens WHERE day = ?").get(expiredDay) as any).n, 1)
+  before.close()
+
+  // Rewind store_maintenance so hourly maintenance expires old rows and refreshes daily rollups incrementally.
+  rewind(file)
+  open(data).close()
+  const after = new DatabaseSync(file, { readOnly: true })
+  try {
+    assert.equal((after.prepare("SELECT value FROM meta WHERE key = 'daily_cache_ok'").get() as any)?.value, "1")
+    const summaryRows = after.prepare("SELECT day, kind, name FROM daily_summary ORDER BY day, kind, name").all().map((row: any) => ({ ...row }))
+    assert.deepEqual(summaryRows, [
+      { day: expiredDay, kind: "session", name: "claude" },
+      { day: recentDay, kind: "tool", name: "Read" },
+    ])
+    const tokenRows = after.prepare("SELECT day, name, input, output FROM daily_tokens ORDER BY day, name").all().map((row: any) => ({ ...row }))
+    assert.deepEqual(tokenRows, [
+      { day: recentDay, name: "claude-sonnet-4-5", input: 200, output: 40 },
+    ])
+  } finally {
+    after.close()
+  }
+})
+
 test("workflows.db is opened through the shared store, so it is cleaned and its log truncated", async (t) => {
   const home = tmp(t)
   const data = join(home, "data")

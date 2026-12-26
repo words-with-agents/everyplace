@@ -81,13 +81,77 @@ function codexDuration(d) {
   return m ? duration(Number(m[1]) * (m[2] === "s" ? 1000 : 1)) : null
 }
 
-function codexOutput(output) {
+const isJsonWs = (code) => code === 32 || code === 9 || code === 10 || code === 13
+
+function parseTrailingMetadata(output, metaIdx) {
+  let first = 1
+  while (first < output.length && isJsonWs(output.charCodeAt(first))) first++
+  if (output.charCodeAt(first) !== 34) return undefined
+
+  let before = metaIdx - 1
+  while (before >= 0 && isJsonWs(output.charCodeAt(before))) before--
+  if (before < 0 || (output.charCodeAt(before) !== 44 && output.charCodeAt(before) !== 123)) return undefined
+
+  let i = metaIdx + 10
+  while (i < output.length && isJsonWs(output.charCodeAt(i))) i++
+  if (output.charCodeAt(i) !== 58) return undefined
+  i++
+  while (i < output.length && isJsonWs(output.charCodeAt(i))) i++
+  if (output.charCodeAt(i) !== 123) return undefined
+
+  const objStart = i
+  const limit = Math.min(output.length, objStart + 4096)
+  let depth = 0
+  let inString = false
+  let escaped = false
+  let objEnd = -1
+  for (; i < limit; i++) {
+    const ch = output.charCodeAt(i)
+    if (inString) {
+      if (escaped) escaped = false
+      else if (ch === 92) escaped = true
+      else if (ch === 34) inString = false
+      continue
+    }
+    if (ch === 34) inString = true
+    else if (ch === 123) depth++
+    else if (ch === 125) {
+      depth--
+      if (depth === 0) {
+        objEnd = i
+        break
+      }
+    }
+  }
+  if (objEnd === -1) return undefined
+
+  let tail = objEnd + 1
+  while (tail < output.length && isJsonWs(output.charCodeAt(tail))) tail++
+  if (output.charCodeAt(tail) !== 125) return undefined
+  tail++
+  while (tail < output.length && isJsonWs(output.charCodeAt(tail))) tail++
+  if (tail !== output.length) return undefined
+
+  try {
+    return JSON.parse(output.slice(objStart, objEnd + 1))
+  } catch {
+    return undefined
+  }
+}
+
+export function codexOutput(output) {
   if (typeof output !== "string") return {}
   if (output.startsWith("{") && output.length < 1 << 20) {
-    try {
-      const meta = JSON.parse(output).metadata
+    const metaIdx = output.lastIndexOf("\"metadata\"")
+    if (metaIdx !== -1) {
+      let meta = output.length > 4096 ? parseTrailingMetadata(output, metaIdx) : undefined
+      if (meta === undefined) {
+        try {
+          meta = JSON.parse(output).metadata
+        } catch {}
+      }
       if (meta) return { error: Number.isInteger(meta.exit_code) ? meta.exit_code !== 0 : undefined, durationMs: duration(meta.duration_seconds * 1000) }
-    } catch {}
+    }
   }
   const [header] = output.slice(0, 4096).split(/^(?:Final output|Output):/m, 1)
   const code = /^(?:Exit code:|Process exited with code) (-?\d+)\r?$/m.exec(header)
