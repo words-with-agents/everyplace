@@ -10,6 +10,12 @@ import type { Frame } from "./stdio-rpc.js"
 type Command = (method: string, params: object) => Promise<Frame>
 type Usage = NonNullable<Extract<HarnessEvent, { type: "terminal" }>["usage"]>
 
+const SUMMARY_FIELD = /^summary\.(\d+)$/
+
+function itemText(value?: Frame) {
+  return string(value?.text) ?? (Array.isArray(value?.summary) ? value.summary.join("\n") : string(value?.fallbackText) ?? "")
+}
+
 function toolArgs(value: unknown): unknown {
   if (typeof value !== "string") return value
   try { return JSON.parse(value) }
@@ -51,6 +57,7 @@ export function museTurn(sessionId: string, id: string, command: Command, option
   const queue = eventQueue()
   const { emit, events } = queue
   const items = new Map<string, Frame>()
+  const textLengths = new Map<string, number>()
   const requests = new Map<string, Frame>()
   let usage: Usage | undefined
   let hasSubagents = false
@@ -73,45 +80,74 @@ export function museTurn(sessionId: string, id: string, command: Command, option
   function publish(item: Frame, delta?: Frame) {
     const key = String(item.itemId)
     const previous = items.get(key)
+    let directSuffix: string | undefined
     if (delta) {
       if (!previous || previous.status !== "inProgress") return
       const field = string(delta.field) ?? "text"
-      const index = /^summary\.(\d+)$/.exec(field)?.[1]
-      if (index && Number(index) < 100) {
-        const summary = Array.isArray(previous.summary) ? [...previous.summary] : []
-        summary[Number(index)] = (summary[Number(index)] ?? "") + delta.delta
-        item = { ...previous, summary }
+      if (field === "text") {
+        item = { ...previous, text: String(previous.text ?? "") + delta.delta }
+        if (typeof delta.delta === "string" && (
+          typeof previous.text === "string" && previous.text.length > 0
+          || (previous.text === undefined || previous.text === "") && !Array.isArray(previous.summary) && !string(previous.fallbackText)
+        )) {
+          directSuffix = delta.delta
+        }
       }
-      else if (field === "text") item = { ...previous, text: String(previous.text ?? "") + delta.delta }
       else if (field === "visibleOutput" || field === "output") {
         item = { ...previous, visibleOutput: String(previous.visibleOutput ?? "") + delta.delta }
         emit({ type: "data", id: key, kind: "item/delta", value: delta.delta })
+        directSuffix = ""
       }
-      else return
+      else {
+        const index = SUMMARY_FIELD.exec(field)?.[1]
+        const idx = index ? Number(index) : -1
+        if (idx < 0 || idx >= 100) return
+        const prevSummary = Array.isArray(previous.summary) ? previous.summary : undefined
+        const summary = prevSummary ? prevSummary.slice() : []
+        const prevSlot = summary[idx]
+        summary[idx] = (prevSlot ?? "") + delta.delta
+        item = { ...previous, summary }
+        if (string(previous.text)) directSuffix = ""
+        else if (typeof delta.delta === "string" && prevSummary && idx === prevSummary.length - 1 && (prevSlot === undefined || typeof prevSlot === "string")) {
+          directSuffix = delta.delta
+        }
+      }
     }
     else if (previous && Number(previous.revision) >= Number(item.revision)) return
     items.set(key, item)
     if (item.kind === "agentMessage" || item.kind === "reasoning") {
-      const text = (value?: Frame) => string(value?.text) ?? (Array.isArray(value?.summary) ? value.summary.join("\n") : string(value?.fallbackText) ?? "")
-      const suffix = text(item).slice(text(previous).length)
+      const prevLen = textLengths.get(key) ?? itemText(previous).length
+      let suffix: string
+      if (directSuffix !== undefined) {
+        suffix = directSuffix
+        textLengths.set(key, prevLen + suffix.length)
+      }
+      else {
+        const full = itemText(item)
+        suffix = full.slice(prevLen)
+        textLengths.set(key, full.length)
+      }
       if (!suffix) return
       if (item.kind === "reasoning") emit({ type: "reasoning", id: key, text: suffix })
       else emit({ type: "text", id: key, messageId: key, phase: "final", text: suffix })
     }
-    else if (item.kind === "workflow" || item.kind === "subagent") {
-      hasSubagents = true
-      emit({ type: "task", id: key, kind: item.kind, value: item })
-    }
-    else if (item.kind === "toolCall" || item.kind === "userShell") {
-      const name = string(item.tool) ?? String(item.kind)
-      const input = toolArgs(item.args ?? item.commandText)
-      if (!previous) emit({ type: "tool-start", id: key, name, input })
-      if (item.status !== "inProgress" && (!previous || previous.status === "inProgress")) {
-        emit({
-          type: "tool-end", id: key, name, input, durationMs: count(item.durationMs),
-          output: item.visibleOutput ?? item.result ?? item.text ?? item.fallbackText,
-          error: item.status === "completed" ? undefined : string(item.failureReason) ?? "Muse tool failed",
-        })
+    else {
+      textLengths.delete(key)
+      if (item.kind === "workflow" || item.kind === "subagent") {
+        hasSubagents = true
+        emit({ type: "task", id: key, kind: item.kind, value: item })
+      }
+      else if (item.kind === "toolCall" || item.kind === "userShell") {
+        const name = string(item.tool) ?? String(item.kind)
+        const input = toolArgs(item.args ?? item.commandText)
+        if (!previous) emit({ type: "tool-start", id: key, name, input })
+        if (item.status !== "inProgress" && (!previous || previous.status === "inProgress")) {
+          emit({
+            type: "tool-end", id: key, name, input, durationMs: count(item.durationMs),
+            output: item.visibleOutput ?? item.result ?? item.text ?? item.fallbackText,
+            error: item.status === "completed" ? undefined : string(item.failureReason) ?? "Muse tool failed",
+          })
+        }
       }
     }
   }

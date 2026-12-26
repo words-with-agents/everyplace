@@ -168,9 +168,16 @@ export function openCodeTurn(api: Server, session: string, model: unknown, text:
       const blockType = kind ?? previous?.type ?? data.field
       if (blockType !== "text" && blockType !== "reasoning") return
       const before = previous?.text ?? ""
-      const text = string(part.text ?? data.text) ?? before + (string(data.delta) ?? "")
-      if (blockType === "reasoning" && text.length > before.length) emit({ type: "reasoning", id, text: text.slice(before.length) })
-      blocks.set(id, { type: blockType, messageId, text })
+      const snapshot = string(part.text ?? data.text)
+      if (snapshot !== undefined) {
+        if (blockType === "reasoning" && snapshot.length > before.length) emit({ type: "reasoning", id, text: snapshot.slice(before.length) })
+        blocks.set(id, { type: blockType, messageId, text: snapshot })
+      }
+      else {
+        const delta = string(data.delta) ?? ""
+        if (blockType === "reasoning" && delta) emit({ type: "reasoning", id, text: delta })
+        blocks.set(id, { type: blockType, messageId, text: delta ? before + delta : before })
+      }
     }
     else if (type === "session.execution.succeeded" || type === "session.idle" || type === "session.status" && object(data.status).type === "idle") finish("completed")
     else if (type === "session.execution.interrupted") finish("aborted")

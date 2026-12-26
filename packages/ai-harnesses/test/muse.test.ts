@@ -2,8 +2,10 @@ import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
-import { expect, onTestFinished, test } from "vitest"
+import { expect, onTestFinished, test, vi } from "vitest"
 import { muse } from "../src/muse.js"
+import { museTurn } from "../src/muse-turn.js"
+import type { OpenOptions } from "../src/shared.js"
 import { collect } from "./fixtures/events.js"
 
 async function fixture(mcp = true) {
@@ -106,4 +108,130 @@ test("Muse stops on close while the handshake is pending", async () => {
   const agent = muse({ ...options, onConnect(connection) { closing = connection.close() } })
   await expect(agent.open()).rejects.toThrow("muse closed")
   await closing
+})
+
+const museOptions: OpenOptions = {
+  cwd: process.cwd(), threadId: "t1", runtimeMode: "approval-required",
+  environment: {}, settings: {}, onConnect() {},
+}
+
+test("preserves exact Muse delta semantics across summaries, fallbacks, snapshots and multiple items", async () => {
+  const turn = museTurn("s1", "t1", async () => ({}), museOptions)
+  const received = collect(turn.handle.events)
+  const send = (method: string, params: Record<string, unknown>) => turn.receive({ method, params: { sessionId: "s1", turnId: "t1", ...params } })
+
+  // Normal text streaming + empty delta + mid-stream repeating/extending snapshots + lagging snapshot + completion
+  send("item/started", { item: { itemId: "m1", kind: "agentMessage", status: "inProgress", revision: 1, text: "" } })
+  send("item/delta", { itemId: "m1", field: "text", delta: "hel" })
+  send("item/delta", { itemId: "m1", field: "text", delta: "" })
+  send("item/delta", { itemId: "m1", field: "text", delta: "lo" })
+  send("item/updated", { item: { itemId: "m1", kind: "agentMessage", status: "inProgress", revision: 2, text: "hello" } })
+  send("item/updated", { item: { itemId: "m1", kind: "agentMessage", status: "inProgress", revision: 3, text: "hello!" } })
+  send("item/delta", { itemId: "m1", field: "text", delta: " world" })
+  send("item/updated", { item: { itemId: "m1", kind: "agentMessage", status: "inProgress", revision: 4, text: "short" } })
+  send("item/delta", { itemId: "m1", field: "text", delta: "er" })
+  send("item/completed", { item: { itemId: "m1", kind: "agentMessage", status: "completed", revision: 5, text: "shorter." } })
+  send("item/delta", { itemId: "m1", field: "text", delta: "ignored" })
+
+  // Multi-paragraph summary.0 -> summary.1 -> summary.2 + out-of-order updates + summary while text is set
+  send("item/started", { item: { itemId: "r1", kind: "reasoning", status: "inProgress", revision: 1, summary: [""] } })
+  send("item/delta", { itemId: "r1", field: "summary.0", delta: "ab" })
+  send("item/delta", { itemId: "r1", field: "summary.0", delta: "" })
+  send("item/delta", { itemId: "r1", field: "summary.1", delta: "cd" })
+  send("item/delta", { itemId: "r1", field: "summary.1", delta: "e" })
+  send("item/delta", { itemId: "r1", field: "summary.2", delta: "f" })
+  send("item/delta", { itemId: "r1", field: "summary.0", delta: "XY" })
+  send("item/completed", { item: { itemId: "r1", kind: "reasoning", status: "completed", revision: 2, summary: ["abXY", "cde", "f!"] } })
+
+  // Out-of-order jump (summary.0 -> summary.2 -> summary.1) starting without summary array
+  send("item/started", { item: { itemId: "r2", kind: "reasoning", status: "inProgress", revision: 1 } })
+  send("item/delta", { itemId: "r2", field: "summary.0", delta: "a" })
+  send("item/delta", { itemId: "r2", field: "summary.2", delta: "c" })
+  send("item/delta", { itemId: "r2", field: "summary.2", delta: "d" })
+  send("item/delta", { itemId: "r2", field: "summary.1", delta: "b" })
+
+  // fallbackText -> text transition (shorter than fallback, then extending past fallback) + ignored summary delta once text exists
+  send("item/started", { item: { itemId: "m2", kind: "agentMessage", status: "inProgress", revision: 1, fallbackText: "hello" } })
+  send("item/delta", { itemId: "m2", field: "text", delta: "hi" })
+  send("item/delta", { itemId: "m2", field: "text", delta: " there" })
+  send("item/delta", { itemId: "m2", field: "summary.0", delta: "ignored" })
+
+  // fallbackText -> summary.0 transition + interleaved tool visibleOutput delta
+  send("item/started", { item: { itemId: "r3", kind: "reasoning", status: "inProgress", revision: 1, fallbackText: "abcd" } })
+  send("item/delta", { itemId: "r3", field: "summary.0", delta: "xy" })
+  send("item/delta", { itemId: "r3", field: "summary.0", delta: "z!" })
+  send("item/started", { item: { itemId: "t1", kind: "toolCall", tool: "shell", status: "inProgress", revision: 1 } })
+  send("item/delta", { itemId: "t1", field: "visibleOutput", delta: "out" })
+  send("item/completed", { item: { itemId: "t1", kind: "toolCall", tool: "shell", status: "completed", revision: 2, visibleOutput: "out" } })
+
+  send("turn/completed", { terminal: "completed" })
+  expect(await received).toEqual([
+    { type: "text", id: "m1", messageId: "m1", phase: "final", text: "hel" },
+    { type: "text", id: "m1", messageId: "m1", phase: "final", text: "lo" },
+    { type: "text", id: "m1", messageId: "m1", phase: "final", text: "!" },
+    { type: "text", id: "m1", messageId: "m1", phase: "final", text: " world" },
+    { type: "text", id: "m1", messageId: "m1", phase: "final", text: "er" },
+    { type: "text", id: "m1", messageId: "m1", phase: "final", text: "." },
+    { type: "reasoning", id: "r1", text: "ab" },
+    { type: "reasoning", id: "r1", text: "\ncd" },
+    { type: "reasoning", id: "r1", text: "e" },
+    { type: "reasoning", id: "r1", text: "\nf" },
+    { type: "reasoning", id: "r1", text: "\nf" },
+    { type: "reasoning", id: "r1", text: "!" },
+    { type: "reasoning", id: "r2", text: "a" },
+    { type: "reasoning", id: "r2", text: "\n\nc" },
+    { type: "reasoning", id: "r2", text: "d" },
+    { type: "reasoning", id: "r2", text: "d" },
+    { type: "text", id: "m2", messageId: "m2", phase: "final", text: "hello" },
+    { type: "text", id: "m2", messageId: "m2", phase: "final", text: " there" },
+    { type: "reasoning", id: "r3", text: "abcd" },
+    { type: "reasoning", id: "r3", text: "z!" },
+    { type: "tool-start", id: "t1", name: "shell", input: undefined },
+    { type: "data", id: "t1", kind: "item/delta", value: "out" },
+    { type: "tool-end", id: "t1", name: "shell", input: undefined, durationMs: undefined, output: "out", error: undefined },
+    { type: "terminal", outcome: "completed", usage: undefined, reason: undefined },
+  ])
+})
+
+test("streams large Muse text and summary deltas without per-delta join or slice", async () => {
+  const turn = museTurn("s1", "t1", async () => ({}), museOptions)
+  const received = collect(turn.handle.events)
+  const send = (method: string, params: Record<string, unknown>) => turn.receive({ method, params: { sessionId: "s1", turnId: "t1", ...params } })
+  const count = 2000
+  const chunk = "hello world "
+
+  send("item/started", { item: { itemId: "r1", kind: "reasoning", status: "inProgress", revision: 1, summary: [""] } })
+  send("item/started", { item: { itemId: "m1", kind: "agentMessage", status: "inProgress", revision: 1, text: "" } })
+
+  const joinSpy = vi.spyOn(Array.prototype, "join")
+  const sliceSpy = vi.spyOn(String.prototype, "slice")
+  try {
+    for (let i = 0; i < count; i++) {
+      send("item/delta", { itemId: "r1", field: "summary.0", delta: chunk })
+      send("item/delta", { itemId: "m1", field: "text", delta: chunk })
+    }
+    expect(joinSpy).toHaveBeenCalledTimes(0)
+    expect(sliceSpy).toHaveBeenCalledTimes(0)
+
+    for (let i = 0; i < 500; i++) {
+      send("item/delta", { itemId: "r1", field: "summary.1", delta: chunk })
+    }
+    // Only the initial transition to summary.1 falls back to join+slice once.
+    expect(joinSpy.mock.calls.length).toBeLessThanOrEqual(2)
+    expect(sliceSpy.mock.calls.length).toBeLessThanOrEqual(1)
+  }
+  finally {
+    joinSpy.mockRestore()
+    sliceSpy.mockRestore()
+  }
+
+  send("item/completed", { item: { itemId: "r1", kind: "reasoning", status: "completed", revision: 2, summary: [chunk.repeat(count), chunk.repeat(500) + "!"] } })
+  send("item/completed", { item: { itemId: "m1", kind: "agentMessage", status: "completed", revision: 2, text: chunk.repeat(count) + "!" } })
+  send("turn/completed", { terminal: "completed" })
+
+  const events = await received
+  const reasoning = events.filter(event => event.type === "reasoning").map(event => event.text).join("")
+  const text = events.filter(event => event.type === "text").map(event => event.text).join("")
+  expect(reasoning).toBe(chunk.repeat(count) + "\n" + chunk.repeat(500) + "!")
+  expect(text).toBe(chunk.repeat(count) + "!")
 })
