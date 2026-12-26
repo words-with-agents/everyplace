@@ -172,11 +172,12 @@ export async function checkPublishPaths(paths, root, directory) {
   for (let index = 0; active.length > 0; index++) {
     const missing = [...new Set(active.map(item => item.sha).filter(sha => !directories.has(sha)))]
     const errors = new Map()
-    if (missing.length) {
-      const settled = await Promise.allSettled(missing.map(async sha => new Map((await directory(sha)).map(entry => [entry.path, entry]))))
+    for (let start = 0; start < missing.length; start += MAX_IN_FLIGHT) {
+      const batch = missing.slice(start, start + MAX_IN_FLIGHT)
+      const settled = await Promise.allSettled(batch.map(async sha => new Map((await directory(sha)).map(entry => [entry.path, entry]))))
       for (const [offset, result] of settled.entries()) {
-        if (result.status === "fulfilled") directories.set(missing[offset], result.value)
-        else errors.set(missing[offset], result.reason)
+        if (result.status === "fulfilled") directories.set(batch[offset], result.value)
+        else errors.set(batch[offset], result.reason)
       }
     }
     const nextActive = []

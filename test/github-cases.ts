@@ -694,10 +694,12 @@ test("checkPublishPaths batches directory fetches by depth while preserving exac
       { path: "b", type: "tree", sha: shaOf("b") },
       { path: "c", type: "tree", sha: shaOf("c") },
       { path: "d", type: "tree", sha: shaOf("d") },
+      { path: "e", type: "tree", sha: shaOf("e") },
     ],
     [shaOf("a")]: [{ path: "file.md", type: "blob", sha: shaOf("9") }],
     [shaOf("b")]: [{ path: "file.md", type: "blob", sha: shaOf("9") }],
     [shaOf("c")]: [{ path: "file.md", type: "blob", sha: shaOf("9") }],
+    [shaOf("e")]: [],
     [shaOf("d")]: [{ path: "file.md", type: "blob", sha: shaOf("9") }],
   }
   let inFlight = 0
@@ -712,12 +714,12 @@ test("checkPublishPaths batches directory fetches by depth while preserving exac
     return trees[sha]
   }
   await checkPublishPaths(
-    ["skills/review/a/file.md", "skills/review/b/file.md", "skills/review/c/file.md", "skills/review/d/file.md"],
+    ["skills/review/a/file.md", "skills/review/b/file.md", "skills/review/c/file.md", "skills/review/d/file.md", "skills/review/e/file.md"],
     shaOf("0"),
     directory,
   )
-  assert.equal(maxInFlight, 4, "all 4 sibling directories at depth 3 fetch concurrently")
-  assert.equal(fetched.length, 7, "each unique directory sha fetched once")
+  assert.equal(maxInFlight, 4, "only four sibling directories fetch concurrently")
+  assert.equal(fetched.length, 8, "each unique directory sha fetched once")
 
   // Collision order: earlier path colliding at depth 4 wins over later path colliding at depth 2.
   const collisionTrees: Record<string, { path: string, type: string, sha: string }[]> = {

@@ -669,6 +669,17 @@ test("saved() uses cryptographic baseline fast-path matching inspect() and falls
   assert.equal(fast.digest, full.digest)
   assert.deepEqual(fast.files, full.files)
 
+  // Legacy revisions and obsolete validation rules require a fresh scan.
+  const historyPath = join(dir, "current/history.json")
+  const history = JSON.parse(readFileSync(historyPath, "utf8"))
+  for (const version of [undefined, 0]) {
+    writeFileSync(historyPath, JSON.stringify({ ...history, validationVersion: version }))
+    utf8BufferDecodes = 0
+    assert.equal(saved(dir).digest, fast.digest)
+    assert.ok(utf8BufferDecodes > 0, "stale validation must trigger full inspection")
+  }
+  writeFileSync(historyPath, JSON.stringify(history))
+
   // 1. 1-byte modification falls back to inspect() and updates digest.
   const payloadFile = join(filesRoot, "notes/sub/payload.js")
   const origPayload = readFileSync(payloadFile)

@@ -60,6 +60,8 @@ export function incoming(source) {
   return inspect(files)
 }
 
+// Bump when credential scanning or private skill validation changes. Stored per revision.
+export const VALIDATION_VERSION = 1
 const SHA256_HEX = /^[a-f0-9]{64}$/
 
 function inspectBaseline(files, baseline) {
@@ -116,7 +118,8 @@ export function saved(dir, id = readLink(join(dir, "current")), { allowDamaged =
     : []
   try {
     const files = folderFiles(join(root, "files"))
-    const live = inspectBaseline(files, baseline) ?? inspect(files)
+    const verified = history?.validationVersion === VALIDATION_VERSION ? inspectBaseline(files, baseline) : null
+    const live = verified ?? inspect(files)
     if (baselineSkills.some(name => !live.skills.has(name))) {
       return { ...live, ...metadata, damaged: true, skills: new Set([...live.skills, ...baselineSkills]) }
     }
