@@ -112,9 +112,17 @@ type CachedFile<T> = {
   value: T
 }
 
+interface RootScanState {
+  running: Promise<void>
+  next?: {
+    homes: Set<string>
+    promise: Promise<HomeTranscriptIndex | undefined>
+  }
+}
+
 const transcriptIndex = new Map<string, HomeTranscriptIndex>()
 const homeToRealRoot = new Map<string, string>()
-const activeScans = new Map<string, Promise<unknown>>()
+const activeScans = new Map<string, RootScanState>()
 const stores = new Map<string, RotationStore>()
 const settingsCache = new Map<string, CachedFile<string | undefined>>()
 const fallbackCache = new Map<string, CachedFile<ClaudeFallbackRule[]>>()
@@ -392,19 +400,37 @@ async function scanTranscriptRootAsync(realRoot: string, homes: string[]): Promi
   return index
 }
 
-async function refreshTranscriptIndexAsync(realRoot: string, homes: string[]): Promise<HomeTranscriptIndex | undefined> {
-  const prev = activeScans.get(realRoot)
-  let release!: () => void
-  const gate = new Promise<void>(resolve => { release = resolve })
-  const tail = prev ? prev.then(() => gate, () => gate) : gate
-  activeScans.set(realRoot, tail)
-  try {
-    if (prev) await prev.catch(() => {})
-    return await scanTranscriptRootAsync(realRoot, homes)
-  } finally {
-    release()
-    if (activeScans.get(realRoot) === tail) activeScans.delete(realRoot)
+function finishRootScan(realRoot: string, entry: RootScanState, token: Promise<void>) {
+  if (entry.running === token && !entry.next && activeScans.get(realRoot) === entry) {
+    activeScans.delete(realRoot)
   }
+}
+
+function refreshTranscriptIndexAsync(realRoot: string, homes: string[]): Promise<HomeTranscriptIndex | undefined> {
+  const state = activeScans.get(realRoot)
+  if (!state) {
+    const scan = scanTranscriptRootAsync(realRoot, homes)
+    const token = scan.then(() => {}, () => {})
+    const entry: RootScanState = { running: token }
+    activeScans.set(realRoot, entry)
+    void token.then(() => finishRootScan(realRoot, entry, token))
+    return scan
+  }
+  if (state.next) {
+    for (const home of homes) state.next.homes.add(home)
+    return state.next.promise
+  }
+  const nextHomes = new Set(homes)
+  const prevRunning = state.running
+  const nextPromise = prevRunning.then(() => {
+    state.next = undefined
+    return scanTranscriptRootAsync(realRoot, Array.from(nextHomes))
+  })
+  const token = nextPromise.then(() => {}, () => {})
+  state.running = token
+  state.next = { homes: nextHomes, promise: nextPromise }
+  void token.then(() => finishRootScan(realRoot, state, token))
+  return nextPromise
 }
 
 function scanTranscriptRootSync(realRoot: string, homes: string[]): HomeTranscriptIndex | undefined {

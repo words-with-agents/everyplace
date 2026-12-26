@@ -354,6 +354,9 @@ function parseFrame(line) {
   }
 }
 
+const isStreamProgress = line =>
+  line.startsWith('{"type":"stream_event",') || line.startsWith('{"type":"tool_progress",')
+
 function sdkSession() {
   const setup = new Map()
   const pending = new Map()
@@ -371,6 +374,11 @@ function sdkSession() {
   let taskPending = false
   let quotaFailure = ""
   input.on("line", line => {
+    if (busy && line.startsWith('{"type":"user",')) {
+      unanswered = false
+      return
+    }
+    if (!promptHooks.size && !unanswered && line.startsWith('{"type":"control_response",')) return
     const frame = parseFrame(line)
     if (frame?.type === "user") {
       unanswered = !busy && !frame.parent_tool_use_id && frame.message?.role === "user"
@@ -411,6 +419,15 @@ function sdkSession() {
       let held = "", next
       for await (const line of createInterface({ input: child.stdout })) {
         if (next) continue
+        if (!restoring.size) {
+          const progress = isStreamProgress(line)
+          if (progress || (!unanswered && line.startsWith('{"type":"user",'))) {
+            if (progress) unanswered = false
+            if (!process.stdout.write(held + line + "\n")) await once(process.stdout, "drain")
+            held = ""
+            continue
+          }
+        }
         const event = parseFrame(line)
         if (restoring.size && !isRestoreTraffic(event))
           await failRestore("Claude resumed the SDK turn before restoring its configuration")
@@ -590,8 +607,10 @@ async function printClaude(dir, args, env, format, live, model) {
     return limited
   }
   function observeLine(line) {
-    if (format === "json" || format === "stream-json") observe(parseFrame(line))
-    else if (/^API Error: (Request rejected \(429\)|429\b)/.test(line)) textLimit = true
+    if (format === "json" || format === "stream-json") {
+      if (isStreamProgress(line) || line.startsWith('{"type":"user",')) return
+      observe(parseFrame(line))
+    } else if (/^API Error: (Request rejected \(429\)|429\b)/.test(line)) textLimit = true
   }
   if (!live) {
     child.stdout.on("data", chunk => {

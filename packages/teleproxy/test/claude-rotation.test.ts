@@ -1042,3 +1042,109 @@ test("failed transcript scans drain folder workers before reporting the error", 
   assert.equal(completed, 1)
   assert.equal((await lookup()).error, "unknown_session")
 })
+
+test("concurrent handoff probes coalesce onto one trailing scan while preserving freshness, tamper detection, and error isolation", async t => {
+  const { dir, root } = claudeFixture(t, ["alpha", "beta"])
+  const store = join(dir, "shared-coalesce")
+  mkdirSync(store, { recursive: true, mode: 0o700 })
+  const folderCount = 20
+  const ids: string[] = []
+  for (let i = 0; i < folderCount; i++) {
+    const folder = join(store, `p-${String(i).padStart(2, "0")}`)
+    mkdirSync(folder, { recursive: true, mode: 0o700 })
+    if (i < 8) {
+      const id = randomUUID()
+      ids.push(id)
+      writeFileSync(join(folder, `${id}.jsonl`), "history\n", { mode: 0o600 })
+    }
+  }
+  for (const name of ["alpha", "beta"]) symlinkSync(store, join(root, name, "projects"))
+  await new Promise(resolve => setTimeout(resolve, 30))
+
+  const router = new Router()
+  const alpha = claudeProfiles(dir).find(p => p.name === "alpha")!
+  for (const id of ids) {
+    selectClaude(dir, router, { event: "started", registration: alpha.registration, key: hash("session", id), directory: hash("cwd:all", "/tmp") })
+  }
+  selectClaude(dir, router, { event: "limited", registration: alpha.registration })
+
+  // Warm the shared transcript index once.
+  const probe = (id: string) => selectClaudeAsync(dir, router, { key: hash("session", id), resume: true, handoff: true, probe: true })
+  assert.ok((await probe(ids[0])).transcript)
+
+  // 8 concurrent handoffs should coalesce into at most 2 scans (in-flight + 1 trailing), not 8 serial scans.
+  const lstatMock = t.mock.method(fsp, "lstat")
+  const results = await Promise.all(ids.map(probe))
+  assert.equal(results.filter(r => r.transcript).length, ids.length)
+  assert.ok(
+    lstatMock.mock.callCount() <= 2 * folderCount + ids.length,
+    `expected <= ${2 * folderCount + ids.length} lstats for 8 concurrent probes, got ${lstatMock.mock.callCount()}`,
+  )
+  lstatMock.mock.restore()
+
+  // Mid-scan freshness + duplicate tamper detection: a new file and a duplicate written while scan 1 is in-flight
+  // must both be observed by callers that coalesce onto the trailing scan.
+  const freshId = randomUUID()
+  const dupId = ids[0]
+  selectClaude(dir, router, { event: "started", registration: alpha.registration, key: hash("session", freshId), directory: hash("cwd:all", "/tmp") })
+
+  let releaseScan1!: () => void
+  const scan1Paused = new Promise<void>(resolve => { releaseScan1 = resolve })
+  let enteredScan1!: () => void
+  const atScan1 = new Promise<void>(resolve => { enteredScan1 = resolve })
+  const origLstat = fsp.lstat
+  let paused = false
+  const holdMock = t.mock.method(fsp, "lstat", async (path: string) => {
+    if (!paused && String(path).startsWith(store + "/")) {
+      paused = true
+      enteredScan1()
+      await scan1Paused
+    }
+    return origLstat(path)
+  })
+
+  const p1 = probe(ids[1])
+  await atScan1
+  // Write a brand-new transcript and a duplicate while scan 1 is paused mid-flight.
+  writeFileSync(join(store, "p-00", `${freshId}.jsonl`), "new\n", { mode: 0o600 })
+  writeFileSync(join(store, "p-01", `${dupId}.jsonl`), "dup\n", { mode: 0o600 })
+  const pFresh = probe(freshId)
+  const pDup = probe(dupId)
+  releaseScan1()
+
+  const [r1, rFresh, rDup] = await Promise.all([p1, pFresh, pDup])
+  holdMock.mock.restore()
+  assert.ok(r1.transcript)
+  assert.equal(rFresh.transcript, join(root, "alpha", "projects", "p-00", `${freshId}.jsonl`))
+  assert.equal(rDup.error, "session_limited")
+  rmSync(join(store, "p-01", `${dupId}.jsonl`))
+
+  // Error isolation: if scan 1 rejects, callers coalesced onto the trailing scan still succeed.
+  const denied = Object.assign(new Error("permission denied"), { code: "EACCES" })
+  let releaseFail!: () => void
+  const failGate = new Promise<void>(resolve => { releaseFail = resolve })
+  let enteredFail!: () => void
+  const atFail = new Promise<void>(resolve => { enteredFail = resolve })
+  let failedOnce = false
+  const failMock = t.mock.method(fsp, "lstat", async (path: string) => {
+    if (!failedOnce && String(path).startsWith(store + "/")) {
+      failedOnce = true
+      enteredFail()
+      await failGate
+      throw denied
+    }
+    return origLstat(path)
+  })
+
+  const f1 = probe(ids[2])
+  await atFail
+  const f2 = probe(ids[3])
+  const f3 = probe(ids[4])
+  releaseFail()
+
+  await assert.rejects(f1, denied)
+  const [ok2, ok3] = await Promise.all([f2, f3])
+  failMock.mock.restore()
+  assert.ok(ok2.transcript)
+  assert.ok(ok3.transcript)
+})

@@ -228,3 +228,85 @@ test("read-only history handles set busy_timeout and daily queries use the daily
   assert.match(plan, /SEARCH daily USING INDEX daily_day/)
   assert.doesNotMatch(plan, /USE TEMP B-TREE FOR ORDER BY/)
 })
+
+test("daily pages skip snapshot rollup when daily rows fill the page strictly before the first snapshot, and preserve overlap parity", (t) => {
+  const db = openHistory(folder(t))
+  t.after(() => db.close())
+  const baseDay = Math.floor(T0 / DAY) * DAY
+  const acctA = "a".repeat(32)
+  const acctB = "b".repeat(32)
+  const acctC = "c".repeat(32)
+
+  const insDaily = db.prepare("INSERT INTO daily VALUES (?, ?, 'codex', ?, 20, 30, NULL, 60, 70, NULL, 'pro', 1, 'Weekly')")
+  for (let d = 0; d < 4; d++) {
+    for (const id of [acctA, acctB, acctC]) insDaily.run(id, baseDay + d * DAY, id.slice(0, 4))
+  }
+  const snapDay = baseDay + 10 * DAY
+  const insSnap = db.prepare("INSERT INTO snapshots VALUES (?, ?, 'codex', ?, 'ready', 50, NULL, 60, NULL, NULL, 'pro', 1, 'Weekly', NULL)")
+  for (let h = 0; h < 72; h++) {
+    for (const id of [acctA, acctB, acctC]) insSnap.run(id, snapDay + h * HOUR, id.slice(0, 4))
+  }
+
+  let snapIterRows = 0
+  const origPrepare = db.prepare.bind(db)
+  db.prepare = (sql) => {
+    const stmt = origPrepare(sql)
+    if (sql.includes("FROM snapshots")) {
+      const origIter = stmt.iterate.bind(stmt)
+      stmt.iterate = (...args) => {
+        const gen = origIter(...args)
+        return (function* () {
+          for (const row of gen) {
+            snapIterRows++
+            yield row
+          }
+        })()
+      }
+    }
+    return stmt
+  }
+
+  const page = readHistory(db, { from: 0, to: snapDay + 3 * DAY, resolution: "day", limit: 6 })
+  assert.equal(page.length, 6)
+  assert.equal(snapIterRows, 0)
+
+  const single = readHistory(db, { account: acctB, from: 0, to: snapDay + 3 * DAY, resolution: "day", limit: 2 })
+  assert.deepEqual(single.map(r => [r.at, r.account]), [[baseDay, acctB], [baseDay + DAY, acctB]])
+  assert.equal(snapIterRows, 0)
+
+  // Boundary overlap: daily has (overlapDay, acctB) while snapshots has (overlapDay + 1h, acctA).
+  // The snapshot timestamp is > overlapDay, yet falls on the same UTC day and must sort before acctB.
+  const overlapDay = baseDay + 4 * DAY
+  insDaily.run(acctB, overlapDay, "bbbb")
+  insSnap.run(acctA, overlapDay + HOUR, "aaaa")
+  db.prepare = origPrepare
+
+  const overlapPage = readHistory(db, {
+    from: 0,
+    to: snapDay + 3 * DAY,
+    resolution: "day",
+    after: baseDay + 3 * DAY,
+    afterAccount: acctB,
+    limit: 2,
+  })
+  assert.deepEqual(overlapPage.map(r => [r.at, r.account]), [
+    [baseDay + 3 * DAY, acctC],
+    [overlapDay, acctA],
+  ])
+  const afterOverlap = readHistory(db, {
+    from: 0,
+    to: snapDay + 3 * DAY,
+    resolution: "day",
+    after: overlapDay,
+    afterAccount: acctA,
+    limit: 2,
+  })
+  assert.deepEqual(afterOverlap.map(r => [r.at, r.account]), [
+    [overlapDay, acctB],
+    [snapDay, acctA],
+  ])
+
+  // Empty snapshots table still returns full daily pages cleanly.
+  db.exec("DELETE FROM snapshots")
+  assert.equal(readHistory(db, { from: 0, to: snapDay + 3 * DAY, resolution: "day", limit: 6 }).length, 6)
+})
