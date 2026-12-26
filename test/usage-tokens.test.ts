@@ -7,9 +7,9 @@ import { safeParse } from "valibot"
 // @ts-expect-error plain JavaScript package
 import { collect, sharedSummary, summary } from "../cli/src/usage/index.mjs"
 import { UsageBody } from "../server/utils/everyplace-schemas.ts"
-import { dailyTokens, formatShare, formatTokens, formatUsd, mergeUsage, mergeUsageByMachine, MODEL_PRICES, normalizeModel, priceFor } from "../shared/usage-cost.ts"
-import type { UsageRow } from "../shared/usage-view.ts"
-import { summarize } from "../shared/usage-view.ts"
+import { dailyTokens, formatShare, formatTokens, formatUsd, mergeUsage, mergeUsageByMachine, MODEL_PRICES, normalizeModel, previousUsage, priceFor } from "../shared/usage-cost.ts"
+import type { UsageRow, UsageSnapshot } from "../shared/usage-view.ts"
+import { expandUsageSnapshots, summarize } from "../shared/usage-view.ts"
 
 const NOW = Date.now()
 const stamp = (ms: number) => new Date(NOW - 60_000 + ms).toISOString()
@@ -221,4 +221,76 @@ test("mergeUsageByMachine matches per-machine mergeUsage in a single pass", () =
       assert.ok(Math.abs(actual.costUsd - expected.costUsd) < 1e-9)
     }
   }
+})
+
+test("snapshot-native usage cost helpers match flat rows and skip non-matching snapshots", () => {
+  const strip = ({ day: _day, machineId: _machineId, ...rest }: UsageRow) => rest
+  const snapshots: UsageSnapshot[] = [
+    // Coverage anchor on first day of previous 7d window (2026-11-29) for machine a only
+    { machineId: "a", day: "2026-11-29", rows: [strip(row({ kind: "tool", name: "Bash", source: undefined, tokens: undefined }))] },
+    { machineId: "a", day: "2026-12-03", rows: [strip(row({ name: "claude-sonnet-4-5" })), strip(session({ calls: 2 }))] },
+    { machineId: "a", day: "2026-12-12", rows: [strip(row({ name: "claude-sonnet-4-5" })), strip(row({ source: "codex", name: "gpt-5", tokens: { input: 500_000, cacheRead: 0, cacheWrite: 0, output: 100_000 } })), strip(session({ calls: 3 }))] },
+    // Empty snapshot on first day must NOT count as coverage for machine b
+    { machineId: "b", day: "2026-11-29", rows: [] },
+    { machineId: "b", day: "2026-12-12", rows: [strip(row({ source: "codex", name: "gpt-5", tokens: { input: 200_000, cacheRead: 0, cacheWrite: 0, output: 50_000 } }))] },
+    // Uncovered machine with only non-agent tool rows does not block previousUsage
+    { machineId: "c", day: "2026-12-12", rows: [strip(row({ kind: "tool", name: "Read", source: undefined, tokens: undefined }))] },
+  ]
+  const flat = expandUsageSnapshots(snapshots)
+
+  for (const options of [
+    { range: 7 as const, now },
+    { range: 7 as const, now, machineId: "a" },
+    { range: 7 as const, now, hidden: ["codex" as const] },
+    { range: 30 as const, now },
+    { range: 90 as const, now },
+  ]) {
+    assert.deepEqual(mergeUsage(snapshots, options), mergeUsage(flat, options))
+    assert.deepEqual(previousUsage(snapshots, options), previousUsage(flat, options))
+    for (const group of ["model", "provider", "computer", "type"] as const) {
+      assert.deepEqual(dailyTokens(snapshots, group, options), dailyTokens(flat, group, options))
+    }
+  }
+  assert.deepEqual(mergeUsageByMachine(snapshots, { range: 7, now }), mergeUsageByMachine(flat, { range: 7, now }))
+  assert.deepEqual(mergeUsageByMachine(snapshots, { range: 7, now, hidden: ["codex"] }), mergeUsageByMachine(flat, { range: 7, now, hidden: ["codex"] }))
+
+  // Machine b has an empty snapshot at first day + codex row today -> previousUsage is undefined when codex is visible
+  assert.equal(previousUsage(snapshots, { range: 7, now }), undefined)
+  // Hiding codex or filtering to covered machine a allows previousUsage to compute the previous 7d window
+  assert.ok(previousUsage(snapshots, { range: 7, now, hidden: ["codex"] }) !== undefined)
+  assert.ok(previousUsage(snapshots, { range: 7, now, machineId: "a" }) !== undefined)
+  assert.equal(previousUsage(snapshots, { range: 90, now }), undefined)
+
+  // Verify non-matching snapshots' row arrays are never traversed
+  let skippedReads = 0
+  const tracked: UsageSnapshot[] = snapshots.map((snap) => {
+    const inCurrentA = snap.machineId === "a" && snap.day === "2026-12-12"
+    if (inCurrentA) return snap
+    return {
+      machineId: snap.machineId,
+      day: snap.day,
+      get rows() {
+        skippedReads++
+        return snap.rows
+      },
+    }
+  })
+  assert.equal(mergeUsage(tracked, { range: 7, machineId: "a", now }).sessions, 3)
+  assert.equal(dailyTokens(tracked, "model", { range: 7, machineId: "a", now }).size, 2)
+  assert.equal(skippedReads, 0)
+
+  let outOfWindowReads = 0
+  const trackedWindow: UsageSnapshot[] = snapshots.map((snap) => {
+    if (snap.day === "2026-12-12") return snap
+    return {
+      machineId: snap.machineId,
+      day: snap.day,
+      get rows() {
+        outOfWindowReads++
+        return snap.rows
+      },
+    }
+  })
+  assert.equal(mergeUsageByMachine(trackedWindow, { range: 7, now }).size, 2)
+  assert.equal(outOfWindowReads, 0)
 })

@@ -12,14 +12,22 @@ defineEmits<{ select: [id: string] }>()
 const { everyplaceBuilt } = useRuntimeConfig().public
 const now = useClock(15_000)
 const computerColor = useComputerColor()
-const rows = computed(() => props.workspace.machines.map(machine => {
+const machineHealth = computed(() => props.workspace.machines.map(machine => {
   const isOnline = online(machine, now.value)
   const findings = diagnoseMachines({ ...props.workspace, machines: [machine] }, now.value.getTime(), everyplaceBuilt)
-  return {
-    machine, finding: findings[0], online: isOnline, peak: isOnline ? machine.load : null,
-    running: props.links.get(machine.id) === "live" ? props.sessions.filter(s => s.machineId === machine.id && s.status === "running").length : null,
-  }
+  return { machine, finding: findings[0], online: isOnline, peak: isOnline ? machine.load : null }
 }))
+const runningByMachine = computed(() => {
+  const counts = new Map<string, number>()
+  for (const s of props.sessions) {
+    if (s.status === "running") counts.set(s.machineId, (counts.get(s.machineId) ?? 0) + 1)
+  }
+  return counts
+})
+const rows = computed(() => machineHealth.value.map(entry => ({
+  ...entry,
+  running: props.links.get(entry.machine.id) === "live" ? (runningByMachine.value.get(entry.machine.id) ?? 0) : null,
+})))
 </script>
 
 <template>

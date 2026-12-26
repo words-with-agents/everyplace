@@ -2,8 +2,8 @@
 // totals mirror T3 Code's usage page (https://github.com/pingdotgg/t3code, MIT License,
 // Copyright (c) 2026 T3 Tools Inc.). Prices are a small static table, not LiteLLM's.
 import { priceFor, processedTokens, tokenCost, type ModelPrice, type TokenTotals } from "@everyplace/ai-usage"
-import type { UsageRow, UsageRange } from "./usage-view.ts"
-import { windowDays } from "./usage-view.ts"
+import type { UsageRange, UsageSnapshotRow, UsageSource } from "./usage-view.ts"
+import { isUsageSnapshots, usageRanges, utcDay, windowDays } from "./usage-view.ts"
 
 export type UsageProvider = "claude" | "codex"
 export const PROVIDERS: Record<UsageProvider, { label: string; color: string; icon: string }> = {
@@ -62,14 +62,13 @@ export interface MergeOptions {
   now?: number
 }
 
+const DAY = 86_400_000
 const share = (value: number, total: number) => (total > 0 ? value / total : 0)
 
-const TOKEN_FIELDS: readonly (keyof TokenTotals)[] = ["input", "cacheRead", "cacheWrite", "output"]
-
-export function mergeUsage(rows: UsageRow[], options: MergeOptions): MergedUsage {
+export function mergeUsage(source: UsageSource, options: MergeOptions): MergedUsage {
   const days = windowDays(options.range, options.now ?? Date.now())
-  const inWindow = new Set(days)
-  const hidden = new Set(options.hidden ?? [])
+  const hidden = options.hidden?.length ? new Set(options.hidden) : null
+  const filterMachine = options.machineId
   const periods = new Map<string, PeriodTotals>(days.map(day => [day, { day, costUsd: 0, totalTokens: 0 }]))
   const sessionCounts: Partial<Record<UsageProvider, number>> = {}
   const byModel = new Map<string, ModelTotals>()
@@ -79,20 +78,23 @@ export function mergeUsage(rows: UsageRow[], options: MergeOptions): MergedUsage
   let cacheSavingsUsd = 0
   let unpricedTokens = 0
 
-  for (const row of rows) {
-    if (!inWindow.has(row.day) || (options.machineId && row.machineId !== options.machineId)) continue
+  const visit = (row: UsageSnapshotRow, period: PeriodTotals) => {
+    if (row.kind !== "session" && (row.kind !== "model" || !row.tokens)) return
     const provider = row.kind === "session" ? row.name : row.source
-    if (provider !== "claude" && provider !== "codex" || hidden.has(provider)) continue
-    if (row.kind === "session") sessionCounts[provider] = (sessionCounts[provider] ?? 0) + row.calls
-    if (row.kind !== "model" || !row.tokens) continue
+    if ((provider !== "claude" && provider !== "codex") || (hidden && hidden.has(provider))) return
+    if (row.kind === "session") {
+      sessionCounts[provider] = (sessionCounts[provider] ?? 0) + row.calls
+      return
+    }
+    const rowTokens = row.tokens!
     let price = priceCache.get(row.name)
     if (price === undefined) {
       price = priceFor(row.name, options.prices)
       priceCache.set(row.name, price)
     }
-    const cost = price ? tokenCost(row.tokens, price) : null
+    const cost = price ? tokenCost(rowTokens, price) : null
     const costUsd = cost ? cost.input + cost.cacheRead + cost.cacheWrite + cost.output : 0
-    const total = processedTokens(row.tokens)
+    const total = processedTokens(rowTokens)
     const key = `${provider}:${row.name}`
     let entry = byModel.get(key)
     if (!entry) {
@@ -103,16 +105,43 @@ export function mergeUsage(rows: UsageRow[], options: MergeOptions): MergedUsage
     entry.totalTokens += total
     entry.costUsd += costUsd
     entry.priced &&= !!price
-    for (const field of TOKEN_FIELDS) {
-      entry.tokens[field] += row.tokens[field]
-      tokens[field] += row.tokens[field]
-      if (cost) categoryCost[field] += cost[field]
+    entry.tokens.input += rowTokens.input
+    entry.tokens.cacheRead += rowTokens.cacheRead
+    entry.tokens.cacheWrite += rowTokens.cacheWrite
+    entry.tokens.output += rowTokens.output
+    tokens.input += rowTokens.input
+    tokens.cacheRead += rowTokens.cacheRead
+    tokens.cacheWrite += rowTokens.cacheWrite
+    tokens.output += rowTokens.output
+    if (cost) {
+      categoryCost.input += cost.input
+      categoryCost.cacheRead += cost.cacheRead
+      categoryCost.cacheWrite += cost.cacheWrite
+      categoryCost.output += cost.output
     }
-    if (price) cacheSavingsUsd += (row.tokens.cacheRead * (price.input - price.cacheRead)) / 1_000_000
+    if (price) cacheSavingsUsd += (rowTokens.cacheRead * (price.input - price.cacheRead)) / 1_000_000
     else unpricedTokens += total
-    const period = periods.get(row.day)!
     period.costUsd += costUsd
     period.totalTokens += total
+  }
+
+  if (isUsageSnapshots(source)) {
+    for (let i = 0; i < source.length; i++) {
+      const snapshot = source[i]!
+      if (filterMachine && snapshot.machineId !== filterMachine) continue
+      const period = periods.get(snapshot.day)
+      if (!period) continue
+      const rows = snapshot.rows
+      for (let j = 0; j < rows.length; j++) visit(rows[j]!, period)
+    }
+  } else {
+    for (let i = 0; i < source.length; i++) {
+      const row = source[i]!
+      if (filterMachine && row.machineId !== filterMachine) continue
+      const period = periods.get(row.day)
+      if (!period) continue
+      visit(row, period)
+    }
   }
 
   const totalTokens = processedTokens(tokens)
@@ -122,7 +151,7 @@ export function mergeUsage(rows: UsageRow[], options: MergeOptions): MergedUsage
     model.costShare = share(model.costUsd, costUsd)
     model.tokenShare = share(model.totalTokens, totalTokens)
   }
-  const providers = PROVIDER_ORDER.filter(p => !hidden.has(p)).map((provider): ProviderTotals => {
+  const providers = PROVIDER_ORDER.filter(p => !hidden?.has(p)).map((provider): ProviderTotals => {
     const own = models.filter(m => m.provider === provider)
     const providerCost = own.reduce((sum, m) => sum + m.costUsd, 0)
     const providerTokens = own.reduce((sum, m) => sum + m.totalTokens, 0)
@@ -139,23 +168,94 @@ export function mergeUsage(rows: UsageRow[], options: MergeOptions): MergedUsage
   }
 }
 
+/** The period immediately before `options.range`, only when shared history covers all of it. */
+export function previousUsage(source: UsageSource, options: MergeOptions): MergedUsage | undefined {
+  if (options.range * 2 > Math.max(...usageRanges)) return undefined
+  const todayMs = Date.parse(utcDay(options.now ?? Date.now()))
+  const end = todayMs - options.range * DAY
+  const first = utcDay(end - (options.range - 1) * DAY)
+  const today = utcDay(todayMs)
+  const hidden = options.hidden?.length ? new Set(options.hidden) : null
+  const filterMachine = options.machineId
+  const covered = new Set<string>()
+
+  if (isUsageSnapshots(source)) {
+    for (let i = 0; i < source.length; i++) {
+      const snapshot = source[i]!
+      if (snapshot.day <= first && snapshot.rows.length) covered.add(snapshot.machineId)
+    }
+    for (let i = 0; i < source.length; i++) {
+      const snapshot = source[i]!
+      if (snapshot.day < first || snapshot.day > today || (filterMachine && snapshot.machineId !== filterMachine) || covered.has(snapshot.machineId)) continue
+      const rows = snapshot.rows
+      for (let j = 0; j < rows.length; j++) {
+        const row = rows[j]!
+        const provider = row.kind === "session" ? row.name : row.kind === "model" ? row.source : undefined
+        if ((provider === "claude" || provider === "codex") && (!hidden || !hidden.has(provider))) return undefined
+      }
+    }
+  } else {
+    for (let i = 0; i < source.length; i++) {
+      const row = source[i]!
+      if (row.day <= first) covered.add(row.machineId)
+    }
+    for (let i = 0; i < source.length; i++) {
+      const row = source[i]!
+      if (row.day < first || row.day > today || (filterMachine && row.machineId !== filterMachine) || covered.has(row.machineId)) continue
+      const provider = row.kind === "session" ? row.name : row.kind === "model" ? row.source : undefined
+      if ((provider === "claude" || provider === "codex") && (!hidden || !hidden.has(provider))) return undefined
+    }
+  }
+
+  return mergeUsage(source, { ...options, now: end })
+}
+
 export type UsageGroup = "model" | "provider" | "computer" | "type"
 
 /** Tokens of every day in the range for each model, provider, computer or token type. */
-export function dailyTokens(rows: UsageRow[], group: UsageGroup, options: Pick<MergeOptions, "range" | "machineId" | "hidden" | "now">) {
+export function dailyTokens(source: UsageSource, group: UsageGroup, options: Pick<MergeOptions, "range" | "machineId" | "hidden" | "now">) {
   const days = new Map(windowDays(options.range, options.now ?? Date.now()).map((day, i) => [day, i]))
+  const dayCount = days.size
+  const hidden = options.hidden?.length ? new Set(options.hidden) : null
+  const filterMachine = options.machineId
   const parts = new Map<string, number[]>()
   const add = (key: string, day: number, tokens: number) => {
     let part = parts.get(key)
-    if (!part) parts.set(key, part = Array.from<number>({ length: days.size }).fill(0))
+    if (!part) parts.set(key, part = Array.from<number>({ length: dayCount }).fill(0))
     part[day]! += tokens
   }
-  for (const { kind, source, name, machineId, tokens, ...row } of rows) {
-    const day = days.get(row.day)
-    if (day === undefined || kind !== "model" || !tokens || (options.machineId && machineId !== options.machineId)) continue
-    if ((source !== "claude" && source !== "codex") || options.hidden?.includes(source)) continue
-    if (group === "type") for (const field of TOKEN_FIELDS) add(field, day, tokens[field])
-    else add(group === "model" ? `${source}:${name}` : group === "provider" ? source : machineId, day, processedTokens(tokens))
+
+  const visit = (row: UsageSnapshotRow, machineId: string, day: number) => {
+    if (row.kind !== "model" || !row.tokens) return
+    const provider = row.source
+    if ((provider !== "claude" && provider !== "codex") || (hidden && hidden.has(provider))) return
+    if (group === "type") {
+      add("input", day, row.tokens.input)
+      add("cacheRead", day, row.tokens.cacheRead)
+      add("cacheWrite", day, row.tokens.cacheWrite)
+      add("output", day, row.tokens.output)
+    } else {
+      add(group === "model" ? `${provider}:${row.name}` : group === "provider" ? provider : machineId, day, processedTokens(row.tokens))
+    }
+  }
+
+  if (isUsageSnapshots(source)) {
+    for (let i = 0; i < source.length; i++) {
+      const snapshot = source[i]!
+      if (filterMachine && snapshot.machineId !== filterMachine) continue
+      const day = days.get(snapshot.day)
+      if (day === undefined) continue
+      const rows = snapshot.rows
+      for (let j = 0; j < rows.length; j++) visit(rows[j]!, snapshot.machineId, day)
+    }
+  } else {
+    for (let i = 0; i < source.length; i++) {
+      const row = source[i]!
+      if (filterMachine && row.machineId !== filterMachine) continue
+      const day = days.get(row.day)
+      if (day === undefined) continue
+      visit(row, row.machineId, day)
+    }
   }
   return parts
 }
@@ -166,25 +266,23 @@ export interface MachineTotals {
   totalTokens: number
 }
 
-export function mergeUsageByMachine(rows: UsageRow[], options: Omit<MergeOptions, "machineId">): Map<string, MachineTotals> {
+export function mergeUsageByMachine(source: UsageSource, options: Omit<MergeOptions, "machineId">): Map<string, MachineTotals> {
   const inWindow = new Set(windowDays(options.range, options.now ?? Date.now()))
-  const hidden = new Set(options.hidden ?? [])
+  const hidden = options.hidden?.length ? new Set(options.hidden) : null
   const priceCache = new Map<string, ModelPrice | null>()
   const totals = new Map<string, MachineTotals>()
 
-  for (const row of rows) {
-    if (!inWindow.has(row.day)) continue
+  const visit = (row: UsageSnapshotRow, machineId: string, entry: MachineTotals | undefined): MachineTotals | undefined => {
+    if (row.kind !== "session" && (row.kind !== "model" || !row.tokens)) return entry
     const provider = row.kind === "session" ? row.name : row.source
-    if ((provider !== "claude" && provider !== "codex") || hidden.has(provider)) continue
-    if (row.kind !== "session" && (row.kind !== "model" || !row.tokens)) continue
-    let entry = totals.get(row.machineId)
+    if ((provider !== "claude" && provider !== "codex") || (hidden && hidden.has(provider))) return entry
     if (!entry) {
       entry = { sessions: 0, costUsd: 0, totalTokens: 0 }
-      totals.set(row.machineId, entry)
+      totals.set(machineId, entry)
     }
     if (row.kind === "session") {
       entry.sessions += row.calls
-      continue
+      return entry
     }
     let price = priceCache.get(row.name)
     if (price === undefined) {
@@ -194,6 +292,23 @@ export function mergeUsageByMachine(rows: UsageRow[], options: Omit<MergeOptions
     const cost = price ? tokenCost(row.tokens!, price) : null
     entry.totalTokens += processedTokens(row.tokens!)
     if (cost) entry.costUsd += cost.input + cost.cacheRead + cost.cacheWrite + cost.output
+    return entry
+  }
+
+  if (isUsageSnapshots(source)) {
+    for (let i = 0; i < source.length; i++) {
+      const snapshot = source[i]!
+      if (!inWindow.has(snapshot.day)) continue
+      let entry = totals.get(snapshot.machineId)
+      const rows = snapshot.rows
+      for (let j = 0; j < rows.length; j++) entry = visit(rows[j]!, snapshot.machineId, entry)
+    }
+  } else {
+    for (let i = 0; i < source.length; i++) {
+      const row = source[i]!
+      if (!inWindow.has(row.day)) continue
+      visit(row, row.machineId, totals.get(row.machineId))
+    }
   }
 
   return totals
