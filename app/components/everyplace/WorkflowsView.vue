@@ -7,10 +7,17 @@ import PageHeader from "./PageHeader.vue"
 
 const props = defineProps<{ workspace: WorkspaceDetail; compact?: boolean }>()
 defineEmits<{ start: [workflow: Workflow]; all: [] }>()
+const items = computed(() => props.workspace.items)
+const singleMachine = computed(() => props.workspace.machines.length <= 1)
 const groups = computed(() => {
-  const saved = props.workspace.items.map(savedWorkflow).filter(entry => !!entry)
-  const names = new Set(props.workspace.items.filter(item => item.kind === "skill").map(item => item.name))
-  const suggestions = recommended.filter(entry => !names.has(skillSlug(entry.draft.title)))
+  const saved: Workflow[] = []
+  const skillNames = new Set<string>()
+  for (const item of items.value) {
+    const entry = savedWorkflow(item)
+    if (entry) saved.push(entry)
+    if (item.kind === "skill") skillNames.add(item.name)
+  }
+  const suggestions = recommended.filter(entry => !skillNames.has(skillSlug(entry.draft.title)))
   return [
     { title: "Your workflows", entries: saved },
     { title: "Recommended workflows", entries: suggestions },
@@ -20,7 +27,7 @@ const names = (apps: { name: string }[]) => apps.map(app => app.name).join(", ")
 </script>
 
 <template>
-  <div class="grid min-w-0 content-start gap-8" :class="compact && workspace.machines.length <= 1 && (groups.length > 1 ? 'xl:grid-cols-2' : 'max-w-xl')">
+  <div class="grid min-w-0 content-start gap-8" :class="compact && singleMachine && (groups.length > 1 ? 'xl:grid-cols-2' : 'max-w-xl')">
     <UiButton v-if="compact && !groups.length" class="justify-self-start" variant="outline" label="Workflows" @click="$emit('all')" />
     <PageHeader v-if="!compact" title="Workflows">
       <UiButton icon="i-lucide-plus" label="New workflow" @click="$emit('start', { draft: newDraft(), icon: 'i-lucide-workflow' })" />

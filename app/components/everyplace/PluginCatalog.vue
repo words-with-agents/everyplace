@@ -19,12 +19,28 @@ const query = ref("")
 const savedOnly = ref(false)
 // One public ID per bookmark, until removed in this browser.
 const bookmarks = useLocalStorage<string[]>("everyplace:plugins:v1", [], { initOnMounted: true })
-const saved = computed(() => catalog.value.filter(plugin => bookmarks.value.includes(plugin.id)))
+const bookmarkSet = computed(() => new Set(bookmarks.value))
+const saved = computed(() => catalog.value.filter(plugin => bookmarkSet.value.has(plugin.id)))
+const searchIndex = computed(() => catalog.value.map(plugin => ({
+  plugin,
+  text: `${plugin.name} ${plugin.description}`.toLowerCase(),
+})))
 const matching = computed(() => {
   const term = query.value.trim().toLowerCase()
-  return (savedOnly.value ? saved.value : catalog.value).filter(plugin =>
-    (plugin.name + " " + plugin.description).toLowerCase().includes(term))
+  if (!term) return savedOnly.value ? saved.value : catalog.value
+  const filterSaved = savedOnly.value ? bookmarkSet.value : undefined
+  const out = []
+  for (const entry of searchIndex.value) {
+    if ((!filterSaved || filterSaved.has(entry.plugin.id)) && entry.text.includes(term)) out.push(entry.plugin)
+  }
+  return out
 })
+const pageSize = 60
+const limit = ref(pageSize)
+watch([query, savedOnly], () => {
+  limit.value = pageSize
+})
+const visible = computed(() => matching.value.slice(0, limit.value))
 const trustLabels = { high: "High confidence", medium: "Medium confidence", basic: "Basic confidence" }
 const checkLabels = {
   "Account URL required": "Requires your account’s server URL",
@@ -39,8 +55,9 @@ const setup = computed(() => setupIds.value && pluginSetup(setupIds.value, catal
 const check = computed(() => setup.value?.single?.mcpCheck)
 
 function toggle(id: string) {
-  const ids = bookmarks.value
-  bookmarks.value = ids.includes(id) ? ids.filter(item => item !== id) : [...ids, id]
+  bookmarks.value = bookmarkSet.value.has(id)
+    ? bookmarks.value.filter(item => item !== id)
+    : [...bookmarks.value, id]
 }
 </script>
 
@@ -57,7 +74,7 @@ function toggle(id: string) {
         <UiButton :variant="savedOnly ? 'subtle' : 'ghost'" icon="i-lucide-bookmark" :label="'Saved · ' + saved.length" :aria-pressed="savedOnly" @click="savedOnly = !savedOnly" />
       </div>
       <ul class="divide-y divide-default">
-        <li v-for="plugin in matching" :key="plugin.id" class="flex items-center gap-2">
+        <li v-for="plugin in visible" :key="plugin.id" class="flex items-center gap-2">
           <button type="button" class="group flex min-w-0 flex-1 items-center gap-3 py-3 text-left" @click="setupIds = [plugin.id]">
             <span class="grid size-10 shrink-0 place-items-center rounded-lg bg-elevated" aria-hidden="true">
               <span v-if="logos.get(plugin.id)" class="app-logo" :style="logos.get(plugin.id)" />
@@ -70,11 +87,19 @@ function toggle(id: string) {
             <UiIcon name="i-lucide-chevron-right" class="shrink-0 text-muted" />
           </button>
           <button type="button" class="grid size-11 shrink-0 place-items-center rounded-lg text-muted hover:bg-muted aria-pressed:text-action"
-            :aria-label="'Save ' + plugin.name" :aria-pressed="bookmarks.includes(plugin.id)" @click="toggle(plugin.id)">
-            <UiIcon :name="bookmarks.includes(plugin.id) ? 'i-mingcute-bookmark-fill' : 'i-lucide-bookmark'" class="size-5" />
+            :aria-label="'Save ' + plugin.name" :aria-pressed="bookmarkSet.has(plugin.id)" @click="toggle(plugin.id)">
+            <UiIcon :name="bookmarkSet.has(plugin.id) ? 'i-mingcute-bookmark-fill' : 'i-lucide-bookmark'" class="size-5" />
           </button>
         </li>
       </ul>
+      <UiButton
+        v-if="matching.length > limit"
+        class="mx-auto mt-4 flex"
+        variant="ghost"
+        icon="i-lucide-chevron-down"
+        :label="`Load more (${matching.length - limit} remaining)`"
+        @click="limit += pageSize"
+      />
       <p v-if="!matching.length" class="py-6 text-center text-sm text-muted" role="status">
         {{ savedOnly && !saved.length ? 'No plugins saved in this browser.' : 'No matching plugins.' }}
       </p>

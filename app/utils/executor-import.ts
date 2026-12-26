@@ -66,15 +66,62 @@ export function legacySkillUpdate(
   if (old) return { id: old.id, version: old.version }
 }
 
-export function importStatus(row: LibraryItem & { localFiles?: true | string }, items: LibraryItem[]) {
-  if (!row.body) return "Needs setup"
-  if (row.kind === "connection") {
-    const address = new URL(row.body).href
-    if (items.some(item => item.kind === "connection" && new URL(item.body).href === address)) return "Saved"
-  } else if (items.some(item => item.kind === row.kind && item.name === row.name && item.body === row.body && sidecarSource(item.source) === importSource(row))) {
-    return "Saved"
+export type ImportItemIndex = {
+  connections: Set<string>
+  names: Set<string>
+  byName: Map<string, LibraryItem[]>
+}
+
+export function addImportItem(index: ImportItemIndex, item: LibraryItem) {
+  index.names.add(`${item.kind}\0${item.name.toLowerCase()}`)
+  if (item.kind === "connection") {
+    if (URL.canParse(item.body)) index.connections.add(new URL(item.body).href)
+    return
   }
-  if (items.some(item => item.kind === row.kind && item.name.toLowerCase() === row.name.toLowerCase())) return "Name in use"
+  const key = `${item.kind}\0${item.name}`
+  const existing = index.byName.get(key)
+  if (existing) existing.push(item)
+  else index.byName.set(key, [item])
+}
+
+export function indexImportItems(items: readonly LibraryItem[]): ImportItemIndex {
+  const index: ImportItemIndex = { connections: new Set(), names: new Set(), byName: new Map() }
+  for (const item of items) addImportItem(index, item)
+  return index
+}
+
+function isSavedInIndex(
+  row: LibraryItem & { localFiles?: true | string },
+  address: string | undefined,
+  expectedSource: string | undefined,
+  index: ImportItemIndex,
+) {
+  if (row.kind === "connection") return address !== undefined && index.connections.has(address)
+  const matches = index.byName.get(`${row.kind}\0${row.name}`)
+  return matches?.some(item => item.body === row.body && sidecarSource(item.source) === expectedSource) ?? false
+}
+
+export function importStatus(
+  row: LibraryItem & { localFiles?: true | string },
+  items: LibraryItem[] | ImportItemIndex,
+  extra?: ImportItemIndex,
+) {
+  if (!row.body) return "Needs setup"
+  if (Array.isArray(items)) {
+    if (row.kind === "connection") {
+      const address = new URL(row.body).href
+      if (items.some(item => item.kind === "connection" && new URL(item.body).href === address)) return "Saved"
+    } else if (items.some(item => item.kind === row.kind && item.name === row.name && item.body === row.body && sidecarSource(item.source) === importSource(row))) {
+      return "Saved"
+    }
+    if (items.some(item => item.kind === row.kind && item.name.toLowerCase() === row.name.toLowerCase())) return "Name in use"
+    return "Available"
+  }
+  const address = row.kind === "connection" ? new URL(row.body).href : undefined
+  const expectedSource = row.kind === "connection" ? undefined : importSource(row)
+  if (isSavedInIndex(row, address, expectedSource, items) || (extra && isSavedInIndex(row, address, expectedSource, extra))) return "Saved"
+  const nameKey = `${row.kind}\0${row.name.toLowerCase()}`
+  if (items.names.has(nameKey) || extra?.names.has(nameKey)) return "Name in use"
   return "Available"
 }
 
@@ -89,9 +136,10 @@ export function reviewInventory(input: unknown, workspaceName: string, items: Li
   const report = v.parse(inventory, input)
   if (report.profile !== workspaceName) throw new ImportProfileError("Choose the inventory for this profile.")
   if (new Set(report.apps.map(app => app.slug)).size !== report.apps.length) throw new Error("Duplicate app")
+  const index = indexImportItems(items)
   const apps = report.apps.map(app => {
     const body = directServers.get(app.slug)
-    const saved = body && importStatus({ kind: "connection", name: app.slug, body }, items) === "Saved"
+    const saved = body && importStatus({ kind: "connection", name: app.slug, body }, index) === "Saved"
     return { ...app, setup: saved ? "Saved direct server matches slug" : body ? "Direct server option matches slug" : "Choose a server" }
   })
   const accounts = apps.flatMap(app => app.accounts)
