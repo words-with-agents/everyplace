@@ -307,6 +307,101 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
   assert.equal(spawnCount(), 6)
 })
 
+// Calls take `ms` and log when they start and end, so a test sees which ones overlapped and which process served them.
+function overlapFixture(t: TestContext, store: "file" | "auto", authStatus: string, options = {}) {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-overlap-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  writeFileSync(join(root, "config.toml"), `mcp_oauth_credentials_store = "${store}"\n`)
+  const log = join(root, "log")
+  writeFileSync(join(root, "codex"), `#!${process.execPath}
+const fs = require("node:fs")
+fs.appendFileSync(${JSON.stringify(log)}, "spawn\\n")
+const server = { name: "docs", runtimeStatus: "connected", authStatus: ${JSON.stringify(authStatus)}, environmentId: "scope", tools: { echo: { name: "echo" } } }
+require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
+  const { id, method, params } = JSON.parse(line)
+  if (method === "initialized") return
+  if (method === "thread/start") return console.log(JSON.stringify({ id, result: { thread: { id: "t1" } } }))
+  if (method === "mcpServerStatus/list") return console.log(JSON.stringify({ id, result: { data: [server] } }))
+  if (method === "mcpServer/tool/call") {
+    const { name, ms } = params.arguments
+    fs.appendFileSync(${JSON.stringify(log)}, "start " + name + "\\n")
+    return setTimeout(() => {
+      fs.appendFileSync(${JSON.stringify(log)}, "end " + name + "\\n")
+      console.log(JSON.stringify({ id, result: { name, pid: process.pid } }))
+    }, ms)
+  }
+  console.log(JSON.stringify({ id, result: {} }))
+})
+`, { mode: 0o700 })
+  const session = createCodexMcpSession({ PATH: root, CODEX_HOME: root }, root, { idleMs: 60, ...options })
+  t.after(() => session.close())
+  const call = (name: string, ms: number) => session.use((servers: any[], invoke: any) => invoke(servers[0], "echo", { name, ms }), { waitFor: "docs" })
+  writeFileSync(log, "")
+  const events = () => readFileSync(log, "utf8").trim().split("\n")
+  return { root, session, call, events, wait: (ms: number) => new Promise(resolve => setTimeout(resolve, ms)) }
+}
+
+test("requests that arrive together share one Codex start and their calls overlap", async t => {
+  const { call, events } = overlapFixture(t, "file", "oAuth")
+  const [a, b, c] = await Promise.all([call("a", 80), call("b", 80), call("c", 80)])
+  assert.equal(new Set([a.pid, b.pid, c.pid]).size, 1)
+  assert.deepEqual(events().filter(event => event === "spawn"), ["spawn"])
+  assert.deepEqual(events().slice(1, 4).sort(), ["start a", "start b", "start c"])
+})
+
+test("a request that arrives after the config changed does not use a start that began before it", async t => {
+  const { root, call, events } = overlapFixture(t, "file", "oAuth")
+  const before = call("before", 0)
+  writeFileSync(join(root, "config.toml"), 'mcp_oauth_credentials_store = "file"\n# changed\n')
+  const after = await call("after", 0)
+  assert.notEqual((await before).pid, after.pid)
+  assert.equal(events().filter(event => event === "spawn").length, 2)
+})
+
+test("a search that finds no public catalog answers from the start it asked for", async t => {
+  const { session, events } = overlapFixture(t, "file", "oAuth", { docsAliases: new Set(["docs"]), timeoutMs: 5000 })
+  const search = () => session.use((servers: any[], _: unknown, publicSearch: boolean) => [servers.length, publicSearch], { waitFor: "docs", search: true, publicOnly: true })
+  assert.deepEqual(await Promise.all([search(), search()]), [[1, false], [1, false]])
+  assert.equal(events().filter(event => event === "spawn").length, 1)
+})
+
+test("a request that needs a fresh Codex start does not close the one another request is using", async t => {
+  const { call, events, wait } = overlapFixture(t, "auto", "oAuth")
+  assert.equal((await call("warm", 0)).name, "warm")
+  const first = call("first", 400)
+  while (!events().includes("start first")) await wait(10)
+  const second = await call("second", 10)
+  assert.equal((await first).name, "first")
+  assert.notEqual((await first).pid, second.pid)
+  assert.equal(events().filter(event => event === "spawn").length, 3)
+})
+
+test("a request that times out does not stop another one on the same connection", async t => {
+  const { call, events, wait } = overlapFixture(t, "file", "oAuth", { timeoutMs: 6000 })
+  const stuck = assert.rejects(call("stuck", 60_000), { code: "CODEX_TIMEOUT" })
+  while (!events().includes("start stuck")) await wait(10)
+  await wait(3000)
+  const healthy = call("healthy", 4400)
+  await stuck
+  const { name, pid } = await healthy
+  assert.equal(name, "healthy")
+  assert.notEqual((await call("after", 0)).pid, pid)
+  assert.equal(events().filter(event => event === "spawn").length, 2)
+})
+
+test("a finished request does not start the idle timer while another is still running", async t => {
+  const { call, events, wait } = overlapFixture(t, "file", "bearerToken")
+  await call("warm", 0)
+  const long = call("long", 300)
+  await wait(20)
+  await call("short", 10)
+  assert.equal((await long).name, "long")
+  assert.equal(events().filter(event => event === "spawn").length, 1)
+  await wait(150)
+  assert.equal((await call("after", 0)).name, "after")
+  assert.equal(events().filter(event => event === "spawn").length, 2)
+})
+
 test("a call to a connection that failed to start gets a new Codex process instead of the same failure", async t => {
   const root = mkdtempSync(join(tmpdir(), "everyplace-failed-start-"))
   t.after(() => rmSync(root, { recursive: true, force: true }))

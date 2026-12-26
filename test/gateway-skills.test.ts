@@ -203,7 +203,7 @@ test("the gateway serves files only with --skill-files and never runs them", asy
     output.on("data", chunk => text += chunk)
     assert.equal(await main(["gateway", "--codex-home", root, grant, "docs.read", "--skills-from", manifest, ...flags],
       { env: { PATH: root }, input, output }), 0)
-    return text.trim().split("\n").map(line => JSON.parse(line))
+    return text.trim().split("\n").map(line => JSON.parse(line)).sort((a, b) => a.id - b.id)
   }
   const call = (args: object) => ({ method: "tools/call", params: { name: "skills", arguments: args } })
   const [plain, plainRead, refused] = await run([], [{ method: "tools/list" }, call({ name: "deploy" }), call({ name: "deploy", file: "SKILL.md", revision: "a".repeat(64) })])
