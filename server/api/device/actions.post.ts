@@ -1,11 +1,15 @@
 import { assertBodySize, defineHandler, readValidatedBody } from "h3"
 import { db } from "vite-hub/database"
-import { saveActions } from "../../utils/actions"
-import { machineFromToken } from "../../utils/everyplace"
+import { saveActionsFromToken } from "../../utils/actions"
+import { validateForDevice } from "../../utils/device-inline"
 import { ActionsBody } from "../../utils/everyplace-schemas"
+import { machineWhere } from "../../utils/machine-keys"
 
 export default defineHandler(async (event) => {
-  const machine = await machineFromToken(db, event.req.headers.get("authorization"))
-  assertBodySize(event, 64 * 1024)
-  return saveActions(db, machine.id, await readValidatedBody(event, ActionsBody))
+  const machine = await machineWhere(event.req.headers.get("authorization"))
+  const body = await validateForDevice(db, machine, () => {
+    assertBodySize(event, 64 * 1024)
+    return readValidatedBody(event, ActionsBody)
+  })
+  return saveActionsFromToken(db, machine, body)
 })

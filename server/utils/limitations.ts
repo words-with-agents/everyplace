@@ -1,20 +1,26 @@
 import type { McpFeedbackReport } from "@vite-hub/mcp"
 import { and, asc, between, eq, exists, sql } from "drizzle-orm"
+import { alias } from "drizzle-orm/sqlite-core"
 import { HTTPError } from "h3"
 import type { InferOutput } from "valibot"
 import { limitationReport } from "../../cli/src/usage/limitations.mjs"
 import { workflowWindow } from "../../cli/src/usage/workflow-report.mjs"
 import type { Contribution, FleetFilters, LimitationBody, LimitationQuery, ProductQuery } from "./everyplace-schemas.ts"
 import { directLimitations as reports, everyplaceMachines, everyplaceWorkspaces as spaces, everyplaceLimitations } from "../databases/default/everyplace.ts"
-import { batchQueries, etagMatches, machineFromToken, ownWorkspaceQuery, type Db } from "./everyplace.ts"
+import { REMOVED_COMPUTER_MESSAGE, SKILLS_ONLY_MESSAGE, resolveMachineWhere, type MachineAuth } from "./device-inline.ts"
+import { batchQueries, etagMatches, ownWorkspaceQuery, type Db } from "./everyplace.ts"
 import { sha256 } from "./tokens.ts"
 import { usageAccessQuery, usageWindow } from "./usage.ts"
-import { rawWorkflowDaysQuery, saveDays, workspaceDays } from "./workflows.ts"
+import { rawWorkflowDaysQuery, saveDays, saveDaysFromToken, workspaceDays } from "./workflows.ts"
 
 export const LIMITATIONS_CACHE_CONTROL = "private, no-cache"
 
 export function saveLimitations(db: Db, machineId: string, body: InferOutput<typeof LimitationBody>, now = Date.now()) {
   return saveDays(db, everyplaceLimitations, machineId, body, body.limitations.rows, now)
+}
+
+export function saveLimitationsFromToken(db: Db, auth: MachineAuth, body: InferOutput<typeof LimitationBody>, now = Date.now()) {
+  return saveDaysFromToken(db, everyplaceLimitations, auth, body, body.limitations.rows, now)
 }
 
 type Filters = InferOutput<typeof FleetFilters>
@@ -99,9 +105,22 @@ export async function fleetCounts(db: Db, id: string, query: Filters, now = Date
 }
 
 export async function deviceLimitations(db: Db, authorization: string | null, query: Filters, now = Date.now()) {
-  const machine = await machineFromToken(db, authorization)
-  if (machine.skillsOnly) throw new HTTPError({ status: 403, message: "This computer syncs skills only." })
-  return fleetCounts(db, machine.workspaceId, query, now)
+  const where = await resolveMachineWhere(authorization)
+  const { from, to } = workflowWindow(query.days, now)
+  const peer = alias(everyplaceMachines, "peer")
+  const [authorized, rawSnapshots] = await batchQueries(db, [
+    () => db.select({ id: everyplaceMachines.id, skillsOnly: everyplaceMachines.skillsOnly }).from(everyplaceMachines).where(where),
+    () => db.select({
+      machineId: peer.id, machineName: peer.name, day: everyplaceLimitations.day,
+      rows: everyplaceLimitations.rows, updatedAt: everyplaceLimitations.updatedAt,
+    }).from(everyplaceMachines)
+      .innerJoin(peer, and(eq(peer.workspaceId, everyplaceMachines.workspaceId), eq(peer.skillsOnly, false)))
+      .leftJoin(everyplaceLimitations, and(eq(everyplaceLimitations.machineId, peer.id), between(everyplaceLimitations.day, from, to)))
+      .where(and(where, eq(everyplaceMachines.skillsOnly, false))),
+  ] as const)
+  if (!authorized[0]) throw new HTTPError({ status: 401, message: REMOVED_COMPUTER_MESSAGE })
+  if (authorized[0].skillsOnly) throw new HTTPError({ status: 403, message: SKILLS_ONLY_MESSAGE })
+  return buildFleetCounts(rawSnapshots.map(s => ({ ...s, complete: s.day !== null })), query, now)
 }
 
 export async function fleetLimitationsResponse(
