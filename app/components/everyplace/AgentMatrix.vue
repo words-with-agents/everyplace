@@ -1,23 +1,63 @@
 <script setup lang="ts" generic="Row extends { items: Item[] }">
+import AgentMatrixRow, { type OverrideCell } from "./AgentMatrixRow.vue"
 import ComputerScope from "./ComputerScope.vue"
 import ComputerDevice from "./ComputerDevice.vue"
 import { useMediaQuery } from "@vueuse/core"
 import { skillAgents as agents } from "../../../shared/agents"
-import type { Item, WorkspaceDetail } from "../../../shared/workspace"
+import type { Item, Machine, WorkspaceDetail } from "../../../shared/workspace"
+
+interface MatrixRowEntry {
+  row: Row
+  key: string
+  name: string
+  overrides?: (OverrideCell | undefined)[]
+}
 
 const props = defineProps<{ rows: Row[]; workspace: WorkspaceDetail; rowKey: (row: Row) => string; rowName: (row: Row) => string; noun: "skill" | "connection"; rowLabel: string; sort?: "ascending" | "descending" }>()
 const emit = defineEmits<{ refresh: [] }>()
 const targets = useAgentTargets(() => props.workspace, () => emit("refresh"))
 const compact = useMediaQuery("(max-width: 767px)", { ssrWidth: 1280 })
 const scope = useComputerScope()
-const machine = computed(() => props.workspace.machines.find(m => m.id === scope.value))
+const selectedMachine = computed(() => props.workspace.machines.find(m => m.id === scope.value))
+let prevMachine: Machine | undefined
+const machine = computed(() => {
+  const next = selectedMachine.value
+  if (
+    next && prevMachine
+    && next.id === prevMachine.id
+    && next.name === prevMachine.name
+    && next.skillsOnly === prevMachine.skillsOnly
+    && next.skillTargets === prevMachine.skillTargets
+    && next.skillFiles === prevMachine.skillFiles
+    && next.connectionTargets === prevMachine.connectionTargets
+    && next.exclusions === prevMachine.exclusions
+    && next.overrides === prevMachine.overrides
+  ) {
+    return prevMachine
+  }
+  prevMachine = next
+  return next
+})
 const activityOnly = defineModel<boolean>("activityOnly")
-const activity = computed(() => !compact.value || activityOnly.value)
+const activity = computed(() => Boolean(!compact.value || activityOnly.value))
 const assignments = computed(() => !compact.value || !activityOnly.value)
+
+const emptyOverrides = new Map<string, Set<string>>()
+let prevOverrideSig: { id: string; name: string; overrides: Machine["overrides"] }[] = []
+let prevOverridesMap: Map<string, Set<string>> | undefined
 const overrides = computed(() => {
+  if (machine.value) return emptyOverrides
+  const machines = props.workspace.machines
+  if (
+    prevOverridesMap
+    && machines.length === prevOverrideSig.length
+    && machines.every((m, i) => m.id === prevOverrideSig[i]!.id && m.name === prevOverrideSig[i]!.name && m.overrides === prevOverrideSig[i]!.overrides)
+  ) {
+    return prevOverridesMap
+  }
+  prevOverrideSig = machines.map(m => ({ id: m.id, name: m.name, overrides: m.overrides }))
   const names = new Map<string, Set<string>>()
-  if (machine.value) return names
-  for (const m of props.workspace.machines) {
+  for (const m of machines) {
     for (const { itemId, agent } of m.overrides) {
       const key = `${itemId}\0${agent}`
       let set = names.get(key)
@@ -25,34 +65,91 @@ const overrides = computed(() => {
       set.add(m.name)
     }
   }
+  prevOverridesMap = names
   return names
 })
+
+function sameOverrides(a: (OverrideCell | undefined)[] | undefined, b: (OverrideCell | undefined)[] | undefined) {
+  if (a === b) return true
+  if (!a || !b || a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    if (a[i]?.count !== b[i]?.count || a[i]?.text !== b[i]?.text) return false
+  }
+  return true
+}
+
+let prevRowsRef: Row[] | undefined
+let prevRowKeyRef: ((row: Row) => string) | undefined
+let prevRowNameRef: ((row: Row) => string) | undefined
+let prevMapRef: Map<string, Set<string>> | undefined
+let prevShowOverrides = false
+let prevEntries: MatrixRowEntry[] = []
+let prevByKey = new Map<string, MatrixRowEntry>()
+
 const matrixRows = computed(() => {
+  const rows = props.rows
+  const rowKey = props.rowKey
+  const rowName = props.rowName
   const map = overrides.value
   const showOverrides = !machine.value && map.size > 0
-  return props.rows.map(row => {
-    const key = props.rowKey(row)
-    const name = props.rowName(row)
-    const cells = showOverrides
-      ? agents.map(agent => {
-          let names: Set<string> | undefined
-          for (const item of row.items) {
-            const set = map.get(`${item.id}\0${agent.id}`)
-            if (!set) continue
-            if (row.items.length === 1) {
-              names = set
-              break
-            }
-            names ??= new Set()
-            for (const value of set) names.add(value)
+  if (
+    rows === prevRowsRef
+    && rowKey === prevRowKeyRef
+    && rowName === prevRowNameRef
+    && map === prevMapRef
+    && showOverrides === prevShowOverrides
+  ) {
+    return prevEntries
+  }
+  const sameMapAndShow = map === prevMapRef && showOverrides === prevShowOverrides
+  const nextByKey = new Map<string, MatrixRowEntry>()
+  let allSame = rows.length === prevEntries.length
+  const nextEntries = rows.map((row, index) => {
+    const key = rowKey(row)
+    const name = rowName(row)
+    const prev = prevByKey.get(key)
+    let cells: (OverrideCell | undefined)[] | undefined
+    if (sameMapAndShow && prev && prev.row === row) {
+      cells = prev.overrides
+    } else if (showOverrides) {
+      let hasOverride = false
+      const computedCells = agents.map(agent => {
+        let names: Set<string> | undefined
+        for (const item of row.items) {
+          const set = map.get(`${item.id}\0${agent.id}`)
+          if (!set) continue
+          if (row.items.length === 1) {
+            names = set
+            break
           }
-          return names?.size ? { count: names.size, text: `Overridden on ${[...names].join(", ")}` } : undefined
-        })
-      : undefined
-    return { row, key, name, overrides: cells }
+          names ??= new Set()
+          for (const value of set) names.add(value)
+        }
+        if (!names?.size) return undefined
+        hasOverride = true
+        return { count: names.size, text: `Overridden on ${[...names].join(", ")}` }
+      })
+      cells = hasOverride ? computedCells : undefined
+      if (prev && sameOverrides(prev.overrides, cells)) cells = prev.overrides
+    }
+    const entry = prev && prev.row === row && prev.name === name && prev.overrides === cells
+      ? prev
+      : { row, key, name, overrides: cells }
+    if (allSame && prevEntries[index] !== entry) allSame = false
+    nextByKey.set(key, entry)
+    return entry
   })
+  prevRowsRef = rows
+  prevRowKeyRef = rowKey
+  prevRowNameRef = rowName
+  prevMapRef = map
+  prevShowOverrides = showOverrides
+  prevByKey = nextByKey
+  if (allSame) return prevEntries
+  prevEntries = nextEntries
+  return nextEntries
 })
-const waiting = computed(() => machine.value && machine.value.revision < props.workspace.revision)
+const waiting = computed(() => Boolean(selectedMachine.value && selectedMachine.value.revision < props.workspace.revision))
 </script>
 
 <template>
@@ -63,7 +160,7 @@ const waiting = computed(() => machine.value && machine.value.revision < props.w
       <UiButton size="sm" label="Activity" :variant="activityOnly ? 'outline' : 'ghost'" @click="activityOnly = true" />
     </div>
     <div v-if="!machine && workspace.machines.length" class="flex flex-wrap gap-1">
-      <UiTooltip v-for="m in workspace.machines" :key="m.id" v-slot="{ trigger }" :text="m.name">
+      <UiTooltip v-for="m in workspace.machines" :key="m.id" v-memo="[m.id, m.name, m.icon]" v-slot="{ trigger }" :text="m.name">
         <button v-bind="trigger" type="button" class="w-12 rounded-md p-1 hover:bg-elevated" :aria-label="`Configure ${m.name}`" @click="scope = m.id">
           <ComputerDevice :icon="m.icon" class="w-full" />
         </button>
@@ -89,44 +186,27 @@ const waiting = computed(() => machine.value && machine.value.revision < props.w
         </template>
       </tr>
     </thead>
-    <tbody>
-      <tr v-for="entry in matrixRows" :key="entry.key" class="group border-t border-default hover:bg-muted">
-        <th scope="row" class="pr-2 text-left font-normal">
-          <slot name="row-head" :row="entry.row" />
-        </th>
-        <slot v-if="activity" name="lead" :row="entry.row" />
-        <template v-if="assignments">
-          <td v-for="(agent, agentIndex) in agents" :key="agent.id" class="text-center">
-            <span v-if="!entry.row.items.length" class="text-dimmed" aria-hidden="true">—</span>
-            <span v-else-if="machine?.skillsOnly && noun === 'connection'" class="text-xs text-muted">Skills only</span>
-            <span v-else-if="machine && !targets.supported(machine, entry.row.items)" class="text-xs text-warning">Update CLI</span>
-            <span v-else class="relative inline-flex items-center">
-              <label class="inline-grid size-11 place-items-center">
-                <UiCheckbox
-                  :aria-label="`${agent.name} on ${machine?.name ?? 'all computers'}: ${entry.name}`"
-                  :model-value="targets.enabled(machine, entry.row.items, agent.id)"
-                  :indeterminate="targets.mixed(machine, entry.row.items, agent.id)"
-                  :disabled="targets.saving(machine, entry.row.items, agent.id)"
-                  @update:model-value="targets.set(machine, entry.row.items, agent.id, !!$event)"
-                />
-              </label>
-              <UiTooltip v-if="machine && targets.overridden(machine, entry.row.items, agent.id)" v-slot="{ trigger }" text="Use the default again">
-                <button v-bind="trigger" type="button" class="absolute left-full -ml-2 grid size-6 place-items-center rounded text-muted hover:bg-elevated"
-                  :aria-label="`Use default for ${entry.name} in ${agent.name}`" :disabled="targets.saving(machine, entry.row.items, agent.id)"
-                  @click="targets.set(machine, entry.row.items, agent.id, null)">
-                  <UiIcon name="i-lucide-rotate-ccw" />
-                </button>
-              </UiTooltip>
-              <UiTooltip v-if="entry.overrides?.[agentIndex]" v-slot="{ trigger }" :text="entry.overrides?.[agentIndex]?.text ?? ''">
-                <span v-bind="trigger" tabindex="0" class="absolute left-full -ml-2 rounded-full bg-elevated px-1.5 text-xs text-muted">
-                  {{ entry.overrides?.[agentIndex]?.count }}<span class="sr-only"> computer overrides</span>
-                </span>
-              </UiTooltip>
-              <UiIcon v-if="waiting" name="i-lucide-clock" class="absolute right-full -mr-2 text-muted" aria-label="Waiting for sync" />
-            </span>
-          </td>
+    <tbody v-memo="[matrixRows, machine, noun, activity, assignments, waiting]">
+      <AgentMatrixRow
+        v-for="entry in matrixRows"
+        :key="entry.key"
+        :row="entry.row"
+        :name="entry.name"
+        :noun="noun"
+        :machine="machine"
+        :activity="activity"
+        :assignments="assignments"
+        :waiting="waiting"
+        :overrides="entry.overrides"
+        :targets="targets"
+      >
+        <template #row-head="{ row }">
+          <slot name="row-head" :row="row" />
         </template>
-      </tr>
+        <template #lead="{ row }">
+          <slot name="lead" :row="row" />
+        </template>
+      </AgentMatrixRow>
     </tbody>
   </table>
 </template>
