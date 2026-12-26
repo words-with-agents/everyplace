@@ -421,6 +421,42 @@ describe("toMessagesStream", () => {
     assert.deepEqual(paths, ["content.0.text"])
   })
 
+  it("skips sameJson parsing when onDropped is unset and still reports dropped tool arguments when set", async () => {
+    const buildEvents = (delta: string, args: Record<string, number>): PiStreamEvent[] => {
+      const partial = assistant([{ type: "toolCall", id: "c1", name: "write", arguments: {} }])
+      const call: { type: "toolCall", id: string, name: string, arguments: Record<string, number> } = { type: "toolCall", id: "c1", name: "write", arguments: args }
+      return [
+        { type: "start", partial },
+        { type: "toolcall_start", contentIndex: 0, partial },
+        { type: "toolcall_delta", contentIndex: 0, delta, partial },
+        { type: "toolcall_end", contentIndex: 0, toolCall: call, partial },
+        { type: "done", reason: "toolUse", message: assistant([call], { stopReason: "toolUse" }) },
+      ]
+    }
+    const origParse = JSON.parse
+    let parseCalls = 0
+    JSON.parse = ((...args: Parameters<typeof JSON.parse>) => {
+      parseCalls++
+      return origParse(...args)
+    })
+    try {
+      await collect(toMessagesStream(from(buildEvents('{"a": 1}', { a: 1 }))))
+      assert.equal(parseCalls, 0)
+
+      const samePaths: string[] = []
+      await collect(toMessagesStream(from(buildEvents('{ "a" : 1 }', { a: 1 })), { onDropped: path => samePaths.push(path) }))
+      assert.deepEqual(samePaths, [])
+      assert.equal(parseCalls, 1)
+
+      const diffPaths: string[] = []
+      await collect(toMessagesStream(from(buildEvents('{"a":1}', { a: 2 })), { onDropped: path => diffPaths.push(path) }))
+      assert.deepEqual(diffPaths, ["content.0.arguments"])
+      assert.equal(parseCalls, 2)
+    } finally {
+      JSON.parse = origParse
+    }
+  })
+
   it("ends with a Messages error on failure, abort or a cut stream", async () => {
     const failed = assistant([], { stopReason: "error", errorMessage: "quota" })
     assert.deepEqual(await collect(toMessagesStream(from<PiStreamEvent>([{ type: "error", reason: "error", error: failed }]))), [{ type: "error", error: { type: "api_error", message: "quota" } }])
@@ -593,6 +629,107 @@ describe("incremental partial arguments and batched Pi streams", () => {
     const end = out.find(event => event.type === "toolcall_end")!.toolCall as Payload
     assert.deepEqual(end.arguments, { path: "/tmp/out.ts", body: "a".repeat(50_000) })
     assert.equal(Object.getOwnPropertyDescriptor(end, "arguments")?.get, undefined)
+  })
+
+  it("matches reference partial parsing at every character prefix and avoids SyntaxErrors on key deltas", () => {
+    const referenceParse = (source: string): Record<string, unknown> => {
+      const stack: string[] = []
+      let cut = 0
+      let inString = false
+      let escaped = false
+      let lastNonWs = 0
+      for (let i = 0; i < source.length; i++) {
+        const code = source.charCodeAt(i)
+        if (inString) {
+          if (escaped) escaped = false
+          else if (code === 92) escaped = true
+          else if (code === 34) inString = false
+          continue
+        }
+        if (code === 34) {
+          inString = true
+          lastNonWs = 34
+        } else if (code === 123 || code === 91) {
+          stack.push(code === 123 ? "}" : "]")
+          cut = i + 1
+          lastNonWs = code
+        } else if (code === 125 || code === 93) {
+          stack.pop()
+          cut = i + 1
+          lastNonWs = code
+        } else if (code === 44) {
+          cut = i
+          lastNonWs = 44
+        } else if (code > 32) {
+          lastNonWs = code
+        }
+      }
+      let suffix = ""
+      for (let i = stack.length - 1; i >= 0; i--) suffix += stack[i]!
+      if (inString || (lastNonWs !== 44 && lastNonWs !== 58)) {
+        const whole = inString ? (escaped ? source.slice(0, -1) : source) + "\"" : source
+        try {
+          const val: unknown = JSON.parse(whole + suffix)
+          if (val !== null && typeof val === "object" && !Array.isArray(val)) return { ...val }
+        } catch {
+          // Fall through to cut.
+        }
+      }
+      try {
+        const val: unknown = JSON.parse(source.slice(0, cut) + suffix)
+        if (val !== null && typeof val === "object" && !Array.isArray(val)) return { ...val }
+      } catch {
+        // Fallback.
+      }
+      return {}
+    }
+
+    const payloads = [
+      '{"a":"v","nested":{"k\\"1\\\\2":"x\\"y\\\\z","":[1,{"inner_key":"val","arr":["s1","s2"]}]},"flag":true,"n":-42.5,"nil":null}',
+      '{  "ws_key"  :  {  "k:with,braces{}[]"  :  "ok" ,  "empty" : "" } ,  "list" : [ { "a" : 1 } , { "b" : "two" } ] }',
+      '{"only_empty_key":""}',
+    ]
+    for (const payload of payloads) {
+      const parser = new PartialArguments()
+      for (let i = 0; i < payload.length; i++) {
+        parser.push(payload[i]!)
+        assert.deepEqual(parser.parse(), referenceParse(payload.slice(0, i + 1)), `mismatch at index ${i}: ${payload.slice(0, i + 1)}`)
+      }
+    }
+
+    const keyParser = new PartialArguments()
+    keyParser.push(`{"blob":"${"x".repeat(50_000)}",`)
+    assert.deepEqual(keyParser.parse(), { blob: "x".repeat(50_000) })
+
+    const origParse = JSON.parse
+    let syntaxErrors = 0
+    let parseCalls = 0
+    JSON.parse = ((...args: Parameters<typeof JSON.parse>) => {
+      parseCalls++
+      try {
+        return origParse(...args)
+      } catch (error) {
+        if (error instanceof SyntaxError) syntaxErrors++
+        throw error
+      }
+    })
+    try {
+      const keySegment = '"very_long_escaped_\\"key\\\\_name_with_many_characters"  :'
+      for (const ch of keySegment) {
+        keyParser.push(ch)
+        assert.equal(keyParser.parse().blob, "x".repeat(50_000))
+      }
+      assert.equal(syntaxErrors, 0)
+      assert.equal(parseCalls, 0)
+    } finally {
+      JSON.parse = origParse
+    }
+    keyParser.push('"done"}')
+    assert.equal(keyParser.source.endsWith('"done"}'), true)
+    assert.deepEqual(keyParser.parse(), {
+      blob: "x".repeat(50_000),
+      'very_long_escaped_"key\\_name_with_many_characters': "done",
+    })
   })
 
   it("stops reading batched SSE chunks once a terminal event arrives", async () => {
