@@ -809,18 +809,28 @@ export async function saveItem(db: Db, userId: string, workspaceId: string, inpu
           .where(and(eq(everyplaceMachines.workspaceId, workspaceId), eq(everyplaceMachines.id, input.machineId)))
         if (!machine) throw new HTTPError({ status: 404, message: "No computer with that id in this profile." })
       }
-      const readPreference = needWorkspace ? await preferenceSelection(db, workspaceId, workspace!.importProfile, input) : undefined
+      const readPreference = needWorkspace && input.machineId && input.name === readPreferenceName
+        ? await preferenceSelection(db, workspaceId, workspace!.importProfile, input)
+        : undefined
       const [created] = await withHistory(db, () => db.insert(everyplaceItems).values({ ...row, authorship: authorship(row.id), optIn: !!input.machineId, readPreference }).returning(),
         { workspaceId, type: "item.created", data: { kind: row.kind, version: 1 }, subject: `item:${row.id}`, label: row.name, at: now }, actor)
       if (row.kind === "instruction") await keepInstructionsOff(db, workspaceId, row.id, input.machineId)
       saved = toItem(created!)
     } else {
       if (input.version === undefined) throw new HTTPError({ status: 400, message: "Pass the version you edited." })
-      const readPreference = needWorkspace ? await preferenceSelection(db, workspaceId, workspace!.importProfile, input) : undefined
+      const checkPreference = needWorkspace && input.kind === "instruction" && input.name === readPreferenceName
+      const readPreference = checkPreference ? await preferenceSelection(db, workspaceId, workspace!.importProfile, input) : undefined
       const [row] = await withHistory(db, () => db
         .update(everyplaceItems)
         .set({ kind: input.kind, name: input.name, body: input.body, source, version: input.version! + 1, updatedAt: now, readPreference, authorship: authorship(input.id!) })
-        .where(and(eq(everyplaceItems.id, input.id!), eq(everyplaceItems.workspaceId, workspaceId), eq(everyplaceItems.version, input.version!), isNull(everyplaceItems.digest)))
+        .where(and(
+          eq(everyplaceItems.id, input.id!),
+          eq(everyplaceItems.workspaceId, workspaceId),
+          eq(everyplaceItems.version, input.version!),
+          isNull(everyplaceItems.digest),
+          checkPreference ? undefined : isNull(everyplaceItems.readPreference),
+          checkPreference ? undefined : sql`NOT (${everyplaceItems.optIn} = 1 AND ${everyplaceItems.name} = ${readPreferenceName})`,
+        ))
         .returning(), { workspaceId, type: "item.updated", data: { kind: input.kind, from: input.version!, to: input.version! + 1 }, subject: `item:${input.id}`, label: input.name, at: now }, actor)
       if (!row) {
         const [current] = await db
@@ -829,6 +839,9 @@ export async function saveItem(db: Db, userId: string, workspaceId: string, inpu
           .where(and(eq(everyplaceItems.id, input.id), eq(everyplaceItems.workspaceId, workspaceId)))
         if (!current) throw new HTTPError({ status: 404, message: "No item with that id." })
         if (current.digest) throw new HTTPError({ status: 409, message: "Use the skill release editor to publish a change." })
+        if (!checkPreference && (current.readPreference || (current.optIn && current.name === readPreferenceName))) {
+          throw new HTTPError({ status: 409, message: "Refresh the verified reads in Connections before saving this preference." })
+        }
         throw new HTTPError({
           status: 409,
           message: "Someone saved this item after you opened it.",

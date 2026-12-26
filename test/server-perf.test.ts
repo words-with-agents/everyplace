@@ -2,23 +2,24 @@ import assert from "node:assert/strict"
 import type { DatabaseSync } from "node:sqlite"
 import { test } from "node:test"
 import { defineHandler } from "h3"
+import { eq } from "drizzle-orm"
 import { drizzle as drizzleD1 } from "drizzle-orm/d1"
 import * as v from "valibot"
 import { doctorReport } from "../shared/doctor.ts"
 import { readPreference, readPreferenceName } from "../shared/read-preference.ts"
-import { user } from "../server/databases/default/auth.ts"
+import { apikey, user } from "../server/databases/default/auth.ts"
 import {
   batchQueries, bindDevice, createWorkspace, deviceSyncFromToken,
   getDoctorWorkspace, getItem, getWorkspace, getWorkspaceSummary, getWorkspaceWithInventory, listConnections,
-  machineFromToken, requestDoctor, restrictToSkills, saveItem, setPrimary, setSkillTarget, setTargetDefault, teleproxyServer, type Db,
+  machineFromToken, removeMachine, requestDoctor, restrictToSkills, saveItem, setPrimary, setSkillTarget, setTargetDefault, teleproxyPrimary, teleproxyServer, updateMachine, type Db,
 } from "../server/utils/everyplace.ts"
 import { claudeFallback } from "../server/utils/claude-fallback.ts"
 import { saveActions, workspaceActions } from "../server/utils/actions.ts"
 import { saveJobs, workspaceJobs } from "../server/utils/jobs.ts"
 import { saveUsage, setAgentUsageAccess, usagePage, workspaceUsage, workspaceUsageResponse } from "../server/utils/usage.ts"
 import { saveWorkflows, workspaceWorkflows } from "../server/utils/workflows.ts"
-import { clearLimitations, contributeLimitations, fleetLimitations, reportLimitation, workspaceLimitations } from "../server/utils/limitations.ts"
-import { deviceQuota, readTeleproxy, readTeleproxyWithReader } from "../server/utils/teleproxy.ts"
+import { clearLimitations, contributeLimitations, fleetLimitations, fleetLimitationsResponse, reportLimitation, saveLimitations, workspaceLimitations } from "../server/utils/limitations.ts"
+import { deviceQuota, queueReset, readTeleproxy, readTeleproxyWithReader } from "../server/utils/teleproxy.ts"
 import { actionsAccess } from "../server/utils/teleproxy-actions.ts"
 import { manageReader, teleproxySummaryResponse } from "../server/utils/teleproxy-reader.ts"
 import { HistoryQuery, workspaceHistoryPage } from "../server/utils/history.ts"
@@ -30,7 +31,7 @@ import { operationUser } from "../server/utils/operation-user.ts"
 import { acceptConsoleLink, requestConsoleLink } from "../server/utils/console-link.ts"
 import { createOrganization, organizationDirectory, organizationRequest, workspaceIndex } from "../server/utils/organizations.ts"
 import { skillLibrary, skillTokenRequest } from "../server/utils/skill-library.ts"
-import { readRelease, releaseResponse, skillToken } from "../server/utils/skill-access.ts"
+import { organizationCliUser, readAgentRelease, readRelease, releaseForToken, releaseResponse, skillToken } from "../server/utils/skill-access.ts"
 import { serveCatalog } from "../server/utils/skill-catalog.ts"
 import { saveInventory } from "../server/utils/connection-inventory.ts"
 import { pairComputer, testAuth, testDb, testKeys } from "./helpers.ts"
@@ -347,16 +348,16 @@ test("D1 batchQueries consolidation, folded workspace/teleproxy reads, org insta
   assert.equal(batchSizes.length, 1)
   assert.equal(rpcs(), 2) // 1 resolve + 1 batch of show queries
 
-  // readRelease skips SELECT * on items (does not read body/files before skill_releases)
+  // readRelease joins items, skill_grants, and skill_releases in 1 query without reading items.body/items.files
   const keys = testAuth(d1Like).api
   const { token: st } = await skillTokenRequest(d1Like, keys, "owner", ws.id, { action: "token", itemId })
   const parsedToken = await skillToken(d1Like, keys, `Bearer ${st}`)
   resetCounts()
   const rel = await readRelease(d1Like, parsedToken, itemId, 1)
   assert.equal(rel.name, "notes")
-  assert.equal(queries.length, 2)
-  assert.equal(queries[0]!.includes('"body"'), false)
-  assert.equal(queries[0]!.includes('"files"'), false)
+  assert.equal(queries.length, 1)
+  assert.equal(queries[0]!.includes('"items"."body"'), false)
+  assert.equal(queries[0]!.includes('"items"."files"'), false)
 
   // organizationDirectory, organization list/members, and installOrganizationSkill (3 RTTs on happy path)
   const auth = testAuth(d1Like).as("owner")
@@ -718,22 +719,22 @@ test("hot routes eliminate redundant D1 round-trips and N+1 history/task loops",
   }))
   resetCounts()
   await deviceQuota(d1Like, primary.machineId, { action: "report", snapshot: "snap-batch-1", accounts: fiveAccounts })
-  // 1 prev SELECT + 1 report UPSERT + 1 history batch (20 statements) = 3 RPCs (down from 2 + 15 = 17)
-  assert.equal(rpcs(), 3)
-  assert.equal(batchCalls, 1)
+  // 1 batch (prev SELECT + report UPSERT) + 1 history batch (20 statements) = 2 RPCs (down from 3)
+  assert.equal(rpcs(), 2)
+  assert.equal(batchCalls, 2)
   const historyAfterReport = await workspaceHistoryPage(d1Like, "owner", ws.id, v.parse(HistoryQuery, { area: "teleproxy" }))
   assert.equal(historyAfterReport.entries.filter(e => e.type === "teleproxy.account.changed").length, 5)
   assert.equal(historyAfterReport.entries.filter(e => e.type === "teleproxy.hourly").length, 5)
   assert.equal(historyAfterReport.usage.rows >= 10, true)
 
-  // Account-only changes (same hour): 0 usage check + 1 history batch = 3 RPCs total (down from 2 + 5 = 7)
+  // Account-only changes (same hour): 1 batch (prev SELECT + report UPSERT) + 1 history batch = 2 RPCs total
   resetCounts()
   await deviceQuota(d1Like, primary.machineId, {
     action: "report", snapshot: "snap-batch-2",
     accounts: fiveAccounts.map(a => ({ ...a, state: "cooling" as const })),
   })
-  assert.equal(rpcs(), 3)
-  assert.equal(batchCalls, 1)
+  assert.equal(rpcs(), 2)
+  assert.equal(batchCalls, 2)
 
   // 4. webhooks.ts claimDeliveries + startDueTasks batching
   const now = Date.parse("2026-12-20T12:00:00Z")
@@ -829,4 +830,387 @@ test("hot routes eliminate redundant D1 round-trips and N+1 history/task loops",
   await restrictToSkills(d1Like, primary.machineId)
   const syncSkillsOnlyPrimary = await deviceSyncFromToken(d1Like, laptopAuth, { applied: 0, since: 0, claudeFallback: true })
   assert.equal("claudeFallback" in syncSkillsOnlyPrimary, false)
+})
+
+test("workspaceActions uses correlated per-machine top-K index seeks with exact cursor pagination and tie-breaking", async () => {
+  const logged: { sql: string; params: unknown[] }[] = []
+  const db = testDb({ logQuery(sql, params) { logged.push({ sql, params }) } })
+  const sqlite = sqliteClient(db)
+  const { d1Like, batchSizes } = trackedBatches(db)
+  const explain = (query: string, params: unknown[]) =>
+    (sqlite.prepare(`EXPLAIN QUERY PLAN ${query}`).all(...params as (string | number | null)[]) as { detail: string }[]).map(r => r.detail).join(" | ")
+
+  const ws = await createWorkspace(d1Like, "owner", "Work")
+  const m1 = await pairComputer(d1Like, "owner", ws.id, "M1")
+  const m2 = await pairComputer(d1Like, "owner", ws.id, "M2")
+  const m3 = await pairComputer(d1Like, "owner", ws.id, "M3")
+  const now = Date.parse("2026-12-20T12:00:00Z")
+  const hex = (n: number) => String(n).padStart(64, "0")
+  const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`
+
+  // Interleave actions across 3 machines including identical timestamps to exercise (at DESC, id DESC) tie-breaking.
+  const allExpected: { machineId: string; id: string; at: number; kind: string }[] = []
+  const batchByMachine = new Map<string, { id: string; at: number; kind: "revive" | "rotate"; actor: "recovery"; subjectKind: "thread"; subject: string; outcome: "ok" }[]>([
+    [m1.machineId, []], [m2.machineId, []], [m3.machineId, []],
+  ])
+  for (let i = 0; i < 60; i++) {
+    const machine = [m1, m2, m3][i % 3]!
+    const at = now - Math.floor(i / 6) * 10_000 // 6-way ties across all 3 machines
+    const id = uuid(1000 + i)
+    const kind = i % 3 === 0 ? "rotate" : "revive"
+    batchByMachine.get(machine.machineId)!.push({ id, at, kind, actor: "recovery", subjectKind: "thread", subject: hex(i), outcome: "ok" })
+    allExpected.push({ machineId: machine.machineId, id, at, kind })
+  }
+  for (const [machineId, rows] of batchByMachine) {
+    await saveActions(d1Like, machineId, { epoch: 0, actions: rows }, now)
+  }
+  sqlite.exec("ANALYZE")
+  allExpected.sort((a, b) => b.at - a.at || (b.id > a.id ? 1 : b.id < a.id ? -1 : 0))
+
+  // Page through all 60 actions 7 at a time and check exact parity + streaming LAST TERM plan on every page
+  const collected: string[] = []
+  let cursor: string | undefined
+  for (let p = 0; p < 20; p++) {
+    logged.length = 0
+    batchSizes.length = 0
+    const res = await workspaceActions(d1Like, "owner", ws.id, { limit: 7, before: cursor }, now)
+    assert.equal(batchSizes.length, 1)
+    const actionQuery = logged.find(q => q.sql.includes('"computer_actions"'))!
+    const plan = explain(actionQuery.sql, actionQuery.params)
+    assert.match(plan, /CORRELATED LIST SUBQUERY/, `expected correlated top-K subquery: ${plan}`)
+    assert.match(plan, /computer_actions_machine_at_idx/, `expected index seek: ${plan}`)
+    assert.match(plan, /USE TEMP B-TREE FOR LAST TERM OF ORDER BY/, `expected streaming partial sort: ${plan}`)
+    assert.doesNotMatch(plan, /MULTI-INDEX OR/, `before cursor must use range upper bound: ${plan}`)
+    collected.push(...res.actions.map(a => a.id))
+    if (!res.nextCursor) break
+    cursor = res.nextCursor
+  }
+  assert.deepEqual(collected, allExpected.map(r => r.id))
+
+  // Filtered by kind, machineId, and after
+  const rotated = await workspaceActions(d1Like, "owner", ws.id, { kind: "rotate", limit: 100 }, now)
+  assert.deepEqual(rotated.actions.map(a => a.id), allExpected.filter(r => r.kind === "rotate").map(r => r.id))
+  const onlyM2 = await workspaceActions(d1Like, "owner", ws.id, { machineId: m2.machineId, after: now - 35_000, limit: 100 }, now)
+  assert.deepEqual(onlyM2.actions.map(a => a.id), allExpected.filter(r => r.machineId === m2.machineId && r.at > now - 35_000).map(r => r.id))
+})
+
+test("ep_ tokens verify read-only in 1 D1 trip with 0 writes, index seeks, and metered fallback", async () => {
+  const logged: { sql: string; params: unknown[] }[] = []
+  const db = testDb({ logQuery(sql, params) { logged.push({ sql, params }) } })
+  const sqlite = sqliteClient(db)
+  const keys = testKeys(db)
+  const auth = testAuth(db)
+  const explain = (query: string, params: unknown[]) =>
+    (sqlite.prepare(`EXPLAIN QUERY PLAN ${query}`).all(...params as (string | number | null)[]) as { detail: string }[]).map(r => r.detail).join(" | ")
+
+  await db.insert(user).values([
+    { id: "owner", name: "Owner", email: "owner@example.org", emailVerified: true },
+    { id: "guest", name: "Guest", email: "guest@example.org", emailVerified: true },
+  ])
+  const ws = await createWorkspace(db, "owner", "Personal")
+  const guestWs = await createWorkspace(db, "guest", "Guest")
+  const ownerLib = await skillLibrary(db, "owner", ws.id)
+  const guestLib = await skillLibrary(db, "guest", guestWs.id)
+  const folder = { name: "notes", body: "---\nname: notes\ndescription: First\n---\nBody", files: { "a.md": "hello" } }
+  const { itemId } = await ownerLib.run({ action: "publish", ...folder })
+  await ownerLib.run({ action: "share", itemId, email: "guest@example.org", role: "read" })
+  const [inv] = (await guestLib.list()).invitations
+  const { itemId: guestItemId } = await guestLib.run({ action: "accept", invitationId: inv!.id, version: 1 })
+
+  await createOrganization(auth.api, "owner", "acme")
+  const signedIn = auth.as("owner")
+  const { itemId: orgItemId } = await organizationRequest(db, signedIn, "owner", ws.id, {
+    action: "skills", slug: "acme", input: { action: "publish", ...folder },
+  }) as { itemId: string }
+  const cli = await organizationRequest(db, signedIn, "owner", ws.id, { action: "cli-token" }) as { id: string; token: string }
+  const agent = await organizationRequest(db, signedIn, "owner", ws.id, {
+    action: "agent-token", slug: "acme", name: "Bot", itemIds: [orgItemId],
+  }) as { id: string; token: string }
+  const skillTok = await skillTokenRequest(db, keys, "owner", ws.id, { action: "token", itemId })
+  const guestTok = await skillTokenRequest(db, keys, "guest", guestWs.id, { action: "token", itemId: guestItemId })
+  const wsWideTok = await skillTokenRequest(db, keys, "owner", ws.id, { action: "token" })
+  const { token: machineToken } = await pairComputer(db, "owner", ws.id, "Laptop")
+
+  // Seed noise rows across all joined tables so ANALYZE reflects a realistic DB and chooses index seeks.
+  const now = Date.now()
+  sqlite.exec("BEGIN")
+  const insUser = sqlite.prepare("INSERT INTO user (id, name, email, email_verified) VALUES (?,?,?,1)")
+  const insWs = sqlite.prepare("INSERT INTO workspaces (id, user_id, name, import_profile, revision, created_at) VALUES (?,?,?,?,1,?)")
+  const insItem = sqlite.prepare("INSERT INTO items (id, workspace_id, kind, name, body, files, digest, publisher, updated_at) VALUES (?,?,?,?,?,?,?,?,?)")
+  const insGrant = sqlite.prepare("INSERT INTO skill_grants (id, item_id, email, role) VALUES (?,?,?,'read')")
+  const insKey = sqlite.prepare("INSERT INTO apikey (id, config_id, reference_id, key, enabled, created_at, updated_at, metadata) VALUES (?,?,?,?,1,?,?,?)")
+  for (let i = 0; i < 60; i++) {
+    insUser.run(`u_noise_${i}`, `Noise ${i}`, `noise${i}@example.org`)
+    insWs.run(`ws_noise_${i}`, `u_noise_${i}`, `W${i}`, `W${i}`, now)
+    insItem.run(`it_noise_${i}`, `ws_noise_${i}`, "skill", `n${i}`, "---\nname: n\n---\nb", "{}", `sha256:noise_${i}`, `noise${i}@example.org`, now)
+    insGrant.run(`gr_noise_${i}`, `it_noise_${i}`, `rec${i}@example.org`)
+  }
+  for (let i = 0; i < 200; i++) insKey.run(`ak_noise_${i}`, "skill", "guest", `noise_hash_${i}`, now, now, "{}")
+  sqlite.exec("COMMIT")
+  sqlite.exec("ANALYZE")
+
+  const changes = () => (sqlite.prepare("select total_changes() c").get() as { c: number }).c
+
+  // 1. releaseForToken (skill token, shared skill token, agent token): 1 query, 0 writes, zero table SCANs
+  for (const [label, bearer, id] of [
+    ["personal skill", `Bearer ${skillTok.token}`, itemId],
+    ["shared skill", `Bearer ${guestTok.token}`, guestItemId],
+    ["agent skill", `Bearer ${agent.token}`, orgItemId],
+  ] as const) {
+    logged.length = 0
+    const beforeChanges = changes()
+    const rel = await releaseForToken(db, keys, bearer, id, 1)
+    assert.equal(rel.itemId, id, label)
+    assert.equal(rel.files["a.md"], "hello", label)
+    assert.equal(logged.length, 1, `${label} should take 1 D1 query`)
+    assert.equal(changes() - beforeChanges, 0, `${label} must perform 0 writes`)
+    const plan = explain(logged[0]!.sql, logged[0]!.params)
+    assert.doesNotMatch(plan, /\bSCAN /, `${label} must use index seeks only: ${plan}`)
+  }
+
+  // 2. readAgentRelease by { slug, name } and organizationCliUser and skillToken: 1 query, 0 writes each
+  for (const [label, fn] of [
+    ["readAgentRelease(slug+name)", () => readAgentRelease(db, keys, `Bearer ${agent.token}`, { slug: "acme", name: "notes" }, 1)],
+    ["organizationCliUser", () => organizationCliUser(db, keys, `Bearer ${cli.token}`, ws.id, { action: "list" })],
+    ["skillToken", () => skillToken(db, keys, `Bearer ${skillTok.token}`)],
+  ] as const) {
+    logged.length = 0
+    const beforeChanges = changes()
+    await fn()
+    assert.equal(logged.length, 1, `${label} should take 1 D1 query`)
+    assert.equal(changes() - beforeChanges, 0, `${label} must perform 0 writes`)
+  }
+  const keyRow = (await db.select().from(apikey).where(eq(apikey.id, skillTok.id)))[0]!
+  assert.equal(keyRow.lastRequest, null)
+
+  // 3. Edge cases: wrong prefix, wrong config, workspace-wide token on release, member denied, missing release/item
+  await assert.rejects(releaseForToken(db, keys, `Bearer ${machineToken}`, itemId, 1), { status: 401 })
+  await assert.rejects(releaseForToken(db, keys, `Bearer ${cli.token}`, itemId, 1), { status: 401 })
+  await assert.rejects(releaseForToken(db, keys, `Bearer ${wsWideTok.token}`, itemId, 1), { status: 401 })
+  await assert.rejects(releaseForToken(db, keys, `Bearer ${skillTok.token}`, itemId, 1, () => false), { status: 401 })
+  // Agent token does not require allowMember
+  assert.equal((await releaseForToken(db, keys, `Bearer ${agent.token}`, orgItemId, 1, () => false)).itemId, orgItemId)
+  await assert.rejects(releaseForToken(db, keys, `Bearer ${skillTok.token}`, itemId, 99), { status: 404 })
+  await assert.rejects(releaseForToken(db, keys, `Bearer ${agent.token}`, orgItemId, 99), { status: 404 })
+  await assert.rejects(releaseForToken(db, keys, `Bearer ${agent.token}`, itemId, 1), { status: 401 })
+
+  // 4. Metered key (remaining != null) falls back to verifyApiKey and decrements until exhausted
+  await db.update(apikey).set({ remaining: 2 }).where(eq(apikey.id, skillTok.id))
+  assert.equal((await releaseForToken(db, keys, `Bearer ${skillTok.token}`, itemId, 1)).itemId, itemId)
+  assert.equal((await db.select({ remaining: apikey.remaining }).from(apikey).where(eq(apikey.id, skillTok.id)))[0]!.remaining, 1)
+  assert.equal((await skillToken(db, keys, `Bearer ${skillTok.token}`)).itemId, itemId)
+  assert.equal((await db.select({ remaining: apikey.remaining }).from(apikey).where(eq(apikey.id, skillTok.id)))[0]!.remaining, 0)
+  await assert.rejects(releaseForToken(db, keys, `Bearer ${skillTok.token}`, itemId, 1), { status: 401 })
+
+  // 5. Disabled and expired keys reject with 401
+  await db.update(apikey).set({ remaining: null, enabled: false }).where(eq(apikey.id, skillTok.id))
+  await assert.rejects(releaseForToken(db, keys, `Bearer ${skillTok.token}`, itemId, 1), { status: 401 })
+  await db.update(apikey).set({ enabled: true, expiresAt: new Date(Date.now() - 1000) }).where(eq(apikey.id, skillTok.id))
+  await assert.rejects(releaseForToken(db, keys, `Bearer ${skillTok.token}`, itemId, 1), { status: 401 })
+})
+
+test("fleetLimitationsResponse ETag 304 skips rows blobs and invalidates on snapshot, machine, and query changes", async () => {
+  const logged: { sql: string; params: unknown[] }[] = []
+  const db = testDb({ logQuery(sql, params) { logged.push({ sql, params }) } })
+  const { d1Like, batchSizes } = trackedBatches(db)
+  const now = Date.parse("2026-12-20T12:00:00Z")
+  const day = "2026-12-20"
+  const ws = await createWorkspace(d1Like, "owner", "Work")
+  const m1 = await pairComputer(d1Like, "owner", ws.id, "Laptop")
+  const m2 = await pairComputer(d1Like, "owner", ws.id, "Desktop")
+  const row = { server: "drop", tool: "publish", feedback_type: "issue" as const, reports: 2, completed: 1, blocked: 1 }
+  await saveLimitations(d1Like, m1.machineId, { day, updatedAt: now, limitations: { version: 1, rows: [row] } }, now)
+
+  // Cold 200: 1 batch RPC
+  logged.length = 0
+  batchSizes.length = 0
+  const first = await fleetLimitationsResponse(d1Like, "owner", ws.id, { days: 7, page: 1 }, "console", null, now)
+  assert.equal(first.status, 200)
+  assert.equal(batchSizes.length, 1)
+  assert.match(first.etag, /^W\/"[0-9a-f]{64}"$/)
+
+  // Warm 304: 1 batch RPC, NEVER selects limitation_days.rows
+  logged.length = 0
+  batchSizes.length = 0
+  const hit = await fleetLimitationsResponse(d1Like, "owner", ws.id, { days: 7, page: 1 }, "console", first.etag, now)
+  assert.equal(hit.status, 304)
+  assert.equal(hit.etag, first.etag)
+  assert.equal(batchSizes.length, 1)
+  for (const q of logged) assert.equal(q.sql.includes('"rows"'), false, `304 must not read rows: ${q.sql}`)
+
+  // Stranger with valid ETag still gets 404
+  await assert.rejects(fleetLimitationsResponse(d1Like, "stranger", ws.id, { days: 7, page: 1 }, "console", first.etag, now), { status: 404 })
+
+  // Query param change invalidates ETag
+  const diffQuery = await fleetLimitationsResponse(d1Like, "owner", ws.id, { days: 30, page: 1 }, "console", first.etag, now)
+  assert.equal(diffQuery.status, 200)
+  assert.notEqual(diffQuery.etag, first.etag)
+
+  // Snapshot update invalidates ETag
+  await saveLimitations(d1Like, m1.machineId, { day, updatedAt: now + 1000, limitations: { version: 1, rows: [{ ...row, reports: 4 }] } }, now + 1000)
+  const afterUpload = await fleetLimitationsResponse(d1Like, "owner", ws.id, { days: 7, page: 1 }, "console", first.etag, now + 1000)
+  assert.equal(afterUpload.status, 200)
+  assert.equal(afterUpload.body.rows[0].reports, 4)
+  assert.notEqual(afterUpload.etag, first.etag)
+
+  // Machine rename invalidates ETag (even with 0 snapshots on that machine!)
+  await updateMachine(d1Like, "owner", ws.id, m2.machineId, { name: "Studio" })
+  const afterRename = await fleetLimitationsResponse(d1Like, "owner", ws.id, { days: 7, page: 1 }, "console", afterUpload.etag, now + 1000)
+  assert.equal(afterRename.status, 200)
+  assert.ok(afterRename.body.machines.some(m => m.name === "Studio"))
+  assert.notEqual(afterRename.etag, afterUpload.etag)
+
+  // Machine restricted to skillsOnly invalidates ETag and returns 400 when filtered on that machine
+  const scoped = await fleetLimitationsResponse(d1Like, "owner", ws.id, { days: 7, page: 1, machineId: m2.machineId }, "console", null, now + 1000)
+  assert.equal(scoped.status, 200)
+  await restrictToSkills(d1Like, m2.machineId)
+  const afterRestrict = await fleetLimitationsResponse(d1Like, "owner", ws.id, { days: 7, page: 1 }, "console", afterRename.etag, now + 1000)
+  assert.equal(afterRestrict.status, 200)
+  assert.equal(afterRestrict.body.machines.length, 1)
+  await assert.rejects(fleetLimitationsResponse(d1Like, "owner", ws.id, { days: 7, page: 1, machineId: m2.machineId }, "console", scoped.etag, now + 1000), { status: 400 })
+  await removeMachine(d1Like, "owner", ws.id, m1.machineId)
+  const afterRemove = await fleetLimitationsResponse(d1Like, "owner", ws.id, { days: 7, page: 1 }, "console", afterRestrict.etag, now + 1000)
+  assert.equal(afterRemove.status, 200)
+  assert.equal(afterRemove.body.machines.length, 0)
+})
+
+test("skillLibrary grants and invitations avoid SCAN items via covering index EXISTS", async () => {
+  const logged: { sql: string; params: unknown[] }[] = []
+  const db = testDb({ logQuery(sql, params) { logged.push({ sql, params }) } })
+  const sqlite = sqliteClient(db)
+  const explain = (query: string, params: unknown[]) =>
+    (sqlite.prepare(`EXPLAIN QUERY PLAN ${query}`).all(...params as (string | number | null)[]) as { detail: string }[]).map(r => r.detail).join(" | ")
+
+  await db.insert(user).values([
+    { id: "owner", name: "Owner", email: "owner@example.org", emailVerified: true },
+    { id: "guest", name: "Guest", email: "guest@example.org", emailVerified: true },
+  ])
+  const ws = await createWorkspace(db, "owner", "Work")
+  const guestWs = await createWorkspace(db, "guest", "Guest")
+  const ownerLib = await skillLibrary(db, "owner", ws.id)
+  const guestLib = await skillLibrary(db, "guest", guestWs.id)
+  const { itemId } = await ownerLib.run({ action: "publish", name: "shared", body: "---\nname: shared\ndescription: s\n---\nb", files: {} })
+
+  // Seed 200 items with grant_id = NULL and 20 grants so LEFT JOIN would SCAN items after ANALYZE
+  const now = Date.now()
+  sqlite.exec("BEGIN")
+  const insItem = sqlite.prepare("INSERT INTO items (id, workspace_id, kind, name, body, updated_at) VALUES (?,?,?,?,?,?)")
+  for (let i = 0; i < 200; i++) insItem.run(`it_pad_${i}`, ws.id, "skill", `pad-${i}`, "b", now)
+  const insGrant = sqlite.prepare("INSERT INTO skill_grants (id, item_id, email, role) VALUES (?,?,?,'read')")
+  for (let i = 0; i < 20; i++) insGrant.run(`gr_pad_${i}`, itemId, `u${i}@example.org`)
+  sqlite.exec("COMMIT")
+  await ownerLib.run({ action: "share", itemId, email: "guest@example.org", role: "read" })
+  sqlite.exec("ANALYZE")
+
+  logged.length = 0
+  const details = await ownerLib.show(itemId)
+  assert.equal(details.grants.length, 21)
+  assert.equal(details.grants.find(g => g.email === "guest@example.org")?.accepted, false)
+  const grantsQuery = logged.find(q => q.sql.includes('"skill_grants"'))!
+  const grantsPlan = explain(grantsQuery.sql, grantsQuery.params)
+  assert.doesNotMatch(grantsPlan, /SCAN items/, `show grants must not SCAN items: ${grantsPlan}`)
+  assert.match(grantsPlan, /COVERING INDEX sqlite_autoindex_items_2/, `expected covering grant_id index: ${grantsPlan}`)
+
+  logged.length = 0
+  const guestList = await guestLib.list()
+  assert.equal(guestList.invitations.length, 1)
+  const invQuery = logged.find(q => q.sql.includes('"skill_grants"') && q.sql.includes('not exists'))!
+  const invPlan = explain(invQuery.sql, invQuery.params)
+  assert.doesNotMatch(invPlan, /SCAN items/, `list invitations must not SCAN items: ${invPlan}`)
+  assert.match(invPlan, /COVERING INDEX sqlite_autoindex_items_2/, `expected covering grant_id index: ${invPlan}`)
+
+  // Accept invitation -> accepted flips to true in show and disappears from guest invitations
+  await guestLib.run({ action: "accept", invitationId: guestList.invitations[0]!.id, version: 1 })
+  assert.equal((await ownerLib.show(itemId)).grants.find(g => g.email === "guest@example.org")?.accepted, true)
+  assert.equal((await guestLib.list()).invitations.length, 0)
+})
+
+test("saveItem skips preferenceSelection on non-preference updates while still protecting managed preferences, and teleproxy avoids redundant machines reads", async () => {
+  const queries: { sql: string; params: unknown[] }[] = []
+  const db = testDb({ logQuery(sql, params) { queries.push({ sql, params }) } })
+  const { d1Like, batchSizes } = trackedBatches(db)
+  const reset = () => { queries.length = 0; batchSizes.length = 0 }
+  const rpcs = () => queries.length - batchSizes.reduce((sum, size) => sum + size, 0) + batchSizes.length
+
+  const ws = await createWorkspace(d1Like, "owner", "Personal")
+  const primary = await pairComputer(d1Like, "owner", ws.id, "Server")
+  await setPrimary(d1Like, "owner", ws.id, primary.machineId, null)
+  const skill = await saveItem(d1Like, "owner", ws.id, { kind: "skill", name: "draft", body: "---\nname: draft\n---\nv1" })
+  const conn = await saveItem(d1Like, "owner", ws.id, { kind: "connection", name: "Docs", body: "https://docs.example.org/mcp" })
+  await saveInventory(d1Like, "owner", ws.id, {
+    profile: "Personal", version: 0,
+    apps: [{ slug: "docs", name: "Docs", connection: { itemId: conn.id, readVersion: conn.version } }],
+  })
+  const prefBody = readPreference([{ status: "direct", name: "Docs" }], "Personal", primary.machineId)!
+  const pref = await saveItem(d1Like, "owner", ws.id, {
+    kind: "instruction", name: readPreferenceName, body: prefBody, profile: "Personal", machineId: primary.machineId,
+  })
+
+  // Updating a skill skips preferenceSelection (0 SELECTs on items before UPDATE; 3 RPCs: ownWorkspace, history merge, write batch)
+  reset()
+  await saveItem(d1Like, "owner", ws.id, { id: skill.id, version: skill.version, kind: "skill", name: "draft", body: "---\nname: draft\n---\nv2" })
+  assert.equal(queries.filter(q => q.sql.startsWith("select ") && q.sql.includes('from "items"')).length, 0)
+  assert.equal(rpcs(), 3)
+
+  // Updating a connection also skips preferenceSelection
+  reset()
+  await saveItem(d1Like, "owner", ws.id, { id: conn.id, version: conn.version, kind: "connection", name: "Docs", body: "https://docs.example.org/mcp?v=2" })
+  assert.equal(queries.filter(q => q.sql.startsWith("select ") && q.sql.includes('from "items"')).length, 0)
+  assert.equal(rpcs(), 3)
+
+  // Trying to overwrite a managed read-preference by changing kind or name is STILL refused with 409
+  await assert.rejects(
+    saveItem(d1Like, "owner", ws.id, { id: pref.id, version: pref.version, kind: "skill", name: "hijacked", body: "nope" }),
+    { status: 409, message: /Refresh the verified reads/ },
+  )
+  await assert.rejects(
+    saveItem(d1Like, "owner", ws.id, { id: pref.id, version: pref.version, kind: "instruction", name: "renamed.md", body: "nope" }),
+    { status: 409, message: /Refresh the verified reads/ },
+  )
+
+  // Teleproxy report via teleproxyPrimary + deviceQuota(workspaceId): 2 RPCs steady-state and no machines re-read in deviceQuota
+  const now = Date.now()
+  const account = { id: "0".repeat(32), name: "A", provider: "codex" as const, state: "ready" as const, eligible: true, credits: true, checkedAt: now, activity: [] }
+  const authHeader = `Bearer ${primary.token}`
+  const p0 = await teleproxyPrimary(d1Like, authHeader, "owner")
+  await deviceQuota(d1Like, p0.machineId, { action: "report", snapshot: "snap-init", accounts: [account] }, p0.workspaceId)
+
+  reset()
+  const p1 = await teleproxyPrimary(d1Like, authHeader, "owner")
+  await deviceQuota(d1Like, p1.machineId, { action: "report", snapshot: "snap-steady", accounts: [account] }, p1.workspaceId)
+  assert.equal(rpcs(), 2) // 1 teleproxyPrimary + 1 batch(prev reports + upsert)
+  assert.equal(queries.filter(q => q.sql.includes('from "machines"')).length, 1)
+
+  // Teleproxy finish with workspaceId skips redundant machines lookup
+  const queued = await queueReset(d1Like, "owner", ws.id, "owner", { snapshot: "snap-steady", account: account.id })
+  await deviceQuota(d1Like, p1.machineId, { action: "claim", snapshot: "snap-steady" }, p1.workspaceId)
+  reset()
+  await deviceQuota(d1Like, p1.machineId, { action: "finish", request: queued.id, report: null, outcome: "not_applied" }, p1.workspaceId)
+  assert.equal(queries.filter(q => q.sql.includes('from "machines"')).length, 0)
+
+  // workspaceLimitations skips parsing workflow_days JSON when no limitations match the filter
+  const day = new Date(now).toISOString().slice(0, 10)
+  await saveWorkflows(d1Like, primary.machineId, {
+    day, updatedAt: now,
+    workflows: {
+      version: 1,
+      rows: [{
+        source: "gateway", intent: "read", actor: "agent", server: "drop", tool: "read",
+        runs: 2, attempts: 2, failures: 0, failedRuns: 0, recoveredRuns: 0, unknown: 0, skipped: 0, repeatedRuns: 0,
+        confirmed: 2, pending: 0, unattributed: 0, emptySearches: 0, toolErrors: 0, transportErrors: 0, durationMs: 100,
+      }],
+    },
+  }, now)
+  const origParse = JSON.parse
+  let parseCalls = 0
+  JSON.parse = ((...args: Parameters<typeof JSON.parse>) => { parseCalls++; return origParse(...args) }) as typeof JSON.parse
+  try {
+    const emptyLim = await workspaceLimitations(d1Like, "owner", { id: ws.id, days: 7, server: "nonexistent" }, now)
+    assert.deepEqual(emptyLim.rows, [])
+    assert.deepEqual(emptyLim.observed.rows, [])
+    assert.equal(emptyLim.observed.coverage.reportingMachines, 1)
+    assert.equal(parseCalls, 0)
+  } finally {
+    JSON.parse = origParse
+  }
 })

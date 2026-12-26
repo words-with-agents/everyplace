@@ -40,6 +40,15 @@ function workspaceDaysQuery(db: Db, table: Days, id: string, from: string, to: s
     .where(and(eq(machines.workspaceId, id), eq(machines.skillsOnly, false)))
 }
 
+export function rawWorkflowDaysQuery(db: Db, id: string, from: string, to: string) {
+  return db.select({
+    machineId: machines.id, machineName: machines.name, day: workflows.day,
+    rows: sql<string | null>`${workflows.rows}`, updatedAt: workflows.updatedAt,
+  }).from(machines)
+    .leftJoin(workflows, and(eq(workflows.machineId, machines.id), between(workflows.day, from, to)))
+    .where(and(eq(machines.workspaceId, id), eq(machines.skillsOnly, false)))
+}
+
 export async function workspaceDays(db: Db, table: Days, id: string, from: string, to: string) {
   const snapshots = await workspaceDaysQuery(db, table, id, from, to)
   return snapshots.map(s => ({ ...s, complete: s.day !== null }))
@@ -47,7 +56,8 @@ export async function workspaceDays(db: Db, table: Days, id: string, from: strin
 
 export async function workspaceWorkflowsForWorkspace(db: Db, name: string, query: InferOutput<typeof WorkflowQuery>, now = Date.now()) {
   const { from, to } = workflowWindow(query.days, now)
-  const snapshots = await workspaceDays(db, workflows, query.id, from, to)
+  const rawSnapshots = await rawWorkflowDaysQuery(db, query.id, from, to)
+  const snapshots = rawSnapshots.map(s => ({ ...s, complete: s.day !== null }))
   const expected = new Set(snapshots.map(s => s.machineId)).size
   return workflowReport(name, snapshots, query, expected, now)
 }
@@ -56,7 +66,7 @@ export async function workspaceWorkflows(db: Db, userId: string, name: string, q
   const { from, to } = workflowWindow(query.days, now)
   const [owned, rawSnapshots] = await batchQueries(db, [
     () => usageAccessQuery(db, userId, query.id, "oauth"),
-    () => workspaceDaysQuery(db, workflows, query.id, from, to),
+    () => rawWorkflowDaysQuery(db, query.id, from, to),
   ] as const)
   if (!owned[0]) throw new HTTPError({ status: 404, message: "No profile with that id." })
   const snapshots = rawSnapshots.map(s => ({ ...s, complete: s.day !== null }))

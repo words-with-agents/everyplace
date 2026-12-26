@@ -51,34 +51,84 @@ export function workflowPage(all, compare, page = 1) {
 }
 
 // Each source observes its own runs. One run can involve several tools, but has one intent and actor.
-function workflowGroups(name, snapshots, query, expectedMachines, now, include) {
+function workflowGroups(name, snapshots, query, expectedMachines, now, include, needles) {
   const { selected, coverage } = workflowScope(snapshots, query, expectedMachines, now)
   const friction = name === "get_tool_friction"
+  const filterServer = query.server
+  const serverNeedle = filterServer ? `"${filterServer}"` : null
   const groups = new Map()
   let unattributed = 0
-  for (const { day, rows } of selected) {
-    for (const row of rows) {
-      if ((query.server && row.server !== query.server) || (include && !include(row))) continue
+  for (let i = 0; i < selected.length; i++) {
+    const snapshot = selected[i]
+    let rows = snapshot.rows
+    if (typeof rows === "string") {
+      if (rows.length <= 2) continue
+      if (serverNeedle && !rows.includes(serverNeedle)) continue
+      if (needles && !needles.some(needle => rows.includes(needle))) continue
+      rows = JSON.parse(rows)
+    }
+    const { day } = snapshot
+    for (let j = 0; j < rows.length; j++) {
+      const row = rows[j]
+      if ((filterServer && row.server !== filterServer) || (include && !include(row))) continue
       unattributed += row.unattributed
-      const group = { source: row.source, server: row.server, tool: row.tool }
-      if (!friction) Object.assign(group, { intent: row.intent, actor: row.actor })
-      const key = workflowKey(group)
-      const total = groups.get(key) ?? group
-      for (const field of workflowCounters) total[field] = (total[field] ?? 0) + row[field]
-      if (friction) {
-        total.daily ??= new Map()
-        const point = total.daily.get(day) ?? { day }
-        for (const field of ["attempts", "failedRuns", "recoveredRuns"]) point[field] = (point[field] ?? 0) + row[field]
-        total.daily.set(day, point)
+      const key = friction
+        ? `${row.source ?? ""}\0${row.server ?? ""}\0${row.tool ?? ""}\0\0`
+        : `${row.source ?? ""}\0${row.server ?? ""}\0${row.tool ?? ""}\0${row.intent ?? ""}\0${row.actor ?? ""}`
+      let total = groups.get(key)
+      if (!total) {
+        total = friction
+          ? {
+              source: row.source, server: row.server, tool: row.tool,
+              runs: row.runs, attempts: row.attempts, failures: row.failures, failedRuns: row.failedRuns,
+              recoveredRuns: row.recoveredRuns, unknown: row.unknown, skipped: row.skipped, repeatedRuns: row.repeatedRuns,
+              confirmed: row.confirmed, pending: row.pending, unattributed: row.unattributed,
+              emptySearches: row.emptySearches, toolErrors: row.toolErrors, transportErrors: row.transportErrors, durationMs: row.durationMs,
+              daily: new Map(),
+            }
+          : {
+              source: row.source, server: row.server, tool: row.tool, intent: row.intent, actor: row.actor,
+              runs: row.runs, attempts: row.attempts, failures: row.failures, failedRuns: row.failedRuns,
+              recoveredRuns: row.recoveredRuns, unknown: row.unknown, skipped: row.skipped, repeatedRuns: row.repeatedRuns,
+              confirmed: row.confirmed, pending: row.pending, unattributed: row.unattributed,
+              emptySearches: row.emptySearches, toolErrors: row.toolErrors, transportErrors: row.transportErrors, durationMs: row.durationMs,
+            }
+        groups.set(key, total)
+      } else {
+        total.runs += row.runs
+        total.attempts += row.attempts
+        total.failures += row.failures
+        total.failedRuns += row.failedRuns
+        total.recoveredRuns += row.recoveredRuns
+        total.unknown += row.unknown
+        total.skipped += row.skipped
+        total.repeatedRuns += row.repeatedRuns
+        total.confirmed += row.confirmed
+        total.pending += row.pending
+        total.unattributed += row.unattributed
+        total.emptySearches += row.emptySearches
+        total.toolErrors += row.toolErrors
+        total.transportErrors += row.transportErrors
+        total.durationMs += row.durationMs
       }
-      groups.set(key, total)
+      if (friction) {
+        let point = total.daily.get(day)
+        if (!point) {
+          point = { day, attempts: row.attempts, failedRuns: row.failedRuns, recoveredRuns: row.recoveredRuns }
+          total.daily.set(day, point)
+        } else {
+          point.attempts += row.attempts
+          point.failedRuns += row.failedRuns
+          point.recoveredRuns += row.recoveredRuns
+        }
+      }
     }
   }
   return { coverage: { ...coverage, unattributed }, groups }
 }
 
-export function observedWorkflows(snapshots, query, expectedMachines, now, include) {
-  const { groups, coverage } = workflowGroups("get_tool_friction", snapshots, query, expectedMachines, now, include)
+export function observedWorkflows(snapshots, query, expectedMachines, now, include, needles) {
+  const { groups, coverage } = workflowGroups("get_tool_friction", snapshots, query, expectedMachines, now, include, needles)
   return { coverage, rows: Array.from(groups, reportRow) }
 }
 

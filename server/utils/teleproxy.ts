@@ -4,7 +4,7 @@ import * as v from "valibot"
 import { ResetBody, TeleproxyReport, type ProxyAccount, type ProxyReport } from "../../shared/teleproxy.ts"
 import { everyplaceMachines, everyplaceWorkspaces, teleproxyReaders, teleproxyReports as reports } from "../databases/default/everyplace.ts"
 import { canUseTeleproxy } from "./access.ts"
-import type { Db } from "./everyplace.ts"
+import { batchQueries, type Db } from "./everyplace.ts"
 import { OWNER, recordHistory, recordHistoryBatch, withHistory, type Actor, type HistoryBatchItem } from "./history.ts"
 
 export const DeviceQuotaBody = v.variant("action", [
@@ -63,19 +63,28 @@ export async function queueReset(db: Db, userId: string, workspaceId: string, us
   return reset
 }
 
-async function saveReport(db: Db, machineId: string, { snapshot, accounts }: ProxyReport) {
+async function saveReport(db: Db, machineId: string, { snapshot, accounts }: ProxyReport, workspaceId?: string) {
   const updatedAt = Date.now()
-  const [previous] = await db.select({ workspaceId: everyplaceMachines.workspaceId, accounts: reports.accounts, updatedAt: reports.updatedAt })
-    .from(everyplaceMachines).leftJoin(reports, eq(reports.machineId, everyplaceMachines.id)).where(eq(everyplaceMachines.id, machineId))
-  const [saved] = await db.insert(reports).values({ machineId, snapshot, updatedAt, accounts })
-    .onConflictDoUpdate({
-      target: reports.machineId,
-      set: { snapshot, updatedAt, accounts, reset: null },
-      setWhere: or(isNull(reports.reset), sql`json_extract(${reports.reset}, '$.state') in ('applied', 'not_applied', 'unconfirmed')`,
-        sql`json_extract(${reports.reset}, '$.requestedAt') < ${updatedAt - 180_000}`),
-    }).returning({ snapshot: reports.snapshot })
-  if (!saved) throw conflict()
-  if (previous) await reportHistory(db, previous.workspaceId, machineId, previous, accounts, updatedAt)
+  const [prevRows, savedRows] = await batchQueries(db, [
+    workspaceId
+      ? () => db.select({ accounts: reports.accounts, updatedAt: reports.updatedAt })
+          .from(reports).where(eq(reports.machineId, machineId))
+      : () => db.select({ workspaceId: everyplaceMachines.workspaceId, accounts: reports.accounts, updatedAt: reports.updatedAt })
+          .from(everyplaceMachines).leftJoin(reports, eq(reports.machineId, everyplaceMachines.id)).where(eq(everyplaceMachines.id, machineId)),
+    () => db.insert(reports).values({ machineId, snapshot, updatedAt, accounts })
+      .onConflictDoUpdate({
+        target: reports.machineId,
+        set: { snapshot, updatedAt, accounts, reset: null },
+        setWhere: or(isNull(reports.reset), sql`json_extract(${reports.reset}, '$.state') in ('applied', 'not_applied', 'unconfirmed')`,
+          sql`json_extract(${reports.reset}, '$.requestedAt') < ${updatedAt - 180_000}`),
+      }).returning({ snapshot: reports.snapshot }),
+  ] as const)
+  if (!savedRows[0]) throw conflict()
+  const prev = prevRows[0] as { workspaceId?: string; accounts: ProxyAccount[] | null; updatedAt: number | null } | undefined
+  const targetWorkspace = workspaceId ?? prev?.workspaceId
+  if (targetWorkspace) {
+    await reportHistory(db, targetWorkspace, machineId, prev ?? { accounts: null, updatedAt: null }, accounts, updatedAt)
+  }
   return { stored: true }
 }
 
@@ -132,8 +141,8 @@ async function reportHistory(db: Db, workspaceId: string, machineId: string,
   await recordHistoryBatch(db, events)
 }
 
-export async function deviceQuota(db: Db, machineId: string, body: v.InferOutput<typeof DeviceQuotaBody>) {
-  if (body.action === "report") return saveReport(db, machineId, body)
+export async function deviceQuota(db: Db, machineId: string, body: v.InferOutput<typeof DeviceQuotaBody>, workspaceId?: string) {
+  if (body.action === "report") return saveReport(db, machineId, body, workspaceId)
   const claiming = body.action === "claim"
   const refreshed = !claiming && !body.outcome ? body.report : null
   const [updated] = await db.update(reports).set({
@@ -148,8 +157,8 @@ export async function deviceQuota(db: Db, machineId: string, body: v.InferOutput
   )).returning({ reset: reports.reset })
   const reset = updated?.reset
   if (reset && !claiming) {
-    const [machine] = await db.select({ workspaceId: everyplaceMachines.workspaceId }).from(everyplaceMachines).where(eq(everyplaceMachines.id, machineId))
-    await recordHistory(db, { workspaceId: machine!.workspaceId, type: "teleproxy.reset.finished", data: { request: reset.id, outcome: reset.state as "applied" | "not_applied" | "unconfirmed" },
+    const targetWorkspace = workspaceId ?? (await db.select({ workspaceId: everyplaceMachines.workspaceId }).from(everyplaceMachines).where(eq(everyplaceMachines.id, machineId)))[0]!.workspaceId
+    await recordHistory(db, { workspaceId: targetWorkspace, type: "teleproxy.reset.finished", data: { request: reset.id, outcome: reset.state as "applied" | "not_applied" | "unconfirmed" },
       subject: `account:${reset.account}`, machineId }, `machine:${machineId}`)
   }
   return { reset: reset ?? null }
