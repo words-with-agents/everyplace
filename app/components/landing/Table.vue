@@ -40,6 +40,10 @@ function ready(name: string, image: HTMLImageElement) {
   wanted.add(key(props.scene, !props.night))
   if (next) wanted.add(key(next, props.night))
 }
+function onLoad(name: string, event: Event) {
+  if (event.target instanceof HTMLImageElement) ready(name, event.target)
+}
+
 function show() {
   const source = images.get(shown.value)
   if (!source || !light.value) return
@@ -50,8 +54,12 @@ function show() {
 watch(shown, show, { flush: "post" })
 watch(() => props.covered, covered => light.value?.pause(covered))
 
+let pictureBox: DOMRect | null = null
+
 function measure() {
-  const box = picture.value?.getBoundingClientRect(), stage = canvas.value?.getBoundingClientRect()
+  const box = picture.value?.getBoundingClientRect()
+  const stage = canvas.value?.getBoundingClientRect()
+  pictureBox = box ?? null
   if (box && stage) light.value?.resize({ left: box.left - stage.left, top: box.top - stage.top, width: box.width, height: box.height })
 }
 onMounted(() => {
@@ -63,9 +71,13 @@ onMounted(() => {
 })
 onBeforeUnmount(() => light.value?.destroy())
 useResizeObserver(canvas, measure)
+useEventListener("resize", measure, { passive: true })
+useEventListener("scroll", () => { pictureBox = null }, { passive: true })
 useEventListener("pointermove", (event: PointerEvent) => {
-  const box = picture.value?.getBoundingClientRect()
-  if (box && event.pointerType === "mouse" && !props.covered) light.value?.point((event.clientX - box.left) / box.width, (event.clientY - box.top) / box.height)
+  if (event.pointerType !== "mouse" || props.covered || !light.value) return
+  const box = pictureBox ?? (pictureBox = picture.value?.getBoundingClientRect() ?? null)
+  if (!box || !box.width || !box.height) return
+  light.value.point((event.clientX - box.left) / box.width, (event.clientY - box.top) / box.height)
 }, { passive: true })
 useEventListener(() => globalThis.document?.documentElement, "pointerleave", () => light.value?.leave())
 </script>
@@ -75,7 +87,7 @@ useEventListener(() => globalThis.document?.documentElement, "pointerleave", () 
     <div ref="picture" class="frame">
       <picture v-for="name in wanted" :key="name" :class="{ shown: name === shown }">
         <source media="(max-width: 430px) and (min-height: 700px)" :srcset="`/table/${name}-s.webp`">
-        <img :src="`/table/${name}.webp`" :data-name="name" alt="" decoding="async" :fetchpriority="name === 'desk-day' ? 'high' : 'low'" @load="ready(name, $event.target as HTMLImageElement)">
+        <img :src="`/table/${name}.webp`" :data-name="name" alt="" decoding="async" :fetchpriority="name === 'desk-day' ? 'high' : 'low'" @load="onLoad(name, $event)">
       </picture>
     </div>
     <canvas ref="canvas" />

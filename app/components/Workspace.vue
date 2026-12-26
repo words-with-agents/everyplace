@@ -51,8 +51,26 @@ const props = defineProps<{ user: SessionUser; providers: AuthProviders | null }
 const emit = defineEmits<{ account: [section?: "Profile"]; logout: [] }>()
 const skillsView = ref<InstanceType<typeof SkillsViewType>>()
 const itemsView = useTemplateRef<InstanceType<typeof ItemsViewType>>("itemsView")
+const railMotionRoot = useTemplateRef<HTMLDivElement>("railMotionRoot")
 const finishEditing = () => skillsView.value?.finishEditing() ?? itemsView.value?.finishEditing() ?? Promise.resolve(true)
 defineExpose({ finishEditing })
+
+// The rail surface is a ViteHub motion panel: load and scope the motion layer to the rail while Workspace is mounted.
+let stopRailMotion: (() => void) | undefined
+let workspaceUnmounted = false
+onMounted(() => {
+  const root = railMotionRoot.value
+  if (!root) return
+  void import("vite-hub/ui/motion/core").then(({ installMotion, panelEffect }) => {
+    if (workspaceUnmounted) return
+    stopRailMotion = installMotion(root, { effects: [panelEffect] })
+  })
+})
+onBeforeUnmount(() => {
+  workspaceUnmounted = true
+  stopRailMotion?.()
+  stopRailMotion = undefined
+})
 
 const requestFetch = useRequestFetch()
 const colorMode = useColorMode()
@@ -507,6 +525,7 @@ const accountMenu = computed(() => [
 
 <template>
   <div class="everyplace flex h-dvh overflow-hidden bg-default text-default">
+    <div ref="railMotionRoot" class="contents">
     <PrimitiveRail
       v-model:open="sidebarOpen"
       :drawer="!desktop"
@@ -607,6 +626,7 @@ const accountMenu = computed(() => [
         </UiDropdownMenu>
       </template>
     </PrimitiveRail>
+    </div>
 
     <main ref="main" tabindex="-1" class="min-w-0 flex-1 overflow-y-auto">
       <ComputersView
