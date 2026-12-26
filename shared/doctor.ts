@@ -1,5 +1,5 @@
 import { agents, type Agent } from "./agents.ts"
-import { skillFields } from "./skill-fields.ts"
+import { skillDescription } from "./skill-fields.ts"
 import type { Item, Machine } from "../server/utils/everyplace.ts"
 
 /** Tokens estimated from characters, at four characters a token. */
@@ -35,22 +35,52 @@ export function agentSetup(machine: Machine) {
 const heldReasons = new Set(["symlink", "not-a-file", "removed", "edited"])
 export type AgentCell = { id: Agent; name: string; state: "sync" | "behind" | "attention" | "none" | "unknown"; label: string; word?: string }
 
+const exclusionCache = new WeakMap<Machine["exclusions"], Set<string>>()
+function exclusionSet(exclusions: Machine["exclusions"]) {
+  let set = exclusionCache.get(exclusions)
+  if (!set) {
+    set = new Set()
+    for (let i = 0; i < exclusions.length; i++) {
+      const e = exclusions[i]!
+      set.add(`${e.itemId}\0${e.agent}`)
+    }
+    exclusionCache.set(exclusions, set)
+  }
+  return set
+}
+
+const instructionCache = new WeakMap<readonly Item[], Item[]>()
+function instructionItems(items: readonly Item[]) {
+  let list = instructionCache.get(items)
+  if (!list) {
+    list = items.filter(item => item.kind === "instruction")
+    instructionCache.set(items, list)
+  }
+  return list
+}
+
 /** A file Everyplace left alone matters only when the library has an instruction this agent should get on this computer. */
-const wantsInstructions = (machine: Machine, agent: string, instructions: Item[]) =>
-  instructions.some(item => !machine.exclusions.some(e => e.itemId === item.id && e.agent === agent))
+function wantsInstructions(machine: Machine, agent: string, instructions: readonly Item[]) {
+  if (!instructions.length) return false
+  if (!machine.exclusions.length) return true
+  const excluded = exclusionSet(machine.exclusions)
+  for (let i = 0; i < instructions.length; i++) {
+    if (!excluded.has(`${instructions[i]!.id}\0${agent}`)) return true
+  }
+  return false
+}
 
 /** One mark per agent on a computer: in sync, behind, needs a look, not found, or not reported yet. */
-export function agentCells(machine: Machine, revision: number, items: Item[]): AgentCell[] {
-  const rows = new Map(agentSetup(machine).map(row => [row.id, row]))
-  const instructions = items.filter(item => item.kind === "instruction")
+export function agentCells(machine: Machine, revision: number, items: Item[], setup = agentSetup(machine)): AgentCell[] {
+  let instructions: Item[] | undefined
   const reported = machine.revision >= 0 && (machine.setup || machine.agentFiles)
   return agents.map(({ id, name }): AgentCell => {
-    const row = rows.get(id)
+    const row = setup.find(entry => entry.id === id)
     if (!reported) return { id, name, state: "unknown", label: "Not reported yet" }
     if (!row) return { id, name, state: "none", label: "Not installed" }
     if (row.mcp === null) return { id, name, state: "attention", word: "MCP unreadable", label: "Couldn't read its MCP settings" }
     if (row.instructions === "unreadable") return { id, name, state: "attention", word: "Unreadable", label: "Couldn't read its instructions" }
-    if (row.instructions && heldReasons.has(row.instructions) && wantsInstructions(machine, id, instructions)) return { id, name, state: "attention", word: "Kept local", label: `Everyplace leaves its instructions alone (${row.instructions})` }
+    if (row.instructions && heldReasons.has(row.instructions) && wantsInstructions(machine, id, instructions ??= instructionItems(items))) return { id, name, state: "attention", word: "Kept local", label: `Everyplace leaves its instructions alone (${row.instructions})` }
     if (machine.revision < revision) return { id, name, state: "behind", word: `r${machine.revision}`, label: `Has r${machine.revision}, the library is at r${revision}` }
     return { id, name, state: "sync", label: "In sync" }
   })
@@ -78,7 +108,7 @@ export function diagnoseItems(items: Item[]): Finding[] {
   const list: Finding[] = []
   for (const item of items) {
     if (item.kind !== "skill") continue
-    if (!skillFields(item.body).description.trim())
+    if (!skillDescription(item.body).trim())
       list.push({ level: "act", icon: "i-lucide-text-cursor-input", title: `${item.name} has no description`, detail: "Agents decide when to load a skill from its description. Without one it may never be used.", view: "skills", action: "Open skills" })
     if (item.body.length > 40_000)
       list.push({ level: "watch", icon: "i-lucide-file-text", title: `${item.name} is long`, detail: `About ${Math.round(estimateTokens(item.body.length) / 1000)}k tokens each time it loads. Move reference material into separate files.`, view: "skills", action: "Open skills" })
@@ -131,7 +161,7 @@ export function diagnoseMachines(workspace: Report, t = Date.now(), built?: numb
           continue
         }
         if (!file.instructions?.held) continue
-        instructions ??= workspace.items.filter(item => item.kind === "instruction")
+        instructions ??= instructionItems(workspace.items)
         if (wantsInstructions(m, file.agent, instructions)) blockedAgents.add(file.agent)
       }
       const affected = blockedAgents.size ? agents.filter(({ id }) => blockedAgents.has(id)) : []
@@ -175,7 +205,7 @@ export function startupCost(workspace: Pick<Report, "items">) {
     .map((item) => ({
       name: item.name,
       kind: item.kind,
-      tokens: estimateTokens(item.kind === "skill" ? skillFields(item.body).description.length + item.name.length : item.body.length),
+      tokens: estimateTokens(item.kind === "skill" ? skillDescription(item.body).length + item.name.length : item.body.length),
     }))
     .sort((a, b) => b.tokens - a.tokens)
   const total = rows.reduce((sum, row) => sum + row.tokens, 0)

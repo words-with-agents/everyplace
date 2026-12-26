@@ -99,12 +99,47 @@ export function codexTokens(usage) {
 const fields = ["input", "cacheRead", "cacheWrite", "output"]
 const measured = cost => Number.isFinite(cost) && cost >= 0
 
-// Stream already deduplicated database rows directly. Hold only events with replay identities.
-function* distinct(records) {
+export function aggregateUsage(records, { groupBy = "actor", prices } = {}) {
+  const groups = new Map()
+  const priceCache = new Map()
   const calls = new Map()
+  const add = (record) => {
+    const key = record[groupBy] ?? "unknown"
+    let row = groups.get(key)
+    if (!row) {
+      row = { key, calls: 0, tokens: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 },
+        totalTokens: 0, cacheHitRate: null, measuredUsd: null, estimatedUsd: null, unpricedTokens: 0 }
+      groups.set(key, row)
+    }
+    row.calls++
+    const t = record.tokens
+    const total = t.input + t.cacheRead + t.cacheWrite + t.output
+    row.totalTokens += total
+    row.tokens.input += t.input
+    row.tokens.cacheRead += t.cacheRead
+    row.tokens.cacheWrite += t.cacheWrite
+    row.tokens.output += t.output
+    if (measured(record.costUsd)) row.measuredUsd = (row.measuredUsd ?? 0) + record.costUsd
+    else {
+      let price = priceCache.get(record.model)
+      if (price === undefined && !priceCache.has(record.model)) {
+        price = priceFor(record.model, prices)
+        priceCache.set(record.model, price)
+      }
+      if (price) {
+        row.estimatedUsd = (row.estimatedUsd ?? 0) + (
+          (t.input * price.input) / 1_000_000
+          + (t.cacheRead * price.cacheRead) / 1_000_000
+          + (t.cacheWrite * price.cacheWrite) / 1_000_000
+          + (t.output * price.output) / 1_000_000
+        )
+      } else row.unpricedTokens += total
+    }
+  }
+  // Stream already deduplicated database rows directly. Hold only events with replay identities.
   for (const record of records) {
     if (!record.id) {
-      yield record
+      add(record)
       continue
     }
     const key = JSON.stringify([record.source, record.session, record.id])
@@ -115,30 +150,7 @@ function* distinct(records) {
       if (measured(record.costUsd)) held.costUsd = Math.max(held.costUsd ?? 0, record.costUsd)
     }
   }
-  yield* calls.values()
-}
-
-export function aggregateUsage(records, { groupBy = "actor", prices } = {}) {
-  const groups = new Map()
-  for (const record of distinct(records)) {
-    const key = record[groupBy] ?? "unknown"
-    let row = groups.get(key)
-    if (!row) {
-      row = { key, calls: 0, tokens: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 },
-        totalTokens: 0, cacheHitRate: null, measuredUsd: null, estimatedUsd: null, unpricedTokens: 0 }
-      groups.set(key, row)
-    }
-    row.calls++
-    const total = processedTokens(record.tokens)
-    row.totalTokens += total
-    for (const field of fields) row.tokens[field] += record.tokens[field]
-    if (measured(record.costUsd)) row.measuredUsd = (row.measuredUsd ?? 0) + record.costUsd
-    else {
-      const price = priceFor(record.model, prices)
-      if (price) row.estimatedUsd = (row.estimatedUsd ?? 0) + processedTokens(tokenCost(record.tokens, price))
-      else row.unpricedTokens += total
-    }
-  }
+  for (const record of calls.values()) add(record)
   for (const row of groups.values()) {
     const prompt = row.totalTokens - row.tokens.output
     if (prompt) row.cacheHitRate = row.tokens.cacheRead / prompt

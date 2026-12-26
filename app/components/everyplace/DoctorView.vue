@@ -27,13 +27,21 @@ const itemFindings = computed(() => diagnoseItems(items.value))
 const startup = computed(() => startupCost({ items: items.value }))
 const empty = computed(() => !props.workspace.machines.length && !itemFindings.value.length && !startup.value.rows.length)
 const routes = { teleproxy: "Teleproxy", "local-proxy": "Local proxy", "remote-proxy": "Remote proxy", default: "Default" }
-const rows = computed(() => machines.value.map(machine => {
+const machineAgents = computed(() => machines.value.map(machine => {
+  const setup = agentSetup(machine)
+  return {
+    machine,
+    agents: setup,
+    cells: agentCells(machine, props.workspace.revision, items.value, setup),
+  }
+}))
+const rows = computed(() => machineAgents.value.map(({ machine, agents, cells }) => {
   const findings = diagnoseMachines({ revision: props.workspace.revision, items: items.value, machines: [machine] }, now.value.getTime(), everyplaceBuilt)
   return {
     machine,
     online: online(machine, now.value),
-    cells: agentCells(machine, props.workspace.revision, items.value),
-    agents: agentSetup(machine),
+    cells,
+    agents,
     result: machine.doctor?.result,
     findings,
     act: findings.some(finding => finding.level === "act"),

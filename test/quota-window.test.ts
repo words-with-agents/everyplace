@@ -86,3 +86,65 @@ test("model limits are listed only while the reading is current", () => {
   assert.deepEqual(weeklyQuota(account, day).models.map(m => m.name), ["Fable"])
   assert.deepEqual(weeklyQuota({ ...account, state: "paused" as const }, day).models, [])
 })
+
+test("quotaPast matches reference output across edge cases without scanning accounts per row", () => {
+  const hour = 3_600_000
+  const reference = (rows: readonly { account: string; at: number; week: number | null }[], accounts: readonly string[], now: number) => {
+    const last = new Map<string, number>()
+    const points = new Map<number, { x: number; y: number; accounts: (number | null)[] }>()
+    for (const row of rows.toSorted((a, b) => a.at - b.at)) {
+      if (row.week === null || row.at >= now || !accounts.includes(row.account)) continue
+      last.set(row.account, row.week)
+      const x = Math.floor(row.at / hour) * hour
+      let total = 0
+      for (const v of last.values()) total += v
+      points.set(x, { x, y: total / last.size, accounts: accounts.map(id => last.get(id) ?? null) })
+    }
+    return [...points.values()]
+  }
+
+  // Empty inputs, zero timestamps, multiple rows per hour, floats, null/unknown/future rows, unsorted order
+  assert.deepEqual(quotaPast([], ["a"], day), [])
+  assert.deepEqual(quotaPast([{ account: "a", at: 0, week: 50 }], [], day), [])
+  const edgeRows = [
+    { account: "b", at: 2 * hour + 500, week: 33.3 },
+    { account: "a", at: 0, week: 0 },
+    { account: "a", at: 2 * hour + 100, week: 66.7 },
+    { account: "a", at: 2 * hour + 900, week: 50.5 },
+    { account: "c", at: 3 * hour, week: 100 },
+    { account: "b", at: 3 * hour + 100, week: null },
+    { account: "unknown", at: 3 * hour + 200, week: 12 },
+    { account: "a", at: 5 * hour, week: 99 },
+    { account: "b", at: 1 * hour + 10, week: 25.25 },
+  ]
+  const expectedEdge = reference(edgeRows, ["a", "b", "c"], 5 * hour)
+  const actualEdge = quotaPast(edgeRows, ["a", "b", "c"], 5 * hour)
+  assert.equal(actualEdge.length, expectedEdge.length)
+  for (let i = 0; i < expectedEdge.length; i++) {
+    assert.equal(actualEdge[i]!.x, expectedEdge[i]!.x)
+    assert.ok(Math.abs(actualEdge[i]!.y - expectedEdge[i]!.y) < 1e-12)
+    assert.deepEqual(actualEdge[i]!.accounts, expectedEdge[i]!.accounts)
+  }
+
+  // Large dataset: verify exact parity and O(A) indexing instead of O(R*A) accounts.includes/map scans
+  const accounts = Array.from({ length: 100 }, (_, i) => `acc_${i}`)
+  const now = 1_760_000_000_000
+  const largeRows: { account: string; at: number; week: number | null }[] = []
+  for (let h = 168; h >= 1; h--) {
+    const at = now - h * hour
+    for (let a = 0; a < accounts.length; a++) {
+      largeRows.push({ account: accounts[a]!, at: at + a * 10, week: (a * 7 + h) % 100 })
+    }
+  }
+  let accountReads = 0
+  const trackedAccounts = new Proxy(accounts, {
+    get(target, prop, receiver) {
+      if (typeof prop === "string" && /^\d+$/.test(prop)) accountReads++
+      return Reflect.get(target, prop, receiver)
+    },
+  })
+  const actualLarge = quotaPast(largeRows, trackedAccounts, now)
+  const expectedLarge = reference(largeRows, accounts, now)
+  assert.deepEqual(actualLarge, expectedLarge)
+  assert.ok(accountReads <= accounts.length * 4, `expected O(A) reads of accounts, got ${accountReads}`)
+})

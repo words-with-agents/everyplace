@@ -33,34 +33,43 @@ function procStart(pid) {
   }
 }
 
-/** Whether `pid` is still the process that started at `started`, the start time Linux reports in `/proc`. */
-export function running(pid, started) {
+function runningWith(pid, started, snapshot) {
   try {
     process.kill(pid, 0)
   } catch (error) {
     if (error.code !== "EPERM") return false
   }
-  if (!existsSync("/proc/self/stat")) return true // without /proc a live pid is all there is to check
-  return procStart(pid) === started
+  const hasProc = snapshot ? (snapshot.hasProc ??= existsSync("/proc/self/stat")) : existsSync("/proc/self/stat")
+  if (!hasProc) return true // without /proc a live pid is all there is to check
+  if (snapshot?.procStarts.has(pid)) return snapshot.procStarts.get(pid) === started
+  const actual = procStart(pid)
+  snapshot?.procStarts.set(pid, actual)
+  return actual === started
 }
+
+/** Whether `pid` is still the process that started at `started`, the start time Linux reports in `/proc`. */
+export const running = (pid, started) => runningWith(pid, started)
 
 /**
  * Sessions a live Claude Code process holds: each one registers in `<config>/sessions/<pid>.json`
  * with its session id and start time, so a reused pid does not count.
  */
-function openClaudeSessions(config) {
+function openClaudeSessions(config, snapshot) {
+  if (snapshot?.open.has(config)) return snapshot.open.get(config)
   const dir = join(config, "sessions")
   const open = new Set()
-  if (!existsSync(dir)) return open
-  for (const name of readdirSync(dir).filter(name => /^\d+\.json$/.test(name))) {
-    let record
-    try {
-      record = JSON.parse(readFileSync(join(dir, name), "utf8"))
-    } catch {
-      continue // Claude Code rewrites these in place while it runs
+  if (existsSync(dir)) {
+    for (const name of readdirSync(dir).filter(name => /^\d+\.json$/.test(name))) {
+      let record
+      try {
+        record = JSON.parse(readFileSync(join(dir, name), "utf8"))
+      } catch {
+        continue // Claude Code rewrites these in place while it runs
+      }
+      if (record.sessionId && runningWith(record.pid, record.procStart, snapshot)) open.add(record.sessionId)
     }
-    if (record.sessionId && running(record.pid, record.procStart)) open.add(record.sessionId)
   }
+  snapshot?.open.set(config, open)
   return open
 }
 
@@ -93,37 +102,71 @@ export function createSender({ env, home, pool, t3Dir, recorder, logger, quietMs
   const children = new Set()
   const turns = new Set()
 
+  function listPoolAccounts() {
+    const accounts = join(pool, "claude")
+    const entries = []
+    if (existsSync(accounts)) {
+      for (const name of readdirSync(accounts)) {
+        const account = join(accounts, name)
+        const accountProjects = join(account, "projects")
+        if (existsSync(join(account, "launch.mjs")) && existsSync(accountProjects)) {
+          try {
+            entries.push({ account, projects: realpathSync(accountProjects) })
+          } catch {
+            // Skip broken symlinks.
+          }
+        }
+      }
+    }
+    const auto = join(accounts, "auto.mjs")
+    return { entries, auto: existsSync(auto) ? auto : null }
+  }
+
   /**
    * The command that resumes the transcript at `<config>/projects/<project>/<id>.jsonl` and the config
    * folders whose Claude Code can hold it open, or null. An account with its own `projects` runs its
    * launcher, which sets `CLAUDE_CONFIG_DIR`. Accounts that link `projects` to one folder share its
    * transcripts, so the pool's launcher finds the account. The home folder alone needs plain `claude`.
    */
-  function claudeResume(path) {
+  function claudeResume(path, snapshot) {
     const projects = dirname(dirname(path))
+    if (snapshot?.resumes.has(projects)) return snapshot.resumes.get(projects)
     const config = dirname(projects)
     const own = join(config, "launch.mjs")
-    if (existsSync(own)) return { command: own, configs: [config] }
-    const accounts = join(pool, "claude")
-    const linked = (existsSync(accounts) ? readdirSync(accounts) : [])
-      .map(name => join(accounts, name))
-      .filter(account => existsSync(join(account, "launch.mjs")) && existsSync(join(account, "projects")) && realpathSync(join(account, "projects")) === projects)
-    const auto = join(accounts, "auto.mjs")
-    const command = linked.length && existsSync(auto) ? auto : config === homeClaude ? "claude" : null
-    return command && { command, configs: [config, ...linked] }
+    let result
+    if (existsSync(own)) {
+      result = { command: own, configs: [config] }
+    } else {
+      const poolState = snapshot ? (snapshot.pool ??= listPoolAccounts()) : listPoolAccounts()
+      const linked = poolState.entries.filter(entry => entry.projects === projects).map(entry => entry.account)
+      const command = linked.length && poolState.auto ? poolState.auto : config === homeClaude ? "claude" : null
+      result = command ? { command, configs: [config, ...linked] } : null
+    }
+    snapshot?.resumes.set(projects, result)
+    return result
   }
 
-  /** How a listed session takes a message, or null. */
-  function describe(session) {
+  function describeWith(session, snapshot) {
     if (!session) return null
     if (session.t3) return { via: "t3" }
     // Everyplace only reads Antigravity conversations; it has no command here that adds a turn to one.
-    if (session.tool === "antigravity" || !session.folder || !existsSync(session.folder)) return null
+    if (session.tool === "antigravity" || !session.folder) return null
+    const folderExists = snapshot
+      ? (snapshot.folders.has(session.folder) ? snapshot.folders.get(session.folder) : (snapshot.folders.set(session.folder, existsSync(session.folder)), snapshot.folders.get(session.folder)))
+      : existsSync(session.folder)
+    if (!folderExists) return null
     if (session.tool === "codex") return { via: "codex" }
-    const resume = claudeResume(session.path)
+    const resume = claudeResume(session.path, snapshot)
     if (!resume) return null
     const native = session.id.slice("claude:".length)
-    return { via: "claude", ...(resume.configs.some(config => openClaudeSessions(config).has(native)) && { caveat: "open-elsewhere" }) }
+    return { via: "claude", ...(resume.configs.some(config => openClaudeSessions(config, snapshot).has(native)) && { caveat: "open-elsewhere" }) }
+  }
+
+  /** How a listed session takes a message, or null. `describe.batch()` shares one filesystem snapshot across a listing. */
+  const describe = session => describeWith(session)
+  describe.batch = () => {
+    const snapshot = { folders: new Map(), resumes: new Map(), open: new Map(), procStarts: new Map(), hasProc: undefined, pool: undefined }
+    return session => describeWith(session, snapshot)
   }
 
   /**

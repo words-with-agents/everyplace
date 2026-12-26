@@ -48,15 +48,19 @@ export function maintain(db, { name = "main", budgets = [], now = Date.now(), ev
 export function compactDaily(db, { source, target, keys = [], value = "value", ts = "ts", before }) {
   const cut = Math.floor(before / 86_400_000) * 86_400_000
   const names = keys.map(key => `${key}, `).join("")
-  const dayOf = alias => `strftime('%Y-%m-%d', ${alias}.${ts} / 1000, 'unixepoch')`
-  const same = keys.map(key => ` AND s.${key} IS o.${key}`).join("")
-  db.exec(`CREATE TABLE IF NOT EXISTS ${target} (day TEXT NOT NULL, ${names}min, max, final, PRIMARY KEY (day${keys.map(key => `, ${key}`).join("")}))`)
+  const groupKeys = keys.map(key => `, ${key}`).join("")
+  const dayExpr = `strftime('%Y-%m-%d', ${ts} / 1000, 'unixepoch')`
+  db.exec(`CREATE TABLE IF NOT EXISTS ${target} (day TEXT NOT NULL, ${names}min, max, final, PRIMARY KEY (day${groupKeys}))`)
   db.exec("BEGIN IMMEDIATE")
   try {
-    db.prepare(`INSERT OR REPLACE INTO ${target} (day, ${names}min, max, final)
-      SELECT ${dayOf("o")}, ${keys.map(key => `o.${key}, `).join("")}MIN(o.${value}), MAX(o.${value}),
-        (SELECT s.${value} FROM ${source} s WHERE ${dayOf("s")} = ${dayOf("o")}${same} AND s.${ts} < ? ORDER BY s.${ts} DESC LIMIT 1)
-      FROM ${source} o WHERE o.${ts} < ? GROUP BY ${dayOf("o")}${keys.map(key => `, o.${key}`).join("")}`).run(cut, cut)
+    db.prepare(`WITH ranked AS (
+        SELECT ${dayExpr} AS _day, ${names}${value} AS _val,
+          ROW_NUMBER() OVER (PARTITION BY ${dayExpr}${groupKeys} ORDER BY ${ts} DESC) AS _rn
+        FROM ${source} WHERE ${ts} < ?
+      )
+      INSERT OR REPLACE INTO ${target} (day, ${names}min, max, final)
+      SELECT _day, ${names}MIN(_val), MAX(_val), MAX(CASE WHEN _rn = 1 THEN _val END)
+      FROM ranked GROUP BY _day${groupKeys}`).run(cut)
     db.prepare(`DELETE FROM ${source} WHERE ${ts} < ?`).run(cut)
     db.exec("COMMIT")
   } catch (error) {

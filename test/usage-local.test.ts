@@ -7,6 +7,8 @@ import { test, type TestContext } from "node:test"
 import { activitySessions, collect, localUsage, recent, sharedSummary, summary } from "../cli/src/usage/index.mjs"
 // @ts-expect-error plain JavaScript package
 import { claudeLine, codexLine, label } from "../cli/src/usage/parse.mjs"
+// @ts-expect-error plain JavaScript package
+import { open as openUsage, skillSamplesQuery } from "../cli/src/usage/store.mjs"
 
 const NOW = Date.now()
 const at = (ms: number) => new Date(NOW - 60_000 + ms).toISOString()
@@ -210,7 +212,7 @@ test("upgrading a 30-day cursor replays a mixed-age file just once", async (t) =
   ]))
   await collect({ home, data })
   const db = new DatabaseSync(join(data, "usage", "usage.db"))
-  db.exec("ALTER TABLE events DROP COLUMN invocation_id; PRAGMA user_version = 0; DELETE FROM events WHERE duration_ms = 800")
+  db.exec("DROP INDEX IF EXISTS events_invocation; ALTER TABLE events DROP COLUMN invocation_id; PRAGMA user_version = 0; DELETE FROM events WHERE duration_ms = 800")
   db.close()
   assert.equal((await collect({ home, data })).lines, 2)
   assert.equal((await collect({ home, data })).lines, 0)
@@ -385,4 +387,38 @@ test("new sessions pick up Git repositories created between collections", async 
     await collect({ home, data, now: NOW })
   }
   assert.equal(activitySessions(data, NOW)[0].project, "demo")
+})
+
+test("skillSamplesQuery uses partial indexes without full events scans and matches unindexed results", async t => {
+  const { home, data, write } = setup(t)
+  write(join(home, ".codex", "sessions", "rollout-skills.jsonl"), jsonl([
+    codexSession[0]!,
+    { timestamp: at(0), type: "response_item", payload: { type: "function_call", call_id: "c_before", name: "list_files", arguments: "{}" } },
+    { timestamp: at(50), type: "response_item", payload: { type: "function_call_output", call_id: "c_before", output: "ok" } },
+    { timestamp: at(100), type: "response_item", payload: { type: "function_call", call_id: "c_shell", name: "shell", arguments: JSON.stringify({ cmd: "cat skills/review/SKILL.md" }) } },
+    { timestamp: at(150), type: "response_item", payload: { type: "function_call_output", call_id: "c_shell", output: "Exit code: 1\nOutput:\nerr" } },
+    { timestamp: at(200), type: "response_item", payload: { type: "function_call", call_id: "c_after", name: "run_checks", arguments: "{}" } },
+    { timestamp: at(250), type: "response_item", payload: { type: "function_call_output", call_id: "c_after", output: "ok" } },
+  ]))
+  await collect({ home, data, now: NOW })
+  const db = openUsage(data)
+  t.after(() => db.close())
+  const end = NOW + 86_400_000
+  const plan = db.prepare(`EXPLAIN QUERY PLAN ${skillSamplesQuery}`).all(0, end, 51, 0)
+    .map((row: any) => String(row.detail))
+  assert.ok(plan.some((line: string) => line.includes("events_skill_ts")), `expected events_skill_ts in plan: ${plan.join(" | ")}`)
+  assert.ok(plan.some((line: string) => line.includes("events_invocation")), `expected events_invocation in plan: ${plan.join(" | ")}`)
+  assert.ok(plan.some((line: string) => line.includes("events_session_activity")), `expected events_session_activity in plan: ${plan.join(" | ")}`)
+  assert.ok(!plan.some((line: string) => /\bSCAN (?:events|e)\b/.test(line)), `unexpected full events scan: ${plan.join(" | ")}`)
+
+  const indexed = db.prepare(skillSamplesQuery).all(0, end, 51, 0)
+  assert.equal(indexed.length, 1)
+  assert.equal(indexed[0].name, "review")
+  assert.equal(indexed[0].previous, "list_files")
+  assert.equal(indexed[0].next, "run_checks")
+  assert.equal(indexed[0].read_error, 1)
+
+  // Read-only queries against a legacy DB without the new partial indexes return identical rows.
+  db.exec("DROP INDEX events_skill_ts; DROP INDEX events_invocation; DROP INDEX events_session_activity")
+  assert.deepEqual(db.prepare(skillSamplesQuery).all(0, end, 51, 0), indexed)
 })

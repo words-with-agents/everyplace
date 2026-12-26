@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { agentCells, diagnose, diagnoseItems, diagnoseMachines, mergeFindings, startupCost } from "../shared/doctor.ts"
+import { agentCells, agentSetup, diagnose, diagnoseItems, diagnoseMachines, mergeFindings, startupCost } from "../shared/doctor.ts"
 import type { Item, Machine } from "../server/utils/everyplace.ts"
 
 const now = Date.parse("2026-12-15T12:00:00Z")
@@ -131,4 +131,59 @@ test("agentCells marks each agent as in sync, behind, needing a look, missing or
   // A file Everyplace left alone is no concern when the library has no instruction for that agent there.
   assert.equal(states(machine, 5, []).gemini, "sync")
   assert.equal(states({ ...machine, exclusions: [{ itemId: "it_rules", agent: "gemini" }] }).gemini, "sync")
+})
+
+test("doctor caches exclusion lookups and instruction filtering per array identity and reuses precomputed setup", () => {
+  const rawItems: Item[] = [
+    ...Array.from({ length: 100 }, (_, i) => makeItem({ id: `sk_${i}`, name: `skill-${i}` })),
+    ...Array.from({ length: 20 }, (_, i) => makeItem({ id: `ins_${i}`, kind: "instruction", name: `AGENTS-${i}.md`, body: `# ${i}` })),
+  ]
+  let itemElementReads = 0
+  const items = new Proxy(rawItems, {
+    get(target, prop, receiver) {
+      if (typeof prop === "string" && /^\d+$/.test(prop)) itemElementReads++
+      return Reflect.get(target, prop, receiver)
+    },
+  })
+
+  const rawExclusions = [
+    ...Array.from({ length: 100 }, (_, i) => ({ itemId: `sk_${i}`, agent: "claude" })),
+    ...Array.from({ length: 20 }, (_, i) => ({ itemId: `ins_${i}`, agent: "claude" })),
+    ...Array.from({ length: 20 }, (_, i) => ({ itemId: `ins_${i}`, agent: "codex" })),
+  ]
+  let exclusionElementReads = 0
+  const exclusions = new Proxy(rawExclusions, {
+    get(target, prop, receiver) {
+      if (typeof prop === "string" && /^\d+$/.test(prop)) exclusionElementReads++
+      return Reflect.get(target, prop, receiver)
+    },
+  })
+
+  const setup = { skills: { claude: { everyplace: 10, elsewhere: 0 }, codex: { everyplace: 10, elsewhere: 0 } }, routing: { claude: "default", codex: "default" } } as Machine["setup"]
+  const machine = makeMachine({
+    setup,
+    exclusions,
+    agentFiles: [
+      { agent: "claude", instructions: { path: "~/.claude/CLAUDE.md", exists: true, everyplace: false, held: "edited" } },
+      { agent: "codex", instructions: { path: "~/.codex/AGENTS.md", exists: true, everyplace: false, held: "edited" } },
+    ],
+  })
+
+  const precomputed = agentSetup(machine)
+  for (let tick = 0; tick < 5; tick++) {
+    assert.deepEqual(diagnoseMachines({ revision: 5, items, machines: [machine] }, now + tick * 5000), [])
+    assert.deepEqual(agentCells(machine, 5, items, precomputed), agentCells(machine, 5, items))
+  }
+
+  // Without WeakMap caching, 5 ticks x (diagnoseMachines + 2 agentCells) would scan items 15x (1,800 reads)
+  // and exclusions linearly per instruction x agent (~84,000 reads).
+  assert.equal(itemElementReads, rawItems.length)
+  assert.equal(exclusionElementReads, rawExclusions.length)
+
+  // A new exclusions reference reflects changes immediately.
+  const updated = { ...machine, exclusions: rawExclusions.slice(0, -1) }
+  const findings = diagnoseMachines({ revision: 5, items, machines: [updated] }, now)
+  assert.equal(findings.length, 1)
+  assert.match(findings[0]!.detail, /Codex/)
+  assert.equal(agentCells(updated, 5, items).find(c => c.id === "codex")?.word, "Kept local")
 })

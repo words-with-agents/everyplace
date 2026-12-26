@@ -115,3 +115,53 @@ test("writers that start together all record and read without a lock error", asy
     assert.equal(listActions(dir).length, 30)
   }
 })
+
+test("cursor pagination and kind filters use indexed seeks and migrate existing databases", () => withDir((dir) => {
+  const db = openActions(dir)
+  try {
+    for (let i = 0; i < 6; i++)
+      recordAction(db, { ...base, id: uuid(i), at: i < 3 ? 10 : 20, kind: i % 2 ? "park" : "revive" })
+
+    const explain = (filter) => {
+      let query = ""
+      let args = []
+      const spy = {
+        prepare(sql) {
+          const stmt = db.prepare(sql)
+          if (sql.startsWith("SELECT id,")) {
+            query = sql
+            return { all: (...params) => { args = params; return stmt.all(...params) } }
+          }
+          return stmt
+        },
+      }
+      const rows = listActions(spy, filter)
+      const plan = db.prepare(`EXPLAIN QUERY PLAN ${query}`).all(...args).map(row => row.detail).join(" | ")
+      return { rows, plan }
+    }
+
+    const first = listActions(db, { limit: 2 })
+    const cursorRes = explain({ before: actionCursor(first[1]), limit: 2 })
+    assert.match(cursorRes.plan, /USING INDEX actions_at \(\(at,id\)<\(\?,\?\)\)/)
+    assert.deepEqual(cursorRes.rows.map(row => row.id), [uuid(3), uuid(2)])
+
+    const kindRes = explain({ kind: "park", limit: 2 })
+    assert.match(kindRes.plan, /USING INDEX actions_kind \(kind=\?\)/)
+    assert.deepEqual(kindRes.rows.map(row => row.id), [uuid(5), uuid(3)])
+
+    const kindCursorRes = explain({ kind: "park", before: actionCursor(kindRes.rows[1]), limit: 2 })
+    assert.match(kindCursorRes.plan, /USING INDEX actions_kind \(kind=\? AND \(at,id\)<\(\?,\?\)\)/)
+    assert.deepEqual(kindCursorRes.rows.map(row => row.id), [uuid(1)])
+
+    // Legacy databases without actions_kind get the index on next openActions().
+    db.exec("DROP INDEX actions_kind")
+  } finally {
+    db.close()
+  }
+  const migrated = openActions(dir)
+  try {
+    assert.ok(migrated.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'actions_kind'").get())
+  } finally {
+    migrated.close()
+  }
+}))

@@ -33,7 +33,9 @@ function getLimitationSnapshot() {
 const utcDay = ms => new Date(ms).toISOString().slice(0, 10)
 const firstDay = () => utcDay(Date.now() - 89 * DAY)
 const codexTranscriptVersion = 1
-const hasLimitations = db => db?.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='limitation_days'").get()
+const hasTable = (db, name) => Boolean(db?.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name))
+const hasLimitations = db => hasTable(db, "limitation_days")
+const hasDaySummaries = db => hasTable(db, "day_summaries")
 const prunedDay = new Map()
 
 function openWorkflows(folder) {
@@ -46,8 +48,10 @@ function update(folder, write, read, connection) {
   try {
     db.exec(`
       PRAGMA secure_delete = ON;
+      PRAGMA recursive_triggers = ON;
       CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS days(day TEXT PRIMARY KEY, updated INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS day_summaries(day TEXT PRIMARY KEY, summary TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS limitation_days(day TEXT PRIMARY KEY, updated INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS limitations(day TEXT NOT NULL REFERENCES limitation_days(day) ON DELETE CASCADE, report TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS limitation_day ON limitations(day);
@@ -57,8 +61,20 @@ function update(folder, write, read, connection) {
       CREATE TRIGGER IF NOT EXISTS removed AFTER DELETE ON runs BEGIN
         UPDATE days SET updated = CAST(unixepoch('subsec') * 1000 AS INTEGER) WHERE day = old.day;
       END;
+      CREATE TRIGGER IF NOT EXISTS run_inserted AFTER INSERT ON runs BEGIN
+        DELETE FROM day_summaries WHERE day = new.day;
+      END;
+      CREATE TRIGGER IF NOT EXISTS run_updated AFTER UPDATE ON runs BEGIN
+        DELETE FROM day_summaries WHERE day = old.day OR day = new.day;
+      END;
+      CREATE TRIGGER IF NOT EXISTS run_deleted AFTER DELETE ON runs BEGIN
+        DELETE FROM day_summaries WHERE day = old.day;
+      END;
+      CREATE TRIGGER IF NOT EXISTS day_deleted AFTER DELETE ON days BEGIN
+        DELETE FROM day_summaries WHERE day = old.day;
+      END;
     `)
-    // runs, days and limitation_days (and limitations, by cascade) already age out with the 90-day window below; meta, inputs and grants are state.
+    // runs, days, day_summaries (one cached summary per day) and limitation_days (and limitations, by cascade) already age out with the 90-day window below; meta, inputs and grants are state.
     maintain(db, { name: "workflows" })
     db.exec("BEGIN IMMEDIATE")
     const hash = hasher(db)
@@ -80,6 +96,7 @@ function update(folder, write, read, connection) {
     if (shouldPrune) {
       db.prepare("DELETE FROM runs WHERE day < ?").run(first)
       db.prepare("DELETE FROM days WHERE day < ?").run(first)
+      db.prepare("DELETE FROM day_summaries WHERE day < ?").run(first)
       db.prepare("DELETE FROM limitation_days WHERE day < ?").run(first)
     }
     const result = read?.(db)
@@ -94,20 +111,34 @@ function update(folder, write, read, connection) {
   }
 }
 
-function readDays(db, { from = firstDay(), to = utcDay(Date.now()) } = {}, server) {
+function readDays(db, { from = firstDay(), to = utcDay(Date.now()) } = {}, server, { writeCache = false } = {}) {
   if (!db) return []
-  const days = db.prepare("SELECT day, updated FROM days WHERE day BETWEEN ? AND ? ORDER BY day").all(from, to)
+  const cached = hasDaySummaries(db)
+  const days = db.prepare(cached
+    ? "SELECT d.day, d.updated, s.summary FROM days d LEFT JOIN day_summaries s ON s.day = d.day WHERE d.day BETWEEN ? AND ? ORDER BY d.day"
+    : "SELECT day, updated, NULL AS summary FROM days WHERE day BETWEEN ? AND ? ORDER BY day").all(from, to)
   if (!days.length) return []
-  // Use the day index so only one day of raw evidence stays in memory.
-  // Match whole runs before decoding, keeping every copy in insertion order
-  // so summarizeWorkflows picks the same last copy as the unfiltered report.
-  const runs = db.prepare(server
-    ? "SELECT evidence FROM runs WHERE day = ? AND id IN (SELECT id FROM runs WHERE day = ? AND instr(evidence, ?)) ORDER BY rowid"
-    : "SELECT evidence FROM runs WHERE day = ? ORDER BY rowid")
+  let runs
+  let putSummary
   const name = server && JSON.stringify(server)
-  return days.map(({ day, updated }) => ({
-    day, complete: true, updatedAt: updated, rows: summarizeWorkflows((name ? runs.all(day, day, name) : runs.all(day)).map(row => JSON.parse(row.evidence))),
-  }))
+  return days.map(({ day, updated, summary }) => {
+    if (summary !== null) {
+      const parsed = JSON.parse(summary)
+      return { day, complete: true, updatedAt: updated, rows: server ? parsed.filter(row => row.server === server) : parsed }
+    }
+    // Use the day index so only one day of raw evidence stays in memory.
+    // Match whole runs before decoding, keeping every copy in insertion order
+    // so summarizeWorkflows picks the same last copy as the unfiltered report.
+    runs ??= db.prepare(server
+      ? "SELECT evidence FROM runs WHERE day = ? AND id IN (SELECT id FROM runs WHERE day = ? AND instr(evidence, ?)) ORDER BY rowid"
+      : "SELECT evidence FROM runs WHERE day = ? ORDER BY rowid")
+    const rows = summarizeWorkflows((name ? runs.all(day, day, name) : runs.all(day)).map(row => JSON.parse(row.evidence)))
+    if (writeCache && cached && !server) {
+      putSummary ??= db.prepare("INSERT OR REPLACE INTO day_summaries VALUES (?, ?)")
+      putSummary.run(day, JSON.stringify(rows))
+    }
+    return { day, complete: true, updatedAt: updated, rows: server ? rows.filter(row => row.server === server) : rows }
+  })
 }
 
 // Keep the day even when its last run disappears. Missing days have never been observed.
@@ -260,11 +291,12 @@ export function workflowClient(where, config, values, checkPairing, send) {
     }, db => readLimitations(db, { allowed }))
   }
   function refreshDays(sourcesMod) {
+    const readCachedDays = db => readDays(db, undefined, undefined, { writeCache: true })
     if (values["clear-workflows"])
-      return update(folder, db => db.exec("DELETE FROM runs; DELETE FROM meta WHERE key != 'limitationSync'; DROP TABLE IF EXISTS inputs; DROP TABLE IF EXISTS grants"), readDays)
+      return update(folder, db => db.exec("DELETE FROM runs; DELETE FROM day_summaries; DELETE FROM meta WHERE key != 'limitationSync'; DROP TABLE IF EXISTS inputs; DROP TABLE IF EXISTS grants"), readCachedDays)
     if (!sources.size && !share) return workflowDays(folder)
     try {
-      return update(folder, (db, hash, save) => collect(db, hash, save, where.home, sources, projects, tools, share, sourcesMod), readDays)
+      return update(folder, (db, hash, save) => collect(db, hash, save, where.home, sources, projects, tools, share, sourcesMod), readCachedDays)
     } catch (error) {
       if (error instanceof SyntaxError) throw new Error("Could not parse a workflow source. No snapshots were shared.")
       throw error

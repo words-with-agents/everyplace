@@ -244,7 +244,7 @@ export function plan(items, enabled = () => true) {
  * folders (another manager's) is replaced and recorded in `adoptedFile`. `env` holds the variables
  * that move agents' folders, such as `CLAUDE_CONFIG_DIR`; without it every agent is in its default folder.
  */
-export function apply({ items, skillsOnly, store, home, env = {}, project, sidecars, adopt = [], adoptedFile }) {
+export function apply({ items, skillsOnly, store, home, env = {}, project, sidecars, sidecarWatch, adopt = [], adoptedFile }) {
   const manifestPath = manifestFile(store)
   const cachedManifest = readCachedManifest(store)
   const rawManifest = cachedManifest ? cachedManifest.raw : null
@@ -326,7 +326,7 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
     const meta = bodyMeta.get(skillPath)
     const requirement = requirements.get(name)
     const attachments = previous.filter(rel => rel !== skillPath)
-    const { files: extra, conflict: importConflict, bodyHash } = published.has(name)
+    const { files: extra, conflict: importConflict, bodyHash, watchPath } = published.has(name)
       ? { files: published.get(name), bodyHash: meta?.digest }
       : (sidecarEntries && !sidecarEntries.has(name) && requirement === undefined)
           ? { files: [] }
@@ -348,6 +348,14 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
     if (conflict) {
       if (requirement !== undefined) pendingSidecars.push(name)
       report.conflicts.push(conflict)
+      if (sidecarWatch && sidecars) {
+        const dir = join(sidecars, name)
+        if (sidecarBlocked || watchPath === null) sidecarWatch.unsafe = true
+        else {
+          sidecarWatch.paths.push(dir, join(dir, ".everyplace-sidecars.json"), join(dir, "SKILL.md"))
+          if (watchPath) sidecarWatch.paths.push(watchPath)
+        }
+      }
       if (keptBlocked) report.kept.push(keptBlocked)
       preserveSkill(name, previous)
       // Older manifests tracked installed files without recording sidecar requirements.

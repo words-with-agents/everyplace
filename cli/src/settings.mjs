@@ -5,12 +5,43 @@ import { standardPlaces } from "fleethosts/places"
 import { editJsonText, isRecord, linkOnPath, lockFile, readText, readToml, replaceIfUnchanged, setTomlTable } from "skillrc/io"
 import { parseDocument } from "yaml"
 import { locations } from "./agent-files.mjs"
-import { hash, manifestFile, pairingKey, regularFile, writeFile } from "./files.mjs"
+import { fileStamp, hash, manifestFile, pairingKey, regularFile, statStamp, writeFile } from "./files.mjs"
 import { claudePool } from "./setup.mjs"
 import { AGENT_SETTINGS, editable, pinned } from "./shared.mjs"
 
 const places = standardPlaces("everyplace")
 const template = "scripts/" + AGENT_SETTINGS
+const MAX_ENFORCE_CACHE = 64
+const enforceCache = new Map()
+
+function resolvedTargets(home, agentEnv = {}) {
+  const accounts = join(claudePool(home, agentEnv), "claude")
+  const launched = agentEnv.CLAUDE_CONFIG_DIR && inside(accounts, agentEnv.CLAUDE_CONFIG_DIR)
+  const env = launched ? { ...agentEnv, CLAUDE_CONFIG_DIR: undefined } : agentEnv
+  const codex = locations("codex", home, env).mcp.files[0]
+  const claude = join(locations("claude", home, env).home, "settings.json")
+  return { accounts, codex, claude }
+}
+
+/** Files whose change could resolve an enrolled agent-settings conflict. */
+export function settingsConflictPaths({ data, store, home, agentEnv = {} }) {
+  const { accounts, codex, claude } = resolvedTargets(home, agentEnv)
+  const paths = [
+    join(data, "agent-settings-local.json"),
+    join(store, template),
+    manifestFile(store),
+    codex,
+    join(dirname(codex), "hooks.json"),
+    claude,
+    locations("gemini", home, agentEnv).mcp.files[0],
+    accounts,
+  ]
+  const entries = lstatSync(accounts, { throwIfNoEntry: false })?.isDirectory() ? readdirSync(accounts, { withFileTypes: true }) : []
+  for (const entry of entries) {
+    if (entry.isDirectory()) paths.push(join(accounts, entry.name, "settings.json"))
+  }
+  return paths
+}
 function check(ok) {
   if (!ok) throw new Error("Review agent settings")
 }
@@ -231,14 +262,39 @@ function planAccount(file, previous, desired, firstSync, days) {
   return { file, before, after, agent: "claude" }
 }
 
-export function syncSettings({ data, store, home, agentEnv }, config, mode = "sync", profile, report = {}) {
+function dirIdentity(dir) {
+  const stat = lstatSync(dir, { bigint: true, throwIfNoEntry: false })
+  return stat?.isDirectory() ? `${stat.dev}:${stat.ino}:${stat.mode}` : "missing"
+}
+
+export function syncSettings({ data, store, home, agentEnv = {} }, config, mode = "sync", profile, report = {}) {
   const receipt = join(data, "agent-settings-local.json")
   const releases = []
+  let enforceKey
+  let enforceSettled = false
   try {
     const pairing = pairingKey(config)
     if (mode === "disable") {
+      enforceCache.delete(receipt)
       rmSync(receipt, { force: true })
       return "off"
+    }
+    const { accounts, codex, claude } = resolvedTargets(home, agentEnv)
+    if (mode === "enforce" && !profile) {
+      const stamps = [
+        statStamp(receipt),
+        fileStamp(join(store, template)),
+        statStamp(manifestFile(store)),
+        fileStamp(codex),
+      ]
+      if (stamps[0].stamp === "missing") return "off"
+      enforceKey = `${pairing}|${store}|${codex}|${claude}|${dirIdentity(join(store, "scripts"))}|${dirIdentity(dirname(codex))}|${stamps.map(s => s.stamp).join("|")}`
+      const hit = enforceCache.get(receipt)
+      if (hit && hit.key === enforceKey) {
+        report.historyDays = hit.historyDays
+        return hit.status
+      }
+      enforceSettled = stamps.every(s => s.settled)
     }
     const saved = JSON.parse(readText(receipt) ?? "null")
     if (!profile && saved?.pairing !== pairing) return "off"
@@ -256,12 +312,7 @@ export function syncSettings({ data, store, home, agentEnv }, config, mode = "sy
     check(agents.length > 0 && agents.length === Object.keys(desired).length)
     // Inside a session of the account launcher, CLAUDE_CONFIG_DIR names that account's folder, never the enrolled one.
     // The account folders belong to the computer, not to one profile's data folder.
-    const accounts = join(claudePool(home, agentEnv), "claude")
-    const launched = agentEnv.CLAUDE_CONFIG_DIR && inside(accounts, agentEnv.CLAUDE_CONFIG_DIR)
-    const paths = Object.fromEntries(agents.map(agent => {
-      const at = locations(agent, home, launched ? { ...agentEnv, CLAUDE_CONFIG_DIR: undefined } : agentEnv)
-      return [agent, agent === "codex" ? at.mcp.files[0] : join(at.home, "settings.json")]
-    }))
+    const paths = Object.fromEntries(agents.map(agent => [agent, agent === "codex" ? codex : claude]))
     const previous = profile ? desired : saved.values
     check(profile || isDeepStrictEqual(paths, saved.paths))
     const targets = { ...paths }
@@ -337,8 +388,19 @@ export function syncSettings({ data, store, home, agentEnv }, config, mode = "sy
     const current = { pairing, key, paths, values: desired, shared, addedHooks, accountFiles }
     if (mode !== "check" && mode !== "enforce" && !isDeepStrictEqual(saved, current)) writeFile(receipt, JSON.stringify(current))
     report.historyDays = days
+    if (mode === "enforce" && !profile) {
+      if (edits.length === 0 && enforceSettled) {
+        if (enforceCache.size >= MAX_ENFORCE_CACHE) enforceCache.clear()
+        enforceCache.set(receipt, { key: enforceKey, status: "synced", historyDays: days })
+      } else {
+        enforceCache.delete(receipt)
+      }
+    } else if (edits.length > 0 || !isDeepStrictEqual(saved, current)) {
+      enforceCache.delete(receipt)
+    }
     return "synced"
   } catch {
+    enforceCache.delete(receipt)
     return "conflict"
   } finally {
     for (const release of releases) release()

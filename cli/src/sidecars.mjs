@@ -189,7 +189,7 @@ export function sidecarFiles(dir, name, body, requirement, dirCache, options = {
     const kept = readIndex(index)
     return matchingFiles(dir, name, body, kept, requirement, dirs, options)
   } catch {
-    return { files: [], conflict: `${name} as they were: unreadable local files, reimport with --refresh-sidecars` }
+    return { files: [], watchPath: null, conflict: `${name} as they were: unreadable local files, reimport with --refresh-sidecars` }
   }
 }
 
@@ -220,11 +220,11 @@ function matchingFiles(dir, name, body, kept, requirement, dirCache, { lazy = fa
   if (hasTrackedDep)
     return { files: [], conflict: `${name} pending: re-export without installed dependencies and reimport with --refresh-sidecars` }
   if (unsafeRel !== undefined)
-    return { files: [], conflict: `${name} as they were: the kept copy of ${unsafeRel} changed on this computer` }
+    return { files: [], watchPath: null, conflict: `${name} as they were: the kept copy of ${unsafeRel} changed on this computer` }
   const files = []
   for (const [rel, { hash: expected, mode }] of entries) {
     const { linked, stat } = inspectPath(skillDir, rel, dirCache, true)
-    if (linked || !stat?.isFile()) return { files: [], conflict: `${name} as they were: the kept copy of ${rel} changed on this computer` }
+    if (linked || !stat?.isFile()) return { files: [], watchPath: linked ? null : join(skillDir, rel), conflict: `${name} as they were: the kept copy of ${rel} changed on this computer` }
     const filePath = join(skillDir, rel)
     const { stamp, settled } = stampOf(stat)
     const normalizedMode = (mode & 0o755) | 0o600
@@ -251,7 +251,7 @@ function matchingFiles(dir, name, body, kept, requirement, dirCache, { lazy = fa
       continue
     }
     const data = readFileSync(filePath)
-    if (hash(data) !== expected) return { files: [], conflict: `${name} as they were: the kept copy of ${rel} changed on this computer` }
+    if (hash(data) !== expected) return { files: [], watchPath: filePath, conflict: `${name} as they were: the kept copy of ${rel} changed on this computer` }
     rememberVerifiedFile(filePath, stamp, settled, expected)
     files.push([`skills/${name}/${rel}`, needBytes ? data : null, normalizedMode, expected, data.length])
   }

@@ -160,3 +160,28 @@ test("zero-dep frontmatter reader matches yaml parseDocument across edge cases",
     assert.equal(skillDescription(body), expected.description, `skillDescription mismatch for ${JSON.stringify(body)}`)
   }
 })
+
+test("skillFields caches more than 512 distinct skills without reparsing on subsequent passes", () => {
+  const bodies = Array.from({ length: 1000 }, (_, i) => `---\nname: skill-${i}\ndescription: Description for skill ${i}\n---\n\nBody ${i}\n`)
+  for (const body of bodies) skillFields(body)
+
+  // Every parse miss allocates a seen-key Set in parseBlockMap; cache hits never parse.
+  const origAdd = Set.prototype.add
+  let keyAdds = 0
+  Set.prototype.add = function (...args) {
+    keyAdds++
+    return origAdd.apply(this, args)
+  }
+  try {
+    for (let i = 0; i < bodies.length; i++) {
+      const parsed = skillFields(bodies[i]!)
+      assert.equal(parsed.name, `skill-${i}`)
+      assert.equal(parsed.description, `Description for skill ${i}`)
+      parsed.editable.name = false
+    }
+    assert.equal(skillFields(bodies[0]!).editable.name, true, "mutating returned editable flags does not poison cache")
+  } finally {
+    Set.prototype.add = origAdd
+  }
+  assert.equal(keyAdds, 0, "all 1,000 warmed skills should hit fieldCache without reparsing")
+})

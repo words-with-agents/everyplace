@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { fileURLToPath } from "node:url"
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
@@ -508,4 +508,46 @@ test("the ward prints its threads, and sending is a setting that starts off", as
 
   // Without a T3 data directory there is nothing to supervise.
   assert.equal(watcher({ where: { data: w.data, home: join(w.root, "nobody") }, env: {}, log() {} }), undefined)
+})
+
+test("recovery indexes existing actions databases, memoizes capacity per provider and skips idle memory writes", async (t) => {
+  // Upgrade an existing actions.db that has the 5 recovery tables without the new indexes.
+  const w = ward_(t)
+  mkdirSync(w.data, { recursive: true })
+  const legacy = new DatabaseSync(join(w.data, "actions.db"))
+  legacy.exec(`
+    CREATE TABLE recovery_threads (thread TEXT PRIMARY KEY, title TEXT, provider TEXT, model TEXT, state TEXT NOT NULL, cause TEXT, reason TEXT, run TEXT, died_at INTEGER, deaths INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0, review_attempts INTEGER NOT NULL DEFAULT 0, failures INTEGER NOT NULL DEFAULT 0, after_icu INTEGER NOT NULL DEFAULT 0, tried INTEGER NOT NULL DEFAULT 0, wake TEXT, next_at INTEGER, entered_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+    CREATE TABLE recovery_deaths (run TEXT PRIMARY KEY, thread TEXT NOT NULL, provider TEXT, cause TEXT NOT NULL, at INTEGER NOT NULL);
+    CREATE TABLE recovery_breakers (provider TEXT PRIMARY KEY, state TEXT NOT NULL, opened_at INTEGER NOT NULL, probe_thread TEXT, probes INTEGER NOT NULL DEFAULT 0, next_probe_at INTEGER NOT NULL);
+    CREATE TABLE recovery_claims (id TEXT PRIMARY KEY, at INTEGER NOT NULL);
+    CREATE TABLE recovery_kv (key TEXT PRIMARY KEY, value TEXT);
+  `)
+  legacy.close()
+
+  let memCalls = 0
+  await w.tick(T0, { memory: () => (memCalls++, { low: true, why: "test" }) })
+  assert.equal(memCalls, 0, "idle tick skips sampling memory when no thread is waiting on memory")
+
+  const db = new DatabaseSync(join(w.data, "actions.db"), { readOnly: true })
+  t.after(() => db.close())
+  const wardPlan = db.prepare("EXPLAIN QUERY PLAN SELECT * FROM recovery_threads WHERE state IN ('observation','icu','review') ORDER BY died_at").all().map(r => r.detail)
+  const breakerPlan = db.prepare("EXPLAIN QUERY PLAN SELECT COUNT(*) AS n FROM recovery_deaths WHERE provider = ? AND cause = 'provider_outage' AND at BETWEEN ? AND ?").all("codex", T0 - 5 * MIN, T0).map(r => r.detail)
+  assert.ok(wardPlan.some(d => d.includes("recovery_threads_state_died_idx")), wardPlan.join(" | "))
+  assert.ok(breakerPlan.some(d => d.includes("recovery_deaths_provider_cause_at_idx")), breakerPlan.join(" | "))
+
+  // A subsequent idle tick writes nothing to actions.db.
+  const versionBefore = db.prepare("PRAGMA data_version").get().data_version
+  await w.tick(T0 + MIN, { memory: () => (memCalls++, { low: true, why: "test" }) })
+  assert.equal(memCalls, 0)
+  assert.equal(db.prepare("PRAGMA data_version").get().data_version, versionBefore)
+
+  // Memoize capacity() once per provider per tick across many ICU quota threads, including when Teleproxy is down.
+  for (let i = 0; i < 5; i++) w.t3.dead(`codex-q-${i}`, T0 + MIN, FAILURES.quota, { provider: "codex" })
+  for (let i = 0; i < 3; i++) w.t3.dead(`claude-q-${i}`, T0 + MIN, FAILURES.quota, { provider: "claudeAgent" })
+  const calls = []
+  await w.tick(T0 + 2 * MIN, { capacity: async provider => (calls.push(provider), { available: false }) })
+  assert.deepEqual(calls.sort(), ["claudeAgent", "codex"])
+  calls.length = 0
+  await w.tick(T0 + 3 * MIN, { capacity: async provider => (calls.push(provider), undefined) })
+  assert.deepEqual(calls.sort(), ["claudeAgent", "codex"])
 })
