@@ -6,8 +6,7 @@ import CopyPrompt from "./CopyPrompt.vue"
 import { useEventListener, useTimeAgo } from "@vueuse/core"
 import InlineEdit from "../ui/InlineEdit.vue"
 import { SKILL_NAME } from "../../../shared/item-rules"
-import { FRONT } from "../../../shared/skill-fields"
-import { editorFields, withField } from "../../../shared/skill-fields-write"
+import { FRONT, skillFields } from "../../../shared/skill-fields"
 import type { Item, WorkspaceDetail } from "../../../shared/workspace"
 import ChatSetup from "./ChatSetup.vue"
 import BlockEditor from "./BlockEditor.vue"
@@ -35,10 +34,30 @@ const toast = useToast()
 const draft = ref(props.item.body)
 const name = ref(props.item.name)
 const typedName = ref<string>()
+const pendingDescription = ref<string | null>(null)
+let descriptionEpoch = 0
+let writerPromise: Promise<typeof import("../../../shared/skill-fields-write")> | undefined
+let loadedWithField: typeof import("../../../shared/skill-fields-write").withField | undefined
+function loadSkillFieldsWrite() {
+  writerPromise ??= import("../../../shared/skill-fields-write").then(mod => {
+    loadedWithField = mod.withField
+    return mod
+  }, (error) => {
+    writerPromise = undefined
+    throw error
+  })
+  return writerPromise
+}
+function applyPendingDescription(withField: typeof import("../../../shared/skill-fields-write").withField) {
+  if (pendingDescription.value === null) return
+  const value = pendingDescription.value
+  pendingDescription.value = null
+  draft.value = withField(draft.value, "description", value)
+}
 const namePending = computed(() => typedName.value !== undefined && typedName.value !== name.value)
 const base = shallowRef(props.item)
 const isNew = computed(() => !props.item.id)
-const dirty = computed(() => isNew.value || draft.value !== base.value.body || name.value !== base.value.name)
+const dirty = computed(() => isNew.value || draft.value !== base.value.body || name.value !== base.value.name || pendingDescription.value !== null)
 const outdated = computed(() => base.value.version < props.item.version)
 watch(
   () => props.item,
@@ -51,12 +70,23 @@ watch(
 )
 
 const isSkill = computed(() => props.item.kind === "skill")
-const fields = computed(() => editorFields(draft.value))
-const missingFields = computed(() => isSkill.value && !props.item.shared && (!fields.value.name || !fields.value.description.trim()))
+const fields = computed(() => skillFields(draft.value))
 const description = computed({
-  get: () => fields.value.description,
-  set: (value) => (draft.value = withField(draft.value, "description", value)),
+  get: () => pendingDescription.value ?? fields.value.description,
+  set: (value) => {
+    if (loadedWithField) {
+      pendingDescription.value = null
+      draft.value = loadedWithField(draft.value, "description", value)
+      return
+    }
+    pendingDescription.value = value
+    const epoch = ++descriptionEpoch
+    void loadSkillFieldsWrite().then(({ withField }) => {
+      if (epoch === descriptionEpoch) applyPendingDescription(withField)
+    }).catch(() => {})
+  },
 })
+const missingFields = computed(() => isSkill.value && !props.item.shared && (!fields.value.name || !description.value.trim()))
 const content = computed({
   get: () => (isSkill.value ? draft.value.replace(FRONT, "").replace(/^\n+/, "") : draft.value),
   set: (value) => {
@@ -111,10 +141,15 @@ async function publishFromFooter() {
 async function save(submittedName: string) {
   failed.value = false
   failure.value = ""
-  const submitted = draft.value
-  const rename = submittedName !== base.value.name
-  const body = isSkill.value && !props.item.managed && (rename || !automatic.value) ? withField(submitted, "name", submittedName) : submitted
   try {
+    if (pendingDescription.value !== null) {
+      const { withField } = await loadSkillFieldsWrite()
+      applyPendingDescription(withField)
+    }
+    const submitted = draft.value
+    const rename = submittedName !== base.value.name
+    const needsWrite = isSkill.value && !props.item.managed && (rename || !automatic.value)
+    const body = needsWrite ? (await loadSkillFieldsWrite()).withField(submitted, "name", submittedName) : submitted
     if (props.item.managed) {
       const current = base.value
       const nextName = current.name
@@ -141,8 +176,8 @@ async function save(submittedName: string) {
     })
     base.value = saved
     if (draft.value === submitted) draft.value = saved.body
-    else if (rename && isSkill.value && fields.value.name === editorFields(submitted).name) {
-      draft.value = withField(draft.value, "name", saved.name)
+    else if (rename && isSkill.value && fields.value.name === skillFields(submitted).name) {
+      draft.value = (await loadSkillFieldsWrite()).withField(draft.value, "name", saved.name)
     }
     if (!automatic.value) toast.add({ title: `Published ${saved.name}`, description: "Computers pick it up on their next sync." })
     reviewing.value = false
@@ -172,7 +207,7 @@ async function publishName(value: string) {
   acceptName(value)
   return true
 }
-watch([draft, publishing, automatic], () => {
+watch([draft, pendingDescription, publishing, automatic], () => {
   clearTimeout(timer)
   if (automatic.value && !publishing.value && dirty.value && !failed.value && !outdated.value && !nameError.value) {
     timer = setTimeout(publish, 500)
@@ -198,10 +233,13 @@ onMounted(() => {
   })
 })
 onBeforeUnmount(() => {
+  descriptionEpoch++
   clearTimeout(timer)
   unregister?.()
 })
 function discard() {
+  descriptionEpoch++
+  pendingDescription.value = null
   nameEditor.value?.cancel()
   if (isNew.value) return emit("close")
   if (outdated.value) base.value = props.item
@@ -254,6 +292,8 @@ async function checkSource() {
   }
 }
 function takeUpstream(body: string) {
+  descriptionEpoch++
+  pendingDescription.value = null
   reviewing.value = true
   draft.value = body
   tab.value = "edit"
@@ -362,6 +402,7 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
               :rows="2"
               :disabled="!fields.editable.description"
               placeholder="Use this when you turn meeting notes into decisions and owners"
+              @focus="void loadSkillFieldsWrite().catch(() => {})"
             />
           </div>
           <BlockEditor v-model="content" />

@@ -3,7 +3,6 @@ const ADDED_FORMAT = new Intl.DateTimeFormat("en", { dateStyle: "medium" })
 </script>
 
 <script setup lang="ts">
-import { InlineEdit } from "vite-hub/ui"
 const open = defineModel<boolean>("open", { default: false })
 const { user, providers, initialSection } = defineProps<{ user: SessionUser; providers?: AuthProviders | null; initialSection?: "Profile" | "Account" }>()
 const emit = defineEmits<{ logout: [] }>()
@@ -149,7 +148,7 @@ const added = (date?: string | Date | null) =>
             <li v-for="passkey in passkeys" :key="passkey.id" class="flex items-center gap-3">
               <UiIcon name="i-lucide-fingerprint" class="shrink-0 text-muted" />
               <div class="min-w-0 flex-1">
-                <InlineEdit
+                <UiInlineEdit
                   :model-value="passkey.name ?? ''" :save="(name: string) => saveRename(passkey.id, name)"
                   label="Passkey name" placeholder="Passkey" required class="text-sm text-highlighted"
                 />
