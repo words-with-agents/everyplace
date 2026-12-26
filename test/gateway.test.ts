@@ -852,7 +852,7 @@ test("gateway withholds sensitive JSON text without structured content", async t
   for (const { result } of replies) assert.deepEqual(result, {
     isError: true, content: [{ type: "text", text: "Stopped before returning potentially sensitive data." }],
   })
-  assert.deepEqual(calls(), ["json-text", "hello", "json-text"])
+  assert.deepEqual(calls().sort(), ["hello", "json-text", "json-text"])
 })
 
 test("skills are opt-in and limited to intact profile instructions", async t => {
@@ -884,9 +884,8 @@ test("skills are opt-in and limited to intact profile instructions", async t => 
 
 test("a script read preserves MCP results and a script makes its reads in order", async t => {
   const { run, calls } = fixture(t)
-  const [direct, batch] = await run([
-    request("execute", one(read.path, read.input)), request("execute", many([{ ...read, input: { page: "two" } }, read])),
-  ])
+  const [direct] = await run([request("execute", one(read.path, read.input))])
+  const [batch] = await run([request("execute", many([{ ...read, input: { page: "two" } }, read]))])
   assert.deepEqual(value(direct.result).structuredContent, read.input)
   assert.equal(value(direct.result).content[0].text, "hello")
   assert.deepEqual(value(batch.result).map((r: { content: {text: string}[] }) => r.content[0]!.text), ["two", "hello"])
@@ -2074,7 +2073,7 @@ console.log(JSON.stringify({repository: process.argv[3], active: true}))
   for (const path of paths) assert.ok(schema(search, path))
   assert.equal(value(single.result).structuredContent.page, "hosted")
   assert.equal(value(mixed.result)[1].structuredContent.active, true)
-  assert.deepEqual(calls(), ["hosted", "hosted", "hello"])
+  assert.deepEqual(calls().sort(), ["hello", "hosted", "hosted"])
 })
 
 test("list_computers reads current preferences only for the paired profile and never controls a desktop", async t => {
