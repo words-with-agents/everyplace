@@ -2,9 +2,15 @@ import { randomUUID } from "node:crypto"
 import { chmodSync, copyFileSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { basename, dirname, join } from "node:path"
 import { linkOnPath, skillBudget } from "skillrc/io"
-import { adoptableTarget, agentSkillDirs, hash, inspectPath, lexists, manifestFile, pairingKey, readLink, regularFile, safeLstat, SKILL_NAME, writeFile } from "./files.mjs"
+import { adoptableTarget, agentSkillDirs, fileStamp, hash, inspectPath, lexists, manifestFile, pairingKey, readCachedManifest, readLink, rememberVerifiedFile, safeLstat, SKILL_NAME, stampOf, verifiedFileMatch, writeFile } from "./files.mjs"
 
 const INDEX = ".everyplace-sidecars.json"
+const MAX_INDEX_CACHE = 4096
+const MAX_INTACT_CACHE = 4096
+const sidecarIndexCache = new Map()
+const intactSidecarCache = new Map()
+
+export class SidecarChangedError extends Error {}
 export const isSidecarIndex = (rel) => rel === INDEX
 export const safeAttachment = (rel) => rel !== "SKILL.md" && !isSidecarIndex(rel) && rel.split("/").every(part => part && part !== "." && part !== ".." && !part.includes("\\"))
 export const attachmentDigest = (paths) => hash(JSON.stringify([...paths].sort()))
@@ -118,6 +124,7 @@ function stageSkill(dir, name, fill) {
     if (lexists(target)) renameSync(target, backup)
     try {
       renameSync(stage, target)
+      intactSidecarCache.clear()
     } catch (error) {
       if (lexists(backup)) renameSync(backup, target)
       throw error
@@ -127,11 +134,38 @@ function stageSkill(dir, name, fill) {
   }
 }
 
+function readIndex(index) {
+  const stat = lstatSync(index, { bigint: true, throwIfNoEntry: false })
+  if (!stat?.isFile()) throw new Error("missing or invalid index")
+  const { stamp, settled } = stampOf(stat)
+  const hit = sidecarIndexCache.get(index)
+  if (hit && hit.stamp === stamp) return hit.value
+  const kept = JSON.parse(readFileSync(index, "utf8"))
+  const entries = Object.entries(kept.files)
+  const paths = entries.map(([rel]) => rel)
+  const tracked = new Set(paths)
+  const value = {
+    skill: kept.skill,
+    entries,
+    paths,
+    digest: paths.length ? attachmentDigest(paths) : "",
+    hasTrackedDep: paths.some(rel => isTrackedDependency(rel, tracked)),
+    unsafeRel: paths.find(rel => !safeAttachment(rel)),
+  }
+  if (settled) {
+    if (sidecarIndexCache.size >= MAX_INDEX_CACHE) sidecarIndexCache.clear()
+    sidecarIndexCache.set(index, { stamp, value })
+  } else {
+    sidecarIndexCache.delete(index)
+  }
+  return value
+}
+
 /**
  * The extra files for a published skill, as store paths with their bytes and mode, when the
  * published SKILL.md matches the one imported. Otherwise a conflict, and no file.
  */
-export function sidecarFiles(dir, name, body, requirement, dirCache) {
+export function sidecarFiles(dir, name, body, requirement, dirCache, options = {}) {
   if (requirement === "") return { files: [], conflict: `${name} pending: re-export this skill with --with-sidecars to record the required files` }
   if (!dir) {
     if (requirement) return { files: [], conflict: `${name} pending: import local files with --sidecars-from` }
@@ -152,39 +186,74 @@ export function sidecarFiles(dir, name, body, requirement, dirCache) {
     if (!skillStat.isDirectory()) throw new Error("missing or invalid index")
     dirs.add(skillDir)
     const index = join(skillDir, INDEX)
-    if (!lstatSync(index, { throwIfNoEntry: false })?.isFile()) throw new Error("missing or invalid index")
-    const kept = JSON.parse(readFileSync(index, "utf8"))
-    return matchingFiles(dir, name, body, kept, requirement, dirs)
+    const kept = readIndex(index)
+    return matchingFiles(dir, name, body, kept, requirement, dirs, options)
   } catch {
     return { files: [], watchPath: null, conflict: `${name} as they were: unreadable local files, reimport with --refresh-sidecars` }
   }
 }
 
-function matchingFiles(dir, name, body, kept, requirement, dirCache) {
-  const paths = Object.keys(kept.files)
+function matchingFiles(dir, name, body, kept, requirement, dirCache, { lazy = false, bodyHash: knownBodyHash, needBytes = true } = {}) {
+  const { paths, entries, digest, hasTrackedDep, unsafeRel } = kept
   if (requirement === undefined && !paths.length) return { files: [] }
-  const bodyBytes = Buffer.isBuffer(body) ? body : Buffer.from(body)
-  const bodyHash = hash(bodyBytes)
+  const hasBody = body !== undefined
+  const bodyLen = hasBody ? (Buffer.isBuffer(body) ? body.length : Buffer.byteLength(body)) : undefined
+  const bodyHash = knownBodyHash ?? hash(body)
   if (bodyHash !== kept.skill) return { files: [], conflict: `${name} as they were: its published SKILL.md differs from the one imported` }
   const skillDir = join(dir, name)
   const original = join(skillDir, "SKILL.md")
-  const { linked: origLinked, stat: origStat } = inspectPath(dir, name + "/SKILL.md", dirCache)
-  if (origLinked || !origStat?.isFile() || origStat.size !== bodyBytes.length || !readFileSync(original).equals(bodyBytes))
+  const { linked: origLinked, stat: origStat } = inspectPath(dir, name + "/SKILL.md", dirCache, true)
+  if (origLinked || !origStat?.isFile() || (bodyLen !== undefined && Number(origStat.size) !== bodyLen))
     return { files: [], conflict: `${name} as they were: the kept copy of SKILL.md changed on this computer` }
-  if (requirement && (!paths.length || attachmentDigest(paths) !== requirement))
+  const { stamp: origStamp, settled: origSettled } = stampOf(origStat)
+  if (!verifiedFileMatch(original, origStamp, bodyHash)) {
+    const onDisk = readFileSync(original)
+    const matches = hasBody
+      ? onDisk.equals(Buffer.isBuffer(body) ? body : Buffer.from(body))
+      : hash(onDisk) === bodyHash
+    if (!matches)
+      return { files: [], conflict: `${name} as they were: the kept copy of SKILL.md changed on this computer` }
+    rememberVerifiedFile(original, origStamp, origSettled, bodyHash)
+  }
+  if (requirement && (!paths.length || digest !== requirement))
     return { files: [], conflict: `${name} pending: the imported folder does not match the required file list; check it and use --refresh-sidecars` }
-  const tracked = new Set(paths)
+  if (hasTrackedDep)
+    return { files: [], conflict: `${name} pending: re-export without installed dependencies and reimport with --refresh-sidecars` }
+  if (unsafeRel !== undefined)
+    return { files: [], watchPath: null, conflict: `${name} as they were: the kept copy of ${unsafeRel} changed on this computer` }
   const files = []
-  for (const [rel, { hash: expected, mode }] of Object.entries(kept.files)) {
-    // Older imports may have copied dependencies before the directory was excluded.
-    if (isTrackedDependency(rel, tracked))
-      return { files: [], conflict: `${name} pending: re-export without installed dependencies and reimport with --refresh-sidecars` }
-    // The index is ours, but a path in it still has to stay inside the skill's folder.
-    if (!safeAttachment(rel)) return { files: [], watchPath: null, conflict: `${name} as they were: the kept copy of ${rel} changed on this computer` }
-    const { linked, stat } = inspectPath(skillDir, rel, dirCache)
-    const data = !linked && stat?.isFile() ? readFileSync(join(skillDir, rel)) : null
-    if (!data || hash(data) !== expected) return { files: [], watchPath: linked ? null : join(skillDir, rel), conflict: `${name} as they were: the kept copy of ${rel} changed on this computer` }
-    files.push([`skills/${name}/${rel}`, data, (mode & 0o755) | 0o600, expected])
+  for (const [rel, { hash: expected, mode }] of entries) {
+    const { linked, stat } = inspectPath(skillDir, rel, dirCache, true)
+    if (linked || !stat?.isFile()) return { files: [], watchPath: linked ? null : join(skillDir, rel), conflict: `${name} as they were: the kept copy of ${rel} changed on this computer` }
+    const filePath = join(skillDir, rel)
+    const { stamp, settled } = stampOf(stat)
+    const normalizedMode = (mode & 0o755) | 0o600
+    if (verifiedFileMatch(filePath, stamp, expected)) {
+      const size = Number(stat.size)
+      if (!needBytes) {
+        files.push([`skills/${name}/${rel}`, null, normalizedMode, expected, size])
+      } else if (lazy) {
+        const conflictMessage = `${name} as they were: the kept copy of ${rel} changed on this computer`
+        const load = () => {
+          let data
+          try {
+            data = readFileSync(filePath)
+          } catch {
+            throw new SidecarChangedError(conflictMessage)
+          }
+          if (hash(data) !== expected) throw new SidecarChangedError(conflictMessage)
+          return data
+        }
+        files.push([`skills/${name}/${rel}`, load, normalizedMode, expected, size])
+      } else {
+        files.push([`skills/${name}/${rel}`, readFileSync(filePath), normalizedMode, expected, size])
+      }
+      continue
+    }
+    const data = readFileSync(filePath)
+    if (hash(data) !== expected) return { files: [], watchPath: filePath, conflict: `${name} as they were: the kept copy of ${rel} changed on this computer` }
+    rememberVerifiedFile(filePath, stamp, settled, expected)
+    files.push([`skills/${name}/${rel}`, needBytes ? data : null, normalizedMode, expected, data.length])
   }
   return { files, bodyHash }
 }
@@ -196,17 +265,83 @@ export function describeImport(report, dir) {
   return lines
 }
 
-export function verifiedSkill(manifest, name, dir, store) {
+export function verifiedSkill(manifest, name, dir, store, { needBytes = true } = {}) {
   const prefix = "skills/" + name + "/"
   const skill = prefix + "SKILL.md"
+  const expectedSkill = manifest.files[skill]
+  if (!expectedSkill) return null
+  const root = store ?? dir
   const path = store ? skill : name + "/SKILL.md"
-  if (!regularFile(store ?? dir, path)) return null
-  const body = readFileSync(join(store ?? dir, path))
-  if (hash(body) !== manifest.files[skill]) return null
-  const { conflict, files } = sidecarFiles(dir, name, body, manifest.sidecarRequirements[name])
-  if (conflict || files.some(([path, _bytes, mode, digest]) => manifest.files[path] !== digest || manifest.modes[path] !== mode))
+  const { linked, stat } = inspectPath(root, path, undefined, true)
+  if (linked || !stat?.isFile()) return null
+  const fullPath = join(root, path)
+  const { stamp, settled } = stampOf(stat)
+  let body
+  if (needBytes || !verifiedFileMatch(fullPath, stamp, expectedSkill)) {
+    body = readFileSync(fullPath)
+    if (hash(body) !== expectedSkill) return null
+    rememberVerifiedFile(fullPath, stamp, settled, expectedSkill)
+  }
+  const { conflict, files } = sidecarFiles(dir, name, body, manifest.sidecarRequirements[name], undefined, { bodyHash: expectedSkill, needBytes })
+  if (conflict || files.some(([filePath, _bytes, mode, digest]) => manifest.files[filePath] !== digest || manifest.modes[filePath] !== mode))
     return null
-  return { body, files: files.map(([path, bytes, mode]) => [path.slice(prefix.length), bytes, mode]) }
+  return { body, files: files.map(([filePath, bytes, mode]) => [filePath.slice(prefix.length), bytes, mode]) }
+}
+
+function readManifest(store) {
+  const cached = readCachedManifest(store)
+  return cached?.parsed?.files ? cached.parsed : null
+}
+
+function sidecarIntact(sidecarsDir, name, expectedRels, sidecarDirs, rootStamp) {
+  if (!rootStamp) return false
+  const skillDir = join(sidecarsDir, name)
+  const cacheKey = `${skillDir}\0${expectedRels.join("\0")}`
+  const hit = intactSidecarCache.get(cacheKey)
+  if (hit && hit.rootStamp === rootStamp.stamp) {
+    let allDirsMatch = true
+    for (const [dir, stamp] of hit.dirStamps) {
+      if (fileStamp(dir).stamp !== stamp) {
+        allDirsMatch = false
+        break
+      }
+    }
+    if (allDirsMatch) return true
+  }
+  const touchedDirs = new Set([skillDir])
+  for (const rel of expectedRels) {
+    const { linked, stat } = inspectPath(sidecarsDir, `${name}/${rel}`, sidecarDirs)
+    if (linked || !stat?.isFile()) {
+      intactSidecarCache.delete(cacheKey)
+      return false
+    }
+    const dir = dirname(join(sidecarsDir, name, rel))
+    if (dir !== sidecarsDir) touchedDirs.add(dir)
+  }
+  const { linked: idxLinked, stat: idxStat } = inspectPath(sidecarsDir, `${name}/${INDEX}`, sidecarDirs)
+  if (idxLinked || !idxStat?.isFile()) {
+    intactSidecarCache.delete(cacheKey)
+    return false
+  }
+  if (rootStamp.settled) {
+    const dirStamps = []
+    let allSettled = true
+    for (const dir of touchedDirs) {
+      const st = fileStamp(dir)
+      if (st.stamp === "missing" || !st.settled) {
+        allSettled = false
+        break
+      }
+      dirStamps.push([dir, st.stamp])
+    }
+    if (allSettled) {
+      if (intactSidecarCache.size >= MAX_INTACT_CACHE) intactSidecarCache.clear()
+      intactSidecarCache.set(cacheKey, { rootStamp: rootStamp.stamp, dirStamps })
+    } else {
+      intactSidecarCache.delete(cacheKey)
+    }
+  }
+  return true
 }
 
 // A recovery copy is local to this pairing. Its index is never taken from profile items.
@@ -216,8 +351,8 @@ export function localSkills({ store, data, sidecars }, config, mode, out, log) {
   if (mode === "repair" && !lexists(snapshot)) return
   let manifest
   try {
-    manifest = JSON.parse(readFileSync(manifestFile(store), "utf8"))
-    if (!manifest.files) return null
+    manifest = readManifest(store)
+    if (!manifest) return null
   } catch {
     return null
   }
@@ -226,30 +361,59 @@ export function localSkills({ store, data, sidecars }, config, mode, out, log) {
   const required = new Set([...Object.keys(applied), ...pending])
   const report = { required: required.size, protected: 0, issues: 0 }
   if (out) mkdirSync(out, { mode: 0o700 })
+  const recovering = mode === "repair"
+  const snapshotLinked = required.size > 0 && linkOnPath(data, folder)
+  let manifestSkillFiles
+  let sidecarsRoot = null
+  const sidecarDirs = new Set()
+  if (recovering && required.size > 0) {
+    manifestSkillFiles = new Map()
+    for (const rel of Object.keys(manifest.files)) {
+      if (!rel.startsWith("skills/")) continue
+      const slash = rel.indexOf("/", 7)
+      if (slash === -1) continue
+      const skill = rel.slice(7, slash)
+      let list = manifestSkillFiles.get(skill)
+      if (!list) {
+        list = []
+        manifestSkillFiles.set(skill, list)
+      }
+      list.push(rel.slice(slash + 1))
+    }
+    const sidecarsStat = lstatSync(sidecars, { bigint: true, throwIfNoEntry: false })
+    if (sidecarsStat?.isDirectory()) {
+      sidecarsRoot = stampOf(sidecarsStat)
+      sidecarDirs.add(sidecars)
+    }
+  }
   for (const name of required) {
     try {
-      const recovering = mode === "repair"
       if (!Object.hasOwn(applied, name)) {
         if (recovering) continue
         throw new Error()
       }
       const digest = applied[name]
-      if (!SKILL_NAME.test(name) || !digest || linkOnPath(data, folder)) throw new Error()
+      if (!SKILL_NAME.test(name) || !digest || snapshotLinked) throw new Error()
+      if (recovering) {
+        const expectedRels = manifestSkillFiles.get(name)
+        if (expectedRels?.includes("SKILL.md") && sidecarIntact(sidecars, name, expectedRels, sidecarDirs, sidecarsRoot)) continue
+      }
       const protectedDir = join(snapshot, name)
-      const backup = () => verifiedSkill(manifest, name, snapshot)
+      const backup = () => verifiedSkill(manifest, name, snapshot, undefined, { needBytes: recovering })
       const backedUp = lexists(protectedDir) && backup()
       if (recovering) {
         if (backedUp) restoreMissing(sidecars, name, backedUp.body, backedUp.files)
         continue
       }
       if (backedUp) report.protected++
-      const live = verifiedSkill(manifest, name, sidecars, store)
+      const needLiveBytes = Boolean(out || (mode === "protect" && !backedUp))
+      const live = verifiedSkill(manifest, name, sidecars, store, { needBytes: needLiveBytes })
       if (!live) throw new Error()
       const { body, files } = live
-      if (out || (mode === "protect" && !backedUp)) {
+      if (needLiveBytes) {
         stageSkill(out ?? snapshot, name, stage => {
           writeFile(join(stage, "SKILL.md"), body)
-          for (const [rel, bytes, mode] of files) writeFile(join(stage, rel), bytes, mode)
+          for (const [rel, bytes, fileMode] of files) writeFile(join(stage, rel), bytes, fileMode)
           if (!out) writeFile(join(stage, INDEX), indexText(body, files))
         })
       }
@@ -289,4 +453,5 @@ function restoreMissing(dir, name, body, files) {
     writeFileSync(path, bytes, { flag: "wx", mode })
     chmodSync(path, mode)
   }
+  if (missing.length) intactSidecarCache.clear()
 }

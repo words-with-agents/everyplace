@@ -1,7 +1,9 @@
 import assert from "node:assert/strict"
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import fs, { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { syncBuiltinESMExports } from "node:module"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { setTimeout as sleep } from "node:timers/promises"
 import { test, type TestContext } from "node:test"
 // @ts-expect-error plain JavaScript package
 import { apply, describe, detach, restoreAdopted, skillCounts } from "../cli/src/apply.mjs"
@@ -278,4 +280,87 @@ test("adopting links on the real home keeps user text, leaves a symlinked global
   assert.ok(!existsSync(gemini))
   assert.equal(readlinkSync(join(home, ".claude", "skills", "a")), join(managed, "a"))
   assert.ok(!existsSync(join(home, ".gemini", "config", "skills", "a")))
+})
+
+test("skillCounts avoids per-skill realpathSync and redundant manifest reads across agents while preserving edge cases", async (t) => {
+  const { home, store } = temp(t)
+  mkdirSync(join(home, ".claude"), { recursive: true })
+  mkdirSync(join(home, ".codex", "skills"), { recursive: true })
+  mkdirSync(join(home, ".gemini", "config"), { recursive: true })
+
+  const items = Array.from({ length: 20 }, (_, i) => item(`skill-${i}`))
+  apply({ items, store, home })
+  // Add an alias in ~/.codex/skills pointing to a managed skill (should be deduped as mine, not elsewhere).
+  symlinkSync(join(home, ".agents", "skills", "skill-0"), join(home, ".codex", "skills", "alias-0"), "dir")
+  // Add one unmanaged local skill in ~/.codex/skills and one broken link.
+  mkdirSync(join(home, ".codex", "skills", "local-only"), { recursive: true })
+  writeFileSync(join(home, ".codex", "skills", "local-only", "SKILL.md"), "local")
+  symlinkSync("missing-target", join(home, ".codex", "skills", "broken"), "dir")
+  // Replace one managed skill's SKILL.md with a symlink to a real file to verify symlinked SKILL.md fallback.
+  const realMd = join(home, "real-skill.md")
+  writeFileSync(realMd, "real")
+  rmSync(join(store, "skills", "skill-1", "SKILL.md"))
+  symlinkSync(realMd, join(store, "skills", "skill-1", "SKILL.md"))
+
+  await sleep(30)
+  const opts = { installedOnly: true, claudeHome: join(home, ".claude"), codexSkillDirs: [join(home, ".codex", "skills")] }
+  // Prime settled manifest cache.
+  const first = skillCounts(store, home, opts)
+  assert.deepEqual(first.map((r: { agent: string; mine: number; elsewhere: number }) => [r.agent, r.mine, r.elsewhere]), [
+    ["claude", 20, 0],
+    ["codex", 20, 1],
+    ["antigravity", 20, 0],
+  ])
+
+  const counts = { realpathSync: 0, readFileSync: 0, lstatSync: 0, statSync: 0 }
+  const orig = {
+    realpathSync: fs.realpathSync,
+    readFileSync: fs.readFileSync,
+    lstatSync: fs.lstatSync,
+    statSync: fs.statSync,
+  }
+  for (const op of Object.keys(counts) as Array<keyof typeof counts>) {
+    ;(fs as unknown as Record<string, unknown>)[op] = function (...args: never[]) {
+      counts[op]++
+      return (orig[op] as (...a: never[]) => unknown).apply(this, args)
+    }
+  }
+  syncBuiltinESMExports()
+  let second
+  try {
+    second = skillCounts(store, home, opts)
+  } finally {
+    for (const op of Object.keys(orig) as Array<keyof typeof orig>) (fs as unknown as Record<string, unknown>)[op] = orig[op]
+    syncBuiltinESMExports()
+  }
+
+  assert.deepEqual(second, first)
+  assert.equal(counts.readFileSync, 0, "settled manifest must be served from cache")
+  // Only store/skills + 2 codex roots + alias + local-only + broken + 1 symlinked SKILL.md (< 12, vs 40+ before).
+  assert.ok(counts.realpathSync < 12, `expected <12 realpathSync calls for 20 skills, got ${counts.realpathSync}`)
+  // SKILL.md stats are deduped across all 3 agents (20 skills, not 60!).
+  assert.ok(counts.lstatSync + counts.statSync < 35, `expected deduped SKILL.md stats (<35), got lstat=${counts.lstatSync} stat=${counts.statSync}`)
+
+  // Deleting a skill's SKILL.md in store must immediately drop it from all 3 agents' installedOnly counts.
+  rmSync(join(store, "skills", "skill-2", "SKILL.md"))
+  const afterDelete = skillCounts(store, home, opts)
+  assert.deepEqual(afterDelete.map((r: { agent: string; mine: number; elsewhere: number }) => [r.agent, r.mine, r.elsewhere]), [
+    ["claude", 19, 0],
+    ["codex", 19, 1],
+    ["antigravity", 19, 0],
+  ])
+})
+
+test("inventory follows ownership changes in a symlinked manifest", async t => {
+  const { home, store } = temp(t)
+  apply({ items: [item("demo")], store, home })
+  const manifest = join(store, ".everyplace-manifest.json")
+  const target = join(home, "manifest.json")
+  fs.renameSync(manifest, target)
+  symlinkSync(target, manifest)
+  await sleep(40)
+  const counts = () => skillCounts(store, home).map(({ mine }: { mine: number }) => mine)
+  assert.deepEqual(counts(), [1, 1])
+  writeFileSync(target, JSON.stringify({ links: {}, files: {} }))
+  assert.deepEqual(counts(), [0, 0])
 })
