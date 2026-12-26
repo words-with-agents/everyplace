@@ -1,4 +1,5 @@
-import { and, asc, desc, eq, isNotNull, lte, sql } from "drizzle-orm"
+import { and, asc, desc, eq, inArray, isNotNull } from "drizzle-orm"
+import { alias } from "drizzle-orm/sqlite-core"
 import { OWNER, withHistory, type Actor } from "./history.ts"
 import { HTTPError } from "h3"
 import * as v from "valibot"
@@ -69,16 +70,21 @@ export async function createTask(db: Db, userId: string, body: v.InferOutput<typ
 }
 
 export async function listTasks(db: Db, userId: string, workspaceId: string) {
-  const ranked = db.select({
-    id: deliveries.id, taskId: deliveries.webhookId, at: deliveries.at, replayKey: deliveries.replayKey,
-    outcome: deliveries.outcome, state: deliveries.state, machineId: deliveries.machineId, runner: deliveries.runner,
-    sessionId: deliveries.sessionId, detail: deliveries.detail, claimedAt: deliveries.claimedAt, finishedAt: deliveries.finishedAt,
-    rank: sql<number>`row_number() OVER (PARTITION BY ${deliveries.webhookId} ORDER BY ${deliveries.at} DESC)`.as("rank"),
-  }).from(deliveries).innerJoin(webhooks, eq(webhooks.id, deliveries.webhookId)).where(tasksIn(workspaceId)).as("ranked")
+  const recent = alias(deliveries, "recent")
+  const topRuns = db.select({ id: recent.id }).from(recent)
+    .where(eq(recent.webhookId, webhooks.id))
+    .orderBy(desc(recent.at))
+    .limit(RUNS_LISTED)
   const [owned, rows, runs] = await batchQueries(db, [
     () => ownWorkspaceQuery(db, userId, workspaceId),
     () => db.select(taskColumns).from(webhooks).where(tasksIn(workspaceId)).orderBy(asc(webhooks.createdAt)),
-    () => db.select().from(ranked).where(lte(ranked.rank, RUNS_LISTED)).orderBy(desc(ranked.at)),
+    () => db.select({
+      id: deliveries.id, taskId: deliveries.webhookId, at: deliveries.at, replayKey: deliveries.replayKey,
+      outcome: deliveries.outcome, state: deliveries.state, machineId: deliveries.machineId, runner: deliveries.runner,
+      sessionId: deliveries.sessionId, detail: deliveries.detail, claimedAt: deliveries.claimedAt, finishedAt: deliveries.finishedAt,
+    }).from(webhooks)
+      .innerJoin(deliveries, inArray(deliveries.id, topRuns))
+      .where(tasksIn(workspaceId)),
   ] as const)
   if (!owned[0]) throw new HTTPError({ status: 404, message: "No profile with that id." })
   const byTask = Map.groupBy(runs, run => run.taskId)
@@ -86,9 +92,11 @@ export async function listTasks(db: Db, userId: string, workspaceId: string) {
     tasks: rows.map(task => ({
       ...task,
       // `scheduledFor` is the slot a run belongs to, and null for a run started by hand.
-      runs: (byTask.get(task.id) ?? []).map(({ taskId: _taskId, rank: _rank, replayKey, ...run }) => ({
-        ...run, scheduledFor: replayKey?.startsWith("schedule:") ? Number(replayKey.slice(9)) : null,
-      })),
+      runs: (byTask.get(task.id) ?? [])
+        .toSorted((a, b) => b.at - a.at)
+        .map(({ taskId: _taskId, replayKey, ...run }) => ({
+          ...run, scheduledFor: replayKey?.startsWith("schedule:") ? Number(replayKey.slice(9)) : null,
+        })),
     })),
   }
 }

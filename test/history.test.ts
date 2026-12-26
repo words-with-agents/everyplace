@@ -279,3 +279,100 @@ test("every filter combination returns the rows the filters describe, and a time
   }
   assert.ok(dateOnly > 5, `only ${dateOnly} cases had a date range and no other filter`)
 })
+
+test("area filters seek history_type_idx per type and match full-scan pagination across all filters", async () => {
+  const logged: { sql: string; params: unknown[] }[] = []
+  const db = testDb({ logQuery(sql, params) { logged.push({ sql, params }) } })
+  const [space] = await initializeWorkspaces(db, "u1")
+  const workspaceId = space!.id
+  const rows = [
+    { at: 1_000, type: "task.created", subject: "task:1", label: "Morning review", actor: "owner", machineId: "mc_1", data: {} },
+    { at: 1_050, type: "item.updated", subject: "item:1", label: "Noise", actor: "owner", machineId: null, data: { kind: "skill", from: 1, to: 2 } },
+    { at: 1_100, type: "task.updated", subject: "task:1", label: "Morning review", actor: "agent:codex", machineId: "mc_1", data: { fields: ["prompt"] } },
+    { at: 1_200, type: "webhook.created", subject: "webhook:1", label: "GitHub hook", actor: "owner", machineId: "mc_2", data: { provider: "claude" } },
+    { at: 1_300, type: "task.run.requested", subject: "task:1", label: "Morning review", actor: "agent:claude", machineId: "mc_1", data: {} },
+    { at: 1_400, type: "webhook.updated", subject: "webhook:1", label: "GitHub hook", actor: "owner", machineId: "mc_2", data: { enabled: false } },
+    { at: 1_500, type: "task.deleted", subject: "task:1", label: "Morning review", actor: "owner", machineId: null, data: {} },
+    { at: 1_600, type: "webhook.deleted", subject: "webhook:1", label: "GitHub hook", actor: "machine:mc_2", machineId: "mc_2", data: {} },
+    { at: 1_700, type: "skill.action", subject: "item:2", label: "pdf-tools", actor: "owner", machineId: null, data: { action: "published", version: 2 } },
+    { at: 1_800, type: "teleproxy.hourly", subject: "account:a", label: "Studio", actor: "system", machineId: "mc_1", data: { hour: 1, ok: 5, failed: 1 } },
+    // Same-millisecond ties across distinct types inside the tasks area.
+    { at: 1_900, type: "task.created", subject: "task:2", label: "Evening check", actor: "owner", machineId: "mc_1", data: {} },
+    { at: 1_900, type: "webhook.created", subject: "webhook:2", label: "Evening hook", actor: "owner", machineId: "mc_1", data: { provider: "codex" } },
+  ] as const
+  const inserted = await Promise.all(rows.map(async (row, i) => ({
+    ...row, id: await historyId(row.at, `area-seed-${i}`), workspaceId, v: 1, bytes: 100,
+  })))
+  await db.insert(history).values(inserted)
+  await db.insert(historyUsage).values({ workspaceId, bytes: inserted.length * 100, rows: inserted.length })
+
+  const planFor = () => {
+    const select = logged.find(entry => /from ["`]history["`]/.test(entry.sql))!
+    return (db.$client.prepare(`EXPLAIN QUERY PLAN ${select.sql}`).all(...select.params as string[]) as { detail: string }[]).map(r => r.detail)
+  }
+
+  // Multi-type area uses history_type_idx for every branch and never scans history_workspace_idx.
+  for (const areaName of ["tasks", "config", "computers", "teleproxy", "access"] as const) {
+    logged.length = 0
+    await page(db, workspaceId, { area: areaName, from: "1000", to: "2000" })
+    const plan = planFor()
+    const searches = plan.filter(line => line.includes("SEARCH history"))
+    assert.ok(searches.length >= 5, `${areaName}: expected per-type branches, got ${plan.join(" | ")}`)
+    for (const line of searches) {
+      assert.match(line, /USING INDEX history_type_idx \(workspace_id=\? AND type=\? AND id>\? AND id<\?\)/, line)
+    }
+    assert.ok(!plan.some(line => line.includes("history_workspace_idx")), plan.join(" | "))
+  }
+
+  // Single-type area seeks history_type_idx directly without UNION ALL.
+  logged.length = 0
+  const skillsPage = await page(db, workspaceId, { area: "skills" })
+  assert.deepEqual(skillsPage.entries.map(e => [e.type, e.text]), [["skill.action", "Published v2"]])
+  const skillsPlan = planFor().join(" | ")
+  assert.match(skillsPlan, /USING INDEX history_type_idx \(workspace_id=\? AND type=\?\)/)
+  assert.ok(!skillsPlan.includes("COMPOUND"), skillsPlan)
+
+  // Hidden area returns empty with usage intact and does not scan the workspace index.
+  logged.length = 0
+  const hidden = await historyPage(db, workspaceId, v.parse(HistoryQuery, { area: "teleproxy" }), ["teleproxy"])
+  assert.deepEqual(hidden.entries, [])
+  assert.equal(hidden.next, null)
+  assert.equal(hidden.usage.rows, inserted.length)
+  assert.ok(!planFor().join(" | ").includes("history_workspace_idx"))
+
+  // Cursor pagination through multi-type area matches id DESC order, next boundaries, and JSON decoding.
+  const taskTypes = new Set(Object.entries(historyTypes).filter(([, d]) => d.area === "tasks").map(([t]) => t))
+  const expectedTasks = inserted.filter(r => taskTypes.has(r.type)).toSorted((a, b) => (a.id < b.id ? 1 : a.id > b.id ? -1 : 0))
+  for (const pageSize of [2, 3, expectedTasks.length]) {
+    const collected = []
+    let before: string | undefined
+    while (true) {
+      const res = await page(db, workspaceId, { area: "tasks", limit: String(pageSize), ...(before && { before }) })
+      collected.push(...res.entries)
+      if (!res.next) break
+      before = res.next
+    }
+    assert.deepEqual(collected.map(e => e.id), expectedTasks.map(r => r.id), `limit=${pageSize}`)
+    assert.ok(collected.every(e => e.type !== "$unknown"), "UNION ALL rows must decode JSON data")
+    assert.equal(collected.find(e => e.type === "webhook.created" && e.subject === "webhook:1")?.text, "Created a claude webhook")
+    assert.equal(collected.find(e => e.subject === "webhook:1")?.machineId, "mc_2")
+  }
+
+  // Combined filters with area: machineId, actor, q, from/to, before, hide, and contradicting type.
+  const filtered = await historyPage(db, workspaceId, v.parse(HistoryQuery, {
+    area: "tasks", machineId: "mc_1", actor: "agent", q: "MORNING", from: "1050", to: "1500", limit: "1",
+  }), ["teleproxy"])
+  assert.deepEqual(filtered.entries.map(e => [e.type, e.at]), [["task.run.requested", 1_300]])
+  assert.equal(filtered.next, filtered.entries[0]!.id)
+  const nextFiltered = await historyPage(db, workspaceId, v.parse(HistoryQuery, {
+    area: "tasks", machineId: "mc_1", actor: "agent", q: "MORNING", from: "1050", to: "1500", limit: "1", before: filtered.next!,
+  }), ["teleproxy"])
+  assert.deepEqual(nextFiltered.entries.map(e => [e.type, e.at]), [["task.updated", 1_100]])
+  assert.equal(nextFiltered.next, null)
+
+  // Contradicting area + type returns empty.
+  assert.deepEqual((await page(db, workspaceId, { area: "tasks", type: "item.updated" })).entries, [])
+  // Empty time window (from > to) and large timestamps past 10 ULID chars.
+  assert.deepEqual((await page(db, workspaceId, { area: "tasks", from: "1500", to: "1200" })).entries, [])
+  assert.deepEqual((await page(db, workspaceId, { area: "tasks", from: String(32 ** 10) })).entries, [])
+})

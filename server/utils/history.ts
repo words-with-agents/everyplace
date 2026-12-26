@@ -1,8 +1,9 @@
 import { and, desc, eq, gte, inArray, like, lt, lte, notInArray, sql, type SQL } from "drizzle-orm"
+import { unionAll } from "drizzle-orm/sqlite-core"
 import { HTTPError } from "h3"
 import * as v from "valibot"
 import { history, historyUsage } from "../databases/default/history.ts"
-import { HISTORY_QUOTA, historyAreas, historyTypes, readHistory, type HistoryData, type HistoryArea, type HistoryDefinition, type HistoryEntry, type HistoryType } from "../../shared/history/types.ts"
+import { HISTORY_QUOTA, historyAreas, historyTypes, readHistory, type HistoryData, type HistoryArea, type HistoryDefinition, type HistoryEntry, type HistoryType, type StoredHistory } from "../../shared/history/types.ts"
 import { batchQueries, ownWorkspaceQuery, type Db } from "./everyplace.ts"
 
 export { HISTORY_QUOTA }
@@ -196,12 +197,21 @@ export interface HistoryPage {
   usage: { bytes: number; rows: number; quota: number }
 }
 
+const historyColumns = {
+  id: history.id, at: history.at, type: history.type, v: history.v, subject: history.subject, label: history.label,
+  actor: history.actor, machineId: history.machineId, data: history.data,
+}
+
 function historyPageQueries(db: Db, workspaceId: string, filters: HistoryFilters, hide: HistoryArea[]) {
   const typesIn = (test: (area: HistoryArea) => boolean) => Object.entries(historyTypes).filter(([, d]) => test(d.area)).map(([t]) => t)
   const where: (SQL | undefined)[] = [eq(history.workspaceId, workspaceId)]
-  if (hide.length) where.push(notInArray(history.type, typesIn(area => hide.includes(area))))
-  if (filters.area) where.push(inArray(history.type, typesIn(area => area === filters.area)))
-  if (filters.type) where.push(eq(history.type, filters.type))
+  const byType = (type: string) => sql`unlikely(${eq(history.type, type)})`
+  const areaTypes = filters.area ? typesIn(area => area === filters.area && !hide.includes(area)) : null
+  if (hide.length && !areaTypes) where.push(notInArray(history.type, typesIn(area => hide.includes(area))))
+  if (filters.type) {
+    if (areaTypes?.length) where.push(inArray(history.type, areaTypes))
+    where.push(byType(filters.type))
+  }
   if (filters.subject) where.push(eq(history.subject, filters.subject))
   if (filters.machineId) where.push(eq(history.machineId, filters.machineId))
   if (filters.actor) where.push(filters.actor === "owner" || filters.actor === "system" ? eq(history.actor, filters.actor) : like(history.actor, `${filters.actor}:%`))
@@ -218,16 +228,29 @@ function historyPageQueries(db: Db, workspaceId: string, filters: HistoryFilters
   const q = filters.q?.trim().toLowerCase()
   if (q) where.push(sql`instr(lower(${history.label}), ${q}) > 0`)
   if (filters.before) where.push(lt(history.id, filters.before))
-  return [
-    () => db.select({
-      id: history.id, at: history.at, type: history.type, v: history.v, subject: history.subject, label: history.label,
-      actor: history.actor, machineId: history.machineId, data: history.data,
-    }).from(history).where(and(...where)).orderBy(desc(history.id)).limit(filters.limit + 1),
-    () => usageQuery(db, workspaceId),
-  ] as const
+  const pageLimit = filters.limit + 1
+  const pageQuery = () => {
+    if (areaTypes && !areaTypes.length) return db.select(historyColumns).from(history).where(sql`0`).limit(0)
+    if (areaTypes && !filters.type) {
+      if (areaTypes.length === 1) {
+        return db.select(historyColumns).from(history).where(and(...where, byType(areaTypes[0]!))).orderBy(desc(history.id)).limit(pageLimit)
+      }
+      // SQLite ignores `history_type_idx` for `type IN (...) ORDER BY id DESC` and scans the workspace instead.
+      // Per-type top pages merged with UNION ALL let every branch seek `history_type_idx`; `unlikely()` keeps
+      // SQLite on `history_type_idx` even with both `from` and `to` bounds when table stats are absent.
+      const [first, second, ...rest] = areaTypes.map((type, i) =>
+        db.select().from(
+          db.select(historyColumns).from(history).where(and(...where, byType(type))).orderBy(desc(history.id)).limit(pageLimit).as(`h${i}`),
+        ),
+      )
+      return unionAll(first!, second!, ...rest).orderBy(desc(history.id)).limit(pageLimit)
+    }
+    return db.select(historyColumns).from(history).where(and(...where)).orderBy(desc(history.id)).limit(pageLimit)
+  }
+  return [pageQuery, () => usageQuery(db, workspaceId)] as const
 }
 
-function buildHistoryPage(rows: Awaited<ReturnType<ReturnType<typeof historyPageQueries>[0]>>, usage: Awaited<ReturnType<typeof usageQuery>>, pageSize: number): HistoryPage {
+function buildHistoryPage(rows: StoredHistory[], usage: Awaited<ReturnType<typeof usageQuery>>, pageSize: number): HistoryPage {
   const page = rows.slice(0, pageSize)
   return {
     entries: page.map(row => readHistory(row)),
