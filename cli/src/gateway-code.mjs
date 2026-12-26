@@ -86,10 +86,12 @@ function encodeResult(result, preStructuredJson) {
       const structuredJson = preStructuredJson !== undefined ? preStructuredJson : JSON.stringify(result.structuredContent)
       if (structuredJson !== undefined) {
         const c = result.content
-        const sameText = Array.isArray(c) && c.length === 1
-          && c[0] && typeof c[0] === "object" && !Array.isArray(c[0])
-          && c[0].type === "text" && typeof c[0].text === "string"
-          && Object.keys(c[0]).length === 2 && c[0].text === structuredJson
+        const block = Array.isArray(c) && c.length === 1 ? c[0] : null
+        const blockKeys = block && typeof block === "object" && !Array.isArray(block) ? Object.keys(block) : null
+        const sameText = blockKeys !== null && blockKeys.length === 2
+          && blockKeys[0] === "type" && blockKeys[1] === "text"
+          && block.type === "text" && typeof block.text === "string"
+          && block.text === structuredJson
         const reversed = keys[0] === "structuredContent"
         if (sameText) return { split: { structuredJson, sameText: true, reversed } }
         const contentJson = JSON.stringify(c)

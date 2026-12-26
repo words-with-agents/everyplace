@@ -138,7 +138,7 @@ async function runOne(code, runId) {
       const stringCtor = manage(context.getProp(context.global, "String"))
       const stringProto = manage(context.getProp(stringCtor, "prototype"))
       const slice = manage(context.getProp(stringProto, "slice"))
-      const makeLazyResult = manage(context.unwrapResult(context.evalCode(`((defineProperty, parse) => (getContent, getStructured, sameText, reversed) => {
+      const makeLazyResult = manage(context.unwrapResult(context.evalCode(`((defineProperty, getOwnPropertyDescriptor, parse) => (getContent, getStructured, sameText, reversed) => {
         const obj = {}
         const def = (name, load) => {
           let loaded = false
@@ -151,13 +151,17 @@ async function runOne(code, runId) {
                 cached = load()
                 loaded = true
               }
-              defineProperty(obj, name, { value: cached, writable: true, enumerable: true, configurable: true })
+              if (getOwnPropertyDescriptor(obj, name)?.configurable) {
+                defineProperty(obj, name, { value: cached, writable: true, enumerable: true, configurable: true })
+              }
               return cached
             },
             set(value) {
               cached = value
               loaded = true
-              defineProperty(obj, name, { value, writable: true, enumerable: true, configurable: true })
+              if (getOwnPropertyDescriptor(obj, name)?.configurable) {
+                defineProperty(obj, name, { value, writable: true, enumerable: true, configurable: true })
+              }
             },
           })
         }
@@ -171,7 +175,7 @@ async function runOne(code, runId) {
           def("structuredContent", loadStructured)
         }
         return obj
-      })(Object.defineProperty, JSON.parse)`)))
+      })(Object.defineProperty, Object.getOwnPropertyDescriptor, JSON.parse)`)))
 
       const stopped = message => ({ stopped: message })
       const isString = handle => context.typeof(handle) === "string"
