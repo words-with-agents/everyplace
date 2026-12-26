@@ -1,7 +1,9 @@
 import { skillActions, type SkillWriter } from "./skill-authorship.ts"
 import { agentActor, OWNER, recordHistoryBatch, withHistory, type Actor } from "./history.ts"
 import { Buffer } from "node:buffer"
+import { createHash } from "node:crypto"
 import { deviceRules } from "../../shared/model-settings.ts"
+import { combinedMachineBlobsTag } from "../../shared/workspace.ts"
 import { and, asc, eq, exists, getTableColumns, gt, inArray, isNotNull, isNull, lte, ne, sql, type SQL } from "drizzle-orm"
 import { alias, type SQLiteAsyncDatabase } from "drizzle-orm/sqlite-core"
 import type { InferOutput } from "valibot"
@@ -80,8 +82,10 @@ export interface Machine {
   agentFiles: AgentFiles | null
   tailscale: { checkedAt: number | null; peers: InferOutput<typeof TailscaleBody>["peers"] } | null
 }
-/** A computer in a poll. Its targets are left out when the caller already holds them for this revision. */
-export type MachineUpdate = Omit<Machine, "exclusions" | "overrides"> & Partial<Pick<Machine, "exclusions" | "overrides">>
+export type MachineBlobField = "icon" | "setup" | "doctor" | "modelReport" | "agentFiles" | "tailscale"
+/** A computer in a poll. Its targets and static blobs are left out when the caller already holds them. */
+export type MachineUpdate = Omit<Machine, "exclusions" | "overrides" | MachineBlobField>
+  & Partial<Pick<Machine, "exclusions" | "overrides" | MachineBlobField>>
 export type WorkspaceUpdate = Pick<typeof everyplaceWorkspaces.$inferSelect,
   "id" | "name" | "importProfile" | "revision" | "agentAccess" | "agentUsageAccess" | "shareSessions" | "primaryMachineId" | "modelRules"
 > & {
@@ -317,7 +321,7 @@ export async function setSkillTarget(db: Db, userId: string, workspaceId: string
   return workspaceRevision(db, userId, workspaceId)
 }
 
-const workspaceMachineColumns = {
+const workspaceMachineLiveColumns = {
   id: everyplaceMachines.id,
   name: everyplaceMachines.name,
   icon: everyplaceMachines.icon,
@@ -331,15 +335,63 @@ const workspaceMachineColumns = {
   diskFree: everyplaceMachines.diskFree,
   memoryFree: everyplaceMachines.memoryFree,
   load: everyplaceMachines.load,
-  setup: everyplaceMachines.setup,
   cua: everyplaceMachines.cua,
   accountSelection: everyplaceMachines.accountSelection,
-  doctor: everyplaceMachines.doctor,
   jobs: everyplaceMachines.jobs,
+  discoveryId: everyplaceMachines.discoveryId,
+}
+
+const workspaceMachineColumns = {
+  ...workspaceMachineLiveColumns,
+  setup: everyplaceMachines.setup,
+  doctor: everyplaceMachines.doctor,
   modelReport: everyplaceMachines.modelReport,
   agentFiles: everyplaceMachines.agentFiles,
-  discoveryId: everyplaceMachines.discoveryId,
   tailscale: everyplaceMachines.tailscale,
+}
+
+const workspaceMachineRawColumns = {
+  ...workspaceMachineLiveColumns,
+  setup: sql<string | null>`${everyplaceMachines.setup}`.as("setup_raw"),
+  doctor: sql<string | null>`${everyplaceMachines.doctor}`.as("doctor_raw"),
+  modelReport: sql<string | null>`${everyplaceMachines.modelReport}`.as("model_report_raw"),
+  agentFiles: sql<string | null>`${everyplaceMachines.agentFiles}`.as("agent_files_raw"),
+  tailscale: sql<string | null>`${everyplaceMachines.tailscale}`.as("tailscale_raw"),
+}
+
+function machineLiveFields(m: Pick<typeof everyplaceMachines.$inferSelect, keyof typeof workspaceMachineLiveColumns>, jobsAt: number | null, jobsCutoff: number) {
+  return {
+    id: m.id,
+    name: m.name,
+    lastSeen: m.lastSeen,
+    revision: m.revision,
+    skillsOnly: m.skillsOnly,
+    skillFiles: m.skillFiles,
+    skillTargets: m.skillTargets,
+    connectionTargets: m.connectionTargets,
+    conflict: m.conflict,
+    diskFree: m.diskFree,
+    memoryFree: m.memoryFree,
+    load: m.load,
+    cua: m.cua,
+    accountSelection: m.accountSelection,
+    jobs: JSON.parse(m.jobs) as string[],
+    sharesJobs: jobsAt !== null && jobsAt > jobsCutoff,
+  }
+}
+
+function workspaceHeader(workspace: Awaited<ReturnType<typeof ownWorkspaceWithRules>>, machineIds: Set<string>) {
+  return {
+    id: workspace.id,
+    name: workspace.name,
+    importProfile: workspace.importProfile,
+    revision: workspace.revision,
+    agentAccess: workspace.agentAccess,
+    agentUsageAccess: workspace.agentUsageAccess,
+    shareSessions: workspace.shareSessions,
+    primaryMachineId: workspace.primaryMachineId,
+    modelRules: workspace.modelRules?.filter(rule => !rule.machineId || machineIds.has(rule.machineId)) ?? null,
+  }
 }
 
 function buildWorkspaceUpdate<T>(
@@ -353,41 +405,18 @@ function buildWorkspaceUpdate<T>(
   const machineIds = new Set(machines.map(m => m.machine.id))
   const jobsCutoff = Date.now() - 7 * 86_400_000
   return {
-    id: workspace.id,
-    name: workspace.name,
-    importProfile: workspace.importProfile,
-    revision: workspace.revision,
-    agentAccess: workspace.agentAccess,
-    agentUsageAccess: workspace.agentUsageAccess,
-    shareSessions: workspace.shareSessions,
-    primaryMachineId: workspace.primaryMachineId,
-    modelRules: workspace.modelRules?.filter(rule => !rule.machineId || machineIds.has(rule.machineId)) ?? null,
+    ...workspaceHeader(workspace, machineIds),
     items,
     machines: machines.map(({ machine: m, jobsAt }): Machine => {
       const choices = exclusionsByMachine.get(m.id) ?? []
       const byItem = Map.groupBy(choices, e => e.itemId)
       return {
-        id: m.id,
-        name: m.name,
+        ...machineLiveFields(m, jobsAt, jobsCutoff),
         icon: m.icon,
-        lastSeen: m.lastSeen,
-        revision: m.revision,
-        skillsOnly: m.skillsOnly,
-        skillFiles: m.skillFiles,
-        skillTargets: m.skillTargets,
-        connectionTargets: m.connectionTargets,
         exclusions: rows.flatMap(row => excludedAgents(row, byItem).map(agent => ({ itemId: row.id, agent }))),
         overrides: choices.filter(e => !e.automatic).map(({ itemId, agent }) => ({ itemId, agent })),
-        conflict: m.conflict,
-        diskFree: m.diskFree,
-        memoryFree: m.memoryFree,
-        load: m.load,
         setup: m.setup,
-        cua: m.cua,
-        accountSelection: m.accountSelection,
         doctor: m.doctor,
-        jobs: JSON.parse(m.jobs),
-        sharesJobs: jobsAt !== null && jobsAt > jobsCutoff,
         modelReport: m.modelReport,
         agentFiles: m.agentFiles,
         tailscale: m.discoveryId ? m.tailscale ?? { checkedAt: null, peers: null } : null,
@@ -400,6 +429,49 @@ function workspaceMachines(db: Db, workspaceId: string) {
   return db.select({ machine: workspaceMachineColumns, jobsAt: computerJobs.reportedAt }).from(everyplaceMachines)
     .leftJoin(computerJobs, eq(computerJobs.machineId, everyplaceMachines.id))
     .where(eq(everyplaceMachines.workspaceId, workspaceId)).orderBy(asc(everyplaceMachines.createdAt))
+}
+
+function workspaceMachinesRaw(db: Db, workspaceId: string) {
+  return db.select({ machine: workspaceMachineRawColumns, jobsAt: computerJobs.reportedAt }).from(everyplaceMachines)
+    .leftJoin(computerJobs, eq(computerJobs.machineId, everyplaceMachines.id))
+    .where(eq(everyplaceMachines.workspaceId, workspaceId)).orderBy(asc(everyplaceMachines.createdAt))
+}
+
+type RawWorkspaceMachine = Awaited<ReturnType<typeof workspaceMachinesRaw>>[number]["machine"]
+
+function machineBlobTag(m: Pick<RawWorkspaceMachine, "icon" | "setup" | "doctor" | "modelReport" | "agentFiles" | "discoveryId" | "tailscale">): string {
+  const hash = createHash("sha256")
+  const fields = [m.icon, m.setup, m.doctor, m.modelReport, m.agentFiles, m.discoveryId ? "1" : "0", m.discoveryId ? m.tailscale : null]
+  for (const value of fields) {
+    if (value === null) {
+      hash.update("\0")
+    } else {
+      hash.update(String(value.length))
+      hash.update(":")
+      hash.update(value)
+      hash.update("\0")
+    }
+  }
+  return hash.digest("base64url").slice(0, 12)
+}
+
+function parseHeldBlobs(blobs?: string | null): { all: string | null; byId: Map<string, string> } | null {
+  if (!blobs) return null
+  if (blobs.startsWith("*:")) {
+    const tag = blobs.slice(2)
+    return tag ? { all: tag, byId: new Map() } : null
+  }
+  const byId = new Map<string, string>()
+  for (const entry of blobs.split(",")) {
+    const sep = entry.indexOf(":")
+    if (sep <= 0 || sep === entry.length - 1) continue
+    byId.set(entry.slice(0, sep), entry.slice(sep + 1))
+  }
+  return byId.size ? { all: null, byId } : null
+}
+
+function parseJson<T>(raw: string | null): T | null {
+  return raw === null ? null : JSON.parse(raw) as T
 }
 
 function workspaceExclusions(db: Db, workspaceId: string, have?: string | null) {
@@ -478,8 +550,12 @@ export async function getWorkspace(db: Db, userId: string, workspaceId: string, 
  * `have` says the caller holds the whole workspace at that revision. A match reads and sends no items and no computer
  * `exclusions` or `overrides`. After that revision, `items` is null and `delta` carries the items written since, with
  * the number of items there are now: the caller that ends with another number missed a removal and reads in full.
+ *
+ * `blobs` carries the per-machine static blob digests (`id:tag,...`, or `*:combined`) the caller already holds. Any
+ * computer whose stored blobs still hash to the same digest omits `icon`, `setup`, `doctor`, `modelReport`,
+ * `agentFiles` and `tailscale` from the response without parsing them.
  */
-export async function getWorkspaceWithInventory(db: Db, userId: string, workspaceId: string, since?: string | null, have?: string | null) {
+export async function getWorkspaceWithInventory(db: Db, userId: string, workspaceId: string, since?: string | null, have?: string | null, blobs?: string | null) {
   const [owned, rows, machines, exclusions] = await batchQueries(db, [
     () => db.select({
       workspace: { ...workspaceColumns, modelRules: everyplaceWorkspaces.modelRules },
@@ -488,7 +564,7 @@ export async function getWorkspaceWithInventory(db: Db, userId: string, workspac
       .leftJoin(connectionInventory, eq(connectionInventory.workspaceId, everyplaceWorkspaces.id))
       .where(and(eq(everyplaceWorkspaces.id, workspaceId), eq(everyplaceWorkspaces.userId, userId))),
     () => workspaceItemsQuery(db, userId, workspaceId, since, have),
-    () => workspaceMachines(db, workspaceId),
+    () => workspaceMachinesRaw(db, workspaceId),
     () => workspaceExclusions(db, workspaceId, have),
   ] as const)
   const row = owned[0]
@@ -498,11 +574,48 @@ export async function getWorkspaceWithInventory(db: Db, userId: string, workspac
   // No revision this database has handed out: the caller's copy is not from here.
   if (haveRevision !== null && haveRevision > revision) return getWorkspaceWithInventory(db, userId, workspaceId)
   const delta = haveRevision !== null && haveRevision < revision
+  const omitTargets = haveRevision === revision
   const inventory = row.inventory ?? { version: 0, apps: [] }
-  const update = buildWorkspaceUpdate(row.workspace, rows, delta ? null : buildWorkspaceItems(rows, revision, have ?? since), machines, exclusions)
-  if (haveRevision === revision) return { ...update, machines: update.machines.map((machine): MachineUpdate => ({ ...machine, exclusions: undefined, overrides: undefined })), inventory }
-  if (!delta) return { ...update, inventory }
-  return { ...update, delta: { items: rows.filter(item => "changed" in item && item.changed).map(toWorkspaceItem), count: rows.length }, inventory }
+  const heldBlobs = parseHeldBlobs(blobs)
+  const tagged = machines.map(entry => ({ ...entry, tag: machineBlobTag(entry.machine) }))
+  const allBlobsMatched = heldBlobs?.all !== null && heldBlobs?.all !== undefined
+    && tagged.length > 0
+    && heldBlobs.all === combinedMachineBlobsTag(tagged.map(({ machine, tag }) => [machine.id, tag]))
+  const exclusionsByMachine = omitTargets ? null : Map.groupBy(exclusions, e => e.machineId)
+  const machineIds = new Set(tagged.map(({ machine }) => machine.id))
+  const jobsCutoff = Date.now() - 7 * 86_400_000
+  const items = delta ? null : buildWorkspaceItems(rows, revision, have ?? since)
+  let everyBlobOmitted = tagged.length > 0
+  const builtMachines = tagged.map(({ machine: m, jobsAt, tag }): MachineUpdate => {
+    const omitBlobs = allBlobsMatched || heldBlobs?.byId.get(m.id) === tag
+    if (!omitBlobs) everyBlobOmitted = false
+    const choices = exclusionsByMachine?.get(m.id) ?? []
+    const byItem = omitTargets ? null : Map.groupBy(choices, e => e.itemId)
+    return {
+      ...machineLiveFields(m, jobsAt, jobsCutoff),
+      ...(!omitTargets && {
+        exclusions: rows.flatMap(item => excludedAgents(item, byItem!).map(agent => ({ itemId: item.id, agent }))),
+        overrides: choices.filter(e => !e.automatic).map(({ itemId, agent }) => ({ itemId, agent })),
+      }),
+      ...(!omitBlobs && {
+        icon: m.icon,
+        setup: parseJson<Machine["setup"]>(m.setup),
+        doctor: parseJson<Machine["doctor"]>(m.doctor),
+        modelReport: parseJson<Machine["modelReport"]>(m.modelReport),
+        agentFiles: parseJson<Machine["agentFiles"]>(m.agentFiles),
+        tailscale: m.discoveryId ? parseJson<Machine["tailscale"]>(m.tailscale) ?? { checkedAt: null, peers: null } : null,
+      }),
+    }
+  })
+  const update = {
+    ...workspaceHeader(row.workspace, machineIds),
+    items,
+    machines: builtMachines,
+    inventory,
+    ...(!everyBlobOmitted && { blobTags: tagged.map(({ tag }) => tag) }),
+  }
+  if (!delta) return update
+  return { ...update, delta: { items: rows.filter(item => "changed" in item && item.changed).map(toWorkspaceItem), count: rows.length } }
 }
 
 export async function getWorkspaceSummary(db: Db, userId: string, workspaceId: string) {
