@@ -499,7 +499,9 @@ test("live setup hints need no second listing and keep the sign-in note for othe
   mkdirSync(store, { recursive: true })
   writeFileSync(join(store, "connections.json"), JSON.stringify([{ name: "notes", url: notesEndpoint }]))
   writeFileSync(join(home, "config.toml"), `[mcp_servers.notes]\nurl = "${notesEndpoint}"\n`)
-  const [all, match] = await run([call("search"), call("search", { query: "document" })], allow(page, "notes.note-1"))
+  // Wait for the live search to populate the cache before querying it.
+  const [all, , match] = await run([call("search"), { method: "ping" }, call("search", { query: "document" })],
+    allow(page, "notes.note-1"))
   assert.equal(JSON.parse(all.result.content[0].text)[1].setup.missing, "sign-in")
   assert.match(match.result.content[1].text, /notes \(is not signed in/)
   assert.match(match.result.content[2].text, /cached/i)
