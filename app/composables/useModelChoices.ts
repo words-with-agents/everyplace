@@ -2,19 +2,22 @@ import { useLocalStorage } from "@vueuse/core"
 import { claudeModels, modelFamily } from "../../packages/teleproxy/src/claude-fallback"
 import { codexPickerFamily } from "../../shared/model-settings"
 import type { Machine } from "../../shared/workspace"
-import type { UsageRow } from "../../shared/usage-view"
+import type { ModelUsageSummary } from "../../shared/usage-view"
 
 export function useModelChoices(workspaceId: string, machines: () => Machine[]) {
   const versions = useLocalStorage<Record<string, string>>("everyplace:versions:" + workspaceId, {})
   const hidden = useLocalStorage<string[]>("everyplace:hidden-models:" + workspaceId, [])
   const { data: session } = useEveryplaceSession()
-  const { data } = useLazyFetch<{ rows: UsageRow[] }>(`/api/workspaces/${workspaceId}/usage`, {
-    server: false, immediate: session.value?.user?.views.includes("usage") === true,
+  const { data } = useLazyFetch<ModelUsageSummary>(`/api/workspaces/${workspaceId}/usage`, {
+    query: { summary: "models" },
+    server: false,
+    deep: false,
+    immediate: session.value?.user?.views.includes("usage") === true,
   })
   const groups = computed(() => {
     const ids = new Set<string>(Object.values(claudeModels))
     for (const machine of machines()) for (const model of machine.modelReport?.models ?? []) ids.add(model.slug)
-    for (const row of data.value?.rows ?? []) if (row.kind === "model") ids.add(row.name)
+    for (const name of data.value?.models ?? []) ids.add(name)
     return [
       { name: "Anthropic", icon: "i-simple-icons-claude", provider: "claudeAgent", prefix: "claude-" },
       { name: "OpenAI", icon: "i-simple-icons-openai", provider: "codex", prefix: "gpt-" },

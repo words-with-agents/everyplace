@@ -1,9 +1,34 @@
 import type { UsageBody } from "../server/utils/everyplace-schemas"
 import type { InferOutput } from "valibot"
 
-export type UsageRow = InferOutput<typeof UsageBody>["rows"][number] & { day: string; machineId: string }
+export type UsageSnapshotRow = InferOutput<typeof UsageBody>["rows"][number]
+export type UsageRow = UsageSnapshotRow & { day: string; machineId: string }
+export interface UsageSnapshot {
+  machineId: string
+  day: string
+  rows: UsageSnapshotRow[]
+}
+export interface SkillUsageSummary {
+  empty: boolean
+  hasRows: boolean
+  skills: { name: string; calls: number; errors: number }[]
+}
+export interface ModelUsageSummary {
+  models: string[]
+}
+export interface PluginUsageSummary {
+  days: { day: string; calls: number; errors: number }[]
+}
 export const usageRanges = [7, 30, 90] as const
 export type UsageRange = typeof usageRanges[number]
+
+export function expandUsageSnapshots(snapshots: readonly UsageSnapshot[]): UsageRow[] {
+  const rows: UsageRow[] = []
+  for (const snapshot of snapshots) {
+    for (const row of snapshot.rows) rows.push({ ...row, day: snapshot.day, machineId: snapshot.machineId })
+  }
+  return rows
+}
 
 export interface Ranked {
   key: string

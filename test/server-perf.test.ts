@@ -15,7 +15,7 @@ import {
 import { claudeFallback } from "../server/utils/claude-fallback.ts"
 import { saveActions, workspaceActions } from "../server/utils/actions.ts"
 import { saveJobs, workspaceJobs } from "../server/utils/jobs.ts"
-import { saveUsage, setAgentUsageAccess, usagePage, workspaceUsage } from "../server/utils/usage.ts"
+import { saveUsage, setAgentUsageAccess, usagePage, workspaceUsage, workspaceUsageResponse } from "../server/utils/usage.ts"
 import { saveWorkflows, workspaceWorkflows } from "../server/utils/workflows.ts"
 import { clearLimitations, contributeLimitations, fleetLimitations, reportLimitation, workspaceLimitations } from "../server/utils/limitations.ts"
 import { deviceQuota, readTeleproxy, readTeleproxyWithReader } from "../server/utils/teleproxy.ts"
@@ -536,6 +536,74 @@ test("ETag / If-None-Match 304 Not Modified with zero staleness on skill catalog
   assert.equal(sum2.status, 200)
   assert.notEqual(sum2.headers.get("etag"), sumEtag1)
   assert.equal((await summaryReq(authHeader, sum2.headers.get("etag")!)).status, 304)
+})
+
+test("workspaceUsageResponse ETag 304 skips reading rows blobs and usage queries avoid TEMP B-TREE on rows", async () => {
+  const logged: { sql: string; params: unknown[] }[] = []
+  const db = testDb({ logQuery(sql, params) { logged.push({ sql, params }) } })
+  const sqlite = sqliteClient(db)
+  const { d1Like, batchSizes } = trackedBatches(db)
+  const explain = (query: string, params: unknown[]) =>
+    (sqlite.prepare(`EXPLAIN QUERY PLAN ${query}`).all(...params as (string | number | null)[]) as { detail: string }[]).map(r => r.detail).join(" | ")
+  const now = Date.parse("2026-12-20T12:00:00Z")
+
+  await d1Like.insert(user).values({ id: "owner", name: "Owner", email: "owner@example.org", emailVerified: true })
+  const ws = await createWorkspace(d1Like, "owner", "Work")
+  const m1 = await pairComputer(d1Like, "owner", ws.id, "Laptop")
+  const m2 = await pairComputer(d1Like, "owner", ws.id, "Desktop")
+  const sampleRows = [
+    { kind: "model" as const, source: "claude" as const, name: "claude-sonnet-4-5", server: "", calls: 10, errors: 0, timed: 0, durationMs: 0, tokens: { input: 100, cacheRead: 50, cacheWrite: 10, output: 20 } },
+    { kind: "skill" as const, name: "review", server: "", calls: 3, errors: 1, timed: 3, durationMs: 300 },
+    { kind: "mcp" as const, name: "search", server: "github", calls: 4, errors: 0, timed: 4, durationMs: 200 },
+  ]
+  for (const m of [m1, m2]) {
+    for (let d = 0; d < 10; d++) {
+      const day = new Date(now - d * 86_400_000).toISOString().slice(0, 10)
+      await saveUsage(d1Like, m.machineId, { day, updatedAt: now - d * 1000, rows: sampleRows }, now)
+    }
+  }
+
+  // Cold full / snapshots / summaries: 1 D1 batch RPC each, zero TEMP B-TREE on workspaceUsage
+  for (const [label, req] of [
+    ["full", {}],
+    ["snapshots", { format: "snapshots" as const }],
+    ["skills", { summary: "skills" as const, days: 30 as const }],
+    ["models", { summary: "models" as const }],
+    ["plugin", { summary: "plugin" as const, days: 30 as const, kind: "skill" as const, names: ["review"] }],
+  ] as const) {
+    logged.length = 0
+    batchSizes.length = 0
+    const res = await workspaceUsageResponse(d1Like, "owner", ws.id, req, null, now)
+    assert.equal(res.status, 200, `${label} should return 200`)
+    assert.equal(batchSizes.length, 1, `${label} cold read should take 1 D1 batch RPC`)
+    if (label === "full" || label === "snapshots") {
+      for (const q of logged) {
+        const plan = explain(q.sql, q.params)
+        assert.doesNotMatch(plan, /TEMP B-TREE/, `${label} query must not TEMP B-TREE sort rows: ${plan}`)
+      }
+    }
+
+    // Warm 304: 1 D1 batch RPC, NEVER selects usage_days.rows!
+    logged.length = 0
+    batchSizes.length = 0
+    const hit = await workspaceUsageResponse(d1Like, "owner", ws.id, req, res.etag, now)
+    assert.equal(hit.status, 304, `${label} should return 304 on matching ETag`)
+    assert.equal(batchSizes.length, 1, `${label} 304 should take 1 D1 batch RPC`)
+    for (const q of logged) {
+      assert.equal(q.sql.includes('"rows"'), false, `${label} 304 must not read usage_days.rows: ${q.sql}`)
+    }
+  }
+
+  // usagePage: 1 D1 batch RPC, inner page_keys subquery uses covering PK index without sorting rows blobs
+  logged.length = 0
+  batchSizes.length = 0
+  const pageRes = await usagePage(d1Like, "owner", { id: ws.id, page: 10 }, "console", now)
+  assert.ok(pageRes.snapshot)
+  assert.equal(batchSizes.length, 1)
+  const pageQuery = logged.find(q => q.sql.includes("page_keys"))
+  assert.ok(pageQuery, "usagePage should use deferred page_keys PK lookup")
+  const pagePlan = explain(pageQuery.sql, pageQuery.params)
+  assert.match(pagePlan, /COVERING INDEX/, `page_keys should use covering index: ${pagePlan}`)
 })
 
 test("hot routes eliminate redundant D1 round-trips and N+1 history/task loops", async () => {

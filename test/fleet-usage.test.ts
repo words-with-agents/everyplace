@@ -159,3 +159,95 @@ test("missing sync, hidden names and a zero count are distinct", async t => {
   assert.match(content, /Praise/)
   assert.doesNotMatch(content, /No counts shared|PRIVATE/)
 })
+
+test("UsageView requests compact snapshots and expands them identically to flat rows", async t => {
+  const { view, requests } = mount(t, "UsageView.vue")
+  assert.equal(requests[0].url, "/api/workspaces/personal/usage")
+  assert.deepEqual(requests[0].query, { format: "snapshots" })
+  const today = usageView.utcDay(view.todayMs)
+  requests[0].resolve({
+    snapshots: [{ machineId: "one", day: today, rows: [{ kind: "tool", name: "Bash", server: "", calls: 4, errors: 1, timed: 2, durationMs: 300 }] }],
+  })
+  await vue.nextTick()
+  assert.equal(view.hasRows, true)
+  assert.equal(view.activity.totals.activity.calls, 4)
+  assert.equal(view.activity.totals.activity.errors, 1)
+})
+
+test("SkillsView, PluginTargets and useModelChoices consume narrow usage summaries with deep: false", async t => {
+  const fetchCalls: { url: string; options: Record<string, any> }[] = []
+  const read = (rel: string) => readFileSync(new URL(`../app/${rel}`, import.meta.url), "utf8")
+
+  // 1. Mount PluginTargets.vue
+  {
+    const filename = "PluginTargets.vue"
+    const source = read(`components/everyplace/${filename}`)
+    const { descriptor } = parse(source, { filename })
+    const { content } = compileScript(descriptor, { id: filename })
+    const { code } = transformSync(`import { computed, ref } from "vue";\n${content}`, { loader: "ts", format: "cjs" })
+    const data = vue.shallowRef()
+    const mod: { exports: { default?: any } } = { exports: {} }
+    const globals = {
+      useAgentTargets: () => ({}),
+      useEveryplaceSession: () => ({ data: vue.ref({ user: { views: ["usage"] } }) }),
+      useLazyFetch: (url: string, options: Record<string, any>) => {
+        fetchCalls.push({ url, options })
+        return { data, error: vue.ref(null), status: vue.ref("success") }
+      },
+    }
+    const modules: Record<string, any> = { vue, "../../../shared/usage-view": usageView, "../../../shared/agents": { skillAgents: [] } }
+    new Function("require", "module", ...Object.keys(globals), code)((name: string) => modules[name] ?? {}, mod, ...Object.values(globals))
+    const renderer = vue.createRenderer({ createComment: () => ({}), insert() {}, remove() {} })
+    const app = renderer.createApp({ ...mod.exports.default, render: () => null }, {
+      items: [{ id: "it_1", kind: "skill", name: "review", body: "", source: "", version: 1, updatedAt: 1 }],
+      workspace,
+    })
+    const view = app.mount({}).$.setupState as any
+    t.after(() => app.unmount())
+    assert.equal(fetchCalls[0]!.url, "/api/workspaces/personal/usage")
+    assert.equal(fetchCalls[0]!.options.deep, false)
+    assert.deepEqual(fetchCalls[0]!.options.query.value, { summary: "plugin", days: "30", kind: "skill", name: ["review"] })
+    const today = usageView.utcDay(Date.now())
+    data.value = { days: [{ day: today, calls: 7, errors: 2 }] }
+    await vue.nextTick()
+    assert.equal(view.usage.calls, 7)
+    assert.equal(view.usage.errors, 2)
+    assert.equal(view.usage.peak, 7)
+    assert.equal(view.usage.last, today)
+    assert.equal(view.usage.days.length, 30)
+  }
+
+  // 2. Execute useModelChoices composable
+  {
+    const source = read("composables/useModelChoices.ts")
+    const { code } = transformSync(`import { computed } from "vue";\n${source}`, { loader: "ts", format: "cjs" })
+    const data = vue.shallowRef()
+    const mod: { exports: { useModelChoices?: any } } = { exports: {} }
+    const globals = {
+      useEveryplaceSession: () => ({ data: vue.ref({ user: { views: ["usage"] } }) }),
+      useLazyFetch: (url: string, options: Record<string, any>) => {
+        fetchCalls.push({ url, options })
+        return { data }
+      },
+    }
+    const modules: Record<string, any> = {
+      vue,
+      "@vueuse/core": { useLocalStorage: (_k: string, initial: unknown) => vue.ref(initial) },
+      "../../packages/teleproxy/src/claude-fallback": { claudeModels: { sonnet: "claude-sonnet-4-5" }, modelFamily: (id: string) => id.includes("sonnet") ? "sonnet" : undefined },
+      "../../shared/model-settings": { codexPickerFamily: (id: string) => id.startsWith("gpt-5") ? "GPT" : undefined },
+    }
+    new Function("require", "module", ...Object.keys(globals), code)((name: string) => modules[name] ?? {}, mod, ...Object.values(globals))
+    const { groups } = mod.exports.useModelChoices!("personal", () => [])
+    assert.equal(fetchCalls[1]!.url, "/api/workspaces/personal/usage")
+    assert.equal(fetchCalls[1]!.options.deep, false)
+    assert.deepEqual(fetchCalls[1]!.options.query, { summary: "models" })
+    data.value = { models: ["gpt-5.3-codex"] }
+    await vue.nextTick()
+    assert.ok(groups.value.some((g: any) => g.provider === "codex" && g.models.some((m: any) => m.options.includes("gpt-5.3-codex"))))
+  }
+
+  // 3. Verify HomeView, TeleproxyView and SkillsView fetch options
+  assert.match(read("components/everyplace/HomeView.vue"), /teleproxy`[^}]*deep:\s*false/)
+  assert.match(read("components/everyplace/TeleproxyView.vue"), /useFetch\(path,\s*\{[^}]*deep:\s*false/)
+  assert.match(read("components/everyplace/SkillsView.vue"), /summary:\s*"skills"[\s\S]*days:\s*"30"[\s\S]*deep:\s*false/)
+})

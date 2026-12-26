@@ -291,6 +291,21 @@ export const UsageQuery = v.object({
   page: v.optional(v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(1_000_000))),
 })
 
+const UsagePluginName = v.pipe(v.string(), v.minLength(1), v.maxLength(64))
+export const UsageRouteQuery = v.pipe(
+  v.strictObject({
+    days: v.optional(v.picklist(["7", "30", "90"])),
+    format: v.optional(v.literal("snapshots")),
+    summary: v.optional(v.picklist(["skills", "models", "plugin"])),
+    machineId: v.optional(MachineParams.entries.machineId),
+    kind: v.optional(v.picklist(["skill", "mcp"])),
+    name: v.optional(v.union([UsagePluginName, v.pipe(v.array(UsagePluginName), v.minLength(1), v.maxLength(50))])),
+  }),
+  v.check(q => !q.format || !q.summary, "Choose either format or summary."),
+  v.check(q => !q.machineId || q.summary === "skills", "machineId is only supported for skills summary."),
+  v.check(q => q.summary === "plugin" ? q.kind !== undefined && q.name !== undefined : q.kind === undefined && q.name === undefined, "kind and name are only valid with plugin summary."),
+)
+
 export const UsageBody = v.strictObject({
   day: v.pipe(v.string(), v.isoDate(), v.check(isCalendarDay, "Not a calendar day.")),
   updatedAt: v.pipe(v.number(), v.integer(), v.minValue(0)),

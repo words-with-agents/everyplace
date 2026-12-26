@@ -28,7 +28,7 @@ function openDoctor(id: string) {
   emit("go", "doctor")
 }
 const teleproxy = props.views.includes("teleproxy")
-const { data, refresh } = useLazyFetch(`/api/workspaces/${props.workspace.id}/teleproxy` as const, { server: false, immediate: teleproxy })
+const { data, refresh } = useLazyFetch(`/api/workspaces/${props.workspace.id}/teleproxy` as const, { server: false, deep: false, immediate: teleproxy })
 const accounts = computed(() => data.value?.report?.machineId === props.workspace.primaryMachineId ? data.value?.report?.accounts ?? [] : [])
 const forecastOpen = ref(false)
 const activityOpen = ref(false)
