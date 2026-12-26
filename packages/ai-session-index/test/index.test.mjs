@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import fs, { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
+import fs, { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { syncBuiltinESMExports } from "node:module"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -402,4 +402,139 @@ test("scanT3 uses T3's workspace and worktree indexes, avoids duplicates, and fa
   assert.deepEqual(idsFor([project]), ["t-main", "t-same-wt"])
   assert.deepEqual(idsFor([other]), ["t-wt"])
   assert.deepEqual(idsFor([project, other]), ["t-main", "t-same-wt", "t-wt"])
+})
+
+test("Claude search finds cwd changes regardless of launch directory", t => {
+  const { home, project, cache, env } = fixture(t)
+  const encodeDir = p => p.replace(/[^a-zA-Z0-9]/g, "-")
+  const claudeRoot = join(home, ".claude/projects")
+  const targetDir = join(claudeRoot, encodeDir(project))
+  const ancestorDir = join(claudeRoot, encodeDir(home))
+  const descendantDir = join(claudeRoot, encodeDir(join(project, "packages/app")))
+  const nonStandardDir = join(claudeRoot, "legacy_bundle")
+  const truncatedDir = join(claudeRoot, "-" + "a".repeat(195))
+  const unrelatedBase = join(home, "unrelated")
+  const linkProject = join(home, "demo-link")
+  symlinkSync(project, linkProject)
+  for (const d of [targetDir, ancestorDir, descendantDir, nonStandardDir, truncatedDir]) mkdirSync(d, { recursive: true })
+  writeFileSync(join(targetDir, "direct.jsonl"), encode({ ...claude(project, "needle direct"), sessionId: "s-direct" }))
+  writeFileSync(join(ancestorDir, "parent.jsonl"), encode({ ...claude(home, "parent"), sessionId: "s-ancestor" }, { ...claude(project, "needle ancestor"), sessionId: "s-ancestor" }))
+  writeFileSync(join(descendantDir, "child.jsonl"), encode({ ...claude(join(project, "packages/app"), "child"), sessionId: "s-descendant" }, { ...claude(project, "needle descendant"), sessionId: "s-descendant" }))
+  writeFileSync(join(nonStandardDir, "ns.jsonl"), encode({ ...claude(project, "needle nonstandard"), sessionId: "s-nonstandard" }))
+  writeFileSync(join(truncatedDir, "tr.jsonl"), encode({ ...claude(project, "needle truncated"), sessionId: "s-truncated" }))
+  // Unrelated transcripts should not need JSON parsing.
+  const unrelatedDirs = []
+  for (let i = 0; i < 20; i++) {
+    const dir = join(claudeRoot, encodeDir(`${unrelatedBase}-${i}`))
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, "s.jsonl"), encode(claude(`${unrelatedBase}-${i}`, "needle unrelated")))
+    unrelatedDirs.push(dir)
+  }
+  // A session launched elsewhere can switch into this project.
+  writeFileSync(join(unrelatedDirs[0], "cd-into-project.jsonl"), encode(
+    { ...claude(`${unrelatedBase}-0`, "start elsewhere"), sessionId: "s-cross" },
+    { ...claude(project, "needle cross workflow"), sessionId: "s-cross" },
+  ))
+
+  const parse = JSON.parse
+  const mock = t.mock.method(JSON, "parse", (text, ...args) => parse(text, ...args))
+  const search = sessionSearch({ project: project + "/", home, cache, env })
+  const { matches } = search({ query: "needle" })
+  assert.deepEqual(
+    matches.map(m => m.excerpt).sort(),
+    ["needle ancestor", "needle cross workflow", "needle descendant", "needle direct", "needle nonstandard", "needle truncated"],
+  )
+  assert.equal(mock.mock.calls.some(call => String(call.arguments[0]).includes("needle unrelated")), false)
+  mock.mock.restore()
+
+  // Searching via symlinked project path still finds sessions stored under the realpath directory.
+  const symlinkMatches = sessionSearch({ project: linkProject, home, cache: join(home, "cache2"), env })({ query: "needle" }).matches
+  assert.equal(symlinkMatches.some(m => m.excerpt === "needle direct"), false)
+  writeFileSync(join(targetDir, "via-link.jsonl"), encode(claude(linkProject, "needle symlink")))
+  const foundLink = sessionSearch({ project: linkProject, home, cache: join(home, "cache3"), env })({ query: "needle symlink" }).matches
+  assert.equal(foundLink.length, 1)
+
+  // Non-search workflow scans walk all Claude dirs so cross-project cd turns are never missed.
+  const workflowPrompts = []
+  scanTranscripts(home, "claude", new Set([project]), (_p, _r, read) => read(turn => {
+    if (turn.prompt) workflowPrompts.push(turn.prompt)
+  }), false, { env })
+  assert.ok(workflowPrompts.includes("needle cross workflow"), `missing cross-project workflow turn: ${workflowPrompts.join(", ")}`)
+})
+
+test("Codex search prefilter skips unrelated rollouts while catching turn_context switches, Unicode escapes, oversized lines and keeping workflows strict", t => {
+  const { home, project, other, env, search } = fixture(t)
+  const codexRoot = join(home, "codex/sessions")
+  const unrelatedRollout = join(codexRoot, "rollout-unrelated.jsonl")
+  const switchRollout = join(codexRoot, "rollout-switch.jsonl")
+  const unrelatedRows = [
+    { type: "session_meta", payload: { id: "u1", cwd: other } },
+    ...Array.from({ length: 40 }, (_, i) => ({ type: "event_msg", payload: { type: "user_message", message: `unrelated ${i}` } })),
+  ]
+  writeFileSync(unrelatedRollout, encode(...unrelatedRows))
+  writeFileSync(switchRollout, encode(
+    { type: "session_meta", payload: { id: "s-switch", cwd: other } },
+    { type: "turn_context", payload: { cwd: project } },
+    { type: "event_msg", payload: { type: "user_message", message: "needle switched" } },
+  ))
+
+  let parses = 0
+  const origParse = JSON.parse
+  const parseMock = t.mock.method(JSON, "parse", (...args) => {
+    parses++
+    return origParse(...args)
+  })
+  try {
+    const { matches, skipped } = search({ query: "needle" })
+    assert.equal(skipped, 0)
+    assert.deepEqual(matches.map(m => m.excerpt), ["needle switched"])
+    // Unrelated rollout parses only line 1 (session_meta) instead of all 41 lines.
+    assert.ok(parses < 25, `expected prefilter to avoid parsing 40 unrelated lines, got ${parses} JSON.parse calls`)
+  } finally {
+    parseMock.mock.restore()
+  }
+
+  // Codex rollouts encoding non-ASCII paths via \uXXXX (in session_meta or turn_context) or \/ are still found.
+  const cafe = join(home, "café")
+  mkdirSync(cafe, { recursive: true })
+  const escapedCafe = JSON.stringify(cafe).replace("é", "\\u00e9")
+  const slashEscapedCafe = JSON.stringify(cafe).replaceAll("/", "\\/")
+  const unicodeMeta = join(codexRoot, "rollout-unicode-meta.jsonl")
+  const unicodeTurn = join(codexRoot, "rollout-unicode-turn.jsonl")
+  const slashTurn = join(codexRoot, "rollout-slash-turn.jsonl")
+  writeFileSync(unicodeMeta, [
+    `{"timestamp":"${timestamp}","type":"session_meta","payload":{"id":"u-meta","cwd":${escapedCafe}}}`,
+    JSON.stringify({ timestamp, type: "event_msg", payload: { type: "user_message", message: "needle cafe meta" } }),
+  ].join("\n") + "\n")
+  writeFileSync(unicodeTurn, [
+    JSON.stringify({ timestamp, type: "session_meta", payload: { id: "u-turn", cwd: other } }),
+    `{"timestamp":"${timestamp}","type":"turn_context","payload":{"cwd":${escapedCafe}}}`,
+    JSON.stringify({ timestamp, type: "event_msg", payload: { type: "user_message", message: "needle cafe turn" } }),
+  ].join("\n") + "\n")
+  writeFileSync(slashTurn, [
+    JSON.stringify({ timestamp, type: "session_meta", payload: { id: "u-slash", cwd: other } }),
+    `{"timestamp":"${timestamp}","type":"turn_context","payload":{"cwd":${slashEscapedCafe}}}`,
+    JSON.stringify({ timestamp, type: "event_msg", payload: { type: "user_message", message: "needle cafe slash" } }),
+  ].join("\n") + "\n")
+  const cafeSearch = sessionSearch({ project: cafe, home, cache: join(home, "cache-cafe"), env })
+  assert.deepEqual(
+    cafeSearch({ query: "needle cafe" }).matches.map(m => m.excerpt).sort(),
+    ["needle cafe meta", "needle cafe slash", "needle cafe turn"],
+  )
+  for (const f of [unicodeMeta, unicodeTurn, slashTurn]) rmSync(f)
+
+  // An oversized line in an unrelated Codex rollout is still detected and counted as skipped.
+  const oversizedRollout = join(codexRoot, "rollout-oversized.jsonl")
+  writeFileSync(oversizedRollout, encode(
+    { type: "session_meta", payload: { id: "u-big", cwd: other } },
+    { type: "event_msg", payload: { type: "user_message", message: "x".repeat(17 << 20) } },
+  ))
+  const withOversized = search({ query: "needle" })
+  assert.equal(withOversized.skipped, 1)
+  assert.deepEqual(withOversized.matches.map(m => m.excerpt), ["needle switched"])
+  rmSync(oversizedRollout)
+
+  // Non-search workflow scans stay strict and throw on corrupt lines in unrelated rollouts.
+  appendFileSync(unrelatedRollout, "not-json\n")
+  assert.throws(() => scanTranscripts(home, "codex", new Set([project]), (_p, _r, read) => read(() => {}), false, { env }), SyntaxError)
 })

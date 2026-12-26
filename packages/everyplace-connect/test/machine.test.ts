@@ -1,14 +1,15 @@
 import assert from "node:assert/strict"
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import fs, { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { once } from "node:events"
 import { createServer, type Server } from "node:http"
+import { syncBuiltinESMExports } from "node:module"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test, type TestContext } from "node:test"
 import { setTimeout as sleep } from "node:timers/promises"
 import { createConnectApp, memoryStore, type ConnectStore } from "../src/app.ts"
 import { connectState, startConnect, type ConnectOptions, type Host, type JoinRoom, type Tokens, type WakeResult } from "../src/machine.ts"
-import { FEED_PATH } from "../src/protocol.ts"
+import { FEED_PATH, SENT_MS } from "../src/protocol.ts"
 
 const OWNER = "ada"
 const logger = { info() {} }
@@ -344,4 +345,133 @@ test("an app whose first short read names no room is long-polled after it, not r
   await until(() => served.reads.length >= 3, 4000)
   assert.match(served.reads[0], /wait=0/)
   assert.ok(served.reads.slice(1).every((read) => read.includes("wait=1")), served.reads.join(" "))
+})
+
+test("connectState caches settled apps directory and JSON reads, and invalidates on edits and removals", async (t) => {
+  const dir = tempDir(t)
+  const state = connectState(dir)
+  const origin = "https://cached.example"
+  state.save(tokens(origin, "tok-1"), { enabled: true, starts: false })
+  writeFileSync(join(state.folder(origin), "status.json"), JSON.stringify({ lastPollAt: "2026-12-20T00:00:00.000Z", error: null, stopped: null }))
+  // Wait past the 20 ms racy-mtime window so the first read after this populates settled cache entries.
+  await sleep(30)
+
+  const mockReaddir = t.mock.method(fs, "readdirSync")
+  const mockReadFile = t.mock.method(fs, "readFileSync")
+  syncBuiltinESMExports()
+  try {
+    // Prime settled cache (1 readdir, 3 file reads: token + settings + status).
+    assert.deepEqual(state.origins(), [origin])
+    assert.equal(state.tokens(origin)?.accessToken, "tok-1")
+    assert.equal(state.status()[0]?.enabled, true)
+    const primedReaddirs = mockReaddir.mock.callCount()
+    const primedReads = mockReadFile.mock.callCount()
+    assert.equal(primedReaddirs, 1)
+    assert.equal(primedReads, 3)
+
+    // Subsequent reads with unchanged files hit the settled cache with zero readdir/readFile calls.
+    for (let i = 0; i < 20; i++) {
+      assert.deepEqual(state.origins(), [origin])
+      assert.equal(state.tokens(origin)?.accessToken, "tok-1")
+      assert.equal(state.status()[0]?.enabled, true)
+    }
+    assert.equal(mockReaddir.mock.callCount(), primedReaddirs)
+    assert.equal(mockReadFile.mock.callCount(), primedReads)
+
+    // External in-place file edit invalidates the cached JSON immediately.
+    writeFileSync(join(state.folder(origin), "settings.json"), JSON.stringify({ enabled: false, starts: true }))
+    assert.equal(state.status()[0]?.enabled, false)
+    assert.equal(state.status()[0]?.starts, true)
+    assert.ok(mockReadFile.mock.callCount() > primedReads)
+
+    // External removal of token.json hides the origin even without removing its directory.
+    rmSync(join(state.folder(origin), "token.json"))
+    assert.deepEqual(state.origins(), [])
+    assert.equal(state.tokens(origin), undefined)
+  } finally {
+    mockReaddir.mock.restore()
+    mockReadFile.mock.restore()
+    syncBuiltinESMExports()
+  }
+})
+
+test("settled event cache deduplicates recent replays and evicts entries past the size cap and TTL", async (t) => {
+  let clock = Date.parse("2026-12-20T12:00:00.000Z")
+  let cursor = 0
+  let pending: Record<string, unknown>[] = []
+  const acks: Record<string, unknown>[] = []
+  const server: Server = createServer(async (req, res) => {
+    const chunks: Buffer[] = []
+    for await (const chunk of req) chunks.push(chunk)
+    const url = new URL(req.url!, origin)
+    if (url.pathname === FEED_PATH) {
+      if (!pending.length) return res.writeHead(204).end()
+      const batch = pending.splice(0, 200)
+      cursor += batch.length
+      res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ events: batch, cursor }))
+      return
+    }
+    if (url.pathname === `${FEED_PATH}/ack`) {
+      acks.push(JSON.parse(Buffer.concat(chunks).toString("utf8")))
+      res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ recorded: true, status: "delivered" }))
+      return
+    }
+    res.writeHead(204).end()
+  })
+  server.listen(0, "127.0.0.1")
+  await once(server, "listening")
+  const address = server.address()
+  const origin = `http://127.0.0.1:${typeof address === "object" && address ? address.port : 0}`
+  t.after(() => {
+    server.closeAllConnections()
+    server.close()
+  })
+
+  const makeEvent = (seq: number, id: string, session = "claude:abc") => ({
+    seq,
+    id,
+    kind: "comment",
+    dropId: `d-${id}`,
+    version: 1,
+    messageId: `m-${id}`,
+    session,
+    createdAt: new Date(clock).toISOString(),
+  })
+
+  const dir = tempDir(t)
+  connectState(dir).save({ ...tokens(origin), expiresAt: clock + 24 * 3_600_000 })
+  const sends = new Map<string, number>()
+  const host: Host = {
+    find: () => true,
+    async send(event) {
+      sends.set(event.id, (sends.get(event.id) ?? 0) + 1)
+      return { status: "delivered", via: "claude", session: event.session }
+    },
+    start: async () => ({ status: "failed" }),
+    turnEnded: async () => true,
+  }
+  run(t, dir, host, { now: () => clock, idleMs: 10, gapMs: 1 })
+
+  // 1. Recent replay is deduplicated without re-invoking host.send.
+  pending.push(makeEvent(1, "evt-keep"))
+  await until(() => acks.length === 1)
+  pending.push(makeEvent(2, "evt-keep"))
+  await until(() => acks.length === 2)
+  assert.equal(sends.get("evt-keep"), 1)
+
+  // 2. Advancing clock past 2 * SENT_MS evicts old entries from settled.
+  clock += 2 * SENT_MS + 1000
+  pending.push(makeEvent(3, "evt-keep"))
+  await until(() => acks.length === 3)
+  assert.equal(sends.get("evt-keep"), 2)
+
+  // 3. Burst of >2,000 events evicts the oldest entry even within TTL.
+  pending.push(makeEvent(4, "evt-oldest"))
+  await until(() => acks.length === 4)
+  assert.equal(sends.get("evt-oldest"), 1)
+  for (let i = 0; i < 2005; i++) pending.push(makeEvent(5 + i, `evt-burst-${i}`, `claude:s-${i % 16}`))
+  await until(() => acks.length >= 4 + 2005, 15_000)
+  pending.push(makeEvent(2010, "evt-oldest"))
+  await until(() => acks.length >= 4 + 2006)
+  assert.equal(sends.get("evt-oldest"), 2)
 })

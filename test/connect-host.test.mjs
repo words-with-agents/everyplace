@@ -138,9 +138,10 @@ test("wakeText names the drop and ids, and no other text from the event", () => 
   assert.ok(!ask.includes("ignore"))
 })
 
-test("link serve wakes the session for a private message from Drop", async t => {
+test("link serve wakes the session for a private message from Drop", { timeout: 15000 }, async t => {
   const { options: { env, where }, root } = await setup(t, 1)
-  connectState(connectDir(where)).save({ origin: "https://drop.test", accessToken: "a", expiresAt: Date.now() + 3600_000 })
+  const origin = "https://drop.test"
+  connectState(connectDir(where)).save({ origin, resource: `${origin}/api/agent/feed`, clientId: "client-1", tokenEndpoint: `${origin}/token`, accessToken: "a", expiresAt: Date.now() + 3600_000 })
   const pages = [{ events: [{ ...EVENT, seq: 1, kind: "private-message", session: "t3:thr", createdAt: new Date().toISOString() }], cursor: 1 }]
   const acked = Promise.withResolvers()
   t.mock.method(globalThis, "fetch", async (url, init) => {
@@ -626,7 +627,7 @@ test("the host passes the resolver saved with drop enable to every wake", async 
   const { options } = await setup(t, 1)
   const { where } = options
   const origin = "https://drop.test"
-  connectState(connectDir(where)).save({ origin, clientId: "client-1", accessToken: "a", expiresAt: Date.now() + 3600_000 })
+  connectState(connectDir(where)).save({ origin, resource: `${origin}/api/agent/feed`, clientId: "client-1", tokenEndpoint: `${origin}/token`, accessToken: "a", expiresAt: Date.now() + 3600_000 })
   const resolver = join(dirname(options.t3Dir), "find-session")
   writeFileSync(resolver, "#!/bin/sh\necho '{\"session\":\"claude:found\"}'\n", { mode: 0o755 })
   await drop(["enable", "--resolver", resolver], { where, log() {} })

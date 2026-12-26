@@ -8,10 +8,78 @@ const SECRET_CASE_INSENSITIVE = /\bep_(?:[a-f0-9-]{72}|[A-Za-z]{64})\b|\bacc_[a-
 
 // Serialized JSON writes a line break, a tab or a quote as a backslash and a character, which hides where a word starts or a value ends.
 const JSON_ESCAPE = /(?<!\\)\\+(?:([bfnrt]|u00[01][0-9a-fA-F])|")/g
+// Every branch above requires one of these substrings verbatim because JSON_ESCAPE only emits " " or '"'.
+const SECRET_TRIGGER = /KEY-----|(?:sk|rk|pk)-[A-Za-z0-9_-]{20}|(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{30}|xox[abprs]-[A-Za-z0-9-]{10}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|eyJ[A-Za-z0-9_-]{10}|ep_(?:[a-f0-9-]{72}|[A-Za-z]{64})|acc_[a-z0-9_-]{8}|bearer|api[_-]?key|secret|token|passw|key=|connection=|account[_-]?id/gi
+const MAX_WINDOW = 8192
+
 const looksSecret = (text: string) => SECRET_CASE_SENSITIVE.test(text) || SECRET_CASE_INSENSITIVE.test(text)
+const unescapeJson = (text: string) => text.replace(JSON_ESCAPE, (_, space) => (space ? " " : '"'))
+const isWord = (c: number) => (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95
+const isPrivateKeyPrefix = (c: number) =>
+  c === 32 || c === 45 || c === 92 || (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 102)
+  || c === 110 || c === 114 || c === 116 || c === 117
 
 /** Whether a text, or the text it holds once serialized as JSON, looks like it has a secret or an account id. */
 export function containsSecret(text: unknown): boolean {
   if (typeof text !== "string") return false
-  return looksSecret(text) || (text.includes("\\") && looksSecret(text.replace(JSON_ESCAPE, (_, space) => space ? " " : '"')))
+  if (!text.includes("\\")) return looksSecret(text)
+  const len = text.length
+  const fallback = () => looksSecret(text) || looksSecret(unescapeJson(text))
+  SECRET_TRIGGER.lastIndex = 0
+  let scanned = 0
+  let prevStart = -1
+  let prevEnd = -1
+  let match: RegExpExecArray | null
+  while ((match = SECRET_TRIGGER.exec(text)) !== null) {
+    const hit = match.index
+    const token = match[0]
+    const isKeyFooter = token.endsWith("-----")
+    let start = Math.max(0, hit - (isKeyFooter ? 256 : 16))
+    if (isKeyFooter) {
+      while (start > 0 && hit - start <= MAX_WINDOW && isPrivateKeyPrefix(text.charCodeAt(start - 1))) start--
+    }
+    while (start > 0 && hit - start <= MAX_WINDOW && (isWord(text.charCodeAt(start - 1)) || text.charCodeAt(start - 1) === 92)) start--
+    if (hit - start > MAX_WINDOW) return fallback()
+
+    let end = hit + token.length
+    while (end < len && end - hit <= MAX_WINDOW) {
+      const c = text.charCodeAt(end)
+      if (isWord(c) || c === 45 || c === 46) end++
+      else break
+    }
+    while (end < len && end - hit <= MAX_WINDOW) {
+      const c = text.charCodeAt(end)
+      if (c === 32 || (c >= 9 && c <= 13) || c === 34 || c === 39 || c === 58 || c === 61 || (c > 127 && /\s/.test(text.charAt(end)))) {
+        end++
+      } else if (c === 92) {
+        let next = end + 1
+        while (next < len && text.charCodeAt(next) === 92 && next - hit <= MAX_WINDOW) next++
+        if (next >= len) break
+        const esc = text.charCodeAt(next)
+        if (esc === 34 || esc === 98 || esc === 102 || esc === 110 || esc === 114 || esc === 116) {
+          end = next + 1
+        } else if (esc === 117 && next + 5 <= len && text.charCodeAt(next + 1) === 48 && text.charCodeAt(next + 2) === 48) {
+          end = next + 5
+        } else {
+          break
+        }
+      } else {
+        break
+      }
+    }
+    if (end - hit > MAX_WINDOW) return fallback()
+    end = Math.min(len, end + 256)
+    while (end < len && end - hit <= MAX_WINDOW && (isWord(text.charCodeAt(end)) || text.charCodeAt(end) === 92)) end++
+    if (end < len && text.charCodeAt(end) === 34 && end > start && text.charCodeAt(end - 1) === 92) end++
+    if (end - hit > MAX_WINDOW) return fallback()
+    if (start >= prevStart && end <= prevEnd) continue
+    prevStart = start
+    prevEnd = end
+
+    scanned += end - start
+    if (len > 1024 && scanned > (len >> 2)) return fallback()
+    const slice = text.slice(start, end)
+    if (looksSecret(slice) || (slice.includes("\\") && looksSecret(unescapeJson(slice)))) return true
+  }
+  return false
 }

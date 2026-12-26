@@ -3,7 +3,7 @@
 // State lives under `dir/apps/<origin>/`, one folder per connected app: `token.json` (0600), `settings.json`,
 // `status.json` and `queue.json`. Another process may change these files; each reader reads them every turn.
 import { createHash, randomBytes, randomUUID } from "node:crypto"
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import * as v from "valibot"
 import {
@@ -11,6 +11,7 @@ import {
   FEED_PAGE,
   FEED_PATH,
   FeedEventSchema,
+  HALT_REASONS,
   LISTENER_HEADER,
   MAX_PROJECTS,
   MAX_WAIT_SECONDS,
@@ -218,24 +219,168 @@ function migrate(dir: string) {
   for (const file of [old.queue, old.status, old.token]) rmSync(file, { force: true })
 }
 
+const RACY_NS = 20_000_000n
+const CACHE_MAX = 256
+const SETTLED_MAX = 2000
+const SETTLED_TTL_MS = 2 * SENT_MS
+
+const wallClockNs = () => BigInt(Math.trunc(performance.timeOrigin + performance.now())) * 1_000_000n
+
+type FileStamp = { ino: bigint; mtimeNs: bigint; ctimeNs: bigint; size: bigint; scannedAtNs: bigint }
+
+function isFreshStat(
+  stat: { ino: bigint; mtimeNs: bigint; ctimeNs: bigint; size: bigint },
+  cached: FileStamp,
+) {
+  const latestNs = stat.mtimeNs > stat.ctimeNs ? stat.mtimeNs : stat.ctimeNs
+  return stat.ino === cached.ino
+    && stat.mtimeNs === cached.mtimeNs
+    && stat.ctimeNs === cached.ctimeNs
+    && stat.size === cached.size
+    && cached.scannedAtNs - latestNs >= RACY_NS
+}
+
+const isEnoent = (error: unknown): boolean =>
+  typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT"
+
+interface StateCache {
+  origins(): string[]
+  readTokens(file: string): Tokens | undefined
+  readSettings(file: string): Settings | undefined
+  readStatus(file: string): Partial<AppStatus> | undefined
+  invalidate(file?: string): void
+  invalidateDir(): void
+}
+
+const TokensSchema = v.object({
+  origin: v.string(),
+  resource: v.string(),
+  clientId: v.string(),
+  tokenEndpoint: v.string(),
+  accessToken: v.string(),
+  refreshToken: v.optional(v.string()),
+  expiresAt: v.number(),
+})
+
+const SettingsSchema = v.object({
+  enabled: v.optional(v.boolean(), false),
+  starts: v.optional(v.boolean(), false),
+})
+
+const StatusFileSchema = v.object({
+  lastPollAt: v.optional(v.nullable(v.string())),
+  error: v.optional(v.nullable(v.string())),
+  stopped: v.optional(v.nullable(v.picklist(HALT_REASONS))),
+})
+
+const stateCaches = new WeakMap<ConnectState, StateCache>()
+
+function createJsonCache<T extends object>(schema: v.GenericSchema<unknown, T>) {
+  const entries = new Map<string, FileStamp & { value: T }>()
+  return {
+    read(file: string): T | undefined {
+      const stat = statSync(file, { bigint: true, throwIfNoEntry: false })
+      if (!stat) {
+        entries.delete(file)
+        return undefined
+      }
+      let cached = entries.get(file)
+      if (!cached || !isFreshStat(stat, cached)) {
+        const scannedAtNs = wallClockNs()
+        let raw: string
+        try {
+          raw = readFileSync(file, "utf8")
+        } catch (error) {
+          if (isEnoent(error)) {
+            entries.delete(file)
+            return undefined
+          }
+          throw error
+        }
+        const parsed: unknown = JSON.parse(raw)
+        const value = v.parse(schema, parsed)
+        if (entries.size >= CACHE_MAX) entries.clear()
+        cached = { ino: stat.ino, mtimeNs: stat.mtimeNs, ctimeNs: stat.ctimeNs, size: stat.size, scannedAtNs, value }
+        entries.set(file, cached)
+      }
+      return { ...cached.value }
+    },
+    invalidate(file?: string) {
+      if (file) entries.delete(file)
+      else entries.clear()
+    },
+  }
+}
+
+function createStateCache(dir: string): StateCache {
+  const root = appsDir(dir)
+  let dirCache: (FileStamp & { entries: Array<{ origin: string; token: string }> }) | undefined
+  const tokensCache = createJsonCache<Tokens>(TokensSchema)
+  const settingsCache = createJsonCache<Settings>(SettingsSchema)
+  const statusCache = createJsonCache<Partial<AppStatus>>(StatusFileSchema)
+
+  return {
+    origins() {
+      const stat = statSync(root, { bigint: true, throwIfNoEntry: false })
+      if (!stat) {
+        dirCache = undefined
+        return []
+      }
+      if (!dirCache || !isFreshStat(stat, dirCache)) {
+        const scannedAtNs = wallClockNs()
+        let names: string[]
+        try {
+          names = readdirSync(root)
+        } catch (error) {
+          if (isEnoent(error)) {
+            dirCache = undefined
+            return []
+          }
+          throw error
+        }
+        const entries = names
+          .map((name) => {
+            const origin = decodeURIComponent(name)
+            return { origin, token: files(appDir(dir, origin)).token }
+          })
+          .sort((a, b) => (a.origin < b.origin ? -1 : a.origin > b.origin ? 1 : 0))
+        dirCache = { ino: stat.ino, mtimeNs: stat.mtimeNs, ctimeNs: stat.ctimeNs, size: stat.size, scannedAtNs, entries }
+      }
+      const found: string[] = []
+      for (const entry of dirCache.entries) {
+        if (existsSync(entry.token)) found.push(entry.origin)
+      }
+      return found
+    },
+    readTokens: (file: string) => tokensCache.read(file),
+    readSettings: (file: string) => settingsCache.read(file),
+    readStatus: (file: string) => statusCache.read(file),
+    invalidate(file?: string) {
+      tokensCache.invalidate(file)
+      settingsCache.invalidate(file)
+      statusCache.invalidate(file)
+    },
+    invalidateDir() {
+      dirCache = undefined
+    },
+  }
+}
+
 /** The files of every connected app, and changes to them. Safe to use from another process than the readers. */
 export function connectState(dir: string) {
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   migrate(dir)
   const folder = (origin: string) => appDir(dir, origin)
+  const cache = createStateCache(dir)
 
   function origins() {
-    if (!existsSync(appsDir(dir))) return []
-    return readdirSync(appsDir(dir))
-      .map((name) => decodeURIComponent(name))
-      .filter((origin) => existsSync(files(folder(origin)).token))
-      .sort()
+    return cache.origins()
   }
 
   function status(origin: string): AppStatus {
     const app = files(folder(origin))
-    const settings = readJson<Settings>(app.settings)
-    const seen = readJson<Partial<AppStatus>>(app.status)
+    const settings = cache.readSettings(app.settings)
+    const seen = cache.readStatus(app.status)
     return {
       origin,
       enabled: settings?.enabled === true,
@@ -246,11 +391,11 @@ export function connectState(dir: string) {
     }
   }
 
-  return {
+  const api = {
     dir,
     folder,
     origins,
-    tokens: (origin: string) => readJson<Tokens>(files(folder(origin)).token),
+    tokens: (origin: string) => cache.readTokens(files(folder(origin)).token),
     status: () => origins().map(status),
     /** Saves a new sign-in for its origin, replacing an older one there, and turns the reader on. */
     save(tokens: Tokens, settings: Partial<Settings> = {}) {
@@ -259,21 +404,36 @@ export function connectState(dir: string) {
       writeJson(app.settings, { enabled: true, starts: false, ...before, ...settings })
       rmSync(app.status, { force: true })
       writeJson(app.token, tokens)
+      cache.invalidate(app.settings)
+      cache.invalidate(app.status)
+      cache.invalidate(app.token)
+      cache.invalidateDir()
     },
     /** Changes whether the app's reader runs and whether the app may start sessions. Turning it on clears a halt. */
     set(origin: string, patch: Partial<Settings>) {
       const app = files(folder(origin))
       if (!existsSync(app.token)) throw new Error(`This computer is not connected to ${origin}.`)
       writeJson(app.settings, { enabled: false, starts: false, ...readJson<Settings>(app.settings), ...patch })
-      if (patch.enabled) writeJson(app.status, { ...readJson<Json>(app.status), stopped: null, error: null })
+      cache.invalidate(app.settings)
+      if (patch.enabled) {
+        writeJson(app.status, { ...readJson<Json>(app.status), stopped: null, error: null })
+        cache.invalidate(app.status)
+      }
       return status(origin)
     },
     disconnect(origin: string) {
+      const app = files(folder(origin))
       const existed = existsSync(folder(origin))
       rmSync(folder(origin), { recursive: true, force: true })
+      cache.invalidate(app.token)
+      cache.invalidate(app.settings)
+      cache.invalidate(app.status)
+      cache.invalidateDir()
       return existed
     },
   }
+  stateCaches.set(api, cache)
+  return api
 }
 export type ConnectState = ReturnType<typeof connectState>
 
@@ -457,9 +617,33 @@ const waits = (ack: Ack) => ack.status === "queued" && ack.via !== "t3"
 function startReader(origin: string, state: ConnectState, listener: string, options: Required<Omit<ConnectOptions, "joinRoom" | "label" | "dir">> & Pick<ConnectOptions, "joinRoom" | "label">) {
   const { host, logger, joinRoom, label, now, idleMs, gapMs, backoffMs, maxBackoffMs, byeMs, roomRestMs, recheckMs, waitSeconds } = options
   const app = files(state.folder(origin))
+  const cache = stateCaches.get(state)
+  const readSettings = () => (cache ? cache.readSettings(app.settings) : readJson<Settings>(app.settings))
+  const readStatus = () => (cache ? cache.readStatus(app.status) : readJson<Partial<AppStatus>>(app.status))
   const stopping = new AbortController()
   const { signal } = stopping
-  const settled = new Map<string, Ack>()
+  const settled = new Map<string, { ack: Ack; at: number }>()
+  const pruneSettled = (ts: number) => {
+    for (const [id, entry] of settled) {
+      if (settled.size <= SETTLED_MAX && ts - entry.at <= SETTLED_TTL_MS) break
+      settled.delete(id)
+    }
+  }
+  const rememberSettled = (id: string, ack: Ack) => {
+    const ts = now()
+    settled.delete(id)
+    settled.set(id, { ack, at: ts })
+    pruneSettled(ts)
+  }
+  const getSettled = (id: string) => {
+    const entry = settled.get(id)
+    if (!entry) return undefined
+    if (now() - entry.at > SETTLED_TTL_MS) {
+      settled.delete(id)
+      return undefined
+    }
+    return entry.ack
+  }
   const pendingStarts = new Map<string, { account: string; event: FeedEvent; result?: WakeResult }>()
   const replaced = new Error("Sign-in replaced")
   const self: Record<string, string> = { id: listener, ...(label && { machine: label }) }
@@ -519,7 +703,12 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
   let noticed = false
 
   const note = (entry: Json) => logger.info({ connect: { origin, ...entry } })
-  const record = (change: Json) => existsSync(app.token) && writeJson(app.status, { ...readJson<Json>(app.status), ...change })
+  const record = (change: Json) => {
+    if (!existsSync(app.token)) return false
+    writeJson(app.status, { ...readJson<Json>(app.status), ...change })
+    cache?.invalidate(app.status)
+    return true
+  }
   // A notice or a change of the socket's status ends an idle pause early. The gap between two turns throttles
   // reading only: a notice cuts it to NOTICE_MS, a status change doesn't.
   const pause = (ms: number, early = false, gap = false) =>
@@ -585,6 +774,7 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
   type Send = (path: string, init?: RequestInit) => Promise<Response>
 
   async function turn(): Promise<number> {
+    if (settled.size) pruneSettled(now())
     const saved = state.tokens(origin)
     if (!saved) return -1
     if (!current(saved)) {
@@ -596,8 +786,8 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
       dirty = true
     }
     tokens = saved
-    const settings = readJson<Settings>(app.settings)
-    if (!settings?.enabled || readJson<AppStatus>(app.status)?.stopped) {
+    const settings = readSettings()
+    if (!settings?.enabled || readStatus()?.stopped) {
       closeRoom()
       return idleMs
     }
@@ -615,6 +805,7 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
         })
         checkConnection()
         writeJson(app.token, next)
+        cache?.invalidate(app.token)
         tokens = next
       })().finally(() => (renewing = undefined)))
     const send: Send = async (path, init = {}) => {
@@ -697,7 +888,7 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
           for (const raw of events) {
             // A read or an earlier wake may have outlasted the permission to dispatch.
             checkConnection()
-            const latest = readJson<Settings>(app.settings)
+            const latest = readSettings()
             if (signal.aborted || !latest?.enabled) return false
             const event = v.safeParse(FeedEventSchema, raw)
             if (event.success) await handle(event.output, send, signIn, latest)
@@ -727,7 +918,7 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
 
   // Matched by id: an unacknowledged event comes back, possibly with a seq below the cursor.
   async function handle(event: FeedEvent, send: Send, signIn: string, settings: Settings, startResult?: WakeResult) {
-    let ack = settled.get(event.id)
+    let ack = getSettled(event.id)
     if (!ack) {
       const known = plain(event)
       if (event.kind === "start" && known && settings.starts && !startResult) {
@@ -752,7 +943,7 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
       }
       ack = toAck(event.id, result)
       if (ack.status === "elsewhere") ack.listener = listener
-      settled.set(event.id, ack)
+      rememberSettled(event.id, ack)
       follow(event, ack)
     }
     const res = await acknowledge(ack, send)
@@ -832,7 +1023,7 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
     delete entry.sending
     if (waits(ack)) save()
     else unqueue(event.id)
-    settled.set(event.id, ack)
+    rememberSettled(event.id, ack)
     follow(event, ack)
     if (ack.status !== "delivered") await (await acknowledge(ack, send)).body?.cancel()
     note({ event: "acknowledged", id: event.id, kind: event.kind, status: ack.status })
