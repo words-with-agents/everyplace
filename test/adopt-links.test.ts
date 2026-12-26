@@ -350,3 +350,17 @@ test("skillCounts avoids per-skill realpathSync and redundant manifest reads acr
     ["antigravity", 19, 0],
   ])
 })
+
+test("inventory follows ownership changes in a symlinked manifest", async t => {
+  const { home, store } = temp(t)
+  apply({ items: [item("demo")], store, home })
+  const manifest = join(store, ".everyplace-manifest.json")
+  const target = join(home, "manifest.json")
+  fs.renameSync(manifest, target)
+  symlinkSync(target, manifest)
+  await sleep(40)
+  const counts = () => skillCounts(store, home).map(({ mine }: { mine: number }) => mine)
+  assert.deepEqual(counts(), [1, 1])
+  writeFileSync(target, JSON.stringify({ links: {}, files: {} }))
+  assert.deepEqual(counts(), [0, 0])
+})

@@ -83,7 +83,7 @@ export const statStamp = file => stampOf(statSync(file, { bigint: true, throwIfN
 
 export function readCachedManifest(store) {
   const path = manifestFile(store)
-  const { stamp, settled } = fileStamp(path)
+  const { stamp, settled } = statStamp(path)
   if (stamp === "missing") {
     manifestCache.delete(path)
     return null

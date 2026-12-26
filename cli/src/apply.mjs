@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto"
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, symlinkSync } from "node:fs"
-import { dirname, join, posix, relative } from "node:path"
+import { dirname, join, posix, relative, sep } from "node:path"
 import { AGENTS, writeGlobalInstructions } from "./agent-files.mjs"
 import { adoptableTarget, fileStamp, regularFile, readCachedManifest, rememberVerifiedFile, skillDestinations, hash, inspectPath, manifestFile, lexists, readLink, safeLstat, SKILL_NAME, stampOf, verifiedFileMatch, writeFile } from "./files.mjs"
 import { releaseFiles } from "./skill-files.mjs"
@@ -83,7 +83,7 @@ export function sidecarRequirement(source) {
 }
 
 function pruneSkillDirs(store, file, dirCache) {
-  for (let dir = dirname(file); dir.startsWith(join(store, "skills") + "/"); dir = dirname(dir)) {
+  for (let dir = dirname(file); dir.startsWith(join(store, "skills") + sep); dir = dirname(dir)) {
     try {
       rmdirSync(dir)
       dirCache?.delete(dir)
@@ -506,7 +506,7 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
     return state
   }
 
-  const skillsPrefix = skillsRoot + "/"
+  const skillsPrefix = skillsRoot + sep
   const fastMatchedDirs = []
   const slowDestinations = []
   let fastTotalLinks = 0
@@ -530,7 +530,7 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
         fastMatchedDirs.push([dir, hit])
         fastTotalLinks += idx
         if (allFastMatchManifest && hit.manifestLinks !== manifest.links) {
-          const dirPrefix = dir + "/"
+          const dirPrefix = dir + sep
           for (let i = 0; i < idx; i++) {
             const name = hit.names[i]
             if (manifest.links[dirPrefix + name] !== skillsPrefix + name) {
@@ -626,7 +626,7 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
       }
     }
     for (const [agent, dir, dirState] of slowDestinations) {
-      const dirPrefix = dir + "/"
+      const dirPrefix = dir + sep
       for (let i = 0; i < skills.length; i++) {
         const name = skills[i]
         if (off(name, agent)) continue
@@ -672,7 +672,7 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
       if (fileStamp(skillsRoot).stamp === skillsRootInfo.stamp) {
         const directDirs = new Set()
         for (const dir of storeDirs) {
-          if (dir.startsWith(skillsPrefix) && !dir.slice(skillsPrefix.length).includes("/")) directDirs.add(dir)
+          if (dir.startsWith(skillsPrefix) && !dir.slice(skillsPrefix.length).includes(sep)) directDirs.add(dir)
         }
         if (storeSkillDirsCache.size >= MAX_SKILL_ROOT_CACHE) storeSkillDirsCache.clear()
         storeSkillDirsCache.set(skillsRoot, { stamp: skillsRootInfo.stamp, dirs: directDirs })
