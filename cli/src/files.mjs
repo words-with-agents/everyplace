@@ -5,7 +5,7 @@ import { performance } from "node:perf_hooks"
 
 export const SKILL_NAME = /^[a-z0-9]+(-[a-z0-9]+)*$/
 export const isRecord = value => typeof value === "object" && value !== null && !Array.isArray(value)
-export { MAX_BODY } from "./skill-files.mjs"
+export const MAX_BODY = 256 * 1024
 
 export const PRIVATE_BUNDLES = "private/bundles"
 
@@ -154,6 +154,17 @@ export function regularFile(store, rel, dirCache) {
     dirCache?.add(path)
   }
   return lstatSync(join(path, file), { throwIfNoEntry: false })?.isFile()
+}
+
+export function linkOnPath(root, rel) {
+  let at = root
+  for (const part of rel.split("/")) {
+    at = join(at, part)
+    const stat = lstatSync(at, { throwIfNoEntry: false })
+    if (stat === undefined) return false
+    if (stat.isSymbolicLink()) return true
+  }
+  return false
 }
 
 export function writeFile(path, text, mode = 0o600) {

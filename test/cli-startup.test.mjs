@@ -1,0 +1,136 @@
+import assert from "node:assert/strict"
+import { execFileSync } from "node:child_process"
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { test } from "node:test"
+import { fileURLToPath } from "node:url"
+import { createCli } from "whocalls/cli"
+import * as files from "../cli/src/files.mjs"
+import { main } from "../cli/src/main.mjs"
+import { cliRegistry } from "../cli/src/operations-cli.mjs"
+import { registry } from "../cli/src/operations.mjs"
+import * as skillFiles from "../cli/src/skill-files.mjs"
+import * as itemRules from "../shared/item-rules.ts"
+
+const FORBIDDEN = /\.ts$|[/\\]yaml[/\\]|skillrc|sidecars\.mjs|fleethosts|workflows\.mjs|bundle-files\.mjs|bundle-update\.mjs/
+
+function loadedUrls(code, env = {}) {
+  const script = `
+    import { registerHooks } from "node:module"
+    const urls = []
+    registerHooks({
+      resolve(specifier, context, next) {
+        const res = next(specifier, context)
+        urls.push(res.url)
+        return res
+      },
+    })
+    ${code}
+    process.stdout.write("\\n__LOADED__:" + JSON.stringify(urls) + "\\n")
+  `
+  const out = execFileSync(process.execPath, ["--input-type=module", "-e", script], {
+    encoding: "utf8",
+    env: { ...process.env, ...env },
+  })
+  const marker = out.lastIndexOf("\n__LOADED__:")
+  assert.notEqual(marker, -1, "expected loaded module list")
+  return {
+    stdout: out.slice(0, marker),
+    urls: JSON.parse(out.slice(marker + "\n__LOADED__:".length)),
+  }
+}
+
+test("files.MAX_BODY stays in sync with shared skill and item limits", () => {
+  assert.equal(files.MAX_BODY, skillFiles.MAX_BODY)
+  assert.equal(files.MAX_BODY, itemRules.MAX_BODY)
+})
+
+test("cliRegistry exposes the exact same CLI surface as the full operations registry", () => {
+  const app = { grants: new Set(), upload: async () => ({}) }
+  const full = createCli(registry, { context: () => ({ app }) }).surface()
+  const slim = createCli(cliRegistry, { context: () => ({ app }) }).surface()
+  assert.deepEqual(slim, full)
+})
+
+test("CLI entry modules do not eagerly load .ts, yaml, skillrc, sidecars, fleethosts or workflows", () => {
+  const modules = [
+    "../cli/src/files.mjs",
+    "../cli/src/bundles.mjs",
+    "../cli/src/bundle-transfer.mjs",
+    "../cli/src/skills.mjs",
+    "../cli/src/triage.mjs",
+    "../cli/src/operations-cli.mjs",
+    "../cli/src/link.mjs",
+  ]
+  for (const rel of modules) {
+    const href = new URL(rel, import.meta.url).href
+    const { urls } = loadedUrls(`await import(${JSON.stringify(href)})`)
+    const unexpected = urls.filter(url => FORBIDDEN.test(url))
+    assert.deepEqual(unexpected, [], `${rel} loaded unexpected modules: ${unexpected.join(", ")}`)
+  }
+})
+
+test("help and guide commands skip heavy modules and .ts stripping", () => {
+  const mainHref = new URL("../cli/src/main.mjs", import.meta.url).href
+  const cases = [
+    [["bundles", "--help"], /everyplace bundles list/],
+    [["skills", "--help"], /Manage Everyplace skills/],
+    [["org", "--help"], /Manage organizations/],
+    [["triage", "--help"], /everyplace triage \[--json \| --guide\]/],
+    [["triage", "--guide"], /everyplace triage --json/],
+    [["usage", "--help"], /everyplace usage:/],
+    [["decisions", "--help"], /everyplace decisions:/],
+    [["status", "--help"], /everyplace: your Everyplace skills/],
+  ]
+  for (const [argv, pattern] of cases) {
+    const { stdout, urls } = loadedUrls(`
+      const { main } = await import(${JSON.stringify(mainHref)})
+      const code = await main(${JSON.stringify(argv)})
+      if (code !== 0) throw new Error("unexpected exit code " + code)
+    `)
+    assert.match(stdout, pattern, argv.join(" "))
+    const unexpected = urls.filter(url => FORBIDDEN.test(url))
+    assert.deepEqual(unexpected, [], `${argv.join(" ")} loaded unexpected modules: ${unexpected.join(", ")}`)
+  }
+})
+
+test("bundles identity and list skip fleethosts, bundle-files, yaml and .ts while preserving safety checks", async t => {
+  const home = mkdtempSync(join(tmpdir(), "everyplace-startup-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const data = join(home, "data")
+  mkdirSync(data, { recursive: true })
+  const machineId = "mc_" + "a".repeat(32)
+  writeFileSync(join(data, "config.json"), JSON.stringify({ machineId, server: "https://example.test", token: "tok" }))
+  const mainHref = new URL("../cli/src/main.mjs", import.meta.url).href
+  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: data }
+
+  for (const [argv, expected] of [
+    [["bundles", "identity"], machineId],
+    [["bundles", "list"], ""],
+  ]) {
+    const { stdout, urls } = loadedUrls(`
+      const { main } = await import(${JSON.stringify(mainHref)})
+      const code = await main(${JSON.stringify(argv)})
+      if (code !== 0) throw new Error("unexpected exit code " + code)
+    `, env)
+    assert.equal(stdout.trim(), expected)
+    const unexpected = urls.filter(url => FORBIDDEN.test(url))
+    assert.deepEqual(unexpected, [], `${argv.join(" ")} loaded unexpected modules: ${unexpected.join(", ")}`)
+  }
+
+  // Bad condition: symlinked private/bundles store is still rejected.
+  const outside = join(home, "outside")
+  mkdirSync(outside)
+  symlinkSync(outside, join(data, "private"))
+  await assert.rejects(main(["bundles", "list"], { env, log() {} }), /Unsafe bundle store/)
+  await assert.rejects(main(["bundles", "identity"], { env, log() {} }), /Unsafe bundle store/)
+})
+
+test("cli entrypoint runs help commands cleanly", () => {
+  const entry = fileURLToPath(new URL("../cli/bin/everyplace.mjs", import.meta.url))
+  for (const args of [["bundles", "--help"], ["skills", "--help"], ["org", "--help"], ["triage", "--help"], ["usage", "--help"], ["decisions", "--help"]]) {
+    const out = execFileSync(process.execPath, [entry, ...args], { encoding: "utf8" })
+    assert.ok(out.length > 10, args.join(" "))
+  }
+})

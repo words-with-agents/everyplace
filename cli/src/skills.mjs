@@ -5,9 +5,14 @@ import { isDeepStrictEqual, parseArgs, stripVTControlCharacters } from "node:uti
 import { SKILL_NAME, writeFile } from "./files.mjs"
 import { mapConcurrent } from "./map-concurrent.mjs"
 import { ORG_HELP, describeOrganization, organizationInstall, organizationRequest, organizationSlug } from "./organizations.mjs"
-import { inspectSidecars } from "./sidecars.mjs"
-import { checkPublishedName, MAX_FOLDER, releaseFiles } from "./skill-files.mjs"
-import { validateSkillFolder } from "./skill-folder.mjs"
+
+let skillFilesMod, folderDeps
+const loadSkillFiles = () => (skillFilesMod ??= import("./skill-files.mjs"))
+const loadFolderDeps = () => (folderDeps ??= Promise.all([
+  import("./sidecars.mjs"),
+  loadSkillFiles(),
+  import("./skill-folder.mjs"),
+]))
 
 const HELP = `Manage Everyplace skills with everyplace skills <command> [--profile <id>] [--server <url>] [--json]
 
@@ -43,12 +48,13 @@ EVERYPLACE_WORKSPACE and EVERYPLACE_SERVER supply defaults. Preview changes
 locally, then repeat with --yes to apply. Run everyplace sync on a selected
 computer to fetch the new files.`
 
-function folderInput(folder) {
+async function folderInput(folder) {
   const root = resolve(folder)
   const name = basename(root)
   if (!lstatSync(root).isDirectory() || !SKILL_NAME.test(name) || name.length > 64) {
     throw new Error("Choose a skill folder with a lowercase name, without links.")
   }
+  const [{ inspectSidecars }, { checkPublishedName, MAX_FOLDER }, { validateSkillFolder }] = await loadFolderDeps()
   const files = Object.create(null)
   let bytes = 0
   inspectSidecars(root, (file, stat) => {
@@ -68,13 +74,15 @@ function folderInput(folder) {
   return skill
 }
 
-function collection(dir) {
+async function collection(dir) {
   if (!lstatSync(resolve(dir)).isDirectory()) throw new Error("Choose a directory of skill folders without links.")
   const folders = readdirSync(dir, { withFileTypes: true })
   if (!folders.length || folders.some(entry => !entry.isDirectory())) {
     throw new Error("Choose a directory that contains only skill folders.")
   }
-  return folders.map(entry => entry.name).sort().map(name => folderInput(join(dir, name)))
+  const items = []
+  for (const name of folders.map(entry => entry.name).sort()) items.push(await folderInput(join(dir, name)))
+  return items
 }
 
 const IMPORT_CONCURRENCY = 5
@@ -100,21 +108,22 @@ async function importSkills(folders, send) {
   return { skills: pins }
 }
 
-function saveFolder(dir, release) {
+async function saveFolder(dir, release) {
+  const { releaseFiles } = await loadSkillFiles()
   const files = releaseFiles(release)
   mkdirSync(dir, { mode: 0o700 })
   writeFile(join(dir, "SKILL.md"), release.body)
   for (const [file, text] of files) writeFile(join(dir, file), text)
 }
 
-function request(args, { version }) {
+async function request(args, { version }) {
   const [action, itemId, second, third, fourth] = args
   const count = args.length - 1
-  if (action === "import" && count === 1 && !version) return { action, skills: collection(itemId) }
+  if (action === "import" && count === 1 && !version) return { action, skills: await collection(itemId) }
   if (action === "show" && count === 1) return { action, itemId, version }
-  if (action === "publish" && count === 1 && !version) return { action, ...folderInput(itemId) }
+  if (action === "publish" && count === 1 && !version) return { action, ...await folderInput(itemId) }
   if (version) {
-    if (["publish", "propose"].includes(action) && count === 2) return { action, ...folderInput(itemId), itemId: second, version }
+    if (["publish", "propose"].includes(action) && count === 2) return { action, ...await folderInput(itemId), itemId: second, version }
     if (action === "accept" && count === 1) return { action, invitationId: itemId, version }
     if (action === "install" && count === 1) return { action, name: itemId, version }
     if (["pin", "update", "follow"].includes(action) && count === 1) return { action: "update", itemId, version, following: action === "follow" }
@@ -198,8 +207,8 @@ export async function skills(argv, { command, env, log, post }) {
       ["org", "version", "out", "workspace", "profile", "server"].some(key => values[key] !== undefined)) {
       throw new Error("Use skills publish <folder> --github <owner/repo> --login <user> separately from profile publishing.")
     }
-    const { publishGithubSkill } = await import("./github.mjs")
-    const result = await publishGithubSkill(folderInput(positionals[1]), values)
+    const [{ publishGithubSkill }, skill] = await Promise.all([import("./github.mjs"), folderInput(positionals[1])])
+    const result = await publishGithubSkill(skill, values)
     if (values.json) log(JSON.stringify(result))
     else if (result.preview) {
       log(`Preview · github.com/${result.repo} · ${result.login}`)
@@ -230,7 +239,7 @@ export async function skills(argv, { command, env, log, post }) {
   const organization = Boolean(direct || org)
   if ((!organization || workspace !== undefined) && !/^ws_[a-z0-9]{1,40}$/.test(workspace))
     throw new Error("Set --profile to the profile id from Everyplace.")
-  const body = direct ?? request(positionals, { version })
+  const body = direct ?? await request(positionals, { version })
   const library = direct ? undefined : org
   if (library && !["list", "show", "publish", "propose", "review", "rollback", "import"].includes(body.action)) {
     throw new Error("This command does not support --org.")
@@ -256,7 +265,7 @@ export async function skills(argv, { command, env, log, post }) {
   const path = !workspace ? "/api/organizations" : `/api/workspaces/${workspace}/${organization ? "organizations" : "skills"}`
   const send = input => post(server, path, library ? { action: "skills", slug: library, input } : input, env[key], "error")
   const result = body.action === "import" ? await importSkills(body.skills, send) : await send(body)
-  if (out) saveFolder(out, result.release)
+  if (out) await saveFolder(out, result.release)
   if (values.json) log(JSON.stringify(result))
   else if (direct) describeOrganization(body.action, result, print)
   else describe(body.action, result, print, library)

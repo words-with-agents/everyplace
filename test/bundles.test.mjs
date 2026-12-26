@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
+import { registerHooks } from "node:module"
 import { dirname, join, relative } from "node:path"
 import { test } from "node:test"
 import { main, paths } from "../cli/src/main.mjs"
@@ -605,4 +606,29 @@ test("retryBundles skips unreachable hosts within a pass and applies per-request
   // Immediate third pass skips both because both are in backoff.
   await retryBundles(where, config, io, new AbortController().signal, backoff)
   assert.equal(readFileSync(attempts, "utf8"), "hit\nhit\n")
+})
+
+test("serve rechecks approval after loading the bundle reader", async t => {
+  const { data, folder, run, review } = setup(t)
+  const args = ["adopt", "tools", folder]
+  await run(...args, "--approve", await review(...args))
+  const config = join(data, "config.json")
+  const source = "mc_source"
+  const machineId = "mc_peer"
+  writeFileSync(config, JSON.stringify({ machineId: source, token: "token" }))
+  const pin = (await run("allow", "tools", machineId)).split(" ").at(-1)
+  const root = join(data, "private/bundles")
+  const { transfer } = await import("../cli/src/bundle-transfer.mjs?cold")
+  const hooks = registerHooks({
+    resolve(specifier, context, next) {
+      if (specifier === "./bundle-files.mjs") rmSync(join(root, "tools/allow", machineId))
+      return next(specifier, context)
+    },
+  })
+  t.after(() => hooks.deregister())
+  await assert.rejects(transfer(["serve"], { config }, root, {
+    input: [JSON.stringify({ name: "tools", peer: { machineId, revision: pin.split(":")[1] } })],
+    output: { write: () => assert.fail("sent revoked bundle") },
+    post: async () => ({ machineId, source }),
+  }), /Transfer is not approved/)
 })

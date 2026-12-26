@@ -1,16 +1,12 @@
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { parseArgs, parseEnv } from "node:util"
-import { isRecord, readText, readToml, withoutBom } from "skillrc/io"
-import { locations } from "./agent-files.mjs"
-import { doctorMcp } from "./migrate.mjs"
-import { codexRoutes, installedSkills, routeOf } from "./setup.mjs"
 
 const usage = "everyplace triage [--json | --guide]"
 const legacy = route => route === "loopback-8317" || route === "loopback-18317"
 
 // A port is a clue. Only a live request can identify the service behind it.
-function route(value) {
+function route(value, routeOf) {
   if (!value) return "default"
   if (typeof value !== "string" || !URL.canParse(value)) return "unknown"
   const category = routeOf(value)
@@ -19,7 +15,13 @@ function route(value) {
   return category
 }
 
-function inspect({ home, store, agentEnv }, env) {
+async function inspect({ home, store, agentEnv }, env) {
+  const [{ isRecord, readText, readToml, withoutBom }, { locations }, { doctorMcp }, { codexRoutes, installedSkills, routeOf }] = await Promise.all([
+    import("skillrc/io"),
+    import("./agent-files.mjs"),
+    import("./migrate.mjs"),
+    import("./setup.mjs"),
+  ])
   const review = []
   const flag = (id, action) => review.push({ id, action })
   function config(file, id, parse = JSON.parse) {
@@ -45,11 +47,11 @@ function inspect({ home, store, agentEnv }, env) {
   const skills = installedSkills(store, home, claudeHome, codex)
   const selected = models && codexRoutes(models)
   const routes = {
-    claude: claude ? route(claude.env?.ANTHROPIC_BASE_URL || env.ANTHROPIC_BASE_URL) : "unknown",
-    codex: selected ? route(selected.base) : "unknown",
-    catalog: selected ? route(selected.catalog) : "unknown",
-    upstream: route(env.TELEPROXY_UPSTREAM_URL),
-    service: service ? route(service.TELEPROXY_UPSTREAM_URL) : "unknown",
+    claude: claude ? route(claude.env?.ANTHROPIC_BASE_URL || env.ANTHROPIC_BASE_URL, routeOf) : "unknown",
+    codex: selected ? route(selected.base, routeOf) : "unknown",
+    catalog: selected ? route(selected.catalog, routeOf) : "unknown",
+    upstream: route(env.TELEPROXY_UPSTREAM_URL, routeOf),
+    service: service ? route(service.TELEPROXY_UPSTREAM_URL, routeOf) : "unknown",
   }
 
   if (Object.values(routes).includes("unknown") && claude && models && service)
@@ -78,7 +80,7 @@ function inspect({ home, store, agentEnv }, env) {
   return { routes, skills, mcp, review }
 }
 
-export function triage(args, where, env, log) {
+export async function triage(args, where, env, log) {
   const { values } = parseArgs({ args, options: {
     json: { type: "boolean" }, guide: { type: "boolean" }, help: { type: "boolean", short: "h" },
   } })
@@ -87,7 +89,7 @@ export function triage(args, where, env, log) {
     log(values.guide ? readFileSync(new URL("../MIGRATION.md", import.meta.url), "utf8") : usage)
     return 0
   }
-  const report = inspect(where, env)
+  const report = await inspect(where, env)
   if (values.json) log(JSON.stringify(report, null, 2))
   else {
     log("Local migration checks · configuration only")
