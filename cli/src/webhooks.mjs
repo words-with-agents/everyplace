@@ -35,9 +35,9 @@ export function setWebhooks(where, config, enabled, reuse = []) {
   writeFileSync(optIn(where), JSON.stringify(settings), { mode: 0o600 })
 }
 
-export function installedRunners(env = process.env) {
+export function hasRunner(name, env = process.env) {
   const dirs = (env.PATH ?? "").split(delimiter).filter(Boolean)
-  const has = (name) => dirs.some((dir) => {
+  return dirs.some((dir) => {
     try {
       const file = join(dir, name)
       accessSync(file, constants.X_OK)
@@ -46,7 +46,10 @@ export function installedRunners(env = process.env) {
       return false
     }
   })
-  return { t3: has("t3"), claude: has("claude"), codex: has("codex") }
+}
+
+export function installedRunners(env = process.env) {
+  return { t3: hasRunner("t3", env), claude: hasRunner("claude", env), codex: hasRunner("codex", env) }
 }
 
 /** Provider instance ids are free-form in T3, so a Claude or Codex family is inferred from the name. */

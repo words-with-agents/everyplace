@@ -222,6 +222,8 @@ test("read-only history handles set busy_timeout and daily queries use the daily
   const reader = openHistory(dir, { create: false })
   t.after(() => reader.close())
   assert.equal(reader.prepare("PRAGMA busy_timeout").get().timeout, 5000)
+  assert.equal(reader.prepare("PRAGMA temp_store").get().temp_store, 2)
+  assert.equal(writer.prepare("PRAGMA temp_store").get().temp_store, 2)
 
   const plan = reader.prepare(`EXPLAIN QUERY PLAN SELECT * FROM daily WHERE day >= ? AND day <= ?
     AND (day, account_id) > (?, ?) ORDER BY day, account_id LIMIT ?`).all(0, old + DAY, -1, "", 200).map(r => r.detail).join(" | ")
@@ -247,20 +249,20 @@ test("daily pages skip snapshot rollup when daily rows fill the page strictly be
     for (const id of [acctA, acctB, acctC]) insSnap.run(id, snapDay + h * HOUR, id.slice(0, 4))
   }
 
-  let snapIterRows = 0
+  let snapRollupCalls = 0
   const origPrepare = db.prepare.bind(db)
   db.prepare = (sql) => {
     const stmt = origPrepare(sql)
-    if (sql.includes("FROM snapshots")) {
+    if (sql.includes("FROM snapshots") && sql.includes("GROUP BY")) {
+      const origAll = stmt.all.bind(stmt)
+      stmt.all = (...args) => {
+        snapRollupCalls++
+        return origAll(...args)
+      }
       const origIter = stmt.iterate.bind(stmt)
       stmt.iterate = (...args) => {
-        const gen = origIter(...args)
-        return (function* () {
-          for (const row of gen) {
-            snapIterRows++
-            yield row
-          }
-        })()
+        snapRollupCalls++
+        return origIter(...args)
       }
     }
     return stmt
@@ -268,11 +270,11 @@ test("daily pages skip snapshot rollup when daily rows fill the page strictly be
 
   const page = readHistory(db, { from: 0, to: snapDay + 3 * DAY, resolution: "day", limit: 6 })
   assert.equal(page.length, 6)
-  assert.equal(snapIterRows, 0)
+  assert.equal(snapRollupCalls, 0)
 
   const single = readHistory(db, { account: acctB, from: 0, to: snapDay + 3 * DAY, resolution: "day", limit: 2 })
   assert.deepEqual(single.map(r => [r.at, r.account]), [[baseDay, acctB], [baseDay + DAY, acctB]])
-  assert.equal(snapIterRows, 0)
+  assert.equal(snapRollupCalls, 0)
 
   // Boundary overlap: daily has (overlapDay, acctB) while snapshots has (overlapDay + 1h, acctA).
   // The snapshot timestamp is > overlapDay, yet falls on the same UTC day and must sort before acctB.
@@ -309,4 +311,111 @@ test("daily pages skip snapshot rollup when daily rows fill the page strictly be
   // Empty snapshots table still returns full daily pages cleanly.
   db.exec("DELETE FROM snapshots")
   assert.equal(readHistory(db, { from: 0, to: snapDay + 3 * DAY, resolution: "day", limit: 6 }).length, 6)
+})
+
+test("SQL daily rollup and compact match JS reference across NULLs, all-NULL days, tiebreaks, mid-day bounds, and 7d/30d/90d pagination", (t) => {
+  const db = openHistory(folder(t))
+  t.after(() => db.close())
+  const baseDay = Math.floor(T0 / DAY) * DAY
+  const accts = ["a".repeat(32), "b".repeat(32), "c".repeat(32), "d".repeat(32)]
+  const ins = db.prepare("INSERT INTO snapshots VALUES (?, ?, ?, ?, 'ready', ?, NULL, ?, NULL, ?, ?, ?, ?, NULL)")
+
+  db.exec("BEGIN")
+  // Day 0: tricky edge cases — min occurs BEFORE last hour (verifies last-hour columns aren't polluted by min row),
+  // all-NULL day, zero values, and trailing NULL on last hour.
+  ins.run(accts[0], baseDay + 1 * HOUR, "codex", "a-1", 80, 50, 90, "plus", 2, "Weekly")
+  ins.run(accts[0], baseDay + 5 * HOUR, "codex", "a-5", 10, 20, 15, "pro", 0, null)
+  ins.run(accts[0], baseDay + 9 * HOUR, "codex", "a-9", 60, 40, null, "promax", 3, "Monthly")
+  // All-NULL day for accts[1]
+  ins.run(accts[1], baseDay + 2 * HOUR, "claude", "b-2", null, null, null, null, null, null)
+  ins.run(accts[1], baseDay + 18 * HOUR, "claude", "b-18", null, null, null, null, null, null)
+  // Zero values & trailing NULL for accts[2]
+  ins.run(accts[2], baseDay + 3 * HOUR, "antigravity", "c-3", 0, 0, 0, "free", 0, null)
+  ins.run(accts[2], baseDay + 22 * HOUR, "antigravity", "c-22", 50, null, 75, "team", 1, "Daily")
+
+  // Days 1..35: multi-account sparse/dense hours for 7d (<20d index), 30d (>=20d PK scan), 90d, and 1-acct PK seek.
+  for (let d = 1; d <= 35; d++) {
+    for (let ai = 0; ai < accts.length; ai++) {
+      if ((d + ai) % 5 === 0) continue
+      for (const h of [0, 4, 11, 17, 23]) {
+        const s = (d + h + ai) % 7 === 0 ? null : ((d * 13 + h * 7 + ai * 3) % 101)
+        const w = (d + h) % 6 === 0 ? null : ((d * 5 + h * 11) % 101)
+        const l = ai === 2 ? ((d * 17 + h) % 101) : null
+        const plan = h === 23 ? `plan-${d % 3}` : "plus"
+        const credits = h === 11 ? null : (d + h) % 4
+        ins.run(accts[ai], baseDay + d * DAY + h * HOUR, "codex", `n-${ai}-${h}`, s, w, l, plan, credits, credits ? "Weekly" : null)
+      }
+    }
+  }
+  db.exec("COMMIT")
+
+  const leastVal = (a, b) => a === null ? b : b === null ? a : Math.min(a, b)
+  const jsReference = ({ account, from = 0, to, after = -1, afterAccount = "", limit = 5000 }) => {
+    const start = Math.max(from, after)
+    const rows = db.prepare(`SELECT * FROM snapshots WHERE hour >= ? AND hour <= ?${account ? " AND account_id = ?" : ""} ORDER BY hour, account_id`)
+      .all(...(account ? [start, to, account] : [start, to]))
+    const grouped = new Map()
+    for (const row of rows) {
+      const day = Math.floor(row.hour / DAY) * DAY
+      if (day < after || (day === after && row.account_id <= afterAccount)) continue
+      const key = `${day}:${row.account_id}`
+      const prev = grouped.get(key)
+      grouped.set(key, {
+        account: row.account_id,
+        at: day,
+        session: row.session_left,
+        week: row.week_left,
+        limit: row.limit_left,
+        sessionMin: leastVal(prev?.sessionMin ?? null, row.session_left),
+        weekMin: leastVal(prev?.weekMin ?? null, row.week_left),
+        limitMin: leastVal(prev?.limitMin ?? null, row.limit_left),
+        plan: row.plan,
+        credits: row.credits,
+        creditKind: row.credit_kind,
+      })
+    }
+    return [...grouped.values()]
+      .sort((a, b) => a.at - b.at || a.account.localeCompare(b.account))
+      .slice(0, limit)
+  }
+
+  // Verify day 0 tricky cases directly.
+  const day0 = readHistory(db, { resolution: "day", from: baseDay, to: baseDay + 23 * HOUR })
+  assert.deepEqual(day0, [
+    { account: accts[0], at: baseDay, session: 60, week: 40, limit: null, sessionMin: 10, weekMin: 20, limitMin: 15, plan: "promax", credits: 3, creditKind: "Monthly" },
+    { account: accts[1], at: baseDay, session: null, week: null, limit: null, sessionMin: null, weekMin: null, limitMin: null, plan: null, credits: null, creditKind: null },
+    { account: accts[2], at: baseDay, session: 50, week: null, limit: 75, sessionMin: 0, weekMin: 0, limitMin: 0, plan: "team", credits: 1, creditKind: "Daily" },
+  ])
+
+  // Check paginated parity across narrow (7d), wide (30d, 90d), single-account, mid-day from, and mid-day after.
+  const cases = [
+    { label: "7d-all", from: baseDay + 28 * DAY, to: baseDay + 35 * DAY + 23 * HOUR, limit: 5 },
+    { label: "30d-all", from: baseDay + 5 * DAY, to: baseDay + 35 * DAY + 23 * HOUR, limit: 11 },
+    { label: "90d-all", from: baseDay, to: baseDay + 90 * DAY, limit: 17 },
+    { label: "90d-1acct", account: accts[0], from: baseDay, to: baseDay + 90 * DAY, limit: 7 },
+    { label: "midday-from", from: baseDay + 6 * HOUR, to: baseDay + 10 * DAY, limit: 4 },
+    { label: "midday-after", from: baseDay, to: baseDay + 10 * DAY, after: baseDay + 3 * HOUR, limit: 6 },
+  ]
+  for (const c of cases) {
+    const fullExpected = jsReference({ ...c, limit: 5000 })
+    const collected = []
+    let after = c.after
+    let afterAccount = ""
+    while (true) {
+      const page = readHistory(db, { resolution: "day", account: c.account, from: c.from, to: c.to, after, afterAccount, limit: c.limit })
+      collected.push(...page)
+      if (page.length < c.limit) break
+      after = page.at(-1).at
+      afterAccount = page.at(-1).account
+    }
+    assert.deepEqual(collected, fullExpected, `pagination parity failed for ${c.label}`)
+  }
+
+  // Verify compact() folds all 36 days into daily with exact parity (including provider & name from max(hour)).
+  const expectedBeforeCompact = jsReference({ from: baseDay, to: baseDay + 36 * DAY, limit: 5000 })
+  compact(db, baseDay + 130 * DAY)
+  assert.equal(db.prepare("SELECT count(*) AS n FROM snapshots").get().n, 0)
+  assert.deepEqual(readHistory(db, { resolution: "day", from: baseDay, to: baseDay + 36 * DAY }), expectedBeforeCompact)
+  const day0RowA = db.prepare("SELECT provider, name FROM daily WHERE account_id = ? AND day = ?").get(accts[0], baseDay)
+  assert.deepEqual({ ...day0RowA }, { provider: "codex", name: "a-9" })
 })
