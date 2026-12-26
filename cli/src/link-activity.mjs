@@ -70,7 +70,7 @@ export function activityMethods({ where, env, now = Date.now }) {
     if (collecting) return collecting
     if (now() - collected < COLLECT_EVERY) return Promise.resolve()
     collecting = import("./usage/index.mjs")
-      .then(({ collect }) => collect(where))
+      .then(({ collect }) => collect({ ...where, now: now() }))
       .then(() => { collected = now() })
       .finally(() => { collecting = undefined })
     return collecting

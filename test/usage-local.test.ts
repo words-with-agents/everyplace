@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { spawnSync } from "node:child_process"
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
@@ -421,4 +422,230 @@ test("skillSamplesQuery uses partial indexes without full events scans and match
   // Read-only queries against a legacy DB without the new partial indexes return identical rows.
   db.exec("DROP INDEX events_skill_ts; DROP INDEX events_invocation; DROP INDEX events_session_activity")
   assert.deepEqual(db.prepare(skillSamplesQuery).all(0, end, 51, 0), indexed)
+})
+
+test("no-op collect takes no SQLite write lock and yields during large unchanged scans", async t => {
+  const { DatabaseSync } = await import("node:sqlite")
+  const { home, data, write } = setup(t)
+  const root = join(home, ".claude", "projects")
+  const oldTime = new Date(NOW - 3 * 3_600_000)
+  const dirTime = new Date(NOW - 10_000)
+  for (let d = 0; d < 50; d++) {
+    const dir = join(root, `proj-${d}`)
+    for (let f = 0; f < 30; f++) {
+      const file = join(dir, `sess-${f}.jsonl`)
+      write(file, "")
+      utimesSync(file, oldTime, oldTime)
+    }
+    utimesSync(dir, dirTime, dirTime)
+  }
+  utimesSync(root, dirTime, dirTime)
+
+  const initial = await collect({ home, data, now: NOW })
+  assert.equal(initial.files, 1500)
+
+  // Hold an exclusive write lock on a separate connection; a no-op collect must succeed without blocking.
+  const holder = new DatabaseSync(join(data, "usage", "usage.db"))
+  try {
+    holder.exec("BEGIN IMMEDIATE")
+    holder.prepare("UPDATE meta SET value = value WHERE key = 'salt'").run()
+    assert.deepEqual(await collect({ home, data, now: NOW }), { files: 0, lines: 0, records: 0 })
+    holder.exec("ROLLBACK")
+  } finally {
+    holder.close()
+  }
+
+  // A large unchanged full scan must yield to the event loop at least once.
+  let ticks = 0
+  let active = true
+  const pump = () => {
+    if (!active) return
+    ticks++
+    setImmediate(pump)
+  }
+  setImmediate(pump)
+  try {
+    const sweep = await collect({ home, data, now: NOW + 6 * 60_000 })
+    assert.deepEqual(sweep, { files: 0, lines: 0, records: 0 })
+  } finally {
+    active = false
+  }
+  assert.ok(ticks >= 1, `expected event loop to tick during 1500-file unchanged scan, got ${ticks}`)
+})
+
+test("warm collect detects added, modified, deleted files, settled edits on sweep, and external DB writes", async t => {
+  const { DatabaseSync } = await import("node:sqlite")
+  const { home, data, write } = setup(t)
+  const projectDir = join(home, ".claude", "projects", "warm-proj")
+  const settledFile = join(projectDir, "settled.jsonl")
+  const recentFile = join(projectDir, "recent.jsonl")
+  const addedFile = join(projectDir, "added.jsonl")
+  const toolLine = (sessionId: string, id: string, name: string, offsetMs: number) => jsonl([
+    { type: "assistant", sessionId, timestamp: at(offsetMs), message: { content: [{ type: "tool_use", id, name, input: {} }] } },
+  ])
+
+  write(settledFile, toolLine("s-settled", "t-1", "Read", 0))
+  write(recentFile, toolLine("s-recent", "t-2", "Edit", 100))
+  const threeHoursAgo = new Date(NOW - 3 * 3_600_000)
+  const tenSecondsAgo = new Date(NOW - 10_000)
+  utimesSync(settledFile, threeHoursAgo, threeHoursAgo)
+  utimesSync(projectDir, tenSecondsAgo, tenSecondsAgo)
+
+  const cold = await collect({ home, data, now: NOW })
+  assert.equal(cold.files, 2)
+  assert.equal(cold.lines, 2)
+  assert.deepEqual(await collect({ home, data, now: NOW }), { files: 0, lines: 0, records: 0 })
+
+  // Added file in a settled directory is detected immediately.
+  write(addedFile, toolLine("s-added", "t-3", "Grep", 200))
+  const afterAdd = await collect({ home, data, now: NOW })
+  assert.equal(afterAdd.files, 1)
+  assert.equal(row(summary(data, { now: NOW }), "tool", "Grep").calls, 1)
+
+  // Appending to a recent file is detected immediately.
+  appendFileSync(recentFile, toolLine("s-recent", "t-4", "Glob", 300))
+  const afterModify = await collect({ home, data, now: NOW })
+  assert.equal(afterModify.files, 1)
+  assert.equal(row(summary(data, { now: NOW }), "tool", "Glob").calls, 1)
+
+  // Deleting a file removes it cleanly and re-creating it is detected.
+  rmSync(addedFile)
+  assert.deepEqual(await collect({ home, data, now: NOW }), { files: 0, lines: 0, records: 0 })
+  write(addedFile, toolLine("s-added-2", "t-5", "Write", 400))
+  assert.equal((await collect({ home, data, now: NOW })).files, 1)
+  assert.equal(row(summary(data, { now: NOW }), "tool", "Write").calls, 1)
+
+  // Re-settle the directory and modify the old settled file in place; the 5-minute full sweep picks it up.
+  utimesSync(projectDir, tenSecondsAgo, tenSecondsAgo)
+  await collect({ home, data, now: NOW })
+  appendFileSync(settledFile, toolLine("s-settled", "t-6", "Bash", 500))
+  const afterSweep = await collect({ home, data, now: NOW + 5 * 60_000 + 1000 })
+  assert.equal(afterSweep.files, 1)
+  assert.equal(row(summary(data, { now: NOW }), "tool", "Bash").calls, 1)
+
+  const expectedSummary = summary(data, { now: NOW })
+  const dbPath = join(data, "usage", "usage.db")
+
+  // External DB modification (closed connection) invalidates the cache and replays cleanly with exact parity.
+  const extClosed = new DatabaseSync(dbPath)
+  extClosed.exec("UPDATE files SET cursor = json_remove(cursor, '$.parserVersion')")
+  extClosed.close()
+  assert.equal((await collect({ home, data, now: NOW + 5 * 60_000 + 1000 })).files, 3)
+  assert.deepEqual(summary(data, { now: NOW }), expectedSummary)
+
+  // External DB modification (still-open connection writing to WAL) also invalidates the cache.
+  const extOpen = new DatabaseSync(dbPath)
+  try {
+    extOpen.exec("DELETE FROM files")
+    assert.equal((await collect({ home, data, now: NOW + 5 * 60_000 + 1000 })).files, 3)
+    assert.deepEqual(summary(data, { now: NOW }), expectedSummary)
+
+    // External same-length cursor update on an open WAL connection invalidates the cache.
+    extOpen.exec("UPDATE files SET cursor = json_set(cursor, '$.parserVersion', 3)")
+    assert.equal((await collect({ home, data, now: NOW + 5 * 60_000 + 1000 })).files, 3)
+    assert.deepEqual(summary(data, { now: NOW }), expectedSummary)
+  } finally {
+    extOpen.close()
+  }
+
+  // External same-length cursor update on a closed connection invalidates the cache.
+  const extSameLen = new DatabaseSync(dbPath)
+  extSameLen.exec("UPDATE files SET cursor = json_set(cursor, '$.parserVersion', 3)")
+  extSameLen.close()
+  assert.equal((await collect({ home, data, now: NOW + 5 * 60_000 + 1000 })).files, 3)
+  assert.deepEqual(summary(data, { now: NOW }), expectedSummary)
+})
+
+test("collect preserves in-process SQLite POSIX locks across cold and warm polls", async t => {
+  const { DatabaseSync } = await import("node:sqlite")
+  const { home, data, write } = setup(t)
+  write(join(home, ".claude", "projects", "lock-proj", "sess.jsonl"), "")
+  await collect({ home, data, now: NOW })
+  const dbPath = join(data, "usage", "usage.db")
+
+  const probeWriteLock = () => {
+    const child = spawnSync(process.execPath, [
+      "--input-type=module",
+      "-e",
+      `import { DatabaseSync } from "node:sqlite"
+       const db = new DatabaseSync(process.argv[1])
+       db.exec("PRAGMA busy_timeout = 0")
+       try {
+         db.exec("BEGIN IMMEDIATE")
+         db.exec("ROLLBACK")
+         process.stdout.write("ACQUIRED")
+       } catch (error) {
+         process.stdout.write(error?.message ?? "LOCKED")
+       } finally {
+         db.close()
+       }`,
+      dbPath,
+    ], { encoding: "utf8" })
+    assert.equal(child.status, 0, child.stderr)
+    return child.stdout.trim()
+  }
+
+  const holder = new DatabaseSync(dbPath)
+  try {
+    // Commit one write first so -wal is non-empty and WAL locks live on -shm, then hold a second write transaction.
+    holder.exec("BEGIN IMMEDIATE")
+    holder.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('lock_probe', '1')").run()
+    holder.exec("COMMIT")
+    holder.exec("BEGIN IMMEDIATE")
+    holder.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('lock_probe', '2')").run()
+
+    assert.match(probeWriteLock(), /database is locked/i)
+    assert.deepEqual(await collect({ home, data, now: NOW }), { files: 0, lines: 0, records: 0 })
+    assert.match(probeWriteLock(), /database is locked/i)
+    assert.deepEqual(await collect({ home, data, now: NOW }), { files: 0, lines: 0, records: 0 })
+    assert.match(probeWriteLock(), /database is locked/i)
+    holder.exec("ROLLBACK")
+  } finally {
+    holder.close()
+  }
+  assert.equal(probeWriteLock(), "ACQUIRED")
+})
+
+test("concurrent external cursor updates during a yielding collect do not poison the scan cache", async t => {
+  const { DatabaseSync } = await import("node:sqlite")
+  const { home, data, write } = setup(t)
+  const root = join(home, ".claude", "projects")
+  const oldTime = new Date(NOW - 3 * 3_600_000)
+  const dirTime = new Date(NOW - 10_000)
+  for (let d = 0; d < 50; d++) {
+    const dir = join(root, `proj-${d}`)
+    for (let f = 0; f < 30; f++) {
+      const file = join(dir, `sess-${f}.jsonl`)
+      write(file, "")
+      utimesSync(file, oldTime, oldTime)
+    }
+    utimesSync(dir, dirTime, dirTime)
+  }
+  utimesSync(root, dirTime, dirTime)
+
+  const initial = await collect({ home, data, now: NOW })
+  assert.equal(initial.files, 1500)
+  const dbPath = join(data, "usage", "usage.db")
+
+  // Trigger an external cursor strip while a full sweep is yielded mid-scan.
+  let mutated = false
+  const sweepAt = NOW + 6 * 60_000
+  const pending = collect({ home, data, now: sweepAt })
+  setImmediate(() => {
+    const ext = new DatabaseSync(dbPath)
+    try {
+      ext.exec("UPDATE files SET cursor = json_remove(cursor, '$.parserVersion')")
+      mutated = true
+    } finally {
+      ext.close()
+    }
+  })
+  await pending
+  assert.equal(mutated, true)
+
+  // The very next collect must see the invalidated cursors and re-parse all 1500 files.
+  const replayed = await collect({ home, data, now: sweepAt })
+  assert.equal(replayed.files, 1500)
+  // Once replayed, subsequent warm polls return to no-op immediately.
+  assert.deepEqual(await collect({ home, data, now: sweepAt }), { files: 0, lines: 0, records: 0 })
 })

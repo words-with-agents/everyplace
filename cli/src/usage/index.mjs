@@ -1,4 +1,4 @@
-import { readFileSync, statSync } from "node:fs"
+import { readdirSync, readFileSync, statSync } from "node:fs"
 import { isAbsolute, join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { MAX_BODY, regularFile, SKILL_NAME } from "../files.mjs"
@@ -6,7 +6,7 @@ import { claudeLine, codexLine, digest, label, proxyLine } from "./parse.mjs"
 import { hasT3, readT3, t3Home } from "../t3-threads.mjs"
 import { attribution } from "./attribution.mjs"
 import { aggregateUsage } from "./model-library.mjs"
-import { readNew, walk } from "./read.mjs"
+import { readNew } from "./read.mjs"
 import { DAY, EVENT_KEEP_MS, hasher, open, recentQuery, skillSamplesQuery, summaryQuery, tokensQuery, writer } from "./store.mjs"
 
 const SOURCES = [
@@ -18,6 +18,79 @@ const SOURCES = [
 const ROLLOUT_ID = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/
 const TRANSCRIPT_CURSOR_VERSION = 4
 const SAFE_REDACTION = { builtins: ["bearer", "apiKeys", "privateKey", "urlPassword", "jwt", "email"] }
+const SCAN_CACHE_LIMIT = 4
+const DIR_SETTLE_MS = 2_000
+const HOT_FILE_MS = 60 * 60_000
+const FULL_SWEEP_MS = 5 * 60_000
+const YIELD_MS = 8
+const YIELD_CHECK_EVERY = 64
+const YIELD_MAX_VISITED = 1024
+
+const scanCache = new Map()
+
+function getScanCache(key) {
+  const entry = scanCache.get(key)
+  if (!entry) return undefined
+  scanCache.delete(key)
+  scanCache.set(key, entry)
+  return entry
+}
+
+function setScanCache(key, entry) {
+  scanCache.delete(key)
+  while (scanCache.size >= SCAN_CACHE_LIMIT) scanCache.delete(scanCache.keys().next().value)
+  scanCache.set(key, entry)
+}
+
+function dbFileToken(file) {
+  const main = statSync(file, { bigint: true, throwIfNoEntry: false })
+  if (!main) return null
+  const wal = statSync(`${file}-wal`, { bigint: true, throwIfNoEntry: false })
+  const walPart = wal && wal.size > 0n
+    ? `${wal.ino}:${wal.size}:${wal.mtimeNs}`
+    : ""
+  return `${main.ino}:${main.size}:${main.mtimeNs}|${walPart}`
+}
+
+function dbStateToken(db, salt) {
+  const userVersion = db.prepare("PRAGMA user_version").get().user_version
+  const schemaVersion = db.prepare("PRAGMA schema_version").get().schema_version
+  const maxRowid = db.prepare("SELECT coalesce(max(rowid), 0) AS maxRowid FROM files").get().maxRowid
+  return `${salt}:${userVersion}:${schemaVersion}:${maxRowid}`
+}
+
+async function loadCursorStamps(db, maybeYield) {
+  const stamps = new Map()
+  for (const row of db.prepare("SELECT id, cursor FROM files").iterate()) {
+    const cursor = JSON.parse(row.cursor)
+    stamps.set(row.id, {
+      ino: cursor.ino,
+      size: cursor.size,
+      mtime: cursor.mtime,
+      parserVersion: cursor.parserVersion,
+    })
+    if (maybeYield()) await maybeYield.now()
+  }
+  return stamps
+}
+
+function dropDir(dirMap, dir) {
+  const entry = dirMap.get(dir)
+  if (!entry) return
+  dirMap.delete(dir)
+  for (const sub of entry.dirs) dropDir(dirMap, sub)
+}
+
+function stampValid(stamp, transcript) {
+  return Boolean(stamp && (!transcript || stamp.parserVersion === TRANSCRIPT_CURSOR_VERSION))
+}
+
+function stampMatches(stamp, stat, transcript) {
+  return stampValid(stamp, transcript)
+    && stamp.ino === String(stat.ino)
+    && stamp.size === stat.size
+    && stamp.mtime === stat.mtimeMs
+}
 
 let evlogLog
 let currentDrain
@@ -37,12 +110,30 @@ async function getLogger() {
 }
 
 async function collectWith({ home, data, now = Date.now() }, onDb) {
+  const file = join(data, "usage", "usage.db")
+  const cacheKey = `${home}\0${data}`
+  const preFileToken = dbFileToken(file)
   const db = open(data)
   const hash = hasher(db)
   const write = writer(db)
   const stats = { files: 0, lines: 0, records: 0 }
   let batch = []
   let logger
+  let inTransaction = false
+  let wrote = false
+
+  const begin = () => {
+    if (inTransaction) return
+    db.exec("BEGIN IMMEDIATE")
+    inTransaction = true
+    wrote = true
+  }
+
+  const commit = () => {
+    if (!inTransaction) return
+    db.exec("COMMIT")
+    inTransaction = false
+  }
 
   function flush() {
     if (!batch.length) return
@@ -55,6 +146,7 @@ async function collectWith({ home, data, now = Date.now() }, onDb) {
     }
     // evlog catches drain errors. Write outside the drain so a failure rolls the cursor back too.
     if (sanitized?.length !== batch.length) throw new Error("Usage batch was not delivered.")
+    begin()
     for (const record of sanitized) write({
       ...record,
       name: record.name == null ? record.name : label(record.name),
@@ -105,28 +197,101 @@ async function collectWith({ home, data, now = Date.now() }, onDb) {
     if (batch.length >= 128) flush()
   }
 
+  let useCache = false
+  let ownsCache = false
+  let cached
+  let fullSweep = true
+  let activeSources
+  let scanWallStart = 0
+  let startDataVersion = 0
+  let endDataVersion = 0
+  let openFileToken = null
+  let preCloseFileToken = null
+  let postStateToken = null
+  let result
   try {
-    db.exec("BEGIN IMMEDIATE")
+    const salt = db.prepare("SELECT value FROM meta WHERE key = 'salt'").get()?.value ?? ""
+    startDataVersion = db.prepare("PRAGMA data_version").get().data_version
+    endDataVersion = startDataVersion
+    openFileToken = dbFileToken(file)
+    const preStateToken = dbStateToken(db, salt)
+    cached = getScanCache(cacheKey)
+    useCache = Boolean(
+      cached
+      && !cached.busy
+      && preFileToken !== null
+      && openFileToken === preFileToken
+      && cached.dbFileToken === preFileToken
+      && cached.dbStateToken === preStateToken,
+    )
+    ownsCache = !cached?.busy
+    if (useCache) cached.busy = true
+    scanWallStart = Date.now()
+    const hotCutoff = scanWallStart - HOT_FILE_MS
+    fullSweep = !useCache
+      || Math.abs(scanWallStart - cached.fullScanWallAt) >= FULL_SWEEP_MS
+      || Math.abs(now - cached.fullScanNow) >= FULL_SWEEP_MS
+    activeSources = useCache ? cached.sources : SOURCES.map(() => new Map())
+
+    let sliceStart = performance.now()
+    let visited = 0
+    const yieldNow = async () => {
+      flush()
+      commit()
+      await new Promise(resolve => setImmediate(resolve))
+      sliceStart = performance.now()
+    }
+    const shouldYield = () => {
+      visited++
+      return visited % YIELD_MAX_VISITED === 0
+        || (visited % YIELD_CHECK_EVERY === 0 && performance.now() - sliceStart >= YIELD_MS)
+    }
+    shouldYield.now = yieldNow
+
+    let dbStamps = fullSweep ? await loadCursorStamps(db, shouldYield) : null
+
     // A real call replayed from another file has an attribution row, even when its actor is unknown.
     const removeCopy = db.prepare(`DELETE FROM events WHERE id = ? AND kind = 'model'
       AND NOT EXISTS (SELECT 1 FROM model_attribution WHERE id = events.id)`)
     function discardCopy({ source, session, key, kind }) {
-      if (kind === "model") removeCopy.run(hash(source, sessionHash(source, session), "call", key))
+      if (kind === "model") {
+        begin()
+        removeCopy.run(hash(source, sessionHash(source, session), "call", key))
+      }
     }
     const getCursor = db.prepare("SELECT cursor FROM files WHERE id = ?")
     const putCursor = db.prepare("INSERT OR REPLACE INTO files (id, cursor, mtime) VALUES (?, ?, ?)")
     let sharedBuf
-    for (const source of SOURCES) {
-      for (const path of walk(source.root(home, data), source.match, source.depth)) {
+
+    for (let sourceIndex = 0; sourceIndex < SOURCES.length; sourceIndex++) {
+      const source = SOURCES[sourceIndex]
+      const dirMap = activeSources[sourceIndex]
+      const codex = source.parse === codexLine
+      const transcript = source.parse !== proxyLine
+      const maxDepth = source.depth ?? 8
+
+      const checkFileSync = (path, cachedStamp) => {
         const stat = statSync(path, { throwIfNoEntry: false })
-        if (!stat) continue
+        if (!stat) return { done: true, stamp: null }
+        if (!dbStamps && stampMatches(cachedStamp, stat, transcript)) return { done: true, stamp: cachedStamp }
         const id = hash("file", path)
+        if (dbStamps) {
+          const preloaded = dbStamps.get(id)
+          if (stampMatches(preloaded, stat, transcript)) return { done: true, stamp: preloaded }
+        }
         const row = getCursor.get(id)
         const cursor = row && JSON.parse(row.cursor)
-        const codex = source.parse === codexLine
-        const transcript = source.parse !== proxyLine
         const resume = !transcript || cursor?.parserVersion === TRANSCRIPT_CURSOR_VERSION ? cursor : undefined
-        if (resume && resume.ino === String(stat.ino) && resume.size === stat.size && resume.mtime === stat.mtimeMs) continue
+        if (resume && resume.ino === String(stat.ino) && resume.size === stat.size && resume.mtime === stat.mtimeMs) {
+          return {
+            done: true,
+            stamp: { ino: resume.ino, size: resume.size, mtime: resume.mtime, parserVersion: resume.parserVersion },
+          }
+        }
+        return { done: false, stat, id, resume }
+      }
+
+      const processFile = async (path, stat, id, resume) => {
         logger ??= await getLogger()
         const rollout = codex && ROLLOUT_ID.exec(path)?.[1]
         const attribute = transcript && attribution({ home, path, codex, hash })
@@ -148,28 +313,174 @@ async function collectWith({ home, data, now = Date.now() }, onDb) {
             source.parse(o, legacy, discardCopy, projectCache)
           if (!copied) source.parse(o, ctx, emit, projectCache)
         }, { skipMissing: true, buffer: sharedBuf })
-        if (!next) continue
+        if (!next) return null
         for (const [sid, record] of sessions) {
           batch.push({ ...record, id: sid, session: sid })
           if (batch.length >= 128) flush()
         }
         sessions.clear()
         if (transcript) next.parserVersion = TRANSCRIPT_CURSOR_VERSION
+        begin()
         putCursor.run(id, JSON.stringify(next), stat.mtimeMs)
         stats.files++
-        if (stats.files % 100 === 0) {
-          flush()
-          db.exec("COMMIT; BEGIN IMMEDIATE")
-          await new Promise(resolve => setImmediate(resolve))
+        if (stats.files % 100 === 0) await yieldNow()
+        return {
+          ino: next.ino,
+          size: next.size,
+          mtime: next.mtime,
+          parserVersion: next.parserVersion,
+        }
+      }
+
+      const stack = [{ dir: source.root(home, data), depth: maxDepth }]
+      while (stack.length) {
+        if (shouldYield()) await yieldNow()
+        const { dir, depth } = stack.pop()
+        const dirStat = statSync(dir, { throwIfNoEntry: false })
+        if (!dirStat || !dirStat.isDirectory()) {
+          dropDir(dirMap, dir)
+          continue
+        }
+        const prev = dirMap.get(dir)
+        const dirUnchanged = Boolean(
+          prev
+          && prev.settled
+          && prev.ino === dirStat.ino
+          && prev.mtimeMs === dirStat.mtimeMs
+          && prev.ctimeMs === dirStat.ctimeMs,
+        )
+        let entry = prev
+        if (dirUnchanged) {
+          if (fullSweep || !transcript || !prev.allValid || prev.maxFileMtime >= hotCutoff) {
+            let maxFileMtime = -1
+            let allValid = true
+            for (const [filePath, prevStamp] of prev.files) {
+              if (shouldYield()) await yieldNow()
+              if (!fullSweep && transcript && stampValid(prevStamp, transcript) && prevStamp.mtime < hotCutoff) {
+                if (prevStamp.mtime > maxFileMtime) maxFileMtime = prevStamp.mtime
+                continue
+              }
+              const checked = checkFileSync(filePath, prevStamp)
+              const nextStamp = checked.done
+                ? checked.stamp
+                : await processFile(filePath, checked.stat, checked.id, checked.resume)
+              if (!nextStamp) {
+                prev.files.delete(filePath)
+                prev.settled = false
+              } else {
+                if (nextStamp !== prevStamp) prev.files.set(filePath, nextStamp)
+                if (nextStamp.mtime > maxFileMtime) maxFileMtime = nextStamp.mtime
+                if (!stampValid(nextStamp, transcript)) allValid = false
+              }
+            }
+            prev.maxFileMtime = maxFileMtime
+            prev.allValid = allValid
+          }
+        } else {
+          let entries
+          try {
+            entries = readdirSync(dir, { withFileTypes: true })
+          } catch {
+            dropDir(dirMap, dir)
+            continue
+          }
+          const nextDirs = []
+          const nextFiles = new Map()
+          for (const item of entries) {
+            const full = join(dir, item.name)
+            if (item.isDirectory() && depth > 0) nextDirs.push(full)
+            else if (item.isFile() && source.match.test(item.name)) nextFiles.set(full, prev?.files.get(full) ?? null)
+          }
+          if (prev) {
+            const kept = new Set(nextDirs)
+            for (const oldSub of prev.dirs) if (!kept.has(oldSub)) dropDir(dirMap, oldSub)
+          }
+          let maxFileMtime = -1
+          let allValid = true
+          let vanished = false
+          for (const [filePath, prevStamp] of nextFiles) {
+            if (shouldYield()) await yieldNow()
+            const checked = checkFileSync(filePath, prevStamp)
+            const nextStamp = checked.done
+              ? checked.stamp
+              : await processFile(filePath, checked.stat, checked.id, checked.resume)
+            if (!nextStamp) {
+              nextFiles.delete(filePath)
+              vanished = true
+            } else {
+              if (nextStamp !== prevStamp) nextFiles.set(filePath, nextStamp)
+              if (nextStamp.mtime > maxFileMtime) maxFileMtime = nextStamp.mtime
+              if (!stampValid(nextStamp, transcript)) allValid = false
+            }
+          }
+          entry = {
+            ino: dirStat.ino,
+            mtimeMs: dirStat.mtimeMs,
+            ctimeMs: dirStat.ctimeMs,
+            settled: !vanished && dirStat.mtimeMs < scanWallStart - DIR_SETTLE_MS,
+            dirs: nextDirs,
+            files: nextFiles,
+            maxFileMtime,
+            allValid,
+          }
+          dirMap.set(dir, entry)
+        }
+        for (let i = entry.dirs.length - 1; i >= 0; i--) {
+          stack.push({ dir: entry.dirs[i], depth: depth - 1 })
         }
       }
     }
+
+    dbStamps = null
     flush()
-    db.exec("COMMIT")
-    return onDb ? onDb(db) : stats
+    commit()
+    result = onDb ? onDb(db) : stats
+    if (wrote || preFileToken === null) {
+      db.exec("PRAGMA busy_timeout = 0")
+      db.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get()
+    }
+    preCloseFileToken = dbFileToken(file)
+    endDataVersion = db.prepare("PRAGMA data_version").get().data_version
+    if (endDataVersion === startDataVersion) {
+      postStateToken = wrote || preFileToken === null || openFileToken !== preFileToken
+        ? dbStateToken(db, salt)
+        : preStateToken
+    }
+  } catch (error) {
+    if (inTransaction) {
+      try { db.exec("ROLLBACK") } catch {}
+      inTransaction = false
+    }
+    if (ownsCache) scanCache.delete(cacheKey)
+    throw error
   } finally {
+    if (useCache) cached.busy = false
     db.close()
   }
+
+  if (ownsCache) {
+    const postFileToken = dbFileToken(file)
+    if (
+      endDataVersion !== startDataVersion
+      || preCloseFileToken === null
+      || postFileToken === null
+      || postFileToken !== preCloseFileToken
+      || postStateToken === null
+      || (!wrote && preFileToken !== null && openFileToken === preFileToken && postFileToken !== preFileToken)
+    ) {
+      scanCache.delete(cacheKey)
+    } else {
+      setScanCache(cacheKey, {
+        busy: false,
+        dbFileToken: postFileToken,
+        dbStateToken: postStateToken,
+        fullScanWallAt: fullSweep ? scanWallStart : cached.fullScanWallAt,
+        fullScanNow: fullSweep ? now : cached.fullScanNow,
+        sources: activeSources,
+      })
+    }
+  }
+  return result
 }
 
 export async function collect(where) {
