@@ -23,7 +23,7 @@ function memoizeMachineTargets(
     }
     const next = new Map<string, Set<string>>()
     const nextIds: string[] = []
-    const nextLists: Machine["exclusions"][][] = []
+    const nextLists: Machine["exclusions"][] = []
     for (let i = 0; i < list.length; i++) {
       const machine = list[i]!
       const entries = pick(machine)

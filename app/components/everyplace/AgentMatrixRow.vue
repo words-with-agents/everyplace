@@ -25,13 +25,15 @@ defineSlots<{
   lead?: (props: { row: Row }) => unknown
 }>()
 
-const onToggle = Object.fromEntries(
-  agents.map(agent => [agent.id, (value: unknown) => props.targets.set(props.machine, props.row.items, agent.id, !!value)]),
-) as Record<SkillAgent, (value: unknown) => void>
+const onToggle: Record<SkillAgent, (value: unknown) => void> = {
+  codex: value => props.targets.set(props.machine, props.row.items, "codex", !!value),
+  claude: value => props.targets.set(props.machine, props.row.items, "claude", !!value),
+}
 
-const onReset = Object.fromEntries(
-  agents.map(agent => [agent.id, () => props.targets.set(props.machine, props.row.items, agent.id, null)]),
-) as Record<SkillAgent, () => void>
+const onReset: Record<SkillAgent, () => void> = {
+  codex: () => props.targets.set(props.machine, props.row.items, "codex", null),
+  claude: () => props.targets.set(props.machine, props.row.items, "claude", null),
+}
 </script>
 
 <template>
