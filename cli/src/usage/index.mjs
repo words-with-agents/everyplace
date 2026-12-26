@@ -7,7 +7,11 @@ import { hasT3, readT3, t3Home } from "../t3-threads.mjs"
 import { attribution } from "./attribution.mjs"
 import { aggregateUsage } from "./model-library.mjs"
 import { readNew } from "./read.mjs"
-import { DAY, EVENT_KEEP_MS, hasher, open, recentQuery, skillSamplesQuery, summaryQuery, tokensQuery, writer } from "./store.mjs"
+import {
+  clearDailyCacheOk, dailyCacheReady, dailySummaryFromQuery, dailySummaryQuery, dailyTokensFromQuery, dailyTokensQuery,
+  DAY, EVENT_KEEP_MS, hasher, isDailyCacheOk, open, rebuildDailyCacheInTx, recentQuery, refreshDailyDays,
+  setDailyCacheOk, skillSamplesQuery, summaryQuery, tokensQuery, utcDayRange, writer,
+} from "./store.mjs"
 
 const SOURCES = [
   { parse: claudeLine, root: (home) => join(home, ".claude", "projects"), match: /\.jsonl$/ },
@@ -25,6 +29,84 @@ const FULL_SWEEP_MS = 5 * 60_000
 const YIELD_MS = 8
 const YIELD_CHECK_EVERY = 64
 const YIELD_MAX_VISITED = 1024
+const BATCH_LIMIT = 256
+
+const sqlMax = (a, b) => (a == null || b == null ? null : Math.max(a, b))
+const minDefined = (a, b) => (a == null ? (b ?? null) : b == null ? a : Math.min(a, b))
+const maxDefined = (a, b) => (a == null ? (b ?? null) : b == null ? a : Math.max(a, b))
+
+function hasMeasuredConflict(prev, next) {
+  return Boolean(
+    prev.measured && !next.measured && (
+      (prev.kind == null && next.kind != null)
+      || (prev.name == null && next.name != null)
+      || (prev.server == null && next.server != null)
+      || (prev.durationMs == null && next.durationMs != null)
+    ),
+  )
+}
+
+function mergeRecord(prev, next) {
+  const measured = Boolean(next.measured)
+  const prevTokens = prev.tokens
+  const nextTokens = next.tokens
+  const tokens = prevTokens && nextTokens
+    ? {
+        input: sqlMax(prevTokens.input, nextTokens.input),
+        cacheRead: sqlMax(prevTokens.cacheRead, nextTokens.cacheRead),
+        cacheWrite: sqlMax(prevTokens.cacheWrite, nextTokens.cacheWrite),
+        output: sqlMax(prevTokens.output, nextTokens.output),
+      }
+    : undefined
+  const kind = measured ? (next.kind ?? prev.kind ?? null) : (prev.kind ?? next.kind ?? null)
+  const name = measured ? (next.name ?? prev.name ?? null) : (prev.name ?? next.name ?? null)
+  const server = measured ? (next.server ?? prev.server ?? null) : (prev.server ?? next.server ?? null)
+  const durationMs = measured ? (next.durationMs ?? prev.durationMs ?? null) : (prev.durationMs ?? next.durationMs ?? null)
+  const merged = {
+    source: prev.source,
+    rawKey: prev.rawKey,
+    session: prev.session ?? next.session ?? null,
+    invocationKey: prev.invocationKey ?? next.invocationKey ?? null,
+    kind,
+    name,
+    server,
+    ts: minDefined(prev.ts, next.ts),
+    endTs: maxDefined(prev.endTs, next.endTs),
+    durationMs,
+    error: Boolean(prev.error || next.error),
+    measured: Boolean(prev.measured || next.measured),
+  }
+  if (tokens !== undefined) merged.tokens = tokens
+  if (kind === "model") {
+    const prevRun = prev.run ?? null
+    const nextRun = next.run ?? null
+    merged.actor = prev.actor === "human" && next.actor === "automation" && prevRun === nextRun
+      ? next.actor
+      : (prev.actor ?? next.actor ?? null)
+    merged.run = prevRun ?? nextRun
+    merged.costUsd = maxDefined(prev.costUsd, next.costUsd)
+  }
+  if (prev.project || prev.status || next.project || next.status) {
+    const prevHas = Boolean(prev.project || prev.status)
+    const nextHas = Boolean(next.project || next.status)
+    if (prevHas && nextHas) {
+      merged.project = prev.project ?? next.project ?? null
+      const prevAt = prev.stateAt ?? 0
+      const nextAt = next.stateAt
+      merged.status = nextAt != null && nextAt >= prevAt ? (next.status ?? null) : (prev.status ?? null)
+      merged.stateAt = Math.max(prevAt, nextAt ?? 0)
+    } else if (nextHas) {
+      merged.project = next.project ?? null
+      merged.status = next.status ?? null
+      merged.stateAt = next.stateAt ?? null
+    } else {
+      merged.project = prev.project ?? null
+      merged.status = prev.status ?? null
+      merged.stateAt = prev.stateAt ?? null
+    }
+  }
+  return merged
+}
 
 const scanCache = new Map()
 
@@ -117,43 +199,108 @@ async function collectWith({ home, data, now = Date.now() }, onDb) {
   const hash = hasher(db)
   const write = writer(db)
   const stats = { files: 0, lines: 0, records: 0 }
-  let batch = []
+  const batchMap = new Map()
+  const dirtyDayNums = new Set()
   let logger
   let inTransaction = false
   let wrote = false
+  let cacheValidInTx = false
+  let movedTrackingReady = false
+  let readMoved
+  let clearMoved
 
   const begin = () => {
     if (inTransaction) return
+    if (!movedTrackingReady) {
+      db.exec(`
+        CREATE TEMP TABLE IF NOT EXISTS _daily_moved (day_num INTEGER);
+        CREATE TEMP TRIGGER IF NOT EXISTS _events_day_moved AFTER UPDATE ON events
+        WHEN coalesce(old.ts, old.end_ts) >= 0
+          AND coalesce(old.ts, old.end_ts) / 86400000 != coalesce(new.ts, new.end_ts) / 86400000
+        BEGIN
+          INSERT INTO _daily_moved VALUES (coalesce(old.ts, old.end_ts) / 86400000);
+        END;
+      `)
+      readMoved = db.prepare("SELECT DISTINCT day_num FROM _daily_moved")
+      clearMoved = db.prepare("DELETE FROM _daily_moved")
+      movedTrackingReady = true
+    }
     db.exec("BEGIN IMMEDIATE")
     inTransaction = true
     wrote = true
+    cacheValidInTx = isDailyCacheOk(db)
+    if (cacheValidInTx) clearDailyCacheOk(db)
   }
 
   const commit = () => {
     if (!inTransaction) return
+    if (cacheValidInTx) {
+      for (const row of readMoved.all()) dirtyDayNums.add(row.day_num)
+      clearMoved.run()
+      if (dirtyDayNums.size) {
+        refreshDailyDays(db, dirtyDayNums)
+        dirtyDayNums.clear()
+      }
+      setDailyCacheOk(db)
+    } else {
+      clearMoved.run()
+      dirtyDayNums.clear()
+      rebuildDailyCacheInTx(db)
+    }
     db.exec("COMMIT")
     inTransaction = false
   }
 
   function flush() {
-    if (!batch.length) return
+    if (!batchMap.size) return
+    const records = []
+    for (const entry of batchMap.values()) {
+      const { rawKey, invocationKey, ...rest } = entry
+      if (rest.kind === "session") {
+        records.push({ ...rest, id: rest.session })
+      } else {
+        records.push({
+          ...rest,
+          id: hash(rest.source, rest.session, "call", rawKey),
+          invocationId: invocationKey ? hash(rest.source, rest.session, "call", invocationKey) : null,
+        })
+      }
+    }
     let sanitized
     currentDrain = ({ event }) => { sanitized = event.usage }
     try {
-      logger.info({ usage: batch })
+      logger.info({ usage: records })
     } finally {
       currentDrain = undefined
     }
     // evlog catches drain errors. Write outside the drain so a failure rolls the cursor back too.
-    if (sanitized?.length !== batch.length) throw new Error("Usage batch was not delivered.")
+    if (sanitized?.length !== records.length) throw new Error("Usage batch was not delivered.")
     begin()
-    for (const record of sanitized) write({
-      ...record,
-      name: record.name == null ? record.name : label(record.name),
-      server: record.server ? label(record.server) : record.server,
-    })
+    for (const record of sanitized) {
+      const at = write({
+        ...record,
+        name: record.name == null ? record.name : label(record.name),
+        server: record.server ? label(record.server) : record.server,
+      })
+      if (at != null && at >= 0) dirtyDayNums.add(Math.floor(at / DAY))
+    }
     stats.records += sanitized.length
-    batch = []
+    batchMap.clear()
+  }
+
+  function queueBatch(batchKey, entry) {
+    const existing = batchMap.get(batchKey)
+    if (existing) {
+      if (hasMeasuredConflict(existing, entry)) {
+        flush()
+        batchMap.set(batchKey, entry)
+      } else {
+        batchMap.set(batchKey, mergeRecord(existing, entry))
+      }
+      return
+    }
+    batchMap.set(batchKey, entry)
+    if (batchMap.size >= BATCH_LIMIT) flush()
   }
 
   const projectCache = new Map()
@@ -190,11 +337,12 @@ async function collectWith({ home, data, now = Date.now() }, onDb) {
       return
     }
     const sid = session ? sessionHash(record.source, session) : null
-    batch.push({
-      ...record, id: hash(record.source, sid, "call", key), session: sid,
-      invocationId: invocationKey ? hash(record.source, sid, "call", invocationKey) : null,
+    queueBatch(`${record.source}\0${sid ?? ""}\0${key}`, {
+      ...record,
+      rawKey: key,
+      invocationKey: invocationKey ?? null,
+      session: sid,
     })
-    if (batch.length >= 128) flush()
   }
 
   let useCache = false
@@ -252,11 +400,12 @@ async function collectWith({ home, data, now = Date.now() }, onDb) {
 
     // A real call replayed from another file has an attribution row, even when its actor is unknown.
     const removeCopy = db.prepare(`DELETE FROM events WHERE id = ? AND kind = 'model'
-      AND NOT EXISTS (SELECT 1 FROM model_attribution WHERE id = events.id)`)
+      AND NOT EXISTS (SELECT 1 FROM model_attribution WHERE id = events.id) RETURNING ts`)
     function discardCopy({ source, session, key, kind }) {
       if (kind === "model") {
         begin()
-        removeCopy.run(hash(source, sessionHash(source, session), "call", key))
+        const removed = removeCopy.get(hash(source, sessionHash(source, session), "call", key))
+        if (removed?.ts != null && removed.ts >= 0) dirtyDayNums.add(Math.floor(removed.ts / DAY))
       }
     }
     const getCursor = db.prepare("SELECT cursor FROM files WHERE id = ?")
@@ -315,8 +464,7 @@ async function collectWith({ home, data, now = Date.now() }, onDb) {
         }, { skipMissing: true, buffer: sharedBuf })
         if (!next) return null
         for (const [sid, record] of sessions) {
-          batch.push({ ...record, id: sid, session: sid })
-          if (batch.length >= 128) flush()
+          queueBatch(`session\0${sid}`, { ...record, rawKey: null, invocationKey: null, session: sid })
         }
         sessions.clear()
         if (transcript) next.parserVersion = TRANSCRIPT_CURSOR_VERSION
@@ -435,7 +583,7 @@ async function collectWith({ home, data, now = Date.now() }, onDb) {
     flush()
     commit()
     result = onDb ? onDb(db) : stats
-    if (wrote || preFileToken === null) {
+    if (wrote || preFileToken === null || openFileToken !== preFileToken) {
       db.exec("PRAGMA busy_timeout = 0")
       db.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get()
     }
@@ -497,11 +645,25 @@ const read = (data, fn, empty = []) => {
   }
 }
 
-const querySummary = (db, { now = Date.now(), start = 0, end = Math.floor(now / DAY) * DAY + DAY, limit = -1, offset = 0 } = {}) =>
-  db.prepare(summaryQuery).all(start, end, limit, offset).map((r) => ({ ...r }))
+const querySummary = (db, { now = Date.now(), start = 0, end = Math.floor(now / DAY) * DAY + DAY, limit = -1, offset = 0 } = {}) => {
+  const range = utcDayRange(start, end)
+  if (range && dailyCacheReady(db)) {
+    const sql = range.endDay === null ? dailySummaryFromQuery : dailySummaryQuery
+    const params = range.endDay === null ? [range.startDay, limit, offset] : [range.startDay, range.endDay, limit, offset]
+    return db.prepare(sql).all(...params).map((r) => ({ ...r }))
+  }
+  return db.prepare(summaryQuery).all(start, end, limit, offset).map((r) => ({ ...r }))
+}
 
-const queryTokens = (db, { start = 0, end = Math.floor(Date.now() / DAY) * DAY + DAY } = {}) =>
-  db.prepare(tokensQuery).all(start, end).map((r) => ({ ...r }))
+const queryTokens = (db, { start = 0, end = Math.floor(Date.now() / DAY) * DAY + DAY } = {}) => {
+  const range = utcDayRange(start, end)
+  if (range && dailyCacheReady(db)) {
+    const sql = range.endDay === null ? dailyTokensFromQuery : dailyTokensQuery
+    const params = range.endDay === null ? [range.startDay] : [range.startDay, range.endDay]
+    return db.prepare(sql).all(...params).map((r) => ({ ...r }))
+  }
+  return db.prepare(tokensQuery).all(start, end).map((r) => ({ ...r }))
+}
 
 const queryRecent = (db, limit = 50, { start = 0, end = Math.floor(Date.now() / DAY) * DAY + DAY, offset = 0 } = {}) =>
   db.prepare(recentQuery).all(start, end, Math.max(1, Math.min(1000, Math.floor(limit) || 50)), offset).map((r) => ({

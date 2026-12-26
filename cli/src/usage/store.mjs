@@ -5,8 +5,18 @@ import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 
 export const DAY = 86_400_000
+const MAX_UTC_DAY = 2_932_896 // 9999-12-31T00:00:00.000Z / DAY
+const MAX_UTC_MS = MAX_UTC_DAY * DAY
+const utcDay = (ms) => new Date(ms).toISOString().slice(0, 10)
 
-// Local usage reads all of history by default, so events stay two years. Their attribution and session rows go with them.
+export function utcDayRange(start, end) {
+  if (!Number.isSafeInteger(start) || start < 0 || start >= MAX_UTC_MS || start % DAY !== 0) return null
+  if (end === Infinity) return { startDay: utcDay(start), endDay: null }
+  if (!Number.isSafeInteger(end) || end < 0 || end > MAX_UTC_MS || end % DAY !== 0) return null
+  return { startDay: utcDay(start), endDay: utcDay(end) }
+}
+
+// Local usage reads all of history by default, so events stay two years. Their attribution, session and daily rollup rows go with them.
 // meta (salt) and files (one scan cursor per transcript) are state, not history: dropping a cursor would re-read the whole transcript.
 export const EVENT_KEEP_MS = 730 * DAY
 const usageBudgets = (db, now) => {
@@ -23,6 +33,24 @@ const TOKENS = ["input", "cache_read", "cache_write", "output"]
 
 const dbPath = (data) => join(data, "usage", "usage.db")
 
+export function isDailyCacheOk(db) {
+  return db.prepare("SELECT value FROM meta WHERE key = 'daily_cache_ok'").get()?.value === "1"
+}
+
+export function dailyCacheReady(db) {
+  const tables = db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name IN ('meta', 'daily_summary', 'daily_tokens')").get()?.n
+  if (tables !== 3) return false
+  return isDailyCacheOk(db)
+}
+
+export function clearDailyCacheOk(db) {
+  db.prepare("DELETE FROM meta WHERE key = 'daily_cache_ok'").run()
+}
+
+export function setDailyCacheOk(db) {
+  db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('daily_cache_ok', '1')").run()
+}
+
 export function open(data, { create = true } = {}) {
   const file = dbPath(data)
   if (!create && !existsSync(file)) return null
@@ -30,6 +58,7 @@ export function open(data, { create = true } = {}) {
   if (!create) return new DatabaseSync(file, { readOnly: true })
   const db = openLocalStore(file)
   db.exec(`
+    PRAGMA cache_size = -16384;
     CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS files (id TEXT PRIMARY KEY, cursor TEXT NOT NULL, mtime INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS events (
@@ -38,9 +67,36 @@ export function open(data, { create = true } = {}) {
     );
     CREATE TABLE IF NOT EXISTS model_attribution (id TEXT PRIMARY KEY, actor TEXT, run TEXT, cost_usd REAL);
     CREATE TABLE IF NOT EXISTS session_state (id TEXT PRIMARY KEY, project TEXT, status TEXT, state_at INTEGER);
+    -- 2 years, same as events, pruned with events
+    CREATE TABLE IF NOT EXISTS daily_summary (
+      day TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, server TEXT NOT NULL,
+      calls INTEGER NOT NULL, errors INTEGER NOT NULL, timed INTEGER NOT NULL, duration_ms INTEGER NOT NULL,
+      PRIMARY KEY (day, kind, name, server)
+    ) WITHOUT ROWID;
+    -- 2 years, same as events, pruned with events
+    CREATE TABLE IF NOT EXISTS daily_tokens (
+      day TEXT NOT NULL, source TEXT NOT NULL, name TEXT NOT NULL,
+      calls INTEGER NOT NULL, input INTEGER, cache_read INTEGER, cache_write INTEGER, output INTEGER,
+      PRIMARY KEY (day, source, name)
+    ) WITHOUT ROWID;
     CREATE INDEX IF NOT EXISTS session_end ON events (end_ts) WHERE kind = 'session';
     CREATE INDEX IF NOT EXISTS events_ts ON events (coalesce(ts, end_ts));
     CREATE INDEX IF NOT EXISTS events_model_ts ON events (ts) WHERE kind = 'model';
+    CREATE TRIGGER IF NOT EXISTS events_daily_insert AFTER INSERT ON events
+    WHEN EXISTS (SELECT 1 FROM meta WHERE key = 'daily_cache_ok')
+    BEGIN
+      DELETE FROM meta WHERE key = 'daily_cache_ok';
+    END;
+    CREATE TRIGGER IF NOT EXISTS events_daily_update AFTER UPDATE ON events
+    WHEN EXISTS (SELECT 1 FROM meta WHERE key = 'daily_cache_ok')
+    BEGIN
+      DELETE FROM meta WHERE key = 'daily_cache_ok';
+    END;
+    CREATE TRIGGER IF NOT EXISTS events_daily_delete AFTER DELETE ON events
+    WHEN EXISTS (SELECT 1 FROM meta WHERE key = 'daily_cache_ok')
+    BEGIN
+      DELETE FROM meta WHERE key = 'daily_cache_ok';
+    END;
   `)
   const version = db.prepare("PRAGMA user_version")
   if (version.get().user_version < 4) {
@@ -63,7 +119,38 @@ export function open(data, { create = true } = {}) {
     CREATE INDEX IF NOT EXISTS events_invocation ON events (invocation_id) WHERE invocation_id IS NOT NULL;
     CREATE INDEX IF NOT EXISTS events_session_activity ON events (source, session, coalesce(ts, end_ts)) WHERE kind IS NOT NULL AND kind NOT IN ('model', 'session') AND name IS NOT NULL;
   `)
-  maintain(db, { name: "usage", budgets: usageBudgets(db, Date.now()) })
+  const now = Date.now()
+  const budgets = usageBudgets(db, now)
+  const dvBefore = db.prepare("PRAGMA data_version").get().data_version
+  let expiredDayNums = null
+  if (budgets.length && isDailyCacheOk(db)) {
+    const cutoff = Math.trunc(now - EVENT_KEEP_MS)
+    expiredDayNums = new Set(
+      db.prepare("SELECT DISTINCT coalesce(ts, end_ts) / 86400000 AS dayNum FROM events WHERE coalesce(ts, end_ts) < ? AND coalesce(end_ts, ts) < ? AND coalesce(ts, end_ts) >= 0")
+        .all(cutoff, cutoff)
+        .map(row => row.dayNum),
+    )
+  }
+  const maintained = maintain(db, { name: "usage", budgets, now })
+  if (maintained && expiredDayNums?.size) {
+    db.exec("BEGIN IMMEDIATE")
+    try {
+      // Hold the writer lock from the version check through cache publication.
+      const dvAfter = db.prepare("PRAGMA data_version").get().data_version
+      if (dvAfter === dvBefore) {
+        refreshDailyDays(db, expiredDayNums)
+        setDailyCacheOk(db)
+      } else {
+        rebuildDailyCacheInTx(db)
+      }
+      db.exec("COMMIT")
+    } catch (error) {
+      try { db.exec("ROLLBACK") } catch {}
+      throw error
+    }
+  } else if (!isDailyCacheOk(db)) {
+    rebuildDailyCache(db)
+  }
   return db
 }
 
@@ -90,7 +177,8 @@ const UPSERT = `
     ts = coalesce(min(events.ts, excluded.ts), events.ts, excluded.ts),
     end_ts = coalesce(max(events.end_ts, excluded.end_ts), events.end_ts, excluded.end_ts),
     duration_ms = coalesce(CASE WHEN :measured THEN excluded.duration_ms END, events.duration_ms, excluded.duration_ms),
-    error = max(events.error, excluded.error)`
+    error = max(events.error, excluded.error)
+  RETURNING coalesce(ts, end_ts) AS at`
 
 export const writer = (db) => {
   const stmt = db.prepare(UPSERT)
@@ -108,7 +196,7 @@ export const writer = (db) => {
       status = CASE WHEN excluded.state_at >= coalesce(session_state.state_at, 0) THEN excluded.status ELSE session_state.status END,
       state_at = max(coalesce(session_state.state_at, 0), coalesce(excluded.state_at, 0))`)
   return (r) => {
-    stmt.run({
+    const row = stmt.get({
       measured: r.measured ? 1 : 0, id: r.id, source: r.source, session: r.session ?? null, kind: r.kind ?? null, name: r.name ?? null, server: r.server ?? null,
       ts: r.ts ?? null, endTs: r.endTs ?? null, durationMs: r.durationMs ?? null, error: r.error ? 1 : 0,
       invocationId: r.invocationId ?? null,
@@ -116,6 +204,7 @@ export const writer = (db) => {
     })
     if (r.kind === "model") attribute.run(r.id, r.actor ?? null, r.run ?? null, r.costUsd ?? null)
     if (r.project || r.status) state.run(r.id, r.project ?? null, r.status ?? null, r.stateAt ?? null)
+    return row?.at ?? null
   }
 }
 
@@ -129,7 +218,7 @@ export const summaryQuery = `
   SELECT strftime('%Y-%m-%d', at / 1000, 'unixepoch') AS day, kind, name, coalesce(server, '') AS server,
     count(*) AS calls, sum(error) AS errors, count(dur) AS timed, coalesce(sum(dur), 0) AS durationMs
   FROM (${rows}) WHERE at >= ? AND at < ?
-  GROUP BY day, kind, name, server ORDER BY day, kind, name, server LIMIT ? OFFSET ?`
+  GROUP BY day, kind, name, coalesce(server, '') ORDER BY day, kind, name, server LIMIT ? OFFSET ?`
 
 export const recentQuery = `SELECT * FROM (${rows}) WHERE at >= ? AND at < ? ORDER BY at DESC, rowid DESC LIMIT ? OFFSET ?`
 
@@ -183,3 +272,78 @@ export const tokensQuery = `
     sum(input) AS input, sum(cache_read) AS cacheRead, sum(cache_write) AS cacheWrite, sum(output) AS output
   FROM events WHERE kind = 'model' AND name IS NOT NULL AND ts >= ? AND ts < ?
   GROUP BY day, source, name ORDER BY day, source, name`
+
+export const dailySummaryQuery = `
+  SELECT day, kind, name, server, calls, errors, timed, duration_ms AS durationMs
+  FROM daily_summary WHERE day >= ? AND day < ?
+  ORDER BY day, kind, name, server LIMIT ? OFFSET ?`
+
+export const dailySummaryFromQuery = `
+  SELECT day, kind, name, server, calls, errors, timed, duration_ms AS durationMs
+  FROM daily_summary WHERE day >= ?
+  ORDER BY day, kind, name, server LIMIT ? OFFSET ?`
+
+export const dailyTokensQuery = `
+  SELECT day, source, name, calls, input, cache_read AS cacheRead, cache_write AS cacheWrite, output
+  FROM daily_tokens WHERE day >= ? AND day < ?
+  ORDER BY day, source, name`
+
+export const dailyTokensFromQuery = `
+  SELECT day, source, name, calls, input, cache_read AS cacheRead, cache_write AS cacheWrite, output
+  FROM daily_tokens WHERE day >= ?
+  ORDER BY day, source, name`
+
+export function refreshDailyDays(db, dayNums) {
+  const delSummary = db.prepare("DELETE FROM daily_summary WHERE day = ?")
+  const insSummary = db.prepare(`
+    INSERT INTO daily_summary (day, kind, name, server, calls, errors, timed, duration_ms)
+    SELECT strftime('%Y-%m-%d', at / 1000, 'unixepoch') AS day, kind, name, coalesce(server, '') AS server,
+      count(*) AS calls, sum(error) AS errors, count(dur) AS timed, coalesce(sum(dur), 0) AS duration_ms
+    FROM (${rows}) WHERE at >= ? AND at < ?
+    GROUP BY day, kind, name, coalesce(server, '')`)
+  const delTokens = db.prepare("DELETE FROM daily_tokens WHERE day = ?")
+  const insTokens = db.prepare(`
+    INSERT INTO daily_tokens (day, source, name, calls, input, cache_read, cache_write, output)
+    SELECT strftime('%Y-%m-%d', ts / 1000, 'unixepoch') AS day, source, name, count(*) AS calls,
+      sum(input) AS input, sum(cache_read) AS cache_read, sum(cache_write) AS cache_write, sum(output) AS output
+    FROM events WHERE kind = 'model' AND name IS NOT NULL AND ts >= ? AND ts < ?
+    GROUP BY day, source, name`)
+  for (const dayNum of dayNums) {
+    if (!Number.isSafeInteger(dayNum) || dayNum < 0 || dayNum >= MAX_UTC_DAY) continue
+    const dayStart = dayNum * DAY
+    const dayEnd = dayStart + DAY
+    const day = utcDay(dayStart)
+    delSummary.run(day)
+    insSummary.run(dayStart, dayEnd)
+    delTokens.run(day)
+    insTokens.run(dayStart, dayEnd)
+  }
+}
+
+export function rebuildDailyCacheInTx(db) {
+  db.exec("DELETE FROM daily_summary; DELETE FROM daily_tokens")
+  db.prepare(`
+    INSERT INTO daily_summary (day, kind, name, server, calls, errors, timed, duration_ms)
+    SELECT strftime('%Y-%m-%d', at / 1000, 'unixepoch') AS day, kind, name, coalesce(server, '') AS server,
+      count(*) AS calls, sum(error) AS errors, count(dur) AS timed, coalesce(sum(dur), 0) AS duration_ms
+    FROM (${rows}) WHERE at >= 0 AND at < ?
+    GROUP BY day, kind, name, coalesce(server, '')`).run(MAX_UTC_MS)
+  db.prepare(`
+    INSERT INTO daily_tokens (day, source, name, calls, input, cache_read, cache_write, output)
+    SELECT strftime('%Y-%m-%d', ts / 1000, 'unixepoch') AS day, source, name, count(*) AS calls,
+      sum(input) AS input, sum(cache_read) AS cache_read, sum(cache_write) AS cache_write, sum(output) AS output
+    FROM events WHERE kind = 'model' AND name IS NOT NULL AND ts >= 0 AND ts < ?
+    GROUP BY day, source, name`).run(MAX_UTC_MS)
+  setDailyCacheOk(db)
+}
+
+export function rebuildDailyCache(db) {
+  db.exec("BEGIN IMMEDIATE")
+  try {
+    rebuildDailyCacheInTx(db)
+    db.exec("COMMIT")
+  } catch (error) {
+    try { db.exec("ROLLBACK") } catch {}
+    throw error
+  }
+}
