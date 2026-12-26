@@ -355,7 +355,7 @@ async function scanTranscriptRootAsync(realRoot: string, homes: string[]): Promi
 
   const workerCount = Math.min(FOLDER_SCAN_CONCURRENCY, items.length)
   let cursor = 0
-  await Promise.all(Array.from({ length: workerCount }, async () => {
+  const workers = Array.from({ length: workerCount }, async () => {
     while (cursor < items.length) {
       const [name, folder] = items[cursor++]
       const stat = await lstatOnlySafe(folder.path)
@@ -380,7 +380,15 @@ async function scanTranscriptRootAsync(realRoot: string, homes: string[]): Promi
         })
       }
     }
-  }))
+  })
+  try {
+    await Promise.all(workers)
+  } catch (error) {
+    // Stop assigning folders and drain in-flight writes before releasing the root lock.
+    cursor = items.length
+    await Promise.allSettled(workers)
+    throw error
+  }
   return index
 }
 

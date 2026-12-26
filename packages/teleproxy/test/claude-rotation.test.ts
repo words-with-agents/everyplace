@@ -1020,3 +1020,25 @@ test("concurrent async lookups on a shared root serialize cold builds without du
   assert.ok(hit2.name && hit2.registration)
   assert.equal(readdirMock.mock.callCount(), 1 + folderCount)
 })
+
+test("failed transcript scans drain folder workers before reporting the error", async t => {
+  const { dir, root } = claudeFixture(t, ["alpha"])
+  const projects = join(root, "alpha", "projects")
+  for (const name of ["a", "b"]) mkdirSync(join(projects, name), { recursive: true })
+
+  const denied = Object.assign(new Error("permission denied"), { code: "EACCES" })
+  const original = fsp.lstat
+  let calls = 0
+  let completed = 0
+  t.mock.method(fsp, "lstat", async (path: string) => {
+    if (++calls === 1) throw denied
+    const stat = await original(path)
+    completed++
+    return stat
+  })
+
+  const lookup = () => selectClaudeAsync(dir, new Router(), { key: hash("session", randomUUID()), resume: true, probe: true })
+  await assert.rejects(lookup(), denied)
+  assert.equal(completed, 1)
+  assert.equal((await lookup()).error, "unknown_session")
+})
