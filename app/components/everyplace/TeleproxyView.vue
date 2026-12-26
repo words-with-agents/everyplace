@@ -22,7 +22,7 @@ const providers = {
 }
 const primary = computed(() => props.workspace.machines.find(m => m.id === props.workspace.primaryMachineId))
 const path = `/api/workspaces/${props.workspace.id}/teleproxy` as const
-const { data, error, status, refresh: reload } = useFetch(path, { server: false, watch: [() => primary.value?.id] })
+const { data, error, status, refresh: reload } = useFetch(path, { server: false, deep: false, watch: [() => primary.value?.id] })
 const loading = computed(() => status.value === "idle" || status.value === "pending")
 const report = computed(() => data.value?.report?.machineId === primary.value?.id ? data.value?.report : null)
 const accounts = computed(() => report.value?.accounts ?? [])

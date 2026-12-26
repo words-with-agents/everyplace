@@ -4,8 +4,8 @@
 import { useEventListener, useLocalStorage } from "@vueuse/core"
 import { dailyTokens, formatShare, formatTokens, formatUsd, mergeUsage, mergeUsageByMachine, PROVIDER_ORDER, PROVIDERS } from "../../../shared/usage-cost"
 import type { ModelPrice, ModelTotals, TokenTotals, UsageGroup, UsageProvider } from "../../../shared/usage-cost"
-import { machineIds, summarize, usageRanges, utcDay } from "../../../shared/usage-view"
-import type { UsageRange, UsageRow } from "../../../shared/usage-view"
+import { expandUsageSnapshots, machineIds, summarize, usageRanges, utcDay } from "../../../shared/usage-view"
+import type { UsageRange, UsageRow, UsageSnapshot } from "../../../shared/usage-view"
 import type { WorkspaceDetail } from "../../../shared/workspace"
 import { computerColors, distinctColors } from "../../utils/computer"
 import CopyPrompt from "./CopyPrompt.vue"
@@ -50,9 +50,12 @@ async function load() {
   failed.value = false
   limitsKey.value++
   try {
-    const data = await $fetch<{ rows: UsageRow[] }>(`/api/workspaces/${props.workspace.id}/usage`)
-    rows.value = data.rows
-    if (!data.rows.some(row => row.machineId === removedId.value)) removedId.value = ""
+    const data = await $fetch<{ rows?: UsageRow[]; snapshots?: UsageSnapshot[] }>(`/api/workspaces/${props.workspace.id}/usage`, {
+      query: { format: "snapshots" },
+    })
+    const loaded = data.snapshots ? expandUsageSnapshots(data.snapshots) : (data.rows ?? [])
+    rows.value = loaded
+    if (!loaded.some(row => row.machineId === removedId.value)) removedId.value = ""
   } catch {
     failed.value = true
   } finally {

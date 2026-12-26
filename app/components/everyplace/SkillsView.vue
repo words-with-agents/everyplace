@@ -7,7 +7,7 @@ import { isDesign } from "../../utils/design-sheet"
 import { DESIGN_SHEET } from "../../../shared/design-sheet"
 import { estimateTokens } from "../../../shared/doctor"
 import { skillFields } from "../../../shared/skill-fields"
-import { summarize, utcDay, type UsageRow } from "../../../shared/usage-view"
+import type { SkillUsageSummary } from "../../../shared/usage-view"
 import type { Item, WorkspaceDetail } from "../../../shared/workspace"
 import type ItemEditorType from "./ItemEditor.vue"
 import AgentMatrix from "./AgentMatrix.vue"
@@ -82,13 +82,16 @@ async function accepted(itemId: string) {
 const groups = computed(() => Array.from(Map.groupBy(skills.value, skill => skill.group.key).values(), items => ({
   ...items[0]!.group, items,
 })))
-const { data, error, refresh: refreshUsage, status } = useLazyFetch<{ rows: UsageRow[] }>(`/api/workspaces/${props.workspace.id}/usage`, { server: false, deep: false })
-const now = useClock(60_000)
-const todayMs = computed(() => Date.parse(utcDay(now.value.getTime())))
-const summary = computed(() => summarize(data.value?.rows ?? [], {
-  range: 30, machineId: scope.value || undefined, now: todayMs.value, skillNames: skills.value.map(skill => skill.name),
+const usageQuery = computed(() => ({
+  summary: "skills" as const,
+  days: "30" as const,
+  ...(scope.value ? { machineId: scope.value } : {}),
 }))
-const usage = computed(() => new Map(summary.value.skills.map(row => [row.name, row])))
+const { data, error, refresh: refreshUsage, status } = useLazyFetch<SkillUsageSummary>(`/api/workspaces/${props.workspace.id}/usage`, {
+  query: usageQuery, server: false, deep: false,
+})
+const summaryEmpty = computed(() => data.value ? data.value.empty : true)
+const usage = computed(() => new Map((data.value?.skills ?? []).map(row => [row.name, row])))
 const filter = ref("all")
 const hasDesigns = computed(() => skills.value.some(skill => skill.design))
 watch(hasDesigns, has => { if (!has && filter.value === "designs") filter.value = "all" })
@@ -104,18 +107,27 @@ function sortBy(key: SortKey) {
   descending.value = key === sort.value ? !descending.value : key !== "name"
   sort.value = key
 }
-const rows = computed(() => skills.value.map(skill => ({
-  skill, items: [skill], calls: usage.value.get(skill.name)?.calls, errors: usage.value.get(skill.name)?.errors,
-  tokens: estimateTokens(skill.body.length),
-})).filter(row => {
-  if (filter.value === "designs") return row.skill.design
-  if (summary.value.empty || filter.value === "all") return true
-  return filter.value === "missing" ? row.calls === 0 : row.errors
-}).sort((a, b) => {
-  const key = sort.value
-  const comparison = key === "name" ? a.skill.name.localeCompare(b.skill.name) : (a[key] ?? -1) - (b[key] ?? -1)
-  return descending.value ? -comparison : comparison
-}))
+const rows = computed(() => {
+  const hasRows = data.value?.hasRows ?? false
+  return skills.value.map(skill => {
+    const entry = usage.value.get(skill.name)
+    return {
+      skill,
+      items: [skill],
+      calls: entry?.calls ?? (hasRows ? 0 : undefined),
+      errors: entry?.errors ?? (hasRows ? 0 : undefined),
+      tokens: estimateTokens(skill.body.length),
+    }
+  }).filter(row => {
+    if (filter.value === "designs") return row.skill.design
+    if (summaryEmpty.value || filter.value === "all") return true
+    return filter.value === "missing" ? row.calls === 0 : row.errors
+  }).sort((a, b) => {
+    const key = sort.value
+    const comparison = key === "name" ? a.skill.name.localeCompare(b.skill.name) : (a[key] ?? -1) - (b[key] ?? -1)
+    return descending.value ? -comparison : comparison
+  })
+})
 
 function created(item: Item) {
   emit("created", item.id)
@@ -211,10 +223,10 @@ function deleted() {
     <section v-else class="explorer-panel">
       <div class="my-4 flex flex-wrap items-center justify-between gap-2">
         <h2 class="font-semibold">{{ rows.length }} {{ rows.length === 1 ? 'skill' : 'skills' }}</h2>
-        <select v-if="!summary.empty || hasDesigns" v-model="filter" aria-label="Filter skills" class="min-h-10 rounded-md border border-default bg-default px-2 py-1 text-sm">
+        <select v-if="!summaryEmpty || hasDesigns" v-model="filter" aria-label="Filter skills" class="min-h-10 rounded-md border border-default bg-default px-2 py-1 text-sm">
           <option value="all">All skills</option>
           <option v-if="hasDesigns" value="designs">Designs</option>
-          <template v-if="!summary.empty">
+          <template v-if="!summaryEmpty">
             <option value="missing">No reported calls in 30 days</option>
             <option value="errors">With reported skill errors in 30 days</option>
           </template>
@@ -256,7 +268,7 @@ function deleted() {
       </AgentMatrix>
       <p v-if="!rows.length" class="py-4 text-sm text-muted">No matching skills. <button class="underline" @click="filter = 'all'">Show all skills</button></p>
       <LoadError v-if="error" title="Skill usage unavailable" label="Retry usage" :loading="status === 'pending'" @retry="refreshUsage()" />
-      <p v-else-if="!data || summary.empty" class="mt-4 text-xs text-muted" role="status">
+      <p v-else-if="!data || summaryEmpty" class="mt-4 text-xs text-muted" role="status">
         <template v-if="!data">Loading usage…</template>
         <template v-else>No shared activity in the last 30 days. Open Usage to set up sharing.</template>
       </p>
