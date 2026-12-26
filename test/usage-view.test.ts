@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { errorRate, formatDuration, formatPercent, machineIds, shortDay, summarize, totalTime, windowDays } from "../shared/usage-view.ts"
-import type { UsageRow } from "../shared/usage-view.ts"
+import { errorRate, expandUsageSnapshots, formatDuration, formatPercent, hasUsageRows, machineIds, shortDay, summarize, totalTime, windowDays } from "../shared/usage-view.ts"
+import type { UsageRow, UsageSnapshot } from "../shared/usage-view.ts"
 
 const now = Date.parse("2026-12-12T23:30:00Z")
 const row = (extra: Partial<UsageRow>): UsageRow => ({
@@ -105,4 +105,49 @@ test("single-pass summarize preserves model-only emptiness alongside skillNames"
   assert.deepEqual(summary.skills.map(s => [s.name, s.calls]), [["alpha", 0], ["beta", 0]])
   assert.equal(summary.totals.activity.calls, 0)
   assert.equal(summary.totals.sessions, 0)
+})
+
+test("snapshot-native helpers match expanded flat rows and skip non-matching snapshots", () => {
+  const strip = ({ day: _day, machineId: _machineId, ...rest }: UsageRow) => rest
+  const snapshots: UsageSnapshot[] = [
+    { machineId: "empty-only", day: "2026-12-12", rows: [] },
+    { machineId: "a", day: "2026-12-12", rows: [strip(row({ kind: "session", name: "claude", calls: 3 })), strip(row({ kind: "mcp", server: "gh", name: "issues", calls: 4, errors: 1, timed: 4, durationMs: 400 })), strip(row({ kind: "skill", name: "review", calls: 2 }))] },
+    { machineId: "a", day: "2026-11-01", rows: [strip(row({ kind: "tool", name: "Read", calls: 9 }))] },
+    { machineId: "b", day: "2026-12-12", rows: [strip(row({ kind: "model", source: "claude", name: "claude-sonnet-4-5", tokens: { input: 10, cacheRead: 0, cacheWrite: 0, output: 5 } }))] },
+  ]
+  const flat = expandUsageSnapshots(snapshots)
+
+  assert.equal(hasUsageRows(snapshots), true)
+  assert.equal(hasUsageRows([{ machineId: "empty-only", day: "2026-12-12", rows: [] }]), false)
+  assert.equal(hasUsageRows([]), false)
+  assert.deepEqual(machineIds(snapshots), machineIds(flat))
+  assert.deepEqual(machineIds(snapshots), ["a", "b"])
+
+  for (const options of [
+    { range: 7 as const, now, skillNames: ["review", "notes"] },
+    { range: 30 as const, now, skillNames: ["review", "notes"] },
+    { range: 90 as const, now, skillNames: ["review", "notes"] },
+    { range: 7 as const, machineId: "a", now, skillNames: ["review", "notes"] },
+    { range: 7 as const, machineId: "b", now, skillNames: ["review", "notes"] },
+    { range: 7 as const, machineId: "empty-only", now, skillNames: ["review", "notes"] },
+  ]) {
+    assert.deepEqual(summarize(snapshots, options), summarize(flat, options))
+  }
+
+  let skippedRowReads = 0
+  const tracked: UsageSnapshot[] = snapshots.map((snap) => {
+    const isMatch = snap.machineId === "a" && snap.day === "2026-12-12"
+    if (isMatch) return snap
+    return {
+      machineId: snap.machineId,
+      day: snap.day,
+      get rows() {
+        skippedRowReads++
+        return snap.rows
+      },
+    }
+  })
+  const filtered = summarize(tracked, { range: 7, machineId: "a", now })
+  assert.equal(filtered.totals.activity.calls, 6)
+  assert.equal(skippedRowReads, 0)
 })

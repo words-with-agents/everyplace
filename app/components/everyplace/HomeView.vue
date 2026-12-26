@@ -72,17 +72,20 @@ const computers = computed(() => machines.value.map(machine => ({
 })))
 
 const allShown = ref(false)
+const itemFindings = computed(() => diagnoseItems(items.value).map(({ icon, title, detail, level, view }) => ({
+  icon, title, detail, urgent: level === "act", open: () => emit("go", view),
+})))
+const diagnosticAttention = computed(() => [
+  ...machines.value.flatMap(machine => diagnoseMachines({ revision: props.workspace.revision, items: items.value, machines: [machine] }, now.value.getTime(), everyplaceBuilt)
+    .map(({ icon, title, detail, level }) => ({ icon, title, detail, urgent: level === "act", open: () => openDoctor(machine.id) }))),
+  ...itemFindings.value,
+].sort((a, b) => Number(b.urgent) - Number(a.urgent)))
 const attention = computed(() => [
   ...activity.value.filter(s => s.status === "waiting").map(s => ({
     icon: "i-lucide-message-circle-question", title: sessionTitle(s), urgent: true, open: () => activityPage("sessions"),
     detail: [`${agentName(s.agent)} needs input`, machines.value.length > 1 && machines.value.find(m => m.id === s.machineId)?.name].filter(Boolean).join(" · "),
   })),
-  ...[
-    ...machines.value.flatMap(machine => diagnoseMachines({ revision: props.workspace.revision, items: items.value, machines: [machine] }, now.value.getTime(), everyplaceBuilt)
-      .map(finding => ({ ...finding, open: () => openDoctor(machine.id) }))),
-    ...diagnoseItems(items.value).map(finding => ({ ...finding, open: () => emit("go", finding.view) })),
-  ].map(({ icon, title, detail, level, open }) => ({ icon, title, detail, open, urgent: level === "act" }))
-    .sort((a, b) => Number(b.urgent) - Number(a.urgent)),
+  ...diagnosticAttention.value,
 ])
 </script>
 

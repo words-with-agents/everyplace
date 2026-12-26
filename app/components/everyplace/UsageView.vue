@@ -2,10 +2,10 @@
 // The page started from T3 Code's usage page (https://github.com/pingdotgg/t3code, MIT License,
 // Copyright (c) 2025 T3 Tools Inc.).
 import { useEventListener, useLocalStorage } from "@vueuse/core"
-import { dailyTokens, formatShare, formatTokens, formatUsd, mergeUsage, mergeUsageByMachine, PROVIDER_ORDER, PROVIDERS } from "../../../shared/usage-cost"
+import { dailyTokens, formatShare, formatTokens, formatUsd, mergeUsage, mergeUsageByMachine, previousUsage, PROVIDER_ORDER, PROVIDERS } from "../../../shared/usage-cost"
 import type { ModelPrice, ModelTotals, TokenTotals, UsageGroup, UsageProvider } from "../../../shared/usage-cost"
-import { expandUsageSnapshots, machineIds, summarize, usageRanges, utcDay } from "../../../shared/usage-view"
-import type { UsageRange, UsageRow, UsageSnapshot } from "../../../shared/usage-view"
+import { hasUsageRows, machineIds, summarize, usageRanges, utcDay } from "../../../shared/usage-view"
+import type { UsageRange, UsageRow, UsageSnapshot, UsageSource } from "../../../shared/usage-view"
 import type { WorkspaceDetail } from "../../../shared/workspace"
 import { computerColors, distinctColors } from "../../utils/computer"
 import CopyPrompt from "./CopyPrompt.vue"
@@ -20,7 +20,6 @@ import UsageSharing from "./UsageSharing.vue"
 
 const UsageLimitations = defineAsyncComponent(() => import("./UsageLimitations.vue"))
 const UsageQuota = defineAsyncComponent(() => import("./UsageQuota.vue"))
-const DAY = 86_400_000
 const props = defineProps<{ workspace: WorkspaceDetail }>()
 const emit = defineEmits<{ refresh: [] }>()
 const preferences = useLocalStorage("everyplace:usage", { range: 30 as UsageRange, hidden: [] as UsageProvider[], prices: {} as Record<string, ModelPrice> })
@@ -28,7 +27,7 @@ const { data: session } = useEveryplaceSession()
 const canSeeLimits = computed(() => session.value?.user?.views.includes("teleproxy"))
 const now = useClock(60_000)
 const todayMs = computed(() => Date.parse(utcDay(now.value.getTime())))
-const rows = shallowRef<UsageRow[]>()
+const usage = shallowRef<UsageSource>()
 const failed = ref(false)
 const loading = ref(false)
 const scope = useComputerScope()
@@ -53,9 +52,9 @@ async function load() {
     const data = await $fetch<{ rows?: UsageRow[]; snapshots?: UsageSnapshot[] }>(`/api/workspaces/${props.workspace.id}/usage`, {
       query: { format: "snapshots" },
     })
-    const loaded = data.snapshots ? expandUsageSnapshots(data.snapshots) : (data.rows ?? [])
-    rows.value = loaded
-    if (!loaded.some(row => row.machineId === removedId.value)) removedId.value = ""
+    const loaded: UsageSource = data.snapshots ?? data.rows ?? []
+    usage.value = loaded
+    if (removedId.value && !machineIds(loaded).includes(removedId.value)) removedId.value = ""
   } catch {
     failed.value = true
   } finally {
@@ -77,33 +76,20 @@ const tabs = computed<{ value: Tab; label: string }[]>(() => [
   { value: "agents", label: "Agents" }, { value: "tools", label: "Tools" },
   ...(hasJobs.value ? [{ value: "jobs" as const, label: "Jobs" }] : []), { value: "limitations", label: "Limitations" },
 ])
-const hasRows = computed(() => !!rows.value?.length)
-const machines = computed(() => machineIds(rows.value ?? []).map((id) => {
+const hasRows = computed(() => hasUsageRows(usage.value ?? []))
+const machines = computed(() => machineIds(usage.value ?? []).map((id) => {
   const machine = props.workspace.machines.find(m => m.id === id)
   return { id, name: machine?.name ?? "Removed computer", icon: machine?.icon ?? null }
 }))
 // Computers that were removed come last, so the others keep the color they have everywhere else.
 const colors = computed(() => computerColors([...props.workspace.machines, ...machines.value.filter(({ id }) => !props.workspace.machines.some(m => m.id === id))]))
 const options = computed(() => ({ range: range.value, machineId: machineId.value || undefined, now: todayMs.value, hidden: hidden.value, prices: prices.value }))
-const merged = computed(() => mergeUsage(rows.value ?? [], options.value))
-const activity = computed(() => summarize(rows.value ?? [], options.value))
+const merged = computed(() => mergeUsage(usage.value ?? [], options.value))
+const activity = computed(() => summarize(usage.value ?? [], options.value))
 const selectedModel = computed(() => merged.value.models.find(m => `${m.provider}:${m.model}` === selected.value))
 const sessions = (count: number) => `${count.toLocaleString("en")} ${count === 1 ? "session" : "sessions"}`
 
-// The change against the period before, only when the shared history covers all of it.
-const previous = computed(() => {
-  if (!rows.value || range.value * 2 > Math.max(...usageRanges)) return undefined
-  const end = todayMs.value - range.value * DAY
-  const first = utcDay(end - (range.value - 1) * DAY)
-  const covered = new Set(rows.value.filter(row => row.day <= first).map(row => row.machineId))
-  const today = utcDay(todayMs.value)
-  for (const row of rows.value) {
-    if (row.day < first || row.day > today || (machineId.value && row.machineId !== machineId.value)) continue
-    const provider = row.kind === "session" ? row.name : row.kind === "model" ? row.source : undefined
-    if ((provider === "claude" || provider === "codex") && !hidden.value.includes(provider) && !covered.has(row.machineId)) return undefined
-  }
-  return mergeUsage(rows.value, { ...options.value, now: end })
-})
+const previous = computed(() => usage.value ? previousUsage(usage.value, options.value) : undefined)
 function change(current: number, before: number | undefined, format: (value: number) => string) {
   if (!before) return undefined
   const ratio = (current - before) / before
@@ -168,7 +154,7 @@ const slices = computed<Slice[]>(() => {
   if (group.value === "provider") return m.providers.map(p => ({ key: p.provider, label: PROVIDERS[p.provider].label, icon: PROVIDERS[p.provider].icon, tokens: p.totalTokens, cost: p.costUsd, note: sessions(p.sessions) }))
   if (group.value === "type") return types.map(([field, label]) => ({ key: field, label, tokens: m.tokens[field], cost: m.categoryCost[field] }))
   if (group.value === "computer") {
-    const byMachine = mergeUsageByMachine(rows.value ?? [], options.value)
+    const byMachine = mergeUsageByMachine(usage.value ?? [], options.value)
     return machines.value.map((c) => {
       const own = byMachine.get(c.id)
       return {
@@ -183,13 +169,13 @@ const slicesTotal = computed(() => slices.value.reduce((sum, s) => sum + s.token
 
 // The chart stacks the same rows the list shows. Small ones share the last part.
 const PARTS = 6
-const history = computed(() => dailyTokens(rows.value ?? [], "model", { range: 90, now: todayMs.value }))
+const history = computed(() => dailyTokens(usage.value ?? [], "model", { range: 90, now: todayMs.value }))
 const modelColors = computed(() => {
   const totals = [...history.value].map(([key, tokens]) => ({ key, total: tokens.reduce((a, b) => a + b, 0) }))
   return distinctColors(totals.sort((a, b) => b.total - a.total || a.key.localeCompare(b.key)).map(model => model.key))
 })
 const typeColors = distinctColors(types.map(([field]) => field))
-const trends = computed(() => dailyTokens(rows.value ?? [], group.value, { ...options.value, machineId: group.value === "computer" ? undefined : options.value.machineId }))
+const trends = computed(() => dailyTokens(usage.value ?? [], group.value, { ...options.value, machineId: group.value === "computer" ? undefined : options.value.machineId }))
 const colorOf = (key: string) => group.value === "computer" ? colors.value.get(key)
   : group.value === "provider" ? PROVIDERS[key as UsageProvider].color
     : (group.value === "type" ? typeColors : modelColors.value).get(key)
@@ -225,7 +211,7 @@ const setPrice = (model: string) => { selected.value = undefined; priceFocus.val
       <div class="everyplace-segment" role="group" aria-label="Usage type">
         <button v-for="t in tabs" :key="t.value" type="button" :aria-pressed="tab === t.value" @click="tab = t.value">{{ t.label }}</button>
       </div>
-      <div v-if="showsUsage && (hasRows || (!rows && !failed))" :inert="!rows" class="flex flex-wrap items-center gap-2">
+      <div v-if="showsUsage && (hasRows || (!usage && !failed))" :inert="!usage" class="flex flex-wrap items-center gap-2">
         <UiDropdownMenu v-slot="{ trigger }" :items="filterItems" :content="{ align: 'end' }">
           <button v-bind="trigger" type="button" class="inline-flex min-h-9 min-w-0 items-center gap-1.5 rounded-full px-3 text-sm text-muted hover:bg-elevated hover:text-highlighted">
             <UiIcon name="i-lucide-list-filter" class="shrink-0" /><span class="truncate">{{ filterLabel }}</span>
@@ -241,9 +227,9 @@ const setPrice = (model: string) => { selected.value = undefined; priceFocus.val
     <FleetJobs v-else-if="tab === 'jobs'" :workspace="workspace" analytics />
 
     <template v-else>
-      <LoadError v-if="failed" title="Usage unavailable" label="Retry usage" :description="rows ? 'Showing the last loaded data.' : undefined" :loading="loading" @retry="load" />
+      <LoadError v-if="failed" title="Usage unavailable" label="Retry usage" :description="usage ? 'Showing the last loaded data.' : undefined" :loading="loading" @retry="load" />
 
-      <div v-if="!rows && !failed" class="flex flex-col gap-8" aria-busy="true" aria-label="Loading usage">
+      <div v-if="!usage && !failed" class="flex flex-col gap-8" aria-busy="true" aria-label="Loading usage">
         <div class="grid grid-cols-3 gap-4">
           <div v-for="i in 3" :key="i" class="flex flex-col gap-1"><UiSkeleton class="h-5 w-20" /><UiSkeleton class="h-9 w-28" /></div>
         </div>
@@ -251,7 +237,7 @@ const setPrice = (model: string) => { selected.value = undefined; priceFocus.val
         <UiSkeleton class="h-32 w-full" />
       </div>
 
-      <p v-else-if="rows && !hasRows" class="max-w-[60ch] text-sm text-muted">No usage shared yet. Share it with the commands below. Only daily totals leave your computer.</p>
+      <p v-else-if="usage && !hasRows" class="max-w-[60ch] text-sm text-muted">No usage shared yet. Share it with the commands below. Only daily totals leave your computer.</p>
 
       <template v-else-if="hasRows && tab === 'tools'">
         <UsageActivity v-if="!activity.empty" :summary="activity" />
@@ -313,7 +299,7 @@ const setPrice = (model: string) => { selected.value = undefined; priceFocus.val
         <UsageQuota v-if="canSeeLimits" :workspace="workspace" :hidden="hidden" :refresh-key="limitsKey" />
       </template>
 
-      <UsageSharing v-if="(tab === 'agents' || (rows && !hasRows)) && (rows || failed)" :workspace="workspace" :open="!hasRows && !!rows" @refresh="emit('refresh')" />
+      <UsageSharing v-if="(tab === 'agents' || (usage && !hasRows)) && (usage || failed)" :workspace="workspace" :open="!hasRows && !!usage" @refresh="emit('refresh')" />
     </template>
 
     <UsagePrices v-model:open="pricesOpen" v-model:prices="prices" :models="merged.models" :focus="priceFocus" />

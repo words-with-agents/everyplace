@@ -8,6 +8,7 @@ export interface UsageSnapshot {
   day: string
   rows: UsageSnapshotRow[]
 }
+export type UsageSource = readonly UsageRow[] | readonly UsageSnapshot[]
 export interface SkillUsageSummary {
   empty: boolean
   hasRows: boolean
@@ -73,11 +74,32 @@ export function windowDays(range: UsageRange, now: number) {
   return Array.from({ length: range }, (_, i) => utcDay(end - (range - 1 - i) * DAY))
 }
 
-export function machineIds(rows: UsageRow[]) {
-  return [...new Set(rows.map(row => row.machineId))].sort()
+export function isUsageSnapshots(source: UsageSource): source is readonly UsageSnapshot[] {
+  return source.length > 0 && "rows" in source[0]!
 }
 
-function add(into: Totals, row: UsageRow) {
+export function hasUsageRows(source: UsageSource): boolean {
+  if (!isUsageSnapshots(source)) return source.length > 0
+  for (let i = 0; i < source.length; i++) {
+    if (source[i]!.rows.length > 0) return true
+  }
+  return false
+}
+
+export function machineIds(source: UsageSource) {
+  const ids = new Set<string>()
+  if (isUsageSnapshots(source)) {
+    for (let i = 0; i < source.length; i++) {
+      const snapshot = source[i]!
+      if (snapshot.rows.length) ids.add(snapshot.machineId)
+    }
+  } else {
+    for (let i = 0; i < source.length; i++) ids.add(source[i]!.machineId)
+  }
+  return [...ids].sort()
+}
+
+function add(into: Totals, row: UsageSnapshotRow) {
   into.calls += row.calls
   into.errors += row.errors
   into.timed += row.timed
@@ -85,68 +107,96 @@ function add(into: Totals, row: UsageRow) {
 }
 const empty = (): Totals => ({ calls: 0, errors: 0, timed: 0, durationMs: 0 })
 
-function rank(rows: UsageRow[], by: (row: UsageRow) => { key: string; name: string; server: string }, names: readonly string[] = []): Ranked[] {
-  const map = new Map<string, Ranked>()
-  for (const name of names) map.set(name, { key: name, name, server: "", ...empty(), avgMs: null })
-  for (const row of rows) {
-    const id = by(row)
-    let entry = map.get(id.key)
-    if (!entry) {
-      entry = { ...id, ...empty(), avgMs: null }
-      map.set(id.key, entry)
-    }
-    add(entry, row)
+function addRank(map: Map<string, Ranked>, key: string, name: string, server: string, row: UsageSnapshotRow) {
+  let entry = map.get(key)
+  if (!entry) {
+    entry = { key, name, server, ...empty(), avgMs: null }
+    map.set(key, entry)
   }
+  add(entry, row)
+}
+
+function finishRank(map: Map<string, Ranked>): Ranked[] {
   const list = [...map.values()]
-  for (const entry of list) entry.avgMs = entry.timed ? entry.durationMs / entry.timed : null
+  for (let i = 0; i < list.length; i++) {
+    const entry = list[i]!
+    entry.avgMs = entry.timed ? entry.durationMs / entry.timed : null
+  }
   return list.sort((a, b) => b.calls - a.calls || b.durationMs - a.durationMs || a.name.localeCompare(b.name))
 }
 
-export function summarize(rows: UsageRow[], options: { range: UsageRange; machineId?: string; now?: number; skillNames?: readonly string[] }): UsageSummary {
+export function summarize(source: UsageSource, options: { range: UsageRange; machineId?: string; now?: number; skillNames?: readonly string[] }): UsageSummary {
   const days = windowDays(options.range, options.now ?? Date.now())
-  const inWindow = new Set(days)
   const byDay = new Map<string, UsageDay>(days.map(day => [day, { day, calls: 0, errors: 0, sessions: 0 }]))
+  const filterMachine = options.machineId
   const activity = empty()
   const mcp = empty()
-  const sessionRows: UsageRow[] = []
-  const mcpRows: UsageRow[] = []
-  const toolRows: UsageRow[] = []
-  const skillRows: UsageRow[] = []
+  const sessionMap = new Map<string, Ranked>()
+  const mcpServerMap = new Map<string, Ranked>()
+  const mcpToolMap = new Map<string, Ranked>()
+  const builtinMap = new Map<string, Ranked>()
+  const skillMap = new Map<string, Ranked>()
   let sessions = 0
   let hasPicked = false
   let hasNonModel = false
-  for (const row of rows) {
-    if (!inWindow.has(row.day) || (options.machineId && row.machineId !== options.machineId)) continue
-    hasPicked = true
-    if (row.kind === "model") continue
+
+  const visit = (row: UsageSnapshotRow, day: UsageDay) => {
+    if (row.kind === "model") return
     hasNonModel = true
-    const day = byDay.get(row.day)!
     if (row.kind === "session") {
       day.sessions += row.calls
       sessions += row.calls
-      sessionRows.push(row)
-      continue
+      addRank(sessionMap, row.name, row.name, "", row)
+      return
     }
     day.calls += row.calls
     day.errors += row.errors
     add(activity, row)
     if (row.kind === "mcp") {
       add(mcp, row)
-      mcpRows.push(row)
+      addRank(mcpServerMap, row.server, row.server || "unknown", row.server, row)
+      addRank(mcpToolMap, `${row.server}\0${row.name}`, row.name, row.server, row)
     } else if (row.kind === "tool") {
-      toolRows.push(row)
+      addRank(builtinMap, row.name, row.name, "", row)
     } else if (row.kind === "skill") {
-      skillRows.push(row)
+      addRank(skillMap, row.name, row.name, "", row)
     }
   }
-  const named = (row: UsageRow) => ({ key: row.name, name: row.name, server: "" })
+
+  if (isUsageSnapshots(source)) {
+    for (let i = 0; i < source.length; i++) {
+      const snapshot = source[i]!
+      if (filterMachine && snapshot.machineId !== filterMachine) continue
+      const day = byDay.get(snapshot.day)
+      if (!day || !snapshot.rows.length) continue
+      hasPicked = true
+      const rows = snapshot.rows
+      for (let j = 0; j < rows.length; j++) visit(rows[j]!, day)
+    }
+  } else {
+    for (let i = 0; i < source.length; i++) {
+      const row = source[i]!
+      if (filterMachine && row.machineId !== filterMachine) continue
+      const day = byDay.get(row.day)
+      if (!day) continue
+      hasPicked = true
+      visit(row, day)
+    }
+  }
+
+  if (hasPicked && options.skillNames) {
+    for (const name of options.skillNames) {
+      if (!skillMap.has(name)) skillMap.set(name, { key: name, name, server: "", ...empty(), avgMs: null })
+    }
+  }
+
   return {
     days: [...byDay.values()],
-    sessions: rank(sessionRows, named),
-    mcpServers: rank(mcpRows, row => ({ key: row.server, name: row.server || "unknown", server: row.server })),
-    mcpTools: rank(mcpRows, row => ({ key: `${row.server}\0${row.name}`, name: row.name, server: row.server })),
-    builtins: rank(toolRows, named),
-    skills: rank(skillRows, named, hasPicked ? options.skillNames : undefined),
+    sessions: finishRank(sessionMap),
+    mcpServers: finishRank(mcpServerMap),
+    mcpTools: finishRank(mcpToolMap),
+    builtins: finishRank(builtinMap),
+    skills: finishRank(skillMap),
     totals: { sessions, activity, mcp },
     empty: !hasNonModel,
   }
