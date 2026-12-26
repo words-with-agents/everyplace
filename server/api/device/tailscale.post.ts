@@ -1,12 +1,11 @@
 import { defineValidatedHandler } from "h3"
 import { db } from "vite-hub/database"
-import { machineFromToken, reportTailscale } from "../../utils/everyplace"
+import { reportTailscaleFromToken } from "../../utils/device-inline"
 import { TailscaleBody } from "../../utils/everyplace-schemas"
 
 export default defineValidatedHandler({
   validate: { body: TailscaleBody },
   async handler(event) {
-    const machine = await machineFromToken(db, event.req.headers.get("authorization"))
-    return reportTailscale(db, machine.id, await event.req.json())
+    return reportTailscaleFromToken(db, event.req.headers.get("authorization"), await event.req.json())
   },
 })

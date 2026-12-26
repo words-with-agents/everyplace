@@ -3,6 +3,7 @@ import { HTTPError } from "h3"
 import type { InferOutput } from "valibot"
 import type { ModelUsageSummary, PluginUsageSummary, SkillUsageSummary, UsageRow } from "../../shared/usage-view.ts"
 import { everyplaceMachines, everyplaceUsage, everyplaceWorkspaces } from "../databases/default/everyplace.ts"
+import { REMOVED_COMPUTER_MESSAGE, resolveMachineWhere, validateForDevice, type MachineAuth } from "./device-inline.ts"
 import type { UsageBody, UsageQuery } from "./everyplace-schemas.ts"
 import { batchQueries, etagMatches, ownWorkspaceQuery, type Db } from "./everyplace.ts"
 import { OWNER, withHistory, type Actor } from "./history.ts"
@@ -48,6 +49,27 @@ export async function saveUsage(db: Db, machineId: string, body: InferOutput<typ
   return { stored: stored.length > 0 }
 }
 
+export async function saveUsageFromToken(db: Db, auth: MachineAuth, body: InferOutput<typeof UsageBody>, now = Date.now()) {
+  const where = await resolveMachineWhere(auth)
+  const first = await validateForDevice(db, where, () => checkUsageDates([body.day], body.updatedAt, now))
+  const [authorized, stored] = await batchQueries(db, [
+    () => db.select({ id: everyplaceMachines.id }).from(everyplaceMachines).where(where),
+    () => db.all<{ day: string }>(sql`
+      INSERT INTO ${everyplaceUsage} (machine_id, day, updated_at, rows)
+      SELECT ${everyplaceMachines.id}, ${body.day}, ${body.updatedAt}, ${JSON.stringify(body.rows)}
+      FROM ${everyplaceMachines}
+      WHERE ${where}
+      ON CONFLICT (machine_id, day) DO UPDATE SET updated_at = excluded.updated_at, rows = excluded.rows
+      WHERE excluded.updated_at > ${everyplaceUsage.updatedAt}
+      RETURNING day
+    `),
+    () => db.delete(everyplaceUsage)
+      .where(sql`EXISTS (SELECT 1 FROM ${everyplaceMachines} WHERE ${where}) AND rowid IN (SELECT rowid FROM ${everyplaceUsage} WHERE ${everyplaceUsage.day} < ${first} LIMIT ${CLEANUP_BATCH})`),
+  ] as const)
+  if (!authorized[0]) throw new HTTPError({ status: 401, message: REMOVED_COMPUTER_MESSAGE })
+  return { stored: stored.length > 0 }
+}
+
 type Query = InferOutput<typeof UsageQuery>
 
 interface UsageMeta {
@@ -83,7 +105,7 @@ function snapshots(db: Db, workspaceId: string, first: string, today: string) {
     .where(usageWhere(workspaceId, first, today))
 }
 
-function rawSnapshots(db: Db, workspaceId: string, first: string, today: string) {
+function rawSnapshots(db: Db, workspaceId: string, first: string, today: string, machineId?: string) {
   return db.select({
     machineId: everyplaceUsage.machineId,
     day: everyplaceUsage.day,
@@ -92,7 +114,7 @@ function rawSnapshots(db: Db, workspaceId: string, first: string, today: string)
   })
     .from(everyplaceUsage)
     .innerJoin(everyplaceMachines, eq(everyplaceMachines.id, everyplaceUsage.machineId))
-    .where(usageWhere(workspaceId, first, today))
+    .where(usageWhere(workspaceId, first, today, machineId))
 }
 
 function usageMetaQuery(db: Db, workspaceId: string, first: string, today: string, machineId?: string) {
@@ -189,6 +211,250 @@ function pluginSummaryQuery(db: Db, workspaceId: string, first: string, today: s
     .orderBy(asc(everyplaceUsage.day))
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null
+}
+
+function toInt(value: unknown): number {
+  const n = Number(value)
+  return Number.isFinite(n) ? Math.trunc(n) : 0
+}
+
+function isCompactJsonArray(s: string): boolean {
+  const len = s.length
+  if (len < 2 || s.charCodeAt(0) !== 91 || s.charCodeAt(len - 1) !== 93) return false
+  return s.indexOf("\\") === -1
+    && s.indexOf(" ") === -1
+    && s.indexOf("\n") === -1
+    && s.indexOf("\r") === -1
+    && s.indexOf("\t") === -1
+}
+
+function findFlatObject(s: string, pos: number, needleLen: number, bounds: [number, number]): boolean {
+  const prev = s.charCodeAt(pos - 1)
+  const afterNeedle = s.charCodeAt(pos + needleLen)
+  if ((prev !== 44 && prev !== 123) || (afterNeedle !== 44 && afterNeedle !== 125)) return false
+  const start = s.lastIndexOf("{", pos)
+  if (start === -1 || (start !== 1 && (start < 2 || s.charCodeAt(start - 1) !== 44 || s.charCodeAt(start - 2) !== 125))) return false
+  const end = s.indexOf("}", pos)
+  if (end === -1) return false
+  const nested = s.indexOf("{", start + 1)
+  if (nested !== -1 && nested < end) return false
+  const after = s.charCodeAt(end + 1)
+  if (after === 93) {
+    if (end + 1 !== s.length - 1) return false
+  } else if (after !== 44 || s.charCodeAt(end + 2) !== 123) {
+    return false
+  }
+  bounds[0] = start
+  bounds[1] = end
+  return true
+}
+
+function readJsonStringField(s: string, key: string, start: number, end: number): string | null {
+  const k = s.indexOf(key, start)
+  if (k === -1 || k >= end) return null
+  const prev = s.charCodeAt(k - 1)
+  if (prev !== 44 && prev !== 123) return null
+  const q1 = k + key.length
+  const q2 = s.indexOf('"', q1)
+  if (q2 === -1 || q2 >= end) return null
+  const after = s.charCodeAt(q2 + 1)
+  if (after !== 44 && after !== 125) return null
+  return s.slice(q1, q2)
+}
+
+function readJsonIntField(s: string, key: string, start: number, end: number): number {
+  const k = s.indexOf(key, start)
+  if (k === -1 || k >= end) return -1
+  const prev = s.charCodeAt(k - 1)
+  if (prev !== 44 && prev !== 123) return -1
+  let i = k + key.length
+  if (i >= end) return -1
+  let n = 0
+  let digits = 0
+  while (i < end) {
+    const c = s.charCodeAt(i) - 48
+    if (c < 0 || c > 9) break
+    n = n * 10 + c
+    digits++
+    i++
+  }
+  if (digits === 0) return -1
+  const after = s.charCodeAt(i)
+  if (after !== 44 && after !== 125) return -1
+  return n
+}
+
+function tryScanSkillSnapshot(
+  s: string,
+  bounds: [number, number],
+  outNames: string[],
+  outCalls: number[],
+  outErrors: number[],
+): boolean {
+  outNames.length = 0
+  outCalls.length = 0
+  outErrors.length = 0
+  const needle = '"kind":"skill"'
+  let pos = 0
+  while ((pos = s.indexOf(needle, pos)) !== -1) {
+    if (!findFlatObject(s, pos, needle.length, bounds)) return false
+    const start = bounds[0]
+    const end = bounds[1]
+    const name = readJsonStringField(s, '"name":"', start, end)
+    if (name === null) return false
+    const calls = readJsonIntField(s, '"calls":', start, end)
+    if (calls === -1) return false
+    const errors = readJsonIntField(s, '"errors":', start, end)
+    if (errors === -1) return false
+    outNames.push(name)
+    outCalls.push(calls)
+    outErrors.push(errors)
+    pos = end + 1
+  }
+  return true
+}
+
+export function scanSkillSummary(days: readonly { rows: string }[]): SkillUsageSummary {
+  let hasRows = false
+  let hasNonModel = false
+  const map = new Map<string, { calls: number; errors: number }>()
+  const bounds: [number, number] = [0, 0]
+  const snapNames: string[] = []
+  const snapCalls: number[] = []
+  const snapErrors: number[] = []
+  for (let i = 0; i < days.length; i++) {
+    const s = days[i]!.rows
+    if (s === "[]") continue
+    if (isCompactJsonArray(s)) {
+      const sawKnownNonModel = hasNonModel
+        || s.indexOf('"kind":"skill"') !== -1
+        || s.indexOf('"kind":"mcp"') !== -1
+        || s.indexOf('"kind":"tool"') !== -1
+        || s.indexOf('"kind":"session"') !== -1
+      if (sawKnownNonModel && tryScanSkillSnapshot(s, bounds, snapNames, snapCalls, snapErrors)) {
+        hasRows = true
+        hasNonModel = true
+        for (let j = 0; j < snapNames.length; j++) {
+          const name = snapNames[j]!
+          let cur = map.get(name)
+          if (!cur) {
+            cur = { calls: 0, errors: 0 }
+            map.set(name, cur)
+          }
+          cur.calls += snapCalls[j]!
+          cur.errors += snapErrors[j]!
+        }
+        continue
+      }
+    }
+    const parsed: unknown = JSON.parse(s)
+    if (!Array.isArray(parsed)) continue
+    for (let j = 0; j < parsed.length; j++) {
+      const row = parsed[j]
+      hasRows = true
+      if (!isRecord(row)) {
+        hasNonModel = true
+        continue
+      }
+      if (row.kind !== "model") hasNonModel = true
+      if (row.kind === "skill") {
+        const name = typeof row.name === "string" ? row.name : ""
+        let cur = map.get(name)
+        if (!cur) {
+          cur = { calls: 0, errors: 0 }
+          map.set(name, cur)
+        }
+        cur.calls += toInt(row.calls)
+        cur.errors += toInt(row.errors)
+      }
+    }
+  }
+  const skills = Array.from(map, ([name, v]) => ({ name, calls: v.calls, errors: v.errors }))
+  skills.sort((a, b) => b.calls - a.calls || a.name.localeCompare(b.name))
+  return { empty: !hasNonModel, hasRows, skills }
+}
+
+export function scanPluginSummary(
+  days: readonly { day: string; rows: string }[],
+  kind: "skill" | "mcp",
+  names: readonly string[],
+): PluginUsageSummary["days"] {
+  if (!names.length) return []
+  const nameSet = new Set(names)
+  const needle = kind === "skill" ? '"kind":"skill"' : '"kind":"mcp"'
+  const field = kind === "skill" ? '"name":"' : '"server":"'
+  const byDay = new Map<string, { calls: number; errors: number }>()
+  const bounds: [number, number] = [0, 0]
+  for (let i = 0; i < days.length; i++) {
+    const entry = days[i]!
+    const s = entry.rows
+    if (s === "[]") continue
+    if (isCompactJsonArray(s)) {
+      let matched = false
+      let dayCalls = 0
+      let dayErrors = 0
+      let ok = true
+      let pos = 0
+      while ((pos = s.indexOf(needle, pos)) !== -1) {
+        if (!findFlatObject(s, pos, needle.length, bounds)) {
+          ok = false
+          break
+        }
+        const start = bounds[0]
+        const end = bounds[1]
+        const key = readJsonStringField(s, field, start, end)
+        if (key === null) {
+          ok = false
+          break
+        }
+        if (nameSet.has(key)) {
+          const calls = readJsonIntField(s, '"calls":', start, end)
+          const errors = readJsonIntField(s, '"errors":', start, end)
+          if (calls === -1 || errors === -1) {
+            ok = false
+            break
+          }
+          matched = true
+          dayCalls += calls
+          dayErrors += errors
+        }
+        pos = end + 1
+      }
+      if (ok) {
+        if (matched) {
+          let cur = byDay.get(entry.day)
+          if (!cur) {
+            cur = { calls: 0, errors: 0 }
+            byDay.set(entry.day, cur)
+          }
+          cur.calls += dayCalls
+          cur.errors += dayErrors
+        }
+        continue
+      }
+    }
+    const parsed: unknown = JSON.parse(s)
+    if (!Array.isArray(parsed)) continue
+    for (let j = 0; j < parsed.length; j++) {
+      const row = parsed[j]
+      if (!isRecord(row) || row.kind !== kind) continue
+      const key = kind === "skill" ? row.name : row.server
+      if (typeof key !== "string" || !nameSet.has(key)) continue
+      let cur = byDay.get(entry.day)
+      if (!cur) {
+        cur = { calls: 0, errors: 0 }
+        byDay.set(entry.day, cur)
+      }
+      cur.calls += toInt(row.calls)
+      cur.errors += toInt(row.errors)
+    }
+  }
+  return Array.from(byDay, ([day, v]) => ({ day, calls: v.calls, errors: v.errors }))
+    .sort((a, b) => a.day < b.day ? -1 : a.day > b.day ? 1 : 0)
+}
+
 function stitchSnapshots(days: { machineId: string; day: string; rows: string }[]) {
   days.sort(compareSnapshots)
   return `{"snapshots":[${days.map(d => `{"machineId":${JSON.stringify(d.machineId)},"day":${JSON.stringify(d.day)},"rows":${d.rows}}`).join(",")}]}`
@@ -245,6 +511,8 @@ export async function workspaceUsageResponse(
     names: names ?? null,
   })
 
+  const useFastSummary = range <= 30
+
   if (ifNoneMatch) {
     const [owned, [meta]] = await batchQueries(db, [
       () => ownWorkspaceQuery(db, userId, workspaceId),
@@ -255,6 +523,12 @@ export async function workspaceUsageResponse(
     if (etagMatches(ifNoneMatch, etag)) return { status: 304, etag, logRows: 0 }
 
     if (mode === "skills") {
+      if (useFastSummary) {
+        const days = await rawSnapshots(db, workspaceId, first, today, request.machineId)
+        const freshEtag = await formatUsageEtag(metaFromSnapshots(days), scopeKey)
+        const summary = scanSkillSummary(days)
+        return { status: 200, etag: freshEtag, body: summary, logRows: summary.skills.length }
+      }
       const summary = formatSkillSummary(await skillSummaryQuery(db, workspaceId, first, today, request.machineId))
       return { status: 200, etag, body: summary, logRows: summary.skills.length }
     }
@@ -263,7 +537,14 @@ export async function workspaceUsageResponse(
       return { status: 200, etag, body: { models }, logRows: models.length }
     }
     if (mode === "plugin") {
-      const days = names?.length ? await pluginSummaryQuery(db, workspaceId, first, today, request.kind!, names) : []
+      if (!names?.length) return { status: 200, etag, body: { days: [] }, logRows: 0 }
+      if (useFastSummary) {
+        const days = await rawSnapshots(db, workspaceId, first, today)
+        const freshEtag = await formatUsageEtag(metaFromSnapshots(days), scopeKey)
+        const resultDays = scanPluginSummary(days, request.kind!, names)
+        return { status: 200, etag: freshEtag, body: { days: resultDays }, logRows: resultDays.length }
+      }
+      const days = await pluginSummaryQuery(db, workspaceId, first, today, request.kind!, names)
       return { status: 200, etag, body: { days }, logRows: days.length }
     }
     if (mode === "snapshots") {
@@ -278,6 +559,15 @@ export async function workspaceUsageResponse(
   }
 
   if (mode === "skills") {
+    if (useFastSummary) {
+      const [owned, days] = await batchQueries(db, [
+        () => ownWorkspaceQuery(db, userId, workspaceId),
+        () => rawSnapshots(db, workspaceId, first, today, request.machineId),
+      ] as const)
+      if (!owned[0]) throw new HTTPError({ status: 404, message: "No profile with that id." })
+      const summary = scanSkillSummary(days)
+      return { status: 200, etag: await formatUsageEtag(metaFromSnapshots(days), scopeKey), body: summary, logRows: summary.skills.length }
+    }
     const [owned, [meta], rows] = await batchQueries(db, [
       () => ownWorkspaceQuery(db, userId, workspaceId),
       () => usageMetaQuery(db, workspaceId, first, today, request.machineId),
@@ -305,6 +595,15 @@ export async function workspaceUsageResponse(
       ] as const)
       if (!owned[0]) throw new HTTPError({ status: 404, message: "No profile with that id." })
       return { status: 200, etag: await formatUsageEtag(meta, scopeKey), body: { days: [] }, logRows: 0 }
+    }
+    if (useFastSummary) {
+      const [owned, days] = await batchQueries(db, [
+        () => ownWorkspaceQuery(db, userId, workspaceId),
+        () => rawSnapshots(db, workspaceId, first, today),
+      ] as const)
+      if (!owned[0]) throw new HTTPError({ status: 404, message: "No profile with that id." })
+      const resultDays = scanPluginSummary(days, request.kind!, names)
+      return { status: 200, etag: await formatUsageEtag(metaFromSnapshots(days), scopeKey), body: { days: resultDays }, logRows: resultDays.length }
     }
     const [owned, [meta], days] = await batchQueries(db, [
       () => ownWorkspaceQuery(db, userId, workspaceId),

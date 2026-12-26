@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import type { DatabaseSync } from "node:sqlite"
 import { test } from "node:test"
-import { defineHandler } from "h3"
+import { defineHandler, HTTPError } from "h3"
 import { eq } from "drizzle-orm"
 import { drizzle as drizzleD1 } from "drizzle-orm/d1"
 import * as v from "valibot"
@@ -14,16 +14,17 @@ import {
   machineFromToken, removeMachine, requestDoctor, restrictToSkills, saveItem, setPrimary, setSkillTarget, setTargetDefault, teleproxyPrimary, teleproxyServer, updateMachine, type Db,
 } from "../server/utils/everyplace.ts"
 import { claudeFallback } from "../server/utils/claude-fallback.ts"
-import { saveActions, workspaceActions } from "../server/utils/actions.ts"
-import { saveJobs, workspaceJobs } from "../server/utils/jobs.ts"
-import { saveUsage, setAgentUsageAccess, usagePage, workspaceUsage, workspaceUsageResponse } from "../server/utils/usage.ts"
-import { saveWorkflows, workspaceWorkflows } from "../server/utils/workflows.ts"
-import { clearLimitations, contributeLimitations, fleetLimitations, fleetLimitationsResponse, reportLimitation, saveLimitations, workspaceLimitations } from "../server/utils/limitations.ts"
+import { saveActions, saveActionsFromToken, workspaceActions } from "../server/utils/actions.ts"
+import { cuaMachinesFromToken, issueBundleTicketFromToken, reportTailscaleFromToken, validateForDevice, verifyBundlePeerFromToken } from "../server/utils/device-inline.ts"
+import { saveJobs, saveJobsFromToken, workspaceJobs } from "../server/utils/jobs.ts"
+import { saveUsage, saveUsageFromToken, setAgentUsageAccess, usagePage, workspaceUsage, workspaceUsageResponse } from "../server/utils/usage.ts"
+import { saveWorkflows, saveWorkflowsFromToken, workspaceWorkflows } from "../server/utils/workflows.ts"
+import { clearLimitations, contributeLimitations, deviceLimitations, fleetLimitations, fleetLimitationsResponse, reportLimitation, saveLimitations, saveLimitationsFromToken, workspaceLimitations } from "../server/utils/limitations.ts"
 import { deviceQuota, queueReset, readTeleproxy, readTeleproxyWithReader } from "../server/utils/teleproxy.ts"
 import { actionsAccess } from "../server/utils/teleproxy-actions.ts"
 import { manageReader, teleproxySummaryResponse } from "../server/utils/teleproxy-reader.ts"
 import { HistoryQuery, workspaceHistoryPage } from "../server/utils/history.ts"
-import { claimDeliveries, createWebhook, listWebhooks, waitingDeliveries } from "../server/utils/webhooks.ts"
+import { claimDeliveries, claimDeliveriesFromToken, createWebhook, listWebhooks, reportDeliveryFromToken, waitingDeliveries } from "../server/utils/webhooks.ts"
 import { createTask, listTasks } from "../server/utils/tasks.ts"
 import { setAgentAccess } from "../server/utils/agent-library.ts"
 import { agentMcp } from "../server/utils/agent-mcp.ts"
@@ -1254,4 +1255,297 @@ test("getDoctorWorkspace reads frontmatter-only skill bodies and bodyLength whil
   assert.deepEqual(longTitles, ["crlf-skill is long", "huge-frontmatter is long", "long-skill is long", "unclosed-frontmatter is long"])
   const missingDescTitles = report.findings.filter(f => f.title.endsWith(" has no description")).map(f => f.title).sort()
   assert.deepEqual(missingDescTitles, ["no-frontmatter has no description", "unclosed-frontmatter has no description"])
+})
+
+test("30d usage skills/plugin summaries skip json_each and usageMetaQuery while 90d models stays on SQL", async () => {
+  const logged: { sql: string; params: unknown[] }[] = []
+  const db = testDb({ logQuery(sql, params) { logged.push({ sql, params }) } })
+  const { d1Like, batchSizes } = trackedBatches(db)
+  const now = Date.parse("2026-12-20T12:00:00Z")
+  const ws = await createWorkspace(d1Like, "owner", "Work")
+  const m = await pairComputer(d1Like, "owner", ws.id, "Laptop")
+  await saveUsage(d1Like, m.machineId, {
+    day: "2026-12-20",
+    updatedAt: now,
+    rows: [
+      { kind: "model", source: "claude", name: "claude-opus-4-6", server: "", calls: 2, errors: 0, timed: 0, durationMs: 0, tokens: { input: 10, cacheRead: 0, cacheWrite: 0, output: 5 } },
+      { kind: "skill", name: "review", server: "", calls: 3, errors: 1, timed: 3, durationMs: 300 },
+      { kind: "mcp", name: "issues", server: "github", calls: 4, errors: 0, timed: 4, durationMs: 200 },
+    ],
+  }, now)
+
+  // Cold 30d skills: 1 batch of 2 statements (ownWorkspace + rawSnapshots), zero json_each
+  logged.length = 0
+  batchSizes.length = 0
+  const skills = await workspaceUsageResponse(d1Like, "owner", ws.id, { days: 30, summary: "skills" }, null, now)
+  assert.equal(skills.status, 200)
+  assert.deepEqual(batchSizes, [2])
+  assert.equal(logged.some(q => q.sql.includes("json_each")), false)
+  assert.equal(logged.some(q => q.sql.includes("count(*)")), false)
+
+  // Cold 30d plugin: 1 batch of 2 statements, zero json_each
+  logged.length = 0
+  batchSizes.length = 0
+  const plugin = await workspaceUsageResponse(d1Like, "owner", ws.id, { days: 30, summary: "plugin", kind: "skill", names: ["review"] }, null, now)
+  assert.equal(plugin.status, 200)
+  assert.deepEqual(batchSizes, [2])
+  assert.equal(logged.some(q => q.sql.includes("json_each")), false)
+
+  // Warm 304 still skips reading rows blobs
+  logged.length = 0
+  batchSizes.length = 0
+  assert.equal((await workspaceUsageResponse(d1Like, "owner", ws.id, { days: 30, summary: "skills" }, skills.etag, now)).status, 304)
+  assert.equal(logged.some(q => q.sql.includes('"rows"')), false)
+
+  // Cold 90d models stays on SQL json_each
+  logged.length = 0
+  batchSizes.length = 0
+  const models = await workspaceUsageResponse(d1Like, "owner", ws.id, { days: 90, summary: "models" }, null, now)
+  assert.equal(models.status, 200)
+  assert.deepEqual(batchSizes, [3])
+  assert.equal(logged.some(q => q.sql.includes("json_each")), true)
+})
+
+test("device endpoints authenticate inline via machineWhere in 1 D1 trip with zero writes on 401/403", async () => {
+  const authDb = testDb()
+  const sqlite = sqliteClient(authDb)
+  const queries: { sql: string; params: unknown[] }[] = []
+  let batchCalls = 0
+  let batchQueriesCount = 0
+  const client = {
+    prepare(sql: string) {
+      return {
+        bind(...params: (string | number | null)[]) {
+          queries.push({ sql, params })
+          const stmt = sqlite.prepare(sql)
+          return {
+            async raw() { stmt.setReturnArrays(true); return stmt.all(...params) },
+            async all() { return { results: stmt.all(...params) } },
+            async run() { return stmt.run(...params) },
+          }
+        },
+      }
+    },
+    async batch(items: { all(): Promise<unknown> }[]) {
+      batchCalls++
+      batchQueriesCount += items.length
+      const out = []
+      for (const item of items) out.push(await item.all())
+      return out
+    },
+  }
+  const d1 = drizzleD1(client as unknown as Parameters<typeof drizzleD1>[0]) as unknown as Db
+  const reset = () => { queries.length = 0; batchCalls = 0; batchQueriesCount = 0 }
+  const rpcs = () => queries.length - batchQueriesCount + batchCalls
+  const changes = () => (sqlite.prepare("select total_changes() c").get() as { c: number }).c
+
+  const ws = await createWorkspace(authDb, "owner", "Work")
+  const m1 = await pairComputer(authDb, "owner", ws.id, "Laptop")
+  const m2 = await pairComputer(authDb, "owner", ws.id, "Desktop")
+  const skillsOnly = await pairComputer(authDb, "owner", ws.id, "SkillsOnly")
+  await restrictToSkills(authDb, skillsOnly.machineId)
+  const disabled = await pairComputer(authDb, "owner", ws.id, "Disabled")
+  const expired = await pairComputer(authDb, "owner", ws.id, "Expired")
+  const removed = await pairComputer(authDb, "owner", ws.id, "Removed")
+  sqlite.prepare("UPDATE apikey SET enabled = 0 WHERE json_extract(metadata, '$.machineId') = ?").run(disabled.machineId)
+  sqlite.prepare("UPDATE apikey SET expires_at = ? WHERE json_extract(metadata, '$.machineId') = ?").run(Date.now() - 10_000, expired.machineId)
+  await removeMachine(authDb, "owner", ws.id, removed.machineId)
+
+  await updateMachine(authDb, "owner", ws.id, m2.machineId, { cua: { preference: "preferred", instructions: "Use browser" } })
+  sqlite.prepare("UPDATE machines SET discovery_id = 'ts_disc1' WHERE id = ?").run(m1.machineId)
+  const wh = await createWebhook(authDb, "owner", {
+    id: ws.id, name: "Hook", prompt: "Run", provider: "claude", model: "claude-opus-4-6",
+    options: {}, project: "/repo", filters: [], maxPerHour: 20, maxAgeSeconds: 3600,
+  })
+
+  const auth1 = `Bearer ${m1.token}`
+  const auth2 = `Bearer ${m2.token}`
+  const authSkills = `Bearer ${skillsOnly.token}`
+  const badAuths = [null, "", "Bearer nope", "Bearer lo_unknown", `Bearer ${disabled.token}`, `Bearer ${expired.token}`, `Bearer ${removed.token}`]
+  const now = Date.parse("2026-12-20T12:00:00Z")
+  const day = "2026-12-20"
+  const rev64 = "a".repeat(64)
+  const uuid = "00000000-0000-4000-8000-000000000001"
+  const jobReport = { reportedAt: now, liveCount: 0, queue: [], recent: [], days: [], projects: [] }
+
+  // 1. saveUsageFromToken: 1 D1 trip, stale returns false, bad tokens 401 with 0 writes
+  reset()
+  assert.deepEqual(await saveUsageFromToken(d1, auth1, { day, updatedAt: now, rows: [] }, now), { stored: true })
+  assert.equal(rpcs(), 1)
+  assert.deepEqual(await saveUsageFromToken(d1, auth1, { day, updatedAt: now, rows: [] }, now), { stored: false })
+  for (const bad of badAuths) {
+    const before = changes()
+    await assert.rejects(saveUsageFromToken(d1, bad, { day, updatedAt: now + 1000, rows: [] }, now + 1000), { status: 401 })
+    assert.equal(changes() - before, 0)
+  }
+
+  // 2. saveActionsFromToken (epoch, upload, clear): 1 D1 trip each, 409 on stale epoch, 401 with 0 writes
+  reset()
+  assert.deepEqual(await saveActionsFromToken(d1, auth1, { epoch: true }, now), { epoch: 0 })
+  assert.equal(rpcs(), 1)
+  reset()
+  assert.deepEqual(await saveActionsFromToken(d1, auth1, {
+    epoch: 0, actions: [{ id: uuid, at: now, kind: "revive", actor: "recovery", subjectKind: "thread", subject: rev64, outcome: "ok" }],
+  }, now), { ok: true })
+  assert.equal(rpcs(), 1)
+  reset()
+  assert.deepEqual(await saveActionsFromToken(d1, auth1, { clear: true }, now), { ok: true })
+  assert.equal(rpcs(), 1)
+  await assert.rejects(saveActionsFromToken(d1, auth1, {
+    epoch: 0, actions: [{ id: uuid, at: now, kind: "revive", actor: "recovery", subjectKind: "thread", subject: rev64, outcome: "ok" }],
+  }, now), { status: 409 })
+  for (const bad of badAuths) {
+    const before = changes()
+    await assert.rejects(saveActionsFromToken(d1, bad, { clear: true }, now), { status: 401 })
+    await assert.rejects(saveActionsFromToken(d1, bad, { epoch: true }, now), { status: 401 })
+    await assert.rejects(saveActionsFromToken(d1, bad, {
+      epoch: 1, actions: [{ id: uuid, at: now, kind: "revive", actor: "recovery", subjectKind: "thread", subject: rev64, outcome: "ok" }],
+    }, now), { status: 401 })
+    assert.equal(changes() - before, 0)
+  }
+
+  // 3. saveWorkflowsFromToken & saveLimitationsFromToken & deviceLimitations: 1 D1 trip, 403 on skillsOnly with 0 writes, 401 with 0 writes
+  reset()
+  assert.deepEqual(await saveWorkflowsFromToken(d1, auth1, { day, updatedAt: now, workflows: { version: 1, rows: [] } }, now), { stored: true })
+  assert.equal(rpcs(), 1)
+  reset()
+  assert.deepEqual(await saveLimitationsFromToken(d1, auth1, { day, updatedAt: now, limitations: { version: 1, rows: [] } }, now), { stored: true })
+  assert.equal(rpcs(), 1)
+  reset()
+  assert.equal((await deviceLimitations(d1, auth1, { days: 7 }, now)).machines.length, 4)
+  assert.equal(rpcs(), 1)
+  {
+    const before = changes()
+    await assert.rejects(saveWorkflowsFromToken(d1, authSkills, { day, updatedAt: now + 1000, workflows: { version: 1, rows: [] } }, now + 1000), { status: 403 })
+    await assert.rejects(saveLimitationsFromToken(d1, authSkills, { day, updatedAt: now + 1000, limitations: { version: 1, rows: [] } }, now + 1000), { status: 403 })
+    await assert.rejects(deviceLimitations(d1, authSkills, { days: 7 }, now), { status: 403 })
+    assert.equal(changes() - before, 0)
+  }
+  for (const bad of badAuths) {
+    const before = changes()
+    await assert.rejects(saveWorkflowsFromToken(d1, bad, { day, updatedAt: now + 2000, workflows: { version: 1, rows: [] } }, now + 2000), { status: 401 })
+    await assert.rejects(saveLimitationsFromToken(d1, bad, { day, updatedAt: now + 2000, limitations: { version: 1, rows: [] } }, now + 2000), { status: 401 })
+    await assert.rejects(deviceLimitations(d1, bad, { days: 7 }, now), { status: 401 })
+    assert.equal(changes() - before, 0)
+  }
+
+  // 4. saveJobsFromToken (epoch, report, clear): 1 D1 trip each, 409 on stale epoch, 401 with 0 writes
+  reset()
+  assert.deepEqual(await saveJobsFromToken(d1, auth1, { epoch: true }, now), { epoch: 0 })
+  assert.equal(rpcs(), 1)
+  reset()
+  assert.deepEqual(await saveJobsFromToken(d1, auth1, { epoch: 0, report: jobReport }, now), { ok: true })
+  assert.equal(rpcs(), 1)
+  reset()
+  assert.deepEqual(await saveJobsFromToken(d1, auth1, { clear: true }, now), { ok: true })
+  assert.equal(rpcs(), 1)
+  await assert.rejects(saveJobsFromToken(d1, auth1, { epoch: 0, report: jobReport }, now), { status: 409 })
+  for (const bad of badAuths) {
+    const before = changes()
+    await assert.rejects(saveJobsFromToken(d1, bad, { epoch: true }, now), { status: 401 })
+    await assert.rejects(saveJobsFromToken(d1, bad, { epoch: 1, report: jobReport }, now), { status: 401 })
+    await assert.rejects(saveJobsFromToken(d1, bad, { clear: true }, now), { status: 401 })
+    assert.equal(changes() - before, 0)
+  }
+
+  // 5. claimDeliveriesFromToken & reportDeliveryFromToken: 1 D1 trip on empty claim & report, partial index preserved, 409/401 with 0 writes
+  sqlite.prepare("INSERT INTO webhook_deliveries (id, webhook_id, at, outcome, state, payload) VALUES (?,?,?,?,?,?)")
+    .run("wd_inline1", wh.id, now - 1000, "accepted", "queued", "{}")
+  reset()
+  assert.deepEqual(await claimDeliveriesFromToken(d1, auth1, { t3: false, claude: false, codex: true }, now, 2), { deliveries: [] })
+  assert.equal(rpcs(), 1)
+  for (const q of queries.filter(q => q.sql.includes('"webhook_deliveries"') && q.sql.startsWith("update"))) {
+    const plan = (sqlite.prepare(`EXPLAIN QUERY PLAN ${q.sql}`).all(...q.params as (string | number | null)[]) as { detail: string }[]).map(r => r.detail).join("; ")
+    assert.match(plan, /webhook_deliveries USING INDEX webhook_deliveries_pending_idx/, q.sql)
+  }
+  const claimed = await claimDeliveriesFromToken(d1, auth1, { t3: true, claude: true, codex: true }, now, 2)
+  assert.equal(claimed.deliveries.length, 1)
+  assert.equal(claimed.deliveries[0]!.id, "wd_inline1")
+  reset()
+  assert.deepEqual(await reportDeliveryFromToken(d1, auth1, { action: "report", id: "wd_inline1", status: "started", runner: "t3" }, now), { recorded: true })
+  assert.equal(rpcs(), 1)
+  assert.deepEqual(await reportDeliveryFromToken(d1, auth2, { action: "report", id: "wd_inline1", status: "finished", runner: "t3" }, now), { recorded: false })
+  {
+    const before = changes()
+    await assert.rejects(claimDeliveriesFromToken(d1, authSkills, { t3: true, claude: true, codex: true }, now, 2), { status: 409 })
+    assert.equal(changes() - before, 0)
+  }
+  for (const bad of badAuths) {
+    const before = changes()
+    await assert.rejects(claimDeliveriesFromToken(d1, bad, { t3: true, claude: true, codex: true }, now, 2), { status: 401 })
+    await assert.rejects(reportDeliveryFromToken(d1, bad, { action: "report", id: "wd_inline1", status: "finished", runner: "t3" }, now), { status: 401 })
+    assert.equal(changes() - before, 0)
+  }
+
+  // 6. reportTailscaleFromToken: 1 D1 trip, exact shared flag, 401 with 0 writes
+  reset()
+  assert.deepEqual(await reportTailscaleFromToken(d1, auth1, { discoveryId: "ts_disc1", peers: [{ id: "0".repeat(32), name: "box", online: true }] }, now), { shared: true })
+  assert.equal(rpcs(), 1)
+  reset()
+  assert.deepEqual(await reportTailscaleFromToken(d1, auth1, { discoveryId: "ts_stale", peers: null }, now), { shared: false })
+  assert.equal(rpcs(), 1)
+  for (const bad of badAuths) {
+    const before = changes()
+    await assert.rejects(reportTailscaleFromToken(d1, bad, { discoveryId: "ts_disc1", peers: null }, now), { status: 401 })
+    assert.equal(changes() - before, 0)
+  }
+
+  // 7. cuaMachinesFromToken: 1 D1 trip (single query), skillsOnly -> [], 401 on bad tokens
+  reset()
+  const cua = await cuaMachinesFromToken(d1, auth1, now)
+  assert.equal(rpcs(), 1)
+  assert.equal(cua.length, 1)
+  assert.equal(cua[0]!.id, m2.machineId)
+  reset()
+  assert.deepEqual(await cuaMachinesFromToken(d1, authSkills, now), [])
+  assert.equal(rpcs(), 1)
+  for (const bad of badAuths) {
+    await assert.rejects(cuaMachinesFromToken(d1, bad, now), { status: 401 })
+  }
+
+  // 8. issueBundleTicketFromToken & verifyBundlePeerFromToken: 1 D1 trip each, 404/403/401 parity
+  reset()
+  const ticket = await issueBundleTicketFromToken(d1, auth1, { source: m2.machineId, revision: rev64 }, "test-secret")
+  assert.equal(rpcs(), 1)
+  assert.equal(ticket.machineId, m1.machineId)
+  reset()
+  assert.deepEqual(await verifyBundlePeerFromToken(d1, auth2, ticket, "test-secret"), { machineId: m1.machineId, source: m2.machineId })
+  assert.equal(rpcs(), 1)
+  await assert.rejects(issueBundleTicketFromToken(d1, auth1, { source: m1.machineId, revision: rev64 }, "test-secret"), { status: 404 })
+  await assert.rejects(issueBundleTicketFromToken(d1, auth1, { source: "mc_missing", revision: rev64 }, "test-secret"), { status: 404 })
+  await assert.rejects(verifyBundlePeerFromToken(d1, auth2, ticket, "wrong-secret"), { status: 403 })
+  for (const bad of badAuths) {
+    await assert.rejects(issueBundleTicketFromToken(d1, bad, { source: m2.machineId, revision: rev64 }, "test-secret"), { status: 401 })
+    await assert.rejects(verifyBundlePeerFromToken(d1, bad, ticket, "test-secret"), { status: 401 })
+  }
+
+  // 9. Invalid uploads never mask a revoked pairing (401) or skills-only restriction (403)
+  const staleDay = "2020-01-01"
+  const staleAction = [{ id: uuid, at: now - 31 * 86_400_000, kind: "revive" as const, actor: "recovery" as const, subjectKind: "thread" as const, subject: rev64, outcome: "ok" as const }]
+  const staleJobReport = { ...jobReport, reportedAt: now - 5 * 60_000 }
+  for (const bad of badAuths) {
+    await assert.rejects(saveUsageFromToken(d1, bad, { day: staleDay, updatedAt: now, rows: [] }, now), { status: 401 })
+    await assert.rejects(saveWorkflowsFromToken(d1, bad, { day: staleDay, updatedAt: now, workflows: { version: 1, rows: [] } }, now), { status: 401 })
+    await assert.rejects(saveLimitationsFromToken(d1, bad, { day: staleDay, updatedAt: now, limitations: { version: 1, rows: [] } }, now), { status: 401 })
+    await assert.rejects(saveActionsFromToken(d1, bad, { epoch: 1, actions: staleAction }, now), { status: 401 })
+    await assert.rejects(saveJobsFromToken(d1, bad, { epoch: 1, report: staleJobReport }, now), { status: 401 })
+    await assert.rejects(validateForDevice(d1, bad, () => { throw new HTTPError({ status: 400, message: "Bad body" }) }), { status: 401 })
+    await assert.rejects(validateForDevice(d1, bad, () => { throw new HTTPError({ status: 413, message: "Too large" }) }, { fullAccess: true }), { status: 401 })
+  }
+  await assert.rejects(saveWorkflowsFromToken(d1, authSkills, { day: staleDay, updatedAt: now, workflows: { version: 1, rows: [] } }, now), { status: 403 })
+  await assert.rejects(saveLimitationsFromToken(d1, authSkills, { day: staleDay, updatedAt: now, limitations: { version: 1, rows: [] } }, now), { status: 403 })
+  await assert.rejects(validateForDevice(d1, authSkills, () => { throw new HTTPError({ status: 400, message: "Bad body" }) }, { fullAccess: true }), { status: 403 })
+  await assert.rejects(validateForDevice(d1, authSkills, () => { throw new HTTPError({ status: 413, message: "Too large" }) }, { fullAccess: true }), { status: 403 })
+
+  // Valid tokens still get 422/400/413 on invalid inputs, and valid validation costs 0 D1 trips
+  await assert.rejects(saveUsageFromToken(d1, auth1, { day: staleDay, updatedAt: now, rows: [] }, now), { status: 422 })
+  await assert.rejects(saveWorkflowsFromToken(d1, auth1, { day: staleDay, updatedAt: now, workflows: { version: 1, rows: [] } }, now), { status: 422 })
+  await assert.rejects(saveLimitationsFromToken(d1, auth1, { day: staleDay, updatedAt: now, limitations: { version: 1, rows: [] } }, now), { status: 422 })
+  await assert.rejects(saveActionsFromToken(d1, auth1, { epoch: 1, actions: staleAction }, now), { status: 422 })
+  await assert.rejects(saveJobsFromToken(d1, auth1, { epoch: 1, report: staleJobReport }, now), { status: 422 })
+  await assert.rejects(validateForDevice(d1, auth1, () => { throw new HTTPError({ status: 400, message: "Bad body" }) }), { status: 400 })
+  await assert.rejects(validateForDevice(d1, auth1, () => { throw new HTTPError({ status: 413, message: "Too large" }) }, { fullAccess: true }), { status: 413 })
+  reset()
+  assert.equal(await validateForDevice(d1, auth1, () => "ok", { fullAccess: true }), "ok")
+  assert.equal(rpcs(), 0)
 })

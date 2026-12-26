@@ -3,6 +3,7 @@ import { HTTPError } from "h3"
 import type { InferOutput } from "valibot"
 import { workflowReport, workflowWindow } from "../../cli/src/usage/workflow-report.mjs"
 import { everyplaceMachines as machines, everyplaceWorkflows as workflows, everyplaceLimitations } from "../databases/default/everyplace.ts"
+import { REMOVED_COMPUTER_MESSAGE, SKILLS_ONLY_MESSAGE, resolveMachineWhere, validateForDevice, type MachineAuth } from "./device-inline.ts"
 import type { WorkflowBody, WorkflowQuery } from "./everyplace-schemas.ts"
 import { batchQueries, type Db } from "./everyplace.ts"
 import { checkUsageDates, usageAccessQuery } from "./usage.ts"
@@ -30,6 +31,38 @@ export async function saveDays(db: Db, table: Days, machineId: string, body: Rev
 
 export function saveWorkflows(db: Db, machineId: string, body: InferOutput<typeof WorkflowBody>, now = Date.now()) {
   return saveDays(db, workflows, machineId, body, body.workflows.rows, now)
+}
+
+export async function saveDaysFromToken(
+  db: Db,
+  table: Days,
+  auth: MachineAuth,
+  body: Revision,
+  rows: Days["$inferSelect"]["rows"],
+  now: number,
+) {
+  const where = await resolveMachineWhere(auth)
+  const days = [body.day, ...body.emptyDays ?? []]
+  const first = await validateForDevice(db, where, () => checkUsageDates(days, body.updatedAt, now), { fullAccess: true })
+  const [authorized, stored] = await batchQueries(db, [
+    () => db.select({ id: machines.id, skillsOnly: machines.skillsOnly }).from(machines).where(where),
+    () => db.all<{ day: string }>(sql`INSERT INTO ${table} (machine_id, day, updated_at, rows)
+      SELECT ${machines.id}, value, ${body.updatedAt}, ${JSON.stringify(rows)}
+      FROM ${machines}, json_each(${JSON.stringify(days)})
+      WHERE ${where} AND ${machines.skillsOnly} = 0
+      ON CONFLICT(machine_id, day) DO UPDATE SET updated_at = excluded.updated_at, rows = excluded.rows
+      WHERE excluded.updated_at > ${table.updatedAt}
+      RETURNING day`),
+    () => db.delete(table)
+      .where(sql`EXISTS (SELECT 1 FROM ${machines} WHERE ${where} AND ${machines.skillsOnly} = 0) AND rowid IN (SELECT rowid FROM ${table} WHERE ${table.day} < ${first} LIMIT 100)`),
+  ] as const)
+  if (!authorized[0]) throw new HTTPError({ status: 401, message: REMOVED_COMPUTER_MESSAGE })
+  if (authorized[0].skillsOnly) throw new HTTPError({ status: 403, message: SKILLS_ONLY_MESSAGE })
+  return { stored: stored.length === days.length }
+}
+
+export function saveWorkflowsFromToken(db: Db, auth: MachineAuth, body: InferOutput<typeof WorkflowBody>, now = Date.now()) {
+  return saveDaysFromToken(db, workflows, auth, body, body.workflows.rows, now)
 }
 
 function workspaceDaysQuery(db: Db, table: Days, id: string, from: string, to: string) {

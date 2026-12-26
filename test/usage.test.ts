@@ -8,7 +8,7 @@ import { initializeWorkspaces, machineFromToken, removeMachine, type Db } from "
 import { UsageBody, UsageRouteQuery } from "../server/utils/everyplace-schemas.ts"
 import { scrubEvent } from "../server/utils/telemetry.ts"
 import { agentLibrary, setAgentAccess } from "../server/utils/agent-library.ts"
-import { saveUsage, setAgentUsageAccess, usagePage, workspaceUsage, workspaceUsageResponse } from "../server/utils/usage.ts"
+import { saveUsage, scanPluginSummary, scanSkillSummary, setAgentUsageAccess, usagePage, workspaceUsage, workspaceUsageResponse } from "../server/utils/usage.ts"
 import { expandUsageSnapshots, summarize, type SkillUsageSummary, type ModelUsageSummary, type PluginUsageSummary, type UsageSnapshot } from "../shared/usage-view.ts"
 import { privateWorkspaces, testDb, pairComputer } from "./helpers.ts"
 
@@ -345,4 +345,72 @@ test("UsageRouteQuery validates summary, format and plugin filter combinations",
   ]) {
     assert.ok(!safeParse(UsageRouteQuery, invalid).success, JSON.stringify(invalid))
   }
+})
+
+test("V8 usage summary scanner matches SQL json_each across escaped, reordered, whitespace, empty and model-only snapshots", async () => {
+  const db = testDb()
+  const [ws] = await initializeWorkspaces(db, "owner")
+  const id = ws!.id
+  const laptop = await pair(db, "owner", id, "Laptop")
+  const office = await pair(db, "owner", id, "Office")
+  const sqlite = (db as Db & { $client: import("node:sqlite").DatabaseSync }).$client
+
+  const ins = sqlite.prepare("INSERT INTO usage_days (machine_id, day, updated_at, rows) VALUES (?,?,?,?)")
+  // 1. Reordered keys (compact JSON, exercises fast path directly)
+  ins.run(laptop.id, "2026-12-12", now,
+    '[{"errors":1,"calls":5,"name":"alpha","kind":"skill","server":"","timed":5,"durationMs":100},{"calls":3,"errors":0,"server":"github","name":"search","kind":"mcp","timed":3,"durationMs":50}]')
+  // 2. Escaped quotes, backslashes, and \uXXXX escapes (exercises JSON.parse fallback)
+  ins.run(laptop.id, "2026-12-11", now - 1000,
+    '[{"kind":"skill","name":"quoted\\"skill\\\\x","server":"","calls":4,"errors":2,"timed":4,"durationMs":80},{"kind":"skill","name":"\\u0061lpha","server":"","calls":2,"errors":0,"timed":2,"durationMs":40},{"kind":"mcp","name":"t","server":"git\\u0068ub","calls":6,"errors":1,"timed":6,"durationMs":60}]')
+  // 3. Whitespace & pretty-printed JSON + empty "[ ]" + nested object inside skill row
+  ins.run(office.id, "2026-12-12", now - 2000,
+    '[\n  { "kind": "skill", "name": "beta", "server": "", "calls": 7, "errors": 0 },\n  { "kind": "mcp", "name": "x", "server": "linear", "calls": 3, "errors": 1 }\n]')
+  ins.run(office.id, "2026-12-11", now - 3000, "[]")
+  ins.run(office.id, "2026-12-10", now - 4000, "[ ]")
+  ins.run(office.id, "2026-12-09", now - 5000,
+    '[{"kind":"skill","name":"nested","extra":{"k":1},"calls":2,"errors":1}]')
+
+  // Compare 30d V8 path directly against 90d SQL json_each path (all dates are within 30d)
+  const skills30 = await workspaceUsageResponse(db, "owner", id, { summary: "skills", days: 30 }, null, now)
+  const skills90 = await workspaceUsageResponse(db, "owner", id, { summary: "skills", days: 90 }, null, now)
+  assert.equal(skills30.status, 200)
+  assert.equal(skills90.status, 200)
+  assert.deepEqual("body" in skills30 && skills30.body, "body" in skills90 && skills90.body)
+  assert.deepEqual("body" in skills30 && skills30.body, {
+    empty: false,
+    hasRows: true,
+    skills: [
+      { name: "alpha", calls: 7, errors: 1 },
+      { name: "beta", calls: 7, errors: 0 },
+      { name: 'quoted"skill\\x', calls: 4, errors: 2 },
+      { name: "nested", calls: 2, errors: 1 },
+    ],
+  })
+
+  for (const [kind, names] of [
+    ["skill", ["alpha", 'quoted"skill\\x', "nested"]],
+    ["mcp", ["github", "linear"]],
+  ] as const) {
+    const p30 = await workspaceUsageResponse(db, "owner", id, { summary: "plugin", days: 30, kind, names }, null, now)
+    const p90 = await workspaceUsageResponse(db, "owner", id, { summary: "plugin", days: 90, kind, names }, null, now)
+    assert.equal(p30.status, 200)
+    assert.equal(p90.status, 200)
+    assert.deepEqual("body" in p30 && p30.body, "body" in p90 && p90.body)
+  }
+
+  // Unit checks for empty, model-only, and unknown-kind snapshots
+  assert.deepEqual(scanSkillSummary([]), { empty: true, hasRows: false, skills: [] })
+  assert.deepEqual(scanSkillSummary([{ rows: "[]" }, { rows: "[ ]" }]), { empty: true, hasRows: false, skills: [] })
+  assert.deepEqual(
+    scanSkillSummary([{ rows: '[{"kind":"model","name":"gpt-5.4","calls":5,"errors":0,"tokens":{"input":1}}]' }]),
+    { empty: true, hasRows: true, skills: [] },
+  )
+  assert.deepEqual(
+    scanSkillSummary([{ rows: '[{"kind":"custom","name":"x","calls":1,"errors":0}]' }]),
+    { empty: false, hasRows: true, skills: [] },
+  )
+  assert.deepEqual(scanPluginSummary([{ day: "2026-12-12", rows: "[]" }], "skill", ["alpha"]), [])
+
+  // Cold ETag from V8 path immediately matches 304 fast-path
+  assert.equal((await workspaceUsageResponse(db, "owner", id, { summary: "skills", days: 30 }, skills30.etag, now)).status, 304)
 })
