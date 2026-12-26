@@ -1589,6 +1589,16 @@ test("delta workspace polls and held device syncs seek items_workspace_revision_
     assert.ok(plans.some(p => /USING COVERING INDEX items_workspace_targets_idx \(workspace_id=\?\)/.test(p)), `${phase} delta targets: ${plans.join(" || ")}`)
     assert.ok(plans.every(p => !p.includes("SCAN items")), `${phase} unexpected SCAN: ${plans.join(" || ")}`)
 
+    // Idle polls return zero rows even if SQLite walks every target. The
+    // NULL key jump must bypass the entire covering index loop.
+    const targets = itemQueries[plans.findIndex(p => p.includes("items_workspace_targets_idx"))]!
+    const ops = sqlite.prepare(`EXPLAIN ${targets.sql}`).all(...targets.params as (string | number)[]) as { addr: number; opcode: string; p1: number; p2: number; p3: number }[]
+    const root = sqlite.prepare("SELECT rootpage FROM sqlite_schema WHERE name = 'items_workspace_targets_idx'").get()!
+    const cursor = ops.find(op => op.opcode === "OpenRead" && op.p2 === root.rootpage)!.p1
+    const seek = ops.find(op => op.opcode === "SeekGE" && op.p1 === cursor)!
+    const next = ops.find(op => op.opcode === "Next" && op.p1 === cursor)!
+    assert.ok(ops.some(op => op.opcode === "IsNull" && op.p1 === seek.p3 && op.addr < seek.addr && op.p2 > next.addr), `${phase}: idle poll must skip target seek and iteration`)
+
     // Device sync held poll (full machine): seeks revision index + covering targets index + name index for read-preference, no connections scan.
     logged.length = 0
     const synced = await deviceSyncFromToken(db, `Bearer ${laptop.token}`, {

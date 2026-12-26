@@ -628,16 +628,22 @@ function workspaceChangedItemsQuery(db: Db, userId: string, workspaceId: string,
 }
 
 function workspaceItemTargetsQuery(db: Db, userId: string, workspaceId: string, haveRevision: number) {
+  // Use the owned workspace as the index key. An idle poll yields a NULL key,
+  // so SQLite skips the target seek entirely.
+  const changedWorkspace = db.select({ id: everyplaceWorkspaces.id })
+    .from(everyplaceWorkspaces)
+    .where(and(
+      eq(everyplaceWorkspaces.id, workspaceId),
+      eq(everyplaceWorkspaces.userId, userId),
+      ne(everyplaceWorkspaces.revision, haveRevision),
+    ))
   return db.select({
     id: everyplaceItems.id,
     kind: everyplaceItems.kind,
     optIn: everyplaceItems.optIn,
     targetDefaults: everyplaceItems.targetDefaults,
   }).from(everyplaceItems)
-    .where(and(
-      eq(everyplaceItems.workspaceId, workspaceId),
-      ownedRevisionMoved(userId, workspaceId, haveRevision),
-    ))
+    .where(eq(everyplaceItems.workspaceId, changedWorkspace))
     .orderBy(asc(everyplaceItems.kind), asc(everyplaceItems.name))
 }
 
