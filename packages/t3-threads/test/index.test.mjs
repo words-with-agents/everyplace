@@ -1,10 +1,12 @@
 import assert from "node:assert/strict"
+import childProcess, { execFileSync } from "node:child_process"
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { syncBuiltinESMExports } from "node:module"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { test } from "node:test"
-import { hasT3, readLatestRuns, readT3, showThreadLater, t3Database, t3NativeIds, t3ProjectNames, t3Threads, threadRuns } from "@everyplace/t3-threads"
+import { hasT3, readLatestRuns, readT3, showThreadLater, t3Database, t3NativeIds, t3ProjectNames, t3Projects, t3Threads, threadRuns } from "@everyplace/t3-threads"
 import { parseThread, threadLink } from "@everyplace/t3-threads/links"
 import { latestRunsQuery, NATIVE_IDS, RUN_FAILURES, RUN_STOPS, T3_THREADS } from "../src/queries.mjs"
 
@@ -272,4 +274,145 @@ test("latest run failures and stops use T3's covering turn-item indexes in batch
   assert.equal(rows.find(r => r.thread === "t1").stopped, false)
   assert.equal(rows.find(r => r.thread === "t2").stopped, true)
   assert.equal(rows.find(r => r.thread === "t3").failure, null)
+})
+
+test("t3Projects reads origin remotes directly from git config with zero spawns and falls back on includes", t => {
+  const root = mkdtempSync(join(tmpdir(), "t3-projects-git-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const t3Dir = join(root, "t3")
+  mkdirSync(join(t3Dir, "userdata"), { recursive: true })
+  const db = new DatabaseSync(t3Database(t3Dir))
+  t.after(() => db.close())
+  db.exec("CREATE TABLE projection_projects (project_id TEXT PRIMARY KEY, title TEXT, workspace_root TEXT, archived_at TEXT, deleted_at TEXT)")
+
+  const initGitDirs = gitDir => {
+    for (const sub of ["objects", "refs"]) mkdirSync(join(gitDir, sub), { recursive: true })
+  }
+
+  // Standard repo with quoted URL, case-insensitive section header, comments, and case-sensitive non-origin section.
+  const standard = join(root, "standard")
+  initGitDirs(join(standard, ".git"))
+  writeFileSync(join(standard, ".git/HEAD"), "ref: refs/heads/main\n")
+  writeFileSync(join(standard, ".git/config"), [
+    "[remote \"Origin\"]",
+    "\turl = https://github.com/wrong/case.git",
+    "[REMOTE \"origin\"] # header comment",
+    "\tURL = \"https://github.com/acme/standard.git\" ; trailing comment",
+    "\turl = https://github.com/acme/second.git",
+  ].join("\n") + "\n")
+
+  // Linked worktree (gitdir: + commondir) with extensions.worktreeConfig.
+  const mainRepo = join(root, "main-repo")
+  const wtAdmin = join(mainRepo, ".git/worktrees/wt-1")
+  const wtDir = join(root, "wt-1")
+  const wtOverrideAdmin = join(mainRepo, ".git/worktrees/wt-2")
+  const wtOverrideDir = join(root, "wt-2")
+  initGitDirs(join(mainRepo, ".git"))
+  mkdirSync(wtAdmin, { recursive: true })
+  mkdirSync(wtDir, { recursive: true })
+  mkdirSync(wtOverrideAdmin, { recursive: true })
+  mkdirSync(wtOverrideDir, { recursive: true })
+  writeFileSync(join(mainRepo, ".git/HEAD"), "ref: refs/heads/main\n")
+  writeFileSync(join(mainRepo, ".git/config"), "[core]\n\trepositoryformatversion = 1\n[extensions]\n\tworktreeConfig = true\n[remote \"origin\"]\n\turl = git@github.com:acme/worktree.git\n")
+  writeFileSync(join(wtDir, ".git"), `gitdir: ${wtAdmin}\n`)
+  writeFileSync(join(wtAdmin, "HEAD"), "ref: refs/heads/wt-1\n")
+  writeFileSync(join(wtAdmin, "commondir"), "../..\n")
+  writeFileSync(join(wtOverrideDir, ".git"), `gitdir: ${wtOverrideAdmin}\n`)
+  writeFileSync(join(wtOverrideAdmin, "HEAD"), "ref: refs/heads/wt-2\n")
+  writeFileSync(join(wtOverrideAdmin, "commondir"), "../..\n")
+  writeFileSync(join(wtOverrideAdmin, "config.worktree"), "[remote \"origin\"]\n\turl = https://github.com/acme/wt-only.git\n")
+
+  // Worktree whose common config has no origin, supplied only by config.worktree.
+  const wtNoCommon = join(root, "wt-nocommon-main")
+  const wtNoCommonAdmin = join(wtNoCommon, ".git/worktrees/wt-a")
+  const wtNoCommonDir = join(root, "wt-nocommon")
+  initGitDirs(join(wtNoCommon, ".git"))
+  mkdirSync(wtNoCommonAdmin, { recursive: true })
+  mkdirSync(wtNoCommonDir, { recursive: true })
+  writeFileSync(join(wtNoCommon, ".git/HEAD"), "ref: refs/heads/main\n")
+  writeFileSync(join(wtNoCommon, ".git/config"), "[core]\n\trepositoryformatversion = 1\n[extensions]\n\tworktreeConfig = true\n")
+  writeFileSync(join(wtNoCommonDir, ".git"), `gitdir: ${wtNoCommonAdmin}\n`)
+  writeFileSync(join(wtNoCommonAdmin, "HEAD"), "ref: refs/heads/wt-a\n")
+  writeFileSync(join(wtNoCommonAdmin, "commondir"), "../..\n")
+  writeFileSync(join(wtNoCommonAdmin, "config.worktree"), "[remote \"origin\"]\n\turl = https://github.com/acme/wt-config-only.git\n")
+
+  // Bare repo.
+  const bare = join(root, "bare.git")
+  initGitDirs(bare)
+  writeFileSync(join(bare, "HEAD"), "ref: refs/heads/main\n")
+  writeFileSync(join(bare, "config"), "[core]\n\tbare = true\n[remote \"origin\"]\n\turl = https://github.com/acme/bare-repo.git/\n")
+
+  // Repo with no origin, and non-git directory.
+  const noOrigin = join(root, "no-origin")
+  initGitDirs(join(noOrigin, ".git"))
+  writeFileSync(join(noOrigin, ".git/HEAD"), "ref: refs/heads/main\n")
+  writeFileSync(join(noOrigin, ".git/config"), "[core]\n\tbare = false\n")
+  const nonGit = join(root, "non-git")
+  mkdirSync(nonGit, { recursive: true })
+
+  // Verify parity against real `git remote get-url origin` on standard, worktrees, and bare repo.
+  const realGitUrl = dir => {
+    try {
+      return execFileSync("git", ["-C", dir, "remote", "get-url", "origin"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim()
+    } catch {
+      return undefined
+    }
+  }
+  assert.equal(realGitUrl(standard), "https://github.com/acme/standard.git")
+  assert.equal(realGitUrl(wtDir), "git@github.com:acme/worktree.git")
+  assert.equal(realGitUrl(wtOverrideDir), "git@github.com:acme/worktree.git")
+  assert.equal(realGitUrl(wtNoCommonDir), "https://github.com/acme/wt-config-only.git")
+  assert.equal(realGitUrl(bare), "https://github.com/acme/bare-repo.git/")
+  assert.equal(realGitUrl(noOrigin), undefined)
+  assert.equal(realGitUrl(nonGit), undefined)
+
+  const ins = db.prepare("INSERT INTO projection_projects VALUES (?, ?, ?, NULL, NULL)")
+  ins.run("p-std", "std", standard)
+  ins.run("p-wt", "wt", wtDir)
+  ins.run("p-wt-ovr", "wt-ovr", wtOverrideDir)
+  ins.run("p-wt-only", "wt-only", wtNoCommonDir)
+  ins.run("p-bare", "bare", bare)
+  ins.run("p-noorigin", "noorigin", noOrigin)
+  ins.run("p-nongit", "nongit", nonGit)
+  ins.run("p-missing", "missing", join(root, "does-not-exist"))
+
+  // Verify ZERO git spawns for standard, worktree, bare, missing-origin, and non-git directories.
+  const origSpawn = childProcess.spawnSync
+  let spawns = 0
+  const spy = t.mock.method(childProcess, "spawnSync", (...args) => {
+    spawns++
+    return origSpawn(...args)
+  })
+  syncBuiltinESMExports()
+  try {
+    assert.deepEqual(t3Projects(t3Dir, "acme/standard"), ["p-std"])
+    assert.deepEqual(t3Projects(t3Dir, "acme/worktree").toSorted(), ["p-wt", "p-wt-ovr"])
+    assert.deepEqual(t3Projects(t3Dir, "acme/wt-config-only"), ["p-wt-only"])
+    assert.deepEqual(t3Projects(t3Dir, "acme/bare-repo"), ["p-bare"])
+    assert.deepEqual(t3Projects(t3Dir, "wrong/case"), [])
+    assert.deepEqual(t3Projects(t3Dir, "acme/nonexistent"), [])
+    assert.equal(spawns, 0, `expected 0 git spawns, got ${spawns}`)
+
+    // Repo with [include], [includeIf], or [url] rewrite triggers safe fallback to git.
+    const incRepo = join(root, "with-include")
+    const incFile = join(root, "extra.gitconfig")
+    initGitDirs(join(incRepo, ".git"))
+    writeFileSync(incFile, "[remote \"origin\"]\n\turl = https://github.com/acme/included.git\n")
+    writeFileSync(join(incRepo, ".git/HEAD"), "ref: refs/heads/main\n")
+    writeFileSync(join(incRepo, ".git/config"), `[include]\n\tpath = ${incFile}\n`)
+    ins.run("p-inc", "inc", incRepo)
+    assert.deepEqual(t3Projects(t3Dir, "acme/included"), ["p-inc"])
+    assert.equal(spawns, 1, `expected 1 fallback git spawn for [include], got ${spawns}`)
+
+    const urlRepo = join(root, "with-url-rewrite")
+    initGitDirs(join(urlRepo, ".git"))
+    writeFileSync(join(urlRepo, ".git/HEAD"), "ref: refs/heads/main\n")
+    writeFileSync(join(urlRepo, ".git/config"), "[url \"https://github.com/acme/\"]\n\tinsteadOf = acme:\n[remote \"origin\"]\n\turl = acme:rewritten.git\n")
+    ins.run("p-url", "url", urlRepo)
+    assert.deepEqual(t3Projects(t3Dir, "acme/rewritten"), ["p-url"])
+    assert.equal(spawns, 3, `expected fallback git spawns for [include] + [url], got ${spawns}`)
+  } finally {
+    spy.mock.restore()
+    syncBuiltinESMExports()
+  }
 })

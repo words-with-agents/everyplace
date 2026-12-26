@@ -1,28 +1,140 @@
 import { createHash } from "node:crypto"
-import { chmodSync, mkdirSync } from "node:fs"
+import { chmodSync, mkdirSync, statSync } from "node:fs"
 import { dirname, resolve } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 
+const IDLE_CLOSE_MS = 250
+const WAL_LIMIT = 4 * 1024 * 1024
 const queues = new Map()
+const pool = new Map()
 const digest = value => createHash("sha256").update(value).digest("hex")
 const uncertain = Object.freeze({ status: "uncertain" })
 
+const SCHEMA = `
+  PRAGMA busy_timeout = 5000;
+  PRAGMA journal_size_limit = ${WAL_LIMIT};
+  PRAGMA wal_autocheckpoint = 1000;
+  PRAGMA journal_mode = WAL;
+  PRAGMA synchronous = NORMAL;
+  CREATE TABLE IF NOT EXISTS routes (
+    scope TEXT, subject TEXT, session TEXT, binding TEXT, PRIMARY KEY (scope, subject)
+  );
+  CREATE TABLE IF NOT EXISTS events (
+    scope TEXT, delivery TEXT, subject TEXT, pid INTEGER, receipt TEXT, PRIMARY KEY (scope, delivery)
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS pending ON events(scope, subject) WHERE receipt IS NULL;
+`
+
+function closeEntry(key, entry) {
+  if (entry.timer) {
+    clearTimeout(entry.timer)
+    entry.timer = null
+  }
+  if (pool.get(key) === entry) pool.delete(key)
+  try {
+    entry.db.close()
+  } catch {
+    // Already closed.
+  }
+}
+
+/** Close pooled SQLite handles (for one database file or all open files). */
+export function closeAutomationStores(file) {
+  if (file !== undefined) {
+    const key = resolve(file)
+    const entry = pool.get(key)
+    if (entry) closeEntry(key, entry)
+    return
+  }
+  for (const [key, entry] of pool) closeEntry(key, entry)
+}
+
+process.on("beforeExit", () => closeAutomationStores())
+
+function openEntry(resolved) {
+  mkdirSync(dirname(resolved), { recursive: true, mode: 0o700 })
+  const db = new DatabaseSync(resolved, { timeout: 5000 })
+  try {
+    chmodSync(resolved, 0o600)
+    db.exec(SCHEMA)
+    const stmts = {
+      findEvent: db.prepare("SELECT * FROM events WHERE scope = ? AND delivery = ?"),
+      findPending: db.prepare("SELECT pid, delivery FROM events WHERE scope = ? AND subject = ? AND receipt IS NULL"),
+      findRoute: db.prepare("SELECT session, binding FROM routes WHERE scope = ? AND subject = ?"),
+      insertEvent: db.prepare("INSERT INTO events VALUES (?, ?, ?, ?, NULL)"),
+      deleteEvent: db.prepare("DELETE FROM events WHERE scope = ? AND delivery = ?"),
+      updateEvent: db.prepare("UPDATE events SET receipt = ?, pid = NULL WHERE scope = ? AND delivery = ?"),
+      deleteRoute: db.prepare("DELETE FROM routes WHERE scope = ? AND subject = ?"),
+      replaceRoute: db.prepare("INSERT OR REPLACE INTO routes VALUES (?, ?, ?, ?)"),
+    }
+    const { dev, ino } = statSync(resolved)
+    const entry = { db, stmts, dev, ino, timer: null }
+    pool.set(resolved, entry)
+    return entry
+  } catch (error) {
+    try {
+      db.close()
+    } catch {
+      // Ignore cleanup errors on failed open.
+    }
+    throw error
+  }
+}
+
+function acquire(resolved) {
+  const entry = pool.get(resolved)
+  if (entry) {
+    if (entry.timer) {
+      clearTimeout(entry.timer)
+      entry.timer = null
+    }
+    const stat = statSync(resolved, { throwIfNoEntry: false })
+    if (stat && stat.ino === entry.ino && stat.dev === entry.dev) return entry
+    closeEntry(resolved, entry)
+  }
+  return openEntry(resolved)
+}
+
+function release(resolved, entry) {
+  if (pool.get(resolved) !== entry) return
+  if (entry.timer) clearTimeout(entry.timer)
+  entry.timer = setTimeout(() => closeEntry(resolved, entry), IDLE_CLOSE_MS)
+  entry.timer.unref()
+}
+
+function withTransaction(resolved, fn) {
+  const entry = acquire(resolved)
+  let broken = false
+  try {
+    entry.db.exec("BEGIN IMMEDIATE")
+    try {
+      const result = fn(entry.stmts)
+      entry.db.exec("COMMIT")
+      return result
+    } catch (error) {
+      try {
+        entry.db.exec("ROLLBACK")
+      } catch {
+        broken = true
+      }
+      if (error?.code?.startsWith?.("ERR_SQLITE")) broken = true
+      throw error
+    }
+  } catch (error) {
+    if (error?.code?.startsWith?.("ERR_SQLITE")) broken = true
+    throw error
+  } finally {
+    if (broken) closeEntry(resolved, entry)
+    else release(resolved, entry)
+  }
+}
+
 // Keep network calls outside the transaction. A committed reservation survives even a hard exit.
-function reserve(db, scope, subject, delivery) {
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS routes (
-      scope TEXT, subject TEXT, session TEXT, binding TEXT, PRIMARY KEY (scope, subject)
-    );
-    CREATE TABLE IF NOT EXISTS events (
-      scope TEXT, delivery TEXT, subject TEXT, pid INTEGER, receipt TEXT, PRIMARY KEY (scope, delivery)
-    );
-    CREATE UNIQUE INDEX IF NOT EXISTS pending ON events(scope, subject) WHERE receipt IS NULL;
-    BEGIN IMMEDIATE;
-  `)
-  const earlier = db.prepare("SELECT * FROM events WHERE scope = ? AND delivery = ?").get(scope, delivery)
+function reserve(stmts, scope, subject, delivery) {
+  const earlier = stmts.findEvent.get(scope, delivery)
   if (earlier && earlier.subject !== subject) throw new Error("Delivery was reserved for a different subject.")
   if (earlier?.receipt) return { receipt: JSON.parse(earlier.receipt) }
-  const pending = db.prepare("SELECT pid, delivery FROM events WHERE scope = ? AND subject = ? AND receipt IS NULL").get(scope, subject)
+  const pending = stmts.findPending.get(scope, subject)
   if (pending) {
     // A vanished sender could have died after submission. Only a new authorization can resume this route.
     try {
@@ -33,55 +145,48 @@ function reserve(db, scope, subject, delivery) {
       return { receipt: pending.delivery === delivery ? uncertain : { status: "blocked" } }
     }
   }
-  const route = db.prepare("SELECT session, binding FROM routes WHERE scope = ? AND subject = ?").get(scope, subject)
+  const route = stmts.findRoute.get(scope, subject)
   if (route?.session === null) return { receipt: { status: "blocked" } }
-  db.prepare("INSERT INTO events VALUES (?, ?, ?, ?, NULL)").run(scope, delivery, subject, process.pid)
+  stmts.insertEvent.run(scope, delivery, subject, process.pid)
   return { session: route?.session ?? null, binding: route?.binding ?? null }
 }
 
-async function deliver(file, scope, subject, delivery, dispatch) {
-  mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
-  const db = new DatabaseSync(file, { timeout: 5000 })
+async function deliver(resolved, scope, subject, delivery, dispatch) {
+  const claim = withTransaction(resolved, stmts => reserve(stmts, scope, subject, delivery))
+  if (claim.receipt) return claim.receipt
+  let receipt = uncertain
+  let binding = null
   try {
-    chmodSync(file, 0o600)
-    const claim = reserve(db, scope, subject, delivery)
-    db.exec("COMMIT")
-    if (claim.receipt) return claim.receipt
-    let receipt = uncertain
-    let binding = null
-    try {
-      const result = await dispatch(claim.session, claim.binding)
-      const { status, session, via } = result
-      binding = result.binding ?? null
-      if (!["failed", "gone", "delivered", "queued", "uncertain"].includes(status))
-        throw new Error("Unknown delivery status.")
-      if (["delivered", "queued"].includes(status) && !(typeof session === "string" && session.trim()))
-        throw new Error("A confirmed delivery needs a session id.")
-      receipt = { status, ...(session && { session }), ...(via && { via }) }
-    } finally {
-      db.exec("BEGIN IMMEDIATE")
+    const result = await dispatch(claim.session, claim.binding)
+    const { status, session, via } = result
+    binding = result.binding ?? null
+    if (!["failed", "gone", "delivered", "queued", "uncertain"].includes(status))
+      throw new Error("Unknown delivery status.")
+    if (["delivered", "queued"].includes(status) && !(typeof session === "string" && session.trim()))
+      throw new Error("A confirmed delivery needs a session id.")
+    receipt = { status, ...(session && { session }), ...(via && { via }) }
+  } finally {
+    withTransaction(resolved, stmts => {
       if (receipt.status === "failed") {
         // Only a known non-send is retryable. Missing confirmation is never a failure here.
-        db.prepare("DELETE FROM events WHERE scope = ? AND delivery = ?").run(scope, delivery)
+        stmts.deleteEvent.run(scope, delivery)
       } else {
-        db.prepare("UPDATE events SET receipt = ?, pid = NULL WHERE scope = ? AND delivery = ?").run(JSON.stringify(receipt), scope, delivery)
-        if (receipt.status === "gone") db.prepare("DELETE FROM routes WHERE scope = ? AND subject = ?").run(scope, subject)
-        else db.prepare("INSERT OR REPLACE INTO routes VALUES (?, ?, ?, ?)").run(scope, subject, receipt.status === "uncertain" ? null : receipt.session, binding)
+        stmts.updateEvent.run(JSON.stringify(receipt), scope, delivery)
+        if (receipt.status === "gone") stmts.deleteRoute.run(scope, subject)
+        else stmts.replaceRoute.run(scope, subject, receipt.status === "uncertain" ? null : receipt.session, binding)
       }
-      db.exec("COMMIT")
-    }
-    return receipt
-  } finally {
-    db.close()
+    })
   }
+  return receipt
 }
 
 /** Serialize distinct deliveries for the same subject. Other processes get busy until the caller finishes. */
 export async function routeDelivery({ file, scope, subject, delivery }, dispatch) {
   if (![file, scope, subject, delivery].every(value => typeof value === "string" && value.trim()))
     throw new TypeError("Provide a database file, scope, subject and delivery id.")
-  const key = JSON.stringify([resolve(file), scope, subject])
-  const run = () => deliver(file, digest(scope), digest(subject), digest(delivery), dispatch)
+  const resolved = resolve(file)
+  const key = JSON.stringify([resolved, scope, subject])
+  const run = () => deliver(resolved, digest(scope), digest(subject), digest(delivery), dispatch)
   const queued = (queues.get(key) ?? Promise.resolve()).then(run, run)
   queues.set(key, queued)
   try {

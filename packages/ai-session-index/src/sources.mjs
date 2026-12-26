@@ -159,8 +159,52 @@ function transcript(home, source, path, stat, projects, record, search, buffer) 
   if (!search && cursor.offset !== stat.size) throw new Error("A workflow transcript is incomplete. Retry after it finishes writing.")
 }
 
-const UNICODE_ESCAPE = Buffer.from("\\u")
-const SLASH_ESCAPE = Buffer.from("\\/")
+const CWD_KEY = Buffer.from('"cwd"')
+const TURN_CONTEXT = Buffer.from('"turn_context"')
+
+function hasEscapedCwd(buf, hasMore) {
+  const len = buf.length
+  let from = 0
+  while (from < len) {
+    const idx = buf.indexOf(CWD_KEY, from)
+    if (idx === -1) return false
+    let i = idx + CWD_KEY.length
+    while (i < len && (buf[i] === 0x20 || buf[i] === 0x09 || buf[i] === 0x0a || buf[i] === 0x0d)) i++
+    if (i >= len) return hasMore
+    if (buf[i] !== 0x3a) {
+      from = idx + CWD_KEY.length
+      continue
+    }
+    i++
+    while (i < len && (buf[i] === 0x20 || buf[i] === 0x09 || buf[i] === 0x0a || buf[i] === 0x0d)) i++
+    if (i >= len) return hasMore
+    if (buf[i] !== 0x22) {
+      from = i
+      continue
+    }
+    i++
+    let closed = false
+    while (i < len) {
+      const b = buf[i]
+      if (b === 0x22) {
+        closed = true
+        i++
+        break
+      }
+      if (b === 0x5c) {
+        if (i + 1 >= len) return hasMore
+        const next = buf[i + 1]
+        if (next === 0x75 || next === 0x2f) return true
+        i += 2
+        continue
+      }
+      i++
+    }
+    if (!closed && hasMore) return true
+    from = i
+  }
+  return false
+}
 
 // Claude sessions can change cwd after launch, so the directory alone cannot exclude them.
 function projectPrefilter(path, stat, claude, projects, needles, maxOverlap, buffer) {
@@ -179,10 +223,12 @@ function projectPrefilter(path, stat, claude, projects, needles, maxOverlap, buf
     let overlap = 0
     let carried = 0
     let checkedHead = claude
+    let inTurnContextLine = false
     while (pos < stat.size) {
       const n = readSync(fd, buffer, overlap, Math.min(buffer.length - overlap, stat.size - pos), pos)
       if (n === 0) break
       const fresh = buffer.subarray(overlap, overlap + n)
+      const hasMore = pos + n < stat.size
       let scanStart = 0
       if (!checkedHead) {
         checkedHead = true
@@ -204,9 +250,21 @@ function projectPrefilter(path, stat, claude, projects, needles, maxOverlap, buf
         scanStart = nl + 1
       }
       const scanView = buffer.subarray(scanStart, overlap + n)
-      if (scanView.indexOf(UNICODE_ESCAPE) !== -1 || scanView.indexOf(SLASH_ESCAPE) !== -1) return "parse"
-      for (const needle of needles) {
-        if (scanView.indexOf(needle) !== -1) return "parse"
+      let scanChunk = claude
+      if (!claude) {
+        const firstTc = inTurnContextLine ? 0 : scanView.indexOf(TURN_CONTEXT)
+        if (firstTc !== -1) {
+          scanChunk = true
+          const lastTc = scanView.lastIndexOf(TURN_CONTEXT)
+          if (lastTc !== -1) inTurnContextLine = scanView.indexOf(10, lastTc + TURN_CONTEXT.length) === -1
+          else inTurnContextLine = fresh.indexOf(10) === -1
+        }
+      }
+      if (scanChunk) {
+        if (hasEscapedCwd(scanView, hasMore)) return "parse"
+        for (const needle of needles) {
+          if (scanView.indexOf(needle) !== -1) return "parse"
+        }
       }
       if (checkMaxLine) {
         if (carried + n > MAX_LINE) {
@@ -259,7 +317,7 @@ export function scanTranscripts(home, source, projects, visit, archived, { searc
     }
     if (list.length) {
       needles = list
-      maxOverlap = Math.max(maxOverlap, 1)
+      maxOverlap = Math.max(maxOverlap, TURN_CONTEXT.length - 1, CWD_KEY.length - 1)
     }
   }
   for (const root of roots) {
@@ -332,10 +390,41 @@ export const T3_SEARCH_THREADS = `WITH wanted(path) AS (SELECT value FROM json_e
     AND (${T3_WORKTREE}) IS NOT NULL AND (${T3_WORKTREE}) IN (SELECT path FROM wanted)
     AND p.deleted_at IS NULL AND p.archived_at IS NULL`
 
-export function scanT3(home, projects, visit, { search, dir = join(home, ".t3") } = {}) {
-  const db = new DatabaseSync(t3Database(dir), { readOnly: true })
+const ITEM_REVISIONS_SQL = `SELECT i.thread_id,
+  COUNT(*) AS n,
+  MAX(i.ordinal) AS max_ord,
+  SUM(i.ordinal) AS sum_ord,
+  MAX(i.updated_at) AS max_u,
+  MAX(i.turn_item_id) AS max_id,
+  MAX(i.run_id) AS max_run,
+  COUNT(i.run_id) AS n_run,
+  SUM(i.status = 'completed') AS n_ok,
+  SUM(i.status = 'failed') AS n_fail,
+  SUM(i.status = 'running') AS n_run_st,
+  SUM(octet_length(i.status)) AS st_len
+  FROM orchestration_v2_projection_turn_items i
+  WHERE i.type = 'dynamic_tool' AND i.thread_id IN (SELECT value FROM json_each(?))
+  GROUP BY i.thread_id`
+
+const messageRevisionsSql = userMessages => `SELECT m.thread_id,
+  COUNT(*) AS n,
+  MAX(m.updated_at) AS max_u,
+  MAX(m.created_at) AS max_c,
+  MAX(m.message_id) AS max_id,
+  MAX(m.run_id) AS max_run,
+  COUNT(m.run_id) AS n_run,
+  SUM(octet_length(m.payload_json)) AS plen
+  FROM orchestration_v2_projection_messages m
+  WHERE ${userMessages} AND m.thread_id IN (SELECT value FROM json_each(?))
+  GROUP BY m.thread_id`
+
+export function scanT3(home, projects, visit, { search, dir = join(home, ".t3"), db: existingDb } = {}) {
+  const db = existingDb ?? new DatabaseSync(t3Database(dir), { readOnly: true, timeout: 5000 })
+  const ownsDb = !existingDb
+  let inTx = false
   try {
     db.exec("BEGIN")
+    inTx = true
     const projectList = JSON.stringify([...projects])
     const threads = db.prepare(search ? T3_SEARCH_THREADS : `SELECT t.thread_id, t.updated_at, t.payload_json
       FROM projection_projects p
@@ -350,20 +439,17 @@ export function scanT3(home, projects, visit, { search, dir = join(home, ".t3") 
     const threadList = JSON.stringify(matched.map(thread => thread.thread_id))
     const userMessages = search ? "role = 'user' AND streaming = 0" : "role = 'user'"
     const itemRevisions = new Map()
-    for (const row of db.prepare(`SELECT i.thread_id,
-      json_group_array(json_array(i.turn_item_id, i.run_id, i.ordinal, i.status, i.updated_at) ORDER BY i.ordinal, i.turn_item_id) AS revision
-      FROM orchestration_v2_projection_turn_items i
-      WHERE type = 'dynamic_tool' AND thread_id IN (SELECT value FROM json_each(?))
-      GROUP BY i.thread_id`).iterate(threadList)) {
-      itemRevisions.set(row.thread_id, row.revision)
+    for (const row of db.prepare(ITEM_REVISIONS_SQL).iterate(threadList)) {
+      itemRevisions.set(row.thread_id, [
+        row.n, row.max_ord, row.sum_ord, row.max_u, row.max_id, row.max_run,
+        row.n_run, row.n_ok, row.n_fail, row.n_run_st, row.st_len,
+      ])
     }
     const messageRevisions = new Map()
-    for (const row of db.prepare(`SELECT m.thread_id,
-      json_group_array(json_array(m.message_id, m.run_id, m.updated_at) ORDER BY m.created_at, m.message_id) AS revision
-      FROM orchestration_v2_projection_messages m
-      WHERE ${userMessages} AND thread_id IN (SELECT value FROM json_each(?))
-      GROUP BY m.thread_id`).iterate(threadList)) {
-      messageRevisions.set(row.thread_id, row.revision)
+    for (const row of db.prepare(messageRevisionsSql(userMessages)).iterate(threadList)) {
+      messageRevisions.set(row.thread_id, [
+        row.n, row.max_u, row.max_c, row.max_id, row.max_run, row.n_run, row.plen,
+      ])
     }
     const items = db.prepare(`SELECT turn_item_id, run_id, status, updated_at, payload_json
       FROM orchestration_v2_projection_turn_items WHERE thread_id = ? AND type = 'dynamic_tool' ORDER BY ordinal, turn_item_id`)
@@ -371,12 +457,19 @@ export function scanT3(home, projects, visit, { search, dir = join(home, ".t3") 
       FROM orchestration_v2_projection_messages WHERE thread_id = ? AND ${userMessages} ORDER BY created_at, message_id`)
     for (const thread of matched) {
       const id = thread.thread_id
-      const revision = [thread.updated_at, { revision: itemRevisions.get(id) ?? "[]" }, { revision: messageRevisions.get(id) ?? "[]" }]
+      const revision = [thread.updated_at, thread.payload_json, itemRevisions.get(id) ?? null, messageRevisions.get(id) ?? null]
       if (search) visit(id, revision, record => readPrompts(id, items, messages, record))
       else visit(id, revision, record => readThread(thread, items, messages, record))
     }
   } finally {
-    db.close()
+    if (inTx) {
+      try {
+        db.exec("COMMIT")
+      } catch {
+        // Ignore rollback/commit cleanup errors.
+      }
+    }
+    if (ownsDb) db.close()
   }
 }
 

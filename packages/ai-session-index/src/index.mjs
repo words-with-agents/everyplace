@@ -3,7 +3,7 @@ import { chmodSync, mkdirSync, statSync } from "node:fs"
 import { homedir } from "node:os"
 import { join, resolve } from "node:path"
 import { DatabaseSync } from "node:sqlite"
-import { hasT3, t3Environment, t3Home, t3NativeIds, threadLink } from "@everyplace/t3-threads"
+import { t3Database, t3Environment, t3Home, threadLink } from "@everyplace/t3-threads"
 import { scanT3, scanTranscripts, SEARCH_TOOL_LIMIT } from "./sources.mjs"
 
 const hash = input => createHash("sha256").update(JSON.stringify(input)).digest("hex")
@@ -12,100 +12,74 @@ const revisionStamp = revision => Array.isArray(revision) && revision.every(valu
   : hash(revision)
 
 const ID_CACHE_MAX = 65_536
+const IDLE_CLOSE_MS = 250
 
-// Each project owns a separate database. A source change replaces all its turns
-// in one transaction, including corrections and tool results that arrived later.
-function refresh(db, project, home, env, idCache) {
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS inputs(id TEXT PRIMARY KEY, stamp TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS turns(
-      id INTEGER PRIMARY KEY, origin TEXT NOT NULL REFERENCES inputs(id) ON DELETE CASCADE,
-      source TEXT, session TEXT, turn TEXT, event TEXT, at INTEGER, tools TEXT
-    );
-    CREATE INDEX IF NOT EXISTS origins ON turns(origin);
-    CREATE VIRTUAL TABLE IF NOT EXISTS prompts USING fts5(prompt, tokenize='unicode61 remove_diacritics 2');
-    CREATE TRIGGER IF NOT EXISTS forget AFTER DELETE ON turns BEGIN
-      DELETE FROM prompts WHERE rowid = old.id;
-    END;
-    CREATE TABLE IF NOT EXISTS managed(digest TEXT PRIMARY KEY);
-    -- Setting the same FTS5 option again would journal a write on every search.
-    INSERT INTO prompts(prompts, rank) SELECT 'secure-delete', 1
-      WHERE NOT EXISTS (SELECT 1 FROM prompts_config WHERE k = 'secure-delete' AND v = 1);
-  `)
-  const existing = new Map()
-  for (const row of db.prepare("SELECT id, stamp FROM inputs").iterate()) existing.set(row.id, row.stamp)
-  const removeInput = db.prepare("DELETE FROM inputs WHERE id = ?")
-  const replace = db.prepare("INSERT OR REPLACE INTO inputs VALUES (?, ?)")
-  const insert = db.prepare("INSERT INTO turns(origin, source, session, turn, event, at, tools) VALUES (?, ?, ?, ?, ?, ?, ?)")
-  const index = db.prepare("INSERT INTO prompts(rowid, prompt) VALUES (?, ?)")
-  const projects = new Set([project])
-  const dir = t3Home(env, home)
-  const resolvedDir = resolve(dir)
-  const environmentId = t3Environment(dir)
-  // Retain a fingerprint for provider sessions seen in this project. A deleted
-  // thread must not reappear via its native rollout when T3 goes offline.
-  const providers = new Set()
-  const known = new Set(db.prepare("SELECT digest FROM managed").all().map(row => row.digest))
-  const remember = db.prepare("INSERT INTO managed VALUES (?)")
-  function managed(session) {
-    const digest = hash(session)
-    if (known.has(digest)) return true
-    if (!providers.has(session)) return false
-    remember.run(digest)
-    known.add(digest)
-    return true
+const NATIVE = "CASE WHEN json_valid(p.payload_json) THEN json_extract(p.payload_json, '$.nativeThreadRef.nativeId') END"
+const ALL_NATIVE_IDS_SQL = `SELECT ${NATIVE} AS id FROM orchestration_v2_projection_provider_threads p WHERE (${NATIVE}) IS NOT NULL`
+const MATCHING_NATIVE_IDS_SQL = `SELECT DISTINCT (${NATIVE}) AS id
+  FROM orchestration_v2_projection_provider_threads p
+  WHERE (${NATIVE}) IS NOT NULL AND (${NATIVE}) IN (SELECT value FROM json_each(?))`
+
+const CACHE_SCHEMA = `
+  CREATE TABLE IF NOT EXISTS inputs(id TEXT PRIMARY KEY, stamp TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS turns(
+    id INTEGER PRIMARY KEY, origin TEXT NOT NULL REFERENCES inputs(id) ON DELETE CASCADE,
+    source TEXT, session TEXT, turn TEXT, event TEXT, at INTEGER, tools TEXT
+  );
+  CREATE INDEX IF NOT EXISTS origins ON turns(origin);
+  CREATE INDEX IF NOT EXISTS turns_non_t3_session ON turns(session) WHERE source != 't3';
+  CREATE VIRTUAL TABLE IF NOT EXISTS prompts USING fts5(prompt, tokenize='unicode61 remove_diacritics 2');
+  CREATE TRIGGER IF NOT EXISTS forget AFTER DELETE ON turns BEGIN
+    DELETE FROM prompts WHERE rowid = old.id;
+  END;
+  CREATE TABLE IF NOT EXISTS managed(digest TEXT PRIMARY KEY);
+  -- Setting the same FTS5 option again would journal a write on every search.
+  INSERT INTO prompts(prompts, rank) SELECT 'secure-delete', 1
+    WHERE NOT EXISTS (SELECT 1 FROM prompts_config WHERE k = 'secure-delete' AND v = 1);
+`
+
+const openHandles = new Set()
+process.on("beforeExit", () => {
+  for (const close of openHandles) close()
+})
+
+function fileStamp(path) {
+  const st = statSync(path, { bigint: true, throwIfNoEntry: false })
+  return st ? `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}` : null
+}
+
+function isSchemaReady(db) {
+  const tables = db.prepare(
+    "SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name IN ('inputs', 'turns', 'prompts', 'managed')",
+  ).get().n
+  if (tables !== 4) return false
+  const idx = db.prepare(
+    "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'turns_non_t3_session'",
+  ).get()
+  if (!idx) return false
+  return Boolean(db.prepare("SELECT 1 FROM prompts_config WHERE k = 'secure-delete' AND v = 1").get())
+}
+
+function prepareCacheStatements(db) {
+  return {
+    dataVersion: db.prepare("PRAGMA data_version"),
+    selectInputs: db.prepare("SELECT id, stamp FROM inputs"),
+    selectManaged: db.prepare("SELECT digest FROM managed"),
+    selectNonT3Sessions: db.prepare("SELECT DISTINCT session FROM turns WHERE source != 't3'"),
+    removeInput: db.prepare("DELETE FROM inputs WHERE id = ?"),
+    replaceInput: db.prepare("INSERT OR REPLACE INTO inputs VALUES (?, ?)"),
+    insertTurn: db.prepare("INSERT INTO turns(origin, source, session, turn, event, at, tools) VALUES (?, ?, ?, ?, ?, ?, ?)"),
+    insertPrompt: db.prepare("INSERT INTO prompts(rowid, prompt) VALUES (?, ?)"),
+    rememberManaged: db.prepare("INSERT OR IGNORE INTO managed VALUES (?)"),
+    deleteClaimedTurns: db.prepare("DELETE FROM turns WHERE source != 't3' AND session IN (SELECT value FROM json_each(?))"),
+    snippet: db.prepare("SELECT snippet(prompts, 0, '', '', '…', 32) AS excerpt FROM prompts WHERE rowid = ? AND prompts MATCH ?"),
+    search: db.prepare(`
+      SELECT turns.id, source, session, turn, event, at, tools
+      FROM prompts JOIN turns ON turns.id = prompts.rowid
+      WHERE prompts MATCH ?
+      ORDER BY rank, at DESC, turns.id DESC
+    `),
   }
-  const inputId = (source, path) => {
-    const key = source === "t3" ? `t3\0${resolvedDir}\0${environmentId}\0${path}` : `${source}\0${path}`
-    let id = idCache.get(key)
-    if (id !== undefined) return id
-    id = hash(source === "t3" ? [source, resolvedDir, environmentId, path] : [source, path])
-    if (idCache.size >= ID_CACHE_MAX) idCache.clear()
-    idCache.set(key, id)
-    return id
-  }
-  let skipped = 0
-  const visit = source => (path, revision, read) => {
-    const id = inputId(source, path)
-    const next = revisionStamp(revision)
-    if (existing.get(id) === next) {
-      existing.delete(id)
-      return
-    }
-    existing.delete(id)
-    replace.run(id, next)
-    try {
-      const found = read(({ session, runId, eventId, at, actor, prompt, steps }) => {
-        if (actor || !Number.isFinite(at) || typeof prompt !== "string" || !prompt.trim()) return
-        if (source !== "t3" && managed(session)) return
-        const tools = steps.slice(0, SEARCH_TOOL_LIMIT).map(({ server, tool, status }) => ({ server, tool, status }))
-        const turn = runId ? JSON.parse(runId)[1] : eventId
-        const row = insert.run(id, source, session, turn, eventId, at, JSON.stringify(tools))
-        index.run(row.lastInsertRowid, prompt)
-      })
-      // A file moved between stat and open must not leave a stamp or its old prompts.
-      if (found === false) removeInput.run(id)
-    } catch (error) {
-      // A damaged JSONL file must neither expose its previous contents nor
-      // block searches of unrelated sessions. Retry it on the next scan.
-      if (source === "t3" || (!(error instanceof SyntaxError) && error?.code !== "ERR_TRANSCRIPT_LINE_TOO_LARGE")) throw error
-      removeInput.run(id)
-      skipped++
-    }
-  }
-  if (hasT3(dir)) {
-    for (const id of t3NativeIds(dir)) providers.add(id)
-    // T3 may claim a session without touching its transcript.
-    const claimed = []
-    for (const { session } of db.prepare("SELECT DISTINCT session FROM turns WHERE source != 't3'").all())
-      if (managed(session)) claimed.push(session)
-    if (claimed.length)
-      db.prepare("DELETE FROM turns WHERE source != 't3' AND session IN (SELECT value FROM json_each(?))").run(JSON.stringify(claimed))
-    scanT3(home, projects, visit("t3"), { search: true, dir })
-  }
-  for (const source of ["claude", "codex"]) scanTranscripts(home, source, projects, visit(source), false, { search: true, env })
-  for (const id of existing.keys()) removeInput.run(id)
-  return { environmentId, skipped }
 }
 
 /** Bind the allowed folder once. Tool calls can only supply a literal query and result count. */
@@ -114,25 +88,376 @@ export function sessionSearch({ project, home = homedir(), env = process.env, ca
   const root = resolve(project)
   const file = join(cache, hash(root) + ".sqlite")
   const idCache = new Map()
+
+  let cacheConn = null
+  let t3Conn = null
+  let lastT3 = null
+
+  function closeCacheConn() {
+    if (!cacheConn) return
+    const conn = cacheConn
+    cacheConn = null
+    if (conn.timer) clearTimeout(conn.timer)
+    openHandles.delete(conn.close)
+    try {
+      conn.db.close()
+    } catch {
+      // Already closed.
+    }
+  }
+
+  function closeT3Conn() {
+    if (!t3Conn) return
+    const conn = t3Conn
+    t3Conn = null
+    lastT3 = null
+    if (conn.timer) clearTimeout(conn.timer)
+    openHandles.delete(conn.close)
+    try {
+      conn.db.close()
+    } catch {
+      // Already closed.
+    }
+  }
+
+  function acquireCacheConn() {
+    if (cacheConn) {
+      if (cacheConn.timer) {
+        clearTimeout(cacheConn.timer)
+        cacheConn.timer = null
+      }
+      const st = statSync(file, { bigint: true, throwIfNoEntry: false })
+      if (st && st.dev === cacheConn.dev && st.ino === cacheConn.ino) {
+        const version = cacheConn.dataVersionStmt.get().data_version
+        const intact = cacheConn.schemaReady && cacheConn.dataVersion === version && cacheConn.t3Stamps !== null
+        if (!intact) {
+          cacheConn.schemaReady = false
+          cacheConn.t3Stamps = null
+          cacheConn.transcriptStamps = null
+          cacheConn.managed = null
+          cacheConn.stmts = null
+          lastT3 = null
+        }
+        return { conn: cacheConn, intact }
+      }
+      closeCacheConn()
+      lastT3 = null
+    }
+    mkdirSync(cache, { recursive: true, mode: 0o700 })
+    const db = new DatabaseSync(file, { timeout: 5000 })
+    try {
+      const st = statSync(file, { bigint: true })
+      if ((Number(st.mode) & 0o7777) !== 0o600) chmodSync(file, 0o600)
+      db.exec("PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON")
+      const dataVersionStmt = db.prepare("PRAGMA data_version")
+      const conn = {
+        db,
+        dev: st.dev,
+        ino: st.ino,
+        timer: null,
+        close: () => { if (cacheConn === conn) closeCacheConn() },
+        dataVersionStmt,
+        schemaReady: false,
+        dataVersion: null,
+        t3Stamps: null,
+        transcriptStamps: null,
+        managed: null,
+        stmts: null,
+      }
+      openHandles.add(conn.close)
+      cacheConn = conn
+      return { conn, intact: false }
+    } catch (error) {
+      try {
+        db.close()
+      } catch {
+        // Ignore cleanup errors.
+      }
+      throw error
+    }
+  }
+
+  function releaseCacheConn(conn) {
+    if (cacheConn !== conn) return
+    if (conn.timer) clearTimeout(conn.timer)
+    conn.timer = setTimeout(conn.close, IDLE_CLOSE_MS)
+    conn.timer.unref()
+  }
+
+  function acquireT3State(dir, cacheIntact) {
+    const resolvedDir = resolve(dir)
+    const dbPath = t3Database(dir)
+    const dbStat = statSync(dbPath, { bigint: true, throwIfNoEntry: false })
+    if (!dbStat) {
+      closeT3Conn()
+      return { exists: false, unchanged: false, db: null, resolvedDir, environmentId: t3Environment(dir) }
+    }
+    const walStat = statSync(dbPath + "-wal", { bigint: true, throwIfNoEntry: false })
+    const walStamp = walStat && walStat.size > 0n ? `${walStat.dev}:${walStat.ino}:${walStat.size}:${walStat.mtimeNs}` : ""
+    const dbStamp = `${dbStat.dev}:${dbStat.ino}:${dbStat.size}:${dbStat.mtimeNs}|${walStamp}`
+    const envStamp = fileStamp(join(dir, "userdata", "environment-id"))
+
+    let reused = false
+    if (t3Conn) {
+      if (t3Conn.timer) {
+        clearTimeout(t3Conn.timer)
+        t3Conn.timer = null
+      }
+      if (t3Conn.path === dbPath && t3Conn.dev === dbStat.dev && t3Conn.ino === dbStat.ino) {
+        reused = true
+      } else {
+        closeT3Conn()
+      }
+    }
+    if (!reused) {
+      const db = new DatabaseSync(dbPath, { readOnly: true, timeout: 5000 })
+      const dataVersionStmt = db.prepare("PRAGMA data_version")
+      const conn = {
+        db,
+        path: dbPath,
+        dev: dbStat.dev,
+        ino: dbStat.ino,
+        timer: null,
+        close: () => { if (t3Conn === conn) closeT3Conn() },
+        dataVersionStmt,
+      }
+      openHandles.add(conn.close)
+      t3Conn = conn
+    }
+    const dataVersion = t3Conn.dataVersionStmt.get().data_version
+    const unchanged = reused
+      && cacheIntact
+      && lastT3 !== null
+      && lastT3.dir === resolvedDir
+      && lastT3.dbPath === dbPath
+      && lastT3.dbStamp === dbStamp
+      && lastT3.envStamp === envStamp
+      && lastT3.dataVersion === dataVersion
+
+    const environmentId = unchanged ? lastT3.environmentId : t3Environment(dir)
+    return {
+      exists: true,
+      unchanged,
+      db: t3Conn.db,
+      conn: t3Conn,
+      resolvedDir,
+      dbPath,
+      dbStamp,
+      envStamp,
+      dataVersion,
+      environmentId,
+    }
+  }
+
+  function releaseT3Conn(conn) {
+    if (!conn || t3Conn !== conn) return
+    if (conn.timer) clearTimeout(conn.timer)
+    conn.timer = setTimeout(conn.close, IDLE_CLOSE_MS)
+    conn.timer.unref()
+  }
+
   return ({ query, limit = 10 }) => {
     if (typeof query !== "string" || !query.trim() || query.length > 256 || query.includes("\0"))
       throw new Error("Enter a search phrase of 1 to 256 characters.")
     if (!Number.isInteger(limit) || limit < 1 || limit > 50) throw new Error("Use a limit from 1 to 50.")
-    mkdirSync(cache, { recursive: true, mode: 0o700 })
-    const db = new DatabaseSync(file, { timeout: 5000 })
+
+    const { conn, intact } = acquireCacheConn()
+    const db = conn.db
+    const dir = t3Home(env, home)
+    const t3 = acquireT3State(dir, intact)
+    let inWriteTx = false
+    let failed = false
+
+    const ensureWrite = () => {
+      if (inWriteTx) return
+      db.exec("BEGIN IMMEDIATE")
+      inWriteTx = true
+      if (!conn.schemaReady) {
+        db.exec(CACHE_SCHEMA)
+        conn.schemaReady = true
+        conn.stmts ??= prepareCacheStatements(db)
+      }
+    }
+
     try {
-      if ((statSync(file).mode & 0o7777) !== 0o600) chmodSync(file, 0o600)
-      db.exec("PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON; BEGIN IMMEDIATE")
-      const { environmentId, skipped } = refresh(db, root, home, env, idCache)
+      if (!conn.schemaReady) {
+        if (isSchemaReady(db)) {
+          conn.schemaReady = true
+          conn.stmts ??= prepareCacheStatements(db)
+        } else {
+          ensureWrite()
+        }
+      }
+      const stmts = conn.stmts
+      const projects = new Set([root])
+      const resolvedDir = t3.resolvedDir
+      const environmentId = t3.environmentId
+
+      const inputId = (source, path) => {
+        const key = source === "t3" ? `t3\0${resolvedDir}\0${environmentId}\0${path}` : `${source}\0${path}`
+        let id = idCache.get(key)
+        if (id !== undefined) return id
+        id = hash(source === "t3" ? [source, resolvedDir, environmentId, path] : [source, path])
+        if (idCache.size >= ID_CACHE_MAX) idCache.clear()
+        idCache.set(key, id)
+        return id
+      }
+
+      const known = intact && conn.managed
+        ? conn.managed
+        : new Set(stmts.selectManaged.all().map(row => row.digest))
+
+      let loadedProviders = t3.unchanged ? lastT3.providers : null
+      function managed(session) {
+        const digest = hash(session)
+        if (known.has(digest)) return true
+        if (!t3.exists) return false
+        if (loadedProviders === null) {
+          loadedProviders = new Set()
+          for (const row of t3.db.prepare(ALL_NATIVE_IDS_SQL).iterate()) loadedProviders.add(row.id)
+          if (t3.unchanged && lastT3) lastT3.providers = loadedProviders
+        }
+        if (!loadedProviders.has(session)) return false
+        ensureWrite()
+        stmts.rememberManaged.run(digest)
+        known.add(digest)
+        return true
+      }
+
+      let skipped = 0
+
+      if (intact && t3.unchanged) {
+        const existingTranscripts = conn.transcriptStamps
+        const seenTranscripts = new Set()
+        const visitTranscript = source => (path, revision, read) => {
+          const id = inputId(source, path)
+          const next = revisionStamp(revision)
+          if (existingTranscripts.get(id) === next) {
+            seenTranscripts.add(id)
+            return
+          }
+          ensureWrite()
+          stmts.replaceInput.run(id, next)
+          try {
+            const found = read(({ session, runId, eventId, at, actor, prompt, steps }) => {
+              if (actor || !Number.isFinite(at) || typeof prompt !== "string" || !prompt.trim()) return
+              if (managed(session)) return
+              const tools = steps.slice(0, SEARCH_TOOL_LIMIT).map(({ server, tool, status }) => ({ server, tool, status }))
+              const turn = runId ? JSON.parse(runId)[1] : eventId
+              const row = stmts.insertTurn.run(id, source, session, turn, eventId, at, JSON.stringify(tools))
+              stmts.insertPrompt.run(row.lastInsertRowid, prompt)
+            })
+            if (found === false) {
+              stmts.removeInput.run(id)
+              existingTranscripts.delete(id)
+            } else {
+              existingTranscripts.set(id, next)
+              seenTranscripts.add(id)
+            }
+          } catch (error) {
+            if (!(error instanceof SyntaxError) && error?.code !== "ERR_TRANSCRIPT_LINE_TOO_LARGE") throw error
+            stmts.removeInput.run(id)
+            existingTranscripts.delete(id)
+            skipped++
+          }
+        }
+        for (const source of ["claude", "codex"]) scanTranscripts(home, source, projects, visitTranscript(source), false, { search: true, env })
+        if (seenTranscripts.size !== existingTranscripts.size) {
+          for (const id of existingTranscripts.keys()) {
+            if (!seenTranscripts.has(id)) {
+              ensureWrite()
+              stmts.removeInput.run(id)
+              existingTranscripts.delete(id)
+            }
+          }
+        }
+      } else {
+        const existing = new Map()
+        for (const row of stmts.selectInputs.iterate()) existing.set(row.id, row.stamp)
+        const nextT3Stamps = new Map()
+        const nextTranscriptStamps = new Map()
+        const visit = source => (path, revision, read) => {
+          const id = inputId(source, path)
+          const next = revisionStamp(revision)
+          const targetMap = source === "t3" ? nextT3Stamps : nextTranscriptStamps
+          if (existing.get(id) === next) {
+            existing.delete(id)
+            targetMap.set(id, next)
+            return
+          }
+          existing.delete(id)
+          ensureWrite()
+          stmts.replaceInput.run(id, next)
+          try {
+            const found = read(({ session, runId, eventId, at, actor, prompt, steps }) => {
+              if (actor || !Number.isFinite(at) || typeof prompt !== "string" || !prompt.trim()) return
+              if (source !== "t3" && managed(session)) return
+              const tools = steps.slice(0, SEARCH_TOOL_LIMIT).map(({ server, tool, status }) => ({ server, tool, status }))
+              const turn = runId ? JSON.parse(runId)[1] : eventId
+              const row = stmts.insertTurn.run(id, source, session, turn, eventId, at, JSON.stringify(tools))
+              stmts.insertPrompt.run(row.lastInsertRowid, prompt)
+            })
+            // A file moved between stat and open must not leave a stamp or its old prompts.
+            if (found === false) stmts.removeInput.run(id)
+            else targetMap.set(id, next)
+          } catch (error) {
+            // A damaged JSONL file must neither expose its previous contents nor
+            // block searches of unrelated sessions. Retry it on the next scan.
+            if (source === "t3" || (!(error instanceof SyntaxError) && error?.code !== "ERR_TRANSCRIPT_LINE_TOO_LARGE")) throw error
+            stmts.removeInput.run(id)
+            skipped++
+          }
+        }
+        if (t3.exists) {
+          // T3 may claim a session without touching its transcript.
+          const nonT3Sessions = stmts.selectNonT3Sessions.all()
+          if (nonT3Sessions.length) {
+            const claimed = []
+            const unchecked = []
+            for (const { session } of nonT3Sessions) {
+              if (known.has(hash(session))) claimed.push(session)
+              else unchecked.push(session)
+            }
+            if (unchecked.length) {
+              for (const { id } of t3.db.prepare(MATCHING_NATIVE_IDS_SQL).all(JSON.stringify(unchecked))) {
+                const digest = hash(id)
+                ensureWrite()
+                stmts.rememberManaged.run(digest)
+                known.add(digest)
+                claimed.push(id)
+              }
+            }
+            if (claimed.length) {
+              ensureWrite()
+              stmts.deleteClaimedTurns.run(JSON.stringify(claimed))
+            }
+          }
+          scanT3(home, projects, visit("t3"), { search: true, dir, db: t3.db })
+          lastT3 = {
+            dir: resolvedDir,
+            dbPath: t3.dbPath,
+            environmentId,
+            envStamp: t3.envStamp,
+            dbStamp: t3.dbStamp,
+            dataVersion: t3.dataVersion,
+            providers: loadedProviders,
+          }
+        } else {
+          lastT3 = null
+        }
+        for (const source of ["claude", "codex"]) scanTranscripts(home, source, projects, visit(source), false, { search: true, env })
+        for (const id of existing.keys()) {
+          ensureWrite()
+          stmts.removeInput.run(id)
+        }
+        conn.t3Stamps = nextT3Stamps
+        conn.transcriptStamps = nextTranscriptStamps
+        conn.managed = known
+      }
+
       const phrase = '"' + query.replaceAll('"', '""') + '"'
       // FTS5 reads the prompt to make a snippet. Only do that for hits we return.
-      const snippet = db.prepare("SELECT snippet(prompts, 0, '', '', '…', 32) AS excerpt FROM prompts WHERE rowid = ? AND prompts MATCH ?")
-      const rows = db.prepare(`
-        SELECT turns.id, source, session, turn, event, at, tools
-        FROM prompts JOIN turns ON turns.id = prompts.rowid
-        WHERE prompts MATCH ?
-        ORDER BY rank, at DESC, turns.id DESC
-      `).iterate(phrase)
+      const rows = stmts.search.iterate(phrase)
       const matches = []
       const seen = new Set()
       for (const { id, source, session, turn, event, at, tools } of rows) {
@@ -140,15 +465,37 @@ export function sessionSearch({ project, home = homedir(), env = process.env, ca
         if (seen.has(key)) continue
         seen.add(key)
         // Node binds numbers as REAL, but FTS5 needs an integer rowid alongside MATCH.
-        const { excerpt } = snippet.get(BigInt(id), phrase)
+        const { excerpt } = stmts.snippet.get(BigInt(id), phrase)
         const link = source === "t3" ? threadLink({ environmentId, threadId: session }) : source + ":" + session
         matches.push({ source, link, turn, event, at, excerpt: excerpt.slice(0, 640), tools: JSON.parse(tools) })
         if (matches.length === limit) break
       }
-      db.exec("COMMIT")
+      if (inWriteTx) {
+        db.exec("COMMIT")
+        inWriteTx = false
+      }
+      conn.dataVersion = conn.dataVersionStmt.get().data_version
       return { matches, skipped }
+    } catch (error) {
+      failed = true
+      if (inWriteTx) {
+        try {
+          db.exec("ROLLBACK")
+        } catch {
+          // Ignore rollback cleanup errors.
+        }
+      }
+      conn.t3Stamps = null
+      conn.transcriptStamps = null
+      conn.managed = null
+      conn.dataVersion = null
+      lastT3 = null
+      if (error?.code?.startsWith?.("ERR_SQLITE")) closeCacheConn()
+      throw error
     } finally {
-      db.close()
+      if (!failed) releaseCacheConn(conn)
+      else if (cacheConn === conn) releaseCacheConn(conn)
+      releaseT3Conn(t3.conn)
     }
   }
 }

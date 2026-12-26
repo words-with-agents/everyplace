@@ -3,8 +3,9 @@ import { spawnSync } from "node:child_process"
 import { mkdtempSync, rmSync, statSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { DatabaseSync } from "node:sqlite"
 import { test } from "node:test"
-import { routeDelivery } from "@everyplace/ai-automation"
+import { closeAutomationStores, routeDelivery } from "@everyplace/ai-automation"
 
 function setup(t) {
   const root = mkdtempSync(join(tmpdir(), "automation-"))
@@ -78,4 +79,50 @@ test("host bindings survive restart privately and a lost receipt blocks later ev
   })
   assert.deepEqual(await routeDelivery(next, assert.fail), { status: "uncertain" })
   assert.deepEqual(await routeDelivery({ ...input, delivery: "third" }, assert.fail), { status: "blocked" })
+})
+
+test("pooled WAL store recovers after file deletion and handles a 50-delivery burst cleanly", async t => {
+  const input = setup(t)
+  t.after(() => closeAutomationStores(input.file))
+  const first = await routeDelivery(input, () => ok)
+  assert.deepEqual(first, ok)
+
+  const check = new DatabaseSync(input.file, { readOnly: true })
+  assert.equal(check.prepare("PRAGMA journal_mode").get().journal_mode, "wal")
+  check.close()
+
+  // Unlink the database while the pooled handle is still warm; the next call must reopen cleanly.
+  for (const suffix of ["", "-wal", "-shm"]) rmSync(input.file + suffix, { force: true })
+  let dispatches = 0
+  const burst = await Promise.all(Array.from({ length: 50 }, (_, i) =>
+    routeDelivery(
+      { ...input, subject: `org/repo#${i % 5}`, delivery: `burst-${i}` },
+      session => {
+        dispatches++
+        return { status: "delivered", session: session ?? `t3:s-${i % 5}`, via: "t3" }
+      },
+    ),
+  ))
+  assert.equal(dispatches, 50)
+  assert.equal(burst.length, 50)
+  for (let i = 0; i < 50; i++) {
+    assert.deepEqual(burst[i], { status: "delivered", session: `t3:s-${i % 5}`, via: "t3" })
+  }
+  // Replaying any burst delivery returns the stored receipt without dispatching again.
+  assert.deepEqual(
+    await routeDelivery({ ...input, subject: "org/repo#0", delivery: "burst-0" }, assert.fail),
+    { status: "delivered", session: "t3:s-0", via: "t3" },
+  )
+  // A short-lived child process exits promptly without hanging on the idle-close timer.
+  const child = spawnSync(process.execPath, ["--input-type=module", "-e",
+    'import { routeDelivery } from "@everyplace/ai-automation"; console.log(JSON.stringify(await routeDelivery(JSON.parse(process.argv[1]), () => ({ status: "delivered", session: "t3:child", via: "t3" }))))',
+    JSON.stringify({ ...input, subject: "org/repo#child", delivery: "child-1" }),
+  ], { cwd: new URL("..", import.meta.url), encoding: "utf8", timeout: 5000 })
+  assert.equal(child.status, 0, child.stderr)
+  assert.deepEqual(JSON.parse(child.stdout), { status: "delivered", session: "t3:child", via: "t3" })
+  // Parent's pooled handle immediately sees the child's WAL commit.
+  assert.deepEqual(
+    await routeDelivery({ ...input, subject: "org/repo#child", delivery: "child-1" }, assert.fail),
+    { status: "delivered", session: "t3:child", via: "t3" },
+  )
 })
