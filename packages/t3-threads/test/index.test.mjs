@@ -6,7 +6,7 @@ import { DatabaseSync } from "node:sqlite"
 import { test } from "node:test"
 import { hasT3, readLatestRuns, readT3, showThreadLater, t3Database, t3NativeIds, t3ProjectNames, t3Threads, threadRuns } from "@everyplace/t3-threads"
 import { parseThread, threadLink } from "@everyplace/t3-threads/links"
-import { latestRunsQuery, NATIVE_IDS, T3_THREADS } from "../src/queries.mjs"
+import { latestRunsQuery, NATIVE_IDS, RUN_FAILURES, RUN_STOPS, T3_THREADS } from "../src/queries.mjs"
 
 test("scope and literal percent escapes survive a round trip", () => {
   for (const ref of [{ threadId: "mcp%3Aa" }, { environmentId: "work:1", threadId: "mcp:a/b%3A" }]) {
@@ -226,3 +226,50 @@ for (const indexed of [true, false]) {
     assert.deepEqual(t3NativeIds(dir).toSorted(), all.toSorted())
   })
 }
+
+test("latest run failures and stops use T3's covering turn-item indexes in batched queries", t => {
+  const dir = mkdtempSync(join(tmpdir(), "t3-threads-"))
+  t.after(() => rmSync(dir, { recursive: true }))
+  mkdirSync(join(dir, "userdata"))
+  const db = new DatabaseSync(t3Database(dir))
+  t.after(() => db.close())
+  db.exec(`
+    CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, project_id TEXT, title TEXT NOT NULL,
+      updated_at TEXT, archived_at TEXT, deleted_at TEXT, payload_json TEXT NOT NULL);
+    CREATE TABLE orchestration_v2_projection_runs (run_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, ordinal INTEGER NOT NULL,
+      provider_thread_id TEXT, status TEXT NOT NULL, completed_at TEXT, payload_json TEXT NOT NULL, provider_instance_id TEXT);
+    CREATE UNIQUE INDEX orchestration_v2_projection_runs_thread_ordinal_idx ON orchestration_v2_projection_runs(thread_id, ordinal);
+    CREATE TABLE orchestration_v2_projection_turn_items (turn_item_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, run_id TEXT,
+      node_id TEXT, ordinal INTEGER NOT NULL, type TEXT NOT NULL, status TEXT NOT NULL, updated_at TEXT NOT NULL, payload_json TEXT NOT NULL);
+    CREATE INDEX orchestration_v2_projection_turn_items_thread_type_idx ON orchestration_v2_projection_turn_items(thread_id, type, status);
+    CREATE INDEX orchestration_v2_projection_turn_items_failed_error_idx
+      ON orchestration_v2_projection_turn_items(thread_id, run_id, node_id, updated_at DESC, ordinal DESC, turn_item_id DESC)
+      WHERE type = 'error' AND status = 'failed';
+    CREATE INDEX orchestration_v2_projection_turn_items_stop_request_idx
+      ON orchestration_v2_projection_turn_items(thread_id, run_id)
+      WHERE type = 'run_interrupt_request';
+    INSERT INTO orchestration_v2_projection_threads VALUES
+      ('t1', 'p1', 'One', '2026-06-01T12:00:00Z', NULL, NULL, '{}'),
+      ('t2', 'p1', 'Two', '2026-06-01T12:00:00Z', NULL, NULL, '{}'),
+      ('t3', 'p1', 'Three', '2026-06-01T12:00:00Z', NULL, NULL, '{}');
+    INSERT INTO orchestration_v2_projection_runs VALUES
+      ('r1', 't1', 2, NULL, 'failed', '2026-06-01T12:00:00Z', '{}', 'codex'),
+      ('r2', 't2', 1, NULL, 'interrupted', '2026-06-01T12:00:00Z', '{}', 'codex'),
+      ('r3', 't3', 2, NULL, 'completed', '2026-06-01T12:00:00Z', '{}', 'codex');
+    INSERT INTO orchestration_v2_projection_turn_items VALUES
+      ('e-old-run', 't3', 'r3-old', 'n', 0, 'error', 'failed', '2026-06-01T11:00:00Z', '{"failure":{"class":"old"}}'),
+      ('e-early', 't1', 'r1', 'n', 1, 'error', 'failed', '2026-06-01T11:59:00Z', '{"failure":{"class":"early"}}'),
+      ('e-latest', 't1', 'r1', 'n', 2, 'error', 'failed', '2026-06-01T12:00:00Z', '{"failure":{"class":"provider_error","code":"api_error_503"}}'),
+      ('s-1', 't2', 'r2', 'n', 1, 'run_interrupt_request', 'completed', '2026-06-01T12:00:00Z', '{}');
+  `)
+  const failPlan = plan(db, RUN_FAILURES, '[["t1","r1"]]')
+  const stopPlan = plan(db, RUN_STOPS, '[["t2","r2"]]')
+  assert.ok(failPlan.some(d => d.includes("COVERING INDEX orchestration_v2_projection_turn_items_failed_error_idx")), failPlan.join(" | "))
+  assert.ok(stopPlan.some(d => d.includes("COVERING INDEX orchestration_v2_projection_turn_items_stop_request_idx")), stopPlan.join(" | "))
+
+  const rows = readLatestRuns(dir, "2026-06-01T11:00:00Z", [])
+  assert.deepEqual(rows.find(r => r.thread === "t1").failure, { class: "provider_error", code: "api_error_503" })
+  assert.equal(rows.find(r => r.thread === "t1").stopped, false)
+  assert.equal(rows.find(r => r.thread === "t2").stopped, true)
+  assert.equal(rows.find(r => r.thread === "t3").failure, null)
+})

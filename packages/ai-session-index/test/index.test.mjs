@@ -9,7 +9,7 @@ import { test } from "node:test"
 import { fileURLToPath } from "node:url"
 import { sessionSearch } from "@everyplace/ai-session-index"
 import { readNew } from "@everyplace/ai-session-index/read"
-import { scanT3, scanTranscripts } from "@everyplace/ai-session-index/sources"
+import { scanT3, scanTranscripts, T3_SEARCH_THREADS } from "@everyplace/ai-session-index/sources"
 
 const timestamp = "2026-10-22T11:15:00Z"
 const encode = (...rows) => rows.map(row => JSON.stringify({ timestamp, ...row }) + "\n").join("")
@@ -350,4 +350,56 @@ test("transcript extraction ignores non-MCP tool records while preserving MCP ou
   assert.deepEqual(byLink.get("codex:codex-mixed"), [
     { server: "drop", tool: "read", status: "success" },
   ])
+})
+
+test("scanT3 uses T3's workspace and worktree indexes, avoids duplicates, and falls back without indexes", t => {
+  const { project, other, env, home } = fixture(t)
+  const unrelated = join(home, "unrelated")
+  mkdirSync(unrelated, { recursive: true })
+  writeFileSync(join(home, "t3/userdata/environment-id"), "env")
+  const dbPath = join(home, "t3/userdata/statev2.sqlite")
+  const db = new DatabaseSync(dbPath)
+  t.after(() => db.close())
+  db.exec(`
+    CREATE TABLE projection_projects (project_id TEXT PRIMARY KEY, workspace_root TEXT NOT NULL, deleted_at TEXT, archived_at TEXT);
+    CREATE INDEX idx_projection_projects_workspace_root_deleted_at ON projection_projects(workspace_root, deleted_at);
+    CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, updated_at TEXT NOT NULL, deleted_at TEXT, archived_at TEXT, payload_json TEXT NOT NULL);
+    CREATE INDEX orchestration_v2_projection_threads_project_settled_idx ON orchestration_v2_projection_threads(project_id, deleted_at, archived_at, thread_id);
+    CREATE INDEX orchestration_v2_projection_threads_worktree_lookup_idx ON orchestration_v2_projection_threads(
+      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.worktreePath') END,
+      project_id, thread_id, archived_at
+    ) WHERE deleted_at IS NULL AND CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.worktreePath') END IS NOT NULL;
+    CREATE TABLE orchestration_v2_projection_messages (message_id TEXT PRIMARY KEY, thread_id TEXT, run_id TEXT, role TEXT, created_at TEXT, updated_at TEXT, streaming INTEGER, payload_json TEXT);
+    CREATE TABLE orchestration_v2_projection_turn_items (turn_item_id TEXT PRIMARY KEY, thread_id TEXT, run_id TEXT, ordinal INTEGER, type TEXT, status TEXT, updated_at TEXT, payload_json TEXT);
+  `)
+  db.prepare("INSERT INTO projection_projects VALUES ('p1', ?, NULL, NULL), ('p2', ?, NULL, NULL)").run(project, unrelated)
+  const insT = db.prepare("INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, 'now', NULL, NULL, ?)")
+  insT.run("t-main", "p1", "{}")
+  insT.run("t-wt", "p1", JSON.stringify({ worktreePath: other }))
+  insT.run("t-same-wt", "p1", JSON.stringify({ worktreePath: project }))
+  insT.run("t-broken-other", "p2", "{broken")
+
+  const details = db.prepare("EXPLAIN QUERY PLAN " + T3_SEARCH_THREADS).all(JSON.stringify([project])).map(row => row.detail)
+  assert.equal(details.filter(d => /^SCAN (?:[pt]|projection_projects|orchestration_v2_projection_threads)$/.test(d)).length, 0, details.join(" | "))
+  assert.ok(details.some(d => d.includes("idx_projection_projects_workspace_root_deleted_at")), details.join(" | "))
+  assert.ok(details.some(d => d.includes("orchestration_v2_projection_threads_worktree_lookup_idx")), details.join(" | "))
+
+  const idsFor = folders => {
+    const ids = []
+    scanT3(home, new Set(folders), id => ids.push(id), { search: true, dir: env.T3CODE_HOME })
+    return ids.sort()
+  }
+  assert.deepEqual(idsFor([project]), ["t-main", "t-same-wt"])
+  assert.deepEqual(idsFor([other]), ["t-wt"])
+  assert.deepEqual(idsFor([project, other]), ["t-main", "t-same-wt", "t-wt"])
+
+  // Without T3's indexes, the same query still returns exact results and skips broken JSON in unrelated projects.
+  db.exec(`
+    DROP INDEX idx_projection_projects_workspace_root_deleted_at;
+    DROP INDEX orchestration_v2_projection_threads_project_settled_idx;
+    DROP INDEX orchestration_v2_projection_threads_worktree_lookup_idx;
+  `)
+  assert.deepEqual(idsFor([project]), ["t-main", "t-same-wt"])
+  assert.deepEqual(idsFor([other]), ["t-wt"])
+  assert.deepEqual(idsFor([project, other]), ["t-main", "t-same-wt", "t-wt"])
 })
