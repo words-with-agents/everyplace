@@ -4,7 +4,7 @@ export type { Item, Kind, Machine, TailscalePeer, View, WorkspaceDetail } from "
 
 <script setup lang="ts">
 import type { Ref } from "vue"
-import { applyWorkspacePoll, encodeMachineBlobs, type Kind, type WorkspaceDetail, type WorkspacePoll } from "../../shared/workspace"
+import { applyWorkspacePoll, encodeMachineBlobs, encodeMachineTargets, type Kind, type WorkspaceDetail, type WorkspacePoll } from "../../shared/workspace"
 import LoadError from "./everyplace/LoadError.vue"
 import type { OrganizationList } from "../../shared/organizations"
 import { PrimitiveRail, PrimitiveRailGroup, PrimitiveRailItem } from "vite-hub/ui/primitive-rail"
@@ -119,7 +119,11 @@ const {
     const previous = cached.value
     if (previous?.id !== id) return requestFetch<WorkspaceDetail>(path, { signal })
     const blobs = encodeMachineBlobs(previous.machines, previous.blobTags)
-    const update = await requestFetch<WorkspacePoll>(path, { signal, query: { have: previous.revision, ...(blobs && { blobs }) } })
+    const targets = encodeMachineTargets(previous.machines, previous.targetTags)
+    const update = await requestFetch<WorkspacePoll>(path, {
+      signal,
+      query: { have: previous.revision, ...(blobs && { blobs }), ...(targets && { targets }) },
+    })
     return applyWorkspacePoll(previous, update) ?? requestFetch<WorkspaceDetail>(path, { signal })
   },
   { watch: [workspaceId, () => organization.value?.slug], deep: false },
@@ -238,7 +242,8 @@ const itemCounts = computed(() => {
 })
 const count = (kind: Kind) => itemCounts.value[kind]
 const connections = computed(() => items.value?.filter(item => item.kind === "connection") ?? [])
-const inventory = computed(() => inventoryDisplay(workspace.value?.inventory, connections.value))
+const rawInventory = computed(() => workspace.value?.inventory)
+const inventory = computed(() => inventoryDisplay(rawInventory.value, connections.value))
 const { data: catalog, status: catalogStatus, execute: loadCatalog } = useFetch<CatalogApp[]>("/executor-catalog.json", {
   server: false, deep: false, transform: connectionCatalog, immediate: false,
 })
@@ -261,9 +266,11 @@ const sections = computed(() => ([
   { view: "workflows", label: "Workflows", icon: "i-lucide-workflow", count: 0 },
   { view: "plugins", label: "Plugins", icon: "i-mingcute-plugin-2-line", count: 0 },
 ] as const).filter(permitted))
+const machineCount = computed(() => workspace.value?.machines.length ?? 0)
+const modelRulesCount = computed(() => workspace.value?.modelRules?.length ?? 0)
 const tools = computed(() => ([
-  { view: "computers", label: "Computers", icon: "i-mingcute-computer-line", count: workspace.value?.machines.length ?? 0 },
-  { view: "models", label: "Models", icon: "i-lucide-boxes", count: workspace.value?.modelRules?.length ?? 0 },
+  { view: "computers", label: "Computers", icon: "i-mingcute-computer-line", count: machineCount.value },
+  { view: "models", label: "Models", icon: "i-lucide-boxes", count: modelRulesCount.value },
   { view: "teleproxy", label: "Teleproxy", icon: "i-lucide-route", count: 0 },
   { view: "tasks", label: "Tasks", icon: "i-lucide-calendar-clock", count: 0 },
   { view: "webhooks", label: "Webhooks", icon: "i-lucide-webhook", count: 0 },

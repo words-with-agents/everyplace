@@ -5,7 +5,8 @@ import type { Item, Machine } from "../server/utils/everyplace.ts"
 /** Tokens estimated from characters, at four characters a token. */
 export const estimateTokens = (chars: number) => Math.round(chars / 4)
 
-type Report = { revision: number; items: Item[]; machines: Machine[] }
+export type DoctorItem = Item & { bodyLength?: number }
+type Report = { revision: number; items: DoctorItem[]; machines: Machine[] }
 
 function instructionStatus(files: NonNullable<Machine["agentFiles"]>[number] | undefined) {
   if (files?.error) return "unreadable"
@@ -104,14 +105,15 @@ const hours = (ms: number) => {
 
 export type Finding = { level: "act" | "watch"; icon: string; title: string; detail: string; view: "computers" | "skills" | "instructions" | "connections" | "scripts"; action: string }
 
-export function diagnoseItems(items: Item[]): Finding[] {
+export function diagnoseItems(items: DoctorItem[]): Finding[] {
   const list: Finding[] = []
   for (const item of items) {
     if (item.kind !== "skill") continue
     if (!skillDescription(item.body).trim())
       list.push({ level: "act", icon: "i-lucide-text-cursor-input", title: `${item.name} has no description`, detail: "Agents decide when to load a skill from its description. Without one it may never be used.", view: "skills", action: "Open skills" })
-    if (item.body.length > 40_000)
-      list.push({ level: "watch", icon: "i-lucide-file-text", title: `${item.name} is long`, detail: `About ${Math.round(estimateTokens(item.body.length) / 1000)}k tokens each time it loads. Move reference material into separate files.`, view: "skills", action: "Open skills" })
+    const length = item.bodyLength ?? item.body.length
+    if (length > 40_000)
+      list.push({ level: "watch", icon: "i-lucide-file-text", title: `${item.name} is long`, detail: `About ${Math.round(estimateTokens(length) / 1000)}k tokens each time it loads. Move reference material into separate files.`, view: "skills", action: "Open skills" })
   }
   return list
 }
@@ -205,7 +207,7 @@ export function startupCost(workspace: Pick<Report, "items">) {
     .map((item) => ({
       name: item.name,
       kind: item.kind,
-      tokens: estimateTokens(item.kind === "skill" ? skillDescription(item.body).length + item.name.length : item.body.length),
+      tokens: estimateTokens(item.kind === "skill" ? skillDescription(item.body).length + item.name.length : (item.bodyLength ?? item.body.length)),
     }))
     .sort((a, b) => b.tokens - a.tokens)
   const total = rows.reduce((sum, row) => sum + row.tokens, 0)

@@ -1214,3 +1214,44 @@ test("saveItem skips preferenceSelection on non-preference updates while still p
     JSON.parse = origParse
   }
 })
+
+test("getDoctorWorkspace reads frontmatter-only skill bodies and bodyLength while matching full doctorReport across edge cases", async () => {
+  const db = testDb()
+  const ws = await createWorkspace(db, "owner", "DoctorEdge")
+  await pairComputer(db, "owner", ws.id, "Laptop")
+
+  const cases: { kind: "skill" | "instruction"; name: string; body: string }[] = [
+    { kind: "skill", name: "normal", body: `---\nname: normal\ndescription: Short desc\n---\n${"a".repeat(12_000)}` },
+    { kind: "skill", name: "long-skill", body: `---\nname: long-skill\ndescription: Very long skill\n---\n${"b".repeat(45_000)}` },
+    { kind: "skill", name: "crlf-skill", body: `---\r\nname: crlf-skill\r\ndescription: CRLF desc\r\n---\r\n${"c".repeat(42_000)}` },
+    { kind: "skill", name: "bom-skill", body: `\uFEFF---\nname: bom-skill\ndescription: BOM desc\n---\n${"d".repeat(6_000)}` },
+    { kind: "skill", name: "dash-inside-yaml", body: `---\nname: dash-inside-yaml\ndescription: |\n  ---not-a-fence\n  real description\n---\n${"e".repeat(10_000)}` },
+    { kind: "skill", name: "huge-frontmatter", body: `---\nname: huge-frontmatter\nnotes: "${"n".repeat(5_000)}"\ndescription: Past 4KB frontmatter\n---\n${"f".repeat(45_000)}` },
+    { kind: "skill", name: "unclosed-frontmatter", body: `---\nname: unclosed\ndescription: Never closed\n${"g".repeat(45_000)}` },
+    { kind: "skill", name: "no-frontmatter", body: `# Just markdown\n${"h".repeat(8_000)}` },
+    { kind: "skill", name: "eof-short", body: "---\nname: eof-short\ndescription: Ends at EOF\n---" },
+    { kind: "skill", name: "eof-long", body: `---\nname: eof-long\nnotes: "${"m".repeat(5_000)}"\ndescription: Long EOF\n---` },
+    { kind: "instruction", name: "rules.md", body: "i".repeat(20_000) },
+  ]
+  for (const item of cases) await saveItem(db, "owner", ws.id, item)
+
+  const full = await getWorkspace(db, "owner", ws.id)
+  const doc = await getDoctorWorkspace(db, "owner", ws.id)
+
+  // Verify wire payloads are trimmed dramatically while full doctorReport matches bit-for-bit.
+  const fullBytes = full.items.reduce((sum, item) => sum + item.body.length, 0)
+  const docBytes = doc.items.reduce((sum, item) => sum + item.body.length, 0)
+  assert.ok(docBytes * 10 < fullBytes, `expected >10x body reduction, got ${docBytes} vs ${fullBytes}`)
+  assert.equal(doc.items.find(item => item.name === "rules.md")?.body, "")
+  assert.equal(doc.items.find(item => item.name === "unclosed-frontmatter")?.body, "")
+  assert.equal(doc.items.find(item => item.name === "no-frontmatter")?.body, "")
+  assert.ok((doc.items.find(item => item.name === "long-skill")?.body.length ?? 0) < 100)
+
+  const now = Date.parse("2026-12-20T12:00:00Z")
+  assert.deepEqual(doctorReport(doc, now), doctorReport(full, now))
+  const report = doctorReport(doc, now)
+  const longTitles = report.findings.filter(f => f.title.endsWith(" is long")).map(f => f.title).sort()
+  assert.deepEqual(longTitles, ["crlf-skill is long", "huge-frontmatter is long", "long-skill is long", "unclosed-frontmatter is long"])
+  const missingDescTitles = report.findings.filter(f => f.title.endsWith(" has no description")).map(f => f.title).sort()
+  assert.deepEqual(missingDescTitles, ["no-frontmatter has no description", "unclosed-frontmatter has no description"])
+})

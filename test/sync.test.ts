@@ -368,16 +368,29 @@ test("agent defaults reach new computers, keep overrides and reset without chang
   assert.deepEqual((await deviceSync(db, first, poll)).items?.[0], off)
 })
 
-test("a computer that keeps its list gets a body only for the skills written since", async () => {
+test("a computer that keeps its list gets bodies only for items written since and read preferences", async () => {
   const db = testDb()
   const [ws] = await privateWorkspaces(db, "owner")
+  const { importProfile: profile } = await getWorkspace(db, "owner", ws!.id)
   const machine = await machineFromToken(db, "Bearer " + (await pairComputer(db, "owner", ws!.id, "Laptop")).token)
   const skill = (name: string, body = name) => ({ kind: "skill" as const, name, body: `---\nname: ${name}\ndescription: ${name}\n---\n${body}` })
   const a = await saveItem(db, "owner", ws!.id, skill("a"))
   const b = await saveItem(db, "owner", ws!.id, skill("b"))
   const gone = await saveItem(db, "owner", ws!.id, skill("gone"))
-  await saveItem(db, "owner", ws!.id, { kind: "script", name: "run.sh", body: "echo" })
-  const held = (await getWorkspace(db, "owner", ws!.id)).revision
+  const script = await saveItem(db, "owner", ws!.id, { kind: "script", name: "run.sh", body: "echo" })
+  const rules = await saveItem(db, "owner", ws!.id, { kind: "instruction", name: "rules.md", body: "Follow rules." })
+  const conn = await saveItem(db, "owner", ws!.id, { kind: "connection", name: "GitHub", body: "https://github.example.org/mcp" })
+  await saveInventory(db, "owner", ws!.id, {
+    profile, version: 0,
+    apps: [{ slug: "github", accounts: ["saved"], connection: { itemId: conn.id, readVersion: conn.version } }],
+  })
+  const prefBody = readPreference([{ status: "direct", name: "GitHub" }], profile, machine.id)!
+  const pref = await saveItem(db, "owner", ws!.id, { kind: "instruction", name: readPreferenceName, body: prefBody, profile, machineId: machine.id })
+
+  const baselinePoll = { applied: -1, since: -1, skillFiles: true, skillTargets: true, connectionTargets: true }
+  const initial = await deviceSync(db, machine, baselinePoll)
+  const stored = new Map(initial.items!.map(entry => [entry.id, entry]))
+  const held = initial.revision
   const poll = { applied: held, since: held, skillFiles: true, skillTargets: true, connectionTargets: true, holdsItems: true }
 
   assert.equal((await deviceSync(db, machine, poll)).items, null)
@@ -385,12 +398,28 @@ test("a computer that keeps its list gets a body only for the skills written sin
   await deleteItem(db, "owner", ws!.id, gone.id)
   await setSkillTarget(db, "owner", ws!.id, machine.id, { itemId: a.id, agent: "codex", enabled: false })
   const answer = (await deviceSync(db, machine, poll)).items!
-  const [script, ...skills] = answer as Array<{ id: string, body: string }>
-  assert.equal(script!.body, "echo")
-  assert.deepEqual(skills[0], { id: a.id, held: true, disabledAgents: ["codex"] })
-  assert.equal(skills[1]!.id, b.id)
-  assert.match(skills[1]!.body, /new$/)
-  assert.equal(skills.length, 2)
+  const byId = new Map(answer.map(item => [item.id, item]))
+  assert.deepEqual(byId.get(conn.id), { id: conn.id, held: true })
+  assert.deepEqual(byId.get(rules.id), { id: rules.id, held: true })
+  assert.deepEqual(byId.get(script.id), { id: script.id, held: true })
+  assert.deepEqual(byId.get(a.id), { id: a.id, held: true, disabledAgents: ["codex"] })
+  assert.equal(byId.get(b.id)?.id, b.id)
+  assert.match(byId.get(b.id)?.body ?? "", /new$/)
+  // Machine-specific read preference instructions are dynamically generated and never held.
+  assert.equal("held" in byId.get(pref.id)!, false)
+  assert.equal(byId.get(pref.id)?.body, prefBody)
+  assert.equal(answer.length, 6)
+
+  // CLI merge parity: merging held stubs against the previous list matches a full sync identically.
+  const merged = answer.map(entry => {
+    if ("held" in entry) {
+      const { disabledAgents } = entry
+      return { ...stored.get(entry.id)!, ...(disabledAgents && { disabledAgents }) }
+    }
+    return entry
+  })
+  const fullAnswer = (await deviceSync(db, machine, { ...poll, holdsItems: undefined })).items!
+  assert.deepEqual(merged, fullAnswer)
 
   // Anything else is a full list, so an old client and a restored backup see what they always saw.
   for (const full of [{ ...poll, holdsItems: undefined }, { ...poll, skillFiles: false }, { ...poll, since: held + 100 }, { ...poll, since: -1 }]) {

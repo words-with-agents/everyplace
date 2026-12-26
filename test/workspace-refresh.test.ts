@@ -3,8 +3,9 @@ import { test } from "node:test"
 import { eq } from "drizzle-orm"
 import { setAgentAccess } from "../server/utils/agent-library.ts"
 import { everyplaceMachines } from "../server/databases/default/everyplace.ts"
-import { createWorkspace, deleteItem, getWorkspace, getWorkspaceWithInventory, removeMachine, reportTailscale, requestDoctor, restrictToSkills, saveItem, setDiscovery, setSkillTarget, setTargetDefault, updateMachine, type Db } from "../server/utils/everyplace.ts"
-import { applyWorkspacePoll, encodeMachineBlobs, type WorkspaceDetail, type WorkspacePoll } from "../shared/workspace.ts"
+import { createWorkspace, deleteItem, getWorkspace, getWorkspaceWithInventory, removeMachine, reportTailscale, requestDoctor, restrictToSkills, saveItem, saveModelRule, setDiscovery, setSkillTarget, setTargetDefault, updateMachine, type Db } from "../server/utils/everyplace.ts"
+import { saveInventory } from "../server/utils/connection-inventory.ts"
+import { applyWorkspacePoll, encodeMachineBlobs, encodeMachineTargets, type WorkspaceDetail, type WorkspacePoll } from "../shared/workspace.ts"
 import { seededDb, testDb, pairComputer } from "./helpers.ts"
 
 /** Runs a batch the way D1 does and records how many rows each statement returned. */
@@ -323,8 +324,8 @@ test("idle and delta polls omit unchanged static machine blobs, reuse references
   }
   assert.equal(applyWorkspacePoll(held, unknownOmitted), null)
 
-  // Older server without `blobTags` merges cleanly without leaving stale keys.
-  const { blobTags: _ignored, ...olderServer } = await read()
+  // Older server without `blobTags` or `targetTags` merges cleanly without leaving stale keys.
+  const { blobTags: _ignoredBlobs, targetTags: _ignoredTargets, ...olderServer } = await read()
   assert.deepEqual(applyWorkspacePoll(held, olderServer), olderServer)
 })
 
@@ -349,4 +350,160 @@ test("huge workspace switches to compact combined blobs tag and invalidates on a
   const changed = JSON.parse(JSON.stringify(await getWorkspaceWithInventory(db, "owner", id, null, String(held.revision), encoded))) as WorkspacePoll
   assert.equal(changed.machines[99]!.icon, "tower")
   assert.deepEqual(applyWorkspacePoll(held, changed), await read())
+})
+
+test("delta polls omit unchanged machine targets, invalidate immediately on any target edit, and preserve inventory and modelRules refs", async () => {
+  const db = testDb()
+  const { id } = await createWorkspace(db, "owner", "Work")
+  const computers = []
+  for (let i = 0; i < 6; i++) computers.push(await pairComputer(db, "owner", id, `box-${i}`))
+  await db.update(everyplaceMachines).set({ skillFiles: true, skillTargets: true, connectionTargets: true })
+
+  const skills = []
+  for (let i = 0; i < 40; i++) {
+    skills.push(await saveItem(db, "owner", id, {
+      kind: "skill",
+      name: `skill-${String(i).padStart(2, "0")}`,
+      body: `---\nname: skill-${i}\ndescription: Skill ${i}\n---\nBody`,
+      ...(i % 2 === 0 && { machineId: computers[0]!.machineId }),
+    }))
+  }
+  await saveInventory(db, "owner", id, { profile: "Work", version: 0, apps: [{ slug: "github", accounts: ["saved"] }] })
+  const revBeforeRule = (await getWorkspace(db, "owner", id)).revision
+  await saveModelRule(db, "owner", id, { revision: revBeforeRule, machineId: null, target: "claude", defaults: { model: "claude-opus-4-6" } })
+
+  const read = () => getWorkspaceWithInventory(db, "owner", id) as Promise<WorkspaceDetail>
+  const poll = (held: WorkspaceDetail) => getWorkspaceWithInventory(
+    db, "owner", id, null, String(held.revision),
+    encodeMachineBlobs(held.machines, held.blobTags),
+    encodeMachineTargets(held.machines, held.targetTags),
+  ) as Promise<WorkspacePoll>
+
+  let held = await read()
+  assert.equal(held.targetTags?.length, 6)
+
+  // 1-item body edit: delta poll omits exclusions, overrides, targetTags, and keeps exact target & machine refs.
+  await saveItem(db, "owner", id, { ...skills[1]!, body: "---\nname: skill-1\ndescription: Skill 1\n---\nEdited" })
+  const legacyDelta = await getWorkspaceWithInventory(
+    db, "owner", id, null, String(held.revision), encodeMachineBlobs(held.machines, held.blobTags),
+  ) as WorkspacePoll
+  assert.ok(legacyDelta.machines[1]!.exclusions && legacyDelta.machines[1]!.exclusions.length > 0)
+
+  const compactDelta = JSON.parse(JSON.stringify(await poll(held))) as WorkspacePoll
+  const compactJson = JSON.stringify(compactDelta)
+  assert.ok(!/exclusions|overrides|targetTags/.test(compactJson))
+  assert.ok(compactJson.length * 4 < JSON.stringify(legacyDelta).length)
+  const afterEdit = applyWorkspacePoll(held, compactDelta)!
+  assert.deepEqual(afterEdit, await read())
+  assert.equal(afterEdit.machines[0], held.machines[0])
+  assert.equal(afterEdit.machines[1]!.exclusions, held.machines[1]!.exclusions)
+  assert.equal(afterEdit.inventory, held.inventory)
+  assert.equal(afterEdit.modelRules, held.modelRules)
+  held = afterEdit
+
+  // Malformed `targets` param safely falls back to sending targets.
+  await saveItem(db, "owner", id, { ...skills[1]!, version: skills[1]!.version + 1, body: "---\nname: skill-1\ndescription: Skill 1\n---\nEdited 2" })
+  const badTargets = await getWorkspaceWithInventory(db, "owner", id, null, String(held.revision), null, "bad-entry,mc_missing:")
+  assert.ok(Array.isArray(badTargets.machines[1]!.exclusions))
+  held = applyWorkspacePoll(held, JSON.parse(JSON.stringify(await poll(held))) as WorkspacePoll)!
+  assert.deepEqual(held, await read())
+
+  // Single-computer target edit resends targets ONLY for that computer and reuses the other 5 machines.
+  await setSkillTarget(db, "owner", id, computers[0]!.machineId, { itemId: skills[1]!.id, agent: "codex", enabled: false })
+  const oneTargetPoll = JSON.parse(JSON.stringify(await poll(held))) as WorkspacePoll
+  assert.ok(Array.isArray(oneTargetPoll.machines[0]!.exclusions))
+  assert.ok(Array.isArray(oneTargetPoll.machines[0]!.overrides))
+  for (let i = 1; i < 6; i++) {
+    assert.equal(oneTargetPoll.machines[i]!.exclusions, undefined)
+    assert.equal(oneTargetPoll.machines[i]!.overrides, undefined)
+  }
+  const afterOneTarget = applyWorkspacePoll(held, oneTargetPoll)!
+  assert.deepEqual(afterOneTarget, await read())
+  for (let i = 1; i < 6; i++) assert.equal(afterOneTarget.machines[i], held.machines[i])
+  held = afterOneTarget
+
+  // Target default edit invalidates every computer immediately.
+  await setTargetDefault(db, "owner", id, { itemIds: [skills[1]!.id], agent: "claude", enabled: false })
+  const defaultPoll = JSON.parse(JSON.stringify(await poll(held))) as WorkspacePoll
+  for (let i = 0; i < 6; i++) assert.ok(Array.isArray(defaultPoll.machines[i]!.exclusions))
+  held = applyWorkspacePoll(held, defaultPoll)!
+  assert.deepEqual(held, await read())
+
+  // Adding an opt-in skill invalidates targets immediately.
+  const addedOptIn = await saveItem(db, "owner", id, { kind: "skill", name: "optin-new", body: "Opt-in", machineId: computers[0]!.machineId })
+  const optInPoll = JSON.parse(JSON.stringify(await poll(held))) as WorkspacePoll
+  assert.ok(Array.isArray(optInPoll.machines[1]!.exclusions))
+  held = applyWorkspacePoll(held, optInPoll)!
+  assert.deepEqual(held, await read())
+
+  // Removing a computer keeps targetTags in sync on idle poll, and the next delta poll still omits targets.
+  await removeMachine(db, "owner", id, computers[5]!.machineId)
+  const afterRemoveIdle = JSON.parse(JSON.stringify(await poll(held))) as WorkspacePoll
+  held = applyWorkspacePoll(held, afterRemoveIdle)!
+  assert.deepEqual(held, await read())
+  await saveItem(db, "owner", id, { ...addedOptIn, body: "Opt-in edited" })
+  const afterRemoveDelta = JSON.parse(JSON.stringify(await poll(held))) as WorkspacePoll
+  assert.ok(!/exclusions|overrides|targetTags/.test(JSON.stringify(afterRemoveDelta)))
+  held = applyWorkspacePoll(held, afterRemoveDelta)!
+  assert.deepEqual(held, await read())
+
+  // Pairing a computer + editing an item sends targets for the new computer while omitting them for existing ones.
+  const addedBox = await pairComputer(db, "owner", id, "box-new")
+  await saveItem(db, "owner", id, { ...addedOptIn, version: addedOptIn.version + 1, body: "Opt-in edited 2" })
+  const pairedDelta = JSON.parse(JSON.stringify(await poll(held))) as WorkspacePoll
+  const newBoxEntry = pairedDelta.machines.find(m => m.id === addedBox.machineId)!
+  assert.ok(Array.isArray(newBoxEntry.exclusions))
+  assert.equal(pairedDelta.machines[0]!.exclusions, undefined)
+  held = applyWorkspacePoll(held, pairedDelta)!
+  assert.deepEqual(held, await read())
+
+  // Heartbeat poll (lastSeen + load changed): preserves inventory and modelRules references while updating the machine.
+  await db.update(everyplaceMachines).set({
+    lastSeen: held.machines[0]!.lastSeen + 20_000,
+    load: { cpu: 33, cpuPeak: 66, memoryFreeLow: 9e8 },
+  }).where(eq(everyplaceMachines.id, computers[0]!.machineId))
+  const heartbeat = JSON.parse(JSON.stringify(await poll(held))) as WorkspacePoll
+  const afterHeartbeat = applyWorkspacePoll(held, heartbeat)!
+  assert.notEqual(afterHeartbeat, held)
+  assert.equal(afterHeartbeat.inventory, held.inventory)
+  assert.equal(afterHeartbeat.modelRules, held.modelRules)
+  assert.deepEqual(afterHeartbeat, await read())
+  held = afterHeartbeat
+
+  // When inventory or modelRules actually change, applyWorkspacePoll returns the updated reference.
+  await saveInventory(db, "owner", id, { profile: "Work", version: held.inventory!.version, apps: [{ slug: "linear", accounts: ["saved"] }] })
+  const invChanged = applyWorkspacePoll(held, JSON.parse(JSON.stringify(await poll(held))) as WorkspacePoll)!
+  assert.notEqual(invChanged.inventory, held.inventory)
+  assert.equal(invChanged.inventory?.apps[0]?.slug, "linear")
+  assert.equal(invChanged.modelRules, held.modelRules)
+  held = invChanged
+
+  await saveModelRule(db, "owner", id, { revision: held.revision, machineId: null, target: "claude", defaults: { model: "claude-sonnet-4-6" } })
+  const rulesChanged = applyWorkspacePoll(held, JSON.parse(JSON.stringify(await poll(held))) as WorkspacePoll)!
+  assert.notEqual(rulesChanged.modelRules, held.modelRules)
+  assert.equal(rulesChanged.inventory, held.inventory)
+  assert.deepEqual(rulesChanged, await read())
+
+  // Huge fleet (100 computers) uses compact combined `*:...` targets tag and invalidates on any 1-computer target edit.
+  const fleet = await createWorkspace(db, "owner", "TargetsFleet")
+  const fleetMachines: string[] = []
+  for (let i = 0; i < 100; i++) fleetMachines.push((await pairComputer(db, "owner", fleet.id, `n-${i}`)).machineId)
+  await db.update(everyplaceMachines).set({ skillFiles: true, skillTargets: true, connectionTargets: true })
+  const fleetSkill = await saveItem(db, "owner", fleet.id, { kind: "skill", name: "fleet-skill", body: "V1", machineId: fleetMachines[0]! })
+  const fleetHeld = await getWorkspaceWithInventory(db, "owner", fleet.id) as WorkspaceDetail
+  const combinedTargets = encodeMachineTargets(fleetHeld.machines, fleetHeld.targetTags)!
+  assert.match(combinedTargets, /^\*:[0-9a-f]{16}$/)
+  await saveItem(db, "owner", fleet.id, { ...fleetSkill, body: "V2" })
+  const fleetDelta = JSON.parse(JSON.stringify(await getWorkspaceWithInventory(
+    db, "owner", fleet.id, null, String(fleetHeld.revision), encodeMachineBlobs(fleetHeld.machines, fleetHeld.blobTags), combinedTargets,
+  ))) as WorkspacePoll
+  assert.ok(!/exclusions|overrides|targetTags/.test(JSON.stringify(fleetDelta)))
+  const fleetMerged = applyWorkspacePoll(fleetHeld, fleetDelta)!
+  assert.deepEqual(fleetMerged, await getWorkspaceWithInventory(db, "owner", fleet.id))
+  await setSkillTarget(db, "owner", fleet.id, fleetMachines[99]!, { itemId: fleetSkill.id, agent: "codex", enabled: true })
+  const fleetInvalidated = JSON.parse(JSON.stringify(await getWorkspaceWithInventory(
+    db, "owner", fleet.id, null, String(fleetMerged.revision), encodeMachineBlobs(fleetMerged.machines, fleetMerged.blobTags), combinedTargets,
+  ))) as WorkspacePoll
+  assert.ok(Array.isArray(fleetInvalidated.machines[99]!.overrides))
+  assert.deepEqual(applyWorkspacePoll(fleetMerged, fleetInvalidated), await getWorkspaceWithInventory(db, "owner", fleet.id))
 })
