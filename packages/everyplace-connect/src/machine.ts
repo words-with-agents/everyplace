@@ -11,6 +11,7 @@ import {
   FEED_PAGE,
   FEED_PATH,
   FeedEventSchema,
+  HALT_REASONS,
   LISTENER_HEADER,
   MAX_PROJECTS,
   MAX_WAIT_SECONDS,
@@ -239,19 +240,84 @@ function isFreshStat(
     && cached.scannedAtNs - latestNs >= RACY_NS
 }
 
+const isEnoent = (error: unknown): boolean =>
+  typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT"
+
 interface StateCache {
   origins(): string[]
-  readJson<T = Json>(file: string): T | undefined
+  readTokens(file: string): Tokens | undefined
+  readSettings(file: string): Settings | undefined
+  readStatus(file: string): Partial<AppStatus> | undefined
   invalidate(file?: string): void
   invalidateDir(): void
 }
 
+const TokensSchema = v.object({
+  origin: v.string(),
+  resource: v.string(),
+  clientId: v.string(),
+  tokenEndpoint: v.string(),
+  accessToken: v.string(),
+  refreshToken: v.optional(v.string()),
+  expiresAt: v.number(),
+})
+
+const SettingsSchema = v.object({
+  enabled: v.optional(v.boolean(), false),
+  starts: v.optional(v.boolean(), false),
+})
+
+const StatusFileSchema = v.object({
+  lastPollAt: v.optional(v.nullable(v.string())),
+  error: v.optional(v.nullable(v.string())),
+  stopped: v.optional(v.nullable(v.picklist(HALT_REASONS))),
+})
+
 const stateCaches = new WeakMap<ConnectState, StateCache>()
+
+function createJsonCache<T extends object>(schema: v.GenericSchema<unknown, T>) {
+  const entries = new Map<string, FileStamp & { value: T }>()
+  return {
+    read(file: string): T | undefined {
+      const stat = statSync(file, { bigint: true, throwIfNoEntry: false })
+      if (!stat) {
+        entries.delete(file)
+        return undefined
+      }
+      let cached = entries.get(file)
+      if (!cached || !isFreshStat(stat, cached)) {
+        const scannedAtNs = wallClockNs()
+        let raw: string
+        try {
+          raw = readFileSync(file, "utf8")
+        } catch (error) {
+          if (isEnoent(error)) {
+            entries.delete(file)
+            return undefined
+          }
+          throw error
+        }
+        const parsed: unknown = JSON.parse(raw)
+        const value = v.parse(schema, parsed)
+        if (entries.size >= CACHE_MAX) entries.clear()
+        cached = { ino: stat.ino, mtimeNs: stat.mtimeNs, ctimeNs: stat.ctimeNs, size: stat.size, scannedAtNs, value }
+        entries.set(file, cached)
+      }
+      return { ...cached.value }
+    },
+    invalidate(file?: string) {
+      if (file) entries.delete(file)
+      else entries.clear()
+    },
+  }
+}
 
 function createStateCache(dir: string): StateCache {
   const root = appsDir(dir)
   let dirCache: (FileStamp & { entries: Array<{ origin: string; token: string }> }) | undefined
-  const fileCache = new Map<string, FileStamp & { value: unknown }>()
+  const tokensCache = createJsonCache<Tokens>(TokensSchema)
+  const settingsCache = createJsonCache<Settings>(SettingsSchema)
+  const statusCache = createJsonCache<Partial<AppStatus>>(StatusFileSchema)
 
   return {
     origins() {
@@ -266,7 +332,7 @@ function createStateCache(dir: string): StateCache {
         try {
           names = readdirSync(root)
         } catch (error) {
-          if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+          if (isEnoent(error)) {
             dirCache = undefined
             return []
           }
@@ -286,36 +352,13 @@ function createStateCache(dir: string): StateCache {
       }
       return found
     },
-    readJson<T = Json>(file: string): T | undefined {
-      const stat = statSync(file, { bigint: true, throwIfNoEntry: false })
-      if (!stat) {
-        fileCache.delete(file)
-        return undefined
-      }
-      let cached = fileCache.get(file)
-      if (!cached || !isFreshStat(stat, cached)) {
-        const scannedAtNs = wallClockNs()
-        let raw: string
-        try {
-          raw = readFileSync(file, "utf8")
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-            fileCache.delete(file)
-            return undefined
-          }
-          throw error
-        }
-        const value: unknown = JSON.parse(raw)
-        if (fileCache.size >= CACHE_MAX) fileCache.clear()
-        cached = { ino: stat.ino, mtimeNs: stat.mtimeNs, ctimeNs: stat.ctimeNs, size: stat.size, scannedAtNs, value }
-        fileCache.set(file, cached)
-      }
-      const value = cached.value
-      return (value && typeof value === "object" && !Array.isArray(value) ? { ...(value as object) } : value) as T
-    },
+    readTokens: (file: string) => tokensCache.read(file),
+    readSettings: (file: string) => settingsCache.read(file),
+    readStatus: (file: string) => statusCache.read(file),
     invalidate(file?: string) {
-      if (file) fileCache.delete(file)
-      else fileCache.clear()
+      tokensCache.invalidate(file)
+      settingsCache.invalidate(file)
+      statusCache.invalidate(file)
     },
     invalidateDir() {
       dirCache = undefined
@@ -336,8 +379,8 @@ export function connectState(dir: string) {
 
   function status(origin: string): AppStatus {
     const app = files(folder(origin))
-    const settings = cache.readJson<Settings>(app.settings)
-    const seen = cache.readJson<Partial<AppStatus>>(app.status)
+    const settings = cache.readSettings(app.settings)
+    const seen = cache.readStatus(app.status)
     return {
       origin,
       enabled: settings?.enabled === true,
@@ -352,7 +395,7 @@ export function connectState(dir: string) {
     dir,
     folder,
     origins,
-    tokens: (origin: string) => cache.readJson<Tokens>(files(folder(origin)).token),
+    tokens: (origin: string) => cache.readTokens(files(folder(origin)).token),
     status: () => origins().map(status),
     /** Saves a new sign-in for its origin, replacing an older one there, and turns the reader on. */
     save(tokens: Tokens, settings: Partial<Settings> = {}) {
@@ -575,7 +618,8 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
   const { host, logger, joinRoom, label, now, idleMs, gapMs, backoffMs, maxBackoffMs, byeMs, roomRestMs, recheckMs, waitSeconds } = options
   const app = files(state.folder(origin))
   const cache = stateCaches.get(state)
-  const readCached = <T = Json>(file: string) => (cache ? cache.readJson<T>(file) : readJson<T>(file))
+  const readSettings = () => (cache ? cache.readSettings(app.settings) : readJson<Settings>(app.settings))
+  const readStatus = () => (cache ? cache.readStatus(app.status) : readJson<Partial<AppStatus>>(app.status))
   const stopping = new AbortController()
   const { signal } = stopping
   const settled = new Map<string, { ack: Ack; at: number }>()
@@ -742,8 +786,8 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
       dirty = true
     }
     tokens = saved
-    const settings = readCached<Settings>(app.settings)
-    if (!settings?.enabled || readCached<AppStatus>(app.status)?.stopped) {
+    const settings = readSettings()
+    if (!settings?.enabled || readStatus()?.stopped) {
       closeRoom()
       return idleMs
     }
@@ -844,7 +888,7 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
           for (const raw of events) {
             // A read or an earlier wake may have outlasted the permission to dispatch.
             checkConnection()
-            const latest = readCached<Settings>(app.settings)
+            const latest = readSettings()
             if (signal.aborted || !latest?.enabled) return false
             const event = v.safeParse(FeedEventSchema, raw)
             if (event.success) await handle(event.output, send, signIn, latest)

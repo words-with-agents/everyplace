@@ -160,9 +160,12 @@ function transcript(home, source, path, stat, projects, record, search, buffer) 
 }
 
 const encodeClaudeDir = path => path.replace(/[^a-zA-Z0-9]/g, "-")
+const UNICODE_ESCAPE = Buffer.from("\\u")
+const SLASH_ESCAPE = Buffer.from("\\/")
 
 function claudeAllowedDirs(projects) {
   const allowed = new Set()
+  const prefixes = new Set()
   for (const raw of projects) {
     const trimmed = raw.length > 1 ? raw.replace(/[\\/]+$/, "") : raw
     const candidates = new Set([trimmed, resolve(raw)])
@@ -170,6 +173,8 @@ function claudeAllowedDirs(projects) {
       candidates.add(realpathSync(raw))
     } catch {}
     for (let cur of candidates) {
+      const encoded = encodeClaudeDir(cur)
+      prefixes.add(cur === dirname(cur) ? encoded : encoded + "-")
       while (true) {
         allowed.add(encodeClaudeDir(cur))
         const parent = dirname(cur)
@@ -178,7 +183,7 @@ function claudeAllowedDirs(projects) {
       }
     }
   }
-  return allowed
+  return { allowed, prefixes: [...prefixes] }
 }
 
 function* walkClaude(root, projects, strict = false, skipMissing = false) {
@@ -193,19 +198,20 @@ function* walkClaude(root, projects, strict = false, skipMissing = false) {
     if (strict && !(skipMissing && error.code === "ENOENT")) throw error
     return
   }
-  const allowed = claudeAllowedDirs(projects)
+  const { allowed, prefixes } = claudeAllowedDirs(projects)
   for (const entry of entries) {
     const path = join(root, entry.name)
     if (entry.isFile() && entry.name.endsWith(".jsonl")) {
       yield path
     } else if (entry.isDirectory()) {
       const standard = entry.name.length < 190 && (entry.name.startsWith("-") || /^[A-Za-z]-/.test(entry.name))
-      if (!standard || allowed.has(entry.name)) yield* walk(path, /\.jsonl$/, 7, strict, skipMissing)
+      if (!standard || allowed.has(entry.name) || prefixes.some(prefix => entry.name.startsWith(prefix)))
+        yield* walk(path, /\.jsonl$/, 7, strict, skipMissing)
     }
   }
 }
 
-function codexPrefilter(path, stat, needles, maxOverlap, buffer) {
+function codexPrefilter(path, stat, projects, needles, maxOverlap, buffer) {
   if (maxOverlap >= buffer.length >> 1) return "parse"
   let fd
   try {
@@ -225,6 +231,7 @@ function codexPrefilter(path, stat, needles, maxOverlap, buffer) {
       const n = readSync(fd, buffer, overlap, Math.min(buffer.length - overlap, stat.size - pos), pos)
       if (n === 0) break
       const fresh = buffer.subarray(overlap, overlap + n)
+      let scanStart = 0
       if (!checkedHead) {
         checkedHead = true
         const nl = fresh.indexOf(10)
@@ -237,14 +244,17 @@ function codexPrefilter(path, stat, needles, maxOverlap, buffer) {
             || (head.timestamp !== null && typeof head.timestamp === "object")
             || !isRecord(head.payload)
             || typeof head.payload.cwd !== "string"
+            || projects.has(head.payload.cwd)
           ) return "parse"
         } catch {
           return "parse"
         }
+        scanStart = nl + 1
       }
-      const view = buffer.subarray(0, overlap + n)
+      const scanView = buffer.subarray(scanStart, overlap + n)
+      if (scanView.indexOf(UNICODE_ESCAPE) !== -1 || scanView.indexOf(SLASH_ESCAPE) !== -1) return "parse"
       for (const needle of needles) {
-        if (view.indexOf(needle) !== -1) return "parse"
+        if (scanView.indexOf(needle) !== -1) return "parse"
       }
       if (checkMaxLine) {
         if (carried + n > MAX_LINE) {
@@ -263,8 +273,8 @@ function codexPrefilter(path, stat, needles, maxOverlap, buffer) {
       }
       pos += n
       if (pos < stat.size && maxOverlap > 0) {
-        overlap = Math.min(maxOverlap, view.length)
-        view.copy(buffer, 0, view.length - overlap)
+        overlap = Math.min(maxOverlap, scanView.length)
+        scanView.copy(buffer, 0, scanView.length - overlap)
       } else {
         overlap = 0
       }
@@ -295,19 +305,22 @@ export function scanTranscripts(home, source, projects, visit, archived, { searc
       list.push(buf)
       if (buf.length - 1 > maxOverlap) maxOverlap = buf.length - 1
     }
-    if (list.length) needles = list
+    if (list.length) {
+      needles = list
+      maxOverlap = Math.max(maxOverlap, 1)
+    }
   }
   for (const root of roots) {
-    const files = claude
-      ? walkClaude(root, projects, true, search)
-      : walk(root, /^rollout-.*\.jsonl$/, 8, true, search)
+    const files = claude && search
+      ? walkClaude(root, projects, true, true)
+      : walk(root, claude ? /\.jsonl$/ : /^rollout-.*\.jsonl$/, 8, true, search)
     for (const path of files) {
       const stat = statSync(path, { throwIfNoEntry: !search })
       if (!stat) continue
       visit(path, [stat.ino, stat.size, stat.mtimeMs, ...(search ? [stat.ctimeMs] : [])], record => {
         sharedBuf ??= Buffer.allocUnsafe(1 << 20)
         if (needles) {
-          const status = codexPrefilter(path, stat, needles, maxOverlap, sharedBuf)
+          const status = codexPrefilter(path, stat, projects, needles, maxOverlap, sharedBuf)
           if (status === "missing") return false
           if (status === "skip") return
         }

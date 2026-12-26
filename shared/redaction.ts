@@ -42,15 +42,14 @@ export function containsSecret(text: unknown): boolean {
     if (hit - start > MAX_WINDOW) return fallback()
 
     let end = hit + token.length
-    const isJwt = token.startsWith("eyJ")
     while (end < len && end - hit <= MAX_WINDOW) {
       const c = text.charCodeAt(end)
-      if (isWord(c) || c === 45 || (isJwt && c === 46)) end++
+      if (isWord(c) || c === 45 || c === 46) end++
       else break
     }
     while (end < len && end - hit <= MAX_WINDOW) {
       const c = text.charCodeAt(end)
-      if (c === 32 || c === 9 || c === 10 || c === 13 || c === 34 || c === 39 || c === 58 || c === 61 || (c > 127 && /\s/.test(text[end]))) {
+      if (c === 32 || c === 9 || c === 10 || c === 13 || c === 34 || c === 39 || c === 58 || c === 61 || (c > 127 && /\s/.test(text.charAt(end)))) {
         end++
       } else if (c === 92) {
         let next = end + 1
