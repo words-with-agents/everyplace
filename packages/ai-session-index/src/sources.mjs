@@ -214,16 +214,32 @@ function readThread(thread, items, messages, record) {
   }
 }
 
+const T3_WORKTREE = "CASE WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json, '$.worktreePath') END"
+
+export const T3_SEARCH_THREADS = `WITH wanted(path) AS (SELECT value FROM json_each(?))
+  SELECT t.thread_id, t.updated_at, t.payload_json
+  FROM projection_projects p
+  JOIN orchestration_v2_projection_threads t ON t.project_id = p.project_id
+  WHERE p.deleted_at IS NULL AND p.archived_at IS NULL AND p.workspace_root IN (SELECT path FROM wanted)
+    AND t.deleted_at IS NULL AND t.archived_at IS NULL AND (${T3_WORKTREE}) IS NULL
+  UNION ALL
+  SELECT t.thread_id, t.updated_at, t.payload_json
+  FROM orchestration_v2_projection_threads t
+  JOIN projection_projects p ON p.project_id = t.project_id
+  WHERE t.deleted_at IS NULL AND t.archived_at IS NULL
+    AND (${T3_WORKTREE}) IS NOT NULL AND (${T3_WORKTREE}) IN (SELECT path FROM wanted)
+    AND p.deleted_at IS NULL AND p.archived_at IS NULL`
+
 export function scanT3(home, projects, visit, { search, dir = join(home, ".t3") } = {}) {
   const db = new DatabaseSync(t3Database(dir), { readOnly: true })
   try {
     db.exec("BEGIN")
     const projectList = JSON.stringify([...projects])
-    const folder = search ? "coalesce(json_extract(t.payload_json, '$.worktreePath'), p.workspace_root)" : "p.workspace_root"
-    const threads = db.prepare(`SELECT t.thread_id, t.updated_at, t.payload_json
-      FROM orchestration_v2_projection_threads t JOIN projection_projects p USING (project_id)
-      WHERE t.deleted_at IS NULL AND p.deleted_at IS NULL AND ${folder} IN (SELECT value FROM json_each(?))
-      ${search ? "AND t.archived_at IS NULL AND p.archived_at IS NULL" : ""}`).all(projectList)
+    const threads = db.prepare(search ? T3_SEARCH_THREADS : `SELECT t.thread_id, t.updated_at, t.payload_json
+      FROM projection_projects p
+      JOIN orchestration_v2_projection_threads t ON t.project_id = p.project_id
+      WHERE t.deleted_at IS NULL AND p.deleted_at IS NULL
+        AND p.workspace_root IN (SELECT value FROM json_each(?))`).all(projectList)
     const matched = search ? threads.filter(thread => {
       const { delegatedFrom, lineage, handoff } = JSON.parse(thread.payload_json)
       return !delegatedFrom && lineage?.relationshipToParent !== "subagent" && !lineage?.sideChat && !lineage?.workflowStep && handoff?.state !== "departed"
