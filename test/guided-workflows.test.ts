@@ -1,5 +1,9 @@
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
 import { test } from "node:test"
+import { transformSync } from "esbuild"
+import * as vue from "vue"
+import { compileScript, parse } from "vue/compiler-sfc"
 import { skillSlug } from "../shared/skill-import.ts"
 import { newDraft } from "../app/utils/guided-skill.ts"
 import { recommended, savedWorkflow, workflowBody } from "../app/utils/workflows.ts"
@@ -43,4 +47,77 @@ test("shared, imported and manually restructured skills stay in the full editor"
     { body: item.body.replace("Start with:", "Read:") },
     { body: item.body + "\nAnother rule\n" },
   ]) assert.equal(savedWorkflow({ ...item, ...change }), undefined)
+})
+
+test("WorkflowsView skips recomputing workflow groups when workspace heartbeats keep the same items", async t => {
+  let savedWorkflowCalls = 0
+  const source = readFileSync(new URL("../app/components/everyplace/WorkflowsView.vue", import.meta.url), "utf8")
+  const { content } = compileScript(parse(source, { filename: "WorkflowsView.vue" }).descriptor, { id: "WorkflowsView.vue" })
+  const { code } = transformSync(`import { computed } from "vue";\n${content}`, { loader: "ts", format: "cjs" })
+  const mod: { exports: { default?: vue.ComponentOptions } } = { exports: {} }
+  const modules: Record<string, unknown> = {
+    vue,
+    "../../../shared/skill-import": { skillSlug },
+    "~/utils/guided-skill": { newDraft },
+    "~/utils/workflows": {
+      recommended,
+      savedWorkflow(item: Parameters<typeof savedWorkflow>[0]) {
+        savedWorkflowCalls++
+        return savedWorkflow(item)
+      },
+    },
+    "./PageHeader.vue": { render: () => null },
+  }
+  new Function("require", "module", code)((name: string) => modules[name] ?? {}, mod)
+
+  const items = [
+    skill(recommended[0]!.draft),
+    ...Array.from({ length: 20 }, (_, i) => ({ kind: "skill" as const, id: `s_${i}`, version: 1, name: `skill-${i}`, body: "Body", source: "" })),
+  ]
+  const workspace = vue.shallowRef({ id: "ws_1", items, machines: [{ id: "m1", lastSeen: 1 }] })
+  const renderer = vue.createRenderer({
+    createComment: () => ({}),
+    insert() {},
+    remove() {},
+    createElement: () => ({}),
+    createText: () => ({}),
+    setElementText() {},
+    setText() {},
+    patchProp() {},
+    parentNode: () => null,
+    nextSibling: () => null,
+  })
+  const viewComp: vue.ComponentOptions = { ...mod.exports.default, render: () => null }
+  let state: { groups?: { title: string; entries: unknown[] }[] } | undefined
+  const Host = vue.defineComponent({
+    setup() {
+      return () => vue.h(viewComp, {
+        workspace: workspace.value,
+        ref: (inst: { $?: { setupState?: typeof state } } | null) => {
+          state = inst?.$?.setupState
+        },
+      })
+    },
+  })
+  const app = renderer.createApp(Host)
+  app.mount({})
+  t.after(() => app.unmount())
+
+  assert.equal(state!.groups![0]!.entries.length, 1)
+  assert.equal(savedWorkflowCalls, items.length)
+
+  // Machine heartbeat poll replaces workspace object while keeping the same items reference.
+  for (let tick = 1; tick <= 5; tick++) {
+    workspace.value = { id: "ws_1", items, machines: [{ id: "m1", lastSeen: 1 + tick * 20_000 }] }
+    await vue.nextTick()
+    assert.equal(state!.groups![0]!.entries.length, 1)
+  }
+  assert.equal(savedWorkflowCalls, items.length)
+
+  // Updating items recomputes workflow groups.
+  const nextItems = [...items, { ...skill(recommended[1]!.draft), id: "it_test_2" }]
+  workspace.value = { id: "ws_1", items: nextItems, machines: [{ id: "m1", lastSeen: 999_999 }] }
+  await vue.nextTick()
+  assert.equal(state!.groups![0]!.entries.length, 2)
+  assert.equal(savedWorkflowCalls, items.length + nextItems.length)
 })

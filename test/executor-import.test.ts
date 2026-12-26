@@ -1,9 +1,12 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { test } from "node:test"
+import { transformSync } from "esbuild"
+import * as vue from "vue"
+import { compileScript, parse } from "vue/compiler-sfc"
 import * as v from "valibot"
 import { ItemBody } from "../server/utils/everyplace-schemas.ts"
-import { executorImport, importSource, importStatus, legacySkillUpdate, reviewImport, reviewInventory } from "../app/utils/executor-import.ts"
+import { addImportItem, executorImport, importSource, importStatus, indexImportItems, legacySkillUpdate, reviewImport, reviewInventory } from "../app/utils/executor-import.ts"
 import { createWorkspace, initializeWorkspaces, saveItem, getWorkspace, updateWorkspace } from "../server/utils/everyplace.ts"
 import { saveInventory } from "../server/utils/connection-inventory.ts"
 import { privateWorkspaces, testDb } from "./helpers.ts"
@@ -199,4 +202,192 @@ test("a profile export can upgrade an unchanged legacy file marker exactly once"
   assert.equal(legacySkillUpdate(row, [saved], profile), undefined)
   await assert.rejects(saveItem(db, "user", workspace.id, input), { status: 409 })
   assert.equal((await getWorkspace(db, "user", workspace.id)).items.length, 1)
+})
+
+test("indexed importStatus matches array scan across connections, skills, instructions, and incremental saves", () => {
+  const hashA = "a".repeat(64)
+  const hashB = "b".repeat(64)
+  const baseItems = [
+    { kind: "connection", name: "Payments", body: "https://mcp.stripe.com/" },
+    { kind: "connection", name: "Broken", body: "not a url" },
+    { kind: "connection", name: "GitHub", body: "https://other.invalid/mcp" },
+    { kind: "skill", name: "notes", body: "Original", source: "file:skillrc-local" },
+    { kind: "skill", name: "review", body: "Check diffs", source: `file:skillrc-local:${hashA}` },
+    { kind: "skill", name: "plain", body: "Plain body", source: "file:everyplace-executor.json" },
+    { kind: "instruction", name: "rules.md", body: "Rule 1", source: "" },
+  ]
+  const cases = [
+    { kind: "connection", name: "Empty", body: "" },
+    { kind: "connection", name: "Stripe", body: "https://mcp.stripe.com" },
+    { kind: "connection", name: "github", body: "https://api.githubcopilot.com/mcp/" },
+    { kind: "connection", name: "Linear", body: "https://mcp.linear.app/mcp" },
+    { kind: "skill", name: "notes", body: "Original", localFiles: true as const },
+    { kind: "skill", name: "notes", body: "Original", localFiles: hashA },
+    { kind: "skill", name: "notes", body: "Original" },
+    { kind: "skill", name: "review", body: "Check diffs", localFiles: hashA },
+    { kind: "skill", name: "review", body: "Check diffs", localFiles: hashB },
+    { kind: "skill", name: "plain", body: "Plain body" },
+    { kind: "skill", name: "PLAIN", body: "Different" },
+    { kind: "skill", name: "fresh", body: "New skill" },
+    { kind: "instruction", name: "rules.md", body: "Rule 1" },
+    { kind: "instruction", name: "RULES.MD", body: "Rule 2" },
+    { kind: "instruction", name: "new.md", body: "Rule 3" },
+  ]
+
+  // Valid URL items only for array baseline (array scan throws on invalid URL when checking connections).
+  const validBase = baseItems.filter(item => item.name !== "Broken")
+  const index = indexImportItems(baseItems)
+  for (const row of cases) {
+    assert.equal(importStatus(row, index), importStatus(row, validBase), `${row.kind}:${row.name}`)
+  }
+
+  // Incremental extra index upgrades "Name in use" to "Saved" when the upgraded skill is added.
+  const upgraded = { kind: "skill", name: "notes", body: "Original", localFiles: hashA }
+  const extra = indexImportItems([])
+  assert.equal(importStatus(upgraded, index, extra), "Name in use")
+  addImportItem(extra, { kind: "skill", name: "notes", body: "Original", source: `file:skillrc-local:${hashA}` })
+  assert.equal(importStatus(upgraded, index, extra), "Saved")
+
+  // Incremental connection save transitions Available -> Saved and conflicting same-name row -> Name in use.
+  const linear = { kind: "connection", name: "Linear", body: "https://mcp.linear.app/mcp" }
+  const linearConflict = { kind: "connection", name: "linear", body: "https://other.linear.app/mcp" }
+  assert.equal(importStatus(linear, index, extra), "Available")
+  addImportItem(extra, linear)
+  assert.equal(importStatus(linear, index, extra), "Saved")
+  assert.equal(importStatus(linearConflict, index, extra), "Name in use")
+})
+
+test("ExecutorImport indexes workspace items once per items change and avoids re-indexing across save() loops", async t => {
+  let indexCalls = 0
+  let indexedWorkspaceItems = 0
+  const source = readFileSync(new URL("../app/components/everyplace/ExecutorImport.vue", import.meta.url), "utf8")
+  const { content } = compileScript(parse(source, { filename: "ExecutorImport.vue" }).descriptor, { id: "ExecutorImport.vue" })
+  const { code } = transformSync(
+    `import { computed, ref, shallowRef } from "vue";\n${content}`,
+    { loader: "ts", format: "cjs" },
+  )
+  const mod: { exports: { default?: vue.ComponentOptions } } = { exports: {} }
+  const savedRequests: Record<string, unknown>[] = []
+  const globals = {
+    useToast: () => ({ add() {} }),
+    $fetch: async (_url: string, opts: { body: Record<string, unknown> }) => {
+      savedRequests.push(opts.body)
+      return { id: `it_saved_${savedRequests.length}`, version: 1, ...opts.body }
+    },
+  }
+  const modules: Record<string, unknown> = {
+    vue,
+    "../../utils/action-prompt": { migrationGuidePath: "/guide" },
+    "@vueuse/core": { useFileDialog: () => ({ open() {}, onChange() {} }) },
+    "./CopyPrompt.vue": { render: () => null },
+    "~/utils/connection-migration": { currentConnection: () => undefined },
+    "~/utils/executor-import": {
+      addImportItem,
+      executorOrigin: () => "",
+      ImportProfileError: class extends Error {},
+      importSource,
+      importStatus,
+      indexImportItems(items: Parameters<typeof indexImportItems>[0]) {
+        if (items.length > 0) {
+          indexCalls++
+          indexedWorkspaceItems += items.length
+        }
+        return indexImportItems(items)
+      },
+      legacySkillUpdate,
+      reviewImport,
+      reviewInventory,
+    },
+  }
+  new Function("require", "module", ...Object.keys(globals), code)(
+    (name: string) => modules[name] ?? {},
+    mod,
+    ...Object.values(globals),
+  )
+
+  const existingItems = Array.from({ length: 200 }, (_, i) => ({
+    id: `it_e_${i}`,
+    kind: "connection",
+    name: `Existing ${i}`,
+    body: `https://mcp.existing${i}.example/mcp`,
+    version: 1,
+    source: "",
+    updatedAt: 1,
+  }))
+  const workspace = vue.shallowRef({
+    id: "ws_1",
+    name: "Main",
+    importProfile: "default",
+    items: existingItems,
+    machines: [{ id: "m1", lastSeen: 1 }],
+  })
+  const renderer = vue.createRenderer({
+    createComment: () => ({}),
+    insert() {},
+    remove() {},
+    createElement: () => ({}),
+    createText: () => ({}),
+    setElementText() {},
+    setText() {},
+    patchProp() {},
+    parentNode: () => null,
+    nextSibling: () => null,
+  })
+  const comp: vue.ComponentOptions = { ...mod.exports.default, render: () => null }
+  let state: {
+    review: (value: unknown) => void
+    save: () => Promise<void>
+    reset: () => void
+    rows: { index: number; status: string; selectable: boolean }[]
+    selected: boolean[]
+    saved: number
+  } | undefined
+  const Host = vue.defineComponent({
+    setup() {
+      return () => vue.h(comp, {
+        workspace: workspace.value,
+        ref: (inst: { $?: { setupState?: typeof state } } | null) => {
+          state = inst?.$?.setupState
+        },
+      })
+    },
+  })
+  const app = renderer.createApp(Host)
+  app.mount({})
+  t.after(() => app.unmount())
+
+  // Closed modal with no entries must not index workspace items.
+  assert.equal(indexCalls, 0)
+
+  // Review 20 new scoped connections and select all of them.
+  const payload = Array.from({ length: 20 }, (_, i) => ({
+    kind: "scope",
+    name: `Scope ${i}`,
+    id: `scope-${i}`,
+    access: { gmail: "readOnly" },
+  }))
+  state!.review(payload)
+  assert.equal(state!.rows.length, 20)
+  assert.equal(state!.saved, 0)
+  assert.equal(indexCalls, 1)
+  assert.equal(indexedWorkspaceItems, 200)
+
+  // Workspace heartbeat poll with unchanged items does not re-index.
+  workspace.value = { ...workspace.value, machines: [{ id: "m1", lastSeen: 20_001 }] }
+  await vue.nextTick()
+  void state!.rows
+  assert.equal(indexCalls, 1)
+
+  // Saving all 20 items incrementally updates saved count without re-indexing workspace items!
+  state!.selected = Array(20).fill(true)
+  await state!.save()
+  assert.equal(savedRequests.length, 20)
+  assert.equal(state!.saved, 20)
+  assert.equal(indexCalls, 1)
+  assert.equal(indexedWorkspaceItems, 200)
+
+  // Reset clears added state cleanly.
+  state!.reset()
+  assert.equal(state!.rows.length, 0)
+  assert.equal(state!.saved, 0)
 })

@@ -3,7 +3,7 @@ import { migrationGuidePath } from "../../utils/action-prompt"
 import { useFileDialog } from "@vueuse/core"
 import CopyPrompt from "./CopyPrompt.vue"
 import { currentConnection } from "~/utils/connection-migration"
-import { executorOrigin, ImportProfileError, importSource, importStatus, legacySkillUpdate, reviewImport, reviewInventory } from "~/utils/executor-import"
+import { addImportItem, executorOrigin, ImportProfileError, importSource, importStatus, indexImportItems, legacySkillUpdate, reviewImport, reviewInventory } from "~/utils/executor-import"
 import type { Item, WorkspaceDetail } from "../../../shared/workspace"
 
 const props = defineProps<{ workspace: WorkspaceDetail }>()
@@ -24,7 +24,7 @@ const { open: choose, onChange } = useFileDialog({ accept: ".json,application/js
 const failure = ref("")
 const busy = ref(false)
 type Entry = ReturnType<typeof reviewImport>["rows"][number] & { update?: Pick<Item, "id" | "version"> }
-const entries = ref<Entry[]>([])
+const entries = shallowRef<Entry[]>([])
 const profile = ref<string>()
 const skipped = ref<number[]>([])
 const pending = shallowRef<unknown>()
@@ -62,19 +62,24 @@ function useServer() {
   }
 }
 const selected = ref<boolean[]>([])
-const added = ref<Item[]>([])
+let addedIndex = indexImportItems([])
+const addedVersion = ref(0)
 const source = "file:everyplace-executor.json"
-const imported = computed(() => props.workspace.items.filter(item => item.kind === "connection" && item.source === source))
+const workspaceItems = computed(() => props.workspace.items)
+const workspaceIndex = computed(() => entries.value.length ? indexImportItems(workspaceItems.value) : undefined)
+const imported = computed(() => workspaceItems.value.filter(item => item.kind === "connection" && item.source === source))
 const viaExecutor = computed(() => imported.value.filter(item => {
   const url = new URL(item.body)
   return url.pathname === "/mcp" && url.searchParams.has("connection")
 }).length)
 const rows = computed(() => {
-  const items = [...props.workspace.items, ...added.value]
-  return entries.value.map((row, index) => {
-    const status = importStatus(row, items)
+  void addedVersion.value
+  const index = workspaceIndex.value
+  if (!index) return []
+  return entries.value.map((row, rowIndex) => {
+    const status = importStatus(row, index, addedIndex)
     const upgrade = row.update && status === "Name in use"
-    return { ...row, index, status: upgrade ? "Update file list" : status, selectable: upgrade || status === "Available" }
+    return { ...row, index: rowIndex, status: upgrade ? "Update file list" : status, selectable: upgrade || status === "Available" }
   })
 })
 const saved = computed(() => rows.value.filter(row => row.status === "Saved").length)
@@ -95,7 +100,8 @@ function reset() {
   origin.value = ""
   selected.value = []
   entries.value = []
-  added.value = []
+  addedIndex = indexImportItems([])
+  addedVersion.value++
 }
 
 onChange(async files => {
@@ -157,7 +163,8 @@ async function save() {
         method: "POST",
         body: { ...row.update, kind, name, body, profile: profile.value, source: ("localFiles" in row ? importSource(row) : undefined) ?? source },
       })
-      added.value.push(item)
+      addImportItem(addedIndex, item)
+      addedVersion.value++
       selected.value[index] = false
     } catch {
       failure.value = `Couldn’t save ${name}. Review the remaining selection and try again.`
