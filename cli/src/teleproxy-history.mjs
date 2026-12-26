@@ -214,8 +214,13 @@ export function readHistory(db, { account, from = 0, to = Date.now(), resolution
   }
   const old = db.prepare(`SELECT * FROM daily WHERE day >= ? AND day <= ?${filter}
     AND (day, account_id) > (?, ?) ORDER BY day, account_id LIMIT ?`).all(...args, after, afterAccount, max)
-  const hours = db.prepare(`SELECT * FROM snapshots WHERE hour >= ? AND hour <= ?${filter} ORDER BY hour`).iterate(...args)
-  const recent = rollup(hours, { after, afterAccount, limit: max })
+  const firstSnap = old.length === max
+    ? db.prepare(`SELECT hour FROM snapshots WHERE hour >= ? AND hour <= ?${filter} ORDER BY hour LIMIT 1`).get(...args)?.hour
+    : undefined
+  const skipRecent = old.length === max && (firstSnap === undefined || old[max - 1].day < Math.floor(firstSnap / DAY) * DAY)
+  const recent = skipRecent
+    ? []
+    : rollup(db.prepare(`SELECT * FROM snapshots WHERE hour >= ? AND hour <= ?${filter} ORDER BY hour`).iterate(...args), { after, afterAccount, limit: max })
   return [...old, ...recent]
     .sort((a, b) => a.day - b.day || a.account_id.localeCompare(b.account_id)).slice(0, max).map(r => ({
     account: r.account_id, at: r.day, session: r.session_left, week: r.week_left, limit: r.limit_left,

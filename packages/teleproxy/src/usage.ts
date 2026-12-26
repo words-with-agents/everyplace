@@ -35,8 +35,9 @@ const utcDay = () => new Date().toISOString().slice(0, 10)
 
 // The CLI reads 30 days of these counters; 90 leaves room for a longer report. All three tables are one row per day and key.
 const USAGE_DAYS = 90
-const usageBudgets = (tables: string[]) => {
-  const before = new Date(Date.now() - USAGE_DAYS * 86_400_000).toISOString().slice(0, 10)
+const MAINTAIN_INTERVAL_MS = 60 * 60_000
+const usageBudgets = (tables: string[], now = Date.now()) => {
+  const before = new Date(now - USAGE_DAYS * 86_400_000).toISOString().slice(0, 10)
   return tables.map(table => ({ table, column: "day", before }))
 }
 
@@ -77,8 +78,13 @@ export function recordUsage(directory: string, prompts = false, flushIntervalMs 
 
   const tables = ["requests", "client_tokens"]
   if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'prompt_signals'").get()) tables.push("prompt_signals")
+  let lastMaintainedAt = -Infinity
   // Teleproxy runs for weeks, so the hourly cleanup rides the flush timer instead of only the first open.
-  const tidy = () => maintain(db, { name: "usage", budgets: usageBudgets(tables) })
+  const tidy = (now = Date.now()) => {
+    if (now >= lastMaintainedAt && now - lastMaintainedAt < MAINTAIN_INTERVAL_MS) return
+    maintain(db, { name: "usage", budgets: usageBudgets(tables, now), now })
+    lastMaintainedAt = now
+  }
   tidy()
 
   const requestDeltas = new Map<string, RequestDelta>()

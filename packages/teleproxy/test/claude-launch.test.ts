@@ -490,3 +490,204 @@ test("Auto keeps routing through the service", async t => {
   writeFileSync(join(dir, "selection.json"), "{}")
   await assert.rejects(launch(), ({ stderr }: { stderr: string }) => stderr.includes("Teleproxy control socket unavailable"))
 })
+
+test("sdkSession skips JSON.parse for stream_event, tool_progress, and post-answer user stdout frames while preserving handoff and restore checks", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "claude-sdk-fast-"))
+  const bin = join(dir, "bin")
+  const home = join(dir, "claude", "studio")
+  mkdirSync(bin, { recursive: true })
+  mkdirSync(home, { recursive: true, mode: 0o700 })
+  writeFileSync(join(home, "settings.json"), "{}\n", { mode: 0o600 })
+
+  const reg1 = "a".repeat(64)
+  const reg2 = "b".repeat(64)
+  let handoffs = 0
+  const server = createServer((req, res) => {
+    let body = ""
+    req.on("data", chunk => { body += chunk })
+    req.on("end", () => {
+      const payload = JSON.parse(body)
+      if (payload.event) res.end("{}")
+      else if (payload.handoff && payload.probe) {
+        res.end(JSON.stringify({ registration: reg2, transcript: join(dir, "session.jsonl") }))
+      } else if (payload.handoff) {
+        handoffs++
+        res.end(JSON.stringify({ name: "studio", registration: reg2, transcript: join(dir, "session.jsonl") }))
+      } else {
+        res.end(JSON.stringify({ name: "studio", registration: reg1 }))
+      }
+    })
+  })
+  server.listen(join(dir, "control.sock"))
+  await once(server, "listening")
+  t.after(() => {
+    server.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  const moduleUrl = new URL("../src/claude-launch.mjs", import.meta.url).href
+  const runner = join(dir, "run.mjs")
+  writeFileSync(runner, `
+    import { writeFileSync } from "node:fs"
+    let parseCount = 0
+    const origParse = JSON.parse
+    JSON.parse = function(s, ...rest) {
+      parseCount++
+      return origParse.call(this, s, ...rest)
+    }
+    const { runPoolClaude } = await import(${JSON.stringify(moduleUrl)})
+    let code = 0
+    let errorMessage = ""
+    try {
+      code = await runPoolClaude(process.argv[2], ["--output-format", "stream-json", "--input-format", "stream-json"], {
+        HOME: process.argv[2], PATH: process.argv[3],
+      })
+    } catch (error) {
+      code = 1
+      errorMessage = error instanceof Error ? error.message : String(error)
+    }
+    writeFileSync(process.argv[4], JSON.stringify({ code, parseCount, errorMessage }))
+    process.exitCode = code
+  `)
+
+  async function runSdkScenario(claudeScript: string, stdinFrames: object[], waitForInitReply = false) {
+    const statsFile = join(dir, `stats-${Math.random().toString(16).slice(2)}.json`)
+    writeFileSync(join(bin, "claude"), `#!/usr/bin/env node\n${claudeScript}`, { mode: 0o700 })
+    const child = spawn(process.execPath, [runner, dir, `${bin}:${process.env.PATH ?? ""}`, statsFile], {
+      stdio: ["pipe", "pipe", "pipe"],
+    })
+    let stdout = ""
+    let stderr = ""
+    let initReplied!: () => void
+    const initReply = new Promise<void>(resolve => { initReplied = resolve })
+    child.stdout.on("data", chunk => {
+      stdout += chunk
+      if (stdout.includes('"control_response"')) initReplied()
+    })
+    child.stderr.on("data", chunk => { stderr += chunk })
+    if (waitForInitReply) {
+      child.stdin.write(JSON.stringify(stdinFrames[0]) + "\n")
+      await initReply
+      for (const frame of stdinFrames.slice(1)) child.stdin.write(JSON.stringify(frame) + "\n")
+    } else {
+      for (const frame of stdinFrames) child.stdin.write(JSON.stringify(frame) + "\n")
+      child.stdin.end()
+    }
+    const [code] = await once(child, "close")
+    child.stdin.end()
+    return { code, stdout, stderr, stats: JSON.parse(readFileSync(statsFile, "utf8")) as { code: number, parseCount: number, errorMessage: string } }
+  }
+
+  // 1. Heavy stream_event / tool_progress / user stdout echoes skip JSON.parse and forward byte-for-byte.
+  const payloadLines = [
+    JSON.stringify({ type: "system", subtype: "init", session_id: "s-fast", model: "claude-opus-5-5" }),
+    ...Array.from({ length: 120 }, (_, i) => JSON.stringify({ type: "stream_event", event: { type: "content_block_delta", delta: { text: `t${i}` } } })),
+    ...Array.from({ length: 15 }, (_, i) => JSON.stringify({ type: "tool_progress", tool_use_id: `tu_${i}`, elapsed_time_seconds: i })),
+    JSON.stringify({ type: "assistant", message: { model: "claude-opus-5-5", content: [{ type: "tool_use", id: "tu_0", name: "Read", input: {} }] } }),
+    ...Array.from({ length: 10 }, (_, i) => JSON.stringify({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: `tu_${i}`, content: "x".repeat(8192) }] } })),
+    JSON.stringify({ type: "result", subtype: "success", session_id: "s-fast", is_error: false, num_turns: 1 }),
+  ]
+  const heavy = await runSdkScenario(
+    `for (const line of ${JSON.stringify(payloadLines)}) console.log(line)\n`,
+    [{ type: "user", message: { role: "user", content: "hi" } }],
+  )
+  assert.equal(heavy.code, 0)
+  assert.equal(heavy.stdout, payloadLines.join("\n") + "\n")
+  // Only init, assistant, result, stdin user, and control responses should be parsed — never the 145 noise/echo lines.
+  assert.ok(heavy.stats.parseCount <= 15, `expected <= 15 JSON.parse calls, got ${heavy.stats.parseCount}`)
+
+  // 2. stream_event still clears unanswered so a later 429 result does not hand off.
+  handoffs = 0
+  const afterStream = await runSdkScenario(`
+    import { createInterface } from "node:readline"
+    if (process.argv[2] === "--version") { console.log("2.1.302 (Claude Code)"); process.exit(0) }
+    for await (const line of createInterface({ input: process.stdin })) {
+      const f = JSON.parse(line)
+      if (f.type === "control_request") {
+        console.log(JSON.stringify({ type: "control_response", response: { subtype: "success", request_id: f.request_id, response: {} } }))
+      } else if (f.type === "user") {
+        console.log(JSON.stringify({ type: "system", subtype: "init", session_id: "s-stream", model: "claude-opus-5-5" }))
+        console.log(JSON.stringify({ type: "stream_event", event: { type: "content_block_delta", delta: { text: "partial" } } }))
+        console.log(JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: ${reset}, rateLimitType: "seven_day" } }))
+        console.log(JSON.stringify({ type: "result", is_error: true, api_error_status: 429, session_id: "s-stream", num_turns: 1 }))
+        break
+      }
+    }
+  `, [
+    { type: "control_request", request_id: "init-1", request: { subtype: "initialize" } },
+    { type: "user", message: { role: "user", content: "hi" } },
+  ], true)
+  assert.equal(afterStream.code, 0)
+  assert.equal(handoffs, 0)
+  assert.match(afterStream.stdout, /"api_error_status":429/)
+
+  // 3. A user stdout frame with parent_tool_use_id while unanswered=true still clears unanswered (no false handoff).
+  const countFile = join(dir, "launches-user-parent")
+  const userParent = await runSdkScenario(`
+    import { appendFileSync } from "node:fs"
+    import { createInterface } from "node:readline"
+    if (process.argv[2] === "--version") { console.log("2.1.302 (Claude Code)"); process.exit(0) }
+    appendFileSync(${JSON.stringify(countFile)}, "1\\n")
+    for await (const line of createInterface({ input: process.stdin })) {
+      const f = JSON.parse(line)
+      if (f.type === "control_request") {
+        console.log(JSON.stringify({ type: "control_response", response: { subtype: "success", request_id: f.request_id, response: {} } }))
+      } else if (f.type === "user") {
+        console.log(JSON.stringify({ type: "system", subtype: "init", session_id: "s-parent", model: "claude-opus-5-5" }))
+        console.log(JSON.stringify({ type: "user", parent_tool_use_id: "tu_parent", message: { role: "user", content: "sub" } }))
+        console.log(JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: ${reset}, rateLimitType: "seven_day" } }))
+        console.log(JSON.stringify({ type: "result", is_error: true, api_error_status: 429, session_id: "s-parent", num_turns: 1 }))
+        break
+      }
+    }
+  `, [
+    { type: "control_request", request_id: "init-1", request: { subtype: "initialize" } },
+    { type: "user", message: { role: "user", content: "hi" } },
+  ], true)
+  assert.equal(userParent.code, 0)
+  assert.equal(readFileSync(countFile, "utf8").trim().split("\n").length, 1)
+
+  // 4. stream_event arriving while restoring SDK configuration still fails restore.
+  const restoreCounter = join(dir, "launches-restore")
+  const restoreFail = await runSdkScenario(`
+    import { appendFileSync, existsSync, readFileSync } from "node:fs"
+    import { createInterface } from "node:readline"
+    if (process.argv[2] === "--version") { console.log("2.1.302 (Claude Code)"); process.exit(0) }
+    const n = existsSync(${JSON.stringify(restoreCounter)}) ? readFileSync(${JSON.stringify(restoreCounter)}, "utf8").trim().split("\\n").length + 1 : 1
+    appendFileSync(${JSON.stringify(restoreCounter)}, n + "\\n")
+    if (n === 2) {
+      console.log(JSON.stringify({ type: "stream_event", event: { type: "content_block_delta" } }))
+      process.exit(0)
+    }
+    for await (const line of createInterface({ input: process.stdin })) {
+      const f = JSON.parse(line)
+      if (f.type === "control_request") {
+        console.log(JSON.stringify({ type: "control_response", response: { subtype: "success", request_id: f.request_id, response: {} } }))
+      } else if (f.type === "user") {
+        console.log(JSON.stringify({ type: "system", subtype: "init", session_id: "s-restore", model: "claude-opus-5-5" }))
+        console.log(JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: ${reset}, rateLimitType: "seven_day" } }))
+        console.log(JSON.stringify({ type: "result", is_error: true, api_error_status: 429, session_id: "s-restore", num_turns: 1 }))
+        break
+      }
+    }
+  `, [
+    { type: "control_request", request_id: "init-1", request: { subtype: "initialize" } },
+    { type: "user", message: { role: "user", content: "hi" } },
+  ], true)
+  assert.equal(restoreFail.code, 1)
+  assert.equal(handoffs, 1)
+  assert.match(restoreFail.stats.errorMessage, /resumed the SDK turn before restoring/)
+  assert.match(restoreFail.stdout, /"api_error_status":429/)
+
+  // 5. One-shot printClaude also skips JSON.parse on stream_event/tool_progress/user while reporting rate limits.
+  const parseSpy = t.mock.method(JSON, "parse")
+  const limited = await reportedLimits(t, "claude-opus-5-5", [
+    ...Array.from({ length: 40 }, (_, i) => ({ type: "stream_event", event: { delta: { text: `d${i}` } } })),
+    ...Array.from({ length: 5 }, (_, i) => ({ type: "tool_progress", elapsed_time_seconds: i })),
+    ...Array.from({ length: 5 }, () => ({ type: "user", message: { role: "user", content: "echo" } })),
+    rejected("seven_day"),
+    limitedResult,
+  ])
+  assert.deepEqual(limited, [{ event: "limited", registration, reset, rateLimitType: "seven_day" }])
+  assert.ok(parseSpy.mock.callCount() < 20, `expected < 20 JSON.parse calls in printClaude, got ${parseSpy.mock.callCount()}`)
+})
