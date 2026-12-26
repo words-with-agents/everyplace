@@ -16,7 +16,7 @@ import { providers, quotaColor, quotaForecast, quotaOutlook, quotaPast, weeklyQu
 
 const props = defineProps<{ accounts: ProxyAccount[]; now: number; compact?: boolean; primary?: string | null }>()
 defineEmits<{ select: [id: string] }>()
-const { rows } = useTeleproxyHistory(computed(() => props.primary), ref(7), ref())
+const { rows } = useTeleproxyHistory(computed(() => props.primary), ref(7), ref(), { events: false })
 
 const forecastNow = computed(() => Math.floor(props.now / FORECAST_BUCKET_MS) * FORECAST_BUCKET_MS)
 const minuteNow = computed(() => Math.floor(props.now / MINUTE_MS) * MINUTE_MS)
