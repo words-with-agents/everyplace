@@ -333,8 +333,25 @@ test("receiveWebhook validates before writes, skips COUNT on accepted, and bound
   const del = logged.find(q => /^delete /i.test(q.sql))!
   assert.match(del.sql, /rowid IN \(SELECT rowid FROM .* LIMIT 100\)/i)
 
-  // Refused webhook skips expireQueued UPDATE while preserving refusal recording
-  logged.length = 0
-  assert.equal((await receiveWebhook(db, params, post(goodBody, { "x-sig": "sha256=deadbeef" }))).outcome, "rejected_signature")
-  assert.equal(logged.some(q => /^update /i.test(q.sql)), false)
+  // Refusals also clear overdue payloads while the computer is offline.
+  const later = Date.now() + 3_600_001
+  assert.equal((await receiveWebhook(db, params, post(goodBody, { "x-sig": "sha256=deadbeef" }), later)).outcome, "rejected_signature")
+  const [expired] = await db.select().from(webhookDeliveries).where(eq(webhookDeliveries.outcome, "expired"))
+  assert.equal(expired?.payload, null)
+})
+
+test("an accepted replay key past retention cannot block delivery behind a cleanup backlog", async () => {
+  const { db, create } = await setup()
+  const hook = await create({ replayKey: "{{body.id}}" })
+  const now = Date.now()
+  const old = now - 15 * 86_400_000
+  for (let i = 0; i < 101; i++) {
+    await db.insert(webhookDeliveries).values({
+      id: String(i), webhookId: hook.params.id!, at: old + i, outcome: "accepted", replayKey: String(i), finishedAt: old + i,
+    })
+  }
+  const send = () => receiveWebhook(db, hook.params, post({ id: "100" }), now)
+  assert.equal((await send()).outcome, "accepted")
+  assert.equal((await db.select().from(webhookDeliveries)).length, 2)
+  assert.equal((await send()).outcome, "duplicate")
 })

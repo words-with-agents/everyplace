@@ -283,13 +283,19 @@ export async function receiveWebhook(db: Db, params: unknown, request: Request, 
   const thisHook = eq(deliveries.webhookId, id)
   const lastHour = and(thisHook, gt(deliveries.at, now - 3_600_000))
   const base = { id: newId("wd_"), webhookId: id, at: now }
-  // Bounded cleanup per request so no schedule is needed.
-  const pruneOld = () => db.delete(deliveries).where(
-    sql`rowid IN (SELECT rowid FROM ${deliveries} WHERE ${thisHook} AND ${deliveries.at} < ${now - KEEP_DELIVERIES_MS} LIMIT 100)`,
-  )
+  // Check the unique replay index first so a backlog cannot hide an expired key.
+  const pruneOld = (key: string | null = null) => {
+    const old = and(thisHook, lt(deliveries.at, now - KEEP_DELIVERIES_MS))
+    const priority = key ? sql`SELECT rowid FROM ${deliveries} WHERE ${old}
+      AND ${deliveries.outcome} = 'accepted' AND ${deliveries.replayKey} = ${key} UNION ALL ` : sql``
+    return db.delete(deliveries).where(
+      sql`rowid IN (${priority}SELECT rowid FROM ${deliveries} WHERE ${old} LIMIT 100)`,
+    )
+  }
   const reject = async (outcome: Outcome, replayKey: string | null = null) => {
     await batchQueries(db, [
       pruneOld,
+      () => expireQueued(db, thisHook, now),
       () => db.run(sql`
         INSERT INTO ${deliveries} (id, webhook_id, at, outcome, replay_key)
         SELECT ${base.id}, ${id}, ${now}, ${outcome}, ${replayKey}
@@ -312,7 +318,7 @@ export async function receiveWebhook(db: Db, params: unknown, request: Request, 
   try {
     replayKey = await renderKey(hook.replayKey, source)
     ;[, , stored] = await batchQueries(db, [
-      pruneOld,
+      () => pruneOld(replayKey),
       () => expireQueued(db, thisHook, now),
       () => db.insert(deliveries).values({ ...base, replayKey, outcome: "accepted", state: "queued", payload: payload(hook.fields, source, raw) })
         .returning({ outcome: deliveries.outcome }),
