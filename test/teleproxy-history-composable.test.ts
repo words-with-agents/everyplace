@@ -174,6 +174,30 @@ test("sliceTimeRange produces disjoint inclusive integer-ms slices covering [fro
   assert.deepEqual(sliceTimeRange(from, from + 10, DAY), [{ from, to: from + 10 }])
 })
 
+test("usePrimaryMachine retries failed discovery once across concurrent remounts on an open link", async (t) => {
+  let attempts = 0
+  const { link } = createSqliteLink({ data: makeTempDir(t) }, "mc_primary", {
+    onRequest() {
+      if (++attempts === 1) throw new Error("temporary timeout")
+    },
+  })
+  setCurrentLink(link)
+  const first = vue.effectScope()
+  const initial = first.run(() => usePrimaryMachine("mc_primary"))!
+  await flushMicrotasks()
+  assert.equal(initial.status.value, "wrong-machine")
+  first.stop()
+
+  const retry = usePrimaryMachine("mc_primary")
+  const concurrent = usePrimaryMachine("mc_primary")
+  assert.equal(retry.status.value, "connecting")
+  await flushMicrotasks()
+  assert.equal(retry.status.value, "ready")
+  assert.equal(concurrent.status.value, "ready")
+  assert.equal(usePrimaryMachine("mc_primary").status.value, "ready")
+  assert.equal(attempts, 2)
+})
+
 test("usePrimaryMachine shares history.describe across mounts and invalidates on close/reopen", async (t) => {
   clearTeleproxyHistoryCache()
   const machines = vue.shallowRef<MockMachine[]>([makeMachine("link_a", "open")])

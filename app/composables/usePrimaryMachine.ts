@@ -9,9 +9,11 @@ type LinkMachines = ReturnType<typeof useLinkMachines>
 interface SharedPrimaryState {
   reported: Map<string, string | null>
   asked: Map<string, symbol>
+  retryFailed: () => void
   request: LinkMachines["request"]
 }
 
+const failedDiscovery = Symbol()
 const sharedStates = new WeakMap<object, SharedPrimaryState>()
 const closeListeners = new Set<(id: string) => void>()
 
@@ -25,24 +27,32 @@ function sharedStateFor(link: LinkMachines): SharedPrimaryState {
   const existing = sharedStates.get(link.machines)
   if (existing) {
     existing.request = link.request
+    existing.retryFailed()
     return existing
   }
   const state: SharedPrimaryState = {
     reported: shallowReactive(new Map<string, string | null>()),
     asked: new Map<string, symbol>(),
     request: link.request,
+    retryFailed() {
+      for (const [id, request] of state.asked) {
+        if (request === failedDiscovery) void describe(id)
+      }
+    },
   }
   sharedStates.set(link.machines, state)
 
   async function describe(id: string) {
-    if (state.asked.has(id)) return
     const request = Symbol()
     state.asked.set(id, request)
+    state.reported.delete(id)
     try {
       const { result } = await state.request<{ machineId: string | null }>(id, "history.describe", {})
       if (state.asked.get(id) === request) state.reported.set(id, result.machineId)
     } catch {
-      if (state.asked.get(id) === request) state.reported.set(id, null)
+      if (state.asked.get(id) !== request) return
+      state.asked.set(id, failedDiscovery)
+      state.reported.set(id, null)
     }
   }
 
@@ -55,7 +65,9 @@ function sharedStateFor(link: LinkMachines): SharedPrimaryState {
         state.reported.delete(id)
         for (const listener of closeListeners) listener(id)
       }
-      for (const id of open) void describe(id)
+      for (const id of open) {
+        if (!state.asked.has(id)) void describe(id)
+      }
     }, { immediate: true, flush: "sync" })
   })
 
