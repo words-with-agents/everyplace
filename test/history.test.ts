@@ -429,3 +429,37 @@ test("machineId and actor filters seek their dedicated indexes with and without 
     assert.match(d.plan, /USING INDEX history_workspace_idx \(workspace_id=\? AND id>\? AND id<\?\)/, `${phase} date-only: ${d.plan}`)
   }
 })
+
+test("historyStatements merge lookup uses ULID id range bounds and preserves 10-minute merge window", async () => {
+  const logged: { sql: string; params: unknown[] }[] = []
+  const db = testDb({ logQuery(sql, params) { logged.push({ sql, params }) } })
+  const [space] = await initializeWorkspaces(db, "u1")
+  const workspaceId = space!.id
+  const baseAt = Date.parse("2026-06-01T12:00:00Z")
+
+  await recordHistory(db, edit(workspaceId, "item:a", 1, baseAt), "owner")
+
+  for (const phase of ["un-analyzed", "analyzed"] as const) {
+    if (phase === "analyzed") db.$client.exec("ANALYZE")
+    const coldAt = baseAt + (phase === "un-analyzed" ? 20 * 60_000 : 40 * 60_000)
+    logged.length = 0
+    await recordHistory(db, edit(workspaceId, "item:a", 2, coldAt), "owner")
+    const mergeSelect = logged.find(entry => entry.sql.startsWith("select ") && entry.sql.includes('from "history"'))!
+    const params = mergeSelect.params.map(p => (typeof p === "number" || typeof p === "string" || p === null ? p : String(p)))
+    const plan = db.$client.prepare(`EXPLAIN QUERY PLAN ${mergeSelect.sql}`).all(...params).map(r => String(r.detail)).join(" | ")
+    assert.match(plan, /USING INDEX history_(?:workspace|subject|type)_idx \(workspace_id=\?.*id>\? AND id<\?\)/, `${phase}: ${plan}`)
+    assert.doesNotMatch(plan, /\bSCAN history\b/, `${phase}: ${plan}`)
+  }
+
+  // Within 10 minutes merges; >10 minutes stays separate; at < MERGE_WINDOW works safely.
+  const recentAt = baseAt + 40 * 60_000 + 5 * 60_000
+  await recordHistory(db, edit(workspaceId, "item:a", 3, recentAt), "owner")
+  await recordHistory(db, edit(workspaceId, "item:early", 1, 0), "owner")
+  await recordHistory(db, edit(workspaceId, "item:early", 2, 100), "owner")
+  const entries = (await page(db, workspaceId, { subject: "item:a" })).entries
+  assert.equal(entries.length, 3)
+  assert.equal(entries[0]!.text, "Edited skill v2 → v4 ×2")
+  const early = (await page(db, workspaceId, { subject: "item:early" })).entries
+  assert.equal(early.length, 1)
+  assert.equal(early[0]!.text, "Edited skill v1 → v3 ×2")
+})

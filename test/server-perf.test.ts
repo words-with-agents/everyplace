@@ -2,13 +2,13 @@ import assert from "node:assert/strict"
 import type { DatabaseSync } from "node:sqlite"
 import { test } from "node:test"
 import { defineHandler, HTTPError } from "h3"
-import { eq } from "drizzle-orm"
+import { eq, desc } from "drizzle-orm"
 import { drizzle as drizzleD1 } from "drizzle-orm/d1"
 import * as v from "valibot"
 import { doctorReport } from "../shared/doctor.ts"
 import { readPreference, readPreferenceName } from "../shared/read-preference.ts"
 import { apikey, user } from "../server/databases/default/auth.ts"
-import { publicSkills } from "../server/databases/default/everyplace.ts"
+import { everyplaceItems, publicSkills, skillActivity } from "../server/databases/default/everyplace.ts"
 import {
   batchQueries, bindDevice, createWorkspace, deviceSyncFromToken,
   getDoctorWorkspace, getItem, getWorkspace, getWorkspaceSummary, getWorkspaceWithInventory, listConnections,
@@ -22,18 +22,18 @@ import { saveJobs, saveJobsFromToken, workspaceJobs } from "../server/utils/jobs
 import { saveUsage, saveUsageFromToken, setAgentUsageAccess, usagePage, workspaceUsage, workspaceUsageResponse } from "../server/utils/usage.ts"
 import { saveWorkflows, saveWorkflowsFromToken, workspaceWorkflows } from "../server/utils/workflows.ts"
 import { clearLimitations, contributeLimitations, deviceLimitations, fleetLimitations, fleetLimitationsResponse, reportLimitation, saveLimitations, saveLimitationsFromToken, workspaceLimitations } from "../server/utils/limitations.ts"
-import { deviceQuota, queueReset, readTeleproxy, readTeleproxyWithReader } from "../server/utils/teleproxy.ts"
+import { deviceQuota, deviceQuotaFromToken, queueReset, readTeleproxy, readTeleproxyWithReader } from "../server/utils/teleproxy.ts"
 import { actionsAccess } from "../server/utils/teleproxy-actions.ts"
 import { manageReader, teleproxySummaryResponse } from "../server/utils/teleproxy-reader.ts"
 import { HistoryQuery, workspaceHistoryPage } from "../server/utils/history.ts"
-import { claimDeliveries, claimDeliveriesFromToken, createWebhook, listWebhooks, reportDeliveryFromToken, waitingDeliveries } from "../server/utils/webhooks.ts"
+import { claimDeliveries, claimDeliveriesFromToken, createWebhook, listWebhooks, receiveWebhook, reportDeliveryFromToken, waitingDeliveries } from "../server/utils/webhooks.ts"
 import { createTask, listTasks } from "../server/utils/tasks.ts"
 import { agentLibrary, setAgentAccess } from "../server/utils/agent-library.ts"
 import { agentMcp, type BuiltInSkill } from "../server/utils/agent-mcp.ts"
 import { operationUser } from "../server/utils/operation-user.ts"
 import { acceptConsoleLink, requestConsoleLink } from "../server/utils/console-link.ts"
 import { createOrganization, organizationDirectory, organizationRequest, workspaceIndex } from "../server/utils/organizations.ts"
-import { skillLibrary, skillTokenRequest } from "../server/utils/skill-library.ts"
+import { skillLibrary, skillLog, skillTokenRequest } from "../server/utils/skill-library.ts"
 import { organizationCliUser, readAgentRelease, readRelease, releaseForToken, releaseResponse, skillToken } from "../server/utils/skill-access.ts"
 import { serveCatalog } from "../server/utils/skill-catalog.ts"
 import { saveInventory } from "../server/utils/connection-inventory.ts"
@@ -666,23 +666,23 @@ test("hot routes eliminate redundant D1 round-trips and N+1 history/task loops",
   const laptopAuth = `Bearer ${laptop.token}`
   const rule = { appliesTo: "sdk" as const, remainingPercent: 5 }
 
-  // 1. POST /api/device/sync with claudeFallback: 2 D1 RPCs (down from 3), preserving presence semantics
+  // 1. POST /api/device/sync with claudeFallback: 1 D1 RPC (down from 2), preserving presence semantics
   resetCounts()
   const syncNoPrimary = await deviceSyncFromToken(d1Like, laptopAuth, { applied: 0, since: 0, claudeFallback: true })
   assert.equal("claudeFallback" in syncNoPrimary, false)
-  assert.equal(rpcs(), 2)
+  assert.equal(rpcs(), 1)
 
   await setPrimary(d1Like, "owner", ws.id, primary.machineId, null)
   resetCounts()
   const syncNullRule = await deviceSyncFromToken(d1Like, laptopAuth, { applied: 0, since: 0, claudeFallback: true })
   assert.equal(syncNullRule.claudeFallback, null)
-  assert.equal(rpcs(), 2)
+  assert.equal(rpcs(), 1)
 
   await claudeFallback(d1Like, "owner", ws.id, "owner", { machineId: primary.machineId, revision: 0, rule, allowDeviceEdits: false })
   resetCounts()
   const syncWithRule = await deviceSyncFromToken(d1Like, laptopAuth, { applied: 0, since: 0, claudeFallback: true })
   assert.deepEqual(syncWithRule.claudeFallback, rule)
-  assert.equal(rpcs(), 2)
+  assert.equal(rpcs(), 1)
 
   // 2. GET /api/workspaces/:id (full, unchanged since, stale since): 1 D1 RPC (down from 2)
   const skill = await saveItem(d1Like, "owner", ws.id, { kind: "skill", name: "notes", body: "---\nname: notes\n---\nBig body" })
@@ -1311,6 +1311,16 @@ test("30d usage skills/plugin summaries skip json_each and usageMetaQuery while 
   assert.equal((await workspaceUsageResponse(d1Like, "owner", ws.id, { days: 30, summary: "skills" }, skills.etag, now)).status, 304)
   assert.equal(logged.some(q => q.sql.includes('"rows"')), false)
 
+  // Cold 30d models: 1 batch of 2 statements (ownWorkspace + rawSnapshots), zero json_each and zero count(*)
+  logged.length = 0
+  batchSizes.length = 0
+  const models30 = await workspaceUsageResponse(d1Like, "owner", ws.id, { days: 30, summary: "models" }, null, now)
+  assert.equal(models30.status, 200)
+  assert.deepEqual(batchSizes, [2])
+  assert.equal(logged.some(q => q.sql.includes("json_each")), false)
+  assert.equal(logged.some(q => q.sql.includes("count(*)")), false)
+  assert.equal((await workspaceUsageResponse(d1Like, "owner", ws.id, { days: 30, summary: "models" }, models30.etag, now)).status, 304)
+
   // Cold 90d models stays on SQL json_each
   logged.length = 0
   batchSizes.length = 0
@@ -1318,6 +1328,7 @@ test("30d usage skills/plugin summaries skip json_each and usageMetaQuery while 
   assert.equal(models.status, 200)
   assert.deepEqual(batchSizes, [3])
   assert.equal(logged.some(q => q.sql.includes("json_each")), true)
+  assert.deepEqual("body" in models30 && models30.body, "body" in models && models.body)
 })
 
 test("device endpoints authenticate inline via machineWhere in 1 D1 trip with zero writes on 401/403", async () => {
@@ -1562,6 +1573,31 @@ test("device endpoints authenticate inline via machineWhere in 1 D1 trip with ze
   reset()
   assert.equal(await validateForDevice(d1, auth1, () => "ok", { fullAccess: true }), "ok")
   assert.equal(rpcs(), 0)
+
+  // 10. deviceSyncFromToken & deviceQuotaFromToken on real drizzleD1: 1 D1 trip each, 0 writes on 401/403
+  await setPrimary(authDb, "owner", ws.id, m1.machineId, null)
+  reset()
+  const syncedD1 = await deviceSyncFromToken(d1, auth1, {
+    since: 1, applied: 1, claudeFallback: true, cua: true, modelSettings: true, accountSelection: true,
+  })
+  assert.deepEqual(syncedD1, {
+    revision: 1, items: null, cua: true, discoveryId: "ts_disc1", modelRules: {}, claudeFallback: null, accountSelection: {},
+  })
+  assert.equal(rpcs(), 1)
+  const tpAcc = {
+    id: "0".repeat(32), name: "Codex", provider: "codex" as const, state: "ready" as const,
+    eligible: true, credits: 1, checkedAt: now, session: null, week: null, models: [], plan: null, activity: [],
+  }
+  await deviceQuotaFromToken(d1, auth1, "owner", { action: "report", snapshot: crypto.randomUUID(), accounts: [tpAcc] })
+  reset()
+  assert.deepEqual(await deviceQuotaFromToken(d1, auth1, "owner", { action: "report", snapshot: crypto.randomUUID(), accounts: [tpAcc] }), { stored: true, claudeFallback: null })
+  assert.equal(rpcs(), 1)
+  for (const bad of badAuths) {
+    const before = changes()
+    await assert.rejects(deviceSyncFromToken(d1, bad, { since: 0, applied: 0 }), { status: 401 })
+    await assert.rejects(deviceQuotaFromToken(d1, bad, "owner", { invalid: true }), { status: 401 })
+    assert.equal(changes() - before, 0)
+  }
 })
 
 test("serveCatalog uses 1 D1 query on conditional miss and transfers 0 archive/release bytes on 304 across edge cases", async () => {
@@ -2005,5 +2041,154 @@ test("delta workspace polls and held device syncs seek items_workspace_revision_
     const skillsPlans = skillsQueries.map(q => explain(q.sql, q.params))
     assert.ok(skillsPlans.some(p => /USING INDEX items_workspace_revision_idx \(workspace_id=\? AND revision>\?\)/.test(p)), `${phase} skillsOnly changed: ${skillsPlans.join(" || ")}`)
     assert.ok(skillsPlans.some(p => /USING COVERING INDEX items_workspace_targets_idx \(workspace_id=\? AND kind=\?\)/.test(p)), `${phase} skillsOnly meta: ${skillsPlans.join(" || ")}`)
+  }
+})
+
+test("zero-migration server wins: 1-trip sync & teleproxy quota, 304 release skip, 2-trip webhook, and skillLog deferred join", async () => {
+  const logged: { sql: string; params: unknown[] }[] = []
+  const db = testDb({ logQuery(sql, params) { logged.push({ sql, params }) } })
+  const sqlite = sqliteClient(db)
+  const { d1Like, batchSizes } = trackedBatches(db)
+  const keys = testKeys(db)
+  const reset = () => { logged.length = 0; batchSizes.length = 0 }
+  const rpcs = () => logged.length - batchSizes.reduce((s, n) => s + n, 0) + batchSizes.length
+  const totalChanges = () => {
+    const row = sqlite.prepare("select total_changes() c").get()
+    return typeof row?.c === "number" ? row.c : 0
+  }
+  const explain = (sql: string, params: unknown[]) => {
+    const bound = params.map(p => (typeof p === "number" || typeof p === "string" || p === null ? p : String(p)))
+    return sqlite.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...bound).map(r => String(r.detail)).join(" | ")
+  }
+
+  await db.insert(user).values({ id: "owner", name: "Owner", email: "owner@example.org", emailVerified: true })
+  const ws = await createWorkspace(db, "owner", "PerfWins")
+  const primary = await pairComputer(db, "owner", ws.id, "Primary")
+  const secondary = await pairComputer(db, "owner", ws.id, "Secondary")
+  const revoked = await pairComputer(db, "owner", ws.id, "Revoked")
+  await removeMachine(db, "owner", ws.id, revoked.machineId)
+  await setPrimary(db, "owner", ws.id, primary.machineId, null)
+  await updateMachine(db, "owner", ws.id, primary.machineId, { cua: { preference: "preferred", instructions: "ok" } })
+
+  const primaryAuth = `Bearer ${primary.token}`
+  const secondaryAuth = `Bearer ${secondary.token}`
+  const revokedAuth = `Bearer ${revoked.token}`
+
+  // 1. deviceSyncFromToken: 1 D1 trip on steady-state since === revision (even with claudeFallback + cua)
+  reset()
+  const syncRes = await deviceSyncFromToken(d1Like, primaryAuth, {
+    since: 0, applied: 0, claudeFallback: true, cua: true, modelSettings: true, accountSelection: true,
+  })
+  assert.deepEqual(syncRes, { revision: 0, items: null, cua: true, modelRules: {}, claudeFallback: null, accountSelection: {} })
+  assert.equal(rpcs(), 1)
+  assert.deepEqual(batchSizes, [2])
+
+  // Revoked token on deviceSyncFromToken: 401 with 0 writes
+  const beforeSyncRevoked = totalChanges()
+  await assert.rejects(deviceSyncFromToken(d1Like, revokedAuth, { since: 0, applied: 0 }), { status: 401 })
+  assert.equal(totalChanges() - beforeSyncRevoked, 0)
+
+  // 2. deviceQuotaFromToken: 1 D1 trip on valid report, claim, finish; 401/403 never masked by invalid body & 0 writes
+  const now = Date.now()
+  const account = {
+    id: "0".repeat(32), name: "Codex", provider: "codex" as const, state: "ready" as const,
+    eligible: true, credits: 1, checkedAt: now, session: null, week: null, models: [], plan: null, activity: [],
+  }
+  const snapInit = crypto.randomUUID()
+  const snap1 = crypto.randomUUID()
+  const snap2 = crypto.randomUUID()
+  await deviceQuotaFromToken(d1Like, primaryAuth, "owner", { action: "report", snapshot: snapInit, accounts: [account] })
+  reset()
+  const steadyQuota = await deviceQuotaFromToken(d1Like, primaryAuth, "owner", { action: "report", snapshot: snap1, accounts: [account] })
+  assert.deepEqual(steadyQuota, { stored: true, claudeFallback: null })
+  assert.equal(rpcs(), 1)
+  assert.deepEqual(batchSizes, [2])
+
+  // 401 on revoked token even with invalid body, 0 writes
+  const beforeQuotaErr = totalChanges()
+  await assert.rejects(deviceQuotaFromToken(d1Like, revokedAuth, "owner", { action: "report", snapshot: snap2, accounts: [account] }), { status: 401 })
+  await assert.rejects(deviceQuotaFromToken(d1Like, revokedAuth, "owner", { invalid: true }), { status: 401 })
+  // 403 on non-primary and disabled teleproxy even with invalid body, 0 writes
+  await assert.rejects(deviceQuotaFromToken(d1Like, secondaryAuth, "owner", { action: "report", snapshot: snap2, accounts: [account] }), { status: 403 })
+  await assert.rejects(deviceQuotaFromToken(d1Like, secondaryAuth, "owner", { invalid: true }), { status: 403 })
+  await assert.rejects(deviceQuotaFromToken(d1Like, primaryAuth, "someone-else", { action: "report", snapshot: snap2, accounts: [account] }), { status: 403 })
+  await assert.rejects(deviceQuotaFromToken(d1Like, primaryAuth, "someone-else", { invalid: true }), { status: 403 })
+  await assert.rejects(deviceQuotaFromToken(d1Like, primaryAuth, "", { action: "report", snapshot: snap2, accounts: [account] }), { status: 403 })
+  assert.equal(totalChanges() - beforeQuotaErr, 0)
+  // Valid primary with invalid body gets 400
+  await assert.rejects(deviceQuotaFromToken(d1Like, primaryAuth, "owner", { invalid: true }), { status: 400 })
+
+  // 1-trip claim and finish + 409 conflict while reset is active
+  const resetReq = await queueReset(d1Like, "owner", ws.id, "owner", { snapshot: snap1, account: account.id })
+  await assert.rejects(deviceQuotaFromToken(d1Like, primaryAuth, "owner", { action: "report", snapshot: snap2, accounts: [account] }), { status: 409 })
+  reset()
+  const claimed = await deviceQuotaFromToken(d1Like, primaryAuth, "owner", { action: "claim", snapshot: snap1 })
+  assert.equal("reset" in claimed && claimed.reset?.state, "running")
+  assert.equal(rpcs(), 1)
+  reset()
+  const finished = await deviceQuotaFromToken(d1Like, primaryAuth, "owner", { action: "finish", request: resetReq.id, report: null, outcome: "not_applied" })
+  assert.equal("reset" in finished && finished.reset?.state, "not_applied")
+  // 1 batch for auth+update + 1 batch for recordHistory (2 RPCs total when reset finishes)
+  assert.equal(batchSizes[0], 2)
+
+  // 3. releaseForToken & readAgentRelease: SQL returns ''/NULL on 304 hit, full payload on miss
+  const lib = await skillLibrary(db, "owner", ws.id)
+  const bigFiles = { "references/big.md": "Z".repeat(50_000) }
+  const { itemId } = await lib.run({ action: "publish", name: "huge", body: "---\nname: huge\ndescription: Big\n---\n" + "H".repeat(50_000), files: bigFiles })
+  const tok = await skillTokenRequest(db, keys, "owner", ws.id, { action: "token", itemId })
+  assert.ok("token" in tok)
+  const relFull = await releaseForToken(db, keys, `Bearer ${tok.token}`, itemId, 1)
+  reset()
+  const relHit = await releaseForToken(db, keys, `Bearer ${tok.token}`, itemId, 1, () => true, `"${relFull.digest}"`)
+  assert.equal(relHit.body, "")
+  assert.deepEqual(relHit.files, {})
+  const hitSelect = logged[0]!
+  const rawHit = sqlite.prepare(hitSelect.sql).get(...hitSelect.params.map(p => (typeof p === "number" || typeof p === "string" || p === null ? p : String(p))))
+  assert.equal(rawHit?.body, "")
+  assert.equal(rawHit?.files, null)
+
+  reset()
+  const relMiss = await releaseForToken(db, keys, `Bearer ${tok.token}`, itemId, 1, () => true, '"nope"')
+  assert.equal(relMiss.files["references/big.md"], bigFiles["references/big.md"])
+  const missSelect = logged[0]!
+  const rawMiss = sqlite.prepare(missSelect.sql).get(...missSelect.params.map(p => (typeof p === "number" || typeof p === "string" || p === null ? p : String(p))))
+  assert.ok(typeof rawMiss?.body === "string" && rawMiss.body.length > 50_000)
+  assert.ok(typeof rawMiss?.files === "string" && rawMiss.files.length > 50_000)
+
+  // 4. receiveWebhook: 2 D1 trips on accepted webhook (1 SELECT + 1 batch of 3), 0 COUNT(*)
+  const made = await createWebhook(db, "owner", {
+    id: ws.id, name: "Fast", prompt: "go", provider: "claude", model: "claude-sonnet", options: {}, project: "repo",
+    filters: [], maxPerHour: 20, maxAgeSeconds: 3600,
+  })
+  const [, , , whId, whTok] = new URL(made.url).pathname.split("/")
+  reset()
+  const accepted = await receiveWebhook(d1Like, { id: whId!, token: whTok! }, new Request("https://example.org/h", { method: "POST", body: "{}" }))
+  assert.equal(accepted.outcome, "accepted")
+  assert.equal(rpcs(), 2)
+  assert.deepEqual(batchSizes, [3])
+  assert.equal(logged.some(q => /count\(\*\)/i.test(q.sql)), false)
+
+  // 5. skillLog deferred join: bit-exact parity + covering index EQP
+  const extraSkill = await saveItem(db, "owner", ws.id, { kind: "skill", name: "extra", body: "---\nname: extra\n---\nbody" })
+  const evt = JSON.stringify({ action: "skill.updated", at: now, principal: { id: "owner" }, subject: itemId, agent: { harness: "claude-code" } })
+  const insAct = sqlite.prepare("INSERT INTO skill_activity (item_id, version, event) VALUES (?,?,?)")
+  for (let i = 0; i < 250; i++) insAct.run(i % 2 === 0 ? itemId : extraSkill.id, (i % 10) + 1, evt)
+
+  for (const phase of ["un-analyzed", "analyzed"] as const) {
+    if (phase === "analyzed") sqlite.exec("ANALYZE")
+    reset()
+    const actual = await skillLog(d1Like, "owner", ws.id)
+    const legacyRows = await db.select({ id: skillActivity.id, name: everyplaceItems.name, version: skillActivity.version, event: skillActivity.event })
+      .from(skillActivity).innerJoin(everyplaceItems, eq(everyplaceItems.id, skillActivity.itemId))
+      .where(eq(everyplaceItems.workspaceId, ws.id)).orderBy(desc(skillActivity.id)).limit(200)
+    const expected = {
+      events: legacyRows.map(({ event, ...row }) => ({ ...row, action: event.action, at: event.at, agent: event.agent?.harness ?? event.client ?? null })),
+    }
+    assert.deepEqual(actual, expected, phase)
+    const logQuery = logged.find(q => q.sql.includes('"skill_activity"'))!
+    const plan = explain(logQuery.sql, logQuery.params)
+    assert.match(plan, /COVERING INDEX items_workspace_targets_idx/, `${phase}: ${plan}`)
+    assert.match(plan, /COVERING INDEX skill_activity_item/, `${phase}: ${plan}`)
+    assert.match(plan, /SEARCH skill_activity USING INTEGER PRIMARY KEY/, `${phase}: ${plan}`)
   }
 })

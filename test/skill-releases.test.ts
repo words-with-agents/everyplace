@@ -1,11 +1,12 @@
 import assert from "node:assert/strict"
 import type { DatabaseSync, SQLInputValue } from "node:sqlite"
 import { drizzle } from "drizzle-orm/d1"
+import { defineHandler } from "h3"
 import { test } from "node:test"
 import { user } from "../server/databases/default/auth.ts"
 import { initializeWorkspaces, saveItem, getWorkspace, setTargetDefault, setSkillTarget } from "../server/utils/everyplace.ts"
 import { skillLibrary, skillTokenRequest } from "../server/utils/skill-library.ts"
-import { privateWorkspaces, testDb, testKeys, pairComputer } from "./helpers.ts"
+import { privateWorkspaces, testAuth, testDb, testKeys, pairComputer } from "./helpers.ts"
 
 const folder = (step: string) => ({
   name: "checkout",
@@ -254,4 +255,72 @@ test("an accepted folder requires explicit destinations on existing and future c
   assert.deepEqual((await deviceSync(db, second, poll)).items, [])
   await setSkillTarget(db, "luis", guest.id, first.id, { itemId: local, agent: "claude", enabled: null })
   assert.deepEqual((await deviceSync(db, first, poll)).items, [])
+})
+
+test("releaseForToken and readAgentRelease skip reading body and files on matching If-None-Match", async () => {
+  const { releaseForToken, readAgentRelease, releaseResponse } = await import("../server/utils/skill-access.ts")
+  const { createOrganization, organizationRequest } = await import("../server/utils/organizations.ts")
+  const { db, owner } = await setup()
+  const keys = testKeys(db)
+  const big = {
+    name: "big-skill",
+    body: "---\nname: big-skill\ndescription: Large\n---\n" + "x".repeat(40_000),
+    files: { "references/large.md": "y".repeat(40_000) },
+  }
+  const { itemId } = await owner.library.run({ action: "publish", ...big })
+  const issued = await skillTokenRequest(db, keys, "ana", owner.id, { action: "token", itemId })
+  assert.ok("token" in issued)
+  const auth = `Bearer ${issued.token}`
+
+  const full = await releaseForToken(db, keys, auth, itemId, 1)
+  assert.equal(full.body, big.body)
+  assert.deepEqual(full.files, big.files)
+
+  // Matching exact, weak, comma-separated, and wildcard ETags skip body and files
+  for (const inm of [`"${full.digest}"`, `W/"${full.digest}"`, `"other", W/"${full.digest}"`, "*"]) {
+    const hit = await releaseForToken(db, keys, auth, itemId, 1, () => true, inm)
+    assert.equal(hit.digest, full.digest)
+    assert.equal(hit.body, "")
+    assert.deepEqual(hit.files, {})
+  }
+
+  // Non-matching ETag returns full body and files
+  const miss = await releaseForToken(db, keys, auth, itemId, 1, () => true, '"different"')
+  assert.equal(miss.body, big.body)
+  assert.deepEqual(miss.files, big.files)
+
+  // 404 and 401 are preserved even with wildcard If-None-Match
+  await assert.rejects(releaseForToken(db, keys, auth, itemId, 99, () => true, "*"), { status: 404 })
+  await assert.rejects(releaseForToken(db, keys, "Bearer ep_invalid", itemId, 1, () => true, "*"), { status: 401 })
+  await assert.rejects(releaseForToken(db, keys, auth, itemId, 1, () => false, "*"), { status: 401 })
+
+  // Agent release by { slug, name } supports conditional If-None-Match too
+  const orgAuth = testAuth(db)
+  await createOrganization(orgAuth.api, "ana", "acme")
+  const signedIn = orgAuth.as("ana")
+  const orgPub = await organizationRequest(db, signedIn, "ana", owner.id, {
+    action: "skills", slug: "acme", input: { action: "publish", ...big },
+  })
+  assert.ok(orgPub && typeof orgPub === "object" && "itemId" in orgPub && typeof orgPub.itemId === "string")
+  const agent = await organizationRequest(db, signedIn, "ana", owner.id, {
+    action: "agent-token", slug: "acme", name: "CI", itemIds: [orgPub.itemId],
+  })
+  assert.ok(agent && typeof agent === "object" && "token" in agent && typeof agent.token === "string")
+  const agentAuth = `Bearer ${agent.token}`
+  const orgFull = await readAgentRelease(db, keys, agentAuth, { slug: "acme", name: "big-skill" }, 1)
+  assert.equal(orgFull.body, big.body)
+  const orgHit = await readAgentRelease(db, keys, agentAuth, { slug: "acme", name: "big-skill" }, 1, `W/"${orgFull.digest}"`)
+  assert.equal(orgHit.digest, orgFull.digest)
+  assert.equal(orgHit.body, "")
+  assert.deepEqual(orgHit.files, {})
+  await assert.rejects(readAgentRelease(db, keys, agentAuth, { slug: "acme", name: "big-skill" }, 99, "*"), { status: 404 })
+
+  // releaseResponse turns a matching digest into HTTP 304
+  const handler = defineHandler(event => releaseResponse(event, full.digest, full))
+  const res304 = await handler.fetch(new Request("https://example.test/release", {
+    headers: { "if-none-match": `"${full.digest}"` },
+  }))
+  assert.equal(res304.status, 304)
+  assert.equal(res304.headers.get("etag"), `"${full.digest}"`)
+  assert.equal(res304.headers.get("cache-control"), "private, no-store")
 })

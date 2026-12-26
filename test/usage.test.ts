@@ -8,7 +8,7 @@ import { initializeWorkspaces, machineFromToken, removeMachine, type Db } from "
 import { UsageBody, UsageRouteQuery } from "../server/utils/everyplace-schemas.ts"
 import { scrubEvent } from "../server/utils/telemetry.ts"
 import { agentLibrary, setAgentAccess } from "../server/utils/agent-library.ts"
-import { saveUsage, scanPluginSummary, scanSkillSummary, setAgentUsageAccess, usagePage, workspaceUsage, workspaceUsageResponse } from "../server/utils/usage.ts"
+import { saveUsage, scanModelSummary, scanPluginSummary, scanSkillSummary, setAgentUsageAccess, usagePage, workspaceUsage, workspaceUsageResponse } from "../server/utils/usage.ts"
 import { expandUsageSnapshots, summarize, type SkillUsageSummary, type ModelUsageSummary, type PluginUsageSummary, type UsageSnapshot } from "../shared/usage-view.ts"
 import { privateWorkspaces, testDb, pairComputer } from "./helpers.ts"
 
@@ -413,4 +413,44 @@ test("V8 usage summary scanner matches SQL json_each across escaped, reordered, 
 
   // Cold ETag from V8 path immediately matches 304 fast-path
   assert.equal((await workspaceUsageResponse(db, "owner", id, { summary: "skills", days: 30 }, skills30.etag, now)).status, 304)
+})
+
+test("scanModelSummary matches SQL json_each across nested tokens, reordered keys, escapes, whitespace and empty snapshots", async () => {
+  const db = testDb()
+  const [ws] = await initializeWorkspaces(db, "owner")
+  const id = ws!.id
+  const laptop = await pair(db, "owner", id, "Laptop")
+  const office = await pair(db, "owner", id, "Office")
+  const sqlite = db.$client
+
+  const ins = sqlite.prepare("INSERT INTO usage_days (machine_id, day, updated_at, rows) VALUES (?,?,?,?)")
+  // 1. Compact JSON with nested tokens before and after kind, plus non-model rows
+  ins.run(laptop.id, "2026-12-12", now,
+    '[{"kind":"skill","name":"alpha","server":"","calls":1,"errors":0,"timed":1,"durationMs":10},{"kind":"model","source":"claude","tokens":{"input":10,"cacheRead":20,"cacheWrite":5,"output":3},"name":"claude-opus-4-6","server":"","calls":2,"errors":0,"timed":0,"durationMs":0},{"tokens":{"output":1,"input":2,"cacheRead":0,"cacheWrite":0},"name":"gpt-5.4","source":"codex","kind":"model","server":"","calls":1,"errors":0,"timed":0,"durationMs":0}]')
+  // 2. Escaped model names (fallback path)
+  ins.run(laptop.id, "2026-12-11", now - 1000,
+    '[{"kind":"model","source":"claude","tokens":{"input":1,"cacheRead":0,"cacheWrite":0,"output":1},"name":"model\\"esc\\\\1","server":"","calls":1,"errors":0,"timed":0,"durationMs":0},{"kind":"model","source":"codex","tokens":{"input":1,"cacheRead":0,"cacheWrite":0,"output":1},"name":"\\u0063odex-mini","server":"","calls":1,"errors":0,"timed":0,"durationMs":0}]')
+  // 3. Pretty-printed JSON, nested object with decoy name/kind, strings containing braces, and empty arrays
+  ins.run(office.id, "2026-12-12", now - 2000,
+    '[\n  { "kind": "model", "name": "gemini-3-pro", "tokens": { "input": 1 } }\n]')
+  ins.run(office.id, "2026-12-10", now - 3000,
+    '[{"kind":"model","tokens":{"name":"decoy-nested","input":1},"name":"real-model","server":""},{"kind":"other","nested":{"kind":"model","name":"decoy-kind"},"name":"x"},{"weird":"a{b}c","kind":"model","name":"brace-model","tokens":{"input":1}}]')
+  ins.run(office.id, "2026-12-09", now - 4000, "[]")
+  ins.run(office.id, "2026-12-08", now - 5000, "[ ]")
+
+  for (const days of [7, 30] as const) {
+    const fast = await workspaceUsageResponse(db, "owner", id, { summary: "models", days }, null, now)
+    const sql90 = await workspaceUsageResponse(db, "owner", id, { summary: "models", days: 90 }, null, now)
+    assert.equal(fast.status, 200)
+    assert.equal(sql90.status, 200)
+    assert.deepEqual("body" in fast && fast.body, "body" in sql90 && sql90.body)
+    assert.equal((await workspaceUsageResponse(db, "owner", id, { summary: "models", days }, fast.etag, now)).status, 304)
+  }
+
+  assert.deepEqual(scanModelSummary([]), [])
+  assert.deepEqual(scanModelSummary([{ rows: "[]" }, { rows: "[ ]" }]), [])
+  assert.deepEqual(
+    scanModelSummary([{ rows: '[{"kind":"model","tokens":{"name":"decoy","input":1},"name":"z-model"},{"kind":"model","name":"a-model","tokens":{"input":2}}]' }]),
+    ["a-model", "z-model"],
+  )
 })

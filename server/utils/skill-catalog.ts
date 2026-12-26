@@ -5,7 +5,7 @@ import { HTTPError } from "h3"
 import { validateSkillFolder } from "../../shared/skill-folder.ts"
 import type { SkillFolder } from "../../shared/skill-releases.ts"
 import { publicSkills, skillReleases as releases } from "../databases/default/everyplace.ts"
-import { etagMatches, type Db } from "./everyplace.ts"
+import { etagMatches, parseIfNoneMatch, type Db } from "./everyplace.ts"
 import { sha256 } from "./tokens.ts"
 
 export function folderSkill(folder: SkillFolder) {
@@ -88,21 +88,6 @@ function notModified(etag: string) {
 
 function emptyCatalog(request: Request) {
   return serveSkills(request, { list: () => [], archive: () => undefined, get: () => undefined }, { cacheControl: CATALOG_CACHE_CONTROL })
-}
-
-function parseIfNoneMatch(header: string | null): { wildcard: boolean; digests: string[] } {
-  const trimmed = header?.trim()
-  if (!trimmed) return { wildcard: false, digests: [] }
-  if (trimmed === "*") return { wildcard: true, digests: [] }
-  const digests = new Set<string>()
-  for (const part of trimmed.split(",")) {
-    const tag = part.trim()
-    const unweak = tag.startsWith("W/") ? tag.slice(2) : tag
-    if (unweak.length >= 2 && unweak.startsWith("\"") && unweak.endsWith("\"")) {
-      digests.add(unweak.slice(1, -1))
-    }
-  }
-  return { wildcard: false, digests: [...digests] }
 }
 
 function discoveryMatchedSql(header: string | null) {
