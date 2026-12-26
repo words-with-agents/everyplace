@@ -3,7 +3,7 @@ import { closeSync, openSync, readdirSync, readSync } from "node:fs"
 import { join } from "node:path"
 
 const CHUNK = 1 << 20
-const MAX_LINE = 16 << 20
+export const MAX_LINE = 16 << 20
 const HEAD = 1024
 const EMPTY_HASH = createHash("sha256").digest("hex")
 

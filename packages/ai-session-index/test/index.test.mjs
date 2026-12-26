@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import fs, { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
+import fs, { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { syncBuiltinESMExports } from "node:module"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -402,4 +402,105 @@ test("scanT3 uses T3's workspace and worktree indexes, avoids duplicates, and fa
   assert.deepEqual(idsFor([project]), ["t-main", "t-same-wt"])
   assert.deepEqual(idsFor([other]), ["t-wt"])
   assert.deepEqual(idsFor([project, other]), ["t-main", "t-same-wt", "t-wt"])
+})
+
+test("Claude project-dir narrowing skips unrelated dirs while keeping ancestors, symlinks, non-standard and truncated dirs", t => {
+  const { home, project, other, cache, env } = fixture(t)
+  const encodeDir = p => p.replace(/[^a-zA-Z0-9]/g, "-")
+  const claudeRoot = join(home, ".claude/projects")
+  const targetDir = join(claudeRoot, encodeDir(project))
+  const ancestorDir = join(claudeRoot, encodeDir(home))
+  const nonStandardDir = join(claudeRoot, "legacy_bundle")
+  const truncatedDir = join(claudeRoot, "-" + "a".repeat(195))
+  const linkProject = join(home, "demo-link")
+  symlinkSync(project, linkProject)
+  for (const d of [targetDir, ancestorDir, nonStandardDir, truncatedDir]) mkdirSync(d, { recursive: true })
+  writeFileSync(join(targetDir, "direct.jsonl"), encode({ ...claude(project, "needle direct"), sessionId: "s-direct" }))
+  writeFileSync(join(ancestorDir, "parent.jsonl"), encode({ ...claude(home, "parent"), sessionId: "s-ancestor" }, { ...claude(project, "needle ancestor"), sessionId: "s-ancestor" }))
+  writeFileSync(join(nonStandardDir, "ns.jsonl"), encode({ ...claude(project, "needle nonstandard"), sessionId: "s-nonstandard" }))
+  writeFileSync(join(truncatedDir, "tr.jsonl"), encode({ ...claude(project, "needle truncated"), sessionId: "s-truncated" }))
+  // 20 unrelated encoded project directories that must never be entered.
+  const unrelatedDirs = []
+  for (let i = 0; i < 20; i++) {
+    const dir = join(claudeRoot, encodeDir(`${other}-${i}`))
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, "s.jsonl"), encode(claude(`${other}-${i}`, "needle unrelated")))
+    unrelatedDirs.push(dir)
+  }
+
+  const entered = []
+  const origReaddir = fs.readdirSync
+  const mock = t.mock.method(fs, "readdirSync", (path, ...args) => {
+    entered.push(String(path))
+    return origReaddir(path, ...args)
+  })
+  syncBuiltinESMExports()
+  try {
+    const search = sessionSearch({ project: project + "/", home, cache, env })
+    const { matches } = search({ query: "needle" })
+    assert.deepEqual(
+      matches.map(m => m.excerpt).sort(),
+      ["needle ancestor", "needle direct", "needle nonstandard", "needle truncated"],
+    )
+    for (const dir of unrelatedDirs) {
+      assert.equal(entered.includes(dir), false, `should not enter unrelated dir ${dir}`)
+    }
+    // Searching via symlinked project path still finds sessions stored under the realpath directory.
+    const symlinkMatches = sessionSearch({ project: linkProject, home, cache: join(home, "cache2"), env })({ query: "needle" }).matches
+    assert.equal(symlinkMatches.some(m => m.excerpt === "needle direct"), false)
+    writeFileSync(join(targetDir, "via-link.jsonl"), encode(claude(linkProject, "needle symlink")))
+    const foundLink = sessionSearch({ project: linkProject, home, cache: join(home, "cache3"), env })({ query: "needle symlink" }).matches
+    assert.equal(foundLink.length, 1)
+  } finally {
+    mock.mock.restore()
+    syncBuiltinESMExports()
+  }
+})
+
+test("Codex search prefilter skips unrelated rollouts while catching turn_context switches, oversized lines and keeping workflows strict", t => {
+  const { home, project, other, env, search } = fixture(t)
+  const codexRoot = join(home, "codex/sessions")
+  const unrelatedRollout = join(codexRoot, "rollout-unrelated.jsonl")
+  const switchRollout = join(codexRoot, "rollout-switch.jsonl")
+  const unrelatedRows = [
+    { type: "session_meta", payload: { id: "u1", cwd: other } },
+    ...Array.from({ length: 40 }, (_, i) => ({ type: "event_msg", payload: { type: "user_message", message: `unrelated ${i}` } })),
+  ]
+  writeFileSync(unrelatedRollout, encode(...unrelatedRows))
+  writeFileSync(switchRollout, encode(
+    { type: "session_meta", payload: { id: "s-switch", cwd: other } },
+    { type: "turn_context", payload: { cwd: project } },
+    { type: "event_msg", payload: { type: "user_message", message: "needle switched" } },
+  ))
+
+  let parses = 0
+  const origParse = JSON.parse
+  const parseMock = t.mock.method(JSON, "parse", (...args) => {
+    parses++
+    return origParse(...args)
+  })
+  try {
+    const { matches, skipped } = search({ query: "needle" })
+    assert.equal(skipped, 0)
+    assert.deepEqual(matches.map(m => m.excerpt), ["needle switched"])
+    // Unrelated rollout parses only line 1 (session_meta) instead of all 41 lines.
+    assert.ok(parses < 25, `expected prefilter to avoid parsing 40 unrelated lines, got ${parses} JSON.parse calls`)
+  } finally {
+    parseMock.mock.restore()
+  }
+
+  // An oversized line in an unrelated Codex rollout is still detected and counted as skipped.
+  const oversizedRollout = join(codexRoot, "rollout-oversized.jsonl")
+  writeFileSync(oversizedRollout, encode(
+    { type: "session_meta", payload: { id: "u-big", cwd: other } },
+    { type: "event_msg", payload: { type: "user_message", message: "x".repeat(17 << 20) } },
+  ))
+  const withOversized = search({ query: "needle" })
+  assert.equal(withOversized.skipped, 1)
+  assert.deepEqual(withOversized.matches.map(m => m.excerpt), ["needle switched"])
+  rmSync(oversizedRollout)
+
+  // Non-search workflow scans stay strict and throw on corrupt lines in unrelated rollouts.
+  appendFileSync(unrelatedRollout, "not-json\n")
+  assert.throws(() => scanTranscripts(home, "codex", new Set([project]), (_p, _r, read) => read(() => {}), false, { env }), SyntaxError)
 })

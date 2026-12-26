@@ -1482,6 +1482,82 @@ test("containsSecret matches every secret pattern and preserves case sensitivity
   }
 })
 
+test("containsSecret windowed backslash path is sound across every pattern, escape, boundary and >8 KB span", () => {
+  const jwt = `eyJ${"a".repeat(20)}.${"b".repeat(20)}.${"c".repeat(20)}`
+  const longJwt = `eyJ${"a".repeat(400)}.${"b".repeat(400)}.${"c".repeat(400)}`
+  const hugeJwt = `eyJ${"a".repeat(3500)}.${"b".repeat(3500)}.${"c".repeat(3500)}`
+  const escapedPositives: [string, string][] = [
+    ["private key \\n", "hi\\n-----BEGIN RSA PRIVATE\\nKEY-----"],
+    ["private key \\t", "hi\\t-----BEGIN EC PRIVATE\\tKEY-----"],
+    ["private key \\u000a", "hi\\u000a-----BEGIN PRIVATE\\u000aKEY-----"],
+    ["private key >256 prefix", `hi\\n-----BEGIN ${"A".repeat(400)} PRIVATE\\tKEY-----`],
+    ["private key >8KB prefix", `hi\\n-----BEGIN ${"A".repeat(9000)} PRIVATE\\nKEY-----`],
+    ["sk after \\u001f", `prefix\\u001fsk-${"a".repeat(20)}`],
+    ["rk after \\\\", `prefix\\\\\\nrk-${"b".repeat(20)}`],
+    ["pk after \\\"", `prefix\\"pk-${"c".repeat(20)}\\"`],
+    ["gho after \\b", `x\\bgho_${"x".repeat(30)}`],
+    ["ghu after \\f", `x\\fghu_${"x".repeat(30)}`],
+    ["ghs after \\r", `x\\rghs_${"x".repeat(30)}`],
+    ["ghr after \\t", `x\\tghr_${"x".repeat(30)}`],
+    ["github_pat after \\n", `x\\ngithub_pat_${"y".repeat(30)}`],
+    ["xoxa after \\n", `x\\nxoxa-${"1".repeat(10)}`],
+    ["xoxp after \\n", `x\\nxoxp-${"1".repeat(10)}`],
+    ["xoxr after \\n", `x\\nxoxr-${"1".repeat(10)}`],
+    ["xoxs after \\n", `x\\nxoxs-${"1".repeat(10)}`],
+    ["AKIA surrounded by escapes", `foo\\nAKIA0123456789ABCDEF\\u000abar`],
+    ["AIza surrounded by escapes", `foo\\tAIza${"A".repeat(35)}\\"bar`],
+    ["JWT escaped", `foo\\n${jwt}\\nbar`],
+    ["long JWT (>1KB)", `foo\\n${longJwt}\\nbar`],
+    ["huge JWT (>8KB)", `foo\\n${hugeJwt}\\nbar`],
+    ["ep alpha-64 escaped", `foo\\nep_${"A".repeat(64)}\\nbar`],
+    ["ep hex-72 escaped", `foo\\nep_${"a1-".repeat(23)}a1b\\u0009bar`],
+    ["acc escaped", `foo\\tacc_12345678\\nbar`],
+    ["bearer \\t", `foo\\nbearer\\t${"z".repeat(20)}`],
+    ["bearer \\u000a", `foo\\nBearer\\u000a${"z".repeat(20)}`],
+    ["bearer 400 escapes", `bearer${"\\n".repeat(400)}${"z".repeat(20)}`],
+    ["bearer >8KB escapes", `bearer${"\\n".repeat(5000)}${"z".repeat(20)}`],
+    ["api_key escaped quotes", `{\\"api_key\\":\\"12345678\\"}`],
+    ["api-key multi-escaped", `{\\\\\\"api-key\\\\\\":\\\\\\"12345678\\\\\\"}`],
+    ["apiKey escaped newline gap", `\\"apiKey\\"\\n:\\t\\"12345678\\"`],
+    ["secret escaped quotes", `{\\"secret\\":\\"12345678\\"}`],
+    ["token escaped quotes", `{\\"token\\":\\"12345678\\"}`],
+    ["password escaped quotes", `{\\"password\\":\\"12345678\\"}`],
+    ["passwd escaped quotes", `{\\"passwd\\":\\"12345678\\"}`],
+    ["query ?token", `https://x.test/a?token=abcdef\\n`],
+    ["query &access_token", `https://x.test/a?x=1&access_token=abcdef\\t`],
+    ["query ?key", `https://x.test/a?key=abcdef\\u000a`],
+    ["query &secret", `https://x.test/a?x=1&secret=abcdef\\"`],
+    ["query ?api_key", `https://x.test/a?api_key=abcdef\\r`],
+    ["query &connection", `https://x.test/a?x=1&connection=abcdef\\n`],
+    ["account_id escaped quotes", `{\\"account_id\\":\\"123456\\"}`],
+    ["account-id multi-escaped", `{\\\\\\"account-id\\\\\\":\\\\\\"abc-123\\\\\\"}`],
+    ["accountId escaped gap", `\\"accountId\\"\\u0009=\\n\\"123456\\"`],
+    ["non-ascii password value after gap", `password${"\\n".repeat(150)}=éééééééé`],
+    ["raw match before escape", `{"token":"abc\\ndef12345"}`],
+    ["many benign triggers then secret", `${`{\\"token\\":\\"ok\\"},`.repeat(500)}{\\"secret\\":\\"12345678\\"}`],
+    ["triple serialized secret", JSON.stringify(JSON.stringify(JSON.stringify({ body: `hi\nsk-${"a".repeat(20)}` })))],
+  ]
+  for (const [label, sample] of escapedPositives) {
+    assert.equal(containsSecret(sample), true, label)
+  }
+
+  const escapedNegatives: [string, string][] = [
+    ["word prefix blocks sk-", `foo_sk-${"a".repeat(20)}\\nbar`],
+    ["word suffix blocks AKIA", `foo\\nAKIA0123456789ABCDEFXYZ\\nbar`],
+    ["word suffix blocks AIza", `foo\\nAIza${"A".repeat(35)}XYZ\\nbar`],
+    ["word suffix blocks ep_", `foo\\nep_${"A".repeat(64)}XYZ\\nbar`],
+    ["lowercase private key escaped", "hi\\n-----begin rsa private\\nkey-----"],
+    ["short secret with escaped quotes", `{\\"secret\\":\\"1234567\\"}`],
+    ["template placeholder escaped", `{\\"token\\":\\"\${MY_TOKEN_VALUE}\\"}`],
+    ["many benign triggers no secret", `${`{\\"token\\":\\"ok\\"},`.repeat(500)}done\\n`],
+    ["benign prose with \\u0020 at end", `token note\\u0020`],
+    ["short value split by escaped quote", `{\\"secret\\":\\"abc\\"defghijk\\"}`],
+  ]
+  for (const [label, sample] of escapedNegatives) {
+    assert.equal(containsSecret(sample), false, label)
+  }
+})
+
 test("a script that names only ungranted reads short-circuits without starting Codex", async t => {
   const { home, run } = fixture(t)
   const flags = ["--codex-home", home, "--allow", read.path]

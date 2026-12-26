@@ -1,7 +1,7 @@
-import { existsSync, statSync } from "node:fs"
-import { join } from "node:path"
+import { closeSync, existsSync, openSync, readdirSync, readSync, realpathSync, statSync } from "node:fs"
+import { dirname, join, resolve } from "node:path"
 import { DatabaseSync } from "node:sqlite"
-import { readNew, walk } from "./read.mjs"
+import { MAX_LINE, readNew, walk } from "./read.mjs"
 import { claudeMessages, codexMessages } from "@loadsheet/harnesses/messages"
 import { hostSteps, sessionSteps } from "@loadsheet/harnesses/workflows"
 import { t3Database } from "@everyplace/t3-threads"
@@ -159,6 +159,122 @@ function transcript(home, source, path, stat, projects, record, search, buffer) 
   if (!search && cursor.offset !== stat.size) throw new Error("A workflow transcript is incomplete. Retry after it finishes writing.")
 }
 
+const encodeClaudeDir = path => path.replace(/[^a-zA-Z0-9]/g, "-")
+
+function claudeAllowedDirs(projects) {
+  const allowed = new Set()
+  for (const raw of projects) {
+    const trimmed = raw.length > 1 ? raw.replace(/[\\/]+$/, "") : raw
+    const candidates = new Set([trimmed, resolve(raw)])
+    try {
+      candidates.add(realpathSync(raw))
+    } catch {}
+    for (let cur of candidates) {
+      while (true) {
+        allowed.add(encodeClaudeDir(cur))
+        const parent = dirname(cur)
+        if (parent === cur) break
+        cur = parent
+      }
+    }
+  }
+  return allowed
+}
+
+function* walkClaude(root, projects, strict = false, skipMissing = false) {
+  if (!projects?.size) {
+    yield* walk(root, /\.jsonl$/, 8, strict, skipMissing)
+    return
+  }
+  let entries
+  try {
+    entries = readdirSync(root, { withFileTypes: true })
+  } catch (error) {
+    if (strict && !(skipMissing && error.code === "ENOENT")) throw error
+    return
+  }
+  const allowed = claudeAllowedDirs(projects)
+  for (const entry of entries) {
+    const path = join(root, entry.name)
+    if (entry.isFile() && entry.name.endsWith(".jsonl")) {
+      yield path
+    } else if (entry.isDirectory()) {
+      const standard = entry.name.length < 190 && (entry.name.startsWith("-") || /^[A-Za-z]-/.test(entry.name))
+      if (!standard || allowed.has(entry.name)) yield* walk(path, /\.jsonl$/, 7, strict, skipMissing)
+    }
+  }
+}
+
+function codexPrefilter(path, stat, needles, maxOverlap, buffer) {
+  if (maxOverlap >= buffer.length >> 1) return "parse"
+  let fd
+  try {
+    fd = openSync(path, "r")
+  } catch (error) {
+    if (error.code === "ENOENT") return "missing"
+    throw error
+  }
+  try {
+    if (stat.size === 0) return "skip"
+    const checkMaxLine = stat.size > MAX_LINE
+    let pos = 0
+    let overlap = 0
+    let carried = 0
+    let checkedHead = false
+    while (pos < stat.size) {
+      const n = readSync(fd, buffer, overlap, Math.min(buffer.length - overlap, stat.size - pos), pos)
+      if (n === 0) break
+      const fresh = buffer.subarray(overlap, overlap + n)
+      if (!checkedHead) {
+        checkedHead = true
+        const nl = fresh.indexOf(10)
+        if (nl === -1) return "parse"
+        try {
+          const head = JSON.parse(fresh.toString("utf8", 0, nl))
+          if (
+            !isRecord(head)
+            || head.type !== "session_meta"
+            || (head.timestamp !== null && typeof head.timestamp === "object")
+            || !isRecord(head.payload)
+            || typeof head.payload.cwd !== "string"
+          ) return "parse"
+        } catch {
+          return "parse"
+        }
+      }
+      const view = buffer.subarray(0, overlap + n)
+      for (const needle of needles) {
+        if (view.indexOf(needle) !== -1) return "parse"
+      }
+      if (checkMaxLine) {
+        if (carried + n > MAX_LINE) {
+          const firstNl = fresh.indexOf(10)
+          if (firstNl !== -1) {
+            if (carried + firstNl > MAX_LINE)
+              throw Object.assign(new Error("A transcript line was too large."), { code: "ERR_TRANSCRIPT_LINE_TOO_LARGE" })
+            carried = n - 1 - fresh.lastIndexOf(10)
+          } else {
+            carried += n
+          }
+        } else {
+          const lastNl = fresh.lastIndexOf(10)
+          carried = lastNl === -1 ? carried + n : n - 1 - lastNl
+        }
+      }
+      pos += n
+      if (pos < stat.size && maxOverlap > 0) {
+        overlap = Math.min(maxOverlap, view.length)
+        view.copy(buffer, 0, view.length - overlap)
+      } else {
+        overlap = 0
+      }
+    }
+    return "skip"
+  } finally {
+    closeSync(fd)
+  }
+}
+
 export function scanTranscripts(home, source, projects, visit, archived, { search, env = {} } = {}) {
   const claude = source === "claude"
   const codexHome = env.CODEX_HOME || join(home, ".codex")
@@ -166,12 +282,35 @@ export function scanTranscripts(home, source, projects, visit, archived, { searc
   const archive = join(codexHome, "archived_sessions")
   if (!claude && (archived || existsSync(archive))) roots.push(archive)
   let sharedBuf
+  let needles
+  let maxOverlap = 0
+  if (!claude && search && projects.size) {
+    const list = []
+    for (const project of projects) {
+      if (!project) {
+        list.length = 0
+        break
+      }
+      const buf = Buffer.from(JSON.stringify(project), "utf8")
+      list.push(buf)
+      if (buf.length - 1 > maxOverlap) maxOverlap = buf.length - 1
+    }
+    if (list.length) needles = list
+  }
   for (const root of roots) {
-    for (const path of walk(root, claude ? /\.jsonl$/ : /^rollout-.*\.jsonl$/, 8, true, search)) {
+    const files = claude
+      ? walkClaude(root, projects, true, search)
+      : walk(root, /^rollout-.*\.jsonl$/, 8, true, search)
+    for (const path of files) {
       const stat = statSync(path, { throwIfNoEntry: !search })
       if (!stat) continue
       visit(path, [stat.ino, stat.size, stat.mtimeMs, ...(search ? [stat.ctimeMs] : [])], record => {
         sharedBuf ??= Buffer.allocUnsafe(1 << 20)
+        if (needles) {
+          const status = codexPrefilter(path, stat, needles, maxOverlap, sharedBuf)
+          if (status === "missing") return false
+          if (status === "skip") return
+        }
         return transcript(home, source, path, stat, projects, record, search, sharedBuf)
       })
     }

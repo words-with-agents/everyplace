@@ -11,7 +11,7 @@ const revisionStamp = revision => Array.isArray(revision) && revision.every(valu
   ? `n:${revision.join(":")}`
   : hash(revision)
 
-const ID_CACHE_MAX = 16_384
+const ID_CACHE_MAX = 65_536
 
 // Each project owns a separate database. A source change replaces all its turns
 // in one transaction, including corrections and tool results that arrived later.
