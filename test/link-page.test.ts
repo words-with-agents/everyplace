@@ -424,7 +424,7 @@ test("LinkLive isolates composer keystrokes, streams incrementally, and recovers
   const target = vue.ref<{ machineId: string, sessionId: string } | null>({ machineId: "m1", sessionId: "s1" })
   const { renderer, root } = makeClientRenderer()
   const app = renderer.createApp({
-    setup: () => () => vue.h(LinkLive, { target: target.value, session }),
+    setup: () => () => vue.h(LinkLive, { target: target.value, session: target.value?.sessionId === "readonly" ? null : session }),
   })
   app.config.warnHandler = () => {}
   app.component("UiTextarea", vue.defineComponent({
@@ -523,9 +523,18 @@ test("LinkLive isolates composer keystrokes, streams incrementally, and recovers
   assert.equal(findNodes(root, n => n.type === "article").length, 1)
   assert.match(textContent(root), /After reset/)
 
+  // A read-only session unmounts the composer without losing the original draft.
+  target.value = { machineId: "m1", sessionId: "readonly" }
+  await vue.nextTick()
+  assert.equal(findNodes(root, n => n.type === "textarea").length, 0)
+  target.value = { machineId: "m1", sessionId: "s1" }
+  await vue.nextTick()
+  assert.equal(findNodes(root, n => n.type === "textarea")[0]!.props.value, typed)
+
   // Session switch clears transcript and subscribes with null cursor
   target.value = { machineId: "m1", sessionId: "s2" }
   await vue.nextTick()
+  assert.equal(findNodes(root, n => n.type === "textarea")[0]!.props.value, "")
   assert.equal(subscriptions.at(-1)!.topic, "session:s2")
   assert.equal(subscriptions.at(-1)!.cursor, null)
   assert.equal(findNodes(root, n => n.type === "article").length, 0)

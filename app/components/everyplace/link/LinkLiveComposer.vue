@@ -2,13 +2,13 @@
 import type { LinkFailure } from "../../../composables/useLinkMachines"
 
 const props = defineProps<{
+  state: { draft: Ref<string>, sending: Ref<boolean> }
   caveat?: "open-elsewhere"
   send: (text: string) => Promise<LinkFailure | null>
 }>()
 const emit = defineEmits<{ sending: [] }>()
 
-const draft = ref("")
-const sending = ref(false)
+const { draft, sending } = props.state
 
 async function submit() {
   const text = draft.value.trim()

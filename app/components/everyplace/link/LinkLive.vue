@@ -17,6 +17,17 @@ const ownTraceIds = computed(() => new Set(traceItems.value.map(item => item.id)
 const { transcript, rows, waiting, send } = useLinkSession(toRef(props, "target"))
 
 const targetKey = computed(() => props.target ? `${props.target.machineId}/${props.target.sessionId}` : "")
+// Keep drafts across composer unmounts. Only the keyed composer reads the refs.
+const composers = new Map<string, { draft: Ref<string>, sending: Ref<boolean> }>()
+const composer = computed(() => {
+  const key = targetKey.value
+  let state = composers.get(key)
+  if (!state) {
+    state = { draft: ref(""), sending: ref(false) }
+    composers.set(key, state)
+  }
+  return state
+})
 const machine = computed(() => machines.value.find(item => item.id === props.target?.machineId) ?? null)
 const canSend = computed(() => Boolean(machine.value?.scopes.includes("send") && props.session?.send))
 const loading = computed(() => props.target && transcript.value.seq < 0 && !transcript.value.error)
@@ -99,7 +110,7 @@ watch(() => [rows.value.items.length, waiting.value.length] as const, async ([co
         />
       </div>
 
-      <LinkLiveComposer v-if="canSend && !embedded" :caveat="session?.send?.caveat" :send="send" @sending="pin" />
+      <LinkLiveComposer v-if="canSend && !embedded" :key="targetKey" :state="composer" :caveat="session?.send?.caveat" :send="send" @sending="pin" />
       <p v-else-if="!embedded && machine && !machine.scopes.includes('send')" class="text-xs text-muted">
         This pairing can only read. To send, pair again with <code class="font-mono text-default">everyplace link pair --send</code>.
       </p>
