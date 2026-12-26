@@ -325,7 +325,11 @@ importers:
         specifier: 4.168.0
         version: 4.168.0(@types/node@26.6.12)(vitest@5.1.0(@types/node@26.6.12)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1)))
 
-  packages/ai-automation: {}
+  packages/ai-automation:
+    dependencies:
+      '@everyplace/ai-recovery':
+        specifier: workspace:*
+        version: link:../ai-recovery
 
   packages/ai-context:
     devDependencies:
@@ -379,6 +383,9 @@ importers:
 
   packages/ai-session-index:
     dependencies:
+      '@everyplace/ai-recovery':
+        specifier: workspace:*
+        version: link:../ai-recovery
       '@everyplace/t3-threads':
         specifier: workspace:*
         version: link:../t3-threads

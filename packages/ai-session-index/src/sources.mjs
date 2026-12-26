@@ -159,8 +159,52 @@ function transcript(home, source, path, stat, projects, record, search, buffer) 
   if (!search && cursor.offset !== stat.size) throw new Error("A workflow transcript is incomplete. Retry after it finishes writing.")
 }
 
-const UNICODE_ESCAPE = Buffer.from("\\u")
-const SLASH_ESCAPE = Buffer.from("\\/")
+const CWD_KEY = Buffer.from('"cwd"')
+const TURN_CONTEXT = Buffer.from('"turn_context"')
+
+function hasEscapedCwd(buf, hasMore) {
+  const len = buf.length
+  let from = 0
+  while (from < len) {
+    const idx = buf.indexOf(CWD_KEY, from)
+    if (idx === -1) return false
+    let i = idx + CWD_KEY.length
+    while (i < len && (buf[i] === 0x20 || buf[i] === 0x09 || buf[i] === 0x0a || buf[i] === 0x0d)) i++
+    if (i >= len) return hasMore
+    if (buf[i] !== 0x3a) {
+      from = idx + CWD_KEY.length
+      continue
+    }
+    i++
+    while (i < len && (buf[i] === 0x20 || buf[i] === 0x09 || buf[i] === 0x0a || buf[i] === 0x0d)) i++
+    if (i >= len) return hasMore
+    if (buf[i] !== 0x22) {
+      from = i
+      continue
+    }
+    i++
+    let closed = false
+    while (i < len) {
+      const b = buf[i]
+      if (b === 0x22) {
+        closed = true
+        i++
+        break
+      }
+      if (b === 0x5c) {
+        if (i + 1 >= len) return hasMore
+        const next = buf[i + 1]
+        if (next === 0x75 || next === 0x2f) return true
+        i += 2
+        continue
+      }
+      i++
+    }
+    if (!closed && hasMore) return true
+    from = i
+  }
+  return false
+}
 
 // Claude sessions can change cwd after launch, so the directory alone cannot exclude them.
 function projectPrefilter(path, stat, claude, projects, needles, maxOverlap, buffer) {
@@ -179,10 +223,12 @@ function projectPrefilter(path, stat, claude, projects, needles, maxOverlap, buf
     let overlap = 0
     let carried = 0
     let checkedHead = claude
+    let inTurnContextLine = false
     while (pos < stat.size) {
       const n = readSync(fd, buffer, overlap, Math.min(buffer.length - overlap, stat.size - pos), pos)
       if (n === 0) break
       const fresh = buffer.subarray(overlap, overlap + n)
+      const hasMore = pos + n < stat.size
       let scanStart = 0
       if (!checkedHead) {
         checkedHead = true
@@ -204,9 +250,21 @@ function projectPrefilter(path, stat, claude, projects, needles, maxOverlap, buf
         scanStart = nl + 1
       }
       const scanView = buffer.subarray(scanStart, overlap + n)
-      if (scanView.indexOf(UNICODE_ESCAPE) !== -1 || scanView.indexOf(SLASH_ESCAPE) !== -1) return "parse"
-      for (const needle of needles) {
-        if (scanView.indexOf(needle) !== -1) return "parse"
+      let scanChunk = claude
+      if (!claude) {
+        const firstTc = inTurnContextLine ? 0 : scanView.indexOf(TURN_CONTEXT)
+        if (firstTc !== -1) {
+          scanChunk = true
+          const lastTc = scanView.lastIndexOf(TURN_CONTEXT)
+          if (lastTc !== -1) inTurnContextLine = scanView.indexOf(10, lastTc + TURN_CONTEXT.length) === -1
+          else inTurnContextLine = fresh.indexOf(10) === -1
+        }
+      }
+      if (scanChunk) {
+        if (hasEscapedCwd(scanView, hasMore)) return "parse"
+        for (const needle of needles) {
+          if (scanView.indexOf(needle) !== -1) return "parse"
+        }
       }
       if (checkMaxLine) {
         if (carried + n > MAX_LINE) {
@@ -259,7 +317,7 @@ export function scanTranscripts(home, source, projects, visit, archived, { searc
     }
     if (list.length) {
       needles = list
-      maxOverlap = Math.max(maxOverlap, 1)
+      maxOverlap = Math.max(maxOverlap, TURN_CONTEXT.length - 1, CWD_KEY.length - 1)
     }
   }
   for (const root of roots) {
@@ -332,10 +390,13 @@ export const T3_SEARCH_THREADS = `WITH wanted(path) AS (SELECT value FROM json_e
     AND (${T3_WORKTREE}) IS NOT NULL AND (${T3_WORKTREE}) IN (SELECT path FROM wanted)
     AND p.deleted_at IS NULL AND p.archived_at IS NULL`
 
-export function scanT3(home, projects, visit, { search, dir = join(home, ".t3") } = {}) {
-  const db = new DatabaseSync(t3Database(dir), { readOnly: true })
+export function scanT3(home, projects, visit, { search, dir = join(home, ".t3"), db: existingDb } = {}) {
+  const db = existingDb ?? new DatabaseSync(t3Database(dir), { readOnly: true, timeout: 5000 })
+  const ownsDb = !existingDb
+  let inTx = false
   try {
     db.exec("BEGIN")
+    inTx = true
     const projectList = JSON.stringify([...projects])
     const threads = db.prepare(search ? T3_SEARCH_THREADS : `SELECT t.thread_id, t.updated_at, t.payload_json
       FROM projection_projects p
@@ -371,12 +432,19 @@ export function scanT3(home, projects, visit, { search, dir = join(home, ".t3") 
       FROM orchestration_v2_projection_messages WHERE thread_id = ? AND ${userMessages} ORDER BY created_at, message_id`)
     for (const thread of matched) {
       const id = thread.thread_id
-      const revision = [thread.updated_at, { revision: itemRevisions.get(id) ?? "[]" }, { revision: messageRevisions.get(id) ?? "[]" }]
+      const revision = [thread.updated_at, thread.payload_json, itemRevisions.get(id) ?? null, messageRevisions.get(id) ?? null]
       if (search) visit(id, revision, record => readPrompts(id, items, messages, record))
       else visit(id, revision, record => readThread(thread, items, messages, record))
     }
   } finally {
-    db.close()
+    if (inTx) {
+      try {
+        db.exec("COMMIT")
+      } catch {
+        // Ignore rollback/commit cleanup errors.
+      }
+    }
+    if (ownsDb) db.close()
   }
 }
 
