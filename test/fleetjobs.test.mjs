@@ -4,7 +4,7 @@ import { syncBuiltinESMExports } from "node:module"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
-import { jobReport } from "../cli/src/fleetjobs.mjs"
+import { jobHistory, jobReport } from "../cli/src/fleetjobs.mjs"
 
 const now = Date.parse("2026-12-14T12:00Z")
 const end = now / 1000
@@ -155,4 +155,114 @@ test("incremental active jobs.jsonl reading handles appends, partial lines, trun
   renameSync(file, `${file}.${end}-1`)
   writeFileSync(file, JSON.stringify(third) + "\n")
   assert.equal((await jobReport(home, env, now)).recent.length, 3)
+})
+
+test("caches per-day buckets and project labels across warm polls and appends", async t => {
+  const { appendFileSync } = await import("node:fs")
+  const home = mkdtempSync(join(tmpdir(), "everyplace-job-cache-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const dir = join(home, "log")
+  const active = join(dir, "jobs.jsonl")
+  mkdirSync(dir)
+  writeFileSync(join(home, "fj"), `#!/bin/sh\necho '{"schema":"fleetjobs/status@1","jobs":[]}'`, { mode: 0o700 })
+  const env = { PATH: home, FLEETJOBS_DIR: home }
+  const secretCwd = "/private/ghp_123456789012345678901234567890123456"
+  const rolledRows = []
+  for (let i = 0; i < 400; i++) {
+    const endedAt = end - (i % 3) * 86400 - i
+    rolledRows.push({
+      ...job, id: `r-${i}`, lane: i % 2 ? "light" : "heavy",
+      cwd: i % 10 === 0 ? secretCwd : `/private/path/proj-${i % 4}`,
+      submittedAt: endedAt - 20, startedAt: endedAt - 10, endedAt, exit: 0,
+      attempts: [{ where: "local", seconds: 10, exit: 0 }],
+    })
+  }
+  writeFileSync(`${active}.${end}-1`, rolledRows.map(r => JSON.stringify(r)).join("\n") + "\n")
+  writeFileSync(active, JSON.stringify({ ...job, id: "a-0", cwd: "/private/path/.env", exit: 0, attempts: [{ where: "local", seconds: 2, exit: 0 }] }) + "\n")
+
+  const first = await jobReport(home, env, now)
+  assert.doesNotMatch(JSON.stringify(first), /ghp_|\.env/)
+  assert.ok(first.projects.some(p => p.project === "other"))
+
+  const toISO = t.mock.method(Date.prototype, "toISOString")
+  const warm = await jobReport(home, env, now)
+  assert.deepStrictEqual(warm, first)
+  assert.ok(toISO.mock.callCount() <= 5, `expected cached day buckets on warm poll, got ${toISO.mock.callCount()} toISOString calls`)
+
+  toISO.mock.resetCalls()
+  appendFileSync(active, JSON.stringify({ ...job, id: "a-1", cwd: "/private/path/proj-0", endedAt: end + 5, exit: 0, attempts: [{ where: "local", seconds: 2, exit: 0 }] }) + "\n")
+  const afterAppend = await jobReport(home, env, now)
+  assert.equal(afterAppend.recent[0].endedAt, (end + 5) * 1000)
+  assert.ok(toISO.mock.callCount() <= 5, `expected incremental day bucket update on append, got ${toISO.mock.callCount()} toISOString calls`)
+})
+
+test("preserves equal-endedAt tie-breaking, handles non-midnight since, corrupt endedAt, and >512 unique cwds", async t => {
+  const home = mkdtempSync(join(tmpdir(), "everyplace-job-edge-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const dir = join(home, "log")
+  const active = join(dir, "jobs.jsonl")
+  mkdirSync(dir)
+  writeFileSync(join(home, "fj"), `#!/bin/sh\necho '{"schema":"fleetjobs/status@1","jobs":[]}'`, { mode: 0o700 })
+  const env = { PATH: home, FLEETJOBS_DIR: home }
+
+  // 25 rows with identical endedAt across rolled + active, plus a corrupt endedAt row and a row earlier the same UTC day.
+  const earlierSameDay = end - 3600
+  const rolledLines = [
+    { ...job, id: "bad", endedAt: "not-a-number" },
+    { ...job, id: "early-rolled", cwd: "/private/path/early-proj", submittedAt: earlierSameDay - 10, startedAt: earlierSameDay - 5, endedAt: earlierSameDay, exit: 0, attempts: [{ where: "local", seconds: 5 }] },
+  ]
+  for (let i = 0; i < 15; i++) {
+    rolledLines.push({
+      ...job, id: `tie-r-${i}`, cwd: `/private/path/tie-r-${String(i).padStart(2, "0")}`,
+      submittedAt: end - 10, startedAt: end - 2, endedAt: end, exit: 0,
+      attempts: [{ where: "local", seconds: 2 }],
+    })
+  }
+  const activeLines = [
+    { ...job, id: "early-active", cwd: "/private/path/early-active", submittedAt: earlierSameDay - 10, startedAt: earlierSameDay - 5, endedAt: earlierSameDay, exit: 0, attempts: [{ where: "local", seconds: 5 }] },
+  ]
+  for (let i = 0; i < 10; i++) {
+    activeLines.push({
+      ...job, id: `tie-a-${i}`, cwd: `/private/path/tie-a-${String(i).padStart(2, "0")}`,
+      submittedAt: end - 10, startedAt: end - 2, endedAt: end, exit: 0,
+      attempts: [{ where: "local", seconds: 2 }],
+    })
+  }
+  writeFileSync(`${active}.${end}-1`, rolledLines.map(r => JSON.stringify(r)).join("\n") + "\n")
+  writeFileSync(active, activeLines.map(r => JSON.stringify(r)).join("\n") + "\n")
+
+  // Midnight report includes both early rows and keeps the first 20 tied rows in exact file order.
+  const full = await jobReport(home, env, now)
+  assert.equal(full.recent.length, 20)
+  // Order of rolled vs active depends on readdirSync; check relative order within each file and exact total count.
+  const names = full.recent.map(r => r.project)
+  const rolledPart = names.filter(n => n.startsWith("tie-r-"))
+  const activePart = names.filter(n => n.startsWith("tie-a-"))
+  assert.deepEqual(rolledPart, [...rolledPart].sort())
+  assert.deepEqual(activePart, [...activePart].sort())
+  assert.equal(rolledPart.length + activePart.length, 20)
+  assert.equal(full.days[0].count, 27)
+
+  // Non-midnight cutoff splitting the UTC day excludes both early rows in rolled and active files.
+  const midCutoff = (earlierSameDay + 60) * 1000
+  const partial = jobHistory(dir, midCutoff)
+  assert.equal(partial.days.length, 1)
+  assert.equal(partial.days[0].count, 25)
+  assert.ok(!partial.projects.some(p => p.project === "early-proj" || p.project === "early-active"))
+  // Subsequent midnight report still returns all 27 rows from the intact bucket cache.
+  assert.equal((await jobReport(home, env, now)).days[0].count, 27)
+
+  // Exceeding the 512-entry projectLabel memo cache still labels and redacts secrets cleanly.
+  const manyLines = []
+  for (let i = 0; i < 530; i++) {
+    manyLines.push({
+      ...job, id: `m-${i}`, cwd: i === 525 ? "/private/ghp_123456789012345678901234567890123456" : `/private/path/uniq-${i}`,
+      endedAt: end + 10 + i, exit: 0, attempts: [{ where: "local", seconds: 1 }],
+    })
+  }
+  writeFileSync(active, manyLines.map(r => JSON.stringify(r)).join("\n") + "\n")
+  const manyReport = await jobReport(home, env, now)
+  assert.doesNotMatch(JSON.stringify(manyReport), /ghp_/)
+  assert.equal(manyReport.recent.find(r => r.endedAt === (end + 10 + 525) * 1000).project, "other")
+  assert.equal(manyReport.recent[0].project, "uniq-529")
 })

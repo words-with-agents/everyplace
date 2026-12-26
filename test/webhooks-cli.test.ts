@@ -11,7 +11,7 @@ import { listActions } from "../cli/src/actions.mjs"
 // @ts-expect-error plain JavaScript package
 import { main, paths, syncOnce } from "../cli/src/main.mjs"
 // @ts-expect-error plain JavaScript package
-import { buildPrompt, settled, takeWebhooks } from "../cli/src/webhooks.mjs"
+import { buildPrompt, execute, runners, settled, takeWebhooks } from "../cli/src/webhooks.mjs"
 import { webhookDeliveries, webhooks } from "../server/databases/default/everyplace.ts"
 import { createTask, TaskBody } from "../server/utils/tasks.ts"
 import { createWebhook, receiveWebhook, WebhookBody } from "../server/utils/webhooks.ts"
@@ -301,4 +301,106 @@ for (const runner of ["claude", "codex"]) test(`PR follow-ups resume the local $
   assert.doesNotMatch(await send("three", join(s.root, "bin")), /resume/)
   await enable()
   assert.doesNotMatch(await send("four"), /resume/)
+})
+
+test("streaming large single-line runner output avoids per-chunk split scans with and without onLine", async t => {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-hooks-stream-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const bin = join(root, "bin")
+  mkdirSync(bin, { recursive: true })
+  const writeNodeBin = (name: string, script: string) => {
+    const file = join(bin, name)
+    writeFileSync(file, `#!${process.execPath}\n${script}\n`)
+    chmodSync(file, 0o755)
+  }
+  // Emit ~1.5 MB single-line JSON in 16 KB chunks without trailing newline for claude (no onLine)
+  // and with a thread.started line followed by ~1.5 MB single-line JSON for codex (with onLine).
+  writeNodeBin("claude", `
+    const chunk = "a".repeat(16384)
+    process.stdout.write('{"is_error":false,"result":"')
+    for (let i = 0; i < 96; i++) process.stdout.write(chunk)
+    process.stdout.write('"}')
+  `)
+  writeNodeBin("codex", `
+    const chunk = "b".repeat(16384)
+    process.stdout.write('{"type":"thread.started","thread_id":"cx_big"}\\n{"type":"item","text":"')
+    for (let i = 0; i < 96; i++) process.stdout.write(chunk)
+    process.stdout.write('"}')
+  `)
+  const env = { ...process.env, PATH: `${bin}:/usr/bin:/bin` }
+  let newlineSplits = 0
+  const origSplit = String.prototype.split
+  t.mock.method(String.prototype, "split", function (this: string, sep: unknown, limit?: number) {
+    if (sep === "\n") newlineSplits++
+    return origSplit.call(this, sep as string, limit)
+  })
+
+  newlineSplits = 0
+  let claudeSession = ""
+  await runners.claude({ project: root, options: {} }, { cwd: root, env, started: (id: string) => { claudeSession = id }, input: "hi" })
+  assert.match(claudeSession, /^[0-9a-f-]{36}$/)
+  assert.ok(newlineSplits <= 2, `expected no per-chunk split("\\n") without onLine, got ${newlineSplits}`)
+
+  newlineSplits = 0
+  let codexSession = ""
+  const codexRes = await runners.codex({ project: root, options: {} }, { cwd: root, env, started: (id: string) => { codexSession = id }, input: "hi" })
+  assert.deepEqual(codexRes, { status: "finished", sessionId: "cx_big" })
+  assert.equal(codexSession, "cx_big")
+  assert.ok(newlineSplits <= 2, `expected no per-chunk split("\\n") with onLine, got ${newlineSplits}`)
+})
+
+test("execute delivers exact lines across chunk boundaries, CRLF, split UTF-8, EOF, errors, and timeout", async t => {
+  const seen: Array<[string, string]> = []
+  // Script writes multi-chunk lines, empty lines, CRLF split across writes, multi-byte UTF-8 split mid-codepoint,
+  // stderr lines, and an unterminated trailing line on stdout.
+  const childScript = `
+    const w = (s, b) => new Promise(r => s.write(b, r))
+    const rocket = Buffer.from("🚀", "utf8") // 4 bytes
+    await w(process.stdout, "part1-")
+    await w(process.stdout, "part2\\n\\nalpha\\r")
+    await w(process.stdout, "\\nbeta\\r\\n")
+    await w(process.stdout, rocket.subarray(0, 2))
+    await w(process.stdout, rocket.subarray(2))
+    await w(process.stdout, "-tail")
+    await w(process.stderr, "err1\\nerr2")
+  `
+  const res = await execute(process.execPath, ["--input-type=module", "-e", childScript], {
+    input: "",
+    onLine: (name: string, line: string) => seen.push([name, line]),
+  })
+  assert.equal(res.code, 0)
+  assert.equal(res.timedOut, false)
+  assert.deepEqual(
+    seen.filter(([n]) => n === "stdout").map(([, l]) => l),
+    ["part1-part2", "", "alpha\r", "beta\r", "🚀-tail"],
+  )
+  assert.deepEqual(
+    seen.filter(([n]) => n === "stderr").map(([, l]) => l),
+    ["err1", "err2"],
+  )
+
+  // Trailing newline must NOT emit an extra empty line on EOF.
+  const withNl: string[] = []
+  await execute(process.execPath, ["-e", "process.stdout.write('only-one\\n')"], {
+    input: "",
+    onLine: (name: string, line: string) => { if (name === "stdout") withNl.push(line) },
+  })
+  assert.deepEqual(withNl, ["only-one"])
+
+  // Without onLine, stdout/stderr are still captured cleanly.
+  const noCb = await execute(process.execPath, ["-e", "process.stdout.write('out'); process.stderr.write('err'); process.exit(3)"], { input: "" })
+  assert.deepEqual({ code: noCb.code, stdout: noCb.stdout, stderr: noCb.stderr, timedOut: noCb.timedOut }, { code: 3, stdout: "out", stderr: "err", timedOut: false })
+
+  // Spawn ENOENT error resolves with code null and error message, without leaking timer.
+  const missing = await execute("/nonexistent/binary/everyplace-test-missing", [], { input: "" })
+  assert.equal(missing.code, null)
+  assert.equal(missing.timedOut, false)
+  assert.match(missing.stderr, /ENOENT/)
+
+  // Timeout marks timedOut and terminates the child with SIGTERM.
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const pending = execute(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { input: "" })
+  t.mock.timers.tick(2 * 60 * 60_000)
+  const timed = await pending
+  assert.equal(timed.timedOut, true)
 })
