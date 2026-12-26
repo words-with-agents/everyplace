@@ -15,7 +15,7 @@ import { syncSettings } from "../cli/src/settings.mjs"
 // @ts-expect-error plain JavaScript package
 import { attachmentDigest } from "../cli/src/sidecars.mjs"
 import { executorImport, importSource } from "../app/utils/executor-import.ts"
-import { deviceSync, getWorkspace, initializeWorkspaces, machineFromToken, removeMachine, requestDoctor, saveItem, setSkillTarget } from "../server/utils/everyplace.ts"
+import { deleteItem, deviceSync, getWorkspace, initializeWorkspaces, machineFromToken, removeMachine, requestDoctor, saveItem, setSkillTarget } from "../server/utils/everyplace.ts"
 import { deviceServer, testDb, pairingRoutes } from "./helpers.ts"
 import "./github-cases.ts"
 
@@ -1185,4 +1185,78 @@ test("a sync poll that got no answer leaves the revision in place, and one that 
   answers.push(() => Response.json({ revision: 4, items: [plan("Plan v2.")] }), () => { throw new TypeError("fetch failed") })
   assert.equal(await flag(3), false)
   assert.match(readFileSync(join(where.store, "skills/plan/SKILL.md"), "utf8"), /Plan v2\./)
+})
+
+test("a watcher downloads only the skills that changed and ends with the files a full sync writes", async t => {
+  const db = testDb()
+  const [ws] = await initializeWorkspaces(db, "u1")
+  const id = ws!.id
+  const server = await deviceServer(db)
+  t.after(() => server.close())
+  const skill = (name: string, body = "Original") => ({ kind: "skill" as const, name, body: `---\nname: ${name}\ndescription: ${name}.\n---\n${body}` })
+  const saved = Object.fromEntries(await Promise.all(["pdf", "plan", "notes", "old"].map(async name => [name, await saveItem(db, "u1", id, skill(name))])))
+  const computer = async () => {
+    const { home } = temp(t)
+    const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: join(home, "data") }
+    server.approve("u1", id)
+    assert.equal(await main(["pair", "--server", server.url], { env, log() {} }), 0)
+    const where = paths(env)
+    const config = JSON.parse(readFileSync(where.config, "utf8"))
+    return { home, where, config, env, machineId: config.machineId as string }
+  }
+  const files = (root: string) => Object.fromEntries((readdirSync(root, { recursive: true, withFileTypes: true }))
+    .filter(entry => entry.isFile() && !entry.name.startsWith(".everyplace-manifest"))
+    .map(entry => [join(entry.parentPath, entry.name).slice(root.length), readFileSync(join(entry.parentPath, entry.name), "utf8")]))
+  const watcher = await computer()
+  const answers: any[] = []
+  const fetched = globalThis.fetch
+  t.mock.method(globalThis, "fetch", async (url: URL, init: RequestInit) => {
+    const response = await fetched(url, init)
+    if (String(url).endsWith("/api/device/sync")) answers.push(await response.clone().json())
+    return response
+  })
+  const watchCache = {}
+  let since = -1
+  let applied = -1
+  const poll = async () => {
+    answers.length = 0
+    applied = since = await syncOnce({ ...watcher, since, applied, watchCache, log() {} })
+    return answers[0]
+  }
+  const downloaded = (answer: any) => (answer.items ?? []).filter((entry: any) => !entry.held).map((entry: any) => entry.name)
+  const skillFile = (name: string) => join(watcher.where.store, "skills", name, "SKILL.md")
+
+  assert.deepEqual(downloaded(await poll()).sort(), ["notes", "old", "pdf", "plan"])
+  await saveItem(db, "u1", id, { ...skill("plan", "Edited"), id: saved.plan!.id, version: 1 })
+  assert.deepEqual(downloaded(await poll()), ["plan"])
+  assert.match(readFileSync(skillFile("plan"), "utf8"), /Edited$/)
+  assert.equal((await poll()).items, null)
+
+  await deleteItem(db, "u1", id, saved.old!.id)
+  const reference = await computer()
+  for (const { machineId } of [watcher, reference]) await setSkillTarget(db, "u1", id, machineId, { itemId: saved.notes!.id, agent: "codex", enabled: false })
+  assert.deepEqual(downloaded(await poll()), [])
+  assert.equal(existsSync(skillFile("old")), false)
+  await syncOnce({ ...reference, since: -1, applied: -1, log() {} })
+  assert.deepEqual(files(watcher.where.store), files(reference.where.store))
+  assert.deepEqual(readdirSync(join(watcher.home, ".agents/skills")), readdirSync(join(reference.home, ".agents/skills")))
+
+  // A conflict leaves since at -1, yet the poll sends nothing and applies the list it already holds.
+  writeFileSync(skillFile("pdf"), "mine")
+  await saveItem(db, "u1", id, { ...skill("pdf", "Theirs"), id: saved.pdf!.id, version: 1 })
+  await poll()
+  assert.equal(since, -1)
+  assert.equal((await poll()).items, null)
+  assert.equal(since, -1)
+  writeFileSync(skillFile("pdf"), skill("pdf", "Theirs").body)
+  assert.equal((await poll()).items, null)
+  assert.equal(since, (await getWorkspace(db, "u1", id)).revision)
+
+  // An id the watcher never held means its list is stale: it asks for everything once.
+  await saveItem(db, "u1", id, { ...skill("plan", "Again"), id: saved.plan!.id, version: 2 })
+  ;(watchCache as any).held.items.shift()
+  await poll()
+  assert.ok(answers[0].items.some((entry: any) => entry.held))
+  assert.deepEqual(downloaded(answers[1]).sort(), ["notes", "pdf", "plan"])
+  assert.match(readFileSync(skillFile("plan"), "utf8"), /Again$/)
 })

@@ -199,6 +199,8 @@ export const SyncBody = v.object({
   cua: v.optional(v.boolean()),
   modelReport: v.optional(ModelReport),
   skillFiles: v.optional(v.boolean()),
+  // The computer keeps the list it got at `since`: skills written before then come as `{ id, held: true }`.
+  holdsItems: v.optional(v.boolean()),
   skillTargets: v.optional(v.boolean()),
   connectionTargets: v.optional(v.boolean()),
   applied: v.pipe(v.number(), v.integer(), v.minValue(-1)),

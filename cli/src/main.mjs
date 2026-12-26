@@ -346,10 +346,24 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
     const enabled = response.cua && !response.skillsOnly ? pairingKey(config) : ""
     if (enabled !== (existsSync(file) ? readFileSync(file, "utf8") : "")) writeFile(file, enabled)
   }
-  const before = changedAgentFiles(since === -1)
+  // A watcher keeps the last full list, so a poll asks only what changed since it.
+  const before = changedAgentFiles(watchCache ? !watchCache.held : since === -1)
   // Nothing was applied if this fails, so the caller may keep `since`.
-  const res = await post(config.server, "/api/device/sync", { applied, since, ...state, agentFiles: before.agentFiles }, config.token, undefined, undefined, true, SYNC_ANSWER_MS)
+  const ask = (held) => post(config.server, "/api/device/sync", { applied, since: held?.revision ?? since, ...(held && { holdsItems: true }), ...state, agentFiles: before.agentFiles }, config.token, undefined, undefined, true, SYNC_ANSWER_MS)
     .catch(error => { throw Object.assign(error, { unapplied: true }) })
+  let res = await ask(watchCache?.held)
+  if (watchCache?.held && res.items?.some(entry => entry.held)) {
+    const stored = new Map(watchCache.held.items.map(entry => [entry.id, entry]))
+    if (res.items.every(entry => !entry.held || stored.has(entry.id))) {
+      res.items = res.items.map(({ held, ...entry }) => held ? { ...stored.get(entry.id), disabledAgents: entry.disabledAgents } : entry)
+    } else {
+      watchCache.held = undefined
+      res = await ask()
+    }
+  }
+  if (watchCache && res.items) watchCache.held = { revision: res.revision, items: res.items }
+  // The caller wants the list applied again (a conflict, an interrupted apply) and none was sent.
+  else if (watchCache?.held && since === -1 && !res.items) res.items = watchCache.held.items
   const { saveSessionPolicy } = await import("./link-policy.mjs")
   checkSyncPairing(file, config)
   saveSessionPolicy(where, config, res)
