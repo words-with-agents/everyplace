@@ -1,4 +1,4 @@
-// Runs scripts for the gateway's `execute`. Keeps one warm worker thread with the compiled
+// Runs scripts for the gateway's `execute`. Keeps up to four warm worker threads with the compiled
 // QuickJS WebAssembly module across calls while each run gets a fresh runtime and context.
 // Any timeout, worker error, or abnormal exit terminates the thread so untrusted code cannot
 // hold the gateway or leak state between runs.
@@ -11,9 +11,10 @@ export const MAX_INPUT = 65_536
 const RUN_MS = 2000
 const IDLE_MS = 120_000
 const CANCEL_MS = 200
+const MAX_WARM = 4
 const WORKER_URL = new URL("./gateway-code-worker.mjs", import.meta.url)
 
-let warm = null
+const warm = []
 let nextRunId = 0
 
 function spawnWorker() {
@@ -26,10 +27,19 @@ function spawnWorker() {
   })
 }
 
+function removeSlot(slot) {
+  const index = warm.indexOf(slot)
+  if (index === -1) return false
+  warm.splice(index, 1)
+  clearTimeout(slot.timer)
+  slot.worker.off("error", slot.onDead)
+  slot.worker.off("exit", slot.onDead)
+  return true
+}
+
 function takeWarm() {
-  if (!warm) return null
-  const slot = warm
-  warm = null
+  const slot = warm.pop()
+  if (!slot) return null
   clearTimeout(slot.timer)
   slot.worker.off("error", slot.onDead)
   slot.worker.off("exit", slot.onDead)
@@ -38,28 +48,34 @@ function takeWarm() {
 }
 
 function parkWarm(worker) {
-  if (warm) {
+  if (warm.length >= MAX_WARM) {
     void worker.terminate()
     return
   }
   const slot = { worker, timer: null, onDead: null }
   slot.onDead = () => {
-    if (warm === slot) warm = null
-    clearTimeout(slot.timer)
+    removeSlot(slot)
   }
   worker.on("error", slot.onDead)
   worker.on("exit", slot.onDead)
   // An idle worker never prevents the CLI or gateway from exiting.
   worker.unref()
   slot.timer = setTimeout(() => {
-    if (warm !== slot) return
-    warm = null
-    worker.off("error", slot.onDead)
-    worker.off("exit", slot.onDead)
+    if (!removeSlot(slot)) return
     void worker.terminate()
   }, IDLE_MS)
   slot.timer.unref()
-  warm = slot
+  warm.push(slot)
+}
+
+export async function closeWarm() {
+  const slots = warm.splice(0)
+  await Promise.all(slots.map(slot => {
+    clearTimeout(slot.timer)
+    slot.worker.off("error", slot.onDead)
+    slot.worker.off("exit", slot.onDead)
+    return slot.worker.terminate()
+  }))
 }
 
 /**

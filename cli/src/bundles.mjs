@@ -64,9 +64,13 @@ export function install(dir, bundle, links, current) {
       for (const [path, { bytes, execute }] of bundle.files)
         writeFile(join(revision, "files", path), bytes, 0o600 | execute)
       writeFile(join(revision, "baseline.json"), JSON.stringify(bundle.manifest))
+      const previous = current && !current.damaged ? { id: current.id, digest: current.digest } : undefined
+      writeFile(join(revision, "history.json"), JSON.stringify({
+        validationVersion: loadBundleFiles().VALIDATION_VERSION,
+        previous,
+        upstream: current ? bundle.upstream : bundle.manifest,
+      }))
       if (current) {
-        const previous = current.damaged ? undefined : { id: current.id, digest: current.digest }
-        writeFile(join(revision, "history.json"), JSON.stringify({ previous, upstream: bundle.upstream }))
         if (current.damaged) {
           const live = loadBundleFiles().saved(dir, undefined, { allowDamaged: true })
           if (live.id !== current.id || live.digest !== current.digest) throw new Error("The installation changed during review.")

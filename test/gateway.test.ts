@@ -852,7 +852,7 @@ test("gateway withholds sensitive JSON text without structured content", async t
   for (const { result } of replies) assert.deepEqual(result, {
     isError: true, content: [{ type: "text", text: "Stopped before returning potentially sensitive data." }],
   })
-  assert.deepEqual(calls(), ["json-text", "hello", "json-text"])
+  assert.deepEqual(calls().sort(), ["hello", "json-text", "json-text"])
 })
 
 test("skills are opt-in and limited to intact profile instructions", async t => {
@@ -884,9 +884,8 @@ test("skills are opt-in and limited to intact profile instructions", async t => 
 
 test("a script read preserves MCP results and a script makes its reads in order", async t => {
   const { run, calls } = fixture(t)
-  const [direct, batch] = await run([
-    request("execute", one(read.path, read.input)), request("execute", many([{ ...read, input: { page: "two" } }, read])),
-  ])
+  const [direct] = await run([request("execute", one(read.path, read.input))])
+  const [batch] = await run([request("execute", many([{ ...read, input: { page: "two" } }, read]))])
   assert.deepEqual(value(direct.result).structuredContent, read.input)
   assert.equal(value(direct.result).content[0].text, "hello")
   assert.deepEqual(value(batch.result).map((r: { content: {text: string}[] }) => r.content[0]!.text), ["two", "hello"])
@@ -1720,7 +1719,7 @@ test("a script cannot catch a refused read, reach other tools or return a secret
   const written = await run([script(save), script(`// "my-docs.get-page"\n${save}`)],
     ["--codex-home", home, "--writes-from", file, "--allow", read.path])
   assert.ok(written.every(reply => reply.result.isError))
-  assert.deepEqual(calls().slice(7), ["doc", "pinned"])
+  assert.deepEqual(calls().slice(7).sort(), ["doc", "pinned"])
 })
 
 test("a gateway reads grants from a private file, applies changes before the next request and fails closed", async t => {
@@ -1920,6 +1919,76 @@ test("warm script worker keeps sequential and concurrent runs isolated and recov
   assert.equal(recovered.text, "true")
 })
 
+test("warm script worker pool reuses up to 4 workers across concurrent waves and cleans up on errors, timeouts, and closeWarm", async t => {
+  const { createHook } = await import("node:async_hooks")
+  const { runScript, closeWarm } = await import("../cli/src/gateway-code.mjs")
+  await closeWarm()
+  let spawns = 0
+  const hook = createHook({ init(_id, type) { if (type === "WORKER") spawns++ } }).enable()
+  t.after(async () => {
+    hook.disable()
+    await closeWarm()
+  })
+
+  const runWave = (count: number) => {
+    let arrived = 0
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    return Promise.all(Array.from({ length: count }, (_, i) =>
+      runScript(`globalThis.id = ${i}; const r = await call("s.ok", { i: ${i} }); return [globalThis.id, r.i]`, async (_path, input) => {
+        if (++arrived === count) release()
+        await gate
+        return { result: input }
+      }),
+    ))
+  }
+
+  // Wave 1: 4 concurrent runs spawn 4 workers and park all 4.
+  const wave1 = await runWave(4)
+  assert.equal(spawns, 4)
+  assert.deepEqual(wave1.map(r => r.text), ["[0,0]", "[1,1]", "[2,2]", "[3,3]"])
+
+  // Wave 2: 4 concurrent runs reuse all 4 warm workers with 0 extra spawns.
+  const wave2 = await runWave(4)
+  assert.equal(spawns, 4)
+  assert.deepEqual(wave2.map(r => r.text), ["[0,0]", "[1,1]", "[2,2]", "[3,3]"])
+
+  // Wave 3 (burst > MAX_WARM): 6 concurrent runs spawn only 2 extra workers and terminate overflow on park.
+  const wave3 = await runWave(6)
+  assert.equal(spawns, 6)
+  assert.equal(wave3.length, 6)
+  assert.deepEqual(wave3.map(r => r.text), ["[0,0]", "[1,1]", "[2,2]", "[3,3]", "[4,4]", "[5,5]"])
+
+  // Wave 4: 4 warm workers remain pooled (0 extra spawns).
+  const wave4 = await runWave(4)
+  assert.equal(spawns, 6)
+  assert.deepEqual(wave4.map(r => r.text), ["[0,0]", "[1,1]", "[2,2]", "[3,3]"])
+
+  // Mid-wave bad conditions: timeout terminates only its worker; script error & refused read keep theirs clean.
+  const noop = async (_path: string, input: object) => ({ result: input })
+  const [okRes, errRes, refusedRes, timeoutRes] = await Promise.all([
+    runScript(`return (await call("s.ok", { ok: 1 })).ok`, noop),
+    runScript(`throw new Error("boom")`, noop),
+    runScript(`return await call("s.deny", {})`, async () => ({ reply: { result: { isError: true, content: [{ type: "text", text: "denied" }] } } })),
+    runScript(`while (true) {}`, noop),
+  ])
+  assert.equal(okRes.text, "1")
+  assert.match(errRes.stopped, /Error: boom/)
+  assert.equal(refusedRes.reply.result.content[0].text, "denied")
+  assert.match(timeoutRes.stopped, /more than 2 seconds/)
+
+  // Next wave of 4 spawns only 1 replacement worker for the terminated timed-out slot.
+  const wave5 = await runWave(4)
+  assert.equal(spawns, 7)
+  assert.deepEqual(wave5.map(r => r.text), ["[0,0]", "[1,1]", "[2,2]", "[3,3]"])
+
+  // closeWarm terminates all pooled workers so the next call spawns a fresh one.
+  await closeWarm()
+  const afterClose = await runScript(`return 99`, noop)
+  assert.equal(afterClose.text, "99")
+  assert.equal(spawns, 8)
+})
+
 test("the gateway launcher runs the release that wrote it whatever PATH and NODE_OPTIONS say", async t => {
   const data = mkdtempSync(join(tmpdir(), "gateway-launcher-"))
   t.after(() => rmSync(data, { recursive: true, force: true }))
@@ -2004,7 +2073,7 @@ console.log(JSON.stringify({repository: process.argv[3], active: true}))
   for (const path of paths) assert.ok(schema(search, path))
   assert.equal(value(single.result).structuredContent.page, "hosted")
   assert.equal(value(mixed.result)[1].structuredContent.active, true)
-  assert.deepEqual(calls(), ["hosted", "hosted", "hello"])
+  assert.deepEqual(calls().sort(), ["hello", "hosted", "hosted"])
 })
 
 test("list_computers reads current preferences only for the paired profile and never controls a desktop", async t => {
