@@ -1,6 +1,6 @@
-import { and, eq, ne } from "drizzle-orm"
+import { and, eq, exists, ne } from "drizzle-orm"
 import { parseThread } from "@everyplace/t3-threads/links"
-import { agentActor, HistoryFilter, historyPage } from "./history.ts"
+import { agentActor, HistoryFilter, historyPage, withHistory } from "./history.ts"
 import { historyAreas } from "../../shared/history/types.ts"
 import { toJsonSchemaDefs, toStandardJsonSchema, type JsonSchema, type OverrideSchemaContext, type StandardJsonSchema } from "@valibot/to-json-schema"
 import { defineHandler, HTTPError } from "h3"
@@ -8,8 +8,8 @@ import { createMcpHandler } from "@vite-hub/mcp/runtime"
 import { defineMcpTool, type McpToolCaller, type McpToolDefinition } from "vite-hub/mcp"
 import * as v from "valibot"
 import { doctorReport } from "../../shared/doctor.ts"
-import { everyplaceWorkspaces } from "../databases/default/everyplace.ts"
-import { type Db, getDoctorWorkspace, ownWorkspace, requestDoctor, withBatchGate } from "./everyplace.ts"
+import { everyplaceMachines, everyplaceWorkspaces } from "../databases/default/everyplace.ts"
+import { type Db, getDoctorWorkspace, newId, ownWorkspace, requestDoctor, withBatchGate } from "./everyplace.ts"
 import { agentLibrary } from "./agent-library.ts"
 import type { SkillFolder } from "../../shared/skill-releases.ts"
 import { searchSkills } from "../../shared/skill-search.ts"
@@ -268,12 +268,19 @@ export function agentMcp(db: Db, caller: McpToolCaller, productAdmins = "", buil
   return defineHandler(async event => {
     const peek = await peekMcpRequest(event.req)
     type LoadedWorkspaces = Awaited<ReturnType<typeof base.workspaces>>
-    type PreloadedLimitations =
-      | { ok: true; value: Awaited<ReturnType<typeof fleetLimitations>> }
-      | { ok: false; error: unknown }
+    type Preloaded<T> = { ok: true; value: T } | { ok: false; error: unknown }
     let loadedWorkspaces: LoadedWorkspaces | undefined
     let cachedLibrary: ReturnType<typeof agentLibrary> | undefined
-    let preloadedLimitations: PreloadedLimitations | undefined
+    let preloadedLimitations: Preloaded<Awaited<ReturnType<typeof fleetLimitations>>> | undefined
+    let preloadedReport: Preloaded<Awaited<ReturnType<typeof reportLimitation>>> | undefined
+    let preloadedSettings: Preloaded<Awaited<ReturnType<typeof base.settings>>> | undefined
+    let preloadedDoctor: Preloaded<Awaited<ReturnType<typeof requestDoctor>>> | undefined
+    let preloadedProposal: Preloaded<Awaited<ReturnType<typeof base.propose>>> | undefined
+    let preloadedUpdate: Preloaded<Awaited<ReturnType<typeof base.publish>>> | undefined
+
+    const publishGateQuery = () => db.select({ id: everyplaceWorkspaces.id }).from(everyplaceWorkspaces)
+      .where(and(eq(everyplaceWorkspaces.userId, userId), eq(everyplaceWorkspaces.agentAccess, "publish")))
+      .limit(1)
 
     async function loadWorkspaces(includeCua = false) {
       if (!loadedWorkspaces) {
@@ -493,7 +500,15 @@ export function agentMcp(db: Db, caller: McpToolCaller, productAdmins = "", buil
           return tool(reportTool.name, "Report a limitation", {
             description: reportTool.description + " Send only to the intended profile. Skip if unclear. Requires publish and connector usage access.",
             annotations: reportTool.annotations, input: reportInput,
-            handler: ({ id, ...report }) => reportLimitation(db, userId, id, report),
+            async handler({ id, ...report }) {
+              if (preloadedReport) {
+                const prefetched = preloadedReport
+                preloadedReport = undefined
+                if (prefetched.ok) return prefetched.value
+                throw prefetched.error
+              }
+              return reportLimitation(db, userId, id, report)
+            },
           })
         case "set_workspace_logo":
           return tool("set_workspace_logo", "Set profile logo", {
@@ -522,6 +537,12 @@ export function agentMcp(db: Db, caller: McpToolCaller, productAdmins = "", buil
             annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
             input: workspaceParamsInput,
             async handler({ id }) {
+              if (preloadedDoctor) {
+                const prefetched = preloadedDoctor
+                preloadedDoctor = undefined
+                if (prefetched.ok) return prefetched.value
+                throw prefetched.error
+              }
               const spaces = await loadWorkspaces()
               const space = spaces.find(w => w.id === id)
               if (space?.access !== "publish") {
@@ -542,7 +563,15 @@ export function agentMcp(db: Db, caller: McpToolCaller, productAdmins = "", buil
             description: "Submit a complete skill for review. Read get_skill_proposal_base first and use its version. Preserve all supporting files. This does not publish.",
             annotations: { destructiveHint: false, readOnlyHint: false, openWorldHint: false },
             input: proposalInput,
-            handler: ({ id, ...input }) => getLibrary().propose(id, input),
+            async handler({ id, ...input }) {
+              if (preloadedProposal) {
+                const prefetched = preloadedProposal
+                preloadedProposal = undefined
+                if (prefetched.ok) return prefetched.value
+                throw prefetched.error
+              }
+              return getLibrary().propose(id, input)
+            },
           })
         case "create_skill":
           return tool("create_skill", "Publish a skill", {
@@ -561,7 +590,15 @@ export function agentMcp(db: Db, caller: McpToolCaller, productAdmins = "", buil
           return tool("get_agent_settings", "Read agent settings", {
             description: `Read ${AGENT_SETTINGS}, the config that gives each computer its Codex and Claude settings profile: model, reasoning effort, auto-compact token limit and similar. Read _historyDays for the shared history minimum. Use set_history_retention to extend it or set_agent_setting for one preference. list_workspaces gives the profile id. Requires publish access.`,
             annotations: read, input: workspaceParamsInput,
-            handler: ({ id }) => getLibrary().settings(id),
+            async handler({ id }) {
+              if (preloadedSettings) {
+                const prefetched = preloadedSettings
+                preloadedSettings = undefined
+                if (prefetched.ok) return prefetched.value
+                throw prefetched.error
+              }
+              return getLibrary().settings(id)
+            },
           })
         case "set_history_retention":
           return tool("set_history_retention", "Extend agent history retention", {
@@ -581,7 +618,16 @@ export function agentMcp(db: Db, caller: McpToolCaller, productAdmins = "", buil
           return tool("update_skill", "Update a published skill", {
             description: "After explicit approval, replace a skill you own. Pass its current version from get_skill. Without files, only SKILL.md changes and a skill that already has files is rejected. With files, send the complete folder from get_skill: files you omit are removed, except a design-sheet.html that get_skill listed as omitted, which still counts toward the 64 files and 512 KiB. For shared skills use propose_skill.",
             annotations: { destructiveHint: true, readOnlyHint: false, openWorldHint: false },
-            input: editSkillInput, handler: publish,
+            input: editSkillInput,
+            async handler(args) {
+              if (preloadedUpdate) {
+                const prefetched = preloadedUpdate
+                preloadedUpdate = undefined
+                if (prefetched.ok) return prefetched.value
+                throw prefetched.error
+              }
+              return publish(args)
+            },
           })
         default:
           return undefined
@@ -653,8 +699,145 @@ export function agentMcp(db: Db, caller: McpToolCaller, productAdmins = "", buil
           if (workspaces.some(space => space.usage)) tools = Object.fromEntries([buildToolEntry(name, workspaces)!])
         }
       } else if (name === reportTool.name) {
-        const workspaces = await loadWorkspaces(false)
-        if (workspaces.some(space => space.access === "publish" && space.usage)) tools = Object.fromEntries([buildToolEntry(name, workspaces)!])
+        const validated = await reportInput["~standard"].validate(peek.toolArgs)
+        if (!("issues" in validated)) {
+          const { id, ...report } = validated.value
+          const { allowed, result } = await withBatchGate(
+            db,
+            () => db.select({ id: everyplaceWorkspaces.id }).from(everyplaceWorkspaces)
+              .where(and(eq(everyplaceWorkspaces.userId, userId), eq(everyplaceWorkspaces.agentAccess, "publish"), eq(everyplaceWorkspaces.agentUsageAccess, true)))
+              .limit(1),
+            async d => {
+              try {
+                return { ok: true as const, value: await reportLimitation(d, userId, id, report) }
+              } catch (error) {
+                return { ok: false as const, error }
+              }
+            },
+          )
+          if (allowed) {
+            preloadedReport = result
+            tools = Object.fromEntries([buildToolEntry(name)!])
+          }
+        } else {
+          const workspaces = await loadWorkspaces(false)
+          if (workspaces.some(space => space.access === "publish" && space.usage)) tools = Object.fromEntries([buildToolEntry(name, workspaces)!])
+        }
+      } else if (name === "get_agent_settings") {
+        const parsed = v.safeParse(WorkspaceParams, peek.toolArgs)
+        if (parsed.success) {
+          const { allowed, result } = await withBatchGate(
+            db,
+            publishGateQuery,
+            async d => {
+              try {
+                return { ok: true as const, value: await agentLibrary(d, userId, caller.clientName, { user: verifiedUser }).settings(parsed.output.id) }
+              } catch (error) {
+                return { ok: false as const, error }
+              }
+            },
+          )
+          if (allowed) {
+            preloadedSettings = result
+            tools = Object.fromEntries([buildToolEntry(name)!])
+          }
+        } else {
+          const workspaces = await loadWorkspaces(false)
+          if (workspaces.some(space => space.access === "publish")) tools = Object.fromEntries([buildToolEntry(name, workspaces)!])
+        }
+      } else if (name === "run_doctor") {
+        const parsed = v.safeParse(WorkspaceParams, peek.toolArgs)
+        if (parsed.success) {
+          const id = parsed.output.id
+          const doctor = { id: newId("dc_"), requestedAt: Date.now() }
+          const publishMatch = and(eq(everyplaceWorkspaces.id, id), eq(everyplaceWorkspaces.userId, userId), eq(everyplaceWorkspaces.agentAccess, "publish"))
+          const { allowed: canPublish, result: targetResult } = await withBatchGate(
+            db,
+            publishGateQuery,
+            d1 => withBatchGate(
+              d1,
+              () => db.select({ id: everyplaceWorkspaces.id }).from(everyplaceWorkspaces).where(publishMatch),
+              d2 => withBatchGate(
+                d2,
+                () => db.select({ id: everyplaceWorkspaces.id }).from(everyplaceWorkspaces).where(and(eq(everyplaceWorkspaces.id, id), eq(everyplaceWorkspaces.userId, userId))),
+                d3 => withHistory(
+                  d3,
+                  () => d3.update(everyplaceMachines).set({ doctor })
+                    .where(and(
+                      eq(everyplaceMachines.workspaceId, id),
+                      exists(db.select({ id: everyplaceWorkspaces.id }).from(everyplaceWorkspaces).where(publishMatch)),
+                    ))
+                    .returning({ id: everyplaceMachines.id }),
+                  { workspaceId: id, type: "machine.doctor.requested", data: {} },
+                  agentActor(caller.clientName),
+                ),
+              ),
+            ),
+          )
+          if (canPublish) {
+            if (targetResult.allowed) {
+              preloadedDoctor = { ok: true, value: { ...doctor, computers: targetResult.result.result.length } }
+            } else if (!targetResult.result.allowed) {
+              preloadedDoctor = { ok: false, error: new HTTPError({ status: 404, message: "No profile with that id." }) }
+            } else {
+              preloadedDoctor = { ok: false, error: new HTTPError({ status: 403, message: "Publish access required." }) }
+            }
+            tools = Object.fromEntries([buildToolEntry(name)!])
+          }
+        } else {
+          const workspaces = await loadWorkspaces(false)
+          if (workspaces.some(space => space.access === "publish")) tools = Object.fromEntries([buildToolEntry(name, workspaces)!])
+        }
+      } else if (name === "propose_skill") {
+        const parsed = v.safeParse(proposal, peek.toolArgs)
+        if (parsed.success) {
+          const { id, ...input } = parsed.output
+          const { allowed, result } = await withBatchGate(
+            db,
+            publishGateQuery,
+            async d => {
+              try {
+                return { ok: true as const, value: await agentLibrary(d, userId, caller.clientName, { user: verifiedUser }).propose(id, input) }
+              } catch (error) {
+                return { ok: false as const, error }
+              }
+            },
+          )
+          if (allowed) {
+            preloadedProposal = result
+            tools = Object.fromEntries([buildToolEntry(name)!])
+          }
+        } else {
+          const workspaces = await loadWorkspaces(false)
+          if (workspaces.some(space => space.access === "publish")) tools = Object.fromEntries([buildToolEntry(name, workspaces)!])
+        }
+      } else if (name === "update_skill") {
+        const parsed = v.safeParse(edit, peek.toolArgs)
+        if (parsed.success) {
+          const args = parsed.output
+          const { allowed, result } = await withBatchGate(
+            db,
+            publishGateQuery,
+            async d => {
+              try {
+                return {
+                  ok: true as const,
+                  value: await agentLibrary(d, userId, caller.clientName, { user: verifiedUser })
+                    .publish(args.id, args.name, args.body, { itemId: args.itemId, version: args.version }, args.files, args.agent),
+                }
+              } catch (error) {
+                return { ok: false as const, error }
+              }
+            },
+          )
+          if (allowed) {
+            preloadedUpdate = result
+            tools = Object.fromEntries([buildToolEntry(name)!])
+          }
+        } else {
+          const workspaces = await loadWorkspaces(false)
+          if (workspaces.some(space => space.access === "publish")) tools = Object.fromEntries([buildToolEntry(name, workspaces)!])
+        }
       } else if (name && PUBLISH_TOOLS.has(name)) {
         const workspaces = await loadWorkspaces(false)
         if (workspaces.some(space => space.access === "publish")) tools = Object.fromEntries([buildToolEntry(name, workspaces)!])

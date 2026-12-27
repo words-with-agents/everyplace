@@ -1,11 +1,17 @@
 import type { Agent } from "whoacted"
-import { and, asc, eq, exists, inArray, ne, sql } from "drizzle-orm"
+import { and, asc, eq, exists, inArray, isNull, ne, sql } from "drizzle-orm"
+import { alias } from "drizzle-orm/sqlite-core"
 import { HTTPError } from "h3"
 import * as v from "valibot"
-import { everyplaceItems as items, everyplaceMachines as machines, everyplaceWorkspaces as spaces } from "../databases/default/everyplace.ts"
-import { type Db, type Machine, cuaTargets, ownWorkspace, saveItem, updateMachine, updateWorkspace } from "./everyplace.ts"
+import { skillDigest } from "vite-hub/skills"
+import { user } from "../databases/default/auth.ts"
+import { everyplaceItems as items, everyplaceMachines as machines, everyplaceWorkspaces as spaces, skillGrants as grants, skillProposals as proposals } from "../databases/default/everyplace.ts"
+import { type Db, type Machine, batchQueries, cuaTargets, isUniqueViolation, newId, ownWorkspace, saveItem, updateMachine, updateWorkspace } from "./everyplace.ts"
 import { agentActor, OWNER, withHistory, type Actor } from "./history.ts"
+import { skillActions } from "./skill-authorship.ts"
+import { folderSkill } from "./skill-catalog.ts"
 import { skillLibrary } from "./skill-library.ts"
+import { sha256 } from "./tokens.ts"
 import type { SkillFolder } from "../../shared/skill-releases.ts"
 import { searchSkills } from "../../shared/skill-search.ts"
 import { DESIGN_SHEET } from "../../shared/design-sheet.ts"
@@ -47,6 +53,21 @@ function keepSheet(files: Record<string, string>, current: Record<string, string
   return current?.[DESIGN_SHEET] === undefined ? files : { [DESIGN_SHEET]: current[DESIGN_SHEET], ...files }
 }
 
+const publishAccessMessage = "Nothing changed. Ask the profile owner to choose Read and publish under Agent access in Everyplace."
+const skillActionForbidden = () => new HTTPError({ status: 403, message: "You do not have permission for this skill action." })
+const skillMissing = () => new HTTPError({ status: 404, message: "Skill or release unavailable." })
+const skillStale = () => new HTTPError({ status: 409, message: "The skill changed. Read the latest version and review your changes." })
+
+async function validateSkillEdit(original: { name: string; digest: string | null; source: string }, folder: SkillFolder) {
+  if (folder.name !== original.name) throw new HTTPError({ status: 409, message: "Publish a new skill to use a different name." })
+  if (!original.digest && original.source.startsWith("file:skillrc-local")) {
+    const expected = original.source.split(":")[2]
+    const paths = Object.keys(folder.files).sort()
+    if (!paths.length || (expected && await sha256(JSON.stringify(paths)) !== expected))
+      throw new HTTPError({ status: 409, message: "Publish the complete local folder from the CLI first." })
+  }
+}
+
 export function agentLibrary(db: Db, userId: string, client?: string, preloaded?: PreloadedAgent) {
   const writer = (agent: Agent = {}) => ({ agent, client })
   const by = agentActor(client)
@@ -58,10 +79,45 @@ export function agentLibrary(db: Db, userId: string, client?: string, preloaded?
       const space = preloaded.workspaces.find(w => w.id === id)
       if (space?.access === "publish") return
       if (!space) await ownWorkspace(db, userId, id)
-      throw new HTTPError({ status: 403, message: "Nothing changed. Ask the profile owner to choose Read and publish under Agent access in Everyplace." })
+      throw new HTTPError({ status: 403, message: publishAccessMessage })
     }
     const workspace = await ownWorkspace(db, userId, id)
-    if (workspace.agentAccess !== "publish") throw new HTTPError({ status: 403, message: "Nothing changed. Ask the profile owner to choose Read and publish under Agent access in Everyplace." })
+    if (workspace.agentAccess !== "publish") throw new HTTPError({ status: 403, message: publishAccessMessage })
+  }
+  const spaceAccessQuery = (id: string) =>
+    db.select({ access: spaces.agentAccess }).from(spaces).where(and(eq(spaces.id, id), eq(spaces.userId, userId)))
+  const userEmailQuery = () =>
+    db.select({ email: user.email, emailVerified: user.emailVerified }).from(user).where(eq(user.id, userId))
+  function assertPublishAccess(row: { access: Access } | undefined) {
+    if (!row) throw new HTTPError({ status: 404, message: "No profile with that id." })
+    if (row.access !== "publish") throw new HTTPError({ status: 403, message: publishAccessMessage })
+  }
+  function resolveProposalQuery(id: string, itemId: string) {
+    const original = alias(items, "original")
+    const ownerSpace = alias(spaces, "owner_space")
+    // Keep grant-list SQL inspection scoped to `from "skill_grants"` queries.
+    const grantTable = sql`skill_grants as g`
+    return db.select({
+      id: items.id,
+      name: items.name,
+      version: items.version,
+      digest: items.digest,
+      grantId: items.grantId,
+      source: items.source,
+      files: sql<Record<string, string> | null>`case when ${items.grantId} is null then ${items.files} else null end`.mapWith(items.files).as("files"),
+      grantRole: sql<typeof grants.$inferSelect.role | null>`g.role`.as("grant_role"),
+      origId: sql<string | null>`${original.id}`.as("orig_id"),
+      origName: sql<string | null>`${original.name}`.as("orig_name"),
+      origVersion: sql<number | null>`${original.version}`.mapWith(original.version).as("orig_version"),
+      origDigest: sql<string | null>`${original.digest}`.as("orig_digest"),
+      origSource: sql<string | null>`${original.source}`.as("orig_source"),
+      origFiles: sql<Record<string, string> | null>`${original.files}`.mapWith(original.files).as("orig_files"),
+      ownerSpaceId: sql<string | null>`${ownerSpace.id}`.as("owner_space_id"),
+    }).from(items)
+      .leftJoin(grantTable, eq(sql`g.id`, items.grantId))
+      .leftJoin(original, eq(original.id, sql`g.item_id`))
+      .leftJoin(ownerSpace, eq(ownerSpace.id, original.workspaceId))
+      .where(and(eq(items.workspaceId, id), eq(items.kind, "skill"), eq(items.id, itemId)))
   }
   async function proposalLibrary(id: string, agent?: Agent) {
     await requirePublishing(id)
@@ -123,8 +179,25 @@ export function agentLibrary(db: Db, userId: string, client?: string, preloaded?
     },
     /** The settings script, the only script an agent reads. Other scripts can hold anything. */
     async settings(id: string) {
-      const { source: _, ...script } = await loadSettings(id)
-      return script
+      if (preloaded?.workspaces) {
+        const { source: _, ...script } = await loadSettings(id)
+        return script
+      }
+      const [[row]] = await batchQueries(db, [
+        () => db.select({
+          access: spaces.agentAccess,
+          id: items.id,
+          name: items.name,
+          version: items.version,
+          body: items.body,
+        }).from(spaces)
+          .leftJoin(items, and(eq(items.workspaceId, spaces.id), eq(items.kind, "script"), eq(items.name, AGENT_SETTINGS)))
+          .where(and(eq(spaces.id, id), eq(spaces.userId, userId))),
+      ] as const)
+      assertPublishAccess(row)
+      if (row?.id === null || row?.name === null || row?.version === null || row?.body === null || !row)
+        throw new HTTPError({ status: 404, message: `This profile has no ${AGENT_SETTINGS}. The owner creates it under Scripts in Everyplace.` })
+      return { id: row.id, name: row.name, version: row.version, body: row.body }
     },
     /** Replaces the text of an instruction, or of the settings script. The saved name stays. */
     async editText(id: string, kind: "instruction" | "script", edit: { itemId: string; version: number; body: string }) {
@@ -148,27 +221,133 @@ export function agentLibrary(db: Db, userId: string, client?: string, preloaded?
     },
     proposalBase: async (id: string, itemId: string) => withoutSheet(await (await proposalLibrary(id)).proposalBase(itemId)),
     async propose(id: string, { agent, ...proposal }: SkillFolder & { itemId: string; version: number; agent?: Agent }) {
-      const library = await proposalLibrary(id, agent)
-      const files = keepSheet(proposal.files, (await library.proposalBase(proposal.itemId)).files)
-      return library.run({ ...proposal, files, action: "propose" })
+      let row: Awaited<ReturnType<typeof resolveProposalQuery>>[number] | undefined
+      let resolvedUser = preloaded?.user
+      if (preloaded?.workspaces) {
+        await requirePublishing(id)
+        if (resolvedUser) {
+          ;[[row]] = await batchQueries(db, [() => resolveProposalQuery(id, proposal.itemId)] as const)
+        } else {
+          const [[found], [person]] = await batchQueries(db, [
+            () => resolveProposalQuery(id, proposal.itemId),
+            userEmailQuery,
+          ] as const)
+          row = found
+          if (person && person.email !== null && person.emailVerified !== null) resolvedUser = person
+        }
+      } else if (resolvedUser) {
+        const [[space], [found]] = await batchQueries(db, [
+          () => spaceAccessQuery(id),
+          () => resolveProposalQuery(id, proposal.itemId),
+        ] as const)
+        assertPublishAccess(space)
+        row = found
+      } else {
+        const [[space], [found], [person]] = await batchQueries(db, [
+          () => spaceAccessQuery(id),
+          () => resolveProposalQuery(id, proposal.itemId),
+          userEmailQuery,
+        ] as const)
+        assertPublishAccess(space)
+        row = found
+        if (person && person.email !== null && person.emailVerified !== null) resolvedUser = person
+      }
+      if (!resolvedUser) throw skillActionForbidden()
+      if (!row) throw skillMissing()
+      let orig: { id: string; name: string; version: number; digest: string | null; source: string; files: Record<string, string> | null }
+      if (!row.grantId) {
+        orig = { id: row.id, name: row.name, version: row.version, digest: row.digest, source: row.source, files: row.files }
+      } else {
+        if (row.origId === null || row.origName === null || row.origVersion === null
+          || row.origSource === null || row.ownerSpaceId === null || row.grantRole === null) throw skillMissing()
+        if (row.grantRole === "read") throw skillActionForbidden()
+        orig = { id: row.origId, name: row.origName, version: row.origVersion, digest: row.origDigest, source: row.origSource, files: row.origFiles }
+      }
+      const files = keepSheet(proposal.files, orig.files)
+      if (proposal.version !== orig.version) throw skillStale()
+      const folder = { name: proposal.name, body: proposal.body, files }
+      await validateSkillEdit(orig, folder)
+      folderSkill(folder)
+      const authorship = skillActions["skill.proposed"]({ ...writer(agent), principal: { id: userId }, subject: newId("pr_") })
+      await db.insert(proposals).values({
+        id: authorship.subject, authorship, itemId: orig.id, version: proposal.version, grantId: row.grantId,
+        name: proposal.name, body: proposal.body, files, author: resolvedUser.email.toLowerCase(), createdAt: authorship.at,
+      })
+      return { ok: true, itemId: row.id }
     },
     async publish(id: string, name: string, body: string, edit?: { itemId: string; version: number }, files?: Record<string, string>, agent?: Agent) {
-      await requirePublishing(id)
       let source: string | undefined
       let current: Record<string, string> | null = null
+      let skillRow: { name: string; version: number; digest: string | null; source: string; grantId: string | null; files: Record<string, string> | null } | undefined
+      let resolvedUser = preloaded?.user
       if (edit) {
-        const [skill] = await db.select({ source: items.source, grantId: items.grantId, files: items.files }).from(items)
+        const skillQuery = () => db.select({
+          name: items.name, version: items.version, digest: items.digest,
+          source: items.source, grantId: items.grantId, files: items.files,
+        }).from(items)
           .where(and(eq(items.workspaceId, id), eq(items.id, edit.itemId), eq(items.kind, "skill")))
-        if (!skill) throw new HTTPError({ status: 404, message: "Skill unavailable." })
-        if (skill.grantId) throw new HTTPError({ status: 403, message: "Use propose_skill to edit a shared skill." })
-        source = skill.source
-        current = skill.files
+        if (preloaded?.workspaces) {
+          await requirePublishing(id)
+          if (resolvedUser) {
+            ;[[skillRow]] = await batchQueries(db, [skillQuery] as const)
+          } else {
+            const [[found], [person]] = await batchQueries(db, [skillQuery, userEmailQuery] as const)
+            skillRow = found
+            if (person && person.email !== null && person.emailVerified !== null) resolvedUser = person
+          }
+        } else if (resolvedUser) {
+          const [[space], [found]] = await batchQueries(db, [() => spaceAccessQuery(id), skillQuery] as const)
+          assertPublishAccess(space)
+          skillRow = found
+        } else {
+          const [[space], [found], [person]] = await batchQueries(db, [() => spaceAccessQuery(id), skillQuery, userEmailQuery] as const)
+          assertPublishAccess(space)
+          skillRow = found
+          if (person && person.email !== null && person.emailVerified !== null) resolvedUser = person
+        }
+        if (!skillRow) throw new HTTPError({ status: 404, message: "Skill unavailable." })
+        if (skillRow.grantId) throw new HTTPError({ status: 403, message: "Use propose_skill to edit a shared skill." })
+        source = skillRow.source
+        current = skillRow.files
         // get_skill shows this skill without files, so an agent edits it without files.
         if (current?.[DESIGN_SHEET] !== undefined && Object.keys(current).length === 1) files ??= {}
+      } else {
+        await requirePublishing(id)
       }
       if (files) {
+        const nextFiles = keepSheet(files, current)
+        if (edit && skillRow) {
+          if (!resolvedUser) throw skillActionForbidden()
+          if (skillRow.version !== edit.version) throw skillStale()
+          const folder = { name, body, files: nextFiles }
+          await validateSkillEdit(skillRow, folder)
+          const authorship = skillActions["skill.updated"]({ ...writer(agent), principal: { id: userId }, subject: edit.itemId })
+          const digest = await skillDigest(folderSkill(folder))
+          const published = { name, files: nextFiles, body, digest, publisher: resolvedUser.email.toLowerCase(), authorship, updatedAt: authorship.at }
+          try {
+            const [updated] = await withHistory(
+              db,
+              () => db.update(items).set({ ...published, source: "", version: edit.version + 1 })
+                .where(and(eq(items.id, edit.itemId), eq(items.workspaceId, id), eq(items.kind, "skill"), eq(items.version, edit.version), isNull(items.grantId)))
+                .returning({ version: items.version, digest: items.digest }),
+              {
+                workspaceId: id,
+                type: "skill.action",
+                data: { action: "publish", version: edit.version },
+                subject: `item:${edit.itemId}`,
+                label: name,
+              },
+              agentActor(client, agent),
+            )
+            if (!updated) throw skillStale()
+          } catch (error) {
+            if (isUniqueViolation(error)) throw new HTTPError({ status: 409, message: "This skill name or invitation is already in use." })
+            throw error
+          }
+          return { id: edit.itemId, name, version: edit.version + 1 }
+        }
         const library = await skillLibrary(db, userId, id, preloaded?.user, writer(agent))
-        const { itemId } = await library.request({ action: "publish", name, body, files: keepSheet(files, current), ...edit })
+        const { itemId } = await library.request({ action: "publish", name, body, files: nextFiles, ...edit })
         return { id: itemId, name, version: edit ? edit.version + 1 : 1 }
       }
       const input = v.parse(ItemBody, { kind: "skill", name, body, id: edit?.itemId, version: edit?.version })

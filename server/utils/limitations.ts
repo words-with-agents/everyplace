@@ -11,7 +11,7 @@ import { REMOVED_COMPUTER_MESSAGE, SKILLS_ONLY_MESSAGE, resolveMachineWhere, typ
 import { batchQueries, etagMatches, ownWorkspaceQuery, type Db } from "./everyplace.ts"
 import { sha256 } from "./tokens.ts"
 import { usageAccessQuery, usageWindow } from "./usage.ts"
-import { rawWorkflowDaysQuery, saveDays, saveDaysFromToken, workspaceDays } from "./workflows.ts"
+import { rawWorkflowDaysQuery, saveDays, saveDaysFromToken } from "./workflows.ts"
 
 export const LIMITATIONS_CACHE_CONTROL = "private, no-cache"
 
@@ -124,8 +124,18 @@ function limitationsScopeKey(id: string, from: string, to: string, surface: "con
   })
 }
 
+interface FleetLimitationSnapshot {
+  machineId: string
+  machineName: string
+  day: string | null
+  rows: string | typeof everyplaceLimitations.$inferSelect["rows"] | null
+  updatedAt: number | null
+  complete: boolean
+  reporting?: boolean
+}
+
 function buildFleetCounts(
-  snapshots: readonly (Awaited<ReturnType<typeof workspaceDays>>[number] & { reporting?: boolean })[],
+  snapshots: readonly FleetLimitationSnapshot[],
   query: Filters,
   now: number,
 ) {
@@ -140,7 +150,8 @@ function buildFleetCounts(
 // A left join includes computers that have never shared. An empty snapshot counts as reporting.
 export async function fleetCounts(db: Db, id: string, query: Filters, now = Date.now()) {
   const { from, to } = workflowWindow(query.days, now)
-  return buildFleetCounts(await workspaceDays(db, everyplaceLimitations, id, from, to), query, now)
+  const rawSnapshots = await dayQuery(db, everyplaceLimitations, id, from, to, query.machineId)
+  return buildFleetCounts(rawSnapshots.map(s => ({ ...s, complete: s.day !== null })), query, now)
 }
 
 export async function deviceLimitationsResponse(
@@ -207,7 +218,7 @@ export async function deviceLimitationsResponse(
       machineId: peer.id,
       machineName: peer.name,
       day: everyplaceLimitations.day,
-      rows: everyplaceLimitations.rows,
+      rows: sql<string | null>`${everyplaceLimitations.rows}`,
       updatedAt: everyplaceLimitations.updatedAt,
       ...(query.machineId && {
         reporting: sql<boolean>`CASE WHEN ${everyplaceLimitations.day} IS NOT NULL THEN 1 ELSE (${exists(
@@ -286,7 +297,7 @@ function dayQuery(db: Db, table: typeof everyplaceLimitations, id: string, from:
     machineId: everyplaceMachines.id,
     machineName: everyplaceMachines.name,
     day: table.day,
-    rows: table.rows,
+    rows: sql<string | null>`${table.rows}`,
     updatedAt: table.updatedAt,
     ...(machineId && {
       reporting: sql<boolean>`CASE WHEN ${table.day} IS NOT NULL THEN 1 ELSE (${exists(

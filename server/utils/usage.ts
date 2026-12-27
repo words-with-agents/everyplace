@@ -1,4 +1,4 @@
-import { and, asc, eq, gte, inArray, lte, ne, sql } from "drizzle-orm"
+import { and, asc, eq, gte, inArray, lte, ne, sql, type SQL } from "drizzle-orm"
 import { HTTPError } from "h3"
 import type { InferOutput } from "valibot"
 import type { ModelUsageSummary, PluginUsageSummary, SkillUsageSummary, UsageRow } from "../../shared/usage-view.ts"
@@ -10,6 +10,7 @@ import { OWNER, withHistory, type Actor } from "./history.ts"
 import { sha256 } from "./tokens.ts"
 
 const USAGE_DAYS = 90
+const FAST_SUMMARY_MAX_ROWS = 300
 const DAY_MS = 86_400_000
 const CLOCK_SKEW_MS = 5 * 60_000
 const CLEANUP_BATCH = 100
@@ -84,13 +85,18 @@ function compareSnapshots(a: { day: string; machineId: string }, b: { day: strin
   return a.day < b.day ? -1 : a.day > b.day ? 1 : a.machineId < b.machineId ? -1 : a.machineId > b.machineId ? 1 : 0
 }
 
-function usageWhere(workspaceId: string, first: string, today: string, machineId?: string) {
+function usageWhere(workspaceId: string, first: string, today: string, machineId?: string, gate?: SQL) {
   return and(
     eq(everyplaceMachines.workspaceId, workspaceId),
     gte(everyplaceUsage.day, first),
     lte(everyplaceUsage.day, today),
     machineId ? eq(everyplaceUsage.machineId, machineId) : undefined,
+    gate,
   )
+}
+
+function usageRowCountExpr(workspaceId: string, first: string, today: string) {
+  return sql`(SELECT count(*) FROM (SELECT 1 FROM ${everyplaceUsage} u INNER JOIN ${everyplaceMachines} m ON m.id = u.machine_id WHERE m.workspace_id = ${workspaceId} AND u.day >= ${first} AND u.day <= ${today} LIMIT ${FAST_SUMMARY_MAX_ROWS + 1}))`
 }
 
 function snapshots(db: Db, workspaceId: string, first: string, today: string) {
@@ -105,7 +111,7 @@ function snapshots(db: Db, workspaceId: string, first: string, today: string) {
     .where(usageWhere(workspaceId, first, today))
 }
 
-function rawSnapshots(db: Db, workspaceId: string, first: string, today: string, machineId?: string) {
+function rawSnapshots(db: Db, workspaceId: string, first: string, today: string, machineId?: string, gate?: SQL) {
   return db.select({
     machineId: everyplaceUsage.machineId,
     day: everyplaceUsage.day,
@@ -114,7 +120,27 @@ function rawSnapshots(db: Db, workspaceId: string, first: string, today: string,
   })
     .from(everyplaceUsage)
     .innerJoin(everyplaceMachines, eq(everyplaceMachines.id, everyplaceUsage.machineId))
-    .where(usageWhere(workspaceId, first, today, machineId))
+    .where(usageWhere(workspaceId, first, today, machineId, gate))
+}
+
+function ownedUsageMetaQuery(db: Db, userId: string, workspaceId: string, first: string, today: string, fallbackGate: SQL) {
+  return db.select({
+    id: everyplaceWorkspaces.id,
+    count: sql<number>`count(${everyplaceUsage.day})`.mapWith(Number),
+    maxUpdatedAt: sql<number>`coalesce(max(${everyplaceUsage.updatedAt}), 0)`.mapWith(Number),
+    sumUpdatedAt: sql<string>`cast(coalesce(sum(${everyplaceUsage.updatedAt}), 0) as text)`,
+    minMachineId: sql<string>`coalesce(min(${everyplaceUsage.machineId}), '')`,
+    maxMachineId: sql<string>`coalesce(max(${everyplaceUsage.machineId}), '')`,
+  })
+    .from(everyplaceWorkspaces)
+    .leftJoin(everyplaceMachines, and(eq(everyplaceMachines.workspaceId, everyplaceWorkspaces.id), fallbackGate))
+    .leftJoin(everyplaceUsage, and(
+      eq(everyplaceUsage.machineId, everyplaceMachines.id),
+      gte(everyplaceUsage.day, first),
+      lte(everyplaceUsage.day, today),
+    ))
+    .where(and(eq(everyplaceWorkspaces.id, workspaceId), eq(everyplaceWorkspaces.userId, userId)))
+    .groupBy(everyplaceWorkspaces.id)
 }
 
 function usageMetaQuery(db: Db, workspaceId: string, first: string, today: string, machineId?: string) {
@@ -150,7 +176,7 @@ async function formatUsageEtag(meta: UsageMeta | undefined, scopeKey: string) {
   return `W/"${digest}"`
 }
 
-function skillSummaryQuery(db: Db, workspaceId: string, first: string, today: string, machineId?: string) {
+function skillSummaryQuery(db: Db, workspaceId: string, first: string, today: string, machineId?: string, gate?: SQL) {
   const bucket = sql<string>`case when json_extract(j.value, '$.kind') = 'skill' then 'skill' when json_extract(j.value, '$.kind') = 'model' then 'model' else 'other' end`
   const name = sql<string>`case when json_extract(j.value, '$.kind') = 'skill' then json_extract(j.value, '$.name') else '' end`
   return db.select({
@@ -162,7 +188,7 @@ function skillSummaryQuery(db: Db, workspaceId: string, first: string, today: st
     .from(everyplaceUsage)
     .innerJoin(everyplaceMachines, eq(everyplaceMachines.id, everyplaceUsage.machineId))
     .innerJoin(sql`json_each(${everyplaceUsage.rows}) as j`, sql`1 = 1`)
-    .where(usageWhere(workspaceId, first, today, machineId))
+    .where(usageWhere(workspaceId, first, today, machineId, gate))
     .groupBy(bucket, name)
 }
 
@@ -179,20 +205,20 @@ function formatSkillSummary(rows: readonly { bucket: string; name: string; calls
   return { empty: !hasNonModel, hasRows, skills }
 }
 
-function modelSummaryQuery(db: Db, workspaceId: string, first: string, today: string) {
+function modelSummaryQuery(db: Db, workspaceId: string, first: string, today: string, gate?: SQL) {
   const name = sql<string>`json_extract(j.value, '$.name')`
   return db.selectDistinct({ name })
     .from(everyplaceUsage)
     .innerJoin(everyplaceMachines, eq(everyplaceMachines.id, everyplaceUsage.machineId))
     .innerJoin(sql`json_each(${everyplaceUsage.rows}) as j`, sql`1 = 1`)
     .where(and(
-      usageWhere(workspaceId, first, today),
+      usageWhere(workspaceId, first, today, undefined, gate),
       sql`json_extract(j.value, '$.kind') = 'model'`,
     ))
     .orderBy(asc(name))
 }
 
-function pluginSummaryQuery(db: Db, workspaceId: string, first: string, today: string, kind: "skill" | "mcp", names: readonly string[]) {
+function pluginSummaryQuery(db: Db, workspaceId: string, first: string, today: string, kind: "skill" | "mcp", names: readonly string[], gate?: SQL) {
   const target = kind === "skill" ? sql`json_extract(j.value, '$.name')` : sql`json_extract(j.value, '$.server')`
   return db.select({
     day: everyplaceUsage.day,
@@ -203,7 +229,7 @@ function pluginSummaryQuery(db: Db, workspaceId: string, first: string, today: s
     .innerJoin(everyplaceMachines, eq(everyplaceMachines.id, everyplaceUsage.machineId))
     .innerJoin(sql`json_each(${everyplaceUsage.rows}) as j`, sql`1 = 1`)
     .where(and(
-      usageWhere(workspaceId, first, today),
+      usageWhere(workspaceId, first, today, undefined, gate),
       sql`json_extract(j.value, '$.kind') = ${kind}`,
       inArray(target, names),
     ))
@@ -613,8 +639,6 @@ export async function workspaceUsageResponse(
     names: names ?? null,
   })
 
-  const useFastSummary = range <= 30
-
   if (ifNoneMatch) {
     const [owned, [meta]] = await batchQueries(db, [
       () => ownWorkspaceQuery(db, userId, workspaceId),
@@ -624,8 +648,10 @@ export async function workspaceUsageResponse(
     const etag = await formatUsageEtag(meta, scopeKey)
     if (etagMatches(ifNoneMatch, etag)) return { status: 304, etag, logRows: 0 }
 
+    const useFastOnMiss = range <= 30 || (meta?.count ?? 0) <= FAST_SUMMARY_MAX_ROWS
+
     if (mode === "skills") {
-      if (useFastSummary) {
+      if (useFastOnMiss) {
         const days = await rawSnapshots(db, workspaceId, first, today, request.machineId)
         const freshEtag = await formatUsageEtag(metaFromSnapshots(days), scopeKey)
         const summary = scanSkillSummary(days)
@@ -635,7 +661,7 @@ export async function workspaceUsageResponse(
       return { status: 200, etag, body: summary, logRows: summary.skills.length }
     }
     if (mode === "models") {
-      if (useFastSummary) {
+      if (useFastOnMiss) {
         const days = await rawSnapshots(db, workspaceId, first, today)
         const freshEtag = await formatUsageEtag(metaFromSnapshots(days), scopeKey)
         const models = scanModelSummary(days)
@@ -646,7 +672,7 @@ export async function workspaceUsageResponse(
     }
     if (mode === "plugin") {
       if (!names?.length) return { status: 200, etag, body: { days: [] }, logRows: 0 }
-      if (useFastSummary) {
+      if (useFastOnMiss) {
         const days = await rawSnapshots(db, workspaceId, first, today)
         const freshEtag = await formatUsageEtag(metaFromSnapshots(days), scopeKey)
         const resultDays = scanPluginSummary(days, request.kind!, names)
@@ -666,8 +692,12 @@ export async function workspaceUsageResponse(
     return { status: 200, etag: freshEtag, body: { rows }, logRows: rows.length }
   }
 
+  const countGate = range > 30 ? usageRowCountExpr(workspaceId, first, today) : undefined
+  const fastGate = countGate ? sql`${countGate} <= ${FAST_SUMMARY_MAX_ROWS}` : undefined
+  const fallbackGate = countGate ? sql`${countGate} > ${FAST_SUMMARY_MAX_ROWS}` : undefined
+
   if (mode === "skills") {
-    if (useFastSummary) {
+    if (range <= 30 || request.machineId !== undefined) {
       const [owned, days] = await batchQueries(db, [
         () => ownWorkspaceQuery(db, userId, workspaceId),
         () => rawSnapshots(db, workspaceId, first, today, request.machineId),
@@ -676,17 +706,21 @@ export async function workspaceUsageResponse(
       const summary = scanSkillSummary(days)
       return { status: 200, etag: await formatUsageEtag(metaFromSnapshots(days), scopeKey), body: summary, logRows: summary.skills.length }
     }
-    const [owned, [meta], rows] = await batchQueries(db, [
-      () => ownWorkspaceQuery(db, userId, workspaceId),
-      () => usageMetaQuery(db, workspaceId, first, today, request.machineId),
-      () => skillSummaryQuery(db, workspaceId, first, today, request.machineId),
+    const [[meta], days, rows] = await batchQueries(db, [
+      () => ownedUsageMetaQuery(db, userId, workspaceId, first, today, fallbackGate!),
+      () => rawSnapshots(db, workspaceId, first, today, undefined, fastGate),
+      () => skillSummaryQuery(db, workspaceId, first, today, undefined, fallbackGate),
     ] as const)
-    if (!owned[0]) throw new HTTPError({ status: 404, message: "No profile with that id." })
-    const summary = formatSkillSummary(rows)
-    return { status: 200, etag: await formatUsageEtag(meta, scopeKey), body: summary, logRows: summary.skills.length }
+    if (!meta) throw new HTTPError({ status: 404, message: "No profile with that id." })
+    if (meta.count > FAST_SUMMARY_MAX_ROWS) {
+      const summary = formatSkillSummary(rows)
+      return { status: 200, etag: await formatUsageEtag(meta, scopeKey), body: summary, logRows: summary.skills.length }
+    }
+    const summary = scanSkillSummary(days)
+    return { status: 200, etag: await formatUsageEtag(metaFromSnapshots(days), scopeKey), body: summary, logRows: summary.skills.length }
   }
   if (mode === "models") {
-    if (useFastSummary) {
+    if (range <= 30) {
       const [owned, days] = await batchQueries(db, [
         () => ownWorkspaceQuery(db, userId, workspaceId),
         () => rawSnapshots(db, workspaceId, first, today),
@@ -695,14 +729,18 @@ export async function workspaceUsageResponse(
       const models = scanModelSummary(days)
       return { status: 200, etag: await formatUsageEtag(metaFromSnapshots(days), scopeKey), body: { models }, logRows: models.length }
     }
-    const [owned, [meta], rows] = await batchQueries(db, [
-      () => ownWorkspaceQuery(db, userId, workspaceId),
-      () => usageMetaQuery(db, workspaceId, first, today),
-      () => modelSummaryQuery(db, workspaceId, first, today),
+    const [[meta], days, rows] = await batchQueries(db, [
+      () => ownedUsageMetaQuery(db, userId, workspaceId, first, today, fallbackGate!),
+      () => rawSnapshots(db, workspaceId, first, today, undefined, fastGate),
+      () => modelSummaryQuery(db, workspaceId, first, today, fallbackGate),
     ] as const)
-    if (!owned[0]) throw new HTTPError({ status: 404, message: "No profile with that id." })
-    const models = rows.map(row => row.name)
-    return { status: 200, etag: await formatUsageEtag(meta, scopeKey), body: { models }, logRows: models.length }
+    if (!meta) throw new HTTPError({ status: 404, message: "No profile with that id." })
+    if (meta.count > FAST_SUMMARY_MAX_ROWS) {
+      const models = rows.map(row => row.name)
+      return { status: 200, etag: await formatUsageEtag(meta, scopeKey), body: { models }, logRows: models.length }
+    }
+    const models = scanModelSummary(days)
+    return { status: 200, etag: await formatUsageEtag(metaFromSnapshots(days), scopeKey), body: { models }, logRows: models.length }
   }
   if (mode === "plugin") {
     if (!names?.length) {
@@ -713,7 +751,7 @@ export async function workspaceUsageResponse(
       if (!owned[0]) throw new HTTPError({ status: 404, message: "No profile with that id." })
       return { status: 200, etag: await formatUsageEtag(meta, scopeKey), body: { days: [] }, logRows: 0 }
     }
-    if (useFastSummary) {
+    if (range <= 30) {
       const [owned, days] = await batchQueries(db, [
         () => ownWorkspaceQuery(db, userId, workspaceId),
         () => rawSnapshots(db, workspaceId, first, today),
@@ -722,13 +760,17 @@ export async function workspaceUsageResponse(
       const resultDays = scanPluginSummary(days, request.kind!, names)
       return { status: 200, etag: await formatUsageEtag(metaFromSnapshots(days), scopeKey), body: { days: resultDays }, logRows: resultDays.length }
     }
-    const [owned, [meta], days] = await batchQueries(db, [
-      () => ownWorkspaceQuery(db, userId, workspaceId),
-      () => usageMetaQuery(db, workspaceId, first, today),
-      () => pluginSummaryQuery(db, workspaceId, first, today, request.kind!, names),
+    const [[meta], days, sqlDays] = await batchQueries(db, [
+      () => ownedUsageMetaQuery(db, userId, workspaceId, first, today, fallbackGate!),
+      () => rawSnapshots(db, workspaceId, first, today, undefined, fastGate),
+      () => pluginSummaryQuery(db, workspaceId, first, today, request.kind!, names, fallbackGate),
     ] as const)
-    if (!owned[0]) throw new HTTPError({ status: 404, message: "No profile with that id." })
-    return { status: 200, etag: await formatUsageEtag(meta, scopeKey), body: { days }, logRows: days.length }
+    if (!meta) throw new HTTPError({ status: 404, message: "No profile with that id." })
+    if (meta.count > FAST_SUMMARY_MAX_ROWS) {
+      return { status: 200, etag: await formatUsageEtag(meta, scopeKey), body: { days: sqlDays }, logRows: sqlDays.length }
+    }
+    const resultDays = scanPluginSummary(days, request.kind!, names)
+    return { status: 200, etag: await formatUsageEtag(metaFromSnapshots(days), scopeKey), body: { days: resultDays }, logRows: resultDays.length }
   }
   if (mode === "snapshots") {
     const [owned, days] = await batchQueries(db, [
