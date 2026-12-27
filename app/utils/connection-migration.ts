@@ -68,20 +68,41 @@ export function pickerApps(catalog: CatalogApp[], rows: ConnectionRow<Connection
   return [...pending, ...availableConnectionApps(catalog, rows.flatMap(row => row.items), inventory)]
 }
 
-export function currentConnection(connection: Inventory["apps"][number]["connection"], items: { kind: string; id: string; version: number; body: string }[]) {
+type ConnectionItem = { kind: string; id: string; version: number; body: string }
+
+export function currentConnection(
+  connection: Inventory["apps"][number]["connection"],
+  items: readonly ConnectionItem[] | Map<string, ConnectionItem>,
+) {
   if (!connection) return
-  const item = items.find(item => item.kind === "connection" && item.id === connection.itemId)
-  if (!item || !isDirectConnection(item.body)) return
+  const item = items instanceof Map
+    ? items.get(connection.itemId)
+    : items.find(entry => entry.kind === "connection" && entry.id === connection.itemId)
+  if (!item || item.kind !== "connection" || !isDirectConnection(item.body)) return
   return connection.readVersion === item.version ? connection : { itemId: item.id }
 }
 
-export function recordDirectRead(inventory: Inventory | undefined, slug: string, item: { kind: string; id: string; version: number; body: string }, items: Parameters<typeof currentConnection>[1]) {
+export function recordDirectRead(
+  inventory: Inventory | undefined,
+  slug: string,
+  item: ConnectionItem,
+  items: Parameters<typeof currentConnection>[1],
+) {
   if (!inventory?.apps.some(app => app.slug === slug) || item.kind !== "connection" || !isDirectConnection(item.body)) return
+  let byId: Map<string, ConnectionItem>
+  if (items instanceof Map) {
+    byId = items
+  } else {
+    byId = new Map<string, ConnectionItem>()
+    for (const entry of items) {
+      if (entry.kind === "connection" && !byId.has(entry.id)) byId.set(entry.id, entry)
+    }
+  }
   return {
     version: inventory.version,
     apps: inventory.apps.map(app => ({
       ...app,
-      connection: app.slug === slug ? { itemId: item.id, readVersion: item.version } : currentConnection(app.connection, items),
+      connection: app.slug === slug ? { itemId: item.id, readVersion: item.version } : currentConnection(app.connection, byId),
     })),
   }
 }

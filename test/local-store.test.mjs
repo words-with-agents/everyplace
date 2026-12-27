@@ -112,3 +112,40 @@ test("compactDaily handles empty keys, NULL key values, negative values and unso
     { day: "2026-01-01", min: -1, max: 8, final: -1 },
   ])
 })
+
+test("non-WAL stores use synchronous = NORMAL and maintain skips wal_checkpoint and write locks when fresh", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "local-store-nowal-"))
+  const file = join(dir, "nowal.db")
+  const db = openLocalStore(file, { wal: false })
+  t.after(() => {
+    db.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+  assert.equal(db.prepare("PRAGMA journal_mode").get().journal_mode, "delete")
+  assert.equal(db.prepare("PRAGMA synchronous").get().synchronous, 1)
+
+  const execSql = []
+  const origExec = db.exec.bind(db)
+  db.exec = (sql) => {
+    execSql.push(sql)
+    return origExec(sql)
+  }
+  try {
+    assert.equal(maintain(db, { now: 10 * HOUR }), true)
+  } finally {
+    db.exec = origExec
+  }
+  assert.equal(execSql.some(sql => /wal_checkpoint/i.test(sql)), false, execSql.join(" | "))
+  assert.equal(execSql.filter(sql => /^\s*BEGIN\b/i.test(sql)).length, 1, execSql.join(" | "))
+
+  // When fresh, maintain must stay read-only even while another connection holds a shared read lock.
+  const reader = openLocalStore(file, { wal: false })
+  t.after(() => reader.close())
+  reader.exec("BEGIN")
+  reader.prepare("SELECT at FROM store_maintenance").get()
+  try {
+    assert.equal(maintain(db, { now: 10 * HOUR + 1000 }), false)
+  } finally {
+    reader.exec("COMMIT")
+  }
+})

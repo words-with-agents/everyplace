@@ -56,14 +56,20 @@ export function importSource(row: { localFiles?: true | string }) {
   return typeof row.localFiles === "string" ? `${sourcePrefix}:${row.localFiles}` : row.localFiles ? sourcePrefix : undefined
 }
 
+type LegacySkillItem = LibraryItem & { id: string; version: number }
+
 export function legacySkillUpdate(
   row: LibraryItem & { localFiles?: true | string },
-  items: (LibraryItem & { id: string; version: number })[],
+  items: readonly LegacySkillItem[] | Map<string, LegacySkillItem>,
   profile?: string,
 ) {
   if (!profile || row.kind !== "skill" || typeof row.localFiles !== "string") return
-  const old = items.find(item => item.kind === "skill" && item.source === sourcePrefix && item.name === row.name && item.body === row.body)
-  if (old) return { id: old.id, version: old.version }
+  const old = items instanceof Map
+    ? items.get(row.name)
+    : items.find(item => item.kind === "skill" && item.source === sourcePrefix && item.name === row.name && item.body === row.body)
+  if (old && old.kind === "skill" && old.source === sourcePrefix && old.name === row.name && old.body === row.body) {
+    return { id: old.id, version: old.version }
+  }
 }
 
 export type ImportItemIndex = {
@@ -102,14 +108,14 @@ function isSavedInIndex(
 }
 
 export function importStatus(
-  row: LibraryItem & { localFiles?: true | string },
+  row: LibraryItem & { localFiles?: true | string; normalizedHref?: string },
   items: LibraryItem[] | ImportItemIndex,
   extra?: ImportItemIndex,
 ) {
   if (!row.body) return "Needs setup"
   if (Array.isArray(items)) {
     if (row.kind === "connection") {
-      const address = new URL(row.body).href
+      const address = row.normalizedHref ?? new URL(row.body).href
       if (items.some(item => item.kind === "connection" && new URL(item.body).href === address)) return "Saved"
     } else if (items.some(item => item.kind === row.kind && item.name === row.name && item.body === row.body && sidecarSource(item.source) === importSource(row))) {
       return "Saved"
@@ -117,7 +123,7 @@ export function importStatus(
     if (items.some(item => item.kind === row.kind && item.name.toLowerCase() === row.name.toLowerCase())) return "Name in use"
     return "Available"
   }
-  const address = row.kind === "connection" ? new URL(row.body).href : undefined
+  const address = row.kind === "connection" ? (row.normalizedHref ?? new URL(row.body).href) : undefined
   const expectedSource = row.kind === "connection" ? undefined : importSource(row)
   if (isSavedInIndex(row, address, expectedSource, items) || (extra && isSavedInIndex(row, address, expectedSource, extra))) return "Saved"
   const nameKey = `${row.kind}\0${row.name.toLowerCase()}`

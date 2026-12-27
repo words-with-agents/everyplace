@@ -23,7 +23,10 @@ const open = ref(false)
 const { open: choose, onChange } = useFileDialog({ accept: ".json,application/json", multiple: false, reset: true })
 const failure = ref("")
 const busy = ref(false)
-type Entry = ReturnType<typeof reviewImport>["rows"][number] & { update?: Pick<Item, "id" | "version"> }
+type Entry = ReturnType<typeof reviewImport>["rows"][number] & {
+  normalizedHref?: string
+  update?: Pick<Item, "id" | "version">
+}
 const entries = shallowRef<Entry[]>([])
 const profile = ref<string>()
 const skipped = ref<number[]>([])
@@ -43,9 +46,18 @@ function review(value: unknown, server = "") {
   }
   pending.value = undefined
   profile.value = result.profile
+  const legacySkills = result.profile ? new Map<string, Item>() : undefined
+  if (legacySkills) {
+    for (const item of props.workspace.items) {
+      if (item.kind === "skill" && item.source === "file:skillrc-local" && !legacySkills.has(item.name)) {
+        legacySkills.set(item.name, item)
+      }
+    }
+  }
   entries.value = result.rows.map(row => ({
     ...row,
-    update: legacySkillUpdate(row, props.workspace.items, result.profile),
+    normalizedHref: row.kind === "connection" && row.body && URL.canParse(row.body) ? new URL(row.body).href : undefined,
+    update: legacySkills ? legacySkillUpdate(row, legacySkills, result.profile) : undefined,
   }))
   skipped.value = result.skipped
   if (!result.rows.length) failure.value = "No items could be imported. Check the file format and remove unsupported fields."
@@ -128,9 +140,19 @@ async function saveInventory() {
   const report = inventory.value
   if (!report || busy.value) return
   const { id, items, inventory: previous } = props.workspace
+  const previousBySlug = new Map<string, NonNullable<WorkspaceDetail["inventory"]>["apps"][number]>()
+  if (previous) {
+    for (const app of previous.apps) {
+      if (!previousBySlug.has(app.slug)) previousBySlug.set(app.slug, app)
+    }
+  }
+  const connectionById = new Map<string, Item>()
+  for (const item of items) {
+    if (item.kind === "connection" && !connectionById.has(item.id)) connectionById.set(item.id, item)
+  }
   const apps = report.apps.map(({ slug, accounts }) => {
-    const connection = previous?.apps.find(app => app.slug === slug)?.connection
-    return { slug, accounts, connection: currentConnection(connection, items) }
+    const connection = previousBySlug.get(slug)?.connection
+    return { slug, accounts, connection: currentConnection(connection, connectionById) }
   })
   busy.value = true
   failure.value = ""
@@ -156,23 +178,28 @@ async function saveInventory() {
 async function save() {
   busy.value = true
   failure.value = ""
-  for (const row of batch.value) {
-    const { kind, name, body, index } = row
-    try {
-      const item = await $fetch<Item>(`/api/workspaces/${props.workspace.id}/items`, {
-        method: "POST",
-        body: { ...row.update, kind, name, body, profile: profile.value, source: ("localFiles" in row ? importSource(row) : undefined) ?? source },
-      })
-      addImportItem(addedIndex, item)
-      addedVersion.value++
-      selected.value[index] = false
-    } catch {
-      failure.value = `Couldn’t save ${name}. Review the remaining selection and try again.`
-      break
+  let changed = false
+  try {
+    for (const row of batch.value) {
+      const { kind, name, body, index } = row
+      try {
+        const item = await $fetch<Item>(`/api/workspaces/${props.workspace.id}/items`, {
+          method: "POST",
+          body: { ...row.update, kind, name, body, profile: profile.value, source: ("localFiles" in row ? importSource(row) : undefined) ?? source },
+        })
+        addImportItem(addedIndex, item)
+        changed = true
+        selected.value[index] = false
+      } catch {
+        failure.value = `Couldn’t save ${name}. Review the remaining selection and try again.`
+        break
+      }
     }
+  } finally {
+    if (changed) addedVersion.value++
+    emit("refresh")
+    busy.value = false
   }
-  emit("refresh")
-  busy.value = false
 }
 </script>
 

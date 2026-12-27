@@ -664,3 +664,303 @@ test("projectPrefilter skips unrelated files with ANSI \\u001b and \\/ escapes w
     ["needle boundary claude", "needle boundary codex"],
   )
 })
+
+test("incremental cursor resume matches cold full parse for active Claude and Codex appends without re-reading committed turns", t => {
+  const { home, project, cache, env, file, search } = fixture(t)
+  const codexFile = join(home, "codex/sessions/rollout-active.jsonl")
+  const coldVerify = (query, label) => {
+    const coldCache = mkdtempSync(join(home, "cold-"))
+    const cold = sessionSearch({ project, home, cache: coldCache, env })
+    assert.deepEqual(search(query), cold(query), label)
+  }
+
+  // Multi-turn Claude transcript with an open turn that has a pending MCP call.
+  const claudeRows = [
+    { ...claude(project, "needle alpha one"), uuid: "u1", timestamp: "2026-10-22T11:00:00Z" },
+    { type: "assistant", sessionId: "native", cwd: project, timestamp: "2026-10-22T11:00:01Z", message: { content: "x".repeat(4000) } },
+    { ...claude(project, "needle alpha two"), uuid: "u2", timestamp: "2026-10-22T11:01:00Z" },
+    { type: "assistant", sessionId: "native", cwd: project, timestamp: "2026-10-22T11:01:01Z", message: { content: [{ type: "tool_use", id: "mc1", name: "mcp__drop__publish", input: { body: "secret-claude-in" } }] } },
+  ]
+  writeFileSync(file, encode(...claudeRows))
+
+  // Multi-turn Codex transcript: completed turn 1 + open turn 2 with pending MCP call.
+  const codexRows = [
+    { type: "session_meta", timestamp: "2026-10-22T11:00:00Z", payload: { id: "cx1", cwd: project } },
+    { type: "event_msg", timestamp: "2026-10-22T11:00:01Z", payload: { type: "task_started", turn_id: "t1" } },
+    { type: "event_msg", timestamp: "2026-10-22T11:00:02Z", payload: { type: "user_message", message: "needle beta one" } },
+    { type: "event_msg", timestamp: "2026-10-22T11:00:03Z", payload: { type: "task_complete" } },
+    { type: "event_msg", timestamp: "2026-10-22T11:02:00Z", payload: { type: "task_started", turn_id: "t2" } },
+    { type: "event_msg", timestamp: "2026-10-22T11:02:01Z", payload: { type: "user_message", message: "needle beta two" } },
+    { type: "response_item", timestamp: "2026-10-22T11:02:02Z", payload: { type: "function_call", call_id: "cx-mc1", namespace: "mcp__drop", name: "read", arguments: "{}" } },
+  ]
+  writeFileSync(codexFile, encode(...codexRows))
+
+  coldVerify({ query: "needle" }, "initial index parity")
+
+  // Append late tool_result to open turns in both Claude and Codex.
+  appendFileSync(file, encode({
+    type: "user", sessionId: "native", cwd: project, timestamp: "2026-10-22T11:01:05Z",
+    message: { content: [{ type: "tool_result", tool_use_id: "mc1", is_error: true, content: "secret-claude-out" }] },
+  }))
+  appendFileSync(codexFile, encode({
+    type: "event_msg", timestamp: "2026-10-22T11:02:05Z",
+    payload: { type: "item_completed", item: { type: "McpToolCall", id: "cx-mc1", server: "drop", tool: "read", status: "completed" } },
+  }))
+
+  // Verify incremental resume did not re-parse turn 1 of either transcript.
+  const parsedTexts = []
+  const origParse = JSON.parse
+  const parseMock = t.mock.method(JSON, "parse", (text, ...args) => {
+    parsedTexts.push(String(text))
+    return origParse(text, ...args)
+  })
+  let afterTool
+  try {
+    afterTool = search({ query: "needle" })
+  } finally {
+    parseMock.mock.restore()
+  }
+  assert.equal(parsedTexts.some(s => s.includes("needle alpha one")), false, "Claude turn 1 must not be re-parsed")
+  assert.equal(parsedTexts.some(s => s.includes("needle beta one")), false, "Codex turn 1 must not be re-parsed")
+  assert.equal(afterTool.matches.find(m => m.turn === "u2").tools[0].status, "failure")
+  assert.equal(afterTool.matches.find(m => m.turn === "t2").tools[0].status, "success")
+  coldVerify({ query: "needle" }, "after late tool results parity")
+
+  // Close Codex turn 2 and append multi-turn updates to both transcripts, then verify via a fresh search instance (SQLite cursor).
+  appendFileSync(file, encode(
+    { ...claude(project, "needle alpha three"), uuid: "u3", timestamp: "2026-10-22T11:03:00Z" },
+    { ...claude(project, "needle alpha four"), uuid: "u4", timestamp: "2026-10-22T11:04:00Z" },
+  ))
+  appendFileSync(codexFile, encode(
+    { type: "event_msg", timestamp: "2026-10-22T11:02:10Z", payload: { type: "task_complete" } },
+    { type: "event_msg", timestamp: "2026-10-22T11:05:00Z", payload: { type: "task_started", turn_id: "t3" } },
+    { type: "event_msg", timestamp: "2026-10-22T11:05:01Z", payload: { type: "user_message", message: "needle beta three" } },
+  ))
+  const freshSearch = sessionSearch({ project, home, cache, env })
+  const coldCache = mkdtempSync(join(home, "cold-final-"))
+  const cold = sessionSearch({ project, home, cache: coldCache, env })
+  assert.deepEqual(freshSearch({ query: "needle" }), cold({ query: "needle" }))
+
+  const cachePath = join(cache, readdirSync(cache)[0])
+  assert.doesNotMatch(readFileSync(cachePath, "latin1"), /secret-claude-in|secret-claude-out/)
+})
+
+test("skipped non-matching transcripts scan only appended tails and transition cleanly to full index when a project line arrives", t => {
+  const { home, project, other, cache, search } = fixture(t)
+  const foreignProject = join(home, "secret-foreign-workspace")
+  mkdirSync(foreignProject, { recursive: true })
+  const claudeOther = join(home, ".claude/projects/other-active.jsonl")
+  const codexOther = join(home, "codex/sessions/rollout-other-active.jsonl")
+  const pad = "z".repeat(4000)
+
+  writeFileSync(claudeOther, encode(
+    ...Array.from({ length: 20 }, (_, i) => ({
+      type: "assistant", sessionId: "fo-c", cwd: foreignProject, message: { content: `${pad} ${i}` },
+    })),
+  ))
+  writeFileSync(codexOther, encode(
+    { type: "session_meta", payload: { id: "fo-x", cwd: foreignProject } },
+    ...Array.from({ length: 20 }, (_, i) => ({
+      type: "event_msg", payload: { type: "user_message", message: `${pad} ${i}` },
+    })),
+  ))
+
+  assert.deepEqual(search({ query: "needle" }), { matches: [], skipped: 0 })
+
+  // Verify foreign workspace name is not stored anywhere in the cache DB (including skipped cursors).
+  const cachePath = join(cache, readdirSync(cache)[0])
+  assert.doesNotMatch(readFileSync(cachePath, "latin1"), /secret-foreign-workspace/)
+
+  // Append non-matching lines: must read only the small tail + anchor blocks, not the full ~80 KB files.
+  appendFileSync(claudeOther, encode({ type: "assistant", sessionId: "fo-c", cwd: other, message: { content: "still unrelated" } }))
+  appendFileSync(codexOther, encode({ type: "event_msg", payload: { type: "user_message", message: "still unrelated codex" } }))
+
+  let bytesRead = 0
+  const origReadSync = fs.readSync
+  const readMock = t.mock.method(fs, "readSync", (fd, buf, offset, len, pos) => {
+    const n = origReadSync(fd, buf, offset, len, pos)
+    bytesRead += n
+    return n
+  })
+  syncBuiltinESMExports()
+  try {
+    assert.deepEqual(search({ query: "needle" }), { matches: [], skipped: 0 })
+  } finally {
+    readMock.mock.restore()
+    syncBuiltinESMExports()
+  }
+  assert.ok(bytesRead < 20_000, `expected tail-only prefilter reads (<20KB), read ${bytesRead} bytes`)
+
+  // Appending a matching project line transitions both transcripts cleanly to full indexing.
+  appendFileSync(claudeOther, encode({ ...claude(project, "needle transitioned claude"), sessionId: "fo-c", uuid: "tr-c" }))
+  appendFileSync(codexOther, encode(
+    { type: "turn_context", payload: { cwd: project } },
+    { type: "event_msg", payload: { type: "task_started", turn_id: "tr-x" } },
+    { type: "event_msg", payload: { type: "user_message", message: "needle transitioned codex" } },
+  ))
+  const afterMatch = search({ query: "needle" })
+  assert.equal(afterMatch.skipped, 0)
+  assert.deepEqual(
+    afterMatch.matches.map(m => m.excerpt).sort(),
+    ["needle transitioned claude", "needle transitioned codex"],
+  )
+  assert.doesNotMatch(readFileSync(cachePath, "latin1"), /secret-foreign-workspace/)
+
+  // A previously skipped file growing past MAX_LINE on append is still caught and counted as skipped.
+  const hugeSkip = join(home, ".claude/projects/growing-huge.jsonl")
+  writeFileSync(hugeSkip, JSON.stringify({ timestamp, type: "assistant", sessionId: "gh", cwd: other, message: { content: "x".repeat(10 << 20) } }))
+  assert.equal(search({ query: "needle" }).skipped, 0)
+  appendFileSync(hugeSkip, "y".repeat(7 << 20) + "\n")
+  const afterHuge = search({ query: "needle" })
+  assert.equal(afterHuge.skipped, 1)
+  assert.equal(afterHuge.matches.length, 2)
+})
+
+test("cursor invalidation handles truncation, in-place edits, rotation, corrupt EOF appends, and preserves secure-delete", t => {
+  const { project, other, cache, file, search } = fixture(t)
+  const pad = "p".repeat(1500)
+  const buildTranscript = (t1, t2, padChar = "p") => encode(
+    { ...claude(project, t1), uuid: "u1", timestamp: "2026-10-22T11:00:00Z" },
+    { type: "assistant", sessionId: "native", cwd: project, timestamp: "2026-10-22T11:00:01Z", message: { content: padChar.repeat(pad.length) } },
+    { ...claude(project, t2), uuid: "u2", timestamp: "2026-10-22T11:01:00Z" },
+  )
+
+  writeFileSync(file, buildTranscript("needle secret-one", "needle secret-two"))
+  assert.deepEqual(search({ query: "needle" }).matches.map(m => m.excerpt), ["needle secret-two", "needle secret-one"])
+  const cachePath = join(cache, readdirSync(cache)[0])
+
+  // 1a. In-place edit in the head (same inode, same size, before turnStartOffset) falls back to full replay and erases old prompt.
+  const edited = buildTranscript("needle edited-one", "needle secret-two")
+  assert.equal(Buffer.byteLength(edited), statSync(file).size)
+  const fd = fs.openSync(file, "r+")
+  try {
+    fs.writeSync(fd, Buffer.from(edited), 0, Buffer.byteLength(edited), 0)
+  } finally {
+    fs.closeSync(fd)
+  }
+  assert.deepEqual(search({ query: "needle" }).matches.map(m => m.excerpt), ["needle secret-two", "needle edited-one"])
+  assert.doesNotMatch(readFileSync(cachePath, "latin1"), /secret-one/)
+
+  // 1b. In-place edit in the tail window right before turnStartOffset (head unchanged) also invalidates the cursor.
+  const tailEdited = buildTranscript("needle edited-one", "needle secret-two", "q")
+  assert.equal(Buffer.byteLength(tailEdited), statSync(file).size)
+  const fd2 = fs.openSync(file, "r+")
+  try {
+    fs.writeSync(fd2, Buffer.from(tailEdited), 0, Buffer.byteLength(tailEdited), 0)
+  } finally {
+    fs.closeSync(fd2)
+  }
+  const tailReads = []
+  const origParse = JSON.parse
+  const parseMock = t.mock.method(JSON, "parse", (text, ...args) => {
+    tailReads.push(String(text))
+    return origParse(text, ...args)
+  })
+  try {
+    assert.deepEqual(search({ query: "needle" }).matches.map(m => m.excerpt), ["needle secret-two", "needle edited-one"])
+  } finally {
+    parseMock.mock.restore()
+  }
+  assert.equal(tailReads.some(s => s.includes("needle edited-one")), true, "tail mismatch must trigger full replay from byte 0")
+
+  // 2. Truncation below turnStartOffset falls back cleanly and erases turn 2.
+  writeFileSync(file, encode({ ...claude(project, "needle edited-one"), uuid: "u1", timestamp: "2026-10-22T11:00:00Z" }))
+  assert.deepEqual(search({ query: "needle" }).matches.map(m => m.excerpt), ["needle edited-one"])
+  assert.doesNotMatch(readFileSync(cachePath, "latin1"), /secret-two/)
+
+  // 3. Log rotation (new inode via rename) with same or larger size falls back cleanly.
+  writeFileSync(file, buildTranscript("needle before-rot", "needle open-rot"))
+  assert.equal(search({ query: "needle" }).matches.length, 2)
+  const rotated = file + ".next"
+  writeFileSync(rotated, buildTranscript("needle after-rot1", "needle after-rot2") + encode({ type: "assistant", sessionId: "native", cwd: project, message: { content: "extra" } }))
+  renameSync(rotated, file)
+  assert.deepEqual(search({ query: "needle" }).matches.map(m => m.excerpt), ["needle after-rot2", "needle after-rot1"])
+  assert.doesNotMatch(readFileSync(cachePath, "latin1"), /before-rot|open-rot/)
+
+  // 4. Corrupt JSON appended at EOF of a multi-turn file erases ALL prior turns and counts skipped = 1.
+  appendFileSync(file, "{corrupt json\n")
+  assert.deepEqual(search({ query: "needle" }), { matches: [], skipped: 1 })
+  assert.doesNotMatch(readFileSync(cachePath, "latin1"), /after-rot1|after-rot2/)
+
+  // 5. Rewriting a matching file to non-matching erases all turns and skips cleanly.
+  writeFileSync(file, buildTranscript("needle restored", "needle restored2"))
+  assert.equal(search({ query: "needle" }).matches.length, 2)
+  writeFileSync(file, encode(claude(other, "needle only-other")))
+  assert.deepEqual(search({ query: "needle" }), { matches: [], skipped: 0 })
+  assert.doesNotMatch(readFileSync(cachePath, "latin1"), /restored|only-other/)
+})
+
+test("legacy pre-migration cache DB without cursor or turn_offset auto-migrates cleanly", t => {
+  const { home, project, cache, env, file } = fixture(t)
+  writeFileSync(file, encode(
+    { ...claude(project, "needle legacy one"), uuid: "u1", timestamp: "2026-10-22T11:00:00Z" },
+    { ...claude(project, "needle legacy two"), uuid: "u2", timestamp: "2026-10-22T11:01:00Z" },
+  ))
+
+  // First create the DB via search to obtain the exact hashed filename, then recreate it with the legacy schema.
+  const firstSearch = sessionSearch({ project, home, cache, env })
+  assert.equal(firstSearch({ query: "needle" }).matches.length, 2)
+  const cachePath = join(cache, readdirSync(cache)[0])
+  rmSync(cachePath)
+
+  const legacy = new DatabaseSync(cachePath)
+  legacy.exec(`
+    PRAGMA foreign_keys = ON;
+    CREATE TABLE inputs(id TEXT PRIMARY KEY, stamp TEXT NOT NULL);
+    CREATE TABLE turns(
+      id INTEGER PRIMARY KEY, origin TEXT NOT NULL REFERENCES inputs(id) ON DELETE CASCADE,
+      source TEXT, session TEXT, turn TEXT, event TEXT, at INTEGER, tools TEXT
+    );
+    CREATE INDEX origins ON turns(origin);
+    CREATE INDEX turns_non_t3_session ON turns(session) WHERE source != 't3';
+    CREATE VIRTUAL TABLE prompts USING fts5(prompt, tokenize='unicode61 remove_diacritics 2');
+    CREATE TRIGGER forget AFTER DELETE ON turns BEGIN
+      DELETE FROM prompts WHERE rowid = old.id;
+    END;
+    CREATE TABLE managed(digest TEXT PRIMARY KEY);
+    INSERT INTO prompts(prompts, rank) VALUES ('secure-delete', 1);
+    INSERT INTO inputs VALUES ('stale-input', 'stale-stamp');
+    INSERT INTO turns VALUES (1, 'stale-input', 'claude', 'old', 't', '0', 1000, '[]');
+    INSERT INTO prompts(rowid, prompt) VALUES (1, 'needle stale');
+  `)
+  legacy.close()
+
+  // New sessionSearch instance must auto-migrate the legacy DB and support incremental appends afterward.
+  const migratedSearch = sessionSearch({ project, home, cache, env })
+  const res = migratedSearch({ query: "needle" })
+  assert.equal(res.skipped, 0)
+  assert.deepEqual(res.matches.map(m => m.excerpt), ["needle legacy two", "needle legacy one"])
+
+  const inspect = new DatabaseSync(cachePath, { readOnly: true })
+  t.after(() => inspect.close())
+  assert.ok(inspect.prepare("SELECT 1 FROM pragma_table_info('inputs') WHERE name = 'cursor'").get())
+  assert.ok(inspect.prepare("SELECT 1 FROM pragma_table_info('turns') WHERE name = 'turn_offset'").get())
+  assert.ok(inspect.prepare("SELECT at FROM store_maintenance").get().at)
+
+  // Subsequent append works incrementally on the migrated DB.
+  appendFileSync(file, encode({ ...claude(project, "needle legacy three"), uuid: "u3", timestamp: "2026-10-22T11:02:00Z" }))
+  assert.deepEqual(migratedSearch({ query: "needle" }).matches.map(m => m.excerpt), [
+    "needle legacy three",
+    "needle legacy two",
+    "needle legacy one",
+  ])
+})
+
+test("same-size redactions outside both cursor hash windows remove closed prompts", t => {
+  const { project, file, search } = fixture(t)
+  const padding = { type: "assistant", cwd: project, sessionId: "native", message: { content: "p".repeat(2048) } }
+  const original = encode(padding, claude(project, "needle secret"), padding, { ...claude(project, "open"), uuid: "open" })
+  writeFileSync(file, original)
+  assert.equal(search({ query: "secret" }).matches.length, 1)
+  writeFileSync(file, original.replace("secret", "public"))
+  fs.utimesSync(file, 1, 1)
+  assert.equal(search({ query: "secret" }).matches.length, 0)
+  assert.equal(search({ query: "public" }).matches.length, 1)
+})
+
+test("assistant-only session metadata cannot persist nested payloads", t => {
+  const { project, file, search, cache } = fixture(t)
+  writeFileSync(file, encode({ type: "assistant", cwd: project, sessionId: { payload: "nestedSentinel" } }))
+  search({ query: "needle" })
+  assert.equal(readFileSync(join(cache, readdirSync(cache)[0])).includes("nestedSentinel"), false)
+})
