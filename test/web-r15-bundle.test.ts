@@ -187,6 +187,178 @@ test("vitehub-ui-prune-css strips dead widget rules while preserving every used 
   assert.equal(transformed.code, '[data-slot="button"]{display:flex}')
 })
 
+test("vitehub-ui-prune-css prunes ui-* custom-element selectors, dead :has() branches, and unused slot families while protecting --ui-*, :not(), and live slots", () => {
+  const sample = [
+    "@layer ui-sdk;",
+    "@layer ui-sdk{",
+    ":where(:root,:host){--ui-bg:#fff;--ui-border:#ccc;--ui-font-mono:ui-monospace,monospace}",
+    "@keyframes ui-toast-progress{from{transform:scaleX(1)}to{transform:scaleX(0)}}",
+    // ui-* HTML custom-element tag selectors must be stripped while [data-slot=input] survives.
+    'ui-input{border:1px solid var(--ui-border)}',
+    'ui-input,[data-slot="input"]{height:2.5rem;color:var(--ui-bg)}',
+    'div > ui-button:hover{opacity:.9}',
+    '[data-slot="button"]:has(>ui-input){gap:4px}',
+    // Non-tag ui-* tokens must NEVER be stripped.
+    ':-moz-ui-invalid{box-shadow:none}',
+    '.ui-custom-class{display:block}',
+    '#ui-custom-id{display:block}',
+    '[data-foo="ui-input"]{display:inline}',
+    '[data-slot="input"][data-bar=ui-input]{font-size:14px}',
+    // :has() branches referencing blocked slots or ui-* elements must be pruned; live branches stay.
+    ':not([data-slot=field]):has(>[data-slot=date-picker-input]){display:grid}',
+    ':not([data-slot=field]):has(>ui-date-picker-input+:is(ui-date-picker-trigger,ui-date-picker-clear)){position:relative}',
+    ':is(label,[data-slot=label]):has(>:is([data-slot=checkbox],[data-slot=radio],[data-slot=switch])){display:flex;&>:is([data-slot=checkbox],[data-slot=radio]){margin:0}&>[data-slot=switch]{padding:0}color:inherit}',
+    '[data-slot="input"]{padding:8px;&:has([data-slot=input-clear]){padding-inline-end:2rem}font-size:14px}',
+    // :not(...) must NEVER be mutated, even when referencing blocked slots or ui-* elements.
+    ':not(ui-input){box-sizing:border-box}',
+    ':not([data-slot="select-content"]){outline:0}',
+    ':not(:has([data-slot="date-picker-input"])){display:block}',
+    // Verified-unused slot families & [data-markdown-image] must be pruned.
+    '[data-slot="select-content"]{min-width:8rem}',
+    '[data-slot="select-item"]{padding:4px}',
+    '[data-slot="select-item-indicator"]{width:1rem}',
+    '[data-slot="select-group"]{display:block}',
+    '[data-slot="select-value"]{flex:1}',
+    '[data-slot="select-viewport"]{padding:2px}',
+    '[data-slot="select-scroll-up"]{height:16px}',
+    '[data-slot="select-separator"]{height:1px}',
+    '[data-slot="select-label"]{font-weight:500}',
+    '[data-slot="select-clear"]{cursor:pointer}',
+    '[data-slot="select-indicator"]{opacity:.7}',
+    '[data-slot="select-icon"]{width:1rem}',
+    '[data-slot="select-select-all"]{padding:4px}',
+    '[data-slot="trigger-menu-input"]{width:100%}',
+    '[data-slot="input-group"]{display:flex}',
+    '[data-slot="input-clear"]{cursor:pointer}',
+    '[data-slot="relative-time"]{white-space:nowrap}',
+    '[data-slot="markdown-image-toolbar"]{display:flex}',
+    '[data-slot="dialog-trigger"][data-markdown-image]{cursor:zoom-in}',
+    '.vh-typeset p:has(>[data-slot=dialog-trigger][data-markdown-image]:only-child){margin:0}',
+    // Live slots must all survive intact.
+    '[data-slot="select-trigger"]{height:2.5rem}',
+    '[data-slot="toggle"]{display:inline-flex}',
+    '[data-slot="toolbar"]{display:flex}',
+    '[data-slot="progress"]{height:4px}',
+    '[data-slot="field"]{display:flex}',
+    '[data-slot="checkbox"]{width:1rem}',
+    '[data-slot="trigger-menu-content"]{min-width:10rem}',
+    "}",
+  ].join("\n")
+
+  const pruned = pruneViteHubUICss(sample)
+
+  const mustStrip = [
+    "ui-input{",
+    "div > ui-button:hover",
+    ":has(>ui-input)",
+    "date-picker-input",
+    "ui-date-picker-input",
+    "[data-slot=radio]",
+    "[data-slot=switch]",
+    "select-content]{",
+    "select-item",
+    "select-group",
+    "select-value",
+    "select-viewport",
+    "select-scroll",
+    "select-separator",
+    "select-label",
+    "select-clear",
+    "select-indicator",
+    "select-icon",
+    "select-select-all",
+    "trigger-menu-input",
+    "input-group",
+    "input-clear",
+    "relative-time",
+    "markdown-image-toolbar",
+    "[data-markdown-image]",
+  ]
+  for (const needle of mustStrip) {
+    if (needle === "date-picker-input") {
+      // Only the :not(:has(...)) copy may remain; the positive :has(...) rule must be gone.
+      assert.equal(pruned.includes(':not([data-slot=field]):has(>[data-slot=date-picker-input])'), false)
+      continue
+    }
+    assert.equal(pruned.includes(needle), false, `expected ${needle} to be pruned`)
+  }
+
+  const mustKeep = [
+    "--ui-bg:#fff",
+    "--ui-border:#ccc",
+    "--ui-font-mono:ui-monospace,monospace",
+    "@keyframes ui-toast-progress{from{transform:scaleX(1)}to{transform:scaleX(0)}}",
+    '[data-slot="input"]{height:2.5rem;color:var(--ui-bg)}',
+    ":-moz-ui-invalid{box-shadow:none}",
+    ".ui-custom-class{display:block}",
+    "#ui-custom-id{display:block}",
+    '[data-foo="ui-input"]{display:inline}',
+    '[data-slot="input"][data-bar=ui-input]{font-size:14px}',
+    ":is(label,[data-slot=label]):has(>:is([data-slot=checkbox])){display:flex;&>:is([data-slot=checkbox]){margin:0}color:inherit}",
+    '[data-slot="input"]{padding:8px;font-size:14px}',
+    ":not(ui-input){box-sizing:border-box}",
+    ':not([data-slot="select-content"]){outline:0}',
+    ':not(:has([data-slot="date-picker-input"])){display:block}',
+    '[data-slot="select-trigger"]{height:2.5rem}',
+    '[data-slot="toggle"]{display:inline-flex}',
+    '[data-slot="toolbar"]{display:flex}',
+    '[data-slot="progress"]{height:4px}',
+    '[data-slot="field"]{display:flex}',
+    '[data-slot="checkbox"]{width:1rem}',
+    '[data-slot="trigger-menu-content"]{min-width:10rem}',
+  ]
+  for (const needle of mustKeep) {
+    assert.ok(pruned.includes(needle), `expected ${needle} to survive pruning`)
+  }
+
+  // Verify real package stylesheets drop all dead ui-* custom elements and :has(date-picker|combobox) rules.
+  const defaultCss = readFileSync(new URL("../node_modules/@vite-hub/kit/dist/styles/default.css", import.meta.url), "utf8")
+  const coreCss = readFileSync(new URL("../node_modules/@vite-hub/ui/dist/styles/core.css", import.meta.url), "utf8")
+  const prunedDefault = pruneViteHubUICss(defaultCss)
+  const prunedCore = pruneViteHubUICss(coreCss)
+  assert.equal(prunedDefault.includes("ui-date-picker-"), false)
+  assert.equal(prunedDefault.includes("ui-combobox-"), false)
+  assert.equal(prunedDefault.includes("data-slot=select-content"), false)
+  assert.equal(prunedDefault.includes("[data-slot=input-group]{"), false)
+  assert.ok(prunedDefault.includes(":not([data-slot=input-group]>*)"), "default.css must preserve :not([data-slot=input-group]>*)")
+  assert.equal(prunedCore.includes("data-markdown-image"), false)
+  assert.equal(prunedCore.includes("data-slot=relative-time"), false)
+  assert.ok(prunedDefault.includes("--ui-background"))
+  assert.ok(prunedDefault.includes("@keyframes ui-toast-progress"))
+  for (const live of [
+    "button",
+    "input",
+    "textarea",
+    "dialog-content",
+    "menu-content",
+    "tabs-tab",
+    "toast",
+    "tooltip-content",
+    "command",
+    "checkbox",
+    "field",
+    "select-trigger",
+    "toggle",
+    "toolbar",
+    "progress",
+    "spinner",
+    "visually-hidden",
+  ]) {
+    assert.ok(prunedDefault.includes(live), `default.css must retain live slot ${live}`)
+  }
+  for (const live of [
+    "badge",
+    "empty",
+    "vh-primitive-rail",
+    "line-chart",
+    "vh-markdown-editor",
+    "inline-edit",
+    "vh-typeset",
+  ]) {
+    assert.ok(prunedCore.includes(live), `core.css must retain live primitive ${live}`)
+  }
+})
+
 test("UiButton and UiInput render native HTML elements with full prop, v-model, and focus() parity", async (t) => {
   const buttonSource = readFileSync(new URL("../app/components/ui/Button.vue", import.meta.url), "utf8")
   const inputSource = readFileSync(new URL("../app/components/ui/Input.vue", import.meta.url), "utf8")
@@ -442,7 +614,9 @@ test("CSS dedupe, skill-catalog lazy middleware, Home preloads, and prompt.webp 
 
   const mw = readFileSync(new URL("../server/middleware/skill-catalog.ts", import.meta.url), "utf8")
   assert.equal(/^import\s+.*skill-catalog/m.test(mw), false, "middleware must not statically import skill-catalog")
-  assert.ok(mw.includes('await import("../utils/skill-catalog")'), "middleware should lazy-import skill-catalog")
+  assert.equal(/^import\s+.*vite-hub\/database/m.test(mw), false, "middleware must not statically import vite-hub/database")
+  assert.ok(mw.includes('import("../utils/skill-catalog")'), "middleware should lazy-import skill-catalog")
+  assert.ok(mw.includes('import("vite-hub/database")'), "middleware should lazy-import vite-hub/database")
 
   const skillCatalog = readFileSync(new URL("../server/utils/skill-catalog.ts", import.meta.url), "utf8")
   assert.equal(skillCatalog.includes('from "yaml"'), false, "skill-catalog.ts must not import yaml")
