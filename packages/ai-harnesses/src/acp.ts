@@ -126,8 +126,10 @@ async function select(agent: ClientContext, setup: NewSessionResponse, profile: 
 async function inspect(agent: ClientContext, init: InitializeResponse) {
   const caps = init.agentCapabilities
   const checkedAt = new Date().toISOString()
-  const auth = caps?.auth?.status && await agent.request("auth/status", {}, timeout())
-  const quota = caps?.quota && await agent.request("quota/status", {}, timeout()).catch(() => undefined)
+  const [auth, quota] = await Promise.all([
+    caps?.auth?.status ? agent.request("auth/status", {}, timeout()) : undefined,
+    caps?.quota ? agent.request("quota/status", {}, timeout()).catch(() => undefined) : undefined,
+  ])
   const windows = quota?.pools.flatMap(pool => pool.meters.flatMap(meter => {
     if (meter.usedPercent == null) return []
     const kind = meter.window === "PT5H" ? "session" as const : meter.window === "P7D" ? "weekly" as const : "other" as const

@@ -111,35 +111,108 @@ export function matches(notice: Notice, match: Match): boolean {
   )
 }
 
+const EMPTY: readonly Notice[] = []
+const cloneNotice = (notice: Notice): Notice => ({ ...notice, declined: notice.declined.slice() })
+const cloneListener = (listener: Listener): Listener =>
+  listener.projects === undefined ? { ...listener } : { ...listener, projects: listener.projects.slice() }
+
+function indexNotice(map: Map<string, Notice[]>, key: string, notice: Notice): void {
+  const bucket = map.get(key)
+  if (bucket) bucket.push(notice)
+  else map.set(key, [notice])
+}
+
+function applyPatch(notice: Notice, patch: NoticePatch): void {
+  if (patch.status !== undefined) notice.status = patch.status
+  if (patch.via !== undefined) notice.via = patch.via
+  if (patch.session !== undefined) notice.session = patch.session
+  if (patch.ackedAt !== undefined) notice.ackedAt = patch.ackedAt
+  if (patch.takenAt !== undefined) notice.takenAt = patch.takenAt
+  if (patch.takenBy !== undefined) notice.takenBy = patch.takenBy
+  if (patch.declined !== undefined) notice.declined = patch.declined.slice()
+}
+
 /** Keeps everything in this process. For tests and as the reference for a database-backed store. */
 export function memoryStore(): ConnectStore {
   const notices: Notice[] = []
+  const byId = new Map<string, Notice[]>()
+  const byOwner = new Map<string, Notice[]>()
+  const byMessageId = new Map<string, Notice[]>()
+  const byDrop = new Map<string, Notice[]>()
   const listeners = new Map<string, Map<string, Listener>>()
   let seq = 0
-  const of = (owner: string | null, match: Match) =>
-    notices.filter((notice) => (owner === null || notice.owner === owner) && matches(notice, match))
+
+  function candidates(owner: string | null, match: Match, sorted: boolean): readonly Notice[] {
+    if (match.ids !== undefined) {
+      if (match.ids.length === 0) return EMPTY
+      if (match.ids.length === 1) {
+        const only = match.ids[0]
+        return only === undefined ? EMPTY : (byId.get(only) ?? EMPTY)
+      }
+      const seen = new Set<string>()
+      const bucket: Notice[] = []
+      for (const id of match.ids) {
+        if (seen.has(id)) continue
+        seen.add(id)
+        const list = byId.get(id)
+        if (list) for (const notice of list) bucket.push(notice)
+      }
+      if (sorted && bucket.length > 1) bucket.sort((a, b) => a.seq - b.seq)
+      return bucket
+    }
+    if (match.messageId !== undefined) return byMessageId.get(match.messageId) ?? EMPTY
+    if (owner !== null && match.dropId !== undefined) return byDrop.get(`${owner}\0${match.dropId}`) ?? EMPTY
+    if (owner !== null) return byOwner.get(owner) ?? EMPTY
+    return notices
+  }
+
+  const of = (owner: string | null, match: Match): Notice[] => {
+    const out: Notice[] = []
+    for (const notice of candidates(owner, match, true)) {
+      if ((owner === null || notice.owner === owner) && matches(notice, match)) out.push(notice)
+    }
+    return out
+  }
+
+  const anyMatch = (owner: string | null, match: Match): boolean => {
+    for (const notice of candidates(owner, match, false)) {
+      if ((owner === null || notice.owner === owner) && matches(notice, match)) return true
+    }
+    return false
+  }
+
   return {
     async insert(row, unless = []) {
-      if (unless.some((match) => of(row.owner, match).length)) return null
-      const notice = { ...structuredClone(row), seq: ++seq }
+      if (unless.some((match) => anyMatch(row.owner, match))) return null
+      const notice: Notice = { ...row, declined: row.declined.slice(), seq: ++seq }
       notices.push(notice)
-      return structuredClone(notice)
+      indexNotice(byId, notice.id, notice)
+      indexNotice(byOwner, notice.owner, notice)
+      if (notice.messageId !== undefined) indexNotice(byMessageId, notice.messageId, notice)
+      indexNotice(byDrop, `${notice.owner}\0${notice.dropId}`, notice)
+      return cloneNotice(notice)
     },
     async find(owner, match) {
-      return structuredClone(of(owner, match))
+      return of(owner, match).map(cloneNotice)
     },
     async update(owner, match, patch) {
       const changed = of(owner, match)
-      const set = Object.fromEntries(Object.entries(patch).filter(([, value]) => value !== undefined))
-      for (const notice of changed) Object.assign(notice, structuredClone(set))
-      return structuredClone(changed)
+      for (const notice of changed) applyPatch(notice, patch)
+      return changed.map(cloneNotice)
     },
     async hear(owner, listener) {
-      const mine = listeners.get(owner) ?? new Map()
-      listeners.set(owner, mine.set(listener.id, structuredClone(listener)))
+      const mine = listeners.get(owner) ?? new Map<string, Listener>()
+      listeners.set(owner, mine.set(listener.id, cloneListener(listener)))
     },
     async heard(owner, now) {
-      return [...(listeners.get(owner)?.values() ?? [])].filter((listener) => listener.until > now).map((listener) => structuredClone(listener))
+      const result: Listener[] = []
+      const mine = listeners.get(owner)
+      if (mine) {
+        for (const listener of mine.values()) {
+          if (listener.until > now) result.push(cloneListener(listener))
+        }
+      }
+      return result
     },
     async forget(owner, id) {
       if (id === undefined) listeners.delete(owner)

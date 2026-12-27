@@ -17,16 +17,26 @@ if (args.includes("--extension")) {
 }
 log({ args, cwd: process.cwd(), gateway: process.env.GATEWAY, server, home: process.env.HOME })
 const tool = { toolCallId: "tool", toolName: "bash", args: { command: "pwd" } }
+const scenario = process.env.SCENARIO
+let pendingState
 for await (const line of createInterface({ input: process.stdin })) {
   const frame = JSON.parse(line)
   log(frame)
   const reply = data => send({ type: "response", command: frame.type, success: true, id: frame.id, data })
   switch (frame.type) {
     case "get_state":
-      reply({ sessionFile: args.includes("--session") ? args[args.indexOf("--session") + 1] : "/saved/file.jsonl" })
+      if (scenario === "inspect-parallel") {
+        pendingState = () => reply({ sessionFile: "/saved/file.jsonl" })
+      }
+      else reply({ sessionFile: args.includes("--session") ? args[args.indexOf("--session") + 1] : "/saved/file.jsonl" })
       break
     case "get_available_models":
-      reply({ models: [{ provider: "gateway", id: "org/model" }] })
+      if (scenario === "inspect-bad-models") reply({})
+      else {
+        reply({ models: [{ provider: "gateway", id: "org/model" }] })
+        pendingState?.()
+        pendingState = undefined
+      }
       break
     case "clear_queue":
     case "set_model":

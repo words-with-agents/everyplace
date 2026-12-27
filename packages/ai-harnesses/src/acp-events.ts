@@ -8,8 +8,8 @@ import type { CreateElicitationRequest, CreateElicitationResponse, PromptRespons
 import { unrestricted } from "./acp-launch.js"
 import { eventQueue, object, string, type OpenOptions } from "./shared.js"
 
-function insideWorkspace(cwd: string, value: unknown) {
-  if (typeof value !== "string" || !value.trim() || value.includes("\0") || value.split(/[\\/]/).includes("..")) return false
+function insideWorkspace(cwd: string, root: string, value: string) {
+  if (!value.trim() || value.includes("\0") || value.split(/[\\/]/).includes("..")) return false
   if (!isAbsolute(value) && (/^(~|[a-z][a-z0-9+.-]*:)/i.test(value) || (sep === "/" && value.includes("\\")))) return false
   let path = resolve(cwd, value)
   try {
@@ -18,7 +18,7 @@ function insideWorkspace(cwd: string, value: unknown) {
       if (parent === path) return false
       path = parent
     }
-    const local = relative(realpathSync(cwd), realpathSync(path))
+    const local = relative(root, realpathSync(path))
     return !isAbsolute(local) && local !== ".." && !local.startsWith(".." + sep)
   }
   catch {
@@ -53,7 +53,23 @@ function autoApprove(options: OpenOptions, call: RequestPermissionRequest["toolC
       if (change.operation === "move") paths.push(change.oldPath)
     }
   }
-  return paths.length > 0 && paths.length <= 256 && paths.every(path => insideWorkspace(options.cwd, path))
+  if (paths.length === 0 || paths.length > 256) return false
+  const unique = new Set<string>()
+  for (const path of paths) {
+    if (typeof path !== "string") return false
+    unique.add(path)
+  }
+  let root: string
+  try {
+    root = realpathSync(options.cwd)
+  }
+  catch {
+    return false
+  }
+  for (const path of unique) {
+    if (!insideWorkspace(options.cwd, root, path)) return false
+  }
+  return true
 }
 
 export function acpEvents(options: OpenOptions) {

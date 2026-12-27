@@ -153,3 +153,31 @@ test("cancels a run that arrives after the caller aborts during send", async () 
   expect(close).toHaveBeenCalledOnce()
   expect(store.dispose).toHaveBeenCalledOnce()
 })
+
+test("inspects Cursor auth and models concurrently and handles auth errors cleanly", async () => {
+  const { harness, me, list } = fixture()
+  const meGate = Promise.withResolvers<Record<string, never>>()
+  const order: string[] = []
+  me.mockImplementationOnce(() => {
+    order.push("me")
+    return meGate.promise
+  })
+  list.mockImplementationOnce(async () => {
+    order.push("list")
+    meGate.resolve({})
+    return [{ id: "fast", aliases: ["f"] }]
+  })
+  expect(await harness.inspect()).toMatchObject({
+    status: "ready", auth: { status: "authenticated" }, models: [{ slug: "fast", aliases: ["f"] }],
+  })
+  expect(order).toEqual(["me", "list"])
+
+  me.mockRejectedValueOnce(Object.assign(new Error("Bad key"), { name: "AuthenticationError" }))
+  expect(await harness.inspect()).toMatchObject({ status: "error", auth: { status: "unauthenticated" } })
+
+  me.mockClear()
+  list.mockClear()
+  expect(await cursor({ environment: {} }).inspect()).toMatchObject({ status: "error", auth: { status: "unauthenticated" } })
+  expect(me).not.toHaveBeenCalled()
+  expect(list).not.toHaveBeenCalled()
+})

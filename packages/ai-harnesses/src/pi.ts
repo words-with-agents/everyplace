@@ -34,8 +34,10 @@ export const nativePi: Driver = {
   async inspect(options) {
     const rpc = stdioRpc(options, "pi", ["--mode", "rpc", "--no-session", "--offline"])
     try {
-      await rpc.request("get_state")
-      const inventory = await rpc.request("get_available_models")
+      const [, inventory] = await Promise.all([
+        rpc.request("get_state"),
+        rpc.request("get_available_models"),
+      ])
       if (!Array.isArray(inventory.models)) throw new Error("Missing Pi model inventory")
       const models = inventory.models.map(slug).filter(Boolean).map(slug => ({ slug }))
       return {

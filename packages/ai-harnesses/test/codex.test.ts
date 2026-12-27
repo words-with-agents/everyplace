@@ -235,3 +235,24 @@ test("approval-required keeps every command and MCP form interactive", async () 
   }
   expect(asked).toEqual(["command", "network", "extra", "external", "local"])
 })
+
+test("inspects Codex account, limits and models in parallel and isolates optional probe failures", async () => {
+  const parallel = await fixture("inspect-parallel")
+  expect(await nativeCodex.inspect(parallel.options)).toMatchObject({
+    status: "ready", auth: { status: "authenticated" },
+    models: [{ slug: "fixture", aliases: ["model"] }, { slug: "other" }],
+    usageLimits: { windows: [{ kind: "session", usedPercent: 35 }] },
+  })
+  expect((await parallel.frames()).map(frame => frame.method).filter(Boolean)).toEqual([
+    "initialize", "initialized", "account/read", "account/rateLimits/read", "model/list", "model/list",
+  ])
+
+  const degraded = await fixture("inspect-degraded")
+  expect(await nativeCodex.inspect(degraded.options)).toMatchObject({
+    status: "ready", auth: { status: "authenticated" }, models: undefined,
+    usageLimits: { windows: [], unavailable: { reason: "probeFailed" } },
+  })
+
+  const authFail = await fixture("inspect-auth-fail")
+  await expect(nativeCodex.inspect(authFail.options)).rejects.toThrow("Auth failed")
+})

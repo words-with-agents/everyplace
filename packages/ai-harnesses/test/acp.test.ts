@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process"
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises"
 import { createServer } from "node:http"
 import { once } from "node:events"
 import { tmpdir } from "node:os"
@@ -175,6 +175,44 @@ test("allows unattended edits only when every path stays in the workspace", asyn
   expect((await request("move", { path: "src/file", destination: "src/new" })).outcome).toMatchObject({ optionId: "allow" })
   expect((await request("move", { oldPath: "src/file", newPath: "src/new" }, [{ path: "../outside" }])).outcome).toMatchObject({ optionId: "deny" })
   expect((await request("move", { oldPath: "src/file", newPath: "src/new" })).outcome).toMatchObject({ optionId: "allow" })
+
+  // Duplicate paths are deduplicated while preserving the 256-entry cap and non-string rejection.
+  const duplicates = Array.from({ length: 100 }, () => ({ path: "src/file" }))
+  expect((await request("edit", { path: "src/file" }, duplicates)).outcome).toMatchObject({ optionId: "allow" })
+  const overCap = Array.from({ length: 257 }, () => ({ path: "src/file" }))
+  expect((await request("edit", undefined, overCap)).outcome).toMatchObject({ optionId: "deny" })
+  expect((await request("edit", { path: 123 })).outcome).toMatchObject({ optionId: "deny" })
+
+  // Symlink escape out of the workspace is still rejected.
+  const outside = await mkdtemp(join(tmpdir(), "acp-outside-"))
+  onTestFinished(() => rm(outside, { force: true, recursive: true }))
+  await symlink(outside, join(cwd, "escape"))
+  expect((await request("edit", { path: "escape/secret.txt" })).outcome).toMatchObject({ optionId: "deny" })
+
+  // Missing cwd rejects cleanly instead of throwing.
+  const missingCwd = acpEvents({
+    cwd: join(cwd, "does-not-exist"), threadId: "test", settings: {}, environment: {}, runtimeMode: "auto-accept-edits", approvalPolicy: "never", onConnect() {},
+  })
+  expect((await missingCwd.permission({
+    sessionId: "session", toolCall: { kind: "edit", toolCallId: "t", rawInput: { path: "file.txt" } },
+    options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }, { optionId: "deny", name: "Deny", kind: "reject_once" }],
+  })).outcome).toMatchObject({ optionId: "deny" })
+})
+
+test("inspects ACP auth and quota in parallel with preserved dispatch order and error isolation", async () => {
+  const parallel = await fixture("inspect-parallel")
+  expect(await acp(parallel.options).inspect()).toMatchObject({
+    status: "ready", auth: { status: "authenticated" }, usageLimits: { windows: [{ usedPercent: 35, kind: "session" }] },
+  })
+  expect((await parallel.frames()).map(item => item.method)).toEqual([undefined, "initialize", "auth/status", "quota/status"])
+
+  const quotaFail = await fixture("inspect-quota-fail")
+  expect(await acp(quotaFail.options).inspect()).toMatchObject({
+    status: "ready", auth: { status: "authenticated" }, usageLimits: { windows: [], unavailable: { reason: "probeFailed" } },
+  })
+
+  const authFail = await fixture("inspect-auth-fail")
+  expect(await acp(authFail.options).inspect()).toMatchObject({ status: "error" })
 })
 
 test("starts fresh only for Gemini's missing project session response", async () => {
