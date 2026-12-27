@@ -191,11 +191,13 @@ test("codex-launch defers smol-toml and codex-shadow on auto launch and skips sm
   assert.equal(pinnedNoProfile.execArgs.some((a: string) => a.includes("profiles.proxy.model_provider")), false)
 
   // 3. Pinned launch with a top-level profile key loads both codex-shadow and smol-toml and overrides the profile.
-  const pinnedWithProfile = traceRun(
-    { codex: "work" },
-    'profile = "proxy"\n[profiles.proxy]\nmodel_provider = "teleproxy"\n',
-  )
-  assert.equal(pinnedWithProfile.loaded.some((s: string) => s.includes("codex-shadow")), true)
-  assert.equal(pinnedWithProfile.loaded.some((s: string) => s.includes("smol-toml")), true)
-  assert.equal(pinnedWithProfile.execArgs.includes('profiles.proxy.model_provider="openai"'), true)
+  for (const key of ["profile", '"\\u0070rofile"', '"\\U00000070rofile"', '"\\x70rofile"']) {
+    const pinnedWithProfile = traceRun(
+      { codex: "work" },
+      `${key} = "proxy"\n[profiles.proxy]\nmodel_provider = "teleproxy"\n`,
+    )
+    assert.equal(pinnedWithProfile.loaded.some((s: string) => s.includes("codex-shadow")), true)
+    assert.equal(pinnedWithProfile.loaded.some((s: string) => s.includes("smol-toml")), true, key)
+    assert.equal(pinnedWithProfile.execArgs.includes('profiles.proxy.model_provider="openai"'), true, key)
+  }
 })

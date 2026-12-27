@@ -63,7 +63,7 @@ async function profiles(home, args) {
   let top
   try {
     const config = readFileSync(join(home, "config.toml"), "utf8")
-    if (PROFILE_KEY.test(config) || config.includes("\\u")) {
+    if (PROFILE_KEY.test(config) || /\\[uUx]/.test(config)) {
       const { parse } = await loadToml()
       top = parse(config, { integersAsBigInt: "asNeeded" }).profile
     }
