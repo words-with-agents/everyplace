@@ -1,5 +1,13 @@
 export const computerIcons = ["ridge", "server", "tide", "dusk", "forest", "desktop", "mini", "tower"] as const
-export type ComputerIcon = typeof computerIcons[number] | `data:image/png;base64,${string}`
+export type ComputerIconUrl = `/api/workspaces/${string}/machines/${string}/icon${string}`
+export type ComputerIcon =
+  | typeof computerIcons[number]
+  | `data:image/png;base64,${string}`
+  | ComputerIconUrl
+
+export function isComputerIconUrl(icon: ComputerIcon | null | undefined): icon is ComputerIconUrl {
+  return Boolean(icon?.startsWith("/"))
+}
 
 export interface ComputerSession {
   id: string

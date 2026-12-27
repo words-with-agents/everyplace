@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computerIcons, type ComputerIcon } from "../../../shared/computer-activity"
+import { computerIcons, isComputerIconUrl, type ComputerIcon } from "../../../shared/computer-activity"
 import type { Machine, WorkspaceDetail } from "../../../shared/workspace"
 import ComputerDevice from "./ComputerDevice.vue"
 
@@ -18,8 +18,12 @@ async function save() {
   if (!name.value.trim() || saving.value || busy.value) return
   saving.value = true
   try {
+    const currentIcon = icon.value
+    const body = isComputerIconUrl(currentIcon)
+      ? { name: name.value.trim() }
+      : { name: name.value.trim(), icon: currentIcon }
     await $fetch(`/api/workspaces/${props.workspace.id}/machines/${props.machine.id}`, {
-      method: "PATCH", body: { name: name.value.trim(), icon: icon.value },
+      method: "PATCH", body,
     })
     emit("refresh")
     emit("close")
@@ -48,7 +52,7 @@ async function save() {
           </button>
         </fieldset>
         <div class="flex items-center gap-3">
-          <ComputerDevice v-if="icon.startsWith('data:')" :icon="icon" class="w-16" />
+          <ComputerDevice v-if="icon.startsWith('data:') || icon.startsWith('/')" :icon="icon" class="w-16" />
           <UiButton label="Upload computer image" variant="outline" :loading="busy" @click="choose()" />
         </div>
         <p v-if="error" role="alert" class="text-sm text-error">{{ error }}</p>

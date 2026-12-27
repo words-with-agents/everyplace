@@ -115,7 +115,7 @@ export async function workspaceIndexWithWorkspace(
     return { workspaces, organizations, invitations, workspace }
   }
   const row = owned[0]
-  const workspace = row ? buildWorkspaceWithInventory(row, rows, machines, exclusions) : null
+  const workspace = row ? await buildWorkspaceWithInventory(db, row, rows, machines, exclusions) : null
   return { workspaces: found, organizations, invitations, workspace }
 }
 

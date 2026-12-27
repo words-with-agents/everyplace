@@ -244,14 +244,15 @@ test("idle and delta polls omit unchanged static machine blobs, reuse references
   const idleParsed = JSON.parse(idleJson) as WorkspacePoll
   assert.equal(applyWorkspacePoll(held, idleParsed), held)
 
-  // Backward compatibility: omitting `blobs` still sends every static blob.
+  // Backward compatibility: omitting `blobs` still sends every static blob (with custom PNG served as a versioned URL).
+  const expectedIconUrl = `/api/workspaces/${id}/machines/${computers[0]!.machineId}/icon?v=${held.blobTags![0]}`
   const legacyIdle = await getWorkspaceWithInventory(db, "owner", id, null, String(held.revision))
-  assert.equal(legacyIdle.machines[0]!.icon, png)
+  assert.equal(legacyIdle.machines[0]!.icon, expectedIconUrl)
   assert.deepEqual(legacyIdle.machines[0]!.agentFiles, agentFiles)
 
   // Malformed `blobs` safely falls back to sending blobs.
   const badBlobs = await getWorkspaceWithInventory(db, "owner", id, null, String(held.revision), "bad-format,mc_none:")
-  assert.equal(badBlobs.machines[0]!.icon, png)
+  assert.equal(badBlobs.machines[0]!.icon, expectedIconUrl)
 
   // Live fields changed on 1 machine: still omits blobs for all 6 machines and reuses the 5 unchanged machine references.
   const firstId = computers[0]!.machineId
