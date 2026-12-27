@@ -5,7 +5,7 @@ import { ResetBody, TeleproxyReport, type ProxyAccount, type ProxyReport } from 
 import { everyplaceMachines, everyplaceWorkspaces, teleproxyReaders, teleproxyReports as reports } from "../databases/default/everyplace.ts"
 import { canUseTeleproxy } from "./access.ts"
 import { REMOVED_COMPUTER_MESSAGE, resolveMachineWhere, type MachineAuth } from "./device-inline.ts"
-import { batchQueries, teleproxyPrimary, type Db } from "./everyplace.ts"
+import { batchQueries, etagMatches, parseIfNoneMatch, teleproxyPrimary, type Db } from "./everyplace.ts"
 import { OWNER, recordHistory, recordHistoryBatch, withHistory, type Actor, type HistoryBatchItem } from "./history.ts"
 
 export const DeviceQuotaBody = v.variant("action", [
@@ -34,18 +34,59 @@ export async function readTeleproxy(db: Db, userId: string, workspaceId: string,
   return row.report ?? null
 }
 
-export async function readTeleproxyWithReader(db: Db, userId: string, workspaceId: string, users: string) {
+export const TELEPROXY_CACHE_CONTROL = "private, no-cache"
+
+const teleproxyTag = sql<string>`case when ${reports.machineId} is null then 'empty' else ${reports.machineId} || ':' || ${reports.snapshot} || ':' || ${reports.updatedAt} end || ':' || case when ${teleproxyReaders.workspaceId} is null then '0' else '1' end || case when ${reports.reset} is null then '' else ':' || hex(${reports.reset}) end`
+
+function teleproxyMatchedSql(ifNoneMatch: string | null) {
+  const { wildcard, digests } = parseIfNoneMatch(ifNoneMatch)
+  if (wildcard) return sql`1`
+  if (digests.length === 1) return sql`${teleproxyTag} is ${digests[0]}`
+  if (digests.length > 1) return sql`coalesce(${teleproxyTag} in (select value from json_each(${JSON.stringify(digests)})), 0)`
+  return null
+}
+
+export type TeleproxyWorkspaceResponse =
+  | { status: 304; etag: string }
+  | { status: 200; etag: string; body: { report: typeof reports.$inferSelect | null; hasReader: boolean } }
+
+export async function readTeleproxyWithReaderResponse(
+  db: Db,
+  userId: string,
+  workspaceId: string,
+  users: string,
+  ifNoneMatch: string | null = null,
+): Promise<TeleproxyWorkspaceResponse> {
+  const matched = teleproxyMatchedSql(ifNoneMatch)
   const [row] = await db.select({
     workspaceId: everyplaceWorkspaces.id,
-    report: reports,
+    machineId: reports.machineId,
+    snapshot: reports.snapshot,
+    updatedAt: reports.updatedAt,
+    accounts: matched
+      ? sql<typeof reports.$inferSelect.accounts | null>`case when ${matched} then null else ${reports.accounts} end`.mapWith(reports.accounts).as("accounts")
+      : reports.accounts,
+    reset: reports.reset,
     readerWorkspaceId: teleproxyReaders.workspaceId,
+    tag: teleproxyTag.as("tag"),
   }).from(everyplaceWorkspaces)
     .leftJoin(reports, eq(reports.machineId, everyplaceWorkspaces.primaryMachineId))
     .leftJoin(teleproxyReaders, eq(teleproxyReaders.workspaceId, everyplaceWorkspaces.id))
     .where(and(eq(everyplaceWorkspaces.id, workspaceId), eq(everyplaceWorkspaces.userId, userId)))
   if (!row) throw new HTTPError({ status: 404, message: "No profile with that id." })
   if (!canUseTeleproxy(userId, users)) throw new HTTPError({ status: 403, message: "Teleproxy is disabled." })
-  return { report: row.report ?? null, hasReader: Boolean(row.readerWorkspaceId) }
+  const etag = `"${row.tag}"`
+  if (etagMatches(ifNoneMatch, etag)) return { status: 304, etag }
+  const report = row.machineId !== null && row.snapshot !== null && row.updatedAt !== null && row.accounts !== null
+    ? { machineId: row.machineId, snapshot: row.snapshot, updatedAt: row.updatedAt, accounts: row.accounts, reset: row.reset }
+    : null
+  return { status: 200, etag, body: { report, hasReader: Boolean(row.readerWorkspaceId) } }
+}
+
+export async function readTeleproxyWithReader(db: Db, userId: string, workspaceId: string, users: string) {
+  const result = await readTeleproxyWithReaderResponse(db, userId, workspaceId, users)
+  if (result.status !== 200) throw new HTTPError({ status: 500, message: "Unexpected conditional response." })
+  return result.body
 }
 
 export async function queueReset(db: Db, userId: string, workspaceId: string, users: string, body: v.InferOutput<typeof ResetBody>, by: Actor = OWNER) {

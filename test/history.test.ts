@@ -447,7 +447,7 @@ test("historyStatements merge lookup uses ULID id range bounds and preserves 10-
     const mergeSelect = logged.find(entry => entry.sql.startsWith("select ") && entry.sql.includes('from "history"'))!
     const params = mergeSelect.params.map(p => (typeof p === "number" || typeof p === "string" || p === null ? p : String(p)))
     const plan = db.$client.prepare(`EXPLAIN QUERY PLAN ${mergeSelect.sql}`).all(...params).map(r => String(r.detail)).join(" | ")
-    assert.match(plan, /USING INDEX history_(?:workspace|subject|type)_idx \(workspace_id=\?.*id>\? AND id<\?\)/, `${phase}: ${plan}`)
+    assert.match(plan, /USING INDEX history_subject_idx \(workspace_id=\? AND subject=\? AND id>\? AND id<\?\)/, `${phase}: ${plan}`)
     assert.doesNotMatch(plan, /\bSCAN history\b/, `${phase}: ${plan}`)
   }
 
@@ -462,4 +462,48 @@ test("historyStatements merge lookup uses ULID id range bounds and preserves 10-
   const early = (await page(db, workspaceId, { subject: "item:early" })).entries
   assert.equal(early.length, 1)
   assert.equal(early[0]!.text, "Edited skill v1 → v3 ×2")
+})
+
+test("subject filters seek history_subject_idx with type or area, while area + machineId keeps UNION ALL", async () => {
+  const logged: { sql: string; params: unknown[] }[] = []
+  const db = testDb({ logQuery(sql, params) { logged.push({ sql, params }) } })
+  const [space] = await initializeWorkspaces(db, "u1")
+  const workspaceId = space!.id
+  const rows = [
+    { at: 1_000, type: "task.created", subject: "task:1", label: "Daily", actor: "owner", machineId: "mc_1", data: {} },
+    { at: 1_100, type: "task.updated", subject: "task:1", label: "Daily", actor: "agent:codex", machineId: "mc_1", data: { fields: ["prompt"] } },
+    { at: 1_200, type: "webhook.created", subject: "task:1", label: "Daily", actor: "owner", machineId: "mc_2", data: { provider: "claude" } },
+    { at: 1_300, type: "item.created", subject: "task:1", label: "Other area", actor: "owner", machineId: "mc_1", data: { kind: "skill", version: 1 } },
+    { at: 1_400, type: "task.created", subject: "task:2", label: "Other task", actor: "owner", machineId: "mc_1", data: {} },
+  ] as const
+  await db.insert(history).values(await Promise.all(rows.map(async (row, i) => ({
+    ...row, id: await historyId(row.at, `subj-area-${i}`), workspaceId, v: 1, bytes: 100,
+  }))))
+
+  const runPlan = async (filters: Record<string, string>) => {
+    logged.length = 0
+    const res = await page(db, workspaceId, filters)
+    const select = logged.find(entry => /from ["`]history["`]/.test(entry.sql))!
+    const params = select.params.map(p => (typeof p === "number" || typeof p === "string" || p === null ? p : String(p)))
+    const plan = db.$client.prepare(`EXPLAIN QUERY PLAN ${select.sql}`).all(...params).map(r => String(r.detail)).join(" | ")
+    return { res, plan }
+  }
+
+  for (const phase of ["un-analyzed", "analyzed"] as const) {
+    if (phase === "analyzed") db.$client.exec("ANALYZE")
+
+    const bySubjectType = await runPlan({ subject: "task:1", type: "task.created", from: "900", to: "1500" })
+    assert.match(bySubjectType.plan, /USING INDEX history_subject_idx \(workspace_id=\? AND subject=\? AND id>\? AND id<\?\)/, `${phase}: ${bySubjectType.plan}`)
+    assert.equal(bySubjectType.res.entries.length, 1)
+
+    const byAreaSubject = await runPlan({ area: "tasks", subject: "task:1", from: "900", to: "1500" })
+    assert.match(byAreaSubject.plan, /USING INDEX history_subject_idx \(workspace_id=\? AND subject=\? AND id>\? AND id<\?\)/, `${phase}: ${byAreaSubject.plan}`)
+    assert.ok(!byAreaSubject.plan.includes("UNION ALL"), `${phase}: expected single seek, got ${byAreaSubject.plan}`)
+    assert.deepEqual(byAreaSubject.res.entries.map(e => e.type), ["webhook.created", "task.updated", "task.created"])
+
+    const byAreaMachine = await runPlan({ area: "tasks", machineId: "mc_1", from: "900", to: "1500" })
+    assert.ok(byAreaMachine.plan.includes("UNION ALL"), `${phase}: expected UNION ALL for area + machineId, got ${byAreaMachine.plan}`)
+    assert.match(byAreaMachine.plan, /USING INDEX history_type_idx \(workspace_id=\? AND type=\? AND id>\? AND id<\?\)/, `${phase}: ${byAreaMachine.plan}`)
+    assert.deepEqual(byAreaMachine.res.entries.map(e => e.at), [1_400, 1_100, 1_000])
+  }
 })

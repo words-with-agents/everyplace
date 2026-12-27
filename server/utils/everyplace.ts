@@ -453,7 +453,7 @@ export async function setTargetDefault(db: Db, userId: string, workspaceId: stri
   return revision
 }
 
-export async function setSkillTarget(db: Db, userId: string, workspaceId: string, machineId: string, target: InferOutput<typeof MachineTarget>, by: Actor = OWNER) {
+export async function setSkillTarget(db: Db, userId: string, workspaceId: string, machineId: string, target: InferOutput<typeof MachineTarget>, by: Actor = OWNER, requiredKind?: "skill") {
   const { itemId, agent, enabled } = target
   // Skills and connections reach only the agents with a skills folder; instructions reach them all.
   const kinds = skillAgents.some(a => a.id === agent) ? ["skill", "connection", "instruction"] as const : ["instruction"] as const
@@ -472,7 +472,7 @@ export async function setSkillTarget(db: Db, userId: string, workspaceId: string
     }).from(everyplaceMachines)
       .innerJoin(everyplaceItems, eq(everyplaceItems.workspaceId, everyplaceMachines.workspaceId))
       .where(and(eq(everyplaceMachines.workspaceId, workspaceId), eq(everyplaceMachines.id, machineId),
-        inArray(everyplaceItems.kind, kinds), eq(everyplaceItems.id, itemId))),
+        inArray(everyplaceItems.kind, kinds), requiredKind && eq(everyplaceItems.kind, requiredKind), eq(everyplaceItems.id, itemId))),
   ] as const)
   if (!owned[0]) throw notFound()
   const machine = matched[0]
