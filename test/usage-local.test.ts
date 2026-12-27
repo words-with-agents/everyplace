@@ -5,7 +5,7 @@ import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { test, type TestContext } from "node:test"
 // @ts-expect-error plain JavaScript package
-import { activitySessions, collect, localUsage, recent, sharedSummary, summary } from "../cli/src/usage/index.mjs"
+import { activitySessions, closeUsagePool, collect, localUsage, recent, sharedSummary, summary } from "../cli/src/usage/index.mjs"
 // @ts-expect-error plain JavaScript package
 import { claudeLine, codexLine, codexOutput, label } from "../cli/src/usage/parse.mjs"
 // @ts-expect-error plain JavaScript package
@@ -1178,4 +1178,133 @@ test("deferred daily rollup across yieldNow commits maintains mid-collect read a
   assert.deepStrictEqual({ ...extSummaryRow }, { calls: 1, errors: 1, duration_ms: 400 })
   assert.deepStrictEqual({ ...extTokenRow }, { calls: 1, input: 111, output: 444 })
   assertDbParity("external-insert-between-yields")
+})
+
+test("collect pools usage.db across incremental appends, detects external process writes and file replacement, and exits without hanging", async t => {
+  const { DatabaseSync } = await import("node:sqlite")
+  const { home, data, write } = setup(t)
+  t.after(() => closeUsagePool())
+
+  const file = join(home, ".claude", "projects", "pool-proj", "sess.jsonl")
+  const toolLine = (id: string, name: string, offsetMs: number) => jsonl([
+    { type: "assistant", sessionId: "s-pool", timestamp: at(offsetMs), message: { content: [{ type: "tool_use", id, name, input: {} }] } },
+  ])
+  write(file, toolLine("t-1", "Read", 0))
+  assert.equal((await collect({ home, data, now: NOW })).files, 1)
+
+  // Consecutive 1-line appends reuse the pooled handle with zero DDL, zero reopen, and zero forced wal_checkpoint(TRUNCATE).
+  let ddlCount = 0
+  let checkpointCount = 0
+  let walModeCount = 0
+  const origExec = DatabaseSync.prototype.exec
+  const origPrepare = DatabaseSync.prototype.prepare
+  t.after(() => {
+    DatabaseSync.prototype.exec = origExec
+    DatabaseSync.prototype.prepare = origPrepare
+  })
+  DatabaseSync.prototype.exec = function (sqlText: string) {
+    if (sqlText.includes("CREATE TABLE IF NOT EXISTS")) ddlCount++
+    if (/wal_checkpoint/i.test(sqlText)) checkpointCount++
+    if (/journal_mode\s*=\s*WAL/i.test(sqlText)) walModeCount++
+    return origExec.call(this, sqlText)
+  }
+  DatabaseSync.prototype.prepare = function (sqlText: string) {
+    if (/wal_checkpoint/i.test(sqlText)) checkpointCount++
+    return origPrepare.call(this, sqlText)
+  }
+
+  appendFileSync(file, toolLine("t-2", "Edit", 100))
+  assert.equal((await collect({ home, data, now: NOW })).lines, 1)
+  appendFileSync(file, toolLine("t-3", "Bash", 200))
+  assert.equal((await collect({ home, data, now: NOW })).lines, 1)
+
+  DatabaseSync.prototype.exec = origExec
+  DatabaseSync.prototype.prepare = origPrepare
+
+  assert.equal(ddlCount, 0, "pooled incremental appends should not re-run DDL")
+  assert.equal(checkpointCount, 0, "pooled incremental appends should not force wal_checkpoint")
+  assert.equal(walModeCount, 0, "pooled incremental appends should not reopen usage.db")
+  assert.equal(row(summary(data, { now: NOW }), "tool", "Read").calls, 1)
+  assert.equal(row(summary(data, { now: NOW }), "tool", "Edit").calls, 1)
+  assert.equal(row(summary(data, { now: NOW }), "tool", "Bash").calls, 1)
+
+  // External process write bumps PRAGMA data_version on the pooled handle and invalidates scanCache.
+  const dbPath = join(data, "usage", "usage.db")
+  const extWrite = spawnSync(process.execPath, [
+    "--input-type=module",
+    "-e",
+    `import { DatabaseSync } from "node:sqlite"
+     const db = new DatabaseSync(process.argv[1])
+     db.exec("PRAGMA busy_timeout = 5000; UPDATE files SET cursor = json_remove(cursor, '$.parserVersion')")
+     db.close()`,
+    dbPath,
+  ], { encoding: "utf8" })
+  assert.equal(extWrite.status, 0, extWrite.stderr)
+  const afterExt = await collect({ home, data, now: NOW })
+  assert.equal(afterExt.files, 1)
+  assert.equal(afterExt.lines, 3)
+  assert.deepEqual(await collect({ home, data, now: NOW }), { files: 0, lines: 0, records: 0 })
+
+  // Unlinking and replacing usage.db changes (dev, ino), forcing the pool to close the stale handle and reopen cleanly.
+  const replacementPath = join(data, "usage", "replacement.db")
+  const freshDb = new DatabaseSync(replacementPath)
+  freshDb.close()
+  rmSync(`${dbPath}-wal`, { force: true })
+  rmSync(`${dbPath}-shm`, { force: true })
+  renameSync(replacementPath, dbPath)
+  const afterReplace = await collect({ home, data, now: NOW })
+  assert.equal(afterReplace.files, 1)
+  assert.equal(afterReplace.lines, 3)
+  assert.equal(row(summary(data, { now: NOW }), "tool", "Bash").calls, 1)
+
+  // Unlinking usage.db completely also reopens cleanly.
+  rmSync(dbPath, { force: true })
+  rmSync(`${dbPath}-wal`, { force: true })
+  rmSync(`${dbPath}-shm`, { force: true })
+  const afterUnlink = await collect({ home, data, now: NOW })
+  assert.equal(afterUnlink.files, 1)
+  assert.equal(afterUnlink.lines, 3)
+
+  // A child process that runs collect() exits promptly without waiting for IDLE_CLOSE_MS (unref() timer).
+  const modUrl = new URL("../cli/src/usage/index.mjs", import.meta.url).href
+  const startedAt = Date.now()
+  const child = spawnSync(process.execPath, [
+    "--input-type=module",
+    "-e",
+    `import { collect } from ${JSON.stringify(modUrl)}
+     await collect({ home: process.argv[1], data: process.argv[2] })`,
+    home,
+    data,
+  ], { encoding: "utf8", timeout: 5000 })
+  const elapsedMs = Date.now() - startedAt
+  assert.equal(child.status, 0, child.stderr)
+  assert.ok(elapsedMs < 2000, `expected process with pooled usage.db handle to exit promptly (<2000ms), took ${elapsedMs}ms`)
+})
+
+test("watch ticks reuse cursor stamps until the full sweep", async t => {
+  const { DatabaseSync } = await import("node:sqlite")
+  closeUsagePool()
+  t.after(() => closeUsagePool())
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const { home, data, write } = setup(t)
+  write(join(home, ".claude", "projects", "watch", "session.jsonl"), "")
+  const prepare = t.mock.method(DatabaseSync.prototype, "prepare")
+  const loads = () => prepare.mock.calls.filter(call => call.arguments[0] === "SELECT id, cursor FROM files").length
+  await collect({ home, data, now: NOW })
+  assert.equal(loads(), 1)
+  t.mock.timers.tick(30_000)
+  await collect({ home, data, now: NOW + 30_000 })
+  assert.equal(loads(), 1)
+  await collect({ home, data, now: NOW + 300_000 })
+  assert.equal(loads(), 2)
+})
+
+test("concurrent collectors beyond pool capacity keep active handles open", async t => {
+  t.after(() => closeUsagePool())
+  const scans = Array.from({ length: 5 }, () => {
+    const { home, data, write } = setup(t)
+    write(join(home, ".claude", "projects", "parallel", "session.jsonl"), "")
+    return collect({ home, data, now: NOW })
+  })
+  for (const result of await Promise.all(scans)) assert.equal(result.files, 1)
 })

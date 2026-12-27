@@ -11,12 +11,13 @@ const readOrNull = (path) => (existsSync(path) ? readFileSync(path, "utf8") : nu
 const SIDECAR_SOURCE = "file:skillrc-local"
 const DIR_TARGET = { isDirectory: () => true }
 const MAX_RELEASE_CACHE = 4096
+const MAX_BODY_META_CACHE = 4096
 const MAX_DIR_CACHE = 4096
 const MAX_LINK_DIR_CACHE = 64
 const MAX_SKILL_ROOT_CACHE = 32
 
 const releaseCache = new Map()
-const itemBodyCache = new WeakMap()
+const itemBodyCache = new Map()
 const storeSkillDirsCache = new Map()
 const dirEntriesCache = new Map()
 const linkDirCache = new Map()
@@ -34,14 +35,16 @@ function sameFlatRecord(a, b) {
 }
 
 function itemBodyMeta(item) {
-  const hit = itemBodyCache.get(item)
+  const key = `${item.kind}\0${item.name}`
+  const hit = itemBodyCache.get(key)
   if (hit && hit.body === item.body) return hit
   const meta = {
     body: item.body,
     digest: hash(item.body),
     byteLength: Buffer.isBuffer(item.body) ? item.body.length : Buffer.byteLength(item.body),
   }
-  itemBodyCache.set(item, meta)
+  if (itemBodyCache.size >= MAX_BODY_META_CACHE) itemBodyCache.clear()
+  itemBodyCache.set(key, meta)
   return meta
 }
 
@@ -187,7 +190,10 @@ function refreshSkill({ store, prefix, desired, previous, previousModes, report,
     if (error instanceof SidecarChangedError) return { sidecarConflict: error.message }
     throw error
   }
-  if (conflict) return conflict
+  if (conflict) {
+    if (treeStat && !treeStat.isDirectory()) dirCache?.delete(tree)
+    return conflict
+  }
   for (const path of removals) {
     rmSync(path)
     dirEntriesCache.delete(dirname(path))
@@ -205,6 +211,8 @@ function refreshSkill({ store, prefix, desired, previous, previousModes, report,
     dirEntriesCache.delete(dirname(path))
     report.written.push(path)
   }
+  if (changes.size > 0) dirCache?.add(parent)
+  if (treeStat?.isDirectory() || changes.size > 0) dirCache?.add(tree)
   for (const path of removals) pruneSkillDirs(store, path, dirCache)
 }
 
