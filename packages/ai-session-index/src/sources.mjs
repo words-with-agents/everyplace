@@ -1,15 +1,80 @@
+import { createHash } from "node:crypto"
 import { closeSync, existsSync, openSync, readSync, statSync } from "node:fs"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
-import { MAX_LINE, readNew, walk } from "./read.mjs"
+import { makeAnchor, MAX_LINE, readFd, verifyAnchor, walk } from "./read.mjs"
 import { claudeMessages, codexMessages } from "@loadsheet/harnesses/messages"
 import { hostSteps, sessionSteps } from "@loadsheet/harnesses/workflows"
 import { t3Database } from "@everyplace/t3-threads"
 
 export const SEARCH_TOOL_LIMIT = 20
 
+const CURSOR_VERSION = 1
 const TERMINAL_EVENTS = new Set(["task_complete", "turn_aborted", "task_failed"])
 const isRecord = value => value !== null && typeof value === "object" && !Array.isArray(value)
+const hashString = value => createHash("sha256").update(value).digest("hex")
+
+// Keep only minimal parser flags in persisted cursors so neither prompts,
+// tool payloads, nor foreign project paths ever enter the cache database.
+function snapshotState(claude, state) {
+  if (claude) {
+    const out = {}
+    if (typeof state.via === "string") out.via = state.via
+    if (state.command && typeof state.command.hash === "string" && Number.isSafeInteger(state.command.lineIndex)) {
+      out.command = { hash: state.command.hash, lineIndex: state.command.lineIndex }
+    }
+    return out
+  }
+  const out = {
+    started: Boolean(state.started),
+    copying: Boolean(state.copying),
+  }
+  if (typeof state.via === "string") out.via = state.via
+  if (typeof state.child === "boolean") out.child = state.child
+  if (typeof state.recordsTurnErrors === "boolean") out.recordsTurnErrors = state.recordsTurnErrors
+  if (typeof state.since === "number" && Number.isFinite(state.since)) out.since = state.since
+  if (state.task === true) out.task = true
+  return out
+}
+
+function restoreState(claude, state, saved) {
+  if (!isRecord(saved)) return false
+  if (claude) {
+    if (saved.via !== undefined) {
+      if (typeof saved.via !== "string") return false
+      state.via = saved.via
+    }
+    if (saved.command !== undefined) {
+      if (!isRecord(saved.command) || typeof saved.command.hash !== "string" || !Number.isSafeInteger(saved.command.lineIndex)) return false
+      state.command = { hash: saved.command.hash, lineIndex: saved.command.lineIndex }
+    }
+    return true
+  }
+  if (typeof saved.started !== "boolean" || typeof saved.copying !== "boolean") return false
+  state.started = saved.started
+  state.copying = saved.copying
+  if (saved.via !== undefined) {
+    if (typeof saved.via !== "string") return false
+    state.via = saved.via
+  }
+  if (saved.child !== undefined) {
+    if (typeof saved.child !== "boolean") return false
+    state.child = saved.child
+  }
+  if (saved.recordsTurnErrors !== undefined) {
+    if (typeof saved.recordsTurnErrors !== "boolean") return false
+    state.recordsTurnErrors = saved.recordsTurnErrors
+  }
+  if (saved.since !== undefined) {
+    if (typeof saved.since !== "number" || !Number.isFinite(saved.since)) return false
+    state.since = saved.since
+  }
+  if (saved.task !== undefined) {
+    if (typeof saved.task !== "boolean") return false
+    state.task = saved.task
+  }
+  return true
+}
 
 // Keep only the minimal MCP call/result fields that sessionSteps inspects so
 // long turns with large built-in Read/Bash/CommandExecution payloads do not
@@ -55,108 +120,185 @@ function extractMcpRecord(claude, row, p, event, mcpIds) {
   return null
 }
 
-// A changed file is replayed one turn at a time. No prompt or unresolved tool
-// output needs to be checkpointed to join a late result with its original call.
-function transcript(home, source, path, stat, projects, record, search, buffer) {
+// Replay from the start of the open turn (when verified) or from byte 0 so late
+// tool results join their original call without checkpointing prompts or outputs.
+function transcript(home, source, path, stat, projects, record, search, buffer, resumeOptions, projectHashes) {
   const claude = source === "claude"
   const reader = claude ? claudeMessages : codexMessages
   const state = reader.initial()
   const context = { place: { home, cwd: home, env: {} }, source: reader.fromPath(path), lineIndex: -1 }
   let session, cwd, turn, pendingTurn
   let mcpIds = new Set()
-  const flush = () => {
-    if (!turn) return
-    const { records, ...input } = turn
-    record({ source, ...input, ...(search && { session }), steps: records.length ? sessionSteps(records) : [] })
-    turn = undefined
-    if (mcpIds.size) mcpIds = new Set()
+  let openCheckpoint = null
+
+  let fd
+  try {
+    fd = openSync(path, "r")
+  } catch (error) {
+    if (search && error.code === "ENOENT") return false
+    throw error
   }
-  const cursor = readNew(path, stat, null, text => {
-    context.lineIndex++
-    if (!text.trim()) return
-    const row = JSON.parse(text)
-    if (!isRecord(row)) throw new SyntaxError("Expected a transcript record.")
-    if (row.timestamp !== null && typeof row.timestamp === "object") throw new SyntaxError("Invalid transcript timestamp.")
-    const p = row.payload
-    if ((row.type === "session_meta" || row.type === "turn_context" || row.type === "response_item") && !isRecord(p))
-      throw new SyntaxError("Expected a transcript payload.")
-    const event = row.type === "event_msg" && p
-    if (claude) {
-      if (row.forkedFrom) return
-      if (row.sessionId && row.sessionId !== session) {
-        flush()
-        session = row.sessionId
-        cwd = undefined
+
+  try {
+    let startOffset = 0
+    const prevCursor = search && resumeOptions?.cursor && !resumeOptions.cursor.skipped ? resumeOptions.cursor : null
+    if (prevCursor) {
+      const valid = prevCursor.v === CURSOR_VERSION
+        && Number.isSafeInteger(prevCursor.lineIndex)
+        && prevCursor.lineIndex >= -1
+        && (prevCursor.session === null || typeof prevCursor.session === "string")
+        && (prevCursor.cwdHash === null || (typeof prevCursor.cwdHash === "string" && projectHashes.hashToProject.has(prevCursor.cwdHash)))
+        && verifyAnchor(fd, stat, prevCursor)
+        && restoreState(claude, state, prevCursor.state)
+      if (!valid) return "reset"
+      startOffset = prevCursor.offset
+      context.lineIndex = prevCursor.lineIndex
+      session = prevCursor.session ?? undefined
+      cwd = prevCursor.cwdHash !== null ? projectHashes.hashToProject.get(prevCursor.cwdHash) : undefined
+      resumeOptions.onResume?.(startOffset)
+    } else if (search && resumeOptions) {
+      resumeOptions.onFull?.()
+    }
+
+    const flush = () => {
+      if (!turn) return
+      const { records, ...input } = turn
+      record({ source, ...input, ...(search && { session }), steps: records.length ? sessionSteps(records) : [] })
+      turn = undefined
+      if (mcpIds.size) mcpIds = new Set()
+      if (!pendingTurn) openCheckpoint = null
+    }
+
+    const done = readFd(fd, stat, startOffset, null, (text, _ctx, lineStart) => {
+      const preLineIndex = context.lineIndex
+      const preSession = session
+      const preCwd = cwd
+      let preState = null
+      const capturePreState = () => {
+        if (search && preState === null) preState = snapshotState(claude, state)
       }
-      if (row.cwd && row.cwd !== cwd) {
-        flush()
-        cwd = row.cwd
-      }
-    } else {
-      if (row.type === "session_meta") {
-        if (!session) {
-          session = p.id
-          cwd = p.cwd
+
+      context.lineIndex++
+      if (!text.trim()) return
+      const row = JSON.parse(text)
+      if (!isRecord(row)) throw new SyntaxError("Expected a transcript record.")
+      if (row.timestamp !== null && typeof row.timestamp === "object") throw new SyntaxError("Invalid transcript timestamp.")
+      const p = row.payload
+      if ((row.type === "session_meta" || row.type === "turn_context" || row.type === "response_item") && !isRecord(p))
+        throw new SyntaxError("Expected a transcript payload.")
+      const event = row.type === "event_msg" && p
+      if (claude) {
+        if (row.forkedFrom) return
+        if (row.sessionId && row.sessionId !== session) {
+          flush()
+          session = row.sessionId
+          cwd = undefined
+        }
+        if (row.cwd && row.cwd !== cwd) {
+          flush()
+          cwd = row.cwd
+        }
+      } else {
+        if (row.type === "session_meta") {
+          if (!session) {
+            session = p.id
+            cwd = p.cwd
+            reader.parseRecord(row, state, context)
+          }
+          return
+        }
+        if (event?.type === "task_started") {
+          if (state.copying && typeof p.started_at !== "number") return
+          capturePreState()
           reader.parseRecord(row, state, context)
         }
+        if (state.copying || row.metadata?.inherited_user_message) return
+        if (row.type === "turn_context" && p.cwd && p.cwd !== cwd) {
+          flush()
+          cwd = p.cwd
+        }
+      }
+      if (!session) return
+      if (TERMINAL_EVENTS.has(event?.type)) {
+        flush()
+        pendingTurn = undefined
+        openCheckpoint = null
         return
       }
-      if (event?.type === "task_started") {
-        if (state.copying && typeof p.started_at !== "number") return
-        reader.parseRecord(row, state, context)
+      const taskStarted = event?.type === "task_started"
+      if (!taskStarted && !projects.has(cwd)) return
+      const at = Date.parse(row.timestamp)
+      if (!Number.isFinite(at)) return
+      const child = context.source.child || state.child || row.isSidechain
+      const start = key => {
+        if (typeof session !== "string" || (key && typeof key !== "string")) throw new SyntaxError("Invalid transcript identifier.")
+        if (search) {
+          openCheckpoint = {
+            offset: lineStart,
+            lineIndex: preLineIndex,
+            session: preSession,
+            cwd: preCwd,
+            state: preState ?? snapshotState(claude, state),
+          }
+        }
+        return {
+          at, runId: key && JSON.stringify([session, key]), eventId: String(context.lineIndex),
+          actor: child ? "agent" : undefined, records: [], ...(search && { turnOffset: lineStart }),
+        }
       }
-      if (state.copying || row.metadata?.inherited_user_message) return
-      if (row.type === "turn_context" && p.cwd && p.cwd !== cwd) {
+      if (taskStarted) {
         flush()
-        cwd = p.cwd
+        pendingTurn = start(p.turn_id)
+        return
+      }
+      const currentTurn = key => {
+        turn ??= pendingTurn ?? start(key)
+        pendingTurn = undefined
+        return turn
+      }
+      if (row.type === "user" || (row.type === "response_item" && p.role === "user") || event?.type === "user_message") {
+        const entry = event ? { ...row, type: "response_item", payload: {
+          type: "message", role: "user", content: [{ type: "input_text", text: p.message }],
+        } } : row
+        capturePreState()
+        const message = reader.parseRecord(entry, state, context)[0]?.message
+        if (message?.by === "user" && message.kind === "prompt") {
+          if (claude || (search && turn?.prompt && turn.prompt !== message.text)) flush()
+          currentTurn(row.uuid).prompt ??= message.text
+        } else if (message?.by === "wake") {
+          currentTurn(row.uuid).actor = "automation"
+        }
+      }
+      const mcpRecord = extractMcpRecord(claude, row, p, event, mcpIds)
+      if (mcpRecord) currentTurn().records.push(mcpRecord)
+    }, { strict: true, buffer })
+
+    let nextCursor = null
+    if (search && resumeOptions) {
+      const cp = openCheckpoint ?? {
+        offset: done,
+        lineIndex: context.lineIndex,
+        session,
+        cwd,
+        state: snapshotState(claude, state),
+      }
+      if (cp.offset > 0 && (cp.session == null || typeof cp.session === "string")) {
+        nextCursor = {
+          v: CURSOR_VERSION,
+          ...makeAnchor(fd, stat, cp.offset),
+          lineIndex: cp.lineIndex,
+          session: cp.session ?? null,
+          cwdHash: cp.cwd !== undefined ? (projectHashes.projectToHash.get(cp.cwd) ?? null) : null,
+          state: cp.state,
+        }
       }
     }
-    if (!session) return
-    if (TERMINAL_EVENTS.has(event?.type)) {
-      flush()
-      pendingTurn = undefined
-      return
-    }
-    const taskStarted = event?.type === "task_started"
-    if (!taskStarted && !projects.has(cwd)) return
-    const at = Date.parse(row.timestamp)
-    if (!Number.isFinite(at)) return
-    const child = context.source.child || state.child || row.isSidechain
-    const start = key => {
-      if (typeof session !== "string" || (key && typeof key !== "string")) throw new SyntaxError("Invalid transcript identifier.")
-      return {
-        at, runId: key && JSON.stringify([session, key]), eventId: String(context.lineIndex),
-        actor: child ? "agent" : undefined, records: [],
-      }
-    }
-    if (taskStarted) {
-      flush()
-      pendingTurn = start(p.turn_id)
-      return
-    }
-    const currentTurn = key => {
-      turn ??= pendingTurn ?? start(key)
-      pendingTurn = undefined
-      return turn
-    }
-    if (row.type === "user" || (row.type === "response_item" && p.role === "user") || event?.type === "user_message") {
-      const entry = event ? { ...row, type: "response_item", payload: {
-        type: "message", role: "user", content: [{ type: "input_text", text: p.message }],
-      } } : row
-      const message = reader.parseRecord(entry, state, context)[0]?.message
-      if (message?.by === "user" && message.kind === "prompt") {
-        if (claude || (search && turn?.prompt && turn.prompt !== message.text)) flush()
-        currentTurn(row.uuid).prompt ??= message.text
-      } else if (message?.by === "wake") {
-        currentTurn(row.uuid).actor = "automation"
-      }
-    }
-    const mcpRecord = extractMcpRecord(claude, row, p, event, mcpIds)
-    if (mcpRecord) currentTurn().records.push(mcpRecord)
-  }, { strict: true, returnCursor: false, skipMissing: search, buffer })
-  if (!cursor) return false
-  flush()
-  if (!search && cursor.offset !== stat.size) throw new Error("A workflow transcript is incomplete. Retry after it finishes writing.")
+    flush()
+    if (!search && done !== stat.size) throw new Error("A workflow transcript is incomplete. Retry after it finishes writing.")
+    return search && resumeOptions ? { cursor: nextCursor } : undefined
+  } finally {
+    closeSync(fd)
+  }
 }
 
 const CWD_KEY = Buffer.from('"cwd"')
@@ -207,23 +349,54 @@ function hasEscapedCwd(buf, hasMore) {
 }
 
 // Claude sessions can change cwd after launch, so the directory alone cannot exclude them.
-function projectPrefilter(path, stat, claude, projects, needles, maxOverlap, buffer) {
-  if (maxOverlap >= buffer.length >> 1) return "parse"
+function projectPrefilter(path, stat, claude, projects, needles, maxOverlap, buffer, prevCursor = null) {
+  if (maxOverlap >= buffer.length >> 1) return { status: "parse", cursor: null, verified: false }
   let fd
   try {
     fd = openSync(path, "r")
   } catch (error) {
-    if (error.code === "ENOENT") return "missing"
+    if (error.code === "ENOENT") return { status: "missing", cursor: null, verified: false }
     throw error
   }
   try {
-    if (stat.size === 0) return "skip"
-    const checkMaxLine = stat.size > MAX_LINE
+    if (stat.size === 0) return { status: "skip", cursor: null, verified: false }
     let pos = 0
     let overlap = 0
     let carried = 0
     let checkedHead = claude
     let inTurnContextLine = false
+    let verified = false
+
+    if (
+      prevCursor
+      && prevCursor.skipped === true
+      && prevCursor.v === CURSOR_VERSION
+      && Number.isSafeInteger(prevCursor.carried)
+      && prevCursor.carried >= 0
+      && typeof prevCursor.inTurnContextLine === "boolean"
+      && verifyAnchor(fd, stat, prevCursor)
+    ) {
+      verified = true
+      pos = prevCursor.offset
+      carried = prevCursor.carried
+      checkedHead = true
+      inTurnContextLine = prevCursor.inTurnContextLine
+      if (pos < stat.size && maxOverlap > 0 && carried > 0) {
+        overlap = Math.min(maxOverlap, carried, pos)
+        if (overlap > 0) {
+          const got = readSync(fd, buffer, 0, overlap, pos - overlap)
+          if (got !== overlap) {
+            verified = false
+            pos = 0
+            overlap = 0
+            carried = 0
+            checkedHead = claude
+            inTurnContextLine = false
+          }
+        }
+      }
+    }
+
     while (pos < stat.size) {
       const n = readSync(fd, buffer, overlap, Math.min(buffer.length - overlap, stat.size - pos), pos)
       if (n === 0) break
@@ -233,7 +406,7 @@ function projectPrefilter(path, stat, claude, projects, needles, maxOverlap, buf
       if (!checkedHead) {
         checkedHead = true
         const nl = fresh.indexOf(10)
-        if (nl === -1) return "parse"
+        if (nl === -1) return { status: "parse", cursor: null, verified }
         try {
           const head = JSON.parse(fresh.toString("utf8", 0, nl))
           if (
@@ -243,9 +416,9 @@ function projectPrefilter(path, stat, claude, projects, needles, maxOverlap, buf
             || !isRecord(head.payload)
             || typeof head.payload.cwd !== "string"
             || projects.has(head.payload.cwd)
-          ) return "parse"
+          ) return { status: "parse", cursor: null, verified }
         } catch {
-          return "parse"
+          return { status: "parse", cursor: null, verified }
         }
         scanStart = nl + 1
       }
@@ -261,25 +434,24 @@ function projectPrefilter(path, stat, claude, projects, needles, maxOverlap, buf
         }
       }
       if (scanChunk) {
-        if (hasEscapedCwd(scanView, hasMore)) return "parse"
+        const unfinished = !hasMore && fresh[n - 1] !== 10
+        if (hasEscapedCwd(scanView, hasMore || unfinished)) return { status: "parse", cursor: null, verified }
         for (const needle of needles) {
-          if (scanView.indexOf(needle) !== -1) return "parse"
+          if (scanView.indexOf(needle) !== -1) return { status: "parse", cursor: null, verified }
         }
       }
-      if (checkMaxLine) {
-        if (carried + n > MAX_LINE) {
-          const firstNl = fresh.indexOf(10)
-          if (firstNl !== -1) {
-            if (carried + firstNl > MAX_LINE)
-              throw Object.assign(new Error("A transcript line was too large."), { code: "ERR_TRANSCRIPT_LINE_TOO_LARGE" })
-            carried = n - 1 - fresh.lastIndexOf(10)
-          } else {
-            carried += n
-          }
+      if (carried + n > MAX_LINE) {
+        const firstNl = fresh.indexOf(10)
+        if (firstNl !== -1) {
+          if (carried + firstNl > MAX_LINE)
+            throw Object.assign(new Error("A transcript line was too large."), { code: "ERR_TRANSCRIPT_LINE_TOO_LARGE" })
+          carried = n - 1 - fresh.lastIndexOf(10)
         } else {
-          const lastNl = fresh.lastIndexOf(10)
-          carried = lastNl === -1 ? carried + n : n - 1 - lastNl
+          carried += n
         }
+      } else {
+        const lastNl = fresh.lastIndexOf(10)
+        carried = lastNl === -1 ? carried + n : n - 1 - lastNl
       }
       pos += n
       if (pos < stat.size && maxOverlap > 0) {
@@ -289,7 +461,16 @@ function projectPrefilter(path, stat, claude, projects, needles, maxOverlap, buf
         overlap = 0
       }
     }
-    return "skip"
+    const cursor = pos > 0
+      ? {
+          v: CURSOR_VERSION,
+          skipped: true,
+          ...makeAnchor(fd, stat, pos),
+          carried,
+          inTurnContextLine,
+        }
+      : null
+    return { status: "skip", cursor, verified }
   } finally {
     closeSync(fd)
   }
@@ -304,6 +485,18 @@ export function scanTranscripts(home, source, projects, visit, archived, { searc
   let sharedBuf
   let needles
   let maxOverlap = 0
+  let projectHashes
+  if (search) {
+    const projectToHash = new Map()
+    const hashToProject = new Map()
+    for (const project of projects) {
+      if (!project) continue
+      const digest = hashString(project)
+      projectToHash.set(project, digest)
+      hashToProject.set(digest, project)
+    }
+    projectHashes = { projectToHash, hashToProject }
+  }
   if (search && projects.size) {
     const list = []
     for (const project of projects) {
@@ -325,14 +518,27 @@ export function scanTranscripts(home, source, projects, visit, archived, { searc
     for (const path of files) {
       const stat = statSync(path, { throwIfNoEntry: !search })
       if (!stat) continue
-      visit(path, [stat.ino, stat.size, stat.mtimeMs, ...(search ? [stat.ctimeMs] : [])], record => {
+      visit(path, [stat.ino, stat.size, stat.mtimeMs, ...(search ? [stat.ctimeMs] : [])], (record, resumeOptions) => {
         sharedBuf ??= Buffer.allocUnsafe(1 << 20)
-        if (needles) {
-          const status = projectPrefilter(path, stat, claude, projects, needles, maxOverlap, sharedBuf)
-          if (status === "missing") return false
-          if (status === "skip") return
+        const prevCursor = search ? resumeOptions?.cursor ?? null : null
+        if (prevCursor && !prevCursor.skipped) {
+          const res = transcript(home, source, path, stat, projects, record, search, sharedBuf, resumeOptions, projectHashes)
+          if (res !== "reset") return res
         }
-        return transcript(home, source, path, stat, projects, record, search, sharedBuf)
+        if (needles) {
+          const pre = projectPrefilter(path, stat, claude, projects, needles, maxOverlap, sharedBuf, prevCursor?.skipped ? prevCursor : null)
+          if (pre.status === "missing") return false
+          if (pre.status === "skip") {
+            if (resumeOptions) {
+              if (pre.verified) resumeOptions.onSkip?.()
+              else resumeOptions.onFull?.()
+              return { cursor: pre.cursor }
+            }
+            return
+          }
+        }
+        const fullOpts = resumeOptions ? { onFull: resumeOptions.onFull } : undefined
+        return transcript(home, source, path, stat, projects, record, search, sharedBuf, fullOpts, projectHashes)
       })
     }
   }

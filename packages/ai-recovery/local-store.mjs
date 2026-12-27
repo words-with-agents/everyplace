@@ -9,8 +9,8 @@ const WAL_LIMIT = 4 * 1024 * 1024 // a checkpointed WAL file is cut back to this
 export function openLocalStore(file, { wal = true, busyMs = 5000 } = {}) {
   const db = new DatabaseSync(file)
   chmodSync(file, 0o600)
-  db.exec(`PRAGMA busy_timeout = ${busyMs}; PRAGMA journal_size_limit = ${WAL_LIMIT}; PRAGMA wal_autocheckpoint = 1000;`)
-  if (wal) db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL")
+  db.exec(`PRAGMA busy_timeout = ${busyMs}; PRAGMA journal_size_limit = ${WAL_LIMIT}; PRAGMA wal_autocheckpoint = 1000; PRAGMA synchronous = NORMAL;`)
+  if (wal) db.exec("PRAGMA journal_mode = WAL")
   return db
 }
 
@@ -22,12 +22,33 @@ export function openLocalStore(file, { wal = true, busyMs = 5000 } = {}) {
  * across processes, so calling it on every open costs one indexed read.
  */
 export function maintain(db, { name = "main", budgets = [], now = Date.now(), every = HOUR, batch = BATCH, beforeCheckpoint } = {}) {
-  db.exec("CREATE TABLE IF NOT EXISTS store_maintenance (name TEXT PRIMARY KEY, at INTEGER NOT NULL)")
-  // A read first, so the common case takes no write lock on files several processes share.
-  const last = db.prepare("SELECT at FROM store_maintenance WHERE name = ?").get(name)
-  if (last && last.at > now - every) return false
-  const claimed = db.prepare("INSERT INTO store_maintenance VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET at = excluded.at WHERE at <= ?")
-    .run(name, now, now - every).changes
+  let tableExists = false
+  try {
+    // A read first, so the common case takes no write lock on files several processes share.
+    const last = db.prepare("SELECT at FROM store_maintenance WHERE name = ?").get(name)
+    tableExists = true
+    if (last && last.at > now - every) return false
+  } catch (error) {
+    if (!String(error?.message).includes("no such table")) throw error
+  }
+  let claimed = 0
+  const inTx = db.isTransaction
+  if (!inTx) db.exec("BEGIN IMMEDIATE")
+  try {
+    if (!tableExists) db.exec("CREATE TABLE IF NOT EXISTS store_maintenance (name TEXT PRIMARY KEY, at INTEGER NOT NULL)")
+    claimed = db.prepare("INSERT INTO store_maintenance VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET at = excluded.at WHERE at <= ?")
+      .run(name, now, now - every).changes
+    if (!inTx) db.exec("COMMIT")
+  } catch (error) {
+    if (!inTx) {
+      try {
+        db.exec("ROLLBACK")
+      } catch {
+        // Ignore rollback cleanup errors.
+      }
+    }
+    throw error
+  }
   if (!claimed) return false
   for (const { table, column, before, keep, where } of budgets) {
     const rows = [column && `${column} < ?`, where && `(${where})`].filter(Boolean).join(" AND ") || "1"
@@ -38,7 +59,10 @@ export function maintain(db, { name = "main", budgets = [], now = Date.now(), ev
     while ((keep == null ? drop.run(...args, batch) : drop.run(...args, batch, keep)).changes === batch);
   }
   beforeCheckpoint?.()
-  db.exec("PRAGMA optimize; PRAGMA wal_checkpoint(TRUNCATE)")
+  db.exec("PRAGMA optimize")
+  if (db.prepare("PRAGMA journal_mode").get().journal_mode === "wal") {
+    db.exec("PRAGMA wal_checkpoint(TRUNCATE)")
+  }
   return true
 }
 
