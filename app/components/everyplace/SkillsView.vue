@@ -41,6 +41,11 @@ const hasDesignFile = (item: Pick<Item, "files" | "filePaths">) =>
   item.files ? isDesign(item.files) : (item.filePaths ?? []).some(path => path === DESIGN_SHEET || path.toLowerCase() === "design.md")
 
 const items = computed(() => props.workspace.items)
+watch(items, current => {
+  if (!hydratedFiles.value.size) return
+  const keys = new Set(current.map(itemCacheKey))
+  hydratedFiles.value = new Map([...hydratedFiles.value].filter(([key]) => keys.has(key)))
+})
 const skills = computed(() => items.value
   .filter(item => item.kind === "skill")
   .map(item => {
@@ -87,12 +92,19 @@ async function ensureFiles(skill: { id: string; version: number; files?: Record<
     const workspaceId = props.workspace.id
     pending = $fetch<Item>(`/api/workspaces/${workspaceId}/items/${skill.id}`)
       .then(fetched => {
-        const files = fetched.files ?? {}
+        if (workspaceId !== props.workspace.id || !items.value.some(item => itemCacheKey(item) === key)) return
+        if (fetched.version !== skill.version) {
+          emit("refresh")
+          return
+        }
+        const files = fetched.files
+        if (!files || skill.filePaths?.some(path => !Object.hasOwn(files, path))) {
+          throw new Error("Incomplete supporting files")
+        }
         const next = new Map(hydratedFiles.value)
         next.set(itemCacheKey(fetched), files)
         hydratedFiles.value = next
         emit("hydrated", fetched.id, fetched.version, files)
-        if (fetched.version !== skill.version) emit("refresh")
       })
       .catch(() => {
         if (selected.value && itemCacheKey(selected.value) === key) {

@@ -165,7 +165,7 @@ async function save(submittedName: string) {
         if (fetched.version !== current.version) {
           throw { statusCode: 409, data: { message: "Someone published a newer version" } }
         }
-        if (!fetched.files) {
+        if (!fetched.files || current.filePaths.some(path => !Object.hasOwn(fetched.files!, path))) {
           throw { statusCode: 503, data: { message: "Couldn't verify the skill's supporting files before publishing. Try again." } }
         }
         files = fetched.files

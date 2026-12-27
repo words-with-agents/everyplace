@@ -835,6 +835,16 @@ test("SkillsView and DesignSheet hydrate deferred files on select, show loading 
   assert.equal(fetchedUrls.length, 2)
   assert.match(nodeText(root), /Loading design sheet/)
 
+  resolver.resolve({ ...designSkill, version: 2 })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.match(nodeText(root), /Design sheet unavailable/)
+  assert.equal(hydratedEvents.length, 1)
+  const retry = findNode(root, n => n.tag === "button" && nodeText(n) === "Retry")
+  assert.ok(retry)
+  resolver = Promise.withResolvers<Item>()
+  invokeProp(retry, "onClick")
+  assert.equal(fetchedUrls.length, 3)
+
   resolver.resolve({ ...designSkill, version: 2, files: { [DESIGN_SHEET]: "<main>Sheet v2</main>", "references/palette.md": "# Palette v2" } })
   await new Promise(resolve => setImmediate(resolve))
   await vue.nextTick()

@@ -556,8 +556,8 @@ test("Workspace.vue bootstraps index and active workspace in one /api/workspaces
   await new Promise(resolve => setImmediate(resolve))
   await vue.nextTick()
 
-  // Initial load: ONE single request (/api/workspaces?include=workspace&workspace=ws-2), zero /api/workspaces/ws-2 request!
-  assert.deepEqual(fetchCalls, [{ path: "/api/workspaces", query: { include: "workspace", workspace: "ws-2" } }])
+  // Bootstrap requests only paths and needs no separate workspace detail request.
+  assert.deepEqual(fetchCalls, [{ path: "/api/workspaces", query: { include: "workspace", files: "paths", workspace: "ws-2" } }])
   const detailVal = asyncDataStore.get("everyplace-workspace-u1")?.value
   const listVal = asyncDataStore.get("everyplace-workspaces-u1")?.value
   assert.equal(detailVal && typeof detailVal === "object" ? Reflect.get(detailVal, "id") : undefined, "ws-2")
@@ -569,14 +569,14 @@ test("Workspace.vue bootstraps index and active workspace in one /api/workspaces
 
   // Subsequent detail refresh() sends a normal delta poll with `have`.
   await asyncRefresh.get("everyplace-workspace-u1")?.()
-  assert.deepEqual(fetchCalls[2], { path: "/api/workspaces/ws-2", query: { have: 4 } })
+  assert.deepEqual(fetchCalls[2], { path: "/api/workspaces/ws-2", query: { have: 4, files: "paths" } })
 
   // Switching workspace fetches the new workspace normally.
   route.query.workspace = "ws-1"
   await vue.nextTick()
   await new Promise(resolve => setImmediate(resolve))
   await vue.nextTick()
-  assert.deepEqual(fetchCalls[3], { path: "/api/workspaces/ws-1", query: undefined })
+  assert.deepEqual(fetchCalls[3], { path: "/api/workspaces/ws-1", query: { files: "paths" } })
   const switchedVal = asyncDataStore.get("everyplace-workspace-u1")?.value
   assert.equal(switchedVal && typeof switchedVal === "object" ? Reflect.get(switchedVal, "id") : undefined, "ws-1")
 })
