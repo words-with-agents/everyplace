@@ -31,6 +31,9 @@ interface Lane {
   started: boolean
 }
 
+const EMPTY_RECORD: Payload = Object.freeze({})
+const EMPTY_OUT: readonly Payload[] = []
+
 const quiet = new Set([
   "response.in_progress",
   "response.queued",
@@ -43,7 +46,9 @@ class StreamTranslator {
   finished = false
   #options: TranslateOptions | undefined
   #lanes = new Map<number, Lane>()
+  #lanesByCallId = new Map<string, Lane>()
   #queue: Lane[] = []
+  #queueHead = 0
   #out: Payload[] = []
   #nextBlock = 0
   #started = false
@@ -54,19 +59,18 @@ class StreamTranslator {
     this.#options = options
   }
 
-  push(event: Payload): Payload[] {
+  push(event: Payload): readonly Payload[] {
     const type = text(event.type)
     const index = typeof event.output_index === "number" ? event.output_index : this.#lanes.size - 1
-    const item = isRecord(event.item) ? event.item : {}
     if (type !== "error" && type !== "response.failed") this.#start(event.response)
     switch (type) {
       case "response.created":
         break
       case "response.output_item.added":
-        this.#add(index, item)
+        this.#add(index, isRecord(event.item) ? event.item : EMPTY_RECORD)
         break
       case "response.content_part.added": {
-        const part = isRecord(event.part) ? event.part : {}
+        const part = isRecord(event.part) ? event.part : EMPTY_RECORD
         if (part.type !== "output_text" && part.type !== "refusal") {
           throw new UnsupportedFeatureError(`output[${index}].content[${String(event.content_index)}].type`)
         }
@@ -110,12 +114,14 @@ class StreamTranslator {
       case "response.function_call_arguments.done":
         this.#syncArgs(this.#lane(index, "function_call"), text(event.arguments))
         break
-      case "response.output_item.done":
+      case "response.output_item.done": {
+        const item = isRecord(event.item) ? event.item : EMPTY_RECORD
         this.#finish(this.#lanes.get(index) ?? this.#add(index, item), item)
         break
+      }
       case "response.completed":
       case "response.incomplete":
-        this.#complete(isRecord(event.response) ? event.response : {})
+        this.#complete(isRecord(event.response) ? event.response : EMPTY_RECORD)
         break
       case "response.failed":
         this.#fail(isRecord(event.response) ? event.response.error : undefined, "Responses reply failed")
@@ -127,19 +133,25 @@ class StreamTranslator {
         if (!quiet.has(type)) this.#options?.onDropped?.(type)
     }
     this.#pump()
-    return this.#out.splice(0)
+    if (this.#out.length === 0) return EMPTY_OUT
+    const out = this.#out
+    this.#out = []
+    return out
   }
 
   /** A stream that stops before a terminal event was cut off, so the client must not treat it as complete. */
   end(): Payload[] {
     if (!this.finished) this.#fail(undefined, "Responses stream ended before the reply completed")
-    return this.#out.splice(0)
+    if (this.#out.length === 0) return []
+    const out = this.#out
+    this.#out = []
+    return out
   }
 
   #start(reply: unknown): void {
     if (this.#started) return
     this.#started = true
-    const source = isRecord(reply) ? reply : {}
+    const source = isRecord(reply) ? reply : EMPTY_RECORD
     this.#out.push({
       type: "message_start",
       message: {
@@ -155,12 +167,20 @@ class StreamTranslator {
     })
   }
 
+  #setCallId(lane: Lane, value: unknown): void {
+    if (lane.callId) return
+    const cid = text(value)
+    if (!cid) return
+    lane.callId = cid
+    if (!this.#lanesByCallId.has(cid)) this.#lanesByCallId.set(cid, lane)
+  }
+
   #add(index: number, item: Payload): Lane {
     const type = text(item.type)
     if (type !== "message" && type !== "reasoning" && type !== "function_call") throw new UnsupportedFeatureError(`output[${index}].type`)
     const lane = this.#lane(index, type)
     lane.signature ||= text(item.encrypted_content)
-    lane.callId ||= text(item.call_id)
+    this.#setCallId(lane, item.call_id)
     lane.name ||= text(item.name)
     if (type === "function_call" && lane.name) this.#startTool(lane)
     return lane
@@ -258,7 +278,7 @@ class StreamTranslator {
         lane.ops.push({ kind: "start", block: { type: "redacted_thinking", data: signature } }, { kind: "stop" })
       }
     } else {
-      lane.callId ||= text(item.call_id)
+      this.#setCallId(lane, item.call_id)
       lane.name ||= text(item.name)
       this.#syncArgs(lane, text(item.arguments))
       if (lane.name) this.#startTool(lane)
@@ -271,10 +291,10 @@ class StreamTranslator {
   #complete(reply: Payload): void {
     records(reply.output ?? [], "output").forEach((item, index) => {
       const known = this.#lanes.get(index)
-        ?? (item.call_id ? [...this.#lanes.values()].find((lane) => lane.callId === item.call_id) : undefined)
+        ?? (typeof item.call_id === "string" && item.call_id ? this.#lanesByCallId.get(item.call_id) : undefined)
       this.#finish(known ?? this.#add(index, item), item)
     })
-    for (const lane of this.#queue) this.#finish(lane, {})
+    for (let i = this.#queueHead; i < this.#queue.length; i++) this.#finish(this.#queue[i]!, EMPTY_RECORD)
     this.#pump()
     this.#out.push(
       {
@@ -293,8 +313,8 @@ class StreamTranslator {
   }
 
   #pump(): void {
-    while (this.#queue.length > 0) {
-      const lane = this.#queue[0]
+    while (this.#queueHead < this.#queue.length) {
+      const lane = this.#queue[this.#queueHead]!
       for (const op of lane.ops) {
         if (op.kind === "start") {
           lane.block = this.#nextBlock++
@@ -306,8 +326,18 @@ class StreamTranslator {
         }
       }
       lane.ops = []
-      if (!lane.done) return
-      this.#queue.shift()
+      if (!lane.done) {
+        if (this.#queueHead >= 64 && this.#queueHead * 2 >= this.#queue.length) {
+          this.#queue = this.#queue.slice(this.#queueHead)
+          this.#queueHead = 0
+        }
+        return
+      }
+      this.#queueHead++
+    }
+    if (this.#queueHead > 0) {
+      this.#queue.length = 0
+      this.#queueHead = 0
     }
   }
 }
