@@ -187,7 +187,7 @@ test("saveItemsBatch creates 20 items in 2 D1 RPCs with accurate history, skill_
   assert.equal(activityRows.length, 20)
 })
 
-test("saveItemsBatch creates 50 items across two 25-item chunks in <= 3 D1 RPCs (vs 100 for saveItem)", async () => {
+test("saveItemsBatch creates 50 items across two 25-item chunks in <= 3 D1 RPCs (vs 50 for saveItem)", async () => {
   const batchEnv = trackedD1()
   const batchWs = await createWorkspace(batchEnv.db, "owner", "Personal")
   const fiftyItems = Array.from({ length: 50 }, (_, i) => makeSkill(i))
@@ -209,8 +209,8 @@ test("saveItemsBatch creates 50 items across two 25-item chunks in <= 3 D1 RPCs 
     await saveItem(singleEnv.db, "owner", singleWs.id, item)
   }
   const singleRpcs = singleEnv.rpcs()
-  assert.equal(singleRpcs, 100, "50× saveItem baseline takes 100 D1 RPCs (2 per item)")
-  assert.ok(singleRpcs / batchRpcs >= 30, `Expected >= 30x fewer D1 RPCs, got ${singleRpcs} vs ${batchRpcs}`)
+  assert.equal(singleRpcs, fiftyItems.length, "saveItem takes one D1 RPC per untargeted create")
+  assert.ok(singleRpcs / batchRpcs >= 16, `Expected >= 16x fewer D1 RPCs, got ${singleRpcs} vs ${batchRpcs}`)
 })
 
 test("saveItemsBatch handles mixed creates and updates in 3 D1 RPCs preserving index order", async () => {
