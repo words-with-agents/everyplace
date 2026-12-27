@@ -1,4 +1,4 @@
-import { batchesOf, fromBatches } from "./batches.ts"
+import { catchBatches, observeBatches } from "./batches.ts"
 import { UnsupportedFeatureError, type Payload, type Protocol, type TranslateOptions } from "./contract.ts"
 import type { GeminiRequest, GeminiResponse, GeminiStreamEvent } from "./gemini.ts"
 import type { PiRequest, PiResponse, PiStreamEvent } from "./pi.ts"
@@ -94,59 +94,17 @@ export function translateStream(from: Protocol, to: Protocol, events: AsyncItera
   const onEvent = options?.onEvent as ((event: Payload) => void) | undefined
   const onSourceError = options?.onSourceError
   if (sameProtocol(from, to)) {
-    const source = onSourceError ? fromBatches(signal => untilEnded(events, signal, onSourceError, "relay")) : events
+    const source = onSourceError ? catchBatches(events, error => onSourceError(error) === "eof") : events
     return onEvent ? observeBatches(source, onEvent) : source
   }
-  const source = fromBatches(signal => untilEnded(events, signal, onSourceError, "translate"))
+  const source = catchBatches(events, swallowError(onSourceError))
   const blocks = from === "messages" ? source : adapters[from].toMessagesStream(source, options)
   const translated = to === "messages" ? blocks : adapters[to].fromMessagesStream(blocks, destinationOptions(from, to, options))
   return onEvent ? observeBatches(translated, onEvent) : translated
 }
 
-function observeBatches(events: AsyncIterable<Payload>, onEvent: (event: Payload) => void): AsyncGenerator<Payload> {
-  function* observe(batch: Iterable<Payload>) {
-    for (const event of batch) {
-      onEvent(event)
-      yield event
-    }
-  }
-  return fromBatches(async function* (signal) {
-    for await (const batch of batchesOf(events, signal)) yield observe(batch)
-  })
-}
-
 // Translators turn premature EOF into the destination protocol's failure event.
-async function* untilEnded(events: AsyncIterable<Payload>, signal: AbortSignal | undefined, onSourceError: TranslateStreamOptions["onSourceError"], mode: "relay" | "translate") {
-  if (!onSourceError) {
-    try {
-      yield* batchesOf(events, signal)
-    } catch (error) {
-      if (!(error instanceof TruncatedStreamError)) throw error
-    }
-    return
-  }
-  let stopped = false
-  const swallow = (error: unknown) => !signal?.aborted
-    && ((mode === "translate" && error instanceof TruncatedStreamError) || onSourceError(error) === "eof")
-  const batches = batchesOf(events, signal)
-  try {
-    for await (const batch of batches) {
-      yield safeBatch(batch)
-      if (stopped) {
-        await batches.return?.(undefined)
-        return
-      }
-    }
-  } catch (error) {
-    if (!swallow(error)) throw error
-  }
-
-  function* safeBatch(batch: Iterable<Payload>) {
-    try {
-      yield* batch
-    } catch (error) {
-      if (!swallow(error)) throw error
-      stopped = true
-    }
-  }
+function swallowError(onSourceError: TranslateStreamOptions["onSourceError"]): (error: unknown) => boolean {
+  if (!onSourceError) return error => error instanceof TruncatedStreamError
+  return error => error instanceof TruncatedStreamError || onSourceError(error) === "eof"
 }
