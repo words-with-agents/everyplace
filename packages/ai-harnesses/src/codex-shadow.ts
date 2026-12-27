@@ -52,14 +52,14 @@ export async function linkSharedHome(home: string, shadow: string) {
   const targetMap = new Map<string, typeof targetEntries[number]>()
   for (const entry of targetEntries) targetMap.set(entry.name, entry)
 
-  const setup: Promise<unknown>[] = []
+  const setup: Array<() => Promise<unknown>> = []
   for (const name of ["models_cache.json", "auth.lock"]) {
-    if (targetMap.get(name)?.isSymbolicLink()) setup.push(unlink(join(target, name)).catch(missing))
+    if (targetMap.get(name)?.isSymbolicLink()) setup.push(() => unlink(join(target, name)).catch(missing))
   }
   for (const name of sharedDirectories) {
-    if (!sharedMap.has(name)) {
+    if (!sharedMap.get(name)) {
       sharedMap.set(name, true)
-      setup.push(create(join(shared, name)))
+      setup.push(() => create(join(shared, name)))
     }
   }
 
@@ -72,7 +72,7 @@ export async function linkSharedHome(home: string, shadow: string) {
     work.push({ name, from, to: join(target, name), isDir, hasLink: Boolean(existing) })
   }
 
-  if (setup.length > 0) await Promise.all(setup)
+  if (setup.length > 0) await Promise.all(setup.map(run => run()))
   if (work.length > 0) {
     await Promise.all(work.map(item => ensureSymlink(target, item.name, item.from, item.to, item.isDir, item.hasLink)))
   }

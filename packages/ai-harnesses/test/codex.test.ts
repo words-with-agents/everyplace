@@ -258,6 +258,26 @@ test("inspects Codex account, limits and models in parallel and isolates optiona
   await expect(nativeCodex.inspect(authFail.options)).rejects.toThrow("Auth failed")
 })
 
+test("linkSharedHome requires sessions to resolve to a directory before linking", async () => {
+  const root = await mkdtemp(join(tmpdir(), "codex-shadow-directory-"))
+  cleanup.push(() => rm(root, { force: true, recursive: true }))
+  const home = join(root, "home")
+  const shadow = join(root, "shadow")
+  const sessions = join(home, "sessions")
+  await mkdir(home)
+  await writeFile(sessions, "file")
+  await expect(linkSharedHome(home, shadow)).rejects.toThrow()
+  await expect(lstat(join(shadow, "sessions"))).rejects.toMatchObject({ code: "ENOENT" })
+
+  await rm(sessions)
+  const destination = join(root, "storage")
+  await symlink(destination, sessions, "dir")
+  await expect(linkSharedHome(home, shadow)).rejects.toThrow()
+  await mkdir(destination)
+  await linkSharedHome(home, shadow)
+  expect(await realpath(join(shadow, "sessions"))).toBe(await realpath(destination))
+})
+
 test("linkSharedHome rejects conflicting regular files, replaces stale symlinks, handles concurrent EEXIST races, and checks auth.json before linking", async () => {
   const root = await mkdtemp(join(tmpdir(), "codex-shadow-edge-"))
   cleanup.push(() => rm(root, { force: true, recursive: true }))
@@ -288,7 +308,9 @@ test("linkSharedHome rejects conflicting regular files, replaces stale symlinks,
   await writeFile(join(homeConflict, "alpha.toml"), "a")
   await writeFile(join(homeConflict, "config.toml"), "shared")
   await writeFile(join(shadowConflict, "config.toml"), "private")
+  await symlink(join(homeConflict, "auth.lock"), join(shadowConflict, "auth.lock"))
   await expect(linkSharedHome(homeConflict, shadowConflict)).rejects.toThrow("Conflicting Codex shadow home entry: config.toml")
+  expect((await lstat(join(shadowConflict, "auth.lock"))).isSymbolicLink()).toBe(true)
   expect(await readFile(join(shadowConflict, "config.toml"), "utf8")).toBe("private")
   await expect(lstat(join(shadowConflict, "alpha.toml"))).rejects.toMatchObject({ code: "ENOENT" })
 

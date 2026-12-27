@@ -477,12 +477,14 @@ describe("toMessagesStream", () => {
       events.push(
         { type: "text_start", contentIndex: i, partial },
         { type: "text_delta", contentIndex: i, delta: `b_${i}`, partial },
-        { type: "text_end", contentIndex: i, content: `b_${i}`, partial },
       )
     }
     // Block 70 stays open while 71..74 finish first.
     partial.content.push({ type: "text", text: "head_70" })
     events.push({ type: "text_start", contentIndex: 70, partial })
+    for (let i = 0; i < 70; i++) {
+      events.push({ type: "text_end", contentIndex: i, content: `b_${i}`, partial })
+    }
     for (let i = 71; i <= 74; i++) {
       partial.content.push({ type: "text", text: `buf_${i}` })
       events.push(

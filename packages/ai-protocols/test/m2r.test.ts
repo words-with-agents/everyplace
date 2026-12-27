@@ -645,13 +645,15 @@ describe("stream", () => {
       input.push(
         { type: "response.output_item.added", output_index: i, item: { type: "message" } },
         { type: "response.output_text.delta", output_index: i, content_index: 0, delta: `w1_${i}` },
-        { type: "response.output_item.done", output_index: i, item: { type: "message", content: [{ type: "output_text", text: `w1_${i}` }] } },
       )
     }
     input.push(
       { type: "response.output_item.added", output_index: 70, item: { type: "message" } },
       { type: "response.output_text.delta", output_index: 70, content_index: 0, delta: "head_" },
     )
+    for (let i = 0; i < 70; i++) {
+      input.push({ type: "response.output_item.done", output_index: i, item: { type: "message", content: [{ type: "output_text", text: `w1_${i}` }] } })
+    }
     for (let i = 71; i <= 74; i++) {
       input.push(
         { type: "response.output_item.added", output_index: i, item: { type: "message" } },
