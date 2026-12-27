@@ -1,13 +1,217 @@
+import type { Readable } from "node:stream"
+
 export const turnStateHeader = "x-codex-turn-state"
 // Without x-reasoning-included, Codex counts earlier reasoning twice and compacts too early.
 export const codexResponseHeaders = [turnStateHeader, "x-reasoning-included"]
 
 const maxObservedBytes = 1024 * 1024
 // JSON can encode any character in an event name or limit code as a Unicode escape.
-const unicodeEscape = "\\u"
-const wsEscapeNeedle = Buffer.from(unicodeEscape)
+const escapeNeedle = Buffer.from("\\u")
 const wsMetadataNeedle = Buffer.from("response.metadata")
-const wsLimitNeedle = Buffer.from("usage_limit_reached")
+const limitNeedle = Buffer.from("usage_limit_reached")
+const responseCNeedle = Buffer.from("response.c")
+const responseCreatedNeedle = Buffer.from("response.created")
+const responseCompletedNeedle = Buffer.from("response.completed")
+const emptyBuf = Buffer.alloc(0)
+const noop = () => {}
+
+export interface NodeStreamMeta {
+  readonly stream: Readable
+  readonly webBody: ReadableStream<Uint8Array>
+  readonly onChunk: Array<(chunk: Buffer) => void>
+  readonly onEnd: Array<() => void>
+  readonly onClose: Array<() => void>
+  claimed: boolean
+  closed: boolean
+  ended: boolean
+  pendingError: unknown
+  hasPendingError: boolean
+  readonly detachPending: () => void
+}
+
+interface WebStreamHooks {
+  readonly onClose: Array<() => void>
+  closed: boolean
+}
+
+const nodeStreams = new WeakMap<Response, NodeStreamMeta>()
+const webStreamHooks = new WeakMap<Response, WebStreamHooks>()
+
+export function runNodeStreamClose(meta: NodeStreamMeta): void {
+  if (meta.closed) return
+  meta.closed = true
+  for (let i = 0; i < meta.onClose.length; i++) meta.onClose[i]()
+}
+
+export function createNodeStreamResponse(stream: Readable, init: ResponseInit): Response {
+  let attached = false
+  let doneWeb = false
+  let cleanupWeb: (() => void) | undefined
+
+  const onEarlyError = (error: unknown) => {
+    meta.hasPendingError = true
+    meta.pendingError = error
+    runNodeStreamClose(meta)
+  }
+  const onEarlyEnd = () => {
+    meta.ended = true
+  }
+  const onEarlyClose = () => {
+    runNodeStreamClose(meta)
+  }
+
+  let pendingDetached = false
+  const detachPending = () => {
+    if (pendingDetached) return
+    pendingDetached = true
+    stream.off("error", onEarlyError)
+    stream.off("end", onEarlyEnd)
+    stream.off("close", onEarlyClose)
+  }
+
+  let pausedByBackpressure = false
+  const webBody = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (!attached) {
+        attached = true
+        meta.claimed = true
+        detachPending()
+        if (meta.hasPendingError) {
+          doneWeb = true
+          runNodeStreamClose(meta)
+          controller.error(meta.pendingError)
+          return
+        }
+        if (meta.ended) {
+          doneWeb = true
+          for (let i = 0; i < meta.onEnd.length; i++) meta.onEnd[i]()
+          runNodeStreamClose(meta)
+          controller.close()
+          return
+        }
+        if (meta.closed || stream.destroyed) {
+          doneWeb = true
+          runNodeStreamClose(meta)
+          controller.error(new Error("Premature close"))
+          return
+        }
+        const onData = (raw: Buffer | string) => {
+          const chunk = Buffer.isBuffer(raw) ? raw : Buffer.from(raw)
+          for (let i = 0; i < meta.onChunk.length; i++) meta.onChunk[i](chunk)
+          if (doneWeb) return
+          controller.enqueue(chunk)
+          if ((controller.desiredSize ?? 0) <= 0) {
+            pausedByBackpressure = true
+            stream.pause()
+          }
+        }
+        const onEnd = () => {
+          if (doneWeb) return
+          doneWeb = true
+          cleanupWeb?.()
+          for (let i = 0; i < meta.onEnd.length; i++) meta.onEnd[i]()
+          runNodeStreamClose(meta)
+          controller.close()
+        }
+        const onError = (error: unknown) => {
+          if (doneWeb) return
+          doneWeb = true
+          cleanupWeb?.()
+          runNodeStreamClose(meta)
+          controller.error(error)
+        }
+        const onClose = () => {
+          if (doneWeb) return
+          doneWeb = true
+          cleanupWeb?.()
+          runNodeStreamClose(meta)
+          controller.error(new Error("Premature close"))
+        }
+        cleanupWeb = () => {
+          stream.off("data", onData)
+          stream.off("end", onEnd)
+          stream.off("error", onError)
+          stream.off("close", onClose)
+        }
+        stream.once("end", onEnd)
+        stream.once("error", onError)
+        stream.once("close", onClose)
+        stream.on("data", onData)
+        if (!doneWeb && !pausedByBackpressure) stream.resume()
+        return
+      }
+      if (!doneWeb) {
+        pausedByBackpressure = false
+        stream.resume()
+      }
+    },
+    cancel() {
+      doneWeb = true
+      meta.claimed = true
+      detachPending()
+      cleanupWeb?.()
+      runNodeStreamClose(meta)
+      if (!stream.destroyed) {
+        stream.on("error", noop)
+        stream.destroy()
+      }
+    },
+  }, { highWaterMark: 0 })
+
+  const meta: NodeStreamMeta = {
+    stream,
+    webBody,
+    onChunk: [],
+    onEnd: [],
+    onClose: [],
+    claimed: false,
+    closed: false,
+    ended: false,
+    pendingError: undefined,
+    hasPendingError: false,
+    detachPending,
+  }
+  stream.once("error", onEarlyError)
+  stream.once("end", onEarlyEnd)
+  stream.once("close", onEarlyClose)
+
+  const response = new Response(webBody, init)
+  nodeStreams.set(response, meta)
+  return response
+}
+
+function getUnclaimedNodeStream(response: Response): NodeStreamMeta | undefined {
+  const meta = nodeStreams.get(response)
+  if (!meta || meta.claimed || response.bodyUsed || response.body !== meta.webBody) return undefined
+  return meta
+}
+
+export function claimNodeStream(response: Response): NodeStreamMeta | undefined {
+  const meta = getUnclaimedNodeStream(response)
+  if (!meta) return undefined
+  meta.claimed = true
+  meta.detachPending()
+  return meta
+}
+
+export function attachCloseHook(response: Response, onClose: () => void): boolean {
+  const nodeMeta = getUnclaimedNodeStream(response)
+  if (nodeMeta) {
+    if (nodeMeta.closed || nodeMeta.hasPendingError || nodeMeta.stream.destroyed) {
+      onClose()
+    } else {
+      nodeMeta.onClose.push(onClose)
+    }
+    return true
+  }
+  const webMeta = webStreamHooks.get(response)
+  if (webMeta) {
+    if (webMeta.closed) onClose()
+    else webMeta.onClose.push(onClose)
+    return true
+  }
+  return false
+}
 
 type LimitError = { code?: string, type?: string, resets_at?: number, resets_in_seconds?: number }
 export type OnLimit = (resetAt?: number) => void
@@ -64,8 +268,8 @@ export function observeWebSocketTurnState(bind: (state: string) => void, onLimit
 
   function inspect(complete: Buffer) {
     const relevant = complete.includes(wsMetadataNeedle)
-      || (onLimit && complete.includes(wsLimitNeedle))
-      || complete.includes(wsEscapeNeedle)
+      || (onLimit && complete.includes(limitNeedle))
+      || complete.includes(escapeNeedle)
     if (!relevant) return
     let event
     try {
@@ -161,31 +365,57 @@ export function observeWebSocketTurnState(bind: (state: string) => void, onLimit
   }
 }
 
-function findEventBoundary(text: string, from: number): [number, number] | undefined {
-  let i = text.indexOf("\n", from)
-  while (i !== -1) {
+let boundaryStart = 0
+let boundaryEnd = 0
+
+function findBufferEventBoundary(buf: Buffer, from: number, len = buf.length): boolean {
+  let i = buf.indexOf(0x0a, from)
+  while (i !== -1 && i < len) {
     const next = i + 1
-    if (next < text.length) {
-      const code = text.charCodeAt(next)
-      if (code === 10) return [i > from && text.charCodeAt(i - 1) === 13 ? i - 1 : i, next + 1]
-      if (code === 13 && next + 1 < text.length && text.charCodeAt(next + 1) === 10) {
-        return [i > from && text.charCodeAt(i - 1) === 13 ? i - 1 : i, next + 2]
+    if (next < len) {
+      const code = buf[next]
+      if (code === 0x0a) {
+        boundaryStart = i > from && buf[i - 1] === 0x0d ? i - 1 : i
+        boundaryEnd = next + 1
+        return true
+      }
+      if (code === 0x0d && next + 1 < len && buf[next + 1] === 0x0a) {
+        boundaryStart = i > from && buf[i - 1] === 0x0d ? i - 1 : i
+        boundaryEnd = next + 2
+        return true
       }
     }
-    i = text.indexOf("\n", next)
+    i = buf.indexOf(0x0a, next)
   }
-  return undefined
+  return false
 }
 
-export function trackResponseIds(response: Response, bind: (id: string) => void, onLimit?: OnLimit): Response {
-  const type = response.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase()
-  if (!response.body || (type !== "text/event-stream" && type !== "application/json")) return response
-  const sse = type === "text/event-stream"
-  const ok = response.ok
-  const decoder = new TextDecoder()
-  const chunks: string[] = []
+function findLastEventBreakEnd(buf: Buffer): number {
+  let i = buf.lastIndexOf(0x0a)
+  while (i >= 1) {
+    const prev = buf[i - 1]
+    if (prev === 0x0a) {
+      if (i >= 2 && buf[i - 2] === 0x0a) return -1
+      return i + 1
+    }
+    if (i >= 2 && prev === 0x0d && buf[i - 2] === 0x0a) return i + 1
+    i = buf.lastIndexOf(0x0a, i - 1)
+  }
+  return 0
+}
+
+function mayBeRelevantChunk(chunk: Buffer, ok: boolean, hasLimit: boolean): boolean {
+  return (ok && chunk.includes(responseCNeedle))
+    || (hasLimit && chunk.includes(limitNeedle))
+    || ((ok || hasLimit) && chunk.includes(escapeNeedle))
+}
+
+function createResponseObserver(sse: boolean, ok: boolean, bind: (id: string) => void, onLimit?: OnLimit) {
+  const hasLimit = onLimit !== undefined
+  const pendingChunks: Buffer[] = []
+  const tailBuf = Buffer.allocUnsafe(6)
   let pendingLen = 0
-  let tail = ""
+  let tailLen = 0
   let oversized = false
 
   function record(data: string) {
@@ -201,117 +431,255 @@ export function trackResponseIds(response: Response, bind: (id: string) => void,
     if (typeof id === "string" && id && (!sse || event.type === "response.created" || event.type === "response.completed")) bind(id)
   }
 
-  function observeSseEvent(event: string) {
-    if (event.length > maxObservedBytes) return
-    const relevant = (onLimit && event.includes("usage_limit_reached"))
-      || (ok && (event.includes("response.created") || event.includes("response.completed")))
-      || ((ok || onLimit) && event.includes(unicodeEscape))
+  let firstEvent = true
+  function observeSseEvent(event: Buffer) {
+    // Inspect the assembled frame so a UTF-8 BOM may span several chunks.
+    if (firstEvent) {
+      firstEvent = false
+      if (event[0] === 0xef && event[1] === 0xbb && event[2] === 0xbf) event = event.subarray(3)
+    }
+    if (event.length === 0 || event.length > maxObservedBytes) return
+    const relevant = (hasLimit && event.includes(limitNeedle))
+      || (ok && event.includes(responseCNeedle) && (event.includes(responseCreatedNeedle) || event.includes(responseCompletedNeedle)))
+      || ((ok || hasLimit) && event.includes(escapeNeedle))
     if (!relevant) return
-    record(event.split(/\r?\n/).filter(line => line.startsWith("data:")).map(line => line.slice(5)).join("\n"))
+    record(event.toString("utf8").split(/\r?\n/).filter(line => line.startsWith("data:")).map(line => line.slice(5)).join("\n"))
   }
 
-  function observeSse(text: string) {
-    if (!text.length) return
+  function observeSseChunk(chunk: Buffer) {
+    if (chunk.length === 0) return
     let cursor = 0
-    if (tail.length) {
-      const tailLen = tail.length
-      const boundary = findEventBoundary(tail + text.slice(0, 3), 0)
-      if (boundary) {
-        const [start, end] = boundary
+    let skipped = false
+    if (!firstEvent && pendingLen === 0 && !oversized && !mayBeRelevantChunk(chunk, ok, hasLimit)) {
+      const len = chunk.length
+      if (len >= 2 && chunk[len - 1] === 0x0a && (chunk[len - 2] === 0x0a || (len >= 3 && chunk[len - 2] === 0x0d && chunk[len - 3] === 0x0a))) {
+        return
+      }
+      const lastEnd = findLastEventBreakEnd(chunk)
+      if (lastEnd >= 0) {
+        if (lastEnd === len) return
+        cursor = lastEnd
+        skipped = true
+      }
+    }
+    if (!skipped && tailLen > 0) {
+      const prevTailLen = tailLen
+      const headLen = Math.min(chunk.length, 3)
+      chunk.copy(tailBuf, prevTailLen, 0, headLen)
+      if (findBufferEventBoundary(tailBuf, 0, prevTailLen + headLen)) {
+        const start = boundaryStart
+        const end = boundaryEnd
         if (!oversized) {
-          const trim = tailLen - start
+          const trim = prevTailLen - start
           if (trim >= 0) {
-            if (pendingLen - trim <= maxObservedBytes) {
-              const raw = chunks.length === 1 ? chunks[0] : chunks.join("")
-              observeSseEvent(trim > 0 ? raw.slice(0, raw.length - trim) : raw)
+            const eventLen = pendingLen - trim
+            if (eventLen <= maxObservedBytes) {
+              const raw = pendingChunks.length === 1
+                ? (trim > 0 ? pendingChunks[0].subarray(0, eventLen) : pendingChunks[0])
+                : (trim > 0 ? Buffer.concat(pendingChunks, pendingLen).subarray(0, eventLen) : Buffer.concat(pendingChunks, pendingLen))
+              observeSseEvent(raw)
             }
           } else {
-            const extra = text.slice(0, -trim)
-            if (pendingLen + extra.length <= maxObservedBytes) {
-              chunks.push(extra)
-              observeSseEvent(chunks.join(""))
+            const extraLen = -trim
+            if (pendingLen + extraLen <= maxObservedBytes) {
+              pendingChunks.push(chunk.subarray(0, extraLen))
+              observeSseEvent(Buffer.concat(pendingChunks, pendingLen + extraLen))
             }
           }
         }
-        chunks.length = 0
+        firstEvent = false
+        pendingChunks.length = 0
         pendingLen = 0
         oversized = false
-        tail = ""
-        cursor = end - tailLen
+        tailLen = 0
+        cursor = end - prevTailLen
       }
     }
 
-    for (;;) {
-      const boundary = findEventBoundary(text, cursor)
-      if (!boundary) break
-      const [start, end] = boundary
-      if (pendingLen > 0 || oversized) {
-        if (!oversized && pendingLen + (start - cursor) <= maxObservedBytes) {
-          if (start > cursor) chunks.push(text.slice(cursor, start))
-          observeSseEvent(chunks.length === 1 ? chunks[0] : chunks.join(""))
+    if (!skipped) {
+      for (;;) {
+        if (!findBufferEventBoundary(chunk, cursor)) break
+        const start = boundaryStart
+        const end = boundaryEnd
+        if (pendingLen > 0 || oversized) {
+          if (!oversized && pendingLen + (start - cursor) <= maxObservedBytes) {
+            const added = start - cursor
+            if (added > 0) pendingChunks.push(chunk.subarray(cursor, start))
+            observeSseEvent(pendingChunks.length === 1 ? pendingChunks[0] : Buffer.concat(pendingChunks, pendingLen + added))
+          }
+          firstEvent = false
+          pendingChunks.length = 0
+          pendingLen = 0
+          oversized = false
+          tailLen = 0
+        } else {
+          observeSseEvent(chunk.subarray(cursor, start))
         }
-        chunks.length = 0
-        pendingLen = 0
-        oversized = false
-        tail = ""
-      } else {
-        observeSseEvent(text.slice(cursor, start))
+        cursor = end
       }
-      cursor = end
     }
 
-    const rem = cursor === 0 ? text : text.slice(cursor)
-    if (!rem.length) return
-    tail = rem.length >= 3 ? rem.slice(-3) : (tail + rem).slice(-3)
+    const remLen = chunk.length - cursor
+    if (remLen <= 0) return
+    const rem = cursor === 0 ? chunk : chunk.subarray(cursor)
+    if (remLen >= 3) {
+      rem.copy(tailBuf, 0, remLen - 3, remLen)
+      tailLen = 3
+    } else {
+      const total = tailLen + remLen
+      if (total > 3) {
+        const keep = 3 - remLen
+        tailBuf.copy(tailBuf, 0, tailLen - keep, tailLen)
+        rem.copy(tailBuf, keep)
+        tailLen = 3
+      } else {
+        rem.copy(tailBuf, tailLen)
+        tailLen = total
+      }
+    }
     if (!oversized) {
-      pendingLen += rem.length
+      pendingLen += remLen
       if (pendingLen > maxObservedBytes) {
         oversized = true
-        chunks.length = 0
+        pendingChunks.length = 0
         pendingLen = 0
       } else {
-        chunks.push(rem)
+        pendingChunks.push(rem)
       }
     }
   }
 
-  const body = response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
-    transform(chunk, controller) {
-      controller.enqueue(chunk)
-      if (sse) {
-        observeSse(decoder.decode(chunk, { stream: true }))
-      } else if (!oversized) {
-        const text = decoder.decode(chunk, { stream: true })
-        pendingLen += text.length
-        if (pendingLen > maxObservedBytes) {
-          oversized = true
-          chunks.length = 0
-          pendingLen = 0
-        } else if (text.length) {
-          chunks.push(text)
+  function observeJsonChunk(chunk: Buffer) {
+    if (oversized || chunk.length === 0) return
+    pendingLen += chunk.length
+    if (pendingLen > maxObservedBytes) {
+      oversized = true
+      pendingChunks.length = 0
+      pendingLen = 0
+    } else {
+      pendingChunks.push(chunk)
+    }
+  }
+
+  function flushJson() {
+    if (oversized || pendingLen > maxObservedBytes) return
+    const raw = pendingChunks.length === 1
+      ? pendingChunks[0]
+      : pendingChunks.length === 0 ? emptyBuf : Buffer.concat(pendingChunks, pendingLen)
+    if (ok || (hasLimit && (raw.includes(limitNeedle) || raw.includes(escapeNeedle)))) {
+      record(raw.toString("utf8"))
+    }
+  }
+
+  return {
+    onChunk: sse ? observeSseChunk : observeJsonChunk,
+    onEnd: sse ? undefined : flushJson,
+  }
+}
+
+export function trackResponseIds(response: Response, bind: (id: string) => void, onLimit?: OnLimit): Response {
+  const type = response.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase()
+  if (!response.body || (type !== "text/event-stream" && type !== "application/json")) return response
+  const sse = type === "text/event-stream"
+  const { onChunk, onEnd } = createResponseObserver(sse, response.ok, bind, onLimit)
+
+  const nodeMeta = getUnclaimedNodeStream(response)
+  if (nodeMeta) {
+    nodeMeta.onChunk.push(onChunk)
+    if (onEnd) nodeMeta.onEnd.push(onEnd)
+    return response
+  }
+
+  const reader = response.body.getReader()
+  const webHooks: WebStreamHooks = { onClose: [], closed: false }
+  const runWebClose = () => {
+    if (webHooks.closed) return
+    webHooks.closed = true
+    for (let i = 0; i < webHooks.onClose.length; i++) webHooks.onClose[i]()
+  }
+  const body = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const { done, value } = await reader.read()
+        if (done) {
+          onEnd?.()
+          runWebClose()
+          controller.close()
+          return
         }
+        const chunk = Buffer.isBuffer(value) ? value : Buffer.from(value.buffer, value.byteOffset, value.byteLength)
+        onChunk(chunk)
+        controller.enqueue(value)
+      } catch (error) {
+        runWebClose()
+        controller.error(error)
       }
     },
-    flush() {
-      if (!sse && !oversized) {
-        const end = decoder.decode()
-        if (end.length) {
-          pendingLen += end.length
-          chunks.push(end)
-        }
-        if (pendingLen <= maxObservedBytes) {
-          const data = chunks.length === 1 ? chunks[0] : chunks.join("")
-          if (ok || (onLimit && (data.includes("usage_limit_reached") || data.includes(unicodeEscape)))) record(data)
-        }
-      }
+    async cancel(reason) {
+      runWebClose()
+      await reader.cancel(reason).catch(() => {})
     },
-  }))
-  return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers })
+  })
+  const tracked = new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers })
+  webStreamHooks.set(tracked, webHooks)
+  return tracked
 }
 
 export async function discardLimitResponse(response: Response, onLimit: OnLimit) {
+  const type = response.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase()
+  if (!response.body || (type !== "text/event-stream" && type !== "application/json")) {
+    return response.body?.cancel()
+  }
   const tracked = trackResponseIds(response, () => {}, onLimit)
-  if (tracked === response) return response.body?.cancel()
+  const nodeMeta = claimNodeStream(tracked)
+  if (nodeMeta) {
+    const { stream, onChunk, onEnd } = nodeMeta
+    if (nodeMeta.hasPendingError || nodeMeta.closed || stream.destroyed) {
+      runNodeStreamClose(nodeMeta)
+      return
+    }
+    if (nodeMeta.ended) {
+      for (let i = 0; i < onEnd.length; i++) onEnd[i]()
+      runNodeStreamClose(nodeMeta)
+      return
+    }
+    await new Promise<void>(resolve => {
+      let bytes = 0
+      let finished = false
+      const done = (ended: boolean) => {
+        if (finished) return
+        finished = true
+        stream.off("data", onData)
+        stream.off("end", handleEnd)
+        stream.off("error", handleClose)
+        stream.off("close", handleClose)
+        if (ended) {
+          for (let i = 0; i < onEnd.length; i++) onEnd[i]()
+        }
+        runNodeStreamClose(nodeMeta)
+        resolve()
+      }
+      const onData = (raw: Buffer | string) => {
+        const chunk = Buffer.isBuffer(raw) ? raw : Buffer.from(raw)
+        bytes += chunk.byteLength
+        if (bytes > maxObservedBytes) {
+          done(false)
+          stream.on("error", noop)
+          stream.destroy()
+          return
+        }
+        for (let i = 0; i < onChunk.length; i++) onChunk[i](chunk)
+      }
+      const handleEnd = () => done(true)
+      const handleClose = () => done(false)
+      stream.once("end", handleEnd)
+      stream.once("error", handleClose)
+      stream.once("close", handleClose)
+      stream.on("data", onData)
+      stream.resume()
+    })
+    return
+  }
   let bytes = 0
   await tracked.body!.pipeTo(new WritableStream<Uint8Array>({
     write(chunk, controller) {

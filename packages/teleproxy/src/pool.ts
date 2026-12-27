@@ -2,14 +2,14 @@ import { existsSync, readFileSync } from "node:fs"
 import { Agent as HttpAgent, request as httpRequest, type IncomingMessage } from "node:http"
 import { Agent as HttpsAgent, request as httpsRequest } from "node:https"
 import { join } from "node:path"
-import { pipeline, Readable } from "node:stream"
+import { pipeline } from "node:stream"
 import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib"
 import { pollClaude } from "./claude-usage.ts"
 import { replaceFile } from "./claude-launch.mjs"
 import { chatRequest, chatReply } from "./chat.ts"
 import { applySubscriptionEnds } from "./subscriptions.ts"
 import { accountExpiresAt, fresh, readAccounts, type Account } from "./accounts.ts"
-import { discardLimitResponse, pinnedRejection, trackResponseIds, turnStateHeader } from "./continuations.ts"
+import { attachCloseHook, createNodeStreamResponse, discardLimitResponse, pinnedRejection, trackResponseIds, turnStateHeader } from "./continuations.ts"
 import { affinityKey, affinityTtl, backAt, parseLimits, remaining, Router, type Caller, type Window } from "./routing.ts"
 
 const codexApi = "https://chatgpt.com/backend-api/codex"
@@ -158,8 +158,7 @@ export const keepAliveFetch: typeof fetch = async (input, init) => {
         // Pipeline propagates errors and downstream cancellation in both directions.
         pipeline(res, decoder, () => {})
       }
-      const webBody = Readable.toWeb(decoder ?? res) as ReadableStream<Uint8Array>
-      resolve(new Response(webBody, { status, statusText: res.statusMessage, headers: resHeaders }))
+      resolve(createNodeStreamResponse(decoder ?? res, { status, statusText: res.statusMessage, headers: resHeaders }))
     })
 
     if (bodyBuf !== undefined) {
@@ -215,34 +214,95 @@ function skipWs(buf: Buffer, i: number, len: number): number {
   return i
 }
 
-// Subtraction sets a high bit for a byte below the threshold. Mask out
-// bytes whose high bit was already set (UTF-8 continuation and lead bytes).
-function hasByteBelow(word: number, threshold: number) {
-  return (word - threshold) & ~word & 0x80808080
-}
+const emptyU32 = new Uint32Array(0)
+const validEscape = new Uint8Array(256)
+for (const ch of '"\\/bfnrt') validEscape[ch.charCodeAt(0)] = 1
+const validHex = new Uint8Array(256)
+for (let c = 0x30; c <= 0x39; c++) validHex[c] = 1
+for (let c = 0x41; c <= 0x46; c++) validHex[c] = 1
+for (let c = 0x61; c <= 0x66; c++) validHex[c] = 1
 
-function skipString(buf: Buffer, pos: number): number {
-  const len = buf.length
-  for (let i = pos + 1; i < len; i++) {
-    // Skip four bytes unless one is a control, quote, or backslash.
-    while (i + 4 <= len) {
-      const word = buf.readUInt32LE(i)
-      if (hasByteBelow(word, 0x20202020) || hasByteBelow(word ^ 0x22222222, 0x01010101)
-        || hasByteBelow(word ^ 0x5c5c5c5c, 0x01010101)) break
-      i += 4
-    }
-    if (i === len) return -1
-    const ch = buf[i]
-    if (ch === 0x22) return i + 1
-    if (ch < 0x20) return -1
-    if (ch !== 0x5c) continue
-    const escape = buf[++i]
-    if (escape === 0x75) {
-      for (let n = 0; n < 4; n++) {
-        const digit = buf[++i]
-        if (!(digit >= 48 && digit <= 57) && !((digit | 32) >= 97 && (digit | 32) <= 102)) return -1
+function skipString(buf: Buffer, pos: number, len: number, u32: Uint32Array, align: number, wordCount: number): number {
+  let i = pos + 1
+  while (i < len) {
+    // Drain 0..3 prefix bytes until (i - align) is 4-byte aligned.
+    while (i < len && ((i - align) & 3) !== 0) {
+      const ch = buf[i]
+      if (ch === 0x22) return i + 1
+      if (ch < 0x20) return -1
+      if (ch === 0x5c) {
+        if (++i >= len) return -1
+        const escape = buf[i]
+        if (escape === 0x75) {
+          if (i + 4 >= len) return -1
+          if (!(validHex[buf[i + 1]] & validHex[buf[i + 2]] & validHex[buf[i + 3]] & validHex[buf[i + 4]])) return -1
+          i += 4
+        } else if (!validEscape[escape]) {
+          return -1
+        }
       }
-    } else if (!'"\\/bfnrt'.includes(String.fromCharCode(escape))) return -1
+      i++
+    }
+    if (i >= len) return -1
+    let w = (i - align) >>> 2
+    // Check one word first so short keys finish without reading 3 extra words.
+    if (w < wordCount) {
+      const word = u32[w]
+      const q = word ^ 0x22222222
+      const s = word ^ 0x5c5c5c5c
+      if (!((((word - 0x20202020) & ~word) | ((q - 0x01010101) & ~q) | ((s - 0x01010101) & ~s)) & 0x80808080)) {
+        w++
+        // 4x unrolled SWAR word loop (16 bytes per iteration).
+        while (w + 4 <= wordCount) {
+          const w0 = u32[w]
+          const w1 = u32[w + 1]
+          const w2 = u32[w + 2]
+          const w3 = u32[w + 3]
+          const q0 = w0 ^ 0x22222222, s0 = w0 ^ 0x5c5c5c5c
+          const q1 = w1 ^ 0x22222222, s1 = w1 ^ 0x5c5c5c5c
+          const q2 = w2 ^ 0x22222222, s2 = w2 ^ 0x5c5c5c5c
+          const q3 = w3 ^ 0x22222222, s3 = w3 ^ 0x5c5c5c5c
+          if (
+            (
+              ((w0 - 0x20202020) & ~w0) | ((q0 - 0x01010101) & ~q0) | ((s0 - 0x01010101) & ~s0)
+              | ((w1 - 0x20202020) & ~w1) | ((q1 - 0x01010101) & ~q1) | ((s1 - 0x01010101) & ~s1)
+              | ((w2 - 0x20202020) & ~w2) | ((q2 - 0x01010101) & ~q2) | ((s2 - 0x01010101) & ~s2)
+              | ((w3 - 0x20202020) & ~w3) | ((q3 - 0x01010101) & ~q3) | ((s3 - 0x01010101) & ~s3)
+            ) & 0x80808080
+          ) break
+          w += 4
+        }
+        while (w < wordCount) {
+          const nw = u32[w]
+          const nq = nw ^ 0x22222222
+          const ns = nw ^ 0x5c5c5c5c
+          if ((((nw - 0x20202020) & ~nw) | ((nq - 0x01010101) & ~nq) | ((ns - 0x01010101) & ~ns)) & 0x80808080) break
+          w++
+        }
+      }
+    }
+    i = align + (w << 2)
+    // Single-pass drain for the flagged word or final 0..3 trailing bytes.
+    const stop = w < wordCount ? i + 4 : len
+    while (i < stop) {
+      const ch = buf[i]
+      if (ch === 0x22) return i + 1
+      if (ch < 0x20) return -1
+      if (ch === 0x5c) {
+        if (++i >= len) return -1
+        const escape = buf[i]
+        if (escape === 0x75) {
+          if (i + 4 >= len) return -1
+          if (!(validHex[buf[i + 1]] & validHex[buf[i + 2]] & validHex[buf[i + 3]] & validHex[buf[i + 4]])) return -1
+          i += 4
+        } else if (!validEscape[escape]) {
+          return -1
+        }
+        i++
+        break
+      }
+      i++
+    }
   }
   return -1
 }
@@ -273,10 +333,10 @@ function skipNumber(buf: Buffer, pos: number, len: number): number {
   return i
 }
 
-function skipValue(buf: Buffer, pos: number, len: number, depth = 0): number {
+function skipValue(buf: Buffer, pos: number, len: number, u32: Uint32Array, align: number, wordCount: number, depth = 0): number {
   if (pos >= len) return -1
   const b = buf[pos]
-  if (b === 0x22) return skipString(buf, pos)
+  if (b === 0x22) return skipString(buf, pos, len, u32, align, wordCount)
   if (b === 0x7b || b === 0x5b) {
     // Bound recursion and let JSON.parse handle unusually deep payloads.
     if (depth >= 128) return -1
@@ -287,13 +347,13 @@ function skipValue(buf: Buffer, pos: number, len: number, depth = 0): number {
     for (;;) {
       if (object) {
         if (buf[i] !== 0x22) return -1
-        i = skipString(buf, i)
+        i = skipString(buf, i, len, u32, align, wordCount)
         if (i < 0) return -1
         i = skipWs(buf, i, len)
         if (buf[i] !== 0x3a) return -1
         i = skipWs(buf, i + 1, len)
       }
-      i = skipValue(buf, i, len, depth + 1)
+      i = skipValue(buf, i, len, u32, align, wordCount, depth + 1)
       if (i < 0) return -1
       i = skipWs(buf, i, len)
       if (buf[i] === close) return i + 1
@@ -347,6 +407,10 @@ function scanResponsesBody(buf: Buffer): ModelBody | undefined {
   i = skipWs(buf, i + 1, len)
   if (i >= len || buf[i] === 0x7d) return undefined
 
+  const align = (4 - (buf.byteOffset & 3)) & 3
+  const wordCount = len > align ? (len - align) >>> 2 : 0
+  const u32 = wordCount > 0 ? new Uint32Array(buf.buffer, buf.byteOffset + align, wordCount) : emptyU32
+
   let model: string | undefined
   let promptCacheKey: string | undefined
   let previousResponseId: string | undefined
@@ -355,7 +419,7 @@ function scanResponsesBody(buf: Buffer): ModelBody | undefined {
   for (;;) {
     if (i >= len || buf[i] !== 0x22) return undefined
     const keyStart = i
-    const keyEnd = skipString(buf, i)
+    const keyEnd = skipString(buf, i, len, u32, align, wordCount)
     if (keyEnd < 0) return undefined
     const field = matchTopLevelKey(buf, keyStart, keyEnd)
     if (field < 0) return undefined
@@ -364,7 +428,7 @@ function scanResponsesBody(buf: Buffer): ModelBody | undefined {
     i = skipWs(buf, i + 1, len)
     if (i >= len) return undefined
     const valStart = i
-    const valEnd = skipValue(buf, valStart, len)
+    const valEnd = skipValue(buf, valStart, len, u32, align, wordCount)
     if (valEnd < 0) return undefined
     if (field === 1) {
       if (buf[valStart] === 0x22) {
@@ -460,6 +524,7 @@ function holdBusy(response: Response, release: () => void, signal: AbortSignal):
     return response
   }
   signal.addEventListener("abort", release, { once: true })
+  if (attachCloseHook(response, release)) return response
   const reader = response.body.getReader()
   const body = new ReadableStream<Uint8Array>({
     async pull(controller) {

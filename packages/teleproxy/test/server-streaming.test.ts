@@ -1,11 +1,14 @@
 import assert from "node:assert/strict"
 import { randomBytes } from "node:crypto"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { createServer, request as httpRequest, type Server } from "node:http"
 import type { AddressInfo } from "node:net"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import test from "node:test"
 import { readMessagesStream } from "ai-protocols/messages"
 import { createTeleproxy, type RequestMetrics } from "../src/server.ts"
-import { parseRequestBody } from "../src/pool.ts"
+import { keepAliveFetch, parseRequestBody, Pool } from "../src/pool.ts"
 import type { TeleproxyConfig } from "../src/config.ts"
 
 const clientToken = randomBytes(24).toString("hex")
@@ -201,4 +204,126 @@ test("parseRequestBody reuses preParsed payload and validateOrigin accepts loopb
   assert.equal(await checkHost(`localhost:${port}`), 200)
   assert.equal(await checkHost(`[::1]:${port}`), 200)
   assert.equal(await checkHost(`example.com:${port}`), 421)
+})
+
+test("Node stream passthrough releases busy slot on premature disconnect/abort and matches Web ReadableStream fallback", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "teleproxy-stream-busy-"))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  writeFileSync(join(dir, "codex-a.json"), JSON.stringify({
+    type: "codex", account_id: "acct-a", access_token: "tok-a", refresh_token: "ref-a",
+    expired: new Date(Date.now() + 3600_000).toISOString(),
+  }), { mode: 0o600 })
+
+  let upstreamMode: "hang" | "complete-linger" | "abort-upstream" = "hang"
+  let openUpstreamRes: import("node:http").ServerResponse | undefined
+  const upstream = createServer((req, res) => {
+    req.resume()
+    req.on("end", () => {
+      res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8" })
+      res.write('event: response.created\ndata: {"type":"response.created","response":{"id":"resp_node_1"}}\n\n')
+      if (upstreamMode === "complete-linger") {
+        res.write('event: response.completed\ndata: {"type":"response.completed","response":{"id":"resp_node_2","usage":{"input_tokens":5,"output_tokens":3}}}\n\n')
+        openUpstreamRes = res
+        return
+      }
+      if (upstreamMode === "abort-upstream") {
+        setTimeout(() => res.destroy(), 20)
+        return
+      }
+      openUpstreamRes = res
+    })
+  })
+  const upstreamPort = await listen(t, upstream)
+  t.after(() => { openUpstreamRes?.destroy() })
+
+  const redirectToLocal: typeof fetch = (input, init) => {
+    const rawUrl = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url
+    const parsed = new URL(rawUrl)
+    return keepAliveFetch(`http://127.0.0.1:${upstreamPort}${parsed.pathname}${parsed.search}`, init)
+  }
+  const pool = new Pool(dir, {}, redirectToLocal)
+  const metrics: RequestMetrics[] = []
+  const config: TeleproxyConfig = {
+    host: "127.0.0.1", port: 0, clientToken, maxTokens: 4096, timeoutMs: 10_000,
+    route: "native", pool,
+  }
+  const server = createTeleproxy(config, () => {}, m => metrics.push(m))
+  const port = await listen(t, server)
+
+  const sendAndDisconnectOn = (marker: string, payload: Record<string, unknown> = { model: "gpt-5", stream: true, input: "hi" }) => new Promise<void>((resolve, reject) => {
+    const req = httpRequest({
+      host: "127.0.0.1", port, path: "/v1/responses", method: "POST",
+      headers: { authorization: `Bearer ${clientToken}`, "content-type": "application/json" },
+    }, res => {
+      let seen = ""
+      res.on("data", chunk => {
+        seen += Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk)
+        if (seen.includes(marker)) req.destroy()
+      })
+      res.on("error", () => {})
+      res.on("close", resolve)
+    })
+    req.on("error", reject)
+    req.end(JSON.stringify(payload))
+  })
+
+  // 1. Premature client disconnect mid-stream releases busy slot and marks request failed
+  upstreamMode = "hang"
+  await sendAndDisconnectOn("resp_node_1")
+  while (metrics.length < 1) await new Promise(r => setTimeout(r, 10))
+  assert.equal(pool.accounts[0].busy, 0)
+  assert.equal(metrics[0].failed, true)
+
+  // Continuation routed by response.created ID bound during Node stream fast path
+  upstreamMode = "complete-linger"
+  await sendAndDisconnectOn("resp_node_2", { model: "gpt-5", stream: true, previous_response_id: "resp_node_1", input: "next" })
+  while (metrics.length < 2) await new Promise(r => setTimeout(r, 10))
+  assert.equal(pool.accounts[0].busy, 0)
+  assert.equal(metrics[1].failed, false)
+  assert.deepEqual(metrics[1].tokens, { input: 5, cached: 0, output: 3, reasoning: 0 })
+
+  // 2. Upstream abrupt socket drop mid-stream releases busy slot
+  upstreamMode = "abort-upstream"
+  await new Promise<void>(resolve => {
+    const req = httpRequest({
+      host: "127.0.0.1", port, path: "/v1/responses", method: "POST",
+      headers: { authorization: `Bearer ${clientToken}`, "content-type": "application/json" },
+    }, res => {
+      res.resume()
+      res.on("error", () => {})
+      res.on("close", resolve)
+    })
+    req.on("error", () => resolve())
+    req.end(JSON.stringify({ model: "gpt-5", stream: true, input: "drop" }))
+  })
+  while (metrics.length < 3) await new Promise(r => setTimeout(r, 10))
+  assert.equal(pool.accounts[0].busy, 0)
+  assert.equal(metrics[2].failed, true)
+
+  // 3. Custom mock Web ReadableStream fallback binds response ID and releases busy slot
+  const mockPool = new Pool(dir, {}, async () => {
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(Buffer.from('event: response.created\ndata: {"type":"response.created","response":{"id":"resp_web_1"}}\n\n'))
+        controller.enqueue(Buffer.from('event: response.completed\ndata: {"type":"response.completed","response":{"id":"resp_web_2","usage":{"input_tokens":7,"output_tokens":2}}}\n\n'))
+        controller.close()
+      },
+    })
+    return new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } })
+  })
+  const webMetrics: RequestMetrics[] = []
+  const mockServer = createTeleproxy({ host: "127.0.0.1", port: 0, clientToken, maxTokens: 4096, timeoutMs: 10_000, route: "native", pool: mockPool }, () => {}, m => webMetrics.push(m))
+  const mockPort = await listen(t, mockServer)
+  const webRes = await fetch(`http://127.0.0.1:${mockPort}/v1/responses`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${clientToken}`, "content-type": "application/json" },
+    body: JSON.stringify({ model: "gpt-5", stream: true, input: "hi" }),
+  })
+  assert.equal(webRes.status, 200)
+  assert.match(await webRes.text(), /resp_web_2/)
+  while (webMetrics.length < 1) await new Promise(r => setTimeout(r, 10))
+  assert.equal(mockPool.accounts[0].busy, 0)
+  assert.equal(webMetrics[0].failed, false)
+  assert.deepEqual(webMetrics[0].tokens, { input: 7, cached: 0, output: 2, reasoning: 0 })
+  assert.equal((await mockPool.select({ previous_response_id: "resp_web_2" }, new Headers()))?.id, mockPool.accounts[0].id)
 })

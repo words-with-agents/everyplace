@@ -1183,6 +1183,49 @@ test("parseRequestBody scans top-level fields without full decode and matches JS
     assert.equal(res.status, 400)
     assert.equal((await res.json()).error.message, `Invalid previous response ID: "previous_response_id" must be a string or null, not ${type}.`)
   }
+
+  // Aligned & unaligned buffers (byteOffset % 4 === 0..3) with valid escapes, UTF-8, and >64B strings across 16-byte SWAR lanes
+  const validLong = JSON.stringify({
+    input: [
+      "x".repeat(80) + 'quote\\"slash\\\\solidus/b\bf\fn\nr\rt\t' + "é中🚀".repeat(12) + "y".repeat(65),
+    ],
+    hex: "\u0041\u0000\uAbCd",
+    model: "gpt-5",
+    prompt_cache_key: "aligned-key",
+  })
+  const validLongBuf = Buffer.from(validLong)
+  for (let shift = 0; shift < 4; shift++) {
+    const carrier = Buffer.alloc(shift + validLongBuf.length)
+    validLongBuf.copy(carrier, shift)
+    const slice = carrier.subarray(shift)
+    const res = parseRequestBody(slice, false)
+    assert.ok(!(res instanceof Response), `shift=${shift}`)
+    assert.deepEqual(res.payload, { model: "gpt-5", prompt_cache_key: "aligned-key", previous_response_id: undefined })
+  }
+
+  // Invalid escapes, truncated \uXXXX, and unescaped control chars across all 16 SWAR lane offsets
+  for (let pad = 0; pad < 20; pad++) {
+    const prefix = "a".repeat(pad)
+    for (const bad of [
+      `{"model":"x","s":"${prefix}\\a"}`,
+      `{"model":"x","s":"${prefix}\\x41"}`,
+      `{"model":"x","s":"${prefix}\\u123"}`,
+      `{"model":"x","s":"${prefix}\\u123g"}`,
+      `{"model":"x","s":"${prefix}\\u1234`,
+      `{"model":"x","s":"${prefix}\\u12`,
+      `{"model":"x","s":"${prefix}\\`,
+      `{"model":"x","s":"${prefix}\x00tail"}`,
+      `{"model":"x","s":"${prefix}\x09tail"}`,
+      `{"model":"x","s":"${prefix}\x1ftail"}`,
+    ]) {
+      const buf = Buffer.alloc(1 + Buffer.byteLength(bad))
+      Buffer.from(bad).copy(buf, 1)
+      const res = parseRequestBody(buf.subarray(1), false)
+      assert.ok(res instanceof Response, `expected 400 for pad=${pad} raw=${JSON.stringify(bad)}`)
+      assert.equal(res.status, 400)
+      assert.equal((await res.json()).error.message, "Invalid JSON: the request body is not valid JSON. Send one JSON object.")
+    }
+  }
 })
 
 test("Pool holds account.busy for active SSE streams and releases on close, cancel, or abort", async t => {
@@ -1335,6 +1378,46 @@ test("chatReply handles streaming/non-streaming tool calls, usage, and truncatio
   await assert.rejects(chatReply(new Response('data: {"type":"response.failed","response":{"error":{"message":"boom"}}}\n\n', {
     headers: { "content-type": "text/event-stream" },
   }), false, false), /Missing completion/)
+
+  // Streaming prefilter skips reasoning deltas and .done snapshots (including chunks with only skipped events),
+  // while still parsing events when the `event:` line is omitted
+  const skippedChunk = [
+    'event: response.reasoning_summary_part.added\ndata: {"type":"response.reasoning_summary_part.added","part":{"text":""}}\n\n',
+    'event: response.reasoning_summary_text.delta\ndata: {"type":"response.reasoning_summary_text.delta","delta":"thinking..."}\n\n',
+    'event: response.reasoning_text.delta\ndata: {not even valid json because prefiltered}\n\n',
+    'event: response.output_text.done\ndata: {"type":"response.output_text.done","text":"hello world"}\n\n',
+    'event: response.content_part.done\ndata: {"type":"response.content_part.done"}\n\n',
+    'event: response.output_item.done\ndata: {"type":"response.output_item.done"}\n\n',
+  ].join("")
+  const mixedChunks = [
+    'data: {"type":"response.created","response":{"id":"resp_mix","created_at":99,"model":"gpt-5"}}\n\n',
+    skippedChunk,
+    'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"hello "}\n\n',
+    skippedChunk,
+    'data: {"type":"response.output_text.delta","delta":"world"}\n\n',
+    'data: {"type":"response.completed","response":{"id":"resp_mix","created_at":99,"model":"gpt-5","output":[{"type":"message","content":[{"type":"output_text","text":"hello world"}]}]}}\n\n',
+  ]
+  const mixedStream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const c of mixedChunks) controller.enqueue(Buffer.from(c))
+      controller.close()
+    },
+  })
+  const mixedReply = await chatReply(new Response(mixedStream, { headers: { "content-type": "text/event-stream" } }), true, false)
+  const mixedText = await mixedReply.text()
+  assert.ok(mixedText.endsWith("data: [DONE]\n\n"))
+  const mixedFrames = mixedText.trim().split("\n\n").slice(0, -1).map(block => JSON.parse(block.slice(6)))
+  assert.equal(mixedFrames.length, 4)
+  assert.equal(mixedFrames[0].choices[0].delta.role, "assistant")
+  assert.equal(mixedFrames[1].choices[0].delta.content, "hello ")
+  assert.equal(mixedFrames[2].choices[0].delta.content, "world")
+  assert.equal(mixedFrames[3].choices[0].finish_reason, "stop")
+
+  // Omitted `event:` error frame still fails the stream
+  const omittedErr = await chatReply(new Response('data: {"type":"error","error":{"message":"bad"}}\n\n', {
+    headers: { "content-type": "text/event-stream" },
+  }), true, false)
+  await assert.rejects(omittedErr.text(), /Chat generation failed/)
 })
 
 test("streaming passthrough tracks bytes, enforces 413 on Content-Length and chunked overflow, and reuses keep-alive sockets", async t => {
@@ -1595,4 +1678,17 @@ test("a keyed retry avoids the reserve and charges the replacement", async t => 
   const excluded = new Set([first.id])
   assert.equal((await pick("key", excluded))?.id, replacement.id)
   assert.equal((await pick("next", excluded))?.id, tail.id)
+})
+
+test("chatReply uses data.type for generic SSE messages", async () => {
+  for (const prefix of ["", "event: message\n"]) {
+    const body = [
+      { type: "response.created", response: { id: "r", created_at: 1, model: "m" } },
+      { type: "response.output_text.delta", delta: "hello" },
+      { type: "response.completed", response: { output: [] } },
+    ].map(event => prefix + "data: " + JSON.stringify(event) + "\n\n").join("")
+    const text = await (await chatReply(new Response(body), true, false)).text()
+    assert.ok(text.includes('"content":"hello"'))
+    assert.ok(text.endsWith("data: [DONE]\n\n"))
+  }
 })

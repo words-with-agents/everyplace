@@ -13,7 +13,7 @@ import type { Route, TeleproxyConfig } from "./config.ts"
 import { actorCaller, type Caller } from "./routing.ts"
 import { anthropicDisabled, keepAliveFetch, retryAfter, usageError, type ParsedBody, type RequestBody } from "./pool.ts"
 import { upgradeResponses } from "./websocket.ts"
-import { codexResponseHeaders, turnStateHeader } from "./continuations.ts"
+import { claimNodeStream, codexResponseHeaders, runNodeStreamClose, turnStateHeader, type NodeStreamMeta } from "./continuations.ts"
 import { parsePromptTurns, type PromptInput } from "./prompts.ts"
 import { createUpstreamRouter } from "./upstream.ts"
 
@@ -457,6 +457,232 @@ function translation(route: Route, endpoint: Endpoint): { from: Format, to: Form
   return undefined
 }
 
+const noop = () => {}
+
+function createFinalWatcher(entry: RequestInfo): (chunk: Buffer) => void {
+  const carry = Buffer.allocUnsafe(maxPrefixCarry * 2)
+  let carryLen = 0
+  let final = false
+  return (chunk: Buffer) => {
+    if (entry.delivered || chunk.length === 0) return
+    let view = chunk
+    if (!final) {
+      let hit = -1
+      if (carryLen > 0) {
+        const headLen = Math.min(chunk.length, maxPrefixCarry)
+        chunk.copy(carry, carryLen, 0, headLen)
+        const boundary = carryLen + headLen === carry.length ? carry : carry.subarray(0, carryLen + headLen)
+        hit = findFinalEventEnd(boundary)
+        if (hit !== -1) {
+          final = true
+          view = chunk.subarray(Math.max(0, hit - carryLen))
+          carryLen = 0
+        }
+      }
+      if (!final) {
+        hit = findFinalEventEnd(chunk)
+        if (hit !== -1) {
+          final = true
+          view = chunk.subarray(hit)
+          carryLen = 0
+        } else {
+          carryLen = appendCarry(carry, carryLen, chunk, maxPrefixCarry)
+          return
+        }
+      }
+    }
+    if (view.length === 0) return
+    if (carryLen > 0) {
+      const headLen = Math.min(view.length, 2)
+      view.copy(carry, carryLen, 0, headLen)
+      if (hasEventBreak(carry.subarray(0, carryLen + headLen))) {
+        entry.delivered = true
+        return
+      }
+    }
+    if (hasEventBreak(view)) entry.delivered = true
+    else carryLen = appendCarry(carry, carryLen, view, 2)
+  }
+}
+
+function pipeNodeStream(
+  meta: NodeStreamMeta,
+  upstream: Response,
+  endpoint: Endpoint,
+  res: ServerResponse,
+  entry: RequestInfo,
+): Promise<void> {
+  const counting = upstream.ok && (endpoint === "/v1/responses" || endpoint === "/v1/chat/completions")
+  const watchFinal = endpoint === "/v1/responses" && upstream.ok && upstream.headers.get("content-type")?.startsWith("text/event-stream") === true
+  const tail = counting ? new ReplyTail() : undefined
+  if (tail) entry.replyTail = tail
+  const { stream, onChunk, onEnd } = meta
+  if (meta.hasPendingError) {
+    runNodeStreamClose(meta)
+    return Promise.reject(meta.pendingError)
+  }
+  if (meta.ended) {
+    for (let i = 0; i < onEnd.length; i++) onEnd[i]()
+    runNodeStreamClose(meta)
+    res.end()
+    return Promise.resolve()
+  }
+  if (meta.closed || stream.destroyed) {
+    runNodeStreamClose(meta)
+    return Promise.reject(new Error("Premature close"))
+  }
+  if (res.destroyed || res.writableEnded) {
+    runNodeStreamClose(meta)
+    stream.on("error", noop)
+    stream.destroy()
+    return Promise.resolve()
+  }
+
+  const observeFinal = watchFinal ? createFinalWatcher(entry) : undefined
+  const onChunkLen = onChunk.length
+  const singleChunkHook = onChunkLen === 1 ? onChunk[0] : undefined
+  let pendingFinal: Buffer[] | undefined
+
+  return new Promise<void>((resolve, reject) => {
+    let settled = false
+    let upstreamEnded = false
+    let paused = false
+    let flushScheduled = false
+    const pendingWrites: Buffer[] = []
+    let pendingWriteBytes = 0
+
+    const flushWrites = () => {
+      flushScheduled = false
+      if (settled || res.destroyed || pendingWrites.length === 0) {
+        pendingWrites.length = 0
+        pendingWriteBytes = 0
+        return
+      }
+      if (paused && !upstreamEnded) return
+      const batch = pendingWrites.length === 1
+        ? pendingWrites[0]
+        : Buffer.concat(pendingWrites, pendingWriteBytes)
+      pendingWrites.length = 0
+      pendingWriteBytes = 0
+      const ok = res.write(batch)
+      if (observeFinal && !entry.delivered) {
+        if (ok && !paused) {
+          observeFinal(batch)
+        } else {
+          if (!pendingFinal) pendingFinal = [batch]
+          else pendingFinal.push(batch)
+        }
+      }
+      if (!ok && !paused) {
+        paused = true
+        stream.pause()
+      }
+    }
+
+    const cleanup = () => {
+      pendingWrites.length = 0
+      pendingWriteBytes = 0
+      stream.off("data", onData)
+      stream.off("end", onStreamEnd)
+      stream.off("error", onStreamError)
+      stream.off("close", onStreamClose)
+      res.off("drain", onDrain)
+      res.off("finish", onResFinish)
+      res.off("close", onResClose)
+      res.off("error", onResError)
+    }
+
+    const finish = (error?: unknown) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      runNodeStreamClose(meta)
+      if (error !== undefined) reject(error)
+      else resolve()
+    }
+
+    const onDrain = () => {
+      paused = false
+      if (observeFinal && pendingFinal && pendingFinal.length > 0) {
+        for (let i = 0; i < pendingFinal.length; i++) observeFinal(pendingFinal[i])
+        pendingFinal.length = 0
+      }
+      if (!settled && pendingWrites.length > 0) flushWrites()
+      if (!settled && !paused && !upstreamEnded) stream.resume()
+    }
+
+    const onData = (raw: Buffer | string) => {
+      const chunk = Buffer.isBuffer(raw) ? raw : Buffer.from(raw)
+      if (tail) tail.push(chunk)
+      if (singleChunkHook) {
+        singleChunkHook(chunk)
+      } else if (onChunkLen > 1) {
+        for (let i = 0; i < onChunkLen; i++) onChunk[i](chunk)
+      }
+      if (res.destroyed || chunk.length === 0) return
+      pendingWrites.push(chunk)
+      pendingWriteBytes += chunk.length
+      if (!paused && pendingWriteBytes >= 16384) {
+        flushWrites()
+      } else if (!paused && !flushScheduled) {
+        flushScheduled = true
+        process.nextTick(flushWrites)
+      }
+    }
+
+    const onStreamEnd = () => {
+      upstreamEnded = true
+      for (let i = 0; i < onEnd.length; i++) onEnd[i]()
+      runNodeStreamClose(meta)
+      if (pendingWrites.length > 0) flushWrites()
+      if (!res.writableEnded && !res.destroyed) res.end()
+      else finish()
+    }
+
+    const onStreamError = (error: unknown) => {
+      finish(error)
+    }
+
+    const onStreamClose = () => {
+      if (!upstreamEnded) finish(new Error("Premature close"))
+    }
+
+    const onResFinish = () => {
+      finish()
+    }
+
+    const onResClose = () => {
+      if (!res.writableFinished) {
+        if (!stream.destroyed) {
+          stream.on("error", noop)
+          stream.destroy()
+        }
+        finish(new Error("Premature close"))
+      } else {
+        finish()
+      }
+    }
+
+    const onResError = (error: unknown) => {
+      if (!stream.destroyed) {
+        stream.on("error", noop)
+        stream.destroy()
+      }
+      finish(error)
+    }
+
+    stream.once("end", onStreamEnd)
+    stream.once("error", onStreamError)
+    stream.once("close", onStreamClose)
+    res.on("drain", onDrain)
+    res.once("finish", onResFinish)
+    res.once("close", onResClose)
+    res.once("error", onResError)
+    stream.on("data", onData)
+    if (!settled && !paused) stream.resume()
+  })
+}
+
 async function passthrough(
   config: TeleproxyConfig,
   selectUpstream: SelectUpstream,
@@ -475,58 +701,21 @@ async function passthrough(
   const allowed = endpoint === "/v1/responses" ? [...returnedResponseHeaders, ...codexResponseHeaders] : returnedResponseHeaders
   res.writeHead(upstream.status, returned(upstream.headers, allowed))
   if (!upstream.body) return void res.end()
+  const nodeMeta = claimNodeStream(upstream)
+  if (nodeMeta) return pipeNodeStream(nodeMeta, upstream, endpoint, res, entry)
   const source = Readable.fromWeb(upstream.body as NodeReadableStream)
   const counting = upstream.ok && (endpoint === "/v1/responses" || endpoint === "/v1/chat/completions")
   const watchFinal = endpoint === "/v1/responses" && upstream.ok && upstream.headers.get("content-type")?.startsWith("text/event-stream") === true
   if (!counting && !watchFinal) return pipeline(source, res)
   const tail = counting ? new ReplyTail() : undefined
   if (tail) entry.replyTail = tail
-  const carry = watchFinal ? Buffer.allocUnsafe(maxPrefixCarry * 2) : undefined
+  const observeFinal = watchFinal ? createFinalWatcher(entry) : undefined
   // The generator resumes after a chunk only once it was written to a client that is still connected.
   await pipeline(source, async function* (chunks: AsyncIterable<Buffer>) {
-    let carryLen = 0
-    let final = false
     for await (const chunk of chunks) {
       if (tail) tail.push(chunk)
       yield chunk
-      if (!carry || entry.delivered || chunk.length === 0) continue
-      let view = chunk
-      if (!final) {
-        let hit = -1
-        if (carryLen > 0) {
-          const headLen = Math.min(chunk.length, maxPrefixCarry)
-          chunk.copy(carry, carryLen, 0, headLen)
-          const boundary = carryLen + headLen === carry.length ? carry : carry.subarray(0, carryLen + headLen)
-          hit = findFinalEventEnd(boundary)
-          if (hit !== -1) {
-            final = true
-            view = chunk.subarray(Math.max(0, hit - carryLen))
-            carryLen = 0
-          }
-        }
-        if (!final) {
-          hit = findFinalEventEnd(chunk)
-          if (hit !== -1) {
-            final = true
-            view = chunk.subarray(hit)
-            carryLen = 0
-          } else {
-            carryLen = appendCarry(carry, carryLen, chunk, maxPrefixCarry)
-            continue
-          }
-        }
-      }
-      if (view.length === 0) continue
-      if (carryLen > 0) {
-        const headLen = Math.min(view.length, 2)
-        view.copy(carry, carryLen, 0, headLen)
-        if (hasEventBreak(carry.subarray(0, carryLen + headLen))) {
-          entry.delivered = true
-          continue
-        }
-      }
-      if (hasEventBreak(view)) entry.delivered = true
-      else carryLen = appendCarry(carry, carryLen, view, 2)
+      if (observeFinal) observeFinal(chunk)
     }
   }, res)
 }
