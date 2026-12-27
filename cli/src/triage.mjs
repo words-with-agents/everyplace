@@ -15,13 +15,25 @@ function route(value, routeOf) {
   return category
 }
 
+const isRecord = value => typeof value === "object" && value !== null && !Array.isArray(value)
+const withoutBom = text => (text.startsWith("\uFEFF") ? text.slice(1) : text)
+function readText(file) {
+  try {
+    return readFileSync(file, "utf8")
+  } catch (error) {
+    if (error?.code === "ENOENT") return undefined
+    throw error
+  }
+}
+
 async function inspect({ home, store, agentEnv }, env) {
-  const [{ isRecord, readText, readToml, withoutBom }, { locations }, { doctorMcp }, { codexRoutes, installedSkills, routeOf }] = await Promise.all([
-    import("skillrc/io"),
+  const [{ parse: parseToml }, { locations }, { doctorMcp }, { codexRoutes, installedSkills, routeOf }] = await Promise.all([
+    import("smol-toml"),
     import("./agent-files.mjs"),
-    import("./migrate.mjs"),
+    import("./doctor-mcp.mjs"),
     import("./setup.mjs"),
   ])
+  const readToml = text => parseToml(text, { integersAsBigInt: "asNeeded" })
   const review = []
   const flag = (id, action) => review.push({ id, action })
   function config(file, id, parse = JSON.parse) {

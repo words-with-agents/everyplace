@@ -213,3 +213,30 @@ test("a paired computer stores its latest setup for list_computers", async (t) =
     routing: { claude: "teleproxy", codex: "default" },
   })
 })
+
+test("sync derives teleproxyService from runningBuilds pool probe without a second control.sock connection", async t => {
+  const db = testDb()
+  const [ws] = await initializeWorkspaces(db, "u1")
+  await setAgentAccess(db, "u1", ws!.id, "read")
+  const home = temp(t)
+  const pool = join(home, "pool")
+  mkdirSync(join(pool, "claude", "max-1"), { recursive: true, mode: 0o700 })
+  writeFileSync(join(pool, "claude", "max-1", "launch.mjs"), "")
+  const sock = join(pool, "control.sock")
+  let connections = 0
+  const control = createServer((_, res) => {
+    res.writeHead(200, { "x-teleproxy-built": "1766000000000" }).end()
+  })
+  control.on("connection", () => { connections++ })
+  await new Promise<void>(resolve => control.listen(sock, resolve))
+  t.after(() => control.close())
+  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: join(home, "data"), TELEPROXY_POOL_DIR: pool, PATH: "" }
+  const server = await deviceServer(db)
+  t.after(() => server.close())
+  server.approve("u1", ws!.id)
+  assert.equal(await main(["pair", "--name", "box", "--server", server.url], { env, log() {} }), 0)
+  assert.equal(connections, 1)
+  const [computer] = await agentLibrary(db, "u1").computers(ws!.id)
+  assert.equal(computer!.setup?.builds?.pool, 1766000000000)
+  assert.equal(computer!.setup?.teleproxyService, true)
+})

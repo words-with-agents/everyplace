@@ -388,6 +388,7 @@ export function syncSettings({ data, store, home, agentEnv = {} }, config, mode 
     const current = { pairing, key, paths, values: desired, shared, addedHooks, accountFiles }
     if (mode !== "check" && mode !== "enforce" && !isDeepStrictEqual(saved, current)) writeFile(receipt, JSON.stringify(current))
     report.historyDays = days
+    if (edits.length > 0) report.changed = true
     if (mode === "enforce" && !profile) {
       if (edits.length === 0 && enforceSettled) {
         if (enforceCache.size >= MAX_ENFORCE_CACHE) enforceCache.clear()

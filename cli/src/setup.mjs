@@ -1,8 +1,7 @@
 import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs"
-import { request } from "node:http"
 import { connect } from "node:net"
 import { join } from "node:path"
-import { readToml } from "skillrc/io"
+import { parse as parseToml } from "smol-toml"
 import { quota } from "./claude-launch.mjs"
 import { locations } from "./agent-files.mjs"
 import { skillCounts } from "./skill-counts.mjs"
@@ -57,10 +56,13 @@ function claudeBaseUrl(file, env) {
   return url || env.ANTHROPIC_BASE_URL
 }
 
+const own = (obj, key) => (obj && typeof obj === "object" && Object.hasOwn(obj, key) ? obj[key] : undefined)
+
 /** Reads the selected provider and its base URL override from Codex's config.toml. */
 export function codexBaseUrl(toml) {
   try {
-    return codexRoutes(readToml(toml)).base
+    const text = toml.startsWith("\uFEFF") ? toml.slice(1) : toml
+    return codexRoutes(parseToml(text, { integersAsBigInt: "asNeeded" })).base
   } catch {
     return undefined
   }
@@ -71,9 +73,9 @@ function codexBaseUrlFromFile(file) {
 }
 
 export function codexRoutes(config) {
-  const profile = config.profile && config.profiles?.[config.profile]
+  const profile = typeof config.profile === "string" ? own(config.profiles, config.profile) : undefined
   const provider = profile?.model_provider ?? config.model_provider ?? "openai"
-  const selected = config.model_providers?.[provider]
+  const selected = typeof provider === "string" ? own(config.model_providers, provider) : undefined
   return {
     base: provider === "openai" ? config.openai_base_url : selected?.base_url,
     custom: provider !== "openai",
@@ -163,7 +165,7 @@ const stamp = new URL("./built.json", import.meta.url)
 const cliBuilt = existsSync(stamp) ? JSON.parse(readFileSync(stamp, "utf8")) : undefined
 
 /** When the Teleproxy at `target` was built: null for one too old to say, nothing when no Teleproxy answers. */
-function teleproxyBuilt(target) {
+function teleproxyBuilt(request, target) {
   return new Promise(resolve => {
     const req = request({ ...target, method: "HEAD", timeout: 2000 }, ({ headers }) => {
       const value = headers["x-teleproxy-built"]
@@ -181,15 +183,16 @@ function teleproxyBuilt(target) {
 
 /** When this CLI and each Teleproxy its agents use on this computer were built. They are installed separately, so each can fall behind. */
 export async function runningBuilds(home, env) {
+  const { request } = await import("node:http")
   const at = url => {
     if (!["teleproxy", "local-proxy"].includes(routeOf(url))) return
     const { hostname, port } = new URL(url)
-    return teleproxyBuilt({ hostname: hostname.replace(/^\[|\]$/g, ""), port })
+    return teleproxyBuilt(request, { hostname: hostname.replace(/^\[|\]$/g, ""), port })
   }
   const [claude, codex, pool] = await Promise.all([
     at(claudeBaseUrl(join(locations("claude", home, env).home, "settings.json"), env)),
     at(codexBaseUrlFromFile(locations("codex", home, env).mcp.files[0])),
-    teleproxyBuilt({ socketPath: join(claudePool(home, env), "control.sock") }),
+    teleproxyBuilt(request, { socketPath: join(claudePool(home, env), "control.sock") }),
   ])
   return { everyplace: cliBuilt, claude, codex, pool }
 }

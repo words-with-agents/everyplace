@@ -43,7 +43,7 @@ export function readSelection(pool) {
 /** Keeps the launchers' file the same as the pick Everyplace holds. A computer that never made a pick gets no file. */
 export async function saveSelection(pool, selection) {
   if (!is(AccountSelection, selection)) return
-  if (selection.claude) (await import("./teleproxy-commands.mjs")).ensureClaudeLauncher(pool)
+  if (selection.claude) (await import("./ensure-claude-launcher.mjs")).ensureClaudeLauncher(pool)
   const text = JSON.stringify(selection)
   const file = selectionFile(pool)
   const current = existsSync(file) ? readFileSync(file, "utf8") : undefined

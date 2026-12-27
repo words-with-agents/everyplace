@@ -4,11 +4,12 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { test, type TestContext } from "node:test"
+import { parseDocument } from "yaml"
 import { executorImport } from "../app/utils/executor-import.ts"
 // @ts-expect-error plain JavaScript package
 import { main } from "../cli/src/main.mjs"
 // @ts-expect-error plain JavaScript package
-import { doctorMcp } from "../cli/src/migrate.mjs"
+import { doctorMcp, parseSkillFrontmatter } from "../cli/src/migrate.mjs"
 
 const SECRETS = [
   "sk-live-0123456789abcdefghijklmn", "sk-SECRETVALUE0123456789", "acct-7f3a9c", "tok-SECRET-123456",
@@ -532,4 +533,45 @@ test("migrate deduplicates symlinked skill directory analysis while keeping per-
   assert.deepEqual(shared.sidecars, ["scripts/helper.sh"])
   assert.ok(!shared.problems.some((p: string) => p.includes("frontmatter name")))
   assert.ok(alias.problems.some((p: string) => p.includes("frontmatter name")))
+})
+
+test("parseSkillFrontmatter fast path matches yaml.parseDocument across plain, complex and malformed YAML", () => {
+  const ref = (front: string | undefined) => {
+    const doc = parseDocument(front ?? "")
+    const description = doc.get("description")
+    if (doc.errors.length || typeof description !== "string" || !description.trim()) {
+      return { valid: false, name: undefined }
+    }
+    return { valid: true, name: doc.get("name") }
+  }
+  const cases: Array<string | undefined> = [
+    undefined,
+    "",
+    "name: plain-skill\ndescription: A plain single-line description",
+    "name: crlf-skill\r\ndescription: Works with CRLF and URLs https://example.test/a/b\r\nlicense: MIT\r\nversion: 1",
+    "name: extra-blank\n\ndescription: With blank line and unicode ñandú — ok   ",
+    "name: \"quoted-name\"\ndescription: 'Single quoted description'",
+    "name: apostrophe\ndescription: Review a user's draft",
+    "name: block-folded\ndescription: >\n  Folded multiline\n  description text",
+    "name: block-literal\ndescription: |\n  Literal multiline\n  description text",
+    "name: with-comment\ndescription: Useful skill # trailing comment",
+    "# leading comment\nname: comment-top\ndescription: Valid skill",
+    "name: flow-seq\ndescription: [not, a, string]",
+    "name: flow-map\ndescription: { a: b }",
+    "name: nested\ndescription: Valid\nmetadata:\n  category: review",
+    "name: dup\nname: dup-2\ndescription: Duplicate key must error",
+    "name: bool-desc\ndescription: true",
+    "name: null-desc\ndescription: null",
+    "name: tilde-desc\ndescription: ~",
+    "name: num-desc\ndescription: 42",
+    "name: 123\ndescription: Numeric name",
+    "name: colon-space\ndescription: Bad: nested mapping",
+    "name: broken\ndescription: [unfinished",
+    "description: Missing name is still valid frontmatter",
+    "name: whitespace-desc\ndescription:    ",
+    "name: control\ndescription: has\x00null",
+  ]
+  for (const front of cases) {
+    assert.deepEqual(parseSkillFrontmatter(front), ref(front), `mismatch for: ${JSON.stringify(front)}`)
+  }
 })

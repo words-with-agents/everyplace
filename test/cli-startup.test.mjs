@@ -134,3 +134,31 @@ test("cli entrypoint runs help commands cleanly", () => {
     assert.ok(out.length > 10, args.join(" "))
   }
 })
+
+test("doctor-mcp, setup, ensure-claude-launcher and triage --json skip skillrc, yaml, antigravity and teleproxy-commands", t => {
+  const home = mkdtempSync(join(tmpdir(), "everyplace-cold-imports-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const heavy = /[/\\]yaml[/\\]|skillrc|antigravity\.mjs|teleproxy-commands|@everyplace\/teleproxy\/dist\/src\/(commands|serve|claude\.js)/
+
+  for (const rel of ["../cli/src/doctor-mcp.mjs", "../cli/src/setup.mjs", "../cli/src/ensure-claude-launcher.mjs"]) {
+    const href = new URL(rel, import.meta.url).href
+    const { urls } = loadedUrls(`await import(${JSON.stringify(href)})`)
+    const unexpected = urls.filter(url => heavy.test(url) || (rel.endsWith("setup.mjs") && url === "node:http"))
+    assert.deepEqual(unexpected, [], `${rel} loaded unexpected modules: ${unexpected.join(", ")}`)
+  }
+
+  // Running doctorMcp, machineSetup, ensureClaudeLauncher and triage --json stays off the heavy graph too.
+  const mainHref = new URL("../cli/src/main.mjs", import.meta.url).href
+  const launcherHref = new URL("../cli/src/ensure-claude-launcher.mjs", import.meta.url).href
+  const pool = join(home, "pool")
+  const { stdout, urls } = loadedUrls(`
+    const { main } = await import(${JSON.stringify(mainHref)})
+    const { ensureClaudeLauncher } = await import(${JSON.stringify(launcherHref)})
+    ensureClaudeLauncher(${JSON.stringify(pool)})
+    const code = await main(["triage", "--json"])
+    if (code !== 0) throw new Error("unexpected exit code " + code)
+  `, { EVERYPLACE_TEST_HOME: home })
+  assert.ok(JSON.parse(stdout).mcp)
+  const unexpected = urls.filter(url => heavy.test(url))
+  assert.deepEqual(unexpected, [], `triage/ensureClaudeLauncher loaded unexpected modules: ${unexpected.join(", ")}`)
+})

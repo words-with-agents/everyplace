@@ -719,16 +719,52 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
 /** Only the number of mismatches leaves this computer. An unreadable manifest isn't a clean check. */
 export function checkInstallation(store) {
   try {
-    const manifest = JSON.parse(readFileSync(manifestFile(store), "utf8"))
+    const cached = readCachedManifest(store)
+    if (!cached) return null
+    const manifest = cached.parsed
+    const modes = manifest.modes
     let changed = 0
     for (const [rel, expected] of Object.entries(manifest.files)) {
       const file = join(store, rel)
-      const stat = lstatSync(file, { throwIfNoEntry: false })
-      if (stat?.isFile() && stat.size > 16 * 1024 * 1024) return null
-      const mode = manifest.modes?.[rel]
-      if (!stat?.isFile() || (mode !== undefined && (stat.mode & 0o7777) !== mode) || hash(readFileSync(file)) !== expected) changed++
+      const stat = lstatSync(file, { bigint: true, throwIfNoEntry: false })
+      if (stat?.isFile() && stat.size > 16n * 1024n * 1024n) return null
+      const mode = modes?.[rel]
+      if (!stat?.isFile() || (mode !== undefined && (Number(stat.mode) & 0o7777) !== mode)) {
+        changed++
+        continue
+      }
+      const { stamp, settled } = stampOf(stat)
+      if (verifiedFileMatch(file, stamp, expected)) continue
+      const actual = hash(readFileSync(file))
+      if (actual === expected) rememberVerifiedFile(file, stamp, settled, expected)
+      else changed++
+    }
+    const dirHits = new Map()
+    const verifiedInDir = (dir) => {
+      let verified = dirHits.get(dir)
+      if (verified !== undefined) return verified
+      const hit = linkDirCache.get(dir)
+      if (hit) {
+        let parentStat
+        try {
+          parentStat = statSync(dir, { bigint: true, throwIfNoEntry: false })
+        } catch {
+          parentStat = undefined
+        }
+        if (parentStat?.isDirectory() && stampOf(parentStat).stamp === hit.stamp) {
+          verified = hit.verified
+        } else {
+          linkDirCache.delete(dir)
+          verified = null
+        }
+      } else {
+        verified = null
+      }
+      dirHits.set(dir, verified)
+      return verified
     }
     for (const [link, target] of Object.entries(manifest.links)) {
+      if (verifiedInDir(dirname(link))?.get(link) === target) continue
       if (!lstatSync(link, { throwIfNoEntry: false })?.isSymbolicLink() || readlinkSync(link) !== target) changed++
     }
     return changed

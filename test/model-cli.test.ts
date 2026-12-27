@@ -311,3 +311,57 @@ console.log(${JSON.stringify(JSON.stringify(fresh))})
   assert.deepEqual(JSON.parse(readFileSync(catalog, "utf8")).models.map((m: typeof astra) => m.context_window), [271000, 720000])
   assert.equal(existsSync(catalog), true)
 })
+
+test("models caches --bundled output by codex binary stat and invalidates when the binary changes", async t => {
+  const { home, store, source, catalog } = setup(t)
+  const data = join(home, "data")
+  const bin = join(home, "bin")
+  mkdirSync(bin)
+  const codex = join(bin, "codex")
+  const logFile = join(home, "codex-calls.log")
+  const bundledV1 = { models: [sol] }
+  const bundledV2 = { models: [sol, luna] }
+  const liveV1 = { models: [astra, { ...sol, context_window: 680000 }] }
+  const writeCodex = (bundled: object, live: object) => writeFileSync(codex, `#!/usr/bin/env node
+const fs = require("node:fs")
+const isBundled = process.argv.includes("--bundled")
+fs.appendFileSync(${JSON.stringify(logFile)}, isBundled ? "B" : "L")
+process.stdout.write(JSON.stringify(isBundled ? ${JSON.stringify(bundled)} : ${JSON.stringify(live)}))
+`, { mode: 0o755 })
+  writeCodex(bundledV1, liveV1)
+  const originalPath = process.env.PATH
+  process.env.PATH = `${bin}:${originalPath ?? ""}`
+  t.after(() => { process.env.PATH = originalPath })
+
+  const where = { home, store, data, agentEnv: {} }
+  const cacheFile = join(data, "codex-bundled-cache.json")
+  const old = new Date(Date.now() - 600_000)
+  utimesSync(source, old, old)
+
+  // First stale refresh misses --bundled cache -> runs live ("L") then --bundled ("B") and writes cache.
+  await refreshProviderModels(where, rules)
+  assert.equal(readFileSync(logFile, "utf8"), "LB")
+  assert.equal(existsSync(cacheFile), true)
+  assert.equal(syncModels(where, rules).status, "applied")
+  assert.deepEqual(JSON.parse(readFileSync(catalog, "utf8")).models.map((m: typeof astra) => m.context_window), [271000, 680000])
+
+  // Second stale refresh with the SAME codex binary hits the --bundled cache -> runs ONLY live ("L"), zero --bundled spawn!
+  const snapshot = join(store, `codex-provider-${hash(catalog)}.json`)
+  writeFileSync(snapshot, JSON.stringify({ checkedAt: Date.now() - 600_000, models: [astra, sol] }))
+  await refreshProviderModels(where, rules)
+  assert.equal(readFileSync(logFile, "utf8"), "LBL")
+
+  // Corrupt cache falls back cleanly to spawning --bundled.
+  writeFileSync(cacheFile, "{corrupt")
+  writeFileSync(snapshot, JSON.stringify({ checkedAt: Date.now() - 600_000, models: [astra, sol] }))
+  await refreshProviderModels(where, rules)
+  assert.equal(readFileSync(logFile, "utf8"), "LBLLB")
+
+  // Updating the codex binary invalidates the cache immediately -> re-runs --bundled ("LB").
+  writeCodex(bundledV2, { models: [astra, { ...sol, context_window: 740000 }] })
+  writeFileSync(snapshot, JSON.stringify({ checkedAt: Date.now() - 600_000, models: [astra, sol] }))
+  await refreshProviderModels(where, rules)
+  assert.equal(readFileSync(logFile, "utf8"), "LBLLBLB")
+  assert.equal(syncModels(where, rules).status, "applied")
+  assert.deepEqual(JSON.parse(readFileSync(catalog, "utf8")).models.map((m: typeof astra) => m.context_window), [271000, 740000])
+})
