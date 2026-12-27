@@ -4,7 +4,7 @@ import * as v from "valibot"
 import { ProxyEndpoint } from "../../shared/teleproxy.ts"
 import { everyplaceMachines as machines, everyplaceWorkspaces as spaces } from "../databases/default/everyplace.ts"
 import { canUseTeleproxy } from "./access.ts"
-import { ownWorkspace, type Db } from "./everyplace.ts"
+import { ownWorkspace, ownWorkspaceQuery, withBatchGate, type Db } from "./everyplace.ts"
 import { OWNER, withHistory, type Actor } from "./history.ts"
 import { MachineParams } from "./everyplace-schemas.ts"
 
@@ -52,15 +52,21 @@ export async function proxyEndpoint(db: Db, userId: string, workspaceId: string,
     if (!row.machineId) throw new HTTPError({ status: 409, message: "Check the primary server and try again." })
     return { machineId: row.machineId, endpoint: row.endpoint && setup(row.endpoint) }
   }
-  const { primaryMachineId } = await ownWorkspace(db, userId, workspaceId)
-  if (!canUseTeleproxy(userId, users)) throw new HTTPError({ status: 403, message: "Teleproxy is disabled." })
-  const machineId = edit.machineId ?? primaryMachineId
-  if (!machineId) return { machineId: null, endpoint: null }
+  if (!canUseTeleproxy(userId, users)) {
+    await ownWorkspace(db, userId, workspaceId)
+    throw new HTTPError({ status: 403, message: "Teleproxy is disabled." })
+  }
+  const machineId = edit.machineId
   const target = and(eq(machines.workspaceId, workspaceId), eq(machines.id, machineId),
-    exists(db.select({ id: spaces.id }).from(spaces).where(and(eq(spaces.id, workspaceId), eq(spaces.primaryMachineId, machineId)))))
+    exists(db.select({ id: spaces.id }).from(spaces).where(and(eq(spaces.id, workspaceId), eq(spaces.userId, userId), eq(spaces.primaryMachineId, machineId)))))
   const fields = { machineId: machines.id, endpoint: machines.proxyEndpoint }
-  const [row] = await withHistory(db, () => db.update(machines).set({ proxyEndpoint: edit.endpoint }).where(target).returning(fields),
-    { workspaceId, type: "teleproxy.endpoint.changed", data: { hostname: edit.endpoint?.hostname ?? null }, machineId }, by)
+  const { allowed, result: [row] } = await withBatchGate(
+    db,
+    () => ownWorkspaceQuery(db, userId, workspaceId),
+    d => withHistory(d, () => db.update(machines).set({ proxyEndpoint: edit.endpoint }).where(target).returning(fields),
+      { workspaceId, type: "teleproxy.endpoint.changed", data: { hostname: edit.endpoint?.hostname ?? null }, machineId }, by),
+  )
+  if (!allowed) throw new HTTPError({ status: 404, message: "No profile with that id." })
   if (!row) throw new HTTPError({ status: 409, message: "Check the primary server and try again." })
   return { machineId: row.machineId, endpoint: row.endpoint && setup(row.endpoint) }
 }

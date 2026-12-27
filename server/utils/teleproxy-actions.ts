@@ -1,10 +1,10 @@
-import { and, eq } from "drizzle-orm"
+import { and, eq, sql } from "drizzle-orm"
 import { HTTPError } from "h3"
 import * as v from "valibot"
 import { HOSTED_ORIGIN } from "../../shared/origin.ts"
 import { everyplaceWorkspaces, teleproxyActions as grants } from "../databases/default/everyplace.ts"
 import { canUseTeleproxy } from "./access.ts"
-import { batchQueries, ownWorkspace, ownWorkspaceQuery, type Db } from "./everyplace.ts"
+import { batchQueries, ownWorkspace, ownWorkspaceQuery, withBatchPrimaryCheck, type Db } from "./everyplace.ts"
 import { OWNER, withHistory, type Actor } from "./history.ts"
 import { MachineParams, WorkspaceParams } from "./everyplace-schemas.ts"
 
@@ -67,17 +67,38 @@ export async function changeActionsAccess(db: Db, userId: string, users: string,
     if (!owned[0]) throw new HTTPError({ status: 404, message: "No profile with that id." })
     if (!canUseTeleproxy(userId, users)) throw new HTTPError({ status: 403, message: "Teleproxy is disabled." })
     const grant = found[0]
+    if (!grant) return { revoked: false, repositoryId }
     const removed = await withHistory(db, () => db.delete(grants).where(match).returning({ repositoryId: grants.repositoryId }),
-      grant ? { workspaceId: id, type: "access.actions.changed", data: { granted: false }, subject: `repository:${repositoryId}`, label: grant.repository, machineId } : null, by)
+      { workspaceId: id, type: "access.actions.changed", data: { granted: false }, subject: `repository:${repositoryId}`, label: grant.repository, machineId }, by)
     return { revoked: removed.length > 0, repositoryId }
   }
-  const { primaryMachineId } = await ownWorkspace(db, userId, id)
-  if (!canUseTeleproxy(userId, users)) throw new HTTPError({ status: 403, message: "Teleproxy is disabled." })
-  if (machineId !== primaryMachineId) throw new HTTPError({ status: 409, message: "Check the primary server." })
+  if (!canUseTeleproxy(userId, users)) {
+    await ownWorkspace(db, userId, id)
+    throw new HTTPError({ status: 403, message: "Teleproxy is disabled." })
+  }
   const { repository, ownerId, branch, workflow } = input
-  const [grant] = await withHistory(db, () => db.insert(grants).values({ workspaceId: id, machineId, repositoryId, repository, ownerId, branch, workflow })
-    .onConflictDoNothing().returning(),
-  { workspaceId: id, type: "access.actions.changed", data: { granted: true }, subject: `repository:${repositoryId}`, label: repository, machineId }, by)
-  if (!grant) throw new HTTPError({ status: 409, message: "Review and revoke the existing grant before replacing it." })
-  return grant
+  const { owned, primaryMachineId, result: inserted } = await withBatchPrimaryCheck(db, userId, id, d =>
+    withHistory(d, () => db.all<{ repository_id: string }>(sql`
+      INSERT OR IGNORE INTO ${grants} (workspace_id, machine_id, repository_id, repository, owner_id, workflow, branch)
+      SELECT ${everyplaceWorkspaces.id}, ${machineId}, ${repositoryId}, ${repository}, ${ownerId}, ${workflow}, ${branch}
+      FROM ${everyplaceWorkspaces}
+      WHERE ${everyplaceWorkspaces.id} = ${id} AND ${everyplaceWorkspaces.userId} = ${userId} AND ${everyplaceWorkspaces.primaryMachineId} = ${machineId}
+      RETURNING repository_id
+    `),
+    { workspaceId: id, type: "access.actions.changed", data: { granted: true }, subject: `repository:${repositoryId}`, label: repository, machineId }, by),
+  )
+  if (!owned) throw new HTTPError({ status: 404, message: "No profile with that id." })
+  if (machineId !== primaryMachineId) throw new HTTPError({ status: 409, message: "Check the primary server." })
+  if (!inserted[0]) throw new HTTPError({ status: 409, message: "Review and revoke the existing grant before replacing it." })
+  return {
+    workspaceId: id,
+    machineId,
+    repositoryId,
+    repository,
+    ownerId,
+    workflow,
+    branch,
+    lastRunId: null,
+    lastUsedAt: null,
+  }
 }

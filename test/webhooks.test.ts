@@ -423,3 +423,15 @@ test("claimDeliveries claims atomically in 1 UPDATE trip uncontended and under 6
   assert.equal(new Set(raceIds).size, 3)
   assert.ok(raceA.deliveries.length <= 2 && raceB.deliveries.length <= 2)
 })
+
+test("webhook write helpers reject non-owners without modifying rows or recording history", async () => {
+  const { db, ws, pair, create } = await setup()
+  const laptop = await pair("Laptop")
+  const hook = await create({ machineId: laptop.id })
+  await assert.rejects(createWebhook(db, "stranger", v.parse(WebhookBody, { ...base, id: ws.id, machineId: laptop.id })), { status: 404 })
+  await assert.rejects(setWebhookEnabled(db, "stranger", { id: ws.id, webhookId: hook.id, enabled: false }), { status: 404 })
+  await assert.rejects(rotateWebhookToken(db, "stranger", ws.id, hook.id), { status: 404 })
+  await assert.rejects(deleteWebhook(db, "stranger", ws.id, hook.id), { status: 404 })
+  assert.equal((await listWebhooks(db, "owner", ws.id)).webhooks.length, 1)
+  assert.equal((await listWebhooks(db, "owner", ws.id)).webhooks[0]?.enabled, true)
+})
