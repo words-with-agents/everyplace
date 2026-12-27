@@ -60,6 +60,7 @@ defineExpose({ finishEditing })
 let stopRailMotion: (() => void) | undefined
 let workspaceUnmounted = false
 onMounted(() => {
+  if (import.meta.server) return
   const root = railMotionRoot.value
   if (!root) return
   void import("vite-hub/ui/motion/core").then(({ installMotion, panelEffect }) => {

@@ -4,12 +4,15 @@ import tailwindcss from "@tailwindcss/vite"
 import evlog from "evlog/nitro/v3"
 import { env } from "vite-hub/env"
 import { guidePrerenderPlugin } from "./scripts/guide-prerender.ts"
+import { viteHubUIDeferMotionPlugin } from "./scripts/vitehub-ui-defer-motion.ts"
 import { SHARED_ICONS } from "./shared/icons.ts"
 import { LINK_EMBED_ORIGINS } from "./shared/link-embed.ts"
 import { HOSTED_ORIGIN, NON_BROWSER_WRITE_ROUTES } from "./shared/origin.ts"
 import { viewPath, workspaceViews } from "./shared/workspace-routes.ts"
 
 const workspacePaths = [...workspaceViews.map(viewPath), "/dashboard"]
+const VITEHUB_UI_PLUGIN_SUFFIX = "/@vite-hub/ui/dist/runtime/nuxt-plugin.js"
+const DEFERRED_VITEHUB_UI_PLUGIN = `${import.meta.dirname}/app/plugins/vitehub-ui-deferred.ts`
 
 const hosted = process.env.EVERYPLACE_HOST === "cloudflare"
 const databaseId = process.env.EVERYPLACE_D1_DATABASE_ID?.trim() ?? ""
@@ -33,11 +36,19 @@ export default defineNuxtConfig({
   experimental: { emitRouteChunkError: "manual", checkOutdatedBuildInterval: 300_000 },
   colorMode: { classSuffix: "" },
   icon: { serverBundle: false, clientBundle: { scan: true, icons: [...SHARED_ICONS] } },
-  vite: { plugins: [tailwindcss(), guidePrerenderPlugin()] },
+  vite: { plugins: [tailwindcss(), guidePrerenderPlugin(), viteHubUIDeferMotionPlugin()] },
   hooks: {
     // Keep Nuxt from fetching the editor and every other lazy chunk on idle.
     "build:manifest": (manifest) => {
       for (const resource of Object.values(manifest)) resource.prefetch = false
+    },
+    // Swap @vite-hub/ui's eager-motion Nuxt plugin for our deferred-motion equivalent so motion-core stays out of entry JS.
+    "app:resolve": (app) => {
+      for (const plugin of app.plugins) {
+        if (plugin.src.replaceAll("\\", "/").endsWith(VITEHUB_UI_PLUGIN_SUFFIX)) {
+          plugin.src = DEFERRED_VITEHUB_UI_PLUGIN
+        }
+      }
     },
   },
   css: ["@fontsource-variable/geist", "@fontsource-variable/geist-mono", "~/assets/css/main.css"],

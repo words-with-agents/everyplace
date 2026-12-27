@@ -10,6 +10,7 @@ export async function checkToolListFile(file: Blob, serverName?: string) {
   } catch {
     throw new Error("This file is not JSON. Save the server's tools/list response as a .json file.")
   }
+  if (import.meta.server) throw new Error("Tool list checks run in the browser.")
   const { mcpReport, normalizeToolList } = await import("is-mcp-ok")
   return mcpReport(normalizeToolList(input), { serverName })
 }

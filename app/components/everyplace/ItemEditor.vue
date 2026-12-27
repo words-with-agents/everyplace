@@ -39,6 +39,7 @@ let descriptionEpoch = 0
 let writerPromise: Promise<typeof import("../../../shared/skill-fields-write")> | undefined
 let loadedWithField: typeof import("../../../shared/skill-fields-write").withField | undefined
 function loadSkillFieldsWrite() {
+  if (import.meta.server) return Promise.reject(new Error("Skill editing runs in the browser."))
   writerPromise ??= import("../../../shared/skill-fields-write").then(mod => {
     loadedWithField = mod.withField
     return mod
