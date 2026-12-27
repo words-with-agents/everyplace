@@ -732,6 +732,232 @@ describe("incremental partial arguments and batched Pi streams", () => {
     })
   })
 
+  it("preserves exact parity across escapes, unicode splits, control chars, __proto__, empty keys, random chunks, immutability, and 20k deltas", () => {
+    const referenceParse = (source: string): Record<string, unknown> => {
+      const stack: string[] = []
+      let cut = 0
+      let inString = false
+      let escaped = false
+      let lastNonWs = 0
+      for (let i = 0; i < source.length; i++) {
+        const code = source.charCodeAt(i)
+        if (inString) {
+          if (escaped) escaped = false
+          else if (code === 92) escaped = true
+          else if (code === 34) inString = false
+          continue
+        }
+        if (code === 34) {
+          inString = true
+          lastNonWs = 34
+        } else if (code === 123 || code === 91) {
+          stack.push(code === 123 ? "}" : "]")
+          cut = i + 1
+          lastNonWs = code
+        } else if (code === 125 || code === 93) {
+          stack.pop()
+          cut = i + 1
+          lastNonWs = code
+        } else if (code === 44) {
+          cut = i
+          lastNonWs = 44
+        } else if (code > 32) {
+          lastNonWs = code
+        }
+      }
+      let suffix = ""
+      for (let i = stack.length - 1; i >= 0; i--) suffix += stack[i]!
+      if (inString || (lastNonWs !== 44 && lastNonWs !== 58)) {
+        const whole = inString ? (escaped ? source.slice(0, -1) : source) + "\"" : source
+        try {
+          const val: unknown = JSON.parse(whole + suffix)
+          if (val !== null && typeof val === "object" && !Array.isArray(val)) return { ...val }
+        } catch {
+          // Fall through to cut.
+        }
+      }
+      try {
+        const val: unknown = JSON.parse(source.slice(0, cut) + suffix)
+        if (val !== null && typeof val === "object" && !Array.isArray(val)) return { ...val }
+      } catch {
+        // Fallback.
+      }
+      return {}
+    }
+
+    const payloads = [
+      // All JSON escape forms including \uXXXX and surrogate pair \ud83d\ude80
+      '{"esc":"q:\\" bs:\\\\ sl:\\/ b:\\b f:\\f n:\\n r:\\r t:\\t u:\\u0041 rocket:\\ud83d\\ude80 end"}',
+      // Nested objects and arrays transitioning across multiple live strings
+      '{"outer":{"arr":["first\\nline",{"inner":"val\\\\\\u007a\\ud83d\\ude80","empty":""},"third"],"next":"after"},"tail":"done"}',
+      // __proto__ at root, nested inside object, and as parent container
+      '{"__proto__":"root_val\\n2","nested":{"__proto__":"inner_val"},"ok":"yes"}',
+      '{"__proto__":{"child":"inside_proto\\tvalue"},"after":"still_ok"}',
+      // Empty keys at root and nested
+      '{"":"root_empty","nested":{"":"nested_empty\\u0021"},"x":"y"}',
+      // Duplicate key overwriting an earlier string
+      '{"dup":"first","other":1,"dup":"second\\nupdated"}',
+      // Invalid escape \q and unescaped control characters inside strings
+      '{"good":"ok","bad_esc":"abc\\qdef","after":"x"}',
+      '{"good":"ok","ctrl":"abc\x01def"}',
+      '{"good":"ok","raw_nl":"line1\nline2"}',
+      // Multiple consecutive backslashes and trailing backslash before quote
+      '{"bs":"a\\\\\\\\b\\\\\\"c\\\\"}',
+    ]
+
+    // 1. Char-by-char parity on every payload
+    for (const payload of payloads) {
+      const parser = new PartialArguments()
+      for (let i = 0; i < payload.length; i++) {
+        parser.push(payload[i]!)
+        const actual = parser.parse()
+        const expected = referenceParse(payload.slice(0, i + 1))
+        assert.deepEqual(actual, expected, `char-by-char mismatch at ${i} for ${JSON.stringify(payload.slice(0, i + 1))}`)
+      }
+    }
+
+    // 2. Deterministic random-chunk-size parity across all payloads
+    let seed = 0x1234_5678
+    const nextRand = (max: number): number => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+      return (seed % max) + 1
+    }
+    for (let trial = 0; trial < 5; trial++) {
+      for (const payload of payloads) {
+        const parser = new PartialArguments()
+        let pos = 0
+        while (pos < payload.length) {
+          const step = nextRand(7)
+          const end = Math.min(payload.length, pos + step)
+          parser.push(payload.slice(pos, end))
+          pos = end
+          assert.deepEqual(parser.parse(), referenceParse(payload.slice(0, pos)), `chunk mismatch trial ${trial} pos ${pos}`)
+        }
+      }
+    }
+
+    // 3. Explicit \uXXXX split at every byte position and surrogate pair split across deltas
+    for (let split = 1; split < 6; split++) {
+      const parser = new PartialArguments()
+      const prefix = '{"u":"pre'
+      const esc = "\\u0041"
+      parser.push(prefix)
+      assert.deepEqual(parser.parse(), { u: "pre" })
+      parser.push(esc.slice(0, split))
+      assert.deepEqual(parser.parse(), referenceParse(prefix + esc.slice(0, split)))
+      parser.push(esc.slice(split))
+      assert.deepEqual(parser.parse(), { u: "preA" })
+      parser.push('post"}')
+      assert.deepEqual(parser.parse(), { u: "preApost" })
+    }
+    {
+      const parser = new PartialArguments()
+      parser.push('{"e":"hi ')
+      assert.deepEqual(parser.parse(), { e: "hi " })
+      parser.push("\\ud83d")
+      assert.deepEqual(parser.parse(), { e: "hi \uD83D" })
+      parser.push("\\ude80")
+      assert.deepEqual(parser.parse(), { e: "hi 🚀" })
+      parser.push('!"}')
+      assert.deepEqual(parser.parse(), { e: "hi 🚀!" })
+    }
+
+    // 4. Batched multi-push before parse() with split escapes
+    {
+      const parser = new PartialArguments()
+      parser.push('{"k":"start')
+      assert.deepEqual(parser.parse(), { k: "start" })
+      parser.push("\\")
+      parser.push("u00")
+      parser.push("42")
+      parser.push("\\nend")
+      assert.deepEqual(parser.parse(), { k: "startB\nend" })
+    }
+
+    // 5. __proto__ safety (no prototype pollution, own data property preserved)
+    {
+      const parser = new PartialArguments()
+      parser.push('{"__proto__":"a')
+      const s1 = parser.parse()
+      parser.push('b"}')
+      const s2 = parser.parse()
+      assert.equal(Object.hasOwn(s1, "__proto__"), true)
+      assert.equal(Object.hasOwn(s2, "__proto__"), true)
+      assert.equal(Object.getOwnPropertyDescriptor(s1, "__proto__")?.value, "a")
+      assert.equal(Object.getOwnPropertyDescriptor(s2, "__proto__")?.value, "ab")
+      assert.equal(Object.getPrototypeOf(s1), Object.prototype)
+      assert.equal(Object.getPrototypeOf(s2), Object.prototype)
+    }
+
+    // 6. Snapshot immutability (earlier snapshots not mutated by later deltas, unchanged reads cached)
+    {
+      const parser = new PartialArguments()
+      parser.push('{"nested":{"arr":["keep","v1')
+      const snap1 = parser.parse()
+      assert.equal(parser.parse(), snap1)
+      parser.push('_v2')
+      const snap2 = parser.parse()
+      assert.notEqual(snap2, snap1)
+      assert.deepEqual(snap1, { nested: { arr: ["keep", "v1"] } })
+      assert.deepEqual(snap2, { nested: { arr: ["keep", "v1_v2"] } })
+      // Mutating snap2 leaf must not corrupt subsequent delta updates or earlier snapshots.
+      snap2.nested.arr[1] = "tampered"
+      parser.push('_v3')
+      const snap3 = parser.parse()
+      // Unchanged read returns exact cached reference.
+      assert.equal(parser.parse(), snap3)
+      assert.deepEqual(snap1, { nested: { arr: ["keep", "v1"] } })
+      assert.deepEqual(snap3, { nested: { arr: ["keep", "v1_v2_v3"] } })
+      // Even replacing an intermediate container on the returned snapshot falls back cleanly.
+      const broken: Payload = snap3
+      broken.nested = "corrupted"
+      parser.push('_v4"]}}')
+      assert.deepEqual(parser.parse(), { nested: { arr: ["keep", "v1_v2_v3_v4"] } })
+      assert.equal(parser.source, '{"nested":{"arr":["keep","v1_v2_v3_v4"]}}')
+    }
+
+    {
+      const parser = new PartialArguments()
+      parser.push('{"path":"a","meta":{"count":1},"content":"x')
+      for (const delta of ["y", "z"]) {
+        const snapshot = parser.parse()
+        snapshot.path = "b"
+        assert.deepEqual(snapshot.meta, { count: 1 })
+        snapshot.meta.count = 2
+        parser.push(delta)
+      }
+      assert.deepEqual(parser.parse(), { path: "a", meta: { count: 1 }, content: "xyz" })
+    }
+
+    // 7. 20,000-delta linear scaling test with zero JSON.parse calls during live string streaming
+    {
+      const parser = new PartialArguments()
+      parser.push('{"path":"out.ts","content":"')
+      assert.deepEqual(parser.parse(), { path: "out.ts", content: "" })
+
+      const origParse = JSON.parse
+      let parseCalls = 0
+      JSON.parse = ((...args: Parameters<typeof JSON.parse>) => {
+        parseCalls++
+        return origParse(...args)
+      })
+      const t0 = performance.now()
+      try {
+        for (let i = 0; i < 20_000; i++) {
+          parser.push("line_content_0123456789\\n")
+          const cur = parser.parse()
+          if (i === 19_999) assert.equal(cur.path, "out.ts")
+        }
+      } finally {
+        JSON.parse = origParse
+      }
+      const elapsedMs = performance.now() - t0
+      assert.equal(parseCalls, 0)
+      assert.equal(parser.parse().content, "line_content_0123456789\n".repeat(20_000))
+      assert.equal(elapsedMs < 2000, true, `20k deltas took ${elapsedMs.toFixed(1)}ms`)
+    }
+  })
+
   it("stops reading batched SSE chunks once a terminal event arrives", async () => {
     const input = 'event: message_start\ndata: {"message":{"id":"msg_1"}}\n\nevent: message_stop\ndata: {}\n\ndata: invalid\n\n'
     const piEvents = translateStream("messages", "pi", readMessagesStream(new Response(input).body!))

@@ -1,6 +1,6 @@
 import { UnsupportedFeatureError, type Payload, type TranslateOptions } from "../contract.ts"
 import { isRecord } from "../fields.ts"
-import type { PiJsonObject, PiStopReason, PiUsage } from "./types.ts"
+import type { PiJsonObject, PiJsonValue, PiStopReason, PiUsage } from "./types.ts"
 
 export function text(value: unknown): string {
   return typeof value === "string" ? value : ""
@@ -107,12 +107,99 @@ export function toolUse(block: Payload, path: string, options: TranslateOptions)
   return { type: "tool_use", id: block.id, name: block.name, input: isRecord(block.arguments) ? block.arguments : {} }
 }
 
+function isParsedJsonObject(value: unknown): value is PiJsonObject {
+  return isRecord(value)
+}
+
+function isPiObject(value: PiJsonValue | undefined): value is PiJsonObject {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+function setOwnPiProperty(target: PiJsonObject, key: string, value: PiJsonValue): void {
+  if (key === "__proto__") {
+    Object.defineProperty(target, "__proto__", { value, enumerable: true, configurable: true, writable: true })
+  } else {
+    target[key] = value
+  }
+}
+
+interface ContainerFrame {
+  type: "{" | "["
+  idx: number
+  capturingKey: boolean
+  rawKeyStart: number
+  rawKeyEnd: number
+  key: string | undefined
+}
+
+function hexDigit(code: number): number {
+  if (code >= 48 && code <= 57) return code - 48
+  if (code >= 65 && code <= 70) return code - 55
+  if (code >= 97 && code <= 102) return code - 87
+  return -1
+}
+
+// Only the active string grows between deltas. Copy mutable siblings so
+// callers can edit any snapshot without changing the parser's template.
+function cloneSibling(value: PiJsonValue): PiJsonValue {
+  return value !== null && typeof value === "object" ? structuredClone(value) : value
+}
+
+function cloneObjectWithChild(source: PiJsonObject, key: string, child: PiJsonValue): PiJsonObject {
+  const clone = { ...source }
+  for (const name of Object.keys(source)) {
+    if (name !== key) clone[name] = cloneSibling(source[name]!)
+  }
+  setOwnPiProperty(clone, key, child)
+  return clone
+}
+
+function clonePathWithLeaf(root: PiJsonObject, frames: readonly ContainerFrame[], leaf: string): PiJsonObject | undefined {
+  const depth = frames.length
+  if (depth === 0) return undefined
+  const first = frames[0]!
+  if (first.type !== "{" || first.key === undefined) return undefined
+  if (depth === 1) {
+    return cloneObjectWithChild(root, first.key, leaf)
+  }
+  const containers: Array<PiJsonObject | readonly PiJsonValue[]> = [root]
+  for (let d = 0; d < depth - 1; d++) {
+    const frame = frames[d]!
+    const cur = containers[d]!
+    let next: PiJsonValue | undefined
+    if (frame.type === "{") {
+      if (!isPiObject(cur) || frame.key === undefined) return undefined
+      next = cur[frame.key]
+    } else {
+      if (!Array.isArray(cur)) return undefined
+      next = cur[frame.idx]
+    }
+    if (!isPiObject(next) && !Array.isArray(next)) return undefined
+    containers.push(next)
+  }
+  let child: PiJsonValue = leaf
+  for (let d = depth - 1; d >= 0; d--) {
+    const frame = frames[d]!
+    const cur = containers[d]!
+    if (frame.type === "{") {
+      if (!isPiObject(cur) || frame.key === undefined) return undefined
+      child = cloneObjectWithChild(cur, frame.key, child)
+    } else {
+      if (!Array.isArray(cur)) return undefined
+      const clone: PiJsonValue[] = cur.slice()
+      for (let i = 0; i < clone.length; i++) clone[i] = i === frame.idx ? child : cloneSibling(clone[i]!)
+      child = clone
+    }
+  }
+  return isPiObject(child) ? child : undefined
+}
+
 /** Parses complete tool arguments the way Pi does: anything but a JSON object becomes `{}` plus `argumentsError`. */
 export function finalArguments(source: string): { arguments: PiJsonObject, argumentsError?: string } {
   if (!source.trim()) return { arguments: {} }
   try {
     const value: unknown = JSON.parse(source)
-    if (isRecord(value)) return { arguments: value as PiJsonObject }
+    if (isParsedJsonObject(value)) return { arguments: value }
   } catch {
     // Reported below with the text the model sent.
   }
@@ -128,7 +215,7 @@ export class PartialArguments {
   #chunks: string[] = []
   #pending: string[] = []
   #length = 0
-  #stack: string[] = []
+  #frames: ContainerFrame[] = []
   // Last position where the text can be cut and still parse once brackets close.
   #cut = 0
   #inString = false
@@ -140,6 +227,9 @@ export class PartialArguments {
   #lastCut = -1
   #lastCutSuffix = ""
   #lastCutValue: PiJsonObject = {}
+  #liveRoot: PiJsonObject | undefined
+  #liveStr = ""
+  #livePendingEsc = false
 
   get source(): string {
     if (this.#chunks.length) {
@@ -155,9 +245,113 @@ export class PartialArguments {
     this.#dirty = true
   }
 
+  #armLiveString(source: string, root: PiJsonObject): void {
+    this.#liveRoot = undefined
+    const depth = this.#frames.length
+    if (!this.#inString || this.#expectingKey || depth === 0 || this.#frames[0]!.type !== "{") return
+    let cur: PiJsonValue | undefined = root
+    for (let d = 0; d < depth; d++) {
+      const frame = this.#frames[d]!
+      if (frame.type === "{") {
+        if (!isPiObject(cur)) return
+        if (frame.key === undefined) {
+          if (frame.rawKeyStart < 0 || frame.rawKeyEnd <= frame.rawKeyStart) return
+          let decoded: unknown
+          try {
+            decoded = JSON.parse(source.slice(frame.rawKeyStart, frame.rawKeyEnd))
+          } catch {
+            return
+          }
+          if (typeof decoded !== "string") return
+          frame.key = decoded
+        }
+        if (!Object.hasOwn(cur, frame.key)) return
+        cur = cur[frame.key]
+      } else {
+        if (!Array.isArray(cur)) return
+        if (frame.idx < 0 || frame.idx >= cur.length) return
+        cur = cur[frame.idx]
+      }
+    }
+    if (typeof cur !== "string") return
+    try {
+      this.#liveRoot = clonePathWithLeaf(root, this.#frames, "")
+    } catch {
+      // Deep siblings can exceed structuredClone's stack. Keep the full parse.
+      return
+    }
+    this.#liveStr = cur
+    this.#livePendingEsc = this.#escaped
+  }
+
+  #tryLiveString(root: PiJsonObject): PiJsonObject | undefined {
+    const delta = this.#pending.length === 1 ? this.#pending[0]! : this.#pending.join("")
+    let pendingEsc = this.#livePendingEsc
+    let hasEscape = pendingEsc
+    let out = ""
+    let segStart = 0
+    const len = delta.length
+    for (let i = 0; i < len; i++) {
+      const code = delta.charCodeAt(i)
+      if (pendingEsc) {
+        pendingEsc = false
+        switch (code) {
+          case 34: out += "\""; break
+          case 92: out += "\\"; break
+          case 47: out += "/"; break
+          case 98: out += "\b"; break
+          case 102: out += "\f"; break
+          case 110: out += "\n"; break
+          case 114: out += "\r"; break
+          case 116: out += "\t"; break
+          case 117: {
+            if (i + 4 >= len) return undefined
+            const h0 = hexDigit(delta.charCodeAt(i + 1))
+            const h1 = hexDigit(delta.charCodeAt(i + 2))
+            const h2 = hexDigit(delta.charCodeAt(i + 3))
+            const h3 = hexDigit(delta.charCodeAt(i + 4))
+            if ((h0 | h1 | h2 | h3) < 0) return undefined
+            out += String.fromCharCode((h0 << 12) | (h1 << 8) | (h2 << 4) | h3)
+            i += 4
+            break
+          }
+          default:
+            return undefined
+        }
+        segStart = i + 1
+        continue
+      }
+      if (code === 92 /* \ */) {
+        if (i > segStart) out += delta.slice(segStart, i)
+        hasEscape = true
+        pendingEsc = true
+        segStart = i + 1
+      } else if (code === 34 /* " */ || code < 0x20) {
+        return undefined
+      }
+    }
+    const added = !hasEscape ? delta : (segStart < len ? out + delta.slice(segStart) : out)
+    const nextStr = added ? this.#liveStr + added : this.#liveStr
+    const cloned = clonePathWithLeaf(root, this.#frames, nextStr)
+    if (!cloned) return undefined
+    this.#length += len
+    this.#chunks.push(delta)
+    this.#pending.length = 0
+    this.#escaped = pendingEsc
+    this.#livePendingEsc = pendingEsc
+    this.#liveStr = nextStr
+    this.#cached = cloned
+    return cloned
+  }
+
   parse(): PiJsonObject {
     if (!this.#dirty) return this.#cached
     this.#dirty = false
+    if (this.#liveRoot) {
+      const live = this.#tryLiveString(this.#liveRoot)
+      if (live) return live
+      this.#liveRoot = undefined
+    }
     for (let p = 0; p < this.#pending.length; p++) {
       const chunk = this.#pending[p]!
       const base = this.#length
@@ -166,31 +360,55 @@ export class PartialArguments {
         if (this.#inString) {
           if (this.#escaped) this.#escaped = false
           else if (code === 92 /* \ */) this.#escaped = true
-          else if (code === 34 /* " */) this.#inString = false
+          else if (code === 34 /* " */) {
+            this.#inString = false
+            const top = this.#frames[this.#frames.length - 1]
+            if (top && top.capturingKey) {
+              top.capturingKey = false
+              top.rawKeyEnd = base + i + 1
+            }
+          }
           continue
         }
         if (code === 34 /* " */) {
           this.#inString = true
           this.#lastNonWs = 34
+          const top = this.#frames[this.#frames.length - 1]
+          if (this.#expectingKey && top && top.type === "{") {
+            top.capturingKey = true
+            top.rawKeyStart = base + i
+            top.rawKeyEnd = -1
+            top.key = undefined
+          }
         } else if (code === 123 /* { */) {
-          this.#stack.push("}")
+          this.#frames.push({ type: "{", idx: 0, capturingKey: false, rawKeyStart: -1, rawKeyEnd: -1, key: undefined })
           this.#cut = base + i + 1
           this.#lastNonWs = 123
           this.#expectingKey = true
         } else if (code === 91 /* [ */) {
-          this.#stack.push("]")
+          this.#frames.push({ type: "[", idx: 0, capturingKey: false, rawKeyStart: -1, rawKeyEnd: -1, key: undefined })
           this.#cut = base + i + 1
           this.#lastNonWs = 91
           this.#expectingKey = false
         } else if (code === 125 /* } */ || code === 93 /* ] */) {
-          this.#stack.pop()
+          this.#frames.pop()
           this.#cut = base + i + 1
           this.#lastNonWs = code
           this.#expectingKey = false
         } else if (code === 44 /* , */) {
           this.#cut = base + i
           this.#lastNonWs = 44
-          this.#expectingKey = this.#stack[this.#stack.length - 1] === "}"
+          const top = this.#frames[this.#frames.length - 1]
+          if (top && top.type === "{") {
+            this.#expectingKey = true
+            top.capturingKey = false
+            top.rawKeyStart = -1
+            top.rawKeyEnd = -1
+            top.key = undefined
+          } else {
+            if (top) top.idx++
+            this.#expectingKey = false
+          }
         } else if (code === 58 /* : */) {
           this.#lastNonWs = 58
           this.#expectingKey = false
@@ -204,7 +422,7 @@ export class PartialArguments {
     this.#pending.length = 0
 
     let suffix = ""
-    for (let i = this.#stack.length - 1; i >= 0; i--) suffix += this.#stack[i]!
+    for (let i = this.#frames.length - 1; i >= 0; i--) suffix += this.#frames[i]!.type === "{" ? "}" : "]"
 
     // An incomplete object key or a trailing `,` or `:` outside a string cannot parse before closing brackets.
     if (!this.#expectingKey && (this.#inString || (this.#lastNonWs !== 44 && this.#lastNonWs !== 58))) {
@@ -213,9 +431,10 @@ export class PartialArguments {
       const whole = this.#inString ? (this.#escaped ? source.slice(0, -1) : source) + "\"" : source
       try {
         const value: unknown = JSON.parse(whole + suffix)
-        if (isRecord(value)) {
-          this.#cached = value as PiJsonObject
-          return this.#cached
+        if (isParsedJsonObject(value)) {
+          this.#cached = value
+          this.#armLiveString(source, value)
+          return value
         }
       } catch {
         // Fall through to the last safe cut.
@@ -229,7 +448,7 @@ export class PartialArguments {
     let fallback: PiJsonObject = {}
     try {
       const value: unknown = JSON.parse(this.source.slice(0, this.#cut) + suffix)
-      if (isRecord(value)) fallback = value as PiJsonObject
+      if (isParsedJsonObject(value)) fallback = value
     } catch {
       // Unparseable prefix falls back to `{}`.
     }
