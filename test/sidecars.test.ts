@@ -11,6 +11,13 @@ import { apply, checkInstallation } from "../cli/src/apply.mjs"
 import { attachmentDigest, importSidecars, localSkills } from "../cli/src/sidecars.mjs"
 // @ts-expect-error plain JavaScript package
 import { main } from "../cli/src/main.mjs"
+// @ts-expect-error plain JavaScript package
+import { sendPrivateFiles } from "../cli/src/private-files.mjs"
+// @ts-expect-error plain JavaScript package
+import { hash } from "../cli/src/files.mjs"
+// @ts-expect-error plain JavaScript package
+import { pairingOrigin } from "../cli/src/origin.mjs"
+import { PassThrough } from "node:stream"
 
 const BODY = "---\nname: pdf\ndescription: PDFs\n---\nRun scripts/fill.sh"
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0xff, 0xfe, 0x00])
@@ -971,4 +978,91 @@ test("settled caches skip unchanged reads and link stats while catching every lo
   // Re-enable plain-5 on claude.
   nextItems[7] = plain[5]
   assert.ok(apply({ items: nextItems, store, home, sidecars: dir }).linked.includes(join(home, ".claude/skills/plain-5")))
+})
+
+test("sendPrivateFiles rejects RSA and PKCS8 private keys, transfers large binary/text intact, and enforces the 64 MiB limit", async t => {
+  const { home, from, store, dir } = setup(t)
+  const config = { server: "https://everyplace.dev", workspaceId: "ws_priv", machineId: "mc_src", token: "tok" }
+  const workspace = hash(JSON.stringify([pairingOrigin(config.server), config.workspaceId]))
+
+  const addSkill = (name: string, files: Record<string, Buffer | string>, body = `body for ${name}`) => {
+    const root = join(from, name)
+    mkdirSync(root, { recursive: true })
+    writeFileSync(join(root, "SKILL.md"), body)
+    const rels: string[] = []
+    for (const [rel, content] of Object.entries(files)) {
+      const target = join(root, rel)
+      mkdirSync(join(target, ".."), { recursive: true })
+      writeFileSync(target, content)
+      rels.push(rel)
+    }
+    return { name, body, rels }
+  }
+
+  const rsa = addSkill("with-rsa", { "notes.txt": "prefix\n-----BEGIN RSA PRIVATE KEY-----\nMIIE\n-----END RSA PRIVATE KEY-----\n" })
+  const pkcs8 = addSkill("with-pkcs8", { "notes.txt": "-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----\n" })
+  const pubOnly = addSkill("pub-ok", {
+    "pub.txt": "-----BEGIN PUBLIC KEY-----\nMIIBIjAN\n-----END PUBLIC KEY-----\n",
+    "reversed.txt": "PRIVATE KEY----- then -----BEGIN \n",
+  })
+  const bigBin = Buffer.alloc(2 * 1024 * 1024)
+  for (let i = 0; i < bigBin.length; i++) bigBin[i] = (i * 31 + 7) & 0xff
+  const bigText = "line-of-text-café-🚀\n".repeat(100_000)
+  const large = addSkill("large-mix", { "data.bin": bigBin, "corpus.txt": bigText })
+
+  const all = [rsa, pkcs8, pubOnly, large]
+  importSidecars({ from, dir, home, store })
+  apply({
+    items: all.map(s => ({ ...skill(s.body), id: s.name, name: s.name, source: required(s.rels) })),
+    store,
+    home,
+    sidecars: dir,
+  })
+
+  const runSend = async (skills: Array<{ name: string, body: string, rels: string[] }>) => {
+    const input = new PassThrough()
+    const chunks: Buffer[] = []
+    const output = new PassThrough()
+    output.on("data", chunk => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)))
+    input.end(JSON.stringify({
+      workspace,
+      skills: skills.map(s => ({ name: s.name, body: hash(s.body), digest: attachmentDigest(s.rels) })),
+    }))
+    const code = await sendPrivateFiles({ store, sidecars: dir }, config, config.workspaceId, input, output)
+    assert.equal(code, 0)
+    return Buffer.concat(chunks).toString("utf8")
+  }
+
+  const raw = await runSend(all)
+  const parsed = JSON.parse(raw)
+  assert.equal(parsed.workspace, workspace)
+  assert.deepEqual(parsed.folders.map((f: { name: string }) => f.name), ["pub-ok", "large-mix"])
+  // Verify exact byte-for-byte JSON equivalence with standard JSON.stringify.
+  assert.equal(raw, JSON.stringify(parsed))
+  const largeFolder = parsed.folders[1]
+  const byPath = new Map<string, string>(largeFolder.files.map(([p, d]: [string, string]) => [p, d]))
+  assert.deepEqual(Buffer.from(byPath.get("data.bin") ?? "", "base64"), bigBin)
+  assert.equal(Buffer.from(byPath.get("corpus.txt") ?? "", "base64").toString("utf8"), bigText)
+
+  // Exact 64 MiB - 1024 byte limit enforcement across multiple folders.
+  const limit = 64 * 1024 * 1024 - 1024
+  const chunkA = Buffer.alloc(36 * 1024 * 1024, 0x41) // 48 MiB base64
+  const fitA = addSkill("cap-a", { "a.bin": chunkA })
+  const chunkB = Buffer.alloc(12 * 1024 * 1024, 0x42) // 16 MiB base64 -> pushes total just over 64 MiB - 1024
+  const overB = addSkill("cap-over", { "b.bin": chunkB })
+  const tiny = addSkill("cap-tiny", { "ok.txt": "fits-under-limit" })
+  const capSkills = [fitA, overB, tiny]
+  importSidecars({ from, dir, home, store })
+  apply({
+    items: capSkills.map(s => ({ ...skill(s.body), id: s.name, name: s.name, source: required(s.rels) })),
+    store,
+    home,
+    sidecars: dir,
+  })
+  const capRaw = await runSend(capSkills)
+  const capParsed = JSON.parse(capRaw)
+  assert.deepEqual(capParsed.folders.map((f: { name: string }) => f.name), ["cap-a", "cap-tiny"])
+  const totalSerializedFolders = capParsed.folders.reduce((sum: number, f: unknown) => sum + JSON.stringify(f).length + 1, 0)
+  assert.ok(totalSerializedFolders <= limit, `expected folders (${totalSerializedFolders}) <= ${limit}`)
+  assert.equal(capRaw, JSON.stringify(capParsed))
 })

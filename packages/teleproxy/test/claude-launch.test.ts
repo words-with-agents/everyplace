@@ -935,3 +935,365 @@ test("claude-launch.mjs defers node:child_process, node:events, node:readline, n
     assert.equal(afterRoute.includes(mod), false, `expected ${mod} not loaded during route()`)
   }
 })
+
+test("sdkSession buffer-stream handles split prefixes, split UTF-8, mixed CRLF/LF, coalescing, EOF carry, held/restoring, async prepare ordering, backpressure, and stdin fast-path", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "claude-sdk-buffer-edge-"))
+  const bin = join(dir, "bin")
+  const home = join(dir, "claude", "studio")
+  mkdirSync(bin, { recursive: true })
+  mkdirSync(home, { recursive: true, mode: 0o700 })
+  writeFileSync(join(home, "settings.json"), "{}\n", { mode: 0o600 })
+
+  const reg1 = "a".repeat(64)
+  const reg2 = "b".repeat(64)
+  let handoffs = 0
+  let probeDelayMs = 0
+  let allowHandoff = false
+  const server = createServer((req, res) => {
+    let body = ""
+    req.on("data", chunk => { body += chunk })
+    req.on("end", () => {
+      const payload = JSON.parse(body)
+      if (payload.event) res.end("{}")
+      else if (payload.handoff && payload.probe) {
+        const reply = allowHandoff
+          ? JSON.stringify({ registration: reg2, transcript: join(dir, "session.jsonl") })
+          : JSON.stringify({})
+        if (probeDelayMs > 0) setTimeout(() => res.end(reply), probeDelayMs)
+        else res.end(reply)
+      } else if (payload.handoff) {
+        handoffs++
+        res.end(JSON.stringify({ name: "studio", registration: reg2, transcript: join(dir, "session.jsonl") }))
+      } else {
+        res.end(JSON.stringify({ name: "studio", registration: reg1 }))
+      }
+    })
+  })
+  server.listen(join(dir, "control.sock"))
+  await once(server, "listening")
+  t.after(() => {
+    server.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  const moduleUrl = new URL("../src/claude-launch.mjs", import.meta.url).href
+  const runner = join(dir, "run.mjs")
+  writeFileSync(runner, `
+    import { writeFileSync } from "node:fs"
+    let parseCount = 0
+    const origParse = JSON.parse
+    JSON.parse = function(s, ...rest) {
+      parseCount++
+      return origParse.call(this, s, ...rest)
+    }
+    let writeCount = 0
+    const throttleWrites = new Set(process.env.THROTTLE_WRITES ? process.env.THROTTLE_WRITES.split(",").map(Number) : [])
+    const origWrite = process.stdout.write.bind(process.stdout)
+    process.stdout.write = function(chunk, encoding, cb) {
+      writeCount++
+      const idx = writeCount
+      const res = origWrite(chunk, encoding, cb)
+      if (throttleWrites.has(idx)) {
+        setTimeout(() => process.stdout.emit("drain"), 15)
+        return false
+      }
+      return res
+    }
+    const { runPoolClaude } = await import(${JSON.stringify(moduleUrl)})
+    let code = 0
+    let errorMessage = ""
+    try {
+      code = await runPoolClaude(process.argv[2], ["--output-format", "stream-json", "--input-format", "stream-json"], {
+        HOME: process.argv[2], PATH: process.argv[3],
+      })
+    } catch (error) {
+      code = 1
+      errorMessage = error instanceof Error ? error.message : String(error)
+    }
+    writeFileSync(process.argv[4], JSON.stringify({ code, parseCount, writeCount, errorMessage }))
+    process.exitCode = code
+  `)
+
+  async function runScenario(
+    claudeScript: string,
+    stdinChunks: Array<Buffer | string>,
+    options: { throttleWrites?: string, waitForInitReply?: boolean } = {},
+  ) {
+    const statsFile = join(dir, `stats-${Math.random().toString(16).slice(2)}.json`)
+    writeFileSync(join(bin, "claude"), `#!/usr/bin/env node\n${claudeScript}`, { mode: 0o700 })
+    const child = spawn(process.execPath, [runner, dir, `${bin}:${process.env.PATH ?? ""}`, statsFile], {
+      env: { ...process.env, ...(options.throttleWrites ? { THROTTLE_WRITES: options.throttleWrites } : {}) },
+      stdio: ["pipe", "pipe", "pipe"],
+    })
+    const stdoutChunks: Buffer[] = []
+    let stderr = ""
+    let initReplied!: () => void
+    const initReply = new Promise<void>(resolve => { initReplied = resolve })
+    child.stdout.on("data", chunk => {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+      stdoutChunks.push(buf)
+      if (buf.includes('"control_response"')) initReplied()
+    })
+    child.stderr.on("data", chunk => { stderr += chunk })
+    if (options.waitForInitReply) {
+      child.stdin.write(stdinChunks[0])
+      await initReply
+      for (const chunk of stdinChunks.slice(1)) child.stdin.write(chunk)
+    } else {
+      for (const chunk of stdinChunks) {
+        child.stdin.write(chunk)
+        await new Promise(resolve => setTimeout(resolve, 5))
+      }
+      child.stdin.end()
+    }
+    const [code] = await once(child, "close")
+    child.stdin.end()
+    const stats = JSON.parse(readFileSync(statsFile, "utf8"))
+    return {
+      code,
+      stdout: Buffer.concat(stdoutChunks).toString("utf8"),
+      stderr,
+      parseCount: Number(stats.parseCount),
+      writeCount: Number(stats.writeCount),
+      errorMessage: String(stats.errorMessage),
+    }
+  }
+
+  // 1. Split prefix, split multi-byte UTF-8 (fast & slow path), split CRLF, mixed CRLF/LF, coalesced batch, EOF carry, and stdin raw-Buffer fast-path.
+  const batchLines = Array.from({ length: 120 }, (_, i) =>
+    JSON.stringify({ type: "stream_event", event: { delta: { text: `b${i}` } } }),
+  )
+  const splitUtf8Fast = JSON.stringify({ type: "stream_event", event: { delta: { text: "café 🚀 日本語" } } })
+  const splitUtf8Slow = JSON.stringify({ type: "assistant", message: { model: "claude-opus-5-5", content: [{ type: "text", text: "héllo 🚀" }] } })
+  const splitPrefixLine = JSON.stringify({ type: "stream_event", event: { delta: { text: "split-prefix" } } })
+  const crlfSplitLine = JSON.stringify({ type: "stream_event", event: { delta: { text: "crlf-split" } } })
+  const crlfInline1 = JSON.stringify({ type: "stream_event", event: { delta: { text: "crlf-inline" } } })
+  const lfAfterCrlf = JSON.stringify({ type: "stream_event", event: { delta: { text: "lf-after" } } })
+  const initLine = JSON.stringify({ type: "system", subtype: "init", session_id: "s-edge", model: "claude-opus-5-5" })
+  const eofCarryLine = JSON.stringify({ type: "result", subtype: "success", session_id: "s-edge", is_error: false, num_turns: 1 })
+
+  const edge = await runScenario(`
+    const fastBuf = Buffer.from(${JSON.stringify(splitUtf8Fast + "\n")})
+    const rocketIdx = fastBuf.indexOf(Buffer.from("🚀"))
+    const slowBuf = Buffer.from(${JSON.stringify(splitUtf8Slow + "\n")})
+    const slowRocketIdx = slowBuf.indexOf(Buffer.from("🚀"))
+    const prefixBuf = Buffer.from(${JSON.stringify(splitPrefixLine + "\n")})
+    const chunks = [
+      Buffer.from(${JSON.stringify(initLine + "\r\n")}),
+      prefixBuf.subarray(0, 12),
+      prefixBuf.subarray(12),
+      fastBuf.subarray(0, rocketIdx + 2),
+      fastBuf.subarray(rocketIdx + 2),
+      slowBuf.subarray(0, slowRocketIdx + 1),
+      slowBuf.subarray(slowRocketIdx + 1),
+      Buffer.from(${JSON.stringify(crlfSplitLine + "\r")}),
+      Buffer.from(${JSON.stringify("\n" + crlfInline1 + "\r\n" + lfAfterCrlf + "\n")}),
+      Buffer.from(${JSON.stringify(batchLines.join("\n") + "\n")}),
+      Buffer.from(${JSON.stringify(eofCarryLine)}),
+    ]
+    for (const chunk of chunks) {
+      process.stdout.write(chunk)
+      await new Promise(resolve => setTimeout(resolve, 4))
+    }
+  `, [
+    Buffer.from(JSON.stringify({ type: "user", message: { role: "user", content: "hi" } }) + "\r\n"),
+    // Busy giant user frame and control_response split across chunks must skip JSON.parse on stdin.
+    Buffer.from('{"type":"user","message":{"role":"user","content":"' + "z".repeat(40_000)),
+    Buffer.from("z".repeat(40_000) + '"}}\r\n'),
+    Buffer.from('{"type":"control_response","response":{"subtype":"success","request_id":"ignored","response":{}}}\n'),
+  ])
+  assert.equal(edge.code, 0)
+  const expectedEdge = [
+    initLine,
+    splitPrefixLine,
+    splitUtf8Fast,
+    splitUtf8Slow,
+    crlfSplitLine,
+    crlfInline1,
+    lfAfterCrlf,
+    ...batchLines,
+    eofCarryLine,
+  ].join("\n") + "\n"
+  assert.equal(edge.stdout, expectedEdge)
+  assert.ok(!edge.stdout.includes("\r"), "expected all CRLF normalized to LF")
+  assert.ok(!edge.stdout.includes("\uFFFD"), "expected zero corrupted UTF-8 replacement characters")
+  assert.ok(edge.parseCount <= 15, `expected <= 15 JSON.parse calls, got ${edge.parseCount}`)
+  assert.ok(edge.writeCount <= 25, `expected coalesced writes (<= 25), got ${edge.writeCount}`)
+
+  // 2. held non-empty flushed before fast-path stream_event in same chunk, AND restoring completes then fast-path resumes in same chunk.
+  allowHandoff = true
+  probeDelayMs = 0
+  handoffs = 0
+  const heldCounter = join(dir, "launches-held-restore")
+  const heldAndRestore = await runScenario(`
+    import { appendFileSync, existsSync, readFileSync } from "node:fs"
+    import { createInterface } from "node:readline"
+    if (process.argv[2] === "--version") { console.log("2.1.302 (Claude Code)"); process.exit(0) }
+    const n = existsSync(${JSON.stringify(heldCounter)}) ? readFileSync(${JSON.stringify(heldCounter)}, "utf8").trim().split("\\n").length + 1 : 1
+    appendFileSync(${JSON.stringify(heldCounter)}, n + "\\n")
+    for await (const line of createInterface({ input: process.stdin })) {
+      const f = JSON.parse(line)
+      if (f.type === "control_request") {
+        if (n === 2) {
+          // Reply to restore control_request + immediately emit stream_event + result in the SAME chunk.
+          const combined = [
+            JSON.stringify({ type: "control_response", response: { subtype: "success", request_id: f.request_id, response: {} } }),
+            JSON.stringify({ type: "stream_event", event: { delta: { text: "after-restore-same-chunk" } } }),
+            JSON.stringify({ type: "result", subtype: "success", session_id: "s-hr", is_error: false, num_turns: 1 }),
+          ].join("\\n") + "\\n"
+          process.stdout.write(combined, () => process.exit(0))
+          break
+        }
+        console.log(JSON.stringify({ type: "control_response", response: { subtype: "success", request_id: f.request_id, response: {} } }))
+      } else if (f.type === "user") {
+        // Emit held rate_limit_event + result + trailing stream_event in ONE single chunk; handoff must drop trailing line.
+        const combined = [
+          JSON.stringify({ type: "system", subtype: "init", session_id: "s-hr", model: "claude-opus-5-5" }),
+          JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: ${reset}, rateLimitType: "seven_day" } }),
+          JSON.stringify({ type: "result", is_error: true, api_error_status: 429, session_id: "s-hr", num_turns: 1 }),
+          JSON.stringify({ type: "stream_event", event: { delta: { text: "must-be-dropped-after-handoff" } } }),
+        ].join("\\n") + "\\n"
+        process.stdout.write(combined)
+        break
+      }
+    }
+  `, [
+    JSON.stringify({ type: "control_request", request_id: "init-1", request: { subtype: "initialize" } }) + "\n",
+    JSON.stringify({ type: "user", message: { role: "user", content: "hi" } }) + "\n",
+  ], { waitForInitReply: true })
+  assert.equal(heldAndRestore.code, 0)
+  assert.equal(handoffs, 1)
+  assert.ok(heldAndRestore.stdout.includes("after-restore-same-chunk"))
+  assert.ok(!heldAndRestore.stdout.includes("must-be-dropped-after-handoff"))
+
+  // 3. held rate_limit_event followed by stream_event in same chunk flushes held FIRST without dropping it.
+  allowHandoff = false
+  probeDelayMs = 0
+  const heldFlush = await runScenario(`
+    import { createInterface } from "node:readline"
+    for await (const line of createInterface({ input: process.stdin })) {
+      const f = JSON.parse(line)
+      if (f.type === "user") {
+        const combined = [
+          JSON.stringify({ type: "system", subtype: "init", session_id: "s-held", model: "claude-opus-5-5" }),
+          JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: ${reset}, rateLimitType: "seven_day" } }),
+          JSON.stringify({ type: "stream_event", event: { delta: { text: "flushes-held" } } }),
+          JSON.stringify({ type: "stream_event", event: { delta: { text: "coalesced-next" } } }),
+          JSON.stringify({ type: "result", subtype: "success", session_id: "s-held", is_error: false, num_turns: 1 }),
+        ].join("\\n") + "\\n"
+        process.stdout.write(combined)
+        break
+      }
+    }
+  `, [JSON.stringify({ type: "user", message: { role: "user", content: "hi" } }) + "\n"])
+  assert.equal(heldFlush.code, 0)
+  const heldLines = heldFlush.stdout.trim().split("\n").map(line => JSON.parse(line))
+  assert.deepEqual(
+    heldLines.map(frame => frame.type),
+    ["system", "rate_limit_event", "stream_event", "stream_event", "result"],
+  )
+
+  // 4. Mid-chunk async prepare() ordering when prepare() is delayed and returns false (must NOT reorder trailing lines).
+  allowHandoff = false
+  probeDelayMs = 45
+  const ordered = await runScenario(`
+    const combined = [
+      JSON.stringify({ type: "system", subtype: "init", session_id: "s-order", model: "claude-opus-5-5" }),
+      JSON.stringify({ type: "stream_event", event: { step: 0 } }),
+      JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: ${reset}, rateLimitType: "seven_day" } }),
+      JSON.stringify({ type: "result", is_error: true, api_error_status: 429, session_id: "s-order", num_turns: 1 }),
+      JSON.stringify({ type: "stream_event", event: { step: 1 } }),
+      JSON.stringify({ type: "system", subtype: "after_result" }),
+    ].join("\\n") + "\\n"
+    process.stdout.write(combined)
+  `, [JSON.stringify({ type: "user", message: { role: "user", content: "hi" } }) + "\n"])
+  assert.equal(ordered.code, 0)
+  const orderedFrames = ordered.stdout.trim().split("\n").map(line => JSON.parse(line))
+  assert.deepEqual(
+    orderedFrames.map(frame => frame.type === "stream_event" ? `stream:${frame.event.step}` : frame.subtype ? `${frame.type}:${frame.subtype}` : frame.type),
+    ["system:init", "stream:0", "rate_limit_event", "result", "stream:1", "system:after_result"],
+  )
+
+  // 5. Backpressure (stdout.write returning false on multiple writes) + queued chunks + EOF carry.
+  probeDelayMs = 0
+  const bpLines = [
+    JSON.stringify({ type: "system", subtype: "init", session_id: "s-bp", model: "claude-opus-5-5" }),
+    ...Array.from({ length: 80 }, (_, i) => JSON.stringify({ type: "stream_event", event: { i } })),
+    JSON.stringify({ type: "assistant", message: { model: "claude-opus-5-5", content: [] } }),
+    ...Array.from({ length: 80 }, (_, i) => JSON.stringify({ type: "stream_event", event: { i: i + 80 } })),
+    JSON.stringify({ type: "result", subtype: "success", session_id: "s-bp", is_error: false, num_turns: 1 }),
+  ]
+  const bp = await runScenario(`
+    const all = ${JSON.stringify(bpLines)}
+    process.stdout.write(all.slice(0, 41).join("\\n") + "\\n" + all[41].slice(0, 15))
+    await new Promise(resolve => setTimeout(resolve, 2))
+    process.stdout.write(all[41].slice(15) + "\\r\\n" + all.slice(42, 120).join("\\n") + "\\n")
+    await new Promise(resolve => setTimeout(resolve, 2))
+    process.stdout.write(all.slice(120, -1).join("\\n") + "\\n" + all.at(-1))
+  `, [JSON.stringify({ type: "user", message: { role: "user", content: "hi" } }) + "\n"], { throttleWrites: "1,2,4" })
+  assert.equal(bp.code, 0)
+  assert.equal(bp.stdout, bpLines.join("\n") + "\n")
+})
+
+test("printClaude non-live skips >64 KB oversized lines without decoding and still observes subsequent rate_limit_event, result, and split UTF-8 lines", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "claude-print-oversized-"))
+  const bin = join(dir, "bin")
+  const home = join(dir, "claude", "studio")
+  mkdirSync(bin, { recursive: true })
+  mkdirSync(home, { recursive: true, mode: 0o700 })
+  writeFileSync(join(home, "settings.json"), "{}\n", { mode: 0o600 })
+
+  const events: Array<Record<string, unknown>> = []
+  const server = createServer((req, res) => {
+    let body = ""
+    req.on("data", chunk => { body += chunk })
+    req.on("end", () => {
+      const payload = JSON.parse(body)
+      events.push(payload)
+      if (payload.event) res.end("{}")
+      else res.end(JSON.stringify({ name: "studio", registration }))
+    })
+  })
+  server.listen(join(dir, "control.sock"))
+  await once(server, "listening")
+  t.after(() => {
+    server.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  const subagentLine = JSON.stringify({
+    type: "system",
+    subtype: "task_updated",
+    patch: {
+      status: "failed",
+      error: "🚀 Agent terminated: model sent to the API: claude-sonnet-5-5",
+    },
+  })
+  writeFileSync(join(bin, "claude"), `#!/usr/bin/env node
+    const init = JSON.stringify({ type: "system", subtype: "init", session_id: "s-big", model: "claude-opus-5-5" }) + "\\n"
+    process.stdout.write(init)
+    // Emit a 300 KB oversized line across multiple chunks.
+    process.stdout.write('{"type":"assistant","blob":"')
+    const block = Buffer.alloc(65536, 0x78)
+    for (let i = 0; i < 5; i++) process.stdout.write(block)
+    process.stdout.write('"}\\n')
+    // Follow immediately with an unnamed rate_limit_event + split UTF-8 task_updated line + account rate_limit_event + 429 result.
+    process.stdout.write(JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: ${reset}, rateLimitType: "seven_day_new_model" } }) + "\\n")
+    const utf8Buf = Buffer.from(${JSON.stringify(subagentLine + "\n")})
+    const rocket = utf8Buf.indexOf(Buffer.from("🚀"))
+    process.stdout.write(utf8Buf.subarray(0, rocket + 2))
+    await new Promise(resolve => setTimeout(resolve, 5))
+    process.stdout.write(utf8Buf.subarray(rocket + 2))
+    process.stdout.write(JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: ${reset}, rateLimitType: "seven_day" } }) + "\\n")
+    process.stdout.write(JSON.stringify({ type: "result", is_error: true, api_error_status: 429, session_id: "s-big" }))
+  `, { mode: 0o700 })
+
+  const env = { HOME: dir, PATH: `${bin}:${process.env.PATH ?? ""}` }
+  const code = await runPoolClaude(dir, ["-p", "--output-format", "stream-json", "--model", "claude-opus-5-5", "hi"], env)
+  assert.equal(code, 0)
+  const limited = events.filter(e => e.event === "limited")
+  assert.deepEqual(limited, [
+    { event: "limited", registration, reset, model: "claude-sonnet-5-5" },
+    { event: "limited", registration, reset, rateLimitType: "seven_day" },
+  ])
+})
