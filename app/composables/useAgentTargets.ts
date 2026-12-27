@@ -56,7 +56,7 @@ export function useAgentTargets(workspace: () => WorkspaceDetail, refresh: () =>
 
   const supported = (machine: Machine, items: Item[]) => items.every(item => item.kind === "connection"
     ? machine.connectionTargets
-    : machine.skillTargets && (machine.skillFiles || !Object.keys(item.files ?? {}).length))
+    : machine.skillTargets && (machine.skillFiles || !(item.filePaths ?? Object.keys(item.files ?? {})).length))
   const value = (machine: Machine | undefined, item: Item, agent: Agent) => {
     const change = changes.get(key(machine, item, agent))
     if (change && (change.revision === undefined || revision.value < change.revision)) return change.enabled

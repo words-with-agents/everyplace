@@ -32,7 +32,7 @@ const skillAssignments = computed(() => {
     const excluded = byItem.get(skill.id)
     const count = excluded?.length ?? 0
     let label: string
-    if ((!machine.skillFiles && skill.files && Object.keys(skill.files).length > 0) || (!machine.skillTargets && count > 0)) {
+    if ((!machine.skillFiles && (skill.filePaths?.length ?? Object.keys(skill.files ?? {}).length) > 0) || (!machine.skillTargets && count > 0)) {
       label = "Update CLI"
     } else if (!count) {
       label = "Codex and Claude Code"

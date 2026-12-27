@@ -7,8 +7,9 @@ export default defineHandler(async (event) => {
   const user = await requireUser(event)
   const verifiedEmail = user.emailVerified ? user.email : null
   const query = event.url.searchParams
+  const filesMode = query.get("files") === "paths" ? "paths" : undefined
   if (query.get("include") === "workspace") {
-    return workspaceIndexWithWorkspace(db, user.id, verifiedEmail, query.get("workspace"))
+    return workspaceIndexWithWorkspace(db, user.id, verifiedEmail, query.get("workspace"), filesMode)
   }
   return workspaceIndex(db, user.id, verifiedEmail)
 })
