@@ -19,9 +19,9 @@ async function copyText() {
 
 <template>
   <UiButton v-bind="$attrs" :icon="success ? 'i-lucide-check' : 'i-lucide-copy'" :label="iconOnly ? undefined : success ? 'Copied' : label" :aria-label="iconOnly ? (success ? 'Copied' : label) : undefined" aria-live="polite" @click="copyText" />
-  <UiModal v-if="manual" v-model:open="manual" :title="label" description="Clipboard access is blocked. Select and copy the text below." initial-focus="textarea">
+  <LazyUiModal v-if="manual" v-model:open="manual" :title="label" description="Clipboard access is blocked. Select and copy the text below." initial-focus="textarea">
     <template #body>
       <textarea class="w-full font-mono text-sm" :aria-label="label" rows="4" readonly :value="last" @focus="($event.target as HTMLTextAreaElement).select()" />
     </template>
-  </UiModal>
+  </LazyUiModal>
 </template>

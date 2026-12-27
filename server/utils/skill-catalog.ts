@@ -2,7 +2,7 @@ import { createMcpHandler } from "@vite-hub/mcp/runtime"
 import { and, eq, isNotNull, not, sql } from "drizzle-orm"
 import { type Skill, serveSkills, skillArchive, skillDigest, skillsMcp } from "vite-hub/skills"
 import { HTTPError } from "h3"
-import { parse as parseYaml } from "yaml"
+import { skillDescription } from "../../shared/skill-fields.ts"
 import { validateSkillFolder } from "../../shared/skill-folder.ts"
 import type { SkillFolder } from "../../shared/skill-releases.ts"
 import { publicSkills, skillReleases as releases } from "../databases/default/everyplace.ts"
@@ -133,18 +133,9 @@ export async function peekReleaseMcpPlan(request: Request): Promise<ReleaseMcpPl
   return { kind: "full" }
 }
 
-function extractFrontmatterDescription(markdown: string): string | null {
-  const block = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(markdown.replace(/^\uFEFF/, ""))?.[1]
-  if (block === undefined) return null
-  let parsed: unknown
-  try {
-    parsed = parseYaml(block)
-  } catch {
-    return null
-  }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null
-  const description = "description" in parsed ? parsed.description : undefined
-  if (typeof description !== "string" || !description.trim() || description.length > 1024) return null
+export function extractFrontmatterDescription(markdown: string): string | null {
+  const description = skillDescription(markdown)
+  if (!description.trim() || description.length > 1024) return null
   return description
 }
 

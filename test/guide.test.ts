@@ -75,7 +75,7 @@ test("renderGuideSections renders all three docs with exact sections, anchors, c
   const guideHtml = guideSections.map(s => s.html).join("\n")
   assert.ok(guideHtml.includes('<h3 id="choose-how-changes-travel">Choose how changes travel</h3>'))
   assert.ok(guideHtml.includes('<h3 id="global-instructions-and-memory">Global instructions and memory</h3>'))
-  assert.ok(guideHtml.includes('<img src="/guide/prompt.png"'))
+  assert.ok(guideHtml.includes('<img src="/guide/prompt.webp"'))
   assert.ok(guideHtml.includes('width="512" height="608"'))
   assert.ok(guideHtml.includes('<pre data-language="sh"><code class="language-sh">'))
   assert.ok(guideHtml.includes('<pre data-language="json"><code class="language-json">'))

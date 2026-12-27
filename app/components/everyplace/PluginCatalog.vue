@@ -3,8 +3,16 @@ import { pluginSetup, publicCatalog, type CatalogUpdate } from "@everyplace/ai-p
 import { chats } from "~~/shared/chat"
 import { logoStyle, logoSpriteVersion, type CatalogApp } from "~/utils/connection-catalog"
 
-useHead({ title: "Plugin catalog · Everyplace" })
-const { data: snapshot } = useFetch<CatalogApp[]>(`/executor-catalog.json?v=${logoSpriteVersion}`, { server: false, deep: false })
+const catalogSnapshotUrl = `/executor-catalog.json?v=${logoSpriteVersion}`
+useHead({
+  title: "Plugin catalog · Everyplace",
+  link: [
+    { rel: "preload", as: "fetch", href: catalogSnapshotUrl, crossorigin: "anonymous" },
+    { rel: "preload", as: "fetch", href: "/plugin-catalog.json", crossorigin: "anonymous" },
+  ],
+})
+if (import.meta.server) prioritizeText(injectHead())
+const { data: snapshot, status } = useFetch<CatalogApp[]>(catalogSnapshotUrl, { server: false, deep: false })
 const { data: update } = useFetch<CatalogUpdate>("/plugin-catalog.json", { server: false, deep: false })
 const catalog = computed(() => publicCatalog(snapshot.value ?? [], update.value))
 const logos = computed(() => {
@@ -100,11 +108,11 @@ function toggle(id: string) {
         :label="`Load more (${matching.length - limit} remaining)`"
         @click="limit += pageSize"
       />
-      <p v-if="!matching.length" class="py-6 text-center text-sm text-muted" role="status">
+      <p v-if="status !== 'idle' && status !== 'pending' && !matching.length" class="py-6 text-center text-sm text-muted" role="status">
         {{ savedOnly && !saved.length ? 'No plugins saved in this browser.' : 'No matching plugins.' }}
       </p>
     </main>
-    <UiModal v-if="setup" :open="true" :title="setup.single?.name ?? 'Saved plugins'" description="Setup prompt" hide-description @update:open="setupIds = undefined">
+    <LazyUiModal v-if="setup" :open="true" :title="setup.single?.name ?? 'Saved plugins'" description="Setup prompt" hide-description @update:open="setupIds = undefined">
       <template #body>
         <p class="select-text rounded-lg bg-muted p-3 text-sm leading-relaxed">{{ setup.prompt }}</p>
         <div class="mt-3 flex flex-wrap items-center gap-2">
@@ -112,7 +120,7 @@ function toggle(id: string) {
             class="inline-flex min-h-11 items-center gap-2 rounded-full border border-default px-3 text-sm font-medium no-underline! hover:bg-muted">
             <UiIcon :name="chats[name].icon" />{{ name }}<UiIcon name="i-lucide-arrow-up-right" />
           </a>
-          <UiCopyButton variant="ghost" label="Copy prompt" :value="setup.prompt" />
+          <LazyUiCopyButton variant="ghost" label="Copy prompt" :value="setup.prompt" />
         </div>
         <div v-if="setup.trust" class="mt-2 flex flex-wrap items-center gap-x-4">
           <span class="text-sm text-muted">{{ trustLabels[setup.trust] }}</span>
@@ -123,6 +131,6 @@ function toggle(id: string) {
         </p>
         <p v-if="setup.single?.mcp" class="mt-2 text-sm text-muted">MCP <code class="select-all break-all text-xs">{{ setup.single.mcp }}</code></p>
       </template>
-    </UiModal>
+    </LazyUiModal>
   </div>
 </template>

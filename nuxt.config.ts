@@ -5,6 +5,7 @@ import evlog from "evlog/nitro/v3"
 import { env } from "vite-hub/env"
 import { guidePrerenderPlugin } from "./scripts/guide-prerender.ts"
 import { viteHubUIDeferMotionPlugin } from "./scripts/vitehub-ui-defer-motion.ts"
+import { viteHubUIPruneCssPlugin } from "./scripts/vitehub-ui-prune-css.ts"
 import { SHARED_ICONS } from "./shared/icons.ts"
 import { LINK_EMBED_ORIGINS } from "./shared/link-embed.ts"
 import { HOSTED_ORIGIN, NON_BROWSER_WRITE_ROUTES } from "./shared/origin.ts"
@@ -13,6 +14,7 @@ import { viewPath, workspaceViews } from "./shared/workspace-routes.ts"
 const workspacePaths = [...workspaceViews.map(viewPath), "/dashboard"]
 const VITEHUB_UI_PLUGIN_SUFFIX = "/@vite-hub/ui/dist/runtime/nuxt-plugin.js"
 const DEFERRED_VITEHUB_UI_PLUGIN = `${import.meta.dirname}/scripts/vitehub-ui-deferred.ts`
+const KYSELY_STUB = `${import.meta.dirname}/scripts/kysely-stub.ts`
 
 const hosted = process.env.EVERYPLACE_HOST === "cloudflare"
 const databaseId = process.env.EVERYPLACE_D1_DATABASE_ID?.trim() ?? ""
@@ -36,7 +38,7 @@ export default defineNuxtConfig({
   experimental: { emitRouteChunkError: "manual", checkOutdatedBuildInterval: 300_000 },
   colorMode: { classSuffix: "" },
   icon: { serverBundle: false, clientBundle: { scan: true, icons: [...SHARED_ICONS] } },
-  vite: { plugins: [tailwindcss(), guidePrerenderPlugin(), viteHubUIDeferMotionPlugin()] },
+  vite: { plugins: [viteHubUIPruneCssPlugin(), tailwindcss(), guidePrerenderPlugin(), viteHubUIDeferMotionPlugin()] },
   hooks: {
     // Keep Nuxt from fetching the editor and every other lazy chunk on idle.
     "build:manifest": (manifest) => {
@@ -105,6 +107,10 @@ export default defineNuxtConfig({
     },
   },
   nitro: {
+    alias: {
+      "@better-auth/kysely-adapter": KYSELY_STUB,
+      kysely: KYSELY_STUB,
+    },
     publicAssets: [{ dir: `${import.meta.dirname}/skills/migrate-from-executor`, baseURL: "/guides/migrate-from-executor" }],
     modules: [evlog({
       env: { service: "everyplace" },
@@ -136,7 +142,10 @@ export default defineNuxtConfig({
     "/privacy": { headers: { "cache-control": "public, max-age=300, stale-while-revalidate=3600", "x-frame-options": "DENY" } },
     "/terms": { headers: { "cache-control": "public, max-age=300, stale-while-revalidate=3600", "x-frame-options": "DENY" } },
     "/executor-logos-*.webp": { headers: { "cache-control": "public, max-age=31536000, immutable" } },
+    "/favicon.svg": { headers: { "cache-control": "public, max-age=86400, stale-while-revalidate=604800" } },
+    "/google.svg": { headers: { "cache-control": "public, max-age=86400, stale-while-revalidate=604800" } },
     "/table/**": { headers: { "cache-control": "public, max-age=86400, stale-while-revalidate=604800" } },
+    "/table/familjen-grotesk.woff2": { headers: { "cache-control": "public, max-age=31536000, immutable" } },
     "/guide/**": { headers: { "cache-control": "public, max-age=86400, stale-while-revalidate=604800" } },
     "/executor-catalog.json": { headers: { "cache-control": "public, max-age=3600, stale-while-revalidate=86400" } },
     "/guides/migrate-from-executor/**": { headers: { "cache-control": "public, max-age=3600, stale-while-revalidate=86400" } },

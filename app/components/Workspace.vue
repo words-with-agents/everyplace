@@ -849,8 +849,8 @@ const accountMenu = computed(() => [
     <WorkspaceSettings v-if="editingWorkspace && current" :key="current.id" :workspace="current" :agent-access="workspace?.agentAccess" :share-sessions="workspace?.shareSessions" @close="editingWorkspace = false" @saved="workspaceSaved" @access="refresh()" />
     <Changelog v-if="changelogMounted" v-model:open="changelogOpen" />
     <span class="sr-only" role="status">{{ updateReady ? "A new version of Everyplace is available." : "" }}</span>
-    <UiModal
-      v-if="updateReady"
+    <LazyUiModal
+      v-if="confirmUpdate"
       v-model:open="confirmUpdate"
       title="Reload Everyplace?"
       description="Save your edits first. Reloading will discard any unsaved changes."
@@ -861,14 +861,14 @@ const accountMenu = computed(() => [
           <UiButton label="Reload" @click="reloadNuxtApp()" />
         </div>
       </template>
-    </UiModal>
+    </LazyUiModal>
     <CommandPalette
       v-if="searchMounted"
       v-model:open="searchOpen" :workspace="workspace" :pages="organization ? [] : searchPages" :actions="searchActions" :rows="rows" :catalog="catalog" :catalog-status="catalogStatus"
       @select="openTarget" @load-catalog="loadCatalog()" @restore-focus="restoreSearchFocus"
     />
     <OrganizationDialog v-if="dialog && current && user.emailVerified" :key="current.id" :dialog="dialog" :workspace="current" @close="dialog = undefined" @joined="joined" />
-    <UiModal v-model:open="organizationAccessOpen" title="Verify your email" description="Creating an organization, accepting invitations and using the Organization CLI require a verified email.">
+    <LazyUiModal v-if="organizationAccessOpen" v-model:open="organizationAccessOpen" title="Verify your email" description="Creating an organization, accepting invitations and using the Organization CLI require a verified email.">
       <template #body>
         <div v-if="verificationProviders" class="space-y-4 text-sm">
           <p>In Settings, connect {{ verificationProviders }} using the same verified email as your Everyplace account. Then sign out and sign back in with that provider.</p>
@@ -876,6 +876,6 @@ const accountMenu = computed(() => [
         </div>
         <p v-else class="text-sm">Email verification is not configured on this deployment. Organizations are unavailable to accounts with unverified emails.</p>
       </template>
-    </UiModal>
+    </LazyUiModal>
   </div>
 </template>
