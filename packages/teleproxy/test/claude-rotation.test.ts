@@ -1148,3 +1148,90 @@ test("concurrent handoff probes coalesce onto one trailing scan while preserving
   assert.ok(ok2.transcript)
   assert.ok(ok3.transcript)
 })
+
+test("direct sessionId probe finds transcripts across 250 project dirs with 0 subdir readdirs, preserves duplicate/tamper checks, and falls back on unsafe or mismatched sessionId", async t => {
+  const { dir, root } = claudeFixture(t, ["alpha", "beta"])
+  const alphaHome = join(root, "alpha")
+  const alphaProjects = join(alphaHome, "projects")
+  mkdirSync(alphaProjects, { recursive: true, mode: 0o700 })
+
+  const folderCount = 250
+  const targetId = randomUUID()
+  const targetKey = hash("session", targetId)
+  for (let i = 0; i < folderCount; i++) {
+    const folder = join(alphaProjects, `proj-${String(i).padStart(3, "0")}`)
+    mkdirSync(folder, { recursive: true, mode: 0o700 })
+    writeFileSync(join(folder, `${randomUUID()}.jsonl`), "noise\n", { mode: 0o600 })
+    if (i === 137) {
+      writeFileSync(join(folder, `${targetId}.jsonl`), "history\n", { mode: 0o600 })
+    }
+  }
+
+  const router = new Router()
+  const alpha = claudeProfiles(dir).find(p => p.name === "alpha")!
+  const targetFile = join(alphaProjects, "proj-137", `${targetId}.jsonl`)
+
+  const readdirMock = t.mock.method(fsp, "readdir")
+  const lstatMock = t.mock.method(fsp, "lstat")
+
+  // 1. Cold unowned --resume with valid sessionId probes directly: 1 root readdir, 0 project subdir readdirs, 250 lstats.
+  const resumed = await selectClaudeAsync(dir, router, { key: targetKey, sessionId: targetId, resume: true, probe: true })
+  assert.equal(resumed.registration, alpha.registration)
+  assert.equal(readdirMock.mock.callCount(), 1)
+  assert.equal(lstatMock.mock.callCount(), folderCount)
+
+  // 2. Owned session handoff with valid sessionId also probes directly with 0 project subdir readdirs.
+  selectClaude(dir, router, { event: "started", registration: alpha.registration, key: targetKey, directory: hash("cwd:all", "/tmp") })
+  selectClaude(dir, router, { event: "limited", registration: alpha.registration })
+
+  readdirMock.mock.resetCalls()
+  lstatMock.mock.resetCalls()
+  const handoff = await selectClaudeAsync(dir, router, { key: targetKey, sessionId: targetId, resume: true, handoff: true, probe: true })
+  assert.equal(handoff.transcript, targetFile)
+  assert.equal(readdirMock.mock.callCount(), 1)
+  assert.equal(lstatMock.mock.callCount(), folderCount)
+
+  // 3. Duplicate in a sibling project dir (even empty) is STILL caught by direct probe.
+  const dupFile = join(alphaProjects, "proj-249", `${targetId}.jsonl`)
+  writeFileSync(dupFile, "", { mode: 0o600 })
+  assert.equal((await selectClaudeAsync(dir, router, { key: targetKey, sessionId: targetId, resume: true, handoff: true, probe: true })).error, "session_limited")
+  rmSync(dupFile)
+  assert.equal((await selectClaudeAsync(dir, router, { key: targetKey, sessionId: targetId, resume: true, handoff: true, probe: true })).transcript, targetFile)
+
+  // 4. Hardlink tamper is STILL rejected by direct probe.
+  const hardlink = join(alphaHome, "hardlink")
+  linkSync(targetFile, hardlink)
+  assert.equal((await selectClaudeAsync(dir, router, { key: targetKey, sessionId: targetId, resume: true, handoff: true, probe: true })).error, "session_limited")
+  rmSync(hardlink)
+
+  // 5. Symlink tamper is STILL rejected by direct probe.
+  const decoy = join(alphaHome, "decoy")
+  writeFileSync(decoy, "secret\n", { mode: 0o600 })
+  rmSync(targetFile)
+  symlinkSync(decoy, targetFile)
+  assert.equal((await selectClaudeAsync(dir, router, { key: targetKey, sessionId: targetId, resume: true, handoff: true, probe: true })).error, "session_limited")
+  rmSync(targetFile)
+  writeFileSync(targetFile, "history\n", { mode: 0o600 })
+
+  // 6. Path-traversal and mismatched sessionId fall back cleanly to hash-indexed scan without probing traversal paths.
+  for (const badSessionId of ["../evil", "a/b", "..\\evil", "not-a-uuid", randomUUID()]) {
+    readdirMock.mock.resetCalls()
+    lstatMock.mock.resetCalls()
+    const fallback = await selectClaudeAsync(dir, router, {
+      key: targetKey,
+      sessionId: badSessionId,
+      resume: true,
+      handoff: true,
+      probe: true,
+    })
+    assert.equal(fallback.transcript, targetFile, `fallback failed for ${badSessionId}`)
+    for (const call of lstatMock.mock.calls) {
+      assert.equal(String(call.arguments[0]).includes("evil"), false)
+    }
+  }
+
+  // 7. Raw sessionId is never persisted to SQLite.
+  closeClaudeRotation(dir)
+  const dbBytes = readFileSync(join(dir, "claude-rotation.db")).toString("latin1")
+  assert.equal(dbBytes.includes(targetId), false)
+})

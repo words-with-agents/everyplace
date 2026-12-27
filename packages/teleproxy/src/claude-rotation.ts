@@ -12,6 +12,8 @@ import { isFreshMs, isFreshStat, wallClockNs } from "./subscriptions.ts"
 export interface ClaudeSelection {
   client?: "sdk" | "cli"
   key?: string
+  /** Optional raw session UUID over local control.sock for direct transcript probing; never persisted or logged. */
+  sessionId?: string
   model?: string
   directory?: string
   interactiveDirectory?: string
@@ -53,8 +55,14 @@ const rotationBudgets = (now: number) => [
   { table: "continuations", keep: SESSION_ROWS },
   { table: "handoffs", keep: SESSION_ROWS },
 ]
+const SESSION_UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i
 const UUID_JSONL = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.jsonl$/i
 const FOLDER_SCAN_CONCURRENCY = 16
+
+function directSessionId(sessionId: unknown, key: string | undefined): string | undefined {
+  if (typeof sessionId !== "string" || !key || !SESSION_UUID.test(sessionId)) return undefined
+  return hash("session", sessionId) === key ? sessionId : undefined
+}
 
 interface FolderIndex {
   path: string
@@ -500,32 +508,99 @@ function groupProfilesByRealRoot(profiles: ClaudeProfile[], roots: Array<string 
   return byRealRoot
 }
 
-async function transcriptPathAsync(home: string, key: string) {
+async function probeTranscriptRootAsync(realRoot: string, sessionId: string): Promise<string | undefined> {
+  const rootStat = await statSafe(realRoot)
+  if (!rootStat?.isDirectory()) return undefined
+  const dirents = await readdirWithTypesSafe(realRoot)
+  if (!dirents) return undefined
+  const folders = dirents.filter(d => d.isDirectory()).map(d => d.name)
+  if (!folders.length) return undefined
+  const filename = `${sessionId}.jsonl`
+  let match: { rel: string, stat: fs.Stats } | undefined
+  let duplicate = false
+  const workerCount = Math.min(FOLDER_SCAN_CONCURRENCY, folders.length)
+  let cursor = 0
+  const workers = Array.from({ length: workerCount }, async () => {
+    while (cursor < folders.length) {
+      const name = folders[cursor++]
+      const rel = join(name, filename)
+      const stat = await lstatOnlySafe(join(realRoot, rel))
+      if (!stat) continue
+      if (match) duplicate = true
+      else match = { rel, stat }
+    }
+  })
+  try {
+    await Promise.all(workers)
+  } catch (error) {
+    cursor = folders.length
+    await Promise.allSettled(workers)
+    throw error
+  }
+  return !duplicate && match && validTranscriptStat(match.stat) ? match.rel : undefined
+}
+
+function probeTranscriptRootSync(realRoot: string, sessionId: string): string | undefined {
+  const rootStat = fs.statSync(realRoot, { throwIfNoEntry: false })
+  if (!rootStat?.isDirectory()) return undefined
+  const dirents = readdirSyncWithTypesSafe(realRoot)
+  if (!dirents) return undefined
+  const filename = `${sessionId}.jsonl`
+  let match: { rel: string, stat: fs.Stats } | undefined
+  for (const dirent of dirents) {
+    if (!dirent.isDirectory()) continue
+    const rel = join(dirent.name, filename)
+    const stat = fs.lstatSync(join(realRoot, rel), { throwIfNoEntry: false })
+    if (!stat) continue
+    if (match) return undefined
+    match = { rel, stat }
+  }
+  return match && validTranscriptStat(match.stat) ? match.rel : undefined
+}
+
+async function transcriptPathAsync(home: string, key: string, sessionId?: string) {
   // Accounts that share transcripts reach them through a link.
   const root = join(home, "projects")
   const realRoot = await resolveProjectsRootAsync(home)
   if (!realRoot) return undefined
+  const direct = directSessionId(sessionId, key)
+  if (direct) {
+    const rel = await probeTranscriptRootAsync(realRoot, direct)
+    return rel ? join(root, rel) : undefined
+  }
   const rel = uniqueRelMatch(await refreshTranscriptIndexAsync(realRoot, [home]), key)
   if (!rel) return undefined
   const full = join(root, rel)
   return validTranscriptStat(await lstatOnlySafe(full)) ? full : undefined
 }
 
-function transcriptPathSync(home: string, key: string) {
+function transcriptPathSync(home: string, key: string, sessionId?: string) {
   const root = join(home, "projects")
   const realRoot = resolveProjectsRootSync(home)
   if (!realRoot) return undefined
+  const direct = directSessionId(sessionId, key)
+  if (direct) {
+    const rel = probeTranscriptRootSync(realRoot, direct)
+    return rel ? join(root, rel) : undefined
+  }
   const rel = uniqueRelMatch(scanTranscriptRootSync(realRoot, [home]), key)
   if (!rel) return undefined
   const full = join(root, rel)
   return validTranscriptStat(fs.lstatSync(full, { throwIfNoEntry: false })) ? full : undefined
 }
 
-async function findTranscriptHoldersAsync(profiles: ClaudeProfile[], key: string) {
+async function findTranscriptHoldersAsync(profiles: ClaudeProfile[], key: string, sessionId?: string) {
+  const direct = directSessionId(sessionId, key)
   const roots = await Promise.all(profiles.map(p => resolveProjectsRootAsync(p.home)))
   const byRealRoot = groupProfilesByRealRoot(profiles, roots)
   const matched = Array.from({ length: profiles.length }, () => false)
   await Promise.all(Array.from(byRealRoot.entries(), async ([realRoot, group]) => {
+    if (direct) {
+      const rel = await probeTranscriptRootAsync(realRoot, direct)
+      if (!rel) return
+      for (const idx of group.indices) matched[idx] = true
+      return
+    }
     const rel = uniqueRelMatch(await refreshTranscriptIndexAsync(realRoot, group.homes), key)
     if (!rel) return
     if (!validTranscriptStat(await lstatOnlySafe(join(realRoot, rel)))) return
@@ -534,11 +609,18 @@ async function findTranscriptHoldersAsync(profiles: ClaudeProfile[], key: string
   return profiles.filter((_, i) => matched[i])
 }
 
-function findTranscriptHoldersSync(profiles: ClaudeProfile[], key: string) {
+function findTranscriptHoldersSync(profiles: ClaudeProfile[], key: string, sessionId?: string) {
+  const direct = directSessionId(sessionId, key)
   const roots = profiles.map(p => resolveProjectsRootSync(p.home))
   const byRealRoot = groupProfilesByRealRoot(profiles, roots)
   const matched = Array.from({ length: profiles.length }, () => false)
   for (const [realRoot, group] of byRealRoot) {
+    if (direct) {
+      const rel = probeTranscriptRootSync(realRoot, direct)
+      if (!rel) continue
+      for (const idx of group.indices) matched[idx] = true
+      continue
+    }
     const rel = uniqueRelMatch(scanTranscriptRootSync(realRoot, group.homes), key)
     if (!rel) continue
     if (!validTranscriptStat(fs.lstatSync(join(realRoot, rel), { throwIfNoEntry: false }))) continue
@@ -1052,12 +1134,12 @@ export function selectClaude(dir: string, router: Router, input: ClaudeSelection
   const now = Date.now()
   const store = openStore(dir)
   const unknown = unowned(store, input)
-  const holders = unknown ? findTranscriptHoldersSync(profiles, unknown) : []
+  const holders = unknown ? findTranscriptHoldersSync(profiles, unknown, input.sessionId) : []
   const plan = holders.length
     ? planSelection(store, router, holders, { ...input, resume: false }, now)
     : planSelection(store, router, profiles, input, now)
   if ("done" in plan) return plan.done
-  const transcript = plan.needsTranscript ? transcriptPathSync(plan.sourceHome!, plan.session!) : undefined
+  const transcript = plan.needsTranscript ? transcriptPathSync(plan.sourceHome!, plan.session!, input.sessionId) : undefined
   return commitSelection(store, router, plan, now, transcript)
 }
 
@@ -1068,7 +1150,7 @@ export async function selectClaudeAsync(dir: string, router: Router, input: Clau
   let store = openStore(dir)
   const unknown = unowned(store, input)
   if (unknown) {
-    const holders = await findTranscriptHoldersAsync(profiles, unknown)
+    const holders = await findTranscriptHoldersAsync(profiles, unknown, input.sessionId)
     if (holders.length) {
       profiles = holders
       input = { ...input, resume: false }
@@ -1079,7 +1161,7 @@ export async function selectClaudeAsync(dir: string, router: Router, input: Clau
   const initial = planSelection(store, router, profiles, input, now)
   if ("done" in initial) return initial.done
   if (!initial.needsTranscript) return commitSelection(store, router, initial, now, undefined)
-  const transcript = await transcriptPathAsync(initial.sourceHome!, initial.session!)
+  const transcript = await transcriptPathAsync(initial.sourceHome!, initial.session!, input.sessionId)
   if (!transcript) return { error: "session_limited" }
   const ephemeral = store.closed ? createStore(dir) : undefined
   const target = ephemeral ?? store
@@ -1109,7 +1191,13 @@ export async function recoverClaude(
   select: (input: ClaudeSelection) => Promise<ClaudeSelectionResult>,
 ) {
   if (typeof sessionId !== "string" || !sessionId || typeof model !== "string" || !model) return false
-  const selection = { key: hash("session", sessionId), model, resume: true, probe: true }
+  const selection: ClaudeSelection = {
+    key: hash("session", sessionId),
+    ...(SESSION_UUID.test(sessionId) ? { sessionId } : {}),
+    model,
+    resume: true,
+    probe: true,
+  }
   if ((await select(selection)).error !== "session_limited") return false
   const next = await select({ ...selection, handoff: true, client: "sdk" })
   // A session that already moved always needs a handoff to resume, even while its current profile has quota.
