@@ -119,7 +119,7 @@ const { data: list, refresh: refreshList } = await useAsyncData(`everyplace-work
     ? route.query.workspace
     : savedId.value || undefined
   const response = await requestFetch<WorkspaceIndexResponse>("/api/workspaces", {
-    query: { include: "workspace", files: "paths", ...(requested && { workspace: requested }) },
+    query: { include: "workspace", files: "paths", body: "summary", ...(requested && { workspace: requested }) },
   })
   const { workspace: initial, ...index } = response
   bootstrappedWorkspace = initial ?? null
@@ -168,7 +168,7 @@ const {
     const path = `/api/workspaces/${id}`
     const previous = cached.value
     if (previous?.id !== id) {
-      const next = await requestFetch<WorkspaceDetail>(path, { signal, query: { files: "paths" } })
+      const next = await requestFetch<WorkspaceDetail>(path, { signal, query: { files: "paths", body: "summary" } })
       lastWorkspaceRefresh = Date.now()
       return next
     }
@@ -176,11 +176,11 @@ const {
     const targets = encodeMachineTargets(previous.machines, previous.targetTags)
     const update = await requestFetch<WorkspacePoll>(path, {
       signal,
-      query: { have: previous.revision, files: "paths", ...(blobs && { blobs }), ...(targets && { targets }) },
+      query: { have: previous.revision, files: "paths", body: "summary", ...(blobs && { blobs }), ...(targets && { targets }) },
     })
     let next = applyWorkspacePoll(previous, update)
     if (!next) {
-      const full = await requestFetch<WorkspaceDetail>(path, { signal, query: { files: "paths" } })
+      const full = await requestFetch<WorkspaceDetail>(path, { signal, query: { files: "paths", body: "summary" } })
       next = applyWorkspacePoll(previous, full) ?? full
     }
     lastWorkspaceRefresh = Date.now()
@@ -191,14 +191,64 @@ const {
 
 const workspace = computed(() => !organization.value && detail.value?.id === workspaceId.value ? detail.value : null)
 
-function hydrateItem(id: string, version: number, files: Record<string, string>) {
+const inFlightHydrations = new Map<string, Promise<Item | null>>()
+
+function applyHydratedItem(id: string, version: number, files?: Record<string, string>, body?: string) {
   const currentDetail = detail.value
   if (!currentDetail) return
   const index = currentDetail.items.findIndex(item => item.id === id && item.version === version)
-  if (index < 0 || currentDetail.items[index]!.files !== undefined) return
+  if (index < 0) return
+  const existing = currentDetail.items[index]!
+  const nextBody = body !== undefined ? body : existing.body
+  const nextFiles = files !== undefined ? files : existing.files
+  const nextDeferred = body !== undefined ? false : Boolean(existing.bodyDeferred)
+  if (existing.body === nextBody && existing.files === nextFiles && Boolean(existing.bodyDeferred) === nextDeferred) return
   const nextItems = currentDetail.items.slice()
-  nextItems[index] = { ...currentDetail.items[index]!, files }
+  const { bodyDeferred: _deferred, bodyLength: _length, ...rest } = existing
+  nextItems[index] = {
+    ...rest,
+    body: nextBody,
+    ...(nextFiles !== undefined && { files: nextFiles }),
+    ...(nextDeferred ? { bodyDeferred: true, ...(existing.bodyLength !== undefined && { bodyLength: existing.bodyLength }) } : {}),
+  }
   detail.value = { ...currentDetail, items: nextItems }
+}
+
+async function hydrateItem(id: string): Promise<Item | null> {
+  if (import.meta.server) return null
+  const currentDetail = detail.value
+  if (!currentDetail) return null
+  const existing = currentDetail.items.find(item => item.id === id)
+  if (!existing) return null
+  const needsBody = Boolean(existing.bodyDeferred)
+  const needsFiles = existing.files === undefined && Boolean(existing.filePaths?.length)
+  if (!needsBody && !needsFiles) return existing
+  const snapshotWorkspaceId = currentDetail.id
+  const key = `${snapshotWorkspaceId}:${existing.id}:${existing.version}`
+  let pending = inFlightHydrations.get(key)
+  if (!pending) {
+    pending = $fetch<Item>(`/api/workspaces/${snapshotWorkspaceId}/items/${existing.id}`)
+      .then(fetched => {
+        if (detail.value?.id !== snapshotWorkspaceId) return null
+        if (fetched.version !== existing.version) {
+          void refresh()
+          return fetched
+        }
+        if (fetched.bodyDeferred) {
+          throw new Error("Incomplete item body")
+        }
+        if (needsFiles && (!fetched.files || existing.filePaths?.some(path => !Object.hasOwn(fetched.files!, path)))) {
+          throw new Error("Incomplete supporting files")
+        }
+        applyHydratedItem(fetched.id, fetched.version, fetched.files, fetched.body)
+        return fetched
+      })
+      .finally(() => {
+        inFlightHydrations.delete(key)
+      })
+    inFlightHydrations.set(key, pending)
+  }
+  return pending
 }
 
 const computerId = provideComputerScope(workspace)
@@ -808,9 +858,10 @@ const accountMenu = computed(() => [
             :workspace="workspace"
             :item-id="itemId"
             :adding="view === 'add-skill'"
+            :hydrate-item="hydrateItem"
             @go="go"
             @created="skillCreated"
-            @hydrated="hydrateItem"
+            @hydrated="applyHydratedItem"
             @refresh="refresh"
           />
           <ConnectionsView
@@ -834,6 +885,8 @@ const accountMenu = computed(() => [
             :kind="view === 'scripts' ? 'script' : 'instruction'"
             :workspace="workspace"
             :item-id="itemId"
+            :hydrate-item="hydrateItem"
+            @hydrated="applyHydratedItem"
             @refresh="refresh"
           />
           <ModelsView v-else-if="view === 'models'" :key="workspace.id" :workspace="workspace" :refresh="refresh" />

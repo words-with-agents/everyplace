@@ -5,7 +5,7 @@ import { HTTPError } from "h3"
 import type { OrganizationAction, OrganizationRole } from "../../shared/organizations.ts"
 import { apikey, invitation, member, organization, user } from "../databases/default/auth.ts"
 import { everyplaceItems as items, everyplaceWorkspaces } from "../databases/default/everyplace.ts"
-import { type Db, type FilesMode, batchQueries, buildWorkspaceWithInventory, getWorkspaceWithInventory, initializeWorkspaces, isUniqueViolation, listWorkspacesWithLogoTags, ownWorkspace, ownWorkspaceQuery, resolveWorkspaceLogoUrls, workspaceDetailQueries } from "./everyplace.ts"
+import { type BodyMode, type Db, type FilesMode, batchQueries, buildWorkspaceWithInventory, getWorkspaceWithInventory, initializeWorkspaces, isUniqueViolation, listWorkspacesWithLogoTags, ownWorkspace, ownWorkspaceQuery, resolveWorkspaceLogoUrls, workspaceDetailQueries } from "./everyplace.ts"
 import { keysInWorkspace } from "./machine-keys.ts"
 import { type OrganizationApi, type OrganizationAuth, organizationCall, organizationRoles } from "./organization-plugin.ts"
 
@@ -68,6 +68,7 @@ export async function workspaceIndexWithWorkspace(
   verifiedEmail: string | null,
   requestedWorkspaceId?: string | null,
   filesMode?: FilesMode,
+  bodyMode?: BodyMode,
 ) {
   const email = verifiedEmail?.toLowerCase() ?? null
   const requested = requestedWorkspaceId || null
@@ -81,7 +82,7 @@ export async function workspaceIndexWithWorkspace(
     )
     .limit(1)
   const workspacesQuery = () => listWorkspacesWithLogoTags(db, userId)
-  const [ownQuery, itemsQuery, machinesQuery, exclusionsQuery] = workspaceDetailQueries(db, userId, targetId, filesMode)
+  const [ownQuery, itemsQuery, machinesQuery, exclusionsQuery] = workspaceDetailQueries(db, userId, targetId, filesMode, bodyMode)
   let found: Awaited<ReturnType<typeof workspacesQuery>>
   let organizations: Awaited<ReturnType<typeof userOrganizationsQuery>>
   let invitations: Awaited<ReturnType<typeof userInvitationsQuery>>
@@ -113,7 +114,7 @@ export async function workspaceIndexWithWorkspace(
   if (!found.length) {
     const workspaces = await resolveWorkspaceLogoUrls(db, await initializeWorkspaces(db, userId))
     const first = workspaces[0]
-    const workspace = first ? await getWorkspaceWithInventory(db, userId, first.id, undefined, undefined, undefined, undefined, filesMode) : null
+    const workspace = first ? await getWorkspaceWithInventory(db, userId, first.id, undefined, undefined, undefined, undefined, filesMode, bodyMode) : null
     return { workspaces, organizations, invitations, workspace }
   }
   const [workspaces, workspace] = await Promise.all([

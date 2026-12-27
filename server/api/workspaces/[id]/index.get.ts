@@ -10,5 +10,6 @@ export default defineHandler(async (event) => {
   const { id } = await getValidatedRouterParams(event, WorkspaceParams)
   const query = event.url.searchParams
   const filesMode = query.get("files") === "paths" ? "paths" : undefined
-  return getWorkspaceWithInventory(db, user.id, id, query.get("since"), query.get("have"), query.get("blobs"), query.get("targets"), filesMode)
+  const bodyMode = query.get("body") === "summary" ? "summary" : undefined
+  return getWorkspaceWithInventory(db, user.id, id, query.get("since"), query.get("have"), query.get("blobs"), query.get("targets"), filesMode, bodyMode)
 })
