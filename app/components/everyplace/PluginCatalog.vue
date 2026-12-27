@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { pluginSetup, publicCatalog, type CatalogUpdate } from "@everyplace/ai-plugins"
 import { chats } from "~~/shared/chat"
-import { logoStyle, type CatalogApp } from "~/utils/connection-catalog"
+import { logoStyle, logoSpriteVersion, type CatalogApp } from "~/utils/connection-catalog"
 
 useHead({ title: "Plugin catalog · Everyplace" })
-const { data: snapshot } = useFetch<CatalogApp[]>("/executor-catalog.json", { server: false, deep: false })
+const { data: snapshot } = useFetch<CatalogApp[]>(`/executor-catalog.json?v=${logoSpriteVersion}`, { server: false, deep: false })
 const { data: update } = useFetch<CatalogUpdate>("/plugin-catalog.json", { server: false, deep: false })
 const catalog = computed(() => publicCatalog(snapshot.value ?? [], update.value))
 const logos = computed(() => {

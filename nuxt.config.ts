@@ -135,7 +135,7 @@ export default defineNuxtConfig({
     "/docs": { headers: { "cache-control": "public, max-age=300, stale-while-revalidate=3600", "x-frame-options": "DENY" } },
     "/privacy": { headers: { "cache-control": "public, max-age=300, stale-while-revalidate=3600", "x-frame-options": "DENY" } },
     "/terms": { headers: { "cache-control": "public, max-age=300, stale-while-revalidate=3600", "x-frame-options": "DENY" } },
-    "/executor-logos-*.webp": { headers: { "cache-control": "public, max-age=86400, stale-while-revalidate=604800" } },
+    "/executor-logos-*.webp": { headers: { "cache-control": "public, max-age=31536000, immutable" } },
     "/table/**": { headers: { "cache-control": "public, max-age=86400, stale-while-revalidate=604800" } },
     "/guide/**": { headers: { "cache-control": "public, max-age=86400, stale-while-revalidate=604800" } },
     "/executor-catalog.json": { headers: { "cache-control": "public, max-age=3600, stale-while-revalidate=86400" } },
