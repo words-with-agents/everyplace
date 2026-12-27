@@ -3,13 +3,13 @@ import { parseThread } from "@everyplace/t3-threads/links"
 import { agentActor, HistoryFilter, historyPage, withHistory } from "./history.ts"
 import { historyAreas } from "../../shared/history/types.ts"
 import { toJsonSchemaDefs, toStandardJsonSchema, type JsonSchema, type OverrideSchemaContext, type StandardJsonSchema } from "@valibot/to-json-schema"
-import { defineHandler, HTTPError } from "h3"
+import { defineHandler, H3Event, HTTPError } from "h3"
 import { createMcpHandler } from "@vite-hub/mcp/runtime"
 import { defineMcpTool, type McpToolCaller, type McpToolDefinition } from "vite-hub/mcp"
 import * as v from "valibot"
 import { doctorReport } from "../../shared/doctor.ts"
 import { everyplaceMachines, everyplaceWorkspaces } from "../databases/default/everyplace.ts"
-import { type Db, getDoctorWorkspace, newId, ownWorkspace, requestDoctor, withBatchGate } from "./everyplace.ts"
+import { type Db, getDoctorWorkspace, newId, withBatchGate } from "./everyplace.ts"
 import { agentLibrary } from "./agent-library.ts"
 import type { SkillFolder } from "../../shared/skill-releases.ts"
 import { searchSkills } from "../../shared/skill-search.ts"
@@ -272,11 +272,25 @@ export function agentMcp(db: Db, caller: McpToolCaller, productAdmins = "", buil
     let loadedWorkspaces: LoadedWorkspaces | undefined
     let cachedLibrary: ReturnType<typeof agentLibrary> | undefined
     let preloadedLimitations: Preloaded<Awaited<ReturnType<typeof fleetLimitations>>> | undefined
-    let preloadedReport: Preloaded<Awaited<ReturnType<typeof reportLimitation>>> | undefined
     let preloadedSettings: Preloaded<Awaited<ReturnType<typeof base.settings>>> | undefined
-    let preloadedDoctor: Preloaded<Awaited<ReturnType<typeof requestDoctor>>> | undefined
-    let preloadedProposal: Preloaded<Awaited<ReturnType<typeof base.propose>>> | undefined
-    let preloadedUpdate: Preloaded<Awaited<ReturnType<typeof base.publish>>> | undefined
+    let gatedRequest: Request | undefined
+    let hidden = false
+
+    async function gatedWrite<T>(check: () => PromiseLike<readonly unknown[]>, write: (d: Db) => Promise<T>) {
+      const { allowed, result } = await withBatchGate(db, check, async (d): Promise<Preloaded<T>> => {
+        try {
+          return { ok: true, value: await write(d) }
+        } catch (error) {
+          return { ok: false, error }
+        }
+      })
+      if (!allowed) {
+        hidden = true
+        throw new HTTPError({ status: 403, message: "Publish access required." })
+      }
+      if (!result.ok) throw result.error
+      return result.value
+    }
 
     const publishGateQuery = () => db.select({ id: everyplaceWorkspaces.id }).from(everyplaceWorkspaces)
       .where(and(eq(everyplaceWorkspaces.userId, userId), eq(everyplaceWorkspaces.agentAccess, "publish")))
@@ -501,13 +515,12 @@ export function agentMcp(db: Db, caller: McpToolCaller, productAdmins = "", buil
             description: reportTool.description + " Send only to the intended profile. Skip if unclear. Requires publish and connector usage access.",
             annotations: reportTool.annotations, input: reportInput,
             async handler({ id, ...report }) {
-              if (preloadedReport) {
-                const prefetched = preloadedReport
-                preloadedReport = undefined
-                if (prefetched.ok) return prefetched.value
-                throw prefetched.error
-              }
-              return reportLimitation(db, userId, id, report)
+              return gatedWrite(
+                () => db.select({ id: everyplaceWorkspaces.id }).from(everyplaceWorkspaces)
+                  .where(and(eq(everyplaceWorkspaces.userId, userId), eq(everyplaceWorkspaces.agentAccess, "publish"), eq(everyplaceWorkspaces.agentUsageAccess, true)))
+                  .limit(1),
+                d => reportLimitation(d, userId, id, report),
+              )
             },
           })
         case "set_workspace_logo":
@@ -537,19 +550,33 @@ export function agentMcp(db: Db, caller: McpToolCaller, productAdmins = "", buil
             annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
             input: workspaceParamsInput,
             async handler({ id }) {
-              if (preloadedDoctor) {
-                const prefetched = preloadedDoctor
-                preloadedDoctor = undefined
-                if (prefetched.ok) return prefetched.value
-                throw prefetched.error
-              }
-              const spaces = await loadWorkspaces()
-              const space = spaces.find(w => w.id === id)
-              if (space?.access !== "publish") {
-                if (!space) await ownWorkspace(db, userId, id)
-                throw new HTTPError({ status: 403, message: "Publish access required." })
-              }
-              return requestDoctor(db, userId, id, undefined, true, agentActor(caller.clientName))
+              const doctor = { id: newId("dc_"), requestedAt: Date.now() }
+              const publishMatch = and(eq(everyplaceWorkspaces.id, id), eq(everyplaceWorkspaces.userId, userId), eq(everyplaceWorkspaces.agentAccess, "publish"))
+              const targetResult = await gatedWrite(
+                publishGateQuery,
+                d1 => withBatchGate(
+                  d1,
+                  () => db.select({ id: everyplaceWorkspaces.id }).from(everyplaceWorkspaces).where(publishMatch),
+                  d2 => withBatchGate(
+                    d2,
+                    () => db.select({ id: everyplaceWorkspaces.id }).from(everyplaceWorkspaces).where(and(eq(everyplaceWorkspaces.id, id), eq(everyplaceWorkspaces.userId, userId))),
+                    d3 => withHistory(
+                      d3,
+                      () => d3.update(everyplaceMachines).set({ doctor })
+                        .where(and(
+                          eq(everyplaceMachines.workspaceId, id),
+                          exists(db.select({ id: everyplaceWorkspaces.id }).from(everyplaceWorkspaces).where(publishMatch)),
+                        ))
+                        .returning({ id: everyplaceMachines.id }),
+                      { workspaceId: id, type: "machine.doctor.requested", data: {} },
+                      agentActor(caller.clientName),
+                    ),
+                  ),
+                ),
+              )
+              if (targetResult.allowed) return { ...doctor, computers: targetResult.result.result.length }
+              if (!targetResult.result.allowed) throw new HTTPError({ status: 404, message: "No profile with that id." })
+              throw new HTTPError({ status: 403, message: "Publish access required." })
             },
           })
         case "get_skill_proposal_base":
@@ -564,13 +591,8 @@ export function agentMcp(db: Db, caller: McpToolCaller, productAdmins = "", buil
             annotations: { destructiveHint: false, readOnlyHint: false, openWorldHint: false },
             input: proposalInput,
             async handler({ id, ...input }) {
-              if (preloadedProposal) {
-                const prefetched = preloadedProposal
-                preloadedProposal = undefined
-                if (prefetched.ok) return prefetched.value
-                throw prefetched.error
-              }
-              return getLibrary().propose(id, input)
+              return gatedWrite(publishGateQuery, d =>
+                agentLibrary(d, userId, caller.clientName, { user: verifiedUser }).propose(id, input))
             },
           })
         case "create_skill":
@@ -620,13 +642,9 @@ export function agentMcp(db: Db, caller: McpToolCaller, productAdmins = "", buil
             annotations: { destructiveHint: true, readOnlyHint: false, openWorldHint: false },
             input: editSkillInput,
             async handler(args) {
-              if (preloadedUpdate) {
-                const prefetched = preloadedUpdate
-                preloadedUpdate = undefined
-                if (prefetched.ok) return prefetched.value
-                throw prefetched.error
-              }
-              return publish(args)
+              return gatedWrite(publishGateQuery, d =>
+                agentLibrary(d, userId, caller.clientName, { user: verifiedUser })
+                  .publish(args.id, args.name, args.body, { itemId: args.itemId, version: args.version }, args.files, args.agent))
             },
           })
         default:
@@ -698,31 +716,6 @@ export function agentMcp(db: Db, caller: McpToolCaller, productAdmins = "", buil
           const workspaces = await loadWorkspaces(false)
           if (workspaces.some(space => space.usage)) tools = Object.fromEntries([buildToolEntry(name, workspaces)!])
         }
-      } else if (name === reportTool.name) {
-        const validated = await reportInput["~standard"].validate(peek.toolArgs)
-        if (!("issues" in validated)) {
-          const { id, ...report } = validated.value
-          const { allowed, result } = await withBatchGate(
-            db,
-            () => db.select({ id: everyplaceWorkspaces.id }).from(everyplaceWorkspaces)
-              .where(and(eq(everyplaceWorkspaces.userId, userId), eq(everyplaceWorkspaces.agentAccess, "publish"), eq(everyplaceWorkspaces.agentUsageAccess, true)))
-              .limit(1),
-            async d => {
-              try {
-                return { ok: true as const, value: await reportLimitation(d, userId, id, report) }
-              } catch (error) {
-                return { ok: false as const, error }
-              }
-            },
-          )
-          if (allowed) {
-            preloadedReport = result
-            tools = Object.fromEntries([buildToolEntry(name)!])
-          }
-        } else {
-          const workspaces = await loadWorkspaces(false)
-          if (workspaces.some(space => space.access === "publish" && space.usage)) tools = Object.fromEntries([buildToolEntry(name, workspaces)!])
-        }
       } else if (name === "get_agent_settings") {
         const parsed = v.safeParse(WorkspaceParams, peek.toolArgs)
         if (parsed.success) {
@@ -745,98 +738,18 @@ export function agentMcp(db: Db, caller: McpToolCaller, productAdmins = "", buil
           const workspaces = await loadWorkspaces(false)
           if (workspaces.some(space => space.access === "publish")) tools = Object.fromEntries([buildToolEntry(name, workspaces)!])
         }
-      } else if (name === "run_doctor") {
-        const parsed = v.safeParse(WorkspaceParams, peek.toolArgs)
-        if (parsed.success) {
-          const id = parsed.output.id
-          const doctor = { id: newId("dc_"), requestedAt: Date.now() }
-          const publishMatch = and(eq(everyplaceWorkspaces.id, id), eq(everyplaceWorkspaces.userId, userId), eq(everyplaceWorkspaces.agentAccess, "publish"))
-          const { allowed: canPublish, result: targetResult } = await withBatchGate(
-            db,
-            publishGateQuery,
-            d1 => withBatchGate(
-              d1,
-              () => db.select({ id: everyplaceWorkspaces.id }).from(everyplaceWorkspaces).where(publishMatch),
-              d2 => withBatchGate(
-                d2,
-                () => db.select({ id: everyplaceWorkspaces.id }).from(everyplaceWorkspaces).where(and(eq(everyplaceWorkspaces.id, id), eq(everyplaceWorkspaces.userId, userId))),
-                d3 => withHistory(
-                  d3,
-                  () => d3.update(everyplaceMachines).set({ doctor })
-                    .where(and(
-                      eq(everyplaceMachines.workspaceId, id),
-                      exists(db.select({ id: everyplaceWorkspaces.id }).from(everyplaceWorkspaces).where(publishMatch)),
-                    ))
-                    .returning({ id: everyplaceMachines.id }),
-                  { workspaceId: id, type: "machine.doctor.requested", data: {} },
-                  agentActor(caller.clientName),
-                ),
-              ),
-            ),
-          )
-          if (canPublish) {
-            if (targetResult.allowed) {
-              preloadedDoctor = { ok: true, value: { ...doctor, computers: targetResult.result.result.length } }
-            } else if (!targetResult.result.allowed) {
-              preloadedDoctor = { ok: false, error: new HTTPError({ status: 404, message: "No profile with that id." }) }
-            } else {
-              preloadedDoctor = { ok: false, error: new HTTPError({ status: 403, message: "Publish access required." }) }
-            }
-            tools = Object.fromEntries([buildToolEntry(name)!])
-          }
+      } else if (name === reportTool.name || name === "run_doctor" || name === "propose_skill" || name === "update_skill") {
+        // Only select the tool here. The runtime must dispatch the call before any write.
+        const valid = name === reportTool.name
+          ? !("issues" in await reportInput["~standard"].validate(peek.toolArgs))
+          : v.is(name === "run_doctor" ? WorkspaceParams : name === "propose_skill" ? proposal : edit, peek.toolArgs)
+        if (valid) {
+          gatedRequest = event.req.clone()
+          tools = Object.fromEntries([buildToolEntry(name)!])
         } else {
           const workspaces = await loadWorkspaces(false)
-          if (workspaces.some(space => space.access === "publish")) tools = Object.fromEntries([buildToolEntry(name, workspaces)!])
-        }
-      } else if (name === "propose_skill") {
-        const parsed = v.safeParse(proposal, peek.toolArgs)
-        if (parsed.success) {
-          const { id, ...input } = parsed.output
-          const { allowed, result } = await withBatchGate(
-            db,
-            publishGateQuery,
-            async d => {
-              try {
-                return { ok: true as const, value: await agentLibrary(d, userId, caller.clientName, { user: verifiedUser }).propose(id, input) }
-              } catch (error) {
-                return { ok: false as const, error }
-              }
-            },
-          )
-          if (allowed) {
-            preloadedProposal = result
-            tools = Object.fromEntries([buildToolEntry(name)!])
-          }
-        } else {
-          const workspaces = await loadWorkspaces(false)
-          if (workspaces.some(space => space.access === "publish")) tools = Object.fromEntries([buildToolEntry(name, workspaces)!])
-        }
-      } else if (name === "update_skill") {
-        const parsed = v.safeParse(edit, peek.toolArgs)
-        if (parsed.success) {
-          const args = parsed.output
-          const { allowed, result } = await withBatchGate(
-            db,
-            publishGateQuery,
-            async d => {
-              try {
-                return {
-                  ok: true as const,
-                  value: await agentLibrary(d, userId, caller.clientName, { user: verifiedUser })
-                    .publish(args.id, args.name, args.body, { itemId: args.itemId, version: args.version }, args.files, args.agent),
-                }
-              } catch (error) {
-                return { ok: false as const, error }
-              }
-            },
-          )
-          if (allowed) {
-            preloadedUpdate = result
-            tools = Object.fromEntries([buildToolEntry(name)!])
-          }
-        } else {
-          const workspaces = await loadWorkspaces(false)
-          if (workspaces.some(space => space.access === "publish")) tools = Object.fromEntries([buildToolEntry(name, workspaces)!])
+          if (workspaces.some(space => space.access === "publish" && (name !== reportTool.name || space.usage)))
+            tools = Object.fromEntries([buildToolEntry(name, workspaces)!])
         }
       } else if (name && PUBLISH_TOOLS.has(name)) {
         const workspaces = await loadWorkspaces(false)
@@ -854,10 +767,12 @@ export function agentMcp(db: Db, caller: McpToolCaller, productAdmins = "", buil
       tools = allToolsFor(workspaces)
     }
 
-    return createMcpHandler({
-      name: "everyplace", route: "/mcp", serverInfo: { version: "1.0.0" },
-      instructions,
-      tools,
-    }).serveInProcess(event, caller)
+    const options = { name: "everyplace", route: "/mcp", serverInfo: { version: "1.0.0" }, instructions }
+    const response = await createMcpHandler({ ...options, tools }).serveInProcess(event, caller)
+    // The batched visibility check finishes inside dispatch. Let the runtime format
+    // its normal unknown-tool response with an empty registry for hidden tools.
+    if (hidden && gatedRequest)
+      return createMcpHandler({ ...options, tools: {} }).serveInProcess(new H3Event(gatedRequest), caller)
+    return response
   })
 }

@@ -549,8 +549,7 @@ test("MCP publish/report D1 RTT cuts: report_limitation (1), get_agent_settings 
   const { itemId: guestRoItemId } = await guestLib.run({ action: "accept", invitationId: roInv.id, version: 1 })
 
   // 4a. update_skill with files (with caller email): 2 D1 RTTs, 1 items SELECT, preserves design-sheet.html
-  reset()
-  const updOk = await ownerCall("update_skill", {
+  const updateArgs = {
     id: ws.id,
     itemId,
     version: 1,
@@ -558,7 +557,27 @@ test("MCP publish/report D1 RTT cuts: report_limitation (1), get_agent_settings 
     body: "---\nname: checkout\ndescription: Check orders\n---\nTwo",
     files: { "references/a.md": "B", "references/b.md": "New" },
     agent: { harness: "Codex" },
-  })
+  }
+  const publisher = defineHandler(agentMcp(d1, { user: { id: "owner" }, scopes: [], clientId: "test", clientName: "test" }))
+  const before = await ownerLib.show(itemId)
+  const events = await d1.select().from(history)
+  for (const [id, origin, version, status] of [
+    [1, "https://other.test", "2025-11-25", 403],
+    [null, "https://example.test", "2025-11-25", 400],
+    [1, "https://example.test", "unsupported", 400],
+  ] as const) {
+    const response = await publisher.fetch(new Request("https://example.test/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json", origin, "mcp-protocol-version": version },
+      body: JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name: "update_skill", arguments: updateArgs } }),
+    }))
+    assert.equal(response.status, status)
+    assert.deepEqual(await ownerLib.show(itemId), before)
+    assert.deepEqual(await d1.select().from(history), events)
+  }
+
+  reset()
+  const updOk = await ownerCall("update_skill", updateArgs)
   assert.equal(updOk.isError, false, updOk.text)
   assert.deepEqual(JSON.parse(updOk.text), { id: itemId, name: "checkout", version: 2 })
   assert.equal(rpcs(), 2, "update_skill with files must take 2 D1 RTTs")
