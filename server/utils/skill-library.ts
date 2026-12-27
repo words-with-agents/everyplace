@@ -492,7 +492,7 @@ function buildLibrary(db: Db, userId: string, workspaceId: string, person: { ema
     }
     if (input.action === "target") {
       const { machineId, itemId, agent, enabled } = input
-      await setSkillTarget(db, userId, workspaceId, machineId, { itemId, agent, enabled })
+      await setSkillTarget(db, userId, workspaceId, machineId, { itemId, agent, enabled }, OWNER, "skill")
       ownershipPending = false
       return { ok: true, itemId }
     }

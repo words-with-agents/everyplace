@@ -6,7 +6,7 @@ import { drizzle as drizzleD1 } from "drizzle-orm/d1"
 import { defineHandler } from "h3"
 import * as v from "valibot"
 import { user } from "../server/databases/default/auth.ts"
-import { teleproxyReports } from "../server/databases/default/everyplace.ts"
+import { skillExclusions, teleproxyReports } from "../server/databases/default/everyplace.ts"
 import { history, historyUsage } from "../server/databases/default/history.ts"
 import { createWorkspace, deviceSync, machineFromToken, saveItem, setPrimary, type Db } from "../server/utils/everyplace.ts"
 import { historyId, historyPage, HistoryQuery, recordHistory } from "../server/utils/history.ts"
@@ -534,7 +534,18 @@ test("skill-library: slim resolve, 1-trip shared LEFT JOIN, target skip, batched
     { status: 409 },
   )
   // Sync with skillTargets: true, skillFiles: true -> succeeds WITHOUT calling resolve()!
-  await deviceSync(db, guestMachine, { since: -1, applied: -1, skillTargets: true, skillFiles: true })
+  await deviceSync(db, guestMachine, { since: -1, applied: -1, skillTargets: true, skillFiles: true, connectionTargets: true, agentFiles: [] })
+  const instruction = await saveItem(db, "guest", guestWs.id, { kind: "instruction", name: "Notes", body: "Always test" })
+  const connection = await saveItem(db, "guest", guestWs.id, { kind: "connection", name: "Docs", body: "https://docs.example" })
+  const targets = () => db.select().from(skillExclusions).where(eq(skillExclusions.machineId, guestMachine.id))
+  const before = await targets()
+  for (const { id: itemId } of [instruction, connection]) {
+    await assert.rejects(
+      skillRequest(db, "guest", guestWs.id, { action: "target", itemId, machineId: guestMachine.id, agent: "claude", enabled: false }, guestVerified),
+      { status: 404 },
+    )
+    assert.deepEqual(await targets(), before)
+  }
   tracked.reset()
   const targetRes = await skillRequest(
     db, "guest", guestWs.id,
