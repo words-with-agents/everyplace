@@ -3,10 +3,8 @@ import { dirname, join, relative } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { standardPlaces } from "fleethosts/places"
 import { editJsonText, isRecord, linkOnPath, lockFile, readText, readToml, replaceIfUnchanged, setTomlTable } from "skillrc/io"
-import { parseDocument } from "yaml"
 import { locations } from "./agent-files.mjs"
-import { fileStamp, hash, manifestFile, pairingKey, regularFile, statStamp, writeFile } from "./files.mjs"
-import { claudePool } from "./setup.mjs"
+import { claudePool, fileStamp, hasDuplicateJsonKeys, hash, manifestFile, pairingKey, regularFile, statStamp, writeFile } from "./files.mjs"
 import { AGENT_SETTINGS, editable, pinned } from "./shared.mjs"
 
 const places = standardPlaces("everyplace")
@@ -71,7 +69,7 @@ function update(section, current, previous, desired, days) {
 
 function readSettings(text) {
   const values = JSON.parse(text)
-  check(isRecord(values) && !parseDocument(text, { schema: "json", logLevel: "silent" }).errors.length)
+  check(isRecord(values) && !hasDuplicateJsonKeys(text))
   return values
 }
 

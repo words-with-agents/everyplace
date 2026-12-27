@@ -5,7 +5,9 @@ import { parse as parseToml } from "smol-toml"
 import { quota } from "./claude-launch.mjs"
 import { locations } from "./agent-files.mjs"
 import { skillCounts } from "./skill-counts.mjs"
-import { manifestFile, statStamp } from "./files.mjs"
+import { claudePool, manifestFile, statStamp } from "./files.mjs"
+
+export { claudePool }
 
 const TELEPROXY_PORT = "8318"
 const LOOPBACK = /^(localhost|127(\.\d{1,3}){3}|\[::1\])$/
@@ -105,9 +107,6 @@ export function skillRootsStamp(store, home, env) {
     settled: stamps.every(entry => entry.settled),
   }
 }
-
-/** The Teleproxy account folder on this computer: the one the environment names, or the default place. */
-export const claudePool = (home, env) => env.TELEPROXY_POOL_DIR || join(home, ".local", "share", "everyplace", "accounts")
 
 /** Aliases of the Claude accounts signed in to the pool, or nothing when this computer has no Claude pool. */
 export function poolAccounts(poolDir) {

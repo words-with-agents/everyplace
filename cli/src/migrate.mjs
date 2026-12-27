@@ -1,16 +1,20 @@
 import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, writeFileSync } from "node:fs"
+import { createRequire } from "node:module"
 import { dirname, join, relative, sep } from "node:path"
 import { parseMcpFile } from "skillrc/definitions"
 import { isRecord, isStringList, readTargetManifest, readText, withoutBom } from "skillrc/io"
-import { parseDocument } from "yaml"
 import { loadState } from "skillrc/sync"
-import { agentSkillDirs, hash, isPrivateBundleSkill, manifestFile, readLink, MAX_BODY, SKILL_NAME } from "./files.mjs"
+import { agentSkillDirs, hasDuplicateJsonKeys, hash, isPrivateBundleSkill, manifestFile, readLink, MAX_BODY, SKILL_NAME } from "./files.mjs"
 import { attachmentDigest, inspectSidecars, isAttachment, isSidecarIndex } from "./sidecars.mjs"
 import { antigravityServers, claudeServers, codexServers, doctorMcp } from "./doctor-mcp.mjs"
 import { locations } from "./agent-files.mjs"
 import { containsSecret, SENSITIVE_FILE } from "./redaction.mjs"
 
 export { doctorMcp }
+
+const requireHere = createRequire(import.meta.url)
+let yamlMod
+const loadYaml = () => (yamlMod ??= requireHere("yaml"))
 
 const MAX_ENTRIES = 200
 const MANIFEST = /^\.(.+)-manifest\.json$/
@@ -65,7 +69,7 @@ export function parseSkillFrontmatter(front) {
       return { valid: true, name }
     }
   }
-  const doc = parseDocument(front)
+  const doc = loadYaml().parseDocument(front)
   const description = doc.get("description")
   if (doc.errors.length || typeof description !== "string" || !description.trim()) {
     return { valid: false, name: undefined }
@@ -83,7 +87,7 @@ function readProfiles(file, profile) {
     throw new Error(invalid)
   }
   // Reject duplicate profile keys instead of letting the last assignment win.
-  if (!isRecord(root) || parseDocument(text.replace(/\r\n?/g, "\n"), { schema: "json", logLevel: "silent" }).errors.length) {
+  if (!isRecord(root) || hasDuplicateJsonKeys(text)) {
     throw new Error(invalid)
   }
   const owners = new Map()

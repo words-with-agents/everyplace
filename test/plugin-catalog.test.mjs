@@ -497,6 +497,104 @@ for (const failure of ["retired install", "invalid metadata"]) {
   })
 }
 
+test("openaiListings and inspectCatalog run sitemaps, pinned checks and chat links concurrently with deterministic order", async () => {
+  const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
+
+  // 1. OpenAI sitemaps: 10 categories with reverse delays, bounded at concurrency 6, deterministic output order.
+  const categories = Array.from({ length: 10 }, (_, i) => `plugins-cat-${i}`)
+  const categoryIds = categories.map((_, i) => `app-${i}`)
+  let sitemapInFlight = 0
+  let sitemapMaxInFlight = 0
+  const html = directory([{
+    slug: "business/plugins/app-0",
+    layout: { id: "app-0", __typename: "layoutApps", appName: "App 0", shortDescription: "Desc 0" },
+  }], categoryIds.length)
+  const listingsResult = await openaiListings(html, async url => {
+    if (url === "https://openai.com/sitemap.xml") {
+      return categories.map(cat => `<loc>https://openai.com/sitemap.xml/${cat}/</loc>`).join("")
+    }
+    const idx = categories.findIndex(cat => url === `https://openai.com/sitemap.xml/${cat}/`)
+    assert.notEqual(idx, -1, url)
+    sitemapInFlight++
+    sitemapMaxInFlight = Math.max(sitemapMaxInFlight, sitemapInFlight)
+    try {
+      await sleep((categories.length - idx) * 6)
+      return `<loc>${openai}${categoryIds[idx]}/</loc>`
+    } finally {
+      sitemapInFlight--
+    }
+  })
+  assert.ok(sitemapMaxInFlight > 1, `expected parallel sitemap fetches, got max=${sitemapMaxInFlight}`)
+  assert.ok(sitemapMaxInFlight <= 6, `expected sitemap concurrency <= 6, got max=${sitemapMaxInFlight}`)
+  assert.deepEqual(listingsResult.selected.map(item => item.id), categoryIds)
+
+  // 2. Pinned servers + Gmail chat links: reverse completion delays preserve exact servers/provider order.
+  const serverIds = [...servers.keys()]
+  const knownPinned = serverIds.filter(id => plugins.some(p => p.id === id))
+  const retired = new Set([knownPinned[1], knownPinned.at(-1)])
+  const reports = []
+  let probeInFlight = 0
+  let probeMaxInFlight = 0
+  let chatInFlight = 0
+  let chatMaxInFlight = 0
+  const chatLinks = Object.entries(pluginSetup(["gmail"]).links)
+  const result = await inspectCatalog((...args) => reports.push(args), {
+    previous: { version: 1, listings: [], openai: [], unavailable: [] },
+    async download(url) {
+      if (url === marketplace) return page
+      if (url === marketplace + "/plugin-dev") return '<title>Plugin Developer Toolkit | Claude by Anthropic</title><link rel="canonical" href="' + url + '">'
+      if (url.startsWith(marketplace + "/")) {
+        const slug = url.slice(marketplace.length + 1)
+        const plugin = baseline.find(item => item.claude === slug)
+        return "<title>" + plugin.name + " plugin | Claude by Anthropic</title>"
+      }
+      if (url.startsWith("https://registry.modelcontextprotocol.io/")) {
+        const id = new URL(url).searchParams.get("search")
+        const idx = serverIds.indexOf(id)
+        if (idx !== -1) await sleep((serverIds.length - idx) * 2)
+        return JSON.stringify({ servers: [] })
+      }
+      const chatIdx = chatLinks.findIndex(([, link]) => link === url)
+      if (chatIdx !== -1) {
+        chatInFlight++
+        chatMaxInFlight = Math.max(chatMaxInFlight, chatInFlight)
+        try {
+          await sleep((chatLinks.length - chatIdx) * 8)
+          return "ok"
+        } finally {
+          chatInFlight--
+        }
+      }
+      return ""
+    },
+    async probe({ id }) {
+      const idx = serverIds.indexOf(id)
+      if (idx !== -1) {
+        probeInFlight++
+        probeMaxInFlight = Math.max(probeMaxInFlight, probeInFlight)
+        try {
+          await sleep((serverIds.length - idx) * 2)
+          if (retired.has(id)) throw new McpFetchError("gone", "http", 410)
+          return "tools/list"
+        } finally {
+          probeInFlight--
+        }
+      }
+      return "tools/list"
+    },
+  })
+  assert.ok(probeMaxInFlight > 1, `expected parallel pinned probes, got max=${probeMaxInFlight}`)
+  assert.ok(probeMaxInFlight <= 10, `expected pinned probe concurrency <= 10, got max=${probeMaxInFlight}`)
+  if (chatLinks.length > 1) assert.ok(chatMaxInFlight > 1, `expected parallel chat checks, got max=${chatMaxInFlight}`)
+  const expectedPinned = serverIds.filter(id => plugins.some(p => p.id === id) || result.listings.some(l => l.id === id))
+  assert.deepEqual(result.checks.filter(c => !c.source).map(c => c.id), expectedPinned)
+  assert.deepEqual(result.unavailable, serverIds.filter(id => retired.has(id)))
+  const mcpReports = reports.filter(([, source]) => source === "MCP").map(([id]) => id)
+  assert.deepEqual(mcpReports, expectedPinned)
+  const chatReports = reports.filter(([id]) => id === "chat").map(([, provider]) => provider)
+  assert.deepEqual(chatReports, chatLinks.map(([provider]) => provider))
+})
+
 test("PluginCatalog paginates visible rows, uses Set bookmarks, and resets limit on filter changes", async t => {
   const { readFileSync } = await import("node:fs")
   const { transformSync } = await import("esbuild")

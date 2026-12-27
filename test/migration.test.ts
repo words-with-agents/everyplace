@@ -7,6 +7,8 @@ import { test, type TestContext } from "node:test"
 import { parseDocument } from "yaml"
 import { executorImport } from "../app/utils/executor-import.ts"
 // @ts-expect-error plain JavaScript package
+import { hasDuplicateJsonKeys } from "../cli/src/files.mjs"
+// @ts-expect-error plain JavaScript package
 import { main } from "../cli/src/main.mjs"
 // @ts-expect-error plain JavaScript package
 import { doctorMcp, parseSkillFrontmatter } from "../cli/src/migrate.mjs"
@@ -573,5 +575,53 @@ test("parseSkillFrontmatter fast path matches yaml.parseDocument across plain, c
   ]
   for (const front of cases) {
     assert.deepEqual(parseSkillFrontmatter(front), ref(front), `mismatch for: ${JSON.stringify(front)}`)
+  }
+})
+
+test("hasDuplicateJsonKeys matches yaml.parseDocument JSON duplicate-key detection across tricky RFC 8259 cases", () => {
+  const ref = (text: string) => parseDocument(text.replace(/\r\n?/g, "\n"), { schema: "json", logLevel: "silent" }).errors.length > 0
+  const deepValid = '{"a":'.repeat(200) + "1" + "}".repeat(200)
+  const deepDup = '{"a":'.repeat(200) + '{"k":1,"k":2}' + "}".repeat(200)
+  const cases = [
+    "{}",
+    "[]",
+    '["a","a"]',
+    '"plain"',
+    "123",
+    "null",
+    '{"a":1,"b":2}',
+    '{"a":1,"a":2}',
+    '{"a":1,"b":2,"a":3}',
+    '{"a":1,"\\u0061":2}',
+    '{"Work":[],"W\\u006frk":[]}',
+    '{"\\u0041":1,"A":2}',
+    '{"😀":1,"\\ud83d\\ude00":2}',
+    '{"\\uD83D\\uDE00":1,"\\ud83d\\ude00":2}',
+    '{"😀":1,"😁":2}',
+    '{"__proto__":1}',
+    '{"__proto__":1,"__proto__":2}',
+    '{"__proto__":1,"\\u005f_proto__":2}',
+    '{"constructor":1,"toString":2,"hasOwnProperty":3}',
+    '{"constructor":1,"constructor":2}',
+    '{"a\\"b":1,"a\\"b":2}',
+    '{"a\\\\":1,"a\\\\":2}',
+    '{"a\\\\\\"b":1,"a\\\\\\"b":2}',
+    '{"a\\\\u0061":1,"a":2}',
+    '{"a\\/b":1,"a/b":2}',
+    '{"\\n":1,"\\u000a":2}',
+    '{"\\t":1,"\\u0009":2}',
+    '{"":1,"":2}',
+    '{"":1," ":2}',
+    '{"a":"{\\"x\\":1,\\"x\\":2}","b":2}',
+    '{"a":{"a":1},"b":[{"a":1},{"a":2}]}',
+    '{"a":[1,{"b":{"c":1,"c":2}}]}',
+    '{"a":{"b":1},"a":2}',
+    '{\r\n\t"a"\r:\r1\r,\r"b"\r:\r[1,{"k":1,"k":2}]\r}',
+    deepValid,
+    deepDup,
+  ]
+  for (const text of cases) {
+    assert.doesNotThrow(() => JSON.parse(text), `fixture must be valid JSON: ${text}`)
+    assert.equal(hasDuplicateJsonKeys(text), ref(text), `mismatch for: ${text}`)
   }
 })
