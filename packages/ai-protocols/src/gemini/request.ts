@@ -230,26 +230,49 @@ function convertTools(tools: unknown, options: TranslateOptions): Payload[] {
   return out
 }
 
+function setOwnProperty(target: Payload, key: string, value: unknown): void {
+  if (key === "__proto__") Object.defineProperty(target, key, { value, enumerable: true, configurable: true, writable: true })
+  else target[key] = value
+}
+
 /** Gemini's OpenAPI subset (`type: "STRING"`, `nullable`) → JSON Schema. */
 export function openApiToJsonSchema(schema: Payload): Payload {
   const out: Payload = {}
-  for (const [key, value] of Object.entries(schema)) {
+  const keys = Object.keys(schema)
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i]!
+    const value = schema[key]
     switch (key) {
       case "type":
         out.type = typeof value === "string" ? value.toLowerCase() : value
         break
       case "nullable":
-        break
       case "propertyOrdering":
         break
       case "properties":
-        out.properties = isRecord(value) ? Object.fromEntries(Object.entries(value).map(([name, property]) => [name, isRecord(property) ? openApiToJsonSchema(property) : property])) : value
+        if (isRecord(value)) {
+          const props: Payload = {}
+          const propKeys = Object.keys(value)
+          for (let j = 0; j < propKeys.length; j++) {
+            const name = propKeys[j]!
+            const property = value[name]
+            setOwnProperty(props, name, isRecord(property) ? openApiToJsonSchema(property) : property)
+          }
+          out.properties = props
+        } else out.properties = value
         break
       case "items":
         out.items = isRecord(value) ? openApiToJsonSchema(value) : value
         break
       case "anyOf":
-        out.anyOf = Array.isArray(value) ? value.map((entry) => (isRecord(entry) ? openApiToJsonSchema(entry) : entry)) : value
+        if (Array.isArray(value)) {
+          const entries: unknown[] = []
+          for (let j = 0; j < value.length; j++) {
+            const entry: unknown = value[j]
+            entries.push(isRecord(entry) ? openApiToJsonSchema(entry) : entry)
+          }
+          out.anyOf = entries
+        } else out.anyOf = value
         break
       case "minLength":
       case "maxLength":
@@ -264,12 +287,13 @@ export function openApiToJsonSchema(schema: Payload): Payload {
         out.examples = [value]
         break
       default:
-        Object.defineProperty(out, key, { value, enumerable: true, configurable: true, writable: true })
+        setOwnProperty(out, key, value)
     }
   }
   if (schema.nullable === true) {
     if (typeof out.type === "string") out.type = [out.type, "null"]
-    else out.anyOf = [...(Array.isArray(out.anyOf) ? out.anyOf : []), { type: "null" }]
+    else if (Array.isArray(out.anyOf)) out.anyOf.push({ type: "null" })
+    else out.anyOf = [{ type: "null" }]
   }
   return out
 }

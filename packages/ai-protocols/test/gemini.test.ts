@@ -1,10 +1,12 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
 import { UnsupportedFeatureError, type Payload } from "../src/contract.ts"
+import { isRecord } from "../src/fields.ts"
 import { writeGeminiStream } from "../src/gemini.ts"
 import {
   fromMessagesRequest, fromMessagesResponse, fromMessagesStream, toMessagesRequest, toMessagesResponse, toMessagesStream,
 } from "../src/gemini/index.ts"
+import { openApiToJsonSchema } from "../src/gemini/request.ts"
 import { readMessagesStream } from "../src/messages.ts"
 import { REDACTED_PREFIX } from "../src/r2m/shared.ts"
 
@@ -571,4 +573,79 @@ it("stops translating batched Gemini streams at message_stop even with trailing 
   const first = new TextDecoder().decode((await reader.read()).value)
   assert.match(first, /"finishReason":"STOP"/)
   assert.equal((await reader.read()).done, true)
+})
+
+describe("openApiToJsonSchema", () => {
+  it("converts deeply nested schemas and preserves __proto__ safely without polluting Object.prototype", () => {
+    const nested = openApiToJsonSchema({
+      type: "OBJECT",
+      description: "Root",
+      propertyOrdering: ["id", "items", "choice"],
+      minProperties: "1",
+      maxProperties: "10",
+      properties: {
+        id: { type: "STRING", minLength: "2", maxLength: "64", example: "abc", nullable: true },
+        items: {
+          type: "ARRAY",
+          minItems: "0",
+          maxItems: "5",
+          items: {
+            type: "OBJECT",
+            properties: {
+              score: { type: "NUMBER", nullable: false },
+              meta: { nullable: true, anyOf: [{ type: "STRING" }, { type: "INTEGER" }] },
+              bareNull: { nullable: true },
+            },
+          },
+        },
+        passthrough: { format: "uuid", pattern: "^[a-f0-9-]+$", customFlag: true },
+      },
+      required: ["id"],
+    })
+
+    assert.deepEqual(nested, {
+      type: "object",
+      description: "Root",
+      minProperties: 1,
+      maxProperties: 10,
+      properties: {
+        id: { type: ["string", "null"], minLength: 2, maxLength: 64, examples: ["abc"] },
+        items: {
+          type: "array",
+          minItems: 0,
+          maxItems: 5,
+          items: {
+            type: "object",
+            properties: {
+              score: { type: "number" },
+              meta: { anyOf: [{ type: "string" }, { type: "integer" }, { type: "null" }] },
+              bareNull: { anyOf: [{ type: "null" }] },
+            },
+          },
+        },
+        passthrough: { format: "uuid", pattern: "^[a-f0-9-]+$", customFlag: true },
+      },
+      required: ["id"],
+    })
+
+    const rawWithProto: unknown = JSON.parse(
+      '{"type":"OBJECT","__proto__":{"polluted":true},"properties":{"__proto__":{"type":"STRING","__proto__":"kept"},"safe":{"type":"INTEGER"}}}',
+    )
+    if (!isRecord(rawWithProto)) throw new Error("expected object")
+    const converted = openApiToJsonSchema(rawWithProto)
+    assert.equal(Object.getPrototypeOf(converted), Object.prototype)
+    assert.equal(Object.hasOwn(converted, "__proto__"), true)
+    assert.deepEqual(Object.getOwnPropertyDescriptor(converted, "__proto__")?.value, { polluted: true })
+    const props = converted.properties
+    assert.ok(typeof props === "object" && props !== null && !Array.isArray(props))
+    assert.equal(Object.getPrototypeOf(props), Object.prototype)
+    assert.equal(Object.hasOwn(props, "__proto__"), true)
+    const protoProp = Object.getOwnPropertyDescriptor(props, "__proto__")?.value
+    assert.ok(typeof protoProp === "object" && protoProp !== null && !Array.isArray(protoProp))
+    assert.equal(Object.getPrototypeOf(protoProp), Object.prototype)
+    assert.equal(Object.hasOwn(protoProp, "__proto__"), true)
+    assert.equal(Object.getOwnPropertyDescriptor(protoProp, "__proto__")?.value, "kept")
+    assert.equal(Object.getOwnPropertyDescriptor(protoProp, "type")?.value, "string")
+    assert.equal(Object.hasOwn(Object.prototype, "polluted"), false)
+  })
 })
