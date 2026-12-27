@@ -35,7 +35,6 @@ const WAL_VERSION = 3007000
 const WAL_HEADER_BYTES = 32
 const WAL_FRAME_HEADER_BYTES = 24
 const MAX_BTREE_DEPTH = 16
-const SQLITE_MAGIC = Buffer.from("SQLite format 3\0", "ascii")
 const UTF8 = new TextDecoder()
 const absent = error => (error.code === "ENOENT" || error.code === "ENOTDIR" ? undefined : Promise.reject(error))
 const safeId = id => typeof id === "string" && id.length > 0 && !id.includes("/") && !id.includes("\\") && !id.includes("..")
@@ -280,20 +279,6 @@ function readExact(fd, buf, offset) {
   return true
 }
 
-function readSqliteVarint(buf, offset) {
-  let value = 0n
-  for (let i = 0; i < 8; i++) {
-    if (offset + i >= buf.length) return null
-    const byte = buf[offset + i]
-    value = (value << 7n) | BigInt(byte & 0x7f)
-    if ((byte & 0x80) === 0) return { value, next: offset + i + 1 }
-  }
-  if (offset + 8 >= buf.length) return null
-  value = (value << 8n) | BigInt(buf[offset + 8])
-  if (value >= (1n << 63n)) value -= (1n << 64n)
-  return { value, next: offset + 9 }
-}
-
 function walChecksum(buf, length, littleEndian, s0 = 0, s1 = 0) {
   for (let i = 0; i < length; i += 8) {
     const x0 = littleEndian ? buf.readUInt32LE(i) : buf.readUInt32BE(i)
@@ -332,59 +317,50 @@ const sameWalHeader = (a, b) => Boolean(a && b)
   && a.s0 === b.s0
   && a.s1 === b.s1
 
-function readMainDbHeader(fd, fileSize) {
-  const buf = Buffer.allocUnsafe(100)
-  if (!readExact(fd, buf, 0)) return null
-  if (!buf.subarray(0, 16).equals(SQLITE_MAGIC)) return null
-  const rawPageSize = buf.readUInt16BE(16)
-  const pageSize = rawPageSize === 1 ? 65536 : rawPageSize
-  if (pageSize < 512 || pageSize > 65536 || (pageSize & (pageSize - 1)) !== 0) return null
-  const hdrPages = buf.readUInt32BE(28)
-  const pageCount = hdrPages > 0 ? hdrPages : Math.floor(Number(fileSize) / pageSize)
-  if (!Number.isSafeInteger(pageCount) || pageCount < 1) return null
-  return {
-    pageSize,
-    pageCount,
-    freelistCount: buf.readUInt32BE(36),
-    schemaCookie: buf.readUInt32BE(40),
+// Closing any raw descriptor for the main file drops SQLite's POSIX locks.
+// Read the initial path through SQLite on the full CRC pass. dbstat visits
+// pages in tree order, so the final page at each depth is on the right edge.
+function initialSpine(db) {
+  const pages = []
+  let cells
+  const rows = db.prepare(`
+    SELECT path, pageno, ncell FROM dbstat
+    WHERE name = 'steps' AND pagetype IN ('internal', 'leaf') ORDER BY path
+  `)
+  for (const row of rows.iterate()) {
+    pages[row.path.split("/").length - 2] = row.pageno
+    cells = row.ncell
   }
+  return { spinePages: new Set(pages), cells }
 }
 
-function walkRightmostSpine(mainFd, walFd, walLatestFrame, pageSize, pageCount, rootPage) {
-  const pageBuf = Buffer.allocUnsafe(pageSize)
+function anchorIndex(db, cells) {
+  if (!cells) return null
+  const row = db.prepare("SELECT idx FROM steps ORDER BY idx DESC LIMIT 1 OFFSET ?").get(cells)
+  return row && row.idx >= 1 && Number.isSafeInteger(row.idx + 1) ? row.idx + 1 : null
+}
+
+// On splits, reuse unchanged parent links and follow updated links in committed WAL frames.
+function updatedSpine(fd, frames, prev, pageCount) {
+  const old = [...prev.spinePages]
   const spinePages = new Set()
-  let pgno = rootPage
-  let leftBoundKey = null
-  for (let depth = 0; depth < MAX_BTREE_DEPTH; depth++) {
-    if (pgno < 1 || pgno > pageCount || spinePages.has(pgno)) return null
-    spinePages.add(pgno)
-    const walOff = walLatestFrame.get(pgno)
-    const ok = walOff !== undefined
-      ? readExact(walFd, pageBuf, walOff)
-      : readExact(mainFd, pageBuf, (pgno - 1) * pageSize)
-    if (!ok) return null
-    const hdrOff = pgno === 1 ? 100 : 0
-    const pageType = pageBuf[hdrOff]
-    if (pageType === 0x05) {
-      const cellCount = pageBuf.readUInt16BE(hdrOff + 3)
-      const rightMost = pageBuf.readUInt32BE(hdrOff + 8)
-      if (cellCount > 0) {
-        const ptrArrayEnd = hdrOff + 12 + cellCount * 2
-        if (ptrArrayEnd > pageSize) return null
-        const cellOff = pageBuf.readUInt16BE(ptrArrayEnd - 2)
-        if (cellOff < ptrArrayEnd || cellOff + 5 > pageSize) return null
-        const key = readSqliteVarint(pageBuf, cellOff + 4)
-        if (!key || key.value < 1n || key.value > BigInt(Number.MAX_SAFE_INTEGER)) return null
-        leftBoundKey = Number(key.value)
-      }
-      pgno = rightMost
+  const header = Buffer.allocUnsafe(12)
+  let page = old[0]
+  while (spinePages.size < MAX_BTREE_DEPTH) {
+    if (!page || page < 2 || page > pageCount || spinePages.has(page)) return null
+    spinePages.add(page)
+    const offset = frames.get(page)
+    if (offset === undefined) {
+      const index = old.indexOf(page)
+      if (index < 0) return null
+      if (index === old.length - 1) return { spinePages, cells: prev.cells }
+      page = old[index + 1]
       continue
     }
-    if (pageType === 0x0d) {
-      if (spinePages.size < 2 || leftBoundKey === null) return null
-      return { spinePages, tailAnchorIdx: leftBoundKey + 1 }
-    }
-    return null
+    if (!readExact(fd, header, offset)) return null
+    if (header[0] === 0x0d) return { spinePages, cells: header.readUInt16BE(3) }
+    if (header[0] !== 0x05) return null
+    page = header.readUInt32BE(8)
   }
   return null
 }
@@ -399,19 +375,18 @@ function inspectWalSpine(db, path, sig) {
   const pkCols = cols.filter(col => col.pk > 0)
   if (pkCols.length !== 1 || pkCols[0].name !== "idx" || !/^integer$/i.test(String(pkCols[0].type ?? ""))) return null
 
-  let mainFd
   let walFd
   try {
-    mainFd = openSync(path, "r")
-    const mainHdr = readMainDbHeader(mainFd, sig.main.size)
-    if (!mainHdr) return null
-    const { pageSize } = mainHdr
-    let pageCount = mainHdr.pageCount
-    let freelistCount = mainHdr.freelistCount
-    let schemaCookie = mainHdr.schemaCookie
+    const { page_size: pageSize } = db.prepare("PRAGMA page_size").get()
+    const { page_count: pageCount } = db.prepare("PRAGMA page_count").get()
+    const { freelist_count: freelistCount } = db.prepare("PRAGMA freelist_count").get()
+    const { schema_version: schemaCookie } = db.prepare("PRAGMA schema_version").get()
+    const { spinePages, cells } = initialSpine(db)
+    if (spinePages.size < 2 || !spinePages.has(rootPage)) return null
+    const tailAnchorIdx = anchorIndex(db, cells)
+    if (!tailAnchorIdx) return null
     let walHeader = null
     let walCommitEnd = WAL_HEADER_BYTES
-    const walLatestFrame = new Map()
 
     if (sig.wal !== null) {
       const walSize = Number(sig.wal.size)
@@ -421,7 +396,6 @@ function inspectWalSpine(db, path, sig) {
       walHeader = readWalHeader(walFd, pageSize)
       if (!walHeader) return null
       const fhdr = Buffer.allocUnsafe(WAL_FRAME_HEADER_BYTES)
-      const pending = new Map()
       for (let off = WAL_HEADER_BYTES; off + frameSize <= walSize; off += frameSize) {
         if (!readExact(walFd, fhdr, off)) return null
         const fSalt1 = fhdr.readUInt32BE(8)
@@ -430,24 +404,9 @@ function inspectWalSpine(db, path, sig) {
         const pgno = fhdr.readUInt32BE(0)
         const dbSize = fhdr.readUInt32BE(4)
         if (pgno === 0) return null
-        pending.set(pgno, off + WAL_FRAME_HEADER_BYTES)
-        if (dbSize > 0) {
-          for (const [p, dataOff] of pending) walLatestFrame.set(p, dataOff)
-          pending.clear()
-          walCommitEnd = off + frameSize
-          pageCount = dbSize
-        }
-      }
-      if (walLatestFrame.has(1)) {
-        const p1 = Buffer.allocUnsafe(100)
-        if (!readExact(walFd, p1, walLatestFrame.get(1))) return null
-        freelistCount = p1.readUInt32BE(36)
-        schemaCookie = p1.readUInt32BE(40)
+        if (dbSize > 0) walCommitEnd = off + frameSize
       }
     }
-
-    const walked = walkRightmostSpine(mainFd, walFd, walLatestFrame, pageSize, pageCount, rootPage)
-    if (!walked) return null
     return {
       mainStat: sig.main,
       mainSettled: sig.settled,
@@ -458,22 +417,23 @@ function inspectWalSpine(db, path, sig) {
       pageCount,
       freelistCount,
       schemaCookie,
-      rootPage,
-      spinePages: walked.spinePages,
-      tailAnchorIdx: walked.tailAnchorIdx,
+      spinePages,
+      cells,
+      tailAnchorIdx,
       anchorState: null,
     }
   } catch {
     return null
   } finally {
     if (walFd !== undefined) closeSync(walFd)
-    if (mainFd !== undefined) closeSync(mainFd)
   }
 }
 
 function checkWalSpine(path, prev, sig) {
   if (!prev || !prev.anchorState || prev.tailAnchorIdx <= 0 || !sig || sig.journal !== null || sig.wal === null) return null
-  if (!sameFile(prev.mainStat, sig.main)) return null
+  // Both callers have pinned the SQL snapshot. A write since the initial stat
+  // could make the WAL scan stop before a change already visible to SQL.
+  if (!sameFile(prev.mainStat, sig.main) || !sameDbStat(sig, statDb(path))) return null
   const walSize = Number(sig.wal.size)
   const frameSize = WAL_FRAME_HEADER_BYTES + prev.pageSize
   if (!Number.isSafeInteger(walSize) || walSize < WAL_HEADER_BYTES || (walSize - WAL_HEADER_BYTES) % frameSize !== 0) return null
@@ -496,6 +456,7 @@ function checkWalSpine(path, prev, sig) {
 
     const fhdr = Buffer.allocUnsafe(WAL_FRAME_HEADER_BYTES)
     const p1 = Buffer.allocUnsafe(100)
+    const frames = new Map()
     let newCommitEnd = scanStart
     let newPageCount = prev.pageCount
     for (let off = scanStart; off + frameSize <= walSize; off += frameSize) {
@@ -514,13 +475,16 @@ function checkWalSpine(path, prev, sig) {
       } else if (pgno <= prev.pageCount && !prev.spinePages.has(pgno)) {
         return null
       }
+      frames.set(pgno, off + WAL_FRAME_HEADER_BYTES)
       if (dbSize > 0) {
         newCommitEnd = off + frameSize
         newPageCount = dbSize
       }
     }
-    if (newPageCount < prev.pageCount) return null
-    return { walHeader, walCommitEnd: newCommitEnd, pageCount: newPageCount, spineChanged: newPageCount > prev.pageCount }
+    if (newPageCount < prev.pageCount || newCommitEnd !== walSize) return null
+    const spine = updatedSpine(walFd, frames, prev, newPageCount)
+    if (!spine) return null
+    return { walHeader, walCommitEnd: newCommitEnd, pageCount: newPageCount, ...spine }
   } catch {
     return null
   } finally {
@@ -551,18 +515,10 @@ function verifySuffixFromAnchor(db, walSpine, cursor) {
   return sameAggregates(acc, cursor) && acc.crc === cursor.crc
 }
 
-function refreshWalSpine(db, path, prev, walCheck, sigAfter) {
-  if (!walCheck.spineChanged) {
-    return {
-      ...prev,
-      walStat: sigAfter.wal,
-      walHeader: walCheck.walHeader,
-      walCommitEnd: walCheck.walCommitEnd,
-      pageCount: walCheck.pageCount,
-    }
-  }
-  const next = inspectWalSpine(db, path, sigAfter)
-  if (!next || next.tailAnchorIdx < prev.tailAnchorIdx) return null
+function refreshWalSpine(db, prev, walCheck, sigAfter) {
+  const tailAnchorIdx = anchorIndex(db, walCheck.cells)
+  if (!tailAnchorIdx || tailAnchorIdx < prev.tailAnchorIdx) return null
+  const next = { ...prev, ...walCheck, walStat: sigAfter.wal, tailAnchorIdx }
   next.anchorState = advanceAnchorState(db, prev.anchorState, prev.tailAnchorIdx, next.tailAnchorIdx)
   return next
 }
@@ -889,7 +845,7 @@ export function antigravitySource(dataDir, { fullSweepMs = FULL_SWEEP_MS } = {})
             nextCache = { lastIdx, cnt, bytes, sumStatus, sumType, sumIdx, crc, total }
             result = { messages, total, position: encodeCursor(nextCache) }
             const sigAfter = statDb(path)
-            if (sameDbStat(sigBefore, sigAfter)) walSpine = refreshWalSpine(db, path, cached.walSpine, walCheck, sigAfter)
+            if (sameDbStat(sigBefore, sigAfter)) walSpine = refreshWalSpine(db, cached.walSpine, walCheck, sigAfter)
             fastDone = true
           }
         }
@@ -1169,7 +1125,7 @@ export function antigravitySource(dataDir, { fullSweepMs = FULL_SWEEP_MS } = {})
                     nextCache = { ...cached }
                     const sigAfter = statDb(path)
                     if (sameDbStat(sigBefore, sigAfter)) {
-                      if (usedWalSpine) walSpine = refreshWalSpine(db, path, cached.walSpine, walCheck, sigAfter)
+                      if (usedWalSpine) walSpine = refreshWalSpine(db, cached.walSpine, walCheck, sigAfter)
                       else if (fallbackInspected && fallbackAnchor) walSpine = { ...fallbackInspected, anchorState: fallbackAnchor }
                     }
                   } else if (fallbackInspected && fallbackAnchor && sameDbStat(sigBefore, statDb(path))) {
@@ -1213,7 +1169,7 @@ export function antigravitySource(dataDir, { fullSweepMs = FULL_SWEEP_MS } = {})
                   nextCache = { ...state, total: nextTotal }
                   const sigAfter = statDb(path)
                   if (sameDbStat(sigBefore, sigAfter)) {
-                    if (usedWalSpine) walSpine = refreshWalSpine(db, path, cached.walSpine, walCheck, sigAfter)
+                    if (usedWalSpine) walSpine = refreshWalSpine(db, cached.walSpine, walCheck, sigAfter)
                     else if (fallbackInspected && fallbackAnchor) walSpine = { ...fallbackInspected, anchorState: fallbackAnchor }
                   }
                   result = { messages, position: encodeCursor(state), restarted: false }

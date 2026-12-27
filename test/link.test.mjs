@@ -716,7 +716,8 @@ test("createClaudeFiles skips subagents, caches settled project dirs and catches
   utimesSync(projA, settledDirDate, settledDirDate)
   utimesSync(projB, settledDirDate, settledDirDate)
 
-  const listFiles = createClaudeFiles([projects], { fullSweepMs: 80 })
+  let sweepTime = Date.now()
+  const listFiles = createClaudeFiles([projects], { fullSweepMs: 80, clock: () => sweepTime })
   const since = Date.now() - 7 * DAY
 
   // First call: skips subagents/ completely and returns only the recent top-level file.
@@ -740,7 +741,7 @@ test("createClaudeFiles skips subagents, caches settled project dirs and catches
   assert.deepEqual(withNew.map(f => f.path).sort(), [recentFile, brandNew].sort())
 
   // Once fullSweepMs passes, the periodic full sweep catches the resumed old file.
-  await new Promise(resolve => setTimeout(resolve, 100))
+  sweepTime += 100
   const swept = await listFiles({ since })
   assert.deepEqual(swept.map(f => f.path).sort(), [recentFile, oldFile, brandNew].sort())
 })
@@ -922,7 +923,8 @@ test("createCodexFiles, async antigravity files, source.locate and multiplexed d
     utimesSync(dir, settled, settled)
   }
 
-  const codexFiles = createCodexFiles([codexSessions, codexArchived], { fullSweepMs: 80 })
+  let sweepTime = Date.now()
+  const codexFiles = createCodexFiles([codexSessions, codexArchived], { fullSweepMs: 80, clock: () => sweepTime })
   const since = now - 7 * DAY
   const first = await codexFiles({ since })
   assert.deepEqual(first.map(f => f.sessionId).sort(), [curId, legacyJsonId, zstOnlyId].sort())
@@ -945,7 +947,7 @@ test("createCodexFiles, async antigravity files, source.locate and multiplexed d
   assert.equal(await codexFiles.locate("nonexistent"), undefined)
 
   // Periodic sweep catches the resumed old file.
-  await new Promise(resolve => setTimeout(resolve, 100))
+  sweepTime += 100
   assert.ok((await codexFiles({ since })).some(f => f.sessionId === oldId))
 
   // Async Antigravity files() leaves event loop free, caches settled dir, handles -wal and locate().
@@ -1939,4 +1941,65 @@ test("Antigravity WAL rightmost spine fast-path reads <5% on live appends, catch
   const nonWal = await source.resume(path, { position: pos })
   assert.equal(nonWal.restarted, false)
   assert.deepEqual(nonWal.messages.map(m => m.blocks[0].text), ["Non-WAL append"])
+})
+
+test("Antigravity spine inspection preserves another SQLite reader's shared lock", { skip: process.platform === "win32" }, async t => {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-ag-lock-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const fixture = antigravity(root, root)
+  fixture.close()
+  const reader = new DatabaseSync(fixture.path)
+  try {
+    reader.exec("BEGIN; SELECT * FROM steps")
+    await antigravitySource(join(root, ".gemini", "antigravity-cli")).tail(fixture.path)
+    const probe = await run(process.execPath, ["-e", `
+      const db = new (require("node:sqlite").DatabaseSync)(process.argv[1])
+      try {
+        db.exec("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE")
+        console.log("exclusive")
+      } catch (error) {
+        if (error.errcode !== 5) throw error
+        console.log("busy")
+      } finally {
+        db.close()
+      }
+    `, fixture.path])
+    assert.equal(probe.stdout.trim(), "busy")
+  } finally {
+    reader.close()
+  }
+})
+
+test("Antigravity checks edits committed between stat and the first snapshot query", async t => {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-ag-snapshot-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const fixture = antigravity(root, root)
+  t.after(() => fixture.close())
+  const { path } = fixture
+  const writer = new DatabaseSync(path)
+  t.after(() => writer.close())
+  for (let i = 0; i < 30; i++) fixture.add(antigravityStep(i + 10, { prompt: "x".repeat(1500) }))
+  const source = antigravitySource(join(root, ".gemini", "antigravity-cli"))
+  const edit = writer.prepare("UPDATE steps SET step_payload = ? WHERE idx = 1")
+  for (const method of ["tail", "resume"]) {
+    const { position } = await source.tail(path)
+    fixture.add(antigravityStep(50, { prompt: "before stat" }))
+    const prepare = DatabaseSync.prototype.prepare
+    const hook = t.mock.method(DatabaseSync.prototype, "prepare", function (sql) {
+      hook.mock.restore()
+      edit.run(antigravityStep(0, { prompt: method })[1])
+      fixture.add(antigravityStep(51, { prompt: "after stat" }))
+      return prepare.call(this, sql)
+    })
+    if (method === "resume") {
+      const result = await source.resume(path, { position })
+      assert.equal(result.restarted, true)
+      assert.equal(result.messages[0].blocks[0].text, method)
+    } else {
+      const result = await source.tail(path)
+      const fresh = await antigravitySource(join(root, ".gemini", "antigravity-cli")).tail(path)
+      assert.equal(result.position, fresh.position)
+    }
+    assert.equal(hook.mock.callCount(), 1)
+  }
 })
