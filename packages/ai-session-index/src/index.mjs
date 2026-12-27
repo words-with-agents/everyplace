@@ -23,19 +23,24 @@ const MATCHING_NATIVE_IDS_SQL = `SELECT DISTINCT (${NATIVE}) AS id
 
 // Reconcile inputs, turns and prompts against live sources on each scan.
 // Keep managed digests indefinitely so deleted T3 threads stay suppressed.
-const CACHE_SCHEMA = `
-  CREATE TABLE IF NOT EXISTS inputs(id TEXT PRIMARY KEY, stamp TEXT NOT NULL);
+const CACHE_TABLES = `
+  CREATE TABLE IF NOT EXISTS inputs(id TEXT PRIMARY KEY, stamp TEXT NOT NULL, cursor TEXT);
   CREATE TABLE IF NOT EXISTS turns(
     id INTEGER PRIMARY KEY, origin TEXT NOT NULL REFERENCES inputs(id) ON DELETE CASCADE,
-    source TEXT, session TEXT, turn TEXT, event TEXT, at INTEGER, tools TEXT
+    source TEXT, session TEXT, turn TEXT, event TEXT, at INTEGER, tools TEXT, turn_offset INTEGER
   );
-  CREATE INDEX IF NOT EXISTS origins ON turns(origin);
-  CREATE INDEX IF NOT EXISTS turns_non_t3_session ON turns(session) WHERE source != 't3';
   CREATE VIRTUAL TABLE IF NOT EXISTS prompts USING fts5(prompt, tokenize='unicode61 remove_diacritics 2');
   CREATE TRIGGER IF NOT EXISTS forget AFTER DELETE ON turns BEGIN
     DELETE FROM prompts WHERE rowid = old.id;
   END;
   CREATE TABLE IF NOT EXISTS managed(digest TEXT PRIMARY KEY);
+  CREATE TABLE IF NOT EXISTS store_maintenance (name TEXT PRIMARY KEY, at INTEGER NOT NULL);
+`
+
+const CACHE_INDEXES_AND_OPTIONS = `
+  CREATE INDEX IF NOT EXISTS origins ON turns(origin);
+  CREATE INDEX IF NOT EXISTS turns_origin_offset ON turns(origin, turn_offset);
+  CREATE INDEX IF NOT EXISTS turns_non_t3_session ON turns(session) WHERE source != 't3';
   -- Setting the same FTS5 option again would journal a write on every search.
   INSERT INTO prompts(prompts, rank) SELECT 'secure-delete', 1
     WHERE NOT EXISTS (SELECT 1 FROM prompts_config WHERE k = 'secure-delete' AND v = 1);
@@ -51,27 +56,55 @@ function fileStamp(path) {
   return st ? `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}` : null
 }
 
+function parseCursor(value) {
+  if (!value) return null
+  if (typeof value === "object") return value
+  try {
+    const parsed = JSON.parse(value)
+    return parsed && typeof parsed === "object" ? parsed : null
+  } catch {
+    return null
+  }
+}
+
 function isSchemaReady(db) {
   const tables = db.prepare(
-    "SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name IN ('inputs', 'turns', 'prompts', 'managed')",
+    "SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name IN ('inputs', 'turns', 'prompts', 'managed', 'store_maintenance')",
   ).get().n
-  if (tables !== 4) return false
+  if (tables !== 5) return false
   const idx = db.prepare(
-    "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'turns_non_t3_session'",
-  ).get()
-  if (!idx) return false
+    "SELECT count(*) AS n FROM sqlite_master WHERE type = 'index' AND name IN ('turns_non_t3_session', 'turns_origin_offset')",
+  ).get().n
+  if (idx !== 2) return false
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('inputs') WHERE name = 'cursor'").get()) return false
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('turns') WHERE name = 'turn_offset'").get()) return false
   return Boolean(db.prepare("SELECT 1 FROM prompts_config WHERE k = 'secure-delete' AND v = 1").get())
+}
+
+function ensureSchema(db) {
+  db.exec(CACHE_TABLES)
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('inputs') WHERE name = 'cursor'").get()) {
+    db.exec("ALTER TABLE inputs ADD COLUMN cursor TEXT")
+  }
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('turns') WHERE name = 'turn_offset'").get()) {
+    db.exec("ALTER TABLE turns ADD COLUMN turn_offset INTEGER")
+  }
+  db.exec(CACHE_INDEXES_AND_OPTIONS)
+  db.prepare("INSERT OR IGNORE INTO store_maintenance VALUES ('main', ?)").run(Date.now())
 }
 
 function prepareCacheStatements(db) {
   return {
     dataVersion: db.prepare("PRAGMA data_version"),
-    selectInputs: db.prepare("SELECT id, stamp FROM inputs"),
+    selectInputs: db.prepare("SELECT id, stamp, cursor FROM inputs"),
     selectManaged: db.prepare("SELECT digest FROM managed"),
     selectNonT3Sessions: db.prepare("SELECT DISTINCT session FROM turns WHERE source != 't3'"),
     removeInput: db.prepare("DELETE FROM inputs WHERE id = ?"),
-    replaceInput: db.prepare("INSERT OR REPLACE INTO inputs VALUES (?, ?)"),
-    insertTurn: db.prepare("INSERT INTO turns(origin, source, session, turn, event, at, tools) VALUES (?, ?, ?, ?, ?, ?, ?)"),
+    replaceInput: db.prepare("INSERT OR REPLACE INTO inputs(id, stamp, cursor) VALUES (?, ?, ?)"),
+    updateInput: db.prepare("UPDATE inputs SET stamp = ?, cursor = ? WHERE id = ?"),
+    updateCursor: db.prepare("UPDATE inputs SET cursor = ? WHERE id = ?"),
+    deleteTurnsFromOffset: db.prepare("DELETE FROM turns WHERE origin = ? AND turn_offset >= ?"),
+    insertTurn: db.prepare("INSERT INTO turns(origin, source, session, turn, event, at, tools, turn_offset) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"),
     insertPrompt: db.prepare("INSERT INTO prompts(rowid, prompt) VALUES (?, ?)"),
     rememberManaged: db.prepare("INSERT OR IGNORE INTO managed VALUES (?)"),
     deleteClaimedTurns: db.prepare("DELETE FROM turns WHERE source != 't3' AND session IN (SELECT value FROM json_each(?))"),
@@ -151,7 +184,8 @@ export function sessionSearch({ project, home = homedir(), env = process.env, ca
     try {
       const st = statSync(file, { bigint: true })
       db.exec("PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON")
-      maintain(db, { budgets: [] })
+      const schemaReady = isSchemaReady(db)
+      if (schemaReady) maintain(db, { budgets: [] })
       const dataVersionStmt = db.prepare("PRAGMA data_version")
       const conn = {
         db,
@@ -160,12 +194,12 @@ export function sessionSearch({ project, home = homedir(), env = process.env, ca
         timer: null,
         close: () => { if (cacheConn === conn) closeCacheConn() },
         dataVersionStmt,
-        schemaReady: false,
+        schemaReady,
         dataVersion: null,
         t3Stamps: null,
         transcriptStamps: null,
         managed: null,
-        stmts: null,
+        stmts: schemaReady ? prepareCacheStatements(db) : null,
       }
       openHandles.add(conn.close)
       cacheConn = conn
@@ -279,7 +313,7 @@ export function sessionSearch({ project, home = homedir(), env = process.env, ca
       db.exec("BEGIN IMMEDIATE")
       inWriteTx = true
       if (!conn.schemaReady) {
-        db.exec(CACHE_SCHEMA)
+        ensureSchema(db)
         conn.schemaReady = true
         conn.stmts ??= prepareCacheStatements(db)
       }
@@ -334,32 +368,64 @@ export function sessionSearch({ project, home = homedir(), env = process.env, ca
 
       let skipped = 0
 
+      function runTranscript(source, id, next, prevCursor, read) {
+        let mode = null
+        const recordTurn = ({ session, runId, eventId, at, actor, prompt, steps, turnOffset }) => {
+          if (actor || !Number.isFinite(at) || typeof prompt !== "string" || !prompt.trim()) return
+          if (managed(session)) return
+          const tools = steps.slice(0, SEARCH_TOOL_LIMIT).map(({ server, tool, status }) => ({ server, tool, status }))
+          const turn = runId ? JSON.parse(runId)[1] : eventId
+          const row = stmts.insertTurn.run(id, source, session, turn, eventId, at, JSON.stringify(tools), turnOffset ?? null)
+          stmts.insertPrompt.run(row.lastInsertRowid, prompt)
+        }
+        const result = read(recordTurn, {
+          cursor: prevCursor,
+          onResume(offset) {
+            mode = "resume"
+            stmts.deleteTurnsFromOffset.run(id, offset)
+          },
+          onFull() {
+            mode = "full"
+            stmts.replaceInput.run(id, next, null)
+          },
+          onSkip() {
+            mode = "skip"
+          },
+        })
+        if (result === false) {
+          stmts.removeInput.run(id)
+          return { removed: true, cursor: null }
+        }
+        const nextCursor = result?.cursor ?? null
+        const cursorJson = nextCursor ? JSON.stringify(nextCursor) : null
+        if (mode === "resume" || mode === "skip") {
+          stmts.updateInput.run(next, cursorJson, id)
+        } else if (mode === "full") {
+          if (cursorJson !== null) stmts.updateCursor.run(cursorJson, id)
+        } else {
+          stmts.replaceInput.run(id, next, cursorJson)
+        }
+        return { removed: false, cursor: nextCursor }
+      }
+
       if (intact && t3.unchanged) {
         const existingTranscripts = conn.transcriptStamps
         const seenTranscripts = new Set()
         const visitTranscript = source => (path, revision, read) => {
           const id = inputId(source, path)
           const next = revisionStamp(revision)
-          if (existingTranscripts.get(id) === next) {
+          const prev = existingTranscripts.get(id)
+          if (prev?.stamp === next) {
             seenTranscripts.add(id)
             return
           }
           ensureWrite()
-          stmts.replaceInput.run(id, next)
           try {
-            const found = read(({ session, runId, eventId, at, actor, prompt, steps }) => {
-              if (actor || !Number.isFinite(at) || typeof prompt !== "string" || !prompt.trim()) return
-              if (managed(session)) return
-              const tools = steps.slice(0, SEARCH_TOOL_LIMIT).map(({ server, tool, status }) => ({ server, tool, status }))
-              const turn = runId ? JSON.parse(runId)[1] : eventId
-              const row = stmts.insertTurn.run(id, source, session, turn, eventId, at, JSON.stringify(tools))
-              stmts.insertPrompt.run(row.lastInsertRowid, prompt)
-            })
-            if (found === false) {
-              stmts.removeInput.run(id)
+            const { removed, cursor } = runTranscript(source, id, next, parseCursor(prev?.cursor), read)
+            if (removed) {
               existingTranscripts.delete(id)
             } else {
-              existingTranscripts.set(id, next)
+              existingTranscripts.set(id, { stamp: next, cursor })
               seenTranscripts.add(id)
             }
           } catch (error) {
@@ -381,37 +447,42 @@ export function sessionSearch({ project, home = homedir(), env = process.env, ca
         }
       } else {
         const existing = new Map()
-        for (const row of stmts.selectInputs.iterate()) existing.set(row.id, row.stamp)
+        for (const row of stmts.selectInputs.iterate()) existing.set(row.id, { stamp: row.stamp, cursor: row.cursor })
         const nextT3Stamps = new Map()
         const nextTranscriptStamps = new Map()
         const visit = source => (path, revision, read) => {
           const id = inputId(source, path)
           const next = revisionStamp(revision)
-          const targetMap = source === "t3" ? nextT3Stamps : nextTranscriptStamps
-          if (existing.get(id) === next) {
+          const prev = existing.get(id)
+          if (prev?.stamp === next) {
             existing.delete(id)
-            targetMap.set(id, next)
+            if (source === "t3") nextT3Stamps.set(id, next)
+            else nextTranscriptStamps.set(id, prev)
             return
           }
           existing.delete(id)
           ensureWrite()
-          stmts.replaceInput.run(id, next)
-          try {
+          if (source === "t3") {
+            stmts.replaceInput.run(id, next, null)
             const found = read(({ session, runId, eventId, at, actor, prompt, steps }) => {
               if (actor || !Number.isFinite(at) || typeof prompt !== "string" || !prompt.trim()) return
-              if (source !== "t3" && managed(session)) return
               const tools = steps.slice(0, SEARCH_TOOL_LIMIT).map(({ server, tool, status }) => ({ server, tool, status }))
               const turn = runId ? JSON.parse(runId)[1] : eventId
-              const row = stmts.insertTurn.run(id, source, session, turn, eventId, at, JSON.stringify(tools))
+              const row = stmts.insertTurn.run(id, source, session, turn, eventId, at, JSON.stringify(tools), null)
               stmts.insertPrompt.run(row.lastInsertRowid, prompt)
             })
-            // A file moved between stat and open must not leave a stamp or its old prompts.
             if (found === false) stmts.removeInput.run(id)
-            else targetMap.set(id, next)
+            else nextT3Stamps.set(id, next)
+            return
+          }
+          try {
+            const { removed, cursor } = runTranscript(source, id, next, parseCursor(prev?.cursor), read)
+            // A file moved between stat and open must not leave a stamp or its old prompts.
+            if (!removed) nextTranscriptStamps.set(id, { stamp: next, cursor })
           } catch (error) {
             // A damaged JSONL file must neither expose its previous contents nor
             // block searches of unrelated sessions. Retry it on the next scan.
-            if (source === "t3" || (!(error instanceof SyntaxError) && error?.code !== "ERR_TRANSCRIPT_LINE_TOO_LARGE")) throw error
+            if (!(error instanceof SyntaxError) && error?.code !== "ERR_TRANSCRIPT_LINE_TOO_LARGE") throw error
             stmts.removeInput.run(id)
             skipped++
           }
