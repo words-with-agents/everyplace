@@ -1570,6 +1570,14 @@ test("lookUp batches mixed cached/uncached IDs across tools with one T3 query, d
   ])
   assert.ok(res.sessions.every(s => !("path" in s)))
 
+  // Antigravity can rename a session without touching the conversation file.
+  const summaries = new DatabaseSync(join(agData, "conversation_summaries.db"))
+  summaries.prepare("UPDATE conversation_summaries SET title = ? WHERE conversation_id = ?").run("Renamed", oldAgId)
+  summaries.close()
+  const agId = `antigravity:${oldAgId}`
+  assert.equal((await sessions.list({ ids: [agId] })).sessions[0].title, "Renamed")
+  assert.equal((await sessions.entry(agId)).title, "Renamed")
+
   // Warm repeat lookup of cached-only IDs makes 0 T3 queries and preserves duplicate order.
   t3Queries = 0
   const cachedOnly = await sessions.list({ ids: [`codex:${CODEX_ID}`, `claude:${CLAUDE_ID}`, `codex:${CODEX_ID}`] })
@@ -1636,6 +1644,7 @@ test("readTail stat-validated LRU caches .jsonl and .jsonl.zst tails, handles la
     assert.deepEqual(first.messages.map(m => m.text), expectedLast3)
 
     // Mutating the array returned by the initial miss must not corrupt the cached entry.
+    first.messages[0].text = "CORRUPTED"
     first.messages.pop()
     first.messages.push({ role: "user", at: 0, text: "CORRUPTED", tools: [], results: [] })
 
@@ -1654,6 +1663,8 @@ test("readTail stat-validated LRU caches .jsonl and .jsonl.zst tails, handles la
     }
 
     // Mutating the array returned by a cache hit must not corrupt subsequent hits.
+    hitSame.messages[0].tools.push({ name: "CORRUPTED" })
+    assert.deepEqual((await sessions.tail({ id, limit: 3 })).messages[0].tools, [])
     hitSame.messages.reverse()
     hitSame.messages.length = 0
     assert.deepEqual((await sessions.tail({ id, limit: 3 })).messages.map(m => m.text), expectedLast3)

@@ -760,7 +760,11 @@ function settledStat(info) {
   return nowNs - info.mtimeNs > racyNs && nowNs - info.ctimeNs > racyNs
 }
 
-const fileSig = file => (typeof file.size === "number" && typeof file.mtime === "number" ? `${file.size}:${file.mtime}` : null)
+function summarySignature({ tool, file }) {
+  // Antigravity titles and folders live in a separate database.
+  if (tool === "antigravity") return null
+  return typeof file.size === "number" && typeof file.mtime === "number" ? `${file.size}:${file.mtime}` : null
+}
 
 async function readTail({ tool, source, path, native, file }, limit, counts, tailCache) {
   if (tool === "antigravity" && typeof source.tail === "function") {
@@ -779,7 +783,7 @@ async function readTail({ tool, source, path, native, file }, limit, counts, tai
   if (matches(cachedTail?.info)) {
     if (cachedTail.limit >= limit) {
       setLru(tailCache, path, cachedTail, TAIL_CACHE_MAX)
-      return { total: cachedTail.total, messages: cachedTail.shapedMessages.slice(-limit) }
+      return { total: cachedTail.total, messages: structuredClone(cachedTail.shapedMessages.slice(-limit)) }
     }
   } else if (cachedTail) {
     tailCache.delete(path)
@@ -788,7 +792,7 @@ async function readTail({ tool, source, path, native, file }, limit, counts, tai
   const finish = (total, rawMessages, unchanged) => {
     const shaped = rawMessages.map(shapeMessage)
     if (settled && unchanged) {
-      setLru(tailCache, path, { info, total, limit, shapedMessages: shaped }, TAIL_CACHE_MAX)
+      setLru(tailCache, path, { info, total, limit, shapedMessages: structuredClone(shaped) }, TAIL_CACHE_MAX)
     }
     return { total, messages: shaped.slice(-limit) }
   }
@@ -1231,7 +1235,7 @@ export function createSessions({ sources, events, recorder, logger, t3Dir, senda
     for (const found of located) {
       const id = `${found.tool}:${found.native}`
       foundById.set(id, found)
-      const sig = fileSig(found.file)
+      const sig = summarySignature(found)
       const cached = sig !== null ? oldSummaries.get(found.path) : undefined
       if (cached && cached.sig === sig) {
         setLru(oldSummaries, found.path, cached, OLD_SUMMARY_MAX)
@@ -1255,7 +1259,7 @@ export function createSessions({ sources, events, recorder, logger, t3Dir, senda
           out.set(id, meta)
           const found = foundById.get(id)
           if (found && meta.title !== null) {
-            const sig = fileSig(found.file)
+            const sig = summarySignature(found)
             if (sig !== null) setLru(oldSummaries, found.path, { sig, summary: meta }, OLD_SUMMARY_MAX)
           }
         }
