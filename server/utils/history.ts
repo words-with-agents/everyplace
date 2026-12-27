@@ -99,10 +99,10 @@ async function historyStatements(db: Db, input: HistoryInput, actor: Actor, guar
   const [previous, usage] = await Promise.all([
     !seed && definition.merge && subject
       ? db.select({ id: history.id, actor: history.actor, v: history.v, data: history.data, bytes: history.bytes }).from(history)
-          .where(and(eq(history.workspaceId, workspaceId), eq(history.subject, subject), eq(history.type, type),
+          .where(and(eq(history.workspaceId, workspaceId), sql`unlikely(${eq(history.subject, subject)})`, eq(history.type, type),
             lte(history.at, at), gte(history.at, at - MERGE_WINDOW),
-            at - MERGE_WINDOW >= 0 && at - MERGE_WINDOW < 32 ** TIME_CHARS ? gte(history.id, idTime(at - MERGE_WINDOW)) : undefined,
-            at >= 0 && at < 32 ** TIME_CHARS - 1 ? lt(history.id, idTime(at + 1)) : undefined))
+            at - MERGE_WINDOW >= 0 && at - MERGE_WINDOW < 32 ** TIME_CHARS ? sql`likely(${gte(history.id, idTime(at - MERGE_WINDOW))})` : undefined,
+            at >= 0 && at < 32 ** TIME_CHARS - 1 ? sql`likely(${lt(history.id, idTime(at + 1))})` : undefined))
           .orderBy(desc(history.id)).limit(1)
       : [],
     definition.volume ? usageQuery(db, workspaceId) : [],
@@ -209,14 +209,14 @@ const historyActorKind = sql<string>`(CASE WHEN instr(${history.actor}, ':') > 0
 function historyPageQueries(db: Db, workspaceId: string, filters: HistoryFilters, hide: HistoryArea[]) {
   const typesIn = (test: (area: HistoryArea) => boolean) => Object.entries(historyTypes).filter(([, d]) => test(d.area)).map(([t]) => t)
   const where: (SQL | undefined)[] = [eq(history.workspaceId, workspaceId)]
-  const byType = (type: string) => sql`unlikely(${eq(history.type, type)})`
+  const byType = (type: string) => filters.subject ? eq(history.type, type) : sql`unlikely(${eq(history.type, type)})`
   const areaTypes = filters.area ? typesIn(area => area === filters.area && !hide.includes(area)) : null
   if (hide.length && !areaTypes) where.push(notInArray(history.type, typesIn(area => hide.includes(area))))
   if (filters.type) {
     if (areaTypes?.length) where.push(inArray(history.type, areaTypes))
     where.push(byType(filters.type))
   }
-  if (filters.subject) where.push(eq(history.subject, filters.subject))
+  if (filters.subject) where.push(sql`unlikely(${eq(history.subject, filters.subject)})`)
   if (filters.machineId) where.push(eq(history.machineId, filters.machineId))
   if (filters.actor) where.push(eq(historyActorKind, filters.actor))
   // Every id starts with its event's `at`, so a time range is also a range of ids that the index can seek.
@@ -238,6 +238,9 @@ function historyPageQueries(db: Db, workspaceId: string, filters: HistoryFilters
   const pageQuery = () => {
     if (areaTypes && !areaTypes.length) return db.select(historyColumns).from(history).where(sql`0`).limit(0)
     if (areaTypes && !filters.type) {
+      if (filters.subject) {
+        return db.select(historyColumns).from(history).where(and(...where, inArray(history.type, areaTypes))).orderBy(desc(history.id)).limit(pageLimit)
+      }
       if (areaTypes.length === 1) {
         return db.select(historyColumns).from(history).where(and(...where, byType(areaTypes[0]!))).orderBy(desc(history.id)).limit(pageLimit)
       }
