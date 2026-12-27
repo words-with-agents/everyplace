@@ -1,11 +1,13 @@
 #!/usr/bin/env node
-import { execFile, spawn } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
-import { once } from "node:events"
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, watch, writeFileSync } from "node:fs"
-import { basename, dirname, join } from "node:path"
-import { createInterface } from "node:readline"
-import { promisify } from "node:util"
+import { accessSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, watch, writeFileSync } from "node:fs"
+import { basename, delimiter, dirname, join } from "node:path"
+
+let netModule, childProcessModule, eventsModule, readlineModule
+const loadNet = () => (netModule ??= import("node:net"))
+const loadChildProcess = () => (childProcessModule ??= import("node:child_process"))
+const loadEvents = () => (eventsModule ??= import("node:events"))
+const loadReadline = () => (readlineModule ??= import("node:readline"))
 
 export const snapshot = home => join(home, "everyplace-quota.json")
 export const quote = arg => "'" + arg.replaceAll("'", "'\\''") + "'"
@@ -195,19 +197,137 @@ export function pinnedAccount(dir, provider) {
 
 export const hash = (type, id) => createHash("sha256").update(type + "\0" + id).digest("hex")
 
-// A selection may look up the session's transcript on a busy disk, and a turn that loses it fails. Events are hooks and stay short.
-async function route(dir, selection, timeoutMs = selection.event ? 5000 : 20_000) {
-  // Hooks and the status line start this file many times a turn, and most of those starts never reach the service.
-  const { request } = await import("node:http")
-  const signal = AbortSignal.timeout(timeoutMs)
-  let response, body = ""
-  try {
-    response = await new Promise((resolve, reject) => {
-      const req = request({ socketPath: join(dir, "control.sock"), path: "/claude", method: "POST", signal }, resolve)
-      req.once("error", reject)
-      req.end(JSON.stringify(selection))
+const SESSION_UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i
+const safeSessionId = id => typeof id === "string" && SESSION_UUID.test(id) ? id : undefined
+
+const CRLF = Buffer.from("\r\n")
+const HEADER_END = Buffer.from("\r\n\r\n")
+
+function decodeChunked(buf) {
+  const parts = []
+  let offset = 0
+  while (offset < buf.length) {
+    const lineEnd = buf.indexOf(CRLF, offset)
+    if (lineEnd < 0) return undefined
+    const sizeText = buf.subarray(offset, lineEnd).toString("ascii").split(";", 1)[0].trim()
+    if (!/^[0-9a-f]+$/i.test(sizeText)) return undefined
+    const size = Number.parseInt(sizeText, 16)
+    offset = lineEnd + 2
+    if (size === 0) {
+      if (buf.subarray(offset, offset + 2).equals(CRLF)) return Buffer.concat(parts)
+      const end = buf.indexOf(HEADER_END, offset)
+      return end >= 0 ? Buffer.concat(parts) : undefined
+    }
+    if (offset + size + 2 > buf.length || buf[offset + size] !== 0x0d || buf[offset + size + 1] !== 0x0a) return undefined
+    parts.push(buf.subarray(offset, offset + size))
+    offset += size + 2
+  }
+  return undefined
+}
+
+function endsWithHeaderEnd(chunks, total) {
+  if (total < 4) return false
+  let need = 4
+  for (let i = chunks.length - 1; i >= 0 && need > 0; i--) {
+    const buf = chunks[i]
+    for (let j = buf.length - 1; j >= 0 && need > 0; j--) {
+      if (buf[j] !== HEADER_END[--need]) return false
+    }
+  }
+  return need === 0
+}
+
+async function postUnixJson(socketPath, path, selection, signal) {
+  const { connect } = await loadNet()
+  const payload = Buffer.from(JSON.stringify(selection))
+  const head = Buffer.from(
+    `POST ${path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: ${payload.byteLength}\r\nConnection: close\r\n\r\n`,
+  )
+  const requestBytes = Buffer.concat([head, payload])
+  return await new Promise((resolve, reject) => {
+    if (signal.aborted) return reject(signal.reason ?? new Error("aborted"))
+    let settled = false
+    const chunks = []
+    let total = 0
+    let headerEnd = -1
+    let statusCode
+    let contentLength
+    let chunked = false
+    const socket = connect(socketPath)
+    const done = (error, result) => {
+      if (settled) return
+      settled = true
+      signal.removeEventListener("abort", onAbort)
+      socket.destroy()
+      if (error) reject(error)
+      else resolve(result)
+    }
+    const onAbort = () => done(signal.reason ?? new Error("aborted"))
+    signal.addEventListener("abort", onAbort, { once: true })
+    const parseHeaders = buf => {
+      headerEnd = buf.indexOf(HEADER_END)
+      if (headerEnd < 0) return false
+      const lines = buf.subarray(0, headerEnd).toString("latin1").split("\r\n")
+      const status = /^HTTP\/1\.[01] (\d{3})\b/.exec(lines[0] ?? "")
+      if (!status) {
+        done(Object.assign(new Error("Invalid HTTP response"), { code: "HPE_INVALID_CONSTANT" }))
+        return false
+      }
+      statusCode = Number(status[1])
+      for (let i = 1; i < lines.length; i++) {
+        const colon = lines[i].indexOf(":")
+        if (colon < 0) continue
+        const name = lines[i].slice(0, colon).trim().toLowerCase()
+        const value = lines[i].slice(colon + 1).trim()
+        if (name === "transfer-encoding" && /\bchunked\b/i.test(value)) chunked = true
+        else if (name === "content-length" && /^\d+$/.test(value)) contentLength = Number(value)
+      }
+      return true
+    }
+    socket.once("connect", () => {
+      if (!settled) socket.write(requestBytes)
     })
-    for await (const chunk of response) body += chunk
+    socket.on("data", chunk => {
+      if (settled) return
+      chunks.push(chunk)
+      total += chunk.length
+      if (headerEnd < 0 && !parseHeaders(chunks.length === 1 ? chunk : Buffer.concat(chunks))) return
+      if (!chunked && contentLength !== undefined && total >= headerEnd + 4 + contentLength) {
+        const full = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks)
+        done(undefined, { statusCode, body: full.subarray(headerEnd + 4, headerEnd + 4 + contentLength).toString("utf8") })
+      } else if (chunked && endsWithHeaderEnd(chunks, total)) {
+        const full = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks)
+        const decoded = decodeChunked(full.subarray(headerEnd + 4))
+        if (decoded) done(undefined, { statusCode, body: decoded.toString("utf8") })
+      }
+    })
+    socket.once("end", () => {
+      if (settled) return
+      const full = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks)
+      if (headerEnd < 0 && !parseHeaders(full)) return done(Object.assign(new Error("socket hang up"), { code: "ECONNRESET" }))
+      const rawBody = full.subarray(headerEnd + 4)
+      if (chunked) {
+        const decoded = decodeChunked(rawBody)
+        if (!decoded) return done(Object.assign(new Error("socket hang up"), { code: "ECONNRESET" }))
+        return done(undefined, { statusCode, body: decoded.toString("utf8") })
+      }
+      if (contentLength !== undefined && rawBody.length < contentLength) {
+        return done(Object.assign(new Error("socket hang up"), { code: "ECONNRESET" }))
+      }
+      done(undefined, { statusCode, body: rawBody.toString("utf8") })
+    })
+    socket.once("error", error => done(error))
+    socket.once("close", () => done(Object.assign(new Error("socket hang up"), { code: "ECONNRESET" })))
+  })
+}
+
+// A selection may look up the session's transcript on a busy disk, and a turn that loses it fails. Events are hooks and stay short.
+export async function route(dir, selection, timeoutMs = selection.event ? 5000 : 20_000) {
+  // Hooks and the status line start this file many times a turn, and most of those starts never reach the service.
+  const signal = AbortSignal.timeout(timeoutMs)
+  let response
+  try {
+    response = await postUnixJson(join(dir, "control.sock"), "/claude", selection, signal)
   } catch (error) {
     if (signal.aborted) {
       const action = selection.event ? "record a Claude event" : "select a Claude account"
@@ -218,29 +338,115 @@ async function route(dir, selection, timeoutMs = selection.event ? 5000 : 20_000
     throw new LauncherError(`Teleproxy control socket failed (${error.code})`)
   }
   if (response.statusCode !== 200) throw new LauncherError(`Teleproxy refused Claude rotation (HTTP ${response.statusCode}). Check that the launcher and the native Teleproxy service run the same version, and that this Claude account is still registered`)
-  const result = parseFrame(body)
+  const result = parseFrame(response.body)
   if (!result) throw new LauncherError("Invalid Teleproxy response for Claude rotation")
   return result
 }
 
 const directoryKey = (cwd, headless) => hash(headless ? "cwd:all" : "cwd:interactive", cwd)
-const exec = promisify(execFile)
 const minimumHandoffPatch = 302
+// Bounded per-computer cache (<pool>/.claude-version-cache.json), overwritten atomically on miss, max 8 binary paths.
+const MAX_VERSION_CACHE_ENTRIES = 8
 
+// A version manager can switch the target behind an unchanged shim.
+const VERSION_CACHE_TTL_MS = 5 * 60_000
 const handoffSupport = new Map()
 
-function supportsHandoff(env) {
-  const key = env?.PATH ?? ""
-  let pending = handoffSupport.get(key)
-  if (!pending) {
-    pending = exec("claude", ["--version"], { env, timeout: 5000 }).then(({ stdout }) => {
-      const version = /^(\d+)\.(\d+)\.(\d+)(?:\s|$)/.exec(stdout.trim())
-      if (!version) return false
-      const [major, minor, patch] = version.slice(1).map(Number)
-      return major > 2 || (major === 2 && (minor > 1 || (minor === 1 && patch >= minimumHandoffPatch)))
-    }, () => false)
-    handoffSupport.set(key, pending)
+function freshVersion(entry, now) {
+  return Number.isFinite(entry?.checkedAt) && entry.checkedAt <= now && now - entry.checkedAt < VERSION_CACHE_TTL_MS
+}
+
+function resolveClaudeBinary(env) {
+  const pathValue = env?.PATH
+  if (typeof pathValue !== "string" || !pathValue) return undefined
+  for (const segment of pathValue.split(delimiter)) {
+    const candidate = join(segment || ".", "claude")
+    try {
+      const stat = statSync(candidate, { bigint: true, throwIfNoEntry: false })
+      if (!stat?.isFile()) continue
+      accessSync(candidate, constants.X_OK)
+      const realPath = realpathSync(candidate)
+      const override = env.CLAUDE_VERSION === undefined ? "" : hash("version", env.CLAUDE_VERSION)
+      return { realPath, stat: `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${override}` }
+    } catch {
+      continue
+    }
   }
+  return undefined
+}
+
+function readVersionCache(cachePath) {
+  try {
+    const raw = readRegularFile(cachePath)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw)
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {}
+  } catch {
+    return {}
+  }
+}
+
+function writeVersionCache(cachePath, realPath, stat, supported, checkedAt) {
+  try {
+    const existing = readVersionCache(cachePath)
+    const next = {}
+    for (const [key, value] of Object.entries(existing)) {
+      if (key === realPath || !freshVersion(value, checkedAt)) continue
+      if (value && typeof value === "object" && typeof value.stat === "string" && typeof value.supported === "boolean") {
+        next[key] = { stat: value.stat, supported: value.supported, checkedAt: value.checkedAt }
+      }
+    }
+    next[realPath] = { stat, supported, checkedAt }
+    const keys = Object.keys(next)
+    while (keys.length > MAX_VERSION_CACHE_ENTRIES) delete next[keys.shift()]
+    replaceFile(cachePath, JSON.stringify(next), 0o600)
+  } catch {
+    // A read-only pool directory or concurrent rename must never block a handoff check.
+  }
+}
+
+function parseHandoffVersion(stdout) {
+  const version = /^(\d+)\.(\d+)\.(\d+)(?:\s|$)/.exec(stdout.trim())
+  if (!version) return false
+  const [major, minor, patch] = version.slice(1).map(Number)
+  return major > 2 || (major === 2 && (minor > 1 || (minor === 1 && patch >= minimumHandoffPatch)))
+}
+
+/**
+ * @param {Record<string, string | undefined> | undefined} env
+ * @param {string} [dir]
+ */
+export function supportsHandoff(env, dir = undefined) {
+  const resolved = resolveClaudeBinary(env)
+  const cachePath = dir ? join(dir, ".claude-version-cache.json") : undefined
+  const memKey = resolved ? `${resolved.realPath}\0${resolved.stat}` : `path:${env?.PATH ?? ""}`
+  const checkedAt = Date.now()
+  const cached = handoffSupport.get(memKey)
+  if (freshVersion(cached, checkedAt)) return cached.pending
+  if (handoffSupport.size >= MAX_VERSION_CACHE_ENTRIES * 2) handoffSupport.clear()
+  if (resolved && cachePath) {
+    const entry = readVersionCache(cachePath)[resolved.realPath]
+    if (freshVersion(entry, checkedAt) && entry.stat === resolved.stat && typeof entry.supported === "boolean") {
+      const pending = Promise.resolve(entry.supported)
+      handoffSupport.set(memKey, { pending, checkedAt: entry.checkedAt })
+      return pending
+    }
+  }
+  const pending = loadChildProcess().then(({ execFile }) => new Promise(resolve => {
+    execFile("claude", ["--version"], { env, timeout: 5000 }, (error, stdout) => {
+      if (error) {
+        handoffSupport.delete(memKey)
+        return resolve(false)
+      }
+      const supported = parseHandoffVersion(String(stdout))
+      if (resolved && cachePath) writeVersionCache(cachePath, resolved.realPath, resolved.stat, supported, checkedAt)
+      resolve(supported)
+    })
+  }), () => {
+    handoffSupport.delete(memKey)
+    return false
+  })
+  handoffSupport.set(memKey, { pending, checkedAt })
   return pending
 }
 
@@ -283,17 +489,20 @@ export function terminalEvent(home, event) {
     replaceFile(path, "limited:" + hash("session", event.session_id), 0o600)
 }
 
-const handoffSelection = (key, model, client) => ({ resume: true, handoff: true, key, model, client })
+const handoffSelection = (key, model, client, sessionId = undefined) => ({
+  resume: true, handoff: true, key, ...(safeSessionId(sessionId) ? { sessionId } : {}), model, client,
+})
 
-async function canResume(dir, key, env, model, client) {
+async function canResume(dir, key, env, model, client, sessionId = undefined) {
   const [next, supported] = await Promise.all([
-    route(dir, { ...handoffSelection(key, model, client), probe: true }),
-    supportsHandoff(env),
+    route(dir, { ...handoffSelection(key, model, client, sessionId), probe: true }),
+    supportsHandoff(env, dir),
   ])
   return Boolean(next.transcript && supported && (next.fallbackModel || next.registration !== env.EVERYPLACE_CLAUDE_REGISTRATION))
 }
 
 async function terminalClaude(dir, args, env, model, fallback) {
+  const [{ spawn }, { once }] = await Promise.all([loadChildProcess(), loadEvents()])
   const home = env.CLAUDE_CONFIG_DIR
   const marker = randomUUID()
   const path = join(home, ".rotation-" + marker)
@@ -357,7 +566,8 @@ function parseFrame(line) {
 const isStreamProgress = line =>
   line.startsWith('{"type":"stream_event",') || line.startsWith('{"type":"tool_progress",')
 
-function sdkSession() {
+async function sdkSession() {
+  const [{ once }, { createInterface }] = await Promise.all([loadEvents(), loadReadline()])
   const setup = new Map()
   const pending = new Map()
   const promptHooks = new Set()
@@ -486,7 +696,7 @@ function sdkSession() {
               child.stdin.end()
               if (restorable && unanswered && setup.has("initialize") && !pending.size && !restoring.size
                 && !promptHooks.size && event.num_turns <= 1) {
-                next = hash("session", event.session_id)
+                next = { key: hash("session", event.session_id), sessionId: safeSessionId(event.session_id) }
                 quotaFailure = held + line + "\n"
                 unanswered = false
                 continue
@@ -531,6 +741,7 @@ const subagentModel = event => /model sent to the API:\s*([a-z0-9._-]+)/i
 
 // Print mode can return a 429 without running the StopFailure hook.
 async function printClaude(dir, args, env, format, live, model) {
+  const [{ spawn }, { once }] = await Promise.all([loadChildProcess(), loadEvents()])
   // Plain JSON can exceed the observation cap without a separate rate_limit_event.
   const childEnv = format === "stream-json" ? { ...env, EVERYPLACE_CLAUDE_STREAM: "1" } : env
   const child = spawn("claude", args, { env: childEnv, stdio: [live ? "pipe" : "inherit", "pipe", "inherit"] })
@@ -567,7 +778,7 @@ async function printClaude(dir, args, env, format, live, model) {
   }
   async function prepare(id) {
     await Promise.all([reported, bound])
-    return canResume(dir, hash("session", id), env, activeModel, "sdk")
+    return canResume(dir, hash("session", id), env, activeModel, "sdk", id)
   }
   function observe(event) {
     if (event?.type === "system" && event.subtype === "init" && typeof event.model === "string" && event.model)
@@ -636,7 +847,7 @@ async function printClaude(dir, args, env, format, live, model) {
   if (code && textLimit) report()
   await Promise.all([reported, bound])
   if (signal) setImmediate(() => process.kill(process.pid, signal)) // Let the caller remove private settings first.
-  return retry ? handoffSelection(retry, activeModel, "sdk") : (code ?? 1)
+  return retry ? handoffSelection(retry.key, activeModel, "sdk", retry.sessionId) : (code ?? 1)
 }
 
 // Settings passed with --settings outrank the account's settings.json, whose env pins the subagent model.
@@ -657,6 +868,7 @@ function withSubagentModel(home, launch, model) {
 
 // execve replaces the launcher, so supervise the child when a private file needs cleanup.
 async function supervisedClaude(args, env) {
+  const [{ spawn }, { once }] = await Promise.all([loadChildProcess(), loadEvents()])
   const child = spawn("claude", args, { env, stdio: "inherit" })
   const forward = signal => child.kill(signal)
   const signals = ["SIGINT", "SIGTERM", "SIGHUP"]
@@ -706,6 +918,7 @@ const zeroUsage = {
 
 async function waitForSdkPrompt(timeoutMs = 5_000) {
   if (process.stdin.readableEnded || process.stdin.destroyed) return undefined
+  const { createInterface } = await loadReadline()
   const input = createInterface({ input: process.stdin })
   let userMessageUuid
   let done
@@ -822,10 +1035,12 @@ export async function runPoolClaude(dir, args, env) {
   const terminal = handoff && process.stdin.isTTY && process.stdout.isTTY && (args.length === 0
     || (continuing && args.length === 1) || (resume === 0 && args.length === (flags[0].includes("=") ? 1 : 2)))
   const modelIndex = flags.findIndex(a => a === "--model" || a.startsWith("--model="))
+  const sessionId = continuing ? undefined : safeSessionId(id)
   const selection = {
     client: stream ? "sdk" : "cli",
     model: value(modelIndex),
     key: continuing ? directoryKey(process.cwd(), headless) : id && hash("session", id),
+    ...(sessionId ? { sessionId } : {}),
     resume: resume >= 0 || continuing,
     probe: ["--version", "-v", "--help", "-h", "auth"].includes(args[0]),
     // Raw signals only. The service decides whether this is an automated caller.
@@ -837,7 +1052,7 @@ export async function runPoolClaude(dir, args, env) {
   if (result.error === "session_limited" && selection.resume && handoff) {
     const [next, supported] = await Promise.all([
       route(dir, { ...selection, handoff: true, probe: true }),
-      supportsHandoff(claudeEnvironment(join(dir, "claude"), env)),
+      supportsHandoff(claudeEnvironment(join(dir, "claude"), env), dir),
     ])
     if (next.error) result = next
     else if (next.transcript && !supported) {
@@ -884,7 +1099,7 @@ export async function runPoolClaude(dir, args, env) {
         }
         const clean = claudeEnvironment(home, env, registration, headless)
         const model = fallbackModel ?? selection.model
-        sdk ??= live ? sdkSession() : undefined
+        sdk ??= live ? await sdkSession() : undefined
         launched = true
         outcome = terminal ? await terminalClaude(dir, launch, clean, model, fallback)
           : await printClaude(dir, launch, clean, format, sdk, model)

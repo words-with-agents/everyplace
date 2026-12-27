@@ -1,14 +1,16 @@
 import assert from "node:assert/strict"
 import { execFile, spawn, spawnSync } from "node:child_process"
+import { randomUUID } from "node:crypto"
 import { once } from "node:events"
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
 import { createServer, type ServerResponse } from "node:http"
+import { createServer as createNetServer } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { createInterface } from "node:readline"
 import test, { type TestContext } from "node:test"
 import { promisify } from "node:util"
-import { rateLimitScope, runPoolClaude } from "../src/claude-launch.mjs"
+import { hash, rateLimitScope, route, runPoolClaude, supportsHandoff } from "../src/claude-launch.mjs"
 
 function fixture(t: TestContext, prefix = "claude-launch-") {
   const dir = mkdtempSync(join(tmpdir(), prefix))
@@ -690,4 +692,246 @@ test("sdkSession skips JSON.parse for stream_event, tool_progress, and post-answ
   ])
   assert.deepEqual(limited, [{ event: "limited", registration, reset, rateLimitType: "seven_day" }])
   assert.ok(parseSpy.mock.callCount() < 20, `expected < 20 JSON.parse calls in printClaude, got ${parseSpy.mock.callCount()}`)
+})
+
+test("route node:net client handles Content-Length, chunked, large payloads, non-200, timeout, ENOENT, and truncated responses", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "claude-net-route-"))
+  const socket = join(dir, "control.sock")
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+
+  // 1. Missing socket -> ENOENT
+  await assert.rejects(route(dir, { model: "sonnet" }), {
+    message: /^Teleproxy control socket unavailable \(ENOENT\)/,
+  })
+
+  // 2. Normal Content-Length JSON (with multi-byte UTF-8) and large response (>256 KB)
+  let handler: (reqBody: string, res: ServerResponse) => void = (_body, res) => {
+    res.end(JSON.stringify({ name: "studio", message: "café — 日本語 🚀" }))
+  }
+  const server = createServer((req, res) => {
+    let body = ""
+    req.on("data", chunk => { body += chunk })
+    req.on("end", () => handler(body, res))
+  })
+  server.listen(socket)
+  await once(server, "listening")
+  t.after(() => server.close())
+
+  const normal = await route(dir, { model: "sonnet", actor: "kind=person; note=café" })
+  assert.deepEqual(normal, { name: "studio", message: "café — 日本語 🚀" })
+
+  // 3. Transfer-Encoding: chunked (multi-chunk, including UTF-8 split across chunks)
+  handler = (_body, res) => {
+    res.writeHead(200, { "content-type": "application/json", "transfer-encoding": "chunked" })
+    const raw = Buffer.from(JSON.stringify({ name: "chunked", text: "€".repeat(2000) }))
+    res.write(raw.subarray(0, 17))
+    res.write(raw.subarray(17, 19)) // splits a 3-byte UTF-8 character across chunk boundary
+    res.write(raw.subarray(19, 1000))
+    res.end(raw.subarray(1000))
+  }
+  const chunked = await route(dir, { model: "opus" })
+  assert.equal(chunked.name, "chunked")
+  assert.equal(chunked.text, "€".repeat(2000))
+
+  // 4. Large Content-Length JSON response (>256 KB)
+  const bigPayload = "x".repeat(300_000)
+  handler = (_body, res) => {
+    const encoded = Buffer.from(JSON.stringify({ name: "large", blob: bigPayload }))
+    res.writeHead(200, { "content-type": "application/json", "content-length": String(encoded.byteLength) })
+    res.end(encoded)
+  }
+  const large = await route(dir, { model: "opus" })
+  assert.equal(large.name, "large")
+  assert.equal(large.blob, bigPayload)
+
+  // 5. Non-200 status
+  handler = (_body, res) => {
+    res.writeHead(503, { "content-type": "application/json" }).end("{}")
+  }
+  await assert.rejects(route(dir, { model: "opus" }), {
+    message: /^Teleproxy refused Claude rotation \(HTTP 503\)/,
+  })
+
+  // 6. Real timeout
+  handler = () => {
+    // Deliberately stall without answering.
+  }
+  await assert.rejects(route(dir, { model: "opus" }, 60), {
+    message: "Timed out after 0.06s waiting for Teleproxy to select a Claude account",
+  })
+
+  // 7. Raw Unix socket edge cases: chunk extensions + trailers, truncated Content-Length, truncated chunked
+  server.closeAllConnections()
+  server.close()
+  await once(server, "close")
+  rmSync(socket, { force: true })
+
+  let rawResponse = ""
+  const rawServer = createNetServer(conn => {
+    conn.once("data", () => {
+      conn.end(rawResponse)
+    })
+  })
+  rawServer.listen(socket)
+  await once(rawServer, "listening")
+  t.after(() => rawServer.close())
+
+  const body = JSON.stringify({ name: "trailer-ok" })
+  rawResponse = `HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n${body.length.toString(16)};ext=1\r\n${body}\r\n0\r\nX-Trailer: yes\r\n\r\n`
+  assert.deepEqual(await route(dir, { model: "opus" }), { name: "trailer-ok" })
+
+  rawResponse = "HTTP/1.1 200 OK\r\nContent-Length: 50\r\n\r\n{\"name\":\"cut\""
+  await assert.rejects(route(dir, { model: "opus" }), {
+    message: "Teleproxy control socket failed (ECONNRESET)",
+  })
+
+  rawResponse = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\n{\"a\":\r\n"
+  await assert.rejects(route(dir, { model: "opus" }), {
+    message: "Teleproxy control socket failed (ECONNRESET)",
+  })
+})
+
+test("supportsHandoff refreshes a stable shim after five minutes and respects version overrides immediately", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "claude-shim-"))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  writeFileSync(join(dir, "claude"), '#!/bin/sh\necho "$CLAUDE_VERSION"\n', { mode: 0o700 })
+  const check = (version: string) => supportsHandoff({ PATH: dir, CLAUDE_VERSION: version }, dir)
+  assert.equal(await check("2.1.302"), true)
+  assert.equal(await check("2.1.100"), false)
+
+  const target = join(dir, "version")
+  writeFileSync(join(dir, "claude"), `#!/bin/sh\ncat "${target}"\n`)
+  const env = { PATH: dir + ":/bin" }
+  let now = Date.now()
+  t.mock.method(Date, "now", () => now)
+  writeFileSync(target, "2.1.100")
+  assert.equal(await supportsHandoff(env, dir), false)
+  writeFileSync(target, "2.1.302")
+  now += 5 * 60_000
+  assert.equal(await supportsHandoff(env, dir), true)
+})
+
+test("supportsHandoff persists version cache across cold processes, invalidates on binary change, bounds entries, and recovers from corruption", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "claude-version-cache-"))
+  const bin = join(dir, "bin")
+  mkdirSync(bin, { recursive: true })
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+
+  const callsFile = join(dir, "version-calls")
+  const claudeBin = join(bin, "claude")
+  const writeClaude = (version: string) => {
+    writeFileSync(claudeBin, `#!/bin/sh\necho 1 >> ${JSON.stringify(callsFile)}\necho "${version} (Claude Code)"\n`, { mode: 0o700 })
+  }
+  writeClaude("2.1.302")
+
+  const moduleUrl = new URL("../src/claude-launch.mjs", import.meta.url).href
+  const runColdCheck = (pathEnv: string) => promisify(execFile)(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `const { supportsHandoff } = await import(${JSON.stringify(moduleUrl)}); process.stdout.write(String(await supportsHandoff(process.env, ${JSON.stringify(dir)})))`,
+    ],
+    { env: { PATH: pathEnv }, timeout: 10_000 },
+  )
+
+  const envPath = `${bin}:${process.env.PATH ?? ""}`
+  const cachePath = join(dir, ".claude-version-cache.json")
+
+  // First cold process spawns claude --version once and persists 0o600 cache file.
+  assert.equal((await runColdCheck(envPath)).stdout, "true")
+  assert.equal(readFileSync(callsFile, "utf8").trim().split("\n").length, 1)
+  assert.equal(statSync(cachePath).mode & 0o777, 0o600)
+
+  // Second cold process hits disk cache: 0 additional spawns!
+  assert.equal((await runColdCheck(envPath)).stdout, "true")
+  assert.equal(readFileSync(callsFile, "utf8").trim().split("\n").length, 1)
+
+  // Updating binary mtime/content invalidates cache immediately in both cold and warm processes.
+  writeClaude("2.1.301")
+  const nextTime = new Date(Date.now() + 5000)
+  utimesSync(claudeBin, nextTime, nextTime)
+  assert.equal((await runColdCheck(envPath)).stdout, "false")
+  assert.equal(readFileSync(callsFile, "utf8").trim().split("\n").length, 2)
+
+  // Cached false also avoids spawning again.
+  assert.equal((await runColdCheck(envPath)).stdout, "false")
+  assert.equal(readFileSync(callsFile, "utf8").trim().split("\n").length, 2)
+
+  // Upgrading back to 2.1.302 with a new mtime flips back to true immediately.
+  writeClaude("2.1.302")
+  const upgradeTime = new Date(Date.now() + 10_000)
+  utimesSync(claudeBin, upgradeTime, upgradeTime)
+  assert.equal((await runColdCheck(envPath)).stdout, "true")
+  assert.equal(readFileSync(callsFile, "utf8").trim().split("\n").length, 3)
+
+  // Corrupt cache JSON recovers cleanly and rewrites valid JSON.
+  writeFileSync(cachePath, "{corrupt json", { mode: 0o600 })
+  assert.equal((await runColdCheck(envPath)).stdout, "true")
+  assert.equal(readFileSync(callsFile, "utf8").trim().split("\n").length, 4)
+  assert.equal(typeof JSON.parse(readFileSync(cachePath, "utf8")), "object")
+
+  // Cache stays bounded to at most 8 binary paths.
+  for (let i = 0; i < 10; i++) {
+    const extraBin = join(dir, `bin-${i}`)
+    mkdirSync(extraBin, { recursive: true })
+    writeFileSync(join(extraBin, "claude"), '#!/bin/sh\necho "2.1.305 (Claude Code)"\n', { mode: 0o700 })
+    assert.equal(await supportsHandoff({ PATH: `${extraBin}:${process.env.PATH ?? ""}` }, dir), true)
+  }
+  const entries = JSON.parse(readFileSync(cachePath, "utf8"))
+  assert.equal(Object.keys(entries).length, 8)
+})
+
+test("runPoolClaude forwards safe UUID sessionId on --resume and omits it for non-UUIDs or --continue", async t => {
+  const { home, listen, launch, bodies } = fixture(t)
+  await listen(res => res.end(JSON.stringify({ name: "studio", registration: "test" })))
+
+  const uuid = randomUUID()
+  await launch(["-p", "--resume", uuid, "hi"])
+  await launch(["-p", "--resume", "not-a-uuid", "hi"])
+  await launch(["-p", "--continue", "hi"])
+
+  const parsed = bodies.map(b => JSON.parse(b))
+  assert.equal(parsed[0].sessionId, uuid)
+  assert.equal(parsed[0].key, hash("session", uuid))
+  assert.equal(parsed[1].sessionId, undefined)
+  assert.equal(parsed[2].sessionId, undefined)
+  assert.ok(readFileSync(join(home, "launches"), "utf8").includes(uuid))
+})
+
+test("claude-launch.mjs defers node:child_process, node:events, node:readline, node:util, and node:http on lightweight import and route", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "claude-lazy-imports-"))
+  const server = createServer((_req, res) => res.end(JSON.stringify({ name: "studio", registration: "test" })))
+  server.listen(join(dir, "control.sock"))
+  await once(server, "listening")
+  t.after(() => {
+    server.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  const moduleUrl = new URL("../src/claude-launch.mjs", import.meta.url).href
+  const script = `
+    import { registerHooks } from "node:module"
+    const loaded = new Set()
+    registerHooks({
+      resolve(specifier, context, nextResolve) {
+        if (specifier.startsWith("node:")) loaded.add(specifier)
+        return nextResolve(specifier, context)
+      },
+    })
+    const { route } = await import(${JSON.stringify(moduleUrl)})
+    const afterImport = [...loaded]
+    await route(${JSON.stringify(dir)}, { model: "sonnet" })
+    const afterRoute = [...loaded]
+    process.stdout.write(JSON.stringify({ afterImport, afterRoute }))
+  `
+  const { stdout } = await promisify(execFile)(process.execPath, ["--input-type=module", "-e", script], { timeout: 10_000 })
+  const { afterImport, afterRoute } = JSON.parse(stdout)
+  for (const mod of ["node:child_process", "node:events", "node:readline", "node:util", "node:http", "node:net"]) {
+    assert.equal(afterImport.includes(mod), false, `expected ${mod} not loaded at top-level`)
+  }
+  assert.equal(afterRoute.includes("node:net"), true)
+  for (const mod of ["node:child_process", "node:events", "node:readline", "node:util", "node:http"]) {
+    assert.equal(afterRoute.includes(mod), false, `expected ${mod} not loaded during route()`)
+  }
 })
