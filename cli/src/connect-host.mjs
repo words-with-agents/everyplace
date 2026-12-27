@@ -55,20 +55,29 @@ export function startText(event) {
 }
 
 /** The session id the resolver command names for a drop. It reads `{"op":"lookup","drop":"<id>"}` on stdin and prints `{"session":"<id>"}`. */
-async function lookup([command, ...args], dropId) {
+async function lookup([command, ...args], dropId, timeoutMs = RESOLVER_MS) {
+  let timer
   try {
-    const child = spawn(command, args, { stdio: ["pipe", "pipe", "ignore"], timeout: RESOLVER_MS, killSignal: "SIGKILL" })
+    let timedOut = false
+    const child = spawn(command, args, { stdio: ["pipe", "pipe", "ignore"] })
+    timer = setTimeout(() => {
+      timedOut = true
+      child.kill("SIGKILL")
+    }, timeoutMs)
+    timer.unref?.()
     child.stdin.on("error", () => {})
     child.stdin.end(JSON.stringify({ op: "lookup", drop: dropId }))
     let out = ""
     child.stdout.setEncoding("utf8")
     child.stdout.on("data", chunk => { out += chunk })
     const [code] = await once(child, "close")
-    if (code !== 0 || child.killed) return null
+    if (code !== 0 || child.killed || timedOut) return null
     const { session } = JSON.parse(out)
     return typeof session === "string" ? session : null
   } catch {
     return null
+  } finally {
+    clearTimeout(timer)
   }
 }
 
@@ -98,7 +107,7 @@ async function runsOf(id, thread, t3, options) {
 export async function resolveSession(id, options) {
   if (id === null) {
     if (!options.resolver) return null
-    const answer = await lookup(options.resolver, options.dropId)
+    const answer = await lookup(options.resolver, options.dropId, options.resolverMs)
     return answer && resolveSession(answer, options)
   }
   const ref = parseThread(id)

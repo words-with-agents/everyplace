@@ -5,11 +5,13 @@ import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { test, type TestContext } from "node:test"
 // @ts-expect-error plain JavaScript package
-import { activitySessions, closeUsagePool, collect, localUsage, recent, sharedSummary, summary } from "../cli/src/usage/index.mjs"
+import { activitySessions, closeUsagePool, collect, localUsage, recent, sharedSummary, summary, usageCosts } from "../cli/src/usage/index.mjs"
 // @ts-expect-error plain JavaScript package
 import { claudeLine, codexLine, codexOutput, label } from "../cli/src/usage/parse.mjs"
 // @ts-expect-error plain JavaScript package
-import { dailyCacheReady, dailySummaryQuery, dailyTokensQuery, open as openUsage, skillSamplesQuery, summaryQuery, tokensQuery } from "../cli/src/usage/store.mjs"
+import { dailyCacheReady, dailyModelCostsQuery, dailySummaryQuery, dailyTokensQuery, groupedModelCostsQuery, hasher, open as openUsage, skillSamplesQuery, summaryQuery, tokensQuery } from "../cli/src/usage/store.mjs"
+// @ts-expect-error plain JavaScript package
+import { aggregateUsage } from "../cli/src/usage/model-library.mjs"
 // @ts-expect-error plain JavaScript package
 import { attribution } from "../cli/src/usage/attribution.mjs"
 // @ts-expect-error plain JavaScript package
@@ -411,9 +413,10 @@ test("skillSamplesQuery uses partial indexes without full events scans and match
   const end = NOW + 86_400_000
   const plan = db.prepare(`EXPLAIN QUERY PLAN ${skillSamplesQuery}`).all(0, end, 51, 0)
     .map((row: any) => String(row.detail))
-  assert.ok(plan.some((line: string) => line.includes("events_skill_ts")), `expected events_skill_ts in plan: ${plan.join(" | ")}`)
+  assert.ok(plan.some((line: string) => line.includes("events_skill_name_ts")), `expected events_skill_name_ts in plan: ${plan.join(" | ")}`)
   assert.ok(plan.some((line: string) => line.includes("events_invocation")), `expected events_invocation in plan: ${plan.join(" | ")}`)
   assert.ok(plan.some((line: string) => line.includes("events_session_activity")), `expected events_session_activity in plan: ${plan.join(" | ")}`)
+  assert.equal(plan.filter((line: string) => line.includes("USE TEMP B-TREE")).length, 1, `expected only final LIMIT sort temp B-tree: ${plan.join(" | ")}`)
   assert.ok(!plan.some((line: string) => /\bSCAN (?:events|e)\b/.test(line)), `unexpected full events scan: ${plan.join(" | ")}`)
 
   const indexed = db.prepare(skillSamplesQuery).all(0, end, 51, 0)
@@ -424,7 +427,7 @@ test("skillSamplesQuery uses partial indexes without full events scans and match
   assert.equal(indexed[0].read_error, 1)
 
   // Read-only queries against a legacy DB without the new partial indexes return identical rows.
-  db.exec("DROP INDEX events_skill_ts; DROP INDEX events_invocation; DROP INDEX events_session_activity")
+  db.exec("DROP INDEX events_skill_name_ts; DROP INDEX events_invocation; DROP INDEX events_session_activity")
   assert.deepEqual(db.prepare(skillSamplesQuery).all(0, end, 51, 0), indexed)
 })
 
@@ -792,11 +795,13 @@ test("daily_summary and daily_tokens match raw events across ranges, mutations, 
     assertParity(`external-${op}-rebuilt`)
   }
 
-  // Legacy DB without daily_summary / daily_tokens works in read-only mode and auto-migrates on write.
+  // Legacy DB without daily_summary / daily_tokens / daily_model_costs works in read-only mode and auto-migrates on write.
   const legacy = new DatabaseSync(dbPath)
   legacy.exec(`
     DROP TRIGGER events_daily_insert; DROP TRIGGER events_daily_update; DROP TRIGGER events_daily_delete;
-    DROP TABLE daily_summary; DROP TABLE daily_tokens;
+    DROP TRIGGER model_attribution_daily_insert; DROP TRIGGER model_attribution_daily_update; DROP TRIGGER model_attribution_daily_delete;
+    DROP TRIGGER session_state_daily_insert; DROP TRIGGER session_state_daily_update; DROP TRIGGER session_state_daily_delete;
+    DROP TABLE daily_summary; DROP TABLE daily_tokens; DROP TABLE daily_model_costs;
     DELETE FROM meta WHERE key = 'daily_cache_ok';
   `)
   assert.equal(dailyCacheReady(legacy), false)
@@ -1307,4 +1312,408 @@ test("concurrent collectors beyond pool capacity keep active handles open", asyn
     return collect({ home, data, now: NOW })
   })
   for (const result of await Promise.all(scans)) assert.equal(result.files, 1)
+})
+
+test("usageCosts matches raw events across all groupBy modes, mutations, triggers, expiry, and legacy DBs", async t => {
+  const { DatabaseSync } = await import("node:sqlite")
+  const { home, data, write } = setup(t)
+  t.after(() => closeUsagePool())
+  const DAY = 86_400_000
+  const todayMid = Math.floor(NOW / DAY) * DAY
+  const d0 = todayMid - 10 * DAY
+  const d1 = todayMid - 3 * DAY
+  const d2 = todayMid - 1 * DAY
+  const dayStr = (ms: number) => new Date(ms).toISOString().slice(0, 10)
+
+  const repoA = join(home, "alpha")
+  const repoB = join(home, "beta")
+  const noGit = join(home, "scratch")
+  mkdirSync(join(repoA, ".git"), { recursive: true })
+  mkdirSync(join(repoB, ".git"), { recursive: true })
+  mkdirSync(noGit, { recursive: true })
+
+  // Session 1: repoA, human + automation + delegated, unmeasured initially.
+  write(join(home, ".claude", "projects", "a.jsonl"), jsonl([
+    { type: "user", sessionId: "s-alpha", uuid: "u-a1", cwd: repoA, timestamp: new Date(d0 + 1000).toISOString(), message: { role: "user", content: "hi" } },
+    { type: "assistant", sessionId: "s-alpha", cwd: repoA, timestamp: new Date(d0 + 2000).toISOString(), message: {
+      id: "m-a1", model: "claude-sonnet-4-5-20250929",
+      usage: { input_tokens: 1000, cache_read_input_tokens: 3000, cache_creation_input_tokens: 200, output_tokens: 100 },
+    } },
+    { type: "user", sessionId: "s-alpha", uuid: "u-a2", cwd: repoA, timestamp: new Date(d1 + 1000).toISOString(), message: { role: "user", content: "[T3 Code: scheduled task daily]" } },
+    { type: "assistant", sessionId: "s-alpha", cwd: repoA, timestamp: new Date(d1 + 2000).toISOString(), message: {
+      id: "m-a2", model: "claude-opus-4-5",
+      usage: { input_tokens: 500, cache_read_input_tokens: 1500, cache_creation_input_tokens: 100, output_tokens: 50 },
+    } },
+    { type: "assistant", sessionId: "s-alpha", cwd: repoA, isSidechain: true, timestamp: new Date(d1 + 3000).toISOString(), message: {
+      id: "m-a3", model: "future-unpriced-model",
+      usage: { input_tokens: 400, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 100 },
+    } },
+  ]))
+  // Session 2: repoB, Codex model calls (no measured cost_usd).
+  write(join(home, ".codex", "sessions", "rollout-beta.jsonl"), jsonl([
+    { type: "session_meta", timestamp: new Date(d1 + 5000).toISOString(), payload: { id: "s-beta", cwd: repoB, originator: "t3-code" } },
+    { type: "event_msg", timestamp: new Date(d1 + 5100).toISOString(), payload: { type: "task_started", turn_id: "turn-b1" } },
+    { type: "response_item", timestamp: new Date(d1 + 5200).toISOString(), payload: { type: "message", role: "user", content: [{ type: "input_text", text: "build it" }] } },
+    { type: "turn_context", timestamp: new Date(d1 + 5300).toISOString(), payload: { model: "gpt-5.5" } },
+    { type: "event_msg", timestamp: new Date(d1 + 5400).toISOString(), payload: { type: "token_count", info: {
+      last_token_usage: { input_tokens: 800, cached_input_tokens: 600, output_tokens: 80 }, total_token_usage: { total_tokens: 880 },
+    } } },
+  ]))
+  // Session 3: no git repo (null project) and no prompt (null actor / null run).
+  write(join(home, ".claude", "projects", "orphan.jsonl"), jsonl([
+    { type: "assistant", sessionId: "s-orphan", cwd: noGit, timestamp: new Date(d2 + 1000).toISOString(), message: {
+      id: "m-o1", model: "claude-sonnet-4-5",
+      usage: { input_tokens: 200, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 25 },
+    } },
+  ]))
+
+  // Set up T3 PR links (s-alpha -> PR #7 unambiguous, s-beta -> ambiguous #8+#9, s-orphan -> unlinked).
+  const t3Dir = join(home, ".t3", "userdata")
+  mkdirSync(t3Dir, { recursive: true })
+  const t3Db = new DatabaseSync(join(t3Dir, "statev2.sqlite"))
+  t.after(() => t3Db.close())
+  t3Db.exec(`
+    CREATE TABLE orchestration_v2_projection_threads(thread_id, payload_json, deleted_at);
+    CREATE TABLE orchestration_v2_projection_provider_threads(thread_id, provider, payload_json);
+    INSERT INTO orchestration_v2_projection_provider_threads VALUES
+      ('t1', 'claudeAgent', '{"nativeThreadRef":{"nativeId":"s-alpha"}}'),
+      ('t2', 'codex', '{"nativeThreadRef":{"nativeId":"s-beta"}}');
+    INSERT INTO orchestration_v2_projection_threads VALUES
+      ('t1', '{"pullRequests":[{"host":"github.com","repository":"org/alpha","number":7}]}', null),
+      ('t2', '{"pullRequests":[{"host":"github.com","repository":"org/beta","number":8},{"host":"github.com","repository":"org/beta","number":9}]}', null);
+  `)
+
+  const where = { home, data, now: NOW }
+  await collect(where)
+  const dbPath = join(data, "usage", "usage.db")
+
+  // Reference raw-events computation matching the original ungrouped implementation.
+  const rawUsageCosts = (groupBy: string, start: number, end: number) => {
+    const ro = new DatabaseSync(dbPath, { readOnly: true })
+    try {
+      const h = hasher(ro)
+      const links = groupBy === "pr" ? new Map<string, string | null>([
+        [h("claude", "session", "s-alpha"), h("pr", "github.com", "org/alpha", 7)],
+      ]) : null
+      const dim = new Map([
+        ["actor", "a.actor"], ["run", "a.run"], ["project", "s.project"], ["session", "e.session"], ["pr", "e.session"],
+      ]).get(groupBy)
+      const stmt = ro.prepare(`
+        SELECT e.source, e.name AS model, a.cost_usd AS costUsd, ${dim ? `${dim},` : ""}
+          e.input, e.cache_read AS cacheRead, e.cache_write AS cacheWrite, e.output
+        FROM events e LEFT JOIN model_attribution a ON a.id = e.id LEFT JOIN session_state s ON s.id = e.session
+        WHERE e.kind = 'model' AND e.ts >= ? AND e.ts < ?`)
+      function* recs() {
+        for (const r of stmt.iterate(start, end) as Iterable<any>) {
+          r.tokens = { input: r.input, cacheRead: r.cacheRead, cacheWrite: r.cacheWrite, output: r.output }
+          if (links) r.pr = links.get(r.session)
+          yield r
+        }
+      }
+      return aggregateUsage(recs(), { groupBy })
+    } finally {
+      ro.close()
+    }
+  }
+
+  const assertCostRowsEqual = (actual: any[], expected: any[], msg: string) => {
+    assert.equal(actual.length, expected.length, `${msg}: length mismatch`)
+    for (let i = 0; i < expected.length; i++) {
+      const a = actual[i]
+      const e = expected[i]
+      assert.equal(a.key, e.key, `${msg}[${i}].key`)
+      assert.equal(a.calls, e.calls, `${msg}[${i}].calls`)
+      assert.deepStrictEqual(a.tokens, e.tokens, `${msg}[${i}].tokens`)
+      assert.equal(a.totalTokens, e.totalTokens, `${msg}[${i}].totalTokens`)
+      assert.equal(a.cacheHitRate, e.cacheHitRate, `${msg}[${i}].cacheHitRate`)
+      assert.equal(a.unpricedTokens, e.unpricedTokens, `${msg}[${i}].unpricedTokens`)
+      for (const field of ["measuredUsd", "estimatedUsd"] as const) {
+        if (e[field] === null) assert.equal(a[field], null, `${msg}[${i}].${field}`)
+        else {
+          assert.equal(typeof a[field], "number", `${msg}[${i}].${field}`)
+          assert.ok(Math.abs(a[field] - e[field]) <= 1e-12 * Math.max(1, Math.abs(e[field])), `${msg}[${i}].${field}: ${a[field]} vs ${e[field]}`)
+        }
+      }
+    }
+  }
+
+  const allModes = ["actor", "project", "session", "run", "pr", "source", "model"] as const
+  const from = dayStr(d0)
+  const to = dayStr(todayMid)
+  const rangeStart = Date.parse(from)
+  const rangeEnd = Date.parse(to) + DAY
+
+  const checkAllModes = async (tag: string, skipCollect = false) => {
+    for (const groupBy of allModes) {
+      const actual = await usageCosts(where, { groupBy, from, to, skipCollect })
+      const expected = rawUsageCosts(groupBy, rangeStart, rangeEnd)
+      assertCostRowsEqual(actual, expected, `${tag} (${groupBy})`)
+    }
+  }
+
+  // 1. No measured cost_usd anywhere (exercises the skip-model_attribution fast path for session/pr).
+  await checkAllModes("no-measured-costs")
+  // Empty date range returns [].
+  for (const groupBy of allModes) {
+    assert.deepStrictEqual(await usageCosts(where, { groupBy, from: "2020-01-01", to: "2020-01-02" }), [], `empty (${groupBy})`)
+  }
+
+  // Verify EXPLAIN QUERY PLAN for daily_model_costs, covering events_model_ts_cov, and model_attribution_measured.
+  const roPlan = new DatabaseSync(dbPath, { readOnly: true })
+  try {
+    assert.equal(dailyCacheReady(roPlan), true)
+    const actorPlan = roPlan.prepare(`EXPLAIN QUERY PLAN ${dailyModelCostsQuery("actor")}`).all(from, to).map((r: any) => String(r.detail)).join(" | ")
+    const projPlan = roPlan.prepare(`EXPLAIN QUERY PLAN ${dailyModelCostsQuery("project")}`).all(from, to).map((r: any) => String(r.detail)).join(" | ")
+    const sessNoAttrPlan = roPlan.prepare(`EXPLAIN QUERY PLAN ${groupedModelCostsQuery({ dimExpr: "e.session", joinAttribution: false, joinSession: false })}`).all(rangeStart, rangeEnd).map((r: any) => String(r.detail)).join(" | ")
+    const runPlan = roPlan.prepare(`EXPLAIN QUERY PLAN ${groupedModelCostsQuery({ dimExpr: "a.run", joinAttribution: true, joinSession: false })}`).all(rangeStart, rangeEnd).map((r: any) => String(r.detail)).join(" | ")
+    const measPlan = roPlan.prepare("EXPLAIN QUERY PLAN SELECT 1 FROM model_attribution WHERE cost_usd IS NOT NULL LIMIT 1").all().map((r: any) => String(r.detail)).join(" | ")
+    assert.match(actorPlan, /SEARCH daily_model_costs USING PRIMARY KEY/)
+    assert.match(projPlan, /SEARCH daily_model_costs USING PRIMARY KEY/)
+    assert.match(sessNoAttrPlan, /SEARCH e USING COVERING INDEX events_model_ts_cov/)
+    assert.doesNotMatch(sessNoAttrPlan, /model_attribution|session_state/)
+    assert.match(runPlan, /SEARCH e USING COVERING INDEX events_model_ts_cov/)
+    assert.match(measPlan, /model_attribution_measured/)
+  } finally {
+    roPlan.close()
+  }
+
+  // 2. Append measured cost_usd (both positive and 0) mixed with estimated calls on the same day/model/actor/project.
+  appendFileSync(join(home, ".claude", "projects", "a.jsonl"), jsonl([
+    { type: "user", sessionId: "s-alpha", uuid: "u-a3", cwd: repoA, timestamp: new Date(d0 + 4000).toISOString(), message: { role: "user", content: "more" } },
+    { type: "assistant", sessionId: "s-alpha", cwd: repoA, costUSD: 0.045, timestamp: new Date(d0 + 5000).toISOString(), message: {
+      id: "m-a4", model: "claude-sonnet-4-5-20250929",
+      usage: { input_tokens: 2000, cache_read_input_tokens: 1000, cache_creation_input_tokens: 0, output_tokens: 200 },
+    } },
+    { type: "assistant", sessionId: "s-alpha", cwd: repoA, costUSD: 0, timestamp: new Date(d0 + 6000).toISOString(), message: {
+      id: "m-a5", model: "claude-sonnet-4-5-20250929",
+      usage: { input_tokens: 100, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 10 },
+    } },
+  ]))
+  await collect(where)
+  await checkAllModes("mixed-measured-and-estimated")
+  const alphaActor = (await usageCosts(where, { groupBy: "actor", from, to })).find((r: any) => r.key === "human")!
+  assert.equal(alphaActor.measuredUsd, 0.045)
+  assert.ok(alphaActor.estimatedUsd > 0)
+
+  // 3. Direct SQL INSERT / UPDATE / DELETE on events, model_attribution, and session_state
+  // must invalidate daily_cache_ok via triggers, fall back cleanly on read-only, and rebuild on write-open.
+  const mutations: Array<[string, string]> = [
+    ["events-insert", `INSERT INTO events (id, source, session, kind, name, ts, input, cache_read, cache_write, output)
+      VALUES ('sql-m1', 'claude', 'sql-s1', 'model', 'claude-sonnet-4-5', ${d2 + 2000}, 300, 100, 50, 40)`],
+    ["events-update", `UPDATE events SET input = 600, output = 80 WHERE id = 'sql-m1'`],
+    ["attr-insert", `INSERT INTO model_attribution VALUES ('sql-m1', 'automation', 'sql-run-1', 0.12)`],
+    ["attr-update", `UPDATE model_attribution SET actor = 'delegated', cost_usd = 0.25 WHERE id = 'sql-m1'`],
+    ["session-insert", `INSERT INTO session_state VALUES ('sql-s1', 'gamma', 'done', ${d2 + 2000})`],
+    ["session-update", `UPDATE session_state SET project = 'delta' WHERE id = 'sql-s1'`],
+    ["session-delete", `DELETE FROM session_state WHERE id = 'sql-s1'`],
+    ["attr-delete", `DELETE FROM model_attribution WHERE id = 'sql-m1'`],
+    ["events-delete", `DELETE FROM events WHERE id = 'sql-m1'`],
+  ]
+  for (const [labelTag, sqlText] of mutations) {
+    const ext = new DatabaseSync(dbPath)
+    ext.exec(sqlText)
+    assert.equal(dailyCacheReady(ext), false, `trigger must clear daily_cache_ok on ${labelTag}`)
+    ext.close()
+    await checkAllModes(`readonly-fallback-${labelTag}`, true)
+    openUsage(data).close()
+    const verify = new DatabaseSync(dbPath, { readOnly: true })
+    assert.equal(dailyCacheReady(verify), true, `open() must rebuild daily_cache_ok after ${labelTag}`)
+    verify.close()
+    await checkAllModes(`rebuilt-${labelTag}`, true)
+  }
+
+  // 4. Multi-day session gaining a project on a later day refreshes all affected days in daily_model_costs.
+  const multiDir = join(home, "late-proj")
+  mkdirSync(multiDir, { recursive: true })
+  const multiFile = join(home, ".claude", "projects", "late.jsonl")
+  write(multiFile, jsonl([
+    { type: "user", sessionId: "s-late", uuid: "u-l1", cwd: multiDir, timestamp: new Date(d0 + 9000).toISOString(), message: { role: "user", content: "day0" } },
+    { type: "assistant", sessionId: "s-late", cwd: multiDir, timestamp: new Date(d0 + 9100).toISOString(), message: {
+      id: "m-l1", model: "claude-haiku-4-5", usage: { input_tokens: 500, output_tokens: 50 },
+    } },
+  ]))
+  await collect(where)
+  mkdirSync(join(multiDir, ".git"), { recursive: true })
+  appendFileSync(multiFile, jsonl([
+    { type: "assistant", sessionId: "s-late", cwd: multiDir, timestamp: new Date(d2 + 9100).toISOString(), message: {
+      id: "m-l2", model: "claude-haiku-4-5", usage: { input_tokens: 500, output_tokens: 50 },
+    } },
+  ]))
+  await collect(where)
+  await checkAllModes("multiday-session-late-project")
+
+  // 5. Read-only legacy DB lacking daily_model_costs and events_model_ts_cov (with stale daily_cache_ok='1' and old events_model_ts)
+  // falls back cleanly on read-only and auto-migrates + rebuilds on next write-open.
+  closeUsagePool()
+  const legacy = new DatabaseSync(dbPath)
+  legacy.exec(`
+    DROP TRIGGER model_attribution_daily_insert; DROP TRIGGER model_attribution_daily_update; DROP TRIGGER model_attribution_daily_delete;
+    DROP TRIGGER session_state_daily_insert; DROP TRIGGER session_state_daily_update; DROP TRIGGER session_state_daily_delete;
+    DROP TABLE daily_model_costs;
+    DROP INDEX events_model_ts_cov;
+    DROP INDEX model_attribution_measured;
+    CREATE INDEX events_model_ts ON events (ts) WHERE kind = 'model';
+    INSERT OR REPLACE INTO meta (key, value) VALUES ('daily_cache_ok', '1');
+  `)
+  assert.equal(dailyCacheReady(legacy), false, "legacy DB without daily_model_costs must report dailyCacheReady=false")
+  legacy.exec("ALTER TABLE model_attribution RENAME TO saved_attribution")
+  try {
+    for (const groupBy of ["actor", "run"]) {
+      const rows = await usageCosts(where, { groupBy, from, to, skipCollect: true })
+      assert.deepEqual(rows.map((row: any) => row.key), ["unknown"])
+      assert.ok(rows[0].calls > 0)
+    }
+  } finally {
+    legacy.exec("ALTER TABLE saved_attribution RENAME TO model_attribution")
+    legacy.close()
+  }
+  await checkAllModes("legacy-readonly-fallback", true)
+
+  openUsage(data).close()
+  const migrated = new DatabaseSync(dbPath, { readOnly: true })
+  try {
+    assert.equal(dailyCacheReady(migrated), true, "write-open must recreate and rebuild daily_model_costs even when daily_cache_ok was 1")
+    const indexes = migrated.prepare("SELECT name FROM sqlite_master WHERE type = 'index'").all().map((r: any) => r.name)
+    assert.ok(indexes.includes("events_model_ts_cov"), "expected events_model_ts_cov after migration")
+    assert.ok(!indexes.includes("events_model_ts"), "expected old events_model_ts to be dropped on migration")
+  } finally {
+    migrated.close()
+  }
+  await checkAllModes("legacy-migrated", true)
+
+  // 6. Expiry maintenance prunes >2-year rows from daily_model_costs alongside daily_summary/daily_tokens.
+  const expiredTs = NOW - 800 * DAY
+  const expiredDay = dayStr(expiredTs)
+  const expDb = new DatabaseSync(dbPath)
+  expDb.exec(`
+    INSERT INTO events (id, source, session, kind, name, ts, input, cache_read, cache_write, output)
+      VALUES ('expired-model', 'claude', 'expired-sess', 'model', 'claude-sonnet-4-5', ${expiredTs}, 100, 0, 0, 20);
+    INSERT INTO model_attribution VALUES ('expired-model', 'human', 'expired-run', 0.01);
+  `)
+  expDb.close()
+  openUsage(data).close()
+  const beforePrune = new DatabaseSync(dbPath, { readOnly: true })
+  assert.equal((beforePrune.prepare("SELECT count(*) AS n FROM daily_model_costs WHERE day = ?").get(expiredDay) as any).n, 1)
+  beforePrune.close()
+  const rewindDb = new DatabaseSync(dbPath)
+  rewindDb.exec("DELETE FROM store_maintenance")
+  rewindDb.close()
+  openUsage(data).close()
+  const afterPrune = new DatabaseSync(dbPath, { readOnly: true })
+  try {
+    assert.equal((afterPrune.prepare("SELECT count(*) AS n FROM daily_model_costs WHERE day = ?").get(expiredDay) as any).n, 0)
+    assert.equal(dailyCacheReady(afterPrune), true)
+  } finally {
+    afterPrune.close()
+  }
+})
+
+test("skillSamplesQuery matches window-function reference on wrapper invocation_ids, ties, MCP labels, and narrowed ranges", async t => {
+  const { data } = setup(t)
+  const db = openUsage(data)
+  t.after(() => db.close())
+
+  // Reference query: the exact original session_calls + lag/lead window implementation.
+  const referenceSkillSamplesQuery = `
+    WITH skills AS (
+      SELECT e.rowid, e.id, e.invocation_id, e.end_ts, coalesce(e.ts, e.end_ts) AS at, e.source, e.session, e.kind, e.name, e.server, e.error,
+        CASE WHEN e.duration_ms IS NOT NULL THEN e.duration_ms WHEN e.end_ts > e.ts THEN e.end_ts - e.ts END AS dur,
+        CASE WHEN e.server != '' THEN e.server || '/' || e.name ELSE e.name END AS label,
+        row_number() OVER (PARTITION BY e.name ORDER BY coalesce(e.ts, e.end_ts), e.rowid) AS occurrence
+      FROM events e
+      WHERE e.kind = 'skill' AND e.name IS NOT NULL
+        AND coalesce(e.ts, e.end_ts) >= ?1 AND coalesce(e.ts, e.end_ts) < ?2
+        AND NOT EXISTS (
+          SELECT 1 FROM events inv
+          WHERE inv.invocation_id = e.id
+            AND coalesce(inv.ts, inv.end_ts) >= ?1 AND coalesce(inv.ts, inv.end_ts) < ?2
+            AND inv.kind IS NOT NULL AND inv.kind NOT IN ('model', 'session') AND inv.name IS NOT NULL
+        )
+    ), samples AS (
+      SELECT * FROM skills WHERE occurrence % 3 = 1 ORDER BY at DESC, rowid DESC LIMIT ?3 OFFSET ?4
+    ), sample_sessions AS MATERIALIZED (
+      SELECT DISTINCT source, session FROM samples WHERE session IS NOT NULL
+    ), session_calls AS (
+      SELECT e.rowid, e.source, e.session, e.kind, coalesce(e.ts, e.end_ts) AS at,
+        CASE WHEN e.server != '' THEN e.server || '/' || e.name ELSE e.name END AS label
+      FROM sample_sessions ss
+      CROSS JOIN events e
+      WHERE e.source = ss.source AND e.session = ss.session
+        AND e.kind IS NOT NULL AND e.kind NOT IN ('model', 'session') AND e.name IS NOT NULL
+        AND coalesce(e.ts, e.end_ts) >= ?1 AND coalesce(e.ts, e.end_ts) < ?2
+        AND NOT EXISTS (
+          SELECT 1 FROM events inv
+          WHERE inv.invocation_id = e.id
+            AND coalesce(inv.ts, inv.end_ts) >= ?1 AND coalesce(inv.ts, inv.end_ts) < ?2
+            AND inv.kind IS NOT NULL AND inv.kind NOT IN ('model', 'session') AND inv.name IS NOT NULL
+        )
+    ), context AS (
+      SELECT rowid, lag(label) OVER history AS previous, lead(label) OVER history AS next,
+             lag(kind) OVER history AS previous_kind
+      FROM session_calls
+      WINDOW history AS (PARTITION BY source, session ORDER BY at, rowid)
+    )
+    SELECT samples.*, context.previous, context.next, context.previous_kind, call.error AS read_error
+    FROM samples LEFT JOIN context ON context.rowid = samples.rowid
+    LEFT JOIN events AS call ON call.id = samples.invocation_id
+    ORDER BY samples.at DESC, samples.rowid DESC`
+
+  const ins = db.prepare(`
+    INSERT INTO events (id, source, session, kind, name, server, ts, end_ts, duration_ms, error, invocation_id)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+  const t0 = NOW - 10_000
+  const t1 = NOW - 5_000
+  const t2 = NOW - 1_000
+  db.exec("BEGIN")
+  // Session 1: tied timestamps with MCP before, Codex wrapper + two skills from the same wrapper, custom invocation_id chain, and tool after.
+  ins.run("e-out-early", "codex", "s1", "tool", "too_early", "", t0 - 5000, null, null, 0, null)
+  ins.run("e-mcp-prev", "codex", "s1", "mcp", "search", "github", t1, null, 40, 0, null)
+  ins.run("e-model-skip", "codex", "s1", "model", "gpt-5.5", "", t1, null, null, 0, null)
+  ins.run("e-wrap-1", "codex", "s1", "tool", "exec_command", "", t1, t1 + 10, 10, 1, null)
+  ins.run("e-skill-1", "codex", "s1", "skill", "review", "", t1, null, null, 0, "e-wrap-1")
+  ins.run("e-skill-2", "codex", "s1", "skill", "notes", "", t1, null, null, 0, "e-wrap-1")
+  ins.run("e-wrap-custom", "codex", "s1", "skill", "wrapper-skill", "", t1, null, null, 0, null)
+  ins.run("e-child-tool", "codex", "s1", "tool", "inner_step", "", t1, null, null, 0, "e-wrap-custom")
+  ins.run("e-mcp-next", "codex", "s1", "mcp", "publish", "drop", t1, null, 30, 0, null)
+  ins.run("e-out-late", "codex", "s1", "tool", "too_late", "", t2 + 5000, null, null, 0, null)
+  // Session 1: 3 more occurrences of "review" so occurrence 1 and 4 are sampled across ties.
+  ins.run("e-rev-2", "codex", "s1", "skill", "review", "", t2, null, null, 0, null)
+  ins.run("e-rev-3", "codex", "s1", "skill", "review", "", t2, null, null, 0, null)
+  ins.run("e-rev-4", "codex", "s1", "skill", "review", "", t2, null, null, 0, null)
+  ins.run("e-end-tool", "codex", "s1", "tool", "finish", "", t2, null, null, 0, null)
+  // Session-less skill (null session) and skill with NULL ts / non-null end_ts.
+  ins.run("e-nosess", "proxy", null, "skill", "solo", "", null, t1, null, 0, null)
+  // Wrapper whose child falls outside [t0, t2+1) must NOT be skipped when querying [t0, t2+1).
+  ins.run("e-wrap-out", "codex", "s2", "tool", "visible_wrapper", "", t1, null, null, 0, null)
+  ins.run("e-skill-s2", "codex", "s2", "skill", "deploy", "", t1, null, null, 0, null)
+  ins.run("e-child-out", "codex", "s2", "tool", "late_child", "", t2 + 5000, null, null, 0, "e-wrap-out")
+  db.exec("COMMIT")
+
+  const norm = (rows: any[]) => rows.map(r => ({ ...r }))
+  for (const [labelTag, start, end, limit, offset] of [
+    ["full-page1", 0, NOW + 86_400_000, 3, 0],
+    ["full-page2", 0, NOW + 86_400_000, 3, 3],
+    ["narrowed-window", t0, t2 + 1, 50, 0],
+    ["t1-only", t1, t1 + 1, 50, 0],
+  ] as const) {
+    const actual = norm(db.prepare(skillSamplesQuery).all(start, end, limit, offset))
+    const expected = norm(db.prepare(referenceSkillSamplesQuery).all(start, end, limit, offset))
+    assert.deepStrictEqual(actual, expected, `skillSamplesQuery diverged on ${labelTag}`)
+  }
+
+  // Explicitly verify wrapper skipping and MCP label formatting in narrowed window.
+  const narrowed = norm(db.prepare(skillSamplesQuery).all(t0, t2 + 1, 50, 0))
+  const rev1 = narrowed.find(r => r.id === "e-skill-1")!
+  assert.equal(rev1.previous, "github/search")
+  assert.equal(rev1.next, "notes")
+  assert.equal(rev1.read_error, 1)
+  const notes = narrowed.find(r => r.id === "e-skill-2")!
+  assert.equal(notes.previous, "review")
+  assert.equal(notes.previous_kind, "skill")
+  assert.equal(notes.next, "inner_step")
+  const deploy = narrowed.find(r => r.id === "e-skill-s2")!
+  assert.equal(deploy.previous, "visible_wrapper")
+  const solo = narrowed.find(r => r.id === "e-nosess")!
+  assert.equal(solo.previous, null)
+  assert.equal(solo.next, null)
 })

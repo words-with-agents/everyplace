@@ -138,16 +138,40 @@ function isNumDelim(code: number): boolean {
   return code === 32 || code === 9 || code === 10 || code === 13 || code === 44 || code === 125 || code === 93
 }
 
+type TemplateValue = null | boolean | number | string | TemplateArray | TemplateObject
+type TemplateArray = TemplateValue[]
+
+interface TemplateObject {
+  readonly entries: Array<[string, TemplateValue]>
+}
+
 type TemplateFrame =
-  | { type: "{", container: PiJsonObject, key: string | undefined }
-  | { type: "[", container: PiJsonValue[] }
+  | { type: "{", container: TemplateObject, key: string | undefined }
+  | { type: "[", container: TemplateArray }
 
 interface LazyArray {
-  readonly source: readonly PiJsonValue[]
+  readonly kind: "["
+  readonly source: readonly TemplateValue[]
   readonly closedLen: number
   readonly hasActive: boolean
   readonly activeElem: PiJsonValue
-  readonly activeLazy: LazyArray | undefined
+  readonly activeLazy: LazyContainer | undefined
+}
+
+interface LazyObject {
+  readonly kind: "{"
+  readonly source: TemplateObject
+  readonly closedLen: number
+  readonly hasActive: boolean
+  readonly activeKey: string
+  readonly activeVal: PiJsonValue
+  readonly activeLazy: LazyContainer | undefined
+}
+
+type LazyContainer = LazyArray | LazyObject
+
+function isTemplateArray(value: TemplateValue): value is TemplateArray {
+  return Array.isArray(value)
 }
 
 function defineLazyProperty(target: PiJsonObject, key: string, compute: () => PiJsonValue): void {
@@ -165,22 +189,61 @@ function defineLazyProperty(target: PiJsonObject, key: string, compute: () => Pi
   })
 }
 
-function defineLazyClone(target: PiJsonObject, key: string, source: PiJsonObject | readonly PiJsonValue[]): void {
-  defineLazyProperty(target, key, () => cloneJson(source))
+function defineLazyTemplateClone(target: PiJsonObject, key: string, source: TemplateObject | TemplateArray): void {
+  defineLazyProperty(target, key, () => cloneTemplateJson(source))
 }
 
-function defineLazyArray(target: PiJsonObject, key: string, lazy: LazyArray): void {
-  defineLazyProperty(target, key, () => materializeArray(lazy))
+function defineLazyContainer(target: PiJsonObject, key: string, lazy: LazyContainer): void {
+  defineLazyProperty(target, key, () => materializeContainer(lazy))
 }
 
-function cloneArray(source: readonly PiJsonValue[]): PiJsonValue[] {
+function setOwnLazyContainer(target: PiJsonObject, key: string, lazy: LazyContainer): void {
+  if (key === "__proto__") {
+    Object.defineProperty(target, key, { value: materializeContainer(lazy), writable: true, enumerable: true, configurable: true })
+  } else {
+    defineLazyContainer(target, key, lazy)
+  }
+}
+
+function copyTemplateSibling(out: PiJsonObject, key: string, value: TemplateValue): void {
+  if (value !== null && typeof value === "object") {
+    if (key === "__proto__") {
+      Object.defineProperty(out, key, { value: cloneTemplateJson(value), writable: true, enumerable: true, configurable: true })
+    } else {
+      defineLazyTemplateClone(out, key, value)
+    }
+  } else {
+    setOwnPiProperty(out, key, value)
+  }
+}
+
+function cloneTemplateArray(source: readonly TemplateValue[]): PiJsonValue[] {
   const len = source.length
   const out: PiJsonValue[] = []
   for (let i = 0; i < len; i++) {
     const item = source[i]!
-    out.push(item !== null && typeof item === "object" ? cloneJson(item) : item)
+    out.push(item !== null && typeof item === "object" ? cloneTemplateJson(item) : item)
   }
   return out
+}
+
+function materializeObjectEntries(source: TemplateObject, closedLen: number): PiJsonObject {
+  const out: PiJsonObject = {}
+  const entries = source.entries
+  for (let i = 0; i < closedLen; i++) {
+    const entry = entries[i]!
+    copyTemplateSibling(out, entry[0], entry[1])
+  }
+  return out
+}
+
+function cloneTemplateObject(source: TemplateObject): PiJsonObject {
+  return materializeObjectEntries(source, source.entries.length)
+}
+
+function cloneTemplateJson(value: TemplateValue): PiJsonValue {
+  if (value === null || typeof value !== "object") return value
+  return isTemplateArray(value) ? cloneTemplateArray(value) : cloneTemplateObject(value)
 }
 
 function materializeArray(lazy: LazyArray): PiJsonValue[] {
@@ -188,73 +251,62 @@ function materializeArray(lazy: LazyArray): PiJsonValue[] {
   const out: PiJsonValue[] = []
   for (let i = 0; i < closedLen; i++) {
     const item = source[i]!
-    out.push(item !== null && typeof item === "object" ? cloneJson(item) : item)
+    out.push(item !== null && typeof item === "object" ? cloneTemplateJson(item) : item)
   }
   if (hasActive) {
-    out.push(activeLazy !== undefined ? materializeArray(activeLazy) : activeElem)
+    out.push(activeLazy !== undefined ? materializeContainer(activeLazy) : activeElem)
   }
   return out
 }
 
-function copySibling(out: PiJsonObject, key: string, value: PiJsonValue): void {
+function materializeObject(lazy: LazyObject): PiJsonObject {
+  const out = materializeObjectEntries(lazy.source, lazy.closedLen)
+  if (lazy.hasActive) {
+    if (lazy.activeLazy !== undefined) setOwnLazyContainer(out, lazy.activeKey, lazy.activeLazy)
+    else setOwnPiProperty(out, lazy.activeKey, lazy.activeVal)
+  }
+  return out
+}
+
+function materializeContainer(lazy: LazyContainer): PiJsonValue {
+  return lazy.kind === "[" ? materializeArray(lazy) : materializeObject(lazy)
+}
+
+function copyPlainSibling(out: PiJsonObject, key: string, value: PiJsonValue): void {
   if (value !== null && typeof value === "object") {
     if (key === "__proto__") {
-      Object.defineProperty(out, key, { value: cloneJson(value), writable: true, enumerable: true, configurable: true })
+      Object.defineProperty(out, key, { value: clonePlainJson(value), writable: true, enumerable: true, configurable: true })
     } else {
-      defineLazyClone(out, key, value)
+      defineLazyProperty(out, key, () => clonePlainJson(value))
     }
   } else {
     setOwnPiProperty(out, key, value)
   }
 }
 
-function cloneObject(source: PiJsonObject): PiJsonObject {
-  const out: PiJsonObject = {}
-  const keys = Object.keys(source)
-  for (let i = 0; i < keys.length; i++) {
-    const k = keys[i]!
-    copySibling(out, k, source[k]!)
+function clonePlainArray(source: readonly PiJsonValue[]): PiJsonValue[] {
+  const len = source.length
+  const out: PiJsonValue[] = []
+  for (let i = 0; i < len; i++) {
+    const item = source[i]!
+    out.push(item !== null && typeof item === "object" ? clonePlainJson(item) : item)
   }
   return out
 }
 
-function cloneJson(value: PiJsonValue): PiJsonValue {
+function clonePlainObject(source: PiJsonObject): PiJsonObject {
+  const out: PiJsonObject = {}
+  const keys = Object.keys(source)
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i]!
+    copyPlainSibling(out, k, source[k]!)
+  }
+  return out
+}
+
+function clonePlainJson(value: PiJsonValue): PiJsonValue {
   if (value === null || typeof value !== "object") return value
-  return isPiArray(value) ? cloneArray(value) : cloneObject(value)
-}
-
-function cloneObjectWithChild(source: PiJsonObject, childKey: string, childValue: PiJsonValue): PiJsonObject {
-  const out: PiJsonObject = {}
-  const keys = Object.keys(source)
-  let replaced = false
-  for (let i = 0; i < keys.length; i++) {
-    const k = keys[i]!
-    if (k === childKey) {
-      setOwnPiProperty(out, k, childValue)
-      replaced = true
-      continue
-    }
-    copySibling(out, k, source[k]!)
-  }
-  if (!replaced) setOwnPiProperty(out, childKey, childValue)
-  return out
-}
-
-function cloneObjectWithLazyArray(source: PiJsonObject, childKey: string, lazy: LazyArray): PiJsonObject {
-  const out: PiJsonObject = {}
-  const keys = Object.keys(source)
-  let replaced = false
-  for (let i = 0; i < keys.length; i++) {
-    const k = keys[i]!
-    if (k === childKey) {
-      defineLazyArray(out, k, lazy)
-      replaced = true
-      continue
-    }
-    copySibling(out, k, source[k]!)
-  }
-  if (!replaced) defineLazyArray(out, childKey, lazy)
-  return out
+  return isPiArray(value) ? clonePlainArray(value) : clonePlainObject(value)
 }
 
 const S_ROOT = 0
@@ -307,7 +359,8 @@ export class PartialArguments {
 
   // Incremental JSON tree builder state.
   #state = S_ROOT
-  #templateRoot: PiJsonObject | undefined
+  #consumedLen = 0
+  #templateRoot: TemplateObject | undefined
   #stack: TemplateFrame[] = []
   #strBuf = ""
   #strEsc = false
@@ -321,13 +374,12 @@ export class PartialArguments {
 
   // Malformed JSON fallback lexer state (initialized lazily on first syntax error).
   #malformed = false
+  #errorPos = -1
   #fbLength = 0
   #fbFrames: Array<"{" | "["> = []
   #fbCut = 0
   #fbInString = false
   #fbEscaped = false
-  #fbExpectingKey = false
-  #fbLastNonWs = 0
   #lastCut = -1
   #lastCutSuffix = ""
   #lastCutValue: PiJsonObject = {}
@@ -346,16 +398,16 @@ export class PartialArguments {
     this.#dirty = true
   }
 
-  #attachContainer(value: PiJsonObject | PiJsonValue[]): void {
+  #attachContainer(value: TemplateObject | TemplateArray): void {
     const parent = this.#stack[this.#stack.length - 1]!
-    if (parent.type === "{") setOwnPiProperty(parent.container, parent.key!, value)
+    if (parent.type === "{") parent.container.entries.push([parent.key!, value])
     else parent.container.push(value)
   }
 
-  #commitValue(value: PiJsonValue): void {
+  #commitValue(value: TemplateValue): void {
     const parent = this.#stack[this.#stack.length - 1]!
     if (parent.type === "{") {
-      setOwnPiProperty(parent.container, parent.key!, value)
+      parent.container.entries.push([parent.key!, value])
       this.#state = S_OBJ_AFTER
     } else {
       parent.container.push(value)
@@ -379,14 +431,14 @@ export class PartialArguments {
       return true
     }
     if (code === 123 /* { */) {
-      const obj: PiJsonObject = {}
+      const obj: TemplateObject = { entries: [] }
       this.#attachContainer(obj)
       this.#stack.push({ type: "{", container: obj, key: undefined })
       this.#state = S_OBJ_START
       return true
     }
     if (code === 91 /* [ */) {
-      const arr: PiJsonValue[] = []
+      const arr: TemplateArray = []
       this.#attachContainer(arr)
       this.#stack.push({ type: "[", container: arr })
       this.#state = S_ARR_START
@@ -434,7 +486,7 @@ export class PartialArguments {
     return false
   }
 
-  #feedChunk(chunk: string): boolean {
+  #feedChunk(chunk: string): number {
     const len = chunk.length
     for (let i = 0; i < len; i++) {
       if (this.#state === S_VAL_STR || this.#state === S_OBJ_KEY) {
@@ -443,7 +495,7 @@ export class PartialArguments {
           const code = chunk.charCodeAt(i)
           if (this.#strUni > 0) {
             const h = hexDigit(code)
-            if (h < 0) return false
+            if (h < 0) return i
             this.#strUniCode = (this.#strUniCode << 4) | h
             this.#strUni--
             if (this.#strUni === 0) this.#strBuf += String.fromCharCode(this.#strUniCode)
@@ -468,7 +520,10 @@ export class PartialArguments {
                   const h1 = hexDigit(chunk.charCodeAt(i + 2))
                   const h2 = hexDigit(chunk.charCodeAt(i + 3))
                   const h3 = hexDigit(chunk.charCodeAt(i + 4))
-                  if ((h0 | h1 | h2 | h3) < 0) return false
+                  if (h0 < 0) return i + 1
+                  if (h1 < 0) return i + 2
+                  if (h2 < 0) return i + 3
+                  if (h3 < 0) return i + 4
                   this.#strBuf += String.fromCharCode((h0 << 12) | (h1 << 8) | (h2 << 4) | h3)
                   i += 4
                 } else {
@@ -478,7 +533,7 @@ export class PartialArguments {
                 break
               }
               default:
-                return false
+                return i
             }
             i++
             segStart = i
@@ -488,7 +543,7 @@ export class PartialArguments {
             if (i > segStart) this.#strBuf += chunk.slice(segStart, i)
             if (this.#state === S_OBJ_KEY) {
               const top = this.#stack[this.#stack.length - 1]
-              if (!top || top.type !== "{") return false
+              if (!top || top.type !== "{") return i
               top.key = this.#strBuf
               this.#strBuf = ""
               this.#state = S_OBJ_COLON
@@ -505,12 +560,12 @@ export class PartialArguments {
             segStart = i
             continue
           }
-          if (code < 0x20) return false
+          if (code < 0x20) return i
           i++
         }
         if (i >= len) {
           if (segStart < len) this.#strBuf += segStart === 0 ? chunk : chunk.slice(segStart)
-          return true
+          return -1
         }
         continue
       }
@@ -523,7 +578,7 @@ export class PartialArguments {
           if (ns === NUM_MINUS) {
             if (code === 48) this.#numState = NUM_ZERO
             else if (code >= 49 && code <= 57) this.#numState = NUM_INT
-            else return false
+            else return i
           } else if (ns === NUM_ZERO) {
             if (code === 46) this.#numState = NUM_DOT
             else if (code === 101 || code === 69) this.#numState = NUM_EXP
@@ -533,7 +588,7 @@ export class PartialArguments {
               this.#numBuf = ""
               i--
               break
-            } else return false
+            } else return i
           } else if (ns === NUM_INT) {
             if (code >= 48 && code <= 57) {
               // continue digits
@@ -545,10 +600,10 @@ export class PartialArguments {
               this.#numBuf = ""
               i--
               break
-            } else return false
+            } else return i
           } else if (ns === NUM_DOT) {
             if (code >= 48 && code <= 57) this.#numState = NUM_FRAC
-            else return false
+            else return i
           } else if (ns === NUM_FRAC) {
             if (code >= 48 && code <= 57) {
               // continue fraction digits
@@ -559,14 +614,14 @@ export class PartialArguments {
               this.#numBuf = ""
               i--
               break
-            } else return false
+            } else return i
           } else if (ns === NUM_EXP) {
             if (code === 43 || code === 45) this.#numState = NUM_EXP_SIGN
             else if (code >= 48 && code <= 57) this.#numState = NUM_EXP_DIG
-            else return false
+            else return i
           } else if (ns === NUM_EXP_SIGN) {
             if (code >= 48 && code <= 57) this.#numState = NUM_EXP_DIG
-            else return false
+            else return i
           } else {
             if (code >= 48 && code <= 57) {
               // continue exponent digits
@@ -576,20 +631,20 @@ export class PartialArguments {
               this.#numBuf = ""
               i--
               break
-            } else return false
+            } else return i
           }
           i++
         }
         if (i >= len) {
           if (start < len) this.#numBuf += start === 0 ? chunk : chunk.slice(start)
-          return true
+          return -1
         }
         continue
       }
 
       if (this.#state === S_VAL_LIT) {
         while (i < len) {
-          if (chunk.charCodeAt(i) !== this.#litTarget.charCodeAt(this.#litPos)) return false
+          if (chunk.charCodeAt(i) !== this.#litTarget.charCodeAt(this.#litPos)) return i
           this.#litPos++
           if (this.#litPos === this.#litTarget.length) {
             this.#commitValue(this.#litValue)
@@ -597,7 +652,7 @@ export class PartialArguments {
           }
           i++
         }
-        if (i >= len) return true
+        if (i >= len) return -1
         continue
       }
 
@@ -605,8 +660,8 @@ export class PartialArguments {
       if (isJsonWs(code)) continue
       switch (this.#state) {
         case S_ROOT:
-          if (code !== 123 /* { */) return false
-          this.#templateRoot = {}
+          if (code !== 123 /* { */) return i
+          this.#templateRoot = { entries: [] }
           this.#stack.push({ type: "{", container: this.#templateRoot, key: undefined })
           this.#state = S_OBJ_START
           break
@@ -618,61 +673,61 @@ export class PartialArguments {
             this.#state = S_OBJ_KEY
           } else if (code === 125 /* } */) {
             this.#closeContainer()
-          } else return false
+          } else return i
           break
         case S_OBJ_NEXT_KEY:
-          if (code !== 34 /* " */) return false
+          if (code !== 34 /* " */) return i
           this.#strBuf = ""
           this.#strEsc = false
           this.#strUni = 0
           this.#state = S_OBJ_KEY
           break
         case S_OBJ_COLON:
-          if (code !== 58 /* : */) return false
+          if (code !== 58 /* : */) return i
           this.#state = S_OBJ_VAL
           break
         case S_OBJ_AFTER:
           if (code === 44 /* , */) {
             const top = this.#stack[this.#stack.length - 1]
-            if (!top || top.type !== "{") return false
+            if (!top || top.type !== "{") return i
             top.key = undefined
             this.#state = S_OBJ_NEXT_KEY
           } else if (code === 125 /* } */) {
             this.#closeContainer()
-          } else return false
+          } else return i
           break
         case S_ARR_START:
           if (code === 93 /* ] */) {
             this.#closeContainer()
             break
           }
-          if (!this.#startValue(code, chunk, i)) return false
+          if (!this.#startValue(code, chunk, i)) return i
           break
         case S_OBJ_VAL:
         case S_ARR_VAL:
-          if (!this.#startValue(code, chunk, i)) return false
+          if (!this.#startValue(code, chunk, i)) return i
           break
         case S_ARR_AFTER:
           if (code === 44 /* , */) {
             this.#state = S_ARR_VAL
           } else if (code === 93 /* ] */) {
             this.#closeContainer()
-          } else return false
+          } else return i
           break
         case S_DONE:
-          return false
+          return i
         default:
-          return false
+          return i
       }
     }
-    return true
+    return -1
   }
 
   #buildSnapshot(): PiJsonObject {
     const root = this.#templateRoot
     if (!root) return {}
     const depth = this.#stack.length
-    if (depth === 0) return cloneObject(root)
+    if (depth === 0) return cloneTemplateObject(root)
 
     let hasActiveLeaf = false
     let activeLeaf: PiJsonValue = null
@@ -689,13 +744,29 @@ export class PartialArguments {
       }
     }
 
-    let node: PiJsonObject | undefined
-    let lazyArr: LazyArray | undefined
+    if (depth === 1) {
+      const rootFrame = this.#stack[0]!
+      if (rootFrame.type !== "{") return {}
+      const out = materializeObjectEntries(rootFrame.container, rootFrame.container.entries.length)
+      if (hasActiveLeaf) setOwnPiProperty(out, rootFrame.key!, activeLeaf)
+      return out
+    }
+
+    let lazy: LazyContainer
     const inner = this.#stack[depth - 1]!
     if (inner.type === "{") {
-      node = hasActiveLeaf ? cloneObjectWithChild(inner.container, inner.key!, activeLeaf) : cloneObject(inner.container)
+      lazy = {
+        kind: "{",
+        source: inner.container,
+        closedLen: inner.container.entries.length,
+        hasActive: hasActiveLeaf,
+        activeKey: hasActiveLeaf ? inner.key! : "",
+        activeVal: activeLeaf,
+        activeLazy: undefined,
+      }
     } else {
-      lazyArr = {
+      lazy = {
+        kind: "[",
         source: inner.container,
         closedLen: inner.container.length,
         hasActive: hasActiveLeaf,
@@ -704,34 +775,40 @@ export class PartialArguments {
       }
     }
 
-    for (let d = depth - 2; d >= 0; d--) {
+    for (let d = depth - 2; d >= 1; d--) {
       const frame = this.#stack[d]!
       if (frame.type === "{") {
-        const key = frame.key!
-        if (lazyArr !== undefined) {
-          node = key === "__proto__"
-            ? cloneObjectWithChild(frame.container, key, materializeArray(lazyArr))
-            : cloneObjectWithLazyArray(frame.container, key, lazyArr)
-          lazyArr = undefined
-        } else {
-          node = cloneObjectWithChild(frame.container, key, node!)
+        lazy = {
+          kind: "{",
+          source: frame.container,
+          closedLen: frame.container.entries.length - 1,
+          hasActive: true,
+          activeKey: frame.key!,
+          activeVal: null,
+          activeLazy: lazy,
         }
       } else {
-        lazyArr = {
+        lazy = {
+          kind: "[",
           source: frame.container,
           closedLen: frame.container.length - 1,
           hasActive: true,
-          activeElem: node ?? null,
-          activeLazy: lazyArr,
+          activeElem: null,
+          activeLazy: lazy,
         }
-        node = undefined
       }
     }
-    return node!
+
+    const rootFrame = this.#stack[0]!
+    if (rootFrame.type !== "{") return {}
+    const out = materializeObjectEntries(rootFrame.container, rootFrame.container.entries.length - 1)
+    setOwnLazyContainer(out, rootFrame.key!, lazy)
+    return out
   }
 
   #scanFallback(chunk: string): void {
     const base = this.#fbLength
+    const errPos = this.#errorPos
     for (let i = 0; i < chunk.length; i++) {
       const code = chunk.charCodeAt(i)
       if (this.#fbInString) {
@@ -742,71 +819,50 @@ export class PartialArguments {
       }
       if (code === 34 /* " */) {
         this.#fbInString = true
-        this.#fbLastNonWs = 34
       } else if (code === 123 /* { */) {
         this.#fbFrames.push("{")
         this.#fbCut = base + i + 1
-        this.#fbLastNonWs = 123
-        this.#fbExpectingKey = true
       } else if (code === 91 /* [ */) {
         this.#fbFrames.push("[")
         this.#fbCut = base + i + 1
-        this.#fbLastNonWs = 91
-        this.#fbExpectingKey = false
       } else if (code === 125 /* } */ || code === 93 /* ] */) {
         this.#fbFrames.pop()
         this.#fbCut = base + i + 1
-        this.#fbLastNonWs = code
-        this.#fbExpectingKey = false
       } else if (code === 44 /* , */) {
         this.#fbCut = base + i
-        this.#fbLastNonWs = 44
-        const top = this.#fbFrames[this.#fbFrames.length - 1]
-        this.#fbExpectingKey = top === "{"
-      } else if (code === 58 /* : */) {
-        this.#fbLastNonWs = 58
-        this.#fbExpectingKey = false
-      } else if (code > 32) {
-        this.#fbLastNonWs = code
       }
+      if (errPos >= 0 && this.#fbCut > errPos) break
     }
     this.#fbLength = base + chunk.length
   }
 
   #parseFallback(): PiJsonObject {
+    if (this.#errorPos >= 0 && this.#fbCut > this.#errorPos) {
+      const empty: PiJsonObject = {}
+      this.#cached = empty
+      return empty
+    }
     let suffix = ""
     for (let i = this.#fbFrames.length - 1; i >= 0; i--) suffix += this.#fbFrames[i] === "{" ? "}" : "]"
 
-    if (!this.#fbExpectingKey && (this.#fbInString || (this.#fbLastNonWs !== 44 && this.#fbLastNonWs !== 58))) {
-      const source = this.source
-      const whole = this.#fbInString ? (this.#fbEscaped ? source.slice(0, -1) : source) + "\"" : source
-      try {
-        const value: unknown = JSON.parse(whole + suffix)
-        if (isParsedJsonObject(value)) {
-          this.#cached = value
-          return value
-        }
-      } catch {
-        // Fall through to the last safe cut.
-      }
-    }
-
     if (this.#fbCut === this.#lastCut && suffix === this.#lastCutSuffix) {
-      const cloned = cloneObject(this.#lastCutValue)
+      const cloned = clonePlainObject(this.#lastCutValue)
       this.#cached = cloned
       return cloned
     }
     let fallback: PiJsonObject = {}
-    try {
-      const value: unknown = JSON.parse(this.source.slice(0, this.#fbCut) + suffix)
-      if (isParsedJsonObject(value)) fallback = value
-    } catch {
-      // Unparseable prefix falls back to `{}`.
+    if (this.#fbCut > 0) {
+      try {
+        const value: unknown = JSON.parse(this.source.slice(0, this.#fbCut) + suffix)
+        if (isParsedJsonObject(value)) fallback = value
+      } catch {
+        // Unparseable prefix falls back to `{}`.
+      }
     }
     this.#lastCut = this.#fbCut
     this.#lastCutSuffix = suffix
     this.#lastCutValue = fallback
-    const cloned = cloneObject(fallback)
+    const cloned = clonePlainObject(fallback)
     this.#cached = cloned
     return cloned
   }
@@ -818,7 +874,7 @@ export class PartialArguments {
     if (this.#malformed) {
       for (let p = 0; p < this.#pending.length; p++) {
         const chunk = this.#pending[p]!
-        this.#scanFallback(chunk)
+        if (this.#errorPos < 0 || this.#fbCut <= this.#errorPos) this.#scanFallback(chunk)
         this.#chunks.push(chunk)
       }
       this.#pending.length = 0
@@ -828,7 +884,9 @@ export class PartialArguments {
     for (let p = 0; p < this.#pending.length; p++) {
       const chunk = this.#pending[p]!
       this.#chunks.push(chunk)
-      if (!this.#feedChunk(chunk)) {
+      const errIdx = this.#feedChunk(chunk)
+      if (errIdx >= 0) {
+        this.#errorPos = this.#consumedLen + errIdx
         for (let q = p + 1; q < this.#pending.length; q++) this.#chunks.push(this.#pending[q]!)
         this.#pending.length = 0
         this.#malformed = true
@@ -837,6 +895,7 @@ export class PartialArguments {
         this.#scanFallback(this.source)
         return this.#parseFallback()
       }
+      this.#consumedLen += chunk.length
     }
     this.#pending.length = 0
 

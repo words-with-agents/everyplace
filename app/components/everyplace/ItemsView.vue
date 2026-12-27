@@ -14,8 +14,8 @@ import AgentFiles from "./AgentFiles.vue"
 
 const ItemEditor = defineAsyncComponent(() => import("./ItemEditor.vue"))
 
-const props = defineProps<{ kind: "script" | "instruction"; workspace: WorkspaceDetail; itemId?: string }>()
-const emit = defineEmits<{ refresh: [] }>()
+const props = defineProps<{ kind: "script" | "instruction"; workspace: WorkspaceDetail; itemId?: string; hydrateItem?: (itemId: string) => Promise<Item | null> }>()
+const emit = defineEmits<{ refresh: []; hydrated: [itemId: string, version: number, files: Record<string, string> | undefined, body: string] }>()
 
 const copy = computed(() =>
   props.kind === "script"
@@ -37,8 +37,27 @@ const copy = computed(() =>
       },
 )
 
+const hydratedBodies = shallowRef(new Map<string, string>())
+const loadingItemKey = ref<string | null>(null)
+const loadItemError = ref<string | null>(null)
+const inFlightItems = new Map<string, Promise<void>>()
+const itemCacheKey = (item: Pick<Item, "id" | "version">) => `${item.id}:${item.version}`
+
+watch(() => props.workspace.items, current => {
+  if (!hydratedBodies.value.size) return
+  const keys = new Set(current.map(itemCacheKey))
+  hydratedBodies.value = new Map([...hydratedBodies.value].filter(([key]) => keys.has(key)))
+})
+
 const items = computed(() =>
-  props.workspace.items.filter((item) => item.kind === props.kind).sort((a, b) => collator.compare(a.name, b.name)),
+  props.workspace.items
+    .filter((item) => item.kind === props.kind)
+    .map(item => {
+      const cached = hydratedBodies.value.get(itemCacheKey(item))
+      if (!item.bodyDeferred || cached === undefined) return item
+      return { ...item, body: cached, bodyDeferred: false }
+    })
+    .sort((a, b) => collator.compare(a.name, b.name)),
 )
 const draft = ref<Item | null>(null)
 // Instructions also list each computer, to read the agent files it reported.
@@ -66,6 +85,72 @@ watch(scope, async (id, previous) => {
 const machine = computed(() => draft.value ? null : computers.value.find((m) => m.id === machineId.value) ?? null)
 const selected = computed(() => draft.value ?? (machine.value ? null : items.value.find((item) => item.id === selectedId.value)) ?? null)
 const updated = (item: Item) => formatTimeAgo(new Date(item.updatedAt))
+
+async function ensureBody(item: Item | null) {
+  if (import.meta.server) return
+  if (!item || !item.id || !item.bodyDeferred) {
+    loadItemError.value = null
+    return
+  }
+  const key = itemCacheKey(item)
+  if (hydratedBodies.value.has(key)) {
+    loadItemError.value = null
+    return
+  }
+  loadItemError.value = null
+  loadingItemKey.value = key
+  let pending = inFlightItems.get(key)
+  if (!pending) {
+    const workspaceId = props.workspace.id
+    const loader = props.hydrateItem
+      ? props.hydrateItem(item.id)
+      : $fetch<Item>(`/api/workspaces/${workspaceId}/items/${item.id}`)
+    pending = loader
+      .then(fetched => {
+        if (!fetched || workspaceId !== props.workspace.id || !props.workspace.items.some(entry => itemCacheKey(entry) === key)) return
+        if (fetched.version !== item.version) {
+          emit("refresh")
+          return
+        }
+        if (fetched.bodyDeferred) {
+          throw new Error("Incomplete item body")
+        }
+        const next = new Map(hydratedBodies.value)
+        next.set(itemCacheKey(fetched), fetched.body)
+        hydratedBodies.value = next
+        emit("hydrated", fetched.id, fetched.version, fetched.files, fetched.body)
+      })
+      .catch(() => {
+        if (selected.value && itemCacheKey(selected.value) === key) {
+          loadItemError.value = `Couldn't load ${props.kind === "script" ? "script" : "instructions"}. Try again.`
+        }
+      })
+      .finally(() => {
+        inFlightItems.delete(key)
+        if (loadingItemKey.value === key) loadingItemKey.value = null
+      })
+    inFlightItems.set(key, pending)
+  }
+  await pending
+}
+
+watch(
+  () => selected.value && selected.value.id ? `${selected.value.id}:${selected.value.version}:${Boolean(selected.value.bodyDeferred)}` : "",
+  () => { void ensureBody(selected.value) },
+  { immediate: true },
+)
+
+const itemPending = computed(() => Boolean(
+  selected.value
+  && selected.value.id
+  && selected.value.bodyDeferred
+  && !loadItemError.value
+  && (loadingItemKey.value === itemCacheKey(selected.value) || import.meta.server || inFlightItems.has(itemCacheKey(selected.value))),
+))
+
+function retryItem() {
+  void ensureBody(selected.value)
+}
 
 const editor = useTemplateRef<InstanceType<typeof ItemEditorType>>("editor")
 const finishEditing = () => editor.value?.finishEditing() ?? Promise.resolve(true)
@@ -186,9 +271,12 @@ function deleted() {
         :key="selected.id || 'draft'"
         :item="selected"
         :workspace="workspace"
+        :loading="itemPending"
+        :error="loadItemError"
         @saved="saved"
         @deleted="deleted"
         @refresh="emit('refresh')"
+        @retry="retryItem()"
         @close="draft = null"
       />
     </div>

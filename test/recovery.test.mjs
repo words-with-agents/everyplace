@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url"
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { test } from "node:test"
+import { describe, test } from "node:test"
 import { DatabaseSync } from "node:sqlite"
 import { listActions } from "../cli/src/actions.mjs"
 import { superviseOnce, ward } from "../cli/src/recovery.mjs"
@@ -26,13 +26,84 @@ function logged(data) {
 }
 
 /** A fake T3, a data directory for the action log, and a clock the test moves by hand. */
-function ward_(t, overrides = {}) {
+function ward_(t, overrides = {}, { subprocess = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), "everyplace-recovery-"))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const t3 = createT3(root)
   const data = join(root, "data")
   t3.ledger(data)
-  const options = { memory: () => ({ low: true, why: "test" }), capacity: async () => undefined, ...overrides }
+
+  let currentClock = 0
+  let currentBehavior = {}
+  let currentSettings = {}
+  const inProcCalls = []
+  const origClock = t3.clock
+  const origBehave = t3.behave
+  const origSettings = t3.settings
+  t3.clock = (ms) => {
+    currentClock = ms
+    if (subprocess) origClock(ms)
+  }
+  t3.behave = (behavior) => {
+    currentBehavior = behavior
+    if (subprocess) origBehave(behavior)
+  }
+  t3.settings = (settings) => {
+    currentSettings = settings
+    if (subprocess) origSettings(settings)
+  }
+
+  const latestRun = thread => t3.db.prepare("SELECT run_id, ordinal, status FROM orchestration_v2_projection_runs WHERE thread_id = ? ORDER BY ordinal DESC LIMIT 1").get(thread)
+  const inProcess = subprocess ? {} : {
+    show: (thread) => {
+      const run = latestRun(thread)
+      if (!run) return undefined
+      const row = t3.db.prepare("SELECT archived_at AS archivedAt, json_extract(payload_json, '$.lineage.parentThreadId') AS parent FROM orchestration_v2_projection_threads WHERE thread_id = ?").get(thread)
+      return {
+        threadId: thread,
+        latestRunId: run.run_id,
+        status: run.status,
+        activeRunId: ["running", "starting", "queued"].includes(run.status) ? run.run_id : null,
+        pendingRequestCount: currentSettings.pending?.includes(thread) ? 1 : 0,
+        parentThreadId: row.parent,
+        archived: !!row.archivedAt,
+        settled: !!currentSettings.settled?.includes(thread),
+        snoozedUntil: null,
+        snoozed: false,
+      }
+    },
+    sendTo: (thread, text) => {
+      const ledger = new DatabaseSync(join(data, "actions.db"), { readOnly: true })
+      let logged
+      try {
+        logged = ledger.prepare("SELECT COUNT(*) AS n FROM actions WHERE subject = ? AND kind = 'revive' AND outcome = 'pending'").get(thread).n
+      } finally {
+        ledger.close()
+      }
+      inProcCalls.push({ verb: "send", thread, at: currentClock, text, pendingRowBeforeSend: logged })
+      const how = currentBehavior.threads?.[thread] ?? currentBehavior.default ?? "complete"
+      const run = latestRun(thread)
+      const ordinal = run.ordinal + 1
+      const id = `run:${thread}:${ordinal}`
+      const iso = ms => new Date(ms).toISOString()
+      const status = { complete: "completed", outage: "failed", memory: "failed", restart: "interrupted", hold: "running" }[how]
+      const done = how === "hold" ? null : iso(currentClock + 30_000)
+      t3.db.prepare("INSERT INTO orchestration_v2_projection_runs (run_id, thread_id, ordinal, provider, status, requested_at, completed_at, payload_json, provider_instance_id) VALUES (?, ?, ?, 'codex', ?, ?, ?, ?, 'codex')")
+        .run(id, thread, ordinal, status, iso(currentClock), done, JSON.stringify({ startedAt: iso(currentClock), modelSelection: { instanceId: "codex", model: "gpt-6.3-astra" } }))
+      const failure = {
+        outage: { class: "provider_error", code: "httpConnectionFailed", message: "unexpected status 503 Service Unavailable: No available subscription" },
+        memory: { class: "transport_error", code: "oom_kill", message: "Killed: out of memory." },
+      }[how]
+      if (failure) {
+        t3.db.prepare("INSERT INTO orchestration_v2_projection_turn_items (turn_item_id, thread_id, run_id, ordinal, type, status, updated_at, payload_json) VALUES (?, ?, ?, 1, 'error', 'failed', ?, ?)")
+          .run(`item:${id}`, thread, id, iso(currentClock + 30_000), JSON.stringify({ failure }))
+      }
+      t3.db.prepare("UPDATE orchestration_v2_projection_threads SET updated_at = ? WHERE thread_id = ?").run(iso(currentClock + 30_000), thread)
+      return { ok: true }
+    },
+  }
+
+  const options = { memory: () => ({ low: true, why: "test" }), capacity: async () => undefined, ...inProcess, ...overrides }
   return {
     t3, data, root,
     tick: (now, extra = {}) => {
@@ -48,9 +119,11 @@ function ward_(t, overrides = {}) {
       }
     },
     actions: (filter = {}) => (logged(data) ? listActions(data, { limit: 500, ...filter }).reverse() : []),
-    sends: () => t3.calls().filter(call => call.verb === "send"),
+    sends: () => (subprocess ? t3.calls().filter(call => call.verb === "send") : [...inProcCalls]),
   }
 }
+
+describe("recovery supervisor", { concurrency: 6 }, () => {
 
 test("classifies a death from T3's structured failure, never from its text", () => {
   const cause = (status, failure, stopped = false) => classify({ status, failure, stopped })
@@ -92,7 +165,7 @@ test("log-only: decides and records a first revival, and sends nothing", async (
 })
 
 test("a restart death is revived after a short wait, once, with the attempt on the log before the send", async (t) => {
-  const w = ward_(t)
+  const w = ward_(t, {}, { subprocess: true })
   w.t3.dead("a", T0, null)
   w.t3.behave({ default: "hold" })
   await w.tick(T0 + 30_000, { send: true })
@@ -164,7 +237,7 @@ test("leaves alone what is not its own to revive", async (t) => {
 })
 
 test("a thread that finishes after a revival is discharged", async (t) => {
-  const w = ward_(t)
+  const w = ward_(t, {}, { subprocess: true })
   w.t3.dead("a", T0, FAILURES.transient)
   w.t3.behave({ default: "complete" })
   await w.tick(T0 + 2 * MIN, { send: true })
@@ -551,10 +624,30 @@ test("recovery indexes existing actions databases, memoizes capacity per provide
   await w.tick(T0 + 3 * MIN, { capacity: async provider => (calls.push(provider), undefined) })
   assert.deepEqual(calls.sort(), ["claudeAgent", "codex"])
 })
+})
+
+test("superviseOnce batches synchronous actions.db mutations into atomic transactions", async (t) => {
+  const w = ward_(t)
+  // Warm schema & maintenance markers first.
+  await w.tick(T0)
+  for (let i = 0; i < 15; i++) w.t3.dead(`batch-${i}`, T0 + i * 1000, FAILURES.outage)
+
+  let begins = 0
+  const origExec = DatabaseSync.prototype.exec
+  t.mock.method(DatabaseSync.prototype, "exec", function (sql, ...rest) {
+    if (typeof sql === "string" && /^\s*BEGIN\b/i.test(sql)) begins += 1
+    return origExec.call(this, sql, ...rest)
+  })
+
+  await w.tick(T0 + 2 * MIN, { send: false })
+  // 15 deaths -> 15 sawDeath + 1 breaker + 15 route (act + put) + parkOnBreakers batched into <= 3 transactions.
+  assert.ok(begins >= 1 && begins <= 3, `expected <= 3 batched transactions for 15 deaths, saw ${begins}`)
+  for (let i = 0; i < 15; i++) assert.equal(w.row(`batch-${i}`).state, "icu")
+})
 
 test("superviseOnce does not block the event loop on slow t3 spawns and stays compatible with sync mocks", async (t) => {
   // 1. Default showThreadLater + sendMessageLater with a slow t3 binary let 20ms timers fire smoothly.
-  const w = ward_(t)
+  const w = ward_(t, {}, { subprocess: true })
   w.t3.dead("slow", T0, null)
   const slowT3 = join(w.root, "slow-t3")
   writeFileSync(slowT3, `#!/bin/sh

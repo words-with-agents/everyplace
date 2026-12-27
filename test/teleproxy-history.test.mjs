@@ -453,3 +453,40 @@ test("compact prunes only accounts absent from both snapshots and daily using NO
   recordReport(db, [account({ id: acctSnap })], { now: day1400 })
   assert.deepEqual(stateIds(), [acctSnap])
 })
+
+test("compact skips VACUUM when freelist_count is 0 and runs VACUUM when freelist_count > 0", (t) => {
+  const db = openHistory(folder(t))
+  t.after(() => db.close())
+  const baseDay = Math.floor(T0 / DAY) * DAY
+
+  const execSql = []
+  const origExec = db.exec.bind(db)
+  db.exec = (sql) => {
+    execSql.push(sql)
+    return origExec(sql)
+  }
+
+  // Fresh 0-freelist DB: weekly compact marks vacuumed without executing VACUUM.
+  recordReport(db, [account()], { now: baseDay })
+  assert.equal(db.prepare("PRAGMA freelist_count").get().freelist_count, 0)
+  assert.equal(execSql.some(sql => /\bVACUUM\b/i.test(sql)), false, execSql.join(" | "))
+  assert.equal(db.prepare("SELECT value FROM meta WHERE key = 'vacuumed'").get()?.value, String(Math.floor(Math.floor(baseDay / DAY) / 7)))
+
+  // Seed enough old hourly rows to span multiple pages so deleting them creates freelist pages.
+  const ins = db.prepare("INSERT OR REPLACE INTO snapshots VALUES (?, ?, 'codex', ?, 'ready', 80, NULL, 50, NULL, NULL, 'plus', 1, 'Weekly', NULL)")
+  origExec("BEGIN")
+  for (let h = 0; h < 600; h++) ins.run(ID, baseDay + h * HOUR, "work".repeat(12))
+  origExec("COMMIT")
+
+  // Move past the 90-day cutoff into a later week: compact deletes old snapshots (freelist_count > 0) and runs VACUUM.
+  execSql.length = 0
+  const later = baseDay + 130 * DAY
+  compact(db, later)
+  assert.equal(execSql.some(sql => /\bVACUUM\b/i.test(sql)), true, execSql.join(" | "))
+  assert.equal(db.prepare("PRAGMA freelist_count").get().freelist_count, 0)
+
+  // A subsequent week with 0 freelist pages skips VACUUM again.
+  execSql.length = 0
+  compact(db, later + 14 * DAY)
+  assert.equal(execSql.some(sql => /\bVACUUM\b/i.test(sql)), false, execSql.join(" | "))
+})

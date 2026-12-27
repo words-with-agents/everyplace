@@ -48,7 +48,7 @@ function lineSource(tool) {
  * stay unchanged, and windowed polls (`since`) only re-stat files inside the window between
  * periodic full sweeps. Exposes `.locate(sessionId)` for O(1) lookup by session id.
  */
-export function createClaudeFiles(projectsDirs, { fullSweepMs = FULL_SWEEP_MS } = {}) {
+export function createClaudeFiles(projectsDirs, { fullSweepMs = FULL_SWEEP_MS, clock = Date.now } = {}) {
   const dirCache = new Map()
   const byId = new Map()
   let lastFullSweep = 0
@@ -140,7 +140,7 @@ export function createClaudeFiles(projectsDirs, { fullSweepMs = FULL_SWEEP_MS } 
   }
 
   async function files({ since } = {}) {
-    const now = Date.now()
+    const now = clock()
     const fullSweep = since === undefined || now - lastFullSweep >= fullSweepMs
     const rootFiles = await refreshDirs(now)
 
@@ -269,7 +269,7 @@ function codexDateEndMs(parts) {
  * skipping settled `YYYY`, `YYYY/MM`, and `YYYY/MM/DD` directories older than `since - 1d` between
  * periodic full sweeps. Exposes `.locate(sessionId)` for fast lookup by session id.
  */
-export function createCodexFiles(sessionsDirs, { fullSweepMs = FULL_SWEEP_MS } = {}) {
+export function createCodexFiles(sessionsDirs, { fullSweepMs = FULL_SWEEP_MS, clock = Date.now } = {}) {
   const dirCache = new Map()
   const byId = new Map()
   let lastFullSweep = 0
@@ -404,7 +404,7 @@ export function createCodexFiles(sessionsDirs, { fullSweepMs = FULL_SWEEP_MS } =
   }
 
   async function files({ since } = {}) {
-    const now = Date.now()
+    const now = clock()
     const fullSweep = since === undefined || now - lastFullSweep >= fullSweepMs
     await syncTree(now, !fullSweep && since !== undefined ? since - DAY : undefined)
 

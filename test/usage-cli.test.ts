@@ -489,3 +489,67 @@ test("uploadUsage skips idle watch ticks and still uploads after failed uploads,
   assert.equal(uploads, 6)
   assert.equal(await uploadUsage(where, config, 90, cache, day1 + 150_000), false)
 })
+
+test("CLI usage costs matches across actor, project, session, run, and pr with measured and estimated totals", async t => {
+  const home = mkdtempSync(join(tmpdir(), "everyplace-costs-cli-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const data = join(home, "data")
+  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: data }
+  const repoA = join(home, "repo-a")
+  const repoB = join(home, "repo-b")
+  mkdirSync(join(repoA, ".git"), { recursive: true })
+  mkdirSync(join(repoB, ".git"), { recursive: true })
+  const claudeDir = join(home, ".claude", "projects")
+  mkdirSync(claudeDir, { recursive: true })
+  const nowIso = new Date(Date.now() - 2000).toISOString()
+  writeFileSync(join(claudeDir, "session-a.jsonl"), [
+    { type: "user", sessionId: "s-a", uuid: "u-a", cwd: repoA, timestamp: nowIso, message: { role: "user", content: "hello" } },
+    { type: "assistant", sessionId: "s-a", cwd: repoA, costUSD: 0.05, timestamp: nowIso, message: {
+      id: "m-a", model: "claude-sonnet-4-5", usage: { input_tokens: 1000, cache_read_input_tokens: 2000, output_tokens: 100 },
+    } },
+  ].map(e => JSON.stringify(e)).join("\n") + "\n")
+  writeFileSync(join(claudeDir, "session-b.jsonl"), [
+    { type: "user", sessionId: "s-b", uuid: "u-b", cwd: repoB, timestamp: nowIso, message: { role: "user", content: "[T3 Code: scheduled task check]" } },
+    { type: "assistant", sessionId: "s-b", cwd: repoB, timestamp: nowIso, message: {
+      id: "m-b", model: "claude-opus-4-5", usage: { input_tokens: 500, cache_read_input_tokens: 500, output_tokens: 50 },
+    } },
+  ].map(e => JSON.stringify(e)).join("\n") + "\n")
+  writeFileSync(join(claudeDir, "session-none.jsonl"), [
+    { type: "assistant", sessionId: "s-none", timestamp: nowIso, message: {
+      id: "m-c", model: "claude-sonnet-4-5", usage: { input_tokens: 200, cache_read_input_tokens: 0, output_tokens: 20 },
+    } },
+  ].map(e => JSON.stringify(e)).join("\n") + "\n")
+
+  const costs = async (...args: string[]) => {
+    const logs: string[] = []
+    assert.equal(await main(["usage", "costs", "--json", ...args], { env, log: (s: string) => logs.push(s) }), 0)
+    return JSON.parse(logs[0]!).output
+  }
+
+  const byActor = await costs("--group-by", "actor")
+  assert.deepEqual(byActor.map((r: any) => r.key).sort(), ["automation", "human", "unknown"])
+  assert.equal(byActor.find((r: any) => r.key === "human").measuredUsd, 0.05)
+  assert.equal(byActor.find((r: any) => r.key === "human").estimatedUsd, null)
+  assert.ok(byActor.find((r: any) => r.key === "automation").estimatedUsd > 0)
+  assert.equal(byActor.find((r: any) => r.key === "unknown").calls, 1)
+
+  const byProject = await costs("--group-by", "project")
+  assert.deepEqual(byProject.map((r: any) => r.key).sort(), ["repo-a", "repo-b", "unknown"])
+  assert.equal(byProject.find((r: any) => r.key === "repo-a").measuredUsd, 0.05)
+  assert.ok(byProject.find((r: any) => r.key === "repo-b").estimatedUsd > 0)
+
+  const bySession = await costs("--group-by", "session")
+  assert.equal(bySession.length, 3)
+  assert.equal(bySession.reduce((sum: number, r: any) => sum + r.calls, 0), 3)
+
+  const byRun = await costs("--group-by", "run")
+  assert.equal(byRun.length, 3)
+  assert.equal(byRun.filter((r: any) => r.key === "unknown").length, 1)
+
+  const byPr = await costs("--group-by", "pr")
+  assert.equal(byPr.length, 1)
+  assert.equal(byPr[0].key, "unknown")
+  assert.equal(byPr[0].calls, 3)
+
+  assert.deepEqual(await costs("--group-by", "actor", "--from", "2020-01-01", "--to", "2020-01-02"), [])
+})

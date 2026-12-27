@@ -113,6 +113,19 @@ function writeSettings(dir, settings) {
 
 // ---- state and ledger -------------------------------------------------------------------------
 
+function withTx(db, fn) {
+  if (db.isTransaction) return fn()
+  db.exec("BEGIN IMMEDIATE")
+  try {
+    const result = fn()
+    db.exec("COMMIT")
+    return result
+  } catch (error) {
+    try { db.exec("ROLLBACK") } catch {}
+    throw error
+  }
+}
+
 function stmt(c, sql) {
   let prepared = c.stmts.get(sql)
   if (!prepared) c.stmts.set(sql, prepared = c.db.prepare(sql))
@@ -183,57 +196,50 @@ function sawDeath(c, d) {
   stmt(c, "INSERT OR IGNORE INTO recovery_deaths (run, thread, provider, cause, at) VALUES (?, ?, ?, ?, ?)").run(d.run, d.thread, d.provider, d.cause, Date.parse(d.completedAt))
 }
 
-/** Reads T3 and returns the deaths that are new. Everything that is not a death is settled here. */
+/** Reads T3 and settles everything that does not need `show`, then fetches candidate views concurrently. */
 async function ingest(c) {
   const tracked = inWard(c)
   const latest = latestRuns(c.t3dir, iso(c.now - LOOKBACK), tracked.map(row => row.thread))
   c.latest = new Map(latest.map(r => [r.thread, r]))
-  for (const row of tracked) if (!c.latest.has(row.thread)) ignore(c, row, "deleted")
-  const fresh = []
   const candidates = []
-  for (const r of latest) {
-    const row = thread(c, r.thread)
-    const tracking = WARD.includes(row?.state)
-    if (tracking && (r.archivedAt || c.exclude.has(r.thread))) {
-      ignore(c, r, r.archivedAt ? "archived" : "excluded")
-      continue
-    }
-    if (!r.dead) {
-      if (tracking && r.run !== row.run) progress(c, row, r)
-      continue
-    }
-    // T3 may record an interruption or take ownership after the supervisor started waiting.
-    if (tracking && row.run === r.run) {
-      if (r.cause === "stopped") ignore(c, r, "stopped by hand")
-      else if (r.cause === "quota" && r.armed && json(row)?.kind !== "t3")
-        park(c, r, row, "icu", { kind: "t3", resetAt: r.armed.resetAt })
-      continue
-    }
-    // A death is settled once the thread's own row names its run: a pass cut short between the two starts over.
-    if (row?.run === r.run && stmt(c, "SELECT 1 FROM recovery_deaths WHERE run = ?").get(r.run)) continue
-    if (!tracking && Date.parse(r.completedAt) < c.now - LOOKBACK) continue // an old death in a thread that was only touched
-    const reason = r.archivedAt ? "archived" : r.parent ? "a delegate: its parent decides" : c.exclude.has(r.thread) ? "excluded"
-      : r.cause === "stopped" ? "stopped by hand" : r.cause === "other" ? `other: ${r.detail?.code ?? r.detail?.class ?? "no error recorded"}`
-        : r.snoozedUntil > iso(c.now) && !r.armed ? "snoozed by hand" : null
-    if (reason) {
-      sawDeath(c, r)
-      ignore(c, r, reason)
-      continue
-    }
-    candidates.push(r)
-  }
-  if (candidates.length > 0) {
-    const views = await mapConcurrent(candidates, SHOW_CONCURRENCY, r => c.show(r.thread))
-    for (let i = 0; i < candidates.length; i++) {
-      const r = candidates[i]
-      const left = leaveAlone(views[i], r.thread, r.run)
-      if (left?.startsWith("moved on") || left === "T3 could not show the thread") continue // look again next tick
-      sawDeath(c, r)
-      if (left) ignore(c, r, left)
-      else fresh.push(r)
+  const scan = () => {
+    for (const row of tracked) if (!c.latest.has(row.thread)) ignore(c, row, "deleted")
+    for (const r of latest) {
+      const row = thread(c, r.thread)
+      const tracking = WARD.includes(row?.state)
+      if (tracking && (r.archivedAt || c.exclude.has(r.thread))) {
+        ignore(c, r, r.archivedAt ? "archived" : "excluded")
+        continue
+      }
+      if (!r.dead) {
+        if (tracking && r.run !== row.run) progress(c, row, r)
+        continue
+      }
+      // T3 may record an interruption or take ownership after the supervisor started waiting.
+      if (tracking && row.run === r.run) {
+        if (r.cause === "stopped") ignore(c, r, "stopped by hand")
+        else if (r.cause === "quota" && r.armed && json(row)?.kind !== "t3")
+          park(c, r, row, "icu", { kind: "t3", resetAt: r.armed.resetAt })
+        continue
+      }
+      // A death is settled once the thread's own row names its run: a pass cut short between the two starts over.
+      if (row?.run === r.run && stmt(c, "SELECT 1 FROM recovery_deaths WHERE run = ?").get(r.run)) continue
+      if (!tracking && Date.parse(r.completedAt) < c.now - LOOKBACK) continue // an old death in a thread that was only touched
+      const reason = r.archivedAt ? "archived" : r.parent ? "a delegate: its parent decides" : c.exclude.has(r.thread) ? "excluded"
+        : r.cause === "stopped" ? "stopped by hand" : r.cause === "other" ? `other: ${r.detail?.code ?? r.detail?.class ?? "no error recorded"}`
+          : r.snoozedUntil > iso(c.now) && !r.armed ? "snoozed by hand" : null
+      if (reason) {
+        sawDeath(c, r)
+        ignore(c, r, reason)
+        continue
+      }
+      candidates.push(r)
     }
   }
-  return fresh.sort((a, b) => Date.parse(a.completedAt) - Date.parse(b.completedAt))
+  if (tracked.length > 0 || latest.some(r => r.dead)) withTx(c.db, scan)
+  else scan()
+  const views = candidates.length > 0 ? await mapConcurrent(candidates, SHOW_CONCURRENCY, r => c.show(r.thread)) : []
+  return { candidates, views }
 }
 
 // ---- breakers ---------------------------------------------------------------------------------
@@ -319,33 +325,45 @@ async function attempt(c, row, { probe = false } = {}) {
         attempts: review ? row.attempts : row.attempts + 1, review_attempts: row.review_attempts + (review ? 1 : 0), ...patch })
   }
   if (!c.send) {
-    act(c, "revive", row, step, "skipped", { ...detail, mode: "log-only" })
-    return done()
+    withTx(c.db, () => {
+      act(c, "revive", row, step, "skipped", { ...detail, mode: "log-only" })
+      done()
+    })
+    return
   }
   const id = actionId(row, step)
   const quota = row.cause === "quota" ? c.quotaClaims() : null
-  if (!stmt(c, "INSERT OR IGNORE INTO recovery_claims (id, at) VALUES (?, ?)").run(id, c.now).changes) {
-    // An earlier pass stopped after its claim. The message may have gone out, so it counts as sent.
-    updateAction(c.db, id, { outcome: "failed", detail: { cutShort: true } })
-    return done()
-  }
-  if (quota && !quota.claim(row.run)) {
-    act(c, "revive", row, step, "skipped", { ...detail, reason: "quota recovery already claimed" })
-    return done()
-  }
-  act(c, "revive", row, step, "pending", detail)
+  const readyToSend = withTx(c.db, () => {
+    if (!stmt(c, "INSERT OR IGNORE INTO recovery_claims (id, at) VALUES (?, ?)").run(id, c.now).changes) {
+      // An earlier pass stopped after its claim. The message may have gone out, so it counts as sent.
+      updateAction(c.db, id, { outcome: "failed", detail: { cutShort: true } })
+      done()
+      return false
+    }
+    if (quota && !quota.claim(row.run)) {
+      act(c, "revive", row, step, "skipped", { ...detail, reason: "quota recovery already claimed" })
+      done()
+      return false
+    }
+    act(c, "revive", row, step, "pending", detail)
+    return true
+  })
+  if (!readyToSend) return
   const sent = await c.sendMessage(row.thread, text)
-  if (sent.ok || sent.timedOut || sent.uncertain) {
-    const outcome = sent.ok ? "ok" : "failed"
-    updateAction(c.db, id, { outcome, detail: sent.timedOut ? { timedOut: true } : sent.uncertain ? { uncertain: true } : undefined })
-    return done()
-  }
-  // The CLI never started, so release the claim and try the same run again later.
-  updateAction(c.db, id, { outcome: "failed", detail: { error: sent.error } })
-  quota?.release(row.run)
-  stmt(c, "DELETE FROM recovery_claims WHERE id = ?").run(id)
-  if (row.failures + 1 >= FAILED_SENDS) return done()
-  put(c, row.thread, { failures: row.failures + 1, next_at: c.now + FAILED_SEND_RETRY })
+  withTx(c.db, () => {
+    if (sent.ok || sent.timedOut || sent.uncertain) {
+      const outcome = sent.ok ? "ok" : "failed"
+      updateAction(c.db, id, { outcome, detail: sent.timedOut ? { timedOut: true } : sent.uncertain ? { uncertain: true } : undefined })
+      done()
+      return
+    }
+    // The CLI never started, so release the claim and try the same run again later.
+    updateAction(c.db, id, { outcome: "failed", detail: { error: sent.error } })
+    quota?.release(row.run)
+    stmt(c, "DELETE FROM recovery_claims WHERE id = ?").run(id)
+    if (row.failures + 1 >= FAILED_SENDS) done()
+    else put(c, row.thread, { failures: row.failures + 1, next_at: c.now + FAILED_SEND_RETRY })
+  })
 }
 
 /** An icu thread leaves for observation and gets one attempt. */
@@ -407,12 +425,14 @@ function sampleMemory(c) {
   // After a gap in sampling the pressure in between is unknown.
   const since = !low ? undefined : (prevSince === undefined || c.now - Number(seen ?? 0) > SAMPLE_GAP ? String(c.now) : prevSince)
   const set = stmt(c, "INSERT OR REPLACE INTO recovery_kv (key, value) VALUES (?, ?)")
-  set.run("memory_seen", String(c.now))
-  if (since === undefined) {
-    if (prevSince !== undefined) stmt(c, "DELETE FROM recovery_kv WHERE key = 'memory_low_since'").run()
-  } else if (since !== prevSince) {
-    set.run("memory_low_since", since)
-  }
+  withTx(c.db, () => {
+    set.run("memory_seen", String(c.now))
+    if (since === undefined) {
+      if (prevSince !== undefined) stmt(c, "DELETE FROM recovery_kv WHERE key = 'memory_low_since'").run()
+    } else if (since !== prevSince) {
+      set.run("memory_low_since", since)
+    }
+  })
   return since === undefined ? undefined : Number(since)
 }
 
@@ -434,11 +454,27 @@ export async function superviseOnce({ dir, t3dir, now = Date.now(), send = false
       memory: memory ?? (() => memoryState({ slice: agentSlice(process.getuid?.() ?? 0) })),
       capacity: capacity ?? ((provider) => poolCapacity(poolDir, provider, now)),
     }
-    const fresh = await ingest(c)
-    openBreakers(c)
-    for (const d of fresh) route(c, d)
-    parkOnBreakers(c)
-    c.memorySince = sampleMemory(c)
+    const { candidates, views } = await ingest(c)
+    const fresh = []
+    if (candidates.length > 0 || c.outages.length > 0 || stmt(c, "SELECT 1 FROM recovery_breakers WHERE state = 'open' LIMIT 1").get()) {
+      withTx(db, () => {
+        for (let i = 0; i < candidates.length; i++) {
+          const r = candidates[i]
+          const left = leaveAlone(views[i], r.thread, r.run)
+          if (left?.startsWith("moved on") || left === "T3 could not show the thread") continue // look again next tick
+          sawDeath(c, r)
+          if (left) ignore(c, r, left)
+          else fresh.push(r)
+        }
+        fresh.sort((a, b) => Date.parse(a.completedAt) - Date.parse(b.completedAt))
+        openBreakers(c)
+        for (const d of fresh) route(c, d)
+        parkOnBreakers(c)
+        c.memorySince = sampleMemory(c)
+      })
+    } else {
+      c.memorySince = sampleMemory(c)
+    }
     await wake(c)
     let sent = 0
     for (const row of inWard(c).filter(row => ["observation", "review"].includes(row.state) && stillDead(c, row) && !row.tried && row.next_at != null && row.next_at <= now).sort((a, b) => a.next_at - b.next_at)) {
@@ -446,8 +482,11 @@ export async function superviseOnce({ dir, t3dir, now = Date.now(), send = false
       sent++
       await attempt(c, row)
     }
-    for (const row of inWard(c).filter(row => row.state === "observation" && row.tried && now - row.updated_at > QUIET)) {
-      ignore(c, { ...row, completedAt: iso(row.died_at) }, "no newer run after 24 h")
+    const quiet = inWard(c).filter(row => row.state === "observation" && row.tried && now - row.updated_at > QUIET)
+    if (quiet.length > 0) {
+      withTx(db, () => {
+        for (const row of quiet) ignore(c, { ...row, completedAt: iso(row.died_at) }, "no newer run after 24 h")
+      })
     }
     maintainActions(db, now)
     maintain(db, { name: "recovery", now, budgets: recoveryBudgets(now) })

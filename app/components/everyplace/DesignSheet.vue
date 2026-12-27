@@ -10,9 +10,11 @@ const props = defineProps<{ skill: Item; workspace: WorkspaceDetail; loading?: b
 const emit = defineEmits<{ close: []; retry: [] }>()
 const sheet = computed(() => props.skill.files?.[DESIGN_SHEET])
 const waiting = computed(() => Boolean(
-  props.loading || (props.skill.files === undefined && props.skill.filePaths?.includes(DESIGN_SHEET) && !props.error),
+  props.loading || ((props.skill.bodyDeferred || (props.skill.files === undefined && props.skill.filePaths?.includes(DESIGN_SHEET))) && !props.error),
 ))
-const changed = computed(() => sheet.value === undefined ? [] : changedSinceDrawn(sheet.value, skillFiles({ ...props.skill, files: props.skill.files ?? {} })))
+const changed = computed(() => (sheet.value === undefined || props.skill.bodyDeferred)
+  ? []
+  : changedSinceDrawn(sheet.value, skillFiles({ ...props.skill, files: props.skill.files ?? {} })))
 const prompt = computed(() => ({ workspace: props.workspace, item: { id: props.skill.id, kind: "skill" as const, version: props.skill.version } }))
 </script>
 

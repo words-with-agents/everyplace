@@ -47,14 +47,72 @@ test("maintain deletes old rows in batches, keeps the rest, and runs once an hou
   assert.equal(db.prepare("SELECT count(*) AS n FROM t WHERE at = 1").get().n, 0)
 })
 
-test("maintain cuts the WAL back to nothing", (t) => {
-  const { db, file } = store(t)
-  db.exec("PRAGMA wal_autocheckpoint = 0; CREATE TABLE t (v TEXT)")
-  const add = db.prepare("INSERT INTO t VALUES (?)")
-  for (let i = 0; i < 200; i++) add.run("x".repeat(4000))
-  assert.ok(statSync(`${file}-wal`).size > 500_000)
-  maintain(db, { now: 1 })
-  assert.equal(statSync(`${file}-wal`).size, 0)
+test("maintain skips wal_checkpoint on 0-deletion small WAL, and truncates when WAL > WAL_LIMIT, rows deleted, or beforeCheckpoint runs", (t) => {
+  // 1. 0 deletions, no beforeCheckpoint, -wal <= WAL_LIMIT (4 MiB): skip wal_checkpoint(TRUNCATE).
+  {
+    const { db, file } = store(t)
+    db.exec("PRAGMA wal_autocheckpoint = 0; CREATE TABLE t (v TEXT)")
+    const add = db.prepare("INSERT INTO t VALUES (?)")
+    db.exec("BEGIN")
+    for (let i = 0; i < 200; i++) add.run("x".repeat(4000))
+    db.exec("COMMIT")
+    const walBefore = statSync(`${file}-wal`).size
+    assert.ok(walBefore > 500_000 && walBefore <= 4 * 1024 * 1024)
+    const execSql = []
+    const origExec = db.exec.bind(db)
+    db.exec = (sql) => {
+      execSql.push(sql)
+      return origExec(sql)
+    }
+    try {
+      assert.equal(maintain(db, { now: 1 }), true)
+    } finally {
+      db.exec = origExec
+    }
+    assert.equal(execSql.some(sql => /wal_checkpoint/i.test(sql)), false, execSql.join(" | "))
+    assert.ok(statSync(`${file}-wal`).size >= walBefore)
+  }
+
+  // 2. 0 deletions, no beforeCheckpoint, -wal > WAL_LIMIT (4 MiB): truncate WAL to 0.
+  {
+    const { db, file } = store(t)
+    db.exec("PRAGMA wal_autocheckpoint = 0; CREATE TABLE t (v TEXT)")
+    const add = db.prepare("INSERT INTO t VALUES (?)")
+    db.exec("BEGIN")
+    for (let i = 0; i < 1200; i++) add.run("x".repeat(4000))
+    db.exec("COMMIT")
+    assert.ok(statSync(`${file}-wal`).size > 4 * 1024 * 1024)
+    assert.equal(maintain(db, { now: 1 }), true)
+    assert.equal(statSync(`${file}-wal`).size, 0)
+  }
+
+  // 3. deleted > 0 with small -wal <= WAL_LIMIT: truncate WAL to 0.
+  {
+    const { db, file } = store(t)
+    db.exec("PRAGMA wal_autocheckpoint = 0; CREATE TABLE t (at INTEGER, v TEXT)")
+    const add = db.prepare("INSERT INTO t VALUES (?, ?)")
+    db.exec("BEGIN")
+    for (let i = 0; i < 50; i++) add.run(i, "x".repeat(4000))
+    db.exec("COMMIT")
+    assert.ok(statSync(`${file}-wal`).size > 100_000 && statSync(`${file}-wal`).size <= 4 * 1024 * 1024)
+    assert.equal(maintain(db, { now: 1, budgets: [{ table: "t", column: "at", before: 10 }] }), true)
+    assert.equal(statSync(`${file}-wal`).size, 0)
+  }
+
+  // 4. 0 deletions with beforeCheckpoint and small -wal <= WAL_LIMIT: truncate WAL to 0.
+  {
+    const { db, file } = store(t)
+    db.exec("PRAGMA wal_autocheckpoint = 0; CREATE TABLE t (v TEXT)")
+    const add = db.prepare("INSERT INTO t VALUES (?)")
+    db.exec("BEGIN")
+    for (let i = 0; i < 50; i++) add.run("x".repeat(4000))
+    db.exec("COMMIT")
+    assert.ok(statSync(`${file}-wal`).size > 100_000 && statSync(`${file}-wal`).size <= 4 * 1024 * 1024)
+    let ran = 0
+    assert.equal(maintain(db, { now: 1, beforeCheckpoint: () => { ran++ } }), true)
+    assert.equal(ran, 1)
+    assert.equal(statSync(`${file}-wal`).size, 0)
+  }
 })
 
 test("compactDaily folds old hourly rows into one row per day with min, max and last value, and repeats safely", (t) => {

@@ -185,7 +185,9 @@ export function compact(db, now = Date.now()) {
   }
   const week = Math.floor(today / 7)
   if (meta(db, "vacuumed") !== String(week)) {
-    db.exec("PRAGMA wal_checkpoint(TRUNCATE); VACUUM")
+    if ((db.prepare("PRAGMA freelist_count").get()?.freelist_count ?? 0) > 0) {
+      db.exec("PRAGMA wal_checkpoint(TRUNCATE); VACUUM")
+    }
     setMeta(db, "vacuumed", week)
   }
 }

@@ -32,14 +32,64 @@ const profile = ref<string>()
 const skipped = ref<number[]>([])
 const pending = shallowRef<unknown>()
 const origin = ref("")
+const hydratedItems = shallowRef(new Map<string, Item>())
+const itemCacheKey = (item: Pick<Item, "id" | "version">) => `${item.id}:${item.version}`
+class HydrateImportError extends Error {}
 
-function review(value: unknown, server = "") {
+async function hydrateCollidingItems(value: unknown, server = ""): Promise<ReturnType<typeof reviewImport> | undefined> {
+  if (!Array.isArray(value)) return undefined
+  const result = reviewImport(value, server, props.workspace.importProfile)
+  if (result.selfHosted && !server) return result
+  const rowKeys = new Set<string>()
+  for (const row of result.rows) {
+    if (row.kind === "skill" || row.kind === "instruction") rowKeys.add(`${row.kind}\0${row.name}`)
+  }
+  if (!rowKeys.size) return result
+  const colliding = props.workspace.items.filter(item =>
+    item.bodyDeferred
+    && (item.kind === "skill" || item.kind === "instruction")
+    && rowKeys.has(`${item.kind}\0${item.name}`)
+    && !hydratedItems.value.has(itemCacheKey(item)),
+  )
+  if (!colliding.length) return result
+  const workspaceId = props.workspace.id
+  const next = new Map(hydratedItems.value)
+  try {
+    if (colliding.length > 12) {
+      const full = await $fetch<WorkspaceDetail>(`/api/workspaces/${workspaceId}`, { query: { files: "paths" } })
+      const byId = new Map(full.items.map(item => [item.id, item]))
+      for (const item of colliding) {
+        const fetched = byId.get(item.id)
+        if (!fetched || fetched.id !== item.id || fetched.version !== item.version || fetched.bodyDeferred) throw new HydrateImportError("Incomplete item body")
+        next.set(itemCacheKey(item), fetched)
+      }
+    } else {
+      const queue = colliding.slice()
+      const workers = Array.from({ length: Math.min(6, queue.length) }, async () => {
+        while (queue.length) {
+          const item = queue.shift()!
+          const fetched = await $fetch<Item>(`/api/workspaces/${workspaceId}/items/${item.id}`)
+          if (!fetched || fetched.id !== item.id || fetched.version !== item.version || fetched.bodyDeferred) throw new HydrateImportError("Incomplete item body")
+          next.set(itemCacheKey(item), fetched)
+        }
+      })
+      await Promise.all(workers)
+    }
+  } catch (error) {
+    if (error instanceof HydrateImportError) throw error
+    throw new HydrateImportError("Couldn't load existing library items to check for duplicates. Try again.")
+  }
+  hydratedItems.value = next
+  return result
+}
+
+function review(value: unknown, server = "", parsed?: ReturnType<typeof reviewImport>) {
   if (!Array.isArray(value)) {
     const { importProfile, items, inventory: previous } = props.workspace
     inventory.value = { ...reviewInventory(value, importProfile, items), profile: importProfile, version: previous?.version ?? 0 }
     return
   }
-  const result = reviewImport(value, server, props.workspace.importProfile)
+  const result = parsed ?? reviewImport(value, server, props.workspace.importProfile)
   if (result.selfHosted && !server) {
     pending.value = value
     return
@@ -48,7 +98,7 @@ function review(value: unknown, server = "") {
   profile.value = result.profile
   const legacySkills = result.profile ? new Map<string, Item>() : undefined
   if (legacySkills) {
-    for (const item of props.workspace.items) {
+    for (const item of workspaceItems.value) {
       if (item.kind === "skill" && item.source === "file:skillrc-local" && !legacySkills.has(item.name)) {
         legacySkills.set(item.name, item)
       }
@@ -63,22 +113,36 @@ function review(value: unknown, server = "") {
   if (!result.rows.length) failure.value = "No items could be imported. Check the file format and remove unsupported fields."
 }
 
-function useServer() {
+async function useServer() {
   const server = executorOrigin(origin.value)
-  if (!server) return
+  if (!server || busy.value) return
   failure.value = ""
+  busy.value = true
   try {
-    review(pending.value, server)
-  } catch {
-    failure.value = "This server would create duplicate connections. Check the file and server address."
+    const parsed = await hydrateCollidingItems(pending.value, server)
+    review(pending.value, server, parsed)
+  } catch (error) {
+    failure.value = error instanceof HydrateImportError
+      ? "Couldn't load existing library items to check for duplicates. Try again."
+      : "This server would create duplicate connections. Check the file and server address."
+  } finally {
+    busy.value = false
   }
 }
 const selected = ref<boolean[]>([])
 let addedIndex = indexImportItems([])
 const addedVersion = ref(0)
 const source = "file:everyplace-executor.json"
-const workspaceItems = computed(() => props.workspace.items)
-const workspaceIndex = computed(() => entries.value.length ? indexImportItems(workspaceItems.value) : undefined)
+const workspaceItems = computed(() => {
+  if (!hydratedItems.value.size) return props.workspace.items
+  return props.workspace.items.map(item => hydratedItems.value.get(itemCacheKey(item)) ?? item)
+})
+const reviewStale = computed(() => {
+  if (!entries.value.length) return false
+  const keys = new Set(entries.value.map(row => `${row.kind}\0${row.name}`))
+  return workspaceItems.value.some(item => item.bodyDeferred && keys.has(`${item.kind}\0${item.name}`))
+})
+const workspaceIndex = computed(() => entries.value.length && !reviewStale.value ? indexImportItems(workspaceItems.value) : undefined)
 const imported = computed(() => workspaceItems.value.filter(item => item.kind === "connection" && item.source === source))
 const viaExecutor = computed(() => imported.value.filter(item => {
   const url = new URL(item.body)
@@ -112,6 +176,7 @@ function reset() {
   origin.value = ""
   selected.value = []
   entries.value = []
+  hydratedItems.value = new Map()
   addedIndex = indexImportItems([])
   addedVersion.value++
 }
@@ -126,11 +191,15 @@ onChange(async files => {
   }
   busy.value = true
   try {
-    review(JSON.parse(await file.text()))
+    const value: unknown = JSON.parse(await file.text())
+    const parsed = await hydrateCollidingItems(value)
+    review(value, "", parsed)
   } catch (error) {
     failure.value = error instanceof ImportProfileError
       ? error.message
-      : "Check the file with your agent. Use the JSON format in the prompt, with unique names and no extra fields."
+      : error instanceof HydrateImportError
+        ? "Couldn't load existing library items to check for duplicates. Try again."
+        : "Check the file with your agent. Use the JSON format in the prompt, with unique names and no extra fields."
   } finally {
     busy.value = false
   }
@@ -247,7 +316,7 @@ async function save() {
           <p>Enter the HTTPS origin for this batch. Use a separate file for each installation.</p>
           <UiInput id="executor-origin" v-model="origin" type="url" placeholder="https://executor.example.com" />
           <p v-if="origin && !executorOrigin(origin)" role="alert" class="text-error">Enter the origin only. Leave out paths, credentials and query parameters.</p>
-          <UiButton label="Review connections" :disabled="!executorOrigin(origin)" @click="useServer" />
+          <UiButton label="Review connections" :disabled="busy || !executorOrigin(origin)" :loading="busy" @click="useServer" />
         </template>
         <template v-else-if="!rows.length">
           <p v-if="imported.length" class="rounded-md bg-muted p-3">
@@ -297,7 +366,8 @@ async function save() {
         <p v-if="skipped.length" role="alert" class="text-warning">
           Skipped invalid entries at positions {{ skipped.join(", ") }}. Correct those entries and choose the file again to retry.
         </p>
-        <p v-if="failure && !rows.length && !inventory" role="alert" class="text-error">{{ failure }}</p>
+        <p v-if="reviewStale" role="alert" class="text-error">Library items changed. Choose the file again to review the latest versions.</p>
+        <p v-else-if="failure && !rows.length && !inventory" role="alert" class="text-error">{{ failure }}</p>
         <UiButton variant="outline" icon="i-lucide-file-up" :disabled="busy" :label="rows.length || inventory ? 'Choose another file' : 'Choose file'" @click="choose()" />
       </div>
     </template>

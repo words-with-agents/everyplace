@@ -207,8 +207,15 @@ function deriveMachineExclusions(
 /** The server's order for kind and name: SQLite compares them as plain text. */
 const byKindAndName = (a: Item, b: Item) => a.kind === b.kind ? Number(a.name > b.name) - Number(a.name < b.name) : Number(a.kind > b.kind) - Number(a.kind < b.kind)
 
-function preserveHydratedFiles(next: Item, prev: Item | undefined): Item {
-  if (next.files !== undefined || prev?.files === undefined || prev.version !== next.version) return next
+function preserveHydratedItem(next: Item, prev: Item | undefined): Item {
+  if (!prev || prev.version !== next.version) return next
+  const keepFiles = next.files === undefined && prev.files !== undefined
+  const keepBody = Boolean(next.bodyDeferred) && !prev.bodyDeferred
+  if (!keepFiles && !keepBody) return next
+  if (keepBody) {
+    const { bodyDeferred: _deferred, bodyLength: _length, ...rest } = next
+    return { ...rest, body: prev.body, ...(keepFiles && { files: prev.files }) }
+  }
   return { ...next, files: prev.files }
 }
 
@@ -255,7 +262,7 @@ export function applyWorkspacePoll(previous: WorkspaceDetail, update: WorkspaceP
       if (previous.items.length !== delta.count) return null
     } else {
       const byId = ensurePrevById()
-      const deltaItems = delta.items.map(item => preserveHydratedFiles(item, byId.get(item.id)))
+      const deltaItems = delta.items.map(item => preserveHydratedItem(item, byId.get(item.id)))
       const changed = new Set(deltaItems.map(item => item.id))
       items = [...previous.items.filter(item => !changed.has(item.id)), ...deltaItems].sort(byKindAndName)
       if (items.length !== delta.count) return null
@@ -263,7 +270,7 @@ export function applyWorkspacePoll(previous: WorkspaceDetail, update: WorkspaceP
     }
   } else if (update.items) {
     const byId = ensurePrevById()
-    items = update.items.map(item => preserveHydratedFiles(item, byId.get(item.id)))
+    items = update.items.map(item => preserveHydratedItem(item, byId.get(item.id)))
     if (items.length !== previous.items.length) {
       itemsAffectTargets = true
     } else {
