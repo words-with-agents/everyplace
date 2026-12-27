@@ -1,30 +1,90 @@
 import assert from "node:assert/strict"
 import { existsSync } from "node:fs"
+import { readFile } from "node:fs/promises"
 import { test } from "node:test"
+import sharp from "sharp"
 import { safeParse } from "valibot"
+import { plugins } from "@everyplace/ai-plugins"
 import { ItemBody } from "../server/utils/everyplace-schemas.ts"
-import { connectionCatalog, connectionConfig, directServers, logoStyle, logosPerSheet, searchCatalog } from "../app/utils/connection-catalog.ts"
+import { connectionCatalog, connectionConfig, directServers, logoSpriteVersion, logoStyle, logosPerSheet, logosPerSide, searchCatalog } from "../app/utils/connection-catalog.ts"
+import whitePlates from "../app/utils/logo-plates.json" with { type: "json" }
+import docsProviders from "../scripts/plugin-catalog-docs.json" with { type: "json" }
+import { hashSpriteSheets, orderCatalogApps } from "../scripts/update-connection-catalog.mjs"
 import catalog from "../public/executor-catalog.json" with { type: "json" }
 
-test("the public Executor snapshot keeps the catalog order with one local logo per app", () => {
+test("the public Executor snapshot keeps the catalog order with one local logo per app", async () => {
   assert.ok(catalog.length > 1800)
   assert.equal(new Set(catalog.map(app => app.id)).size, catalog.length)
   assert.deepEqual(catalog.slice(0, 3).map(app => app.id), ["gmail", "google-calendar", "google-drive"])
+  assert.match(logoSpriteVersion, /^[a-f0-9]{8}$/)
+
+  const sheetCount = Math.ceil(catalog.length / logosPerSheet)
+  const expectedSidePx = logosPerSide * 40
+  const sheetsByPrefix = new Map<string, Buffer[]>()
+  for (const prefix of ["executor-logos", "executor-logos-dark"]) {
+    const buffers: Buffer[] = []
+    for (let sheet = 0; sheet < sheetCount; sheet++) {
+      const fileUrl = new URL(`../public/${prefix}-${sheet}.webp`, import.meta.url)
+      assert.ok(existsSync(fileUrl), `missing ${prefix}-${sheet}.webp`)
+      const buf = await readFile(fileUrl)
+      const meta = await sharp(buf).metadata()
+      assert.equal(meta.width, expectedSidePx)
+      assert.equal(meta.height, expectedSidePx)
+      buffers.push(buf)
+    }
+    sheetsByPrefix.set(prefix, buffers)
+  }
+  assert.equal(logoSpriteVersion, hashSpriteSheets(sheetsByPrefix))
+
   for (const [index, app] of catalog.entries()) {
     assert.equal(app.icon, index)
     const sheet = Math.floor(index / logosPerSheet)
-    assert.equal(logoStyle(app.icon)["--logo-light"], `url(/executor-logos-${sheet}.webp)`)
-    assert.equal(logoStyle(app.icon)["--logo-dark"], `url(/executor-logos-dark-${sheet}.webp)`)
-    if (index % logosPerSheet === 0) {
-      assert.ok(existsSync(new URL(`../public/executor-logos-${sheet}.webp`, import.meta.url)))
-      assert.ok(existsSync(new URL(`../public/executor-logos-dark-${sheet}.webp`, import.meta.url)))
-    }
+    const x = index % logosPerSide
+    const y = Math.floor(index / logosPerSide) % logosPerSide
+    const style = logoStyle(app.icon)
+    assert.equal(style["--logo-light"], `url(/executor-logos-${sheet}.webp?v=${logoSpriteVersion})`)
+    assert.equal(style["--logo-dark"], `url(/executor-logos-dark-${sheet}.webp?v=${logoSpriteVersion})`)
+    assert.equal(style.backgroundSize, `${logosPerSide}em`)
+    assert.equal(style.backgroundPosition, `-${x}em -${y}em`)
   }
-  assert.equal(logoStyle(logosPerSheet - 1).backgroundPosition, "-11em -11em")
+  assert.equal(logoStyle(logosPerSheet - 1).backgroundPosition, `-${logosPerSide - 1}em -${logosPerSide - 1}em`)
   assert.equal(logoStyle(logosPerSheet).backgroundPosition, "-0em -0em")
 })
 
+test("repacked sprite layout keeps /catalog plugins, GuidedSkill defaults, and AppPicker All on sheet 0", () => {
+  const byId = new Map(catalog.map(app => [app.id, app]))
+
+  for (const plugin of plugins) {
+    const entry = byId.get(plugin.id)
+    assert.ok(entry, `built-in plugin ${plugin.id} missing from snapshot`)
+    assert.equal(Math.floor(entry.icon / logosPerSheet), 0, `built-in plugin ${plugin.id} should sit on sheet 0`)
+  }
+
+  for (const id of Object.keys(docsProviders)) {
+    const entry = byId.get(id)
+    if (entry) assert.equal(Math.floor(entry.icon / logosPerSheet), 0, `docs plugin ${id} should sit on sheet 0`)
+  }
+
+  for (const id of ["granola", "wispr-flow", "gmail", "notion", "linear", "todoist", "slack", "google-sheets"]) {
+    const entry = byId.get(id)
+    assert.ok(entry, `GuidedSkill default ${id} missing from snapshot`)
+    assert.equal(Math.floor(entry.icon / logosPerSheet), 0, `GuidedSkill default ${id} should sit on sheet 0`)
+  }
+
+  const firstPage = connectionCatalog(catalog).slice(0, 60)
+  const sheets = new Set(firstPage.filter(app => app.icon !== undefined).map(app => Math.floor(app.icon! / logosPerSheet)))
+  assert.deepEqual([...sheets], [0], "AppPicker All first 60 apps should stay on sheet 0")
+
+  // Repacking order is deterministic and already applied to the snapshot on disk.
+  assert.deepEqual(orderCatalogApps(catalog).map(app => app.id), catalog.map(app => app.id))
+})
+
 test("only low-contrast marks get a white backing on the dark canvas", () => {
+  assert.equal(new Set(whitePlates).size, whitePlates.length)
+  assert.deepEqual(whitePlates, [...whitePlates].sort((a, b) => a - b))
+  for (const icon of whitePlates) {
+    assert.ok(Number.isInteger(icon) && icon >= 0 && icon < catalog.length)
+  }
   const plate = (id: string) => logoStyle(catalog.find(app => app.id === id)!.icon)["--logo-plate"]
   assert.equal(plate("ashby"), "#fff")
   assert.equal(plate("twitter"), "transparent")
