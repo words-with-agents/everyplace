@@ -1346,3 +1346,142 @@ test("Antigravity reverse-order tail and incremental resume match full decode ac
   assert.equal(fromLegacy.restarted, true)
   assert.equal(fromLegacy.messages.length, full.total + 2)
 })
+
+test("Antigravity resume detects equal-length edits to step 1 past the 4-row boundary across live watch and reconnects", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-link-ag-eqlen-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const { env, where } = fixtures(root)
+  const conversation = antigravity(where.home, root)
+  t.after(() => conversation.close())
+  const { path } = conversation
+
+  // Six finished steps so idx = 1 ("Which tests are slow?") sits outside any 4-row tail boundary.
+  conversation.add(
+    antigravityStep(4, { prompt: "Fifth finished step" }),
+    antigravityStep(5, { reply: "Sixth finished step" }),
+  )
+
+  const agData = join(where.home, ".gemini", "antigravity-cli")
+  const source = antigravitySource(agData)
+  const db = new DatabaseSync(path)
+  t.after(() => db.close())
+
+  const original = db.prepare("SELECT step_payload FROM steps WHERE idx = 1").get().step_payload
+  const flipFirst = (from, to) => {
+    const mutated = Buffer.from(original)
+    const offset = mutated.indexOf(Buffer.from(from))
+    assert.ok(offset >= 0, `expected "${from}" in step 1 payload`)
+    mutated.set(Buffer.from(to), offset)
+    assert.equal(mutated.length, original.length)
+    return mutated
+  }
+
+  // Direct resume + fresh source instance (reconnect) both detect a 1-char capitalization change at idx = 1.
+  const start = await source.resume(path)
+  assert.equal(start.messages.length, 6)
+  assert.equal(start.messages[0].blocks[0].text, "Which tests are slow?")
+
+  const lower = flipFirst("Which", "which")
+  db.prepare("UPDATE steps SET step_payload = ? WHERE idx = 1").run(lower)
+  const reset = await source.resume(path, { position: start.position })
+  assert.equal(reset.restarted, true)
+  assert.equal(reset.messages.length, 6)
+  assert.equal(reset.messages[0].blocks[0].text, "which tests are slow?")
+
+  const reconnected = await antigravitySource(agData).resume(path, { position: start.position })
+  assert.equal(reconnected.restarted, true)
+  assert.equal(reconnected.messages[0].blocks[0].text, "which tests are slow?")
+
+  // Live watched session emits a reset event, and reconnecting after an offline equal-length edit does not reuse stale text.
+  db.prepare("UPDATE steps SET step_payload = ? WHERE idx = 1").run(original)
+  const events = createEventLog()
+  const sessions = createSessions({ sources: sessionSources(env, where), events, recorder: createSpanRecorder({ sink() {} }), logger: quiet, t3Dir: join(where.home, ".t3"), sendable: () => null })
+  t.after(() => sessions.close())
+  const topic = `session:antigravity:${ANTIGRAVITY_ID}`
+  const seen = []
+  events.subscribe(topic, event => seen.push(event.data))
+
+  sessions.retain(topic)
+  const initialSnap = await sessions.snapshot(topic, {})
+  assert.equal(initialSnap.data.messages.length, 6)
+  assert.equal(initialSnap.data.messages[0].text, "Which tests are slow?")
+
+  db.prepare("UPDATE steps SET step_payload = ? WHERE idx = 1").run(lower)
+  await until(() => seen.some(data => data.type === "reset"), "reset event after equal-length edit at idx 1")
+  const resetEvent = seen.find(data => data.type === "reset")
+  assert.equal(resetEvent.messages.length, 6)
+  assert.equal(resetEvent.messages[0].text, "which tests are slow?")
+
+  // Disconnect (caches position + recent messages), mutate capitalization offline, then reconnect.
+  sessions.release(topic)
+  assert.equal(sessions.watching(), 0)
+  const upper = flipFirst("Which", "WHICH")
+  db.prepare("UPDATE steps SET step_payload = ? WHERE idx = 1").run(upper)
+
+  sessions.retain(topic)
+  t.after(() => sessions.release(topic))
+  const afterReconnect = await sessions.snapshot(topic, {})
+  assert.equal(afterReconnect.data.messages.length, 6)
+  assert.equal(afterReconnect.data.messages[0].text, "WHICH tests are slow?")
+})
+
+test("Antigravity tail.total matches full read when nonempty GENERIC steps without a toolCallId precede the suffix", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-link-ag-generic-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const agConv = antigravity(root, root)
+  t.after(() => agConv.close())
+  const agData = join(root, ".gemini", "antigravity-cli")
+  const source = antigravitySource(agData)
+  const { path } = agConv
+
+  // Build valid nonempty GENERIC (132) payloads lacking a toolCallId (field 5 -> 4 -> 1).
+  const varint = (value) => {
+    const out = []
+    for (; value >= 0x80; value = Math.floor(value / 0x80)) out.push((value % 0x80) | 0x80)
+    return [...out, value]
+  }
+  const pb = fields => Buffer.concat(fields.map(([field, value]) => {
+    if (typeof value === "number") return Buffer.from([...varint(field * 8), ...varint(value)])
+    const bytes = Array.isArray(value) ? pb(value) : Buffer.from(value)
+    return Buffer.concat([Buffer.from([...varint(field * 8 + 2), ...varint(bytes.length)]), bytes])
+  }))
+  const genericNoToolId = pb([[5, [[1, [[1, 1700000010]]]]], [140, [[2, [[1, "orphan output"]]]]]])
+  const bomOnlyUser = pb([[5, [[1, [[1, 1700000011]]]]], [19, [[2, Buffer.from([0xef, 0xbb, 0xbf])]]]])
+
+  const db = new DatabaseSync(path)
+  t.after(() => db.close())
+  const ins = db.prepare("INSERT INTO steps (step_type, status, step_payload) VALUES (?, 3, ?)")
+  // Nonempty non-yielding steps BEFORE the requested suffix.
+  ins.run(132, genericNoToolId)
+  ins.run(132, Buffer.from("raw-non-proto-bytes"))
+  ins.run(14, bomOnlyUser)
+  agConv.add(
+    antigravityStep(10, { prompt: "After orphan generic 1" }),
+    antigravityStep(11, { reply: "After orphan generic 2" }),
+    antigravityStep(12, { prompt: "Final prompt" }),
+  )
+
+  const fullMessages = []
+  for await (const message of source.read({ sessionId: ANTIGRAVITY_ID })) fullMessages.push(message)
+  assert.equal(fullMessages.length, 7)
+
+  // Cold tail(1) and warm tails at every limit must match full read count and suffix.
+  for (const limit of [1, 2, 3, 7, 20]) {
+    const tailed = await source.tail(path, limit)
+    assert.equal(tailed.total, fullMessages.length, `tail(${limit}).total diverged from full read`)
+    assert.deepStrictEqual(tailed.messages, fullMessages.slice(-limit), `tail(${limit}).messages diverged`)
+  }
+
+  // Fresh source instance (cold cache) with limit=1 also matches exact full count.
+  const coldTail1 = await antigravitySource(agData).tail(path, 1)
+  assert.equal(coldTail1.total, fullMessages.length)
+  assert.deepStrictEqual(coldTail1.messages, fullMessages.slice(-1))
+
+  // Warm cache increment: appending a nonempty GENERIC without toolCallId + one real message adds +1 (not +2).
+  ins.run(132, genericNoToolId)
+  agConv.add(antigravityStep(13, { reply: "Final reply" }))
+  const afterAppend = await source.tail(path, 1)
+  assert.equal(afterAppend.total, fullMessages.length + 1)
+  assert.equal(afterAppend.messages.length, 1)
+  assert.equal(afterAppend.messages[0].blocks[0].text, "Final reply")
+})
