@@ -1236,6 +1236,367 @@ describe("incremental partial arguments and batched Pi streams", () => {
     }
   })
 
+  it("handles malformed JSON streaming with exact char-by-char parity and linear scaling", () => {
+    const referenceParse = (source: string): Record<string, unknown> => {
+      const stack: string[] = []
+      let cut = 0
+      let inString = false
+      let escaped = false
+      let lastNonWs = 0
+      for (let i = 0; i < source.length; i++) {
+        const code = source.charCodeAt(i)
+        if (inString) {
+          if (escaped) escaped = false
+          else if (code === 92) escaped = true
+          else if (code === 34) inString = false
+          continue
+        }
+        if (code === 34) {
+          inString = true
+          lastNonWs = 34
+        } else if (code === 123 || code === 91) {
+          stack.push(code === 123 ? "}" : "]")
+          cut = i + 1
+          lastNonWs = code
+        } else if (code === 125 || code === 93) {
+          stack.pop()
+          cut = i + 1
+          lastNonWs = code
+        } else if (code === 44) {
+          cut = i
+          lastNonWs = 44
+        } else if (code > 32) {
+          lastNonWs = code
+        }
+      }
+      let suffix = ""
+      for (let i = stack.length - 1; i >= 0; i--) suffix += stack[i]!
+      if (inString || (lastNonWs !== 44 && lastNonWs !== 58)) {
+        const whole = inString ? (escaped ? source.slice(0, -1) : source) + "\"" : source
+        try {
+          const val: unknown = JSON.parse(whole + suffix)
+          if (val !== null && typeof val === "object" && !Array.isArray(val)) return { ...val }
+        } catch {
+          // Fall through to cut.
+        }
+      }
+      try {
+        const val: unknown = JSON.parse(source.slice(0, cut) + suffix)
+        if (val !== null && typeof val === "object" && !Array.isArray(val)) return { ...val }
+      } catch {
+        // Fallback.
+      }
+      return {}
+    }
+
+    const malformedPayloads = [
+      // Raw unescaped newline and tab inside strings, with post-error keys
+      '{"ok":1,"bad":"line1\nline2","k1":"v1","k2":2}',
+      '{"ok":1,"bad":"col1\tcol2","k1":[1,2],"k2":{"x":3}}',
+      // Invalid escape \q and invalid \uXXXX (both inline 4-char and split)
+      '{"ok":1,"bad":"abc\\qdef","after":"x","more":2}',
+      '{"ok":1,"bad":"\\u00g1","after":2}',
+      '{"ok":1,"bad":"\\u00"}',
+      // Trailing commas in objects and arrays
+      '{"a":1,"b":2,}',
+      '{"a":[1,2,],"b":3}',
+      '{"a":1,,"b":2}',
+      // Trailing garbage after completed root object
+      '{"a":1} trailing',
+      '{"a":1} trailing, more',
+      '{"a":1} {"b":2}',
+      '{"a":1},',
+      '{"a":1}, {"b":2}',
+      '{"a":1}}',
+      // Malformed number/literal followed by post-error keys
+      '{"a":1,"b":1e,"c":2}',
+      '{"a":1,"b":01,"c":2}',
+      '{"a":1,"b":truex,"c":2}',
+      // Non-object root and garbage before any brace
+      '[1,2,3], {"a":1}',
+      'not_json_at_all,{"a":1}',
+    ]
+
+    // 1. Char-by-char strict parity across all malformed payloads
+    for (const payload of malformedPayloads) {
+      const parser = new PartialArguments()
+      for (let i = 0; i < payload.length; i++) {
+        parser.push(payload[i]!)
+        assert.deepStrictEqual(
+          parser.parse(),
+          referenceParse(payload.slice(0, i + 1)),
+          `malformed char-by-char mismatch at ${i} for ${JSON.stringify(payload.slice(0, i + 1))}`,
+        )
+      }
+      assert.equal(parser.source, payload)
+    }
+
+    // 2. Random chunk parity across all malformed payloads
+    let seed = 0x51a7_3c11
+    const nextRand = (max: number): number => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+      return (seed % max) + 1
+    }
+    for (let trial = 0; trial < 4; trial++) {
+      for (const payload of malformedPayloads) {
+        const parser = new PartialArguments()
+        let pos = 0
+        while (pos < payload.length) {
+          const end = Math.min(payload.length, pos + nextRand(7))
+          parser.push(payload.slice(pos, end))
+          pos = end
+          assert.deepStrictEqual(
+            parser.parse(),
+            referenceParse(payload.slice(0, pos)),
+            `malformed chunk mismatch trial ${trial} pos ${pos}`,
+          )
+        }
+        assert.equal(parser.source, payload)
+      }
+    }
+
+    // 3. Linear scaling on 200 KB malformed string (raw \n) + 5,000 post-error keys with 0 thrown JSON.parse calls
+    {
+      const parser = new PartialArguments()
+      const origParse = JSON.parse
+      let parseCalls = 0
+      let parseThrows = 0
+      JSON.parse = ((...args: Parameters<typeof JSON.parse>) => {
+        parseCalls++
+        try {
+          return origParse(...args)
+        } catch (error) {
+          parseThrows++
+          throw error
+        }
+      })
+      const t0 = performance.now()
+      try {
+        parser.push('{"ok":1,"bad":"start\n')
+        assert.deepStrictEqual(parser.parse(), { ok: 1 })
+        const callsAtError = parseCalls
+        assert.equal(parseThrows, 0)
+
+        const chunk = "x".repeat(100)
+        for (let i = 0; i < 2000; i++) {
+          parser.push(chunk)
+          const snap = parser.parse()
+          if (i === 1999) assert.deepStrictEqual(snap, { ok: 1 })
+        }
+        // Still on the cached valid cut before #errorPos: zero extra JSON.parse calls.
+        assert.equal(parseCalls, callsAtError)
+        assert.equal(parseThrows, 0)
+
+        parser.push('"')
+        assert.deepStrictEqual(parser.parse(), { ok: 1 })
+        assert.equal(parseCalls, callsAtError)
+
+        // Post-error keys move #fbCut past #errorPos: must return {} in O(1) with 0 JSON.parse calls.
+        for (let i = 0; i < 5000; i++) {
+          parser.push(`,"k_${i}":"v_${i}"`)
+          const snap = parser.parse()
+          if (i === 0 || i === 4999) assert.deepStrictEqual(snap, {})
+        }
+        parser.push("}")
+        assert.deepStrictEqual(parser.parse(), {})
+        assert.equal(parseCalls, callsAtError)
+        assert.equal(parseThrows, 0)
+      } finally {
+        JSON.parse = origParse
+      }
+      const elapsedMs = performance.now() - t0
+      assert.equal(parser.source.length > 200_000, true)
+      assert.equal(elapsedMs < 2000, true, `200KB malformed + 5k keys took ${elapsedMs.toFixed(1)}ms`)
+    }
+  })
+
+  it("lazily materializes nested wide objects with immutability, structuredClone, __proto__ safety, and linear scaling", () => {
+    const referenceParse = (source: string): Record<string, unknown> => {
+      const stack: string[] = []
+      let cut = 0
+      let inString = false
+      let escaped = false
+      let lastNonWs = 0
+      for (let i = 0; i < source.length; i++) {
+        const code = source.charCodeAt(i)
+        if (inString) {
+          if (escaped) escaped = false
+          else if (code === 92) escaped = true
+          else if (code === 34) inString = false
+          continue
+        }
+        if (code === 34) {
+          inString = true
+          lastNonWs = 34
+        } else if (code === 123 || code === 91) {
+          stack.push(code === 123 ? "}" : "]")
+          cut = i + 1
+          lastNonWs = code
+        } else if (code === 125 || code === 93) {
+          stack.pop()
+          cut = i + 1
+          lastNonWs = code
+        } else if (code === 44) {
+          cut = i
+          lastNonWs = 44
+        } else if (code > 32) {
+          lastNonWs = code
+        }
+      }
+      let suffix = ""
+      for (let i = stack.length - 1; i >= 0; i--) suffix += stack[i]!
+      if (inString || (lastNonWs !== 44 && lastNonWs !== 58)) {
+        const whole = inString ? (escaped ? source.slice(0, -1) : source) + "\"" : source
+        try {
+          const val: unknown = JSON.parse(whole + suffix)
+          if (val !== null && typeof val === "object" && !Array.isArray(val)) return { ...val }
+        } catch {
+          // Fall through to cut.
+        }
+      }
+      try {
+        const val: unknown = JSON.parse(source.slice(0, cut) + suffix)
+        if (val !== null && typeof val === "object" && !Array.isArray(val)) return { ...val }
+      } catch {
+        // Fallback.
+      }
+      return {}
+    }
+
+    // 1. Char-by-char parity for deep nesting (depth 3-4), nested wide maps, duplicate keys, and nested __proto__
+    const nestedPayloads = [
+      '{"action":"write","files":{"a.ts":{"v":1,"lines":["x","y"]},"b.ts":{"v":2},"a.ts":{"v":99}}}',
+      '{"env":{"NODE_ENV":"prod","PORT":"3000","FLAGS":{"debug":false,"trace":[1,{"deep":"ok"}]}}}',
+      '{"l1":{"l2":{"l3":{"l4":"leaf","arr":[{"k":"v"},2]}}}}',
+      '{"outer":{"dup":1,"mid":2,"dup":{"v":99},"dup":"final"}}',
+      '{"outer":{"__proto__":{"a":[1,2]},"mid":1,"__proto__":{"b":3},"ok":true}}',
+    ]
+    for (const payload of nestedPayloads) {
+      const parser = new PartialArguments()
+      for (let i = 0; i < payload.length; i++) {
+        parser.push(payload[i]!)
+        const actual = parser.parse()
+        const expected = referenceParse(payload.slice(0, i + 1))
+        assert.deepStrictEqual(actual, expected, `nested char-by-char mismatch at ${i} for ${JSON.stringify(payload.slice(0, i + 1))}`)
+        assert.deepStrictEqual(structuredClone(actual), expected)
+      }
+    }
+
+    // 2. Deferred read of earlier snapshot after duplicate-key overwrite + sibling mutation isolation
+    {
+      const parser = new PartialArguments()
+      parser.push('{"action":"patch","files":{"a.ts":{"v":1},"b.ts":{"v":2')
+      const snap1 = parser.parse()
+      // files must still be a lazy getter on snap1 before any read.
+      assert.equal(typeof Object.getOwnPropertyDescriptor(snap1, "files")?.get, "function")
+
+      // Advance stream: finish b.ts, overwrite a.ts with duplicate key, add c.ts, and close.
+      parser.push('},"a.ts":{"v":99},"c.ts":{"v":3}}}')
+      const snap2 = parser.parse()
+
+      // Reading snap1 AFTER duplicate-key overwrite must still yield snap1's exact state.
+      assert.deepStrictEqual(structuredClone(snap1), {
+        action: "patch",
+        files: { "a.ts": { v: 1 }, "b.ts": { v: 2 } },
+      })
+      assert.deepStrictEqual(snap1, {
+        action: "patch",
+        files: { "a.ts": { v: 1 }, "b.ts": { v: 2 } },
+      })
+      assert.deepStrictEqual(snap2, {
+        action: "patch",
+        files: { "a.ts": { v: 99 }, "b.ts": { v: 2 }, "c.ts": { v: 3 } },
+      })
+      // Key insertion order on duplicate overwrite matches JSON.parse ("a.ts" stays first).
+      if (isRecord(snap2.files)) {
+        assert.deepStrictEqual(Object.keys(snap2.files), ["a.ts", "b.ts", "c.ts"])
+      }
+
+      // Mutating snap1.files and its nested objects must not affect snap2.
+      if (isRecord(snap1.files)) {
+        if (isRecord(snap1.files["b.ts"])) snap1.files["b.ts"].v = 777
+        const mutableFiles: Payload = snap1.files
+        mutableFiles["injected.ts"] = { v: 0 }
+      }
+      assert.deepStrictEqual(snap2, {
+        action: "patch",
+        files: { "a.ts": { v: 99 }, "b.ts": { v: 2 }, "c.ts": { v: 3 } },
+      })
+    }
+
+    // 3. __proto__ inside LazyObject stays an own data property at depth 2 and depth 3 without prototype pollution
+    {
+      const parser = new PartialArguments()
+      parser.push('{"outer":{"__proto__":{"inner":"a')
+      const s1 = parser.parse()
+      const outer1 = s1.outer
+      assert.equal(isRecord(outer1), true)
+      if (isRecord(outer1)) {
+        assert.equal(Object.hasOwn(outer1, "__proto__"), true)
+        assert.equal(Object.getPrototypeOf(outer1), Object.prototype)
+        assert.equal(Object.getOwnPropertyDescriptor(outer1, "__proto__")?.get, undefined)
+        assert.deepStrictEqual(Object.getOwnPropertyDescriptor(outer1, "__proto__")?.value, { inner: "a" })
+      }
+      assert.deepStrictEqual(structuredClone(s1), s1)
+
+      parser.push('b"},"deep":{"__proto__":[1,2')
+      const s2 = parser.parse()
+      assert.deepStrictEqual(structuredClone(s2), s2)
+      const outer2 = s2.outer
+      assert.equal(isRecord(outer2), true)
+      if (isRecord(outer2) && isRecord(outer2.deep)) {
+        assert.equal(Object.hasOwn(outer2.deep, "__proto__"), true)
+        assert.equal(Object.getPrototypeOf(outer2.deep), Object.prototype)
+        assert.equal(Object.getOwnPropertyDescriptor(outer2.deep, "__proto__")?.get, undefined)
+        assert.deepStrictEqual(Object.getOwnPropertyDescriptor(outer2.deep, "__proto__")?.value, [1, 2])
+      }
+      parser.push(',3]}}}')
+      const s3 = parser.parse()
+      assert.deepStrictEqual(structuredClone(s3), s3)
+      if (isRecord(s3.outer) && isRecord(s3.outer.deep)) {
+        assert.deepStrictEqual(Object.getOwnPropertyDescriptor(s3.outer.deep, "__proto__")?.value, [1, 2, 3])
+      }
+    }
+
+    // 4. 1,000-key nested wide map linear scaling with 0 JSON.parse calls
+    {
+      const parser = new PartialArguments()
+      const origParse = JSON.parse
+      let parseCalls = 0
+      JSON.parse = ((...args: Parameters<typeof JSON.parse>) => {
+        parseCalls++
+        return origParse(...args)
+      })
+      const expectedFiles: Record<string, string> = {}
+      const t0 = performance.now()
+      try {
+        parser.push('{"action":"write","files":{')
+        for (let i = 0; i < 1000; i++) {
+          const key = `file_${i}.ts`
+          const val = `export const n_${i} = ${i}`
+          expectedFiles[key] = val
+          const prefix = i === 0 ? "" : ","
+          parser.push(`${prefix}"${key}":"export const n_${i} = `)
+          const mid = parser.parse()
+          assert.equal(mid.action, "write")
+          assert.equal(typeof Object.getOwnPropertyDescriptor(mid, "files")?.get, "function")
+          parser.push(`${i}"`)
+          const cur = parser.parse()
+          assert.equal(cur.action, "write")
+        }
+        parser.push("}}")
+        const final = parser.parse()
+        assert.equal(parseCalls, 0)
+        assert.deepStrictEqual(final, { action: "write", files: expectedFiles })
+        assert.deepStrictEqual(structuredClone(final), { action: "write", files: expectedFiles })
+      } finally {
+        JSON.parse = origParse
+      }
+      const elapsedMs = performance.now() - t0
+      assert.equal(elapsedMs < 2000, true, `1,000-key nested map took ${elapsedMs.toFixed(1)}ms`)
+    }
+  })
+
   it("stops reading batched SSE chunks once a terminal event arrives", async () => {
     const input = 'event: message_start\ndata: {"message":{"id":"msg_1"}}\n\nevent: message_stop\ndata: {}\n\ndata: invalid\n\n'
     const piEvents = translateStream("messages", "pi", readMessagesStream(new Response(input).body!))
