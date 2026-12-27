@@ -200,7 +200,7 @@ test("Workspace.vue gates /executor-catalog.json fetch to connections/plugins vi
       })
     },
     useFetch: (url: string) => {
-      if (url === "/executor-catalog.json") {
+      if (url === `/executor-catalog.json?v=${connectionCatalog.logoSpriteVersion}`) {
         return {
           data: catalogData,
           status: catalogStatus,

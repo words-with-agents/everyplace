@@ -128,7 +128,15 @@ async function repackLocal() {
   const targetWidth = logosPerSide * size
   const sheetsByPrefix = new Map()
 
+  const unchanged = sourcePerSide === logosPerSide && ordered.every((app, icon) => app.icon === icon)
   for (const prefix of spritePrefixes) {
+    // Preserve the original bytes to avoid another lossy WebP generation.
+    if (unchanged) {
+      const buffers = await Promise.all(Array.from({ length: sourceSheetCount }, (_, sheet) =>
+        readFile(new URL(`${prefix}-${sheet}.webp`, publicDir))))
+      sheetsByPrefix.set(prefix, buffers)
+      continue
+    }
     const sourceRaw = await Promise.all(Array.from({ length: sourceSheetCount }, async (_, sheet) => {
       const { data, info } = await sharp(new URL(`${prefix}-${sheet}.webp`, publicDir).pathname)
         .ensureAlpha()
