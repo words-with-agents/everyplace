@@ -348,7 +348,13 @@ const minimumHandoffPatch = 302
 // Bounded per-computer cache (<pool>/.claude-version-cache.json), overwritten atomically on miss, max 8 binary paths.
 const MAX_VERSION_CACHE_ENTRIES = 8
 
+// A version manager can switch the target behind an unchanged shim.
+const VERSION_CACHE_TTL_MS = 5 * 60_000
 const handoffSupport = new Map()
+
+function freshVersion(entry, now) {
+  return Number.isFinite(entry?.checkedAt) && entry.checkedAt <= now && now - entry.checkedAt < VERSION_CACHE_TTL_MS
+}
 
 function resolveClaudeBinary(env) {
   const pathValue = env?.PATH
@@ -360,7 +366,8 @@ function resolveClaudeBinary(env) {
       if (!stat?.isFile()) continue
       accessSync(candidate, constants.X_OK)
       const realPath = realpathSync(candidate)
-      return { realPath, stat: `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}` }
+      const override = env.CLAUDE_VERSION === undefined ? "" : hash("version", env.CLAUDE_VERSION)
+      return { realPath, stat: `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${override}` }
     } catch {
       continue
     }
@@ -379,17 +386,17 @@ function readVersionCache(cachePath) {
   }
 }
 
-function writeVersionCache(cachePath, realPath, stat, supported) {
+function writeVersionCache(cachePath, realPath, stat, supported, checkedAt) {
   try {
     const existing = readVersionCache(cachePath)
     const next = {}
     for (const [key, value] of Object.entries(existing)) {
-      if (key === realPath) continue
+      if (key === realPath || !freshVersion(value, checkedAt)) continue
       if (value && typeof value === "object" && typeof value.stat === "string" && typeof value.supported === "boolean") {
-        next[key] = { stat: value.stat, supported: value.supported }
+        next[key] = { stat: value.stat, supported: value.supported, checkedAt: value.checkedAt }
       }
     }
-    next[realPath] = { stat, supported }
+    next[realPath] = { stat, supported, checkedAt }
     const keys = Object.keys(next)
     while (keys.length > MAX_VERSION_CACHE_ENTRIES) delete next[keys.shift()]
     replaceFile(cachePath, JSON.stringify(next), 0o600)
@@ -413,33 +420,33 @@ export function supportsHandoff(env, dir = undefined) {
   const resolved = resolveClaudeBinary(env)
   const cachePath = dir ? join(dir, ".claude-version-cache.json") : undefined
   const memKey = resolved ? `${resolved.realPath}\0${resolved.stat}` : `path:${env?.PATH ?? ""}`
-  let pending = handoffSupport.get(memKey)
-  if (pending) return pending
+  const checkedAt = Date.now()
+  const cached = handoffSupport.get(memKey)
+  if (freshVersion(cached, checkedAt)) return cached.pending
+  if (handoffSupport.size >= MAX_VERSION_CACHE_ENTRIES * 2) handoffSupport.clear()
   if (resolved && cachePath) {
     const entry = readVersionCache(cachePath)[resolved.realPath]
-    if (entry && typeof entry === "object" && entry.stat === resolved.stat && typeof entry.supported === "boolean") {
-      pending = Promise.resolve(entry.supported)
-      if (handoffSupport.size >= MAX_VERSION_CACHE_ENTRIES * 2) handoffSupport.clear()
-      handoffSupport.set(memKey, pending)
+    if (freshVersion(entry, checkedAt) && entry.stat === resolved.stat && typeof entry.supported === "boolean") {
+      const pending = Promise.resolve(entry.supported)
+      handoffSupport.set(memKey, { pending, checkedAt: entry.checkedAt })
       return pending
     }
   }
-  pending = loadChildProcess().then(({ execFile }) => new Promise(resolve => {
+  const pending = loadChildProcess().then(({ execFile }) => new Promise(resolve => {
     execFile("claude", ["--version"], { env, timeout: 5000 }, (error, stdout) => {
       if (error) {
         handoffSupport.delete(memKey)
         return resolve(false)
       }
       const supported = parseHandoffVersion(String(stdout))
-      if (resolved && cachePath) writeVersionCache(cachePath, resolved.realPath, resolved.stat, supported)
+      if (resolved && cachePath) writeVersionCache(cachePath, resolved.realPath, resolved.stat, supported, checkedAt)
       resolve(supported)
     })
   }), () => {
     handoffSupport.delete(memKey)
     return false
   })
-  if (handoffSupport.size >= MAX_VERSION_CACHE_ENTRIES * 2) handoffSupport.clear()
-  handoffSupport.set(memKey, pending)
+  handoffSupport.set(memKey, { pending, checkedAt })
   return pending
 }
 

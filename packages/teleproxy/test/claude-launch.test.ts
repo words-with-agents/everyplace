@@ -791,6 +791,26 @@ test("route node:net client handles Content-Length, chunked, large payloads, non
   })
 })
 
+test("supportsHandoff refreshes a stable shim after five minutes and respects version overrides immediately", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "claude-shim-"))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  writeFileSync(join(dir, "claude"), '#!/bin/sh\necho "$CLAUDE_VERSION"\n', { mode: 0o700 })
+  const check = (version: string) => supportsHandoff({ PATH: dir, CLAUDE_VERSION: version }, dir)
+  assert.equal(await check("2.1.302"), true)
+  assert.equal(await check("2.1.100"), false)
+
+  const target = join(dir, "version")
+  writeFileSync(join(dir, "claude"), `#!/bin/sh\ncat "${target}"\n`)
+  const env = { PATH: dir + ":/bin" }
+  let now = Date.now()
+  t.mock.method(Date, "now", () => now)
+  writeFileSync(target, "2.1.100")
+  assert.equal(await supportsHandoff(env, dir), false)
+  writeFileSync(target, "2.1.302")
+  now += 5 * 60_000
+  assert.equal(await supportsHandoff(env, dir), true)
+})
+
 test("supportsHandoff persists version cache across cold processes, invalidates on binary change, bounds entries, and recovers from corruption", async t => {
   const dir = mkdtempSync(join(tmpdir(), "claude-version-cache-"))
   const bin = join(dir, "bin")
