@@ -77,7 +77,7 @@ test("the recovery ledger drops week-old deaths and claims and long-closed threa
   db.close()
 })
 
-test("usage.db keeps two years of events and drops attribution rows left without one", (t) => {
+test("usage.db keeps two years of events and drops attribution and session rows for expired events", (t) => {
   const data = tmp(t)
   open(data).close()
   const file = join(data, "usage", "usage.db")
@@ -85,7 +85,8 @@ test("usage.db keeps two years of events and drops attribution rows left without
   sql(file, `
     INSERT INTO events (id, source, kind, ts, end_ts) VALUES ('old', 'claude', 'model', ${now - 800 * DAY}, ${now - 800 * DAY}),
       ('new', 'claude', 'model', ${now - 30 * DAY}, ${now - 30 * DAY}),
-      ('live-session', 'claude', 'session', ${now - 800 * DAY}, ${now - DAY});
+      ('live-session', 'claude', 'session', ${now - 800 * DAY}, ${now - DAY}),
+      ('gone', 'claude', 'session', ${now - 800 * DAY}, ${now - 800 * DAY});
     INSERT INTO model_attribution VALUES ('old', 'a', 'r', 1), ('new', 'a', 'r', 1);
     INSERT INTO session_state VALUES ('live-session', 'p', 'idle', 1), ('gone', 'p', 'idle', 1);
     INSERT INTO files VALUES ('f', '{}', 1);`)
@@ -100,37 +101,72 @@ test("usage.db keeps two years of events and drops attribution rows left without
   db.close()
 })
 
-test("usage.db hourly maintenance uses the events_ts index and skips orphan scans when nothing expired", (t) => {
+test("usage.db hourly maintenance prunes expired events via RETURNING id and PK deletes with zero full orphan scans", (t) => {
   const data = tmp(t)
   open(data).close()
   const file = join(data, "usage", "usage.db")
   const now = Date.now()
   sql(file, `
-    INSERT INTO events (id, source, kind, ts, end_ts) VALUES ('recent', 'claude', 'model', ${now - 10 * DAY}, ${now - 10 * DAY});
+    INSERT INTO events (id, source, kind, ts, end_ts) VALUES
+      ('recent', 'claude', 'model', ${now - 10 * DAY}, ${now - 10 * DAY}),
+      ('live-session', 'claude', 'session', ${now - 800 * DAY}, ${now - DAY});
     INSERT INTO model_attribution VALUES ('recent', 'human', 'r1', 1);
-    INSERT INTO session_state VALUES ('sentinel', 'p', 'idle', 1);`)
+    INSERT INTO session_state VALUES ('live-session', 'p', 'idle', 1), ('sentinel', 'p', 'idle', 1);`)
   const check = new DatabaseSync(file, { readOnly: true })
-  const plan = check.prepare("EXPLAIN QUERY PLAN SELECT 1 FROM events WHERE coalesce(ts, end_ts) < ? AND coalesce(end_ts, ts) < ? LIMIT 1")
+  const eventsPlan = check.prepare("EXPLAIN QUERY PLAN SELECT 1 FROM events WHERE coalesce(ts, end_ts) < ? AND coalesce(end_ts, ts) < ? LIMIT 1")
     .all(now - 730 * DAY, now - 730 * DAY)
-    .map((row: any) => String(row.detail))
+    .map(row => String(row.detail))
+    .join(" | ")
+  const attrPlan = check.prepare("EXPLAIN QUERY PLAN DELETE FROM model_attribution WHERE id IN (SELECT value FROM json_each(?))")
+    .all('["a"]')
+    .map(row => String(row.detail))
+    .join(" | ")
+  const sessPlan = check.prepare("EXPLAIN QUERY PLAN DELETE FROM session_state WHERE id IN (SELECT value FROM json_each(?))")
+    .all('["a"]')
+    .map(row => String(row.detail))
     .join(" | ")
   check.close()
-  assert.match(plan, /USING INDEX events_ts/)
+  assert.match(eventsPlan, /USING INDEX events_ts/)
+  assert.match(attrPlan, /SEARCH model_attribution USING COVERING INDEX/)
+  assert.match(sessPlan, /SEARCH session_state USING COVERING INDEX/)
 
-  // When 0 events are expired, maintenance must not scan model_attribution or session_state.
+  // When 0 events are expired, maintenance leaves all live and sentinel rows intact.
   rewind(file)
   open(data).close()
-  assert.equal(count(file, "session_state"), 1)
+  assert.equal(count(file, "session_state"), 2)
 
-  // Once an event expires, both the expired event and orphaned child rows are cleaned up.
-  sql(file, `
-    INSERT INTO events (id, source, kind, ts, end_ts) VALUES ('expired', 'claude', 'model', ${now - 800 * DAY}, ${now - 800 * DAY});
-    INSERT INTO model_attribution VALUES ('expired', 'human', 'r0', 1);`)
+  // Seed >1 batch (1,050 expired events across model + session) so multi-batch RETURNING id + PK deletes are exercised.
+  const writer = new DatabaseSync(file)
+  try {
+    const insEvent = writer.prepare("INSERT INTO events (id, source, kind, ts, end_ts) VALUES (?, 'claude', ?, ?, ?)")
+    const insAttr = writer.prepare("INSERT INTO model_attribution VALUES (?, 'human', 'r0', 1)")
+    const insSess = writer.prepare("INSERT INTO session_state VALUES (?, 'p', 'idle', 1)")
+    const oldTs = now - 800 * DAY
+    writer.exec("BEGIN")
+    for (let i = 0; i < 1050; i++) {
+      const id = `expired-${i}`
+      const isSess = i % 5 === 0
+      insEvent.run(id, isSess ? "session" : "model", oldTs, oldTs)
+      if (isSess) insSess.run(id)
+      else insAttr.run(id)
+    }
+    writer.exec("COMMIT")
+  } finally {
+    writer.close()
+  }
+
   rewind(file)
   open(data).close()
-  assert.equal(count(file, "events"), 1)
-  assert.equal(count(file, "model_attribution"), 1)
-  assert.equal(count(file, "session_state"), 0)
+  const after = new DatabaseSync(file, { readOnly: true })
+  try {
+    const ids = (table: string) => after.prepare(`SELECT id FROM ${table} ORDER BY id`).all().map(row => String(row.id))
+    assert.deepEqual(ids("events"), ["live-session", "recent"])
+    assert.deepEqual(ids("model_attribution"), ["recent"])
+    // 'sentinel' has no events row and remains untouched, proving 0 full orphan scans occurred.
+    assert.deepEqual(ids("session_state"), ["live-session", "sentinel"])
+  } finally {
+    after.close()
+  }
 })
 
 test("usage.db expiry maintenance prunes expired days from daily_summary and daily_tokens while keeping live sessions", (t) => {

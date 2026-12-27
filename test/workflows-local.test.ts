@@ -360,3 +360,68 @@ test("daily workflow summaries cache per day, invalidate on run mutations, and r
   assert.deepEqual(cleared.rows, [])
   assert.deepEqual(workflowDays(dbFolder)[0].rows, [])
 })
+
+test("incremental collect with zero dropped inputs skips scanning runs while file removal retracts via run_origin index", async t => {
+  const { home, data, collect } = fixture(t)
+  const claudeDir = join(home, ".claude", "projects")
+  mkdirSync(claudeDir, { recursive: true })
+  const makeSession = (sessionId: string, callId: string) => messages(
+    { type: "user", uuid: `u-${sessionId}`, sessionId, cwd: project, message: { content: "publish note" } },
+    { type: "assistant", sessionId, cwd: project, message: { content: [{ type: "tool_use", name: "mcp__drop__publish", id: callId, input: {} }] } },
+    { type: "user", sessionId, message: { content: [{ type: "tool_result", tool_use_id: callId, content: "ok" }] } },
+  )
+  const fileA = join(claudeDir, "a.jsonl")
+  const fileB = join(claudeDir, "b.jsonl")
+  writeFileSync(fileA, makeSession("sess-a", "call-a"))
+  writeFileSync(fileB, makeSession("sess-b", "call-b"))
+
+  const codexDir = join(home, ".codex", "sessions")
+  mkdirSync(codexDir, { recursive: true })
+  writeFileSync(join(codexDir, "rollout-keep.jsonl"), messages(
+    { type: "session_meta", payload: { id: "codex-keep", cwd: project } },
+    { type: "event_msg", payload: { type: "mcp_tool_call_end", call_id: "c-keep", invocation: { server: "drop", tool: "publish" }, result: { Ok: {} } } },
+  ))
+
+  const initial = await collect(...flags, "--workflow-source", "claude", "--workflow-source", "codex")
+  assert.equal(initial.rows.reduce((n: number, r: { attempts: number }) => n + r.attempts, 0), 3)
+
+  const dbPath = join(data, "workflows", "local", "workflows.db")
+  const check = new DatabaseSync(dbPath, { readOnly: true })
+  const plan = check.prepare("EXPLAIN QUERY PLAN DELETE FROM runs WHERE origin IN (SELECT value FROM json_each(?))")
+    .all('["origin-1"]')
+    .map(row => String(row.detail))
+    .join(" | ")
+  check.close()
+  assert.match(plan, /SEARCH runs USING COVERING INDEX run_origin/)
+
+  // Spy on SQL executed during incremental collect with 0 dropped inputs.
+  const runDeletes: string[] = []
+  const origExec = DatabaseSync.prototype.exec
+  const origPrepare = DatabaseSync.prototype.prepare
+  t.after(() => {
+    DatabaseSync.prototype.exec = origExec
+    DatabaseSync.prototype.prepare = origPrepare
+  })
+  DatabaseSync.prototype.exec = function (sqlText: string) {
+    if (sqlText.includes("DELETE FROM runs")) runDeletes.push(sqlText)
+    return origExec.call(this, sqlText)
+  }
+  DatabaseSync.prototype.prepare = function (sqlText: string) {
+    if (sqlText.includes("DELETE FROM runs") && !sqlText.includes("origin = ?") && !sqlText.includes("day < ?")) {
+      runDeletes.push(sqlText)
+    }
+    return origPrepare.call(this, sqlText)
+  }
+
+  const unchanged = await collect(...flags, "--workflow-source", "claude")
+  assert.equal(unchanged.rows.reduce((n: number, r: { attempts: number }) => n + r.attempts, 0), 3)
+  assert.deepEqual(runDeletes, [], "incremental collect with 0 dropped inputs must not run orphan delete on runs")
+
+  // Removing one Claude file retracts only its runs via json_each(dropped), keeping fileB and codex intact.
+  rmSync(fileA)
+  const afterRemove = await collect(...flags, "--workflow-source", "claude")
+  assert.equal(afterRemove.rows.reduce((n: number, r: { attempts: number }) => n + r.attempts, 0), 2)
+  assert.equal(runDeletes.length, 1)
+  assert.match(runDeletes[0]!, /DELETE FROM runs WHERE origin IN \(SELECT value FROM json_each\(\?\)\)/)
+  assert.ok(!runDeletes.some(s => s.includes("NOT IN (SELECT id FROM inputs)")))
+})

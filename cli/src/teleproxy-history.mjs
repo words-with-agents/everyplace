@@ -176,7 +176,7 @@ export function compact(db, now = Date.now()) {
     `).run(cutoff)
     db.prepare("DELETE FROM snapshots WHERE hour < ?").run(cutoff)
     db.prepare("DELETE FROM daily WHERE day < ?").run(now - DAILY_DAYS * DAY)
-    db.exec("DELETE FROM last_state WHERE account_id NOT IN (SELECT account_id FROM snapshots UNION SELECT account_id FROM daily)")
+    db.exec("DELETE FROM last_state WHERE NOT EXISTS (SELECT 1 FROM snapshots s WHERE s.account_id = last_state.account_id) AND NOT EXISTS (SELECT 1 FROM daily d WHERE d.account_id = last_state.account_id)")
     setMeta(db, "compacted", today)
     db.exec("COMMIT")
   } catch (error) {

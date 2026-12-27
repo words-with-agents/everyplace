@@ -419,3 +419,37 @@ test("SQL daily rollup and compact match JS reference across NULLs, all-NULL day
   const day0RowA = db.prepare("SELECT provider, name FROM daily WHERE account_id = ? AND day = ?").get(accts[0], baseDay)
   assert.deepEqual({ ...day0RowA }, { provider: "codex", name: "a-9" })
 })
+
+test("compact prunes only accounts absent from both snapshots and daily using NOT EXISTS PK prefix seeks", (t) => {
+  const db = openHistory(folder(t))
+  t.after(() => db.close())
+  const baseDay = Math.floor(T0 / DAY) * DAY
+  const acctSnap = "1".repeat(32)
+  const acctDaily = "2".repeat(32)
+  const acctGone = "3".repeat(32)
+
+  // Seed: acctGone is >2 years old, acctDaily is 120 days old (folds into daily), acctSnap is recent (stays in snapshots).
+  recordReport(db, [account({ id: acctGone })], { now: baseDay })
+  const day650 = baseDay + 650 * DAY
+  recordReport(db, [account({ id: acctDaily })], { now: day650 })
+  const day770 = baseDay + 770 * DAY
+  recordReport(db, [account({ id: acctSnap })], { now: day770 })
+
+  const plan = db.prepare("EXPLAIN QUERY PLAN DELETE FROM last_state WHERE NOT EXISTS (SELECT 1 FROM snapshots s WHERE s.account_id = last_state.account_id) AND NOT EXISTS (SELECT 1 FROM daily d WHERE d.account_id = last_state.account_id)")
+    .all()
+    .map(r => r.detail)
+  assert.ok(plan.some(line => line.includes("SEARCH s USING PRIMARY KEY (account_id=?)")), plan.join(" | "))
+  assert.ok(plan.some(line => line.includes("SEARCH d USING PRIMARY KEY (account_id=?)")), plan.join(" | "))
+  assert.ok(!plan.some(line => /\b(?:UNION|SCAN snapshots|SCAN daily)\b/.test(line)), plan.join(" | "))
+
+  // Compact at day770 already ran via recordReport: acctGone is pruned (>730d), acctDaily is in daily, acctSnap is in snapshots.
+  const stateIds = () => db.prepare("SELECT account_id FROM last_state ORDER BY account_id").all().map(r => r.account_id)
+  assert.deepEqual(stateIds(), [acctSnap, acctDaily])
+  assert.equal(db.prepare("SELECT count(*) AS n FROM snapshots WHERE account_id = ?").get(acctDaily).n, 0)
+  assert.equal(db.prepare("SELECT count(*) AS n FROM daily WHERE account_id = ?").get(acctDaily).n, 1)
+
+  // Advance past 2 years for acctDaily while keeping acctSnap alive: acctDaily leaves last_state, acctSnap stays.
+  const day1400 = baseDay + 1400 * DAY
+  recordReport(db, [account({ id: acctSnap })], { now: day1400 })
+  assert.deepEqual(stateIds(), [acctSnap])
+})
