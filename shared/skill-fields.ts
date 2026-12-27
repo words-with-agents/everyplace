@@ -7,6 +7,16 @@ export type Field = "name" | "description"
 export type ParsedFields = { name: string; description: string; editable: { name: boolean; description: boolean } }
 
 const fieldCache = new Map<string, { header: string; fields: ParsedFields }>()
+let textEncoder: TextEncoder | undefined
+let textDecoder: TextDecoder | undefined
+
+function detachString(value: string): string {
+  if (!value) return ""
+  if (typeof Buffer !== "undefined") return Buffer.from(value, "utf16le").toString("utf16le")
+  textEncoder ??= new TextEncoder()
+  textDecoder ??= new TextDecoder()
+  return textDecoder.decode(textEncoder.encode(value))
+}
 
 const YAML_BOOL = /^(?:true|True|TRUE|false|False|FALSE)$/
 const YAML_NULL = /^(?:null|Null|NULL|~)$/
@@ -649,7 +659,7 @@ function parseFrontmatter(header: string): ParsedFields {
     fieldCache.set(cached.header, cached)
     return cached.fields
   }
-  if (header.length <= MAX_CACHED_HEADER) header = header.split("").join("")
+  if (header.length <= MAX_CACHED_HEADER) header = detachString(header)
 
   const normalized = header.replace(/\r\n?/g, "\n")
   const lines = normalized.length === 0

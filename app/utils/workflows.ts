@@ -23,8 +23,12 @@ export function workflowBody(draft: Draft) {
 }
 
 export function savedWorkflow(item: Pick<Item, "id" | "version" | "kind" | "name" | "body" | "source" | "shared" | "managed">): Workflow | undefined {
-  if (item.kind !== "skill" || item.source || item.managed || item.shared || !item.body.includes(marker)) return
-  const match = item.body.match(/^# everyplace-workflow: (.+)\n---\n\n# (.+)\n\n([\s\S]+)\n$/m)
+  if (item.kind !== "skill" || item.source || item.managed || item.shared) return
+  const { body } = item
+  if (!body.startsWith("---\n")) return
+  const close = body.indexOf("\n---\n", 4)
+  if (close < 0 || !body.slice(4, close).includes(marker)) return
+  const match = body.match(/^# everyplace-workflow: (.+)\n---\n\n# (.+)\n\n([\s\S]+)\n$/m)
   if (!match) return
   const data = v.safeParse(fields, match[1])
   if (!data.success) return

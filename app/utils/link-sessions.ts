@@ -67,8 +67,18 @@ export const mergeActions = (parts: readonly ComputerAction[][]) =>
 
 /** How each workspace computer is reached: `connections` lists the computers each pairing answered for and whether it is open. */
 export function computerLinks(machineIds: readonly string[], connections: readonly { computers: readonly string[], open: boolean }[]) {
-  return new Map<string, ComputerLink>(machineIds.map((id) => {
-    const reaching = connections.filter(connection => connection.computers.includes(id))
-    return [id, reaching.some(connection => connection.open) ? "live" : reaching.length ? "offline" : "unpaired"]
-  }))
+  const result = new Map<string, ComputerLink>()
+  for (let i = 0; i < machineIds.length; i++) result.set(machineIds[i]!, "unpaired")
+  if (!result.size) return result
+  for (let i = 0; i < connections.length; i++) {
+    const { computers, open } = connections[i]!
+    for (let j = 0; j < computers.length; j++) {
+      const id = computers[j]!
+      const state = result.get(id)
+      if (state === undefined) continue
+      if (open) result.set(id, "live")
+      else if (state === "unpaired") result.set(id, "offline")
+    }
+  }
+  return result
 }

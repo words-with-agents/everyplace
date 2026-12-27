@@ -48,26 +48,59 @@ export function sessionHistory(rows: ComputerSession[], range: UsageRange, now: 
 }
 
 export function sessionTrack(rows: ComputerSession[], now: number) {
-  const ends: number[] = []
-  const bars = []
+  const bars: { row: ComputerSession; left: number; width: number; lane: number }[] = []
   const first = now - DAY
   const recent: ComputerSession[] = []
   for (const row of rows) {
     const end = row.status === "running" || row.status === "waiting" ? now : Math.min(row.updatedAt, now)
     if (end >= first && row.startedAt <= now) recent.push(row)
   }
+  if (!recent.length) return { bars, lanes: 1 }
   recent.sort((a, b) => a.startedAt - b.startedAt)
+  let cap = 16
+  let tree = new Float64Array(cap << 1)
+  tree.fill(Infinity)
+  let laneCount = 0
   for (const row of recent) {
     const end = row.status === "running" || row.status === "waiting" ? now : Math.min(row.updatedAt, now)
     // Keep an instant event clickable, including one reported at the right edge.
     const left = Math.min(99, Math.max(0, (row.startedAt - first) / DAY * 100))
     const width = Math.max(1, (end - first) / DAY * 100 - left)
-    let lane = ends.findIndex(right => right <= left)
-    if (lane < 0) lane = ends.length
-    ends[lane] = left + width
+    let lane: number
+    if (laneCount === 0 || tree[1]! > left) {
+      lane = laneCount++
+      if (lane === cap) {
+        const nextCap = cap << 1
+        const nextTree = new Float64Array(nextCap << 1)
+        nextTree.fill(Infinity)
+        for (let i = 0; i < cap; i++) nextTree[nextCap + i] = tree[cap + i]!
+        for (let i = nextCap - 1; i >= 1; i--) {
+          const a = nextTree[i << 1]!
+          const b = nextTree[(i << 1) | 1]!
+          nextTree[i] = a < b ? a : b
+        }
+        tree = nextTree
+        cap = nextCap
+      }
+    } else {
+      let p = 1
+      while (p < cap) {
+        const leftChild = p << 1
+        p = tree[leftChild]! <= left ? leftChild : leftChild | 1
+      }
+      lane = p - cap
+    }
+    let p = cap + lane
+    tree[p] = left + width
+    while (p > 1) {
+      p >>= 1
+      const a = tree[p << 1]!
+      const b = tree[(p << 1) | 1]!
+      tree[p] = a < b ? a : b
+    }
     bars.push({ row, left, width, lane })
   }
-  return { bars, lanes: Math.max(1, ends.length) }
+  return { bars, lanes: Math.max(1, laneCount) }
 }
 
 export function agentName(agent: string) {

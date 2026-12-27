@@ -25,7 +25,6 @@ export function weeklyQuota(a: ProxyAccount, now: number) {
 const hour = 3_600_000
 const day = 24 * hour
 const week = 7 * day
-const sum = (values: number[]) => values.reduce((total, value) => total + value, 0)
 
 /** Percent used per millisecond so far this week. The first day counts as a full one, so one busy hour isn't a trend. */
 function pace({ left, renews }: Limit, now: number) {
@@ -37,39 +36,103 @@ function pace({ left, renews }: Limit, now: number) {
  * work to the others, as Teleproxy does, so the pool is empty only when every account is.
  */
 export function quotaForecast(limits: readonly Limit[], now: number) {
-  const left = limits.map(limit => limit.left)
-  const rates = limits.map(limit => pace(limit, now))
-  const paces = rates.map(rate => rate ?? 0)
-  const demand = sum(paces)
-  const resets = [...new Set(limits.flatMap(({ renews }) => renews && renews > now && renews <= now + week ? [renews] : []))].sort((a, b) => a - b)
+  const n = limits.length
+  const left: number[] = []
+  const paces = new Float64Array(n)
+  const own = new Float64Array(n)
+  const resetMap = new Map<number, number[]>()
+  const end = now + week
+  let demand = 0
+  let room = 0
+  let paceKnown = true
+  for (let i = 0; i < n; i++) {
+    const limit = limits[i]!
+    left.push(limit.left)
+    room += limit.left
+    const rate = pace(limit, now)
+    if (rate === null) {
+      paceKnown = false
+    } else {
+      paces[i] = rate
+      demand += rate
+    }
+    const { renews } = limit
+    if (renews && renews > now && renews <= end) {
+      const list = resetMap.get(renews)
+      if (list) list.push(i)
+      else resetMap.set(renews, [i])
+    }
+  }
+  const resets = Array.from(resetMap.keys()).sort((a, b) => a - b)
   const points: { x: number; y: number; accounts: number[] }[] = []
   const gaps: { from: number; to: number }[] = []
-  const add = (x: number) => points.push({ x, y: sum(left) / left.length, accounts: [...left] })
+  const add = (x: number) => points.push({ x, y: room / n, accounts: left.slice() })
   let at = now
   add(at)
-  for (const next of [...new Set([...Array.from({ length: 7 * 24 }, (_, i) => now + (i + 1) * hour), ...resets])].sort((a, b) => a - b)) {
-    const need = demand * (next - at)
-    const room = sum(left)
+  let h = 1
+  let r = 0
+  const resetLen = resets.length
+  while (h <= 168 || r < resetLen) {
+    const hTime = h <= 168 ? now + h * hour : Infinity
+    const rTime = r < resetLen ? resets[r]! : Infinity
+    let next: number
+    let isReset = false
+    if (rTime < hTime) {
+      next = rTime
+      r++
+      isReset = true
+    } else if (hTime < rTime) {
+      next = hTime
+      h++
+    } else {
+      next = hTime
+      h++
+      r++
+      isReset = true
+    }
+    const dt = next - at
+    const need = demand * dt
     if (need >= room) {
-      const out = room ? Math.round(at + room / demand) : at
+      const prevRoom = room
+      const out = prevRoom ? Math.round(at + prevRoom / demand) : at
       left.fill(0)
+      room = 0
       const open = gaps.at(-1)
       if (open?.to === out) open.to = next
       else if (out < next) gaps.push({ from: out, to: next })
-      if (room && out < next) add(out)
+      if (prevRoom && out < next) add(out)
     } else {
-      const own = left.map((value, i) => Math.min(value, paces[i]! * (next - at)))
-      const extra = (need - sum(own)) / (room - sum(own) || 1)
-      left.forEach((value, i) => { left[i] = (value - own[i]!) * (1 - extra) })
+      let ownSum = 0
+      for (let i = 0; i < n; i++) {
+        const value = left[i]!
+        const used = paces[i]! * dt
+        const o = value < used ? value : used
+        own[i] = o
+        ownSum += o
+      }
+      const extra = (need - ownSum) / (room - ownSum || 1)
+      const keep = 1 - extra
+      let nextRoom = 0
+      for (let i = 0; i < n; i++) {
+        const nextVal = (left[i]! - own[i]!) * keep
+        left[i] = nextVal
+        nextRoom += nextVal
+      }
+      room = nextRoom
     }
     add(next)
     at = next
-    if (resets.includes(next)) {
-      limits.forEach(({ renews }, i) => { if (renews === next) left[i] = 100 })
+    if (isReset) {
+      const indices = resetMap.get(next)!
+      for (let k = 0; k < indices.length; k++) {
+        const idx = indices[k]!
+        room += 100 - left[idx]!
+        left[idx] = 100
+      }
       add(next)
     }
   }
-  return { points, gaps, resets, paceKnown: !rates.includes(null), left: points[0]!.y, perDay: demand * day / limits.length }
+  return { points, gaps, resets, paceKnown, left: points[0]!.y, perDay: demand * day / n }
 }
 
 /** What the forecast means, in one line. */

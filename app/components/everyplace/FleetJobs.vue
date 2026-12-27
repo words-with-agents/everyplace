@@ -20,21 +20,38 @@ const liveNow = ref(Date.now())
 const lane = ref("")
 const selected = useComputerScope()
 const machines = computed(() => props.workspace.machines)
-const machineNames = computed(() => new Map(machines.value.map(m => [m.id, m.name])))
+const machineById = computed(() => new Map(machines.value.map(m => [m.id, m])))
 const scopeId = computed(() => props.analytics ? selected.value : props.machineId)
 const reports = computed(() => live.value.filter(r => !scopeId.value || scopeId.value === r.machineId))
 const scopedHistory = computed(() => history.value.filter(r => !scopeId.value || scopeId.value === r.machineId))
 const notLive = computed(() => machines.value.filter(m => (!scopeId.value || scopeId.value === m.id) && links.value.get(m.id) !== "live"))
-const name = (id: string) => machineNames.value.get(id)
+const name = (id: string) => machineById.value.get(id)?.name
 const stale = (report: MachineJobs) => now.value.getTime() - report.reportedAt >= 120_000
 const fresh = computed(() => reports.value.filter(r => !stale(r)))
 const queue = computed(() => fresh.value.flatMap(r => r.queue.map((job, index) => ({ ...job, key: `${r.machineId}:${index}`, machineId: r.machineId, machine: name(r.machineId) })))
   .sort((a, b) => a.submittedAt - b.submittedAt))
-const dials = computed(() => reports.value.map(report => ({
-  machine: machines.value.find(m => m.id === report.machineId)!,
-  jobs: queue.value.filter(job => job.machineId === report.machineId),
-  stale: stale(report),
-})))
+const queueIndex = computed(() => {
+  const byMachine = new Map<string, (typeof queue.value)[number][]>()
+  const keys = new Set<string>()
+  let runningCount = 0
+  for (const job of queue.value) {
+    keys.add(job.key)
+    if (job.startedAt != null) runningCount++
+    const list = byMachine.get(job.machineId)
+    if (list) list.push(job)
+    else byMachine.set(job.machineId, [job])
+  }
+  return { byMachine, keys, running: runningCount }
+})
+const dials = computed(() => {
+  const byId = machineById.value
+  const byMachine = queueIndex.value.byMachine
+  return reports.value.map(report => ({
+    machine: byId.get(report.machineId)!,
+    jobs: byMachine.get(report.machineId) ?? [],
+    stale: stale(report),
+  }))
+})
 const active = ref<string>()
 const liveTick = useIntervalFn(() => { liveNow.value = Date.now() }, 1000, { immediate: false })
 watch([() => !props.analytics && queue.value.length > 0, visibility], ([hasLiveQueue, state]) => {
@@ -45,7 +62,7 @@ watch([() => !props.analytics && queue.value.length > 0, visibility], ([hasLiveQ
     liveTick.pause()
   }
 }, { immediate: true })
-const running = computed(() => queue.value.filter(job => job.startedAt != null).length)
+const running = computed(() => queueIndex.value.running)
 const liveCount = computed(() => fresh.value.reduce((n, r) => n + r.liveCount, 0))
 const recent = computed(() => scopedHistory.value.flatMap(r => r.recent.map(job => ({ ...job, machine: name(r.machineId) })))
   .sort((a, b) => b.endedAt - a.endedAt).slice(0, 20))
@@ -71,7 +88,7 @@ const elapsed = (start: number) => formatDuration(Math.max(0, liveNow.value - st
     <p v-if="!loaded" role="status">Loading jobs…</p>
     <p v-else-if="!reports.length" class="text-muted">No live computer runs fleetjobs.</p>
     <template v-else>
-      <JobDials v-if="!analytics" class="my-4" :computers="dials" :now="liveNow" :active="queue.some(job => job.key === active) ? active : undefined" />
+      <JobDials v-if="!analytics" class="my-4" :computers="dials" :now="liveNow" :active="active !== undefined && queueIndex.keys.has(active) ? active : undefined" />
       <section v-if="!analytics">
         <h2 class="mb-2 flex flex-wrap items-baseline gap-2 font-medium">
           Live queue
