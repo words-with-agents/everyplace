@@ -428,7 +428,7 @@ function readOriginUrl(root, gitConfig) {
   if (parsed.fallback) return spawnOriginUrl(root)
   let url = parsed.originUrl
   let urlRules = parsed.urlRules.length ? [...gitConfig.urlRules, ...parsed.urlRules] : gitConfig.urlRules
-  if (parsed.worktreeConfig && parsed.repoFormatVersion >= 1 && found.gitDir !== found.commonDir) {
+  if (parsed.worktreeConfig && parsed.repoFormatVersion >= 1) {
     const wtConfigFile = join(found.gitDir, "config.worktree")
     if (statSync(wtConfigFile, { throwIfNoEntry: false })?.isFile()) {
       let wtText

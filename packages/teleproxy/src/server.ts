@@ -448,7 +448,6 @@ async function handle(
   entry.route = config.route
   const prepared = prepareTranslation(route.from, route.to, body, config.maxTokens, parsedBody)
   body = undefined
-  parsedBody = undefined
   return translated(config, selectUpstream, http, res, route.from, route.to, prepared, entry)
 }
 
@@ -1022,7 +1021,6 @@ interface PreparedTranslation {
   clientPath: Endpoint
   upstreamPath: Endpoint
   body: Buffer | undefined
-  parsedBody: ParsedBody | undefined
 }
 
 function prepareTranslation(
@@ -1047,7 +1045,7 @@ function prepareTranslation(
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) throw new HttpError(400, "invalid_request_error", "body must be a JSON object")
   const request = payload as Record<string, unknown>
 
-  let body: Record<string, unknown>
+  let body: unknown
   try {
     const converted = translateRequest(from, to, request, { maxTokens })
     body = to === "responses" ? { ...converted, store: false } : converted
@@ -1061,26 +1059,13 @@ function prepareTranslation(
   if (to === "messages") headers.set("anthropic-version", anthropicVersion)
   const clientPath: Endpoint = from === "messages" ? "/v1/messages" : "/v1/responses"
   const upstreamPath: Endpoint = to === "messages" ? "/v1/messages" : "/v1/responses"
-  let parsedBody: ParsedBody | undefined
-  if (to === "responses") {
-    const rawPrev = body.previous_response_id
-    parsedBody = {
-      value: {
-        model: typeof body.model === "string" ? body.model : undefined,
-        prompt_cache_key: typeof body.prompt_cache_key === "string" ? body.prompt_cache_key : undefined,
-        previous_response_id: typeof rawPrev === "object" && rawPrev !== null ? {} : rawPrev,
-      },
-      valid: true,
-    }
-  }
-  return { stream, headers, clientPath, upstreamPath, body: Buffer.from(JSON.stringify(body)), parsedBody }
+  return { stream, headers, clientPath, upstreamPath, body: Buffer.from(JSON.stringify(body)) }
 }
 
 async function translated(config: TeleproxyConfig, selectUpstream: SelectUpstream, http: typeof fetch, res: ServerResponse, from: Format, to: Format, prepared: PreparedTranslation, entry: RequestInfo): Promise<void> {
   const { stream, headers, clientPath, upstreamPath } = prepared
-  const upstream = await send(config, selectUpstream, http, res, upstreamPath, new URLSearchParams(), headers, prepared.body, entry.caller, prepared.parsedBody)
+  const upstream = await send(config, selectUpstream, http, res, upstreamPath, new URLSearchParams(), headers, prepared.body)
   prepared.body = undefined
-  prepared.parsedBody = undefined
 
   if (!upstream.ok) {
     const message = await upstreamErrorMessage(upstream)

@@ -535,6 +535,13 @@ test("t3Projects resolves gitconfig [url] insteadOf in-process with longest-pref
   ins.run("p-acme", "acme", acmeRepo)
   ins.run("p-plain", "plain", nonGit)
 
+  // A temporary directory can itself be inside a checkout. Isolate Git discovery.
+  const originalStat = fs.statSync
+  const statSpy = t.mock.method(fs, "statSync", (path, ...args) => {
+    if (String(path).endsWith(".git") && !String(path).startsWith(root)) return undefined
+    return originalStat(path, ...args)
+  })
+
   const origSpawn = childProcess.spawnSync
   let spawns = 0
   const spy = t.mock.method(childProcess, "spawnSync", (...args) => {
@@ -555,6 +562,16 @@ test("t3Projects resolves gitconfig [url] insteadOf in-process with longest-pref
     assert.deepEqual(t3Projects(t3Dir, "org/app"), ["p-gh"])
     assert.deepEqual(t3Projects(t3Dir, "acme/service"), ["p-acme"])
     assert.equal(spawns, 0, `expected 0 spawns for single insteadOf + pushInsteadOf, got ${spawns}`)
+
+    // The main checkout can also supply a longer worktree-specific rewrite.
+    const main = makeRepo("main", '[core]\n\trepositoryformatversion = 1\n[extensions]\n\tworktreeConfig = true\n[remote "origin"]\n\turl = https://github.com/org/main.git\n')
+    writeFileSync(join(main, ".git/config.worktree"), '[url "git@github.com:local/"]\n\tinsteadOf = https://github.com/org/\n')
+    ins.run("p-main", "main", main)
+    assert.equal(realGitRepo(main), "local/main")
+    assert.deepEqual(t3Projects(t3Dir, "local/main"), ["p-main"])
+    assert.deepEqual(t3Projects(t3Dir, "org/main"), [])
+    assert.equal(spawns, 0)
+    db.exec("DELETE FROM projection_projects WHERE project_id = 'p-main'")
 
     // 2. Multiple insteadOf prefixes choose the longest matching prefix (and do not recurse).
     writeFileSync(globalConfig, [
@@ -636,6 +653,7 @@ test("t3Projects resolves gitconfig [url] insteadOf in-process with longest-pref
     assert.equal(spawns, 2, `expected 2 git spawns for GIT_CONFIG_COUNT override, got ${spawns}`)
     assert.deepEqual(repoConfigReads, [], "forced git fallback must skip redundant .git/config reads")
   } finally {
+    statSpy.mock.restore()
     spy.mock.restore()
     syncBuiltinESMExports()
   }
