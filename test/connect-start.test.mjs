@@ -5,7 +5,7 @@ import { createServer } from "node:http"
 import { tmpdir } from "node:os"
 import { join, relative } from "node:path"
 import { DatabaseSync } from "node:sqlite"
-import { test } from "node:test"
+import { describe, test } from "node:test"
 import { setTimeout as sleep } from "node:timers/promises"
 import { connectState, startConnect } from "../cli/src/connect.mjs"
 import { connectDir, createHost, startHandler } from "../cli/src/connect-host.mjs"
@@ -122,6 +122,7 @@ async function reader(t, s, { wake = () => ({ status: "delivered", via: "t3", se
   return { ...site, ...h, woken }
 }
 
+describe("connect start", { concurrency: 8 }, () => {
 test("a start event runs one session in the project and is acknowledged with its id before the run ends", async t => {
   const s = place(t)
   s.hold()
@@ -460,4 +461,5 @@ test("the host names the T3 projects a start can open, newest thread first, and 
   assert.deepEqual(names({ PATH: join(s.root, "none") }), [])
   writeFileSync(join(s.where.home, ".t3", "userdata", "statev2.sqlite"), "not a database")
   assert.deepEqual(names(s.env), [])
+})
 })

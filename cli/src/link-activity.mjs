@@ -143,9 +143,12 @@ export async function ask(text, options, where, log) {
   if ([text, ...choices].some(value => containsSecret(value) || localPath.test(value) || /\p{Cc}/u.test(value)))
     throw new Error("Remove credentials, local paths and control characters from the question and choices.")
   if (!Number.isInteger(timeout) || timeout < 1 || timeout > 1800) throw new Error("Specify --timeout in seconds from 1 to 1800.")
+  const durationMs = options.timeoutMs === undefined ? timeout * 1000 : Number(options.timeoutMs)
+  if (!Number.isFinite(durationMs) || durationMs < 1 || durationMs > 1800_000)
+    throw new Error("Specify --timeout in seconds from 1 to 1800.")
 
   const startedAt = Date.now()
-  const question = { id: randomUUID(), text, choices, startedAt, expiresAt: startedAt + timeout * 1000, status: "open" }
+  const question = { id: randomUUID(), text, choices, startedAt, expiresAt: startedAt + durationMs, status: "open" }
   const dir = questionsDir(where)
   const target = `${question.id}.json`
   const file = questionFile(where, question.id)

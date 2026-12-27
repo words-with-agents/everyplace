@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 import { chmodSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { PassThrough } from "node:stream"
-import { test } from "node:test"
+import { describe, test } from "node:test"
 // @ts-expect-error plain JavaScript package
 import { readLine } from "../cli/src/connection-setup.mjs"
 // @ts-expect-error plain JavaScript package
@@ -14,6 +14,7 @@ import { callbackId } from "../cli/src/connection-oauth.mjs"
 import * as harness from "./connection-setup-helper.mjs"
 const { CALENDAR_URL, CLIENT_ID, CLIENT_SECRET, authServer, sandbox } = harness as any
 
+describe("connection add and login", { concurrency: 6 }, () => {
 test("add keeps what Codex wrote to config.toml while the secret prompt was open", { timeout: 30_000 }, async t => {
   const box = sandbox(t)
   box.connections([{ name: "google_calendar", url: CALENDAR_URL }])
@@ -189,4 +190,5 @@ test("the hidden prompt appears only once the terminal stops echoing", async () 
   assert.equal(await answer, "typed-at-once")
   assert.deepEqual(steps.slice(0, 2), ["echo off", "Client secret: "])
   assert.equal(steps.join("").includes("typed-at-once"), false)
+})
 })

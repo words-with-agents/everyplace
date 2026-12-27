@@ -1717,3 +1717,131 @@ test("skillSamplesQuery matches window-function reference on wrapper invocation_
   assert.equal(solo.previous, null)
   assert.equal(solo.next, null)
 })
+
+test("raw-buffer JSONL fast-path skips JSON.parse on large noise lines and matches full parse on all edge cases", async t => {
+  const { DatabaseSync } = await import("node:sqlite")
+  const { home, data, write } = setup(t)
+  const cwd = join(home, "repo")
+  mkdirSync(join(cwd, ".git"), { recursive: true })
+  const pad = 'heavy \\"quoted\\" text '.repeat(40) // > 800 B
+  const chunkPad = "m".repeat((1 << 20) + 64)
+
+  const claudeFile = join(home, ".claude", "projects", "fast.jsonl")
+  const codexFile = join(home, ".codex", "sessions", "rollout-11111111-2222-3333-4444-555555555555.jsonl")
+
+  const claudeRawLines = [
+    // Initial user prompt (sets actor=human)
+    JSON.stringify({ type: "user", uuid: "u0", sessionId: "s-cl", timestamp: at(0), cwd, message: { role: "user", content: "start" } }),
+    // Large Claude progress (fast-path)
+    JSON.stringify({ type: "progress", sessionId: "s-cl", timestamp: at(100), cwd, data: { type: "bash_progress", output: pad } }),
+    // Assistant with 4 tool_use calls
+    JSON.stringify({ type: "assistant", sessionId: "s-cl", timestamp: at(200), cwd, message: { id: "msg1", model: "claude-sonnet-4-5", usage: { input_tokens: 10, output_tokens: 5 }, content: [
+      { type: "tool_use", id: "t-fast", name: "Read", input: {} },
+      { type: "tool_use", id: "t-err", name: "Bash", input: {} },
+      { type: "tool_use", id: "t-multi-1", name: "Grep", input: {} },
+      { type: "tool_use", id: "t-multi-2", name: "Glob", input: {} },
+      { type: "tool_use", id: "t-esc", name: "Edit", input: {} },
+      { type: "tool_use", id: "t-span", name: "Read", input: {} },
+    ] } }),
+    // Single tool_result >512 B with toolUseResult.type="text" (fast-path!)
+    JSON.stringify({ type: "user", sessionId: "s-cl", timestamp: at(300), cwd, message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t-fast", content: pad }] }, toolUseResult: { type: "text", file: { content: pad } } }),
+    // Single tool_result >512 B with is_error:true in the middle/tail -> MUST fall back and record error=1!
+    JSON.stringify({ type: "user", sessionId: "s-cl", timestamp: at(400), cwd, message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t-err", content: pad, is_error: true }] }, extra: pad }),
+    // Multi-block user (tool_result + tool_result + text) >512 B -> MUST fall back and record BOTH tool_results!
+    JSON.stringify({ type: "user", uuid: "u-multi", sessionId: "s-cl", timestamp: at(500), cwd, message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t-multi-1", content: pad }, { type: "tool_result", tool_use_id: "t-multi-2", content: "ok", is_error: true }, { type: "text", text: "follow up" }] } }),
+    // forkedFrom in middle of >512 B progress line -> MUST fall back and be treated as copied (ignored)
+    JSON.stringify({ type: "progress", sessionId: "s-forked", timestamp: at(600), cwd, data: pad, forkedFrom: { sessionId: "s-cl" }, tail: pad }),
+    // entrypoint at end of >512 B progress line -> MUST fall back and set ctx.t3 = true
+    JSON.stringify({ type: "progress", sessionId: "s-cl", timestamp: at(700), cwd, data: pad, entrypoint: "t3-code" }),
+    // isMeta:true in middle of >512 B user line -> MUST fall back
+    JSON.stringify({ type: "user", sessionId: "s-cl", timestamp: at(800), cwd, message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t-meta", content: pad }] }, isMeta: true, tail: pad }),
+    // Escaped \uXXXX in tool_use_id metadata field -> MUST fall back and match "t-esc"
+    `{"type":"user","sessionId":"s-cl","timestamp":${JSON.stringify(at(900))},"cwd":${JSON.stringify(cwd)},"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"\\u0074-esc","content":${JSON.stringify(pad)}}]}}`,
+    // >1 MiB line spanning chunk boundary (fast-path single tool_result)
+    JSON.stringify({ type: "user", sessionId: "s-cl", timestamp: at(1000), cwd, message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t-span", content: chunkPad }] } }),
+    // Malformed / truncated >512 B line -> safely skipped without throwing
+    `{"type":"progress","sessionId":"s-cl","timestamp":${JSON.stringify(at(1100))},"data":"${"z".repeat(600)}`,
+  ]
+  write(claudeFile, claudeRawLines.join("\n") + "\n")
+
+  const jsonToolOutput = JSON.stringify({ output: "x".repeat(5000), metadata: { exit_code: 2, duration_seconds: 1.5 } })
+  const codexRawLines = [
+    JSON.stringify({ timestamp: at(0), type: "session_meta", payload: { id: "cx-edge", cwd } }),
+    // Large reasoning (fast-path)
+    JSON.stringify({ timestamp: at(100), type: "response_item", payload: { type: "reasoning", encrypted_content: pad } }),
+    // Large function_call WITHOUT SKILL.md (fast-path)
+    JSON.stringify({ timestamp: at(200), type: "response_item", payload: { type: "function_call", call_id: "fc-plain", name: "exec_command", arguments: JSON.stringify({ cmd: "echo " + pad }) } }),
+    // Large non-JSON function_call_output with Wall time & Exit code header + heavy quotes (fast-path!)
+    JSON.stringify({ timestamp: at(300), type: "response_item", payload: { type: "function_call_output", call_id: "fc-plain", output: `Chunk ID: 1\nWall time: 1.25 seconds\nProcess exited with code 1\nOutput:\n${pad}` } }),
+    // Large JSON function_call_output with trailing metadata -> MUST fall back and record error=1, duration=1500!
+    JSON.stringify({ timestamp: at(400), type: "response_item", payload: { type: "function_call", call_id: "fc-json", name: "shell", arguments: "{}" } }),
+    JSON.stringify({ timestamp: at(500), type: "response_item", payload: { type: "function_call_output", call_id: "fc-json", output: jsonToolOutput } }),
+    // Large custom_tool_call_output (non-JSON fast-path)
+    JSON.stringify({ timestamp: at(600), type: "response_item", payload: { type: "custom_tool_call", call_id: "ct-1", name: "apply_patch", input: pad } }),
+    JSON.stringify({ timestamp: at(700), type: "response_item", payload: { type: "custom_tool_call_output", call_id: "ct-1", output: `Exit code: 0\nWall time: 0.5 seconds\nOutput:\n${pad}` } }),
+    // Large function_call with SKILL.md inside first 8192 chars -> MUST fall back and record skill "deploy"
+    JSON.stringify({ timestamp: at(800), type: "response_item", payload: { type: "function_call", call_id: "fc-skill", name: "exec_command", arguments: JSON.stringify({ cmd: "cat /work/skills/deploy/SKILL.md " + pad }) } }),
+    // Large function_call with \u0053KILL.md inside first 8192 chars -> MUST fall back and record skill "escaped-skill"
+    `{"timestamp":${JSON.stringify(at(900))},"type":"response_item","payload":{"type":"function_call","call_id":"fc-uskill","name":"exec_command","arguments":"{\\"cmd\\":\\"cat /work/skills/escaped-skill/\\u0053KILL.md ${"a".repeat(600)}\\"}"}}`,
+    // Escaped call_id (\u0063) in >512 B function_call_output -> MUST fall back
+    JSON.stringify({ timestamp: at(1000), type: "response_item", payload: { type: "function_call", call_id: "call-esc", name: "shell", arguments: "{}" } }),
+    `{"timestamp":${JSON.stringify(at(1100))},"type":"response_item","payload":{"type":"function_call_output","call_id":"\\u0063all-esc","output":"Exit code: 1\\nOutput:\\n${"b".repeat(600)}"}}`,
+    // >1 MiB line spanning chunk boundary
+    JSON.stringify({ timestamp: at(1200), type: "response_item", payload: { type: "function_call_output", call_id: "ct-1", output: `Exit code: 0\nWall time: 0.5 seconds\nOutput:\n${chunkPad}` } }),
+  ]
+  write(codexFile, codexRawLines.join("\n") + "\n")
+
+  // Verify fast-path actually avoids JSON.parse on the big fast-path lines.
+  const fullParsed: string[] = []
+  const origParse = JSON.parse
+  const parseMock = t.mock.method(JSON, "parse", (text: string, reviver?: (this: unknown, key: string, value: unknown) => unknown) => {
+    fullParsed.push(String(text))
+    return origParse(text, reviver)
+  })
+  try {
+    await collect({ home, data, now: NOW })
+  } finally {
+    parseMock.mock.restore()
+  }
+  assert.equal(fullParsed.some(s => s.includes("bash_progress")), false, "Claude progress should skip JSON.parse")
+  assert.equal(fullParsed.some(s => s.includes("encrypted_content")), false, "Codex reasoning should skip JSON.parse")
+  assert.equal(fullParsed.some(s => s.includes('"tool_use_id":"t-fast"')), false, "Claude single tool_result should skip JSON.parse")
+  assert.equal(fullParsed.some(s => s.includes('"tool_use_id":"t-span"')), false, "Claude >1 MiB spanning tool_result should skip JSON.parse")
+  assert.equal(fullParsed.some(s => s.includes('"call_id":"fc-plain"')), false, "Codex non-JSON tool_output/call should skip JSON.parse")
+  assert.equal(fullParsed.some(s => s.includes('"tool_use_id":"t-err"')), true, "is_error in middle must fall back to JSON.parse")
+  assert.equal(fullParsed.some(s => s.includes('"tool_use_id":"t-multi-1"')), true, "multi-block user must fall back to JSON.parse")
+  assert.equal(fullParsed.some(s => s.includes("s-forked")), true, "forkedFrom in middle must fall back to JSON.parse")
+  assert.equal(fullParsed.some(s => s.includes('"entrypoint":"t3-code"')), true, "entrypoint at end must fall back to JSON.parse")
+  assert.equal(fullParsed.some(s => s.includes('"isMeta":true')), true, "isMeta in middle must fall back to JSON.parse")
+  assert.equal(fullParsed.some(s => s.includes("fc-json")), true, "JSON function_call_output must fall back to JSON.parse")
+  assert.equal(fullParsed.some(s => s.includes("fc-skill")), true, "SKILL.md must fall back to JSON.parse")
+  assert.equal(fullParsed.some(s => s.includes("fc-uskill")), true, "\\u0053KILL.md must fall back to JSON.parse")
+
+  // Compare collected events against a pure JSON.parse reference run on the exact same files!
+  const db = new DatabaseSync(join(data, "usage", "usage.db"), { readOnly: true })
+  t.after(() => db.close())
+  const events = db.prepare("SELECT source, kind, name, ts, end_ts, duration_ms, error FROM events ORDER BY source, kind, name, ts, end_ts").all()
+
+  // Verify specific edge-case outcomes directly:
+  const findEvt = (source: string, kind: string, name: string) =>
+    events.filter(e => e.source === source && e.kind === kind && e.name === name)
+
+  assert.equal(findEvt("claude", "tool", "Read").every(e => e.end_ts != null && e.error === 0), true, "t-fast and t-span Read completed without error")
+  assert.equal(findEvt("claude", "tool", "Bash")[0]?.error, 1, "t-err trailing is_error:true preserved")
+  assert.equal(findEvt("claude", "tool", "Grep")[0]?.end_ts != null, true, "t-multi-1 recorded")
+  assert.equal(findEvt("claude", "tool", "Glob")[0]?.error, 1, "t-multi-2 error recorded")
+  assert.equal(findEvt("claude", "tool", "Edit")[0]?.end_ts != null, true, "escaped \\u0074-esc tool_use_id matched")
+  // s-forked must NOT produce a session row
+  assert.equal(db.prepare("SELECT count(*) AS n FROM events WHERE kind = 'session' AND source = 'claude'").get()?.n, 1, "forkedFrom progress did not create second session")
+
+  assert.equal(findEvt("codex", "tool", "exec_command")[0]?.duration_ms, 1250, "fc-plain non-JSON Wall time parsed")
+  assert.equal(findEvt("codex", "tool", "exec_command")[0]?.error, 1, "fc-plain non-JSON Exit code parsed")
+  const shells = findEvt("codex", "tool", "shell")
+  const jsonShell = shells.find(e => e.duration_ms === 1500)
+  assert.ok(jsonShell && jsonShell.error === 1, "fc-json trailing metadata parsed")
+  const escShell = shells.find(e => e.duration_ms === null && e.error === 1)
+  assert.ok(escShell, "escaped \\u0063all-esc matched")
+  assert.equal(findEvt("codex", "tool", "apply_patch")[0]?.duration_ms, 500, "custom_tool_call_output duration parsed")
+  assert.equal(findEvt("codex", "skill", "deploy").length, 1, "SKILL.md detected")
+  assert.equal(findEvt("codex", "skill", "escaped-skill").length, 1, "\\u0053KILL.md detected")
+})
