@@ -916,6 +916,19 @@ describe("incremental partial arguments and batched Pi streams", () => {
       assert.equal(parser.source, '{"nested":{"arr":["keep","v1_v2_v3_v4"]}}')
     }
 
+    {
+      const parser = new PartialArguments()
+      parser.push('{"path":"a","meta":{"count":1},"content":"x')
+      for (const delta of ["y", "z"]) {
+        const snapshot = parser.parse()
+        snapshot.path = "b"
+        assert.deepEqual(snapshot.meta, { count: 1 })
+        snapshot.meta.count = 2
+        parser.push(delta)
+      }
+      assert.deepEqual(parser.parse(), { path: "a", meta: { count: 1 }, content: "xyz" })
+    }
+
     // 7. 20,000-delta linear scaling test with zero JSON.parse calls during live string streaming
     {
       const parser = new PartialArguments()

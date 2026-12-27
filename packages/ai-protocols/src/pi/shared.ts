@@ -139,15 +139,28 @@ function hexDigit(code: number): number {
   return -1
 }
 
+// Only the active string grows between deltas. Copy mutable siblings so
+// callers can edit any snapshot without changing the parser's template.
+function cloneSibling(value: PiJsonValue): PiJsonValue {
+  return value !== null && typeof value === "object" ? structuredClone(value) : value
+}
+
+function cloneObjectWithChild(source: PiJsonObject, key: string, child: PiJsonValue): PiJsonObject {
+  const clone = { ...source }
+  for (const name of Object.keys(source)) {
+    if (name !== key) clone[name] = cloneSibling(source[name]!)
+  }
+  setOwnPiProperty(clone, key, child)
+  return clone
+}
+
 function clonePathWithLeaf(root: PiJsonObject, frames: readonly ContainerFrame[], leaf: string): PiJsonObject | undefined {
   const depth = frames.length
   if (depth === 0) return undefined
   const first = frames[0]!
   if (first.type !== "{" || first.key === undefined) return undefined
   if (depth === 1) {
-    const clone: PiJsonObject = { ...root }
-    setOwnPiProperty(clone, first.key, leaf)
-    return clone
+    return cloneObjectWithChild(root, first.key, leaf)
   }
   const containers: Array<PiJsonObject | readonly PiJsonValue[]> = [root]
   for (let d = 0; d < depth - 1; d++) {
@@ -170,13 +183,11 @@ function clonePathWithLeaf(root: PiJsonObject, frames: readonly ContainerFrame[]
     const cur = containers[d]!
     if (frame.type === "{") {
       if (!isPiObject(cur) || frame.key === undefined) return undefined
-      const clone: PiJsonObject = { ...cur }
-      setOwnPiProperty(clone, frame.key, child)
-      child = clone
+      child = cloneObjectWithChild(cur, frame.key, child)
     } else {
       if (!Array.isArray(cur)) return undefined
       const clone: PiJsonValue[] = cur.slice()
-      clone[frame.idx] = child
+      for (let i = 0; i < clone.length; i++) clone[i] = i === frame.idx ? child : cloneSibling(clone[i]!)
       child = clone
     }
   }
@@ -216,7 +227,7 @@ export class PartialArguments {
   #lastCut = -1
   #lastCutSuffix = ""
   #lastCutValue: PiJsonObject = {}
-  #liveValid = false
+  #liveRoot: PiJsonObject | undefined
   #liveStr = ""
   #livePendingEsc = false
 
@@ -235,7 +246,7 @@ export class PartialArguments {
   }
 
   #armLiveString(source: string, root: PiJsonObject): void {
-    this.#liveValid = false
+    this.#liveRoot = undefined
     const depth = this.#frames.length
     if (!this.#inString || this.#expectingKey || depth === 0 || this.#frames[0]!.type !== "{") return
     let cur: PiJsonValue | undefined = root
@@ -263,12 +274,17 @@ export class PartialArguments {
       }
     }
     if (typeof cur !== "string") return
-    this.#liveValid = true
+    try {
+      this.#liveRoot = clonePathWithLeaf(root, this.#frames, "")
+    } catch {
+      // Deep siblings can exceed structuredClone's stack. Keep the full parse.
+      return
+    }
     this.#liveStr = cur
     this.#livePendingEsc = this.#escaped
   }
 
-  #tryLiveString(): PiJsonObject | undefined {
+  #tryLiveString(root: PiJsonObject): PiJsonObject | undefined {
     const delta = this.#pending.length === 1 ? this.#pending[0]! : this.#pending.join("")
     let pendingEsc = this.#livePendingEsc
     let hasEscape = pendingEsc
@@ -316,7 +332,7 @@ export class PartialArguments {
     }
     const added = !hasEscape ? delta : (segStart < len ? out + delta.slice(segStart) : out)
     const nextStr = added ? this.#liveStr + added : this.#liveStr
-    const cloned = clonePathWithLeaf(this.#cached, this.#frames, nextStr)
+    const cloned = clonePathWithLeaf(root, this.#frames, nextStr)
     if (!cloned) return undefined
     this.#length += len
     this.#chunks.push(delta)
@@ -331,10 +347,10 @@ export class PartialArguments {
   parse(): PiJsonObject {
     if (!this.#dirty) return this.#cached
     this.#dirty = false
-    if (this.#liveValid) {
-      const live = this.#tryLiveString()
+    if (this.#liveRoot) {
+      const live = this.#tryLiveString(this.#liveRoot)
       if (live) return live
-      this.#liveValid = false
+      this.#liveRoot = undefined
     }
     for (let p = 0; p < this.#pending.length; p++) {
       const chunk = this.#pending[p]!
