@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { useTimeAgo } from "@vueuse/core"
+import { formatTimeAgo } from "@vueuse/core"
 import type { WorkspaceDetail } from "../../../shared/workspace"
 import type { ProxyAccount } from "../../../shared/teleproxy"
 import TeleproxyFallback from "./TeleproxyFallback.vue"
@@ -10,7 +10,7 @@ const props = defineProps<{ workspace: WorkspaceDetail; accounts: ProxyAccount[]
 const emit = defineEmits<{ computers: []; readerChanged: [] }>()
 const { busy, changePrimary } = usePrimaryComputer(props)
 const primary = computed(() => props.workspace.machines.find(m => m.id === props.workspace.primaryMachineId))
-const seen = useTimeAgo(() => primary.value?.lastSeen ?? 0)
+const seen = computed(() => primary.value ? formatTimeAgo(new Date(primary.value.lastSeen), {}, new Date(props.now)) : "")
 // A computer with its own Claude pool can only take over a session with the accounts signed in there.
 const missingAccounts = computed(() => {
   const expected = primary.value?.setup?.claudeAccounts ?? []

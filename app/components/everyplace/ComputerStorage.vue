@@ -14,7 +14,7 @@ const sort = ref<keyof typeof sorts>("full")
 const opened = ref(new Set<string>())
 
 type Space = { total: number; used: number; kept: string; freeable: string }
-const disks = computed(() => props.machines.map((machine) => {
+const baseDisks = computed(() => props.machines.map((machine) => {
   const result = machine.skillsOnly ? undefined : machine.doctor?.result
   const disk = result?.disk
   const free = machine.diskFree
@@ -27,9 +27,18 @@ const disks = computed(() => props.machines.map((machine) => {
     const freed = Math.min(freeable ?? 0, used)
     space = { total, used, kept: `${((used - freed) / total) * 100}%`, freeable: `${(freed / total) * 100}%` }
   }
-  return { machine, free, freeable, space, checked: disk ? result?.completedAt : undefined, categories: disk?.categories, online: online(machine, now.value) }
+  return { machine, free, freeable, space, checked: disk ? result?.completedAt : undefined, categories: disk?.categories }
 }))
-type Disk = (typeof disks.value)[number]
+type Disk = (typeof baseDisks.value)[number] & { online: boolean }
+const disks = computed<Disk[]>((previous) => {
+  const next = baseDisks.value.map((entry) => ({ ...entry, online: online(entry.machine, now.value) }))
+  if (previous && previous.length === next.length && next.every((row, i) => {
+    const prev = previous[i]!
+    return prev.machine === row.machine && prev.online === row.online && prev.free === row.free && prev.freeable === row.freeable
+      && prev.checked === row.checked && prev.categories === row.categories && prev.space === row.space
+  })) return previous
+  return next
+})
 const fill = ({ space }: Disk) => space ? space.used / space.total : -1
 const order: Record<keyof typeof sorts, (a: Disk, b: Disk) => number> = {
   full: (a, b) => fill(b) - fill(a),
@@ -49,10 +58,12 @@ const summary = computed(() => ({
 }))
 
 const selected = ref<string[]>([])
-const cleanup = computed(() => disks.value.flatMap(({ machine, categories }) =>
-  (categories ?? []).filter(category => category.atLeast > 0).map(category => ({
+const cleanup = computed(() => props.machines.flatMap((machine) => {
+  const categories = machine.skillsOnly ? undefined : machine.doctor?.result?.disk?.categories
+  return (categories ?? []).filter(category => category.atLeast > 0).map(category => ({
     id: machine.id + ":" + category.source, name: machine.name, label: diskCategoryLabel(category.source), size: category.atLeast,
-  }))).sort((a, b) => b.size - a.size))
+  }))
+}).sort((a, b) => b.size - a.size))
 const targets = computed(() => cleanup.value.filter(item => selected.value.includes(item.id)))
 const prompt = computed(() => [
   "Check these cleanup estimates from Everyplace. Show me the files that are safe to remove and wait for confirmation before deleting anything.",

@@ -36,8 +36,10 @@ const { data, refresh } = useLazyFetch(
 const accounts = computed(() => data.value?.report?.machineId === props.workspace.primaryMachineId ? data.value?.report?.accounts ?? [] : [])
 const forecastOpen = ref(false)
 const activityOpen = ref(false)
+const FORECAST_BUCKET_MS = 300_000
+const forecastNow = computed(() => Math.floor(now.value.getTime() / FORECAST_BUCKET_MS) * FORECAST_BUCKET_MS)
 const groups = computed(() => {
-  const at = now.value.getTime()
+  const at = forecastNow.value
   return Array.from(Map.groupBy(accounts.value.map(a => weeklyQuota(a, at)), row => row.a.provider), ([provider, rows]) => {
     const limits = rows.flatMap(row => row.limit ?? [])
     const outlook = limits.length ? quotaOutlook(quotaForecast(limits, at), at) : null
@@ -86,26 +88,50 @@ const pending = computed(() => [
 ].filter((step) => !step.done))
 
 const { sessions: activity, links } = useComputerSessions(() => machines.value.map(m => m.id))
-const computers = computed(() => machines.value.map(machine => ({
-  machine,
-  online: online(machine, now.value),
-  live: links.value.get(machine.id) === "live",
-  running: activity.value.filter(s => s.machineId === machine.id && s.status === "running").length,
-})))
+const machineNames = computed(() => new Map(machines.value.map(m => [m.id, m.name])))
+const runningByMachine = computed(() => {
+  const counts = new Map<string, number>()
+  for (const s of activity.value) {
+    if (s.status === "running") counts.set(s.machineId, (counts.get(s.machineId) ?? 0) + 1)
+  }
+  return counts
+})
+const computers = computed((previous: { machine: WorkspaceDetail["machines"][number]; online: boolean; live: boolean; running: number }[] | undefined) => {
+  const next = machines.value.map(machine => ({
+    machine,
+    online: online(machine, now.value),
+    live: links.value.get(machine.id) === "live",
+    running: runningByMachine.value.get(machine.id) ?? 0,
+  }))
+  if (previous && previous.length === next.length && next.every((row, i) => {
+    const prev = previous[i]!
+    return prev.machine === row.machine && prev.online === row.online && prev.live === row.live && prev.running === row.running
+  })) return previous
+  return next
+})
 
 const allShown = ref(false)
-const itemFindings = computed(() => diagnoseItems(items.value).map(({ icon, title, detail, level, view }) => ({
-  icon, title, detail, urgent: level === "act", open: () => emit("go", view),
+type DiagnosticRow = { key: string; icon: string; title: string; detail: string; urgent: boolean; open: () => void }
+const itemFindings = computed<DiagnosticRow[]>(() => diagnoseItems(items.value).map(({ icon, title, detail, level, view }) => ({
+  key: `item:${view}`, icon, title, detail, urgent: level === "act", open: () => emit("go", view),
 })))
-const diagnosticAttention = computed(() => [
-  ...machines.value.flatMap(machine => diagnoseMachines({ revision: props.workspace.revision, items: items.value, machines: [machine] }, now.value.getTime(), everyplaceBuilt)
-    .map(({ icon, title, detail, level }) => ({ icon, title, detail, urgent: level === "act", open: () => openDoctor(machine.id) }))),
-  ...itemFindings.value,
-].sort((a, b) => Number(b.urgent) - Number(a.urgent)))
+const diagnosticAttention = computed<DiagnosticRow[]>((previous) => {
+  const at = now.value.getTime()
+  const next = [
+    ...machines.value.flatMap(machine => diagnoseMachines({ revision: props.workspace.revision, items: items.value, machines: [machine] }, at, everyplaceBuilt)
+      .map(({ icon, title, detail, level }) => ({ key: `machine:${machine.id}`, icon, title, detail, urgent: level === "act", open: () => openDoctor(machine.id) }))),
+    ...itemFindings.value,
+  ].sort((a, b) => Number(b.urgent) - Number(a.urgent))
+  if (previous && previous.length === next.length && next.every((row, i) => {
+    const prev = previous[i]!
+    return prev.key === row.key && prev.icon === row.icon && prev.title === row.title && prev.detail === row.detail && prev.urgent === row.urgent
+  })) return previous
+  return next
+})
 const attention = computed(() => [
   ...activity.value.filter(s => s.status === "waiting").map(s => ({
     icon: "i-lucide-message-circle-question", title: sessionTitle(s), urgent: true, open: () => activityPage("sessions"),
-    detail: [`${agentName(s.agent)} needs input`, machines.value.length > 1 && machines.value.find(m => m.id === s.machineId)?.name].filter(Boolean).join(" · "),
+    detail: [`${agentName(s.agent)} needs input`, machines.value.length > 1 && machineNames.value.get(s.machineId)].filter(Boolean).join(" · "),
   })),
   ...diagnosticAttention.value,
 ])

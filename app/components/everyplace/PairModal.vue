@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import CopyPrompt from "./CopyPrompt.vue"
-import { useIntervalFn } from "@vueuse/core"
+import { useDocumentVisibility, useIntervalFn } from "@vueuse/core"
 import { firstPairingMethod, pairedSyncCommand, pairingCommand, supportsTailscalePairing } from "../../utils/action-prompt"
 import type { TailscalePeer, WorkspaceDetail } from "../../../shared/workspace"
 
@@ -33,8 +33,16 @@ watch(open, (value) => {
   skillsOnly.value = false
 }, { immediate: true })
 
+const visibility = useDocumentVisibility()
 const { pause, resume } = useIntervalFn(() => emit("refresh"), 3000, { immediate: false })
-watch(open, (value) => (value ? resume() : pause()), { immediate: true })
+watch([open, visibility], ([isOpen, state], prev) => {
+  if (isOpen && state === "visible") {
+    if (prev?.[1] === "hidden") emit("refresh")
+    resume()
+  } else {
+    pause()
+  }
+}, { immediate: true })
 const joined = computed(() => (open.value ? props.workspace.machines.find((m) => !known.value.has(m.id)) : undefined))
 watch(joined, (machine) => {
   if (!machine) return

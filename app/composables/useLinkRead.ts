@@ -3,15 +3,58 @@ import { readLink } from "../utils/link-activity"
 import { computerLinks, type LinkAnswer } from "../utils/link-sessions"
 import type { LinkFailure } from "./useLinkMachines"
 
+interface ReadState {
+  inFlight?: Promise<void>
+  inFlightId: number
+  inFlightHostKey?: string
+  fetchedAt: number
+  hostKey: string
+  errors: LinkFailure[]
+}
+
+let nextRunId = 0
+
 // The latest answer of each pairing, per method, shared by every component that reads it.
 const answers = new Map<string, Map<string, LinkAnswer>>()
+// Shared in-flight promise and freshness per (method + params) key so concurrent mounts or visibility returns coalesce.
+const reads = new Map<string, ReadState>()
+
 function answersOf(method: string) {
-  if (!answers.has(method)) answers.set(method, shallowReactive(new Map()))
-  return answers.get(method)!
+  let map = answers.get(method)
+  if (!map) {
+    map = shallowReactive(new Map())
+    answers.set(method, map)
+  }
+  return map
+}
+
+function readStateOf(key: string): ReadState {
+  let state = reads.get(key)
+  if (!state) {
+    state = { inFlightId: 0, fetchedAt: 0, hostKey: "", errors: [] }
+    reads.set(key, state)
+  }
+  return state
+}
+
+function readKey(method: string, params: object | undefined) {
+  return params === undefined ? method : `${method}\0${JSON.stringify(params)}`
 }
 
 function sameComputers(a: readonly string[] | undefined, b: readonly string[]) {
   return a !== undefined && a.length === b.length && a.every((id, index) => id === b[index])
+}
+
+function toLinkFailure(error: unknown): LinkFailure {
+  if (typeof error === "object" && error !== null && "code" in error && "message" in error && typeof error.code === "string" && typeof error.message === "string") {
+    return {
+      code: error.code,
+      message: error.message,
+      traceId: "traceId" in error && typeof error.traceId === "string" ? error.traceId : null,
+      host: "host" in error && typeof error.host === "boolean" ? error.host : false,
+    }
+  }
+  return { code: "internal_error", message: error instanceof Error ? error.message : String(error), traceId: null, host: false }
 }
 
 /**
@@ -26,11 +69,11 @@ export function useLinkRead<T extends LinkAnswer>(method: string, machineIds: ()
   const loaded = ref(false)
   const failures = ref<LinkFailure[]>([])
   const status = ref<"idle" | "pending" | "success" | "error">("idle")
-  let busy = false
-  let queued = false
+  const ttl = Math.min(options.every / 2, 2000)
 
   const hosts = computed(() => link.machines.value.filter(m => m.status.state === "open" && m.scopes.includes("read")))
   const openIds = computed(() => hosts.value.map(m => m.id))
+  const openKey = computed(() => JSON.stringify(openIds.value))
   /** The answer of each open pairing, by pairing id. */
   const live = computed(() => openIds.value.flatMap((id) => {
     const answer = results.get(id)
@@ -41,43 +84,93 @@ export function useLinkRead<T extends LinkAnswer>(method: string, machineIds: ()
     open: m.status.state === "open" && results.has(m.id),
   }))))
 
-  async function refresh() {
+  async function runRefresh(force: boolean) {
     if (!link.ready.value) return
-    if (busy) {
-      queued = true
+    const params = options.params?.()
+    const key = readKey(method, params)
+    const state = readStateOf(key)
+    const currentHosts = hosts.value
+    const currentHostKey = openKey.value
+
+    if (force) {
+      state.fetchedAt = 0
+    } else if (state.hostKey === currentHostKey && state.fetchedAt > 0 && Date.now() - state.fetchedAt < ttl) {
+      failures.value = state.errors
+      loaded.value = true
+      status.value = state.errors.length ? "error" : "success"
       return
     }
-    busy = true
-    status.value = "pending"
-    const errors: LinkFailure[] = []
-    await readLink<T>(link.request, hosts.value, method, options.params?.(), ({ id, result, error }) => {
-      if (result) {
-        results.set(id, result)
-        if (!sameComputers(paired.value[id], result.computers)) {
-          paired.value = { ...paired.value, [id]: result.computers }
-        }
-      } else {
-        results.delete(id)
-        errors.push(error as LinkFailure)
-      }
-    })
-    failures.value = errors
-    loaded.value = true
-    status.value = errors.length ? "error" : "success"
-    busy = false
-    if (queued) {
-      queued = false
-      void refresh()
+
+    if (state.inFlight && state.inFlightHostKey === currentHostKey) {
+      status.value = "pending"
+      await state.inFlight
+      failures.value = state.errors
+      loaded.value = true
+      status.value = state.errors.length ? "error" : "success"
+      return
     }
+
+    status.value = "pending"
+    const runId = ++nextRunId
+    state.inFlightId = runId
+    state.inFlightHostKey = currentHostKey
+    const run = (async () => {
+      const errors: LinkFailure[] = []
+      try {
+        await readLink<T>(link.request, currentHosts, method, params, ({ id, result, error }) => {
+          if (result) {
+            results.set(id, result)
+            if (!sameComputers(paired.value[id], result.computers)) {
+              paired.value = { ...paired.value, [id]: result.computers }
+            }
+          } else {
+            results.delete(id)
+            errors.push(toLinkFailure(error))
+          }
+        })
+        if (state.inFlightId === runId) {
+          state.errors = errors
+          state.fetchedAt = Date.now()
+          state.hostKey = currentHostKey
+        }
+      } finally {
+        if (state.inFlightId === runId) {
+          state.inFlight = undefined
+          state.inFlightHostKey = undefined
+        }
+      }
+    })()
+
+    state.inFlight = run
+    await run
+    failures.value = state.errors
+    loaded.value = true
+    status.value = state.errors.length ? "error" : "success"
+  }
+
+  function refresh(opts?: { force?: boolean }) {
+    return runRefresh(opts?.force ?? true)
   }
 
   onMounted(() => void link.load())
   // Only changes in open IDs need a new read.
-  watch([link.ready, () => JSON.stringify(openIds.value)], () => void refresh(), { immediate: true })
+  watch([link.ready, openKey], ([, nextHostKey], prev) => {
+    if (prev?.[1] !== undefined && prev[1] !== nextHostKey) {
+      readStateOf(readKey(method, options.params?.())).fetchedAt = 0
+    }
+    void runRefresh(false)
+  }, { immediate: true })
   if (options.poll !== false) {
     const visibility = useDocumentVisibility()
-    useIntervalFn(() => { if (visibility.value === "visible") void refresh() }, options.every)
-    watch(visibility, () => { if (visibility.value === "visible") void refresh() })
+    const interval = useIntervalFn(() => { void runRefresh(false) }, options.every, { immediate: false })
+    watch(visibility, (state, prev) => {
+      if (state === "visible") {
+        interval?.resume()
+        if (prev === "hidden") void runRefresh(false)
+      } else {
+        interval?.pause()
+      }
+    }, { immediate: true })
   }
 
   return { link, hosts, live, links, loaded: computed(() => loaded.value || live.value.length > 0), failures, status, refresh }

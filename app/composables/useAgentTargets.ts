@@ -1,4 +1,4 @@
-import { useIntervalFn } from "@vueuse/core"
+import { useDocumentVisibility, useIntervalFn } from "@vueuse/core"
 import type { Agent } from "../../shared/agents"
 import { online } from "../utils/computer"
 import type { Item, Machine, WorkspaceDetail } from "../../shared/workspace"
@@ -108,12 +108,40 @@ export function useAgentTargets(workspace: () => WorkspaceDetail, refresh: () =>
     for (const [id, change] of changes) if (change.revision !== undefined && change.revision <= current) changes.delete(id)
   })
 
-  const { pause, resume } = useIntervalFn(refresh, 2500, { immediate: false })
-  watchEffect(() => {
+  const behind = computed(() => {
     const { machines, revision: current } = workspace()
-    if (machines.some(machine => !machine.conflict && machine.revision < current && online(machine, now.value))) resume()
-    else pause()
+    return machines.some(machine => !machine.conflict && machine.revision < current)
   })
+  const pending = computed(() => {
+    const { machines, revision: current } = workspace()
+    return machines.some(machine => !machine.conflict && machine.revision < current && online(machine, now.value))
+  })
+  const visibility = typeof useDocumentVisibility === "function" ? useDocumentVisibility() : null
+  const { pause, resume } = useIntervalFn(refresh, 2500, { immediate: false })
+  let pausedWhilePending = false
+
+  watchEffect(() => {
+    if (!behind.value) pausedWhilePending = false
+    if (!pending.value) {
+      pause()
+      return
+    }
+    if (!visibility || visibility.value === "visible") {
+      resume()
+    } else {
+      pausedWhilePending = true
+      pause()
+    }
+  })
+
+  if (visibility) {
+    watch(visibility, (state, prev) => {
+      if (state === "visible" && prev === "hidden" && (pausedWhilePending || pending.value || changes.size > 0)) {
+        pausedWhilePending = false
+        refresh()
+      }
+    })
+  }
 
   return { supported, enabled, mixed, overridden, saving, set }
 }

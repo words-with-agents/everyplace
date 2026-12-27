@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { defineAsyncComponent } from "vue"
+import { defineAsyncComponent, effectScope, type EffectScope, type Ref } from "vue"
 import CopyPrompt from "./CopyPrompt.vue"
 // Edits one skill, instruction or script and publishes it to every computer in the profile. Skills and instructions
 // open in the visual editor, with Markdown one click away; scripts are code. An item without an id is a new draft.
-import { useEventListener, useTimeAgo } from "@vueuse/core"
+import { formatTimeAgo, useEventListener } from "@vueuse/core"
 import InlineEdit from "../ui/InlineEdit.vue"
 import { SKILL_NAME } from "../../../shared/item-rules"
 import { FRONT, skillFields } from "../../../shared/skill-fields"
@@ -301,7 +301,29 @@ function takeUpstream(body: string) {
   mode.value = "markdown"
 }
 
-const updated = useTimeAgo(() => props.item.updatedAt)
+const sourceClock = shallowRef<{ now: Ref<Date> } | null>(null)
+let sourceClockScope: EffectScope | null = null
+function stopSourceClock() {
+  sourceClockScope?.stop()
+  sourceClockScope = null
+  sourceClock.value = null
+}
+watch(() => tab.value === "source" && !isNew.value, (active) => {
+  if (!active) {
+    stopSourceClock()
+    return
+  }
+  if (sourceClockScope || typeof useClock !== "function") return
+  sourceClockScope = effectScope()
+  const clockNow = sourceClockScope.run(() => useClock(15_000))
+  sourceClock.value = clockNow ? { now: clockNow } : null
+}, { immediate: true })
+onBeforeUnmount(stopSourceClock)
+
+const updated = computed(() => {
+  if (tab.value !== "source" || isNew.value || typeof formatTimeAgo !== "function") return ""
+  return formatTimeAgo(new Date(props.item.updatedAt), {}, sourceClock.value?.now.value ?? new Date())
+})
 const current = computed(() => props.workspace.machines.filter((m) => m.revision >= props.workspace.revision).length)
 const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions", script: "script", connection: "connection" })[props.item.kind])
 </script>

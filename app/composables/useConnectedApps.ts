@@ -1,4 +1,4 @@
-import { useIntervalFn } from "@vueuse/core"
+import { useDocumentVisibility, useIntervalFn } from "@vueuse/core"
 import type { ConnectedApp } from "../utils/connected-apps"
 import { failureWords } from "../utils/link-status"
 import type { LinkFailure, MachineView } from "./useLinkMachines"
@@ -20,9 +20,11 @@ export function useConnectedApps(machine: () => MachineView) {
   // The newest change per app. An older answer that lands after it is dropped.
   const latest = new Map<string, number>()
   let changes = 0
+  let lastRefreshedAt = 0
 
   async function refresh() {
     if (!allowed.value || !online.value) return
+    lastRefreshedAt = Date.now()
     const seen = changes
     try {
       const { result } = await request<{ apps: ConnectedApp[] }>(machine().id, "connect.status", {})
@@ -68,7 +70,27 @@ export function useConnectedApps(machine: () => MachineView) {
     }
   }
 
-  watch([online, allowed], refresh, { immediate: true })
-  useIntervalFn(refresh, REFRESH_MS)
+  const visibility = typeof useDocumentVisibility === "function" ? useDocumentVisibility() : null
+  const interval = useIntervalFn(refresh, REFRESH_MS, { immediate: false })
+  const active = computed(() => allowed.value && online.value && (!visibility || visibility.value === "visible"))
+
+  watch([online, allowed], () => {
+    if (!allowed.value || !online.value) return
+    if (!visibility || visibility.value === "visible") void refresh()
+    else lastRefreshedAt = 0
+  }, { immediate: true })
+
+  watch(active, (shouldPoll) => {
+    if (shouldPoll) interval?.resume()
+    else interval?.pause()
+  }, { immediate: true })
+
+  if (visibility) {
+    watch(visibility, (state, prev) => {
+      if (state === "visible" && prev === "hidden" && allowed.value && online.value && Date.now() - lastRefreshedAt >= REFRESH_MS) {
+        void refresh()
+      }
+    })
+  }
   return { apps, failure, errors, allowed, online, refresh, set, disconnect }
 }
