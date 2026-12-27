@@ -3,6 +3,9 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, wri
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
+import { setTimeout as sleep } from "node:timers/promises"
+// @ts-expect-error plain JavaScript package
+import { fileStamp, hash, verifiedFileMatch } from "../cli/src/files.mjs"
 // @ts-expect-error plain JavaScript package
 import { apply, checkInstallation } from "../cli/src/apply.mjs"
 // @ts-expect-error plain JavaScript package
@@ -239,11 +242,14 @@ test("checkInstallation reuses verification caches after apply and still catches
     join(home, ".claude", "skills"),
     join(home, ".agents", "skills"),
   ]) utimesSync(path, settled, settled)
+  // utimes also updates ctime, which must settle before apply can cache the file.
+  await sleep(50)
   apply({ items, store, home, sidecars })
+  const betaFile = join(store, "skills", "beta", "SKILL.md")
+  assert.equal(verifiedFileMatch(betaFile, fileStamp(betaFile).stamp, hash(items[1]!.body)), true)
   assert.equal(checkInstallation(store), 0)
 
   // 1. Same-size content tampering + utimes back to the original mtime still bumps ctimeNs and is caught.
-  const betaFile = join(store, "skills", "beta", "SKILL.md")
   writeFileSync(betaFile, "---\nname: beta\ndescription: Beta skill\n---\nTAMPERED!\n")
   utimesSync(betaFile, settled, settled)
   assert.equal(checkInstallation(store), 1)

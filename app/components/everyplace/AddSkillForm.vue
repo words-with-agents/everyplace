@@ -7,6 +7,7 @@ import { useFileDialog } from "@vueuse/core"
 import { SKILL_NAME } from "../../../shared/item-rules"
 import { skillFields } from "../../../shared/skill-fields"
 import { skillName, skillSlug } from "../../../shared/skill-import"
+import { saveSkillBatch } from "../../utils/skill-import"
 import type { Item, WorkspaceDetail } from "../../../shared/workspace"
 
 const props = defineProps<{ workspace: WorkspaceDetail }>()
@@ -140,25 +141,19 @@ async function save() {
         ]
       : chosen.value
   saving.value = true
-  let last: Item | undefined
-  let failed = 0
-  for (const skill of batch) {
+  const { failed, last } = await saveSkillBatch(batch, (skill) => {
     const match = existing(skill.name)
-    try {
-      last = await $fetch<Item>(`/api/workspaces/${props.workspace.id}/items`, {
-        method: "POST",
-        body: {
-          ...(match ? { id: match.id, version: match.version } : {}),
-          kind: "skill",
-          name: skill.name,
-          body: skill.body,
-          source: skill.source,
-        },
-      })
-    } catch {
-      failed++
-    }
-  }
+    return $fetch<Item>(`/api/workspaces/${props.workspace.id}/items`, {
+      method: "POST",
+      body: {
+        ...(match ? { id: match.id, version: match.version } : {}),
+        kind: "skill",
+        name: skill.name,
+        body: skill.body,
+        source: skill.source,
+      },
+    })
+  })
   saving.value = false
   emit("refresh")
   if (failed) toast.add({ title: `${failed} of ${batch.length} didn't save`, description: "The rest are in your library.", color: "error" })

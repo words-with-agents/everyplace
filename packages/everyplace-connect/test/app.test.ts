@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { afterEach, beforeEach, mock, test } from "node:test"
-import { createConnectApp, memoryStore, type Channel, type ConnectStore, type NewNotice } from "../src/app.ts"
+import { createConnectApp, memoryStore, type Channel, type ConnectAppOptions, type ConnectStore, type NewNotice } from "../src/app.ts"
 import { LISTEN_MS, RESEND_MS, ROOM_HEADER, SENT_MS, TURN_MS, type RoomNotice } from "../src/protocol.ts"
 
 const ORIGIN = "https://app.test"
@@ -47,7 +47,7 @@ function fakeChannel() {
   return { channel, open, notices, closed }
 }
 
-function setup({ channel, answered }: { channel?: Channel; answered?: () => boolean } = {}) {
+function setup({ channel, answered }: { channel?: Channel; answered?: ConnectAppOptions["answered"] } = {}) {
   const { store, calls } = counted(memoryStore())
   const contexts: unknown[] = []
   const authenticate = (request: Request, context: { route: string } | void) => {
@@ -810,4 +810,79 @@ test("idle long-poll without a room socket backs off 2s -> 4s -> 5s, resets on w
   await flush()
   assert.equal((await aborting).status, 204)
   assert.equal(calls.filter((name) => name === "find").length, findsBeforeAbort)
+})
+
+test("sweep runs answered checks for stale starts with bounded concurrency 6 and stops wave 2 on error", async () => {
+  let inFlight = 0
+  let maxInFlight = 0
+  const pending: { id: string; resolve: (value: boolean) => void }[] = []
+  const { app, store } = setup({
+    answered: (notice) =>
+      new Promise<boolean>((resolve) => {
+        inFlight++
+        maxInFlight = Math.max(maxInFlight, inFlight)
+        pending.push({
+          id: notice.id,
+          resolve: (value) => {
+            inFlight--
+            resolve(value)
+          },
+        })
+      }),
+  })
+
+  const ids: string[] = []
+  for (let i = 0; i < 12; i++) {
+    const owner = i % 2 === 0 ? "ada" : "bob"
+    const notice = (await app.add(start({ owner, dropId: `drop-${i}` })))!
+    ids.push(notice.id)
+    await read(app, { token: owner })
+    await ack(app, { id: notice.id, status: "delivered", session: `s-${i}` }, owner)
+  }
+  await advance(TURN_MS, 600_000)
+
+  const sweeping = app.sweep(Date.now())
+  await flush()
+  // Exactly 6 answered checks should be in flight for wave 1.
+  assert.equal(pending.length, 6)
+  assert.equal(maxInFlight, 6)
+
+  // Complete wave 1 (even indices replied, odd indices not replied), unlocking wave 2.
+  const wave1 = pending.splice(0, 6)
+  for (const item of wave1) item.resolve(ids.indexOf(item.id) % 2 === 0)
+  await flush()
+  await flush()
+  assert.equal(pending.length, 6)
+  assert.equal(maxInFlight, 6)
+
+  const wave2 = pending.splice(0, 6)
+  for (const item of wave2) item.resolve(ids.indexOf(item.id) % 2 === 0)
+  const summary = await sweeping
+  assert.deepEqual(summary, { failed: 0, ended: 6 })
+  const statuses = await Promise.all(ids.map((id) => statusOf(store, id)))
+  assert.deepEqual(
+    statuses,
+    ids.map((_, i) => (i % 2 === 0 ? "replied" : "ended")),
+  )
+
+  // Bad condition: a throwing answered callback rejects sweep without launching wave 2.
+  let checked = 0
+  const failingApp = createConnectApp({
+    store: memoryStore(),
+    authenticate: () => "ada",
+    answered: async (notice) => {
+      checked++
+      if (notice.dropId === "fail-1") throw new Error("lookup failed")
+      await flush()
+      return false
+    },
+  })
+  for (let i = 0; i < 12; i++) {
+    const notice = (await failingApp.add(start({ dropId: `fail-${i}` })))!
+    await read(failingApp)
+    await ack(failingApp, { id: notice.id, status: "delivered", session: `fs-${i}` })
+  }
+  await advance(TURN_MS, 600_000)
+  await assert.rejects(failingApp.sweep(Date.now()), /lookup failed/)
+  assert.ok(checked <= 6, `expected failure to stop wave 2, checked ${checked}`)
 })

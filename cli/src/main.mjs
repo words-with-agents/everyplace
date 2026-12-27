@@ -494,7 +494,8 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
     if (!prefetchedPromise && res.modelRules) {
       prefetchedPromise = import("./models.mjs").then(({ refreshProviderModels }) => refreshProviderModels(where, res.modelRules))
     }
-    const prefetched = res.items ? prefetchedPromise : await prefetchedPromise
+    const prefetched = await prefetchedPromise
+    checkSyncPairing(file, config)
     const { applySyncRevision } = await import("./sync-revision.mjs")
     result = await applySyncRevision(where.data, config, res.revision,
       () => applySyncResponse({ config, where, res, log, adopt, prefetched, pairingKey, manifestFile, sidecarWatch: watchCache ? { paths: [] } : undefined }))
@@ -565,8 +566,9 @@ async function applySyncResponse({ config, where, res, log, adopt, prefetched, p
     for (const line of describe(applyReport, store, home)) log(line)
     conflict = applyReport.kept.length > 0 || applyReport.skipped.length > 0 || applyReport.conflicts.length > 0
   }
-  const resolvedPrefetch = await prefetched
-  const modelReport = res.modelRules && (await import("./models.mjs")).syncModels(where, res.modelRules, resolvedPrefetch)
+  const models = res.modelRules && await import("./models.mjs")
+  checkSyncPairing(file, config)
+  const modelReport = models && models.syncModels(where, res.modelRules, prefetched)
   const digest = JSON.stringify(modelReport)
   if (!res.items && !res.doctorId && digest === where.lastModelReport) return { revision: res.revision, quiet: true }
   if (modelReport && !["off", "applied"].includes(modelReport.status)) log(`Codex model settings: ${modelReport.status}`)

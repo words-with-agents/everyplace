@@ -6,6 +6,7 @@ import { checkToolListFile } from "~/utils/connection-diagnostics"
 import type { Item } from "../Workspace.vue"
 
 const McpClient = defineAsyncComponent(async () => {
+  if (import.meta.server) return defineComponent({ render: () => null })
   const [client] = await Promise.all([import("is-mcp-ok/console"), import("is-mcp-ok/console.css")])
   return client.McpClient
 })

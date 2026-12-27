@@ -7,7 +7,7 @@ import { parse } from "valibot"
 // @ts-expect-error plain JavaScript package
 import { hash } from "../cli/src/files.mjs"
 // @ts-expect-error plain JavaScript package
-import { main } from "../cli/src/main.mjs"
+import { main, paths, syncOnce } from "../cli/src/main.mjs"
 // @ts-expect-error plain JavaScript package
 import { cachedModelReport, refreshProviderModels, syncModels } from "../cli/src/models.mjs"
 import { getWorkspace, initializeWorkspaces, saveModelRule } from "../server/utils/everyplace.ts"
@@ -202,6 +202,29 @@ test("an earlier receipt is adopted only in the home with the matching catalog",
   assert.equal(readFileSync(file, "utf8"), original)
 })
 
+test("sync waits for provider probes before taking the writer and stops if unpaired", async t => {
+  const { home, source, catalog, file } = setup(t)
+  rmSync(source)
+  const env = { EVERYPLACE_TEST_HOME: home }
+  const where = paths(env)
+  const config = { server: "https://example.test", token: "token", workspaceId: "ws_test", machineId: "mc_test" }
+  mkdirSync(where.data, { recursive: true })
+  writeFileSync(where.config, JSON.stringify(config))
+  const oldPath = process.env.PATH
+  process.env.PATH = home + ":" + oldPath
+  t.after(() => { process.env.PATH = oldPath })
+  writeFileSync(join(home, "codex"), `#!/usr/bin/env node
+    if (process.argv[2] !== "debug") process.exit(1)
+    require("node:fs").unlinkSync(${JSON.stringify(where.config)})
+    require("node:fs").writeFileSync(1, JSON.stringify({ models: [${JSON.stringify(astra)}] }))
+  `, { mode: 0o700 })
+  t.mock.method(globalThis, "fetch", async () => Response.json({ revision: 1, items: [], modelRules: rules }))
+  await assert.rejects(syncOnce({ config, where, since: -1, applied: -1, env, log() {} }), /Pairing changed/)
+  assert.equal(existsSync(catalog), false)
+  assert.equal(readFileSync(file, "utf8"), original)
+  assert.equal(existsSync(join(where.data, "sync-revision.db")), false)
+})
+
 test("watch refreshes the provider behind a managed catalog and retains it offline", t => {
   const { home, sync, source, file, catalog } = setup(t)
   const bin = join(home, "bin")
@@ -326,7 +349,7 @@ test("models caches --bundled output by codex binary stat and invalidates when t
 const fs = require("node:fs")
 const isBundled = process.argv.includes("--bundled")
 fs.appendFileSync(${JSON.stringify(logFile)}, isBundled ? "B" : "L")
-process.stdout.write(JSON.stringify(isBundled ? ${JSON.stringify(bundled)} : ${JSON.stringify(live)}))
+fs.writeFileSync(1, JSON.stringify(isBundled ? ${JSON.stringify(bundled)} : ${JSON.stringify(live)}))
 `, { mode: 0o755 })
   writeCodex(bundledV1, liveV1)
   const originalPath = process.env.PATH

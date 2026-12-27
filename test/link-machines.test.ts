@@ -24,7 +24,12 @@ const local: Record<string, string> = {
   "./useLinkTraces": "export const useLinkTraces = () => ({ recorder: () => ({}), assign() {} })",
 }
 const source = (map: Record<string, string>) => `const map = ${JSON.stringify(map)}
+let offline = true
 export async function resolve(specifier, context, next) {
+  if (offline && context.parentURL?.includes("useLinkMachines.ts?retry") && specifier === "fleetlink/stream") {
+    offline = false
+    throw new Error("FleetLink chunk unavailable")
+  }
   if (map[specifier]) return { url: "data:text/javascript," + encodeURIComponent(map[specifier]), shortCircuit: true }
   if (specifier.startsWith(".") && !/\\.\\w+$/.test(specifier)) return next(specifier + ".ts", context)
   return next(specifier, context)
@@ -38,6 +43,17 @@ Object.assign(globalThis, {
   shallowReactive: vue.shallowReactive,
   computed: vue.computed,
   watch: vue.watch,
+})
+
+test("a remount retries a failed FleetLink chunk download", async () => {
+  Object.assign(globalThis, { __store: { all: async () => [] } })
+  const { useLinkMachines } = await import("../app/composables/useLinkMachines.ts?retry")
+  const link = useLinkMachines()
+  await assert.rejects(link.load(), /FleetLink chunk unavailable/)
+  assert.equal(link.ready.value, false)
+  const remounted = useLinkMachines()
+  await remounted.load()
+  assert.equal(remounted.ready.value, true)
 })
 
 test("a forget that lands while a reconnect reads the store does not bring the machine back", async () => {

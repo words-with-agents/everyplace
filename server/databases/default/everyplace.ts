@@ -133,6 +133,8 @@ export const everyplaceMachines = sqliteTable(
     modelReport: text("model_report", { mode: "json" }).$type<ModelStatus>(),
     agentFiles: text("agent_files", { mode: "json" }).$type<AgentFiles>(),
     setup: text("setup", { mode: "json" }).$type<InferOutput<typeof MachineSetup> & Pick<InferOutput<typeof SyncBody>, "memoryPressure">>(),
+    // One 12-char digest or dirty sentinel per computer, overwritten lazily on read.
+    blobTag: text("blob_tag"),
     createdAt: integer("created_at").notNull(),
   },
   (table) => [index("machines_workspace_idx").on(table.workspaceId)],
