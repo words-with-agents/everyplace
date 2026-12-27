@@ -28,6 +28,9 @@ test("entry avoids eager motion, toast, and auth modules", () => {
   assert.equal(workspaceSource.includes("<UiModal"), false, "Workspace.vue must lazy-load UiModal")
   assert.ok(workspaceSource.includes("<LazyUiModal"), "Workspace.vue should use LazyUiModal")
 
+  assert.match(workspaceSource, /label="Update ready"[^>]*@click="confirmUpdate\(\)"/)
+  assert.match(workspaceSource, /if \(window\.confirm\("[^"]*unsaved changes[^"]*"\)\) reloadNuxtApp\(\)/, "reload confirmation must work after lazy chunks expire")
+
   const copyButtonSource = readFileSync(new URL("../app/components/ui/CopyButton.vue", import.meta.url), "utf8")
   assert.equal(copyButtonSource.includes("<UiModal"), false, "CopyButton.vue must lazy-load UiModal")
   assert.ok(copyButtonSource.includes("<LazyUiModal"), "CopyButton.vue should use LazyUiModal")
