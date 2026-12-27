@@ -238,3 +238,25 @@ test("gateway-launcher.mjs cold import skips connection-setup, smol-toml, skillr
   mkdirSync(join(dir, ".git"))
   assert.equal(files.insideCheckout(nested), true)
 })
+
+test("teleproxy-commands.mjs cold import and poolCommand lazily load only the requested subpath", () => {
+  const cmdHref = new URL("../cli/src/teleproxy-commands.mjs", import.meta.url).href
+
+  // Importing teleproxy-commands.mjs alone loads none of the heavy teleproxy subpaths.
+  const cold = loadedUrls(`await import(${JSON.stringify(cmdHref)})`)
+  const eager = cold.urls.filter(url => /(?:packages|@everyplace)\/teleproxy\/dist\/src\/(commands|serve|claude|t3-recovery)\.js/.test(url))
+  assert.deepEqual(eager, [], `teleproxy-commands.mjs eagerly loaded: ${eager.join(", ")}`)
+
+  // Calling poolCommand loads commands.js but does NOT load serve.js or t3-recovery.js.
+  const callPool = loadedUrls(`
+    const { poolCommand } = await import(${JSON.stringify(cmdHref)})
+    try {
+      await poolCommand(["status"], {})
+    } catch (error) {
+      if (!/TELEPROXY_POOL_DIR/.test(error.message)) throw error
+    }
+  `)
+  assert.ok(callPool.urls.some(url => /(?:packages|@everyplace)\/teleproxy\/dist\/src\/commands\.js/.test(url)), "expected poolCommand to load commands.js")
+  const unwanted = callPool.urls.filter(url => /(?:packages|@everyplace)\/teleproxy\/dist\/src\/(serve|t3-recovery)\.js/.test(url))
+  assert.deepEqual(unwanted, [], `poolCommand loaded unexpected subpaths: ${unwanted.join(", ")}`)
+})

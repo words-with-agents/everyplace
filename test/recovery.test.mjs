@@ -623,3 +623,59 @@ exec "${w.t3.bin}" "$@"
   assert.equal(syncSends, 1)
   assert.equal(wSync.row("sync-hook").attempts, 1)
 })
+
+test("ingest parallelizes c.show with bounded concurrency <= 6, deterministic order, and error propagation before sawDeath", async (t) => {
+  const w = ward_(t)
+  const count = 12
+  for (let i = 0; i < count; i++) {
+    const id = `par-${String(i).padStart(2, "0")}`
+    w.t3.dead(id, T0 + i * 1000, FAILURES.transient)
+  }
+  let inFlight = 0
+  let maxInFlight = 0
+  const show = async (id) => {
+    inFlight++
+    if (inFlight > maxInFlight) maxInFlight = inFlight
+    const idx = Number(id.slice(4))
+    // Reverse delays so later threads resolve before earlier threads.
+    await new Promise(resolve => setTimeout(resolve, (count - idx) * 6))
+    inFlight--
+    return {
+      threadId: id, latestRunId: `run:${id}:1`, status: "failed", activeRunId: null,
+      pendingRequestCount: 0, parentThreadId: null, archived: false, settled: false, snoozedUntil: null, snoozed: false,
+    }
+  }
+  const res = await w.tick(T0 + 60_000, { send: false, show })
+  assert.equal(res.deaths, count)
+  assert.ok(maxInFlight > 1 && maxInFlight <= 6, `expected concurrency in (1, 6], got ${maxInFlight}`)
+  for (let i = 0; i < count; i++) {
+    const id = `par-${String(i).padStart(2, "0")}`
+    assert.equal(w.row(id).state, "observation")
+  }
+
+  // Error propagation: if one c.show rejects, ingest throws before recording sawDeath for any candidate in that batch.
+  const wErr = ward_(t)
+  for (let i = 0; i < 8; i++) wErr.t3.dead(`err-${i}`, T0 + i * 1000, FAILURES.transient)
+  await assert.rejects(wErr.tick(T0 + 60_000, {
+    send: false,
+    show: async (id) => {
+      if (id === "err-3") {
+        await new Promise(resolve => setTimeout(resolve, 10))
+        throw new Error("boom-show")
+      }
+      return {
+        threadId: id, latestRunId: `run:${id}:1`, status: "failed", activeRunId: null,
+        pendingRequestCount: 0, parentThreadId: null, archived: false, settled: false, snoozedUntil: null, snoozed: false,
+      }
+    },
+  }), /boom-show/)
+
+  const db = new DatabaseSync(join(wErr.data, "actions.db"), { readOnly: true })
+  t.after(() => db.close())
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM recovery_deaths").get().n, 0, "no sawDeath recorded when c.show fails")
+
+  // Next tick recovers all 8 cleanly.
+  const retry = await wErr.tick(T0 + 60_000, { send: false })
+  assert.equal(retry.deaths, 8)
+  for (let i = 0; i < 8; i++) assert.equal(wErr.row(`err-${i}`).state, "observation")
+})

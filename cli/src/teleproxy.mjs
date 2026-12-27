@@ -204,11 +204,30 @@ export async function applyReset(proxy, preview, requestId, pending) {
   return "applied"
 }
 
+const FALLBACK_REFRESH_MS = 5 * 60_000
+
 /** Renews the rule the Claude launcher reads. It ignores a file older than 20 minutes. Older servers send nothing. */
 export function saveFallback(poolDir, rule) {
   const file = join(poolDir, "claude-fallback.json")
-  if (is(ClaudeFallback, rule)) writeFile(file, JSON.stringify(rule))
-  else if (rule === null) rmSync(file, { force: true })
+  if (is(ClaudeFallback, rule)) {
+    const serialized = JSON.stringify(rule)
+    const stat = lstatSync(file, { throwIfNoEntry: false })
+    if (
+      stat?.isFile()
+      && (stat.mode & 0o777) === 0o600
+      && stat.size === Buffer.byteLength(serialized)
+      && Date.now() - stat.mtimeMs < FALLBACK_REFRESH_MS
+    ) {
+      try {
+        if (readFileSync(file, "utf8") === serialized) return
+      } catch {
+        // Rewrite below if the file vanished or changed mid-read.
+      }
+    }
+    writeFile(file, serialized)
+  } else if (rule === null) {
+    rmSync(file, { force: true })
+  }
 }
 
 const transient = error => error instanceof TypeError || error.status === 408 || error.status === 429 || error.status >= 500
