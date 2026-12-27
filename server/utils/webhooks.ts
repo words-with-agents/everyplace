@@ -539,12 +539,7 @@ const DUE_TASK_BATCH_SIZE = 15
 function dueTaskStatements(db: Db, due: { id: string; schedule: TaskSchedule | null; nextRunAt: number | null }[], now: number) {
   if (!due.length) return []
   const cutoff = now - KEEP_DELIVERIES_MS
-  const dueIdsJson = JSON.stringify(due.map(task => task.id))
-  const statements: (() => unknown)[] = [
-    () => db.delete(deliveries).where(
-      sql`rowid IN (SELECT rowid FROM ${deliveries} WHERE ${deliveries.webhookId} IN (SELECT value FROM json_each(${dueIdsJson})) AND ${deliveries.at} < ${cutoff} LIMIT 100)`,
-    ),
-  ]
+  const statements: (() => unknown)[] = []
   for (let i = 0; i < due.length; i += DUE_TASK_BATCH_SIZE) {
     const chunk = due.slice(i, i + DUE_TASK_BATCH_SIZE)
     const rows = chunk.map(({ id, nextRunAt }) => ({
@@ -555,7 +550,11 @@ function dueTaskStatements(db: Db, due: { id: string; schedule: TaskSchedule | n
       state: "queued" as const,
       replayKey: `schedule:${nextRunAt}`,
     }))
+    const ids = chunk.map(task => task.id)
     statements.push(
+      () => db.delete(deliveries).where(
+        sql`rowid IN (SELECT rowid FROM ${deliveries} WHERE ${inArray(deliveries.webhookId, ids)} AND ${deliveries.at} < ${cutoff} LIMIT 100)`,
+      ),
       () => db.insert(deliveries).values(rows).onConflictDoNothing(),
     )
     if (chunk.length === 1) {
@@ -570,7 +569,6 @@ function dueTaskStatements(db: Db, due: { id: string; schedule: TaskSchedule | n
         ),
         sql` `,
       )
-      const ids = chunk.map(task => task.id)
       const guards = chunk.map(({ id, nextRunAt }) => and(eq(webhooks.id, id), eq(webhooks.nextRunAt, nextRunAt!)))
       statements.push(
         () => db.update(webhooks)

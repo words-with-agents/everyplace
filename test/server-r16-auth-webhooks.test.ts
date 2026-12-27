@@ -147,6 +147,19 @@ test("invite-only access policy runs 1 warm SQL JOIN on get-session and reflects
   assert.equal(await revokedRes.json(), null, "revoked session must return null even during 5m policy window")
 })
 
+test("verifyJWT accepts a new signing key from another instance after warming the list", async () => {
+  const db = testDb()
+  const options = { baseURL: ORIGIN, secret: SECRET, logger: { disabled: true } }
+  const reader = betterAuth({ ...options, database: createAuthDatabase(db, FULL_SCHEMA), plugins: [jwt()] })
+  const writer = betterAuth({ ...options, database: drizzleAdapter(db, { provider: "sqlite", schema: FULL_SCHEMA }), plugins: [jwt()] })
+  const body = { payload: { sub: "member" } }
+  const first = await writer.api.signJWT({ body })
+  assert.equal((await reader.api.verifyJWT({ body: first })).payload?.sub, "member")
+  await db.delete(authSchema.jwks)
+  const rotated = await writer.api.signJWT({ body })
+  assert.equal((await reader.api.verifyJWT({ body: rotated })).payload?.sub, "member")
+})
+
 test("createAuthDatabase caches JWKS per DB, invalidates on mutations, handles rotated kid, and isolates DBs", async () => {
   const queriesA: string[] = []
   const queriesB: string[] = []
@@ -198,9 +211,11 @@ test("createAuthDatabase caches JWKS per DB, invalidates on mutations, handles r
   // Caller mutating returned array must not corrupt cache.
   list1.pop()
 
-  // Warm repeat findMany + findOne by id hit cache (0 queries).
+  // Lists must stay fresh, but a subsequent ID lookup needs no extra query.
   queriesA.length = 0
   const list2 = await ctxA.adapter.findMany<{ id: string }>({ model: "jwks" })
+  assert.equal(queriesA.length, 1)
+  queriesA.length = 0
   const byId = await ctxA.adapter.findOne<{ id: string }>({ model: "jwks", where: [{ field: "id", value: createdA.id }] })
   assert.deepEqual(list2.map(row => row.id), [createdA.id])
   assert.equal(byId?.id, createdA.id)
@@ -370,8 +385,16 @@ test("claimDeliveriesFromToken handles 0, 1, and 18 (>batch size) due tasks clea
     }), SLOT + 10_000)
     batchIds.push(t.id)
   }
+  await db.insert(webhookDeliveries).values(Array.from({ length: 108 }, (_, i) => ({
+    id: `wd_expired_${i}`,
+    webhookId: batchIds[i % batchIds.length]!,
+    at: nextSlot - KEEP_DELIVERIES_MS - 1,
+    outcome: "accepted" as const,
+    state: "finished" as const,
+  })))
   const manyClaim = await claimDeliveriesFromToken(db, auth, runners, nextSlot + 1_000, 2)
   assert.equal(manyClaim.deliveries.length, 2)
+  assert.equal((await db.select().from(webhookDeliveries)).some(row => row.at < nextSlot - KEEP_DELIVERIES_MS), false)
   const rows = await db.select({ id: webhooks.id, nextRunAt: webhooks.nextRunAt }).from(webhooks)
   assert.equal(rows.length, 18)
   for (const row of rows) {

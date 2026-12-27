@@ -111,7 +111,7 @@ function isUserOnlyJoin(join: Record<string, unknown> | undefined): boolean {
 }
 
 /**
- * Wraps Better Auth's Drizzle adapter to collapse `findSession(token)` into a single SQL JOIN and cache `jwks` rows
+ * Wraps Better Auth's Drizzle adapter to collapse `findSession(token)` into a single SQL JOIN and cache individual `jwks` lookups
  * in isolate memory for five minutes, invalidating on any `jwks` mutation.
  */
 export function createAuthDatabase(db: AuthDb, schema: DrizzleAdapterConfig["schema"]) {
@@ -128,10 +128,10 @@ export function createAuthDatabase(db: AuthDb, schema: DrizzleAdapterConfig["sch
     const baseConsumeOne = adapter.consumeOne
     const baseIncrementOne = adapter.incrementOne
 
-    const readJwks = async (): Promise<{ rows: Record<string, unknown>[]; fresh: boolean }> => {
+    const readJwks = async (allowCached: boolean): Promise<{ rows: Record<string, unknown>[]; fresh: boolean }> => {
       const now = Date.now()
       const cached = jwksCache.get(db)
-      if (cached && cached.expiresAt > now) {
+      if (allowCached && cached.expiresAt > now) {
         return { rows: cached.rows, fresh: false }
       }
       const rows = await baseFindMany<Record<string, unknown>>({ model: "jwks" })
@@ -164,7 +164,7 @@ export function createAuthDatabase(db: AuthDb, schema: DrizzleAdapterConfig["sch
       if (data.model === "jwks" && !data.select && !data.join) {
         const id = isSingleIdEq(data.where)
         if (id !== null) {
-          const { rows, fresh } = await readJwks()
+          const { rows, fresh } = await readJwks(true)
           const hit = rows.find(row => row.id === id)
           if (hit) return readBox<T>({ value: hit })
           if (fresh) return null
@@ -185,7 +185,9 @@ export function createAuthDatabase(db: AuthDb, schema: DrizzleAdapterConfig["sch
         && !data.offset
         && data.limit === undefined
       ) {
-        const { rows } = await readJwks()
+        // Better Auth verifies tokens by searching the list locally. Only an ID lookup
+        // can detect a cache miss after another isolate rotates its signing key.
+        const { rows } = await readJwks(false)
         return readBox<T[]>({ value: [...rows] })
       }
       return baseFindMany<T>(data)
