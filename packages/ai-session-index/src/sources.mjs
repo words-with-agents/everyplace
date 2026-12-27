@@ -282,7 +282,7 @@ function transcript(home, source, path, stat, projects, record, search, buffer, 
         cwd,
         state: snapshotState(claude, state),
       }
-      if (cp.offset > 0) {
+      if (cp.offset > 0 && (cp.session == null || typeof cp.session === "string")) {
         nextCursor = {
           v: CURSOR_VERSION,
           ...makeAnchor(fd, stat, cp.offset),

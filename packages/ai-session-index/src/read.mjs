@@ -39,6 +39,7 @@ export function verifyAnchor(fd, stat, cursor) {
   if (!cursor || typeof cursor !== "object") return false
   const offset = cursor.offset
   const headLen = cursor.headLen
+  if (!Number.isSafeInteger(cursor.size) || cursor.size < offset || stat.size <= cursor.size) return false
   if (cursor.ino !== String(stat.ino)) return false
   if (!Number.isSafeInteger(offset) || offset <= 0 || stat.size < offset) return false
   if (!Number.isSafeInteger(headLen) || headLen <= 0 || headLen > HEAD || headLen > offset) return false
@@ -49,6 +50,7 @@ export function makeAnchor(fd, stat, offset) {
   const headLen = Math.min(HEAD, offset)
   return {
     ino: String(stat.ino),
+    size: stat.size,
     offset,
     headLen,
     head: hashBlock(fd, headLen, 0),

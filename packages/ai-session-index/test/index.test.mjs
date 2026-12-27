@@ -945,3 +945,22 @@ test("legacy pre-migration cache DB without cursor or turn_offset auto-migrates 
     "needle legacy one",
   ])
 })
+
+test("same-size redactions outside both cursor hash windows remove closed prompts", t => {
+  const { project, file, search } = fixture(t)
+  const padding = { type: "assistant", cwd: project, sessionId: "native", message: { content: "p".repeat(2048) } }
+  const original = encode(padding, claude(project, "needle secret"), padding, { ...claude(project, "open"), uuid: "open" })
+  writeFileSync(file, original)
+  assert.equal(search({ query: "secret" }).matches.length, 1)
+  writeFileSync(file, original.replace("secret", "public"))
+  fs.utimesSync(file, 1, 1)
+  assert.equal(search({ query: "secret" }).matches.length, 0)
+  assert.equal(search({ query: "public" }).matches.length, 1)
+})
+
+test("assistant-only session metadata cannot persist nested payloads", t => {
+  const { project, file, search, cache } = fixture(t)
+  writeFileSync(file, encode({ type: "assistant", cwd: project, sessionId: { payload: "nestedSentinel" } }))
+  search({ query: "needle" })
+  assert.equal(readFileSync(join(cache, readdirSync(cache)[0])).includes("nestedSentinel"), false)
+})
