@@ -102,17 +102,28 @@ const filteredRows = computed(() => {
     return true
   })
 })
+const searchText = computed(() => {
+  const machineNames = machines.value
+  const index = new Map<ComputerSession, string>()
+  for (const s of rows.value) {
+    index.set(
+      s,
+      [
+        title(s),
+        s.project ?? "",
+        s.branch ?? "",
+        machineNames.get(s.machineId)?.name ?? "",
+        agentName(s.agent),
+      ].join("\0").toLowerCase(),
+    )
+  }
+  return index
+})
 const matches = computed(() => {
   const needle = query.value.trim().toLowerCase()
   if (!needle) return filteredRows.value
-  const machineNames = machines.value
-  return filteredRows.value.filter(s =>
-    title(s).toLowerCase().includes(needle)
-    || (s.project?.toLowerCase().includes(needle) ?? false)
-    || (s.branch?.toLowerCase().includes(needle) ?? false)
-    || (machineNames.get(s.machineId)?.name.toLowerCase().includes(needle) ?? false)
-    || agentName(s.agent).toLowerCase().includes(needle),
-  )
+  const index = searchText.value
+  return filteredRows.value.filter(s => index.get(s)?.includes(needle) ?? false)
 })
 const visible = computed(() => props.tab === "sessions" ? matches.value.slice(0, limit.value) : active.value)
 const selected = ref("")

@@ -18,20 +18,51 @@ export function online(machine: Machine, now: Date) {
 }
 
 const hues: Record<string, number> = { tide: 238, forest: 172, dusk: 310, server: 292, mini: 238, tower: 172 }
+const SLOT_COUNT = 72
+const SLOT_STEP = 5
+const EXTRA_HUES = [...new Set(Object.values(hues).filter(h => h % SLOT_STEP !== 0))]
+const EXTRA_INDEX = new Map(EXTRA_HUES.map((h, i) => [h, i]))
+
+function hueDistance(a: number, b: number) {
+  return Math.abs((a - b + 540) % 360 - 180)
+}
 
 /**
  * A color per computer that no other computer shares. It starts from the picture's color.
  * Pass every computer of the workspace, oldest first, so adding one keeps the colors people already know.
  */
 export function computerColors(machines: readonly { id: string; icon: ComputerIcon | null }[]) {
-  const used: number[] = []
-  const gap = (hue: number) => Math.min(360, ...used.map(other => Math.abs((hue - other + 540) % 360 - 180)))
-  return new Map(machines.map(({ id, icon }) => {
+  const result = new Map<string, string>()
+  if (!machines.length) return result
+  const slotMin = new Float64Array(SLOT_COUNT).fill(360)
+  const extraMin = new Float64Array(EXTRA_HUES.length).fill(360)
+  for (let m = 0; m < machines.length; m++) {
+    const { id, icon } = machines[m]!
     let hue = hues[icon ?? ""] ?? 35
-    if (gap(hue) < 30) hue = Array.from({ length: 72 }, (_, i) => i * 5).reduce((best, next) => gap(next) > gap(best) ? next : best)
-    used.push(hue)
-    return [id, `light-dark(oklch(0.55 0.13 ${hue}), oklch(0.74 0.12 ${hue}))`]
-  }))
+    const currentGap = hue % SLOT_STEP === 0 ? slotMin[hue / SLOT_STEP]! : extraMin[EXTRA_INDEX.get(hue)!]!
+    if (currentGap < 30) {
+      let bestIdx = 0
+      let bestGap = slotMin[0]!
+      for (let i = 1; i < SLOT_COUNT; i++) {
+        const candidateGap = slotMin[i]!
+        if (candidateGap > bestGap) {
+          bestGap = candidateGap
+          bestIdx = i
+        }
+      }
+      hue = bestIdx * SLOT_STEP
+    }
+    for (let i = 0; i < SLOT_COUNT; i++) {
+      const d = hueDistance(i * SLOT_STEP, hue)
+      if (d < slotMin[i]!) slotMin[i] = d
+    }
+    for (let i = 0; i < EXTRA_HUES.length; i++) {
+      const d = hueDistance(EXTRA_HUES[i]!, hue)
+      if (d < extraMin[i]!) extraMin[i] = d
+    }
+    result.set(id, `light-dark(oklch(0.55 0.13 ${hue}), oklch(0.74 0.12 ${hue}))`)
+  }
+  return result
 }
 
 /** One color per key, for charts whose parts have no color of their own. */

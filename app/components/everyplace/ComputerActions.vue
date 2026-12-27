@@ -26,8 +26,26 @@ const limit = ref(PAGE)
 const ids = () => props.machineId ? [props.machineId] : props.workspace.machines.map(m => m.id)
 const { live, links, loaded, status, refresh } = useLinkRead<ActionsAnswer>("actions.list", ids, { every: 30_000, params: () => ({ limit: limit.value }) })
 const scope = computed(() => new Set(ids()))
-const rows = computed(() => {
-  return mergeActions(live.value.map(({ answer }) => actionsOf(answer, scope.value)))
+function sameAction(a: ComputerAction, b: ComputerAction) {
+  return a.machineId === b.machineId
+    && a.id === b.id
+    && a.at === b.at
+    && a.kind === b.kind
+    && a.actor === b.actor
+    && a.subjectKind === b.subjectKind
+    && a.subject === b.subject
+    && a.outcome === b.outcome
+    && a.cause === b.cause
+    && a.parentId === b.parentId
+    && a.project === b.project
+}
+
+const rows = computed<ComputerAction[]>((previous) => {
+  const next = mergeActions(live.value.map(({ answer }) => actionsOf(answer, scope.value)))
+  if (previous && previous.length === next.length && next.every((row, i) => sameAction(row, previous[i]!))) {
+    return previous
+  }
+  return next
 })
 const more = computed(() => limit.value < 200 && live.value.some(({ answer }) => answer.more && answer.computers.some(id => scope.value.has(id))))
 const notLive = computed(() => props.workspace.machines.filter(m => ids().includes(m.id) && links.value.get(m.id) !== "live"))
@@ -35,11 +53,20 @@ const names = computed(() => new Map(props.workspace.machines.map(m => [m.id, m.
 
 const outcome = ref("")
 const kind = ref("")
-const kinds = computed(() => [...new Set(rows.value.map(row => row.kind))])
-const cards = computed(() => kinds.value.map(id => {
-  const actions = rows.value.filter(row => row.kind === id)
-  return { id, count: actions.length, failed: actions.filter(row => row.outcome === "failed").length }
-}))
+const cards = computed(() => {
+  const byKind = new Map<string, { id: string; count: number; failed: number }>()
+  for (const row of rows.value) {
+    let card = byKind.get(row.kind)
+    if (!card) {
+      card = { id: row.kind, count: 0, failed: 0 }
+      byKind.set(row.kind, card)
+    }
+    card.count++
+    if (row.outcome === "failed") card.failed++
+  }
+  return [...byKind.values()]
+})
+const kinds = computed(() => cards.value.map(card => card.id))
 const matches = computed(() => rows.value.filter(row => (!kind.value || row.kind === kind.value) && (!outcome.value || row.outcome === outcome.value)))
 watch([kinds, status], ([values, state]) => {
   if (state !== "pending" && !values.includes(kind.value)) kind.value = ""
