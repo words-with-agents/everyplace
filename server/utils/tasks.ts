@@ -1,14 +1,14 @@
-import { and, asc, desc, eq, inArray, isNotNull } from "drizzle-orm"
+import { and, asc, desc, eq, isNotNull, sql } from "drizzle-orm"
 import { alias } from "drizzle-orm/sqlite-core"
 import { OWNER, withHistory, type Actor } from "./history.ts"
 import { HTTPError } from "h3"
 import * as v from "valibot"
 import { nextRun, Schedule } from "../../shared/schedule.ts"
-import { webhookDeliveries as deliveries, webhooks } from "../databases/default/everyplace.ts"
-import { batchQueries, type Db, newId, ownWorkspace, ownWorkspaceQuery } from "./everyplace.ts"
+import { everyplaceMachines, everyplaceWorkspaces, webhookDeliveries as deliveries, webhooks } from "../databases/default/everyplace.ts"
+import { batchQueries, type Db, newId, ownWorkspaceQuery, withBatchTargetCheck } from "./everyplace.ts"
 import { sha256 } from "./tokens.ts"
 import { WorkspaceParams } from "./everyplace-schemas.ts"
-import { checkTarget, WebhookBody, WebhookParams } from "./webhooks.ts"
+import { WebhookBody, WebhookParams } from "./webhooks.ts"
 
 // A scheduled task is a `webhooks` row with a schedule. Its runs are webhook deliveries without a payload, so
 // computers claim and report them like any other delivery. `claimDeliveries` queues a due run when a computer asks for work.
@@ -44,34 +44,64 @@ const taskColumns = {
   anyComputer: webhooks.anyComputer, createdAt: webhooks.createdAt,
 }
 
+const notFound = () => new HTTPError({ status: 404, message: "No profile with that id." })
 const missing = () => new HTTPError({ status: 404, message: "No task with that id." })
 const tasksIn = (workspaceId: string) => and(eq(webhooks.workspaceId, workspaceId), isNotNull(webhooks.schedule))
+const taskMatch = (workspaceId: string, taskId: string) => and(eq(webhooks.id, taskId), tasksIn(workspaceId))
 
-async function ownTask(db: Db, userId: string, workspaceId: string, taskId: string) {
-  await ownWorkspace(db, userId, workspaceId)
-  return and(eq(webhooks.id, taskId), tasksIn(workspaceId))
+function assertTargetMachine(target: { skillsOnly: boolean } | undefined) {
+  if (!target) throw new HTTPError({ status: 404, message: "No computer with that id in this profile." })
+  if (target.skillsOnly) throw new HTTPError({ status: 409, message: "This computer syncs skills only." })
 }
 
 export async function createTask(db: Db, userId: string, body: v.InferOutput<typeof TaskBody>, now = Date.now(), by: Actor = OWNER) {
   const { id: workspaceId, machineId, schedule, ...settings } = body
-  await ownWorkspace(db, userId, workspaceId)
-  if (machineId) await checkTarget(db, workspaceId, machineId)
   const id = newId("wh_")
+  const nextRunAt = nextRun(schedule, now)
+  const worktreeBase = settings.worktreeBase ?? null
+  const targetMachineId = machineId ?? null
+  const anyComputer = !machineId
   const tokenHash = await sha256(crypto.randomUUID())
-  const [task] = await withHistory(db, () => db.insert(webhooks).values({
-    ...settings, id, workspaceId, schedule, nextRunAt: nextRun(schedule, now), createdAt: now,
-    worktreeBase: settings.worktreeBase ?? null, machineId: machineId ?? null, anyComputer: !machineId,
-    // The column is unique and required. Nobody keeps this value, and the public URL refuses tasks anyway.
-    tokenHash,
-    // Webhook settings a task never reads. The age limit applies: a run nobody picks up in an hour expires.
-    filters: [], maxPerHour: 20, maxAgeSeconds: 3600,
-  }).returning(taskColumns), { workspaceId, type: "task.created", data: {}, subject: `task:${id}`, label: settings.name, machineId, at: now }, by)
-  return task!
+  const machineGuard = machineId
+    ? sql`AND EXISTS (SELECT 1 FROM ${everyplaceMachines} WHERE ${everyplaceMachines.id} = ${machineId} AND ${everyplaceMachines.workspaceId} = ${workspaceId} AND ${everyplaceMachines.skillsOnly} = 0)`
+    : sql``
+  const { owned, target, result: inserted } = await withBatchTargetCheck(db, userId, workspaceId, machineId, d =>
+    withHistory(
+      d,
+      () => db.all<{ id: string }>(sql`
+        INSERT INTO ${webhooks} (id, workspace_id, name, token_hash, enabled, prompt, provider, model, options, project, worktree_base, machine_id, any_computer, filters, max_per_hour, max_age_seconds, created_at, schedule, next_run_at)
+        SELECT ${id}, ${workspaceId}, ${settings.name}, ${tokenHash}, 1, ${settings.prompt}, ${settings.provider}, ${settings.model}, ${JSON.stringify(settings.options)}, ${settings.project}, ${worktreeBase}, ${targetMachineId}, ${anyComputer ? 1 : 0}, ${"[]"}, 20, 3600, ${now}, ${JSON.stringify(schedule)}, ${nextRunAt}
+        WHERE EXISTS (SELECT 1 FROM ${everyplaceWorkspaces} WHERE ${everyplaceWorkspaces.id} = ${workspaceId} AND ${everyplaceWorkspaces.userId} = ${userId}) ${machineGuard}
+        RETURNING id
+      `),
+      { workspaceId, type: "task.created", data: {}, subject: `task:${id}`, label: settings.name, machineId, at: now },
+      by,
+    ),
+  )
+  if (!owned) throw notFound()
+  if (machineId) assertTargetMachine(target)
+  if (!inserted[0]) throw notFound()
+  return {
+    id,
+    name: settings.name,
+    enabled: true,
+    prompt: settings.prompt,
+    schedule,
+    nextRunAt,
+    provider: settings.provider,
+    model: settings.model,
+    options: settings.options,
+    project: settings.project,
+    worktreeBase,
+    machineId: targetMachineId,
+    anyComputer,
+    createdAt: now,
+  }
 }
 
 export async function listTasks(db: Db, userId: string, workspaceId: string) {
   const recent = alias(deliveries, "recent")
-  const topRuns = db.select({ id: recent.id }).from(recent)
+  const topRuns = db.select({ rowid: sql`"recent"."rowid"` }).from(recent)
     .where(eq(recent.webhookId, webhooks.id))
     .orderBy(desc(recent.at))
     .limit(RUNS_LISTED)
@@ -83,10 +113,10 @@ export async function listTasks(db: Db, userId: string, workspaceId: string) {
       outcome: deliveries.outcome, state: deliveries.state, machineId: deliveries.machineId, runner: deliveries.runner,
       sessionId: deliveries.sessionId, detail: deliveries.detail, claimedAt: deliveries.claimedAt, finishedAt: deliveries.finishedAt,
     }).from(webhooks)
-      .innerJoin(deliveries, inArray(deliveries.id, topRuns))
+      .innerJoin(deliveries, sql`${deliveries}."rowid" in (${topRuns})`)
       .where(tasksIn(workspaceId)),
   ] as const)
-  if (!owned[0]) throw new HTTPError({ status: 404, message: "No profile with that id." })
+  if (!owned[0]) throw notFound()
   const byTask = Map.groupBy(runs, run => run.taskId)
   return {
     tasks: rows.map(task => ({
@@ -103,25 +133,48 @@ export async function listTasks(db: Db, userId: string, workspaceId: string) {
 
 export async function updateTask(db: Db, userId: string, input: v.InferOutput<typeof TaskUpdate>, now = Date.now(), by: Actor = OWNER) {
   const { id: workspaceId, taskId, machineId, schedule, enabled, ...settings } = input
-  const owned = await ownTask(db, userId, workspaceId, taskId)
-  const [task] = await db.select({ name: webhooks.name, schedule: webhooks.schedule, enabled: webhooks.enabled }).from(webhooks).where(owned)
+  const ownedWhere = taskMatch(workspaceId, taskId)
+  const selectTask = () => db.select({ name: webhooks.name, schedule: webhooks.schedule, enabled: webhooks.enabled }).from(webhooks).where(ownedWhere)
+  let owned: { id: string }[]
+  let tasks: { name: string; schedule: typeof webhooks.$inferSelect.schedule; enabled: boolean }[]
+  let targets: { skillsOnly: boolean }[] = []
+  if (machineId) {
+    ;[owned, tasks, targets] = await batchQueries(db, [
+      () => ownWorkspaceQuery(db, userId, workspaceId),
+      selectTask,
+      () => db.select({ skillsOnly: everyplaceMachines.skillsOnly }).from(everyplaceMachines)
+        .where(and(eq(everyplaceMachines.id, machineId), eq(everyplaceMachines.workspaceId, workspaceId))),
+    ] as const)
+  } else {
+    ;[owned, tasks] = await batchQueries(db, [
+      () => ownWorkspaceQuery(db, userId, workspaceId),
+      selectTask,
+    ] as const)
+  }
+  if (!owned[0]) throw notFound()
+  const task = tasks[0]
   if (!task) throw missing()
-  if (machineId) await checkTarget(db, workspaceId, machineId)
+  if (machineId) assertTargetMachine(targets[0])
   const active = enabled ?? task.enabled
   // A paused task has no next run. Resuming counts from now, so a paused week does not fire at once.
   const nextRunAt = !active ? null : schedule || !task.enabled ? nextRun(schedule ?? task.schedule!, now) : undefined
-  const fields = Object.keys(input).filter(key => key !== "id" && key !== "taskId" && input[key as keyof typeof input] !== undefined)
+  const fields = Object.entries(input).filter(([key, value]) => key !== "id" && key !== "taskId" && value !== undefined).map(([key]) => key)
   const [saved] = await withHistory(db, () => db.update(webhooks).set({
     ...settings, schedule, enabled: active, nextRunAt,
     ...(machineId !== undefined && { machineId, anyComputer: machineId === null }),
-  }).where(owned).returning(taskColumns), { workspaceId, type: "task.updated", data: { fields }, subject: `task:${taskId}`, label: settings.name ?? task.name, at: now }, by)
+  }).where(ownedWhere).returning(taskColumns), { workspaceId, type: "task.updated", data: { fields }, subject: `task:${taskId}`, label: settings.name ?? task.name, at: now }, by)
   if (!saved) throw missing()
   return saved
 }
 
 /** Queues one run now. The schedule and the next run stay as they are. */
 export async function runTask(db: Db, userId: string, workspaceId: string, taskId: string, now = Date.now(), by: Actor = OWNER) {
-  const [task] = await db.select({ name: webhooks.name, enabled: webhooks.enabled }).from(webhooks).where(await ownTask(db, userId, workspaceId, taskId))
+  const [owned, tasks] = await batchQueries(db, [
+    () => ownWorkspaceQuery(db, userId, workspaceId),
+    () => db.select({ name: webhooks.name, enabled: webhooks.enabled }).from(webhooks).where(taskMatch(workspaceId, taskId)),
+  ] as const)
+  if (!owned[0]) throw notFound()
+  const task = tasks[0]
   if (!task) throw missing()
   // Computers only claim runs of enabled tasks, so this run would wait and expire.
   if (!task.enabled) throw new HTTPError({ status: 409, message: "Resume the task to run it." })
@@ -132,10 +185,16 @@ export async function runTask(db: Db, userId: string, workspaceId: string, taskI
 }
 
 export async function deleteTask(db: Db, userId: string, workspaceId: string, taskId: string, by: Actor = OWNER) {
-  const owned = await ownTask(db, userId, workspaceId, taskId)
-  const [task] = await db.select({ name: webhooks.name }).from(webhooks).where(owned)
-  const [removed] = await withHistory(db, () => db.delete(webhooks).where(owned).returning({ id: webhooks.id }),
-    task ? { workspaceId, type: "task.deleted", data: {}, subject: `task:${taskId}`, label: task.name } : null, by)
+  const ownedWhere = taskMatch(workspaceId, taskId)
+  const [owned, tasks] = await batchQueries(db, [
+    () => ownWorkspaceQuery(db, userId, workspaceId),
+    () => db.select({ name: webhooks.name }).from(webhooks).where(ownedWhere),
+  ] as const)
+  if (!owned[0]) throw notFound()
+  const task = tasks[0]
+  if (!task) throw missing()
+  const [removed] = await withHistory(db, () => db.delete(webhooks).where(ownedWhere).returning({ id: webhooks.id }),
+    { workspaceId, type: "task.deleted", data: {}, subject: `task:${taskId}`, label: task.name }, by)
   if (!removed) throw missing()
   return { id: removed.id, removed: true }
 }

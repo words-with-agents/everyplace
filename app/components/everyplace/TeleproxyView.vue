@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import LoadError from "./LoadError.vue"
-import { formatTimeAgo, useIntervalFn } from "@vueuse/core"
+import { formatTimeAgo, useDocumentVisibility, useIntervalFn } from "@vueuse/core"
 import { computersUsingAlias } from "../../../shared/account-selection"
 import { limitingQuota, quotaStale, remainingTime, savedResets, type ProxyAccount } from "../../../shared/teleproxy"
 import { formatPercent } from "../../../shared/usage-view"
@@ -13,6 +13,7 @@ const TeleproxyHistory = defineAsyncComponent(() => import("./TeleproxyHistory.v
 const TeleproxyLimits = defineAsyncComponent(() => import("./TeleproxyLimits.vue"))
 const TeleproxySettings = defineAsyncComponent(() => import("./TeleproxySettings.vue"))
 const EMPTY_STRINGS: string[] = []
+const EMPTY_ACCOUNTS: ProxyAccount[] = []
 
 const props = defineProps<{ workspace: WorkspaceDetail; refresh: () => Promise<void> }>()
 defineEmits<{ computers: [] }>()
@@ -27,7 +28,18 @@ const path = `/api/workspaces/${props.workspace.id}/teleproxy` as const
 const { data, error, status, refresh: reload } = useFetch(path, { server: false, deep: false, watch: [() => primary.value?.id] })
 const loading = computed(() => status.value === "idle" || status.value === "pending")
 const report = computed(() => data.value?.report?.machineId === primary.value?.id ? data.value?.report : null)
-const accounts = computed(() => report.value?.accounts ?? [])
+let lastAccountsKey = ""
+const accounts = computed<ProxyAccount[]>((previous) => {
+  const current = report.value
+  if (!current) {
+    lastAccountsKey = ""
+    return EMPTY_ACCOUNTS
+  }
+  const key = current.snapshot ? `${current.machineId}\0${current.snapshot}` : ""
+  if (key && key === lastAccountsKey && previous) return previous
+  lastAccountsKey = key
+  return current.accounts
+})
 const clock = useClock(60_000)
 // Polls can cross the reset cutoff between shared clock ticks.
 const now = ref(Date.now())
@@ -36,7 +48,27 @@ const checked = computed(() => formatTimeAgo(new Date(report.value?.updatedAt ??
 const reset = computed(() => report.value?.reset)
 const pending = computed(() => reset.value && now.value - reset.value.requestedAt < 180_000 &&
   (reset.value.state === "queued" || reset.value.state === "running"))
-useIntervalFn(() => { if (!document.hidden && primary.value) reload({ dedupe: "defer" }) }, computed(() => pending.value ? 3000 : 30_000))
+const visibility = useDocumentVisibility()
+const pollIntervalMs = computed(() => pending.value ? 3000 : 30_000)
+const canPoll = computed(() => Boolean(primary.value) && visibility.value === "visible")
+let lastPollAt = Date.now()
+watch(data, () => { lastPollAt = Date.now() })
+function pollReload() {
+  if (!canPoll.value || status.value === "pending") return
+  lastPollAt = Date.now()
+  void reload({ dedupe: "defer" })
+}
+const poll = useIntervalFn(pollReload, pollIntervalMs, { immediate: false })
+watch(visibility, (state, prev) => {
+  if (state === "visible" && prev === "hidden" && primary.value) {
+    now.value = Date.now()
+    if (Date.now() - lastPollAt >= pollIntervalMs.value) pollReload()
+  }
+})
+watch(canPoll, (active) => {
+  if (active) poll.resume()
+  else poll.pause()
+}, { immediate: true })
 
 const page = ref<"All accounts" | "Usage" | "History">("All accounts")
 const table = ref(false)

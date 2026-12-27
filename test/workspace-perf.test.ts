@@ -165,7 +165,7 @@ test("Workspace.vue gates /executor-catalog.json fetch to connections/plugins vi
       useEventListener(event: string, fn: (e: Record<string, unknown>) => void) {
         if (event === "keydown") keydownHandler = fn
       },
-      useIntervalFn() {},
+      useIntervalFn: () => ({ pause() {}, resume() {} }),
       useMediaQuery: () => vue.ref(true),
     },
     "./everyplace/workspace.css": {},
@@ -287,22 +287,15 @@ test("HomeView.vue polls teleproxy every 60s when visible, refreshes on stale vi
   const prelude = `import { computed, defineAsyncComponent, ref, watch } from "vue";\n`
   const { code } = transformSync(prelude + compiled.content, { loader: "ts", format: "cjs", supported: { "dynamic-import": false } })
 
-  let hidden = false
+  const visibility = vue.ref("visible")
+  let polling = false
   let nowMs = 1_000_000
   const origDateNow = Date.now
-  const origDoc = Object.getOwnPropertyDescriptor(globalThis, "document")
   Date.now = () => nowMs
-  const docTarget = { get hidden() { return hidden } }
-  Object.defineProperty(globalThis, "document", { value: docTarget, configurable: true })
-  t.after(() => {
-    Date.now = origDateNow
-    if (origDoc) Object.defineProperty(globalThis, "document", origDoc)
-    else Reflect.deleteProperty(globalThis, "document")
-  })
+  t.after(() => { Date.now = origDateNow })
 
   const clock15 = vue.ref(new Date(nowMs))
   const intervals: Array<{ fn: () => void; ms: number }> = []
-  const listeners = new Map<string, Set<() => void>>()
   let lazyImmediate: boolean | undefined
   let lazyWatch: unknown
   let refreshCount = 0
@@ -312,16 +305,10 @@ test("HomeView.vue polls teleproxy every 60s when visible, refreshes on stale vi
     vue,
     "@vueuse/core": {
       formatTimeAgo: () => "",
+      useDocumentVisibility: () => visibility,
       useIntervalFn(fn: () => void, ms: number) {
         intervals.push({ fn, ms })
-      },
-      useEventListener(_target: unknown, event: string, fn: () => void) {
-        let set = listeners.get(event)
-        if (!set) {
-          set = new Set()
-          listeners.set(event, set)
-        }
-        set.add(fn)
+        return { pause() { polling = false }, resume() { polling = true } }
       },
     },
     "../../../shared/doctor": doctor,
@@ -394,22 +381,24 @@ test("HomeView.vue polls teleproxy every 60s when visible, refreshes on stale vi
   }
   assert.equal(refreshCount, 1, "15s now clock ticks must not poll /teleproxy")
 
-  // 60s interval skips while document.hidden is true.
-  hidden = true
+  visibility.value = "hidden"
+  await vue.nextTick()
+  assert.equal(polling, false)
   intervals[0]!.fn()
   assert.equal(refreshCount, 1, "hidden tab must not poll /teleproxy")
 
   // Returning visible when stale (>= 60s) refreshes immediately.
-  hidden = false
-  for (const fn of listeners.get("visibilitychange") ?? []) fn()
+  visibility.value = "visible"
+  await vue.nextTick()
+  assert.equal(polling, true)
   assert.equal(refreshCount, 2, "stale return to visible must refresh immediately")
 
   // Returning visible again after only 10s must NOT spam another refresh.
   nowMs += 10_000
-  hidden = true
-  for (const fn of listeners.get("visibilitychange") ?? []) fn()
-  hidden = false
-  for (const fn of listeners.get("visibilitychange") ?? []) fn()
+  visibility.value = "hidden"
+  await vue.nextTick()
+  visibility.value = "visible"
+  await vue.nextTick()
   assert.equal(refreshCount, 2, "fresh return to visible must skip redundant refresh")
 
   // 60s interval fires while visible -> refreshes.
@@ -476,7 +465,7 @@ test("Workspace.vue bootstraps index and active workspace in one /api/workspaces
     "@vueuse/core": {
       useDocumentVisibility: () => vue.ref("visible"),
       useEventListener() {},
-      useIntervalFn() {},
+      useIntervalFn: () => ({ pause() {}, resume() {} }),
       useMediaQuery: () => vue.ref(true),
     },
     "./everyplace/workspace.css": {},

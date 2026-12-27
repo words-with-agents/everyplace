@@ -830,10 +830,10 @@ test("hot routes eliminate redundant D1 round-trips and N+1 history/task loops",
   assert.ok(connSelect, "preferenceSelection should query only connection items")
   assert.equal(connSelect.sql.includes('"files"'), false)
 
-  // 9. setTargetDefault (2 RPCs, down from 3) and setSkillTarget ownership batching (404 on stranger)
+  // 9. setTargetDefault (1 RPC, down from 3) and setSkillTarget ownership batching (404 on stranger)
   resetCounts()
   await setTargetDefault(d1Like, "owner", ws.id, { itemIds: [skill.id], agent: "codex", enabled: false })
-  assert.equal(rpcs(), 2)
+  assert.equal(rpcs(), 1)
   await assert.rejects(setTargetDefault(d1Like, "stranger", ws.id, { itemIds: [skill.id], agent: "codex", enabled: true }), { status: 404 })
   await assert.rejects(setSkillTarget(d1Like, "stranger", ws.id, laptop.machineId, { itemId: skill.id, agent: "codex", enabled: false }), { status: 404 })
 

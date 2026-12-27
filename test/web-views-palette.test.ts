@@ -472,7 +472,8 @@ test("TeleproxyView uses 60s clock bucket and precomputed account Maps with exac
     }),
     "@vueuse/core": {
       formatTimeAgo: (date: Date, _opts: unknown, nowDate: Date) => `${Math.round((nowDate.getTime() - date.getTime()) / 1000)}s ago`,
-      useIntervalFn() {},
+      useDocumentVisibility: () => vue.ref("visible"),
+      useIntervalFn: () => ({ pause() {}, resume() {} }),
     },
     "../../../shared/account-selection": {
       computersUsingAlias(machines: any, provider: string, alias: string) {

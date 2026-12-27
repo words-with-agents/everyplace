@@ -17,7 +17,7 @@ function totals(rows: Day[]) {
   }
 }
 
-export function jobUsage(reports: MachineJobs[], lane: string, now: number) {
+export function jobUsage(reports: Pick<MachineJobs, "days">[], lane: string, now: number) {
   const dates = windowDays(7, now)
   const rows = reports.flatMap(report => report.days).filter(row => (!lane || row.lane === lane) && dates.includes(row.day))
   const days = dates.map(day => ({ day, ...totals(rows.filter(row => row.day === day)) }))

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { formatTimeAgo, useEventListener, useIntervalFn } from "@vueuse/core"
+import { formatTimeAgo, useDocumentVisibility, useIntervalFn } from "@vueuse/core"
 import { diagnoseItems, diagnoseMachines } from "../../../shared/doctor"
 import { online } from "../../utils/computer"
 import { agentName, sessionTitle } from "../../utils/computer-sessions"
@@ -8,7 +8,7 @@ import PageHeader from "./PageHeader.vue"
 import WorkflowsView from "./WorkflowsView.vue"
 import type { Workflow } from "../../utils/workflows"
 import { providers, quotaColor, quotaForecast, quotaOutlook, weeklyQuota } from "../../utils/quota-window"
-import { remainingTime } from "../../../shared/teleproxy"
+import { remainingTime, type ProxyAccount } from "../../../shared/teleproxy"
 import type { View, WorkspaceDetail } from "../../../shared/workspace"
 
 const ExecutorImport = defineAsyncComponent(() => import("./ExecutorImport.vue"))
@@ -27,13 +27,25 @@ function openDoctor(id: string) {
   scope.value = id
   emit("go", "doctor")
 }
+const EMPTY_ACCOUNTS: ProxyAccount[] = []
 const TELEPROXY_POLL_MS = 60_000
 const teleproxy = computed(() => props.views.includes("teleproxy"))
-const { data, refresh } = useLazyFetch(
+const { data, refresh, status: teleproxyStatus } = useLazyFetch(
   () => `/api/workspaces/${props.workspace.id}/teleproxy` as const,
   { server: false, deep: false, immediate: teleproxy.value, watch: false },
 )
-const accounts = computed(() => data.value?.report?.machineId === props.workspace.primaryMachineId ? data.value?.report?.accounts ?? [] : [])
+let lastAccountsKey = ""
+const accounts = computed<ProxyAccount[]>((previous) => {
+  const current = data.value?.report
+  if (!current || current.machineId !== props.workspace.primaryMachineId) {
+    lastAccountsKey = ""
+    return EMPTY_ACCOUNTS
+  }
+  const key = current.snapshot ? `${current.machineId}\0${current.snapshot}` : ""
+  if (key && key === lastAccountsKey && previous) return previous
+  lastAccountsKey = key
+  return current.accounts ?? EMPTY_ACCOUNTS
+})
 const forecastOpen = ref(false)
 const activityOpen = ref(false)
 const FORECAST_BUCKET_MS = 300_000
@@ -57,23 +69,35 @@ const groups = computed(() => {
     return { provider, rows, warning: outlook?.out ? outlook.text : "" }
   })
 })
+const visibility = typeof useDocumentVisibility === "function" ? useDocumentVisibility() : null
+const canPollTeleproxy = computed(() => teleproxy.value && (!visibility || visibility.value === "visible"))
 let lastTeleproxyRefresh = teleproxy.value ? Date.now() : 0
 function refreshTeleproxy() {
-  if (!teleproxy.value || (typeof document !== "undefined" && document.hidden)) return
+  if (!canPollTeleproxy.value || teleproxyStatus?.value === "pending") return
   lastTeleproxyRefresh = Date.now()
   void refresh({ dedupe: "defer" })
 }
-useIntervalFn(refreshTeleproxy, TELEPROXY_POLL_MS)
-if (typeof document !== "undefined") {
-  useEventListener(document, "visibilitychange", () => {
-    if (!document.hidden && Date.now() - lastTeleproxyRefresh >= TELEPROXY_POLL_MS) refreshTeleproxy()
+const teleproxyPoll = useIntervalFn(refreshTeleproxy, TELEPROXY_POLL_MS, { immediate: false })
+watch(canPollTeleproxy, (active) => {
+  if (active) teleproxyPoll?.resume()
+  else teleproxyPoll?.pause()
+}, { immediate: true })
+if (visibility) {
+  watch(visibility, (state, prev) => {
+    if (state === "visible" && prev === "hidden" && teleproxy.value && Date.now() - lastTeleproxyRefresh >= TELEPROXY_POLL_MS) {
+      refreshTeleproxy()
+    }
   })
 }
 watch([() => props.workspace.id, teleproxy], ([id, enabled], [prevId, prevEnabled]) => {
   if (!enabled) return
   if (id !== prevId || !prevEnabled) {
-    lastTeleproxyRefresh = Date.now()
-    void refresh({ dedupe: "defer" })
+    if (!visibility || visibility.value === "visible") {
+      lastTeleproxyRefresh = Date.now()
+      void refresh({ dedupe: "defer" })
+    } else {
+      lastTeleproxyRefresh = 0
+    }
   }
 })
 function activityPage(page: "sessions" | "actions") {

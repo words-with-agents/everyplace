@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // Paired machines: how each one is reached and whether it answers. Empty, it says how to pair.
-import { formatTimeAgo } from "@vueuse/core"
+import { formatTimeAgo, useDocumentVisibility, useIntervalFn } from "@vueuse/core"
 import { describeStatus, networkAccessNote, routeName, statusDot } from "../../../utils/link-status"
 import type { MachineView } from "../../../composables/useLinkMachines"
 import LinkApps from "./LinkApps.vue"
@@ -11,7 +11,19 @@ defineEmits<{ trace: [traceId: string] }>()
 // On the Drop connect page, the empty state names only the command that page needs.
 defineProps<{ forDrop?: boolean }>()
 const { machines, selectedId, pairing, offer, answerOffer, networkAccess, forget, reconnect } = useLinkMachines()
-const now = useClock(1000)
+const now = useClock(15_000)
+const visibility = useDocumentVisibility()
+const hasBackoff = computed(() => machines.value.some(m => m.status.state === "backoff" && m.status.retryAt !== null))
+const backoffNow = ref(Date.now())
+const backoffTick = useIntervalFn(() => { backoffNow.value = Date.now() }, 1000, { immediate: false })
+watch([hasBackoff, visibility], ([retrying, state]) => {
+  if (retrying && state !== "hidden") {
+    backoffNow.value = Date.now()
+    backoffTick.resume()
+  } else {
+    backoffTick.pause()
+  }
+}, { immediate: true })
 const ago = (at: number) => formatTimeAgo(new Date(at), { max: "week" }, now.value)
 const forgetting = ref<MachineView>()
 const trying = computed(() => pairing.value?.steps.some(step => step.state !== "done") || machines.value.some(machine => machine.status.state !== "open"))
@@ -67,7 +79,7 @@ async function confirmForget() {
             <UiButton size="sm" variant="ghost" icon="i-lucide-trash-2" :aria-label="`Forget ${machine.label}`" @click="forgetting = machine" />
           </div>
         </div>
-        <p class="text-xs" :class="machine.status.state === 'blocked' ? 'text-error' : 'text-default'" aria-live="polite">{{ describeStatus(machine.status, now.getTime()) }}</p>
+        <p class="text-xs" :class="machine.status.state === 'blocked' ? 'text-error' : 'text-default'" aria-live="polite">{{ describeStatus(machine.status, backoffNow) }}</p>
         <LinkFailureNote
           v-if="machine.status.error && machine.status.state !== 'open'"
           :code="machine.status.error.code" :message="machine.status.error.message" :trace-id="machine.status.error.traceId"

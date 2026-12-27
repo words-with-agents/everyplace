@@ -83,13 +83,14 @@ const machines = computed(() => machineIds(usage.value ?? []).map((id) => {
 }))
 // Computers that were removed come last, so the others keep the color they have everywhere else.
 const colors = computed(() => computerColors([...props.workspace.machines, ...machines.value.filter(({ id }) => !props.workspace.machines.some(m => m.id === id))]))
-const options = computed(() => ({ range: range.value, machineId: machineId.value || undefined, now: todayMs.value, hidden: hidden.value, prices: prices.value }))
-const merged = computed(() => mergeUsage(usage.value ?? [], options.value))
-const activity = computed(() => summarize(usage.value ?? [], options.value))
+const usageOptions = computed(() => ({ range: range.value, machineId: machineId.value || undefined, now: todayMs.value, hidden: hidden.value }))
+const priceOptions = computed(() => ({ ...usageOptions.value, prices: prices.value }))
+const merged = computed(() => mergeUsage(usage.value ?? [], priceOptions.value))
+const activity = computed(() => summarize(usage.value ?? [], usageOptions.value))
 const selectedModel = computed(() => merged.value.models.find(m => `${m.provider}:${m.model}` === selected.value))
 const sessions = (count: number) => `${count.toLocaleString("en")} ${count === 1 ? "session" : "sessions"}`
 
-const previous = computed(() => usage.value ? previousUsage(usage.value, options.value) : undefined)
+const previous = computed(() => usage.value ? previousUsage(usage.value, priceOptions.value) : undefined)
 function change(current: number, before: number | undefined, format: (value: number) => string) {
   if (!before) return undefined
   const ratio = (current - before) / before
@@ -154,7 +155,7 @@ const slices = computed<Slice[]>(() => {
   if (group.value === "provider") return m.providers.map(p => ({ key: p.provider, label: PROVIDERS[p.provider].label, icon: PROVIDERS[p.provider].icon, tokens: p.totalTokens, cost: p.costUsd, note: sessions(p.sessions) }))
   if (group.value === "type") return types.map(([field, label]) => ({ key: field, label, tokens: m.tokens[field], cost: m.categoryCost[field] }))
   if (group.value === "computer") {
-    const byMachine = mergeUsageByMachine(usage.value ?? [], options.value)
+    const byMachine = mergeUsageByMachine(usage.value ?? [], priceOptions.value)
     return machines.value.map((c) => {
       const own = byMachine.get(c.id)
       return {
@@ -175,13 +176,36 @@ const modelColors = computed(() => {
   return distinctColors(totals.sort((a, b) => b.total - a.total || a.key.localeCompare(b.key)).map(model => model.key))
 })
 const typeColors = distinctColors(types.map(([field]) => field))
-const trends = computed(() => dailyTokens(usage.value ?? [], group.value, { ...options.value, machineId: group.value === "computer" ? undefined : options.value.machineId }))
+const EMPTY_NUMBERS: number[] = []
+const trends = computed(() => {
+  const opts = usageOptions.value
+  if (group.value === "model" && !opts.machineId && !opts.hidden.length) {
+    const full = history.value
+    if (opts.range === 90) return full
+    const start = 90 - opts.range
+    const sliced = new Map<string, number[]>()
+    for (const [key, values] of full) {
+      const tail = values.slice(start)
+      if (tail.some(v => v > 0)) sliced.set(key, tail)
+    }
+    return sliced
+  }
+  return dailyTokens(usage.value ?? [], group.value, { ...opts, machineId: group.value === "computer" ? undefined : opts.machineId })
+})
 const colorOf = (key: string) => group.value === "computer" ? colors.value.get(key)
   : group.value === "provider" ? PROVIDERS[key as UsageProvider].color
     : (group.value === "type" ? typeColors : modelColors.value).get(key)
 const charted = computed(() => slices.value.filter(s => trends.value.has(s.key) && (group.value !== "computer" || !machineId.value || s.key === machineId.value)))
 const combined = computed(() => new Set(charted.value.length > PARTS ? charted.value.slice(PARTS - 1).map(s => s.key) : []))
-const listed = computed(() => slices.value.map(s => ({ ...s, color: combined.value.has(s.key) ? "var(--ui-text-dimmed)" : colorOf(s.key), trend: trends.value.get(s.key) ?? [] })))
+const listed = computed(() => slices.value.map((s) => {
+  const trend = trends.value.get(s.key) ?? EMPTY_NUMBERS
+  return {
+    ...s,
+    color: combined.value.has(s.key) ? "var(--ui-text-dimmed)" : colorOf(s.key),
+    trend,
+    sparkline: trend.length > 1 ? trend.slice(0, -1) : EMPTY_NUMBERS,
+  }
+}))
 const parts = computed(() => {
   const keys = new Set(charted.value.map(s => s.key))
   const shown = listed.value.filter(s => keys.has(s.key)).map(({ key, label, color, trend }) => ({ key, label, color, tokens: trend }))
@@ -287,7 +311,7 @@ const setPrice = (model: string) => { selected.value = undefined; priceFocus.val
                     <span class="truncate">{{ s.label }}</span>
                     <span v-if="s.note" class="shrink-0 text-xs text-muted">{{ s.note }}</span>
                   </span>
-                  <UsageTrend :tokens="s.trend.slice(0, -1)" :color="s.color" class="col-span-full row-start-2 h-4 w-full sm:col-span-1 sm:row-start-auto" />
+                  <UsageTrend :tokens="s.sparkline" :color="s.color" class="col-span-full row-start-2 h-4 w-full sm:col-span-1 sm:row-start-auto" />
                   <span class="text-right text-muted max-sm:sr-only">{{ formatShare(slicesTotal ? s.tokens / slicesTotal : 0, 0) }}</span>
                   <span class="text-right text-highlighted">{{ formatTokens(s.tokens) }}<span class="sr-only"> tokens</span></span>
                   <span class="text-right text-muted">{{ s.cost === null ? "Unpriced" : formatUsd(s.cost) }}</span>

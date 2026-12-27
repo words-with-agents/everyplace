@@ -11,7 +11,7 @@ import {
   type WebhookFilter, type WebhookSignature,
 } from "../databases/default/everyplace.ts"
 import { REMOVED_COMPUTER_MESSAGE, resolveMachineWhere, type MachineAuth } from "./device-inline.ts"
-import { batchQueries, type DeviceMachine, type Db, isUniqueViolation, newId, ownWorkspace, ownWorkspaceQuery } from "./everyplace.ts"
+import { batchQueries, type DeviceMachine, type Db, isUniqueViolation, newId, ownWorkspaceQuery, withBatchGate, withBatchTargetCheck } from "./everyplace.ts"
 import { sha256, timingEqual } from "./tokens.ts"
 import { MachineParams, WorkspaceParams } from "./everyplace-schemas.ts"
 
@@ -100,18 +100,34 @@ export async function checkTarget(db: Db, workspaceId: string, machineId: string
 
 export async function createWebhook(db: Db, userId: string, body: v.InferOutput<typeof WebhookBody>, by: Actor = OWNER) {
   const { id: workspaceId, machineId, signature, ...settings } = body
-  await ownWorkspace(db, userId, workspaceId)
-  if (machineId) await checkTarget(db, workspaceId, machineId)
   const id = newId("wh_")
   const token = newToken()
   const secret = signature && (signature.secret ?? newToken().slice(4))
   const tokenHash = await sha256(token)
-  await withHistory(db, () => db.insert(webhooks).values({
-    ...settings, id, workspaceId, tokenHash, createdAt: Date.now(),
-    machineId: machineId ?? null, anyComputer: !machineId,
-    fields: settings.fields ?? null, worktreeBase: settings.worktreeBase ?? null, replayKey: settings.replayKey || null,
-    signature: signature && { header: signature.header, encoding: signature.encoding, prefix: signature.prefix ?? "", secret: secret! },
-  }), { workspaceId, type: "webhook.created", data: { provider: settings.provider }, subject: `webhook:${id}`, label: settings.name, machineId }, by)
+  const createdAt = Date.now()
+  const storedSignature = signature ? { header: signature.header, encoding: signature.encoding, prefix: signature.prefix ?? "", secret: secret! } : null
+  const machineGuard = machineId
+    ? sql`AND EXISTS (SELECT 1 FROM ${everyplaceMachines} WHERE ${everyplaceMachines.id} = ${machineId} AND ${everyplaceMachines.workspaceId} = ${workspaceId} AND ${everyplaceMachines.skillsOnly} = 0)`
+    : sql``
+  const { owned, target, result: inserted } = await withBatchTargetCheck(db, userId, workspaceId, machineId, d =>
+    withHistory(
+      d,
+      () => db.all<{ id: string }>(sql`
+        INSERT INTO ${webhooks} (id, workspace_id, name, token_hash, enabled, signature, prompt, fields, provider, model, options, project, worktree_base, machine_id, any_computer, filters, replay_key, max_per_hour, max_age_seconds, created_at)
+        SELECT ${id}, ${workspaceId}, ${settings.name}, ${tokenHash}, 1, ${storedSignature ? JSON.stringify(storedSignature) : null}, ${settings.prompt}, ${settings.fields ? JSON.stringify(settings.fields) : null}, ${settings.provider}, ${settings.model}, ${JSON.stringify(settings.options)}, ${settings.project}, ${settings.worktreeBase ?? null}, ${machineId ?? null}, ${!machineId ? 1 : 0}, ${JSON.stringify(settings.filters)}, ${settings.replayKey || null}, ${settings.maxPerHour}, ${settings.maxAgeSeconds}, ${createdAt}
+        WHERE EXISTS (SELECT 1 FROM ${everyplaceWorkspaces} WHERE ${everyplaceWorkspaces.id} = ${workspaceId} AND ${everyplaceWorkspaces.userId} = ${userId}) ${machineGuard}
+        RETURNING id
+      `),
+      { workspaceId, type: "webhook.created", data: { provider: settings.provider }, subject: `webhook:${id}`, label: settings.name, machineId },
+      by,
+    ),
+  )
+  if (!owned) throw new HTTPError({ status: 404, message: "No profile with that id." })
+  if (machineId) {
+    if (!target) throw new HTTPError({ status: 404, message: "No computer with that id in this profile." })
+    if (target.skillsOnly) throw skillsOnlyComputer()
+  }
+  if (!inserted[0]) throw new HTTPError({ status: 404, message: "No profile with that id." })
   // The URL and a generated secret are shown here and never again.
   return { id, url: hookUrl(id, token), ...(signature && !signature.secret && { signingSecret: secret }) }
 }
@@ -133,36 +149,62 @@ export async function listWebhooks(db: Db, userId: string, workspaceId: string) 
   return { webhooks: rows.map(publicWebhook), deliveries: rows.length ? recent : [] }
 }
 
-async function ownWebhook(db: Db, userId: string, workspaceId: string, webhookId: string) {
-  await ownWorkspace(db, userId, workspaceId)
-  return and(eq(webhooks.id, webhookId), eq(webhooks.workspaceId, workspaceId), isNull(webhooks.schedule))
-}
+const webhookMatch = (workspaceId: string, webhookId: string) =>
+  and(eq(webhooks.id, webhookId), eq(webhooks.workspaceId, workspaceId), isNull(webhooks.schedule))
 
 const skillsOnlyComputer = () => new HTTPError({ status: 409, message: "This computer syncs skills only." })
 const missing = () => new HTTPError({ status: 404, message: "No webhook with that id." })
+const missingWorkspace = () => new HTTPError({ status: 404, message: "No profile with that id." })
 
 export async function setWebhookEnabled(db: Db, userId: string, input: v.InferOutput<typeof WebhookEnabled>, by: Actor = OWNER) {
-  const owned = await ownWebhook(db, userId, input.id, input.webhookId)
-  const [saved] = await withHistory(db, () => db.update(webhooks).set({ enabled: input.enabled }).where(owned).returning({ id: webhooks.id }),
-    { workspaceId: input.id, type: "webhook.updated", data: { enabled: input.enabled }, subject: `webhook:${input.webhookId}` }, by)
+  const { allowed, result: [saved] } = await withBatchGate(
+    db,
+    () => ownWorkspaceQuery(db, userId, input.id),
+    d => withHistory(
+      d,
+      () => db.update(webhooks).set({ enabled: input.enabled })
+        .where(and(webhookMatch(input.id, input.webhookId), exists(ownWorkspaceQuery(db, userId, input.id))))
+        .returning({ id: webhooks.id }),
+      { workspaceId: input.id, type: "webhook.updated", data: { enabled: input.enabled }, subject: `webhook:${input.webhookId}` },
+      by,
+    ),
+  )
+  if (!allowed) throw missingWorkspace()
   if (!saved) throw missing()
   return { id: saved.id, enabled: input.enabled }
 }
 
 export async function rotateWebhookToken(db: Db, userId: string, workspaceId: string, webhookId: string, by: Actor = OWNER) {
   const token = newToken()
-  const [owned, tokenHash] = await Promise.all([ownWebhook(db, userId, workspaceId, webhookId), sha256(token)])
-  const [saved] = await withHistory(db, () => db.update(webhooks).set({ tokenHash }).where(owned).returning({ id: webhooks.id }),
-    { workspaceId, type: "webhook.token.rotated", data: {}, subject: `webhook:${webhookId}` }, by)
+  const tokenHash = await sha256(token)
+  const { allowed, result: [saved] } = await withBatchGate(
+    db,
+    () => ownWorkspaceQuery(db, userId, workspaceId),
+    d => withHistory(
+      d,
+      () => db.update(webhooks).set({ tokenHash })
+        .where(and(webhookMatch(workspaceId, webhookId), exists(ownWorkspaceQuery(db, userId, workspaceId))))
+        .returning({ id: webhooks.id }),
+      { workspaceId, type: "webhook.token.rotated", data: {}, subject: `webhook:${webhookId}` },
+      by,
+    ),
+  )
+  if (!allowed) throw missingWorkspace()
   if (!saved) throw missing()
   return { id: saved.id, url: hookUrl(saved.id, token) }
 }
 
 export async function deleteWebhook(db: Db, userId: string, workspaceId: string, webhookId: string, by: Actor = OWNER) {
-  const owned = await ownWebhook(db, userId, workspaceId, webhookId)
-  const [hook] = await db.select({ name: webhooks.name }).from(webhooks).where(owned)
-  const [removed] = await withHistory(db, () => db.delete(webhooks).where(owned).returning({ id: webhooks.id }),
-    hook ? { workspaceId, type: "webhook.deleted", data: {}, subject: `webhook:${webhookId}`, label: hook.name } : null, by)
+  const match = webhookMatch(workspaceId, webhookId)
+  const [owned, hooks] = await batchQueries(db, [
+    () => ownWorkspaceQuery(db, userId, workspaceId),
+    () => db.select({ name: webhooks.name }).from(webhooks).where(match),
+  ] as const)
+  if (!owned[0]) throw missingWorkspace()
+  const hook = hooks[0]
+  if (!hook) throw missing()
+  const [removed] = await withHistory(db, () => db.delete(webhooks).where(match).returning({ id: webhooks.id }),
+    { workspaceId, type: "webhook.deleted", data: {}, subject: `webhook:${webhookId}`, label: hook.name }, by)
   if (!removed) throw missing()
   return { id: removed.id, removed: true }
 }

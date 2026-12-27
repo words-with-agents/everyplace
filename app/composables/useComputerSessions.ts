@@ -1,3 +1,4 @@
+import type { ComputerSession } from "../../shared/computer-activity"
 import { mergeSessions, sessionsOf, type ActivityList } from "../utils/link-sessions"
 import { answerActivity, questionPairing } from "../utils/link-activity"
 import type { LinkFailure } from "./useLinkMachines"
@@ -7,13 +8,39 @@ const REFUSALS: Record<string, string> = {
   scope_denied: "This pairing cannot send answers. Pair this browser again with send access.",
 }
 
+function sameQuestion(a: ComputerSession["question"], b: ComputerSession["question"]) {
+  if (a === b) return true
+  if (!a || !b) return false
+  return a.text === b.text
+    && a.expiresAt === b.expiresAt
+    && a.choices.length === b.choices.length
+    && a.choices.every((choice, i) => choice === b.choices[i])
+}
+
+function sameSession(a: ComputerSession, b: ComputerSession) {
+  return a.id === b.id
+    && a.machineId === b.machineId
+    && a.agent === b.agent
+    && a.project === b.project
+    && a.title === b.title
+    && a.branch === b.branch
+    && a.startedAt === b.startedAt
+    && a.updatedAt === b.updatedAt
+    && a.status === b.status
+    && sameQuestion(a.question, b.question)
+}
+
 /** The sessions of this workspace's computers, read live over the link pairings of this browser every 5 s. */
 export function useComputerSessions(machineIds: () => string[]) {
   const { link, hosts, live, links, loaded, failures, refresh } = useLinkRead<ActivityList>("activity.list", machineIds, { every: 5000 })
   const answers = computed(() => new Map(live.value.map(({ id, answer }) => [id, answer])))
-  const sessions = computed(() => {
+  const sessions = computed<ComputerSession[]>((previous) => {
     const ids = new Set(machineIds())
-    return mergeSessions(live.value.map(({ answer }) => sessionsOf(answer, ids)))
+    const next = mergeSessions(live.value.map(({ answer }) => sessionsOf(answer, ids)))
+    if (previous && previous.length === next.length && next.every((row, i) => sameSession(row, previous[i]!))) {
+      return previous
+    }
+    return next
   })
 
   function canSend(machineId: string, id: string) {

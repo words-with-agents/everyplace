@@ -289,3 +289,80 @@ test("tracks a split initial SSE BOM without changing forwarded bytes", async ()
   assert.deepEqual(out, body)
   assert.deepEqual(ids, ["first"])
 })
+
+function sliceFixed(buf: Buffer, size: number, extraSplits: number[] = []): Buffer[] {
+  const points = new Set<number>()
+  for (let offset = size; offset < buf.length; offset += size) points.add(offset)
+  for (const p of extraSplits) {
+    if (p > 0 && p < buf.length) points.add(p)
+  }
+  const sorted = [...points].sort((a, b) => a - b)
+  const chunks: Buffer[] = []
+  let prev = 0
+  for (const p of sorted) {
+    chunks.push(buf.subarray(prev, p))
+    prev = p
+  }
+  if (prev < buf.length) chunks.push(buf.subarray(prev))
+  return chunks
+}
+
+test("unaligned 16 KiB SSE chunks skip delta bursts and capture start, middle, split, BOM, and CRLF events", async () => {
+  const delta = 'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"hello world chunk payload 0123456789"}\n\n'
+  const crlfDelta = 'event: response.output_text.delta\r\ndata: {"type":"response.output_text.delta","delta":"crlf delta payload 0123456789"}\r\n\r\n'
+  const created = '\uFEFFdata: {"type":"response.created","response":{"id":"resp_start"}}\n\n'
+  const midCompleted = 'data: {"type":"response.completed","response":{"id":"resp_mid"}}\r\n\r\n'
+  const midLimit = 'data: {"type":"error","status":429,"error":{"type":"usage_limit_reached","resets_at":1893457000}}\n\n'
+  const endCompleted = 'data: {"type":"response.completed","response":{"id":"resp_end"}}\r\n\r\n'
+
+  const burst = delta.repeat(260) // ~34 KiB (>2 unaligned 16 KiB TCP chunks)
+  const crlfBurst = crlfDelta.repeat(180)
+  const full = Buffer.from(created + burst + "\n" + midCompleted + crlfBurst + midLimit + burst + endCompleted)
+
+  const bomSplit = 2
+  const crlfBreakSplit = full.indexOf(midCompleted) + midCompleted.length - 2 // splits inside \r\n\r\n
+  const limitWordSplit = full.indexOf("usage_limit_reached") + 8
+  const endWordSplit = full.indexOf("resp_end") - 15 // splits inside "response.completed"
+  const chunks = sliceFixed(full, 16 * 1024, [bomSplit, crlfBreakSplit, limitWordSplit, endWordSplit])
+
+  const web = await readTracked(chunks, 200, "text/event-stream; charset=utf-8")
+  assert.deepEqual(web.ids, ["resp_start", "resp_mid", "resp_end"])
+  assert.deepEqual(web.resets, [1893457000000])
+  assert.equal(web.out.equals(full), true)
+
+  const nodeIds: string[] = []
+  const nodeResets: Array<number | undefined> = []
+  const nodeRes = createNodeStreamResponse(Readable.from(chunks), {
+    status: 200,
+    headers: { "content-type": "text/event-stream; charset=utf-8" },
+  })
+  trackResponseIds(nodeRes, id => nodeIds.push(id), reset => nodeResets.push(reset))
+  const nodeOut = Buffer.from(await nodeRes.arrayBuffer())
+  assert.deepEqual(nodeIds, ["resp_start", "resp_mid", "resp_end"])
+  assert.deepEqual(nodeResets, [1893457000000])
+  assert.equal(nodeOut.equals(full), true)
+})
+
+test("SSE Unicode escape filter ignores ANSI/non-ASCII/escaped slashes, tracks ASCII escapes across splits, and bails out safely", async () => {
+  const ansiDelta = 'data: {"type":"response.output_text.delta","delta":"\\u001b[32mok\\u001b[0m — \\u2014 \\ud83d\\ude80"}\n\n'
+  const escapedLiteralDelta = 'data: {"type":"response.output_text.delta","delta":"literal \\\\u002e and \\\\\\\\u005f not real"}\n\n'
+  // Odd vs even preceding backslashes: \\\u002e has 2 preceding backslashes (even) -> real \u002e escape inside string.
+  const evenSlashCompleted = 'data: {"type":"response\\u002ecompleted","response":{"id":"resp_even_\\u0031","note":"\\\\\\u002e"}}\n\n'
+  const escapedLimit = 'data: {"type":"error","status":429,"error":{"code":"usage\\u005flimit_reached","resets_at":1893457100}}\n\n'
+  // Pathological >100 \u001b in one event followed by a real \u002e escape must bail out to true and still bind.
+  const pathological = `data: {"pad":"${"\\u001b".repeat(120)}","type":"response\\u002ecompleted","response":{"id":"resp_pathological"}}\n\n`
+
+  const prefix = ansiDelta.repeat(180) + escapedLiteralDelta.repeat(180)
+  const full = Buffer.from(prefix + evenSlashCompleted + ansiDelta.repeat(160) + escapedLimit + pathological)
+
+  // Test every single split offset inside \u002e (\ | u | 0 | 0 | 2 | e) and \u005f.
+  const completedEscPos = full.indexOf("response\\u002ecompleted") + "response".length
+  const limitEscPos = full.indexOf("usage\\u005flimit_reached") + "usage".length
+  for (const deltaOffset of [1, 2, 3, 4, 5]) {
+    const chunks = sliceFixed(full, 16 * 1024, [completedEscPos + deltaOffset, limitEscPos + deltaOffset])
+    const res = await readTracked(chunks, 200, "text/event-stream")
+    assert.deepEqual(res.ids, ["resp_even_1", "resp_pathological"], `escape split +${deltaOffset}`)
+    assert.deepEqual(res.resets, [1893457100000], `limit escape split +${deltaOffset}`)
+    assert.equal(res.out.equals(full), true)
+  }
+})

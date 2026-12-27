@@ -7,6 +7,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { test } from "node:test"
+import { zstdCompressSync } from "node:zlib"
 import { createSource, listSourceSessions, readSourceSessionTail } from "@agntn/sessions"
 import { readPairingLink } from "fleetlink/pairing"
 import { createEventLog } from "fleetlink/stream"
@@ -1484,4 +1485,211 @@ test("Antigravity tail.total matches full read when nonempty GENERIC steps witho
   assert.equal(afterAppend.total, fullMessages.length + 1)
   assert.equal(afterAppend.messages.length, 1)
   assert.equal(afterAppend.messages[0].blocks[0].text, "Final reply")
+})
+
+test("lookUp batches mixed cached/uncached IDs across tools with one T3 query, duplicate order and invalid_request checks", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-link-lookup-batch-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const { env, where, project, claudeLine, codex } = fixtures(root)
+  const agConv = antigravity(where.home, root)
+  t.after(() => agConv.close())
+
+  // Add older (>30d) uncached sessions across Claude, Codex and Antigravity.
+  const oldDate = new Date(Date.now() - 30 * DAY)
+  const oldClaudeId = "0199abcd-aaaa-4aaa-8aaa-000000000001"
+  const oldClaudeFile = join(project, `${oldClaudeId}.jsonl`)
+  writeFileSync(oldClaudeFile, claudeLine("oc1", null, 0, "user", "Older Claude prompt").replace(CLAUDE_ID, oldClaudeId))
+  utimesSync(oldClaudeFile, oldDate, oldDate)
+
+  const oldCodexId = "0199abcd-bbbb-4bbb-8bbb-000000000002"
+  const oldCodexFile = join(codex, "..", `rollout-2026-11-01T10-00-00-${oldCodexId}.jsonl`)
+  writeFileSync(oldCodexFile,
+    JSON.stringify({ timestamp: new Date(1700000000000).toISOString(), type: "session_meta", payload: { id: oldCodexId, cwd: "/work/old-codex" } }) + "\n" +
+    JSON.stringify({ timestamp: new Date(1700000001000).toISOString(), type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "Older Codex prompt" }] } }) + "\n",
+  )
+  utimesSync(oldCodexFile, oldDate, oldDate)
+
+  const agData = join(where.home, ".gemini", "antigravity-cli")
+  const oldAgId = "0199abcd-cccc-4ccc-8ccc-000000000003"
+  const oldAgFile = join(agData, "conversations", `${oldAgId}.db`)
+  copyFileSync(agConv.path, oldAgFile)
+  utimesSync(oldAgFile, oldDate, oldDate)
+  const sumDb = new DatabaseSync(join(agData, "conversation_summaries.db"))
+  sumDb.prepare("INSERT INTO conversation_summaries VALUES (?, ?, ?, NULL)").run(oldAgId, "Older Antigravity title", JSON.stringify([`file://${root}/old-ag`]))
+  sumDb.close()
+
+  // Link the uncached Claude and Codex sessions to T3 threads.
+  const t3Dir = join(where.home, ".t3")
+  const t3Db = new DatabaseSync(join(t3Dir, "userdata", "statev2.sqlite"))
+  t3Db.exec(`
+    INSERT INTO orchestration_v2_projection_threads VALUES ('thread-old-claude', 'Old Claude Thread', NULL);
+    INSERT INTO orchestration_v2_projection_threads VALUES ('thread-old-codex', 'Old Codex Thread', NULL);
+    INSERT INTO orchestration_v2_projection_runs VALUES ('run-oc', 'thread-old-claude', 1, 'pt-oc', 'completed');
+    INSERT INTO orchestration_v2_projection_runs VALUES ('run-ox', 'thread-old-codex', 1, 'pt-ox', 'completed');
+  `)
+  t3Db.prepare("INSERT INTO orchestration_v2_projection_provider_threads VALUES ('pt-oc', 'thread-old-claude', '2026-11-01T10:00:00Z', ?)").run(JSON.stringify({ nativeThreadRef: { nativeId: oldClaudeId } }))
+  t3Db.prepare("INSERT INTO orchestration_v2_projection_provider_threads VALUES ('pt-ox', 'thread-old-codex', '2026-11-01T10:00:00Z', ?)").run(JSON.stringify({ nativeThreadRef: { nativeId: oldCodexId } }))
+  t3Db.close()
+
+  const sessions = createSessions({ sources: sessionSources(env, where), events: createEventLog(), recorder: createSpanRecorder({ sink() {} }), logger: quiet, t3Dir, sendable: () => null })
+  t.after(() => sessions.close())
+
+  // Warm recent cache (only recent sessions are in cache.byId).
+  const recentIds = (await sessions.list({ limit: 50 })).sessions.map(s => s.id)
+  assert.ok(recentIds.includes(`claude:${CLAUDE_ID}`))
+  assert.ok(!recentIds.includes(`claude:${oldClaudeId}`))
+  assert.ok(!recentIds.includes(`codex:${oldCodexId}`))
+  assert.ok(!recentIds.includes(`antigravity:${oldAgId}`))
+
+  let t3Queries = 0
+  const origPrepare = DatabaseSync.prototype.prepare
+  t.mock.method(DatabaseSync.prototype, "prepare", function (sql, ...rest) {
+    if (typeof sql === "string" && sql.includes("orchestration_v2_projection_provider_threads")) t3Queries += 1
+    return origPrepare.call(this, sql, ...rest)
+  })
+
+  // Mixed cached + uncached across Claude/Codex/Antigravity + duplicates + missing ID.
+  const requested = [
+    `codex:${oldCodexId}`,
+    `claude:${CLAUDE_ID}`,
+    `antigravity:${oldAgId}`,
+    `claude:${oldClaudeId}`,
+    "codex:missing",
+    `claude:${CLAUDE_ID}`,
+    `codex:${oldCodexId}`,
+  ]
+  const res = await sessions.list({ ids: requested })
+  assert.equal(t3Queries, 1, `expected 1 batched t3Threads query, saw ${t3Queries}`)
+  assert.deepEqual(res.sessions.map(s => [s.id, s.title, s.t3?.threadId]), [
+    [`codex:${oldCodexId}`, "Older Codex prompt", "thread-old-codex"],
+    [`claude:${CLAUDE_ID}`, "Count the files in the demo folder", "thread-1"],
+    [`antigravity:${oldAgId}`, "Older Antigravity title", undefined],
+    [`claude:${oldClaudeId}`, "Older Claude prompt", "thread-old-claude"],
+    [`claude:${CLAUDE_ID}`, "Count the files in the demo folder", "thread-1"],
+    [`codex:${oldCodexId}`, "Older Codex prompt", "thread-old-codex"],
+  ])
+  assert.ok(res.sessions.every(s => !("path" in s)))
+
+  // Antigravity can rename a session without touching the conversation file.
+  const summaries = new DatabaseSync(join(agData, "conversation_summaries.db"))
+  summaries.prepare("UPDATE conversation_summaries SET title = ? WHERE conversation_id = ?").run("Renamed", oldAgId)
+  summaries.close()
+  const agId = `antigravity:${oldAgId}`
+  assert.equal((await sessions.list({ ids: [agId] })).sessions[0].title, "Renamed")
+  assert.equal((await sessions.entry(agId)).title, "Renamed")
+
+  // Warm repeat lookup of cached-only IDs makes 0 T3 queries and preserves duplicate order.
+  t3Queries = 0
+  const cachedOnly = await sessions.list({ ids: [`codex:${CODEX_ID}`, `claude:${CLAUDE_ID}`, `codex:${CODEX_ID}`] })
+  assert.equal(t3Queries, 0)
+  assert.deepEqual(cachedOnly.sessions.map(s => s.id), [`codex:${CODEX_ID}`, `claude:${CLAUDE_ID}`, `codex:${CODEX_ID}`])
+
+  // Editing an older session updates its stat signature and refreshes its cached summary.
+  writeFileSync(oldClaudeFile, claudeLine("oc1", null, 0, "user", "Updated older Claude prompt").replace(CLAUDE_ID, oldClaudeId))
+  utimesSync(oldClaudeFile, new Date(Date.now() - 29 * DAY), new Date(Date.now() - 29 * DAY))
+  const refreshed = await sessions.list({ ids: [`claude:${oldClaudeId}`] })
+  assert.equal(refreshed.sessions[0].title, "Updated older Claude prompt")
+
+  // Invalid ID mixed with valid cached IDs still throws invalid_request.
+  await assert.rejects(sessions.list({ ids: [`claude:${CLAUDE_ID}`, "not-a-valid-id"] }), { code: "invalid_request" })
+})
+
+test("readTail stat-validated LRU caches .jsonl and .jsonl.zst tails, handles larger limits, edits and caller mutations", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-link-tail-cache-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const { env, where, claude, claudeLine, codex } = fixtures(root)
+
+  const makeClaude = (count, tag) => Array.from({ length: count }, (_, i) =>
+    claudeLine(`m${i}`, i ? `m${i - 1}` : null, i, i % 2 === 0 ? "user" : "assistant",
+      i % 2 === 0 ? `${tag} prompt ${i}` : [{ type: "text", text: `${tag} reply ${i}` }]),
+  ).join("")
+
+  const zstId = "0199abcd-dddd-4ddd-8ddd-000000000004"
+  const zstFile = join(codex, "..", `rollout-2026-12-16T12-00-00-${zstId}.jsonl.zst`)
+  const makeCodexZst = (count, tag) => {
+    const lines = [JSON.stringify({ timestamp: new Date(1700000000000).toISOString(), type: "session_meta", payload: { id: zstId, cwd: "/work/zst" } })]
+    for (let i = 0; i < count; i++) {
+      const ts = new Date(1700000000000 + (i + 1) * 1000).toISOString()
+      lines.push(JSON.stringify({
+        timestamp: ts,
+        type: "response_item",
+        payload: { type: "message", role: i % 2 === 0 ? "user" : "assistant", content: [{ type: i % 2 === 0 ? "input_text" : "output_text", text: `${tag} zst ${i}` }] },
+      }))
+    }
+    return zstdCompressSync(Buffer.from(lines.join("\n") + "\n"))
+  }
+
+  // Bad condition: same-ms equal-length in-place edit right after write must not serve stale cached content.
+  writeFileSync(claude, makeClaude(6, "racy-a"))
+  writeFileSync(zstFile, makeCodexZst(6, "v1"))
+  const sessions = createSessions({ sources: sessionSources(env, where), events: createEventLog(), recorder: createSpanRecorder({ sink() {} }), logger: quiet, t3Dir: join(where.home, ".t3"), sendable: () => null })
+  t.after(() => sessions.close())
+  await sessions.list()
+
+  const racy1 = await sessions.tail({ id: `claude:${CLAUDE_ID}`, limit: 3 })
+  assert.equal(racy1.messages.at(-1).text, "racy-a reply 5")
+  writeFileSync(claude, makeClaude(6, "racy-b"))
+  const racy2 = await sessions.tail({ id: `claude:${CLAUDE_ID}`, limit: 3 })
+  assert.equal(racy2.messages.at(-1).text, "racy-b reply 5")
+
+  // Wait past TAIL_RACY_MS so both files settle on disk.
+  await new Promise(resolve => setTimeout(resolve, 35))
+
+  for (const [id, filePath, expectedLast3, expectedLast6] of [
+    [`claude:${CLAUDE_ID}`, claude, ["racy-b reply 3", "racy-b prompt 4", "racy-b reply 5"], ["racy-b prompt 0", "racy-b reply 1", "racy-b prompt 2", "racy-b reply 3", "racy-b prompt 4", "racy-b reply 5"]],
+    [`codex:${zstId}`, zstFile, ["v1 zst 3", "v1 zst 4", "v1 zst 5"], ["v1 zst 0", "v1 zst 1", "v1 zst 2", "v1 zst 3", "v1 zst 4", "v1 zst 5"]],
+  ]) {
+    const first = await sessions.tail({ id, limit: 3 })
+    assert.equal(first.total, 6)
+    assert.deepEqual(first.messages.map(m => m.text), expectedLast3)
+
+    // Mutating the array returned by the initial miss must not corrupt the cached entry.
+    first.messages[0].text = "CORRUPTED"
+    first.messages.pop()
+    first.messages.push({ role: "user", at: 0, text: "CORRUPTED", tools: [], results: [] })
+
+    // Warm repeat hit at same and smaller limits reads 0 bytes of the transcript (only /proc/self/io overhead).
+    const p0 = readProcRchar()
+    const p1 = readProcRchar()
+    const procOverhead = p0 !== null && p1 !== null ? p1 - p0 : null
+    const r0 = readProcRchar()
+    const hitSame = await sessions.tail({ id, limit: 3 })
+    const hitSmaller = await sessions.tail({ id, limit: 2 })
+    const r1 = readProcRchar()
+    assert.deepEqual(hitSame.messages.map(m => m.text), expectedLast3)
+    assert.deepEqual(hitSmaller.messages.map(m => m.text), expectedLast3.slice(-2))
+    if (r0 !== null && r1 !== null && procOverhead !== null) {
+      assert.ok(r1 - r0 <= procOverhead + 64 && r1 - r0 < statSync(filePath).size, `${id} (${filePath}) read ${r1 - r0} bytes on tail cache hit (proc overhead ${procOverhead})`)
+    }
+
+    // Mutating the array returned by a cache hit must not corrupt subsequent hits.
+    hitSame.messages[0].tools.push({ name: "CORRUPTED" })
+    assert.deepEqual((await sessions.tail({ id, limit: 3 })).messages[0].tools, [])
+    hitSame.messages.reverse()
+    hitSame.messages.length = 0
+    assert.deepEqual((await sessions.tail({ id, limit: 3 })).messages.map(m => m.text), expectedLast3)
+
+    // Requesting a larger limit recomputes cleanly and updates the cached entry.
+    const larger = await sessions.tail({ id, limit: 6 })
+    assert.equal(larger.total, 6)
+    assert.deepEqual(larger.messages.map(m => m.text), expectedLast6)
+    const r2 = readProcRchar()
+    const hitAfterLarger = await sessions.tail({ id, limit: 5 })
+    const r3 = readProcRchar()
+    assert.deepEqual(hitAfterLarger.messages.map(m => m.text), expectedLast6.slice(-5))
+    if (r2 !== null && r3 !== null && procOverhead !== null) {
+      assert.ok(r3 - r2 <= procOverhead + 64 && r3 - r2 < statSync(filePath).size, `${id} read ${r3 - r2} bytes after updating cache to larger limit (proc overhead ${procOverhead})`)
+    }
+  }
+
+  // Appending to .jsonl and rewriting .jsonl.zst invalidate the cache immediately.
+  appendFileSync(claude, claudeLine("m6", "m5", 6, "user", "Appended after cache"))
+  const claudeAfterAppend = await sessions.tail({ id: `claude:${CLAUDE_ID}`, limit: 2 })
+  assert.equal(claudeAfterAppend.total, 7)
+  assert.deepEqual(claudeAfterAppend.messages.map(m => m.text), ["racy-b reply 5", "Appended after cache"])
+
+  writeFileSync(zstFile, makeCodexZst(7, "v2"))
+  const zstAfterEdit = await sessions.tail({ id: `codex:${zstId}`, limit: 2 })
+  assert.equal(zstAfterEdit.total, 7)
+  assert.deepEqual(zstAfterEdit.messages.map(m => m.text), ["v2 zst 5", "v2 zst 6"])
 })

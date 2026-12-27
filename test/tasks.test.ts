@@ -306,11 +306,12 @@ test("listTasks returns the top 12 runs per task across edge cases without a ful
   assert.equal(new Set(tasks[4]!.runs.map(r => r.id)).size, 12)
   assert.ok(tasks[4]!.runs.slice(2).every(r => r.at === T0 + 5000))
 
-  // EXPLAIN QUERY PLAN uses webhook_deliveries_webhook_at_idx in a correlated subquery without TEMP B-TREE or row_number().
+  // EXPLAIN QUERY PLAN uses webhook_deliveries_webhook_at_idx as a covering index and seeks by rowid without TEMP B-TREE or row_number().
   const runsQuery = logged.find(q => q.sql.includes('"webhook_deliveries"'))!
   assert.ok(!/row_number/i.test(runsQuery.sql), runsQuery.sql)
   const plan = (db.$client.prepare(`EXPLAIN QUERY PLAN ${runsQuery.sql}`).all(...runsQuery.params as string[]) as { detail: string }[]).map(r => r.detail).join(" | ")
-  assert.match(plan, /USING INDEX webhook_deliveries_webhook_at_idx/, plan)
+  assert.match(plan, /USING COVERING INDEX webhook_deliveries_webhook_at_idx/, plan)
+  assert.match(plan, /USING INTEGER PRIMARY KEY \(rowid=\?\)/, plan)
   assert.ok(!plan.includes("TEMP B-TREE"), plan)
   assert.ok(!plan.includes("SCAN webhook_deliveries"), plan)
 })

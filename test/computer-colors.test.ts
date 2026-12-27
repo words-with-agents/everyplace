@@ -3,7 +3,8 @@ import { readFileSync } from "node:fs"
 import { test } from "node:test"
 import { transformSync } from "esbuild"
 import * as vue from "vue"
-import { computerColors } from "../app/utils/computer.ts"
+import { computerColors, distinctColors } from "../app/utils/computer.ts"
+import type { ComputerIcon } from "../shared/computer-activity.ts"
 
 const machines = (["tide", "mini", "tower", "server", null, null] as const).map((icon, i) => ({ id: "mc_" + i, icon }))
 
@@ -123,4 +124,49 @@ test("provideComputerScope skips recomputing colors on unchanged heartbeats and 
   assert.equal(scope!.value, "")
   assert.equal(colorOf!("mc_extra"), undefined)
   assert.equal(colorCalls, 4)
+})
+
+function referenceComputerColors(list: readonly { id: string; icon: ComputerIcon | null }[]) {
+  const hues: Record<string, number> = { tide: 238, forest: 172, dusk: 310, server: 292, mini: 238, tower: 172 }
+  const used: number[] = []
+  const gap = (hue: number) => Math.min(360, ...used.map(other => Math.abs((hue - other + 540) % 360 - 180)))
+  return new Map(list.map(({ id, icon }) => {
+    let hue = hues[icon ?? ""] ?? 35
+    if (gap(hue) < 30) hue = Array.from({ length: 72 }, (_, i) => i * 5).reduce((best, next) => gap(next) > gap(best) ? next : best)
+    used.push(hue)
+    return [id, `light-dark(oklch(0.55 0.13 ${hue}), oklch(0.74 0.12 ${hue}))`]
+  }))
+}
+
+test("computerColors and distinctColors match O(K^2) reference bit-for-bit for K=1..200 including preset icon hues", () => {
+  const icons: (ComputerIcon | null)[] = ["tide", "forest", "dusk", "server", "mini", "tower", "ridge", "desktop", null]
+  assert.deepEqual([...computerColors([])], [])
+  assert.deepEqual([...distinctColors([])], [])
+
+  // Exhaustive check across K=1..200 with mixed preset icons and null icons.
+  const mixed = Array.from({ length: 200 }, (_, i) => ({ id: `m_${i}`, icon: icons[i % icons.length]! }))
+  const keys = Array.from({ length: 200 }, (_, i) => `k_${i}`)
+
+  for (const k of [1, 2, 3, 5, 10, 12, 24, 36, 71, 72, 73, 100, 150, 200]) {
+    assert.deepEqual(
+      [...computerColors(mixed.slice(0, k))],
+      [...referenceComputerColors(mixed.slice(0, k))],
+      `mixed preset icons parity at K=${k}`,
+    )
+    assert.deepEqual(
+      [...distinctColors(keys.slice(0, k))],
+      [...referenceComputerColors(keys.slice(0, k).map(id => ({ id, icon: null })))],
+      `distinctColors parity at K=${k}`,
+    )
+  }
+
+  // Every single preset icon starting alone and repeated (testing off-grid hues 172, 238, 292 and on-grid 310, 35).
+  for (const icon of icons) {
+    const repeated = Array.from({ length: 80 }, (_, i) => ({ id: `r_${i}`, icon }))
+    assert.deepEqual(
+      [...computerColors(repeated)],
+      [...referenceComputerColors(repeated)],
+      `repeated icon=${String(icon)} parity`,
+    )
+  }
 })

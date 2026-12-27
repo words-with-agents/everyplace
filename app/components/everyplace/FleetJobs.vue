@@ -13,7 +13,7 @@ import JobDials from "./JobDials.vue"
 import LiveRing from "./LiveRing.vue"
 
 const props = defineProps<{ workspace: WorkspaceDetail; machineId?: string; analytics?: boolean }>()
-const { reports: live, links, loaded, status, refresh } = useComputerJobs(() => props.workspace.machines.map(m => m.id))
+const { reports: live, history, links, loaded, status, refresh } = useComputerJobs(() => props.workspace.machines.map(m => m.id))
 const visibility = useDocumentVisibility()
 const now = useClock(15_000)
 const liveNow = ref(Date.now())
@@ -23,6 +23,7 @@ const machines = computed(() => props.workspace.machines)
 const machineNames = computed(() => new Map(machines.value.map(m => [m.id, m.name])))
 const scopeId = computed(() => props.analytics ? selected.value : props.machineId)
 const reports = computed(() => live.value.filter(r => !scopeId.value || scopeId.value === r.machineId))
+const scopedHistory = computed(() => history.value.filter(r => !scopeId.value || scopeId.value === r.machineId))
 const notLive = computed(() => machines.value.filter(m => (!scopeId.value || scopeId.value === m.id) && links.value.get(m.id) !== "live"))
 const name = (id: string) => machineNames.value.get(id)
 const stale = (report: MachineJobs) => now.value.getTime() - report.reportedAt >= 120_000
@@ -46,11 +47,11 @@ watch([() => !props.analytics && queue.value.length > 0, visibility], ([hasLiveQ
 }, { immediate: true })
 const running = computed(() => queue.value.filter(job => job.startedAt != null).length)
 const liveCount = computed(() => fresh.value.reduce((n, r) => n + r.liveCount, 0))
-const recent = computed(() => reports.value.flatMap(r => r.recent.map(job => ({ ...job, machine: name(r.machineId) })))
+const recent = computed(() => scopedHistory.value.flatMap(r => r.recent.map(job => ({ ...job, machine: name(r.machineId) })))
   .sort((a, b) => b.endedAt - a.endedAt).slice(0, 20))
 const today = computed(() => Math.floor(now.value.getTime() / 86_400_000))
-const usage = computed(() => jobUsage(reports.value, lane.value, today.value * 86_400_000))
-const projects = computed(() => reports.value.flatMap(r => r.projects.map(p => ({ ...p, machine: name(r.machineId) })))
+const usage = computed(() => jobUsage(scopedHistory.value, lane.value, today.value * 86_400_000))
+const projects = computed(() => scopedHistory.value.flatMap(r => r.projects.map(p => ({ ...p, machine: name(r.machineId) })))
   .sort((a, b) => b.runMs - a.runMs).slice(0, 10))
 const elapsed = (start: number) => formatDuration(Math.max(0, liveNow.value - start))
 </script>
