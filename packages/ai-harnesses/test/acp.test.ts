@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process"
-import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises"
 import { createServer } from "node:http"
 import { once } from "node:events"
 import { tmpdir } from "node:os"
@@ -186,8 +186,47 @@ test("allows unattended edits only when every path stays in the workspace", asyn
   // Symlink escape out of the workspace is still rejected.
   const outside = await mkdtemp(join(tmpdir(), "acp-outside-"))
   onTestFinished(() => rm(outside, { force: true, recursive: true }))
+  await writeFile(join(outside, "secret.txt"), "secret")
   await symlink(outside, join(cwd, "escape"))
   expect((await request("edit", { path: "escape/secret.txt" })).outcome).toMatchObject({ optionId: "deny" })
+  expect((await request("edit", { path: "escape/nested/new/file.txt" })).outcome).toMatchObject({ optionId: "deny" })
+
+  // Nested new files, existing files in shared directories, leaf symlink escape, and parent symlink escape.
+  await mkdir(join(cwd, "src", "sub"), { recursive: true })
+  await writeFile(join(cwd, "src", "sub", "a.ts"), "a")
+  await writeFile(join(cwd, "src", "sub", "b.ts"), "b")
+  await symlink(join(outside, "secret.txt"), join(cwd, "src", "sub", "leaf-escape.ts"))
+  await symlink(join(outside, "missing.txt"), join(cwd, "src", "sub", "dangling.ts"))
+  await symlink(join(cwd, "src", "sub", "a.ts"), join(cwd, "src", "sub", "inside-link.ts"))
+
+  // Multiple existing + nested new files in shared ancestors are allowed.
+  expect((await request("edit", undefined, [
+    { path: "src/sub/a.ts" },
+    { path: "src/sub/b.ts" },
+    { path: "src/sub/inside-link.ts" },
+    { path: "new/deep/dir/one.ts" },
+    { path: "new/deep/dir/two.ts" },
+    { path: "new/deep/other/three.ts" },
+    { path: "." },
+  ])).outcome).toMatchObject({ optionId: "allow" })
+
+  // Leaf symlink escape inside an ALREADY-cached safe directory in the same call is still rejected.
+  expect((await request("edit", undefined, [
+    { path: "src/sub/a.ts" },
+    { path: "src/sub/leaf-escape.ts" },
+  ])).outcome).toMatchObject({ optionId: "deny" })
+
+  // Dangling leaf symlink inside a cached safe directory is rejected.
+  expect((await request("edit", undefined, [
+    { path: "src/sub/a.ts" },
+    { path: "src/sub/dangling.ts" },
+  ])).outcome).toMatchObject({ optionId: "deny" })
+
+  // Parent symlink escape after a safe path in the same call is rejected.
+  expect((await request("edit", undefined, [
+    { path: "src/sub/a.ts" },
+    { path: "escape/secret.txt" },
+  ])).outcome).toMatchObject({ optionId: "deny" })
 
   // Missing cwd rejects cleanly instead of throwing.
   const missingCwd = acpEvents({

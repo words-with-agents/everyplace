@@ -47,17 +47,18 @@ export function openCodeTurn(api: Server, session: string, model: unknown, text:
   const path = api.prefix + "/session/" + encodeURIComponent(session)
   const cancel = new AbortController()
   const users = new Set<string>()
-  const blocks = new Map<string, { type: string, text: string, messageId: string }>()
+  const textBlocks = new Map<string, { text: string, messageId: string }>()
+  const reasoningLengths = new Map<string, number>()
   const tools = new Map<string, { name: string, input: unknown }>()
   const responses = new Set<string>()
   let interrupting: Promise<void> | undefined
   let submitted = false
 
   function flush(phase: "final" | "commentary") {
-    for (const [id, block] of blocks) {
-      if (block.type !== "text" || !block.text || users.has(block.messageId)) continue
+    for (const [id, block] of textBlocks) {
+      if (!block.text || users.has(block.messageId)) continue
       emit({ type: "text", id, phase, messageId: block.messageId, text: block.text })
-      blocks.delete(id)
+      textBlocks.delete(id)
     }
   }
   function finish(outcome: "completed" | "aborted" | "failed", error?: unknown) {
@@ -164,19 +165,31 @@ export function openCodeTurn(api: Server, session: string, model: unknown, text:
       if (users.has(messageId) || part.synthetic || part.ignored) return
       const kind = api.v2 ? type.split(".")[1] : string(part.type)
       const id = api.v2 ? [messageId, kind, data.ordinal].join(":") : String(part.id ?? data.partID)
-      const previous = blocks.get(id)
-      const blockType = kind ?? previous?.type ?? data.field
+      const previousType = textBlocks.has(id) ? "text" : reasoningLengths.has(id) ? "reasoning" : undefined
+      const blockType = kind ?? previousType ?? data.field
       if (blockType !== "text" && blockType !== "reasoning") return
-      const before = previous?.text ?? ""
       const snapshot = string(part.text ?? data.text)
-      if (snapshot !== undefined) {
-        if (blockType === "reasoning" && snapshot.length > before.length) emit({ type: "reasoning", id, text: snapshot.slice(before.length) })
-        blocks.set(id, { type: blockType, messageId, text: snapshot })
+      if (blockType === "reasoning") {
+        const prevLen = reasoningLengths.get(id) ?? 0
+        if (snapshot !== undefined) {
+          if (snapshot.length > prevLen) emit({ type: "reasoning", id, text: snapshot.slice(prevLen) })
+          reasoningLengths.set(id, snapshot.length)
+        }
+        else {
+          const delta = string(data.delta) ?? ""
+          if (delta) emit({ type: "reasoning", id, text: delta })
+          reasoningLengths.set(id, prevLen + delta.length)
+        }
       }
       else {
-        const delta = string(data.delta) ?? ""
-        if (blockType === "reasoning" && delta) emit({ type: "reasoning", id, text: delta })
-        blocks.set(id, { type: blockType, messageId, text: delta ? before + delta : before })
+        const before = textBlocks.get(id)?.text ?? ""
+        if (snapshot !== undefined) {
+          textBlocks.set(id, { messageId, text: snapshot })
+        }
+        else {
+          const delta = string(data.delta) ?? ""
+          textBlocks.set(id, { messageId, text: delta ? before + delta : before })
+        }
       }
     }
     else if (type === "session.execution.succeeded" || type === "session.idle" || type === "session.status" && object(data.status).type === "idle") finish("completed")

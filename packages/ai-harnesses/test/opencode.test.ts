@@ -326,3 +326,57 @@ test.each([false, true])("streams large OpenCode reasoning deltas without slicin
     sliceSpy.mockRestore()
   }
 })
+
+test("resolves v1 deltas omitting both part.type and data.field and handles shorter snapshots", async () => {
+  const feed: { type: string, payload: Record<string, unknown> }[] = [
+    { type: "message.part.updated", payload: { part: { sessionID: "s1", messageID: "m1", id: "r0", type: "reasoning", text: "abcdef" } } },
+    // Omit both part.type and data.field on v1 delta -> resolves to reasoning from reasoningLengths
+    { type: "message.part.delta", payload: { sessionID: "s1", messageID: "m1", partID: "r0", delta: "gh" } },
+    // Shorter snapshot emits nothing and updates emitted length to snapshot.length
+    { type: "message.part.updated", payload: { part: { sessionID: "s1", messageID: "m1", id: "r0", type: "reasoning", text: "ab" } } },
+    { type: "message.part.updated", payload: { part: { sessionID: "s1", messageID: "m1", id: "r0", type: "reasoning", text: "abcd" } } },
+    { type: "message.part.delta", payload: { sessionID: "s1", messageID: "m1", partID: "r0", delta: "!" } },
+    // Register text part then omit both part.type and data.field on delta -> resolves to text from textBlocks
+    { type: "message.part.updated", payload: { part: { sessionID: "s1", messageID: "m1", id: "t0", type: "text", text: "" } } },
+    { type: "message.part.delta", payload: { sessionID: "s1", messageID: "m1", partID: "t0", delta: "hello " } },
+    { type: "message.part.delta", payload: { sessionID: "s1", messageID: "m1", partID: "t0", delta: "world" } },
+    // Unknown part omitting both type and field is ignored cleanly
+    { type: "message.part.delta", payload: { sessionID: "s1", messageID: "m1", partID: "unknown", delta: "ignored" } },
+    { type: "session.idle", payload: { sessionID: "s1" } },
+  ]
+  const turn = mockOpenCodeStream(false, feed)
+  await turn.ready
+  expect(await collect(turn.events)).toEqual([
+    { type: "reasoning", id: "r0", text: "abcdef" },
+    { type: "reasoning", id: "r0", text: "gh" },
+    { type: "reasoning", id: "r0", text: "cd" },
+    { type: "reasoning", id: "r0", text: "!" },
+    { type: "text", id: "t0", phase: "final", messageId: "m1", text: "hello world" },
+    { type: "terminal", outcome: "completed", reason: undefined },
+  ])
+})
+
+test("handles 5000 reasoning blocks interleaved with tool flushes cleanly", async () => {
+  const feed: { type: string, payload: Record<string, unknown> }[] = []
+  for (let i = 0; i < 5000; i++) {
+    feed.push({ type: "session.reasoning.delta", payload: { sessionID: "s1", assistantMessageID: "m1", ordinal: i, delta: `r${i}` } })
+    if (i % 25 === 0) {
+      const toolId = `tool_${i}`
+      feed.push({ type: "session.tool.called", payload: { sessionID: "s1", id: toolId, name: "read", input: { i } } })
+      feed.push({ type: "session.tool.success", payload: { sessionID: "s1", id: toolId, name: "read", output: "ok" } })
+    }
+  }
+  feed.push({ type: "session.text.delta", payload: { sessionID: "s1", assistantMessageID: "m1", ordinal: 9999, delta: "done" } })
+  feed.push({ type: "session.execution.succeeded", payload: { sessionID: "s1" } })
+
+  const turn = mockOpenCodeStream(true, feed)
+  await turn.ready
+  const events = await collect(turn.events)
+  expect(events.filter(event => event.type === "reasoning")).toHaveLength(5000)
+  expect(events.filter(event => event.type === "tool-start")).toHaveLength(200)
+  expect(events.filter(event => event.type === "tool-end")).toHaveLength(200)
+  expect(events.filter(event => event.type === "text")).toEqual([
+    { type: "text", id: "m1:text:9999", phase: "final", messageId: "m1", text: "done" },
+  ])
+  expect(events.at(-1)).toMatchObject({ type: "terminal", outcome: "completed" })
+})

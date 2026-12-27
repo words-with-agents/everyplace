@@ -1,4 +1,6 @@
+import { Readable } from "node:stream"
 import { TruncatedStreamError, type ResponsesInputItem, type ResponsesResponse, type ResponsesStreamEvent } from "ai-protocols/responses"
+import { claimNodeStream, createNodeStreamResponse, runNodeStreamClose } from "./continuations.ts"
 
 type Call = { type: "function", id: string, function: { name: string, arguments: string } }
 type Message = {
@@ -22,7 +24,9 @@ type Chat = {
 
 const encoder = new TextEncoder()
 const doneLine = "data: [DONE]\n\n"
-const doneChunk = encoder.encode(doneLine)
+const doneChunk = Buffer.from(doneLine, "utf8")
+const noop = () => {}
+const toError = (error: unknown) => error instanceof Error ? error : new Error(String(error))
 const fields = new Set(["model", "messages", "stream", "stream_options", "max_tokens", "max_completion_tokens",
   "tools", "tool_choice", "parallel_tool_calls", "reasoning_effort", "temperature", "top_p"])
 const roles = new Set(["developer", "system", "user", "assistant", "tool"])
@@ -251,6 +255,123 @@ export async function chatReply(stream: Response, streaming: boolean, includeUsa
       }
     })
 
+    const nodeMeta = claimNodeStream(stream)
+    if (nodeMeta) {
+      const { stream: src, onChunk, onEnd } = nodeMeta
+      let started = false
+      let done = false
+      let upstreamPaused = false
+
+      const cleanupUpstream = (destroySrc: boolean) => {
+        src.off("data", onSrcData)
+        src.off("end", onSrcEnd)
+        src.off("error", onSrcError)
+        src.off("close", onSrcClose)
+        runNodeStreamClose(nodeMeta)
+        if (destroySrc && !src.destroyed) {
+          src.on("error", noop)
+          src.destroy()
+        }
+      }
+
+      const fail = (error: unknown) => {
+        if (done) return
+        done = true
+        cleanupUpstream(true)
+        outStream.destroy(toError(error))
+      }
+
+      const onSrcData = (raw: Buffer | string) => {
+        if (done) return
+        const chunk = Buffer.isBuffer(raw) ? raw : Buffer.from(raw)
+        for (let i = 0; i < onChunk.length; i++) onChunk[i](chunk)
+        out = ""
+        try {
+          scanner.feed(decoder.decode(chunk, { stream: true }))
+        } catch (error) {
+          fail(error)
+          return
+        }
+        if (out) {
+          const encoded = out === doneLine ? doneChunk : Buffer.from(out, "utf8")
+          if (!outStream.push(encoded)) {
+            upstreamPaused = true
+            src.pause()
+          }
+        }
+        if (completed) {
+          done = true
+          cleanupUpstream(true)
+          outStream.push(null)
+        }
+      }
+
+      const onSrcEnd = () => {
+        if (done) return
+        done = true
+        for (let i = 0; i < onEnd.length; i++) onEnd[i]()
+        cleanupUpstream(false)
+        out = ""
+        try {
+          scanner.feed(decoder.decode())
+          if (!completed) scanner.finish()
+        } catch (error) {
+          outStream.destroy(toError(error))
+          return
+        }
+        if (out) outStream.push(out === doneLine ? doneChunk : Buffer.from(out, "utf8"))
+        if (!completed) {
+          outStream.destroy(new TruncatedStreamError("responses stream ended before its final event"))
+          return
+        }
+        outStream.push(null)
+      }
+
+      const onSrcError = (error: unknown) => fail(error)
+      const onSrcClose = () => {
+        if (!done) fail(new Error("Premature close"))
+      }
+
+      const outStream = new Readable({
+        read() {
+          if (done) return
+          if (!started) {
+            started = true
+            src.on("data", onSrcData)
+            if (!done) src.resume()
+          } else if (upstreamPaused) {
+            upstreamPaused = false
+            src.resume()
+          }
+        },
+        destroy(error, cb) {
+          if (!done) {
+            done = true
+            cleanupUpstream(true)
+          }
+          cb(error)
+        },
+      })
+
+      const response = createNodeStreamResponse(outStream, {
+        headers: { "content-type": "text/event-stream", "cache-control": "no-cache" },
+      })
+
+      if (nodeMeta.hasPendingError) {
+        fail(nodeMeta.pendingError)
+      } else if (nodeMeta.ended) {
+        onSrcEnd()
+      } else if (nodeMeta.closed || src.destroyed) {
+        fail(new Error("Premature close"))
+      } else {
+        src.pause()
+        src.once("end", onSrcEnd)
+        src.once("error", onSrcError)
+        src.once("close", onSrcClose)
+      }
+      return response
+    }
+
     const reader = stream.body.getReader()
     let finished = false
     const cleanup = (cancelUpstream: boolean, reason?: unknown) => {
@@ -331,6 +452,88 @@ export async function chatReply(stream: Response, streaming: boolean, includeUsa
       choices: [{ index: 0, message, finish_reason: finish(event.response) }], usage: usage(event.response),
     })
   })
+
+  const nodeMeta = claimNodeStream(stream)
+  if (nodeMeta) {
+    const { stream: src, onChunk, onEnd } = nodeMeta
+    if (nodeMeta.hasPendingError) {
+      runNodeStreamClose(nodeMeta)
+      throw nodeMeta.pendingError
+    }
+    if (nodeMeta.ended) {
+      for (let i = 0; i < onEnd.length; i++) onEnd[i]()
+      runNodeStreamClose(nodeMeta)
+      scanner.feed(decoder.decode())
+      if (reply) return reply
+      scanner.finish()
+    } else if (nodeMeta.closed || src.destroyed) {
+      runNodeStreamClose(nodeMeta)
+      throw new Error("Premature close")
+    } else {
+      const doneReply = await new Promise<Response | undefined>((resolve, reject) => {
+        let settled = false
+        const cleanup = (destroySrc: boolean) => {
+          src.off("data", onData)
+          src.off("end", onSrcEnd)
+          src.off("error", onSrcError)
+          src.off("close", onSrcClose)
+          runNodeStreamClose(nodeMeta)
+          if (destroySrc && !src.destroyed) {
+            src.on("error", noop)
+            src.destroy()
+          }
+        }
+        const finishOk = (value: Response | undefined, destroySrc: boolean) => {
+          if (settled) return
+          settled = true
+          cleanup(destroySrc)
+          resolve(value)
+        }
+        const finishErr = (error: unknown) => {
+          if (settled) return
+          settled = true
+          cleanup(true)
+          reject(error)
+        }
+        const onData = (raw: Buffer | string) => {
+          if (settled) return
+          const chunk = Buffer.isBuffer(raw) ? raw : Buffer.from(raw)
+          for (let i = 0; i < onChunk.length; i++) onChunk[i](chunk)
+          try {
+            scanner.feed(decoder.decode(chunk, { stream: true }))
+          } catch (error) {
+            finishErr(error)
+            return
+          }
+          if (reply) finishOk(reply, true)
+        }
+        const onSrcEnd = () => {
+          if (settled) return
+          for (let i = 0; i < onEnd.length; i++) onEnd[i]()
+          try {
+            scanner.feed(decoder.decode())
+            if (!reply) scanner.finish()
+          } catch (error) {
+            finishErr(error)
+            return
+          }
+          finishOk(reply, false)
+        }
+        const onSrcError = (error: unknown) => finishErr(error)
+        const onSrcClose = () => {
+          if (!settled) finishErr(new Error("Premature close"))
+        }
+        src.once("end", onSrcEnd)
+        src.once("error", onSrcError)
+        src.once("close", onSrcClose)
+        src.on("data", onData)
+        if (!settled) src.resume()
+      })
+      if (doneReply) return doneReply
+    }
+    if (sawTerminalError) throw new Error("Missing completion")
+    throw new TruncatedStreamError("responses stream ended before its final event")
+  }
 
   const reader = stream.body.getReader()
   try {

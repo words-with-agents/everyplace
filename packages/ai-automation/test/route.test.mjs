@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
-import { mkdtempSync, rmSync, statSync } from "node:fs"
+import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
@@ -126,4 +126,54 @@ test("pooled WAL store recovers after file deletion and handles a 50-delivery bu
     await routeDelivery({ ...input, subject: "org/repo#child", delivery: "child-1" }, assert.fail),
     { status: "delivered", session: "t3:child", via: "t3" },
   )
+})
+
+test("in-flight async dispatch >300ms keeps pooled WAL handle open without mid-flight close, and child exits promptly", async t => {
+  const input = setup(t)
+  t.after(() => closeAutomationStores(input.file))
+
+  // First warm up the store, then run a >300ms dispatch and a shorter concurrent dispatch on a second subject.
+  assert.deepEqual(await routeDelivery(input, () => ok), ok)
+  const walFile = `${input.file}-wal`
+  let walOpenDuringLongDispatch = false
+
+  const longDispatch = routeDelivery({ ...input, subject: "org/repo#long", delivery: "long-1" }, async () => {
+    await new Promise(resolve => setTimeout(resolve, 350))
+    // While the handle stays pinned open in WAL mode, the -wal file remains present (no 250ms idle close/checkpoint).
+    walOpenDuringLongDispatch = existsSync(walFile)
+    return { status: "delivered", session: "t3:long", via: "t3" }
+  })
+  const shortDispatch = routeDelivery({ ...input, subject: "org/repo#short", delivery: "short-1" }, async () => {
+    await new Promise(resolve => setTimeout(resolve, 50))
+    return { status: "delivered", session: "t3:short", via: "t3" }
+  })
+
+  const [longReceipt, shortReceipt] = await Promise.all([longDispatch, shortDispatch])
+  assert.deepEqual(longReceipt, { status: "delivered", session: "t3:long", via: "t3" })
+  assert.deepEqual(shortReceipt, { status: "delivered", session: "t3:short", via: "t3" })
+  assert.equal(walOpenDuringLongDispatch, true)
+
+  // Unlink mid-dispatch still recovers cleanly on commit and persists the route in the recreated DB.
+  const midUnlink = await routeDelivery({ ...input, subject: "org/repo#unlink", delivery: "unlink-1" }, async () => {
+    for (const suffix of ["", "-wal", "-shm"]) rmSync(input.file + suffix, { force: true })
+    return { status: "delivered", session: "t3:reopened", via: "t3" }
+  })
+  assert.deepEqual(midUnlink, { status: "delivered", session: "t3:reopened", via: "t3" })
+  let resumedSession = null
+  const afterUnlink = await routeDelivery({ ...input, subject: "org/repo#unlink", delivery: "unlink-2" }, session => {
+    resumedSession = session
+    return { status: "delivered", session, via: "t3" }
+  })
+  assert.equal(resumedSession, "t3:reopened")
+  assert.deepEqual(afterUnlink, { status: "delivered", session: "t3:reopened", via: "t3" })
+
+  // A short-lived child process must exit quickly despite IDLE_CLOSE_MS = 60_000 (.unref() + beforeExit).
+  const started = performance.now()
+  const child = spawnSync(process.execPath, ["--input-type=module", "-e",
+    'import { routeDelivery } from "@everyplace/ai-automation"; console.log(JSON.stringify(await routeDelivery(JSON.parse(process.argv[1]), () => ({ status: "delivered", session: "t3:fast-exit", via: "t3" }))))',
+    JSON.stringify({ ...input, subject: "org/repo#fast-exit", delivery: "fast-exit-1" }),
+  ], { cwd: new URL("..", import.meta.url), encoding: "utf8", timeout: 5000 })
+  assert.equal(child.status, 0, child.stderr)
+  assert.ok(performance.now() - started < 4000, "child process waited on idle timer")
+  assert.deepEqual(JSON.parse(child.stdout), { status: "delivered", session: "t3:fast-exit", via: "t3" })
 })

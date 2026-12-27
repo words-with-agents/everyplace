@@ -3,7 +3,7 @@ import { mkdirSync, statSync } from "node:fs"
 import { dirname, resolve } from "node:path"
 import { maintain, openLocalStore } from "@everyplace/ai-recovery/local-store"
 
-const IDLE_CLOSE_MS = 250
+const IDLE_CLOSE_MS = 60_000
 const queues = new Map()
 const pool = new Map()
 const digest = value => createHash("sha256").update(value).digest("hex")
@@ -64,7 +64,7 @@ function openEntry(resolved) {
       replaceRoute: db.prepare("INSERT OR REPLACE INTO routes VALUES (?, ?, ?, ?)"),
     }
     const { dev, ino } = statSync(resolved)
-    const entry = { db, stmts, dev, ino, timer: null }
+    const entry = { db, stmts, dev, ino, timer: null, inFlight: 0 }
     pool.set(resolved, entry)
     return entry
   } catch (error) {
@@ -80,10 +80,6 @@ function openEntry(resolved) {
 function acquire(resolved) {
   const entry = pool.get(resolved)
   if (entry) {
-    if (entry.timer) {
-      clearTimeout(entry.timer)
-      entry.timer = null
-    }
     const stat = statSync(resolved, { throwIfNoEntry: false })
     if (stat && stat.ino === entry.ino && stat.dev === entry.dev) return entry
     closeEntry(resolved, entry)
@@ -92,14 +88,20 @@ function acquire(resolved) {
 }
 
 function release(resolved, entry) {
-  if (pool.get(resolved) !== entry) return
-  if (entry.timer) clearTimeout(entry.timer)
-  entry.timer = setTimeout(() => closeEntry(resolved, entry), IDLE_CLOSE_MS)
-  entry.timer.unref()
+  if (pool.get(resolved) !== entry || entry.inFlight > 0) return
+  if (entry.timer) {
+    entry.timer.refresh()
+  } else {
+    entry.timer = setTimeout(() => {
+      if (entry.inFlight === 0) closeEntry(resolved, entry)
+    }, IDLE_CLOSE_MS)
+    entry.timer.unref()
+  }
 }
 
-function withTransaction(resolved, fn) {
+function withTransaction(resolved, fn, onAcquire) {
   const entry = acquire(resolved)
+  onAcquire?.(entry)
   let broken = false
   try {
     entry.db.exec("BEGIN IMMEDIATE")
@@ -148,32 +150,43 @@ function reserve(stmts, scope, subject, delivery) {
 }
 
 async function deliver(resolved, scope, subject, delivery, dispatch) {
-  const claim = withTransaction(resolved, stmts => reserve(stmts, scope, subject, delivery))
-  if (claim.receipt) return claim.receipt
-  let receipt = uncertain
-  let binding = null
+  let pinned = null
   try {
-    const result = await dispatch(claim.session, claim.binding)
-    const { status, session, via } = result
-    binding = result.binding ?? null
-    if (!["failed", "gone", "delivered", "queued", "uncertain"].includes(status))
-      throw new Error("Unknown delivery status.")
-    if (["delivered", "queued"].includes(status) && !(typeof session === "string" && session.trim()))
-      throw new Error("A confirmed delivery needs a session id.")
-    receipt = { status, ...(session && { session }), ...(via && { via }) }
-  } finally {
-    withTransaction(resolved, stmts => {
-      if (receipt.status === "failed") {
-        // Only a known non-send is retryable. Missing confirmation is never a failure here.
-        stmts.deleteEvent.run(scope, delivery)
-      } else {
-        stmts.updateEvent.run(JSON.stringify(receipt), scope, delivery)
-        if (receipt.status === "gone") stmts.deleteRoute.run(scope, subject)
-        else stmts.replaceRoute.run(scope, subject, receipt.status === "uncertain" ? null : receipt.session, binding)
-      }
+    const claim = withTransaction(resolved, stmts => reserve(stmts, scope, subject, delivery), entry => {
+      pinned = entry
+      entry.inFlight++
     })
+    if (claim.receipt) return claim.receipt
+    let receipt = uncertain
+    let binding = null
+    try {
+      const result = await dispatch(claim.session, claim.binding)
+      const { status, session, via } = result
+      binding = result.binding ?? null
+      if (!["failed", "gone", "delivered", "queued", "uncertain"].includes(status))
+        throw new Error("Unknown delivery status.")
+      if (["delivered", "queued"].includes(status) && !(typeof session === "string" && session.trim()))
+        throw new Error("A confirmed delivery needs a session id.")
+      receipt = { status, ...(session && { session }), ...(via && { via }) }
+    } finally {
+      withTransaction(resolved, stmts => {
+        if (receipt.status === "failed") {
+          // Only a known non-send is retryable. Missing confirmation is never a failure here.
+          stmts.deleteEvent.run(scope, delivery)
+        } else {
+          stmts.updateEvent.run(JSON.stringify(receipt), scope, delivery)
+          if (receipt.status === "gone") stmts.deleteRoute.run(scope, subject)
+          else stmts.replaceRoute.run(scope, subject, receipt.status === "uncertain" ? null : receipt.session, binding)
+        }
+      })
+    }
+    return receipt
+  } finally {
+    if (pinned) {
+      pinned.inFlight--
+      release(resolved, pinned)
+    }
   }
-  return receipt
 }
 
 /** Serialize distinct deliveries for the same subject. Other processes get busy until the caller finishes. */

@@ -8,18 +8,41 @@ import type { CreateElicitationRequest, CreateElicitationResponse, PromptRespons
 import { unrestricted } from "./acp-launch.js"
 import { eventQueue, object, string, type OpenOptions } from "./shared.js"
 
-function insideWorkspace(cwd: string, root: string, value: string) {
+function isWithinRoot(root: string, resolved: string) {
+  const local = relative(root, resolved)
+  return !isAbsolute(local) && local !== ".." && !local.startsWith(".." + sep)
+}
+
+function insideWorkspace(cwd: string, root: string, value: string, dirInside: Map<string, boolean>) {
   if (!value.trim() || value.includes("\0") || value.split(/[\\/]/).includes("..")) return false
   if (!isAbsolute(value) && (/^(~|[a-z][a-z0-9+.-]*:)/i.test(value) || (sep === "/" && value.includes("\\")))) return false
-  let path = resolve(cwd, value)
+  const full = resolve(cwd, value)
   try {
-    while (!lstatSync(path, { throwIfNoEntry: false })) {
-      const parent = dirname(path)
-      if (parent === path) return false
-      path = parent
+    const st = lstatSync(full, { throwIfNoEntry: false })
+    if (st?.isSymbolicLink()) return isWithinRoot(root, realpathSync(full))
+    let dir = st?.isDirectory() ? full : dirname(full)
+    let exists = Boolean(st?.isDirectory())
+    const walked: string[] = []
+    let inside: boolean | undefined
+    for (;;) {
+      const cached = dirInside.get(dir)
+      if (cached !== undefined) {
+        inside = cached
+        break
+      }
+      if (exists || lstatSync(dir, { throwIfNoEntry: false })) {
+        inside = isWithinRoot(root, realpathSync(dir))
+        dirInside.set(dir, inside)
+        break
+      }
+      exists = false
+      walked.push(dir)
+      const parent = dirname(dir)
+      if (parent === dir) return false
+      dir = parent
     }
-    const local = relative(root, realpathSync(path))
-    return !isAbsolute(local) && local !== ".." && !local.startsWith(".." + sep)
+    for (const ancestor of walked) dirInside.set(ancestor, inside)
+    return inside
   }
   catch {
     return false
@@ -66,8 +89,9 @@ function autoApprove(options: OpenOptions, call: RequestPermissionRequest["toolC
   catch {
     return false
   }
+  const dirInside = new Map<string, boolean>([[resolve(options.cwd), true], [root, true]])
   for (const path of unique) {
-    if (!insideWorkspace(options.cwd, root, path)) return false
+    if (!insideWorkspace(options.cwd, root, path, dirInside)) return false
   }
   return true
 }
