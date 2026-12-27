@@ -1,10 +1,10 @@
-import { eq, sql } from "drizzle-orm"
+import { and, eq, exists, sql } from "drizzle-orm"
 import { HTTPError } from "h3"
 import * as v from "valibot"
 import { user } from "../databases/default/auth.ts"
 import { everyplaceWorkspaces as spaces, teleproxyReaders as readers, teleproxyReports as reports } from "../databases/default/everyplace.ts"
 import { canUseTeleproxy } from "./access.ts"
-import { etagMatches, ownWorkspace, parseIfNoneMatch, type Db } from "./everyplace.ts"
+import { etagMatches, ownWorkspace, ownWorkspaceQuery, parseIfNoneMatch, withBatchGate, type Db } from "./everyplace.ts"
 import { bearerToken, sha256 } from "./tokens.ts"
 import { OWNER, withHistory, type Actor } from "./history.ts"
 
@@ -49,18 +49,34 @@ async function readSummaryRow(
 }
 
 export async function manageReader(db: Db, userId: string, workspaceId: string, users: string, action: v.InferOutput<typeof ReaderAction>["action"], by: Actor = OWNER) {
-  await ownWorkspace(db, userId, workspaceId)
-  if (!canUseTeleproxy(userId, users)) throw new HTTPError({ status: 403, message: "Teleproxy is disabled." })
+  if (!canUseTeleproxy(userId, users)) {
+    await ownWorkspace(db, userId, workspaceId)
+    throw new HTTPError({ status: 403, message: "Teleproxy is disabled." })
+  }
   if (action === "revoke") {
-    await withHistory(db, () => db.delete(readers).where(eq(readers.workspaceId, workspaceId)),
-      { workspaceId, type: "teleproxy.reader.changed", data: { created: false } }, by)
+    const { allowed } = await withBatchGate(
+      db,
+      () => ownWorkspaceQuery(db, userId, workspaceId),
+      d => withHistory(d, () => db.delete(readers).where(and(eq(readers.workspaceId, workspaceId), exists(ownWorkspaceQuery(db, userId, workspaceId)))),
+        { workspaceId, type: "teleproxy.reader.changed", data: { created: false } }, by),
+    )
+    if (!allowed) throw new HTTPError({ status: 404, message: "No profile with that id." })
     return { token: null }
   }
   const token = "epq_" + crypto.randomUUID()
   const tokenHash = await sha256(token)
-  const [created] = await withHistory(db, () => db.insert(readers).values({ workspaceId, tokenHash })
-    .onConflictDoNothing().returning({ id: readers.workspaceId }), { workspaceId, type: "teleproxy.reader.changed", data: { created: true } }, by)
-  if (!created) throw new HTTPError({ status: 409, message: "Revoke the current key before creating another." })
+  const { allowed, result: created } = await withBatchGate(
+    db,
+    () => ownWorkspaceQuery(db, userId, workspaceId),
+    d => withHistory(d, () => db.all<{ id: string }>(sql`
+      INSERT OR IGNORE INTO ${readers} (workspace_id, token_hash)
+      SELECT ${spaces.id}, ${tokenHash} FROM ${spaces}
+      WHERE ${spaces.id} = ${workspaceId} AND ${spaces.userId} = ${userId}
+      RETURNING workspace_id AS id
+    `), { workspaceId, type: "teleproxy.reader.changed", data: { created: true } }, by),
+  )
+  if (!allowed) throw new HTTPError({ status: 404, message: "No profile with that id." })
+  if (!created[0]) throw new HTTPError({ status: 409, message: "Revoke the current key before creating another." })
   return { token }
 }
 

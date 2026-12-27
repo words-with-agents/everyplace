@@ -1,3 +1,4 @@
+import { and, eq, ne } from "drizzle-orm"
 import { parseThread } from "@everyplace/t3-threads/links"
 import { agentActor, HistoryFilter, historyPage } from "./history.ts"
 import { historyAreas } from "../../shared/history/types.ts"
@@ -7,7 +8,8 @@ import { createMcpHandler } from "@vite-hub/mcp/runtime"
 import { defineMcpTool, type McpToolCaller, type McpToolDefinition } from "vite-hub/mcp"
 import * as v from "valibot"
 import { doctorReport } from "../../shared/doctor.ts"
-import { type Db, getDoctorWorkspace, ownWorkspace, requestDoctor } from "./everyplace.ts"
+import { everyplaceWorkspaces } from "../databases/default/everyplace.ts"
+import { type Db, getDoctorWorkspace, ownWorkspace, requestDoctor, withBatchGate } from "./everyplace.ts"
 import { agentLibrary } from "./agent-library.ts"
 import type { SkillFolder } from "../../shared/skill-releases.ts"
 import { searchSkills } from "../../shared/skill-search.ts"
@@ -17,10 +19,10 @@ import { computerUseInstructions } from "../../cli/src/computer-use.mjs"
 import { reportTool, workflowTools } from "../../shared/mcp-tools.ts"
 import { parseFeedback, reportingInstructions } from "../../cli/src/usage/limitations.mjs"
 import { isListedUser } from "./access.ts"
-import { fleetCounts, productLimitations, reportLimitation } from "./limitations.ts"
+import { fleetCounts, fleetLimitations, productLimitations, reportLimitation } from "./limitations.ts"
 import type { McpFeedbackReport } from "@vite-hub/mcp"
-import { workspaceWorkflowsForWorkspace } from "./workflows.ts"
-import { usagePageForWorkspace } from "./usage.ts"
+import { workspaceWorkflows, workspaceWorkflowsForWorkspace } from "./workflows.ts"
+import { usageAccessQuery, usagePage, usagePageForWorkspace } from "./usage.ts"
 import { workspaceActions } from "./actions.ts"
 import { ActionLogFilters, ComputerUseInput, DeviceIcon, FleetFilters, ItemParams, MachineParams, ProductQuery, UsageQuery, WorkflowQuery, WorkspaceParams, WorkspaceSettings } from "./everyplace-schemas.ts"
 
@@ -90,7 +92,8 @@ const readItemInput = schemaFor(readItem)
 const readParamsInput = schemaFor(readParams)
 const usageQueryInput = schemaFor(v.partial(UsageQuery, ["id"]))
 const workflowQueryInput = schemaFor(v.partial(WorkflowQuery, ["id"]))
-const myLimitationsInput = schemaFor(v.strictObject({ ...readParams.entries, ...FleetFilters.entries }))
+const myLimitationsSchema = v.strictObject({ ...readParams.entries, ...FleetFilters.entries })
+const myLimitationsInput = schemaFor(myLimitationsSchema)
 const actionsInput = schemaFor(v.strictObject({ ...readParams.entries, ...ActionLogFilters.entries }))
 // Teleproxy stays with its operators in the dashboard.
 const agentAreas = historyAreas.filter(area => area !== "teleproxy")
@@ -142,6 +145,7 @@ const peekDecoder = new TextDecoder()
 interface PeekedMcp {
   method?: string
   toolName?: string
+  toolArgs?: unknown
   hasId: boolean
   invalid?: boolean
 }
@@ -204,10 +208,12 @@ async function peekMcpRequest(request: Request): Promise<PeekedMcp | null> {
   const method = "method" in parsed && typeof parsed.method === "string" ? parsed.method : undefined
   const hasId = "id" in parsed
   let toolName: string | undefined
+  let toolArgs: unknown
   if (method === "tools/call" && "params" in parsed && parsed.params && typeof parsed.params === "object" && !Array.isArray(parsed.params)) {
     if ("name" in parsed.params && typeof parsed.params.name === "string") toolName = parsed.params.name
+    if ("arguments" in parsed.params) toolArgs = parsed.params.arguments
   }
-  return { method, toolName, hasId }
+  return { method, toolName, toolArgs, hasId }
 }
 
 const PUBLISH_TOOLS = new Set([
@@ -252,11 +258,22 @@ export function agentMcp(db: Db, caller: McpToolCaller, productAdmins = "", buil
     : undefined
   const isProductAdmin = isListedUser(userId, productAdmins)
 
+  const usageUnavailable = () =>
+    new HTTPError({ status: 404, message: "Usage unavailable. Check list_workspaces and ask the owner to enable usage access on the Usage page." })
+  const mapUsageUnavailable = (error: unknown) =>
+    error instanceof HTTPError && error.status === 404 && error.message === "No profile with that id."
+      ? usageUnavailable()
+      : error
+
   return defineHandler(async event => {
     const peek = await peekMcpRequest(event.req)
     type LoadedWorkspaces = Awaited<ReturnType<typeof base.workspaces>>
+    type PreloadedLimitations =
+      | { ok: true; value: Awaited<ReturnType<typeof fleetLimitations>> }
+      | { ok: false; error: unknown }
     let loadedWorkspaces: LoadedWorkspaces | undefined
     let cachedLibrary: ReturnType<typeof agentLibrary> | undefined
+    let preloadedLimitations: PreloadedLimitations | undefined
 
     async function loadWorkspaces(includeCua = false) {
       if (!loadedWorkspaces) {
@@ -356,6 +373,7 @@ export function agentMcp(db: Db, caller: McpToolCaller, productAdmins = "", buil
             description: "Read the last Doctor check, pending requests, setup, resources, whatfrees disk estimates and findings by computer. Use run_doctor for a fresh check.",
             annotations: read, input: readParamsInput,
             async handler({ id }) {
+              if (id) return doctorReport(await getDoctorWorkspace(db, userId, id, true), built)
               const spaces = await loadWorkspaces()
               const workspaceId = await readWorkspace(id)
               if (!spaces.some(w => w.id === workspaceId)) throw new HTTPError({ status: 404, message: "Profile unavailable." })
@@ -367,6 +385,16 @@ export function agentMcp(db: Db, caller: McpToolCaller, productAdmins = "", buil
             description: "Read what changed in a profile, newest first: library edits, skill releases, computers, access and tasks. Each event has its type, text, subject, label (the subject's name at the time), actor (owner, agent:<client>, machine:<id> or system) and time. Filter by area, type, subject such as item:<id>, machineId, actor, from and to (epoch ms) or q in the label. Pass next as before, with the same profile id, for older events.",
             annotations: read, input: historyInput,
             async handler({ id, ...filters }) {
+              if (id) {
+                const { allowed, result } = await withBatchGate(
+                  db,
+                  () => db.select({ id: everyplaceWorkspaces.id }).from(everyplaceWorkspaces)
+                    .where(and(eq(everyplaceWorkspaces.id, id), eq(everyplaceWorkspaces.userId, userId), ne(everyplaceWorkspaces.agentAccess, "off"))),
+                  d => historyPage(d, id, filters, ["teleproxy"]),
+                )
+                if (!allowed) throw new HTTPError({ status: 404, message: "Profile unavailable." })
+                return result
+              }
               const spaces = await loadWorkspaces()
               const workspaceId = await readWorkspace(id)
               if (!spaces.some(w => w.id === workspaceId)) throw new HTTPError({ status: 404, message: "Profile unavailable." })
@@ -378,17 +406,39 @@ export function agentMcp(db: Db, caller: McpToolCaller, productAdmins = "", buil
           return tool("get_usage", "Review shared usage", {
             description: "Read shared daily totals for a profile that allows connector usage access. Filter by machineId or UTC day (YYYY-MM-DD). Pass the same profile id on every page and nextPage as page. If you omitted id on the first page, use the returned id for subsequent pages.",
             annotations: read, input: usageQueryInput,
-            handler: query => readUsage(query, id => usagePageForWorkspace(db, { ...query, id })),
+            handler: async query => {
+              if (query.id) {
+                try {
+                  return await usagePage(db, userId, { ...query, id: query.id }, "oauth")
+                } catch (error) {
+                  throw mapUsageUnavailable(error)
+                }
+              }
+              return readUsage(query, id => usagePageForWorkspace(db, { ...query, id }))
+            },
           })
         case "get_actions":
           return tool("get_actions", "Review automatic actions", {
             description: "Read what Everyplace did automatically on the computers of a profile that allows connector usage access, newest first: revives, parks, account rotations, quota warm-ups and webhook runs. Each action has kind, actor, cause, outcome, time, a hashed subject and the project name. Titles and error text stay on the computer. Filter by machineId, kind or after (epoch ms). Pass nextCursor as before, with the same profile id, for older actions.",
             annotations: read, input: actionsInput,
             async handler({ id, ...query }) {
+              if (id) {
+                try {
+                  const { allowed, result } = await withBatchGate(
+                    db,
+                    () => usageAccessQuery(db, userId, id, "oauth"),
+                    d => workspaceActions(d, userId, id, query),
+                  )
+                  if (!allowed) throw usageUnavailable()
+                  return result
+                } catch (error) {
+                  throw mapUsageUnavailable(error)
+                }
+              }
               const spaces = await loadWorkspaces()
               const workspaceId = await readWorkspace(id)
               if (!spaces.find(w => w.id === workspaceId)?.usage)
-                throw new HTTPError({ status: 404, message: "Usage unavailable. Check list_workspaces and ask the owner to enable usage access on the Usage page." })
+                throw usageUnavailable()
               const page = await workspaceActions(db, userId, workspaceId, query)
               return !id && page.nextCursor ? { ...page, id: workspaceId } : page
             },
@@ -399,14 +449,39 @@ export function agentMcp(db: Db, caller: McpToolCaller, productAdmins = "", buil
           return tool(def.name, def.name === "get_workflows" ? "Review shared workflows" : "Find tool friction", {
             description: def.description + " Requires connector usage access. Pass the same profile id on each page.",
             annotations: read, input: workflowQueryInput,
-            handler: query => readUsage(query, id => workspaceWorkflowsForWorkspace(db, def.name, { ...query, id })),
+            handler: async query => {
+              if (query.id) {
+                try {
+                  return await workspaceWorkflows(db, userId, def.name, { ...query, id: query.id })
+                } catch (error) {
+                  throw mapUsageUnavailable(error)
+                }
+              }
+              return readUsage(query, id => workspaceWorkflowsForWorkspace(db, def.name, { ...query, id }))
+            },
           })
         }
         case "get_my_limitations":
           return tool("get_my_limitations", "Review fleet limitations", {
             description: "Read private counts shared by computers in one profile with connector usage access. Use 1, 7 (default) or 30 UTC days. Filter by machineId, exact server and bare tool name, minimum reports or groups with at least one matching outcome. Pass the same profile id and filters with nextPage as page.",
             annotations: read, input: myLimitationsInput,
-            handler: query => readUsage(query, id => fleetCounts(db, id, query)),
+            handler: async query => {
+              if (preloadedLimitations) {
+                const prefetched = preloadedLimitations
+                preloadedLimitations = undefined
+                if (prefetched.ok) return prefetched.value
+                throw mapUsageUnavailable(prefetched.error)
+              }
+              if (query.id) {
+                const { id, ...filters } = query
+                try {
+                  return await fleetLimitations(db, userId, id, filters, "oauth")
+                } catch (error) {
+                  throw mapUsageUnavailable(error)
+                }
+              }
+              return readUsage(query, id => fleetCounts(db, id, query))
+            },
           })
         case "get_limitations":
           return tool("get_limitations", "Review Everyplace product feedback", {
@@ -553,8 +628,30 @@ export function agentMcp(db: Db, caller: McpToolCaller, productAdmins = "", buil
       if (name === "get_limitations") {
         if (isProductAdmin) tools = Object.fromEntries([buildToolEntry(name)!])
       } else if (name === "get_my_limitations") {
-        const workspaces = await loadWorkspaces(false)
-        if (workspaces.some(space => space.usage)) tools = Object.fromEntries([buildToolEntry(name, workspaces)!])
+        const parsed = v.safeParse(myLimitationsSchema, peek.toolArgs)
+        if (parsed.success && parsed.output.id) {
+          const { id, ...filters } = parsed.output
+          const { allowed, result } = await withBatchGate(
+            db,
+            () => db.select({ id: everyplaceWorkspaces.id }).from(everyplaceWorkspaces)
+              .where(and(eq(everyplaceWorkspaces.userId, userId), ne(everyplaceWorkspaces.agentAccess, "off"), eq(everyplaceWorkspaces.agentUsageAccess, true)))
+              .limit(1),
+            async d => {
+              try {
+                return { ok: true as const, value: await fleetLimitations(d, userId, id, filters, "oauth") }
+              } catch (error) {
+                return { ok: false as const, error }
+              }
+            },
+          )
+          if (allowed) {
+            preloadedLimitations = result
+            tools = Object.fromEntries([buildToolEntry(name)!])
+          }
+        } else {
+          const workspaces = await loadWorkspaces(false)
+          if (workspaces.some(space => space.usage)) tools = Object.fromEntries([buildToolEntry(name, workspaces)!])
+        }
       } else if (name === reportTool.name) {
         const workspaces = await loadWorkspaces(false)
         if (workspaces.some(space => space.access === "publish" && space.usage)) tools = Object.fromEntries([buildToolEntry(name, workspaces)!])

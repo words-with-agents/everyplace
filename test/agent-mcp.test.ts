@@ -919,3 +919,30 @@ test("each committed skill write has its own caller and a private session", asyn
     at: detail.history[1]?.createdAt, client: "test", agent })
   assert.deepEqual(rows[1]?.event.agent, {})
 })
+
+test("MCP read tools with explicit id skip workspace listing and return exact 404 messages", async () => {
+  const queries: string[] = []
+  const db = testDb({ logQuery(sql) { queries.push(sql) } })
+  const { id } = await createWorkspace(db, "owner", "Personal")
+  const disabled = await createWorkspace(db, "owner", "Hidden")
+  await setAgentAccess(db, "owner", id, "read")
+  await setAgentUsageAccess(db, "owner", id, true)
+  const rpc = client(db)
+  const call = (name: string, args: Record<string, unknown>) => rpc("tools/call", { name, arguments: args })
+
+  for (const name of ["get_doctor", "list_history", "get_actions", "get_usage", "get_workflows", "get_tool_friction", "get_my_limitations"]) {
+    queries.length = 0
+    const res = await call(name, { id })
+    assert.notEqual(res.isError, true, `${name} failed: ${res.content[0]?.text}`)
+    assert.equal(queries.some(sql => sql.includes('"workspaces"."name"') && sql.includes('"workspaces"."agent_access"')), false, `${name} should not run loadWorkspaces() when id is given`)
+  }
+
+  for (const name of ["get_doctor", "list_history"]) {
+    const denied = await call(name, { id: disabled.id })
+    assert.deepEqual([denied.isError, denied.content[0]?.text], [true, "Profile unavailable."])
+  }
+  for (const name of ["get_actions", "get_usage", "get_workflows", "get_tool_friction", "get_my_limitations"]) {
+    const denied = await call(name, { id: disabled.id })
+    assert.deepEqual([denied.isError, denied.content[0]?.text], [true, "Usage unavailable. Check list_workspaces and ask the owner to enable usage access on the Usage page."])
+  }
+})
