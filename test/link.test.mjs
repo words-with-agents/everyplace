@@ -308,7 +308,8 @@ test("a device watching the list gets the cached one at once, then one changed f
   assert.equal(events.head("sessions"), 0)
   open()
   await until(() => seen.length === 1, "the change")
-  const relisted = await sessions.list()
+  // A by-ID read waits if the cache expired again, without requesting another notification.
+  const relisted = await sessions.list({ ids: [`claude:${CLAUDE_ID}`] })
   assert.ok(at(relisted) > at(first) && relisted.cachedAt > first.cachedAt)
   await idle()
   assert.deepEqual(seen, ["changed"])
