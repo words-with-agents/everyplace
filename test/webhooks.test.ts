@@ -355,3 +355,71 @@ test("an accepted replay key past retention cannot block delivery behind a clean
   assert.equal((await db.select().from(webhookDeliveries)).length, 2)
   assert.equal((await send()).outcome, "duplicate")
 })
+
+test("claimDeliveries claims atomically in 1 UPDATE trip uncontended and under 6-row contention without over-claiming or double-claiming", async () => {
+  const logged: { sql: string; params: unknown[] }[] = []
+  let onClaimUpdate: (() => void) | undefined
+  const db = testDb({
+    logQuery(sql, params) {
+      logged.push({ sql, params })
+      if (/^update "webhook_deliveries" set "state" = \?, "machine_id" = \?, "claimed_at" = \?.*returning/i.test(sql)) {
+        const hook = onClaimUpdate
+        onClaimUpdate = undefined
+        hook?.()
+      }
+    },
+  })
+  const [ws] = await privateWorkspaces(db, "owner")
+  const pair = async (name: string) => machineFromToken(db, "Bearer " + (await pairComputer(db, "owner", ws!.id, name)).token)
+  const [first, second] = [await pair("Laptop"), await pair("Office")]
+  const made = await createWebhook(db, "owner", v.parse(WebhookBody, { ...base, id: ws!.id, maxPerHour: 100 }))
+  const [, , , id, token] = new URL(made.url).pathname.split("/")
+  const params = { id: id!, token: token! }
+  const at = Date.now()
+
+  // 1. Uncontended: 2 queued deliveries claimed in 1 UPDATE trip (down from 2), FIFO order preserved.
+  const u1 = await receiveWebhook(db, params, post({ n: 1 }), at + 1)
+  const u2 = await receiveWebhook(db, params, post({ n: 2 }), at + 2)
+  logged.length = 0
+  const uncontended = await claimDeliveries(db, first, runners, at + 10, 2)
+  const uncontendedUpdates = logged.filter((q) => /^update "webhook_deliveries".*returning/i.test(q.sql))
+  assert.deepEqual(uncontended.deliveries.map((d) => d.id), [u1.id, u2.id])
+  assert.equal(uncontendedUpdates.length, 1)
+
+  // 2. 6-row contention: 8 queued deliveries where another machine claims the first 6 right before our UPDATE.
+  const batch8: string[] = []
+  for (let i = 0; i < 8; i++) batch8.push((await receiveWebhook(db, params, post({ c: i }), at + 100 + i)).id)
+  const sqlite = db.$client
+  onClaimUpdate = () => {
+    const placeholders = batch8.slice(0, 6).map(() => "?").join(", ")
+    sqlite.prepare(`UPDATE webhook_deliveries SET state = 'claimed', machine_id = ?, claimed_at = ? WHERE id IN (${placeholders})`).run(second.id, at + 200, ...batch8.slice(0, 6))
+  }
+  logged.length = 0
+  const contested = await claimDeliveries(db, first, runners, at + 200, 2)
+  const contestedUpdates = logged.filter((q) => /^update "webhook_deliveries".*returning/i.test(q.sql))
+  assert.deepEqual(contested.deliveries.map((d) => d.id), batch8.slice(6, 8))
+  assert.equal(contestedUpdates.length, 1)
+
+  // Verify the claim UPDATE query plan uses PK search without full table scans.
+  const planRows = sqlite.prepare(`EXPLAIN QUERY PLAN ${contestedUpdates[0]!.sql}`).all(...contestedUpdates[0]!.params.map((p) => (typeof p === "string" || typeof p === "number" ? p : null)))
+  const plan = planRows.map((row) => String(row.detail)).join("; ")
+  assert.doesNotMatch(plan, /SCAN webhook_deliveries/, plan)
+
+  // 3. Never over-claims past limit (6 queued, limit=2 -> exactly 2 claimed; limit=1 -> exactly 1 claimed).
+  const batch6: string[] = []
+  for (let i = 0; i < 6; i++) batch6.push((await receiveWebhook(db, params, post({ lim: i }), at + 300 + i)).id)
+  const lim2 = await claimDeliveries(db, first, runners, at + 400, 2)
+  assert.deepEqual(lim2.deliveries.map((d) => d.id), batch6.slice(0, 2))
+  const lim1 = await claimDeliveries(db, first, runners, at + 401, 1)
+  assert.deepEqual(lim1.deliveries.map((d) => d.id), batch6.slice(2, 3))
+
+  // 4. Two racing machines across remaining 3 deliveries: zero double-claims, each within limit.
+  const [raceA, raceB] = await Promise.all([
+    claimDeliveries(db, first, runners, at + 402, 2),
+    claimDeliveries(db, second, runners, at + 402, 2),
+  ])
+  const raceIds = [...raceA.deliveries, ...raceB.deliveries].map((d) => d.id)
+  assert.equal(raceIds.length, 3)
+  assert.equal(new Set(raceIds).size, 3)
+  assert.ok(raceA.deliveries.length <= 2 && raceB.deliveries.length <= 2)
+})

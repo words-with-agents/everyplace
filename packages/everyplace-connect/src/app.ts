@@ -61,7 +61,34 @@ const OPEN_STATUSES: readonly NoticeStatus[] = NOTICE_STATUSES.filter((status) =
 const OPEN_SET = new Set<NoticeStatus>(OPEN_STATUSES)
 const KINDS_BUT_START = EVENT_KINDS.filter((kind) => kind !== "start")
 const MAX_RECHECK_MS = 5000
+const SWEEP_CONCURRENCY = 6
 const NO_STORE = { "cache-control": "no-store" }
+
+async function runConcurrent<T>(
+  items: readonly T[],
+  limit: number,
+  worker: (item: T) => Promise<void>,
+) {
+  if (!items.length) return
+  let next = 0
+  let failed = false
+  const run = async () => {
+    while (!failed && next < items.length) {
+      const item = items[next++]!
+      try {
+        await worker(item)
+      } catch (error) {
+        failed = true
+        throw error
+      }
+    }
+  }
+  const outcomes = await Promise.allSettled(
+    Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, run),
+  )
+  const rejection = outcomes.find((outcome) => outcome.status === "rejected")
+  if (rejection) throw rejection.reason
+}
 
 const problem = (status: number, message: string) => Response.json({ message }, { status, headers: NO_STORE })
 const empty = (status: number) => new Response(null, { status, headers: NO_STORE })
@@ -334,9 +361,12 @@ export function createConnectApp<Context = void>({ store, authenticate, channel,
     async sweep(now: number) {
       // A start can't reach `replied` through `replied(messageId)`, so ask whether its session answered first.
       const stale = { status: TURN_STATUSES, ackedBefore: now - TURN_MS } satisfies Match
-      if (answered)
-        for (const notice of await store.find(null, { ...stale, kinds: ["start"] }))
+      if (answered) {
+        const starts = await store.find(null, { ...stale, kinds: ["start"] })
+        await runConcurrent(starts, SWEEP_CONCURRENCY, async (notice) => {
           if (await answered(notice)) await store.update(notice.owner, { ...stale, ids: [notice.id] }, { status: "replied", ackedAt: now })
+        })
+      }
       const failed = await store.update(null, { status: ["sent"], createdBefore: now - SENT_MS }, { status: "failed", ackedAt: now })
       const ended = await store.update(null, stale, { status: "ended", ackedAt: now })
       return { failed: failed.length, ended: ended.length }
