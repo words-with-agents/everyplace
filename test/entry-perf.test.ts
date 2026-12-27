@@ -1,11 +1,12 @@
 import { strict as assert } from "node:assert"
-import { existsSync, readFileSync } from "node:fs"
+import { existsSync, globSync, readFileSync } from "node:fs"
 import { test } from "node:test"
 import { transformSync } from "esbuild"
 import * as vue from "vue"
 import { compileScript, parse } from "vue/compiler-sfc"
 import { createToastBus } from "../app/composables/useToast.ts"
 import { createLight, IDLE_FRAME_MS, type Picture } from "../app/components/landing/light.ts"
+import { rewriteViteHubUIConfig } from "../scripts/vitehub-ui-defer-motion.ts"
 
 test("entry avoids eager motion, toast, and auth modules", () => {
   assert.equal(existsSync(new URL("../app/plugins/motion.client.ts", import.meta.url)), false)
@@ -24,6 +25,51 @@ test("entry avoids eager motion, toast, and auth modules", () => {
   const workspaceSource = readFileSync(new URL("../app/components/Workspace.vue", import.meta.url), "utf8")
   assert.ok(workspaceSource.includes('import("vite-hub/ui/motion/core")'), "Workspace.vue should lazy-load motion core")
   assert.ok(workspaceSource.includes("installMotion(root, { effects: [panelEffect] })"), "Workspace.vue should scope installMotion to the rail root")
+})
+
+test("nuxt config swaps @vite-hub/ui eager plugin for deferred motion and strips static motion imports from config chunk", () => {
+  const nuxtConfig = readFileSync(new URL("../nuxt.config.ts", import.meta.url), "utf8")
+  assert.ok(nuxtConfig.includes("/@vite-hub/ui/dist/runtime/nuxt-plugin.js"), "nuxt.config.ts should match @vite-hub/ui nuxt-plugin")
+  assert.ok(nuxtConfig.includes("scripts/vitehub-ui-deferred.ts"), "nuxt.config.ts should swap in vitehub-ui-deferred.ts")
+  assert.equal(existsSync(new URL("../app/plugins/vitehub-ui-deferred.ts", import.meta.url)), false, "deferred plugin must live outside app/plugins so Nuxt does not auto-register it twice")
+  assert.ok(nuxtConfig.includes('"app:resolve"'), "nuxt.config.ts should perform the plugin swap in app:resolve after modules:done")
+  assert.ok(nuxtConfig.includes("viteHubUIDeferMotionPlugin()"), "nuxt.config.ts should register viteHubUIDeferMotionPlugin")
+
+  const pluginSource = readFileSync(new URL("../scripts/vitehub-ui-deferred.ts", import.meta.url), "utf8")
+  assert.ok(pluginSource.includes("createViteHubUIWithDeferredMotion"), "deferred plugin should use createViteHubUIWithDeferredMotion")
+  assert.equal(/\bcreateViteHubUI\(/.test(pluginSource), false, "deferred plugin must not call eager createViteHubUI")
+  assert.ok(pluginSource.includes("motion: false"), "deferred plugin should keep global document motion off by default")
+  assert.ok(pluginSource.includes("provideRelativeNow"), "deferred plugin should keep RelativeTime hydration support")
+
+  const configChunks = globSync("node_modules/@vite-hub/ui/dist/config-*.js", { cwd: new URL("..", import.meta.url) })
+  assert.ok(configChunks.length >= 1, "expected @vite-hub/ui config chunk in node_modules")
+  for (const rel of configChunks) {
+    const raw = readFileSync(new URL(`../${rel}`, import.meta.url), "utf8")
+    const rewritten = rewriteViteHubUIConfig(raw)
+    assert.ok(rewritten, `${rel} should be rewritten by rewriteViteHubUIConfig`)
+    assert.equal(/from\s+["']\.\/motion-core-/.test(rewritten), false, "rewritten config chunk must not statically import motion-core")
+    assert.equal(/from\s+["']\.\/motion-[^"']+["']/.test(rewritten), false, "rewritten config chunk must not statically import motion")
+    assert.equal(/from\s+["']\.\/parts\/components\/motion\.js["']/.test(rewritten), false, "rewritten config chunk must not statically import vRing")
+    assert.ok(rewritten.includes("import.meta.server ? Promise.resolve(null)"), "rewritten config chunk should guard dynamic motion import on server")
+  }
+  assert.equal(rewriteViteHubUIConfig("export function createViteHubUIWithDeferredMotion() {}"), null, "already-clean config chunks pass through unchanged")
+})
+
+test("client-only dynamic imports guard on import.meta.server so SSR strips dead bundles while unit tests still run", () => {
+  const cases: Array<{ path: string; dynamicImport: string }> = [
+    { path: "../app/utils/connection-diagnostics.ts", dynamicImport: 'import("is-mcp-ok")' },
+    { path: "../app/components/everyplace/ConnectionDiagnostics.vue", dynamicImport: 'import("is-mcp-ok/console")' },
+    { path: "../app/components/everyplace/ItemEditor.vue", dynamicImport: 'import("../../../shared/skill-fields-write")' },
+    { path: "../app/composables/useLinkMachines.ts", dynamicImport: 'import("fleetlink/stream")' },
+    { path: "../app/components/Workspace.vue", dynamicImport: 'import("vite-hub/ui/motion/core")' },
+    { path: "../app/components/ui/InlineEdit.vue", dynamicImport: 'import("vite-hub/ui/motion/core")' },
+  ]
+  for (const { path, dynamicImport } of cases) {
+    const source = readFileSync(new URL(path, import.meta.url), "utf8")
+    assert.ok(source.includes(dynamicImport), `${path} should retain ${dynamicImport}`)
+    assert.ok(source.includes("import.meta.server"), `${path} should guard ${dynamicImport} with import.meta.server`)
+    assert.equal(source.includes("!import.meta.client"), false, `${path} must guard with import.meta.server instead of !import.meta.client so Node tests execute`)
+  }
 })
 
 test("toast bus queues before mount, flushes in order, and forwards subsequent toasts directly", () => {

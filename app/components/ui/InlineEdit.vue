@@ -81,7 +81,7 @@ watch(draft, () => void nextTick(fit))
 async function commit() {
   if (composing.value) return false
   const ok = await edit.commit()
-  if (!ok && field.value && (status.value === "invalid" || status.value === "error")) {
+  if (!import.meta.server && !ok && field.value && (status.value === "invalid" || status.value === "error")) {
     const target = field.value
     void import("vite-hub/ui/motion/core").then(({ shake }) => {
       if (!unmounting && target === field.value) shake(target)
