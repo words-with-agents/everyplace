@@ -468,6 +468,86 @@ describe("toMessagesStream", () => {
     assert.deepEqual(texts, [[0, "first"], [1, "second"]])
   })
 
+  it("drains interleaved buffered blocks across queue compaction and reset and scales linearly to 3,000 blocks", async () => {
+    // 1. Compaction while a head lane stays open, full reset when drained, then more interleaved blocks.
+    const partial = assistant([])
+    const events: PiStreamEvent[] = [{ type: "start", partial }]
+    for (let i = 0; i < 70; i++) {
+      partial.content.push({ type: "text", text: `b_${i}` })
+      events.push(
+        { type: "text_start", contentIndex: i, partial },
+        { type: "text_delta", contentIndex: i, delta: `b_${i}`, partial },
+        { type: "text_end", contentIndex: i, content: `b_${i}`, partial },
+      )
+    }
+    // Block 70 stays open while 71..74 finish first.
+    partial.content.push({ type: "text", text: "head_70" })
+    events.push({ type: "text_start", contentIndex: 70, partial })
+    for (let i = 71; i <= 74; i++) {
+      partial.content.push({ type: "text", text: `buf_${i}` })
+      events.push(
+        { type: "text_start", contentIndex: i, partial },
+        { type: "text_delta", contentIndex: i, delta: `buf_${i}`, partial },
+        { type: "text_end", contentIndex: i, content: `buf_${i}`, partial },
+      )
+    }
+    events.push(
+      { type: "text_delta", contentIndex: 70, delta: "head_70", partial },
+      { type: "text_end", contentIndex: 70, content: "head_70", partial },
+    )
+    // Post-reset wave with an unready tool call at 75 blocking text at 76.
+    const lateCall = { type: "toolCall" as const, id: "c_75", name: "late", arguments: { ok: true } }
+    partial.content.push({ type: "toolCall", id: "", name: "", arguments: {} }, { type: "text", text: "after_reset" })
+    events.push(
+      { type: "toolcall_start", contentIndex: 75, partial },
+      { type: "text_start", contentIndex: 76, partial },
+      { type: "text_delta", contentIndex: 76, delta: "after_reset", partial },
+      { type: "text_end", contentIndex: 76, content: "after_reset", partial },
+      { type: "toolcall_end", contentIndex: 75, toolCall: lateCall, partial },
+      { type: "done", reason: "stop", message: assistant([...partial.content.slice(0, 75), lateCall, { type: "text", text: "after_reset" }]) },
+    )
+    const out = await collect(toMessagesStream(from(events)))
+    const starts = out.filter(event => event.type === "content_block_start")
+    const stops = out.filter(event => event.type === "content_block_stop")
+    assert.equal(starts.length, 77)
+    assert.equal(stops.length, 77)
+    assert.equal(starts[75]?.index, 75)
+    assert.equal(isRecord(starts[75]?.content_block) ? starts[75].content_block.id : undefined, "c_75")
+    let lastDelta: Payload | undefined
+    for (let i = out.length - 1; i >= 0; i--) {
+      if (out[i]?.type === "content_block_delta") {
+        lastDelta = out[i]
+        break
+      }
+    }
+    assert.equal(lastDelta?.index, 76)
+    assert.equal(isRecord(lastDelta?.delta) ? lastDelta.delta.text : undefined, "after_reset")
+
+    // 2. Linear scaling across 3,000 buffered blocks behind block 0.
+    const count = 3000
+    const bigPartial = assistant([])
+    const bigEvents: PiStreamEvent[] = [{ type: "start", partial: bigPartial }]
+    for (let i = 0; i < count; i++) {
+      bigPartial.content.push({ type: "text", text: `m_${i}` })
+      bigEvents.push({ type: "text_start", contentIndex: i, partial: bigPartial })
+    }
+    for (let i = count - 1; i >= 0; i--) {
+      bigEvents.push(
+        { type: "text_delta", contentIndex: i, delta: `m_${i}`, partial: bigPartial },
+        { type: "text_end", contentIndex: i, content: `m_${i}`, partial: bigPartial },
+      )
+    }
+    bigEvents.push({ type: "done", reason: "stop", message: assistant(bigPartial.content) })
+    const t0 = performance.now()
+    const bigOut = await collect(toMessagesStream(from(bigEvents)))
+    const elapsedMs = performance.now() - t0
+    const bigStarts = bigOut.filter(event => event.type === "content_block_start")
+    assert.equal(bigStarts.length, count)
+    assert.equal(bigStarts[0]?.index, 0)
+    assert.equal(bigStarts[count - 1]?.index, count - 1)
+    assert.equal(elapsedMs < 2000, true, `3,000 buffered Pi blocks took ${elapsedMs.toFixed(1)}ms`)
+  })
+
   it("reports an end event that contradicts what was streamed", async () => {
     const partial = assistant([{ type: "text", text: "" }])
     const events: PiStreamEvent[] = [

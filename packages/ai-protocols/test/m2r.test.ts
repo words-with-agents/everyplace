@@ -602,6 +602,116 @@ describe("stream", () => {
     assert.deepEqual(paths, ["output[0].content[0].annotations", "response.custom.event"])
     await assert.rejects(collect([created, { type: "response.output_item.added", output_index: 0, item: { type: "web_search_call" } }]), unsupported("output[0].type"))
   })
+
+  test("preserves first-lane match when duplicate call_ids appear and terminal output shifts indexes", async () => {
+    const events = await collect([
+      created,
+      { type: "response.output_item.added", output_index: 1, item: { type: "function_call", call_id: "call_dup", name: "Read" } },
+      { type: "response.output_item.added", output_index: 2, item: { type: "function_call", call_id: "call_dup", name: "Read" } },
+      { type: "response.function_call_arguments.delta", output_index: 1, delta: "{\"slot\":" },
+      { type: "response.function_call_arguments.delta", output_index: 2, delta: "{\"slot\":\"second\"}" },
+      completed({
+        output: [
+          { type: "function_call", call_id: "call_dup", name: "Read", arguments: "{\"slot\":\"first\"}" },
+        ],
+      }),
+    ])
+    assert.deepEqual(blocks(events).map((block) => [block.id, block.args]), [
+      ["call_dup", "{\"slot\":\"first\"}"],
+      ["call_dup", "{\"slot\":\"second\"}"],
+    ])
+  })
+
+  test("indexes call_id arriving only on output_item.done so terminal completion does not duplicate the lane", async () => {
+    const events = await collect([
+      created,
+      { type: "response.function_call_arguments.delta", output_index: 1, delta: "{\"q\":\"ok\"}" },
+      { type: "response.output_item.done", output_index: 1, item: { type: "function_call", call_id: "call_late", name: "Search", arguments: "{\"q\":\"ok\"}" } },
+      completed({
+        output: [
+          { type: "function_call", call_id: "call_late", name: "Search", arguments: "{\"q\":\"ok\"}" },
+        ],
+      }),
+    ])
+    assert.deepEqual(blocks(events).map((block) => [block.type, block.id, block.name, block.args]), [
+      ["tool_use", "call_late", "Search", "{\"q\":\"ok\"}"],
+    ])
+  })
+
+  test("drains interleaved buffered items across queue compaction and reset, then accepts further items", async () => {
+    const input: Payload[] = [created]
+    // Wave 1: finish 70 items in order while item 70 stays open and 71..74 finish early (triggers head compaction).
+    for (let i = 0; i < 70; i++) {
+      input.push(
+        { type: "response.output_item.added", output_index: i, item: { type: "message" } },
+        { type: "response.output_text.delta", output_index: i, content_index: 0, delta: `w1_${i}` },
+        { type: "response.output_item.done", output_index: i, item: { type: "message", content: [{ type: "output_text", text: `w1_${i}` }] } },
+      )
+    }
+    input.push(
+      { type: "response.output_item.added", output_index: 70, item: { type: "message" } },
+      { type: "response.output_text.delta", output_index: 70, content_index: 0, delta: "head_" },
+    )
+    for (let i = 71; i <= 74; i++) {
+      input.push(
+        { type: "response.output_item.added", output_index: i, item: { type: "message" } },
+        { type: "response.output_text.delta", output_index: i, content_index: 0, delta: `buf_${i}` },
+        { type: "response.output_item.done", output_index: i, item: { type: "message", content: [{ type: "output_text", text: `buf_${i}` }] } },
+      )
+    }
+    // Finish item 70 -> drains 70..74 and resets queue to empty.
+    input.push(
+      { type: "response.output_text.delta", output_index: 70, content_index: 0, delta: "done" },
+      { type: "response.output_item.done", output_index: 70, item: { type: "message", content: [{ type: "output_text", text: "head_done" }] } },
+    )
+    // Wave 2: further interleaved items after full queue reset.
+    input.push(
+      { type: "response.output_item.added", output_index: 75, item: { type: "function_call", call_id: "c_75", name: "Read" } },
+      { type: "response.output_item.added", output_index: 76, item: { type: "message" } },
+      { type: "response.output_text.delta", output_index: 76, content_index: 0, delta: "after_reset" },
+      { type: "response.output_item.done", output_index: 76, item: { type: "message", content: [{ type: "output_text", text: "after_reset" }] } },
+      { type: "response.output_item.done", output_index: 75, item: { type: "function_call", call_id: "c_75", name: "Read", arguments: "{\"p\":1}" } },
+      completed(),
+    )
+    const out = blocks(await collect(input))
+    assert.equal(out.length, 77)
+    assert.equal(out[0]?.text, "w1_0")
+    assert.equal(out[69]?.text, "w1_69")
+    assert.equal(out[70]?.text, "head_done")
+    assert.equal(out[74]?.text, "buf_74")
+    assert.deepEqual([out[75]?.type, out[75]?.id, out[75]?.args], ["tool_use", "c_75", "{\"p\":1}"])
+    assert.equal(out[76]?.text, "after_reset")
+  })
+
+  test("scales linearly across 3,000 shifted and reordered call_id items on completion", async () => {
+    const count = 3000
+    const input: Payload[] = [created]
+    for (let i = 0; i < count; i++) {
+      // Shift output_index past output.length so #lanes.get(index) always misses in response.completed.
+      input.push({
+        type: "response.output_item.added",
+        output_index: i + count,
+        item: { type: "function_call", call_id: `call_${i}`, name: "Read" },
+      })
+    }
+    const output: Payload[] = []
+    for (let i = count - 1; i >= 0; i--) {
+      output.push({
+        type: "function_call",
+        call_id: `call_${i}`,
+        name: "Read",
+        arguments: `{"i":${i}}`,
+      })
+    }
+    input.push(completed({ output }))
+    const t0 = performance.now()
+    const out = blocks(await collect(input))
+    const elapsedMs = performance.now() - t0
+    assert.equal(out.length, count)
+    assert.deepEqual([out[0]?.id, out[0]?.args], ["call_0", "{\"i\":0}"])
+    assert.deepEqual([out[count - 1]?.id, out[count - 1]?.args], [`call_${count - 1}`, `{"i":${count - 1}}`])
+    assert.equal(elapsedMs < 2000, true, `3,000 shifted call_ids took ${elapsedMs.toFixed(1)}ms`)
+  })
 })
 
 describe("multi-turn", () => {
