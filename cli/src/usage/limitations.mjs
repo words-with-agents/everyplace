@@ -90,8 +90,21 @@ export function limitationReport(snapshots, workflows, query = {}, expectedMachi
       selected.push({ day, rows: summarizeLimitations(reports), reports })
   }
   const groups = new Map()
+  const serverNeedle = server ? JSON.stringify(server) : null
+  const toolNeedle = tool ? JSON.stringify(tool) : null
   for (let i = 0; i < selected.length; i++) {
-    const { day, rows } = selected[i]
+    const snapshot = selected[i]
+    let rows = snapshot.rows
+    if (typeof rows === "string") {
+      if (rows.length <= 2) continue
+      if (
+        ((serverNeedle && !rows.includes(serverNeedle)) || (toolNeedle && !rows.includes(toolNeedle)))
+        && !rows.includes("\\")
+      ) continue
+      rows = JSON.parse(rows)
+    }
+    if (!rows || !rows.length) continue
+    const { day } = snapshot
     for (let j = 0; j < rows.length; j++) {
       const row = rows[j]
       if ((server && row.server !== server) || (tool && row.tool !== tool)) continue
