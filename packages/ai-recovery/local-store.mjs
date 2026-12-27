@@ -1,4 +1,4 @@
-import { chmodSync } from "node:fs"
+import { chmodSync, statSync } from "node:fs"
 import { DatabaseSync } from "node:sqlite"
 
 const HOUR = 3_600_000
@@ -50,18 +50,31 @@ export function maintain(db, { name = "main", budgets = [], now = Date.now(), ev
     throw error
   }
   if (!claimed) return false
+  let deleted = 0
   for (const { table, column, before, keep, where } of budgets) {
     const rows = [column && `${column} < ?`, where && `(${where})`].filter(Boolean).join(" AND ") || "1"
     const args = column ? [before] : []
     const drop = db.prepare(keep == null
       ? `DELETE FROM ${table} WHERE rowid IN (SELECT rowid FROM ${table} WHERE ${rows} LIMIT ?)`
       : `DELETE FROM ${table} WHERE rowid IN (SELECT rowid FROM ${table} WHERE ${rows} ORDER BY rowid DESC LIMIT ? OFFSET ?)`)
-    while ((keep == null ? drop.run(...args, batch) : drop.run(...args, batch, keep)).changes === batch);
+    for (;;) {
+      const changes = (keep == null ? drop.run(...args, batch) : drop.run(...args, batch, keep)).changes
+      deleted += changes
+      if (changes < batch) break
+    }
   }
   beforeCheckpoint?.()
   db.exec("PRAGMA optimize")
   if (db.prepare("PRAGMA journal_mode").get().journal_mode === "wal") {
-    db.exec("PRAGMA wal_checkpoint(TRUNCATE)")
+    let shouldCheckpoint = deleted > 0 || Boolean(beforeCheckpoint)
+    if (!shouldCheckpoint) {
+      const file = typeof db.location === "function"
+        ? db.location()
+        : db.prepare("PRAGMA database_list").all().find(row => row.name === "main")?.file
+      const walSize = file ? statSync(`${file}-wal`, { throwIfNoEntry: false })?.size ?? 0 : 0
+      shouldCheckpoint = walSize > WAL_LIMIT
+    }
+    if (shouldCheckpoint) db.exec("PRAGMA wal_checkpoint(TRUNCATE)")
   }
   return true
 }
