@@ -168,11 +168,13 @@ async function withBatchAfterRevision<Result>(
   return { revision, result }
 }
 
+export type FilesMode = "paths"
 export type ItemKind = "skill" | "connection" | "script" | "instruction"
 export interface Item {
   id: string
   kind: ItemKind
   files?: Record<string, string>
+  filePaths?: string[]
   managed?: boolean
   shared?: boolean
   targetDefaults?: Partial<Record<SkillAgent, boolean>>
@@ -312,13 +314,23 @@ export async function createWorkspace(db: Db, userId: string, name: string) {
   return { id: row.id, name: row.name }
 }
 
-export async function updateWorkspace(db: Db, userId: string, workspaceId: string, settings: Pick<InferOutput<typeof WorkspaceSettings>, "logo"> & { name?: string }, by: Actor = OWNER) {
+export async function updateWorkspace(
+  db: Db,
+  userId: string,
+  workspaceId: string,
+  settings: Partial<Pick<InferOutput<typeof WorkspaceSettings>, "logo">> & { name?: string },
+  by: Actor = OWNER,
+) {
+  const changes: Partial<Pick<typeof everyplaceWorkspaces.$inferInsert, "name" | "logo">> = {
+    ...(settings.name !== undefined && { name: settings.name }),
+    ...(settings.logo !== undefined && { logo: settings.logo }),
+  }
   try {
     const [updated] = await withHistory(db, () => db.update(everyplaceWorkspaces)
-      .set(settings)
+      .set(changes)
       .where(and(eq(everyplaceWorkspaces.id, workspaceId), eq(everyplaceWorkspaces.userId, userId)))
       .returning({ id: everyplaceWorkspaces.id }),
-    { workspaceId, type: "workspace.updated", data: { fields: Object.keys(settings) }, subject: `workspace:${workspaceId}`, label: settings.name }, by)
+    { workspaceId, type: "workspace.updated", data: { fields: Object.keys(changes) }, subject: `workspace:${workspaceId}`, label: changes.name }, by)
     if (!updated) throw notFound()
     return updated
   } catch (error) {
@@ -544,6 +556,56 @@ function machineDisplayIcon(workspaceId: string, machineId: string, icon: Machin
 
 const ALLOWED_ICON_DATA_URL = /^data:(image\/(?:png|webp|jpeg));base64,([A-Za-z0-9+/]+={0,2})$/
 
+function parseDataUrlImage(value: string | null | undefined): { mime: string; bytes: Uint8Array<ArrayBuffer>; digest: string } | null {
+  const match = value ? ALLOWED_ICON_DATA_URL.exec(value) : null
+  if (!match) return null
+  const mime = match[1]!
+  const bytes = new Uint8Array(Buffer.from(match[2]!, "base64"))
+  const digest = createHash("sha256").update(bytes).digest("base64url").slice(0, 12)
+  return { mime, bytes, digest }
+}
+
+export function workspaceLogoUrl(workspaceId: string, tag: string): `/api/workspaces/${string}/logo?v=${string}` {
+  return `/api/workspaces/${workspaceId}/logo?v=${tag}`
+}
+
+export function workspaceDisplayLogo(workspaceId: string, logo: string | null): string | null {
+  if (!logo) return null
+  const parsed = parseDataUrlImage(logo)
+  return parsed ? workspaceLogoUrl(workspaceId, parsed.digest) : logo
+}
+
+export async function getWorkspaceLogoResponse(
+  db: Db,
+  userId: string,
+  workspaceId: string,
+  options?: { version?: string | null; ifNoneMatch?: string | null },
+): Promise<Response> {
+  const [row] = await db.select({ logo: everyplaceWorkspaces.logo })
+    .from(everyplaceWorkspaces)
+    .where(and(eq(everyplaceWorkspaces.id, workspaceId), eq(everyplaceWorkspaces.userId, userId)))
+  const parsed = parseDataUrlImage(row?.logo)
+  if (!parsed) throw new HTTPError({ status: 404, message: "No custom logo for this profile." })
+  const etag = `"${parsed.digest}"`
+  const version = options?.version ?? null
+  const cacheControl = version === parsed.digest ? "private, max-age=31536000, immutable" : "private, no-cache"
+  if (etagMatches(options?.ifNoneMatch, etag)) {
+    return new Response(null, {
+      status: 304,
+      headers: { etag, "cache-control": cacheControl, "x-content-type-options": "nosniff" },
+    })
+  }
+  return new Response(parsed.bytes, {
+    status: 200,
+    headers: {
+      "content-type": parsed.mime,
+      "x-content-type-options": "nosniff",
+      "cache-control": cacheControl,
+      etag,
+    },
+  })
+}
+
 export async function getMachineIconResponse(
   db: Db,
   userId: string,
@@ -561,14 +623,11 @@ export async function getMachineIconResponse(
       eq(everyplaceWorkspaces.userId, userId),
       eq(everyplaceMachines.id, machineId),
     ))
-  const match = row?.icon ? ALLOWED_ICON_DATA_URL.exec(row.icon) : null
-  if (!match) throw new HTTPError({ status: 404, message: "No custom icon for this computer." })
-  const mime = match[1]!
-  const bytes = new Uint8Array(Buffer.from(match[2]!, "base64"))
-  const iconDigest = createHash("sha256").update(bytes).digest("base64url").slice(0, 12)
-  const etag = `"${iconDigest}"`
+  const parsed = parseDataUrlImage(row?.icon)
+  if (!parsed) throw new HTTPError({ status: 404, message: "No custom icon for this computer." })
+  const etag = `"${parsed.digest}"`
   const version = options?.version ?? null
-  const immutable = Boolean(version && (version === iconDigest || (isWarmBlobTag(row!.blobTag) && version === row!.blobTag)))
+  const immutable = Boolean(version && (version === parsed.digest || (isWarmBlobTag(row!.blobTag) && version === row!.blobTag)))
   const cacheControl = immutable ? "private, max-age=31536000, immutable" : "private, no-cache"
   if (etagMatches(options?.ifNoneMatch, etag)) {
     return new Response(null, {
@@ -576,10 +635,10 @@ export async function getMachineIconResponse(
       headers: { etag, "cache-control": cacheControl, "x-content-type-options": "nosniff" },
     })
   }
-  return new Response(bytes, {
+  return new Response(parsed.bytes, {
     status: 200,
     headers: {
-      "content-type": mime,
+      "content-type": parsed.mime,
       "x-content-type-options": "nosniff",
       "cache-control": cacheControl,
       etag,
@@ -803,11 +862,46 @@ const workspaceItemColumns = {
   targetDefaults: everyplaceItems.targetDefaults,
 }
 
-function workspaceItemsQuery(db: Db, userId: string, workspaceId: string, since?: string | null) {
+function parseFilePaths(raw: unknown): string[] | null {
+  if (typeof raw !== "string") return null
+  const parsed: unknown = JSON.parse(raw)
+  return Array.isArray(parsed) ? parsed.filter((entry): entry is string => typeof entry === "string") : null
+}
+
+const itemFilePathsColumn = sql<string[] | null>`CASE WHEN ${everyplaceItems.files} IS NOT NULL THEN (SELECT json_group_array(key) FROM json_each(${everyplaceItems.files})) END`
+  .mapWith(parseFilePaths)
+  .as("file_paths")
+
+function workspaceItemRows(db: Db, workspaceId: string | SQLWrapper, filesMode?: FilesMode) {
+  if (filesMode === "paths") {
+    return db.select({
+      ...workspaceItemColumns,
+      body: everyplaceItems.body,
+      filePaths: itemFilePathsColumn,
+    }).from(everyplaceItems)
+      .where(eq(everyplaceItems.workspaceId, workspaceId))
+      .orderBy(asc(everyplaceItems.kind), asc(everyplaceItems.name))
+  }
+  return itemRows(db, workspaceId)
+}
+
+function workspaceItemsQuery(db: Db, userId: string, workspaceId: string, since?: string | null, filesMode?: FilesMode) {
   const sinceRevision = parseSinceRevision(since)
-  if (sinceRevision === null) return itemRows(db, workspaceId)
+  if (sinceRevision === null) return workspaceItemRows(db, workspaceId, filesMode)
   // One D1 batch round-trip either way. `since` omits bodies and files in SQL while it matches the stored revision.
   const changed = ne(everyplaceWorkspaces.revision, sinceRevision)
+  if (filesMode === "paths") {
+    return db.select({
+      ...workspaceItemColumns,
+      body: sql<string>`CASE WHEN ${changed} THEN ${everyplaceItems.body} ELSE '' END`.as("body"),
+      filePaths: sql<string[] | null>`CASE WHEN ${changed} AND ${everyplaceItems.files} IS NOT NULL THEN (SELECT json_group_array(key) FROM json_each(${everyplaceItems.files})) END`
+        .mapWith(parseFilePaths)
+        .as("file_paths"),
+    }).from(everyplaceItems)
+      .innerJoin(everyplaceWorkspaces, eq(everyplaceWorkspaces.id, everyplaceItems.workspaceId))
+      .where(and(eq(everyplaceItems.workspaceId, workspaceId), eq(everyplaceWorkspaces.userId, userId)))
+      .orderBy(asc(everyplaceItems.kind), asc(everyplaceItems.name))
+  }
   return db.select({
     ...workspaceItemColumns,
     body: sql<string>`CASE WHEN ${changed} THEN ${everyplaceItems.body} ELSE '' END`.as("body"),
@@ -818,7 +912,19 @@ function workspaceItemsQuery(db: Db, userId: string, workspaceId: string, since?
     .orderBy(asc(everyplaceItems.kind), asc(everyplaceItems.name))
 }
 
-function workspaceChangedItemsQuery(db: Db, userId: string, workspaceId: string, haveRevision: number) {
+function workspaceChangedItemsQuery(db: Db, userId: string, workspaceId: string, haveRevision: number, filesMode?: FilesMode) {
+  if (filesMode === "paths") {
+    return db.select({
+      ...workspaceItemColumns,
+      body: everyplaceItems.body,
+      filePaths: itemFilePathsColumn,
+    }).from(everyplaceItems)
+      .where(and(
+        eq(everyplaceItems.workspaceId, workspaceId),
+        gt(everyplaceItems.revision, haveRevision),
+        ownedRevisionMoved(userId, workspaceId, haveRevision),
+      ))
+  }
   return db.select({
     ...workspaceItemColumns,
     body: everyplaceItems.body,
@@ -851,7 +957,11 @@ function workspaceItemTargetsQuery(db: Db, userId: string, workspaceId: string, 
     .orderBy(asc(everyplaceItems.kind), asc(everyplaceItems.name))
 }
 
-type WorkspaceItemRow = ItemRow & Pick<typeof everyplaceItems.$inferSelect, "targetDefaults">
+type WorkspaceItemRow = Omit<ItemRow, "files"> & {
+  files?: ItemRow["files"]
+  filePaths?: string[] | null
+  targetDefaults: typeof everyplaceItems.$inferSelect.targetDefaults
+}
 
 function buildWorkspaceItems(rows: WorkspaceItemRow[], revision: number, since?: string | null) {
   if (since === String(revision)) return null
@@ -859,7 +969,18 @@ function buildWorkspaceItems(rows: WorkspaceItemRow[], revision: number, since?:
 }
 
 function toWorkspaceItem(row: WorkspaceItemRow): Item {
-  return { ...toItem(row), ...(row.targetDefaults && { targetDefaults: row.targetDefaults }) }
+  const { id, kind, name, body, source, version, updatedAt } = row
+  return {
+    id, kind, name, body, source, version, updatedAt,
+    ...(row.files
+      ? { files: row.files, managed: true }
+      : row.filePaths !== undefined && row.filePaths !== null
+        ? { filePaths: row.filePaths, managed: true }
+        : {}),
+    ...(row.grantId && { shared: true }),
+    ...(row.optIn && { optIn: true }),
+    ...(row.targetDefaults && { targetDefaults: row.targetDefaults }),
+  }
 }
 
 export function getWorkspace(db: Db, userId: string, workspaceId: string): Promise<WorkspaceUpdate & { items: Item[] }>
@@ -890,10 +1011,10 @@ function workspaceOwnInventoryQuery(db: Db, userId: string, workspaceId: string 
 type WorkspaceOwnInventoryRow = Awaited<ReturnType<typeof workspaceOwnInventoryQuery>>[number]
 
 /** Query thunks for a full workspace detail load, usable with a concrete id or a scalar subquery inside one D1 batch. */
-export function workspaceDetailQueries(db: Db, userId: string, workspaceId: string | SQLWrapper) {
+export function workspaceDetailQueries(db: Db, userId: string, workspaceId: string | SQLWrapper, filesMode?: FilesMode) {
   return [
     () => workspaceOwnInventoryQuery(db, userId, workspaceId),
-    () => itemRows(db, workspaceId),
+    () => workspaceItemRows(db, workspaceId, filesMode),
     () => workspaceMachinesRaw(db, workspaceId),
     () => workspaceExclusions(db, workspaceId),
   ] as const
@@ -1015,7 +1136,7 @@ export async function buildWorkspaceWithInventory(
  * holds. Any computer whose `skill_exclusions` still hash to the same digest omits `exclusions` and `overrides` on delta
  * polls without expanding them; the client derives effective exclusions from its merged items.
  */
-export async function getWorkspaceWithInventory(db: Db, userId: string, workspaceId: string, since?: string | null, have?: string | null, blobs?: string | null, targets?: string | null) {
+export async function getWorkspaceWithInventory(db: Db, userId: string, workspaceId: string, since?: string | null, have?: string | null, blobs?: string | null, targets?: string | null, filesMode?: FilesMode) {
   const haveRevision = parseSinceRevision(have)
   const heldBlobs = parseHeldTags(blobs)
   const heldBlobsJson = heldBlobs && heldBlobs.all === null && heldBlobs.byId.size > 0
@@ -1030,7 +1151,7 @@ export async function getWorkspaceWithInventory(db: Db, userId: string, workspac
   if (haveRevision !== null) {
     ;[owned, changedRows, targetRows, machines, exclusions] = await batchQueries(db, [
       ownQuery,
-      () => workspaceChangedItemsQuery(db, userId, workspaceId, haveRevision),
+      () => workspaceChangedItemsQuery(db, userId, workspaceId, haveRevision, filesMode),
       () => workspaceItemTargetsQuery(db, userId, workspaceId, haveRevision),
       () => workspaceMachinesRaw(db, workspaceId, heldBlobsJson),
       () => workspaceExclusions(db, workspaceId, have),
@@ -1038,7 +1159,7 @@ export async function getWorkspaceWithInventory(db: Db, userId: string, workspac
   } else {
     ;[owned, changedRows, machines, exclusions] = await batchQueries(db, [
       ownQuery,
-      () => workspaceItemsQuery(db, userId, workspaceId, since),
+      () => workspaceItemsQuery(db, userId, workspaceId, since, filesMode),
       () => workspaceMachinesRaw(db, workspaceId, heldBlobsJson),
       () => workspaceExclusions(db, workspaceId),
     ] as const)
@@ -1047,7 +1168,7 @@ export async function getWorkspaceWithInventory(db: Db, userId: string, workspac
   const row = owned[0]
   if (!row) throw notFound()
   // No revision this database has handed out: the caller's copy is not from here.
-  if (haveRevision !== null && haveRevision > row.workspace.revision) return getWorkspaceWithInventory(db, userId, workspaceId)
+  if (haveRevision !== null && haveRevision > row.workspace.revision) return getWorkspaceWithInventory(db, userId, workspaceId, undefined, undefined, undefined, undefined, filesMode)
   const { update, dirty } = assembleWorkspaceWithInventory(row, changedRows, targetRows, machines, exclusions, { since, have, haveRevision, heldBlobs, targets })
   await backfillMachineBlobTags(db, dirty)
   return update

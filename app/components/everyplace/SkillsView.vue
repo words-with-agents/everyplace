@@ -26,12 +26,38 @@ const DesignSheet = defineAsyncComponent(() => import("./DesignSheet.vue"))
 const ItemEditor = defineAsyncComponent(() => import("./ItemEditor.vue"))
 
 const props = defineProps<{ workspace: WorkspaceDetail; adding: boolean; itemId?: string }>()
-const emit = defineEmits<{ refresh: []; go: [view: "skills" | "add-skill"]; created: [itemId: string] }>()
+const emit = defineEmits<{ refresh: []; go: [view: "skills" | "add-skill"]; created: [itemId: string]; hydrated: [itemId: string, version: number, files: Record<string, string>] }>()
 const intro = { icon: "i-mingcute-book-6-line", text: "Write a skill or import one from GitHub, npm or a skill index." }
+
+const hydratedFiles = shallowRef(new Map<string, Record<string, string>>())
+const loadingFilesKey = ref<string | null>(null)
+const loadFilesError = ref<string | null>(null)
+const inFlightFiles = new Map<string, Promise<void>>()
+
+const itemCacheKey = (item: Pick<Item, "id" | "version">) => `${item.id}:${item.version}`
+const itemFilePaths = (item: Pick<Item, "files" | "filePaths"> | undefined) =>
+  item ? (item.filePaths ?? Object.keys(item.files ?? {})) : []
+const hasDesignFile = (item: Pick<Item, "files" | "filePaths">) =>
+  item.files ? isDesign(item.files) : (item.filePaths ?? []).some(path => path === DESIGN_SHEET || path.toLowerCase() === "design.md")
+
 const items = computed(() => props.workspace.items)
+watch(items, current => {
+  if (!hydratedFiles.value.size) return
+  const keys = new Set(current.map(itemCacheKey))
+  hydratedFiles.value = new Map([...hydratedFiles.value].filter(([key]) => keys.has(key)))
+})
 const skills = computed(() => items.value
   .filter(item => item.kind === "skill")
-  .map(item => ({ ...item, description: skillFields(item.body).description, design: isDesign(item.files), group: skillSource(item) }))
+  .map(item => {
+    const files = item.files ?? hydratedFiles.value.get(itemCacheKey(item))
+    return {
+      ...item,
+      ...(files !== undefined && { files }),
+      description: skillFields(item.body).description,
+      design: hasDesignFile(files ? { files } : item),
+      group: skillSource(item),
+    }
+  })
   .sort((a, b) => collator.compare(a.name, b.name)))
 const selection = ref<string | null>()
 const selectedId = computed(() => selection.value === undefined ? props.itemId : selection.value)
@@ -47,20 +73,86 @@ watch(selectedId, async id => {
   if (group) group.open = true
   branch?.scrollIntoView({ block: "nearest" })
 })
+
+async function ensureFiles(skill: { id: string; version: number; files?: Record<string, string>; filePaths?: string[] } | undefined) {
+  if (import.meta.server) return
+  if (!skill || skill.files !== undefined || !skill.filePaths?.length) {
+    loadFilesError.value = null
+    return
+  }
+  const key = itemCacheKey(skill)
+  if (hydratedFiles.value.has(key)) {
+    loadFilesError.value = null
+    return
+  }
+  loadFilesError.value = null
+  loadingFilesKey.value = key
+  let pending = inFlightFiles.get(key)
+  if (!pending) {
+    const workspaceId = props.workspace.id
+    pending = $fetch<Item>(`/api/workspaces/${workspaceId}/items/${skill.id}`)
+      .then(fetched => {
+        if (workspaceId !== props.workspace.id || !items.value.some(item => itemCacheKey(item) === key)) return
+        if (fetched.version !== skill.version) {
+          emit("refresh")
+          return
+        }
+        const files = fetched.files
+        if (!files || skill.filePaths?.some(path => !Object.hasOwn(files, path))) {
+          throw new Error("Incomplete supporting files")
+        }
+        const next = new Map(hydratedFiles.value)
+        next.set(itemCacheKey(fetched), files)
+        hydratedFiles.value = next
+        emit("hydrated", fetched.id, fetched.version, files)
+      })
+      .catch(() => {
+        if (selected.value && itemCacheKey(selected.value) === key) {
+          loadFilesError.value = "Couldn't load supporting files. Try again."
+        }
+      })
+      .finally(() => {
+        inFlightFiles.delete(key)
+        if (loadingFilesKey.value === key) loadingFilesKey.value = null
+      })
+    inFlightFiles.set(key, pending)
+  }
+  await pending
+}
+
+watch(
+  () => selected.value ? `${selected.value.id}:${selected.value.version}:${selected.value.files !== undefined}:${selected.value.filePaths?.length ?? 0}` : "",
+  () => { void ensureFiles(selected.value) },
+  { immediate: true },
+)
+
+const filesPending = computed(() => Boolean(
+  selected.value
+  && selected.value.files === undefined
+  && selected.value.filePaths?.length
+  && !loadFilesError.value
+  && (loadingFilesKey.value === itemCacheKey(selected.value) || import.meta.server || inFlightFiles.has(itemCacheKey(selected.value))),
+))
+
+function retryFiles() {
+  void ensureFiles(selected.value)
+}
+
 const file = ref("")
-const openFirst = () => { file.value = selected.value?.files?.[DESIGN_SHEET] === undefined ? "" : DESIGN_SHEET }
+const openFirst = () => { file.value = itemFilePaths(selected.value).includes(DESIGN_SHEET) ? DESIGN_SHEET : "" }
 // Keyed on the skill, not the id, so a skill that arrives after it was selected still opens its sheet.
 watch(() => selected.value?.id, openFirst, { immediate: true })
-const attachment = computed(() => selected.value?.files?.[file.value])
+// The design sheet has its own row above SKILL.md.
+const paths = computed(() => itemFilePaths(selected.value).filter(path => path !== DESIGN_SHEET))
 const sheetOpen = computed(() => file.value === DESIGN_SHEET && Boolean(selected.value?.design))
-const skillOpen = computed(() => !sheetOpen.value && attachment.value === undefined)
+const attachmentOpen = computed(() => Boolean(file.value) && !sheetOpen.value && paths.value.includes(file.value))
+const attachment = computed(() => selected.value?.files?.[file.value])
+const skillOpen = computed(() => !sheetOpen.value && !attachmentOpen.value)
 const editorMounted = ref(false)
 watch([selectedId, skillOpen], ([id, open], [prevId]) => {
   if (id !== prevId) editorMounted.value = false
   if (open) editorMounted.value = true
 }, { immediate: true })
-// The design sheet has its own row above SKILL.md.
-const paths = computed(() => Object.keys(selected.value?.files ?? {}).filter(path => path !== DESIGN_SHEET))
 // Another agent can remove the open file. The picker has no option for it then, so go back to SKILL.md.
 watch(() => file.value === DESIGN_SHEET ? Boolean(selected.value?.design) : !file.value || paths.value.includes(file.value), listed => {
   if (!listed) file.value = ""
@@ -221,10 +313,12 @@ function deleted() {
           <option v-for="path in paths" :key="path" :value="path">{{ path }}</option>
         </select>
       </label>
-      <DesignSheet v-if="sheetOpen" :skill="selected" :workspace="workspace" @close="file = ''" />
-      <template v-else-if="attachment !== undefined">
+      <DesignSheet v-if="sheetOpen" :skill="selected" :workspace="workspace" :loading="filesPending" :error="loadFilesError" @close="file = ''" @retry="retryFiles()" />
+      <template v-else-if="attachmentOpen">
         <div class="explorer-bar"><button type="button" @click="file = ''">{{ selected.name }}</button> / <span class="truncate">{{ file }}</span></div>
-        <pre class="mt-4 text-sm whitespace-pre-wrap wrap-anywhere">{{ attachment }}</pre>
+        <pre v-if="attachment !== undefined" class="mt-4 text-sm whitespace-pre-wrap wrap-anywhere">{{ attachment }}</pre>
+        <LoadError v-else-if="loadFilesError" class="mt-4" title="File unavailable" label="Retry" @retry="retryFiles()" />
+        <p v-else role="status" class="mt-4 text-sm text-muted">Loading file…</p>
       </template>
       <ItemEditor v-if="editorMounted" v-show="skillOpen" ref="editor" :item="selected" :update-version="updates.get(selected.id)" :workspace="workspace" @saved="emit('refresh')" @deleted="deleted" @refresh="emit('refresh')" />
     </div>

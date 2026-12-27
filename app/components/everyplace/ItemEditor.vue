@@ -154,11 +154,27 @@ async function save(submittedName: string) {
     if (props.item.managed) {
       const current = base.value
       const nextName = current.name
+      let files = current.files ?? (props.item.version === current.version ? props.item.files : undefined)
+      if (files === undefined && current.filePaths?.length) {
+        let fetched: Item
+        try {
+          fetched = await $fetch<Item>(`/api/workspaces/${props.workspace.id}/items/${current.id}`)
+        } catch {
+          throw { statusCode: 503, data: { message: "Couldn't load the skill's supporting files before publishing. Try again." } }
+        }
+        if (fetched.version !== current.version) {
+          throw { statusCode: 409, data: { message: "Someone published a newer version" } }
+        }
+        if (!fetched.files || current.filePaths.some(path => !Object.hasOwn(fetched.files!, path))) {
+          throw { statusCode: 503, data: { message: "Couldn't verify the skill's supporting files before publishing. Try again." } }
+        }
+        files = fetched.files
+      }
       await $fetch(`/api/workspaces/${props.workspace.id}/skills`, {
         method: "POST",
-        body: { action: "publish", itemId: current.id, version: current.version, name: nextName, body, files: current.files ?? {} },
+        body: { action: "publish", itemId: current.id, version: current.version, name: nextName, body, files: files ?? {} },
       })
-      base.value = { ...current, name: nextName, body, version: current.version + 1 }
+      base.value = { ...current, ...(files !== undefined && { files }), name: nextName, body, version: current.version + 1 }
       if (draft.value === submitted) draft.value = body
       reviewing.value = false
       toast.add({ title: `Published ${nextName} v${base.value.version}`, description: "People following this skill receive the new version." })

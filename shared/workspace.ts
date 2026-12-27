@@ -207,6 +207,11 @@ function deriveMachineExclusions(
 /** The server's order for kind and name: SQLite compares them as plain text. */
 const byKindAndName = (a: Item, b: Item) => a.kind === b.kind ? Number(a.name > b.name) - Number(a.name < b.name) : Number(a.kind > b.kind) - Number(a.kind < b.kind)
 
+function preserveHydratedFiles(next: Item, prev: Item | undefined): Item {
+  if (next.files !== undefined || prev?.files === undefined || prev.version !== next.version) return next
+  return { ...next, files: prev.files }
+}
+
 /**
  * The workspace after a poll that sent `have: previous.revision`, or null when the caller has to read it in full: an item
  * was removed (the delta carries no removals, so the count differs), the poll left out the targets or static blobs of a
@@ -218,13 +223,14 @@ export function applyWorkspacePoll(previous: WorkspaceDetail, update: WorkspaceP
   let items = update.items ?? previous.items
   let itemsAffectTargets = false
   let prevById: Map<string, Item> | undefined
+  const ensurePrevById = () => (prevById ??= new Map(previous.items.map(item => [item.id, item])))
   const kindChangedIds = new Set<string>()
   const inspectItems = (changedItems: readonly Item[], fullList: boolean) => {
     if (!changedItems.length) return
-    prevById = new Map(previous.items.map(item => [item.id, item]))
+    const byId = ensurePrevById()
     for (let i = 0; i < changedItems.length; i++) {
       const next = changedItems[i]!
-      const prev = prevById.get(next.id)
+      const prev = byId.get(next.id)
       if (!prev) {
         if (fullList || next.kind !== "script") itemsAffectTargets = true
         continue
@@ -248,17 +254,20 @@ export function applyWorkspacePoll(previous: WorkspaceDetail, update: WorkspaceP
     if (!delta.items.length) {
       if (previous.items.length !== delta.count) return null
     } else {
-      const changed = new Set(delta.items.map(item => item.id))
-      items = [...previous.items.filter(item => !changed.has(item.id)), ...delta.items].sort(byKindAndName)
+      const byId = ensurePrevById()
+      const deltaItems = delta.items.map(item => preserveHydratedFiles(item, byId.get(item.id)))
+      const changed = new Set(deltaItems.map(item => item.id))
+      items = [...previous.items.filter(item => !changed.has(item.id)), ...deltaItems].sort(byKindAndName)
       if (items.length !== delta.count) return null
-      inspectItems(delta.items, false)
+      inspectItems(deltaItems, false)
     }
   } else if (update.items) {
-    if (update.items.length !== previous.items.length) {
+    const byId = ensurePrevById()
+    items = update.items.map(item => preserveHydratedFiles(item, byId.get(item.id)))
+    if (items.length !== previous.items.length) {
       itemsAffectTargets = true
-      prevById = new Map(previous.items.map(item => [item.id, item]))
     } else {
-      inspectItems(update.items, true)
+      inspectItems(items, true)
     }
   }
   const known = new Map(previous.machines.map((machine, i) => [machine.id, { machine, tag: previous.blobTags?.[i], targetTag: previous.targetTags?.[i] }]))

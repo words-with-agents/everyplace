@@ -26,8 +26,12 @@ async function save() {
   if (busy.value || !name.value.trim()) return
   busy.value = true
   try {
+    const trimmed = name.value.trim()
+    const body = logo.value === props.workspace.logo || Boolean(logo.value?.startsWith("/"))
+      ? { name: trimmed }
+      : { name: trimmed, logo: logo.value }
     await $fetch(`/api/workspaces/${props.workspace.id}`, {
-      method: "PATCH", body: { name: name.value.trim(), logo: logo.value },
+      method: "PATCH", body,
     })
     emit("saved")
   } catch (e) {

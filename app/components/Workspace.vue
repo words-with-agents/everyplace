@@ -116,7 +116,7 @@ const { data: list, refresh: refreshList } = await useAsyncData(`everyplace-work
     ? route.query.workspace
     : savedId.value || undefined
   const response = await requestFetch<WorkspaceIndexResponse>("/api/workspaces", {
-    query: { include: "workspace", ...(requested && { workspace: requested }) },
+    query: { include: "workspace", files: "paths", ...(requested && { workspace: requested }) },
   })
   const { workspace: initial, ...index } = response
   bootstrappedWorkspace = initial ?? null
@@ -165,7 +165,7 @@ const {
     const path = `/api/workspaces/${id}`
     const previous = cached.value
     if (previous?.id !== id) {
-      const next = await requestFetch<WorkspaceDetail>(path, { signal })
+      const next = await requestFetch<WorkspaceDetail>(path, { signal, query: { files: "paths" } })
       lastWorkspaceRefresh = Date.now()
       return next
     }
@@ -173,9 +173,13 @@ const {
     const targets = encodeMachineTargets(previous.machines, previous.targetTags)
     const update = await requestFetch<WorkspacePoll>(path, {
       signal,
-      query: { have: previous.revision, ...(blobs && { blobs }), ...(targets && { targets }) },
+      query: { have: previous.revision, files: "paths", ...(blobs && { blobs }), ...(targets && { targets }) },
     })
-    const next = applyWorkspacePoll(previous, update) ?? await requestFetch<WorkspaceDetail>(path, { signal })
+    let next = applyWorkspacePoll(previous, update)
+    if (!next) {
+      const full = await requestFetch<WorkspaceDetail>(path, { signal, query: { files: "paths" } })
+      next = applyWorkspacePoll(previous, full) ?? full
+    }
     lastWorkspaceRefresh = Date.now()
     return next
   },
@@ -183,6 +187,16 @@ const {
 )
 
 const workspace = computed(() => !organization.value && detail.value?.id === workspaceId.value ? detail.value : null)
+
+function hydrateItem(id: string, version: number, files: Record<string, string>) {
+  const currentDetail = detail.value
+  if (!currentDetail) return
+  const index = currentDetail.items.findIndex(item => item.id === id && item.version === version)
+  if (index < 0 || currentDetail.items[index]!.files !== undefined) return
+  const nextItems = currentDetail.items.slice()
+  nextItems[index] = { ...currentDetail.items[index]!, files }
+  detail.value = { ...currentDetail, items: nextItems }
+}
 
 const computerId = provideComputerScope(workspace)
 const selectedComputer = computed(() => workspace.value?.machines.find(m => m.id === computerId.value))
@@ -793,6 +807,7 @@ const accountMenu = computed(() => [
             :adding="view === 'add-skill'"
             @go="go"
             @created="skillCreated"
+            @hydrated="hydrateItem"
             @refresh="refresh"
           />
           <ConnectionsView

@@ -5,7 +5,7 @@ import { HTTPError } from "h3"
 import type { OrganizationAction, OrganizationRole } from "../../shared/organizations.ts"
 import { apikey, invitation, member, organization, user } from "../databases/default/auth.ts"
 import { everyplaceItems as items, everyplaceWorkspaces } from "../databases/default/everyplace.ts"
-import { type Db, batchQueries, buildWorkspaceWithInventory, getWorkspaceWithInventory, initializeWorkspaces, isUniqueViolation, listWorkspaces, ownWorkspace, ownWorkspaceQuery, workspaceDetailQueries } from "./everyplace.ts"
+import { type Db, type FilesMode, batchQueries, buildWorkspaceWithInventory, getWorkspaceWithInventory, initializeWorkspaces, isUniqueViolation, listWorkspaces, ownWorkspace, ownWorkspaceQuery, workspaceDetailQueries, workspaceDisplayLogo } from "./everyplace.ts"
 import { keysInWorkspace } from "./machine-keys.ts"
 import { type OrganizationApi, type OrganizationAuth, organizationCall, organizationRoles } from "./organization-plugin.ts"
 
@@ -44,11 +44,15 @@ export async function organizationDirectory(db: Db, userId: string, verifiedEmai
   return { organizations, invitations }
 }
 
+function withLogoUrls<T extends { id: string; logo?: string | null }>(workspaces: T[]): T[] {
+  return workspaces.map(ws => ws.logo ? { ...ws, logo: workspaceDisplayLogo(ws.id, ws.logo) } : ws)
+}
+
 /** Loads the user's profiles, organizations, and invitations in a single D1 batch round-trip. */
 export async function workspaceIndex(db: Db, userId: string, verifiedEmail: string | null) {
   const email = verifiedEmail?.toLowerCase() ?? null
   if (!email) {
-    const workspaces = await initializeWorkspaces(db, userId)
+    const workspaces = withLogoUrls(await initializeWorkspaces(db, userId))
     return { workspaces, organizations: [], invitations: [] }
   }
   const [found, organizations, invitations] = await batchQueries(db, [
@@ -56,7 +60,7 @@ export async function workspaceIndex(db: Db, userId: string, verifiedEmail: stri
     () => userOrganizationsQuery(db, userId),
     () => userInvitationsQuery(db, email),
   ] as const)
-  const workspaces = found.length ? found : await initializeWorkspaces(db, userId)
+  const workspaces = withLogoUrls(found.length ? found : await initializeWorkspaces(db, userId))
   return { workspaces, organizations, invitations }
 }
 
@@ -66,6 +70,7 @@ export async function workspaceIndexWithWorkspace(
   userId: string,
   verifiedEmail: string | null,
   requestedWorkspaceId?: string | null,
+  filesMode?: FilesMode,
 ) {
   const email = verifiedEmail?.toLowerCase() ?? null
   const requested = requestedWorkspaceId || null
@@ -79,7 +84,7 @@ export async function workspaceIndexWithWorkspace(
     )
     .limit(1)
   const workspacesQuery = () => listWorkspaces(db, userId, true)
-  const [ownQuery, itemsQuery, machinesQuery, exclusionsQuery] = workspaceDetailQueries(db, userId, targetId)
+  const [ownQuery, itemsQuery, machinesQuery, exclusionsQuery] = workspaceDetailQueries(db, userId, targetId, filesMode)
   let found: Awaited<ReturnType<typeof workspacesQuery>>
   let organizations: Awaited<ReturnType<typeof userOrganizationsQuery>>
   let invitations: Awaited<ReturnType<typeof userInvitationsQuery>>
@@ -109,14 +114,14 @@ export async function workspaceIndexWithWorkspace(
     ] as const)
   }
   if (!found.length) {
-    const workspaces = await initializeWorkspaces(db, userId)
+    const workspaces = withLogoUrls(await initializeWorkspaces(db, userId))
     const first = workspaces[0]
-    const workspace = first ? await getWorkspaceWithInventory(db, userId, first.id) : null
+    const workspace = first ? await getWorkspaceWithInventory(db, userId, first.id, undefined, undefined, undefined, undefined, filesMode) : null
     return { workspaces, organizations, invitations, workspace }
   }
   const row = owned[0]
   const workspace = row ? await buildWorkspaceWithInventory(db, row, rows, machines, exclusions) : null
-  return { workspaces: found, organizations, invitations, workspace }
+  return { workspaces: withLogoUrls(found), organizations, invitations, workspace }
 }
 
 export async function createOrganization(api: OrganizationApi, userId: string, slug: string) {
