@@ -1693,3 +1693,126 @@ test("readTail stat-validated LRU caches .jsonl and .jsonl.zst tails, handles la
   assert.equal(zstAfterEdit.total, 7)
   assert.deepEqual(zstAfterEdit.messages.map(m => m.text), ["v2 zst 5", "v2 zst 6"])
 })
+
+test("Antigravity tail caches settled decoded messages, invalidates on summaries or DB edits, refreshes larger limits, guards racy mtimes, and isolates copies", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-link-ag-tail-cache-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const { env, where } = fixtures(root)
+  const conversation = antigravity(where.home, root)
+  t.after(() => conversation.close())
+  conversation.add(
+    antigravityStep(4, { prompt: "Fifth prompt" }),
+    antigravityStep(5, { reply: "Sixth reply", calls: [["tc-6", "Read", '{"file":"a.txt"}']] }),
+  )
+  const agData = join(where.home, ".gemini", "antigravity-cli")
+  const summaryPath = join(agData, "conversation_summaries.db")
+  const sumDb = new DatabaseSync(summaryPath)
+  t.after(() => sumDb.close())
+  sumDb.prepare("UPDATE conversation_summaries SET title = ? WHERE conversation_id = ?").run("Initial summary title", ANTIGRAVITY_ID)
+  const { path } = conversation
+
+  const realNow = Date.now
+  let clockOffset = 0
+  t.mock.method(Date, "now", () => realNow() + clockOffset)
+
+  const sources = sessionSources(env, where)
+  const source = sources.antigravity
+  const sessions = createSessions({ sources, events: createEventLog(), recorder: createSpanRecorder({ sink() {} }), logger: quiet, t3Dir: join(where.home, ".t3"), sendable: () => null })
+  t.after(() => sessions.close())
+  await sessions.list()
+
+  const db = new DatabaseSync(path)
+  t.after(() => db.close())
+
+  // 1. Racy-mtime guard: immediate equal-length edit right after creation must NOT serve stale cached messages.
+  const racy1 = await source.tail(path, 6)
+  assert.equal(racy1.total, 6)
+  assert.equal(racy1.messages[0].blocks[0].text, "Which tests are slow?")
+  db.prepare("UPDATE steps SET step_payload = ? WHERE idx = 1").run(antigravityStep(0, { prompt: "WHICH tests are slow?" })[1])
+  const racy2 = await source.tail(path, 6)
+  assert.equal(racy2.messages[0].blocks[0].text, "WHICH tests are slow?")
+
+  // 2. Settled cache hit: advance clock past RACY_MS (2s), warm cache at limit=3, then verify 0-byte reads on hits.
+  clockOffset = 5_000
+  const warmed = await source.tail(path, 3)
+  assert.equal(warmed.total, 6)
+  assert.equal(warmed.messages.length, 3)
+  assert.equal(warmed.messages[0].context?.title, "Initial summary title")
+
+  // Mutating the initial result must not corrupt the cached entry.
+  warmed.messages[0].blocks[0].text = "MUTATED"
+  warmed.messages[0].context.title = "MUTATED"
+  warmed.messages.pop()
+
+  const p0 = readProcRchar()
+  const p1 = readProcRchar()
+  const procOverhead = p0 !== null && p1 !== null ? p1 - p0 : null
+
+  const r0 = readProcRchar()
+  const hitSame = await source.tail(path, 3)
+  const hitSmaller = await source.tail(path, 2)
+  const shapedHit = await sessions.tail({ id: `antigravity:${ANTIGRAVITY_ID}`, limit: 3 })
+  const r1 = readProcRchar()
+
+  assert.equal(hitSame.total, 6)
+  assert.equal(hitSame.messages.length, 3)
+  assert.equal(hitSame.messages[0].context?.title, "Initial summary title")
+  assert.notEqual(hitSame.messages[0].blocks[0].text, "MUTATED")
+  assert.deepEqual(hitSmaller.messages.map(m => m.blocks[0].text), hitSame.messages.slice(-2).map(m => m.blocks[0].text))
+  assert.equal(shapedHit.total, 6)
+  assert.equal(shapedHit.messages.length, 3)
+  assert.equal(shapedHit.messages[2].text, "Sixth reply")
+  assert.equal(shapedHit.messages[2].tools[0].name, "Read")
+  if (r0 !== null && r1 !== null && procOverhead !== null) {
+    assert.ok(r1 - r0 <= procOverhead + 64 && r1 - r0 < statSync(path).size, `antigravity tail cache hit read ${r1 - r0} bytes (proc overhead ${procOverhead})`)
+  }
+
+  // 3. Defensive copy isolation on both source.tail() and sessions.tail() cache hits.
+  hitSame.messages[0].blocks[0].text = "CORRUPTED"
+  hitSame.messages[0].context.title = "CORRUPTED"
+  shapedHit.messages[2].tools.push({ id: "bad", name: "BAD", input: "" })
+  shapedHit.messages.reverse()
+  const afterMutate = await source.tail(path, 3)
+  assert.equal(afterMutate.messages[0].context?.title, "Initial summary title")
+  assert.notEqual(afterMutate.messages[0].blocks[0].text, "CORRUPTED")
+  const shapedAfterMutate = await sessions.tail({ id: `antigravity:${ANTIGRAVITY_ID}`, limit: 3 })
+  assert.equal(shapedAfterMutate.messages[2].tools.length, 1)
+  assert.equal(shapedAfterMutate.messages[2].text, "Sixth reply")
+
+  // 4. Larger limit refreshes the cache and serves subsequent smaller hits from cache.
+  const larger = await source.tail(path, 6)
+  assert.equal(larger.total, 6)
+  assert.equal(larger.messages.length, 6)
+  assert.equal(larger.messages[0].blocks[0].text, "WHICH tests are slow?")
+  const r2 = readProcRchar()
+  const hitFive = await source.tail(path, 5)
+  const r3 = readProcRchar()
+  assert.equal(hitFive.messages.length, 5)
+  assert.deepEqual(hitFive.messages.map(m => m.blocks[0].text), larger.messages.slice(-5).map(m => m.blocks[0].text))
+  if (r2 !== null && r3 !== null && procOverhead !== null) {
+    assert.ok(r3 - r2 <= procOverhead + 64 && r3 - r2 < statSync(path).size, `antigravity tail larger-limit cache hit read ${r3 - r2} bytes`)
+  }
+
+  // 5. conversation_summaries.db edit invalidates cached decoded messages immediately (including while racy).
+  clockOffset = 0
+  sumDb.prepare("UPDATE conversation_summaries SET title = ? WHERE conversation_id = ?").run("Renamed title v1", ANTIGRAVITY_ID)
+  const afterSum1 = await source.tail(path, 3)
+  assert.equal(afterSum1.messages[0].context?.title, "Renamed title v1")
+  sumDb.prepare("UPDATE conversation_summaries SET title = ? WHERE conversation_id = ?").run("Renamed title v2", ANTIGRAVITY_ID)
+  const afterSum2 = await source.tail(path, 3)
+  assert.equal(afterSum2.messages[0].context?.title, "Renamed title v2")
+
+  // 6. Settled after summary update, then conversation DB append invalidates cache and resume() still checks prefix CRC.
+  clockOffset = 5_000
+  const settledSum = await source.tail(path, 3)
+  assert.equal(settledSum.messages[0].context?.title, "Renamed title v2")
+  conversation.add(antigravityStep(6, { prompt: "Seventh prompt" }))
+  const afterAppend = await source.tail(path, 2)
+  assert.equal(afterAppend.total, 7)
+  assert.equal(afterAppend.messages[1].blocks[0].text, "Seventh prompt")
+
+  db.prepare("UPDATE steps SET step_payload = ? WHERE idx = 1").run(antigravityStep(0, { prompt: "which tests are slow?" })[1])
+  const resumed = await source.resume(path, { position: afterAppend.position })
+  assert.equal(resumed.restarted, true)
+  assert.equal(resumed.messages[0].blocks[0].text, "which tests are slow?")
+})

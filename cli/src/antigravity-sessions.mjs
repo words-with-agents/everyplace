@@ -275,6 +275,14 @@ const sameFile = (a, b) => (a === null && b === null) || (
 const sameDbStat = (a, b) => a !== null && b !== null
   && sameFile(a.main, b.main) && sameFile(a.wal, b.wal) && sameFile(a.journal, b.journal)
 
+const sameSummaryStat = (a, b) => (a === null && b === null) || sameDbStat(a, b)
+
+const cloneMessage = message => ({
+  ...message,
+  blocks: message.blocks.map(block => ({ ...block })),
+  ...(message.context && { context: { ...message.context } }),
+})
+
 function findStopIdx(db) {
   const row = db.prepare(`SELECT MIN(idx) AS stopIdx FROM steps WHERE status IN (${UNFINISHED_SQL})`).get()
   return row?.stopIdx ?? null
@@ -337,6 +345,7 @@ function readTailMessages(db, id, context, lastIdx, cap) {
 /** A source over the Antigravity CLI's data folder, which holds `conversations/<id>.db`. */
 export function antigravitySource(dataDir, { fullSweepMs = FULL_SWEEP_MS } = {}) {
   const directory = join(dataDir, "conversations")
+  const summaryPath = join(dataDir, "conversation_summaries.db")
   let dirCache = null
   let lastFullSweep = 0
   const tailCache = new Map()
@@ -349,6 +358,12 @@ export function antigravitySource(dataDir, { fullSweepMs = FULL_SWEEP_MS } = {})
     if (!before?.settled) return null
     const after = statDb(path)
     return sameDbStat(before, after) ? before : null
+  }
+  const settledSummarySig = (before) => {
+    if (before === null) return statDb(summaryPath) === null ? null : undefined
+    if (!before.settled) return undefined
+    const after = statDb(summaryPath)
+    return sameDbStat(before, after) ? before : undefined
   }
 
   /** Listings stop after the first few messages. */
@@ -461,11 +476,26 @@ export function antigravitySource(dataDir, { fullSweepMs = FULL_SWEEP_MS } = {})
       const id = basename(path, ".db")
       const cap = Math.max(1, Math.floor(limit) || 1)
       const sigBefore = statDb(path)
+      const summarySigBefore = statDb(summaryPath)
       const cached = tailCache.get(path)
 
       if (cached?.sig && sameDbStat(cached.sig, sigBefore)) {
         if (cached.total === 0) {
+          setTailCache(path, cached)
           return { messages: [], total: 0, position: encodeCursor(cached) }
+        }
+        if (
+          cached.summarySig !== undefined
+          && sameSummaryStat(cached.summarySig, summarySigBefore)
+          && cached.messages
+          && (cached.limit >= cap || cached.messages.length >= cached.total)
+        ) {
+          setTailCache(path, cached)
+          return {
+            messages: cached.messages.slice(-cap).map(cloneMessage),
+            total: cached.total,
+            position: encodeCursor(cached),
+          }
         }
         let messages
         const db = new DatabaseSync(path, { readOnly: true })
@@ -476,7 +506,10 @@ export function antigravitySource(dataDir, { fullSweepMs = FULL_SWEEP_MS } = {})
           db.close()
         }
         if (sameDbStat(cached.sig, statDb(path))) {
-          setTailCache(path, cached)
+          const summarySig = settledSummarySig(summarySigBefore)
+          setTailCache(path, summarySig !== undefined
+            ? { ...cached, summarySig, messages: messages.map(cloneMessage), limit: cap }
+            : { ...cached, summarySig: undefined, messages: undefined, limit: undefined })
           return { messages, total: cached.total, position: encodeCursor(cached) }
         }
       }
@@ -547,7 +580,13 @@ export function antigravitySource(dataDir, { fullSweepMs = FULL_SWEEP_MS } = {})
       } finally {
         db.close()
       }
-      setTailCache(path, { ...nextCache, sig: settledSig(sigBefore, path) })
+      const sig = settledSig(sigBefore, path)
+      const summarySig = sig ? settledSummarySig(summarySigBefore) : undefined
+      setTailCache(path, {
+        ...nextCache,
+        sig,
+        ...(summarySig !== undefined && { summarySig, messages: result.messages.map(cloneMessage), limit: cap }),
+      })
       return result
     },
 

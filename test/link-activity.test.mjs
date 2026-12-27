@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { execFileSync } from "node:child_process"
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -332,4 +333,45 @@ test("activity publishes a healthy pairing while another request is pending", as
   slow.resolve({ result: {} })
   await batch
   assert.deepEqual(seen, ["fast", "slow"])
+})
+
+test("ask wakes immediately via fs.watch on answer, tolerates transient parse errors, expires cleanly, and closes its watcher", async (t) => {
+  const { where, lines, log } = setup(t)
+  const { "activity.list": list, "activity.answer": answer } = activityMethods({ where })
+  const asking = ask("Deploy now?", { choice: ["Yes", "No"], timeout: "10" }, where, log)
+  let row
+  while (!row) {
+    row = (await list.run()).sessions.find(session => session.status === "waiting")
+    if (!row) await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  // Write a briefly corrupted JSON file to ensure transient parse errors do not fail ask().
+  const qFile = join(where.data, "link", "questions", `${row.id}.json`)
+  writeFileSync(qFile, "{truncated")
+  await new Promise(resolve => setTimeout(resolve, 15))
+  // Restore valid open question then answer through activity.answer and measure wakeup latency.
+  writeFileSync(qFile, JSON.stringify({ id: row.id, text: "Deploy now?", choices: ["Yes", "No"], startedAt: row.startedAt, expiresAt: row.question.expiresAt, status: "open" }))
+  const t0 = performance.now()
+  assert.deepEqual(answer.run({ id: row.id, answer: "Yes" }), { ok: true })
+  assert.equal(await asking, 0)
+  const elapsed = performance.now() - t0
+  assert.ok(elapsed < 250, `expected fs.watch wakeup < 250ms, got ${elapsed.toFixed(1)}ms`)
+  assert.deepEqual(lines, ["Yes"])
+
+  // Verify the fs.watch handle is closed on completion so a child process exits naturally without hanging.
+  const activityHref = new URL("../cli/src/link-activity.mjs", import.meta.url).href
+  const script = `
+    import { activityMethods, ask } from ${JSON.stringify(activityHref)}
+    const where = ${JSON.stringify(where)}
+    const { "activity.list": list, "activity.answer": answer } = activityMethods({ where })
+    const out = []
+    const pending = ask("Exit cleanly?", { choice: ["A", "B"], timeout: "10" }, where, line => out.push(line))
+    setTimeout(async () => {
+      const row = (await list.run()).sessions.find(s => s.status === "waiting")
+      answer.run({ id: row.id, answer: "B" })
+    }, 20)
+    await pending
+    process.stdout.write(out.join(""))
+  `
+  const stdout = execFileSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8", timeout: 5000 })
+  assert.equal(stdout, "B")
 })

@@ -160,19 +160,23 @@ function isPlainTextBlock(block) {
   return isRecord(block) && block.type === "text" && typeof block.text === "string" && Object.keys(block).length === 2
 }
 
+// Shortest matchable pattern in shared/redaction.ts is `[?&]key=......` (11 chars).
+const MIN_SECRET_LENGTH = 11
+
 // JSON escapes quotes and line breaks, which can hide a secret inside a string, so each string is screened as written too.
 export function valueContainsSecret(text, parsed) {
   if (containsSecret(text)) return true
+  if (!text.includes("\\")) return false
   const pending = [parsed !== undefined ? parsed : JSON.parse(text)]
   while (pending.length) {
     const value = pending.pop()
     if (typeof value === "string") {
-      if (containsSecret(value)) return true
+      if (value.length >= MIN_SECRET_LENGTH && containsSecret(value)) return true
     } else if (Array.isArray(value)) {
       for (let i = 0; i < value.length; i++) {
         const item = value[i]
         if (typeof item === "string") {
-          if (containsSecret(item)) return true
+          if (item.length >= MIN_SECRET_LENGTH && containsSecret(item)) return true
         } else if (item !== null && typeof item === "object") {
           pending.push(item)
         }
@@ -180,10 +184,10 @@ export function valueContainsSecret(text, parsed) {
     } else if (isRecord(value)) {
       for (const key in value) {
         if (!Object.hasOwn(value, key)) continue
-        if (containsSecret(key)) return true
+        if (key.length >= MIN_SECRET_LENGTH && containsSecret(key)) return true
         const item = value[key]
         if (typeof item === "string") {
-          if (containsSecret(item)) return true
+          if (item.length >= MIN_SECRET_LENGTH && containsSecret(item)) return true
         } else if (item !== null && typeof item === "object") {
           pending.push(item)
         }

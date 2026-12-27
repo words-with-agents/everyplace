@@ -2339,6 +2339,45 @@ test("valueContainsSecret handles 150k-element arrays and objects without stack 
   assert.equal(valueContainsSecret(dirtyObjJson, dirtyObj), true)
 })
 
+test("valueContainsSecret fast-path and MIN_SECRET_LENGTH keep exact parity on escaped secrets, keys, and clean JSON", () => {
+  // Fast no-backslash path: clean payloads skip traversal, raw secrets are caught immediately.
+  assert.equal(valueContainsSecret(JSON.stringify({ ok: true, items: ["hello", "world", "short"] })), false)
+  assert.equal(valueContainsSecret(JSON.stringify({ q: "https://example.test/?key=123456" })), true)
+  assert.equal(valueContainsSecret(JSON.stringify({ a: "acc_12345678" })), true)
+
+  // Unicode escapes hiding secret delimiters or prefixes in values and object keys.
+  const skEscaped = `{"v":"sk\\u002d${"a".repeat(20)}"}`
+  assert.equal(valueContainsSecret(skEscaped), true)
+  assert.equal(valueContainsSecret(skEscaped, JSON.parse(skEscaped)), true)
+
+  const secretWordEscaped = '{"v":"s\\u0065cret: 12345678"}'
+  assert.equal(valueContainsSecret(secretWordEscaped), true)
+  assert.equal(valueContainsSecret(secretWordEscaped, JSON.parse(secretWordEscaped)), true)
+
+  // Escaped newline and quotes inside strings.
+  const escapedQuotes = JSON.stringify({ v: 'prefix\n"token": "12345678"' })
+  assert.equal(valueContainsSecret(escapedQuotes), true)
+  assert.equal(valueContainsSecret(escapedQuotes, JSON.parse(escapedQuotes)), true)
+
+  // Exact 11-char minimum secret boundary (`?key=123456` = 11 chars vs `?key=12345` = 10 chars) in values and keys.
+  const minSecretVal = '{"v":"\\u003fkey=123456"}'
+  assert.equal(valueContainsSecret(minSecretVal), true)
+  assert.equal(valueContainsSecret(minSecretVal, JSON.parse(minSecretVal)), true)
+
+  const minSecretKey = '{"\\u003fkey=123456":"ok"}'
+  assert.equal(valueContainsSecret(minSecretKey), true)
+  assert.equal(valueContainsSecret(minSecretKey, JSON.parse(minSecretKey)), true)
+
+  const accKey = '{"\\u0061cc_12345678":"ok"}'
+  assert.equal(valueContainsSecret(accKey), true)
+  assert.equal(valueContainsSecret(accKey, JSON.parse(accKey)), true)
+
+  // Below minimum length (< 11 chars) with harmless backslashes stays false.
+  const shortOnly = '{"\\u003fkey=12345":"ok","note":"line1\\nline2","arr":["x","1234567890"]}'
+  assert.equal(valueContainsSecret(shortOnly), false)
+  assert.equal(valueContainsSecret(shortOnly, JSON.parse(shortOnly)), false)
+})
+
 test("serveTools caches operations tools/list once across repeated tools/call requests", async () => {
   let listCalls = 0
   let opCalls = 0

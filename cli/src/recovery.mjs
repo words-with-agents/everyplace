@@ -3,6 +3,7 @@ import { maintain, openLocalStore } from "./local-store.mjs"
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { listActions, maintainActions, recordAction, updateAction } from "./actions.mjs"
+import { mapConcurrent } from "./map-concurrent.mjs"
 import { hasT3, latestRuns, leaveAlone, sendMessageLater, showThreadLater, t3Home } from "./recovery-t3.mjs"
 import { memoryReady, openQuotaClaims, planRecovery, probeWait, recoveryMessage as message, REVIEW_ATTEMPTS } from "./recovery-policy.mjs"
 import { agentSlice, memoryState, poolCapacity } from "./recovery-signals.mjs"
@@ -37,6 +38,7 @@ const FAILED_SEND_RETRY = 5 * MIN
 const FAILED_SENDS = 3
 const QUIET = 24 * HOUR // an observed thread that never got a newer run is dropped
 const KEEP = 3 * 24 * HOUR
+const SHOW_CONCURRENCY = 6
 const WARD = ["observation", "icu", "review"]
 const LEDGER_CAUSES = ["quota", "provider_outage", "memory", "restart", "transient"]
 
@@ -188,6 +190,7 @@ async function ingest(c) {
   c.latest = new Map(latest.map(r => [r.thread, r]))
   for (const row of tracked) if (!c.latest.has(row.thread)) ignore(c, row, "deleted")
   const fresh = []
+  const candidates = []
   for (const r of latest) {
     const row = thread(c, r.thread)
     const tracking = WARD.includes(row?.state)
@@ -217,11 +220,18 @@ async function ingest(c) {
       ignore(c, r, reason)
       continue
     }
-    const left = leaveAlone(await c.show(r.thread), r.thread, r.run)
-    if (left?.startsWith("moved on") || left === "T3 could not show the thread") continue // look again next tick
-    sawDeath(c, r)
-    if (left) ignore(c, r, left)
-    else fresh.push(r)
+    candidates.push(r)
+  }
+  if (candidates.length > 0) {
+    const views = await mapConcurrent(candidates, SHOW_CONCURRENCY, r => c.show(r.thread))
+    for (let i = 0; i < candidates.length; i++) {
+      const r = candidates[i]
+      const left = leaveAlone(views[i], r.thread, r.run)
+      if (left?.startsWith("moved on") || left === "T3 could not show the thread") continue // look again next tick
+      sawDeath(c, r)
+      if (left) ignore(c, r, left)
+      else fresh.push(r)
+    }
   }
   return fresh.sort((a, b) => Date.parse(a.completedAt) - Date.parse(b.completedAt))
 }
