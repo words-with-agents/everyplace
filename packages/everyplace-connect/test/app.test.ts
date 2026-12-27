@@ -688,3 +688,126 @@ test("a feed request aborted while checking room connections ends at once withou
   assert.equal(settled, true)
   assert.equal((await pending).status, 204)
 })
+
+test("normal acks take a single store update with zero find calls", async () => {
+  const { app, calls } = setup()
+  const { id } = (await app.add(comment("m1")))!
+  await read(app)
+
+  const record = async (body: Record<string, string>) => {
+    const startIndex = calls.length
+    const response = await ack(app, body)
+    return { response, ops: calls.slice(startIndex) }
+  }
+
+  const commentAcks: Record<string, string>[] = [
+    { id, status: "queued", via: "cli" },
+    { id, status: "working", via: "cli" },
+    { id, status: "delivered", via: "cli", session: "session-1" },
+    { id, status: "ended" },
+  ]
+  for (const body of commentAcks) {
+    const { response, ops } = await record(body)
+    assert.equal(response.status, 200)
+    assert.deepEqual(response.body, { recorded: true, status: body.status })
+    assert.deepEqual(ops, ["update"])
+  }
+
+  const second = (await app.add(comment("m2")))!
+  await read(app)
+  const withoutSession = await record({ id: second.id, status: "delivered" })
+  assert.equal(withoutSession.response.status, 200)
+  assert.deepEqual(withoutSession.ops, ["update"])
+
+  const begun = (await app.add(start()))!
+  await read(app)
+  const startAcks: Record<string, string>[] = [
+    { id: begun.id, status: "queued" },
+    { id: begun.id, status: "delivered", session: "start-session" },
+    { id: begun.id, status: "ended" },
+  ]
+  for (const body of startAcks) {
+    const { response, ops } = await record(body)
+    assert.equal(response.status, 200)
+    assert.deepEqual(response.body, { recorded: true, status: body.status })
+    assert.deepEqual(ops, ["update"])
+  }
+})
+
+test("ack with answered callback keeps non-start ended in one store trip and checks answered only for active starts", async () => {
+  let answeredCalls = 0
+  const { app, calls } = setup({
+    answered: () => {
+      answeredCalls++
+      return true
+    },
+  })
+
+  const msg = (await app.add(comment("m1")))!
+  await read(app)
+  await ack(app, { id: msg.id, status: "working" })
+  const beforeCommentEnd = calls.length
+  const endedComment = await ack(app, { id: msg.id, status: "ended" })
+  assert.deepEqual(endedComment.body, { recorded: true, status: "ended" })
+  assert.deepEqual(calls.slice(beforeCommentEnd), ["update"])
+  assert.equal(answeredCalls, 0)
+
+  const begun = (await app.add(start()))!
+  await read(app)
+  assert.deepEqual((await ack(app, { id: begun.id, status: "ended" })).body, { recorded: true, status: "sent" })
+  assert.equal(answeredCalls, 0)
+  assert.equal((await ack(app, { id: begun.id, status: "delivered" })).status, 400)
+  await ack(app, { id: begun.id, status: "delivered", session: "s1" })
+  assert.deepEqual((await ack(app, { id: begun.id, status: "delivered" })).body, { recorded: true, status: "delivered" })
+  assert.deepEqual((await ack(app, { id: begun.id, status: "ended" })).body, { recorded: true, status: "replied" })
+  assert.equal(answeredCalls, 1)
+})
+
+test("idle long-poll without a room socket backs off 2s -> 4s -> 5s, resets on wake, and stops on abort", async () => {
+  const { channel } = fakeChannel()
+  const connectionTimes: number[] = []
+  const { app, calls, store } = setup({
+    channel: {
+      ...channel,
+      connections(owner) {
+        connectionTimes.push(Date.now() - START)
+        return channel.connections(owner)
+      },
+    },
+  })
+
+  const waiting = read(app, { wait: 50, id: "one" })
+  await flush()
+  await advance(50_000, 1000)
+  assert.equal((await waiting).status, 204)
+
+  const finds = calls.filter((name) => name === "find").length
+  assert.deepEqual(connectionTimes, [0, 2000, 6000, 11_000, 16_000, 21_000, 26_000, 31_000, 36_000, 41_000, 46_000])
+  assert.equal(finds, 12)
+
+  // A wake resets the backoff from 5000 ms back to 2000 ms so cross-worker events are picked up promptly.
+  const wakeRead = read(app, { wait: 30, id: "two", starts: "0" })
+  await flush()
+  await advance(7000, 1000)
+  // Adding a start wakes the owner, while this starts=0 reader skips it and re-enters nap at 2000 ms.
+  await app.add(start())
+  await flush()
+  await store.insert({ ...comment("m-other-worker"), id: "other-worker-2", status: "sent", createdAt: Date.now(), declined: [] })
+  await advance(2500, 500)
+  assert.equal((await wakeRead).body.events[0].id, "other-worker-2")
+
+  // Mid-nap abort settles at once without issuing an extra store.find.
+  const controller = new AbortController()
+  const aborting = answer(
+    app.feed(new Request(`${ORIGIN}/api/agent/feed?after=0&wait=50&starts=0`, {
+      headers: { authorization: "Bearer ada" },
+      signal: controller.signal,
+    })),
+  )
+  await flush()
+  const findsBeforeAbort = calls.filter((name) => name === "find").length
+  controller.abort()
+  await flush()
+  assert.equal((await aborting).status, 204)
+  assert.equal(calls.filter((name) => name === "find").length, findsBeforeAbort)
+})

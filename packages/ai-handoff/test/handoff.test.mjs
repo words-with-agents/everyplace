@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
@@ -191,4 +191,79 @@ test("rollback preserves cleanup across restart without reopening approval", asy
     assert.equal(read().id, undefined)
     resumed.propose({ sessionId, source, target, work })
   }
+})
+
+test("stageGit uses alternates from both a standard repository and a linked worktree without copying hooks or remotes", t => {
+  const repos = repositories(t)
+  const worktree = join(repos.parent, "target-worktree")
+  repos.git("-C", repos.repository, "worktree", "add", "-b", "wt-branch", worktree, repos.base)
+  t.after(() => {
+    try { repos.git("-C", repos.repository, "worktree", "remove", "--force", worktree) } catch {}
+  })
+
+  const hookMarker = join(repos.parent, "hook-ran")
+  const hookDir = join(repos.repository, ".git", "hooks")
+  mkdirSync(hookDir, { recursive: true })
+  const hookFile = join(hookDir, "post-checkout")
+  writeFileSync(hookFile, `#!/bin/sh\necho ran > "${hookMarker}"\n`)
+  chmodSync(hookFile, 0o755)
+  repos.git("-C", repos.repository, "remote", "add", "extra", "https://example.test/extra.git")
+
+  writeFileSync(repos.file, "staged edit")
+  repos.git("-C", repos.cwd, "add", "main")
+  writeFileSync(repos.file, "working edit")
+  const payload = captureGit({ ...repos, includeTracked: true })
+  const expectedObjects = join(repos.git("-C", repos.repository, "rev-parse", "--path-format=absolute", "--git-common-dir"), "objects")
+
+  for (const repository of [repos.repository, worktree]) {
+    const staged = stageGit({ repository, parent: repos.parent }, payload)
+    const alternatesPath = join(staged.cwd, ".git", "objects", "info", "alternates")
+    assert.equal(readFileSync(alternatesPath, "utf8"), expectedObjects + "\n")
+    assert.equal(statSync(alternatesPath).mode & 0o777, 0o600)
+    assert.equal(existsSync(hookMarker), false)
+    assert.equal(existsSync(join(staged.cwd, ".git", "hooks", "post-checkout")), false)
+    assert.equal(repos.git("-C", staged.cwd, "remote"), "")
+    assert.equal(repos.git("-C", staged.cwd, "for-each-ref"), "")
+    assert.equal(repos.git("-C", staged.cwd, "rev-parse", "HEAD"), payload.tip)
+    assert.equal(repos.git("-C", staged.cwd, "show", ":main"), "staged edit")
+    assert.equal(readFileSync(join(staged.cwd, "main"), "utf8"), "working edit")
+    staged.discard()
+    assert.equal(existsSync(staged.cwd), false)
+  }
+
+  assert.equal(readFileSync(join(repos.repository, "main"), "utf8"), "first")
+  assert.equal(readFileSync(join(worktree, "main"), "utf8"), "first")
+})
+
+test("stageGit supports empty bundle when tip equals base and preserves errors for invalid repo or base", t => {
+  const repos = repositories(t)
+  const cleanPayload = captureGit({ cwd: repos.repository, base: repos.base })
+  assert.equal(cleanPayload.bundle, "")
+  const staged = stageGit(repos, cleanPayload)
+  assert.equal(repos.git("-C", staged.cwd, "rev-parse", "HEAD"), repos.base)
+  assert.equal(readFileSync(join(staged.cwd, "main"), "utf8"), "first")
+  staged.discard()
+
+  const emptyDir = join(repos.parent, "not-a-repo")
+  mkdirSync(emptyDir)
+  assert.throws(() => stageGit({ repository: emptyDir, parent: repos.parent }, cleanPayload))
+  assert.throws(() => stageGit({ repository: join(repos.parent, "missing"), parent: repos.parent }, cleanPayload))
+  assert.throws(() => stageGit(repos, { ...cleanPayload, base: "0".repeat(40) }))
+  assert.throws(() => stageGit(repos, { ...cleanPayload, tip: "0".repeat(40) }))
+  assert.deepEqual(readdirSync(repos.parent).filter(name => name.startsWith("agent-")), [])
+})
+
+test("captureGit with includeTracked false rejects binary tracked edits without producing a diff", t => {
+  const repos = repositories(t)
+  const blob = join(repos.cwd, "blob.bin")
+  writeFileSync(blob, Buffer.alloc(64 * 1024, 0x11))
+  repos.git("-C", repos.cwd, "add", "blob.bin")
+  repos.git("-C", repos.cwd, "commit", "-m", "add binary")
+
+  const clean = captureGit(repos)
+  assert.equal(clean.staged, "")
+  assert.equal(clean.patch, "")
+
+  writeFileSync(blob, Buffer.alloc(1024 * 1024, 0x22))
+  assert.throws(() => captureGit(repos), /Commit changes or opt in to tracked edits\./)
 })
