@@ -10,7 +10,6 @@ import {
   createWorkspace,
   deviceSync,
   getWorkspace,
-  getWorkspaceWithInventory,
   machineFromToken,
   saveItem,
   setSkillTarget,
@@ -104,16 +103,20 @@ test("migration metadata, idempotency, upgrade path, and dead automatic row clea
   `)
 
   const ws = await createWorkspace(db, "owner", "Work")
-  const laptop = await pairComputer(db, "owner", ws.id, "Laptop")
-  const desktop = await pairComputer(db, "owner", ws.id, "Desktop")
-  await db.update(everyplaceMachines).set({ skillTargets: true, connectionTargets: true, skillFiles: true, agentFiles: [] })
+  const laptopId = "mc_r9laptop01"
+  const desktopId = "mc_r9desktop2"
+  sqlite.exec(`
+    INSERT INTO machines (id, workspace_id, name, token_hash, last_seen, skill_targets, connection_targets, skill_files, agent_files, created_at)
+      VALUES ('${laptopId}', '${ws.id}', 'Laptop', 'tok_r9_laptop', ${now}, 1, 1, 1, '[]', ${now}),
+             ('${desktopId}', '${ws.id}', 'Desktop', 'tok_r9_desktop', ${now}, 1, 1, 1, '[]', ${now});
+  `)
 
-  const optInSkill = await saveItem(db, "owner", ws.id, { kind: "skill", name: "optin-skill", body: "Skill body", machineId: laptop.machineId })
-  const optInConn = await saveItem(db, "owner", ws.id, { kind: "connection", name: "OptInConn", body: "https://example.org/mcp", machineId: laptop.machineId })
-  const optInInstr = await saveItem(db, "owner", ws.id, { kind: "instruction", name: "optin.md", body: "Only laptop.", machineId: laptop.machineId })
+  const optInSkill = await saveItem(db, "owner", ws.id, { kind: "skill", name: "optin-skill", body: "Skill body", machineId: laptopId })
+  const optInConn = await saveItem(db, "owner", ws.id, { kind: "connection", name: "OptInConn", body: "https://example.org/mcp", machineId: laptopId })
+  const optInInstr = await saveItem(db, "owner", ws.id, { kind: "instruction", name: "optin.md", body: "Only laptop.", machineId: laptopId })
   // Manual override (automatic = 0) on opt-in skill and opt-in instruction must survive migration.
-  await setSkillTarget(db, "owner", ws.id, laptop.machineId, { itemId: optInSkill.id, agent: "codex", enabled: true })
-  await setSkillTarget(db, "owner", ws.id, laptop.machineId, { itemId: optInInstr.id, agent: "claude", enabled: false })
+  await setSkillTarget(db, "owner", ws.id, laptopId, { itemId: optInSkill.id, agent: "codex", enabled: true })
+  await setSkillTarget(db, "owner", ws.id, laptopId, { itemId: optInInstr.id, agent: "claude", enabled: false })
 
   // Pre-migration: opt-in skill (3 remaining automatic rows) + opt-in connection (4 automatic rows) = 7 dead rows.
   assert.equal(
@@ -125,9 +128,9 @@ test("migration metadata, idempotency, upgrade path, and dead automatic row clea
     4,
   )
 
-  const preWs = await getWorkspaceWithInventory(db, "owner", ws.id)
-  const laptopMachine = await machineFromToken(db, `Bearer ${laptop.token}`)
-  const desktopMachine = await machineFromToken(db, `Bearer ${desktop.token}`)
+  const preWs = await getWorkspace(db, "owner", ws.id)
+  const laptopMachine = { id: laptopId, workspaceId: ws.id, skillsOnly: false, discoveryId: null, doctor: null, accountSelection: null }
+  const desktopMachine = { id: desktopId, workspaceId: ws.id, skillsOnly: false, discoveryId: null, doctor: null, accountSelection: null }
   const syncPoll = { since: -1, applied: -1, skillTargets: true, connectionTargets: true, skillFiles: true }
   const preLaptopSync = await deviceSync(db, laptopMachine, syncPoll)
   const preDesktopSync = await deviceSync(db, desktopMachine, syncPoll)
@@ -169,7 +172,7 @@ test("migration metadata, idempotency, upgrade path, and dead automatic row clea
   )
 
   // Workspace exclusions/overrides/items and deviceSync outputs are bit-exact identical across the migration.
-  const postWs = await getWorkspaceWithInventory(db, "owner", ws.id)
+  const postWs = await getWorkspace(db, "owner", ws.id)
   assert.deepEqual(postWs.items, preWs.items)
   assert.deepEqual(
     postWs.machines.map((m) => ({ id: m.id, exclusions: m.exclusions, overrides: m.overrides })),

@@ -16,7 +16,7 @@ const palette = computed(() => {
 </script>
 
 <template>
-  <img v-if="icon?.startsWith('data:')" :src="icon" alt="" class="aspect-[122/84] object-contain" />
+  <img v-if="icon?.startsWith('data:') || icon?.startsWith('/')" :src="icon" alt="" class="aspect-[122/84] object-contain" />
   <svg v-else viewBox="0 0 122 84" aria-hidden="true" style="--ink:#17202e;--canvas:#d0d7df;--quiet:#677384;--surface:#e6e9ec;--accent-ink:#61edaf">
     <defs>
       <linearGradient :id="id + '-sky'" x2="0" y2="1">
