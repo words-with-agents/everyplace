@@ -1280,3 +1280,31 @@ test("collect pools usage.db across incremental appends, detects external proces
   assert.equal(child.status, 0, child.stderr)
   assert.ok(elapsedMs < 2000, `expected process with pooled usage.db handle to exit promptly (<2000ms), took ${elapsedMs}ms`)
 })
+
+test("watch ticks reuse cursor stamps until the full sweep", async t => {
+  const { DatabaseSync } = await import("node:sqlite")
+  closeUsagePool()
+  t.after(() => closeUsagePool())
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const { home, data, write } = setup(t)
+  write(join(home, ".claude", "projects", "watch", "session.jsonl"), "")
+  const prepare = t.mock.method(DatabaseSync.prototype, "prepare")
+  const loads = () => prepare.mock.calls.filter(call => call.arguments[0] === "SELECT id, cursor FROM files").length
+  await collect({ home, data, now: NOW })
+  assert.equal(loads(), 1)
+  t.mock.timers.tick(30_000)
+  await collect({ home, data, now: NOW + 30_000 })
+  assert.equal(loads(), 1)
+  await collect({ home, data, now: NOW + 300_000 })
+  assert.equal(loads(), 2)
+})
+
+test("concurrent collectors beyond pool capacity keep active handles open", async t => {
+  t.after(() => closeUsagePool())
+  const scans = Array.from({ length: 5 }, () => {
+    const { home, data, write } = setup(t)
+    write(join(home, ".claude", "projects", "parallel", "session.jsonl"), "")
+    return collect({ home, data, now: NOW })
+  })
+  for (const result of await Promise.all(scans)) assert.equal(result.files, 1)
+})

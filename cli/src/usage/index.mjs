@@ -23,7 +23,6 @@ const ROLLOUT_ID = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 const TRANSCRIPT_CURSOR_VERSION = 4
 const SAFE_REDACTION = { builtins: ["bearer", "apiKeys", "privateKey", "urlPassword", "jwt", "email"] }
 const SCAN_CACHE_LIMIT = 4
-const IDLE_CLOSE_MS = 3_000
 const MAINTAIN_EVERY_MS = 3_600_000
 const DIR_SETTLE_MS = 2_000
 const HOT_FILE_MS = 60 * 60_000
@@ -154,12 +153,14 @@ function getScanCache(key) {
   return entry
 }
 
-function setScanCache(key, entry) {
-  const prev = scanCache.get(key)
-  if (prev && prev !== entry && prev.pool !== entry.pool) closePool(prev.pool)
-  scanCache.delete(key)
-  while (scanCache.size >= SCAN_CACHE_LIMIT) deleteScanCache(scanCache.keys().next().value)
-  scanCache.set(key, entry)
+function makeScanCacheRoom() {
+  if (scanCache.size < SCAN_CACHE_LIMIT) return true
+  for (const [key, entry] of scanCache) {
+    if (entry.busy) continue
+    deleteScanCache(key)
+    return true
+  }
+  return false
 }
 
 function prepareHandle(db) {
@@ -223,7 +224,8 @@ function createPool(data, file, cacheKey) {
 function schedulePoolClose(pool) {
   if (!pool || pool.closed) return
   if (pool.timer) clearTimeout(pool.timer)
-  pool.timer = setTimeout(pool.close, IDLE_CLOSE_MS)
+  // Keep data_version comparable across watch ticks until a full sweep is due.
+  pool.timer = setTimeout(pool.close, FULL_SWEEP_MS)
   pool.timer.unref()
 }
 
@@ -281,7 +283,7 @@ async function collectWith({ home, data, now = Date.now() }, onDb) {
   const file = join(data, "usage", "usage.db")
   const cacheKey = `${home}\0${data}`
   let cached = getScanCache(cacheKey)
-  const ownsCache = !cached?.busy
+  const ownsCache = cached ? !cached.busy : makeScanCacheRoom()
   let handle
   let pool = null
   let useCache = false
@@ -345,7 +347,7 @@ async function collectWith({ home, data, now = Date.now() }, onDb) {
       fullScanWallAt: useCache ? cached.fullScanWallAt : 0,
       fullScanNow: useCache ? cached.fullScanNow : 0,
     }
-    setScanCache(cacheKey, cacheEntry)
+    scanCache.set(cacheKey, cacheEntry)
   }
 
   const { db, hash, write, stmts } = handle
