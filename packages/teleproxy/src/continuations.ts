@@ -5,8 +5,9 @@ export const turnStateHeader = "x-codex-turn-state"
 export const codexResponseHeaders = [turnStateHeader, "x-reasoning-included"]
 
 const maxObservedBytes = 1024 * 1024
-// JSON can encode any character in an event name or limit code as a Unicode escape.
-const escapeNeedle = Buffer.from("\\u")
+// JSON can encode any ASCII character in an event name or limit code as \u0020-\u007f.
+const asciiEscapeNeedle = Buffer.from("\\u00")
+const maxEscapeChecks = 8
 const wsMetadataNeedle = Buffer.from("response.metadata")
 const limitNeedle = Buffer.from("usage_limit_reached")
 const responseCNeedle = Buffer.from("response.c")
@@ -269,7 +270,7 @@ export function observeWebSocketTurnState(bind: (state: string) => void, onLimit
   function inspect(complete: Buffer) {
     const relevant = complete.includes(wsMetadataNeedle)
       || (onLimit && complete.includes(limitNeedle))
-      || complete.includes(escapeNeedle)
+      || hasAsciiUnicodeEscape(complete)
     if (!relevant) return
     let event
     try {
@@ -390,24 +391,52 @@ function findBufferEventBoundary(buf: Buffer, from: number, len = buf.length): b
   return false
 }
 
-function findLastEventBreakEnd(buf: Buffer): number {
-  let i = buf.lastIndexOf(0x0a)
-  while (i >= 1) {
-    const prev = buf[i - 1]
-    if (prev === 0x0a) {
-      if (i >= 2 && buf[i - 2] === 0x0a) return -1
-      return i + 1
+function hasAsciiUnicodeEscape(buf: Buffer, from = 0): boolean {
+  let pos = from
+  let matches = 0
+  while (pos < buf.length) {
+    const at = buf.indexOf(asciiEscapeNeedle, pos)
+    if (at === -1) return false
+    if (++matches > maxEscapeChecks) return true
+    let slashes = 0
+    for (let i = at - 1; i >= from && buf[i] === 0x5c; i--) slashes++
+    if ((slashes & 1) === 0) {
+      if (at + 4 >= buf.length) return true
+      const hi = buf[at + 4]
+      if (hi >= 0x32 && hi <= 0x37) return true
     }
-    if (i >= 2 && prev === 0x0d && buf[i - 2] === 0x0a) return i + 1
-    i = buf.lastIndexOf(0x0a, i - 1)
+    pos = at + 4
   }
-  return 0
+  return false
 }
 
-function mayBeRelevantChunk(chunk: Buffer, ok: boolean, hasLimit: boolean): boolean {
-  return (ok && chunk.includes(responseCNeedle))
-    || (hasLimit && chunk.includes(limitNeedle))
-    || ((ok || hasLimit) && chunk.includes(escapeNeedle))
+function findLastEventBreakEnd(buf: Buffer, from = 0): number {
+  let i = buf.lastIndexOf(0x0a)
+  while (i > from) {
+    const prev = buf[i - 1]
+    if (prev === 0x0a) {
+      if (i - 2 >= from && (buf[i - 2] === 0x0a || (buf[i - 2] === 0x0d && i - 3 >= from && buf[i - 3] === 0x0a))) return -1
+      return i + 1
+    }
+    if (i - 2 >= from && prev === 0x0d && buf[i - 2] === 0x0a) {
+      if (i - 3 >= from && (buf[i - 3] === 0x0a || (buf[i - 3] === 0x0d && i - 4 >= from && buf[i - 4] === 0x0a))) return -1
+      return i + 1
+    }
+    i = buf.lastIndexOf(0x0a, i - 1)
+  }
+  return from
+}
+
+function mayBeRelevantChunk(chunk: Buffer, from: number, ok: boolean, hasLimit: boolean): boolean {
+  return (ok && chunk.includes(responseCNeedle, from))
+    || (hasLimit && chunk.includes(limitNeedle, from))
+    || ((ok || hasLimit) && hasAsciiUnicodeEscape(chunk, from))
+}
+
+function skipIrrelevantTail(chunk: Buffer, from: number, ok: boolean, hasLimit: boolean): number {
+  if (from >= chunk.length) return from
+  if (mayBeRelevantChunk(chunk, from, ok, hasLimit)) return -1
+  return findLastEventBreakEnd(chunk, from)
 }
 
 function createResponseObserver(sse: boolean, ok: boolean, bind: (id: string) => void, onLimit?: OnLimit) {
@@ -441,7 +470,7 @@ function createResponseObserver(sse: boolean, ok: boolean, bind: (id: string) =>
     if (event.length === 0 || event.length > maxObservedBytes) return
     const relevant = (hasLimit && event.includes(limitNeedle))
       || (ok && event.includes(responseCNeedle) && (event.includes(responseCreatedNeedle) || event.includes(responseCompletedNeedle)))
-      || ((ok || hasLimit) && event.includes(escapeNeedle))
+      || ((ok || hasLimit) && hasAsciiUnicodeEscape(event))
     if (!relevant) return
     record(event.toString("utf8").split(/\r?\n/).filter(line => line.startsWith("data:")).map(line => line.slice(5)).join("\n"))
   }
@@ -450,15 +479,11 @@ function createResponseObserver(sse: boolean, ok: boolean, bind: (id: string) =>
     if (chunk.length === 0) return
     let cursor = 0
     let skipped = false
-    if (!firstEvent && pendingLen === 0 && !oversized && !mayBeRelevantChunk(chunk, ok, hasLimit)) {
-      const len = chunk.length
-      if (len >= 2 && chunk[len - 1] === 0x0a && (chunk[len - 2] === 0x0a || (len >= 3 && chunk[len - 2] === 0x0d && chunk[len - 3] === 0x0a))) {
-        return
-      }
-      const lastEnd = findLastEventBreakEnd(chunk)
-      if (lastEnd >= 0) {
-        if (lastEnd === len) return
-        cursor = lastEnd
+    if (!firstEvent && pendingLen === 0 && !oversized) {
+      const next = skipIrrelevantTail(chunk, 0, ok, hasLimit)
+      if (next >= 0) {
+        if (next === chunk.length) return
+        cursor = next
         skipped = true
       }
     }
@@ -493,6 +518,12 @@ function createResponseObserver(sse: boolean, ok: boolean, bind: (id: string) =>
         oversized = false
         tailLen = 0
         cursor = end - prevTailLen
+        const next = skipIrrelevantTail(chunk, cursor, ok, hasLimit)
+        if (next >= 0) {
+          if (next === chunk.length) return
+          cursor = next
+          skipped = true
+        }
       }
     }
 
@@ -512,10 +543,26 @@ function createResponseObserver(sse: boolean, ok: boolean, bind: (id: string) =>
           pendingLen = 0
           oversized = false
           tailLen = 0
-        } else {
-          observeSseEvent(chunk.subarray(cursor, start))
+          cursor = end
+          const next = skipIrrelevantTail(chunk, cursor, ok, hasLimit)
+          if (next >= 0) {
+            if (next === chunk.length) return
+            cursor = next
+            break
+          }
+          continue
         }
+        const wasFirst = firstEvent
+        observeSseEvent(chunk.subarray(cursor, start))
         cursor = end
+        if (wasFirst) {
+          const next = skipIrrelevantTail(chunk, cursor, ok, hasLimit)
+          if (next >= 0) {
+            if (next === chunk.length) return
+            cursor = next
+            break
+          }
+        }
       }
     }
 
@@ -566,7 +613,7 @@ function createResponseObserver(sse: boolean, ok: boolean, bind: (id: string) =>
     const raw = pendingChunks.length === 1
       ? pendingChunks[0]
       : pendingChunks.length === 0 ? emptyBuf : Buffer.concat(pendingChunks, pendingLen)
-    if (ok || (hasLimit && (raw.includes(limitNeedle) || raw.includes(escapeNeedle)))) {
+    if (ok || (hasLimit && (raw.includes(limitNeedle) || hasAsciiUnicodeEscape(raw)))) {
       record(raw.toString("utf8"))
     }
   }
