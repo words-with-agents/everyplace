@@ -30,11 +30,12 @@ test("entry avoids eager motion, toast, and auth modules", () => {
 test("nuxt config swaps @vite-hub/ui eager plugin for deferred motion and strips static motion imports from config chunk", () => {
   const nuxtConfig = readFileSync(new URL("../nuxt.config.ts", import.meta.url), "utf8")
   assert.ok(nuxtConfig.includes("/@vite-hub/ui/dist/runtime/nuxt-plugin.js"), "nuxt.config.ts should match @vite-hub/ui nuxt-plugin")
-  assert.ok(nuxtConfig.includes("app/plugins/vitehub-ui-deferred.ts"), "nuxt.config.ts should swap in vitehub-ui-deferred.ts")
+  assert.ok(nuxtConfig.includes("scripts/vitehub-ui-deferred.ts"), "nuxt.config.ts should swap in vitehub-ui-deferred.ts")
+  assert.equal(existsSync(new URL("../app/plugins/vitehub-ui-deferred.ts", import.meta.url)), false, "deferred plugin must live outside app/plugins so Nuxt does not auto-register it twice")
   assert.ok(nuxtConfig.includes('"app:resolve"'), "nuxt.config.ts should perform the plugin swap in app:resolve after modules:done")
   assert.ok(nuxtConfig.includes("viteHubUIDeferMotionPlugin()"), "nuxt.config.ts should register viteHubUIDeferMotionPlugin")
 
-  const pluginSource = readFileSync(new URL("../app/plugins/vitehub-ui-deferred.ts", import.meta.url), "utf8")
+  const pluginSource = readFileSync(new URL("../scripts/vitehub-ui-deferred.ts", import.meta.url), "utf8")
   assert.ok(pluginSource.includes("createViteHubUIWithDeferredMotion"), "deferred plugin should use createViteHubUIWithDeferredMotion")
   assert.equal(/\bcreateViteHubUI\(/.test(pluginSource), false, "deferred plugin must not call eager createViteHubUI")
   assert.ok(pluginSource.includes("motion: false"), "deferred plugin should keep global document motion off by default")

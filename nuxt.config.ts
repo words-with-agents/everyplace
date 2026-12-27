@@ -12,7 +12,7 @@ import { viewPath, workspaceViews } from "./shared/workspace-routes.ts"
 
 const workspacePaths = [...workspaceViews.map(viewPath), "/dashboard"]
 const VITEHUB_UI_PLUGIN_SUFFIX = "/@vite-hub/ui/dist/runtime/nuxt-plugin.js"
-const DEFERRED_VITEHUB_UI_PLUGIN = `${import.meta.dirname}/app/plugins/vitehub-ui-deferred.ts`
+const DEFERRED_VITEHUB_UI_PLUGIN = `${import.meta.dirname}/scripts/vitehub-ui-deferred.ts`
 
 const hosted = process.env.EVERYPLACE_HOST === "cloudflare"
 const databaseId = process.env.EVERYPLACE_D1_DATABASE_ID?.trim() ?? ""
