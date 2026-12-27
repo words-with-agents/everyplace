@@ -73,10 +73,10 @@ async function setup() {
   const [ws] = await privateWorkspaces(db, "owner")
   const pair = async (name: string) => machineFromToken(db, "Bearer " + (await pairComputer(db, "owner", ws!.id, name)).token)
   const laptop = await pair("Laptop")
-  const create = (extra: Record<string, unknown> = {}) => createTask(db, "owner", v.parse(TaskBody, {
+  const create = (extra: Record<string, unknown> = {}, now = T0) => createTask(db, "owner", v.parse(TaskBody, {
     id: ws!.id, name: "Morning review", prompt: "Review open pull requests.", provider: "claudeAgent", model: "claude-sonnet-5-5",
     project: "everyplace", schedule: hourly, ...extra,
-  }), T0)
+  }), now)
   const update = (taskId: string, change: Record<string, unknown>, now: number) =>
     updateTask(db, "owner", v.parse(TaskUpdate, { id: ws!.id, taskId, ...change }), now)
   const runRows = (taskId: string) => db.select().from(webhookDeliveries).where(eq(webhookDeliveries.webhookId, taskId))
@@ -212,7 +212,7 @@ test("a computer claims and reports a scheduled run like any delivery", async ()
 
 test("the task list keeps the last 12 runs of each task", async () => {
   const { db, ws, create } = await setup()
-  const [first, second] = [await create(), await create({ name: "Second" })]
+  const [first, second] = [await create(), await create({ name: "Second" }, T0 + 1)]
   for (let i = 0; i < 15; i++) await runTask(db, "owner", ws.id, first.id, T0 + i)
   await runTask(db, "owner", ws.id, second.id, T0)
   const { tasks } = await listTasks(db, "owner", ws.id)

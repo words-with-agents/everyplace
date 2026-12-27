@@ -26,6 +26,8 @@ export const everyplaceWorkspaces = sqliteTable(
     primaryMachineId: text("primary_machine_id").references((): AnySQLiteColumn => everyplaceMachines.id, { onDelete: "set null" }),
     name: text("name").notNull(),
     logo: text("logo"),
+    // One 12-char digest or dirty sentinel per profile, set eagerly on logo write and overwritten lazily on read.
+    logoTag: text("logo_tag"),
     importProfile: text("import_profile").notNull().default(""),
     revision: integer("revision").notNull().default(0),
     agentAccess: text("agent_access", { enum: ["off", "read", "publish"] }).notNull().default("off"),
@@ -163,7 +165,12 @@ export const computerActions = sqliteTable(
     parentId: text("parent_id"),
     project: text("project"),
   },
-  table => [primaryKey({ columns: [table.machineId, table.id] }), index("computer_actions_machine_at_idx").on(table.machineId, table.at)],
+  table => [
+    primaryKey({ columns: [table.machineId, table.id] }),
+    index("computer_actions_machine_at_idx").on(table.machineId, table.at),
+    // Covers per-machine newest-first cursor seeks in workspaceActions without a temp B-tree for `id DESC`.
+    index("computer_actions_machine_at_id_idx").on(table.machineId, table.at, table.id),
+  ],
 )
 
 /** The workspace an approved device request joins, keyed by a hash of its user code. `usedAt` is set by the one claim. */
@@ -410,10 +417,16 @@ export const webhooks = sqliteTable("webhooks", {
   schedule: text("schedule", { mode: "json" }).$type<TaskSchedule>(),
   /** The next slot of a task that is not paused. The slot's time is also the replay key of its run. */
   nextRunAt: integer("next_run_at"),
+  /** Monotonic integer incremented on public field edits for zero-blob ETag checks; one value per webhook or task, overwritten in place. */
+  rowVersion: integer("row_version").notNull().default(1),
 }, t => [
   index("webhooks_workspace_idx").on(t.workspaceId),
   index("webhooks_machine_idx").on(t.machineId),
   index("webhooks_next_run_idx").on(t.nextRunAt).where(sql`${t.nextRunAt} IS NOT NULL`),
+  // Covers scheduled task ETag checks without touching prompt/options/schedule blobs.
+  index("webhooks_workspace_tasks_meta_idx").on(t.workspaceId, t.createdAt, t.id, t.rowVersion, t.machineId, t.enabled, t.nextRunAt).where(sql`${t.schedule} IS NOT NULL`),
+  // Covers webhook ETag checks without touching prompt/filters/signature blobs.
+  index("webhooks_workspace_hooks_meta_idx").on(t.workspaceId, t.createdAt, t.id, t.rowVersion, t.machineId, t.enabled).where(sql`${t.schedule} IS NULL`),
 ])
 
 /** One row per request. `state` follows an accepted delivery from queued to the session the computer started. */

@@ -102,8 +102,27 @@ export async function createTask(db: Db, userId: string, body: v.InferOutput<typ
   }
 }
 
+const taskMetaColumns = {
+  id: webhooks.id,
+  rowVersion: webhooks.rowVersion,
+  machineId: webhooks.machineId,
+  enabled: webhooks.enabled,
+  nextRunAt: webhooks.nextRunAt,
+  createdAt: webhooks.createdAt,
+}
+
+type TaskMetaRow = Pick<typeof webhooks.$inferSelect, keyof typeof taskMetaColumns>
+
 function taskRowsQuery(db: Db, workspaceId: string) {
-  return db.select(taskColumns).from(webhooks).where(tasksIn(workspaceId)).orderBy(asc(webhooks.createdAt))
+  return db.select(taskColumns).from(webhooks).where(tasksIn(workspaceId)).orderBy(asc(webhooks.createdAt), asc(webhooks.id))
+}
+
+function taskRowsWithVersionQuery(db: Db, workspaceId: string) {
+  return db.select({ ...taskColumns, rowVersion: webhooks.rowVersion }).from(webhooks).where(tasksIn(workspaceId)).orderBy(asc(webhooks.createdAt), asc(webhooks.id))
+}
+
+function taskMetaRowsQuery(db: Db, workspaceId: string) {
+  return db.select(taskMetaColumns).from(webhooks).where(tasksIn(workspaceId)).orderBy(asc(webhooks.createdAt), asc(webhooks.id))
 }
 
 function topTaskRunsSubquery(db: Db) {
@@ -145,17 +164,14 @@ function summarizeTaskRuns(runs: Awaited<ReturnType<typeof taskRunsQuery>>) {
 
 function formatTasksEtag(
   workspaceId: string,
-  rows: Awaited<ReturnType<typeof taskRowsQuery>>,
+  rows: readonly TaskMetaRow[],
   summaries: ReturnType<typeof summarizeTaskRuns>,
 ) {
   const hash = createHash("sha256")
   hash.update(workspaceId)
   hash.update("\0")
   for (const t of rows) {
-    hash.update("\x1e")
-    hash.update(`${t.id}\x1f${t.name.length}:${t.name}\x1f${t.enabled ? 1 : 0}\x1f${t.prompt.length}:`)
-    hash.update(t.prompt)
-    hash.update(`\x1f${JSON.stringify(t.schedule)}\x1f${t.nextRunAt ?? ""}\x1f${t.provider}\x1f${t.model}\x1f${JSON.stringify(t.options)}\x1f${t.project.length}:${t.project}\x1f${t.worktreeBase ?? ""}\x1f${t.machineId ?? ""}\x1f${t.anyComputer ? 1 : 0}\x1f${t.createdAt}`)
+    hash.update(`\x1e${t.id}\x1f${t.rowVersion}\x1f${t.enabled ? 1 : 0}\x1f${t.nextRunAt ?? ""}\x1f${t.machineId ?? ""}\x1f${t.createdAt}`)
   }
   hash.update("\0")
   hash.update(JSON.stringify(summaries))
@@ -163,12 +179,12 @@ function formatTasksEtag(
 }
 
 function buildTaskList(
-  rows: Awaited<ReturnType<typeof taskRowsQuery>>,
+  rows: readonly (Awaited<ReturnType<typeof taskRowsQuery>>[number] & { rowVersion?: number })[],
   runs: Awaited<ReturnType<typeof taskRunsQuery>>,
 ) {
   const byTask = Map.groupBy(runs, run => run.taskId)
   return {
-    tasks: rows.map(task => ({
+    tasks: rows.map(({ rowVersion: _rowVersion, ...task }) => ({
       ...task,
       // `scheduledFor` is the slot a run belongs to, and null for a run started by hand.
       runs: (byTask.get(task.id) ?? [])
@@ -191,16 +207,16 @@ export async function listTasksResponse(
   ifNoneMatch?: string | null,
 ): Promise<ListTasksResponse> {
   if (ifNoneMatch) {
-    const [owned, rows, summaries] = await batchQueries(db, [
+    const [owned, metaRows, summaries] = await batchQueries(db, [
       () => ownWorkspaceQuery(db, userId, workspaceId),
-      () => taskRowsQuery(db, workspaceId),
+      () => taskMetaRowsQuery(db, workspaceId),
       () => taskRunSummaryQuery(db, workspaceId),
     ] as const)
     if (!owned[0]) throw notFound()
-    const etag = formatTasksEtag(workspaceId, rows, summaries)
+    const etag = formatTasksEtag(workspaceId, metaRows, summaries)
     if (etagMatches(ifNoneMatch, etag)) return { status: 304, etag }
     const [freshRows, freshRuns] = await batchQueries(db, [
-      () => taskRowsQuery(db, workspaceId),
+      () => taskRowsWithVersionQuery(db, workspaceId),
       () => taskRunsQuery(db, workspaceId),
     ] as const)
     const freshEtag = formatTasksEtag(workspaceId, freshRows, summarizeTaskRuns(freshRuns))
@@ -208,7 +224,7 @@ export async function listTasksResponse(
   }
   const [owned, rows, runs] = await batchQueries(db, [
     () => ownWorkspaceQuery(db, userId, workspaceId),
-    () => taskRowsQuery(db, workspaceId),
+    () => taskRowsWithVersionQuery(db, workspaceId),
     () => taskRunsQuery(db, workspaceId),
   ] as const)
   if (!owned[0]) throw notFound()
