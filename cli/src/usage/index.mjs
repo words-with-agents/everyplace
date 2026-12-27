@@ -33,6 +33,557 @@ const YIELD_CHECK_EVERY = 64
 const YIELD_MAX_VISITED = 1024
 const BATCH_LIMIT = 256
 
+const FAST_WIN = 512
+const CODEX_HEADER_CHARS = 4096
+const CODEX_SKILL_SCAN_BYTES = 49_152
+const AMBIGUOUS = Symbol("ambiguous")
+const B_TYPE = Buffer.from('"type"')
+const B_SESSION_ID = Buffer.from('"sessionId"')
+const B_CWD = Buffer.from('"cwd"')
+const B_TIMESTAMP = Buffer.from('"timestamp"')
+const B_CALL_ID = Buffer.from('"call_id"')
+const B_NAME = Buffer.from('"name"')
+const K_CWD = { full: B_CWD, anchor: Buffer.from('cwd"'), offset: 1 }
+const K_CALL_ID = { full: B_CALL_ID, anchor: Buffer.from('_id"'), offset: 5 }
+const K_FORKED_FROM = { full: Buffer.from('"forkedFrom"'), anchor: Buffer.from('From"'), offset: 7 }
+const K_ENTRYPOINT = { full: Buffer.from('"entrypoint"'), anchor: Buffer.from('ypoint"'), offset: 5 }
+const K_IS_META = { full: Buffer.from('"isMeta"'), anchor: Buffer.from('Meta"'), offset: 3 }
+const K_IS_ERROR = { full: Buffer.from('"is_error"'), anchor: Buffer.from('is_err'), offset: 1 }
+const K_ROLE = { full: Buffer.from('"role"'), anchor: Buffer.from('role"'), offset: 1 }
+const K_TEXT = { full: Buffer.from('"text"'), anchor: Buffer.from('xt"'), offset: 3 }
+const K_TOOL_RESULT = { full: Buffer.from('"tool_result"'), anchor: Buffer.from('tool_res'), offset: 1 }
+const K_TOOL_USE_RESULT = { full: Buffer.from('"toolUseResult"'), anchor: Buffer.from('UseResult"'), offset: 5 }
+const B_SKILL_MD = Buffer.from("SKILL.md")
+const B_ESC_U = Buffer.from("\\u")
+const B_JSON_NL_OUTPUT = Buffer.from("\\nOutput:")
+const B_QUOTE = Buffer.from('"')
+
+const isJsonWs = b => b === 0x20 || b === 0x09 || b === 0x0a || b === 0x0d
+
+function findUnescapedQuote(buf, from = 0) {
+  let pos = from
+  for (let tries = 0; tries < 8; tries++) {
+    const idx = buf.indexOf(B_QUOTE, pos)
+    if (idx === -1) return -1
+    if (idx === 0 || buf[idx - 1] !== 0x5c) return idx
+    let bs = 0
+    for (let j = idx - 1; j >= 0 && buf[j] === 0x5c; j--) bs++
+    if ((bs & 1) === 0) return idx
+    pos = idx + 1
+  }
+  return buf.length
+}
+
+// Searches for a quoted JSON token via a rare-first-byte SIMD anchor (e.g. `From"` for `"forkedFrom"`),
+// then verifies the full token and an unescaped leading `"`.
+function findKey(buf, spec, from = 0) {
+  const { full, anchor, offset } = spec
+  let pos = from + offset
+  for (let tries = 0; tries < 64; tries++) {
+    const idx = buf.indexOf(anchor, pos)
+    if (idx === -1) return -1
+    const q = idx - offset
+    if (q >= from && q + full.length <= buf.length && buf.compare(full, 0, full.length, q, q + full.length) === 0) {
+      if (q === 0 || buf[q - 1] !== 0x5c) return q
+      let bs = 0
+      for (let j = q - 1; j >= 0 && buf[j] === 0x5c; j--) bs++
+      if ((bs & 1) === 0) return q
+    }
+    pos = idx + anchor.length
+  }
+  return buf.length
+}
+
+const hasKey = (buf, spec, from = 0) => findKey(buf, spec, from) !== -1
+
+function findTopProperty(buf, spec, from = 0) {
+  const q = findKey(buf, spec, from)
+  if (q <= 0 || q >= buf.length) return -1
+  const prev = buf[q - 1]
+  if (prev !== 0x2c && prev !== 0x7b && !isJsonWs(prev)) return -1
+  let i = q + spec.full.length
+  while (i < buf.length && isJsonWs(buf[i])) i++
+  return i < buf.length && buf[i] === 0x3a ? q : -1
+}
+
+function readPlainString(buf, quotePos, limit) {
+  const start = quotePos + 1
+  for (let i = start; i < limit; i++) {
+    const b = buf[i]
+    if (b === 0x22) return { value: buf.toString("utf8", start, i), end: i + 1 }
+    if (b === 0x5c || b < 0x20) return AMBIGUOUS
+  }
+  return null
+}
+
+function skipJsonString(buf, quotePos, limit) {
+  for (let i = quotePos + 1; i < limit; i++) {
+    const b = buf[i]
+    if (b === 0x5c) {
+      i++
+      continue
+    }
+    if (b === 0x22) return i + 1
+  }
+  return -1
+}
+
+function skipJsonValue(buf, pos, limit) {
+  if (pos >= limit) return -1
+  const first = buf[pos]
+  if (first === 0x22) return skipJsonString(buf, pos, limit)
+  if (first === 0x7b || first === 0x5b) {
+    let depth = 1
+    let i = pos + 1
+    while (i < limit && depth > 0) {
+      const b = buf[i]
+      if (b === 0x22) {
+        i = skipJsonString(buf, i, limit)
+        if (i === -1) return -1
+        continue
+      }
+      if (b === 0x7b || b === 0x5b) depth++
+      else if (b === 0x7d || b === 0x5d) depth--
+      i++
+    }
+    return depth === 0 ? i : -1
+  }
+  let i = pos
+  while (i < limit && !isJsonWs(buf[i]) && buf[i] !== 0x2c && buf[i] !== 0x7d && buf[i] !== 0x5d) i++
+  return i
+}
+
+function tailDepthAfter(tail, pos, wantDepth) {
+  let depth = 0
+  let arrDepth = 0
+  let inStr = false
+  let esc = false
+  for (let i = pos; i < tail.length; i++) {
+    const b = tail[i]
+    if (inStr) {
+      if (esc) esc = false
+      else if (b === 0x5c) esc = true
+      else if (b === 0x22) inStr = false
+      continue
+    }
+    if (b === 0x22) inStr = true
+    else if (b === 0x7b) {
+      if (depth <= wantDepth) return 0
+      depth++
+    } else if (b === 0x7d) {
+      depth--
+      if (depth < wantDepth) return 0
+    } else if (b === 0x5b) {
+      arrDepth++
+    } else if (b === 0x5d) {
+      arrDepth--
+      if (arrDepth < 0) return 0
+    }
+  }
+  return inStr || arrDepth !== 0 ? 0 : depth
+}
+
+function extractTailString(tail, keyBuf, wantDepth = -1) {
+  const idx = tail.lastIndexOf(keyBuf)
+  if (idx === -1) return undefined
+  if (idx > 0) {
+    const prev = tail[idx - 1]
+    if (prev !== 0x2c && prev !== 0x7b && !isJsonWs(prev)) return AMBIGUOUS
+  }
+  let i = idx + keyBuf.length
+  while (i < tail.length && isJsonWs(tail[i])) i++
+  if (i >= tail.length || tail[i] !== 0x3a) return AMBIGUOUS
+  i++
+  while (i < tail.length && isJsonWs(tail[i])) i++
+  if (i >= tail.length || tail[i] !== 0x22) return AMBIGUOUS
+  const str = readPlainString(tail, i, tail.length)
+  if (str === null || str === AMBIGUOUS) return AMBIGUOUS
+  let after = str.end
+  while (after < tail.length && isJsonWs(tail[after])) after++
+  if (after >= tail.length || (tail[after] !== 0x2c && tail[after] !== 0x7d)) return AMBIGUOUS
+  if (tailDepthAfter(tail, after, wantDepth) !== wantDepth) return AMBIGUOUS
+  return str.value
+}
+
+// Decodes at most the first 4096 UTF-16 chars (or up to \nOutput: when in the first 512 B)
+// of a non-JSON Codex tool output string, returning null on any escape/encoding ambiguity.
+function decodeCodexOutputPrefix(line, quotePos) {
+  const start = quotePos + 1
+  if (start >= line.length) return null
+  const first = line[start]
+  if (first === 0x7b) return null
+  if (first === 0x5c && start + 1 < line.length && line[start + 1] === 0x75) return null
+
+  const quickEnd = Math.min(line.length, start + FAST_WIN)
+  const nlOut = line.subarray(start, quickEnd).indexOf(B_JSON_NL_OUTPUT)
+  if (nlOut !== -1) {
+    const cut = start + nlOut
+    let bs = 0
+    for (let j = cut - 1; j >= start && line[j] === 0x5c; j--) bs++
+    if ((bs & 1) === 0) {
+      // Ensure no unescaped quote closed the string before \nOutput:.
+      const closeIdx = findUnescapedQuote(line.subarray(start, cut))
+      if (closeIdx === -1) {
+        try {
+          return JSON.parse(`"${line.toString("utf8", start, cut)}"`)
+        } catch {
+          return null
+        }
+      }
+    }
+  }
+
+  let i = start
+  let chars = 0
+  const maxBytes = Math.min(line.length, start + 24_576)
+  while (i < maxBytes && chars < CODEX_HEADER_CHARS) {
+    const b = line[i]
+    if (b === 0x22) break
+    if (b < 0x20) return null
+    if (b === 0x5c) {
+      if (i + 1 >= maxBytes) return null
+      const next = line[i + 1]
+      if (next === 0x75) {
+        if (i + 6 > maxBytes) return null
+        i += 6
+      } else {
+        i += 2
+      }
+      chars++
+      continue
+    }
+    if (b < 0x80) {
+      i++
+      chars++
+    } else if ((b & 0xe0) === 0xc0) {
+      if (i + 2 > maxBytes) return null
+      i += 2
+      chars++
+    } else if ((b & 0xf0) === 0xe0) {
+      if (i + 3 > maxBytes) return null
+      i += 3
+      chars++
+    } else if ((b & 0xf8) === 0xf0) {
+      if (i + 4 > maxBytes) return null
+      i += 4
+      chars += 2
+    } else {
+      return null
+    }
+  }
+  if (i >= maxBytes && chars < CODEX_HEADER_CHARS) return null
+  try {
+    return JSON.parse(`"${line.toString("utf8", start, i)}"`)
+  } catch {
+    return null
+  }
+}
+
+function scanClaudeUserMessage(head, pos, limit) {
+  let i = pos
+  while (i < limit && isJsonWs(head[i])) i++
+  if (i >= limit || head[i] !== 0x7b) return null
+  i++
+  while (i < limit) {
+    while (i < limit && isJsonWs(head[i])) i++
+    if (i >= limit || head[i] === 0x7d) break
+    if (head[i] !== 0x22) return AMBIGUOUS
+    const k = readPlainString(head, i, limit)
+    if (k === AMBIGUOUS) return AMBIGUOUS
+    if (k === null) break
+    i = k.end
+    while (i < limit && isJsonWs(head[i])) i++
+    if (i >= limit || head[i] !== 0x3a) return AMBIGUOUS
+    i++
+    while (i < limit && isJsonWs(head[i])) i++
+    if (i >= limit) break
+    if (k.value === "content") {
+      if (head[i] !== 0x5b) return AMBIGUOUS
+      i++
+      while (i < limit && isJsonWs(head[i])) i++
+      if (i >= limit || head[i] !== 0x7b) return AMBIGUOUS
+      i++
+      let blockType
+      let toolUseId
+      let blockAfter = i
+      while (i < limit) {
+        while (i < limit && isJsonWs(head[i])) i++
+        if (i >= limit || head[i] === 0x7d) break
+        if (head[i] !== 0x22) return AMBIGUOUS
+        const bk = readPlainString(head, i, limit)
+        if (bk === AMBIGUOUS) return AMBIGUOUS
+        if (bk === null) break
+        i = bk.end
+        while (i < limit && isJsonWs(head[i])) i++
+        if (i >= limit || head[i] !== 0x3a) return AMBIGUOUS
+        i++
+        while (i < limit && isJsonWs(head[i])) i++
+        if (i >= limit) break
+        if (bk.value === "type") {
+          if (head[i] !== 0x22) return AMBIGUOUS
+          const bv = readPlainString(head, i, limit)
+          if (bv === AMBIGUOUS) return AMBIGUOUS
+          if (bv === null) break
+          blockType = bv.value
+          blockAfter = Math.max(blockAfter, bv.end)
+          i = bv.end
+        } else if (bk.value === "tool_use_id" || bk.value === "id") {
+          if (head[i] !== 0x22) return AMBIGUOUS
+          const bv = readPlainString(head, i, limit)
+          if (bv === AMBIGUOUS) return AMBIGUOUS
+          if (bv === null) break
+          if (bk.value === "id" || toolUseId === undefined) toolUseId = bv.value
+          blockAfter = Math.max(blockAfter, bv.end)
+          i = bv.end
+        } else if (bk.value === "is_error") {
+          return AMBIGUOUS
+        } else {
+          const next = skipJsonValue(head, i, limit)
+          if (next === -1) break
+          i = next
+        }
+        while (i < limit && isJsonWs(head[i])) i++
+        if (i < limit && head[i] === 0x2c) i++
+        else break
+      }
+      return blockType ? { blockType, toolUseId, blockAfter } : null
+    }
+    const next = skipJsonValue(head, i, limit)
+    if (next === -1) break
+    i = next
+    while (i < limit && isJsonWs(head[i])) i++
+    if (i < limit && head[i] === 0x2c) i++
+    else break
+  }
+  return null
+}
+
+function scanCodexUsagePayload(head, pos, limit) {
+  let i = pos
+  while (i < limit && isJsonWs(head[i])) i++
+  if (i >= limit || head[i] !== 0x7b) return AMBIGUOUS
+  i++
+  const out = { payloadType: undefined, callId: undefined, name: undefined, outputQuotePos: -1 }
+  while (i < limit) {
+    while (i < limit && isJsonWs(head[i])) i++
+    if (i >= limit || head[i] === 0x7d) break
+    if (head[i] !== 0x22) return AMBIGUOUS
+    const k = readPlainString(head, i, limit)
+    if (k === AMBIGUOUS) return AMBIGUOUS
+    if (k === null) break
+    i = k.end
+    while (i < limit && isJsonWs(head[i])) i++
+    if (i >= limit || head[i] !== 0x3a) return AMBIGUOUS
+    i++
+    while (i < limit && isJsonWs(head[i])) i++
+    if (i >= limit) break
+    if (k.value === "type" || k.value === "call_id" || k.value === "name") {
+      if (head[i] !== 0x22) return AMBIGUOUS
+      const v = readPlainString(head, i, limit)
+      if (v === AMBIGUOUS) return AMBIGUOUS
+      if (v === null) break
+      if (k.value === "type") out.payloadType = v.value
+      else if (k.value === "call_id") out.callId = v.value
+      else out.name = v.value
+      i = v.end
+    } else if (k.value === "role") {
+      return AMBIGUOUS
+    } else if (k.value === "output") {
+      if (head[i] !== 0x22) return AMBIGUOUS
+      out.outputQuotePos = i
+      const next = skipJsonString(head, i, limit)
+      if (next === -1) break
+      i = next
+    } else {
+      const next = skipJsonValue(head, i, limit)
+      if (next === -1) break
+      i = next
+    }
+    while (i < limit && isJsonWs(head[i])) i++
+    if (i < limit && head[i] === 0x2c) i++
+    else break
+  }
+  return out.payloadType ? out : null
+}
+
+function scanUsageHead(head, codex) {
+  const limit = head.length
+  let i = 1
+  const out = {
+    type: undefined,
+    sessionId: undefined,
+    cwd: undefined,
+    timestamp: undefined,
+    blockType: undefined,
+    toolUseId: undefined,
+    blockAfter: 0,
+    payloadType: undefined,
+    callId: undefined,
+    name: undefined,
+    outputQuotePos: -1,
+  }
+  while (i < limit) {
+    while (i < limit && isJsonWs(head[i])) i++
+    if (i >= limit || head[i] === 0x7d) break
+    if (head[i] !== 0x22) return null
+    const k = readPlainString(head, i, limit)
+    if (k === AMBIGUOUS) return null
+    if (k === null) break
+    i = k.end
+    while (i < limit && isJsonWs(head[i])) i++
+    if (i >= limit || head[i] !== 0x3a) return null
+    i++
+    while (i < limit && isJsonWs(head[i])) i++
+    if (i >= limit) break
+    const key = k.value
+    if (key === "forkedFrom" || key === "entrypoint" || key === "isMeta") {
+      if (head[i] === 0x66 || head[i] === 0x6e) {
+        const next = skipJsonValue(head, i, limit)
+        if (next === -1) return null
+        const tok = head.toString("ascii", i, next)
+        if (tok !== "false" && tok !== "null") return null
+        i = next
+      } else {
+        return null
+      }
+    } else if (key === "type" || key === "sessionId" || key === "cwd" || key === "timestamp") {
+      if (head[i] === 0x6e && (key === "sessionId" || key === "cwd")) {
+        const next = skipJsonValue(head, i, limit)
+        if (next === -1 || head.toString("ascii", i, next) !== "null") return null
+        i = next
+      } else if (head[i] !== 0x22) {
+        return null
+      } else {
+        const v = readPlainString(head, i, limit)
+        if (v === AMBIGUOUS) return null
+        if (v === null) break
+        out[key] = v.value
+        i = v.end
+      }
+    } else if (!codex && key === "message") {
+      const msg = scanClaudeUserMessage(head, i, limit)
+      if (msg === AMBIGUOUS) return null
+      if (msg) {
+        out.blockType = msg.blockType
+        out.toolUseId = msg.toolUseId
+        out.blockAfter = msg.blockAfter
+      }
+      const next = skipJsonValue(head, i, limit)
+      if (next === -1) break
+      i = next
+    } else if (codex && key === "payload") {
+      const p = scanCodexUsagePayload(head, i, limit)
+      if (p === AMBIGUOUS) return null
+      if (p) {
+        out.payloadType = p.payloadType
+        out.callId = p.callId
+        out.name = p.name
+        out.outputQuotePos = p.outputQuotePos
+      }
+      const next = skipJsonValue(head, i, limit)
+      if (next === -1) break
+      i = next
+    } else {
+      const next = skipJsonValue(head, i, limit)
+      if (next === -1) break
+      i = next
+    }
+    while (i < limit && isJsonWs(head[i])) i++
+    if (i < limit && head[i] === 0x2c) i++
+    else break
+  }
+  return out
+}
+
+// Builds a minimal synthetic record for large (>512 B) Claude progress, single-tool_result user,
+// and Codex reasoning / non-JSON tool-output / non-skill tool-call lines without JSON.parse.
+// Returns null whenever any field is ambiguous, escaped, or unexpected.
+function tryExtractUsageRecord(line, codex, ctx) {
+  const len = line.length
+  if (len <= FAST_WIN || line[0] !== 0x7b || line[len - 1] !== 0x7d) return null
+  const head = line.subarray(0, FAST_WIN)
+  const tail = line.subarray(len - FAST_WIN)
+  const info = scanUsageHead(head, codex)
+  if (!info) return null
+
+  let type = info.type
+  if (type === undefined) {
+    type = extractTailString(tail, B_TYPE, -1)
+    if (type === AMBIGUOUS || type === undefined) return null
+  }
+  let timestamp = info.timestamp
+  if (timestamp === undefined) {
+    timestamp = extractTailString(tail, B_TIMESTAMP, -1)
+    if (timestamp === AMBIGUOUS || timestamp === undefined) return null
+  }
+
+  if (!codex) {
+    if (type !== "progress" && type !== "user") return null
+    if (type === "user" && (info.blockType !== "tool_result" || !info.toolUseId)) return null
+    let sessionId = info.sessionId
+    if (sessionId === undefined) {
+      sessionId = extractTailString(tail, B_SESSION_ID, -1)
+      if (sessionId === AMBIGUOUS || sessionId === undefined) return null
+    }
+    let cwd = info.cwd
+    if (ctx.project === undefined && cwd === undefined) {
+      cwd = extractTailString(tail, B_CWD, -1)
+      if (cwd === AMBIGUOUS) return null
+      if (cwd === undefined && hasKey(line, K_CWD)) return null
+    }
+    if (hasKey(line, K_FORKED_FROM) || hasKey(line, K_ENTRYPOINT)) return null
+    if (type === "progress") {
+      return { type: "progress", sessionId, timestamp, cwd }
+    }
+    if (hasKey(line, K_IS_META)) return null
+    const turIdx = findTopProperty(line, K_TOOL_USE_RESULT, info.blockAfter)
+    const beforeTur = turIdx === -1 ? line : line.subarray(0, turIdx)
+    if (hasKey(beforeTur, K_IS_ERROR, info.blockAfter)) return null
+    if (hasKey(beforeTur, K_TEXT, info.blockAfter)) return null
+    if (hasKey(beforeTur, K_TOOL_RESULT, info.blockAfter)) return null
+    return {
+      type: "user",
+      sessionId,
+      timestamp,
+      cwd,
+      message: { content: [{ type: "tool_result", tool_use_id: info.toolUseId, is_error: false }] },
+    }
+  }
+
+  if (type !== "response_item") return null
+  const pType = info.payloadType
+  if (pType !== "reasoning" && pType !== "function_call_output" && pType !== "custom_tool_call_output"
+    && pType !== "function_call" && pType !== "custom_tool_call") return null
+  if (hasKey(line, K_FORKED_FROM) || hasKey(line, K_ROLE)) return null
+
+  if (pType === "reasoning") {
+    if (hasKey(line, K_CALL_ID)) return null
+    return { type: "response_item", timestamp, payload: { type: "reasoning" } }
+  }
+
+  let callId = info.callId
+  if (callId === undefined) {
+    callId = extractTailString(tail, B_CALL_ID, -2)
+    if (callId === AMBIGUOUS || callId === undefined) return null
+  }
+
+  if (pType === "function_call_output" || pType === "custom_tool_call_output") {
+    if (info.outputQuotePos === -1) return null
+    const outputPrefix = decodeCodexOutputPrefix(line, info.outputQuotePos)
+    if (outputPrefix === null) return null
+    return { type: "response_item", timestamp, payload: { type: pType, call_id: callId, output: outputPrefix } }
+  }
+
+  let name = info.name
+  if (name === undefined) {
+    name = extractTailString(tail, B_NAME, -2)
+    if (name === AMBIGUOUS || name === undefined) return null
+  }
+  const skillWindow = line.subarray(0, Math.min(len, CODEX_SKILL_SCAN_BYTES))
+  if (skillWindow.indexOf(B_SKILL_MD) !== -1 || skillWindow.indexOf(B_ESC_U) !== -1) return null
+  return { type: "response_item", timestamp, payload: { type: pType, call_id: callId, name, arguments: "" } }
+}
+
 const sqlMax = (a, b) => (a == null || b == null ? null : Math.max(a, b))
 const minDefined = (a, b) => (a == null ? (b ?? null) : b == null ? a : Math.min(a, b))
 const maxDefined = (a, b) => (a == null ? (b ?? null) : b == null ? a : Math.max(a, b))
@@ -630,21 +1181,39 @@ async function collectWith({ home, data, now = Date.now() }, onDb) {
         // Reconstruct the old parser's keys for skipped rows without changing the live session.
         const legacy = transcript && !resume && { session: rollout ? digest(rollout) : undefined }
         sharedBuf ??= Buffer.allocUnsafe(1 << 20)
-        const next = readNew(path, stat, resume, (line, ctx) => {
+        const next = readNew(path, stat, resume, (buf, start, end, ctx) => {
           stats.lines++
           if (!ctx.session && rollout) ctx.session = digest(rollout)
-          let o
-          try {
-            o = JSON.parse(line)
-          } catch {
-            return
+          let o = null
+          if (transcript) {
+            let s = start
+            let e = end
+            while (s < e && isJsonWs(buf[s])) s++
+            while (e > s && isJsonWs(buf[e - 1])) e--
+            if (s === e) return
+            if (e - s > FAST_WIN && buf[s] === 0x7b && buf[e - 1] === 0x7d) {
+              o = tryExtractUsageRecord(buf.subarray(s, e), codex, ctx)
+            }
+            if (!o) {
+              try {
+                o = JSON.parse(buf.toString("utf8", s, e))
+              } catch {
+                return
+              }
+            }
+          } else {
+            try {
+              o = JSON.parse(buf.toString("utf8", start, end))
+            } catch {
+              return
+            }
           }
           if (!o || typeof o !== "object") return
           const copied = attribute && !attribute(o, ctx)
           if (legacy && (copied || (codex && (o.type === "session_meta" || o.type === "turn_context"))))
             source.parse(o, legacy, discardCopy, projectCache)
           if (!copied) source.parse(o, ctx, emit, projectCache)
-        }, { skipMissing: true, buffer: sharedBuf })
+        }, { skipMissing: true, buffer: sharedBuf, raw: true })
         if (!next) return null
         for (const [sid, record] of sessions) {
           queueBatch(`session\0${sid}`, { ...record, rawKey: null, invocationKey: null, session: sid })

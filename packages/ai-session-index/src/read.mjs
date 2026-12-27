@@ -58,7 +58,7 @@ export function makeAnchor(fd, stat, offset) {
   }
 }
 
-export function readFd(fd, stat, offset, ctx, onLine, { strict = false, buffer: sharedBuf } = {}) {
+export function readFd(fd, stat, offset, ctx, onLine, { strict = false, buffer: sharedBuf, raw = false } = {}) {
   const remaining = stat.size - offset
   const chunkSize = Math.min(CHUNK, Math.max(1, remaining))
   const buf = remaining > 0
@@ -81,8 +81,14 @@ export function readFd(fd, stat, offset, ctx, onLine, { strict = false, buffer: 
         if (strict) throw Object.assign(new Error("A transcript line was too large."), { code: "ERR_TRANSCRIPT_LINE_TOO_LARGE" })
       } else if (carried) {
         parts.push(data.subarray(start, end))
-        onLine(Buffer.concat(parts).toString("utf8"), ctx, lineStart, lineEnd)
-      } else onLine(data.toString("utf8", start, end), ctx, lineStart, lineEnd)
+        const joined = Buffer.concat(parts)
+        if (raw) onLine(joined, 0, joined.length, ctx, lineStart, lineEnd)
+        else onLine(joined.toString("utf8"), ctx, lineStart, lineEnd)
+      } else if (raw) {
+        onLine(data, start, end, ctx, lineStart, lineEnd)
+      } else {
+        onLine(data.toString("utf8", start, end), ctx, lineStart, lineEnd)
+      }
       if (carried) {
         parts.length = 0
         carried = 0
@@ -106,6 +112,7 @@ export function readNew(path, stat, cursor, onLine, options = false) {
   const returnCursor = typeof options === "object" && options !== null && "returnCursor" in options ? options.returnCursor : true
   const onReset = typeof options === "object" && options !== null ? options.onReset : undefined
   const sharedBuf = typeof options === "object" && options !== null ? options.buffer : undefined
+  const raw = typeof options === "object" && options !== null ? Boolean(options.raw) : false
   const ino = String(stat.ino)
   if (cursor && cursor.ino === ino && cursor.size === stat.size && cursor.mtime === stat.mtimeMs) return null
   let fd
@@ -126,7 +133,7 @@ export function readNew(path, stat, cursor, onLine, options = false) {
       offset = 0
       ctx = {}
     }
-    const done = readFd(fd, stat, offset, ctx, onLine, { strict, buffer: sharedBuf })
+    const done = readFd(fd, stat, offset, ctx, onLine, { strict, buffer: sharedBuf, raw })
     if (!returnCursor) return { ino, size: stat.size, mtime: stat.mtimeMs, offset: done, ctx }
     return { ino, size: stat.size, mtime: stat.mtimeMs, offset: done, headLen, head: hashBlock(fd, headLen), tail: beforeOffset(fd, done), ctx }
   } finally {
