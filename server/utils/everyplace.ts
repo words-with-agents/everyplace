@@ -3,8 +3,8 @@ import { agentActor, OWNER, recordHistoryBatch, withHistory, type Actor } from "
 import { Buffer } from "node:buffer"
 import { createHash } from "node:crypto"
 import { deviceRules } from "../../shared/model-settings.ts"
-import { combinedMachineBlobsTag } from "../../shared/workspace.ts"
-import { and, asc, eq, exists, gt, inArray, isNotNull, isNull, ne, sql, type SQL } from "drizzle-orm"
+import { combinedMachineBlobsTag, excludedAgents, TARGETS_TAG_PREFIX, type TargetChoice } from "../../shared/workspace.ts"
+import { and, asc, eq, exists, gt, inArray, isNotNull, isNull, ne, sql, type SQL, type SQLWrapper } from "drizzle-orm"
 import { alias, type SQLiteAsyncDatabase } from "drizzle-orm/sqlite-core"
 import type { InferOutput } from "valibot"
 import type { AccountEdit, AccountSelection, AgentFiles, BundlePeer, BundleTicket, MachineBody, ModelEdit, MachineTarget, TargetDefault, SyncBody, TailscaleBody, WorkspaceSettings } from "./everyplace-schemas.ts"
@@ -262,7 +262,7 @@ const syncItemColumns = {
   updatedAt: everyplaceItems.updatedAt,
 }
 
-function itemRows(db: Db, workspaceId: string, skillsOnly = false) {
+function itemRows(db: Db, workspaceId: string | SQLWrapper, skillsOnly = false) {
   return db.select(syncItemColumns)
     .from(everyplaceItems)
     .where(and(eq(everyplaceItems.workspaceId, workspaceId), skillsOnly ? eq(everyplaceItems.kind, "skill") : undefined))
@@ -316,16 +316,6 @@ function connectionRowsForPreference(db: Db, workspaceId: string) {
 
 const targetColumns = { itemId: skillExclusions.itemId, agent: skillExclusions.agent, enabled: skillExclusions.enabled, automatic: skillExclusions.automatic }
 type Target = Pick<typeof skillExclusions.$inferSelect, keyof typeof targetColumns>
-const sortedSkillAgents = skillAgents.map(a => a.id).sort()
-
-function excludedAgents(item: Pick<typeof everyplaceItems.$inferSelect, "id" | "kind" | "optIn" | "targetDefaults">, targets: Map<string, Target[]>) {
-  const choices = targets.get(item.id) ?? []
-  if (item.kind === "instruction") return choices.map(t => t.agent)
-  if (item.kind === "script") return []
-  return sortedSkillAgents.filter(agent =>
-    !(choices.find(t => !t.automatic && t.agent === agent)?.enabled ?? item.targetDefaults?.[agent] ?? !item.optIn),
-  )
-}
 
 export async function setTargetDefault(db: Db, userId: string, workspaceId: string, input: InferOutput<typeof TargetDefault>, by: Actor = OWNER) {
   const { itemIds, agent, enabled } = input
@@ -494,7 +484,7 @@ function workspaceMachines(db: Db, workspaceId: string) {
     .where(eq(everyplaceMachines.workspaceId, workspaceId)).orderBy(asc(everyplaceMachines.createdAt))
 }
 
-function workspaceMachinesRaw(db: Db, workspaceId: string) {
+function workspaceMachinesRaw(db: Db, workspaceId: string | SQLWrapper) {
   return db.select({ machine: workspaceMachineRawColumns, jobsAt: computerJobs.reportedAt }).from(everyplaceMachines)
     .leftJoin(computerJobs, eq(computerJobs.machineId, everyplaceMachines.id))
     .where(eq(everyplaceMachines.workspaceId, workspaceId)).orderBy(asc(everyplaceMachines.createdAt))
@@ -533,20 +523,9 @@ function parseHeldTags(encoded?: string | null): { all: string | null; byId: Map
   return byId.size ? { all: null, byId } : null
 }
 
-function itemsTargetsDigest(rows: readonly Pick<typeof everyplaceItems.$inferSelect, "id" | "kind" | "optIn" | "targetDefaults">[]): string {
-  const hash = createHash("sha256")
-  for (let i = 0; i < rows.length; i++) {
-    const row = rows[i]!
-    let line = `${row.id}\0${row.kind}\0${row.optIn ? "1" : "0"}`
-    if (row.targetDefaults) {
-      for (let j = 0; j < sortedSkillAgents.length; j++) {
-        const setting = row.targetDefaults[sortedSkillAgents[j]!]
-        line += setting === true ? "1" : setting === false ? "0" : "-"
-      }
-    }
-    hash.update(line + "\n")
-  }
-  return hash.digest("base64url").slice(0, 16)
+function parseHeldTargets(encoded?: string | null): { all: string | null; byId: Map<string, string> } | null {
+  if (!encoded?.startsWith(TARGETS_TAG_PREFIX)) return null
+  return parseHeldTags(encoded.slice(TARGETS_TAG_PREFIX.length))
 }
 
 function sortedChoices(choices: Target[]): Target[] {
@@ -562,18 +541,20 @@ function sortedChoices(choices: Target[]): Target[] {
   return choices
 }
 
-function machineTargetsTag(itemsTag: string, choices: Target[]): string {
+const EMPTY_TARGETS_TAG = createHash("sha256").update("v2").digest("base64url").slice(0, 12)
+
+/** Digests only one machine's own `skill_exclusions` rows so item edits never invalidate untouched computers. */
+function machineTargetsTag(choices: TargetChoice[]): string {
+  if (!choices.length) return EMPTY_TARGETS_TAG
   const hash = createHash("sha256")
-  hash.update(itemsTag)
+  hash.update("v2")
   const ordered = sortedChoices(choices)
-  if (ordered.length) {
-    let chunk = ""
-    for (let i = 0; i < ordered.length; i++) {
-      const e = ordered[i]!
-      chunk += `\n${e.itemId}\0${e.agent}\0${e.enabled ? "1" : "0"}${e.automatic ? "1" : "0"}`
-    }
-    hash.update(chunk)
+  let chunk = ""
+  for (let i = 0; i < ordered.length; i++) {
+    const e = ordered[i]!
+    chunk += `\n${e.itemId}\0${e.agent}\0${e.enabled ? "1" : "0"}${e.automatic ? "1" : "0"}`
   }
+  hash.update(chunk)
   return hash.digest("base64url").slice(0, 12)
 }
 
@@ -581,11 +562,11 @@ function parseJson<T>(raw: string | null): T | null {
   return raw === null ? null : JSON.parse(raw) as T
 }
 
-function workspaceExclusions(db: Db, workspaceId: string, have?: string | null) {
+function workspaceExclusions(db: Db, workspaceId: string | SQLWrapper, have?: string | null) {
   const haveRevision = parseSinceRevision(have)
   return db.select({ ...targetColumns, machineId: skillExclusions.machineId }).from(skillExclusions)
     .innerJoin(everyplaceMachines, eq(everyplaceMachines.id, skillExclusions.machineId))
-    .where(and(eq(everyplaceMachines.workspaceId, workspaceId), haveRevision === null ? undefined : revisionMoved(workspaceId, haveRevision)))
+    .where(and(eq(everyplaceMachines.workspaceId, workspaceId), haveRevision === null || typeof workspaceId !== "string" ? undefined : revisionMoved(workspaceId, haveRevision)))
 }
 
 const revisionMoved = (workspaceId: string, revision: number) =>
@@ -690,67 +671,47 @@ export async function getWorkspace(db: Db, userId: string, workspaceId: string, 
   return buildWorkspaceUpdate(workspace, rows, buildWorkspaceItems(rows, workspace.revision, since), machines, exclusions)
 }
 
-/**
- * `since` is the revision whose items the caller holds: when it still matches, `items` is null.
- *
- * `have` says the caller holds the whole workspace at that revision. A match reads and sends no items and no computer
- * `exclusions` or `overrides`. After that revision, `items` is null and `delta` carries the items written since, with
- * the number of items there are now: the caller that ends with another number missed a removal and reads in full.
- *
- * `blobs` carries the per-machine static blob digests (`id:tag,...`, or `*:combined`) the caller already holds. Any
- * computer whose stored blobs still hash to the same digest omits `icon`, `setup`, `doctor`, `modelReport`,
- * `agentFiles` and `tailscale` from the response without parsing them.
- *
- * `targets` carries the per-machine target digests (`id:tag,...`, or `*:combined`) the caller already holds. Any
- * computer whose item target rules and `skill_exclusions` still hash to the same digest omits `exclusions` and
- * `overrides` on delta polls without expanding them.
- */
-export async function getWorkspaceWithInventory(db: Db, userId: string, workspaceId: string, since?: string | null, have?: string | null, blobs?: string | null, targets?: string | null) {
-  const haveRevision = parseSinceRevision(have)
-  const ownQuery = () => db.select({
+function workspaceOwnInventoryQuery(db: Db, userId: string, workspaceId: string | SQLWrapper) {
+  return db.select({
     workspace: { ...workspaceColumns, modelRules: everyplaceWorkspaces.modelRules },
     inventory: { version: connectionInventory.version, apps: connectionInventory.apps },
   }).from(everyplaceWorkspaces)
     .leftJoin(connectionInventory, eq(connectionInventory.workspaceId, everyplaceWorkspaces.id))
     .where(and(eq(everyplaceWorkspaces.id, workspaceId), eq(everyplaceWorkspaces.userId, userId)))
-  let owned: Awaited<ReturnType<typeof ownQuery>>
-  let changedRows: WorkspaceItemRow[]
-  let targetRows: Pick<typeof everyplaceItems.$inferSelect, "id" | "kind" | "optIn" | "targetDefaults">[]
-  let machines: Awaited<ReturnType<typeof workspaceMachinesRaw>>
-  let exclusions: Awaited<ReturnType<typeof workspaceExclusions>>
-  if (haveRevision !== null) {
-    ;[owned, changedRows, targetRows, machines, exclusions] = await batchQueries(db, [
-      ownQuery,
-      () => workspaceChangedItemsQuery(db, userId, workspaceId, haveRevision),
-      () => workspaceItemTargetsQuery(db, userId, workspaceId, haveRevision),
-      () => workspaceMachinesRaw(db, workspaceId),
-      () => workspaceExclusions(db, workspaceId, have),
-    ] as const)
-  } else {
-    ;[owned, changedRows, machines, exclusions] = await batchQueries(db, [
-      ownQuery,
-      () => workspaceItemsQuery(db, userId, workspaceId, since),
-      () => workspaceMachinesRaw(db, workspaceId),
-      () => workspaceExclusions(db, workspaceId),
-    ] as const)
-    targetRows = changedRows
-  }
-  const row = owned[0]
-  if (!row) throw notFound()
+}
+
+type WorkspaceOwnInventoryRow = Awaited<ReturnType<typeof workspaceOwnInventoryQuery>>[number]
+
+/** Query thunks for a full workspace detail load, usable with a concrete id or a scalar subquery inside one D1 batch. */
+export function workspaceDetailQueries(db: Db, userId: string, workspaceId: string | SQLWrapper) {
+  return [
+    () => workspaceOwnInventoryQuery(db, userId, workspaceId),
+    () => itemRows(db, workspaceId),
+    () => workspaceMachinesRaw(db, workspaceId),
+    () => workspaceExclusions(db, workspaceId),
+  ] as const
+}
+
+function assembleWorkspaceWithInventory(
+  row: WorkspaceOwnInventoryRow,
+  changedRows: WorkspaceItemRow[],
+  targetRows: Pick<typeof everyplaceItems.$inferSelect, "id" | "kind" | "optIn" | "targetDefaults">[],
+  machines: Awaited<ReturnType<typeof workspaceMachinesRaw>>,
+  exclusions: Awaited<ReturnType<typeof workspaceExclusions>>,
+  options: { since?: string | null; have?: string | null; haveRevision: number | null; blobs?: string | null; targets?: string | null },
+) {
   const { revision } = row.workspace
-  // No revision this database has handed out: the caller's copy is not from here.
-  if (haveRevision !== null && haveRevision > revision) return getWorkspaceWithInventory(db, userId, workspaceId)
+  const { since, have, haveRevision, blobs, targets } = options
   const delta = haveRevision !== null && haveRevision < revision
   const idle = haveRevision === revision
   const inventory = row.inventory ?? { version: 0, apps: [] }
   const heldBlobs = parseHeldTags(blobs)
-  const heldTargets = idle ? null : parseHeldTags(targets)
+  const heldTargets = idle ? null : parseHeldTargets(targets)
   const exclusionsByMachine = idle ? null : Map.groupBy(exclusions, e => e.machineId)
-  const itemsTag = idle ? "" : itemsTargetsDigest(targetRows)
   const tagged = machines.map(entry => ({
     ...entry,
     tag: machineBlobTag(entry.machine),
-    targetTag: idle ? "" : machineTargetsTag(itemsTag, exclusionsByMachine?.get(entry.machine.id) ?? []),
+    targetTag: idle ? "" : machineTargetsTag(exclusionsByMachine?.get(entry.machine.id) ?? []),
   }))
   const allBlobsMatched = heldBlobs?.all !== null && heldBlobs?.all !== undefined
     && tagged.length > 0
@@ -796,6 +757,63 @@ export async function getWorkspaceWithInventory(db: Db, userId: string, workspac
   }
   if (!delta) return update
   return { ...update, delta: { items: changedRows.toSorted(byKindAndName).map(toWorkspaceItem), count: targetRows.length } }
+}
+
+/** Builds a full workspace detail payload matching `getWorkspaceWithInventory` from pre-batched query rows. */
+export function buildWorkspaceWithInventory(
+  row: WorkspaceOwnInventoryRow,
+  rows: WorkspaceItemRow[],
+  machines: Awaited<ReturnType<typeof workspaceMachinesRaw>>,
+  exclusions: Awaited<ReturnType<typeof workspaceExclusions>>,
+) {
+  return assembleWorkspaceWithInventory(row, rows, rows, machines, exclusions, { haveRevision: null })
+}
+
+/**
+ * `since` is the revision whose items the caller holds: when it still matches, `items` is null.
+ *
+ * `have` says the caller holds the whole workspace at that revision. A match reads and sends no items and no computer
+ * `exclusions` or `overrides`. After that revision, `items` is null and `delta` carries the items written since, with
+ * the number of items there are now: the caller that ends with another number missed a removal and reads in full.
+ *
+ * `blobs` carries the per-machine static blob digests (`id:tag,...`, or `*:combined`) the caller already holds. Any
+ * computer whose stored blobs still hash to the same digest omits `icon`, `setup`, `doctor`, `modelReport`,
+ * `agentFiles` and `tailscale` from the response without parsing them.
+ *
+ * `targets` carries the per-machine `skill_exclusions` digests (`v2:id:tag,...`, or `v2:*:combined`) the caller already
+ * holds. Any computer whose `skill_exclusions` still hash to the same digest omits `exclusions` and `overrides` on delta
+ * polls without expanding them; the client derives effective exclusions from its merged items.
+ */
+export async function getWorkspaceWithInventory(db: Db, userId: string, workspaceId: string, since?: string | null, have?: string | null, blobs?: string | null, targets?: string | null) {
+  const haveRevision = parseSinceRevision(have)
+  const ownQuery = () => workspaceOwnInventoryQuery(db, userId, workspaceId)
+  let owned: Awaited<ReturnType<typeof ownQuery>>
+  let changedRows: WorkspaceItemRow[]
+  let targetRows: Pick<typeof everyplaceItems.$inferSelect, "id" | "kind" | "optIn" | "targetDefaults">[]
+  let machines: Awaited<ReturnType<typeof workspaceMachinesRaw>>
+  let exclusions: Awaited<ReturnType<typeof workspaceExclusions>>
+  if (haveRevision !== null) {
+    ;[owned, changedRows, targetRows, machines, exclusions] = await batchQueries(db, [
+      ownQuery,
+      () => workspaceChangedItemsQuery(db, userId, workspaceId, haveRevision),
+      () => workspaceItemTargetsQuery(db, userId, workspaceId, haveRevision),
+      () => workspaceMachinesRaw(db, workspaceId),
+      () => workspaceExclusions(db, workspaceId, have),
+    ] as const)
+  } else {
+    ;[owned, changedRows, machines, exclusions] = await batchQueries(db, [
+      ownQuery,
+      () => workspaceItemsQuery(db, userId, workspaceId, since),
+      () => workspaceMachinesRaw(db, workspaceId),
+      () => workspaceExclusions(db, workspaceId),
+    ] as const)
+    targetRows = changedRows
+  }
+  const row = owned[0]
+  if (!row) throw notFound()
+  // No revision this database has handed out: the caller's copy is not from here.
+  if (haveRevision !== null && haveRevision > row.workspace.revision) return getWorkspaceWithInventory(db, userId, workspaceId)
+  return assembleWorkspaceWithInventory(row, changedRows, targetRows, machines, exclusions, { since, have, haveRevision, blobs, targets })
 }
 
 export async function getWorkspaceSummary(db: Db, userId: string, workspaceId: string) {

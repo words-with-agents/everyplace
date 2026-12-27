@@ -96,11 +96,32 @@ watch(changelogOpen, markRead)
 const updateReady = useState<boolean>("everyplace-update-ready")
 const confirmUpdate = ref(false)
 
-const { data: list, refresh: refreshList } = await useAsyncData(`everyplace-workspaces-${props.user.id}`, () =>
-  requestFetch<Omit<OrganizationList, "cliTokens"> & { workspaces: { id: string; name: string; logo: string | null; personal: boolean }[] }>("/api/workspaces"),
-)
-const workspaces = computed(() => list.value?.workspaces ?? [])
+type WorkspaceIndexResponse = Omit<OrganizationList, "cliTokens"> & {
+  workspaces: { id: string; name: string; logo: string | null; personal: boolean }[]
+  workspace?: WorkspaceDetail | null
+}
+
 const savedId = useCookie<string | null>("everyplace-workspace", { sameSite: "lax", maxAge: 60 * 60 * 24 * 365 })
+const detailKey = `everyplace-workspace-${props.user.id}`
+const { data: cached } = useNuxtData<WorkspaceDetail>(detailKey)
+let initialListFetch = true
+let bootstrappedWorkspace: WorkspaceDetail | null = null
+
+const { data: list, refresh: refreshList } = await useAsyncData(`everyplace-workspaces-${props.user.id}`, async () => {
+  const includeWorkspace = initialListFetch && !cached.value && !route.query.org
+  initialListFetch = false
+  if (!includeWorkspace) return requestFetch<WorkspaceIndexResponse>("/api/workspaces")
+  const requested = typeof route.query.workspace === "string" && route.query.workspace
+    ? route.query.workspace
+    : savedId.value || undefined
+  const response = await requestFetch<WorkspaceIndexResponse>("/api/workspaces", {
+    query: { include: "workspace", ...(requested && { workspace: requested }) },
+  })
+  const { workspace: initial, ...index } = response
+  bootstrappedWorkspace = initial ?? null
+  return index
+})
+const workspaces = computed(() => list.value?.workspaces ?? [])
 const linkedId = computed(() => workspaces.value.find((w) => w.id === route.query.workspace)?.id)
 watch(linkedId, (id) => { if (id) savedId.value = id }, { immediate: true })
 const workspaceId = computed(
@@ -123,8 +144,6 @@ const organizationLinks = computed(() => {
 })
 const section = computed(() => organizationLinks.value.find(link => link.label === route.query.tab)?.label ?? "Skills")
 
-const detailKey = `everyplace-workspace-${props.user.id}`
-const { data: cached } = useNuxtData<WorkspaceDetail>(detailKey)
 const {
   data: detail,
   refresh,
@@ -132,8 +151,11 @@ const {
 } = await useAsyncData(
   detailKey,
   async (_, { signal }) => {
+    const initial = bootstrappedWorkspace
+    bootstrappedWorkspace = null
     const id = workspaceId.value
     if (!id || organization.value) return null
+    if (initial && initial.id === id) return initial
     const path = `/api/workspaces/${id}`
     const previous = cached.value
     if (previous?.id !== id) return requestFetch<WorkspaceDetail>(path, { signal })
