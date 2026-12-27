@@ -89,6 +89,13 @@ function unmergedStatements(db: Db, input: HistoryInput, definition: HistoryDefi
   ] as const
 }
 
+// The item batch counts successful inserts together at the end of each chunk.
+export function guardedItemHistoryInsert(db: Db, input: HistoryInput<"item.created" | "item.updated">, actor: Actor, at: number, id: string) {
+  const definition: HistoryDefinition = historyTypes[input.type]
+  const data = v.parse(definition.schema, input.data) as Record<string, unknown>
+  return unmergedStatements(db, input, definition, data, actor, at, id, true)[0]
+}
+
 /**
  * The statements that record `input`. With `guarded`, they only take effect when the statement run just before them
  * in the same batch changed a row, so a write that matched nothing leaves no event. `seed` makes the id repeat, and a
