@@ -202,7 +202,7 @@ export async function chatReply(stream: Response, streaming: boolean, includeUsa
 
     const scanner = createSseScanner((data, eventName) => {
       if (completed) return
-      if (eventName !== "" && !handledStreamEvents.has(eventName)) return
+      if (eventName !== "" && eventName !== "message" && !handledStreamEvents.has(eventName)) return
       const event = parseSseEvent(data, eventName)
       if (event.type === "error" || event.type === "response.failed") throw new Error("Chat generation failed")
       if (event.type === "response.created") {

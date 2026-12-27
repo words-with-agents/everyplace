@@ -282,3 +282,10 @@ test("trackResponseIds handles split UTF-8, split needles, and Node stream fast 
   assert.equal(destroyed, true)
   assert.deepEqual(bigResets, [])
 })
+
+test("tracks a split initial SSE BOM without changing forwarded bytes", async () => {
+  const body = Buffer.from('\uFEFFdata: {"type":"response.created","response":{"id":"first"}}\n\n')
+  const { ids, out } = await readTracked([body.subarray(0, 1), body.subarray(1, 2), body.subarray(2)], 200, "text/event-stream")
+  assert.deepEqual(out, body)
+  assert.deepEqual(ids, ["first"])
+})

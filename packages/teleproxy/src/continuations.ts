@@ -431,7 +431,13 @@ function createResponseObserver(sse: boolean, ok: boolean, bind: (id: string) =>
     if (typeof id === "string" && id && (!sse || event.type === "response.created" || event.type === "response.completed")) bind(id)
   }
 
+  let firstEvent = true
   function observeSseEvent(event: Buffer) {
+    // Inspect the assembled frame so a UTF-8 BOM may span several chunks.
+    if (firstEvent) {
+      firstEvent = false
+      if (event[0] === 0xef && event[1] === 0xbb && event[2] === 0xbf) event = event.subarray(3)
+    }
     if (event.length === 0 || event.length > maxObservedBytes) return
     const relevant = (hasLimit && event.includes(limitNeedle))
       || (ok && event.includes(responseCNeedle) && (event.includes(responseCreatedNeedle) || event.includes(responseCompletedNeedle)))
@@ -444,7 +450,7 @@ function createResponseObserver(sse: boolean, ok: boolean, bind: (id: string) =>
     if (chunk.length === 0) return
     let cursor = 0
     let skipped = false
-    if (pendingLen === 0 && !oversized && !mayBeRelevantChunk(chunk, ok, hasLimit)) {
+    if (!firstEvent && pendingLen === 0 && !oversized && !mayBeRelevantChunk(chunk, ok, hasLimit)) {
       const len = chunk.length
       if (len >= 2 && chunk[len - 1] === 0x0a && (chunk[len - 2] === 0x0a || (len >= 3 && chunk[len - 2] === 0x0d && chunk[len - 3] === 0x0a))) {
         return
@@ -481,6 +487,7 @@ function createResponseObserver(sse: boolean, ok: boolean, bind: (id: string) =>
             }
           }
         }
+        firstEvent = false
         pendingChunks.length = 0
         pendingLen = 0
         oversized = false
@@ -500,6 +507,7 @@ function createResponseObserver(sse: boolean, ok: boolean, bind: (id: string) =>
             if (added > 0) pendingChunks.push(chunk.subarray(cursor, start))
             observeSseEvent(pendingChunks.length === 1 ? pendingChunks[0] : Buffer.concat(pendingChunks, pendingLen + added))
           }
+          firstEvent = false
           pendingChunks.length = 0
           pendingLen = 0
           oversized = false

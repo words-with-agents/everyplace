@@ -1679,3 +1679,16 @@ test("a keyed retry avoids the reserve and charges the replacement", async t => 
   assert.equal((await pick("key", excluded))?.id, replacement.id)
   assert.equal((await pick("next", excluded))?.id, tail.id)
 })
+
+test("chatReply uses data.type for generic SSE messages", async () => {
+  for (const prefix of ["", "event: message\n"]) {
+    const body = [
+      { type: "response.created", response: { id: "r", created_at: 1, model: "m" } },
+      { type: "response.output_text.delta", delta: "hello" },
+      { type: "response.completed", response: { output: [] } },
+    ].map(event => prefix + "data: " + JSON.stringify(event) + "\n\n").join("")
+    const text = await (await chatReply(new Response(body), true, false)).text()
+    assert.ok(text.includes('"content":"hello"'))
+    assert.ok(text.endsWith("data: [DONE]\n\n"))
+  }
+})
