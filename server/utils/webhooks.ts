@@ -527,6 +527,9 @@ export function waitingDeliveriesForRow(db: Db, now: number) {
   )}) END`.as("hooks")
 }
 
+// Keep multi-row INSERT and batched CASE UPDATE statements well under D1's 100-parameter limit.
+const DUE_TASK_BATCH_SIZE = 15
+
 /**
  * Builds statements that queue one run for each due task: the run first, keyed by its slot, then the next slot, only if
  * nobody moved it. A crash between the two repeats an insert that the replay key turns into a no-op, and two computers
@@ -534,12 +537,47 @@ export function waitingDeliveriesForRow(db: Db, now: number) {
  * slot after now.
  */
 function dueTaskStatements(db: Db, due: { id: string; schedule: TaskSchedule | null; nextRunAt: number | null }[], now: number) {
-  return due.flatMap(({ id, schedule, nextRunAt }) => [
-    () => db.delete(deliveries).where(sql`rowid IN (SELECT rowid FROM ${deliveries} WHERE ${deliveries.webhookId} = ${id} AND ${deliveries.at} < ${now - KEEP_DELIVERIES_MS} LIMIT 100)`),
-    () => db.insert(deliveries).values({ id: newId("wd_"), webhookId: id, at: now, outcome: "accepted", state: "queued", replayKey: `schedule:${nextRunAt}` })
-      .onConflictDoNothing(),
-    () => db.update(webhooks).set({ nextRunAt: nextRun(schedule!, now) }).where(and(eq(webhooks.id, id), eq(webhooks.nextRunAt, nextRunAt!))),
-  ])
+  if (!due.length) return []
+  const cutoff = now - KEEP_DELIVERIES_MS
+  const statements: (() => unknown)[] = []
+  for (let i = 0; i < due.length; i += DUE_TASK_BATCH_SIZE) {
+    const chunk = due.slice(i, i + DUE_TASK_BATCH_SIZE)
+    const rows = chunk.map(({ id, nextRunAt }) => ({
+      id: newId("wd_"),
+      webhookId: id,
+      at: now,
+      outcome: "accepted" as const,
+      state: "queued" as const,
+      replayKey: `schedule:${nextRunAt}`,
+    }))
+    const ids = chunk.map(task => task.id)
+    statements.push(
+      () => db.delete(deliveries).where(
+        sql`rowid IN (SELECT rowid FROM ${deliveries} WHERE ${inArray(deliveries.webhookId, ids)} AND ${deliveries.at} < ${cutoff} LIMIT 100)`,
+      ),
+      () => db.insert(deliveries).values(rows).onConflictDoNothing(),
+    )
+    if (chunk.length === 1) {
+      const only = chunk[0]!
+      statements.push(
+        () => db.update(webhooks).set({ nextRunAt: nextRun(only.schedule!, now) }).where(and(eq(webhooks.id, only.id), eq(webhooks.nextRunAt, only.nextRunAt!))),
+      )
+    } else {
+      const cases = sql.join(
+        chunk.map(({ id, schedule, nextRunAt }) =>
+          sql`WHEN ${webhooks.id} = ${id} AND ${webhooks.nextRunAt} = ${nextRunAt!} THEN ${nextRun(schedule!, now)}`,
+        ),
+        sql` `,
+      )
+      const guards = chunk.map(({ id, nextRunAt }) => and(eq(webhooks.id, id), eq(webhooks.nextRunAt, nextRunAt!)))
+      statements.push(
+        () => db.update(webhooks)
+          .set({ nextRunAt: sql`CASE ${cases} ELSE ${webhooks.nextRunAt} END` })
+          .where(and(inArray(webhooks.id, ids), or(...guards))),
+      )
+    }
+  }
+  return statements
 }
 
 /** Whether Teleproxy says this provider can take a request. No report, or no accounts for it, means no objection. */

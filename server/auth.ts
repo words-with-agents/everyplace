@@ -3,7 +3,6 @@ import { mcpOAuth } from "vite-hub/auth/mcp"
 import { passkey } from "@better-auth/passkey"
 import { deviceAuthorization } from "better-auth/plugins"
 import { apiKeys } from "./utils/machine-keys"
-import { drizzleAdapter } from "better-auth/adapters/drizzle"
 import { APIError } from "better-auth/api"
 import { eq } from "drizzle-orm"
 import * as v from "valibot"
@@ -11,7 +10,7 @@ import { defineAuth } from "vite-hub/auth"
 import { useRuntimeConfig } from "nuxt/server"
 import { db, schema } from "vite-hub/database"
 import { user as users } from "./databases/default/auth"
-import { authProviders, isAllowedMember, memberPolicy, parseMembers } from "./utils/access"
+import { authProviders, createAuthDatabase, isAllowedMember, memberPolicy, parseMembers } from "./utils/access"
 import { sweepExpiredSessions } from "./utils/sessions"
 import { serverOnlyOAuthOptions } from "./utils/oauth-options"
 import { organizationPaths, organizationPlugin } from "./utils/organization-plugin"
@@ -47,7 +46,7 @@ async function assertEmailFree(email: string) {
  * returns the same adapter, hooks and plugins as before. So the adapter is created once, and the hooks, access policy
  * and plugins once per origin and member list. The origin comes from the request, so the list of them has a limit.
  */
-const database = drizzleAdapter(db, { provider: "sqlite", schema })
+const database = createAuthDatabase(db, schema)
 const MAX_MEMOIZED_ORIGINS = 16
 
 function buildAuthParts(origin: string, membersList: string) {
@@ -134,7 +133,7 @@ function authParts(origin: string, membersList: string) {
  * is unverified, so Better Auth never links a GitHub or Google sign-in to it on its own (`requireLocalEmailVerified`);
  * its owner links them from Account instead.
  *
- * The access policy rechecks `EVERYPLACE_MEMBERS` on each request. The dev server also accepts email and password.
+ * The access policy caches allowed sessions for five minutes and resets immediately when `EVERYPLACE_MEMBERS` changes. The dev server also accepts email and password.
  */
 export default defineAuth(({ env, requestOrigin }) => {
   const providers = authProviders(env)

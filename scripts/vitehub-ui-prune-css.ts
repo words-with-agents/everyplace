@@ -11,14 +11,29 @@ export const UNUSED_UI_SLOT_FAMILIES = [
   "device-frame",
   "ticket-view",
   "document-header",
+  "document-editor",
+  "editor-preview",
   "filter-search",
   "date-picker",
+  "date-input",
+  "date-range",
+  "time-input",
   "color-picker",
+  "color-area",
+  "color-channel",
+  "color-swatch",
+  "color-wheel",
   "carousel",
   "calendar",
   "waterfall",
   "browser-frame",
   "file-input",
+  "file-diff",
+  "file-tree",
+  "file-view",
+  "multi-file-diff",
+  "patch-diff",
+  "unresolved-file",
   "image-cropper",
   "review-diff",
   "activity-timeline",
@@ -33,6 +48,43 @@ export const UNUSED_UI_SLOT_FAMILIES = [
   "accordion",
   "pagination",
   "navigation-menu",
+  "vh-skeleton",
+  "vh-empty",
+  "vh-alert",
+  "vh-avatar-group",
+  "vh-badge",
+  "vh-card",
+  "vh-chip",
+  "tree",
+  "resizable",
+  "scroll-area",
+  "switch",
+  "avatar",
+  "password-input",
+  "combobox",
+  "autocomplete",
+  "popover",
+  "hover-card",
+  "menubar",
+  "listbox",
+  "radio",
+  "alert-dialog",
+  "collapsible",
+  "meter",
+  "separator",
+  "dropdown-menu",
+  "copy-button",
+  "status",
+  "code-view",
+  "marker",
+  "hold-to-delete",
+  "comment",
+  "sync-status",
+  "connection-status",
+  "drop-field",
+  "sidebar",
+  "prompt-input",
+  "swap-icon-item",
 ] as const
 
 export const UNUSED_VH_CLASS_PREFIXES = [
@@ -137,20 +189,23 @@ function findMatchingParen(input: string, openIndex: number): number {
   return -1
 }
 
-function selectorTargetsOnlyUnusedWidget(selector: string): boolean {
+function pruneSelector(selector: string): string | null {
   const trimmed = selector.trim()
-  if (!trimmed) return false
+  if (!trimmed) return null
 
   let outer = ""
-  const functionalGroups: string[] = []
+  let rebuilt = ""
   let quote: string | null = null
 
   for (let i = 0; i < trimmed.length; i++) {
     const ch = trimmed[i]!
     if (quote) {
       outer += ch
+      rebuilt += ch
       if (ch === "\\" && i + 1 < trimmed.length) {
-        outer += trimmed[++i]!
+        const next = trimmed[++i]!
+        outer += next
+        rebuilt += next
       } else if (ch === quote) {
         quote = null
       }
@@ -159,51 +214,51 @@ function selectorTargetsOnlyUnusedWidget(selector: string): boolean {
     if (ch === '"' || ch === "'") {
       quote = ch
       outer += ch
+      rebuilt += ch
       continue
     }
     if (ch === "(") {
       const closeIndex = findMatchingParen(trimmed, i)
-      if (closeIndex < 0) return false
+      if (closeIndex < 0) return trimmed
       const fnMatch = /:([a-z-]+)$/i.exec(outer)
       const fnName = fnMatch?.[1]?.toLowerCase()
       if (fnName === "is" || fnName === "where") {
-        functionalGroups.push(trimmed.slice(i + 1, closeIndex))
+        const inner = trimmed.slice(i + 1, closeIndex)
+        const branches = splitTopLevelCommas(inner)
+        if (branches.length > 0) {
+          const kept: string[] = []
+          let changed = false
+          for (const branch of branches) {
+            const pruned = pruneSelector(branch)
+            if (pruned === null) {
+              changed = true
+            } else {
+              if (pruned !== branch) changed = true
+              kept.push(pruned)
+            }
+          }
+          if (kept.length === 0) return null
+          rebuilt += changed ? `(${kept.join(",")})` : trimmed.slice(i, closeIndex + 1)
+        } else {
+          rebuilt += trimmed.slice(i, closeIndex + 1)
+        }
+      } else {
+        // Never mutate :not(...), :has(...), or other pseudo-function internals.
+        rebuilt += trimmed.slice(i, closeIndex + 1)
       }
       outer += "()"
       i = closeIndex
       continue
     }
     outer += ch
+    rebuilt += ch
   }
 
   const outerTokens = extractTokens(outer)
-  const hasOuterTarget = outerTokens.slots.length > 0 || outerTokens.vhClasses.length > 0
-  if (hasOuterTarget) {
-    if (!outerTokens.slots.every(isBlockedSlot) || !outerTokens.vhClasses.every(isBlockedVhClass)) {
-      return false
-    }
-    for (const group of functionalGroups) {
-      const groupTokens = extractTokens(group)
-      if (!groupTokens.slots.every(isBlockedSlot) || !groupTokens.vhClasses.every(isBlockedVhClass)) {
-        return false
-      }
-    }
-    return true
+  if (outerTokens.slots.some(isBlockedSlot) || outerTokens.vhClasses.some(isBlockedVhClass)) {
+    return null
   }
-
-  let matchedGroup = false
-  for (const group of functionalGroups) {
-    const branches = splitTopLevelCommas(group)
-    if (branches.length > 0 && branches.every(selectorTargetsOnlyUnusedWidget)) {
-      matchedGroup = true
-    } else {
-      const groupTokens = extractTokens(group)
-      if (!groupTokens.slots.every(isBlockedSlot) || !groupTokens.vhClasses.every(isBlockedVhClass)) {
-        return false
-      }
-    }
-  }
-  return matchedGroup
+  return rebuilt
 }
 
 function hasCssContent(css: string): boolean {
@@ -299,8 +354,18 @@ export function pruneViteHubUICss(code: string): string {
             }
           } else {
             const selectors = splitTopLevelCommas(prelude)
-            const kept = selectors.filter(selector => !selectorTargetsOnlyUnusedWidget(selector))
-            if (kept.length === selectors.length) {
+            const kept: string[] = []
+            let changed = false
+            for (const selector of selectors) {
+              const pruned = pruneSelector(selector)
+              if (pruned === null) {
+                changed = true
+              } else {
+                if (pruned !== selector) changed = true
+                kept.push(pruned)
+              }
+            }
+            if (!changed) {
               out += code.slice(wsStart, i)
             } else if (kept.length > 0) {
               out += code.slice(wsStart, ruleStart) + kept.join(",") + "{" + body + "}"
