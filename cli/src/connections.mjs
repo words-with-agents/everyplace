@@ -690,7 +690,7 @@ function compare(workspace, configured, runtime) {
   return { toolsCalled: false, executor: connections.some(row => row.executor), connections }
 }
 
-export async function checkConnections(store, env, log, json, probing = false) {
+export async function checkConnections(store, env, log, json, probing = false, { startupWaitMs = STARTUP_WAIT_MS } = {}) {
   let workspace
   try {
     workspace = JSON.parse(readFileSync(join(store, "connections.json"), "utf8"))
@@ -707,7 +707,7 @@ export async function checkConnections(store, env, log, json, probing = false) {
       const found = compare(workspace, await configuredServers, runtime)
       if (probing) found.toolsCalled = await probe(found.connections, call)
       return found
-    })
+    }, { startupWaitMs })
   } catch {
     throw new Error("Cannot check MCP servers. Check Codex and the selected CODEX_HOME.")
   }

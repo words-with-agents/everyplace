@@ -107,13 +107,13 @@ function encodeResult(result, preStructuredJson) {
  * is returned as it is, so a script can neither catch a refused read nor learn why it was refused.
  * Returns `{ reply }`, `{ stopped: message }` or `{ text }` with the script's value as JSON.
  */
-export async function runScript(code, read) {
+export async function runScript(code, read, { runMs = RUN_MS } = {}) {
   let worker = takeWarm()
   const fresh = !worker
   if (fresh) worker = spawnWorker()
 
   const runId = ++nextRunId
-  let left = RUN_MS
+  let left = runMs
   // Messages wait here until the loop below asks for one, so a script that finishes at once is not missed.
   const inbox = []
   let wake

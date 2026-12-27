@@ -3,7 +3,7 @@ import { spawn } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { test, type TestContext } from "node:test"
+import { describe, test, type TestContext } from "node:test"
 // @ts-expect-error plain JavaScript package
 import { createCodexMcpSession, withCodexMcp } from "../cli/src/connections.mjs"
 // @ts-expect-error plain JavaScript package
@@ -21,7 +21,7 @@ const report = (text: string): { executor: boolean, connections: Row[] } => JSON
 const remote = (name: string, url: string) => ({ name, enabled: true, transport: { type: "streamable_http", url, http_headers: { custom: "private" } } })
 const connected = (name: string) => ({ name, authStatus: "oAuth", runtimeStatus: "connected", tools: { read: { description: "private" } } })
 
-function fixture(t: TestContext, connections: unknown, configured: unknown[], pages: unknown[][], refresh?: unknown[][]) {
+function fixture(t: TestContext, connections: unknown, configured: unknown[], pages: unknown[][], refresh?: unknown[][], options?: { startupWaitMs?: number }) {
   const root = mkdtempSync(join(tmpdir(), "everyplace-codex-"))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const env = { PATH: root, EVERYPLACE_HOME: root, CODEX_HOME: join(root, "codex-profile") }
@@ -72,7 +72,7 @@ if (process.argv.slice(2).join(" ") === "mcp list --json") {
 `, { mode: 0o700 })
   const run = async (...args: string[]) => {
     const lines: string[] = []
-    const code = await main(["connections", "check", ...args], { env, log: (line: string) => lines.push(line) })
+    const code = await main(["connections", "check", ...args], { env, log: (line: string) => lines.push(line), ...options })
     const text = lines.join("\n")
     assert.doesNotMatch(text, /private|https?:|command-path/)
     return { code, text }
@@ -80,6 +80,7 @@ if (process.argv.slice(2).join(" ") === "mcp list --json") {
   return Object.assign(run, { env })
 }
 
+describe("connections check", { concurrency: 4 }, () => {
 test("checks exact URLs across pages and separates local servers, without calling tools", async t => {
   const drop = "https://drop.invalid/mcp?account=private"
   const run = fixture(t, [{ name: "Drop", url: drop }], [
@@ -173,7 +174,7 @@ test("refreshes the whole inventory when a server is still starting with cached 
 })
 
 test("reports the last complete inventory when startup does not settle", { timeout: 12_000 }, async t => {
-  const run = fixture(t, [], [], [[{ ...connected("busy"), runtimeStatus: "starting" }]], [])
+  const run = fixture(t, [], [], [[{ ...connected("busy"), runtimeStatus: "starting" }]], [], { startupWaitMs: 300 })
   const { code, text } = await run("--json")
   assert.equal(code, 2)
   assert.ok(existsSync(join(run.env.EVERYPLACE_HOME, "refresh-stalled")))
@@ -307,97 +308,6 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
   assert.equal(spawnCount(), 6)
 })
 
-test("warm Codex session caches healthy per-alias status and invalidates on error, fresh, TTL or config change", async t => {
-  const root = mkdtempSync(join(tmpdir(), "everyplace-status-cache-"))
-  t.after(() => rmSync(root, { recursive: true, force: true }))
-  const codexHome = join(root, "codex-home")
-  mkdirSync(codexHome)
-  writeFileSync(join(codexHome, "config.toml"), 'mcp_oauth_credentials_store = "file"\n')
-  const eventsFile = join(root, "events")
-  writeFileSync(join(root, "codex"), `#!${process.execPath}
-const fs = require("node:fs")
-const log = entry => fs.appendFileSync(${JSON.stringify(eventsFile)}, entry + "\\n")
-log("spawn")
-const servers = [
-  { name: "alpha", runtimeStatus: "connected", authStatus: "oAuth", environmentId: "scope", tools: { echo: { name: "echo" } } },
-  { name: "beta", runtimeStatus: "connected", authStatus: "oAuth", environmentId: "scope", tools: { echo: { name: "echo" } } },
-]
-require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
-  const { id, method, params } = JSON.parse(line)
-  if (method === "initialized") return
-  if (method === "thread/start") return console.log(JSON.stringify({ id, result: { thread: { id: "t1" } } }))
-  if (method === "mcpServerStatus/list") {
-    log("status:" + (params.serverName ?? "*"))
-    return console.log(JSON.stringify({ id, result: { data: params.serverName ? servers.filter(s => s.name === params.serverName) : servers } }))
-  }
-  if (method === "mcpServer/tool/call") {
-    if (params.arguments.mode === "rpc-error") return console.log(JSON.stringify({ id, error: { code: -32603, message: "boom" } }))
-    if (params.arguments.mode === "tool-error") return console.log(JSON.stringify({ id, result: { isError: true, content: [{ type: "text", text: "err" }] } }))
-    return console.log(JSON.stringify({ id, result: { ok: params.server } }))
-  }
-  console.log(JSON.stringify({ id, result: {} }))
-})
-`, { mode: 0o700 })
-
-  t.mock.timers.enable({ apis: ["Date"], now: Date.now() })
-  const session = createCodexMcpSession({ PATH: root, CODEX_HOME: codexHome }, codexHome, { idleMs: 60_000 })
-  t.after(() => session.close())
-  const readEvents = () => readFileSync(eventsFile, "utf8").trim().split("\n")
-  const statusCount = (name: string) => readEvents().filter(e => e === `status:${name}`).length
-  const callOne = (alias: string, mode = "ok", opts: object = {}) => session.use(
-    (servers: any[], invoke: any) => invoke(servers.find(s => s.name === alias), "echo", { mode }),
-    { waitFor: alias, ...opts },
-  )
-
-  await callOne("alpha")
-  await callOne("alpha")
-  await callOne("alpha")
-  assert.equal(statusCount("alpha"), 1)
-  assert.equal(readEvents().filter(e => e === "spawn").length, 1)
-
-  // Partial cache hit on waitForSet queries only the uncached alias.
-  await session.use(
-    (servers: any[]) => assert.deepEqual(servers.map(s => s.name).sort(), ["alpha", "beta"]),
-    { waitForSet: new Set(["alpha", "beta"]) },
-  )
-  assert.equal(statusCount("alpha"), 1)
-  assert.equal(statusCount("beta"), 1)
-
-  // Tool isError invalidates only that alias.
-  await callOne("alpha", "tool-error")
-  await callOne("alpha")
-  assert.equal(statusCount("alpha"), 2)
-  assert.equal(statusCount("beta"), 1)
-
-  // Codex RPC error invalidates that alias.
-  await assert.rejects(callOne("alpha", "rpc-error"), { code: "CODEX_RPC" })
-  await callOne("alpha")
-  assert.equal(statusCount("alpha"), 3)
-
-  // fresh: true bypasses and clears the cached status for that alias.
-  await callOne("alpha", "ok", { fresh: true })
-  assert.equal(statusCount("alpha"), 4)
-  await callOne("alpha")
-  assert.equal(statusCount("alpha"), 5)
-
-  // search: true reuses warm cached status for healthy aliases and keeps the cache warm for subsequent reads.
-  await session.use(() => {}, { waitFor: "alpha", search: true })
-  assert.equal(statusCount("alpha"), 5)
-  await callOne("alpha")
-  assert.equal(statusCount("alpha"), 5)
-
-  // Advancing past the 30 s TTL forces a refresh.
-  t.mock.timers.tick(30_001)
-  await callOne("alpha")
-  assert.equal(statusCount("alpha"), 6)
-
-  // Updating .credentials.json recycles the session and refreshes status.
-  writeFileSync(join(codexHome, ".credentials.json"), '{"mcp":{}}')
-  await callOne("alpha")
-  assert.equal(statusCount("alpha"), 7)
-  assert.equal(readEvents().filter(e => e === "spawn").length, 2)
-})
-
 // Calls take `ms` and log when they start and end, so a test sees which ones overlapped and which process served them.
 function overlapFixture(t: TestContext, store: "file" | "auto", authStatus: string, options = {}) {
   const root = mkdtempSync(join(tmpdir(), "everyplace-overlap-"))
@@ -468,11 +378,12 @@ test("a request that needs a fresh Codex start does not close the one another re
 })
 
 test("a request that times out does not stop another one on the same connection", async t => {
-  const { call, events, wait } = overlapFixture(t, "file", "oAuth", { timeoutMs: 6000 })
+  const { call, events, wait } = overlapFixture(t, "file", "oAuth", { timeoutMs: 1000 })
+  await call("warm", 0)
   const stuck = assert.rejects(call("stuck", 60_000), { code: "CODEX_TIMEOUT" })
   while (!events().includes("start stuck")) await wait(10)
-  await wait(3000)
-  const healthy = call("healthy", 4400)
+  await wait(400)
+  const healthy = call("healthy", 750)
   await stuck
   const { name, pid } = await healthy
   assert.equal(name, "healthy")
@@ -671,4 +582,96 @@ test("grant refuses what would make the gateway refuse the whole grants file", a
   assert.equal(readFileSync(file, "utf8"), before)
   assert.equal(await grant("docs.save", "--write", "--match", '{"id":1}'), 0)
   await assert.rejects(grant("docs", "save"), /Keep write grants separate/)
+})
+})
+
+test("warm Codex session caches healthy per-alias status and invalidates on error, fresh, TTL or config change", async t => {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-status-cache-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const codexHome = join(root, "codex-home")
+  mkdirSync(codexHome)
+  writeFileSync(join(codexHome, "config.toml"), 'mcp_oauth_credentials_store = "file"\n')
+  const eventsFile = join(root, "events")
+  writeFileSync(join(root, "codex"), `#!${process.execPath}
+const fs = require("node:fs")
+const log = entry => fs.appendFileSync(${JSON.stringify(eventsFile)}, entry + "\\n")
+log("spawn")
+const servers = [
+  { name: "alpha", runtimeStatus: "connected", authStatus: "oAuth", environmentId: "scope", tools: { echo: { name: "echo" } } },
+  { name: "beta", runtimeStatus: "connected", authStatus: "oAuth", environmentId: "scope", tools: { echo: { name: "echo" } } },
+]
+require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
+  const { id, method, params } = JSON.parse(line)
+  if (method === "initialized") return
+  if (method === "thread/start") return console.log(JSON.stringify({ id, result: { thread: { id: "t1" } } }))
+  if (method === "mcpServerStatus/list") {
+    log("status:" + (params.serverName ?? "*"))
+    return console.log(JSON.stringify({ id, result: { data: params.serverName ? servers.filter(s => s.name === params.serverName) : servers } }))
+  }
+  if (method === "mcpServer/tool/call") {
+    if (params.arguments.mode === "rpc-error") return console.log(JSON.stringify({ id, error: { code: -32603, message: "boom" } }))
+    if (params.arguments.mode === "tool-error") return console.log(JSON.stringify({ id, result: { isError: true, content: [{ type: "text", text: "err" }] } }))
+    return console.log(JSON.stringify({ id, result: { ok: params.server } }))
+  }
+  console.log(JSON.stringify({ id, result: {} }))
+})
+`, { mode: 0o700 })
+
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() })
+  const session = createCodexMcpSession({ PATH: root, CODEX_HOME: codexHome }, codexHome, { idleMs: 60_000 })
+  t.after(() => session.close())
+  const readEvents = () => readFileSync(eventsFile, "utf8").trim().split("\n")
+  const statusCount = (name: string) => readEvents().filter(e => e === `status:${name}`).length
+  const callOne = (alias: string, mode = "ok", opts: object = {}) => session.use(
+    (servers: any[], invoke: any) => invoke(servers.find(s => s.name === alias), "echo", { mode }),
+    { waitFor: alias, ...opts },
+  )
+
+  await callOne("alpha")
+  await callOne("alpha")
+  await callOne("alpha")
+  assert.equal(statusCount("alpha"), 1)
+  assert.equal(readEvents().filter(e => e === "spawn").length, 1)
+
+  // Partial cache hit on waitForSet queries only the uncached alias.
+  await session.use(
+    (servers: any[]) => assert.deepEqual(servers.map(s => s.name).sort(), ["alpha", "beta"]),
+    { waitForSet: new Set(["alpha", "beta"]) },
+  )
+  assert.equal(statusCount("alpha"), 1)
+  assert.equal(statusCount("beta"), 1)
+
+  // Tool isError invalidates only that alias.
+  await callOne("alpha", "tool-error")
+  await callOne("alpha")
+  assert.equal(statusCount("alpha"), 2)
+  assert.equal(statusCount("beta"), 1)
+
+  // Codex RPC error invalidates that alias.
+  await assert.rejects(callOne("alpha", "rpc-error"), { code: "CODEX_RPC" })
+  await callOne("alpha")
+  assert.equal(statusCount("alpha"), 3)
+
+  // fresh: true bypasses and clears the cached status for that alias.
+  await callOne("alpha", "ok", { fresh: true })
+  assert.equal(statusCount("alpha"), 4)
+  await callOne("alpha")
+  assert.equal(statusCount("alpha"), 5)
+
+  // search: true reuses warm cached status for healthy aliases and keeps the cache warm for subsequent reads.
+  await session.use(() => {}, { waitFor: "alpha", search: true })
+  assert.equal(statusCount("alpha"), 5)
+  await callOne("alpha")
+  assert.equal(statusCount("alpha"), 5)
+
+  // Advancing past the 30 s TTL forces a refresh.
+  t.mock.timers.tick(30_001)
+  await callOne("alpha")
+  assert.equal(statusCount("alpha"), 6)
+
+  // Updating .credentials.json recycles the session and refreshes status.
+  writeFileSync(join(codexHome, ".credentials.json"), '{"mcp":{}}')
+  await callOne("alpha")
+  assert.equal(statusCount("alpha"), 7)
+  assert.equal(readEvents().filter(e => e === "spawn").length, 2)
 })

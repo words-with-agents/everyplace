@@ -167,6 +167,9 @@ test("watch applies and acknowledges workspace updates without waiting for or du
     polls.push(JSON.parse(body))
     if (polls.length === 1) return Response.json({ revision: 1, items: [item] })
     if (polls.length === 2) writeFileSync(acknowledged, "")
+    if (polls.length === 3) {
+      while (!existsSync(attempts)) await new Promise(resolve => setTimeout(resolve, 10))
+    }
     if (polls.length < 4) return Response.json({ revision: 1 })
     writeFileSync(release, "")
     await attemptFinished
@@ -174,7 +177,7 @@ test("watch applies and acknowledges workspace updates without waiting for or du
   })
   let finished
   const attemptFinished = new Promise(resolve => { finished = resolve })
-  assert.equal(await main(["sync", "--watch", "--interval", "5"], { env, log(line) {
+  assert.equal(await main(["sync", "--watch", "--interval", "0.05"], { env, minIntervalMs: 50, log(line) {
     if (line.startsWith("Restore pending")) finished()
   } }), 1)
   await attemptFinished
@@ -217,12 +220,13 @@ test("watch cancels a stalled restore and leaves later requests pending when pai
     else process.env.EVERYPLACE_SSH = old
   })
   let polls = 0
-  t.mock.method(globalThis, "fetch", async url => url.pathname === "/api/device/bundle-ticket"
-    ? Response.json(ticket(machineId))
-    : ++polls === 1
-    ? Response.json({ revision: 1 })
-    : Response.json({ message: "Pairing removed" }, { status: 401 }))
-  assert.equal(await main(["sync", "--watch", "--interval", "5"], { env, log() {} }), 1)
+  t.mock.method(globalThis, "fetch", async url => {
+    if (url.pathname === "/api/device/bundle-ticket") return Response.json(ticket(machineId))
+    if (++polls === 1) return Response.json({ revision: 1 })
+    while (!existsSync(pidFile)) await new Promise(resolve => setTimeout(resolve, 10))
+    return Response.json({ message: "Pairing removed" }, { status: 401 })
+  })
+  assert.equal(await main(["sync", "--watch", "--interval", "0.05"], { env, minIntervalMs: 50, log() {} }), 1)
   pid = Number(readFileSync(pidFile, "utf8"))
   assert.throws(() => process.kill(pid, 0), { code: "ESRCH" })
   pid = undefined

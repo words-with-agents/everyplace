@@ -574,7 +574,7 @@ test("the first sync reports a required import to Doctor and sidecars check", as
     return Response.json({})
   })
   const logs: string[] = []
-  const run = (...args: string[]) => main(args, { env, log: (line: string) => logs.push(line) })
+  const run = (...args: string[]) => main(args, { env, log: (line: string) => logs.push(line), diskCheck: async () => undefined })
   assert.equal(await run("sync"), 2)
   assert.ok(logs.some(line => line.includes("re-export")))
   assert.deepEqual(doctorSkills, { required: 1, protected: 0, issues: 1 })
