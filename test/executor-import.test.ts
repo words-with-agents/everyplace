@@ -267,12 +267,19 @@ test("ExecutorImport indexes workspace items once per items change and avoids re
     { loader: "ts", format: "cjs" },
   )
   const mod: { exports: { default?: vue.ComponentOptions } } = { exports: {} }
-  const savedRequests: Record<string, unknown>[] = []
+  const savedRequests: { url: string; body: { items?: Record<string, unknown>[] } }[] = []
   const globals = {
     useToast: () => ({ add() {} }),
-    $fetch: async (_url: string, opts: { body: Record<string, unknown> }) => {
-      savedRequests.push(opts.body)
-      return { id: `it_saved_${savedRequests.length}`, version: 1, ...opts.body }
+    $fetch: async (url: string, opts: { body: { items?: Record<string, unknown>[] } }) => {
+      savedRequests.push({ url, body: opts.body })
+      const items = opts.body.items ?? []
+      return {
+        revision: items.length,
+        results: items.map((item, idx) => ({
+          ok: true,
+          item: { id: `it_saved_${idx + 1}`, version: 1, ...item },
+        })),
+      }
     },
   }
   const modules: Record<string, unknown> = {
@@ -378,10 +385,12 @@ test("ExecutorImport indexes workspace items once per items change and avoids re
   void state!.rows
   assert.equal(indexCalls, 1)
 
-  // Saving all 20 items incrementally updates saved count without re-indexing workspace items!
+  // Saving all 20 items in one batch POST updates saved count without re-indexing workspace items!
   state!.selected = Array(20).fill(true)
   await state!.save()
-  assert.equal(savedRequests.length, 20)
+  assert.equal(savedRequests.length, 1)
+  assert.equal(savedRequests[0]!.url, "/api/workspaces/ws_1/items/batch")
+  assert.equal(savedRequests[0]!.body.items?.length, 20)
   assert.equal(state!.saved, 20)
   assert.equal(indexCalls, 1)
   assert.equal(indexedWorkspaceItems, 200)

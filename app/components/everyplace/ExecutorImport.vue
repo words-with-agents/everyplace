@@ -244,25 +244,75 @@ async function saveInventory() {
   close()
 }
 
+type BatchEntryResult = { ok: true; item: Item } | { ok: false; status: number; message: string }
+type BatchResponse = { results: BatchEntryResult[]; revision?: number }
+const BATCH_CHUNK_LIMIT = 200
+const BATCH_CHUNK_BODY_LIMIT = 3_500_000
+
+function errorMessage(error: unknown): string | undefined {
+  if (!error || typeof error !== "object") return undefined
+  if ("data" in error && error.data && typeof error.data === "object" && "message" in error.data && typeof error.data.message === "string") {
+    return error.data.message
+  }
+  return undefined
+}
+
 async function save() {
+  const toSave = batch.value.slice()
+  if (!toSave.length) return
   busy.value = true
   failure.value = ""
   let changed = false
+  const failedRows: { name: string; message: string }[] = []
   try {
-    for (const row of batch.value) {
-      const { kind, name, body, index } = row
+    let cursor = 0
+    while (cursor < toSave.length) {
+      const chunk: typeof toSave = []
+      let bodySize = 0
+      while (cursor < toSave.length && chunk.length < BATCH_CHUNK_LIMIT) {
+        const candidate = toSave[cursor]!
+        if (chunk.length > 0 && bodySize + candidate.body.length > BATCH_CHUNK_BODY_LIMIT) break
+        chunk.push(candidate)
+        bodySize += candidate.body.length
+        cursor++
+      }
       try {
-        const item = await $fetch<Item>(`/api/workspaces/${props.workspace.id}/items`, {
+        const response = await $fetch<BatchResponse>(`/api/workspaces/${props.workspace.id}/items/batch`, {
           method: "POST",
-          body: { ...row.update, kind, name, body, profile: profile.value, source: ("localFiles" in row ? importSource(row) : undefined) ?? source },
+          body: {
+            ...(profile.value !== undefined ? { profile: profile.value } : {}),
+            items: chunk.map(row => ({
+              ...row.update,
+              kind: row.kind,
+              name: row.name,
+              body: row.body,
+              source: ("localFiles" in row ? importSource(row) : undefined) ?? source,
+            })),
+          },
         })
-        addImportItem(addedIndex, item)
-        changed = true
-        selected.value[index] = false
-      } catch {
-        failure.value = `Couldn’t save ${name}. Review the remaining selection and try again.`
+        for (let i = 0; i < chunk.length; i++) {
+          const row = chunk[i]!
+          const outcome = response.results[i]
+          if (outcome?.ok) {
+            addImportItem(addedIndex, outcome.item)
+            changed = true
+            selected.value[row.index] = false
+          } else {
+            failedRows.push({ name: row.name, message: outcome && !outcome.ok ? outcome.message : "" })
+          }
+        }
+      } catch (error) {
+        const message = errorMessage(error)
+        failure.value = message || `Couldn’t save ${chunk[0]!.name}. Review the remaining selection and try again.`
         break
       }
+    }
+    if (!failure.value && failedRows.length) {
+      const first = failedRows[0]!
+      const detail = first.message ? ` ${first.message}` : ""
+      failure.value = failedRows.length === 1
+        ? `Couldn’t save ${first.name}.${detail} Review the remaining selection and try again.`
+        : `Couldn’t save ${failedRows.length} items (starting with ${first.name}).${detail} Review the remaining selection and try again.`
     }
   } finally {
     if (changed) addedVersion.value++
@@ -274,7 +324,8 @@ async function save() {
 
 <template>
   <UiButton variant="outline" icon="i-lucide-import" label="Import from Executor" @click="open = true" />
-  <UiModal
+  <LazyUiModal
+    v-if="open"
     :open="open"
     @update:open="close"
     :title="inventory ? 'Executor accounts' : 'Import from Executor'"
@@ -384,5 +435,5 @@ async function save() {
         />
       </div>
     </template>
-  </UiModal>
+  </LazyUiModal>
 </template>

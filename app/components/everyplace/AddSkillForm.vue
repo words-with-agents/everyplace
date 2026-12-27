@@ -7,7 +7,6 @@ import { useFileDialog } from "@vueuse/core"
 import { SKILL_NAME } from "../../../shared/item-rules"
 import { skillFields } from "../../../shared/skill-fields"
 import { skillName, skillSlug } from "../../../shared/skill-import"
-import { saveSkillBatch } from "../../utils/skill-import"
 import type { Item, WorkspaceDetail } from "../../../shared/workspace"
 
 const props = defineProps<{ workspace: WorkspaceDetail }>()
@@ -112,9 +111,15 @@ const action = computed(() => {
 function submit() {
   if (!saving.value && !loading.value && !action.value.disabled) return action.value.run()
 }
+type BatchEntryResult = { ok: true; item: Item } | { ok: false; status: number; message: string }
+type BatchResponse = { results: BatchEntryResult[]; revision?: number }
+type BatchSkill = { name: string; body: string; source: string; selected?: boolean }
+const BATCH_CHUNK_LIMIT = 200
+const BATCH_CHUNK_BODY_LIMIT = 3_500_000
+
 async function save() {
   const stringifyYaml = way.value === "write" ? (await import("yaml")).stringify : undefined
-  const batch =
+  const batch: BatchSkill[] =
     way.value === "write"
       ? [
           {
@@ -139,22 +144,60 @@ async function save() {
             ].join("\n"),
           },
         ]
-      : chosen.value
+      : chosen.value.slice()
+  if (!batch.length) return
+  const existingByName = new Map<string, Item>()
+  for (const item of props.workspace.items) {
+    if (item.kind === "skill" && !existingByName.has(item.name)) existingByName.set(item.name, item)
+  }
   saving.value = true
-  const { failed, last } = await saveSkillBatch(batch, (skill) => {
-    const match = existing(skill.name)
-    return $fetch<Item>(`/api/workspaces/${props.workspace.id}/items`, {
-      method: "POST",
-      body: {
-        ...(match ? { id: match.id, version: match.version } : {}),
-        kind: "skill",
-        name: skill.name,
-        body: skill.body,
-        source: skill.source,
-      },
-    })
-  })
-  saving.value = false
+  let failed = 0
+  let last: Item | undefined
+  try {
+    let cursor = 0
+    while (cursor < batch.length) {
+      const chunk: BatchSkill[] = []
+      let bodySize = 0
+      while (cursor < batch.length && chunk.length < BATCH_CHUNK_LIMIT) {
+        const skill = batch[cursor]!
+        if (chunk.length > 0 && bodySize + skill.body.length > BATCH_CHUNK_BODY_LIMIT) break
+        chunk.push(skill)
+        bodySize += skill.body.length
+        cursor++
+      }
+      try {
+        const response = await $fetch<BatchResponse>(`/api/workspaces/${props.workspace.id}/items/batch`, {
+          method: "POST",
+          body: {
+            items: chunk.map((skill) => {
+              const match = existingByName.get(skill.name)
+              return {
+                ...(match ? { id: match.id, version: match.version } : {}),
+                kind: "skill",
+                name: skill.name,
+                body: skill.body,
+                source: skill.source,
+              }
+            }),
+          },
+        })
+        for (let i = 0; i < chunk.length; i++) {
+          const outcome = response.results[i]
+          if (outcome?.ok) {
+            last = outcome.item
+            const entry = chunk[i]!
+            if ("selected" in entry) entry.selected = false
+          } else {
+            failed++
+          }
+        }
+      } catch {
+        failed += chunk.length
+      }
+    }
+  } finally {
+    saving.value = false
+  }
   emit("refresh")
   if (failed) toast.add({ title: `${failed} of ${batch.length} didn't save`, description: "The rest are in your library.", color: "error" })
   else toast.add({ title: batch.length === 1 ? `Added ${batch[0]!.name}` : `Added ${batch.length} skills` })

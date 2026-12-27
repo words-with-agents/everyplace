@@ -50,6 +50,25 @@ export const ItemBody = v.pipe(
   v.check((item) => item.kind === "connection" || item.body.trim().length > 0, "Write something first."),
 )
 
+export const MAX_ITEMS_BATCH = 200
+export const MAX_ITEMS_BATCH_BODY = 4 * 1024 * 1024
+export const MAX_ITEMS_BATCH_REQUEST_BYTES = 5 * 1024 * 1024
+
+export const saveItemsBatchInput = v.pipe(
+  v.strictObject({
+    items: v.pipe(v.array(ItemBody), v.minLength(1), v.maxLength(MAX_ITEMS_BATCH)),
+    profile: v.optional(ImportProfile),
+  }),
+  v.check((input) => {
+    let total = 0
+    for (const item of input.items) {
+      total += item.body.length
+      if (total > MAX_ITEMS_BATCH_BODY) return false
+    }
+    return true
+  }, "Batch body exceeds the 4 MB limit."),
+)
+
 function isConnectionUrl(value: string) {
   try {
     const url = new URL(value.trim())
