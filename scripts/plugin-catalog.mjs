@@ -83,9 +83,12 @@ export async function openaiListings(html, download) {
   if (!main?.items?.length || !Number.isSafeInteger(main.total)) throw new Error("Missing OpenAI directory")
   const index = await retry(() => download("https://openai.com/sitemap.xml"))
   const categories = new Set(Array.from(index.matchAll(/<loc>https:\/\/openai\.com\/sitemap\.xml\/(plugins-[a-z0-9-]+)\/<\/loc>/g), m => m[1]))
+  const xmls = await Readable.from([...categories]).map(
+    category => retry(() => download("https://openai.com/sitemap.xml/" + category + "/")),
+    { concurrency: 6 },
+  ).toArray()
   const ids = new Set()
-  for (const category of categories) {
-    const xml = await retry(() => download("https://openai.com/sitemap.xml/" + category + "/"))
+  for (const xml of xmls) {
     const paths = xml.matchAll(/<loc>https:\/\/openai\.com\/business\/plugins\/([a-z0-9-]{1,80})\/<\/loc>/g)
     for (const [, id] of paths) ids.add(id)
   }
@@ -449,22 +452,36 @@ export async function inspectCatalog(report, { download = read, documentation, p
   }
 
   const listed = new Set([...updates.listings, ...(updates.openai ?? [])].map(item => item.id))
-  for (const [id, mcp] of servers) {
+  const pinnedResults = await Readable.from([...servers]).map(async ([id, mcp]) => {
     if (!getPlugin(id) && !listed.has(id)) {
-      if (previous?.unavailable.includes(id)) updates.unavailable.push(id)
-      continue
+      return { unavailable: previous?.unavailable.includes(id) ? id : undefined, notes: [] }
     }
+    const notes = []
+    const note = (...args) => notes.push(args)
     const last = previous?.checks?.find(item => !item.source && item.id === id)
-    const check = { id, ...await publicSources(id, mcp, last, download, report) }
-    try {
-      check.step = await retry(() => probe({ id, mcp }))
-      report(id, "MCP", check.step)
-    } catch (error) {
-      const gone = error instanceof McpFetchError && [404, 410].includes(error.status)
-      if (gone || previous?.unavailable.includes(id)) updates.unavailable.push(id)
-      report(id, "MCP", gone ? "Endpoint retired" : "Could not verify access", true)
+    const [sources, probed] = await Promise.all([
+      publicSources(id, mcp, last, download, note),
+      retry(() => probe({ id, mcp })).then(
+        step => ({ ok: true, step }),
+        error => ({ ok: false, error }),
+      ),
+    ])
+    const check = { id, ...sources }
+    let unavailable
+    if (probed.ok) {
+      check.step = probed.step
+      note(id, "MCP", check.step)
+    } else {
+      const gone = probed.error instanceof McpFetchError && [404, 410].includes(probed.error.status)
+      if (gone || previous?.unavailable.includes(id)) unavailable = id
+      note(id, "MCP", gone ? "Endpoint retired" : "Could not verify access", true)
     }
-    updates.checks.push(check)
+    return { check, unavailable, notes }
+  }, { concurrency: 10 }).toArray()
+  for (const { check, unavailable, notes } of pinnedResults) {
+    for (const args of notes) report(...args)
+    if (unavailable) updates.unavailable.push(unavailable)
+    if (check) updates.checks.push(check)
   }
 
   const discovered = await publicChecks(updates, endpoints, publishers, { download, documentation, probe, report })
@@ -477,8 +494,13 @@ export async function inspectCatalog(report, { download = read, documentation, p
     report("directory", source === "Claude" ? "Claude MCP" : source, responses + " of " + current.length + " confirmed (previously " + prior + ")", !responses || responses < prior / 2)
   }
 
-  for (const [provider, link] of Object.entries(pluginSetup(["gmail"]).links)) {
-    await checkChat("chat", provider, link, download, report)
+  const chatReports = await Promise.all(Object.entries(pluginSetup(["gmail"]).links).map(async ([provider, link]) => {
+    const notes = []
+    await checkChat("chat", provider, link, download, (...args) => notes.push(args))
+    return notes
+  }))
+  for (const notes of chatReports) {
+    for (const args of notes) report(...args)
   }
   const install = pluginSetup(["notion"]).links.ChatGPT
   const reachable = await checkChat("notion", "ChatGPT install", install, download, report)

@@ -50,6 +50,53 @@ export function manifestFile(store) {
 export const hash = (text) => createHash("sha256").update(text).digest("hex")
 export const pairingKey = config => hash(JSON.stringify([config.server, config.workspaceId, config.machineId, config.token]))
 export const workflowFolder = (where, config) => join(where.data, "workflows", config ? pairingKey(config) : "local")
+/** The Teleproxy account folder on this computer: the one the environment names, or the default place. */
+export const claudePool = (home, env) => env.TELEPROXY_POOL_DIR || join(home, ".local", "share", "everyplace", "accounts")
+
+/** Detects duplicate keys at any object nesting level in valid RFC 8259 JSON text. */
+export function hasDuplicateJsonKeys(text) {
+  const stack = []
+  let expectKey = false
+  for (let i = 0, n = text.length; i < n; i++) {
+    const code = text.charCodeAt(i)
+    if (code === 34) {
+      const start = i
+      let escaped = false
+      i++
+      while (i < n) {
+        const ch = text.charCodeAt(i)
+        if (ch === 34) break
+        if (ch === 92) {
+          escaped = true
+          i += 2
+          continue
+        }
+        i++
+      }
+      if (expectKey && i < n) {
+        const keys = stack[stack.length - 1]
+        const key = escaped ? JSON.parse(text.slice(start, i + 1)) : text.slice(start + 1, i)
+        if (keys.has(key)) return true
+        keys.add(key)
+        expectKey = false
+      }
+    } else if (code === 123) {
+      stack.push(new Set())
+      expectKey = true
+    } else if (code === 91) {
+      stack.push(null)
+      expectKey = false
+    } else if (code === 125 || code === 93) {
+      stack.pop()
+      expectKey = false
+    } else if (code === 44) {
+      expectKey = stack.length > 0 && stack[stack.length - 1] !== null
+    } else if (code === 58) {
+      expectKey = false
+    }
+  }
+  return false
+}
 export const safeLstat = (path, bigint = false) => {
   try {
     return lstatSync(path, { bigint, throwIfNoEntry: false })

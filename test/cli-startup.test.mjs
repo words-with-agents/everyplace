@@ -162,3 +162,61 @@ test("doctor-mcp, setup, ensure-claude-launcher and triage --json skip skillrc, 
   const unexpected = urls.filter(url => heavy.test(url))
   assert.deepEqual(unexpected, [], `triage/ensureClaudeLauncher loaded unexpected modules: ${unexpected.join(", ")}`)
 })
+
+test("settings.mjs skips yaml and setup.mjs, migrate.mjs skips yaml on plain skills/profiles, and non-enrolled sync skips settings.mjs", t => {
+  const home = mkdtempSync(join(tmpdir(), "everyplace-settings-isolation-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const settingsHref = new URL("../cli/src/settings.mjs", import.meta.url).href
+  const migrateHref = new URL("../cli/src/migrate.mjs", import.meta.url).href
+  const mainHref = new URL("../cli/src/main.mjs", import.meta.url).href
+
+  // 1. settings.mjs never loads yaml, setup.mjs, claude-launch.mjs or skill-counts.mjs.
+  const settingsLoad = loadedUrls(`await import(${JSON.stringify(settingsHref)})`)
+  const settingsBad = settingsLoad.urls.filter(url => /[/\\]yaml[/\\]|setup\.mjs|claude-launch\.mjs|skill-counts\.mjs/.test(url))
+  assert.deepEqual(settingsBad, [], `settings.mjs loaded unexpected modules: ${settingsBad.join(", ")}`)
+
+  // 2. migrate.mjs never loads yaml on plain skills and --profiles JSON, and lazy-loads yaml on complex frontmatter.
+  const skillDir = join(home, ".claude", "skills", "plain-skill")
+  mkdirSync(skillDir, { recursive: true })
+  writeFileSync(join(skillDir, "SKILL.md"), "---\nname: plain-skill\ndescription: Simple skill\n---\nBody\n")
+  const profilesFile = join(home, "profiles.json")
+  writeFileSync(profilesFile, JSON.stringify({ Work: ["plain-skill"] }))
+  const store = join(home, "store")
+  mkdirSync(store, { recursive: true })
+  const plainMigrate = loadedUrls(`
+    const { inventory } = await import(${JSON.stringify(migrateHref)})
+    const report = inventory({ home: ${JSON.stringify(home)}, store: ${JSON.stringify(store)}, profile: "Work", profiles: ${JSON.stringify(profilesFile)} })
+    process.stdout.write(JSON.stringify(report.skills.map(s => ({ name: s.name, problems: s.problems }))))
+  `)
+  assert.deepEqual(JSON.parse(plainMigrate.stdout), [{ name: "plain-skill", problems: [] }])
+  assert.deepEqual(plainMigrate.urls.filter(url => /node_modules[/\\]yaml[/\\]/.test(url)), [], "plain migrate should not load yaml")
+
+  const complexMigrate = loadedUrls(`
+    const { parseSkillFrontmatter } = await import(${JSON.stringify(migrateHref)})
+    process.stdout.write(JSON.stringify(parseSkillFrontmatter("name: complex\\ndescription: >\\n  Folded text")))
+  `)
+  assert.deepEqual(JSON.parse(complexMigrate.stdout), { valid: true, name: "complex" })
+  assert.ok(complexMigrate.urls.some(url => /node_modules[/\\]yaml[/\\]/.test(url)), "complex frontmatter should lazy-load yaml")
+
+  // 3. Cold non-enrolled syncOnce skips importing settings.mjs on both enforce-only and item-apply responses.
+  const data = join(home, "data")
+  mkdirSync(data, { recursive: true })
+  const configFile = join(data, "config.json")
+  const config = { server: "https://example.test", workspaceId: "ws_1", machineId: "mc_1", token: "tok" }
+  writeFileSync(configFile, JSON.stringify(config))
+  const syncLoad = loadedUrls(`
+    const { syncOnce } = await import(${JSON.stringify(mainHref)})
+    const where = { config: ${JSON.stringify(configFile)}, data: ${JSON.stringify(data)}, store: ${JSON.stringify(store)}, home: ${JSON.stringify(home)}, agentEnv: {} }
+    const responses = [
+      { revision: 1 },
+      { revision: 2, items: [{ kind: "skill", name: "hello", body: "---\\nname: hello\\ndescription: hi\\n---\\n" }] },
+      { revision: 2 },
+    ]
+    globalThis.fetch = async () => Response.json(responses.shift() ?? { revision: 2 })
+    const r1 = await syncOnce({ config: ${JSON.stringify(config)}, where, since: 1, applied: 1, log() {}, env: { EVERYPLACE_TEST_HOME: ${JSON.stringify(home)} } })
+    const r2 = await syncOnce({ config: ${JSON.stringify(config)}, where, since: -1, applied: -1, log() {}, env: { EVERYPLACE_TEST_HOME: ${JSON.stringify(home)} } })
+    process.stdout.write(JSON.stringify([r1, r2]))
+  `, { EVERYPLACE_TEST_HOME: home })
+  assert.deepEqual(JSON.parse(syncLoad.stdout), [1, 2])
+  assert.deepEqual(syncLoad.urls.filter(url => /settings\.mjs/.test(url)), [], "non-enrolled sync should not load settings.mjs")
+})

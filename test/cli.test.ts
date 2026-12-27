@@ -1491,3 +1491,33 @@ test("syncSettings enforce short-circuits on settled stamps and invalidates imme
   assert.ok(reads > 0)
   assert.equal(updatedReport.historyDays, 180)
 })
+
+test("syncSettings rejects escaped and nested duplicate JSON keys without mutating local files", async t => {
+  const { home } = temp(t)
+  const where = paths({ EVERYPLACE_TEST_HOME: home })
+  const config = { server: "https://example.com", workspaceId: "ws_one", machineId: "mc_one", token: "pair" }
+  const claude = join(home, ".claude/settings.json")
+  mkdirSync(dirname(claude), { recursive: true })
+  writeFileSync(claude, '{"theme":"dark"}')
+
+  for (const body of [
+    '{"laptop":{"claude":{"theme":"dark","th\\u0065me":"light"}}}',
+    '{"laptop":{"claude":{"theme":"dark"}},"lap\\u0074op":{"claude":{"theme":"light"}}}',
+    '{"laptop":{"claude":{"theme":"dark","__proto__":{},"__proto__":{}}}}',
+  ]) {
+    apply({ items: [item("script", "agent-settings.json", body)], store: where.store, home })
+    assert.equal(syncSettings(where, config, "enable", "laptop"), "conflict")
+    assert.equal(readFileSync(claude, "utf8"), '{"theme":"dark"}')
+  }
+
+  // Duplicate escaped key in local Claude settings.json is also rejected.
+  apply({ items: [item("script", "agent-settings.json", JSON.stringify({ laptop: { claude: { theme: "dark" } } }))], store: where.store, home })
+  writeFileSync(claude, '{"theme":"dark","th\\u0065me":"light"}')
+  assert.equal(syncSettings(where, config, "enable", "laptop"), "conflict")
+  assert.equal(readFileSync(claude, "utf8"), '{"theme":"dark","th\\u0065me":"light"}')
+
+  // claudePool stays re-exported from setup.mjs for backwards compatibility.
+  const filesMod = await import("../cli/src/files.mjs")
+  const setupMod = await import("../cli/src/setup.mjs")
+  assert.equal(setupMod.claudePool, filesMod.claudePool)
+})

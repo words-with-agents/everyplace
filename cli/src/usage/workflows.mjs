@@ -37,70 +37,110 @@ const hasTable = (db, name) => Boolean(db?.prepare("SELECT 1 FROM sqlite_master 
 const hasLimitations = db => hasTable(db, "limitation_days")
 const hasDaySummaries = db => hasTable(db, "day_summaries")
 const prunedDay = new Map()
+const MAINTAIN_EVERY_MS = 3_600_000
+const handles = new WeakMap()
+
+const SCHEMA = `
+  PRAGMA secure_delete = ON;
+  PRAGMA recursive_triggers = ON;
+  CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS days(day TEXT PRIMARY KEY, updated INTEGER NOT NULL);
+  CREATE TABLE IF NOT EXISTS day_summaries(day TEXT PRIMARY KEY, summary TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS limitation_days(day TEXT PRIMARY KEY, updated INTEGER NOT NULL);
+  CREATE TABLE IF NOT EXISTS limitations(day TEXT NOT NULL REFERENCES limitation_days(day) ON DELETE CASCADE, report TEXT NOT NULL);
+  CREATE INDEX IF NOT EXISTS limitation_day ON limitations(day);
+  CREATE TABLE IF NOT EXISTS runs(id TEXT NOT NULL, origin TEXT, day TEXT NOT NULL, evidence TEXT NOT NULL, PRIMARY KEY (id, origin));
+  CREATE INDEX IF NOT EXISTS run_day ON runs(day);
+  CREATE INDEX IF NOT EXISTS run_origin ON runs(origin);
+  CREATE TRIGGER IF NOT EXISTS removed AFTER DELETE ON runs BEGIN
+    UPDATE days SET updated = CAST(unixepoch('subsec') * 1000 AS INTEGER) WHERE day = old.day;
+  END;
+  CREATE TRIGGER IF NOT EXISTS run_inserted AFTER INSERT ON runs BEGIN
+    DELETE FROM day_summaries WHERE day = new.day;
+  END;
+  CREATE TRIGGER IF NOT EXISTS run_updated AFTER UPDATE ON runs BEGIN
+    DELETE FROM day_summaries WHERE day = old.day OR day = new.day;
+  END;
+  CREATE TRIGGER IF NOT EXISTS run_deleted AFTER DELETE ON runs BEGIN
+    DELETE FROM day_summaries WHERE day = old.day;
+  END;
+  CREATE TRIGGER IF NOT EXISTS day_deleted AFTER DELETE ON days BEGIN
+    DELETE FROM day_summaries WHERE day = old.day;
+  END;
+`
 
 function openWorkflows(folder) {
   mkdirSync(folder, { recursive: true, mode: 0o700 })
   return openLocalStore(join(folder, "workflows.db"))
 }
 
+function handleState(db) {
+  let state = handles.get(db)
+  if (!state) {
+    state = { schemaReady: false, maintainAt: undefined, hash: undefined, versionQuery: undefined, dataVersion: undefined, put: undefined, touch: undefined }
+    handles.set(db, state)
+  }
+  return state
+}
+
 function update(folder, write, read, connection) {
   const db = connection ?? openWorkflows(folder)
   try {
-    db.exec(`
-      PRAGMA secure_delete = ON;
-      PRAGMA recursive_triggers = ON;
-      CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS days(day TEXT PRIMARY KEY, updated INTEGER NOT NULL);
-      CREATE TABLE IF NOT EXISTS day_summaries(day TEXT PRIMARY KEY, summary TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS limitation_days(day TEXT PRIMARY KEY, updated INTEGER NOT NULL);
-      CREATE TABLE IF NOT EXISTS limitations(day TEXT NOT NULL REFERENCES limitation_days(day) ON DELETE CASCADE, report TEXT NOT NULL);
-      CREATE INDEX IF NOT EXISTS limitation_day ON limitations(day);
-      CREATE TABLE IF NOT EXISTS runs(id TEXT NOT NULL, origin TEXT, day TEXT NOT NULL, evidence TEXT NOT NULL, PRIMARY KEY (id, origin));
-      CREATE INDEX IF NOT EXISTS run_day ON runs(day);
-      CREATE INDEX IF NOT EXISTS run_origin ON runs(origin);
-      CREATE TRIGGER IF NOT EXISTS removed AFTER DELETE ON runs BEGIN
-        UPDATE days SET updated = CAST(unixepoch('subsec') * 1000 AS INTEGER) WHERE day = old.day;
-      END;
-      CREATE TRIGGER IF NOT EXISTS run_inserted AFTER INSERT ON runs BEGIN
-        DELETE FROM day_summaries WHERE day = new.day;
-      END;
-      CREATE TRIGGER IF NOT EXISTS run_updated AFTER UPDATE ON runs BEGIN
-        DELETE FROM day_summaries WHERE day = old.day OR day = new.day;
-      END;
-      CREATE TRIGGER IF NOT EXISTS run_deleted AFTER DELETE ON runs BEGIN
-        DELETE FROM day_summaries WHERE day = old.day;
-      END;
-      CREATE TRIGGER IF NOT EXISTS day_deleted AFTER DELETE ON days BEGIN
-        DELETE FROM day_summaries WHERE day = old.day;
-      END;
-    `)
+    const state = handleState(db)
+    if (!state.schemaReady) {
+      db.exec(SCHEMA)
+      state.schemaReady = true
+    }
     // runs, days, day_summaries (one cached summary per day) and limitation_days (and limitations, by cascade) already age out with the 90-day window below; meta, inputs and grants are state.
-    maintain(db, { name: "workflows" })
+    const now = Date.now()
+    if (state.maintainAt === undefined || now - state.maintainAt >= MAINTAIN_EVERY_MS) {
+      maintain(db, { name: "workflows", now })
+      state.maintainAt = now
+    }
     db.exec("BEGIN IMMEDIATE")
-    const hash = hasher(db)
-    const put = db.prepare("INSERT OR REPLACE INTO runs VALUES (?, ?, ?, ?)")
-    const touch = db.prepare("INSERT OR REPLACE INTO days VALUES (?, ?)")
-    const first = firstDay()
-    const dirtyDays = new Set()
-    write(db, hash, (input, origin = null) => {
-      const run = analyzeWorkflow({ ...input, hash })
-      if (run.day < first || input.at > Date.now() + 300_000) return
-      put.run(run.key, origin, run.day, JSON.stringify(run))
-      dirtyDays.add(run.day)
-    })
-    if (dirtyDays.size) {
-      const updatedAt = Date.now()
-      for (const day of dirtyDays) touch.run(day, updatedAt)
+    let result
+    let first
+    let shouldPrune = false
+    let hash
+    let dataVersion
+    try {
+      // Another connection can clear the salt between pooled writes.
+      if (connection) {
+        state.versionQuery ??= db.prepare("PRAGMA data_version")
+        dataVersion = state.versionQuery.get().data_version
+      }
+      hash = state.hash && state.dataVersion === dataVersion ? state.hash : hasher(db)
+      const put = state.put ??= db.prepare("INSERT OR REPLACE INTO runs VALUES (?, ?, ?, ?)")
+      const touch = state.touch ??= db.prepare("INSERT OR REPLACE INTO days VALUES (?, ?)")
+      first = firstDay()
+      const dirtyDays = new Set()
+      write(db, hash, (input, origin = null) => {
+        const run = analyzeWorkflow({ ...input, hash })
+        if (run.day < first || input.at > Date.now() + 300_000) return
+        put.run(run.key, origin, run.day, JSON.stringify(run))
+        dirtyDays.add(run.day)
+      })
+      if (dirtyDays.size) {
+        const updatedAt = Date.now()
+        for (const day of dirtyDays) touch.run(day, updatedAt)
+      }
+      shouldPrune = prunedDay.get(folder) !== first
+      if (shouldPrune) {
+        db.prepare("DELETE FROM runs WHERE day < ?").run(first)
+        db.prepare("DELETE FROM days WHERE day < ?").run(first)
+        db.prepare("DELETE FROM day_summaries WHERE day < ?").run(first)
+        db.prepare("DELETE FROM limitation_days WHERE day < ?").run(first)
+      }
+      result = read?.(db)
+      db.exec("COMMIT")
+    } catch (error) {
+      if (db.isTransaction) try { db.exec("ROLLBACK") } catch {}
+      throw error
     }
-    const shouldPrune = prunedDay.get(folder) !== first
-    if (shouldPrune) {
-      db.prepare("DELETE FROM runs WHERE day < ?").run(first)
-      db.prepare("DELETE FROM days WHERE day < ?").run(first)
-      db.prepare("DELETE FROM day_summaries WHERE day < ?").run(first)
-      db.prepare("DELETE FROM limitation_days WHERE day < ?").run(first)
+    if (handles.get(db) === state) {
+      state.hash = hash
+      state.dataVersion = dataVersion
     }
-    const result = read?.(db)
-    db.exec("COMMIT")
     if (shouldPrune) {
       if (prunedDay.size > 128) prunedDay.clear()
       prunedDay.set(folder, first)
@@ -292,8 +332,13 @@ export function workflowClient(where, config, values, checkPairing, send) {
   }
   function refreshDays(sourcesMod) {
     const readCachedDays = db => readDays(db, undefined, undefined, { writeCache: true })
-    if (values["clear-workflows"])
-      return update(folder, db => db.exec("DELETE FROM runs; DELETE FROM day_summaries; DELETE FROM meta WHERE key != 'limitationSync'; DROP TABLE IF EXISTS inputs; DROP TABLE IF EXISTS grants"), readCachedDays)
+    if (values["clear-workflows"]) {
+      close()
+      return update(folder, db => {
+        db.exec("DELETE FROM runs; DELETE FROM day_summaries; DELETE FROM meta WHERE key != 'limitationSync'; DROP TABLE IF EXISTS inputs; DROP TABLE IF EXISTS grants")
+        handles.delete(db)
+      }, readCachedDays)
+    }
     if (!sources.size && !share) return workflowDays(folder)
     try {
       return update(folder, (db, hash, save) => collect(db, hash, save, where.home, sources, projects, tools, share, sourcesMod), readCachedDays)

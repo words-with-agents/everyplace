@@ -425,3 +425,62 @@ test("incremental collect with zero dropped inputs skips scanning runs while fil
   assert.match(runDeletes[0]!, /DELETE FROM runs WHERE origin IN \(SELECT value FROM json_each\(\?\)\)/)
   assert.ok(!runDeletes.some(s => s.includes("NOT IN (SELECT id FROM inputs)")))
 })
+
+test("pooled workflow handle skips redundant DDL, maintenance, salt and statement prepares, and --clear-workflows resets salt", async t => {
+  const { data, collect } = fixture(t)
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const client = workflowClient({ data }, null, { "collect-workflows": true }, () => {})
+  t.after(() => client.close())
+
+  let ddlCount = 0
+  let maintainCount = 0
+  let saltCount = 0
+  let putPrepareCount = 0
+  let touchPrepareCount = 0
+  const origExec = DatabaseSync.prototype.exec
+  const origPrepare = DatabaseSync.prototype.prepare
+  t.after(() => {
+    DatabaseSync.prototype.exec = origExec
+    DatabaseSync.prototype.prepare = origPrepare
+  })
+  DatabaseSync.prototype.exec = function (sqlText: string) {
+    if (sqlText.includes("CREATE TABLE IF NOT EXISTS meta")) ddlCount++
+    if (sqlText.includes("CREATE TABLE IF NOT EXISTS store_maintenance")) maintainCount++
+    return origExec.call(this, sqlText)
+  }
+  DatabaseSync.prototype.prepare = function (sqlText: string) {
+    if (sqlText.includes("SELECT value FROM meta WHERE key = 'salt'")) saltCount++
+    if (sqlText === "INSERT OR REPLACE INTO runs VALUES (?, ?, ?, ?)") putPrepareCount++
+    if (sqlText === "INSERT OR REPLACE INTO days VALUES (?, ?)") touchPrepareCount++
+    return origPrepare.call(this, sqlText)
+  }
+
+  for (let i = 0; i < 5; i++) {
+    client.record(Date.now() + i, [{ server: "docs", tool: "read", status: "success", clientStatus: "success" }])
+  }
+  assert.equal(ddlCount, 1, "DDL should run once per pooled handle")
+  assert.equal(maintainCount, 1, "maintain should run once per pooled handle within the hour")
+  assert.equal(saltCount, 1, "salt query should run once per pooled handle")
+  assert.equal(putPrepareCount, 1, "runs INSERT should be prepared once per pooled handle")
+  assert.equal(touchPrepareCount, 1, "days INSERT should be prepared once per pooled handle")
+
+  const file = join(data, "workflows", "local", "workflows.db")
+  const reader = new DatabaseSync(file, { readOnly: true })
+  const firstSalt = (reader.prepare("SELECT value FROM meta WHERE key = 'salt'").get() as { value: string }).value
+  assert.equal(reader.prepare("SELECT count(*) AS n FROM runs").get()!.n, 5)
+  reader.close()
+
+  // Clear through a second connection while the recorder keeps its pooled handle.
+  await collect("--clear-workflows")
+  const afterClear = new DatabaseSync(file, { readOnly: true })
+  assert.equal(afterClear.prepare("SELECT value FROM meta WHERE key = 'salt'").get(), undefined)
+  assert.equal(afterClear.prepare("SELECT count(*) AS n FROM runs").get()!.n, 0)
+  afterClear.close()
+
+  client.record(Date.now(), [{ server: "docs", tool: "read", status: "success", clientStatus: "success" }])
+  const afterRecord = new DatabaseSync(file, { readOnly: true })
+  const nextSalt = (afterRecord.prepare("SELECT value FROM meta WHERE key = 'salt'").get() as { value: string }).value
+  assert.notEqual(nextSalt, firstSalt)
+  assert.equal(afterRecord.prepare("SELECT count(*) AS n FROM runs").get()!.n, 1)
+  afterRecord.close()
+})

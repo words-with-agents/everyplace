@@ -475,7 +475,7 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
     }
     if (!res.items && !res.skillsOnly) {
       checkSyncPairing(file, config)
-      if ((await import("./settings.mjs")).syncSettings(where, config, "enforce") === "conflict")
+      if (existsSync(join(where.data, "agent-settings-local.json")) && (await import("./settings.mjs")).syncSettings(where, config, "enforce") === "conflict")
         log("Review the enrolled Codex MCP policy and local configuration.")
     }
     if (!res.items && !res.doctorId) {
@@ -575,8 +575,8 @@ async function applySyncResponse({ config, where, res, log, adopt, prefetched, p
   if (modelReport?.unmatchedTargets?.length) log(`Not in this Codex catalog: ${modelReport.unmatchedTargets.join(", ")}`)
   if (modelReport?.incompatibleModels?.length) log(`Selected settings not supported by: ${modelReport.incompatibleModels.join(", ")}`)
   const report = {}
-  const settingsMod = res.skillsOnly ? undefined : await import("./settings.mjs")
-  const settings = res.skillsOnly ? "off" : settingsMod.syncSettings(where, config, res.items ? "sync" : "check", undefined, report)
+  const settingsMod = !res.skillsOnly && existsSync(join(where.data, "agent-settings-local.json")) ? await import("./settings.mjs") : undefined
+  const settings = settingsMod ? settingsMod.syncSettings(where, config, res.items ? "sync" : "check", undefined, report) : "off"
   if (settings === "conflict") {
     log("Agent settings differ. Review agent-settings.json and the enrolled preferences on this computer.")
     if (res.items) conflict = true
