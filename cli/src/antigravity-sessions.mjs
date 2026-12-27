@@ -1,4 +1,4 @@
-import { existsSync, statSync } from "node:fs"
+import { closeSync, existsSync, openSync, readSync, statSync } from "node:fs"
 import { readdir, stat } from "node:fs/promises"
 import { basename, join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -25,9 +25,17 @@ const MESSAGE_TYPES = new Set([USER_INPUT, PLANNER_RESPONSE, SYSTEM_MESSAGE, GEN
 const MESSAGE_TYPES_SQL = `${USER_INPUT}, ${PLANNER_RESPONSE}, ${SYSTEM_MESSAGE}, ${GENERIC}`
 const TAIL_CACHE_MAX = 64
 const RACY_MS = 2000
+const TAIL_RACY_MS = 20
 const FULL_SWEEP_MS = 5 * 60_000
 const FS_CONCURRENCY = 16
 const TAIL_BATCH_MAX = 256
+const WAL_MAGIC_LE = 0x377f0682
+const WAL_MAGIC_BE = 0x377f0683
+const WAL_VERSION = 3007000
+const WAL_HEADER_BYTES = 32
+const WAL_FRAME_HEADER_BYTES = 24
+const MAX_BTREE_DEPTH = 16
+const SQLITE_MAGIC = Buffer.from("SQLite format 3\0", "ascii")
 const UTF8 = new TextDecoder()
 const absent = error => (error.code === "ENOENT" || error.code === "ENOTDIR" ? undefined : Promise.reject(error))
 const safeId = id => typeof id === "string" && id.length > 0 && !id.includes("/") && !id.includes("\\") && !id.includes("..")
@@ -233,15 +241,330 @@ function updateCrc(crc, row, payload) {
   return payload.length > 0 ? crc32(payload, next) : next
 }
 
-function computePrefixCrc(db, lastIdx) {
-  if (lastIdx === null) return 0
+function computePrefixCrcWithAnchor(db, lastIdx, tailAnchorIdx = 0) {
+  if (lastIdx === null) return { crc: 0, anchorState: null }
   let crc = 0
+  let anchorCnt = 0
+  let anchorBytes = 0
+  let anchorSumStatus = 0
+  let anchorSumType = 0
+  let anchorSumIdx = 0
+  let anchorCrc = 0
   for (const row of db.prepare(
     "SELECT idx, step_type AS type, status, step_payload AS payload FROM steps WHERE idx <= ? ORDER BY idx",
   ).iterate(lastIdx)) {
-    crc = updateCrc(crc, row, row.payload ?? new Uint8Array())
+    const payload = row.payload ?? new Uint8Array()
+    crc = updateCrc(crc, row, payload)
+    if (tailAnchorIdx > 0 && row.idx < tailAnchorIdx) {
+      anchorCnt += 1
+      anchorBytes += payload.length
+      anchorSumStatus += row.status ?? 0
+      anchorSumType += row.type ?? 0
+      anchorSumIdx += row.idx
+      anchorCrc = crc
+    }
   }
-  return crc
+  const anchorState = tailAnchorIdx > 0
+    ? { cnt: anchorCnt, bytes: anchorBytes, sumStatus: anchorSumStatus, sumType: anchorSumType, sumIdx: anchorSumIdx, crc: anchorCrc }
+    : null
+  return { crc, anchorState }
+}
+
+function readExact(fd, buf, offset) {
+  let done = 0
+  while (done < buf.length) {
+    const n = readSync(fd, buf, done, buf.length - done, offset + done)
+    if (n <= 0) return false
+    done += n
+  }
+  return true
+}
+
+function readSqliteVarint(buf, offset) {
+  let value = 0n
+  for (let i = 0; i < 8; i++) {
+    if (offset + i >= buf.length) return null
+    const byte = buf[offset + i]
+    value = (value << 7n) | BigInt(byte & 0x7f)
+    if ((byte & 0x80) === 0) return { value, next: offset + i + 1 }
+  }
+  if (offset + 8 >= buf.length) return null
+  value = (value << 8n) | BigInt(buf[offset + 8])
+  if (value >= (1n << 63n)) value -= (1n << 64n)
+  return { value, next: offset + 9 }
+}
+
+function walChecksum(buf, length, littleEndian, s0 = 0, s1 = 0) {
+  for (let i = 0; i < length; i += 8) {
+    const x0 = littleEndian ? buf.readUInt32LE(i) : buf.readUInt32BE(i)
+    const x1 = littleEndian ? buf.readUInt32LE(i + 4) : buf.readUInt32BE(i + 4)
+    s0 = (s0 + x0 + s1) >>> 0
+    s1 = (s1 + x1 + s0) >>> 0
+  }
+  return [s0, s1]
+}
+
+function readWalHeader(fd, expectedPageSize) {
+  const buf = Buffer.allocUnsafe(WAL_HEADER_BYTES)
+  if (!readExact(fd, buf, 0)) return null
+  const magic = buf.readUInt32BE(0)
+  if (magic !== WAL_MAGIC_LE && magic !== WAL_MAGIC_BE) return null
+  if (buf.readUInt32BE(4) !== WAL_VERSION) return null
+  const pageSize = buf.readUInt32BE(8)
+  if (pageSize < 512 || pageSize > 65536 || (pageSize & (pageSize - 1)) !== 0) return null
+  if (expectedPageSize !== undefined && pageSize !== expectedPageSize) return null
+  const checkpointSeq = buf.readUInt32BE(12)
+  const salt1 = buf.readUInt32BE(16)
+  const salt2 = buf.readUInt32BE(20)
+  const s0 = buf.readUInt32BE(24)
+  const s1 = buf.readUInt32BE(28)
+  const [calc0, calc1] = walChecksum(buf, 24, magic === WAL_MAGIC_LE)
+  if (calc0 !== s0 || calc1 !== s1) return null
+  return { magic, pageSize, checkpointSeq, salt1, salt2, s0, s1 }
+}
+
+const sameWalHeader = (a, b) => Boolean(a && b)
+  && a.magic === b.magic
+  && a.pageSize === b.pageSize
+  && a.checkpointSeq === b.checkpointSeq
+  && a.salt1 === b.salt1
+  && a.salt2 === b.salt2
+  && a.s0 === b.s0
+  && a.s1 === b.s1
+
+function readMainDbHeader(fd, fileSize) {
+  const buf = Buffer.allocUnsafe(100)
+  if (!readExact(fd, buf, 0)) return null
+  if (!buf.subarray(0, 16).equals(SQLITE_MAGIC)) return null
+  const rawPageSize = buf.readUInt16BE(16)
+  const pageSize = rawPageSize === 1 ? 65536 : rawPageSize
+  if (pageSize < 512 || pageSize > 65536 || (pageSize & (pageSize - 1)) !== 0) return null
+  const hdrPages = buf.readUInt32BE(28)
+  const pageCount = hdrPages > 0 ? hdrPages : Math.floor(Number(fileSize) / pageSize)
+  if (!Number.isSafeInteger(pageCount) || pageCount < 1) return null
+  return {
+    pageSize,
+    pageCount,
+    freelistCount: buf.readUInt32BE(36),
+    schemaCookie: buf.readUInt32BE(40),
+  }
+}
+
+function walkRightmostSpine(mainFd, walFd, walLatestFrame, pageSize, pageCount, rootPage) {
+  const pageBuf = Buffer.allocUnsafe(pageSize)
+  const spinePages = new Set()
+  let pgno = rootPage
+  let leftBoundKey = null
+  for (let depth = 0; depth < MAX_BTREE_DEPTH; depth++) {
+    if (pgno < 1 || pgno > pageCount || spinePages.has(pgno)) return null
+    spinePages.add(pgno)
+    const walOff = walLatestFrame.get(pgno)
+    const ok = walOff !== undefined
+      ? readExact(walFd, pageBuf, walOff)
+      : readExact(mainFd, pageBuf, (pgno - 1) * pageSize)
+    if (!ok) return null
+    const hdrOff = pgno === 1 ? 100 : 0
+    const pageType = pageBuf[hdrOff]
+    if (pageType === 0x05) {
+      const cellCount = pageBuf.readUInt16BE(hdrOff + 3)
+      const rightMost = pageBuf.readUInt32BE(hdrOff + 8)
+      if (cellCount > 0) {
+        const ptrArrayEnd = hdrOff + 12 + cellCount * 2
+        if (ptrArrayEnd > pageSize) return null
+        const cellOff = pageBuf.readUInt16BE(ptrArrayEnd - 2)
+        if (cellOff < ptrArrayEnd || cellOff + 5 > pageSize) return null
+        const key = readSqliteVarint(pageBuf, cellOff + 4)
+        if (!key || key.value < 1n || key.value > BigInt(Number.MAX_SAFE_INTEGER)) return null
+        leftBoundKey = Number(key.value)
+      }
+      pgno = rightMost
+      continue
+    }
+    if (pageType === 0x0d) {
+      if (spinePages.size < 2 || leftBoundKey === null) return null
+      return { spinePages, tailAnchorIdx: leftBoundKey + 1 }
+    }
+    return null
+  }
+  return null
+}
+
+function inspectWalSpine(db, path, sig) {
+  if (!sig || sig.journal !== null) return null
+  if (db.prepare("PRAGMA journal_mode").get()?.journal_mode !== "wal") return null
+  const tableRow = db.prepare("SELECT rootpage FROM sqlite_master WHERE type = 'table' AND name = 'steps'").get()
+  const rootPage = tableRow?.rootpage
+  if (!Number.isInteger(rootPage) || rootPage < 2) return null
+  const cols = db.prepare("PRAGMA table_info(steps)").all()
+  const pkCols = cols.filter(col => col.pk > 0)
+  if (pkCols.length !== 1 || pkCols[0].name !== "idx" || !/^integer$/i.test(String(pkCols[0].type ?? ""))) return null
+
+  let mainFd
+  let walFd
+  try {
+    mainFd = openSync(path, "r")
+    const mainHdr = readMainDbHeader(mainFd, sig.main.size)
+    if (!mainHdr) return null
+    const { pageSize } = mainHdr
+    let pageCount = mainHdr.pageCount
+    let freelistCount = mainHdr.freelistCount
+    let schemaCookie = mainHdr.schemaCookie
+    let walHeader = null
+    let walCommitEnd = WAL_HEADER_BYTES
+    const walLatestFrame = new Map()
+
+    if (sig.wal !== null) {
+      const walSize = Number(sig.wal.size)
+      const frameSize = WAL_FRAME_HEADER_BYTES + pageSize
+      if (!Number.isSafeInteger(walSize) || walSize < WAL_HEADER_BYTES || (walSize - WAL_HEADER_BYTES) % frameSize !== 0) return null
+      walFd = openSync(`${path}-wal`, "r")
+      walHeader = readWalHeader(walFd, pageSize)
+      if (!walHeader) return null
+      const fhdr = Buffer.allocUnsafe(WAL_FRAME_HEADER_BYTES)
+      const pending = new Map()
+      for (let off = WAL_HEADER_BYTES; off + frameSize <= walSize; off += frameSize) {
+        if (!readExact(walFd, fhdr, off)) return null
+        const fSalt1 = fhdr.readUInt32BE(8)
+        const fSalt2 = fhdr.readUInt32BE(12)
+        if (fSalt1 !== walHeader.salt1 || fSalt2 !== walHeader.salt2) break
+        const pgno = fhdr.readUInt32BE(0)
+        const dbSize = fhdr.readUInt32BE(4)
+        if (pgno === 0) return null
+        pending.set(pgno, off + WAL_FRAME_HEADER_BYTES)
+        if (dbSize > 0) {
+          for (const [p, dataOff] of pending) walLatestFrame.set(p, dataOff)
+          pending.clear()
+          walCommitEnd = off + frameSize
+          pageCount = dbSize
+        }
+      }
+      if (walLatestFrame.has(1)) {
+        const p1 = Buffer.allocUnsafe(100)
+        if (!readExact(walFd, p1, walLatestFrame.get(1))) return null
+        freelistCount = p1.readUInt32BE(36)
+        schemaCookie = p1.readUInt32BE(40)
+      }
+    }
+
+    const walked = walkRightmostSpine(mainFd, walFd, walLatestFrame, pageSize, pageCount, rootPage)
+    if (!walked) return null
+    return {
+      mainStat: sig.main,
+      mainSettled: sig.settled,
+      walStat: sig.wal,
+      walHeader,
+      walCommitEnd,
+      pageSize,
+      pageCount,
+      freelistCount,
+      schemaCookie,
+      rootPage,
+      spinePages: walked.spinePages,
+      tailAnchorIdx: walked.tailAnchorIdx,
+      anchorState: null,
+    }
+  } catch {
+    return null
+  } finally {
+    if (walFd !== undefined) closeSync(walFd)
+    if (mainFd !== undefined) closeSync(mainFd)
+  }
+}
+
+function checkWalSpine(path, prev, sig) {
+  if (!prev || !prev.anchorState || prev.tailAnchorIdx <= 0 || !sig || sig.journal !== null || sig.wal === null) return null
+  if (!sameFile(prev.mainStat, sig.main)) return null
+  const walSize = Number(sig.wal.size)
+  const frameSize = WAL_FRAME_HEADER_BYTES + prev.pageSize
+  if (!Number.isSafeInteger(walSize) || walSize < WAL_HEADER_BYTES || (walSize - WAL_HEADER_BYTES) % frameSize !== 0) return null
+
+  let walFd
+  try {
+    walFd = openSync(`${path}-wal`, "r")
+    const walHeader = readWalHeader(walFd, prev.pageSize)
+    if (!walHeader) return null
+    let scanStart
+    if (prev.walHeader !== null) {
+      if (!sameWalHeader(prev.walHeader, walHeader)) return null
+      if (!prev.walStat || prev.walStat.dev !== sig.wal.dev || prev.walStat.ino !== sig.wal.ino) return null
+      if (walSize < prev.walCommitEnd) return null
+      scanStart = prev.walCommitEnd
+    } else {
+      if (!prev.mainSettled) return null
+      scanStart = WAL_HEADER_BYTES
+    }
+
+    const fhdr = Buffer.allocUnsafe(WAL_FRAME_HEADER_BYTES)
+    const p1 = Buffer.allocUnsafe(100)
+    let newCommitEnd = scanStart
+    let newPageCount = prev.pageCount
+    for (let off = scanStart; off + frameSize <= walSize; off += frameSize) {
+      if (!readExact(walFd, fhdr, off)) return null
+      const fSalt1 = fhdr.readUInt32BE(8)
+      const fSalt2 = fhdr.readUInt32BE(12)
+      if (fSalt1 !== walHeader.salt1 || fSalt2 !== walHeader.salt2) break
+      const pgno = fhdr.readUInt32BE(0)
+      const dbSize = fhdr.readUInt32BE(4)
+      if (pgno === 0) return null
+      if (pgno === 1) {
+        if (!readExact(walFd, p1, off + WAL_FRAME_HEADER_BYTES)) return null
+        const rawPs = p1.readUInt16BE(16)
+        const ps = rawPs === 1 ? 65536 : rawPs
+        if (ps !== prev.pageSize || p1.readUInt32BE(36) !== prev.freelistCount || p1.readUInt32BE(40) !== prev.schemaCookie) return null
+      } else if (pgno <= prev.pageCount && !prev.spinePages.has(pgno)) {
+        return null
+      }
+      if (dbSize > 0) {
+        newCommitEnd = off + frameSize
+        newPageCount = dbSize
+      }
+    }
+    if (newPageCount < prev.pageCount) return null
+    return { walHeader, walCommitEnd: newCommitEnd, pageCount: newPageCount, spineChanged: newPageCount > prev.pageCount }
+  } catch {
+    return null
+  } finally {
+    if (walFd !== undefined) closeSync(walFd)
+  }
+}
+
+function advanceAnchorState(db, anchorState, fromIdx, toIdxExclusive) {
+  let { cnt, bytes, sumStatus, sumType, sumIdx, crc } = anchorState
+  if (fromIdx < toIdxExclusive) {
+    for (const row of db.prepare(
+      "SELECT idx, step_type AS type, status, step_payload AS payload FROM steps WHERE idx >= ? AND idx < ? ORDER BY idx",
+    ).iterate(fromIdx, toIdxExclusive)) {
+      const payload = row.payload ?? new Uint8Array()
+      cnt += 1
+      bytes += payload.length
+      sumStatus += row.status ?? 0
+      sumType += row.type ?? 0
+      sumIdx += row.idx
+      crc = updateCrc(crc, row, payload)
+    }
+  }
+  return { cnt, bytes, sumStatus, sumType, sumIdx, crc }
+}
+
+function verifySuffixFromAnchor(db, walSpine, cursor) {
+  const acc = advanceAnchorState(db, walSpine.anchorState, walSpine.tailAnchorIdx, cursor.lastIdx + 1)
+  return sameAggregates(acc, cursor) && acc.crc === cursor.crc
+}
+
+function refreshWalSpine(db, path, prev, walCheck, sigAfter) {
+  if (!walCheck.spineChanged) {
+    return {
+      ...prev,
+      walStat: sigAfter.wal,
+      walHeader: walCheck.walHeader,
+      walCommitEnd: walCheck.walCommitEnd,
+      pageCount: walCheck.pageCount,
+    }
+  }
+  const next = inspectWalSpine(db, path, sigAfter)
+  if (!next || next.tailAnchorIdx < prev.tailAnchorIdx) return null
+  next.anchorState = advanceAnchorState(db, prev.anchorState, prev.tailAnchorIdx, next.tailAnchorIdx)
+  return next
 }
 
 function statFile(path, ignoreEmpty = false) {
@@ -256,7 +579,7 @@ function statDb(path) {
   const wal = statFile(`${path}-wal`, true)
   const journal = statFile(`${path}-journal`, true)
   const nowNs = BigInt(Date.now()) * 1_000_000n
-  const racyNs = BigInt(RACY_MS) * 1_000_000n
+  const racyNs = BigInt(TAIL_RACY_MS) * 1_000_000n
   let maxNs = main.mtimeNs > main.ctimeNs ? main.mtimeNs : main.ctimeNs
   for (const file of [wal, journal]) {
     if (!file) continue
@@ -285,6 +608,11 @@ const cloneMessage = message => ({
 
 function findStopIdx(db) {
   const row = db.prepare(`SELECT MIN(idx) AS stopIdx FROM steps WHERE status IN (${UNFINISHED_SQL})`).get()
+  return row?.stopIdx ?? null
+}
+
+function findStopIdxFrom(db, minIdx) {
+  const row = db.prepare(`SELECT MIN(idx) AS stopIdx FROM steps WHERE idx >= ? AND status IN (${UNFINISHED_SQL})`).get(minIdx)
   return row?.stopIdx ?? null
 }
 
@@ -479,7 +807,7 @@ export function antigravitySource(dataDir, { fullSweepMs = FULL_SWEEP_MS } = {})
       const summarySigBefore = statDb(summaryPath)
       const cached = tailCache.get(path)
 
-      if (cached?.sig && sameDbStat(cached.sig, sigBefore)) {
+      if (cached?.sig && cached.total !== undefined && sameDbStat(cached.sig, sigBefore)) {
         if (cached.total === 0) {
           setTailCache(path, cached)
           return { messages: [], total: 0, position: encodeCursor(cached) }
@@ -517,64 +845,152 @@ export function antigravitySource(dataDir, { fullSweepMs = FULL_SWEEP_MS } = {})
       const db = new DatabaseSync(path, { readOnly: true })
       let nextCache
       let result
+      let walSpine = null
       try {
         db.exec("BEGIN")
-        const stopIdx = findStopIdx(db)
-        const meta = finishedSummary(db, stopIdx)
-        if (meta.lastIdx === null) {
-          nextCache = { ...EMPTY_CURSOR, total: 0 }
-          result = { messages: [], total: 0, position: encodeCursor(EMPTY_CURSOR) }
-        } else {
-          let validatedPrefix = false
-          if (cached && cached.lastIdx !== null && cached.lastIdx <= meta.lastIdx) {
-            const agg = cached.lastIdx === meta.lastIdx ? meta : prefixAggregates(db, cached.lastIdx)
-            if (sameAggregates(agg, cached) && computePrefixCrc(db, cached.lastIdx) === cached.crc) {
-              validatedPrefix = true
-            }
-          }
-
-          if (validatedPrefix) {
+        let fastDone = false
+        if (
+          cached?.total !== undefined
+          && cached.lastIdx !== null
+          && cached.walSpine?.anchorState
+          && cached.walSpine.tailAnchorIdx > 0
+          && cached.walSpine.tailAnchorIdx <= cached.lastIdx + 1
+        ) {
+          const fastStopIdx = findStopIdxFrom(db, cached.walSpine.tailAnchorIdx)
+          const walCheck = checkWalSpine(path, cached.walSpine, sigBefore)
+          if (
+            walCheck !== null
+            && (fastStopIdx === null || cached.lastIdx < fastStopIdx)
+            && verifySuffixFromAnchor(db, cached.walSpine, cached)
+          ) {
+            let lastIdx = cached.lastIdx
+            let cnt = cached.cnt
+            let bytes = cached.bytes
+            let sumStatus = cached.sumStatus
+            let sumType = cached.sumType
+            let sumIdx = cached.sumIdx
             let crc = cached.crc
             let total = cached.total
-            if (meta.lastIdx > cached.lastIdx) {
+            const iter = fastStopIdx !== null
+              ? db.prepare("SELECT idx, step_type AS type, status, step_payload AS payload FROM steps WHERE idx > ? AND idx < ? ORDER BY idx").iterate(cached.lastIdx, fastStopIdx)
+              : db.prepare("SELECT idx, step_type AS type, status, step_payload AS payload FROM steps WHERE idx > ? ORDER BY idx").iterate(cached.lastIdx)
+            for (const row of iter) {
+              const payload = row.payload ?? new Uint8Array()
+              lastIdx = row.idx
+              cnt += 1
+              bytes += payload.length
+              sumStatus += row.status ?? 0
+              sumType += row.type ?? 0
+              sumIdx += row.idx
+              crc = updateCrc(crc, row, payload)
+              if (hasMessage(row, payload)) total += 1
+            }
+            const messages = total === 0 ? [] : readTailMessages(db, id, summary(dataDir, id), lastIdx, cap)
+            nextCache = { lastIdx, cnt, bytes, sumStatus, sumType, sumIdx, crc, total }
+            result = { messages, total, position: encodeCursor(nextCache) }
+            const sigAfter = statDb(path)
+            if (sameDbStat(sigBefore, sigAfter)) walSpine = refreshWalSpine(db, path, cached.walSpine, walCheck, sigAfter)
+            fastDone = true
+          }
+        }
+
+        if (!fastDone) {
+          const stopIdx = findStopIdx(db)
+          const meta = finishedSummary(db, stopIdx)
+          if (meta.lastIdx === null) {
+            nextCache = { ...EMPTY_CURSOR, total: 0 }
+            result = { messages: [], total: 0, position: encodeCursor(EMPTY_CURSOR) }
+          } else {
+            const inspected = inspectWalSpine(db, path, sigBefore)
+            const tailAnchorIdx = inspected?.tailAnchorIdx ?? 0
+            let validatedPrefix = false
+            let prefixAnchorState = null
+            if (cached?.total !== undefined && cached.lastIdx !== null && cached.lastIdx <= meta.lastIdx) {
+              const agg = cached.lastIdx === meta.lastIdx ? meta : prefixAggregates(db, cached.lastIdx)
+              if (sameAggregates(agg, cached)) {
+                const { crc: prefixCrc, anchorState } = computePrefixCrcWithAnchor(db, cached.lastIdx, tailAnchorIdx)
+                if (prefixCrc === cached.crc) {
+                  validatedPrefix = true
+                  prefixAnchorState = anchorState
+                }
+              }
+            }
+
+            if (validatedPrefix) {
+              let crc = cached.crc
+              let total = cached.total
+              let anchor = prefixAnchorState
+              if (meta.lastIdx > cached.lastIdx) {
+                for (const row of db.prepare(
+                  "SELECT idx, step_type AS type, status, step_payload AS payload FROM steps WHERE idx > ? AND idx <= ? ORDER BY idx",
+                ).iterate(cached.lastIdx, meta.lastIdx)) {
+                  const payload = row.payload ?? new Uint8Array()
+                  crc = updateCrc(crc, row, payload)
+                  if (anchor && row.idx < tailAnchorIdx) {
+                    anchor.cnt += 1
+                    anchor.bytes += payload.length
+                    anchor.sumStatus += row.status ?? 0
+                    anchor.sumType += row.type ?? 0
+                    anchor.sumIdx += row.idx
+                    anchor.crc = crc
+                  }
+                  if (hasMessage(row, payload)) total += 1
+                }
+              }
+              const messages = total === 0 ? [] : readTailMessages(db, id, summary(dataDir, id), meta.lastIdx, cap)
+              nextCache = { ...meta, crc, total }
+              result = { messages, total, position: encodeCursor(nextCache) }
+              if (inspected && anchor && sameDbStat(sigBefore, statDb(path))) {
+                walSpine = { ...inspected, anchorState: anchor }
+              }
+            } else {
+              let crc = 0
+              let total = 0
+              let anchorCnt = 0
+              let anchorBytes = 0
+              let anchorSumStatus = 0
+              let anchorSumType = 0
+              let anchorSumIdx = 0
+              let anchorCrc = 0
+              const ring = []
+              let ringAt = 0
               for (const row of db.prepare(
-                "SELECT idx, step_type AS type, status, step_payload AS payload FROM steps WHERE idx > ? AND idx <= ? ORDER BY idx",
-              ).iterate(cached.lastIdx, meta.lastIdx)) {
+                "SELECT idx, step_type AS type, status, step_payload AS payload FROM steps WHERE idx <= ? ORDER BY idx",
+              ).iterate(meta.lastIdx)) {
                 const payload = row.payload ?? new Uint8Array()
                 crc = updateCrc(crc, row, payload)
-                if (hasMessage(row, payload)) total += 1
+                if (tailAnchorIdx > 0 && row.idx < tailAnchorIdx) {
+                  anchorCnt += 1
+                  anchorBytes += payload.length
+                  anchorSumStatus += row.status ?? 0
+                  anchorSumType += row.type ?? 0
+                  anchorSumIdx += row.idx
+                  anchorCrc = crc
+                }
+                if (hasMessage(row, payload)) {
+                  total += 1
+                  const item = { type: row.type, status: row.status, payload }
+                  if (ring.length < cap) ring.push(item)
+                  else ring[ringAt] = item
+                  ringAt = (ringAt + 1) % cap
+                }
+              }
+              const ordered = total <= cap ? ring : [...ring.slice(ringAt), ...ring.slice(0, ringAt)]
+              const context = ordered.length > 0 ? summary(dataDir, id) : {}
+              const messages = []
+              for (const item of ordered) {
+                const message = decodeMessage(id, context, item, item.payload)
+                if (message) messages.push(message)
+              }
+              nextCache = { ...meta, crc, total }
+              result = { messages, total, position: encodeCursor(nextCache) }
+              if (inspected && sameDbStat(sigBefore, statDb(path))) {
+                walSpine = {
+                  ...inspected,
+                  anchorState: { cnt: anchorCnt, bytes: anchorBytes, sumStatus: anchorSumStatus, sumType: anchorSumType, sumIdx: anchorSumIdx, crc: anchorCrc },
+                }
               }
             }
-            const messages = total === 0 ? [] : readTailMessages(db, id, summary(dataDir, id), meta.lastIdx, cap)
-            nextCache = { ...meta, crc, total }
-            result = { messages, total, position: encodeCursor(nextCache) }
-          } else {
-            let crc = 0
-            let total = 0
-            const ring = []
-            let ringAt = 0
-            for (const row of db.prepare(
-              "SELECT idx, step_type AS type, status, step_payload AS payload FROM steps WHERE idx <= ? ORDER BY idx",
-            ).iterate(meta.lastIdx)) {
-              const payload = row.payload ?? new Uint8Array()
-              crc = updateCrc(crc, row, payload)
-              if (hasMessage(row, payload)) {
-                total += 1
-                const item = { type: row.type, status: row.status, payload }
-                if (ring.length < cap) ring.push(item)
-                else ring[ringAt] = item
-                ringAt = (ringAt + 1) % cap
-              }
-            }
-            const ordered = total <= cap ? ring : [...ring.slice(ringAt), ...ring.slice(0, ringAt)]
-            const context = ordered.length > 0 ? summary(dataDir, id) : {}
-            const messages = []
-            for (const item of ordered) {
-              const message = decodeMessage(id, context, item, item.payload)
-              if (message) messages.push(message)
-            }
-            nextCache = { ...meta, crc, total }
-            result = { messages, total, position: encodeCursor(nextCache) }
           }
         }
       } finally {
@@ -585,6 +1001,7 @@ export function antigravitySource(dataDir, { fullSweepMs = FULL_SWEEP_MS } = {})
       setTailCache(path, {
         ...nextCache,
         sig,
+        walSpine,
         ...(summarySig !== undefined && { summarySig, messages: result.messages.map(cloneMessage), limit: cap }),
       })
       return result
@@ -606,18 +1023,26 @@ export function antigravitySource(dataDir, { fullSweepMs = FULL_SWEEP_MS } = {})
       const db = new DatabaseSync(path, { readOnly: true })
       let nextCache
       let result
+      let walSpine = null
       try {
         // Keep validation and any replay on the same snapshot, including pending steps.
         db.exec("BEGIN")
-        const stopIdx = findStopIdx(db)
 
         if (position === undefined && from === "end") {
+          const stopIdx = findStopIdx(db)
           const meta = finishedSummary(db, stopIdx)
-          const crc = computePrefixCrc(db, meta.lastIdx)
-          result = { messages: [], position: encodeCursor({ ...meta, crc }), restarted: false }
+          const inspected = meta.lastIdx !== null ? inspectWalSpine(db, path, sigBefore) : null
+          const { crc, anchorState } = computePrefixCrcWithAnchor(db, meta.lastIdx, inspected?.tailAnchorIdx ?? 0)
+          nextCache = { ...meta, crc, total: undefined }
+          if (inspected && anchorState && sameDbStat(sigBefore, statDb(path))) {
+            walSpine = { ...inspected, anchorState }
+          }
+          result = { messages: [], position: encodeCursor(nextCache), restarted: false }
         } else {
           let context
-          const fullReplay = (restarted) => {
+          const fullReplay = (restarted, stopIdx) => {
+            const inspected = inspectWalSpine(db, path, sigBefore)
+            const tailAnchorIdx = inspected?.tailAnchorIdx ?? 0
             const stmt = stopIdx !== null
               ? db.prepare("SELECT idx, step_type AS type, status, step_payload AS payload FROM steps WHERE idx < ? ORDER BY idx")
               : db.prepare("SELECT idx, step_type AS type, status, step_payload AS payload FROM steps ORDER BY idx")
@@ -630,6 +1055,12 @@ export function antigravitySource(dataDir, { fullSweepMs = FULL_SWEEP_MS } = {})
             let sumType = 0
             let sumIdx = 0
             let crc = 0
+            let anchorCnt = 0
+            let anchorBytes = 0
+            let anchorSumStatus = 0
+            let anchorSumType = 0
+            let anchorSumIdx = 0
+            let anchorCrc = 0
             for (const row of iter) {
               const payload = row.payload ?? new Uint8Array()
               lastIdx = row.idx
@@ -639,34 +1070,88 @@ export function antigravitySource(dataDir, { fullSweepMs = FULL_SWEEP_MS } = {})
               sumType += row.type ?? 0
               sumIdx += row.idx
               crc = updateCrc(crc, row, payload)
+              if (tailAnchorIdx > 0 && row.idx < tailAnchorIdx) {
+                anchorCnt += 1
+                anchorBytes += payload.length
+                anchorSumStatus += row.status ?? 0
+                anchorSumType += row.type ?? 0
+                anchorSumIdx += row.idx
+                anchorCrc = crc
+              }
               context ??= summary(dataDir, id)
               const message = decodeMessage(id, context, row, payload)
               if (message) messages.push(message)
             }
             nextCache = { lastIdx, cnt, bytes, sumStatus, sumType, sumIdx, crc, total: messages.length }
+            if (inspected && lastIdx !== null && sameDbStat(sigBefore, statDb(path))) {
+              walSpine = {
+                ...inspected,
+                anchorState: { cnt: anchorCnt, bytes: anchorBytes, sumStatus: anchorSumStatus, sumType: anchorSumType, sumIdx: anchorSumIdx, crc: anchorCrc },
+              }
+            }
             return { messages, position: encodeCursor(nextCache), restarted }
           }
 
           if (position === undefined) {
-            result = fullReplay(false)
+            result = fullReplay(false, findStopIdx(db))
           } else {
             const cursor = parseCursor(position)
             if (!cursor) {
-              result = fullReplay(true)
+              result = fullReplay(true, findStopIdx(db))
             } else {
+              const cachedMatchesCursor = Boolean(
+                cached
+                && cached.lastIdx === cursor.lastIdx
+                && cached.crc === cursor.crc
+                && sameAggregates(cached, cursor),
+              )
+
+              let stopIdx = null
               let valid = true
-              if (cursor.lastIdx !== null) {
-                if (stopIdx !== null && cursor.lastIdx >= stopIdx) {
-                  valid = false
-                } else if (!sameAggregates(prefixAggregates(db, cursor.lastIdx), cursor)) {
-                  valid = false
-                } else if (computePrefixCrc(db, cursor.lastIdx) !== cursor.crc) {
-                  valid = false
+              let usedWalSpine = false
+              let walCheck = null
+              let fallbackInspected = null
+              let fallbackAnchor = null
+
+              if (
+                cachedMatchesCursor
+                && cursor.lastIdx !== null
+                && cached.walSpine?.anchorState
+                && cached.walSpine.tailAnchorIdx > 0
+                && cached.walSpine.tailAnchorIdx <= cursor.lastIdx + 1
+              ) {
+                // Pin SQLite's read snapshot first, then verify new WAL frames touch only the spine or new pages.
+                const fastStopIdx = findStopIdxFrom(db, cached.walSpine.tailAnchorIdx)
+                walCheck = checkWalSpine(path, cached.walSpine, sigBefore)
+                if (walCheck !== null) {
+                  usedWalSpine = true
+                  stopIdx = fastStopIdx
+                  if (stopIdx !== null && cursor.lastIdx >= stopIdx) {
+                    valid = false
+                  } else if (!verifySuffixFromAnchor(db, cached.walSpine, cursor)) {
+                    valid = false
+                  }
+                }
+              }
+
+              if (!usedWalSpine) {
+                stopIdx = findStopIdx(db)
+                if (cursor.lastIdx !== null) {
+                  if (stopIdx !== null && cursor.lastIdx >= stopIdx) {
+                    valid = false
+                  } else if (!sameAggregates(prefixAggregates(db, cursor.lastIdx), cursor)) {
+                    valid = false
+                  } else {
+                    fallbackInspected = inspectWalSpine(db, path, sigBefore)
+                    const { crc: prefixCrc, anchorState } = computePrefixCrcWithAnchor(db, cursor.lastIdx, fallbackInspected?.tailAnchorIdx ?? 0)
+                    if (prefixCrc !== cursor.crc) valid = false
+                    else fallbackAnchor = anchorState
+                  }
                 }
               }
 
               if (!valid) {
-                result = fullReplay(true)
+                result = fullReplay(true, usedWalSpine ? findStopIdx(db) : stopIdx)
               } else {
                 let newRows
                 if (cursor.lastIdx === null) {
@@ -679,13 +1164,18 @@ export function antigravitySource(dataDir, { fullSweepMs = FULL_SWEEP_MS } = {})
                     : db.prepare("SELECT idx, step_type AS type, status, step_payload AS payload FROM steps WHERE idx > ? ORDER BY idx").all(cursor.lastIdx)
                 }
 
-                const cachedMatchesCursor = cached
-                  && cached.lastIdx === cursor.lastIdx
-                  && cached.crc === cursor.crc
-                  && sameAggregates(cached, cursor)
-
                 if (newRows.length === 0) {
-                  if (cachedMatchesCursor) nextCache = { ...cached }
+                  if (cachedMatchesCursor) {
+                    nextCache = { ...cached }
+                    const sigAfter = statDb(path)
+                    if (sameDbStat(sigBefore, sigAfter)) {
+                      if (usedWalSpine) walSpine = refreshWalSpine(db, path, cached.walSpine, walCheck, sigAfter)
+                      else if (fallbackInspected && fallbackAnchor) walSpine = { ...fallbackInspected, anchorState: fallbackAnchor }
+                    }
+                  } else if (fallbackInspected && fallbackAnchor && sameDbStat(sigBefore, statDb(path))) {
+                    nextCache = { ...cursor, total: undefined }
+                    walSpine = { ...fallbackInspected, anchorState: fallbackAnchor }
+                  }
                   result = { messages: [], position, restarted: false }
                 } else {
                   const messages = []
@@ -696,6 +1186,7 @@ export function antigravitySource(dataDir, { fullSweepMs = FULL_SWEEP_MS } = {})
                   let sumType = cursor.sumType
                   let sumIdx = cursor.sumIdx
                   let crc = cursor.crc
+                  const fbTailAnchor = fallbackInspected?.tailAnchorIdx ?? 0
                   context ??= summary(dataDir, id)
                   for (const row of newRows) {
                     const payload = row.payload ?? new Uint8Array()
@@ -706,11 +1197,25 @@ export function antigravitySource(dataDir, { fullSweepMs = FULL_SWEEP_MS } = {})
                     sumType += row.type ?? 0
                     sumIdx += row.idx
                     crc = updateCrc(crc, row, payload)
+                    if (fallbackAnchor && row.idx < fbTailAnchor) {
+                      fallbackAnchor.cnt += 1
+                      fallbackAnchor.bytes += payload.length
+                      fallbackAnchor.sumStatus += row.status ?? 0
+                      fallbackAnchor.sumType += row.type ?? 0
+                      fallbackAnchor.sumIdx += row.idx
+                      fallbackAnchor.crc = crc
+                    }
                     const message = decodeMessage(id, context, row, payload)
                     if (message) messages.push(message)
                   }
                   const state = { lastIdx, cnt, bytes, sumStatus, sumType, sumIdx, crc }
-                  if (cachedMatchesCursor) nextCache = { ...state, total: cached.total + messages.length }
+                  const nextTotal = cachedMatchesCursor && cached.total !== undefined ? cached.total + messages.length : undefined
+                  nextCache = { ...state, total: nextTotal }
+                  const sigAfter = statDb(path)
+                  if (sameDbStat(sigBefore, sigAfter)) {
+                    if (usedWalSpine) walSpine = refreshWalSpine(db, path, cached.walSpine, walCheck, sigAfter)
+                    else if (fallbackInspected && fallbackAnchor) walSpine = { ...fallbackInspected, anchorState: fallbackAnchor }
+                  }
                   result = { messages, position: encodeCursor(state), restarted: false }
                 }
               }
@@ -720,7 +1225,17 @@ export function antigravitySource(dataDir, { fullSweepMs = FULL_SWEEP_MS } = {})
       } finally {
         db.close()
       }
-      if (nextCache) setTailCache(path, { ...nextCache, sig: settledSig(sigBefore, path) })
+      if (nextCache) {
+        const sig = settledSig(sigBefore, path)
+        setTailCache(path, {
+          ...nextCache,
+          sig,
+          walSpine,
+          summarySig: undefined,
+          messages: undefined,
+          limit: undefined,
+        })
+      }
       return result
     },
   }
