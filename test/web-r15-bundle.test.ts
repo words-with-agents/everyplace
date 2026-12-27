@@ -68,10 +68,15 @@ test("vitehub-ui-prune-css strips dead widget rules while preserving every used 
     ".vh-rail-layout__sidebar{width:240px}",
     // Mixed selector lists must drop only unused branches and keep used ones.
     '[data-slot="dialog-content"],[data-slot="date-picker-content"]{background:#fff}',
-    // Mixed :is() containing a used widget must stay intact.
+    // Mixed :is() / :where() must strip dead branches and keep live ones.
     ':is([data-slot="accordion-panel"],[data-slot="dialog-content"]){line-height:1.5}',
-    // Negated unused widget must not prune rules targeting other elements.
+    ':is([data-slot="dialog-content"],[data-slot="calendar-cell"]){padding:12px}',
+    ':where([data-slot="button"],[data-slot="popover-content"]){cursor:pointer}',
+    ':is([data-slot="calendar-cell"],[data-slot="carousel-item"]){color:red}',
+    ':where([data-slot="dialog-content"],:is([data-slot="calendar-cell"],[data-slot="carousel-item"])){margin:0}',
+    // Negated unused widget must stay completely untouched.
     ':not([data-slot="workbench"]){box-sizing:border-box}',
+    ':not([data-slot="calendar-cell"]){display:block}',
     // Used widgets that must ALWAYS survive.
     '[data-slot="button"]{display:inline-flex}',
     '[data-slot="input"]{height:2.5rem}',
@@ -104,16 +109,20 @@ test("vitehub-ui-prune-css strips dead widget rules while preserving every used 
   const pruned = pruneViteHubUICss(sample)
 
   for (const family of UNUSED_UI_SLOT_FAMILIES) {
-    if (family === "accordion" || family === "workbench") continue
+    if (family === "calendar" || family === "workbench") continue
     assert.equal(pruned.includes(`data-slot="${family}`), false, `expected ${family} to be pruned`)
   }
   assert.equal(pruned.includes('[data-slot="workbench"]{'), false)
   assert.equal(pruned.includes('[data-slot="workbench-panel-header"]'), false)
+  assert.equal(pruned.includes('[data-slot="calendar-day"]'), false)
   assert.equal(pruned.includes('[data-slot="accordion-trigger"]'), false)
   for (const prefix of UNUSED_VH_CLASS_PREFIXES) {
     assert.equal(pruned.includes(`.${prefix}`), false, `expected .${prefix} to be pruned`)
   }
   assert.equal(pruned.includes('[data-slot="date-picker-content"]'), false, "unused branch dropped from comma selector")
+  assert.equal(pruned.includes('[data-slot="accordion-panel"]'), false, "unused branch stripped from :is()")
+  assert.equal(pruned.includes('[data-slot="popover-content"]'), false, "unused branch stripped from :where()")
+  assert.equal(pruned.includes("color:red"), false, "rule dropped when all :is() branches are pruned")
   assert.equal(pruned.includes("@media (hover:hover){}"), false, "empty @media wrapper dropped")
 
   const mustKeep = [
@@ -121,8 +130,12 @@ test("vitehub-ui-prune-css strips dead widget rules while preserving every used 
     ":where(:root,:host){--ui-bg:#fff}",
     "@keyframes spin{to{transform:rotate(360deg)}}",
     '[data-slot="dialog-content"]{background:#fff}',
-    ':is([data-slot="accordion-panel"],[data-slot="dialog-content"]){line-height:1.5}',
+    ':is([data-slot="dialog-content"]){line-height:1.5}',
+    ':is([data-slot="dialog-content"]){padding:12px}',
+    ':where([data-slot="button"]){cursor:pointer}',
+    ':where([data-slot="dialog-content"]){margin:0}',
     ':not([data-slot="workbench"]){box-sizing:border-box}',
+    ':not([data-slot="calendar-cell"]){display:block}',
     '[data-slot="button"]',
     '[data-slot="input"]',
     '[data-slot="textarea"]',
@@ -157,9 +170,9 @@ test("vitehub-ui-prune-css strips dead widget rules while preserving every used 
   const coreCss = readFileSync(new URL("../node_modules/@vite-hub/ui/dist/styles/core.css", import.meta.url), "utf8")
   const prunedDefault = pruneViteHubUICss(defaultCss)
   const prunedCore = pruneViteHubUICss(coreCss)
-  assert.ok(defaultCss.length - prunedDefault.length > 20_000, `expected >20 KB pruned from default.css, got ${defaultCss.length - prunedDefault.length}`)
-  assert.ok(coreCss.length - prunedCore.length > 45_000, `expected >45 KB pruned from core.css, got ${coreCss.length - prunedCore.length}`)
-  for (const used of ["dialog-content", "drawer-content", "menu-content", "tabs-tab", "toast", "tooltip-content", "command", "checkbox", "select-trigger", "spinner", "visually-hidden"]) {
+  assert.ok(defaultCss.length - prunedDefault.length > 40_000, `expected >40 KB pruned from default.css, got ${defaultCss.length - prunedDefault.length}`)
+  assert.ok(coreCss.length - prunedCore.length > 60_000, `expected >60 KB pruned from core.css, got ${coreCss.length - prunedCore.length}`)
+  for (const used of ["button", "input", "textarea", "dialog-content", "drawer-content", "menu-content", "tabs-tab", "toast", "tooltip-content", "command", "checkbox", "field", "select-trigger", "progress", "badge", "empty", "toggle", "toolbar", "spinner", "visually-hidden"]) {
     assert.ok(prunedDefault.includes(used), `default.css must retain ${used}`)
   }
   for (const used of ["vh-primitive-rail", "line-chart", "vh-markdown-editor", "inline-edit", "vh-typeset"]) {

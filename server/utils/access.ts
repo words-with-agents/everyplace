@@ -1,5 +1,10 @@
+import type { BetterAuthOptions } from "better-auth"
+import { drizzleAdapter, type DrizzleAdapterConfig } from "better-auth/adapters/drizzle"
 import { createAccessControl } from "better-auth/plugins/access"
+import { eq } from "drizzle-orm"
+import type { SQLiteAsyncDatabase } from "drizzle-orm/sqlite-core"
 import { workspaceViews } from "../../shared/workspace-routes.ts"
+import { session as authSession, user as authUser } from "../databases/default/auth.ts"
 import type { AuthAccessPolicy } from "vite-hub/auth"
 import type { useServerEnv } from "vite-hub/env"
 
@@ -62,5 +67,193 @@ export function isMember(person: { email: string; emailVerified?: boolean | null
 
 export function memberPolicy(allowed: ReadonlySet<string>): AuthAccessPolicy | undefined {
   if (!allowed.size) return
-  return { allow: ({ user }) => isAllowedMember(user, allowed), recheck: "0s" }
+  return { allow: ({ user }) => isAllowedMember(user, allowed), recheck: "5m" }
+}
+
+const JWKS_CACHE_TTL_MS = 5 * 60_000
+
+interface CachedJwks {
+  expiresAt: number
+  rows: Record<string, unknown>[]
+}
+
+// Keyed on the Drizzle database object so tests with distinct SQLite instances never cross-contaminate.
+const jwksCache = new WeakMap<object, CachedJwks>()
+
+// Boxed Reflect.get lets the generic DBAdapter methods return narrowed Drizzle rows without bare type assertions.
+function readBox<T>(box: object): T {
+  return Reflect.get(box, "value")
+}
+
+type AuthDb = SQLiteAsyncDatabase<"async" | "sync", unknown>
+
+function isSingleTokenEq(where: readonly { field: string; value: unknown; operator?: string; mode?: string }[]): string | null {
+  if (where.length !== 1) return null
+  const clause = where[0]
+  if (!clause || clause.field !== "token") return null
+  if (clause.operator !== undefined && clause.operator !== "eq") return null
+  if (clause.mode !== undefined && clause.mode !== "sensitive") return null
+  return typeof clause.value === "string" ? clause.value : null
+}
+
+function isSingleIdEq(where: readonly { field: string; value: unknown; operator?: string; mode?: string }[]): string | null {
+  if (where.length !== 1) return null
+  const clause = where[0]
+  if (!clause || clause.field !== "id") return null
+  if (clause.operator !== undefined && clause.operator !== "eq") return null
+  if (clause.mode !== undefined && clause.mode !== "sensitive") return null
+  return typeof clause.value === "string" ? clause.value : null
+}
+
+function isUserOnlyJoin(join: Record<string, unknown> | undefined): boolean {
+  if (!join || join.user !== true) return false
+  return Object.keys(join).length === 1
+}
+
+/**
+ * Wraps Better Auth's Drizzle adapter to collapse `findSession(token)` into a single SQL JOIN and cache `jwks` rows
+ * in isolate memory for five minutes, invalidating on any `jwks` mutation.
+ */
+export function createAuthDatabase(db: AuthDb, schema: DrizzleAdapterConfig["schema"]) {
+  const baseFactory = drizzleAdapter(db, { provider: "sqlite", schema })
+  return (options: BetterAuthOptions) => {
+    const adapter = baseFactory(options)
+    const baseFindOne = adapter.findOne
+    const baseFindMany = adapter.findMany
+    const baseCreate = adapter.create
+    const baseUpdate = adapter.update
+    const baseUpdateMany = adapter.updateMany
+    const baseDelete = adapter.delete
+    const baseDeleteMany = adapter.deleteMany
+    const baseConsumeOne = adapter.consumeOne
+    const baseIncrementOne = adapter.incrementOne
+
+    const readJwks = async (): Promise<{ rows: Record<string, unknown>[]; fresh: boolean }> => {
+      const now = Date.now()
+      const cached = jwksCache.get(db)
+      if (cached && cached.expiresAt > now) {
+        return { rows: cached.rows, fresh: false }
+      }
+      const rows = await baseFindMany<Record<string, unknown>>({ model: "jwks" })
+      if (rows.length > 0) {
+        jwksCache.set(db, { expiresAt: now + JWKS_CACHE_TTL_MS, rows })
+      } else {
+        jwksCache.delete(db)
+      }
+      return { rows, fresh: true }
+    }
+
+    const invalidateJwks = (model: string) => {
+      if (model === "jwks") jwksCache.delete(db)
+    }
+
+    adapter.findOne = async <T>(data: Parameters<typeof baseFindOne>[0]): Promise<T | null> => {
+      if (data.model === "session" && !data.select && isUserOnlyJoin(data.join)) {
+        const token = isSingleTokenEq(data.where)
+        if (token !== null) {
+          const [row] = await db
+            .select({ session: authSession, user: authUser })
+            .from(authSession)
+            .innerJoin(authUser, eq(authUser.id, authSession.userId))
+            .where(eq(authSession.token, token))
+            .limit(1)
+          if (!row) return null
+          return readBox<T>({ value: { ...row.session, user: row.user } })
+        }
+      }
+      if (data.model === "jwks" && !data.select && !data.join) {
+        const id = isSingleIdEq(data.where)
+        if (id !== null) {
+          const { rows, fresh } = await readJwks()
+          const hit = rows.find(row => row.id === id)
+          if (hit) return readBox<T>({ value: hit })
+          if (fresh) return null
+          // A miss against a warm cache may be a newly rotated key from another isolate.
+          jwksCache.delete(db)
+        }
+      }
+      return baseFindOne<T>(data)
+    }
+
+    adapter.findMany = async <T>(data: Parameters<typeof baseFindMany>[0]): Promise<T[]> => {
+      if (
+        data.model === "jwks"
+        && !data.where?.length
+        && !data.select?.length
+        && !data.join
+        && !data.sortBy
+        && !data.offset
+        && data.limit === undefined
+      ) {
+        const { rows } = await readJwks()
+        return readBox<T[]>({ value: [...rows] })
+      }
+      return baseFindMany<T>(data)
+    }
+
+    adapter.create = async (data) => {
+      invalidateJwks(data.model)
+      try {
+        return await baseCreate(data)
+      } finally {
+        invalidateJwks(data.model)
+      }
+    }
+
+    adapter.update = async (data) => {
+      invalidateJwks(data.model)
+      try {
+        return await baseUpdate(data)
+      } finally {
+        invalidateJwks(data.model)
+      }
+    }
+
+    adapter.updateMany = async (data) => {
+      invalidateJwks(data.model)
+      try {
+        return await baseUpdateMany(data)
+      } finally {
+        invalidateJwks(data.model)
+      }
+    }
+
+    adapter.delete = async (data) => {
+      invalidateJwks(data.model)
+      try {
+        return await baseDelete(data)
+      } finally {
+        invalidateJwks(data.model)
+      }
+    }
+
+    adapter.deleteMany = async (data) => {
+      invalidateJwks(data.model)
+      try {
+        return await baseDeleteMany(data)
+      } finally {
+        invalidateJwks(data.model)
+      }
+    }
+
+    adapter.consumeOne = async (data) => {
+      invalidateJwks(data.model)
+      try {
+        return await baseConsumeOne(data)
+      } finally {
+        invalidateJwks(data.model)
+      }
+    }
+
+    adapter.incrementOne = async (data) => {
+      invalidateJwks(data.model)
+      try {
+        return await baseIncrementOne(data)
+      } finally {
+        invalidateJwks(data.model)
+      }
+    }
+
+    return adapter
+  }
 }
