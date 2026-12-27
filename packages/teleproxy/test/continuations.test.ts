@@ -366,3 +366,109 @@ test("SSE Unicode escape filter ignores ANSI/non-ASCII/escaped slashes, tracks A
     assert.equal(res.out.equals(full), true)
   }
 })
+
+test("targeted [a-z._] escape pre-scan skips Go HTML and ANSI bursts without JSON.parse and catches target escapes", async t => {
+  const parseMock = t.mock.method(JSON, "parse")
+  const goEscapes = "\\u003cdiv class=\\\"x\\\"\\u003ea \\u0026 b\\u003c/div\\u003e".repeat(25) // 100 Go escapes per event
+  const ansiEscapes = "\\u001b[32mok\\u001b[0m".repeat(35) // 70 ANSI escapes per event
+  const boundaryNonTargets = "\\u0020\\u002d\\u002f\\u0030\\u0039\\u005e\\u0060\\u007b\\u007d\\u007f"
+
+  const sseIgnored = Buffer.from(
+    `data: {"type":"response.output_text.delta","delta":"${goEscapes}"}\n\n`
+    + `data: {"type":"response.output_text.delta","delta":"${ansiEscapes}"}\n\n`
+    + `data: {"type":"response.output_text.delta","delta":"${boundaryNonTargets}"}\n\n`,
+  )
+  const ignoredRes = await readTracked([sseIgnored], 200, "text/event-stream")
+  assert.deepEqual(ignoredRes.ids, [])
+  assert.deepEqual(ignoredRes.resets, [])
+  assert.equal(parseMock.mock.callCount(), 0)
+
+  const wsStates: string[] = []
+  const wsResets: Array<number | undefined> = []
+  const observeWs = observeWebSocketTurnState(state => wsStates.push(state), reset => wsResets.push(reset))
+  observeWs(wsTextFrame(Buffer.from(`{"type":"response.output_text.delta","delta":"${goEscapes}"}`)))
+  observeWs(wsTextFrame(Buffer.from(`{"type":"response.output_text.delta","delta":"${ansiEscapes}"}`)))
+  observeWs(wsTextFrame(Buffer.from(`{"type":"response.output_text.delta","delta":"${boundaryNonTargets}"}`)))
+  assert.deepEqual(wsStates, [])
+  assert.deepEqual(wsResets, [])
+  assert.equal(parseMock.mock.callCount(), 0)
+
+  const json429Ignored = Buffer.from(`{"error":{"code":"rate_limit","detail":"${goEscapes}${ansiEscapes}"}}`)
+  const json429Res = await readTracked([json429Ignored], 429, "application/json")
+  assert.deepEqual(json429Res.resets, [])
+  assert.equal(parseMock.mock.callCount(), 0)
+
+  // Real target escapes right after 50+ Go/ANSI escapes must still be caught, including uppercase hex.
+  const sseTargets = Buffer.from(
+    `data: {"pad":"${goEscapes}","type":"\\u0072esponse.created","response":{"id":"resp_r"}}\n\n`
+    + `data: {"pad":"${ansiEscapes}","type":"response\\u002ecreated","response":{"id":"resp_dot"}}\n\n`
+    + `data: {"pad":"${goEscapes}","type":"response\\u002Ecompleted","response":{"id":"resp_upper_dot"}}\n\n`
+    + `data: {"pad":"${ansiEscapes}","type":"error","status":429,"error":{"code":"usage\\u005flimit_reached","resets_at":1893458000}}\n\n`
+    + `data: {"pad":"${goEscapes}","type":"error","status":429,"error":{"code":"usage\\u005Flimit_reached","resets_at":1893458100}}\n\n`,
+  )
+  const targetRes = await readTracked([sseTargets], 200, "text/event-stream")
+  assert.deepEqual(targetRes.ids, ["resp_r", "resp_dot", "resp_upper_dot"])
+  assert.deepEqual(targetRes.resets, [1893458000000, 1893458100000])
+
+  observeWs(wsTextFrame(Buffer.from(`{"pad":"${goEscapes}","type":"response.metadat\\u0061","headers":{"x-codex-turn-state":"ws_a"}}`)))
+  observeWs(wsTextFrame(Buffer.from(`{"pad":"${ansiEscapes}","type":"response\\u002Emetadata","headers":{"x-codex-turn-state":"ws_dot"}}`)))
+  observeWs(wsTextFrame(Buffer.from(`{"pad":"${ansiEscapes}","type":"error","status":429,"error":{"code":"usage\\u005Flimit_reached","resets_at":1893458200}}`)))
+  assert.deepEqual(wsStates, ["ws_a", "ws_dot"])
+  assert.deepEqual(wsResets, [1893458200000])
+
+  // Verify upper-bound target escape \u007A ('z') triggers JSON.parse while \u007B ('{') and \u0060 ('`') do not.
+  parseMock.mock.resetCalls()
+  observeWs(wsTextFrame(Buffer.from('{"type":"response.output_text.delta","delta":"\\u007A"}')))
+  assert.equal(parseMock.mock.callCount(), 1)
+  parseMock.mock.resetCalls()
+  observeWs(wsTextFrame(Buffer.from('{"type":"response.output_text.delta","delta":"\\u0060\\u007B\\u007b"}')))
+  assert.equal(parseMock.mock.callCount(), 0)
+})
+
+test("targeted escape pre-scan handles split \\u00/\\u002/\\u002e boundaries and odd vs even preceding backslashes", async t => {
+  const parseMock = t.mock.method(JSON, "parse")
+  const goPad = "\\u003cspan\\u003e\\u0026\\u003c/span\\u003e".repeat(20)
+
+  // Odd preceding backslashes (\\u0072 and \\\\u0072) are escaped literals and must skip JSON.parse.
+  const oddSlashes = Buffer.from(
+    `data: {"type":"response.output_text.delta","delta":"${goPad} \\\\u0072 \\\\\\\\u0072"}\n\n`,
+  )
+  await readTracked([oddSlashes], 200, "text/event-stream")
+  assert.equal(parseMock.mock.callCount(), 0)
+
+  // Even preceding backslashes (\\\u0072 = escaped backslash + real \u0072) must trigger JSON.parse.
+  const evenSlashes = Buffer.from(
+    'data: {"type":"response.output_text.delta","delta":"\\\\\\u0072"}\n\n',
+  )
+  await readTracked([evenSlashes], 200, "text/event-stream")
+  assert.equal(parseMock.mock.callCount(), 1)
+
+  // Split \u00, \u002, and \u002e right at chunk boundaries after 60 Go escapes must still capture the event.
+  const splitTarget = Buffer.from(
+    `data: {"type":"response.output_text.delta","delta":"${goPad}"}\n\n`
+    + `data: {"pad":"${goPad}","type":"response\\u002ecreated","response":{"id":"resp_split"}}\n\n`,
+  )
+  const escAt = splitTarget.indexOf("\\u002e")
+  for (const offset of [4, 5, 6]) {
+    const res = await readTracked([splitTarget.subarray(0, escAt + offset), splitTarget.subarray(escAt + offset)], 200, "text/event-stream")
+    assert.deepEqual(res.ids, ["resp_split"], `split at \\u002e + ${offset}`)
+  }
+
+  // Chunk ending with \\u00 (odd slash) followed by 72 in next chunk skips JSON.parse; \\\u00 (even) triggers it.
+  parseMock.mock.resetCalls()
+  const splitOdd = Buffer.from('data: {"type":"response.output_text.delta","delta":"\\\\u0072"}\n\n')
+  const oddAt = splitOdd.indexOf("\\u00")
+  await readTracked([splitOdd.subarray(0, oddAt + 4), splitOdd.subarray(oddAt + 4)], 200, "text/event-stream")
+  assert.equal(parseMock.mock.callCount(), 0)
+
+  const splitEven = Buffer.from('data: {"type":"response.output_text.delta","delta":"\\\\\\u0072"}\n\n')
+  const evenAt = splitEven.indexOf("\\u00")
+  await readTracked([splitEven.subarray(0, evenAt + 4), splitEven.subarray(evenAt + 4)], 200, "text/event-stream")
+  assert.equal(parseMock.mock.callCount(), 1)
+
+  // 9+ escaped literal target sequences (\\u002e) still bail out to JSON.parse via maxEscapeChecks.
+  parseMock.mock.resetCalls()
+  const escapedBurst = Buffer.from(`data: {"type":"response.output_text.delta","delta":"${"\\\\u002e".repeat(12)}"}\n\n`)
+  await readTracked([escapedBurst], 200, "text/event-stream")
+  assert.equal(parseMock.mock.callCount(), 1)
+})

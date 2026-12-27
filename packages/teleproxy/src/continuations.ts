@@ -5,7 +5,7 @@ export const turnStateHeader = "x-codex-turn-state"
 export const codexResponseHeaders = [turnStateHeader, "x-reasoning-included"]
 
 const maxObservedBytes = 1024 * 1024
-// JSON can encode any ASCII character in an event name or limit code as \u0020-\u007f.
+// Observed event names and limit codes use only [a-z._], which JSON can escape as \u002e, \u005f, or \u0061-\u007a.
 const asciiEscapeNeedle = Buffer.from("\\u00")
 const maxEscapeChecks = 8
 const wsMetadataNeedle = Buffer.from("response.metadata")
@@ -391,23 +391,49 @@ function findBufferEventBoundary(buf: Buffer, from: number, len = buf.length): b
   return false
 }
 
-function hasAsciiUnicodeEscape(buf: Buffer, from = 0): boolean {
-  let pos = from
-  let matches = 0
-  while (pos < buf.length) {
-    const at = buf.indexOf(asciiEscapeNeedle, pos)
-    if (at === -1) return false
-    if (++matches > maxEscapeChecks) return true
-    let slashes = 0
-    for (let i = at - 1; i >= from && buf[i] === 0x5c; i--) slashes++
-    if ((slashes & 1) === 0) {
-      if (at + 4 >= buf.length) return true
-      const hi = buf[at + 4]
-      if (hi >= 0x32 && hi <= 0x37) return true
+function isTargetAsciiEscape(hi: number, lo: number): boolean {
+  switch (hi) {
+    case 0x36: { // 0x61..0x6f ('a'..'o')
+      if (lo >= 0x31 && lo <= 0x39) return true
+      const lower = lo | 0x20
+      return lower >= 0x61 && lower <= 0x66
     }
-    pos = at + 4
+    case 0x37: // 0x70..0x7a ('p'..'z')
+      return (lo >= 0x30 && lo <= 0x39) || (lo | 0x20) === 0x61
+    case 0x32: // 0x2e ('.')
+      return (lo | 0x20) === 0x65
+    case 0x35: // 0x5f ('_')
+      return (lo | 0x20) === 0x66
+    default:
+      return false
+  }
+}
+
+function scanAsciiUnicodeEscapes(buf: Buffer, from: number, first: number): boolean {
+  const len = buf.length
+  const scanLimit = len - 3
+  let matches = 0
+  for (let i = first; i < scanLimit; i++) {
+    if (buf[i] !== 0x5c || buf[i + 1] !== 0x75 || buf[i + 2] !== 0x30 || buf[i + 3] !== 0x30) continue
+    if (i + 5 >= len) {
+      let slashes = 0
+      for (let j = i - 1; j >= from && buf[j] === 0x5c; j--) slashes++
+      return (slashes & 1) === 0
+    }
+    if (isTargetAsciiEscape(buf[i + 4], buf[i + 5])) {
+      if (++matches > maxEscapeChecks) return true
+      let slashes = 0
+      for (let j = i - 1; j >= from && buf[j] === 0x5c; j--) slashes++
+      if ((slashes & 1) === 0) return true
+    }
+    i += 3
   }
   return false
+}
+
+function hasAsciiUnicodeEscape(buf: Buffer, from = 0): boolean {
+  const first = buf.indexOf(asciiEscapeNeedle, from)
+  return first !== -1 && scanAsciiUnicodeEscapes(buf, from, first)
 }
 
 function findLastEventBreakEnd(buf: Buffer, from = 0): number {
