@@ -9,17 +9,17 @@ import type { UsageRange, UsageRow, UsageSnapshot, UsageSource } from "../../../
 import type { WorkspaceDetail } from "../../../shared/workspace"
 import { computerColors, distinctColors } from "../../utils/computer"
 import CopyPrompt from "./CopyPrompt.vue"
-import FleetJobs from "./FleetJobs.vue"
 import LoadError from "./LoadError.vue"
 import PageHeader from "./PageHeader.vue"
-import UsageActivity from "./UsageActivity.vue"
 import UsageBars from "./UsageBars.vue"
-import UsagePrices from "./UsagePrices.vue"
 import UsageTrend from "./UsageTrend.vue"
-import UsageSharing from "./UsageSharing.vue"
 
+const FleetJobs = defineAsyncComponent(() => import("./FleetJobs.vue"))
+const UsageActivity = defineAsyncComponent(() => import("./UsageActivity.vue"))
 const UsageLimitations = defineAsyncComponent(() => import("./UsageLimitations.vue"))
+const UsagePrices = defineAsyncComponent(() => import("./UsagePrices.vue"))
 const UsageQuota = defineAsyncComponent(() => import("./UsageQuota.vue"))
+const UsageSharing = defineAsyncComponent(() => import("./UsageSharing.vue"))
 const props = defineProps<{ workspace: WorkspaceDetail }>()
 const emit = defineEmits<{ refresh: [] }>()
 const preferences = useLocalStorage("everyplace:usage", { range: 30 as UsageRange, hidden: [] as UsageProvider[], prices: {} as Record<string, ModelPrice> })
@@ -302,7 +302,7 @@ const setPrice = (model: string) => { selected.value = undefined; priceFocus.val
       <UsageSharing v-if="(tab === 'agents' || (usage && !hasRows)) && (usage || failed)" :workspace="workspace" :open="!hasRows && !!usage" @refresh="emit('refresh')" />
     </template>
 
-    <UsagePrices v-model:open="pricesOpen" v-model:prices="prices" :models="merged.models" :focus="priceFocus" />
+    <UsagePrices v-if="pricesOpen" v-model:open="pricesOpen" v-model:prices="prices" :models="merged.models" :focus="priceFocus" />
     <UiModal :open="!!selectedModel" :title="selectedModel?.model ?? 'Model'" :description="selectedModel ? PROVIDERS[selectedModel.provider].label : ''" @update:open="selected = undefined">
       <template #body>
         <dl v-if="selectedModel" class="grid grid-cols-2 gap-x-6 gap-y-4 text-sm">

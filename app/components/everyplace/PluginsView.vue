@@ -1,3 +1,7 @@
+<script lang="ts">
+const collator = new Intl.Collator()
+</script>
+
 <script setup lang="ts">
 import type { Item, View, WorkspaceDetail } from "../../../shared/workspace"
 import { viewPath } from "../../../shared/workspace-routes"
@@ -51,7 +55,7 @@ const cards = computed(() => {
     const detail = item.kind === "skill" ? skillFields(item.body).description : ""
     list.push({ name: item.name, view, item: item.id, detail: detail || (view === "scripts" ? "Script" : view === "skills" ? "Skill" : "Instructions") + " · v" + item.version })
   }
-  return list.filter(card => props.views.includes(card.view)).sort((a, b) => a.name.localeCompare(b.name))
+  return list.filter(card => props.views.includes(card.view)).sort((a, b) => collator.compare(a.name, b.name))
 })
 const matching = computed(() => {
   const term = query.value.trim().toLowerCase()

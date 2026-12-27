@@ -1,20 +1,20 @@
 <script setup lang="ts">
-import { useTimeAgo } from "@vueuse/core"
+import { formatTimeAgo } from "@vueuse/core"
 import type { TailscalePeer, WorkspaceDetail } from "../Workspace.vue"
 import { initialComputerId, online, syncStatus } from "../../utils/computer"
-import ComputerActions from "./ComputerActions.vue"
-import ComputerActivity from "./ComputerActivity.vue"
 import ComputerDevice from "./ComputerDevice.vue"
-import ComputerList from "./ComputerList.vue"
-import ComputerSettings from "./ComputerSettings.vue"
-import ComputerStorage from "./ComputerStorage.vue"
-import ComputerSync from "./ComputerSync.vue"
-import CopyPrompt from "./CopyPrompt.vue"
-import FleetJobs from "./FleetJobs.vue"
-import JobMap from "./JobMap.vue"
 import ComputerOverview from "./ComputerOverview.vue"
+import CopyPrompt from "./CopyPrompt.vue"
 
+const ComputerActions = defineAsyncComponent(() => import("./ComputerActions.vue"))
+const ComputerActivity = defineAsyncComponent(() => import("./ComputerActivity.vue"))
 const ComputerEdit = defineAsyncComponent(() => import("./ComputerEdit.vue"))
+const ComputerList = defineAsyncComponent(() => import("./ComputerList.vue"))
+const ComputerSettings = defineAsyncComponent(() => import("./ComputerSettings.vue"))
+const ComputerStorage = defineAsyncComponent(() => import("./ComputerStorage.vue"))
+const ComputerSync = defineAsyncComponent(() => import("./ComputerSync.vue"))
+const FleetJobs = defineAsyncComponent(() => import("./FleetJobs.vue"))
+const JobMap = defineAsyncComponent(() => import("./JobMap.vue"))
 const PairModal = defineAsyncComponent(() => import("./PairModal.vue"))
 
 const props = defineProps<{ workspace: WorkspaceDetail; refresh: () => Promise<void>; machineId?: string; linkedMachineId?: string | null }>()
@@ -26,7 +26,7 @@ const selected = ref<string | null>(scope.value || null)
 watch(scope, id => { if (id !== (selected.value ?? "")) select(id || null) })
 const machine = computed(() => props.workspace.machines.find(m => m.id === selected.value) ?? null)
 const now = useClock(15_000)
-const seen = useTimeAgo(() => machine.value?.lastSeen ?? 0)
+const seen = computed(() => formatTimeAgo(new Date(machine.value?.lastSeen ?? 0), {}, now.value))
 const needsInput = ref(false)
 const labels = { overview: "Overview", sessions: "Sessions", jobs: "Jobs", actions: "Actions", sync: "Sync", settings: "Settings", capacity: "Capacity", storage: "Storage" }
 const icons = { overview: "i-lucide-layout-grid", sessions: "i-lucide-activity", actions: "i-lucide-zap", sync: "i-lucide-refresh-cw", storage: "i-lucide-hard-drive", settings: "i-lucide-settings", jobs: "i-lucide-list-video", capacity: "i-lucide-gauge" }
@@ -209,7 +209,7 @@ const list = computed(() => ({ workspace: props.workspace, sessions: sessions.va
 
     <UiModal v-model:open="choosing" title="Choose a computer" :description="workspace.name">
       <template #body>
-        <ComputerList v-bind="list" @select="select" @inbox="select(null, true)" @add="pair()" />
+        <ComputerList v-if="choosing" v-bind="list" @select="select" @inbox="select(null, true)" @add="pair()" />
       </template>
     </UiModal>
     <ComputerEdit v-if="editing && machine" :workspace="workspace" :machine="machine" @close="editing = false" @refresh="refresh()" />

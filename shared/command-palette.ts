@@ -31,29 +31,114 @@ function labelScore(label: string, query: string, terms: string[], queryHasSepar
   return terms.every(term => label.includes(term)) ? 4 : 5
 }
 
-function rankPrepared<T extends PaletteEntry>(matches: readonly T[], normalized: string, terms: string[], limit: number): T[] {
+function collectBuckets<T>(buckets: readonly (readonly T[])[], limit: number): T[] {
+  const out: T[] = []
+  for (let r = 0; r < buckets.length; r++) {
+    const bucket = buckets[r]!
+    for (let i = 0; i < bucket.length; i++) {
+      out.push(bucket[i]!)
+      if (out.length >= limit) return out
+    }
+  }
+  return out
+}
+
+function trimCutoff(buckets: readonly (readonly unknown[])[], limit: number, cutoff: number): number {
+  let count = 0
+  for (let r = 0; r <= cutoff; r++) {
+    count += buckets[r]!.length
+    if (count >= limit) return r - 1
+  }
+  return cutoff
+}
+
+/** Ranks pre-filtered items by label without sorting the full array. */
+export function rankByLabel<T>(matches: readonly T[], getLabel: (item: T) => string, query: string, limit: number): T[] {
+  if (limit <= 0 || !matches.length) return []
+  const normalized = query.trim().toLowerCase().replace(WHITESPACE, " ")
+  const terms = normalized.split(" ")
   const queryHasSeparator = LABEL_SPLIT.test(normalized)
-  return matches
-    .map(entry => ({ entry, rank: labelScore(entry.label.toLowerCase(), normalized, terms, queryHasSeparator) }))
-    .sort((a, b) => a.rank - b.rank)
-    .slice(0, limit)
-    .map(({ entry }) => entry)
+  const buckets: [T[], T[], T[], T[], T[], T[]] = [[], [], [], [], [], []]
+  let cutoff = 5
+  for (let i = 0; i < matches.length; i++) {
+    const item = matches[i]!
+    const label = getLabel(item).toLowerCase()
+    if (cutoff === 0) {
+      if (label !== normalized) continue
+      buckets[0].push(item)
+      if (buckets[0].length >= limit) break
+      continue
+    }
+    if (cutoff === 1) {
+      if (!label.startsWith(normalized)) continue
+      const rank = label.length === normalized.length ? 0 : 1
+      buckets[rank].push(item)
+      cutoff = trimCutoff(buckets, limit, cutoff)
+      if (cutoff < 0) break
+      continue
+    }
+    if (cutoff < 4 && !label.includes(normalized)) continue
+    const rank = labelScore(label, normalized, terms, queryHasSeparator)
+    if (rank > cutoff) continue
+    buckets[rank]!.push(item)
+    if (limit !== Infinity) {
+      cutoff = trimCutoff(buckets, limit, cutoff)
+      if (cutoff < 0) break
+    }
+  }
+  return collectBuckets(buckets, limit)
+}
+
+const lowerLabelsCache = new WeakMap<readonly PaletteEntry[], string[]>()
+
+function lowerLabels(entries: readonly PaletteEntry[]): string[] {
+  const cached = lowerLabelsCache.get(entries)
+  if (cached && cached.length === entries.length) return cached
+  const labels = entries.map(entry => entry.label.toLowerCase())
+  lowerLabelsCache.set(entries, labels)
+  return labels
 }
 
 /** Entries that contain every word of the query, best label matches first. An empty query keeps the order. */
 export function rankEntries<T extends PaletteEntry>(entries: readonly T[], query: string, limit = Infinity): T[] {
+  if (limit <= 0 || !entries.length) return []
   const normalized = query.trim().toLowerCase().replace(WHITESPACE, " ")
   if (!normalized) return entries.slice(0, limit)
   const terms = normalized.split(" ")
   const queryHasSeparator = LABEL_SPLIT.test(normalized)
-  const scored: { entry: T; rank: number }[] = []
-  for (const entry of entries) {
-    const label = entry.label.toLowerCase()
+  const labels = lowerLabels(entries)
+  const buckets: [T[], T[], T[], T[], T[], T[]] = [[], [], [], [], [], []]
+  let cutoff = 5
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i]!
+    const label = labels[i]!
+    if (cutoff === 0) {
+      if (label !== normalized) continue
+      buckets[0].push(entry)
+      if (buckets[0].length >= limit) break
+      continue
+    }
+    if (cutoff === 1) {
+      if (!label.startsWith(normalized)) continue
+      const rank = label.length === normalized.length ? 0 : 1
+      buckets[rank].push(entry)
+      cutoff = trimCutoff(buckets, limit, cutoff)
+      if (cutoff < 0) break
+      continue
+    }
+    if (cutoff < 4 && !label.includes(normalized)) continue
     let keywords: string | undefined
     let description: string | undefined
     let matched = true
-    for (const term of terms) {
+    let allInLabel = true
+    for (let j = 0; j < terms.length; j++) {
+      const term = terms[j]!
       if (label.includes(term)) continue
+      allInLabel = false
+      if (cutoff < 5) {
+        matched = false
+        break
+      }
       if (entry.keywords) {
         keywords ??= entry.keywords.toLowerCase()
         if (keywords.includes(term)) continue
@@ -65,13 +150,18 @@ export function rankEntries<T extends PaletteEntry>(entries: readonly T[], query
       matched = false
       break
     }
-    if (matched) scored.push({ entry, rank: labelScore(label, normalized, terms, queryHasSeparator) })
+    if (!matched) continue
+    const rank = allInLabel ? labelScore(label, normalized, terms, queryHasSeparator) : 5
+    if (rank > cutoff) continue
+    buckets[rank]!.push(entry)
+    if (limit !== Infinity) {
+      cutoff = trimCutoff(buckets, limit, cutoff)
+      if (cutoff < 0) break
+    }
   }
-  scored.sort((a, b) => a.rank - b.rank)
-  return (limit < scored.length ? scored.slice(0, limit) : scored).map(({ entry }) => entry)
+  return collectBuckets(buckets, limit)
 }
 
 export function rankMatches<T extends PaletteEntry>(matches: readonly T[], query: string, limit: number): T[] {
-  const normalized = query.trim().toLowerCase().replace(WHITESPACE, " ")
-  return rankPrepared(matches, normalized, normalized.split(" "), limit)
+  return rankByLabel(matches, entry => entry.label, query, limit)
 }

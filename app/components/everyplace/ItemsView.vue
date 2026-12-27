@@ -1,3 +1,7 @@
+<script lang="ts">
+const collator = new Intl.Collator()
+</script>
+
 <script setup lang="ts">
 import { defineAsyncComponent } from "vue"
 import PageHeader from "./PageHeader.vue"
@@ -34,7 +38,7 @@ const copy = computed(() =>
 )
 
 const items = computed(() =>
-  props.workspace.items.filter((item) => item.kind === props.kind).sort((a, b) => a.name.localeCompare(b.name)),
+  props.workspace.items.filter((item) => item.kind === props.kind).sort((a, b) => collator.compare(a.name, b.name)),
 )
 const draft = ref<Item | null>(null)
 // Instructions also list each computer, to read the agent files it reported.

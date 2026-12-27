@@ -58,12 +58,53 @@ export function connectionConfig(items: { name: string; body: string }[]) {
   }, null, 2)
 }
 
-export function searchCatalog(apps: CatalogApp[], query: string, category: string) {
-  const term = query.trim().toLowerCase()
-  return apps.filter(app => {
-    if (category === "Direct MCP") {
-      if (!app.url) return false
-    } else if (category !== "All categories" && category !== app.category) return false
-    return app.name.toLowerCase().includes(term) || app.id.includes(term) || app.category.toLowerCase().includes(term)
+interface PreparedCatalogApp {
+  app: CatalogApp
+  name: string
+  category: string
+  haystack: string
+}
+
+const preparedCatalogCache = new WeakMap<readonly CatalogApp[], PreparedCatalogApp[]>()
+
+function preparedCatalog(apps: readonly CatalogApp[]): PreparedCatalogApp[] {
+  const cached = preparedCatalogCache.get(apps)
+  if (cached && cached.length === apps.length) return cached
+  const prepared = apps.map(app => {
+    const name = app.name.toLowerCase()
+    const category = app.category.toLowerCase()
+    return { app, name, category, haystack: `${name}\0${app.id}\0${category}` }
   })
+  preparedCatalogCache.set(apps, prepared)
+  return prepared
+}
+
+export function searchCatalog(apps: readonly CatalogApp[], query: string, category: string) {
+  const term = query.trim().toLowerCase()
+  const isDirect = category === "Direct MCP"
+  const isAll = category === "All categories"
+  if (!term) {
+    if (isAll) return apps.slice()
+    const out: CatalogApp[] = []
+    for (let i = 0; i < apps.length; i++) {
+      const app = apps[i]!
+      if (isDirect ? app.url : app.category === category) out.push(app)
+    }
+    return out
+  }
+  const prepared = preparedCatalog(apps)
+  const useHaystack = !term.includes("\0")
+  const out: CatalogApp[] = []
+  for (let i = 0; i < prepared.length; i++) {
+    const entry = prepared[i]!
+    const { app } = entry
+    if (isDirect) {
+      if (!app.url) continue
+    } else if (!isAll && category !== app.category) continue
+    const hit = useHaystack
+      ? entry.haystack.includes(term)
+      : entry.name.includes(term) || app.id.includes(term) || entry.category.includes(term)
+    if (hit) out.push(app)
+  }
+  return out
 }

@@ -5,7 +5,7 @@ import { Dialog, DialogBackdrop, DialogContent, DialogDescription, DialogTitle }
 import LoadError from "./LoadError.vue"
 import type { View } from "../../../shared/workspace-routes"
 import { skillFields } from "../../../shared/skill-fields"
-import { type PaletteEntry, rankEntries, rankMatches } from "../../../shared/command-palette"
+import { type PaletteEntry, rankByLabel, rankEntries } from "../../../shared/command-palette"
 import { logoStyle, searchCatalog, type CatalogApp } from "../../utils/connection-catalog"
 import { connectionSearchText, type ConnectionRow } from "../../utils/connection-migration"
 import type { Item, WorkspaceDetail } from "../../../shared/workspace"
@@ -60,32 +60,71 @@ const kinds = [
   { kind: "instruction", view: "instructions", title: "Instructions", icon: "i-mingcute-document-line" },
 ] as const
 
-const emptySources = {
-  pages: [] as Entry[],
-  actions: [] as Entry[],
-  computers: [] as Entry[],
-  connections: [] as Entry[],
-  library: [] as { title: string; entries: Entry[] }[],
-  apps: [] as CatalogApp[],
-}
+const EMPTY_ENTRIES: Entry[] = []
+const EMPTY_LIBRARY: { title: string; entries: Entry[] }[] = []
+const EMPTY_APPS: CatalogApp[] = []
+const EMPTY_ITEMS: Item[] = []
+const EMPTY_MACHINES: WorkspaceDetail["machines"] = []
+const EMPTY_SAVED = new Set<string>()
+const appName = (app: CatalogApp) => app.name
 
-const sources = computed(() => {
-  if (!open.value) return emptySources
-  const items = props.workspace?.items ?? []
-  const library = kinds.filter(({ view }) => allowed(view)).map(({ kind, view, title, icon }) => ({
-    title,
-    entries: items.filter(item => item.kind === kind).map((item): Entry => ({
+const workspaceItems = computed(() => props.workspace?.items ?? EMPTY_ITEMS)
+const workspaceMachines = computed(() => props.workspace?.machines ?? EMPTY_MACHINES)
+const allowComputers = computed(() => allowed("computers"))
+const allowConnections = computed(() => allowed("connections"))
+const allowedLibraryKinds = computed<typeof kinds[number][]>((prev) => {
+  const next = kinds.filter(({ view }) => allowed(view))
+  return prev && prev.length === next.length && prev.every((entry, i) => entry === next[i]) ? prev : next
+})
+
+const pageEntries = computed(() => open.value
+  ? props.pages.map((page): Entry => ({ id: page.view, label: page.label, icon: page.icon, target: { view: page.view } }))
+  : EMPTY_ENTRIES)
+
+const actionEntries = computed(() => open.value
+  ? props.actions.map((action): Entry => ({ id: action.label, label: action.label, icon: action.icon, target: action }))
+  : EMPTY_ENTRIES)
+
+const computerEntries = computed<Entry[]>((prev) => {
+  if (!open.value || !allowComputers.value) return EMPTY_ENTRIES
+  const machines = workspaceMachines.value
+  if (prev && prev.length === machines.length && prev.every((entry, i) => entry.id === machines[i]!.id && entry.label === machines[i]!.name)) return prev
+  return machines.map((machine): Entry => ({
+    id: machine.id, label: machine.name, icon: "i-mingcute-computer-line", target: { view: "computers", item: machine.id },
+  }))
+})
+
+const libraryEntries = computed(() => {
+  if (!open.value) return EMPTY_LIBRARY
+  const activeKinds = allowedLibraryKinds.value
+  if (!activeKinds.length) return EMPTY_LIBRARY
+  const byKind = new Map<Item["kind"], { title: string; view: View; icon: string; entries: Entry[] }>()
+  for (const entry of activeKinds) {
+    byKind.set(entry.kind, { title: entry.title, view: entry.view, icon: entry.icon, entries: [] })
+  }
+  for (const item of workspaceItems.value) {
+    const group = byKind.get(item.kind)
+    if (!group) continue
+    group.entries.push({
       id: item.id,
       label: item.name,
       keywords: item.source,
-      description: kind === "skill" ? skillFields(item.body).description : undefined,
+      description: item.kind === "skill" ? skillFields(item.body).description : undefined,
       detail: item.source || undefined,
-      icon,
-      target: { view, item: item.id },
-    })),
-  }))
+      icon: group.icon,
+      target: { view: group.view, item: item.id },
+    })
+  }
+  return activeKinds.map(({ kind }) => {
+    const group = byKind.get(kind)!
+    return { title: group.title, entries: group.entries }
+  })
+})
+
+const connectionSlice = computed(() => {
+  if (!open.value || !allowConnections.value) return { entries: EMPTY_ENTRIES, saved: EMPTY_SAVED }
   const saved = new Set<string>()
-  const connections = (allowed("connections") ? props.rows : []).map((row): Entry => {
+  const entries = props.rows.map((row): Entry => {
     const name = row.app?.name ?? row.items[0]!.name
     saved.add(name.toLowerCase())
     if (row.app) saved.add(row.app.slug)
@@ -99,36 +138,33 @@ const sources = computed(() => {
       target: { view: "connections", item: row.items[0]?.id },
     }
   })
-  return {
-    pages: props.pages.map((page): Entry => ({ id: page.view, label: page.label, icon: page.icon, target: { view: page.view } })),
-    actions: props.actions.map((action): Entry => ({ id: action.label, label: action.label, icon: action.icon, target: action })),
-    computers: (allowed("computers") ? props.workspace?.machines ?? [] : []).map((machine): Entry => ({
-      id: machine.id, label: machine.name, icon: "i-mingcute-computer-line", target: { view: "computers", item: machine.id },
-    })),
-    connections,
-    library,
-    apps: (allowed("connections") ? props.catalog ?? [] : []).filter(app => !saved.has(app.id) && !saved.has(app.name.toLowerCase())),
-  }
+  return { entries, saved }
+})
+
+const catalogApps = computed(() => {
+  if (!open.value || !allowConnections.value || !props.catalog?.length) return EMPTY_APPS
+  const { saved } = connectionSlice.value
+  if (!saved.size) return props.catalog
+  return props.catalog.filter(app => !saved.has(app.id) && !saved.has(app.name.toLowerCase()))
 })
 
 const appLimit = 5
 const groups = computed(() => {
   if (!open.value) return []
   const q = term.value
-  const { pages, actions, computers, connections, library, apps } = sources.value
-  if (!q) return [{ title: "Pages", entries: pages }, { title: "Actions", entries: actions }].filter(group => group.entries.length)
-  const matches = searchCatalog(apps, q, "All categories")
-  const appEntries = rankMatches(matches.map((app): Entry => ({
+  if (!q) return [{ title: "Pages", entries: pageEntries.value }, { title: "Actions", entries: actionEntries.value }].filter(group => group.entries.length)
+  const matches = searchCatalog(catalogApps.value, q, "All categories")
+  const appEntries = rankByLabel(matches, appName, q, appLimit).map((app): Entry => ({
     id: app.id, label: app.name, detail: app.url ? "Direct" : "Via Executor", icon: "i-mingcute-plugin-2-line", logo: app.icon, target: { app },
-  })), q, appLimit)
+  }))
   // Connections lists every matching app and adds a custom connection with this name or address.
-  if (props.catalogStatus === "success" && allowed("connections")) appEntries.push({ id: "all-apps", label: `Find “${q}” in all apps`, detail: matches.length > appLimit ? `${matches.length.toLocaleString("en-US")} apps` : undefined, icon: "i-lucide-search", target: { apps: q } })
+  if (props.catalogStatus === "success" && allowConnections.value) appEntries.push({ id: "all-apps", label: `Find “${q}” in all apps`, detail: matches.length > appLimit ? `${matches.length.toLocaleString("en-US")} apps` : undefined, icon: "i-lucide-search", target: { apps: q } })
   return [
-    { title: "Pages", entries: rankEntries(pages, q, 4) },
-    { title: "Actions", entries: rankEntries(actions, q, 5) },
-    { title: "Computers", entries: rankEntries(computers, q, 5) },
-    { title: "Connections", entries: rankEntries(connections, q, 5) },
-    ...library.map(group => ({ title: group.title, entries: rankEntries(group.entries, q, 5) })),
+    { title: "Pages", entries: rankEntries(pageEntries.value, q, 4) },
+    { title: "Actions", entries: rankEntries(actionEntries.value, q, 5) },
+    { title: "Computers", entries: rankEntries(computerEntries.value, q, 5) },
+    { title: "Connections", entries: rankEntries(connectionSlice.value.entries, q, 5) },
+    ...libraryEntries.value.map(group => ({ title: group.title, entries: rankEntries(group.entries, q, 5) })),
     { title: "Add a connection", entries: appEntries },
   ].filter(group => group.entries.length)
 })

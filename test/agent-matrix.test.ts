@@ -14,11 +14,26 @@ interface FakeNode {
   children: FakeNode[]
   text?: string
   parent: FakeNode | null
+  style?: Record<string, string>
+  value?: string
+  options?: FakeNode[]
+  addEventListener?: () => void
+  removeEventListener?: () => void
 }
 
 function makeRenderer() {
   const renderer = vue.createRenderer<FakeNode, FakeNode>({
-    createElement: type => ({ type, props: {}, children: [], parent: null }),
+    createElement: type => ({
+      type,
+      props: {},
+      children: [],
+      parent: null,
+      style: {},
+      value: "",
+      options: [],
+      addEventListener() {},
+      removeEventListener() {},
+    }),
     createText: text => ({ type: "#text", props: {}, children: [], text, parent: null }),
     createComment: text => ({ type: "#comment", props: {}, children: [], text, parent: null }),
     setText(node, text) { node.text = text },
@@ -635,4 +650,97 @@ test("AgentMatrix SSR renders identically without errors", async () => {
   match(html, /skill-0002/)
   match(html, /<table/)
   match(html, /<tr/)
+})
+
+test("SkillsView passes stable rowKey/rowName refs and default name sort matches localeCompare without re-sorting", async t => {
+  const skillsSrc = readFileSync(new URL("../app/components/everyplace/SkillsView.vue", import.meta.url), "utf8")
+  const captured: Array<{ rowKey: unknown; rowName: unknown; names: string[] }> = []
+
+  const CaptureMatrix = vue.defineComponent({
+    name: "AgentMatrix",
+    props: ["rows", "workspace", "rowKey", "rowName", "noun", "rowLabel", "sort", "activityOnly"],
+    emits: ["update:activityOnly", "refresh"],
+    setup(props: any, { slots }) {
+      return () => {
+        captured.push({
+          rowKey: props.rowKey,
+          rowName: props.rowName,
+          names: (props.rows ?? []).map((r: any) => props.rowName(r)),
+        })
+        return vue.h("div", { "data-matrix": "1" }, [slots.corner?.()])
+      }
+    },
+  })
+
+  const usageData = vue.shallowRef<any>({ empty: false, hasRows: true, skills: [] })
+  const SkillsView = compileSfc(skillsSrc, "SkillsView.vue", {
+    useComputerScope: () => vue.ref(""),
+    useLazyFetch: () => ({ data: usageData, error: vue.ref(null), refresh: async () => {}, status: vue.ref("success") }),
+    defineAsyncComponent: vue.defineAsyncComponent,
+    nextTick: vue.nextTick,
+  }, {
+    "./LoadError.vue": { render: () => null },
+    "./AgentMatrix.vue": CaptureMatrix,
+    "./CopyPrompt.vue": { render: () => null },
+    "./SkillLibraryControls.vue": { render: () => null },
+    "./PageHeader.vue": { render: () => null },
+    "../../utils/skill-source": { skillSource: () => ({ key: "local", label: "Written here" }) },
+    "../../utils/skill-review": { availableUpdates: () => new Map() },
+    "../../utils/design-sheet": { isDesign: () => false },
+    "../../../shared/design-sheet": { DESIGN_SHEET: "design.md" },
+    "../../../shared/doctor": { estimateTokens: (len: number) => Math.ceil(len / 4) },
+    "../../../shared/skill-fields": { skillFields: () => ({ description: "" }) },
+  })
+
+  const rawNames = ["zeta", "Alpha", "beta-2", "beta-10", "éclair", "apple", "delta", "Gamma"]
+  const base = makeWorkspace(rawNames.length, 2, 0)
+  base.items = rawNames.map((name, i) => ({
+    ...base.items[i]!,
+    id: `sk_${i}`,
+    name,
+    body: "x".repeat((i + 1) * 40),
+  }))
+
+  const ws = vue.shallowRef(base)
+  const renderer = makeRenderer()
+  const root: FakeNode = { type: "div", props: {}, children: [], parent: null }
+  const app = renderer.createApp({
+    render: () => vue.h(SkillsView, { workspace: ws.value, adding: false }),
+  })
+  app.config.warnHandler = () => {}
+  for (const name of ["NuxtLink", "UiTooltip", "UiButton", "UiIcon"]) {
+    app.component(name, { render() { return vue.h("span") } })
+  }
+  app.mount(root)
+  t.after(() => app.unmount())
+  await vue.nextTick()
+
+  const expectedAsc = [...rawNames].sort((a, b) => a.localeCompare(b))
+  const expectedDesc = [...rawNames].sort((a, b) => -a.localeCompare(b))
+  strictEqual(captured.length >= 1, true)
+  const first = captured[0]!
+  deepStrictEqual(first.names, expectedAsc)
+
+  // Updating usage data and polling machines must keep strictly identical rowKey/rowName function refs.
+  usageData.value = { empty: false, hasRows: true, skills: [{ name: "Alpha", calls: 9, errors: 0 }] }
+  ws.value = { ...ws.value, machines: ws.value.machines.map(m => ({ ...m, lastSeen: m.lastSeen + 20_000 })) }
+  await vue.nextTick()
+  const afterUpdate = captured.at(-1)!
+  strictEqual(afterUpdate.rowKey, first.rowKey, "rowKey function reference must remain stable across renders")
+  strictEqual(afterUpdate.rowName, first.rowName, "rowName function reference must remain stable across renders")
+  deepStrictEqual(afterUpdate.names, expectedAsc)
+
+  // Clicking the corner "Skill" sort button toggles to descending name order matching localeCompare.
+  const sortBtn = findAll(root, n => n.type === "button" && textContent(n).includes("Skill"))[0]!
+  sortBtn.props.onClick()
+  await vue.nextTick()
+  const afterDesc = captured.at(-1)!
+  strictEqual(afterDesc.rowKey, first.rowKey)
+  strictEqual(afterDesc.rowName, first.rowName)
+  deepStrictEqual(afterDesc.names, expectedDesc)
+
+  // Toggling back returns ascending order.
+  sortBtn.props.onClick()
+  await vue.nextTick()
+  deepStrictEqual(captured.at(-1)!.names, expectedAsc)
 })

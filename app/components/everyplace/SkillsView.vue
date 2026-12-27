@@ -1,3 +1,9 @@
+<script lang="ts">
+const collator = new Intl.Collator()
+const rowKey = (row: { skill: { id: string } }) => row.skill.id
+const rowName = (row: { skill: { name: string } }) => row.skill.name
+</script>
+
 <script setup lang="ts">
 import { defineAsyncComponent } from "vue"
 import LoadError from "./LoadError.vue"
@@ -26,7 +32,7 @@ const items = computed(() => props.workspace.items)
 const skills = computed(() => items.value
   .filter(item => item.kind === "skill")
   .map(item => ({ ...item, description: skillFields(item.body).description, design: isDesign(item.files), group: skillSource(item) }))
-  .sort((a, b) => a.name.localeCompare(b.name)))
+  .sort((a, b) => collator.compare(a.name, b.name)))
 const selection = ref<string | null>()
 const selectedId = computed(() => selection.value === undefined ? props.itemId : selection.value)
 const selected = computed(() => skills.value.find(skill => skill.id === selectedId.value))
@@ -109,7 +115,7 @@ function sortBy(key: SortKey) {
 }
 const rows = computed(() => {
   const hasRows = data.value?.hasRows ?? false
-  return skills.value.map(skill => {
+  const list = skills.value.map(skill => {
     const entry = usage.value.get(skill.name)
     return {
       skill,
@@ -122,9 +128,11 @@ const rows = computed(() => {
     if (filter.value === "designs") return row.skill.design
     if (summaryEmpty.value || filter.value === "all") return true
     return filter.value === "missing" ? row.calls === 0 : row.errors
-  }).sort((a, b) => {
-    const key = sort.value
-    const comparison = key === "name" ? a.skill.name.localeCompare(b.skill.name) : (a[key] ?? -1) - (b[key] ?? -1)
+  })
+  const key = sort.value
+  if (key === "name") return descending.value ? list.reverse() : list
+  return list.sort((a, b) => {
+    const comparison = (a[key] ?? -1) - (b[key] ?? -1)
     return descending.value ? -comparison : comparison
   })
 })
@@ -232,7 +240,7 @@ function deleted() {
           </template>
         </select>
       </div>
-      <AgentMatrix v-model:activity-only="activityOnly" :rows="rows" :workspace="workspace" :row-key="row => row.skill.id" :row-name="row => row.skill.name" noun="skill" row-label="Skill" :sort="sort === 'name' ? (descending ? 'descending' : 'ascending') : undefined" @refresh="emit('refresh')">
+      <AgentMatrix v-model:activity-only="activityOnly" :rows="rows" :workspace="workspace" :row-key="rowKey" :row-name="rowName" noun="skill" row-label="Skill" :sort="sort === 'name' ? (descending ? 'descending' : 'ascending') : undefined" @refresh="emit('refresh')">
         <template #corner>
           <button type="button" class="cursor-pointer hover:text-default" @click="sortBy('name')">
             Skill<UiIcon v-if="sort === 'name'" :name="descending ? 'i-lucide-arrow-down' : 'i-lucide-arrow-up'" />
