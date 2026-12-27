@@ -250,6 +250,37 @@ describe("request", () => {
     assert.throws(() => request({ max_output_tokens: 10, input: [{ type: "function_call", call_id: "c", name: "f", arguments: "{bad" }] }), unsupported("input.0.arguments"))
   })
 
+  it("resolves 2,000 colliding call ids while skipping pre-existing explicit suffixed ids", () => {
+    const input: Payload[] = [
+      { type: "function_call", call_id: "call_a_2", name: "Read", arguments: "{}" },
+      { type: "function_call", call_id: "call_a_3", name: "Read", arguments: "{}" },
+      { type: "function_call", call_id: "call_a_5", name: "Read", arguments: "{}" },
+    ]
+    const rawIds: string[] = []
+    for (let i = 0; i < 2000; i++) {
+      const id = `call${String.fromCodePoint(0x0100 + i)}a`
+      rawIds.push(id)
+      input.push({ type: "function_call", call_id: id, name: "Read", arguments: "{}" })
+    }
+    input.push(
+      { type: "function_call_output", call_id: rawIds[0]!, output: "first" },
+      { type: "function_call_output", call_id: rawIds[1]!, output: "second" },
+      { type: "function_call_output", call_id: rawIds[2]!, output: "third" },
+      { type: "function_call_output", call_id: rawIds[1999]!, output: "last" },
+    )
+    const out = request({ max_output_tokens: 10, input })
+    const turns = Array.isArray(out.messages) ? out.messages : []
+    const toolUses = Array.isArray(turns[0]?.content) ? turns[0].content : []
+    const assigned = toolUses.map((block: Payload) => block.id)
+
+    const expected = ["call_a_2", "call_a_3", "call_a_5", "call_a", "call_a_4", "call_a_6"]
+    for (let n = 7; expected.length < 2003; n++) expected.push(`call_a_${n}`)
+    assert.deepEqual(assigned, expected)
+
+    const results = Array.isArray(turns[1]?.content) ? turns[1].content : []
+    assert.deepEqual(results.map((block: Payload) => block.tool_use_id), ["call_a", "call_a_4", "call_a_6", "call_a_2003"])
+  })
+
   // Ported: RedactedReasoningItemRestoresRedactedThinking, EmptyRedactedReasoningItemIsDropped.
   it("replays signed and redacted reasoning and reports unsigned reasoning", () => {
     const paths = droppedPaths((onDropped) => {

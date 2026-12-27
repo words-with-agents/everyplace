@@ -38,18 +38,28 @@ export function toMessagesRequest(payload: Payload, options: TranslateOptions = 
   if (payload.tools !== undefined && payload.tools !== null) system.addTools(payload.tools, "tools", options)
 
   const turns: Turn[] = []
-  let results = 0
+  let current: Turn | undefined
+  let results: Payload[] = []
+
+  // Messages requires tool results first, even when Pi interleaves them with user messages.
+  const finishTurn = () => {
+    if (!current || !results.length) return
+    current.content = current.content.length ? results.concat(current.content) : results
+    results = []
+  }
+
   const push = (role: Role, blocks: Payload[]) => {
     if (!blocks.length) return
-    const last = turns.at(-1)
-    const isResult = blocks[0].type === "tool_result"
-    if (last?.role !== role) {
-      turns.push({ role, content: blocks })
-      results = isResult ? blocks.length : 0
-    } else if (isResult) {
-      last.content.splice(results, 0, ...blocks)
-      results += blocks.length
-    } else last.content.push(...blocks)
+    if (current?.role !== role) {
+      finishTurn()
+      current = { role, content: [] }
+      turns.push(current)
+    }
+    if (blocks[0]!.type === "tool_result") {
+      for (let i = 0; i < blocks.length; i++) results.push(blocks[i]!)
+    } else {
+      for (let i = 0; i < blocks.length; i++) current.content.push(blocks[i]!)
+    }
   }
 
   records(payload.messages ?? [], "messages").forEach((message, index) => {
@@ -83,6 +93,7 @@ export function toMessagesRequest(payload: Payload, options: TranslateOptions = 
         throw new UnsupportedFeatureError(`${path}.role`)
     }
   })
+  finishTurn()
 
   const prompt = system.prompt()
   if (prompt) out.system = prompt
