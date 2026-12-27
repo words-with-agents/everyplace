@@ -220,3 +220,21 @@ test("settings.mjs skips yaml and setup.mjs, migrate.mjs skips yaml on plain ski
   assert.deepEqual(JSON.parse(syncLoad.stdout), [1, 2])
   assert.deepEqual(syncLoad.urls.filter(url => /settings\.mjs/.test(url)), [], "non-enrolled sync should not load settings.mjs")
 })
+
+test("gateway-launcher.mjs cold import skips connection-setup, smol-toml, skillrc/io and shared/redaction.ts", async t => {
+  const launcherHref = new URL("../cli/src/gateway-launcher.mjs", import.meta.url).href
+  const { urls } = loadedUrls(`await import(${JSON.stringify(launcherHref)})`)
+  const unexpected = urls.filter(url => /connection-setup\.mjs|smol-toml|skillrc|shared[/\\]redaction\.ts/.test(url))
+  assert.deepEqual(unexpected, [], `gateway-launcher.mjs loaded unexpected modules: ${unexpected.join(", ")}`)
+
+  // insideCheckout stays exported from both files.mjs and connection-setup.mjs and works identically.
+  const connSetup = await import("../cli/src/connection-setup.mjs")
+  assert.equal(connSetup.insideCheckout, files.insideCheckout)
+  const dir = mkdtempSync(join(tmpdir(), "everyplace-inside-checkout-"))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const nested = join(dir, "a", "b")
+  mkdirSync(nested, { recursive: true })
+  assert.equal(files.insideCheckout(nested), false)
+  mkdirSync(join(dir, ".git"))
+  assert.equal(files.insideCheckout(nested), true)
+})

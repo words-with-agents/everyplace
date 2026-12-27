@@ -22,8 +22,9 @@ const SCHEMA = `
     parent_id TEXT, detail TEXT
   );
   CREATE INDEX IF NOT EXISTS actions_at ON actions (at DESC, id DESC);
-  CREATE INDEX IF NOT EXISTS actions_subject ON actions (subject, at DESC);
   CREATE INDEX IF NOT EXISTS actions_kind ON actions (kind, at DESC, id DESC);
+  CREATE INDEX IF NOT EXISTS actions_subject_id ON actions (subject, at DESC, id DESC);
+  DROP INDEX IF EXISTS actions_subject;
 `
 
 const INSERT_SQL = `
@@ -31,7 +32,7 @@ const INSERT_SQL = `
   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 const SELECT_FOR_UPDATE_SQL = "SELECT outcome, detail FROM actions WHERE id = ?"
 const UPDATE_SQL = "UPDATE actions SET outcome = ?, detail = ? WHERE id = ?"
-const SCHEMA_CHECK_SQL = "SELECT count(*) AS n FROM sqlite_master WHERE name IN ('actions', 'actions_at', 'actions_subject', 'actions_kind')"
+const SCHEMA_CHECK_SQL = "SELECT count(*) AS n FROM sqlite_master WHERE name IN ('actions', 'actions_at', 'actions_subject_id', 'actions_kind')"
 const TABLE_CHECK_SQL = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'actions'"
 const MAINTAIN_CHECK_SQL = "SELECT at FROM store_maintenance WHERE name = 'actions'"
 
@@ -199,7 +200,7 @@ export function listActions(target, { after, before, limit = 100, subject, kind 
     values.push(subject)
   }
   if (kind) {
-    where.push("kind = ?")
+    where.push(subject ? "+kind = ?" : "kind = ?")
     values.push(kind)
   }
   const size = Math.min(Math.max(Math.trunc(limit) || 100, 1), MAX_LIMIT)
