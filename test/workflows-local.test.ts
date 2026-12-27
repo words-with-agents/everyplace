@@ -470,8 +470,7 @@ test("pooled workflow handle skips redundant DDL, maintenance, salt and statemen
   assert.equal(reader.prepare("SELECT count(*) AS n FROM runs").get()!.n, 5)
   reader.close()
 
-  // Release the pooled handle, clear workflows, and verify the salt is wiped and regenerated on the next write.
-  client.close()
+  // Clear through a second connection while the recorder keeps its pooled handle.
   await collect("--clear-workflows")
   const afterClear = new DatabaseSync(file, { readOnly: true })
   assert.equal(afterClear.prepare("SELECT value FROM meta WHERE key = 'salt'").get(), undefined)

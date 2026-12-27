@@ -77,7 +77,7 @@ function openWorkflows(folder) {
 function handleState(db) {
   let state = handles.get(db)
   if (!state) {
-    state = { schemaReady: false, maintainAt: undefined, hash: undefined, put: undefined, touch: undefined }
+    state = { schemaReady: false, maintainAt: undefined, hash: undefined, versionQuery: undefined, dataVersion: undefined, put: undefined, touch: undefined }
     handles.set(db, state)
   }
   return state
@@ -102,8 +102,14 @@ function update(folder, write, read, connection) {
     let first
     let shouldPrune = false
     let hash
+    let dataVersion
     try {
-      hash = state.hash ?? hasher(db)
+      // Another connection can clear the salt between pooled writes.
+      if (connection) {
+        state.versionQuery ??= db.prepare("PRAGMA data_version")
+        dataVersion = state.versionQuery.get().data_version
+      }
+      hash = state.hash && state.dataVersion === dataVersion ? state.hash : hasher(db)
       const put = state.put ??= db.prepare("INSERT OR REPLACE INTO runs VALUES (?, ?, ?, ?)")
       const touch = state.touch ??= db.prepare("INSERT OR REPLACE INTO days VALUES (?, ?)")
       first = firstDay()
@@ -131,7 +137,10 @@ function update(folder, write, read, connection) {
       if (db.isTransaction) try { db.exec("ROLLBACK") } catch {}
       throw error
     }
-    if (handles.get(db) === state) state.hash = hash
+    if (handles.get(db) === state) {
+      state.hash = hash
+      state.dataVersion = dataVersion
+    }
     if (shouldPrune) {
       if (prunedDay.size > 128) prunedDay.clear()
       prunedDay.set(folder, first)
