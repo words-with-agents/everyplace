@@ -76,8 +76,10 @@ export const nativeCursor: Driver = {
       options.signal?.throwIfAborted()
       const { Cursor } = sdk()
       if (!apiKey) return { ...snapshot, status: "error", auth: { status: "unauthenticated" }, message: "Set CURSOR_API_KEY" }
-      await Cursor.me({ apiKey })
-      const models = await Cursor.models.list({ apiKey })
+      const [, models] = await Promise.all([
+        Cursor.me({ apiKey }),
+        Cursor.models.list({ apiKey }),
+      ])
       options.signal?.throwIfAborted()
       return { ...snapshot, status: "ready", auth: { status: "authenticated" }, models: models.map(({ id, aliases }) => ({ slug: id, aliases })) }
     }

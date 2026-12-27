@@ -256,3 +256,103 @@ test("a ready 304 refreshes the tray when a Codex reading expires", async t => {
   assert.equal(await reader.refresh(), snapshot)
   assert.deepEqual(titles, ["Codex 80%", ""])
 })
+
+test("local stat cache skips unchanged polls, bypasses racy <20ms writes, tracks details and clears on error", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "everyplace-desktop-local-cache-"))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const file = join(dir, "reader")
+  const local = join(dir, "local-summary.json")
+  const metadata = join(dir, "account-details.json")
+  const storage = {
+    isAsyncEncryptionAvailable: async () => true,
+    getSelectedStorageBackend: () => "gnome_libsecret",
+    encryptStringAsync: async value => Buffer.from(Buffer.from(value).toString("base64")),
+    decryptStringAsync: async data => ({ result: Buffer.from(data.toString(), "base64").toString() }),
+  }
+  let parses = 0
+  let failNextParse = false
+  const changes = []
+  const revalidations = []
+  const v1 = { updatedAt: 1, accounts: [{ id: "aaaa" }] }
+  const v2 = { updatedAt: 2, accounts: [{ id: "bbbb" }] }
+  assert.equal(JSON.stringify(v1).length, JSON.stringify(v2).length)
+  writeFileSync(local, JSON.stringify(v1))
+
+  const reader = await createReader({
+    file,
+    storage,
+    parse: input => {
+      parses++
+      if (failNextParse) {
+        failNextParse = false
+        throw new Error("boom")
+      }
+      return input
+    },
+    changed: snapshot => changes.push(snapshot.status),
+    revalidated: snapshot => revalidations.push(snapshot.status),
+  })
+
+  // Immediate <20ms overwrite (same byte size) bypasses stat cache.
+  const first = await reader.refresh()
+  assert.equal(first.accounts[0].id, "aaaa")
+  writeFileSync(local, JSON.stringify(v2))
+  const second = await reader.refresh()
+  assert.equal(second.accounts[0].id, "bbbb")
+  assert.equal(parses, 2)
+  assert.deepEqual(changes, ["ready", "ready"])
+  assert.deepEqual(revalidations, [])
+
+  // Once settled past 20ms, an unchanged poll skips parse/changed and calls revalidated.
+  await new Promise(resolve => setTimeout(resolve, 30))
+  const settledSnapshot = await reader.refresh()
+  assert.equal(parses, 3)
+  assert.deepEqual(changes, ["ready", "ready", "ready"])
+  const cached = await reader.refresh()
+  assert.equal(cached, settledSnapshot)
+  assert.equal(parses, 3)
+  assert.deepEqual(changes, ["ready", "ready", "ready"])
+  assert.deepEqual(revalidations, ["ready"])
+
+  // Creating, editing and deleting account-details.json each invalidate the cache.
+  writeFileSync(metadata, JSON.stringify({ bbbb: { tier: "Pro" } }))
+  const withDetails = await reader.refresh()
+  assert.deepEqual(withDetails.accounts[0].details, { tier: "Pro" })
+  assert.equal(parses, 4)
+
+  await new Promise(resolve => setTimeout(resolve, 30))
+  const detailsSettled = await reader.refresh()
+  assert.equal(parses, 5)
+  assert.equal(await reader.refresh(), detailsSettled)
+  assert.equal(parses, 5)
+  assert.deepEqual(revalidations, ["ready", "ready"])
+
+  writeFileSync(metadata, JSON.stringify({ bbbb: { tier: "Max" } }))
+  const editedDetails = await reader.refresh()
+  assert.deepEqual(editedDetails.accounts[0].details, { tier: "Max" })
+  assert.equal(parses, 6)
+
+  rmSync(metadata)
+  const deletedDetails = await reader.refresh()
+  assert.equal(deletedDetails.accounts[0].details, undefined)
+  assert.equal(parses, 7)
+  // local is already settled and missing details is settled, so the next poll hits the cache immediately.
+  assert.equal(await reader.refresh(), deletedDetails)
+  assert.equal(parses, 7)
+  assert.deepEqual(revalidations, ["ready", "ready", "ready"])
+
+  // Errors clear cached stamps so recovery always re-reads even when the file is restored.
+  writeFileSync(local, "{bad")
+  assert.equal((await reader.refresh()).status, "error")
+  writeFileSync(local, JSON.stringify(v2))
+  assert.equal((await reader.refresh()).status, "ready")
+  assert.equal(parses, 8)
+
+  // Parse error on a settled file clears cached stamps so recovery re-reads the exact same file.
+  writeFileSync(local, JSON.stringify(v1))
+  await new Promise(resolve => setTimeout(resolve, 30))
+  failNextParse = true
+  assert.equal((await reader.refresh()).status, "error")
+  assert.equal((await reader.refresh()).accounts[0].id, "aaaa")
+  assert.equal(parses, 10)
+})

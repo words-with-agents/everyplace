@@ -9,6 +9,7 @@ const text = text => update({ sessionUpdate: "agent_message_chunk", content: { t
 const scenario = process.env.SCENARIO
 let promptId
 let signedIn = false
+let pendingAuth
 log({ args: process.argv.slice(2), key: process.env.GEMINI_API_KEY, home: process.env.GEMINI_HOME, gateway: process.env.GOOGLE_GEMINI_BASE_URL })
 for await (const line of createInterface({ input: process.stdin })) {
   const request = JSON.parse(line)
@@ -27,8 +28,25 @@ for await (const line of createInterface({ input: process.stdin })) {
         authMethods: [{ id: "key", name: "API key" }],
       })
       break
-    case "auth/status": respond({ state: "authenticated" }); break
-    case "quota/status": respond({ pools: [{ poolId: "test", meters: [{ meterId: "main", window: "PT5H", usedPercent: 35 }] }] }); break
+    case "auth/status":
+      if (scenario === "inspect-auth-fail") {
+        send({ id, error: { code: -32603, message: "Auth failed" } })
+      }
+      else if (scenario === "inspect-parallel") {
+        pendingAuth = () => respond({ state: "authenticated" })
+      }
+      else respond({ state: "authenticated" })
+      break
+    case "quota/status":
+      if (scenario === "inspect-quota-fail") {
+        send({ id, error: { code: -32603, message: "Quota failed" } })
+      }
+      else {
+        respond({ pools: [{ poolId: "test", meters: [{ meterId: "main", window: "PT5H", usedPercent: 35 }] }] })
+        pendingAuth?.()
+        pendingAuth = undefined
+      }
+      break
     case "authenticate":
       signedIn = true
       respond({})

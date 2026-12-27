@@ -8,6 +8,13 @@ const threadId = "thread"
 const turnId = "active"
 const event = (method, params, id) => send({ id, method, params: { threadId, turnId, ...params } })
 const complete = status => event("turn/completed", { turn: { id: turnId, status } })
+let parallelPending = []
+const flushParallel = () => {
+  if (parallelPending.length === 3) {
+    for (const run of parallelPending) run()
+    parallelPending = []
+  }
+}
 
 log({ args: process.argv.slice(2), gateway: process.env.GATEWAY, home: process.env.CODEX_HOME })
 createInterface({ input: process.stdin }).on("line", (line) => {
@@ -21,8 +28,18 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       if (process.env.SCENARIO === "disconnect") return process.exit(1)
       return reply({})
     case "account/read":
+      if (process.env.SCENARIO === "inspect-auth-fail") return send({ id, error: { message: "Auth failed" } })
+      if (process.env.SCENARIO === "inspect-parallel") {
+        parallelPending.push(() => reply({ account: { type: "chatgpt" } }))
+        return flushParallel()
+      }
       return reply({ account: { type: "chatgpt" } })
     case "account/rateLimits/read":
+      if (process.env.SCENARIO === "inspect-degraded") return send({ id, error: { message: "Rate limit failed" } })
+      if (process.env.SCENARIO === "inspect-parallel") {
+        parallelPending.push(() => reply({ rateLimits: { primary: { usedPercent: 35, windowDurationMins: 300, resetsAt: 1900000000 } } }))
+        return flushParallel()
+      }
       if (process.env.SCENARIO === "other") return reply({ rateLimits: { limitId: "other", primary: { usedPercent: 100 } } })
       if (process.env.SCENARIO === "monthly") return reply({
         rateLimits: { limitId: "other", primary: { usedPercent: 3 } },
@@ -30,6 +47,11 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       })
       return reply({ rateLimits: { primary: { usedPercent: 35, windowDurationMins: 300, resetsAt: 1900000000 }, secondary: { usedPercent: 100, windowDurationMins: 10080 } } })
     case "model/list":
+      if (process.env.SCENARIO === "inspect-degraded") return send({ id, error: { message: "Catalog failed" } })
+      if (process.env.SCENARIO === "inspect-parallel" && !params.cursor) {
+        parallelPending.push(() => reply({ data: [{ id: "model", model: "fixture" }], nextCursor: "next" }))
+        return flushParallel()
+      }
       return reply(params.cursor ? { data: [{ id: "other" }] } : { data: [{ id: "model", model: "fixture" }], nextCursor: "next" })
     case "thread/resume":
       if (params.threadId === "missing") return send({ id, error: { message: "no rollout found for thread" } })
