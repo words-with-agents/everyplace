@@ -310,6 +310,8 @@ function parseGitConfigFile(text) {
   let originUrl
   let worktreeConfig = false
   let repoFormatVersion = 0
+  let hasRemote = false
+  const urlRules = []
   for (const rawLine of text.split(/\r?\n/)) {
     const line = rawLine.trimStart()
     if (!line || line[0] === "#" || line[0] === ";") continue
@@ -318,7 +320,8 @@ function parseGitConfigFile(text) {
       if (header.fallback) return { fallback: true }
       section = header.section
       subsection = header.subsection
-      if (section === "include" || section === "includeif" || section === "url") return { fallback: true }
+      if (section === "include" || section === "includeif") return { fallback: true }
+      if (section === "remote") hasRemote = true
       continue
     }
     if (!section) return { fallback: true }
@@ -339,13 +342,20 @@ function parseGitConfigFile(text) {
     if (section === "remote" && subsection === "origin" && keyLower === "url") {
       if (!val.value) return { fallback: true }
       if (originUrl === undefined) originUrl = val.value
+    } else if (section === "url" && subsection !== null) {
+      if (keyLower === "insteadof") {
+        if (eq === -1) return { fallback: true }
+        urlRules.push({ base: subsection, prefix: val.value })
+      } else if (keyLower === "pushinsteadof") {
+        if (eq === -1) return { fallback: true }
+      }
     } else if (section === "extensions" && subsection === null && keyLower === "worktreeconfig") {
       worktreeConfig = /^(?:true|yes|on|1)$/i.test(val.value)
     } else if (section === "core" && subsection === null && keyLower === "repositoryformatversion") {
       repoFormatVersion = Number.parseInt(val.value, 10) || 0
     }
   }
-  return { originUrl, worktreeConfig, repoFormatVersion }
+  return { originUrl, worktreeConfig, repoFormatVersion, urlRules, hasRemote }
 }
 
 function spawnOriginUrl(root) {
@@ -353,30 +363,59 @@ function spawnOriginUrl(root) {
   return status === 0 ? stdout?.trim() || undefined : undefined
 }
 
-// Let Git resolve includes, URL rewriting and origin settings outside the repository.
-function needsGitConfigResolution() {
-  const env = process.env
-  if (env.GIT_CONFIG_COUNT || env.GIT_CONFIG_PARAMETERS) return true
-  const home = homedir()
-  const files = env.GIT_CONFIG_GLOBAL
-    ? [env.GIT_CONFIG_GLOBAL]
-    : [join(home, ".gitconfig"), join(env.XDG_CONFIG_HOME || join(home, ".config"), "git/config")]
-  if (!env.GIT_CONFIG_NOSYSTEM) files.push(env.GIT_CONFIG_SYSTEM || "/etc/gitconfig")
-  for (const file of files) {
-    try {
-      if (/^\s*\[\s*(?:url|include|includeif|remote)\b/im.test(readFileSync(file, "utf8"))) return true
-    } catch (error) {
-      if (error.code !== "ENOENT") return true
+function applyInsteadOf(url, rules) {
+  if (!url || !rules.length) return { url }
+  let best = null
+  let tied = false
+  for (const rule of rules) {
+    if (!url.startsWith(rule.prefix)) continue
+    if (best === null || rule.prefix.length > best.prefix.length) {
+      best = rule
+      tied = false
+    } else if (rule.prefix.length === best.prefix.length && rule.base !== best.base) {
+      tied = true
     }
   }
-  return false
+  if (tied) return { fallback: true }
+  if (!best) return { url }
+  return { url: best.base + url.slice(best.prefix.length) }
 }
 
-function readOriginUrl(root, useGit) {
+// Parse global/XDG/system `[url]` `insteadOf` rules in-process; let Git resolve includes,
+// global remotes, env overrides, or config parse errors.
+function resolveGitUrlConfig() {
+  const env = process.env
+  if (env.GIT_CONFIG_COUNT || env.GIT_CONFIG_PARAMETERS) return { fallback: true }
+  const home = homedir()
+  const files = env.GIT_CONFIG_GLOBAL !== undefined
+    ? (env.GIT_CONFIG_GLOBAL ? [env.GIT_CONFIG_GLOBAL] : [])
+    : [join(home, ".gitconfig"), join(env.XDG_CONFIG_HOME || join(home, ".config"), "git/config")]
+  const noSystem = env.GIT_CONFIG_NOSYSTEM && !/^(?:0|false|no|off)$/i.test(env.GIT_CONFIG_NOSYSTEM)
+  if (!noSystem) {
+    const sysFile = env.GIT_CONFIG_SYSTEM !== undefined ? env.GIT_CONFIG_SYSTEM : "/etc/gitconfig"
+    if (sysFile) files.push(sysFile)
+  }
+  const urlRules = []
+  for (const file of files) {
+    let text
+    try {
+      text = readFileSync(file, "utf8")
+    } catch (error) {
+      if (error.code === "ENOENT") continue
+      return { fallback: true }
+    }
+    const parsed = parseGitConfigFile(text)
+    if (parsed.fallback || parsed.hasRemote) return { fallback: true }
+    if (parsed.urlRules.length) urlRules.push(...parsed.urlRules)
+  }
+  return { fallback: false, urlRules }
+}
+
+function readOriginUrl(root, gitConfig) {
   if (typeof root !== "string" || !root) return undefined
   const found = findGitDirs(root)
   if (found.kind === "none") return undefined
-  if (found.kind === "fallback") return spawnOriginUrl(root)
+  if (found.kind === "fallback" || gitConfig.fallback) return spawnOriginUrl(root)
   const configFile = join(found.commonDir, "config")
   let configText
   try {
@@ -386,8 +425,9 @@ function readOriginUrl(root, useGit) {
     return spawnOriginUrl(root)
   }
   const parsed = parseGitConfigFile(configText)
-  if (parsed.fallback || useGit) return spawnOriginUrl(root)
+  if (parsed.fallback) return spawnOriginUrl(root)
   let url = parsed.originUrl
+  let urlRules = parsed.urlRules.length ? [...gitConfig.urlRules, ...parsed.urlRules] : gitConfig.urlRules
   if (parsed.worktreeConfig && parsed.repoFormatVersion >= 1 && found.gitDir !== found.commonDir) {
     const wtConfigFile = join(found.gitDir, "config.worktree")
     if (statSync(wtConfigFile, { throwIfNoEntry: false })?.isFile()) {
@@ -400,14 +440,18 @@ function readOriginUrl(root, useGit) {
       const wt = parseGitConfigFile(wtText)
       if (wt.fallback) return spawnOriginUrl(root)
       if (url === undefined && wt.originUrl !== undefined) url = wt.originUrl
+      if (wt.urlRules.length) urlRules = [...urlRules, ...wt.urlRules]
     }
   }
-  return url
+  if (url === undefined) return undefined
+  const rewritten = applyInsteadOf(url, urlRules)
+  if (rewritten.fallback) return spawnOriginUrl(root)
+  return rewritten.url
 }
 
 /** `owner/repo` of a folder's `origin` remote. */
-function originRepo(root, useGit) {
-  const url = readOriginUrl(root, useGit)
+function originRepo(root, gitConfig) {
+  const url = readOriginUrl(root, gitConfig)
   return /^(?:\w+:\/\/[^/]+\/|[^/]*:)(.+?)(?:\.git)?\/?$/.exec(url ?? "")?.[1]
 }
 
@@ -418,9 +462,9 @@ function originRepo(root, useGit) {
 export function t3Projects(dir, name) {
   if (!hasT3(dir)) return []
   const projects = readT3(dir, "SELECT project_id AS id, title, workspace_root AS root FROM projection_projects WHERE deleted_at IS NULL AND archived_at IS NULL")
-  const useGit = name.includes("/") && needsGitConfigResolution()
+  const gitConfig = name.includes("/") ? resolveGitUrlConfig() : null
   const found = projects.filter(project => project.id === name || project.title === name
-    || (name.includes("/") && originRepo(project.root, useGit) === name))
+    || (gitConfig !== null && originRepo(project.root, gitConfig) === name))
   return found.map(project => project.id)
 }
 

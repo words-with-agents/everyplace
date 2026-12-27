@@ -122,6 +122,22 @@ function indexNotice(map: Map<string, Notice[]>, key: string, notice: Notice): v
   else map.set(key, [notice])
 }
 
+function addToSet<K>(map: Map<K, Set<Notice>>, key: K, notice: Notice): void {
+  let set = map.get(key)
+  if (!set) {
+    set = new Set<Notice>()
+    map.set(key, set)
+  }
+  set.add(notice)
+}
+
+function removeFromSet<K>(map: Map<K, Set<Notice>>, key: K, notice: Notice): void {
+  const set = map.get(key)
+  if (!set) return
+  set.delete(notice)
+  if (set.size === 0) map.delete(key)
+}
+
 function applyPatch(notice: Notice, patch: NoticePatch): void {
   if (patch.status !== undefined) notice.status = patch.status
   if (patch.via !== undefined) notice.via = patch.via
@@ -139,10 +155,12 @@ export function memoryStore(): ConnectStore {
   const byOwner = new Map<string, Notice[]>()
   const byMessageId = new Map<string, Notice[]>()
   const byDrop = new Map<string, Notice[]>()
+  const byStatus = new Map<NoticeStatus, Set<Notice>>()
+  const byOwnerStatus = new Map<string, Set<Notice>>()
   const listeners = new Map<string, Map<string, Listener>>()
   let seq = 0
 
-  function candidates(owner: string | null, match: Match, sorted: boolean): readonly Notice[] {
+  function candidates(owner: string | null, match: Match, sorted: boolean): Iterable<Notice> {
     if (match.ids !== undefined) {
       if (match.ids.length === 0) return EMPTY
       if (match.ids.length === 1) {
@@ -162,6 +180,29 @@ export function memoryStore(): ConnectStore {
     }
     if (match.messageId !== undefined) return byMessageId.get(match.messageId) ?? EMPTY
     if (owner !== null && match.dropId !== undefined) return byDrop.get(`${owner}\0${match.dropId}`) ?? EMPTY
+    if (match.status !== undefined) {
+      if (match.status.length === 0) return EMPTY
+      if (match.status.length === 1) {
+        const only = match.status[0]
+        if (only === undefined) return EMPTY
+        const set = owner !== null ? byOwnerStatus.get(`${owner}\0${only}`) : byStatus.get(only)
+        if (!set || set.size === 0) return EMPTY
+        if (!sorted || set.size === 1) return set
+        const bucket = Array.from(set)
+        bucket.sort((a, b) => a.seq - b.seq)
+        return bucket
+      }
+      const seen = new Set<NoticeStatus>()
+      const bucket: Notice[] = []
+      for (const status of match.status) {
+        if (seen.has(status)) continue
+        seen.add(status)
+        const set = owner !== null ? byOwnerStatus.get(`${owner}\0${status}`) : byStatus.get(status)
+        if (set) for (const notice of set) bucket.push(notice)
+      }
+      if (sorted && bucket.length > 1) bucket.sort((a, b) => a.seq - b.seq)
+      return bucket
+    }
     if (owner !== null) return byOwner.get(owner) ?? EMPTY
     return notices
   }
@@ -190,6 +231,8 @@ export function memoryStore(): ConnectStore {
       indexNotice(byOwner, notice.owner, notice)
       if (notice.messageId !== undefined) indexNotice(byMessageId, notice.messageId, notice)
       indexNotice(byDrop, `${notice.owner}\0${notice.dropId}`, notice)
+      addToSet(byStatus, notice.status, notice)
+      addToSet(byOwnerStatus, `${notice.owner}\0${notice.status}`, notice)
       return cloneNotice(notice)
     },
     async find(owner, match) {
@@ -197,7 +240,16 @@ export function memoryStore(): ConnectStore {
     },
     async update(owner, match, patch) {
       const changed = of(owner, match)
-      for (const notice of changed) applyPatch(notice, patch)
+      for (const notice of changed) {
+        const prevStatus = notice.status
+        applyPatch(notice, patch)
+        if (patch.status !== undefined && patch.status !== prevStatus) {
+          removeFromSet(byStatus, prevStatus, notice)
+          removeFromSet(byOwnerStatus, `${notice.owner}\0${prevStatus}`, notice)
+          addToSet(byStatus, notice.status, notice)
+          addToSet(byOwnerStatus, `${notice.owner}\0${notice.status}`, notice)
+        }
+      }
       return changed.map(cloneNotice)
     },
     async hear(owner, listener) {
