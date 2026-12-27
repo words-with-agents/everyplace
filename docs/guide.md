@@ -30,7 +30,7 @@ Both options require write access. GitHub branch rules still apply. If the branc
 3. Choose **Copy & open**, paste into the new chat, review and send. If the browser blocks the tab, choose **Open chat**. Use **Copy prompt** for another client.
 4. Paste a transcript and ask “Turn this into meeting notes.” Check that the answer includes owners and deadlines.
 
-![The user selects a skill, a writing instruction and an app name before copying](/guide/prompt.png){width="512" height="608"}
+![The user selects a skill, a writing instruction and an app name before copying](/guide/prompt.webp){width="512" height="608" loading="lazy" decoding="async"}
 
 The message goes through the provider’s regular chat and counts toward its limits. Everyplace leaves the message out of the web address. Anyone who can access your clipboard or the conversation may see the text.
 

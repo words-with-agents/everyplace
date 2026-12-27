@@ -95,7 +95,10 @@ function markRead() {
 onMounted(markRead)
 watch(changelogOpen, markRead)
 const updateReady = useState<boolean>("everyplace-update-ready")
-const confirmUpdate = ref(false)
+// A new deployment may have retired this tab's lazy chunks.
+function confirmUpdate() {
+  if (window.confirm("Reload Everyplace? Save your edits first. Reloading will discard any unsaved changes.")) reloadNuxtApp()
+}
 
 type WorkspaceIndexResponse = Omit<OrganizationList, "cliTokens"> & {
   workspaces: { id: string; name: string; logo: string | null; personal: boolean }[]
@@ -707,7 +710,7 @@ const accountMenu = computed(() => [
           <UiIcon :name="changelog.icon" />
           <span v-if="unread" class="absolute ml-5 -mt-5 size-1.5 rounded-full bg-action" />
         </PrimitiveRailItem>
-        <PrimitiveRailItem v-if="updateReady" label="Update ready" aria-haspopup="dialog" @click="confirmUpdate = true">
+        <PrimitiveRailItem v-if="updateReady" label="Update ready" aria-haspopup="dialog" @click="confirmUpdate()">
           <UiIcon name="i-mingcute-refresh-2-line" />
         </PrimitiveRailItem>
         <UiDropdownMenu :items="accountMenu" :content="{ align: 'start', side: 'top' }">
@@ -849,26 +852,13 @@ const accountMenu = computed(() => [
     <WorkspaceSettings v-if="editingWorkspace && current" :key="current.id" :workspace="current" :agent-access="workspace?.agentAccess" :share-sessions="workspace?.shareSessions" @close="editingWorkspace = false" @saved="workspaceSaved" @access="refresh()" />
     <Changelog v-if="changelogMounted" v-model:open="changelogOpen" />
     <span class="sr-only" role="status">{{ updateReady ? "A new version of Everyplace is available." : "" }}</span>
-    <UiModal
-      v-if="updateReady"
-      v-model:open="confirmUpdate"
-      title="Reload Everyplace?"
-      description="Save your edits first. Reloading will discard any unsaved changes."
-    >
-      <template #footer>
-        <div class="flex justify-end gap-2">
-          <UiButton variant="ghost" label="Later" @click="confirmUpdate = false" />
-          <UiButton label="Reload" @click="reloadNuxtApp()" />
-        </div>
-      </template>
-    </UiModal>
     <CommandPalette
       v-if="searchMounted"
       v-model:open="searchOpen" :workspace="workspace" :pages="organization ? [] : searchPages" :actions="searchActions" :rows="rows" :catalog="catalog" :catalog-status="catalogStatus"
       @select="openTarget" @load-catalog="loadCatalog()" @restore-focus="restoreSearchFocus"
     />
     <OrganizationDialog v-if="dialog && current && user.emailVerified" :key="current.id" :dialog="dialog" :workspace="current" @close="dialog = undefined" @joined="joined" />
-    <UiModal v-model:open="organizationAccessOpen" title="Verify your email" description="Creating an organization, accepting invitations and using the Organization CLI require a verified email.">
+    <LazyUiModal v-if="organizationAccessOpen" v-model:open="organizationAccessOpen" title="Verify your email" description="Creating an organization, accepting invitations and using the Organization CLI require a verified email.">
       <template #body>
         <div v-if="verificationProviders" class="space-y-4 text-sm">
           <p>In Settings, connect {{ verificationProviders }} using the same verified email as your Everyplace account. Then sign out and sign back in with that provider.</p>
@@ -876,6 +866,6 @@ const accountMenu = computed(() => [
         </div>
         <p v-else class="text-sm">Email verification is not configured on this deployment. Organizations are unavailable to accounts with unverified emails.</p>
       </template>
-    </UiModal>
+    </LazyUiModal>
   </div>
 </template>

@@ -6,7 +6,7 @@ import { defineHandler } from "h3"
 import { user } from "../server/databases/default/auth.ts"
 import { publicSkills, skillReleases } from "../server/databases/default/everyplace.ts"
 import { createWorkspace } from "../server/utils/everyplace.ts"
-import { releaseMcp, serveCatalog } from "../server/utils/skill-catalog.ts"
+import { extractFrontmatterDescription, releaseMcp, serveCatalog } from "../server/utils/skill-catalog.ts"
 import { skillLibrary } from "../server/utils/skill-library.ts"
 import { testDb } from "./helpers.ts"
 
@@ -119,4 +119,11 @@ test("a release serves its own files over MCP", async () => {
   ])
   assert.equal((await rpc("resources/read", { uri: "skill://notes/nested/a.md" })).result.contents[0].text, "Nested")
   assert.equal((await rpc("resources/read", { uri: "skill://notes/missing.md" })).error.code, -32002)
+})
+
+test("extractFrontmatterDescription parses valid descriptions and rejects empty or non-string values", () => {
+  assert.equal(extractFrontmatterDescription(folder.body), "First")
+  assert.equal(extractFrontmatterDescription("---\nname: notes\ndescription: 123\n---\n"), null)
+  assert.equal(extractFrontmatterDescription("---\nname: notes\ndescription:   \n---\n"), null)
+  assert.equal(extractFrontmatterDescription("plain markdown"), null)
 })

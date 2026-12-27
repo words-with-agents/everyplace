@@ -25,6 +25,15 @@ test("entry avoids eager motion, toast, and auth modules", () => {
   const workspaceSource = readFileSync(new URL("../app/components/Workspace.vue", import.meta.url), "utf8")
   assert.ok(workspaceSource.includes('import("vite-hub/ui/motion/core")'), "Workspace.vue should lazy-load motion core")
   assert.ok(workspaceSource.includes("installMotion(root, { effects: [panelEffect] })"), "Workspace.vue should scope installMotion to the rail root")
+  assert.equal(workspaceSource.includes("<UiModal"), false, "Workspace.vue must lazy-load UiModal")
+  assert.ok(workspaceSource.includes("<LazyUiModal"), "Workspace.vue should use LazyUiModal")
+
+  assert.match(workspaceSource, /label="Update ready"[^>]*@click="confirmUpdate\(\)"/)
+  assert.match(workspaceSource, /if \(window\.confirm\("[^"]*unsaved changes[^"]*"\)\) reloadNuxtApp\(\)/, "reload confirmation must work after lazy chunks expire")
+
+  const copyButtonSource = readFileSync(new URL("../app/components/ui/CopyButton.vue", import.meta.url), "utf8")
+  assert.equal(copyButtonSource.includes("<UiModal"), false, "CopyButton.vue must lazy-load UiModal")
+  assert.ok(copyButtonSource.includes("<LazyUiModal"), "CopyButton.vue should use LazyUiModal")
 })
 
 test("nuxt config swaps @vite-hub/ui eager plugin for deferred motion and strips static motion imports from config chunk", () => {

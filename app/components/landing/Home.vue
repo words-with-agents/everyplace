@@ -122,8 +122,13 @@ useHead({
     { property: "og:image:alt", content: "An oak table in the evening, lit by a red desk lamp" },
     { name: "twitter:card", content: "summary_large_image" },
   ],
-  link: [{ rel: "preload", as: "font", type: "font/woff2", href: "/table/familjen-grotesk.woff2", crossorigin: "anonymous" }],
+  link: [
+    { rel: "preload", as: "font", type: "font/woff2", href: "/table/familjen-grotesk.woff2", crossorigin: "anonymous" },
+    { rel: "preload", as: "image", href: "/table/desk-day-s.webp", media: "(max-width: 430px) and (min-height: 700px)", fetchpriority: "high" },
+    { rel: "preload", as: "image", href: "/table/desk-day.webp", media: "not all and (max-width: 430px) and (min-height: 700px)", fetchpriority: "high" },
+  ],
 })
+if (import.meta.server) prioritizeText(injectHead())
 </script>
 
 <template>
@@ -154,7 +159,7 @@ useHead({
           <h1>Set up AI once <br>for work and home</h1>
           <p>
             Save how you want a task done, like meeting notes, and use it in
-            <span class="with"><img src="/table/claude.svg" alt="">Claude</span> or <span class="with"><img class="mono" src="/table/chatgpt.svg" alt="">ChatGPT</span>. Everyplace keeps each set of instructions as a skill.
+            <span class="with"><img src="/table/claude.svg" alt="" width="20" height="20">Claude</span> or <span class="with"><img class="mono" src="/table/chatgpt.svg" alt="" width="20" height="20">ChatGPT</span>. Everyplace keeps each set of instructions as a skill.
           </p>
           <a class="button big" href="/dashboard">Start your library</a>
           <small>Free to use today with Google, GitHub or a passkey. No card needed.</small>
@@ -228,7 +233,7 @@ useHead({
           <p>Group your skills into profiles like Work and Personal. You choose which profiles each app or computer can see, so family plans stay out of office chats.</p>
           <div class="apps" role="group" aria-label="Pick an app to see which drawers open.">
             <button v-for="(item, index) in apps" :key="item.name" type="button" :aria-pressed="item === app" @click="picked.app = index">
-              <img :src="'/table/' + item.logo" :class="{ mono: item.name === 'ChatGPT' }" alt="" width="24" height="24">{{ item.name }}
+              <img :src="'/table/' + item.logo" :class="{ mono: item.name === 'ChatGPT' }" alt="" width="24" height="24" loading="lazy" decoding="async">{{ item.name }}
             </button>
           </div>
           <small>Pick an app to see which drawers open.</small>
@@ -254,7 +259,7 @@ useHead({
     <div data-section="sheet" class="sheet">
       <ul class="ways">
         <li v-for="{ name, line, best, logos } in ways" :key="name">
-          <div><img v-for="logo in logos" :key="logo" :src="'/table/' + logo" :class="{ mono: logo === 'chatgpt.svg' }" alt="" width="32" height="32"></div>
+          <div><img v-for="logo in logos" :key="logo" :src="'/table/' + logo" :class="{ mono: logo === 'chatgpt.svg' }" alt="" width="32" height="32" loading="lazy" decoding="async"></div>
           <h3>{{ name }}</h3><p>{{ line }}</p><small>{{ best }}</small>
         </li>
       </ul>
