@@ -246,7 +246,7 @@ async function rotation(t: TestContext, prepare?: (dir: string) => void, account
   return { dir, launch, auth, server, start, env, launcher }
 }
 
-describe("teleproxy claude", { concurrency: 4 }, () => {
+describe("teleproxy claude", { concurrency: 6 }, () => {
 before(async () => {
   if (process.platform !== "linux") return
   templateRoot = mkdtempSync(join(tmpdir(), "Claude's tpl-"))

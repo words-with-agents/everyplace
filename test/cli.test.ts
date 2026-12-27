@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
-import { execFileSync, spawnSync } from "node:child_process"
+import { execFile, spawn } from "node:child_process"
+import { once } from "node:events"
 import fs, { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, utimesSync, writeFileSync, rmSync } from "node:fs"
 import { syncBuiltinESMExports } from "node:module"
 import { tmpdir } from "node:os"
@@ -7,7 +8,8 @@ import { dirname, join } from "node:path"
 import { performance } from "node:perf_hooks"
 import { setTimeout as sleep } from "node:timers/promises"
 import { fileURLToPath } from "node:url"
-import { test, type TestContext } from "node:test"
+import { promisify } from "node:util"
+import { describe, test, type TestContext } from "node:test"
 // @ts-expect-error plain JavaScript package
 import { apply } from "../cli/src/apply.mjs"
 // @ts-expect-error plain JavaScript package
@@ -28,35 +30,41 @@ const temp = (t: TestContext) => {
   return { home, store: join(home, "store") }
 }
 
-test("the command hides only the node:sqlite experimental warning that Node.js 22 prints", (t) => {
+const execFileAsync = promisify(execFile)
+
+describe("cli", { concurrency: 6 }, () => {
+test("the command hides only the node:sqlite experimental warning that Node.js 22 prints", async (t) => {
   const { home } = temp(t)
   const env = { HOME: home, XDG_DATA_HOME: join(home, "data"), XDG_CONFIG_HOME: join(home, "config") }
-  const stderr = (args: string[]) => {
-    const result = spawnSync(process.execPath, args, { encoding: "utf8", env })
-    assert.equal(result.status, 0, result.stderr)
-    return result.stderr
+  const stderr = async (args: string[]) => {
+    const child = spawn(process.execPath, args, { env, stdio: ["ignore", "pipe", "pipe"] })
+    let err = ""
+    child.stderr.setEncoding("utf8")
+    child.stderr.on("data", chunk => { err += chunk })
+    const [status] = await once(child, "close")
+    assert.equal(status, 0, err)
+    return err
   }
   const emit = (feature: string) => `process.emitWarning("${feature} is an experimental feature and might change at any time", "ExperimentalWarning")`
   const filter = new URL("../cli/src/sqlite-warning.mjs", import.meta.url).href
-  const output = stderr(["--input-type=module", "-e", `import ${JSON.stringify(filter)}; ${emit("SQLite")}; ${emit("Other")}`])
+  const output = await stderr(["--input-type=module", "-e", `import ${JSON.stringify(filter)}; ${emit("SQLite")}; ${emit("Other")}`])
   assert.doesNotMatch(output, /SQLite/)
   assert.match(output, /ExperimentalWarning: Other is an experimental feature/)
   // Reads actions.db through node:sqlite, which warns on Node.js 22.
-  assert.equal(stderr([fileURLToPath(new URL("../cli/bin/everyplace.mjs", import.meta.url)), "actions", "--json"]), "")
+  assert.equal(await stderr([fileURLToPath(new URL("../cli/bin/everyplace.mjs", import.meta.url)), "actions", "--json"]), "")
 })
 
-test("the package and both help screens advertise everyplace, including skills", (t) => {
+test("the package and both help screens advertise everyplace, including skills", async (t) => {
   const { home } = temp(t)
   const root = new URL("../cli/", import.meta.url)
   const { name, bin } = JSON.parse(readFileSync(new URL("package.json", root), "utf8"))
   assert.equal(name, "everyplace")
   assert.deepEqual(Object.keys(bin), ["everyplace"])
   const entry = fileURLToPath(new URL(bin.everyplace, root))
-  const help = (...args: string[]) => execFileSync(process.execPath, [entry, ...args, "--help"], {
+  const help = async (...args: string[]) => (await execFileAsync(process.execPath, [entry, ...args, "--help"], {
     encoding: "utf8", env: { HOME: home, EVERYPLACE_POOL_KEY_FILE: "unused" },
-  })
-  const commands = help()
-  const skills = help("skills")
+  })).stdout
+  const [commands, skills] = await Promise.all([help(), help("skills")])
   assert.match(commands, /everyplace skills --help/)
   assert.match(commands, /everyplace teleproxy login/)
   assert.match(skills, /everyplace skills <command>/)
@@ -195,66 +203,6 @@ test("pair fetches everything, sync picks up changes, removal stops the computer
   }
 })
 
-test("sync accepts either hosted alias without changing the saved destination", async t => {
-  const { home } = temp(t)
-  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: home }
-  const requests: string[] = []
-  t.mock.method(globalThis, "fetch", async (url: URL) => {
-    requests.push(url.origin)
-    return Response.json({ revision: 1 })
-  })
-  const sync = (server: string, id = "ws_demo") => main(["sync", "--workspace", id, "--server", server], { env, log() {} })
-  const server = "https://everyplace.dev"
-  writeFileSync(paths(env).config, JSON.stringify({ server, workspaceId: "ws_demo", token: "test" }))
-  await assert.rejects(sync(server, "ws_other"), /does not match/)
-  await assert.rejects(sync(server + ".example"), /does not match/)
-  await assert.rejects(sync(server + ":8443"), /does not match/)
-  assert.equal(await sync(server), 0)
-  assert.deepEqual(requests, [server])
-})
-
-test("sync acknowledges a disabled skill without its required local files", async (t) => {
-  const db = testDb()
-  const [ws] = await initializeWorkspaces(db, "u1")
-  const id = ws!.id
-  const { home } = temp(t)
-  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: join(home, "data") }
-  const run = (...args: string[]) => main(args, { env, log() {} })
-  const pairing = pairingRoutes(db)
-  t.mock.method(globalThis, "fetch", async (url: URL, init: RequestInit) => {
-    const body = JSON.parse(String(init.body))
-    const paired = await pairing.route(url, body)
-    if (paired) return Response.json(paired)
-    assert.equal(url.pathname, "/api/device/sync")
-    const machine = await machineFromToken(db, new Headers(init.headers).get("authorization"))
-    return Response.json(await deviceSync(db, machine, body))
-  })
-  pairing.approve("u1", id)
-  assert.equal(await run("pair", "--server", "https://everyplace.test"), 0)
-  const pdf = await saveItem(db, "u1", id, { kind: "skill", name: "pdf", body: "Requires a helper", source: `file:skillrc-local:${attachmentDigest(["helper.txt"])}` })
-  const workspace = () => getWorkspace(db, "u1", id)
-  const machineId = (await workspace()).machines[0]!.id
-  const target = (agent: "codex" | "claude", enabled: boolean) => setSkillTarget(db, "u1", id, machineId, { itemId: pdf.id, agent, enabled })
-
-  assert.equal(await run("sync"), 2)
-  assert.equal((await workspace()).machines[0]!.conflict, true)
-  await target("codex", false)
-  await target("claude", false)
-  await saveItem(db, "u1", id, { kind: "skill", name: "notes", body: "Still enabled" })
-  assert.equal(await run("sync"), 0)
-  const view = await workspace()
-  assert.equal(view.machines[0]!.conflict, false)
-  assert.equal(view.machines[0]!.revision, view.revision)
-  assert.equal(readFileSync(join(home, ".agents/skills/notes/SKILL.md"), "utf8"), "Still enabled")
-  assert.ok(!existsSync(join(home, ".agents/skills/pdf")))
-  assert.ok(!existsSync(join(home, ".claude/skills/pdf")))
-
-  await target("codex", true)
-  assert.equal(await run("sync"), 2)
-  assert.equal((await workspace()).machines[0]!.conflict, true)
-  assert.ok(!existsSync(join(home, ".agents/skills/pdf")))
-})
-
 test("sync keeps non-file entries in the store and never links them into an agent or project", t => {
   const { home, store } = temp(t)
   const project = join(home, "repo")
@@ -283,20 +231,6 @@ test("a local file named like a temporary download survives sync", (t) => {
   writeFileSync(sibling, "my local file")
   apply({ items: [item("script", "release.sh", "echo hello")], store, home })
   assert.equal(readFileSync(sibling, "utf8"), "my local file")
-})
-
-test("pair rejects approval for a different profile before saving credentials or syncing", { timeout: 5000 }, async (t) => {
-  const db = testDb()
-  const [ws] = await initializeWorkspaces(db, "u1")
-  const { home } = temp(t)
-  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: join(home, "data"), PATH: "" }
-  const pairing = pairingRoutes(db)
-  pairing.approve("u1", ws!.id)
-  t.mock.method(globalThis, "fetch", async (url: URL, init: RequestInit) => {
-    return Response.json(await pairing.route(url, JSON.parse(String(init.body))))
-  })
-  await assert.rejects(main(["pair", "--watch", "--server", "https://example.com", "--profile", "another-profile"], { env, log() {} }), /Remove this computer from Computers/)
-  assert.equal(existsSync(join(home, "data", "config.json")), false)
 })
 
 test("pair --watch keeps the new computer in sync until its pairing is removed", { timeout: 30_000 }, async (t) => {
@@ -934,54 +868,6 @@ test("skills-only sync removes managed project connections and keeps local files
   }
 })
 
-test("skills-only pairing stops before sync on a server that ignores the option", async t => {
-  const { home } = temp(t)
-  const env = { EVERYPLACE_TEST_HOME: home }
-  const fetch = t.mock.method(globalThis, "fetch", async (url: URL) => Response.json(url.pathname === "/api/auth/device/code"
-    ? { device_code: "device-secret-1", user_code: "ABCD2345", verification_uri_complete: "https://everyplace.dev/device?user_code=ABCD2345", expires_in: 600, interval: 0 }
-    : { token: "old" }))
-  await assert.rejects(main(["pair", "--skills-only"], { env, log() {} }), /did not confirm/)
-  assert.equal(fetch.mock.callCount(), 2)
-  await assert.rejects(main(["pair", "ABCD-EFGH"], { env }), /takes no code/)
-  assert.ok(!existsSync(paths(env).config))
-})
-
-test("a late full-scope poll cannot restore a connection after skills-only cleanup", async t => {
-  const { home } = temp(t)
-  const env = { EVERYPLACE_TEST_HOME: home }
-  const where = paths(env)
-  const config = { server: "https://example.test", token: "token", workspaceId: "ws_test", machineId: "mc_test" }
-  mkdirSync(where.data, { recursive: true })
-  writeFileSync(where.config, JSON.stringify(config))
-  const connection = item("connection", "work", "https://work.example/mcp")
-  const connections = join(where.store, "connections.json")
-  apply({ items: [connection], store: where.store, home })
-  assert.match(readFileSync(connections, "utf8"), /work\.example/)
-
-  const old = Promise.withResolvers<Response>()
-  const started = Promise.withResolvers<void>()
-  t.mock.method(globalThis, "fetch", async (_url: URL, init: RequestInit) => {
-    const { since } = JSON.parse(String(init.body))
-    if (since === 0) {
-      started.resolve()
-      return old.promise
-    }
-    return Response.json(since === -1 ? { revision: 2, items: [], skillsOnly: true } : { revision: 2, items: null, skillsOnly: true })
-  })
-  const poll = (since: number) => syncOnce({ config, where: paths(env), since, applied: since, env, log() {} })
-  const late = poll(0)
-  await started.promise
-  try {
-    assert.equal(await poll(-1), 2)
-    assert.deepEqual(JSON.parse(readFileSync(connections, "utf8")), [])
-  } finally {
-    old.resolve(Response.json({ revision: 1, items: [connection] }))
-    await late
-  }
-  assert.equal(await late, -1)
-  assert.deepEqual(JSON.parse(readFileSync(connections, "utf8")), [])
-})
-
 test("settings rejects duplicate JSON keys and preserves TOML formatting across multi-key edits", async t => {
   const { home } = temp(t)
   const env = { EVERYPLACE_TEST_HOME: home }
@@ -1048,6 +934,159 @@ test("routing follows changes to symlinked agent settings", async t => {
   assert.equal(route(), "default")
   writeFileSync(target, JSON.stringify({ env: { ANTHROPIC_BASE_URL: "http://localhost:8318" } }))
   assert.equal(route(), "teleproxy")
+})
+
+test("syncSettings rejects escaped and nested duplicate JSON keys without mutating local files", async t => {
+  const { home } = temp(t)
+  const where = paths({ EVERYPLACE_TEST_HOME: home })
+  const config = { server: "https://example.com", workspaceId: "ws_one", machineId: "mc_one", token: "pair" }
+  const claude = join(home, ".claude/settings.json")
+  mkdirSync(dirname(claude), { recursive: true })
+  writeFileSync(claude, '{"theme":"dark"}')
+
+  for (const body of [
+    '{"laptop":{"claude":{"theme":"dark","th\\u0065me":"light"}}}',
+    '{"laptop":{"claude":{"theme":"dark"}},"lap\\u0074op":{"claude":{"theme":"light"}}}',
+    '{"laptop":{"claude":{"theme":"dark","__proto__":{},"__proto__":{}}}}',
+  ]) {
+    apply({ items: [item("script", "agent-settings.json", body)], store: where.store, home })
+    assert.equal(syncSettings(where, config, "enable", "laptop"), "conflict")
+    assert.equal(readFileSync(claude, "utf8"), '{"theme":"dark"}')
+  }
+
+  // Duplicate escaped key in local Claude settings.json is also rejected.
+  apply({ items: [item("script", "agent-settings.json", JSON.stringify({ laptop: { claude: { theme: "dark" } } }))], store: where.store, home })
+  writeFileSync(claude, '{"theme":"dark","th\\u0065me":"light"}')
+  assert.equal(syncSettings(where, config, "enable", "laptop"), "conflict")
+  assert.equal(readFileSync(claude, "utf8"), '{"theme":"dark","th\\u0065me":"light"}')
+
+  // claudePool stays re-exported from setup.mjs for backwards compatibility.
+  const filesMod = await import("../cli/src/files.mjs")
+  const setupMod = await import("../cli/src/setup.mjs")
+  assert.equal(setupMod.claudePool, filesMod.claudePool)
+})
+})
+
+test("sync accepts either hosted alias without changing the saved destination", async t => {
+  const { home } = temp(t)
+  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: home }
+  const requests: string[] = []
+  t.mock.method(globalThis, "fetch", async (url: URL) => {
+    requests.push(url.origin)
+    return Response.json({ revision: 1 })
+  })
+  const sync = (server: string, id = "ws_demo") => main(["sync", "--workspace", id, "--server", server], { env, log() {} })
+  const server = "https://everyplace.dev"
+  writeFileSync(paths(env).config, JSON.stringify({ server, workspaceId: "ws_demo", token: "test" }))
+  await assert.rejects(sync(server, "ws_other"), /does not match/)
+  await assert.rejects(sync(server + ".example"), /does not match/)
+  await assert.rejects(sync(server + ":8443"), /does not match/)
+  assert.equal(await sync(server), 0)
+  assert.deepEqual(requests, [server])
+})
+
+test("sync acknowledges a disabled skill without its required local files", async (t) => {
+  const db = testDb()
+  const [ws] = await initializeWorkspaces(db, "u1")
+  const id = ws!.id
+  const { home } = temp(t)
+  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: join(home, "data") }
+  const run = (...args: string[]) => main(args, { env, log() {} })
+  const pairing = pairingRoutes(db)
+  t.mock.method(globalThis, "fetch", async (url: URL, init: RequestInit) => {
+    const body = JSON.parse(String(init.body))
+    const paired = await pairing.route(url, body)
+    if (paired) return Response.json(paired)
+    assert.equal(url.pathname, "/api/device/sync")
+    const machine = await machineFromToken(db, new Headers(init.headers).get("authorization"))
+    return Response.json(await deviceSync(db, machine, body))
+  })
+  pairing.approve("u1", id)
+  assert.equal(await run("pair", "--server", "https://everyplace.test"), 0)
+  const pdf = await saveItem(db, "u1", id, { kind: "skill", name: "pdf", body: "Requires a helper", source: `file:skillrc-local:${attachmentDigest(["helper.txt"])}` })
+  const workspace = () => getWorkspace(db, "u1", id)
+  const machineId = (await workspace()).machines[0]!.id
+  const target = (agent: "codex" | "claude", enabled: boolean) => setSkillTarget(db, "u1", id, machineId, { itemId: pdf.id, agent, enabled })
+
+  assert.equal(await run("sync"), 2)
+  assert.equal((await workspace()).machines[0]!.conflict, true)
+  await target("codex", false)
+  await target("claude", false)
+  await saveItem(db, "u1", id, { kind: "skill", name: "notes", body: "Still enabled" })
+  assert.equal(await run("sync"), 0)
+  const view = await workspace()
+  assert.equal(view.machines[0]!.conflict, false)
+  assert.equal(view.machines[0]!.revision, view.revision)
+  assert.equal(readFileSync(join(home, ".agents/skills/notes/SKILL.md"), "utf8"), "Still enabled")
+  assert.ok(!existsSync(join(home, ".agents/skills/pdf")))
+  assert.ok(!existsSync(join(home, ".claude/skills/pdf")))
+
+  await target("codex", true)
+  assert.equal(await run("sync"), 2)
+  assert.equal((await workspace()).machines[0]!.conflict, true)
+  assert.ok(!existsSync(join(home, ".agents/skills/pdf")))
+})
+
+test("pair rejects approval for a different profile before saving credentials or syncing", { timeout: 5000 }, async (t) => {
+  const db = testDb()
+  const [ws] = await initializeWorkspaces(db, "u1")
+  const { home } = temp(t)
+  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: join(home, "data"), PATH: "" }
+  const pairing = pairingRoutes(db)
+  pairing.approve("u1", ws!.id)
+  t.mock.method(globalThis, "fetch", async (url: URL, init: RequestInit) => {
+    return Response.json(await pairing.route(url, JSON.parse(String(init.body))))
+  })
+  await assert.rejects(main(["pair", "--watch", "--server", "https://example.com", "--profile", "another-profile"], { env, log() {} }), /Remove this computer from Computers/)
+  assert.equal(existsSync(join(home, "data", "config.json")), false)
+})
+
+test("skills-only pairing stops before sync on a server that ignores the option", async t => {
+  const { home } = temp(t)
+  const env = { EVERYPLACE_TEST_HOME: home }
+  const fetch = t.mock.method(globalThis, "fetch", async (url: URL) => Response.json(url.pathname === "/api/auth/device/code"
+    ? { device_code: "device-secret-1", user_code: "ABCD2345", verification_uri_complete: "https://everyplace.dev/device?user_code=ABCD2345", expires_in: 600, interval: 0 }
+    : { token: "old" }))
+  await assert.rejects(main(["pair", "--skills-only"], { env, log() {} }), /did not confirm/)
+  assert.equal(fetch.mock.callCount(), 2)
+  await assert.rejects(main(["pair", "ABCD-EFGH"], { env }), /takes no code/)
+  assert.ok(!existsSync(paths(env).config))
+})
+
+test("a late full-scope poll cannot restore a connection after skills-only cleanup", async t => {
+  const { home } = temp(t)
+  const env = { EVERYPLACE_TEST_HOME: home }
+  const where = paths(env)
+  const config = { server: "https://example.test", token: "token", workspaceId: "ws_test", machineId: "mc_test" }
+  mkdirSync(where.data, { recursive: true })
+  writeFileSync(where.config, JSON.stringify(config))
+  const connection = item("connection", "work", "https://work.example/mcp")
+  const connections = join(where.store, "connections.json")
+  apply({ items: [connection], store: where.store, home })
+  assert.match(readFileSync(connections, "utf8"), /work\.example/)
+
+  const old = Promise.withResolvers<Response>()
+  const started = Promise.withResolvers<void>()
+  t.mock.method(globalThis, "fetch", async (_url: URL, init: RequestInit) => {
+    const { since } = JSON.parse(String(init.body))
+    if (since === 0) {
+      started.resolve()
+      return old.promise
+    }
+    return Response.json(since === -1 ? { revision: 2, items: [], skillsOnly: true } : { revision: 2, items: null, skillsOnly: true })
+  })
+  const poll = (since: number) => syncOnce({ config, where: paths(env), since, applied: since, env, log() {} })
+  const late = poll(0)
+  await started.promise
+  try {
+    assert.equal(await poll(-1), 2)
+    assert.deepEqual(JSON.parse(readFileSync(connections, "utf8")), [])
+  } finally {
+    old.resolve(Response.json({ revision: 1, items: [connection] }))
+    await late
+  }
+  assert.equal(await late, -1)
+  assert.deepEqual(JSON.parse(readFileSync(connections, "utf8")), [])
 })
 
 test("account retry refreshes setup without replacing shared agent files", async t => {
@@ -1490,34 +1529,4 @@ test("syncSettings enforce short-circuits on settled stamps and invalidates imme
   assert.equal(syncSettings(where, config, "enforce", undefined, updatedReport), "synced")
   assert.ok(reads > 0)
   assert.equal(updatedReport.historyDays, 180)
-})
-
-test("syncSettings rejects escaped and nested duplicate JSON keys without mutating local files", async t => {
-  const { home } = temp(t)
-  const where = paths({ EVERYPLACE_TEST_HOME: home })
-  const config = { server: "https://example.com", workspaceId: "ws_one", machineId: "mc_one", token: "pair" }
-  const claude = join(home, ".claude/settings.json")
-  mkdirSync(dirname(claude), { recursive: true })
-  writeFileSync(claude, '{"theme":"dark"}')
-
-  for (const body of [
-    '{"laptop":{"claude":{"theme":"dark","th\\u0065me":"light"}}}',
-    '{"laptop":{"claude":{"theme":"dark"}},"lap\\u0074op":{"claude":{"theme":"light"}}}',
-    '{"laptop":{"claude":{"theme":"dark","__proto__":{},"__proto__":{}}}}',
-  ]) {
-    apply({ items: [item("script", "agent-settings.json", body)], store: where.store, home })
-    assert.equal(syncSettings(where, config, "enable", "laptop"), "conflict")
-    assert.equal(readFileSync(claude, "utf8"), '{"theme":"dark"}')
-  }
-
-  // Duplicate escaped key in local Claude settings.json is also rejected.
-  apply({ items: [item("script", "agent-settings.json", JSON.stringify({ laptop: { claude: { theme: "dark" } } }))], store: where.store, home })
-  writeFileSync(claude, '{"theme":"dark","th\\u0065me":"light"}')
-  assert.equal(syncSettings(where, config, "enable", "laptop"), "conflict")
-  assert.equal(readFileSync(claude, "utf8"), '{"theme":"dark","th\\u0065me":"light"}')
-
-  // claudePool stays re-exported from setup.mjs for backwards compatibility.
-  const filesMod = await import("../cli/src/files.mjs")
-  const setupMod = await import("../cli/src/setup.mjs")
-  assert.equal(setupMod.claudePool, filesMod.claudePool)
 })

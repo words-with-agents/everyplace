@@ -2,11 +2,11 @@ import assert from "node:assert/strict"
 import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
 import { once } from "node:events"
 import { createHash } from "node:crypto"
-import { spawnSync } from "node:child_process"
+import { spawn } from "node:child_process"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { PassThrough, Readable } from "node:stream"
-import { test, type TestContext } from "node:test"
+import { describe, test, type TestContext } from "node:test"
 // @ts-expect-error plain JavaScript package
 import { main } from "../cli/src/main.mjs"
 // @ts-expect-error plain JavaScript package
@@ -171,6 +171,42 @@ require("node:readline").createInterface({input:process.stdin}).on("line", line=
   return { run, home, env, setEndpoint, starts, checks, calls: () => existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [] }
 }
 
+const publicDocs = "https://vitehub.dev/mcp"
+
+function publicProfile(t: TestContext) {
+  const profile = fixture(t)
+  const { home, env, setEndpoint } = profile
+  setEndpoint(publicDocs)
+  const script = join(home, "tools.mjs")
+  writeFileSync(script, "")
+  writeFileSync(join(home, "config.toml"), `[mcp_servers.my-docs]
+url = "${publicDocs}"
+[mcp_servers.local]
+command = "node"
+args = [${JSON.stringify(script)}]
+`)
+  env.PROFILE_CONFIG = JSON.stringify({ mcp_oauth_credentials_store: "auto", mcp_servers: {
+    "my-docs": { url: publicDocs }, local: { command: "node", args: [script] }, other: { command: "other" },
+  } })
+  const flags = ["--codex-home", home, "--allow", read.path, "--allow", "local.get-page"]
+  const directory = join(env.EVERYPLACE_HOME, "gateway-search")
+  const index = () => join(directory, readdirSync(directory)[0]!)
+  const prepare = () => main(["gateway", "prepare", ...flags], { env })
+  return { ...profile, flags, script, index, prepare }
+}
+
+function preparedIndex(t: TestContext) {
+  const { env, home, index } = publicProfile(t)
+  const open = (prepare: boolean) => preparedSearch(env.EVERYPLACE_HOME, home, [read.path], ["my-docs"], prepare)
+  const entries = [{ label: read.path, keywords: "Read a document", inputSchema: { type: "object" } }]
+  open(true).save(entries)
+  return { file: index(), entries, readIndex: () => open(false) }
+}
+
+const script = (code: string, endpoints?: object) => request("execute", { code, ...endpoints && { endpoints } })
+const page = (name: string) => `(await call("my-docs.get-page", { page: "${name}" })).structuredContent.page`
+
+describe("gateway", { concurrency: 6 }, () => {
 test("write grants pin the endpoint and input and never run as reads or prompts", async t => {
   const { home, env, run, calls, setEndpoint } = fixture(t)
   Object.assign(env, { DOCS_AUTH: "oAuth" })
@@ -386,8 +422,6 @@ test("a single-server read does not wait for an unrelated connection to refresh"
   assert.deepEqual(calls(), ["hello", "hello", "hello"])
 })
 
-const publicDocs = "https://vitehub.dev/mcp"
-
 test("a cold search skips OAuth discovery for public docs, then reads with the Codex home settings", async t => {
   const { home, env, run, setEndpoint, calls } = fixture(t)
   setEndpoint(publicDocs)
@@ -416,28 +450,6 @@ test("a cold search skips OAuth discovery for public docs, then reads with the C
   const searchConfig = { mcp_oauth_credentials_store: "disabled", "features.shell_snapshot": false, "mcp_servers.design.enabled": false }
   assert.deepEqual(overrides, [searchConfig, null])
 })
-
-function publicProfile(t: TestContext) {
-  const profile = fixture(t)
-  const { home, env, setEndpoint } = profile
-  setEndpoint(publicDocs)
-  const script = join(home, "tools.mjs")
-  writeFileSync(script, "")
-  writeFileSync(join(home, "config.toml"), `[mcp_servers.my-docs]
-url = "${publicDocs}"
-[mcp_servers.local]
-command = "node"
-args = [${JSON.stringify(script)}]
-`)
-  env.PROFILE_CONFIG = JSON.stringify({ mcp_oauth_credentials_store: "auto", mcp_servers: {
-    "my-docs": { url: publicDocs }, local: { command: "node", args: [script] }, other: { command: "other" },
-  } })
-  const flags = ["--codex-home", home, "--allow", read.path, "--allow", "local.get-page"]
-  const directory = join(env.EVERYPLACE_HOME, "gateway-search")
-  const index = () => join(directory, readdirSync(directory)[0]!)
-  const prepare = () => main(["gateway", "prepare", ...flags], { env })
-  return { ...profile, flags, script, index, prepare }
-}
 
 test("a live docs search paginates only the granted servers", async t => {
   const { run, flags, home, calls } = publicProfile(t)
@@ -482,14 +494,6 @@ test("a gateway prepares, loads and searches an index larger than 256 KiB", asyn
   assert.equal(starts(), 1)
 })
 
-function preparedIndex(t: TestContext) {
-  const { env, home, index } = publicProfile(t)
-  const open = (prepare: boolean) => preparedSearch(env.EVERYPLACE_HOME, home, [read.path], ["my-docs"], prepare)
-  const entries = [{ label: read.path, keywords: "Read a document", inputSchema: { type: "object" } }]
-  open(true).save(entries)
-  return { file: index(), entries, readIndex: () => open(false) }
-}
-
 test("a search index holds sixty tools with 8 KB schemas", t => {
   const { env, home } = publicProfile(t)
   const entries = Array.from({ length: 60 }, (_, i) => ({
@@ -499,16 +503,6 @@ test("a search index holds sixty tools with 8 KB schemas", t => {
   const open = (prepare: boolean) => preparedSearch(env.EVERYPLACE_HOME, home, paths, ["my-docs"], prepare)
   open(true).save(entries)
   assert.deepEqual(open(false)?.entries, entries)
-})
-
-test("a search index accepts the current millisecond and rejects future timestamps", t => {
-  const { file, entries, readIndex } = preparedIndex(t)
-  const now = Date.UTC(2026, 0, 1)
-  t.mock.method(Date, "now", () => now)
-  utimesSync(file, 0, (now + 0.5) / 1000)
-  assert.deepEqual(readIndex()?.entries, entries)
-  utimesSync(file, 0, (now + 2) / 1000)
-  assert.equal(readIndex(), undefined)
 })
 
 test("a search index saved without schemas is replaced by a live search", async t => {
@@ -753,41 +747,6 @@ test("a search that finds nothing says what the gateway holds, apart from connec
   assert.match(texts(down)[1], notLoaded)
   const [prompts] = await run([request("search", { query: "publish" })], ["--codex-home", home, "--prompt", read.path])
   assert.deepEqual(texts(prompts), ["[]", "This gateway has no tools to search."])
-  assert.deepEqual(calls(), [])
-})
-
-test("search reuses a complete list briefly, but a read checks the live endpoint", async t => {
-  const { home, env, calls, setEndpoint, starts, checks } = fixture(t)
-  const input = new PassThrough()
-  const output = new PassThrough()
-  const gateway = main(["gateway", "--codex-home", home, "--allow", read.path], { env, input, output })
-  t.after(async () => {
-    input.end()
-    await gateway
-  })
-  let id = 0
-  async function send(name: string, args: object) {
-    const reply = once(output, "data")
-    input.write(JSON.stringify({ jsonrpc: "2.0", id: ++id, ...request(name, args) }) + "\n")
-    return JSON.parse((await reply)[0].toString()).result
-  }
-  t.mock.timers.enable({ apis: ["Date"], now: Date.now() })
-  setEndpoint(mobbinEndpoint)
-  assert.deepEqual(JSON.parse((await send("search", { query: "unknown" })).content[0].text), [])
-  assert.equal(JSON.parse((await send("search", { query: "page" })).content[0].text)[0].path, read.path)
-  assert.equal(starts(), 1)
-  assert.equal(checks(), 1)
-  t.mock.timers.tick(30_001)
-  await send("search", {})
-  assert.equal(starts(), 1)
-  assert.equal(checks(), 2)
-  setEndpoint(mobbinEndpoint + "/other")
-  assert.equal((await send("execute", one(read.path, read.input, mobbinEndpoint))).isError, true)
-  assert.equal(starts(), 1)
-  assert.equal(checks(), 3)
-  await send("search", {})
-  assert.equal(starts(), 1)
-  assert.equal(checks(), 4)
   assert.deepEqual(calls(), [])
 })
 
@@ -1593,31 +1552,6 @@ test("a script that names only ungranted reads short-circuits without starting C
   assert.equal(existsSync(join(home, "starts")), false)
 })
 
-test("preparedSearch skips identical fresh rewrites while refreshing expired indexes", t => {
-  const { file, entries, readIndex } = preparedIndex(t)
-  const fresh = readIndex()
-  assert.deepEqual(fresh.entries, entries)
-  const inoBefore = statSync(file, { bigint: true }).ino
-  const readSpy = t.mock.method(fs, "readFileSync")
-  fresh.save(entries)
-  fresh.save(entries)
-  assert.equal(statSync(file, { bigint: true }).ino, inoBefore)
-  assert.equal(readSpy.mock.callCount(), 0)
-
-  // Expired index still rewrites and refreshes mtime even when entries are unchanged.
-  utimesSync(file, 0, 0)
-  const expired = readIndex()
-  assert.equal(expired.entries, undefined)
-  const inoExpired = statSync(file, { bigint: true }).ino
-  expired.save(entries)
-  assert.notEqual(statSync(file, { bigint: true }).ino, inoExpired)
-  const inoRefreshed = statSync(file, { bigint: true }).ino
-  readSpy.mock.resetCalls()
-  expired.save(entries)
-  assert.equal(statSync(file, { bigint: true }).ino, inoRefreshed)
-  assert.equal(readSpy.mock.callCount(), 0)
-})
-
 test("alternating non-OAuth multi-server calls reuse one Codex child under auto store while isolating OAuth", async t => {
   const home = mkdtempSync(join(tmpdir(), "gateway-multi-reuse-"))
   t.after(() => rmSync(home, { recursive: true, force: true }))
@@ -1657,9 +1591,6 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
   // 1 warm spawn serves search + alpha + beta + alpha + beta; gamma (oAuth) triggers 1 fresh spawn.
   assert.equal(readFileSync(join(home, "starts"), "utf8").trim().split("\n").length, 2)
 })
-
-const script = (code: string, endpoints?: object) => request("execute", { code, ...endpoints && { endpoints } })
-const page = (name: string) => `(await call("my-docs.get-page", { page: "${name}" })).structuredContent.page`
 
 test("execute runs a script that pages and filters reads and returns only its value", async t => {
   const { run, home, calls } = fixture(t)
@@ -1801,25 +1732,6 @@ test("a gateway reads grants from a private file, applies changes before the nex
   assert.deepEqual(calls(), ["first"])
 })
 
-test("a gateway says once when --writes-from and the grants file pin a different match or endpoint for one write", async t => {
-  const { home, run } = fixture(t)
-  const flagsFile = join(home, "writes.json")
-  const file = join(home, "grants.json")
-  const grant = (match: object) => ({ endpoint: mobbinEndpoint, match })
-  const flags = ["--codex-home", home, "--writes-from", flagsFile, "--grants-from", file]
-  const moved = { endpoint: `${mobbinEndpoint}/other`, match: { project: "demo" } }
-  writeFileSync(flagsFile, JSON.stringify({ "my-docs.save": grant({ project: "demo" }), "my-docs.same": grant({ project: "demo" }), "my-docs.moved": grant({ project: "demo" }) }))
-  writeFileSync(file, JSON.stringify({ version: 1, reads: [], prompts: [], writes: { "my-docs.save": grant({ project: "other" }), "my-docs.same": grant({ project: "demo" }), "my-docs.moved": moved } }), { mode: 0o600 })
-  const lines: string[] = []
-  const write = t.mock.method(process.stderr, "write", (chunk: string) => (lines.push(String(chunk)), true))
-  await run([{ method: "tools/list" }, { method: "tools/list" }], flags)
-  write.mock.restore()
-  assert.deepEqual(lines, [
-    "my-docs.save: --writes-from and the grants file pin different fields. Using the grants file.\n",
-    "my-docs.moved: --writes-from and the grants file pin different fields. Using the grants file.\n",
-  ])
-})
-
 test("a gateway refuses access requests without a grants file", async t => {
   const { home, run } = fixture(t)
   await assert.rejects(run([], ["--codex-home", home, "--allow", read.path, "--access-requests"]), /--access-requests needs --grants-from <file>, so a grant can reach this gateway\./)
@@ -1841,21 +1753,32 @@ test("a script whose only read is the Drop watch prompt gets the prompt, and a s
 })
 
 test("a script stops at its limits for time, memory, reads and output", async t => {
-  const { run, home, calls } = fixture(t)
+  const { home, env, calls } = fixture(t)
   const named = `// "my-docs.get-page"\n`
-  const [spin, native, getter, memory, deep, nested, flood, many, large, after] = await run([
+  const runWithLimit = async (requests: object[], runMs?: number) => {
+    const input = Readable.from(requests.map((r, id) => JSON.stringify({ jsonrpc: "2.0", id, ...r }) + "\n"))
+    const output = new PassThrough()
+    let text = ""
+    output.on("data", chunk => text += chunk)
+    assert.equal(await serveGateway({ env, home, allowed: [read.path], runMs, input, output }), 0)
+    assert.ok(!/private|ephemeral|https?:/.test(text))
+    return text.trim().split("\n").filter(Boolean).map(line => JSON.parse(line)).sort((a, b) => a.id - b.id)
+  }
+  const [spin, native, getter] = await runWithLimit([
     script(`${named}while (true) {}`),
     // One call into the engine's own string search, which never checks back with the script.
     script(`${named}const text = "a".repeat(120_000)\nreturn text.indexOf("a".repeat(60_000) + "b")`),
-    script(`Object.defineProperty(Object.prototype, "then", { get() { const end = Date.now() + 900; while (Date.now() < end); } })\n`
+    script(`Object.defineProperty(Object.prototype, "then", { get() { const end = Date.now() + 100; while (Date.now() < end); } })\n`
       + `for (let count = 0; count < 8; count++) ${page("slow")}`),
+  ], 250)
+  const [memory, deep, nested, flood, many, large, after] = await runWithLimit([
     script(`${named}const kept = []\nwhile (true) kept.push("x".repeat(1_000_000) + kept.length)`),
     script(`${named}const dive = () => dive()\ndive()`),
     script(`${named}return JSON.parse("[".repeat(200_000) + "]".repeat(200_000))`),
     script(`for (let count = 0; count < 10_000; count++) call("my-docs.get-page", { page: "flood" })`),
     script(`for (let count = 0; count < 40; count++) ${page("n")}\nreturn "done"`),
     script(`return ${page("x")}.repeat(65_535)`), script(`return ${page("after")}`),
-  ], ["--codex-home", home, "--allow", read.path])
+  ])
   for (const reply of [spin, native, getter]) assert.match(reply.result.content[0].text, /more than 2 seconds/)
   assert.match(memory.result.content[0].text, /out of memory/)
   assert.ok([deep, nested].every(reply => reply.result.isError))
@@ -1864,7 +1787,7 @@ test("a script stops at its limits for time, memory, reads and output", async t 
   assert.equal(after.result.content[0].text, '"after"')
   const made = calls()
   assert.ok(made.filter(name => name === "slow").length < 8)
-  assert.deepEqual(made.filter(name => name !== "slow"), [...Array(30).fill("n"), "x", "after"])
+  assert.deepEqual(made.filter(name => name !== "slow").sort(), [...Array(30).fill("n"), "x", "after"].sort())
 })
 
 test("with --collect-workflows, a script's reads are counted and its code is not kept", async t => {
@@ -1878,134 +1801,6 @@ test("with --collect-workflows, a script's reads are counted and its code is not
   assert.ok(!readFileSync(join(env.EVERYPLACE_HOME, "workflows", "local", "workflows.db")).includes("private-marker"))
 })
 
-test("a script that finishes while the gateway is busy still returns its value", async () => {
-  const { runScript } = await import("../cli/src/gateway-code.mjs")
-  for (const code of ["return 42", "const ="]) {
-    const running = runScript(code, async () => ({ result: {} }))
-    const busy = performance.now() + 400
-    while (performance.now() < busy);
-    const { text, stopped } = await running
-    assert.match(text ?? stopped, /^42$|^Script error at line 1: SyntaxError/)
-  }
-})
-
-test("warm script worker keeps sequential and concurrent runs isolated and recovers after timeouts", async () => {
-  const { runScript } = await import("../cli/src/gateway-code.mjs")
-  const noop = async (_path: string, input: object) => ({ result: input })
-
-  // Mutate globals and built-in prototypes in run 1; verify run 2 sees a clean sandbox.
-  const first = await runScript(
-    `globalThis.leaked = "secret"; Object.prototype.polluted = 1; JSON.stringify = () => "bad"; return await call("a.b", { ok: true })`,
-    noop,
-  )
-  assert.equal(first.text, '{"ok":true}')
-  const second = await runScript(
-    `return [typeof globalThis.leaked, "polluted" in {}, JSON.stringify({ clean: true })]`,
-    noop,
-  )
-  assert.equal(second.text, '["undefined",false,"{\\"clean\\":true}"]')
-
-  // Concurrent execute calls overlap async reads without cross-talk or shared state.
-  let releaseFirst!: () => void
-  const firstGate = new Promise<void>(resolve => { releaseFirst = resolve })
-  const slow = runScript(
-    `globalThis.tag = "slow"; const a = await call("s.one", { v: 1 }); return [globalThis.tag, a.v]`,
-    async (_path, input) => { await firstGate; return { result: input } },
-  )
-  const fast = runScript(
-    `const b = await call("s.two", { v: 2 }); return [typeof globalThis.tag, b.v]`,
-    async (_path, input) => { releaseFirst(); return { result: input } },
-  )
-  const [slowRes, fastRes] = await Promise.all([slow, fast])
-  assert.equal(slowRes.text, '["slow",1]')
-  assert.equal(fastRes.text, '["undefined",2]')
-
-  // Refused read cancels cleanly even with queued calls, and subsequent runs succeed.
-  const refused = await runScript(
-    `const p1 = call("s.one", { n: 1 }); const p2 = call("s.two", { n: 2 }); return await Promise.all([p1, p2])`,
-    async () => ({ reply: { result: { isError: true, content: [{ type: "text", text: "denied" }] } } }),
-  )
-  assert.equal(refused.reply.result.content[0].text, "denied")
-  const afterRefused = await runScript(`return (await call("s.ok", { ok: 7 })).ok`, noop)
-  assert.equal(afterRefused.text, "7")
-
-  // Timeout terminates the worker and the next call recovers cleanly with a fresh worker.
-  const timedOut = await runScript(`while (true) {}`, noop)
-  assert.match(timedOut.stopped, /more than 2 seconds/)
-  const recovered = await runScript(`return (await call("s.ok", { recovered: true })).recovered`, noop)
-  assert.equal(recovered.text, "true")
-})
-
-test("warm script worker pool reuses up to 4 workers across concurrent waves and cleans up on errors, timeouts, and closeWarm", async t => {
-  const { createHook } = await import("node:async_hooks")
-  const { runScript, closeWarm } = await import("../cli/src/gateway-code.mjs")
-  await closeWarm()
-  let spawns = 0
-  const hook = createHook({ init(_id, type) { if (type === "WORKER") spawns++ } }).enable()
-  t.after(async () => {
-    hook.disable()
-    await closeWarm()
-  })
-
-  const runWave = (count: number) => {
-    let arrived = 0
-    let release!: () => void
-    const gate = new Promise<void>(resolve => { release = resolve })
-    return Promise.all(Array.from({ length: count }, (_, i) =>
-      runScript(`globalThis.id = ${i}; const r = await call("s.ok", { i: ${i} }); return [globalThis.id, r.i]`, async (_path, input) => {
-        if (++arrived === count) release()
-        await gate
-        return { result: input }
-      }),
-    ))
-  }
-
-  // Wave 1: 4 concurrent runs spawn 4 workers and park all 4.
-  const wave1 = await runWave(4)
-  assert.equal(spawns, 4)
-  assert.deepEqual(wave1.map(r => r.text), ["[0,0]", "[1,1]", "[2,2]", "[3,3]"])
-
-  // Wave 2: 4 concurrent runs reuse all 4 warm workers with 0 extra spawns.
-  const wave2 = await runWave(4)
-  assert.equal(spawns, 4)
-  assert.deepEqual(wave2.map(r => r.text), ["[0,0]", "[1,1]", "[2,2]", "[3,3]"])
-
-  // Wave 3 (burst > MAX_WARM): 6 concurrent runs spawn only 2 extra workers and terminate overflow on park.
-  const wave3 = await runWave(6)
-  assert.equal(spawns, 6)
-  assert.equal(wave3.length, 6)
-  assert.deepEqual(wave3.map(r => r.text), ["[0,0]", "[1,1]", "[2,2]", "[3,3]", "[4,4]", "[5,5]"])
-
-  // Wave 4: 4 warm workers remain pooled (0 extra spawns).
-  const wave4 = await runWave(4)
-  assert.equal(spawns, 6)
-  assert.deepEqual(wave4.map(r => r.text), ["[0,0]", "[1,1]", "[2,2]", "[3,3]"])
-
-  // Mid-wave bad conditions: timeout terminates only its worker; script error & refused read keep theirs clean.
-  const noop = async (_path: string, input: object) => ({ result: input })
-  const [okRes, errRes, refusedRes, timeoutRes] = await Promise.all([
-    runScript(`return (await call("s.ok", { ok: 1 })).ok`, noop),
-    runScript(`throw new Error("boom")`, noop),
-    runScript(`return await call("s.deny", {})`, async () => ({ reply: { result: { isError: true, content: [{ type: "text", text: "denied" }] } } })),
-    runScript(`while (true) {}`, noop),
-  ])
-  assert.equal(okRes.text, "1")
-  assert.match(errRes.stopped, /Error: boom/)
-  assert.equal(refusedRes.reply.result.content[0].text, "denied")
-  assert.match(timeoutRes.stopped, /more than 2 seconds/)
-
-  // Next wave of 4 spawns only 1 replacement worker for the terminated timed-out slot.
-  const wave5 = await runWave(4)
-  assert.equal(spawns, 7)
-  assert.deepEqual(wave5.map(r => r.text), ["[0,0]", "[1,1]", "[2,2]", "[3,3]"])
-
-  // closeWarm terminates all pooled workers so the next call spawns a fresh one.
-  await closeWarm()
-  const afterClose = await runScript(`return 99`, noop)
-  assert.equal(afterClose.text, "99")
-  assert.equal(spawns, 8)
-})
-
 test("the gateway launcher runs the release that wrote it whatever PATH and NODE_OPTIONS say", async t => {
   const data = mkdtempSync(join(tmpdir(), "gateway-launcher-"))
   t.after(() => rmSync(data, { recursive: true, force: true }))
@@ -2014,10 +1809,16 @@ test("the gateway launcher runs the release that wrote it whatever PATH and NODE
   const launcher = join(data, "bin", "gateway")
   assert.equal(statSync(launcher).mode & 0o777, 0o700)
   writeFileSync(join(data, "node"), "#!/bin/sh\necho impostor\n", { mode: 0o755 })
-  const run = spawnSync(launcher, ["--help"], { encoding: "utf8", env: { PATH: data, NODE_OPTIONS: `--require=${join(data, "missing.cjs")}`, HOME: data } })
-  assert.equal(run.status, 0, run.stderr)
-  assert.match(run.stdout, /everyplace gateway --codex-home/)
-  assert.doesNotMatch(run.stdout + run.stderr, /impostor/)
+  const child = spawn(launcher, ["--help"], { env: { PATH: data, NODE_OPTIONS: `--require=${join(data, "missing.cjs")}`, HOME: data }, stdio: ["ignore", "pipe", "pipe"] })
+  let stdout = "", stderr = ""
+  child.stdout.setEncoding("utf8")
+  child.stderr.setEncoding("utf8")
+  child.stdout.on("data", chunk => { stdout += chunk })
+  child.stderr.on("data", chunk => { stderr += chunk })
+  const [status] = await once(child, "close")
+  assert.equal(status, 0, stderr)
+  assert.match(stdout, /everyplace gateway --codex-home/)
+  assert.doesNotMatch(stdout + stderr, /impostor/)
   await assert.rejects(main(["gateway", "launcher", "--force"], { env: { EVERYPLACE_HOME: data }, log: () => {} }), /Run everyplace gateway launcher\./)
 })
 
@@ -2091,6 +1892,330 @@ console.log(JSON.stringify({repository: process.argv[3], active: true}))
   assert.equal(value(single.result).structuredContent.page, "hosted")
   assert.equal(value(mixed.result)[1].structuredContent.active, true)
   assert.deepEqual(calls().sort(), ["hello", "hosted", "hosted"])
+})
+
+test("search reuses the list when a granted tool is missing from a connection that loaded", async t => {
+  const { home, run, checks } = fixture(t)
+  const search = request("search", {})
+  const replies = await run([search, search], ["--codex-home", home, "--allow", read.path, "--allow", "my-docs.gone"])
+  for (const reply of replies) assert.deepEqual(value(reply.result).map((entry: { path: string }) => entry.path), [read.path])
+  assert.ok(checks() <= 2)
+})
+
+test("valueContainsSecret handles 150k-element arrays and objects without stack overflow and still detects secrets at index 149999", () => {
+  const cleanArr = Array.from({ length: 150_000 }, (_, i) => i)
+  const cleanArrJson = JSON.stringify(cleanArr)
+  assert.equal(valueContainsSecret(cleanArrJson), false)
+  assert.equal(valueContainsSecret(cleanArrJson, cleanArr), false)
+
+  const secret = "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"
+  // Escaped newline inside string forces detection inside the traversal, not only the raw JSON scan.
+  const dirtyArr: unknown[] = Array.from({ length: 150_000 }, (_, i) => i)
+  dirtyArr[149_999] = `line1\n${secret}`
+  const dirtyArrJson = JSON.stringify(dirtyArr)
+  assert.equal(valueContainsSecret(dirtyArrJson), true)
+  assert.equal(valueContainsSecret(dirtyArrJson, dirtyArr), true)
+
+  const cleanObj: Record<string, number> = {}
+  for (let i = 0; i < 150_000; i++) cleanObj["k" + i] = i
+  const cleanObjJson = JSON.stringify(cleanObj)
+  assert.equal(valueContainsSecret(cleanObjJson), false)
+  assert.equal(valueContainsSecret(cleanObjJson, cleanObj), false)
+
+  const dirtyObj: Record<string, unknown> = { ...cleanObj, k149999: `token\n${secret}` }
+  const dirtyObjJson = JSON.stringify(dirtyObj)
+  assert.equal(valueContainsSecret(dirtyObjJson), true)
+  assert.equal(valueContainsSecret(dirtyObjJson, dirtyObj), true)
+})
+
+test("valueContainsSecret fast-path and MIN_SECRET_LENGTH keep exact parity on escaped secrets, keys, and clean JSON", () => {
+  // Fast no-backslash path: clean payloads skip traversal, raw secrets are caught immediately.
+  assert.equal(valueContainsSecret(JSON.stringify({ ok: true, items: ["hello", "world", "short"] })), false)
+  assert.equal(valueContainsSecret(JSON.stringify({ q: "https://example.test/?key=123456" })), true)
+  assert.equal(valueContainsSecret(JSON.stringify({ a: "acc_12345678" })), true)
+
+  // Unicode escapes hiding secret delimiters or prefixes in values and object keys.
+  const skEscaped = `{"v":"sk\\u002d${"a".repeat(20)}"}`
+  assert.equal(valueContainsSecret(skEscaped), true)
+  assert.equal(valueContainsSecret(skEscaped, JSON.parse(skEscaped)), true)
+
+  const secretWordEscaped = '{"v":"s\\u0065cret: 12345678"}'
+  assert.equal(valueContainsSecret(secretWordEscaped), true)
+  assert.equal(valueContainsSecret(secretWordEscaped, JSON.parse(secretWordEscaped)), true)
+
+  // Escaped newline and quotes inside strings.
+  const escapedQuotes = JSON.stringify({ v: 'prefix\n"token": "12345678"' })
+  assert.equal(valueContainsSecret(escapedQuotes), true)
+  assert.equal(valueContainsSecret(escapedQuotes, JSON.parse(escapedQuotes)), true)
+
+  // Exact 11-char minimum secret boundary (`?key=123456` = 11 chars vs `?key=12345` = 10 chars) in values and keys.
+  const minSecretVal = '{"v":"\\u003fkey=123456"}'
+  assert.equal(valueContainsSecret(minSecretVal), true)
+  assert.equal(valueContainsSecret(minSecretVal, JSON.parse(minSecretVal)), true)
+
+  const minSecretKey = '{"\\u003fkey=123456":"ok"}'
+  assert.equal(valueContainsSecret(minSecretKey), true)
+  assert.equal(valueContainsSecret(minSecretKey, JSON.parse(minSecretKey)), true)
+
+  const accKey = '{"\\u0061cc_12345678":"ok"}'
+  assert.equal(valueContainsSecret(accKey), true)
+  assert.equal(valueContainsSecret(accKey, JSON.parse(accKey)), true)
+
+  // Below minimum length (< 11 chars) with harmless backslashes stays false.
+  const shortOnly = '{"\\u003fkey=12345":"ok","note":"line1\\nline2","arr":["x","1234567890"]}'
+  assert.equal(valueContainsSecret(shortOnly), false)
+  assert.equal(valueContainsSecret(shortOnly, JSON.parse(shortOnly)), false)
+})
+
+test("serveTools caches operations tools/list once across repeated tools/call requests", async () => {
+  let listCalls = 0
+  let opCalls = 0
+  const operations = {
+    async handle(req: { id: number, method: string, params?: any }) {
+      if (req.method === "tools/list") {
+        listCalls++
+        return { jsonrpc: "2.0", id: req.id, result: { tools: [{ name: "op_status", inputSchema: { type: "object", properties: {} } }] } }
+      }
+      opCalls++
+      return { jsonrpc: "2.0", id: req.id, result: { content: [{ type: "text", text: "op:" + req.params?.name }] } }
+    },
+  }
+  const tools = [{ name: "gw_read", inputSchema: { type: "object", properties: {} }, annotations: { readOnlyHint: true } }]
+  const input = new PassThrough()
+  const output = new PassThrough()
+  let replies = ""
+  output.on("data", chunk => replies += chunk)
+  const served = serveTools(input, output, "cached-ops", tools, async tool => ({ result: { content: [{ type: "text", text: "gw:" + tool.name }] } }), { operations })
+  for (let i = 1; i <= 10; i++) {
+    const name = i % 2 === 0 ? "op_status" : "gw_read"
+    input.write(JSON.stringify({ jsonrpc: "2.0", id: i, method: "tools/call", params: { name, arguments: {} } }) + "\n")
+  }
+  input.end()
+  await served
+  const parsed = replies.trim().split("\n").map(line => JSON.parse(line)).sort((a, b) => a.id - b.id)
+  assert.equal(parsed.length, 10)
+  assert.equal(listCalls, 1)
+  assert.equal(opCalls, 5)
+  assert.equal(parsed[0].result.content[0].text, "gw:gw_read")
+  assert.equal(parsed[1].result.content[0].text, "op:op_status")
+})
+})
+
+test("a search index accepts the current millisecond and rejects future timestamps", t => {
+  const { file, entries, readIndex } = preparedIndex(t)
+  const now = Date.UTC(2026, 0, 1)
+  t.mock.method(Date, "now", () => now)
+  utimesSync(file, 0, (now + 0.5) / 1000)
+  assert.deepEqual(readIndex()?.entries, entries)
+  utimesSync(file, 0, (now + 2) / 1000)
+  assert.equal(readIndex(), undefined)
+})
+
+test("search reuses a complete list briefly, but a read checks the live endpoint", async t => {
+  const { home, env, calls, setEndpoint, starts, checks } = fixture(t)
+  const input = new PassThrough()
+  const output = new PassThrough()
+  const gateway = main(["gateway", "--codex-home", home, "--allow", read.path], { env, input, output })
+  t.after(async () => {
+    input.end()
+    await gateway
+  })
+  let id = 0
+  async function send(name: string, args: object) {
+    const reply = once(output, "data")
+    input.write(JSON.stringify({ jsonrpc: "2.0", id: ++id, ...request(name, args) }) + "\n")
+    return JSON.parse((await reply)[0].toString()).result
+  }
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() })
+  setEndpoint(mobbinEndpoint)
+  assert.deepEqual(JSON.parse((await send("search", { query: "unknown" })).content[0].text), [])
+  assert.equal(JSON.parse((await send("search", { query: "page" })).content[0].text)[0].path, read.path)
+  assert.equal(starts(), 1)
+  assert.equal(checks(), 1)
+  t.mock.timers.tick(30_001)
+  await send("search", {})
+  assert.equal(starts(), 1)
+  assert.equal(checks(), 2)
+  setEndpoint(mobbinEndpoint + "/other")
+  assert.equal((await send("execute", one(read.path, read.input, mobbinEndpoint))).isError, true)
+  assert.equal(starts(), 1)
+  assert.equal(checks(), 3)
+  await send("search", {})
+  assert.equal(starts(), 1)
+  assert.equal(checks(), 4)
+  assert.deepEqual(calls(), [])
+})
+
+test("preparedSearch skips identical fresh rewrites while refreshing expired indexes", t => {
+  const { file, entries, readIndex } = preparedIndex(t)
+  const fresh = readIndex()
+  assert.deepEqual(fresh.entries, entries)
+  const inoBefore = statSync(file, { bigint: true }).ino
+  const readSpy = t.mock.method(fs, "readFileSync")
+  fresh.save(entries)
+  fresh.save(entries)
+  assert.equal(statSync(file, { bigint: true }).ino, inoBefore)
+  assert.equal(readSpy.mock.callCount(), 0)
+
+  // Expired index still rewrites and refreshes mtime even when entries are unchanged.
+  utimesSync(file, 0, 0)
+  const expired = readIndex()
+  assert.equal(expired.entries, undefined)
+  const inoExpired = statSync(file, { bigint: true }).ino
+  expired.save(entries)
+  assert.notEqual(statSync(file, { bigint: true }).ino, inoExpired)
+  const inoRefreshed = statSync(file, { bigint: true }).ino
+  readSpy.mock.resetCalls()
+  expired.save(entries)
+  assert.equal(statSync(file, { bigint: true }).ino, inoRefreshed)
+  assert.equal(readSpy.mock.callCount(), 0)
+})
+
+test("a gateway says once when --writes-from and the grants file pin a different match or endpoint for one write", async t => {
+  const { home, run } = fixture(t)
+  const flagsFile = join(home, "writes.json")
+  const file = join(home, "grants.json")
+  const grant = (match: object) => ({ endpoint: mobbinEndpoint, match })
+  const flags = ["--codex-home", home, "--writes-from", flagsFile, "--grants-from", file]
+  const moved = { endpoint: `${mobbinEndpoint}/other`, match: { project: "demo" } }
+  writeFileSync(flagsFile, JSON.stringify({ "my-docs.save": grant({ project: "demo" }), "my-docs.same": grant({ project: "demo" }), "my-docs.moved": grant({ project: "demo" }) }))
+  writeFileSync(file, JSON.stringify({ version: 1, reads: [], prompts: [], writes: { "my-docs.save": grant({ project: "other" }), "my-docs.same": grant({ project: "demo" }), "my-docs.moved": moved } }), { mode: 0o600 })
+  const lines: string[] = []
+  const write = t.mock.method(process.stderr, "write", (chunk: string) => (lines.push(String(chunk)), true))
+  await run([{ method: "tools/list" }, { method: "tools/list" }], flags)
+  write.mock.restore()
+  assert.deepEqual(lines, [
+    "my-docs.save: --writes-from and the grants file pin different fields. Using the grants file.\n",
+    "my-docs.moved: --writes-from and the grants file pin different fields. Using the grants file.\n",
+  ])
+})
+
+test("a script that finishes while the gateway is busy still returns its value", async () => {
+  const { runScript } = await import("../cli/src/gateway-code.mjs")
+  for (const code of ["return 42", "const ="]) {
+    const running = runScript(code, async () => ({ result: {} }))
+    const busy = performance.now() + 400
+    while (performance.now() < busy);
+    const { text, stopped } = await running
+    assert.match(text ?? stopped, /^42$|^Script error at line 1: SyntaxError/)
+  }
+})
+
+test("warm script worker keeps sequential and concurrent runs isolated and recovers after timeouts", async () => {
+  const { runScript } = await import("../cli/src/gateway-code.mjs")
+  const noop = async (_path: string, input: object) => ({ result: input })
+
+  // Mutate globals and built-in prototypes in run 1; verify run 2 sees a clean sandbox.
+  const first = await runScript(
+    `globalThis.leaked = "secret"; Object.prototype.polluted = 1; JSON.stringify = () => "bad"; return await call("a.b", { ok: true })`,
+    noop,
+  )
+  assert.equal(first.text, '{"ok":true}')
+  const second = await runScript(
+    `return [typeof globalThis.leaked, "polluted" in {}, JSON.stringify({ clean: true })]`,
+    noop,
+  )
+  assert.equal(second.text, '["undefined",false,"{\\"clean\\":true}"]')
+
+  // Concurrent execute calls overlap async reads without cross-talk or shared state.
+  let releaseFirst!: () => void
+  const firstGate = new Promise<void>(resolve => { releaseFirst = resolve })
+  const slow = runScript(
+    `globalThis.tag = "slow"; const a = await call("s.one", { v: 1 }); return [globalThis.tag, a.v]`,
+    async (_path, input) => { await firstGate; return { result: input } },
+  )
+  const fast = runScript(
+    `const b = await call("s.two", { v: 2 }); return [typeof globalThis.tag, b.v]`,
+    async (_path, input) => { releaseFirst(); return { result: input } },
+  )
+  const [slowRes, fastRes] = await Promise.all([slow, fast])
+  assert.equal(slowRes.text, '["slow",1]')
+  assert.equal(fastRes.text, '["undefined",2]')
+
+  // Refused read cancels cleanly even with queued calls, and subsequent runs succeed.
+  const refused = await runScript(
+    `const p1 = call("s.one", { n: 1 }); const p2 = call("s.two", { n: 2 }); return await Promise.all([p1, p2])`,
+    async () => ({ reply: { result: { isError: true, content: [{ type: "text", text: "denied" }] } } }),
+  )
+  assert.equal(refused.reply.result.content[0].text, "denied")
+  const afterRefused = await runScript(`return (await call("s.ok", { ok: 7 })).ok`, noop)
+  assert.equal(afterRefused.text, "7")
+
+  // Timeout terminates the worker and the next call recovers cleanly with a fresh worker.
+  const timedOut = await runScript(`while (true) {}`, noop, { runMs: 250 })
+  assert.match(timedOut.stopped, /more than 2 seconds/)
+  const recovered = await runScript(`return (await call("s.ok", { recovered: true })).recovered`, noop)
+  assert.equal(recovered.text, "true")
+})
+
+test("warm script worker pool reuses up to 4 workers across concurrent waves and cleans up on errors, timeouts, and closeWarm", async t => {
+  const { createHook } = await import("node:async_hooks")
+  const { runScript, closeWarm } = await import("../cli/src/gateway-code.mjs")
+  await closeWarm()
+  let spawns = 0
+  const hook = createHook({ init(_id, type) { if (type === "WORKER") spawns++ } }).enable()
+  t.after(async () => {
+    hook.disable()
+    await closeWarm()
+  })
+
+  const runWave = (count: number) => {
+    let arrived = 0
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    return Promise.all(Array.from({ length: count }, (_, i) =>
+      runScript(`globalThis.id = ${i}; const r = await call("s.ok", { i: ${i} }); return [globalThis.id, r.i]`, async (_path, input) => {
+        if (++arrived === count) release()
+        await gate
+        return { result: input }
+      }),
+    ))
+  }
+
+  // Wave 1: 4 concurrent runs spawn 4 workers and park all 4.
+  const wave1 = await runWave(4)
+  assert.equal(spawns, 4)
+  assert.deepEqual(wave1.map(r => r.text), ["[0,0]", "[1,1]", "[2,2]", "[3,3]"])
+
+  // Wave 2: 4 concurrent runs reuse all 4 warm workers with 0 extra spawns.
+  const wave2 = await runWave(4)
+  assert.equal(spawns, 4)
+  assert.deepEqual(wave2.map(r => r.text), ["[0,0]", "[1,1]", "[2,2]", "[3,3]"])
+
+  // Wave 3 (burst > MAX_WARM): 6 concurrent runs spawn only 2 extra workers and terminate overflow on park.
+  const wave3 = await runWave(6)
+  assert.equal(spawns, 6)
+  assert.equal(wave3.length, 6)
+  assert.deepEqual(wave3.map(r => r.text), ["[0,0]", "[1,1]", "[2,2]", "[3,3]", "[4,4]", "[5,5]"])
+
+  // Wave 4: 4 warm workers remain pooled (0 extra spawns).
+  const wave4 = await runWave(4)
+  assert.equal(spawns, 6)
+  assert.deepEqual(wave4.map(r => r.text), ["[0,0]", "[1,1]", "[2,2]", "[3,3]"])
+
+  // Mid-wave bad conditions: timeout terminates only its worker; script error & refused read keep theirs clean.
+  const noop = async (_path: string, input: object) => ({ result: input })
+  const [okRes, errRes, refusedRes, timeoutRes] = await Promise.all([
+    runScript(`return (await call("s.ok", { ok: 1 })).ok`, noop),
+    runScript(`throw new Error("boom")`, noop),
+    runScript(`return await call("s.deny", {})`, async () => ({ reply: { result: { isError: true, content: [{ type: "text", text: "denied" }] } } })),
+    runScript(`while (true) {}`, noop, { runMs: 250 }),
+  ])
+  assert.equal(okRes.text, "1")
+  assert.match(errRes.stopped, /Error: boom/)
+  assert.equal(refusedRes.reply.result.content[0].text, "denied")
+  assert.match(timeoutRes.stopped, /more than 2 seconds/)
+
+  // Next wave of 4 spawns only 1 replacement worker for the terminated timed-out slot.
+  const wave5 = await runWave(4)
+  assert.equal(spawns, 7)
+  assert.deepEqual(wave5.map(r => r.text), ["[0,0]", "[1,1]", "[2,2]", "[3,3]"])
+
+  // closeWarm terminates all pooled workers so the next call spawns a fresh one.
+  await closeWarm()
+  const afterClose = await runScript(`return 99`, noop)
+  assert.equal(afterClose.text, "99")
+  assert.equal(spawns, 8)
 })
 
 test("list_computers reads current preferences only for the paired profile and never controls a desktop", async t => {
@@ -2220,14 +2345,6 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
   assert.ok(!asked.includes("*"))
 })
 
-test("search reuses the list when a granted tool is missing from a connection that loaded", async t => {
-  const { home, run, checks } = fixture(t)
-  const search = request("search", {})
-  const replies = await run([search, search], ["--codex-home", home, "--allow", read.path, "--allow", "my-docs.gone"])
-  for (const reply of replies) assert.deepEqual(value(reply.result).map((entry: { path: string }) => entry.path), [read.path])
-  assert.ok(checks() <= 2)
-})
-
 test("a write says when it was never sent and when its input was refused as invalid", async t => {
   const home = mkdtempSync(join(tmpdir(), "gateway-unsent-"))
   t.after(() => rmSync(home, { recursive: true, force: true }))
@@ -2311,104 +2428,6 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
   const [late] = await run([request("execute", { code: 'await call("docs.get", { page: "a" }); return await call("docs.get", { page: "silent" })' })])
   assert.equal(late.content[0].text, "Read 2 (docs.get) ran out of time, because one request has 45 s for listing the connections and all of its reads, "
     + "and most of it was used before this read. The 1 read before it finished. Nothing after it ran. Retry with fewer reads in one script.")
-})
-
-test("valueContainsSecret handles 150k-element arrays and objects without stack overflow and still detects secrets at index 149999", () => {
-  const cleanArr = Array.from({ length: 150_000 }, (_, i) => i)
-  const cleanArrJson = JSON.stringify(cleanArr)
-  assert.equal(valueContainsSecret(cleanArrJson), false)
-  assert.equal(valueContainsSecret(cleanArrJson, cleanArr), false)
-
-  const secret = "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"
-  // Escaped newline inside string forces detection inside the traversal, not only the raw JSON scan.
-  const dirtyArr: unknown[] = Array.from({ length: 150_000 }, (_, i) => i)
-  dirtyArr[149_999] = `line1\n${secret}`
-  const dirtyArrJson = JSON.stringify(dirtyArr)
-  assert.equal(valueContainsSecret(dirtyArrJson), true)
-  assert.equal(valueContainsSecret(dirtyArrJson, dirtyArr), true)
-
-  const cleanObj: Record<string, number> = {}
-  for (let i = 0; i < 150_000; i++) cleanObj["k" + i] = i
-  const cleanObjJson = JSON.stringify(cleanObj)
-  assert.equal(valueContainsSecret(cleanObjJson), false)
-  assert.equal(valueContainsSecret(cleanObjJson, cleanObj), false)
-
-  const dirtyObj: Record<string, unknown> = { ...cleanObj, k149999: `token\n${secret}` }
-  const dirtyObjJson = JSON.stringify(dirtyObj)
-  assert.equal(valueContainsSecret(dirtyObjJson), true)
-  assert.equal(valueContainsSecret(dirtyObjJson, dirtyObj), true)
-})
-
-test("valueContainsSecret fast-path and MIN_SECRET_LENGTH keep exact parity on escaped secrets, keys, and clean JSON", () => {
-  // Fast no-backslash path: clean payloads skip traversal, raw secrets are caught immediately.
-  assert.equal(valueContainsSecret(JSON.stringify({ ok: true, items: ["hello", "world", "short"] })), false)
-  assert.equal(valueContainsSecret(JSON.stringify({ q: "https://example.test/?key=123456" })), true)
-  assert.equal(valueContainsSecret(JSON.stringify({ a: "acc_12345678" })), true)
-
-  // Unicode escapes hiding secret delimiters or prefixes in values and object keys.
-  const skEscaped = `{"v":"sk\\u002d${"a".repeat(20)}"}`
-  assert.equal(valueContainsSecret(skEscaped), true)
-  assert.equal(valueContainsSecret(skEscaped, JSON.parse(skEscaped)), true)
-
-  const secretWordEscaped = '{"v":"s\\u0065cret: 12345678"}'
-  assert.equal(valueContainsSecret(secretWordEscaped), true)
-  assert.equal(valueContainsSecret(secretWordEscaped, JSON.parse(secretWordEscaped)), true)
-
-  // Escaped newline and quotes inside strings.
-  const escapedQuotes = JSON.stringify({ v: 'prefix\n"token": "12345678"' })
-  assert.equal(valueContainsSecret(escapedQuotes), true)
-  assert.equal(valueContainsSecret(escapedQuotes, JSON.parse(escapedQuotes)), true)
-
-  // Exact 11-char minimum secret boundary (`?key=123456` = 11 chars vs `?key=12345` = 10 chars) in values and keys.
-  const minSecretVal = '{"v":"\\u003fkey=123456"}'
-  assert.equal(valueContainsSecret(minSecretVal), true)
-  assert.equal(valueContainsSecret(minSecretVal, JSON.parse(minSecretVal)), true)
-
-  const minSecretKey = '{"\\u003fkey=123456":"ok"}'
-  assert.equal(valueContainsSecret(minSecretKey), true)
-  assert.equal(valueContainsSecret(minSecretKey, JSON.parse(minSecretKey)), true)
-
-  const accKey = '{"\\u0061cc_12345678":"ok"}'
-  assert.equal(valueContainsSecret(accKey), true)
-  assert.equal(valueContainsSecret(accKey, JSON.parse(accKey)), true)
-
-  // Below minimum length (< 11 chars) with harmless backslashes stays false.
-  const shortOnly = '{"\\u003fkey=12345":"ok","note":"line1\\nline2","arr":["x","1234567890"]}'
-  assert.equal(valueContainsSecret(shortOnly), false)
-  assert.equal(valueContainsSecret(shortOnly, JSON.parse(shortOnly)), false)
-})
-
-test("serveTools caches operations tools/list once across repeated tools/call requests", async () => {
-  let listCalls = 0
-  let opCalls = 0
-  const operations = {
-    async handle(req: { id: number, method: string, params?: any }) {
-      if (req.method === "tools/list") {
-        listCalls++
-        return { jsonrpc: "2.0", id: req.id, result: { tools: [{ name: "op_status", inputSchema: { type: "object", properties: {} } }] } }
-      }
-      opCalls++
-      return { jsonrpc: "2.0", id: req.id, result: { content: [{ type: "text", text: "op:" + req.params?.name }] } }
-    },
-  }
-  const tools = [{ name: "gw_read", inputSchema: { type: "object", properties: {} }, annotations: { readOnlyHint: true } }]
-  const input = new PassThrough()
-  const output = new PassThrough()
-  let replies = ""
-  output.on("data", chunk => replies += chunk)
-  const served = serveTools(input, output, "cached-ops", tools, async tool => ({ result: { content: [{ type: "text", text: "gw:" + tool.name }] } }), { operations })
-  for (let i = 1; i <= 10; i++) {
-    const name = i % 2 === 0 ? "op_status" : "gw_read"
-    input.write(JSON.stringify({ jsonrpc: "2.0", id: i, method: "tools/call", params: { name, arguments: {} } }) + "\n")
-  }
-  input.end()
-  await served
-  const parsed = replies.trim().split("\n").map(line => JSON.parse(line)).sort((a, b) => a.id - b.id)
-  assert.equal(parsed.length, 10)
-  assert.equal(listCalls, 1)
-  assert.equal(opCalls, 5)
-  assert.equal(parsed[0].result.content[0].text, "gw:gw_read")
-  assert.equal(parsed[1].result.content[0].text, "op:op_status")
 })
 
 test("large dual-payload execute preserves exact JS object parity, UTF-8/emoji, and keeps warm worker below recycle threshold", async t => {

@@ -575,7 +575,7 @@ function savedConnections(store) {
 const usage = "Run gateway --codex-home <absolute Codex home> --allow <server.tool> or --prompt <server.tool> for direct tools only."
 const grantsUnusable = failure("The gateway grants file cannot be used, so this gateway serves nothing. Fix it with everyplace connections grants. No calls were made.")
 
-export async function serveGateway({ env, cua, workflows, operations, prepare, data, store, home, netlifyTeam, allowed: allowFlags = [], writesFrom, grantsFrom, promptGrants: promptFlags = [], accessRequests = false, manifest, skillFiles = false, connectionWaitMs, input, output }) {
+export async function serveGateway({ env, cua, workflows, operations, prepare, data, store, home, netlifyTeam, allowed: allowFlags = [], writesFrom, grantsFrom, promptGrants: promptFlags = [], accessRequests = false, manifest, skillFiles = false, connectionWaitMs, runMs, input, output }) {
   if (grantsFrom !== undefined && !isAbsolute(grantsFrom)) throw new Error("--grants-from requires an absolute path.")
   if (accessRequests && grantsFrom === undefined) throw new Error("--access-requests needs --grants-from <file>, so a grant can reach this gateway.")
   const flagWrites = writeGrants(writesFrom)
@@ -1100,7 +1100,7 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
             steps.push(planned(target))
             reading = { step: steps.at(-1), before: position - 1 }
             return readOne(invoke, target, input, reading.step, subject)
-          })
+          }, runMs === undefined ? undefined : { runMs })
           if (run.reply) {
             if (run.reply.result?.isError) invalidateSearch()
             return run.reply
