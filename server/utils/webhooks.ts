@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto"
-import { and, asc, desc, eq, exists, gt, inArray, isNull, lt, lte, or, sql, type SQL } from "drizzle-orm"
+import { and, asc, desc, eq, exists, gt, inArray, isNull, lt, lte, or, sql, type SQL, type SQLWrapper } from "drizzle-orm"
 import { OWNER, withHistory, type Actor } from "./history.ts"
 import { HTTPError } from "h3"
 import { useRateLimit } from "vite-hub/rate-limit"
@@ -17,9 +17,6 @@ import { sha256, timingEqual } from "./tokens.ts"
 import { MachineParams, WorkspaceParams } from "./everyplace-schemas.ts"
 
 export const WEBHOOKS_CACHE_CONTROL = "private, no-cache"
-const webhookUtf8 = new TextEncoder()
-const webhookUtf8Bytes = (value: string | null) => value ? webhookUtf8.encode(value).byteLength : 0
-const webhookRunnerCode = (runner: "t3" | "claude" | "codex" | null) => runner === "t3" ? 1 : runner === "claude" ? 2 : runner === "codex" ? 3 : 0
 
 /** Parity with T3's own limits: a prompt and a body are each at most 64 KiB, and a webhook has up to 16 filters. */
 export const MAX_BODY_BYTES = 64 * 1024
@@ -138,30 +135,24 @@ export async function createWebhook(db: Db, userId: string, body: v.InferOutput<
   return { id, url: hookUrl(id, token), ...(signature && !signature.secret && { signingSecret: secret }) }
 }
 
-interface WebhookDeliverySummary {
-  total: number
-  minId: string
-  maxId: string
-  maxAt: number
-  sumAt: string
-  maxFinishedAt: number
-  sumFinishedAt: string
-  queuedCount: number
-  claimedCount: number
-  startedCount: number
-  finishedCount: number
-  failedCount: number
-  acceptedCount: number
-  duplicateCount: number
-  filteredCount: number
-  rejectedSignatureCount: number
-  rateLimitedCount: number
-  disabledCount: number
-  expiredCount: number
-  machineCount: number
-  detailLen: number
-  sessionLen: number
-  runnerSum: number
+// A delivery's ID identifies its immutable fields. Claims can move between machines,
+// and started reports can replace session and detail until the delivery is terminal.
+// Keep terminal payloads out of conditional reads.
+type DeliveryVersion = Pick<typeof deliveries.$inferSelect, "id" | "state" | "outcome" | "machineId" | "runner" | "sessionId" | "detail" | "finishedAt">
+
+export function deliveryVersions(rows: readonly (DeliveryVersion & { claimedAt?: number | null })[]) {
+  return rows.map(row => JSON.stringify([
+    row.id, row.state, row.outcome, row.machineId, row.claimedAt ?? null, row.finishedAt, row.runner,
+    row.state === "started" ? row.sessionId : null, row.state === "started" ? row.detail : null,
+  ])).sort()
+}
+
+export function deliveryVersionsSql(row: Record<keyof DeliveryVersion, SQLWrapper>, claimedAt: SQL = sql`null`) {
+  return sql<string>`json_group_array(json_array(
+    ${row.id}, ${row.state}, ${row.outcome}, ${row.machineId}, ${claimedAt}, ${row.finishedAt}, ${row.runner},
+    case when ${row.state} = 'started' then ${row.sessionId} end,
+    case when ${row.state} = 'started' then ${row.detail} end
+  ))`.mapWith((value: string) => Array.from(JSON.parse(value), (entry: unknown) => JSON.stringify(entry)).sort()).as("versions")
 }
 
 function webhookRowsQuery(db: Db, workspaceId: string) {
@@ -182,97 +173,15 @@ function webhookDeliveriesQuery(db: Db, workspaceId: string) {
 function webhookDeliverySummaryQuery(db: Db, workspaceId: string) {
   const recent = webhookDeliveriesQuery(db, workspaceId).as("recent")
   return db.select({
-    total: sql<number>`count(*)`.mapWith(Number).as("total"),
-    minId: sql<string>`coalesce(min(${recent.id}), '')`.as("min_id"),
-    maxId: sql<string>`coalesce(max(${recent.id}), '')`.as("max_id"),
-    maxAt: sql<number>`coalesce(max(${recent.at}), 0)`.mapWith(Number).as("max_at"),
-    sumAt: sql<string>`cast(coalesce(sum(${recent.at}), 0) as text)`.as("sum_at"),
-    maxFinishedAt: sql<number>`coalesce(max(${recent.finishedAt}), 0)`.mapWith(Number).as("max_finished_at"),
-    sumFinishedAt: sql<string>`cast(coalesce(sum(${recent.finishedAt}), 0) as text)`.as("sum_finished_at"),
-    queuedCount: sql<number>`coalesce(sum(case when ${recent.state} = 'queued' then 1 else 0 end), 0)`.mapWith(Number).as("queued_count"),
-    claimedCount: sql<number>`coalesce(sum(case when ${recent.state} = 'claimed' then 1 else 0 end), 0)`.mapWith(Number).as("claimed_count"),
-    startedCount: sql<number>`coalesce(sum(case when ${recent.state} = 'started' then 1 else 0 end), 0)`.mapWith(Number).as("started_count"),
-    finishedCount: sql<number>`coalesce(sum(case when ${recent.state} = 'finished' then 1 else 0 end), 0)`.mapWith(Number).as("finished_count"),
-    failedCount: sql<number>`coalesce(sum(case when ${recent.state} = 'failed' then 1 else 0 end), 0)`.mapWith(Number).as("failed_count"),
-    acceptedCount: sql<number>`coalesce(sum(case when ${recent.outcome} = 'accepted' then 1 else 0 end), 0)`.mapWith(Number).as("accepted_count"),
-    duplicateCount: sql<number>`coalesce(sum(case when ${recent.outcome} = 'duplicate' then 1 else 0 end), 0)`.mapWith(Number).as("duplicate_count"),
-    filteredCount: sql<number>`coalesce(sum(case when ${recent.outcome} = 'filtered' then 1 else 0 end), 0)`.mapWith(Number).as("filtered_count"),
-    rejectedSignatureCount: sql<number>`coalesce(sum(case when ${recent.outcome} = 'rejected_signature' then 1 else 0 end), 0)`.mapWith(Number).as("rejected_signature_count"),
-    rateLimitedCount: sql<number>`coalesce(sum(case when ${recent.outcome} = 'rate_limited' then 1 else 0 end), 0)`.mapWith(Number).as("rate_limited_count"),
-    disabledCount: sql<number>`coalesce(sum(case when ${recent.outcome} = 'disabled' then 1 else 0 end), 0)`.mapWith(Number).as("disabled_count"),
-    expiredCount: sql<number>`coalesce(sum(case when ${recent.outcome} = 'expired' then 1 else 0 end), 0)`.mapWith(Number).as("expired_count"),
-    machineCount: sql<number>`count(${recent.machineId})`.mapWith(Number).as("machine_count"),
-    detailLen: sql<number>`coalesce(sum(length(cast(${recent.detail} as blob))), 0)`.mapWith(Number).as("detail_len"),
-    sessionLen: sql<number>`coalesce(sum(length(cast(${recent.sessionId} as blob))), 0)`.mapWith(Number).as("session_len"),
-    runnerSum: sql<number>`coalesce(sum(case when ${recent.runner} = 't3' then 1 when ${recent.runner} = 'claude' then 2 when ${recent.runner} = 'codex' then 3 else 0 end), 0)`.mapWith(Number).as("runner_sum"),
+    versions: deliveryVersionsSql(recent),
   }).from(recent)
-}
-
-function summarizeWebhookDeliveries(recent: Awaited<ReturnType<typeof webhookDeliveriesQuery>>): WebhookDeliverySummary {
-  let total = 0
-  let minId = ""
-  let maxId = ""
-  let maxAt = 0
-  let sumAt = 0n
-  let maxFinishedAt = 0
-  let sumFinishedAt = 0n
-  let queuedCount = 0
-  let claimedCount = 0
-  let startedCount = 0
-  let finishedCount = 0
-  let failedCount = 0
-  let acceptedCount = 0
-  let duplicateCount = 0
-  let filteredCount = 0
-  let rejectedSignatureCount = 0
-  let rateLimitedCount = 0
-  let disabledCount = 0
-  let expiredCount = 0
-  let machineCount = 0
-  let detailLen = 0
-  let sessionLen = 0
-  let runnerSum = 0
-  for (const row of recent) {
-    total++
-    if (!minId || row.id < minId) minId = row.id
-    if (!maxId || row.id > maxId) maxId = row.id
-    if (row.at > maxAt) maxAt = row.at
-    sumAt += BigInt(row.at)
-    if (row.finishedAt !== null) {
-      if (row.finishedAt > maxFinishedAt) maxFinishedAt = row.finishedAt
-      sumFinishedAt += BigInt(row.finishedAt)
-    }
-    if (row.state === "queued") queuedCount++
-    else if (row.state === "claimed") claimedCount++
-    else if (row.state === "started") startedCount++
-    else if (row.state === "finished") finishedCount++
-    else if (row.state === "failed") failedCount++
-    if (row.outcome === "accepted") acceptedCount++
-    else if (row.outcome === "duplicate") duplicateCount++
-    else if (row.outcome === "filtered") filteredCount++
-    else if (row.outcome === "rejected_signature") rejectedSignatureCount++
-    else if (row.outcome === "rate_limited") rateLimitedCount++
-    else if (row.outcome === "disabled") disabledCount++
-    else if (row.outcome === "expired") expiredCount++
-    if (row.machineId !== null) machineCount++
-    detailLen += webhookUtf8Bytes(row.detail)
-    sessionLen += webhookUtf8Bytes(row.sessionId)
-    runnerSum += webhookRunnerCode(row.runner)
-  }
-  return {
-    total, minId, maxId, maxAt, sumAt: sumAt.toString(), maxFinishedAt, sumFinishedAt: sumFinishedAt.toString(),
-    queuedCount, claimedCount, startedCount, finishedCount, failedCount,
-    acceptedCount, duplicateCount, filteredCount, rejectedSignatureCount, rateLimitedCount, disabledCount, expiredCount,
-    machineCount, detailLen, sessionLen, runnerSum,
-  }
 }
 
 function formatWebhooksEtag(
   workspaceId: string,
   rows: Awaited<ReturnType<typeof webhookRowsQuery>>,
-  summary: WebhookDeliverySummary | undefined,
+  versions: string[],
 ) {
-  const s = summary ?? summarizeWebhookDeliveries([])
   const hash = createHash("sha256")
   hash.update(workspaceId)
   hash.update("\0")
@@ -282,7 +191,7 @@ function formatWebhooksEtag(
     hash.update(h.prompt)
     hash.update(`\x1f${JSON.stringify(h.fields)}\x1f${h.provider}\x1f${h.model}\x1f${JSON.stringify(h.options)}\x1f${h.project.length}:${h.project}\x1f${h.worktreeBase ?? ""}\x1f${h.machineId ?? ""}\x1f${h.anyComputer ? 1 : 0}\x1f${JSON.stringify(h.filters)}\x1f${h.replayKey ?? ""}\x1f${h.maxPerHour}\x1f${h.maxAgeSeconds}\x1f${h.createdAt}\x1f${sig}`)
   }
-  hash.update(`\0${s.total}\x1f${s.minId}\x1f${s.maxId}\x1f${s.maxAt}\x1f${s.sumAt}\x1f${s.maxFinishedAt}\x1f${s.sumFinishedAt}\x1f${s.queuedCount}\x1f${s.claimedCount}\x1f${s.startedCount}\x1f${s.finishedCount}\x1f${s.failedCount}\x1f${s.acceptedCount}\x1f${s.duplicateCount}\x1f${s.filteredCount}\x1f${s.rejectedSignatureCount}\x1f${s.rateLimitedCount}\x1f${s.disabledCount}\x1f${s.expiredCount}\x1f${s.machineCount}\x1f${s.detailLen}\x1f${s.sessionLen}\x1f${s.runnerSum}`)
+  hash.update(JSON.stringify(versions))
   return `W/"${hash.digest("hex")}"`
 }
 
@@ -303,14 +212,14 @@ export async function listWebhooksResponse(
       () => webhookDeliverySummaryQuery(db, workspaceId),
     ] as const)
     if (!owned[0]) throw new HTTPError({ status: 404, message: "No profile with that id." })
-    const etag = formatWebhooksEtag(workspaceId, rows, rows.length ? summary : undefined)
+    const etag = formatWebhooksEtag(workspaceId, rows, summary?.versions ?? [])
     if (etagMatches(ifNoneMatch, etag)) return { status: 304, etag }
     const [freshRows, freshRecent] = await batchQueries(db, [
       () => webhookRowsQuery(db, workspaceId),
       () => webhookDeliveriesQuery(db, workspaceId),
     ] as const)
     const deliveriesList = freshRows.length ? freshRecent : []
-    const freshEtag = formatWebhooksEtag(workspaceId, freshRows, summarizeWebhookDeliveries(deliveriesList))
+    const freshEtag = formatWebhooksEtag(workspaceId, freshRows, deliveryVersions(deliveriesList))
     return { status: 200, etag: freshEtag, body: { webhooks: freshRows.map(publicWebhook), deliveries: deliveriesList } }
   }
   const [owned, rows, recent] = await batchQueries(db, [
@@ -320,7 +229,7 @@ export async function listWebhooksResponse(
   ] as const)
   if (!owned[0]) throw new HTTPError({ status: 404, message: "No profile with that id." })
   const deliveriesList = rows.length ? recent : []
-  const etag = formatWebhooksEtag(workspaceId, rows, summarizeWebhookDeliveries(deliveriesList))
+  const etag = formatWebhooksEtag(workspaceId, rows, deliveryVersions(deliveriesList))
   return { status: 200, etag, body: { webhooks: rows.map(publicWebhook), deliveries: deliveriesList } }
 }
 

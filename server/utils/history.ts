@@ -209,7 +209,7 @@ const historyColumns = {
 
 const historyActorKind = sql<string>`(CASE WHEN instr(${history.actor}, ':') > 0 THEN substr(${history.actor}, 1, instr(${history.actor}, ':') - 1) ELSE ${history.actor} END)`
 
-function historyPageQueries(db: Db, workspaceId: string, filters: HistoryFilters, hide: HistoryArea[]) {
+function historyConditions(workspaceId: string, filters: HistoryFilters, hide: HistoryArea[]) {
   const typesIn = (test: (area: HistoryArea) => boolean) => Object.entries(historyTypes).filter(([, d]) => test(d.area)).map(([t]) => t)
   const where: (SQL | undefined)[] = [eq(history.workspaceId, workspaceId)]
   const byType = (type: string) => filters.subject ? eq(history.type, type) : sql`unlikely(${eq(history.type, type)})`
@@ -237,6 +237,11 @@ function historyPageQueries(db: Db, workspaceId: string, filters: HistoryFilters
   const q = filters.q?.trim().toLowerCase()
   if (q) where.push(sql`instr(lower(${history.label}), ${q}) > 0`)
   if (filters.before) where.push(sql`likely(${lt(history.id, filters.before)})`)
+  return { where, byType, areaTypes }
+}
+
+function historyPageQueries(db: Db, workspaceId: string, filters: HistoryFilters, hide: HistoryArea[]) {
+  const { where, byType, areaTypes } = historyConditions(workspaceId, filters, hide)
   const pageLimit = filters.limit + 1
   const pageQuery = () => {
     if (areaTypes && !areaTypes.length) return db.select(historyColumns).from(history).where(sql`0`).limit(0)
@@ -283,10 +288,10 @@ export type WorkspaceHistoryResponse =
   | { status: 304; etag: string }
   | { status: 200; etag: string; body: HistoryPage }
 
-function workspaceHistoryMetaQuery(db: Db, userId: string, workspaceId: string) {
+function workspaceHistoryMetaQuery(db: Db, userId: string, workspaceId: string, pageIds: SQL<string> = sql<string>`''`) {
   return db.select({
     id: everyplaceWorkspaces.id,
-    headId: sql<string>`coalesce((SELECT ${history.id} FROM ${history} WHERE ${history.workspaceId} = ${everyplaceWorkspaces.id} ORDER BY ${history.id} DESC LIMIT 1), '')`.as("head_id"),
+    pageIds: pageIds.as("page_ids"),
     rows: sql<number>`coalesce(${historyUsage.rows}, 0)`.mapWith(Number).as("rows"),
     bytes: sql<number>`coalesce(${historyUsage.bytes}, 0)`.mapWith(Number).as("bytes"),
   }).from(everyplaceWorkspaces)
@@ -311,11 +316,11 @@ function historyScopeKey(workspaceId: string, filters: HistoryFilters, hide: rea
   })
 }
 
-function formatHistoryEtag(scopeKey: string, meta: { headId: string; rows: number; bytes: number }) {
+function formatHistoryEtag(scopeKey: string, meta: { pageIds: string; rows: number; bytes: number }) {
   const digest = createHash("sha256")
     .update(scopeKey)
     .update("\0")
-    .update(meta.headId)
+    .update(meta.pageIds)
     .update("\0")
     .update(String(meta.rows))
     .update("\0")
@@ -341,7 +346,13 @@ export async function workspaceHistoryResponse(
 ): Promise<WorkspaceHistoryResponse> {
   const scopeKey = historyScopeKey(workspaceId, filters, hide)
   if (ifNoneMatch) {
-    const [meta] = await workspaceHistoryMetaQuery(db, userId, workspaceId)
+    // Merges replace the event ID even when neither usage nor the newest event changes.
+    // Read only the filtered page's IDs, including the lookahead that determines next.
+    const { where, areaTypes } = historyConditions(workspaceId, filters, hide)
+    if (areaTypes && (!filters.type || !areaTypes.length)) where.push(inArray(history.type, areaTypes))
+    const ids = db.select({ id: history.id }).from(history).where(and(...where))
+      .orderBy(desc(history.id)).limit(filters.limit + 1)
+    const [meta] = await workspaceHistoryMetaQuery(db, userId, workspaceId, sql<string>`(SELECT coalesce(group_concat(id, ','), '') FROM (${ids}))`)
     if (!meta) throw new HTTPError({ status: 404, message: "No profile with that id." })
     const etag = formatHistoryEtag(scopeKey, meta)
     if (etagMatches(ifNoneMatch, etag)) return { status: 304, etag }
@@ -353,7 +364,7 @@ export async function workspaceHistoryResponse(
   ] as const)
   const meta = metaRows[0]
   if (!meta) throw new HTTPError({ status: 404, message: "No profile with that id." })
-  const etag = formatHistoryEtag(scopeKey, meta)
+  const etag = formatHistoryEtag(scopeKey, { ...meta, pageIds: rows.map(row => row.id).join(",") })
   return { status: 200, etag, body: buildHistoryPage(rows, meta, filters.limit) }
 }
 

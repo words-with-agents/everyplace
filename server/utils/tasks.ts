@@ -9,12 +9,9 @@ import { everyplaceMachines, everyplaceWorkspaces, webhookDeliveries as deliveri
 import { batchQueries, type Db, etagMatches, newId, ownWorkspaceQuery, withBatchTargetCheck } from "./everyplace.ts"
 import { sha256 } from "./tokens.ts"
 import { WorkspaceParams } from "./everyplace-schemas.ts"
-import { WebhookBody, WebhookParams } from "./webhooks.ts"
+import { deliveryVersions, deliveryVersionsSql, WebhookBody, WebhookParams } from "./webhooks.ts"
 
 export const TASKS_CACHE_CONTROL = "private, no-cache"
-const utf8Encoder = new TextEncoder()
-const utf8Bytes = (value: string | null) => value ? utf8Encoder.encode(value).byteLength : 0
-const runnerCode = (runner: "t3" | "claude" | "codex" | null) => runner === "t3" ? 1 : runner === "claude" ? 2 : runner === "codex" ? 3 : 0
 
 // A scheduled task is a `webhooks` row with a schedule. Its runs are webhook deliveries without a payload, so
 // computers claim and report them like any other delivery. `claimDeliveries` queues a due run when a computer asks for work.
@@ -105,29 +102,6 @@ export async function createTask(db: Db, userId: string, body: v.InferOutput<typ
   }
 }
 
-interface TaskRunSummary {
-  taskId: string
-  total: number
-  minId: string
-  maxId: string
-  maxAt: number
-  sumAt: string
-  maxClaimedAt: number
-  sumClaimedAt: string
-  maxFinishedAt: number
-  sumFinishedAt: string
-  queuedCount: number
-  claimedCount: number
-  startedCount: number
-  finishedCount: number
-  failedCount: number
-  expiredCount: number
-  machineCount: number
-  detailLen: number
-  sessionLen: number
-  runnerSum: number
-}
-
 function taskRowsQuery(db: Db, workspaceId: string) {
   return db.select(taskColumns).from(webhooks).where(tasksIn(workspaceId)).orderBy(asc(webhooks.createdAt))
 }
@@ -155,25 +129,7 @@ function taskRunSummaryQuery(db: Db, workspaceId: string) {
   const topRuns = topTaskRunsSubquery(db)
   return db.select({
     taskId: webhooks.id,
-    total: sql<number>`count(${deliveries.id})`.mapWith(Number).as("total"),
-    minId: sql<string>`coalesce(min(${deliveries.id}), '')`.as("min_id"),
-    maxId: sql<string>`coalesce(max(${deliveries.id}), '')`.as("max_id"),
-    maxAt: sql<number>`coalesce(max(${deliveries.at}), 0)`.mapWith(Number).as("max_at"),
-    sumAt: sql<string>`cast(coalesce(sum(${deliveries.at}), 0) as text)`.as("sum_at"),
-    maxClaimedAt: sql<number>`coalesce(max(${deliveries.claimedAt}), 0)`.mapWith(Number).as("max_claimed_at"),
-    sumClaimedAt: sql<string>`cast(coalesce(sum(${deliveries.claimedAt}), 0) as text)`.as("sum_claimed_at"),
-    maxFinishedAt: sql<number>`coalesce(max(${deliveries.finishedAt}), 0)`.mapWith(Number).as("max_finished_at"),
-    sumFinishedAt: sql<string>`cast(coalesce(sum(${deliveries.finishedAt}), 0) as text)`.as("sum_finished_at"),
-    queuedCount: sql<number>`coalesce(sum(case when ${deliveries.state} = 'queued' then 1 else 0 end), 0)`.mapWith(Number).as("queued_count"),
-    claimedCount: sql<number>`coalesce(sum(case when ${deliveries.state} = 'claimed' then 1 else 0 end), 0)`.mapWith(Number).as("claimed_count"),
-    startedCount: sql<number>`coalesce(sum(case when ${deliveries.state} = 'started' then 1 else 0 end), 0)`.mapWith(Number).as("started_count"),
-    finishedCount: sql<number>`coalesce(sum(case when ${deliveries.state} = 'finished' then 1 else 0 end), 0)`.mapWith(Number).as("finished_count"),
-    failedCount: sql<number>`coalesce(sum(case when ${deliveries.state} = 'failed' then 1 else 0 end), 0)`.mapWith(Number).as("failed_count"),
-    expiredCount: sql<number>`coalesce(sum(case when ${deliveries.outcome} = 'expired' then 1 else 0 end), 0)`.mapWith(Number).as("expired_count"),
-    machineCount: sql<number>`count(${deliveries.machineId})`.mapWith(Number).as("machine_count"),
-    detailLen: sql<number>`coalesce(sum(length(cast(${deliveries.detail} as blob))), 0)`.mapWith(Number).as("detail_len"),
-    sessionLen: sql<number>`coalesce(sum(length(cast(${deliveries.sessionId} as blob))), 0)`.mapWith(Number).as("session_len"),
-    runnerSum: sql<number>`coalesce(sum(case when ${deliveries.runner} = 't3' then 1 when ${deliveries.runner} = 'claude' then 2 when ${deliveries.runner} = 'codex' then 3 else 0 end), 0)`.mapWith(Number).as("runner_sum"),
+    versions: deliveryVersionsSql(deliveries, sql`${deliveries.claimedAt}`),
   }).from(webhooks)
     .innerJoin(deliveries, sql`${deliveries}."rowid" in (${topRuns})`)
     .where(tasksIn(workspaceId))
@@ -181,92 +137,16 @@ function taskRunSummaryQuery(db: Db, workspaceId: string) {
     .orderBy(asc(webhooks.id))
 }
 
-function summarizeTaskRuns(runs: Awaited<ReturnType<typeof taskRunsQuery>>): TaskRunSummary[] {
-  const byTask = new Map<string, {
-    total: number
-    minId: string
-    maxId: string
-    maxAt: number
-    sumAt: bigint
-    maxClaimedAt: number
-    sumClaimedAt: bigint
-    maxFinishedAt: number
-    sumFinishedAt: bigint
-    queuedCount: number
-    claimedCount: number
-    startedCount: number
-    finishedCount: number
-    failedCount: number
-    expiredCount: number
-    machineCount: number
-    detailLen: number
-    sessionLen: number
-    runnerSum: number
-  }>()
-  for (const run of runs) {
-    let entry = byTask.get(run.taskId)
-    if (!entry) {
-      entry = {
-        total: 0, minId: "", maxId: "", maxAt: 0, sumAt: 0n, maxClaimedAt: 0, sumClaimedAt: 0n,
-        maxFinishedAt: 0, sumFinishedAt: 0n, queuedCount: 0, claimedCount: 0, startedCount: 0,
-        finishedCount: 0, failedCount: 0, expiredCount: 0, machineCount: 0, detailLen: 0, sessionLen: 0, runnerSum: 0,
-      }
-      byTask.set(run.taskId, entry)
-    }
-    entry.total++
-    if (!entry.minId || run.id < entry.minId) entry.minId = run.id
-    if (!entry.maxId || run.id > entry.maxId) entry.maxId = run.id
-    if (run.at > entry.maxAt) entry.maxAt = run.at
-    entry.sumAt += BigInt(run.at)
-    if (run.claimedAt !== null) {
-      if (run.claimedAt > entry.maxClaimedAt) entry.maxClaimedAt = run.claimedAt
-      entry.sumClaimedAt += BigInt(run.claimedAt)
-    }
-    if (run.finishedAt !== null) {
-      if (run.finishedAt > entry.maxFinishedAt) entry.maxFinishedAt = run.finishedAt
-      entry.sumFinishedAt += BigInt(run.finishedAt)
-    }
-    if (run.state === "queued") entry.queuedCount++
-    else if (run.state === "claimed") entry.claimedCount++
-    else if (run.state === "started") entry.startedCount++
-    else if (run.state === "finished") entry.finishedCount++
-    else if (run.state === "failed") entry.failedCount++
-    if (run.outcome === "expired") entry.expiredCount++
-    if (run.machineId !== null) entry.machineCount++
-    entry.detailLen += utf8Bytes(run.detail)
-    entry.sessionLen += utf8Bytes(run.sessionId)
-    entry.runnerSum += runnerCode(run.runner)
-  }
-  return [...byTask.entries()]
+function summarizeTaskRuns(runs: Awaited<ReturnType<typeof taskRunsQuery>>) {
+  return [...Map.groupBy(runs, run => run.taskId)]
     .sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
-    .map(([taskId, entry]) => ({
-      taskId,
-      total: entry.total,
-      minId: entry.minId,
-      maxId: entry.maxId,
-      maxAt: entry.maxAt,
-      sumAt: entry.sumAt.toString(),
-      maxClaimedAt: entry.maxClaimedAt,
-      sumClaimedAt: entry.sumClaimedAt.toString(),
-      maxFinishedAt: entry.maxFinishedAt,
-      sumFinishedAt: entry.sumFinishedAt.toString(),
-      queuedCount: entry.queuedCount,
-      claimedCount: entry.claimedCount,
-      startedCount: entry.startedCount,
-      finishedCount: entry.finishedCount,
-      failedCount: entry.failedCount,
-      expiredCount: entry.expiredCount,
-      machineCount: entry.machineCount,
-      detailLen: entry.detailLen,
-      sessionLen: entry.sessionLen,
-      runnerSum: entry.runnerSum,
-    }))
+    .map(([taskId, rows]) => ({ taskId, versions: deliveryVersions(rows) }))
 }
 
 function formatTasksEtag(
   workspaceId: string,
   rows: Awaited<ReturnType<typeof taskRowsQuery>>,
-  summaries: readonly TaskRunSummary[],
+  summaries: ReturnType<typeof summarizeTaskRuns>,
 ) {
   const hash = createHash("sha256")
   hash.update(workspaceId)
@@ -278,9 +158,7 @@ function formatTasksEtag(
     hash.update(`\x1f${JSON.stringify(t.schedule)}\x1f${t.nextRunAt ?? ""}\x1f${t.provider}\x1f${t.model}\x1f${JSON.stringify(t.options)}\x1f${t.project.length}:${t.project}\x1f${t.worktreeBase ?? ""}\x1f${t.machineId ?? ""}\x1f${t.anyComputer ? 1 : 0}\x1f${t.createdAt}`)
   }
   hash.update("\0")
-  for (const s of summaries) {
-    hash.update(`\x1e${s.taskId}\x1f${s.total}\x1f${s.minId}\x1f${s.maxId}\x1f${s.maxAt}\x1f${s.sumAt}\x1f${s.maxClaimedAt}\x1f${s.sumClaimedAt}\x1f${s.maxFinishedAt}\x1f${s.sumFinishedAt}\x1f${s.queuedCount}\x1f${s.claimedCount}\x1f${s.startedCount}\x1f${s.finishedCount}\x1f${s.failedCount}\x1f${s.expiredCount}\x1f${s.machineCount}\x1f${s.detailLen}\x1f${s.sessionLen}\x1f${s.runnerSum}`)
-  }
+  hash.update(JSON.stringify(summaries))
   return `W/"${hash.digest("hex")}"`
 }
 

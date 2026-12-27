@@ -1,5 +1,4 @@
 import assert from "node:assert/strict"
-import { createHmac } from "node:crypto"
 import type { DatabaseSync, SQLInputValue } from "node:sqlite"
 import { test } from "node:test"
 import { eq } from "drizzle-orm"
@@ -16,7 +15,7 @@ import { peekReleaseMcpPlan, releaseMcp, releaseMcpFromData } from "../server/ut
 import { skillLibrary, skillTokenRequest } from "../server/utils/skill-library.ts"
 import { createTask, listTasks, listTasksResponse, runTask, TaskBody, TASKS_CACHE_CONTROL, TaskUpdate, updateTask } from "../server/utils/tasks.ts"
 import {
-  claimDeliveries, createWebhook, listWebhooks, listWebhooksResponse, receiveWebhook, reportDelivery,
+  claimDeliveries, createWebhook, listWebhooks, listWebhooksResponse, reportDelivery,
   setWebhookEnabled, WebhookBody, WEBHOOKS_CACHE_CONTROL,
 } from "../server/utils/webhooks.ts"
 import { pairComputer, privateWorkspaces, testAuth, testDb, testKeys } from "./helpers.ts"
@@ -155,7 +154,7 @@ function trackedD1() {
 // 1. History ETag / 304
 // ---------------------------------------------------------------------------
 
-test("workspaceHistoryResponse ETag 304 skips page query, invalidates on new/merged events, and enforces ownership before 304", async () => {
+test("workspaceHistoryResponse ETag 304 skips page payloads, invalidates on new/merged events, and enforces ownership before 304", async () => {
   const env = trackedD1()
   const [ws] = await initializeWorkspaces(env.baseDb, "owner")
   const workspaceId = ws!.id
@@ -185,7 +184,7 @@ test("workspaceHistoryResponse ETag 304 skips page query, invalidates on new/mer
   assert.notEqual(afterCreate.etag, empty200.etag)
   assert.deepEqual(afterCreate.body, await workspaceHistoryPage(env.baseDb, "owner", workspaceId, defaultFilters, []))
 
-  // Matching If-None-Match returns 304 with only 1 O(1) meta query (no page query).
+  // Matching If-None-Match returns 304 with only one metadata query (no event payloads).
   env.reset()
   const hitExact = await workspaceHistoryResponse(env.d1, "owner", workspaceId, defaultFilters, [], afterCreate.etag)
   assert.equal(hitExact.status, 304)
@@ -221,6 +220,18 @@ test("workspaceHistoryResponse ETag 304 skips page query, invalidates on new/mer
   const afterBackdated = await workspaceHistoryResponse(env.d1, "owner", workspaceId, defaultFilters, [], afterMerge.etag)
   assert.equal(afterBackdated.status, 200, "backdated event must invalidate ETag even when headId is unchanged")
   assert.notEqual(afterBackdated.etag, afterMerge.etag)
+
+  // A newer unrelated event keeps the head fixed while a third edit merges below it.
+  await recordHistory(env.baseDb, {
+    workspaceId, type: "teleproxy.hourly", data: { hour: 2, ok: 1, failed: 0 }, at: Date.now() + 60_000,
+  }, "system")
+  const beforeThird = await workspaceHistoryResponse(env.d1, "owner", workspaceId, defaultFilters)
+  assert.equal(beforeThird.status, 200)
+  await saveItem(env.baseDb, "owner", workspaceId, { ...skill, id: created.id, version: once.version + 1, body: skill.body + "\nEdit 3." })
+  const third = await workspaceHistoryResponse(env.d1, "owner", workspaceId, defaultFilters, [], beforeThird.etag)
+  assert.equal(third.status, 200)
+  assert.deepEqual(third.body.usage, beforeThird.body.usage)
+  assert.match(third.body.entries[1]!.text, /×3/)
 
   // Distinct query parameters and `hide` lists must produce distinct ETags.
   const variants = await Promise.all([
@@ -340,6 +351,12 @@ test("listTasksResponse ETag 304 skips run payloads, detects same-length prompt 
   assert.equal(afterStarted.status, 200, "non-latest run claimed->started must invalidate ETag")
   assert.notEqual(afterStarted.etag, afterClaimed.etag)
 
+  await reportDelivery(env.baseDb, laptop, { action: "report", id: olderRun.id, status: "started", runner: "claude", sessionId: "s_new" }, t0 + 42_000)
+  const repeated = await listTasksResponse(env.d1, "owner", workspaceId, afterStarted.etag)
+  assert.equal(repeated.status, 200)
+  assert.notEqual(repeated.etag, afterStarted.etag)
+  assert.equal((await listTasksResponse(env.d1, "owner", workspaceId, repeated.etag)).status, 304)
+
   // Transition olderRun: started -> finished.
   await reportDelivery(env.baseDb, laptop, { action: "report", id: olderRun.id, status: "finished", runner: "claude", sessionId: "s_old", detail: "All green ✅" }, t0 + 43_000)
   const afterFinished = await listTasksResponse(env.d1, "owner", workspaceId, afterStarted.etag)
@@ -386,7 +403,7 @@ test("listWebhooksResponse ETag 304 skips delivery payloads, detects same-length
     machineId: laptop.id,
     signature: { header: "x-sig", encoding: "hex", prefix: "sha256=", secret: "super-secret-signing-key-1234" },
   }))
-  const [, , , hookId, hookToken] = new URL(created.url).pathname.split("/")
+  const [, , , hookId] = new URL(created.url).pathname.split("/")
 
   for (let i = 0; i < 55; i++) {
     await env.baseDb.insert(webhookDeliveries).values({
@@ -426,11 +443,14 @@ test("listWebhooksResponse ETag 304 skips delivery payloads, detects same-length
   assert.notEqual(afterPrompt.etag, first.etag)
 
   // Non-latest delivery transitions queued -> claimed -> started -> failed invalidate ETag at every step.
-  const sigHeader = "sha256=" + createHmac("sha256", "super-secret-signing-key-1234").update("{}").digest("hex")
-  const older = await receiveWebhook(env.baseDb, { id: hookId!, token: hookToken! }, new Request("https://example.org/h", { method: "POST", headers: { "x-sig": sigHeader }, body: "{}" }), t0 + 100_000)
-  const newer = await receiveWebhook(env.baseDb, { id: hookId!, token: hookToken! }, new Request("https://example.org/h", { method: "POST", headers: { "x-sig": sigHeader }, body: "{}" }), t0 + 110_000)
-  assert.equal(older.outcome, "accepted")
-  assert.equal(newer.outcome, "accepted")
+  // Seed the queue without initializing the process-wide webhook rate limiter.
+  const older = { id: "wd_older", at: t0 + 100_000 }
+  const newer = { id: "wd_newer", at: t0 + 110_000 }
+  for (const delivery of [older, newer]) {
+    await env.baseDb.insert(webhookDeliveries).values({
+      ...delivery, webhookId: hookId!, outcome: "accepted", state: "queued", payload: "{}",
+    })
+  }
 
   const withQueued = await listWebhooksResponse(env.d1, "owner", workspaceId, afterPrompt.etag)
   assert.equal(withQueued.status, 200)
@@ -441,9 +461,22 @@ test("listWebhooksResponse ETag 304 skips delivery payloads, detects same-length
   const afterClaim = await listWebhooksResponse(env.d1, "owner", workspaceId, withQueued.etag)
   assert.equal(afterClaim.status, 200, "non-latest delivery queued->claimed must invalidate ETag")
 
+  // Model an expired lease being reclaimed between polls, with no change in state.
+  const other = await machineFromToken(env.baseDb, "Bearer " + (await pairComputer(env.baseDb, "owner", workspaceId, "Other")).token)
+  await env.baseDb.update(webhookDeliveries).set({ machineId: other.id }).where(eq(webhookDeliveries.id, older.id))
+  const reassigned = await listWebhooksResponse(env.d1, "owner", workspaceId, afterClaim.etag)
+  assert.equal(reassigned.status, 200)
+  await env.baseDb.update(webhookDeliveries).set({ machineId: laptop.id }).where(eq(webhookDeliveries.id, older.id))
+
   await reportDelivery(env.baseDb, laptop, { action: "report", id: older.id, status: "started", runner: "t3", sessionId: "t3_1" }, t0 + 112_000)
   const afterStart = await listWebhooksResponse(env.d1, "owner", workspaceId, afterClaim.etag)
   assert.equal(afterStart.status, 200, "non-latest delivery claimed->started must invalidate ETag")
+
+  await reportDelivery(env.baseDb, laptop, { action: "report", id: older.id, status: "started", runner: "t3", sessionId: "t3_2" }, t0 + 112_000)
+  const repeated = await listWebhooksResponse(env.d1, "owner", workspaceId, afterStart.etag)
+  assert.equal(repeated.status, 200)
+  assert.notEqual(repeated.etag, afterStart.etag)
+  assert.equal((await listWebhooksResponse(env.d1, "owner", workspaceId, repeated.etag)).status, 304)
 
   await reportDelivery(env.baseDb, laptop, { action: "report", id: older.id, status: "failed", runner: "t3", sessionId: "t3_1", detail: "Boom 💥" }, t0 + 113_000)
   const afterFail = await listWebhooksResponse(env.d1, "owner", workspaceId, afterStart.etag)
