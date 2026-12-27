@@ -86,8 +86,8 @@ async function remove() {
       </div>
       <UiButton variant="outline" class="text-error" label="Remove" :disabled="busy" @click="removing = true" />
     </div>
-    <UiModal
-      v-model:open="removing" :title="`Remove ${machine.name}?`"
+    <LazyUiModal
+      v-if="removing" v-model:open="removing" :title="`Remove ${machine.name}?`"
       :description="`It keeps the files it already has but stops receiving updates. Pair it again any time.${primary ? ' This profile will have no primary computer.' : ''}`"
     >
       <template #footer>
@@ -97,6 +97,6 @@ async function remove() {
           <UiButton color="error" label="Remove computer" :loading="busy" @click="remove" />
         </div>
       </template>
-    </UiModal>
+    </LazyUiModal>
   </section>
 </template>

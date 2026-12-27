@@ -65,7 +65,8 @@ async function save() {
 
 <template>
   <UiButton v-if="verified.length || existing" variant="outline" icon="i-lucide-route" :label="existing ? 'Manage read preference' : 'Prefer verified reads'" @click="open = true; failure = ''" />
-  <UiModal
+  <LazyUiModal
+    v-if="open"
     v-model:open="open"
     title="Prefer verified reads through Everyplace"
     description="Agents on one computer read these apps through Everyplace before Executor. Writes and other apps stay on Executor."
@@ -106,5 +107,5 @@ async function save() {
         <UiButton :label="existing ? 'Update preference' : 'Add preference'" :disabled="!body" :loading="busy" @click="save" />
       </div>
     </template>
-  </UiModal>
+  </LazyUiModal>
 </template>

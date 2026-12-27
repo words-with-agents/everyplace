@@ -14,7 +14,7 @@ interface Item {
   onSelect?: () => void
 }
 
-defineProps<{ items: Item[][]; content: { align: "start" | "end"; side?: "top" | "bottom" } }>()
+defineProps<{ items: Item[][]; content: { align: "start" | "end"; side?: "top" | "bottom" }; defaultOpen?: boolean }>()
 defineEmits<{ "update:open": [open: boolean] }>()
 const menu = createMenuController()
 
@@ -26,7 +26,7 @@ function select(item: Item) {
 </script>
 
 <template>
-  <Menu :controller="menu" :modal="false" @update:open="$emit('update:open', $event)">
+  <Menu :controller="menu" :modal="false" :default-open="defaultOpen" @update:open="$emit('update:open', $event)">
     <MenuTrigger>
       <template #render="{ props }"><slot :trigger="props" /></template>
     </MenuTrigger>

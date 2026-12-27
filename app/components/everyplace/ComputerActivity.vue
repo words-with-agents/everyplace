@@ -289,12 +289,12 @@ async function reply(row: ComputerSession, answer: string) {
       <ComputerHistory v-if="machine && tab === 'overview' && rows.length" v-model:range="range" :rows="rows" :now="todayMs" @history="history" />
     </template>
 
-    <UiModal
-      :open="!!detail" :title="modalTitle"
-      :description="detail ? agentName(detail.agent) + ' · ' + states[detail.status].label : ''"
+    <LazyUiModal
+      v-if="detail" :open="!!detail" :title="modalTitle"
+      :description="agentName(detail.agent) + ' · ' + states[detail.status].label"
       @update:open="!$event && (selected = '')"
     >
-      <template v-if="detail" #body>
+      <template #body>
         <dl class="grid grid-cols-[auto_1fr] gap-x-5 gap-y-3 text-sm text-muted">
           <dt>Computer</dt><dd>{{ machines.get(detail.machineId)?.name }}</dd>
           <template v-if="detail.project"><dt>Project</dt><dd>{{ detail.project }}</dd></template>
@@ -312,13 +312,13 @@ async function reply(row: ComputerSession, answer: string) {
           />
         </div>
       </template>
-      <template v-if="detail" #footer>
+      <template #footer>
         <div class="flex flex-wrap justify-end gap-2">
           <UiButton variant="ghost" label="View computer" @click="emit('machine', detail.machineId); selected = ''" />
           <UiButton label="Related sessions" @click="history('', detail.project ? '' : detail.agent, detail.project)" />
         </div>
       </template>
-    </UiModal>
+    </LazyUiModal>
   </div>
 </template>
 
