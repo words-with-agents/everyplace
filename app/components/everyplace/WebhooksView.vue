@@ -153,13 +153,13 @@ const runsOn = (hook: Hook) => hook.machineId ? names.value.get(hook.machineId) 
       </li>
     </ul>
 
-    <UiModal v-if="removing" :open="true" title="Delete this webhook?" :description="`${removing.name} and its request history will be removed. Anything still calling its URL will get a 404.`" @update:open="removing = undefined">
+    <LazyUiModal v-if="removing" :open="true" title="Delete this webhook?" :description="`${removing.name} and its request history will be removed. Anything still calling its URL will get a 404.`" @update:open="removing = undefined">
       <template #footer>
         <div class="flex justify-end gap-2">
           <UiButton variant="ghost" label="Keep it" @click="removing = undefined" />
           <UiButton color="error" label="Delete webhook" :loading="busy === removing.id" @click="remove" />
         </div>
       </template>
-    </UiModal>
+    </LazyUiModal>
   </div>
 </template>

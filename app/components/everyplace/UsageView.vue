@@ -327,9 +327,9 @@ const setPrice = (model: string) => { selected.value = undefined; priceFocus.val
     </template>
 
     <UsagePrices v-if="pricesOpen" v-model:open="pricesOpen" v-model:prices="prices" :models="merged.models" :focus="priceFocus" />
-    <UiModal :open="!!selectedModel" :title="selectedModel?.model ?? 'Model'" :description="selectedModel ? PROVIDERS[selectedModel.provider].label : ''" @update:open="selected = undefined">
+    <LazyUiModal v-if="selectedModel" :open="!!selectedModel" :title="selectedModel.model" :description="PROVIDERS[selectedModel.provider].label" @update:open="selected = undefined">
       <template #body>
-        <dl v-if="selectedModel" class="grid grid-cols-2 gap-x-6 gap-y-4 text-sm">
+        <dl class="grid grid-cols-2 gap-x-6 gap-y-4 text-sm">
           <div v-for="[label, value] in ([
             ['Cost', selectedModel.priced ? formatUsd(selectedModel.costUsd) : 'Unpriced'],
             ['Processed tokens', formatTokens(selectedModel.totalTokens)],
@@ -348,7 +348,7 @@ const setPrice = (model: string) => { selected.value = undefined; priceFocus.val
           </div>
         </dl>
       </template>
-      <template #footer><UiButton v-if="selectedModel" variant="outline" label="Set price" icon="i-lucide-sliders-horizontal" @click="setPrice(selectedModel.model)" /></template>
-    </UiModal>
+      <template #footer><UiButton variant="outline" label="Set price" icon="i-lucide-sliders-horizontal" @click="setPrice(selectedModel.model)" /></template>
+    </LazyUiModal>
   </div>
 </template>

@@ -1,3 +1,4 @@
+import { MAX_ITEMS_BATCH, MAX_ITEMS_BATCH_BODY } from "../../shared/items-batch.ts"
 import type { Row } from "@loadsheet/harnesses/workflows"
 import { distinctLimitationRows, type LimitationRow, validLimitationRow } from "../../cli/src/usage/limitations.mjs"
 import { label as usageLabel } from "../../cli/src/usage/label.mjs"
@@ -48,6 +49,23 @@ export const ItemBody = v.pipe(
   ),
   v.check((item) => item.kind !== "connection" || isConnectionUrl(item.body), "Use a public HTTPS server address without credentials."),
   v.check((item) => item.kind === "connection" || item.body.trim().length > 0, "Write something first."),
+)
+
+export { MAX_ITEMS_BATCH, MAX_ITEMS_BATCH_BODY, MAX_ITEMS_BATCH_REQUEST_BYTES } from "../../shared/items-batch.ts"
+
+export const saveItemsBatchInput = v.pipe(
+  v.strictObject({
+    items: v.pipe(v.array(ItemBody), v.minLength(1), v.maxLength(MAX_ITEMS_BATCH)),
+    profile: v.optional(ImportProfile),
+  }),
+  v.check((input) => {
+    let total = 0
+    for (const item of input.items) {
+      total += item.body.length
+      if (total > MAX_ITEMS_BATCH_BODY) return false
+    }
+    return true
+  }, "Batch body exceeds the 4 MB limit."),
 )
 
 function isConnectionUrl(value: string) {

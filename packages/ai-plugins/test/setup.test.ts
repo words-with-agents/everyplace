@@ -191,3 +191,73 @@ test("saved products survive conflicting listings arriving and leaving", () => {
   assert.equal(pluginSetup([saved], after)?.single?.name, "Atlas Finance")
   assert.equal(pluginSetup([saved], publicCatalog([], { ...update, listings, openai: [] })), undefined)
 })
+
+test("pluginSetup deduplicates repeated IDs, preserves catalog order, and handles empty or unknown sets", () => {
+  const setup = pluginSetup(["slack", "notion", "slack", "notion", "missing", "gmail", "missing"])!
+  assert.equal(setup.single, undefined)
+  assert.equal(setup.trust, undefined)
+  assert.deepEqual(setup.sources, {})
+  assert.equal(
+    setup.prompt,
+    "Help me set up Notion, Gmail, Slack in this account. Guide me through the official integrations I still need. Ask before making changes.",
+  )
+  const single = pluginSetup(["notion", "notion", "unknown"])!
+  assert.equal(single.single?.id, "notion")
+  assert.equal(single.trust, "high")
+  assert.equal(pluginSetup([]), undefined)
+  assert.equal(pluginSetup(["unknown", "unknown"]), undefined)
+})
+
+test("publicCatalog keeps priority tiers and conflicting slugs identical in forward and reversed feed order", () => {
+  const makeListings = () => [
+    { id: "linear", slug: "linear-connector", tier: "partner" as const, name: "Linear", description: "Reviewed" },
+    { id: "linear", slug: "linear", tier: "partner" as const, name: "Linear", description: "Bare" },
+    { id: "zeta", slug: "zeta", tier: "partner" as const, name: "Zeta", description: "Bare zeta" },
+    { id: "zeta", slug: "zeta-connector", tier: "partner" as const, name: "Zeta", description: "Connector zeta" },
+    { id: "zeta", slug: "zeta", kind: "plugin" as const, name: "Zeta", description: "Plugin zeta" },
+    { id: "invalid/slug", slug: "invalid/slug", tier: "partner" as const, name: "Bad", description: "Ignored" },
+  ]
+  const forward = publicCatalog([], { version: 1, unavailable: [], notionInstall: false, listings: makeListings() })
+  const reversed = publicCatalog([], { version: 1, unavailable: [], notionInstall: false, listings: makeListings().reverse() })
+  assert.deepEqual(reversed, forward)
+  const linear = forward.find(item => item.id === "linear")!
+  assert.equal(linear.claude, "linear-connector")
+  const zetas = forward.filter(item => item.name === "Zeta")
+  assert.equal(zetas.length, 2)
+  assert.deepEqual(zetas.map(item => [item.id, item.claude, item.claudePlugin]), [
+    ["zeta", "zeta", "zeta"],
+    ["connector:zeta-connector:zeta", "zeta-connector", undefined],
+  ])
+})
+
+test("publicCatalog sorts non-ASCII names identically to localeCompare('en') and handles empty optional arrays", () => {
+  const names = ["Éclair", "eclair", "Über", "uber", "Äpfel", "Ångström", "café", "cafe", "Zebra", "alpha"]
+  const listings = names.map((name, i) => ({
+    id: `app-${i}`,
+    slug: `app-${i}`,
+    tier: "partner" as const,
+    name,
+    description: `Desc ${i}`,
+  }))
+  const catalog = publicCatalog([], {
+    version: 1,
+    listings,
+    unavailable: [],
+    notionInstall: false,
+  })
+  const actual = catalog.filter(item => item.storeId?.startsWith("app-")).map(item => item.name)
+  const expected = [...names].sort((a, b) => a.localeCompare(b, "en"))
+  assert.deepEqual(actual, expected)
+
+  const withEmptyOptionals = publicCatalog([], {
+    version: 1,
+    listings: [],
+    openai: [],
+    checks: [],
+    unavailable: [],
+    notionInstall: false,
+  })
+  assert.equal(withEmptyOptionals.length, plugins.length)
+  assert.equal(withEmptyOptionals.find(item => item.id === "notion")?.mcp, getPlugin("notion")?.mcp)
+  assert.equal(withEmptyOptionals.find(item => item.id === "notion")?.chatgpt, undefined)
+})

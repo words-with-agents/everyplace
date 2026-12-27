@@ -508,6 +508,7 @@ test("TeleproxyView uses 60s clock bucket and precomputed account Maps with exac
     },
   })
   app.component("UiModal", modalComp)
+  app.component("LazyUiModal", modalComp)
   app.component("UiButton", vue.defineComponent({
     props: ["label", "ariaLabel"],
     emits: ["click"],
@@ -849,12 +850,14 @@ test("ComputersView guards ComputerList behind choosing modal and formats offlin
     render: () => vue.h(ComputersView, { ref: child, workspace, refresh: async () => {} }),
   })
   app.config.warnHandler = () => {}
-  app.component("UiModal", vue.defineComponent({
+  const choosingModalComp = vue.defineComponent({
     props: ["open"],
     setup(_props, { slots }) {
       return () => vue.h("div", [slots.body?.()])
     },
-  }))
+  })
+  app.component("UiModal", choosingModalComp)
+  app.component("LazyUiModal", choosingModalComp)
   for (const name of ["UiButton", "UiIcon"]) app.component(name, { render: () => vue.h("span") })
   app.mount(root)
   t.after(() => app.unmount())

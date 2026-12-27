@@ -13,8 +13,8 @@ import { workspaceView, type View } from "../../shared/workspace-routes"
 import { resolvePromptItemId } from "../utils/action-prompt"
 import { hasNewRelease, latestRelease } from "../utils/releases"
 import { linkedTargetId, navigateWorkspace, openOrganizationRoute, openWorkspaceItem, replaceWithCreatedSkill, workspaceDestination } from "../utils/workspace-navigation"
-import { connectionCatalog, logoSpriteVersion, type CatalogApp } from "../utils/connection-catalog"
-import { connectionRows, indexCatalog, inventoryDisplay } from "../utils/connection-migration"
+import type { CatalogApp } from "../utils/connection-catalog"
+import type { ConnectionInventoryApp, ConnectionRow } from "../utils/connection-migration"
 import "./everyplace/workspace.css"
 import type { PaletteTarget } from "./everyplace/CommandPalette.vue"
 import type ComputersViewType from "./everyplace/ComputersView.vue"
@@ -56,23 +56,65 @@ const railMotionRoot = useTemplateRef<HTMLDivElement>("railMotionRoot")
 const finishEditing = () => skillsView.value?.finishEditing() ?? itemsView.value?.finishEditing() ?? Promise.resolve(true)
 defineExpose({ finishEditing })
 
-// The rail surface is a ViteHub motion panel: load and scope the motion layer to the rail while Workspace is mounted.
+// The rail surface is a ViteHub motion panel: load and scope the motion layer on first rail interaction,
+// and skip it completely when the user prefers reduced motion.
 let stopRailMotion: (() => void) | undefined
+let railMotionLoading = false
 let workspaceUnmounted = false
-onMounted(() => {
-  if (import.meta.server) return
+function ensureRailMotion() {
+  if (import.meta.server || workspaceUnmounted || stopRailMotion || railMotionLoading) return
+  if (typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return
   const root = railMotionRoot.value
   if (!root) return
+  railMotionLoading = true
   void import("vite-hub/ui/motion/core").then(({ installMotion, panelEffect }) => {
+    railMotionLoading = false
     if (workspaceUnmounted) return
     stopRailMotion = installMotion(root, { effects: [panelEffect] })
+  }, () => {
+    railMotionLoading = false
   })
-})
+}
 onBeforeUnmount(() => {
   workspaceUnmounted = true
   stopRailMotion?.()
   stopRailMotion = undefined
 })
+
+let dropdownPromise: Promise<unknown> | undefined
+function preloadDropdown() {
+  if (import.meta.server) return Promise.resolve()
+  if (!dropdownPromise) {
+    dropdownPromise = import("./ui/DropdownMenu.vue").catch((err) => {
+      dropdownPromise = undefined
+      throw err
+    })
+  }
+  return dropdownPromise
+}
+const workspaceMenuMounted = ref(false)
+const accountMenuMounted = ref(false)
+let pendingMenu: typeof workspaceMenuMounted | undefined
+function openDeferredMenu(target: typeof workspaceMenuMounted) {
+  if (target.value || pendingMenu === target) return
+  if (target === workspaceMenuMounted) void refreshList()
+  const loading = !!pendingMenu
+  pendingMenu = target
+  if (loading) return
+  void preloadDropdown().then(() => {
+    if (!workspaceUnmounted && pendingMenu) pendingMenu.value = true
+    pendingMenu = undefined
+  }, () => {
+    pendingMenu = undefined
+  })
+}
+const openWorkspaceMenu = () => openDeferredMenu(workspaceMenuMounted)
+const openAccountMenu = () => openDeferredMenu(accountMenuMounted)
+function onMenuTriggerKeydown(event: KeyboardEvent, open: () => void) {
+  if (event.key !== "Enter" && event.key !== " " && event.key !== "ArrowDown") return
+  event.preventDefault()
+  open()
+}
 
 const requestFetch = useRequestFetch()
 const colorMode = useColorMode()
@@ -288,6 +330,9 @@ function exitGuide() {
 }
 const explorer = computed(() => ["skills", "connections", "scripts", "instructions"].includes(view.value))
 const sidebarOpen = ref(false)
+watch(sidebarOpen, (open) => {
+  if (open) ensureRailMotion()
+})
 const openMenu = ref<{ $el: HTMLElement }>()
 
 function href(next: View) {
@@ -361,26 +406,94 @@ const itemCounts = computed(() => {
   return counts
 })
 const count = (kind: Kind) => itemCounts.value[kind]
+type ConnectionMigrationModule = typeof import("../utils/connection-migration")
+type ConnectionCatalogModule = typeof import("../utils/connection-catalog")
+
+const EMPTY_INVENTORY: ConnectionInventoryApp[] = []
+const EMPTY_ROWS: ConnectionRow<Item>[] = []
+const migrationMod = shallowRef<ConnectionMigrationModule>()
+const catalogMod = shallowRef<ConnectionCatalogModule>()
+let migrationPromise: Promise<ConnectionMigrationModule> | undefined
+let catalogModPromise: Promise<ConnectionCatalogModule> | undefined
+
+function loadMigrationModule() {
+  if (migrationMod.value) return Promise.resolve(migrationMod.value)
+  if (!migrationPromise) {
+    migrationPromise = import("../utils/connection-migration").then((mod) => {
+      migrationMod.value = mod
+      return mod
+    }, (err) => {
+      migrationPromise = undefined
+      throw err
+    })
+  }
+  return migrationPromise
+}
+
+function loadCatalogModule() {
+  if (catalogMod.value) return Promise.resolve(catalogMod.value)
+  if (!catalogModPromise) {
+    catalogModPromise = import("../utils/connection-catalog").then((mod) => {
+      catalogMod.value = mod
+      return mod
+    }, (err) => {
+      catalogModPromise = undefined
+      throw err
+    })
+  }
+  return catalogModPromise
+}
+
+const searchOpen = ref(false)
+const searchMounted = ref(false)
+const needsConnectionHelpers = computed(() =>
+  view.value === "connections"
+  || view.value === "plugins"
+  || searchMounted.value
+  || guided.value
+  || Boolean(workflow.value),
+)
+watch(needsConnectionHelpers, (needed) => {
+  if (needed && !import.meta.server) void loadMigrationModule()
+}, { immediate: true })
+
 const connections = computed(() => items.value?.filter(item => item.kind === "connection") ?? [])
 const rawInventory = computed(() => workspace.value?.inventory)
-const inventory = computed(() => inventoryDisplay(rawInventory.value, connections.value))
-const { data: catalog, status: catalogStatus, execute: loadCatalog } = useFetch<CatalogApp[]>(`/executor-catalog.json?v=${logoSpriteVersion}`, {
-  server: false, deep: false, transform: connectionCatalog, immediate: false,
-})
-const catalogIndex = computed(() => catalog.value ? indexCatalog(catalog.value) : undefined)
+const inventory = computed(() => migrationMod.value ? migrationMod.value.inventoryDisplay(rawInventory.value, connections.value) : EMPTY_INVENTORY)
+const catalog = shallowRef<CatalogApp[]>()
+const catalogStatus = ref<"idle" | "pending" | "success" | "error">("idle")
+let catalogFetch: Promise<void> | undefined
+function loadCatalog() {
+  if (import.meta.server || catalogStatus.value === "pending") return catalogFetch
+  catalogStatus.value = "pending"
+  catalogFetch = (async () => {
+    try {
+      const mod = await loadCatalogModule()
+      const snapshot = await $fetch<CatalogApp[]>(`/executor-catalog.json?v=${mod.logoSpriteVersion}`)
+      catalog.value = mod.connectionCatalog(snapshot)
+      catalogStatus.value = "success"
+    } catch {
+      catalogStatus.value = "error"
+    } finally {
+      catalogFetch = undefined
+    }
+  })()
+  return catalogFetch
+}
+const catalogIndex = computed(() => catalog.value && migrationMod.value ? migrationMod.value.indexCatalog(catalog.value) : undefined)
 const needsCatalog = computed(() =>
   (view.value === "connections" || view.value === "plugins")
-  && (inventory.value.length > 0 || connections.value.length > 0 || !!linkedAppId.value),
+  && ((rawInventory.value?.apps.length ?? 0) > 0 || connections.value.length > 0 || !!linkedAppId.value),
 )
 function loadCatalogIfNeeded() {
   if (needsCatalog.value && catalogStatus.value === "idle") void loadCatalog()
 }
 onMounted(loadCatalogIfNeeded)
 watch(needsCatalog, loadCatalogIfNeeded)
-const rows = computed(() => connectionRows(connections.value, inventory.value, catalogIndex.value ?? []))
+const rows = computed(() => migrationMod.value ? migrationMod.value.connectionRows(connections.value, inventory.value, catalogIndex.value ?? []) : EMPTY_ROWS)
 const connectionCount = computed(() => {
   // Catalog URLs and setup names can merge saved connections into inventory rows.
-  if (!catalogIndex.value && connections.value.length && inventory.value.some(app => !app.url)) return 0
+  if (!migrationMod.value || (!catalogIndex.value && connections.value.length && inventory.value.some(app => !app.url))) return 0
   return rows.value.length
 })
 const permitted = (link: { view: View }) => props.user.views.includes(link.view)
@@ -429,10 +542,9 @@ const pinned = computed(() => hasSidebar.value ? doublePinned.value : singlePinn
 function togglePin() {
   const preference = hasSidebar.value ? doublePinned : singlePinned
   preference.value = !preference.value
+  if (!preference.value) ensureRailMotion()
 }
 
-const searchOpen = ref(false)
-const searchMounted = ref(false)
 const railSearch = ref<{ $el: HTMLElement }>()
 let searchOpener: HTMLElement | null = null
 let searchFromSidebar = false
@@ -681,7 +793,7 @@ const accountMenu = computed(() => [
 
 <template>
   <div class="everyplace flex h-dvh overflow-hidden bg-default text-default">
-    <div ref="railMotionRoot" class="contents">
+    <div ref="railMotionRoot" class="contents" @pointerover="ensureRailMotion" @focusin="ensureRailMotion">
     <PrimitiveRail
       v-model:open="sidebarOpen"
       :drawer="!desktop"
@@ -689,10 +801,11 @@ const accountMenu = computed(() => [
       close-label="Close sidebar"
       class="everyplace-rail"
       :class="{ 'rail-pinned': desktop && pinned }"
+      @pointerenter="ensureRailMotion"
     >
       <template #header="{ expanded }">
         <div class="flex items-center">
-          <UiDropdownMenu v-if="current" :items="workspaceItems" @update:open="$event && refreshList()" :content="{ align: 'start', side: 'bottom' }">
+          <LazyUiDropdownMenu v-if="current && workspaceMenuMounted" :default-open="true" :items="workspaceItems" @update:open="$event && refreshList()" :content="{ align: 'start', side: 'bottom' }">
             <template #default="{ trigger }">
               <PrimitiveRailItem v-bind="trigger" @pointerdown.stop :label="title" :aria-label="`Switch profile or organization, ${title}`">
                 <UiIcon v-if="organization" name="i-lucide-building-2" />
@@ -715,7 +828,35 @@ const accountMenu = computed(() => [
             <template #footer>
               <ComputerMenu v-if="workspace?.machines.length" :workspace="workspace" :desktop="desktop" />
             </template>
-          </UiDropdownMenu>
+          </LazyUiDropdownMenu>
+          <PrimitiveRailItem
+            v-else-if="current"
+            aria-haspopup="menu"
+            aria-expanded="false"
+            :label="title"
+            :aria-label="`Switch profile or organization, ${title}`"
+            @pointerdown.stop
+            @pointerenter="preloadDropdown()"
+            @focus="preloadDropdown()"
+            @click="openWorkspaceMenu()"
+            @keydown="onMenuTriggerKeydown($event, openWorkspaceMenu)"
+          >
+            <UiIcon v-if="organization" name="i-lucide-building-2" />
+            <UiAvatar v-else-if="current.logo" :src="current.logo" :alt="current.name" size="sm" class="rounded-lg!" />
+            <span v-else class="grid size-7 shrink-0 place-items-center rounded-lg bg-inverted text-inverted">
+              <UiIcon :name="current.personal ? 'i-mingcute-home-3-line' : 'i-mingcute-briefcase-line'" />
+            </span>
+            <span v-if="invitations.length" class="absolute ml-5 -mt-5 size-2 rounded-full bg-action" aria-label="Pending invitations" />
+            <template #label>
+              <span class="flex items-center gap-2 ps-2">
+                <span class="min-w-0 flex-1">
+                  <span class="block truncate font-semibold text-default">{{ title }}</span>
+                  <span v-if="selectedComputer" class="block truncate text-xs text-muted">{{ selectedComputer.name }}</span>
+                </span>
+                <UiIcon name="i-lucide-chevrons-up-down" class="shrink-0 text-muted" />
+              </span>
+            </template>
+          </PrimitiveRailItem>
           <UiButton v-if="desktop && (expanded || pinned)" size="sm" variant="ghost" class="shrink-0"
             :aria-label="pinned ? 'Unpin sidebar' : 'Pin sidebar'" :icon="pinned ? 'i-lucide-panel-left-close' : 'i-lucide-pin'" @click="togglePin" />
         </div>
@@ -751,10 +892,10 @@ const accountMenu = computed(() => [
       </PrimitiveRailGroup>
       <template #footer="{ expanded }">
         <div v-if="more && (expanded || pinned) && activity.length" class="flex justify-between border-t border-default pt-2">
-          <UiTooltip v-for="link in activity" :key="link.view" v-slot="{ trigger }" :text="link.label">
+          <LazyUiTooltip v-for="link in activity" :key="link.view" v-slot="{ trigger }" :text="link.label">
             <UiButton v-bind="trigger" class="size-9 shrink-0 pointer-coarse:size-11" variant="ghost" :icon="link.icon" :aria-label="link.label"
               :aria-current="link.view === view ? 'page' : undefined" @click="link.onSelect()" />
-          </UiTooltip>
+          </LazyUiTooltip>
         </div>
         <PrimitiveRailItem v-if="!desktop" :label="changelog.label" aria-haspopup="dialog" @click="changelog.onSelect">
           <UiIcon :name="changelog.icon" />
@@ -763,7 +904,7 @@ const accountMenu = computed(() => [
         <PrimitiveRailItem v-if="updateReady" label="Update ready" aria-haspopup="dialog" @click="confirmUpdate()">
           <UiIcon name="i-mingcute-refresh-2-line" />
         </PrimitiveRailItem>
-        <UiDropdownMenu :items="accountMenu" :content="{ align: 'start', side: 'top' }">
+        <LazyUiDropdownMenu v-if="accountMenuMounted" :default-open="true" :items="accountMenu" :content="{ align: 'start', side: 'top' }">
           <template #default="{ trigger }">
             <PrimitiveRailItem v-bind="trigger" @pointerdown.stop :label="`Account and settings, ${user.name}`">
               <UiAvatar :src="user.image ?? undefined" :alt="user.name" size="sm" class="ring-1 ring-default" />
@@ -779,7 +920,30 @@ const accountMenu = computed(() => [
               <span v-if="desktop && unread" class="absolute ml-5 -mt-5 size-1.5 rounded-full bg-action" />
             </PrimitiveRailItem>
           </template>
-        </UiDropdownMenu>
+        </LazyUiDropdownMenu>
+        <PrimitiveRailItem
+          v-else
+          aria-haspopup="menu"
+          aria-expanded="false"
+          :label="`Account and settings, ${user.name}`"
+          @pointerdown.stop
+          @pointerenter="preloadDropdown()"
+          @focus="preloadDropdown()"
+          @click="openAccountMenu()"
+          @keydown="onMenuTriggerKeydown($event, openAccountMenu)"
+        >
+          <UiAvatar :src="user.image ?? undefined" :alt="user.name" size="sm" class="ring-1 ring-default" />
+          <template #label>
+            <span class="flex items-center gap-2 ps-2">
+              <span class="min-w-0 flex-1">
+                <span class="block truncate font-medium text-default">{{ user.name }}</span>
+                <span class="block truncate text-xs text-muted">{{ user.email }}</span>
+              </span>
+              <UiIcon name="i-lucide-ellipsis" class="shrink-0 text-muted" />
+            </span>
+          </template>
+          <span v-if="desktop && unread" class="absolute ml-5 -mt-5 size-1.5 rounded-full bg-action" />
+        </PrimitiveRailItem>
       </template>
     </PrimitiveRail>
     </div>

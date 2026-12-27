@@ -2,7 +2,7 @@
 import assert from "node:assert/strict"
 import { mkdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { test } from "node:test"
+import { describe, test } from "node:test"
 import { fileURLToPath } from "node:url"
 // @ts-expect-error plain JavaScript helper
 import * as harness from "./connection-setup-helper.mjs"
@@ -10,6 +10,7 @@ const { CALENDAR_URL, sandbox } = harness as any
 const cli = fileURLToPath(new URL("../cli/bin/everyplace.mjs", import.meta.url))
 const helper = new URL("./connection-setup-helper.mjs", import.meta.url).href
 
+describe("connection grants", { concurrency: 6 }, () => {
 test("a revoke made while grant --reads waits for the server is kept", { timeout: 30_000 }, async t => {
   const box = sandbox(t)
   box.register("google_calendar", CALENDAR_URL)
@@ -111,4 +112,5 @@ test("grants import keeps the match of a write the file already holds", { timeou
   assert.deepEqual(box.grants(), before)
   writeFileSync(writes, JSON.stringify(before.writes))
   assert.equal((await box.cli(["connections", "grants", "import", "--", "--writes-from", writes])).code, 0)
+})
 })

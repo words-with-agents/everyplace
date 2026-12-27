@@ -326,7 +326,7 @@ async function applyReset() {
       </div>
     </div>
 
-    <UiModal v-model:open="desktop" title="Everyplace Desktop" description="See remaining quotas, renewal times and saved resets in your Mac menu bar or Windows tray.">
+    <LazyUiModal v-if="desktop" v-model:open="desktop" title="Everyplace Desktop" description="See remaining quotas, renewal times and saved resets in your Mac menu bar or Windows tray.">
       <template #body>
         <div class="divide-y divide-default text-sm">
           <a
@@ -344,23 +344,23 @@ async function applyReset() {
           <a :href="release" class="underline" target="_blank" rel="noopener noreferrer">Release notes and checksums</a>
         </p>
       </template>
-    </UiModal>
-    <UiModal v-model:open="settings" title="Teleproxy settings" hide-description description="Choose a primary server, share quotas or add an account.">
+    </LazyUiModal>
+    <LazyUiModal v-if="settings" v-model:open="settings" title="Teleproxy settings" hide-description description="Choose a primary server, share quotas or add an account.">
       <template #body><TeleproxySettings v-if="settings" :accounts="accounts" :now="now" :has-reader="data?.hasReader" @reader-changed="reload()" :workspace="workspace" :refresh="refresh" @computers="$emit('computers')" /></template>
-    </UiModal>
-    <UiModal :open="!!limits" :title="limits?.name ?? 'Account limits'" :description="limits?.provider === 'antigravity' ? 'The sidebar shows the lowest model group quota.' : 'The sidebar shows the lower of the 5-hour and weekly quotas.'" @update:open="peek = ''">
-      <template #body><TeleproxyLimits v-if="limits" :account="limits" :now="now" /></template>
-      <template #footer><UiButton v-if="limits" label="Open account" @click="open(limits.id)" /></template>
-    </UiModal>
-    <UiModal :open="!!confirmation" title="Use one Codex reset?" description="The primary server will check that the account is still eligible." @update:open="confirmation = undefined">
+    </LazyUiModal>
+    <LazyUiModal v-if="limits" :open="!!limits" :title="limits.name" :description="limits.provider === 'antigravity' ? 'The sidebar shows the lowest model group quota.' : 'The sidebar shows the lower of the 5-hour and weekly quotas.'" @update:open="peek = ''">
+      <template #body><TeleproxyLimits :account="limits" :now="now" /></template>
+      <template #footer><UiButton label="Open account" @click="open(limits.id)" /></template>
+    </LazyUiModal>
+    <LazyUiModal v-if="confirmation" :open="!!confirmation" title="Use one Codex reset?" description="The primary server will check that the account is still eligible." @update:open="confirmation = undefined">
       <template #body>
-        <p v-if="confirmation">This spends one of {{ (resetsById.get(confirmation.account.id) ?? savedResets(confirmation.account, now))?.count }} saved resets for <strong>{{ confirmation.account.name }}</strong> on {{ primary?.name }}. You can't undo it.</p>
+        <p>This spends one of {{ (resetsById.get(confirmation.account.id) ?? savedResets(confirmation.account, now))?.count }} saved resets for <strong>{{ confirmation.account.name }}</strong> on {{ primary?.name }}. You can't undo it.</p>
       </template>
       <template #footer>
         <UiButton variant="ghost" label="Cancel" @click="confirmation = undefined" />
-        <UiButton label="Use one reset" :loading="busy" :disabled="!confirmation || confirmation.snapshot !== report?.snapshot || !canReset(confirmation.account)" @click="applyReset" />
+        <UiButton label="Use one reset" :loading="busy" :disabled="confirmation.snapshot !== report?.snapshot || !canReset(confirmation.account)" @click="applyReset" />
       </template>
-    </UiModal>
+    </LazyUiModal>
   </div>
 </template>
 

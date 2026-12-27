@@ -18,7 +18,7 @@ const loadError = { props: ["title", "description", "label"], render(this: { tit
 export function component(filename: string, globals: Record<string, unknown>, modules: Record<string, unknown>, inlineTemplate = true): unknown {
   const source = readFileSync(new URL(`../app/components/everyplace/${filename}`, import.meta.url), "utf8")
   const script = compileScript(parse(source, { filename }).descriptor, { id: filename, inlineTemplate, templateOptions: { ssr: true } })
-  const { code } = transformSync(`import { computed, ref, toRef, watch, onMounted, useTemplateRef, useId } from "vue";\n${script.content}`, { loader: "ts", format: "cjs" })
+  const { code } = transformSync(`import { computed, ref, toRef, watch, onMounted, useTemplateRef, useId } from "vue";\n${script.content}`, { loader: "ts", format: "cjs", supported: { "dynamic-import": false } })
   const module = { exports: {} as { default?: unknown } }
   const load = (name: string) => name === "vue" ? vue : name === "vue/server-renderer" ? serverRenderer : modules[name] ?? (name.endsWith("/LoadError.vue") ? loadError : name.endsWith(".vue") ? stub(name) : {})
   new Function("require", "module", ...Object.keys(globals), code)(load, module, ...Object.values(globals))

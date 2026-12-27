@@ -2,6 +2,9 @@
 // imports) and in the browser (skill indexes). Downloads and gzip output stop at their byte limits
 // while streaming tar entries directly without buffering the unpacked archive.
 import { skillFields } from "./skill-fields.ts"
+import { skillSlug } from "./skill-slug.ts"
+
+export { skillSlug }
 
 export interface ImportedSkill {
   name: string
@@ -692,15 +695,6 @@ export async function untar(data: ArchiveInput, keep: (path: string) => boolean,
     await source.close()
   }
 }
-
-export const skillSlug = (text: string) =>
-  text
-    .toLowerCase()
-    .normalize("NFKD")
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-/, "")
-    .slice(0, 64)
-    .replace(/-$/, "")
 
 export function skillName(body: string, folder: string) {
   return skillSlug(skillFields(body).name || folder) || "skill"

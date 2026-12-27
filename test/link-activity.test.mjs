@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process"
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { test } from "node:test"
+import { describe, test } from "node:test"
 import { recordAction } from "../cli/src/actions.mjs"
 import { linkEnabled, saveSessionPolicy } from "../cli/src/link-policy.mjs"
 import { activityMethods, ask } from "../cli/src/link-activity.mjs"
@@ -36,6 +36,7 @@ function codexSession(home, now) {
   return { file, event }
 }
 
+describe("link activity (isolated)", { concurrency: 6 }, () => {
 test("activity.list returns this computer's sessions and goes idle after 120 seconds", async (t) => {
   const { home, where } = setup(t)
   let now = Date.now()
@@ -83,7 +84,7 @@ test("ask reaches a paired device as a waiting row and returns the answer given 
 test("an expired question fails and is closed to answers", async (t) => {
   const { where, lines, log } = setup(t)
   const { "activity.list": list, "activity.answer": answer } = activityMethods({ where })
-  await assert.rejects(ask("Continue?", { choice: ["A", "B"], timeout: "1" }, where, log), /timed out/)
+  await assert.rejects(ask("Continue?", { choice: ["A", "B"], timeoutMs: 50 }, where, log), /timed out/)
   assert.deepEqual(lines, [])
   const [row] = (await list.run()).sessions.filter(session => session.agent === "Everyplace")
   assert.equal(row.status, "failed")
@@ -91,13 +92,19 @@ test("an expired question fails and is closed to answers", async (t) => {
 })
 
 test("ask keeps its validation rules and works without pairing", async (t) => {
-  const { where, env, log } = setup(t)
+  const { where, log } = setup(t)
   await assert.rejects(ask("Continue?", { choice: ["Yes", " Yes "] }, where, log), /choices/)
   await assert.rejects(ask("Continue?", { choice: ["A", "B"], timeout: "1801" }, where, log), /timeout/)
   await assert.rejects(ask("Open /etc/passwd", { choice: ["A", "B"] }, where, log), /local paths/)
   rmSync(where.config)
-  await assert.rejects(main(["ask", "Which?", "--choice", "A", "--choice", "B", "--timeout", "1"], { env, log }), /timed out/)
+  await assert.rejects(ask("Which?", { choice: ["A", "B"], timeoutMs: 50 }, where, log), /timed out/)
   assert.equal(readdirSync(join(where.data, "link", "questions")).length, 1)
+})
+
+test("CLI ask --timeout 0 and --timeout 1801 still reject", async (t) => {
+  const { env, log } = setup(t)
+  await assert.rejects(main(["ask", "Which?", "--choice", "A", "--choice", "B", "--timeout", "0"], { env, log }), /timeout/)
+  await assert.rejects(main(["ask", "Which?", "--choice", "A", "--choice", "B", "--timeout", "1801"], { env, log }), /timeout/)
 })
 
 test("jobs.report returns this computer's fleetjobs report, or none when fleetjobs is not installed", async (t) => {
@@ -187,79 +194,6 @@ test("sync --watch follows the account switch across separate hosts", async (t) 
   assert.deepEqual(methods["actions.list"].run().computers, ["host-1"])
   await host.tick()
   assert.deepEqual(started, [1, "closed", 1])
-})
-
-test("a sync reply for a replaced pairing cannot change the account or run hooks", async (t) => {
-  const { config, where, env, log } = setup(t, false)
-  const pool = join(where.home, "pool")
-  const hooks = t.mock.fn()
-  t.mock.method(globalThis, "fetch", async () => {
-    writeFileSync(where.config, JSON.stringify({ ...config, token: "new" }))
-    return Response.json({ revision: 1, accountSelection: { codex: "work" }, hooks: true })
-  })
-  await assert.rejects(syncOnce({ config, where, env: { ...env, TELEPROXY_POOL_DIR: pool },
-    since: -1, applied: -1, log, hooks }), { status: 401 })
-  assert.equal(existsSync(join(pool, "selection.json")), false)
-  assert.equal(hooks.mock.callCount(), 0)
-  assert.equal(existsSync(join(where.data, "agent-files-sent")), false)
-})
-
-test("a late sync confirmation cannot replace the last session policy after unpairing", async (t) => {
-  const { config, where, env, log } = setup(t, false)
-  t.mock.method(globalThis, "fetch", async (_url, init) => {
-    if (JSON.parse(init.body).since === -1) return Response.json({ revision: 1, items: [], skillsOnly: true, shareSessions: false })
-    rmSync(where.config)
-    return Response.json({ revision: 1 })
-  })
-  await assert.rejects(syncOnce({ config, where, env, since: -1, applied: -1, log }), { status: 401 })
-  writeFileSync(where.config, JSON.stringify(config))
-  assert.equal(linkEnabled(where), false)
-})
-
-test("unpair keeps standalone activity off after an account opt-out", async (t) => {
-  const { where, config, env, log } = setup(t)
-  const list = activityMethods({ where: paths(env) })["activity.list"]
-  saveSessionPolicy(where, config, { shareSessions: false })
-  t.mock.method(globalThis, "fetch", async () => Response.json({}))
-  await main(["unpair"], { env, log })
-  assert.equal(existsSync(where.config), false)
-  await assert.rejects(list.run(), { code: "link_off" })
-})
-
-test("a default-on sync preserves a legacy opt-out until explicit link on", async (t) => {
-  const { where, config, env, log } = setup(t)
-  const marker = join(where.data, "link", "off")
-  writeFileSync(marker, "")
-  saveSessionPolicy(where, config, {})
-  const list = activityMethods({ where: paths(env) })["activity.list"]
-  await assert.rejects(list.run(), { code: "link_off" })
-  t.mock.method(globalThis, "fetch", async () => Response.json({ enabled: true }))
-  await main(["link", "on"], { env, log })
-  assert.equal(existsSync(marker), false)
-  assert.deepEqual((await list.run()).computers, ["host-1"])
-})
-
-test("link on and off set the switch for the whole account through the server", async (t) => {
-  const { where, env, lines, log } = setup(t)
-  let shared = true
-  const requests = []
-  t.mock.method(globalThis, "fetch", async (url, init) => {
-    const body = JSON.parse(init.body)
-    requests.push({ url: String(url), auth: init.headers.authorization, body })
-    if (typeof body.enabled === "boolean") shared = body.enabled
-    return Response.json({ enabled: shared })
-  })
-  assert.equal(await main(["link", "off"], { env, log }), 0)
-  assert.deepEqual(requests[0], { url: "https://example.test/api/device/share-sessions", auth: "Bearer t", body: { enabled: false } })
-  await main(["status"], { env, log })
-  assert.ok(lines.includes("Session link: off for this account"))
-  assert.equal(await main(["link", "on"], { env, log }), 0)
-  assert.equal(shared, true)
-  await main(["status"], { env, log })
-  assert.ok(lines.includes("Session link: on for this account"))
-  rmSync(where.config)
-  await assert.rejects(main(["link", "off"], { env, log }), /isn't paired/)
-  assert.equal(shared, true)
 })
 
 test("a link that cannot start logs one line and never throws; one already serving is skipped quietly", async (t) => {
@@ -374,4 +308,79 @@ test("ask wakes immediately via fs.watch on answer, tolerates transient parse er
   `
   const stdout = execFileSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8", timeout: 5000 })
   assert.equal(stdout, "B")
+})
+})
+
+// Serial: these tests mock globalThis.fetch.
+test("a sync reply for a replaced pairing cannot change the account or run hooks", async (t) => {
+  const { config, where, env, log } = setup(t, false)
+  const pool = join(where.home, "pool")
+  const hooks = t.mock.fn()
+  t.mock.method(globalThis, "fetch", async () => {
+    writeFileSync(where.config, JSON.stringify({ ...config, token: "new" }))
+    return Response.json({ revision: 1, accountSelection: { codex: "work" }, hooks: true })
+  })
+  await assert.rejects(syncOnce({ config, where, env: { ...env, TELEPROXY_POOL_DIR: pool },
+    since: -1, applied: -1, log, hooks }), { status: 401 })
+  assert.equal(existsSync(join(pool, "selection.json")), false)
+  assert.equal(hooks.mock.callCount(), 0)
+  assert.equal(existsSync(join(where.data, "agent-files-sent")), false)
+})
+
+test("a late sync confirmation cannot replace the last session policy after unpairing", async (t) => {
+  const { config, where, env, log } = setup(t, false)
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    if (JSON.parse(init.body).since === -1) return Response.json({ revision: 1, items: [], skillsOnly: true, shareSessions: false })
+    rmSync(where.config)
+    return Response.json({ revision: 1 })
+  })
+  await assert.rejects(syncOnce({ config, where, env, since: -1, applied: -1, log }), { status: 401 })
+  writeFileSync(where.config, JSON.stringify(config))
+  assert.equal(linkEnabled(where), false)
+})
+
+test("unpair keeps standalone activity off after an account opt-out", async (t) => {
+  const { where, config, env, log } = setup(t)
+  const list = activityMethods({ where: paths(env) })["activity.list"]
+  saveSessionPolicy(where, config, { shareSessions: false })
+  t.mock.method(globalThis, "fetch", async () => Response.json({}))
+  await main(["unpair"], { env, log })
+  assert.equal(existsSync(where.config), false)
+  await assert.rejects(list.run(), { code: "link_off" })
+})
+
+test("a default-on sync preserves a legacy opt-out until explicit link on", async (t) => {
+  const { where, config, env, log } = setup(t)
+  const marker = join(where.data, "link", "off")
+  writeFileSync(marker, "")
+  saveSessionPolicy(where, config, {})
+  const list = activityMethods({ where: paths(env) })["activity.list"]
+  await assert.rejects(list.run(), { code: "link_off" })
+  t.mock.method(globalThis, "fetch", async () => Response.json({ enabled: true }))
+  await main(["link", "on"], { env, log })
+  assert.equal(existsSync(marker), false)
+  assert.deepEqual((await list.run()).computers, ["host-1"])
+})
+
+test("link on and off set the switch for the whole account through the server", async (t) => {
+  const { where, env, lines, log } = setup(t)
+  let shared = true
+  const requests = []
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const body = JSON.parse(init.body)
+    requests.push({ url: String(url), auth: init.headers.authorization, body })
+    if (typeof body.enabled === "boolean") shared = body.enabled
+    return Response.json({ enabled: shared })
+  })
+  assert.equal(await main(["link", "off"], { env, log }), 0)
+  assert.deepEqual(requests[0], { url: "https://example.test/api/device/share-sessions", auth: "Bearer t", body: { enabled: false } })
+  await main(["status"], { env, log })
+  assert.ok(lines.includes("Session link: off for this account"))
+  assert.equal(await main(["link", "on"], { env, log }), 0)
+  assert.equal(shared, true)
+  await main(["status"], { env, log })
+  assert.ok(lines.includes("Session link: on for this account"))
+  rmSync(where.config)
+  await assert.rejects(main(["link", "off"], { env, log }), /isn't paired/)
+  assert.equal(shared, true)
 })

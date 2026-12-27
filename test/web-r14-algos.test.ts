@@ -1,3 +1,4 @@
+import { itemBatches } from "../shared/items-batch.ts"
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { test } from "node:test"
@@ -208,9 +209,17 @@ test("ExecutorImport batches addedVersion in finally on partial failure, pre-nor
         inventoryPayload = opts.body
         return {}
       }
-      savedItemsCount++
-      if (savedItemsCount === failOnIndex) throw new Error("network error")
-      return { id: `it_new_${savedItemsCount}`, version: 1, ...opts.body }
+      const items = Array.isArray(opts.body.items) ? opts.body.items : []
+      return {
+        revision: items.length,
+        results: items.map((item) => {
+          savedItemsCount++
+          if (failOnIndex > 0 && savedItemsCount >= failOnIndex) {
+            return { ok: false, status: 409, message: "conflict" }
+          }
+          return { ok: true, item: { id: `it_new_${savedItemsCount}`, version: 1, ...item } }
+        }),
+      }
     },
   }
   const modules: Record<string, unknown> = {
@@ -219,6 +228,7 @@ test("ExecutorImport batches addedVersion in finally on partial failure, pre-nor
     "@vueuse/core": { useFileDialog: () => ({ open() {}, onChange() {} }) },
     "./CopyPrompt.vue": { render: () => null },
     "~/utils/connection-migration": { currentConnection },
+    "../../../shared/items-batch": { itemBatches },
     "~/utils/executor-import": {
       addImportItem,
       executorOrigin: () => "",

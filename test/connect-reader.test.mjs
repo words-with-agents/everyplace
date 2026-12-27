@@ -5,7 +5,7 @@ import { createServer } from "node:http"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { PassThrough } from "node:stream"
-import { test } from "node:test"
+import { describe, test } from "node:test"
 import { setTimeout as sleep } from "node:timers/promises"
 import { pkce } from "everyplace-connect/machine"
 import { connectState, startConnect } from "../cli/src/connect.mjs"
@@ -109,6 +109,7 @@ function reader(t, where, { handle = () => ({ status: "delivered", via: "t3", se
 
 const event = (seq, id, extra = {}) => ({ seq, id, kind: "comment", dropId: "drop-1", version: 2, messageId: "m1", session: "t3:thr", createdAt: new Date().toISOString(), ...extra })
 
+describe("connect reader (isolated)", { concurrency: 8 }, () => {
 test("nothing reads the feed until the computer is connected and the reader enabled", async t => {
   const site = await fakeDrop(t)
   const where = place(t)
@@ -416,98 +417,6 @@ test("server errors back off instead of retrying at once", async t => {
   await run(["status"], where, out)
   assert.match(out.join("\n"), /Last poll: \d{4}-/)
   assert.match(out.join("\n"), /Last error: none/)
-})
-
-test("disable during a long poll leaves every returned event untouched", async t => {
-  const where = place(t)
-  connected(where, "https://drop.test")
-  await enable(where)
-  const poll = Promise.withResolvers()
-  const request = t.mock.method(globalThis, "fetch", () => poll.promise)
-  const { delivered } = reader(t, where)
-  await until(() => request.mock.callCount() === 1)
-  await run(["disable"], where)
-  poll.resolve(Response.json({ events: [event(1, "late")], cursor: 1 }))
-  await until(() => existsSync(appFiles(where, "https://drop.test").status))
-  assert.equal(delivered.length, 0)
-  assert.equal(request.mock.callCount(), 1)
-})
-
-for (const phase of ["poll", "refresh", "refusal"]) {
-  test(`a new sign-in during a ${phase} ignores the old response`, async t => {
-    const where = place(t)
-    connected(where, "https://drop.test", phase === "refresh" ? { expiresAt: 0 } : {})
-    await enable(where)
-    const pending = Promise.withResolvers()
-    const requests = []
-    t.mock.method(globalThis, "fetch", (url, init) => {
-      requests.push({ url: new URL(url), auth: init.headers.authorization })
-      return requests.length === 1 ? pending.promise : new Response(null, { status: 204 })
-    })
-    const { delivered, logs } = reader(t, where)
-    await until(() => requests.length === 1)
-    connected(where, "https://drop.test", { accessToken: NEW_ACCESS, refreshToken: NEW_REFRESH })
-    if (phase === "refresh") pending.resolve(Response.json({ access_token: "late-token", expires_in: 3600 }))
-    else if (phase === "refusal") pending.resolve(new Response(null, { status: 403 }))
-    else pending.resolve(Response.json({ events: [event(1, "late")], cursor: 1 }))
-    await until(() => requests.length > 1 || logs.length)
-    assert.equal(delivered.length, 0)
-    assert.deepEqual(logs, [])
-    assert.equal(requests[1].url.pathname, "/api/agent/feed")
-    assert.equal(requests[1].auth, `Bearer ${NEW_ACCESS}`)
-    assert.equal(requests[1].url.searchParams.get("after"), "0")
-  })
-}
-
-test("a rejected acknowledgement reports the error and retries without another wake", async t => {
-  const where = place(t)
-  connected(where, "https://drop.test")
-  await enable(where)
-  const page = { events: [event(1, "retry")], cursor: 1 }
-  const retry = Promise.withResolvers()
-  const acks = []
-  t.mock.method(globalThis, "fetch", (url, init) => {
-    if (!url.pathname.endsWith("/ack")) {
-      if (!acks.length) return Response.json(page)
-      if (acks.length === 1) return retry.promise
-      return new Response(null, { status: 204 })
-    }
-    acks.push(JSON.parse(init.body))
-    return new Response(null, { status: acks.length === 1 ? 500 : 200 })
-  })
-  const { delivered, logs } = reader(t, where)
-  try {
-    await until(() => logs.length > 0)
-    assert.equal(logs[0].connect.event, "poll_failed")
-    const out = []
-    await run(["status"], where, out)
-    assert.match(out.join("\n"), /Last error: .*500/)
-  } finally {
-    retry.resolve(Response.json(page))
-  }
-  await until(() => logs.some(entry => entry.connect.event === "acknowledged"))
-  assert.equal(delivered.length, 1)
-  assert.deepEqual(acks[0], acks[1])
-})
-
-test("a rate-limited token refresh backs off and resumes without another sign-in", async t => {
-  const where = place(t)
-  connected(where, "https://drop.test", { expiresAt: 0 })
-  await enable(where)
-  let attempts = 0
-  let auth
-  t.mock.method(globalThis, "fetch", (url, init) => {
-    if (String(url).endsWith("/token"))
-      return ++attempts === 1 ? Response.json({}, { status: 429 }) : Response.json({ access_token: NEW_ACCESS, expires_in: 3600 })
-    auth = init.headers.authorization
-    return new Response(null, { status: 204 })
-  })
-  const { logs } = reader(t, where)
-  await until(() => logs.length > 0)
-  assert.equal(logs[0].connect.event, "poll_failed")
-  await until(() => auth)
-  assert.equal(attempts, 2)
-  assert.equal(auth, `Bearer ${NEW_ACCESS}`)
 })
 
 test("disable while running stops further reads without a restart", async t => {
@@ -840,6 +749,100 @@ test("after a restart, a session whose turn process still runs stays busy until 
   await until(() => session.woken.length === 1 && statuses(site, "ev-1").length === 2)
   assert.deepEqual(statuses(site, "ev-1"), ["delivered", "ended"])
   assert.deepEqual(statuses(site, "ev-2"), ["queued", "delivered"])
+})
+})
+
+// Serial: these tests mock globalThis.fetch.
+test("disable during a long poll leaves every returned event untouched", async t => {
+  const where = place(t)
+  connected(where, "https://drop.test")
+  await enable(where)
+  const poll = Promise.withResolvers()
+  const request = t.mock.method(globalThis, "fetch", () => poll.promise)
+  const { delivered } = reader(t, where)
+  await until(() => request.mock.callCount() === 1)
+  await run(["disable"], where)
+  poll.resolve(Response.json({ events: [event(1, "late")], cursor: 1 }))
+  await until(() => existsSync(appFiles(where, "https://drop.test").status))
+  assert.equal(delivered.length, 0)
+  assert.equal(request.mock.callCount(), 1)
+})
+
+for (const phase of ["poll", "refresh", "refusal"]) {
+  test(`a new sign-in during a ${phase} ignores the old response`, async t => {
+    const where = place(t)
+    connected(where, "https://drop.test", phase === "refresh" ? { expiresAt: 0 } : {})
+    await enable(where)
+    const pending = Promise.withResolvers()
+    const requests = []
+    t.mock.method(globalThis, "fetch", (url, init) => {
+      requests.push({ url: new URL(url), auth: init.headers.authorization })
+      return requests.length === 1 ? pending.promise : new Response(null, { status: 204 })
+    })
+    const { delivered, logs } = reader(t, where)
+    await until(() => requests.length === 1)
+    connected(where, "https://drop.test", { accessToken: NEW_ACCESS, refreshToken: NEW_REFRESH })
+    if (phase === "refresh") pending.resolve(Response.json({ access_token: "late-token", expires_in: 3600 }))
+    else if (phase === "refusal") pending.resolve(new Response(null, { status: 403 }))
+    else pending.resolve(Response.json({ events: [event(1, "late")], cursor: 1 }))
+    await until(() => requests.length > 1 || logs.length)
+    assert.equal(delivered.length, 0)
+    assert.deepEqual(logs, [])
+    assert.equal(requests[1].url.pathname, "/api/agent/feed")
+    assert.equal(requests[1].auth, `Bearer ${NEW_ACCESS}`)
+    assert.equal(requests[1].url.searchParams.get("after"), "0")
+  })
+}
+
+test("a rejected acknowledgement reports the error and retries without another wake", async t => {
+  const where = place(t)
+  connected(where, "https://drop.test")
+  await enable(where)
+  const page = { events: [event(1, "retry")], cursor: 1 }
+  const retry = Promise.withResolvers()
+  const acks = []
+  t.mock.method(globalThis, "fetch", (url, init) => {
+    if (!url.pathname.endsWith("/ack")) {
+      if (!acks.length) return Response.json(page)
+      if (acks.length === 1) return retry.promise
+      return new Response(null, { status: 204 })
+    }
+    acks.push(JSON.parse(init.body))
+    return new Response(null, { status: acks.length === 1 ? 500 : 200 })
+  })
+  const { delivered, logs } = reader(t, where)
+  try {
+    await until(() => logs.length > 0)
+    assert.equal(logs[0].connect.event, "poll_failed")
+    const out = []
+    await run(["status"], where, out)
+    assert.match(out.join("\n"), /Last error: .*500/)
+  } finally {
+    retry.resolve(Response.json(page))
+  }
+  await until(() => logs.some(entry => entry.connect.event === "acknowledged"))
+  assert.equal(delivered.length, 1)
+  assert.deepEqual(acks[0], acks[1])
+})
+
+test("a rate-limited token refresh backs off and resumes without another sign-in", async t => {
+  const where = place(t)
+  connected(where, "https://drop.test", { expiresAt: 0 })
+  await enable(where)
+  let attempts = 0
+  let auth
+  t.mock.method(globalThis, "fetch", (url, init) => {
+    if (String(url).endsWith("/token"))
+      return ++attempts === 1 ? Response.json({}, { status: 429 }) : Response.json({ access_token: NEW_ACCESS, expires_in: 3600 })
+    auth = init.headers.authorization
+    return new Response(null, { status: 204 })
+  })
+  const { logs } = reader(t, where)
+  await until(() => logs.length > 0)
+  assert.equal(logs[0].connect.event, "poll_failed")
+  await until(() => auth)
+  assert.equal(attempts, 2)
+  assert.equal(auth, `Bearer ${NEW_ACCESS}`)
 })
 
 test("stopping while Drop holds a token refresh open ends the reader", async t => {

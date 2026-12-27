@@ -324,7 +324,7 @@ function makeClientRenderer() {
 function compileClientSfc(relPath: string, globals: Record<string, unknown>, modules: Record<string, unknown>) {
   const source = readFileSync(new URL(`../app/components/everyplace/${relPath}`, import.meta.url), "utf8")
   const script = compileScript(parse(source, { filename: relPath }).descriptor, { id: relPath, inlineTemplate: true, templateOptions: { ssr: false } })
-  const { code } = transformSync(`import { computed, ref, shallowRef, toRef, watch, nextTick, onMounted, useTemplateRef, useId } from "vue";\n${script.content}`, { loader: "ts", format: "cjs" })
+  const { code } = transformSync(`import { computed, ref, shallowRef, toRef, watch, nextTick, onMounted, useTemplateRef, useId } from "vue";\n${script.content}`, { loader: "ts", format: "cjs", supported: { "dynamic-import": false } })
   const module = { exports: {} as { default?: vue.Component } }
   const load = (name: string) => name === "vue" ? vue : modules[name] ?? {}
   new Function("require", "module", ...Object.keys(globals), code)(load, module, ...Object.values(globals))
@@ -463,6 +463,7 @@ test("LinkLive isolates composer keystrokes, streams incrementally, and recovers
     }
   }
   activeHandler!({ kind: "snapshot", topic: "session:s1", seq: 120, data: { messages: snapMessages } })
+  await new Promise(resolve => setImmediate(resolve))
   await vue.nextTick()
   assert.equal(findNodes(root, n => n.type === "article").length, 80)
 
