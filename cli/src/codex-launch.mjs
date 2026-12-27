@@ -2,10 +2,26 @@
 import { lstatSync, readFileSync, realpathSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join, resolve } from "node:path"
-import { parse as parseToml } from "smol-toml"
-import { codexMarketplaceArg, linkSharedHome } from "../../packages/ai-harnesses/src/codex-shadow.ts"
 
 const aliasPattern = /^[a-z0-9][a-z0-9_-]{0,47}$/
+const PROFILE_KEY = /(?:^|[\r\n])\uFEFF?[ \t]*['"]?profile['"]?[ \t]*=/
+
+// Keep `from "..."` comment markers so `accounts.mjs` rewrites them in source checkouts;
+// esbuild strips the comments while bundling the static dynamic imports for packed CLIs.
+function resolveRewritten(marker) {
+  const match = /from ("(?:[^"\\]|\\.)*")/.exec(marker.toString())
+  if (!match) return undefined
+  const spec = JSON.parse(match[1])
+  return spec === "smol-toml" || spec.startsWith("../") ? undefined : spec
+}
+const loadToml = () => {
+  const url = resolveRewritten(() => { /* from "smol-toml" */ return 0 })
+  return url ? import(url) : import("smol-toml")
+}
+const loadShadow = () => {
+  const url = resolveRewritten(() => { /* from "../../packages/ai-harnesses/src/codex-shadow.ts" */ return 0 })
+  return url ? import(url) : import("../../packages/ai-harnesses/src/codex-shadow.ts")
+}
 
 /** The Codex shadow account this computer is fixed to in `selection.json`, or nothing for Auto. */
 export function pinnedCodex(dir) {
@@ -37,7 +53,7 @@ function hasConfigOverride(args, key) {
 }
 
 /** The profiles a launch may use: the one on the command line, or the shared config's default. */
-function profiles(home, args) {
+async function profiles(home, args) {
   const named = []
   for (const [i, arg] of args.entries()) {
     if (arg === "--") break
@@ -47,7 +63,10 @@ function profiles(home, args) {
   let top
   try {
     const config = readFileSync(join(home, "config.toml"), "utf8")
-    top = parseToml(config, { integersAsBigInt: "asNeeded" }).profile
+    if (PROFILE_KEY.test(config) || /\\[uUx]/.test(config)) {
+      const { parse } = await loadToml()
+      top = parse(config, { integersAsBigInt: "asNeeded" }).profile
+    }
   } catch {}
   return [...new Set([...named, top].filter(name => typeof name === "string" && /^[\w-]+$/.test(name)))]
 }
@@ -69,11 +88,12 @@ export async function runPoolCodex(dir, args, env) {
   const base = env.HOME || homedir()
   const configured = env.CODEX_HOME ? resolve(env.CODEX_HOME) : ""
   const shared = configured && dirname(configured) !== resolve(dir, "codex") ? configured : join(base, ".codex")
+  const { codexMarketplaceArg, linkSharedHome } = await loadShadow()
   await linkSharedHome(shared, shadow)
   const launch = [...args]
   launch.unshift("-c", 'cli_auth_credentials_store="file"')
   if (!hasConfigOverride(args, "model_provider")) {
-    for (const name of profiles(shared, args)) launch.unshift("-c", `profiles.${name}.model_provider="openai"`)
+    for (const name of await profiles(shared, args)) launch.unshift("-c", `profiles.${name}.model_provider="openai"`)
     // The shared config can redirect even the built-in provider to Teleproxy.
     if (!hasConfigOverride(args, "openai_base_url")) launch.unshift("-c", 'openai_base_url="https://chatgpt.com/backend-api/codex"')
     launch.unshift("-c", 'model_provider="openai"')

@@ -9,12 +9,20 @@ import { PRIVATE_KEY, SENSITIVE_FILE } from "./redaction.mjs"
 import { attachmentDigest, importSidecars, isSidecarIndex, safeAttachment, verifiedSkill } from "./sidecars.mjs"
 
 const identity = config => hash(JSON.stringify([pairingOrigin(config.server), config.workspaceId]))
+const PRIVATE_KEY_BEGIN = Buffer.from("-----BEGIN ")
+const PRIVATE_KEY_END = Buffer.from("PRIVATE KEY-----")
+
+function hasPrivateKey(bytes) {
+  const begin = bytes.indexOf(PRIVATE_KEY_BEGIN)
+  if (begin < 0 || bytes.indexOf(PRIVATE_KEY_END, begin + PRIVATE_KEY_BEGIN.length) < 0) return false
+  return PRIVATE_KEY.test(bytes.toString("utf8"))
+}
 
 function transferable(path, bytes) {
   return safeAttachment(path) && path.isWellFormed() && path.split("/").every(part =>
     !/[\p{Cc}<>:"|?*]|[. ]$/u.test(part) && !SENSITIVE_FILE.test(part) && !isSidecarIndex(nameKey(part))
     && ![".git", "skill.md", "__pycache__"].includes(nameKey(part)),
-  ) && !PRIVATE_KEY.test(bytes)
+  ) && !hasPrivateKey(bytes)
 }
 
 // SSH already authenticates the user. Match the pairing without sending either device token.
@@ -36,13 +44,18 @@ export async function sendPrivateFiles(where, config, workspace, input, output) 
     const source = verifiedSkill(manifest, name, where.sidecars, where.store)
     if (!source || source.files.some(([file, bytes]) => !transferable(file, bytes))) continue
     if (source.files.reduce((sum, [, bytes]) => sum + bytes.length, 0) * 4 / 3 > remaining) continue
-    const folder = { name, body, files: source.files.map(([file, bytes, mode]) => [file, bytes.toString("base64"), mode]) }
-    const size = JSON.stringify(folder).length + 1
+    const serialized = JSON.stringify({ name, body, files: source.files.map(([file, bytes, mode]) => [file, bytes.toString("base64"), mode]) })
+    const size = serialized.length + 1
     if (size > remaining) continue
     remaining -= size
-    folders.push(folder)
+    folders.push(serialized)
   }
-  output.write(JSON.stringify({ workspace: request.workspace, folders }))
+  output.write(`{"workspace":${JSON.stringify(request.workspace)},"folders":[`)
+  for (let i = 0; i < folders.length; i++) {
+    if (i > 0) output.write(",")
+    output.write(folders[i])
+  }
+  output.write("]}")
   return 0
 }
 

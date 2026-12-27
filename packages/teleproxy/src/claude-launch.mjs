@@ -563,11 +563,44 @@ function parseFrame(line) {
   }
 }
 
-const isStreamProgress = line =>
-  line.startsWith('{"type":"stream_event",') || line.startsWith('{"type":"tool_progress",')
+const LF = Buffer.from("\n")
+const STREAM_EVENT_PREFIX = Buffer.from('{"type":"stream_event",')
+const TOOL_PROGRESS_PREFIX = Buffer.from('{"type":"tool_progress",')
+const USER_PREFIX = Buffer.from('{"type":"user",')
+const CONTROL_RESPONSE_PREFIX = Buffer.from('{"type":"control_response",')
+const API_ERROR_PREFIX = Buffer.from("API Error: ")
+const MAX_OBSERVE_LINE = 65536
+
+function hasPrefix(buf, start, end, prefix) {
+  const len = prefix.length
+  if (end - start < len) return false
+  for (let i = 0; i < len; i++) {
+    if (buf[start + i] !== prefix[i]) return false
+  }
+  return true
+}
+
+const isStreamProgressBuf = (buf, start, end) =>
+  hasPrefix(buf, start, end, STREAM_EVENT_PREFIX) || hasPrefix(buf, start, end, TOOL_PROGRESS_PREFIX)
+
+function waitDrain() {
+  if (process.stdout.destroyed || process.stdout.writableEnded) return Promise.resolve()
+  return new Promise((resolve, reject) => {
+    const cleanup = () => {
+      process.stdout.off("drain", onDrain)
+      process.stdout.off("close", onClose)
+      process.stdout.off("error", onError)
+    }
+    const onDrain = () => { cleanup(); resolve() }
+    const onClose = () => { cleanup(); resolve() }
+    const onError = err => { cleanup(); reject(err) }
+    process.stdout.once("drain", onDrain)
+    process.stdout.once("close", onClose)
+    process.stdout.once("error", onError)
+  })
+}
 
 async function sdkSession() {
-  const [{ once }, { createInterface }] = await Promise.all([loadEvents(), loadReadline()])
   const setup = new Map()
   const pending = new Map()
   const promptHooks = new Set()
@@ -579,17 +612,18 @@ async function sdkSession() {
     return (request?.subtype === "mcp_message" && request.message?.method !== "tools/call")
       || (request?.subtype === "hook_callback" && request.input?.hook_event_name === "SessionStart")
   }
-  const input = createInterface({ input: process.stdin })
   let restorable = true, busy = false, unanswered = false, cancelled = false
   let taskPending = false
   let quotaFailure = ""
-  input.on("line", line => {
-    if (busy && line.startsWith('{"type":"user",')) {
+  const stdinChunks = []
+  function handleStdinLine(buf, start, end) {
+    if (end > start && buf[end - 1] === 0x0d) end--
+    if (busy && hasPrefix(buf, start, end, USER_PREFIX)) {
       unanswered = false
       return
     }
-    if (!promptHooks.size && !unanswered && line.startsWith('{"type":"control_response",')) return
-    const frame = parseFrame(line)
+    if (!promptHooks.size && !unanswered && hasPrefix(buf, start, end, CONTROL_RESPONSE_PREFIX)) return
+    const frame = parseFrame(buf.toString("utf8", start, end))
     if (frame?.type === "user") {
       unanswered = !busy && !frame.parent_tool_use_id && frame.message?.role === "user"
       busy = true
@@ -608,9 +642,43 @@ async function sdkSession() {
           || Array.isArray(output) || Object.keys(output).length) unanswered = false
       }
     } else unanswered = false
-  })
+  }
+  function onStdinData(chunk) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+    let offset = 0
+    const len = buf.length
+    while (offset < len) {
+      const nl = buf.indexOf(0x0a, offset)
+      if (nl < 0) {
+        stdinChunks.push(offset === 0 ? buf : buf.subarray(offset))
+        return
+      }
+      if (stdinChunks.length === 0) {
+        handleStdinLine(buf, offset, nl)
+      } else {
+        if (nl > offset) stdinChunks.push(buf.subarray(offset, nl))
+        const full = stdinChunks.length === 1 ? stdinChunks[0] : Buffer.concat(stdinChunks)
+        stdinChunks.length = 0
+        handleStdinLine(full, 0, full.length)
+      }
+      offset = nl + 1
+    }
+  }
+  function onStdinEnd() {
+    if (stdinChunks.length === 0) return
+    const full = stdinChunks.length === 1 ? stdinChunks[0] : Buffer.concat(stdinChunks)
+    stdinChunks.length = 0
+    handleStdinLine(full, 0, full.length)
+  }
+  process.stdin.on("data", onStdinData)
+  process.stdin.on("end", onStdinEnd)
+  process.stdin.pause()
   return {
-    close() { input.close() },
+    close() {
+      process.stdin.off("data", onStdinData)
+      process.stdin.off("end", onStdinEnd)
+      process.stdin.pause()
+    },
     cancel() { cancelled = true },
     async pipe(child, observe, prepare) {
       // Only acknowledged SDK setup is sent again. Claude recovers the user turn from its own transcript.
@@ -627,35 +695,27 @@ async function sdkSession() {
         throw Object.assign(new Error(message), { resultEmitted: true })
       }
       let held = "", next
-      for await (const line of createInterface({ input: child.stdout })) {
-        if (next) continue
-        if (!restoring.size) {
-          const progress = isStreamProgress(line)
-          if (progress || (!unanswered && line.startsWith('{"type":"user",'))) {
-            if (progress) unanswered = false
-            if (!process.stdout.write(held + line + "\n")) await once(process.stdout, "drain")
-            held = ""
-            continue
-          }
-        }
+      const carryChunks = []
+
+      function handleSlowLine(line) {
         const event = parseFrame(line)
         if (restoring.size && !isRestoreTraffic(event))
-          await failRestore("Claude resumed the SDK turn before restoring its configuration")
+          return failRestore("Claude resumed the SDK turn before restoring its configuration")
         const limited = observe(event)
         if (event?.type === "control_response") {
           const { request_id, subtype } = event.response
           const entry = restoring.get(request_id)
           if (entry) {
             restoring.delete(request_id)
-            if (subtype !== "success") await failRestore("Claude could not restore the SDK configuration")
+            if (subtype !== "success") return failRestore("Claude could not restore the SDK configuration")
             if (entry.failedServers) {
               const failedServers = mcpErrors(event.response)
               if (failedServers.some(name => !entry.failedServers.has(name)))
-                await failRestore("Claude could not restore the SDK MCP configuration")
+                return failRestore("Claude could not restore the SDK MCP configuration")
               entry.failedServers = new Set(failedServers)
             }
             if (!restoring.size) quotaFailure = ""
-            continue
+            return null
           }
           const frame = pending.get(request_id)
           if (frame && subtype === "success") {
@@ -680,7 +740,7 @@ async function sdkSession() {
           || (event?.type === "rate_limit_event" && event.rate_limit_info?.status === "rejected")
         if (blocked && !event.parent_tool_use_id && unanswered && held.length + line.length < 65536) {
           held += line + "\n"
-          continue
+          return null
         }
         if (unanswered && event?.type === "control_request" && !event.parent_tool_use_id && typeof event.request_id === "string"
           && event.request?.subtype === "hook_callback" && event.request.input?.hook_event_name === "UserPromptSubmit")
@@ -689,30 +749,234 @@ async function sdkSession() {
           unanswered = false
         if (event?.type === "result" && !event.parent_tool_use_id) {
           if (limited && event.session_id) {
-            const ready = await prepare(event.session_id).catch(() => false)
-            if (ready && !cancelled && !child.stdin.destroyed) {
-              process.stdin.unpipe(child.stdin)
-              process.stdin.pause()
-              child.stdin.end()
-              if (restorable && unanswered && setup.has("initialize") && !pending.size && !restoring.size
-                && !promptHooks.size && event.num_turns <= 1) {
-                next = { key: hash("session", event.session_id), sessionId: safeSessionId(event.session_id) }
-                quotaFailure = held + line + "\n"
-                unanswered = false
-                continue
+            return (async () => {
+              const ready = await prepare(event.session_id).catch(() => false)
+              if (ready && !cancelled && !child.stdin.destroyed) {
+                process.stdin.unpipe(child.stdin)
+                process.stdin.pause()
+                child.stdin.end()
+                if (restorable && unanswered && setup.has("initialize") && !pending.size && !restoring.size
+                  && !promptHooks.size && event.num_turns <= 1) {
+                  next = { key: hash("session", event.session_id), sessionId: safeSessionId(event.session_id) }
+                  quotaFailure = held + line + "\n"
+                  unanswered = false
+                  return
+                }
               }
-            }
+              busy = false
+              unanswered = false
+              promptHooks.clear()
+              const out = held + line + "\n"
+              held = ""
+              if (!process.stdout.write(out)) await waitDrain()
+            })()
           }
           busy = false
           unanswered = false
           promptHooks.clear()
         }
-        if (!process.stdout.write(held + line + "\n")) await once(process.stdout, "drain")
+        const out = held + line + "\n"
         held = ""
+        return process.stdout.write(out) ? null : waitDrain()
       }
-      if (restoring.size && !cancelled) await failRestore("Claude exited before restoring the SDK configuration")
-      if (!next && held) process.stdout.write(held)
-      if (!cancelled) return next
+
+      function handleSingleLineBuf(lineBuf) {
+        if (next) return null
+        const lineEnd = lineBuf.length > 0 && lineBuf[lineBuf.length - 1] === 0x0d ? lineBuf.length - 1 : lineBuf.length
+        if (!restoring.size) {
+          const progress = isStreamProgressBuf(lineBuf, 0, lineEnd)
+          if (progress || (!unanswered && hasPrefix(lineBuf, 0, lineEnd, USER_PREFIX))) {
+            if (progress) unanswered = false
+            const slice = lineEnd === lineBuf.length ? lineBuf : lineBuf.subarray(0, lineEnd)
+            const out = held ? Buffer.concat([Buffer.from(held), slice, LF]) : Buffer.concat([slice, LF])
+            held = ""
+            return process.stdout.write(out) ? null : waitDrain()
+          }
+        }
+        return handleSlowLine(lineBuf.toString("utf8", 0, lineEnd))
+      }
+
+      function processBuffer(buf, startOffset) {
+        if (next) {
+          carryChunks.length = 0
+          return null
+        }
+        let offset = startOffset
+        const len = buf.length
+        let batchStart = -1
+        let batchEnd = -1
+
+        while (offset < len) {
+          const nl = buf.indexOf(0x0a, offset)
+          if (nl < 0) {
+            if (batchStart >= 0) {
+              const ok = process.stdout.write(buf.subarray(batchStart, batchEnd))
+              batchStart = -1
+              batchEnd = -1
+              if (!ok) return { wait: waitDrain(), resumeOffset: offset }
+            }
+            carryChunks.push(offset === 0 ? buf : buf.subarray(offset))
+            return null
+          }
+
+          if (carryChunks.length > 0) {
+            if (nl > offset) carryChunks.push(buf.subarray(offset, nl))
+            const lineBuf = carryChunks.length === 1 ? carryChunks[0] : Buffer.concat(carryChunks)
+            carryChunks.length = 0
+            offset = nl + 1
+            const wait = handleSingleLineBuf(lineBuf)
+            if (wait) return { wait, resumeOffset: offset }
+            if (next) return null
+            continue
+          }
+
+          if (next) return null
+
+          const hasCr = nl > offset && buf[nl - 1] === 0x0d
+          const lineEnd = hasCr ? nl - 1 : nl
+          if (!restoring.size) {
+            const progress = isStreamProgressBuf(buf, offset, lineEnd)
+            if (progress || (!unanswered && hasPrefix(buf, offset, lineEnd, USER_PREFIX))) {
+              if (!hasCr && held === "") {
+                if (progress) unanswered = false
+                if (batchStart < 0) batchStart = offset
+                batchEnd = nl + 1
+                offset = nl + 1
+                continue
+              }
+              if (batchStart >= 0) {
+                const ok = process.stdout.write(buf.subarray(batchStart, batchEnd))
+                batchStart = -1
+                batchEnd = -1
+                if (!ok) return { wait: waitDrain(), resumeOffset: offset }
+              }
+              if (progress) unanswered = false
+              const slice = buf.subarray(offset, lineEnd)
+              const out = held ? Buffer.concat([Buffer.from(held), slice, LF]) : Buffer.concat([slice, LF])
+              held = ""
+              offset = nl + 1
+              if (!process.stdout.write(out)) return { wait: waitDrain(), resumeOffset: offset }
+              continue
+            }
+          }
+
+          if (batchStart >= 0) {
+            const ok = process.stdout.write(buf.subarray(batchStart, batchEnd))
+            batchStart = -1
+            batchEnd = -1
+            if (!ok) return { wait: waitDrain(), resumeOffset: offset }
+          }
+
+          const line = buf.toString("utf8", offset, lineEnd)
+          offset = nl + 1
+          const wait = handleSlowLine(line)
+          if (wait) return { wait, resumeOffset: offset }
+        }
+
+        if (batchStart >= 0) {
+          const ok = process.stdout.write(buf.subarray(batchStart, batchEnd))
+          if (!ok) return { wait: waitDrain(), resumeOffset: len }
+        }
+        return null
+      }
+
+      return await new Promise((resolve, reject) => {
+        let settled = false
+        let draining = false
+        let streamEnded = false
+        const queue = []
+
+        const cleanup = () => {
+          child.stdout.off("data", onData)
+          child.stdout.off("end", onEnd)
+          child.stdout.off("close", onEnd)
+          child.stdout.off("error", onError)
+        }
+        const fail = error => {
+          if (settled) return
+          settled = true
+          cleanup()
+          reject(error)
+        }
+        const finish = async () => {
+          try {
+            if (!next && carryChunks.length > 0) {
+              const tail = carryChunks.length === 1 ? carryChunks[0] : Buffer.concat(carryChunks)
+              carryChunks.length = 0
+              const wait = handleSingleLineBuf(tail)
+              if (wait) await wait
+            }
+            if (restoring.size && !cancelled) await failRestore("Claude exited before restoring the SDK configuration")
+            if (!next && held && !process.stdout.write(held)) await waitDrain()
+            if (settled) return
+            settled = true
+            cleanup()
+            resolve(cancelled ? undefined : next)
+          } catch (error) {
+            fail(error)
+          }
+        }
+        const pump = async (firstWait, currentBuf, currentOffset) => {
+          draining = true
+          child.stdout.pause()
+          try {
+            await firstWait
+            if (settled) return
+            let buf = currentBuf
+            let offset = currentOffset
+            for (;;) {
+              if (buf && offset < buf.length) {
+                const paused = processBuffer(buf, offset)
+                if (paused) {
+                  await paused.wait
+                  if (settled) return
+                  offset = paused.resumeOffset
+                  continue
+                }
+              }
+              if (queue.length > 0) {
+                buf = queue.shift()
+                offset = 0
+                continue
+              }
+              break
+            }
+            draining = false
+            if (streamEnded) {
+              await finish()
+            } else if (!settled) {
+              child.stdout.resume()
+            }
+          } catch (error) {
+            fail(error)
+          }
+        }
+        const onData = chunk => {
+          if (settled) return
+          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+          if (draining) {
+            queue.push(buf)
+            return
+          }
+          try {
+            const paused = processBuffer(buf, 0)
+            if (paused) void pump(paused.wait, buf, paused.resumeOffset)
+          } catch (error) {
+            fail(error)
+          }
+        }
+        const onEnd = () => {
+          if (settled || streamEnded) return
+          streamEnded = true
+          if (!draining) void finish()
+        }
+        const onError = error => fail(error)
+
+        child.stdout.on("data", onData)
+        child.stdout.once("end", onEnd)
+        child.stdout.once("close", onEnd)
+        child.stdout.once("error", onError)
+      })
     },
   }
 }
@@ -757,7 +1021,8 @@ async function printClaude(dir, args, env, format, live, model) {
   const signals = ["SIGINT", "SIGTERM", "SIGHUP"]
   for (const signal of signals) process.on(signal, forward)
   const registration = env.EVERYPLACE_CLAUDE_REGISTRATION
-  let pending = "", oversized = false, textLimit = false
+  const pendingChunks = []
+  let pendingBytes = 0, oversized = false, textLimit = false
   let activeModel = model
   let reported, bound, reportedKey, knownReset = false, unattributed
   function notify(reset, limitModel, rateLimitType) {
@@ -817,22 +1082,52 @@ async function printClaude(dir, args, env, format, live, model) {
     reportedKey = undefined
     return limited
   }
-  function observeLine(line) {
+  function observeRawLine(buf, start, end) {
+    if (end > start && buf[end - 1] === 0x0d) end--
+    if (end === start) return
     if (format === "json" || format === "stream-json") {
-      if (isStreamProgress(line) || line.startsWith('{"type":"user",')) return
-      observe(parseFrame(line))
-    } else if (/^API Error: (Request rejected \(429\)|429\b)/.test(line)) textLimit = true
+      if (isStreamProgressBuf(buf, start, end) || hasPrefix(buf, start, end, USER_PREFIX)) return
+      observe(parseFrame(buf.toString("utf8", start, end)))
+    } else if (hasPrefix(buf, start, end, API_ERROR_PREFIX)) {
+      if (/^API Error: (Request rejected \(429\)|429\b)/.test(buf.toString("utf8", start, end))) textLimit = true
+    }
   }
   if (!live) {
     child.stdout.on("data", chunk => {
-      const lines = chunk.toString().split("\n")
-      for (let i = 0; i < lines.length; i++) {
-        if (pending.length + lines[i].length > 65536) oversized = true
-        if (!oversized) pending += lines[i]
-        if (i === lines.length - 1) break
-        if (!oversized) observeLine(pending)
-        pending = ""
-        oversized = false
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+      let offset = 0
+      const len = buf.length
+      while (offset < len) {
+        const nl = buf.indexOf(0x0a, offset)
+        if (nl < 0) {
+          if (!oversized) {
+            const rem = len - offset
+            if (pendingBytes + rem > MAX_OBSERVE_LINE) {
+              oversized = true
+              pendingChunks.length = 0
+              pendingBytes = 0
+            } else {
+              pendingChunks.push(offset === 0 ? buf : buf.subarray(offset))
+              pendingBytes += rem
+            }
+          }
+          break
+        }
+        if (oversized) {
+          oversized = false
+        } else if (pendingChunks.length === 0) {
+          if (nl - offset <= MAX_OBSERVE_LINE) observeRawLine(buf, offset, nl)
+        } else {
+          const partLen = nl - offset
+          if (pendingBytes + partLen <= MAX_OBSERVE_LINE) {
+            if (partLen > 0) pendingChunks.push(buf.subarray(offset, nl))
+            const full = pendingChunks.length === 1 ? pendingChunks[0] : Buffer.concat(pendingChunks)
+            observeRawLine(full, 0, full.length)
+          }
+          pendingChunks.length = 0
+          pendingBytes = 0
+        }
+        offset = nl + 1
       }
     })
     child.stdout.pipe(process.stdout, { end: false })
@@ -843,7 +1138,10 @@ async function printClaude(dir, args, env, format, live, model) {
   ]).finally(() => {
     for (const signal of signals) process.off(signal, forward)
   })
-  if (!oversized) observeLine(pending)
+  if (!live && !oversized && pendingChunks.length > 0) {
+    const full = pendingChunks.length === 1 ? pendingChunks[0] : Buffer.concat(pendingChunks)
+    observeRawLine(full, 0, full.length)
+  }
   if (code && textLimit) report()
   await Promise.all([reported, bound])
   if (signal) setImmediate(() => process.kill(process.pid, signal)) // Let the caller remove private settings first.
