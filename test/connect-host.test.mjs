@@ -220,12 +220,27 @@ test("T3 send timeout records uncertainty without resending", async t => {
 test("a slow T3 send leaves the event loop free", async t => {
   const { options, root } = await setup(t, 1)
   const slow = join(root, "bin", "slow-t3")
-  writeFileSync(slow, "#!/usr/bin/env node\nsetTimeout(() => {}, 300)\n", { mode: 0o755 })
-  let ticks = 0
-  const timer = setInterval(() => ticks++, 10)
+  // The child can only succeed if the parent responds while the send is pending.
+  const ready = join(root, "ready")
+  const release = join(root, "release")
+  writeFileSync(slow, `#!/usr/bin/env node
+import { existsSync, writeFileSync } from "node:fs"
+writeFileSync(${JSON.stringify(ready)}, "", { flag: "wx" })
+const timeout = setTimeout(() => process.exit(1), 5000)
+const poll = setInterval(() => {
+  if (!existsSync(${JSON.stringify(release)})) return
+  clearInterval(poll)
+  clearTimeout(timeout)
+}, 10)
+`, { mode: 0o755 })
+  const timer = setInterval(() => {
+    if (!existsSync(ready)) return
+    clearInterval(timer)
+    writeFileSync(release, "")
+  }, 10)
   t.after(() => clearInterval(timer))
   assert.equal((await deliver(EVENT, { ...options, env: { ...options.env, EVERYPLACE_T3: slow }, session: "t3:thr" })).status, "delivered")
-  assert.ok(ticks >= 10, `${ticks} ticks while t3 ran`)
+  assert.ok(existsSync(release))
 })
 
 test("native resume retries early exits until the transcript confirms receipt", async t => {

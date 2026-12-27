@@ -131,7 +131,7 @@ export function createAuthDatabase(db: AuthDb, schema: DrizzleAdapterConfig["sch
     const readJwks = async (allowCached: boolean): Promise<{ rows: Record<string, unknown>[]; fresh: boolean }> => {
       const now = Date.now()
       const cached = jwksCache.get(db)
-      if (allowCached && cached.expiresAt > now) {
+      if (allowCached && cached && cached.expiresAt > now) {
         return { rows: cached.rows, fresh: false }
       }
       const rows = await baseFindMany<Record<string, unknown>>({ model: "jwks" })

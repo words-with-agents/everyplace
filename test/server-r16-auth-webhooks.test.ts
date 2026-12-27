@@ -256,9 +256,9 @@ test("createAuthDatabase caches JWKS per DB, invalidates on mutations, handles r
 
   await ctxA.adapter.delete({ model: "jwks", where: [{ field: "id", value: createdA2.id }] })
   queriesA.length = 0
-  const afterDelete = await ctxA.adapter.findMany<{ id: string }>({ model: "jwks" })
+  const afterDelete = await ctxA.adapter.findOne({ model: "jwks", where: [{ field: "id", value: createdA2.id }] })
   assert.equal(queriesA.length, 1, "delete must invalidate JWKS cache")
-  assert.equal(afterDelete.some(row => row.id === createdA2.id), false)
+  assert.equal(afterDelete, null)
 })
 
 test("server/auth.ts wires createAuthDatabase and mcp-oauth middleware lazy-imports vite-hub/auth/mcp", () => {
