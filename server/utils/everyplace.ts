@@ -377,7 +377,6 @@ export async function setSkillTarget(db: Db, userId: string, workspaceId: string
 const workspaceMachineLiveColumns = {
   id: everyplaceMachines.id,
   name: everyplaceMachines.name,
-  icon: everyplaceMachines.icon,
   lastSeen: everyplaceMachines.lastSeen,
   revision: everyplaceMachines.revision,
   skillsOnly: everyplaceMachines.skillsOnly,
@@ -396,6 +395,7 @@ const workspaceMachineLiveColumns = {
 
 const workspaceMachineColumns = {
   ...workspaceMachineLiveColumns,
+  icon: everyplaceMachines.icon,
   setup: everyplaceMachines.setup,
   doctor: everyplaceMachines.doctor,
   modelReport: everyplaceMachines.modelReport,
@@ -403,13 +403,65 @@ const workspaceMachineColumns = {
   tailscale: everyplaceMachines.tailscale,
 }
 
-const workspaceMachineRawColumns = {
-  ...workspaceMachineLiveColumns,
-  setup: sql<string | null>`${everyplaceMachines.setup}`.as("setup_raw"),
-  doctor: sql<string | null>`${everyplaceMachines.doctor}`.as("doctor_raw"),
-  modelReport: sql<string | null>`${everyplaceMachines.modelReport}`.as("model_report_raw"),
-  agentFiles: sql<string | null>`${everyplaceMachines.agentFiles}`.as("agent_files_raw"),
-  tailscale: sql<string | null>`${everyplaceMachines.tailscale}`.as("tailscale_raw"),
+const warmBlobTag = sql<boolean>`${everyplaceMachines.blobTag} IS NOT NULL AND substr(${everyplaceMachines.blobTag}, 1, 1) <> '!'`
+
+function isWarmBlobTag(tag: string | null): tag is string {
+  return tag !== null && !tag.startsWith("!")
+}
+
+export function machineIconUrl(workspaceId: string, machineId: string, tag: string): `/api/workspaces/${string}/machines/${string}/icon${string}` {
+  return `/api/workspaces/${workspaceId}/machines/${machineId}/icon?v=${tag}`
+}
+
+function machineDisplayIcon(workspaceId: string, machineId: string, icon: Machine["icon"], tag: string): Machine["icon"] {
+  if (icon === null) return null
+  if (icon.startsWith("data:")) return machineIconUrl(workspaceId, machineId, tag)
+  return icon
+}
+
+const ALLOWED_ICON_DATA_URL = /^data:(image\/(?:png|webp|jpeg));base64,([A-Za-z0-9+/]+={0,2})$/
+
+export async function getMachineIconResponse(
+  db: Db,
+  userId: string,
+  workspaceId: string,
+  machineId: string,
+  options?: { version?: string | null; ifNoneMatch?: string | null },
+): Promise<Response> {
+  const [row] = await db.select({
+    icon: everyplaceMachines.icon,
+    blobTag: everyplaceMachines.blobTag,
+  }).from(everyplaceMachines)
+    .innerJoin(everyplaceWorkspaces, eq(everyplaceWorkspaces.id, everyplaceMachines.workspaceId))
+    .where(and(
+      eq(everyplaceWorkspaces.id, workspaceId),
+      eq(everyplaceWorkspaces.userId, userId),
+      eq(everyplaceMachines.id, machineId),
+    ))
+  const match = row?.icon ? ALLOWED_ICON_DATA_URL.exec(row.icon) : null
+  if (!match) throw new HTTPError({ status: 404, message: "No custom icon for this computer." })
+  const mime = match[1]!
+  const bytes = new Uint8Array(Buffer.from(match[2]!, "base64"))
+  const iconDigest = createHash("sha256").update(bytes).digest("base64url").slice(0, 12)
+  const etag = `"${iconDigest}"`
+  const version = options?.version ?? null
+  const immutable = Boolean(version && (version === iconDigest || (isWarmBlobTag(row!.blobTag) && version === row!.blobTag)))
+  const cacheControl = immutable ? "private, max-age=31536000, immutable" : "private, no-cache"
+  if (etagMatches(options?.ifNoneMatch, etag)) {
+    return new Response(null, {
+      status: 304,
+      headers: { etag, "cache-control": cacheControl, "x-content-type-options": "nosniff" },
+    })
+  }
+  return new Response(bytes, {
+    status: 200,
+    headers: {
+      "content-type": mime,
+      "x-content-type-options": "nosniff",
+      "cache-control": cacheControl,
+      etag,
+    },
+  })
 }
 
 function machineLiveFields(m: Pick<typeof everyplaceMachines.$inferSelect, keyof typeof workspaceMachineLiveColumns>, jobsAt: number | null, jobsCutoff: number) {
@@ -484,8 +536,40 @@ function workspaceMachines(db: Db, workspaceId: string) {
     .where(eq(everyplaceMachines.workspaceId, workspaceId)).orderBy(asc(everyplaceMachines.createdAt))
 }
 
-function workspaceMachinesRaw(db: Db, workspaceId: string | SQLWrapper) {
-  return db.select({ machine: workspaceMachineRawColumns, jobsAt: computerJobs.reportedAt }).from(everyplaceMachines)
+function workspaceMachinesRaw(db: Db, workspaceId: string | SQLWrapper, heldBlobsJson?: string | null) {
+  if (heldBlobsJson) {
+    const matched = sql<boolean>`(${warmBlobTag}) AND ${everyplaceMachines.blobTag} = json_extract(${heldBlobsJson}, '$."' || replace(${everyplaceMachines.id}, '"', '') || '"')`
+    return db.select({
+      machine: {
+        ...workspaceMachineLiveColumns,
+        blobTag: everyplaceMachines.blobTag,
+        blobsMatched: sql<boolean>`CASE WHEN ${matched} THEN 1 ELSE 0 END`.mapWith(Boolean).as("blobs_matched"),
+        icon: sql<typeof everyplaceMachines.$inferSelect.icon>`CASE WHEN ${matched} THEN NULL WHEN substr(${everyplaceMachines.icon}, 1, 5) = 'data:' AND ${warmBlobTag} THEN 'data:' ELSE ${everyplaceMachines.icon} END`.as("icon_raw"),
+        setup: sql<string | null>`CASE WHEN ${matched} THEN NULL ELSE ${everyplaceMachines.setup} END`.as("setup_raw"),
+        doctor: sql<string | null>`CASE WHEN ${matched} THEN NULL ELSE ${everyplaceMachines.doctor} END`.as("doctor_raw"),
+        modelReport: sql<string | null>`CASE WHEN ${matched} THEN NULL ELSE ${everyplaceMachines.modelReport} END`.as("model_report_raw"),
+        agentFiles: sql<string | null>`CASE WHEN ${matched} THEN NULL ELSE ${everyplaceMachines.agentFiles} END`.as("agent_files_raw"),
+        tailscale: sql<string | null>`CASE WHEN ${matched} THEN NULL ELSE ${everyplaceMachines.tailscale} END`.as("tailscale_raw"),
+      },
+      jobsAt: computerJobs.reportedAt,
+    }).from(everyplaceMachines)
+      .leftJoin(computerJobs, eq(computerJobs.machineId, everyplaceMachines.id))
+      .where(eq(everyplaceMachines.workspaceId, workspaceId)).orderBy(asc(everyplaceMachines.createdAt))
+  }
+  return db.select({
+    machine: {
+      ...workspaceMachineLiveColumns,
+      blobTag: everyplaceMachines.blobTag,
+      blobsMatched: sql<boolean>`0`.mapWith(Boolean).as("blobs_matched"),
+      icon: sql<typeof everyplaceMachines.$inferSelect.icon>`CASE WHEN substr(${everyplaceMachines.icon}, 1, 5) = 'data:' AND ${warmBlobTag} THEN 'data:' ELSE ${everyplaceMachines.icon} END`.as("icon_raw"),
+      setup: sql<string | null>`${everyplaceMachines.setup}`.as("setup_raw"),
+      doctor: sql<string | null>`${everyplaceMachines.doctor}`.as("doctor_raw"),
+      modelReport: sql<string | null>`${everyplaceMachines.modelReport}`.as("model_report_raw"),
+      agentFiles: sql<string | null>`${everyplaceMachines.agentFiles}`.as("agent_files_raw"),
+      tailscale: sql<string | null>`${everyplaceMachines.tailscale}`.as("tailscale_raw"),
+    },
+    jobsAt: computerJobs.reportedAt,
+  }).from(everyplaceMachines)
     .leftJoin(computerJobs, eq(computerJobs.machineId, everyplaceMachines.id))
     .where(eq(everyplaceMachines.workspaceId, workspaceId)).orderBy(asc(everyplaceMachines.createdAt))
 }
@@ -692,27 +776,46 @@ export function workspaceDetailQueries(db: Db, userId: string, workspaceId: stri
   ] as const
 }
 
+type DirtyBlobTag = { id: string; previous: string | null; next: string }
+
+async function backfillMachineBlobTags(db: Db, dirty: readonly DirtyBlobTag[]) {
+  if (!dirty.length) return
+  await batchQueries(db, dirty.map(({ id, previous, next }) => () =>
+    db.update(everyplaceMachines)
+      .set({ blobTag: next })
+      .where(and(
+        eq(everyplaceMachines.id, id),
+        previous === null ? isNull(everyplaceMachines.blobTag) : eq(everyplaceMachines.blobTag, previous),
+      )),
+  ))
+}
+
 function assembleWorkspaceWithInventory(
   row: WorkspaceOwnInventoryRow,
   changedRows: WorkspaceItemRow[],
   targetRows: Pick<typeof everyplaceItems.$inferSelect, "id" | "kind" | "optIn" | "targetDefaults">[],
   machines: Awaited<ReturnType<typeof workspaceMachinesRaw>>,
   exclusions: Awaited<ReturnType<typeof workspaceExclusions>>,
-  options: { since?: string | null; have?: string | null; haveRevision: number | null; blobs?: string | null; targets?: string | null },
+  options: { since?: string | null; have?: string | null; haveRevision: number | null; heldBlobs?: ReturnType<typeof parseHeldTags>; targets?: string | null },
 ) {
   const { revision } = row.workspace
-  const { since, have, haveRevision, blobs, targets } = options
+  const { since, have, haveRevision, heldBlobs = null, targets } = options
   const delta = haveRevision !== null && haveRevision < revision
   const idle = haveRevision === revision
   const inventory = row.inventory ?? { version: 0, apps: [] }
-  const heldBlobs = parseHeldTags(blobs)
   const heldTargets = idle ? null : parseHeldTargets(targets)
   const exclusionsByMachine = idle ? null : Map.groupBy(exclusions, e => e.machineId)
-  const tagged = machines.map(entry => ({
-    ...entry,
-    tag: machineBlobTag(entry.machine),
-    targetTag: idle ? "" : machineTargetsTag(exclusionsByMachine?.get(entry.machine.id) ?? []),
-  }))
+  const dirty: DirtyBlobTag[] = []
+  const tagged = machines.map(entry => {
+    const warmTag = isWarmBlobTag(entry.machine.blobTag) ? entry.machine.blobTag : null
+    const tag = warmTag ?? machineBlobTag(entry.machine)
+    if (!warmTag) dirty.push({ id: entry.machine.id, previous: entry.machine.blobTag, next: tag })
+    return {
+      ...entry,
+      tag,
+      targetTag: idle ? "" : machineTargetsTag(exclusionsByMachine?.get(entry.machine.id) ?? []),
+    }
+  })
   const allBlobsMatched = heldBlobs?.all !== null && heldBlobs?.all !== undefined
     && tagged.length > 0
     && heldBlobs.all === combinedMachineBlobsTag(tagged.map(({ machine, tag }) => [machine.id, tag]))
@@ -725,7 +828,7 @@ function assembleWorkspaceWithInventory(
   let everyBlobOmitted = tagged.length > 0
   let everyTargetOmitted = tagged.length > 0
   const builtMachines = tagged.map(({ machine: m, jobsAt, tag, targetTag }): MachineUpdate => {
-    const omitBlobs = allBlobsMatched || heldBlobs?.byId.get(m.id) === tag
+    const omitBlobs = m.blobsMatched || allBlobsMatched || heldBlobs?.byId.get(m.id) === tag
     if (!omitBlobs) everyBlobOmitted = false
     const omitTargets = idle || allTargetsMatched || heldTargets?.byId.get(m.id) === targetTag
     if (!omitTargets) everyTargetOmitted = false
@@ -738,7 +841,7 @@ function assembleWorkspaceWithInventory(
         overrides: choices.filter(e => !e.automatic).map(({ itemId, agent }) => ({ itemId, agent })),
       }),
       ...(!omitBlobs && {
-        icon: m.icon,
+        icon: machineDisplayIcon(row.workspace.id, m.id, m.icon, tag),
         setup: parseJson<Machine["setup"]>(m.setup),
         doctor: parseJson<Machine["doctor"]>(m.doctor),
         modelReport: parseJson<Machine["modelReport"]>(m.modelReport),
@@ -755,18 +858,23 @@ function assembleWorkspaceWithInventory(
     ...(!everyBlobOmitted && { blobTags: tagged.map(({ tag }) => tag) }),
     ...(!everyTargetOmitted && { targetTags: tagged.map(({ targetTag }) => targetTag) }),
   }
-  if (!delta) return update
-  return { ...update, delta: { items: changedRows.toSorted(byKindAndName).map(toWorkspaceItem), count: targetRows.length } }
+  return {
+    update: delta ? { ...update, delta: { items: changedRows.toSorted(byKindAndName).map(toWorkspaceItem), count: targetRows.length } } : update,
+    dirty,
+  }
 }
 
 /** Builds a full workspace detail payload matching `getWorkspaceWithInventory` from pre-batched query rows. */
-export function buildWorkspaceWithInventory(
+export async function buildWorkspaceWithInventory(
+  db: Db,
   row: WorkspaceOwnInventoryRow,
   rows: WorkspaceItemRow[],
   machines: Awaited<ReturnType<typeof workspaceMachinesRaw>>,
   exclusions: Awaited<ReturnType<typeof workspaceExclusions>>,
 ) {
-  return assembleWorkspaceWithInventory(row, rows, rows, machines, exclusions, { haveRevision: null })
+  const { update, dirty } = assembleWorkspaceWithInventory(row, rows, rows, machines, exclusions, { haveRevision: null })
+  await backfillMachineBlobTags(db, dirty)
+  return update
 }
 
 /**
@@ -786,6 +894,10 @@ export function buildWorkspaceWithInventory(
  */
 export async function getWorkspaceWithInventory(db: Db, userId: string, workspaceId: string, since?: string | null, have?: string | null, blobs?: string | null, targets?: string | null) {
   const haveRevision = parseSinceRevision(have)
+  const heldBlobs = parseHeldTags(blobs)
+  const heldBlobsJson = heldBlobs && heldBlobs.all === null && heldBlobs.byId.size > 0
+    ? JSON.stringify(Object.fromEntries(heldBlobs.byId))
+    : null
   const ownQuery = () => workspaceOwnInventoryQuery(db, userId, workspaceId)
   let owned: Awaited<ReturnType<typeof ownQuery>>
   let changedRows: WorkspaceItemRow[]
@@ -797,14 +909,14 @@ export async function getWorkspaceWithInventory(db: Db, userId: string, workspac
       ownQuery,
       () => workspaceChangedItemsQuery(db, userId, workspaceId, haveRevision),
       () => workspaceItemTargetsQuery(db, userId, workspaceId, haveRevision),
-      () => workspaceMachinesRaw(db, workspaceId),
+      () => workspaceMachinesRaw(db, workspaceId, heldBlobsJson),
       () => workspaceExclusions(db, workspaceId, have),
     ] as const)
   } else {
     ;[owned, changedRows, machines, exclusions] = await batchQueries(db, [
       ownQuery,
       () => workspaceItemsQuery(db, userId, workspaceId, since),
-      () => workspaceMachinesRaw(db, workspaceId),
+      () => workspaceMachinesRaw(db, workspaceId, heldBlobsJson),
       () => workspaceExclusions(db, workspaceId),
     ] as const)
     targetRows = changedRows
@@ -813,7 +925,9 @@ export async function getWorkspaceWithInventory(db: Db, userId: string, workspac
   if (!row) throw notFound()
   // No revision this database has handed out: the caller's copy is not from here.
   if (haveRevision !== null && haveRevision > row.workspace.revision) return getWorkspaceWithInventory(db, userId, workspaceId)
-  return assembleWorkspaceWithInventory(row, changedRows, targetRows, machines, exclusions, { since, have, haveRevision, blobs, targets })
+  const { update, dirty } = assembleWorkspaceWithInventory(row, changedRows, targetRows, machines, exclusions, { since, have, haveRevision, heldBlobs, targets })
+  await backfillMachineBlobTags(db, dirty)
+  return update
 }
 
 export async function getWorkspaceSummary(db: Db, userId: string, workspaceId: string) {
@@ -1142,6 +1256,8 @@ export async function updateMachine(db: Db, userId: string, workspaceId: string,
       .where(and(eq(everyplaceMachines.id, machineId), eq(everyplaceMachines.workspaceId, workspaceId)))
     if (!machine) throw new HTTPError({ status: 404, message: "No computer with that id." })
     changes = { accountSelection: checkedSelection(machine, edit.accountSelection) }
+  } else if ("name" in edit && edit.icon === undefined) {
+    changes = { name: edit.name }
   } else {
     changes = edit
   }
@@ -1149,7 +1265,7 @@ export async function updateMachine(db: Db, userId: string, workspaceId: string,
     .where(and(eq(everyplaceMachines.id, machineId), eq(everyplaceMachines.workspaceId, workspaceId),
       "cua" in edit && edit.cua ? eq(everyplaceMachines.skillsOnly, false) : undefined))
     .returning({ id: everyplaceMachines.id }),
-  { workspaceId, type: "machine.updated", data: { fields: Object.keys(edit) }, subject: `machine:${machineId}`, machineId, label: "name" in edit ? edit.name : undefined }, by)
+  { workspaceId, type: "machine.updated", data: { fields: Object.keys(changes) }, subject: `machine:${machineId}`, machineId, label: "name" in edit ? edit.name : undefined }, by)
   if (!updated) throw new HTTPError({ status: 404, message: "No computer with that id." })
   return updated
 }

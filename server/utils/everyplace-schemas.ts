@@ -75,7 +75,7 @@ export const ComputerUseInput = v.strictObject({
   cua: v.nullable(CuaSettings),
 })
 export const MachineBody = v.union([
-  v.strictObject({ name: MachineName, icon: DeviceIcon }),
+  v.strictObject({ name: MachineName, icon: v.optional(DeviceIcon) }),
   SyncScope,
   v.strictObject({ accountSelection: AccountEdit }),
   v.strictObject({ cua: v.nullable(CuaSettings) }),
