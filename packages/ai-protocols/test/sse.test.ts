@@ -337,6 +337,28 @@ describe("encoding", () => {
     ])
   })
 
+  it("matches encodeEvent byte-for-byte on edge-case payloads and rejects line breaks in event types", async () => {
+    const edgeEvents = [
+      { type: "", text: "empty type" },
+      { type: "content_block_delta", text: "line1\nline2\r\nline3\u2028\u2029 🚀" },
+      { type: 42, text: "non-string type" },
+      { text: "missing type" },
+    ]
+    const encoded = await Array.fromAsync(encodeEvents(fromEvents(edgeEvents)))
+    const expected = edgeEvents.map(event => encodeEvent({
+      event: typeof event.type === "string" ? event.type : undefined,
+      data: JSON.stringify(event),
+    }))
+    assert.deepEqual(encoded, expected)
+
+    for (const badType of ["a\nb", "a\rb", "a\r\nb"]) {
+      await assert.rejects(
+        Array.fromAsync(encodeEvents(fromEvents([{ type: badType }]))),
+        { name: "TypeError", message: /Event event cannot contain a line break/ },
+      )
+    }
+  })
+
   it("stops the event source when the response body is cancelled", async () => {
     let closed = false
     async function* events() {

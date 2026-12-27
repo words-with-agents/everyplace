@@ -95,7 +95,59 @@ describe("request", () => {
     assert.deepEqual((translate("77u/YQ==").messages as Payload[])[0]!.content, [
       { type: "document", source: { type: "text", media_type: "text/plain", data: "a" } },
     ])
-    assert.throws(() => translate("YQ==!"), { name: "InvalidCharacterError" })
+    // Multi-byte UTF-8 (accented, CJK, emoji) with leading BOM stripped and interior BOM preserved.
+    const multiByte = "\uFEFFcafé 東京 🚀\uFEFFtail"
+    const encodedMulti = Buffer.from(multiByte, "utf8").toString("base64")
+    assert.deepEqual((translate(encodedMulti).messages as Payload[])[0]!.content, [
+      { type: "document", source: { type: "text", media_type: "text/plain", data: "café 東京 🚀\uFEFFtail" } },
+    ])
+    assert.deepEqual((translate("").messages as Payload[])[0]!.content, [
+      { type: "document", source: { type: "text", media_type: "text/plain", data: "" } },
+    ])
+    for (const invalid of ["YQ==!", "a", "@@@@", "YWJjZA="]) {
+      assert.throws(() => translate(invalid), { name: "InvalidCharacterError" })
+    }
+  })
+
+  it("handles parseDataUrl edge cases including parameters, commas, newlines and 10 MB payloads", () => {
+    const imageReq = (imageUrl: string) => request({
+      max_output_tokens: 10,
+      input: [{ role: "user", content: [{ type: "input_image", image_url: imageUrl }] }],
+    })
+
+    // Reject extra parameters, commas in media type, empty media type, uppercase scheme
+    for (const bad of [
+      "data:image/png;charset=utf-8;base64,AAAA",
+      "data:image/png,extra;base64,AAAA",
+      "data:;base64,AAAA",
+      "DATA:image/png;base64,AAAA",
+      "data:image/png;notbase64,AAAA",
+    ]) {
+      assert.throws(() => imageReq(bad), unsupported("input.0.content.0.image_url"), `expected rejection for ${bad}`)
+    }
+
+    // Uppercase media type normalized to lowercase
+    assert.deepEqual((imageReq("data:IMAGE/PNG;base64,AAAA").messages as Payload[])[0]!.content, [
+      { type: "image", source: { type: "base64", media_type: "image/png", data: "AAAA" } },
+    ])
+
+    // Empty data payload
+    assert.deepEqual((imageReq("data:image/png;base64,").messages as Payload[])[0]!.content, [
+      { type: "image", source: { type: "base64", media_type: "image/png", data: "" } },
+    ])
+
+    // Newlines and repeated ";base64," inside payload preserved verbatim
+    assert.deepEqual((imageReq("data:image/png;base64,AA\nBB\r\nCC;base64,DD").messages as Payload[])[0]!.content, [
+      { type: "image", source: { type: "base64", media_type: "image/png", data: "AA\nBB\r\nCC;base64,DD" } },
+    ])
+
+    // Large 10 MB base64 image payload
+    const largeData = "A".repeat(10 * 1024 * 1024)
+    const largeOut = imageReq(`data:image/webp;base64,${largeData}`)
+    const content = (largeOut.messages as Payload[])[0]!.content as Payload[]
+    const source = content[0]!.source as Payload
+    assert.equal(source.media_type, "image/webp")
+    assert.equal(source.data, largeData)
   })
 
   it("translates images and files", () => {

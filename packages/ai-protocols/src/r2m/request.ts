@@ -279,8 +279,12 @@ function stringField(part: Payload, key: string, path: string): string {
 }
 
 function parseDataUrl(value: string): { mediaType: string; data: string } | undefined {
-  const match = /^data:([^;,]+);base64,(.*)$/s.exec(value)
-  return match ? { mediaType: match[1]!.toLowerCase(), data: match[2]! } : undefined
+  if (!value.startsWith("data:")) return undefined
+  const semi = value.indexOf(";", 5)
+  if (semi <= 5 || !value.startsWith(";base64,", semi)) return undefined
+  const mediaType = value.slice(5, semi)
+  if (mediaType.includes(",")) return undefined
+  return { mediaType: mediaType.toLowerCase(), data: value.slice(semi + 8) }
 }
 
 function convertImage(part: Payload, path: string, options: TranslateOptions): Payload {

@@ -1,4 +1,4 @@
-import { batchesOf, fromBatches } from "./batches.ts"
+import { fromSource, openBatches, type BatchStream, type LazyBatch } from "./batches.ts"
 import { isRecord } from "./fields.ts"
 import type { Payload } from "./contract.ts"
 
@@ -118,25 +118,20 @@ export class EventStreamParser {
 
 /** Reads server-sent events from a byte stream, decoding UTF-8 across chunk boundaries. */
 export async function* readEventStream(source: EventStreamSource, options: ReadOptions = {}): AsyncGenerator<ServerSentEvent> {
-  for await (const batch of readBatches(source, options.signal)) {
-    for (const event of batch) {
-      options.signal?.throwIfAborted()
-      yield event
+  const signal = options.signal
+  const stream = openEventBatches(source, signal)
+  try {
+    for (;;) {
+      const batch = await stream.next()
+      if (!batch) break
+      for (let i = 0; i < batch.length; i++) {
+        if (signal?.aborted) throw signal.reason
+        yield batch[i]!
+      }
     }
+  } finally {
+    await stream.close()
   }
-}
-
-async function* readBatches(source: EventStreamSource, signal?: AbortSignal) {
-  const parser = new EventStreamParser()
-  const decoder = new TextDecoder("utf-8", { fatal: true })
-  for await (const chunk of readChunks(source, signal)) {
-    const text = typeof chunk === "string" ? chunk : decoder.decode(chunk, { stream: true })
-    const batch = parser.feed(text)
-    if (batch.length) yield batch
-  }
-  const last = parser.feed(decoder.decode())
-  if (last.length) yield last
-  parser.finish()
 }
 
 /**
@@ -144,26 +139,66 @@ async function* readBatches(source: EventStreamSource, signal?: AbortSignal) {
  * as is a `[DONE]` sentinel some servers append.
  */
 export function decodeEvents(protocol: keyof typeof terminalEvents | "gemini", source: EventStreamSource, options: DecodeOptions = {}): AsyncGenerator<Payload> {
-  return fromBatches(async function* (cancel) {
-    const signal = cancel && options.signal ? AbortSignal.any([cancel, options.signal]) : cancel ?? options.signal
-    let ended = false
-    for await (const batch of readBatches(source, signal)) yield decode(batch)
-    if (!ended && options.requireTerminal !== false) {
-      throw new TruncatedStreamError(`${protocol} stream ended before its final event`)
-    }
+  return fromSource(cancel => createDecodedSource(protocol, source, options, cancel))
+}
 
-    function* decode(batch: ServerSentEvent[]) {
-      for (const message of batch) {
-        signal?.throwIfAborted()
-        if (message.data === "[DONE]" || options.prefilter?.(message.data, message.event) === false) continue
+function createDecodedSource(
+  protocol: keyof typeof terminalEvents | "gemini",
+  source: EventStreamSource,
+  options: DecodeOptions,
+  cancel: AbortSignal | undefined,
+): BatchStream {
+  const signal = cancel && options.signal ? AbortSignal.any([cancel, options.signal]) : cancel ?? options.signal
+  const rawStream = openEventBatches(source, signal)
+  const prefilter = options.prefilter
+  const requireTerminal = options.requireTerminal !== false
+  const isGemini = protocol === "gemini"
+  const terminal = isGemini ? undefined : terminalEvents[protocol]
+  let ended = false
+  let finished = false
+  let items: ServerSentEvent[] = []
+  let index = 0
+
+  const cursor: LazyBatch = {
+    checkAbort() {
+      if (signal?.aborted) throw signal.reason
+    },
+    next(): Payload | undefined {
+      while (index < items.length) {
+        const message = items[index++]!
+        if (signal?.aborted) throw signal.reason
+        if (message.data === "[DONE]" || prefilter?.(message.data, message.event) === false) continue
         const event = parseEventData(message)
-        ended ||= protocol === "gemini"
-          ? isGeminiTerminal(event)
-          : typeof event.type === "string" && terminalEvents[protocol].has(event.type)
-        yield event
+        if (!ended) {
+          ended = isGemini
+            ? isGeminiTerminal(event)
+            : typeof event.type === "string" && terminal!.has(event.type)
+        }
+        return event
       }
-    }
-  })
+      return undefined
+    },
+  }
+
+  return {
+    async next(): Promise<LazyBatch | undefined> {
+      if (finished) return undefined
+      const batch = await rawStream.next()
+      if (batch) {
+        items = batch
+        index = 0
+        return cursor
+      }
+      finished = true
+      if (!ended && requireTerminal) {
+        throw new TruncatedStreamError(`${protocol} stream ended before its final event`)
+      }
+      return undefined
+    },
+    close(): Promise<void> {
+      return rawStream.close()
+    },
+  }
 }
 
 function isGeminiTerminal(event: Payload): boolean {
@@ -189,24 +224,48 @@ export function encodeComment(text = ""): string {
   return `${text.split(/\r\n|\r|\n/).map((line) => `:${line ? ` ${line}` : ""}\n`).join("")}\n`
 }
 
+// Cache validated single-line event types so the streaming hot path skips repeated scans.
+const safeEventTypes = new Set<string>()
+
+function formatJsonEvent(event: Payload): string {
+  // JSON.stringify always escapes CR and LF, so serialized payloads are always single-line.
+  const data = JSON.stringify(event)
+  const type = event.type
+  if (typeof type === "string") {
+    if (!safeEventTypes.has(type)) {
+      singleLine("event", type)
+      if (safeEventTypes.size < 256) safeEventTypes.add(type)
+    }
+    return `event: ${type}\ndata: ${data}\n\n`
+  }
+  return `data: ${data}\n\n`
+}
+
 /** Formats the JSON events completed by one input chunk together. */
 export async function* encodeEvents(events: AsyncIterable<Payload>, signal?: AbortSignal): AsyncGenerator<string> {
-  for await (const batch of batchesOf(events, signal)) {
-    let text = ""
-    try {
-      for (const event of batch) {
-        text += encodeEvent({ event: typeof event.type === "string" ? event.type : undefined, data: JSON.stringify(event) })
-        if (text.length >= 16_384) {
-          yield text
-          text = ""
+  const stream = openBatches(events, signal)
+  try {
+    for (;;) {
+      const batch = await stream.next()
+      if (!batch) break
+      let text = ""
+      try {
+        for (let event = batch.next(); event !== undefined; event = batch.next()) {
+          text += formatJsonEvent(event)
+          if (text.length >= 16_384) {
+            yield text
+            text = ""
+          }
         }
+      } catch (error) {
+        // A malformed frame must not discard earlier events from the same chunk.
+        if (text) yield text
+        throw error
       }
-    } catch (error) {
-      // A malformed frame must not discard earlier events from the same chunk.
       if (text) yield text
-      throw error
     }
-    if (text) yield text
+  } finally {
+    await stream.close()
   }
 }
 
@@ -237,60 +296,180 @@ function parseEventData(message: ServerSentEvent): Payload {
   catch (cause) {
     throw new SyntaxError(`Invalid JSON in ${message.event ?? "message"} event`, { cause })
   }
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+  if (!isRecord(value)) {
     throw new TypeError(`Expected a JSON object in ${message.event ?? "message"} event`)
   }
-  const event = value as Payload
-  if (event.type === undefined && message.event) event.type = message.event
-  return event
-}
-
-function singleLine(field: string, value: string): string {
-  if (/[\r\n]/.test(value)) throw new TypeError(`Event ${field} cannot contain a line break`)
+  if (value.type === undefined && message.event) value.type = message.event
   return value
 }
 
-async function* readChunks(source: EventStreamSource, signal: AbortSignal | undefined): AsyncGenerator<Uint8Array | string> {
-  if ("getReader" in source) {
-    const reader = source.getReader()
-    let done = false
-    try {
-      while (!done) {
-        signal?.throwIfAborted()
-        const result = await abortable(reader.read(), signal)
-        done = result.done
-        if (result.value !== undefined) yield result.value
-      }
+function singleLine(field: string, value: string): string {
+  if (value.includes("\n") || value.includes("\r")) throw new TypeError(`Event ${field} cannot contain a line break`)
+  return value
+}
+
+interface RawSseStream {
+  next(): Promise<ServerSentEvent[] | undefined>
+  close(): Promise<void>
+}
+
+function openEventBatches(source: EventStreamSource, signal: AbortSignal | undefined): RawSseStream {
+  return "getReader" in source ? openReadableSse(source, signal) : openIterableSse(source, signal)
+}
+
+function openReadableSse(source: ReadableStream<Uint8Array>, signal: AbortSignal | undefined): RawSseStream {
+  const parser = new EventStreamParser()
+  const decoder = new TextDecoder("utf-8", { fatal: true })
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
+  let done = false
+  let flushed = false
+  let finished = false
+  let closed = false
+  let cancelled: Promise<void> | undefined
+
+  const onAbort = () => {
+    if (signal && reader && !done && !cancelled) {
+      cancelled = reader.cancel(signal.reason)
+      cancelled.catch(() => {})
     }
-    finally {
-      const cancelled = !done && reader.cancel(signal?.reason)
+  }
+
+  return {
+    async next(): Promise<ServerSentEvent[] | undefined> {
+      if (finished) return undefined
+      if (!reader) {
+        reader = source.getReader()
+        if (signal) {
+          if (signal.aborted) {
+            onAbort()
+            throw signal.reason
+          }
+          signal.addEventListener("abort", onAbort, { once: true })
+        }
+      }
+      while (!done) {
+        if (signal?.aborted) throw signal.reason
+        const result = await reader.read()
+        if (signal?.aborted) throw signal.reason
+        done = result.done
+        if (result.value !== undefined) {
+          const batch = parser.feed(decoder.decode(result.value, { stream: true }))
+          if (batch.length > 0) return batch
+        }
+      }
+      if (!flushed) {
+        flushed = true
+        const last = parser.feed(decoder.decode())
+        if (last.length > 0) return last
+      }
+      finished = true
+      parser.finish()
+      return undefined
+    },
+    async close(): Promise<void> {
+      if (closed) return
+      closed = true
+      signal?.removeEventListener("abort", onAbort)
+      if (!reader) return
+      if (!done && !cancelled) cancelled = reader.cancel(signal?.reason)
       reader.releaseLock()
       if (cancelled) await cancelled
-    }
-    return
-  }
-  const iterator = source[Symbol.asyncIterator]()
-  let done = false
-  try {
-    while (!done) {
-      signal?.throwIfAborted()
-      const result = await abortable(iterator.next(), signal)
-      done = result.done === true
-      if (!done) yield result.value
-    }
-  }
-  finally {
-    // A source still busy with next() would hold return() until that settles, so do not wait for it.
-    if (!done) iterator.return?.()?.catch(() => {})
+    },
   }
 }
 
-function abortable<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
-  if (!signal) return promise
-  return new Promise<T>((resolve, reject) => {
-    const onAbort = () => reject(signal.reason)
-    if (signal.aborted) onAbort()
-    else signal.addEventListener("abort", onAbort, { once: true })
-    promise.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort))
-  })
+function openIterableSse(source: AsyncIterable<Uint8Array | string>, signal: AbortSignal | undefined): RawSseStream {
+  const parser = new EventStreamParser()
+  const decoder = new TextDecoder("utf-8", { fatal: true })
+  let iterator: AsyncIterator<Uint8Array | string> | undefined
+  let done = false
+  let flushed = false
+  let finished = false
+  let closed = false
+  let pendingNext = false
+
+  let resolvePending: ((value: IteratorResult<Uint8Array | string>) => void) | undefined
+  let rejectPending: ((reason: unknown) => void) | undefined
+  const onResolve = (value: IteratorResult<Uint8Array | string>) => {
+    pendingNext = false
+    const resolve = resolvePending
+    resolvePending = undefined
+    rejectPending = undefined
+    resolve?.(value)
+  }
+  const onReject = (error: unknown) => {
+    pendingNext = false
+    const reject = rejectPending
+    resolvePending = undefined
+    rejectPending = undefined
+    reject?.(error)
+  }
+  const onAbort = () => {
+    const reject = rejectPending
+    resolvePending = undefined
+    rejectPending = undefined
+    if (signal) reject?.(signal.reason)
+  }
+
+  return {
+    async next(): Promise<ServerSentEvent[] | undefined> {
+      if (finished) return undefined
+      if (!iterator) {
+        if (signal?.aborted) throw signal.reason
+        iterator = source[Symbol.asyncIterator]()
+        signal?.addEventListener("abort", onAbort, { once: true })
+      }
+      while (!done) {
+        if (signal?.aborted) throw signal.reason
+        let result: IteratorResult<Uint8Array | string>
+        if (signal) {
+          const nextPromise = iterator.next()
+          if (signal.aborted) {
+            nextPromise.catch(() => {})
+            throw signal.reason
+          }
+          pendingNext = true
+          result = await new Promise<IteratorResult<Uint8Array | string>>((resolve, reject) => {
+            resolvePending = resolve
+            rejectPending = reject
+            nextPromise.then(onResolve, onReject)
+          })
+          if (signal.aborted) throw signal.reason
+        } else {
+          pendingNext = true
+          try {
+            result = await iterator.next()
+          } finally {
+            pendingNext = false
+          }
+        }
+        done = result.done === true
+        if (!done) {
+          const chunk = result.value
+          const text = typeof chunk === "string" ? chunk : decoder.decode(chunk, { stream: true })
+          const batch = parser.feed(text)
+          if (batch.length > 0) return batch
+        }
+      }
+      if (!flushed) {
+        flushed = true
+        const last = parser.feed(decoder.decode())
+        if (last.length > 0) return last
+      }
+      finished = true
+      parser.finish()
+      return undefined
+    },
+    async close(): Promise<void> {
+      if (closed) return
+      closed = true
+      signal?.removeEventListener("abort", onAbort)
+      resolvePending = undefined
+      rejectPending = undefined
+      if (!iterator || done) return
+      // A source still busy with next() would hold return() until that settles, so do not wait for it.
+      if (pendingNext) iterator.return?.()?.catch(() => {})
+      else await iterator.return?.()
+    },
+  }
 }

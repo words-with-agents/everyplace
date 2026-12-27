@@ -1,8 +1,9 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
+import { readGeminiStream, writeGeminiStream } from "../src/gemini.ts"
 import { readMessagesStream, writeMessagesStream } from "../src/messages.ts"
 import { readResponsesStream, writeResponsesStream } from "../src/responses.ts"
-import { TruncatedStreamError, translateRequest, translateResponse, translateStream } from "../src/translate.ts"
+import { TruncatedStreamError, UnsupportedFeatureError, translateRequest, translateResponse, translateStream } from "../src/translate.ts"
 
 import type { MessagesRequest, MessagesResponse, MessagesStreamEvent, MessagesContentBlock } from "../src/messages.ts"
 import type { ResponsesRequest, ResponsesResponse, ResponsesStreamEvent, ResponsesInputItem, ResponsesOutputItem } from "../src/responses.ts"
@@ -489,5 +490,241 @@ describe("cut off upstream responses", () => {
     assert.equal(seen.filter(t => t === "content_block_delta").length, 20)
     assert.equal(seen.at(-1), "error")
     assert.match(chunks.join(""), /event: error/)
+  })
+})
+
+describe("fused pipeline abort, empty batches, flush and error semantics", () => {
+  it("cancels the upstream ReadableStream and rejects when options.signal aborts mid-stream", async () => {
+    const pulled = Promise.withResolvers<void>()
+    let cancelled: unknown
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode('event: response.output_text.delta\ndata: {"delta":"hi","output_index":0}\n\n'))
+      },
+      pull() {
+        pulled.resolve()
+      },
+      cancel(reason) {
+        cancelled = reason
+      },
+    }, { highWaterMark: 0 })
+    const abort = new AbortController()
+    const events = translateStream("responses", "messages", readResponsesStream(body, { signal: abort.signal }))
+    const reader = writeMessagesStream(events).getReader()
+    const first = new TextDecoder().decode((await reader.read()).value)
+    assert.match(first, /event: content_block_delta/)
+    const pending = reader.read()
+    await pulled.promise
+    const cause = new Error("upstream aborted")
+    abort.abort(cause)
+    await assert.rejects(pending, error => error === cause)
+    assert.equal(cancelled, cause)
+    assert.equal(body.locked, false)
+  })
+
+  it("cancels an already-aborted ReadableStream before reading in a fused pipeline", async () => {
+    let cancelled: unknown
+    let pulls = 0
+    const body = new ReadableStream<Uint8Array>({
+      pull() {
+        pulls++
+      },
+      cancel(reason) {
+        cancelled = reason
+      },
+    }, { highWaterMark: 0 })
+    const abort = new AbortController()
+    const cause = new Error("already aborted")
+    abort.abort(cause)
+    const events = translateStream("responses", "messages", readResponsesStream(body, { signal: abort.signal }))
+    const reader = writeMessagesStream(events).getReader()
+    await assert.rejects(reader.read(), error => error === cause)
+    assert.equal(pulls, 0)
+    assert.equal(cancelled, cause)
+    assert.equal(body.locked, false)
+  })
+
+  it("aborts a pending AsyncIterable source in a fused pipeline", async () => {
+    const abort = new AbortController()
+    async function* hanging() {
+      yield 'event: message_start\ndata: {"message":{"id":"msg_1","content":[]}}\n\n'
+      await new Promise(() => {})
+    }
+    const events = translateStream("messages", "responses", readMessagesStream(hanging(), { signal: abort.signal }))
+    const reader = writeResponsesStream(events).getReader()
+    const first = new TextDecoder().decode((await reader.read()).value)
+    assert.match(first, /event: response.created/)
+    const pending = reader.read()
+    const cause = new Error("async iterable timeout")
+    setTimeout(() => abort.abort(cause), 5)
+    await assert.rejects(pending, error => error === cause)
+  })
+
+  it("cancels the upstream ReadableStream through a 2-hop gemini → responses fused pipeline", async () => {
+    const pulled = Promise.withResolvers<void>()
+    let cancelled: unknown
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode('data: {"candidates":[{"content":{"role":"model","parts":[{"text":"hi"}]}}]}\n\n'))
+      },
+      pull() {
+        pulled.resolve()
+      },
+      cancel(reason) {
+        cancelled = reason
+      },
+    }, { highWaterMark: 0 })
+    const events = translateStream("gemini", "responses", readGeminiStream(body))
+    const reader = writeResponsesStream(events).getReader()
+    const first = new TextDecoder().decode((await reader.read()).value)
+    assert.match(first, /event: response.output_text.delta/)
+    const pending = reader.read()
+    await pulled.promise
+    await reader.cancel("downstream closed")
+    assert.equal((await pending).done, true)
+    assert.equal(cancelled, "downstream closed")
+    assert.equal(body.locked, false)
+  })
+
+  it("skips empty batches from comments, prefilter and quiet events without emitting empty chunks", async () => {
+    async function* chunks() {
+      yield encoder.encode(": keep-alive\n\n")
+      yield encoder.encode('event: response.in_progress\ndata: {"type":"response.in_progress"}\n\n')
+      yield encoder.encode('event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"skip-me","output_index":0}\n\n')
+      yield encoder.encode('event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"ok","output_index":0}\n\n')
+      yield encoder.encode('event: response.completed\ndata: {"type":"response.completed","response":{"id":"r1","status":"completed","output":[]}}\n\ndata: [DONE]\n\n')
+    }
+    const events = translateStream("responses", "messages", readResponsesStream(chunks(), {
+      prefilter: data => !data.includes("skip-me"),
+    }))
+    const reader = writeMessagesStream(events).getReader()
+    const received: Uint8Array[] = []
+    for (;;) {
+      const next = await reader.read()
+      if (next.done) break
+      assert.ok(next.value.byteLength > 0, "must never emit empty byte chunks")
+      received.push(next.value)
+    }
+    const decoded = await Array.fromAsync(readMessagesStream((async function* () { yield* received })()))
+    assert.equal(decoded.at(-1)?.type, "message_stop")
+    const text = decoded.flatMap(e => e.type === "content_block_delta" && e.delta.type === "text_delta" ? [e.delta.text] : []).join("")
+    assert.equal(text, "ok")
+  })
+
+  it("handles split UTF-8 chunks and trailing flushes across r2m, m2r, gemini and pi", async () => {
+    const gemWire = [
+      'data: {"candidates":[{"content":{"role":"model","parts":[{"text":"東京 🚀"}]}}]}\r\n\r\n',
+      'data: {"candidates":[{"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":2,"totalTokenCount":5}}\r\n\r\n',
+    ].join("")
+    const gemBytes = encoder.encode(gemWire)
+    async function* splitGem() {
+      for (let i = 0; i < gemBytes.length; i += 3) yield gemBytes.subarray(i, i + 3)
+    }
+    // 2-hop fused gemini → responses through SSE read and write
+    const responsesOut = await Array.fromAsync(
+      readResponsesStream(writeResponsesStream(translateStream("gemini", "responses", readGeminiStream(splitGem())))),
+    )
+    assertResponsesStreamShape(responsesOut)
+    const text = responsesOut
+      .flatMap(e => e.type === "response.output_text.delta" ? [e.delta] : [])
+      .join("")
+    assert.equal(text, "東京 🚀")
+
+    // Truncated 2-hop gemini → responses flushes failure event
+    async function* truncatedGem() {
+      yield encoder.encode('data: {"candidates":[{"content":{"role":"model","parts":[{"text":"cut"}]}}]}\n\n')
+    }
+    const failedResponses = await Array.fromAsync(
+      readResponsesStream(writeResponsesStream(translateStream("gemini", "responses", readGeminiStream(truncatedGem())))),
+    )
+    assert.equal(failedResponses.at(-1)?.type, "response.failed")
+
+    // Truncated messages → pi flushes error event
+    async function* truncatedMsg() {
+      yield encoder.encode('event: message_start\ndata: {"type":"message_start","message":{"id":"m1","model":"m","content":[]}}\n\n')
+    }
+    const failedPi = await Array.fromAsync(translateStream("messages", "pi", readMessagesStream(truncatedMsg())))
+    assert.equal(failedPi.at(-1)?.type, "error")
+
+    // Full pi → responses fused pipeline with split chunks
+    async function* msgWire() {
+      const full = encoder.encode([
+        'event: message_start\ndata: {"type":"message_start","message":{"id":"m2","model":"m","content":[],"usage":{"input_tokens":4,"output_tokens":1}}}\n\n',
+        'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}\n\n',
+        'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"pi-ok"}}\n\n',
+        'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n',
+        'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":2}}\n\n',
+        'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+      ].join(""))
+      for (let i = 0; i < full.length; i += 5) yield full.subarray(i, i + 5)
+    }
+    const seen: string[] = []
+    const piStream = translateStream("messages", "pi", readMessagesStream(msgWire()))
+    const piToResp = translateStream("pi", "responses", piStream, { onEvent: e => { seen.push(e.type) } })
+    const viaPi = await Array.fromAsync(readResponsesStream(writeResponsesStream(piToResp)))
+    assertResponsesStreamShape(viaPi)
+    assert.equal(viaPi.flatMap(e => e.type === "response.output_text.delta" ? [e.delta] : []).join(""), "pi-ok")
+    assert.equal(seen.at(-1), "response.completed")
+  })
+
+  it("propagates translator errors without swallowing them via onSourceError and handles pre-closed iterators", async () => {
+    // UnsupportedFeatureError from translator must NOT be swallowed by upstream onSourceError.
+    const badPart = 'event: response.content_part.added\ndata: {"type":"response.content_part.added","output_index":0,"content_index":0,"part":{"type":"audio"}}\n\n'
+    let hookCalls = 0
+    const badStream = translateStream("responses", "messages", readResponsesStream(new Response(badPart).body!), {
+      onSourceError() {
+        hookCalls++
+        return "eof"
+      },
+    })
+    await assert.rejects(Array.fromAsync(badStream), UnsupportedFeatureError)
+    assert.equal(hookCalls, 0)
+
+    // Pre-closed upstream passed into translateStream skips source and flushes failure event.
+    let reads = 0
+    async function* unopened() {
+      reads++
+      yield 'data: {"type":"message_start"}\n\n'
+    }
+    const upstream = readMessagesStream(unopened())
+    await upstream.return(undefined)
+    const flushed = await Array.fromAsync(translateStream("messages", "responses", upstream))
+    assert.equal(reads, 0)
+    assert.equal(flushed.at(-1)?.type, "response.failed")
+
+    // Pre-closed outer translated generator emits nothing at all.
+    const outer = translateStream("messages", "responses", readMessagesStream(unopened()))
+    await outer[Symbol.asyncIterator]().return?.(undefined)
+    assert.equal(await new Response(writeResponsesStream(outer)).text(), "")
+    assert.equal(reads, 0)
+
+    // Transport errors in ReadableStream propagate across gemini → messages and messages → pi.
+    const boom = new Error("socket reset")
+    const brokenBody = () => new ReadableStream<Uint8Array>({
+      pull() {
+        throw boom
+      },
+    })
+    await assert.rejects(
+      new Response(writeMessagesStream(translateStream("gemini", "messages", readGeminiStream(brokenBody())))).text(),
+      error => error === boom,
+    )
+    await assert.rejects(
+      Array.fromAsync(translateStream("messages", "pi", readMessagesStream(brokenBody()))),
+      error => error === boom,
+    )
+    // And writeGeminiStream round-trips through fused pipeline cleanly.
+    const gemRoundTrip = await new Response(
+      writeGeminiStream(translateStream("messages", "gemini", readMessagesStream(new Response(
+        'event: message_start\ndata: {"type":"message_start","message":{"id":"m3","model":"g","content":[]}}\n\n'
+        + 'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}\n\n'
+        + 'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi"}}\n\n'
+        + 'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n'
+        + 'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":1}}\n\n'
+        + 'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+      ).body!))),
+    ).text()
+    assert.match(gemRoundTrip, /"text":"hi"/)
+    assert.match(gemRoundTrip, /"finishReason":"STOP"/)
   })
 })
