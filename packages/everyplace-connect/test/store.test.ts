@@ -1,5 +1,8 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
+import * as v from "valibot"
+import { createConnectApp } from "../src/app.ts"
+import { FeedResponseSchema } from "../src/protocol.ts"
 import { matches, memoryStore, type Match, type Notice, type NoticeRow } from "../src/store.ts"
 
 function makeRow(id: string, overrides: Partial<NoticeRow> = {}): NoticeRow {
@@ -122,4 +125,102 @@ test("memoryStore clones isolate declined and projects mutations and honor undef
   const noProjects = (await store.heard("ada", 1_000)).find((l) => l.id === "l2")
   assert.equal(noProjects?.projects, undefined)
   assert.equal("projects" in (noProjects ?? {}), false)
+})
+
+test("memoryStore status indexes preserve parity, deduping, and ascending seq order across transitions", async () => {
+  const store = memoryStore()
+  const model: Notice[] = []
+  const specs: NoticeRow[] = [
+    makeRow("n1", { owner: "ada", dropId: "d1", status: "sent", createdAt: 100 }),
+    makeRow("n2", { owner: "ada", dropId: "d2", status: "sent", createdAt: 200 }),
+    makeRow("n3", { owner: "ada", dropId: "d3", status: "sent", createdAt: 300 }),
+    makeRow("n4", { owner: "bob", dropId: "d1", status: "sent", createdAt: 400 }),
+    makeRow("n5", { owner: "ada", dropId: "d4", status: "sent", createdAt: 500 }),
+    makeRow("n6", { owner: "bob", dropId: "d2", status: "delivered", createdAt: 600, ackedAt: 650 }),
+  ]
+  for (const row of specs) {
+    const stored = await store.insert(row)
+    assert.ok(stored)
+    model.push(stored)
+  }
+
+  const updateBoth = async (owner: string | null, match: Match, patch: Parameters<typeof store.update>[2]) => {
+    const actual = await store.update(owner, match, patch)
+    const expected: Notice[] = []
+    for (const notice of model) {
+      if ((owner === null || notice.owner === owner) && matches(notice, match)) {
+        if (patch.status !== undefined) notice.status = patch.status
+        if (patch.via !== undefined) notice.via = patch.via
+        if (patch.ackedAt !== undefined) notice.ackedAt = patch.ackedAt
+        expected.push({ ...notice, declined: notice.declined.slice() })
+      }
+    }
+    assert.deepEqual(actual, expected)
+  }
+
+  // Transition older notices AFTER newer ones so Set insertion order differs from seq order.
+  await updateBoth("ada", { ids: ["n5"] }, { status: "working", ackedAt: 700 })
+  await updateBoth("ada", { ids: ["n1"] }, { status: "working", ackedAt: 710 })
+  await updateBoth("bob", { ids: ["n4"] }, { status: "working", ackedAt: 720 })
+  await updateBoth("ada", { ids: ["n3"] }, { status: "queued", ackedAt: 730 })
+  // No-op status transition and non-status update must keep indexes consistent.
+  await updateBoth("ada", { ids: ["n1"] }, { status: "working", via: "mac" })
+  await updateBoth("ada", { ids: ["n5"] }, { status: "replied", ackedAt: 800 })
+  await updateBoth("ada", { ids: ["n2"] }, { status: "working", ackedAt: 810 })
+
+  const queries: Array<[string | null, Match]> = [
+    ["ada", { status: [] }],
+    [null, { status: [] }],
+    ["ada", { status: ["working"] }],
+    [null, { status: ["working"] }],
+    ["ada", { status: ["working", "queued", "working"] }],
+    [null, { status: ["working", "delivered", "queued", "working"] }],
+    ["bob", { status: ["working", "delivered"] }],
+    ["ada", { status: ["replied"] }],
+    ["ada", { status: ["sent"] }],
+    ["nobody", { status: ["working"] }],
+    [null, { status: ["failed"] }],
+  ]
+  for (const [owner, match] of queries) {
+    const expected = model.filter((n) => (owner === null || n.owner === owner) && matches(n, match))
+    const actual = await store.find(owner, match)
+    assert.deepEqual(actual, expected)
+    for (let i = 1; i < actual.length; i++) {
+      assert.ok(actual[i - 1]!.seq < actual[i]!.seq, "results must be in ascending seq order")
+    }
+  }
+
+  // `unless` with status filter works through byOwnerStatus.
+  assert.equal(await store.insert(makeRow("dup-status", { owner: "ada", dropId: "d9" }), [{ status: ["working"] }]), null)
+  const allowed = await store.insert(makeRow("ok-status", { owner: "ada", dropId: "d9" }), [{ status: ["failed"] }])
+  assert.ok(allowed)
+})
+
+test("memoryStore status indexes keep sweep() and feed() exact with thousands of historical notices", async () => {
+  const store = memoryStore()
+  const now = 10_000_000
+  // Populate 3,000 closed historical notices across multiple owners.
+  for (let i = 0; i < 3_000; i++) {
+    const owner = i % 2 === 0 ? "ada" : "bob"
+    const status = i % 3 === 0 ? "replied" : "ended"
+    await store.insert(makeRow(`hist-${i}`, { owner, dropId: `hd-${i}`, status, createdAt: 1_000 + i, ackedAt: 2_000 + i }))
+  }
+  // Add active notices: 2 stale sent, 1 fresh sent for ada, 2 stale working, 1 fresh working.
+  await store.insert(makeRow("stale-sent-1", { owner: "ada", dropId: "s1", status: "sent", createdAt: now - 20 * 60_000 }))
+  await store.insert(makeRow("stale-sent-2", { owner: "bob", dropId: "s2", status: "sent", createdAt: now - 15 * 60_000 }))
+  await store.insert(makeRow("fresh-sent-ada", { owner: "ada", dropId: "s3", status: "sent", createdAt: now - 5_000 }))
+  await store.insert(makeRow("stale-work-1", { owner: "ada", dropId: "w1", status: "working", createdAt: now - 4 * 3600_000, ackedAt: now - 3 * 3600_000 }))
+  await store.insert(makeRow("stale-work-2", { owner: "bob", dropId: "w2", status: "queued", createdAt: now - 4 * 3600_000, ackedAt: now - 3 * 3600_000 }))
+  await store.insert(makeRow("fresh-work", { owner: "ada", dropId: "w3", status: "working", createdAt: now - 10_000, ackedAt: now - 5_000 }))
+
+  const app = createConnectApp({ store, authenticate: () => "ada" })
+  const swept = await app.sweep(now)
+  assert.deepEqual(swept, { failed: 2, ended: 2 })
+
+  const feedRes = await app.feed(new Request("https://app.test/api/agent/feed?id=mac-1&after=0&wait=0"))
+  assert.equal(feedRes.status, 200)
+  const payload = v.parse(FeedResponseSchema, await feedRes.json())
+  assert.deepEqual(payload.events.map((e) => e.id), ["fresh-sent-ada"])
+  assert.deepEqual((await store.find(null, { status: ["working"] })).map((n) => n.id), ["fresh-work"])
+  assert.deepEqual((await store.find(null, { status: ["failed"] })).map((n) => n.id), ["stale-sent-1", "stale-sent-2"])
 })

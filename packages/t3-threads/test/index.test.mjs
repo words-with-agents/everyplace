@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import childProcess, { execFileSync } from "node:child_process"
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import fs, { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { syncBuiltinESMExports } from "node:module"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -477,11 +477,183 @@ test("t3Projects reads origin remotes directly from git config with zero spawns 
     writeFileSync(join(urlRepo, ".git/config"), "[url \"https://github.com/acme/\"]\n\tinsteadOf = acme:\n[remote \"origin\"]\n\turl = acme:rewritten.git\n")
     ins.run("p-url", "url", urlRepo)
     assert.deepEqual(t3Projects(t3Dir, "acme/rewritten"), ["p-url"])
-    assert.equal(spawns, 3, `expected fallback git spawns for [include] + [url], got ${spawns}`)
+    assert.equal(spawns, 2, `expected only [include] to spawn git (local [url] runs in-process), got ${spawns}`)
     writeFileSync(globalConfig, '[url "https://github.com/acme/"]\n  insteadOf = shortcut:\n')
     writeFileSync(join(urlRepo, ".git/config"), '[remote "origin"]\n  url = shortcut:global.git\n')
     assert.deepEqual(t3Projects(t3Dir, "acme/global"), ["p-url"])
+    assert.equal(spawns, 3, `expected only [include] to spawn git (global [url] runs in-process), got ${spawns}`)
   } finally {
+    spy.mock.restore()
+    syncBuiltinESMExports()
+  }
+})
+
+test("t3Projects resolves gitconfig [url] insteadOf in-process with longest-prefix parity and targeted git fallback", t => {
+  const root = mkdtempSync(join(tmpdir(), "t3-projects-url-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const globalConfig = join(root, "global-config")
+  writeFileSync(globalConfig, "")
+  for (const [key, value] of Object.entries({
+    GIT_CONFIG_GLOBAL: globalConfig, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_COUNT: "", GIT_CONFIG_PARAMETERS: "",
+  })) {
+    const previous = process.env[key]
+    if (value) process.env[key] = value
+    else delete process.env[key]
+    t.after(() => {
+      if (previous === undefined) delete process.env[key]
+      else process.env[key] = previous
+    })
+  }
+  const t3Dir = join(root, "t3")
+  mkdirSync(join(t3Dir, "userdata"), { recursive: true })
+  const db = new DatabaseSync(t3Database(t3Dir))
+  t.after(() => db.close())
+  db.exec("CREATE TABLE projection_projects (project_id TEXT PRIMARY KEY, title TEXT, workspace_root TEXT, archived_at TEXT, deleted_at TEXT)")
+  const ins = db.prepare("INSERT INTO projection_projects VALUES (?, ?, ?, NULL, NULL)")
+
+  const makeRepo = (name, configText) => {
+    const dir = join(root, name)
+    for (const sub of ["objects", "refs"]) mkdirSync(join(dir, ".git", sub), { recursive: true })
+    writeFileSync(join(dir, ".git/HEAD"), "ref: refs/heads/main\n")
+    writeFileSync(join(dir, ".git/config"), configText)
+    return dir
+  }
+  const realGitRepo = dir => {
+    try {
+      const url = execFileSync("git", ["-C", dir, "remote", "get-url", "origin"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim()
+      return /^(?:\w+:\/\/[^/]+\/|[^/]*:)(.+?)(?:\.git)?\/?$/.exec(url)?.[1]
+    } catch {
+      return undefined
+    }
+  }
+
+  const ghRepo = makeRepo("gh-repo", '[remote "origin"]\n\turl = https://github.com/org/app.git\n')
+  const acmeRepo = makeRepo("acme-repo", '[remote "origin"]\n\turl = https://github.com/acme/service.git\n')
+  const nonGit = join(root, "plain-dir")
+  mkdirSync(nonGit, { recursive: true })
+  ins.run("p-gh", "gh", ghRepo)
+  ins.run("p-acme", "acme", acmeRepo)
+  ins.run("p-plain", "plain", nonGit)
+
+  // A temporary directory can itself be inside a checkout. Isolate Git discovery.
+  const originalStat = fs.statSync
+  const statSpy = t.mock.method(fs, "statSync", (path, ...args) => {
+    if (String(path).endsWith(".git") && !String(path).startsWith(root)) return undefined
+    return originalStat(path, ...args)
+  })
+
+  const origSpawn = childProcess.spawnSync
+  let spawns = 0
+  const spy = t.mock.method(childProcess, "spawnSync", (...args) => {
+    spawns++
+    return origSpawn(...args)
+  })
+  syncBuiltinESMExports()
+  try {
+    // 1. Single [url] insteadOf rule + ignored pushInsteadOf: 0 spawns and exact parity with git.
+    writeFileSync(globalConfig, [
+      '[url "git@github.com:"]',
+      "\tinsteadOf = https://github.com/",
+      '[url "git@ignored-push:"]',
+      "\tpushInsteadOf = https://github.com/",
+    ].join("\n") + "\n")
+    assert.equal(realGitRepo(ghRepo), "org/app")
+    assert.equal(realGitRepo(acmeRepo), "acme/service")
+    assert.deepEqual(t3Projects(t3Dir, "org/app"), ["p-gh"])
+    assert.deepEqual(t3Projects(t3Dir, "acme/service"), ["p-acme"])
+    assert.equal(spawns, 0, `expected 0 spawns for single insteadOf + pushInsteadOf, got ${spawns}`)
+
+    // The main checkout can also supply a longer worktree-specific rewrite.
+    const main = makeRepo("main", '[core]\n\trepositoryformatversion = 1\n[extensions]\n\tworktreeConfig = true\n[remote "origin"]\n\turl = https://github.com/org/main.git\n')
+    writeFileSync(join(main, ".git/config.worktree"), '[url "git@github.com:local/"]\n\tinsteadOf = https://github.com/org/\n')
+    ins.run("p-main", "main", main)
+    assert.equal(realGitRepo(main), "local/main")
+    assert.deepEqual(t3Projects(t3Dir, "local/main"), ["p-main"])
+    assert.deepEqual(t3Projects(t3Dir, "org/main"), [])
+    assert.equal(spawns, 0)
+    db.exec("DELETE FROM projection_projects WHERE project_id = 'p-main'")
+
+    // 2. Multiple insteadOf prefixes choose the longest matching prefix (and do not recurse).
+    writeFileSync(globalConfig, [
+      '[url "git@github.com:rewritten-short/"]',
+      "\tinsteadOf = https://github.com/org/",
+      '[url "git@github.com:rewritten-long/"]',
+      "\tinsteadOf = https://github.com/acme/",
+      "\tinsteadOf = https://gitlab.com/other/",
+      '[url "git@github.com:should-not-chain/"]',
+      "\tinsteadOf = git@github.com:rewritten-short/",
+    ].join("\n") + "\n")
+    assert.equal(realGitRepo(ghRepo), "rewritten-short/app")
+    assert.equal(realGitRepo(acmeRepo), "rewritten-long/service")
+    assert.deepEqual(t3Projects(t3Dir, "rewritten-short/app"), ["p-gh"])
+    assert.deepEqual(t3Projects(t3Dir, "rewritten-long/service"), ["p-acme"])
+    assert.equal(spawns, 0, `expected 0 spawns for longest-prefix rewrite, got ${spawns}`)
+
+    // 3. Equal-length tie beaten by a strictly longer prefix still resolves in-process with 0 spawns.
+    writeFileSync(globalConfig, [
+      '[url "git@tie-a:"]',
+      "\tinsteadOf = https://github.com/",
+      '[url "git@tie-b:"]',
+      "\tinsteadOf = https://github.com/",
+      '[url "git@github.com:winner/"]',
+      "\tinsteadOf = https://github.com/acme/",
+    ].join("\n") + "\n")
+    assert.equal(realGitRepo(acmeRepo), "winner/service")
+    assert.equal(realGitRepo(ghRepo), "org/app")
+    // acmeRepo matches the longer prefix cleanly (0 spawns); ghRepo hits the equal-length tie -> 1 git fallback spawn.
+    assert.deepEqual(t3Projects(t3Dir, "winner/service"), ["p-acme"])
+    assert.equal(spawns, 1, `expected 1 fallback spawn for tied ghRepo only, got ${spawns}`)
+    assert.deepEqual(t3Projects(t3Dir, "org/app"), ["p-gh"])
+    assert.equal(spawns, 2, `expected 1 additional fallback spawn for tied ghRepo, got ${spawns}`)
+
+    // 4. [include], [includeIf], [remote], and parse errors in global config cleanly fall back to git.
+    const extraCfg = join(root, "extra.cfg")
+    writeFileSync(extraCfg, '[url "git@github.com:from-inc/"]\n\tinsteadOf = https://github.com/acme/\n')
+    writeFileSync(globalConfig, `[include]\n\tpath = ${extraCfg}\n`)
+    spawns = 0
+    assert.deepEqual(t3Projects(t3Dir, "from-inc/service"), ["p-acme"])
+    assert.equal(spawns, 2, `expected 2 git spawns (non-git skipped) for [include], got ${spawns}`)
+
+    writeFileSync(globalConfig, `[includeIf "gitdir:${root}/"]\n\tpath = ${extraCfg}\n`)
+    spawns = 0
+    assert.deepEqual(t3Projects(t3Dir, "from-inc/service"), ["p-acme"])
+    assert.equal(spawns, 2, `expected 2 git spawns for [includeIf], got ${spawns}`)
+
+    writeFileSync(globalConfig, '[remote "origin"]\n\turl = https://github.com/global-remote/repo.git\n')
+    spawns = 0
+    assert.equal(realGitRepo(ghRepo), "global-remote/repo")
+    assert.deepEqual(t3Projects(t3Dir, "global-remote/repo").toSorted(), ["p-acme", "p-gh"])
+    assert.equal(spawns, 2, `expected 2 git spawns for global [remote], got ${spawns}`)
+
+    // 5. Env override (GIT_CONFIG_COUNT) triggers fallback cleanly and skips redundant .git/config read.
+    writeFileSync(globalConfig, "")
+    process.env.GIT_CONFIG_COUNT = "1"
+    process.env.GIT_CONFIG_KEY_0 = "url.git@github.com:env-override/.insteadOf"
+    process.env.GIT_CONFIG_VALUE_0 = "https://github.com/acme/"
+    t.after(() => {
+      delete process.env.GIT_CONFIG_COUNT
+      delete process.env.GIT_CONFIG_KEY_0
+      delete process.env.GIT_CONFIG_VALUE_0
+    })
+    spawns = 0
+    const repoConfigReads = []
+    const origReadFileSync = fs.readFileSync
+    const readSpy = t.mock.method(fs, "readFileSync", (filePath, ...rest) => {
+      if (String(filePath).endsWith(".git/config")) repoConfigReads.push(String(filePath))
+      return origReadFileSync(filePath, ...rest)
+    })
+    syncBuiltinESMExports()
+    try {
+      assert.equal(realGitRepo(acmeRepo), "env-override/service")
+      assert.deepEqual(t3Projects(t3Dir, "env-override/service"), ["p-acme"])
+    } finally {
+      readSpy.mock.restore()
+      syncBuiltinESMExports()
+    }
+    assert.equal(spawns, 2, `expected 2 git spawns for GIT_CONFIG_COUNT override, got ${spawns}`)
+    assert.deepEqual(repoConfigReads, [], "forced git fallback must skip redundant .git/config reads")
+  } finally {
+    statSpy.mock.restore()
     spy.mock.restore()
     syncBuiltinESMExports()
   }

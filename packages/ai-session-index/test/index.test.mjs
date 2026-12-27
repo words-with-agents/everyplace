@@ -404,6 +404,86 @@ test("scanT3 uses T3's workspace and worktree indexes, avoids duplicates, and fa
   assert.deepEqual(idsFor([project, other]), ["t-main", "t-same-wt", "t-wt"])
 })
 
+test("T3_SEARCH_THREADS and non-search scanT3 drive from projection_projects even with nullable worktree_lookup_idx and ANALYZE", t => {
+  const { project, other, env, home } = fixture(t)
+  writeFileSync(join(home, "t3/userdata/environment-id"), "env")
+  const dbPath = join(home, "t3/userdata/statev2.sqlite")
+  const db = new DatabaseSync(dbPath)
+  t.after(() => db.close())
+  db.exec(`
+    CREATE TABLE projection_projects (project_id TEXT PRIMARY KEY, workspace_root TEXT NOT NULL, deleted_at TEXT, archived_at TEXT);
+    CREATE INDEX idx_projection_projects_workspace_root_deleted_at ON projection_projects(workspace_root, deleted_at);
+    CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, updated_at TEXT NOT NULL, deleted_at TEXT, archived_at TEXT, payload_json TEXT NOT NULL);
+    CREATE INDEX orchestration_v2_projection_threads_project_settled_idx ON orchestration_v2_projection_threads(project_id, deleted_at, archived_at, thread_id);
+    CREATE INDEX orchestration_v2_projection_threads_worktree_lookup_idx ON orchestration_v2_projection_threads(
+      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.worktreePath') END,
+      project_id, thread_id, archived_at
+    ) WHERE deleted_at IS NULL;
+    CREATE TABLE orchestration_v2_projection_messages (message_id TEXT PRIMARY KEY, thread_id TEXT, run_id TEXT, role TEXT, created_at TEXT, updated_at TEXT, streaming INTEGER, payload_json TEXT);
+    CREATE TABLE orchestration_v2_projection_turn_items (turn_item_id TEXT PRIMARY KEY, thread_id TEXT, run_id TEXT, ordinal INTEGER, type TEXT, status TEXT, updated_at TEXT, payload_json TEXT);
+  `)
+  const insP = db.prepare("INSERT INTO projection_projects VALUES (?, ?, NULL, NULL)")
+  const insT = db.prepare("INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, 'now', ?, ?, ?)")
+  db.exec("BEGIN")
+  insP.run("p-target", project)
+  for (let i = 0; i < 49; i++) insP.run(`p-other-${i}`, join(home, `unrelated-${i}`))
+  // Skew cardinality with 1,500 non-worktree threads and 500 worktree threads across unrelated projects.
+  for (let i = 0; i < 1500; i++) {
+    insT.run(`t-unrel-main-${i}`, `p-other-${i % 49}`, null, null, "{}")
+  }
+  for (let i = 0; i < 500; i++) {
+    insT.run(`t-unrel-wt-${i}`, `p-other-${i % 49}`, null, null, JSON.stringify({ worktreePath: join(home, `wt-unrel-${i % 20}`) }))
+  }
+  insT.run("t-target-main-1", "p-target", null, null, "{}")
+  insT.run("t-target-main-2", "p-target", null, null, "{}")
+  insT.run("t-target-archived", "p-target", null, "2026-01-01", "{}")
+  insT.run("t-target-deleted", "p-target", "2026-01-01", null, "{}")
+  insT.run("t-target-wt", "p-target", null, null, JSON.stringify({ worktreePath: other }))
+  insT.run("t-foreign-wt-to-target", "p-other-0", null, null, JSON.stringify({ worktreePath: project }))
+  db.exec("COMMIT")
+
+  // Before ANALYZE, CROSS JOIN forces SQLite to drive from p via workspace_root index -> t by project_id=?
+  // instead of scanning 95% of orchestration_v2_projection_threads via worktree_lookup_idx (<expr>=?).
+  const preAnalyzePlan = db.prepare("EXPLAIN QUERY PLAN " + T3_SEARCH_THREADS).all(JSON.stringify([project])).map(row => row.detail)
+  const preLeft = preAnalyzePlan.slice(0, preAnalyzePlan.indexOf("UNION ALL"))
+  const prePIdx = preLeft.findIndex(d => d.includes("SEARCH p USING INDEX idx_projection_projects_workspace_root_deleted_at"))
+  const preTIdx = preLeft.findIndex(d => d.includes("SEARCH t USING INDEX") && d.includes("project_id=?"))
+  assert.ok(prePIdx !== -1 && preTIdx !== -1 && prePIdx < preTIdx, `expected p index search to drive before t(project_id=?): ${preLeft.join(" | ")}`)
+
+  // After ANALYZE, p still drives the first branch before t via project_id=? (never scanning t).
+  db.exec("ANALYZE")
+  const postAnalyzePlan = db.prepare("EXPLAIN QUERY PLAN " + T3_SEARCH_THREADS).all(JSON.stringify([project])).map(row => row.detail)
+  const postLeft = postAnalyzePlan.slice(0, postAnalyzePlan.indexOf("UNION ALL"))
+  const postPIdx = postLeft.findIndex(d => /^(?:SEARCH|SCAN) p\b/.test(d))
+  const postTIdx = postLeft.findIndex(d => d.includes("SEARCH t USING INDEX") && d.includes("project_id=?"))
+  assert.ok(postPIdx !== -1 && postTIdx !== -1 && postPIdx < postTIdx, `expected p to drive before t(project_id=?) after ANALYZE: ${postLeft.join(" | ")}`)
+
+  const scanIds = (folders, search) => {
+    const ids = []
+    scanT3(home, new Set(folders), id => ids.push(id), { search, dir: env.T3CODE_HOME })
+    return ids.sort()
+  }
+  const indexedSearchProject = scanIds([project], true)
+  const indexedSearchOther = scanIds([other], true)
+  const indexedSearchBoth = scanIds([project, other], true)
+  const indexedNonSearchProject = scanIds([project], false)
+
+  assert.deepEqual(indexedSearchProject, ["t-foreign-wt-to-target", "t-target-main-1", "t-target-main-2"])
+  assert.deepEqual(indexedSearchOther, ["t-target-wt"])
+  assert.deepEqual(indexedSearchBoth, ["t-foreign-wt-to-target", "t-target-main-1", "t-target-main-2", "t-target-wt"])
+  assert.deepEqual(indexedNonSearchProject, ["t-target-archived", "t-target-main-1", "t-target-main-2", "t-target-wt"])
+
+  db.exec(`
+    DROP INDEX idx_projection_projects_workspace_root_deleted_at;
+    DROP INDEX orchestration_v2_projection_threads_project_settled_idx;
+    DROP INDEX orchestration_v2_projection_threads_worktree_lookup_idx;
+  `)
+  assert.deepEqual(scanIds([project], true), indexedSearchProject)
+  assert.deepEqual(scanIds([other], true), indexedSearchOther)
+  assert.deepEqual(scanIds([project, other], true), indexedSearchBoth)
+  assert.deepEqual(scanIds([project], false), indexedNonSearchProject)
+})
+
 test("Claude search finds cwd changes regardless of launch directory", t => {
   const { home, project, cache, env } = fixture(t)
   const encodeDir = p => p.replace(/[^a-zA-Z0-9]/g, "-")
