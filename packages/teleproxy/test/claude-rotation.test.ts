@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { randomUUID } from "node:crypto"
 import { once } from "node:events"
-import fs, { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, watch, writeFileSync } from "node:fs"
+import fs, { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, watch, writeFileSync } from "node:fs"
 import fsp from "node:fs/promises"
 import { createServer } from "node:http"
 import { tmpdir } from "node:os"
@@ -9,7 +9,7 @@ import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import test, { type TestContext } from "node:test"
 import { hash, replaceFile, runPoolClaude, terminalEvent } from "../src/claude-launch.mjs"
-import { claudeCommand, claudeProfiles } from "../src/claude.ts"
+import { claudeCommand, claudeProfiles, ensureClaudeLauncher } from "../src/claude.ts"
 import { claudeCooldowns, claudeIdle, closeClaudeRotation, reconcileClaudeCooldowns, recoverClaude, selectClaude, selectClaudeAsync } from "../src/claude-rotation.ts"
 import { Router } from "../src/routing.ts"
 import { recordUsage } from "../src/usage.ts"
@@ -80,6 +80,66 @@ test("cached claudeProfiles detects immediate writes, replacements, profile chan
   assert.equal(claudeProfiles(dir)[0].session?.left, 50)
   await new Promise(resolve => setTimeout(resolve, 250))
   assert.equal(claudeProfiles(dir)[0].session, undefined)
+})
+
+test("ensureClaudeLauncher stat-caches unchanged auto.mjs and repairs same-size edits, mode changes, symlinks, and deletions", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "claude-launcher-cache-"))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const autoPath = join(dir, "claude", "auto.mjs")
+  const source = readFileSync(new URL("../src/claude-launch.mjs", import.meta.url))
+
+  // Initial call creates auto.mjs with mode 0o700 and exact source contents.
+  ensureClaudeLauncher(dir)
+  const initialStat = lstatSync(autoPath)
+  assert.equal(initialStat.isFile(), true)
+  assert.equal(initialStat.mode & 0o777, 0o700)
+  assert.equal(readFileSync(autoPath).equals(source), true)
+
+  // Immediate same-size in-place overwrite inside the same filesystem clock tick must be detected and repaired.
+  const corrupted = Buffer.from(source)
+  corrupted[0] = corrupted[0] === 0x23 ? 0x2f : 0x23
+  writeFileSync(autoPath, corrupted)
+  assert.equal(readFileSync(autoPath).equals(source), false)
+  ensureClaudeLauncher(dir)
+  assert.equal(readFileSync(autoPath).equals(source), true)
+
+  // Wait past the racy-mtime window, warm the cache, and confirm repeat calls do not rewrite auto.mjs.
+  await new Promise(resolve => setTimeout(resolve, 30))
+  ensureClaudeLauncher(dir)
+  const warmStat = lstatSync(autoPath)
+  ensureClaudeLauncher(dir)
+  ensureClaudeLauncher(dir)
+  const afterRepeat = lstatSync(autoPath)
+  assert.equal(afterRepeat.ino, warmStat.ino)
+  assert.equal(afterRepeat.mtimeMs, warmStat.mtimeMs)
+
+  // Same-size overwrite after cache warmup advances mtime/ctime and is repaired.
+  writeFileSync(autoPath, corrupted)
+  ensureClaudeLauncher(dir)
+  assert.equal(readFileSync(autoPath).equals(source), true)
+
+  // Mode change invalidates cache and restores 0o700.
+  await new Promise(resolve => setTimeout(resolve, 30))
+  ensureClaudeLauncher(dir)
+  chmodSync(autoPath, 0o644)
+  ensureClaudeLauncher(dir)
+  assert.equal(lstatSync(autoPath).mode & 0o777, 0o700)
+  assert.equal(readFileSync(autoPath).equals(source), true)
+
+  // Replacing auto.mjs with a symlink is repaired back to a regular 0o700 file.
+  const decoy = join(dir, "decoy.mjs")
+  writeFileSync(decoy, source, { mode: 0o700 })
+  rmSync(autoPath)
+  symlinkSync(decoy, autoPath)
+  ensureClaudeLauncher(dir)
+  assert.equal(lstatSync(autoPath).isFile(), true)
+  assert.equal(lstatSync(autoPath).mode & 0o777, 0o700)
+
+  // Deleting auto.mjs recreates it cleanly.
+  rmSync(autoPath)
+  ensureClaudeLauncher(dir)
+  assert.equal(lstatSync(autoPath).isFile(), true)
+  assert.equal(readFileSync(autoPath).equals(source), true)
 })
 
 test("rotation store uses WAL mode, preserves multi-call state, and closes cleanly", async t => {

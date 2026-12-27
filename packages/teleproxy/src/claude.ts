@@ -24,6 +24,14 @@ type RawQuota = {
 const rootCache = new Map<string, { ino: number, mtimeMs: number, ctimeMs: number, scannedAt: number, names: string[] }>()
 const registrationCache = new Map<string, { ino: number, birthtimeMs: number, registration: string }>()
 const quotaCache = new Map<string, { ino: number, mtimeMs: number, ctimeMs: number, size: number, scannedAt: number, data: RawQuota | null }>()
+const launcherUrl = new URL("./claude-launch.mjs", import.meta.url)
+let launcherSource: Buffer | undefined
+const launcherCache = new Map<string, { ino: number, mtimeMs: number, ctimeMs: number, size: number, scannedAt: number }>()
+
+function readLauncherSource() {
+  launcherSource ??= readFileSync(launcherUrl)
+  return launcherSource
+}
 
 function readCachedQuota(home: string, now: number) {
   const file = snapshot(home)
@@ -147,19 +155,40 @@ export function claudeProfiles(dir: string): ClaudeProfile[] {
 
 // T3 runs a standalone copy. Keep it current even when the selection itself has not changed.
 export function ensureClaudeLauncher(dir: string) {
-  const root = privateDirectory(join(privateDirectory(dir), "claude"))
-  const path = join(root, "auto.mjs")
+  if (!isAbsolute(dir)) throw new Error("Use an absolute pool directory")
+  const source = readLauncherSource()
+  const path = join(dir, "claude", "auto.mjs")
   const stat = lstatSync(path, { throwIfNoEntry: false })
-  if (stat?.isFile() && (stat.mode & 0o777) === 0o700 && readFileSync(path).equals(readFileSync(new URL("./claude-launch.mjs", import.meta.url)))) return
+  const cached = launcherCache.get(path)
+  if (stat?.isFile() && (stat.mode & 0o777) === 0o700 && stat.size === source.length && cached && isFreshMs(stat, cached)) {
+    return
+  }
+  const root = privateDirectory(join(privateDirectory(dir), "claude"))
+  if (stat?.isFile() && (stat.mode & 0o777) === 0o700 && stat.size === source.length) {
+    const scannedAt = Date.now()
+    if (readFileSync(path).equals(source)) {
+      if (launcherCache.size > 256) launcherCache.clear()
+      launcherCache.set(path, { ino: stat.ino, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs, size: stat.size, scannedAt })
+      return
+    }
+  }
   autoLauncher(root)
+  const created = lstatSync(path, { throwIfNoEntry: false })
+  if (created?.isFile() && (created.mode & 0o777) === 0o700 && created.size === source.length) {
+    if (launcherCache.size > 256) launcherCache.clear()
+    launcherCache.set(path, { ino: created.ino, mtimeMs: created.mtimeMs, ctimeMs: created.ctimeMs, size: created.size, scannedAt: Date.now() })
+  } else {
+    launcherCache.delete(path)
+  }
 }
 
 function autoLauncher(root: string) {
   const path = join(root, "auto.mjs")
   const tmp = path + "." + randomUUID()
-  copyFileSync(new URL("./claude-launch.mjs", import.meta.url), tmp, constants.COPYFILE_EXCL)
+  writeFileSync(tmp, readLauncherSource(), { flag: "wx", mode: 0o700 })
   chmodSync(tmp, 0o700)
   renameSync(tmp, path)
+  launcherCache.delete(path)
   return path
 }
 
