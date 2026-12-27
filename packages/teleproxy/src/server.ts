@@ -459,6 +459,293 @@ function translation(route: Route, endpoint: Endpoint): { from: Format, to: Form
 
 const noop = () => {}
 
+function nodeStreamChunks(meta: NodeStreamMeta): AsyncIterable<Uint8Array> {
+  const { stream, onChunk, onEnd } = meta
+  let attached = false
+  let done = false
+  let upstreamEnded = false
+  let paused = false
+  let failure: { error: unknown } | undefined
+  const buffered: Buffer[] = []
+  let bufferedBytes = 0
+  let resolveNext: ((result: IteratorResult<Uint8Array>) => void) | undefined
+  let rejectNext: ((reason: unknown) => void) | undefined
+
+  const detach = () => {
+    stream.off("data", onData)
+    stream.off("end", onEndEvent)
+    stream.off("error", onErrorEvent)
+    stream.off("close", onCloseEvent)
+  }
+
+  const settleNext = (result: IteratorResult<Uint8Array>) => {
+    const resolve = resolveNext
+    resolveNext = undefined
+    rejectNext = undefined
+    resolve?.(result)
+  }
+
+  const failNext = (error: unknown) => {
+    const reject = rejectNext
+    resolveNext = undefined
+    rejectNext = undefined
+    if (reject) reject(error)
+    else failure = { error }
+  }
+
+  const onData = (raw: Buffer | string) => {
+    if (done) return
+    const chunk = Buffer.isBuffer(raw) ? raw : Buffer.from(raw)
+    for (let i = 0; i < onChunk.length; i++) onChunk[i](chunk)
+    if (chunk.length === 0) return
+    if (resolveNext) {
+      settleNext({ value: chunk, done: false })
+      return
+    }
+    buffered.push(chunk)
+    bufferedBytes += chunk.length
+    if (!paused && bufferedBytes >= 65_536) {
+      paused = true
+      stream.pause()
+    }
+  }
+
+  const onEndEvent = () => {
+    if (done) return
+    upstreamEnded = true
+    done = true
+    detach()
+    for (let i = 0; i < onEnd.length; i++) onEnd[i]()
+    runNodeStreamClose(meta)
+    if (resolveNext && buffered.length === 0) settleNext({ value: undefined, done: true })
+  }
+
+  const onErrorEvent = (error: unknown) => {
+    if (done) return
+    done = true
+    detach()
+    runNodeStreamClose(meta)
+    failNext(error)
+  }
+
+  const onCloseEvent = () => {
+    if (done || upstreamEnded) return
+    done = true
+    detach()
+    runNodeStreamClose(meta)
+    failNext(new Error("Premature close"))
+  }
+
+  if (meta.hasPendingError) {
+    done = true
+    runNodeStreamClose(meta)
+    failure = { error: meta.pendingError }
+  } else if (meta.ended) {
+    upstreamEnded = true
+    done = true
+    for (let i = 0; i < onEnd.length; i++) onEnd[i]()
+    runNodeStreamClose(meta)
+  } else if (meta.closed || stream.destroyed) {
+    done = true
+    runNodeStreamClose(meta)
+    failure = { error: new Error("Premature close") }
+  } else {
+    stream.pause()
+    stream.once("end", onEndEvent)
+    stream.once("error", onErrorEvent)
+    stream.once("close", onCloseEvent)
+  }
+
+  return {
+    [Symbol.asyncIterator]() {
+      return {
+        next(): Promise<IteratorResult<Uint8Array>> {
+          if (buffered.length > 0) {
+            const value = buffered.length === 1 ? buffered[0] : Buffer.concat(buffered, bufferedBytes)
+            buffered.length = 0
+            bufferedBytes = 0
+            if (paused && !done) {
+              paused = false
+              stream.resume()
+            }
+            return Promise.resolve({ value, done: false })
+          }
+          if (failure) {
+            const { error } = failure
+            failure = undefined
+            return Promise.reject(error)
+          }
+          if (done) return Promise.resolve({ value: undefined, done: true })
+          return new Promise<IteratorResult<Uint8Array>>((resolve, reject) => {
+            resolveNext = resolve
+            rejectNext = reject
+            if (!attached) {
+              attached = true
+              stream.on("data", onData)
+              if (!done) stream.resume()
+            } else if (paused) {
+              paused = false
+              stream.resume()
+            }
+          })
+        },
+        return(): Promise<IteratorResult<Uint8Array>> {
+          if (!done) {
+            done = true
+            detach()
+            runNodeStreamClose(meta)
+            if (!stream.destroyed) {
+              stream.on("error", noop)
+              stream.destroy()
+            }
+          }
+          buffered.length = 0
+          bufferedBytes = 0
+          failure = undefined
+          settleNext({ value: undefined, done: true })
+          return Promise.resolve({ value: undefined, done: true })
+        },
+      }
+    },
+  }
+}
+
+async function writeStreamToResponse(stream: ReadableStream<Uint8Array>, res: ServerResponse): Promise<void> {
+  const reader = stream.getReader()
+  let clientClosed = false
+  let resError: unknown
+  let hasResError = false
+  const pendingWrites: Uint8Array[] = []
+  let pendingWriteBytes = 0
+  let flushScheduled = false
+  let drainPromise: Promise<void> | undefined
+  let resolveDrain: (() => void) | undefined
+
+  const wakeDrain = () => {
+    const resolve = resolveDrain
+    resolveDrain = undefined
+    drainPromise = undefined
+    resolve?.()
+  }
+
+  const onDrain = () => wakeDrain()
+
+  const waitDrain = () => {
+    if (clientClosed || hasResError || res.destroyed) return Promise.resolve()
+    if (!drainPromise) {
+      drainPromise = new Promise<void>(resolve => {
+        resolveDrain = resolve
+        res.once("drain", onDrain)
+      })
+    }
+    return drainPromise
+  }
+
+  const flushWrites = (): boolean => {
+    flushScheduled = false
+    if (clientClosed || hasResError || res.destroyed || pendingWrites.length === 0) {
+      pendingWrites.length = 0
+      pendingWriteBytes = 0
+      return true
+    }
+    const batch = pendingWrites.length === 1
+      ? pendingWrites[0]
+      : Buffer.concat(pendingWrites, pendingWriteBytes)
+    pendingWrites.length = 0
+    pendingWriteBytes = 0
+    return res.write(batch)
+  }
+
+  const onTickFlush = () => {
+    if (!flushScheduled) return
+    if (!flushWrites()) void waitDrain()
+  }
+
+  const onResClose = () => {
+    if (res.writableFinished) return
+    clientClosed = true
+    flushScheduled = false
+    pendingWrites.length = 0
+    pendingWriteBytes = 0
+    wakeDrain()
+    void reader.cancel(new Error("Premature close")).catch(() => {})
+  }
+
+  const onResError = (error: unknown) => {
+    hasResError = true
+    resError = error
+    flushScheduled = false
+    pendingWrites.length = 0
+    pendingWriteBytes = 0
+    wakeDrain()
+    void reader.cancel(error).catch(() => {})
+  }
+
+  res.once("close", onResClose)
+  res.once("error", onResError)
+
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (hasResError) throw resError
+      if (clientClosed || res.destroyed) throw new Error("Premature close")
+      if (done) break
+      if (value.byteLength === 0) continue
+      pendingWrites.push(value)
+      pendingWriteBytes += value.byteLength
+      if (pendingWriteBytes >= 16_384) {
+        if (!flushWrites()) await waitDrain()
+      } else if (!flushScheduled) {
+        flushScheduled = true
+        process.nextTick(onTickFlush)
+      }
+      if (drainPromise) await drainPromise
+    }
+    if (hasResError) throw resError
+    if (clientClosed || res.destroyed) throw new Error("Premature close")
+    if (pendingWriteBytes > 0) flushWrites()
+    if (!res.writableEnded && !res.destroyed) {
+      await new Promise<void>((resolve, reject) => {
+        const cleanupEnd = () => {
+          res.off("finish", onFinish)
+          res.off("close", onEndClose)
+          res.off("error", onEndError)
+        }
+        const onFinish = () => {
+          cleanupEnd()
+          resolve()
+        }
+        const onEndClose = () => {
+          cleanupEnd()
+          if (res.writableFinished) resolve()
+          else reject(new Error("Premature close"))
+        }
+        const onEndError = (error: unknown) => {
+          cleanupEnd()
+          reject(error)
+        }
+        res.once("finish", onFinish)
+        res.once("close", onEndClose)
+        res.once("error", onEndError)
+        res.end()
+      })
+    }
+  } catch (error) {
+    if (pendingWriteBytes > 0 && !clientClosed && !hasResError && !res.destroyed) flushWrites()
+    await reader.cancel(error).catch(() => {})
+    throw error
+  } finally {
+    flushScheduled = false
+    pendingWrites.length = 0
+    pendingWriteBytes = 0
+    res.off("drain", onDrain)
+    res.off("close", onResClose)
+    res.off("error", onResError)
+    wakeDrain()
+    reader.releaseLock()
+  }
+}
+
 function createFinalWatcher(entry: RequestInfo): (chunk: Buffer) => void {
   const carry = Buffer.allocUnsafe(maxPrefixCarry * 2)
   let carryLen = 0
@@ -787,11 +1074,23 @@ async function translated(config: TeleproxyConfig, selectUpstream: SelectUpstrea
 
   if (stream) {
     if (!upstream.body) throw new HttpError(502, "api_error", "upstream sent no stream")
+    const nodeMeta = claimNodeStream(upstream)
+    if (res.destroyed || res.writableEnded) {
+      if (nodeMeta) {
+        runNodeStreamClose(nodeMeta)
+        nodeMeta.stream.on("error", noop)
+        nodeMeta.stream.destroy()
+      } else {
+        await upstream.body.cancel().catch(() => {})
+      }
+      return
+    }
+    const source = nodeMeta ? nodeStreamChunks(nodeMeta) : upstream.body
     const events = from === "messages"
-      ? writeMessagesStream(translateObserved("responses", "messages", readResponsesStream(upstream.body), entry))
-      : writeResponsesStream(translateObserved("messages", "responses", readMessagesStream(upstream.body), entry))
+      ? writeMessagesStream(translateObserved("responses", "messages", readResponsesStream(source), entry))
+      : writeResponsesStream(translateObserved("messages", "responses", readMessagesStream(source), entry))
     res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache" })
-    await pipeline(Readable.fromWeb(events as NodeReadableStream), res)
+    await writeStreamToResponse(events, res)
     return
   }
 

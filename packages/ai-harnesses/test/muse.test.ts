@@ -235,3 +235,96 @@ test("streams large Muse text and summary deltas without per-delta join or slice
   expect(reasoning).toBe(chunk.repeat(count) + "\n" + chunk.repeat(500) + "!")
   expect(text).toBe(chunk.repeat(count) + "!")
 })
+
+test("streams userShell and toolCall visibleOutput without re-parsing args and falls back on completion", async () => {
+  const turn = museTurn("s1", "t1", async () => ({}), museOptions)
+  const received = collect(turn.handle.events)
+  const send = (method: string, params: Record<string, unknown>) => turn.receive({ method, params: { sessionId: "s1", turnId: "t1", ...params } })
+
+  const parseSpy = vi.spyOn(JSON, "parse")
+  try {
+    // userShell with non-JSON commandText + many visibleOutput/output deltas + omitted visibleOutput on completion
+    send("item/started", { item: { itemId: "sh1", kind: "userShell", status: "inProgress", revision: 1, commandText: "echo hello && pwd" } })
+    const afterStart = parseSpy.mock.calls.length
+    for (let i = 0; i < 100; i++) {
+      send("item/delta", { itemId: "sh1", field: i % 2 === 0 ? "visibleOutput" : "output", delta: `line-${i}\n` })
+    }
+    // Mid-stream inProgress snapshot must not call toolArgs either
+    send("item/updated", { item: { itemId: "sh1", kind: "userShell", status: "inProgress", revision: 2, commandText: "echo hello && pwd" } })
+    send("item/delta", { itemId: "sh1", field: "visibleOutput", delta: "after-reset-" })
+    send("item/delta", { itemId: "sh1", field: "output", delta: "tail" })
+    expect(parseSpy.mock.calls.length).toBe(afterStart)
+
+    send("item/completed", { item: { itemId: "sh1", kind: "userShell", status: "completed", revision: 3, commandText: "echo hello && pwd", durationMs: 12 } })
+    expect(parseSpy.mock.calls.length).toBe(afterStart + 1)
+
+    // toolCall with valid JSON args + visibleOutput deltas + explicit visibleOutput on completion
+    send("item/started", { item: { itemId: "tc1", kind: "toolCall", tool: "shell", status: "inProgress", revision: 1, args: '{"command":"ls"}' } })
+    const afterToolStart = parseSpy.mock.calls.length
+    send("item/delta", { itemId: "tc1", field: "visibleOutput", delta: "chunk1-" })
+    send("item/delta", { itemId: "tc1", field: "visibleOutput", delta: "chunk2" })
+    expect(parseSpy.mock.calls.length).toBe(afterToolStart)
+    send("item/completed", { item: { itemId: "tc1", kind: "toolCall", tool: "shell", status: "completed", revision: 2, args: '{"command":"ls"}', visibleOutput: "final-override" } })
+    expect(parseSpy.mock.calls.length).toBe(afterToolStart + 1)
+
+    send("item/started", { item: { itemId: "progress", kind: "toolCall", tool: "search", status: "inProgress", revision: 1 } })
+    send("item/delta", { itemId: "progress", field: "visibleOutput", delta: "working…" })
+    send("item/completed", { item: { itemId: "progress", kind: "toolCall", tool: "search", status: "completed", revision: 2, result: { matches: 3 } } })
+
+    // toolCall without visibleOutput on completion falls back to streamed chunks
+    send("item/started", { item: { itemId: "tc2", kind: "toolCall", tool: "shell", status: "inProgress", revision: 1, args: '{"command":"date"}' } })
+    send("item/delta", { itemId: "tc2", field: "visibleOutput", delta: "partA" })
+    send("item/delta", { itemId: "tc2", field: "output", delta: "partB" })
+    send("item/completed", { item: { itemId: "tc2", kind: "toolCall", tool: "shell", status: "completed", revision: 2, args: '{"command":"date"}' } })
+  }
+  finally {
+    parseSpy.mockRestore()
+  }
+
+  send("turn/completed", { terminal: "completed" })
+  const events = await received
+  const toolEnds = events.filter(event => event.type === "tool-end")
+  expect(toolEnds).toEqual([
+    { type: "tool-end", id: "sh1", name: "userShell", input: "echo hello && pwd", durationMs: 12, output: "after-reset-tail", error: undefined },
+    { type: "tool-end", id: "tc1", name: "shell", input: { command: "ls" }, durationMs: undefined, output: "final-override", error: undefined },
+    expect.objectContaining({ id: "progress", output: { matches: 3 } }),
+    { type: "tool-end", id: "tc2", name: "shell", input: { command: "date" }, durationMs: undefined, output: "partApartB", error: undefined },
+  ])
+  expect(events.filter(event => event.type === "data")).toHaveLength(107)
+})
+
+test("preserves out-of-order summary.0/summary.1 tail parity across large slot buffers", async () => {
+  const turn = museTurn("s1", "t1", async () => ({}), museOptions)
+  const received = collect(turn.handle.events)
+  const send = (method: string, params: Record<string, unknown>) => turn.receive({ method, params: { sessionId: "s1", turnId: "t1", ...params } })
+
+  send("item/started", { item: { itemId: "r", kind: "reasoning", status: "inProgress", revision: 1, summary: [""] } })
+  const refSummary: string[] = [""]
+  let refLen = 0
+  const expected: string[] = []
+  const apply = (idx: number, delta: string) => {
+    send("item/delta", { itemId: "r", field: `summary.${idx}`, delta })
+    refSummary[idx] = (refSummary[idx] ?? "") + delta
+    const full = refSummary.join("\n")
+    const suffix = full.slice(refLen)
+    refLen = full.length
+    if (suffix) expected.push(suffix)
+  }
+
+  for (let i = 0; i < 200; i++) apply(0, `p0-${i} `)
+  apply(1, "sec1-")
+  apply(1, "end")
+  apply(0, "LATE")
+  apply(2, "sec2")
+  apply(1, "+mid")
+  apply(0, "++")
+  send("item/updated", { item: { itemId: "r", kind: "reasoning", status: "inProgress", revision: 2, summary: [refSummary[0], refSummary[1], refSummary[2] + "!"] } })
+  refSummary[2] += "!"
+  refLen = refSummary.join("\n").length
+  expected.push("!")
+  apply(2, "?")
+  send("turn/completed", { terminal: "completed" })
+
+  const events = await received
+  expect(events.filter(event => event.type === "reasoning").map(event => event.text)).toEqual(expected)
+})

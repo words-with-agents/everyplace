@@ -12,6 +12,54 @@ type Usage = NonNullable<Extract<HarnessEvent, { type: "terminal" }>["usage"]>
 
 const SUMMARY_FIELD = /^summary\.(\d+)$/
 
+type SummarySlot = { chunks: string[], length: number }
+type SummaryState = { slots: (SummarySlot | undefined)[], totalLen: number }
+
+function initSummaryState(summary: unknown): SummaryState {
+  if (!Array.isArray(summary)) return { slots: [], totalLen: 0 }
+  const slots: (SummarySlot | undefined)[] = []
+  slots.length = summary.length
+  let totalLen = summary.length > 1 ? summary.length - 1 : 0
+  for (let i = 0; i < summary.length; i++) {
+    const entry = summary[i]
+    if (entry !== undefined && entry !== null) {
+      const value = String(entry)
+      slots[i] = { chunks: value ? [value] : [], length: value.length }
+      totalLen += value.length
+    }
+  }
+  return { slots, totalLen }
+}
+
+function summaryTail(slots: (SummarySlot | undefined)[], need: number): string {
+  const parts: string[] = []
+  let remaining = need
+  for (let i = slots.length - 1; i >= 0 && remaining > 0; i--) {
+    const slot = slots[i]
+    if (slot && slot.length > 0) {
+      const chunks = slot.chunks
+      for (let j = chunks.length - 1; j >= 0 && remaining > 0; j--) {
+        const chunk = chunks[j]
+        if (chunk.length <= remaining) {
+          parts.push(chunk)
+          remaining -= chunk.length
+        }
+        else {
+          parts.push(chunk.slice(chunk.length - remaining))
+          remaining = 0
+        }
+      }
+    }
+    if (i > 0 && remaining > 0) {
+      parts.push("\n")
+      remaining--
+    }
+  }
+  if (parts.length === 1) return parts[0]
+  parts.reverse()
+  return parts.join("")
+}
+
 function itemText(value?: Frame) {
   return string(value?.text) ?? (Array.isArray(value?.summary) ? value.summary.join("\n") : string(value?.fallbackText) ?? "")
 }
@@ -58,6 +106,8 @@ export function museTurn(sessionId: string, id: string, command: Command, option
   const { emit, events } = queue
   const items = new Map<string, Frame>()
   const textLengths = new Map<string, number>()
+  const outputChunks = new Map<string, string[]>()
+  const summarySlots = new Map<string, SummaryState>()
   const requests = new Map<string, Frame>()
   let usage: Usage | undefined
   let hasSubagents = false
@@ -81,6 +131,7 @@ export function museTurn(sessionId: string, id: string, command: Command, option
     const key = String(item.itemId)
     const previous = items.get(key)
     let directSuffix: string | undefined
+    let prevChunks: string[] | undefined
     if (delta) {
       if (!previous || previous.status !== "inProgress") return
       const field = string(delta.field) ?? "text"
@@ -88,32 +139,68 @@ export function museTurn(sessionId: string, id: string, command: Command, option
         item = { ...previous, text: String(previous.text ?? "") + delta.delta }
         if (typeof delta.delta === "string" && (
           typeof previous.text === "string" && previous.text.length > 0
-          || (previous.text === undefined || previous.text === "") && !Array.isArray(previous.summary) && !string(previous.fallbackText)
+          || (previous.text === undefined || previous.text === "") && !Array.isArray(previous.summary) && !summarySlots.has(key) && !string(previous.fallbackText)
         )) {
           directSuffix = delta.delta
         }
       }
       else if (field === "visibleOutput" || field === "output") {
-        item = { ...previous, visibleOutput: String(previous.visibleOutput ?? "") + delta.delta }
+        let chunks = outputChunks.get(key)
+        if (!chunks) {
+          chunks = previous.visibleOutput !== undefined ? [String(previous.visibleOutput)] : []
+          outputChunks.set(key, chunks)
+        }
+        chunks.push(String(delta.delta))
         emit({ type: "data", id: key, kind: "item/delta", value: delta.delta })
-        directSuffix = ""
+        return
       }
       else {
         const index = SUMMARY_FIELD.exec(field)?.[1]
         const idx = index ? Number(index) : -1
         if (idx < 0 || idx >= 100) return
-        const prevSummary = Array.isArray(previous.summary) ? previous.summary : undefined
-        const summary = prevSummary ? prevSummary.slice() : []
-        const prevSlot = summary[idx]
-        summary[idx] = (prevSlot ?? "") + delta.delta
-        item = { ...previous, summary }
-        if (string(previous.text)) directSuffix = ""
-        else if (typeof delta.delta === "string" && prevSummary && idx === prevSummary.length - 1 && (prevSlot === undefined || typeof prevSlot === "string")) {
-          directSuffix = delta.delta
+        let state = summarySlots.get(key)
+        if (!state) {
+          state = initSummaryState(previous.summary)
+          summarySlots.set(key, state)
         }
+        const chunk = String(delta.delta)
+        if (idx >= state.slots.length) {
+          const oldCount = state.slots.length
+          const newCount = idx + 1
+          state.totalLen += (newCount > 1 ? newCount - 1 : 0) - (oldCount > 1 ? oldCount - 1 : 0)
+          state.slots.length = newCount
+        }
+        let slot = state.slots[idx]
+        if (!slot) {
+          slot = { chunks: [], length: 0 }
+          state.slots[idx] = slot
+        }
+        if (chunk.length > 0) {
+          slot.chunks.push(chunk)
+          slot.length += chunk.length
+          state.totalLen += chunk.length
+        }
+        if (previous.kind !== "agentMessage" && previous.kind !== "reasoning") return
+        if (string(previous.text)) return
+        const prevLen = textLengths.get(key) ?? itemText(previous).length
+        const need = state.totalLen - prevLen
+        textLengths.set(key, state.totalLen)
+        if (need <= 0) return
+        const suffix = idx === state.slots.length - 1 && need === chunk.length
+          ? chunk
+          : summaryTail(state.slots, need)
+        if (!suffix) return
+        if (previous.kind === "reasoning") emit({ type: "reasoning", id: key, text: suffix })
+        else emit({ type: "text", id: key, messageId: key, phase: "final", text: suffix })
+        return
       }
     }
-    else if (previous && Number(previous.revision) >= Number(item.revision)) return
+    else {
+      if (previous && Number(previous.revision) >= Number(item.revision)) return
+      prevChunks = outputChunks.get(key)
+      outputChunks.delete(key)
+      summarySlots.delete(key)
+    }
     items.set(key, item)
     if (item.kind === "agentMessage" || item.kind === "reasoning") {
       const prevLen = textLengths.get(key) ?? itemText(previous).length
@@ -138,15 +225,19 @@ export function museTurn(sessionId: string, id: string, command: Command, option
         emit({ type: "task", id: key, kind: item.kind, value: item })
       }
       else if (item.kind === "toolCall" || item.kind === "userShell") {
-        const name = string(item.tool) ?? String(item.kind)
-        const input = toolArgs(item.args ?? item.commandText)
-        if (!previous) emit({ type: "tool-start", id: key, name, input })
-        if (item.status !== "inProgress" && (!previous || previous.status === "inProgress")) {
-          emit({
-            type: "tool-end", id: key, name, input, durationMs: count(item.durationMs),
-            output: item.visibleOutput ?? item.result ?? item.text ?? item.fallbackText,
-            error: item.status === "completed" ? undefined : string(item.failureReason) ?? "Muse tool failed",
-          })
+        const starting = !previous
+        const ending = item.status !== "inProgress" && (!previous || previous.status === "inProgress")
+        if (starting || ending) {
+          const name = string(item.tool) ?? String(item.kind)
+          const input = toolArgs(item.args ?? item.commandText)
+          if (starting) emit({ type: "tool-start", id: key, name, input })
+          if (ending) {
+            emit({
+              type: "tool-end", id: key, name, input, durationMs: count(item.durationMs),
+              output: item.visibleOutput ?? item.result ?? item.text ?? item.fallbackText ?? prevChunks?.join(""),
+              error: item.status === "completed" ? undefined : string(item.failureReason) ?? "Muse tool failed",
+            })
+          }
         }
       }
     }

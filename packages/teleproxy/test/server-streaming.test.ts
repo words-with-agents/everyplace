@@ -5,8 +5,12 @@ import { createServer, request as httpRequest, type Server } from "node:http"
 import type { AddressInfo } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { Readable } from "node:stream"
 import test from "node:test"
 import { readMessagesStream } from "ai-protocols/messages"
+import { readResponsesStream } from "ai-protocols/responses"
+import { chatReply } from "../src/chat.ts"
+import { attachCloseHook, createNodeStreamResponse } from "../src/continuations.ts"
 import { createTeleproxy, type RequestMetrics } from "../src/server.ts"
 import { keepAliveFetch, parseRequestBody, Pool } from "../src/pool.ts"
 import type { TeleproxyConfig } from "../src/config.ts"
@@ -326,4 +330,348 @@ test("Node stream passthrough releases busy slot on premature disconnect/abort a
   assert.equal(webMetrics[0].failed, false)
   assert.deepEqual(webMetrics[0].tokens, { input: 7, cached: 0, output: 2, reasoning: 0 })
   assert.equal((await mockPool.select({ previous_response_id: "resp_web_2" }, new Headers()))?.id, mockPool.accounts[0].id)
+})
+
+test("translated() handles early client disconnect, upstream error, split UTF-8/SSE boundaries, and Web ReadableStream fallback", async t => {
+  const utf8Sse = [
+    'event: response.created\r\ndata: {"type":"response.created","sequence_number":0,"response":{"id":"resp_u1","object":"response","created_at":1,"status":"in_progress","error":null,"incomplete_details":null,"model":"gpt-5","output":[],"usage":null}}\r\n\r\n',
+    'event: response.output_item.added\r\ndata: {"type":"response.output_item.added","sequence_number":1,"output_index":0,"item":{"type":"message","id":"msg_1","role":"assistant","status":"in_progress","content":[]}}\r\n\r\n',
+    'event: response.content_part.added\r\ndata: {"type":"response.content_part.added","sequence_number":2,"item_id":"msg_1","output_index":0,"content_index":0,"part":{"type":"output_text","text":"","annotations":[]}}\r\n\r\n',
+    'event: response.output_text.delta\r\ndata: {"type":"response.output_text.delta","sequence_number":3,"item_id":"msg_1","output_index":0,"content_index":0,"delta":"héllo 🚀 日本語"}\r\n\r\n',
+    'event: response.output_text.done\r\ndata: {"type":"response.output_text.done","sequence_number":4,"item_id":"msg_1","output_index":0,"content_index":0,"text":"héllo 🚀 日本語"}\r\n\r\n',
+    'event: response.content_part.done\r\ndata: {"type":"response.content_part.done","sequence_number":5,"item_id":"msg_1","output_index":0,"content_index":0,"part":{"type":"output_text","text":"héllo 🚀 日本語","annotations":[]}}\r\n\r\n',
+    'event: response.output_item.done\r\ndata: {"type":"response.output_item.done","sequence_number":6,"output_index":0,"item":{"type":"message","id":"msg_1","role":"assistant","status":"completed","content":[{"type":"output_text","text":"héllo 🚀 日本語","annotations":[]}]}}\r\n\r\n',
+    'event: response.completed\r\ndata: {"type":"response.completed","sequence_number":7,"response":{"id":"resp_u1","object":"response","created_at":1,"status":"completed","error":null,"incomplete_details":null,"model":"gpt-5","output":[{"type":"message","id":"msg_1","role":"assistant","status":"completed","content":[{"type":"output_text","text":"héllo 🚀 日本語","annotations":[]}]}],"usage":{"input_tokens":5,"output_tokens":4,"total_tokens":9}}}\r\n\r\n',
+  ].join("")
+
+  let mode: "hang" | "drop" | "split-utf8" = "split-utf8"
+  let openRes: import("node:http").ServerResponse | undefined
+  let upstreamClosedOnHang = false
+  const upstream = createServer((req, res) => {
+    req.resume()
+    req.on("end", () => {
+      res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8" })
+      if (mode === "hang") {
+        res.on("close", () => { upstreamClosedOnHang = true })
+        res.write('event: response.created\ndata: {"type":"response.created","sequence_number":0,"response":{"id":"resp_hang","object":"response","created_at":1,"status":"in_progress","error":null,"incomplete_details":null,"model":"gpt-5","output":[],"usage":null}}\n\n')
+        res.write('event: response.output_item.added\ndata: {"type":"response.output_item.added","sequence_number":1,"output_index":0,"item":{"type":"message","id":"m1","role":"assistant","status":"in_progress","content":[]}}\n\n')
+        res.write('event: response.content_part.added\ndata: {"type":"response.content_part.added","sequence_number":2,"item_id":"m1","output_index":0,"content_index":0,"part":{"type":"output_text","text":"","annotations":[]}}\n\n')
+        res.write('event: response.output_text.delta\ndata: {"type":"response.output_text.delta","sequence_number":3,"item_id":"m1","output_index":0,"content_index":0,"delta":"partial"}\n\n')
+        openRes = res
+        return
+      }
+      if (mode === "drop") {
+        res.write('event: response.created\ndata: {"type":"response.created","sequence_number":0,"response":{"id":"resp_drop","object":"response","created_at":1,"status":"in_progress","error":null,"incomplete_details":null,"model":"gpt-5","output":[],"usage":null}}\n\n')
+        setTimeout(() => res.destroy(), 20)
+        return
+      }
+      const bytes = Buffer.from(utf8Sse, "utf8")
+      let offset = 0
+      const drip = () => {
+        if (offset >= bytes.length) return res.end()
+        const end = Math.min(offset + 7, bytes.length)
+        res.write(bytes.subarray(offset, end))
+        offset = end
+        setImmediate(drip)
+      }
+      drip()
+    })
+  })
+  const upstreamPort = await listen(t, upstream)
+  t.after(() => { openRes?.destroy() })
+
+  let busySlots = 0
+  const trackedHttp: typeof fetch = async (input, init) => {
+    const response = await keepAliveFetch(input, init)
+    busySlots++
+    let released = false
+    const release = () => {
+      if (released) return
+      released = true
+      busySlots--
+    }
+    if (!attachCloseHook(response, release)) release()
+    return response
+  }
+  const metrics: RequestMetrics[] = []
+  const server = createTeleproxy({
+    host: "127.0.0.1", port: 0, clientToken, maxTokens: 4096, timeoutMs: 10_000,
+    route: "messages-via-responses", upstream: new URL(`http://127.0.0.1:${upstreamPort}`), upstreamKey, upstreamAuth: "bearer",
+  }, () => {}, m => metrics.push(m), undefined, trackedHttp)
+  const port = await listen(t, server)
+
+  // 1. Split UTF-8 & CRLF SSE boundaries on Node stream fast path
+  mode = "split-utf8"
+  const splitRes = await fetch(`http://127.0.0.1:${port}/v1/messages`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${clientToken}`, "content-type": "application/json" },
+    body: JSON.stringify({ model: "gpt-5", max_tokens: 100, stream: true, messages: [{ role: "user", content: "hi" }] }),
+  })
+  assert.equal(splitRes.status, 200)
+  const splitText = await splitRes.text()
+  const splitEvents: string[] = []
+  let splitLastType = ""
+  for await (const ev of readMessagesStream((async function* () { yield splitText })())) {
+    splitLastType = ev.type
+    if (ev.type === "content_block_delta" && ev.delta.type === "text_delta") splitEvents.push(ev.delta.text)
+  }
+  assert.equal(splitEvents.join(""), "héllo 🚀 日本語")
+  assert.equal(splitLastType, "message_stop")
+  while (metrics.length < 1) await new Promise(r => setTimeout(r, 10))
+  assert.equal(busySlots, 0)
+  assert.equal(metrics[0].failed, false)
+
+  // 2. Early client disconnect releases busy slot to 0 and aborts upstream
+  mode = "hang"
+  await new Promise<void>((resolve, reject) => {
+    const req = httpRequest({
+      host: "127.0.0.1", port, path: "/v1/messages", method: "POST",
+      headers: { authorization: `Bearer ${clientToken}`, "content-type": "application/json" },
+    }, res => {
+      let seen = ""
+      res.on("data", c => {
+        seen += Buffer.isBuffer(c) ? c.toString("utf8") : String(c)
+        if (seen.includes("partial")) req.destroy()
+      })
+      res.on("error", () => {})
+      res.on("close", resolve)
+    })
+    req.on("error", reject)
+    req.end(JSON.stringify({ model: "gpt-5", max_tokens: 100, stream: true, messages: [{ role: "user", content: "hi" }] }))
+  })
+  while (metrics.length < 2 || !upstreamClosedOnHang) await new Promise(r => setTimeout(r, 10))
+  assert.equal(busySlots, 0)
+  assert.equal(upstreamClosedOnHang, true)
+  assert.equal(metrics[1].failed, true)
+
+  // 3. Upstream drop mid-stream emits translated error and releases busy slot to 0
+  mode = "drop"
+  const dropRes = await fetch(`http://127.0.0.1:${port}/v1/messages`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${clientToken}`, "content-type": "application/json" },
+    body: JSON.stringify({ model: "gpt-5", max_tokens: 100, stream: true, messages: [{ role: "user", content: "hi" }] }),
+  })
+  const dropText = await dropRes.text()
+  const dropEvents: Array<{ type: string }> = []
+  for await (const ev of readMessagesStream((async function* () { yield dropText })())) dropEvents.push(ev)
+  assert.equal(dropEvents.at(-1)?.type, "error")
+  while (metrics.length < 3) await new Promise(r => setTimeout(r, 10))
+  assert.equal(busySlots, 0)
+  assert.equal(metrics[2].failed, true)
+
+  // 4. Web ReadableStream mock fallback (responses-via-messages) works cleanly
+  const messagesSse = [
+    'event: message_start\ndata: {"type":"message_start","message":{"id":"msg_w1","type":"message","role":"assistant","model":"claude","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":4,"output_tokens":0}}}\n\n',
+    'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}\n\n',
+    'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"fallback 🚀"}}\n\n',
+    'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n',
+    'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":2}}\n\n',
+    'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+  ].join("")
+  const webHttp: typeof fetch = async () => {
+    const bytes = Buffer.from(messagesSse, "utf8")
+    let offset = 0
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (offset >= bytes.length) return controller.close()
+        const end = Math.min(offset + 11, bytes.length)
+        controller.enqueue(bytes.subarray(offset, end))
+        offset = end
+      },
+    })
+    return new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } })
+  }
+  const webServer = createTeleproxy({
+    host: "127.0.0.1", port: 0, clientToken, maxTokens: 4096, timeoutMs: 10_000,
+    route: "responses-via-messages", upstream: new URL("http://127.0.0.1:1"), upstreamKey, upstreamAuth: "x-api-key",
+  }, () => {}, undefined, undefined, webHttp)
+  const webPort = await listen(t, webServer)
+  const webReply = await fetch(`http://127.0.0.1:${webPort}/v1/responses`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${clientToken}`, "content-type": "application/json" },
+    body: JSON.stringify({ model: "claude", stream: true, input: "hi" }),
+  })
+  assert.equal(webReply.status, 200)
+  const webText = await webReply.text()
+  const respDeltas: string[] = []
+  let respLastType = ""
+  for await (const ev of readResponsesStream((async function* () { yield webText })())) {
+    respLastType = ev.type
+    if (ev.type === "response.output_text.delta") respDeltas.push(ev.delta)
+  }
+  assert.equal(respDeltas.join(""), "fallback 🚀")
+  assert.equal(respLastType, "response.completed")
+})
+
+test("chatReply() Node stream fast path releases busy slot on early disconnect/upstream error, handles split UTF-8, and preserves Web ReadableStream fallback", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "teleproxy-chat-node-"))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  writeFileSync(join(dir, "codex-a.json"), JSON.stringify({
+    type: "codex", account_id: "acct-a", access_token: "tok-a", refresh_token: "ref-a",
+    expired: new Date(Date.now() + 3600_000).toISOString(),
+  }), { mode: 0o600 })
+
+  const utf8Events = [
+    'event: response.created\r\ndata: {"type":"response.created","response":{"id":"resp_c1","created_at":7,"model":"gpt-5"}}\r\n\r\n',
+    'event: response.output_text.delta\r\ndata: {"type":"response.output_text.delta","delta":"café 🚀 "}\r\n\r\n',
+    'event: response.output_text.delta\r\ndata: {"type":"response.output_text.delta","delta":"日本語"}\r\n\r\n',
+    'event: response.completed\r\ndata: {"type":"response.completed","response":{"id":"resp_c1","created_at":7,"model":"gpt-5","output":[{"type":"message","content":[{"type":"output_text","text":"café 🚀 日本語"}]}],"usage":{"input_tokens":6,"output_tokens":3,"total_tokens":9}}}\r\n\r\n',
+  ].join("")
+
+  let mode: "split-utf8" | "hang" | "drop" = "split-utf8"
+  let openRes: import("node:http").ServerResponse | undefined
+  const upstream = createServer((req, res) => {
+    req.resume()
+    req.on("end", () => {
+      res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8" })
+      if (mode === "hang") {
+        res.write('event: response.created\ndata: {"type":"response.created","response":{"id":"resp_ch","created_at":7,"model":"gpt-5"}}\n\n')
+        res.write('event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"first-chunk"}\n\n')
+        openRes = res
+        return
+      }
+      if (mode === "drop") {
+        res.write('event: response.created\ndata: {"type":"response.created","response":{"id":"resp_cd","created_at":7,"model":"gpt-5"}}\n\n')
+        setTimeout(() => res.destroy(), 20)
+        return
+      }
+      const bytes = Buffer.from(utf8Events, "utf8")
+      let offset = 0
+      const drip = () => {
+        if (offset >= bytes.length) return res.end()
+        const end = Math.min(offset + 5, bytes.length)
+        res.write(bytes.subarray(offset, end))
+        offset = end
+        setImmediate(drip)
+      }
+      drip()
+    })
+  })
+  const upstreamPort = await listen(t, upstream)
+  t.after(() => { openRes?.destroy() })
+
+  const redirectToLocal: typeof fetch = (input, init) => {
+    const rawUrl = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url
+    const parsed = new URL(rawUrl)
+    return keepAliveFetch(`http://127.0.0.1:${upstreamPort}${parsed.pathname}${parsed.search}`, init)
+  }
+  const pool = new Pool(dir, {}, redirectToLocal)
+  const metrics: RequestMetrics[] = []
+  const server = createTeleproxy({
+    host: "127.0.0.1", port: 0, clientToken, maxTokens: 4096, timeoutMs: 10_000,
+    route: "native", pool,
+  }, () => {}, m => metrics.push(m))
+  const port = await listen(t, server)
+
+  // 1. Streaming split UTF-8 & SSE boundaries via Node stream fast path (keepAliveFetch -> chatReply -> holdBusy -> pipeNodeStream)
+  mode = "split-utf8"
+  const streamRes = await fetch(`http://127.0.0.1:${port}/v1/chat/completions`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${clientToken}`, "content-type": "application/json" },
+    body: JSON.stringify({ model: "gpt-5", stream: true, stream_options: { include_usage: true }, messages: [{ role: "user", content: "hi" }] }),
+  })
+  assert.equal(streamRes.status, 200)
+  const streamText = await streamRes.text()
+  assert.ok(streamText.endsWith("data: [DONE]\n\n"))
+  const chatFrames = streamText.trim().split("\n\n").slice(0, -1).map(b => JSON.parse(b.slice(6)))
+  assert.equal(chatFrames.map(f => f.choices?.[0]?.delta?.content ?? "").join(""), "café 🚀 日本語")
+  assert.equal(chatFrames.at(-1).usage.total_tokens, 9)
+  while (metrics.length < 1) await new Promise(r => setTimeout(r, 10))
+  assert.equal(pool.accounts[0].busy, 0)
+  assert.equal(metrics[0].failed, false)
+  assert.deepEqual(metrics[0].tokens, { input: 6, cached: 0, output: 3, reasoning: 0 })
+
+  // 2. Non-streaming via Node stream fast path
+  const bufferedRes = await fetch(`http://127.0.0.1:${port}/v1/chat/completions`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${clientToken}`, "content-type": "application/json" },
+    body: JSON.stringify({ model: "gpt-5", stream: false, messages: [{ role: "user", content: "hi" }] }),
+  })
+  assert.equal(bufferedRes.status, 200)
+  const bufferedJson = await bufferedRes.json()
+  assert.equal(bufferedJson.choices[0].message.content, "café 🚀 日本語")
+  while (metrics.length < 2) await new Promise(r => setTimeout(r, 10))
+  assert.equal(pool.accounts[0].busy, 0)
+
+  // 3. Early client disconnect releases busy slot to 0
+  mode = "hang"
+  await new Promise<void>((resolve, reject) => {
+    const req = httpRequest({
+      host: "127.0.0.1", port, path: "/v1/chat/completions", method: "POST",
+      headers: { authorization: `Bearer ${clientToken}`, "content-type": "application/json" },
+    }, res => {
+      let seen = ""
+      res.on("data", c => {
+        seen += Buffer.isBuffer(c) ? c.toString("utf8") : String(c)
+        if (seen.includes("first-chunk")) req.destroy()
+      })
+      res.on("error", () => {})
+      res.on("close", resolve)
+    })
+    req.on("error", reject)
+    req.end(JSON.stringify({ model: "gpt-5", stream: true, messages: [{ role: "user", content: "hi" }] }))
+  })
+  while (metrics.length < 3) await new Promise(r => setTimeout(r, 10))
+  assert.equal(pool.accounts[0].busy, 0)
+  assert.equal(metrics[2].failed, true)
+
+  // 4. Upstream drop mid-stream releases busy slot to 0
+  mode = "drop"
+  await new Promise<void>(resolve => {
+    const req = httpRequest({
+      host: "127.0.0.1", port, path: "/v1/chat/completions", method: "POST",
+      headers: { authorization: `Bearer ${clientToken}`, "content-type": "application/json" },
+    }, res => {
+      res.resume()
+      res.on("error", () => {})
+      res.on("close", resolve)
+    })
+    req.on("error", () => resolve())
+    req.end(JSON.stringify({ model: "gpt-5", stream: true, messages: [{ role: "user", content: "hi" }] }))
+  })
+  while (metrics.length < 4) await new Promise(r => setTimeout(r, 10))
+  assert.equal(pool.accounts[0].busy, 0)
+  assert.equal(metrics[3].failed, true)
+
+  // 5. Direct chatReply on createNodeStreamResponse closes upstream after final event & propagates upstream errors
+  let destroyed = false
+  const lingerSrc = new Readable({
+    read() {
+      this.push(Buffer.from(utf8Events, "utf8"))
+    },
+    destroy(err, cb) {
+      destroyed = true
+      cb(err)
+    },
+  })
+  const nodeReply = await chatReply(createNodeStreamResponse(lingerSrc, { status: 200, headers: { "content-type": "text/event-stream" } }), true, false)
+  const nodeReplyText = await nodeReply.text()
+  assert.ok(nodeReplyText.endsWith("data: [DONE]\n\n"))
+  assert.equal(destroyed, true)
+
+  const errSrc = new Readable({
+    read() {
+      this.destroy(new Error("upstream boom"))
+    },
+  })
+  const errReply = await chatReply(createNodeStreamResponse(errSrc, { status: 200, headers: { "content-type": "text/event-stream" } }), true, false)
+  await assert.rejects(errReply.text(), /upstream boom/)
+
+  // 6. Web ReadableStream mock fallback through Pool releases busy slot to 0
+  const webPool = new Pool(dir, {}, async () => new Response(new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(Buffer.from(utf8Events, "utf8"))
+      controller.close()
+    },
+  }), { status: 200, headers: { "content-type": "text/event-stream" } }))
+  const webServer = createTeleproxy({ host: "127.0.0.1", port: 0, clientToken, maxTokens: 4096, timeoutMs: 10_000, route: "native", pool: webPool }, () => {})
+  const webPort = await listen(t, webServer)
+  const webChatRes = await fetch(`http://127.0.0.1:${webPort}/v1/chat/completions`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${clientToken}`, "content-type": "application/json" },
+    body: JSON.stringify({ model: "gpt-5", stream: true, messages: [{ role: "user", content: "hi" }] }),
+  })
+  assert.equal(webChatRes.status, 200)
+  assert.match(await webChatRes.text(), /data: \[DONE\]\n\n$/)
+  assert.equal(webPool.accounts[0].busy, 0)
 })
