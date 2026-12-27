@@ -189,7 +189,10 @@ export function useLinkMachines() {
         if (held.offered) offer.value = { link: held.link, label: fl.readPairingLink(held.link)?.label ?? null }
         else void pair(held.link, held.at, held.source)
       })
-    })()
+    })().catch((error) => {
+      loaded = undefined
+      throw error
+    })
     return loaded
   }
 
