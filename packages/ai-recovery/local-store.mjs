@@ -15,12 +15,13 @@ export function openLocalStore(file, { wal = true, busyMs = 5000 } = {}) {
 }
 
 /**
+ * Runs optional synchronous beforeCheckpoint work after budget deletes, only on the claimed pass.
  * Deletes rows past each table's budget in batches, then truncates the WAL and refreshes statistics.
  * A budget is { table, column, before } (rows with column < before), { table, keep } (all but the newest `keep` rowids)
  * or { table, where } alone (rows that match); `where` also narrows the other two. It runs at most once per `every` ms per `name` in the file,
  * across processes, so calling it on every open costs one indexed read.
  */
-export function maintain(db, { name = "main", budgets = [], now = Date.now(), every = HOUR, batch = BATCH } = {}) {
+export function maintain(db, { name = "main", budgets = [], now = Date.now(), every = HOUR, batch = BATCH, beforeCheckpoint } = {}) {
   db.exec("CREATE TABLE IF NOT EXISTS store_maintenance (name TEXT PRIMARY KEY, at INTEGER NOT NULL)")
   // A read first, so the common case takes no write lock on files several processes share.
   const last = db.prepare("SELECT at FROM store_maintenance WHERE name = ?").get(name)
@@ -36,6 +37,7 @@ export function maintain(db, { name = "main", budgets = [], now = Date.now(), ev
       : `DELETE FROM ${table} WHERE rowid IN (SELECT rowid FROM ${table} WHERE ${rows} ORDER BY rowid DESC LIMIT ? OFFSET ?)`)
     while ((keep == null ? drop.run(...args, batch) : drop.run(...args, batch, keep)).changes === batch);
   }
+  beforeCheckpoint?.()
   db.exec("PRAGMA optimize; PRAGMA wal_checkpoint(TRUNCATE)")
   return true
 }

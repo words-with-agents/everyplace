@@ -24,7 +24,7 @@ const PRUNE_BATCH = 1000
 function pruneExpiredUsage(db, now, collectDays) {
   const cutoff = Math.trunc(now - EVENT_KEEP_MS)
   if (!db.prepare("SELECT 1 FROM events WHERE coalesce(ts, end_ts) < ? AND coalesce(end_ts, ts) < ? LIMIT 1").get(cutoff, cutoff)) {
-    return { deleted: 0, expiredDayNums: null }
+    return null
   }
   const dropEvents = db.prepare(`
     DELETE FROM events
@@ -37,7 +37,6 @@ function pruneExpiredUsage(db, now, collectDays) {
   const dropAttribution = db.prepare("DELETE FROM model_attribution WHERE id IN (SELECT value FROM json_each(?))")
   const dropSessionState = db.prepare("DELETE FROM session_state WHERE id IN (SELECT value FROM json_each(?))")
   const expiredDayNums = collectDays ? new Set() : null
-  let deleted = 0
   while (true) {
     db.exec("BEGIN IMMEDIATE")
     let count = 0
@@ -53,7 +52,6 @@ function pruneExpiredUsage(db, now, collectDays) {
             if (row.at != null && row.at >= 0) expiredDayNums.add(Math.floor(row.at / DAY))
           }
         }
-        deleted += count
       }
       db.exec("COMMIT")
     } catch (error) {
@@ -62,7 +60,7 @@ function pruneExpiredUsage(db, now, collectDays) {
     }
     if (count < PRUNE_BATCH) break
   }
-  return { deleted, expiredDayNums }
+  return expiredDayNums
 }
 
 const TOKENS = ["input", "cache_read", "cache_write", "output"]
@@ -156,17 +154,30 @@ export function open(data, { create = true } = {}) {
     CREATE INDEX IF NOT EXISTS events_session_activity ON events (source, session, coalesce(ts, end_ts)) WHERE kind IS NOT NULL AND kind NOT IN ('model', 'session') AND name IS NOT NULL;
   `)
   const now = Date.now()
+  const maintained = maintain(db, { name: "usage", now, beforeCheckpoint: () => maintainUsage(db, now) })
+  if (!maintained && !isDailyCacheOk(db)) rebuildDailyCache(db)
+  return db
+}
+
+function maintainUsage(db, now) {
+  // Older versions could commit event deletion before removing its children.
+  if (!db.prepare("SELECT 1 FROM meta WHERE key = 'usage_orphans_cleaned'").get()) {
+    db.exec(`
+      DELETE FROM model_attribution WHERE NOT EXISTS (SELECT 1 FROM events WHERE events.id = model_attribution.id);
+      DELETE FROM session_state WHERE NOT EXISTS (SELECT 1 FROM events WHERE events.id = session_state.id);
+      INSERT OR IGNORE INTO meta VALUES ('usage_orphans_cleaned', '1');
+    `)
+  }
   const dvBefore = db.prepare("PRAGMA data_version").get().data_version
   const cacheWasOk = isDailyCacheOk(db)
-  const maintained = maintain(db, { name: "usage", now })
-  const pruned = maintained ? pruneExpiredUsage(db, now, cacheWasOk) : null
-  if (maintained && pruned?.expiredDayNums?.size) {
+  const expiredDayNums = pruneExpiredUsage(db, now, cacheWasOk)
+  if (expiredDayNums?.size) {
     db.exec("BEGIN IMMEDIATE")
     try {
       // Hold the writer lock from the version check through cache publication.
       const dvAfter = db.prepare("PRAGMA data_version").get().data_version
       if (dvAfter === dvBefore) {
-        refreshDailyDays(db, pruned.expiredDayNums)
+        refreshDailyDays(db, expiredDayNums)
         setDailyCacheOk(db)
       } else {
         rebuildDailyCacheInTx(db)
@@ -179,8 +190,6 @@ export function open(data, { create = true } = {}) {
   } else if (!isDailyCacheOk(db)) {
     rebuildDailyCache(db)
   }
-  if (pruned?.deleted) db.exec("PRAGMA optimize; PRAGMA wal_checkpoint(TRUNCATE)")
-  return db
 }
 
 export function hasher(db) {

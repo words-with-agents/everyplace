@@ -89,9 +89,17 @@ test("usage.db keeps two years of events and drops attribution and session rows 
       ('gone', 'claude', 'session', ${now - 800 * DAY}, ${now - 800 * DAY});
     INSERT INTO model_attribution VALUES ('old', 'a', 'r', 1), ('new', 'a', 'r', 1);
     INSERT INTO session_state VALUES ('live-session', 'p', 'idle', 1), ('gone', 'p', 'idle', 1);
+    DELETE FROM meta WHERE key = 'usage_orphans_cleaned';
+    INSERT INTO model_attribution VALUES ('legacy', 'a', 'r', 1);
+    INSERT INTO session_state VALUES ('legacy', 'p', 'idle', 1);
     INSERT INTO files VALUES ('f', '{}', 1);`)
   rewind(file)
+  const exec = t.mock.method(DatabaseSync.prototype, "exec")
   open(data).close()
+  open(data).close()
+  const checkpoints = exec.mock.calls.filter(call => /wal_checkpoint/i.test(call.arguments[0]))
+  exec.mock.restore()
+  assert.equal(checkpoints.length, 1)
   const db = new DatabaseSync(file, { readOnly: true })
   const ids = (table: string) => db.prepare(`SELECT id FROM ${table} ORDER BY id`).all().map((row: any) => row.id)
   assert.deepEqual(ids("events"), ["live-session", "new"])
