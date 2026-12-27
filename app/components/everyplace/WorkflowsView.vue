@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { WorkspaceDetail } from "../../../shared/workspace"
-import { skillSlug } from "../../../shared/skill-import"
+import { skillSlug } from "../../../shared/skill-slug"
 import { newDraft } from "~/utils/guided-skill"
 import { recommended, savedWorkflow, type Workflow } from "~/utils/workflows"
 import PageHeader from "./PageHeader.vue"

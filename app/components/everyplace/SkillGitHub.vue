@@ -56,7 +56,7 @@ async function connect() {
 <template>
   <UiButton v-if="session?.providers.github" icon="i-simple-icons-github" label="Sync with GitHub" size="sm"
     variant="outline" :disabled="disabled || pending || item.bodyDeferred" @click="sync()" />
-  <UiModal v-model:open="open" title="Sync with GitHub" :description="item.source">
+  <LazyUiModal v-if="open" v-model:open="open" title="Sync with GitHub" :description="item.source">
     <template #body>
       <div class="space-y-3 text-sm wrap-anywhere">
         <p v-if="error" role="alert" class="text-error">{{ error }}</p>
@@ -101,5 +101,5 @@ async function connect() {
         </template>
       </div>
     </template>
-  </UiModal>
+  </LazyUiModal>
 </template>

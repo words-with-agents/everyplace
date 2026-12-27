@@ -36,7 +36,8 @@ function createToMessagesTranslator(options: TranslateOptions) {
   let started = false
   let nextIndex = 0
   const lanes = new Map<number, Lane>()
-  const queue: Lane[] = []
+  let queue: Lane[] = []
+  let queueHead = 0
 
   const event = (lane: Lane, op: Op): Payload => {
     switch (op.op) {
@@ -50,16 +51,24 @@ function createToMessagesTranslator(options: TranslateOptions) {
     }
   }
 
-  const drain = (): Payload[] => {
+  const drain = (): readonly Payload[] => {
+    if (queueHead >= queue.length || !queue[queueHead]!.ready) return EMPTY
     const out: Payload[] = []
-    while (queue[0]?.ready) {
-      const lane = queue[0]
+    while (queueHead < queue.length && queue[queueHead]!.ready) {
+      const lane = queue[queueHead]!
       for (const op of lane.ops) out.push(event(lane, op))
       lane.ops = []
       if (!lane.ended) break
-      queue.shift()
+      queueHead++
     }
-    return out
+    if (queueHead === queue.length) {
+      queue.length = 0
+      queueHead = 0
+    } else if (queueHead >= 64 && queueHead * 2 >= queue.length) {
+      queue = queue.slice(queueHead)
+      queueHead = 0
+    }
+    return out.length === 0 ? EMPTY : out
   }
 
   const open = (contentIndex: number, kind: "text" | "thinking" | "tool", block: Payload): void => {
@@ -129,7 +138,7 @@ function createToMessagesTranslator(options: TranslateOptions) {
   }
 
   // Closes every lane from the final message and streams any block Pi never announced.
-  const finish = (message: Payload): Payload[] => {
+  const finish = (message: Payload): readonly Payload[] => {
     const content = Array.isArray(message.content) ? message.content : []
     content.forEach((block: unknown, contentIndex) => {
       if (!isRecord(block)) return

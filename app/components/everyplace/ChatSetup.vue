@@ -114,9 +114,9 @@ function copyPrompt(launch = false) {
 </script>
 
 <template>
-  <UiModal :open="!!destination" :title="`Use in ${destination}`" :description="`Choose what to share from ${workspace.name}. You send the message yourself.`" @update:open="!$event && (destination = undefined)">
+  <LazyUiModal v-if="destination" :open="!!destination" :title="`Use in ${destination}`" :description="`Choose what to share from ${workspace.name}. You send the message yourself.`" @update:open="!$event && (destination = undefined)">
     <template #body>
-      <div v-if="destination" class="space-y-5 text-sm">
+      <div class="space-y-5 text-sm">
         <fieldset v-if="entries.length">
           <legend class="mb-2 font-medium">Include in this chat</legend>
           <div class="max-h-36 overflow-y-auto rounded-lg border border-default">
@@ -164,5 +164,5 @@ function copyPrompt(launch = false) {
         </details>
       </div>
     </template>
-  </UiModal>
+  </LazyUiModal>
 </template>

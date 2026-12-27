@@ -4,7 +4,7 @@ import { Buffer } from "node:buffer"
 import { createHash } from "node:crypto"
 import { deviceRules } from "../../shared/model-settings.ts"
 import { combinedMachineBlobsTag, excludedAgents, TARGETS_TAG_PREFIX, type TargetChoice } from "../../shared/workspace.ts"
-import { and, asc, eq, exists, gt, inArray, isNotNull, isNull, ne, sql, type SQL, type SQLWrapper } from "drizzle-orm"
+import { and, asc, eq, exists, gt, inArray, isNotNull, isNull, ne, or, sql, type SQL, type SQLWrapper } from "drizzle-orm"
 import { alias, type SQLiteAsyncDatabase } from "drizzle-orm/sqlite-core"
 import type { InferOutput } from "valibot"
 import type { AccountEdit, AccountSelection, AgentFiles, BundlePeer, BundleTicket, MachineBody, ModelEdit, MachineTarget, TargetDefault, SyncBody, TailscaleBody, WorkspaceSettings } from "./everyplace-schemas.ts"
@@ -34,12 +34,15 @@ interface BatchHooks {
 }
 
 const pendingBatchHooks = new WeakMap<Db, BatchHooks>()
+const selectBatchTargets = new WeakMap<Db, Db>()
 
 /** Runs statements in a single D1 batch round-trip when supported, or sequentially in order on local SQLite. */
 export async function batchQueries<const T extends readonly (() => unknown)[]>(
   db: Db,
   queries: T,
 ): Promise<{ [K in keyof T]: Awaited<ReturnType<T[K]>> }> {
+  const unwrapped = selectBatchTargets.get(db)
+  if (unwrapped) return batchQueries(unwrapped, queries)
   const hooks = pendingBatchHooks.get(db)
   if (hooks) {
     pendingBatchHooks.delete(db)
@@ -85,6 +88,68 @@ async function runWithBatchHooks<Result>(
     return { before: beforeResults ?? [], after: afterResults ?? [], result }
   } finally {
     pendingBatchHooks.delete(scoped)
+  }
+}
+
+function wrapSelectQuery(
+  target: object,
+  runBatched: (rawQuery: object) => Promise<unknown>,
+  isConsumed: () => boolean,
+): object {
+  const proxy: object = new Proxy(target, {
+    get(obj, prop) {
+      if (prop === "then" && !isConsumed()) {
+        return (onFulfilled?: (value: unknown) => unknown, onRejected?: (reason: unknown) => unknown) =>
+          runBatched(obj).then(onFulfilled, onRejected)
+      }
+      const value: unknown = Reflect.get(obj, prop, obj)
+      if (typeof value !== "function") return value
+      return (...args: unknown[]) => {
+        const next: unknown = Reflect.apply(value, obj, args)
+        return next === obj ? proxy : next
+      }
+    },
+  })
+  return proxy
+}
+
+/** Batches the first `db.select(...).from(...)` awaited inside `run` (such as a history merge lookup) with caller preflight reads. */
+async function withSelectBatch<Result>(
+  db: Db,
+  runSelect: (query: () => unknown) => Promise<unknown>,
+  run: (batchedDb: Db) => Promise<Result>,
+): Promise<Result> {
+  let consumed = false
+  const runBatched = (rawQuery: object) => {
+    consumed = true
+    return runSelect(() => rawQuery)
+  }
+  const batchedDb = new Proxy(db, {
+    get(target, prop) {
+      if (prop === "select" && !consumed) {
+        return (...args: Parameters<Db["select"]>) => {
+          const builder = target.select(...args)
+          return new Proxy(builder, {
+            get(bTarget, bProp) {
+              if (bProp === "from" && !consumed) {
+                return (...fromArgs: Parameters<typeof bTarget.from>) =>
+                  wrapSelectQuery(bTarget.from(...fromArgs), runBatched, () => consumed)
+              }
+              const value: unknown = Reflect.get(bTarget, bProp, bTarget)
+              return typeof value === "function" ? value.bind(bTarget) : value
+            },
+          })
+        }
+      }
+      const value: unknown = Reflect.get(target, prop, target)
+      return typeof value === "function" ? value.bind(target) : value
+    },
+  })
+  selectBatchTargets.set(batchedDb, db)
+  try {
+    return await run(batchedDb)
+  } finally {
+    selectBatchTargets.delete(batchedDb)
   }
 }
 
@@ -1518,12 +1583,77 @@ function keepInstructionsOffStatement(db: Db, workspaceId: string, itemId: strin
     ? () => db.run(sql`DELETE FROM skill_exclusions WHERE machine_id = ${machineId} AND item_id = ${itemId}
         AND (machine_id, agent) NOT IN (${off})`)
     : () => db.run(sql`INSERT OR IGNORE INTO skill_exclusions (machine_id, item_id, agent)
-        SELECT machine_id, ${itemId}, agent FROM (${off})`)
+        SELECT machine_id, ${itemId}, agent FROM (${off})
+        WHERE EXISTS (SELECT 1 FROM ${everyplaceItems} WHERE ${everyplaceItems.id} = ${itemId})`)
 }
 
 const workspaceInventoryQuery = (db: Db, workspaceId: string) =>
   db.select({ apps: connectionInventory.apps }).from(connectionInventory)
     .where(eq(connectionInventory.workspaceId, workspaceId))
+
+const workspaceInventoryForSyncQuery = (db: Db, workspaceId: string) =>
+  db.select({ apps: connectionInventory.apps }).from(connectionInventory)
+    .where(and(
+      eq(connectionInventory.workspaceId, workspaceId),
+      exists(
+        db.select({ id: everyplaceItems.id }).from(everyplaceItems)
+          .where(and(
+            eq(everyplaceItems.workspaceId, workspaceId),
+            eq(everyplaceItems.kind, "instruction"),
+            eq(everyplaceItems.name, readPreferenceName),
+          )),
+      ),
+    ))
+
+type PreferenceConnection = { id: string; kind: string; name: string; version: number; body: string }
+
+function parsePreferenceConnections(raw: unknown): PreferenceConnection[] {
+  if (typeof raw !== "string") return []
+  const parsed: unknown = JSON.parse(raw)
+  if (!Array.isArray(parsed)) return []
+  const out: PreferenceConnection[] = []
+  for (const entry of parsed) {
+    if (
+      entry && typeof entry === "object"
+      && "id" in entry && typeof entry.id === "string"
+      && "kind" in entry && typeof entry.kind === "string"
+      && "name" in entry && typeof entry.name === "string"
+      && "version" in entry && typeof entry.version === "number"
+      && "body" in entry && typeof entry.body === "string"
+    ) {
+      out.push({ id: entry.id, kind: entry.kind, name: entry.name, version: entry.version, body: entry.body })
+    }
+  }
+  return out
+}
+
+const workspaceInventoryWithConnectionsQuery = (db: Db, workspaceId: string, machineId: string) =>
+  db.select({
+    apps: connectionInventory.apps,
+    connections: sql<PreferenceConnection[]>`(
+      SELECT json_group_array(json_object('id', id, 'kind', kind, 'name', name, 'version', version, 'body', body))
+      FROM ${everyplaceItems}
+      WHERE workspace_id = ${connectionInventory.workspaceId}
+        AND kind = 'connection'
+        AND EXISTS (
+          SELECT 1 FROM ${everyplaceItems} AS pref
+          WHERE pref.workspace_id = ${connectionInventory.workspaceId}
+            AND pref.kind = 'instruction'
+            AND pref.name = ${readPreferenceName}
+            AND json_extract(pref.read_preference, '$.machineId') = ${machineId}
+        )
+    )`.mapWith(parsePreferenceConnections).as("connections"),
+  }).from(connectionInventory)
+    .where(eq(connectionInventory.workspaceId, workspaceId))
+
+function firstImportProfile(rows: unknown): string | undefined {
+  if (!Array.isArray(rows) || !rows.length) return undefined
+  const first: unknown = rows[0]
+  if (first && typeof first === "object" && "importProfile" in first && typeof first.importProfile === "string") {
+    return first.importProfile
+  }
+  return undefined
+}
 
 function verifyCreatePreference(
   profile: string,
@@ -1566,6 +1696,49 @@ export async function saveItem(db: Db, userId: string, workspaceId: string, inpu
   const checkCreatePreference = !input.id && Boolean(input.machineId) && input.name === readPreferenceName
   const checkPreference = Boolean(input.id) && input.kind === "instruction" && input.name === readPreferenceName
   const needWorkspace = !owned || input.profile !== undefined || checkCreatePreference || checkPreference
+  const now = Date.now()
+  const source = input.source ?? ""
+  const authorship = (subject: string) => input.kind === "skill"
+    ? skillActions[input.id ? "skill.updated" : "skill.created"]({ subject, at: now, principal: { id: userId }, ...writer })
+    : null
+
+  // Single-RTT create when no computer target is involved: check ownership/profile and insert atomically.
+  if (!input.id && !input.machineId && needWorkspace) {
+    const row = { id: newId("it_"), workspaceId, kind: input.kind, name: input.name, body: input.body, source, version: 1, updatedAt: now }
+    const authAction = authorship(row.id)
+    const authJson = authAction ? JSON.stringify(authAction) : null
+    const after = row.kind === "instruction" ? [keepInstructionsOffStatement(db, workspaceId, row.id)] : []
+    const wsMatch = and(
+      eq(everyplaceWorkspaces.id, workspaceId),
+      owned ? undefined : eq(everyplaceWorkspaces.userId, userId),
+    )
+    const insertMatch = and(
+      wsMatch,
+      input.profile !== undefined ? eq(everyplaceWorkspaces.importProfile, input.profile) : undefined,
+    )
+    const { before: [wsRows], result: created } = await runWithBatchHooks(
+      db,
+      [() => db.select({ importProfile: everyplaceWorkspaces.importProfile }).from(everyplaceWorkspaces).where(wsMatch)],
+      [],
+      d => withHistory(d, () => db.all<{ id: string }>(sql`
+        INSERT OR IGNORE INTO ${everyplaceItems} (id, workspace_id, kind, name, body, source, version, updated_at, authorship, opt_in)
+        SELECT ${row.id}, ${everyplaceWorkspaces.id}, ${row.kind}, ${row.name}, ${row.body}, ${row.source}, 1, ${now}, ${authJson}, 0
+        FROM ${everyplaceWorkspaces}
+        WHERE ${insertMatch}
+        RETURNING id
+      `), { workspaceId, type: "item.created", data: { kind: row.kind, version: 1 }, subject: `item:${row.id}`, label: row.name, at: now }, actor, ...after),
+    )
+    const importProfile = firstImportProfile(wsRows)
+    if (importProfile === undefined) throw notFound()
+    if (input.profile !== undefined && input.profile !== importProfile) {
+      throw new HTTPError({ status: 409, message: "This import targets a different profile." })
+    }
+    if (!created[0]) {
+      throw new HTTPError({ status: 409, message: `This profile already has a ${input.kind} named ${input.name}.` })
+    }
+    return { id: row.id, kind: row.kind, name: row.name, body: row.body, source: row.source, version: 1, updatedAt: now }
+  }
+
   let workspace: { importProfile: string } | null = null
   let machineExists = !input.machineId
   let prefInventory: Awaited<ReturnType<typeof workspaceInventoryQuery>> | undefined
@@ -1600,11 +1773,6 @@ export async function saveItem(db: Db, userId: string, workspaceId: string, inpu
   if (input.profile !== undefined && input.profile !== workspace!.importProfile) {
     throw new HTTPError({ status: 409, message: "This import targets a different profile." })
   }
-  const now = Date.now()
-  const source = input.source ?? ""
-  const authorship = (subject: string) => input.kind === "skill"
-    ? skillActions[input.id ? "skill.updated" : "skill.created"]({ subject, at: now, principal: { id: userId }, ...writer })
-    : null
   let saved: Item | undefined
   try {
     if (!input.id) {
@@ -1736,23 +1904,77 @@ function checkedSelection(machine: Pick<Machine, "setup" | "accountSelection">, 
 }
 
 export async function updateMachine(db: Db, userId: string, workspaceId: string, machineId: string, edit: InferOutput<typeof MachineBody> | Pick<Machine, "icon">, owned = false, by: Actor = OWNER) {
-  if (!owned) await ownWorkspace(db, userId, workspaceId)
   let changes: Partial<typeof everyplaceMachines.$inferInsert>
+  let fields: string[]
   if ("accountSelection" in edit) {
-    const [machine] = await db.select({ setup: everyplaceMachines.setup, accountSelection: everyplaceMachines.accountSelection }).from(everyplaceMachines)
-      .where(and(eq(everyplaceMachines.id, machineId), eq(everyplaceMachines.workspaceId, workspaceId)))
-    if (!machine) throw new HTTPError({ status: 404, message: "No computer with that id." })
-    changes = { accountSelection: checkedSelection(machine, edit.accountSelection) }
+    changes = {}
+    fields = ["accountSelection"]
   } else if ("name" in edit && edit.icon === undefined) {
     changes = { name: edit.name }
+    fields = ["name"]
   } else {
     changes = edit
+    fields = Object.keys(changes)
   }
-  const [updated] = await withHistory(db, () => db.update(everyplaceMachines).set(changes)
+  const event = {
+    workspaceId,
+    type: "machine.updated" as const,
+    data: { fields },
+    subject: `machine:${machineId}`,
+    machineId,
+    label: "name" in edit ? edit.name : undefined,
+  }
+  const write = () => db.update(everyplaceMachines).set(changes)
     .where(and(eq(everyplaceMachines.id, machineId), eq(everyplaceMachines.workspaceId, workspaceId),
       "cua" in edit && edit.cua ? eq(everyplaceMachines.skillsOnly, false) : undefined))
-    .returning({ id: everyplaceMachines.id }),
-  { workspaceId, type: "machine.updated", data: { fields: Object.keys(changes) }, subject: `machine:${machineId}`, machineId, label: "name" in edit ? edit.name : undefined }, by)
+    .returning({ id: everyplaceMachines.id })
+
+  const machineQuery = () => db.select({ setup: everyplaceMachines.setup, accountSelection: everyplaceMachines.accountSelection })
+    .from(everyplaceMachines)
+    .where(and(eq(everyplaceMachines.id, machineId), eq(everyplaceMachines.workspaceId, workspaceId)))
+
+  let updated: { id: string } | undefined
+  if ("accountSelection" in edit) {
+    const editSelection = edit.accountSelection
+    ;[updated] = await withSelectBatch(
+      db,
+      async (historyQuery) => {
+        if (owned) {
+          const [machineRows, historyRows] = await batchQueries(db, [machineQuery, historyQuery] as const)
+          const machine = machineRows[0]
+          if (!machine) throw new HTTPError({ status: 404, message: "No computer with that id." })
+          changes = { accountSelection: checkedSelection(machine, editSelection) }
+          return historyRows
+        }
+        const [ownedRows, machineRows, historyRows] = await batchQueries(db, [
+          () => ownWorkspaceQuery(db, userId, workspaceId),
+          machineQuery,
+          historyQuery,
+        ] as const)
+        if (!ownedRows[0]) throw notFound()
+        const machine = machineRows[0]
+        if (!machine) throw new HTTPError({ status: 404, message: "No computer with that id." })
+        changes = { accountSelection: checkedSelection(machine, editSelection) }
+        return historyRows
+      },
+      d => withHistory(d, write, event, by),
+    )
+  } else if (!owned) {
+    ;[updated] = await withSelectBatch(
+      db,
+      async (historyQuery) => {
+        const [ownedRows, historyRows] = await batchQueries(db, [
+          () => ownWorkspaceQuery(db, userId, workspaceId),
+          historyQuery,
+        ] as const)
+        if (!ownedRows[0]) throw notFound()
+        return historyRows
+      },
+      d => withHistory(d, write, event, by),
+    )
+  } else {
+    ;[updated] = await withHistory(db, write, event, by)
+  }
   if (!updated) throw new HTTPError({ status: 404, message: "No computer with that id." })
   return updated
 }
@@ -2065,13 +2287,13 @@ export async function deviceSync(db: Db, machine: DeviceMachine, report: DeviceR
   throw new HTTPError({ status: 503, message: "The profile changed during sync. Try again." })
 }
 
-function machineSyncSet(report: DeviceReport, revision: number, now: number) {
+function machineSyncSet(report: DeviceReport, revision: number | SQL<number>, now: number) {
   return {
     lastSeen: now,
     skillFiles: report.skillFiles ?? false,
     skillTargets: report.skillTargets ?? false,
     connectionTargets: report.connectionTargets ?? false,
-    revision: Math.min(report.applied, revision),
+    revision: typeof revision === "number" ? Math.min(report.applied, revision) : revision,
     conflict: report.conflict,
     diskFree: report.diskFree ?? null,
     memoryFree: report.memoryFree ?? null,
@@ -2101,7 +2323,7 @@ function buildSyncResponse(
   machine: SyncMachine,
   workspace: SyncState,
   report: DeviceReport,
-  items: Awaited<ReturnType<typeof deviceItems>> | null,
+  items: ReturnType<typeof formatDeviceItems> | null,
   recorded: { hooks: number; cua?: unknown },
   completingDoctor: boolean,
 ) {
@@ -2126,6 +2348,13 @@ function buildSyncResponse(
 }
 
 const cuaMachine = alias(everyplaceMachines, "cua_machine")
+
+function cuaForRowSql(db: Db) {
+  return sql<number>`CASE WHEN ${everyplaceMachines.skillsOnly} THEN 0 ELSE (${exists(
+    db.select({ id: cuaMachine.id }).from(cuaMachine)
+      .where(and(eq(cuaMachine.workspaceId, everyplaceMachines.workspaceId), eq(cuaMachine.skillsOnly, false), isNotNull(cuaMachine.cua))),
+  )}) END`.as("cua")
+}
 
 export async function deviceSyncFromToken(db: Db, authorization: string | null | undefined, report: DeviceReport) {
   const machine = await machineWhere(authorization)
@@ -2153,14 +2382,12 @@ export async function deviceSyncFromToken(db: Db, authorization: string | null |
   }
 
   let initial: Awaited<ReturnType<typeof selectInitial>>[number] | undefined
+  let usePreloaded = true
   if (report.since >= 0 && !report.doctor) {
     const now = Date.now()
     const sameRevision = exists(db.select({ id: everyplaceWorkspaces.id }).from(everyplaceWorkspaces)
       .where(and(eq(everyplaceWorkspaces.id, everyplaceMachines.workspaceId), eq(everyplaceWorkspaces.revision, report.since))))
-    const cuaForRow = sql<number>`CASE WHEN ${everyplaceMachines.skillsOnly} THEN 0 ELSE (${exists(
-      db.select({ id: cuaMachine.id }).from(cuaMachine)
-        .where(and(eq(cuaMachine.workspaceId, everyplaceMachines.workspaceId), eq(cuaMachine.skillsOnly, false), isNotNull(cuaMachine.cua))),
-    )}) END`.as("cua")
+    const cuaForRow = cuaForRowSql(db)
     const [[loaded], [recorded]] = await batchQueries(db, [
       selectInitial,
       () => db.update(everyplaceMachines)
@@ -2177,16 +2404,96 @@ export async function deviceSyncFromToken(db: Db, authorization: string | null |
       return buildSyncResponse(loaded, loaded, report, null, recorded, false)
     }
     initial = loaded
+  } else if (report.since < 0 && !report.doctor) {
+    const now = Date.now()
+    const cuaForRow = cuaForRowSql(db)
+    const workspaceRevision = sql<number>`(SELECT ${everyplaceWorkspaces.revision} FROM ${everyplaceWorkspaces} WHERE ${everyplaceWorkspaces.id} = ${everyplaceMachines.workspaceId})`
+    const [[loaded], rows, exclusions, inventoryRows, [recorded]] = await batchQueries(db, [
+      selectInitial,
+      () => db.select(syncItemColumns)
+        .from(everyplaceMachines)
+        .innerJoin(
+          everyplaceItems,
+          and(
+            eq(everyplaceItems.workspaceId, everyplaceMachines.workspaceId),
+            or(eq(everyplaceMachines.skillsOnly, false), eq(everyplaceItems.kind, "skill")),
+          ),
+        )
+        .where(machine)
+        .orderBy(asc(everyplaceItems.kind), asc(everyplaceItems.name)),
+      () => db.select(targetColumns)
+        .from(everyplaceMachines)
+        .innerJoin(skillExclusions, eq(skillExclusions.machineId, everyplaceMachines.id))
+        .where(machine),
+      () => db.select({ apps: connectionInventory.apps })
+        .from(everyplaceMachines)
+        .innerJoin(
+          connectionInventory,
+          and(
+            eq(connectionInventory.workspaceId, everyplaceMachines.workspaceId),
+            eq(everyplaceMachines.skillsOnly, false),
+            exists(
+              db.select({ id: everyplaceItems.id }).from(everyplaceItems)
+                .where(and(
+                  eq(everyplaceItems.workspaceId, everyplaceMachines.workspaceId),
+                  eq(everyplaceItems.kind, "instruction"),
+                  eq(everyplaceItems.name, readPreferenceName),
+                )),
+            ),
+          ),
+        )
+        .where(machine),
+      () => db.update(everyplaceMachines)
+        .set(machineSyncSet(report, sql<number>`min(${report.applied}, ${workspaceRevision})`, now))
+        .where(machine)
+        .returning({
+          id: everyplaceMachines.id,
+          hooks: waitingDeliveriesForRow(db, now),
+          ...(report.cua && { cua: cuaForRow }),
+          workspaceRevision: sql<number>`${workspaceRevision}`.mapWith(Number).as("workspace_revision"),
+          skillsOnly: everyplaceMachines.skillsOnly,
+        }),
+    ] as const)
+    if (!loaded) throw new HTTPError({ status: 401, message: "This computer was removed. Pair it again." })
+    if (recorded && recorded.workspaceRevision === loaded.revision && recorded.skillsOnly === loaded.skillsOnly) {
+      const filteredRows = loaded.skillsOnly ? rows.filter(row => row.kind === "skill") : rows
+      const active = !loaded.skillsOnly && filteredRows.some(row => row.readPreference?.machineId === loaded.id)
+        ? verifiedReads(inventoryRows[0]?.apps ?? [], filteredRows)
+        : []
+      const items = formatDeviceItems(filteredRows, exclusions, active, loaded.id, loaded.importProfile, report)
+      return buildSyncResponse(loaded, loaded, report, items, recorded, false)
+    }
+    initial = loaded
+    usePreloaded = false
   } else {
     ;[initial] = await selectInitial()
     if (!initial) throw new HTTPError({ status: 401, message: "This computer was removed. Pair it again." })
   }
 
   for (let attempt = 0; attempt < 3; attempt++) {
-    const response = await readDeviceSync(db, initial, report, attempt === 0 ? initial : undefined)
+    const response = await readDeviceSync(db, initial, report, attempt === 0 && usePreloaded ? initial : undefined)
     if (response) return response
   }
   throw new HTTPError({ status: 503, message: "The profile changed during sync. Try again." })
+}
+
+type SyncRow = Awaited<ReturnType<typeof itemRows>>[number]
+
+function mergeHeldRows(
+  changedRows: SyncRow[],
+  metaRows: Awaited<ReturnType<typeof itemTargetRows>>,
+  pref?: SyncRow,
+) {
+  const changedById = new Map(changedRows.map(row => [row.id, row]))
+  const unchanged = new Set<string>()
+  const rows = metaRows.map((meta): SyncRow => {
+    if (pref && pref.id === meta.id) return pref
+    const changed = changedById.get(meta.id)
+    if (changed) return changed
+    unchanged.add(meta.id)
+    return { ...meta, body: "", files: null, grantId: null, readPreference: null, source: "", version: 0, updatedAt: 0 }
+  })
+  return { rows, unchanged }
 }
 
 async function readDeviceSync(db: Db, machine: SyncMachine, report: DeviceReport, preloaded?: SyncState) {
@@ -2208,7 +2515,6 @@ async function readDeviceSync(db: Db, machine: SyncMachine, report: DeviceReport
   const { revision, skillsOnly } = workspace
   // A computer that keeps its last list gets only the skills written since, as long as it can store their files.
   const held = report.holdsItems && report.skillFiles && report.since >= 0 && report.since < revision ? report.since : undefined
-  const items = report.since === revision ? null : await deviceItems(db, machine.id, machine.workspaceId, workspace.importProfile, skillsOnly, report, held)
   const sameRevision = exists(db.select({ id: everyplaceWorkspaces.id }).from(everyplaceWorkspaces)
     .where(and(eq(everyplaceWorkspaces.id, machine.workspaceId), eq(everyplaceWorkspaces.revision, revision))))
   const now = Date.now()
@@ -2228,7 +2534,7 @@ async function readDeviceSync(db: Db, machine: SyncMachine, report: DeviceReport
         }),
       }
     : null
-  const [recorded] = await db
+  const updateQuery = () => db
     .update(everyplaceMachines)
     .set({
       ...machineSyncSet(report, revision, now),
@@ -2237,66 +2543,87 @@ async function readDeviceSync(db: Db, machine: SyncMachine, report: DeviceReport
         doctor: sql`CASE WHEN ${everyplaceMachines.doctor} = ${completingDoctor.expected} THEN ${completingDoctor.next} ELSE ${everyplaceMachines.doctor} END`,
       }),
     })
-    .where(and(eq(everyplaceMachines.id, machine.id), sameRevision))
+    .where(and(eq(everyplaceMachines.id, machine.id), eq(everyplaceMachines.workspaceId, machine.workspaceId), sameRevision))
     .returning({
-      id: everyplaceMachines.id, hooks: waitingDeliveries(db, machine, now),
-      ...(report.cua && !skillsOnly && { cua: exists(db.select({ id: everyplaceMachines.id }).from(everyplaceMachines).where(cuaTargets(machine.workspaceId))) }),
+      id: everyplaceMachines.id,
+      hooks: sql<number>`${waitingDeliveries(db, { ...machine, skillsOnly }, now)}`.mapWith(Number).as("hooks"),
+      ...(report.cua && !skillsOnly && {
+        cua: sql<number>`${exists(db.select({ id: everyplaceMachines.id }).from(everyplaceMachines).where(cuaTargets(machine.workspaceId)))}`.mapWith(Number).as("cua"),
+      }),
+      workspaceRevision: sql<number>`(SELECT ${everyplaceWorkspaces.revision} FROM ${everyplaceWorkspaces} WHERE ${everyplaceWorkspaces.id} = ${machine.workspaceId})`.mapWith(Number).as("workspace_revision"),
     })
-  if (!recorded) return
+
+  if (report.since === revision) {
+    const [recorded] = await updateQuery()
+    if (!recorded || recorded.workspaceRevision !== revision) return
+    return buildSyncResponse(machine, workspace, report, null, recorded, Boolean(completingDoctor))
+  }
+
+  if (held === undefined) {
+    if (skillsOnly) {
+      const [rows, exclusions, [recorded]] = await batchQueries(db, [
+        () => itemRows(db, machine.workspaceId, true),
+        () => db.select(targetColumns).from(skillExclusions).where(eq(skillExclusions.machineId, machine.id)),
+        updateQuery,
+      ] as const)
+      if (!recorded || recorded.workspaceRevision !== revision) return
+      const items = formatDeviceItems(rows, exclusions, [], machine.id, workspace.importProfile, report)
+      return buildSyncResponse(machine, workspace, report, items, recorded, Boolean(completingDoctor))
+    }
+    const [rows, exclusions, inventoryRows, [recorded]] = await batchQueries(db, [
+      () => itemRows(db, machine.workspaceId, false),
+      () => db.select(targetColumns).from(skillExclusions).where(eq(skillExclusions.machineId, machine.id)),
+      () => workspaceInventoryForSyncQuery(db, machine.workspaceId),
+      updateQuery,
+    ] as const)
+    if (!recorded || recorded.workspaceRevision !== revision) return
+    const active = rows.some(row => row.readPreference?.machineId === machine.id)
+      ? verifiedReads(inventoryRows[0]?.apps ?? [], rows)
+      : []
+    const items = formatDeviceItems(rows, exclusions, active, machine.id, workspace.importProfile, report)
+    return buildSyncResponse(machine, workspace, report, items, recorded, Boolean(completingDoctor))
+  }
+
+  if (skillsOnly) {
+    const [changedRows, metaRows, exclusions, [recorded]] = await batchQueries(db, [
+      () => itemRowsSince(db, machine.workspaceId, true, held),
+      () => itemTargetRows(db, machine.workspaceId, true),
+      () => db.select(targetColumns).from(skillExclusions).where(eq(skillExclusions.machineId, machine.id)),
+      updateQuery,
+    ] as const)
+    if (!recorded || recorded.workspaceRevision !== revision) return
+    const { rows, unchanged } = mergeHeldRows(changedRows, metaRows)
+    const items = formatDeviceItems(rows, exclusions, [], machine.id, workspace.importProfile, report, unchanged)
+    return buildSyncResponse(machine, workspace, report, items, recorded, Boolean(completingDoctor))
+  }
+
+  const [changedRows, metaRows, prefRows, exclusions, inventoryRows, [recorded]] = await batchQueries(db, [
+    () => itemRowsSince(db, machine.workspaceId, false, held),
+    () => itemTargetRows(db, machine.workspaceId, false),
+    () => itemReadPreferenceRow(db, machine.workspaceId),
+    () => db.select(targetColumns).from(skillExclusions).where(eq(skillExclusions.machineId, machine.id)),
+    () => workspaceInventoryWithConnectionsQuery(db, machine.workspaceId, machine.id),
+    updateQuery,
+  ] as const)
+  if (!recorded || recorded.workspaceRevision !== revision) return
+  const pref = prefRows[0]
+  const active = pref?.readPreference?.machineId === machine.id
+    ? verifiedReads(inventoryRows[0]?.apps ?? [], inventoryRows[0]?.connections ?? [])
+    : []
+  const { rows, unchanged } = mergeHeldRows(changedRows, metaRows, pref)
+  const items = formatDeviceItems(rows, exclusions, active, machine.id, workspace.importProfile, report, unchanged)
   return buildSyncResponse(machine, workspace, report, items, recorded, Boolean(completingDoctor))
 }
 
-async function deviceItems(db: Db, machineId: string, workspaceId: string, profile: string, skillsOnly: boolean, { skillTargets, connectionTargets, skillFiles }: DeviceReport, held?: number) {
-  type SyncRow = Awaited<ReturnType<typeof itemRows>>[number]
-  let rows: SyncRow[]
-  let exclusions: Target[]
-  const unchanged = new Set<string>()
-  let active: ReturnType<typeof verifiedReads> = []
-  if (held === undefined) {
-    // A concurrent insert must not appear in the item list after we read its exclusions.
-    ;[rows, exclusions] = await batchQueries(db, [
-      () => itemRows(db, workspaceId, skillsOnly),
-      () => db.select(targetColumns).from(skillExclusions).where(eq(skillExclusions.machineId, machineId)),
-    ] as const)
-    if (rows.some(row => row.readPreference?.machineId === machineId)) {
-      active = verifiedReads((await workspaceInventoryQuery(db, workspaceId))[0]?.apps ?? [], rows)
-    }
-  } else {
-    let changedRows: SyncRow[]
-    let metaRows: Awaited<ReturnType<typeof itemTargetRows>>
-    let prefRows: SyncRow[]
-    if (skillsOnly) {
-      ;[changedRows, metaRows, exclusions] = await batchQueries(db, [
-        () => itemRowsSince(db, workspaceId, true, held),
-        () => itemTargetRows(db, workspaceId, true),
-        () => db.select(targetColumns).from(skillExclusions).where(eq(skillExclusions.machineId, machineId)),
-      ] as const)
-      prefRows = []
-    } else {
-      ;[changedRows, metaRows, prefRows, exclusions] = await batchQueries(db, [
-        () => itemRowsSince(db, workspaceId, false, held),
-        () => itemTargetRows(db, workspaceId, false),
-        () => itemReadPreferenceRow(db, workspaceId),
-        () => db.select(targetColumns).from(skillExclusions).where(eq(skillExclusions.machineId, machineId)),
-      ] as const)
-    }
-    const changedById = new Map(changedRows.map(row => [row.id, row]))
-    const pref = prefRows[0]
-    if (pref?.readPreference?.machineId === machineId) {
-      const [inventoryRows, connections] = await batchQueries(db, [
-        () => workspaceInventoryQuery(db, workspaceId),
-        () => connectionRowsForPreference(db, workspaceId),
-      ] as const)
-      active = verifiedReads(inventoryRows[0]?.apps ?? [], connections)
-    }
-    rows = metaRows.map((meta): SyncRow => {
-      if (pref && pref.id === meta.id) return pref
-      const changed = changedById.get(meta.id)
-      if (changed) return changed
-      unchanged.add(meta.id)
-      return { ...meta, body: "", files: null, grantId: null, readPreference: null, source: "", version: 0, updatedAt: 0 }
-    })
-  }
+function formatDeviceItems(
+  rows: SyncRow[],
+  exclusions: Target[],
+  active: ReturnType<typeof verifiedReads>,
+  machineId: string,
+  profile: string,
+  { skillTargets, connectionTargets, skillFiles }: DeviceReport,
+  unchanged: ReadonlySet<string> = new Set(),
+) {
   const byItem = Map.groupBy(exclusions, e => e.itemId)
   const items = rows.flatMap((row): Array<Item & { disabledAgents?: string[] }> => {
     const item = toItem(row)
@@ -2327,12 +2654,22 @@ async function deviceItems(db: Db, machineId: string, workspaceId: string, profi
 }
 
 export async function setDiscovery(db: Db, userId: string, workspaceId: string, machineId: string, enabled: boolean, by: Actor = OWNER) {
-  await ownWorkspace(db, userId, workspaceId)
-  const [updated] = await withHistory(db, () => db.update(everyplaceMachines)
-    .set({ discoveryId: enabled ? newId("ts_") : null, tailscale: null })
-    .where(and(eq(everyplaceMachines.id, machineId), eq(everyplaceMachines.workspaceId, workspaceId)))
-    .returning({ id: everyplaceMachines.id }),
-  { workspaceId, type: "machine.updated", data: { fields: [enabled ? "Tailscale discovery on" : "Tailscale discovery off"] }, subject: `machine:${machineId}`, machineId }, by)
+  const [updated] = await withSelectBatch(
+    db,
+    async (historyQuery) => {
+      const [ownedRows, historyRows] = await batchQueries(db, [
+        () => ownWorkspaceQuery(db, userId, workspaceId),
+        historyQuery,
+      ] as const)
+      if (!ownedRows[0]) throw notFound()
+      return historyRows
+    },
+    d => withHistory(d, () => db.update(everyplaceMachines)
+      .set({ discoveryId: enabled ? newId("ts_") : null, tailscale: null })
+      .where(and(eq(everyplaceMachines.id, machineId), eq(everyplaceMachines.workspaceId, workspaceId)))
+      .returning({ id: everyplaceMachines.id }),
+    { workspaceId, type: "machine.updated", data: { fields: [enabled ? "Tailscale discovery on" : "Tailscale discovery off"] }, subject: `machine:${machineId}`, machineId }, by),
+  )
   if (!updated) throw new HTTPError({ status: 404, message: "No computer with that id." })
   return updated
 }

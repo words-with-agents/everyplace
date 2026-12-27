@@ -1,8 +1,9 @@
-import { access, copyFile, chmod, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises"
+import { access, copyFile, chmod, link, lstat, mkdir, mkdtemp, readFile, readlink, realpath, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, expect, it } from "vitest"
 import { codex, getHarness, nativeCodex } from "../src/index.ts"
+import { linkSharedHome } from "../src/codex-shadow.ts"
 
 const cleanup: Array<() => Promise<void>> = []
 afterEach(async () => {
@@ -255,4 +256,88 @@ test("inspects Codex account, limits and models in parallel and isolates optiona
 
   const authFail = await fixture("inspect-auth-fail")
   await expect(nativeCodex.inspect(authFail.options)).rejects.toThrow("Auth failed")
+})
+
+test("linkSharedHome requires sessions to resolve to a directory before linking", async () => {
+  const root = await mkdtemp(join(tmpdir(), "codex-shadow-directory-"))
+  cleanup.push(() => rm(root, { force: true, recursive: true }))
+  const home = join(root, "home")
+  const shadow = join(root, "shadow")
+  const sessions = join(home, "sessions")
+  await mkdir(home)
+  await writeFile(sessions, "file")
+  await expect(linkSharedHome(home, shadow)).rejects.toThrow()
+  await expect(lstat(join(shadow, "sessions"))).rejects.toMatchObject({ code: "ENOENT" })
+
+  await rm(sessions)
+  const destination = join(root, "storage")
+  await symlink(destination, sessions, "dir")
+  await expect(linkSharedHome(home, shadow)).rejects.toThrow()
+  await mkdir(destination)
+  await linkSharedHome(home, shadow)
+  expect(await realpath(join(shadow, "sessions"))).toBe(await realpath(destination))
+})
+
+test("linkSharedHome rejects conflicting regular files, replaces stale symlinks, handles concurrent EEXIST races, and checks auth.json before linking", async () => {
+  const root = await mkdtemp(join(tmpdir(), "codex-shadow-edge-"))
+  cleanup.push(() => rm(root, { force: true, recursive: true }))
+
+  // 1. Reject symlink and hardlink auth.json BEFORE touching other entries.
+  const homeAuth = join(root, "home-auth")
+  const shadowSymlinkAuth = join(root, "shadow-sym-auth")
+  const shadowHardlinkAuth = join(root, "shadow-hard-auth")
+  await Promise.all([mkdir(homeAuth), mkdir(shadowSymlinkAuth), mkdir(shadowHardlinkAuth)])
+  await writeFile(join(homeAuth, "auth.json"), "secret")
+  await writeFile(join(homeAuth, "config.toml"), "cfg")
+  await symlink(join(homeAuth, "auth.json"), join(shadowSymlinkAuth, "auth.json"))
+  await symlink(join(homeAuth, "models_cache.json"), join(shadowSymlinkAuth, "models_cache.json"))
+  await expect(linkSharedHome(homeAuth, shadowSymlinkAuth)).rejects.toThrow("Codex shadow auth.json must be a private file")
+  await expect(lstat(join(shadowSymlinkAuth, "config.toml"))).rejects.toMatchObject({ code: "ENOENT" })
+  expect((await lstat(join(shadowSymlinkAuth, "models_cache.json"))).isSymbolicLink()).toBe(true)
+
+  await link(join(homeAuth, "auth.json"), join(shadowHardlinkAuth, "auth.json"))
+  await symlink(join(homeAuth, "auth.lock"), join(shadowHardlinkAuth, "auth.lock"))
+  await expect(linkSharedHome(homeAuth, shadowHardlinkAuth)).rejects.toThrow("Codex shadow auth.json must be a private file")
+  await expect(lstat(join(shadowHardlinkAuth, "config.toml"))).rejects.toMatchObject({ code: "ENOENT" })
+  expect((await lstat(join(shadowHardlinkAuth, "auth.lock"))).isSymbolicLink()).toBe(true)
+
+  // 2. Reject conflicting regular file without clobbering it or creating partial links.
+  const homeConflict = join(root, "home-conflict")
+  const shadowConflict = join(root, "shadow-conflict")
+  await Promise.all([mkdir(homeConflict), mkdir(shadowConflict)])
+  await writeFile(join(homeConflict, "alpha.toml"), "a")
+  await writeFile(join(homeConflict, "config.toml"), "shared")
+  await writeFile(join(shadowConflict, "config.toml"), "private")
+  await symlink(join(homeConflict, "auth.lock"), join(shadowConflict, "auth.lock"))
+  await expect(linkSharedHome(homeConflict, shadowConflict)).rejects.toThrow("Conflicting Codex shadow home entry: config.toml")
+  expect((await lstat(join(shadowConflict, "auth.lock"))).isSymbolicLink()).toBe(true)
+  expect(await readFile(join(shadowConflict, "config.toml"), "utf8")).toBe("private")
+  await expect(lstat(join(shadowConflict, "alpha.toml"))).rejects.toMatchObject({ code: "ENOENT" })
+
+  // 3. Replace stale symlink targets and clean models_cache.json + auth.lock symlinks in parallel.
+  const homeStale = join(root, "home-stale")
+  const otherDir = join(root, "other-dir")
+  const shadowStale = join(root, "shadow-stale")
+  await Promise.all([mkdir(homeStale), mkdir(otherDir), mkdir(shadowStale)])
+  await writeFile(join(homeStale, "config.toml"), "new-cfg")
+  await writeFile(join(otherDir, "config.toml"), "old-cfg")
+  await mkdir(join(otherDir, "skills"))
+  await symlink(join(otherDir, "config.toml"), join(shadowStale, "config.toml"))
+  await symlink(join(otherDir, "skills"), join(shadowStale, "skills"))
+  await symlink(join(homeStale, "models_cache.json"), join(shadowStale, "models_cache.json"))
+  await symlink(join(homeStale, "auth.lock"), join(shadowStale, "auth.lock"))
+  await linkSharedHome(homeStale, shadowStale)
+  expect(await readlink(join(shadowStale, "config.toml"))).toBe(await realpath(join(homeStale, "config.toml")))
+  expect(await readlink(join(shadowStale, "skills"))).toBe(await realpath(join(homeStale, "skills")))
+  await expect(lstat(join(shadowStale, "models_cache.json"))).rejects.toMatchObject({ code: "ENOENT" })
+  await expect(lstat(join(shadowStale, "auth.lock"))).rejects.toMatchObject({ code: "ENOENT" })
+
+  // 4. Concurrent linkSharedHome calls handle EEXIST races cleanly.
+  const homeRace = join(root, "home-race")
+  const shadowRace = join(root, "shadow-race")
+  await Promise.all([mkdir(homeRace), mkdir(shadowRace)])
+  await Promise.all(Array.from({ length: 30 }, (_, i) => writeFile(join(homeRace, `entry_${i}.txt`), `v_${i}`)))
+  await Promise.all(Array.from({ length: 8 }, () => linkSharedHome(homeRace, shadowRace)))
+  expect(await readFile(join(shadowRace, "entry_0.txt"), "utf8")).toBe("v_0")
+  expect(await readFile(join(shadowRace, "entry_29.txt"), "utf8")).toBe("v_29")
 })

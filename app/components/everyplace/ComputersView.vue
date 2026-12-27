@@ -207,11 +207,11 @@ const list = computed(() => ({ workspace: props.workspace, sessions: sessions.va
       </div>
     </div>
 
-    <UiModal v-model:open="choosing" title="Choose a computer" :description="workspace.name">
+    <LazyUiModal v-if="choosing" v-model:open="choosing" title="Choose a computer" :description="workspace.name">
       <template #body>
         <ComputerList v-if="choosing" v-bind="list" @select="select" @inbox="select(null, true)" @add="pair()" />
       </template>
-    </UiModal>
+    </LazyUiModal>
     <ComputerEdit v-if="editing && machine" :workspace="workspace" :machine="machine" @close="editing = false" @refresh="refresh()" />
     <PairModal v-if="pairing" v-model:open="pairing" :target="target" :workspace="workspace" @refresh="refresh()" @joined="select($event); tab = 'overview'" />
   </div>

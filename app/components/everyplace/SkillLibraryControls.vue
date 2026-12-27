@@ -71,7 +71,7 @@ async function revoke() {
 
 <template>
   <UiButton class="justify-start!" variant="ghost" size="sm" :disabled="!!pending" :label="count ? `Invitations and CLI · ${count}` : 'Invitations and CLI'" icon="i-lucide-users" @click="open = true" />
-  <UiModal v-model:open="open" title="Invitations and CLI" :description="`Manage skill access for ${workspace.name}.`">
+  <LazyUiModal v-if="open" v-model:open="open" title="Invitations and CLI" :description="`Manage skill access for ${workspace.name}.`">
     <template #body>
       <p v-if="error" class="mb-3 text-sm text-error" role="alert">{{ error }}</p>
       <p v-if="!library && pending" role="status" class="text-sm text-muted">Loading…</p>
@@ -138,5 +138,5 @@ async function revoke() {
         </section>
       </fieldset>
     </template>
-  </UiModal>
+  </LazyUiModal>
 </template>

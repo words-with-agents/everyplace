@@ -53,8 +53,8 @@ const row = "grid w-full grid-cols-[minmax(0,1fr)_4rem_2.75rem_4.5rem] items-cen
         </button>
       </li>
     </ul>
-    <UiModal :open="!!detail" :title="detail?.name ?? 'Account'" :description="detail ? PROVIDERS[detail.provider].label : ''" @update:open="detail = undefined">
-      <template #body><TeleproxyLimits v-if="detail" :account="detail" :now="now" /></template>
-    </UiModal>
+    <LazyUiModal v-if="detail" :open="!!detail" :title="detail.name" :description="PROVIDERS[detail.provider].label" @update:open="detail = undefined">
+      <template #body><TeleproxyLimits :account="detail" :now="now" /></template>
+    </LazyUiModal>
   </section>
 </template>

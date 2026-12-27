@@ -198,13 +198,13 @@ const actions = (task: Task) => [
       </ul>
     </div>
 
-    <UiModal v-if="removing" :open="true" title="Delete this task?" :description="`${removing.name} and its run history will be removed.`" @update:open="removing = undefined">
+    <LazyUiModal v-if="removing" :open="true" title="Delete this task?" :description="`${removing.name} and its run history will be removed.`" @update:open="removing = undefined">
       <template #footer>
         <div class="flex justify-end gap-2">
           <UiButton variant="ghost" label="Keep it" @click="removing = undefined" />
           <UiButton color="error" label="Delete task" :loading="busy === removing.id" @click="remove" />
         </div>
       </template>
-    </UiModal>
+    </LazyUiModal>
   </div>
 </template>
