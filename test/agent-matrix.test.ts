@@ -1,3 +1,4 @@
+import { itemBodyLength } from "../shared/doctor.ts"
 import { deepStrictEqual, match, strictEqual } from "node:assert"
 import { readFileSync } from "node:fs"
 import { test } from "node:test"
@@ -688,7 +689,7 @@ test("SkillsView passes stable rowKey/rowName refs and default name sort matches
     "../../utils/skill-review": { availableUpdates: () => new Map() },
     "../../utils/design-sheet": { isDesign: () => false },
     "../../../shared/design-sheet": { DESIGN_SHEET: "design.md" },
-    "../../../shared/doctor": { estimateTokens: (len: number) => Math.ceil(len / 4) },
+    "../../../shared/doctor": { itemBodyLength, estimateTokens: (len: number) => Math.ceil(len / 4) },
     "../../../shared/skill-fields": { skillFields: () => ({ description: "" }) },
   })
 

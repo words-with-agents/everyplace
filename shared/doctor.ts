@@ -6,6 +6,12 @@ import type { Item, Machine } from "../server/utils/everyplace.ts"
 export const estimateTokens = (chars: number) => Math.round(chars / 4)
 
 export type DoctorItem = Item & { bodyLength?: number }
+// Match SQLite length() for summaries, including astral characters.
+export function itemBodyLength(item: DoctorItem) {
+  if (item.bodyLength !== undefined) return item.bodyLength
+  return item.body.length - (item.body.match(/[\u{10000}-\u{10FFFF}]/gu)?.length ?? 0)
+}
+
 type Report = { revision: number; items: DoctorItem[]; machines: Machine[] }
 
 function instructionStatus(files: NonNullable<Machine["agentFiles"]>[number] | undefined) {
@@ -111,7 +117,7 @@ export function diagnoseItems(items: DoctorItem[]): Finding[] {
     if (item.kind !== "skill") continue
     if (!skillDescription(item.body).trim())
       list.push({ level: "act", icon: "i-lucide-text-cursor-input", title: `${item.name} has no description`, detail: "Agents decide when to load a skill from its description. Without one it may never be used.", view: "skills", action: "Open skills" })
-    const length = item.bodyLength ?? item.body.length
+    const length = itemBodyLength(item)
     if (length > 40_000)
       list.push({ level: "watch", icon: "i-lucide-file-text", title: `${item.name} is long`, detail: `About ${Math.round(estimateTokens(length) / 1000)}k tokens each time it loads. Move reference material into separate files.`, view: "skills", action: "Open skills" })
   }
@@ -207,7 +213,7 @@ export function startupCost(workspace: Pick<Report, "items">) {
     .map((item) => ({
       name: item.name,
       kind: item.kind,
-      tokens: estimateTokens(item.kind === "skill" ? skillDescription(item.body).length + item.name.length : (item.bodyLength ?? item.body.length)),
+      tokens: estimateTokens(item.kind === "skill" ? skillDescription(item.body).length + item.name.length : itemBodyLength(item)),
     }))
     .sort((a, b) => b.tokens - a.tokens)
   const total = rows.reduce((sum, row) => sum + row.tokens, 0)

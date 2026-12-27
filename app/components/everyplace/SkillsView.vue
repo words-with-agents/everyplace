@@ -11,7 +11,7 @@ import { skillSource } from "../../utils/skill-source"
 import { availableUpdates } from "../../utils/skill-review"
 import { isDesign } from "../../utils/design-sheet"
 import { DESIGN_SHEET } from "../../../shared/design-sheet"
-import { estimateTokens } from "../../../shared/doctor"
+import { estimateTokens, itemBodyLength } from "../../../shared/doctor"
 import { skillFields } from "../../../shared/skill-fields"
 import type { SkillUsageSummary } from "../../../shared/usage-view"
 import type { Item, WorkspaceDetail } from "../../../shared/workspace"
@@ -25,35 +25,43 @@ const AddSkillForm = defineAsyncComponent(() => import("./AddSkillForm.vue"))
 const DesignSheet = defineAsyncComponent(() => import("./DesignSheet.vue"))
 const ItemEditor = defineAsyncComponent(() => import("./ItemEditor.vue"))
 
-const props = defineProps<{ workspace: WorkspaceDetail; adding: boolean; itemId?: string }>()
-const emit = defineEmits<{ refresh: []; go: [view: "skills" | "add-skill"]; created: [itemId: string]; hydrated: [itemId: string, version: number, files: Record<string, string>] }>()
+const props = defineProps<{ workspace: WorkspaceDetail; adding: boolean; itemId?: string; hydrateItem?: (itemId: string) => Promise<Item | null> }>()
+const emit = defineEmits<{ refresh: []; go: [view: "skills" | "add-skill"]; created: [itemId: string]; hydrated: [itemId: string, version: number, files: Record<string, string> | undefined, body: string] }>()
 const intro = { icon: "i-mingcute-book-6-line", text: "Write a skill or import one from GitHub, npm or a skill index." }
 
-const hydratedFiles = shallowRef(new Map<string, Record<string, string>>())
-const loadingFilesKey = ref<string | null>(null)
-const loadFilesError = ref<string | null>(null)
-const inFlightFiles = new Map<string, Promise<void>>()
+const hydratedItems = shallowRef(new Map<string, { body: string; files?: Record<string, string> }>())
+const loadingItemKey = ref<string | null>(null)
+const loadItemError = ref<string | null>(null)
+const inFlightItems = new Map<string, Promise<void>>()
 
 const itemCacheKey = (item: Pick<Item, "id" | "version">) => `${item.id}:${item.version}`
 const itemFilePaths = (item: Pick<Item, "files" | "filePaths"> | undefined) =>
   item ? (item.filePaths ?? Object.keys(item.files ?? {})) : []
 const hasDesignFile = (item: Pick<Item, "files" | "filePaths">) =>
   item.files ? isDesign(item.files) : (item.filePaths ?? []).some(path => path === DESIGN_SHEET || path.toLowerCase() === "design.md")
+const needsItemHydration = (item: Pick<Item, "bodyDeferred" | "files" | "filePaths"> | undefined) => Boolean(
+  item && (item.bodyDeferred || (item.files === undefined && item.filePaths?.length)),
+)
 
 const items = computed(() => props.workspace.items)
 watch(items, current => {
-  if (!hydratedFiles.value.size) return
+  if (!hydratedItems.value.size) return
   const keys = new Set(current.map(itemCacheKey))
-  hydratedFiles.value = new Map([...hydratedFiles.value].filter(([key]) => keys.has(key)))
+  hydratedItems.value = new Map([...hydratedItems.value].filter(([key]) => keys.has(key)))
 })
 const skills = computed(() => items.value
   .filter(item => item.kind === "skill")
   .map(item => {
-    const files = item.files ?? hydratedFiles.value.get(itemCacheKey(item))
+    const cached = hydratedItems.value.get(itemCacheKey(item))
+    const files = item.files ?? cached?.files
+    const hasBody = !item.bodyDeferred || cached !== undefined
+    const body = !item.bodyDeferred ? item.body : (cached?.body ?? item.body)
     return {
       ...item,
+      body,
+      ...(hasBody ? { bodyDeferred: false } : {}),
       ...(files !== undefined && { files }),
-      description: skillFields(item.body).description,
+      description: skillFields(body).description,
       design: hasDesignFile(files ? { files } : item),
       group: skillSource(item),
     }
@@ -74,68 +82,76 @@ watch(selectedId, async id => {
   branch?.scrollIntoView({ block: "nearest" })
 })
 
-async function ensureFiles(skill: { id: string; version: number; files?: Record<string, string>; filePaths?: string[] } | undefined) {
+async function ensureItem(skill: { id: string; version: number; bodyDeferred?: boolean; files?: Record<string, string>; filePaths?: string[] } | undefined) {
   if (import.meta.server) return
-  if (!skill || skill.files !== undefined || !skill.filePaths?.length) {
-    loadFilesError.value = null
+  if (!skill || !needsItemHydration(skill)) {
+    loadItemError.value = null
     return
   }
   const key = itemCacheKey(skill)
-  if (hydratedFiles.value.has(key)) {
-    loadFilesError.value = null
+  if (hydratedItems.value.has(key)) {
+    loadItemError.value = null
     return
   }
-  loadFilesError.value = null
-  loadingFilesKey.value = key
-  let pending = inFlightFiles.get(key)
+  loadItemError.value = null
+  loadingItemKey.value = key
+  let pending = inFlightItems.get(key)
   if (!pending) {
     const workspaceId = props.workspace.id
-    pending = $fetch<Item>(`/api/workspaces/${workspaceId}/items/${skill.id}`)
+    const expectsFiles = Boolean(skill.filePaths?.length)
+    const loader = props.hydrateItem
+      ? props.hydrateItem(skill.id)
+      : $fetch<Item>(`/api/workspaces/${workspaceId}/items/${skill.id}`)
+    pending = loader
       .then(fetched => {
-        if (workspaceId !== props.workspace.id || !items.value.some(item => itemCacheKey(item) === key)) return
+        if (!fetched || workspaceId !== props.workspace.id || !items.value.some(item => itemCacheKey(item) === key)) return
         if (fetched.version !== skill.version) {
           emit("refresh")
           return
         }
+        if (fetched.bodyDeferred) {
+          throw new Error("Incomplete skill body")
+        }
         const files = fetched.files
-        if (!files || skill.filePaths?.some(path => !Object.hasOwn(files, path))) {
+        if (expectsFiles && (!files || skill.filePaths?.some(path => !Object.hasOwn(files, path)))) {
           throw new Error("Incomplete supporting files")
         }
-        const next = new Map(hydratedFiles.value)
-        next.set(itemCacheKey(fetched), files)
-        hydratedFiles.value = next
-        emit("hydrated", fetched.id, fetched.version, files)
+        const next = new Map(hydratedItems.value)
+        next.set(itemCacheKey(fetched), { body: fetched.body, ...(files !== undefined && { files }) })
+        hydratedItems.value = next
+        emit("hydrated", fetched.id, fetched.version, files, fetched.body)
       })
       .catch(() => {
         if (selected.value && itemCacheKey(selected.value) === key) {
-          loadFilesError.value = "Couldn't load supporting files. Try again."
+          loadItemError.value = "Couldn't load skill content. Try again."
         }
       })
       .finally(() => {
-        inFlightFiles.delete(key)
-        if (loadingFilesKey.value === key) loadingFilesKey.value = null
+        inFlightItems.delete(key)
+        if (loadingItemKey.value === key) loadingItemKey.value = null
       })
-    inFlightFiles.set(key, pending)
+    inFlightItems.set(key, pending)
   }
   await pending
 }
 
 watch(
-  () => selected.value ? `${selected.value.id}:${selected.value.version}:${selected.value.files !== undefined}:${selected.value.filePaths?.length ?? 0}` : "",
-  () => { void ensureFiles(selected.value) },
+  () => selected.value
+    ? `${selected.value.id}:${selected.value.version}:${Boolean(selected.value.bodyDeferred)}:${selected.value.files !== undefined}:${selected.value.filePaths?.length ?? 0}`
+    : "",
+  () => { void ensureItem(selected.value) },
   { immediate: true },
 )
 
-const filesPending = computed(() => Boolean(
+const itemPending = computed(() => Boolean(
   selected.value
-  && selected.value.files === undefined
-  && selected.value.filePaths?.length
-  && !loadFilesError.value
-  && (loadingFilesKey.value === itemCacheKey(selected.value) || import.meta.server || inFlightFiles.has(itemCacheKey(selected.value))),
+  && needsItemHydration(selected.value)
+  && !loadItemError.value
+  && (loadingItemKey.value === itemCacheKey(selected.value) || import.meta.server || inFlightItems.has(itemCacheKey(selected.value))),
 ))
 
-function retryFiles() {
-  void ensureFiles(selected.value)
+function retryItem() {
+  void ensureItem(selected.value)
 }
 
 const file = ref("")
@@ -214,7 +230,7 @@ const rows = computed(() => {
       items: [skill],
       calls: entry?.calls ?? (hasRows ? 0 : undefined),
       errors: entry?.errors ?? (hasRows ? 0 : undefined),
-      tokens: estimateTokens(skill.body.length),
+      tokens: estimateTokens(itemBodyLength(skill)),
     }
   }).filter(row => {
     if (filter.value === "designs") return row.skill.design
@@ -313,14 +329,14 @@ function deleted() {
           <option v-for="path in paths" :key="path" :value="path">{{ path }}</option>
         </select>
       </label>
-      <DesignSheet v-if="sheetOpen" :skill="selected" :workspace="workspace" :loading="filesPending" :error="loadFilesError" @close="file = ''" @retry="retryFiles()" />
+      <DesignSheet v-if="sheetOpen" :skill="selected" :workspace="workspace" :loading="itemPending" :error="loadItemError" @close="file = ''" @retry="retryItem()" />
       <template v-else-if="attachmentOpen">
         <div class="explorer-bar"><button type="button" @click="file = ''">{{ selected.name }}</button> / <span class="truncate">{{ file }}</span></div>
         <pre v-if="attachment !== undefined" class="mt-4 text-sm whitespace-pre-wrap wrap-anywhere">{{ attachment }}</pre>
-        <LoadError v-else-if="loadFilesError" class="mt-4" title="File unavailable" label="Retry" @retry="retryFiles()" />
+        <LoadError v-else-if="loadItemError" class="mt-4" title="File unavailable" label="Retry" @retry="retryItem()" />
         <p v-else role="status" class="mt-4 text-sm text-muted">Loading file…</p>
       </template>
-      <ItemEditor v-if="editorMounted" v-show="skillOpen" ref="editor" :item="selected" :update-version="updates.get(selected.id)" :workspace="workspace" @saved="emit('refresh')" @deleted="deleted" @refresh="emit('refresh')" />
+      <ItemEditor v-if="editorMounted" v-show="skillOpen" ref="editor" :item="selected" :update-version="updates.get(selected.id)" :workspace="workspace" :loading="itemPending" :error="loadItemError" @saved="emit('refresh')" @deleted="deleted" @refresh="emit('refresh')" @retry="retryItem()" />
     </div>
     <section v-else class="explorer-panel">
       <div class="my-4 flex flex-wrap items-center justify-between gap-2">

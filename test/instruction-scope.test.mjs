@@ -8,7 +8,7 @@ import { compileScript, parse } from "vue/compiler-sfc"
 const filename = "ItemsView.vue"
 const source = readFileSync(new URL(`../app/components/everyplace/${filename}`, import.meta.url), "utf8")
 const script = compileScript(parse(source, { filename }).descriptor, { id: filename })
-const { code } = transformSync(`import { computed, ref, watch, useTemplateRef } from "vue";\n${script.content}`, { loader: "ts", format: "cjs" })
+const { code } = transformSync(`import { computed, ref, shallowRef, watch, useTemplateRef } from "vue";\n${script.content}`, { loader: "ts", format: "cjs" })
 const renderer = vue.createRenderer({ createComment: () => ({}), insert() {}, remove() {} })
 
 function mount(t) {

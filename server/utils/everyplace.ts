@@ -169,12 +169,15 @@ async function withBatchAfterRevision<Result>(
 }
 
 export type FilesMode = "paths"
+export type BodyMode = "summary"
 export type ItemKind = "skill" | "connection" | "script" | "instruction"
 export interface Item {
   id: string
   kind: ItemKind
   files?: Record<string, string>
   filePaths?: string[]
+  bodyDeferred?: boolean
+  bodyLength?: number
   managed?: boolean
   shared?: boolean
   targetDefaults?: Partial<Record<SkillAgent, boolean>>
@@ -960,7 +963,60 @@ const itemFilePathsColumn = sql<string[] | null>`CASE WHEN ${everyplaceItems.fil
   .mapWith(parseFilePaths)
   .as("file_paths")
 
-function workspaceItemRows(db: Db, workspaceId: string | SQLWrapper, filesMode?: FilesMode) {
+const skillFrontmatterSql = (unclosed: string) => sql<string>`CASE
+  WHEN ${everyplaceItems.kind} <> 'skill'
+    OR (
+      substr(${everyplaceItems.body}, 1, 4) <> '---' || char(10)
+      AND substr(${everyplaceItems.body}, 1, 5) <> '---' || char(13) || char(10)
+      AND substr(${everyplaceItems.body}, 1, 5) <> char(65279) || '---' || char(10)
+      AND substr(${everyplaceItems.body}, 1, 6) <> char(65279) || '---' || char(13) || char(10)
+    )
+    THEN ''
+  WHEN instr(${everyplaceItems.body}, char(10) || '---' || char(10)) > 0
+    THEN CASE
+      WHEN instr(substr(${everyplaceItems.body}, 1, instr(${everyplaceItems.body}, char(10) || '---' || char(10)) + 4), char(10) || '---' || char(13) || char(10)) > 0
+        THEN substr(${everyplaceItems.body}, 1, instr(substr(${everyplaceItems.body}, 1, instr(${everyplaceItems.body}, char(10) || '---' || char(10)) + 4), char(10) || '---' || char(13) || char(10)) + 5)
+      ELSE substr(${everyplaceItems.body}, 1, instr(${everyplaceItems.body}, char(10) || '---' || char(10)) + 4)
+    END
+  WHEN instr(${everyplaceItems.body}, char(10) || '---' || char(13) || char(10)) > 0
+    THEN substr(${everyplaceItems.body}, 1, instr(${everyplaceItems.body}, char(10) || '---' || char(13) || char(10)) + 5)
+  WHEN substr(${everyplaceItems.body}, -4) = char(10) || '---'
+    THEN ${everyplaceItems.body}
+  ELSE ${unclosed}
+END`
+
+const inlineSummaryBodySql = sql`(${everyplaceItems.kind} = 'connection'
+  OR (${everyplaceItems.kind} = 'instruction' AND ${everyplaceItems.name} = ${readPreferenceName})
+  OR (
+    ${everyplaceItems.kind} = 'skill'
+    AND ${everyplaceItems.source} = ''
+    AND ${everyplaceItems.files} IS NULL
+    AND ${everyplaceItems.grantId} IS NULL
+    AND substr(${everyplaceItems.body}, 1, 4) = '---' || char(10)
+    AND instr(${everyplaceItems.body}, char(10) || '---' || char(10)) > 0
+    AND instr(substr(${everyplaceItems.body}, 1, instr(${everyplaceItems.body}, char(10) || '---' || char(10))), '# everyplace-workflow: ') > 0
+  ))`
+
+function parseOptionalNumber(raw: unknown): number | null {
+  return raw === null || raw === undefined ? null : Number(raw)
+}
+
+const itemSummaryBodyColumn = sql<string>`CASE WHEN ${inlineSummaryBodySql} THEN ${everyplaceItems.body} ELSE ${skillFrontmatterSql("---\n")} END`.as("body")
+const itemSummaryBodyLengthColumn = sql<number | null>`CASE WHEN ${inlineSummaryBodySql} THEN NULL ELSE length(${everyplaceItems.body}) END`
+  .mapWith(parseOptionalNumber)
+  .as("body_length")
+
+function workspaceItemRows(db: Db, workspaceId: string | SQLWrapper, filesMode?: FilesMode, bodyMode?: BodyMode) {
+  if (filesMode === "paths" && bodyMode === "summary") {
+    return db.select({
+      ...workspaceItemColumns,
+      body: itemSummaryBodyColumn,
+      bodyLength: itemSummaryBodyLengthColumn,
+      filePaths: itemFilePathsColumn,
+    }).from(everyplaceItems)
+      .where(eq(everyplaceItems.workspaceId, workspaceId))
+      .orderBy(asc(everyplaceItems.kind), asc(everyplaceItems.name))
+  }
   if (filesMode === "paths") {
     return db.select({
       ...workspaceItemColumns,
@@ -970,21 +1026,60 @@ function workspaceItemRows(db: Db, workspaceId: string | SQLWrapper, filesMode?:
       .where(eq(everyplaceItems.workspaceId, workspaceId))
       .orderBy(asc(everyplaceItems.kind), asc(everyplaceItems.name))
   }
+  if (bodyMode === "summary") {
+    return db.select({
+      ...workspaceItemColumns,
+      body: itemSummaryBodyColumn,
+      bodyLength: itemSummaryBodyLengthColumn,
+      files: everyplaceItems.files,
+    }).from(everyplaceItems)
+      .where(eq(everyplaceItems.workspaceId, workspaceId))
+      .orderBy(asc(everyplaceItems.kind), asc(everyplaceItems.name))
+  }
   return itemRows(db, workspaceId)
 }
 
-function workspaceItemsQuery(db: Db, userId: string, workspaceId: string, since?: string | null, filesMode?: FilesMode) {
+function workspaceItemsQuery(db: Db, userId: string, workspaceId: string, since?: string | null, filesMode?: FilesMode, bodyMode?: BodyMode) {
   const sinceRevision = parseSinceRevision(since)
-  if (sinceRevision === null) return workspaceItemRows(db, workspaceId, filesMode)
+  if (sinceRevision === null) return workspaceItemRows(db, workspaceId, filesMode, bodyMode)
   // One D1 batch round-trip either way. `since` omits bodies and files in SQL while it matches the stored revision.
   const changed = ne(everyplaceWorkspaces.revision, sinceRevision)
+  const sinceBody = bodyMode === "summary"
+    ? sql<string>`CASE WHEN ${changed} THEN (CASE WHEN ${inlineSummaryBodySql} THEN ${everyplaceItems.body} ELSE ${skillFrontmatterSql("---\n")} END) ELSE '' END`.as("body")
+    : sql<string>`CASE WHEN ${changed} THEN ${everyplaceItems.body} ELSE '' END`.as("body")
+  const sinceBodyLength = sql<number | null>`CASE WHEN ${changed} AND NOT (${inlineSummaryBodySql}) THEN length(${everyplaceItems.body}) END`
+    .mapWith(parseOptionalNumber)
+    .as("body_length")
+  const sinceFilePaths = sql<string[] | null>`CASE WHEN ${changed} AND ${everyplaceItems.files} IS NOT NULL THEN (SELECT json_group_array(key) FROM json_each(${everyplaceItems.files})) END`
+    .mapWith(parseFilePaths)
+    .as("file_paths")
+  if (filesMode === "paths" && bodyMode === "summary") {
+    return db.select({
+      ...workspaceItemColumns,
+      body: sinceBody,
+      bodyLength: sinceBodyLength,
+      filePaths: sinceFilePaths,
+    }).from(everyplaceItems)
+      .innerJoin(everyplaceWorkspaces, eq(everyplaceWorkspaces.id, everyplaceItems.workspaceId))
+      .where(and(eq(everyplaceItems.workspaceId, workspaceId), eq(everyplaceWorkspaces.userId, userId)))
+      .orderBy(asc(everyplaceItems.kind), asc(everyplaceItems.name))
+  }
   if (filesMode === "paths") {
     return db.select({
       ...workspaceItemColumns,
-      body: sql<string>`CASE WHEN ${changed} THEN ${everyplaceItems.body} ELSE '' END`.as("body"),
-      filePaths: sql<string[] | null>`CASE WHEN ${changed} AND ${everyplaceItems.files} IS NOT NULL THEN (SELECT json_group_array(key) FROM json_each(${everyplaceItems.files})) END`
-        .mapWith(parseFilePaths)
-        .as("file_paths"),
+      body: sinceBody,
+      filePaths: sinceFilePaths,
+    }).from(everyplaceItems)
+      .innerJoin(everyplaceWorkspaces, eq(everyplaceWorkspaces.id, everyplaceItems.workspaceId))
+      .where(and(eq(everyplaceItems.workspaceId, workspaceId), eq(everyplaceWorkspaces.userId, userId)))
+      .orderBy(asc(everyplaceItems.kind), asc(everyplaceItems.name))
+  }
+  if (bodyMode === "summary") {
+    return db.select({
+      ...workspaceItemColumns,
+      body: sinceBody,
+      bodyLength: sinceBodyLength,
+      files: sql`CASE WHEN ${changed} THEN ${everyplaceItems.files} END`.mapWith(everyplaceItems.files).as("files"),
     }).from(everyplaceItems)
       .innerJoin(everyplaceWorkspaces, eq(everyplaceWorkspaces.id, everyplaceItems.workspaceId))
       .where(and(eq(everyplaceItems.workspaceId, workspaceId), eq(everyplaceWorkspaces.userId, userId)))
@@ -992,7 +1087,7 @@ function workspaceItemsQuery(db: Db, userId: string, workspaceId: string, since?
   }
   return db.select({
     ...workspaceItemColumns,
-    body: sql<string>`CASE WHEN ${changed} THEN ${everyplaceItems.body} ELSE '' END`.as("body"),
+    body: sinceBody,
     files: sql`CASE WHEN ${changed} THEN ${everyplaceItems.files} END`.mapWith(everyplaceItems.files).as("files"),
   }).from(everyplaceItems)
     .innerJoin(everyplaceWorkspaces, eq(everyplaceWorkspaces.id, everyplaceItems.workspaceId))
@@ -1000,29 +1095,40 @@ function workspaceItemsQuery(db: Db, userId: string, workspaceId: string, since?
     .orderBy(asc(everyplaceItems.kind), asc(everyplaceItems.name))
 }
 
-function workspaceChangedItemsQuery(db: Db, userId: string, workspaceId: string, haveRevision: number, filesMode?: FilesMode) {
+function workspaceChangedItemsQuery(db: Db, userId: string, workspaceId: string, haveRevision: number, filesMode?: FilesMode, bodyMode?: BodyMode) {
+  const whereChanged = and(
+    eq(everyplaceItems.workspaceId, workspaceId),
+    gt(everyplaceItems.revision, haveRevision),
+    ownedRevisionMoved(userId, workspaceId, haveRevision),
+  )
+  if (filesMode === "paths" && bodyMode === "summary") {
+    return db.select({
+      ...workspaceItemColumns,
+      body: itemSummaryBodyColumn,
+      bodyLength: itemSummaryBodyLengthColumn,
+      filePaths: itemFilePathsColumn,
+    }).from(everyplaceItems).where(whereChanged)
+  }
   if (filesMode === "paths") {
     return db.select({
       ...workspaceItemColumns,
       body: everyplaceItems.body,
       filePaths: itemFilePathsColumn,
-    }).from(everyplaceItems)
-      .where(and(
-        eq(everyplaceItems.workspaceId, workspaceId),
-        gt(everyplaceItems.revision, haveRevision),
-        ownedRevisionMoved(userId, workspaceId, haveRevision),
-      ))
+    }).from(everyplaceItems).where(whereChanged)
+  }
+  if (bodyMode === "summary") {
+    return db.select({
+      ...workspaceItemColumns,
+      body: itemSummaryBodyColumn,
+      bodyLength: itemSummaryBodyLengthColumn,
+      files: everyplaceItems.files,
+    }).from(everyplaceItems).where(whereChanged)
   }
   return db.select({
     ...workspaceItemColumns,
     body: everyplaceItems.body,
     files: everyplaceItems.files,
-  }).from(everyplaceItems)
-    .where(and(
-      eq(everyplaceItems.workspaceId, workspaceId),
-      gt(everyplaceItems.revision, haveRevision),
-      ownedRevisionMoved(userId, workspaceId, haveRevision),
-    ))
+  }).from(everyplaceItems).where(whereChanged)
 }
 
 function workspaceItemTargetsQuery(db: Db, userId: string, workspaceId: string, haveRevision: number) {
@@ -1048,6 +1154,7 @@ function workspaceItemTargetsQuery(db: Db, userId: string, workspaceId: string, 
 type WorkspaceItemRow = Omit<ItemRow, "files"> & {
   files?: ItemRow["files"]
   filePaths?: string[] | null
+  bodyLength?: number | null
   targetDefaults: typeof everyplaceItems.$inferSelect.targetDefaults
 }
 
@@ -1060,6 +1167,9 @@ function toWorkspaceItem(row: WorkspaceItemRow): Item {
   const { id, kind, name, body, source, version, updatedAt } = row
   return {
     id, kind, name, body, source, version, updatedAt,
+    ...(row.bodyLength !== undefined && row.bodyLength !== null
+      ? { bodyDeferred: true, bodyLength: row.bodyLength }
+      : {}),
     ...(row.files
       ? { files: row.files, managed: true }
       : row.filePaths !== undefined && row.filePaths !== null
@@ -1099,10 +1209,10 @@ function workspaceOwnInventoryQuery(db: Db, userId: string, workspaceId: string 
 type WorkspaceOwnInventoryRow = Awaited<ReturnType<typeof workspaceOwnInventoryQuery>>[number]
 
 /** Query thunks for a full workspace detail load, usable with a concrete id or a scalar subquery inside one D1 batch. */
-export function workspaceDetailQueries(db: Db, userId: string, workspaceId: string | SQLWrapper, filesMode?: FilesMode) {
+export function workspaceDetailQueries(db: Db, userId: string, workspaceId: string | SQLWrapper, filesMode?: FilesMode, bodyMode?: BodyMode) {
   return [
     () => workspaceOwnInventoryQuery(db, userId, workspaceId),
-    () => workspaceItemRows(db, workspaceId, filesMode),
+    () => workspaceItemRows(db, workspaceId, filesMode, bodyMode),
     () => workspaceMachinesRaw(db, workspaceId),
     () => workspaceExclusions(db, workspaceId),
   ] as const
@@ -1222,7 +1332,7 @@ export async function buildWorkspaceWithInventory(
  * holds. Any computer whose `skill_exclusions` still hash to the same digest omits `exclusions` and `overrides` on delta
  * polls without expanding them; the client derives effective exclusions from its merged items.
  */
-export async function getWorkspaceWithInventory(db: Db, userId: string, workspaceId: string, since?: string | null, have?: string | null, blobs?: string | null, targets?: string | null, filesMode?: FilesMode) {
+export async function getWorkspaceWithInventory(db: Db, userId: string, workspaceId: string, since?: string | null, have?: string | null, blobs?: string | null, targets?: string | null, filesMode?: FilesMode, bodyMode?: BodyMode) {
   const haveRevision = parseSinceRevision(have)
   const heldBlobs = parseHeldTags(blobs)
   const heldBlobsJson = heldBlobs && heldBlobs.all === null && heldBlobs.byId.size > 0
@@ -1237,7 +1347,7 @@ export async function getWorkspaceWithInventory(db: Db, userId: string, workspac
   if (haveRevision !== null) {
     ;[owned, changedRows, targetRows, machines, exclusions] = await batchQueries(db, [
       ownQuery,
-      () => workspaceChangedItemsQuery(db, userId, workspaceId, haveRevision, filesMode),
+      () => workspaceChangedItemsQuery(db, userId, workspaceId, haveRevision, filesMode, bodyMode),
       () => workspaceItemTargetsQuery(db, userId, workspaceId, haveRevision),
       () => workspaceMachinesRaw(db, workspaceId, heldBlobsJson),
       () => workspaceExclusions(db, workspaceId, have),
@@ -1245,7 +1355,7 @@ export async function getWorkspaceWithInventory(db: Db, userId: string, workspac
   } else {
     ;[owned, changedRows, machines, exclusions] = await batchQueries(db, [
       ownQuery,
-      () => workspaceItemsQuery(db, userId, workspaceId, since, filesMode),
+      () => workspaceItemsQuery(db, userId, workspaceId, since, filesMode, bodyMode),
       () => workspaceMachinesRaw(db, workspaceId, heldBlobsJson),
       () => workspaceExclusions(db, workspaceId),
     ] as const)
@@ -1254,7 +1364,7 @@ export async function getWorkspaceWithInventory(db: Db, userId: string, workspac
   const row = owned[0]
   if (!row) throw notFound()
   // No revision this database has handed out: the caller's copy is not from here.
-  if (haveRevision !== null && haveRevision > row.workspace.revision) return getWorkspaceWithInventory(db, userId, workspaceId, undefined, undefined, undefined, undefined, filesMode)
+  if (haveRevision !== null && haveRevision > row.workspace.revision) return getWorkspaceWithInventory(db, userId, workspaceId, undefined, undefined, undefined, undefined, filesMode, bodyMode)
   const { update, dirty } = assembleWorkspaceWithInventory(row, changedRows, targetRows, machines, exclusions, { since, have, haveRevision, heldBlobs, targets })
   await backfillMachineBlobTags(db, dirty)
   return update
@@ -1304,19 +1414,6 @@ export async function listConnections(db: Db, userId: string, workspaceId: strin
   return rows.flatMap(row => row.name !== null && row.body !== null ? [{ name: row.name, body: row.body }] : [])
 }
 
-const doctorSkillFrontmatter = sql<string>`CASE
-  WHEN ${everyplaceItems.kind} <> 'skill'
-    OR (substr(${everyplaceItems.body}, 1, 3) <> '---' AND substr(${everyplaceItems.body}, 1, 4) <> char(65279) || '---')
-    THEN ''
-  WHEN instr(${everyplaceItems.body}, char(10) || '---' || char(10)) > 0
-    THEN substr(${everyplaceItems.body}, 1, instr(${everyplaceItems.body}, char(10) || '---' || char(10)) + 4)
-  WHEN instr(${everyplaceItems.body}, char(10) || '---' || char(13) || char(10)) > 0
-    THEN substr(${everyplaceItems.body}, 1, instr(${everyplaceItems.body}, char(10) || '---' || char(13) || char(10)) + 5)
-  WHEN substr(${everyplaceItems.body}, -4) = char(10) || '---'
-    THEN ${everyplaceItems.body}
-  ELSE ''
-END`
-
 export async function getDoctorWorkspace(db: Db, userId: string, workspaceId: string, agentAccessOnly = false) {
   const [owned, rows, machines, exclusions] = await batchQueries(db, [
     () => db.select({ revision: everyplaceWorkspaces.revision }).from(everyplaceWorkspaces)
@@ -1329,7 +1426,7 @@ export async function getDoctorWorkspace(db: Db, userId: string, workspaceId: st
       id: everyplaceItems.id,
       kind: everyplaceItems.kind,
       name: everyplaceItems.name,
-      body: doctorSkillFrontmatter.as("body"),
+      body: skillFrontmatterSql("").as("body"),
       bodyLength: sql<number>`length(${everyplaceItems.body})`.mapWith(Number).as("body_length"),
     })
       .from(everyplaceItems)
