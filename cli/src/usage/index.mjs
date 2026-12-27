@@ -8,9 +8,10 @@ import { attribution } from "./attribution.mjs"
 import { aggregateUsage } from "./model-library.mjs"
 import { readNew } from "./read.mjs"
 import {
-  clearDailyCacheOk, dailyCacheReady, dailySummaryFromQuery, dailySummaryQuery, dailyTokensFromQuery, dailyTokensQuery,
-  DAY, EVENT_KEEP_MS, hasher, isDailyCacheOk, open, rebuildDailyCacheInTx, recentQuery, refreshDailyDays,
-  setDailyCacheOk, skillSamplesQuery, summaryQuery, tokensQuery, utcDayRange, writer,
+  clearDailyCacheOk, costAttribution, dailyCacheReady, dailyModelCostsQuery, dailySummaryFromQuery, dailySummaryQuery,
+  dailyTokensFromQuery, dailyTokensQuery, DAY, EVENT_KEEP_MS, groupedModelCostsQuery, hasher,
+  isDailyCacheOk, open, rebuildDailyCacheInTx, recentQuery, refreshDailyDays, setDailyCacheOk, skillSamplesQuery,
+  summaryQuery, tokensQuery, utcDayRange, writer,
 } from "./store.mjs"
 
 const SOURCES = [
@@ -372,6 +373,11 @@ async function collectWith({ home, data, now = Date.now() }, onDb) {
         BEGIN
           INSERT INTO _daily_moved VALUES (coalesce(old.ts, old.end_ts) / 86400000);
         END;
+        CREATE TEMP TRIGGER IF NOT EXISTS _session_project_changed AFTER UPDATE OF project ON session_state
+        WHEN old.project IS NOT new.project
+        BEGIN
+          INSERT INTO _daily_moved VALUES (-1);
+        END;
       `)
       stmts.readMoved = db.prepare("SELECT DISTINCT day_num FROM _daily_moved")
       stmts.clearMoved = db.prepare("DELETE FROM _daily_moved")
@@ -393,7 +399,14 @@ async function collectWith({ home, data, now = Date.now() }, onDb) {
     if (!final) {
       if (!inTransaction) return
       if (dailyCacheValid) {
-        for (const row of stmts.readMoved.all()) allDirtyDayNums.add(row.day_num)
+        for (const row of stmts.readMoved.all()) {
+          if (row.day_num < 0) {
+            dailyCacheValid = false
+            allDirtyDayNums.clear()
+            break
+          }
+          allDirtyDayNums.add(row.day_num)
+        }
       } else {
         allDirtyDayNums.clear()
       }
@@ -410,15 +423,22 @@ async function collectWith({ home, data, now = Date.now() }, onDb) {
       if (dailyCacheValid && getDataVersion.get().data_version !== lastCommitDataVersion) dailyCacheValid = false
     }
     if (dailyCacheValid) {
-      for (const row of stmts.readMoved.all()) allDirtyDayNums.add(row.day_num)
-      stmts.clearMoved.run()
+      for (const row of stmts.readMoved.all()) {
+        if (row.day_num < 0) {
+          dailyCacheValid = false
+          break
+        }
+        allDirtyDayNums.add(row.day_num)
+      }
+    }
+    stmts.clearMoved.run()
+    if (dailyCacheValid) {
       if (allDirtyDayNums.size) {
         refreshDailyDays(db, allDirtyDayNums)
         allDirtyDayNums.clear()
       }
       setDailyCacheOk(db)
     } else {
-      stmts.clearMoved.run()
       allDirtyDayNums.clear()
       rebuildDailyCacheInTx(db)
     }
@@ -458,7 +478,18 @@ async function collectWith({ home, data, now = Date.now() }, onDb) {
         name: record.name == null ? record.name : label(record.name),
         server: record.server ? label(record.server) : record.server,
       })
-      if (at != null && at >= 0) allDirtyDayNums.add(Math.floor(at / DAY))
+      if (at != null && at >= 0) {
+        const startDay = Math.floor(at / DAY)
+        allDirtyDayNums.add(startDay)
+        if (record.kind === "session" && record.project && record.endTs != null && record.endTs > at) {
+          const endDay = Math.floor(record.endTs / DAY)
+          if (endDay - startDay <= 14) {
+            for (let d = startDay + 1; d <= endDay; d++) allDirtyDayNums.add(d)
+          } else {
+            dailyCacheValid = false
+          }
+        }
+      }
     }
     stats.records += sanitized.length
     batchMap.clear()
@@ -869,31 +900,85 @@ function pullRequests(where, hash) {
   return links
 }
 
-export function usageCosts(where, { groupBy = "actor", from, to } = {}) {
+const DAILY_COST_DIM = new Map([["actor", "actor"], ["project", "project"], ["model", "name"]])
+const EVENT_COST_SPEC = new Map([
+  ["actor", { dimExpr: "a.actor", needAttr: true, needSession: false }],
+  ["run", { dimExpr: "a.run", needAttr: true, needSession: false }],
+  ["project", { dimExpr: "s.project", needAttr: false, needSession: true }],
+  ["session", { dimExpr: "e.session", needAttr: false, needSession: false }],
+  ["pr", { dimExpr: "e.session", needAttr: false, needSession: false }],
+  ["source", { dimExpr: "e.source", needAttr: false, needSession: false }],
+  ["model", { dimExpr: "e.name", needAttr: false, needSession: false }],
+])
+
+function aggregateGroupedCosts(rows, { groupBy, links = null, emptyToNull = false }) {
+  const callCounts = new Map()
+  function* records() {
+    for (const row of rows) {
+      const rawDim = emptyToNull && row.dim === "" ? null : row.dim
+      const dim = links ? (links.get(rawDim) ?? null) : rawDim
+      const key = dim ?? "unknown"
+      callCounts.set(key, (callCounts.get(key) ?? 0) + row.calls)
+      const model = row.model ?? ""
+      const measuredCalls = row.measuredCalls ?? 0
+      const estInput = row.estInput ?? row.input
+      const estCacheRead = row.estCacheRead ?? row.cacheRead
+      const estCacheWrite = row.estCacheWrite ?? row.cacheWrite
+      const estOutput = row.estOutput ?? row.output
+      if (measuredCalls > 0) {
+        yield {
+          model,
+          [groupBy]: dim,
+          costUsd: row.measuredUsd,
+          tokens: {
+            input: row.input - estInput,
+            cacheRead: row.cacheRead - estCacheRead,
+            cacheWrite: row.cacheWrite - estCacheWrite,
+            output: row.output - estOutput,
+          },
+        }
+      }
+      if (row.calls > measuredCalls) {
+        yield {
+          model,
+          [groupBy]: dim,
+          costUsd: null,
+          tokens: {
+            input: estInput,
+            cacheRead: estCacheRead,
+            cacheWrite: estCacheWrite,
+            output: estOutput,
+          },
+        }
+      }
+    }
+  }
+  const result = aggregateUsage(records(), { groupBy })
+  for (const row of result) row.calls = callCounts.get(row.key)
+  return result
+}
+
+export async function usageCosts(where, { groupBy = "actor", from, to, skipCollect = false } = {}) {
   const end = to === undefined ? Math.floor((where.now ?? Date.now()) / DAY) * DAY + DAY : dayStart(to) + DAY
   const start = from === undefined ? end - 30 * DAY : dayStart(from)
   if (start >= end) throw new Error("Choose an end date on or after the start date.")
-  return collectWith(where, db => {
-    const links = groupBy === "pr" ? pullRequests(where, hasher(db)) : null
-    // SQLite skips the session_state join unless the report needs its project.
-    const dimension = new Map([
-      ["actor", "a.actor"], ["run", "a.run"], ["project", "s.project"], ["session", "e.session"], ["pr", "e.session"],
-    ]).get(groupBy)
-    const events = db.prepare(`
-      SELECT e.source, e.name AS model, a.cost_usd AS costUsd, ${dimension ? dimension + "," : ""}
-        e.input, e.cache_read AS cacheRead, e.cache_write AS cacheWrite, e.output
-      FROM events e LEFT JOIN model_attribution a ON a.id = e.id LEFT JOIN session_state s ON s.id = e.session
-      WHERE e.kind = 'model' AND e.ts >= ? AND e.ts < ?`)
-    function* records() {
-      for (const row of events.iterate(start, end)) {
-        const { input, cacheRead, cacheWrite, output } = row
-        row.tokens = { input, cacheRead, cacheWrite, output }
-        if (links) row.pr = links.get(row.session)
-        yield row
-      }
+  const runQuery = (db) => {
+    const range = utcDayRange(start, end)
+    const dailyDim = DAILY_COST_DIM.get(groupBy)
+    if (dailyDim && range && range.endDay !== null && dailyCacheReady(db)) {
+      const rows = db.prepare(dailyModelCostsQuery(dailyDim)).iterate(range.startDay, range.endDay)
+      return aggregateGroupedCosts(rows, { groupBy, emptyToNull: true })
     }
-    return aggregateUsage(records(), { groupBy })
-  })
+    const links = groupBy === "pr" ? pullRequests(where, hasher(db)) : null
+    const spec = EVENT_COST_SPEC.get(groupBy) ?? { dimExpr: "NULL", needAttr: false, needSession: false }
+    const { available, includeMeasured } = costAttribution(db)
+    const joinAttribution = (spec.needAttr && available) || includeMeasured
+    const dimExpr = spec.needAttr && !available ? "NULL" : spec.dimExpr
+    const sql = groupedModelCostsQuery({ dimExpr, joinAttribution, joinSession: spec.needSession, includeMeasured })
+    const rows = db.prepare(sql).iterate(start, end)
+    return aggregateGroupedCosts(rows, { groupBy, links })
+  }
+  return skipCollect ? read(where.data, runQuery, []) : collectWith(where, runQuery)
 }
 
 async function auditCurrentSkills({ store, skillAuditor }, samples) {
