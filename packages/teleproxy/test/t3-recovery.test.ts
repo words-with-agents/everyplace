@@ -7,6 +7,7 @@ import { DatabaseSync } from "node:sqlite"
 import { test, type TestContext } from "node:test"
 import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
+import { failuresQuery } from "../src/t3-recovery.ts"
 
 const model = "gpt-6.3-astra"
 const command = fileURLToPath(new URL("../src/t3-recovery" + extname(import.meta.filename), import.meta.url))
@@ -210,4 +211,89 @@ test("idle tick with zero failures skips opening or touching everyplace-recovery
   const after = statSync(claimsFile, { bigint: true })
   assert.equal(after.mtimeNs, before.mtimeNs)
   assert.equal(after.size, before.size)
+})
+
+test("failuresQuery uses project_updated_idx skip-scan on un-analyzed statev2.sqlite and falls back cleanly on unindexed schema", async t => {
+  const home = mkdtempSync(join(tmpdir(), "t3-recovery-plan-"))
+  mkdirSync(join(home, "userdata"))
+  const db = new DatabaseSync(join(home, "userdata", "statev2.sqlite"))
+  t.after(() => {
+    db.close()
+    rmSync(home, { recursive: true, force: true })
+  })
+  db.exec(`
+    CREATE TABLE orchestration_v2_projection_threads (
+      thread_id TEXT PRIMARY KEY, project_id TEXT, active_provider_thread_id TEXT,
+      archived_at TEXT, deleted_at TEXT, updated_at TEXT, payload_json TEXT
+    );
+    CREATE INDEX orchestration_v2_projection_threads_project_updated_idx
+      ON orchestration_v2_projection_threads(project_id, updated_at);
+    CREATE TABLE orchestration_v2_projection_provider_threads (
+      provider_thread_id TEXT PRIMARY KEY, thread_id TEXT, payload_json TEXT
+    );
+    CREATE TABLE orchestration_v2_projection_runs (
+      run_id TEXT PRIMARY KEY, thread_id TEXT, provider_thread_id TEXT,
+      ordinal INTEGER, status TEXT, requested_at TEXT, completed_at TEXT, payload_json TEXT
+    );
+    CREATE UNIQUE INDEX orchestration_v2_projection_runs_thread_ordinal_idx
+      ON orchestration_v2_projection_runs(thread_id, ordinal);
+    CREATE TABLE orchestration_v2_projection_turn_items (
+      thread_id TEXT, run_id TEXT, provider_thread_id TEXT, type TEXT, status TEXT, payload_json TEXT
+    );
+    CREATE INDEX orchestration_v2_projection_turn_items_thread_run_idx
+      ON orchestration_v2_projection_turn_items(thread_id, run_id);
+  `)
+
+  const now = Date.now()
+  const since = new Date(now - 15 * 60_000).toISOString()
+  const until = new Date(now - 10_000).toISOString()
+  const recentAt = new Date(now - 60_000).toISOString()
+  const oldAt = new Date(now - 3 * 3_600_000).toISOString()
+
+  const insThread = db.prepare("INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, ?, ?, ?, ?, ?)")
+  const insProv = db.prepare("INSERT INTO orchestration_v2_projection_provider_threads VALUES (?, ?, ?)")
+  const insRun = db.prepare("INSERT INTO orchestration_v2_projection_runs VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+  const insItem = db.prepare("INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, ?, ?, ?, ?)")
+
+  const seed = (id: string, projectId: string | null, at: string, instanceId: string, modelName: string, code: string, extra?: { archived?: string | null, deleted?: string | null, stopped?: boolean, queuedLater?: boolean }) => {
+    const modelSelection = { instanceId, model: modelName }
+    insThread.run(id, projectId, `p-${id}`, extra?.archived ?? null, extra?.deleted ?? null, at,
+      JSON.stringify({ modelSelection, snoozedUntil: null, limitRecovery: null, lineage: { parentThreadId: null } }))
+    insProv.run(`p-${id}`, id, JSON.stringify({ nativeThreadRef: { nativeId: `s-${id}` } }))
+    insRun.run(`r-${id}`, id, `p-${id}`, 1, "failed", at, at, JSON.stringify({ modelSelection }))
+    insItem.run(id, `r-${id}`, `p-${id}`, "error", "failed", JSON.stringify({ failure: { class: "usage_limit", code } }))
+    if (extra?.stopped) insItem.run(id, `r-${id}`, `p-${id}`, "run_interrupt_request", "completed", "{}")
+    if (extra?.queuedLater) insRun.run(`r2-${id}`, id, `p-${id}`, 2, "queued", until, null, "{}")
+  }
+
+  db.exec("BEGIN")
+  for (let i = 0; i < 200; i++) {
+    seed(`old-${i}`, i % 10 === 0 ? null : `proj-${i % 5}`, oldAt, "codex", model, "usageLimitExceeded")
+  }
+  seed("hit-codex", "proj-1", recentAt, "codex", model, "usageLimitExceeded")
+  seed("hit-claude", "proj-3", recentAt, "claudeAgent", "claude-fable-5-2", "api_error_429")
+  seed("hit-null-proj", null, recentAt, "codex", model, "usageLimitExceeded")
+  seed("skip-archived", "proj-2", recentAt, "codex", model, "usageLimitExceeded", { archived: recentAt })
+  seed("skip-deleted", "proj-2", recentAt, "codex", model, "usageLimitExceeded", { deleted: recentAt })
+  seed("skip-stopped", "proj-2", recentAt, "codex", model, "usageLimitExceeded", { stopped: true })
+  seed("skip-queued", "proj-2", recentAt, "codex", model, "usageLimitExceeded", { queuedLater: true })
+  db.exec("COMMIT")
+
+  // Un-analyzed DB (no sqlite_stat1) must still seek via COVERING INDEX ..._project_updated_idx with 0 thread table scans.
+  assert.equal(db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'sqlite_stat1'").get(), undefined)
+  const indexedSql = failuresQuery(db) + " ORDER BY r.completed_at, t.thread_id"
+  const window = { 1: since, 2: until }
+  const planLines = db.prepare("EXPLAIN QUERY PLAN " + indexedSql).all(window).map(row => String(row.detail))
+  assert.ok(planLines.some(line => line.includes("COVERING INDEX orchestration_v2_projection_threads_project_updated_idx")), planLines.join(" | "))
+  assert.ok(!planLines.some(line => /^SCAN (?:t|orchestration_v2_projection_threads)$/.test(line)), planLines.join(" | "))
+
+  const indexedRows = db.prepare(indexedSql).all(window)
+  assert.deepEqual(indexedRows.map(r => r.threadId).sort(), ["hit-claude", "hit-codex", "hit-null-proj"])
+
+  // Drop the index to simulate an older schema and verify clean fallback with exact row parity.
+  db.exec("DROP INDEX orchestration_v2_projection_threads_project_updated_idx")
+  const fallbackSql = failuresQuery(db) + " ORDER BY r.completed_at, t.thread_id"
+  assert.equal(fallbackSql.includes("WITH RECURSIVE project"), false)
+  const fallbackRows = db.prepare(fallbackSql).all(window)
+  assert.deepEqual(indexedRows, fallbackRows)
 })

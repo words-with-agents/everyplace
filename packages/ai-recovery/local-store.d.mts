@@ -4,6 +4,6 @@ export function openLocalStore(file: string, options?: { wal?: boolean; busyMs?:
 
 export type Budget = { table: string; column?: string; before?: number | string; keep?: number; where?: string }
 
-export function maintain(db: DatabaseSync, options?: { name?: string; budgets?: Budget[]; now?: number; every?: number; batch?: number }): boolean
+export function maintain(db: DatabaseSync, options?: { name?: string; budgets?: Budget[]; now?: number; every?: number; batch?: number; beforeCheckpoint?: () => void }): boolean
 
 export function compactDaily(db: DatabaseSync, options: { source: string; target: string; keys?: string[]; value?: string; ts?: string; before: number }): void

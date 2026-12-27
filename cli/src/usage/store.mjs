@@ -19,14 +19,48 @@ export function utcDayRange(start, end) {
 // Local usage reads all of history by default, so events stay two years. Their attribution, session and daily rollup rows go with them.
 // meta (salt) and files (one scan cursor per transcript) are state, not history: dropping a cursor would re-read the whole transcript.
 export const EVENT_KEEP_MS = 730 * DAY
-const usageBudgets = (db, now) => {
+const PRUNE_BATCH = 1000
+
+function pruneExpiredUsage(db, now, collectDays) {
   const cutoff = Math.trunc(now - EVENT_KEEP_MS)
-  if (!db.prepare("SELECT 1 FROM events WHERE coalesce(ts, end_ts) < ? AND coalesce(end_ts, ts) < ? LIMIT 1").get(cutoff, cutoff)) return []
-  return [
-    { table: "events", column: "coalesce(ts, end_ts)", before: cutoff, where: `coalesce(end_ts, ts) < ${cutoff}` },
-    { table: "model_attribution", where: "id NOT IN (SELECT id FROM events)" },
-    { table: "session_state", where: "id NOT IN (SELECT id FROM events)" },
-  ]
+  if (!db.prepare("SELECT 1 FROM events WHERE coalesce(ts, end_ts) < ? AND coalesce(end_ts, ts) < ? LIMIT 1").get(cutoff, cutoff)) {
+    return null
+  }
+  const dropEvents = db.prepare(`
+    DELETE FROM events
+    WHERE rowid IN (
+      SELECT rowid FROM events
+      WHERE coalesce(ts, end_ts) < ? AND coalesce(end_ts, ts) < ?
+      LIMIT ?
+    )
+    RETURNING id, coalesce(ts, end_ts) AS at`)
+  const dropAttribution = db.prepare("DELETE FROM model_attribution WHERE id IN (SELECT value FROM json_each(?))")
+  const dropSessionState = db.prepare("DELETE FROM session_state WHERE id IN (SELECT value FROM json_each(?))")
+  const expiredDayNums = collectDays ? new Set() : null
+  while (true) {
+    db.exec("BEGIN IMMEDIATE")
+    let count = 0
+    try {
+      const batch = dropEvents.all(cutoff, cutoff, PRUNE_BATCH)
+      count = batch.length
+      if (count) {
+        const ids = JSON.stringify(batch.map(row => row.id))
+        dropAttribution.run(ids)
+        dropSessionState.run(ids)
+        if (expiredDayNums) {
+          for (const row of batch) {
+            if (row.at != null && row.at >= 0) expiredDayNums.add(Math.floor(row.at / DAY))
+          }
+        }
+      }
+      db.exec("COMMIT")
+    } catch (error) {
+      try { db.exec("ROLLBACK") } catch {}
+      throw error
+    }
+    if (count < PRUNE_BATCH) break
+  }
+  return expiredDayNums
 }
 
 const TOKENS = ["input", "cache_read", "cache_write", "output"]
@@ -120,19 +154,24 @@ export function open(data, { create = true } = {}) {
     CREATE INDEX IF NOT EXISTS events_session_activity ON events (source, session, coalesce(ts, end_ts)) WHERE kind IS NOT NULL AND kind NOT IN ('model', 'session') AND name IS NOT NULL;
   `)
   const now = Date.now()
-  const budgets = usageBudgets(db, now)
-  const dvBefore = db.prepare("PRAGMA data_version").get().data_version
-  let expiredDayNums = null
-  if (budgets.length && isDailyCacheOk(db)) {
-    const cutoff = Math.trunc(now - EVENT_KEEP_MS)
-    expiredDayNums = new Set(
-      db.prepare("SELECT DISTINCT coalesce(ts, end_ts) / 86400000 AS dayNum FROM events WHERE coalesce(ts, end_ts) < ? AND coalesce(end_ts, ts) < ? AND coalesce(ts, end_ts) >= 0")
-        .all(cutoff, cutoff)
-        .map(row => row.dayNum),
-    )
+  const maintained = maintain(db, { name: "usage", now, beforeCheckpoint: () => maintainUsage(db, now) })
+  if (!maintained && !isDailyCacheOk(db)) rebuildDailyCache(db)
+  return db
+}
+
+function maintainUsage(db, now) {
+  // Older versions could commit event deletion before removing its children.
+  if (!db.prepare("SELECT 1 FROM meta WHERE key = 'usage_orphans_cleaned'").get()) {
+    db.exec(`
+      DELETE FROM model_attribution WHERE NOT EXISTS (SELECT 1 FROM events WHERE events.id = model_attribution.id);
+      DELETE FROM session_state WHERE NOT EXISTS (SELECT 1 FROM events WHERE events.id = session_state.id);
+      INSERT OR IGNORE INTO meta VALUES ('usage_orphans_cleaned', '1');
+    `)
   }
-  const maintained = maintain(db, { name: "usage", budgets, now })
-  if (maintained && expiredDayNums?.size) {
+  const dvBefore = db.prepare("PRAGMA data_version").get().data_version
+  const cacheWasOk = isDailyCacheOk(db)
+  const expiredDayNums = pruneExpiredUsage(db, now, cacheWasOk)
+  if (expiredDayNums?.size) {
     db.exec("BEGIN IMMEDIATE")
     try {
       // Hold the writer lock from the version check through cache publication.
@@ -151,7 +190,6 @@ export function open(data, { create = true } = {}) {
   } else if (!isDailyCacheOk(db)) {
     rebuildDailyCache(db)
   }
-  return db
 }
 
 export function hasher(db) {

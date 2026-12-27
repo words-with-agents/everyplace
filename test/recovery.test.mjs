@@ -551,3 +551,75 @@ test("recovery indexes existing actions databases, memoizes capacity per provide
   await w.tick(T0 + 3 * MIN, { capacity: async provider => (calls.push(provider), undefined) })
   assert.deepEqual(calls.sort(), ["claudeAgent", "codex"])
 })
+
+test("superviseOnce does not block the event loop on slow t3 spawns and stays compatible with sync mocks", async (t) => {
+  // 1. Default showThreadLater + sendMessageLater with a slow t3 binary let 20ms timers fire smoothly.
+  const w = ward_(t)
+  w.t3.dead("slow", T0, null)
+  const slowT3 = join(w.root, "slow-t3")
+  writeFileSync(slowT3, `#!/bin/sh
+sleep 0.12
+exec "${w.t3.bin}" "$@"
+`, { mode: 0o700 })
+  const tickGaps = []
+  let lastTick = performance.now()
+  const timer = setInterval(() => {
+    const nowMs = performance.now()
+    tickGaps.push(nowMs - lastTick)
+    lastTick = nowMs
+  }, 20)
+  try {
+    await w.tick(T0 + 2 * MIN, { send: true, t3: slowT3 })
+  } finally {
+    clearInterval(timer)
+  }
+  assert.equal(w.sends().length, 1)
+  assert.equal(w.row("slow").attempts, 1)
+  assert.ok(tickGaps.length >= 6, `expected >= 6 timer ticks during ~360ms of async spawns, got ${tickGaps.length}`)
+  assert.ok(Math.max(...tickGaps) < 100, `event loop stalled for ${Math.max(...tickGaps).toFixed(1)}ms`)
+
+  // 2. Slow async custom show/sendTo hooks also keep timers flowing.
+  const wAsync = ward_(t)
+  wAsync.t3.dead("async-hook", T0, null)
+  const delay = (ms, value) => new Promise(resolve => setTimeout(() => resolve(value), ms))
+  const hookView = {
+    threadId: "async-hook", latestRunId: "run:async-hook:1", status: "interrupted", activeRunId: null,
+    pendingRequestCount: 0, parentThreadId: null, archived: false, settled: false, snoozedUntil: null, snoozed: false,
+  }
+  let asyncTicks = 0
+  const hookTimer = setInterval(() => { asyncTicks++ }, 20)
+  try {
+    await wAsync.tick(T0 + 2 * MIN, {
+      send: true,
+      show: () => delay(70, hookView),
+      sendTo: () => delay(70, { ok: true }),
+    })
+  } finally {
+    clearInterval(hookTimer)
+  }
+  assert.equal(wAsync.row("async-hook").attempts, 1)
+  assert.ok(asyncTicks >= 5, `expected >= 5 ticks during async hooks, got ${asyncTicks}`)
+
+  // 3. Synchronous show and sendTo mocks remain 100% supported.
+  const wSync = ward_(t)
+  wSync.t3.dead("sync-hook", T0, null)
+  let syncShows = 0
+  let syncSends = 0
+  await wSync.tick(T0 + 2 * MIN, {
+    send: true,
+    show: (id) => {
+      syncShows++
+      return {
+        threadId: id, latestRunId: `run:${id}:1`, status: "interrupted", activeRunId: null,
+        pendingRequestCount: 0, parentThreadId: null, archived: false, settled: false, snoozedUntil: null, snoozed: false,
+      }
+    },
+    sendTo: () => {
+      syncSends++
+      return { ok: true }
+    },
+  })
+  assert.equal(syncShows, 2)
+  assert.equal(syncSends, 1)
+  assert.equal(wSync.row("sync-hook").attempts, 1)
+})

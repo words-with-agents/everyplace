@@ -377,6 +377,8 @@ function collect(db, hash, save, home, sources, projects, tools, sharing, source
   const remember = db.prepare("INSERT OR REPLACE INTO inputs VALUES (?, ?, ?)")
   const seen = db.prepare("INSERT INTO seen VALUES (?)")
   const remove = db.prepare("DELETE FROM runs WHERE origin = ?")
+  const dropInputs = db.prepare("DELETE FROM inputs WHERE source = ? AND id NOT IN (SELECT id FROM seen) RETURNING id")
+  const dropped = []
   const trusted = (server, tool) => tools.has(server + "." + tool) && safe(server, tool)
   for (const source of sources) {
     const visit = (path, revision, read) => {
@@ -400,8 +402,10 @@ function collect(db, hash, save, home, sources, projects, tools, sharing, source
         db.exec("INSERT OR IGNORE INTO meta VALUES ('archive', '1')")
     }
     db.prepare("INSERT OR REPLACE INTO grants VALUES (?, ?)").run(source, JSON.stringify(scope))
-    db.prepare("DELETE FROM inputs WHERE source = ? AND id NOT IN (SELECT id FROM seen)").run(source)
+    for (const row of dropInputs.all(source)) dropped.push(row.id)
   }
   // An unreadable source aborts the transaction before any day can be retracted.
-  db.exec("DELETE FROM runs WHERE origin IS NOT NULL AND origin NOT IN (SELECT id FROM inputs)")
+  if (dropped.length) {
+    db.prepare("DELETE FROM runs WHERE origin IN (SELECT value FROM json_each(?))").run(JSON.stringify(dropped))
+  }
 }

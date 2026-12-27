@@ -3,7 +3,7 @@ import { maintain, openLocalStore } from "./local-store.mjs"
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { listActions, maintainActions, recordAction, updateAction } from "./actions.mjs"
-import { hasT3, latestRuns, leaveAlone, sendMessage, showThread, t3Home } from "./recovery-t3.mjs"
+import { hasT3, latestRuns, leaveAlone, sendMessageLater, showThreadLater, t3Home } from "./recovery-t3.mjs"
 import { memoryReady, openQuotaClaims, planRecovery, probeWait, recoveryMessage as message, REVIEW_ATTEMPTS } from "./recovery-policy.mjs"
 import { agentSlice, memoryState, poolCapacity } from "./recovery-signals.mjs"
 
@@ -182,7 +182,7 @@ function sawDeath(c, d) {
 }
 
 /** Reads T3 and returns the deaths that are new. Everything that is not a death is settled here. */
-function ingest(c) {
+async function ingest(c) {
   const tracked = inWard(c)
   const latest = latestRuns(c.t3dir, iso(c.now - LOOKBACK), tracked.map(row => row.thread))
   c.latest = new Map(latest.map(r => [r.thread, r]))
@@ -217,7 +217,7 @@ function ingest(c) {
       ignore(c, r, reason)
       continue
     }
-    const left = leaveAlone(c.show(r.thread), r.thread, r.run)
+    const left = leaveAlone(await c.show(r.thread), r.thread, r.run)
     if (left?.startsWith("moved on") || left === "T3 could not show the thread") continue // look again next tick
     sawDeath(c, r)
     if (left) ignore(c, r, left)
@@ -289,7 +289,7 @@ function parkOnBreakers(c) {
  */
 async function attempt(c, row, { probe = false } = {}) {
   if (!stillDead(c, row)) return // it moved on; progress will settle it
-  const view = c.show(row.thread)
+  const view = await c.show(row.thread)
   if (view === undefined) return
   const left = leaveAlone(view, row.thread, row.run)
   const b = probe ? breaker(c, row.provider) : undefined
@@ -324,7 +324,7 @@ async function attempt(c, row, { probe = false } = {}) {
     return done()
   }
   act(c, "revive", row, step, "pending", detail)
-  const sent = c.sendMessage(row.thread, text)
+  const sent = await c.sendMessage(row.thread, text)
   if (sent.ok || sent.timedOut || sent.uncertain) {
     const outcome = sent.ok ? "ok" : "failed"
     updateAction(c.db, id, { outcome, detail: sent.timedOut ? { timedOut: true } : sent.uncertain ? { uncertain: true } : undefined })
@@ -419,12 +419,12 @@ export async function superviseOnce({ dir, t3dir, now = Date.now(), send = false
     const c = {
       quotaClaims: () => quotaClaims ??= openQuotaClaims(t3dir, now),
       dir, t3dir, now, send, db, stmts: new Map(), exclude: new Set(exclude), latest: new Map(), outages: [],
-      show: show ?? (thread => showThread({ t3, dir: t3dir, thread })),
-      sendMessage: sendTo ?? ((thread, text) => sendMessage({ t3, dir: t3dir, thread, text })),
+      show: show ?? (thread => showThreadLater({ t3, dir: t3dir, thread })),
+      sendMessage: sendTo ?? ((thread, text) => sendMessageLater({ t3, dir: t3dir, thread, text })),
       memory: memory ?? (() => memoryState({ slice: agentSlice(process.getuid?.() ?? 0) })),
       capacity: capacity ?? ((provider) => poolCapacity(poolDir, provider, now)),
     }
-    const fresh = ingest(c)
+    const fresh = await ingest(c)
     openBreakers(c)
     for (const d of fresh) route(c, d)
     parkOnBreakers(c)
