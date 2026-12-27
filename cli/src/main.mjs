@@ -271,18 +271,6 @@ async function diskCheck(home, env) {
   }
 }
 
-async function machineState(home, data, jobs, env) {
-  let diskFree = null
-  try {
-    const stats = statfsSync(home)
-    diskFree = stats.bavail * stats.bsize
-  } catch {}
-  const memoryPressure = process.platform === "darwin" ? await macMemoryPressure() : undefined
-  const memoryFree = freemem()
-  const { computerLoad } = await import("./load.mjs")
-  return { diskFree, memoryFree, load: computerLoad(data, memoryFree), memoryPressure, jobs: jobs ? await fleetJobs(env) : [] }
-}
-
 function watchFileStamp(file) {
   const entry = lstatSync(file, { bigint: true, throwIfNoEntry: false })
   return entry ? `${entry.dev}:${entry.ino}:${entry.size}:${entry.mtimeNs}:${entry.ctimeNs}` : "missing"
@@ -353,11 +341,22 @@ function checkSyncPairing(file, config) {
 export async function syncOnce({ config, where, since, applied, log, jobs = false, tailscale = false, shareAgentFiles = false, reportAgentFiles = true, adopt = [], env = process.env, watchCache, hooks }) {
   const { config: file, store, home } = where
   checkSyncPairing(file, config)
-  const [{ fileStamp, hash, manifestFile, pairingKey, realNow, writeFile }, { agentFiles, managedBlocks }, { claudePool, machineSetup, runningBuilds, skillRootsStamp, teleproxyService }] = await Promise.all([
+  const [
+    { fileStamp, hash, manifestFile, pairingKey, realNow, writeFile },
+    { agentFiles, managedBlocks },
+    { claudePool, machineSetup, runningBuilds, skillRootsStamp, teleproxyService },
+    { computerLoad },
+  ] = await Promise.all([
     import("./files.mjs"),
     import("./agent-files.mjs"),
     import("./setup.mjs"),
+    import("./load.mjs"),
   ])
+  // A watcher asks every ten minutes: each Teleproxy logs the request.
+  const cachedBuilds = watchCache?.builds && Date.now() - watchCache.builds.at < 600_000 ? watchCache.builds.value : undefined
+  const buildsPromise = cachedBuilds ? undefined : runningBuilds(home, env)
+  const jobsPromise = jobs ? fleetJobs(env) : undefined
+  const pressurePromise = process.platform === "darwin" ? macMemoryPressure() : undefined
   let cachedSkills
   let rootStamp
   if (watchCache) {
@@ -369,15 +368,8 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
   const hardware = { cores: availableParallelism(), memoryTotal: totalmem() }
   const base = { ...machineSetup(store, home, env, cachedSkills), ...hardware }
   const pool = claudePool(home, env)
-  // A watcher asks every ten minutes: each Teleproxy logs the request.
-  const cachedBuilds = watchCache?.builds && Date.now() - watchCache.builds.at < 600_000 ? watchCache.builds.value : undefined
-  const builds = cachedBuilds ?? await runningBuilds(home, env)
-  if (watchCache && !cachedBuilds) watchCache.builds = { value: builds, at: Date.now() }
-  const setup = { ...base, builds, ...((base.claudeAccounts || base.codexAccounts) && { teleproxyService: await teleproxyService(pool) }) }
-  if (watchCache && !cachedSkills && rootStamp?.settled) {
-    watchCache.skills = { stamp: rootStamp.stamp, value: setup.skills, at: Date.now() }
-  }
-  const state = { ...await machineState(home, where.data, jobs, env), modelSettings: true, ...(setup.claudeAccounts && { claudeFallback: true }), accountSelection: true, cua: true, setup, skillTargets: true, connectionTargets: true, skillFiles: true }
+  const hasPoolAccounts = Boolean(base.claudeAccounts || base.codexAccounts)
+  const servicePromise = cachedBuilds && hasPoolAccounts ? teleproxyService(pool) : undefined
   // The agents' files go up when they change, and on the first poll of a run.
   const sentFile = join(where.data, "agent-files-sent")
   const changedAgentFiles = (first, reuseMemory = false) => {
@@ -403,6 +395,33 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
   }
   // A watcher keeps the last full list, so a poll asks only what changed since it.
   const before = changedAgentFiles(watchCache ? !watchCache.held : since === -1)
+  let diskFree = null
+  try {
+    const stats = statfsSync(home)
+    diskFree = stats.bavail * stats.bsize
+  } catch {}
+  const memoryFree = freemem()
+  const load = computerLoad(where.data, memoryFree)
+  const [probedBuilds, runningJobs, memoryPressure, probedService] = await Promise.all([
+    buildsPromise,
+    jobsPromise,
+    pressurePromise,
+    servicePromise,
+  ])
+  const builds = cachedBuilds ?? probedBuilds
+  if (watchCache && !cachedBuilds) watchCache.builds = { value: builds, at: Date.now() }
+  const setup = {
+    ...base,
+    builds,
+    ...(hasPoolAccounts && { teleproxyService: cachedBuilds ? probedService : builds.pool !== undefined }),
+  }
+  if (watchCache && !cachedSkills && rootStamp?.settled) {
+    watchCache.skills = { stamp: rootStamp.stamp, value: setup.skills, at: Date.now() }
+  }
+  const state = {
+    diskFree, memoryFree, load, memoryPressure, jobs: runningJobs ?? [],
+    modelSettings: true, ...(setup.claudeAccounts && { claudeFallback: true }), accountSelection: true, cua: true, setup, skillTargets: true, connectionTargets: true, skillFiles: true,
+  }
   // Nothing was applied if this fails, so the caller may keep `since`.
   const ask = (held) => post(config.server, "/api/device/sync", { applied, since: held?.revision ?? since, ...(held && { holdsItems: true }), ...state, agentFiles: before.agentFiles }, config.token, undefined, undefined, true, SYNC_ANSWER_MS)
     .catch(error => { throw Object.assign(error, { unapplied: true }) })
@@ -432,49 +451,62 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
   }
   const { saveSessionPolicy } = await import("./link-policy.mjs")
   checkSyncPairing(file, config)
-  saveSessionPolicy(where, config, res)
-  saveCua(res)
-  before.sent?.()
-  if (setup.claudeAccounts) (await import("./teleproxy.mjs")).saveFallback(pool, res.claudeFallback)
-  if (res.accountSelection) await (await import("./accounts.mjs")).saveSelection(pool, res.accountSelection)
-  if (res.hooks && hooks) await hooks()
-  if (tailscale && res.discoveryId) {
-    try {
-      const { discoverPeers } = await import("./tailscale.mjs")
-      const peers = await discoverPeers(config.token)
-      await post(config.server, "/api/device/tailscale", { discoveryId: res.discoveryId, peers }, config.token)
-      if (!peers) log("Start Tailscale and sign in to share computers.")
-    } catch {
-      log("Couldn't update the Tailscale list. Library sync will continue.")
+  const diskPromise = res.doctorId && !res.skillsOnly ? diskCheck(home, env) : undefined
+  let prefetchedPromise = res.items && res.modelRules
+    ? import("./models.mjs").then(({ refreshProviderModels }) => refreshProviderModels(where, res.modelRules))
+    : undefined
+  let result
+  try {
+    saveSessionPolicy(where, config, res)
+    saveCua(res)
+    before.sent?.()
+    if (setup.claudeAccounts) (await import("./teleproxy.mjs")).saveFallback(pool, res.claudeFallback)
+    if (res.accountSelection) await (await import("./accounts.mjs")).saveSelection(pool, res.accountSelection)
+    if (res.hooks && hooks) await hooks()
+    if (tailscale && res.discoveryId) {
+      try {
+        const { discoverPeers } = await import("./tailscale.mjs")
+        const peers = await discoverPeers(config.token)
+        await post(config.server, "/api/device/tailscale", { discoveryId: res.discoveryId, peers }, config.token)
+        if (!peers) log("Start Tailscale and sign in to share computers.")
+      } catch {
+        log("Couldn't update the Tailscale list. Library sync will continue.")
+      }
     }
-  }
-  if (!res.items && !res.skillsOnly) {
-    checkSyncPairing(file, config)
-    if ((await import("./settings.mjs")).syncSettings(where, config, "enforce") === "conflict")
-      log("Review the enrolled Codex MCP policy and local configuration.")
-  }
-  if (!res.items && !res.doctorId) {
-    const modelReport = res.modelRules
-      ? (await import("./models.mjs")).cachedModelReport(where, res.modelRules)
-      : res.modelRules
-    if ((!res.modelRules || modelReport !== undefined) && JSON.stringify(modelReport) === where.lastModelReport) {
+    if (!res.items && !res.skillsOnly) {
       checkSyncPairing(file, config)
-      return conflictUnchanged ? -1 : res.revision
+      if ((await import("./settings.mjs")).syncSettings(where, config, "enforce") === "conflict")
+        log("Review the enrolled Codex MCP policy and local configuration.")
     }
+    if (!res.items && !res.doctorId) {
+      const modelReport = res.modelRules
+        ? (await import("./models.mjs")).cachedModelReport(where, res.modelRules)
+        : res.modelRules
+      if ((!res.modelRules || modelReport !== undefined) && JSON.stringify(modelReport) === where.lastModelReport) {
+        checkSyncPairing(file, config)
+        return conflictUnchanged ? -1 : res.revision
+      }
+    }
+    if (conflictUnchanged) {
+      watchCache.conflict = undefined
+      res.items = watchCache.held.items
+    }
+    if (!prefetchedPromise && res.modelRules) {
+      prefetchedPromise = import("./models.mjs").then(({ refreshProviderModels }) => refreshProviderModels(where, res.modelRules))
+    }
+    const prefetched = await prefetchedPromise
+    checkSyncPairing(file, config)
+    const { applySyncRevision } = await import("./sync-revision.mjs")
+    result = await applySyncRevision(where.data, config, res.revision,
+      () => applySyncResponse({ config, where, res, log, adopt, prefetched, pairingKey, manifestFile, sidecarWatch: watchCache ? { paths: [] } : undefined }))
+  } finally {
+    if (prefetchedPromise) await prefetchedPromise
   }
-  if (conflictUnchanged) {
-    watchCache.conflict = undefined
-    res.items = watchCache.held.items
-  }
-  const prefetched = res.modelRules ? await (await import("./models.mjs")).refreshProviderModels(where, res.modelRules) : undefined
-  const { applySyncRevision } = await import("./sync-revision.mjs")
-  const result = await applySyncRevision(where.data, config, res.revision,
-    () => applySyncResponse({ config, where, res, log, adopt, prefetched, pairingKey, manifestFile, sidecarWatch: watchCache ? { paths: [] } : undefined }))
   if (!result) {
     if (watchCache) watchCache.conflict = undefined
     return -1
   }
-  const { revision, conflict, conflictPaths, settings, historyDays, modelReport, digest, quiet } = result
+  const { revision, conflict, conflictPaths, settings, historyDays, modelReport, digest, quiet, applyMutated, settingsMutated } = result
   if (quiet) return revision
   if (watchCache) {
     if (conflict && conflictPaths) {
@@ -485,19 +517,18 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
     } else if (res.items || !conflict) {
       watchCache.conflict = undefined
     }
-    if (res.items || res.doctorId) watchCache.skills = undefined
+    if (applyMutated || (cachedSkills && (res.items || res.doctorId))) watchCache.skills = undefined
   }
-  const diskPromise = res.doctorId && !res.skillsOnly ? diskCheck(home, env) : undefined
   const doctor = res.doctorId ? { id: res.doctorId, changed: (await import("./apply.mjs")).checkInstallation(store) } : undefined
-  const doctorMcp = doctor ? (await import("./migrate.mjs")).doctorMcp(home, env) : undefined
+  const doctorMcp = doctor ? (await import("./doctor-mcp.mjs")).doctorMcp(home, env) : undefined
   const doctorFiles = doctor ? { settings, historyDays, skills: (await import("./sidecars.mjs")).localSkills(where, config, "check") } : undefined
   const doctorDisk = diskPromise ? await diskPromise : undefined
   const after = res.items ? changedAgentFiles(false, true) : {}
-  const refreshSetup = res.items || settings !== "off"
-  const refreshSkills = Boolean(res.items || res.doctorId)
-  const afterSkillsBefore = watchCache && refreshSetup && refreshSkills ? skillRootsStamp(store, home, env) : undefined
-  const nextSetup = refreshSetup
-    ? { ...machineSetup(store, home, env, refreshSkills ? undefined : cachedSkills), ...hardware, builds: setup.builds, teleproxyService: setup.teleproxyService }
+  const needSkillRefresh = applyMutated || Boolean(cachedSkills && (res.items || res.doctorId))
+  const needSetupRefresh = needSkillRefresh || settingsMutated
+  const afterSkillsBefore = watchCache && needSkillRefresh ? skillRootsStamp(store, home, env) : undefined
+  const nextSetup = needSetupRefresh
+    ? { ...machineSetup(store, home, env, needSkillRefresh ? undefined : setup.skills), ...hardware, builds: setup.builds, teleproxyService: setup.teleproxyService }
     : state.setup
   if (afterSkillsBefore) {
     const afterSkills = skillRootsStamp(store, home, env)
@@ -517,12 +548,6 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
 async function applySyncResponse({ config, where, res, log, adopt, prefetched, pairingKey, manifestFile, sidecarWatch }) {
   const { config: file, store, home } = where
   checkSyncPairing(file, config)
-  const modelReport = res.modelRules && (await import("./models.mjs")).syncModels(where, res.modelRules, prefetched)
-  const digest = JSON.stringify(modelReport)
-  if (!res.items && !res.doctorId && digest === where.lastModelReport) return { revision: res.revision, quiet: true }
-  if (modelReport && !["off", "applied"].includes(modelReport.status)) log(`Codex model settings: ${modelReport.status}`)
-  if (modelReport?.unmatchedTargets?.length) log(`Not in this Codex catalog: ${modelReport.unmatchedTargets.join(", ")}`)
-  if (modelReport?.incompatibleModels?.length) log(`Selected settings not supported by: ${modelReport.incompatibleModels.join(", ")}`)
   let conflict
   let applyReport
   if (res.items) {
@@ -541,6 +566,14 @@ async function applySyncResponse({ config, where, res, log, adopt, prefetched, p
     for (const line of describe(applyReport, store, home)) log(line)
     conflict = applyReport.kept.length > 0 || applyReport.skipped.length > 0 || applyReport.conflicts.length > 0
   }
+  const models = res.modelRules && await import("./models.mjs")
+  checkSyncPairing(file, config)
+  const modelReport = models && models.syncModels(where, res.modelRules, prefetched)
+  const digest = JSON.stringify(modelReport)
+  if (!res.items && !res.doctorId && digest === where.lastModelReport) return { revision: res.revision, quiet: true }
+  if (modelReport && !["off", "applied"].includes(modelReport.status)) log(`Codex model settings: ${modelReport.status}`)
+  if (modelReport?.unmatchedTargets?.length) log(`Not in this Codex catalog: ${modelReport.unmatchedTargets.join(", ")}`)
+  if (modelReport?.incompatibleModels?.length) log(`Selected settings not supported by: ${modelReport.incompatibleModels.join(", ")}`)
   const report = {}
   const settingsMod = res.skillsOnly ? undefined : await import("./settings.mjs")
   const settings = res.skillsOnly ? "off" : settingsMod.syncSettings(where, config, res.items ? "sync" : "check", undefined, report)
@@ -548,10 +581,12 @@ async function applySyncResponse({ config, where, res, log, adopt, prefetched, p
     log("Agent settings differ. Review agent-settings.json and the enrolled preferences on this computer.")
     if (res.items) conflict = true
   }
+  const applyMutated = Boolean(applyReport && (applyReport.written.length || applyReport.removed.length || applyReport.linked.length || applyReport.adopted.length))
+  const settingsMutated = Boolean(report.changed)
   const conflictPaths = conflict && sidecarWatch && !sidecarWatch.unsafe
     ? collectConflictPaths({ where, config, applyReport, settings, pairingKey, manifestFile, sidecarWatch, settingsConflictPaths: settingsMod?.settingsConflictPaths })
     : undefined
-  return { revision: conflict ? -1 : res.revision, conflict, conflictPaths, settings, historyDays: report.historyDays, modelReport, digest }
+  return { revision: conflict ? -1 : res.revision, conflict, conflictPaths, settings, historyDays: report.historyDays, modelReport, digest, applyMutated, settingsMutated }
 }
 
 export async function uploadUsage(where, config, usageDays, cache, now = Date.now()) {

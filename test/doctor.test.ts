@@ -1,5 +1,15 @@
 import assert from "node:assert/strict"
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { test } from "node:test"
+import { setTimeout as sleep } from "node:timers/promises"
+// @ts-expect-error plain JavaScript package
+import { fileStamp, hash, verifiedFileMatch } from "../cli/src/files.mjs"
+// @ts-expect-error plain JavaScript package
+import { apply, checkInstallation } from "../cli/src/apply.mjs"
+// @ts-expect-error plain JavaScript package
+import { importSidecars } from "../cli/src/sidecars.mjs"
 import { agentCells, agentSetup, diagnose, diagnoseItems, diagnoseMachines, mergeFindings, startupCost } from "../shared/doctor.ts"
 import type { Item, Machine } from "../server/utils/everyplace.ts"
 
@@ -201,4 +211,75 @@ test("diagnoseItems and startupCost use bodyLength when items carry frontmatter-
   ]
   assert.deepEqual(diagnoseItems(trimmedItems), diagnoseItems(fullItems))
   assert.deepEqual(startupCost({ items: trimmedItems }), startupCost({ items: fullItems }))
+})
+
+test("checkInstallation reuses verification caches after apply and still catches tampering, chmod, link edits and missing sidecars", async t => {
+  const home = mkdtempSync(join(tmpdir(), "everyplace-doctor-check-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const store = join(home, "store")
+  const sidecars = join(home, "sidecars")
+  const source = join(home, "source")
+  const body = "---\nname: alpha\ndescription: Alpha skill\n---\nBody text\n"
+  mkdirSync(join(source, "alpha", "scripts"), { recursive: true })
+  writeFileSync(join(source, "alpha", "SKILL.md"), body)
+  writeFileSync(join(source, "alpha", "scripts", "run.sh"), "#!/bin/sh\necho ok\n", { mode: 0o700 })
+  importSidecars({ from: source, dir: sidecars, home, store })
+
+  const items = [
+    { kind: "skill", name: "alpha", body },
+    { kind: "skill", name: "beta", body: "---\nname: beta\ndescription: Beta skill\n---\nBeta body\n" },
+  ]
+  const firstApply = apply({ items, store, home, sidecars })
+  assert.deepEqual(firstApply.conflicts, [])
+  // Age files and link directories past the 20ms racy window, then run apply() again to populate verifiedFiles + linkDirCache.
+  const settled = new Date(Date.now() - 5_000)
+  for (const path of [
+    join(store, ".everyplace-manifest.json"),
+    join(store, "connections.json"),
+    join(store, "skills", "alpha", "SKILL.md"),
+    join(store, "skills", "alpha", "scripts", "run.sh"),
+    join(store, "skills", "beta", "SKILL.md"),
+    join(home, ".claude", "skills"),
+    join(home, ".agents", "skills"),
+  ]) utimesSync(path, settled, settled)
+  // utimes also updates ctime, which must settle before apply can cache the file.
+  await sleep(50)
+  apply({ items, store, home, sidecars })
+  const betaFile = join(store, "skills", "beta", "SKILL.md")
+  assert.equal(verifiedFileMatch(betaFile, fileStamp(betaFile).stamp, hash(items[1]!.body)), true)
+  assert.equal(checkInstallation(store), 0)
+
+  // 1. Same-size content tampering + utimes back to the original mtime still bumps ctimeNs and is caught.
+  writeFileSync(betaFile, "---\nname: beta\ndescription: Beta skill\n---\nTAMPERED!\n")
+  utimesSync(betaFile, settled, settled)
+  assert.equal(checkInstallation(store), 1)
+  writeFileSync(betaFile, "---\nname: beta\ndescription: Beta skill\n---\nBeta body\n")
+  assert.equal(checkInstallation(store), 0)
+
+  // 2. Mode change (chmod) on a tracked executable sidecar is caught.
+  const sidecarFile = join(store, "skills", "alpha", "scripts", "run.sh")
+  chmodSync(sidecarFile, 0o600)
+  assert.equal(checkInstallation(store), 1)
+  chmodSync(sidecarFile, 0o700)
+  assert.equal(checkInstallation(store), 0)
+
+  // 3. Deleted symlink is caught despite warm linkDirCache.
+  const claudeBeta = join(home, ".claude", "skills", "beta")
+  rmSync(claudeBeta)
+  assert.equal(checkInstallation(store), 1)
+
+  // 4. Repointed symlink is caught.
+  symlinkSync(join(store, "skills", "alpha"), claudeBeta, "dir")
+  assert.equal(checkInstallation(store), 1)
+  rmSync(claudeBeta)
+  symlinkSync(join(store, "skills", "beta"), claudeBeta, "dir")
+  assert.equal(checkInstallation(store), 0)
+
+  // 5. Missing sidecar file is caught.
+  rmSync(sidecarFile)
+  assert.equal(checkInstallation(store), 1)
+
+  // 6. Corrupt manifest returns null.
+  writeFileSync(join(store, ".everyplace-manifest.json"), "{broken")
+  assert.equal(checkInstallation(store), null)
 })
