@@ -58,13 +58,6 @@ export function connectionConfig(items: { name: string; body: string }[]) {
   }, null, 2)
 }
 
-interface CachedCatalogIndex {
-  apps: readonly CatalogApp[]
-  byId: Map<string, CatalogApp>
-  byHost: Map<string, CatalogApp>
-  byName: Map<string, CatalogApp>
-}
-
 interface PreparedCatalogApp {
   app: CatalogApp
   name: string
@@ -73,35 +66,6 @@ interface PreparedCatalogApp {
 }
 
 const preparedCatalogCache = new WeakMap<readonly CatalogApp[], PreparedCatalogApp[]>()
-const catalogIndexCache = new WeakMap<readonly CatalogApp[], CachedCatalogIndex>()
-
-function catalogHost(url: string) {
-  try {
-    return new URL(url).host
-  } catch {
-    return url
-  }
-}
-
-export function getCatalogIndex(catalog: readonly CatalogApp[]): CachedCatalogIndex {
-  const cached = catalogIndexCache.get(catalog)
-  if (cached) return cached
-  const byId = new Map<string, CatalogApp>()
-  const byHost = new Map<string, CatalogApp>()
-  const byName = new Map<string, CatalogApp>()
-  for (let i = 0; i < catalog.length; i++) {
-    const app = catalog[i]!
-    if (!byId.has(app.id)) byId.set(app.id, app)
-    if (app.url) {
-      const host = catalogHost(app.url)
-      if (!byHost.has(host)) byHost.set(host, app)
-    }
-    if (!byName.has(app.name)) byName.set(app.name, app)
-  }
-  const index: CachedCatalogIndex = { apps: catalog, byId, byHost, byName }
-  catalogIndexCache.set(catalog, index)
-  return index
-}
 
 function preparedCatalog(apps: readonly CatalogApp[]): PreparedCatalogApp[] {
   const cached = preparedCatalogCache.get(apps)

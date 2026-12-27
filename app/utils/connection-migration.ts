@@ -32,7 +32,11 @@ export interface CatalogIndex {
   byName: Map<string, CatalogApp>
 }
 
+const catalogIndexCache = new WeakMap<readonly CatalogApp[], CatalogIndex>()
+
 export function indexCatalog(catalog: readonly CatalogApp[]): CatalogIndex {
+  const cached = catalogIndexCache.get(catalog)
+  if (cached) return cached
   const byId = new Map<string, CatalogApp>()
   const byHost = new Map<string, CatalogApp>()
   const byName = new Map<string, CatalogApp>()
@@ -44,7 +48,9 @@ export function indexCatalog(catalog: readonly CatalogApp[]): CatalogIndex {
     }
     if (!byName.has(app.name)) byName.set(app.name, app)
   }
-  return { apps: catalog, byId, byHost, byName }
+  const index = { apps: catalog, byId, byHost, byName }
+  catalogIndexCache.set(catalog, index)
+  return index
 }
 
 export function availableConnectionApps(catalog: CatalogApp[], connections: Connection[], inventory: ConnectionInventoryApp[]) {

@@ -9,7 +9,7 @@ import { computersUsingAlias } from "../shared/account-selection.ts"
 import { limitingQuota, quotaStale, remainingTime, savedResets, type ProxyAccount } from "../shared/teleproxy.ts"
 import { formatPercent } from "../shared/usage-view.ts"
 import { appGroup, groupApps } from "../app/utils/app-groups.ts"
-import { connectionCatalog, getCatalogIndex, searchCatalog, type CatalogApp } from "../app/utils/connection-catalog.ts"
+import { connectionCatalog, searchCatalog, type CatalogApp } from "../app/utils/connection-catalog.ts"
 import { connectionSearchText, indexCatalog, pickerApps, type ConnectionInventoryApp, type ConnectionRow } from "../app/utils/connection-migration.ts"
 import { accountStates } from "../app/utils/quota-window.ts"
 import snapshot from "../public/executor-catalog.json" with { type: "json" }
@@ -302,29 +302,25 @@ test("groupApps and appGroup cache categories with exact parity across all catal
   assert.deepStrictEqual([...groupApps([]).entries()], [["All", []]])
 })
 
-test("getCatalogIndex and searchCatalog WeakMap caches reuse per-array work and invalidate on distinct arrays", () => {
+test("indexCatalog and searchCatalog WeakMap caches reuse per-array work and invalidate on distinct arrays", () => {
   const catalog = connectionCatalog(snapshot)
-  const first = getCatalogIndex(catalog)
-  const second = getCatalogIndex(catalog)
-  assert.strictEqual(first, second, "getCatalogIndex must return the exact cached index for the same array")
-  const baseline = indexCatalog(catalog)
-  assert.deepStrictEqual(first.byId, baseline.byId)
-  assert.deepStrictEqual(first.byHost, baseline.byHost)
-  assert.deepStrictEqual(first.byName, baseline.byName)
+  const first = indexCatalog(catalog)
+  const second = indexCatalog(catalog)
+  assert.strictEqual(first, second, "indexCatalog must return the exact cached index for the same array")
   assert.equal(first.byId.get("github")?.name, "GitHub")
   assert.equal(first.byHost.get("api.githubcopilot.com")?.id, "github")
   assert.equal(first.byName.get("Drop")?.id, "drop")
 
   // Distinct array reference invalidates cache and reflects updated entries.
   const copy = [...catalog, { id: "custom-new", name: "Custom New", category: "Custom", url: "https://custom.example/mcp" }]
-  const third = getCatalogIndex(copy)
+  const third = indexCatalog(copy)
   assert.notStrictEqual(third, first)
   assert.equal(first.byId.get("custom-new"), undefined)
   assert.equal(third.byId.get("custom-new")?.name, "Custom New")
   assert.equal(third.byHost.get("custom.example")?.id, "custom-new")
 
   // Duplicate entries preserve first-match semantics and invalid URLs fall back cleanly.
-  const dup = getCatalogIndex([
+  const dup = indexCatalog([
     { id: "dup", name: "Same", category: "A", icon: 1, url: "not-a-valid-url" },
     { id: "dup", name: "Same", category: "B", icon: 2, url: "https://other.example/mcp" },
   ])
@@ -390,6 +386,8 @@ test("ComputersView, TeleproxyView, and UsageView lazy-load non-initial tabs/mod
 
 test("TeleproxyView uses 60s clock bucket and precomputed account Maps with exact parity and zero tick recomputation of alias/limit", async t => {
   const baseNow = 1_766_000_000_000
+  let wallTime = baseNow
+  t.mock.method(Date, "now", () => wallTime)
   const clock = vue.shallowRef(new Date(baseNow))
   const clockIntervals: number[] = []
   let aliasCalls = 0
@@ -575,10 +573,23 @@ test("TeleproxyView uses 60s clock bucket and precomputed account Maps with exac
   assert.equal(refState(accounts[5]!, baseNow), "Gemini limited")
   assert.equal(refState(accounts[6]!, baseNow), "Metered")
 
+  // A poll can cross the server's four-minute cutoff between clock ticks.
+  wallTime += 30_000
+  const poll = async (updatedAt: number) => {
+    reportData.value = { ...reportData.value, report: { ...reportData.value.report, updatedAt } }
+    await vue.nextTick()
+  }
+  await poll(wallTime - 240_000)
+  assert.doesNotMatch(textContent(root), /Use · /)
+  await poll(wallTime - 5_000)
+  assert.match(textContent(root), /Reported 5s ago/)
+  assertTableParity(wallTime)
+
   // Tick clock 3 minutes forward: aliasMatches and limitingQuota must NOT rerun,
   // while state and savedResets stay in 100% parity as renewals and expiries pass.
   for (let m = 1; m <= 3; m++) {
     const nextMs = baseNow + m * 60_000
+    wallTime = nextMs
     clock.value = new Date(nextMs)
     await vue.nextTick()
     assertTableParity(nextMs)

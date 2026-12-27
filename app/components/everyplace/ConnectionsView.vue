@@ -4,8 +4,8 @@ import AddConnections from "./AddConnections.vue"
 import LoadError from "./LoadError.vue"
 import { isLandingfolioMcp } from "~~/shared/connection-url"
 import { claudeConnector } from "~~/shared/chat"
-import { connectionConfig, getCatalogIndex, logoStyle, searchCatalog, type CatalogApp } from "~/utils/connection-catalog"
-import { availableConnectionApps, canRecordDirectRead, connectionHost as host, linkedConnection, matchesConnection, recordDirectRead, type ConnectionInventoryApp, type ConnectionRow } from "~/utils/connection-migration"
+import { connectionConfig, logoStyle, searchCatalog, type CatalogApp } from "~/utils/connection-catalog"
+import { availableConnectionApps, canRecordDirectRead, connectionHost as host, indexCatalog, linkedConnection, matchesConnection, recordDirectRead, type ConnectionInventoryApp, type ConnectionRow } from "~/utils/connection-migration"
 import AgentMatrix from "./AgentMatrix.vue"
 import PluginTargets from "./PluginTargets.vue"
 import ConnectionAccountStatus from "./ConnectionAccountStatus.vue"
@@ -84,7 +84,7 @@ function changePage(next: number) {
   browse.value?.scrollIntoView({ block: "start" })
 }
 
-const catalogIndex = computed(() => props.catalog ? getCatalogIndex(props.catalog) : undefined)
+const catalogIndex = computed(() => props.catalog ? indexCatalog(props.catalog) : undefined)
 const rowLogos = computed(() => {
   const index = catalogIndex.value
   const logos = new Map<ConnectionRow<Item>, ReturnType<typeof logoStyle>>()

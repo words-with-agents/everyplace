@@ -29,8 +29,10 @@ const loading = computed(() => status.value === "idle" || status.value === "pend
 const report = computed(() => data.value?.report?.machineId === primary.value?.id ? data.value?.report : null)
 const accounts = computed(() => report.value?.accounts ?? [])
 const clock = useClock(60_000)
-const now = computed(() => clock.value.getTime())
-const checked = computed(() => formatTimeAgo(new Date(report.value?.updatedAt ?? 0), {}, clock.value))
+// Polls can cross the reset cutoff between shared clock ticks.
+const now = ref(Date.now())
+watch([clock, data], () => { now.value = Date.now() })
+const checked = computed(() => formatTimeAgo(new Date(report.value?.updatedAt ?? 0), {}, new Date(now.value)))
 const reset = computed(() => report.value?.reset)
 const pending = computed(() => reset.value && now.value - reset.value.requestedAt < 180_000 &&
   (reset.value.state === "queued" || reset.value.state === "running"))
