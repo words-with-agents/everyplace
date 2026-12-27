@@ -2,11 +2,13 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { eq } from "drizzle-orm"
 import { setAgentAccess } from "../server/utils/agent-library.ts"
+import { user } from "../server/databases/default/auth.ts"
 import { everyplaceMachines } from "../server/databases/default/everyplace.ts"
 import { createWorkspace, deleteItem, getWorkspace, getWorkspaceWithInventory, removeMachine, reportTailscale, requestDoctor, restrictToSkills, saveItem, saveModelRule, setDiscovery, setSkillTarget, setTargetDefault, updateMachine, type Db } from "../server/utils/everyplace.ts"
+import { createOrganization, organizationRequest, workspaceIndex, workspaceIndexWithWorkspace } from "../server/utils/organizations.ts"
 import { saveInventory } from "../server/utils/connection-inventory.ts"
 import { applyWorkspacePoll, encodeMachineBlobs, encodeMachineTargets, type WorkspaceDetail, type WorkspacePoll } from "../shared/workspace.ts"
-import { seededDb, testDb, pairComputer } from "./helpers.ts"
+import { seededDb, testAuth, testDb, pairComputer } from "./helpers.ts"
 
 /** Runs a batch the way D1 does and records how many rows each statement returned. */
 function countedRows(db: Db) {
@@ -422,19 +424,30 @@ test("delta polls omit unchanged machine targets, invalidate immediately on any 
   for (let i = 1; i < 6; i++) assert.equal(afterOneTarget.machines[i], held.machines[i])
   held = afterOneTarget
 
-  // Target default edit invalidates every computer immediately.
+  // Target default edit keeps every computer's decoupled targetTag valid; client derives updated exclusions from delta.
   await setTargetDefault(db, "owner", id, { itemIds: [skills[1]!.id], agent: "claude", enabled: false })
   const defaultPoll = JSON.parse(JSON.stringify(await poll(held))) as WorkspacePoll
-  for (let i = 0; i < 6; i++) assert.ok(Array.isArray(defaultPoll.machines[i]!.exclusions))
-  held = applyWorkspacePoll(held, defaultPoll)!
-  assert.deepEqual(held, await read())
+  assert.ok(!/exclusions|overrides|targetTags/.test(JSON.stringify(defaultPoll)))
+  const afterDefault = applyWorkspacePoll(held, defaultPoll)!
+  assert.deepEqual(afterDefault, await read())
+  for (let i = 0; i < 6; i++) assert.equal(afterDefault.machines[i]!.overrides, held.machines[i]!.overrides)
+  held = afterDefault
 
-  // Adding an opt-in skill invalidates targets immediately.
+  // Adding an opt-in skill keeps every computer's decoupled targetTag valid; client derives updated exclusions from delta.
   const addedOptIn = await saveItem(db, "owner", id, { kind: "skill", name: "optin-new", body: "Opt-in", machineId: computers[0]!.machineId })
   const optInPoll = JSON.parse(JSON.stringify(await poll(held))) as WorkspacePoll
-  assert.ok(Array.isArray(optInPoll.machines[1]!.exclusions))
-  held = applyWorkspacePoll(held, optInPoll)!
-  assert.deepEqual(held, await read())
+  assert.ok(!/exclusions|overrides|targetTags/.test(JSON.stringify(optInPoll)))
+  const afterOptIn = applyWorkspacePoll(held, optInPoll)!
+  assert.deepEqual(afterOptIn, await read())
+  for (let i = 0; i < 6; i++) assert.equal(afterOptIn.machines[i]!.overrides, held.machines[i]!.overrides)
+  held = afterOptIn
+
+  // Legacy v1 `targets` param (without `v2:` prefix) receives full exclusions so pre-deploy tabs stay exact.
+  const v1Targets = held.machines.map((m, i) => `${m.id}:${held.targetTags![i]}`).join(",")
+  const legacyV1Delta = await getWorkspaceWithInventory(
+    db, "owner", id, null, String(held.revision - 1), encodeMachineBlobs(held.machines, held.blobTags), v1Targets,
+  )
+  assert.ok(Array.isArray(legacyV1Delta.machines[0]!.exclusions))
 
   // Removing a computer keeps targetTags in sync on idle poll, and the next delta poll still omits targets.
   await removeMachine(db, "owner", id, computers[5]!.machineId)
@@ -492,7 +505,7 @@ test("delta polls omit unchanged machine targets, invalidate immediately on any 
   const fleetSkill = await saveItem(db, "owner", fleet.id, { kind: "skill", name: "fleet-skill", body: "V1", machineId: fleetMachines[0]! })
   const fleetHeld = await getWorkspaceWithInventory(db, "owner", fleet.id) as WorkspaceDetail
   const combinedTargets = encodeMachineTargets(fleetHeld.machines, fleetHeld.targetTags)!
-  assert.match(combinedTargets, /^\*:[0-9a-f]{16}$/)
+  assert.match(combinedTargets, /^v2:\*:[0-9a-f]{16}$/)
   await saveItem(db, "owner", fleet.id, { ...fleetSkill, body: "V2" })
   const fleetDelta = JSON.parse(JSON.stringify(await getWorkspaceWithInventory(
     db, "owner", fleet.id, null, String(fleetHeld.revision), encodeMachineBlobs(fleetHeld.machines, fleetHeld.blobTags), combinedTargets,
@@ -506,4 +519,217 @@ test("delta polls omit unchanged machine targets, invalidate immediately on any 
   ))) as WorkspacePoll
   assert.ok(Array.isArray(fleetInvalidated.machines[99]!.overrides))
   assert.deepEqual(applyWorkspacePoll(fleetMerged, fleetInvalidated), await getWorkspaceWithInventory(db, "owner", fleet.id))
+})
+
+test("decoupled targetTags keep 20-computer delta polls tiny across item edits, overrides, kind edits, and idle polls", async () => {
+  const db = testDb()
+  const { id } = await createWorkspace(db, "owner", "LargeFleet")
+  const machines: string[] = []
+  for (let i = 0; i < 20; i++) machines.push((await pairComputer(db, "owner", id, `pc-${String(i).padStart(2, "0")}`)).machineId)
+  await db.update(everyplaceMachines).set({ skillFiles: true, skillTargets: true, connectionTargets: true })
+
+  // 120 skills (60 opt-in) + 1 instruction + manual overrides (both enabled=true and enabled=false) on several machines.
+  const skills = []
+  for (let i = 0; i < 120; i++) {
+    skills.push(await saveItem(db, "owner", id, {
+      kind: "skill",
+      name: `skill-${String(i).padStart(3, "0")}`,
+      body: `Skill ${i}`,
+      ...(i < 60 && { machineId: machines[0]! }),
+    }))
+  }
+  const instr = await saveItem(db, "owner", id, { kind: "instruction", name: "rules.md", body: "Be brief." })
+  await db.update(everyplaceMachines).set({
+    agentFiles: [{ agent: "claude", instructions: { path: "~/.claude/CLAUDE.md", exists: true, text: "ok" } }],
+  })
+  // Override enabled=true on an opt-in skill, and enabled=false on a default-on skill.
+  await setSkillTarget(db, "owner", id, machines[0]!, { itemId: skills[0]!.id, agent: "claude", enabled: true })
+  await setSkillTarget(db, "owner", id, machines[1]!, { itemId: skills[60]!.id, agent: "codex", enabled: false })
+  await setSkillTarget(db, "owner", id, machines[2]!, { itemId: instr.id, agent: "gemini", enabled: false })
+
+  const roundTrip = (update: Awaited<ReturnType<typeof getWorkspaceWithInventory>>): WorkspacePoll => JSON.parse(JSON.stringify(update))
+  const read = async (): Promise<WorkspaceDetail> => {
+    const res = await getWorkspaceWithInventory(db, "owner", id)
+    assert.ok(Array.isArray(res.items))
+    return {
+      ...res,
+      items: res.items,
+      machines: res.machines.map(m => {
+        assert.ok(m.exclusions && m.overrides && m.icon !== undefined && m.setup !== undefined && m.doctor !== undefined && m.modelReport !== undefined && m.agentFiles !== undefined && m.tailscale !== undefined)
+        return { ...m, exclusions: m.exclusions, overrides: m.overrides, icon: m.icon, setup: m.setup, doctor: m.doctor, modelReport: m.modelReport, agentFiles: m.agentFiles, tailscale: m.tailscale }
+      }),
+    }
+  }
+  const poll = (held: WorkspaceDetail) => getWorkspaceWithInventory(
+    db, "owner", id, null, String(held.revision),
+    encodeMachineBlobs(held.machines, held.blobTags),
+    encodeMachineTargets(held.machines, held.targetTags),
+  )
+
+  let held = await read()
+
+  // 1. Adding an opt-in skill omits targets on all 20 computers and matches full read bit-for-bit.
+  const newOptIn = await saveItem(db, "owner", id, { kind: "skill", name: "zzz-optin", body: "Opt", machineId: machines[0]! })
+  const addOptInRaw = JSON.stringify(await poll(held))
+  assert.ok(!/exclusions|overrides|targetTags/.test(addOptInRaw))
+  assert.ok(addOptInRaw.length * 10 < JSON.stringify(await getWorkspaceWithInventory(db, "owner", id, null, String(held.revision))).length)
+  held = applyWorkspacePoll(held, JSON.parse(addOptInRaw))!
+  assert.deepEqual(held, await read())
+
+  // 2. Adding a default-on skill omits all 20 targets and preserves every machine's exclusions reference identically.
+  const newDefault = await saveItem(db, "owner", id, { kind: "skill", name: "aaa-default", body: "Default" })
+  const addDefaultPoll = roundTrip(await poll(held))
+  assert.ok(!/exclusions|overrides|targetTags/.test(JSON.stringify(addDefaultPoll)))
+  const afterDefaultAdd = applyWorkspacePoll(held, addDefaultPoll)!
+  assert.deepEqual(afterDefaultAdd, await read())
+  for (let i = 0; i < 20; i++) {
+    assert.equal(afterDefaultAdd.machines[i]!.exclusions, held.machines[i]!.exclusions)
+    assert.equal(afterDefaultAdd.machines[i]!.overrides, held.machines[i]!.overrides)
+  }
+  held = afterDefaultAdd
+
+  // 3. Toggling targetDefault twice on skills with enabled=true and enabled=false overrides stays bit-exact on all 20 computers.
+  await setTargetDefault(db, "owner", id, { itemIds: [skills[0]!.id, skills[60]!.id], agent: "claude", enabled: true })
+  const td1 = roundTrip(await poll(held))
+  assert.ok(!/exclusions|overrides|targetTags/.test(JSON.stringify(td1)))
+  held = applyWorkspacePoll(held, td1)!
+  assert.deepEqual(held, await read())
+
+  await setTargetDefault(db, "owner", id, { itemIds: [skills[0]!.id, skills[60]!.id], agent: "claude", enabled: false })
+  const td2 = roundTrip(await poll(held))
+  assert.ok(!/exclusions|overrides|targetTags/.test(JSON.stringify(td2)))
+  held = applyWorkspacePoll(held, td2)!
+  assert.deepEqual(held, await read())
+
+  // 4. Renaming an opt-in skill and an instruction preserves exact server exclusion ordering.
+  await saveItem(db, "owner", id, { ...newOptIn, name: "000-optin-moved" })
+  await saveItem(db, "owner", id, { ...instr, name: "000-rules.md" })
+  const renamePoll = roundTrip(await poll(held))
+  assert.ok(!/exclusions|overrides|targetTags/.test(JSON.stringify(renamePoll)))
+  held = applyWorkspacePoll(held, renamePoll)!
+  assert.deepEqual(held, await read())
+
+  // 5. Mutating 1 computer's override invalidates ONLY that 1 computer (19 others omitted & reused).
+  await setSkillTarget(db, "owner", id, machines[5]!, { itemId: newDefault.id, agent: "codex", enabled: false })
+  const oneOverridePoll = roundTrip(await poll(held))
+  for (let i = 0; i < 20; i++) {
+    if (i === 5) {
+      assert.ok(Array.isArray(oneOverridePoll.machines[i]!.exclusions))
+      assert.ok(Array.isArray(oneOverridePoll.machines[i]!.overrides))
+    } else {
+      assert.equal(oneOverridePoll.machines[i]!.exclusions, undefined)
+      assert.equal(oneOverridePoll.machines[i]!.overrides, undefined)
+    }
+  }
+  const afterOneOverride = applyWorkspacePoll(held, oneOverridePoll)!
+  assert.deepEqual(afterOneOverride, await read())
+  for (let i = 0; i < 20; i++) {
+    if (i !== 5) assert.equal(afterOneOverride.machines[i], held.machines[i])
+  }
+  held = afterOneOverride
+
+  // 6. Idle poll preserves exact exclusions, overrides, and workspace references.
+  const idlePoll = roundTrip(await poll(held))
+  assert.equal(applyWorkspacePoll(held, idlePoll), held)
+
+  // 7. restrictToSkills does not break parity or resend targets.
+  await restrictToSkills(db, machines[3]!)
+  const skillsOnlyPoll = roundTrip(await poll(held))
+  assert.ok(!/exclusions|overrides|targetTags/.test(JSON.stringify(skillsOnlyPoll)))
+  const afterSkillsOnly = applyWorkspacePoll(held, skillsOnlyPoll)!
+  assert.deepEqual(afterSkillsOnly, await read())
+  assert.equal(afterSkillsOnly.machines[3]!.skillsOnly, true)
+  assert.equal(afterSkillsOnly.machines[3]!.exclusions, held.machines[3]!.exclusions)
+  assert.equal(afterSkillsOnly.items, held.items)
+  held = afterSkillsOnly
+
+  // 8. Rare kind change on an item with an existing override falls back cleanly to null (full read) and keeps parity.
+  const currentSkill0 = held.items.find(item => item.id === skills[0]!.id)!
+  await saveItem(db, "owner", id, { ...currentSkill0, kind: "script" })
+  const kindPoll = roundTrip(await poll(held))
+  assert.equal(applyWorkspacePoll(held, kindPoll), null)
+  held = await read()
+  assert.deepEqual(held, await read())
+
+  // 9. Deleting an item falls back to null (full read) and stays bit-exact.
+  await deleteItem(db, "owner", id, newDefault.id)
+  const delPoll = roundTrip(await poll(held))
+  assert.equal(applyWorkspacePoll(held, delPoll), null)
+})
+
+test("workspaceIndexWithWorkspace loads index and active workspace in one D1 batch with exact parity and safe fallback", async () => {
+  const { d1Like: db, rows } = countedRows(testDb())
+  const auth = testAuth(db)
+  await db.insert(user).values([
+    { id: "owner", name: "Owner", email: "owner@example.org", emailVerified: true },
+    { id: "stranger", name: "Stranger", email: "stranger@example.org", emailVerified: true },
+    { id: "unverified", name: "Unverified", email: "unverified@example.org", emailVerified: false },
+    { id: "newbie", name: "Newbie", email: "newbie@example.org", emailVerified: true },
+  ])
+  const ws1 = await createWorkspace(db, "owner", "Personal")
+  const ws2 = await createWorkspace(db, "owner", "Work")
+  const strangerWs = await createWorkspace(db, "stranger", "Private")
+  const m1 = await pairComputer(db, "owner", ws1.id, "Laptop")
+  const m2 = await pairComputer(db, "owner", ws2.id, "Desktop")
+  await db.update(everyplaceMachines).set({ skillFiles: true, skillTargets: true, connectionTargets: true })
+  const s1 = await saveItem(db, "owner", ws1.id, { kind: "skill", name: "notes", body: "Personal skill", machineId: m1.machineId })
+  const s2 = await saveItem(db, "owner", ws2.id, { kind: "skill", name: "deploy", body: "Work skill" })
+  await setSkillTarget(db, "owner", ws1.id, m1.machineId, { itemId: s1.id, agent: "claude", enabled: true })
+  await setSkillTarget(db, "owner", ws2.id, m2.machineId, { itemId: s2.id, agent: "codex", enabled: false })
+  await saveInventory(db, "owner", ws2.id, { profile: "Work", version: 0, apps: [{ slug: "linear", accounts: ["saved"] }] })
+  await createOrganization(auth.as("owner").api, "owner", "acme")
+  await createOrganization(auth.as("stranger").api, "stranger", "beta")
+  await organizationRequest(db, auth.as("stranger"), "stranger", strangerWs.id, {
+    action: "invite", slug: "beta", email: "owner@example.org", role: "member",
+  })
+
+  // 1. Default workspace (no hint): 1 D1 batch RPC, exact parity with workspaceIndex + getWorkspaceWithInventory.
+  rows.length = 0
+  const bundledDefault = await workspaceIndexWithWorkspace(db, "owner", "owner@example.org")
+  assert.equal(rows.length, 1)
+  assert.equal(rows[0]!.length, 7)
+  const separateIndex = await workspaceIndex(db, "owner", "owner@example.org")
+  assert.equal("workspace" in separateIndex, false)
+  assert.deepEqual(bundledDefault, {
+    ...separateIndex,
+    workspace: await getWorkspaceWithInventory(db, "owner", ws1.id),
+  })
+
+  // 2. Explicit second workspace hint: 1 D1 batch RPC, loads ws2.
+  rows.length = 0
+  const bundledSecond = await workspaceIndexWithWorkspace(db, "owner", "owner@example.org", ws2.id)
+  assert.equal(rows.length, 1)
+  assert.equal(bundledSecond.workspace?.id, ws2.id)
+  assert.deepEqual(bundledSecond, {
+    ...separateIndex,
+    workspace: await getWorkspaceWithInventory(db, "owner", ws2.id),
+  })
+
+  // 3. Unknown or stranger-owned workspace hint falls back cleanly to personal default without 404 or leak.
+  for (const badHint of ["ws_does_not_exist", strangerWs.id]) {
+    rows.length = 0
+    const fallback = await workspaceIndexWithWorkspace(db, "owner", "owner@example.org", badHint)
+    assert.equal(rows.length, 1)
+    assert.equal(fallback.workspace?.id, ws1.id)
+    assert.deepEqual(fallback, bundledDefault)
+  }
+
+  // 4. Unverified user: 1 D1 batch RPC (5 statements), skips org/invitation queries.
+  const uvWs = await createWorkspace(db, "unverified", "Personal")
+  await saveItem(db, "unverified", uvWs.id, { kind: "skill", name: "hello", body: "Hi" })
+  rows.length = 0
+  const bundledUnverified = await workspaceIndexWithWorkspace(db, "unverified", null)
+  assert.equal(rows.length, 1)
+  assert.equal(rows[0]!.length, 5)
+  assert.deepEqual(bundledUnverified, {
+    ...(await workspaceIndex(db, "unverified", null)),
+    workspace: await getWorkspaceWithInventory(db, "unverified", uvWs.id),
+  })
+
+  // 5. Brand-new user with zero workspaces auto-initializes Personal and returns it.
+  const bundledNew = await workspaceIndexWithWorkspace(db, "newbie", "newbie@example.org")
+  assert.equal(bundledNew.workspaces.length, 1)
+  assert.equal(bundledNew.workspaces[0]!.name, "Personal")
+  assert.equal(bundledNew.workspace?.id, bundledNew.workspaces[0]!.id)
+  assert.deepEqual(bundledNew.workspace, await getWorkspaceWithInventory(db, "newbie", bundledNew.workspaces[0]!.id))
 })

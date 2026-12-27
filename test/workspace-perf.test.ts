@@ -27,22 +27,37 @@ function makeRenderer() {
     setText() {},
     setElementText() {},
     patchProp(el, key, _prev, next) { el.props[key] = next },
-    insert(child, parent) {
+    insert(child, parent, anchor) {
+      if (child.parent && typeof child.parent === "object" && "children" in child.parent && Array.isArray(child.parent.children)) {
+        const prev = child.parent.children.indexOf(child)
+        if (prev >= 0) child.parent.children.splice(prev, 1)
+      }
       child.parent = parent
-      parent.children.push(child)
+      const idx = anchor ? parent.children.indexOf(anchor) : -1
+      if (idx >= 0) parent.children.splice(idx, 0, child)
+      else parent.children.push(child)
     },
     remove(child) {
+      if (!child) return
       const parent = child.parent
       if (parent && typeof parent === "object" && "children" in parent && Array.isArray(parent.children)) {
         const idx = parent.children.indexOf(child)
         if (idx >= 0) parent.children.splice(idx, 1)
       }
+      child.parent = null
     },
     parentNode: node => {
+      if (!node) return null
       const p = node.parent
       return p && typeof p === "object" && "tag" in p ? Reflect.get(node, "parent") : null
     },
-    nextSibling: () => null,
+    nextSibling(node) {
+      if (!node) return null
+      const parent = node.parent
+      if (!parent || typeof parent !== "object" || !("children" in parent) || !Array.isArray(parent.children)) return null
+      const idx = parent.children.indexOf(node)
+      return idx >= 0 ? (parent.children[idx + 1] ?? null) : null
+    },
   })
 }
 
@@ -407,4 +422,172 @@ test("HomeView.vue polls teleproxy every 60s when visible, refreshes on stale vi
   await vue.nextTick()
   assert.equal(refreshCount, 4)
   assert.equal(fetchedUrl?.(), "/api/workspaces/ws-3/teleproxy")
+})
+
+test("Workspace.vue bootstraps index and active workspace in one /api/workspaces?include=workspace request, then polls and switches normally", async (t) => {
+  const origDoc = Object.getOwnPropertyDescriptor(globalThis, "document")
+  const origHtmlEl = Object.getOwnPropertyDescriptor(globalThis, "HTMLElement")
+  Object.defineProperty(globalThis, "document", {
+    value: { activeElement: null, body: {}, querySelector: () => null, getElementById: () => null },
+    configurable: true,
+  })
+  Object.defineProperty(globalThis, "HTMLElement", { value: class {}, configurable: true })
+  t.after(() => {
+    if (origDoc) Object.defineProperty(globalThis, "document", origDoc)
+    else Reflect.deleteProperty(globalThis, "document")
+    if (origHtmlEl) Object.defineProperty(globalThis, "HTMLElement", origHtmlEl)
+    else Reflect.deleteProperty(globalThis, "HTMLElement")
+  })
+
+  const source = readApp("components/Workspace.vue")
+  const descriptor = parse(source, { filename: "Workspace.vue" }).descriptor
+  const compiled = compileScript(descriptor, { id: "Workspace.vue", inlineTemplate: true })
+  const prelude = `import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, onScopeDispose, ref, shallowRef, useTemplateRef, watch } from "vue";\n`
+  const { code } = transformSync(prelude + compiled.content, { loader: "ts", format: "cjs", supported: { "dynamic-import": false } })
+
+  const route = vue.reactive<{ path: string; query: Record<string, string | undefined> }>({ path: "/dashboard", query: { workspace: "ws-2" } })
+  const fetchCalls: Array<{ path: string; query?: Record<string, unknown> }> = []
+  const asyncDataStore = new Map<string, vue.Ref<unknown>>()
+  const asyncRefresh = new Map<string, () => Promise<void>>()
+
+  const ws1 = {
+    id: "ws-1", name: "Personal", importProfile: "Personal", revision: 1,
+    agentAccess: "off", agentUsageAccess: false, shareSessions: true, primaryMachineId: null, modelRules: null,
+    machines: [], items: [], inventory: { version: 0, apps: [] }, blobTags: [], targetTags: [],
+  }
+  const ws2 = {
+    id: "ws-2", name: "Work", importProfile: "Work", revision: 4,
+    agentAccess: "off", agentUsageAccess: false, shareSessions: true, primaryMachineId: null, modelRules: null,
+    machines: [], items: [], inventory: { version: 0, apps: [] }, blobTags: [], targetTags: [],
+  }
+
+  const stubComponent = { render: () => null }
+  const modules: Record<string, unknown> = {
+    vue,
+    "../../shared/workspace": workspaceShared,
+    "../../shared/workspace-routes": workspaceRoutes,
+    "../utils/action-prompt": actionPrompt,
+    "../utils/releases": releases,
+    "../utils/workspace-navigation": workspaceNav,
+    "../utils/connection-catalog": connectionCatalog,
+    "../utils/connection-migration": connectionMigration,
+    "vite-hub/ui/motion/core": { installMotion: () => () => {}, panelEffect: {} },
+    "vite-hub/ui/primitive-rail": { PrimitiveRail: stubComponent, PrimitiveRailGroup: stubComponent, PrimitiveRailItem: stubComponent },
+    "@vueuse/core": {
+      useDocumentVisibility: () => vue.ref("visible"),
+      useEventListener() {},
+      useIntervalFn() {},
+      useMediaQuery: () => vue.ref(true),
+    },
+    "./everyplace/workspace.css": {},
+  }
+  const load = (name: string) => modules[name] ?? (name.endsWith(".vue") ? stubComponent : {})
+
+  const globals: Record<string, unknown> = {
+    useRequestFetch: () => async (path: string, opts?: { query?: Record<string, unknown> }) => {
+      fetchCalls.push({ path, query: opts?.query })
+      if (path === "/api/workspaces") {
+        const index = {
+          workspaces: [
+            { id: "ws-1", name: "Personal", logo: null, personal: true },
+            { id: "ws-2", name: "Work", logo: null, personal: false },
+          ],
+          organizations: [],
+          invitations: [],
+        }
+        return opts?.query?.include === "workspace" ? { ...index, workspace: ws2 } : index
+      }
+      if (path === "/api/workspaces/ws-2") {
+        return { ...ws2, items: null }
+      }
+      if (path === "/api/workspaces/ws-1") {
+        return ws1
+      }
+      return null
+    },
+    useColorMode: () => vue.reactive({ value: "light", preference: "system" }),
+    useRoute: () => route,
+    useRouter: () => ({ resolve: (loc: { path?: string }) => ({ href: loc.path ?? "/" }), replace: async () => {}, push: async () => {} }),
+    useCookie: (_name: string, opts?: { default?: () => unknown }) => vue.ref(opts?.default ? opts.default() : null),
+    useState: () => vue.ref(false),
+    useNuxtData: (key: string) => {
+      let cell = asyncDataStore.get(key)
+      if (!cell) {
+        cell = vue.shallowRef(null)
+        asyncDataStore.set(key, cell)
+      }
+      return { data: cell }
+    },
+    useAsyncData: async (
+      key: string,
+      handler: (nuxtApp: unknown, ctx: { signal: AbortSignal }) => Promise<unknown>,
+      opts?: { watch?: Array<vue.WatchSource<unknown>> },
+    ) => {
+      let data = asyncDataStore.get(key)
+      if (!data) {
+        data = vue.shallowRef(null)
+        asyncDataStore.set(key, data)
+      }
+      const error = vue.ref(null)
+      const refresh = async () => {
+        data.value = await handler(undefined, { signal: new AbortController().signal })
+      }
+      asyncRefresh.set(key, refresh)
+      await refresh()
+      if (opts?.watch) vue.watch(opts.watch, () => { void refresh() })
+      return { data, refresh, error }
+    },
+    useFetch: () => ({ data: vue.ref(null), status: vue.ref("idle"), execute: async () => {} }),
+    provideComputerScope: () => vue.ref(null),
+    navigateTo: () => {},
+    reloadNuxtApp: () => {},
+  }
+
+  const mod: { exports: { default?: vue.Component } } = { exports: {} }
+  new Function("require", "module", ...Object.keys(globals), code)(load, mod, ...Object.values(globals))
+  const WorkspaceComp = mod.exports.default!
+
+  const renderer = makeRenderer()
+  const Wrapper = vue.defineComponent({
+    setup() {
+      const user = {
+        id: "u1", name: "Maxi", email: "m@example.test", image: null, emailVerified: true,
+        views: ["home", "skills", "connections", "plugins", "computers"],
+      }
+      return () => vue.h(vue.Suspense, null, { default: () => vue.h(WorkspaceComp, { user, providers: null }) })
+    },
+  })
+  const app = renderer.createApp(Wrapper)
+  app.config.warnHandler = () => {}
+  for (const name of ["UiDropdownMenu", "UiIcon", "UiAvatar", "UiButton", "UiTooltip", "UiModal", "ClientOnly"]) {
+    app.component(name, stubComponent)
+  }
+  app.mount({ tag: "root", props: {}, children: [], parent: null, focus() {}, scrollTo() {} })
+  t.after(() => app.unmount())
+  await new Promise(resolve => setImmediate(resolve))
+  await vue.nextTick()
+
+  // Initial load: ONE single request (/api/workspaces?include=workspace&workspace=ws-2), zero /api/workspaces/ws-2 request!
+  assert.deepEqual(fetchCalls, [{ path: "/api/workspaces", query: { include: "workspace", workspace: "ws-2" } }])
+  const detailVal = asyncDataStore.get("everyplace-workspace-u1")?.value
+  const listVal = asyncDataStore.get("everyplace-workspaces-u1")?.value
+  assert.equal(detailVal && typeof detailVal === "object" ? Reflect.get(detailVal, "id") : undefined, "ws-2")
+  assert.equal(listVal && typeof listVal === "object" ? Reflect.has(listVal, "workspace") : true, false)
+
+  // Subsequent refreshList() omits include=workspace so dropdown refreshes stay lightweight.
+  await asyncRefresh.get("everyplace-workspaces-u1")?.()
+  assert.deepEqual(fetchCalls[1], { path: "/api/workspaces", query: undefined })
+
+  // Subsequent detail refresh() sends a normal delta poll with `have`.
+  await asyncRefresh.get("everyplace-workspace-u1")?.()
+  assert.deepEqual(fetchCalls[2], { path: "/api/workspaces/ws-2", query: { have: 4 } })
+
+  // Switching workspace fetches the new workspace normally.
+  route.query.workspace = "ws-1"
+  await vue.nextTick()
+  await new Promise(resolve => setImmediate(resolve))
+  await vue.nextTick()
+  assert.deepEqual(fetchCalls[3], { path: "/api/workspaces/ws-1", query: undefined })
+  const switchedVal = asyncDataStore.get("everyplace-workspace-u1")?.value
+  assert.equal(switchedVal && typeof switchedVal === "object" ? Reflect.get(switchedVal, "id") : undefined, "ws-1")
 })

@@ -1,11 +1,11 @@
 import { organizationSkills } from "./skill-library.ts"
 import { installOrganizationSkill, updateOrganizationSkills } from "./organization-install.ts"
-import { and, eq, exists, gt, inArray, sql, type SQL } from "drizzle-orm"
+import { and, asc, desc, eq, exists, gt, inArray, sql, type SQL } from "drizzle-orm"
 import { HTTPError } from "h3"
 import type { OrganizationAction, OrganizationRole } from "../../shared/organizations.ts"
 import { apikey, invitation, member, organization, user } from "../databases/default/auth.ts"
 import { everyplaceItems as items, everyplaceWorkspaces } from "../databases/default/everyplace.ts"
-import { type Db, batchQueries, initializeWorkspaces, isUniqueViolation, listWorkspaces, ownWorkspace, ownWorkspaceQuery } from "./everyplace.ts"
+import { type Db, batchQueries, buildWorkspaceWithInventory, getWorkspaceWithInventory, initializeWorkspaces, isUniqueViolation, listWorkspaces, ownWorkspace, ownWorkspaceQuery, workspaceDetailQueries } from "./everyplace.ts"
 import { keysInWorkspace } from "./machine-keys.ts"
 import { type OrganizationApi, type OrganizationAuth, organizationCall, organizationRoles } from "./organization-plugin.ts"
 
@@ -58,6 +58,65 @@ export async function workspaceIndex(db: Db, userId: string, verifiedEmail: stri
   ] as const)
   const workspaces = found.length ? found : await initializeWorkspaces(db, userId)
   return { workspaces, organizations, invitations }
+}
+
+/** Loads the user's profiles, organizations, invitations, and active workspace detail in one D1 batch round-trip. */
+export async function workspaceIndexWithWorkspace(
+  db: Db,
+  userId: string,
+  verifiedEmail: string | null,
+  requestedWorkspaceId?: string | null,
+) {
+  const email = verifiedEmail?.toLowerCase() ?? null
+  const requested = requestedWorkspaceId || null
+  const targetId = db.select({ id: everyplaceWorkspaces.id })
+    .from(everyplaceWorkspaces)
+    .where(eq(everyplaceWorkspaces.userId, userId))
+    .orderBy(
+      ...(requested ? [desc(sql`(${everyplaceWorkspaces.id} = ${requested})`)] : []),
+      asc(everyplaceWorkspaces.createdAt),
+      asc(everyplaceWorkspaces.name),
+    )
+    .limit(1)
+  const workspacesQuery = () => listWorkspaces(db, userId, true)
+  const [ownQuery, itemsQuery, machinesQuery, exclusionsQuery] = workspaceDetailQueries(db, userId, targetId)
+  let found: Awaited<ReturnType<typeof workspacesQuery>>
+  let organizations: Awaited<ReturnType<typeof userOrganizationsQuery>>
+  let invitations: Awaited<ReturnType<typeof userInvitationsQuery>>
+  let owned: Awaited<ReturnType<typeof ownQuery>>
+  let rows: Awaited<ReturnType<typeof itemsQuery>>
+  let machines: Awaited<ReturnType<typeof machinesQuery>>
+  let exclusions: Awaited<ReturnType<typeof exclusionsQuery>>
+  if (!email) {
+    ;[found, owned, rows, machines, exclusions] = await batchQueries(db, [
+      workspacesQuery,
+      ownQuery,
+      itemsQuery,
+      machinesQuery,
+      exclusionsQuery,
+    ] as const)
+    organizations = []
+    invitations = []
+  } else {
+    ;[found, organizations, invitations, owned, rows, machines, exclusions] = await batchQueries(db, [
+      workspacesQuery,
+      () => userOrganizationsQuery(db, userId),
+      () => userInvitationsQuery(db, email),
+      ownQuery,
+      itemsQuery,
+      machinesQuery,
+      exclusionsQuery,
+    ] as const)
+  }
+  if (!found.length) {
+    const workspaces = await initializeWorkspaces(db, userId)
+    const first = workspaces[0]
+    const workspace = first ? await getWorkspaceWithInventory(db, userId, first.id) : null
+    return { workspaces, organizations, invitations, workspace }
+  }
+  const row = owned[0]
+  const workspace = row ? buildWorkspaceWithInventory(row, rows, machines, exclusions) : null
+  return { workspaces: found, organizations, invitations, workspace }
 }
 
 export async function createOrganization(api: OrganizationApi, userId: string, slug: string) {
