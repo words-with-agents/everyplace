@@ -1,16 +1,18 @@
 <script setup lang="ts">
 import LoadError from "./LoadError.vue"
-import { useIntervalFn, useTimeAgo } from "@vueuse/core"
+import { formatTimeAgo, useIntervalFn } from "@vueuse/core"
 import { computersUsingAlias } from "../../../shared/account-selection"
 import { limitingQuota, quotaStale, remainingTime, savedResets, type ProxyAccount } from "../../../shared/teleproxy"
 import { formatPercent } from "../../../shared/usage-view"
 import type { WorkspaceDetail } from "../../../shared/workspace"
 import { accountStates } from "../../utils/quota-window"
-import TeleproxyActivity from "./TeleproxyActivity.vue"
-import TeleproxyHistory from "./TeleproxyHistory.vue"
-import TeleproxyLimits from "./TeleproxyLimits.vue"
-import TeleproxySettings from "./TeleproxySettings.vue"
 import QuotaForecast from "./QuotaForecast.vue"
+
+const TeleproxyActivity = defineAsyncComponent(() => import("./TeleproxyActivity.vue"))
+const TeleproxyHistory = defineAsyncComponent(() => import("./TeleproxyHistory.vue"))
+const TeleproxyLimits = defineAsyncComponent(() => import("./TeleproxyLimits.vue"))
+const TeleproxySettings = defineAsyncComponent(() => import("./TeleproxySettings.vue"))
+const EMPTY_STRINGS: string[] = []
 
 const props = defineProps<{ workspace: WorkspaceDetail; refresh: () => Promise<void> }>()
 defineEmits<{ computers: [] }>()
@@ -26,9 +28,9 @@ const { data, error, status, refresh: reload } = useFetch(path, { server: false,
 const loading = computed(() => status.value === "idle" || status.value === "pending")
 const report = computed(() => data.value?.report?.machineId === primary.value?.id ? data.value?.report : null)
 const accounts = computed(() => report.value?.accounts ?? [])
-const clock = useClock(10_000)
+const clock = useClock(60_000)
 const now = computed(() => clock.value.getTime())
-const checked = useTimeAgo(() => report.value?.updatedAt ?? 0)
+const checked = computed(() => formatTimeAgo(new Date(report.value?.updatedAt ?? 0), {}, clock.value))
 const reset = computed(() => report.value?.reset)
 const pending = computed(() => reset.value && now.value - reset.value.requestedAt < 180_000 &&
   (reset.value.state === "queued" || reset.value.state === "running"))
@@ -49,30 +51,69 @@ const installers = [
   { label: "Windows x64", file: "Everyplace-win-x64.exe" },
 ]
 const menu = ref(false)
+const limitingById = computed(() => new Map(accounts.value.map(a => [a.id, limitingQuota(a)])))
+const aliasMatchesById = computed(() => {
+  const machines = props.workspace.machines
+  return new Map(accounts.value.map(a => [a.id, computersUsingAlias(machines, a.provider, a.name)]))
+})
+const staleById = computed(() => {
+  const at = now.value
+  return new Map(accounts.value.map(a => [a.id, quotaStale(a, at)]))
+})
+const stateById = computed(() => {
+  const at = now.value
+  const staleMap = staleById.value
+  const limitMap = limitingById.value
+  const map = new Map<string, string>()
+  for (const a of accounts.value) {
+    if (a.state !== "ready") {
+      map.set(a.id, accountStates[a.state])
+      continue
+    }
+    if (staleMap.get(a.id)) {
+      map.set(a.id, "Out of date")
+      continue
+    }
+    const limit = limitMap.get(a.id) ?? null
+    if (limit?.renews && limit.renews <= at) {
+      map.set(a.id, "Updating")
+      continue
+    }
+    if (a.provider !== "antigravity" && limit?.left === 0) {
+      map.set(a.id, limit === a.week ? "Weekly limit" : "5h limit")
+      continue
+    }
+    const blocked = a.models.find(m => m.left === 0)
+    map.set(a.id, blocked ? blocked.name + " limited" : accountStates.ready)
+  }
+  return map
+})
+const resetsById = computed(() => {
+  const at = now.value
+  return new Map(accounts.value.map(a => [a.id, savedResets(a, at)]))
+})
 const detail = computed(() => accounts.value.find(a => a.id === selected.value))
-const detailResets = computed(() => detail.value ? savedResets(detail.value, now.value) : null)
+const detailResets = computed(() => detail.value ? resetsById.value.get(detail.value.id) ?? null : null)
 const limits = computed(() => accounts.value.find(a => a.id === peek.value))
 const groups = computed(() => Object.entries(providers).map(([id, provider]) => ({
-  ...provider, rows: accounts.value.filter(a => a.provider === id).map(a => ({ a, quota: limitingQuota(a) })),
+  ...provider,
+  rows: accounts.value.filter(a => a.provider === id).map(a => ({
+    a,
+    quota: limitingById.value.get(a.id) ?? null,
+    blocked: a.models.some(m => m.left === 0),
+  })),
 })).filter(group => group.rows.length))
 const visible = computed(() => accounts.value.filter(a => (!filter.value || a.provider === filter.value)
   && a.name.toLowerCase().includes(search.value.trim().toLowerCase())))
-const visibleRows = computed(() => visible.value.map(a => ({ a, resets: savedResets(a, now.value) })))
+const visibleRows = computed(() => visible.value.map(a => ({ a, resets: resetsById.value.get(a.id) ?? null })))
 const confirmation = ref<{ account: ProxyAccount; snapshot: string }>()
 const busy = ref(false)
 const toast = useToast()
-const stale = (a: ProxyAccount) => quotaStale(a, now.value)
-const aliasMatches = (a: ProxyAccount) => computersUsingAlias(props.workspace.machines, a.provider, a.name)
-const canReset = (a: ProxyAccount) => a.eligible && (savedResets(a, now.value)?.count ?? 0) > 0 && report.value && now.value - report.value.updatedAt < 240_000 && !reset.value && !error.value
-function state(a: ProxyAccount) {
-  if (a.state !== "ready") return accountStates[a.state]
-  if (stale(a)) return "Out of date"
-  const limit = limitingQuota(a)
-  if (limit?.renews && limit.renews <= now.value) return "Updating"
-  if (a.provider !== "antigravity" && limit?.left === 0) return limit === a.week ? "Weekly limit" : "5h limit"
-  const blocked = a.models.find(m => m.left === 0)
-  return blocked ? blocked.name + " limited" : accountStates.ready
-}
+const stale = (a: ProxyAccount) => staleById.value.get(a.id) ?? quotaStale(a, now.value)
+const aliasMatches = (a: ProxyAccount) => aliasMatchesById.value.get(a.id) ?? EMPTY_STRINGS
+const resetWindowOpen = computed(() => Boolean(report.value && now.value - report.value.updatedAt < 240_000 && !reset.value && !error.value))
+const canReset = (a: ProxyAccount) => a.eligible && (resetsById.value.get(a.id)?.count ?? 0) > 0 && resetWindowOpen.value
+const state = (a: ProxyAccount) => stateById.value.get(a.id) ?? accountStates[a.state]
 function open(id = "") {
   selected.value = id
   peek.value = ""
@@ -122,11 +163,11 @@ async function applyReset() {
             </template>
           </summary>
           <div class="ml-3 border-l border-default pl-1">
-            <div v-for="{ a, quota } in g.rows" :key="a.id" class="flex items-center rounded-md hover:bg-accented" :class="detail?.id === a.id && 'bg-accented'">
+            <div v-for="{ a, quota, blocked } in g.rows" :key="a.id" class="flex items-center rounded-md hover:bg-accented" :class="detail?.id === a.id && 'bg-accented'">
               <button class="min-h-10 min-w-0 flex-1 truncate px-2 text-left text-sm" :title="a.name" :aria-current="detail?.id === a.id ? 'page' : undefined" @click="open(a.id)">
                 {{ a.name }}
                 <span v-if="aliasMatches(a).length" class="block truncate text-xs text-muted">Same alias selected on {{ aliasMatches(a).join(', ') }}</span>
-                <span v-if="a.models.some(m => m.left === 0)" class="block truncate text-xs text-warning">{{ state(a) }}</span>
+                <span v-if="blocked" class="block truncate text-xs text-warning">{{ state(a) }}</span>
               </button>
               <button v-if="quota" class="flex min-h-10 items-center gap-1.5 rounded-md px-2 text-right text-xs hover:bg-accented" :class="quota.left === 0 && 'font-medium text-warning'" :aria-label="`${a.name}, ${a.provider === 'antigravity' ? 'model group' : quota === a.week ? 'weekly' : '5-hour'} limit, ${quota.left}% left, view limits`" @click="peek = a.id">
                 <template v-if="!stale(a) && (!quota.renews || quota.renews > now)">
@@ -181,7 +222,7 @@ async function applyReset() {
               <span>{{ providers[detail.provider].label }} · {{ state(detail) }}</span>
               <UiBadge v-if="aliasMatches(detail).length" class="max-w-full whitespace-normal">Same alias selected on {{ aliasMatches(detail).join(', ') }}</UiBadge>
             </p>
-            <TeleproxyLimits v-if="limitingQuota(detail) || detail.models.length" :account="detail" :now="now" />
+            <TeleproxyLimits v-if="limitingById.get(detail.id) || detail.models.length" :account="detail" :now="now" />
             <div v-if="detailResets" class="space-y-1">
               <p class="flex items-center gap-3">
                 <span>
@@ -271,7 +312,7 @@ async function applyReset() {
       </template>
     </UiModal>
     <UiModal v-model:open="settings" title="Teleproxy settings" hide-description description="Choose a primary server, share quotas or add an account.">
-      <template #body><TeleproxySettings :accounts="accounts" :now="now" :has-reader="data?.hasReader" @reader-changed="reload()" :workspace="workspace" :refresh="refresh" @computers="$emit('computers')" /></template>
+      <template #body><TeleproxySettings v-if="settings" :accounts="accounts" :now="now" :has-reader="data?.hasReader" @reader-changed="reload()" :workspace="workspace" :refresh="refresh" @computers="$emit('computers')" /></template>
     </UiModal>
     <UiModal :open="!!limits" :title="limits?.name ?? 'Account limits'" :description="limits?.provider === 'antigravity' ? 'The sidebar shows the lowest model group quota.' : 'The sidebar shows the lower of the 5-hour and weekly quotas.'" @update:open="peek = ''">
       <template #body><TeleproxyLimits v-if="limits" :account="limits" :now="now" /></template>
@@ -279,7 +320,7 @@ async function applyReset() {
     </UiModal>
     <UiModal :open="!!confirmation" title="Use one Codex reset?" description="The primary server will check that the account is still eligible." @update:open="confirmation = undefined">
       <template #body>
-        <p v-if="confirmation">This spends one of {{ savedResets(confirmation.account, now)?.count }} saved resets for <strong>{{ confirmation.account.name }}</strong> on {{ primary?.name }}. You can't undo it.</p>
+        <p v-if="confirmation">This spends one of {{ (resetsById.get(confirmation.account.id) ?? savedResets(confirmation.account, now))?.count }} saved resets for <strong>{{ confirmation.account.name }}</strong> on {{ primary?.name }}. You can't undo it.</p>
       </template>
       <template #footer>
         <UiButton variant="ghost" label="Cancel" @click="confirmation = undefined" />
