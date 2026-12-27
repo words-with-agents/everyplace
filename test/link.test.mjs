@@ -1287,6 +1287,7 @@ test("Antigravity reverse-order tail and incremental resume match full decode ac
   const db = new DatabaseSync(path)
   t.after(() => db.close())
   const ins = db.prepare("INSERT INTO steps (step_type, status, step_payload) VALUES (?, ?, ?)")
+  ins.run(132, 3, antigravityStep(9, { result: ["", "no call ID"] })[1])
   for (let i = 0; i < 40; i++) {
     if (i % 5 === 0) ins.run(999, 3, Buffer.from("meta"))
     else if (i % 7 === 0) ins.run(14, 3, Buffer.alloc(0))
@@ -1321,10 +1322,15 @@ test("Antigravity reverse-order tail and incremental resume match full decode ac
   assert.equal(resumed.restarted, false)
   assert.deepEqual(resumed.messages.map(m => m.blocks[0].text), ["Streaming unfinished", "After unfinished"])
 
+  db.prepare("UPDATE steps SET step_payload = ? WHERE idx = 1").run(antigravityStep(0, { prompt: "WHICH tests are slow?" })[1])
+  const edited = await source.resume(path, { position: resumed.position })
+  assert.equal(edited.restarted, true)
+  assert.equal(edited.messages[0].blocks[0].text, "WHICH tests are slow?")
+
   // Bad condition 1: resize an EARLY step (idx = 1, well outside 4-row boundary) -> full replay reset.
   const [, resizedPayload] = antigravityStep(0, { prompt: "Which tests are slow? (resized early step!)" })
   db.prepare("UPDATE steps SET step_payload = ? WHERE idx = 1").run(resizedPayload)
-  const afterResize = await source.resume(path, { position: resumed.position })
+  const afterResize = await source.resume(path, { position: edited.position })
   assert.equal(afterResize.restarted, true)
   assert.equal(afterResize.messages[0].blocks[0].text, "Which tests are slow? (resized early step!)")
 

@@ -20,13 +20,10 @@ const DONE = 3
 const ERROR = 7
 /** Statuses of a step the CLI is still writing, so a read stops before it. */
 const UNFINISHED = new Set([1, 2, 8, 9, 11])
-const UNFINISHED_SQL = "1, 2, 8, 9, 11"
 const MESSAGE_TYPES_SQL = `${USER_INPUT}, ${PLANNER_RESPONSE}, ${SYSTEM_MESSAGE}, ${GENERIC}`
-const BOUNDARY_ROWS = 4
 const RACY_MS = 2000
 const FULL_SWEEP_MS = 5 * 60_000
 const FS_CONCURRENCY = 16
-const TAIL_BATCH_MAX = 256
 const UTF8 = new TextDecoder()
 const absent = error => (error.code === "ENOENT" || error.code === "ENOTDIR" ? undefined : Promise.reject(error))
 const safeId = id => typeof id === "string" && id.length > 0 && !id.includes("/") && !id.includes("\\") && !id.includes("..")
@@ -180,76 +177,79 @@ export function readAntigravityHead(path, { context = {}, limit = 20 } = {}) {
   }
 }
 
-const EMPTY_CURSOR = { lastIdx: null, cnt: 0, bytes: 0, sumStatus: 0, sumType: 0, sumIdx: 0, boundaryDigest: "" }
-
-function encodeCursor(state) {
-  return `v2:${state.lastIdx ?? ""}:${state.cnt}:${state.bytes}:${state.sumStatus}:${state.sumType}:${state.sumIdx}:${state.boundaryDigest}`
-}
-
-function parseCursor(text) {
-  if (typeof text !== "string" || !text.startsWith("v2:")) return undefined
-  const parts = text.split(":")
-  if (parts.length !== 8) return undefined
-  const [, rawLastIdx, rawCnt, rawBytes, rawStatus, rawType, rawSumIdx, boundaryDigest] = parts
-  const lastIdx = rawLastIdx === "" ? null : Number(rawLastIdx)
-  const cnt = Number(rawCnt)
-  const bytes = Number(rawBytes)
-  const sumStatus = Number(rawStatus)
-  const sumType = Number(rawType)
-  const sumIdx = Number(rawSumIdx)
-  if ((lastIdx !== null && !Number.isSafeInteger(lastIdx)) || ![cnt, bytes, sumStatus, sumType, sumIdx].every(Number.isSafeInteger)) return undefined
-  if (cnt < 0 || bytes < 0 || (cnt === 0) !== (lastIdx === null)) return undefined
-  return { lastIdx, cnt, bytes, sumStatus, sumType, sumIdx, boundaryDigest }
-}
-
-/** Digest of the last `BOUNDARY_ROWS` finished steps in ascending `idx` order. */
-function computeBoundaryDigest(rows) {
-  if (rows.length === 0) return ""
-  const hash = createHash("sha256")
-  for (const row of rows) {
-    const payload = row.payload ?? new Uint8Array()
-    hash.update(`${row.idx}:${row.type}:${row.status}:${payload.length}:`).update(payload)
-  }
-  return hash.digest("base64url")
-}
-
-function fetchBoundaryDigest(db, lastIdx) {
-  if (lastIdx === null) return ""
-  const rows = db.prepare(
-    "SELECT idx, step_type AS type, status, step_payload AS payload FROM steps WHERE idx <= ? ORDER BY idx DESC LIMIT ?",
-  ).all(lastIdx, BOUNDARY_ROWS)
-  rows.reverse()
-  return computeBoundaryDigest(rows)
-}
-
-function findStopIdx(db) {
-  const row = db.prepare(`SELECT MIN(idx) AS stopIdx FROM steps WHERE status IN (${UNFINISHED_SQL})`).get()
-  return row?.stopIdx ?? null
-}
-
-function finishedSummary(db, stopIdx) {
-  const sql = `SELECT MAX(idx) AS lastIdx, COUNT(*) AS cnt, COALESCE(SUM(length(step_payload)), 0) AS bytes,
-    COALESCE(SUM(status), 0) AS sumStatus, COALESCE(SUM(step_type), 0) AS sumType, COALESCE(SUM(idx), 0) AS sumIdx,
-    COALESCE(SUM(CASE WHEN step_type IN (${MESSAGE_TYPES_SQL}) AND length(step_payload) > 0 THEN 1 ELSE 0 END), 0) AS msgSteps
-    FROM steps${stopIdx !== null ? " WHERE idx < ?" : ""}`
-  const row = stopIdx !== null ? db.prepare(sql).get(stopIdx) : db.prepare(sql).get()
-  if (!row || row.cnt === 0) return { ...EMPTY_CURSOR, msgSteps: 0 }
-  return {
-    lastIdx: row.lastIdx,
-    cnt: row.cnt,
-    bytes: row.bytes,
-    sumStatus: row.sumStatus,
-    sumType: row.sumType,
-    sumIdx: row.sumIdx,
-    msgSteps: row.msgSteps,
-  }
-}
-
 /** A source over the Antigravity CLI's data folder, which holds `conversations/<id>.db`. */
 export function antigravitySource(dataDir, { fullSweepMs = FULL_SWEEP_MS } = {}) {
   const directory = join(dataDir, "conversations")
   let dirCache = null
   let lastFullSweep = 0
+
+  const tails = new Map()
+
+  function scanConversation(path, { position, from } = {}, cap) {
+    const id = basename(path, ".db")
+    const db = new DatabaseSync(path, { readOnly: true })
+    try {
+      // Keep validation and any replay on the same snapshot, including pending steps.
+      db.exec("BEGIN")
+      const steps = db.prepare("SELECT idx, step_type AS type, status, step_payload AS payload FROM steps ORDER BY idx")
+      const seek = position === undefined && from === "end"
+      const skip = typeof position === "string" ? Number(position.split(":")[0]) : 0
+      let context
+
+      function scan(validate) {
+        const hash = createHash("sha256")
+        const cursor = () => `${count}:${hash.copy().digest("base64url")}`
+        const messages = []
+        let added = 0
+        let prefixEnd
+        let count = 0
+        let verified = !validate || (skip === 0 && cursor() === position)
+        for (const row of steps.iterate()) {
+          if (UNFINISHED.has(row.status)) break
+          const payload = row.payload ?? new Uint8Array()
+          // Frame each payload so equal-length edits anywhere invalidate the cursor.
+          hash.update(`${row.idx}:${row.type}:${row.status}:${payload.length}:`).update(payload)
+          count++
+          if (!verified) {
+            if (count === skip) {
+              if (cursor() !== position) return undefined
+              verified = true
+              prefixEnd = row.idx
+            }
+            continue
+          }
+          if (seek) continue
+          context ??= summary(dataDir, id)
+          const message = decodeMessage(id, context, row, payload)
+          if (message) {
+            added++
+            if (cap && messages.length === cap) messages.shift()
+            messages.push(message)
+          }
+        }
+        if (!verified) return undefined
+        if (cap === undefined) return { messages, position: cursor() }
+        // Fill the rest of the window backwards from the validated prefix.
+        if (prefixEnd !== undefined && messages.length < cap) {
+          const older = []
+          const rows = db.prepare(`SELECT idx, step_type AS type, status, step_payload AS payload FROM steps WHERE idx <= ? AND step_type IN (${MESSAGE_TYPES_SQL}) ORDER BY idx DESC`)
+          context ??= summary(dataDir, id)
+          for (const row of rows.iterate(prefixEnd)) {
+            const message = decodeMessage(id, context, row, row.payload ?? new Uint8Array())
+            if (message) older.push(message)
+            if (older.length + messages.length >= cap) break
+          }
+          return { messages: older.reverse().concat(messages), added, position: cursor() }
+        }
+        return { messages, added, position: cursor() }
+      }
+
+      const result = scan(position !== undefined)
+      return result ? { ...result, restarted: false } : { ...scan(false), restarted: true }
+    } finally {
+      db.close()
+    }
+  }
 
   /** Listings stop after the first few messages. */
   function* conversation(path) {
@@ -356,169 +356,21 @@ export function antigravitySource(dataDir, { fullSweepMs = FULL_SWEEP_MS } = {})
       }
     },
 
-    /** Reverse-order tail reading only the last finished steps in small batches, plus total count and a consistent resume cursor. */
+    /** Count only decoded messages. Reuse a previous count after validating its entire prefix. */
     async tail(path, limit = 50) {
-      const id = basename(path, ".db")
-      const cap = Math.max(1, limit)
-      const db = new DatabaseSync(path, { readOnly: true })
-      try {
-        db.exec("BEGIN")
-        const stopIdx = findStopIdx(db)
-        const meta = finishedSummary(db, stopIdx)
-        if (meta.lastIdx === null) {
-          return { messages: [], total: 0, position: encodeCursor(EMPTY_CURSOR) }
-        }
-        const position = encodeCursor({ ...meta, boundaryDigest: fetchBoundaryDigest(db, meta.lastIdx) })
-        const context = summary(dataDir, id)
-        const collected = []
-        let skipped = 0
-        let beforeIdx = meta.lastIdx + 1
-        let batchSize = Math.min(Math.max(cap * 2, 32), TAIL_BATCH_MAX)
-        let reachedStart = false
-        const stmt = db.prepare(
-          `SELECT idx, step_type AS type, status, step_payload AS payload FROM steps WHERE idx < ? AND step_type IN (${MESSAGE_TYPES_SQL}) AND length(step_payload) > 0 ORDER BY idx DESC LIMIT ?`,
-        )
-
-        while (collected.length < cap) {
-          const rows = stmt.all(beforeIdx, batchSize)
-          if (rows.length === 0) {
-            reachedStart = true
-            break
-          }
-          for (const row of rows) {
-            const message = decodeMessage(id, context, row, row.payload ?? new Uint8Array())
-            if (message) {
-              collected.push(message)
-              if (collected.length === cap) break
-            } else {
-              skipped += 1
-            }
-          }
-          if (collected.length === cap) break
-          if (rows.length < batchSize) {
-            reachedStart = true
-            break
-          }
-          beforeIdx = rows.at(-1).idx
-          batchSize = Math.min(batchSize * 2, TAIL_BATCH_MAX)
-        }
-
-        collected.reverse()
-        const total = reachedStart ? collected.length : Math.max(collected.length, meta.msgSteps - skipped)
-        return { messages: collected, total, position }
-      } finally {
-        db.close()
-      }
+      const cap = Math.max(1, Math.floor(limit) || 1)
+      const cached = tails.get(path)
+      const { messages, position, restarted, added } = scanConversation(path, { position: cached?.position }, cap)
+      const total = (restarted ? 0 : cached?.total ?? 0) + added
+      tails.delete(path)
+      if (tails.size >= 128) tails.delete(tails.keys().next().value)
+      tails.set(path, { position, total })
+      return { messages, total, position }
     },
 
-    /** Messages past `position`, or seek to end with `{ from: "end" }`. A conversation whose earlier steps changed is read again from the top. */
-    async resume(path, { position, from } = {}) {
-      const id = basename(path, ".db")
-      const db = new DatabaseSync(path, { readOnly: true })
-      try {
-        // Keep validation and any replay on the same snapshot, including pending steps.
-        db.exec("BEGIN")
-        const stopIdx = findStopIdx(db)
-
-        if (position === undefined && from === "end") {
-          const meta = finishedSummary(db, stopIdx)
-          const boundaryDigest = fetchBoundaryDigest(db, meta.lastIdx)
-          return { messages: [], position: encodeCursor({ ...meta, boundaryDigest }), restarted: false }
-        }
-
-        let context
-        const fullReplay = (restarted) => {
-          const stmt = stopIdx !== null
-            ? db.prepare("SELECT idx, step_type AS type, status, step_payload AS payload FROM steps WHERE idx < ? ORDER BY idx")
-            : db.prepare("SELECT idx, step_type AS type, status, step_payload AS payload FROM steps ORDER BY idx")
-          const iter = stopIdx !== null ? stmt.iterate(stopIdx) : stmt.iterate()
-          const messages = []
-          const tailRows = []
-          let lastIdx = null
-          let cnt = 0
-          let bytes = 0
-          let sumStatus = 0
-          let sumType = 0
-          let sumIdx = 0
-          for (const row of iter) {
-            const payload = row.payload ?? new Uint8Array()
-            lastIdx = row.idx
-            cnt += 1
-            bytes += payload.length
-            sumStatus += row.status ?? 0
-            sumType += row.type ?? 0
-            sumIdx += row.idx
-            tailRows.push({ idx: row.idx, type: row.type, status: row.status, payload })
-            if (tailRows.length > BOUNDARY_ROWS) tailRows.shift()
-            context ??= summary(dataDir, id)
-            const message = decodeMessage(id, context, row, payload)
-            if (message) messages.push(message)
-          }
-          const boundaryDigest = computeBoundaryDigest(tailRows)
-          return { messages, position: encodeCursor({ lastIdx, cnt, bytes, sumStatus, sumType, sumIdx, boundaryDigest }), restarted }
-        }
-
-        if (position === undefined) return fullReplay(false)
-        const cursor = parseCursor(position)
-        if (!cursor) return fullReplay(true)
-
-        if (cursor.lastIdx !== null) {
-          if (stopIdx !== null && cursor.lastIdx >= stopIdx) return fullReplay(true)
-          const check = db.prepare(
-            "SELECT COUNT(*) AS cnt, COALESCE(SUM(length(step_payload)), 0) AS bytes, COALESCE(SUM(status), 0) AS sumStatus, COALESCE(SUM(step_type), 0) AS sumType, COALESCE(SUM(idx), 0) AS sumIdx FROM steps WHERE idx <= ?",
-          ).get(cursor.lastIdx)
-          if (
-            !check
-            || check.cnt !== cursor.cnt
-            || check.bytes !== cursor.bytes
-            || check.sumStatus !== cursor.sumStatus
-            || check.sumType !== cursor.sumType
-            || check.sumIdx !== cursor.sumIdx
-          ) {
-            return fullReplay(true)
-          }
-          if (fetchBoundaryDigest(db, cursor.lastIdx) !== cursor.boundaryDigest) return fullReplay(true)
-        }
-
-        let newRows
-        if (cursor.lastIdx === null) {
-          newRows = stopIdx !== null
-            ? db.prepare("SELECT idx, step_type AS type, status, step_payload AS payload FROM steps WHERE idx < ? ORDER BY idx").all(stopIdx)
-            : db.prepare("SELECT idx, step_type AS type, status, step_payload AS payload FROM steps ORDER BY idx").all()
-        } else {
-          newRows = stopIdx !== null
-            ? db.prepare("SELECT idx, step_type AS type, status, step_payload AS payload FROM steps WHERE idx > ? AND idx < ? ORDER BY idx").all(cursor.lastIdx, stopIdx)
-            : db.prepare("SELECT idx, step_type AS type, status, step_payload AS payload FROM steps WHERE idx > ? ORDER BY idx").all(cursor.lastIdx)
-        }
-
-        if (newRows.length === 0) return { messages: [], position, restarted: false }
-
-        const messages = []
-        let lastIdx = cursor.lastIdx
-        let cnt = cursor.cnt
-        let bytes = cursor.bytes
-        let sumStatus = cursor.sumStatus
-        let sumType = cursor.sumType
-        let sumIdx = cursor.sumIdx
-        context ??= summary(dataDir, id)
-        for (const row of newRows) {
-          const payload = row.payload ?? new Uint8Array()
-          lastIdx = row.idx
-          cnt += 1
-          bytes += payload.length
-          sumStatus += row.status ?? 0
-          sumType += row.type ?? 0
-          sumIdx += row.idx
-          const message = decodeMessage(id, context, row, payload)
-          if (message) messages.push(message)
-        }
-        const boundaryDigest = newRows.length >= BOUNDARY_ROWS
-          ? computeBoundaryDigest(newRows.slice(-BOUNDARY_ROWS))
-          : fetchBoundaryDigest(db, lastIdx)
-        return { messages, position: encodeCursor({ lastIdx, cnt, bytes, sumStatus, sumType, sumIdx, boundaryDigest }), restarted: false }
-      } finally {
-        db.close()
-      }
+    /** Messages past position. Replay from the start if any earlier step changed. */
+    async resume(path, options) {
+      return scanConversation(path, options)
     },
   }
 }
