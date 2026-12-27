@@ -963,7 +963,7 @@ const itemFilePathsColumn = sql<string[] | null>`CASE WHEN ${everyplaceItems.fil
   .mapWith(parseFilePaths)
   .as("file_paths")
 
-const skillFrontmatterSql = sql<string>`CASE
+const skillFrontmatterSql = (unclosed: string) => sql<string>`CASE
   WHEN ${everyplaceItems.kind} <> 'skill'
     OR (
       substr(${everyplaceItems.body}, 1, 4) <> '---' || char(10)
@@ -982,7 +982,7 @@ const skillFrontmatterSql = sql<string>`CASE
     THEN substr(${everyplaceItems.body}, 1, instr(${everyplaceItems.body}, char(10) || '---' || char(13) || char(10)) + 5)
   WHEN substr(${everyplaceItems.body}, -4) = char(10) || '---'
     THEN ${everyplaceItems.body}
-  ELSE '---' || char(10)
+  ELSE ${unclosed}
 END`
 
 const inlineSummaryBodySql = sql`(${everyplaceItems.kind} = 'connection'
@@ -1001,7 +1001,7 @@ function parseOptionalNumber(raw: unknown): number | null {
   return raw === null || raw === undefined ? null : Number(raw)
 }
 
-const itemSummaryBodyColumn = sql<string>`CASE WHEN ${inlineSummaryBodySql} THEN ${everyplaceItems.body} ELSE ${skillFrontmatterSql} END`.as("body")
+const itemSummaryBodyColumn = sql<string>`CASE WHEN ${inlineSummaryBodySql} THEN ${everyplaceItems.body} ELSE ${skillFrontmatterSql("---\n")} END`.as("body")
 const itemSummaryBodyLengthColumn = sql<number | null>`CASE WHEN ${inlineSummaryBodySql} THEN NULL ELSE length(${everyplaceItems.body}) END`
   .mapWith(parseOptionalNumber)
   .as("body_length")
@@ -1045,7 +1045,7 @@ function workspaceItemsQuery(db: Db, userId: string, workspaceId: string, since?
   // One D1 batch round-trip either way. `since` omits bodies and files in SQL while it matches the stored revision.
   const changed = ne(everyplaceWorkspaces.revision, sinceRevision)
   const sinceBody = bodyMode === "summary"
-    ? sql<string>`CASE WHEN ${changed} THEN (CASE WHEN ${inlineSummaryBodySql} THEN ${everyplaceItems.body} ELSE ${skillFrontmatterSql} END) ELSE '' END`.as("body")
+    ? sql<string>`CASE WHEN ${changed} THEN (CASE WHEN ${inlineSummaryBodySql} THEN ${everyplaceItems.body} ELSE ${skillFrontmatterSql("---\n")} END) ELSE '' END`.as("body")
     : sql<string>`CASE WHEN ${changed} THEN ${everyplaceItems.body} ELSE '' END`.as("body")
   const sinceBodyLength = sql<number | null>`CASE WHEN ${changed} AND NOT (${inlineSummaryBodySql}) THEN length(${everyplaceItems.body}) END`
     .mapWith(parseOptionalNumber)
@@ -1426,7 +1426,7 @@ export async function getDoctorWorkspace(db: Db, userId: string, workspaceId: st
       id: everyplaceItems.id,
       kind: everyplaceItems.kind,
       name: everyplaceItems.name,
-      body: skillFrontmatterSql.as("body"),
+      body: skillFrontmatterSql("").as("body"),
       bodyLength: sql<number>`length(${everyplaceItems.body})`.mapWith(Number).as("body_length"),
     })
       .from(everyplaceItems)

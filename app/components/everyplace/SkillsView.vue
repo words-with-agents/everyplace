@@ -11,7 +11,7 @@ import { skillSource } from "../../utils/skill-source"
 import { availableUpdates } from "../../utils/skill-review"
 import { isDesign } from "../../utils/design-sheet"
 import { DESIGN_SHEET } from "../../../shared/design-sheet"
-import { estimateTokens } from "../../../shared/doctor"
+import { estimateTokens, itemBodyLength } from "../../../shared/doctor"
 import { skillFields } from "../../../shared/skill-fields"
 import type { SkillUsageSummary } from "../../../shared/usage-view"
 import type { Item, WorkspaceDetail } from "../../../shared/workspace"
@@ -230,7 +230,7 @@ const rows = computed(() => {
       items: [skill],
       calls: entry?.calls ?? (hasRows ? 0 : undefined),
       errors: entry?.errors ?? (hasRows ? 0 : undefined),
-      tokens: estimateTokens(skill.bodyLength ?? skill.body.length),
+      tokens: estimateTokens(itemBodyLength(skill)),
     }
   }).filter(row => {
     if (filter.value === "designs") return row.skill.design

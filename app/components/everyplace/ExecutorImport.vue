@@ -60,7 +60,7 @@ async function hydrateCollidingItems(value: unknown, server = ""): Promise<Retur
       const byId = new Map(full.items.map(item => [item.id, item]))
       for (const item of colliding) {
         const fetched = byId.get(item.id)
-        if (!fetched || fetched.bodyDeferred) throw new HydrateImportError("Incomplete item body")
+        if (!fetched || fetched.id !== item.id || fetched.version !== item.version || fetched.bodyDeferred) throw new HydrateImportError("Incomplete item body")
         next.set(itemCacheKey(item), fetched)
       }
     } else {
@@ -69,7 +69,7 @@ async function hydrateCollidingItems(value: unknown, server = ""): Promise<Retur
         while (queue.length) {
           const item = queue.shift()!
           const fetched = await $fetch<Item>(`/api/workspaces/${workspaceId}/items/${item.id}`)
-          if (!fetched || fetched.bodyDeferred) throw new HydrateImportError("Incomplete item body")
+          if (!fetched || fetched.id !== item.id || fetched.version !== item.version || fetched.bodyDeferred) throw new HydrateImportError("Incomplete item body")
           next.set(itemCacheKey(item), fetched)
         }
       })
@@ -137,7 +137,12 @@ const workspaceItems = computed(() => {
   if (!hydratedItems.value.size) return props.workspace.items
   return props.workspace.items.map(item => hydratedItems.value.get(itemCacheKey(item)) ?? item)
 })
-const workspaceIndex = computed(() => entries.value.length ? indexImportItems(workspaceItems.value) : undefined)
+const reviewStale = computed(() => {
+  if (!entries.value.length) return false
+  const keys = new Set(entries.value.map(row => `${row.kind}\0${row.name}`))
+  return workspaceItems.value.some(item => item.bodyDeferred && keys.has(`${item.kind}\0${item.name}`))
+})
+const workspaceIndex = computed(() => entries.value.length && !reviewStale.value ? indexImportItems(workspaceItems.value) : undefined)
 const imported = computed(() => workspaceItems.value.filter(item => item.kind === "connection" && item.source === source))
 const viaExecutor = computed(() => imported.value.filter(item => {
   const url = new URL(item.body)
@@ -361,7 +366,8 @@ async function save() {
         <p v-if="skipped.length" role="alert" class="text-warning">
           Skipped invalid entries at positions {{ skipped.join(", ") }}. Correct those entries and choose the file again to retry.
         </p>
-        <p v-if="failure && !rows.length && !inventory" role="alert" class="text-error">{{ failure }}</p>
+        <p v-if="reviewStale" role="alert" class="text-error">Library items changed. Choose the file again to review the latest versions.</p>
+        <p v-else-if="failure && !rows.length && !inventory" role="alert" class="text-error">{{ failure }}</p>
         <UiButton variant="outline" icon="i-lucide-file-up" :disabled="busy" :label="rows.length || inventory ? 'Choose another file' : 'Choose file'" @click="choose()" />
       </div>
     </template>

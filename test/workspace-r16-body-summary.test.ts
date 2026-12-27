@@ -359,7 +359,8 @@ test("SQL frontmatter extraction matches skillFields(), diagnoseItems(), and sta
     { name: "07-hr-lf", body: "---\nname: 07-hr-lf\ndescription: Has HR in body\n---\n\nPart 1\n\n---\n\nPart 2\n" },
     { name: "07-hr-mixed-crlf", body: "---\r\nname: 07-hr-mixed-crlf\r\ndescription: CRLF frontmatter with LF HR\r\n---\r\n\r\nPart 1\n---\nPart 2\n" },
     // 8. Multi-byte UTF-8 (accents, CJK, emoji)
-    { name: "08-utf8", body: "---\nname: 08-utf8\ndescription: \"Español café 日本語\"\n---\n\nContenido en español 日本語 y más texto.\n" },
+    { name: "08-utf8", body: "---\nname: 08-utf8\ndescription: \"Español café 日本語\"\n---\n\n😀 Contenido en español 日本語 y más texto.\n" },
+    { name: "08-limit", body: "x".repeat(39_999) + "😀" },
     // 9. Empty body
     { name: "09-empty", body: "" },
     // 10. Very long skill (>40,000 chars) to verify diagnoseItems() length warning parity!
@@ -943,7 +944,7 @@ test("ExecutorImport hydrates colliding deferred items before importStatus and l
       rows: { name: string; status: string }[]
       failure: string
     } | undefined
-    const ws = makeWorkspace(items)
+    const ws = vue.shallowReactive(makeWorkspace(items))
     const app = renderer.createApp({
       setup() {
         return () => vue.h(comp, {
@@ -958,6 +959,7 @@ test("ExecutorImport hydrates colliding deferred items before importStatus and l
     t.after(() => app.unmount())
     return {
       get state() { return state! },
+      ws,
       upload(payload: unknown) {
         const text = JSON.stringify(payload)
         return changeHandler!([{ size: Buffer.byteLength(text), text: async () => text }])
@@ -1016,6 +1018,8 @@ test("ExecutorImport hydrates colliding deferred items before importStatus and l
       "AGENTS.md": "Saved",
       "brand-new": "Available",
     })
+    importer.ws.items = deferredWorkspaceItems.map(item => item.id === "it_same_skill" ? { ...item, version: 2 } : item)
+    assert.deepEqual(importer.state.rows, [])
   }
 
   // Case 1b: Profile-targeted legacy skill upload hydrates deferred skill so legacySkillUpdate matches byte-for-byte!
