@@ -91,7 +91,6 @@ export function open(data, { create = true } = {}) {
   mkdirSync(join(data, "usage"), { recursive: true, mode: 0o700 })
   if (!create) return new DatabaseSync(file, { readOnly: true })
   const db = openLocalStore(file)
-  const hadModelCosts = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'daily_model_costs'").get())
   db.exec(`
     PRAGMA cache_size = -16384;
     CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -114,6 +113,9 @@ export function open(data, { create = true } = {}) {
       calls INTEGER NOT NULL, input INTEGER, cache_read INTEGER, cache_write INTEGER, output INTEGER,
       PRIMARY KEY (day, source, name)
     ) WITHOUT ROWID;
+    -- Invalidate before publishing the new table, even if migration is interrupted.
+    DELETE FROM meta WHERE key = 'daily_cache_ok'
+      AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'daily_model_costs');
     -- 2 years, same as events, pruned with events
     CREATE TABLE IF NOT EXISTS daily_model_costs (
       day TEXT NOT NULL, name TEXT NOT NULL, actor TEXT NOT NULL, project TEXT NOT NULL,
@@ -171,7 +173,6 @@ export function open(data, { create = true } = {}) {
       DELETE FROM meta WHERE key = 'daily_cache_ok';
     END;
   `)
-  if (!hadModelCosts) clearDailyCacheOk(db)
   const version = db.prepare("PRAGMA user_version")
   if (version.get().user_version < 4) {
     try {
@@ -436,10 +437,11 @@ export const dailyModelCostsQuery = (column) => `
   WHERE day >= ? AND day < ?
   GROUP BY ${column}, name`
 
-export function hasMeasuredCosts(db) {
+export function costAttribution(db) {
   const hasTable = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'model_attribution'").get()
-  if (!hasTable) return false
-  return Boolean(db.prepare("SELECT 1 FROM model_attribution WHERE cost_usd IS NOT NULL LIMIT 1").get())
+  if (!hasTable) return { available: false, includeMeasured: false }
+  const measured = db.prepare("SELECT 1 FROM model_attribution WHERE cost_usd IS NOT NULL LIMIT 1").get()
+  return { available: true, includeMeasured: Boolean(measured) }
 }
 
 export function groupedModelCostsQuery({ dimExpr, joinAttribution, joinSession, includeMeasured = joinAttribution }) {

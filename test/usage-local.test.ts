@@ -1556,7 +1556,17 @@ test("usageCosts matches raw events across all groupBy modes, mutations, trigger
     INSERT OR REPLACE INTO meta (key, value) VALUES ('daily_cache_ok', '1');
   `)
   assert.equal(dailyCacheReady(legacy), false, "legacy DB without daily_model_costs must report dailyCacheReady=false")
-  legacy.close()
+  legacy.exec("ALTER TABLE model_attribution RENAME TO saved_attribution")
+  try {
+    for (const groupBy of ["actor", "run"]) {
+      const rows = await usageCosts(where, { groupBy, from, to, skipCollect: true })
+      assert.deepEqual(rows.map((row: any) => row.key), ["unknown"])
+      assert.ok(rows[0].calls > 0)
+    }
+  } finally {
+    legacy.exec("ALTER TABLE saved_attribution RENAME TO model_attribution")
+    legacy.close()
+  }
   await checkAllModes("legacy-readonly-fallback", true)
 
   openUsage(data).close()

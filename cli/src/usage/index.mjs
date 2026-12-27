@@ -8,8 +8,8 @@ import { attribution } from "./attribution.mjs"
 import { aggregateUsage } from "./model-library.mjs"
 import { readNew } from "./read.mjs"
 import {
-  clearDailyCacheOk, dailyCacheReady, dailyModelCostsQuery, dailySummaryFromQuery, dailySummaryQuery,
-  dailyTokensFromQuery, dailyTokensQuery, DAY, EVENT_KEEP_MS, groupedModelCostsQuery, hasher, hasMeasuredCosts,
+  clearDailyCacheOk, costAttribution, dailyCacheReady, dailyModelCostsQuery, dailySummaryFromQuery, dailySummaryQuery,
+  dailyTokensFromQuery, dailyTokensQuery, DAY, EVENT_KEEP_MS, groupedModelCostsQuery, hasher,
   isDailyCacheOk, open, rebuildDailyCacheInTx, recentQuery, refreshDailyDays, setDailyCacheOk, skillSamplesQuery,
   summaryQuery, tokensQuery, utcDayRange, writer,
 } from "./store.mjs"
@@ -971,9 +971,10 @@ export async function usageCosts(where, { groupBy = "actor", from, to, skipColle
     }
     const links = groupBy === "pr" ? pullRequests(where, hasher(db)) : null
     const spec = EVENT_COST_SPEC.get(groupBy) ?? { dimExpr: "NULL", needAttr: false, needSession: false }
-    const includeMeasured = hasMeasuredCosts(db)
-    const joinAttribution = spec.needAttr || includeMeasured
-    const sql = groupedModelCostsQuery({ dimExpr: spec.dimExpr, joinAttribution, joinSession: spec.needSession, includeMeasured })
+    const { available, includeMeasured } = costAttribution(db)
+    const joinAttribution = (spec.needAttr && available) || includeMeasured
+    const dimExpr = spec.needAttr && !available ? "NULL" : spec.dimExpr
+    const sql = groupedModelCostsQuery({ dimExpr, joinAttribution, joinSession: spec.needSession, includeMeasured })
     const rows = db.prepare(sql).iterate(start, end)
     return aggregateGroupedCosts(rows, { groupBy, links })
   }
