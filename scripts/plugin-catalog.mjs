@@ -76,15 +76,15 @@ export const openai = "https://openai.com/business/plugins/"
 
 // The HTML only contains the first page of each category. The public sitemaps
 // enumerate every slug. Rebuild URLs on the known origin and check the total.
-export async function openaiListings(html, download) {
+export async function openaiListings(html, download, { retryDelayMs = 2000 } = {}) {
   const line = records(html).find(row => row.includes('"initialResults":') && row.includes('"business/plugins/'))
   const groups = line && JSON.parse(line.slice(line.indexOf(":") + 1))[3]?.initialResults
   const main = groups?.[0]
   if (!main?.items?.length || !Number.isSafeInteger(main.total)) throw new Error("Missing OpenAI directory")
-  const index = await retry(() => download("https://openai.com/sitemap.xml"))
+  const index = await retry(() => download("https://openai.com/sitemap.xml"), retryDelayMs)
   const categories = new Set(Array.from(index.matchAll(/<loc>https:\/\/openai\.com\/sitemap\.xml\/(plugins-[a-z0-9-]+)\/<\/loc>/g), m => m[1]))
   const xmls = await Readable.from([...categories]).map(
-    category => retry(() => download("https://openai.com/sitemap.xml/" + category + "/")),
+    category => retry(() => download("https://openai.com/sitemap.xml/" + category + "/"), retryDelayMs),
     { concurrency: 6 },
   ).toArray()
   const ids = new Set()
@@ -129,9 +129,9 @@ export function installId(html, title) {
 }
 
 // A challenge says nothing about installation. Only retire confirmed removals.
-async function checkChat(id, provider, link, download, report) {
+async function checkChat(id, provider, link, download, report, retryDelayMs) {
   try {
-    await retry(() => download(link))
+    await retry(() => download(link), retryDelayMs)
     report(id, provider, "URL reachable")
     return true
   } catch (error) {
@@ -141,7 +141,7 @@ async function checkChat(id, provider, link, download, report) {
   }
 }
 
-async function checkStore(provider, selected, prior, download, report) {
+async function checkStore(provider, selected, prior, download, report, retryDelayMs) {
   let incomplete = false
   // Bound requests while keeping feed order independent of network latency.
   const pages = Readable.from(selected).map(async ({ id, name, description, slug, tier, rank, kind, endpoint }) => {
@@ -149,7 +149,7 @@ async function checkStore(provider, selected, prior, download, report) {
     const url = slug ? marketplace + "/" + slug : openai + id + "/"
     let page
     try {
-      page = await retry(() => download(url))
+      page = await retry(() => download(url), retryDelayMs)
     } catch (error) {
       report(id, provider, "Listing unavailable", true)
       if ([404, 410].includes(error.status)) prior.delete(key)
@@ -179,7 +179,7 @@ async function checkStore(provider, selected, prior, download, report) {
     }
     if (prior.has(id) && prior.get(id).pluginId !== pluginId) report(id, provider, "Install ID changed", true)
     const link = pluginSetup([id], [{ id, name: id, chatgpt: pluginId }]).links.ChatGPT
-    if (await checkChat(id, "ChatGPT install", link, download, report) === false) {
+    if (await checkChat(id, "ChatGPT install", link, download, report, retryDelayMs) === false) {
       prior.delete(id)
       return
     }
@@ -196,8 +196,8 @@ async function checkStore(provider, selected, prior, download, report) {
   return { result, incomplete }
 }
 
-async function checkClaude(prior, download, report) {
-  const html = await retry(() => download(marketplace))
+async function checkClaude(prior, download, report, retryDelayMs) {
+  const html = await retry(() => download(marketplace), retryDelayMs)
   const directory = listings(html)
   const selected = selectListings(directory)
   report("directory", "Claude", directory.items.length + " connectors, " + directory.plugins.length + " plugins, " + selected.length + " verified")
@@ -206,7 +206,7 @@ async function checkClaude(prior, download, report) {
   if (missing.length > baseline.length / 2) throw new Error("Too few known listings")
   for (const plugin of missing) report(plugin.id, "Claude", "Listing or publisher changed", true)
   const previous = [...prior.values()]
-  const { result } = await checkStore("Claude", selected, prior, download, report)
+  const { result } = await checkStore("Claude", selected, prior, download, report, retryDelayMs)
   // Losing the plugin verification field alone can leave most of the directory intact.
   for (const isPlugin of [true, false]) {
     const count = entries => entries.filter(item => (item.kind === "plugin") === isPlugin).length
@@ -217,12 +217,12 @@ async function checkClaude(prior, download, report) {
   return result
 }
 
-async function checkOpenAI(prior, download, report) {
-  const html = await retry(() => download(openai))
-  const { selected, total } = await openaiListings(html, download)
+async function checkOpenAI(prior, download, report, retryDelayMs) {
+  const html = await retry(() => download(openai), retryDelayMs)
+  const { selected, total } = await openaiListings(html, download, { retryDelayMs })
   report("directory", "OpenAI", total + " entries, " + selected.length + " candidates")
   const minimum = Math.max(5, prior.size / 2, total / 2)
-  const { result, incomplete } = await checkStore("OpenAI", selected, prior, download, report)
+  const { result, incomplete } = await checkStore("OpenAI", selected, prior, download, report, retryDelayMs)
   if (result.length < minimum) throw new Error("Too few matching OpenAI pages")
   return { result, incomplete }
 }
@@ -292,11 +292,11 @@ export async function read(url) {
   return response.text()
 }
 
-async function retry(operation) {
+async function retry(operation, delayMs = 2000) {
   try {
     return await operation()
   } catch {
-    await new Promise(resolve => setTimeout(resolve, 2000))
+    if (delayMs > 0) await new Promise(resolve => setTimeout(resolve, delayMs))
     return operation()
   }
 }
@@ -415,7 +415,7 @@ async function publicChecks(feed, endpoints, publishers, options) {
   return checks.sort((a, b) => a.id.localeCompare(b.id, "en") || a.source.localeCompare(b.source, "en"))
 }
 
-export async function inspectCatalog(report, { download = read, documentation, probe = checkMcp, previous } = {}) {
+export async function inspectCatalog(report, { download = read, documentation, probe = checkMcp, previous, retryDelayMs = 2000 } = {}) {
   const updates = { version: 1, unavailable: [], checks: [] }
   // Keep discovery inputs in memory only. Never probe a URL from a saved feed.
   const endpoints = new Map()
@@ -424,7 +424,7 @@ export async function inspectCatalog(report, { download = read, documentation, p
   const claudePrior = new Map(previous?.listings.map(item => [item.slug, item]))
   const openaiPrior = new Map(previous?.openai?.map(item => [item.id, item]))
   try {
-    const result = await checkClaude(claudePrior, download, report)
+    const result = await checkClaude(claudePrior, download, report, retryDelayMs)
     updates.listings = parse(catalogFeed.entries.listings, result)
     for (const item of result) if (item.endpoint) endpoints.set(item.slug, item.endpoint)
   } catch (error) {
@@ -433,7 +433,7 @@ export async function inspectCatalog(report, { download = read, documentation, p
     report("directory", "Claude", "Keeping previous listings", true)
   }
   try {
-    const { result, incomplete } = await checkOpenAI(openaiPrior, download, report)
+    const { result, incomplete } = await checkOpenAI(openaiPrior, download, report, retryDelayMs)
     updates.openai = parse(catalogFeed.entries.openai, result)
     // A missing page can hide a shared domain. Exact installation matches
     // on other pages are still safe to check against reviewed documentation.
@@ -461,7 +461,7 @@ export async function inspectCatalog(report, { download = read, documentation, p
     const last = previous?.checks?.find(item => !item.source && item.id === id)
     const [sources, probed] = await Promise.all([
       publicSources(id, mcp, last, download, note),
-      retry(() => probe({ id, mcp })).then(
+      retry(() => probe({ id, mcp }), retryDelayMs).then(
         step => ({ ok: true, step }),
         error => ({ ok: false, error }),
       ),
@@ -496,17 +496,17 @@ export async function inspectCatalog(report, { download = read, documentation, p
 
   const chatReports = await Promise.all(Object.entries(pluginSetup(["gmail"]).links).map(async ([provider, link]) => {
     const notes = []
-    await checkChat("chat", provider, link, download, (...args) => notes.push(args))
+    await checkChat("chat", provider, link, download, (...args) => notes.push(args), retryDelayMs)
     return notes
   }))
   for (const notes of chatReports) {
     for (const args of notes) report(...args)
   }
   const install = pluginSetup(["notion"]).links.ChatGPT
-  const reachable = await checkChat("notion", "ChatGPT install", install, download, report)
+  const reachable = await checkChat("notion", "ChatGPT install", install, download, report, retryDelayMs)
   updates.notionInstall = reachable ?? previous?.notionInstall ?? true
   try {
-    const docs = await retry(() => download("https://www.notion.com/help/notion-mcp"))
+    const docs = await retry(() => download("https://www.notion.com/help/notion-mcp"), retryDelayMs)
     const url = "https://chatgpt.com/plugins/" + getPlugin("notion").chatgpt + "?install=&amp;prompt="
     updates.notionInstall &&= docs.includes(url)
     report("notion", "ChatGPT", updates.notionInstall ? "Install link in provider documentation" : "Install link changed", !updates.notionInstall)

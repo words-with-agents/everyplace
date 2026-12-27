@@ -101,7 +101,7 @@ const page = stream([...baseline.map(plugin => ({
 })), ...Array(100).fill({})])
 
 test("a broken source cannot produce a replacement catalog", async () => {
-  await assert.rejects(inspectCatalog(() => {}, { download: async () => stream([remote, ...Array(100).fill({})]) }), /Too few known/)
+  await assert.rejects(inspectCatalog(() => {}, { retryDelayMs: 0, download: async () => stream([remote, ...Array(100).fill({})]) }), /Too few known/)
 })
 
 test("losing Claude plugin verification cannot silently remove plugins while connectors still match", async () => {
@@ -110,6 +110,7 @@ test("losing Claude plugin verification cannot silently remove plugins while con
     unavailable: [],
   }
   const result = await inspectCatalog(() => {}, {
+    retryDelayMs: 0,
     previous,
     async download(url) {
       if (url === marketplace) return page.replace("anthropicVerified", "missingVerification")
@@ -126,6 +127,7 @@ test("withdraw changed listings and confirmed removals while keeping transient f
   const reports = []
   const saved = [{ id: "gmail", pluginId: pluginId(1), description: "Mail" }]
   const result = await inspectCatalog((...args) => reports.push(args), {
+    retryDelayMs: 0,
     previous: { version: 1, listings: [], openai: saved, unavailable: ["figma", "notion", "dropbox"], notionInstall: true },
     async download(url) {
       if (url === marketplace) return page
@@ -216,7 +218,7 @@ test("the public feed accepts large directories and preserves only positive rank
 
 test("OpenAI enumerates all categories, deduplicates entries and checks the directory total", async () => {
   const all = [...slugs, "dropbox", "unmatched"]
-  const discover = (html, ids = all) => openaiListings(html, sitemaps(ids))
+  const discover = (html, ids = all) => openaiListings(html, sitemaps(ids), { retryDelayMs: 0 })
   await assert.rejects(discover(directory(featured, all.length), slugs), /Incomplete/)
   await assert.rejects(discover(directory(featured), [...slugs.slice(1), "unknown"]), /disagree/)
   const result = await discover(directory(featured, all.length))
@@ -335,6 +337,7 @@ test("probe verified connectors and unique OpenAI publisher matches without expo
   const refresh = (previous, missingWebsite = false) => inspectCatalog((id, source, result, failed) => {
     if (failed && id === "directory") failures.push(source)
   }, {
+    retryDelayMs: 0,
     previous: previous ?? {
       listings: [], unavailable: [],
       checks: Array.from({ length: 3 }, (_, i) => ({ id: "app-" + i, source: "MCP Registry", step: "tools/list" })),
@@ -417,6 +420,7 @@ test("an outage in Claude preserves only its old listings while the other public
   const previous = { version: 1, listings: [{ id: "notion", slug: "notion", description: "Notes" }], unavailable: [], notionInstall: true }
   const repo = { full_name: "notion/renamed", private: false, fork: false, archived: false, disabled: false, stargazers_count: 21, pushed_at: "2026-01-02T00:00:00Z" }
   const result = await inspectCatalog(() => {}, {
+    retryDelayMs: 0,
     previous,
     async download(url) {
       if (url === marketplace) return "offline"
@@ -476,6 +480,7 @@ for (const failure of ["retired install", "invalid metadata"]) {
     }
     if (failure === "invalid metadata") items[0].layout.shortDescription = "x".repeat(501)
     const result = await inspectCatalog(() => {}, {
+      retryDelayMs: 0,
       previous,
       async download(url) {
         if (url === openai) return directory(items)
@@ -523,7 +528,7 @@ test("openaiListings and inspectCatalog run sitemaps, pinned checks and chat lin
     } finally {
       sitemapInFlight--
     }
-  })
+  }, { retryDelayMs: 0 })
   assert.ok(sitemapMaxInFlight > 1, `expected parallel sitemap fetches, got max=${sitemapMaxInFlight}`)
   assert.ok(sitemapMaxInFlight <= 6, `expected sitemap concurrency <= 6, got max=${sitemapMaxInFlight}`)
   assert.deepEqual(listingsResult.selected.map(item => item.id), categoryIds)
@@ -539,6 +544,7 @@ test("openaiListings and inspectCatalog run sitemaps, pinned checks and chat lin
   let chatMaxInFlight = 0
   const chatLinks = Object.entries(pluginSetup(["gmail"]).links)
   const result = await inspectCatalog((...args) => reports.push(args), {
+    retryDelayMs: 0,
     previous: { version: 1, listings: [], openai: [], unavailable: [] },
     async download(url) {
       if (url === marketplace) return page

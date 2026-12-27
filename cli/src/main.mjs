@@ -338,7 +338,7 @@ function checkSyncPairing(file, config) {
 }
 
 /** One poll. Returns the profile revision now on disk. */
-export async function syncOnce({ config, where, since, applied, log, jobs = false, tailscale = false, shareAgentFiles = false, reportAgentFiles = true, adopt = [], env = process.env, watchCache, hooks }) {
+export async function syncOnce({ config, where, since, applied, log, jobs = false, tailscale = false, shareAgentFiles = false, reportAgentFiles = true, adopt = [], env = process.env, watchCache, hooks, diskCheck: checkDisk = diskCheck }) {
   const { config: file, store, home } = where
   checkSyncPairing(file, config)
   const [
@@ -451,7 +451,7 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
   }
   const { saveSessionPolicy } = await import("./link-policy.mjs")
   checkSyncPairing(file, config)
-  const diskPromise = res.doctorId && !res.skillsOnly ? diskCheck(home, env) : undefined
+  const diskPromise = res.doctorId && !res.skillsOnly ? checkDisk(home, env) : undefined
   let prefetchedPromise = res.items && res.modelRules
     ? import("./models.mjs").then(({ refreshProviderModels }) => refreshProviderModels(where, res.modelRules))
     : undefined
@@ -620,7 +620,7 @@ export async function uploadUsage(where, config, usageDays, cache, now = Date.no
   return true
 }
 
-export async function main(argv, { env = process.env, log = console.log, input = process.stdin, output = process.stdout, service: serviceDeps = {} } = {}) {
+export async function main(argv, { env = process.env, log = console.log, input = process.stdin, output = process.stdout, service: serviceDeps = {}, minIntervalMs = 5000, diskCheck: checkDisk = diskCheck, startupWaitMs } = {}) {
   if (argv[0] === "triage") {
     const { triage } = await import("./triage.mjs")
     return triage(argv.slice(1), paths(env), env, log)
@@ -650,7 +650,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
     const [{ accounts }, { claudePool }] = await Promise.all([import("./accounts.mjs"), import("./setup.mjs")])
     const pool = claudePool(where.home, env)
     const config = readConfig(where.config)
-    const refresh = () => syncOnce({ config, where, since: -1, applied: -1, log, env, reportAgentFiles: false })
+    const refresh = () => syncOnce({ config, where, since: -1, applied: -1, log, env, reportAgentFiles: false, diskCheck: checkDisk })
     return accounts(argv.slice(1), { pool, config, post, log, home: where.home, env, refresh, runPool: async (args, dir) => (await import("./teleproxy-commands.mjs")).poolCommand(args, { ...env, TELEPROXY_POOL_DIR: dir }) })
   }
   if (argv[0] === "recovery") {
@@ -1068,7 +1068,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
       writeConfig(where.config, config)
       log(`Paired ${name} with ${paired.workspaceName}.`)
       if (!values.watch) {
-        const revision = await syncOnce({ config, where, since: -1, applied: -1, log, env })
+        const revision = await syncOnce({ config, where, since: -1, applied: -1, log, env, diskCheck: checkDisk })
         if (revision < 0) return 2
         log(`Keep it in sync with: ${cli} sync --watch`)
         return 0
@@ -1126,7 +1126,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
       throw new Error("Run everyplace connections check [--probe] [--json].")
     }
     const { checkConnections } = await import("./connections.mjs")
-    return checkConnections(where.store, env, log, values.json, values.probe)
+    return checkConnections(where.store, env, log, values.json, values.probe, { startupWaitMs })
   }
 
   if (command === "sidecars") {
@@ -1246,7 +1246,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
       const report = importSidecars({ from: resolve(values["sidecars-from"]), dir: where.sidecars, home: where.home, store: where.store, refresh: values["refresh-sidecars"], adopt })
       for (const line of describeImport(report, where.sidecars)) log(line)
     }
-    const interval = Math.max(5, Number(values.interval ?? 30)) * 1000
+    const interval = Math.max(minIntervalMs, Number(values.interval ?? 30) * 1000)
     if (!Number.isFinite(interval)) throw new Error("Specify an interval in seconds.")
     const files = await import("./files.mjs")
     isSkillsOnly ??= makePairingChecks(where, skillsOnly, files).isSkillsOnly
@@ -1284,7 +1284,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
         nextRecovery = Date.now() + 30 * 60_000
       }
       try {
-        applied = since = await syncOnce({ config, where, since, applied, log, env, jobs: values.jobs, tailscale: values.tailscale, shareAgentFiles: values["share-agent-files"], adopt, watchCache, hooks: values.watch ? takeHooks : undefined })
+        applied = since = await syncOnce({ config, where, since, applied, log, env, jobs: values.jobs, tailscale: values.tailscale, shareAgentFiles: values["share-agent-files"], adopt, watchCache, hooks: values.watch ? takeHooks : undefined, diskCheck: checkDisk })
         if (!restoringBundles && existsSync(join(where.data, "private/bundle-requests"))) {
           restoringBundles = import("./bundle-transfer.mjs")
             .then(({ retryBundles }) => retryBundles(where, config, { log, post }, restoreController.signal, bundleBackoff))

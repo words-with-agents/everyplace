@@ -6,7 +6,7 @@ import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { test, type TestContext } from "node:test"
+import { describe, test, type TestContext } from "node:test"
 import { fileURLToPath } from "node:url"
 import { isDeepStrictEqual } from "node:util"
 // @ts-expect-error plain JavaScript helper
@@ -75,6 +75,7 @@ const scriptJson = (reply: any) => JSON.parse(text(reply))
 // ---------------------------------------------------------------------------------------------
 // Harness self-tests, green today.
 
+describe("connection setup", { concurrency: 4 }, () => {
 test("setup harness: the fake authorization server issues a refresh token only with access_type=offline", async t => {
   const server = await authServer(t)
   const redirect = "http://127.0.0.1:9/callback/fixture"
@@ -787,4 +788,5 @@ test("setup C8: google-access is restored around check --probe and scripts", () 
   assert.match(body, /connections check --probe/)
   assert.match(body, /\bexecute\b/)
   assert.doesNotMatch(body, /\bdescribe\b/, "no describe tool")
+})
 })

@@ -309,7 +309,7 @@ test("pair --watch keeps the new computer in sync until its pairing is removed",
   const server = await deviceServer(db)
   t.after(() => server.close())
   server.approve("u1", ws!.id)
-  const watching: Promise<number> = main(["pair", "--watch", "--profile", ws!.id, "--interval", "5", "--server", server.url], { env, log: (line: string) => log.push(line) })
+  const watching: Promise<number> = main(["pair", "--watch", "--profile", ws!.id, "--interval", "0.05", "--server", server.url], { env, minIntervalMs: 50, log: (line: string) => log.push(line) })
   const skill = (name: string) => join(home, ".claude", "skills", name, "SKILL.md")
   const arrives = async (name: string) => {
     while (!existsSync(skill(name))) await sleep(50, undefined, { signal: t.signal })
@@ -334,7 +334,7 @@ test("pair --watch run again on a paired computer starts the watcher again", { t
   const server = await deviceServer(db)
   t.after(() => server.close())
   server.approve("u1", ws!.id)
-  const run = (origin: string, profile = ws!.id) => main(["pair", "--watch", "--skills-only", "--interval", "5", "--server", origin, "--profile", profile], { env, log: (line: string) => log.push(line) })
+  const run = (origin: string, profile = ws!.id) => main(["pair", "--watch", "--skills-only", "--interval", "0.05", "--server", origin, "--profile", profile], { env, minIntervalMs: 50, log: (line: string) => log.push(line) })
   assert.equal(await main(["pair", "--server", server.url], { env, log() {} }), 0)
   await assert.rejects(run("https://other.example"), /^Error: Already paired\. Keep it in sync with: everyplace sync --watch/)
   await assert.rejects(run(server.url, "another-profile"), /^Error: Already paired\. /)

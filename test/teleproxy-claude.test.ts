@@ -1,12 +1,12 @@
 import assert from "node:assert/strict"
-import { spawn, spawnSync } from "node:child_process"
+import { spawn, type StdioOptions } from "node:child_process"
 import { once } from "node:events"
-import { closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
+import { chmodSync, closeSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { basename, join } from "node:path"
 import { createInterface } from "node:readline"
 import { DatabaseSync } from "node:sqlite"
-import test, { type TestContext } from "node:test"
+import test, { after, before, describe, type TestContext } from "node:test"
 import { fileURLToPath } from "node:url"
 import * as v from "valibot"
 import { TeleproxyReport } from "../shared/teleproxy.ts"
@@ -29,16 +29,26 @@ test("copied login commands verify the primary and respect native read-only mode
   assert.equal(existsSync(env.TELEPROXY_POOL_DIR), false)
 })
 
-function fixture(t: TestContext) {
-  const dir = mkdtempSync(join(tmpdir(), "Claude's pool-"))
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
+async function spawnAsync(command: string, args: string[], options: { env?: NodeJS.ProcessEnv, input?: string, stdio?: StdioOptions } = {}) {
+  const child = spawn(command, args, { env: options.env, stdio: options.stdio ?? ["pipe", "pipe", "pipe"] })
+  let stdout = ""
+  let stderr = ""
+  child.stdout?.on("data", chunk => { stdout += chunk })
+  child.stderr?.on("data", chunk => { stderr += chunk })
+  if (options.input !== undefined) child.stdin?.end(options.input)
+  else if (!options.stdio) child.stdin?.end()
+  const [status] = await once(child, "close")
+  return { status, stdout, stderr }
+}
+
+function initPoolEnv(root: string) {
   const env = {
-    PATH: dir + ":" + process.env.PATH, HOME: dir, TELEPROXY_POOL_DIR: join(dir, "accounts"), CLI: cli,
+    PATH: root + ":" + process.env.PATH, HOME: root, TELEPROXY_POOL_DIR: join(root, "accounts"), CLI: cli,
     ANTHROPIC_BASE_URL: "proxy", ANTHROPIC_API_KEY: "billing", ANTHROPIC_AUTH_TOKEN: "bearer",
     CLAUDE_CODE_USE_BEDROCK: "1", CLAUDE_CODE_OAUTH_TOKEN: "subscription", CLAUDE_CODE_OAUTH_REFRESH_TOKEN: "refresh",
     TELEPROXY_CLIENT_TOKEN: "local",
   }
-  writeFileSync(join(dir, "claude"), `#!/usr/bin/env node
+  writeFileSync(join(root, "claude"), `#!/usr/bin/env node
 const { CLAUDE_CONFIG_DIR: home, ...env } = process.env
 if (Object.keys(env).some(k => /^(ANTHROPIC_|TELEPROXY_|CLAUDE_CODE_USE_|CLAUDE_CODE_OAUTH)/.test(k))) process.exit(9)
 const args = process.argv.slice(2)
@@ -151,22 +161,56 @@ if (env.AUTO_TEST) {
   process.exitCode = 3
 }
 `, { mode: 0o700 })
-  const run = (...args: string[]) => spawnSync(process.execPath, [cli, "teleproxy", ...args], { env, encoding: "utf8" })
-  const auth = (action: string, name: string, fail = false) => spawnSync("script", [
+  const run = (...args: string[]) => spawnAsync(process.execPath, [cli, "teleproxy", ...args], { env })
+  const auth = (action: string, name: string, fail = false) => spawnAsync("script", [
     "-qec", 'node "$CLI" teleproxy "$ACTION" claude "$PROFILE"', "/dev/null",
-  ], { env: { ...env, ACTION: action, PROFILE: name, AUTH_FAIL: fail ? "1" : "" }, encoding: "utf8" })
-  return { dir: env.TELEPROXY_POOL_DIR, env, run, auth }
+  ], { env: { ...env, ACTION: action, PROFILE: name, AUTH_FAIL: fail ? "1" : "" } })
+  return { root, dir: env.TELEPROXY_POOL_DIR, env, run, auth }
 }
 
-async function rotation(t: TestContext, prepare?: (dir: string) => void) {
-  const { dir, env, auth, run } = fixture(t)
-  for (const name of ["one", "two"]) assert.equal(auth("login", name).status, 0)
+function fixture(t: TestContext) {
+  const root = mkdtempSync(join(tmpdir(), "Claude's pool-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  return initPoolEnv(root)
+}
+
+const quoteShell = (arg: string) => "'" + arg.replaceAll("'", "'\\''") + "'"
+let templateRoot: string | undefined
+let template2: string | undefined
+let template3: string | undefined
+
+function seedPool(root: string, dir: string, accounts: 2 | 3) {
+  const names = accounts === 3 ? ["one", "two", "zeta"] : ["one", "two"]
+  cpSync(accounts === 3 ? template3! : template2!, dir, { recursive: true, verbatimSymlinks: true })
+  chmodSync(dir, 0o700)
+  chmodSync(join(dir, "claude"), 0o700)
+  chmodSync(join(dir, "claude", "auto.mjs"), 0o700)
+  const sharedProjects = join(root, ".claude", "projects")
+  mkdirSync(sharedProjects, { recursive: true, mode: 0o700 })
+  for (const name of names) {
+    const home = join(dir, "claude", name)
+    const executable = join(home, "launch.mjs")
+    chmodSync(home, 0o700)
+    chmodSync(executable, 0o700)
+    const settingsPath = join(home, "settings.json")
+    const settings = JSON.parse(readFileSync(settingsPath, "utf8"))
+    settings.statusLine = { type: "command", command: quoteShell(executable) + " --teleproxy-status-line" }
+    writeFileSync(settingsPath, JSON.stringify(settings, null, 2) + "\n", { mode: 0o600 })
+    chmodSync(settingsPath, 0o600)
+    rmSync(join(home, "projects"), { force: true })
+    symlinkSync(sharedProjects, join(home, "projects"))
+  }
+}
+
+async function rotation(t: TestContext, prepare?: (dir: string) => void, accounts: 2 | 3 = 2) {
+  const { root, dir, env, auth, run } = fixture(t)
+  seedPool(root, dir, accounts)
   const launcher = join(dir, "claude", "auto.mjs")
   assert.ok(existsSync(launcher), "sign-in installs the shared launcher")
   assert.equal(statSync(launcher).mode & 0o777, 0o700)
   writeFileSync(launcher, "old launcher")
   prepare?.(dir)
-  const installed = run("claude", "--launcher")
+  const installed = await run("claude", "--launcher")
   assert.equal(installed.status, 0, installed.stderr)
   assert.equal(installed.stdout.trim(), launcher)
   const { control } = await import(new URL("../packages/teleproxy/src/control.ts", import.meta.url).href)
@@ -201,6 +245,22 @@ async function rotation(t: TestContext, prepare?: (dir: string) => void) {
   }
   return { dir, launch, auth, server, start, env, launcher }
 }
+
+describe("teleproxy claude", { concurrency: 4 }, () => {
+before(async () => {
+  if (process.platform !== "linux") return
+  templateRoot = mkdtempSync(join(tmpdir(), "Claude's tpl-"))
+  const { dir, auth } = initPoolEnv(templateRoot)
+  for (const name of ["one", "two"]) assert.equal((await auth("login", name)).status, 0)
+  template2 = join(templateRoot, "tpl2")
+  cpSync(dir, template2, { recursive: true, verbatimSymlinks: true })
+  assert.equal((await auth("login", "zeta")).status, 0)
+  template3 = dir
+})
+
+after(() => {
+  if (templateRoot) rmSync(templateRoot, { recursive: true, force: true })
+})
 
 test("linked Claude settings stay untouched while automatic launches report ownership and limits", { skip: process.platform !== "linux" }, async t => {
   const linked = (dir: string) => join(dir, "claude", "one", "settings.json")
@@ -246,8 +306,8 @@ test("one Claude launcher rotates fresh CLI and SDK work and keeps session owner
   assert.equal(await launch(["-p", "--continue"]), second)
   assert.equal(await launch(["-r", assigned]), second)
   await assert.rejects(launch(["--resume", crypto.randomUUID()]), /owns this session/)
-  assert.equal(auth("logout", second).status, 0)
-  assert.equal(auth("login", second).status, 0)
+  assert.equal((await auth("logout", second)).status, 0)
+  assert.equal((await auth("login", second)).status, 0)
   await assert.rejects(launch(["--resume", assigned]), /owns this session/)
   const file = join(dir, "claude-rotation.db")
   assert.equal(statSync(file).mode & 0o777, 0o600)
@@ -290,14 +350,14 @@ test("Claude replaces a signed-out handoff profile but still requires the origin
   const args = ["--resume", id], forwarded = ["--resume", transcript]
   const second = await launch(args, { forwarded })
   assert.notEqual(first, second)
-  assert.equal(auth("login", "three").status, 0)
-  assert.equal(auth("logout", second).status, 0)
+  assert.equal((await auth("login", "three")).status, 0)
+  assert.equal((await auth("logout", second)).status, 0)
   assert.equal(await launch(args, { forwarded }), "three")
   await new Promise<void>(resolve => server.close(resolve))
   await start()
   assert.equal(await launch(args, { forwarded }), "three")
   assert.equal(readFileSync(transcript, "utf8"), "private history")
-  assert.equal(auth("logout", first).status, 0)
+  assert.equal((await auth("logout", first)).status, 0)
   await assert.rejects(launch(args), /owns this session/)
 })
 
@@ -335,8 +395,7 @@ test("the interactive launcher continues a rejected prompt on a second profile w
 })
 
 async function sdkFixture(t: TestContext, overrides: Record<string, string> = {}, flags: string[] = [], blockedModels: string[] = []) {
-  const { dir, launcher, env, auth } = await rotation(t)
-  assert.equal(auth("login", "zeta").status, 0)
+  const { dir, launcher, env } = await rotation(t, undefined, 3)
   if (blockedModels.length) {
     const checked = Date.now()
     for (const [index, name] of ["one", "two", "zeta"].entries()) {
@@ -676,12 +735,12 @@ test("Claude print mode passes through error results and only cools down on a re
   await assert.rejects(launch(["-p"]), /Claude accounts are out of quota or cooling down\. The first one is back in /)
 })
 
-test("Claude accounts keep separate homes and forward SDK arguments, input and exit status", { skip: process.platform !== "linux" }, t => {
+test("Claude accounts keep separate homes and forward SDK arguments, input and exit status", { skip: process.platform !== "linux" }, async t => {
   const { dir, env, run, auth } = fixture(t)
-  const first = auth("login", "one")
+  const first = await auth("login", "one")
   assert.equal(first.status, 0, first.stderr + first.stdout)
-  assert.equal(auth("login", "two").status, 0)
-  const profiles = JSON.parse(run("status", "claude").stdout)
+  assert.equal((await auth("login", "two")).status, 0)
+  const profiles = JSON.parse((await run("status", "claude")).stdout)
   assert.equal(profiles.length, 2)
   for (const { name, home, executable } of profiles) {
     assert.equal(home, join(dir, "claude", name))
@@ -691,30 +750,30 @@ test("Claude accounts keep separate homes and forward SDK arguments, input and e
     assert.equal(settings.forceLoginMethod, "claudeai")
     assert.equal(settings.autoContinueAtUsageLimit, true)
     const args = ["-p", "--resume", "a b", "--output-format", "stream-json", "$(ignored)"]
-    const child = spawnSync(executable, args, { env, input: "hello", encoding: "utf8" })
+    const child = await spawnAsync(executable, args, { env, input: "hello" })
     assert.equal(child.status, 3, child.stderr)
     assert.deepEqual(JSON.parse(child.stdout), { args, home, stdin: "hello" })
   }
-  assert.equal(auth("logout", "one", true).status, 7)
-  assert.equal(JSON.parse(run("status", "claude").stdout).length, 2)
-  assert.equal(auth("logout", "one").status, 0)
-  assert.equal(run("claude", "one", "-p").status, 1)
-  assert.equal(run("claude", "two", "-p").status, 3)
+  assert.equal((await auth("logout", "one", true)).status, 7)
+  assert.equal(JSON.parse((await run("status", "claude")).stdout).length, 2)
+  assert.equal((await auth("logout", "one")).status, 0)
+  assert.equal((await run("claude", "one", "-p")).status, 1)
+  assert.equal((await run("claude", "two", "-p")).status, 3)
 })
 
-test("Claude account operations reject traversal, symlinks, failed sign-in and read-only writes", { skip: process.platform !== "linux" }, t => {
+test("Claude account operations reject traversal, symlinks, failed sign-in and read-only writes", { skip: process.platform !== "linux" }, async t => {
   const { dir, env, run, auth } = fixture(t)
-  assert.equal(auth("login", "test", true).status, 7)
+  assert.equal((await auth("login", "test", true)).status, 7)
   assert.equal(existsSync(join(dir, "claude", "test", "launch.mjs")), false)
-  assert.equal(auth("login", "../outside").status, 1)
+  assert.equal((await auth("login", "../outside")).status, 1)
   const target = join(dir, "untouched")
   writeFileSync(target, "safe")
   symlinkSync(target, join(dir, "claude", "test", "launch.mjs"))
-  assert.equal(auth("login", "test").status, 1)
+  assert.equal((await auth("login", "test")).status, 1)
   assert.equal(readFileSync(target, "utf8"), "safe")
-  assert.equal(run("login", "claude", "other").status, 1)
+  assert.equal((await run("login", "claude", "other")).status, 1)
   Object.assign(env, { TELEPROXY_POOL_READ_ONLY: "1" })
-  assert.equal(auth("login", "other").status, 1)
+  assert.equal((await auth("login", "other")).status, 1)
   assert.equal(existsSync(join(dir, "claude", "other")), false)
 })
 
@@ -732,12 +791,12 @@ test("partial Claude status-line updates retain active polled quota without refr
   const models = { opus: week }
   writeFileSync(file, JSON.stringify({ checked: now * 1000 - 21 * 60_000, week, models }))
 
-  const record = (rate_limits: object) => {
+  const record = async (rate_limits: object) => {
     writeFileSync(input, JSON.stringify({ rate_limits }))
     const fd = openSync(input, "r")
     try {
-      const line = spawnSync(process.execPath, [launcher, "--teleproxy-status-line"], { stdio: [fd, "ignore", "inherit"] })
-      assert.equal(line.status, 0, line.error?.message)
+      const line = await spawnAsync(process.execPath, [launcher, "--teleproxy-status-line"], { stdio: [fd, "ignore", "inherit"] })
+      assert.equal(line.status, 0)
     } finally {
       closeSync(fd)
     }
@@ -747,11 +806,11 @@ test("partial Claude status-line updates retain active polled quota without refr
   const session = { left: 90, renews: (now + 3600) * 1000 }
   const { manage } = await import(new URL("../packages/teleproxy/src/control.ts", import.meta.url).href)
   const proxy = (action: string) => manage({ accounts: [], dir }, "/" + action, {})
-  assert.deepEqual(record({ five_hour: { used_percentage: 10, resets_at: now + 3600 } }), { session, week, models })
+  assert.deepEqual(await record({ five_hour: { used_percentage: 10, resets_at: now + 3600 } }), { session, week, models })
   const partial = await quotaReport(proxy, "device", false)
   assert.equal(partial.report.accounts[0].week, null)
   assert.deepEqual(partial.report.accounts[0].session, session)
-  assert.deepEqual(record({ seven_day: { used_percentage: 20, resets_at: now + 86400 } }), {
+  assert.deepEqual(await record({ seven_day: { used_percentage: 20, resets_at: now + 86400 } }), {
     session, week: { ...week, left: 80 }, models,
   })
   const { report } = await quotaReport(proxy, "device", false)
@@ -762,30 +821,30 @@ test("partial Claude status-line updates retain active polled quota without refr
 
 test("the installed status line shares only current Claude limits and never calls provider management", { skip: process.platform !== "linux" }, async t => {
   const { dir, env, run, auth } = fixture(t)
-  for (const name of ["first", "next", "full"]) assert.equal(auth("login", name).status, 0)
+  for (const name of ["first", "next", "full"]) assert.equal((await auth("login", name)).status, 0)
   const now = Math.floor(Date.now() / 1000)
-  const record = (name: string, used: number, reset: number) => {
+  const record = async (name: string, used: number, reset: number) => {
     const home = join(dir, "claude", name)
     const { statusLine } = JSON.parse(readFileSync(join(home, "settings.json"), "utf8"))
     const input = JSON.stringify({ transcript_path: "/private/path", rate_limits: {
       five_hour: { used_percentage: used, resets_at: now + reset, extra: "private" },
       seven_day: { used_percentage: 50, resets_at: now - 1 },
     } })
-    const line = spawnSync("sh", ["-c", statusLine.command], { input, env, encoding: "utf8" })
+    const line = await spawnAsync("sh", ["-c", statusLine.command], { input, env })
     assert.equal(line.status, 0, line.stderr)
     assert.match(line.stdout, new RegExp(`${100 - used}% left`))
     const file = join(home, "everyplace-quota.json")
     assert.doesNotMatch(readFileSync(file, "utf8"), /private|transcript/)
     assert.equal(statSync(file).mode & 0o777, 0o600)
   }
-  record("first", 40, 3600)
-  record("next", 90, 1800)
-  record("full", 100, 1200)
+  await record("first", 40, 3600)
+  await record("next", 90, 1800)
+  await record("full", 100, 1200)
   const file = join(dir, "claude", "next", "everyplace-quota.json")
   const opus = { left: 3, renews: (now + 7200) * 1000 }
   writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), plan: "max5",
     models: { opus, "private@example.test": opus, expired: { left: 40, renews: 1 } } }))
-  const profiles = JSON.parse(run("status", "claude").stdout)
+  const profiles = JSON.parse((await run("status", "claude")).stdout)
   assert.deepEqual(profiles.map((p: { name: string }) => p.name), ["first", "next", "full"])
   const { manage } = await import(new URL("../packages/teleproxy/src/control.ts", import.meta.url).href)
   const proxy = async (action: string) => {
@@ -803,38 +862,39 @@ test("the installed status line shares only current Claude limits and never call
   assert.equal(accounts.find((a: { name: string }) => a.name === "first")!.plan, null)
   assert.equal(resets.size, 0)
   assert.doesNotMatch(JSON.stringify(report), /private|launch|claude-next|transcript|pool-/)
-  assert.equal(auth("logout", "next").status, 0)
+  assert.equal((await auth("logout", "next")).status, 0)
   assert.equal(existsSync(join(dir, "claude", "next", "everyplace-quota.json")), false)
   assert.equal((await quotaReport(proxy, "device", true)).report.accounts.length, 2)
 })
 
-test("upgrading the shared launcher refreshes the managed status line without changing registration", { skip: process.platform !== "linux" }, t => {
+test("upgrading the shared launcher refreshes the managed status line without changing registration", { skip: process.platform !== "linux" }, async t => {
   const { dir, run, auth, env } = fixture(t)
-  assert.equal(auth("login", "studio").status, 0)
+  assert.equal((await auth("login", "studio")).status, 0)
   const home = join(dir, "claude", "studio")
   const launch = join(home, "launch.mjs")
   const settings = () => JSON.parse(readFileSync(join(home, "settings.json"), "utf8"))
   writeFileSync(launch, "#!/usr/bin/env node\nprocess.exit(1)\n")
   const inode = statSync(launch).ino
   const before = settings()
-  assert.equal(auth("login", "custom").status, 0)
+  assert.equal((await auth("login", "custom")).status, 0)
   const custom = join(dir, "claude", "custom", "settings.json")
   writeFileSync(custom, "malformed")
   const path = join(home, "everyplace-quota.json")
   const checked = Date.now() - 1800_000
   const reset = Math.floor(Date.now() / 1000) + 3600
   writeFileSync(path, JSON.stringify({ checked, plan: "max20", models: { opus: { left: 10, renews: reset * 1000 } } }))
-  assert.equal(run("claude", "--launcher").status, 0)
+  assert.equal((await run("claude", "--launcher")).status, 0)
   const after = settings()
   assert.equal(readFileSync(custom, "utf8"), "malformed")
   assert.notEqual(after.statusLine.command, before.statusLine.command)
   assert.deepEqual({ ...after, statusLine: before.statusLine }, before)
   assert.equal(statSync(launch).ino, inode)
   const input = JSON.stringify({ rate_limits: { five_hour: { used_percentage: 50, resets_at: reset } } })
-  const line = spawnSync("sh", ["-c", after.statusLine.command], { input, env })
+  const line = await spawnAsync("sh", ["-c", after.statusLine.command], { input, env })
   assert.equal(line.status, 0)
   const result = JSON.parse(readFileSync(path, "utf8"))
   assert.equal(result.plan, "max20")
   assert.equal(result.modelChecked.opus, checked)
   assert.equal(result.session.left, 50)
+})
 })
