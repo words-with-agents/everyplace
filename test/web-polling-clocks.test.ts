@@ -11,6 +11,7 @@ import * as diskUtil from "../app/utils/disk.ts"
 import * as quotaWindow from "../app/utils/quota-window.ts"
 import * as actionPrompt from "../app/utils/action-prompt.ts"
 import * as connectedApps from "../app/utils/connected-apps.ts"
+import * as linkSessions from "../app/utils/link-sessions.ts"
 import * as linkStatus from "../app/utils/link-status.ts"
 import * as doctor from "../shared/doctor.ts"
 import * as itemRules from "../shared/item-rules.ts"
@@ -785,4 +786,51 @@ test("WebhooksView pre-groups top-5 deliveries per webhook in exact order withou
     await vue.nextTick()
     assert.equal(setupState.recentByHook, initialMap, `recentByHook Map must stay stable on 30s tick ${i}`)
   }
+})
+
+test("ComputerActions validates the selected kind only after all older actions arrive", async (t) => {
+  const code = compileSfc("components/everyplace/ComputerActions.vue", 'import { computed, ref, watch } from "vue";\n', false)
+  const page = (kind: string, count: number) => ({
+    answer: { computers: ["m1"], actions: Array.from({ length: count }, (_, i) => ({ id: kind + i, kind, at: i })) },
+  })
+  const live = vue.ref([page("park", 50)])
+  const status = vue.ref("success")
+  const refresh = () => {
+    status.value = "pending"
+    live.value = []
+  }
+  interface State {
+    kind: vue.Ref<string>
+    limit: vue.Ref<number>
+    matches: vue.ComputedRef<unknown[]>
+    showOlder: () => void
+  }
+  const mod = { exports: {} as { default: { setup: (props: { workspace: WorkspaceDetail }, context: object) => State } } }
+  new Function("require", "module", "useLinkRead", code)(
+    (name: string) => name === "vue" ? vue : name === "../../utils/link-sessions" ? linkSessions : {},
+    mod,
+    () => ({ live, status, refresh }),
+  )
+  const scope = vue.effectScope()
+  t.after(() => scope.stop())
+  const state = scope.run(() => mod.exports.default.setup({ workspace: makeWorkspace() }, { expose() {} }))!
+  state.kind.value = "park"
+  state.showOlder()
+  await vue.nextTick()
+  assert.equal(state.limit.value, 100)
+  assert.equal(state.kind.value, "park")
+  live.value = [page("revive", 10)]
+  await vue.nextTick()
+  assert.equal(state.kind.value, "park")
+  live.value.push(page("park", 90))
+  status.value = "success"
+  await vue.nextTick()
+  assert.equal(state.matches.value.length, 90)
+
+  state.showOlder()
+  live.value = [page("revive", 10)]
+  await vue.nextTick()
+  status.value = "success"
+  await vue.nextTick()
+  assert.equal(state.kind.value, "")
 })
