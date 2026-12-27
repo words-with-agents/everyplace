@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process"
 import { globSync } from "node:fs"
+import { resolve } from "node:path"
 import tailwindcss from "@tailwindcss/vite"
 import evlog from "evlog/nitro/v3"
 import { env } from "vite-hub/env"
@@ -14,6 +15,8 @@ import { viewPath, workspaceViews } from "./shared/workspace-routes.ts"
 const workspacePaths = [...workspaceViews.map(viewPath), "/dashboard"]
 const VITEHUB_UI_PLUGIN_SUFFIX = "/@vite-hub/ui/dist/runtime/nuxt-plugin.js"
 const DEFERRED_VITEHUB_UI_PLUGIN = `${import.meta.dirname}/scripts/vitehub-ui-deferred.ts`
+const VITEHUB_AUTH_PLUGIN_SUFFIX = "/@vite-hub/auth/dist/runtime/nuxt.js"
+const DEFERRED_VITEHUB_AUTH_PLUGIN = resolve(import.meta.dirname, "scripts/vitehub-auth-deferred.ts")
 const KYSELY_STUB = `${import.meta.dirname}/scripts/kysely-stub.ts`
 
 const hosted = process.env.EVERYPLACE_HOST === "cloudflare"
@@ -51,6 +54,15 @@ export default defineNuxtConfig({
           plugin.src = DEFERRED_VITEHUB_UI_PLUGIN
         }
       }
+    },
+    // Swap @vite-hub/auth's eager Nitro plugin for our deferred equivalent so Better Auth and Drizzle stay out of Worker cold start.
+    "nitro:config": (nitroConfig) => {
+      if (!nitroConfig.plugins) return
+      nitroConfig.plugins = nitroConfig.plugins.map(plugin =>
+        typeof plugin === "string" && plugin.replaceAll("\\", "/").endsWith(VITEHUB_AUTH_PLUGIN_SUFFIX)
+          ? DEFERRED_VITEHUB_AUTH_PLUGIN
+          : plugin,
+      )
     },
   },
   css: ["@fontsource-variable/geist", "@fontsource-variable/geist-mono", "~/assets/css/main.css"],

@@ -156,3 +156,161 @@ test("reports weekly model quotas, monthly spend and resolved Claude model IDs",
   expect(extra.models).toBeUndefined()
   expect(extra.usageLimits?.windows.at(-1)).toMatchObject({ id: "monthly_spend", kind: "monthly", usedPercent: 75 })
 })
+
+async function customFixture(scriptBody: string) {
+  const cwd = await mkdtemp(join(tmpdir(), "claude-custom-"))
+  onTestFinished(() => rm(cwd, { force: true, recursive: true }))
+  const script = join(cwd, "mock.mjs")
+  await writeFile(script, scriptBody)
+  return claudeCode({
+    command: process.execPath,
+    cwd,
+    args: [script],
+    environment: { ANTHROPIC_API_KEY: "test", ANTHROPIC_BASE_URL: "https://gateway.invalid" },
+    runtimeMode: "approval-required",
+  })
+}
+
+test("does not skip stream_event deltas carrying user_message_uuid while steers are pending", async () => {
+  const agent = await customFixture(`
+    import { createInterface } from "node:readline"
+    const send = value => process.stdout.write(JSON.stringify(value) + "\\n")
+    let origUuid
+    for await (const line of createInterface({ input: process.stdin })) {
+      const frame = JSON.parse(line)
+      if (frame.type === "control_request") {
+        send({ type: "control_response", response: { subtype: "success", request_id: frame.request_id, response: { models: [] } } })
+        continue
+      }
+      if (frame.type === "user" && !frame.priority) {
+        origUuid = frame.uuid
+        continue
+      }
+      if (frame.type === "user" && frame.priority === "next") {
+        // Starts with the fast-skip prefix, but active.steers.size > 0 MUST force JSON.parse so user_message_uuid clears steers.
+        send({
+          type: "stream_event",
+          event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "hi" } },
+          user_message_uuid: frame.uuid,
+        })
+        send({ type: "assistant", message: { id: "m1", stop_reason: "end_turn", content: [{ type: "text", text: "Done" }] } })
+        send({ type: "result", subtype: "success", user_message_uuids: [origUuid], result: "Done" })
+      }
+    }
+  `)
+  const session = await agent.open()
+  onTestFinished(() => session.close())
+  const turn = await session.start({ text: "initial" })
+  expect(await turn.steer("correction")).toBe("accepted")
+  const events = []
+  for await (const event of turn.events) events.push(event)
+  expect(events).toMatchObject([
+    { type: "text", phase: "final", text: "Done" },
+    { type: "terminal", outcome: "completed" },
+  ])
+})
+
+test("emits thinking_delta reasoning and honors message_start and message_delta stop_reason while skipping ignored deltas", async () => {
+  const agent = await customFixture(`
+    import { createInterface } from "node:readline"
+    const send = value => process.stdout.write(JSON.stringify(value) + "\\n")
+    for await (const line of createInterface({ input: process.stdin })) {
+      const frame = JSON.parse(line)
+      if (frame.type === "control_request") {
+        send({ type: "control_response", response: { subtype: "success", request_id: frame.request_id, response: { models: [] } } })
+        continue
+      }
+      if (frame.type === "user") {
+        send({ type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "ignored" } } })
+        send({ type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: "{\\"a\\":1}" } } })
+        send({ type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "signature_delta", signature: "sig" } } })
+        send({ type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: "Step 1" } } })
+        send({ type: "assistant", message: { id: "m1", stop_reason: null, content: [{ type: "text", text: "Working" }] } })
+        send({ type: "stream_event", event: { type: "message_delta", delta: { stop_reason: "tool_use" } } })
+        send({ type: "stream_event", event: { type: "message_start", message: { id: "m2" } } })
+        send({ type: "assistant", message: { id: "m2", stop_reason: "end_turn", content: [{ type: "thinking", thinking: "Step 2" }, { type: "text", text: "Finished" }] } })
+        send({ type: "result", subtype: "success", result: "Finished" })
+      }
+    }
+  `)
+  const session = await agent.open()
+  onTestFinished(() => session.close())
+  const turn = await session.start({ text: "go" })
+  const events = []
+  for await (const event of turn.events) events.push(event)
+  expect(events).toMatchObject([
+    { type: "reasoning", text: "Step 1" },
+    { type: "text", phase: "commentary", text: "Working" },
+    { type: "reasoning", text: "Step 2" },
+    { type: "text", phase: "final", text: "Finished" },
+    { type: "terminal", outcome: "completed" },
+  ])
+})
+
+test("fails the turn on a truncated stream_event line not ending in }", async () => {
+  const agent = await customFixture(`
+    import { createInterface } from "node:readline"
+    const send = value => process.stdout.write(JSON.stringify(value) + "\\n")
+    for await (const line of createInterface({ input: process.stdin })) {
+      const frame = JSON.parse(line)
+      if (frame.type === "control_request") {
+        send({ type: "control_response", response: { subtype: "success", request_id: frame.request_id, response: { models: [] } } })
+        continue
+      }
+      if (frame.type === "user") {
+        process.stdout.write('{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"truncated\\n')
+      }
+    }
+  `)
+  const session = await agent.open()
+  onTestFinished(() => session.close())
+  const turn = await session.start({ text: "go" })
+  const events = []
+  for await (const event of turn.events) events.push(event)
+  expect(events).toMatchObject([{ type: "terminal", outcome: "failed" }])
+})
+
+test("handles lines split mid-prefix across chunks, CRLF endings, and a final line without trailing newline", async () => {
+  const agent = await customFixture(`
+    import { createInterface } from "node:readline"
+    const wait = () => new Promise(resolve => setTimeout(resolve, 5))
+    for await (const line of createInterface({ input: process.stdin })) {
+      const frame = JSON.parse(line)
+      if (frame.type === "control_request") {
+        process.stdout.write(JSON.stringify({ type: "control_response", response: { subtype: "success", request_id: frame.request_id, response: { models: [] } } }) + "\\r\\n")
+        continue
+      }
+      if (frame.type === "user") {
+        const skipped = JSON.stringify({ type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "skip me" } } })
+        const thinking = JSON.stringify({ type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: "Split thought" } } })
+        const assistant = JSON.stringify({ type: "assistant", message: { id: "m1", stop_reason: "end_turn", content: [{ type: "text", text: "Chunked ok" }] } })
+        const result = JSON.stringify({ type: "result", subtype: "success", result: "Chunked ok" })
+        // Split mid-prefix and split CRLF across chunks.
+        process.stdout.write(skipped.slice(0, 25))
+        await wait()
+        process.stdout.write(skipped.slice(25, 75))
+        await wait()
+        process.stdout.write(skipped.slice(75) + "\\r")
+        await wait()
+        process.stdout.write("\\n" + thinking.slice(0, 80))
+        await wait()
+        process.stdout.write(thinking.slice(80) + "\\r\\n" + assistant + "\\r\\n")
+        await wait()
+        // Final line with NO trailing newline before stdout closes.
+        process.stdout.write(result)
+        process.stdout.end()
+        break
+      }
+    }
+  `)
+  const session = await agent.open()
+  onTestFinished(() => session.close())
+  const turn = await session.start({ text: "go" })
+  const events = []
+  for await (const event of turn.events) events.push(event)
+  expect(events).toMatchObject([
+    { type: "reasoning", text: "Split thought" },
+    { type: "text", phase: "final", text: "Chunked ok" },
+    { type: "terminal", outcome: "completed" },
+  ])
+})
