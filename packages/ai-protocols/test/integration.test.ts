@@ -727,4 +727,148 @@ describe("fused pipeline abort, empty batches, flush and error semantics", () =>
     assert.match(gemRoundTrip, /"text":"hi"/)
     assert.match(gemRoundTrip, /"finishReason":"STOP"/)
   })
+
+  it("translates an errored ReadableStream or truncated UTF-8 into a terminal error when onSourceError returns eof", async () => {
+    const responsesPrefix = encoder.encode('event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"hi","output_index":0}\n\n')
+    const messagesPrefix = encoder.encode('event: message_start\ndata: {"type":"message_start","message":{"id":"m1","model":"m","content":[]}}\n\n')
+    const truncatedUtf8 = new Uint8Array([0x64, 0x61, 0x74, 0x61, 0x3a, 0x20, 0x7b, 0x22, 0x74, 0x22, 0x3a, 0x22, 0xe2, 0x82])
+
+    const makeDroppedStream = (prefix: Uint8Array, withPartialUtf8: boolean) => {
+      let step = 0
+      return new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (step++ === 0) {
+            if (!withPartialUtf8) {
+              controller.enqueue(prefix)
+            } else {
+              const combined = new Uint8Array(prefix.length + truncatedUtf8.length)
+              combined.set(prefix)
+              combined.set(truncatedUtf8, prefix.length)
+              controller.enqueue(combined)
+            }
+            return
+          }
+          controller.error(Object.assign(new Error("aborted"), { code: "ECONNRESET" }))
+        },
+      }, { highWaterMark: 0 })
+    }
+
+    for (const withPartialUtf8 of [false, true]) {
+      const seenMessages: string[] = []
+      const rBody = makeDroppedStream(responsesPrefix, withPartialUtf8)
+      const msgOut = await new Response(writeMessagesStream(translateStream("responses", "messages", readResponsesStream(rBody), {
+        onSourceError: () => "eof",
+        onEvent(event) { seenMessages.push(event.type) },
+      }))).text()
+      const msgEvents = await Array.fromAsync(readMessagesStream((async function* () { yield msgOut })()))
+      assert.equal(msgEvents.at(-1)?.type, "error")
+      assert.equal(seenMessages.at(-1), "error")
+      assert.equal(rBody.locked, false)
+
+      const seenResponses: string[] = []
+      const mBody = makeDroppedStream(messagesPrefix, withPartialUtf8)
+      const respOut = await new Response(writeResponsesStream(translateStream("messages", "responses", readMessagesStream(mBody), {
+        onSourceError: () => "eof",
+        onEvent(event) { seenResponses.push(event.type) },
+      }))).text()
+      const respEvents = await Array.fromAsync(readResponsesStream((async function* () { yield respOut })()))
+      assert.equal(respEvents.at(-1)?.type, "response.failed")
+      assert.equal(seenResponses.at(-1), "response.failed")
+      assert.equal(mBody.locked, false)
+    }
+
+    // Truncated UTF-8 at EOF also flushes a translated terminal error instead of aborting.
+    const eofCut = new Uint8Array(responsesPrefix.length + truncatedUtf8.length)
+    eofCut.set(responsesPrefix)
+    eofCut.set(truncatedUtf8, responsesPrefix.length)
+    const cutBody = new Response(eofCut).body!
+    const cutOut = await new Response(writeMessagesStream(translateStream("responses", "messages", readResponsesStream(cutBody), {
+      onSourceError: () => "eof",
+    }))).text()
+    const cutEvents = await Array.fromAsync(readMessagesStream((async function* () { yield cutOut })()))
+    assert.equal(cutEvents.at(-1)?.type, "error")
+    assert.equal(cutBody.locked, false)
+  })
+
+  it("runs onEvent lazily per yielded output during fan-out and flush", async () => {
+    const firstDelta = 'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"hi","output_index":0}\n\n'
+
+    // Stopping after the first output must not run onEvent on buffered fan-out siblings.
+    const seen: string[] = []
+    const iter = translateStream("responses", "messages", readResponsesStream(new Response(firstDelta).body!), {
+      onEvent(event) { seen.push(event.type) },
+    })[Symbol.asyncIterator]()
+    const first = await iter.next()
+    assert.equal(first.done, false)
+    assert.equal(first.value.type, "message_start")
+    assert.deepEqual(seen, ["message_start"])
+    await iter.return?.(undefined)
+    assert.deepEqual(seen, ["message_start"])
+
+    // Throwing in onEvent on the second output must not lose the first output.
+    const seenBeforeThrow: string[] = []
+    const boom = new Error("observer failed on second event")
+    const throwing = translateStream("responses", "messages", readResponsesStream(new Response(firstDelta).body!), {
+      onEvent(event) {
+        seenBeforeThrow.push(event.type)
+        if (seenBeforeThrow.length === 2) throw boom
+      },
+    })[Symbol.asyncIterator]()
+    const delivered = await throwing.next()
+    assert.equal(delivered.done, false)
+    assert.equal(delivered.value.type, "message_start")
+    assert.deepEqual(seenBeforeThrow, ["message_start"])
+    await assert.rejects(throwing.next(), error => error === boom)
+    assert.deepEqual(seenBeforeThrow, ["message_start", "content_block_start"])
+
+    // Flush fan-out (Gemini → Messages emits content_block_stop, message_delta, message_stop in end()) is also lazy.
+    const gemWire = 'data: {"candidates":[{"content":{"role":"model","parts":[{"text":"hi"}]},"finishReason":"STOP"}]}\n\n'
+    const flushSeen: string[] = []
+    const flushing = translateStream("gemini", "messages", readGeminiStream(new Response(gemWire).body!), {
+      onEvent(event) { flushSeen.push(event.type) },
+    })[Symbol.asyncIterator]()
+    assert.equal((await flushing.next()).value?.type, "message_start")
+    assert.equal((await flushing.next()).value?.type, "content_block_start")
+    assert.equal((await flushing.next()).value?.type, "content_block_delta")
+    const firstFlush = await flushing.next()
+    assert.equal(firstFlush.done, false)
+    assert.equal(firstFlush.value.type, "content_block_stop")
+    assert.deepEqual(flushSeen, ["message_start", "content_block_start", "content_block_delta", "content_block_stop"])
+    await flushing.return?.(undefined)
+    assert.deepEqual(flushSeen, ["message_start", "content_block_start", "content_block_delta", "content_block_stop"])
+  })
+
+  it("defers claiming the source until the translated stream is pulled", async () => {
+    const wireBody = [
+      'event: response.created\ndata: {"type":"response.created","response":{"id":"r1","model":"m","status":"in_progress","output":[]}}\n\n',
+      'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"hello","output_index":0}\n\n',
+      'event: response.completed\ndata: {"type":"response.completed","response":{"id":"r1","model":"m","status":"completed","output":[]}}\n\n',
+    ].join("")
+
+    // Pulling the original source after composing translateStream reads the first event,
+    // and pulling the translated stream afterwards continues with the remaining events.
+    const source = readResponsesStream(new Response(wireBody).body!)
+    const translated = translateStream("responses", "messages", source)
+    const first = await source.next()
+    assert.equal(first.done, false)
+    assert.equal(first.value.type, "response.created")
+
+    const rest = await Array.fromAsync(translated)
+    assert.equal(rest[0]?.type, "message_start")
+    assert.equal(rest.some(e => e.type === "content_block_delta" && e.delta.type === "text_delta" && e.delta.text === "hello"), true)
+    assert.equal(rest.at(-1)?.type, "message_stop")
+
+    // Closing the original source after composition but before pulling downstream still skips the body.
+    let reads = 0
+    async function* unopened() {
+      reads++
+      yield wireBody
+    }
+    const source2 = readResponsesStream(unopened())
+    const translated2 = translateStream("responses", "messages", source2)
+    await source2.return(undefined)
+    const closedOut = await Array.fromAsync(translated2)
+    assert.equal(reads, 0)
+    assert.equal(closedOut.at(-1)?.type, "error")
+  })
 })

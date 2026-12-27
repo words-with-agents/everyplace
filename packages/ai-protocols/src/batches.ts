@@ -24,72 +24,58 @@ type Step =
   | { kind: "observe", onEvent: (event: Payload) => void }
   | { kind: "untilEnded", shouldSwallow: (error: unknown) => boolean }
 
+type PendingFrame =
+  | { kind: "array", stepIndex: number, items: Payload[], index: number, finished: boolean }
+  | { kind: "iterable", stepIndex: number, iterator: Iterator<Payload>, finished: boolean }
+  | { kind: "stop", stepIndex: number }
+
 const CLAIMED = Symbol("claimed")
 
-interface Gate {
-  stepIndex: number
+interface Node {
   generator: AsyncGenerator<Payload, typeof CLAIMED | void>
+  source?: BatchSource
+  upstream?: AsyncIterable<Payload>
+  step?: Step
+  state: "pending" | "direct" | "claimed"
 }
 
-interface Pipeline {
-  source: BatchSource
-  steps: Step[]
-  gates: Gate[]
-}
-
-// Readers expose individual events. Translators, observers and writers compose
-// synchronously into one flat pipeline until a caller starts iterating event by event.
-const pipelines = new WeakMap<AsyncIterable<Payload>, Pipeline>()
+// Readers expose individual events. Translators, observers and writers stay lazy
+// until a consumer pulls, then fuse unclaimed stages into one flat pipeline.
+const nodes = new WeakMap<AsyncIterable<Payload>, Node>()
 
 export function fromSource(source: BatchSource): AsyncGenerator<Payload> {
-  return wrapPipeline({ source, steps: [], gates: [] })
+  return wrapNode({ source })
 }
 
 export function translateBatches(events: AsyncIterable<Payload>, create: () => Translator): AsyncGenerator<Payload> {
-  return addStep(events, { kind: "translate", create })
+  return wrapNode({ upstream: events, step: { kind: "translate", create } })
 }
 
 export function observeBatches(events: AsyncIterable<Payload>, onEvent: (event: Payload) => void): AsyncGenerator<Payload> {
-  return addStep(events, { kind: "observe", onEvent })
+  return wrapNode({ upstream: events, step: { kind: "observe", onEvent } })
 }
 
 export function catchBatches(events: AsyncIterable<Payload>, shouldSwallow: (error: unknown) => boolean): AsyncGenerator<Payload> {
-  return addStep(events, { kind: "untilEnded", shouldSwallow })
+  return wrapNode({ upstream: events, step: { kind: "untilEnded", shouldSwallow } })
 }
 
 export function openBatches(events: AsyncIterable<Payload>, signal?: AbortSignal): BatchStream {
-  const pipeline = pipelines.get(events)
-  if (!pipeline) return createIterableBatchStream(events)
-  pipelines.delete(events)
-  return new PipelineStream(pipeline, signal)
+  const node = nodes.get(events)
+  if (!node || node.state !== "pending") return createIterableBatchStream(events)
+  return new PipelineStream(node, signal, false)
 }
 
-function addStep(events: AsyncIterable<Payload>, step: Step): AsyncGenerator<Payload> {
-  const existing = pipelines.get(events)
-  if (existing) {
-    pipelines.delete(events)
-    existing.steps.push(step)
-    return wrapPipeline(existing)
-  }
-  return wrapPipeline({
-    source: () => createIterableBatchStream(events),
-    steps: [step],
-    gates: [],
-  })
-}
-
-function wrapPipeline(pipeline: Pipeline): AsyncGenerator<Payload> {
-  const stepIndex = pipeline.steps.length
+function wrapNode(spec: { source?: BatchSource, upstream?: AsyncIterable<Payload>, step?: Step }): AsyncGenerator<Payload> {
   const events = flatten()
-  pipeline.gates.push({ stepIndex, generator: events })
-  pipelines.set(events, pipeline)
+  const node: Node = { ...spec, generator: events, state: "pending" }
+  nodes.set(events, node)
   return events
 
   async function* flatten(): AsyncGenerator<Payload, typeof CLAIMED | void> {
-    if (!pipelines.delete(events)) return CLAIMED
-    // Running directly via event-by-event iteration; remove our own gate.
-    pipeline.gates.pop()
-    const stream = new PipelineStream(pipeline, undefined)
+    if (node.state === "claimed") return CLAIMED
+    node.state = "direct"
+    nodes.delete(events)
+    const stream = new PipelineStream(node, undefined, true)
     try {
       for (;;) {
         const batch = await stream.next()
@@ -105,24 +91,29 @@ function wrapPipeline(pipeline: Pipeline): AsyncGenerator<Payload> {
 }
 
 class PipelineStream implements BatchStream {
-  #pipeline: Pipeline
+  #entry: Node
   #signal: AbortSignal | undefined
+  #entryAlreadyRunning: boolean
   #initialized = false
   #done = false
   #closed = false
+  #steps: Step[] = []
   #source: BatchStream | undefined
   #translators: Array<Translator | undefined> = []
   #lastUntilEnded = -1
   #stoppedAt = -1
   #flushFromStep = -1
+  #flushing = false
+  #flushIndex = 0
+  #swallowedSourceError = false
   #rawBatch: LazyBatch | undefined
-  #out: Payload[] = []
-  #outHead = 0
+  #frames: PendingFrame[] = []
   #cursor: LazyBatch
 
-  constructor(pipeline: Pipeline, signal: AbortSignal | undefined) {
-    this.#pipeline = pipeline
+  constructor(entry: Node, signal: AbortSignal | undefined, entryAlreadyRunning: boolean) {
+    this.#entry = entry
     this.#signal = signal
+    this.#entryAlreadyRunning = entryAlreadyRunning
     this.#cursor = { next: () => this.#nextEvent() }
   }
 
@@ -144,7 +135,8 @@ class PipelineStream implements BatchStream {
         await this.close()
         throw error
       }
-      await this.#closeSource()
+      this.#swallowedSourceError = true
+      await this.#closeSource(true)
       this.#flushFromStep = swallower + 1
       return this.#runFlush()
     }
@@ -153,7 +145,7 @@ class PipelineStream implements BatchStream {
       this.#flushFromStep = 0
       return this.#runFlush()
     }
-    if (this.#pipeline.steps.length === 0) return batch
+    if (this.#steps.length === 0) return batch
     this.#rawBatch = batch
     return this.#cursor
   }
@@ -163,50 +155,90 @@ class PipelineStream implements BatchStream {
     this.#closed = true
     this.#done = true
     this.#rawBatch = undefined
-    this.#out.length = 0
-    this.#outHead = 0
-    await this.#closeSource()
+    this.#flushing = false
+    while (this.#frames.length > 0) {
+      const frame = this.#frames.pop()!
+      if (frame.kind === "iterable") frame.iterator.return?.()
+    }
+    await this.#closeSource(this.#swallowedSourceError)
   }
 
   async #init(): Promise<void> {
     this.#initialized = true
-    const { gates, steps } = this.#pipeline
-    let closedAt = -1
-    // Advance wrapped iterators from outermost to innermost so return() before first read stays final.
-    for (let i = gates.length - 1; i >= 0; i--) {
-      const gate = gates[i]!
-      const result = await gate.generator.next()
+    if (!this.#entryAlreadyRunning) {
+      if (this.#entry.state !== "pending") {
+        this.#source = createIterableBatchStream(this.#entry.generator)
+        return
+      }
+      this.#entry.state = "claimed"
+      nodes.delete(this.#entry.generator)
+      const result = await this.#entry.generator.next()
       if (result.value !== CLAIMED) {
-        closedAt = gate.stepIndex
-        if (closedAt === steps.length) {
-          this.#done = true
-          return
-        }
-        break
+        this.#done = true
+        return
       }
     }
+
+    const steps: Step[] = []
+    let sourceFactory: BatchSource | undefined
+    let fallbackIterable: AsyncIterable<Payload> | undefined
+    let upstreamClosed = false
+    let cur = this.#entry
+
+    for (;;) {
+      if (cur.step) steps.push(cur.step)
+      if (cur.source) {
+        sourceFactory = cur.source
+        break
+      }
+      const upstream = cur.upstream!
+      const up = nodes.get(upstream)
+      if (!up || up.state !== "pending") {
+        fallbackIterable = upstream
+        break
+      }
+      up.state = "claimed"
+      nodes.delete(up.generator)
+      const result = await up.generator.next()
+      if (result.value !== CLAIMED) {
+        upstreamClosed = true
+        break
+      }
+      cur = up
+    }
+
+    steps.reverse()
+    this.#steps = steps
     for (let i = 0; i < steps.length; i++) {
       const step = steps[i]!
       if (step.kind === "translate") this.#translators[i] = step.create()
       else if (step.kind === "untilEnded") this.#lastUntilEnded = i
     }
-    if (closedAt !== -1) {
-      this.#flushFromStep = closedAt
+    if (upstreamClosed) {
+      this.#flushFromStep = 0
       return
     }
-    this.#source = this.#pipeline.source(this.#signal)
+    this.#source = sourceFactory ? sourceFactory(this.#signal) : createIterableBatchStream(fallbackIterable!)
   }
 
-  async #closeSource(): Promise<void> {
+  async #closeSource(swallowError = false): Promise<void> {
     const source = this.#source
     if (!source) return
     this.#source = undefined
-    await source.close()
+    if (!swallowError) {
+      await source.close()
+      return
+    }
+    try {
+      await source.close()
+    } catch (error) {
+      if (this.#findSwallower(-1, error) === -1) throw error
+    }
   }
 
   #findSwallower(afterStep: number, error: unknown): number {
     if (this.#signal?.aborted) return -1
-    const steps = this.#pipeline.steps
+    const steps = this.#steps
     for (let i = afterStep + 1; i < steps.length; i++) {
       const step = steps[i]!
       if (step.kind === "untilEnded" && step.shouldSwallow(error)) return i
@@ -219,30 +251,113 @@ class PipelineStream implements BatchStream {
   }
 
   #nextEvent(): Payload | undefined {
-    if (this.#outHead < this.#out.length) {
+    for (;;) {
       if (this.#signal?.aborted) throw this.#signal.reason
       this.#rawBatch?.checkAbort?.()
-      const event = this.#out[this.#outHead++]!
-      if (this.#outHead === this.#out.length) {
-        this.#out.length = 0
-        this.#outHead = 0
+
+      if (this.#frames.length > 0) {
+        const frame = this.#frames[this.#frames.length - 1]!
+        if (this.#stoppedAt > frame.stepIndex) {
+          this.#frames.pop()
+          if (frame.kind === "iterable") frame.iterator.return?.()
+          continue
+        }
+        if (frame.kind === "stop") {
+          this.#frames.pop()
+          this.#markStopped(frame.stepIndex)
+          continue
+        }
+        if (frame.kind === "array") {
+          if (frame.index >= frame.items.length) {
+            this.#frames.pop()
+            if (frame.finished) this.#markStopped(frame.stepIndex)
+            continue
+          }
+          const item = frame.items[frame.index++]!
+          if (frame.index >= frame.items.length && !frame.finished) {
+            this.#frames.pop()
+          }
+          const out = this.#advance(frame.stepIndex + 1, item)
+          if (out !== undefined) return out
+          continue
+        }
+        let result: IteratorResult<Payload>
+        if (this.#lastUntilEnded > frame.stepIndex) {
+          try {
+            result = frame.iterator.next()
+          } catch (error) {
+            this.#frames.pop()
+            const swallower = this.#findSwallower(frame.stepIndex, error)
+            if (swallower === -1) throw error
+            this.#markStopped(swallower)
+            continue
+          }
+        } else {
+          result = frame.iterator.next()
+        }
+        if (result.done) {
+          this.#frames.pop()
+          if (frame.finished || this.#translators[frame.stepIndex]?.finished) {
+            this.#markStopped(frame.stepIndex)
+          }
+          continue
+        }
+        const out = this.#advance(frame.stepIndex + 1, result.value)
+        if (out !== undefined) return out
+        continue
       }
-      return event
-    }
-    const rawBatch = this.#rawBatch
-    if (!rawBatch) return undefined
-    while (this.#out.length === 0) {
+
+      if (this.#flushing) {
+        const steps = this.#steps
+        while (this.#flushIndex < steps.length) {
+          const i = this.#flushIndex++
+          if (this.#stoppedAt >= i) continue
+          const step = steps[i]!
+          if (step.kind !== "translate") continue
+          const translator = this.#translators[i]!
+          if (translator.finished) continue
+          let tail: Payload[]
+          if (this.#lastUntilEnded > i) {
+            try {
+              tail = translator.end()
+            } catch (error) {
+              const swallower = this.#findSwallower(i, error)
+              if (swallower === -1) throw error
+              this.#markStopped(swallower)
+              continue
+            }
+          } else {
+            tail = translator.end()
+          }
+          if (tail.length === 0) continue
+          if (tail.length > 1) {
+            this.#frames.push({ kind: "array", stepIndex: i, items: tail, index: 1, finished: false })
+          }
+          const produced = this.#advance(i + 1, tail[0]!)
+          if (produced !== undefined) return produced
+          break
+        }
+        if (this.#frames.length > 0 || this.#flushIndex < steps.length) continue
+        this.#flushing = false
+        return undefined
+      }
+
       if (this.#stoppedAt !== -1) {
         this.#rawBatch = undefined
         this.#flushFromStep = this.#stoppedAt + 1
         return undefined
       }
+
+      const rawBatch = this.#rawBatch
+      if (!rawBatch) return undefined
+
       let input: Payload | undefined
       try {
         input = rawBatch.next()
       } catch (error) {
         const swallower = this.#findSwallower(-1, error)
         if (swallower === -1) throw error
+        this.#swallowedSourceError = true
         this.#rawBatch = undefined
         this.#flushFromStep = swallower + 1
         return undefined
@@ -251,24 +366,13 @@ class PipelineStream implements BatchStream {
         this.#rawBatch = undefined
         return undefined
       }
-      this.#pushFrom(0, input)
-      if (this.#stoppedAt !== -1) {
-        this.#rawBatch = undefined
-        this.#flushFromStep = this.#stoppedAt + 1
-      }
+      const out = this.#advance(0, input)
+      if (out !== undefined) return out
     }
-    const first = this.#out[0]!
-    if (this.#out.length === 1) {
-      this.#out.length = 0
-      this.#outHead = 0
-    } else {
-      this.#outHead = 1
-    }
-    return first
   }
 
-  #pushFrom(stepIndex: number, event: Payload): void {
-    const steps = this.#pipeline.steps
+  #advance(stepIndex: number, event: Payload): Payload | undefined {
+    const steps = this.#steps
     for (let i = stepIndex; i < steps.length; i++) {
       const step = steps[i]!
       if (step.kind === "untilEnded") continue
@@ -280,7 +384,7 @@ class PipelineStream implements BatchStream {
             const swallower = this.#findSwallower(i, error)
             if (swallower === -1) throw error
             this.#markStopped(swallower)
-            return
+            return undefined
           }
         } else {
           step.onEvent(event)
@@ -296,7 +400,7 @@ class PipelineStream implements BatchStream {
           const swallower = this.#findSwallower(i, error)
           if (swallower === -1) throw error
           this.#markStopped(swallower)
-          return
+          return undefined
         }
       } else {
         emitted = translator.push(event)
@@ -306,66 +410,49 @@ class PipelineStream implements BatchStream {
         const len = emitted.length
         if (len === 0) {
           if (finished) this.#markStopped(i)
-          return
+          return undefined
         }
-        if (len === 1) {
-          event = emitted[0]!
-          if (finished) {
-            this.#pushFrom(i + 1, event)
-            this.#markStopped(i)
-            return
-          }
-          continue
+        event = emitted[0]!
+        if (len > 1) {
+          this.#frames.push({ kind: "array", stepIndex: i, items: emitted, index: 1, finished })
+        } else if (finished) {
+          this.#frames.push({ kind: "stop", stepIndex: i })
         }
-        for (let j = 0; j < len; j++) {
-          this.#pushFrom(i + 1, emitted[j]!)
-          if (this.#stoppedAt > i) return
-        }
-        if (finished) this.#markStopped(i)
-        return
+        continue
       }
-      for (const item of emitted) {
-        this.#pushFrom(i + 1, item)
-        if (this.#stoppedAt > i) return
-      }
-      if (finished) this.#markStopped(i)
-      return
-    }
-    this.#out.push(event)
-  }
-
-  async #runFlush(): Promise<LazyBatch | undefined> {
-    await this.#closeSource()
-    const startStep = this.#flushFromStep
-    this.#flushFromStep = -1
-    this.#done = true
-    const steps = this.#pipeline.steps
-    for (let i = startStep; i < steps.length; i++) {
-      if (this.#stoppedAt >= i) continue
-      const step = steps[i]!
-      if (step.kind !== "translate") continue
-      const translator = this.#translators[i]!
-      if (translator.finished) continue
-      let tail: Payload[]
+      const iterator = emitted[Symbol.iterator]()
+      let first: IteratorResult<Payload>
       if (this.#lastUntilEnded > i) {
         try {
-          tail = translator.end()
+          first = iterator.next()
         } catch (error) {
           const swallower = this.#findSwallower(i, error)
           if (swallower === -1) throw error
-          i = swallower
-          continue
+          this.#markStopped(swallower)
+          return undefined
         }
       } else {
-        tail = translator.end()
+        first = iterator.next()
       }
-      for (let j = 0; j < tail.length; j++) {
-        this.#pushFrom(i + 1, tail[j]!)
-        if (this.#stoppedAt > i) break
+      if (first.done) {
+        if (finished || translator.finished) this.#markStopped(i)
+        return undefined
       }
+      this.#frames.push({ kind: "iterable", stepIndex: i, iterator, finished })
+      event = first.value
     }
-    if (this.#out.length === 0) return undefined
+    return event
+  }
+
+  async #runFlush(): Promise<LazyBatch | undefined> {
+    await this.#closeSource(this.#swallowedSourceError)
+    const startStep = this.#flushFromStep
+    this.#flushFromStep = -1
+    this.#done = true
     this.#rawBatch = undefined
+    if (startStep >= this.#steps.length) return undefined
+    this.#flushing = true
+    this.#flushIndex = startStep
     return this.#cursor
   }
 }
@@ -393,6 +480,9 @@ function createIterableBatchStream(events: AsyncIterable<Payload>): BatchStream 
       let result: IteratorResult<Payload>
       try {
         result = await iterator.next()
+      } catch (error) {
+        done = true
+        throw error
       } finally {
         pending = false
       }

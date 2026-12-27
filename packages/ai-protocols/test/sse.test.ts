@@ -393,3 +393,13 @@ it("observes an abort triggered during next()", async () => {
   }
   await assert.rejects(readEventStream(source(), { signal: controller.signal }).next(), /cancelled/)
 })
+
+it("does not hang close() when next() aborts synchronously before awaiting a never-settling promise", async () => {
+  const controller = new AbortController()
+  async function* source() {
+    controller.abort(new Error("sync-abort"))
+    await new Promise(() => {})
+    yield "data: never\n\n"
+  }
+  await assert.rejects(Array.fromAsync(readEventStream(source(), { signal: controller.signal })), /sync-abort/)
+})

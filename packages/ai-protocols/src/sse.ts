@@ -349,7 +349,16 @@ function openReadableSse(source: ReadableStream<Uint8Array>, signal: AbortSignal
       }
       while (!done) {
         if (signal?.aborted) throw signal.reason
-        const result = await reader.read()
+        let result: ReadableStreamReadResult<Uint8Array>
+        try {
+          result = await reader.read()
+        } catch (error) {
+          done = true
+          // A rejected read leaves the stream errored; cancel() would reject with the same error.
+          cancelled = undefined
+          if (signal?.aborted) throw signal.reason
+          throw error
+        }
         if (signal?.aborted) throw signal.reason
         done = result.done
         if (result.value !== undefined) {
@@ -399,6 +408,7 @@ function openIterableSse(source: AsyncIterable<Uint8Array | string>, signal: Abo
   }
   const onReject = (error: unknown) => {
     pendingNext = false
+    if (!signal?.aborted) done = true
     const reject = rejectPending
     resolvePending = undefined
     rejectPending = undefined
@@ -424,11 +434,11 @@ function openIterableSse(source: AsyncIterable<Uint8Array | string>, signal: Abo
         let result: IteratorResult<Uint8Array | string>
         if (signal) {
           const nextPromise = iterator.next()
+          pendingNext = true
           if (signal.aborted) {
-            nextPromise.catch(() => {})
+            nextPromise.then(onResolve, onReject)
             throw signal.reason
           }
-          pendingNext = true
           result = await new Promise<IteratorResult<Uint8Array | string>>((resolve, reject) => {
             resolvePending = resolve
             rejectPending = reject
@@ -439,6 +449,9 @@ function openIterableSse(source: AsyncIterable<Uint8Array | string>, signal: Abo
           pendingNext = true
           try {
             result = await iterator.next()
+          } catch (error) {
+            done = true
+            throw error
           } finally {
             pendingNext = false
           }
