@@ -2455,3 +2455,196 @@ test("large dual-payload execute preserves exact JS object parity, UTF-8/emoji, 
   const r60s = await runScript('const r = await call("s.big", {}); return [r.structuredContent.count, r.structuredContent.marker]', async () => ({ result: { content: dual60Obj.content, structuredContent: dual60Obj.structuredContent } }))
   assert.deepEqual(JSON.parse(r60s.text), [dual60Obj.structuredContent.count, "🚀漢字"])
 })
+
+test("lazy dual-payload results support Object.freeze, Object.seal, and text-first content blocks", async t => {
+  const { runScript, closeWarm } = await import("../cli/src/gateway-code.mjs")
+  await closeWarm()
+  t.after(() => closeWarm())
+
+  const smallStructured = { greeting: "🚀漢字", ok: true }
+  const structuredText = JSON.stringify(smallStructured)
+  const sameResult = { content: [{ type: "text", text: structuredText }], structuredContent: smallStructured }
+  const distinctResult = { content: [{ type: "text", text: "summary 🚀漢字" }], structuredContent: smallStructured }
+  const textFirstResult = { content: [{ text: structuredText, type: "text" }], structuredContent: smallStructured }
+
+  const outcome = await runScript(`
+    const frozenSame = Object.freeze(await call("s.same", {}))
+    const fs1 = frozenSame.structuredContent
+    const fs2 = frozenSame.structuredContent
+    const fc1 = frozenSame.content
+    const fc2 = frozenSame.content
+
+    const frozenDistinct = Object.freeze(await call("s.distinct", {}))
+    const fdStructured = frozenDistinct.structuredContent
+    const fdContent = frozenDistinct.content
+
+    const partialFreeze = await call("s.same", {})
+    const beforeFreeze = partialFreeze.structuredContent.greeting
+    Object.freeze(partialFreeze)
+    const afterFreeze = partialFreeze.content[0].text
+
+    const sealedSame = Object.seal(await call("s.same", {}))
+    const ss1 = sealedSame.structuredContent
+    const ss2 = sealedSame.structuredContent
+    const sc1 = sealedSame.content
+    const sc2 = sealedSame.content
+
+    const sealedWrite = Object.seal(await call("s.same", {}))
+    sealedWrite.content = "updated"
+    const sealedAfterWrite = [sealedWrite.content, sealedWrite.structuredContent.ok]
+
+    const textFirst = await call("s.textFirst", {})
+    const textFirstBlockKeys = Object.keys(textFirst.content[0])
+    const textFirstJson = JSON.stringify(textFirst)
+
+    return {
+      frozenSameStructuredSameRef: fs1 === fs2,
+      frozenSameContentSameRef: fc1 === fc2,
+      frozenSameJson: JSON.stringify(frozenSame),
+      frozenDistinct: [fdContent[0].text, fdStructured.greeting],
+      partialFreeze: [beforeFreeze, afterFreeze],
+      sealedSameStructuredSameRef: ss1 === ss2,
+      sealedSameContentSameRef: sc1 === sc2,
+      sealedSameJson: JSON.stringify(sealedSame),
+      sealedAfterWrite,
+      textFirstBlockKeys,
+      textFirstJson,
+      textFirstStructured: textFirst.structuredContent,
+    }
+  `, async path => {
+    if (path === "s.distinct") return { result: distinctResult }
+    if (path === "s.textFirst") return { result: textFirstResult }
+    return { result: sameResult }
+  })
+
+  assert.equal(outcome.stopped, undefined, outcome.stopped)
+  const data = JSON.parse(outcome.text)
+  assert.equal(data.frozenSameStructuredSameRef, true)
+  assert.equal(data.frozenSameContentSameRef, true)
+  assert.equal(data.frozenSameJson, JSON.stringify(sameResult))
+  assert.deepEqual(data.frozenDistinct, ["summary 🚀漢字", "🚀漢字"])
+  assert.deepEqual(data.partialFreeze, ["🚀漢字", structuredText])
+  assert.equal(data.sealedSameStructuredSameRef, true)
+  assert.equal(data.sealedSameContentSameRef, true)
+  assert.equal(data.sealedSameJson, JSON.stringify(sameResult))
+  assert.deepEqual(data.sealedAfterWrite, ["updated", true])
+  assert.deepEqual(data.textFirstBlockKeys, ["text", "type"])
+  assert.equal(data.textFirstJson, JSON.stringify(textFirstResult))
+  assert.deepEqual(data.textFirstStructured, smallStructured)
+})
+
+test("frozen lazy gateway results reject writes identically regardless of read-before-freeze order while sealed writes still work", async t => {
+  const { runScript, closeWarm } = await import("../cli/src/gateway-code.mjs")
+  await closeWarm()
+  t.after(() => closeWarm())
+
+  const structuredContent = { greeting: "🚀漢字", ok: true }
+  const text = JSON.stringify(structuredContent)
+  const sameResult = { content: [{ type: "text", text }], structuredContent }
+
+  const outcome = await runScript(`
+    const inspect = obj => {
+      const contentDesc = Object.getOwnPropertyDescriptor(obj, "content")
+      const structuredDesc = Object.getOwnPropertyDescriptor(obj, "structuredContent")
+      const beforeContent = obj.content
+      const beforeStructured = obj.structuredContent
+
+      obj.content = []
+      obj.structuredContent = {}
+      const sloppyUnchanged = [obj.content === beforeContent, obj.structuredContent === beforeStructured]
+
+      let strictContentError = null
+      try {
+        ;(() => { "use strict"; obj.content = [] })()
+      } catch (err) {
+        strictContentError = err.name
+      }
+
+      let strictStructuredError = null
+      try {
+        ;(() => { "use strict"; obj.structuredContent = {} })()
+      } catch (err) {
+        strictStructuredError = err.name
+      }
+
+      return {
+        isFrozen: Object.isFrozen(obj),
+        contentDesc: {
+          writable: contentDesc.writable,
+          enumerable: contentDesc.enumerable,
+          configurable: contentDesc.configurable,
+          hasGet: "get" in contentDesc,
+          hasSet: "set" in contentDesc,
+        },
+        structuredDesc: {
+          writable: structuredDesc.writable,
+          enumerable: structuredDesc.enumerable,
+          configurable: structuredDesc.configurable,
+          hasGet: "get" in structuredDesc,
+          hasSet: "set" in structuredDesc,
+        },
+        sloppyUnchanged,
+        strictContentError,
+        strictStructuredError,
+        json: JSON.stringify(obj),
+      }
+    }
+
+    const freezeFirst = Object.freeze(await call("s.same", {}))
+    const readFirst = await call("s.same", {})
+    void readFirst.content
+    Object.freeze(readFirst)
+
+    const deletedBeforeFreeze = await call("s.same", {})
+    delete deletedBeforeFreeze.content
+    Object.freeze(deletedBeforeFreeze)
+
+    const sealed = Object.seal(await call("s.same", {}))
+    const sealedStructuredLazyBeforeWrite = typeof Object.getOwnPropertyDescriptor(sealed, "structuredContent")?.get === "function"
+    sealed.content = []
+    const sealedStructuredLazyAfterWrite = typeof Object.getOwnPropertyDescriptor(sealed, "structuredContent")?.get === "function"
+
+    return {
+      freezeFirst: inspect(freezeFirst),
+      readFirst: inspect(readFirst),
+      deletedBeforeFreeze: {
+        hasContent: "content" in deletedBeforeFreeze,
+        keys: Object.keys(deletedBeforeFreeze),
+        greeting: deletedBeforeFreeze.structuredContent.greeting,
+      },
+      sealed: {
+        isSealed: Object.isSealed(sealed),
+        sealedStructuredLazyBeforeWrite,
+        sealedStructuredLazyAfterWrite,
+        content: sealed.content,
+        structuredOk: sealed.structuredContent.ok,
+      },
+    }
+  `, async () => ({ result: sameResult }))
+
+  assert.equal(outcome.stopped, undefined, outcome.stopped)
+  const data = JSON.parse(outcome.text)
+  const expectedFrozen = {
+    isFrozen: true,
+    contentDesc: { writable: false, enumerable: true, configurable: false, hasGet: false, hasSet: false },
+    structuredDesc: { writable: false, enumerable: true, configurable: false, hasGet: false, hasSet: false },
+    sloppyUnchanged: [true, true],
+    strictContentError: "TypeError",
+    strictStructuredError: "TypeError",
+    json: JSON.stringify(sameResult),
+  }
+  assert.deepEqual(data.freezeFirst, expectedFrozen)
+  assert.deepEqual(data.readFirst, expectedFrozen)
+  assert.deepEqual(data.deletedBeforeFreeze, {
+    hasContent: false,
+    keys: ["structuredContent"],
+    greeting: "🚀漢字",
+  })
+  assert.deepEqual(data.sealed, {
+    isSealed: true,
+    sealedStructuredLazyBeforeWrite: true,
+    sealedStructuredLazyAfterWrite: true,
+    content: [],
+    structuredOk: true,
+  })
+})

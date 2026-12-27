@@ -54,8 +54,13 @@ export interface ConnectAppOptions<Context = void> {
 
 /** The listener id of a reader that sends none. */
 const NAMELESS = "-"
-const OPEN_STATUSES: readonly NoticeStatus[] = NOTICE_STATUSES.filter((status) => !(CLOSED_STATUSES as readonly NoticeStatus[]).includes(status))
+const CLOSED_SET = new Set<NoticeStatus>(CLOSED_STATUSES)
+const TURN_SET = new Set<NoticeStatus>(TURN_STATUSES)
+const PENDING_START_SET = new Set<NoticeStatus>(PENDING_START_STATUSES)
+const OPEN_STATUSES: readonly NoticeStatus[] = NOTICE_STATUSES.filter((status) => !CLOSED_SET.has(status))
+const OPEN_SET = new Set<NoticeStatus>(OPEN_STATUSES)
 const KINDS_BUT_START = EVENT_KINDS.filter((kind) => kind !== "start")
+const MAX_RECHECK_MS = 5000
 const NO_STORE = { "cache-control": "no-store" }
 
 const problem = (status: number, message: string) => Response.json({ message }, { status, headers: NO_STORE })
@@ -187,6 +192,7 @@ export function createConnectApp<Context = void>({ store, authenticate, channel,
       const room = await channel?.room(owner)
       const headers = room ? { ...NO_STORE, [ROOM_HEADER]: room } : NO_STORE
       const until = Date.now() + wait * 1000
+      let recheckMs = RECHECK_MS
       for (;;) {
         const events = await take(owner, listener, after, mayStart)
         if (events.length) return Response.json({ events: events.map(toEvent), cursor: Math.max(after, events.at(-1)!.seq) }, { headers })
@@ -194,8 +200,9 @@ export function createConnectApp<Context = void>({ store, authenticate, channel,
         if (left <= 0 || request.signal.aborted) return new Response(null, { status: 204, headers })
         // With a socket open, the room tells the machine about events other workers add, so only this process's wake counts.
         const pushed = (await connections(owner)) > 0
-        const woken = await nap(owner, pushed ? left : Math.min(left, RECHECK_MS), request.signal)
-        if (pushed && !woken) return new Response(null, { status: 204, headers })
+        const woken = await nap(owner, pushed ? left : Math.min(left, recheckMs), request.signal)
+        if (request.signal.aborted || (pushed && !woken)) return new Response(null, { status: 204, headers })
+        recheckMs = woken ? RECHECK_MS : Math.min(recheckMs * 2, MAX_RECHECK_MS)
       }
     },
 
@@ -206,26 +213,47 @@ export function createConnectApp<Context = void>({ store, authenticate, channel,
       const parsed = await body(request, AckBodySchema)
       if (!parsed?.success) return problem(400, parsed ? v.summarize(parsed.issues) : "The body isn't JSON.")
       const { id, status, via, session } = parsed.output
-      const [notice] = await store.find(owner, { ids: [id] })
-      if (!notice) return problem(404, "No event like that.")
       const answer = (kept: NoticeStatus | undefined) => Response.json({ recorded: true, status: kept }, { headers: NO_STORE })
+      const ids = [id]
       if (status === "elsewhere") {
+        const [notice] = await store.find(owner, { ids })
+        if (!notice) return problem(404, "No event like that.")
         const listener = listenerOf(request, parsed.output.listener)
         return listener === null ? badListener() : answer(await elsewhere(notice, listener))
       }
       const now = Date.now()
-      const ids = [id]
       if (status === "ended") {
-        const turn = (TURN_STATUSES as readonly NoticeStatus[]).includes(notice.status)
-        const ending = turn && notice.kind === "start" && (await answered?.(notice)) ? "replied" : "ended"
-        const [ended] = await store.update(owner, { ids, status: TURN_STATUSES }, { status: ending, ackedAt: now })
-        return answer(ended?.status ?? (await statusOf(owner, id)))
+        const match: Match = answered ? { ids, kinds: KINDS_BUT_START, status: TURN_STATUSES } : { ids, status: TURN_STATUSES }
+        const [ended] = await store.update(owner, match, { status: "ended", ackedAt: now })
+        if (ended) return answer(ended.status)
+        const [notice] = await store.find(owner, { ids })
+        if (!notice) return problem(404, "No event like that.")
+        if (answered && notice.kind === "start" && TURN_SET.has(notice.status)) {
+          const ending = (await answered(notice)) ? "replied" : "ended"
+          const [finished] = await store.update(owner, { ids, status: TURN_STATUSES }, { status: ending, ackedAt: now })
+          return answer(finished?.status ?? (await statusOf(owner, id)))
+        }
+        return answer(notice.status)
       }
-      const pending = notice.kind === "start" ? PENDING_START_STATUSES : OPEN_STATUSES
-      if (notice.kind === "start" && status === "delivered" && !session && pending.includes(notice.status))
-        return problem(400, "A delivered start needs a session.")
-      const [recorded] = await store.update(owner, { ids, status: pending }, { status, via, session, ackedAt: now, takenBy: null })
-      return answer(recorded?.status ?? (await statusOf(owner, id)))
+      const patch = { status, via, session, ackedAt: now, takenBy: null }
+      if (status === "delivered" && !session) {
+        const [recorded] = await store.update(owner, { ids, kinds: KINDS_BUT_START, status: OPEN_STATUSES }, patch)
+        if (recorded) return answer(recorded.status)
+        const [notice] = await store.find(owner, { ids })
+        if (!notice) return problem(404, "No event like that.")
+        if (notice.kind === "start" && PENDING_START_SET.has(notice.status))
+          return problem(400, "A delivered start needs a session.")
+        return answer(notice.status)
+      }
+      const [recorded] = await store.update(owner, { ids, status: PENDING_START_STATUSES }, patch)
+      if (recorded) return answer(recorded.status)
+      const [notice] = await store.find(owner, { ids })
+      if (!notice) return problem(404, "No event like that.")
+      if (notice.kind !== "start" && OPEN_SET.has(notice.status)) {
+        const [updated] = await store.update(owner, { ids, status: OPEN_STATUSES }, patch)
+        return answer(updated?.status ?? (await statusOf(owner, id)))
+      }
+      return answer(notice.status)
     },
 
     /** POST: the machine stops listening. */
