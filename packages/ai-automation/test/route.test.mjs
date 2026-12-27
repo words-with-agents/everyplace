@@ -128,30 +128,25 @@ test("pooled WAL store recovers after file deletion and handles a 50-delivery bu
   )
 })
 
-test("in-flight async dispatch >300ms keeps pooled WAL handle open without mid-flight close, and child exits promptly", async t => {
+test("in-flight dispatch pins the WAL handle until the last release plus idle timeout, and child exits promptly", async t => {
   const input = setup(t)
   t.after(() => closeAutomationStores(input.file))
 
-  // First warm up the store, then run a >300ms dispatch and a shorter concurrent dispatch on a second subject.
-  assert.deepEqual(await routeDelivery(input, () => ok), ok)
+  t.mock.timers.enable({ apis: ["setTimeout"] })
   const walFile = `${input.file}-wal`
-  let walOpenDuringLongDispatch = false
+  const pending = Promise.withResolvers()
+  const longDispatch = routeDelivery({ ...input, subject: "org/repo#long", delivery: "long-1" }, () => pending.promise)
+  assert.deepEqual(await routeDelivery({ ...input, subject: "org/repo#short", delivery: "short-1" }, () => ok), ok)
 
-  const longDispatch = routeDelivery({ ...input, subject: "org/repo#long", delivery: "long-1" }, async () => {
-    await new Promise(resolve => setTimeout(resolve, 350))
-    // While the handle stays pinned open in WAL mode, the -wal file remains present (no 250ms idle close/checkpoint).
-    walOpenDuringLongDispatch = existsSync(walFile)
-    return { status: "delivered", session: "t3:long", via: "t3" }
-  })
-  const shortDispatch = routeDelivery({ ...input, subject: "org/repo#short", delivery: "short-1" }, async () => {
-    await new Promise(resolve => setTimeout(resolve, 50))
-    return { status: "delivered", session: "t3:short", via: "t3" }
-  })
-
-  const [longReceipt, shortReceipt] = await Promise.all([longDispatch, shortDispatch])
-  assert.deepEqual(longReceipt, { status: "delivered", session: "t3:long", via: "t3" })
-  assert.deepEqual(shortReceipt, { status: "delivered", session: "t3:short", via: "t3" })
-  assert.equal(walOpenDuringLongDispatch, true)
+  t.mock.timers.tick(60_001)
+  assert.equal(existsSync(walFile), true)
+  pending.resolve(ok)
+  assert.deepEqual(await longDispatch, ok)
+  t.mock.timers.tick(59_999)
+  assert.equal(existsSync(walFile), true)
+  t.mock.timers.tick(1)
+  assert.equal(existsSync(walFile), false)
+  t.mock.timers.reset()
 
   // Unlink mid-dispatch still recovers cleanly on commit and persists the route in the recreated DB.
   const midUnlink = await routeDelivery({ ...input, subject: "org/repo#unlink", delivery: "unlink-1" }, async () => {

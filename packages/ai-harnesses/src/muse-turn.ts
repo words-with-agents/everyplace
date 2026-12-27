@@ -234,7 +234,7 @@ export function museTurn(sessionId: string, id: string, command: Command, option
           if (ending) {
             emit({
               type: "tool-end", id: key, name, input, durationMs: count(item.durationMs),
-              output: item.visibleOutput ?? prevChunks?.join("") ?? item.result ?? item.text ?? item.fallbackText,
+              output: item.visibleOutput ?? item.result ?? item.text ?? item.fallbackText ?? prevChunks?.join(""),
               error: item.status === "completed" ? undefined : string(item.failureReason) ?? "Muse tool failed",
             })
           }

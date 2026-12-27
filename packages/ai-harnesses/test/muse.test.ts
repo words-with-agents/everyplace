@@ -267,6 +267,10 @@ test("streams userShell and toolCall visibleOutput without re-parsing args and f
     send("item/completed", { item: { itemId: "tc1", kind: "toolCall", tool: "shell", status: "completed", revision: 2, args: '{"command":"ls"}', visibleOutput: "final-override" } })
     expect(parseSpy.mock.calls.length).toBe(afterToolStart + 1)
 
+    send("item/started", { item: { itemId: "progress", kind: "toolCall", tool: "search", status: "inProgress", revision: 1 } })
+    send("item/delta", { itemId: "progress", field: "visibleOutput", delta: "working…" })
+    send("item/completed", { item: { itemId: "progress", kind: "toolCall", tool: "search", status: "completed", revision: 2, result: { matches: 3 } } })
+
     // toolCall without visibleOutput on completion falls back to streamed chunks
     send("item/started", { item: { itemId: "tc2", kind: "toolCall", tool: "shell", status: "inProgress", revision: 1, args: '{"command":"date"}' } })
     send("item/delta", { itemId: "tc2", field: "visibleOutput", delta: "partA" })
@@ -283,9 +287,10 @@ test("streams userShell and toolCall visibleOutput without re-parsing args and f
   expect(toolEnds).toEqual([
     { type: "tool-end", id: "sh1", name: "userShell", input: "echo hello && pwd", durationMs: 12, output: "after-reset-tail", error: undefined },
     { type: "tool-end", id: "tc1", name: "shell", input: { command: "ls" }, durationMs: undefined, output: "final-override", error: undefined },
+    expect.objectContaining({ id: "progress", output: { matches: 3 } }),
     { type: "tool-end", id: "tc2", name: "shell", input: { command: "date" }, durationMs: undefined, output: "partApartB", error: undefined },
   ])
-  expect(events.filter(event => event.type === "data")).toHaveLength(106)
+  expect(events.filter(event => event.type === "data")).toHaveLength(107)
 })
 
 test("preserves out-of-order summary.0/summary.1 tail parity across large slot buffers", async () => {
