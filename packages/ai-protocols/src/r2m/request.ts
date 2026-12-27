@@ -179,13 +179,22 @@ function convertInput(input: unknown, system: Payload[], options: TranslateOptio
 class ToolIds {
   #map = new Map<string, string>()
   #used = new Set<string>()
+  #nextSuffix = new Map<string, number>()
 
   declare(callId: string): string {
     const known = this.#map.get(callId)
     if (known) return known
     const base = callId.replace(/[^a-zA-Z0-9_-]/g, "_")
     let candidate = base
-    for (let suffix = 2; this.#used.has(candidate); suffix++) candidate = `${base}_${suffix}`
+    if (this.#used.has(candidate)) {
+      let suffix = this.#nextSuffix.get(base) ?? 2
+      candidate = `${base}_${suffix}`
+      while (this.#used.has(candidate)) {
+        suffix++
+        candidate = `${base}_${suffix}`
+      }
+      this.#nextSuffix.set(base, suffix + 1)
+    }
     this.#map.set(callId, candidate)
     this.#used.add(candidate)
     return candidate

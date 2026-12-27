@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
 import { UnsupportedFeatureError, type Payload } from "../src/contract.ts"
+import { isRecord } from "../src/fields.ts"
 import { readMessagesStream, writeMessagesStream } from "../src/messages.ts"
 import {
   fromMessagesRequest, fromMessagesResponse, fromMessagesStream, toMessagesRequest, toMessagesResponse, toMessagesStream,
@@ -129,6 +130,66 @@ describe("toMessagesRequest", () => {
       { role: "user", content: [{ type: "tool_result", tool_use_id: "call_3" }] },
       { role: "assistant", content: [{ type: "text", text: "done" }] },
     ])
+  })
+
+  it("keeps tool results before user blocks when interleaved across multiple turns and large batches", () => {
+    const request: PiRequest = {
+      messages: [
+        { role: "user", content: "u0", timestamp: 1 },
+        { role: "toolResult", toolCallId: "t0", toolName: "read", content: [{ type: "text", text: "r0" }], isError: false, timestamp: 2 },
+        { role: "user", content: [{ type: "text", text: "u1" }, { type: "text", text: "u2" }], timestamp: 3 },
+        { role: "toolResult", toolCallId: "t1", toolName: "read", content: [{ type: "text", text: "r1" }], isError: true, timestamp: 4 },
+        // Empty user/assistant content must not close the active user turn.
+        { role: "user", content: "", timestamp: 5 },
+        assistant([{ type: "text", text: "" }]),
+        { role: "toolResult", toolCallId: "t2", toolName: "read", content: [{ type: "text", text: "r2" }], isError: false, timestamp: 6 },
+        assistant([{ type: "text", text: "mid" }]),
+        { role: "user", content: "u3", timestamp: 7 },
+        { role: "toolResult", toolCallId: "t3", toolName: "read", content: [{ type: "text", text: "r3" }], isError: false, timestamp: 8 },
+      ],
+    }
+    assert.deepEqual(toMessagesRequest(request).messages, [
+      {
+        role: "user",
+        content: [
+          { type: "tool_result", tool_use_id: "t0", content: [{ type: "text", text: "r0" }] },
+          { type: "tool_result", tool_use_id: "t1", content: [{ type: "text", text: "r1" }], is_error: true },
+          { type: "tool_result", tool_use_id: "t2", content: [{ type: "text", text: "r2" }] },
+          { type: "text", text: "u0" },
+          { type: "text", text: "u1" },
+          { type: "text", text: "u2" },
+        ],
+      },
+      { role: "assistant", content: [{ type: "text", text: "mid" }] },
+      {
+        role: "user",
+        content: [
+          { type: "tool_result", tool_use_id: "t3", content: [{ type: "text", text: "r3" }] },
+          { type: "text", text: "u3" },
+        ],
+      },
+    ])
+
+    // Large batch: 5,000 interleaved user blocks + 5,000 tool results in one turn.
+    const bigMessages: PiRequest["messages"] = []
+    for (let i = 0; i < 5000; i++) {
+      bigMessages.push({ role: "user", content: `u_${i}`, timestamp: i })
+      bigMessages.push({ role: "toolResult", toolCallId: `c_${i}`, toolName: "read", content: [{ type: "text", text: `r_${i}` }], isError: false, timestamp: i })
+    }
+    const bigOut = toMessagesRequest({ messages: bigMessages })
+    assert.equal(Array.isArray(bigOut.messages), true)
+    const turns = Array.isArray(bigOut.messages) ? bigOut.messages : []
+    assert.equal(turns.length, 1)
+    const content = Array.isArray(turns[0]?.content) ? turns[0].content : []
+    assert.equal(content.length, 10_000)
+    assert.equal(content[0]?.type, "tool_result")
+    assert.equal(content[0]?.tool_use_id, "c_0")
+    assert.equal(content[4999]?.type, "tool_result")
+    assert.equal(content[4999]?.tool_use_id, "c_4999")
+    assert.equal(content[5000]?.type, "text")
+    assert.equal(content[5000]?.text, "u_0")
+    assert.equal(content[9999]?.type, "text")
+    assert.equal(content[9999]?.text, "u_4999")
   })
 
   it("reports what Messages cannot take", () => {
@@ -955,6 +1016,223 @@ describe("incremental partial arguments and batched Pi streams", () => {
       assert.equal(parseCalls, 0)
       assert.equal(parser.parse().content, "line_content_0123456789\n".repeat(20_000))
       assert.equal(elapsedMs < 2000, true, `20k deltas took ${elapsedMs.toFixed(1)}ms`)
+    }
+  })
+
+  it("streams incremental objects, arrays, numbers, literals, lazy siblings, and malformed fallbacks with exact parity", () => {
+    const referenceParse = (source: string): Record<string, unknown> => {
+      const stack: string[] = []
+      let cut = 0
+      let inString = false
+      let escaped = false
+      let lastNonWs = 0
+      for (let i = 0; i < source.length; i++) {
+        const code = source.charCodeAt(i)
+        if (inString) {
+          if (escaped) escaped = false
+          else if (code === 92) escaped = true
+          else if (code === 34) inString = false
+          continue
+        }
+        if (code === 34) {
+          inString = true
+          lastNonWs = 34
+        } else if (code === 123 || code === 91) {
+          stack.push(code === 123 ? "}" : "]")
+          cut = i + 1
+          lastNonWs = code
+        } else if (code === 125 || code === 93) {
+          stack.pop()
+          cut = i + 1
+          lastNonWs = code
+        } else if (code === 44) {
+          cut = i
+          lastNonWs = 44
+        } else if (code > 32) {
+          lastNonWs = code
+        }
+      }
+      let suffix = ""
+      for (let i = stack.length - 1; i >= 0; i--) suffix += stack[i]!
+      if (inString || (lastNonWs !== 44 && lastNonWs !== 58)) {
+        const whole = inString ? (escaped ? source.slice(0, -1) : source) + "\"" : source
+        try {
+          const val: unknown = JSON.parse(whole + suffix)
+          if (val !== null && typeof val === "object" && !Array.isArray(val)) return { ...val }
+        } catch {
+          // Fall through to cut.
+        }
+      }
+      try {
+        const val: unknown = JSON.parse(source.slice(0, cut) + suffix)
+        if (val !== null && typeof val === "object" && !Array.isArray(val)) return { ...val }
+      } catch {
+        // Fallback.
+      }
+      return {}
+    }
+
+    const payloads = [
+      // Numbers: -0, ints, decimals, exponents, signs
+      '{"nz":-0,"z":0,"neg":-42.5,"exp1":1e5,"exp2":1E+5,"exp3":-3.25e-2,"arr":[-0,1.5,2e3]}',
+      // Booleans and null, plus partial literal transitions
+      '{"t":true,"f":false,"n":null,"flags":[true,false,null,{"ok":true}]}',
+      // Arrays of objects (edits pattern) and nested arrays
+      '{"edits":[{"file":"a.ts","old":"x","next":"y"},{"file":"b.ts","old":"\\u0041","next":"\\ud83d\\ude80"}],"matrix":[[1,2],[3,4]]}',
+      // Duplicate key overwritten by incomplete numbers/strings/objects
+      '{"dup":"first","dup":12.5e+1,"dup":"sec\\u0041nd"}',
+      '{"dup":{"old":1},"dup":{"fresh":[true,false]}}',
+      // __proto__ with object and array values
+      '{"__proto__":{"a":[1,2]},"__proto__":[3,4],"ok":true}',
+      // Malformed JSON cases that must delegate to fallback identically
+      '{"a":1,}',
+      '{"a":[1,2,]}',
+      '{"a":01}',
+      '{"a":-01}',
+      '{"a":1. }',
+      '{"a":1e }',
+      '{"a":truex}',
+      '{"a":"\\u00g"}',
+      '{"a":1} trailing',
+      '[1,2,3]',
+      '{unquoted:1}',
+    ]
+
+    // 1. Char-by-char strict parity (catches -0 vs +0 and exact structure)
+    for (const payload of payloads) {
+      const parser = new PartialArguments()
+      for (let i = 0; i < payload.length; i++) {
+        parser.push(payload[i]!)
+        const actual = parser.parse()
+        const expected = referenceParse(payload.slice(0, i + 1))
+        assert.deepStrictEqual(actual, expected, `strict char-by-char mismatch at ${i} for ${JSON.stringify(payload.slice(0, i + 1))}`)
+      }
+    }
+
+    // 2. Random-chunk strict parity
+    let seed = 0x9e37_79b9
+    const nextRand = (max: number): number => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+      return (seed % max) + 1
+    }
+    for (let trial = 0; trial < 4; trial++) {
+      for (const payload of payloads) {
+        const parser = new PartialArguments()
+        let pos = 0
+        while (pos < payload.length) {
+          const end = Math.min(payload.length, pos + nextRand(6))
+          parser.push(payload.slice(pos, end))
+          pos = end
+          assert.deepStrictEqual(parser.parse(), referenceParse(payload.slice(0, pos)), `chunk mismatch trial ${trial} pos ${pos}`)
+        }
+      }
+    }
+
+    // 3. Explicit partial number & literal states (1., 1e, 1e-, -, tru, nul)
+    {
+      const parser = new PartialArguments()
+      parser.push('{"ok":1,"n":-')
+      assert.deepStrictEqual(parser.parse(), { ok: 1 })
+      parser.push('0')
+      const negZeroSnap = parser.parse()
+      assert.deepStrictEqual(negZeroSnap, { ok: 1, n: -0 })
+      assert.equal(Object.is(negZeroSnap.n, -0), true)
+      parser.push('.')
+      assert.deepStrictEqual(parser.parse(), { ok: 1 })
+      parser.push('5e')
+      assert.deepStrictEqual(parser.parse(), { ok: 1 })
+      parser.push('-')
+      assert.deepStrictEqual(parser.parse(), { ok: 1 })
+      parser.push('2,"b":tru')
+      assert.deepStrictEqual(parser.parse(), { ok: 1, n: -0.005 })
+      parser.push('e,"c":nul')
+      assert.deepStrictEqual(parser.parse(), { ok: 1, n: -0.005, b: true })
+      parser.push('l}')
+      assert.deepStrictEqual(parser.parse(), { ok: 1, n: -0.005, b: true, c: null })
+    }
+
+    // 4. Zero JSON.parse calls across complex valid payloads + large sibling with 2k deltas
+    {
+      const bigSibling: Record<string, { idx: number, tags: string[] }> = {}
+      for (let i = 0; i < 400; i++) bigSibling[`k_${i}`] = { idx: i, tags: ["a", "b"] }
+      const parser = new PartialArguments()
+      const origParse = JSON.parse
+      let parseCalls = 0
+      JSON.parse = ((...args: Parameters<typeof JSON.parse>) => {
+        parseCalls++
+        return origParse(...args)
+      })
+      try {
+        parser.push(`{"big":${JSON.stringify(bigSibling)},"edits":[{"a":1,"b":true,"c":null,"d":-0}],"content":"`)
+        const snap0 = parser.parse()
+        assert.equal(parser.parse(), snap0)
+        for (let i = 0; i < 2000; i++) {
+          parser.push(`seg_${i}\\n`)
+          const cur = parser.parse()
+          if (i === 1000) {
+            // Mutate sibling on snapshot 1000; must not leak to later snapshots or structuredClone.
+            const cloned = structuredClone(cur)
+            assert.deepStrictEqual(cloned, cur)
+            if (isRecord(cur.big)) {
+              cur.big.k_0 = "tampered"
+            }
+          }
+        }
+        parser.push('"}')
+        const final = parser.parse()
+        assert.equal(parseCalls, 0)
+        assert.deepStrictEqual(final.big, bigSibling)
+        assert.deepStrictEqual(final.edits, [{ a: 1, b: true, c: null, d: -0 }])
+        assert.equal(Array.isArray(final.edits) && Object.getOwnPropertyDescriptor(final.edits, 0)?.get === undefined, true)
+      } finally {
+        JSON.parse = origParse
+      }
+    }
+
+    // 5. Lazy sibling isolation: deferred read of older snapshot after open array grows, plus direct overwrite & structuredClone
+    {
+      const parser = new PartialArguments()
+      parser.push('{"meta":{"v":1},"edits":[{"id":1},{"id":2')
+      const snap1 = parser.parse()
+      // Do NOT read snap1.edits or snap1.meta yet! Advance the stream first.
+      parser.push('},{"id":3}]}')
+      const snap2 = parser.parse()
+
+      // Reading snap1 AFTER snap2 closed must still reflect snap1's exact state.
+      assert.deepStrictEqual(structuredClone(snap1), { meta: { v: 1 }, edits: [{ id: 1 }, { id: 2 }] })
+      assert.deepStrictEqual(snap1, { meta: { v: 1 }, edits: [{ id: 1 }, { id: 2 }] })
+      assert.deepStrictEqual(snap2, { meta: { v: 1 }, edits: [{ id: 1 }, { id: 2 }, { id: 3 }] })
+
+      // Mutating snap1.edits and snap1.meta must not affect snap2.
+      if (Array.isArray(snap1.edits)) snap1.edits.push({ id: 999 })
+      if (isRecord(snap1.meta)) snap1.meta.v = 99
+      assert.deepStrictEqual(snap2, { meta: { v: 1 }, edits: [{ id: 1 }, { id: 2 }, { id: 3 }] })
+
+      // Direct overwrite on a fresh unread lazy property works cleanly.
+      const p2 = new PartialArguments()
+      p2.push('{"meta":{"v":1},"text":"a')
+      const s = p2.parse()
+      s.meta = { replaced: true }
+      assert.deepStrictEqual(s, { meta: { replaced: true }, text: "a" })
+      p2.push('b"}')
+      assert.deepStrictEqual(p2.parse(), { meta: { v: 1 }, text: "ab" })
+    }
+
+    // 6. __proto__ as object/array stays an own data property without prototype pollution
+    {
+      const parser = new PartialArguments()
+      parser.push('{"__proto__":[1,2')
+      const s1 = parser.parse()
+      assert.equal(Object.hasOwn(s1, "__proto__"), true)
+      assert.equal(Object.getPrototypeOf(s1), Object.prototype)
+      assert.equal(Object.getOwnPropertyDescriptor(s1, "__proto__")?.get, undefined)
+      assert.deepStrictEqual(Object.getOwnPropertyDescriptor(s1, "__proto__")?.value, [1, 2])
+      parser.push(',3]}')
+      const s2 = parser.parse()
+      assert.equal(Object.hasOwn(s2, "__proto__"), true)
+      assert.equal(Object.getOwnPropertyDescriptor(s2, "__proto__")?.get, undefined)
+      assert.deepStrictEqual(structuredClone(s2), s2)
+      assert.deepStrictEqual(Object.getOwnPropertyDescriptor(s2, "__proto__")?.value, [1, 2, 3])
     }
   })
 

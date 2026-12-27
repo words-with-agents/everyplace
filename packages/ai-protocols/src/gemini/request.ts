@@ -117,12 +117,21 @@ function convertContents(contents: unknown, options: TranslateOptions): Turn[] {
   const byNameWithoutRaw = new Map<string, CallQueue>()
   const byName = new Map<string, CallQueue>()
   const used = new Set<string>()
+  const nextSuffix = new Map<string, number>()
 
   const declareCall = (call: Payload, path: string): string => {
     const raw = typeof call.id === "string" && call.id ? call.id : undefined
     const base = raw ? sanitizeId(raw) : `${GENERATED_ID_PREFIX}${path.replace(/\D+/g, "_").replace(/^_|_$/g, "")}`
     let id = base
-    for (let suffix = 2; used.has(id); suffix++) id = `${base}_${suffix}`
+    if (used.has(id)) {
+      let suffix = nextSuffix.get(base) ?? 2
+      id = `${base}_${suffix}`
+      while (used.has(id)) {
+        suffix++
+        id = `${base}_${suffix}`
+      }
+      nextSuffix.set(base, suffix + 1)
+    }
     used.add(id)
     const entry: Call = { id, raw, name: call.name as string, answered: false }
     if (raw !== undefined) enqueueCall(byRaw, raw, entry)

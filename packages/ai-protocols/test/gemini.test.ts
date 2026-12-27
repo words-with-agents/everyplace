@@ -114,6 +114,42 @@ describe("toMessagesRequest", () => {
     assert.throws(() => toMessagesRequest({ contents: [user({ functionResponse: { name: "missing", response: {} } })] }), unsupported("contents.0.parts.0.functionResponse.name"))
   })
 
+  it("resolves 2,000 colliding call ids while skipping pre-existing explicit suffixed ids", () => {
+    const parts: Payload[] = [
+      { functionCall: { id: "call_a_2", name: "a", args: {} } },
+      { functionCall: { id: "call_a_3", name: "a", args: {} } },
+      { functionCall: { id: "call_a_5", name: "a", args: {} } },
+    ]
+    const rawIds: string[] = []
+    for (let i = 0; i < 2000; i++) {
+      const id = `call${String.fromCodePoint(0x0100 + i)}a`
+      rawIds.push(id)
+      parts.push({ functionCall: { id, name: "a", args: {} } })
+    }
+    const out = toMessagesRequest({
+      contents: [
+        user({ text: "go" }),
+        model(...parts),
+        user(
+          { functionResponse: { id: rawIds[0]!, name: "a", response: { output: "1" } } },
+          { functionResponse: { id: rawIds[1]!, name: "a", response: { output: "2" } } },
+          { functionResponse: { id: rawIds[2]!, name: "a", response: { output: "3" } } },
+          { functionResponse: { id: rawIds[1999]!, name: "a", response: { output: "last" } } },
+        ),
+      ],
+    })
+    const messages = Array.isArray(out.messages) ? out.messages : []
+    const toolUses = Array.isArray(messages[1]?.content) ? messages[1].content : []
+    const assigned = toolUses.map((block: Payload) => block.id)
+
+    const expected = ["call_a_2", "call_a_3", "call_a_5", "call_a", "call_a_4", "call_a_6"]
+    for (let n = 7; expected.length < 2003; n++) expected.push(`call_a_${n}`)
+    assert.deepEqual(assigned, expected)
+
+    const results = Array.isArray(messages[2]?.content) ? messages[2].content : []
+    assert.deepEqual(results.map((block: Payload) => block.tool_use_id), ["call_a", "call_a_4", "call_a_6", "call_a_2003"])
+  })
+
   it("carries multimodal function responses as tool_result content", () => {
     const out = toMessagesRequest({
       contents: [
