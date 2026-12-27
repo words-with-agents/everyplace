@@ -271,7 +271,7 @@ test("useLinkRead coalesces concurrent mounts and visibility returns, respects T
     load: async () => {},
     request: async (id: string) => {
       requestCalls++
-      if (holdNext) {
+      if (holdNext && id === "link_1") {
         await new Promise<void>(resolve => { releasePending = resolve })
       }
       return { result: { computers: [`mc_${id}`], checkedAt: nowMs }, traceId: "t1" }
@@ -370,4 +370,37 @@ test("useLinkRead coalesces concurrent mounts and visibility returns, respects T
   await vue.nextTick()
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(requestCalls, 5, "openIds change immediately queries both open hosts (1 RPC per host)")
+
+  holdNext = true
+  const poll = r1.refresh()
+  holdNext = false
+  const replies = [r1.refresh(), r2.refresh()]
+  releasePending?.()
+  await Promise.all([poll, ...replies])
+  assert.equal(requestCalls, 9, "forced refreshes share one trailing read of both hosts")
+
+  machines.value = machines.value.slice(0, 1)
+  await vue.nextTick()
+  await new Promise(resolve => setImmediate(resolve))
+  holdNext = true
+  const old = r1.refresh()
+  holdNext = false
+  machines.value = [...machines.value, { ...machines.value[0]!, id: "link_2" }]
+  await vue.nextTick()
+  await new Promise(resolve => setImmediate(resolve))
+  const latest = r1.live.value[0]!.answer
+  releasePending?.()
+  await old
+  assert.equal(r1.live.value[0]!.answer, latest, "superseded host read cannot replace a newer answer")
+
+  const limit = vue.ref(50)
+  const actions = scope.run(() => useLinkRead("actions.list", () => [], { every: 30000, params: () => ({ limit: limit.value }) }))!
+  await actions.refresh({ force: false })
+  const first = actions.live.value[0]!.answer
+  limit.value = 100
+  await actions.refresh()
+  assert.notEqual(actions.live.value[0]!.answer, first)
+  limit.value = 50
+  await actions.refresh({ force: false })
+  assert.equal(actions.live.value[0]!.answer, first, "TTL hits retain the requested page")
 })

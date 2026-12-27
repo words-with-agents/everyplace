@@ -38,9 +38,20 @@ const forecastOpen = ref(false)
 const activityOpen = ref(false)
 const FORECAST_BUCKET_MS = 300_000
 const forecastNow = computed(() => Math.floor(now.value.getTime() / FORECAST_BUCKET_MS) * FORECAST_BUCKET_MS)
+// Recheck expiry on each clock tick, but only invalidate forecasts when quota rows change.
+const quotaRows = computed<ReturnType<typeof weeklyQuota>[]>((previous) => {
+  const at = now.value.getTime()
+  const rows = accounts.value.map(a => weeklyQuota(a, at))
+  if (previous?.length === rows.length && rows.every((row, i) => {
+    const prev = previous[i]!
+    return row.a === prev.a && row.message === prev.message && row.limit === prev.limit
+      && row.models.length === prev.models.length && row.models.every((model, j) => model === prev.models[j])
+  })) return previous
+  return rows
+})
 const groups = computed(() => {
   const at = forecastNow.value
-  return Array.from(Map.groupBy(accounts.value.map(a => weeklyQuota(a, at)), row => row.a.provider), ([provider, rows]) => {
+  return Array.from(Map.groupBy(quotaRows.value, row => row.a.provider), ([provider, rows]) => {
     const limits = rows.flatMap(row => row.limit ?? [])
     const outlook = limits.length ? quotaOutlook(quotaForecast(limits, at), at) : null
     return { provider, rows, warning: outlook?.out ? outlook.text : "" }

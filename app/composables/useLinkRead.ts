@@ -4,6 +4,7 @@ import { computerLinks, type LinkAnswer } from "../utils/link-sessions"
 import type { LinkFailure } from "./useLinkMachines"
 
 interface ReadState {
+  answers: Map<string, LinkAnswer>
   inFlight?: Promise<void>
   inFlightId: number
   inFlightHostKey?: string
@@ -14,24 +15,13 @@ interface ReadState {
 
 let nextRunId = 0
 
-// The latest answer of each pairing, per method, shared by every component that reads it.
-const answers = new Map<string, Map<string, LinkAnswer>>()
 // Shared in-flight promise and freshness per (method + params) key so concurrent mounts or visibility returns coalesce.
 const reads = new Map<string, ReadState>()
-
-function answersOf(method: string) {
-  let map = answers.get(method)
-  if (!map) {
-    map = shallowReactive(new Map())
-    answers.set(method, map)
-  }
-  return map
-}
 
 function readStateOf(key: string): ReadState {
   let state = reads.get(key)
   if (!state) {
-    state = { inFlightId: 0, fetchedAt: 0, hostKey: "", errors: [] }
+    state = { answers: shallowReactive(new Map()), inFlightId: 0, fetchedAt: 0, hostKey: "", errors: [] }
     reads.set(key, state)
   }
   return state
@@ -65,7 +55,8 @@ export function useLinkRead<T extends LinkAnswer>(method: string, machineIds: ()
   const link = useLinkMachines()
   // Which computers each pairing answered for, so a closed connection still says whose it is.
   const paired = useLocalStorage<Record<string, string[]>>("everyplace:link-computers", {})
-  const results = answersOf(method) as Map<string, T>
+  const activeKey = computed(() => readKey(method, options.params?.()))
+  const results = computed(() => readStateOf(activeKey.value).answers as Map<string, T>)
   const loaded = ref(false)
   const failures = ref<LinkFailure[]>([])
   const status = ref<"idle" | "pending" | "success" | "error">("idle")
@@ -76,15 +67,15 @@ export function useLinkRead<T extends LinkAnswer>(method: string, machineIds: ()
   const openKey = computed(() => JSON.stringify(openIds.value))
   /** The answer of each open pairing, by pairing id. */
   const live = computed(() => openIds.value.flatMap((id) => {
-    const answer = results.get(id)
+    const answer = results.value.get(id)
     return answer ? [{ id, answer }] : []
   }))
   const links = computed(() => computerLinks(machineIds(), link.machines.value.map(m => ({
-    computers: results.get(m.id)?.computers ?? paired.value[m.id] ?? [],
-    open: m.status.state === "open" && results.has(m.id),
+    computers: results.value.get(m.id)?.computers ?? paired.value[m.id] ?? [],
+    open: m.status.state === "open" && results.value.has(m.id),
   }))))
 
-  async function runRefresh(force: boolean) {
+  async function runRefresh(force: boolean): Promise<void> {
     if (!link.ready.value) return
     const params = options.params?.()
     const key = readKey(method, params)
@@ -103,7 +94,11 @@ export function useLinkRead<T extends LinkAnswer>(method: string, machineIds: ()
 
     if (state.inFlight && state.inFlightHostKey === currentHostKey) {
       status.value = "pending"
+      const joinedId = state.inFlightId
       await state.inFlight
+      if (key !== activeKey.value || currentHostKey !== openKey.value) return
+      // Only the first forced waiter starts a trailing read. Others join that newer run.
+      if (force || joinedId !== state.inFlightId) return runRefresh(force && joinedId === state.inFlightId)
       failures.value = state.errors
       loaded.value = true
       status.value = state.errors.length ? "error" : "success"
@@ -118,13 +113,14 @@ export function useLinkRead<T extends LinkAnswer>(method: string, machineIds: ()
       const errors: LinkFailure[] = []
       try {
         await readLink<T>(link.request, currentHosts, method, params, ({ id, result, error }) => {
+          if (state.inFlightId !== runId) return
           if (result) {
-            results.set(id, result)
+            state.answers.set(id, result)
             if (!sameComputers(paired.value[id], result.computers)) {
               paired.value = { ...paired.value, [id]: result.computers }
             }
           } else {
-            results.delete(id)
+            state.answers.delete(id)
             errors.push(toLinkFailure(error))
           }
         })
@@ -143,6 +139,7 @@ export function useLinkRead<T extends LinkAnswer>(method: string, machineIds: ()
 
     state.inFlight = run
     await run
+    if (state.inFlightId !== runId || key !== activeKey.value || currentHostKey !== openKey.value) return
     failures.value = state.errors
     loaded.value = true
     status.value = state.errors.length ? "error" : "success"

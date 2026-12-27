@@ -505,7 +505,7 @@ test("HomeView buckets quotaForecast at 5 min, matches runningByMachine parity, 
   const accountsData: ProxyAccount[] = [
     {
       id: "a1", name: "Claude 1", provider: "claude", state: "ready",
-      week: { left: 60, renews: baseTime + 3 * 86_400_000 },
+      week: { left: 60, renews: baseTime + 315_000 },
       models: [], updatedAt: baseTime,
     },
   ]
@@ -608,6 +608,10 @@ test("HomeView buckets quotaForecast at 5 min, matches runningByMachine parity, 
   assert.ok(Array.isArray(nextGroups) && nextGroups.length === 1)
   const expectedRow = quotaWindow.weeklyQuota(accountsData[0]!, baseTime + 300_000)
   assert.equal(nextGroups[0].rows[0].message, expectedRow.message)
+  clock15.value = new Date(baseTime + 315_000)
+  const expired = readGroups()
+  assert.ok(Array.isArray(expired))
+  assert.equal(expired[0].rows[0].message, "Updating")
 })
 
 test("ComputerStorage cleanup has 0 rebuilds across 20 clock ticks and preserves exact sort order", async (t) => {
