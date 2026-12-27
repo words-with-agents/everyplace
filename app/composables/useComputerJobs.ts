@@ -42,18 +42,24 @@ function sameJobProject(a: MachineJobs["projects"][number], b: MachineJobs["proj
     && a.runMs === b.runMs
 }
 
-function sameJobReport(a: MachineJobs, b: MachineJobs) {
+type JobHistory = Pick<MachineJobs, "machineId" | "recent" | "days" | "projects">
+
+function sameHistory(a: JobHistory, b: JobHistory) {
   return a.machineId === b.machineId
-    && a.reportedAt === b.reportedAt
-    && a.liveCount === b.liveCount
-    && a.queue.length === b.queue.length
     && a.recent.length === b.recent.length
     && a.days.length === b.days.length
     && a.projects.length === b.projects.length
-    && a.queue.every((job, i) => sameLiveJob(job, b.queue[i]!))
     && a.recent.every((job, i) => sameFinishedJob(job, b.recent[i]!))
     && a.days.every((day, i) => sameJobDay(day, b.days[i]!))
     && a.projects.every((project, i) => sameJobProject(project, b.projects[i]!))
+}
+
+function sameJobReport(a: MachineJobs, b: MachineJobs) {
+  return a.reportedAt === b.reportedAt
+    && a.liveCount === b.liveCount
+    && a.queue.length === b.queue.length
+    && a.queue.every((job, i) => sameLiveJob(job, b.queue[i]!))
+    && sameHistory(a, b)
 }
 
 /** The fleetjobs reports of this workspace's computers, read live over the link pairings of this browser every 15 s. */
@@ -67,5 +73,13 @@ export function useComputerJobs(machineIds: () => string[], options: { poll?: bo
     }
     return next
   })
-  return { reports, links: read.links, loaded: read.loaded, status: read.status, refresh: read.refresh }
+  // Live polls always advance reportedAt. Only the queue needs that freshness signal.
+  const history = computed<JobHistory[]>((previous) => {
+    const next = reports.value
+    if (previous && previous.length === next.length && next.every((report, i) => sameHistory(report, previous[i]!))) {
+      return previous
+    }
+    return next.map(({ machineId, recent, days, projects }) => ({ machineId, recent, days, projects }))
+  })
+  return { reports, history, links: read.links, loaded: read.loaded, status: read.status, refresh: read.refresh }
 }

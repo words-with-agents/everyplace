@@ -904,7 +904,7 @@ test("useComputerJobs preserves ref on unchanged 15s polls and updates on report
     projects: [{ project: "everyplace", count: 3, waitMs: 500, runMs: 3000 }],
   })
   const live = vue.shallowRef([{ id: "link_1", answer: { computers: ["mc_1"], report: baseReport() } }])
-  const mod: { exports: { useComputerJobs?: (ids: () => string[]) => { reports: vue.ComputedRef<MachineJobs[]> } } } = { exports: {} }
+  const mod: { exports: { useComputerJobs?: (ids: () => string[]) => { reports: vue.ComputedRef<MachineJobs[]>; history: vue.ComputedRef<Pick<MachineJobs, "recent" | "days" | "projects" | "machineId">[]> } } } = { exports: {} }
 
   new Function("require", "module", "computed", "useLinkRead", code)(
     (name: string) => name === "../utils/link-sessions" ? linkSessions : {},
@@ -921,7 +921,7 @@ test("useComputerJobs preserves ref on unchanged 15s polls and updates on report
 
   const scope = vue.effectScope()
   t.after(() => scope.stop())
-  const { reports } = scope.run(() => mod.exports.useComputerJobs!(() => ["mc_1"]))!
+  const { reports, history } = scope.run(() => mod.exports.useComputerJobs!(() => ["mc_1"]))!
   const initial = reports.value
   assert.equal(initial.length, 1)
 
@@ -929,10 +929,14 @@ test("useComputerJobs preserves ref on unchanged 15s polls and updates on report
   live.value = [{ id: "link_1", answer: { computers: ["mc_1"], report: baseReport() } }]
   assert.equal(reports.value, initial, "unchanged jobs.report preserves exact reports ref")
 
-  // Updating reportedAt or queue produces a new ref.
+  const aggregate = vue.computed(() => history.value.flatMap(report => report.projects))
+  const projects = aggregate.value
+  // Each successful poll advances reportedAt, even when no jobs changed.
   live.value = [{ id: "link_1", answer: { computers: ["mc_1"], report: { ...baseReport(), reportedAt: 20_000 } } }]
   const afterTime = reports.value
   assert.notEqual(afterTime, initial)
+  assert.equal(afterTime[0]!.reportedAt, 20_000)
+  assert.equal(aggregate.value, projects)
 
   live.value = [{
     id: "link_1",
@@ -942,6 +946,12 @@ test("useComputerJobs preserves ref on unchanged 15s polls and updates on report
     },
   }]
   assert.notEqual(reports.value, afterTime)
+  assert.equal(aggregate.value, projects)
+
+  const changed = baseReport()
+  changed.projects[0]!.count++
+  live.value = [{ id: "link_1", answer: { computers: ["mc_1"], report: changed } }]
+  assert.equal(aggregate.value[0]!.count, 4)
 })
 
 test("ComputerActions stabilizes unchanged polls and computes single-pass cards in exact order", async (t) => {
