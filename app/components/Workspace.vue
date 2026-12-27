@@ -94,29 +94,22 @@ function preloadDropdown() {
 }
 const workspaceMenuMounted = ref(false)
 const accountMenuMounted = ref(false)
-let workspaceMenuPending = false
-let accountMenuPending = false
-function openWorkspaceMenu() {
-  if (workspaceMenuMounted.value || workspaceMenuPending) return
-  workspaceMenuPending = true
-  void refreshList()
+let pendingMenu: typeof workspaceMenuMounted | undefined
+function openDeferredMenu(target: typeof workspaceMenuMounted) {
+  if (target.value || pendingMenu === target) return
+  if (target === workspaceMenuMounted) void refreshList()
+  const loading = !!pendingMenu
+  pendingMenu = target
+  if (loading) return
   void preloadDropdown().then(() => {
-    workspaceMenuPending = false
-    if (!workspaceUnmounted) workspaceMenuMounted.value = true
+    if (!workspaceUnmounted && pendingMenu) pendingMenu.value = true
+    pendingMenu = undefined
   }, () => {
-    workspaceMenuPending = false
+    pendingMenu = undefined
   })
 }
-function openAccountMenu() {
-  if (accountMenuMounted.value || accountMenuPending) return
-  accountMenuPending = true
-  void preloadDropdown().then(() => {
-    accountMenuPending = false
-    if (!workspaceUnmounted) accountMenuMounted.value = true
-  }, () => {
-    accountMenuPending = false
-  })
-}
+const openWorkspaceMenu = () => openDeferredMenu(workspaceMenuMounted)
+const openAccountMenu = () => openDeferredMenu(accountMenuMounted)
 function onMenuTriggerKeydown(event: KeyboardEvent, open: () => void) {
   if (event.key !== "Enter" && event.key !== " " && event.key !== "ArrowDown") return
   event.preventDefault()

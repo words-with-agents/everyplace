@@ -465,8 +465,12 @@ test("Workspace deduplicates slow-network clicks on deferred dropdown trigger", 
   }
   assert.equal(ctx.counts.refreshListCalls, 1, "second click while loading must not re-fire refreshList")
   assert.equal(ctx.counts.dropdownMounts, 0)
+  const accountClick = findNodes(ctx.root, n => n.props["data-rail-item"] === "Account and settings, Maxi")[0]!.props.onClick
+  assert.equal(typeof accountClick, "function")
+  if (typeof accountClick === "function") accountClick()
   ctx.releaseDropdown()
   await new Promise(resolve => setImmediate(resolve))
   await vue.nextTick()
   assert.equal(ctx.counts.dropdownMounts, 1, "dropdown mounts once after slow chunk resolves")
+  assert.equal(findNodes(ctx.root, n => n.props["data-rail-item"] === "Personal").length, 1, "the workspace trigger remains available")
 })
