@@ -141,6 +141,8 @@ if (op === "lookup" && drop === "drop123") console.log(JSON.stringify({ session:
   assert.equal(found.id, "t3:thr")
   const failed = [process.execPath, "-e", 'console.log(JSON.stringify({ session: "t3:thr" })); process.exitCode = 1']
   assert.equal(await resolveSession(null, { ...options, resolver: failed }), null)
+  const hanging = [process.execPath, "-e", 'setTimeout(() => console.log(JSON.stringify({ session: "t3:thr" })), 10_000)']
+  assert.equal(await resolveSession(null, { ...options, resolver: hanging, resolverMs: 100 }), null)
   assert.equal(await resolveSession(null, { ...options, resolver: [join(root, "missing")] }), null)
   assert.equal(await resolveSession(null, { ...options, dropId: "other", resolver: [process.execPath, script] }), null)
   assert.equal(await resolveSession(null, { ...options, dropId: "drop123" }), null)
