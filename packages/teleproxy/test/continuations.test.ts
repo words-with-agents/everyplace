@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { discardLimitResponse, observeWebSocketTurnState, trackResponseIds } from "../src/continuations.ts"
+import { Readable } from "node:stream"
+import { claimNodeStream, createNodeStreamResponse, discardLimitResponse, observeWebSocketTurnState, trackResponseIds } from "../src/continuations.ts"
 
 function metadata(state: string) {
   return Buffer.from(JSON.stringify({ type: "response.metadata", headers: { "x-codex-turn-state": state } }))
@@ -194,4 +195,90 @@ test("WebSocket tracks Unicode-escaped metadata and limit codes", () => {
   observe(wsTextFrame(Buffer.from('{"type":"error","error":{"code":"usage\\u005flimit_reached","resets_at":42}}')))
   assert.deepEqual(states, ["turn"])
   assert.deepEqual(resets, [42000])
+})
+
+test("trackResponseIds handles split UTF-8, split needles, and Node stream fast path", async () => {
+  const deltaPrefix = 'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"héllo中🚀"}\n\n'
+  const completed = 'event: response.completed\ndata: {"type":"response.completed","response":{"id":"resp_utf8_é中🚀"}}\n\n'
+  const limit = 'event: error\ndata: {"type":"error","status":429,"error":{"type":"usage_limit_reached","resets_at":1893456200}}\n\n'
+  const escaped = 'data: {"type":"response\\u002ecreated","response":{"id":"resp_esc_\\u0031"}}\n\n'
+  const full = Buffer.from(deltaPrefix + completed + limit + escaped)
+
+  // Split inside UTF-8 multibyte bytes, inside "response.completed", inside "usage_limit_reached", and inside "\\u".
+  const utf8Split = full.indexOf(0xf0) + 2
+  const completedSplit = full.indexOf("response.completed") + 10 // right inside "response.c|ompleted"
+  const limitSplit = full.indexOf("usage_limit_reached") + 6
+  const escSplit = full.indexOf("\\u002e") + 1
+  const splitPoints = [utf8Split, completedSplit, limitSplit, escSplit].sort((a, b) => a - b)
+  const chunks: Buffer[] = []
+  let prev = 0
+  for (const point of splitPoints) {
+    chunks.push(full.subarray(prev, point))
+    prev = point
+  }
+  chunks.push(full.subarray(prev))
+
+  // Web ReadableStream fallback path
+  const webRes = await readTracked(chunks, 200, "text/event-stream; charset=utf-8")
+  assert.deepEqual(webRes.ids, ["resp_utf8_é中🚀", "resp_esc_1"])
+  assert.deepEqual(webRes.resets, [1893456200000])
+  assert.equal(webRes.out.equals(full), true)
+
+  // Node stream metadata path (consumed via Response.arrayBuffer lazy web wrapper)
+  const nodeIds: string[] = []
+  const nodeResets: Array<number | undefined> = []
+  const nodeReadable = Readable.from(chunks)
+  const nodeResponse = createNodeStreamResponse(nodeReadable, {
+    status: 200,
+    headers: { "content-type": "text/event-stream; charset=utf-8" },
+  })
+  // Ensure the lazy Web stream wrapper does not eagerly pull across microtasks/ticks before passthrough claims it.
+  await new Promise(resolve => setImmediate(resolve))
+  const trackedNode = trackResponseIds(nodeResponse, id => nodeIds.push(id), reset => nodeResets.push(reset))
+  assert.equal(trackedNode, nodeResponse)
+  const nodeOut = Buffer.from(await trackedNode.arrayBuffer())
+  assert.deepEqual(nodeIds, ["resp_utf8_é中🚀", "resp_esc_1"])
+  assert.deepEqual(nodeResets, [1893456200000])
+  assert.equal(nodeOut.equals(full), true)
+  assert.equal(claimNodeStream(nodeResponse), undefined)
+
+  // Unread Node stream response remains claimable across async boundaries
+  const claimable = createNodeStreamResponse(Readable.from([Buffer.from("hi")]), {
+    status: 200,
+    headers: { "content-type": "text/event-stream" },
+  })
+  await new Promise(resolve => setImmediate(resolve))
+  const claimed = claimNodeStream(claimable)
+  assert.ok(claimed)
+  claimed.stream.resume()
+  assert.equal(claimNodeStream(claimable), undefined)
+
+  // discardLimitResponse observes limit on Node stream response and destroys oversized streams
+  const discardResets: Array<number | undefined> = []
+  const limitNode = createNodeStreamResponse(
+    Readable.from([Buffer.from('{"error":{"type":"usage_limit_reached","resets_at":1893456300}}')]),
+    { status: 429, headers: { "content-type": "application/json" } },
+  )
+  await discardLimitResponse(limitNode, reset => discardResets.push(reset))
+  assert.deepEqual(discardResets, [1893456300000])
+
+  let destroyed = false
+  const bigStream = new Readable({
+    read() {
+      this.push(Buffer.alloc(1024 * 1024 + 1, 0x20))
+      this.push(null)
+    },
+    destroy(err, cb) {
+      destroyed = true
+      cb(err)
+    },
+  })
+  const bigNode = createNodeStreamResponse(bigStream, {
+    status: 429,
+    headers: { "content-type": "application/json" },
+  })
+  const bigResets: Array<number | undefined> = []
+  await discardLimitResponse(bigNode, reset => bigResets.push(reset))
+  assert.equal(destroyed, true)
+  assert.deepEqual(bigResets, [])
 })

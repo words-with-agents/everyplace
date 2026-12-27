@@ -29,6 +29,17 @@ const roles = new Set(["developer", "system", "user", "assistant", "tool"])
 const messageKeys = new Set(["role", "content", "tool_calls", "tool_call_id"])
 const modelPattern = /^([\w.-]+)(?:\((low|medium|high|xhigh)\))?$/
 const terminalEventNames = new Set(["response.completed", "response.incomplete", "response.failed", "error"])
+const handledStreamEvents = new Set([
+  "error",
+  "response.failed",
+  "response.created",
+  "response.output_text.delta",
+  "response.refusal.delta",
+  "response.output_item.added",
+  "response.function_call_arguments.delta",
+  "response.completed",
+  "response.incomplete",
+])
 
 // A name from the request is repeated only when it is a short plain word, so the answer never carries content.
 const named = (value: unknown) => typeof value === "string" && /^[\w.-]{1,40}$/.test(value) ? `"${value}"` : "an unnamed value"
@@ -191,6 +202,7 @@ export async function chatReply(stream: Response, streaming: boolean, includeUsa
 
     const scanner = createSseScanner((data, eventName) => {
       if (completed) return
+      if (eventName !== "" && !handledStreamEvents.has(eventName)) return
       const event = parseSseEvent(data, eventName)
       if (event.type === "error" || event.type === "response.failed") throw new Error("Chat generation failed")
       if (event.type === "response.created") {
@@ -239,22 +251,53 @@ export async function chatReply(stream: Response, streaming: boolean, includeUsa
       }
     })
 
-    const body = stream.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
-      transform(chunk, controller) {
-        out = ""
-        scanner.feed(decoder.decode(chunk, { stream: true }))
-        if (out) controller.enqueue(out === doneLine ? doneChunk : encoder.encode(out))
-        if (completed) controller.terminate()
+    const reader = stream.body.getReader()
+    let finished = false
+    const cleanup = (cancelUpstream: boolean, reason?: unknown) => {
+      if (finished) return
+      finished = true
+      if (cancelUpstream) return reader.cancel(reason).catch(() => {}).finally(() => reader.releaseLock())
+      reader.releaseLock()
+    }
+    const body = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        try {
+          for (;;) {
+            const { done, value } = await reader.read()
+            if (finished) return
+            out = ""
+            if (done) {
+              scanner.feed(decoder.decode())
+              if (!completed) scanner.finish()
+              if (out) controller.enqueue(out === doneLine ? doneChunk : encoder.encode(out))
+              cleanup(false)
+              if (!completed) {
+                controller.error(new TruncatedStreamError("responses stream ended before its final event"))
+                return
+              }
+              controller.close()
+              return
+            }
+            scanner.feed(decoder.decode(value, { stream: true }))
+            if (out) controller.enqueue(out === doneLine ? doneChunk : encoder.encode(out))
+            if (completed) {
+              controller.close()
+              void cleanup(true)
+              return
+            }
+            if (out) return
+          }
+        } catch (error) {
+          if (!finished) {
+            void cleanup(true, error)
+            controller.error(error)
+          }
+        }
       },
-      flush(controller) {
-        if (completed) return
-        out = ""
-        scanner.feed(decoder.decode())
-        if (!completed) scanner.finish()
-        if (out) controller.enqueue(out === doneLine ? doneChunk : encoder.encode(out))
-        if (!completed) throw new TruncatedStreamError("responses stream ended before its final event")
+      async cancel(reason) {
+        await cleanup(true, reason)
       },
-    }))
+    })
     return new Response(body, { headers: { "content-type": "text/event-stream", "cache-control": "no-cache" } })
   }
 
