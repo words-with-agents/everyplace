@@ -113,6 +113,12 @@ test("ensureClaudeLauncher stat-caches unchanged auto.mjs and repairs same-size 
   assert.equal(afterRepeat.ino, warmStat.ino)
   assert.equal(afterRepeat.mtimeMs, warmStat.mtimeMs)
 
+  for (const parent of [join(dir, "claude"), dir]) {
+    chmodSync(parent, 0o777)
+    assert.throws(() => ensureClaudeLauncher(dir), /private, owner-only pool directory/)
+    chmodSync(parent, 0o700)
+  }
+
   // Same-size overwrite after cache warmup advances mtime/ctime and is repaired.
   writeFileSync(autoPath, corrupted)
   ensureClaudeLauncher(dir)

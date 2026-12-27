@@ -155,15 +155,14 @@ export function claudeProfiles(dir: string): ClaudeProfile[] {
 
 // T3 runs a standalone copy. Keep it current even when the selection itself has not changed.
 export function ensureClaudeLauncher(dir: string) {
-  if (!isAbsolute(dir)) throw new Error("Use an absolute pool directory")
+  const root = privateDirectory(join(privateDirectory(dir), "claude"))
   const source = readLauncherSource()
-  const path = join(dir, "claude", "auto.mjs")
+  const path = join(root, "auto.mjs")
   const stat = lstatSync(path, { throwIfNoEntry: false })
   const cached = launcherCache.get(path)
   if (stat?.isFile() && (stat.mode & 0o777) === 0o700 && stat.size === source.length && cached && isFreshMs(stat, cached)) {
     return
   }
-  const root = privateDirectory(join(privateDirectory(dir), "claude"))
   if (stat?.isFile() && (stat.mode & 0o777) === 0o700 && stat.size === source.length) {
     const scannedAt = Date.now()
     if (readFileSync(path).equals(source)) {
