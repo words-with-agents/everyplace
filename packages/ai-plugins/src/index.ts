@@ -82,85 +82,158 @@ export interface CatalogUpdate {
   notionInstall: boolean
 }
 
+const NORMALIZE_LABEL_RE = /[ .-]/g
+const SAFE_ID_RE = /^[a-z0-9-]+$/
+const nameCollator = new Intl.Collator("en")
+
+function normalizeLabel(label: string) {
+  return label.toLowerCase().replace(NORMALIZE_LABEL_RE, "")
+}
+
+const canonicalById = new Map(plugins.map(plugin => [plugin.id, normalizeLabel(plugin.name)]))
+
 // Only use a store label in a setup prompt when it spells the public ID.
 // Descriptions, instructions and URLs from the feed never enter a chat.
 function promptName({ id, name, storeId = id }: Plugin) {
-  return getPlugin(id)?.name ?? (name.toLowerCase().replace(/[ .-]/g, "") === storeId.replaceAll("-", "") ? name : storeId)
+  return byId.get(id)?.name ?? (normalizeLabel(name) === (storeId.includes("-") ? storeId.replaceAll("-", "") : storeId) ? name : storeId)
+}
+
+function canonicalLabel(id: string) {
+  return canonicalById.get(id) ?? (id.includes("-") ? id.replaceAll("-", "") : id)
+}
+
+function bookmark({ id, name }: Listing, fallback: string, destinations: ReadonlyMap<string, unknown>) {
+  if (!name) {
+    if (!destinations.has(id)) return id
+    return fallback + ":" + canonicalLabel(id)
+  }
+  const canonical = canonicalLabel(id)
+  const label = normalizeLabel(name)
+  // Reserve bare IDs for canonical names even when no competing listing exists yet.
+  // Store slugs cannot contain colons, so the label can safely follow the slug.
+  const key = label === canonical ? id : "product:" + id + ":" + label
+  return destinations.has(key) ? fallback + ":" + label : key
 }
 
 export function publicCatalog(apps: readonly { id: string; name: string }[], update?: CatalogUpdate | null): readonly Plugin[] {
   if (!update) return plugins
-  const connectors = new Map<string, CatalogUpdate["listings"][number]>()
-  const extensions = new Map<string, CatalogUpdate["listings"][number]>()
+  type ListingEntry = CatalogUpdate["listings"][number]
+  const connectors = new Map<string, ListingEntry>()
+  const extensions = new Map<string, ListingEntry>()
   const openai = new Map<string, NonNullable<CatalogUpdate["openai"]>[number]>()
-  const names = new Map(apps.map(app => [app.id, app.name]))
-  function bookmark({ id, name }: Listing, fallback: string, destinations: ReadonlyMap<string, unknown>) {
-    const normalize = (label: string) => label.toLowerCase().replace(/[ .-]/g, "")
-    const canonical = normalize(getPlugin(id)?.name ?? id)
-    const label = name ? normalize(name) : canonical
-    // Reserve bare IDs for canonical names even when no competing listing exists yet.
-    // Store slugs cannot contain colons, so the label can safely follow the slug.
-    const key = label === canonical ? id : "product:" + id + ":" + label
-    return destinations.has(key) ? fallback + ":" + label : key
+  const names = new Map<string, string>()
+  for (let i = 0; i < apps.length; i++) {
+    const app = apps[i]!
+    names.set(app.id, app.name)
   }
 
-  // Prefer the reviewed connector, then the bare slug, independent of feed order.
-  const priority = ({ id, slug }: CatalogUpdate["listings"][number]) =>
-    slug === getPlugin(id)?.claude ? 0 : slug === id ? 1 : 2
-  for (const item of [...update.listings].sort((a, b) => priority(a) - priority(b))) {
-    const { id, slug, kind } = item
-    if (!/^[a-z0-9-]+$/.test(id)) continue
-    if (kind === "plugin" && slug === id) extensions.set(bookmark(item, "plugin:" + slug, extensions), item)
-    else if (kind !== "plugin" && (slug === id || slug === id + "-connector")) {
-      const identity = !item.tier && !kind && !getPlugin(id) && names.has(id) ? { ...item, name: names.get(id) } : item
-      connectors.set(bookmark(identity, "connector:" + slug, connectors), item)
+  // Prefer the reviewed connector, then the bare slug, independent of feed order (stable 3-bucket partition).
+  const tier0: ListingEntry[] = []
+  const tier1: ListingEntry[] = []
+  const tier2: ListingEntry[] = []
+  for (let i = 0; i < update.listings.length; i++) {
+    const item = update.listings[i]!
+    if (!SAFE_ID_RE.test(item.id)) continue
+    const reviewed = byId.get(item.id)?.claude
+    if (reviewed !== undefined && item.slug === reviewed) tier0.push(item)
+    else if (item.slug === item.id) tier1.push(item)
+    else tier2.push(item)
+  }
+  for (const bucket of [tier0, tier1, tier2]) {
+    for (let i = 0; i < bucket.length; i++) {
+      const item = bucket[i]!
+      const { id, slug, kind } = item
+      if (kind === "plugin" && slug === id) extensions.set(bookmark(item, "plugin:" + slug, extensions), item)
+      else if (kind !== "plugin" && (slug === id || slug === id + "-connector")) {
+        const identity = !item.tier && !kind && !byId.has(id) && names.has(id) ? { ...item, name: names.get(id) } : item
+        connectors.set(bookmark(identity, "connector:" + slug, connectors), item)
+      }
     }
   }
-  for (const item of update.openai ?? []) {
-    if (/^[a-z0-9-]+$/.test(item.id) && openaiPluginId.test(item.pluginId)) {
-      openai.set(bookmark(item, "openai:" + item.id, openai), item)
+  const openaiItems = update.openai
+  if (openaiItems) {
+    for (let i = 0; i < openaiItems.length; i++) {
+      const item = openaiItems[i]!
+      if (SAFE_ID_RE.test(item.id) && openaiPluginId.test(item.pluginId)) {
+        openai.set(bookmark(item, "openai:" + item.id, openai), item)
+      }
     }
   }
-  const checks = new Map(update.checks?.map(item => [(item.source ?? "") + ":" + item.id, item]))
-  const catalog = [...plugins]
-  for (const id of new Set([...connectors.keys(), ...extensions.keys(), ...openai.keys()])) {
-    const item = connectors.get(id) ?? openai.get(id) ?? extensions.get(id)
-    if (!item || getPlugin(id)) continue
-    // Older connector feeds omitted verification metadata and used local names.
+  const checks = new Map<string, NonNullable<CatalogUpdate["checks"]>[number]>()
+  if (update.checks) {
+    for (let i = 0; i < update.checks.length; i++) {
+      const item = update.checks[i]!
+      checks.set((item.source ?? "") + ":" + item.id, item)
+    }
+  }
+  const hasChecks = checks.size > 0
+  const unavailable = update.unavailable.length ? new Set(update.unavailable) : undefined
+
+  const ranked: { plugin: Plugin; rank: number }[] = []
+  const appendPlugin = (plugin: Plugin) => {
+    const { id } = plugin
     const connector = connectors.get(id)
+    const extension = extensions.get(id)
+    const app = openai.get(id)
+    const check = hasChecks
+      ? (checks.get(":" + id)
+        ?? (connector && checks.get("Claude:" + connector.slug))
+        ?? (app && (checks.get("MCP Registry:" + app.id) ?? checks.get("Provider docs:" + app.id))))
+      : undefined
+    const rank = Math.min(connector?.rank ?? Infinity, extension?.rank ?? Infinity, app?.rank ?? Infinity)
+    ranked.push({
+      rank,
+      plugin: {
+        ...plugin,
+        claude: connector?.slug,
+        desktop: connector?.kind === "desktop",
+        claudePlugin: extension?.slug,
+        mcpCheck: check,
+        mcp: unavailable?.has(id) ? undefined : plugin.mcp,
+        chatgpt: app?.pluginId ?? (update.notionInstall ? plugin.chatgpt : undefined),
+        registry: check?.registry,
+        repository: check?.github?.repo,
+      },
+    })
+  }
+
+  for (let i = 0; i < plugins.length; i++) appendPlugin(plugins[i]!)
+
+  const addDiscovered = (id: string) => {
+    if (byId.has(id)) return
+    const connector = connectors.get(id)
+    const item = connector ?? openai.get(id) ?? extensions.get(id)
+    if (!item) return
+    // Older connector feeds omitted verification metadata and used local names.
     const legacy = connector && !connector.tier && !connector.kind
     const name = legacy
       ? names.get(item.id) ?? (item.name?.toLowerCase() === item.id ? item.name : undefined)
       : item.name ?? names.get(item.id)
-    if (name) catalog.push({ id, name, description: item.description, storeId: item.id })
+    if (name) appendPlugin({ id, name, description: item.description, storeId: item.id })
   }
+
+  for (const id of connectors.keys()) addDiscovered(id)
+  for (const id of extensions.keys()) {
+    if (!connectors.has(id)) addDiscovered(id)
+  }
+  for (const id of openai.keys()) {
+    if (!connectors.has(id) && !extensions.has(id)) addDiscovered(id)
+  }
+
   // Only the first page of OpenAI has a known position. Sitemap order is arbitrary.
-  const rank = (id: string) => Math.min(connectors.get(id)?.rank ?? Infinity, extensions.get(id)?.rank ?? Infinity, openai.get(id)?.rank ?? Infinity)
-  catalog.sort((a, b) => rank(a.id) - rank(b.id) || a.name.localeCompare(b.name, "en"))
-  return catalog.map(plugin => {
-    const { id } = plugin
-    const connector = connectors.get(id)
-    const app = openai.get(id)
-    const check = checks.get(":" + id)
-      ?? (connector && checks.get("Claude:" + connector.slug))
-      ?? (app && (checks.get("MCP Registry:" + app.id) ?? checks.get("Provider docs:" + app.id)))
-    return {
-      ...plugin,
-      claude: connector?.slug,
-      desktop: connector?.kind === "desktop",
-      claudePlugin: extensions.get(id)?.slug,
-      mcpCheck: check,
-      mcp: update.unavailable.includes(id) ? undefined : plugin.mcp,
-      chatgpt: app?.pluginId ?? (update.notionInstall ? plugin.chatgpt : undefined),
-      registry: check?.registry,
-      repository: check?.github?.repo,
-    }
-  })
+  ranked.sort((a, b) => (a.rank !== b.rank ? a.rank - b.rank : nameCollator.compare(a.plugin.name, b.plugin.name)))
+  return ranked.map(entry => entry.plugin)
 }
 
 // Only public catalog data may go into a chat URL, even when IDs come from local storage.
 export function pluginSetup(ids: readonly string[], catalog = plugins) {
-  const selected = catalog.filter(plugin => ids.includes(plugin.id))
+  if (!ids.length) return
+  const wanted = new Set(ids)
+  const selected: Plugin[] = []
+  for (let i = 0; i < catalog.length; i++) {
+    const plugin = catalog[i]!
+    if (wanted.has(plugin.id)) selected.push(plugin)
+  }
   if (!selected.length) return
   const single = selected.length === 1 ? selected[0] : undefined
   const names = selected.map(promptName).join(", ")

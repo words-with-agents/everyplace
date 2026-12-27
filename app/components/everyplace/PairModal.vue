@@ -64,7 +64,7 @@ const commands = computed(() => {
 </script>
 
 <template>
-  <UiModal v-model:open="open" title="Add computer" :description="`Pair with ${workspace.name} using Node.js 22.20 or newer.`">
+  <LazyUiModal v-if="open" v-model:open="open" title="Add computer" :description="`Pair with ${workspace.name} using Node.js 22.20 or newer.`">
     <template #body>
       <div class="flex flex-col gap-5">
         <div class="space-y-3">
@@ -124,5 +124,5 @@ const commands = computed(() => {
         </div>
       </div>
     </template>
-  </UiModal>
+  </LazyUiModal>
 </template>

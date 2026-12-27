@@ -861,6 +861,7 @@ test("ChatSetup hydrates checked deferred items before enabling Copy and fails c
     },
   })
   app.component("UiModal", UiModal)
+  app.component("LazyUiModal", UiModal)
   app.component("UiButton", UiButton)
   const root = new TestNode("root")
   app.mount(root)
@@ -1228,7 +1229,7 @@ test("SkillGitHub refuses sync() while item.bodyDeferred is true", async (t) => 
       })
     },
   })
-  for (const name of ["UiButton", "UiModal"]) {
+  for (const name of ["UiButton", "UiModal", "LazyUiModal"]) {
     app.component(name, { props: ["disabled", "label"], render(this: { disabled?: boolean; label?: string }) { return vue.h("button", { disabled: this.disabled, label: this.label }) } })
   }
   const root = new TestNode("root")

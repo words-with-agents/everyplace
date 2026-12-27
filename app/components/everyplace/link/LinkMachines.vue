@@ -1,11 +1,13 @@
 <script setup lang="ts">
 // Paired machines: how each one is reached and whether it answers. Empty, it says how to pair.
+import { defineAsyncComponent } from "vue"
 import { formatTimeAgo, useDocumentVisibility, useIntervalFn } from "@vueuse/core"
 import { describeStatus, networkAccessNote, routeName, statusDot } from "../../../utils/link-status"
 import type { MachineView } from "../../../composables/useLinkMachines"
-import LinkApps from "./LinkApps.vue"
 import LinkFailureNote from "./LinkFailureNote.vue"
 import LinkPairing from "./LinkPairing.vue"
+
+const LinkApps = defineAsyncComponent(() => import("./LinkApps.vue"))
 
 defineEmits<{ trace: [traceId: string] }>()
 // On the Drop connect page, the empty state names only the command that page needs.
@@ -99,13 +101,13 @@ async function confirmForget() {
       </li>
     </ul>
 
-    <UiModal v-if="forgetting" :open="true" title="Forget this machine?" :description="`This browser drops its key and credential for ${forgetting.label}. Pair again with everyplace link pair; revoke it on the machine with everyplace link revoke.`" @update:open="forgetting = undefined">
+    <LazyUiModal v-if="forgetting" :open="true" title="Forget this machine?" :description="`This browser drops its key and credential for ${forgetting.label}. Pair again with everyplace link pair; revoke it on the machine with everyplace link revoke.`" @update:open="forgetting = undefined">
       <template #footer>
         <div class="flex justify-end gap-2">
           <UiButton variant="ghost" label="Keep it" @click="forgetting = undefined" />
           <UiButton color="error" label="Forget machine" @click="confirmForget" />
         </div>
       </template>
-    </UiModal>
+    </LazyUiModal>
   </section>
 </template>

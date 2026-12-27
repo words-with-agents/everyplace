@@ -1,11 +1,13 @@
 <script setup lang="ts">
 // One session as it happens: the tail first, then each message and tool call as the machine streams it.
+import { defineAsyncComponent } from "vue"
 import { followsNewest } from "../../../utils/link-status"
 import type { SessionTarget } from "../../../composables/useLinkSession"
 import type { SessionItem } from "../../../composables/useLinkMachines"
 import LinkFailureNote from "./LinkFailureNote.vue"
-import LinkLiveComposer from "./LinkLiveComposer.vue"
 import LinkLiveRow from "./LinkLiveRow.vue"
+
+const LinkLiveComposer = defineAsyncComponent(() => import("./LinkLiveComposer.vue"))
 
 // `embedded` is the read-only view another site frames: the stream alone, in the frame's own scroll.
 const props = defineProps<{ target: SessionTarget | null, session: SessionItem | null, embedded?: boolean }>()
