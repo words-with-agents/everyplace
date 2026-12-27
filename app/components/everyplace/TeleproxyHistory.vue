@@ -14,7 +14,10 @@ const percent = (value: number) => `${Math.round(value)}%`
 const ticks = computed(() => {
   const step = days.value === 7 ? 1 : 5
   const today = new Date().setHours(0, 0, 0, 0)
-  const from = Math.min(...rows.value.map(r => r.at))
+  let from = Infinity
+  for (const row of rows.value) {
+    if (row.at < from) from = row.at
+  }
   return Array.from({ length: Math.floor(days.value / step) }, (_, i) => today - i * step * 86_400_000)
     .filter(x => x >= from).map(x => ({ x, label: day.format(x) }))
 })
