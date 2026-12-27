@@ -6,13 +6,10 @@ import { everyplaceItems, everyplaceWorkspaces } from "../databases/default/ever
 import { history, historyUsage } from "../databases/default/history.ts"
 import { batchQueries, newId, type Db, type Item, type ItemInput } from "./everyplace.ts"
 import { saveItemsBatchInput } from "./everyplace-schemas.ts"
-import { historyId, OWNER, type Actor } from "./history.ts"
+import { guardedItemHistoryInsert, historyId, OWNER, type Actor } from "./history.ts"
 import { skillActions } from "./skill-authorship.ts"
 
 export const ITEMS_BATCH_CHUNK_SIZE = 25
-
-// Matches ROW_OVERHEAD in server/utils/history.ts so history_usage byte accounting stays exact.
-const HISTORY_ROW_OVERHEAD = 320
 
 export type ItemsBatchEntryResult =
   | { ok: true; item: Item }
@@ -57,18 +54,6 @@ const itemReturningColumns = {
   files: everyplaceItems.files,
   grantId: everyplaceItems.grantId,
   optIn: everyplaceItems.optIn,
-}
-
-function historyRowBytes(row: {
-  id: string
-  type: string
-  actor: string
-  subject: string
-  label: string
-  dataJson: string
-}) {
-  const text = [row.id, row.type, row.actor, row.subject, row.label, "", row.dataJson].join("")
-  return new TextEncoder().encode(text).length + HISTORY_ROW_OVERHEAD
 }
 
 function isItemKind(value: unknown): value is Item["kind"] {
@@ -250,14 +235,10 @@ export async function saveItemsBatch(
             .returning(itemReturningColumns),
         )
 
-        const subject = `item:${id}`
-        const dataJson = JSON.stringify({ kind: item.kind, version: 1 })
-        const bytes = historyRowBytes({ id: histId, type: "item.created", actor: by, subject, label: item.name, dataJson })
-        statements.push(() =>
-          db.run(sql`INSERT OR IGNORE INTO ${history} (id, workspace_id, at, type, v, subject, label, actor, machine_id, data, bytes)
-            SELECT ${histId}, ${workspaceId}, ${now}, ${"item.created"}, 1, ${subject}, ${item.name}, ${by}, NULL, ${dataJson}, ${bytes}
-            WHERE changes() > 0`),
-        )
+        statements.push(guardedItemHistoryInsert(db, {
+          workspaceId, type: "item.created", subject: `item:${id}`, label: item.name,
+          data: { kind: item.kind, version: 1 },
+        }, by, now, histId))
         if (item.kind === "instruction") {
           statements.push(guardedKeepInstructionsOff(db, workspaceId, id))
         }
@@ -290,14 +271,10 @@ export async function saveItemsBatch(
               updated_at AS updatedAt, files, grant_id AS grantId, opt_in AS optIn`),
         )
 
-        const subject = `item:${itemId}`
-        const dataJson = JSON.stringify({ kind: item.kind, from: prevVersion, to: nextVersion })
-        const bytes = historyRowBytes({ id: histId, type: "item.updated", actor: by, subject, label: item.name, dataJson })
-        statements.push(() =>
-          db.run(sql`INSERT OR IGNORE INTO ${history} (id, workspace_id, at, type, v, subject, label, actor, machine_id, data, bytes)
-            SELECT ${histId}, ${workspaceId}, ${now}, ${"item.updated"}, 1, ${subject}, ${item.name}, ${by}, NULL, ${dataJson}, ${bytes}
-            WHERE changes() > 0`),
-        )
+        statements.push(guardedItemHistoryInsert(db, {
+          workspaceId, type: "item.updated", subject: `item:${itemId}`, label: item.name,
+          data: { kind: item.kind, from: prevVersion, to: nextVersion },
+        }, by, now, histId))
       }
     }
 

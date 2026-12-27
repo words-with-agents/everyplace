@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { itemBatches } from "../../../shared/items-batch"
 import { migrationGuidePath } from "../../utils/action-prompt"
 import { useFileDialog } from "@vueuse/core"
 import CopyPrompt from "./CopyPrompt.vue"
@@ -246,8 +247,6 @@ async function saveInventory() {
 
 type BatchEntryResult = { ok: true; item: Item } | { ok: false; status: number; message: string }
 type BatchResponse = { results: BatchEntryResult[]; revision?: number }
-const BATCH_CHUNK_LIMIT = 200
-const BATCH_CHUNK_BODY_LIMIT = 3_500_000
 
 function errorMessage(error: unknown): string | undefined {
   if (!error || typeof error !== "object") return undefined
@@ -265,30 +264,17 @@ async function save() {
   let changed = false
   const failedRows: { name: string; message: string }[] = []
   try {
-    let cursor = 0
-    while (cursor < toSave.length) {
-      const chunk: typeof toSave = []
-      let bodySize = 0
-      while (cursor < toSave.length && chunk.length < BATCH_CHUNK_LIMIT) {
-        const candidate = toSave[cursor]!
-        if (chunk.length > 0 && bodySize + candidate.body.length > BATCH_CHUNK_BODY_LIMIT) break
-        chunk.push(candidate)
-        bodySize += candidate.body.length
-        cursor++
-      }
+    for (const { chunk, body } of itemBatches(toSave, row => ({
+      ...row.update,
+      kind: row.kind,
+      name: row.name,
+      body: row.body,
+      source: ("localFiles" in row ? importSource(row) : undefined) ?? source,
+    }), profile.value)) {
       try {
         const response = await $fetch<BatchResponse>(`/api/workspaces/${props.workspace.id}/items/batch`, {
           method: "POST",
-          body: {
-            ...(profile.value !== undefined ? { profile: profile.value } : {}),
-            items: chunk.map(row => ({
-              ...row.update,
-              kind: row.kind,
-              name: row.name,
-              body: row.body,
-              source: ("localFiles" in row ? importSource(row) : undefined) ?? source,
-            })),
-          },
+          body,
         })
         for (let i = 0; i < chunk.length; i++) {
           const row = chunk[i]!

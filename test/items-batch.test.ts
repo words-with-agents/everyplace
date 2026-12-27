@@ -1,3 +1,4 @@
+import { itemBatches } from "../shared/items-batch.ts"
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import type { DatabaseSync, SQLInputValue } from "node:sqlite"
@@ -544,6 +545,7 @@ test("ExecutorImport uses LazyUiModal and sends 1 batch POST per <=200 items, pr
       if (name === "@vueuse/core") return { useFileDialog: () => ({ open() {}, onChange() {} }) }
       if (name === "./CopyPrompt.vue") return { render: () => null }
       if (name === "~/utils/connection-migration") return { currentConnection: () => undefined }
+      if (name === "../../../shared/items-batch") return { itemBatches }
       if (name === "~/utils/executor-import") {
         return { addImportItem, executorOrigin: () => "", ImportProfileError: class extends Error {}, importSource, importStatus, indexImportItems, legacySkillUpdate, reviewImport, reviewInventory }
       }
@@ -639,6 +641,7 @@ test("AddSkillForm bulk import uses POST /items/batch and preserves partial-fail
       if (name === "@vueuse/core") return { useFileDialog: () => ({ open() {}, onChange() {} }) }
       if (name === "../../../shared/item-rules") return { SKILL_NAME: /^[a-z0-9]+(-[a-z0-9]+)*$/ }
       if (name === "../../../shared/skill-fields") return { skillFields: () => ({ name: "", description: "" }) }
+      if (name === "../../../shared/items-batch") return { itemBatches }
       if (name === "../../../shared/skill-import") return { skillName: () => "x", skillSlug: (s: string) => s }
       return {}
     },
@@ -729,4 +732,12 @@ test("AddSkillForm bulk import uses POST /items/batch and preserves partial-fail
   assert.equal(createdItems.length, 1)
   assert.equal(createdItems[0]?.name, "skill-4")
   assert.equal(toasts[1]?.title, "Added 2 skills")
+
+  calls.length = 0
+  state!.candidates = Array.from({ length: 25 }, (_, i) => ({
+    name: `multi-${i}`, body: "漢".repeat(80_000), source: "upload", selected: true,
+  }))
+  await state!.save()
+  assert.deepEqual(calls.map(call => call.body.items?.length), [21, 4])
+  for (const call of calls) assert.ok(Buffer.byteLength(JSON.stringify(call.body)) <= 5 * 1024 * 1024)
 })

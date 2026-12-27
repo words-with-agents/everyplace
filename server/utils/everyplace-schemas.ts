@@ -1,3 +1,4 @@
+import { MAX_ITEMS_BATCH, MAX_ITEMS_BATCH_BODY } from "../../shared/items-batch.ts"
 import type { Row } from "@loadsheet/harnesses/workflows"
 import { distinctLimitationRows, type LimitationRow, validLimitationRow } from "../../cli/src/usage/limitations.mjs"
 import { label as usageLabel } from "../../cli/src/usage/label.mjs"
@@ -50,9 +51,7 @@ export const ItemBody = v.pipe(
   v.check((item) => item.kind === "connection" || item.body.trim().length > 0, "Write something first."),
 )
 
-export const MAX_ITEMS_BATCH = 200
-export const MAX_ITEMS_BATCH_BODY = 4 * 1024 * 1024
-export const MAX_ITEMS_BATCH_REQUEST_BYTES = 5 * 1024 * 1024
+export { MAX_ITEMS_BATCH, MAX_ITEMS_BATCH_BODY, MAX_ITEMS_BATCH_REQUEST_BYTES } from "../../shared/items-batch.ts"
 
 export const saveItemsBatchInput = v.pipe(
   v.strictObject({

@@ -1,3 +1,4 @@
+import { itemBatches } from "../shared/items-batch.ts"
 import assert from "node:assert/strict"
 import { Buffer } from "node:buffer"
 import { readFileSync } from "node:fs"
@@ -931,6 +932,7 @@ test("ExecutorImport hydrates colliding deferred items before importStatus and l
         }
         if (name === "./CopyPrompt.vue") return { render: () => null }
         if (name === "~/utils/connection-migration") return { currentConnection: () => undefined }
+        if (name === "../../../shared/items-batch") return { itemBatches }
         if (name === "~/utils/executor-import") return executorImportUtils
         return {}
       },

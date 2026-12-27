@@ -3,6 +3,7 @@ import PageHeader from "./PageHeader.vue"
 import CopyPrompt from "./CopyPrompt.vue"
 // Four ways in: write a task in your own words, paste a SKILL.md, upload files, or import from npm, GitHub or a skill
 // index. Imports show a preview first, with the skills that would replace one of the same name marked.
+import { itemBatches } from "../../../shared/items-batch"
 import { useFileDialog } from "@vueuse/core"
 import { SKILL_NAME } from "../../../shared/item-rules"
 import { skillFields } from "../../../shared/skill-fields"
@@ -114,8 +115,6 @@ function submit() {
 type BatchEntryResult = { ok: true; item: Item } | { ok: false; status: number; message: string }
 type BatchResponse = { results: BatchEntryResult[]; revision?: number }
 type BatchSkill = { name: string; body: string; source: string; selected?: boolean }
-const BATCH_CHUNK_LIMIT = 200
-const BATCH_CHUNK_BODY_LIMIT = 3_500_000
 
 async function save() {
   const stringifyYaml = way.value === "write" ? (await import("yaml")).stringify : undefined
@@ -154,32 +153,20 @@ async function save() {
   let failed = 0
   let last: Item | undefined
   try {
-    let cursor = 0
-    while (cursor < batch.length) {
-      const chunk: BatchSkill[] = []
-      let bodySize = 0
-      while (cursor < batch.length && chunk.length < BATCH_CHUNK_LIMIT) {
-        const skill = batch[cursor]!
-        if (chunk.length > 0 && bodySize + skill.body.length > BATCH_CHUNK_BODY_LIMIT) break
-        chunk.push(skill)
-        bodySize += skill.body.length
-        cursor++
+    for (const { chunk, body } of itemBatches(batch, (skill) => {
+      const match = existingByName.get(skill.name)
+      return {
+        ...(match ? { id: match.id, version: match.version } : {}),
+        kind: "skill",
+        name: skill.name,
+        body: skill.body,
+        source: skill.source,
       }
+    })) {
       try {
         const response = await $fetch<BatchResponse>(`/api/workspaces/${props.workspace.id}/items/batch`, {
           method: "POST",
-          body: {
-            items: chunk.map((skill) => {
-              const match = existingByName.get(skill.name)
-              return {
-                ...(match ? { id: match.id, version: match.version } : {}),
-                kind: "skill",
-                name: skill.name,
-                body: skill.body,
-                source: skill.source,
-              }
-            }),
-          },
+          body,
         })
         for (let i = 0; i < chunk.length; i++) {
           const outcome = response.results[i]

@@ -1,3 +1,4 @@
+import { itemBatches } from "../shared/items-batch.ts"
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { test } from "node:test"
@@ -227,6 +228,7 @@ test("ExecutorImport batches addedVersion in finally on partial failure, pre-nor
     "@vueuse/core": { useFileDialog: () => ({ open() {}, onChange() {} }) },
     "./CopyPrompt.vue": { render: () => null },
     "~/utils/connection-migration": { currentConnection },
+    "../../../shared/items-batch": { itemBatches },
     "~/utils/executor-import": {
       addImportItem,
       executorOrigin: () => "",

@@ -1,3 +1,4 @@
+import { itemBatches } from "../shared/items-batch.ts"
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { test } from "node:test"
@@ -288,6 +289,7 @@ test("ExecutorImport indexes workspace items once per items change and avoids re
     "@vueuse/core": { useFileDialog: () => ({ open() {}, onChange() {} }) },
     "./CopyPrompt.vue": { render: () => null },
     "~/utils/connection-migration": { currentConnection: () => undefined },
+    "../../../shared/items-batch": { itemBatches },
     "~/utils/executor-import": {
       addImportItem,
       executorOrigin: () => "",
