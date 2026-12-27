@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto"
-import { closeSync, existsSync, fchmodSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { closeSync, existsSync, fchmodSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { performance } from "node:perf_hooks"
 
@@ -212,6 +212,13 @@ export function linkOnPath(root, rel) {
     if (stat.isSymbolicLink()) return true
   }
   return false
+}
+
+export function insideCheckout(dir) {
+  for (let at = existsSync(dir) ? realpathSync(dir) : resolve(dir); ; at = dirname(at)) {
+    if (existsSync(join(at, ".git"))) return true
+    if (dirname(at) === at) return false
+  }
 }
 
 export function writeFile(path, text, mode = 0o600) {

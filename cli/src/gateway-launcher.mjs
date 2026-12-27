@@ -4,8 +4,7 @@
 import { lstatSync, mkdirSync, readFileSync, realpathSync, statSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
-import { insideCheckout } from "./connection-setup.mjs"
-import { writeFile } from "./files.mjs"
+import { insideCheckout, writeFile } from "./files.mjs"
 
 const MARK = "# Written by everyplace gateway launcher. Run that command again to update it."
 const quote = text => `'${text.replaceAll("'", `'\\''`)}'`

@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { DatabaseSync } from "node:sqlite"
 import { test } from "node:test"
 import { Worker } from "node:worker_threads"
 import { actionCursor, listActions, maintainActions, openActions, recordAction, updateAction } from "../cli/src/actions.mjs"
@@ -163,5 +164,85 @@ test("cursor pagination and kind filters use indexed seeks and migrate existing 
     assert.ok(migrated.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'actions_kind'").get())
   } finally {
     migrated.close()
+  }
+}))
+
+test("actions_subject_id migrates legacy actions_subject, avoids TEMP B-TREE on subject+kind, and pages same-ms cursors", () => withDir((dir) => {
+  // Build a legacy actions.db with the old actions_subject (subject, at DESC) index.
+  const file = join(dir, "actions.db")
+  const legacy = new DatabaseSync(file)
+  try {
+    legacy.exec(`
+      CREATE TABLE actions (
+        id TEXT PRIMARY KEY, at INTEGER NOT NULL, kind TEXT NOT NULL, actor TEXT NOT NULL,
+        subject_kind TEXT NOT NULL, subject TEXT NOT NULL, cause TEXT, outcome TEXT NOT NULL,
+        parent_id TEXT, detail TEXT
+      );
+      CREATE INDEX actions_at ON actions (at DESC, id DESC);
+      CREATE INDEX actions_subject ON actions (subject, at DESC);
+      CREATE INDEX actions_kind ON actions (kind, at DESC, id DESC);
+    `)
+    const ins = legacy.prepare(
+      "INSERT INTO actions (id, at, kind, actor, subject_kind, subject, cause, outcome, parent_id, detail) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, NULL, NULL)",
+    )
+    for (let i = 0; i < 6; i++) {
+      ins.run(uuid(i), 50, i % 2 === 0 ? "revive" : "park", "recovery", "thread", "t-legacy", "ok")
+    }
+    ins.run(uuid(99), 50, "revive", "recovery", "thread", "t-other", "ok")
+  } finally {
+    legacy.close()
+  }
+
+  // Read-only listActions stays backwards-compatible with an unmigrated legacy DB.
+  const beforeMig = listActions(dir, { subject: "t-legacy", kind: "revive" })
+  assert.deepEqual(beforeMig.map(r => r.id), [uuid(4), uuid(2), uuid(0)])
+
+  // Opening for write auto-migrates once: adds actions_subject_id and drops actions_subject.
+  const db = openActions(dir)
+  try {
+    const indexes = db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'actions'").all().map(r => r.name)
+    assert.ok(indexes.includes("actions_subject_id"), `expected actions_subject_id in ${indexes.join(", ")}`)
+    assert.ok(!indexes.includes("actions_subject"), `expected legacy actions_subject to be dropped, got ${indexes.join(", ")}`)
+
+    // Raw EXPLAIN QUERY PLAN for WHERE subject = ? AND kind = ? ORDER BY at DESC, id DESC uses actions_subject_id without TEMP B-TREE.
+    const rawPlan = db.prepare(
+      "EXPLAIN QUERY PLAN SELECT id FROM actions WHERE subject = ? AND kind = ? ORDER BY at DESC, id DESC LIMIT ?",
+    ).all("t-legacy", "revive", 10).map(r => r.detail).join(" | ")
+    assert.match(rawPlan, /USING INDEX actions_subject_id \(subject=\?\)/)
+    assert.doesNotMatch(rawPlan, /TEMP B-TREE/)
+
+    const explain = (filter) => {
+      let query = ""
+      let args = []
+      const spy = {
+        prepare(sql) {
+          const stmt = db.prepare(sql)
+          if (sql.startsWith("SELECT id,")) {
+            query = sql
+            return { all: (...params) => { args = params; return stmt.all(...params) } }
+          }
+          return stmt
+        },
+      }
+      const rows = listActions(spy, filter)
+      const plan = db.prepare(`EXPLAIN QUERY PLAN ${query}`).all(...args).map(row => row.detail).join(" | ")
+      return { rows, plan }
+    }
+
+    // Same-ms cursor pagination with (at, id) on subject + kind uses actions_subject_id with no TEMP B-TREE.
+    const page1 = explain({ subject: "t-legacy", kind: "revive", limit: 2 })
+    assert.match(page1.plan, /USING INDEX actions_subject_id \(subject=\?\)/)
+    assert.doesNotMatch(page1.plan, /TEMP B-TREE/)
+    assert.deepEqual(page1.rows.map(r => r.id), [uuid(4), uuid(2)])
+
+    const page2 = explain({ subject: "t-legacy", kind: "revive", before: actionCursor(page1.rows[1]), limit: 2 })
+    assert.match(page2.plan, /USING INDEX actions_subject_id \(subject=\? AND \(at,id\)<\(\?,\?\)\)/)
+    assert.doesNotMatch(page2.plan, /TEMP B-TREE/)
+    assert.deepEqual(page2.rows.map(r => r.id), [uuid(0)])
+
+    const page3 = explain({ subject: "t-legacy", kind: "revive", before: actionCursor(page2.rows[0]), limit: 2 })
+    assert.deepEqual(page3.rows, [])
+  } finally {
+    db.close()
   }
 }))
