@@ -2,11 +2,213 @@ import { createMcpHandler } from "@vite-hub/mcp/runtime"
 import { and, eq, isNotNull, not, sql } from "drizzle-orm"
 import { type Skill, serveSkills, skillArchive, skillDigest, skillsMcp } from "vite-hub/skills"
 import { HTTPError } from "h3"
+import { parse as parseYaml } from "yaml"
 import { validateSkillFolder } from "../../shared/skill-folder.ts"
 import type { SkillFolder } from "../../shared/skill-releases.ts"
 import { publicSkills, skillReleases as releases } from "../databases/default/everyplace.ts"
 import { etagMatches, parseIfNoneMatch, type Db } from "./everyplace.ts"
 import { sha256 } from "./tokens.ts"
+
+const MAX_MCP_PEEK_BYTES = 2 * 1024 * 1024
+const mcpPeekDecoder = new TextDecoder()
+
+const SKILL_MIME_TYPES: Record<string, string> = {
+  css: "text/css",
+  csv: "text/csv",
+  gif: "image/gif",
+  html: "text/html",
+  jpeg: "image/jpeg",
+  jpg: "image/jpeg",
+  js: "text/javascript",
+  json: "application/json",
+  md: "text/markdown",
+  mjs: "text/javascript",
+  pdf: "application/pdf",
+  png: "image/png",
+  svg: "image/svg+xml",
+  txt: "text/plain",
+  webp: "image/webp",
+  yaml: "application/yaml",
+  yml: "application/yaml",
+}
+
+function skillMimeType(path: string): string {
+  const extension = /\.([^./]+)$/.exec(path)?.[1]?.toLowerCase()
+  return (extension && SKILL_MIME_TYPES[extension]) || "text/plain"
+}
+
+export type ReleaseMcpPlan =
+  | { kind: "meta" }
+  | { kind: "list" }
+  | { kind: "read"; skillName: string; path: string }
+  | { kind: "full" }
+
+export type ReleaseMcpData =
+  | { kind: "meta"; itemId: string; version: number; name: string }
+  | { kind: "list"; itemId: string; version: number; name: string; bodySize: number; frontmatter: string; fileMeta: [string, number][] }
+  | { kind: "read"; itemId: string; version: number; name: string; uri: string; path: string; content: string | null }
+  | { kind: "full"; itemId: string; version: number; name: string; body: string; files: Record<string, string> }
+
+const META_ONLY_METHODS = new Set([
+  "initialize",
+  "server/discover",
+  "ping",
+  "tools/list",
+  "tools/call",
+  "resources/templates/list",
+])
+
+/** Peeks the JSON-RPC method and resource URI so the release query loads only the columns needed for this call. */
+export async function peekReleaseMcpPlan(request: Request): Promise<ReleaseMcpPlan> {
+  if (request.method !== "POST" || !request.body) return { kind: "meta" }
+  const lengthHeader = request.headers.get("content-length")
+  const length = lengthHeader !== null ? Number(lengthHeader) : Number.NaN
+  if (Number.isFinite(length) && length > MAX_MCP_PEEK_BYTES) return { kind: "full" }
+  let text: string
+  if (Number.isFinite(length) && length >= 0) {
+    try {
+      text = await request.clone().text()
+    } catch {
+      return { kind: "full" }
+    }
+    if (text.length > MAX_MCP_PEEK_BYTES) return { kind: "full" }
+  } else {
+    const reader = request.clone().body?.getReader()
+    if (!reader) return { kind: "meta" }
+    const chunks: Uint8Array[] = []
+    let size = 0
+    try {
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (done) break
+        size += value.byteLength
+        if (size > MAX_MCP_PEEK_BYTES) {
+          void reader.cancel().catch(() => {})
+          return { kind: "full" }
+        }
+        chunks.push(value)
+      }
+    } catch {
+      return { kind: "full" }
+    }
+    let bytes: Uint8Array
+    if (chunks.length === 0) {
+      bytes = new Uint8Array(0)
+    } else if (chunks.length === 1) {
+      bytes = chunks[0]!
+    } else {
+      bytes = new Uint8Array(size)
+      let at = 0
+      for (const chunk of chunks) {
+        bytes.set(chunk, at)
+        at += chunk.byteLength
+      }
+    }
+    text = mcpPeekDecoder.decode(bytes)
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch {
+    return { kind: "meta" }
+  }
+  if (Array.isArray(parsed)) return { kind: "full" }
+  if (!parsed || typeof parsed !== "object") return { kind: "meta" }
+  const method = "method" in parsed && typeof parsed.method === "string" ? parsed.method : undefined
+  const hasId = "id" in parsed
+  if (!hasId || !method || method.startsWith("notifications/") || META_ONLY_METHODS.has(method)) {
+    return { kind: "meta" }
+  }
+  if (method === "resources/list") return { kind: "list" }
+  if (method === "resources/read") {
+    const params = "params" in parsed && parsed.params && typeof parsed.params === "object" && !Array.isArray(parsed.params)
+      ? parsed.params
+      : undefined
+    const uri = params && "uri" in params && typeof params.uri === "string" ? params.uri : undefined
+    if (!uri) return { kind: "meta" }
+    const match = /^skill:\/\/([^/]+)\/(.+)$/.exec(uri)
+    if (!match) return { kind: "meta" }
+    return { kind: "read", skillName: match[1]!, path: match[2]! }
+  }
+  return { kind: "full" }
+}
+
+function extractFrontmatterDescription(markdown: string): string | null {
+  const block = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(markdown.replace(/^\uFEFF/, ""))?.[1]
+  if (block === undefined) return null
+  let parsed: unknown
+  try {
+    parsed = parseYaml(block)
+  } catch {
+    return null
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null
+  const description = "description" in parsed ? parsed.description : undefined
+  if (typeof description !== "string" || !description.trim() || description.length > 1024) return null
+  return description
+}
+
+export function releaseMcpFromData(data: ReleaseMcpData) {
+  if (data.kind === "full") return releaseMcp(data)
+  if (data.kind === "meta") {
+    return createMcpHandler({
+      name: data.name, route: "/mcp", serverInfo: { version: String(data.version) }, tools: {},
+      resources: {
+        files: {
+          uriTemplate: "skill://{+path}",
+          list: () => [],
+          handler: () => undefined,
+        },
+      },
+    })
+  }
+  if (data.kind === "list") {
+    const description = extractFrontmatterDescription(data.frontmatter)
+    if (description === null) return null
+    const others = data.fileMeta
+      .filter(([path]) => path !== "SKILL.md")
+      .sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
+    const resources = [
+      {
+        description,
+        mimeType: "text/markdown",
+        name: `${data.name}/SKILL.md`,
+        size: data.bodySize,
+        title: `${data.name} skill`,
+        uri: `skill://${data.name}/SKILL.md`,
+      },
+      ...others.map(([path, size]) => ({
+        mimeType: skillMimeType(path),
+        name: `${data.name}/${path}`,
+        size,
+        title: `${data.name}: ${path}`,
+        uri: `skill://${data.name}/${path}`,
+      })),
+    ]
+    return createMcpHandler({
+      name: data.name, route: "/mcp", serverInfo: { version: String(data.version) }, tools: {},
+      resources: {
+        files: {
+          uriTemplate: "skill://{+path}",
+          list: () => resources,
+          handler: () => undefined,
+        },
+      },
+    })
+  }
+  return createMcpHandler({
+    name: data.name, route: "/mcp", serverInfo: { version: String(data.version) }, tools: {},
+    resources: {
+      files: {
+        uriTemplate: "skill://{+path}",
+        list: () => [],
+        handler: uri => uri === data.uri && data.content !== null
+          ? { contents: [{ mimeType: skillMimeType(data.path), text: data.content, uri }] }
+          : undefined,
+      },
+    },
+  })
+}
 
 export function folderSkill(folder: SkillFolder) {
   try {

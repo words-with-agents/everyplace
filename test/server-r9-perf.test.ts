@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { randomBytes } from "node:crypto"
 import type { DatabaseSync, SQLInputValue } from "node:sqlite"
 import { test } from "node:test"
-import { createGzip, gzipSync } from "node:zlib"
+import { gzipSync } from "node:zlib"
 import { createTar } from "nanotar"
 import { defineHandler } from "h3"
 import { user } from "../server/databases/default/auth.ts"
@@ -632,44 +632,18 @@ test("streaming skillsInArchive and skill-sources match buffered output and abor
       return Response.json({ dist: { tarball: "https://registry.npmjs.org/bigpkg/-/bigpkg-1.0.0.tgz" } })
     }
     if (href === "https://registry.npmjs.org/bigpkg/-/bigpkg-1.0.0.tgz") {
-      // Stream a valid gzipped tar holding a 20 MB non-skill blob until cancelled at LIMITS.download (16 MB).
-      const header = new Uint8Array(512)
-      const te = new TextEncoder()
-      te.encodeInto("bigpkg/assets/huge.bin", header.subarray(0, 100))
-      te.encodeInto("0000644\0", header.subarray(100, 108))
-      te.encodeInto("0001750\0", header.subarray(108, 116))
-      te.encodeInto("0001750\0", header.subarray(116, 124))
-      te.encodeInto(`${(20 * 1024 * 1024).toString(8).padStart(11, "0")}\0`, header.subarray(124, 136))
-      te.encodeInto("14500000000\0", header.subarray(136, 148))
-      header.fill(0x20, 148, 156)
-      header[156] = 0x30
-      te.encodeInto("ustar\0", header.subarray(257, 263))
-      te.encodeInto("00", header.subarray(263, 265))
-      let sum = 0
-      for (let i = 0; i < 512; i++) sum += header[i]!
-      te.encodeInto(`${sum.toString(8).padStart(6, "0")}\0 `, header.subarray(148, 156))
-
-      const gzip = createGzip({ level: 0 })
-      const block = randomBytes(512 * 1024)
-      let wroteHeader = false
+      // Serve one chunk per pull so gzip scheduling cannot inflate the download count.
+      const tar = createTar([{ name: "bigpkg/assets/huge.bin", data: new Uint8Array(20 * 1024 * 1024) }])
+      const archive = gzipSync(tar, { level: 0 })
       const stream = new ReadableStream<Uint8Array>({
-        start(controller) {
-          gzip.on("data", (chunk: Buffer) => {
-            npmPulled += chunk.byteLength
-            controller.enqueue(new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength))
-          })
-          gzip.on("end", () => controller.close())
-        },
-        pull() {
-          if (!wroteHeader) {
-            wroteHeader = true
-            gzip.write(header)
-          }
-          gzip.write(block)
+        pull(controller) {
+          const chunk = archive.subarray(npmPulled, npmPulled + chunkSize)
+          npmPulled += chunk.byteLength
+          controller.enqueue(chunk)
+          if (npmPulled === archive.byteLength) controller.close()
         },
         cancel() {
           npmCancelled = true
-          gzip.destroy()
         },
       })
       return new Response(stream)

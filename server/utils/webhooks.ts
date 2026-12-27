@@ -1,4 +1,5 @@
-import { and, asc, desc, eq, exists, gt, inArray, isNull, lt, lte, or, sql, type SQL } from "drizzle-orm"
+import { createHash } from "node:crypto"
+import { and, asc, desc, eq, exists, gt, inArray, isNull, lt, lte, or, sql, type SQL, type SQLWrapper } from "drizzle-orm"
 import { OWNER, withHistory, type Actor } from "./history.ts"
 import { HTTPError } from "h3"
 import { useRateLimit } from "vite-hub/rate-limit"
@@ -11,9 +12,11 @@ import {
   type WebhookFilter, type WebhookSignature,
 } from "../databases/default/everyplace.ts"
 import { REMOVED_COMPUTER_MESSAGE, resolveMachineWhere, type MachineAuth } from "./device-inline.ts"
-import { batchQueries, type DeviceMachine, type Db, isUniqueViolation, newId, ownWorkspaceQuery, withBatchGate, withBatchTargetCheck } from "./everyplace.ts"
+import { batchQueries, type DeviceMachine, type Db, etagMatches, isUniqueViolation, newId, ownWorkspaceQuery, withBatchGate, withBatchTargetCheck } from "./everyplace.ts"
 import { sha256, timingEqual } from "./tokens.ts"
 import { MachineParams, WorkspaceParams } from "./everyplace-schemas.ts"
+
+export const WEBHOOKS_CACHE_CONTROL = "private, no-cache"
 
 /** Parity with T3's own limits: a prompt and a body are each at most 64 KiB, and a webhook has up to 16 filters. */
 export const MAX_BODY_BYTES = 64 * 1024
@@ -132,18 +135,110 @@ export async function createWebhook(db: Db, userId: string, body: v.InferOutput<
   return { id, url: hookUrl(id, token), ...(signature && !signature.secret && { signingSecret: secret }) }
 }
 
-export async function listWebhooks(db: Db, userId: string, workspaceId: string) {
-  // Scheduled tasks share the table and are listed with `listTasks`.
+// A delivery's ID identifies its immutable fields. Claims can move between machines,
+// and started reports can replace session and detail until the delivery is terminal.
+// Keep terminal payloads out of conditional reads.
+type DeliveryVersion = Pick<typeof deliveries.$inferSelect, "id" | "state" | "outcome" | "machineId" | "runner" | "sessionId" | "detail" | "finishedAt">
+
+export function deliveryVersions(rows: readonly (DeliveryVersion & { claimedAt?: number | null })[]) {
+  return rows.map(row => JSON.stringify([
+    row.id, row.state, row.outcome, row.machineId, row.claimedAt ?? null, row.finishedAt, row.runner,
+    row.state === "started" ? row.sessionId : null, row.state === "started" ? row.detail : null,
+  ])).sort()
+}
+
+export function deliveryVersionsSql(row: Record<keyof DeliveryVersion, SQLWrapper>, claimedAt: SQL = sql`null`) {
+  return sql<string>`json_group_array(json_array(
+    ${row.id}, ${row.state}, ${row.outcome}, ${row.machineId}, ${claimedAt}, ${row.finishedAt}, ${row.runner},
+    case when ${row.state} = 'started' then ${row.sessionId} end,
+    case when ${row.state} = 'started' then ${row.detail} end
+  ))`.mapWith((value: string) => Array.from(JSON.parse(value), (entry: unknown) => JSON.stringify(entry)).sort()).as("versions")
+}
+
+function webhookRowsQuery(db: Db, workspaceId: string) {
   const hooksOnly = and(eq(webhooks.workspaceId, workspaceId), isNull(webhooks.schedule))
+  return db.select(webhookColumns).from(webhooks).where(hooksOnly).orderBy(asc(webhooks.createdAt))
+}
+
+function webhookDeliveriesQuery(db: Db, workspaceId: string) {
+  const hooksOnly = and(eq(webhooks.workspaceId, workspaceId), isNull(webhooks.schedule))
+  return db.select({
+    id: deliveries.id, webhookId: deliveries.webhookId, at: deliveries.at, outcome: deliveries.outcome, state: deliveries.state,
+    machineId: deliveries.machineId, runner: deliveries.runner, sessionId: deliveries.sessionId, detail: deliveries.detail,
+    finishedAt: deliveries.finishedAt,
+  }).from(deliveries).innerJoin(webhooks, eq(webhooks.id, deliveries.webhookId))
+    .where(hooksOnly).orderBy(desc(deliveries.at)).limit(50)
+}
+
+function webhookDeliverySummaryQuery(db: Db, workspaceId: string) {
+  const recent = webhookDeliveriesQuery(db, workspaceId).as("recent")
+  return db.select({
+    versions: deliveryVersionsSql(recent),
+  }).from(recent)
+}
+
+function formatWebhooksEtag(
+  workspaceId: string,
+  rows: Awaited<ReturnType<typeof webhookRowsQuery>>,
+  versions: string[],
+) {
+  const hash = createHash("sha256")
+  hash.update(workspaceId)
+  hash.update("\0")
+  for (const h of rows) {
+    const sig = h.signature ? `${h.signature.header}\x1d${h.signature.encoding}\x1d${h.signature.prefix}` : ""
+    hash.update(`\x1e${h.id}\x1f${h.name.length}:${h.name}\x1f${h.enabled ? 1 : 0}\x1f${h.prompt.length}:`)
+    hash.update(h.prompt)
+    hash.update(`\x1f${JSON.stringify(h.fields)}\x1f${h.provider}\x1f${h.model}\x1f${JSON.stringify(h.options)}\x1f${h.project.length}:${h.project}\x1f${h.worktreeBase ?? ""}\x1f${h.machineId ?? ""}\x1f${h.anyComputer ? 1 : 0}\x1f${JSON.stringify(h.filters)}\x1f${h.replayKey ?? ""}\x1f${h.maxPerHour}\x1f${h.maxAgeSeconds}\x1f${h.createdAt}\x1f${sig}`)
+  }
+  hash.update(JSON.stringify(versions))
+  return `W/"${hash.digest("hex")}"`
+}
+
+export type ListWebhooksResponse =
+  | { status: 304; etag: string }
+  | { status: 200; etag: string; body: { webhooks: ReturnType<typeof publicWebhook>[]; deliveries: Awaited<ReturnType<typeof webhookDeliveriesQuery>> } }
+
+export async function listWebhooksResponse(
+  db: Db,
+  userId: string,
+  workspaceId: string,
+  ifNoneMatch?: string | null,
+): Promise<ListWebhooksResponse> {
+  if (ifNoneMatch) {
+    const [owned, rows, [summary]] = await batchQueries(db, [
+      () => ownWorkspaceQuery(db, userId, workspaceId),
+      () => webhookRowsQuery(db, workspaceId),
+      () => webhookDeliverySummaryQuery(db, workspaceId),
+    ] as const)
+    if (!owned[0]) throw new HTTPError({ status: 404, message: "No profile with that id." })
+    const etag = formatWebhooksEtag(workspaceId, rows, summary?.versions ?? [])
+    if (etagMatches(ifNoneMatch, etag)) return { status: 304, etag }
+    const [freshRows, freshRecent] = await batchQueries(db, [
+      () => webhookRowsQuery(db, workspaceId),
+      () => webhookDeliveriesQuery(db, workspaceId),
+    ] as const)
+    const deliveriesList = freshRows.length ? freshRecent : []
+    const freshEtag = formatWebhooksEtag(workspaceId, freshRows, deliveryVersions(deliveriesList))
+    return { status: 200, etag: freshEtag, body: { webhooks: freshRows.map(publicWebhook), deliveries: deliveriesList } }
+  }
   const [owned, rows, recent] = await batchQueries(db, [
     () => ownWorkspaceQuery(db, userId, workspaceId),
-    () => db.select(webhookColumns).from(webhooks).where(hooksOnly).orderBy(asc(webhooks.createdAt)),
-    () => db.select({
-      id: deliveries.id, webhookId: deliveries.webhookId, at: deliveries.at, outcome: deliveries.outcome, state: deliveries.state,
-      machineId: deliveries.machineId, runner: deliveries.runner, sessionId: deliveries.sessionId, detail: deliveries.detail,
-      finishedAt: deliveries.finishedAt,
-    }).from(deliveries).innerJoin(webhooks, eq(webhooks.id, deliveries.webhookId))
-      .where(hooksOnly).orderBy(desc(deliveries.at)).limit(50),
+    () => webhookRowsQuery(db, workspaceId),
+    () => webhookDeliveriesQuery(db, workspaceId),
+  ] as const)
+  if (!owned[0]) throw new HTTPError({ status: 404, message: "No profile with that id." })
+  const deliveriesList = rows.length ? recent : []
+  const etag = formatWebhooksEtag(workspaceId, rows, deliveryVersions(deliveriesList))
+  return { status: 200, etag, body: { webhooks: rows.map(publicWebhook), deliveries: deliveriesList } }
+}
+
+export async function listWebhooks(db: Db, userId: string, workspaceId: string) {
+  // Scheduled tasks share the table and are listed with `listTasks`.
+  const [owned, rows, recent] = await batchQueries(db, [
+    () => ownWorkspaceQuery(db, userId, workspaceId),
+    () => webhookRowsQuery(db, workspaceId),
+    () => webhookDeliveriesQuery(db, workspaceId),
   ] as const)
   if (!owned[0]) throw new HTTPError({ status: 404, message: "No profile with that id." })
   return { webhooks: rows.map(publicWebhook), deliveries: rows.length ? recent : [] }

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import { and, asc, desc, eq, isNotNull, sql } from "drizzle-orm"
 import { alias } from "drizzle-orm/sqlite-core"
 import { OWNER, withHistory, type Actor } from "./history.ts"
@@ -5,10 +6,12 @@ import { HTTPError } from "h3"
 import * as v from "valibot"
 import { nextRun, Schedule } from "../../shared/schedule.ts"
 import { everyplaceMachines, everyplaceWorkspaces, webhookDeliveries as deliveries, webhooks } from "../databases/default/everyplace.ts"
-import { batchQueries, type Db, newId, ownWorkspaceQuery, withBatchTargetCheck } from "./everyplace.ts"
+import { batchQueries, type Db, etagMatches, newId, ownWorkspaceQuery, withBatchTargetCheck } from "./everyplace.ts"
 import { sha256 } from "./tokens.ts"
 import { WorkspaceParams } from "./everyplace-schemas.ts"
-import { WebhookBody, WebhookParams } from "./webhooks.ts"
+import { deliveryVersions, deliveryVersionsSql, WebhookBody, WebhookParams } from "./webhooks.ts"
+
+export const TASKS_CACHE_CONTROL = "private, no-cache"
 
 // A scheduled task is a `webhooks` row with a schedule. Its runs are webhook deliveries without a payload, so
 // computers claim and report them like any other delivery. `claimDeliveries` queues a due run when a computer asks for work.
@@ -99,24 +102,70 @@ export async function createTask(db: Db, userId: string, body: v.InferOutput<typ
   }
 }
 
-export async function listTasks(db: Db, userId: string, workspaceId: string) {
+function taskRowsQuery(db: Db, workspaceId: string) {
+  return db.select(taskColumns).from(webhooks).where(tasksIn(workspaceId)).orderBy(asc(webhooks.createdAt))
+}
+
+function topTaskRunsSubquery(db: Db) {
   const recent = alias(deliveries, "recent")
-  const topRuns = db.select({ rowid: sql`"recent"."rowid"` }).from(recent)
+  return db.select({ rowid: sql`"recent"."rowid"` }).from(recent)
     .where(eq(recent.webhookId, webhooks.id))
     .orderBy(desc(recent.at))
     .limit(RUNS_LISTED)
-  const [owned, rows, runs] = await batchQueries(db, [
-    () => ownWorkspaceQuery(db, userId, workspaceId),
-    () => db.select(taskColumns).from(webhooks).where(tasksIn(workspaceId)).orderBy(asc(webhooks.createdAt)),
-    () => db.select({
-      id: deliveries.id, taskId: deliveries.webhookId, at: deliveries.at, replayKey: deliveries.replayKey,
-      outcome: deliveries.outcome, state: deliveries.state, machineId: deliveries.machineId, runner: deliveries.runner,
-      sessionId: deliveries.sessionId, detail: deliveries.detail, claimedAt: deliveries.claimedAt, finishedAt: deliveries.finishedAt,
-    }).from(webhooks)
-      .innerJoin(deliveries, sql`${deliveries}."rowid" in (${topRuns})`)
-      .where(tasksIn(workspaceId)),
-  ] as const)
-  if (!owned[0]) throw notFound()
+}
+
+function taskRunsQuery(db: Db, workspaceId: string) {
+  const topRuns = topTaskRunsSubquery(db)
+  return db.select({
+    id: deliveries.id, taskId: deliveries.webhookId, at: deliveries.at, replayKey: deliveries.replayKey,
+    outcome: deliveries.outcome, state: deliveries.state, machineId: deliveries.machineId, runner: deliveries.runner,
+    sessionId: deliveries.sessionId, detail: deliveries.detail, claimedAt: deliveries.claimedAt, finishedAt: deliveries.finishedAt,
+  }).from(webhooks)
+    .innerJoin(deliveries, sql`${deliveries}."rowid" in (${topRuns})`)
+    .where(tasksIn(workspaceId))
+}
+
+function taskRunSummaryQuery(db: Db, workspaceId: string) {
+  const topRuns = topTaskRunsSubquery(db)
+  return db.select({
+    taskId: webhooks.id,
+    versions: deliveryVersionsSql(deliveries, sql`${deliveries.claimedAt}`),
+  }).from(webhooks)
+    .innerJoin(deliveries, sql`${deliveries}."rowid" in (${topRuns})`)
+    .where(tasksIn(workspaceId))
+    .groupBy(webhooks.id)
+    .orderBy(asc(webhooks.id))
+}
+
+function summarizeTaskRuns(runs: Awaited<ReturnType<typeof taskRunsQuery>>) {
+  return [...Map.groupBy(runs, run => run.taskId)]
+    .sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
+    .map(([taskId, rows]) => ({ taskId, versions: deliveryVersions(rows) }))
+}
+
+function formatTasksEtag(
+  workspaceId: string,
+  rows: Awaited<ReturnType<typeof taskRowsQuery>>,
+  summaries: ReturnType<typeof summarizeTaskRuns>,
+) {
+  const hash = createHash("sha256")
+  hash.update(workspaceId)
+  hash.update("\0")
+  for (const t of rows) {
+    hash.update("\x1e")
+    hash.update(`${t.id}\x1f${t.name.length}:${t.name}\x1f${t.enabled ? 1 : 0}\x1f${t.prompt.length}:`)
+    hash.update(t.prompt)
+    hash.update(`\x1f${JSON.stringify(t.schedule)}\x1f${t.nextRunAt ?? ""}\x1f${t.provider}\x1f${t.model}\x1f${JSON.stringify(t.options)}\x1f${t.project.length}:${t.project}\x1f${t.worktreeBase ?? ""}\x1f${t.machineId ?? ""}\x1f${t.anyComputer ? 1 : 0}\x1f${t.createdAt}`)
+  }
+  hash.update("\0")
+  hash.update(JSON.stringify(summaries))
+  return `W/"${hash.digest("hex")}"`
+}
+
+function buildTaskList(
+  rows: Awaited<ReturnType<typeof taskRowsQuery>>,
+  runs: Awaited<ReturnType<typeof taskRunsQuery>>,
+) {
   const byTask = Map.groupBy(runs, run => run.taskId)
   return {
     tasks: rows.map(task => ({
@@ -129,6 +178,52 @@ export async function listTasks(db: Db, userId: string, workspaceId: string) {
         })),
     })),
   }
+}
+
+export type ListTasksResponse =
+  | { status: 304; etag: string }
+  | { status: 200; etag: string; body: ReturnType<typeof buildTaskList> }
+
+export async function listTasksResponse(
+  db: Db,
+  userId: string,
+  workspaceId: string,
+  ifNoneMatch?: string | null,
+): Promise<ListTasksResponse> {
+  if (ifNoneMatch) {
+    const [owned, rows, summaries] = await batchQueries(db, [
+      () => ownWorkspaceQuery(db, userId, workspaceId),
+      () => taskRowsQuery(db, workspaceId),
+      () => taskRunSummaryQuery(db, workspaceId),
+    ] as const)
+    if (!owned[0]) throw notFound()
+    const etag = formatTasksEtag(workspaceId, rows, summaries)
+    if (etagMatches(ifNoneMatch, etag)) return { status: 304, etag }
+    const [freshRows, freshRuns] = await batchQueries(db, [
+      () => taskRowsQuery(db, workspaceId),
+      () => taskRunsQuery(db, workspaceId),
+    ] as const)
+    const freshEtag = formatTasksEtag(workspaceId, freshRows, summarizeTaskRuns(freshRuns))
+    return { status: 200, etag: freshEtag, body: buildTaskList(freshRows, freshRuns) }
+  }
+  const [owned, rows, runs] = await batchQueries(db, [
+    () => ownWorkspaceQuery(db, userId, workspaceId),
+    () => taskRowsQuery(db, workspaceId),
+    () => taskRunsQuery(db, workspaceId),
+  ] as const)
+  if (!owned[0]) throw notFound()
+  const etag = formatTasksEtag(workspaceId, rows, summarizeTaskRuns(runs))
+  return { status: 200, etag, body: buildTaskList(rows, runs) }
+}
+
+export async function listTasks(db: Db, userId: string, workspaceId: string) {
+  const [owned, rows, runs] = await batchQueries(db, [
+    () => ownWorkspaceQuery(db, userId, workspaceId),
+    () => taskRowsQuery(db, workspaceId),
+    () => taskRunsQuery(db, workspaceId),
+  ] as const)
+  if (!owned[0]) throw notFound()
+  return buildTaskList(rows, runs)
 }
 
 export async function updateTask(db: Db, userId: string, input: v.InferOutput<typeof TaskUpdate>, now = Date.now(), by: Actor = OWNER) {

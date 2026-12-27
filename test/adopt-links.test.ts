@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
-import fs, { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import crypto from "node:crypto"
+import fs, { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { syncBuiltinESMExports } from "node:module"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -10,7 +11,7 @@ import { apply, describe, detach, restoreAdopted, skillCounts } from "../cli/src
 // @ts-expect-error plain JavaScript package
 import { main } from "../cli/src/main.mjs"
 // @ts-expect-error plain JavaScript package
-import { attachmentDigest } from "../cli/src/sidecars.mjs"
+import { attachmentDigest, importSidecars } from "../cli/src/sidecars.mjs"
 
 const item = (name: string, extra = {}) => ({ id: name, kind: "skill", name, body: name, source: "", version: 1, updatedAt: 0, ...extra })
 const temp = (t: TestContext) => {
@@ -363,4 +364,121 @@ test("inventory follows ownership changes in a symlinked manifest", async t => {
   assert.deepEqual(counts(), [1, 1])
   writeFileSync(target, JSON.stringify({ links: {}, files: {} }))
   assert.deepEqual(counts(), [0, 0])
+})
+
+test("500-skill mixed workspace hits fastMatchedDirs and itemBodyCache across fresh JSON copies while detecting edits and deletions", async t => {
+  const { home, store } = temp(t)
+  const from = join(home, "skillrc")
+  const sidecars = join(home, "data", "sidecars")
+
+  const items: Array<Record<string, unknown>> = []
+  for (let i = 0; i < 470; i++) {
+    items.push(item(`plain-${i}`, { body: `# Plain skill ${i}\nBody content for plain skill ${i}\n` }))
+  }
+  for (let i = 0; i < 20; i++) {
+    items.push(item(`pub-${i}`, {
+      body: `# Published skill ${i}\n`,
+      files: { "scripts/run.sh": `#!/bin/sh\necho ${i}\n`, "notes.txt": `published-${i}\n` },
+    }))
+  }
+  for (let i = 0; i < 10; i++) {
+    const name = `side-${i}`
+    const body = `# Sidecar skill ${i}\n`
+    const srcDir = join(from, name)
+    mkdirSync(join(srcDir, "assets"), { recursive: true })
+    writeFileSync(join(srcDir, "SKILL.md"), body)
+    writeFileSync(join(srcDir, "assets", "info.txt"), `sidecar-asset-${i}`)
+    items.push(item(name, { body, source: `file:skillrc-local:${attachmentDigest(["assets/info.txt"])}` }))
+  }
+  // Include a script sharing a skill's name to confirm kind+name cache key isolation.
+  items.push({ id: "script-plain-0", kind: "script", name: "plain-0", body: "echo script body\n", source: "", version: 1, updatedAt: 0 })
+
+  const imported = importSidecars({ from, dir: sidecars, home, store })
+  assert.equal(imported.imported.length, 10)
+
+  const freshItems = () => JSON.parse(JSON.stringify(items))
+  const first = apply({ items: freshItems(), store, home, sidecars })
+  assert.deepEqual(first.conflicts, [])
+  assert.equal(first.linked.length, 1000)
+
+  // Wait for directory and manifest timestamps to settle past RACY_MS, then prime caches.
+  await sleep(35)
+  const prime = apply({ items: freshItems(), store, home, sidecars })
+  assert.deepEqual([prime.written, prime.removed, prime.linked, prime.kept, prime.conflicts], [[], [], [], [], []])
+
+  const manifestPath = join(store, ".everyplace-manifest.json")
+  const manifestBefore = statSync(manifestPath, { bigint: true })
+
+  let readlinkCalls = 0
+  let renameCalls = 0
+  let hashCalls = 0
+  const origReadlink = fs.readlinkSync
+  const origRename = fs.renameSync
+  const origCreateHash = crypto.createHash
+  fs.readlinkSync = function (...args: Parameters<typeof fs.readlinkSync>) {
+    readlinkCalls++
+    return origReadlink.apply(this, args)
+  } as typeof fs.readlinkSync
+  fs.renameSync = function (...args: Parameters<typeof fs.renameSync>) {
+    renameCalls++
+    return origRename.apply(this, args)
+  } as typeof fs.renameSync
+  crypto.createHash = function (...args: Parameters<typeof crypto.createHash>) {
+    hashCalls++
+    return origCreateHash.apply(this, args)
+  } as typeof crypto.createHash
+  syncBuiltinESMExports()
+  let warm
+  try {
+    warm = apply({ items: freshItems(), store, home, sidecars })
+  } finally {
+    fs.readlinkSync = origReadlink
+    fs.renameSync = origRename
+    crypto.createHash = origCreateHash
+    syncBuiltinESMExports()
+  }
+
+  assert.deepEqual([warm.written, warm.removed, warm.linked, warm.kept, warm.conflicts], [[], [], [], [], []])
+  assert.equal(readlinkCalls, 0, "mixed workspace must take fastMatchedDirs without per-link readlinkSync")
+  assert.equal(renameCalls, 0, "unchanged mixed workspace must not rewrite the manifest")
+  const manifestAfter = statSync(manifestPath, { bigint: true })
+  assert.equal(manifestAfter.ino, manifestBefore.ino)
+  assert.equal(manifestAfter.mtimeNs, manifestBefore.mtimeNs)
+  // Only connections.json hashes on apply; all 501 fresh JSON-parsed items hit itemBodyCache.
+  assert.ok(hashCalls <= 2, `expected <=2 createHash calls across 501 fresh JSON-parsed items, got ${hashCalls}`)
+
+  // Changing item.body invalidates itemBodyCache and writes the updated file without colliding with script plain-0.
+  const updatedItems = freshItems()
+  updatedItems[0].body = "# Plain skill 0 v2\n"
+  const afterBodyEdit = apply({ items: updatedItems, store, home, sidecars })
+  assert.deepEqual(afterBodyEdit.written, [join(store, "skills", "plain-0", "SKILL.md")])
+  assert.equal(readFileSync(join(store, "skills", "plain-0", "SKILL.md"), "utf8"), "# Plain skill 0 v2\n")
+  assert.equal(readFileSync(join(store, "scripts", "plain-0"), "utf8"), "echo script body\n")
+  items[0]!.body = "# Plain skill 0 v2\n"
+
+  // Modifying a sidecar file in the store is detected as a local change conflict.
+  const sideAsset0 = join(store, "skills", "side-0", "assets", "info.txt")
+  writeFileSync(sideAsset0, "tampered-locally")
+  const afterTamper = apply({ items: freshItems(), store, home, sidecars })
+  assert.ok(afterTamper.kept.includes(sideAsset0))
+  assert.equal(afterTamper.conflicts.length, 1)
+  writeFileSync(sideAsset0, "sidecar-asset-0")
+  assert.deepEqual(apply({ items: freshItems(), store, home, sidecars }).conflicts, [])
+
+  // Deleting a sidecar file in the store is detected and repaired.
+  const sideAsset1 = join(store, "skills", "side-1", "assets", "info.txt")
+  rmSync(sideAsset1)
+  const afterDelete = apply({ items: freshItems(), store, home, sidecars })
+  assert.ok(afterDelete.written.includes(sideAsset1))
+  assert.equal(readFileSync(sideAsset1, "utf8"), "sidecar-asset-1")
+
+  // Deleting or replacing an agent skill symlink is detected immediately.
+  const claudePub0 = join(home, ".claude", "skills", "pub-0")
+  const codexSide2 = join(home, ".agents", "skills", "side-2")
+  rmSync(claudePub0)
+  rmSync(codexSide2)
+  symlinkSync(join(home, "elsewhere"), codexSide2)
+  const afterLinkTamper = apply({ items: freshItems(), store, home, sidecars })
+  assert.deepEqual(afterLinkTamper.linked, [claudePub0])
+  assert.deepEqual(afterLinkTamper.kept, [codexSide2])
 })

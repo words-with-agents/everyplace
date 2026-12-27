@@ -1,12 +1,15 @@
+import { createHash } from "node:crypto"
 import { and, desc, eq, gte, inArray, lt, lte, notInArray, sql, type SQL } from "drizzle-orm"
 import { unionAll } from "drizzle-orm/sqlite-core"
 import { HTTPError } from "h3"
 import * as v from "valibot"
 import { history, historyUsage } from "../databases/default/history.ts"
+import { everyplaceWorkspaces } from "../databases/default/everyplace.ts"
 import { HISTORY_QUOTA, historyAreas, historyTypes, readHistory, type HistoryData, type HistoryArea, type HistoryDefinition, type HistoryEntry, type HistoryType, type StoredHistory } from "../../shared/history/types.ts"
-import { batchQueries, ownWorkspaceQuery, type Db } from "./everyplace.ts"
+import { batchQueries, etagMatches, ownWorkspaceQuery, type Db } from "./everyplace.ts"
 
 export { HISTORY_QUOTA }
+export const HISTORY_CACHE_CONTROL = "private, no-cache"
 
 /** Who did it: the workspace owner, an agent by its client, a paired computer, or Everyplace itself. */
 export type Actor = "owner" | `agent:${string}` | `machine:${string}` | "system"
@@ -206,7 +209,7 @@ const historyColumns = {
 
 const historyActorKind = sql<string>`(CASE WHEN instr(${history.actor}, ':') > 0 THEN substr(${history.actor}, 1, instr(${history.actor}, ':') - 1) ELSE ${history.actor} END)`
 
-function historyPageQueries(db: Db, workspaceId: string, filters: HistoryFilters, hide: HistoryArea[]) {
+function historyConditions(workspaceId: string, filters: HistoryFilters, hide: HistoryArea[]) {
   const typesIn = (test: (area: HistoryArea) => boolean) => Object.entries(historyTypes).filter(([, d]) => test(d.area)).map(([t]) => t)
   const where: (SQL | undefined)[] = [eq(history.workspaceId, workspaceId)]
   const byType = (type: string) => filters.subject ? eq(history.type, type) : sql`unlikely(${eq(history.type, type)})`
@@ -234,6 +237,11 @@ function historyPageQueries(db: Db, workspaceId: string, filters: HistoryFilters
   const q = filters.q?.trim().toLowerCase()
   if (q) where.push(sql`instr(lower(${history.label}), ${q}) > 0`)
   if (filters.before) where.push(sql`likely(${lt(history.id, filters.before)})`)
+  return { where, byType, areaTypes }
+}
+
+function historyPageQueries(db: Db, workspaceId: string, filters: HistoryFilters, hide: HistoryArea[]) {
+  const { where, byType, areaTypes } = historyConditions(workspaceId, filters, hide)
   const pageLimit = filters.limit + 1
   const pageQuery = () => {
     if (areaTypes && !areaTypes.length) return db.select(historyColumns).from(history).where(sql`0`).limit(0)
@@ -267,19 +275,97 @@ function historyPageQueries(db: Db, workspaceId: string, filters: HistoryFilters
   return [pageQuery, () => usageQuery(db, workspaceId)] as const
 }
 
-function buildHistoryPage(rows: StoredHistory[], usage: Awaited<ReturnType<typeof usageQuery>>, pageSize: number): HistoryPage {
+function buildHistoryPage(rows: StoredHistory[], usage: { bytes: number; rows: number } | undefined, pageSize: number): HistoryPage {
   const page = rows.slice(0, pageSize)
   return {
     entries: page.map(row => readHistory(row)),
     next: rows.length > pageSize ? page.at(-1)!.id : null,
-    usage: { bytes: usage[0]?.bytes ?? 0, rows: usage[0]?.rows ?? 0, quota: HISTORY_QUOTA },
+    usage: { bytes: usage?.bytes ?? 0, rows: usage?.rows ?? 0, quota: HISTORY_QUOTA },
   }
+}
+
+export type WorkspaceHistoryResponse =
+  | { status: 304; etag: string }
+  | { status: 200; etag: string; body: HistoryPage }
+
+function workspaceHistoryMetaQuery(db: Db, userId: string, workspaceId: string, pageIds: SQL<string> = sql<string>`''`) {
+  return db.select({
+    id: everyplaceWorkspaces.id,
+    pageIds: pageIds.as("page_ids"),
+    rows: sql<number>`coalesce(${historyUsage.rows}, 0)`.mapWith(Number).as("rows"),
+    bytes: sql<number>`coalesce(${historyUsage.bytes}, 0)`.mapWith(Number).as("bytes"),
+  }).from(everyplaceWorkspaces)
+    .leftJoin(historyUsage, eq(historyUsage.workspaceId, everyplaceWorkspaces.id))
+    .where(and(eq(everyplaceWorkspaces.id, workspaceId), eq(everyplaceWorkspaces.userId, userId)))
+}
+
+function historyScopeKey(workspaceId: string, filters: HistoryFilters, hide: readonly HistoryArea[]) {
+  return JSON.stringify({
+    workspaceId,
+    area: filters.area ?? null,
+    type: filters.type ?? null,
+    subject: filters.subject ?? null,
+    machineId: filters.machineId ?? null,
+    actor: filters.actor ?? null,
+    q: filters.q?.trim().toLowerCase() ?? null,
+    from: filters.from ?? null,
+    to: filters.to ?? null,
+    before: filters.before ?? null,
+    limit: filters.limit,
+    hide: [...hide].sort(),
+  })
+}
+
+function formatHistoryEtag(scopeKey: string, meta: { pageIds: string; rows: number; bytes: number }) {
+  const digest = createHash("sha256")
+    .update(scopeKey)
+    .update("\0")
+    .update(meta.pageIds)
+    .update("\0")
+    .update(String(meta.rows))
+    .update("\0")
+    .update(String(meta.bytes))
+    .digest("hex")
+  return `W/"${digest}"`
 }
 
 /** The newest events first, `limit` at a time. Pass `next` as `before` for the page after. */
 export async function historyPage(db: Db, workspaceId: string, filters: HistoryFilters, hide: HistoryArea[] = []): Promise<HistoryPage> {
   const [rows, usage] = await batchQueries(db, historyPageQueries(db, workspaceId, filters, hide))
-  return buildHistoryPage(rows, usage, filters.limit)
+  return buildHistoryPage(rows, usage[0], filters.limit)
+}
+
+/** Checks workspace ownership and serves a conditional history page with weak ETag revalidation. */
+export async function workspaceHistoryResponse(
+  db: Db,
+  userId: string,
+  workspaceId: string,
+  filters: HistoryFilters,
+  hide: HistoryArea[] = [],
+  ifNoneMatch?: string | null,
+): Promise<WorkspaceHistoryResponse> {
+  const scopeKey = historyScopeKey(workspaceId, filters, hide)
+  if (ifNoneMatch) {
+    // Merges replace the event ID even when neither usage nor the newest event changes.
+    // Read only the filtered page's IDs, including the lookahead that determines next.
+    const { where, areaTypes } = historyConditions(workspaceId, filters, hide)
+    if (areaTypes && (!filters.type || !areaTypes.length)) where.push(inArray(history.type, areaTypes))
+    const ids = db.select({ id: history.id }).from(history).where(and(...where))
+      .orderBy(desc(history.id)).limit(filters.limit + 1)
+    const [meta] = await workspaceHistoryMetaQuery(db, userId, workspaceId, sql<string>`(SELECT coalesce(group_concat(id, ','), '') FROM (${ids}))`)
+    if (!meta) throw new HTTPError({ status: 404, message: "No profile with that id." })
+    const etag = formatHistoryEtag(scopeKey, meta)
+    if (etagMatches(ifNoneMatch, etag)) return { status: 304, etag }
+  }
+  const [pageQuery] = historyPageQueries(db, workspaceId, filters, hide)
+  const [metaRows, rows] = await batchQueries(db, [
+    () => workspaceHistoryMetaQuery(db, userId, workspaceId),
+    pageQuery,
+  ] as const)
+  const meta = metaRows[0]
+  if (!meta) throw new HTTPError({ status: 404, message: "No profile with that id." })
+  const etag = formatHistoryEtag(scopeKey, { ...meta, pageIds: rows.map(row => row.id).join(",") })
+  return { status: 200, etag, body: buildHistoryPage(rows, meta, filters.limit) }
 }
 
 /** Checks workspace ownership and loads a history page in a single D1 batch round-trip. */
@@ -289,5 +375,5 @@ export async function workspaceHistoryPage(db: Db, userId: string, workspaceId: 
     ...historyPageQueries(db, workspaceId, filters, hide),
   ] as const)
   if (!owned[0]) throw new HTTPError({ status: 404, message: "No profile with that id." })
-  return buildHistoryPage(rows, usage, filters.limit)
+  return buildHistoryPage(rows, usage[0], filters.limit)
 }

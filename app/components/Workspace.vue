@@ -13,7 +13,7 @@ import { workspaceView, type View } from "../../shared/workspace-routes"
 import { resolvePromptItemId } from "../utils/action-prompt"
 import { hasNewRelease, latestRelease } from "../utils/releases"
 import { linkedTargetId, navigateWorkspace, openOrganizationRoute, openWorkspaceItem, replaceWithCreatedSkill, workspaceDestination } from "../utils/workspace-navigation"
-import { connectionCatalog, type CatalogApp } from "../utils/connection-catalog"
+import { connectionCatalog, logoSpriteVersion, type CatalogApp } from "../utils/connection-catalog"
 import { connectionRows, indexCatalog, inventoryDisplay } from "../utils/connection-migration"
 import "./everyplace/workspace.css"
 import type { PaletteTarget } from "./everyplace/CommandPalette.vue"
@@ -311,7 +311,7 @@ const count = (kind: Kind) => itemCounts.value[kind]
 const connections = computed(() => items.value?.filter(item => item.kind === "connection") ?? [])
 const rawInventory = computed(() => workspace.value?.inventory)
 const inventory = computed(() => inventoryDisplay(rawInventory.value, connections.value))
-const { data: catalog, status: catalogStatus, execute: loadCatalog } = useFetch<CatalogApp[]>("/executor-catalog.json", {
+const { data: catalog, status: catalogStatus, execute: loadCatalog } = useFetch<CatalogApp[]>(`/executor-catalog.json?v=${logoSpriteVersion}`, {
   server: false, deep: false, transform: connectionCatalog, immediate: false,
 })
 const catalogIndex = computed(() => catalog.value ? indexCatalog(catalog.value) : undefined)

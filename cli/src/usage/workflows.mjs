@@ -36,6 +36,7 @@ const codexTranscriptVersion = 1
 const hasTable = (db, name) => Boolean(db?.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name))
 const hasLimitations = db => hasTable(db, "limitation_days")
 const hasDaySummaries = db => hasTable(db, "day_summaries")
+const hasLimitationDaySummaries = db => hasTable(db, "limitation_day_summaries")
 const prunedDay = new Map()
 const MAINTAIN_EVERY_MS = 3_600_000
 const handles = new WeakMap()
@@ -47,6 +48,8 @@ const SCHEMA = `
   CREATE TABLE IF NOT EXISTS days(day TEXT PRIMARY KEY, updated INTEGER NOT NULL);
   CREATE TABLE IF NOT EXISTS day_summaries(day TEXT PRIMARY KEY, summary TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS limitation_days(day TEXT PRIMARY KEY, updated INTEGER NOT NULL);
+  -- 90-day rolling window, one cached grouped summary per day, pruned with limitation_days
+  CREATE TABLE IF NOT EXISTS limitation_day_summaries(day TEXT PRIMARY KEY, summary TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS limitations(day TEXT NOT NULL REFERENCES limitation_days(day) ON DELETE CASCADE, report TEXT NOT NULL);
   CREATE INDEX IF NOT EXISTS limitation_day ON limitations(day);
   CREATE TABLE IF NOT EXISTS runs(id TEXT NOT NULL, origin TEXT, day TEXT NOT NULL, evidence TEXT NOT NULL, PRIMARY KEY (id, origin));
@@ -66,6 +69,18 @@ const SCHEMA = `
   END;
   CREATE TRIGGER IF NOT EXISTS day_deleted AFTER DELETE ON days BEGIN
     DELETE FROM day_summaries WHERE day = old.day;
+  END;
+  CREATE TRIGGER IF NOT EXISTS limitation_inserted AFTER INSERT ON limitations BEGIN
+    DELETE FROM limitation_day_summaries WHERE day = new.day;
+  END;
+  CREATE TRIGGER IF NOT EXISTS limitation_updated AFTER UPDATE ON limitations BEGIN
+    DELETE FROM limitation_day_summaries WHERE day = old.day OR day = new.day;
+  END;
+  CREATE TRIGGER IF NOT EXISTS limitation_deleted AFTER DELETE ON limitations BEGIN
+    DELETE FROM limitation_day_summaries WHERE day = old.day;
+  END;
+  CREATE TRIGGER IF NOT EXISTS limitation_day_deleted AFTER DELETE ON limitation_days BEGIN
+    DELETE FROM limitation_day_summaries WHERE day = old.day;
   END;
 `
 
@@ -91,7 +106,7 @@ function update(folder, write, read, connection) {
       db.exec(SCHEMA)
       state.schemaReady = true
     }
-    // runs, days, day_summaries (one cached summary per day) and limitation_days (and limitations, by cascade) already age out with the 90-day window below; meta, inputs and grants are state.
+    // runs, days, day_summaries (one cached summary per day), limitation_days (and limitations, by cascade) and limitation_day_summaries (one cached summary per day) already age out with the 90-day window below; meta, inputs and grants are state.
     const now = Date.now()
     if (state.maintainAt === undefined || now - state.maintainAt >= MAINTAIN_EVERY_MS) {
       maintain(db, { name: "workflows", now })
@@ -130,6 +145,7 @@ function update(folder, write, read, connection) {
         db.prepare("DELETE FROM days WHERE day < ?").run(first)
         db.prepare("DELETE FROM day_summaries WHERE day < ?").run(first)
         db.prepare("DELETE FROM limitation_days WHERE day < ?").run(first)
+        db.prepare("DELETE FROM limitation_day_summaries WHERE day < ?").run(first)
       }
       result = read?.(db)
       db.exec("COMMIT")
@@ -205,7 +221,10 @@ export function forgetLimitations(where, config, disconnect) {
   try {
     // Commit the deletion before dropping the pairing key. Keep writers out until they can see the disconnect.
     db.exec("PRAGMA busy_timeout = 5000; PRAGMA secure_delete = ON; PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE")
-    if (hasLimitations(db)) db.exec("DELETE FROM limitation_days; DELETE FROM meta WHERE key = 'limitationSync'")
+    if (hasLimitations(db)) {
+      db.exec("DELETE FROM limitation_days; DELETE FROM meta WHERE key = 'limitationSync'")
+      if (hasLimitationDaySummaries(db)) db.exec("DELETE FROM limitation_day_summaries")
+    }
     db.exec("COMMIT")
     db.exec("PRAGMA wal_checkpoint(TRUNCATE)")
     disconnect()
@@ -214,25 +233,121 @@ export function forgetLimitations(where, config, disconnect) {
   }
 }
 
+const LIMITATION_DAY_SUMMARY_SQL = `
+  SELECT
+    CASE WHEN json_type(report, '$.tool_name') = 'text' AND json_extract(report, '$.tool_name') != ''
+      THEN json_extract(report, '$.tool_name') ELSE NULL END AS tool_name,
+    json_extract(report, '$.feedback_type') AS feedback_type,
+    count(*) AS reports,
+    sum(CASE WHEN json_type(report, '$.task_completed') = 'true' THEN 1 ELSE 0 END) AS completed,
+    sum(CASE WHEN json_type(report, '$.task_completed') = 'false' THEN 1 ELSE 0 END) AS blocked
+  FROM limitations
+  WHERE day = ?`
+
+const prepareLimitationDaySummary = (db, filterServer) => db.prepare(
+  LIMITATION_DAY_SUMMARY_SQL
+  + (filterServer ? " AND instr(json_extract(report, '$.tool_name'), ?) = 1" : "")
+  + " GROUP BY 1, 2 ORDER BY min(rowid)",
+)
+
+function summarizeCachedLimitations(entries, allowed, server, resolved) {
+  const { limitationKey, summarizeLimitations } = loadLimitations()
+  const prefix = server ? server + "." : null
+  const groups = new Map()
+  for (let i = 0; i < entries.length; i++) {
+    const [toolName, feedbackType, reports, completed, blocked] = entries[i]
+    if (prefix && (typeof toolName !== "string" || !toolName.startsWith(prefix))) continue
+    const dimKey = `${toolName === null ? "\x01" : toolName}\0${feedbackType === null ? "\x01" : feedbackType}`
+    let dim = resolved.get(dimKey)
+    if (!dim) {
+      const [base] = summarizeLimitations([{ tool_name: toolName, feedback_type: feedbackType }], allowed)
+      dim = { server: base.server, tool: base.tool, feedback_type: base.feedback_type, key: limitationKey(base) }
+      resolved.set(dimKey, dim)
+    }
+    let row = groups.get(dim.key)
+    if (!row) {
+      row = { server: dim.server, tool: dim.tool, feedback_type: dim.feedback_type, reports, completed, blocked }
+      groups.set(dim.key, row)
+    } else {
+      row.reports += reports
+      row.completed += completed
+      row.blocked += blocked
+    }
+  }
+  return [...groups.values()]
+}
+
 function saveLimitation(db, report) {
   const at = Date.now()
   const day = utcDay(at)
+  const cached = hasLimitationDaySummaries(db)
+  const existing = cached
+    ? db.prepare("SELECT summary FROM limitation_day_summaries WHERE day = ?").get(day)?.summary
+    : undefined
   db.prepare("INSERT INTO limitation_days VALUES (?, ?) ON CONFLICT(day) DO UPDATE SET updated = excluded.updated").run(day, at)
   db.prepare("INSERT INTO limitations VALUES (?, ?)").run(day, JSON.stringify({ ...report, at }))
+  if (cached) {
+    let entries
+    if (existing !== undefined) {
+      entries = JSON.parse(existing)
+      const toolName = typeof report.tool_name === "string" && report.tool_name ? report.tool_name : null
+      const feedbackType = report.feedback_type ?? null
+      const completed = report.task_completed === true ? 1 : 0
+      const blocked = report.task_completed === false ? 1 : 0
+      const hit = entries.find(entry => entry[0] === toolName && entry[1] === feedbackType)
+      if (hit) {
+        hit[2] += 1
+        hit[3] += completed
+        hit[4] += blocked
+      } else {
+        entries.push([toolName, feedbackType, 1, completed, blocked])
+      }
+    } else {
+      entries = prepareLimitationDaySummary(db, false).all(day)
+        .map(row => [row.tool_name, row.feedback_type, row.reports, row.completed, row.blocked])
+    }
+    db.prepare("INSERT OR REPLACE INTO limitation_day_summaries VALUES (?, ?)").run(day, JSON.stringify(entries))
+  }
 }
 
-function readLimitations(db, { allowed, includeDetails, server, from = firstDay(), to = utcDay(Date.now()) } = {}) {
+function readLimitations(db, { allowed, includeDetails, server, from = firstDay(), to = utcDay(Date.now()), writeCache = false } = {}) {
   if (!hasLimitations(db)) return []
-  const days = db.prepare("SELECT day, updated FROM limitation_days WHERE day BETWEEN ? AND ? ORDER BY day").all(from, to)
+  if (includeDetails) {
+    const days = db.prepare("SELECT day, updated FROM limitation_days WHERE day BETWEEN ? AND ? ORDER BY day").all(from, to)
+    if (!days.length) return []
+    const { summarizeLimitations } = loadLimitations()
+    const query = db.prepare("SELECT report FROM limitations WHERE day = ?"
+      + (server ? " AND instr(json_extract(report, '$.tool_name'), ?) = 1" : ""))
+    const filter = server ? [server + "."] : []
+    return days.map(({ day, updated }) => {
+      const reports = query.all(day, ...filter).map(row => JSON.parse(row.report))
+      return { day, complete: true, updatedAt: updated, rows: summarizeLimitations(reports, allowed), reports }
+    })
+  }
+  const cached = hasLimitationDaySummaries(db)
+  const days = db.prepare(cached
+    ? "SELECT d.day, d.updated, s.summary FROM limitation_days d LEFT JOIN limitation_day_summaries s ON s.day = d.day WHERE d.day BETWEEN ? AND ? ORDER BY d.day"
+    : "SELECT day, updated, NULL AS summary FROM limitation_days WHERE day BETWEEN ? AND ? ORDER BY day").all(from, to)
   if (!days.length) return []
-  const { summarizeLimitations } = loadLimitations()
-  const fields = includeDetails ? "report" : "json_remove(report, '$.summary', '$.details')"
-  const query = db.prepare(`SELECT ${fields} AS report FROM limitations WHERE day = ?`
-    + (server ? " AND instr(json_extract(report, '$.tool_name'), ?) = 1" : ""))
-  const filter = server ? [server + "."] : []
-  return days.map(({ day, updated }) => {
-    const reports = query.all(day, ...filter).map(row => JSON.parse(row.report))
-    return { day, complete: true, updatedAt: updated, rows: summarizeLimitations(reports, allowed), ...(includeDetails && { reports }) }
+  let summarizeDay
+  let putSummary
+  const resolved = new Map()
+  const sqlFilter = Boolean(server) && !(writeCache && cached)
+  const filterPrefix = server ? server + "." : null
+  return days.map(({ day, updated, summary }) => {
+    let entries
+    if (summary !== null) {
+      entries = JSON.parse(summary)
+    } else {
+      summarizeDay ??= prepareLimitationDaySummary(db, sqlFilter)
+      entries = (sqlFilter ? summarizeDay.all(day, filterPrefix) : summarizeDay.all(day))
+        .map(row => [row.tool_name, row.feedback_type, row.reports, row.completed, row.blocked])
+      if (writeCache && cached) {
+        putSummary ??= db.prepare("INSERT OR REPLACE INTO limitation_day_summaries VALUES (?, ?)")
+        putSummary.run(day, JSON.stringify(entries))
+      }
+    }
+    return { day, complete: true, updatedAt: updated, rows: summarizeCachedLimitations(entries, allowed, server, resolved) }
   })
 }
 
@@ -284,7 +399,7 @@ export function workflowClient(where, config, values, checkPairing, send) {
           const now = Date.now()
           db.prepare("INSERT OR IGNORE INTO limitation_days VALUES (?, ?)").run(utcDay(now), now)
         }
-      }, db => withdraw ? [] : readLimitations(db, { allowed: new Set(names) }))
+      }, db => withdraw ? [] : readLimitations(db, { allowed: new Set(names), writeCache: true }))
     }, body => {
       // A watch process can outlive a pause or a change to the exact name grants.
       readSnapshot(folder, requireCurrent)
@@ -325,10 +440,10 @@ export function workflowClient(where, config, values, checkPairing, send) {
   function refreshLimitations() {
     return update(folder, db => {
       if (values["clear-limitations"]) {
-        db.exec("DELETE FROM limitations")
+        db.exec("DELETE FROM limitations; DELETE FROM limitation_day_summaries")
         db.prepare("UPDATE limitation_days SET updated = ?").run(Date.now())
       }
-    }, db => readLimitations(db, { allowed }))
+    }, db => readLimitations(db, { allowed, writeCache: true }))
   }
   function refreshDays(sourcesMod) {
     const readCachedDays = db => readDays(db, undefined, undefined, { writeCache: true })
