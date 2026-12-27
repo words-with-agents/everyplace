@@ -211,7 +211,7 @@ export interface Machine {
   agentFiles: AgentFiles | null
   tailscale: { checkedAt: number | null; peers: InferOutput<typeof TailscaleBody>["peers"] } | null
 }
-export type MachineBlobField = "icon" | "setup" | "doctor" | "modelReport" | "agentFiles" | "tailscale"
+export type MachineBlobField = "icon" | "doctor" | "modelReport" | "agentFiles"
 /** A computer in a poll. Its targets and static blobs are left out when the caller already holds them. */
 export type MachineUpdate = Omit<Machine, "exclusions" | "overrides" | MachineBlobField>
   & Partial<Pick<Machine, "exclusions" | "overrides" | MachineBlobField>>
@@ -279,6 +279,12 @@ export function normalizeCode(code: string): string {
 
 export const isUniqueViolation = (error: unknown) => /UNIQUE constraint failed/i.test(String(error instanceof Error ? error.cause ?? error : error))
 
+const warmLogoTag = sql<boolean>`${everyplaceWorkspaces.logoTag} IS NOT NULL AND substr(${everyplaceWorkspaces.logoTag}, 1, 1) <> '!'`
+
+function isWarmLogoTag(tag: string | null | undefined): tag is string {
+  return tag !== null && tag !== undefined && !tag.startsWith("!")
+}
+
 export function listWorkspaces(db: Db, userId: string, includeLogos = false) {
   return db
     .select({ id: everyplaceWorkspaces.id, name: everyplaceWorkspaces.name, ...(includeLogos && {
@@ -290,28 +296,84 @@ export function listWorkspaces(db: Db, userId: string, includeLogos = false) {
     .orderBy(asc(everyplaceWorkspaces.createdAt), asc(everyplaceWorkspaces.name))
 }
 
+/** Lists workspaces for the web index, skipping logo PNG bytes in SQL when `logo_tag` is warm. */
+export function listWorkspacesWithLogoTags(db: Db, userId: string) {
+  return db
+    .select({
+      id: everyplaceWorkspaces.id,
+      name: everyplaceWorkspaces.name,
+      logo: sql<string | null>`CASE WHEN ${warmLogoTag} THEN NULL ELSE ${everyplaceWorkspaces.logo} END`.as("logo"),
+      logoTag: everyplaceWorkspaces.logoTag,
+      personal: sql<boolean>`${everyplaceWorkspaces.importProfile} = 'Personal'`.mapWith(Boolean),
+    })
+    .from(everyplaceWorkspaces)
+    .where(eq(everyplaceWorkspaces.userId, userId))
+    .orderBy(asc(everyplaceWorkspaces.createdAt), asc(everyplaceWorkspaces.name))
+}
+
+async function backfillWorkspaceLogoTags(db: Db, dirty: readonly DirtyBlobTag[]) {
+  if (!dirty.length) return
+  await batchQueries(db, dirty.map(({ id, previous, next }) => () =>
+    db.update(everyplaceWorkspaces)
+      .set({ logoTag: next })
+      .where(and(
+        eq(everyplaceWorkspaces.id, id),
+        previous === null ? isNull(everyplaceWorkspaces.logoTag) : eq(everyplaceWorkspaces.logoTag, previous),
+      )),
+  ))
+}
+
+/** Replaces stored raster logos with versioned binary URLs, backfilling `logo_tag` lazily for legacy rows. */
+export async function resolveWorkspaceLogoUrls<T extends { id: string; logo?: string | null; logoTag?: string | null }>(
+  db: Db,
+  workspaces: readonly T[],
+): Promise<Array<Omit<T, "logoTag"> & { logo: string | null }>> {
+  const dirty: DirtyBlobTag[] = []
+  const resolved = workspaces.map(({ logoTag = null, ...ws }) => {
+    if (isWarmLogoTag(logoTag)) {
+      return { ...ws, logo: workspaceLogoUrl(ws.id, logoTag) }
+    }
+    if (!ws.logo) return { ...ws, logo: null }
+    const parsed = parseDataUrlImage(ws.logo)
+    if (!parsed) return { ...ws, logo: ws.logo }
+    dirty.push({ id: ws.id, previous: logoTag, next: parsed.digest })
+    return { ...ws, logo: workspaceLogoUrl(ws.id, parsed.digest) }
+  })
+  await backfillWorkspaceLogoTags(db, dirty)
+  return resolved
+}
+
 export async function initializeWorkspaces(db: Db, userId: string) {
   const found = await listWorkspaces(db, userId, true)
   if (found.length) return found
-  await db.insert(everyplaceWorkspaces)
-    .values({ id: newId("ws_"), userId, name: "Personal", importProfile: "Personal", createdAt: Date.now() })
-    .onConflictDoNothing()
+  await db.run(sql`INSERT INTO ${everyplaceWorkspaces} (id, user_id, name, import_profile, created_at)
+    VALUES (${newId("ws_")}, ${userId}, 'Personal', 'Personal', ${Date.now()})
+    ON CONFLICT (user_id, import_profile) DO NOTHING`)
   return listWorkspaces(db, userId, true)
 }
 
 export async function createWorkspace(db: Db, userId: string, name: string) {
+  const id = newId("ws_")
+  const createdAt = Date.now()
   const shareSessions = sql`coalesce((select min(share_sessions) from ${everyplaceWorkspaces} where user_id = ${userId}), 1)`
-  const row = { id: newId("ws_"), userId, name, shareSessions, createdAt: Date.now() }
   try {
-    const [created] = await db.insert(everyplaceWorkspaces).values({ ...row, importProfile: name })
-      .onConflictDoNothing({ target: [everyplaceWorkspaces.userId, everyplaceWorkspaces.importProfile] })
-      .returning({ id: everyplaceWorkspaces.id })
-    if (!created) await db.insert(everyplaceWorkspaces).values({ ...row, importProfile: row.id })
+    const [created] = await db.all<{ id: string }>(sql`
+      INSERT INTO ${everyplaceWorkspaces} (id, user_id, name, import_profile, share_sessions, created_at)
+      VALUES (${id}, ${userId}, ${name}, ${name}, ${shareSessions}, ${createdAt})
+      ON CONFLICT (user_id, import_profile) DO NOTHING
+      RETURNING id
+    `)
+    if (!created) {
+      await db.run(sql`
+        INSERT INTO ${everyplaceWorkspaces} (id, user_id, name, import_profile, share_sessions, created_at)
+        VALUES (${id}, ${userId}, ${name}, ${id}, ${shareSessions}, ${createdAt})
+      `)
+    }
   } catch (error) {
     if (isUniqueViolation(error)) throw new HTTPError({ status: 409, message: "You already have a profile with that name." })
     throw error
   }
-  return { id: row.id, name: row.name }
+  return { id, name }
 }
 
 export async function updateWorkspace(
@@ -321,16 +383,23 @@ export async function updateWorkspace(
   settings: Partial<Pick<InferOutput<typeof WorkspaceSettings>, "logo">> & { name?: string },
   by: Actor = OWNER,
 ) {
-  const changes: Partial<Pick<typeof everyplaceWorkspaces.$inferInsert, "name" | "logo">> = {
+  const changes: Partial<Pick<typeof everyplaceWorkspaces.$inferInsert, "name" | "logo" | "logoTag">> = {
     ...(settings.name !== undefined && { name: settings.name }),
-    ...(settings.logo !== undefined && { logo: settings.logo }),
+    ...(settings.logo !== undefined && {
+      logo: settings.logo,
+      logoTag: settings.logo === null ? null : (parseDataUrlImage(settings.logo)?.digest ?? null),
+    }),
   }
+  const historyFields = [
+    ...(settings.name !== undefined ? ["name"] : []),
+    ...(settings.logo !== undefined ? ["logo"] : []),
+  ]
   try {
     const [updated] = await withHistory(db, () => db.update(everyplaceWorkspaces)
       .set(changes)
       .where(and(eq(everyplaceWorkspaces.id, workspaceId), eq(everyplaceWorkspaces.userId, userId)))
       .returning({ id: everyplaceWorkspaces.id }),
-    { workspaceId, type: "workspace.updated", data: { fields: Object.keys(changes) }, subject: `workspace:${workspaceId}`, label: changes.name }, by)
+    { workspaceId, type: "workspace.updated", data: { fields: historyFields }, subject: `workspace:${workspaceId}`, label: changes.name }, by)
     if (!updated) throw notFound()
     return updated
   } catch (error) {
@@ -522,20 +591,20 @@ const workspaceMachineLiveColumns = {
   diskFree: everyplaceMachines.diskFree,
   memoryFree: everyplaceMachines.memoryFree,
   load: everyplaceMachines.load,
+  setup: everyplaceMachines.setup,
   cua: everyplaceMachines.cua,
   accountSelection: everyplaceMachines.accountSelection,
   jobs: everyplaceMachines.jobs,
   discoveryId: everyplaceMachines.discoveryId,
+  tailscale: everyplaceMachines.tailscale,
 }
 
 const workspaceMachineColumns = {
   ...workspaceMachineLiveColumns,
   icon: everyplaceMachines.icon,
-  setup: everyplaceMachines.setup,
   doctor: everyplaceMachines.doctor,
   modelReport: everyplaceMachines.modelReport,
   agentFiles: everyplaceMachines.agentFiles,
-  tailscale: everyplaceMachines.tailscale,
 }
 
 const warmBlobTag = sql<boolean>`${everyplaceMachines.blobTag} IS NOT NULL AND substr(${everyplaceMachines.blobTag}, 1, 1) <> '!'`
@@ -581,13 +650,36 @@ export async function getWorkspaceLogoResponse(
   workspaceId: string,
   options?: { version?: string | null; ifNoneMatch?: string | null },
 ): Promise<Response> {
-  const [row] = await db.select({ logo: everyplaceWorkspaces.logo })
-    .from(everyplaceWorkspaces)
+  const inm = parseIfNoneMatch(options?.ifNoneMatch)
+  const matched = inm.wildcard
+    ? warmLogoTag
+    : inm.digests.length === 1
+      ? sql<boolean>`(${warmLogoTag}) AND ${everyplaceWorkspaces.logoTag} = ${inm.digests[0]!}`
+      : inm.digests.length > 1
+        ? sql<boolean>`(${warmLogoTag}) AND ${inArray(everyplaceWorkspaces.logoTag, inm.digests)}`
+        : sql<boolean>`0`
+  const [row] = await db.select({
+    logoTag: everyplaceWorkspaces.logoTag,
+    matched: sql<boolean>`CASE WHEN ${matched} THEN 1 ELSE 0 END`.mapWith(Boolean).as("matched"),
+    logo: sql<string | null>`CASE WHEN ${matched} THEN NULL ELSE ${everyplaceWorkspaces.logo} END`.as("logo"),
+  }).from(everyplaceWorkspaces)
     .where(and(eq(everyplaceWorkspaces.id, workspaceId), eq(everyplaceWorkspaces.userId, userId)))
-  const parsed = parseDataUrlImage(row?.logo)
-  if (!parsed) throw new HTTPError({ status: 404, message: "No custom logo for this profile." })
-  const etag = `"${parsed.digest}"`
+  if (!row) throw new HTTPError({ status: 404, message: "No custom logo for this profile." })
   const version = options?.version ?? null
+  if (row.matched && isWarmLogoTag(row.logoTag)) {
+    const etag = `"${row.logoTag}"`
+    const cacheControl = version === row.logoTag ? "private, max-age=31536000, immutable" : "private, no-cache"
+    return new Response(null, {
+      status: 304,
+      headers: { etag, "cache-control": cacheControl, "x-content-type-options": "nosniff" },
+    })
+  }
+  const parsed = parseDataUrlImage(row.logo)
+  if (!parsed) throw new HTTPError({ status: 404, message: "No custom logo for this profile." })
+  if (!isWarmLogoTag(row.logoTag)) {
+    await backfillWorkspaceLogoTags(db, [{ id: workspaceId, previous: row.logoTag, next: parsed.digest }])
+  }
+  const etag = `"${parsed.digest}"`
   const cacheControl = version === parsed.digest ? "private, max-age=31536000, immutable" : "private, no-cache"
   if (etagMatches(options?.ifNoneMatch, etag)) {
     return new Response(null, {
@@ -660,10 +752,12 @@ function machineLiveFields(m: Pick<typeof everyplaceMachines.$inferSelect, keyof
     diskFree: m.diskFree,
     memoryFree: m.memoryFree,
     load: m.load,
+    setup: m.setup,
     cua: m.cua,
     accountSelection: m.accountSelection,
     jobs: JSON.parse(m.jobs) as string[],
     sharesJobs: jobsAt !== null && jobsAt > jobsCutoff,
+    tailscale: m.discoveryId ? m.tailscale ?? { checkedAt: null, peers: null } : null,
   }
 }
 
@@ -702,11 +796,9 @@ function buildWorkspaceUpdate<T>(
         icon: m.icon,
         exclusions: rows.flatMap(row => excludedAgents(row, byItem).map(agent => ({ itemId: row.id, agent }))),
         overrides: choices.filter(e => !e.automatic).map(({ itemId, agent }) => ({ itemId, agent })),
-        setup: m.setup,
         doctor: m.doctor,
         modelReport: m.modelReport,
         agentFiles: m.agentFiles,
-        tailscale: m.discoveryId ? m.tailscale ?? { checkedAt: null, peers: null } : null,
       }
     }),
   }
@@ -727,11 +819,9 @@ function workspaceMachinesRaw(db: Db, workspaceId: string | SQLWrapper, heldBlob
         blobTag: everyplaceMachines.blobTag,
         blobsMatched: sql<boolean>`CASE WHEN ${matched} THEN 1 ELSE 0 END`.mapWith(Boolean).as("blobs_matched"),
         icon: sql<typeof everyplaceMachines.$inferSelect.icon>`CASE WHEN ${matched} THEN NULL WHEN substr(${everyplaceMachines.icon}, 1, 5) = 'data:' AND ${warmBlobTag} THEN 'data:' ELSE ${everyplaceMachines.icon} END`.as("icon_raw"),
-        setup: sql<string | null>`CASE WHEN ${matched} THEN NULL ELSE ${everyplaceMachines.setup} END`.as("setup_raw"),
         doctor: sql<string | null>`CASE WHEN ${matched} THEN NULL ELSE ${everyplaceMachines.doctor} END`.as("doctor_raw"),
         modelReport: sql<string | null>`CASE WHEN ${matched} THEN NULL ELSE ${everyplaceMachines.modelReport} END`.as("model_report_raw"),
         agentFiles: sql<string | null>`CASE WHEN ${matched} THEN NULL ELSE ${everyplaceMachines.agentFiles} END`.as("agent_files_raw"),
-        tailscale: sql<string | null>`CASE WHEN ${matched} THEN NULL ELSE ${everyplaceMachines.tailscale} END`.as("tailscale_raw"),
       },
       jobsAt: computerJobs.reportedAt,
     }).from(everyplaceMachines)
@@ -744,11 +834,9 @@ function workspaceMachinesRaw(db: Db, workspaceId: string | SQLWrapper, heldBlob
       blobTag: everyplaceMachines.blobTag,
       blobsMatched: sql<boolean>`0`.mapWith(Boolean).as("blobs_matched"),
       icon: sql<typeof everyplaceMachines.$inferSelect.icon>`CASE WHEN substr(${everyplaceMachines.icon}, 1, 5) = 'data:' AND ${warmBlobTag} THEN 'data:' ELSE ${everyplaceMachines.icon} END`.as("icon_raw"),
-      setup: sql<string | null>`${everyplaceMachines.setup}`.as("setup_raw"),
       doctor: sql<string | null>`${everyplaceMachines.doctor}`.as("doctor_raw"),
       modelReport: sql<string | null>`${everyplaceMachines.modelReport}`.as("model_report_raw"),
       agentFiles: sql<string | null>`${everyplaceMachines.agentFiles}`.as("agent_files_raw"),
-      tailscale: sql<string | null>`${everyplaceMachines.tailscale}`.as("tailscale_raw"),
     },
     jobsAt: computerJobs.reportedAt,
   }).from(everyplaceMachines)
@@ -758,9 +846,9 @@ function workspaceMachinesRaw(db: Db, workspaceId: string | SQLWrapper, heldBlob
 
 type RawWorkspaceMachine = Awaited<ReturnType<typeof workspaceMachinesRaw>>[number]["machine"]
 
-function machineBlobTag(m: Pick<RawWorkspaceMachine, "icon" | "setup" | "doctor" | "modelReport" | "agentFiles" | "discoveryId" | "tailscale">): string {
+function machineBlobTag(m: Pick<RawWorkspaceMachine, "icon" | "doctor" | "modelReport" | "agentFiles">): string {
   const hash = createHash("sha256")
-  const fields = [m.icon, m.setup, m.doctor, m.modelReport, m.agentFiles, m.discoveryId ? "1" : "0", m.discoveryId ? m.tailscale : null]
+  const fields = [m.icon, m.doctor, m.modelReport, m.agentFiles]
   for (const value of fields) {
     if (value === null) {
       hash.update("\0")
@@ -1086,11 +1174,9 @@ function assembleWorkspaceWithInventory(
       }),
       ...(!omitBlobs && {
         icon: machineDisplayIcon(row.workspace.id, m.id, m.icon, tag),
-        setup: parseJson<Machine["setup"]>(m.setup),
         doctor: parseJson<Machine["doctor"]>(m.doctor),
         modelReport: parseJson<Machine["modelReport"]>(m.modelReport),
         agentFiles: parseJson<Machine["agentFiles"]>(m.agentFiles),
-        tailscale: m.discoveryId ? parseJson<Machine["tailscale"]>(m.tailscale) ?? { checkedAt: null, peers: null } : null,
       }),
     }
   })
@@ -1129,8 +1215,8 @@ export async function buildWorkspaceWithInventory(
  * the number of items there are now: the caller that ends with another number missed a removal and reads in full.
  *
  * `blobs` carries the per-machine static blob digests (`id:tag,...`, or `*:combined`) the caller already holds. Any
- * computer whose stored blobs still hash to the same digest omits `icon`, `setup`, `doctor`, `modelReport`,
- * `agentFiles` and `tailscale` from the response without parsing them.
+ * computer whose stored blobs still hash to the same digest omits `icon`, `doctor`, `modelReport` and `agentFiles`
+ * from the response without parsing them.
  *
  * `targets` carries the per-machine `skill_exclusions` digests (`v2:id:tag,...`, or `v2:*:combined`) the caller already
  * holds. Any computer whose `skill_exclusions` still hash to the same digest omits `exclusions` and `overrides` on delta
@@ -1901,8 +1987,21 @@ function machineSyncSet(report: DeviceReport, revision: number, now: number) {
   }
 }
 
+const deviceSyncBaseColumns = {
+  id: everyplaceMachines.id,
+  workspaceId: everyplaceMachines.workspaceId,
+  skillsOnly: everyplaceMachines.skillsOnly,
+  discoveryId: everyplaceMachines.discoveryId,
+  accountSelection: everyplaceMachines.accountSelection,
+}
+
+type SyncMachine = Omit<DeviceMachine, "doctor"> & {
+  doctor?: DeviceMachine["doctor"]
+  pendingDoctorId?: string | null
+}
+
 function buildSyncResponse(
-  machine: DeviceMachine,
+  machine: SyncMachine,
   workspace: SyncState,
   report: DeviceReport,
   items: Awaited<ReturnType<typeof deviceItems>> | null,
@@ -1910,7 +2009,6 @@ function buildSyncResponse(
   completingDoctor: boolean,
 ) {
   const { revision, skillsOnly } = workspace
-  const check = machine.doctor
   const response = {
     revision, items, ...(recorded.hooks && { hooks: true }), ...(!workspace.shareSessions && { shareSessions: false }), ...(skillsOnly && { skillsOnly }),
     ...(Boolean(recorded.cua) && { cua: true }),
@@ -1921,8 +2019,13 @@ function buildSyncResponse(
     // Each computer follows its own pick, even without Teleproxy, so a fixed account never waits on the primary.
     ...(report.accountSelection && !skillsOnly && { accountSelection: machine.accountSelection ?? {} }),
   }
-  if (!check || check.result || completingDoctor) return response
-  return { ...response, doctorId: check.id }
+  const doctorId = completingDoctor
+    ? null
+    : machine.pendingDoctorId !== undefined
+      ? machine.pendingDoctorId
+      : (machine.doctor && !machine.doctor.result ? machine.doctor.id : null)
+  if (!doctorId) return response
+  return { ...response, doctorId }
 }
 
 const cuaMachine = alias(everyplaceMachines, "cua_machine")
@@ -1931,7 +2034,12 @@ export async function deviceSyncFromToken(db: Db, authorization: string | null |
   const machine = await machineWhere(authorization)
   const selectInitial = () => {
     const base = db.select({
-      ...deviceMachineColumns,
+      ...deviceSyncBaseColumns,
+      ...(report.doctor
+        ? { doctor: everyplaceMachines.doctor }
+        : {
+            pendingDoctorId: sql<string | null>`CASE WHEN json_extract(${everyplaceMachines.doctor}, '$.result') IS NULL THEN json_extract(${everyplaceMachines.doctor}, '$.id') END`.as("pending_doctor_id"),
+          }),
       revision: everyplaceWorkspaces.revision,
       importProfile: everyplaceWorkspaces.importProfile,
       shareSessions: everyplaceWorkspaces.shareSessions,
@@ -1984,7 +2092,7 @@ export async function deviceSyncFromToken(db: Db, authorization: string | null |
   throw new HTTPError({ status: 503, message: "The profile changed during sync. Try again." })
 }
 
-async function readDeviceSync(db: Db, machine: DeviceMachine, report: DeviceReport, preloaded?: SyncState) {
+async function readDeviceSync(db: Db, machine: SyncMachine, report: DeviceReport, preloaded?: SyncState) {
   const workspace: SyncState | undefined = preloaded ?? (await (() => {
     const base = db.select({
       revision: everyplaceWorkspaces.revision,

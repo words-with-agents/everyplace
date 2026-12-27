@@ -179,12 +179,13 @@ test("migration metadata, trigger idempotency, and upgrade from pre-migration DB
 
   migrate()
 
-  // Trigger statements inside migration.sql must be idempotent if re-executed.
-  const migrationSql = readFileSync(new URL(`${migrationDir}/migration.sql`, MIGRATION_ROOT), "utf8")
+  // Trigger statements inside the latest blob_tag migration must be idempotent if re-executed.
+  const latestDir = dirs.at(-1)!
+  const migrationSql = readFileSync(new URL(`${latestDir}/migration.sql`, MIGRATION_ROOT), "utf8")
   const triggerStatements = migrationSql
     .split("--> statement-breakpoint")
     .map(s => s.trim())
-    .filter(s => !s.includes("ALTER TABLE"))
+    .filter(s => !s.includes("ALTER TABLE") && !s.startsWith("UPDATE "))
   assert.ok(triggerStatements.length >= 2)
   sqlite.exec(triggerStatements.join(";\n"))
 
@@ -213,7 +214,7 @@ test("migration metadata, trigger idempotency, and upgrade from pre-migration DB
   assert.equal(readBlobTag(sqlite, freshBox.machineId), emptyTag)
 })
 
-test("machines_blob_tag_dirty fires on all 7 inputs, skips no-op deviceSync setup rewrites, and CAS rejects stale tags", async () => {
+test("machines_blob_tag_dirty fires on all 4 static blob inputs, ignores live setup/tailscale updates, and CAS rejects stale tags", async () => {
   const { db, sqlite } = openLoggedDb()
   const ws = await createWorkspace(db, "owner", "Triggers")
   const paired = await pairComputer(db, "owner", ws.id, "Laptop")
@@ -224,19 +225,12 @@ test("machines_blob_tag_dirty fires on all 7 inputs, skips no-op deviceSync setu
   const initialTag = readBlobTag(sqlite, id)
   assert.ok(initialTag && !initialTag.startsWith("!") && initialTag.length === 12)
 
-  // Verify every one of the 7 watched inputs marks blob_tag dirty ('!<16 hex>') and produces a new warm tag on read.
+  // Verify every one of the 4 static blob inputs marks blob_tag dirty ('!<16 hex>') and produces a new warm tag on read.
   const mutations: [string, () => Promise<unknown>][] = [
     ["icon", () => updateMachine(db, "owner", ws.id, id, { icon: PNG_1_DATA_URL })],
-    ["setup", () => deviceSync(db, machine, { applied: 0, since: 0, setup: SAMPLE_SETUP })],
     ["doctor", () => requestDoctor(db, "owner", ws.id, id)],
     ["model_report", () => deviceSync(db, machine, { applied: 0, since: 0, setup: SAMPLE_SETUP, modelReport: SAMPLE_MODEL_REPORT })],
     ["agent_files", () => deviceSync(db, machine, { applied: 0, since: 0, setup: SAMPLE_SETUP, agentFiles: SAMPLE_AGENT_FILES })],
-    ["discovery_id (null -> non-null)", () => setDiscovery(db, "owner", ws.id, id, true)],
-    ["tailscale", async () => {
-      const [row] = await db.select({ discoveryId: everyplaceMachines.discoveryId }).from(everyplaceMachines).where(eq(everyplaceMachines.id, id))
-      await reportTailscale(db, id, { discoveryId: row!.discoveryId!, peers: [{ id: "a".repeat(32), name: "peer-a", online: true }] })
-    }],
-    ["discovery_id (non-null -> null)", () => setDiscovery(db, "owner", ws.id, id, false)],
   ]
 
   let prevTag = initialTag
@@ -251,7 +245,7 @@ test("machines_blob_tag_dirty fires on all 7 inputs, skips no-op deviceSync setu
     prevTag = nextTag
   }
 
-  // No-op 30s deviceSync writing the exact same setup + fresh live metrics must NOT fire the trigger.
+  // Volatile 30s live updates (setup changes, discovery toggles, tailscale peers, load, jobs) must NOT dirty blob_tag.
   await deviceSync(db, machine, {
     applied: 0,
     since: 0,
@@ -259,16 +253,16 @@ test("machines_blob_tag_dirty fires on all 7 inputs, skips no-op deviceSync setu
     memoryFree: 654_321,
     load: { cpu: 42, cpuPeak: 77, memoryFreeLow: 500_000 },
     jobs: ["build"],
-    setup: SAMPLE_SETUP,
+    setup: { ...SAMPLE_SETUP, cores: 16 },
   })
   assert.equal(readBlobTag(sqlite, id), prevTag)
 
-  // Changing discovery_id from one non-null id to another non-null id keeps discovery nullability identical, so trigger does not fire.
   await setDiscovery(db, "owner", ws.id, id, true)
-  await getWorkspaceWithInventory(db, "owner", ws.id)
-  const warmWithDiscovery = readBlobTag(sqlite, id)!
-  sqlite.prepare("UPDATE machines SET discovery_id = 'ts_otherid123456' WHERE id = ?").run(id)
-  assert.equal(readBlobTag(sqlite, id), warmWithDiscovery)
+  const [withDiscovery] = await db.select({ discoveryId: everyplaceMachines.discoveryId }).from(everyplaceMachines).where(eq(everyplaceMachines.id, id))
+  await reportTailscale(db, id, { discoveryId: withDiscovery!.discoveryId!, peers: [{ id: "a".repeat(32), name: "peer-a", online: true }] })
+  assert.equal(readBlobTag(sqlite, id), prevTag)
+  await setDiscovery(db, "owner", ws.id, id, false)
+  assert.equal(readBlobTag(sqlite, id), prevTag)
 
   // CAS race safety: if a concurrent write mutates a blob column during a read, the trigger rotates blob_tag
   // to a fresh '!...' sentinel and a stale CAS backfill matches 0 rows.
@@ -277,7 +271,7 @@ test("machines_blob_tag_dirty fires on all 7 inputs, skips no-op deviceSync setu
   assert.match(sentinelBeforeRace, /^![0-9A-F]{16}$/)
 
   // Concurrent write occurs before the first reader's CAS backfill executes.
-  await db.update(everyplaceMachines).set({ setup: { ...SAMPLE_SETUP, cores: 16 } }).where(eq(everyplaceMachines.id, id))
+  await db.update(everyplaceMachines).set({ modelReport: { status: "applied", models: [{ slug: "gpt-6.3-race" }] } }).where(eq(everyplaceMachines.id, id))
   const sentinelAfterRace = readBlobTag(sqlite, id)!
   assert.match(sentinelAfterRace, /^![0-9A-F]{16}$/)
   assert.notEqual(sentinelAfterRace, sentinelBeforeRace)
@@ -289,7 +283,7 @@ test("machines_blob_tag_dirty fires on all 7 inputs, skips no-op deviceSync setu
 
   // Also test stale CAS when reader observed NULL and a concurrent write rotated it to '!...'.
   sqlite.prepare("UPDATE machines SET blob_tag = NULL WHERE id = ?").run(id)
-  await db.update(everyplaceMachines).set({ setup: { ...SAMPLE_SETUP, cores: 32 } }).where(eq(everyplaceMachines.id, id))
+  await db.update(everyplaceMachines).set({ modelReport: { status: "applied", models: [{ slug: "gpt-6.3-race2" }] } }).where(eq(everyplaceMachines.id, id))
   const sentinelFromNull = readBlobTag(sqlite, id)!
   assert.match(sentinelFromNull, /^![0-9A-F]{16}$/)
   const staleNullRes = sqlite.prepare("UPDATE machines SET blob_tag = ? WHERE id = ? AND blob_tag IS ?").run("stale0000000", id, null)
@@ -304,7 +298,7 @@ test("machines_blob_tag_dirty fires on all 7 inputs, skips no-op deviceSync setu
   assert.notEqual(finalTag, "stale0000000")
 })
 
-test("warm idle polls read NULL (0 bytes) for all 6 blob columns in SQLite, warm cold loads skip icon bytes, and 1-byte edits invalidate cleanly", async () => {
+test("warm idle polls read NULL (0 bytes) for all 4 static blob columns in SQLite, warm cold loads skip icon bytes, and 1-byte edits invalidate cleanly", async () => {
   const { db, sqlite, logged } = openLoggedDb()
   const ws = await createWorkspace(db, "owner", "SqlBlobs")
   const boxes = []
@@ -335,7 +329,7 @@ test("warm idle polls read NULL (0 bytes) for all 6 blob columns in SQLite, warm
   // No backfill UPDATE queries should run when all machines are already warm.
   assert.equal(logged.filter(q => q.sql.startsWith("update ")).length, 0)
 
-  // Warm idle poll: SQLite returns NULL (0 bytes) for all 6 blob columns and blobs_matched = 1!
+  // Warm idle poll: SQLite returns NULL (0 bytes) for all 4 static blob columns and blobs_matched = 1!
   logged.length = 0
   const idlePoll = roundTripPoll(await getWorkspaceWithInventory(db, "owner", ws.id, null, String(held.revision), blobsParam))
   const idleMachineQuery = logged.find(q => q.sql.includes('from "machines"') && q.sql.includes('"blobs_matched"'))
@@ -345,29 +339,20 @@ test("warm idle polls read NULL (0 bytes) for all 6 blob columns in SQLite, warm
   for (const row of idleSqlRows) {
     assert.equal(row.blobs_matched, 1)
     assert.equal(row.icon_raw, null)
-    assert.equal(row.setup_raw, null)
     assert.equal(row.doctor_raw, null)
     assert.equal(row.model_report_raw, null)
     assert.equal(row.agent_files_raw, null)
-    assert.equal(row.tailscale_raw, null)
   }
   assert.equal(logged.filter(q => q.sql.startsWith("update ")).length, 0)
   assert.equal(applyWorkspacePoll(held, idlePoll), held)
 
-  // 1-byte change to each of the 7 inputs on box-0 returns non-null blobs ONLY for box-0; boxes 1..3 stay NULL in SQL!
+  // 1-byte change to each of the 4 static blob inputs on box-0 returns non-null blobs ONLY for box-0; boxes 1..3 stay NULL in SQL!
   const targetId = boxes[0]!.machineId
   const oneByteEdits: [string, () => Promise<unknown>][] = [
     ["icon", () => updateMachine(db, "owner", ws.id, targetId, { icon: `data:image/png;base64,iVBORw0KGgo${"A".repeat(23_999)}B` })],
-    ["setup", () => db.update(everyplaceMachines).set({ setup: { ...SAMPLE_SETUP, cores: 9 } }).where(eq(everyplaceMachines.id, targetId))],
     ["doctor", () => requestDoctor(db, "owner", ws.id, targetId)],
     ["model_report", () => db.update(everyplaceMachines).set({ modelReport: { status: "applied", models: [{ slug: "gpt-6.3-astrb" }] } }).where(eq(everyplaceMachines.id, targetId))],
     ["agent_files", () => db.update(everyplaceMachines).set({ agentFiles: [{ agent: "claude", instructions: { path: "~/.claude/CLAUDE.md", exists: true, text: `${"x".repeat(11_999)}y` } }] }).where(eq(everyplaceMachines.id, targetId))],
-    ["discovery_id on", () => setDiscovery(db, "owner", ws.id, targetId, true)],
-    ["tailscale", async () => {
-      const [row] = await db.select({ discoveryId: everyplaceMachines.discoveryId }).from(everyplaceMachines).where(eq(everyplaceMachines.id, targetId))
-      await reportTailscale(db, targetId, { discoveryId: row!.discoveryId!, peers: [{ id: "b".repeat(32), name: "peer-b", online: true }] })
-    }],
-    ["discovery_id off", () => setDiscovery(db, "owner", ws.id, targetId, false)],
   ]
 
   for (const [label, mutate] of oneByteEdits) {

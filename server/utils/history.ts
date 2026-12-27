@@ -240,38 +240,63 @@ function historyConditions(workspaceId: string, filters: HistoryFilters, hide: H
   return { where, byType, areaTypes }
 }
 
-function historyPageQueries(db: Db, workspaceId: string, filters: HistoryFilters, hide: HistoryArea[]) {
+function historyQueryShape(workspaceId: string, filters: HistoryFilters, hide: HistoryArea[]) {
   const { where, byType, areaTypes } = historyConditions(workspaceId, filters, hide)
   const pageLimit = filters.limit + 1
-  const pageQuery = () => {
-    if (areaTypes && !areaTypes.length) return db.select(historyColumns).from(history).where(sql`0`).limit(0)
-    if (areaTypes && !filters.type) {
-      if (filters.subject) {
-        return db.select(historyColumns).from(history).where(and(...where, inArray(history.type, areaTypes))).orderBy(desc(history.id)).limit(pageLimit)
-      }
-      if (areaTypes.length === 1) {
-        return db.select(historyColumns).from(history).where(and(...where, byType(areaTypes[0]!))).orderBy(desc(history.id)).limit(pageLimit)
-      }
-      // SQLite ignores `history_type_idx` for `type IN (...) ORDER BY id DESC` and scans the workspace instead.
-      // Per-type top pages merged with UNION ALL let every branch seek `history_type_idx`; `unlikely()` keeps
-      // SQLite on `history_type_idx` even with both `from` and `to` bounds when table stats are absent.
-      const branches = areaTypes.map((type, i) =>
-        db.select().from(
-          db.select(historyColumns).from(history).where(and(...where, byType(type))).orderBy(desc(history.id)).limit(pageLimit).as(`h${i}`),
-        ),
-      )
-      // D1 permits at most five SELECT terms per compound. Keep the newest page
-      // from each group since older rows cannot enter the global page.
-      while (branches.length > 5) {
-        const [a, b, ...others] = branches.splice(0, 5)
-        const group = unionAll(a!, b!, ...others).orderBy(desc(history.id)).limit(pageLimit)
-        branches.push(db.select().from(group.as(`h${areaTypes.length + branches.length}`)))
-      }
-      const [first, second, ...rest] = branches
-      return unionAll(first!, second!, ...rest).orderBy(desc(history.id)).limit(pageLimit)
-    }
-    return db.select(historyColumns).from(history).where(and(...where)).orderBy(desc(history.id)).limit(pageLimit)
+  if (areaTypes && !areaTypes.length) return { kind: "empty" as const, pageLimit }
+  if (areaTypes && !filters.type) {
+    if (filters.subject) return { kind: "single" as const, condition: and(...where, inArray(history.type, areaTypes)), pageLimit }
+    if (areaTypes.length === 1) return { kind: "single" as const, condition: and(...where, byType(areaTypes[0]!)), pageLimit }
+    return { kind: "union" as const, areaTypes, where, byType, pageLimit }
   }
+  return { kind: "single" as const, condition: and(...where), pageLimit }
+}
+
+function historyPageSelectQuery(db: Db, workspaceId: string, filters: HistoryFilters, hide: HistoryArea[]) {
+  const shape = historyQueryShape(workspaceId, filters, hide)
+  if (shape.kind === "empty") return db.select(historyColumns).from(history).where(sql`0`).limit(0)
+  if (shape.kind === "single") return db.select(historyColumns).from(history).where(shape.condition).orderBy(desc(history.id)).limit(shape.pageLimit)
+  // SQLite ignores `history_type_idx` for `type IN (...) ORDER BY id DESC` and scans the workspace instead.
+  // Per-type top pages merged with UNION ALL let every branch seek `history_type_idx`; `unlikely()` keeps
+  // SQLite on `history_type_idx` even with both `from` and `to` bounds when table stats are absent.
+  const branches = shape.areaTypes.map((type, i) =>
+    db.select().from(
+      db.select(historyColumns).from(history).where(and(...shape.where, shape.byType(type))).orderBy(desc(history.id)).limit(shape.pageLimit).as(`h${i}`),
+    ),
+  )
+  // D1 permits at most five SELECT terms per compound. Keep the newest page
+  // from each group since older rows cannot enter the global page.
+  let aliasId = shape.areaTypes.length
+  while (branches.length > 5) {
+    const [a, b, ...others] = branches.splice(0, 5)
+    const group = unionAll(a!, b!, ...others).orderBy(desc(history.id)).limit(shape.pageLimit)
+    branches.push(db.select().from(group.as(`h${aliasId++}`)))
+  }
+  const [first, second, ...rest] = branches
+  return unionAll(first!, second!, ...rest).orderBy(desc(history.id)).limit(shape.pageLimit)
+}
+
+function historyIdSelectQuery(db: Db, workspaceId: string, filters: HistoryFilters, hide: HistoryArea[]) {
+  const shape = historyQueryShape(workspaceId, filters, hide)
+  if (shape.kind === "empty") return db.select({ id: history.id }).from(history).where(sql`0`).limit(0)
+  if (shape.kind === "single") return db.select({ id: history.id }).from(history).where(shape.condition).orderBy(desc(history.id)).limit(shape.pageLimit)
+  const branches = shape.areaTypes.map((type, i) =>
+    db.select().from(
+      db.select({ id: history.id }).from(history).where(and(...shape.where, shape.byType(type))).orderBy(desc(history.id)).limit(shape.pageLimit).as(`h${i}`),
+    ),
+  )
+  let aliasId = shape.areaTypes.length
+  while (branches.length > 5) {
+    const [a, b, ...others] = branches.splice(0, 5)
+    const group = unionAll(a!, b!, ...others).orderBy(desc(history.id)).limit(shape.pageLimit)
+    branches.push(db.select().from(group.as(`h${aliasId++}`)))
+  }
+  const [first, second, ...rest] = branches
+  return unionAll(first!, second!, ...rest).orderBy(desc(history.id)).limit(shape.pageLimit)
+}
+
+function historyPageQueries(db: Db, workspaceId: string, filters: HistoryFilters, hide: HistoryArea[]) {
+  const pageQuery = () => historyPageSelectQuery(db, workspaceId, filters, hide)
   return [pageQuery, () => usageQuery(db, workspaceId)] as const
 }
 
@@ -348,10 +373,7 @@ export async function workspaceHistoryResponse(
   if (ifNoneMatch) {
     // Merges replace the event ID even when neither usage nor the newest event changes.
     // Read only the filtered page's IDs, including the lookahead that determines next.
-    const { where, areaTypes } = historyConditions(workspaceId, filters, hide)
-    if (areaTypes && (!filters.type || !areaTypes.length)) where.push(inArray(history.type, areaTypes))
-    const ids = db.select({ id: history.id }).from(history).where(and(...where))
-      .orderBy(desc(history.id)).limit(filters.limit + 1)
+    const ids = historyIdSelectQuery(db, workspaceId, filters, hide)
     const [meta] = await workspaceHistoryMetaQuery(db, userId, workspaceId, sql<string>`(SELECT coalesce(group_concat(id, ','), '') FROM (${ids}))`)
     if (!meta) throw new HTTPError({ status: 404, message: "No profile with that id." })
     const etag = formatHistoryEtag(scopeKey, meta)

@@ -62,7 +62,7 @@ export type WorkspacePoll = Omit<WorkspaceUpdate, "machines"> & {
 }
 
 const MAX_PER_MACHINE_BLOBS_PARAM = 3500
-const MACHINE_BLOB_FIELDS: readonly MachineBlobField[] = ["icon", "setup", "doctor", "modelReport", "agentFiles", "tailscale"]
+const MACHINE_BLOB_FIELDS: readonly MachineBlobField[] = ["icon", "doctor", "modelReport", "agentFiles"]
 
 /** Order-independent 64-bit fingerprint over per-machine blob tags, for workspaces too large for per-machine query entries. */
 export function combinedMachineBlobsTag(entries: readonly (readonly [string, string])[]): string {
@@ -130,11 +130,11 @@ function sameMachine(a: Machine, b: Machine): boolean {
     && a.sharesJobs === b.sharesJobs
     && a.exclusions === b.exclusions
     && a.overrides === b.overrides
-    && a.setup === b.setup
+    && sameOptionalJson(a.setup, b.setup)
     && a.doctor === b.doctor
     && a.modelReport === b.modelReport
     && a.agentFiles === b.agentFiles
-    && a.tailscale === b.tailscale
+    && sameOptionalJson(a.tailscale, b.tailscale)
     && Object.hasOwn(a, "cua") === Object.hasOwn(b, "cua")
     && sameStrings(a.jobs, b.jobs)
     && sameRecord(a.load, b.load)
@@ -308,12 +308,12 @@ export function applyWorkspacePoll(previous: WorkspaceDetail, update: WorkspaceP
       ...machine,
       exclusions,
       overrides,
+      setup: held && sameOptionalJson(held.setup, machine.setup) ? held.setup : machine.setup,
+      tailscale: held && sameOptionalJson(held.tailscale, machine.tailscale) ? held.tailscale : machine.tailscale,
       icon: machine.icon !== undefined ? machine.icon : held!.icon,
-      setup: machine.setup !== undefined ? machine.setup : held!.setup,
       doctor: machine.doctor !== undefined ? machine.doctor : held!.doctor,
       modelReport: machine.modelReport !== undefined ? machine.modelReport : held!.modelReport,
       agentFiles: machine.agentFiles !== undefined ? machine.agentFiles : held!.agentFiles,
-      tailscale: machine.tailscale !== undefined ? machine.tailscale : held!.tailscale,
     }
     if (held && sameMachine(held, merged)) {
       machines.push(held)

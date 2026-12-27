@@ -5,7 +5,7 @@ import { apikey } from "../server/databases/default/auth.ts"
 import { history, historyUsage } from "../server/databases/default/history.ts"
 import { deleteItem, removeMachine, initializeWorkspaces, saveItem, setPrimary } from "../server/utils/everyplace.ts"
 import { closedHour, deviceQuota, queueReset } from "../server/utils/teleproxy.ts"
-import { HISTORY_QUOTA, historyId, historyPage, HistoryQuery, recordHistory, recordHistoryBatch } from "../server/utils/history.ts"
+import { HISTORY_QUOTA, historyId, historyPage, HistoryQuery, recordHistory, recordHistoryBatch, workspaceHistoryResponse } from "../server/utils/history.ts"
 import { defineHistory, historyTypes, readHistory } from "../shared/history/types.ts"
 import { pairComputer, testDb } from "./helpers.ts"
 
@@ -505,5 +505,68 @@ test("subject filters seek history_subject_idx with type or area, while area + m
     assert.ok(byAreaMachine.plan.includes("UNION ALL"), `${phase}: expected UNION ALL for area + machineId, got ${byAreaMachine.plan}`)
     assert.match(byAreaMachine.plan, /USING INDEX history_type_idx \(workspace_id=\? AND type=\? AND id>\? AND id<\?\)/, `${phase}: ${byAreaMachine.plan}`)
     assert.deepEqual(byAreaMachine.res.entries.map(e => e.at), [1_400, 1_100, 1_000])
+  }
+})
+
+test("workspaceHistoryResponse 304 on multi-type areas uses covering history_type_idx UNION ALL and matches 200 ETags", async () => {
+  const logged: { sql: string; params: unknown[] }[] = []
+  const db = testDb({ logQuery(sql, params) { logged.push({ sql, params }) } })
+  const [space] = await initializeWorkspaces(db, "u1")
+  const workspaceId = space!.id
+  const rows = [
+    { at: 1_000, type: "item.created", subject: "item:1", label: "Skill A", actor: "owner", machineId: null, data: { kind: "skill", version: 1 } },
+    { at: 1_100, type: "models.changed", subject: null, label: null, actor: "owner", machineId: null, data: { target: "claude", removed: false } },
+    { at: 1_200, type: "machine.paired", subject: "machine:mc_1", label: "Laptop", actor: "machine:mc_1", machineId: "mc_1", data: { skillsOnly: false } },
+    { at: 1_300, type: "task.created", subject: "task:1", label: "Morning", actor: "owner", machineId: "mc_1", data: {} },
+    { at: 1_400, type: "teleproxy.hourly", subject: "account:a", label: "Studio", actor: "system", machineId: "mc_1", data: { hour: 1, ok: 4, failed: 0 } },
+    { at: 1_500, type: "access.agents.changed", subject: null, label: null, actor: "owner", machineId: null, data: { access: "read" } },
+  ] as const
+  const inserted = await Promise.all(rows.map(async (row, i) => ({
+    ...row, id: await historyId(row.at, `etag-area-${i}`), workspaceId, v: 1, bytes: 100,
+  })))
+  await db.insert(history).values(inserted)
+  await db.insert(historyUsage).values({ workspaceId, bytes: inserted.length * 100, rows: inserted.length })
+
+  for (const phase of ["un-analyzed", "analyzed"] as const) {
+    if (phase === "analyzed") db.$client.exec("ANALYZE")
+    for (const areaName of ["config", "computers", "tasks", "teleproxy", "access"] as const) {
+      const filters = v.parse(HistoryQuery, { area: areaName })
+      const first = await workspaceHistoryResponse(db, "u1", workspaceId, filters, [])
+      assert.equal(first.status, 200)
+
+      logged.length = 0
+      const second = await workspaceHistoryResponse(db, "u1", workspaceId, filters, [], first.etag)
+      assert.equal(second.status, 304, `${phase} ${areaName}: expected 304`)
+      assert.equal(second.etag, first.etag)
+
+      const select = logged.find(entry => entry.sql.includes('"history"'))!
+      assert.ok(select, `${phase} ${areaName}: expected history query`)
+      const terms = [1]
+      for (const token of select.sql.match(/[(]|[)]|union all/gi) ?? []) {
+        if (token === "(") terms.push(1)
+        else if (token === ")") terms.pop()
+        else assert.ok(++terms[terms.length - 1]! <= 5, `${phase} ${areaName}: D1 allows at most 5 SELECT terms per compound`)
+      }
+      const params = select.params.map(p => (typeof p === "number" || typeof p === "string" || p === null ? p : String(p)))
+      const plan = db.$client.prepare(`EXPLAIN QUERY PLAN ${select.sql}`).all(...params).map(r => String(r.detail))
+      const searches = plan.filter(line => line.includes("SEARCH history "))
+      assert.ok(searches.length >= 5, `${phase} ${areaName}: expected per-type branches, got ${plan.join(" | ")}`)
+      for (const line of searches) {
+        assert.match(line, /USING COVERING INDEX history_type_idx \(workspace_id=\? AND type=\?\)/, `${phase} ${areaName}: ${line}`)
+      }
+      assert.ok(!plan.some(line => line.includes("history_workspace_idx")), `${phase} ${areaName}: ${plan.join(" | ")}`)
+    }
+
+    // Hidden area (0 allowed types) also hits 304 without scanning history_workspace_idx.
+    const hiddenFilters = v.parse(HistoryQuery, { area: "teleproxy" })
+    const hiddenFirst = await workspaceHistoryResponse(db, "u1", workspaceId, hiddenFilters, ["teleproxy"])
+    assert.equal(hiddenFirst.status, 200)
+    logged.length = 0
+    const hiddenSecond = await workspaceHistoryResponse(db, "u1", workspaceId, hiddenFilters, ["teleproxy"], hiddenFirst.etag)
+    assert.equal(hiddenSecond.status, 304)
+    const hiddenSelect = logged[0]!
+    const hiddenParams = hiddenSelect.params.map(p => (typeof p === "number" || typeof p === "string" || p === null ? p : String(p)))
+    const hiddenPlan = db.$client.prepare(`EXPLAIN QUERY PLAN ${hiddenSelect.sql}`).all(...hiddenParams).map(r => String(r.detail)).join(" | ")
+    assert.ok(!hiddenPlan.includes("history_workspace_idx"), `${phase} hidden area: ${hiddenPlan}`)
   }
 })

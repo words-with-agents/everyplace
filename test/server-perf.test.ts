@@ -88,7 +88,7 @@ test("new D1 indexes eliminate full table scans on hot server queries", () => {
     ["computer_actions_machine_at_idx",
       "SELECT * FROM computer_actions JOIN machines ON machines.id = computer_actions.machine_id WHERE machines.workspace_id = ? AND computer_actions.at >= ? ORDER BY computer_actions.at DESC",
       ["ws_1", 1000]],
-    ["computer_actions_machine_at_idx", "SELECT rowid FROM computer_actions WHERE machine_id = ? AND at < ? LIMIT 100", ["mc_1", 1000]],
+    ["computer_actions_machine_at_id_idx", "SELECT rowid FROM computer_actions WHERE machine_id = ? AND at < ? LIMIT 100", ["mc_1", 1000]],
     ["teleproxy_actions_machine_idx", "SELECT * FROM teleproxy_actions WHERE machine_id = ?", ["mc_1"]],
     ["items_workspace_revision_idx", "SELECT * FROM items WHERE workspace_id = ? AND revision > ?", ["ws_1", 5]],
     ["items_workspace_revision_idx", "SELECT count(*) FROM items WHERE workspace_id = ?", ["ws_1"]],
@@ -893,8 +893,8 @@ test("workspaceActions uses correlated per-machine top-K index seeks with exact 
     const actionQuery = logged.find(q => q.sql.includes('"computer_actions"'))!
     const plan = explain(actionQuery.sql, actionQuery.params)
     assert.match(plan, /CORRELATED LIST SUBQUERY/, `expected correlated top-K subquery: ${plan}`)
-    assert.match(plan, /computer_actions_machine_at_idx/, `expected index seek: ${plan}`)
-    assert.match(plan, /USE TEMP B-TREE FOR LAST TERM OF ORDER BY/, `expected streaming partial sort: ${plan}`)
+    assert.match(plan, /COVERING INDEX computer_actions_machine_at_id_idx/, `expected covering index seek: ${plan}`)
+    assert.doesNotMatch(plan, /USE TEMP B-TREE FOR LAST TERM OF ORDER BY/, `covering index eliminates last-term sort: ${plan}`)
     assert.doesNotMatch(plan, /MULTI-INDEX OR/, `before cursor must use range upper bound: ${plan}`)
     collected.push(...res.actions.map(a => a.id))
     if (!res.nextCursor) break

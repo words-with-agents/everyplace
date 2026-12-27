@@ -11,5 +11,6 @@
   "20261226162734_additive_d1_indexes": "0009_additive_d1_indexes.sql",
   "20261226193102_webhook_public_session_indexes": "0010_webhook_public_session_indexes.sql",
   "20261226222155_auth_indexes_and_instruction_exclusions": "0011_auth_indexes_and_instruction_exclusions.sql",
-  "20261227011707_machine_blob_tag": "0012_machine_blob_tag.sql"
+  "20261227011707_machine_blob_tag": "0012_machine_blob_tag.sql",
+  "20261227072350_d1_tags_row_version_and_actions_idx": "0013_d1_tags_row_version_and_actions_idx.sql"
 }
