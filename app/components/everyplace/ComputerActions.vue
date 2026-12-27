@@ -24,7 +24,7 @@ const props = defineProps<{ workspace: WorkspaceDetail; machineId?: string }>()
 const PAGE = 50
 const limit = ref(PAGE)
 const ids = () => props.machineId ? [props.machineId] : props.workspace.machines.map(m => m.id)
-const { live, links, loaded, refresh } = useLinkRead<ActionsAnswer>("actions.list", ids, { every: 30_000, params: () => ({ limit: limit.value }) })
+const { live, links, loaded, status, refresh } = useLinkRead<ActionsAnswer>("actions.list", ids, { every: 30_000, params: () => ({ limit: limit.value }) })
 const scope = computed(() => new Set(ids()))
 const rows = computed(() => {
   return mergeActions(live.value.map(({ answer }) => actionsOf(answer, scope.value)))
@@ -41,7 +41,9 @@ const cards = computed(() => kinds.value.map(id => {
   return { id, count: actions.length, failed: actions.filter(row => row.outcome === "failed").length }
 }))
 const matches = computed(() => rows.value.filter(row => (!kind.value || row.kind === kind.value) && (!outcome.value || row.outcome === outcome.value)))
-watch(kinds, values => { if (!values.includes(kind.value)) kind.value = "" })
+watch([kinds, status], ([values, state]) => {
+  if (state !== "pending" && !values.includes(kind.value)) kind.value = ""
+})
 
 function showOlder() {
   limit.value += PAGE

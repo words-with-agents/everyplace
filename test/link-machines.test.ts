@@ -245,3 +245,162 @@ test("useLinkRead skips writing paired localStorage when computers are unchanged
   assert.equal(pairedWrites, 2, "changed computers must update localStorage")
   assert.deepEqual(pairedInner.value, { link_1: ["mc_1", "mc_2"] })
 })
+
+test("useLinkRead coalesces concurrent mounts and visibility returns, respects TTL, bypasses on { force: true }, and invalidates on openIds change", async (t) => {
+  const source = readFileSync(new URL("../app/composables/useLinkRead.ts", import.meta.url), "utf8")
+  const { code } = transformSync(source, { loader: "ts", format: "cjs" })
+
+  let nowMs = 1_000_000
+  const origDateNow = Date.now
+  Date.now = () => nowMs
+  t.after(() => { Date.now = origDateNow })
+
+  const visibility = vue.ref<DocumentVisibilityState>("visible")
+  const paired = vue.ref<Record<string, string[]>>({})
+  const intervals: Array<{ paused: boolean; cb: () => void; ms: number }> = []
+  let requestCalls = 0
+  let releasePending: (() => void) | null = null
+  let holdNext = false
+
+  const machines = vue.shallowRef([
+    { id: "link_1", label: "Mac", scopes: ["read"], status: { state: "open" }, lastAnsweredAt: null, expiresAt: 0 },
+  ])
+  const mockLink = {
+    machines,
+    ready: vue.ref(true),
+    load: async () => {},
+    request: async (id: string) => {
+      requestCalls++
+      if (holdNext && id === "link_1") {
+        await new Promise<void>(resolve => { releasePending = resolve })
+      }
+      return { result: { computers: [`mc_${id}`], checkedAt: nowMs }, traceId: "t1" }
+    },
+  }
+
+  const mod: { exports: Partial<typeof import("../app/composables/useLinkRead.ts")> } = { exports: {} }
+  const load = (name: string) => {
+    if (name === "@vueuse/core") {
+      return {
+        useDocumentVisibility: () => visibility,
+        useIntervalFn: (cb: () => void, ms: number) => {
+          const entry = { paused: true, cb, ms }
+          intervals.push(entry)
+          return {
+            pause() { entry.paused = true },
+            resume() { entry.paused = false },
+          }
+        },
+        useLocalStorage: () => paired,
+      }
+    }
+    if (name === "../utils/link-activity") return linkActivity
+    if (name === "../utils/link-sessions") return linkSessions
+    return {}
+  }
+  new Function("require", "module", "ref", "computed", "watch", "shallowReactive", "onMounted", "useLinkMachines", code)(
+    load, mod, vue.ref, vue.computed, vue.watch, vue.shallowReactive, () => {}, () => mockLink,
+  )
+
+  const useLinkRead = mod.exports.useLinkRead!
+  const scope = vue.effectScope()
+  t.after(() => scope.stop())
+
+  // 1. Two components mounting concurrently coalesce onto a single in-flight RPC.
+  holdNext = true
+  let r1!: ReturnType<typeof useLinkRead>
+  let r2!: ReturnType<typeof useLinkRead>
+  scope.run(() => {
+    r1 = useLinkRead("activity.list", () => ["mc_link_1"], { every: 5000 })
+    r2 = useLinkRead("activity.list", () => ["mc_link_1"], { every: 5000 })
+  })
+  assert.equal(requestCalls, 1, "concurrent mounts share one in-flight RPC")
+  holdNext = false
+  releasePending?.()
+  await new Promise(resolve => setImmediate(resolve))
+  await vue.nextTick()
+  assert.equal(r1.loaded.value, true)
+  assert.equal(r2.loaded.value, true)
+  assert.equal(r1.status.value, "success")
+  assert.equal(r2.status.value, "success")
+
+  // 2. A third component mounting within TTL (2000ms) skips redundant RPC.
+  nowMs += 500
+  let r3!: ReturnType<typeof useLinkRead>
+  scope.run(() => {
+    r3 = useLinkRead("activity.list", () => ["mc_link_1"], { every: 5000 })
+  })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(requestCalls, 1, "mount within TTL reuses fresh read")
+  assert.equal(r3.loaded.value, true)
+
+  // 3. Hiding pauses all intervals; returning within TTL skips RPC; returning after TTL coalesces all 3 readers into 1 RPC.
+  visibility.value = "hidden"
+  await vue.nextTick()
+  assert.ok(intervals.every(i => i.paused), "all polling intervals pause while hidden")
+
+  nowMs += 500 // 1000ms since last fetch (< 2000ms TTL)
+  visibility.value = "visible"
+  await vue.nextTick()
+  assert.ok(intervals.every(i => !i.paused), "all polling intervals resume when visible")
+  assert.equal(requestCalls, 1, "visibility return within TTL skips redundant RPC")
+
+  visibility.value = "hidden"
+  await vue.nextTick()
+  nowMs += 2500 // past 2000ms TTL
+  holdNext = true
+  visibility.value = "visible"
+  await vue.nextTick()
+  assert.equal(requestCalls, 2, "all 3 readers coalesce visibility return into 1 RPC")
+  holdNext = false
+  releasePending?.()
+  await new Promise(resolve => setImmediate(resolve))
+
+  // 4. Explicit refresh({ force: true }) bypasses TTL immediately.
+  nowMs += 100
+  await r1.refresh({ force: true })
+  assert.equal(requestCalls, 3, "refresh({ force: true }) bypasses TTL")
+
+  // 5. Changing openIds invalidates fetchedAt and fetches immediately even within TTL.
+  nowMs += 100
+  machines.value = [
+    ...machines.value,
+    { id: "link_2", label: "Linux", scopes: ["read"], status: { state: "open" }, lastAnsweredAt: null, expiresAt: 0 },
+  ]
+  await vue.nextTick()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(requestCalls, 5, "openIds change immediately queries both open hosts (1 RPC per host)")
+
+  holdNext = true
+  const poll = r1.refresh()
+  holdNext = false
+  const replies = [r1.refresh(), r2.refresh()]
+  releasePending?.()
+  await Promise.all([poll, ...replies])
+  assert.equal(requestCalls, 9, "forced refreshes share one trailing read of both hosts")
+
+  machines.value = machines.value.slice(0, 1)
+  await vue.nextTick()
+  await new Promise(resolve => setImmediate(resolve))
+  holdNext = true
+  const old = r1.refresh()
+  holdNext = false
+  machines.value = [...machines.value, { ...machines.value[0]!, id: "link_2" }]
+  await vue.nextTick()
+  await new Promise(resolve => setImmediate(resolve))
+  const latest = r1.live.value[0]!.answer
+  releasePending?.()
+  await old
+  assert.equal(r1.live.value[0]!.answer, latest, "superseded host read cannot replace a newer answer")
+
+  const limit = vue.ref(50)
+  const actions = scope.run(() => useLinkRead("actions.list", () => [], { every: 30000, params: () => ({ limit: limit.value }) }))!
+  await actions.refresh({ force: false })
+  const first = actions.live.value[0]!.answer
+  limit.value = 100
+  await actions.refresh()
+  assert.notEqual(actions.live.value[0]!.answer, first)
+  limit.value = 50
+  await actions.refresh({ force: false })
+  assert.equal(actions.live.value[0]!.answer, first, "TTL hits retain the requested page")
+})

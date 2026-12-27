@@ -128,7 +128,7 @@ test("ComputerActions does not re-render its action list on 30s clock ticks whil
   }, {})
   const ComputerActions = compileClientSfc("ComputerActions.vue", {
     useClock: () => clock,
-    useLinkRead: () => ({ live, links, loaded, refresh: async () => {} }),
+    useLinkRead: () => ({ live, links, loaded, status: vue.ref("success"), refresh: async () => {} }),
   }, {
     "../../utils/link-sessions": trackedLinkSessions,
     "./ActionChart.vue": ActionChart,

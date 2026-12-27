@@ -1,15 +1,21 @@
 import assert from "node:assert/strict"
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
 import { setTimeout as sleep } from "node:timers/promises"
+import { transformSync } from "esbuild"
+import * as vue from "vue"
+import { compileScript, parse } from "vue/compiler-sfc"
 // @ts-expect-error plain JavaScript package
 import { fileStamp, hash, verifiedFileMatch } from "../cli/src/files.mjs"
 // @ts-expect-error plain JavaScript package
 import { apply, checkInstallation } from "../cli/src/apply.mjs"
 // @ts-expect-error plain JavaScript package
 import { importSidecars } from "../cli/src/sidecars.mjs"
+import * as computerUtil from "../app/utils/computer.ts"
+import * as agentsShared from "../shared/agents.ts"
+import * as doctorShared from "../shared/doctor.ts"
 import { agentCells, agentSetup, diagnose, diagnoseItems, diagnoseMachines, mergeFindings, startupCost } from "../shared/doctor.ts"
 import type { Item, Machine } from "../server/utils/everyplace.ts"
 
@@ -282,4 +288,141 @@ test("checkInstallation reuses verification caches after apply and still catches
   // 6. Corrupt manifest returns null.
   writeFileSync(join(store, ".everyplace-manifest.json"), "{broken")
   assert.equal(checkInstallation(store), null)
+})
+
+test("DoctorView lazy-loads PairModal, uses 15s idle clock (5s only while running), and skips idle row rebuilds", async (t) => {
+  const source = readFileSync(new URL("../app/components/everyplace/DoctorView.vue", import.meta.url), "utf8")
+  assert.equal(/^\s*import\s+PairModal\s+from\b/m.test(source), false, "DoctorView must not statically import PairModal")
+  assert.ok(source.includes('defineAsyncComponent(() => import("./PairModal.vue"))'))
+  assert.ok(source.includes('<PairModal v-if="pairing"'))
+
+  const descriptor = parse(source, { filename: "DoctorView.vue" }).descriptor
+  const compiled = compileScript(descriptor, { id: "DoctorView.vue", inlineTemplate: false })
+  const prelude = `import { computed, onBeforeUnmount, ref, shallowRef, watch } from "vue";\n`
+  const { code } = transformSync(prelude + compiled.content, { loader: "ts", format: "cjs", supported: { "dynamic-import": false } })
+
+  const baseTime = 1_766_000_000_000
+  const clock15 = vue.ref(new Date(baseTime))
+  const clock5 = vue.ref(new Date(baseTime))
+  const activeIntervals = new Map<number, number>()
+  const mod: { exports: { default?: vue.Component } } = { exports: {} }
+  const stub = { render: () => null }
+  const modules: Record<string, unknown> = {
+    vue,
+    "@vueuse/core": { formatTimeAgo: () => "1m ago" },
+    "../../utils/computer": computerUtil,
+    "../../../shared/agents": agentsShared,
+    "../../../shared/doctor": doctorShared,
+  }
+  new Function(
+    "require", "module", "useToast", "useRuntimeConfig", "useClock", "useComputerScope", "useScopedMachines", "$fetch",
+    code,
+  )(
+    (name: string) => modules[name] ?? (name.endsWith(".vue") ? stub : {}),
+    mod,
+    () => ({ add() {} }),
+    () => ({ public: { everyplaceBuilt: 0 } }),
+    (ms: number) => {
+      activeIntervals.set(ms, (activeIntervals.get(ms) ?? 0) + 1)
+      vue.onScopeDispose(() => {
+        const next = (activeIntervals.get(ms) ?? 1) - 1
+        if (next <= 0) activeIntervals.delete(ms)
+        else activeIntervals.set(ms, next)
+      })
+      return ms === 5000 ? clock5 : clock15
+    },
+    () => vue.ref(""),
+    (ws: () => { machines: Machine[] }) => vue.computed(() => ws().machines),
+    async () => ({}),
+  )
+
+  const ws = vue.ref({
+    id: "ws-1",
+    name: "Personal",
+    logo: null,
+    personal: true,
+    revision: 5,
+    primaryMachineId: "mc_1",
+    agentAccess: "off",
+    shareSessions: false,
+    items: [],
+    modelRules: [],
+    machines: [
+      makeMachine({ id: "mc_1", name: "studio", lastSeen: baseTime + 500_000, revision: 5 }),
+      makeMachine({ id: "mc_2", name: "laptop", lastSeen: baseTime + 500_000, revision: 5, diskFree: 5 * GB }),
+    ],
+  })
+
+  const Comp = mod.exports.default!
+  let setupState: Record<string, unknown> = {}
+  const Wrapped: vue.Component = {
+    setup() {
+      const child = vue.ref<{ $?: { setupState?: Record<string, unknown> } } | null>(null)
+      vue.onMounted(() => { setupState = child.value?.$?.setupState ?? {} })
+      return () => vue.h(Comp, { ref: child, workspace: ws.value, refresh: async () => {} })
+    },
+  }
+  interface MiniNode { children: MiniNode[]; parent: MiniNode | null }
+  const renderer = vue.createRenderer<MiniNode, MiniNode>({
+    createElement: () => ({ children: [], parent: null }),
+    createText: () => ({ children: [], parent: null }),
+    createComment: () => ({ children: [], parent: null }),
+    setText() {},
+    setElementText() {},
+    patchProp() {},
+    insert(child, parent) { parent.children.push(child); child.parent = parent },
+    remove() {},
+    parentNode: (node) => node.parent,
+    nextSibling: () => null,
+  })
+  const app = renderer.createApp({ render: () => vue.h(Wrapped) })
+  app.config.warnHandler = () => {}
+  app.mount({ children: [], parent: null })
+  t.after(() => app.unmount())
+  await vue.nextTick()
+
+  // Idle: only 15s clock subscribed (0 5s or 1s subscriptions).
+  assert.equal(activeIntervals.get(15_000), 1)
+  assert.equal(activeIntervals.get(5000), undefined)
+  assert.equal(activeIntervals.get(1000), undefined)
+
+  const initialRows = setupState.rows
+  assert.ok(Array.isArray(initialRows) && initialRows.length === 2)
+
+  // 20 idle 15s ticks produce 0 row rebuilds.
+  for (let i = 1; i <= 20; i++) {
+    clock15.value = new Date(baseTime + i * 15_000)
+    await vue.nextTick()
+    assert.equal(setupState.rows, initialRows, `rows array stays stable on idle tick ${i}`)
+  }
+
+  // Starting a doctor check subscribes to 5s clock; completing or expiring releases it cleanly.
+  const startedAt = baseTime + 20 * 15_000
+  clock5.value = new Date(startedAt)
+  ws.value = {
+    ...ws.value,
+    machines: [
+      makeMachine({ id: "mc_1", name: "studio", lastSeen: startedAt, revision: 5, doctor: { id: "d1", requestedAt: startedAt } }),
+      ws.value.machines[1]!,
+    ],
+  }
+  await vue.nextTick()
+  assert.equal(activeIntervals.get(5000), 1, "subscribes to 5s clock while running")
+
+  // Advance fast clock past 90s while slow clock is still behind -> stops 5s clock without ping-ponging.
+  clock5.value = new Date(startedAt + 95_000)
+  await vue.nextTick()
+  assert.equal(activeIntervals.get(5000), undefined, "releases 5s clock once running finishes without ping-ponging")
+
+  // When one machine transitions from online to offline, only that row is rebuilt; unchanged row keeps its object identity.
+  const rowsBeforeOffline = setupState.rows
+  assert.ok(Array.isArray(rowsBeforeOffline))
+  const unchangedBefore = rowsBeforeOffline[1]
+  clock15.value = new Date(startedAt + 130_000)
+  await vue.nextTick()
+  const rowsAfterOffline = setupState.rows
+  assert.ok(Array.isArray(rowsAfterOffline))
+  assert.notEqual(rowsAfterOffline, rowsBeforeOffline)
+  assert.equal(rowsAfterOffline[0].online, false)
+  assert.equal(rowsAfterOffline[1], unchangedBefore, "unchanged machine row preserves reference identity")
 })

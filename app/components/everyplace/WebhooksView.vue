@@ -18,7 +18,20 @@ const { data, error, status, refresh } = await useFetch<{ webhooks: Hook[]; deli
 const toast = useToast()
 const hooks = computed(() => data.value?.webhooks ?? [])
 const names = computed(() => new Map(props.workspace.machines.map(m => [m.id, m.name])))
-const recent = (id: string) => (data.value?.deliveries ?? []).filter(d => d.webhookId === id).slice(0, 5)
+const EMPTY_DELIVERIES: readonly Delivery[] = []
+const recentByHook = computed(() => {
+  const grouped = new Map<string, Delivery[]>()
+  for (const delivery of data.value?.deliveries ?? EMPTY_DELIVERIES) {
+    let list = grouped.get(delivery.webhookId)
+    if (!list) {
+      list = []
+      grouped.set(delivery.webhookId, list)
+    }
+    if (list.length < 5) list.push(delivery)
+  }
+  return grouped
+})
+const recent = (id: string) => recentByHook.value.get(id) ?? EMPTY_DELIVERIES
 const now = useClock(30_000)
 const ago = (at: number) => formatTimeAgo(new Date(at), { max: "week" }, now.value)
 

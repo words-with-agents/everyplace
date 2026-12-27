@@ -1,21 +1,36 @@
 <script setup lang="ts">
+import { defineAsyncComponent, effectScope, type EffectScope, type Ref } from "vue"
 import { formatTimeAgo } from "@vueuse/core"
 import { bytes, online } from "../../utils/computer"
 import MachineStatus from "./MachineStatus.vue"
 import { agents } from "../../../shared/agents"
-import { agentCells, agentSetup, diagnoseItems, diagnoseMachines, startupCost } from "../../../shared/doctor"
+import { agentCells, agentSetup, diagnoseItems, diagnoseMachines, startupCost, type Finding } from "../../../shared/doctor"
 import type { Machine, View, WorkspaceDetail } from "../../../shared/workspace"
 import ComputerDevice from "./ComputerDevice.vue"
 import ComputerScope from "./ComputerScope.vue"
 import CopyPrompt from "./CopyPrompt.vue"
 import PageHeader from "./PageHeader.vue"
-import PairModal from "./PairModal.vue"
+
+const PairModal = defineAsyncComponent(() => import("./PairModal.vue"))
 
 const props = defineProps<{ workspace: WorkspaceDetail; refresh: () => Promise<void> }>()
 const emit = defineEmits<{ go: [view: View] }>()
 const toast = useToast()
 const { everyplaceBuilt } = useRuntimeConfig().public
-const now = useClock(5000)
+const slowNow = useClock(15_000)
+const fastClock = shallowRef<{ now: Ref<Date> } | null>(null)
+let fastScope: EffectScope | null = null
+function stopFastClock() {
+  fastScope?.stop()
+  fastScope = null
+  fastClock.value = null
+}
+let lastNow = slowNow.value
+const now = computed(() => {
+  const candidate = fastClock.value?.now.value ?? slowNow.value
+  if (candidate.getTime() >= lastNow.getTime()) lastNow = candidate
+  return lastNow
+})
 const pairing = ref(false)
 const sending = ref<string | null>(null)
 const opened = ref<string[]>([])
@@ -35,20 +50,75 @@ const machineAgents = computed(() => machines.value.map(machine => {
     cells: agentCells(machine, props.workspace.revision, items.value, setup),
   }
 }))
-const rows = computed(() => machineAgents.value.map(({ machine, agents, cells }) => {
-  const findings = diagnoseMachines({ revision: props.workspace.revision, items: items.value, machines: [machine] }, now.value.getTime(), everyplaceBuilt)
-  return {
-    machine,
-    online: online(machine, now.value),
-    cells,
-    agents,
-    result: machine.doctor?.result,
-    findings,
-    act: findings.some(finding => finding.level === "act"),
+
+type DoctorRow = {
+  machine: Machine
+  online: boolean
+  cells: ReturnType<typeof agentCells>
+  agents: ReturnType<typeof agentSetup>
+  result: NonNullable<Machine["doctor"]>["result"] | undefined
+  findings: Finding[]
+  act: boolean
+}
+
+function sameFindings(a: readonly Finding[], b: readonly Finding[]) {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    const left = a[i]!
+    const right = b[i]!
+    if (left.level !== right.level || left.icon !== right.icon || left.title !== right.title || left.detail !== right.detail || left.view !== right.view || left.action !== right.action) {
+      return false
+    }
   }
-}))
+  return true
+}
+
+const rows = computed<DoctorRow[]>((previous) => {
+  const at = now.value.getTime()
+  const prevById = previous ? new Map(previous.map(row => [row.machine.id, row])) : undefined
+  let changed = !previous || previous.length !== machineAgents.value.length
+  const next = machineAgents.value.map(({ machine, agents, cells }, index) => {
+    const isOnline = online(machine, now.value)
+    const findings = diagnoseMachines({ revision: props.workspace.revision, items: items.value, machines: [machine] }, at, everyplaceBuilt)
+    const prev = prevById?.get(machine.id)
+    if (
+      prev
+      && prev.machine === machine
+      && prev.online === isOnline
+      && prev.cells === cells
+      && prev.agents === agents
+      && prev.result === machine.doctor?.result
+      && sameFindings(prev.findings, findings)
+    ) {
+      if (previous?.[index] !== prev) changed = true
+      return prev
+    }
+    changed = true
+    return {
+      machine,
+      online: isOnline,
+      cells,
+      agents,
+      result: machine.doctor?.result,
+      findings,
+      act: findings.some(finding => finding.level === "act"),
+    }
+  })
+  return changed ? next : previous!
+})
 const waiting = (m: Machine) => m.doctor && !m.doctor.result && now.value.getTime() - m.doctor.requestedAt < 90_000
 const running = computed(() => machines.value.some(m => waiting(m) && online(m, now.value)))
+watch(running, (active) => {
+  if (!active) {
+    stopFastClock()
+    return
+  }
+  if (fastScope) return
+  fastScope = effectScope()
+  const fastNow = fastScope.run(() => useClock(5000))
+  fastClock.value = fastNow ? { now: fastNow } : null
+}, { immediate: true })
+onBeforeUnmount(stopFastClock)
 const checked = computed(() => Math.max(0, ...machines.value.map(m => m.doctor?.result?.completedAt ?? 0)))
 
 function status(m: Machine) {
@@ -243,7 +313,7 @@ async function run(machineId?: string) {
         <p v-if="startup.more" class="text-xs text-dimmed">and {{ startup.more }} more</p>
       </div>
     </details>
-    <PairModal v-model:open="pairing" :workspace="workspace" @refresh="refresh()" />
+    <PairModal v-if="pairing" v-model:open="pairing" :workspace="workspace" @refresh="refresh()" />
   </div>
 </template>
 
