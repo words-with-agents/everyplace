@@ -772,9 +772,9 @@ test("hot routes eliminate redundant D1 round-trips and N+1 history/task loops",
     assert.equal(row?.webhook_id, delivery.webhook.id)
     assert.equal(delivery.task, true)
   }
-  // 1 cleanup+hooks+quota batch + 1 dueTasks+queuedSelect batch + 2 claim UPDATEs = 4 RPCs (down from 4 + 3 + 1 + 2 = 10)
+  // 1 cleanup+hooks+quota batch + 1 dueTasks+queuedSelect batch + 1 atomic claim UPDATE = 3 RPCs (down from 4)
   assert.equal(batchCalls, 2)
-  assert.equal(rpcs(), 4)
+  assert.equal(rpcs(), 3)
 
   // No runnable hooks short-circuits in 1 RPC (down from 5)
   resetCounts()

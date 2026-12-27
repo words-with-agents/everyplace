@@ -475,3 +475,146 @@ test("settled event cache deduplicates recent replays and evicts entries past th
   await until(() => acks.length >= 4 + 2006)
   assert.equal(sends.get("evt-oldest"), 2)
 })
+
+test("ready drains and ended turns run with bounded concurrency 6 while keeping per-session order and clean error recovery", async (t) => {
+  const delayMs = 40
+  const stats: {
+    deliverInFlight: number
+    deliverMax: number
+    endInFlight: number
+    endMax: number
+    deliveredIds: string[]
+    endedIds: string[]
+    failOnceId: string
+  } = {
+    deliverInFlight: 0,
+    deliverMax: 0,
+    endInFlight: 0,
+    endMax: 0,
+    deliveredIds: [],
+    endedIds: [],
+    failOnceId: "",
+  }
+  const server: Server = createServer(async (req, res) => {
+    const chunks: Buffer[] = []
+    for await (const chunk of req) chunks.push(chunk)
+    const url = new URL(req.url!, origin)
+    if (url.pathname === FEED_PATH) return res.writeHead(204).end()
+    if (url.pathname === `${FEED_PATH}/ack`) {
+      const payload = JSON.parse(Buffer.concat(chunks).toString("utf8"))
+      if (payload.status === "delivered") {
+        if (stats.failOnceId && payload.id === stats.failOnceId) {
+          stats.failOnceId = ""
+          return res.writeHead(500).end()
+        }
+        stats.deliverInFlight++
+        stats.deliverMax = Math.max(stats.deliverMax, stats.deliverInFlight)
+        await sleep(delayMs)
+        stats.deliverInFlight--
+        stats.deliveredIds.push(payload.id)
+        return res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ recorded: true, status: "delivered" }))
+      }
+      if (payload.status === "ended") {
+        stats.endInFlight++
+        stats.endMax = Math.max(stats.endMax, stats.endInFlight)
+        await sleep(delayMs)
+        stats.endInFlight--
+        stats.endedIds.push(payload.id)
+        return res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ recorded: true, status: "ended" }))
+      }
+    }
+    res.writeHead(204).end()
+  })
+  server.listen(0, "127.0.0.1")
+  await once(server, "listening")
+  const address = server.address()
+  const origin = `http://127.0.0.1:${typeof address === "object" && address ? address.port : 0}`
+  t.after(() => {
+    server.closeAllConnections()
+    server.close()
+  })
+
+  const dir = tempDir(t)
+  const state = connectState(dir)
+  state.save(tokens(origin))
+  const nowIso = new Date().toISOString()
+  const queueEntries = [
+    ...Array.from({ length: 12 }, (_, i) => ({
+      event: { seq: i + 1, id: `q-${i}`, kind: "comment", dropId: `d-${i}`, version: 1, messageId: `m-${i}`, session: `claude:s-${i}`, createdAt: nowIso },
+      via: "claude",
+      session: `claude:s-${i}`,
+    })),
+    // Second queued wake on session s-0 must stay behind q-0 until q-0's turn ends.
+    {
+      event: { seq: 13, id: "q-0-second", kind: "comment", dropId: "d-0", version: 1, messageId: "m-0-2", session: "claude:s-0", createdAt: nowIso },
+      via: "claude",
+      session: "claude:s-0",
+    },
+  ]
+  const endedTurns = Array.from({ length: 12 }, (_, i) => ({ id: `end-${i}`, session: `claude:e-${i}`, ended: true }))
+  writeFileSync(join(state.folder(origin), "queue.json"), JSON.stringify({ queue: queueEntries, turns: endedTurns }))
+
+  const sessionEnders = new Map<string, () => void>()
+  const sentOrder: string[] = []
+  const host: Host = {
+    find: () => true,
+    async send(event, context): Promise<WakeResult> {
+      sentOrder.push(event.id)
+      const ended = new Promise<boolean>((resolve) => sessionEnders.set(event.id, () => resolve(true)))
+      context.onTurn({ session: event.session! }, ended)
+      return { status: "delivered", via: "claude", session: event.session }
+    },
+    start: async () => ({ status: "failed" }),
+    turnEnded: async () => true,
+  }
+
+  const startedAt = performance.now()
+  run(t, dir, host, { idleMs: 10, gapMs: 5, backoffMs: 10 })
+  await until(() => stats.deliveredIds.length === 12 && stats.endedIds.length === 12, 5000)
+  const elapsedMs = performance.now() - startedAt
+
+  assert.equal(stats.deliverMax, 6, `expected drain peak concurrency 6, got ${stats.deliverMax}`)
+  assert.equal(stats.endMax, 6, `expected end peak concurrency 6, got ${stats.endMax}`)
+  // 2 waves of drain + 2 waves of end (~160ms) vs 24 serial trips (~960ms)
+  assert.ok(elapsedMs < 24 * delayMs * 0.65, `expected ~4 concurrent waves, took ${Math.round(elapsedMs)}ms`)
+  // q-0-second must not have been delivered while q-0's turn is active.
+  assert.equal(sentOrder.includes("q-0-second"), false)
+
+  // Ending q-0 unblocks q-0-second on the next turn.
+  sessionEnders.get("q-0")?.()
+  await until(() => sentOrder.includes("q-0-second"), 5000)
+  assert.ok(sentOrder.indexOf("q-0") < sentOrder.indexOf("q-0-second"))
+
+  // Bad condition: a retryable 500 during multi-wave drain stops wave 2 cleanly and recovers on retry.
+  const dir2 = tempDir(t)
+  const state2 = connectState(dir2)
+  state2.save(tokens(origin))
+  stats.deliveredIds.length = 0
+  stats.failOnceId = "err-1"
+  writeFileSync(
+    join(state2.folder(origin), "queue.json"),
+    JSON.stringify({
+      queue: Array.from({ length: 12 }, (_, i) => ({
+        event: { seq: i + 1, id: `err-${i}`, kind: "comment", dropId: `de-${i}`, version: 1, messageId: `me-${i}`, session: `claude:es-${i}`, createdAt: nowIso },
+        via: "claude",
+        session: `claude:es-${i}`,
+      })),
+      turns: [],
+    }),
+  )
+  const sent2: string[] = []
+  const host2: Host = {
+    find: () => true,
+    async send(event): Promise<WakeResult> {
+      sent2.push(event.id)
+      return { status: "delivered", via: "claude", session: event.session }
+    },
+    start: async () => ({ status: "failed" }),
+    turnEnded: async () => true,
+  }
+  run(t, dir2, host2, { idleMs: 10, gapMs: 5, backoffMs: 10 })
+  await until(() => sent2.length === 12, 5000)
+  assert.equal(new Set(sent2).size, 12)
+  const persisted = JSON.parse(readFileSync(join(state2.folder(origin), "queue.json"), "utf8"))
+  assert.equal(persisted.queue.length, 0)
+})

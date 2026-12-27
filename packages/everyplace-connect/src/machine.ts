@@ -611,6 +611,35 @@ const toAck = (id: string, result: WakeResult): Ack => ({
   ...(result.via && { via: result.via }),
   ...(result.session && { session: result.session }),
 })
+const CONNECT_CONCURRENCY = 6
+
+async function runConcurrent<T>(
+  items: readonly T[],
+  limit: number,
+  worker: (item: T) => Promise<void>,
+  shouldStop?: () => boolean,
+) {
+  if (!items.length) return
+  let next = 0
+  let failed = false
+  const run = async () => {
+    while (!failed && !shouldStop?.() && next < items.length) {
+      const item = items[next++]!
+      try {
+        await worker(item)
+      } catch (error) {
+        failed = true
+        throw error
+      }
+    }
+  }
+  const outcomes = await Promise.allSettled(
+    Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, run),
+  )
+  const rejection = outcomes.find((outcome) => outcome.status === "rejected")
+  if (rejection) throw rejection.reason
+}
+
 // A claude or codex session takes one turn at a time, so a wake for a busy one waits in this queue. T3 queues its own.
 const waits = (ack: Ack) => ack.status === "queued" && ack.via !== "t3"
 
@@ -840,8 +869,8 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
       pendingStarts.delete(key)
       await handle(pending.event, send, signIn, settings, pending.result)
     }
-    for (const entry of ready()) await drain(entry, send, signIn)
-    for (const item of turns.filter((item) => item.ended)) await end(item, send)
+    await runConcurrent(ready(), CONNECT_CONCURRENCY, (entry) => drain(entry, send, signIn), () => signal.aborted)
+    await runConcurrent(turns.filter((item) => item.ended), CONNECT_CONCURRENCY, (item) => end(item, send), () => signal.aborted)
     if (queue.length) waiting = true
     const starts = settings.starts ? 1 : 0
     const live = room?.connected()

@@ -460,12 +460,23 @@ async function claimRunnableDeliveries(
   const rows = due.length
     ? (await batchQueries(db, [...dueTaskStatements(db, due, now), queuedQuery])).at(-1) as Awaited<ReturnType<typeof queuedQuery>>
     : await queuedQuery()
+  if (!rows.length || limit <= 0) return { deliveries: [] }
+  const candidateIds = rows.map(({ delivery }) => delivery.id)
+  const targetIds = rows.length <= limit
+    ? inArray(deliveries.id, candidateIds)
+    : inArray(
+        deliveries.id,
+        db.select({ id: deliveries.id }).from(deliveries)
+          .where(and(inArray(deliveries.id, candidateIds), eq(deliveries.state, "queued")))
+          .orderBy(asc(deliveries.at))
+          .limit(limit),
+      )
+  const won = await db.update(deliveries).set({ state: "claimed", machineId, claimedAt: now })
+    .where(and(targetIds, eq(deliveries.state, "queued"))).returning({ id: deliveries.id })
+  const wonIds = new Set(won.map(row => row.id))
   const claimed = []
   for (const { delivery, hook } of rows) {
-    if (claimed.length >= limit) break
-    const [won] = await db.update(deliveries).set({ state: "claimed", machineId, claimedAt: now })
-      .where(and(eq(deliveries.id, delivery.id), eq(deliveries.state, "queued"))).returning({ id: deliveries.id })
-    if (!won) continue
+    if (!wonIds.has(delivery.id)) continue
     const subject = pullRequest(hook, delivery)
     claimed.push({
       id: delivery.id, receivedAt: delivery.at, webhook: { id: hook.id, name: hook.name, ...(subject && { pullRequest: subject }) }, task: hook.schedule !== null,

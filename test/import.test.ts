@@ -3,7 +3,7 @@ import { createHash } from "node:crypto"
 import { test } from "node:test"
 import { gzipSync } from "node:zlib"
 import { createTar, parseTar } from "nanotar"
-import { importIndex, indexCandidates } from "../app/utils/skill-import.ts"
+import { importIndex, indexCandidates, saveSkillBatch } from "../app/utils/skill-import.ts"
 import { formatSource, ImportError, LIMITS, parseSource, readLimited, skillsInArchive, untar } from "../shared/skill-import.ts"
 import { importGithub, importNpm } from "../server/utils/skill-sources.ts"
 
@@ -311,4 +311,129 @@ test("untar skips non-matching entries with nanotar parity and rejects corrupt o
   await assert.rejects(untar(valid.subarray(0, 700), () => true), (e: ImportError) => e.status === 422)
   // Oversized uncompressed tar
   await assert.rejects(untar(new Uint8Array(LIMITS.unpacked + 512), () => true), (e: ImportError) => e.status === 413)
+})
+
+test("importIndex fetches entries with bounded concurrency 6, preserves duplicate order, and propagates errors", async () => {
+  const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
+  const count = 12
+  const delayMs = 40
+  let inFlight = 0
+  let maxInFlight = 0
+  const indexBody = {
+    skills: Array.from({ length: count }, (_, i) => ({
+      name: `skill-${i}`,
+      type: "skill-md",
+      url: `/skills/skill-${i}.md`,
+    })),
+  }
+  const bodies = new Map<string, string>(
+    Array.from({ length: count }, (_, i) => [`https://skills.example/skills/skill-${i}.md`, skill(`skill-${i}`, `Body ${i}`)]),
+  )
+  const concurrentFetcher: typeof fetch = Object.assign(
+    async (input: string | URL | Request) => {
+      const url = String(input)
+      if (url === "https://skills.example/index.json") return Response.json(indexBody)
+      inFlight++
+      maxInFlight = Math.max(maxInFlight, inFlight)
+      try {
+        await sleep(delayMs)
+        const text = bodies.get(url)
+        return text ? new Response(text) : new Response("missing", { status: 404 })
+      } finally {
+        inFlight--
+      }
+    },
+    { preconnect: globalThis.fetch.preconnect },
+  )
+
+  const startedAt = performance.now()
+  const loaded = await importIndex("https://skills.example/index.json", concurrentFetcher)
+  const elapsedMs = performance.now() - startedAt
+  assert.equal(loaded.length, count)
+  assert.deepEqual(loaded.map((item) => item.name), Array.from({ length: count }, (_, i) => `skill-${i}`))
+  assert.equal(maxInFlight, 6, `expected peak concurrency 6, got ${maxInFlight}`)
+  assert.ok(elapsedMs < count * delayMs * 0.6, `expected ~2 waves, took ${Math.round(elapsedMs)}ms`)
+
+  // Duplicate skill names keep the first entry in index order even when a later entry finishes faster.
+  const dupFetcher: typeof fetch = Object.assign(
+    async (input: string | URL | Request) => {
+      const url = String(input)
+      if (url === "https://skills.example/dup.json") {
+        return Response.json({
+          skills: [
+            { name: "first", type: "skill-md", url: "/first.md" },
+            { name: "second", type: "skill-md", url: "/second.md" },
+            { name: "third", type: "skill-md", url: "/third.md" },
+          ],
+        })
+      }
+      if (url.endsWith("/first.md")) {
+        await sleep(50)
+        return new Response(skill("shared", "winner"))
+      }
+      if (url.endsWith("/second.md")) {
+        await sleep(5)
+        return new Response(skill("shared", "loser"))
+      }
+      await sleep(10)
+      return new Response(skill("other", "other"))
+    },
+    { preconnect: globalThis.fetch.preconnect },
+  )
+  const deduped = await importIndex("https://skills.example/dup.json", dupFetcher)
+  assert.deepEqual(deduped.map((item) => item.name), ["shared", "other"])
+  assert.match(deduped[0]!.body, /winner/)
+
+  // Download and digest errors propagate cleanly and stop starting subsequent waves.
+  let fetchedEntries = 0
+  const failingFetcher: typeof fetch = Object.assign(
+    async (input: string | URL | Request) => {
+      const url = String(input)
+      if (url === "https://skills.example/fail.json") return Response.json(indexBody)
+      fetchedEntries++
+      if (url.endsWith("/skill-1.md")) return new Response("boom", { status: 500 })
+      await sleep(30)
+      return new Response(skill("ok"))
+    },
+    { preconnect: globalThis.fetch.preconnect },
+  )
+  await assert.rejects(importIndex("https://skills.example/fail.json", failingFetcher), /answered 500/)
+  assert.ok(fetchedEntries <= 6, `expected error to stop wave 2, fetched ${fetchedEntries}`)
+})
+
+test("saveSkillBatch saves with bounded concurrency 6 and preserves failed count and last item in batch order", async () => {
+  const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
+  const batch = Array.from({ length: 12 }, (_, i) => ({ name: `s-${i}` }))
+  const failing = new Set(["s-2", "s-7", "s-11"])
+  let inFlight = 0
+  let maxInFlight = 0
+  const attempted: string[] = []
+
+  const startedAt = performance.now()
+  const result = await saveSkillBatch(batch, async (item) => {
+    attempted.push(item.name)
+    inFlight++
+    maxInFlight = Math.max(maxInFlight, inFlight)
+    try {
+      // Make s-10 slower than s-9 so wall-clock completion order differs from batch order.
+      const ms = item.name === "s-10" ? 45 : 25
+      await sleep(ms)
+      if (failing.has(item.name)) throw new Error(`failed ${item.name}`)
+      return { id: `id-${item.name}` }
+    } finally {
+      inFlight--
+    }
+  })
+  const elapsedMs = performance.now() - startedAt
+
+  assert.equal(attempted.length, batch.length)
+  assert.equal(result.failed, 3)
+  assert.deepEqual(result.last, { id: "id-s-10" })
+  assert.equal(maxInFlight, 6, `expected peak concurrency 6, got ${maxInFlight}`)
+  assert.ok(elapsedMs < batch.length * 25 * 0.65, `expected ~2 waves, took ${Math.round(elapsedMs)}ms`)
+
+  const allFailed = await saveSkillBatch(batch.slice(0, 3), async () => {
+    throw new Error("nope")
+  })
+  assert.deepEqual(allFailed, { failed: 3, last: undefined })
 })
