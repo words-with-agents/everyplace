@@ -23,6 +23,8 @@ const ROLLOUT_ID = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 const TRANSCRIPT_CURSOR_VERSION = 4
 const SAFE_REDACTION = { builtins: ["bearer", "apiKeys", "privateKey", "urlPassword", "jwt", "email"] }
 const SCAN_CACHE_LIMIT = 4
+const IDLE_CLOSE_MS = 3_000
+const MAINTAIN_EVERY_MS = 3_600_000
 const DIR_SETTLE_MS = 2_000
 const HOT_FILE_MS = 60 * 60_000
 const FULL_SWEEP_MS = 5 * 60_000
@@ -109,6 +111,40 @@ function mergeRecord(prev, next) {
 }
 
 const scanCache = new Map()
+const openPoolHandles = new Set()
+
+process.on("beforeExit", () => {
+  closeUsagePool()
+})
+
+export function closeUsagePool() {
+  for (const close of openPoolHandles) close()
+}
+
+function closePool(pool) {
+  if (!pool) return
+  if (pool.timer) {
+    clearTimeout(pool.timer)
+    pool.timer = null
+  }
+  openPoolHandles.delete(pool.close)
+  if (!pool.closed) {
+    pool.closed = true
+    try {
+      pool.db.close()
+    } catch {
+      // Already closed.
+    }
+  }
+}
+
+function deleteScanCache(key) {
+  const entry = scanCache.get(key)
+  if (!entry) return
+  closePool(entry.pool)
+  entry.pool = null
+  scanCache.delete(key)
+}
 
 function getScanCache(key) {
   const entry = scanCache.get(key)
@@ -119,26 +155,76 @@ function getScanCache(key) {
 }
 
 function setScanCache(key, entry) {
+  const prev = scanCache.get(key)
+  if (prev && prev !== entry && prev.pool !== entry.pool) closePool(prev.pool)
   scanCache.delete(key)
-  while (scanCache.size >= SCAN_CACHE_LIMIT) scanCache.delete(scanCache.keys().next().value)
+  while (scanCache.size >= SCAN_CACHE_LIMIT) deleteScanCache(scanCache.keys().next().value)
   scanCache.set(key, entry)
 }
 
-function dbFileToken(file) {
-  const main = statSync(file, { bigint: true, throwIfNoEntry: false })
-  if (!main) return null
-  const wal = statSync(`${file}-wal`, { bigint: true, throwIfNoEntry: false })
-  const walPart = wal && wal.size > 0n
-    ? `${wal.ino}:${wal.size}:${wal.mtimeNs}`
-    : ""
-  return `${main.ino}:${main.size}:${main.mtimeNs}|${walPart}`
+function prepareHandle(db) {
+  const stmts = {
+    dataVersion: db.prepare("PRAGMA data_version"),
+    schemaVersion: db.prepare("PRAGMA schema_version"),
+    userVersion: db.prepare("PRAGMA user_version"),
+    salt: db.prepare("SELECT value FROM meta WHERE key = 'salt'"),
+    // A real call replayed from another file has an attribution row, even when its actor is unknown.
+    removeCopy: db.prepare(`DELETE FROM events WHERE id = ? AND kind = 'model'
+      AND NOT EXISTS (SELECT 1 FROM model_attribution WHERE id = events.id) RETURNING ts`),
+    getCursor: db.prepare("SELECT cursor FROM files WHERE id = ?"),
+    putCursor: db.prepare("INSERT OR REPLACE INTO files (id, cursor, mtime) VALUES (?, ?, ?)"),
+    readMoved: null,
+    clearMoved: null,
+  }
+  const hash = hasher(db)
+  const salt = stmts.salt.get()?.value ?? ""
+  return {
+    db,
+    salt,
+    hash,
+    write: writer(db),
+    stmts,
+    movedTrackingReady: false,
+    schemaVersion: stmts.schemaVersion.get().schema_version,
+    lastDataVersion: stmts.dataVersion.get().data_version,
+  }
 }
 
-function dbStateToken(db, salt) {
-  const userVersion = db.prepare("PRAGMA user_version").get().user_version
-  const schemaVersion = db.prepare("PRAGMA schema_version").get().schema_version
-  const maxRowid = db.prepare("SELECT coalesce(max(rowid), 0) AS maxRowid FROM files").get().maxRowid
-  return `${salt}:${userVersion}:${schemaVersion}:${maxRowid}`
+function createPool(data, file, cacheKey) {
+  const db = open(data)
+  try {
+    const st = statSync(file, { bigint: true })
+    const handle = prepareHandle(db)
+    const pool = {
+      ...handle,
+      file,
+      dev: st.dev,
+      ino: st.ino,
+      lastMaintainAt: Date.now(),
+      timer: null,
+      closed: false,
+      close() {
+        const entry = scanCache.get(cacheKey)
+        if (entry?.pool === pool) {
+          if (entry.busy) return
+          scanCache.delete(cacheKey)
+        }
+        closePool(pool)
+      },
+    }
+    openPoolHandles.add(pool.close)
+    return pool
+  } catch (error) {
+    try { db.close() } catch {}
+    throw error
+  }
+}
+
+function schedulePoolClose(pool) {
+  if (!pool || pool.closed) return
+  if (pool.timer) clearTimeout(pool.timer)
+  pool.timer = setTimeout(pool.close, IDLE_CLOSE_MS)
+  pool.timer.unref()
 }
 
 async function loadCursorStamps(db, maybeYield) {
@@ -194,27 +280,88 @@ async function getLogger() {
 async function collectWith({ home, data, now = Date.now() }, onDb) {
   const file = join(data, "usage", "usage.db")
   const cacheKey = `${home}\0${data}`
-  const preFileToken = dbFileToken(file)
-  const db = open(data)
-  const hash = hasher(db)
-  const write = writer(db)
+  let cached = getScanCache(cacheKey)
+  const ownsCache = !cached?.busy
+  let handle
+  let pool = null
+  let useCache = false
+  let cacheEntry = null
+
+  if (!ownsCache) {
+    const db = open(data)
+    try {
+      handle = prepareHandle(db)
+    } catch (error) {
+      try { db.close() } catch {}
+      throw error
+    }
+  } else {
+    const existingPool = cached?.pool
+    if (existingPool && !existingPool.closed) {
+      if (existingPool.timer) {
+        clearTimeout(existingPool.timer)
+        existingPool.timer = null
+      }
+      const st = statSync(file, { bigint: true, throwIfNoEntry: false })
+      const sameFile = Boolean(st && st.dev === existingPool.dev && st.ino === existingPool.ino)
+      const maintenanceFresh = Date.now() - existingPool.lastMaintainAt < MAINTAIN_EVERY_MS
+      if (sameFile && maintenanceFresh) {
+        const currentDataVersion = existingPool.stmts.dataVersion.get().data_version
+        if (currentDataVersion === existingPool.lastDataVersion) {
+          pool = existingPool
+          useCache = Boolean(cached.sources)
+        } else {
+          const schemaVersion = existingPool.stmts.schemaVersion.get().schema_version
+          const userVersion = existingPool.stmts.userVersion.get().user_version
+          const salt = existingPool.stmts.salt.get()?.value ?? ""
+          const cacheOk = dailyCacheReady(existingPool.db)
+          if (schemaVersion !== existingPool.schemaVersion || userVersion < 4 || !cacheOk || !salt) {
+            deleteScanCache(cacheKey)
+            cached = undefined
+            pool = createPool(data, file, cacheKey)
+          } else {
+            if (salt !== existingPool.salt) {
+              existingPool.salt = salt
+              existingPool.hash = hasher(existingPool.db)
+            }
+            pool = existingPool
+          }
+        }
+      } else {
+        deleteScanCache(cacheKey)
+        cached = undefined
+        pool = createPool(data, file, cacheKey)
+      }
+    } else {
+      if (cached) deleteScanCache(cacheKey)
+      cached = undefined
+      pool = createPool(data, file, cacheKey)
+    }
+    handle = pool
+    cacheEntry = {
+      busy: true,
+      pool,
+      sources: useCache ? cached.sources : null,
+      fullScanWallAt: useCache ? cached.fullScanWallAt : 0,
+      fullScanNow: useCache ? cached.fullScanNow : 0,
+    }
+    setScanCache(cacheKey, cacheEntry)
+  }
+
+  const { db, hash, write, stmts } = handle
   const stats = { files: 0, lines: 0, records: 0 }
   const batchMap = new Map()
   const allDirtyDayNums = new Set()
-  const getDataVersion = db.prepare("PRAGMA data_version")
+  const getDataVersion = stmts.dataVersion
   let logger
   let inTransaction = false
-  let wrote = false
   let dailyCachePending = false
   let dailyCacheValid = false
   let lastCommitDataVersion = null
-  let movedTrackingReady = false
-  let readMoved
-  let clearMoved
 
   const begin = () => {
     if (inTransaction) return
-    if (!movedTrackingReady) {
+    if (!handle.movedTrackingReady) {
       db.exec(`
         CREATE TEMP TABLE IF NOT EXISTS _daily_moved (day_num INTEGER);
         CREATE TEMP TRIGGER IF NOT EXISTS _events_day_moved AFTER UPDATE ON events
@@ -224,13 +371,12 @@ async function collectWith({ home, data, now = Date.now() }, onDb) {
           INSERT INTO _daily_moved VALUES (coalesce(old.ts, old.end_ts) / 86400000);
         END;
       `)
-      readMoved = db.prepare("SELECT DISTINCT day_num FROM _daily_moved")
-      clearMoved = db.prepare("DELETE FROM _daily_moved")
-      movedTrackingReady = true
+      stmts.readMoved = db.prepare("SELECT DISTINCT day_num FROM _daily_moved")
+      stmts.clearMoved = db.prepare("DELETE FROM _daily_moved")
+      handle.movedTrackingReady = true
     }
     db.exec("BEGIN IMMEDIATE")
     inTransaction = true
-    wrote = true
     if (!dailyCachePending) {
       dailyCacheValid = isDailyCacheOk(db)
       if (dailyCacheValid) clearDailyCacheOk(db)
@@ -245,11 +391,11 @@ async function collectWith({ home, data, now = Date.now() }, onDb) {
     if (!final) {
       if (!inTransaction) return
       if (dailyCacheValid) {
-        for (const row of readMoved.all()) allDirtyDayNums.add(row.day_num)
+        for (const row of stmts.readMoved.all()) allDirtyDayNums.add(row.day_num)
       } else {
         allDirtyDayNums.clear()
       }
-      clearMoved.run()
+      stmts.clearMoved.run()
       lastCommitDataVersion = getDataVersion.get().data_version
       db.exec("COMMIT")
       inTransaction = false
@@ -262,15 +408,15 @@ async function collectWith({ home, data, now = Date.now() }, onDb) {
       if (dailyCacheValid && getDataVersion.get().data_version !== lastCommitDataVersion) dailyCacheValid = false
     }
     if (dailyCacheValid) {
-      for (const row of readMoved.all()) allDirtyDayNums.add(row.day_num)
-      clearMoved.run()
+      for (const row of stmts.readMoved.all()) allDirtyDayNums.add(row.day_num)
+      stmts.clearMoved.run()
       if (allDirtyDayNums.size) {
         refreshDailyDays(db, allDirtyDayNums)
         allDirtyDayNums.clear()
       }
       setDailyCacheOk(db)
     } else {
-      clearMoved.run()
+      stmts.clearMoved.run()
       allDirtyDayNums.clear()
       rebuildDailyCacheInTx(db)
     }
@@ -373,41 +519,21 @@ async function collectWith({ home, data, now = Date.now() }, onDb) {
     })
   }
 
-  let useCache = false
-  let ownsCache = false
-  let cached
   let fullSweep = true
   let activeSources
   let scanWallStart = 0
   let startDataVersion = 0
   let endDataVersion = 0
-  let openFileToken = null
-  let preCloseFileToken = null
-  let postStateToken = null
   let result
   try {
-    const salt = db.prepare("SELECT value FROM meta WHERE key = 'salt'").get()?.value ?? ""
-    startDataVersion = db.prepare("PRAGMA data_version").get().data_version
+    startDataVersion = getDataVersion.get().data_version
     endDataVersion = startDataVersion
-    openFileToken = dbFileToken(file)
-    const preStateToken = dbStateToken(db, salt)
-    cached = getScanCache(cacheKey)
-    useCache = Boolean(
-      cached
-      && !cached.busy
-      && preFileToken !== null
-      && openFileToken === preFileToken
-      && cached.dbFileToken === preFileToken
-      && cached.dbStateToken === preStateToken,
-    )
-    ownsCache = !cached?.busy
-    if (useCache) cached.busy = true
     scanWallStart = Date.now()
     const hotCutoff = scanWallStart - HOT_FILE_MS
     fullSweep = !useCache
-      || Math.abs(scanWallStart - cached.fullScanWallAt) >= FULL_SWEEP_MS
-      || Math.abs(now - cached.fullScanNow) >= FULL_SWEEP_MS
-    activeSources = useCache ? cached.sources : SOURCES.map(() => new Map())
+      || Math.abs(scanWallStart - cacheEntry.fullScanWallAt) >= FULL_SWEEP_MS
+      || Math.abs(now - cacheEntry.fullScanNow) >= FULL_SWEEP_MS
+    activeSources = useCache ? cacheEntry.sources : SOURCES.map(() => new Map())
 
     let sliceStart = performance.now()
     let visited = 0
@@ -426,9 +552,7 @@ async function collectWith({ home, data, now = Date.now() }, onDb) {
 
     let dbStamps = fullSweep ? await loadCursorStamps(db, shouldYield) : null
 
-    // A real call replayed from another file has an attribution row, even when its actor is unknown.
-    const removeCopy = db.prepare(`DELETE FROM events WHERE id = ? AND kind = 'model'
-      AND NOT EXISTS (SELECT 1 FROM model_attribution WHERE id = events.id) RETURNING ts`)
+    const { removeCopy, getCursor, putCursor } = stmts
     function discardCopy({ source, session, key, kind }) {
       if (kind === "model") {
         begin()
@@ -436,8 +560,6 @@ async function collectWith({ home, data, now = Date.now() }, onDb) {
         if (removed?.ts != null && removed.ts >= 0) allDirtyDayNums.add(Math.floor(removed.ts / DAY))
       }
     }
-    const getCursor = db.prepare("SELECT cursor FROM files WHERE id = ?")
-    const putCursor = db.prepare("INSERT OR REPLACE INTO files (id, cursor, mtime) VALUES (?, ?, ?)")
     let sharedBuf
 
     for (let sourceIndex = 0; sourceIndex < SOURCES.length; sourceIndex++) {
@@ -611,49 +733,37 @@ async function collectWith({ home, data, now = Date.now() }, onDb) {
     flush()
     commit(true)
     result = onDb ? onDb(db) : stats
-    if (wrote || preFileToken === null || openFileToken !== preFileToken) {
-      db.exec("PRAGMA busy_timeout = 0")
-      db.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get()
-    }
-    preCloseFileToken = dbFileToken(file)
-    endDataVersion = db.prepare("PRAGMA data_version").get().data_version
-    if (endDataVersion === startDataVersion) {
-      postStateToken = wrote || preFileToken === null || openFileToken !== preFileToken
-        ? dbStateToken(db, salt)
-        : preStateToken
-    }
+    endDataVersion = getDataVersion.get().data_version
   } catch (error) {
     if (inTransaction) {
       try { db.exec("ROLLBACK") } catch {}
       inTransaction = false
     }
-    if (ownsCache) scanCache.delete(cacheKey)
+    if (ownsCache) deleteScanCache(cacheKey)
     throw error
   } finally {
-    if (useCache) cached.busy = false
-    db.close()
+    if (!ownsCache) db.close()
   }
 
   if (ownsCache) {
-    const postFileToken = dbFileToken(file)
-    if (
-      endDataVersion !== startDataVersion
-      || preCloseFileToken === null
-      || postFileToken === null
-      || postFileToken !== preCloseFileToken
-      || postStateToken === null
-      || (!wrote && preFileToken !== null && openFileToken === preFileToken && postFileToken !== preFileToken)
-    ) {
-      scanCache.delete(cacheKey)
+    const postSt = statSync(file, { bigint: true, throwIfNoEntry: false })
+    const sameFile = Boolean(postSt && postSt.dev === pool.dev && postSt.ino === pool.ino)
+    if (!sameFile) {
+      deleteScanCache(cacheKey)
+    } else if (endDataVersion !== startDataVersion) {
+      pool.lastDataVersion = null
+      cacheEntry.sources = null
+      cacheEntry.busy = false
+      schedulePoolClose(pool)
     } else {
-      setScanCache(cacheKey, {
-        busy: false,
-        dbFileToken: postFileToken,
-        dbStateToken: postStateToken,
-        fullScanWallAt: fullSweep ? scanWallStart : cached.fullScanWallAt,
-        fullScanNow: fullSweep ? now : cached.fullScanNow,
-        sources: activeSources,
-      })
+      pool.lastDataVersion = endDataVersion
+      cacheEntry.sources = activeSources
+      if (fullSweep) {
+        cacheEntry.fullScanWallAt = scanWallStart
+        cacheEntry.fullScanNow = now
+      }
+      cacheEntry.busy = false
+      schedulePoolClose(pool)
     }
   }
   return result

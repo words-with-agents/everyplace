@@ -8,7 +8,7 @@ import { test, type TestContext } from "node:test"
 // @ts-expect-error plain JavaScript package
 import { main } from "../cli/src/main.mjs"
 // @ts-expect-error plain JavaScript package
-import { localLimitations, workflowClient, workflowDays } from "../cli/src/usage/workflows.mjs"
+import { forgetLimitations, localLimitations, workflowClient, workflowDays } from "../cli/src/usage/workflows.mjs"
 
 const project = "/private-project"
 const flags = ["--workflow-project", project, "--workflow-tool", "drop.publish"]
@@ -483,4 +483,152 @@ test("pooled workflow handle skips redundant DDL, maintenance, salt and statemen
   assert.notEqual(nextSalt, firstSalt)
   assert.equal(afterRecord.prepare("SELECT count(*) AS n FROM runs").get()!.n, 1)
   afterRecord.close()
+})
+
+test("limitation_day_summaries caches per-day counts, preserves parity across filters, invalidates on mutations, and reads legacy stores", async t => {
+  const { data, collect } = fixture(t)
+  const config = { workspaceId: "ws-lim", machineId: "mc-lim", token: "tok", server: "https://example.test" }
+  const dbFolder = join(data, "workflows", "local")
+  const dbPath = join(dbFolder, "workflows.db")
+  const client = workflowClient({ data }, null, {}, () => {})
+  t.after(() => client.close())
+
+  const samples = [
+    { feedback_type: "issue", tool_name: "drop.publish", summary: "private-1", details: "d1", task_completed: false },
+    { feedback_type: "issue", tool_name: "drop.publish", summary: "private-2", details: "d2", task_completed: true },
+    { feedback_type: "missing_capability", tool_name: "drop.publish", summary: "private-3" },
+    { feedback_type: "issue", tool_name: "dropbox.publish", summary: "private-4", task_completed: false },
+    { feedback_type: "praise", tool_name: "github.search", summary: "private-5", task_completed: true },
+    { feedback_type: "issue", summary: "private-6", task_completed: false },
+    { feedback_type: "issue", tool_name: "plaintool", summary: "private-7", task_completed: true },
+  ]
+  for (const report of samples) await client.saveReport(report)
+
+  const db = new DatabaseSync(dbPath)
+  let dbOpen = true
+  t.after(() => { if (dbOpen) db.close() })
+  const today = new Date().toISOString().slice(0, 10)
+  const yesterday = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10)
+  const cachedRow = db.prepare("SELECT summary FROM limitation_day_summaries WHERE day = ?").get(today) as { summary: string } | undefined
+  assert.ok(cachedRow, "saveLimitation should populate limitation_day_summaries")
+  assert.equal(JSON.parse(cachedRow.summary).length, 6)
+
+  // Add an older uncached day directly in SQL to verify cache miss parity and write-path population.
+  db.prepare("INSERT INTO limitation_days VALUES (?, ?)").run(yesterday, Date.now() - 86_400_000)
+  db.prepare("INSERT INTO limitations VALUES (?, ?)").run(yesterday, JSON.stringify({
+    feedback_type: "issue", tool_name: "drop.publish", summary: "private-old", task_completed: false, at: Date.now() - 86_400_000,
+  }))
+  assert.equal(db.prepare("SELECT count(*) AS n FROM limitation_day_summaries WHERE day = ?").get(yesterday)!.n, 0)
+
+  const cachedAll = localLimitations({ data }, null, { days: 7 })
+  const cachedDrop = localLimitations({ data }, null, { days: 7, server: "drop" })
+  const detailedAll = localLimitations({ data }, null, { days: 7, includeDetails: true })
+  const detailedDrop = localLimitations({ data }, null, { days: 7, server: "drop", includeDetails: true })
+  const stripExamples = (report: { rows: Record<string, unknown>[], praise: Record<string, unknown>[] }) => ({
+    rows: report.rows.map(({ examples: _e, ...rest }) => rest),
+    praise: report.praise.map(({ examples: _e, ...rest }) => rest),
+  })
+  assert.deepEqual(stripExamples(cachedAll), stripExamples(detailedAll))
+  assert.deepEqual(stripExamples(cachedDrop), stripExamples(detailedDrop))
+  assert.ok(cachedDrop.rows.every((row: { server: string | null }) => row.server === "drop"))
+  assert.equal(detailedDrop.rows[0].examples.length, 2)
+
+  // Sharing with --limitation-tool (allowed filter) populates missing day caches and matches uncached rows.
+  const sentCached: { day: string, limitations: { rows: unknown[] } }[] = []
+  const pairedClient = workflowClient(
+    { data },
+    config,
+    { "share-limitations": true, "limitation-tool": ["drop.publish"] },
+    () => {},
+    async (_cfg: unknown, body: { day: string, limitations: { rows: unknown[] } }) => {
+      sentCached.push(body)
+      return { stored: true }
+    },
+  )
+  t.after(() => pairedClient.close())
+  for (const report of samples) await pairedClient.saveReport(report)
+  const pairedFolder = join(data, "workflows", readdirSync(join(data, "workflows")).find(name => name !== "local")!)
+  const pairedDbPath = join(pairedFolder, "workflows.db")
+  const pairedDb = new DatabaseSync(pairedDbPath)
+  t.after(() => pairedDb.close())
+  await pairedClient.refresh()
+  assert.equal(sentCached.length, 1)
+  assert.equal(pairedDb.prepare("SELECT count(*) AS n FROM limitation_day_summaries WHERE day = ?").get(today)!.n, 1)
+
+  // Drop summary cache and share-tracking DB to compare allowed-filtered output against uncached recomputation.
+  pairedDb.exec("DELETE FROM limitation_day_summaries")
+  rmSync(join(pairedFolder, "limitations-shared.db"), { force: true })
+  const sentUncached: { day: string, limitations: { rows: unknown[] } }[] = []
+  const uncachedClient = workflowClient(
+    { data },
+    config,
+    { "share-limitations": true, "limitation-tool": ["drop.publish"] },
+    () => {},
+    async (_cfg: unknown, body: { day: string, limitations: { rows: unknown[] } }) => {
+      sentUncached.push(body)
+      return { stored: true }
+    },
+  )
+  t.after(() => uncachedClient.close())
+  await uncachedClient.refresh()
+  assert.equal(sentUncached.length, 1)
+  assert.deepEqual(sentUncached[0]!.limitations.rows, sentCached[0]!.limitations.rows)
+  assert.equal(pairedDb.prepare("SELECT count(*) AS n FROM limitation_day_summaries WHERE day = ?").get(today)!.n, 1)
+
+  // Direct SQL INSERT, UPDATE, DELETE on limitations and DELETE on limitation_days invalidate limitation_day_summaries.
+  db.prepare("INSERT INTO limitations VALUES (?, ?)").run(today, JSON.stringify({
+    feedback_type: "issue", tool_name: "drop.publish", summary: "direct", task_completed: false, at: Date.now(),
+  }))
+  assert.equal(db.prepare("SELECT count(*) AS n FROM limitation_day_summaries WHERE day = ?").get(today)!.n, 0)
+  // Next saveReport rebuilds the invalidated day from raw rows + the new report.
+  await client.saveReport({ feedback_type: "issue", tool_name: "drop.publish", summary: "after-direct", task_completed: true })
+  assert.equal(db.prepare("SELECT count(*) AS n FROM limitation_day_summaries WHERE day = ?").get(today)!.n, 1)
+  const rebuilt = localLimitations({ data }, null, { days: 7, server: "drop" })
+  const rebuiltIssue = rebuilt.rows.find((r: { feedback_type: string }) => r.feedback_type === "issue")
+  assert.equal(rebuiltIssue.reports, 5)
+  assert.equal(rebuiltIssue.completed, 2)
+  assert.equal(rebuiltIssue.blocked, 3)
+
+  db.prepare("UPDATE limitations SET report = report WHERE day = ?").run(today)
+  assert.equal(db.prepare("SELECT count(*) AS n FROM limitation_day_summaries WHERE day = ?").get(today)!.n, 0)
+  await client.saveReport({ feedback_type: "issue", tool_name: "drop.publish", summary: "after-update", task_completed: false })
+  assert.equal(db.prepare("SELECT count(*) AS n FROM limitation_day_summaries WHERE day = ?").get(today)!.n, 1)
+  db.prepare("DELETE FROM limitations WHERE rowid = (SELECT max(rowid) FROM limitations WHERE day = ?)").run(today)
+  assert.equal(db.prepare("SELECT count(*) AS n FROM limitation_day_summaries WHERE day = ?").get(today)!.n, 0)
+
+  // Legacy DB without limitation_day_summaries reads cleanly in read-only mode and auto-migrates on next write.
+  const expectedBeforeLegacy = localLimitations({ data }, null, { days: 7 })
+  const expectedDropBeforeLegacy = localLimitations({ data }, null, { days: 7, server: "drop" })
+  db.exec(`
+    DROP TRIGGER limitation_inserted; DROP TRIGGER limitation_updated;
+    DROP TRIGGER limitation_deleted; DROP TRIGGER limitation_day_deleted;
+    DROP TABLE limitation_day_summaries;
+  `)
+  assert.deepEqual(localLimitations({ data }, null, { days: 7 }), expectedBeforeLegacy)
+  assert.deepEqual(localLimitations({ data }, null, { days: 7, server: "drop" }), expectedDropBeforeLegacy)
+  await client.saveReport({ feedback_type: "other", tool_name: "drop.publish", summary: "migrated" })
+  assert.equal(db.prepare("SELECT count(*) AS n FROM limitation_day_summaries WHERE day = ?").get(today)!.n, 1)
+
+  // Deleting a day from limitation_days removes its summary row via trigger.
+  db.prepare("INSERT OR REPLACE INTO limitation_day_summaries VALUES (?, '[]')").run(yesterday)
+  db.prepare("DELETE FROM limitation_days WHERE day = ?").run(yesterday)
+  assert.equal(db.prepare("SELECT count(*) AS n FROM limitation_day_summaries WHERE day = ?").get(yesterday)!.n, 0)
+
+  // --clear-limitations clears cached summaries and returns empty rows.
+  await collect("--clear-limitations")
+  assert.deepEqual(localLimitations({ data }, null, { days: 7 }).rows, [])
+  assert.deepEqual(localLimitations({ data }, null, { days: 7, includeDetails: true }).rows, [])
+
+  // forgetLimitations removes limitation_days and limitation_day_summaries cleanly.
+  await client.saveReport({ feedback_type: "issue", tool_name: "drop.publish", summary: "to-forget", task_completed: false })
+  assert.equal(db.prepare("SELECT count(*) AS n FROM limitation_day_summaries").get()!.n, 1)
+  dbOpen = false
+  db.close()
+  let disconnected = false
+  forgetLimitations({ data }, null, () => { disconnected = true })
+  assert.equal(disconnected, true)
+  const afterForget = new DatabaseSync(dbPath, { readOnly: true })
+  t.after(() => afterForget.close())
+  assert.equal(afterForget.prepare("SELECT count(*) AS n FROM limitation_days").get()!.n, 0)
+  assert.equal(afterForget.prepare("SELECT count(*) AS n FROM limitation_day_summaries").get()!.n, 0)
 })
