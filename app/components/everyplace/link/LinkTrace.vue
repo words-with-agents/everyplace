@@ -9,7 +9,7 @@ const { items, selected, merged, machineError } = useLinkTraces()
 const now = useClock(5000)
 const ago = (at: number) => formatTimeAgo(new Date(at), { max: "week" }, now.value)
 const axis = computed(() => timeline(merged.value))
-const summary = computed(() => slowestLine(merged.value))
+const summary = computed(() => slowestLine(merged.value, axis.value.total))
 const hasMachine = computed(() => merged.value.some(span => span.side === "machine"))
 const kindIcon = { pair: "i-lucide-link", connect: "i-lucide-plug", request: "i-lucide-arrow-right-left", send: "i-lucide-send-horizontal" } as const
 const percent = (ms: number) => axis.value.total ? (ms / axis.value.total) * 100 : 0

@@ -17,11 +17,28 @@ interface Task extends TaskSettings { enabled: boolean; nextRunAt: number | null
 const props = defineProps<{ workspace: WorkspaceDetail }>()
 const base = `/api/workspaces/${props.workspace.id}/tasks`
 const { data, error, refresh, status } = useLazyFetch<{ tasks: Task[] }>(base, { server: false, deep: false })
+const TASKS_POLL_MS = 30_000
 const tasks = computed(() => data.value?.tasks ?? [])
+const editing = ref<{ mode: "new" | "edit" | "duplicate"; task?: Task }>()
 const visibility = useDocumentVisibility()
-useIntervalFn(() => {
-  if (visibility.value === "visible" && status.value !== "pending") void refresh()
-}, 30_000)
+const canPoll = computed(() => visibility.value === "visible" && !editing.value)
+let lastRefreshAt = Date.now()
+watch(data, () => { lastRefreshAt = Date.now() })
+function pollTasks() {
+  if (!canPoll.value || status.value === "pending") return
+  lastRefreshAt = Date.now()
+  void refresh()
+}
+const poll = useIntervalFn(pollTasks, TASKS_POLL_MS, { immediate: false })
+watch(canPoll, (active) => {
+  if (active) poll.resume()
+  else poll.pause()
+}, { immediate: true })
+watch(visibility, (state, prev) => {
+  if (state === "visible" && prev === "hidden" && !editing.value && Date.now() - lastRefreshAt >= TASKS_POLL_MS) {
+    pollTasks()
+  }
+})
 const toast = useToast()
 const now = useClock(30_000)
 const ago = (at: number) => formatTimeAgo(new Date(at), { max: "month" }, now.value)
@@ -46,7 +63,6 @@ function toggle(id: string) {
   open.value = next
 }
 
-const editing = ref<{ mode: "new" | "edit" | "duplicate"; task?: Task }>()
 let opener: HTMLElement | null = null
 const header = useTemplateRef<{ $el: HTMLElement }>("header")
 function edit(mode: "new" | "edit" | "duplicate", task?: Task) {

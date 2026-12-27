@@ -53,7 +53,7 @@ function machineList(machines: Machine[], perMachine: Record<string, unknown>) {
     useConnectedApps: (current: () => Machine) => perMachine[current().id],
     navigateTo() {},
   }
-  const modules = { "@vueuse/core": { formatTimeAgo: () => "2 min ago" }, "../../../utils/link-status": linkStatus, "../../../utils/connected-apps": connectedApps, "../../../utils/drop-connect": dropConnect }
+  const modules = { "@vueuse/core": { formatTimeAgo: () => "2 min ago", useDocumentVisibility: () => vue.ref("visible"), useIntervalFn: () => ({ pause() {}, resume() {} }) }, "../../../utils/link-status": linkStatus, "../../../utils/connected-apps": connectedApps, "../../../utils/drop-connect": dropConnect }
   const apps = component("link/LinkApps.vue", globals, modules)
   return component("link/LinkMachines.vue", globals, { ...modules, "./LinkApps.vue": apps })
 }

@@ -145,10 +145,12 @@ const organizationLinks = computed(() => {
 })
 const section = computed(() => organizationLinks.value.find(link => link.label === route.query.tab)?.label ?? "Skills")
 
+let lastWorkspaceRefresh = Date.now()
 const {
   data: detail,
   refresh,
   error,
+  status: detailStatus,
 } = await useAsyncData(
   detailKey,
   async (_, { signal }) => {
@@ -156,17 +158,26 @@ const {
     bootstrappedWorkspace = null
     const id = workspaceId.value
     if (!id || organization.value) return null
-    if (initial && initial.id === id) return initial
+    if (initial && initial.id === id) {
+      lastWorkspaceRefresh = Date.now()
+      return initial
+    }
     const path = `/api/workspaces/${id}`
     const previous = cached.value
-    if (previous?.id !== id) return requestFetch<WorkspaceDetail>(path, { signal })
+    if (previous?.id !== id) {
+      const next = await requestFetch<WorkspaceDetail>(path, { signal })
+      lastWorkspaceRefresh = Date.now()
+      return next
+    }
     const blobs = encodeMachineBlobs(previous.machines, previous.blobTags)
     const targets = encodeMachineTargets(previous.machines, previous.targetTags)
     const update = await requestFetch<WorkspacePoll>(path, {
       signal,
       query: { have: previous.revision, ...(blobs && { blobs }), ...(targets && { targets }) },
     })
-    return applyWorkspacePoll(previous, update) ?? requestFetch<WorkspaceDetail>(path, { signal })
+    const next = applyWorkspacePoll(previous, update) ?? await requestFetch<WorkspaceDetail>(path, { signal })
+    lastWorkspaceRefresh = Date.now()
+    return next
   },
   { watch: [workspaceId, () => organization.value?.slug], deep: false },
 )
@@ -426,11 +437,57 @@ async function openTarget(target: PaletteTarget) {
 }
 
 // Machines report in on their own, so the page asks again while it is visible.
+const DOCTOR_POLL_WINDOW_MS = 90_000
+const DOCTOR_POLL_MS = 4000
+const WORKSPACE_POLL_MS = 20_000
 const visible = useDocumentVisibility()
-const checking = computed(() => view.value === "doctor" && workspace.value?.machines.some(m =>
-  m.doctor && !m.doctor.result && Date.now() - m.doctor.requestedAt < 90_000,
-))
-useIntervalFn(() => visible.value === "visible" && workspaceId.value && !organization.value && refresh(), () => checking.value ? 4000 : 20_000)
+const doctorTick = ref(0)
+let doctorTimer: ReturnType<typeof setTimeout> | undefined
+function clearDoctorTimer() {
+  if (doctorTimer === undefined) return
+  clearTimeout(doctorTimer)
+  doctorTimer = undefined
+}
+const doctorDeadline = computed(() => {
+  void doctorTick.value
+  if (view.value !== "doctor") return null
+  const at = Date.now()
+  let earliest: number | null = null
+  for (const machine of workspace.value?.machines ?? []) {
+    if (!machine.doctor || machine.doctor.result) continue
+    const expiresAt = machine.doctor.requestedAt + DOCTOR_POLL_WINDOW_MS
+    if (expiresAt > at && (earliest === null || expiresAt < earliest)) earliest = expiresAt
+  }
+  return earliest
+})
+const checking = computed(() => doctorDeadline.value !== null)
+watch([doctorDeadline, doctorTick], ([deadline]) => {
+  clearDoctorTimer()
+  if (import.meta.server || deadline === null) return
+  doctorTimer = setTimeout(() => {
+    doctorTimer = undefined
+    doctorTick.value++
+  }, Math.max(1, deadline - Date.now()))
+}, { immediate: true })
+onScopeDispose(clearDoctorTimer)
+
+const pollIntervalMs = computed(() => checking.value ? DOCTOR_POLL_MS : WORKSPACE_POLL_MS)
+const canPollWorkspace = computed(() => visible.value === "visible" && Boolean(workspaceId.value) && !organization.value)
+function pollWorkspace() {
+  if (!canPollWorkspace.value || detailStatus.value === "pending") return
+  lastWorkspaceRefresh = Date.now()
+  void refresh()
+}
+const workspacePoll = useIntervalFn(pollWorkspace, pollIntervalMs, { immediate: false })
+watch(visible, (state, prev) => {
+  if (state !== "visible" || prev !== "hidden") return
+  if (doctorDeadline.value !== null && Date.now() >= doctorDeadline.value) doctorTick.value++
+  if (canPollWorkspace.value && Date.now() - lastWorkspaceRefresh >= pollIntervalMs.value) pollWorkspace()
+})
+watch(canPollWorkspace, (active) => {
+  if (active) workspacePoll.resume()
+  else workspacePoll.pause()
+}, { immediate: true })
 
 const dialog = shallowRef<"create" | "cli" | OrganizationList["invitations"][number]>()
 const organizationAccessOpen = ref(false)

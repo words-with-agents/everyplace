@@ -13,7 +13,7 @@ function size(bytes: number) {
 </script>
 
 <script setup lang="ts">
-import { refDebounced, useIntervalFn } from "@vueuse/core"
+import { refDebounced, useDocumentVisibility, useIntervalFn } from "@vueuse/core"
 import { HISTORY_WARNING, historyAreas, type HistoryArea } from "../../../shared/history/types"
 import type { HistoryPage } from "../../../server/utils/history"
 import type { WorkspaceDetail } from "../Workspace.vue"
@@ -44,12 +44,29 @@ const filters = computed<HistoryListFilters>(() => ({
   q: q.value.trim() || undefined,
 }))
 
+const HISTORY_POLL_MS = 30_000
 const history = useTemplateRef<InstanceType<typeof HistoryList>>("history")
 const paused = ref(false)
 const live = computed(() => !paused.value && !history.value?.paged && !to.value)
-useIntervalFn(() => {
-  if (!document.hidden && live.value && history.value && history.value.status !== "pending") void history.value.refresh()
-}, 30_000)
+const visibility = useDocumentVisibility()
+const canPoll = computed(() => visibility.value === "visible" && live.value)
+let lastRefreshAt = Date.now()
+watch(filters, () => { lastRefreshAt = Date.now() })
+function pollHistory() {
+  if (!canPoll.value || !history.value || history.value.status === "pending") return
+  lastRefreshAt = Date.now()
+  void history.value.refresh()
+}
+const poll = useIntervalFn(pollHistory, HISTORY_POLL_MS, { immediate: false })
+watch(canPoll, (active) => {
+  if (active) poll.resume()
+  else poll.pause()
+}, { immediate: true })
+watch(visibility, (state, prev) => {
+  if (state === "visible" && prev === "hidden" && live.value && Date.now() - lastRefreshAt >= HISTORY_POLL_MS) {
+    pollHistory()
+  }
+})
 const entries = computed(() => history.value?.entries ?? [])
 const histogram = computed(() => {
   const rows = entries.value

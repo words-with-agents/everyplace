@@ -4,8 +4,10 @@ import { register } from "node:module"
 import { test } from "node:test"
 import { transformSync } from "esbuild"
 import * as vue from "vue"
+import { compileScript, parse } from "vue/compiler-sfc"
 import * as linkActivity from "../app/utils/link-activity.ts"
 import * as linkSessions from "../app/utils/link-sessions.ts"
+import * as linkStatus from "../app/utils/link-status.ts"
 
 // The composable leans on Nuxt auto-imports and browser packages, so the test supplies small stand-ins.
 const stubs: Record<string, string> = {
@@ -403,4 +405,139 @@ test("useLinkRead coalesces concurrent mounts and visibility returns, respects T
   limit.value = 50
   await actions.refresh({ force: false })
   assert.equal(actions.live.value[0]!.answer, first, "TTL hits retain the requested page")
+})
+
+test("LinkMachines uses 15s clock for ago and activates 1s backoff timer only during visible backoff", async (t) => {
+  const sfc = readFileSync(new URL("../app/components/everyplace/link/LinkMachines.vue", import.meta.url), "utf8")
+  const descriptor = parse(sfc, { filename: "LinkMachines.vue" }).descriptor
+  const compiled = compileScript(descriptor, { id: "LinkMachines.vue", inlineTemplate: false })
+  const { code } = transformSync(
+    `import { computed, ref, watch } from "vue";\n${compiled.content}`,
+    { loader: "ts", format: "cjs" },
+  )
+
+  let nowMs = 5_000_000
+  const origDateNow = Date.now
+  Date.now = () => nowMs
+  t.after(() => { Date.now = origDateNow })
+
+  const visibility = vue.ref<DocumentVisibilityState>("visible")
+  const clockIntervals: number[] = []
+  const clock15 = vue.ref(new Date(nowMs))
+  let backoffIntervalMs = 0
+  let backoffActive = false
+  let backoffCb: (() => void) | null = null
+
+  const machines = vue.ref([
+    {
+      id: "m1",
+      label: "MacBook",
+      scopes: ["read"],
+      lastAnsweredAt: nowMs - 60_000,
+      expiresAt: 0,
+      status: { state: "open", route: null, attempt: 0, retryAt: null, error: null } as {
+        state: string; route: null; attempt: number; retryAt: number | null; error: null
+      },
+    },
+  ])
+
+  const mod: {
+    exports: {
+      default?: {
+        setup: (props: object, ctx: object) => {
+          backoffNow: vue.Ref<number>
+          hasBackoff: vue.ComputedRef<boolean>
+          ago: (at: number) => string
+        }
+      }
+    }
+  } = { exports: {} }
+
+  const load = (name: string) => {
+    if (name === "vue") return vue
+    if (name === "@vueuse/core") {
+      return {
+        formatTimeAgo: (d: Date, _opts: unknown, now: Date) => `${Math.round((now.getTime() - d.getTime()) / 1000)}s ago`,
+        useDocumentVisibility: () => visibility,
+        useIntervalFn(cb: () => void, ms: number, opts?: { immediate?: boolean }) {
+          backoffCb = cb
+          backoffIntervalMs = ms
+          backoffActive = opts?.immediate ?? true
+          return {
+            pause() { backoffActive = false },
+            resume() { backoffActive = true },
+          }
+        },
+      }
+    }
+    if (name === "../../../utils/link-status") return linkStatus
+    return {}
+  }
+
+  new Function("require", "module", "useLinkMachines", "useClock", code)(
+    load,
+    mod,
+    () => ({
+      machines,
+      selectedId: vue.ref("m1"),
+      pairing: vue.ref(null),
+      offer: vue.ref(null),
+      answerOffer: () => {},
+      networkAccess: vue.ref(null),
+      forget: async () => {},
+      reconnect: async () => {},
+    }),
+    (ms: number) => {
+      clockIntervals.push(ms)
+      return clock15
+    },
+  )
+
+  const scope = vue.effectScope()
+  t.after(() => scope.stop())
+  const state = scope.run(() => mod.exports.default!.setup({}, { expose() {} }))!
+  await vue.nextTick()
+
+  assert.deepEqual(clockIntervals, [15_000], "uses 15s shared clock instead of 1s clock")
+  assert.equal(backoffIntervalMs, 1000)
+  assert.equal(state.hasBackoff.value, false)
+  assert.equal(backoffActive, false, "1s timer stays paused when all machines are open")
+  assert.equal(state.ago(nowMs - 60_000), "60s ago")
+
+  // Backoff without retryAt does NOT start 1s timer.
+  machines.value = [{ ...machines.value[0]!, status: { state: "backoff", route: null, attempt: 1, retryAt: null, error: null } }]
+  await vue.nextTick()
+  assert.equal(state.hasBackoff.value, false)
+  assert.equal(backoffActive, false, "backoff with null retryAt does not run 1s timer")
+
+  // Entering backoff with retryAt immediately updates backoffNow and starts 1s timer.
+  nowMs += 4000
+  machines.value = [{ ...machines.value[0]!, status: { state: "backoff", route: null, attempt: 2, retryAt: nowMs + 5000, error: null } }]
+  await vue.nextTick()
+  assert.equal(state.hasBackoff.value, true)
+  assert.equal(backoffActive, true, "1s timer resumes on visible backoff with retryAt")
+  assert.equal(state.backoffNow.value, nowMs, "backoffNow refreshes immediately on entering backoff")
+
+  // Tick advances countdown.
+  nowMs += 1000
+  backoffCb?.()
+  assert.equal(state.backoffNow.value, nowMs)
+
+  // Hiding the tab pauses the 1s timer immediately.
+  visibility.value = "hidden"
+  await vue.nextTick()
+  assert.equal(backoffActive, false, "1s timer pauses when tab is hidden")
+
+  // Returning to visible refreshes backoffNow immediately and resumes the 1s timer.
+  nowMs += 3000
+  visibility.value = "visible"
+  await vue.nextTick()
+  assert.equal(backoffActive, true, "1s timer resumes on visible return during backoff")
+  assert.equal(state.backoffNow.value, nowMs, "backoffNow refreshes immediately on visible return")
+
+  // Leaving backoff stops the 1s timer.
+  machines.value = [{ ...machines.value[0]!, status: { state: "open", route: null, attempt: 0, retryAt: null, error: null } }]
+  await vue.nextTick()
+  assert.equal(state.hasBackoff.value, false)
+  assert.equal(backoffActive, false, "1s timer pauses once backoff ends")
 })
