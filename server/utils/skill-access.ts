@@ -9,6 +9,7 @@ import { type Db, etagMatches } from "./everyplace.ts"
 import { EP_TOKEN, type MachineKeys } from "./machine-keys.ts"
 import { bearerToken } from "./tokens.ts"
 import { isMember } from "./access.ts"
+import type { ReleaseMcpData, ReleaseMcpPlan } from "./skill-catalog.ts"
 import { releasePayloadColumns, skillRelease } from "./skill-library.ts"
 
 const unauthorized = () => new HTTPError({ status: 401, message: "Use a valid skill token for this profile or skill." })
@@ -253,6 +254,261 @@ export async function releaseForToken(
     itemId, version: row.version!, name: row.name!, body: row.body!,
     files: row.files ?? {}, digest: row.digest!, createdAt: row.createdAt!,
   }
+}
+
+function parseFileMeta(raw: string | null): [string, number][] {
+  if (!raw) return []
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    return []
+  }
+  if (!Array.isArray(parsed)) return []
+  const result: [string, number][] = []
+  for (const entry of parsed) {
+    if (Array.isArray(entry) && typeof entry[0] === "string" && typeof entry[1] === "number") {
+      result.push([entry[0], entry[1]])
+    }
+  }
+  return result
+}
+
+const frontmatterSql = sql<string>`case when ${releases.itemId} is null then '' when instr(substr(${releases.body}, 5), char(10) || '---') > 0 then substr(${releases.body}, 1, 4 + instr(substr(${releases.body}, 5), char(10) || '---') + 5) else substr(${releases.body}, 1, 4096) end`.as("frontmatter")
+const bodySizeSql = sql<number>`case when ${releases.itemId} is null then 0 else length(cast(${releases.body} as blob)) end`.mapWith(Number).as("body_size")
+const fileMetaSql = sql<string>`case when ${releases.itemId} is null then '[]' else (select json_group_array(json_array(key, length(cast(value as blob)))) from json_each(${releases.files})) end`.as("file_meta")
+
+function readContentSql(skillName: string, path: string) {
+  if (path === "SKILL.md") {
+    return sql<string | null>`case when ${releases.name} = ${skillName} then ${releases.body} else null end`.as("content")
+  }
+  return sql<string | null>`case when ${releases.name} = ${skillName} then (select value from json_each(${releases.files}) where key = ${path} and type = 'text' limit 1) else null end`.as("content")
+}
+
+async function readSlimReleaseByTarget(
+  db: Db,
+  targetItemId: string,
+  responseItemId: string,
+  version: number,
+  plan: Exclude<ReleaseMcpPlan, { kind: "full" }>,
+): Promise<ReleaseMcpData> {
+  const match = and(eq(releases.itemId, targetItemId), eq(releases.version, version))
+  if (plan.kind === "meta") {
+    const [row] = await db.select({ version: releases.version, name: releases.name }).from(releases).where(match)
+    if (!row) throw missing()
+    return { kind: "meta", itemId: responseItemId, version: row.version, name: row.name }
+  }
+  if (plan.kind === "list") {
+    const [row] = await db.select({
+      version: releases.version, name: releases.name,
+      bodySize: bodySizeSql, frontmatter: frontmatterSql, fileMeta: fileMetaSql,
+    }).from(releases).where(match)
+    if (!row) throw missing()
+    return {
+      kind: "list", itemId: responseItemId, version: row.version, name: row.name,
+      bodySize: row.bodySize, frontmatter: row.frontmatter, fileMeta: parseFileMeta(row.fileMeta),
+    }
+  }
+  const [row] = await db.select({
+    version: releases.version, name: releases.name, content: readContentSql(plan.skillName, plan.path),
+  }).from(releases).where(match)
+  if (!row) throw missing()
+  return {
+    kind: "read", itemId: responseItemId, version: row.version, name: row.name,
+    uri: `skill://${plan.skillName}/${plan.path}`, path: plan.path, content: row.content,
+  }
+}
+
+async function readSlimPersonalRelease(
+  db: Db,
+  token: Awaited<ReturnType<typeof skillToken>>,
+  itemId: string,
+  version: number,
+  plan: Exclude<ReleaseMcpPlan, { kind: "full" }>,
+): Promise<ReleaseMcpData> {
+  if (!itemId || token.itemId !== itemId || !Number.isSafeInteger(version) || version < 1) throw unauthorized()
+  const targetId = sql<string | null>`case when ${everyplaceItems.grantId} is not null then ${skillGrants.itemId} else ${everyplaceItems.id} end`
+  const where = and(eq(everyplaceItems.workspaceId, token.workspaceId), eq(everyplaceItems.kind, "skill"), eq(everyplaceItems.id, itemId))
+  if (plan.kind === "meta") {
+    const [row] = await db.select({ version: releases.version, name: releases.name })
+      .from(everyplaceItems)
+      .leftJoin(skillGrants, eq(skillGrants.id, everyplaceItems.grantId))
+      .innerJoin(releases, and(eq(releases.itemId, targetId), eq(releases.version, version)))
+      .where(where)
+    if (!row) throw missing()
+    return { kind: "meta", itemId, version: row.version, name: row.name }
+  }
+  if (plan.kind === "list") {
+    const [row] = await db.select({
+      version: releases.version, name: releases.name,
+      bodySize: bodySizeSql, frontmatter: frontmatterSql, fileMeta: fileMetaSql,
+    }).from(everyplaceItems)
+      .leftJoin(skillGrants, eq(skillGrants.id, everyplaceItems.grantId))
+      .innerJoin(releases, and(eq(releases.itemId, targetId), eq(releases.version, version)))
+      .where(where)
+    if (!row) throw missing()
+    return {
+      kind: "list", itemId, version: row.version, name: row.name,
+      bodySize: row.bodySize, frontmatter: row.frontmatter, fileMeta: parseFileMeta(row.fileMeta),
+    }
+  }
+  const [row] = await db.select({
+    version: releases.version, name: releases.name, content: readContentSql(plan.skillName, plan.path),
+  }).from(everyplaceItems)
+    .leftJoin(skillGrants, eq(skillGrants.id, everyplaceItems.grantId))
+    .innerJoin(releases, and(eq(releases.itemId, targetId), eq(releases.version, version)))
+    .where(where)
+  if (!row) throw missing()
+  return {
+    kind: "read", itemId, version: row.version, name: row.name,
+    uri: `skill://${plan.skillName}/${plan.path}`, path: plan.path, content: row.content,
+  }
+}
+
+interface ReleaseMcpAuthRow {
+  configId: string
+  remaining: number | null
+  metadata: unknown
+  workspaceId: string | null
+  userId: string | null
+  email: string | null
+  emailVerified: boolean | null
+  orgId: string | null
+  matchedItemId: string | null
+  itemKind: string | null
+  releaseItemId: string | null
+  version: number | null
+  name: string | null
+}
+
+function authorizeMcpRow(
+  row: ReleaseMcpAuthRow,
+  itemId: string,
+  allowMember: (person: { email: string; emailVerified: boolean }) => boolean,
+): { itemId: string; version: number; name: string } {
+  const metadata = parseMetadata(row.metadata)
+  if (row.configId === "agent") {
+    if (!row.orgId || !row.matchedItemId || row.itemKind !== "skill" || !metadata.itemIds?.includes(row.matchedItemId)) throw unauthorized()
+    if (!row.releaseItemId || row.version === null || row.name === null) throw missing()
+    return { itemId: row.releaseItemId, version: row.version, name: row.name }
+  }
+  if (!row.workspaceId || !row.userId || row.email === null || row.emailVerified === null || metadata.itemId !== itemId || !row.matchedItemId)
+    throw unauthorized()
+  if (!allowMember({ email: row.email, emailVerified: row.emailVerified })) throw unauthorized()
+  if (row.itemKind !== "skill" || !row.releaseItemId || row.version === null || row.name === null) throw missing()
+  return { itemId, version: row.version, name: row.name }
+}
+
+/** Loads only the release columns needed by an MCP request while preserving the exact auth and grant checks. */
+export async function releaseMcpForToken(
+  db: Db,
+  keys: MachineKeys,
+  authorization: string | null,
+  itemId: string,
+  version: number,
+  plan: ReleaseMcpPlan,
+  allowMember: (person: { email: string; emailVerified: boolean }) => boolean = () => true,
+): Promise<ReleaseMcpData> {
+  if (plan.kind === "full") {
+    const release = await releaseForToken(db, keys, authorization, itemId, version, allowMember)
+    return { kind: "full", itemId: release.itemId, version: release.version, name: release.name, body: release.body, files: release.files }
+  }
+  if (!itemId || !Number.isSafeInteger(version) || version < 1) throw unauthorized()
+  const raw = bearerToken(authorization, EP_TOKEN)
+  if (!raw) throw unauthorized()
+  const hashed = await defaultKeyHasher(raw)
+  const now = Date.now()
+  const targetId = sql<string | null>`case when ${apikey.configId} = 'agent' then ${everyplaceItems.id} when ${everyplaceItems.grantId} is not null then ${skillGrants.itemId} else ${everyplaceItems.id} end`
+  const authColumns = {
+    configId: apikey.configId,
+    remaining: apikey.remaining,
+    metadata: apikey.metadata,
+    workspaceId: everyplaceWorkspaces.id,
+    userId: user.id,
+    email: user.email,
+    emailVerified: user.emailVerified,
+    orgId: organization.id,
+    matchedItemId: everyplaceItems.id,
+    itemKind: everyplaceItems.kind,
+    releaseItemId: releases.itemId,
+    version: releases.version,
+    name: releases.name,
+  }
+  const wsJoin = and(eq(apikey.configId, "skill"), eq(everyplaceWorkspaces.id, tokenWorkspace), eq(everyplaceWorkspaces.userId, apikey.referenceId))
+  const orgJoin = and(eq(apikey.configId, "agent"), eq(organization.id, apikey.referenceId))
+  const itemJoin = and(
+    eq(everyplaceItems.id, itemId),
+    eq(everyplaceItems.workspaceId, sql<string | null>`case when ${apikey.configId} = 'agent' then ${organization.id} else ${everyplaceWorkspaces.id} end`),
+  )
+  const releaseJoin = and(eq(releases.itemId, targetId), eq(releases.version, version))
+  const keyWhere = usableEpKey(hashed, inArray(apikey.configId, ["skill", "agent"]), now)
+
+  const handleRemaining = async () => {
+    const token = await verifiedToken(keys, authorization)
+    if (token.configId === "agent") {
+      const target = await agentSkill(db, token, itemId)
+      return readSlimReleaseByTarget(db, target, target, version, plan)
+    }
+    const person = await personalToken(db, token)
+    if (!allowMember(person)) throw unauthorized()
+    return readSlimPersonalRelease(db, person, itemId, version, plan)
+  }
+
+  if (plan.kind === "meta") {
+    const [row] = await db.select(authColumns).from(apikey)
+      .leftJoin(everyplaceWorkspaces, wsJoin)
+      .leftJoin(user, eq(user.id, everyplaceWorkspaces.userId))
+      .leftJoin(organization, orgJoin)
+      .leftJoin(everyplaceItems, itemJoin)
+      .leftJoin(skillGrants, eq(skillGrants.id, everyplaceItems.grantId))
+      .leftJoin(releases, releaseJoin)
+      .where(keyWhere)
+    if (!row) throw unauthorized()
+    if (row.remaining !== null) return handleRemaining()
+    return { kind: "meta", ...authorizeMcpRow(row, itemId, allowMember) }
+  }
+  if (plan.kind === "list") {
+    const [row] = await db.select({ ...authColumns, bodySize: bodySizeSql, frontmatter: frontmatterSql, fileMeta: fileMetaSql }).from(apikey)
+      .leftJoin(everyplaceWorkspaces, wsJoin)
+      .leftJoin(user, eq(user.id, everyplaceWorkspaces.userId))
+      .leftJoin(organization, orgJoin)
+      .leftJoin(everyplaceItems, itemJoin)
+      .leftJoin(skillGrants, eq(skillGrants.id, everyplaceItems.grantId))
+      .leftJoin(releases, releaseJoin)
+      .where(keyWhere)
+    if (!row) throw unauthorized()
+    if (row.remaining !== null) return handleRemaining()
+    return {
+      kind: "list",
+      ...authorizeMcpRow(row, itemId, allowMember),
+      bodySize: row.bodySize,
+      frontmatter: row.frontmatter,
+      fileMeta: parseFileMeta(row.fileMeta),
+    }
+  }
+  const [row] = await db.select({ ...authColumns, content: readContentSql(plan.skillName, plan.path) }).from(apikey)
+    .leftJoin(everyplaceWorkspaces, wsJoin)
+    .leftJoin(user, eq(user.id, everyplaceWorkspaces.userId))
+    .leftJoin(organization, orgJoin)
+    .leftJoin(everyplaceItems, itemJoin)
+    .leftJoin(skillGrants, eq(skillGrants.id, everyplaceItems.grantId))
+    .leftJoin(releases, releaseJoin)
+    .where(keyWhere)
+  if (!row) throw unauthorized()
+  if (row.remaining !== null) return handleRemaining()
+  return {
+    kind: "read",
+    ...authorizeMcpRow(row, itemId, allowMember),
+    uri: `skill://${plan.skillName}/${plan.path}`,
+    path: plan.path,
+    content: row.content,
+  }
+}
+
+export async function requestedReleaseMcp(db: Db, keys: MachineKeys, event: H3Event, plan: ReleaseMcpPlan) {
+  const itemId = getRouterParam(event, "itemId") ?? ""
+  const version = Number(getRouterParam(event, "version"))
+  return releaseMcpForToken(db, keys, event.req.headers.get("authorization"), itemId, version, plan, person => isMember(person, useServerEnv(event)))
 }
 
 export async function requestedRelease(db: Db, keys: MachineKeys, event: H3Event, ifNoneMatch?: string | null) {
