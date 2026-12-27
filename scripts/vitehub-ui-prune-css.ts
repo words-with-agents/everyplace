@@ -85,6 +85,23 @@ export const UNUSED_UI_SLOT_FAMILIES = [
   "sidebar",
   "prompt-input",
   "swap-icon-item",
+  "select-content",
+  "select-item",
+  "select-group",
+  "select-value",
+  "select-viewport",
+  "select-scroll",
+  "select-separator",
+  "select-label",
+  "select-clear",
+  "select-indicator",
+  "select-icon",
+  "select-select-all",
+  "trigger-menu-input",
+  "input-group",
+  "input-clear",
+  "relative-time",
+  "markdown-image",
 ] as const
 
 export const UNUSED_VH_CLASS_PREFIXES = [
@@ -92,8 +109,14 @@ export const UNUSED_VH_CLASS_PREFIXES = [
   "vh-rail-layout",
 ] as const
 
+export const UNUSED_DATA_ATTRS = [
+  "data-markdown-image",
+] as const
+
 const SLOT_ATTR_RE = /\[data-slot=(?:"([a-z0-9-]+)"|'([a-z0-9-]+)'|([a-z0-9-]+))\]/gi
+const DATA_ATTR_RE = /\[(data-[a-z0-9-]+)(?:[=~|^$*][^\]]*)?\]/gi
 const VH_CLASS_RE = /\.(vh-[a-z0-9_-]+)/gi
+const UI_CUSTOM_ELEMENT_RE = /(?:^|[\s>+~,(])ui-[a-z0-9-]+(?![a-z0-9_-])/i
 const WRAPPER_AT_RULE_RE = /^@(layer|media|supports|container)\b/i
 
 function isBlockedSlot(slot: string): boolean {
@@ -112,9 +135,18 @@ function isBlockedVhClass(className: string): boolean {
   return false
 }
 
-function extractTokens(fragment: string): { slots: string[]; vhClasses: string[] } {
+function isBlockedDataAttr(attrName: string): boolean {
+  const lower = attrName.toLowerCase()
+  for (const attr of UNUSED_DATA_ATTRS) {
+    if (lower === attr || lower.startsWith(`${attr}-`)) return true
+  }
+  return false
+}
+
+function extractTokens(fragment: string): { slots: string[]; vhClasses: string[]; dataAttrs: string[] } {
   const slots: string[] = []
   const vhClasses: string[] = []
+  const dataAttrs: string[] = []
   for (const match of fragment.matchAll(SLOT_ATTR_RE)) {
     const value = match[1] ?? match[2] ?? match[3]
     if (value) slots.push(value)
@@ -123,7 +155,11 @@ function extractTokens(fragment: string): { slots: string[]; vhClasses: string[]
     const value = match[1]
     if (value) vhClasses.push(value)
   }
-  return { slots, vhClasses }
+  for (const match of fragment.matchAll(DATA_ATTR_RE)) {
+    const value = match[1]
+    if (value) dataAttrs.push(value)
+  }
+  return { slots, vhClasses, dataAttrs }
 }
 
 function splitTopLevelCommas(input: string): string[] {
@@ -194,8 +230,10 @@ function pruneSelector(selector: string): string | null {
   if (!trimmed) return null
 
   let outer = ""
+  let tagScan = ""
   let rebuilt = ""
   let quote: string | null = null
+  let bracketDepth = 0
 
   for (let i = 0; i < trimmed.length; i++) {
     const ch = trimmed[i]!
@@ -217,12 +255,26 @@ function pruneSelector(selector: string): string | null {
       rebuilt += ch
       continue
     }
-    if (ch === "(") {
+    if (ch === "[") {
+      bracketDepth++
+      outer += ch
+      rebuilt += ch
+      if (bracketDepth === 1) tagScan += "["
+      continue
+    }
+    if (ch === "]") {
+      outer += ch
+      rebuilt += ch
+      if (bracketDepth === 1) tagScan += "]"
+      if (bracketDepth > 0) bracketDepth--
+      continue
+    }
+    if (ch === "(" && bracketDepth === 0) {
       const closeIndex = findMatchingParen(trimmed, i)
       if (closeIndex < 0) return trimmed
       const fnMatch = /:([a-z-]+)$/i.exec(outer)
       const fnName = fnMatch?.[1]?.toLowerCase()
-      if (fnName === "is" || fnName === "where") {
+      if (fnName === "is" || fnName === "where" || fnName === "has") {
         const inner = trimmed.slice(i + 1, closeIndex)
         const branches = splitTopLevelCommas(inner)
         if (branches.length > 0) {
@@ -243,19 +295,27 @@ function pruneSelector(selector: string): string | null {
           rebuilt += trimmed.slice(i, closeIndex + 1)
         }
       } else {
-        // Never mutate :not(...), :has(...), or other pseudo-function internals.
+        // Never mutate :not(...) or other pseudo-function internals.
         rebuilt += trimmed.slice(i, closeIndex + 1)
       }
       outer += "()"
+      tagScan += "()"
       i = closeIndex
       continue
     }
     outer += ch
     rebuilt += ch
+    if (bracketDepth === 0) tagScan += ch
   }
 
+  if (UI_CUSTOM_ELEMENT_RE.test(tagScan)) return null
+
   const outerTokens = extractTokens(outer)
-  if (outerTokens.slots.some(isBlockedSlot) || outerTokens.vhClasses.some(isBlockedVhClass)) {
+  if (
+    outerTokens.slots.some(isBlockedSlot)
+    || outerTokens.vhClasses.some(isBlockedVhClass)
+    || outerTokens.dataAttrs.some(isBlockedDataAttr)
+  ) {
     return null
   }
   return rebuilt
@@ -306,6 +366,7 @@ export function pruneViteHubUICss(code: string): string {
     let quote: string | null = null
     let depth = 0
     let braceStart = -1
+    let handled = false
 
     while (i < len) {
       const ch = code[i]!
@@ -331,6 +392,7 @@ export function pruneViteHubUICss(code: string): string {
       if (ch === ";" && depth === 0) {
         i++
         out += code.slice(wsStart, i)
+        handled = true
         break
       }
       if (ch === "{") {
@@ -342,6 +404,7 @@ export function pruneViteHubUICss(code: string): string {
           const prelude = code.slice(ruleStart, braceStart).trim()
           const body = code.slice(braceStart + 1, i)
           i++
+          handled = true
           if (prelude.startsWith("@")) {
             const wrapperMatch = WRAPPER_AT_RULE_RE.exec(prelude)
             if (wrapperMatch) {
@@ -365,10 +428,14 @@ export function pruneViteHubUICss(code: string): string {
                 kept.push(pruned)
               }
             }
-            if (!changed) {
-              out += code.slice(wsStart, i)
-            } else if (kept.length > 0) {
-              out += code.slice(wsStart, ruleStart) + kept.join(",") + "{" + body + "}"
+            if (kept.length > 0) {
+              const prunedBody = body.includes("{") ? pruneViteHubUICss(body) : body
+              const bodyChanged = prunedBody !== body
+              if (!changed && !bodyChanged) {
+                out += code.slice(wsStart, i)
+              } else if (hasCssContent(prunedBody)) {
+                out += code.slice(wsStart, ruleStart) + kept.join(",") + "{" + prunedBody + "}"
+              }
             }
           }
           break
@@ -377,7 +444,7 @@ export function pruneViteHubUICss(code: string): string {
       i++
     }
 
-    if (depth !== 0) {
+    if (!handled) {
       out += code.slice(wsStart)
       break
     }

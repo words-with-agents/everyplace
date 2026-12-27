@@ -2,11 +2,48 @@
  * Claude Code's native streaming CLI protocol. Credentials and MCP headers
  * stay in the launch environment and the initialize request, off argv.
  */
-import { createInterface } from "node:readline"
 import { claudeWindows } from "./usage-limits.js"
 import type { HarnessMcpServer } from "./index.js"
 import { claudeEvents } from "./claude-events.js"
 import { attachments, configure, inspectError, launchProcess, object, string, type Driver, type InspectOptions, type OpenOptions } from "./shared.js"
+
+const STREAM_DELTA_PREFIX = Buffer.from('{"type":"stream_event","event":{"type":"content_block_delta",')
+const DELTA_TYPE_MARKER = Buffer.from('"delta":{"type":"')
+const TEXT_DELTA_SUFFIX = Buffer.from('text_delta",')
+const INPUT_JSON_DELTA_SUFFIX = Buffer.from('input_json_delta",')
+const SIGNATURE_DELTA_SUFFIX = Buffer.from('signature_delta",')
+const PREFIX_SCAN_LIMIT = 128
+
+function matchesAt(buf: Buffer, offset: number, needle: Uint8Array): boolean {
+  for (let i = 0; i < needle.length; i++) {
+    if (buf[offset + i] !== needle[i]) return false
+  }
+  return true
+}
+
+function isIgnoredStreamDelta(buf: Buffer, start: number, end: number): boolean {
+  const len = end - start
+  if (len <= STREAM_DELTA_PREFIX.length || buf[end - 1] !== 0x7d) return false
+  if (!matchesAt(buf, start, STREAM_DELTA_PREFIX)) return false
+  const searchStart = start + STREAM_DELTA_PREFIX.length
+  const prefixEnd = end < start + PREFIX_SCAN_LIMIT ? end : start + PREFIX_SCAN_LIMIT
+  const limit = prefixEnd - DELTA_TYPE_MARKER.length
+  let typeStart = -1
+  for (let i = searchStart; i <= limit; i++) {
+    if (buf[i] === 0x22 && buf[i + 1] === 0x64 && matchesAt(buf, i, DELTA_TYPE_MARKER)) {
+      typeStart = i + DELTA_TYPE_MARKER.length
+      break
+    }
+  }
+  if (typeStart === -1 || typeStart >= prefixEnd) return false
+  const first = buf[typeStart]
+  const suffix = first === 0x74 ? TEXT_DELTA_SUFFIX
+    : first === 0x69 ? INPUT_JSON_DELTA_SUFFIX
+      : first === 0x73 ? SIGNATURE_DELTA_SUFFIX
+        : undefined
+  if (!suffix || typeStart + suffix.length > prefixEnd) return false
+  return matchesAt(buf, typeStart, suffix)
+}
 
 class MissingConversation extends Error {}
 
@@ -27,12 +64,13 @@ function connect(options: InspectOptions, args: string[], cwd?: string) {
     active?.queue.fail(error)
   }
   void process.spawned.catch(fail)
-  const lines = createInterface({ input: child.stdout, crlfDelay: Infinity })
-  lines.on("error", fail)
-  lines.on("close", () => fail(new Error("Claude Code disconnected")))
-  lines.on("line", line => {
+  const pending: Buffer[] = []
+  function processLine(buf: Buffer, start: number, end: number) {
+    if (failure) return
+    if (end > start && buf[end - 1] === 0x0d) end--
+    if (active && active.steers.size === 0 && isIgnoredStreamDelta(buf, start, end)) return
     try {
-      const frame = object(JSON.parse(line))
+      const frame = object(JSON.parse(buf.toString("utf8", start, end)))
       if (!active && frame.type === "result" && frame.is_error !== false && Array.isArray(frame.errors)) {
         const message = frame.errors.join("\n")
         return fail(message.startsWith("No conversation found with session ID:") ? new MissingConversation(message) : new Error(message))
@@ -46,7 +84,42 @@ function connect(options: InspectOptions, args: string[], cwd?: string) {
     catch (error) {
       fail(error instanceof Error ? error : new Error("Invalid Claude frame"))
     }
+  }
+  child.stdout.on("error", fail)
+  child.stdout.on("data", (raw: Buffer | string) => {
+    if (failure) return
+    const chunk = typeof raw === "string" ? Buffer.from(raw) : raw
+    let offset = 0
+    if (pending.length > 0) {
+      const nl = chunk.indexOf(0x0a)
+      if (nl === -1) {
+        pending.push(chunk)
+        return
+      }
+      if (nl > 0) pending.push(chunk.subarray(0, nl))
+      const line = pending.length === 1 ? pending[0]! : Buffer.concat(pending)
+      pending.length = 0
+      processLine(line, 0, line.length)
+      offset = nl + 1
+    }
+    while (offset < chunk.length) {
+      const nl = chunk.indexOf(0x0a, offset)
+      if (nl === -1) {
+        pending.push(offset === 0 ? chunk : chunk.subarray(offset))
+        return
+      }
+      processLine(chunk, offset, nl)
+      offset = nl + 1
+    }
   })
+  child.stdout.on("end", () => {
+    if (pending.length > 0) {
+      const line = pending.length === 1 ? pending[0]! : Buffer.concat(pending)
+      pending.length = 0
+      processLine(line, 0, line.length)
+    }
+  })
+  child.stdout.on("close", () => fail(new Error("Claude Code disconnected")))
   function send(frame: object) {
     options.signal?.throwIfAborted()
     if (failure) throw failure

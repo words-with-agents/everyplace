@@ -6,7 +6,7 @@ import { createServer, request } from "node:http"
 import { connect as connectTcp } from "node:net"
 import { hostname, tmpdir } from "node:os"
 import { join } from "node:path"
-import { test } from "node:test"
+import { describe, test } from "node:test"
 import { connectState, startConnect } from "../cli/src/connect.mjs"
 import { connectDir } from "../cli/src/connect-host.mjs"
 import { connectMethods, connectPage, peerUid, PENDING_MS } from "../cli/src/link-connect.mjs"
@@ -88,12 +88,13 @@ const keepOld = (where, tokens = old) => connectState(connectDir(where)).save(to
 const old = { origin: "https://old.example", resource: "https://old.example/api/agent/feed", clientId: "old", tokenEndpoint: "https://old.example/token", accessToken: "old-access", refreshToken: "old-refresh", expiresAt: 1 }
 const read = file => existsSync(file) ? readFileSync(file, "utf8") : undefined
 
+describe("connect link (isolated)", { concurrency: 6 }, () => {
 test("a page paired with the drop scope connects this computer to a Drop through the link, and the next poll says whether starts are allowed", async t => {
   const drop = await fakeDrop(t)
   const root = mkdtempSync(join(tmpdir(), "everyplace-drop-connect-"))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const { env, where } = fixtures(root)
-  const served = await startLink({ where, env, siteOrigin: SITE, logger, port: await freePort(), tailscale: false })
+  const served = await startLink({ where, env, siteOrigin: SITE, logger, port: await freePort(), tailscale: false, connectOptions: { idleMs: 20, gapMs: 10 } })
   t.after(() => served.close())
   const page = await pairDevice(env, "browser", "--drop")
   const link = page.open()
@@ -215,28 +216,6 @@ test("a refused consent clears the sign-in and a failed exchange keeps the exist
   await assert.rejects(call("connect.finish", reply), { code: "host:connect_no_sign_in" })
 })
 
-test("the machine checks the origin and what the Drop says about itself", async t => {
-  const { where, call } = machine(t)
-  for (const origin of ["http://drop.example", "https://drop.example/app", "https://drop.example/?next=1", "https://user:pass@drop.example", "https://drop.example#x", "ftp://drop.example", "drop.example", undefined, 7])
-    await assert.rejects(call("connect.begin", { origin }), { code: "host:connect_origin" }, String(origin))
-
-  const other = await fakeDrop(t, { resource: "https://elsewhere.example/api/agent/feed" })
-  await assert.rejects(call("connect.begin", { origin: other.origin }), { code: "host:connect_discovery" })
-  assert.equal(other.seen.register.length, 0, "no client is registered with a Drop that names another resource")
-
-  const calls = []
-  let named
-  t.mock.method(globalThis, "fetch", async url => {
-    calls.push(String(url))
-    if (String(url).includes("oauth-protected-resource")) return Response.json({ resource: "https://drop.example/api/agent/feed", authorization_servers: ["https://drop.example/api/auth"] })
-    return Response.json({ authorization_endpoint: "https://drop.example/authorize", token_endpoint: "https://drop.example/token", registration_endpoint: "https://drop.example/register", ...named })
-  })
-  for (named of [{ authorization_endpoint: "http://drop.example/authorize" }, { authorization_endpoint: "https://other.example/authorize" }, { token_endpoint: "https://other.example/token" }, { registration_endpoint: "https://other.example/register" }])
-    await assert.rejects(call("connect.begin", { origin: "https://drop.example" }), { code: "host:connect_discovery", message: /on another site/ })
-  assert.ok(calls.every(url => !url.endsWith("/register")))
-  assert.equal(read(appFile(where, "https://drop.example", "token.json")), undefined)
-})
-
 test("a Drop that redirects the registration or the code elsewhere gets no further", async t => {
   const elsewhere = []
   const target = createServer((req, res) => {
@@ -298,7 +277,7 @@ async function servedPage(t) {
   const root = mkdtempSync(join(tmpdir(), "everyplace-drop-page-"))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const { env, where } = fixtures(root)
-  const served = await startLink({ where, env, siteOrigin: SITE, logger, port: await freePort(), tailscale: false, connectPort: 0 })
+  const served = await startLink({ where, env, siteOrigin: SITE, logger, port: await freePort(), tailscale: false, connectPort: 0, connectOptions: { idleMs: 20, gapMs: 10 } })
   t.after(() => served.close())
   const port = served.connectPort
   const self = { origin: `http://127.0.0.1:${port}`, "sec-fetch-site": "same-origin" }
@@ -522,4 +501,28 @@ test("serve says so when another program holds the page's port, and warns agains
   t.after(() => served.close())
   assert.equal(served.connectPort, undefined)
   assert.match(said.join("\n"), /is taken by another program.*Don't connect from it/)
+})
+})
+
+// Serial: mocks globalThis.fetch.
+test("the machine checks the origin and what the Drop says about itself", async t => {
+  const { where, call } = machine(t)
+  for (const origin of ["http://drop.example", "https://drop.example/app", "https://drop.example/?next=1", "https://user:pass@drop.example", "https://drop.example#x", "ftp://drop.example", "drop.example", undefined, 7])
+    await assert.rejects(call("connect.begin", { origin }), { code: "host:connect_origin" }, String(origin))
+
+  const other = await fakeDrop(t, { resource: "https://elsewhere.example/api/agent/feed" })
+  await assert.rejects(call("connect.begin", { origin: other.origin }), { code: "host:connect_discovery" })
+  assert.equal(other.seen.register.length, 0, "no client is registered with a Drop that names another resource")
+
+  const calls = []
+  let named
+  t.mock.method(globalThis, "fetch", async url => {
+    calls.push(String(url))
+    if (String(url).includes("oauth-protected-resource")) return Response.json({ resource: "https://drop.example/api/agent/feed", authorization_servers: ["https://drop.example/api/auth"] })
+    return Response.json({ authorization_endpoint: "https://drop.example/authorize", token_endpoint: "https://drop.example/token", registration_endpoint: "https://drop.example/register", ...named })
+  })
+  for (named of [{ authorization_endpoint: "http://drop.example/authorize" }, { authorization_endpoint: "https://other.example/authorize" }, { token_endpoint: "https://other.example/token" }, { registration_endpoint: "https://other.example/register" }])
+    await assert.rejects(call("connect.begin", { origin: "https://drop.example" }), { code: "host:connect_discovery", message: /on another site/ })
+  assert.ok(calls.every(url => !url.endsWith("/register")))
+  assert.equal(read(appFile(where, "https://drop.example", "token.json")), undefined)
 })

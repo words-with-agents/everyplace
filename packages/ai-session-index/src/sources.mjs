@@ -14,6 +14,427 @@ const TERMINAL_EVENTS = new Set(["task_complete", "turn_aborted", "task_failed"]
 const isRecord = value => value !== null && typeof value === "object" && !Array.isArray(value)
 const hashString = value => createHash("sha256").update(value).digest("hex")
 
+const FAST_WIN = 512
+const AMBIGUOUS = Symbol("ambiguous")
+const B_TYPE = Buffer.from('"type"')
+const B_SESSION_ID = Buffer.from('"sessionId"')
+const B_CWD = Buffer.from('"cwd"')
+const B_TIMESTAMP = Buffer.from('"timestamp"')
+const B_MCP_PREFIX = Buffer.from("mcp__")
+const K_FORKED_FROM = { full: Buffer.from('"forkedFrom"'), anchor: Buffer.from('From"'), offset: 7 }
+const K_ENTRYPOINT = { full: Buffer.from('"entrypoint"'), anchor: Buffer.from('ypoint"'), offset: 5 }
+const K_IS_META = { full: Buffer.from('"isMeta"'), anchor: Buffer.from('Meta"'), offset: 3 }
+const K_ROLE = { full: Buffer.from('"role"'), anchor: Buffer.from('role"'), offset: 1 }
+const K_TEXT = { full: Buffer.from('"text"'), anchor: Buffer.from('xt"'), offset: 3 }
+const K_TOOL_USE_RESULT = { full: Buffer.from('"toolUseResult"'), anchor: Buffer.from('UseResult"'), offset: 5 }
+const K_TIMESTAMP = { full: B_TIMESTAMP, anchor: Buffer.from('stamp"'), offset: 5 }
+const K_SESSION_ID = { full: B_SESSION_ID, anchor: Buffer.from('Id"'), offset: 8 }
+const K_CWD = { full: B_CWD, anchor: Buffer.from('cwd"'), offset: 1 }
+const CLAUDE_SKIP_TYPES = new Set(["progress", "file-history-snapshot", "system", "summary"])
+const CODEX_SKIP_RESPONSE_TYPES = new Set(["reasoning", "function_call_output", "custom_tool_call_output"])
+const CODEX_SKIP_EVENT_TYPES = new Set(["token_count", "agent_reasoning", "agent_message"])
+
+const isJsonWs = b => b === 0x20 || b === 0x09 || b === 0x0a || b === 0x0d
+
+// Searches for a quoted JSON token via a rare-first-byte SIMD anchor (e.g. `From"` for `"forkedFrom"`),
+// then verifies the full token and an unescaped leading `"`.
+function findKey(buf, spec, from = 0) {
+  const { full, anchor, offset } = spec
+  let pos = from + offset
+  for (let tries = 0; tries < 64; tries++) {
+    const idx = buf.indexOf(anchor, pos)
+    if (idx === -1) return -1
+    const q = idx - offset
+    if (q >= from && q + full.length <= buf.length && buf.compare(full, 0, full.length, q, q + full.length) === 0) {
+      if (q === 0 || buf[q - 1] !== 0x5c) return q
+      let bs = 0
+      for (let j = q - 1; j >= 0 && buf[j] === 0x5c; j--) bs++
+      if ((bs & 1) === 0) return q
+    }
+    pos = idx + anchor.length
+  }
+  return buf.length
+}
+
+const hasKey = (buf, spec, from = 0) => findKey(buf, spec, from) !== -1
+
+function findTopProperty(buf, spec, from = 0) {
+  const q = findKey(buf, spec, from)
+  if (q <= 0 || q >= buf.length) return -1
+  const prev = buf[q - 1]
+  if (prev !== 0x2c && prev !== 0x7b && !isJsonWs(prev)) return -1
+  let i = q + spec.full.length
+  while (i < buf.length && isJsonWs(buf[i])) i++
+  return i < buf.length && buf[i] === 0x3a ? q : -1
+}
+
+function readPlainString(buf, quotePos, limit) {
+  const start = quotePos + 1
+  for (let i = start; i < limit; i++) {
+    const b = buf[i]
+    if (b === 0x22) return { value: buf.toString("utf8", start, i), end: i + 1 }
+    if (b === 0x5c || b < 0x20) return AMBIGUOUS
+  }
+  return null
+}
+
+function skipJsonString(buf, quotePos, limit) {
+  for (let i = quotePos + 1; i < limit; i++) {
+    const b = buf[i]
+    if (b === 0x5c) {
+      i++
+      continue
+    }
+    if (b === 0x22) return i + 1
+  }
+  return -1
+}
+
+function skipJsonValue(buf, pos, limit) {
+  if (pos >= limit) return -1
+  const first = buf[pos]
+  if (first === 0x22) return skipJsonString(buf, pos, limit)
+  if (first === 0x7b || first === 0x5b) {
+    let depth = 1
+    let i = pos + 1
+    while (i < limit && depth > 0) {
+      const b = buf[i]
+      if (b === 0x22) {
+        i = skipJsonString(buf, i, limit)
+        if (i === -1) return -1
+        continue
+      }
+      if (b === 0x7b || b === 0x5b) depth++
+      else if (b === 0x7d || b === 0x5d) depth--
+      i++
+    }
+    return depth === 0 ? i : -1
+  }
+  let i = pos
+  while (i < limit && !isJsonWs(buf[i]) && buf[i] !== 0x2c && buf[i] !== 0x7d && buf[i] !== 0x5d) i++
+  return i
+}
+
+function tailDepthAfter(tail, pos, wantDepth) {
+  let depth = 0
+  let arrDepth = 0
+  let inStr = false
+  let esc = false
+  for (let i = pos; i < tail.length; i++) {
+    const b = tail[i]
+    if (inStr) {
+      if (esc) esc = false
+      else if (b === 0x5c) esc = true
+      else if (b === 0x22) inStr = false
+      continue
+    }
+    if (b === 0x22) inStr = true
+    else if (b === 0x7b) {
+      if (depth <= wantDepth) return 0
+      depth++
+    } else if (b === 0x7d) {
+      depth--
+      if (depth < wantDepth) return 0
+    } else if (b === 0x5b) {
+      arrDepth++
+    } else if (b === 0x5d) {
+      arrDepth--
+      if (arrDepth < 0) return 0
+    }
+  }
+  return inStr || arrDepth !== 0 ? 0 : depth
+}
+
+function extractTailString(tail, keyBuf, wantDepth = -1) {
+  const idx = tail.lastIndexOf(keyBuf)
+  if (idx === -1) return undefined
+  if (idx > 0) {
+    const prev = tail[idx - 1]
+    if (prev !== 0x2c && prev !== 0x7b && !isJsonWs(prev)) return AMBIGUOUS
+  }
+  let i = idx + keyBuf.length
+  while (i < tail.length && isJsonWs(tail[i])) i++
+  if (i >= tail.length || tail[i] !== 0x3a) return AMBIGUOUS
+  i++
+  while (i < tail.length && isJsonWs(tail[i])) i++
+  if (i >= tail.length || tail[i] !== 0x22) return AMBIGUOUS
+  const str = readPlainString(tail, i, tail.length)
+  if (str === null || str === AMBIGUOUS) return AMBIGUOUS
+  let after = str.end
+  while (after < tail.length && isJsonWs(tail[after])) after++
+  if (after >= tail.length || (tail[after] !== 0x2c && tail[after] !== 0x7d)) return AMBIGUOUS
+  if (tailDepthAfter(tail, after, wantDepth) !== wantDepth) return AMBIGUOUS
+  return str.value
+}
+
+function scanMessageFirstBlock(head, pos, limit) {
+  let i = pos
+  while (i < limit && isJsonWs(head[i])) i++
+  if (i >= limit || head[i] !== 0x7b) return null
+  i++
+  while (i < limit) {
+    while (i < limit && isJsonWs(head[i])) i++
+    if (i >= limit || head[i] === 0x7d) break
+    if (head[i] !== 0x22) return AMBIGUOUS
+    const k = readPlainString(head, i, limit)
+    if (k === AMBIGUOUS) return AMBIGUOUS
+    if (k === null) break
+    i = k.end
+    while (i < limit && isJsonWs(head[i])) i++
+    if (i >= limit || head[i] !== 0x3a) return AMBIGUOUS
+    i++
+    while (i < limit && isJsonWs(head[i])) i++
+    if (i >= limit) break
+    if (k.value === "content") {
+      if (head[i] !== 0x5b) return AMBIGUOUS
+      i++
+      while (i < limit && isJsonWs(head[i])) i++
+      if (i >= limit || head[i] !== 0x7b) return AMBIGUOUS
+      i++
+      let blockType
+      let blockAfter = i
+      while (i < limit) {
+        while (i < limit && isJsonWs(head[i])) i++
+        if (i >= limit || head[i] === 0x7d) break
+        if (head[i] !== 0x22) return AMBIGUOUS
+        const bk = readPlainString(head, i, limit)
+        if (bk === AMBIGUOUS) return AMBIGUOUS
+        if (bk === null) break
+        i = bk.end
+        while (i < limit && isJsonWs(head[i])) i++
+        if (i >= limit || head[i] !== 0x3a) return AMBIGUOUS
+        i++
+        while (i < limit && isJsonWs(head[i])) i++
+        if (i >= limit) break
+        if (bk.value === "type") {
+          if (head[i] !== 0x22) return AMBIGUOUS
+          const bv = readPlainString(head, i, limit)
+          if (bv === AMBIGUOUS) return AMBIGUOUS
+          if (bv === null) break
+          blockType = bv.value
+          blockAfter = bv.end
+          i = bv.end
+        } else if (bk.value === "is_error") {
+          return AMBIGUOUS
+        } else {
+          const next = skipJsonValue(head, i, limit)
+          if (next === -1) break
+          i = next
+        }
+        while (i < limit && isJsonWs(head[i])) i++
+        if (i < limit && head[i] === 0x2c) i++
+        else break
+      }
+      return blockType ? { blockType, blockAfter } : null
+    }
+    const next = skipJsonValue(head, i, limit)
+    if (next === -1) break
+    i = next
+    while (i < limit && isJsonWs(head[i])) i++
+    if (i < limit && head[i] === 0x2c) i++
+    else break
+  }
+  return null
+}
+
+function scanCodexPayload(head, pos, limit) {
+  let i = pos
+  while (i < limit && isJsonWs(head[i])) i++
+  if (i >= limit || head[i] !== 0x7b) return AMBIGUOUS
+  i++
+  let payloadType
+  while (i < limit) {
+    while (i < limit && isJsonWs(head[i])) i++
+    if (i >= limit || head[i] === 0x7d) break
+    if (head[i] !== 0x22) return AMBIGUOUS
+    const k = readPlainString(head, i, limit)
+    if (k === AMBIGUOUS) return AMBIGUOUS
+    if (k === null) break
+    i = k.end
+    while (i < limit && isJsonWs(head[i])) i++
+    if (i >= limit || head[i] !== 0x3a) return AMBIGUOUS
+    i++
+    while (i < limit && isJsonWs(head[i])) i++
+    if (i >= limit) break
+    if (k.value === "type") {
+      if (head[i] !== 0x22) return AMBIGUOUS
+      const v = readPlainString(head, i, limit)
+      if (v === AMBIGUOUS) return AMBIGUOUS
+      if (v === null) break
+      payloadType = v.value
+      i = v.end
+    } else if (k.value === "role") {
+      return AMBIGUOUS
+    } else {
+      const next = skipJsonValue(head, i, limit)
+      if (next === -1) break
+      i = next
+    }
+    while (i < limit && isJsonWs(head[i])) i++
+    if (i < limit && head[i] === 0x2c) i++
+    else break
+  }
+  return payloadType ? { payloadType } : null
+}
+
+function scanSearchHead(head, claude) {
+  const limit = head.length
+  let i = 1
+  const out = {
+    type: undefined,
+    sessionId: undefined,
+    cwd: undefined,
+    timestamp: undefined,
+    payloadType: undefined,
+    blockType: undefined,
+    blockAfter: 0,
+  }
+  while (i < limit) {
+    while (i < limit && isJsonWs(head[i])) i++
+    if (i >= limit || head[i] === 0x7d) break
+    if (head[i] !== 0x22) return null
+    const k = readPlainString(head, i, limit)
+    if (k === AMBIGUOUS) return null
+    if (k === null) break
+    i = k.end
+    while (i < limit && isJsonWs(head[i])) i++
+    if (i >= limit || head[i] !== 0x3a) return null
+    i++
+    while (i < limit && isJsonWs(head[i])) i++
+    if (i >= limit) break
+    const key = k.value
+    if (key === "forkedFrom" || key === "entrypoint" || key === "isMeta") {
+      if (head[i] === 0x66 || head[i] === 0x6e) {
+        const next = skipJsonValue(head, i, limit)
+        if (next === -1) return null
+        const tok = head.toString("ascii", i, next)
+        if (tok !== "false" && tok !== "null") return null
+        i = next
+      } else {
+        return null
+      }
+    } else if (key === "type" || key === "sessionId" || key === "cwd" || key === "timestamp") {
+      if (head[i] === 0x6e && (key === "sessionId" || key === "cwd")) {
+        const next = skipJsonValue(head, i, limit)
+        if (next === -1 || head.toString("ascii", i, next) !== "null") return null
+        i = next
+      } else if (head[i] !== 0x22) {
+        return null
+      } else {
+        const v = readPlainString(head, i, limit)
+        if (v === AMBIGUOUS) return null
+        if (v === null) break
+        out[key] = v.value
+        i = v.end
+      }
+    } else if (claude && key === "message") {
+      const msg = scanMessageFirstBlock(head, i, limit)
+      if (msg === AMBIGUOUS) return null
+      if (msg) {
+        out.blockType = msg.blockType
+        out.blockAfter = msg.blockAfter
+      }
+      const next = skipJsonValue(head, i, limit)
+      if (next === -1) break
+      i = next
+    } else if (!claude && key === "payload") {
+      const p = scanCodexPayload(head, i, limit)
+      if (p === AMBIGUOUS) return null
+      if (p) out.payloadType = p.payloadType
+      const next = skipJsonValue(head, i, limit)
+      if (next === -1) break
+      i = next
+    } else {
+      const next = skipJsonValue(head, i, limit)
+      if (next === -1) break
+      i = next
+    }
+    while (i < limit && isJsonWs(head[i])) i++
+    if (i < limit && head[i] === 0x2c) i++
+    else break
+  }
+  return out
+}
+
+// Fast-path for large (>512 B) search lines. Returns true when handled without JSON.parse,
+// false when the caller must fall back to JSON.parse.
+function trySkipSearchLine(line, claude, ctxState) {
+  const len = line.length
+  if (len <= FAST_WIN || line[0] !== 0x7b || line[len - 1] !== 0x7d) return false
+  const head = line.subarray(0, FAST_WIN)
+  const tail = line.subarray(len - FAST_WIN)
+  const info = scanSearchHead(head, claude)
+  if (!info) return false
+
+  let type = info.type
+  if (type === undefined) {
+    type = extractTailString(tail, B_TYPE, -1)
+    if (type === AMBIGUOUS || type === undefined) return false
+  }
+
+  let timestamp = info.timestamp
+  if (timestamp === undefined) {
+    timestamp = extractTailString(tail, B_TIMESTAMP, -1)
+    if (timestamp === AMBIGUOUS) return false
+    if (timestamp === undefined && hasKey(line, K_TIMESTAMP)) return false
+  }
+
+  if (!claude) {
+    if (type === "response_item") {
+      if (CODEX_SKIP_RESPONSE_TYPES.has(info.payloadType)) {
+        return !hasKey(line, K_ROLE)
+      }
+      if (info.payloadType === "function_call" || info.payloadType === "custom_tool_call") {
+        return line.indexOf(B_MCP_PREFIX) === -1 && !hasKey(line, K_ROLE)
+      }
+      return false
+    }
+    if (type === "event_msg") {
+      return CODEX_SKIP_EVENT_TYPES.has(info.payloadType)
+    }
+    return false
+  }
+
+  const isSkipType = CLAUDE_SKIP_TYPES.has(type)
+  const isAssistant = type === "assistant"
+  const isUserToolResult = type === "user"
+    && info.blockType === "tool_result"
+    && ctxState.mcpIds.size === 0
+    && ctxState.state.via !== undefined
+    && !ctxState.state.command
+  if (!isSkipType && !isAssistant && !isUserToolResult) return false
+
+  let sessionId = info.sessionId
+  if (sessionId === undefined) {
+    sessionId = extractTailString(tail, B_SESSION_ID, -1)
+    if (sessionId === AMBIGUOUS) return false
+    if (sessionId === undefined && hasKey(line, K_SESSION_ID)) return false
+  }
+  let cwdVal = info.cwd
+  if (cwdVal === undefined) {
+    cwdVal = extractTailString(tail, B_CWD, -1)
+    if (cwdVal === AMBIGUOUS) return false
+    if (cwdVal === undefined && hasKey(line, K_CWD)) return false
+  }
+
+  const metaChanges = ctxState.wouldChangeMeta(sessionId, cwdVal)
+  if (metaChanges && hasKey(line, K_FORKED_FROM)) return false
+
+  if (isAssistant) {
+    if (line.indexOf(B_MCP_PREFIX) !== -1) return false
+  } else if (isUserToolResult) {
+    if (hasKey(tail, K_IS_META) || hasKey(tail, K_ENTRYPOINT)) return false
+    const turIdx = findTopProperty(line, K_TOOL_USE_RESULT, info.blockAfter)
+    if (turIdx === -1) {
+      if (hasKey(line, K_TEXT, info.blockAfter)) return false
+      if (hasKey(line, K_IS_META)) return false
+    }
+  }
+
+  if (metaChanges) ctxState.applyClaudeMeta(sessionId, cwdVal)
+  return true
+}
+
 // Keep only minimal parser flags in persisted cursors so neither prompts,
 // tool payloads, nor foreign project paths ever enter the cache database.
 function snapshotState(claude, state) {
@@ -169,7 +590,28 @@ function transcript(home, source, path, stat, projects, record, search, buffer, 
       if (!pendingTurn) openCheckpoint = null
     }
 
-    const done = readFd(fd, stat, startOffset, null, (text, _ctx, lineStart) => {
+    const fastCtx = search
+      ? {
+          mcpIds,
+          state,
+          wouldChangeMeta(nextSession, nextCwd) {
+            return Boolean((nextSession && nextSession !== session) || (nextCwd && nextCwd !== cwd))
+          },
+          applyClaudeMeta(nextSession, nextCwd) {
+            if (nextSession && nextSession !== session) {
+              flush()
+              session = nextSession
+              cwd = undefined
+            }
+            if (nextCwd && nextCwd !== cwd) {
+              flush()
+              cwd = nextCwd
+            }
+          },
+        }
+      : null
+
+    const handleParsedLine = (text, lineStart) => {
       const preLineIndex = context.lineIndex
       const preSession = session
       const preCwd = cwd
@@ -271,7 +713,28 @@ function transcript(home, source, path, stat, projects, record, search, buffer, 
       }
       const mcpRecord = extractMcpRecord(claude, row, p, event, mcpIds)
       if (mcpRecord) currentTurn().records.push(mcpRecord)
-    }, { strict: true, buffer })
+    }
+
+    const done = search
+      ? readFd(fd, stat, startOffset, null, (buf, start, end, _ctx, lineStart) => {
+          let s = start
+          let e = end
+          while (s < e && isJsonWs(buf[s])) s++
+          while (e > s && isJsonWs(buf[e - 1])) e--
+          if (s === e) {
+            context.lineIndex++
+            return
+          }
+          if (e - s > FAST_WIN && buf[s] === 0x7b && buf[e - 1] === 0x7d) {
+            fastCtx.mcpIds = mcpIds
+            if (trySkipSearchLine(buf.subarray(s, e), claude, fastCtx)) {
+              context.lineIndex++
+              return
+            }
+          }
+          handleParsedLine(buf.toString("utf8", s, e), lineStart)
+        }, { strict: true, buffer, raw: true })
+      : readFd(fd, stat, startOffset, null, (text, _ctx, lineStart) => handleParsedLine(text, lineStart), { strict: true, buffer })
 
     let nextCursor = null
     if (search && resumeOptions) {

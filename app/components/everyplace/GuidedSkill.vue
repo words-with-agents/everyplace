@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { Item, WorkspaceDetail } from "../../../shared/workspace"
-import { skillSlug } from "../../../shared/skill-import"
+import { skillSlug } from "../../../shared/skill-slug"
 import { SKILL_NAME } from "../../../shared/item-rules"
 import { examples, instructions, newDraft } from "~/utils/guided-skill"
 import { workflowBody, type Workflow } from "~/utils/workflows"

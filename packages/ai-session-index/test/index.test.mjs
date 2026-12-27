@@ -1044,3 +1044,147 @@ test("assistant-only session metadata cannot persist nested payloads", t => {
   search({ query: "needle" })
   assert.equal(readFileSync(join(cache, readdirSync(cache)[0])).includes("nestedSentinel"), false)
 })
+
+test("readNew raw mode delivers zero-copy buffers, joins lines spanning 1 MiB chunks, and enforces MAX_LINE", t => {
+  const { file } = fixture(t)
+  const chunk = 1 << 20
+  const buffer = Buffer.allocUnsafe(chunk)
+  const spanning = "a".repeat(chunk - 8) + "🌿" + "b".repeat(2048)
+  const content = "short-1\n" + spanning + "\nshort-2\n"
+  writeFileSync(file, content + "unfinished")
+
+  const seen = []
+  const cursor = readNew(file, statSync(file), null, (buf, start, end, _ctx, lineStart, lineEnd) => {
+    assert.ok(Buffer.isBuffer(buf))
+    seen.push({ text: buf.toString("utf8", start, end), lineStart, lineEnd })
+  }, { buffer, strict: true, raw: true })
+
+  assert.equal(cursor.offset, Buffer.byteLength(content))
+  assert.deepEqual(seen.map(x => x.text), ["short-1", spanning, "short-2"])
+  assert.equal(seen[0].lineStart, 0)
+  assert.equal(seen[1].lineStart, Buffer.byteLength("short-1\n"))
+  assert.equal(seen[2].lineEnd, Buffer.byteLength(content))
+
+  // Oversized line enforcement in raw mode matches string mode.
+  const hugeFile = file + ".huge"
+  writeFileSync(hugeFile, Buffer.alloc((16 << 20) + 1, 120))
+  appendFileSync(hugeFile, "\nok\n")
+  const rawLens = []
+  readNew(hugeFile, statSync(hugeFile), null, (buf, start, end) => rawLens.push(end - start), { raw: true })
+  assert.deepEqual(rawLens, [2])
+  assert.throws(() => readNew(hugeFile, statSync(hugeFile), null, () => {}, { strict: true, raw: true }), { code: "ERR_TRANSCRIPT_LINE_TOO_LARGE" })
+})
+
+test("search raw-buffer fast-path skips large noise lines and falls back on all edge cases while search:false stays strict", t => {
+  const { home, project, other, env, file, search } = fixture(t)
+  const pad = 'heavy \\"quoted\\" '.repeat(50) // > 800 B
+  const codexFile = join(home, "codex/sessions/rollout-fastpath.jsonl")
+
+  // 1. Happy path: large Claude progress, non-MCP assistant, single-tool_result user (with toolUseResult),
+  //    and Codex reasoning / function_call_output / custom_tool_call_output / token_count skip JSON.parse.
+  writeFileSync(file, encode(
+    { ...claude(project, "needle fast-start"), uuid: "u-fast-1", timestamp: "2026-10-22T11:00:00Z" },
+    { type: "progress", sessionId: "native", cwd: project, timestamp: "2026-10-22T11:00:01Z", data: { type: "bash_progress", output: pad } },
+    { type: "assistant", sessionId: "native", cwd: project, timestamp: "2026-10-22T11:00:02Z", message: { content: [{ type: "tool_use", id: "r1", name: "Read", input: { body: pad } }] } },
+    {
+      type: "user", sessionId: "native", cwd: project, timestamp: "2026-10-22T11:00:03Z",
+      message: { role: "user", content: [{ type: "tool_result", tool_use_id: "r1", content: pad }] },
+      toolUseResult: { type: "text", file: { content: pad } },
+    },
+  ))
+  writeFileSync(codexFile, encode(
+    { timestamp: "2026-10-22T11:00:00Z", type: "session_meta", payload: { id: "cx-fast", cwd: project } },
+    { timestamp: "2026-10-22T11:00:01Z", type: "event_msg", payload: { type: "task_started", turn_id: "t-fast" } },
+    { timestamp: "2026-10-22T11:00:02Z", type: "event_msg", payload: { type: "user_message", message: "needle codex-fast" } },
+    { timestamp: "2026-10-22T11:00:03Z", type: "response_item", payload: { type: "reasoning", encrypted_content: pad } },
+    { timestamp: "2026-10-22T11:00:04Z", type: "response_item", payload: { type: "function_call_output", call_id: "c1", output: pad } },
+    { timestamp: "2026-10-22T11:00:05Z", type: "response_item", payload: { type: "custom_tool_call_output", call_id: "c2", output: pad } },
+    { timestamp: "2026-10-22T11:00:06Z", type: "event_msg", payload: { type: "token_count", info: { blob: pad } } },
+    { timestamp: "2026-10-22T11:00:07Z", type: "event_msg", payload: { type: "task_complete" } },
+  ))
+
+  const parsedPayloads = []
+  const origParse = JSON.parse
+  const parseMock = t.mock.method(JSON, "parse", (text, ...args) => {
+    parsedPayloads.push(String(text))
+    return origParse(text, ...args)
+  })
+  let res
+  try {
+    res = search({ query: "needle" })
+  } finally {
+    parseMock.mock.restore()
+  }
+  assert.equal(res.skipped, 0)
+  assert.deepEqual(res.matches.map(m => m.excerpt).sort(), ["needle codex-fast", "needle fast-start"])
+  assert.equal(parsedPayloads.some(s => s.includes("bash_progress") || s.includes("encrypted_content") || s.includes("custom_tool_call_output") || s.includes("token_count")), false)
+
+  // 2. Edge cases: forkedFrom / entrypoint / isMeta / is_error at middle/end of >512 B lines,
+  //    multi-block Claude user (tool_result + text), Claude tool_result while mcpIds.size > 0,
+  //    escaped metadata fields (\" / \\ / \uXXXX), and >1 MiB chunk boundary spanning.
+  const chunkPad = "c".repeat((1 << 20) + 128)
+  const escapedCwd = JSON.stringify(project).replace("/", "\\/")
+  const edgeLines = [
+    // Line starting a turn with MCP tool call (mcpIds.size > 0).
+    JSON.stringify({ timestamp: "2026-10-22T11:10:00Z", ...claude(project, "needle mcp-edge"), uuid: "u-mcp" }),
+    JSON.stringify({ timestamp: "2026-10-22T11:10:01Z", type: "assistant", sessionId: "native", cwd: project, message: { content: [{ type: "tool_use", id: "mcp-call-1", name: "mcp__drop__publish", input: { pad } }] } }),
+    // Large single tool_result while mcpIds.size > 0 MUST NOT skip, and is_error at end of >512 B line must be recorded.
+    JSON.stringify({ timestamp: "2026-10-22T11:10:02Z", type: "user", sessionId: "native", cwd: project, message: { content: [{ type: "tool_result", tool_use_id: "mcp-call-1", content: pad, is_error: true }] } }),
+    // forkedFrom in the middle of a >512 B line with a different cwd must NOT switch cwd or flush the turn.
+    JSON.stringify({ timestamp: "2026-10-22T11:10:03Z", type: "progress", sessionId: "native", cwd: other, data: pad, forkedFrom: { sessionId: "parent" }, tailPad: pad }),
+    // Separate turn followed by multi-block Claude user (tool_result + wake text) >512 B: must fall back and mark actor="automation".
+    JSON.stringify({ timestamp: "2026-10-22T11:10:04Z", ...claude(project, "needle wake-turn"), uuid: "u-wake-turn" }),
+    JSON.stringify({ timestamp: "2026-10-22T11:10:05Z", type: "user", uuid: "u-multi", sessionId: "native", cwd: project, message: { content: [{ type: "tool_result", tool_use_id: "r2", content: pad }, { type: "text", text: "<task-notification><task-id>t1</task-id><status>completed</status><summary>done</summary></task-notification>" }] }, extra: pad }),
+    // isMeta at middle of >512 B line must fall back to JSON.parse and NOT be indexed as a human prompt.
+    JSON.stringify({ timestamp: "2026-10-22T11:10:06Z", type: "user", uuid: "u-meta", sessionId: "native", cwd: project, message: { content: [{ type: "tool_result", tool_use_id: "r3", content: pad }, { type: "text", text: "needle meta-hidden" }] }, isMeta: true, tailPad: pad }),
+    // Escaped cwd (\/) and escaped sessionId (\u0073) in >512 B line must fall back and switch session/cwd cleanly.
+    `{"timestamp":"2026-10-22T11:10:07Z","type":"progress","sessionId":"\\u0073-esc","cwd":${escapedCwd},"data":${JSON.stringify(pad)}}`,
+    JSON.stringify({ timestamp: "2026-10-22T11:10:08Z", type: "user", uuid: "u-esc", sessionId: "s-esc", cwd: project, message: { content: "needle escaped-meta" } }),
+    // >1 MiB line spanning chunk boundary (progress + user prompt after it).
+    JSON.stringify({ timestamp: "2026-10-22T11:10:09Z", type: "progress", sessionId: "s-esc", cwd: project, data: chunkPad }),
+    JSON.stringify({ timestamp: "2026-10-22T11:10:10Z", type: "user", uuid: "u-span", sessionId: "s-esc", cwd: project, message: { content: "needle after-1mib-span" } }),
+    // entrypoint at end of >512 B record must fall back to JSON.parse.
+    JSON.stringify({ timestamp: "2026-10-22T11:10:11Z", type: "user", uuid: "u-ep", sessionId: "s-ep", cwd: project, message: { content: [{ type: "tool_result", tool_use_id: "r4", content: pad }] }, entrypoint: "t3-code" }),
+  ]
+  writeFileSync(file, edgeLines.join("\n") + "\n")
+
+  const edgeParsed = []
+  const edgeMock = t.mock.method(JSON, "parse", (text, ...args) => {
+    edgeParsed.push(String(text))
+    return origParse(text, ...args)
+  })
+  let edgeRes
+  try {
+    edgeRes = search({ query: "needle" })
+  } finally {
+    edgeMock.mock.restore()
+  }
+  assert.equal(edgeRes.skipped, 0)
+  const byTurn = new Map(edgeRes.matches.map(m => [m.turn, m]))
+  assert.equal(byTurn.get("u-mcp")?.tools[0]?.status, "failure", "MCP tool_result while mcpIds.size > 0 with trailing is_error")
+  assert.equal(edgeParsed.some(s => s.includes("u-multi")), true, "multi-block tool_result + text must fall back to JSON.parse")
+  assert.equal(edgeParsed.some(s => s.includes("u-meta")), true, "isMeta in middle must fall back to JSON.parse")
+  assert.equal(edgeParsed.some(s => s.includes("u-ep")), true, "entrypoint at end must fall back to JSON.parse")
+  assert.equal(edgeParsed.some(s => s.includes("forkedFrom")), true, "forkedFrom in middle must fall back to JSON.parse")
+  assert.equal(byTurn.has("u-meta"), false, "isMeta in middle must not be indexed as human prompt")
+  assert.equal(byTurn.get("u-esc")?.link, "claude:s-esc", "escaped sessionId/cwd metadata")
+  assert.equal(byTurn.get("u-span")?.excerpt, "needle after-1mib-span", "prompt after >1 MiB spanning line")
+
+  // Also verify multi-block tool_result + wake text sets actor="automation" identically to non-search strict scan.
+  const searchTurns = []
+  const strictTurns = []
+  scanTranscripts(home, "claude", new Set([project]), (_p, _r, read) => read(turn => searchTurns.push(turn)), false, { search: true, env })
+  scanTranscripts(home, "claude", new Set([project]), (_p, _r, read) => read(turn => strictTurns.push(turn)), false, { search: false, env })
+  assert.equal(searchTurns.find(tr => tr.runId === JSON.stringify(["native", "u-wake-turn"]))?.actor, "automation")
+  assert.equal(
+    searchTurns.find(tr => tr.runId === JSON.stringify(["native", "u-wake-turn"]))?.actor,
+    strictTurns.find(tr => tr.runId === JSON.stringify(["native", "u-wake-turn"]))?.actor,
+  )
+
+  // 3. Strict search:false workflow scan must still throw SyntaxError on corrupt >512 B lines,
+  //    and search:true must catch truncated >512 B lines as skipped: 1.
+  const corruptBig = `{"type":"progress","sessionId":"native","cwd":${JSON.stringify(project)},"timestamp":"2026-10-22T11:20:00Z","data":"${"x".repeat(600)}` // truncated, missing closing quote & brace
+  writeFileSync(file, encode(claude(project, "needle before-corrupt")) + corruptBig + "\n")
+  assert.equal(search({ query: "needle before-corrupt" }).skipped, 1)
+  assert.throws(() => scanTranscripts(home, "claude", new Set([project]), (_p, _r, read) => read(() => {}), false, { env }), SyntaxError)
+})

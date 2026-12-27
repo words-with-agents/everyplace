@@ -102,7 +102,7 @@ const portFree = port => new Promise((resolve, reject) => {
  * It also reads the feed of every app this computer is connected to (Everyplace Connect), and `connectPort` serves
  * the loopback page that connects it to one (link-connect.mjs).
  */
-export async function startLink({ where, env, siteOrigin, logger, port = DEFAULT_PORT, origins = [], tailscale = true, tailscalePort = 443, tunnel, publicPort = 0, tunnelOptions, say = () => {}, methods, connectPort }) {
+export async function startLink({ where, env, siteOrigin, logger, port = DEFAULT_PORT, origins = [], tailscale = true, tailscalePort = 443, tunnel, publicPort = 0, tunnelOptions, say = () => {}, methods, connectPort, connectOptions }) {
   const {
     buildPairingLink, createPairingAuthority, filePairingStore, loadMachineKey,
     loopbackRoute, tailscaleRoute, createEventLog, createMachineEndpoint, createSpanRecorder,
@@ -131,7 +131,7 @@ export async function startLink({ where, env, siteOrigin, logger, port = DEFAULT
   const sessions = createSessions({ sources: sessionSources(env, where), events, recorder, logger, t3Dir, sendable: sender.describe })
   const machine = hostname().slice(0, 80)
   const state = connectDir(where)
-  const connect = startConnect({ dir: state, host: createHost({ dir: state, where, env, t3Dir, sessions, sender, logger }), logger, joinRoom, label: machine })
+  const connect = startConnect({ dir: state, host: createHost({ dir: state, where, env, t3Dir, sessions, sender, logger }), logger, joinRoom, label: machine, ...connectOptions })
   const table = { ...buildMethods(sessions, sender), ...connectMethods({ connect, siteOrigin, logger }), ...historyMethods({ where }), ...activityMethods({ where, env }) }
   const published = []
   const endpoints = () => published.map(route => route.endpoint)

@@ -4,7 +4,7 @@ import { test } from "node:test"
 import { transformSync } from "esbuild"
 import * as vue from "vue"
 import { compileScript, parse } from "vue/compiler-sfc"
-import { skillSlug } from "../shared/skill-import.ts"
+import { skillSlug } from "../shared/skill-slug.ts"
 import { newDraft } from "../app/utils/guided-skill.ts"
 import { recommended, savedWorkflow, workflowBody } from "../app/utils/workflows.ts"
 import catalog from "../public/executor-catalog.json" with { type: "json" }
@@ -41,11 +41,25 @@ test("chat-only drafts and recommendations reopen with their original instructio
 
 test("shared, imported and manually restructured skills stay in the full editor", () => {
   const item = skill(recommended[0]!.draft)
+  const replaceJson = (raw: string) => item.body.replace(/^# everyplace-workflow: .+$/m, `# everyplace-workflow: ${raw}`)
   for (const change of [
     { kind: "instruction" as const }, { source: "repo" }, { managed: true }, { shared: true }, { name: "renamed" },
     { body: item.body.replace("workflow: {", "workflow: invalid") },
     { body: item.body.replace("Start with:", "Read:") },
     { body: item.body + "\nAnother rule\n" },
+    { body: replaceJson("null") },
+    { body: replaceJson("[]") },
+    { body: replaceJson('"text"') },
+    { body: replaceJson("{}") },
+    { body: replaceJson('{"inputs":[],"outputs":[]}') },
+    { body: replaceJson('{"inputs":[],"outputs":[],"check":123}') },
+    { body: replaceJson('{"inputs":"nope","outputs":[],"check":""}') },
+    { body: replaceJson('{"inputs":[],"outputs":null,"check":""}') },
+    { body: replaceJson('{"inputs":[null],"outputs":[],"check":""}') },
+    { body: replaceJson('{"inputs":[[]],"outputs":[],"check":""}') },
+    { body: replaceJson('{"inputs":[{"id":"a"}],"outputs":[],"check":""}') },
+    { body: replaceJson('{"inputs":[{"id":1,"name":"A"}],"outputs":[],"check":""}') },
+    { body: replaceJson('{"inputs":[],"outputs":[{"id":"a","name":2}],"check":""}') },
   ]) assert.equal(savedWorkflow({ ...item, ...change }), undefined)
 })
 
@@ -57,7 +71,7 @@ test("WorkflowsView skips recomputing workflow groups when workspace heartbeats 
   const mod: { exports: { default?: vue.ComponentOptions } } = { exports: {} }
   const modules: Record<string, unknown> = {
     vue,
-    "../../../shared/skill-import": { skillSlug },
+    "../../../shared/skill-slug": { skillSlug },
     "~/utils/guided-skill": { newDraft },
     "~/utils/workflows": {
       recommended,

@@ -111,8 +111,7 @@ test("Workspace.vue gates /executor-catalog.json fetch to connections/plugins vi
 
   const route = vue.reactive<{ path: string; query: Record<string, string | undefined> }>({ path: "/dashboard", query: {} })
   let catalogLoads = 0
-  const catalogStatus = vue.ref<"idle" | "pending" | "success" | "error">("idle")
-  const catalogData = vue.shallowRef<unknown[] | undefined>(undefined)
+  let failNextCatalog = false
   let keydownHandler: ((event: Record<string, unknown>) => void) | undefined
   let paletteEmit: ((event: string) => void) | undefined
   const stubComponent = { render: () => null }
@@ -199,19 +198,16 @@ test("Workspace.vue gates /executor-catalog.json fetch to connections/plugins vi
         error: vue.ref(null),
       })
     },
-    useFetch: (url: string) => {
+    $fetch: async (url: string) => {
       if (url === `/executor-catalog.json?v=${connectionCatalog.logoSpriteVersion}`) {
-        return {
-          data: catalogData,
-          status: catalogStatus,
-          execute: async () => {
-            catalogLoads++
-            catalogStatus.value = "success"
-            catalogData.value = []
-          },
+        catalogLoads++
+        if (failNextCatalog) {
+          failNextCatalog = false
+          throw new Error("retry")
         }
+        return []
       }
-      return { data: vue.ref(null), status: vue.ref("idle"), execute: async () => {} }
+      return null
     },
     provideComputerScope: () => vue.ref(null),
     navigateTo: () => {},
@@ -234,7 +230,7 @@ test("Workspace.vue gates /executor-catalog.json fetch to connections/plugins vi
   })
   const app = renderer.createApp(Wrapper)
   app.config.warnHandler = () => {}
-  for (const name of ["UiDropdownMenu", "UiIcon", "UiAvatar", "UiButton", "UiTooltip", "UiModal", "ClientOnly"]) {
+  for (const name of ["UiDropdownMenu", "LazyUiDropdownMenu", "UiIcon", "UiAvatar", "UiButton", "UiTooltip", "LazyUiTooltip", "UiModal", "LazyUiModal", "ClientOnly"]) {
     app.component(name, stubComponent)
   }
   app.mount({ tag: "root", props: {}, children: [], parent: null, focus() {}, scrollTo() {} })
@@ -252,32 +248,22 @@ test("Workspace.vue gates /executor-catalog.json fetch to connections/plugins vi
 
   // Switching to /connections loads catalog immediately.
   route.path = "/connections"
+  await new Promise(resolve => setImmediate(resolve))
   await vue.nextTick()
   assert.equal(catalogLoads, 1, "/connections should fetch /executor-catalog.json")
 
-  // Reset to idle on /dashboard, then verify /plugins loads catalog too.
+  // Switching to /plugins reuses the loaded catalog; CommandPalette @load-catalog can explicitly reload it.
   route.path = "/dashboard"
   await vue.nextTick()
-  catalogStatus.value = "idle"
-  catalogData.value = undefined
-  route.path = "/plugins"
-  await vue.nextTick()
-  assert.equal(catalogLoads, 2, "/plugins should fetch /executor-catalog.json")
-
-  // Reset to idle on /dashboard, open CommandPalette (Cmd/Ctrl+K) and emit loadCatalog -> triggers loadCatalog().
-  route.path = "/dashboard"
-  await vue.nextTick()
-  catalogStatus.value = "idle"
-  catalogData.value = undefined
-  assert.equal(catalogLoads, 2)
   assert.equal(paletteEmit, undefined, "CommandPalette is not mounted until opened")
   keydownHandler?.({ key: "k", ctrlKey: true, metaKey: false, altKey: false, shiftKey: false, isComposing: false, preventDefault() {} })
   await new Promise(resolve => setImmediate(resolve))
   await vue.nextTick()
   assert.ok(paletteEmit, "CommandPalette mounts when search opens")
   paletteEmit("loadCatalog")
+  await new Promise(resolve => setImmediate(resolve))
   await vue.nextTick()
-  assert.equal(catalogLoads, 3, "CommandPalette @load-catalog must still trigger catalog fetch")
+  assert.equal(catalogLoads, 2, "CommandPalette @load-catalog must still trigger catalog fetch")
 })
 
 test("HomeView.vue polls teleproxy every 60s when visible, refreshes on stale visibilitychange, and tracks teleproxy/workspace changes", async (t) => {
@@ -548,7 +534,7 @@ test("Workspace.vue bootstraps index and active workspace in one /api/workspaces
   })
   const app = renderer.createApp(Wrapper)
   app.config.warnHandler = () => {}
-  for (const name of ["UiDropdownMenu", "UiIcon", "UiAvatar", "UiButton", "UiTooltip", "UiModal", "ClientOnly"]) {
+  for (const name of ["UiDropdownMenu", "LazyUiDropdownMenu", "UiIcon", "UiAvatar", "UiButton", "UiTooltip", "LazyUiTooltip", "UiModal", "LazyUiModal", "ClientOnly"]) {
     app.component(name, stubComponent)
   }
   app.mount({ tag: "root", props: {}, children: [], parent: null, focus() {}, scrollTo() {} })

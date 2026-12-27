@@ -1,9 +1,10 @@
 import assert from "node:assert/strict"
-import { spawnSync } from "node:child_process"
+import { execFile } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { test, type TestContext } from "node:test"
+import { describe, test, type TestContext } from "node:test"
+import { promisify } from "node:util"
 // @ts-expect-error plain JavaScript package
 import { apply } from "../cli/src/apply.mjs"
 // @ts-expect-error plain JavaScript package
@@ -305,6 +306,8 @@ test("publishing refuses hidden files, links, likely credentials and non-text co
   await assert.rejects(preview(), /private file/)
 })
 
+const execFileAsync = promisify(execFile)
+
 function githubPublishing(t: TestContext, failure?: "directory" | "ancestor" | "pulls" | "protected") {
   const { home } = setup(t)
   const dir = folder(home)
@@ -340,26 +343,33 @@ const response = {
 }
 console.log(JSON.stringify(response[path]))
 `, { mode: 0o755 })
-  const run = (login: string, ...flags: string[]) => {
-    const result = spawnSync(process.execPath, [
-      new URL("../cli/bin/everyplace.mjs", import.meta.url).pathname, "skills", "publish", dir,
-      "--github", "acme/tools", "--login", login, "--json", ...flags,
-    ], { cwd: home, env: { HOME: home, PATH: home + ":" + process.env.PATH }, encoding: "utf8" })
-    if (result.error) throw result.error
-    return result
+  const run = async (login: string, ...flags: string[]) => {
+    try {
+      const { stdout, stderr } = await execFileAsync(process.execPath, [
+        new URL("../cli/bin/everyplace.mjs", import.meta.url).pathname, "skills", "publish", dir,
+        "--github", "acme/tools", "--login", login, "--json", ...flags,
+      ], { cwd: home, env: { HOME: home, PATH: home + ":" + process.env.PATH }, encoding: "utf8" })
+      return { status: 0, stdout, stderr }
+    } catch (error) {
+      if (error && typeof error === "object" && "stdout" in error && "stderr" in error && "code" in error && typeof error.code === "number") {
+        return { status: error.code, stdout: String(error.stdout), stderr: String(error.stderr) }
+      }
+      throw error
+    }
   }
   const requests = () => readFileSync(calls, "utf8").trim().split("\n").map(line => JSON.parse(line))
   return { run, calls, requests }
 }
 
-test("GitHub publishing previews offline and commits the folder on a new branch as the expected user", t => {
+describe("GitHub skill publishing", { concurrency: 4 }, () => {
+test("GitHub publishing previews offline and commits the folder on a new branch as the expected user", async t => {
   const { run, calls, requests } = githubPublishing(t)
-  const preview = run("octo")
+  const preview = await run("octo")
   assert.equal(preview.status, 0, preview.stderr)
   assert.deepEqual(JSON.parse(preview.stdout).paths, ["skills/review/SKILL.md", "skills/review/references/list.md"])
   assert.equal(existsSync(calls), false)
-  assert.match(run("wrong", "--yes").stderr, /expected one/)
-  const published = run("octo", "--yes")
+  assert.match((await run("wrong", "--yes")).stderr, /expected one/)
+  const published = await run("octo", "--yes")
   assert.equal(published.status, 0, published.stderr)
   const callsMade = requests()
   assert.ok(callsMade.some(call => call.path === "repos/acme/tools/commits?per_page=1&sha=stable"))
@@ -377,29 +387,29 @@ test("GitHub publishing previews offline and commits the folder on a new branch 
   assert.equal(JSON.parse(published.stdout).url, `https://github.com/acme/tools/compare/stable...everyplace/review-${"d".repeat(12)}`)
 })
 
-test("GitHub publishing refuses file and directory collisions before writing", t => {
+test("GitHub publishing refuses file and directory collisions before writing", async t => {
   for (const [collision, path] of [["directory", "skills/review/references/list.md"], ["ancestor", "skills/review/references"]] as const) {
     const { run, requests } = githubPublishing(t, collision)
-    const published = run("octo", "--yes")
+    const published = await run("octo", "--yes")
     assert.notEqual(published.status, 0)
     assert.ok(published.stderr.includes(`GitHub path collision at ${path}.`), published.stderr)
     assert.equal(requests().some(call => call.body), false)
   }
 })
 
-test("GitHub publishing can open a pull request or fast-forward the default branch", t => {
+test("GitHub publishing can open a pull request or fast-forward the default branch", async t => {
   const { run, calls, requests } = githubPublishing(t)
-  assert.match(run("octo", "--direct", "--pr", "--yes").stderr, /Choose either/)
-  assert.equal(JSON.parse(run("octo", "--direct").stdout).mode, "direct")
-  assert.equal(JSON.parse(run("octo", "--pr").stdout).mode, "pr")
+  assert.match((await run("octo", "--direct", "--pr", "--yes")).stderr, /Choose either/)
+  assert.equal(JSON.parse((await run("octo", "--direct")).stdout).mode, "direct")
+  assert.equal(JSON.parse((await run("octo", "--pr")).stdout).mode, "pr")
   assert.equal(existsSync(calls), false)
-  const direct = run("octo", "--direct", "--yes")
+  const direct = await run("octo", "--direct", "--yes")
   assert.equal(direct.status, 0, direct.stderr)
   assert.equal(JSON.parse(direct.stdout).url, "https://github.com/acme/tools/commit/" + "d".repeat(40))
   assert.deepEqual(requests().filter(r => r.body).slice(2), [{
     method: "PATCH", path: "repos/acme/tools/git/refs/heads/stable", body: { sha: "d".repeat(40), force: false },
   }])
-  const pull = run("octo", "--pr", "--yes")
+  const pull = await run("octo", "--pr", "--yes")
   assert.equal(pull.status, 0, pull.stderr)
   assert.equal(JSON.parse(pull.stdout).url, "https://github.com/acme/tools/pull/42")
   const head = "everyplace/review-" + "d".repeat(12)
@@ -409,19 +419,20 @@ test("GitHub publishing can open a pull request or fast-forward the default bran
   ])
 })
 
-test("GitHub publishing keeps the selected mode if a write fails", t => {
+test("GitHub publishing keeps the selected mode if a write fails", async t => {
   const pr = githubPublishing(t, "pulls")
-  const partial = pr.run("octo", "--pr", "--yes")
+  const partial = await pr.run("octo", "--pr", "--yes")
   assert.notEqual(partial.status, 0)
   assert.ok(partial.stderr.includes("https://github.com/acme/tools/compare/stable...everyplace/review-"))
   assert.equal(pr.requests().at(-1).path, "repos/acme/tools/pulls")
   assert.equal(pr.requests().some(r => r.method === "PATCH"), false)
 
   const direct = githubPublishing(t, "protected")
-  const refused = direct.run("octo", "--direct", "--yes")
+  const refused = await direct.run("octo", "--direct", "--yes")
   assert.notEqual(refused.status, 0)
   assert.match(refused.stderr, /branch rules/)
   assert.equal(direct.requests().at(-1).path, "repos/acme/tools/git/refs/heads/stable")
+})
 })
 
 test("import previews and syncs a personal collection and refuses to replace a different release", async t => {
