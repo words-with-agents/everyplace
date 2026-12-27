@@ -2532,3 +2532,119 @@ test("lazy dual-payload results support Object.freeze, Object.seal, and text-fir
   assert.equal(data.textFirstJson, JSON.stringify(textFirstResult))
   assert.deepEqual(data.textFirstStructured, smallStructured)
 })
+
+test("frozen lazy gateway results reject writes identically regardless of read-before-freeze order while sealed writes still work", async t => {
+  const { runScript, closeWarm } = await import("../cli/src/gateway-code.mjs")
+  await closeWarm()
+  t.after(() => closeWarm())
+
+  const structuredContent = { greeting: "🚀漢字", ok: true }
+  const text = JSON.stringify(structuredContent)
+  const sameResult = { content: [{ type: "text", text }], structuredContent }
+
+  const outcome = await runScript(`
+    const inspect = obj => {
+      const contentDesc = Object.getOwnPropertyDescriptor(obj, "content")
+      const structuredDesc = Object.getOwnPropertyDescriptor(obj, "structuredContent")
+      const beforeContent = obj.content
+      const beforeStructured = obj.structuredContent
+
+      obj.content = []
+      obj.structuredContent = {}
+      const sloppyUnchanged = [obj.content === beforeContent, obj.structuredContent === beforeStructured]
+
+      let strictContentError = null
+      try {
+        ;(() => { "use strict"; obj.content = [] })()
+      } catch (err) {
+        strictContentError = err.name
+      }
+
+      let strictStructuredError = null
+      try {
+        ;(() => { "use strict"; obj.structuredContent = {} })()
+      } catch (err) {
+        strictStructuredError = err.name
+      }
+
+      return {
+        isFrozen: Object.isFrozen(obj),
+        contentDesc: {
+          writable: contentDesc.writable,
+          enumerable: contentDesc.enumerable,
+          configurable: contentDesc.configurable,
+          hasGet: "get" in contentDesc,
+          hasSet: "set" in contentDesc,
+        },
+        structuredDesc: {
+          writable: structuredDesc.writable,
+          enumerable: structuredDesc.enumerable,
+          configurable: structuredDesc.configurable,
+          hasGet: "get" in structuredDesc,
+          hasSet: "set" in structuredDesc,
+        },
+        sloppyUnchanged,
+        strictContentError,
+        strictStructuredError,
+        json: JSON.stringify(obj),
+      }
+    }
+
+    const freezeFirst = Object.freeze(await call("s.same", {}))
+    const readFirst = await call("s.same", {})
+    void readFirst.content
+    Object.freeze(readFirst)
+
+    const deletedBeforeFreeze = await call("s.same", {})
+    delete deletedBeforeFreeze.content
+    Object.freeze(deletedBeforeFreeze)
+
+    const sealed = Object.seal(await call("s.same", {}))
+    const sealedStructuredLazyBeforeWrite = typeof Object.getOwnPropertyDescriptor(sealed, "structuredContent")?.get === "function"
+    sealed.content = []
+    const sealedStructuredLazyAfterWrite = typeof Object.getOwnPropertyDescriptor(sealed, "structuredContent")?.get === "function"
+
+    return {
+      freezeFirst: inspect(freezeFirst),
+      readFirst: inspect(readFirst),
+      deletedBeforeFreeze: {
+        hasContent: "content" in deletedBeforeFreeze,
+        keys: Object.keys(deletedBeforeFreeze),
+        greeting: deletedBeforeFreeze.structuredContent.greeting,
+      },
+      sealed: {
+        isSealed: Object.isSealed(sealed),
+        sealedStructuredLazyBeforeWrite,
+        sealedStructuredLazyAfterWrite,
+        content: sealed.content,
+        structuredOk: sealed.structuredContent.ok,
+      },
+    }
+  `, async () => ({ result: sameResult }))
+
+  assert.equal(outcome.stopped, undefined, outcome.stopped)
+  const data = JSON.parse(outcome.text)
+  const expectedFrozen = {
+    isFrozen: true,
+    contentDesc: { writable: false, enumerable: true, configurable: false, hasGet: false, hasSet: false },
+    structuredDesc: { writable: false, enumerable: true, configurable: false, hasGet: false, hasSet: false },
+    sloppyUnchanged: [true, true],
+    strictContentError: "TypeError",
+    strictStructuredError: "TypeError",
+    json: JSON.stringify(sameResult),
+  }
+  assert.deepEqual(data.freezeFirst, expectedFrozen)
+  assert.deepEqual(data.readFirst, expectedFrozen)
+  assert.deepEqual(data.deletedBeforeFreeze, {
+    hasContent: false,
+    keys: ["structuredContent"],
+    greeting: "🚀漢字",
+  })
+  assert.deepEqual(data.sealed, {
+    isSealed: true,
+    sealedStructuredLazyBeforeWrite: true,
+    sealedStructuredLazyAfterWrite: true,
+    content: [],
+    structuredOk: true,
+  })
+})

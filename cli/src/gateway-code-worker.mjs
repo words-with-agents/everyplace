@@ -138,44 +138,65 @@ async function runOne(code, runId) {
       const stringCtor = manage(context.getProp(context.global, "String"))
       const stringProto = manage(context.getProp(stringCtor, "prototype"))
       const slice = manage(context.getProp(stringProto, "slice"))
-      const makeLazyResult = manage(context.unwrapResult(context.evalCode(`((defineProperty, getOwnPropertyDescriptor, parse) => (getContent, getStructured, sameText, reversed) => {
-        const obj = {}
-        const def = (name, load) => {
-          let loaded = false
-          let cached
-          defineProperty(obj, name, {
-            enumerable: true,
-            configurable: true,
-            get() {
+      const makeLazyResult = manage(context.unwrapResult(context.evalCode(`((Obj, defineProperty, getOwnPropertyDescriptor, origFreeze, parse, WeakMapCtor) => {
+        const lazyMaterialize = new WeakMapCtor()
+        const mapGet = WeakMapCtor.prototype.get.bind(lazyMaterialize)
+        const mapSet = WeakMapCtor.prototype.set.bind(lazyMaterialize)
+        const mapDelete = WeakMapCtor.prototype.delete.bind(lazyMaterialize)
+        Obj.freeze = ({
+          freeze(value) {
+            const materialize = mapGet(value)
+            if (materialize) {
+              materialize()
+              mapDelete(value)
+            }
+            return origFreeze(value)
+          },
+        }).freeze
+        return (getContent, getStructured, sameText, reversed) => {
+          const obj = {}
+          let frozen = false
+          const def = (name, load) => {
+            let loaded = false
+            let cached
+            const get = () => {
               if (!loaded) {
                 cached = load()
                 loaded = true
               }
-              if (getOwnPropertyDescriptor(obj, name)?.configurable) {
-                defineProperty(obj, name, { value: cached, writable: true, enumerable: true, configurable: true })
+              const desc = getOwnPropertyDescriptor(obj, name)
+              if (desc?.configurable) {
+                defineProperty(obj, name, { value: cached, writable: true, enumerable: desc.enumerable, configurable: true })
               }
               return cached
-            },
-            set(value) {
+            }
+            const set = value => {
+              if (frozen) return
               cached = value
               loaded = true
-              if (getOwnPropertyDescriptor(obj, name)?.configurable) {
-                defineProperty(obj, name, { value, writable: true, enumerable: true, configurable: true })
+              const desc = getOwnPropertyDescriptor(obj, name)
+              if (desc?.configurable) {
+                defineProperty(obj, name, { value, writable: true, enumerable: desc.enumerable, configurable: true })
               }
-            },
+            }
+            defineProperty(obj, name, { enumerable: true, configurable: true, get, set })
+            return () => {
+              const desc = getOwnPropertyDescriptor(obj, name)
+              if (desc?.get === get && desc.configurable) get()
+            }
+          }
+          const loadContent = () => sameText ? [{ type: "text", text: getContent() }] : parse(getContent())
+          const loadStructured = () => parse(getStructured())
+          const m1 = reversed ? def("structuredContent", loadStructured) : def("content", loadContent)
+          const m2 = reversed ? def("content", loadContent) : def("structuredContent", loadStructured)
+          mapSet(obj, () => {
+            frozen = true
+            m1()
+            m2()
           })
+          return obj
         }
-        const loadContent = () => sameText ? [{ type: "text", text: getContent() }] : parse(getContent())
-        const loadStructured = () => parse(getStructured())
-        if (reversed) {
-          def("structuredContent", loadStructured)
-          def("content", loadContent)
-        } else {
-          def("content", loadContent)
-          def("structuredContent", loadStructured)
-        }
-        return obj
-      })(Object.defineProperty, Object.getOwnPropertyDescriptor, JSON.parse)`)))
+      })(Object, Object.defineProperty, Object.getOwnPropertyDescriptor, Object.freeze, JSON.parse, WeakMap)`)))
 
       const stopped = message => ({ stopped: message })
       const isString = handle => context.typeof(handle) === "string"
