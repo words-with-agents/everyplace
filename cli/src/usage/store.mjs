@@ -72,8 +72,8 @@ export function isDailyCacheOk(db) {
 }
 
 export function dailyCacheReady(db) {
-  const tables = db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name IN ('meta', 'daily_summary', 'daily_tokens')").get()?.n
-  if (tables !== 3) return false
+  const tables = db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name IN ('meta', 'daily_summary', 'daily_tokens', 'daily_model_costs')").get()?.n
+  if (tables !== 4) return false
   return isDailyCacheOk(db)
 }
 
@@ -91,6 +91,7 @@ export function open(data, { create = true } = {}) {
   mkdirSync(join(data, "usage"), { recursive: true, mode: 0o700 })
   if (!create) return new DatabaseSync(file, { readOnly: true })
   const db = openLocalStore(file)
+  const hadModelCosts = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'daily_model_costs'").get())
   db.exec(`
     PRAGMA cache_size = -16384;
     CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -113,9 +114,17 @@ export function open(data, { create = true } = {}) {
       calls INTEGER NOT NULL, input INTEGER, cache_read INTEGER, cache_write INTEGER, output INTEGER,
       PRIMARY KEY (day, source, name)
     ) WITHOUT ROWID;
+    -- 2 years, same as events, pruned with events
+    CREATE TABLE IF NOT EXISTS daily_model_costs (
+      day TEXT NOT NULL, name TEXT NOT NULL, actor TEXT NOT NULL, project TEXT NOT NULL,
+      calls INTEGER NOT NULL,
+      input INTEGER NOT NULL, cache_read INTEGER NOT NULL, cache_write INTEGER NOT NULL, output INTEGER NOT NULL,
+      measured_calls INTEGER NOT NULL, measured_usd REAL NOT NULL,
+      est_input INTEGER NOT NULL, est_cache_read INTEGER NOT NULL, est_cache_write INTEGER NOT NULL, est_output INTEGER NOT NULL,
+      PRIMARY KEY (day, name, actor, project)
+    ) WITHOUT ROWID;
     CREATE INDEX IF NOT EXISTS session_end ON events (end_ts) WHERE kind = 'session';
     CREATE INDEX IF NOT EXISTS events_ts ON events (coalesce(ts, end_ts));
-    CREATE INDEX IF NOT EXISTS events_model_ts ON events (ts) WHERE kind = 'model';
     CREATE TRIGGER IF NOT EXISTS events_daily_insert AFTER INSERT ON events
     WHEN EXISTS (SELECT 1 FROM meta WHERE key = 'daily_cache_ok')
     BEGIN
@@ -131,7 +140,38 @@ export function open(data, { create = true } = {}) {
     BEGIN
       DELETE FROM meta WHERE key = 'daily_cache_ok';
     END;
+    CREATE TRIGGER IF NOT EXISTS model_attribution_daily_insert AFTER INSERT ON model_attribution
+    WHEN EXISTS (SELECT 1 FROM meta WHERE key = 'daily_cache_ok')
+    BEGIN
+      DELETE FROM meta WHERE key = 'daily_cache_ok';
+    END;
+    CREATE TRIGGER IF NOT EXISTS model_attribution_daily_update AFTER UPDATE ON model_attribution
+    WHEN EXISTS (SELECT 1 FROM meta WHERE key = 'daily_cache_ok')
+    BEGIN
+      DELETE FROM meta WHERE key = 'daily_cache_ok';
+    END;
+    CREATE TRIGGER IF NOT EXISTS model_attribution_daily_delete AFTER DELETE ON model_attribution
+    WHEN EXISTS (SELECT 1 FROM meta WHERE key = 'daily_cache_ok')
+    BEGIN
+      DELETE FROM meta WHERE key = 'daily_cache_ok';
+    END;
+    CREATE TRIGGER IF NOT EXISTS session_state_daily_insert AFTER INSERT ON session_state
+    WHEN EXISTS (SELECT 1 FROM meta WHERE key = 'daily_cache_ok')
+    BEGIN
+      DELETE FROM meta WHERE key = 'daily_cache_ok';
+    END;
+    CREATE TRIGGER IF NOT EXISTS session_state_daily_update AFTER UPDATE ON session_state
+    WHEN EXISTS (SELECT 1 FROM meta WHERE key = 'daily_cache_ok')
+    BEGIN
+      DELETE FROM meta WHERE key = 'daily_cache_ok';
+    END;
+    CREATE TRIGGER IF NOT EXISTS session_state_daily_delete AFTER DELETE ON session_state
+    WHEN EXISTS (SELECT 1 FROM meta WHERE key = 'daily_cache_ok')
+    BEGIN
+      DELETE FROM meta WHERE key = 'daily_cache_ok';
+    END;
   `)
+  if (!hadModelCosts) clearDailyCacheOk(db)
   const version = db.prepare("PRAGMA user_version")
   if (version.get().user_version < 4) {
     try {
@@ -149,7 +189,11 @@ export function open(data, { create = true } = {}) {
     }
   }
   db.exec(`
-    CREATE INDEX IF NOT EXISTS events_skill_ts ON events (coalesce(ts, end_ts)) WHERE kind = 'skill' AND name IS NOT NULL;
+    DROP INDEX IF EXISTS events_model_ts;
+    CREATE INDEX IF NOT EXISTS events_model_ts_cov ON events (ts, id, name, session, input, cache_read, cache_write, output) WHERE kind = 'model';
+    CREATE INDEX IF NOT EXISTS model_attribution_measured ON model_attribution (id) WHERE cost_usd IS NOT NULL;
+    DROP INDEX IF EXISTS events_skill_ts;
+    CREATE INDEX IF NOT EXISTS events_skill_name_ts ON events (name, coalesce(ts, end_ts)) WHERE kind = 'skill' AND name IS NOT NULL;
     CREATE INDEX IF NOT EXISTS events_invocation ON events (invocation_id) WHERE invocation_id IS NOT NULL;
     CREATE INDEX IF NOT EXISTS events_session_activity ON events (source, session, coalesce(ts, end_ts)) WHERE kind IS NOT NULL AND kind NOT IN ('model', 'session') AND name IS NOT NULL;
   `)
@@ -262,47 +306,69 @@ export const recentQuery = `SELECT * FROM (${rows}) WHERE at >= ? AND at < ? ORD
 
 export const skillSamplesQuery = `
   WITH skills AS (
-    SELECT e.rowid, e.id, e.invocation_id, e.end_ts, coalesce(e.ts, e.end_ts) AS at, e.source, e.session, e.kind, e.name, e.server, e.error,
-      CASE WHEN e.duration_ms IS NOT NULL THEN e.duration_ms WHEN e.end_ts > e.ts THEN e.end_ts - e.ts END AS dur,
-      CASE WHEN e.server != '' THEN e.server || '/' || e.name ELSE e.name END AS label,
+    SELECT e.rowid, coalesce(e.ts, e.end_ts) AS at,
       row_number() OVER (PARTITION BY e.name ORDER BY coalesce(e.ts, e.end_ts), e.rowid) AS occurrence
     FROM events e
     WHERE e.kind = 'skill' AND e.name IS NOT NULL
-      AND coalesce(e.ts, e.end_ts) >= ?1 AND coalesce(e.ts, e.end_ts) < ?2
+      AND +coalesce(e.ts, e.end_ts) >= ?1 AND +coalesce(e.ts, e.end_ts) < ?2
       AND NOT EXISTS (
         SELECT 1 FROM events inv
         WHERE inv.invocation_id = e.id
           AND coalesce(inv.ts, inv.end_ts) >= ?1 AND coalesce(inv.ts, inv.end_ts) < ?2
           AND inv.kind IS NOT NULL AND inv.kind NOT IN ('model', 'session') AND inv.name IS NOT NULL
       )
-  ), samples AS (
-    SELECT * FROM skills WHERE occurrence % 3 = 1 ORDER BY at DESC, rowid DESC LIMIT ?3 OFFSET ?4
-  ), sample_sessions AS MATERIALIZED (
-    SELECT DISTINCT source, session FROM samples WHERE session IS NOT NULL
-  ), session_calls AS (
-    SELECT e.rowid, e.source, e.session, e.kind, coalesce(e.ts, e.end_ts) AS at,
-      CASE WHEN e.server != '' THEN e.server || '/' || e.name ELSE e.name END AS label
-    FROM sample_sessions ss
-    CROSS JOIN events e
-    WHERE e.source = ss.source AND e.session = ss.session
-      AND e.kind IS NOT NULL AND e.kind NOT IN ('model', 'session') AND e.name IS NOT NULL
-      AND coalesce(e.ts, e.end_ts) >= ?1 AND coalesce(e.ts, e.end_ts) < ?2
-      AND NOT EXISTS (
-        SELECT 1 FROM events inv
-        WHERE inv.invocation_id = e.id
-          AND coalesce(inv.ts, inv.end_ts) >= ?1 AND coalesce(inv.ts, inv.end_ts) < ?2
-          AND inv.kind IS NOT NULL AND inv.kind NOT IN ('model', 'session') AND inv.name IS NOT NULL
-      )
+  ), picked AS MATERIALIZED (
+    SELECT rowid, at, occurrence FROM skills WHERE occurrence % 3 = 1 ORDER BY at DESC, rowid DESC LIMIT ?3 OFFSET ?4
   ), context AS (
-    SELECT rowid, lag(label) OVER history AS previous, lead(label) OVER history AS next,
-           lag(kind) OVER history AS previous_kind
-    FROM session_calls
-    WINDOW history AS (PARTITION BY source, session ORDER BY at, rowid)
+    SELECT p.rowid, e.id, e.invocation_id, e.end_ts, p.at, e.source, e.session, e.kind, e.name, e.server, e.error,
+      CASE WHEN e.duration_ms IS NOT NULL THEN e.duration_ms WHEN e.end_ts > e.ts THEN e.end_ts - e.ts END AS dur,
+      CASE WHEN e.server != '' THEN e.server || '/' || e.name ELSE e.name END AS label,
+      p.occurrence,
+      (
+        SELECT prev.rowid FROM events prev
+        WHERE e.session IS NOT NULL
+          AND prev.source = e.source AND prev.session = e.session
+          AND prev.kind IS NOT NULL AND prev.kind NOT IN ('model', 'session') AND prev.name IS NOT NULL
+          AND coalesce(prev.ts, prev.end_ts) >= ?1 AND coalesce(prev.ts, prev.end_ts) <= p.at
+          AND (coalesce(prev.ts, prev.end_ts) < p.at OR prev.rowid < e.rowid)
+          AND NOT EXISTS (
+            SELECT 1 FROM events inv
+            WHERE inv.invocation_id = prev.id
+              AND coalesce(inv.ts, inv.end_ts) >= ?1 AND coalesce(inv.ts, inv.end_ts) < ?2
+              AND inv.kind IS NOT NULL AND inv.kind NOT IN ('model', 'session') AND inv.name IS NOT NULL
+          )
+        ORDER BY coalesce(prev.ts, prev.end_ts) DESC, prev.rowid DESC
+        LIMIT 1
+      ) AS prev_rowid,
+      (
+        SELECT nxt.rowid FROM events nxt
+        WHERE e.session IS NOT NULL
+          AND nxt.source = e.source AND nxt.session = e.session
+          AND nxt.kind IS NOT NULL AND nxt.kind NOT IN ('model', 'session') AND nxt.name IS NOT NULL
+          AND coalesce(nxt.ts, nxt.end_ts) >= p.at AND coalesce(nxt.ts, nxt.end_ts) < ?2
+          AND (coalesce(nxt.ts, nxt.end_ts) > p.at OR nxt.rowid > e.rowid)
+          AND NOT EXISTS (
+            SELECT 1 FROM events inv
+            WHERE inv.invocation_id = nxt.id
+              AND coalesce(inv.ts, inv.end_ts) >= ?1 AND coalesce(inv.ts, inv.end_ts) < ?2
+              AND inv.kind IS NOT NULL AND inv.kind NOT IN ('model', 'session') AND inv.name IS NOT NULL
+          )
+        ORDER BY coalesce(nxt.ts, nxt.end_ts) ASC, nxt.rowid ASC
+        LIMIT 1
+      ) AS next_rowid
+    FROM picked p
+    JOIN events e ON e.rowid = p.rowid
   )
-  SELECT samples.*, context.previous, context.next, context.previous_kind, call.error AS read_error
-  FROM samples LEFT JOIN context ON context.rowid = samples.rowid
-  LEFT JOIN events AS call ON call.id = samples.invocation_id
-  ORDER BY samples.at DESC, samples.rowid DESC`
+  SELECT c.rowid, c.id, c.invocation_id, c.end_ts, c.at, c.source, c.session, c.kind, c.name, c.server, c.error, c.dur, c.label, c.occurrence,
+    CASE WHEN prev_e.server != '' THEN prev_e.server || '/' || prev_e.name ELSE prev_e.name END AS previous,
+    CASE WHEN next_e.server != '' THEN next_e.server || '/' || next_e.name ELSE next_e.name END AS next,
+    prev_e.kind AS previous_kind,
+    call.error AS read_error
+  FROM context c
+  LEFT JOIN events AS prev_e ON prev_e.rowid = c.prev_rowid
+  LEFT JOIN events AS next_e ON next_e.rowid = c.next_rowid
+  LEFT JOIN events AS call ON call.id = c.invocation_id
+  ORDER BY c.at DESC, c.rowid DESC`
 
 // Streaming repeats a message, so each id keeps its largest count per field.
 export const tokensQuery = `
@@ -331,6 +397,78 @@ export const dailyTokensFromQuery = `
   FROM daily_tokens WHERE day >= ?
   ORDER BY day, source, name`
 
+const MEASURED_COST = "typeof(a.cost_usd) IN ('integer', 'real') AND a.cost_usd >= 0 AND a.cost_usd != 9e999"
+
+const DAILY_MODEL_COSTS_INSERT = `
+  INSERT INTO daily_model_costs (
+    day, name, actor, project, calls, input, cache_read, cache_write, output,
+    measured_calls, measured_usd, est_input, est_cache_read, est_cache_write, est_output
+  )
+  SELECT strftime('%Y-%m-%d', e.ts / 1000, 'unixepoch') AS day,
+    coalesce(e.name, '') AS name,
+    coalesce(a.actor, '') AS actor,
+    coalesce(s.project, '') AS project,
+    count(*) AS calls,
+    coalesce(sum(e.input), 0) AS input,
+    coalesce(sum(e.cache_read), 0) AS cache_read,
+    coalesce(sum(e.cache_write), 0) AS cache_write,
+    coalesce(sum(e.output), 0) AS output,
+    sum(CASE WHEN ${MEASURED_COST} THEN 1 ELSE 0 END) AS measured_calls,
+    coalesce(sum(CASE WHEN ${MEASURED_COST} THEN a.cost_usd END), 0.0) AS measured_usd,
+    coalesce(sum(CASE WHEN ${MEASURED_COST} THEN 0 ELSE e.input END), 0) AS est_input,
+    coalesce(sum(CASE WHEN ${MEASURED_COST} THEN 0 ELSE e.cache_read END), 0) AS est_cache_read,
+    coalesce(sum(CASE WHEN ${MEASURED_COST} THEN 0 ELSE e.cache_write END), 0) AS est_cache_write,
+    coalesce(sum(CASE WHEN ${MEASURED_COST} THEN 0 ELSE e.output END), 0) AS est_output
+  FROM events e
+  LEFT JOIN model_attribution a ON a.id = e.id
+  LEFT JOIN session_state s ON s.id = e.session
+  WHERE e.kind = 'model' AND e.ts >= ? AND e.ts < ?
+  GROUP BY day, coalesce(e.name, ''), coalesce(a.actor, ''), coalesce(s.project, '')`
+
+export const dailyModelCostsQuery = (column) => `
+  SELECT ${column} AS dim, name AS model,
+    sum(calls) AS calls,
+    sum(input) AS input, sum(cache_read) AS cacheRead, sum(cache_write) AS cacheWrite, sum(output) AS output,
+    sum(measured_calls) AS measuredCalls, sum(measured_usd) AS measuredUsd,
+    sum(est_input) AS estInput, sum(est_cache_read) AS estCacheRead,
+    sum(est_cache_write) AS estCacheWrite, sum(est_output) AS estOutput
+  FROM daily_model_costs
+  WHERE day >= ? AND day < ?
+  GROUP BY ${column}, name`
+
+export function hasMeasuredCosts(db) {
+  const hasTable = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'model_attribution'").get()
+  if (!hasTable) return false
+  return Boolean(db.prepare("SELECT 1 FROM model_attribution WHERE cost_usd IS NOT NULL LIMIT 1").get())
+}
+
+export function groupedModelCostsQuery({ dimExpr, joinAttribution, joinSession, includeMeasured = joinAttribution }) {
+  const joins = [
+    joinAttribution ? "LEFT JOIN model_attribution a ON a.id = e.id" : "",
+    joinSession ? "LEFT JOIN session_state s ON s.id = e.session" : "",
+  ].filter(Boolean).join(" ")
+  const measuredCols = includeMeasured
+    ? `,
+      sum(CASE WHEN ${MEASURED_COST} THEN 1 ELSE 0 END) AS measuredCalls,
+      coalesce(sum(CASE WHEN ${MEASURED_COST} THEN a.cost_usd END), 0.0) AS measuredUsd,
+      coalesce(sum(CASE WHEN ${MEASURED_COST} THEN 0 ELSE e.input END), 0) AS estInput,
+      coalesce(sum(CASE WHEN ${MEASURED_COST} THEN 0 ELSE e.cache_read END), 0) AS estCacheRead,
+      coalesce(sum(CASE WHEN ${MEASURED_COST} THEN 0 ELSE e.cache_write END), 0) AS estCacheWrite,
+      coalesce(sum(CASE WHEN ${MEASURED_COST} THEN 0 ELSE e.output END), 0) AS estOutput`
+    : ""
+  const groupBy = dimExpr === "NULL" ? "e.name" : `${dimExpr}, e.name`
+  return `
+    SELECT ${dimExpr} AS dim, e.name AS model,
+      count(*) AS calls,
+      coalesce(sum(e.input), 0) AS input,
+      coalesce(sum(e.cache_read), 0) AS cacheRead,
+      coalesce(sum(e.cache_write), 0) AS cacheWrite,
+      coalesce(sum(e.output), 0) AS output${measuredCols}
+    FROM events e ${joins}
+    WHERE e.kind = 'model' AND e.ts >= ? AND e.ts < ?
+    GROUP BY ${groupBy}`
+}
+
 export function refreshDailyDays(db, dayNums) {
   const delSummary = db.prepare("DELETE FROM daily_summary WHERE day = ?")
   const insSummary = db.prepare(`
@@ -346,6 +484,8 @@ export function refreshDailyDays(db, dayNums) {
       sum(input) AS input, sum(cache_read) AS cache_read, sum(cache_write) AS cache_write, sum(output) AS output
     FROM events WHERE kind = 'model' AND name IS NOT NULL AND ts >= ? AND ts < ?
     GROUP BY day, source, name`)
+  const delModelCosts = db.prepare("DELETE FROM daily_model_costs WHERE day = ?")
+  const insModelCosts = db.prepare(DAILY_MODEL_COSTS_INSERT)
   for (const dayNum of dayNums) {
     if (!Number.isSafeInteger(dayNum) || dayNum < 0 || dayNum >= MAX_UTC_DAY) continue
     const dayStart = dayNum * DAY
@@ -355,11 +495,13 @@ export function refreshDailyDays(db, dayNums) {
     insSummary.run(dayStart, dayEnd)
     delTokens.run(day)
     insTokens.run(dayStart, dayEnd)
+    delModelCosts.run(day)
+    insModelCosts.run(dayStart, dayEnd)
   }
 }
 
 export function rebuildDailyCacheInTx(db) {
-  db.exec("DELETE FROM daily_summary; DELETE FROM daily_tokens")
+  db.exec("DELETE FROM daily_summary; DELETE FROM daily_tokens; DELETE FROM daily_model_costs")
   db.prepare(`
     INSERT INTO daily_summary (day, kind, name, server, calls, errors, timed, duration_ms)
     SELECT strftime('%Y-%m-%d', at / 1000, 'unixepoch') AS day, kind, name, coalesce(server, '') AS server,
@@ -372,6 +514,7 @@ export function rebuildDailyCacheInTx(db) {
       sum(input) AS input, sum(cache_read) AS cache_read, sum(cache_write) AS cache_write, sum(output) AS output
     FROM events WHERE kind = 'model' AND name IS NOT NULL AND ts >= 0 AND ts < ?
     GROUP BY day, source, name`).run(MAX_UTC_MS)
+  db.prepare(DAILY_MODEL_COSTS_INSERT).run(0, MAX_UTC_MS)
   setDailyCacheOk(db)
 }
 
