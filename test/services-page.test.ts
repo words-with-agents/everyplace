@@ -52,3 +52,31 @@ test("no service is called verified, and an address needs https", () => {
   assert.equal(serviceUrl(" https://notes.example/mcp ")?.host, "notes.example")
   assert.deepEqual([serviceUrl("notes.example"), serviceUrl("javascript:alert(1)"), serviceUrl("http://notes.example")], [undefined, undefined, undefined])
 })
+
+test("the connection preview rejects addresses with credentials, queries or fragments", () => {
+  for (const address of ["https://user:secret@example.org", "https://user@example.org", "https://example.org/?token=secret", "https://example.org/#secret", "https://example.org/" + "a".repeat(481)])
+    assert.equal(serviceUrl(address), undefined)
+})
+
+test("the initial services document protects approvals even before sign-in", async () => {
+  Object.assign(globalThis, { defineNuxtConfig: (config: unknown) => config })
+  const { default: config } = await import("../nuxt.config.ts") as { default: { routeRules: Record<string, { headers?: Record<string, string> }> } }
+  const headers = config.routeRules["/services"]?.headers
+  assert.equal(headers?.["x-frame-options"], "DENY")
+  assert.equal(headers?.["referrer-policy"], "no-referrer")
+})
+
+test("submitting a rejected address leaves the browser on the form", () => {
+  const visits: string[] = []
+  const location = { assign: (url: string) => visits.push(url) }
+  const Address = component("../services/Address.vue", { location }, modules, false) as {
+    setup: (props: { address: string }, context: { expose: () => void }) => { value: vue.Ref<string>; preview: () => void }
+  }
+  const form = Address.setup({ address: "" }, { expose() {} })
+  form.value.value = "https://notes.example/?token=secret"
+  form.preview()
+  assert.deepEqual(visits, [])
+  form.value.value = "https://notes.example/mcp"
+  form.preview()
+  assert.deepEqual(visits, ["/services?connect=https%3A%2F%2Fnotes.example%2Fmcp"])
+})

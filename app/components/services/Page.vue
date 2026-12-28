@@ -8,11 +8,6 @@ const approval = query.get("approval")
 const address = query.get("connect")
 
 useHead({ title: "Online services · Everyplace" })
-if (import.meta.server) {
-  // Another site must not show these buttons, nor learn which service the person was looking at.
-  useResponseHeader("x-frame-options").value = "DENY"
-  useResponseHeader("referrer-policy").value = "no-referrer"
-}
 </script>
 
 <template>

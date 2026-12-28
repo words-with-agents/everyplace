@@ -52,6 +52,6 @@ async function connect() {
   </template>
   <template v-else>
     <h1 class="text-2xl font-semibold">Connect a service</h1>
-    <ServicesAddress :address="address" :problem="address ? 'Enter a complete address that starts with https://.' : ''" />
+    <ServicesAddress :address="address" />
   </template>
 </template>

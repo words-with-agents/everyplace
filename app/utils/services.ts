@@ -11,11 +11,7 @@ export function serviceTier(address: string) {
   return { label: "Any address", note: "We don’t know this service. Continue only if you trust who runs it." }
 }
 
-/** The address as Everyplace connects to it, or nothing when it is not a complete `https://` address. */
-export function serviceUrl(address: string) {
-  const url = URL.parse(address.trim())
-  return url?.protocol === "https:" ? url : undefined
-}
+export { serviceAddressHelp, serviceAddressLimit, serviceUrl } from "../../shared/service-address.ts"
 
 function isJson(text: string) {
   try {

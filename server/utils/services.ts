@@ -4,6 +4,7 @@ import * as v from "valibot"
 import { type ServiceTool, services } from "../databases/default/everyplace.ts"
 import { type Db, newId } from "./everyplace.ts"
 import type { LiveTool } from "./service-mcp.ts"
+import { serviceAddressHelp, serviceAddressLimit, serviceUrl } from "../../shared/service-address.ts"
 import { type Service, serviceVault } from "./service-vault.ts"
 
 type Vault = ReturnType<typeof serviceVault>
@@ -12,11 +13,7 @@ const MAX_SERVICES = 50
 /** How long the page of a service waits for the person to sign in. */
 const SIGN_IN_MS = 10 * 60 * 1000
 
-export const serviceAddress = v.pipe(v.string(), v.trim(), v.maxLength(500), v.check(address => {
-  if (!URL.canParse(address)) return false
-  const { protocol, username, password, search, hash } = new URL(address)
-  return protocol === "https:" && !username && !password && !search && !hash
-}, "Enter an address that starts with https://, without a password, ? or #."))
+export const serviceAddress = v.pipe(v.string(), v.trim(), v.maxLength(serviceAddressLimit), v.check(address => !!serviceUrl(address), serviceAddressHelp))
 
 async function readBody<T extends v.GenericSchema>(event: H3Event, schema: T) {
   const body = v.safeParse(schema, await event.req.json().catch(() => null))
