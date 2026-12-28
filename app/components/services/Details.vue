@@ -36,7 +36,7 @@ const outcomes: Record<string, string> = { started: "Not confirmed", succeeded: 
         <span class="text-muted">{{ outcomes[event.outcome] ?? event.outcome }} · <ClientOnly>{{ new Date(event.at).toLocaleString("en", { dateStyle: "medium", timeStyle: "short" }) }}</ClientOnly></span>
       </li>
     </ul>
-    <p v-else class="text-muted">Nothing yet. We keep what ran and when, never what was sent or answered.</p>
+    <p v-else class="text-muted">Nothing yet. You will see what ran here, and when.</p>
     <ServicesDisconnect class="mt-4" :service="service" />
   </template>
 </template>
