@@ -255,8 +255,9 @@ test("an app that names no room is long-polled, and one that names a room is joi
   run(t, dir, host, { joinRoom })
   const notice = await plainApp.app.add(comment("m1"))
   await until(() => sent.includes(notice!.id))
+  await until(() => plainApp.reads.length >= 2)
   assert.deepEqual(joined, [])
-  assert.match(plainApp.reads.at(-1)!, /wait=2/)
+  assert.match(plainApp.reads[1], /wait=2/)
 
   const roomApp = await serveApp(t, { room: "owner-room" })
   connectState(dir).save(tokens(roomApp.origin))
