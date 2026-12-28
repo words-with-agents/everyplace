@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { randomBytes } from "node:crypto"
 import { registerHooks } from "node:module"
 import { test } from "node:test"
 import { H3 } from "h3"
@@ -7,12 +8,12 @@ import { services } from "../server/databases/default/everyplace.ts"
 import { testDb } from "./helpers.ts"
 
 const db = testDb()
-const app = { services: undefined as string | undefined, userId: "", loaded: [] as string[] }
+const app = { services: undefined as string | undefined, servicesKeys: "", userId: "", loaded: [] as string[] }
 Object.assign(globalThis, { servicesTestApp: Object.assign(app, { db }) })
 
 // The build provides these three. `loaded` shows which of them a request reached.
 const provided: Record<string, string> = {
-  "vite-hub/env": "export const useServerEnv = () => ({ everyplace: { services: servicesTestApp.services } })",
+  "vite-hub/env": "export const useServerEnv = () => ({ everyplace: { services: servicesTestApp.services, servicesKeys: { unseal: () => servicesTestApp.servicesKeys } } })",
   "vite-hub/database": "servicesTestApp.loaded.push('database'); export const db = servicesTestApp.db",
   "vite-hub/auth/server": "servicesTestApp.loaded.push('auth'); export const requireAuth = async () => ({ user: { id: servicesTestApp.userId } })",
 }
@@ -45,7 +46,7 @@ test("while connected services are off, their addresses answer like an address t
 })
 
 test("a person sees only the services they connected", async () => {
-  app.services = "on"
+  Object.assign(app, { services: "on", servicesKeys: randomBytes(32).toString("base64") })
   const now = new Date()
   await db.insert(user).values(["ana", "ben"].map(id => ({ id, name: id, email: `${id}@people.test`, emailVerified: true, createdAt: now, updatedAt: now })))
   await db.insert(services).values([
@@ -59,7 +60,15 @@ test("a person sees only the services they connected", async () => {
   }
   assert.deepEqual(await list("ana"), ["sv_1", "sv_2"])
   assert.deepEqual(await list("ben"), ["sv_3"])
+  assert.equal(JSON.parse((await answer("/api/services")).body).services[0].connected, false)
   assert.equal((await answer("/api/services/no-such-thing")).headers["x-from"], "app")
+})
+
+test("without the key that seals them, connected services answer an error", async () => {
+  Object.assign(app, { services: "on", servicesKeys: "", userId: "ana" })
+  const { status, body } = await answer("/api/services")
+  assert.equal(status, 500)
+  assert.ok(!body.includes("Mail") && !body.includes("EVERYPLACE"), body)
 })
 
 test("a service always has an owner, and leaves with them", async () => {
