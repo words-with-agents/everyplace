@@ -215,6 +215,7 @@ async function openCodexMcp(env, cwd, { overrides = [], deadline, startupWaitMs 
   // other connection together. Each one is asked on its own, so a slow one is left out and named instead of failing all.
   async function ask(alias, deadline, previous, partial, fresh = false) {
     const limit = performance.now() + connectionWaitMs
+    if (fresh) inFlight.delete(alias)
     const coalesce = !fresh && !previous
     let promise = coalesce ? inFlight.get(alias) : undefined
     if (!promise) {
@@ -434,7 +435,7 @@ export function createCodexMcpSession(env, cwd, {
       const entry = state.servers.get(alias)
       if (entry && entry.expires > now) cached.push(entry.server)
       else {
-        if (entry) state.servers.delete(alias)
+        if (entry && !entry.loading) state.servers.delete(alias)
         missing.push(alias)
       }
     }
@@ -459,7 +460,35 @@ export function createCodexMcpSession(env, cwd, {
     }
   }
 
-  async function use(callback, { waitFor, waitForSet, search = false, publicOnly = false, fresh = false } = {}) {
+  // A broad search can return before every connection has answered, but only
+  // once it has an actual match. The only hit might be in a slow description.
+  async function discover(state, names, deadline, cached, hasMatch) {
+    const answers = new Map()
+    let wake
+    const all = Promise.all(names.map(async name => {
+      let loading = state.servers.get(name)?.loading
+      if (!loading) {
+        loading = state.conn.listServers({ waitFor: name, deadline, partial: true })
+        state.servers.set(name, { loading })
+      }
+      try {
+        const rows = await loading
+        // A write or invalidation may have removed the request before it finished.
+        if (state.servers.get(name)?.loading === loading) recordCachedServers(state, rows, [name])
+        answers.set(name, rows)
+        wake?.()
+      } finally {
+        if (state.servers.get(name)?.loading === loading) state.servers.delete(name)
+      }
+    }))
+    await Promise.race([all, delay(100, undefined, { ref: false })])
+    while (answers.size < names.length && !hasMatch([...cached, ...Array.from(answers.values()).flat()])) {
+      await Promise.race([all, new Promise(resolve => { wake = resolve })])
+    }
+    return names.flatMap(name => answers.get(name) ?? [{ name, runtimeStatus: "loading" }])
+  }
+
+  async function use(callback, { waitFor, waitForSet, hasMatch, search = false, publicOnly = false, fresh = false } = {}) {
     if (closed) throw new CodexError("Codex session closed", "CODEX_TRANSPORT")
     clearIdle()
     const deadline = performance.now() + timeoutMs
@@ -474,9 +503,12 @@ export function createCodexMcpSession(env, cwd, {
       const targetFor = names => names === undefined
         ? { waitFor, waitForSet }
         : names.length === 1 ? { waitFor: names[0] } : { waitForSet: new Set(names) }
+      const list = () => hasMatch && !state.conn.publicSearch
+        ? discover(state, missing, deadline, cached, hasMatch)
+        : state.conn.listServers({ ...targetFor(cached.length ? missing : undefined), deadline, partial: search, fresh })
       try {
         if (!cached.length || missing.length) {
-          fetched = await state.conn.listServers({ ...targetFor(cached.length ? missing : undefined), deadline, partial: search, fresh })
+          fetched = await list()
         }
         servers = cached.length ? [...cached, ...fetched] : fetched
       } catch (error) {
@@ -488,7 +520,7 @@ export function createCodexMcpSession(env, cwd, {
         ;({ state } = await ensure(deadline, waitFor, waitForSet, search, publicOnly))
         cached = []
         missing = aliases
-        fetched = await state.conn.listServers({ waitFor, waitForSet, deadline, partial: search, fresh })
+        fetched = await list()
         servers = fetched
       }
       // A connection that fails to start stays failed for as long as its Codex thread lives, so a call to it starts a new one.
@@ -507,7 +539,7 @@ export function createCodexMcpSession(env, cwd, {
         recordReusable(state, fetched, fetchedTarget.waitFor, fetchedTarget.waitForSet)
         if (fresh) {
           for (const alias of aliases ?? servers.map(server => server.name)) state.servers.delete(alias)
-        } else {
+        } else if (!hasMatch) {
           recordCachedServers(state, fetched, cached.length ? missing : aliases)
         }
       }

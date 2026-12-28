@@ -317,6 +317,7 @@ function serversByName(servers) {
 const FAULTS = {
   disabled: { why: "is not enabled in the selected Codex home", next: "Enable it there, then retry." },
   "sign-in": { why: "is not signed in", next: "Sign in to that server in the selected Codex home, then retry." },
+  loading: { why: "is still loading its tools", next: "Retry once." },
   starting: { why: "was still starting when the startup wait ended", next: "Retry once." },
   slow: { why: `did not answer within ${CONNECTION_WAIT_MS / 1000} s`, next: "Retry once. If it repeats, check that server's connection in the selected Codex home." },
   failed: { why: "did not start", next: "Check that the server starts in the selected Codex home, then retry." },
@@ -977,7 +978,10 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
         }
       }
       const writing = name === "write"
+      const initialGrants = grantsStamp
       let calls, exact, stamp
+      const changed = () => initialGrants !== grantsStamp || initialGrants !== stampGrants() || stamp !== configStamp(home)
+      const retrySearch = () => failure("The gateway grants or Codex home changed during search. Search again.")
       if (name === "search") {
         if (args.query !== undefined && typeof args.query !== "string") return invalid
         stamp = configStamp(home)
@@ -996,7 +1000,8 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
             const hit = entries.find(entry => entry.label === exact)
             if (hit) return search([hit], exact, steps)
           } else if (!partial) {
-            return search(entries, args.query, steps, faults, await setupEntries(live, stamp, currentIndex), true)
+            const setup = await setupEntries(live, stamp, currentIndex)
+            return changed() ? retrySearch() : search(entries, args.query, steps, faults, setup, true)
           }
         }
       } else if (writing) {
@@ -1034,7 +1039,7 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
       let reading
       let dispatching = false
       try {
-        const handle = async (servers, invoke, publicSearch, invalidateStatus) => {
+        const availableTools = servers => {
           const available = catalog(servers, remote, writes)
           const owned = paths.filter(path => localPaths.has(path))
           for (const [path, target] of catalog(localServers, owned, writes)) available.set(path, target)
@@ -1046,10 +1051,18 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
               else target.inputSchema = { type: "object", const: lists.get(path) }
             }
           }
+          return available
+        }
+        if (!calls && !exact && !prepared && (aliases.size > 1 || remote.length < paths.length))
+          wait.hasMatch = servers => rankEntries(searchEntries(availableTools(servers)), args.query ?? "", 1).length > 0
+        const handle = async (servers, invoke, publicSearch, invalidateStatus) => {
+          const available = availableTools(servers)
           if (!calls) {
             const entries = searchEntries(available)
             const faults = connectorFaults(servers, aliases)
             const nextIndex = index(entries, stamp, { live: servers, faults, exact, publicSearch })
+            const setup = exact ? [] : await setupEntries(servers, stamp, nextIndex)
+            if (changed()) return retrySearch()
             searchIndex = nextIndex
             if (exact) return search(entries, exact, steps, faults)
             if (prepared && publicSearch) {
@@ -1059,7 +1072,7 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
                 process.stderr.write("Could not refresh the local gateway search index. Run gateway prepare again.\n")
               }
             }
-            return search(entries, args.query, steps, faults, await setupEntries(servers, stamp, nextIndex))
+            return search(entries, args.query, steps, faults, setup)
           }
           if (writing) steps.push(planned(available.get(args.path)))
           if (!calls.every(call => available.has(call.path))) {
