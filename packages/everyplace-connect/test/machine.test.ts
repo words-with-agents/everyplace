@@ -307,19 +307,39 @@ test("a machine that may start sessions sends the names of its projects with eac
 })
 
 test("with the room open, an idle machine that may start sessions reads again once per recheck, so the app keeps its projects", async (t) => {
-  const served = await serveApp(t, { room: "owner-room" })
+  const app = createConnectApp({
+    store: memoryStore(),
+    authenticate: () => OWNER,
+    channel: { notify() {}, connections: () => 0, room: () => "owner-room", close() {} },
+  })
+  const reads: string[] = []
+  t.mock.method(globalThis, "fetch", async (input: URL, init: RequestInit) => {
+    const url = new URL(input)
+    if (url.pathname !== FEED_PATH) return new Response(null, { status: 204 })
+    reads.push(url.search)
+    return app.feed(new Request(url, init))
+  })
   const dir = tempDir(t)
-  connectState(dir).save(tokens(served.origin), { starts: true })
-  const joinRoom: JoinRoom = () => ({ status: () => "connected", onStatus() {}, onNotice() {}, destroy() {} })
-  run(t, dir, { ...fakeHost().host, projects: () => ["site"] }, { joinRoom, recheckMs: 200 })
-  await until(() => served.reads.some((read) => read.includes("wait=0")))
-  const idleFrom = served.reads.length
-  await sleep(700)
-  const idle = served.reads.slice(idleFrom)
-  // One read per 200 ms recheck, short, and no more: the default recheck is 61 s, inside the app's 90 s.
-  assert.ok(idle.length >= 2 && idle.length <= 4, `${idle.length} reads`)
-  assert.ok(idle.every((read) => read.includes("wait=0")))
-  assert.deepEqual(await served.app.projects(OWNER), ["site"])
+  connectState(dir).save(tokens("https://app.test"), { starts: true })
+  let clock = Date.now()
+  const status = t.mock.fn(() => "connected")
+  const joinRoom: JoinRoom = () => ({ status, onStatus() {}, onNotice() {}, destroy() {} })
+  run(t, dir, { ...fakeHost().host, projects: () => ["site"] }, { joinRoom, recheckMs: 200, now: () => clock })
+  await until(() => status.mock.callCount() > 0)
+  for (let count = 1; count <= 3; count++) {
+    // Let the reader check the open room twice just before the deadline.
+    clock += 199
+    const before = status.mock.callCount()
+    await until(() => status.mock.callCount() >= before + 2)
+    assert.equal(reads.length, count)
+    clock++
+    await until(() => reads.length > count)
+    const atRead = status.mock.callCount()
+    await until(() => status.mock.callCount() > atRead)
+  }
+  assert.equal(reads.length, 4)
+  assert.ok(reads.every((read) => read.includes("wait=0")))
+  assert.deepEqual(await app.projects(OWNER), ["site"])
 })
 
 test("a reader that can join rooms first reads without waiting, so it joins the room the app names at once", async (t) => {
