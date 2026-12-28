@@ -13,9 +13,11 @@ test("a person is signed in only to the services they signed in to", async () =>
   const state = { scopes: [], updatedAt: new Date().toISOString() }
   await store.state.put({ ...state, name: "sv_1", status: "connected" })
   await store.state.put({ ...state, name: "sv_2", status: "revoked" })
-  assert.deepEqual(await serviceVault(db, keys, "ana").connected(["sv_1", "sv_2", "sv_3"]), ["sv_1"])
-  assert.deepEqual(await serviceVault(db, keys, "ben").connected(["sv_1", "sv_2", "sv_3"]), [])
-  assert.deepEqual(await serviceVault(db, `${key()}, ${keys}`, "ana").connected(["sv_1"]), ["sv_1"], "a new key can go before the old one")
+  const connected = async (keys: string, person: string) =>
+    Object.entries(await serviceVault(db, keys, person).accounts(["sv_1", "sv_2", "sv_3"])).filter(([, { connected }]) => connected).map(([id]) => id)
+  assert.deepEqual(await connected(keys, "ana"), ["sv_1"])
+  assert.deepEqual(await connected(keys, "ben"), [])
+  assert.deepEqual(await connected(`${key()}, ${keys}`, "ana"), ["sv_1"], "a new key can go before the old one")
 })
 
 test("nothing opens without a whole key and a person", () => {
