@@ -413,6 +413,49 @@ test("login records stay private, control uses opaque handles, logout removes on
   assert.throws(() => new Pool(dir, {}), /private/)
 })
 
+test("reload retires a pinned owner while its current request finishes", async t => {
+  const pool: Pool = new Pool(fixture(t), {}, async () => {
+    assert.equal(owner.busy, 1)
+    rmSync(owner.path)
+    await manage(pool, "/reload", {})
+    return new Response("ok")
+  })
+  const [owner] = pool.accounts
+  pool.bindTurnState("turn", owner)
+  const headers = new Headers({ "x-codex-turn-state": "turn" })
+  const response = await pool.request("/v1/responses", new URLSearchParams(), headers, Buffer.from(JSON.stringify({ model: "test" })), AbortSignal.timeout(1000))
+  assert.equal(await response.text(), "ok")
+  assert.equal(owner.busy, 0)
+  assert.equal(await pool.select({}, headers), undefined)
+})
+
+test("reload protects a new sign-in from a late 401", async t => {
+  const pool: Pool = new Pool(fixture(t), {}, async () => {
+    owner.needsLogin = true
+    writeFileSync(owner.path, JSON.stringify({ ...owner.credentials, access_token: "new", refresh_token: "new-refresh" }))
+    await manage(pool, "/reload", {})
+    return new Response(null, { status: 401 })
+  })
+  const [owner] = pool.accounts
+  pool.bindTurnState("turn", owner)
+  const headers = new Headers({ "x-codex-turn-state": "turn" })
+  const response = await pool.request("/v1/responses", new URLSearchParams(), headers, Buffer.from(JSON.stringify({ model: "test" })), AbortSignal.timeout(1000))
+  assert.equal(response.status, 401)
+  assert.equal(owner.credentials.access_token, "new")
+  assert.equal(await pool.select({}, headers), owner)
+})
+
+test("reload ignores a retired grant left on disk after a failed save", async t => {
+  const pool = new Pool(fixture(t), {})
+  const [owner] = pool.accounts
+  owner.savedRefresh = owner.credentials.refresh_token
+  owner.credentials = { ...owner.credentials, refresh_token: "rotated" }
+  owner.needsLogin = true
+  assert.deepEqual(await manage(pool, "/reload", {}), { added: 0, removed: 0, renewed: 0 })
+  assert.equal(owner.credentials.refresh_token, "rotated")
+  assert.ok(owner.needsLogin)
+})
+
 test("reload drops a record whose file is gone and signs an expired one in again from its replaced file", async t => {
   const dir = fixture(t)
   const pool = new Pool(dir, {})

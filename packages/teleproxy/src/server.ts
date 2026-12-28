@@ -273,6 +273,7 @@ export function createTeleproxy(
           return finish(depleted ? 429 : 503, depleted)
         }
         let limitedUntil: number | undefined
+        const credentials = account.credentials
         const target = pool.upstream(account, path, headers, new URLSearchParams())
         if (socket.destroyed) return
         account.busy++
@@ -283,7 +284,7 @@ export function createTeleproxy(
           onTurnState: turnState => pool.bindTurnState(turnState, account),
           onLimit: resetAt => { limitedUntil = pool.usageLimit(headers, account, resetAt) },
           finish(status) {
-            if (status === 401) account.needsLogin = true
+            if (status === 401 && account.credentials === credentials) account.needsLogin = true
             if (status === 429) account.blockedUntil = Math.max(account.blockedUntil, Date.now() + 60_000)
             const until = status === 429 ? limitedUntil : undefined
             finish(status, until, until ? pool.pinnedUsageError(until) : undefined)

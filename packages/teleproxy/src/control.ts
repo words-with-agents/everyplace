@@ -93,8 +93,13 @@ export async function manage(pool: Pool, path: string, input: ClaudeSelection & 
       if (account.refreshing) continue
       const next = saved.find(a => a.id === account.id)
       // Requests in flight hold the record itself, so they finish on the grant they started with.
-      if (!next) removed += accounts.splice(index, 1).length
-      else if (account.needsLogin && next.credentials.refresh_token !== account.credentials.refresh_token) {
+      if (!next) {
+        // Pinned conversations retain this object after it leaves the pool.
+        account.needsLogin = true
+        accounts.splice(index, 1)
+        removed++
+      } else if (account.needsLogin && next.credentials.refresh_token !== account.credentials.refresh_token
+        && next.credentials.refresh_token !== account.savedRefresh) {
         // Updated in place: conversations pinned to this subscription continue on the new sign-in.
         Object.assign(account, { credentials: next.credentials, expiresAt: next.expiresAt, expiresAtRaw: next.expiresAtRaw, savedRefresh: undefined, needsLogin: false })
         renewed++
