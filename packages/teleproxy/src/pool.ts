@@ -654,13 +654,14 @@ export class Pool {
     if (operation === "usage" && (account.checkAfter ?? 0) > now) throw new Error("Quota check cooling down")
     if (credits && (this.#creditRetryAt.get(account) ?? 0) > now) throw new Error("Credit check cooling down")
     await fresh(account, this.env, this.http)
+    const credentials = account.credentials
     const headers = auth(account)
     headers.set("content-type", "application/json")
     const response = await this.http(quotaBase + operation, {
       method: reset ? "POST" : "GET", headers, redirect: "error", signal: AbortSignal.timeout(10000),
       body: reset ? JSON.stringify({ redeem_request_id: requestId }) : undefined,
     })
-    if (response.status === 401 && !credits) account.needsLogin = true
+    if (response.status === 401 && !credits && account.credentials === credentials) account.needsLogin = true
     if (response.status === 429) {
       const retry = retryAt(response.headers.get("retry-after"), now)
       if (credits) this.#creditRetryAt.set(account, retry)
@@ -910,6 +911,7 @@ export class Pool {
           if (depleted) return usageResponse(depleted)
           return Response.json({ error: { message: this.unavailable(payload, input) } }, { status: 503 })
         }
+        const credentials = account.credentials
         const { target, headers } = this.upstream(account, endpoint, input, query)
         account.busy++
         let held = true
@@ -927,7 +929,7 @@ export class Pool {
           throw error
         }
         const limited = (resetAt?: number) => this.usageLimit(input, account, resetAt)
-        if (result.status === 401) account.needsLogin = true
+        if (result.status === 401 && account.credentials === credentials) account.needsLogin = true
         if (result.status !== 429) {
           if (list && result.ok) {
             try {
@@ -1020,6 +1022,7 @@ export class Pool {
     await fresh(account, this.env, this.http)
     if (account.busy || account.lastUsed >= account.checked || account.blockedUntil > now || account.week !== week
       || !this.reserve(account.id, week, now)) return
+    const credentials = account.credentials
     const { target, headers } = this.upstream(account, "/v1/responses",
       new Headers({ "content-type": "application/json" }), new URLSearchParams())
     const body = { model, reasoning: { effort: "low" }, instructions: "Reply with one word.", input: [{ role: "user", content: "hey" }], store: false, stream: true }
@@ -1029,7 +1032,7 @@ export class Pool {
       while (!(await reader.read()).done) { /* discard the bounded reply without logging it */ }
     } else await response.body?.cancel()
     if (response.status === 429) account.blockedUntil = retryAt(response.headers.get("retry-after"), now)
-    if (response.status === 401) account.needsLogin = true
+    if (response.status === 401 && account.credentials === credentials) account.needsLogin = true
     return response.ok
   }
 }

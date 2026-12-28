@@ -85,9 +85,29 @@ export async function manage(pool: Pool, path: string, input: ClaudeSelection & 
     id: profile.id, provider: profile.provider, note: "alias: " + profile.name, localQuota: profile,
   }))] }
   if (path === "/reload" && pool.env.TELEPROXY_POOL_READ_ONLY !== "1") {
-    const added = readAccounts(pool.dir).filter(a => !accounts.some(b => b.id === a.id))
+    const saved = readAccounts(pool.dir)
+    let removed = 0
+    let renewed = 0
+    for (let index = accounts.length - 1; index >= 0; index--) {
+      const account = accounts[index]
+      if (account.refreshing) continue
+      const next = saved.find(a => a.id === account.id)
+      // Requests in flight hold the record itself, so they finish on the grant they started with.
+      if (!next) {
+        // Pinned conversations retain this object after it leaves the pool.
+        account.needsLogin = true
+        accounts.splice(index, 1)
+        removed++
+      } else if (account.needsLogin && next.credentials.refresh_token !== account.credentials.refresh_token
+        && next.credentials.refresh_token !== account.savedRefresh) {
+        // Updated in place: conversations pinned to this subscription continue on the new sign-in.
+        Object.assign(account, { credentials: next.credentials, expiresAt: next.expiresAt, expiresAtRaw: next.expiresAtRaw, savedRefresh: undefined, needsLogin: false })
+        renewed++
+      }
+    }
+    const added = saved.filter(a => !accounts.some(b => b.id === a.id))
     accounts.push(...added)
-    return { added: added.length }
+    return { added: added.length, removed, renewed }
   }
   const account = accounts.find(a => a.id === input.auth_index)
   if (!account) throw new Error()
