@@ -81,11 +81,15 @@ async function lookAt(vault: Vault, service: Awaited<ReturnType<typeof findServi
 async function decide(db: Db, vault: Vault, service: Awaited<ReturnType<typeof findService>>, name: string, { hash, allowed }: { hash: string; allowed: boolean }) {
   const before = service.tools.find(tool => tool.name === name)
   // Taking back a permission does not wait for the service.
-  const tool = !allowed && before?.hash === hash ? before : (await vault.tools(service)).find(tool => tool.name === name)
+  const catalog = !allowed && before?.hash === hash ? service.tools : await vault.tools(service)
+  const tool = catalog.find(tool => tool.name === name)
   if (tool?.hash !== hash) throw new HTTPError({ status: 409, message: "This tool changed while you looked at it. Open the page again." })
   if (allowed && !tool.reads) throw new HTTPError({ status: 400, message: "This tool can change something, so Everyplace asks you every time." })
   const next = { ...known(tool), allowed }
-  const [saved] = await db.update(services).set({ tools: before ? service.tools.map(tool => tool === before ? next : tool) : [...service.tools, next] })
+  const names = new Set(catalog.map(tool => tool.name))
+  const tools = service.tools.filter(tool => names.has(tool.name)).map(tool => tool === before ? next : tool)
+  if (!before) tools.push(next)
+  const [saved] = await db.update(services).set({ tools })
     .where(and(mine(service.userId, service.id), eq(services.tools, service.tools))).returning({ id: services.id })
   if (!saved) throw new HTTPError({ status: 409, message: "This service changed at the same time. Try again." })
   return { allowed }

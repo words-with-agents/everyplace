@@ -214,3 +214,30 @@ test("after disconnecting, nothing reaches the service", async () => {
   assert.equal(notes.requests.length, before)
   assert.deepEqual(await db.select().from(services), [])
 })
+
+test("a failed read keeps the service's explanation", async () => {
+  const result = { isError: true, content: [{ type: "text", text: "Folder unavailable" }] }
+  goOnline("notes.example", { run: () => result })
+  const { ana } = await people()
+  const service = await ana.connect("notes.example")
+  const page = `/api/services/${service}/tools/find_notes`
+  await ana.browser(page, "POST", { hash: (await ana.browser(page)).hash, allowed: true })
+  assert.deepEqual(await ana.assistant("read_service", { service, tool: "find_notes" }), { status: "failed", result })
+})
+
+test("replacing a tool in a full catalog drops retired names and keeps other grants", async () => {
+  const notes = goOnline("notes.example")
+  notes.tools = Array.from({ length: 300 }, (_, i) => ({ ...notes.tools[0], name: `find_${i}` }))
+  const { ana, db } = await people()
+  const service = await ana.connect("notes.example")
+  async function allow(name: string) {
+    const page = `/api/services/${service}/tools/${name}`
+    assert.equal((await ana.browser(page, "POST", { hash: (await ana.browser(page)).hash, allowed: true })).allowed, true)
+  }
+  await allow("find_1")
+  notes.tools[0]!.name = "replacement"
+  await allow("replacement")
+  assert.equal((await db.select().from(services))[0]!.tools?.length, 300)
+  assert.deepEqual((await ana.assistant("search_services", { query: "find_0" })).services, [])
+  assert.equal((await ana.assistant("read_service", { service, tool: "find_1" })).status, "done")
+})

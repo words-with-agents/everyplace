@@ -80,7 +80,10 @@ export function serviceTools(db: Db, userId: string, keys: string, origin: strin
         if (!known.reads) throw new HTTPError({ status: 400, message: "This tool can change something. Use write_service." })
         if (!known.allowed) return look("The person has to allow this tool first.")
         const answer = await vault().read(service, known, use.input)
-        return answer.changed ? look("This tool changed since the person allowed it.") : { status: "done", result: answer.result }
+        if (answer.changed) return look("This tool changed since the person allowed it.")
+        const { result } = answer
+        const failed = result !== null && typeof result === "object" && "isError" in result && result.isError === true
+        return { status: failed ? "failed" : "done", result }
       },
     }),
 
