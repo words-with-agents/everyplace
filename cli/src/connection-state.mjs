@@ -26,6 +26,7 @@ const COMMANDS = {
 export function liveFault(server) {
   if (!server || server.runtimeStatus === "disabled") return "disabled"
   if (server.authStatus === "notLoggedIn" || server.runtimeStatus === "authenticationRequired") return "sign-in"
+  if (server.runtimeStatus === "loading") return "loading"
   if (server.runtimeStatus === "starting") return "starting"
   if (server.runtimeStatus === UNANSWERED) return "slow"
   if (server.runtimeStatus !== "connected") return "failed"
@@ -46,7 +47,7 @@ export function missingStep({ key, live, authStatus, enabled = true, granted }) 
   if (!enabled || fault === "disabled") return
   if (live ? fault === "sign-in" : authStatus === "notLoggedIn") return "sign-in"
   if (granted === false) return "grant"
-  if (fault && fault !== "starting" && fault !== "slow") return "connection"
+  if (fault && fault !== "starting" && fault !== "slow" && fault !== "loading") return "connection"
 }
 
 /** The command that does `missing` for `key`, or undefined when the key cannot be named safely. */

@@ -507,3 +507,106 @@ test("live setup hints need no second listing and keep the sign-in note for othe
   assert.match(match.result.content[2].text, /cached/i)
   assert.equal(existsSync(join(home, "listed")), false)
 })
+
+function delayedSearch(t: TestContext, authStatus = "oAuth") {
+  const { home, env } = fixture(t)
+  writeFileSync(join(home, "codex"), `#!${process.execPath}
+const fs = require("node:fs")
+const rl = require("node:readline").createInterface({ input: process.stdin })
+rl.on("close", () => process.exit())
+rl.on("line", line => {
+  const { id, method, params } = JSON.parse(line)
+  if (method === "initialized") return
+  const send = result => console.log(JSON.stringify({ id, result }))
+  if (method === "thread/start") return send({ thread: { id: "fixture" } })
+  if (method !== "mcpServerStatus/list") return send({})
+  const name = params.serverName
+  fs.appendFileSync("asked", name + "\\n")
+  if (name === "notes") return setTimeout(() => send({ data: [${JSON.stringify({ ...notes, authStatus })}] }), 500)
+  send({ data: [${JSON.stringify({ ...docs, authStatus })}] })
+})
+`)
+  const input = new PassThrough()
+  const output = new PassThrough()
+  const done = main(["gateway", "--codex-home", home, ...allow(page, "notes.note-1")], { env, input, output })
+  t.after(async () => {
+    input.end()
+    await done
+  })
+  let id = 0
+  async function search(query: string) {
+    const reply = once(output, "data")
+    input.write(JSON.stringify({ jsonrpc: "2.0", id: ++id, ...call("search", { query }) }) + "\n")
+    return JSON.parse((await reply)[0].toString()).result
+  }
+  return { home, search }
+}
+
+test("blank search waits for every connection to finish listing tools", async t => {
+  const { search } = delayedSearch(t)
+  const result = await search("   ")
+  assert.deepEqual(JSON.parse(result.content[0].text).map((entry: { path: string }) => entry.path), [page, "notes.note-1"])
+})
+
+test("word search can return a match while a different connection is still listing tools", async t => {
+  const { home, search } = delayedSearch(t)
+  const first = await search("document")
+  assert.equal(JSON.parse(first.content[0].text)[0].path, page)
+  assert.match(first.content[1]?.text ?? "", /notes.*loading/)
+  const later = await search("memo")
+  assert.deepEqual(JSON.parse(later.content[0].text)[0].inputSchema, noteInput(1))
+  assert.equal(readFileSync(join(home, "asked"), "utf8").split("\n").filter(name => name === "notes").length, 1)
+})
+
+test("auto storage reuses completed background discovery for unsupported auth", async t => {
+  const { home, search } = delayedSearch(t, "unsupported")
+  writeFileSync(join(home, "config.toml"), 'mcp_oauth_credentials_store = "auto"\n')
+  const first = await search("read")
+  assert.match(first.content[1]?.text ?? "", /notes.*loading/)
+  await new Promise(resolve => setTimeout(resolve, 600))
+  const later = await search("read")
+  assert.deepEqual(JSON.parse(later.content[0].text).map((entry: { path: string }) => entry.path).sort(), [page, "notes.note-1"])
+  assert.deepEqual(readFileSync(join(home, "asked"), "utf8").trim().split("\n").sort(), ["docs", "notes"])
+})
+
+test("a profile or grant change during discovery invalidates the reply and the next search", async t => {
+  const { home, env } = fixture(t)
+  const grants = join(home, "grants.json")
+  writeFileSync(grants, JSON.stringify({ version: 1, reads: [page] }), { mode: 0o600 })
+  writeFileSync(join(home, "codex"), `#!${process.execPath}
+const fs = require("node:fs")
+require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
+  const { id, method } = JSON.parse(line)
+  if (method === "initialized") return
+  const send = result => console.log(JSON.stringify({ id, result }))
+  if (method === "thread/start") return send({ thread: { id: "fixture" } })
+  if (method !== "mcpServerStatus/list") return send({})
+  const docs = ${JSON.stringify(docs)}
+  if (!fs.existsSync(".credentials.json")) fs.writeFileSync(".credentials.json", "{}")
+  else {
+    docs.tools["get-page"].inputSchema = ${JSON.stringify(listInput)}
+    if (fs.existsSync("revoke")) fs.writeFileSync("grants.json", JSON.stringify({ version: 1, reads: [] }))
+  }
+  send({ data: [docs] })
+})
+`)
+  const input = new PassThrough()
+  const output = new PassThrough()
+  const done = main(["gateway", "--codex-home", home, "--grants-from", grants], { env, input, output })
+  t.after(async () => {
+    input.end()
+    await done
+  })
+  let id = 0
+  async function search() {
+    const reply = once(output, "data")
+    input.write(JSON.stringify({ jsonrpc: "2.0", id: ++id, ...call("search") }) + "\n")
+    return JSON.parse((await reply)[0].toString()).result
+  }
+  assert.equal((await search()).isError, true)
+  assert.deepEqual(JSON.parse((await search()).content[0].text)[0].inputSchema, listInput)
+  writeFileSync(join(home, "revoke"), "")
+  writeFileSync(join(home, "config.toml"), "# changed\n")
+  assert.equal((await search()).isError, true)
+  assert.deepEqual(JSON.parse((await search()).content[0].text), [])
+})
