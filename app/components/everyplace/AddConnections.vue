@@ -19,26 +19,24 @@ const picker = useTemplateRef("picker")
 const pickerOpen = ref(false)
 const apps = computed(() => pickerOpen.value ? pickerApps(props.catalog ?? [], props.rows, props.inventory) : EMPTY_APPS)
 const request = shallowRef<ConnectionRequest>()
-let queue: ConnectionRequest[] = []
 
 function open(id?: string) {
   pickerOpen.value = true
   if (props.catalogStatus === "idle") emit("loadCatalog")
-  picker.value?.open(id ? apps.value.filter(app => app.id === id) : [])
+  const app = id ? apps.value.find(app => app.id === id) : undefined
+  if (app) start(app)
+  else picker.value?.open()
 }
 defineExpose({ open })
-function start(selected: CatalogApp[], custom = false) {
-  const current = apps.value
-  queue = selected.map(selectedApp => ({ app: current.find(app => app.id === selectedApp.id) ?? selectedApp }))
-  if (custom) queue.unshift({})
-  request.value = queue.shift()
+function start(app?: CatalogApp) {
+  request.value = { app }
   pickerOpen.value = false
 }
 </script>
 
 <template>
-  <AppPicker ref="picker" title="Add connections" :apps="apps" :selected="[]" :loading="catalogStatus === 'pending'" :failed="catalogStatus === 'error'"
-    @close="pickerOpen = false" @retry="emit('loadCatalog')" @choose="start" @custom="start($event, true)" />
+  <AppPicker ref="picker" title="Add connections" :apps="apps" :loading="catalogStatus === 'pending'" :failed="catalogStatus === 'error'"
+    @close="pickerOpen = false" @retry="emit('loadCatalog')" @choose="start($event[0])" @custom="start()" />
   <ConnectionEditor :term="term" :request="request" :workspace="workspace" :inventory="inventory"
-    @refresh="emit('refresh')" @saved="request = queue.shift()" />
+    @refresh="emit('refresh')" @saved="request = undefined" />
 </template>

@@ -56,6 +56,10 @@ function choose(app: CatalogApp) {
   }
   draft.value = draftIds.value.has(app.id) ? draft.value.filter(a => a.id !== app.id) : [app, ...draft.value]
 }
+function done() {
+  close()
+  emit("choose", draft.value)
+}
 function custom() {
   close()
   emit("custom", draft.value)
@@ -79,10 +83,14 @@ function custom() {
         </select>
         <div v-if="category === 'Custom'" class="p-5">
           <UiButton icon="i-lucide-plus" label="Add custom connection" @click="custom" />
+          <UiButton v-if="selected" class="ml-2" label="Done" @click="done" />
           <p class="mt-2 text-sm text-muted">Use your server’s public HTTPS address for MCP. Keep credentials in your agent.</p>
         </div>
         <div v-else class="flex min-h-0 min-w-0 flex-1 flex-col gap-4 p-4">
-          <UiInput v-model="search" aria-label="Search apps" placeholder="Search apps or categories" autofocus />
+          <div class="flex items-center gap-2">
+            <UiInput v-model="search" class="min-w-0 flex-1" aria-label="Search apps" placeholder="Search apps or categories" autofocus />
+            <UiButton v-if="selected" label="Done" @click="done" />
+          </div>
           <p v-if="loading" role="status">Loading apps…</p>
           <UiButton v-if="failed" label="Retry loading apps" @click="emit('retry')" />
           <div ref="results" class="min-h-0 flex-1 overflow-y-auto" :class="more && 'mask-b-from-90%'" @scroll="measure">
@@ -97,7 +105,6 @@ function custom() {
         <div class="flex max-h-28 min-w-0 flex-1 flex-wrap gap-2 overflow-auto">
           <AppPill v-for="app in draft" :key="app.id" :app="app" remove @click="choose(app)" />
         </div>
-        <UiButton label="Done" @click="close(); emit('choose', draft)" />
       </footer>
     </template>
   </dialog>
