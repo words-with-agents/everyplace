@@ -453,3 +453,27 @@ export const webhookDeliveries = sqliteTable("webhook_deliveries", {
   // Supports ON DELETE SET NULL on machines without scanning webhook_deliveries.
   index("webhook_deliveries_machine_idx").on(t.machineId).where(sql`${t.machineId} IS NOT NULL`),
 ])
+
+/** One tool of a connected service. `hash` stands for everything its service said about it. */
+export interface ServiceTool {
+  name: string
+  description: string
+  /** The service says that it only reads. */
+  reads: boolean
+  hash: string
+}
+
+/**
+ * An online service that one person connected. It says where the service is and never holds a key: keys stay sealed in
+ * the connections store, under the same person and `id`. A row stays until the person disconnects the service or their
+ * account is deleted, and a person has at most 50. `tools` is what the service offered when they connected it, at most
+ * 300 tools with 200 characters of description each, and is empty until they finish signing in.
+ */
+export const services = sqliteTable("services", {
+  id: text("id").primaryKey(),
+  userId: text("user_id").notNull().references(() => user.id, { onDelete: "cascade" }),
+  name: text("name").notNull(),
+  url: text("url").notNull(),
+  tools: text("tools", { mode: "json" }).$type<ServiceTool[]>(),
+  createdAt: integer("created_at").notNull(),
+}, t => [index("services_user_idx").on(t.userId, t.createdAt)])

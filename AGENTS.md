@@ -56,6 +56,7 @@ These hold for D1 and local SQLite alike. The profile's event history follows it
 | Profile event history | in D1, high-volume recording stops at 25 GB per profile, never deleted by age |
 | `webhook_deliveries` | 14 days, payload cleared once a computer reports on it |
 | `pairings`, `session` | used or expired rows swept 100 at a time when a new one is created |
+| `services` | one row per service a person connected, at most 50 per person, removed when they disconnect it or their account is deleted |
 | `teleproxy_reports`, `computer_jobs`, `connection_inventory` | one row per computer or profile |
 | `machines.cua`, local `cua-enabled` | one preference per computer until disabled or removed, one discovery marker per profile replaced on sync |
 | `machines.load`, local `load.json` | the latest reading and day peaks per computer, overwritten on sync; the hourly readings behind them stay on the computer for 24 hours |
