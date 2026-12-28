@@ -979,7 +979,7 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
       }
       const writing = name === "write"
       const initialGrants = grantsStamp
-      let calls, exact, stamp
+      let calls, query, exact, stamp
       const changed = () => initialGrants !== grantsStamp || initialGrants !== stampGrants() || stamp !== configStamp(home)
       const retrySearch = () => failure("The gateway grants or Codex home changed during search. Search again.")
       if (name === "search") {
@@ -991,7 +991,7 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
           prepared = openIndex()
           if (prepared?.entries) searchIndex = index(prepared.entries, stamp)
         }
-        const query = args.query?.trim()
+        query = args.query?.trim()
         if (allowedSet.has(query)) exact = query
         if (searchIndex?.expires > Date.now() && (searchIndex.stamp === stamp || !readableConfig())) {
           const currentIndex = searchIndex
@@ -1053,8 +1053,8 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
           }
           return available
         }
-        if (!calls && !exact && !prepared && (aliases.size > 1 || remote.length < paths.length))
-          wait.hasMatch = servers => rankEntries(searchEntries(availableTools(servers)), args.query ?? "", 1).length > 0
+        if (query && !exact && !prepared && (aliases.size > 1 || remote.length < paths.length))
+          wait.hasMatch = servers => rankEntries(searchEntries(availableTools(servers)), query, 1).length > 0
         const handle = async (servers, invoke, publicSearch, invalidateStatus) => {
           const available = availableTools(servers)
           if (!calls) {

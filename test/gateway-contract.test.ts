@@ -508,7 +508,7 @@ test("live setup hints need no second listing and keep the sign-in note for othe
   assert.equal(existsSync(join(home, "listed")), false)
 })
 
-test("word search can return a match while a different connection is still listing tools", async t => {
+function delayedSearch(t: TestContext) {
   const { home, env } = fixture(t)
   writeFileSync(join(home, "codex"), `#!${process.execPath}
 const fs = require("node:fs")
@@ -539,6 +539,17 @@ rl.on("line", line => {
     input.write(JSON.stringify({ jsonrpc: "2.0", id: ++id, ...call("search", { query }) }) + "\n")
     return JSON.parse((await reply)[0].toString()).result
   }
+  return { home, search }
+}
+
+test("blank search waits for every connection to finish listing tools", async t => {
+  const { search } = delayedSearch(t)
+  const result = await search("   ")
+  assert.deepEqual(JSON.parse(result.content[0].text).map((entry: { path: string }) => entry.path), [page, "notes.note-1"])
+})
+
+test("word search can return a match while a different connection is still listing tools", async t => {
+  const { home, search } = delayedSearch(t)
   const first = await search("document")
   assert.equal(JSON.parse(first.content[0].text)[0].path, page)
   assert.match(first.content[1]?.text ?? "", /notes.*loading/)
