@@ -63,7 +63,7 @@ test("a person sees only the services they connected", async () => {
   assert.deepEqual(await list("ana"), ["sv_1", "sv_2"])
   assert.deepEqual(await list("ben"), ["sv_3"])
   assert.equal(JSON.parse((await answer("/api/services")).body).services[0].connected, false)
-  assert.equal((await answer("/api/services/no-such-thing")).headers["x-from"], "app")
+  assert.equal((await answer("/api/services/sv_1/no-such-thing")).headers["x-from"], "app")
   await db.delete(services)
 })
 
