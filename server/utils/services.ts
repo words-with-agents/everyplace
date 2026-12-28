@@ -34,7 +34,7 @@ export async function listServices(db: Db, vault: Vault, userId: string) {
 }
 
 /** Disconnects these services. The answer names the ones that did not confirm it, and the ones that are still here. */
-async function disconnect(db: Db, vault: Vault, userId: string, rows: (Service & { name: string; tools?: ServiceTool[] | null })[]) {
+async function disconnect(db: Db, vault: Vault, userId: string, rows: (Service & { name: string; tools?: unknown })[]) {
   const unconfirmed: string[] = [], failed: string[] = []
   await Promise.all(rows.map(async row => {
     try {
