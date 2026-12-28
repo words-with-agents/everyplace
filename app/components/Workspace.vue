@@ -743,6 +743,10 @@ const theme = computed(() => ({
   icon: colorMode.value === "dark" ? "i-mingcute-sun-line" : "i-mingcute-moon-line",
   onSelect: () => { colorMode.preference = colorMode.value === "dark" ? "light" : "dark" },
 }))
+const { data: session } = useEveryplaceSession()
+const onlineServices = computed(() => session.value?.services
+  ? [{ label: "Online services", icon: "i-lucide-globe", onSelect: () => navigateTo("/services", { external: true }) }]
+  : [])
 const createActions = [
   shortcut("add-skill", "Add a skill", "i-lucide-plus"),
   { view: "computers" as const, label: "Add computer", icon: "i-lucide-plus", onSelect: pairComputer },
@@ -765,6 +769,7 @@ const searchActions = computed(() => [
   ...(props.user.emailVerified ? [newOrganization, cli] : [organizationAccess]),
   profile,
   settings,
+  ...onlineServices.value,
   theme.value,
   changelog.value,
   docs,
@@ -773,6 +778,7 @@ const accountMenu = computed(() => [
   [
     profile,
     settings,
+    ...onlineServices.value,
     ...activity.value.filter(link => link.view !== "guide"),
     ...(!organization.value && props.user.views.includes("webhooks") ? [shortcut("webhooks", "Webhooks", "i-lucide-webhook")] : []),
     props.user.emailVerified ? cli : organizationAccess,
