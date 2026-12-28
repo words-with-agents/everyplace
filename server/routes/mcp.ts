@@ -24,5 +24,9 @@ export default defineHandler(async event => {
   if (!isMember({ email: user.email ?? "", emailVerified: user.emailVerified === true }, env))
     throw new HTTPError({ status: 403, message: "Account unavailable." })
 
-  return agentMcp(db, caller, env.everyplace.productAdmins.unseal(), builtInSkills, useRuntimeConfig().public.everyplaceBuilt)(event)
+  // While the switch is off, an assistant gets the same list as before.
+  const onlineServices = env.everyplace.services === "on"
+    ? (await import("../utils/service-tools.ts")).serviceTools(db, user.id, env.everyplace.servicesKeys.unseal(), event.url.origin)
+    : undefined
+  return agentMcp(db, caller, env.everyplace.productAdmins.unseal(), builtInSkills, useRuntimeConfig().public.everyplaceBuilt, onlineServices)(event)
 })

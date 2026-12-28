@@ -1,0 +1,216 @@
+import assert from "node:assert/strict"
+import { randomBytes } from "node:crypto"
+import { test } from "node:test"
+import { defineHandler, H3 } from "h3"
+import { user } from "../server/databases/default/auth.ts"
+import { services } from "../server/databases/default/everyplace.ts"
+import { agentMcp } from "../server/utils/agent-mcp.ts"
+import { testDb } from "./helpers.ts"
+import { goOnline, type OnlineService } from "./online-services.ts"
+
+// Loaded after the import above, which decides where Connections looks for a service.
+const { serviceTools } = await import("../server/utils/service-tools.ts")
+const { serveServices } = await import("../server/utils/services.ts")
+
+const origin = "https://everyplace.test"
+const NAMES = ["search_services", "read_service", "write_service", "connect_service", "check_approval"]
+
+/** Ana and Ben. Each has an assistant, which calls tools, and a browser, which only they use. */
+async function people() {
+  const db = testDb(), keys = randomBytes(32).toString("base64"), now = new Date()
+  await db.insert(user).values(["ana", "ben"].map(id => ({ id, name: id, email: `${id}@people.test`, emailVerified: true, createdAt: now, updatedAt: now })))
+  const person = (id: string) => {
+    const app = new H3().all("/**", event => serveServices(event, db, id, keys))
+    const browser = async (path: string, method = "GET", body?: object) => {
+      const response = await app.request(origin + path, { method, body: body && JSON.stringify(body) })
+      return { status: response.status, location: response.headers.get("location"), ...await response.json().catch(() => ({})) }
+    }
+    const mcp = defineHandler(agentMcp(db, { user: { id }, scopes: [], clientId: "test", clientName: "test" }, "", [], undefined, serviceTools(db, id, keys, origin)))
+    const assistant = async (name: string, input: object = {}) => {
+      const response = await mcp.fetch(new Request(`${origin}/mcp`, {
+        method: "POST", headers: { "content-type": "application/json", "accept": "application/json, text/event-stream", "mcp-protocol-version": "2025-11-25" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: input } }),
+      }))
+      const { result, error } = await response.json()
+      return error || result.isError ? { error: error?.message ?? result.content[0].text } : JSON.parse(result.content[0].text)
+    }
+    const connect = async (host: string) => {
+      const page = new URL((await browser("/api/services", "POST", { address: `https://${host}/mcp` })).url)
+      const { location } = await browser(new URL(page.searchParams.get("redirect_uri")!).pathname + `?code=code&state=${page.searchParams.get("state")}`)
+      return new URL(location!, origin).searchParams.get("service")!
+    }
+    return { browser, assistant, connect }
+  }
+  return { db, ana: person("ana"), ben: person("ben") }
+}
+
+/** Ana with one service and a request that waits for her. */
+async function waiting(online: Partial<OnlineService> = {}, input: object = { title: "Milk" }) {
+  const notes = goOnline("notes.example", online)
+  const { db, ana, ben } = await people()
+  const service = await ana.connect("notes.example")
+  const asked = await ana.assistant("write_service", { service, tool: "add_note", input })
+  const path = `/api/services/approvals/${asked.approval}`
+  return { db, ana, ben, notes, service, asked, path, approve: () => ana.browser(path, "POST", { approve: true }), status: async () => (await ana.assistant("check_approval", { approval: asked.approval })).status }
+}
+
+test("the tools for connected services are five, and only there with the switch", async () => {
+  const list = async (tools?: ReturnType<typeof serviceTools>) => {
+    const mcp = defineHandler(agentMcp(testDb(), { user: { id: "ana" }, scopes: [], clientId: "test", clientName: "test" }, "", [], undefined, tools))
+    const response = await mcp.fetch(new Request(`${origin}/mcp`, {
+      method: "POST", headers: { "content-type": "application/json", "accept": "application/json, text/event-stream", "mcp-protocol-version": "2025-11-25" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+    }))
+    return (await response.json()).result.tools.map((tool: { name: string }) => tool.name)
+  }
+  const off = await list()
+  assert.deepEqual(NAMES.filter(name => off.includes(name)), [])
+  assert.deepEqual(await list(serviceTools(testDb(), "ana", "", origin)), [...off, ...NAMES])
+})
+
+test("an assistant reads with a tool once the person allowed it", async () => {
+  const notes = goOnline("notes.example", { run: () => ({ content: [{ type: "text", text: "Buy milk" }] }) })
+  const { ana, ben } = await people()
+  assert.deepEqual(await ana.assistant("search_services"), { services: [] })
+  assert.equal((await ana.assistant("connect_service", { address: "https://notes.example/mcp" })).url, `${origin}/services?connect=https%3A%2F%2Fnotes.example%2Fmcp`)
+  const service = await ana.connect("notes.example")
+  const [found] = (await ana.assistant("search_services", { query: "notes find" })).services
+  assert.deepEqual([found.id, found.account, found.tools.map((tool: { name: string }) => tool.name)], [service, "ana@work.test", ["find_notes"]])
+  assert.deepEqual((await ana.assistant("search_services", { service, query: "find" })).services[0].tools[0].inputSchema, { type: "object" })
+
+  const read = { service, tool: "find_notes", input: { query: "milk" } }
+  assert.equal((await ana.assistant("read_service", read)).url, `${origin}/services?service=${service}&tool=find_notes`)
+  assert.equal(notes.calls.length, 0)
+  const page = `/api/services/${service}/tools/find_notes`
+  const { hash } = await ana.browser(page)
+  assert.equal((await ben.browser(page, "POST", { hash, allowed: true })).status, 404)
+  assert.equal((await ana.browser(page, "POST", { hash, allowed: true })).allowed, true)
+  assert.deepEqual((await ana.assistant("read_service", read)).result.content[0].text, "Buy milk")
+  assert.deepEqual(notes.calls, [{ tool: "find_notes", input: { query: "milk" } }])
+
+  const { activity } = await ana.browser(`/api/services/${service}`)
+  assert.deepEqual(activity.map(({ tool, outcome }: { tool: string; outcome: string }) => [tool, outcome]), [["find_notes", "succeeded"]])
+  assert.ok(!JSON.stringify(activity).includes("milk"))
+
+  assert.equal((await ana.browser(page, "POST", { hash, allowed: false })).allowed, false)
+  assert.equal((await ana.assistant("read_service", read)).status, "needs_person")
+  assert.equal(notes.calls.length, 1)
+})
+
+test("a tool that can change something is never allowed ahead, whatever the assistant asks", async () => {
+  const { ana, notes, service } = await waiting()
+  const page = `/api/services/${service}/tools/add_note`
+  assert.equal((await ana.browser(page, "POST", { hash: (await ana.browser(page)).hash, allowed: true })).status, 400)
+  assert.match((await ana.assistant("read_service", { service, tool: "add_note" })).error, /write_service/)
+  assert.match((await ana.assistant("write_service", { service, tool: "no_such_tool" })).error, /search_services/)
+  assert.deepEqual(notes.calls, [])
+})
+
+test("a request runs once, exactly as the person saw it", async () => {
+  const input = { title: "Milk", body: { text: "Two litres", tags: ["shop"] } }
+  const { ana, ben, notes, asked, path, approve, status } = await waiting({}, input)
+  assert.equal(asked.url, `${origin}/services?approval=${asked.approval}`)
+  assert.equal(await status(), "waiting")
+  const shown = await ana.browser(path)
+  assert.deepEqual([shown.service.name, shown.service.account, shown.tool, shown.input], ["notes.example", "ana@work.test", "add_note", input])
+
+  assert.equal((await ben.browser(path)).status, 404)
+  assert.equal((await ben.browser(path, "POST", { approve: true })).status, 404)
+  assert.ok((await ben.assistant("check_approval", { approval: asked.approval })).error)
+  assert.deepEqual(notes.calls, [])
+
+  assert.deepEqual((await Promise.all([approve(), approve()])).map(answer => answer.status).sort(), [409, "done"])
+  assert.equal(await status(), "done")
+  assert.equal((await approve()).status, 409)
+  assert.deepEqual(notes.calls, [{ tool: "add_note", input }])
+})
+
+test("the person can say no", async () => {
+  const { ana, notes, path, approve, status } = await waiting()
+  assert.equal((await ana.browser(path, "POST", { approve: false })).status, "denied")
+  assert.equal((await approve()).status, 409)
+  assert.equal(await status(), "denied")
+  assert.deepEqual(notes.calls, [])
+})
+
+test("the page says when a service does not tell which account it is", async () => {
+  const { ana, path } = await waiting({ account: null })
+  assert.equal((await ana.browser(path)).service.account, null)
+})
+
+test("a request that nobody approved in 15 minutes does not run", async t => {
+  const { notes, approve, status } = await waiting()
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 15 * 60_000 })
+  assert.equal(await status(), "expired")
+  assert.equal((await approve()).status, 409)
+  assert.deepEqual(notes.calls, [])
+})
+
+test("a tool that changed stops until the person looks at it", async () => {
+  const { ana, notes, service, approve, status } = await waiting()
+  const read = { service, tool: "find_notes", input: {} }
+  const page = `/api/services/${service}/tools/find_notes`
+  const { hash } = await ana.browser(page)
+  await ana.browser(page, "POST", { hash, allowed: true })
+  const before = notes.tools
+  notes.tools = before.map(tool => ({ ...tool, outputSchema: { type: "object" } }))
+  assert.equal((await ana.browser(page)).changed, true)
+  notes.tools = before.map(tool => ({ ...tool, description: "Something else" }))
+
+  assert.equal((await approve()).status, "failed")
+  assert.equal(await status(), "failed")
+  for (const [name, use] of [["read_service", read], ["write_service", { service, tool: "add_note" }]] as const) {
+    const answer = await ana.assistant(name, use)
+    assert.deepEqual([answer.status, answer.approval], ["needs_person", undefined], name)
+  }
+  assert.deepEqual(notes.calls, [])
+  assert.equal((await ana.browser(page, "POST", { hash, allowed: true })).status, 409, "the old version cannot be allowed")
+  const now = await ana.browser(page)
+  assert.deepEqual([now.changed, now.allowed, now.description], [true, false, "Something else"])
+  await ana.browser(page, "POST", { hash: now.hash, allowed: true })
+  assert.equal((await ana.assistant("read_service", read)).status, "done")
+})
+
+test("a request that the service did not confirm is never sent again", async () => {
+  const answers = [() => new Response(null, { status: 503 }), () => { throw new DOMException("The operation timed out", "TimeoutError") }]
+  for (const run of answers) {
+    const { notes, approve, status } = await waiting({ run })
+    assert.equal((await approve()).status, "unknown")
+    assert.equal(await status(), "unknown")
+    assert.equal((await approve()).status, 409)
+    assert.equal(notes.calls.length, 1)
+  }
+})
+
+test("a lost answer to a question about the tools is asked again, and a lost answer to a change is not", async () => {
+  const { ana, approve, status, service, notes } = await waiting()
+  const online = globalThis.fetch
+  const lost: string[] = []
+  globalThis.fetch = async (...request) => {
+    const response = await online(...request)
+    const { method } = await new Request(...request).json().catch(() => ({}))
+    if (!["tools/list", "tools/call"].includes(method) || lost.includes(method)) return response
+    lost.push(method)
+    throw new TypeError("fetch failed")
+  }
+  try {
+    assert.equal((await ana.assistant("write_service", { service, tool: "add_note", input: {} })).status, "needs_person")
+    await approve()
+  } finally {
+    globalThis.fetch = online
+  }
+  assert.deepEqual(lost, ["tools/list", "tools/call"])
+  assert.equal(await status(), "unknown")
+  assert.equal(notes.calls.length, 1)
+})
+
+test("after disconnecting, nothing reaches the service", async () => {
+  const { db, ana, notes, service, approve } = await waiting()
+  await ana.browser(`/api/services/${service}`, "DELETE")
+  const before = notes.requests.length
+  assert.equal((await approve()).status, 404)
+  assert.ok((await ana.assistant("read_service", { service, tool: "find_notes" })).error)
+  assert.ok((await ana.assistant("write_service", { service, tool: "add_note" })).error)
+  assert.equal(notes.requests.length, before)
+  assert.deepEqual(await db.select().from(services), [])
+})

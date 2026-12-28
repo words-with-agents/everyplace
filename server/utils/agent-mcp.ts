@@ -234,7 +234,7 @@ const PUBLISH_TOOLS = new Set([
 /** A skill that comes with Everyplace. Every profile can read it and no profile holds it. */
 export type BuiltInSkill = SkillFolder & { id: `it_${string}` }
 
-export function agentMcp(db: Db, caller: McpToolCaller, productAdmins = "", builtInSkills: BuiltInSkill[] = [], built?: number) {
+export function agentMcp(db: Db, caller: McpToolCaller, productAdmins = "", builtInSkills: BuiltInSkill[] = [], built?: number, onlineServices: Record<string, McpToolDefinition> = {}) {
   function tool<T>(name: string, title: string, definition: McpToolDefinition<StandardJsonSchema<unknown, T>>) {
     return [name, defineMcpTool({
       ...definition, title,
@@ -648,7 +648,7 @@ export function agentMcp(db: Db, caller: McpToolCaller, productAdmins = "", buil
             },
           })
         default:
-          return undefined
+          return Object.hasOwn(onlineServices, name) ? [name, onlineServices[name]!] as const : undefined
       }
     }
 
@@ -670,6 +670,7 @@ export function agentMcp(db: Db, caller: McpToolCaller, productAdmins = "", buil
         ...(isProductAdmin ? ["get_limitations"] : []),
         ...(canReport ? [reportTool.name] : []),
         ...(canPublish ? [...PUBLISH_TOOLS] : []),
+        ...Object.keys(onlineServices),
       ]
       return Object.fromEntries(names.map(name => buildToolEntry(name, workspaces)!))
     }

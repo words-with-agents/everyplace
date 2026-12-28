@@ -1,14 +1,18 @@
 import { createHash } from "node:crypto"
+import { HTTPError } from "h3"
 import * as v from "valibot"
 
 /** The most tools Everyplace reads from one service. */
 const MAX_TOOLS = 300
+
+const refused = (message: string) => new HTTPError({ status: 502, message })
 
 const toolSchema = v.object({
   name: v.pipe(v.string(), v.minLength(1), v.maxLength(200)),
   title: v.optional(v.string()),
   description: v.optional(v.string(), ""),
   inputSchema: v.record(v.string(), v.unknown()),
+  outputSchema: v.optional(v.unknown()),
   annotations: v.optional(v.record(v.string(), v.unknown())),
 })
 const replySchema = v.object({ id: v.number(), result: v.optional(v.unknown()), error: v.optional(v.object({ message: v.string() })) })
@@ -23,7 +27,7 @@ const sorted = (value: unknown) => JSON.stringify(value, (_, part) =>
 async function readReply(response: Response, id: number) {
   if (!response.ok) {
     await response.body?.cancel()
-    throw new Error(`The service answered ${response.status}.`)
+    throw refused(`The service answered ${response.status}.`)
   }
   if (!response.headers.get("content-type")?.includes("text/event-stream")) return v.parse(replySchema, await response.json())
   let buffer = ""
@@ -37,20 +41,20 @@ async function readReply(response: Response, id: number) {
       if (reply?.success && reply.output.id === id) return reply.output
     }
   }
-  throw new Error("The service ended the connection without an answer.")
+  throw refused("The service ended the connection without an answer.")
 }
 
-/** Starts a session with a service. `send` posts one message with these headers and the person's key. */
-export async function openService(send: (body: string, headers: Record<string, string>) => Promise<Response>) {
+/** Starts a session with a service. `send` posts one message with these headers and the person's key; `tool` names the tool that it runs. */
+export async function openService(send: (body: string, headers: Record<string, string>, tool?: string) => Promise<Response>) {
   const headers: Record<string, string> = { "accept": "application/json, text/event-stream", "content-type": "application/json" }
   let lastId = 0
-  async function ask(method: string, params: object) {
+  async function ask(method: string, params: object, tool?: string) {
     const id = ++lastId
-    const response = await send(JSON.stringify({ jsonrpc: "2.0", id, method, params }), headers)
+    const response = await send(JSON.stringify({ jsonrpc: "2.0", id, method, params }), headers, tool)
     const session = response.headers.get("mcp-session-id")
     if (session) headers["mcp-session-id"] = session
     const { result, error } = await readReply(response, id)
-    if (error) throw new Error(`The service answered an error: ${error.message.slice(0, 500)}`)
+    if (error) throw refused(`The service answered an error: ${error.message.slice(0, 500)}`)
     return result
   }
 
@@ -71,9 +75,10 @@ export async function openService(send: (body: string, headers: Record<string, s
           hash: createHash("sha256").update(sorted(tool)).digest("base64url"),
         })))
         cursor = page.nextCursor
-        if (tools.length > MAX_TOOLS || (cursor && !page.tools.length)) throw new Error(`The service has more than ${MAX_TOOLS} tools.`)
+        if (tools.length > MAX_TOOLS || (cursor && !page.tools.length)) throw refused(`The service has more than ${MAX_TOOLS} tools.`)
       } while (cursor)
       return tools
     },
+    run: (tool: string, input: Record<string, unknown>) => ask("tools/call", { name: tool, arguments: input }, tool),
   }
 }

@@ -1,8 +1,9 @@
 import { and, asc, eq, getTableColumns, isNotNull, isNull, lt, sql } from "drizzle-orm"
 import { getRouterParam, H3, type H3Event, HTTPError, redirect } from "h3"
 import * as v from "valibot"
-import { services } from "../databases/default/everyplace.ts"
+import { type ServiceTool, services } from "../databases/default/everyplace.ts"
 import { type Db, newId } from "./everyplace.ts"
+import type { LiveTool } from "./service-mcp.ts"
 import { type Service, serviceVault } from "./service-vault.ts"
 
 type Vault = ReturnType<typeof serviceVault>
@@ -11,18 +12,35 @@ const MAX_SERVICES = 50
 /** How long the page of a service waits for the person to sign in. */
 const SIGN_IN_MS = 10 * 60 * 1000
 
-const connectBody = v.object({
-  address: v.pipe(v.string(), v.trim(), v.maxLength(500), v.check(address => {
-    if (!URL.canParse(address)) return false
-    const { protocol, username, password, search, hash } = new URL(address)
-    return protocol === "https:" && !username && !password && !search && !hash
-  }, "Enter an address that starts with https://, without a password, ? or #."), v.transform(address => new URL(address).href)),
-})
+export const serviceAddress = v.pipe(v.string(), v.trim(), v.maxLength(500), v.check(address => {
+  if (!URL.canParse(address)) return false
+  const { protocol, username, password, search, hash } = new URL(address)
+  return protocol === "https:" && !username && !password && !search && !hash
+}, "Enter an address that starts with https://, without a password, ? or #."))
+
+async function readBody<T extends v.GenericSchema>(event: H3Event, schema: T) {
+  const body = v.safeParse(schema, await event.req.json().catch(() => null))
+  if (!body.success) throw new HTTPError({ status: 400, message: body.issues[0].message })
+  return body.output
+}
 
 /** Only the kind of the error: its text can hold an address, or something that the service said. */
 const report = (what: string, error: unknown) => console.error(`[services] ${what}`, (error as { code?: string }).code ?? (error as Error).name)
 
 const mine = (userId: string, id: string) => and(eq(services.userId, userId), eq(services.id, id))
+
+export async function findService(db: Db, userId: string, id: string) {
+  const [service] = await db.select().from(services).where(mine(userId, id))
+  if (!service) throw new HTTPError({ status: 404, message: "No service with that id." })
+  return { ...service, tools: service.tools ?? [], finished: service.tools !== null }
+}
+
+/** A request to change something in a service, with the service that it is for. */
+export async function findApproval(db: Db, vault: Vault, userId: string, id: string) {
+  const approval = await vault.approval(id)
+  if (!approval) throw new HTTPError({ status: 404, message: "No request with that id." })
+  return { ...approval, service: await findService(db, userId, approval.service) }
+}
 
 /** The services that the person finished connecting. */
 export async function listServices(db: Db, vault: Vault, userId: string) {
@@ -49,6 +67,30 @@ async function disconnect(db: Db, vault: Vault, userId: string, rows: (Service &
   return { unconfirmed, failed }
 }
 
+const known = ({ name, description, reads, hash }: Pick<LiveTool, keyof ServiceTool & keyof LiveTool>): ServiceTool => ({ name, description: description.slice(0, 200), reads, hash })
+
+/** What the service says now about one tool, and whether the person knew it like that. */
+async function lookAt(vault: Vault, service: Awaited<ReturnType<typeof findService>>, name: string) {
+  const tool = (await vault.tools(service)).find(tool => tool.name === name)
+  if (!tool) throw new HTTPError({ status: 404, message: `${service.name} does not offer this tool now.` })
+  const before = service.tools.find(tool => tool.name === name)
+  return { ...known(tool), description: tool.description, allowed: before?.hash === tool.hash && before.allowed === true, changed: before?.hash !== tool.hash }
+}
+
+/** Keeps what the person decided about the tool that they looked at, which `hash` identifies. */
+async function decide(db: Db, vault: Vault, service: Awaited<ReturnType<typeof findService>>, name: string, { hash, allowed }: { hash: string; allowed: boolean }) {
+  const before = service.tools.find(tool => tool.name === name)
+  // Taking back a permission does not wait for the service.
+  const tool = !allowed && before?.hash === hash ? before : (await vault.tools(service)).find(tool => tool.name === name)
+  if (tool?.hash !== hash) throw new HTTPError({ status: 409, message: "This tool changed while you looked at it. Open the page again." })
+  if (allowed && !tool.reads) throw new HTTPError({ status: 400, message: "This tool can change something, so Everyplace asks you every time." })
+  const next = { ...known(tool), allowed }
+  const [saved] = await db.update(services).set({ tools: before ? service.tools.map(tool => tool === before ? next : tool) : [...service.tools, next] })
+    .where(and(mine(service.userId, service.id), eq(services.tools, service.tools))).returning({ id: services.id })
+  if (!saved) throw new HTTPError({ status: 409, message: "This service changed at the same time. Try again." })
+  return { allowed }
+}
+
 /** Starts a connection and returns the page of the service where the person signs in. */
 async function connect(db: Db, vault: Vault, userId: string, url: string, origin: string) {
   // A sign-in that the person never finished leaves nothing behind once they start another.
@@ -68,12 +110,12 @@ async function connect(db: Db, vault: Vault, userId: string, url: string, origin
 }
 
 /** Finishes a connection when the service sends the person back, and returns the page that they see next. */
-async function finish(db: Db, vault: Vault, userId: string, service: Service & { name: string; tools: unknown }, answer: URLSearchParams) {
-  if (!service.tools) try {
+async function finish(db: Db, vault: Vault, userId: string, service: Awaited<ReturnType<typeof findService>>, answer: URLSearchParams) {
+  if (!service.finished) try {
     await vault.finishSignIn(service, {
       state: answer.get("state") ?? "", code: answer.get("code") ?? undefined, error: answer.get("error") ?? undefined,
     })
-    const tools = (await vault.tools(service)).map(({ name, description, reads, hash }) => ({ name, description: description.slice(0, 200), reads, hash }))
+    const tools = (await vault.tools(service)).map(known)
     const saved = await db.update(services).set({ tools }).where(mine(userId, service.id)).returning({ id: services.id })
     if (!saved.length) throw new Error("The service was disconnected during the sign-in.")
   } catch (error) {
@@ -87,20 +129,39 @@ async function finish(db: Db, vault: Vault, userId: string, service: Service & {
 /** The routes under `/api/services`, for the person who is signed in. */
 export function serveServices(event: H3Event, db: Db, userId: string, keys: string) {
   const vault = serviceVault(db, keys, userId)
-  const own = async (event: H3Event) => {
-    const [service] = await db.select().from(services).where(mine(userId, getRouterParam(event, "id")!))
-    if (!service) throw new HTTPError({ status: 404, message: "No service with that id." })
-    return service
-  }
+  const service = (event: H3Event) => findService(db, userId, getRouterParam(event, "id")!)
+  const tool = (event: H3Event) => getRouterParam(event, "tool", { decode: true })!
+  const approval = (event: H3Event) => findApproval(db, vault, userId, getRouterParam(event, "approval")!)
+  /** What the pages show about a service. */
+  const shown = async ({ id, name, url }: Service & { name: string }) => ({ id, name, url, ...(await vault.accounts([id]))[id]! })
+
   return new H3()
     .get("/api/services", async () => ({ services: await listServices(db, vault, userId) }))
-    .post("/api/services", async event => {
-      const body = v.safeParse(connectBody, await event.req.json().catch(() => null))
-      if (!body.success) throw new HTTPError({ status: 400, message: body.issues[0].message })
-      return { url: await connect(db, vault, userId, body.output.address, event.url.origin) }
-    })
+    .post("/api/services", async event => ({ url: await connect(db, vault, userId, new URL((await readBody(event, v.object({ address: serviceAddress }))).address).href, event.url.origin) }))
     .delete("/api/services", async () => disconnect(db, vault, userId, await db.select().from(services).where(eq(services.userId, userId))))
-    .get("/api/services/:id/callback", async event => redirect(await finish(db, vault, userId, await own(event), event.url.searchParams)))
-    .delete("/api/services/:id", async event => disconnect(db, vault, userId, [await own(event)]))
+    .get("/api/services/approvals/:approval", async event => {
+      const found = await approval(event)
+      return { ...found, service: await shown(found.service) }
+    })
+    .post("/api/services/approvals/:approval", async event => {
+      const { approve } = await readBody(event, v.object({ approve: v.boolean() }))
+      const { id, service, tool, status } = await approval(event)
+      if (status !== "waiting") throw new HTTPError({ status: 409, message: "This request does not wait for you any more." })
+      if (approve) await vault.approve(service, id, tool)
+      else await vault.deny(service, id)
+      return { status: (await vault.approval(id))!.status }
+    })
+    .get("/api/services/:id", async event => {
+      const found = await service(event)
+      return { ...await shown(found), tools: found.tools, activity: await vault.activity(found) }
+    })
+    .delete("/api/services/:id", async event => disconnect(db, vault, userId, [await service(event)]))
+    .get("/api/services/:id/callback", async event => redirect(await finish(db, vault, userId, await service(event), event.url.searchParams)))
+    .get("/api/services/:id/tools/:tool", async event => {
+      const found = await service(event)
+      return { ...await lookAt(vault, found, tool(event)), service: await shown(found) }
+    })
+    .post("/api/services/:id/tools/:tool", async event =>
+      decide(db, vault, await service(event), tool(event), await readBody(event, v.object({ hash: v.string(), allowed: v.boolean() }))))
     .handler(event)
 }
