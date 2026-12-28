@@ -469,12 +469,16 @@ export function createCodexMcpSession(env, cwd, {
       let loading = state.servers.get(name)?.loading
       if (!loading) {
         loading = state.conn.listServers({ waitFor: name, deadline, partial: true })
+        state.reusable.delete(name)
         state.servers.set(name, { loading })
       }
       try {
         const rows = await loading
         // A write or invalidation may have removed the request before it finished.
-        if (state.servers.get(name)?.loading === loading) recordCachedServers(state, rows, [name])
+        if (state.servers.get(name)?.loading === loading) {
+          recordReusable(state, rows, name)
+          recordCachedServers(state, rows, [name])
+        }
         answers.set(name, rows)
         wake?.()
       } finally {
@@ -535,8 +539,11 @@ export function createCodexMcpSession(env, cwd, {
         servers = fetched
       }
       if (!cached.length || missing.length) {
-        const fetchedTarget = targetFor(cached.length ? missing : undefined)
-        recordReusable(state, fetched, fetchedTarget.waitFor, fetchedTarget.waitForSet)
+        // Discovery records auth per response, including those arriving after a partial result.
+        if (!hasMatch || state.conn.publicSearch) {
+          const fetchedTarget = targetFor(cached.length ? missing : undefined)
+          recordReusable(state, fetched, fetchedTarget.waitFor, fetchedTarget.waitForSet)
+        }
         if (fresh) {
           for (const alias of aliases ?? servers.map(server => server.name)) state.servers.delete(alias)
         } else if (!hasMatch) {

@@ -508,7 +508,7 @@ test("live setup hints need no second listing and keep the sign-in note for othe
   assert.equal(existsSync(join(home, "listed")), false)
 })
 
-function delayedSearch(t: TestContext) {
+function delayedSearch(t: TestContext, authStatus = "oAuth") {
   const { home, env } = fixture(t)
   writeFileSync(join(home, "codex"), `#!${process.execPath}
 const fs = require("node:fs")
@@ -522,8 +522,8 @@ rl.on("line", line => {
   if (method !== "mcpServerStatus/list") return send({})
   const name = params.serverName
   fs.appendFileSync("asked", name + "\\n")
-  if (name === "notes") return setTimeout(() => send({ data: [${JSON.stringify(notes)}] }), 500)
-  send({ data: [${JSON.stringify(docs)}] })
+  if (name === "notes") return setTimeout(() => send({ data: [${JSON.stringify({ ...notes, authStatus })}] }), 500)
+  send({ data: [${JSON.stringify({ ...docs, authStatus })}] })
 })
 `)
   const input = new PassThrough()
@@ -556,6 +556,17 @@ test("word search can return a match while a different connection is still listi
   const later = await search("memo")
   assert.deepEqual(JSON.parse(later.content[0].text)[0].inputSchema, noteInput(1))
   assert.equal(readFileSync(join(home, "asked"), "utf8").split("\n").filter(name => name === "notes").length, 1)
+})
+
+test("auto storage reuses completed background discovery for unsupported auth", async t => {
+  const { home, search } = delayedSearch(t, "unsupported")
+  writeFileSync(join(home, "config.toml"), 'mcp_oauth_credentials_store = "auto"\n')
+  const first = await search("read")
+  assert.match(first.content[1]?.text ?? "", /notes.*loading/)
+  await new Promise(resolve => setTimeout(resolve, 600))
+  const later = await search("read")
+  assert.deepEqual(JSON.parse(later.content[0].text).map((entry: { path: string }) => entry.path).sort(), [page, "notes.note-1"])
+  assert.deepEqual(readFileSync(join(home, "asked"), "utf8").trim().split("\n").sort(), ["docs", "notes"])
 })
 
 test("a profile or grant change during discovery invalidates the reply and the next search", async t => {
