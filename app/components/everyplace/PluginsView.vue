@@ -94,7 +94,7 @@ async function search() {
 
 <template>
   <div>
-    <h1 :class="simple ? 'text-2xl font-semibold tracking-tight' : 'sr-only'">Plugins</h1>
+    <h1 :class="simple ? 'text-2xl font-semibold tracking-tight' : 'sr-only'">Skills and apps</h1>
     <div v-if="!simple" class="sticky top-0 z-10 flex flex-wrap items-center gap-2 bg-(--canvas) py-2 after:absolute after:inset-x-0 after:top-full after:h-4 after:bg-linear-to-b after:from-(--canvas) after:to-transparent after:pointer-events-none">
       <div class="everyplace-segment max-w-full overflow-x-auto [&>button]:flex [&>button]:items-center [&>button]:gap-1.5 [&>button]:max-sm:px-2 [&>button]:max-sm:text-xs" role="group" aria-label="Plugin types">
         <button type="button" :aria-pressed="tab === 'all'" @click="select()"><UiIcon name="i-lucide-layout-grid" class="max-sm:hidden" />All</button>

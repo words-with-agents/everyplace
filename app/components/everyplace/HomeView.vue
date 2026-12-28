@@ -206,7 +206,7 @@ const attention = computed(() => [
 
     <div class="grid min-w-0 gap-9" :class="machines.length > 1 && 'xl:grid-cols-2 xl:gap-x-12'">
       <section v-if="attention.length" class="min-w-0" :class="machines.length <= 1 && 'max-w-xl'">
-        <h2 class="flex min-h-8 items-center gap-2 text-lg font-semibold">Needs attention <span class="text-base font-normal text-muted tabular-nums">{{ attention.length }}</span></h2>
+        <h2 class="flex min-h-8 items-center gap-2 text-lg font-semibold">Waiting for you <span class="text-base font-normal text-muted tabular-nums">{{ attention.length }}</span></h2>
         <button v-for="(row, i) in attention.slice(0, allShown ? undefined : 5)" :key="i" type="button" class="everyplace-row gap-3 py-2.5" @click="row.open">
           <UiIcon :name="row.icon" class="size-5 shrink-0" :class="row.urgent ? 'text-action' : 'text-muted'" />
           <span class="min-w-0 flex-1">

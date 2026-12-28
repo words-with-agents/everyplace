@@ -182,7 +182,7 @@ const actions = (item: Item) => [
   <div class="explorer">
     <aside class="explorer-list" :class="selected && 'max-lg:hidden'" aria-label="Connection list">
       <div class="explorer-bar">
-        <NuxtLink :to="'/plugins?workspace=' + encodeURIComponent(workspace.id)" class="truncate text-muted hover:underline">Plugins</NuxtLink>
+        <NuxtLink :to="'/plugins?workspace=' + encodeURIComponent(workspace.id)" class="truncate text-muted hover:underline">Skills and apps</NuxtLink>
         <span aria-hidden="true" class="text-dimmed max-lg:hidden">/</span>
         <h1 tabindex="-1" class="font-semibold">Connections</h1>
         <UiTooltip v-slot="{ trigger }" v-if="rows.length || term" text="Add connection">
