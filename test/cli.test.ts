@@ -326,29 +326,20 @@ test("Doctor verifies installed files and skill links on an unchanged poll witho
   const codexHome = join(home, "codex-profile")
   mkdirSync(codexHome)
   writeFileSync(join(codexHome, "config.toml"), '[mcp_servers.tool]\ncommand = "executor"')
-  async function check(extraEnv = {}) {
+  // The scan of the real disk has its own test below: on a busy computer it can outlast its time limit.
+  const scanned = { atLeast: 0, atMost: 4096, entries: 1, complete: true, mirrors: 1, total: 1 << 30, categories: [] }
+  async function check(extraEnv = {}, realScan = false) {
     await requestDoctor(db, "u1", id)
-    await syncOnce({ config, where, applied: revision, since: revision, env: { ...env, CODEX_HOME: codexHome, ...extraEnv }, log() {} })
+    await syncOnce({ config, where, applied: revision, since: revision, env: { ...env, CODEX_HOME: codexHome, ...extraEnv }, log() {}, diskCheck: realScan ? undefined : async () => scanned })
     return (await getWorkspace(db, "u1", id)).machines[0]!.doctor!.result
   }
   writeFileSync(join(home, ".claude.json"), JSON.stringify({
     mcpServers: { proxy: { url: "https://executor.example/mcp" } },
     projects: { private: { mcpServers: { tool: { command: "private" } } } },
   }))
-  const mirror = join(home, "overflow/mirror/private-project")
-  mkdirSync(mirror, { recursive: true })
-  const marker = join(mirror, ".fleetjobs-mirror-used")
-  writeFileSync(marker, "private marker")
-  const old = new Date(Date.now() - 4 * 86_400_000)
-  utimesSync(marker, old, old)
   const first = await check()
   assert.equal(first?.changed, 0)
-  assert.equal(first?.disk?.mirrors, 1)
-  assert.deepEqual(Object.keys(first.disk).sort(), ["atLeast", "atMost", "categories", "complete", "entries", "mirrors", "total"])
-  assert.ok(first.disk.total! > 0)
-  for (const category of first.disk.categories!) assert.deepEqual(Object.keys(category), ["source", "atLeast", "atMost", "entries"])
-  assert.ok(first.disk.atMost === null || first.disk.atMost >= first.disk.atLeast)
-  assert.equal(readFileSync(marker, "utf8"), "private marker")
+  assert.deepEqual(first?.disk, scanned)
   assert.deepEqual(first?.mcp?.claude, { configured: 1, executor: 1 })
   assert.deepEqual(first?.mcp?.codex, { configured: 1, executor: 1 })
   assert.doesNotMatch(JSON.stringify(first), /private|example|proxy/)
@@ -357,7 +348,7 @@ test("Doctor verifies installed files and skill links on an unchanged poll witho
   writeFileSync(file, "private local changes")
   const link = join(home, ".agents/skills/pdf")
   rmSync(link)
-  const result = await check({ NODE_OPTIONS: "--invalid-option" })
+  const result = await check({ NODE_OPTIONS: "--invalid-option" }, true)
   assert.equal(result?.disk, undefined)
   assert.equal(result?.changed, 2)
   assert.equal(result?.mcp?.claude, null)
@@ -365,6 +356,27 @@ test("Doctor verifies installed files and skill links on an unchanged poll witho
   assert.equal(existsSync(link), false)
   rmSync(join(store, ".everyplace-manifest.json"))
   assert.equal((await check())?.changed, null)
+})
+
+test("Doctor's disk scan reports only totals and counts and leaves the files it finds", async (t) => {
+  const { home } = temp(t)
+  const mirror = join(home, "overflow/mirror/private-project")
+  mkdirSync(mirror, { recursive: true })
+  const marker = join(mirror, ".fleetjobs-mirror-used")
+  writeFileSync(marker, "private marker")
+  const old = new Date(Date.now() - 4 * 86_400_000)
+  utimesSync(marker, old, old)
+  const script = fileURLToPath(new URL("../cli/src/doctor-disk.mjs", import.meta.url))
+  const { stdout } = await execFileAsync(process.execPath, [script], { cwd: home, env: { HOME: home } })
+  const disk = JSON.parse(stdout)
+  assert.deepEqual(Object.keys(disk).sort(), ["atLeast", "atMost", "categories", "complete", "entries", "mirrors", "total"])
+  // A scan cut short by its time budget says so and may not have reached the mirror.
+  assert.ok(disk.complete ? disk.mirrors === 1 : disk.mirrors <= 1, stdout)
+  assert.ok(disk.total > 0)
+  for (const category of disk.categories) assert.deepEqual(Object.keys(category), ["source", "atLeast", "atMost", "entries"])
+  assert.ok(disk.atMost === null || disk.atMost >= disk.atLeast)
+  assert.equal(readFileSync(marker, "utf8"), "private marker")
+  assert.doesNotMatch(stdout, /private|overflow/)
 })
 
 test("project sync links only requested settings, preserves local files and detaches cleanly", t => {
