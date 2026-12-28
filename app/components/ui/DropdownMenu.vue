@@ -14,9 +14,11 @@ interface Item {
   onSelect?: () => void
 }
 
-defineProps<{ items: Item[][]; content: { align: "start" | "end"; side?: "top" | "bottom" }; defaultOpen?: boolean }>()
+const props = defineProps<{ items: Item[][]; content: { align: "start" | "end"; side?: "top" | "bottom" }; defaultOpen?: boolean; takeFocus?: boolean }>()
 defineEmits<{ "update:open": [open: boolean] }>()
 const menu = createMenuController()
+// A menu that mounts already open replaced the button the person pressed, so the keys have to be moved into it.
+onMounted(() => { if (props.defaultOpen && props.takeFocus) void menu.open() })
 
 function select(item: Item) {
   // A dialog opened by this action needs a trigger to return to after the menu unmounts.
