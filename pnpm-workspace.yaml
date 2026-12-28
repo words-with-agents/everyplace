@@ -64,7 +64,10 @@ overrides:
   "@vite-hub/cms": 0.15.0
   "@vite-hub/codemods": 0.15.0
   "@vite-hub/comments": https://pkg.pr.new/vite-hub/vitehub/@vite-hub/comments@8f3b577
-  "@vite-hub/connections": 0.15.0
+  "@vite-hub/connections": https://pkg.pr.new/vite-hub/vitehub/@vite-hub/connections@dc4c910
+  "@vite-hub/connections>@vite-hub/env": https://pkg.pr.new/vite-hub/vitehub/@vite-hub/env@dc4c910
+  "@vite-hub/connections>@vite-hub/runtime": https://pkg.pr.new/vite-hub/vitehub/@vite-hub/runtime@dc4c910
+  "@vite-hub/env@0.0.0-preview-dc4c910>@vite-hub/runtime": https://pkg.pr.new/vite-hub/vitehub/@vite-hub/runtime@dc4c910
   "@vite-hub/content": 0.15.0
   "@vite-hub/database": https://pkg.pr.new/vite-hub/vitehub/@vite-hub/database@8f3b577
   "@vite-hub/docs": 0.15.0
