@@ -189,7 +189,7 @@ test("Workspace expires 4s Doctor polling at 90s even when applyWorkspacePoll ke
   new Function(
     "require", "module", "useRequestFetch", "useColorMode", "useRoute", "useRouter", "useCookie",
     "useState", "useNuxtData", "useAsyncData", "provideComputerScope", "useFetch", "navigateTo", "reloadNuxtApp",
-    code,
+    "useEveryplaceSession", code,
   )(
     load,
     mod,
@@ -226,6 +226,7 @@ test("Workspace expires 4s Doctor polling at 90s even when applyWorkspacePoll ke
     () => ({ data: vue.ref(null), status: vue.ref("idle"), execute: async () => {} }),
     () => {},
     () => {},
+    () => ({ data: vue.ref(null) }),
   )
 
   const Comp = mod.exports.default!

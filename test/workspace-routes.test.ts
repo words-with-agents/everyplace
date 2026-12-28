@@ -62,6 +62,7 @@ test("sign-in returns to the selected section and keeps the OAuth continuation i
   assert.equal(signInTarget(url("/connections?workspace=ws_one&item=it_one&auth_error=1")), "/connections?workspace=ws_one&item=it_one")
   assert.equal(signInTarget(url("/skills/new")), "/skills/new")
   assert.equal(signInTarget(url("/oauth?state=a%20b")), "/oauth?state=a%20b")
+  assert.equal(signInTarget(url("/services?approval=approval_1")), "/services?approval=approval_1")
 })
 
 test("provider failures retain the destination and retries remove error parameters", () => {

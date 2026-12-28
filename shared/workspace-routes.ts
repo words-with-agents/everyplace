@@ -18,7 +18,7 @@ export function workspaceView(path: string, allowed: readonly View[]) {
 }
 
 export function signInTarget(url: URL, failed = false) {
-  const path = url.pathname === "/oauth" ? "/oauth" : viewPath(section(url.pathname))
+  const path = ["/oauth", "/services"].includes(url.pathname) ? url.pathname : viewPath(section(url.pathname))
   const query = url.search.slice(1).split("&").filter(Boolean)
   const params = url.searchParams.has("auth_error")
     ? query.filter(part => ![...new URLSearchParams(part).keys()].some(key => ["auth_error", "error", "error_description"].includes(key)))

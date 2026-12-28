@@ -294,6 +294,7 @@ function mountWorkspace(
     },
     useRequestFetch: () => async () => null,
     useColorMode: () => vue.reactive({ value: "light", preference: "system" }),
+    useEveryplaceSession: () => ({ data: vue.ref(null) }),
     useRoute: () => route,
     useRouter: () => ({
       resolve: (loc: { path?: string }) => ({ href: loc.path ?? "/" }),

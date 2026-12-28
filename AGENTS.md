@@ -22,7 +22,9 @@ Every stored value belongs to one of three layers. Decide the layer before you a
 | --- | --- | --- |
 | Hosted | Cloudflare D1 on everyplace.dev (`server/databases/default/`) | The control plane: profiles, items, grants, pairings, tokens. The profile's event history: typed events (kind, version, data) through `vite-hub/events`. Short-lived queues between the web and computers, such as webhook deliveries and reset requests, with a short lifetime. The current state of each computer, one row per computer, overwritten on each report (`teleproxy_reports`, `computer_jobs`). |
 | Primary computer | The computer in `primaryMachineId`, local SQLite under `~/.local/share/everyplace/` | High-frequency history that only this computer produces, such as Teleproxy quota snapshots. The web reads it from that computer over FleetLink and never copies it to D1. |
-| Every computer | Local files on each paired computer | Credentials and secrets, caches, usage databases, scan cursors and short-lived state, such as cooldowns, recovery claims and the sync revision. |
+| Every computer | Local files on each paired computer | Credentials and secrets, except those of the services a person connects online (see below), caches, usage databases, scan cursors and short-lived state, such as cooldowns, recovery claims and the sync revision. |
+
+The services that a person connects online under `/services` are the exception for credentials. Their keys are in D1, sealed by `@vite-hub/connections` with `EVERYPLACE_SERVICES_KEYS`, because an assistant uses them while every computer is off. Only `server/utils/service-vault.ts` may open them. Nothing outside it takes or returns a key, so that it can move to a Worker of its own. `EVERYPLACE_SERVICES` keeps all of it off by default, and `docs/privacy.md` has to describe it, in words the owner approved, before anyone turns it on.
 
 Profile events stay in D1 and do not expire by age. At 25 GB per profile, Everyplace stops recording high-volume events and continues recording configuration changes. We plan to keep up to 2 GB of recent months in D1 and move older months to compressed storage in `vite-hub/blob`. Archiving has not shipped.
 
@@ -57,7 +59,7 @@ These hold for D1 and local SQLite alike. The profile's event history follows it
 | `webhook_deliveries` | 14 days, payload cleared once a computer reports on it |
 | `pairings`, `session` | used or expired rows swept 100 at a time when a new one is created |
 | `services` | one row per service a person connected, at most 50 per person, removed when they disconnect it or their account is deleted |
-| `vitehub_owned_connection_*`, `vitehub_env_*` | the sealed key and state of each connected service, activity for 14 days and about 10,000 entries per person |
+| `vitehub_owned_connection_*`, `vitehub_env_*` | the sealed key and state of each connected service, activity for 14 days and about 10,000 entries per person; each request to change something, sealed, with no limit yet, so `EVERYPLACE_SERVICES` stays off until `@vite-hub/connections` deletes old ones |
 | `teleproxy_reports`, `computer_jobs`, `connection_inventory` | one row per computer or profile |
 | `machines.cua`, local `cua-enabled` | one preference per computer until disabled or removed, one discovery marker per profile replaced on sync |
 | `machines.load`, local `load.json` | the latest reading and day peaks per computer, overwritten on sync; the hourly readings behind them stay on the computer for 24 hours |

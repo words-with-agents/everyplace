@@ -74,6 +74,7 @@ const preloadWorkspace = () => import("./components/Workspace.vue").catch(() => 
     <LazyEveryplaceGuide v-else-if="entry === 'docs' || entry === 'privacy' || entry === 'terms'" :page="entry" />
     <LazyAccountAgentConsent v-else-if="user && path === '/oauth'" :email="user.email" />
     <LazyAccountDeviceApproval v-else-if="user && path === DEVICE_PATH" :email="user.email" />
+    <LazyServicesPage v-else-if="user && session?.services && path === '/services'" :email="user.email" />
     <template v-else-if="user">
       <LazyWorkspace ref="workspace" :user="user" :providers="providers" @account="openAccount($event ?? 'Account')" @logout="logout" />
       <LazyAccountSettings v-if="accountMounted" :open="!!accountOpen" :initial-section="accountOpen" @update:open="accountOpen = undefined" :user="user" :providers="providers" @logout="logout" />
