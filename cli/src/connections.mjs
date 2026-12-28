@@ -294,6 +294,7 @@ export function createCodexMcpSession(env, cwd, {
 } = {}) {
   const home = locations("codex", env?.HOME || homedir(), env ?? {}, cwd).home
   const unanswered = new Set()
+  const retries = new Map()
   let stampSeen
   // Requests may overlap. `users` counts the requests on a connection, and one that stops being `current` closes with its last.
   let current = null
@@ -356,24 +357,26 @@ export function createCodexMcpSession(env, cwd, {
 
   // Auto storage can use the OS keyring. A thread starts clients even for aliases
   // omitted from a targeted status request, so unseen aliases need a fresh child too.
-  function canReuse({ conn, fileCredentials, reusable }, waitFor, waitForSet, search) {
+  function canReuse({ conn, fileCredentials, reusable, servers }, waitFor, waitForSet, search, broad) {
     // A public catalog thread must never serve a read or a prompt.
     // A live reusable non-public thread can still serve search without tearing down for a public-only child.
     if (!conn.canServe(search, false)) return false
     if (fileCredentials) return true
-    if (waitFor !== undefined) return reusable.has(waitFor)
-    return waitForSet !== undefined && [...waitForSet].every(alias => reusable.has(alias))
+    const available = alias => reusable.has(alias) || (search && broad && unanswered.has(alias) && Boolean(servers.get(alias)?.loading))
+    if (waitFor !== undefined) return available(waitFor)
+    return waitForSet !== undefined && [...waitForSet].every(available)
   }
 
   // Requests that arrive together on a closed session wait for one start, which is as fresh for each of them as its own.
-  async function ensure(deadline, waitFor, waitForSet, search, publicOnly) {
+  async function ensure(deadline, waitFor, waitForSet, search, publicOnly, broad) {
     for (;;) {
       const stamp = configStamp(home)
       if (stampSeen !== stamp) {
         unanswered.clear()
+        retries.clear()
         stampSeen = stamp
       }
-      if (current && (current.conn.dead || current.stamp !== stamp || !canReuse(current, waitFor, waitForSet, search))) {
+      if (current && (current.conn.dead || current.stamp !== stamp || !canReuse(current, waitFor, waitForSet, search, broad))) {
         void retire(current, undefined, { wait: false })
       }
       if (current) {
@@ -480,28 +483,54 @@ export function createCodexMcpSession(env, cwd, {
     let wake
     const all = Promise.all(names.map(async name => {
       if (unanswered.has(name)) answers.set(name, [{ name, runtimeStatus: UNANSWERED }])
+      // Another alias may require a fresh keyring lookup. Let the original
+      // probe finish, but never transfer its catalog to a different child.
+      const retry = unanswered.has(name) && retries.get(name)
       let loading = state.servers.get(name)?.loading
+      if (retry && retry !== loading) return
+      const joinedRetry = Boolean(retry)
+      const ownsRetry = !loading && !state.fileCredentials && unanswered.has(name)
       if (!loading) {
         loading = state.conn.listServers({ waitFor: name, deadline, partial: true })
         state.reusable.delete(name)
         state.servers.set(name, { loading })
+        if (ownsRetry) {
+          retries.set(name, loading)
+          state.users++
+        }
       }
       try {
         const rows = await loading
+        if (ownsRetry && retries.get(name) === loading && !rows.some(row => row.runtimeStatus === UNANSWERED))
+          unanswered.delete(name)
         // A write or invalidation may have removed the request before it finished.
         if (state.servers.get(name)?.loading === loading) {
           recordStatus(state, rows, name)
           recordCachedServers(state, rows, [name])
         }
+        // A joined search may only see a verified reusable catalog.
+        if (joinedRetry && !state.reusable.has(name)) return
         answers.set(name, rows)
         wake?.()
       } finally {
         if (state.servers.get(name)?.loading === loading) state.servers.delete(name)
+        if (ownsRetry) {
+          if (retries.get(name) === loading) retries.delete(name)
+          release(state)
+        }
       }
     }))
     await Promise.race([all, delay(100, undefined, { ref: false })])
     while (answers.size < names.length && !hasMatch?.([...cached, ...Array.from(answers.values()).flat()])) {
       await Promise.race([all, new Promise(resolve => { wake = resolve })])
+    }
+    // A repeat miss can return while every probe is still pending.
+    if (!cached.length && names.some(name => state.servers.get(name)?.loading)) {
+      void all.then(() => {
+        if (state === current && !state.servers.size
+          && names.every(name => answers.get(name)?.[0]?.runtimeStatus === UNANSWERED))
+          void retire(state, { force: !state.users }, { wait: false })
+      }, () => {})
     }
     return names.flatMap(name => answers.get(name) ?? [{ name, runtimeStatus: "loading" }])
   }
@@ -510,7 +539,7 @@ export function createCodexMcpSession(env, cwd, {
     if (closed) throw new CodexError("Codex session closed", "CODEX_TRANSPORT")
     clearIdle()
     const deadline = performance.now() + timeoutMs
-    let { state, reused } = await ensure(deadline, waitFor, waitForSet, search, publicOnly)
+    let { state, reused } = await ensure(deadline, waitFor, waitForSet, search, publicOnly, broad)
     const aliases = waitFor !== undefined ? [waitFor] : useTargetedSet(waitFor, waitForSet) ? [...waitForSet] : undefined
     let servers
     try {
@@ -538,7 +567,7 @@ export function createCodexMcpSession(env, cwd, {
         state = null
         await drop(failed, { force: error?.code === "CODEX_TIMEOUT" })
         if (!retryable) throw error
-        ;({ state } = await ensure(deadline, waitFor, waitForSet, search, publicOnly))
+        ;({ state } = await ensure(deadline, waitFor, waitForSet, search, publicOnly, broad))
         cached = []
         missing = aliases
         fetched = await list()
@@ -549,7 +578,7 @@ export function createCodexMcpSession(env, cwd, {
         const failed = state
         state = null
         await drop(failed)
-        ;({ state } = await ensure(deadline, waitFor, waitForSet, search, publicOnly))
+        ;({ state } = await ensure(deadline, waitFor, waitForSet, search, publicOnly, broad))
         cached = []
         missing = aliases
         fetched = await state.conn.listServers({ waitFor, waitForSet, deadline, fresh })

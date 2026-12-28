@@ -5,11 +5,12 @@ import { join } from "node:path"
 import test from "node:test"
 import { createCodexMcpSession } from "../src/connections.mjs"
 
-function fixture(t) {
+function fixture(t, store = "file") {
   const home = mkdtempSync(join(tmpdir(), "gateway-retry-"))
-  writeFileSync(join(home, "config.toml"), 'mcp_oauth_credentials_store = "file"\n')
+  writeFileSync(join(home, "config.toml"), `mcp_oauth_credentials_store = "${store}"\n`)
   writeFileSync(join(home, "codex"), `#!${process.execPath}
 const fs = require("node:fs")
+fs.appendFileSync("starts", ".")
 let pending
 require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
   const { id, method, params } = JSON.parse(line)
@@ -18,10 +19,17 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
   if (method === "thread/start") return send({ thread: { id: "fixture" } })
   if (method !== "mcpServerStatus/list") return send({})
   const name = params.serverName
-  const answer = () => send({ data: [{ name, runtimeStatus: "connected" }] })
+  const answer = () => send({ data: [{ name, authStatus: "unsupported", runtimeStatus: "connected" }] })
   if (name === "slow") {
     fs.appendFileSync("attempts", ".")
     if (fs.existsSync("recovered")) return answer()
+    if (fs.existsSync("delay")) {
+      const timer = setInterval(() => {
+        if (fs.existsSync("delay")) return
+        clearInterval(timer)
+        answer()
+      }, 10)
+    }
     pending = answer
     return
   }
@@ -35,7 +43,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
     rmSync(home, { recursive: true, force: true })
   })
   const status = rows => rows.find(row => row.name === "slow")?.runtimeStatus
-  const search = () => session.use(status, { search: true, waitForSet: new Set(["fast", "slow"]), hasMatch: () => false })
+  const search = () => session.use(status, { search: true, broad: true, waitForSet: new Set(["fast", "slow"]), hasMatch: () => false })
   return { home, session, search, attempts: () => readFileSync(join(home, "attempts"), "utf8") }
 }
 
@@ -63,4 +71,25 @@ test("a connection that answers promptly on retry appears in the next search", a
   assert.equal(await search(), "unanswered")
   writeFileSync(join(home, "recovered"), "")
   assert.equal(await search(), "connected")
+})
+
+test("auto storage lets a delayed retry finish across broad searches", async t => {
+  const { home, search, attempts } = fixture(t, "auto")
+  assert.equal(await search(), "unanswered")
+  writeFileSync(join(home, "delay"), "")
+  assert.equal(await search(), "unanswered")
+  assert.equal(await search(), "unanswered")
+  rmSync(join(home, "delay"))
+  assert.equal(await search(), "connected")
+  assert.equal(attempts(), "..")
+})
+
+test("a background timeout retires an entirely unresponsive child", async t => {
+  const { session, home } = fixture(t)
+  const search = () => session.use(rows => rows[0].runtimeStatus, { search: true, broad: true, waitFor: "slow" })
+  assert.equal(await search(), "unanswered")
+  assert.equal(await search(), "unanswered")
+  await new Promise(resolve => setTimeout(resolve, 1100))
+  assert.equal(await search(), "unanswered")
+  assert.equal(readFileSync(join(home, "starts"), "utf8"), "...")
 })

@@ -105,8 +105,9 @@ async function fakeCloudflare() {
 }
 
 /** A device whose tunnel hostname resolves to the public listener on loopback; it keeps the frames it sends. */
-function tunnelDevice(publicPort) {
-  const local = url => String(url).replace(/^https:\/\/[^/]+/, `http://127.0.0.1:${publicPort}`).replace(/^wss:\/\/[^/]+/, `ws://127.0.0.1:${publicPort}`)
+function tunnelDevice(port) {
+  const publicPort = () => typeof port === "function" ? port() : port
+  const local = url => String(url).replace(/^https:\/\/[^/]+/, `http://127.0.0.1:${publicPort()}`).replace(/^wss:\/\/[^/]+/, `ws://127.0.0.1:${publicPort()}`)
   const sent = []
   const viaTunnel = (input, init) => fetch(local(input instanceof Request ? input.url : input), init)
   class TunnelSocket extends WebSocket {
@@ -128,13 +129,12 @@ test("a managed tunnel is provisioned once, carries an enveloped device and is r
   t.after(cloudflare.stop)
   const { env: base, where } = fixtures(join(root, "managed"))
   const env = { ...base, ...cloudflare.env, PATH: process.env.PATH }
-  const port = await freePort()
-  const publicPort = await freePort()
-  const device = tunnelDevice(publicPort)
+  // Follow the fake Cloudflare ingress even when a restart binds a new port.
+  const device = tunnelDevice(() => new URL([...cloudflare.tunnels.values()][0].config.ingress[0].service).port)
   const output = []
   const wide = []
   const logger = { info: event => wide.push(event), warn: event => wide.push(event) }
-  const serve = () => startLink({ where, env, siteOrigin: SITE, logger, port, tailscale: false, tunnel: "managed", publicPort, tunnelOptions: { probe: device.probe, readyTimeoutMs: 5000 }, say: line => output.push(line) })
+  const serve = () => startLink({ where, env, siteOrigin: SITE, logger, port: 0, tailscale: false, tunnel: "managed", tunnelOptions: { probe: device.probe, readyTimeoutMs: 5000 }, say: line => output.push(line) })
 
   let served = await serve()
   const up = await until(() => output.find(line => line.startsWith("Also serving at https://")), "the managed tunnel")
@@ -144,7 +144,8 @@ test("a managed tunnel is provisioned once, carries an enveloped device and is r
   assert.equal(tunnel.wsUrl, `${tunnel.httpUrl.replace("https", "wss")}/fleetlink/ws`)
   assert.equal(tunnel.needsEnvelope, true)
   const [connector] = [...cloudflare.tunnels.values()]
-  assert.deepEqual(connector.config.ingress[0], { hostname: new URL(tunnel.httpUrl).hostname, service: `http://127.0.0.1:${publicPort}` })
+  assert.equal(connector.config.ingress[0].hostname, new URL(tunnel.httpUrl).hostname)
+  assert.match(connector.config.ingress[0].service, /^http:\/\/127\.0\.0\.1:[1-9]\d*$/)
   assert.deepEqual(cloudflaredRuns().at(-1), { args: ["tunnel", "--no-autoupdate", "--metrics", "127.0.0.1:0", "run"], token: createHash("sha256").update(connector.token).digest("hex") })
 
   const target = (await linkCommand(env, "pair", "--label", "phone")).split("\n")[0]
