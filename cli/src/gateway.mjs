@@ -1033,7 +1033,7 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
       }
       const wait = calls
         ? { ...waitTarget(aliases), fresh }
-        : { ...waitTarget(aliases), search: true, publicOnly: Boolean(prepared) }
+        : { ...waitTarget(aliases), search: true, broad: !exact, publicOnly: Boolean(prepared) }
       let subject = name === "execute" ? "Listing the connections" : `The ${name} request`
       let stopped = false
       let reading
