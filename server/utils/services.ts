@@ -34,12 +34,12 @@ export async function listServices(db: Db, vault: Vault, userId: string) {
 }
 
 /** Disconnects these services. The answer names the ones that did not confirm it, and the ones that are still here. */
-async function disconnect(db: Db, vault: Vault, userId: string, rows: (Service & { name: string; tools?: unknown })[]) {
+async function disconnect(db: Db, vault: Vault, userId: string, rows: (Service & { name: string; tools?: unknown; signedIn?: boolean })[]) {
   const unconfirmed: string[] = [], failed: string[] = []
   await Promise.all(rows.map(async row => {
     try {
       // A sign-in that the person never finished gave no key that a service could still accept.
-      if (!await vault.disconnect(row) && row.tools) unconfirmed.push(row.name)
+      if (!await vault.disconnect(row) && (row.signedIn || row.tools)) unconfirmed.push(row.name)
       await db.delete(services).where(mine(userId, row.id))
     } catch (error) {
       report("A service could not be disconnected", error)
@@ -69,17 +69,21 @@ async function connect(db: Db, vault: Vault, userId: string, url: string, origin
 
 /** Finishes a connection when the service sends the person back, and returns the page that they see next. */
 async function finish(db: Db, vault: Vault, userId: string, service: Service & { name: string; tools: unknown }, answer: URLSearchParams) {
+  let signedIn = false
   if (!service.tools) try {
     await vault.finishSignIn(service, {
       state: answer.get("state") ?? "", code: answer.get("code") ?? undefined, error: answer.get("error") ?? undefined,
     })
+    signedIn = true
     const tools = (await vault.tools(service)).map(({ name, description, reads, hash }) => ({ name, description: description.slice(0, 200), reads, hash }))
     const saved = await db.update(services).set({ tools }).where(mine(userId, service.id)).returning({ id: services.id })
     if (!saved.length) throw new Error("The service was disconnected during the sign-in.")
   } catch (error) {
     report("A service could not be connected", error)
-    await disconnect(db, vault, userId, [service])
-    return `/services?${new URLSearchParams({ connect: service.url, problem: answer.get("error") === "access_denied" ? "cancelled" : "failed" })}`
+    const { unconfirmed } = await disconnect(db, vault, userId, [{ ...service, signedIn }])
+    const params = new URLSearchParams({ connect: service.url, problem: answer.get("error") === "access_denied" ? "cancelled" : "failed" })
+    if (unconfirmed.length) params.set("unconfirmed", unconfirmed[0]!)
+    return `/services?${params}`
   }
   return `/services?service=${service.id}`
 }

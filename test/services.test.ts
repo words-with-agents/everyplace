@@ -136,6 +136,11 @@ test("a sign-in that does not finish leaves no service", async () => {
   assert.match(await signIn(await connect("https://notes.example/mcp"), { state: "another" }), /problem=failed/)
   goOnline("broken.example", { tools: [{ name: "no-schema" }] })
   assert.match(await signIn(await connect("https://broken.example/mcp")), /connect=https.+problem=failed/)
+  const broken = goOnline("broken.example", { tools: [{ name: "no-schema" }], revokeStatus: 500 })
+  const redirect = new URL(await signIn(await connect("https://broken.example/mcp")), "https://everyplace.dev")
+  assert.ok(broken.requests.includes("POST /revoke"))
+  assert.equal(redirect.searchParams.get("problem"), "failed")
+  assert.equal(redirect.searchParams.get("unconfirmed"), "broken.example")
   assert.deepEqual(await db.select().from(services), [])
 
   await connect("https://notes.example/mcp")
