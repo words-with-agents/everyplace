@@ -293,6 +293,8 @@ export function createCodexMcpSession(env, cwd, {
   connectionWaitMs = CONNECTION_WAIT_MS,
 } = {}) {
   const home = locations("codex", env?.HOME || homedir(), env ?? {}, cwd).home
+  const unanswered = new Set()
+  let stampSeen
   // Requests may overlap. `users` counts the requests on a connection, and one that stops being `current` closes with its last.
   let current = null
   let opening = null
@@ -367,6 +369,10 @@ export function createCodexMcpSession(env, cwd, {
   async function ensure(deadline, waitFor, waitForSet, search, publicOnly) {
     for (;;) {
       const stamp = configStamp(home)
+      if (stampSeen !== stamp) {
+        unanswered.clear()
+        stampSeen = stamp
+      }
       if (current && (current.conn.dead || current.stamp !== stamp || !canReuse(current, waitFor, waitForSet, search))) {
         void retire(current, undefined, { wait: false })
       }
@@ -404,7 +410,14 @@ export function createCodexMcpSession(env, cwd, {
     }
   }
 
-  function recordReusable(state, servers, waitFor, waitForSet) {
+  function recordStatus(state, servers, waitFor, waitForSet) {
+    if (state === current) {
+      if (waitFor !== undefined) unanswered.delete(waitFor)
+      else if (waitForSet) for (const name of waitForSet) unanswered.delete(name)
+      for (const server of servers) {
+        if (server.runtimeStatus === UNANSWERED) unanswered.add(server.name)
+      }
+    }
     if (state.fileCredentials) return
     const targeted = waitFor !== undefined || useTargetedSet(waitFor, waitForSet)
     const reusableSeen = new Set()
@@ -460,12 +473,13 @@ export function createCodexMcpSession(env, cwd, {
     }
   }
 
-  // A broad search can return before every connection has answered, but only
-  // once it has an actual match. The only hit might be in a slow description.
+  // The only hit might be in a slow description. Give each connection its full
+  // wait once, then keep reporting the timeout while a retry runs.
   async function discover(state, names, deadline, cached, hasMatch) {
     const answers = new Map()
     let wake
     const all = Promise.all(names.map(async name => {
+      if (unanswered.has(name)) answers.set(name, [{ name, runtimeStatus: UNANSWERED }])
       let loading = state.servers.get(name)?.loading
       if (!loading) {
         loading = state.conn.listServers({ waitFor: name, deadline, partial: true })
@@ -476,7 +490,7 @@ export function createCodexMcpSession(env, cwd, {
         const rows = await loading
         // A write or invalidation may have removed the request before it finished.
         if (state.servers.get(name)?.loading === loading) {
-          recordReusable(state, rows, name)
+          recordStatus(state, rows, name)
           recordCachedServers(state, rows, [name])
         }
         answers.set(name, rows)
@@ -486,13 +500,13 @@ export function createCodexMcpSession(env, cwd, {
       }
     }))
     await Promise.race([all, delay(100, undefined, { ref: false })])
-    while (answers.size < names.length && !hasMatch([...cached, ...Array.from(answers.values()).flat()])) {
+    while (answers.size < names.length && !hasMatch?.([...cached, ...Array.from(answers.values()).flat()])) {
       await Promise.race([all, new Promise(resolve => { wake = resolve })])
     }
     return names.flatMap(name => answers.get(name) ?? [{ name, runtimeStatus: "loading" }])
   }
 
-  async function use(callback, { waitFor, waitForSet, hasMatch, search = false, publicOnly = false, fresh = false } = {}) {
+  async function use(callback, { waitFor, waitForSet, hasMatch, broad = false, search = false, publicOnly = false, fresh = false } = {}) {
     if (closed) throw new CodexError("Codex session closed", "CODEX_TRANSPORT")
     clearIdle()
     const deadline = performance.now() + timeoutMs
@@ -507,9 +521,12 @@ export function createCodexMcpSession(env, cwd, {
       const targetFor = names => names === undefined
         ? { waitFor, waitForSet }
         : names.length === 1 ? { waitFor: names[0] } : { waitForSet: new Set(names) }
-      const list = () => hasMatch && !state.conn.publicSearch
-        ? discover(state, missing, deadline, cached, hasMatch)
-        : state.conn.listServers({ ...targetFor(cached.length ? missing : undefined), deadline, partial: search, fresh })
+      let discovering
+      const list = () => {
+        discovering = (hasMatch && !state.conn.publicSearch) || (broad && missing?.some(name => unanswered.has(name)))
+        if (discovering) return discover(state, missing, deadline, cached, state.conn.publicSearch ? undefined : hasMatch)
+        return state.conn.listServers({ ...targetFor(cached.length ? missing : undefined), deadline, partial: search, fresh })
+      }
       try {
         if (!cached.length || missing.length) {
           fetched = await list()
@@ -540,18 +557,19 @@ export function createCodexMcpSession(env, cwd, {
       }
       if (!cached.length || missing.length) {
         // Discovery records auth per response, including those arriving after a partial result.
-        if (!hasMatch || state.conn.publicSearch) {
+        if (!discovering) {
           const fetchedTarget = targetFor(cached.length ? missing : undefined)
-          recordReusable(state, fetched, fetchedTarget.waitFor, fetchedTarget.waitForSet)
+          recordStatus(state, fetched, fetchedTarget.waitFor, fetchedTarget.waitForSet)
         }
         if (fresh) {
           for (const alias of aliases ?? servers.map(server => server.name)) state.servers.delete(alias)
-        } else if (!hasMatch) {
+        } else if (!discovering) {
           recordCachedServers(state, fetched, cached.length ? missing : aliases)
         }
       }
       // When no connection answered, Codex itself may be stuck, so the next request starts a new one.
-      if (servers.length && servers.every(server => server.runtimeStatus === UNANSWERED)) void retire(state, { force: state.users === 1 }, { wait: false })
+      if (servers.length && servers.every(server => server.runtimeStatus === UNANSWERED && !state.servers.get(server.name)?.loading))
+        void retire(state, { force: state.users === 1 }, { wait: false })
       const { conn } = state
       if (search) return await callback(servers, undefined, conn.publicSearch)
       const currentState = state
