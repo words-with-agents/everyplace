@@ -114,6 +114,8 @@ export default defineNuxtConfig({
           productAdmins: env({ secret: true, source: env.source("EVERYPLACE_PRODUCT_ADMINS"), default: "" }),
           teleproxyUsers: env({ secret: true, source: env.source("EVERYPLACE_TELEPROXY_USERS"), default: "" }),
           members: env({ secret: true, source: env.source("EVERYPLACE_MEMBERS"), default: "" }),
+          services: env({ source: env.source("EVERYPLACE_SERVICES"), default: "" }),
+          servicesKeys: env({ secret: true, source: env.source("EVERYPLACE_SERVICES_KEYS"), default: "" }),
         },
       },
     },

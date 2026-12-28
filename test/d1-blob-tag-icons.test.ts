@@ -180,8 +180,8 @@ test("migration metadata, trigger idempotency, and upgrade from pre-migration DB
   migrate()
 
   // Trigger statements inside the latest blob_tag migration must be idempotent if re-executed.
-  const latestDir = dirs.at(-1)!
-  const migrationSql = readFileSync(new URL(`${latestDir}/migration.sql`, MIGRATION_ROOT), "utf8")
+  const migrationSql = dirs.map(dir => readFileSync(new URL(`${dir}/migration.sql`, MIGRATION_ROOT), "utf8"))
+    .findLast(sql => sql.includes("machines_blob_tag_dirty"))!
   const triggerStatements = migrationSql
     .split("--> statement-breakpoint")
     .map(s => s.trim())
