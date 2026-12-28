@@ -6,6 +6,7 @@ import { H3 } from "h3"
 import { user } from "../server/databases/default/auth.ts"
 import { services } from "../server/databases/default/everyplace.ts"
 import { testDb } from "./helpers.ts"
+import { goOnline } from "./online-services.ts"
 
 const db = testDb()
 const app = { services: undefined as string | undefined, servicesKeys: "", userId: "", loaded: [] as string[] }
@@ -28,8 +29,8 @@ const { default: middleware } = await import("../server/middleware/services.ts")
 // What Everyplace answers when no route matches.
 const server = new H3().use(middleware).all("/**", () => new Response("<html>Everyplace</html>", { headers: { "x-from": "app" } }))
 
-const answer = async (path: string, method = "GET") => {
-  const response = await server.request(path, { method })
+const answer = async (path: string, method = "GET", body?: unknown) => {
+  const response = await server.request(path, { method, body: body === undefined ? undefined : JSON.stringify(body) })
   return { status: response.status, headers: Object.fromEntries(response.headers), body: await response.text() }
 }
 
@@ -50,9 +51,10 @@ test("a person sees only the services they connected", async () => {
   const now = new Date()
   await db.insert(user).values(["ana", "ben"].map(id => ({ id, name: id, email: `${id}@people.test`, emailVerified: true, createdAt: now, updatedAt: now })))
   await db.insert(services).values([
-    { id: "sv_2", userId: "ana", name: "Notes", url: "https://notes.example/mcp", createdAt: 2 },
-    { id: "sv_1", userId: "ana", name: "Mail", url: "https://mail.example/mcp", createdAt: 1 },
-    { id: "sv_3", userId: "ben", name: "Files", url: "https://files.example/mcp", createdAt: 3 },
+    { id: "sv_2", userId: "ana", name: "Notes", url: "https://notes.example/mcp", tools: [], createdAt: 2 },
+    { id: "sv_1", userId: "ana", name: "Mail", url: "https://mail.example/mcp", tools: [], createdAt: 1 },
+    { id: "sv_3", userId: "ben", name: "Files", url: "https://files.example/mcp", tools: [], createdAt: 3 },
+    { id: "sv_4", userId: "ana", name: "Not finished", url: "https://later.example/mcp", createdAt: 4 },
   ])
   const list = async (userId: string) => {
     app.userId = userId
@@ -62,6 +64,110 @@ test("a person sees only the services they connected", async () => {
   assert.deepEqual(await list("ben"), ["sv_3"])
   assert.equal(JSON.parse((await answer("/api/services")).body).services[0].connected, false)
   assert.equal((await answer("/api/services/no-such-thing")).headers["x-from"], "app")
+  await db.delete(services)
+})
+
+const connect = (address: string) => answer("/api/services", "POST", { address })
+const list = async () => JSON.parse((await answer("/api/services")).body).services
+/** The person signs in at the page that the service showed them, which sends them back. */
+const signIn = async ({ body }: { body: string }, result: Record<string, string> = { code: "code" }) => {
+  const page = new URL(JSON.parse(body).url)
+  const back = new URL(page.searchParams.get("redirect_uri")!)
+  back.search = new URLSearchParams({ state: page.searchParams.get("state")!, ...result }).toString()
+  const { status, headers } = await answer(back.pathname + back.search)
+  assert.equal(status, 302)
+  return headers.location!
+}
+/** Everything in the database that a person could own, as text. */
+const everything = () => JSON.stringify((db.$client.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[])
+  .map(({ name }) => db.$client.prepare(`SELECT * FROM "${name}"`).all()))
+
+test("a person connects a service with its address, and disconnects it", async () => {
+  app.userId = "ana"
+  const notes = goOnline("notes.example")
+  const started = await connect(" https://notes.example/mcp ")
+  assert.equal(new URL(JSON.parse(started.body).url).origin, "https://notes.example")
+  assert.deepEqual(await list(), [], "it shows up once the person signed in")
+
+  const page = await signIn(started)
+  const [service] = await list()
+  assert.equal(page, `/services?service=${service.id}`)
+  assert.deepEqual([service.name, service.account, service.connected], ["notes.example", "ana@work.test", true])
+  assert.deepEqual(service.tools.map((tool: { name: string; reads: boolean }) => [tool.name, tool.reads]), [["find_notes", true], ["add_note", false]])
+  assert.ok(!everything().includes("kept-secret"), "no key is readable in the database")
+
+  app.userId = "ben"
+  assert.deepEqual(await list(), [])
+  assert.equal((await answer(`/api/services/${service.id}`, "DELETE")).status, 404)
+  assert.equal(JSON.parse((await answer("/api/services", "DELETE")).body).failed.length, 0)
+
+  app.userId = "ana"
+  assert.equal((await list()).length, 1, "only its owner disconnects it")
+  assert.equal(await signIn(started), `/services?service=${service.id}`, "coming back again changes nothing")
+  assert.equal((await list()).length, 1)
+  assert.deepEqual(JSON.parse((await answer(`/api/services/${service.id}`, "DELETE")).body), { unconfirmed: [], failed: [] })
+  assert.deepEqual(await db.select().from(services), [])
+  assert.ok(notes.requests.includes("POST /revoke"))
+})
+
+test("a service can answer with a stream, and may not say which account it is", async () => {
+  goOnline("stream.example", { streams: true, account: null })
+  await signIn(await connect("https://stream.example/mcp"))
+  const [service] = await list()
+  assert.equal(service.account, null)
+  assert.equal(service.tools.length, 2)
+})
+
+test("a person disconnects everything, and learns which service did not confirm it", async () => {
+  goOnline("deaf.example", { revokeStatus: 500 })
+  await signIn(await connect("https://deaf.example/mcp"))
+  assert.equal((await list()).length, 2)
+  assert.deepEqual(JSON.parse((await answer("/api/services", "DELETE")).body), { unconfirmed: ["deaf.example"], failed: [] })
+  assert.deepEqual(await db.select().from(services), [])
+  assert.deepEqual(db.$client.prepare("SELECT key FROM vitehub_env_secrets").all(), [], "nothing sealed is left")
+  await signIn(await connect("https://deaf.example/mcp"))
+  assert.equal((await list())[0].connected, true, "it can be connected again")
+  await answer("/api/services", "DELETE")
+})
+
+test("a sign-in that does not finish leaves no service", async () => {
+  goOnline("notes.example")
+  assert.match(await signIn(await connect("https://notes.example/mcp"), { error: "access_denied" }), /problem=cancelled/)
+  assert.match(await signIn(await connect("https://notes.example/mcp"), { state: "another" }), /problem=failed/)
+  goOnline("broken.example", { tools: [{ name: "no-schema" }] })
+  assert.match(await signIn(await connect("https://broken.example/mcp")), /connect=https.+problem=failed/)
+  const broken = goOnline("broken.example", { tools: [{ name: "no-schema" }], revokeStatus: 500 })
+  const redirect = new URL(await signIn(await connect("https://broken.example/mcp")), "https://everyplace.dev")
+  assert.ok(broken.requests.includes("POST /revoke"))
+  assert.equal(redirect.searchParams.get("problem"), "failed")
+  assert.equal(redirect.searchParams.get("unconfirmed"), "broken.example")
+  assert.deepEqual(await db.select().from(services), [])
+
+  await connect("https://notes.example/mcp")
+  await db.update(services).set({ createdAt: Date.now() - 11 * 60_000 })
+  await connect("https://notes.example/mcp")
+  assert.equal((await db.select().from(services)).length, 1, "starting again removes the one that nobody finished")
+  assert.deepEqual(JSON.parse((await answer("/api/services", "DELETE")).body), { unconfirmed: [], failed: [] }, "nobody signed in there")
+})
+
+test("an address that cannot be connected says so and leaves nothing", async () => {
+  goOnline("elsewhere.example", { signInAt: "https://notes.example" })
+  for (const address of ["https://elsewhere.example/mcp", "https://offline.example/mcp"]) {
+    const { status, body } = await connect(address)
+    assert.equal(status, 502, address)
+    assert.ok(body.includes(new URL(address).host), body)
+  }
+  for (const address of ["notes.example", "http://notes.example/mcp", "https://me:pass@notes.example/mcp", "https://notes.example/mcp?key=1", undefined])
+    assert.equal((await connect(address as string)).status, 400, address)
+  assert.deepEqual(await db.select().from(services), [])
+})
+
+test("a person has at most 50 services", async () => {
+  const row = (index: number, userId: string) => ({ id: `sv_${userId}${index}`, userId, name: "Notes", url: "https://notes.example/mcp", tools: [], createdAt: index })
+  await db.insert(services).values(Array.from({ length: 49 }, (_, index) => row(index, "ana")))
+  await db.insert(services).values(Array.from({ length: 50 }, (_, index) => row(index, "ben")))
+  assert.deepEqual((await Promise.all([connect("https://notes.example/mcp"), connect("https://notes.example/mcp")])).map(({ status }) => status).sort(), [200, 409])
+  await db.delete(services)
 })
 
 test("without the key that seals them, connected services answer an error", async () => {
