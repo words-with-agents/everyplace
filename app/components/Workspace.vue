@@ -519,10 +519,16 @@ const tools = computed(() => ([
   { view: "webhooks", label: "Webhooks", icon: "i-lucide-webhook", count: 0 },
 ] as const).filter(permitted))
 const shortcuts = useCookie<View[]>("everyplace-shortcuts", { default: () => [], maxAge: 365 * 24 * 60 * 60, sameSite: "lax" })
+const activity = computed(() => organization.value ? [] : [
+  shortcut("usage", "Usage", "i-lucide-chart-no-axes-column"),
+  shortcut("history", "Logs", "i-lucide-scroll-text"),
+  shortcut("scripts", "Scripts", "i-mingcute-terminal-box-line"),
+  shortcut("guide", "Docs", "i-lucide-book-open-text"),
+].filter(permitted))
 const more = ref(false)
 const privateGroups = computed(() => organization.value ? [] : [
   [...sections.value, ...tools.value.filter(link => shortcuts.value.includes(link.view))],
-  tools.value.filter(link => !shortcuts.value.includes(link.view)),
+  [...tools.value.filter(link => !shortcuts.value.includes(link.view)), ...activity.value.map(link => ({ ...link, count: 0 }))],
 ])
 watch(view, page => {
   if (privateGroups.value[1]?.some(link => link.view === page)) more.value = true
@@ -598,12 +604,6 @@ const connectionsView = useTemplateRef<InstanceType<typeof ConnectionsViewType>>
 function shortcut<T>(view: View, label: string, icon: string, action?: (instance?: T) => void, target?: Ref<T | null | undefined>) {
   return { view, label, icon, onSelect: () => action ? visit(view, action, target) : go(view) }
 }
-const activity = computed(() => organization.value ? [] : [
-  shortcut("usage", "Usage", "i-lucide-chart-no-axes-column"),
-  shortcut("history", "Logs", "i-lucide-scroll-text"),
-  shortcut("scripts", "Scripts", "i-mingcute-terminal-box-line"),
-  shortcut("guide", "Docs", "i-lucide-book-open-text"),
-].filter(permitted))
 
 const connectionRequest = shallowRef<Exclude<PaletteTarget, { view: View }>>()
 async function openTarget(target: PaletteTarget) {
@@ -883,7 +883,7 @@ const accountMenu = computed(() => [
               <a v-bind="attrs" :href="href(link.view)" @click.exact.prevent="go(link.view)"><component :is="() => children" /></a>
             </template>
           </PrimitiveRailItem>
-          <UiButton v-if="index || shortcuts.includes(link.view)" :id="'pin-' + link.view" variant="ghost" size="sm"
+          <UiButton v-if="(index && !activity.some(item => item.view === link.view)) || shortcuts.includes(link.view)" :id="'pin-' + link.view" variant="ghost" size="sm"
             class="rail-shortcut absolute! top-1/2 right-0 -translate-y-1/2 pointer-fine:opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
             :icon="index ? 'i-lucide-pin' : 'i-lucide-pin-off'" :aria-label="(index ? 'Pin ' : 'Unpin ') + link.label" @click.stop="toggleShortcut(link.view)" />
         </div>
@@ -892,13 +892,7 @@ const accountMenu = computed(() => [
           <template #label><span class="flex items-center justify-between">More<UiIcon :name="more ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'" /></span></template>
         </PrimitiveRailItem>
       </PrimitiveRailGroup>
-      <template #footer="{ expanded }">
-        <div v-if="more && (expanded || pinned) && activity.length" class="flex justify-between border-t border-default pt-2">
-          <LazyUiTooltip v-for="link in activity" :key="link.view" v-slot="{ trigger }" :text="link.label">
-            <UiButton v-bind="trigger" class="size-9 shrink-0 pointer-coarse:size-11" variant="ghost" :icon="link.icon" :aria-label="link.label"
-              :aria-current="link.view === view ? 'page' : undefined" @click="link.onSelect()" />
-          </LazyUiTooltip>
-        </div>
+      <template #footer>
         <PrimitiveRailItem v-if="!desktop" :label="changelog.label" aria-haspopup="dialog" @click="changelog.onSelect">
           <UiIcon :name="changelog.icon" />
           <span v-if="unread" class="absolute ml-5 -mt-5 size-1.5 rounded-full bg-action" />
@@ -958,8 +952,8 @@ const accountMenu = computed(() => [
         @home="followBreadcrumb('home')"
       >
         <UiButton
-          ref="openMenu" class="-ml-3 min-h-11 min-w-11" icon="i-lucide-panel-left" variant="ghost"
-          aria-label="Open sidebar" aria-haspopup="dialog" :aria-expanded="sidebarOpen" @click="sidebarOpen = true"
+          ref="openMenu" class="-ml-3 min-h-11 min-w-11" icon="i-lucide-panel-left" variant="ghost" label="Menu"
+          aria-haspopup="dialog" :aria-expanded="sidebarOpen" @click="sidebarOpen = true"
         />
       </ComputersView>
       <div
@@ -974,7 +968,7 @@ const accountMenu = computed(() => [
             class="-ml-3 min-h-11 min-w-11 lg:hidden"
             icon="i-mingcute-layout-leftbar-open-line"
             variant="ghost"
-            aria-label="Open sidebar"
+            label="Menu"
             aria-haspopup="dialog"
             :aria-expanded="sidebarOpen"
             @click="sidebarOpen = true"
