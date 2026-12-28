@@ -95,8 +95,10 @@ function preloadDropdown() {
 const workspaceMenuMounted = ref(false)
 const accountMenuMounted = ref(false)
 let pendingMenu: typeof workspaceMenuMounted | undefined
-function openDeferredMenu(target: typeof workspaceMenuMounted) {
+const menuOpenedByKeys = ref(false)
+function openDeferredMenu(target: typeof workspaceMenuMounted, keys = false) {
   if (target.value || pendingMenu === target) return
+  menuOpenedByKeys.value = keys
   if (target === workspaceMenuMounted) void refreshList()
   const loading = !!pendingMenu
   pendingMenu = target
@@ -108,12 +110,12 @@ function openDeferredMenu(target: typeof workspaceMenuMounted) {
     pendingMenu = undefined
   })
 }
-const openWorkspaceMenu = () => openDeferredMenu(workspaceMenuMounted)
-const openAccountMenu = () => openDeferredMenu(accountMenuMounted)
-function onMenuTriggerKeydown(event: KeyboardEvent, open: () => void) {
+const openWorkspaceMenu = (keys?: boolean) => openDeferredMenu(workspaceMenuMounted, keys)
+const openAccountMenu = (keys?: boolean) => openDeferredMenu(accountMenuMounted, keys)
+function onMenuTriggerKeydown(event: KeyboardEvent, open: (keys: boolean) => void) {
   if (event.key !== "Enter" && event.key !== " " && event.key !== "ArrowDown") return
   event.preventDefault()
-  open()
+  open(true)
 }
 
 const requestFetch = useRequestFetch()
@@ -805,7 +807,7 @@ const accountMenu = computed(() => [
     >
       <template #header="{ expanded }">
         <div class="flex items-center">
-          <LazyUiDropdownMenu v-if="current && workspaceMenuMounted" :default-open="true" :items="workspaceItems" @update:open="$event && refreshList()" :content="{ align: 'start', side: 'bottom' }">
+          <LazyUiDropdownMenu v-if="current && workspaceMenuMounted" :default-open="true" :take-focus="menuOpenedByKeys" :items="workspaceItems" @update:open="$event && refreshList()" :content="{ align: 'start', side: 'bottom' }">
             <template #default="{ trigger }">
               <PrimitiveRailItem v-bind="trigger" @pointerdown.stop :label="title" :aria-label="`Switch profile or organization, ${title}`">
                 <UiIcon v-if="organization" name="i-lucide-building-2" />
@@ -904,7 +906,7 @@ const accountMenu = computed(() => [
         <PrimitiveRailItem v-if="updateReady" label="Update ready" aria-haspopup="dialog" @click="confirmUpdate()">
           <UiIcon name="i-mingcute-refresh-2-line" />
         </PrimitiveRailItem>
-        <LazyUiDropdownMenu v-if="accountMenuMounted" :default-open="true" :items="accountMenu" :content="{ align: 'start', side: 'top' }">
+        <LazyUiDropdownMenu v-if="accountMenuMounted" :default-open="true" :take-focus="menuOpenedByKeys" :items="accountMenu" :content="{ align: 'start', side: 'top' }">
           <template #default="{ trigger }">
             <PrimitiveRailItem v-bind="trigger" @pointerdown.stop :label="`Account and settings, ${user.name}`">
               <UiAvatar :src="user.image ?? undefined" :alt="user.name" size="sm" class="ring-1 ring-default" />
