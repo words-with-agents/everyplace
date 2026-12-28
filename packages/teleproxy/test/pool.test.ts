@@ -413,6 +413,33 @@ test("login records stay private, control uses opaque handles, logout removes on
   assert.throws(() => new Pool(dir, {}), /private/)
 })
 
+test("reload drops a record whose file is gone and signs an expired one in again from its replaced file", async t => {
+  const dir = fixture(t)
+  const pool = new Pool(dir, {})
+  const [gone, renewed] = pool.accounts
+  const record = (name: string, token: string) => writeFileSync(join(dir, "codex-" + name + ".json"), JSON.stringify({
+    type: "codex", account_id: "acct-" + name, access_token: token, refresh_token: "refresh-" + token,
+    expired: new Date(Date.now() + 7200000).toISOString(),
+  }), { mode: 0o600 })
+  gone.needsLogin = renewed.needsLogin = true
+  gone.busy = renewed.busy = 1
+  rmSync(gone.path)
+  rmSync(renewed.path)
+  record("c", "second")
+  record("d", "first")
+  assert.deepEqual(await manage(pool, "/reload", {}), { added: 1, removed: 1, renewed: 1 })
+  // Requests in flight keep their own record. A pinned conversation continues on the renewed one.
+  assert.deepEqual([gone.busy, gone.needsLogin, pool.accounts.includes(gone)], [1, true, false])
+  assert.equal(pool.accounts[0], renewed)
+  assert.deepEqual([renewed.busy, renewed.needsLogin, renewed.credentials.access_token], [1, false, "second"])
+  assert.ok(renewed.expiresAt > Date.now() + 3600000)
+  assert.equal(pool.accounts[1].credentials.access_token, "first")
+  // A signed-in record is the newer copy while its renewal is being saved, so the file never replaces it.
+  record("c", "third")
+  assert.deepEqual(await manage(pool, "/reload", {}), { added: 0, removed: 0, renewed: 0 })
+  assert.equal(renewed.credentials.access_token, "second")
+})
+
 test("concurrent renewal saves a rotated grant with expiry from the access token", async t => {
   const dir = fixture(t)
   const pool = new Pool(dir, {})
