@@ -5,10 +5,10 @@ import { test } from "node:test"
 import { H3 } from "h3"
 import { user } from "../server/databases/default/auth.ts"
 import { services } from "../server/databases/default/everyplace.ts"
-import { testDb } from "./helpers.ts"
+import { testD1 } from "./helpers.ts"
 import { goOnline } from "./online-services.ts"
 
-const db = testDb()
+const { db, sqlite } = testD1()
 const app = { services: undefined as string | undefined, servicesKeys: "", userId: "", loaded: [] as string[] }
 Object.assign(globalThis, { servicesTestApp: Object.assign(app, { db }) })
 
@@ -79,8 +79,8 @@ const signIn = async ({ body }: { body: string }, result: Record<string, string>
   return headers.location!
 }
 /** Everything in the database that a person could own, as text. */
-const everything = () => JSON.stringify((db.$client.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[])
-  .map(({ name }) => db.$client.prepare(`SELECT * FROM "${name}"`).all()))
+const everything = () => JSON.stringify((sqlite.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[])
+  .map(({ name }) => sqlite.prepare(`SELECT * FROM "${name}"`).all()))
 
 test("a person connects a service with its address, and disconnects it", async () => {
   app.userId = "ana"
@@ -124,7 +124,7 @@ test("a person disconnects everything, and learns which service did not confirm 
   assert.equal((await list()).length, 2)
   assert.deepEqual(JSON.parse((await answer("/api/services", "DELETE")).body), { unconfirmed: ["deaf.example"], failed: [] })
   assert.deepEqual(await db.select().from(services), [])
-  assert.deepEqual(db.$client.prepare("SELECT key FROM vitehub_env_secrets").all(), [], "nothing sealed is left")
+  assert.deepEqual(sqlite.prepare("SELECT key FROM vitehub_env_secrets").all(), [], "nothing sealed is left")
   await signIn(await connect("https://deaf.example/mcp"))
   assert.equal((await list())[0].connected, true, "it can be connected again")
   await answer("/api/services", "DELETE")

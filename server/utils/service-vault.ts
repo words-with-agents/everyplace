@@ -1,9 +1,10 @@
 import { defineConnection } from "@vite-hub/connections"
 import { createConnectionsRuntime, createDatabaseConnectionStore, isConnectionError } from "@vite-hub/connections/server"
+import { eq } from "drizzle-orm"
 import { HTTPError } from "h3"
 import { decodeJwt } from "jose"
 import * as v from "valibot"
-import type { ServiceTool } from "../databases/default/everyplace.ts"
+import { type ServiceTool, services } from "../databases/default/everyplace.ts"
 import type { Db } from "./everyplace.ts"
 import { openService } from "./service-mcp.ts"
 
@@ -15,9 +16,6 @@ export interface Service {
 /** A tool as the person knows it. Nothing runs when the service describes it differently now. */
 type KnownTool = Pick<ServiceTool, "name" | "hash">
 type Permissions = Record<string, "allow" | { approve: string }>
-
-/** How long a person can approve a request. The connections store refuses an older one. */
-const APPROVAL_MS = 15 * 60 * 1000
 
 const requestSchema = v.object({ tool: v.string(), body: v.pipe(v.string(), v.parseJson(), v.object({ params: v.object({ arguments: v.record(v.string(), v.unknown()) }) })) })
 
@@ -52,16 +50,12 @@ function account({ id_token }: { id_token?: string }) {
 export function serviceVault(db: Db, keys: string, userId: string) {
   const store = createDatabaseConnectionStore({ db, encryptionKeys: readKeys(keys), owner: userId })
   const actor = `user:${userId}`
-  const runtime = ({ id, url }: Service, mcpTools: Permissions = {}) => createConnectionsRuntime({
-    store,
-    definitions: {
-      [id]: defineConnection({
-        provider: { id, mcp: url, clientName: "Everyplace", account },
-        scopes: [],
-        access: { [ASSISTANT]: { mcpTools } },
-      }),
-    },
+  const definition = ({ id, url }: Service, mcpTools: Permissions = {}) => defineConnection({
+    provider: { id, mcp: url, clientName: "Everyplace", account },
+    scopes: [],
+    access: { [ASSISTANT]: { mcpTools } },
   })
+  const runtime = (service: Service, mcpTools?: Permissions) => createConnectionsRuntime({ store, definitions: { [service.id]: definition(service, mcpTools) } })
 
   /** Runs `use` in a session with the service, where only these tools can run. */
   async function withService<T>(service: Service, permissions: Permissions, use: (session: Awaited<ReturnType<typeof openService>>) => Promise<T>, invocationId?: string) {
@@ -73,7 +67,7 @@ export function serviceVault(db: Db, keys: string, userId: string) {
           return await send()
         } catch (error) {
           // Only a tool can change something, so anything else whose answer was lost is asked again.
-          if (tool || !isConnectionError(error, ["CONNECTIONS_EXECUTION_UNKNOWN"])) throw error
+          if (tool || (isConnectionError(error) && !isConnectionError(error, ["CONNECTIONS_EXECUTION_UNKNOWN"]))) throw error
           return await send()
         }
       }))
@@ -129,14 +123,14 @@ export function serviceVault(db: Db, keys: string, userId: string) {
       return { changed: false as const, approval: approvals.find(approval => approval.invocationId === request)!.id }
     },
 
-    /** A request that waits for the person, or what became of it. */
+    /** A request that waits for the person, or what became of it. One that nobody approved in 15 minutes is gone. */
     async approval(id: string) {
       await store.approvals.recover(new Date().toISOString())
       const approval = await store.approvals.get(id)
       if (!approval) return
       const { tool, body } = v.parse(requestSchema, approval.input)
       const status = {
-        pending: Date.now() - approval.createdAt.getTime() < APPROVAL_MS ? "waiting" as const : "expired" as const,
+        pending: "waiting" as const,
         approved: "running" as const,
         executed: "done" as const,
         denied: "denied" as const,
@@ -175,7 +169,10 @@ export function serviceVault(db: Db, keys: string, userId: string) {
      * that it stopped accepting the key.
      */
     async disconnect(service: Service) {
-      return (await runtime(service).forget({ actor, name: service.id })).confirmed
+      // Connections keeps what two services share, so it has to know the others.
+      const all = await db.select({ id: services.id, url: services.url }).from(services).where(eq(services.userId, userId))
+      const definitions = Object.fromEntries([service, ...all].map(one => [one.id, definition(one)]))
+      return (await createConnectionsRuntime({ store, definitions }).forget({ actor, name: service.id })).confirmed
     },
   }
 }

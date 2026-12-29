@@ -1,10 +1,11 @@
 import { readdirSync, readFileSync } from "node:fs"
 import { createServer } from "node:http"
-import { DatabaseSync } from "node:sqlite"
+import { DatabaseSync, type SQLInputValue } from "node:sqlite"
 import { eq } from "drizzle-orm"
 import * as everyplaceSchema from "../server/databases/default/everyplace.ts"
 import { everyplaceMachines } from "../server/databases/default/everyplace.ts"
 import { type OrganizationAuth, organizationPlugin } from "../server/utils/organization-plugin.ts"
+import { drizzle as drizzleD1 } from "drizzle-orm/d1"
 import { drizzle } from "drizzle-orm/node-sqlite"
 import { betterAuth } from "better-auth"
 import { makeSignature } from "better-auth/crypto"
@@ -19,6 +20,34 @@ export function testDb(logger?: { logQuery(query: string, params: unknown[]): vo
   const { db, migrate } = seededDb()
   migrate()
   return logger ? drizzle({ client: db.$client, logger }) : db
+}
+
+/** The same database behind the D1 driver of production, which can run several statements as one. */
+export function testD1() {
+  const sqlite = testDb().$client as DatabaseSync
+  const prepare = (query: string, params: SQLInputValue[] = []) => ({
+    bind: (...values: SQLInputValue[]) => prepare(query, values),
+    rows: () => ({ results: sqlite.prepare(query).all(...params) }),
+    all: async () => ({ results: sqlite.prepare(query).all(...params) }),
+    run: async () => ({ results: [], meta: { changes: Number(sqlite.prepare(query).run(...params).changes) } }),
+    raw: async () => {
+      const statement = sqlite.prepare(query)
+      statement.setReturnArrays(true)
+      return statement.all(...params)
+    },
+  })
+  const batch = async (statements: ReturnType<typeof prepare>[]) => {
+    sqlite.exec("BEGIN")
+    try {
+      const results = statements.map(statement => statement.rows())
+      sqlite.exec("COMMIT")
+      return results
+    } catch (error) {
+      sqlite.exec("ROLLBACK")
+      throw error
+    }
+  }
+  return { db: drizzleD1({ prepare, batch } as unknown as Parameters<typeof drizzleD1>[0]) as Db, sqlite }
 }
 
 /** A database with the migrations before `migration` applied; `migrate()` applies the rest, as a deploy does. */

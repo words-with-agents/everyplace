@@ -13,7 +13,6 @@ const results = computed<Record<string, string>>(() => ({
   running: "You approved this. The service has not answered yet.",
   done: "Done. The service received it once.",
   denied: "You said no, so nothing was sent.",
-  expired: "This request ended after 15 minutes, so nothing was sent. Ask your assistant again if you still want it.",
   failed: "This did not happen. The service refused it, or changed how it works since you connected it.",
   unknown: `We sent this once, but the service did not confirm it, so it may have happened. Check in ${approval.value?.service.name} before you ask for it again.`,
 }))
@@ -31,7 +30,7 @@ async function answer(approve: boolean) {
 </script>
 
 <template>
-  <ServicesMissing v-if="error" :error="error" />
+  <ServicesMissing v-if="error" :error="error" gone="This request ended, or it belongs to another Everyplace account. If you didn’t approve it in 15 minutes, nothing was sent. Ask your assistant again if you still want it." />
   <template v-else-if="approval">
     <h1 class="text-2xl font-semibold">{{ approval.status === "waiting" ? "Your assistant wants to do this" : "Your assistant asked for this" }}</h1>
     <ServicesAccount :service="approval.service">

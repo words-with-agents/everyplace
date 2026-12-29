@@ -1,11 +1,12 @@
 import assert from "node:assert/strict"
 import { randomBytes } from "node:crypto"
 import { test } from "node:test"
+import { sql } from "drizzle-orm"
 import { defineHandler, H3 } from "h3"
 import { user } from "../server/databases/default/auth.ts"
 import { services } from "../server/databases/default/everyplace.ts"
 import { agentMcp } from "../server/utils/agent-mcp.ts"
-import { testDb } from "./helpers.ts"
+import { testD1, testDb } from "./helpers.ts"
 import { goOnline, type OnlineService } from "./online-services.ts"
 
 // Loaded after the import above, which decides where Connections looks for a service.
@@ -17,7 +18,7 @@ const NAMES = ["search_services", "read_service", "write_service", "connect_serv
 
 /** Ana and Ben. Each has an assistant, which calls tools, and a browser, which only they use. */
 async function people() {
-  const db = testDb(), keys = randomBytes(32).toString("base64"), now = new Date()
+  const { db } = testD1(), keys = randomBytes(32).toString("base64"), now = new Date()
   await db.insert(user).values(["ana", "ben"].map(id => ({ id, name: id, email: `${id}@people.test`, emailVerified: true, createdAt: now, updatedAt: now })))
   const person = (id: string) => {
     const app = new H3().all("/**", event => serveServices(event, db, id, keys))
@@ -139,11 +140,32 @@ test("the page says when a service does not tell which account it is", async () 
 })
 
 test("a request that nobody approved in 15 minutes does not run", async t => {
-  const { notes, approve, status } = await waiting()
+  const { ana, notes, asked, approve } = await waiting()
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 15 * 60_000 })
-  assert.equal(await status(), "expired")
-  assert.equal((await approve()).status, 409)
+  assert.match((await ana.assistant("check_approval", { approval: asked.approval })).error, /nothing was sent/)
+  assert.equal((await approve()).status, 404)
   assert.deepEqual(notes.calls, [])
+})
+
+test("a request that ends while the person approves it does not run", async t => {
+  const { ana, notes, path } = await waiting()
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() })
+  const { tools } = notes
+  Object.defineProperty(notes, "tools", { get: () => (t.mock.timers.setTime(Date.now() + 15 * 60_000), tools) })
+  const answer = await ana.browser(path, "POST", { approve: true })
+  assert.deepEqual([answer.status, /nothing was sent/.test(answer.message)], [404, true])
+  assert.deepEqual(notes.calls, [])
+})
+
+test("requests that nobody approved leave the database", async t => {
+  const { db, ana, service } = await waiting()
+  const ask = () => ana.assistant("write_service", { service, tool: "add_note", input: { title: "Milk" } })
+  await ask()
+  await ask()
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 16 * 60_000 })
+  const last = await ask()
+  const kept = await db.all<{ id: string }>(sql`SELECT id FROM vitehub_owned_connection_approvals`)
+  assert.deepEqual(kept.map(({ id }) => id), [last.approval])
 })
 
 test("a tool that changed stops until the person looks at it", async () => {
