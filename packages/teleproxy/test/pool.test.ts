@@ -1722,6 +1722,51 @@ test("Codex callers that say they are automated drain the tail, and the actor ne
   for (const headers of received) assert.equal(headers.get("whoacted-actor"), null)
 })
 
+test("confirmed Codex cancellation drains a started turn and isolates its continuation", async t => {
+  const model = "gpt-6.3-astra"
+  const sent: string[] = []
+  const pool = new Pool(fixture(t), {}, async (_, init) => {
+    assert.equal(JSON.parse(String(Buffer.from(init?.body as Uint8Array))).model, model)
+    sent.push(new Headers(init?.headers).get("chatgpt-account-id")!)
+    return new Response("data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } })
+  })
+  const [owner, other] = pool.accounts
+  const headers = new Headers({ session_id: "started" })
+  pool.acceptWebSocket(headers, "original", owner)
+  const post = (headers: Headers) => pool.request("/v1/responses", new URLSearchParams(), headers,
+    Buffer.from(JSON.stringify({ model })), AbortSignal.timeout(1000))
+  const started = await post(headers)
+  assert.equal(owner.busy, 1)
+  owner.credentials.cancelledSubscriptionEndsAt = new Date(Date.now() - 1).toISOString()
+  assert.equal(await pool.select({ model }, headers), undefined)
+  assert.equal(await (await post(new Headers())).text(), "data: [DONE]\n\n")
+  assert.equal(await started.text(), "data: [DONE]\n\n")
+  assert.equal(owner.busy, 0)
+  const auth = await manage(pool, "/auth-files", {})
+  assert.ok("files" in auth && auth.files && "disabled" in auth.files[0] && auth.files[0].disabled)
+  await assert.rejects(pool.quota(owner), /subscription has ended/)
+  headers.set("x-codex-turn-state", "original")
+  const stopped = await post(headers)
+  assert.equal(stopped.status, 503)
+  assert.match((await stopped.json()).error.message, /subscription has ended/i)
+  assert.deepEqual(sent, [owner.credentials.account_id, other.credentials.account_id])
+})
+
+test("a cancelled Codex subscription cannot rescue a limited session or mask its reset", async t => {
+  const pool = new Pool(fixture(t), {})
+  const [owner, ended] = pool.accounts
+  const now = Date.now()
+  const reset = now + 3600_000
+  const model = "gpt-6.3-astra"
+  ended.checked = now
+  ended.week = { left: 93, renews: reset }
+  ended.credentials.cancelledSubscriptionEndsAt = new Date(now).toISOString()
+  pool.usageLimit(new Headers({ session_id: "limited" }), owner, reset)
+  assert.equal(pool.recoverCodex({ sessionId: "limited", failedAt: new Date(now).toISOString(), model }), false)
+  assert.equal(await pool.select({ model }, new Headers()), undefined)
+  assert.equal(pool.depletedUntil({ model }, new Headers()), reset)
+})
+
 test("Codex loads confirmed cancellation dates separately from token expiry", async t => {
   const dir = fixture(t)
   const path = join(dir, "codex-c.json")

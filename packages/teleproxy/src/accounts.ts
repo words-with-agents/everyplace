@@ -52,6 +52,10 @@ export function accountCancelledEndsAt(account: Account): number {
   return account.cancelledEndsAt ?? NaN
 }
 
+export function subscriptionEnded(account: Account, now: number) {
+  return accountCancelledEndsAt(account) <= now
+}
+
 function tokenExpiry(token: string): number {
   return JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString()).exp * 1000
 }
