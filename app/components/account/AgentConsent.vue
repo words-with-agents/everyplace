@@ -11,6 +11,7 @@ const valid = clientId && target && params.has("sig")
 const asked = params.get("scope") ?? ""
 /** Whether the client can ask for changes in online services, if the person agrees. */
 const canAsk = services && asked.split(" ").includes(ASK_SCOPE)
+const readingScope = readOnlyScope(asked)
 const onlyRead = ref(false)
 const jobs = [{ value: false, label: "Read, and ask me before each change" }, { value: true, label: "Only read. I send any change myself" }]
 const mounted = useMounted()
@@ -43,7 +44,7 @@ async function setUpWorkspaces() {
 }
 
 async function answer(accept: boolean) {
-  if (pending.value || settingUp.value || (accept && !ready.value)) return
+  if (pending.value || settingUp.value || (accept && (!ready.value || (canAsk && onlyRead.value && !readingScope)))) return
   pending.value = true
   saveFailed.value = false
   try {
@@ -56,7 +57,7 @@ async function answer(accept: boolean) {
         accessMayHaveChanged.value = true
         return $fetch(`/api/workspaces/${id}/access`, { method: "POST", body: { access } })
       },
-      consent: accept => auth.oauth2.consent(accept && canAsk && onlyRead.value ? { accept, scope: readOnlyScope(asked) } : { accept }),
+      consent: accept => auth.oauth2.consent(accept && canAsk && onlyRead.value ? { accept, scope: readingScope } : { accept }),
     })
     if (result === "load-failed") return
     if (result === "save-failed") {
@@ -85,10 +86,11 @@ async function answer(accept: boolean) {
         <fieldset v-if="canAsk" :disabled="pending">
           <legend class="text-base font-semibold">What may it do in your online services?</legend>
           <label v-for="choice in jobs" :key="choice.label" class="flex min-h-11 cursor-pointer items-center gap-3">
-            <input v-model="onlyRead" type="radio" name="services" class="size-4 shrink-0 accent-current" :value="choice.value" />{{ choice.label }}
+            <input v-model="onlyRead" type="radio" name="services" :disabled="choice.value && !readingScope" class="size-4 shrink-0 accent-current" :value="choice.value" />{{ choice.label }}
           </label>
         </fieldset>
         <p v-else>It can only read your online services. You send any change yourself.</p>
+        <p v-if="canAsk && !readingScope">For read-only access, ask your assistant to reconnect and include a basic permission such as openid.</p>
         <p>It only reaches the services that you connect, and only after you allow it there.</p>
       </template>
       <template v-else>

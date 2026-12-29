@@ -10,7 +10,7 @@ import { testD1, testDb } from "./helpers.ts"
 import { goOnline, type OnlineService } from "./online-services.ts"
 
 // Loaded after the import above, which decides where Connections looks for a service.
-const { serviceTools } = await import("../server/utils/service-tools.ts")
+const { mayAsk, serviceTools } = await import("../server/utils/service-tools.ts")
 const { serveServices } = await import("../server/utils/services.ts")
 
 const origin = "https://everyplace.test"
@@ -54,6 +54,18 @@ async function waiting(online: Partial<OnlineService> = {}, input: object = { ti
   const path = `/api/services/approvals/${asked.approval}`
   return { db, ana, ben, notes, service, asked, path, approve: () => ana.browser(path, "POST", { approve: true }), status: async () => (await ana.assistant("check_approval", { approval: asked.approval })).status }
 }
+
+test("narrowing consent removes permission to ask even for an earlier token", async () => {
+  const db = testDb()
+  await db.run(sql`INSERT INTO user(id, name, email) VALUES ('ana', 'Ana', 'ana@example.org')`)
+  await db.run(sql`INSERT INTO oauth_client(id, client_id, redirect_uris) VALUES ('1', 'chat', '[]')`)
+  await db.run(sql`INSERT INTO oauth_consent(id, client_id, user_id, scopes) VALUES ('grant', 'chat', 'ana', '["openid","services:write"]')`)
+  const scopes = ["openid", "services:write"]
+  assert.equal(await mayAsk(db, "ana", "chat", scopes), true)
+  assert.equal(await mayAsk(db, "ana", "chat", ["openid"]), false)
+  await db.run(sql`UPDATE oauth_consent SET scopes = '["openid"]' WHERE id = 'grant'`)
+  assert.equal(await mayAsk(db, "ana", "chat", scopes), false)
+})
 
 test("the tools for connected services are five, and only there with the switch", async () => {
   const list = async (tools?: ReturnType<typeof serviceTools>) => {

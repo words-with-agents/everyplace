@@ -1,4 +1,6 @@
 import { toStandardJsonSchema } from "@valibot/to-json-schema"
+import { sql } from "drizzle-orm"
+import { ASK_SCOPE } from "../../shared/service-scope.ts"
 import { HTTPError } from "h3"
 import { defineMcpTool, type McpToolDefinition } from "vite-hub/mcp"
 import * as v from "valibot"
@@ -23,6 +25,17 @@ const outcomes = {
   denied: "The person said no. Do not ask again unless they want it.",
   failed: "It did not run: the service refused it, or it describes the tool differently now.",
   unknown: "The service got it and did not confirm it, so it may have happened. Never repeat it before the person checks the service.",
+}
+
+/** A token can outlive a change to the client's consent. Require both permissions. */
+export async function mayAsk(db: Db, userId: string, clientId: string, scopes: readonly string[]) {
+  if (!scopes.includes(ASK_SCOPE)) return false
+  const grants = await db.all<{ scopes: string }>(sql`SELECT scopes FROM oauth_consent
+    WHERE user_id = ${userId} AND client_id = ${clientId}`)
+  return grants.length > 0 && grants.every(grant => {
+    const current: unknown = JSON.parse(grant.scopes)
+    return Array.isArray(current) && current.includes(ASK_SCOPE)
+  })
 }
 
 /** The tools that let the assistant of one person use the services that the person connected. An assistant that may only read gets the first two. */

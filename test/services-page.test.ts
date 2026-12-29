@@ -72,6 +72,13 @@ test("a person decides whether their assistant may ask for changes", async () =>
   assert.match(await consent(true, "openid").text(), /It can only read your online services\. You send any change yourself\./)
 })
 
+test("a write-only request cannot submit an empty scope", async () => {
+  const request = consent(true, "services:write", page => { page.onlyRead!.value = true })
+  assert.match(await request.text(), /include a basic permission/)
+  assert.deepEqual(await request.allow(), [])
+  assert.deepEqual(await consent(true, "services:write").allow(), [{ accept: true }])
+})
+
 test("while the switch is off, the page that lets an agent in is the same as before", async () => {
   const text = await consent(false, "openid services:write").text()
   for (const part of ["Connect an agent to Everyplace", "Client ID client-1", "What this agent can access", "Set up Personal"]) assert.ok(text.includes(part), `${part} in ${text}`)
