@@ -59,7 +59,7 @@ test("after they allow it, the page shows what the service offers now", async ()
     return { posts, tools: page.service.value.tools, saved: page.saved.value, failure: page.failure.value }
   }
   const allowed = [{ ...find, allowed: true }]
-  assert.deepEqual(await press(allowed), { posts: [{ allow: { find_notes: "1", list_notes: "3" } }], tools: allowed, saved: true, failure: "" })
+  assert.deepEqual(await press(allowed), { posts: [{ allow: [{ name: "find_notes", hash: "1" }, { name: "list_notes", hash: "3" }] }], tools: allowed, saved: true, failure: "" })
   const gone = await press([])
   assert.deepEqual([gone.tools, gone.saved], [[], false])
   assert.match(gone.failure, /doesn’t offer any of these now/)
