@@ -119,6 +119,81 @@ test("a tool that can change something is never allowed ahead, whatever the assi
   assert.deepEqual(notes.calls, [])
 })
 
+test("one decision allows everything that only reads, and nothing else", async () => {
+  const notes = goOnline("notes.example")
+  notes.tools.push({ ...notes.tools[0], name: "constructor" })
+  const { ana, ben } = await people()
+  const service = await ana.connect("notes.example")
+  const page = `/api/services/${service}/tools`
+  const tools = (await ana.browser(`/api/services/${service}`)).tools as { name: string; hash: string; reads: boolean }[]
+  const allow = tools.filter(tool => tool.reads).map(({ name, hash }) => ({ name, hash }))
+  const read = async (tool: string) => (await ana.assistant("read_service", { service, tool })).status
+
+  assert.equal((await ben.browser(page, "POST", { allow })).status, 404)
+  assert.equal((await ana.browser(page, "POST", { allow: tools })).status, 400, "a change is never allowed ahead")
+  notes.tools.unshift({ ...notes.tools[1], name: "find_notes" })
+  assert.equal((await ana.browser(page, "POST", { allow })).status, 502, "a name cannot identify both a write and a read")
+  notes.tools.shift()
+  notes.tools[2]!.description = "Something else"
+  assert.match((await ana.browser(page, "POST", { allow })).message, /constructor changed/)
+  assert.deepEqual([await read("find_notes"), await read("constructor")], ["needs_person", "needs_person"], "it is all or nothing")
+
+  notes.tools[2]!.description = "Find notes"
+  assert.deepEqual((await ana.browser(page, "POST", { allow })).tools.map((tool: { name: string; allowed?: boolean }) => [tool.name, tool.allowed === true]), [["find_notes", true], ["add_note", false], ["constructor", true]])
+  assert.deepEqual([await read("find_notes"), await read("constructor")], ["done", "done"])
+  assert.deepEqual(notes.calls.map(call => call.tool), ["find_notes", "constructor"])
+})
+
+test("allowing a read does not acknowledge changed or new writes", async () => {
+  const notes = goOnline("notes.example")
+  const { ana } = await people()
+  const service = await ana.connect("notes.example")
+  const page = `/api/services/${service}/tools`
+  const { hash } = await ana.browser(`${page}/find_notes`)
+  notes.tools[1]!.description = "Changed write"
+  notes.tools.push({ ...notes.tools[1], name: "another_write" })
+  assert.equal((await ana.browser(page, "POST", { allow: [{ name: "find_notes", hash }] })).status, 200)
+  for (const tool of ["add_note", "another_write"]) {
+    const path = `${page}/${tool}`
+    const view = await ana.browser(path)
+    assert.equal(view.changed, true)
+    const ask = () => ana.assistant("write_service", { service, tool, input: { title: "Milk" } })
+    const answer = await ask()
+    assert.deepEqual([answer.status, answer.approval], ["needs_person", undefined])
+    await ana.browser(path, "POST", { hash: view.hash, allowed: false })
+    assert.equal((await ana.browser(path)).changed, false)
+    assert.ok((await ask()).approval)
+  }
+})
+
+test("a tool that the service dropped does not stop the others from being allowed", async () => {
+  const notes = goOnline("notes.example")
+  notes.tools.push({ ...notes.tools[0], name: "list_notes" })
+  const { ana } = await people()
+  const service = await ana.connect("notes.example")
+  const page = `/api/services/${service}/tools`
+  const shown = async () => (await ana.browser(`/api/services/${service}`)).tools as { name: string; hash: string; reads: boolean; allowed?: boolean }[]
+  const allow = (await shown()).filter(tool => tool.reads).map(({ name, hash }) => ({ name, hash }))
+  const { hash } = await ana.browser(`${page}/list_notes`)
+  notes.tools.pop()
+
+  const { status, tools } = await ana.browser(page, "POST", { allow })
+  assert.equal(status, 200)
+  assert.deepEqual(tools.map((tool: { name: string; allowed?: boolean }) => [tool.name, tool.allowed === true]), [["find_notes", true], ["add_note", false]])
+  assert.deepEqual((await shown()).map(({ name }) => name), ["find_notes", "add_note"], "the list does not offer it again")
+  assert.equal((await ana.assistant("read_service", { service, tool: "find_notes" })).status, "done")
+  assert.equal((await ana.browser(`${page}/list_notes`, "POST", { hash, allowed: true })).status, 404, "its own page says that it is gone")
+
+  notes.tools[0]!.description = "Changed search"
+  notes.tools.push({ ...notes.tools[0], name: "replacement" })
+  const refreshed = await ana.browser(page, "POST", { allow: allow.filter(tool => tool.name === "list_notes") })
+  assert.deepEqual(refreshed.tools.map((tool: { name: string; allowed?: boolean }) => [tool.name, !!tool.allowed]), [["find_notes", false], ["add_note", false], ["replacement", false]])
+  assert.equal(refreshed.tools[0].description, "Changed search")
+
+  notes.tools = notes.tools.filter(({ name }) => name === "add_note")
+  assert.deepEqual((await ana.browser(page, "POST", { allow })).tools.map(({ name }: { name: string }) => name), ["add_note"])
+})
+
 test("a request runs once, exactly as the person saw it", async () => {
   const input = { title: "Milk", body: { text: "Two litres", tags: ["shop"] } }
   const { ana, ben, notes, asked, path, approve, status } = await waiting({}, input)

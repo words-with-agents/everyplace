@@ -77,6 +77,7 @@ export async function openService(send: (body: string, headers: Record<string, s
         cursor = page.nextCursor
         if (tools.length > MAX_TOOLS || (cursor && !page.tools.length)) throw refused(`The service has more than ${MAX_TOOLS} tools.`)
       } while (cursor)
+      if (new Set(tools.map(tool => tool.name)).size !== tools.length) throw refused("The service listed the same tool name twice.")
       return tools
     },
     run: (tool: string, input: Record<string, unknown>) => ask("tools/call", { name: tool, arguments: input }, tool),

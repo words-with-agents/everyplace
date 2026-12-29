@@ -38,6 +38,38 @@ test("the page of a service shows what the assistant can ask for, and what ran",
   for (const part of ["Your sign-in to this service ended", "find_notes Allowed", "add_note Asks you every time", "find_notes Done"]) assert.ok(text.includes(part), `${part} in ${text}`)
 })
 
+test("somebody who just signed in to a service decides once what their assistant can look up", async () => {
+  const service = { ...approval.service, id: "sv_1", url: "https://notes.example/mcp", connected: true, activity: [] }
+  const find = { name: "find_notes", description: "", reads: true, hash: "1" }, add = { name: "add_note", description: "", reads: false, hash: "2" }
+  const offer = "Let your assistant look things up here?"
+  assert.ok((await page("Details.vue", { id: "sv_1" }, { ...service, tools: [find, add] })).includes(offer))
+  for (const other of [{ tools: [add] }, { tools: [{ ...find, allowed: true }, add] }, { tools: [find], connected: false }])
+    assert.ok(!(await page("Details.vue", { id: "sv_1" }, { ...service, ...other })).includes(offer), JSON.stringify(other))
+})
+
+test("after they allow it, the page shows what the service offers now", async () => {
+  type Page = { service: vue.Ref<{ tools: object[] }>; saved: vue.Ref<boolean>; failure: vue.Ref<string>; allow: () => Promise<void> }
+  const find = { name: "find_notes", description: "", reads: true, hash: "1" }, list = { ...find, name: "list_notes", hash: "3" }
+  const press = async (tools: object[]) => {
+    const posts: unknown[] = []
+    const globals = {
+      useFetch: async () => ({ data: vue.ref({ ...approval.service, id: "sv_1", url: "https://notes.example/mcp", connected: true, activity: [], tools: [find, list] }), error: vue.ref() }), useMounted: () => vue.ref(true),
+      $fetch: async (_path: string, { body }: { body: unknown }) => { posts.push(body); return { tools } },
+    }
+    const Details = component("../services/Details.vue", globals, modules, false) as { setup: (props: object, context: object) => Promise<Page> }
+    let page!: Page
+    await render({ render: () => vue.h({ props: ["id"], async setup(props: object, context: object) { page = await Details.setup(props, context); return () => null } }, { id: "sv_1" }) })
+    page.saved.value = true // A previous decision succeeded before this one.
+    await page.allow()
+    return { posts, tools: page.service.value.tools, saved: page.saved.value, failure: page.failure.value }
+  }
+  const allowed = [{ ...find, allowed: true }]
+  assert.deepEqual(await press(allowed), { posts: [{ allow: [{ name: "find_notes", hash: "1" }, { name: "list_notes", hash: "3" }] }], tools: allowed, saved: true, failure: "" })
+  const gone = await press([])
+  assert.deepEqual([gone.tools, gone.saved], [[], false])
+  assert.match(gone.failure, /doesn’t offer any of these now.*No new tools were allowed.*refreshed/)
+})
+
 test("the page of a request that is not theirs tells a person nothing about it", async () => {
   assert.match(await page("Approval.vue", { id: "1" }, null, { statusCode: 404 }), /another Everyplace account.*nothing was sent/)
 })

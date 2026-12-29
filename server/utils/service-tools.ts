@@ -57,7 +57,7 @@ export function serviceTools(db: Db, userId: string, keys: string, origin: strin
   /** The tool that the person knows, or `undefined` when the service offers it and they have not seen it. */
   async function knownTool({ service: id, tool }: { service: string; tool: string }) {
     const service = await findService(db, userId, id)
-    const known = service.tools.find(({ name }) => name === tool)
+    const known = service.tools.find(({ name, pendingReview }) => name === tool && !pendingReview)
     if (!known && !(await vault().tools(service)).some(({ name }) => name === tool))
       throw new HTTPError({ status: 404, message: "This service has no tool with that name. Call search_services." })
     return { service, known }
