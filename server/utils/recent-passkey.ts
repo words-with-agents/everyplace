@@ -1,5 +1,4 @@
 import { APIError, createAuthMiddleware, getSessionFromCtx } from "better-auth/api"
-import type { GenericEndpointContext } from "better-auth"
 import type { PasskeyOptions } from "@better-auth/passkey"
 import { and, eq, gt, inArray, ne, sql } from "drizzle-orm"
 import { HTTPError } from "h3"
@@ -13,9 +12,10 @@ const RECENT_MS = 5 * 60 * 1000
 const checkOf = (sessionId: string) => `passkey-check:${sessionId}`
 
 /** Keeps that the person just used a passkey in this session. Better Auth does not write in a session how it was opened. */
-export async function keepPasskeyCheck({ context: { internalAdapter } }: GenericEndpointContext, sessionId: string) {
-  await internalAdapter.deleteVerificationByIdentifier(checkOf(sessionId))
-  await internalAdapter.createVerificationValue({ identifier: checkOf(sessionId), value: "", expiresAt: new Date(Date.now() + RECENT_MS) })
+export async function keepPasskeyCheck(db: Db, sessionId: string) {
+  const identifier = checkOf(sessionId), expiresAt = new Date(Date.now() + RECENT_MS)
+  await db.insert(verification).values({ id: identifier, identifier, value: "", expiresAt })
+    .onConflictDoUpdate({ target: verification.id, set: { expiresAt } })
 }
 
 /** What the person has to do with a passkey first, or `undefined` when they used one in this session in the last minutes. */
@@ -46,13 +46,22 @@ export const guardPasskeys = (db: Db) => createAuthMiddleware(async ctx => {
     throw new APIError("FORBIDDEN", { code: PASSKEY_CHECK_NEEDED, message: "Confirm this with one of your passkeys first." })
 })
 
-/** After a passkey is removed, the other sessions of the account check again: one of them may have used that passkey. */
-export const endOtherChecks = (db: Db) => createAuthMiddleware(async ctx => {
-  if (ctx.path !== "/passkey/delete-passkey" || ctx.context.returned instanceof APIError) return
+/** Better Auth runs registration.afterVerification before saving the passkey. Count only successful registrations. */
+export const afterPasskeyChange = (db: Db) => createAuthMiddleware(async ctx => {
+  if (ctx.context.returned instanceof APIError) return
+  if (ctx.path === "/passkey/verify-registration") {
+    if (ctx.context.session) await keepPasskeyCheck(db, ctx.context.session.session.id)
+    return
+  }
+  // Another session may have used the removed passkey.
+  if (ctx.path !== "/passkey/delete-passkey") return
   const session = await getSessionFromCtx(ctx)
   if (!session) return
-  await db.delete(verification).where(inArray(verification.identifier, db.select({ identifier: sql<string>`${checkOf("")} || ${sessions.id}` }).from(sessions)
-    .where(and(eq(sessions.userId, session.user.id), ne(sessions.id, session.session.id)))))
+  const others = and(eq(sessions.userId, session.user.id), ne(sessions.id, session.session.id))
+  await db.delete(verification).where(inArray(verification.identifier, db.select({ identifier: sql<string>`${checkOf("")} || ${sessions.id}` }).from(sessions).where(others)))
+  // With no passkey left, an old session could otherwise enroll a replacement without another sign-in.
+  const [remaining] = await db.select({ id: passkey.id }).from(passkey).where(eq(passkey.userId, session.user.id)).limit(1)
+  if (!remaining) await db.delete(sessions).where(others)
 })
 
 /**

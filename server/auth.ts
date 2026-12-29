@@ -11,7 +11,7 @@ import { useRuntimeConfig } from "nuxt/server"
 import { db, schema } from "vite-hub/database"
 import { user as users } from "./databases/default/auth"
 import { authProviders, createAuthDatabase, isAllowedMember, memberPolicy, parseMembers } from "./utils/access"
-import { endOtherChecks, guardPasskeys, keepPasskeyCheck, refuseOtherPasskeys } from "./utils/recent-passkey"
+import { afterPasskeyChange, guardPasskeys, keepPasskeyCheck, refuseOtherPasskeys } from "./utils/recent-passkey"
 import { sweepExpiredSessions } from "./utils/sessions"
 import { serverOnlyOAuthOptions } from "./utils/oauth-options"
 import { organizationPaths, organizationPlugin } from "./utils/organization-plugin"
@@ -60,7 +60,7 @@ function buildAuthParts(origin: string, membersList: string, services: boolean) 
         create: {
           after: async (session, ctx) => {
             // Only these two open a session with a passkey: a sign-in, and an account that starts with one.
-            if (services && ctx && ["/passkey/verify-authentication", "/passkey/verify-registration"].includes(ctx.path)) await keepPasskeyCheck(ctx, session.id)
+            if (services && ctx && ["/passkey/verify-authentication", "/passkey/verify-registration"].includes(ctx.path)) await keepPasskeyCheck(db, session.id)
             await sweepExpiredSessions(db)
           },
         },
@@ -69,7 +69,7 @@ function buildAuthParts(origin: string, membersList: string, services: boolean) 
         create: { before: async (person) => (isAllowedMember(person, allowed) ? { data: person } : false) },
       },
     } satisfies BetterAuthOptions["databaseHooks"],
-    hooks: services ? { before: guardPasskeys(db), after: endOtherChecks(db) } : {},
+    hooks: services ? { before: guardPasskeys(db), after: afterPasskeyChange(db) } : {},
     policy: memberPolicy(allowed),
     plugins: [
       ...mcpOAuth({ resource: `${origin}/mcp`, loginPage: "/oauth", scopes: services ? [ASK_SCOPE] : [] }),
@@ -101,10 +101,7 @@ function buildAuthParts(origin: string, membersList: string, services: boolean) 
             return { id: crypto.randomUUID(), name: email, displayName: name }
           },
           afterVerification: async ({ ctx, context }) => {
-            if (ctx.context.session?.user) {
-              if (services) await keepPasskeyCheck(ctx, ctx.context.session.session.id)
-              return
-            }
+            if (ctx.context.session?.user) return
             const { name, email } = signupFrom(context)
             await assertEmailFree(email)
             const created = await ctx.context.internalAdapter.createUser(

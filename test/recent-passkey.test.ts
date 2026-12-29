@@ -234,3 +234,30 @@ test("while connected services are off, passkeys work as before and nothing more
   assert.equal((await eva.add(device())).status, 200)
   assert.equal(kept(), before)
 })
+
+test("a failed first registration leaves approvals locked", async context => {
+  const pat = await person("pat"), notes = await connect(pat, "pat.example")
+  sqlite.exec("CREATE TEMP TRIGGER fail_registration BEFORE INSERT ON passkey BEGIN SELECT RAISE(ABORT, 'registration failed'); END")
+  context.after(() => { sqlite.exec("DROP TRIGGER fail_registration") })
+  assert.equal((await pat.add(device())).status, 500)
+  assert.equal(await notes.answer(true), "add")
+  assert.deepEqual(notes.online.calls, [])
+})
+
+test("removing the last passkey signs other browsers out before they can replace it", async () => {
+  const sam = await person("sam"), key = device()
+  await sam.add(key)
+  const phone = await person("sam")
+  await phone.use(key)
+  const { 0: { id } } = await sam.ask("/api/auth/passkey/list-user-passkeys")
+  assert.equal((await sam.ask("/api/auth/passkey/delete-passkey", { id })).status, true)
+  assert.equal((await phone.ask("/api/services")).status, 401)
+  assert.notEqual((await phone.add(device())).status, 200)
+  assert.equal((await sam.add(device())).status, 200)
+})
+
+test("overlapping checks keep one verification per session", async () => {
+  const { keepPasskeyCheck } = await import("../server/utils/recent-passkey.ts")
+  await Promise.all([keepPasskeyCheck(db, "overlap"), keepPasskeyCheck(db, "overlap")])
+  assert.equal(sqlite.prepare("SELECT count(*) AS checks FROM verification WHERE identifier = 'passkey-check:overlap'").get()!.checks, 1)
+})
