@@ -6,7 +6,7 @@ export type CatalogApp = { id: string; name: string; category: string; icon?: nu
 
 export const logosPerSide = 12
 export const logosPerSheet = logosPerSide ** 2
-export const logoSpriteVersion = "558a1725"
+export const logoSpriteVersion = "ba9c66fa"
 
 const needsWhitePlate = new Set(whitePlates)
 
