@@ -1,3 +1,5 @@
+import { ofAnotherAccount } from "../../shared/recent-passkey.ts"
+
 /**
  * Sends what a person decided about their assistant. When the server wants their passkey for it, the browser asks for it
  * and the decision goes again, so it stays one click.
@@ -23,7 +25,7 @@ export function useDecision() {
       }
       asking.value = true
       const used = await (step === "add" ? $auth.passkey.addPasskey({ name: passkeyDeviceName() }) : $auth.signIn.passkey()).finally(() => { asking.value = false })
-      if (used?.error) throw error
+      if (used?.error) throw ofAnotherAccount(used.error) ? Object.assign(new Error(used.error.message), { data: used.error }) : error
       noPasskey.value = false
       return await post()
     }

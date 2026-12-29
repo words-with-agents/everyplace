@@ -76,11 +76,11 @@ test("after they allow it, the page shows what the service offers now", async ()
 
 test("a click on Approve asks for the passkey when the server wants it, and then approves", async () => {
   type Page = { approval: vue.Ref<{ status: string }>; failure: vue.Ref<string>; approveLabel: vue.Ref<string>; answer: (approve: boolean) => Promise<void> }
-  const open = async (wanted?: "check" | "add", closed = false) => {
+  const open = async (wanted?: "check" | "add", problem?: { code: string; message?: string }) => {
     const did: string[] = []
     const prompt = (what: string) => async () => {
       did.push(what)
-      if (closed) return { error: { code: "AUTH_CANCELLED" } }
+      if (problem) return { error: problem }
       wanted = undefined
     }
     Object.assign(globalThis, {
@@ -103,7 +103,9 @@ test("a click on Approve asks for the passkey when the server wants it, and then
   }
   assert.deepEqual(await (await open()).click(), [["send"], "done", "", "Approve once"])
   assert.deepEqual(await (await open("check")).click(), [["send", "use passkey", "send"], "done", "", "Approve once"])
-  assert.deepEqual(await (await open("check", true)).click(), [["send", "use passkey"], "waiting", "Use a passkey first.", "Approve once"])
+  assert.deepEqual(await (await open("check", { code: "AUTH_CANCELLED" })).click(), [["send", "use passkey"], "waiting", "Use a passkey first.", "Approve once"])
+  const other = { code: "PASSKEY_OF_ANOTHER_ACCOUNT", message: "This passkey belongs to another account." }
+  assert.deepEqual(await (await open("check", other)).click(), [["send", "use passkey"], "waiting", other.message, "Approve once"])
   const first = await open("add")
   assert.deepEqual(await first.click(), [["send"], "waiting", "Use a passkey first.", "Add a passkey and approve"])
   assert.deepEqual(await first.click(), [["send", "add passkey", "send"], "done", "", "Approve once"])

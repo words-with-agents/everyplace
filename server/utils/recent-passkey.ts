@@ -1,12 +1,13 @@
 import { APIError, createAuthMiddleware, getSessionFromCtx } from "better-auth/api"
 import type { GenericEndpointContext } from "better-auth"
+import type { PasskeyOptions } from "@better-auth/passkey"
 import { and, eq, gt } from "drizzle-orm"
 import { HTTPError } from "h3"
 import { passkey, verification } from "../databases/default/auth.ts"
-import { PASSKEY_CHECK_NEEDED } from "../../shared/recent-passkey.ts"
+import { PASSKEY_CHECK_NEEDED, PASSKEY_OF_ANOTHER_ACCOUNT } from "../../shared/recent-passkey.ts"
 import type { Db } from "./everyplace.ts"
 
-/** How long a passkey check counts. It is one row of `verification`, which Better Auth deletes after this time. */
+/** How long a passkey check counts. It is one row of `verification`, and an expired one stays there until Better Auth clears them. */
 const RECENT_MS = 5 * 60 * 1000
 
 const checkOf = (sessionId: string) => `passkey-check:${sessionId}`
@@ -42,3 +43,16 @@ export const guardPasskeys = (db: Db) => createAuthMiddleware(async ctx => {
   if (session && await passkeyStep(db, session.session) === "check")
     throw new APIError("FORBIDDEN", { code: PASSKEY_CHECK_NEEDED, message: "Confirm this with one of your passkeys first." })
 })
+
+/**
+ * Refuses the passkey of another account while somebody is signed in. Better Auth asks the browser only for passkeys of
+ * this account, but it takes any that comes back and signs its owner in, below the page of the first person.
+ */
+export const refuseOtherPasskeys = (db: Db): NonNullable<PasskeyOptions["authentication"]>["afterVerification"] => async ({ ctx, clientData }) => {
+  const session = await getSessionFromCtx(ctx)
+  if (!session) return
+  const own = await db.select({ credential: passkey.credentialID }).from(passkey).where(eq(passkey.userId, session.user.id))
+  // Without a passkey of their own there was nothing to limit, so this is a sign-in to another account.
+  if (own.length && !own.some(({ credential }) => credential === clientData.id))
+    throw new APIError("FORBIDDEN", { code: PASSKEY_OF_ANOTHER_ACCOUNT, message: "This passkey belongs to another account, so nothing happened. Use one of the account you are signed in to." })
+}

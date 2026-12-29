@@ -98,7 +98,7 @@ async function person(name: string) {
 }
 type Person = Awaited<ReturnType<typeof person>>
 
-/** Connects a service. What it returns asks for a change there and answers what the person gets when they approve or deny it. */
+/** Connects a service. What it returns decides about it, and answers what the person gets. */
 async function connect({ ask }: Person, host: string) {
   const online = goOnline(host)
   const page = new URL((await ask("/api/services", { address: `https://${host}/mcp` })).url)
@@ -109,7 +109,14 @@ async function connect({ ask }: Person, host: string) {
     const { status, data } = await ask(`/api/services/approvals/${approval}`, { approve })
     return data?.passkey ?? status
   }
-  return { id, online, answer }
+  /** Allows the tool that only reads, on its own page or with everything that only reads, or stops allowing it. */
+  const allow = async (how: "one" | "all" | "stop") => {
+    const page = `/api/services/${id}`, { name, hash } = (await ask(page)).tools.find((tool: { reads: boolean }) => tool.reads)
+    const { status, data } = how === "all" ? await ask(`${page}/tools`, { allow: [{ name, hash }] }) : await ask(`${page}/tools/${name}`, { hash, allowed: how === "one" })
+    return data?.passkey ?? status
+  }
+  const allowed = async () => (await ask(`/api/services/${id}`)).tools.some((tool: { allowed?: boolean }) => tool.allowed)
+  return { id, online, answer, allow, allowed }
 }
 
 test("an approval needs a passkey that the person used in this browser in the last minutes", async context => {
@@ -130,6 +137,42 @@ test("an approval needs a passkey that the person used in this browser in the la
   assert.equal((await ana.use(key)).status, 200)
   assert.deepEqual([await notes.answer(true), await notes.answer(true)], ["done", "done"], "one passkey covers several")
   assert.equal(notes.online.calls.length, 3)
+})
+
+for (const how of ["one", "all"] as const) test(`allowing ${how === "one" ? "one tool" : "all that reads"} needs a recent passkey, and stopping needs none`, async context => {
+  const fay = await person(`fay-${how}`), notes = await connect(fay, `${how}.example`), key = device()
+  assert.deepEqual([await notes.allow(how), await notes.allowed()], ["add", false], "with GitHub alone")
+  await fay.add(key)
+  context.mock.timers.enable({ apis: ["Date"], now: Date.now() + 6 * 60_000 })
+  assert.deepEqual([await notes.allow(how), await notes.allowed()], ["check", false], "six minutes after making a passkey")
+  await fay.use(key)
+  assert.deepEqual([await notes.allow(how), await notes.allowed()], [200, true], "after using it")
+  context.mock.timers.tick(6 * 60_000)
+  assert.deepEqual([await notes.allow("stop"), await notes.allowed()], [200, false], "six minutes later")
+})
+
+test("a passkey of another account decides nothing for either account", async context => {
+  const gil = await person("gil"), hal = await person("hal"), key = device(), other = device()
+  const notes = await connect(gil, "gil.example"), theirs = await connect(hal, "hal.example")
+  await gil.add(key)
+  await hal.add(other)
+  context.mock.timers.enable({ apis: ["Date"], now: Date.now() + 6 * 60_000 })
+  const passkeys = (who: Person) => who.ask("/api/auth/passkey/list-user-passkeys"), { 0: { id } } = await passkeys(gil)
+  const signedIn = async () => (await gil.ask("/api/auth/get-session")).user.name
+
+  // Better Auth asks the browser only for passkeys of this account. This browser answers with another one anyway.
+  assert.equal((await gil.ask("/api/auth/passkey/generate-authenticate-options")).allowCredentials.length, 1)
+  const { status, code, message } = await gil.use(other)
+  assert.deepEqual([status, code, await signedIn()], [403, "PASSKEY_OF_ANOTHER_ACCOUNT", "gil"])
+  assert.match(message, /belongs to another account/)
+  assert.deepEqual([await notes.answer(true), await notes.allow("one"), await notes.allow("all")], ["check", "check", "check"])
+  assert.equal((await gil.ask("/api/auth/passkey/delete-passkey", { id })).code, "PASSKEY_CHECK_NEEDED")
+  assert.deepEqual([await theirs.answer(true), await theirs.allow("one"), await theirs.allow("all")], ["check", "check", "check"])
+  assert.deepEqual([notes.online.calls, theirs.online.calls, await notes.allowed(), await theirs.allowed()], [[], [], false, false])
+  assert.ok((await passkeys(gil))[0] && (await passkeys(hal))[0])
+
+  await gil.use(key)
+  assert.equal(await notes.answer(true), "done", "their own passkey still works")
 })
 
 test("somebody who has a passkey uses it before they add or remove one", async context => {

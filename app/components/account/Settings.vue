@@ -3,7 +3,7 @@ const ADDED_FORMAT = new Intl.DateTimeFormat("en", { dateStyle: "medium" })
 </script>
 
 <script setup lang="ts">
-import { PASSKEY_CHECK_NEEDED } from "../../../shared/recent-passkey"
+import { ofAnotherAccount, PASSKEY_CHECK_NEEDED } from "../../../shared/recent-passkey"
 
 const open = defineModel<boolean>("open", { default: false })
 const { user, providers, initialSection } = defineProps<{ user: SessionUser; providers?: AuthProviders | null; initialSection?: "Profile" | "Account" }>()
@@ -73,8 +73,10 @@ async function disconnect(id: string) {
 /** Changes the passkeys. Somebody who has one can be asked for it first, and then the change goes again. */
 async function changePasskeys<T extends { error?: { code?: string; message?: string } | null } | undefined>(change: () => Promise<T>) {
   const result = await change()
-  if (result?.error?.code !== PASSKEY_CHECK_NEEDED || (await $auth.signIn.passkey())?.error) return result
-  return change()
+  if (result?.error?.code !== PASSKEY_CHECK_NEEDED) return result
+  const check = await $auth.signIn.passkey()
+  if (!check?.error) return change()
+  return ofAnotherAccount(check.error) ? check : result
 }
 
 async function addPasskey() {

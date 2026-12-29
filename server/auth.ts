@@ -11,7 +11,7 @@ import { useRuntimeConfig } from "nuxt/server"
 import { db, schema } from "vite-hub/database"
 import { user as users } from "./databases/default/auth"
 import { authProviders, createAuthDatabase, isAllowedMember, memberPolicy, parseMembers } from "./utils/access"
-import { guardPasskeys, keepPasskeyCheck } from "./utils/recent-passkey"
+import { guardPasskeys, keepPasskeyCheck, refuseOtherPasskeys } from "./utils/recent-passkey"
 import { sweepExpiredSessions } from "./utils/sessions"
 import { serverOnlyOAuthOptions } from "./utils/oauth-options"
 import { organizationPaths, organizationPlugin } from "./utils/organization-plugin"
@@ -87,6 +87,7 @@ function buildAuthParts(origin: string, membersList: string, services: boolean) 
         rpName: "Everyplace",
         rpID: new URL(origin).hostname,
         origin,
+        authentication: services ? { afterVerification: refuseOtherPasskeys(db) } : {},
         registration: {
           requireSession: false,
           // Signed out, this is a passkey-first sign-up: the account is created once the passkey verifies.
