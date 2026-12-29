@@ -233,7 +233,7 @@ const {
     } catch (cause) {
       // An error here empties the page, with whatever was typed on it. Only losing the library itself is worth that.
       if ([401, 403, 404].includes((cause as { statusCode?: number }).statusCode ?? 0)) throw cause
-      return previous
+      return cached.value
     }
   },
   { watch: [workspaceId, () => organization.value?.slug], deep: false },

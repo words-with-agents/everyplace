@@ -426,6 +426,7 @@ test("Workspace.vue bootstraps index and active workspace in one /api/workspaces
   const asyncDataStore = new Map<string, vue.Ref<unknown>>()
   const asyncRefresh = new Map<string, () => Promise<void>>()
   let pollFailure: { statusCode?: number } | undefined
+  let saveDuringPoll: (() => void) | undefined
 
   const ws1 = {
     id: "ws-1", name: "Personal", importProfile: "Personal", revision: 1,
@@ -475,7 +476,10 @@ test("Workspace.vue bootstraps index and active workspace in one /api/workspaces
         return opts?.query?.include === "workspace" ? { ...index, workspace: ws2 } : index
       }
       if (path === "/api/workspaces/ws-2") {
-        if (pollFailure) throw Object.assign(new Error("Refresh failed"), pollFailure)
+        if (pollFailure) {
+          saveDuringPoll?.()
+          throw Object.assign(new Error("Refresh failed"), pollFailure)
+        }
         return { ...ws2, items: null }
       }
       if (path === "/api/workspaces/ws-1") {
@@ -570,6 +574,11 @@ test("Workspace.vue bootstraps index and active workspace in one /api/workspaces
     await asyncRefresh.get("everyplace-workspace-u1")?.()
     assert.equal(held.value, before)
   }
+  const saved = { ...(before as object) }
+  saveDuringPoll = () => { held.value = saved }
+  await asyncRefresh.get("everyplace-workspace-u1")?.()
+  assert.equal(held.value, saved)
+  saveDuringPoll = undefined
   pollFailure = { statusCode: 404 }
   await asyncRefresh.get("everyplace-workspace-u1")?.()
   assert.equal(held.value, undefined)
