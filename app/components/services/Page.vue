@@ -4,6 +4,7 @@ const { email } = defineProps<{ email: string }>()
 const query = useRequestURL().searchParams
 const service = query.get("service")
 const tool = query.get("tool")
+const draft = query.get("draft")
 const approval = query.get("approval")
 const address = query.get("connect")
 
@@ -13,6 +14,7 @@ useHead({ title: "Online services · Everyplace" })
 <template>
   <main class="mx-auto flex min-h-dvh max-w-xl flex-col justify-center gap-4 px-5 py-8 text-sm leading-relaxed wrap-anywhere">
     <ServicesApproval v-if="approval" :id="approval" />
+    <ServicesDraft v-else-if="service && draft" :service="service" :name="draft" />
     <ServicesTool v-else-if="service && tool" :service="service" :name="tool" />
     <ServicesDetails v-else-if="service" :id="service" />
     <ServicesConnect v-else-if="address !== null" :address="address" :problem="query.get('problem')" />

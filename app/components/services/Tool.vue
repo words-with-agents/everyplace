@@ -3,6 +3,7 @@ import { problemText, visibleText } from "~/utils/services"
 
 interface Tool { name: string; description: string; reads: boolean; hash: string; allowed: boolean; changed: boolean; service: { name: string; account: string | null } }
 const { service, name } = defineProps<{ service: string; name: string }>()
+const emit = defineEmits<{ decided: [] }>()
 const page = `/api/services/${encodeURIComponent(service)}/tools/${encodeURIComponent(name)}`
 const { data: tool, error } = await useFetch<Tool>(page)
 const mounted = useMounted()
@@ -15,8 +16,9 @@ async function decide(allowed: boolean) {
   failure.value = saved.value = ""
   try {
     await $fetch(page, { method: "POST", body: { hash: tool.value!.hash, allowed } })
-    saved.value = allowed ? "Allowed. Go back to your assistant and ask again." : tool.value!.allowed ? "Your assistant can’t use it any more." : "Saved. Go back to your assistant and ask again."
+    saved.value = allowed ? "Allowed. Go back to your assistant and write ok." : tool.value!.allowed ? "Your assistant can’t use it any more." : "Saved. Go back to your assistant and write ok."
     Object.assign(tool.value!, { allowed, changed: false })
+    emit("decided")
   } catch (error) {
     failure.value = problemText(error)
   }
