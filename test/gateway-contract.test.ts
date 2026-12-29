@@ -446,14 +446,17 @@ test("warm searches discard schemas on a profile change and remove revoked paths
     input.write(JSON.stringify({ jsonrpc: "2.0", id: 1, ...request }) + "\n")
     return JSON.parse((await reply)[0].toString()).result
   }
-  const search = async () => JSON.parse((await send(call("search"))).content[0].text)
+  const search = async (query?: string) => JSON.parse((await send(call("search", { query }))).content[0].text)
   assert.deepEqual((await search())[0].inputSchema, pageInput)
+  assert.deepEqual((await search(page))[0].inputSchema, pageInput)
   const cached = await send(call("search"))
   assert.match(cached.content[1]?.text ?? "", /cached/i)
   writeFileSync(join(home, "servers.json"), JSON.stringify([{ ...docs, tools: { "get-page": { ...pageTool, inputSchema: listInput } } }]))
   writeFileSync(join(home, "config.toml"), 'mcp_oauth_credentials_store = "file"\n[mcp_servers.docs]\nurl = "https://new.example/mcp"\n')
   assert.deepEqual((await search())[0].inputSchema, listInput)
+  assert.deepEqual((await search(page))[0].inputSchema, listInput)
   save([])
+  assert.deepEqual(await search(page), [])
   assert.deepEqual(await search(), [])
   assert.equal((await send(script(read("revoked")))).isError, true)
   assert.deepEqual(calls(), [])
