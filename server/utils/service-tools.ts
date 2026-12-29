@@ -6,7 +6,7 @@ import { defineMcpTool, type McpToolDefinition } from "vite-hub/mcp"
 import * as v from "valibot"
 import type { Db } from "./everyplace.ts"
 import { serviceVault } from "./service-vault.ts"
-import { namedServices } from "../../shared/service-address.ts"
+import { namedServices, serviceUrl } from "../../shared/service-address.ts"
 import { findApproval, findService, listServices } from "./services.ts"
 
 /** The most tools in one search answer. */
@@ -72,18 +72,19 @@ export function serviceTools(db: Db, userId: string, keys: string, origin: strin
       input: input(v.object({ query: v.optional(v.pipe(v.string(), v.description("The name of the service or its https:// address, and words of a tool"))), service: v.optional(v.string()) })),
       async handler({ query = "", service: id }) {
         const words = query.split(/\s+/).filter(Boolean)
-        const matching = <T extends { name: string; description: string }>(service: string, tools: T[]) =>
-          tools.filter(tool => words.every(word => `${service} ${tool.name} ${tool.description}`.toLowerCase().includes(word.toLowerCase())))
+        const terms = words.map(word => ({ address: serviceUrl(word)?.href, text: word.toLowerCase() }))
+        const matching = <T extends { name: string; description: string }>(service: { name: string; url: string }, tools: T[]) =>
+          tools.filter(tool => terms.every(({ address, text }) => address ? service.url === address : `${service.name} ${tool.name} ${tool.description}`.toLowerCase().includes(text)))
         if (id) {
           const service = await findService(db, userId, id)
-          const tools = matching(service.name, await vault().tools(service)).map(({ name, description, reads, inputSchema }) => ({ name, description, reads, inputSchema }))
+          const tools = matching(service, await vault().tools(service)).map(({ name, description, reads, inputSchema }) => ({ name, description, reads, inputSchema }))
           return { services: [{ id, name: service.name, url: page({ service: id }), tools }] }
         }
         const all = await listServices(db, vault(), userId)
         const connect = namedServices(words)
           .filter(({ url }) => !all.some(service => service.url === url.href && service.connected))
           .map(({ name, url }) => ({ name, url: page({ connect: url.href }) }))
-        const matches = words.length ? all.map(service => ({ ...service, tools: matching(service.name, service.tools) })).filter(({ tools }) => tools.length) : all
+        const matches = words.length ? all.map(service => ({ ...service, tools: matching(service, service.tools) })).filter(({ tools }) => tools.length) : all
         let left = MAX_RESULTS, more = false
         // A question that matches no tool still shows what is there, so nobody has to guess the right words.
         const services = (matches.length ? matches : all).map(({ id, name, account, connected, tools }) => {
