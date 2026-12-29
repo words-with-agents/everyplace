@@ -90,7 +90,7 @@ async function addPasskey() {
 }
 
 async function saveRename(id: string, name: string) {
-  const { error } = await $auth.passkey.updatePasskey({ id, name })
+  const { error } = await changePasskeys(() => $auth.passkey.updatePasskey({ id, name }))
   if (error) throw new Error(error.message || "Couldn't rename the passkey.")
   await refresh()
 }

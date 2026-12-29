@@ -11,7 +11,7 @@ import { useRuntimeConfig } from "nuxt/server"
 import { db, schema } from "vite-hub/database"
 import { user as users } from "./databases/default/auth"
 import { authProviders, createAuthDatabase, isAllowedMember, memberPolicy, parseMembers } from "./utils/access"
-import { guardPasskeys, keepPasskeyCheck, refuseOtherPasskeys } from "./utils/recent-passkey"
+import { endOtherChecks, guardPasskeys, keepPasskeyCheck, refuseOtherPasskeys } from "./utils/recent-passkey"
 import { sweepExpiredSessions } from "./utils/sessions"
 import { serverOnlyOAuthOptions } from "./utils/oauth-options"
 import { organizationPaths, organizationPlugin } from "./utils/organization-plugin"
@@ -69,7 +69,7 @@ function buildAuthParts(origin: string, membersList: string, services: boolean) 
         create: { before: async (person) => (isAllowedMember(person, allowed) ? { data: person } : false) },
       },
     } satisfies BetterAuthOptions["databaseHooks"],
-    hooks: services ? { before: guardPasskeys(db) } : {},
+    hooks: services ? { before: guardPasskeys(db), after: endOtherChecks(db) } : {},
     policy: memberPolicy(allowed),
     plugins: [
       ...mcpOAuth({ resource: `${origin}/mcp`, loginPage: "/oauth", scopes: services ? [ASK_SCOPE] : [] }),

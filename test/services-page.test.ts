@@ -7,6 +7,7 @@ import { signInTarget } from "../shared/workspace-routes.ts"
 import * as serviceUtils from "../app/utils/services.ts"
 import { serviceTier, serviceUrl, visibleValue } from "../app/utils/services.ts"
 import * as consentAccess from "../app/utils/consent-access.ts"
+import * as recentPasskey from "../shared/recent-passkey.ts"
 import * as serviceScope from "../shared/service-scope.ts"
 import { component, render } from "./vue-sfc.ts"
 
@@ -230,6 +231,27 @@ test("a draft is still there after the person signs in with GitHub or Google, on
   await start()
   at.go("/services?service=sv_1&draft=other")
   assert.deepEqual([serviceDraft.takeDraft(), at.kept.size], [null, 0], "it is not the draft of another link")
+})
+
+test("renaming a passkey asks for it and then renames, and says so when the person closes the question", async () => {
+  type Page = { saveRename: (id: string, name: string) => Promise<void> }
+  const rename = async (check: object) => {
+    const names: string[] = [], needed = { error: { code: recentPasskey.PASSKEY_CHECK_NEEDED, message: "Confirm this first." } }
+    let checked = false, reads = 0
+    const signIn = { passkey: async () => { checked = !("error" in check); return check } }
+    const passkey = { updatePasskey: async ({ name }: { name: string }) => checked ? (names.push(name), { data: {} }) : needed }
+    const globals = {
+      useAuthClient: () => ({ signIn, passkey }), useToast: () => ({ add() {} }), useColorMode: () => ({}),
+      useAsyncData: () => ({ data: vue.ref(), pending: vue.ref(false), refresh: async () => { reads++ } }),
+    }
+    const Settings = component("../account/Settings.vue", globals, { "../../../shared/recent-passkey": recentPasskey }, false) as { props: object; setup: (props: object, context: object) => Page }
+    let page!: Page
+    await render({ render: () => vue.h({ props: Settings.props, setup(props: object, context: object) { page = Settings.setup(props, context); return () => null } }, { user: { id: "1" } }) })
+    const failure = await page.saveRename("pk_1", "Work laptop").then(() => "", (cause: Error) => cause.message)
+    return { names, reads, failure }
+  }
+  assert.deepEqual(await rename({ data: {} }), { names: ["Work laptop"], reads: 1, failure: "" })
+  assert.deepEqual(await rename({ error: { message: "Cancelled" } }), { names: [], reads: 0, failure: "Confirm this first." })
 })
 
 test("no service is called verified, and an address needs https", () => {

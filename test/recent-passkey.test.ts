@@ -77,7 +77,9 @@ function device() {
 async function person(name: string) {
   const cookies = new Map<string, string>()
   const ask = async (path: string, body?: object, method = body ? "POST" : "GET") => {
-    const response = await app.request(origin + path, { method, body: body && JSON.stringify(body), headers: { origin, "content-type": "application/json", "cookie": [...cookies].map(pair => pair.join("=")).join("; ") } })
+    const request = new Request(origin + path, { method, body: body && JSON.stringify(body), headers: { origin, "content-type": "application/json", "cookie": [...cookies].map(pair => pair.join("=")).join("; ") } })
+    // Better Auth limits the sign-ins of one address, so every person has their own.
+    const response = await app.request(Object.assign(request, { ip: createHash("sha256").update(name).digest().subarray(0, 4).join(".") }))
     for (const line of response.headers.getSetCookie()) {
       const [, key, value] = /^([^=]+)=([^;]*)/.exec(line)!
       cookies.set(key!, value!)
@@ -175,18 +177,50 @@ test("a passkey of another account decides nothing for either account", async co
   assert.equal(await notes.answer(true), "done", "their own passkey still works")
 })
 
-test("somebody who has a passkey uses it before they add or remove one", async context => {
+test("somebody who has a passkey uses it before they add, rename or remove one", async context => {
   const ben = await person("ben"), key = device()
   assert.equal((await ben.add(key)).status, 200)
   context.mock.timers.enable({ apis: ["Date"], now: Date.now() + 6 * 60_000 })
   const list = () => ben.ask("/api/auth/passkey/list-user-passkeys"), { 0: { id } } = await list()
-  const remove = () => ben.ask("/api/auth/passkey/delete-passkey", { id })
-  assert.deepEqual([(await ben.add(device())).code, (await remove()).code], ["PASSKEY_CHECK_NEEDED", "PASSKEY_CHECK_NEEDED"])
+  const remove = () => ben.ask("/api/auth/passkey/delete-passkey", { id }), rename = () => ben.ask("/api/auth/passkey/update-passkey", { id, name: "Old laptop" })
+  for (const change of [() => ben.add(device()), rename, remove]) assert.equal((await change()).code, "PASSKEY_CHECK_NEEDED")
+  assert.notEqual((await list())[0].name, "Old laptop")
   await ben.use(key)
+  await rename()
+  assert.equal((await list())[0].name, "Old laptop")
   await ben.add(device())
   await remove()
   const { 0: left, 1: more } = await list()
   assert.ok(left.id !== id && !more, "the first one made place for the new one")
+})
+
+test("removing a passkey ends what the other browsers of the account checked, and keeps its own check", async () => {
+  const ira = await person("ira"), key = device(), other = device()
+  const joe = await person("joe"), theirs = await connect(joe, "joe.example")
+  await joe.add(device())
+  await ira.add(key)
+  await ira.add(other)
+  const notes = await connect(ira, "ira.example"), phone = await person("ira")
+  await phone.use(other)
+  const phoneChange = async () => (await phone.ask("/api/auth/passkey/update-passkey", { id: kept.id, name: "Phone" })).code
+  const { 0: removed, 1: kept } = await ira.ask("/api/auth/passkey/list-user-passkeys")
+
+  assert.equal((await ira.ask("/api/auth/passkey/delete-passkey", { id: "none" })).code, "PASSKEY_NOT_FOUND")
+  assert.equal(await phoneChange(), undefined, "a removal that failed changes nothing")
+  assert.equal((await ira.ask("/api/auth/passkey/delete-passkey", { id: removed.id })).code, undefined)
+  assert.equal(await phoneChange(), "PASSKEY_CHECK_NEEDED")
+  assert.equal(await notes.answer(true), "done", "the browser that removed it")
+  assert.equal(await theirs.answer(true), "done", "another account")
+})
+
+test("a browser keeps one check, however often the person uses their passkey", async () => {
+  const kim = await person("kim"), key = device()
+  await kim.add(key)
+  const { session } = await kim.ask("/api/auth/get-session")
+  const kept = () => sqlite.prepare("SELECT count(*) AS checks FROM verification WHERE identifier = ?").get(`passkey-check:${session.id}`)!.checks
+  await kim.add(device())
+  await kim.add(device())
+  assert.equal(kept(), 1)
 })
 
 test("while connected services are off, passkeys work as before and nothing more is kept", async context => {

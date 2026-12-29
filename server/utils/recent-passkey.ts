@@ -1,20 +1,22 @@
 import { APIError, createAuthMiddleware, getSessionFromCtx } from "better-auth/api"
 import type { GenericEndpointContext } from "better-auth"
 import type { PasskeyOptions } from "@better-auth/passkey"
-import { and, eq, gt } from "drizzle-orm"
+import { and, eq, gt, inArray, ne, sql } from "drizzle-orm"
 import { HTTPError } from "h3"
-import { passkey, verification } from "../databases/default/auth.ts"
+import { passkey, session as sessions, verification } from "../databases/default/auth.ts"
 import { PASSKEY_CHECK_NEEDED, PASSKEY_OF_ANOTHER_ACCOUNT } from "../../shared/recent-passkey.ts"
 import type { Db } from "./everyplace.ts"
 
-/** How long a passkey check counts. It is one row of `verification`, and an expired one stays there until Better Auth clears them. */
+/** How long a passkey check counts. It is one row of `verification` per session. An expired one stays until the next check in that session, or until Better Auth clears them. */
 const RECENT_MS = 5 * 60 * 1000
 
 const checkOf = (sessionId: string) => `passkey-check:${sessionId}`
 
 /** Keeps that the person just used a passkey in this session. Better Auth does not write in a session how it was opened. */
-export const keepPasskeyCheck = (ctx: GenericEndpointContext, sessionId: string) =>
-  ctx.context.internalAdapter.createVerificationValue({ identifier: checkOf(sessionId), value: "", expiresAt: new Date(Date.now() + RECENT_MS) })
+export async function keepPasskeyCheck({ context: { internalAdapter } }: GenericEndpointContext, sessionId: string) {
+  await internalAdapter.deleteVerificationByIdentifier(checkOf(sessionId))
+  await internalAdapter.createVerificationValue({ identifier: checkOf(sessionId), value: "", expiresAt: new Date(Date.now() + RECENT_MS) })
+}
 
 /** What the person has to do with a passkey first, or `undefined` when they used one in this session in the last minutes. */
 async function passkeyStep(db: Db, session: { id: string; userId: string }) {
@@ -36,12 +38,21 @@ export async function requireRecentPasskey(db: Db, session: { id: string; userId
   })
 }
 
-/** Somebody who has a passkey uses it before they add or remove one. The first one needs only the session, because the account has nothing yet that proves more. */
+/** Somebody who has a passkey uses it before they add, rename or remove one. The first one needs only the session, because the account has nothing yet that proves more. */
 export const guardPasskeys = (db: Db) => createAuthMiddleware(async ctx => {
-  if (!["/passkey/generate-register-options", "/passkey/verify-registration", "/passkey/delete-passkey"].includes(ctx.path)) return
+  if (!["/passkey/generate-register-options", "/passkey/verify-registration", "/passkey/update-passkey", "/passkey/delete-passkey"].includes(ctx.path)) return
   const session = await getSessionFromCtx(ctx)
   if (session && await passkeyStep(db, session.session) === "check")
     throw new APIError("FORBIDDEN", { code: PASSKEY_CHECK_NEEDED, message: "Confirm this with one of your passkeys first." })
+})
+
+/** After a passkey is removed, the other sessions of the account check again: one of them may have used that passkey. */
+export const endOtherChecks = (db: Db) => createAuthMiddleware(async ctx => {
+  if (ctx.path !== "/passkey/delete-passkey" || ctx.context.returned instanceof APIError) return
+  const session = await getSessionFromCtx(ctx)
+  if (!session) return
+  await db.delete(verification).where(inArray(verification.identifier, db.select({ identifier: sql<string>`${checkOf("")} || ${sessions.id}` }).from(sessions)
+    .where(and(eq(sessions.userId, session.user.id), ne(sessions.id, session.session.id)))))
 })
 
 /**
