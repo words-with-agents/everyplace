@@ -8,7 +8,9 @@ import { createHash } from "node:crypto"
 import { gzipSync } from "node:zlib"
 import { createServer, request } from "node:http"
 import type { AddressInfo } from "node:net"
+import { Readable } from "node:stream"
 import { DatabaseSync } from "node:sqlite"
+import { TruncatedStreamError } from "ai-protocols/responses"
 import { createTeleproxy, loadConfig } from "../src/server.ts"
 import { client, control, manage } from "../src/control.ts"
 import { keepAliveFetch, parseRequestBody, Pool, usageError } from "../src/pool.ts"
@@ -16,7 +18,8 @@ import { chatReply } from "../src/chat.ts"
 import { claudeProfiles } from "../src/claude.ts"
 import { closeClaudeRotation } from "../src/claude-rotation.ts"
 import { fresh, login } from "../src/accounts.ts"
-import { observeWebSocketTurnState } from "../src/continuations.ts"
+import { createNodeStreamResponse, observeWebSocketTurnState } from "../src/continuations.ts"
+import { setSubscriptionEnd, subscriptionEnds } from "../src/subscriptions.ts"
 
 function fixture(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "subscriptions-"))
@@ -1761,4 +1764,138 @@ test("chatReply uses data.type for generic SSE messages", async () => {
     assert.ok(text.includes('"content":"hello"'))
     assert.ok(text.endsWith("data: [DONE]\n\n"))
   }
+})
+
+test("chatReply SSE fast paths handle split response.compl|eted, \\u0072esponse.completed, and malformed or anomalous deltas", async () => {
+  const nodeSse = (chunks: string[]) => createNodeStreamResponse(
+    Readable.from(chunks.map(c => Buffer.from(c, "utf8"))),
+    { status: 200, headers: { "content-type": "text/event-stream" } },
+  )
+
+  // 1. Non-streaming nodeMeta pre-filter catches split `response.compl|eted` even when JSON omits `type`.
+  const filler = Array.from({ length: 20 }, (_, i) =>
+    `event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"tok${i}"}\n\n`,
+  ).join("")
+  const splitCompleted = await chatReply(nodeSse([
+    'event: response.created\ndata: {"type":"response.created","response":{"id":"r-split","created_at":1,"model":"gpt-5"}}\n\n',
+    filler,
+    "event: response.compl",
+    'eted\ndata: {"response":{"id":"r-split","created_at":1,"model":"gpt-5","output":[{"type":"message","content":[{"type":"output_text","text":"split-ok"}]}]}}\n\n',
+  ]), false, false)
+  assert.equal((await splitCompleted.json()).choices[0].message.content, "split-ok")
+
+  // 2. Non-streaming nodeMeta pre-filter catches `\u0072esponse.completed` (including split `\` | `u0072...`).
+  const escapedCompleted = await chatReply(nodeSse([
+    filler,
+    'data: {"type":"\\',
+    'u0072esponse.completed","response":{"id":"r-esc","created_at":1,"model":"gpt-5","output":[{"type":"message","content":[{"type":"output_text","text":"esc-ok"}]}]}}\n\n',
+  ]), false, false)
+  assert.equal((await escapedCompleted.json()).choices[0].message.content, "esc-ok")
+
+  // 3. Non-streaming nodeMeta pre-filter still catches truncated stream at EOF without terminal markers.
+  await assert.rejects(
+    chatReply(nodeSse([filler, 'data: {"type":"response.output_text.delta","delta":"cut']), false, false),
+    TruncatedStreamError,
+  )
+
+  // 4. Streaming fast path handles canonical text & refusal deltas with escapes, empty arrays, and UTF-8.
+  const canonicalText = await (await chatReply(nodeSse([
+    'event: response.created\ndata: {"type":"response.created","response":{"id":"r-fast","created_at":2,"model":"gpt-5"}}\n\n',
+    'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","sequence_number":1,"item_id":"i1","output_index":0,"content_index":0,"delta":"hi \\"world\\"\\ncafé 🚀","logprobs":[]}\n\n',
+    'event: response.refusal.delta\ndata: {"type":"response.refusal.delta","delta":"no\\tway"}\n\n',
+    // Anomalous valid deltas: escaped slash `\/`, `\u0041`, and duplicate `"delta"` must fall back cleanly.
+    'data: {"type":"response.output_text.delta","delta":"a\\/b"}\n\n',
+    'data: {"type":"response.output_text.delta","delta":"\\u0041"}\n\n',
+    'data: {"type":"response.output_text.delta","delta":"first","delta":"second"}\n\n',
+    'event: response.completed\ndata: {"type":"response.completed","response":{"id":"r-fast","created_at":2,"model":"gpt-5","output":[]}}\n\n',
+  ]), true, false)).text()
+  const frames = canonicalText.trim().split("\n\n").slice(0, -1).map(block => JSON.parse(block.slice(6)))
+  assert.deepEqual(
+    frames.map(f => f.choices[0].delta),
+    [
+      { role: "assistant", content: "" },
+      { content: 'hi "world"\ncafé 🚀' },
+      { refusal: "no\tway" },
+      { content: "a/b" },
+      { content: "A" },
+      { content: "second" },
+      {},
+    ],
+  )
+
+  // 5. Malformed delta JSON MUST still throw SyntaxError (never emitted by fast path).
+  for (const badDelta of [
+    '{"type":"response.output_text.delta","delta":"ok", INVALID}',
+    '{"type":"response.output_text.delta","delta":"ok",}',
+    '{"type":"response.output_text.delta","delta":"ok"} trailing',
+    '{"type":"response.output_text.delta","delta":"bad\x01ctrl"}',
+    '{"type":"response.output_text.delta","delta":"ok","output_index":01}',
+  ]) {
+    const res = await chatReply(nodeSse([
+      'data: {"type":"response.created","response":{"id":"r-bad","created_at":1,"model":"gpt-5"}}\n\n',
+      `data: ${badDelta}\n\n`,
+    ]), true, false)
+    await assert.rejects(res.text(), SyntaxError, `expected SyntaxError for ${badDelta}`)
+  }
+
+  // 6. Duplicate `"type":"error"` after `"type":"response.output_text.delta"` must fall back and fail the stream.
+  const dupTypeRes = await chatReply(nodeSse([
+    'data: {"type":"response.created","response":{"id":"r-dup","created_at":1,"model":"gpt-5"}}\n\n',
+    'data: {"type":"response.output_text.delta","delta":"hi","type":"error"}\n\n',
+  ]), true, false)
+  await assert.rejects(dupTypeRes.text(), /Chat generation failed/)
+})
+
+test("Pool.select skips subscriptionEnds for pinned owners, applies new subscriptions.json for unpinned, and invalidates cached cancelledSubscriptionEndsAt", async t => {
+  const dir = fixture(t)
+  const day = 86_400_000
+  const now = Date.now()
+  // Add localName to both accounts so subscriptions.json applies.
+  for (const name of ["b", "c"]) {
+    const path = join(dir, `codex-${name}.json`)
+    const record = JSON.parse(readFileSync(path, "utf8"))
+    writeFileSync(path, JSON.stringify({ ...record, localName: name }), { mode: 0o600 })
+  }
+
+  // Absent subscriptions.json returns a shared empty Map instance.
+  const empty1 = subscriptionEnds(dir, now)
+  const empty2 = subscriptionEnds(dir, now)
+  assert.equal(empty1.size, 0)
+  assert.strictEqual(empty1, empty2)
+
+  const pool = new Pool(dir, {}, async () => new Response("ok"))
+  const [b, c] = pool.accounts
+  b.week = { left: 80, renews: now + 2 * day }
+  c.week = { left: 60, renews: now + 5 * day }
+
+  // Pin turn-state to b and write a new subscriptions.json that would otherwise favor c.
+  pool.bindTurnState("turn-pinned-b", b)
+  setSubscriptionEnd(dir, "codex:c", now + day)
+
+  // Pinned select returns b directly and skips applySubscriptionEnds (c.endsAt remains undefined).
+  const pinnedPick = await pool.select({}, new Headers({ "x-codex-turn-state": "turn-pinned-b" }))
+  assert.equal(pinnedPick?.id, b.id)
+  assert.equal(c.endsAt, undefined)
+
+  // Unpinned select picks up the new subscriptions.json and chooses c (earlier deadline).
+  const unpinnedPick = await pool.select({}, new Headers())
+  assert.equal(unpinnedPick?.id, c.id)
+  assert.ok(typeof c.endsAt === "number" && c.endsAt > now)
+
+  // Updating cancelledSubscriptionEndsAt on b invalidates the cached timestamp and shifts unpinned selection to b.
+  b.credentials.cancelledSubscriptionEndsAt = new Date(now + 6 * 3600_000).toISOString()
+  const updatedPick = await pool.select({}, new Headers())
+  assert.equal(updatedPick?.id, b.id)
+  assert.equal(b.endsAt, Date.parse(b.credentials.cancelledSubscriptionEndsAt))
+
+  // Pool.request reuses #webSocketOwner lookup for websocket-pinned sessions.
+  pool.acceptWebSocket(new Headers({ session_id: "ws-sess-1" }), undefined, c)
+  const res = await pool.request(
+    "/v1/responses",
+    new URLSearchParams(),
+    new Headers({ session_id: "ws-sess-1" }),
+    Buffer.from(JSON.stringify({ model: "test" })),
+    AbortSignal.timeout(1000),
+  )
+  assert.equal(res.status, 200)
 })

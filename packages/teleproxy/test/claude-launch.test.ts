@@ -1297,3 +1297,230 @@ test("printClaude non-live skips >64 KB oversized lines without decoding and sti
     { event: "limited", registration, reset, rateLimitType: "seven_day" },
   ])
 })
+
+test("sdkSession assistant and stdin user raw-byte fast paths skip giant JSON.parse while preserving bad-condition fallbacks", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "claude-sdk-fastpath-"))
+  const bin = join(dir, "bin")
+  const home = join(dir, "claude", "studio")
+  mkdirSync(bin, { recursive: true })
+  mkdirSync(home, { recursive: true, mode: 0o700 })
+  writeFileSync(join(home, "settings.json"), "{}\n", { mode: 0o600 })
+
+  const reg1 = "e".repeat(64)
+  const reg2 = "f".repeat(64)
+  const events: Array<Record<string, unknown>> = []
+  let allowHandoff = true
+  let handoffs = 0
+
+  const server = createServer((req, res) => {
+    let body = ""
+    req.on("data", chunk => { body += chunk })
+    req.on("end", () => {
+      const payload = JSON.parse(body)
+      events.push(payload)
+      if (payload.event) {
+        res.end("{}")
+      } else if (payload.probe) {
+        res.end(allowHandoff
+          ? JSON.stringify({ registration: reg2, transcript: join(dir, "session.jsonl") })
+          : JSON.stringify({}))
+      } else if (payload.handoff) {
+        handoffs++
+        res.end(JSON.stringify({ name: "studio", registration: reg2, transcript: join(dir, "session.jsonl") }))
+      } else {
+        res.end(JSON.stringify({ name: "studio", registration: reg1 }))
+      }
+    })
+  })
+  server.listen(join(dir, "control.sock"))
+  await once(server, "listening")
+  t.after(() => {
+    server.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  const moduleUrl = new URL("../src/claude-launch.mjs", import.meta.url).href
+  const runner = join(dir, "run.mjs")
+  writeFileSync(runner, `
+    import { writeFileSync } from "node:fs"
+    let parseCount = 0
+    const origParse = JSON.parse
+    JSON.parse = function(s, ...rest) {
+      parseCount++
+      return origParse.call(this, s, ...rest)
+    }
+    const { runPoolClaude } = await import(${JSON.stringify(moduleUrl)})
+    let code = 0
+    try {
+      code = await runPoolClaude(process.argv[2], ["--output-format", "stream-json", "--input-format", "stream-json"], {
+        HOME: process.argv[2], PATH: process.argv[3],
+      })
+    } catch {
+      code = 1
+    }
+    writeFileSync(process.argv[4], JSON.stringify({ code, parseCount }))
+    process.exitCode = code
+  `)
+
+  async function runCase(
+    claudeScript: string,
+    stdinLines: string[],
+    options: { waitForInitReply?: boolean } = {},
+  ) {
+    events.length = 0
+    handoffs = 0
+    const statsFile = join(dir, `stats-${Math.random().toString(16).slice(2)}.json`)
+    writeFileSync(join(bin, "claude"), `#!/usr/bin/env node\n${claudeScript}`, { mode: 0o700 })
+    const child = spawn(process.execPath, [runner, dir, `${bin}:${process.env.PATH ?? ""}`, statsFile], {
+      env: { ...process.env },
+      stdio: ["pipe", "pipe", "pipe"],
+    })
+    const stdoutChunks: Buffer[] = []
+    let initReplied!: () => void
+    const initReply = new Promise<void>(resolve => { initReplied = resolve })
+    child.stdout.on("data", chunk => {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+      stdoutChunks.push(buf)
+      if (buf.includes('"control_response"')) initReplied()
+    })
+    if (options.waitForInitReply) {
+      child.stdin.write(stdinLines[0])
+      await initReply
+      for (const line of stdinLines.slice(1)) child.stdin.write(line)
+    } else {
+      for (const line of stdinLines) child.stdin.write(line)
+      child.stdin.end()
+    }
+    const [code] = await once(child, "close")
+    child.stdin.end()
+    const stats = JSON.parse(readFileSync(statsFile, "utf8"))
+    return {
+      code,
+      stdout: Buffer.concat(stdoutChunks).toString("utf8"),
+      parseCount: Number(stats.parseCount),
+      events: [...events],
+      handoffs,
+    }
+  }
+
+  // 1. Huge !busy stdin user (parent_tool_use_id: null) + huge assistant frames skip JSON.parse while updating activeModel.
+  allowHandoff = false
+  const bigPrompt = "A".repeat(250_000)
+  const bigReply = "B".repeat(250_000)
+  const fastRun = await runCase(`
+    const lines = [
+      JSON.stringify({ type: "system", subtype: "init", session_id: "s-fast", model: "claude-opus-5-5" }),
+      JSON.stringify({ type: "stream_event", event: { delta: { text: "ok" } } }),
+      JSON.stringify({ type: "assistant", message: { id: "m1", type: "message", role: "assistant", model: "claude-sonnet-5-5", content: [{ type: "text", text: ${JSON.stringify(bigReply)} }] }, parent_tool_use_id: null }),
+      JSON.stringify({ type: "assistant", message: { model: "claude-sonnet-5-5", content: [{ type: "text", text: ${JSON.stringify(bigReply)} }] } }),
+      JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: ${reset}, rateLimitType: "seven_day_unknown_model" } }),
+      JSON.stringify({ type: "result", is_error: true, api_error_status: 429, session_id: "s-fast", num_turns: 1 }),
+    ]
+    process.stdout.write(lines.join("\\n") + "\\n")
+  `, [
+    JSON.stringify({ type: "user", message: { role: "user", content: bigPrompt }, parent_tool_use_id: null }) + "\n",
+  ])
+  assert.equal(fastRun.code, 0)
+  assert.ok(fastRun.parseCount <= 12, `expected <= 12 JSON.parse calls, got ${fastRun.parseCount}`)
+  const fastLimited = fastRun.events.filter(e => e.event === "limited")
+  assert.equal(fastLimited.length, 1)
+  assert.equal(fastLimited[0].model, "claude-sonnet-5-5")
+
+  // 2. assistant with rate_limit AFTER 500 KB content falls back to JSON.parse and reports cooldown.
+  const rateLimitAfter500k = await runCase(`
+    const huge = "x".repeat(520_000)
+    const lines = [
+      JSON.stringify({ type: "system", subtype: "init", session_id: "s-rl", model: "claude-opus-5-5" }),
+      JSON.stringify({ type: "stream_event", event: { delta: { text: "start" } } }),
+      JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: ${reset}, rateLimitType: "seven_day_new_model" } }),
+      JSON.stringify({ type: "assistant", message: { model: "claude-opus-5-5", content: [{ type: "text", text: huge }] }, error: "rate_limit" }),
+      JSON.stringify({ type: "result", is_error: false, session_id: "s-rl", num_turns: 1 }),
+    ]
+    process.stdout.write(lines.join("\\n") + "\\n")
+  `, [
+    JSON.stringify({ type: "user", message: { role: "user", content: "hi" } }) + "\n",
+  ])
+  assert.equal(rateLimitAfter500k.code, 0)
+  assert.deepEqual(
+    rateLimitAfter500k.events.filter(e => e.event === "limited"),
+    [{ event: "limited", registration: reg1, reset, model: "claude-opus-5-5" }],
+  )
+
+  // 3. assistant with parent_tool_use_id (subagent) must NOT overwrite activeModel.
+  const subagentAssistant = await runCase(`
+    const huge = "y".repeat(200_000)
+    const lines = [
+      JSON.stringify({ type: "system", subtype: "init", session_id: "s-sub", model: "claude-opus-5-5" }),
+      JSON.stringify({ type: "stream_event", event: { delta: { text: "start" } } }),
+      JSON.stringify({ type: "assistant", message: { model: "claude-haiku-5-5", content: [{ type: "text", text: huge }] }, parent_tool_use_id: "toolu_123" }),
+      JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: ${reset}, rateLimitType: "seven_day_new_model" } }),
+      JSON.stringify({ type: "result", is_error: true, api_error_status: 429, session_id: "s-sub", num_turns: 1 }),
+    ]
+    process.stdout.write(lines.join("\\n") + "\\n")
+  `, [
+    JSON.stringify({ type: "user", message: { role: "user", content: "hi" } }) + "\n",
+  ])
+  assert.equal(subagentAssistant.code, 0)
+  assert.deepEqual(
+    subagentAssistant.events.filter(e => e.event === "limited"),
+    [{ event: "limited", registration: reg1, reset, model: "claude-opus-5-5" }],
+  )
+
+  // 4. Stdin user bad conditions: parent_tool_use_id: "toolu_123" vs null vs escaped \"role\" vs tail role.
+  allowHandoff = true
+  const handoffScript = (counterFile: string) => `
+    import { appendFileSync, existsSync, readFileSync } from "node:fs"
+    import { createInterface } from "node:readline"
+    if (process.argv[2] === "--version") { console.log("2.1.302 (Claude Code)"); process.exit(0) }
+    const n = existsSync(${JSON.stringify(counterFile)}) ? readFileSync(${JSON.stringify(counterFile)}, "utf8").trim().split("\\n").length + 1 : 1
+    appendFileSync(${JSON.stringify(counterFile)}, n + "\\n")
+    for await (const line of createInterface({ input: process.stdin })) {
+      const f = JSON.parse(line)
+      if (f.type === "control_request") {
+        console.log(JSON.stringify({ type: "control_response", response: { subtype: "success", request_id: f.request_id, response: {} } }))
+        if (n === 2) {
+          console.log(JSON.stringify({ type: "result", subtype: "success", session_id: "s-h", is_error: false, num_turns: 1 }))
+          process.exit(0)
+        }
+      } else if (f.type === "user") {
+        console.log(JSON.stringify({ type: "system", subtype: "init", session_id: "s-h", model: "claude-opus-5-5" }))
+        console.log(JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: ${reset}, rateLimitType: "seven_day" } }))
+        console.log(JSON.stringify({ type: "result", is_error: true, api_error_status: 429, session_id: "s-h", num_turns: 1 }))
+        break
+      }
+    }
+  `
+  const initReq = JSON.stringify({ type: "control_request", request_id: "i1", request: { subtype: "initialize" } }) + "\n"
+
+  // 4a. parent_tool_use_id: null with huge content -> unanswered=true -> handoff succeeds, skips JSON.parse on user frame.
+  const nullParent = await runCase(handoffScript(join(dir, "c-null")), [
+    initReq,
+    JSON.stringify({ type: "user", message: { role: "user", content: bigPrompt }, parent_tool_use_id: null }) + "\n",
+  ], { waitForInitReply: true })
+  assert.equal(nullParent.code, 0)
+  assert.equal(nullParent.handoffs, 1)
+
+  // 4b. parent_tool_use_id: "toolu_123" -> unanswered=false -> NO handoff.
+  const activeParent = await runCase(handoffScript(join(dir, "c-active")), [
+    initReq,
+    JSON.stringify({ type: "user", message: { role: "user", content: bigPrompt }, parent_tool_use_id: "toolu_123" }) + "\n",
+  ], { waitForInitReply: true })
+  assert.equal(activeParent.code, 0)
+  assert.equal(activeParent.handoffs, 0)
+
+  // 4c. Escaped \"role\":\"user\" inside content with no real role -> unanswered=false -> NO handoff.
+  const escapedRole = await runCase(handoffScript(join(dir, "c-esc")), [
+    initReq,
+    JSON.stringify({ type: "user", message: { content: `${bigPrompt} "role":"user"` }, parent_tool_use_id: null }) + "\n",
+  ], { waitForInitReply: true })
+  assert.equal(escapedRole.code, 0)
+  assert.equal(escapedRole.handoffs, 0)
+
+  // 4d. Real "role":"user" at the tail after huge content -> unanswered=true -> handoff succeeds.
+  const tailRole = await runCase(handoffScript(join(dir, "c-tail")), [
+    initReq,
+    JSON.stringify({ type: "user", message: { content: bigPrompt, role: "user" }, parent_tool_use_id: null }) + "\n",
+  ], { waitForInitReply: true })
+  assert.equal(tailRole.code, 0)
+  assert.equal(tailRole.handoffs, 1)
+})

@@ -791,7 +791,7 @@ export class Pool {
     if (session) return this.#owner("websocket-session", session)
   }
 
-  #continuation(payload: ModelBody, headers: Headers, session = codexSession(headers)) {
+  #continuation(payload: ModelBody, headers: Headers, session = codexSession(headers), wsOwner?: Account | null) {
     const turnState = headers.get(turnStateHeader)
     const turnOwner = turnState ? this.#owner("turn-state", turnState) : undefined
     if (turnState && !turnOwner) return null
@@ -799,18 +799,21 @@ export class Pool {
     const responseOwner = previous ? this.#owner("response", previous) : undefined
     if (previous && !responseOwner) return null
     if (turnOwner && responseOwner && turnOwner !== responseOwner) return null
-    return turnOwner || responseOwner || this.#webSocketOwner(headers, session)
+    return turnOwner || responseOwner || (wsOwner !== undefined ? (wsOwner ?? undefined) : this.#webSocketOwner(headers, session))
   }
 
-  async select(payload: ModelBody, headers: Headers, exclude = new Set<string>(), caller?: Caller) {
-    const session = codexSession(headers)
-    const owner = this.#continuation(payload, headers, session)
+  select(payload: ModelBody, headers: Headers, exclude = new Set<string>(), caller?: Caller) {
+    return this.#select(payload, headers, exclude, caller)
+  }
+
+  async #select(payload: ModelBody, headers: Headers, exclude = new Set<string>(), caller?: Caller, wsOwner?: Account | null, session = codexSession(headers)) {
+    const owner = this.#continuation(payload, headers, session, wsOwner)
     if (owner === null) return
     const model = payload.model || ""
     const key = affinityKey("codex", model, payload.prompt_cache_key || session)
     for (;;) {
       const now = Date.now()
-      applySubscriptionEnds(this.dir, this.accounts, now)
+      if (!owner && this.accounts.length > 1) applySubscriptionEnds(this.dir, this.accounts, now)
       const candidates = owner
         ? (!owner.needsLogin && !exclude.has(owner.id) ? [owner] : [])
         : this.accounts.filter(account => !account.needsLogin && !exclude.has(account.id))
@@ -899,10 +902,13 @@ export class Pool {
     }
     const excluded = new Set<string>()
     const drains: Promise<unknown>[] = []
-    const continuation = payload.previous_response_id || input.has(turnStateHeader) || this.#webSocketOwner(input)
+    const session = codexSession(input)
+    const hasExplicitContinuation = Boolean(payload.previous_response_id || input.has(turnStateHeader))
+    const wsOwner = hasExplicitContinuation ? undefined : (this.#webSocketOwner(input, session) ?? null)
+    const continuation = hasExplicitContinuation || Boolean(wsOwner)
     try {
       for (;;) {
-        const account = await this.select(payload, input, excluded, caller)
+        const account = await this.#select(payload, input, excluded, caller, wsOwner, session)
         if (!account) {
           if (drains.length) await Promise.allSettled(drains)
           const pinned = this.pinnedLimit(payload, input)

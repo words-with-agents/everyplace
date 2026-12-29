@@ -23,6 +23,8 @@ export type Account = Candidate & {
   credentials: Credentials
   expiresAt: number
   expiresAtRaw?: string
+  cancelledEndsAt?: number
+  cancelledEndsAtRaw?: string
   refreshing?: Promise<void>
   /** The refresh token the file holds while the provider's newer one could not be saved yet. */
   savedRefresh?: string
@@ -39,6 +41,15 @@ export function accountExpiresAt(account: Account): number {
     account.expiresAtRaw = raw
   }
   return account.expiresAt
+}
+
+export function accountCancelledEndsAt(account: Account): number {
+  const raw = account.credentials.cancelledSubscriptionEndsAt
+  if (account.cancelledEndsAtRaw !== raw) {
+    account.cancelledEndsAt = typeof raw === "string" ? Date.parse(raw) : NaN
+    account.cancelledEndsAtRaw = raw
+  }
+  return account.cancelledEndsAt ?? NaN
 }
 
 function tokenExpiry(token: string): number {

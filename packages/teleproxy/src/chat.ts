@@ -44,6 +44,135 @@ const handledStreamEvents = new Set([
   "response.completed",
   "response.incomplete",
 ])
+const TEXT_DELTA_PREFIX = '{"type":"response.output_text.delta",'
+const REFUSAL_DELTA_PREFIX = '{"type":"response.refusal.delta",'
+const MARKER_COMPLETED = Buffer.from("completed")
+const MARKER_INCOMPLETE = Buffer.from("incomplete")
+const MARKER_FAILED = Buffer.from("failed")
+const MARKER_ERROR = Buffer.from("error")
+const MARKER_UNICODE = Buffer.from("\\u")
+const LF_LF = Buffer.from("\n\n")
+const CRLF_CRLF = Buffer.from("\r\n\r\n")
+const CR_CR = Buffer.from("\r\r")
+const EMPTY_BUF = Buffer.alloc(0)
+
+function hasTerminalMarker(buf: Buffer): boolean {
+  return buf.includes(MARKER_COMPLETED)
+    || buf.includes(MARKER_INCOMPLETE)
+    || buf.includes(MARKER_FAILED)
+    || buf.includes(MARKER_ERROR)
+    || buf.includes(MARKER_UNICODE)
+}
+
+function lastEventBoundaryEnd(buf: Buffer): number {
+  const lf2 = buf.lastIndexOf(LF_LF)
+  const crlf2 = buf.lastIndexOf(CRLF_CRLF)
+  const cr2 = buf.lastIndexOf(CR_CR)
+  let end = -1
+  if (lf2 >= 0) end = Math.max(end, lf2 + 2)
+  if (crlf2 >= 0) end = Math.max(end, crlf2 + 4)
+  if (cr2 >= 0) end = Math.max(end, cr2 + 2)
+  return end
+}
+
+function scanJsonString(data: string, pos: number, len: number, allowSlashEscape: boolean): number {
+  if (pos >= len || data.charCodeAt(pos) !== 34) return -1
+  let i = pos + 1
+  while (i < len) {
+    const c = data.charCodeAt(i)
+    if (c === 34) return i + 1
+    if (c < 32) return -1
+    if (c === 92) {
+      i++
+      if (i >= len) return -1
+      const esc = data.charCodeAt(i)
+      if (esc !== 34 && esc !== 92 && esc !== 98 && esc !== 102 && esc !== 110 && esc !== 114 && esc !== 116
+        && !(allowSlashEscape && esc === 47)) {
+        return -1
+      }
+    }
+    i++
+  }
+  return -1
+}
+
+function fastDeltaLiteral(data: string, prefixLen: number): string | undefined {
+  const len = data.length
+  if (len <= prefixLen + 1 || data.charCodeAt(len - 1) !== 125) return undefined
+  let i = prefixLen
+  let deltaStart = -1
+  let deltaEnd = -1
+
+  for (;;) {
+    if (i >= len || data.charCodeAt(i) !== 34) return undefined
+    const keyStart = i + 1
+    let k = keyStart
+    while (k < len) {
+      const c = data.charCodeAt(k)
+      if (c === 34) break
+      if (c === 92 || c < 32) return undefined
+      k++
+    }
+    if (k >= len) return undefined
+    const keyLen = k - keyStart
+    const isDelta = keyLen === 5 && data.startsWith("delta", keyStart)
+    if (isDelta && deltaStart !== -1) return undefined
+    if (keyLen === 4 && data.startsWith("type", keyStart)) return undefined
+    i = k + 1
+    if (i >= len || data.charCodeAt(i) !== 58) return undefined
+    i++
+    if (i >= len) return undefined
+    const v = data.charCodeAt(i)
+    if (isDelta) {
+      if (v !== 34) return undefined
+      const end = scanJsonString(data, i, len, false)
+      if (end < 0) return undefined
+      deltaStart = i
+      deltaEnd = end
+      i = end
+    } else if (v === 34) {
+      const end = scanJsonString(data, i, len, true)
+      if (end < 0) return undefined
+      i = end
+    } else if (v >= 48 && v <= 57) {
+      if (v === 48) {
+        i++
+        if (i < len && data.charCodeAt(i) >= 48 && data.charCodeAt(i) <= 57) return undefined
+      } else {
+        i++
+        while (i < len) {
+          const d = data.charCodeAt(i)
+          if (d >= 48 && d <= 57) i++
+          else break
+        }
+      }
+    } else if (v === 91) {
+      if (i + 1 >= len || data.charCodeAt(i + 1) !== 93) return undefined
+      i += 2
+    } else if (v === 123) {
+      if (i + 1 >= len || data.charCodeAt(i + 1) !== 125) return undefined
+      i += 2
+    } else if (v === 110 && data.startsWith("null", i)) {
+      i += 4
+    } else if (v === 116 && data.startsWith("true", i)) {
+      i += 4
+    } else if (v === 102 && data.startsWith("false", i)) {
+      i += 5
+    } else {
+      return undefined
+    }
+    if (i >= len) return undefined
+    const sep = data.charCodeAt(i)
+    if (sep === 44) {
+      i++
+      continue
+    }
+    if (sep === 125) {
+      return i + 1 === len && deltaStart !== -1 ? data.slice(deltaStart, deltaEnd) : undefined
+    }
+    return undefined
+  }
+}
 
 // A name from the request is repeated only when it is a short plain word, so the answer never carries content.
 const named = (value: unknown) => typeof value === "string" && /^[\w.-]{1,40}$/.test(value) ? `"${value}"` : "an unnamed value"
@@ -175,6 +304,9 @@ function createSseScanner(onEvent: (data: string, eventName: string) => void) {
         throw new TruncatedStreamError("Event stream ended in the middle of an event")
       }
     },
+    isIdle() {
+      return line === "" && data === undefined && eventName === "" && !skipLineFeed
+    },
   }
 }
 
@@ -207,6 +339,21 @@ export async function chatReply(stream: Response, streaming: boolean, includeUsa
     const scanner = createSseScanner((data, eventName) => {
       if (completed) return
       if (eventName !== "" && eventName !== "message" && !handledStreamEvents.has(eventName)) return
+      if (metaPrefix) {
+        if (data.startsWith(TEXT_DELTA_PREFIX)) {
+          const rawDelta = fastDeltaLiteral(data, TEXT_DELTA_PREFIX.length)
+          if (rawDelta !== undefined) {
+            out += metaPrefix + '{"content":' + rawDelta + '},"finish_reason":null}]}\n\n'
+            return
+          }
+        } else if (data.startsWith(REFUSAL_DELTA_PREFIX)) {
+          const rawDelta = fastDeltaLiteral(data, REFUSAL_DELTA_PREFIX.length)
+          if (rawDelta !== undefined) {
+            out += metaPrefix + '{"refusal":' + rawDelta + '},"finish_reason":null}]}\n\n'
+            return
+          }
+        }
+      }
       const event = parseSseEvent(data, eventName)
       if (event.type === "error" || event.type === "response.failed") throw new Error("Chat generation failed")
       if (event.type === "response.created") {
@@ -472,6 +619,9 @@ export async function chatReply(stream: Response, streaming: boolean, includeUsa
     } else {
       const doneReply = await new Promise<Response | undefined>((resolve, reject) => {
         let settled = false
+        let inScanner = false
+        let tail: Buffer = EMPTY_BUF
+        const seamBuf = Buffer.allocUnsafe(20)
         const cleanup = (destroySrc: boolean) => {
           src.off("data", onData)
           src.off("end", onSrcEnd)
@@ -499,18 +649,81 @@ export async function chatReply(stream: Response, streaming: boolean, includeUsa
           if (settled) return
           const chunk = Buffer.isBuffer(raw) ? raw : Buffer.from(raw)
           for (let i = 0; i < onChunk.length; i++) onChunk[i](chunk)
+          if (chunk.length === 0) return
+          if (!inScanner) {
+            let hit = hasTerminalMarker(chunk)
+            if (!hit && tail.length > 0) {
+              const leftLen = Math.min(tail.length, 9)
+              const rightLen = Math.min(chunk.length, 9)
+              tail.copy(seamBuf, 0, tail.length - leftLen, tail.length)
+              chunk.copy(seamBuf, leftLen, 0, rightLen)
+              hit = hasTerminalMarker(seamBuf.subarray(0, leftLen + rightLen))
+            }
+            if (!hit) {
+              const boundaryEnd = lastEventBoundaryEnd(chunk)
+              if (boundaryEnd >= 0) {
+                tail = boundaryEnd === chunk.length ? EMPTY_BUF : chunk.subarray(boundaryEnd)
+              } else if (tail.length > 0) {
+                const leftLen = Math.min(tail.length, 3)
+                const rightLen = Math.min(chunk.length, 3)
+                tail.copy(seamBuf, 0, tail.length - leftLen, tail.length)
+                chunk.copy(seamBuf, leftLen, 0, rightLen)
+                const seamEnd = lastEventBoundaryEnd(seamBuf.subarray(0, leftLen + rightLen))
+                if (seamEnd > leftLen) {
+                  const offset = seamEnd - leftLen
+                  tail = offset === chunk.length ? EMPTY_BUF : chunk.subarray(offset)
+                } else {
+                  tail = Buffer.concat([tail, chunk])
+                }
+              } else {
+                tail = chunk
+              }
+              return
+            }
+            inScanner = true
+            try {
+              if (tail.length > 0) {
+                const carry = tail
+                tail = EMPTY_BUF
+                scanner.feed(decoder.decode(carry, { stream: true }))
+              }
+              scanner.feed(decoder.decode(chunk, { stream: true }))
+            } catch (error) {
+              finishErr(error)
+              return
+            }
+            if (reply) {
+              finishOk(reply, true)
+              return
+            }
+            if (scanner.isIdle() && chunk[chunk.length - 1] === 0x0a) {
+              inScanner = false
+            }
+            return
+          }
           try {
             scanner.feed(decoder.decode(chunk, { stream: true }))
           } catch (error) {
             finishErr(error)
             return
           }
-          if (reply) finishOk(reply, true)
+          if (reply) {
+            finishOk(reply, true)
+            return
+          }
+          if (scanner.isIdle() && chunk[chunk.length - 1] === 0x0a) {
+            inScanner = false
+          }
         }
         const onSrcEnd = () => {
           if (settled) return
           for (let i = 0; i < onEnd.length; i++) onEnd[i]()
           try {
+            if (!inScanner && tail.length > 0) {
+              const carry = tail
+              tail = EMPTY_BUF
+              scanner.feed(decoder.decode(carry, { stream: true }))
+            }
             scanner.feed(decoder.decode())
             if (!reply) scanner.finish()
           } catch (error) {

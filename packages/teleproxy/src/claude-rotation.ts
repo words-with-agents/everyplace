@@ -5,7 +5,7 @@ import { maintain, openLocalStore } from "@everyplace/ai-recovery/local-store"
 import type { DatabaseSync, StatementSync } from "node:sqlite"
 import { claudeModels, fallbackRules, type ClaudeFallbackRule, type ClaudeModel } from "./claude-fallback.ts"
 import { hash } from "./claude-launch.mjs"
-import { claudeProfiles, type ClaudeProfile } from "./claude.ts"
+import { claudeProfiles, hasClaudeRegistration, type ClaudeProfile } from "./claude.ts"
 import { actorCaller, backAt, modelFamily, remaining, type Caller, type Candidate, type Router } from "./routing.ts"
 import { isFreshMs, isFreshStat, wallClockNs } from "./subscriptions.ts"
 
@@ -70,7 +70,7 @@ interface FolderIndex {
   mtimeMs: number
   ctimeMs: number
   scannedAt: number
-  entries?: Array<[key: string, rel: string]>
+  files?: Map<string, string>
 }
 
 interface HomeTranscriptIndex {
@@ -93,7 +93,6 @@ interface RotationStore {
   bind: StatementSync
   limit: StatementSync
   limitModel: StatementSync
-  modelCooldowns: StatementSync
   clearKnownCooldown: StatementSync
   clearKnownModelCooldown: StatementSync
   remember: StatementSync
@@ -158,38 +157,56 @@ function removeKeyEntry(byKey: Map<string, string | Set<string>>, key: string, r
   }
 }
 
-function removeFolderEntries(byKey: Map<string, string | Set<string>>, folder: FolderIndex) {
-  if (!folder.entries) return
-  for (const [k, rel] of folder.entries) removeKeyEntry(byKey, k, rel)
+function removeFolderEntries(byKey: Map<string, string | Set<string>>, name: string, folder: FolderIndex) {
+  if (!folder.files) return
+  for (const [file, key] of folder.files) removeKeyEntry(byKey, key, join(name, file))
 }
 
-function setFolderIndex(
+function removeFolderIndex(index: HomeTranscriptIndex, name: string, prev: FolderIndex) {
+  removeFolderEntries(index.byKey, name, prev)
+  index.folders.delete(name)
+}
+
+function updateFolderIndex(
   index: HomeTranscriptIndex,
   name: string,
-  prev: FolderIndex | undefined,
-  next: FolderIndex | undefined,
+  prev: FolderIndex,
+  stat: { ino: number, mtimeMs: number, ctimeMs: number },
+  scannedAt: number,
+  fileNames: string[],
 ) {
-  if (prev) removeFolderEntries(index.byKey, prev)
-  if (next) {
-    index.folders.set(name, next)
-    if (next.entries) {
-      for (const [k, rel] of next.entries) addKeyEntry(index.byKey, k, rel)
+  const prevFiles = prev.files
+  let nextFiles: Map<string, string> | undefined
+  let retained = 0
+  for (const file of fileNames) {
+    const existingKey = prevFiles?.get(file)
+    if (existingKey !== undefined) {
+      if (nextFiles?.has(file)) continue
+      nextFiles ??= new Map()
+      nextFiles.set(file, existingKey)
+      retained++
+      continue
     }
-  } else {
-    index.folders.delete(name)
-  }
-}
-
-function buildFolderEntries(name: string, files: string[]): Array<[string, string]> | undefined {
-  let entries: Array<[string, string]> | undefined
-  for (const file of files) {
     if (!UUID_JSONL.test(file)) continue
-    const k = hash("session", file.slice(0, -6))
-    const rel = join(name, file)
-    if (entries) entries.push([k, rel])
-    else entries = [[k, rel]]
+    if (nextFiles?.has(file)) continue
+    const key = hash("session", file.slice(0, -6))
+    nextFiles ??= new Map()
+    nextFiles.set(file, key)
+    addKeyEntry(index.byKey, key, join(name, file))
   }
-  return entries
+  if (prevFiles && retained < prevFiles.size) {
+    for (const [file, key] of prevFiles) {
+      if (!nextFiles?.has(file)) removeKeyEntry(index.byKey, key, join(name, file))
+    }
+  }
+  index.folders.set(name, {
+    path: prev.path,
+    ino: stat.ino,
+    mtimeMs: stat.mtimeMs,
+    ctimeMs: stat.ctimeMs,
+    scannedAt,
+    files: nextFiles,
+  })
 }
 
 function deleteRootIndex(realRoot: string) {
@@ -232,7 +249,7 @@ function syncRootIndex(
       existing.byKey.clear()
     } else {
       for (const [name, folder] of existing.folders) {
-        if (!nextNames.has(name)) setFolderIndex(existing, name, folder, undefined)
+        if (!nextNames.has(name)) removeFolderIndex(existing, name, folder)
       }
     }
     for (const name of nextNames) {
@@ -376,24 +393,17 @@ async function scanTranscriptRootAsync(realRoot: string, homes: string[]): Promi
       const [name, folder] = items[cursor++]
       const stat = await lstatOnlySafe(folder.path)
       if (!stat?.isDirectory()) {
-        setFolderIndex(index, name, folder, undefined)
+        removeFolderIndex(index, name, folder)
         continue
       }
       if (!isFreshMs(stat, folder)) {
         const scannedAt = Date.now()
         const files = await readdirSafe(folder.path)
         if (!files) {
-          setFolderIndex(index, name, folder, undefined)
+          removeFolderIndex(index, name, folder)
           continue
         }
-        setFolderIndex(index, name, folder, {
-          path: folder.path,
-          ino: stat.ino,
-          mtimeMs: stat.mtimeMs,
-          ctimeMs: stat.ctimeMs,
-          scannedAt,
-          entries: buildFolderEntries(name, files),
-        })
+        updateFolderIndex(index, name, folder, stat, scannedAt, files)
       }
     }
   })
@@ -464,24 +474,17 @@ function scanTranscriptRootSync(realRoot: string, homes: string[]): HomeTranscri
   for (const [name, folder] of Array.from(index.folders.entries())) {
     const stat = fs.lstatSync(folder.path, { throwIfNoEntry: false })
     if (!stat?.isDirectory()) {
-      setFolderIndex(index, name, folder, undefined)
+      removeFolderIndex(index, name, folder)
       continue
     }
     if (!isFreshMs(stat, folder)) {
       const scannedAt = Date.now()
       const files = readdirSyncSafe(folder.path)
       if (!files) {
-        setFolderIndex(index, name, folder, undefined)
+        removeFolderIndex(index, name, folder)
         continue
       }
-      setFolderIndex(index, name, folder, {
-        path: folder.path,
-        ino: stat.ino,
-        mtimeMs: stat.mtimeMs,
-        ctimeMs: stat.ctimeMs,
-        scannedAt,
-        entries: buildFolderEntries(name, files),
-      })
+      updateFolderIndex(index, name, folder, stat, scannedAt, files)
     }
   }
   return index
@@ -526,8 +529,12 @@ async function probeTranscriptRootAsync(realRoot: string, sessionId: string): Pr
       const rel = join(name, filename)
       const stat = await lstatOnlySafe(join(realRoot, rel))
       if (!stat) continue
-      if (match) duplicate = true
-      else match = { rel, stat }
+      if (match) {
+        duplicate = true
+        cursor = folders.length
+        return
+      }
+      match = { rel, stat }
     }
   })
   try {
@@ -647,10 +654,12 @@ function createStore(dir: string): RotationStore {
       CREATE TABLE IF NOT EXISTS owners (key TEXT PRIMARY KEY, profile TEXT);
       CREATE TABLE IF NOT EXISTS continuations (directory TEXT PRIMARY KEY, session TEXT);
       CREATE TABLE IF NOT EXISTS handoffs (session TEXT PRIMARY KEY, profile TEXT);`)
-    runInTransaction(db, () => {
-      if (!db.prepare("SELECT 1 FROM pragma_table_info('cooldowns') WHERE name = 'rate_limit_type'").get())
-        db.exec("ALTER TABLE cooldowns ADD COLUMN rate_limit_type TEXT")
-    })
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('cooldowns') WHERE name = 'rate_limit_type'").get()) {
+      runInTransaction(db, () => {
+        if (!db.prepare("SELECT 1 FROM pragma_table_info('cooldowns') WHERE name = 'rate_limit_type'").get())
+          db.exec("ALTER TABLE cooldowns ADD COLUMN rate_limit_type TEXT")
+      })
+    }
     const now = Date.now()
     maintain(db, { name: "rotation", budgets: rotationBudgets(now) })
     const ino = lstatSync(path).ino
@@ -661,7 +670,6 @@ function createStore(dir: string): RotationStore {
     const limitModel = db.prepare(`INSERT INTO model_cooldowns VALUES (?, ?, ?, ?)
       ON CONFLICT(profile, model) DO UPDATE SET cooldown = excluded.cooldown, known = excluded.known
       WHERE excluded.known OR NOT model_cooldowns.known OR model_cooldowns.cooldown <= ?`)
-    const modelCooldowns = db.prepare("SELECT profile, cooldown FROM model_cooldowns WHERE model = ? AND cooldown > ?")
     const clearKnownCooldown = db.prepare(`DELETE FROM cooldowns WHERE profile = ? AND known = 1
       AND (rate_limit_type IS NULL OR rate_limit_type IN (?, ?))`)
     const clearKnownModelCooldown = db.prepare("DELETE FROM model_cooldowns WHERE profile = ? AND model = ? AND known = 1")
@@ -688,7 +696,6 @@ function createStore(dir: string): RotationStore {
       bind,
       limit,
       limitModel,
-      modelCooldowns,
       clearKnownCooldown,
       clearKnownModelCooldown,
       remember,
@@ -934,10 +941,9 @@ function subagentSetting(home: string) {
   return cached.value
 }
 
-function matchingRules(dir: string, model: string, client: ClaudeSelection["client"], now: number) {
+function loadFallbackRules(dir: string, client: ClaudeSelection["client"], now: number): ClaudeFallbackRule[] {
   // Older launchers cannot apply a model change. Stop using rules when the primary stops syncing.
-  const family = modelFamily(model)
-  if (!family || (client !== "sdk" && client !== "cli")) return []
+  if (client !== "sdk" && client !== "cli") return []
   const path = join(dir, "claude-fallback.json")
   let info
   try {
@@ -964,7 +970,34 @@ function matchingRules(dir: string, model: string, client: ClaudeSelection["clie
     cached = { ino: info.ino, mtimeNs: info.mtimeNs, ctimeNs: info.ctimeNs, size: info.size, scannedAtNs, value: rules }
     fallbackCache.set(path, cached)
   }
-  return cached.value.filter(rule => rule.from === family && (rule.appliesTo === "all" || rule.appliesTo === client))
+  return cached.value
+}
+
+function handleEvent(dir: string, input: ClaudeSelection): ClaudeSelectionResult {
+  const { registration, key, directory, interactiveDirectory, event } = input
+  if (!registration || !hasClaudeRegistration(dir, registration)) throw new Error("Unknown Claude account")
+  const now = Date.now()
+  const store = openStore(dir)
+  if (event === "limited") {
+    maybeMaintain(store, now)
+    const reset = typeof input.reset === "number" ? input.reset * 1000 : 0
+    const known = Number.isSafeInteger(reset) && reset > now
+    const until = known ? reset : now + 15 * 60_000
+    const family = cooldownModel(input.model)
+    if (family) store.limitModel.run(registration, family, until, Number(known), now)
+    else {
+      const type = input.rateLimitType
+      store.limit.run(registration, until, Number(known), type === "five_hour" || type === "seven_day" ? type : null, now)
+    }
+  } else if (event === "started" && key && directory) {
+    maybeMaintain(store, now)
+    runInTransaction(store.db, () => {
+      store.bind.run(key, registration)
+      store.remember.run(directory, key)
+      if (interactiveDirectory) store.remember.run(interactiveDirectory, key)
+    })
+  } else throw new Error("Invalid Claude event")
+  return {}
 }
 
 function planSelection(
@@ -974,30 +1007,7 @@ function planSelection(
   input: ClaudeSelection,
   now: number,
 ): SelectionPlan {
-  const { key, resume, probe, registration, directory, interactiveDirectory, event } = input
-  if (event) {
-    if (!registration || !profiles.some(p => p.registration === registration)) throw new Error("Unknown Claude account")
-    if (event === "limited") {
-      maybeMaintain(store, now)
-      const reset = typeof input.reset === "number" ? input.reset * 1000 : 0
-      const known = Number.isSafeInteger(reset) && reset > now
-      const until = known ? reset : now + 15 * 60_000
-      const family = cooldownModel(input.model)
-      if (family) store.limitModel.run(registration, family, until, Number(known), now)
-      else {
-        const type = input.rateLimitType
-        store.limit.run(registration, until, Number(known), type === "five_hour" || type === "seven_day" ? type : null, now)
-      }
-    } else if (event === "started" && key && directory) {
-      maybeMaintain(store, now)
-      runInTransaction(store.db, () => {
-        store.bind.run(key, registration)
-        store.remember.run(directory, key)
-        if (interactiveDirectory) store.remember.run(interactiveDirectory, key)
-      })
-    } else throw new Error("Invalid Claude event")
-    return { done: {} }
-  }
+  const { key, resume, probe } = input
   const session = key && String(store.continuation.get(key)?.session ?? key)
   const owner = session && store.owner.get(session)?.profile
   const source = profiles.find(p => p.registration === owner)
@@ -1006,24 +1016,38 @@ function planSelection(
   if (active && !resume) return { done: { error: "unknown_session" } }
   if (active && !input.handoff) return { done: { error: "session_limited" } }
   const stateByProfile = new Map<string, { turn: number, cooldown: number }>()
-  for (const row of store.states.all() as Array<{ profile: string, turn: number | null, cooldown: number | null }>) {
+  for (const row of store.states.all()) {
+    if (typeof row.profile !== "string") continue
     stateByProfile.set(row.profile, { turn: Number(row.turn ?? 0), cooldown: Number(row.cooldown ?? 0) })
+  }
+  const modelCooldownsByFamily = new Map<string, Map<string, number>>()
+  for (const row of store.activeModelCooldowns.all(now)) {
+    if (typeof row.profile !== "string" || typeof row.model !== "string") continue
+    let byProfile = modelCooldownsByFamily.get(row.model)
+    if (!byProfile) {
+      byProfile = new Map<string, number>()
+      modelCooldownsByFamily.set(row.model, byProfile)
+    }
+    byProfile.set(row.profile, Number(row.cooldown))
+  }
+  let cachedFallbackRules: ClaudeFallbackRule[] | undefined
+  function getMatchingRules(model: string) {
+    const family = modelFamily(model)
+    if (!family || (input.client !== "sdk" && input.client !== "cli")) return []
+    cachedFallbackRules ??= loadFallbackRules(store.dir, input.client, now)
+    if (!cachedFallbackRules.length) return []
+    return cachedFallbackRules.filter(rule => rule.from === family && (rule.appliesTo === "all" || rule.appliesTo === input.client))
   }
   // The launcher can probe for a handoff after its initial owner-only attempt.
   const eligible = source && !(resume && (input.handoff || input.canHandoff)) ? [source] : profiles
   function candidatesFor(model: string) {
     const family = cooldownModel(model)
-    const modelBlocked = new Map<string, number>()
-    if (family) {
-      for (const row of store.modelCooldowns.all(family, now) as Array<{ profile: string, cooldown: number }>) {
-        modelBlocked.set(row.profile, Number(row.cooldown))
-      }
-    }
+    const modelBlocked = family ? modelCooldownsByFamily.get(family) : undefined
     return eligible.map(p => {
       const state = stateByProfile.get(p.registration)
       return {
         ...p, provider: "claude" as const, id: p.name, busy: 0,
-        blockedUntil: Math.max(state?.cooldown ?? 0, modelBlocked.get(p.registration) ?? 0), lastUsed: state?.turn ?? 0,
+        blockedUntil: Math.max(state?.cooldown ?? 0, modelBlocked?.get(p.registration) ?? 0), lastUsed: state?.turn ?? 0,
       }
     })
   }
@@ -1031,7 +1055,7 @@ function planSelection(
   let candidates = candidatesFor(requested)
   const available = (p: typeof candidates[number], id: string) => p.blockedUntil <= now && remaining(p, now, id).left > 0
   let fallbackModel
-  for (const rule of matchingRules(store.dir, requested, input.client, now)) {
+  for (const rule of getMatchingRules(requested)) {
     // Shared weekly limits affect availability, but the threshold only applies to the source model.
     const above = candidates.filter(p => available(p, requested) && remaining({ models: p.models }, now, requested).left > rule.remainingPercent)
     if (above.length) {
@@ -1050,13 +1074,19 @@ function planSelection(
   function subagentFallback(selected: typeof candidates[number]) {
     const configured = subagentSetting(selected.home)
     if (!configured || !cooldownModel(configured) || (input.client !== "sdk" && input.client !== "cli")) return
-    const usable = (id: string) => candidatesFor(id).some(p => p.registration === selected.registration && available(p, id))
+    const accountCooldown = stateByProfile.get(selected.registration)?.cooldown ?? 0
+    const usable = (id: string) => {
+      const family = cooldownModel(id)
+      const modelCooldown = family ? (modelCooldownsByFamily.get(family)?.get(selected.registration) ?? 0) : 0
+      return Math.max(accountCooldown, modelCooldown) <= now && remaining(selected, now, id).left > 0
+    }
+    const configuredUsable = usable(configured)
     const left = remaining({ models: selected.models }, now, configured).left
-    for (const rule of matchingRules(store.dir, configured, input.client, now)) {
-      if (usable(configured) && left > rule.remainingPercent) continue
+    for (const rule of getMatchingRules(configured)) {
+      if (configuredUsable && left > rule.remainingPercent) continue
       if (usable(claudeModels[rule.to])) return claudeModels[rule.to]
     }
-    if (usable(configured)) return
+    if (configuredUsable) return
     return [model, ...alternativeOrder.map(alt => claudeModels[alt])].find(id => cooldownModel(id) && usable(id))
   }
   const caller = callerOf(input)
@@ -1129,6 +1159,7 @@ function commitSelection(
 
 export function selectClaude(dir: string, router: Router, input: ClaudeSelection): ClaudeSelectionResult {
   validateInput(input)
+  if (input.event && !(input.probe && !input.resume)) return handleEvent(dir, input)
   const profiles = claudeProfiles(dir)
   if (input.probe && !input.resume) return { name: profiles[0]?.name }
   const now = Date.now()
@@ -1145,6 +1176,7 @@ export function selectClaude(dir: string, router: Router, input: ClaudeSelection
 
 export async function selectClaudeAsync(dir: string, router: Router, input: ClaudeSelection): Promise<ClaudeSelectionResult> {
   validateInput(input)
+  if (input.event && !(input.probe && !input.resume)) return handleEvent(dir, input)
   let profiles = claudeProfiles(dir)
   if (input.probe && !input.resume) return { name: profiles[0]?.name }
   let store = openStore(dir)
@@ -1166,9 +1198,10 @@ export async function selectClaudeAsync(dir: string, router: Router, input: Clau
   const ephemeral = store.closed ? createStore(dir) : undefined
   const target = ephemeral ?? store
   try {
+    const freshProfiles = claudeProfiles(dir)
     const freshNow = Date.now()
     const commitFresh = (): ClaudeSelectionResult => {
-      const rechecked = planSelection(target, router, claudeProfiles(dir), input, freshNow)
+      const rechecked = planSelection(target, router, freshProfiles, input, freshNow)
       if ("done" in rechecked) return rechecked.done
       if (!rechecked.needsTranscript) return writeSelection(target, router, rechecked, freshNow, undefined)
       if (rechecked.session !== initial.session || rechecked.sourceHome !== initial.sourceHome) {
