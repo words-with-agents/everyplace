@@ -54,7 +54,7 @@
     "@valibot/to-json-schema": "1.8.0",
     "@vite-hub/auth": "https://pkg.pr.new/vite-hub/vitehub/@vite-hub/auth@8f3b577",
     "@vite-hub/comments": "https://pkg.pr.new/vite-hub/vitehub/@vite-hub/comments@8f3b577",
-    "@vite-hub/connections": "https://pkg.pr.new/vite-hub/vitehub/@vite-hub/connections@dc4c910",
+    "@vite-hub/connections": "https://pkg.pr.new/vite-hub/vitehub/@vite-hub/connections@69f5f48",
     "@vite-hub/database": "https://pkg.pr.new/vite-hub/vitehub/@vite-hub/database@8f3b577",
     "@vite-hub/forge": "0.15.0",
     "@vite-hub/kit": "0.15.0",

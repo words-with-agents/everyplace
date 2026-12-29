@@ -35,7 +35,7 @@ export async function findService(db: Db, userId: string, id: string) {
 /** A request to change something in a service, with the service that it is for. */
 export async function findApproval(db: Db, vault: Vault, userId: string, id: string) {
   const approval = await vault.approval(id)
-  if (!approval) throw new HTTPError({ status: 404, message: "No request with that id." })
+  if (!approval) throw new HTTPError({ status: 404, message: "This request is not here any more. If nobody approved it in 15 minutes, nothing was sent." })
   return { ...approval, service: await findService(db, userId, approval.service) }
 }
 
@@ -154,7 +154,7 @@ export function serveServices(event: H3Event, db: Db, userId: string, keys: stri
       if (status !== "waiting") throw new HTTPError({ status: 409, message: "This request does not wait for you any more." })
       if (approve) await vault.approve(service, id, tool)
       else await vault.deny(service, id)
-      return { status: (await vault.approval(id))!.status }
+      return { status: (await approval(event)).status }
     })
     .get("/api/services/:id", async event => {
       const found = await service(event)

@@ -35,7 +35,7 @@ test("the page of a service shows what the assistant can ask for, and what ran",
 })
 
 test("the page of a request that is not theirs tells a person nothing about it", async () => {
-  assert.match(await page("Approval.vue", { id: "1" }, null, { statusCode: 404, data: { message: "No request with that id." } }), /another Everyplace account/)
+  assert.match(await page("Approval.vue", { id: "1" }, null, { statusCode: 404 }), /another Everyplace account.*nothing was sent/)
 })
 
 test("a value shows characters that a person could not see, and the difference between text and a number", () => {

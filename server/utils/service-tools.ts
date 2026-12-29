@@ -21,7 +21,6 @@ const outcomes = {
   running: "The person approved it, and the service has not answered yet.",
   done: "The service received it once. Everyplace does not keep its answer: read the service if you need to check it.",
   denied: "The person said no. Do not ask again unless they want it.",
-  expired: "Nobody approved it in 15 minutes, so nothing was sent.",
   failed: "It did not run: the service refused it, or it describes the tool differently now.",
   unknown: "The service got it and did not confirm it, so it may have happened. Never repeat it before the person checks the service.",
 }
