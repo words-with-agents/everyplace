@@ -425,6 +425,8 @@ test("Workspace.vue bootstraps index and active workspace in one /api/workspaces
   const fetchCalls: Array<{ path: string; query?: Record<string, unknown> }> = []
   const asyncDataStore = new Map<string, vue.Ref<unknown>>()
   const asyncRefresh = new Map<string, () => Promise<void>>()
+  let pollFailure: { statusCode?: number } | undefined
+  let saveDuringPoll: (() => void) | undefined
 
   const ws1 = {
     id: "ws-1", name: "Personal", importProfile: "Personal", revision: 1,
@@ -474,6 +476,10 @@ test("Workspace.vue bootstraps index and active workspace in one /api/workspaces
         return opts?.query?.include === "workspace" ? { ...index, workspace: ws2 } : index
       }
       if (path === "/api/workspaces/ws-2") {
+        if (pollFailure) {
+          saveDuringPoll?.()
+          throw Object.assign(new Error("Refresh failed"), pollFailure)
+        }
         return { ...ws2, items: null }
       }
       if (path === "/api/workspaces/ws-1") {
@@ -506,8 +512,9 @@ test("Workspace.vue bootstraps index and active workspace in one /api/workspaces
         asyncDataStore.set(key, data)
       }
       const error = vue.ref(null)
+      // Nuxt drops the data it held when a refresh fails.
       const refresh = async () => {
-        data.value = await handler(undefined, { signal: new AbortController().signal })
+        data.value = await handler(undefined, { signal: new AbortController().signal }).catch(() => undefined)
       }
       asyncRefresh.set(key, refresh)
       await refresh()
@@ -558,6 +565,24 @@ test("Workspace.vue bootstraps index and active workspace in one /api/workspaces
   // Subsequent detail refresh() sends a normal delta poll with `have`.
   await asyncRefresh.get("everyplace-workspace-u1")?.()
   assert.deepEqual(fetchCalls[2], { path: "/api/workspaces/ws-2", query: { have: 4, files: "paths", body: "summary" } })
+
+  // A failed refresh keeps the library on screen, unless the account no longer has it.
+  const held = asyncDataStore.get("everyplace-workspace-u1")!
+  const before = held.value
+  for (const failure of [{}, { statusCode: 500 }]) {
+    pollFailure = failure
+    await asyncRefresh.get("everyplace-workspace-u1")?.()
+    assert.equal(held.value, before)
+  }
+  const saved = { ...(before as object) }
+  saveDuringPoll = () => { held.value = saved }
+  await asyncRefresh.get("everyplace-workspace-u1")?.()
+  assert.equal(held.value, saved)
+  saveDuringPoll = undefined
+  pollFailure = { statusCode: 404 }
+  await asyncRefresh.get("everyplace-workspace-u1")?.()
+  assert.equal(held.value, undefined)
+  fetchCalls.length = 3
 
   // Switching workspace fetches the new workspace normally.
   route.query.workspace = "ws-1"
