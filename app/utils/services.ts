@@ -11,7 +11,7 @@ export function serviceTier(address: string) {
   return { label: "Any address", note: "We don’t know this service. Continue only if you trust who runs it." }
 }
 
-export { serviceAddressHelp, serviceAddressLimit, serviceUrl } from "../../shared/service-address.ts"
+export { namedServices, serviceAddressHelp, serviceAddressLimit, serviceUrl } from "../../shared/service-address.ts"
 
 function isJson(text: string) {
   try {

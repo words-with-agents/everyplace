@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { globSync, readFileSync } from "node:fs"
 import { test } from "node:test"
 import * as vue from "vue"
 import * as serviceDraft from "../app/utils/service-draft.ts"
@@ -198,6 +199,12 @@ test("no service is called verified, and an address needs https", () => {
   assert.deepEqual([serviceUrl("notes.example"), serviceUrl("javascript:alert(1)"), serviceUrl("http://notes.example")], [undefined, undefined, undefined])
 })
 
+test("a link that names a service of the catalog opens the same page as its address", async () => {
+  const connect = (address: string) => page("Connect.vue", { address, problem: null }, null)
+  for (const address of ["Notion", " notion ", "https://mcp.notion.com/mcp"]) assert.match(await connect(address), /Connect mcp\.notion\.com\?/, address)
+  for (const address of ["", "my accountant", "Notion https://notes.example/mcp"]) assert.match(await connect(address), /Connect a service/, address)
+})
+
 test("the connection preview rejects addresses with credentials, queries or fragments", () => {
   for (const address of ["https://user:secret@example.org", "https://user@example.org", "https://example.org/?token=secret", "https://example.org/#secret", "https://example.org/" + "a".repeat(481)])
     assert.equal(serviceUrl(address), undefined)
@@ -209,6 +216,13 @@ test("the initial services document protects approvals even before sign-in", asy
   const headers = config.routeRules["/services"]?.headers
   assert.equal(headers?.["x-frame-options"], "DENY")
   assert.equal(headers?.["referrer-policy"], "no-referrer")
+})
+
+test("while the switch is off, no page shows the text for assistants", () => {
+  const source = (file: string) => readFileSync(new URL(`../app/${file}`, import.meta.url), "utf8")
+  const uses = globSync("**/*.vue", { cwd: new URL("../app", import.meta.url) }).filter(file => /<(Lazy)?ServicesPrompt/.test(source(file))).sort()
+  assert.deepEqual(uses, ["components/Workspace.vue", "components/services/List.vue"], "the second is part of the page that the switch hides")
+  assert.match(source("components/Workspace.vue"), /<LazyServicesPrompt v-if="session\?\.services && /)
 })
 
 test("submitting a rejected address leaves the browser on the form", () => {

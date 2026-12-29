@@ -1018,6 +1018,7 @@ const accountMenu = computed(() => [
         <p v-else-if="!workspace && workspaceId" role="status" class="text-sm text-muted">Loading library…</p>
         <LoadError v-else-if="!workspace" title="Couldn’t load your account" @retry="refreshList()" />
         <template v-else>
+          <LazyServicesPrompt v-if="session?.services && view === 'home' && !workflow" class="mx-auto mb-8 w-full max-w-2xl" />
           <GuidedSkill v-if="guided || workflow" :workflow="workflow" :key="workspace.id + view" :workspace="workspace" :welcome="view === 'home'"
             :catalog="catalog" :catalog-status="catalogStatus" :inventory="inventory"
             @load-catalog="loadCatalog()" @refresh="refresh" @exit="exitGuide"

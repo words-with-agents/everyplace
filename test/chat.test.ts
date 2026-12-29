@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { sql } from "drizzle-orm"
-import { chatPrompt, chats, claudeConnector } from "../shared/chat.ts"
+import { assistantPrompt, chatPrompt, chats, claudeConnector } from "../shared/chat.ts"
 import { agentLibrary, setAgentAccess } from "../server/utils/agent-library.ts"
 import { initializeWorkspaces, saveItem } from "../server/utils/everyplace.ts"
 import { testDb } from "./helpers.ts"
@@ -22,6 +22,15 @@ test("chat prompts include only selected text and connection names, never launch
   assert.equal(connector.origin, "https://claude.ai")
   assert.equal(connector.searchParams.get("connectorName"), "A & B")
   assert.equal(connector.searchParams.get("connectorUrl"), "https://example.org/mcp?a=1&b=2")
+})
+
+test("the text for every assistant holds the address of Everyplace and nothing about the person", () => {
+  const text = assistantPrompt("https://example.org")
+  const addresses = [...new Set(text.match(/https?:[^\s`,]+/g))]
+  assert.deepEqual(addresses, ["https://example.org/mcp", claudeConnector("Everyplace", "https://example.org/mcp"), "https://chatgpt.com/plugins", "https://example.org/services?connect=NAME"])
+  assert.match(text, /In ChatGPT, a free account can't do this[^\n]* before anything else\. [^\n]*Add custom MCP server/, "nobody starts on steps that their plan does not have")
+  assert.match(text, /Never ask me for passwords, keys or codes/)
+  assert.match(text, /What I want: $/, "the person goes on writing")
 })
 
 test("OAuth agents only see enabled libraries and cannot fetch private connection URLs or scripts", async () => {
