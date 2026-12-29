@@ -16,6 +16,7 @@ const asks = computed(() => service.value?.connected ? service.value.tools.filte
 
 async function allow() {
   pending.value = true
+  saved.value = false
   failure.value = ""
   const asked = asks.value
   try {

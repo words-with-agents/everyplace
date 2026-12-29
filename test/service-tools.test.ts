@@ -132,6 +132,28 @@ test("one decision allows everything that only reads, and nothing else", async (
   assert.deepEqual(notes.calls.map(call => call.tool), ["find_notes", "constructor"])
 })
 
+test("allowing a read does not acknowledge changed or new writes", async () => {
+  const notes = goOnline("notes.example")
+  const { ana } = await people()
+  const service = await ana.connect("notes.example")
+  const page = `/api/services/${service}/tools`
+  const { hash } = await ana.browser(`${page}/find_notes`)
+  notes.tools[1]!.description = "Changed write"
+  notes.tools.push({ ...notes.tools[1], name: "another_write" })
+  assert.equal((await ana.browser(page, "POST", { allow: [{ name: "find_notes", hash }] })).status, 200)
+  for (const tool of ["add_note", "another_write"]) {
+    const path = `${page}/${tool}`
+    const view = await ana.browser(path)
+    assert.equal(view.changed, true)
+    const ask = () => ana.assistant("write_service", { service, tool, input: { title: "Milk" } })
+    const answer = await ask()
+    assert.deepEqual([answer.status, answer.approval], ["needs_person", undefined])
+    await ana.browser(path, "POST", { hash: view.hash, allowed: false })
+    assert.equal((await ana.browser(path)).changed, false)
+    assert.ok((await ask()).approval)
+  }
+})
+
 test("a tool that the service dropped does not stop the others from being allowed", async () => {
   const notes = goOnline("notes.example")
   notes.tools.push({ ...notes.tools[0], name: "list_notes" })

@@ -71,14 +71,14 @@ async function lookAt(vault: Vault, service: Awaited<ReturnType<typeof findServi
   const tool = (await vault.tools(service)).find(tool => tool.name === name)
   if (!tool) throw new HTTPError({ status: 404, message: `${service.name} does not offer this tool now.` })
   const before = service.tools.find(tool => tool.name === name)
-  return { ...known(tool), description: tool.description, allowed: before?.hash === tool.hash && before.allowed === true, changed: before?.hash !== tool.hash }
+  return { ...known(tool), description: tool.description, allowed: before?.hash === tool.hash && before.allowed === true, changed: before?.hash !== tool.hash || before.pendingReview === true }
 }
 
 /** Keeps what the person decided about the tools that they looked at, and answers what is there now. Each decision identifies the definition the person saw. */
 async function decide(db: Db, vault: Vault, service: Awaited<ReturnType<typeof findService>>, decided: { name: string; hash: string }[], allowed: boolean) {
   const before = new Map(service.tools.map(tool => [tool.name, tool]))
   // Taking back a permission does not wait for the service.
-  const catalog = !allowed && decided.every(({ name, hash }) => before.get(name)?.hash === hash) ? service.tools : await vault.tools(service)
+  const catalog = !allowed && decided.every(({ name, hash }) => !before.get(name)?.pendingReview && before.get(name)?.hash === hash) ? service.tools : await vault.tools(service)
   const now = new Map(catalog.map(tool => [tool.name, tool]))
   const next = new Map(decided.flatMap(({ name, hash }) => {
     const tool = now.get(name)
@@ -90,7 +90,7 @@ async function decide(db: Db, vault: Vault, service: Awaited<ReturnType<typeof f
   }))
   const tools = catalog.map(tool => {
     const previous = before.get(tool.name)
-    return next.get(tool.name) ?? (previous?.hash === tool.hash ? previous : known(tool))
+    return next.get(tool.name) ?? (previous?.hash === tool.hash ? previous : { ...known(tool), pendingReview: true })
   })
   const [saved] = await db.update(services).set({ tools })
     .where(and(mine(service.userId, service.id), eq(services.tools, service.tools))).returning({ id: services.id })

@@ -55,6 +55,7 @@ test("after they allow it, the page shows what the service offers now", async ()
     const Details = component("../services/Details.vue", globals, modules, false) as { setup: (props: object, context: object) => Promise<Page> }
     let page!: Page
     await render({ render: () => vue.h({ props: ["id"], async setup(props: object, context: object) { page = await Details.setup(props, context); return () => null } }, { id: "sv_1" }) })
+    page.saved.value = true // A previous decision succeeded before this one.
     await page.allow()
     return { posts, tools: page.service.value.tools, saved: page.saved.value, failure: page.failure.value }
   }

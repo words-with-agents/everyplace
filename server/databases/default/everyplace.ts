@@ -461,6 +461,8 @@ export interface ServiceTool {
   /** The service says that it only reads. */
   reads: boolean
   hash: string
+  /** Set on a refreshed definition until the person decides. Replaced with the service catalog. */
+  pendingReview?: boolean
   /** The person lets their assistants use it without asking. Only for a tool that reads. */
   allowed?: boolean
 }
