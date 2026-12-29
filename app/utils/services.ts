@@ -35,4 +35,4 @@ export const visibleText = (text: string) => text.replace(
 export const visibleValue = (value: unknown) => visibleText(typeof value === "string" && value.trim() === value && value && !isJson(value) ? value : JSON.stringify(value, null, 2))
 
 /** What the server said was wrong, for the person. */
-export const problemText = (error: unknown) => (error as { data?: { message?: string } } | undefined)?.data?.message || "That didn’t work. Try again."
+export const problemText = (error: unknown) => visibleText((error as { data?: { message?: string } } | undefined)?.data?.message || "That didn’t work. Try again.")
