@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { formatTimeAgo, useDocumentVisibility, useIntervalFn } from "@vueuse/core"
+import { runSettings } from "../../../shared/computer-runs"
 import { describeSchedule } from "../../../shared/schedule"
 import { formatDuration } from "../../../shared/usage-view"
 import { deliveryFailed, deliveryStatus, exactTime as exact } from "../../utils/deliveries"
@@ -179,7 +180,7 @@ const actions = (task: Task) => [
           </div>
 
           <div v-if="open.has(task.id)" :id="`runs-${task.id}`" class="mt-3 flex flex-col gap-2 pb-1 text-xs">
-            <p class="text-muted wrap-anywhere">{{ task.provider }} · {{ task.model }} · {{ task.project }} · {{ target(task) }}</p>
+            <p class="text-muted wrap-anywhere">{{ runSettings(task) }} · {{ target(task) }}</p>
             <ul v-if="task.runs.length" class="flex flex-col tabular-nums" :aria-label="`Recent runs of ${task.name}`">
               <li v-for="run in task.runs" :key="run.id" class="border-t border-default py-2 first:border-t-0">
                 <div class="grid grid-cols-2 gap-x-4 gap-y-0.5 sm:grid-cols-[8rem_6rem_10rem_10rem_5rem]">

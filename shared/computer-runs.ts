@@ -1,0 +1,25 @@
+import type { Machine } from "./workspace"
+
+/** What a run of a task or webhook uses, in a line. An empty value is the computer's to fill in. */
+export const runSettings = ({ provider, model, project }: { provider: string; model: string; project: string }) =>
+  `${[provider, model].filter(Boolean).join(" · ") || "Default agent"} · ${project || "No project"}`
+
+/**
+ * What someone must do before a run can start on `machineId`, or on any of the computers when it is empty.
+ * Of several computers it names the one closest to ready. `open` is a run that leaves its agent or project to the computer.
+ */
+export function runBlocker(machines: Pick<Machine, "id" | "name" | "skillsOnly" | "setup">[], machineId: string, open: boolean): { text: string; command?: string } | undefined {
+  const candidates = machines.filter(machine => !machine.skillsOnly && (!machineId || machine.id === machineId))
+  if (!candidates.length) return machineId ? undefined : { text: "Your computers only sync skills, so nothing can run on them. Pair another computer first." }
+  const blockers = candidates.map(({ name, setup }) => {
+    const runs = setup?.runs
+    // An older CLI doesn't say, and can only run what names everything.
+    if (!runs) return open ? { rank: 3, text: `${name} needs the latest Everyplace CLI with runs turned on. Update it there, then run`, command: "everyplace webhooks enable" } : undefined
+    if (!runs.on) return { rank: 2, text: `Runs are off on ${name}. To turn them on, open a terminal there and run`, command: "everyplace webhooks enable" }
+    const agents = Object.values(runs.agents)
+    if (!agents.length) return { rank: 1, text: `${name} has no agent to run this. Install Claude Code or Codex there and sign in to it.` }
+    if (!agents.includes(true)) return { rank: 0, text: `The agent on ${name} is signed out. Sign in to Claude Code or Codex there first.` }
+  })
+  if (blockers.includes(undefined)) return
+  return blockers.toSorted((a, b) => a!.rank - b!.rank)[0]
+}

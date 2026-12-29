@@ -247,6 +247,8 @@ export const SyncBody = v.object({
   load: v.optional(v.object({ cpu: Percent, cpuPeak: Percent, memoryFreeLow: Bytes })),
   memoryFree: v.optional(Bytes),
   memoryPressure: v.optional(v.picklist(["normal", "warning", "critical"])),
+  // Whether this computer takes webhook and task runs, and each agent it has, false when signed out. An older CLI sends none.
+  runs: v.optional(v.object({ on: v.boolean(), agents: v.object({ t3: v.optional(v.boolean()), claude: v.optional(v.boolean()), codex: v.optional(v.boolean()) }) })),
   jobs: v.optional(v.pipe(v.array(v.pipe(v.string(), v.maxLength(120))), v.maxLength(50))),
   agentFiles: v.optional(AgentFilesBody),
   setup: v.optional(MachineSetup),

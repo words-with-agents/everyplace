@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { createHmac } from "node:crypto"
 import { test } from "node:test"
-import { eq } from "drizzle-orm"
+import { eq, sql } from "drizzle-orm"
 import { webhookDeliveries, teleproxyReports, everyplaceWorkspaces } from "../server/databases/default/everyplace.ts"
 import { deviceSync, machineFromToken, setPrimary } from "../server/utils/everyplace.ts"
 import {
@@ -183,6 +183,21 @@ test("a computer that cannot run the provider leaves the delivery for another", 
   await receiveWebhook(db, hook.params, post({}))
   assert.deepEqual((await claimDeliveries(db, bare, { t3: false, claude: true, codex: false })).deliveries, [])
   assert.equal((await claimDeliveries(db, capable, { t3: false, claude: false, codex: true })).deliveries.length, 1)
+})
+
+test("a webhook that leaves the agent and project open waits for a computer that said it can fill them in", async () => {
+  const { db, pair, create } = await setup()
+  const [old, out, ready] = [await pair("Old CLI"), await pair("Signed out"), await pair("Ready")]
+  const report = (id: string, runs?: object) => db.run(sql`UPDATE machines SET setup = ${JSON.stringify({ runs })} WHERE id = ${id}`)
+  await report(old.id)
+  await report(out.id, { on: true, agents: { claude: false } })
+  await report(ready.id, { on: true, agents: { claude: false, codex: true } })
+  const hook = await create({ provider: undefined, model: undefined, project: undefined })
+  await receiveWebhook(db, hook.params, post({}))
+  assert.deepEqual((await claimDeliveries(db, old, runners)).deliveries, [])
+  assert.deepEqual((await claimDeliveries(db, out, { t3: false, claude: true, codex: false })).deliveries, [])
+  const [taken] = (await claimDeliveries(db, ready, { t3: false, claude: true, codex: true })).deliveries
+  assert.deepEqual([taken?.provider, taken?.model, taken?.project], ["", "", ""])
 })
 
 test("deliveries a computer cannot run do not hide the ones it can", async () => {

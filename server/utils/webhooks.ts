@@ -48,10 +48,11 @@ export const WebhookBody = v.strictObject({
   name: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(80)),
   prompt: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxBytes(MAX_BODY_BYTES)),
   fields: v.optional(v.pipe(v.record(v.pipe(v.string(), v.regex(/^[A-Za-z_]\w{0,39}$/)), path), v.check(map => Object.keys(map).length <= 16, "Use at most 16 fields."))),
-  provider: word(64),
-  model: word(128),
+  // Left out, the computer that takes the run decides: its default agent and model, in a folder kept for that.
+  provider: v.optional(v.union([v.literal(""), word(64)]), ""),
+  model: v.optional(v.union([v.literal(""), word(128)]), ""),
   options: v.optional(v.pipe(v.record(word(64), v.pipe(v.string(), v.regex(/^[\w.:/@+-]{1,64}$/))), v.check(map => Object.keys(map).length <= 16, "Use at most 16 options.")), {}),
-  project: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(500), v.regex(/^[^-\s]/, "A project is an id or a path, not an option.")),
+  project: v.optional(v.pipe(v.string(), v.trim(), v.maxLength(500), v.regex(/^(?!-)/, "A project is an id or a path, not an option.")), ""),
   worktreeBase: v.optional(word(200)),
   machineId: v.optional(MachineParams.entries.machineId),
   signature: v.optional(Signature),
@@ -622,19 +623,31 @@ function pullRequest(hook: Pick<typeof webhooks.$inferSelect, "machineId" | "sig
     return `${repo.toLowerCase()}#${number}`
 }
 
+type ComputerRuns = NonNullable<NonNullable<typeof everyplaceMachines.$inferSelect["setup"]>["runs"]>
+/** `runs` is read only for a hook that leaves something to the computer. */
+const claimColumns = {
+  id: webhooks.id, provider: webhooks.provider, project: webhooks.project, schedule: webhooks.schedule, nextRunAt: webhooks.nextRunAt,
+  runs: sql<string | null>`CASE WHEN ${webhooks.provider} = '' OR ${webhooks.project} = '' THEN json_extract(${everyplaceMachines.setup}, '$.runs') END`,
+}
+
 async function claimRunnableDeliveries(
   db: Db,
   machineId: string,
-  hooks: { id: string; provider: string; schedule: TaskSchedule | null; nextRunAt: number | null }[],
+  hooks: { id: string; provider: string; project: string; schedule: TaskSchedule | null; nextRunAt: number | null; runs: string | null }[],
   accounts: ProxyAccount[],
   runners: v.InferOutput<typeof DeliveryClaim>["runners"],
   now: number,
   limit: number,
 ) {
   // Decided before the LIMIT, so deliveries this computer cannot run never hide the ones it can.
-  const runnable = hooks.filter(({ provider }) => {
-    const family = providerFamily(provider)
-    return (runners.t3 || (family && runners[family])) && providerHasQuota(accounts, provider, now)
+  const runnable = hooks.filter(({ provider, project, runs }) => {
+    // A CLI too old to report `runs` can't fill in what the hook leaves out.
+    if (!(provider && project) && !runs) return false
+    const { agents } = JSON.parse(runs ?? '{"agents":{}}') as ComputerRuns
+    // T3 picks its own default agent, so there is no quota to check.
+    const agent = provider || (runners.t3 ? "" : (["claude", "codex"] as const).find(name => runners[name] && agents[name]) ?? "")
+    const family = providerFamily(agent)
+    return (runners.t3 || (family && runners[family])) && providerHasQuota(accounts, agent, now)
   })
   if (!runnable.length) return { deliveries: [] }
   // A task's run is queued here, by a computer that can run it now. A computer that takes no runs never queues
@@ -688,7 +701,8 @@ export async function claimDeliveries(db: Db, machine: Pick<DeviceMachine, "id" 
     () => db.update(deliveries).set({ state: "queued", machineId: null, claimedAt: null })
       .where(and(inWorkspace, waiting, eq(deliveries.state, "claimed"), lt(deliveries.claimedAt, now - CLAIM_LEASE_MS))),
     () => expireQueued(db, inWorkspace, now),
-    () => db.select({ id: webhooks.id, provider: webhooks.provider, schedule: webhooks.schedule, nextRunAt: webhooks.nextRunAt }).from(webhooks)
+    () => db.select(claimColumns).from(webhooks)
+      .leftJoin(everyplaceMachines, eq(everyplaceMachines.id, machine.id))
       .where(and(eq(webhooks.workspaceId, machine.workspaceId), eq(webhooks.enabled, true), targeted(machine.id))),
     () => db.select({ accounts: teleproxyReports.accounts }).from(everyplaceWorkspaces)
       .innerJoin(teleproxyReports, eq(teleproxyReports.machineId, everyplaceWorkspaces.primaryMachineId))
@@ -717,7 +731,7 @@ export async function claimDeliveriesFromToken(
     () => db.update(deliveries).set({ state: "queued", machineId: null, claimedAt: null })
       .where(and(inWorkspace, waiting, eq(deliveries.state, "claimed"), lt(deliveries.claimedAt, now - CLAIM_LEASE_MS))),
     () => expireQueued(db, inWorkspace, now),
-    () => db.select({ id: webhooks.id, provider: webhooks.provider, schedule: webhooks.schedule, nextRunAt: webhooks.nextRunAt }).from(webhooks)
+    () => db.select(claimColumns).from(webhooks)
       .innerJoin(everyplaceMachines, eq(everyplaceMachines.workspaceId, webhooks.workspaceId))
       .where(and(fullMachine, eq(webhooks.enabled, true), or(eq(webhooks.machineId, everyplaceMachines.id), eq(webhooks.anyComputer, true)))),
     () => db.select({ accounts: teleproxyReports.accounts }).from(everyplaceMachines)

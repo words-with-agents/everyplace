@@ -402,11 +402,12 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
   } catch {}
   const memoryFree = freemem()
   const load = computerLoad(where.data, memoryFree)
-  const [probedBuilds, runningJobs, memoryPressure, probedService] = await Promise.all([
+  const [probedBuilds, runningJobs, memoryPressure, probedService, runs] = await Promise.all([
     buildsPromise,
     jobsPromise,
     pressurePromise,
     servicePromise,
+    import("./webhooks.mjs").then(({ runsReport }) => runsReport(where, config, env, watchCache)),
   ])
   const builds = cachedBuilds ?? probedBuilds
   if (watchCache && !cachedBuilds) watchCache.builds = { value: builds, at: Date.now() }
@@ -419,7 +420,7 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
     watchCache.skills = { stamp: rootStamp.stamp, value: setup.skills, at: Date.now() }
   }
   const state = {
-    diskFree, memoryFree, load, memoryPressure, jobs: runningJobs ?? [],
+    diskFree, memoryFree, load, memoryPressure, runs, jobs: runningJobs ?? [],
     modelSettings: true, ...(setup.claudeAccounts && { claudeFallback: true }), accountSelection: true, cua: true, setup, skillTargets: true, connectionTargets: true, skillFiles: true,
   }
   // Nothing was applied if this fails, so the caller may keep `since`.

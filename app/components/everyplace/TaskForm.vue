@@ -2,6 +2,7 @@
 import { nextRun, weekdays, type TaskSchedule } from "../../../shared/schedule"
 import type { Machine } from "../Workspace.vue"
 import { exactTime as exact } from "../../utils/deliveries"
+import RunBlocker from "./RunBlocker.vue"
 import RunSettings from "./RunSettings.vue"
 
 export interface TaskSettings {
@@ -86,6 +87,7 @@ async function save() {
 
 <template>
   <form class="flex max-w-2xl flex-col gap-4" @submit.prevent="save">
+    <RunBlocker :machines="machines" :machine-id="form.machineId" :provider="form.provider" :project="form.project" />
     <UiFormField label="Name"><UiInput v-model="form.name" required maxlength="80" placeholder="Morning review" autocomplete="off" autofocus /></UiFormField>
     <UiFormField label="Prompt"><UiTextarea v-model="form.prompt" class="min-h-28 w-full" :rows="4" autoresize required /></UiFormField>
     <fieldset class="flex flex-col gap-3">
