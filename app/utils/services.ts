@@ -1,3 +1,4 @@
+import { serviceUrl } from "../../shared/service-address.ts"
 import { plugins } from "@everyplace/ai-plugins"
 
 /** The addresses of services that somebody signed in to and reviewed. Nobody did that yet. */
@@ -11,7 +12,16 @@ export function serviceTier(address: string) {
   return { label: "Any address", note: "We don’t know this service. Continue only if you trust who runs it." }
 }
 
-export { namedServices, serviceAddressHelp, serviceAddressLimit, serviceUrl } from "../../shared/service-address.ts"
+export function connectionUrl(address: string) {
+  const url = serviceUrl(address)
+  if (url) return url
+  const name = address.trim().toLowerCase().replace(/\s+/g, " ")
+  const match = plugins.find(plugin => plugin.name.toLowerCase() === name)
+  return match?.mcp ? serviceUrl(match.mcp) : undefined
+}
+
+export { serviceUrl }
+export { serviceAddressHelp, serviceAddressLimit } from "../../shared/service-address.ts"
 
 function isJson(text: string) {
   try {

@@ -202,7 +202,8 @@ test("no service is called verified, and an address needs https", () => {
 test("a link that names a service of the catalog opens the same page as its address", async () => {
   const connect = (address: string) => page("Connect.vue", { address, problem: null }, null)
   for (const address of ["Notion", " notion ", "https://mcp.notion.com/mcp"]) assert.match(await connect(address), /Connect mcp\.notion\.com\?/, address)
-  for (const address of ["", "my accountant", "Notion https://notes.example/mcp"]) assert.match(await connect(address), /Connect a service/, address)
+  assert.match(await connect("https://notes.example/team tasks"), /team%20tasks/)
+  for (const address of ["", "my accountant", "Notion clone", "https://notes.example/team tasks?secret=1", "Notion https://notes.example/mcp"]) assert.match(await connect(address), /Connect a service/, address)
 })
 
 test("the connection preview rejects addresses with credentials, queries or fragments", () => {

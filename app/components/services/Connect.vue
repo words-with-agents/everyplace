@@ -1,10 +1,9 @@
 <script setup lang="ts">
-import { namedServices, problemText, serviceTier } from "~/utils/services"
+import { connectionUrl, problemText, serviceTier } from "~/utils/services"
 
 const { address, problem } = defineProps<{ address: string; problem: string | null }>()
 /** A link from an assistant may name the service instead of giving its address. */
-const named = namedServices(address.trim().split(/\s+/))
-const url = named.length === 1 ? named[0]!.url : undefined
+const url = connectionUrl(address)
 const tier = url && serviceTier(url.href)
 const mounted = useMounted()
 const pending = ref(false)
