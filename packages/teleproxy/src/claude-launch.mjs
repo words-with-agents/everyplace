@@ -455,6 +455,12 @@ function started(dir, registration, id, cwd, headless) {
     interactiveDirectory: headless ? undefined : directoryKey(cwd, false) })
 }
 
+// Claude also returns permission errors for unrelated requests. Match its subscription diagnostic only.
+const subscriptionPrefix = "Claude Code can't use your Claude subscription"
+const subscriptionUnavailable = text => typeof text === "string" && text.startsWith(subscriptionPrefix)
+const blockedStop = event => event.hook_event_name === "StopFailure"
+  && (event.error === "rate_limit" || subscriptionUnavailable(event.last_assistant_message))
+
 async function observe(home) {
   const registration = process.env.EVERYPLACE_CLAUDE_REGISTRATION
   if (!registration) return
@@ -464,11 +470,11 @@ async function observe(home) {
   } catch {
     throw new Error("Invalid Claude hook input")
   }
-  const { hook_event_name, session_id, cwd, error } = event
+  const { hook_event_name, session_id, cwd } = event
   const dir = dirname(dirname(home))
   if (hook_event_name === "SessionStart" && session_id && cwd)
     await started(dir, registration, session_id, cwd, process.env.EVERYPLACE_CLAUDE_HEADLESS === "1")
-  if (hook_event_name === "StopFailure" && error === "rate_limit" && process.env.EVERYPLACE_CLAUDE_STREAM !== "1")
+  if (blockedStop(event) && process.env.EVERYPLACE_CLAUDE_STREAM !== "1")
     await route(dir, { event: "limited", registration })
   terminalEvent(home, event)
 }
@@ -484,7 +490,7 @@ export function terminalEvent(home, event) {
     if (!file || (file.isFile() && file.size === 0)) return
     replaceFile(path, "", 0o600)
   }
-  if (event.hook_event_name === "StopFailure" && event.error === "rate_limit" && prompt && event.session_id
+  if (blockedStop(event) && prompt && event.session_id
     && readRegularFile(path) === prompt)
     replaceFile(path, "limited:" + hash("session", event.session_id), 0o600)
 }
@@ -570,6 +576,7 @@ const ASSISTANT_PREFIX = Buffer.from('{"type":"assistant",')
 const USER_PREFIX = Buffer.from('{"type":"user",')
 const CONTROL_RESPONSE_PREFIX = Buffer.from('{"type":"control_response",')
 const API_ERROR_PREFIX = Buffer.from("API Error: ")
+const SUBSCRIPTION_PREFIX = Buffer.from(subscriptionPrefix)
 const RATE_LIMIT_BYTES = Buffer.from("rate_limit")
 const PARENT_TOOL_USE_ID_BYTES = Buffer.from("parent_tool_use_id")
 const KEY_ERROR = Buffer.from("error")
@@ -941,7 +948,8 @@ async function sdkSession() {
             }
           }
         }
-        const blocked = (event?.type === "assistant" && event.error === "rate_limit")
+        const blocked = (event?.type === "assistant" && event.error
+          && (event.error === "rate_limit" || subscriptionUnavailable(event.message?.content?.[0]?.text)))
           || (event?.type === "rate_limit_event" && event.rate_limit_info?.status === "rejected")
         if (blocked && !event.parent_tool_use_id && unanswered && held.length + line.length < 65536) {
           held += line + "\n"
@@ -1286,7 +1294,7 @@ async function printClaude(dir, args, env, format, live, model) {
     unattributed = undefined
     if (event.type !== "result") return
     const rejected = reportedKey !== undefined
-    const limited = (event.is_error && event.api_error_status === 429)
+    const limited = (event.is_error && (event.api_error_status === 429 || subscriptionUnavailable(event.result)))
       || (rejected && event.api_error_status == null && event.terminal_reason === "blocking_limit")
     if (limited && !rejected) report()
     reportedKey = undefined
@@ -1307,6 +1315,8 @@ async function printClaude(dir, args, env, format, live, model) {
         return
       }
       observe(parseFrame(buf.toString("utf8", start, end)))
+    } else if (hasPrefix(buf, start, end, SUBSCRIPTION_PREFIX)) {
+      textLimit = true
     } else if (hasPrefix(buf, start, end, API_ERROR_PREFIX)) {
       if (/^API Error: (Request rejected \(429\)|429\b)/.test(buf.toString("utf8", start, end))) textLimit = true
     }
