@@ -59,12 +59,12 @@ const SIGN_IN_CHECKS = {
   codex: { args: ["login", "status"], signedOut: /not logged in/i },
 }
 
-/** The installed CLIs, each with whether it is signed in. Only a clear "no" counts as signed out. */
+/** The installed CLIs, each with whether it is signed in. A failed check cannot confirm readiness. */
 export async function signedInRunners(found, env = process.env) {
   const names = Object.keys(SIGN_IN_CHECKS).filter(name => found[name])
   return Object.fromEntries(await Promise.all(names.map(name => new Promise((resolve) => {
     const { args, signedOut } = SIGN_IN_CHECKS[name]
-    const child = execFile(name, args, { env, timeout: 5000 }, (error, stdout, stderr) => resolve([name, !signedOut.test(stdout + stderr)]))
+    const child = execFile(name, args, { env, timeout: 5000 }, (error, stdout, stderr) => resolve([name, !error && !signedOut.test(stdout + stderr)]))
     child.stdin.on("error", () => {})
     child.stdin.end()
   }))))
@@ -278,8 +278,8 @@ async function runDelivery(delivery, { post, config, where, env, log, found, set
     kind: d.task ? "task_run" : "webhook_run", actor: d.task ? "schedule" : "webhook", subjectKind: "webhook", subject: d.webhook.id, outcome: "pending", detail: { delivery: d.id, name: d.webhook.name },
   }))
   const finish = (outcome, detail) => action && note(log, () => updateAction(where.data, action, { outcome, detail }))
-  // With no provider named, a CLI nobody signed in to is no choice at all.
-  const chosen = plan(d, (d.provider && !d.ownFolder) || found.t3 ? found : agents ?? await signedInRunners(found, env))
+  // Use the same readiness report that authorized the claim.
+  const chosen = plan(d, agents ?? (found.t3 || (d.provider && !d.ownFolder) ? found : await signedInRunners(found, env)))
   if (chosen.error) {
     finish("skipped", { error: chosen.error })
     await report({ status: "failed", detail: chosen.error })

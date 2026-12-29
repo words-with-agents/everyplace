@@ -629,25 +629,27 @@ function pullRequest(hook: Pick<typeof webhooks.$inferSelect, "machineId" | "sig
 }
 
 type ComputerRuns = NonNullable<NonNullable<typeof everyplaceMachines.$inferSelect["setup"]>["runs"]>
-/** `runs` is read only for a hook that leaves something to the computer. */
+
 const claimColumns = {
   id: webhooks.id, provider: webhooks.provider, project: webhooks.project, schedule: webhooks.schedule, nextRunAt: webhooks.nextRunAt,
-  runs: sql<string | null>`CASE WHEN ${webhooks.provider} = '' OR ${webhooks.project} = '' THEN json_extract(${everyplaceMachines.setup}, '$.runs') END`,
+  needsT3: sql<number>`${webhooks.worktreeBase} IS NOT NULL OR ${webhooks.options} <> '{}'`,
+  runs: sql<string | null>`json_extract(${everyplaceMachines.setup}, '$.runs')`,
 }
 
 async function claimRunnableDeliveries(
   db: Db,
   machineId: string,
-  hooks: { id: string; provider: string; project: string; schedule: TaskSchedule | null; nextRunAt: number | null; runs: string | null }[],
+  hooks: { id: string; provider: string; project: string; schedule: TaskSchedule | null; nextRunAt: number | null; needsT3: number; runs: string | null }[],
   accounts: ProxyAccount[],
   runners: v.InferOutput<typeof DeliveryClaim>["runners"],
   now: number,
   limit: number,
 ) {
   // Decided before the LIMIT, so deliveries this computer cannot run never hide the ones it can.
-  const runnable = hooks.filter(({ provider, project, runs }) => {
+  const runnable = hooks.filter(({ provider, project, needsT3, runs }) => {
+    if (needsT3 && !runners.t3) return false
     // A CLI too old to report `runs` can't fill in what the hook leaves out.
-    if (provider && project) {
+    if (!runs && provider && project) {
       const family = providerFamily(provider)
       return (runners.t3 || (family && runners[family])) && providerHasQuota(accounts, provider, now)
     }

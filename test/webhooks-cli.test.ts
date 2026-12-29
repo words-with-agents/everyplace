@@ -11,7 +11,7 @@ import { listActions } from "../cli/src/actions.mjs"
 // @ts-expect-error plain JavaScript package
 import { main, paths, syncOnce } from "../cli/src/main.mjs"
 // @ts-expect-error plain JavaScript package
-import { buildPrompt, execute, plan, runners, settled, takeWebhooks } from "../cli/src/webhooks.mjs"
+import { buildPrompt, execute, plan, runners, signedInRunners, settled, takeWebhooks } from "../cli/src/webhooks.mjs"
 import { everyplaceMachines, webhookDeliveries, webhooks } from "../server/databases/default/everyplace.ts"
 import { createTask, TaskBody } from "../server/utils/tasks.ts"
 import { createWebhook, receiveWebhook, WebhookBody } from "../server/utils/webhooks.ts"
@@ -151,7 +151,7 @@ test("without T3, Codex reports the thread id it prints", async (t) => {
 })
 
 test("a run that fails says why, and a request this computer cannot honor is refused instead of changed", async (t) => {
-  const s = await setup(t, ["claude"], { claude: 'echo "Out of credits." >&2; exit 1' })
+  const s = await setup(t, ["claude"], { claude: '[ "$1" = auth ] && exit 0; echo "Out of credits." >&2; exit 1' })
   const project = join(s.root, "project")
   mkdirSync(project)
   await s.send({ project })
@@ -161,9 +161,9 @@ test("a run that fails says why, and a request this computer cannot honor is ref
   const rows = await s.db.select().from(webhookDeliveries).orderBy(webhookDeliveries.at)
   assert.deepEqual(rows.map(r => [r.state, r.detail]), [
     ["failed", "Out of credits."],
-    ["failed", "Model options and worktrees need T3 on this computer."],
+    ["queued", null],
   ])
-  assert.deepEqual(listActions(s.where.data, { kind: "webhook_run" }).map((a: { outcome: string }) => a.outcome).sort(), ["failed", "skipped"])
+  assert.deepEqual(listActions(s.where.data, { kind: "webhook_run" }).map((a: { outcome: string }) => a.outcome).sort(), ["failed"])
 })
 
 const open = { provider: undefined, model: undefined, project: undefined }
@@ -451,4 +451,12 @@ test("execute delivers exact lines across chunk boundaries, CRLF, split UTF-8, E
   t.mock.timers.tick(2 * 60 * 60_000)
   const timed = await pending
   assert.equal(timed.timedOut, true)
+})
+
+test("a failed authentication probe leaves the working alternative available", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "auth-probe-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const bin = fakeBinaries(root, ["claude", "codex"], { claude: "exit 1" })
+  const agents = await signedInRunners({ claude: true, codex: true }, { PATH: `${bin}:/usr/bin:/bin` })
+  assert.deepEqual(agents, { claude: false, codex: true })
 })

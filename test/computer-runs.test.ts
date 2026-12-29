@@ -33,3 +33,7 @@ test("the selected provider needs its own signed-in agent or T3", () => {
   assert.match(runBlocker([ready], "", true, "claudeAgent")!.text, /Sign in to claude/)
   assert.equal(runBlocker([ready], "", true, "codex"), undefined)
 })
+
+test("model options and worktrees require T3 even with a signed-in local agent", () => {
+  assert.match(runBlocker([ready], "", true, "", true)!.text, /need T3/)
+})

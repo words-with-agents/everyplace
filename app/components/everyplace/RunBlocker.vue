@@ -3,8 +3,8 @@ import { runBlocker } from "../../../shared/computer-runs"
 import type { Machine } from "../Workspace.vue"
 
 /** Says at the top of a form what is missing before a run can start, so nobody fills it in for nothing. */
-const props = defineProps<{ machines: Machine[]; machineId: string; provider: string; project: string }>()
-const blocker = computed(() => runBlocker(props.machines, props.machineId, !props.provider.trim() || !props.project.trim(), props.provider.trim()))
+const props = defineProps<{ machines: Machine[]; machineId: string; provider: string; project: string; needsT3?: boolean }>()
+const blocker = computed(() => runBlocker(props.machines, props.machineId, !props.provider.trim() || !props.project.trim(), props.provider.trim(), props.needsT3))
 </script>
 
 <template>

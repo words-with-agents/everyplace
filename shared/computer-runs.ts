@@ -14,7 +14,7 @@ export const runSettings = ({ provider, model, project }: { provider: string; mo
  * What someone must do before a run can start on `machineId`, or on any of the computers when it is empty.
  * Of several computers it names the one closest to ready. `open` is a run that leaves its agent or project to the computer.
  */
-export function runBlocker(machines: Pick<Machine, "id" | "name" | "skillsOnly" | "setup">[], machineId: string, open: boolean, provider = ""): { text: string; command?: string } | undefined {
+export function runBlocker(machines: Pick<Machine, "id" | "name" | "skillsOnly" | "setup">[], machineId: string, open: boolean, provider = "", needsT3 = false): { text: string; command?: string } | undefined {
   const candidates = machines.filter(machine => !machine.skillsOnly && (!machineId || machine.id === machineId))
   if (!machines.length) return { text: "Pair a computer first to run tasks and webhooks." }
   if (!candidates.length) return machineId ? undefined : { text: "Your computers only sync skills, so nothing can run on them. Pair another computer first." }
@@ -23,6 +23,7 @@ export function runBlocker(machines: Pick<Machine, "id" | "name" | "skillsOnly" 
     // An older CLI doesn't say, and can only run what names everything.
     if (!runs) return open ? { rank: 3, text: `${name} needs the latest Everyplace CLI with runs turned on. Update it there, then run`, command: "everyplace webhooks enable" } : undefined
     if (!runs.on) return { rank: 2, text: `Runs are off on ${name}. To turn them on, open a terminal there and run`, command: "everyplace webhooks enable" }
+    if (needsT3 && !runs.agents.t3) return { rank: 1, text: `Worktrees and model options need T3. Install it on ${name} or choose another computer.` }
     if (provider && !runs.agents.t3) {
       const family = providerFamily(provider)
       if (!family || runs.agents[family] === undefined) return { rank: 1, text: `${name} needs ${family || "T3"} installed to run ${provider}. Install it there or choose another provider.` }

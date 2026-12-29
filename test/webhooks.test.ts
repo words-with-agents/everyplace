@@ -463,3 +463,15 @@ test("a default folder still needs the chosen agent signed in", async () => {
     assert.equal((await claimDeliveries(db, machine, local)).deliveries.length, claude ? 1 : 0)
   }
 })
+
+test("reported readiness applies to explicit settings and only T3 claims worktrees and options", async () => {
+  const { db, pair, create } = await setup()
+  const machine = await pair("Laptop")
+  for (const extra of [{}, { worktreeBase: "main" }, { options: { effort: "high" } }]) {
+    const hook = await create("worktreeBase" in extra || "options" in extra ? { ...extra, provider: "", model: "" } : extra)
+    await receiveWebhook(db, hook.params, post({}))
+  }
+  const runs = { on: true, agents: { claude: false, codex: true } }
+  await db.run(sql`UPDATE machines SET setup = ${JSON.stringify({ runs })} WHERE id = ${machine.id}`)
+  assert.deepEqual((await claimDeliveries(db, machine, { ...runners, t3: false })).deliveries, [])
+})
