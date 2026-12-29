@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { useEventListener, usePreferredReducedMotion, useResizeObserver } from "@vueuse/core"
+import { useDocumentVisibility, useEventListener, usePreferredReducedMotion, useResizeObserver } from "@vueuse/core"
 import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, useTemplateRef, watch } from "vue"
 import { createLight } from "./light"
 
@@ -11,16 +11,29 @@ const props = defineProps<{ scene: Scene, night: boolean, covered: boolean }>()
 const dark = defineModel<boolean>("dark")
 const key = (scene: Scene, night: boolean) => scene + (night ? "-night" : "-day")
 
-const wanted = reactive(new Set([key("desk", false)]))
-const loaded = reactive(new Set<string>())
 const target = computed(() => key(props.scene, props.night))
+const wanted = reactive(new Set([target.value]))
+const loaded = reactive(new Set<string>())
 // The last picture that has finished loading stays up until the next one is ready.
-const shown = ref(key("desk", false))
+const shown = ref(target.value)
+let scrolled = false
+
+function prefetchNext() {
+  if (!loaded.has(target.value)) return
+  const next = scenes[scenes.indexOf(props.scene) + 1]
+  if (next) wanted.add(key(next, props.night))
+}
+function prefetchOpposite() {
+  wanted.add(key(props.scene, !props.night))
+}
+defineExpose({ prefetchOpposite })
+
 watch([target, () => loaded.size], () => {
   wanted.add(target.value)
   if (!loaded.has(target.value)) return
   shown.value = target.value
   dark.value = props.night
+  if (scrolled || props.scene !== "desk") prefetchNext()
 }, { immediate: true })
 
 const canvas = useTemplateRef<HTMLCanvasElement>("canvas")
@@ -29,16 +42,14 @@ const images = new Map<string, HTMLImageElement>()
 const light = shallowRef<ReturnType<typeof createLight>>()
 const lit = ref(false)
 const motion = usePreferredReducedMotion()
+const visibility = typeof useDocumentVisibility === "function" ? useDocumentVisibility() : ref<DocumentVisibilityState>("visible")
+const paused = computed(() => props.covered || visibility.value === "hidden")
 
 function ready(name: string, image: HTMLImageElement) {
   images.set(name, image)
   loaded.add(name)
   if (name === shown.value) show()
-  // Fetch what comes next: the other half of the day, then the following scene.
-  const next = scenes[scenes.indexOf(props.scene) + 1]
-  if (name !== target.value) return
-  wanted.add(key(props.scene, !props.night))
-  if (next) wanted.add(key(next, props.night))
+  if (name === target.value && (scrolled || props.scene !== "desk")) prefetchNext()
 }
 function onLoad(name: string, event: Event) {
   if (event.target instanceof HTMLImageElement) ready(name, event.target)
@@ -52,7 +63,7 @@ function show() {
   lit.value = true
 }
 watch(shown, show, { flush: "post" })
-watch(() => props.covered, covered => light.value?.pause(covered))
+watch(paused, value => light.value?.pause(value))
 
 let pictureBox: DOMRect | null = null
 
@@ -66,15 +77,22 @@ onMounted(() => {
   // An image from the server can finish before Vue listens for its load event.
   for (const image of picture.value!.querySelectorAll("img")) if (image.complete && image.naturalWidth) ready(image.dataset.name!, image)
   light.value = createLight(canvas.value!, motion.value === "reduce")
+  if (paused.value) light.value?.pause(true)
   measure()
   show()
 })
 onBeforeUnmount(() => light.value?.destroy())
 useResizeObserver(canvas, measure)
 useEventListener("resize", measure, { passive: true })
-useEventListener("scroll", () => { pictureBox = null }, { passive: true })
+useEventListener("scroll", () => {
+  pictureBox = null
+  if (!scrolled) {
+    scrolled = true
+    prefetchNext()
+  }
+}, { passive: true })
 useEventListener("pointermove", (event: PointerEvent) => {
-  if (event.pointerType !== "mouse" || props.covered || !light.value) return
+  if (event.pointerType !== "mouse" || paused.value || !light.value) return
   const box = pictureBox ?? (pictureBox = picture.value?.getBoundingClientRect() ?? null)
   if (!box || !box.width || !box.height) return
   light.value.point((event.clientX - box.left) / box.width, (event.clientY - box.top) / box.height)
