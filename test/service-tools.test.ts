@@ -102,7 +102,6 @@ test("a tool that can change something is never allowed ahead, whatever the assi
   const { ana, notes, service } = await waiting()
   const page = `/api/services/${service}/tools/add_note`
   assert.equal((await ana.browser(page, "POST", { hash: (await ana.browser(page)).hash, allowed: true })).status, 400)
-  assert.match((await ana.assistant("read_service", { service, tool: "add_note" })).error, /write_service/)
   assert.match((await ana.assistant("write_service", { service, tool: "no_such_tool" })).error, /search_services/)
   assert.deepEqual(notes.calls, [])
 })
@@ -199,6 +198,48 @@ test("a request runs once, exactly as the person saw it", async () => {
   assert.equal(await status(), "done")
   assert.equal((await approve()).status, 409)
   assert.deepEqual(notes.calls, [{ tool: "add_note", input }])
+})
+
+test("an assistant that only reads writes a draft, and the person sends it", async () => {
+  const { ana, ben, notes, service } = await waiting()
+  const input = { title: "Milk (2)", body: "100% \u202e#1" }
+  const { status, url } = await ana.assistant("read_service", { service, tool: "add_note", input })
+  const link = new URL(url)
+  assert.equal(status, "needs_person")
+  assert.deepEqual([link.searchParams.get("service"), link.searchParams.get("draft"), JSON.parse(decodeURIComponent(link.hash.slice(1)))], [service, "add_note", input])
+  assert.doesNotMatch(url, /[()\s]/, "the link works in Markdown")
+
+  const before = notes.requests.length
+  assert.equal((await ana.browser(`/api/services/${service}`)).tools.find((tool: { name: string }) => tool.name === "add_note").description, "Add a note")
+  assert.equal(notes.requests.length, before, "what the page of the draft reads does not reach the service")
+
+  const page = `/api/services/${service}/approvals`
+  assert.equal((await ben.browser(page, "POST", { tool: "add_note", input })).status, 404)
+  assert.equal((await ana.browser(page, "POST", { tool: "find_notes", input })).status, 409, "a tool that reads has no draft")
+  const { approval } = await ana.browser(page, "POST", { tool: "add_note", input })
+  assert.deepEqual((await ana.browser(`/api/services/approvals/${approval}`)).input, input)
+  assert.deepEqual(notes.calls, [])
+  assert.equal((await ana.browser(`/api/services/approvals/${approval}`, "POST", { approve: true })).status, "done")
+  assert.deepEqual(notes.calls, [{ tool: "add_note", input }])
+})
+
+test("a person is not asked to review a change without a field that the service needs", async () => {
+  const notes = goOnline("notes.example")
+  notes.tools[1]!.inputSchema = { type: "object", properties: { title: { type: "string" } }, required: ["title"] }
+  const { ana } = await people()
+  const service = await ana.connect("notes.example")
+  for (const name of ["read_service", "write_service"]) {
+    assert.match((await ana.assistant(name, { service, tool: "add_note", input: { name: "Milk" } })).error, /needs title/)
+    assert.equal((await ana.assistant(name, { service, tool: "add_note", input: { title: "Milk" } })).status, "needs_person")
+  }
+  const needs = async (required: unknown[], input: object = {}) => {
+    notes.tools[1]!.inputSchema = { type: "object", required }
+    return (await ana.assistant("write_service", { service, tool: "add_note", input })).error
+  }
+  assert.match(await needs(["title", "Any sentence that is not a name", "note-id"], { "note-id": 1 }), /needs title\. Call/, "only what is missing, and only names")
+  assert.match(await needs(["Any sentence that is not a name", "x".repeat(31)]), /needs another field\. Call/)
+  assert.match(await needs(["toString"]), /needs toString\. Call/)
+  assert.deepEqual(notes.calls, [])
 })
 
 test("the person can say no", async () => {

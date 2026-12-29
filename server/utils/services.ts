@@ -162,6 +162,13 @@ export function serveServices(event: H3Event, db: Db, userId: string, keys: stri
       else await vault.deny(service, id)
       return { status: (await approval(event)).status }
     })
+    .post("/api/services/:id/approvals", async event => {
+      const { tool, input } = await readBody(event, v.object({ tool: v.string(), input: v.record(v.string(), v.unknown()) }))
+      const found = await service(event), known = found.tools.find(({ name }) => name === tool)
+      const asked = known && !known.reads ? await vault.askToWrite(found, known, input) : undefined
+      if (!asked || asked.changed) throw new HTTPError({ status: 409, message: "You have to look at this first, because it is new or changed." })
+      return { approval: asked.approval }
+    })
     .get("/api/services/:id", async event => {
       const found = await service(event)
       return { ...await shown(found), tools: found.tools, activity: await vault.activity(found) }
