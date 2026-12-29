@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { PassThrough, Readable } from "node:stream"
-import { test, type TestContext } from "node:test"
+import { describe, test, type TestContext } from "node:test"
 // @ts-expect-error plain JavaScript package
 import { main } from "../cli/src/main.mjs"
 import { many, one, schema, value } from "./gateway-script.ts"
@@ -132,6 +132,7 @@ async function check(netlify: ReturnType<typeof profile>) {
 }
 
 const responses = { "get-teams": reply(teams), "get-projects": reply(projects) }
+describe("netlify-reads", { concurrency: 6 }, () => {
 test("the gateway limits both lists to the configured alias", async t => {
   const alias = "netlify-personal"
   const calls = lists(alias)
@@ -264,4 +265,5 @@ test("scoped mode refuses broader grants, unsafe slugs and other servers", async
     assert.deepEqual(paths((await netlify.gateway(search))[0]), [])
   }
   assert.throws(() => netlify.calls(), /ENOENT/)
+})
 })

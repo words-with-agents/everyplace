@@ -1,9 +1,10 @@
 import assert from "node:assert/strict"
-import { spawnSync } from "node:child_process"
+import { spawn } from "node:child_process"
+import { once } from "node:events"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { test, type TestContext } from "node:test"
+import { describe, test, type TestContext } from "node:test"
 
 const cli = new URL("../cli/bin/everyplace.mjs", import.meta.url)
 const peer = { ID: "desk", DNSName: "desk.example.ts.net.", TailscaleIPs: ["100.64.0.2"], Online: true }
@@ -17,6 +18,27 @@ const status = {
     desk: peer,
     unnamed: { ID: "unnamed", HostName: "100.64.0.3", TailscaleIPs: ["100.64.0.3"], Online: true },
   },
+}
+
+async function execChild(args: string[], options: { cwd: string; env: Record<string, string>; input?: string }) {
+  const child = spawn(process.execPath, args, {
+    cwd: options.cwd,
+    env: options.env,
+    stdio: [options.input !== undefined ? "pipe" : "ignore", "pipe", "pipe"],
+    timeout: 10_000,
+  })
+  let stdout = ""
+  let stderr = ""
+  child.stdout.setEncoding("utf8")
+  child.stderr.setEncoding("utf8")
+  child.stdout.on("data", chunk => { stdout += chunk })
+  child.stderr.on("data", chunk => { stderr += chunk })
+  if (options.input !== undefined && child.stdin) {
+    child.stdin.on("error", () => {})
+    child.stdin.end(options.input)
+  }
+  const [status] = await once(child, "close")
+  return { status, stdout, stderr }
 }
 
 function fixture(t: TestContext) {
@@ -65,15 +87,15 @@ function fixture(t: TestContext) {
     }
     await import(${JSON.stringify(cli.href)})
   `)
-  const run = (input: string, extra = {}, args: string[] = []) => spawnSync(process.execPath, ["local.mjs", "pair", "--tailscale", ...args], {
-    cwd, env: { ...env, ...extra }, input, encoding: "utf8", timeout: 10_000,
-  })
+  const run = (input: string, extra: Record<string, string> = {}, args: string[] = []) =>
+    execChild(["local.mjs", "pair", "--tailscale", ...args], { cwd, env: { ...env, ...extra }, input })
   return { cwd, run, env }
 }
 
-test("lists online Tailscale peers, shows the approval page and pairs only the selected one over trusted SSH with the device code on stdin", (t) => {
+describe("tailscale", { concurrency: 6 }, () => {
+test("lists online Tailscale peers, shows the approval page and pairs only the selected one over trusted SSH with the device code on stdin", async (t) => {
   const { cwd, run } = fixture(t)
-  const { stdout, stderr, status } = run("2\n")
+  const { stdout, stderr, status } = await run("2\n")
   assert.equal(status, 0, stderr)
   assert.match(stdout, /1\. MacBook Air\n +2\. desk/)
   assert.match(stdout, /Open https:\/\/everyplace\.dev\/device\?user_code=ABCD2345 and approve desk\.[\s\S]*ABCD-2345/)
@@ -89,51 +111,51 @@ test("lists online Tailscale peers, shows the approval page and pairs only the s
   assert.doesNotMatch(args.join(" "), /device-secret|peer-token/)
   assert.equal(readFileSync(join(cwd, "remote/workspace/instructions/notes.md"), "utf8"), "hello")
   assert.ok(!existsSync(join(cwd, "local")))
-  assert.match(run("2\n").stderr, /already paired/)
+  assert.match((await run("2\n")).stderr, /already paired/)
 })
 
-test("a skills-only pairing over Tailscale tells the approval page", (t) => {
+test("a skills-only pairing over Tailscale tells the approval page", async (t) => {
   const { cwd, run } = fixture(t)
-  run("2\n", {}, ["--skills-only"])
+  await run("2\n", {}, ["--skills-only"])
   assert.deepEqual(JSON.parse(readFileSync(join(cwd, "request"), "utf8")), { client_id: "everyplace-cli", scope: "skills-only" })
 })
 
-test("cancel, unknown selection and a reassigned IP never reach SSH", (t) => {
+test("cancel, unknown selection and a reassigned IP never reach SSH", async (t) => {
   const { cwd, run } = fixture(t)
-  assert.equal(run("\n").status, 0)
-  assert.equal(run("other-host\n").status, 1)
+  assert.equal((await run("\n")).status, 0)
+  assert.equal((await run("other-host\n")).status, 1)
   const NEXT = JSON.stringify({ Peer: { desk: { ...peer, ID: "different" } } })
-  assert.match(run("2\n", { NEXT }).stderr, /no longer available/)
+  assert.match((await run("2\n", { NEXT })).stderr, /no longer available/)
   assert.ok(!existsSync(join(cwd, "args")))
 })
 
-test("no peers or a signed-out Tailscale give a next step without contacting a computer", (t) => {
+test("no peers or a signed-out Tailscale give a next step without contacting a computer", async (t) => {
   const { cwd, run } = fixture(t)
-  assert.match(run("", { STATUS: "{}" }).stderr, /No other computers are online/)
-  assert.match(run("", { STATUS: JSON.stringify({ BackendState: "NeedsLogin" }) }).stderr, /sign in/)
+  assert.match((await run("", { STATUS: "{}" })).stderr, /No other computers are online/)
+  assert.match((await run("", { STATUS: JSON.stringify({ BackendState: "NeedsLogin" }) })).stderr, /sign in/)
   assert.ok(!existsSync(join(cwd, "args")))
 })
 
-test("an SSH refusal suggests pairing locally without echoing remote output", (t) => {
+test("an SSH refusal suggests pairing locally without echoing remote output", async (t) => {
   const { run } = fixture(t)
-  const result = run("2\n", { DENIED: "1" })
+  const result = await run("2\n", { DENIED: "1" })
   assert.equal(result.status, 1)
   assert.match(result.stderr, /SSH.*everyplace pair/)
   assert.doesNotMatch(result.stdout + result.stderr, /device-secret/)
 })
 
-test("a remote conflict reports that the machine paired but kept local work", (t) => {
+test("a remote conflict reports that the machine paired but kept local work", async (t) => {
   const { cwd, run } = fixture(t)
   const instructions = join(cwd, "remote", "workspace", "instructions")
   mkdirSync(instructions, { recursive: true })
   writeFileSync(join(instructions, "notes.md"), "mine")
-  const result = run("2\n")
+  const result = await run("2\n")
   assert.equal(result.status, 2, result.stderr)
   assert.match(result.stdout, /kept local changes/)
   assert.equal(readFileSync(join(instructions, "notes.md"), "utf8"), "mine")
 })
 
-test("discovery requires both opt-ins and sends only bounded, anonymized peer records", (t) => {
+test("discovery requires both opt-ins and sends only bounded, anonymized peer records", async (t) => {
   const { cwd, run, env } = fixture(t)
   mkdirSync(env.EVERYPLACE_HOME)
   writeFileSync(join(env.EVERYPLACE_HOME, "config.json"), JSON.stringify({ token: "local-token", server: "https://example.test" }))
@@ -147,30 +169,31 @@ test("discovery requires both opt-ins and sends only bounded, anonymized peer re
     }
     await import(${JSON.stringify(cli.href)})
   `)
-  function sync(enabled: boolean, local: boolean, snapshot: unknown = status) {
-    const result = spawnSync(process.execPath, ["sync.mjs", "sync", ...(local ? ["--tailscale"] : [])], {
-      cwd, env: { ...env, STATUS: JSON.stringify(snapshot), ENABLED: enabled ? "ts_abc" : "" }, encoding: "utf8", timeout: 10_000,
+  async function sync(enabled: boolean, local: boolean, snapshot: unknown = status) {
+    const result = await execChild(["sync.mjs", "sync", ...(local ? ["--tailscale"] : [])], {
+      cwd, env: { ...env, STATUS: JSON.stringify(snapshot), ENABLED: enabled ? "ts_abc" : "" },
     })
     assert.equal(result.status, 0, result.stderr)
     return result.stdout.trim()
   }
-  assert.equal(sync(true, false), "")
-  assert.equal(sync(false, true), "")
-  const report = sync(true, true)
+  assert.equal(await sync(true, false), "")
+  assert.equal(await sync(false, true), "")
+  const report = await sync(true, true)
   assert.doesNotMatch(report, /100\.64|example\.ts|self|invalid|local-token/)
   const { peers, discoveryId } = JSON.parse(report)
   assert.equal(discoveryId, "ts_abc")
   assert.deepEqual(peers.map(({ name, online }: any) => [name, online]), [["MacBook Air", true], ["desk", true], ["asleep", false]])
   assert.match(peers[0].id, /^[a-f0-9]{32}$/)
-  assert.equal(JSON.parse(sync(true, true, { Peer: Object.fromEntries(Array.from({ length: 110 }, (_, i) => [i, { ...peer, ID: String(i) }])) })).peers.length, 100)
-  assert.match(sync(true, true, { BackendState: "NeedsLogin" }), /"peers":null/)
+  assert.equal(JSON.parse(await sync(true, true, { Peer: Object.fromEntries(Array.from({ length: 110 }, (_, i) => [i, { ...peer, ID: String(i) }])) })).peers.length, 100)
+  assert.match(await sync(true, true, { BackendState: "NeedsLogin" }), /"peers":null/)
   const args = ["--peer", peers[0].id]
-  assert.equal(run("no\n", {}, args).status, 0)
-  assert.equal(run("yes\n", {}, ["--peer", peers[2].id]).status, 1)
+  assert.equal((await run("no\n", {}, args)).status, 0)
+  assert.equal((await run("yes\n", {}, ["--peer", peers[2].id])).status, 1)
   assert.ok(!existsSync(join(cwd, "args")))
-  const confirmed = run("yes\n", {}, args)
+  const confirmed = await run("yes\n", {}, args)
   assert.equal(confirmed.status, 0, confirmed.stderr)
   assert.match(confirmed.stdout, /Trust MacBook Air with this profile/)
   assert.doesNotMatch(confirmed.stdout, /100\.64|device-secret|local-token/)
   assert.equal(JSON.parse(readFileSync(join(cwd, "args"), "utf8")).at(-2), "100.64.0.1")
+})
 })

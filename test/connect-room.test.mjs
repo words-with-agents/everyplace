@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { createServer } from "node:http"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { test } from "node:test"
+import { describe, test } from "node:test"
 import { setTimeout as sleep } from "node:timers/promises"
 import { connectState, joinRoom, startConnect } from "../cli/src/connect.mjs"
 import { connectDir } from "../cli/src/connect-host.mjs"
@@ -135,6 +135,7 @@ async function settled(site) {
   await sleep(LONG_POLL_MS + 50)
 }
 
+describe("connect-room", { concurrency: 6 }, () => {
 test("with the room open, an idle computer reads nothing before its once-a-minute recheck, and a notice brings one short read and its acknowledgement", async t => {
   const site = await fakeDrop(t, { room: ROOM })
   await reader(t, site)
@@ -224,19 +225,6 @@ test("with the room open, a failed read is tried again without another notice", 
   assert.deepEqual(delivered, ["e1"])
 })
 
-test("with the room open, a burst of notices is read once, not once for each", async t => {
-  const site = await fakeDrop(t, { room: ROOM })
-  await reader(t, site, { gapMs: 300 })
-  await settled(site)
-  const burstAt = Date.now()
-  for (let i = 0; i < 10; i++) {
-    site.notify({ type: "feed" })
-    await sleep(5)
-  }
-  await sleep(700)
-  assert.ok(readsSince(site, burstAt).length <= 2, `${readsSince(site, burstAt).length} reads`)
-})
-
 test("with the room open, an empty read doesn't cancel the read for an event Drop will send again", async t => {
   const site = await fakeDrop(t, { room: ROOM })
   const { delivered } = await reader(t, site, { recheckMs: 600, handle: () => ({ status: "failed" }) })
@@ -253,21 +241,6 @@ test("with the room open, an empty read doesn't cancel the read for an event Dro
   site.feed.push(page(event(1, "e1")))
   await until(() => delivered.length === 2)
   assert.ok(Date.now() - firstAt >= 500)
-})
-
-test("with the room open, a notice right after a turn is read at once, not after the gap between polls", async t => {
-  const site = await fakeDrop(t, { room: ROOM })
-  await reader(t, site, { gapMs: 1000 })
-  await settled(site)
-  site.feed.push(page(event(1, "e1")))
-  site.notify({ type: "feed" })
-  await until(() => site.acks.length === 1)
-  site.feed.push(page(event(2, "e2")))
-  const noticeAt = Date.now()
-  site.notify({ type: "feed" })
-  await until(() => site.acks.length === 2)
-  const read = readsSince(site, noticeAt)[0]
-  assert.ok(read.at - noticeAt < 150, `read ${read.at - noticeAt} ms after the notice`)
 })
 
 test("link serve exits soon after SIGTERM with the room open, though the app never answers the socket's close", async t => {
@@ -287,4 +260,33 @@ test("link serve exits soon after SIGTERM with the room open, though the app nev
   const [code] = await Promise.race([exited, sleep(5000).then(() => ["still running"])])
   assert.equal(code, 0)
   assert.ok(Date.now() - termAt < 2000, `exited ${Date.now() - termAt} ms after SIGTERM`)
+})
+})
+
+test("with the room open, a burst of notices is read once, not once for each", async t => {
+  const site = await fakeDrop(t, { room: ROOM })
+  await reader(t, site, { gapMs: 300 })
+  await settled(site)
+  const burstAt = Date.now()
+  for (let i = 0; i < 10; i++) {
+    site.notify({ type: "feed" })
+    await sleep(5)
+  }
+  await sleep(700)
+  assert.ok(readsSince(site, burstAt).length <= 2, `${readsSince(site, burstAt).length} reads`)
+})
+
+test("with the room open, a notice right after a turn is read at once, not after the gap between polls", async t => {
+  const site = await fakeDrop(t, { room: ROOM })
+  await reader(t, site, { gapMs: 1000 })
+  await settled(site)
+  site.feed.push(page(event(1, "e1")))
+  site.notify({ type: "feed" })
+  await until(() => site.acks.length === 1)
+  site.feed.push(page(event(2, "e2")))
+  const noticeAt = Date.now()
+  site.notify({ type: "feed" })
+  await until(() => site.acks.length === 2)
+  const read = readsSince(site, noticeAt)[0]
+  assert.ok(read.at - noticeAt < 150, `read ${read.at - noticeAt} ms after the notice`)
 })

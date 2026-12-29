@@ -1,10 +1,11 @@
 import assert from "node:assert/strict"
-import { execFileSync } from "node:child_process"
+import { execFile } from "node:child_process"
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { test } from "node:test"
+import { describe, test } from "node:test"
 import { fileURLToPath } from "node:url"
+import { promisify } from "node:util"
 import { createCli } from "whocalls/cli"
 import * as files from "../cli/src/files.mjs"
 import { main } from "../cli/src/main.mjs"
@@ -13,9 +14,10 @@ import { registry } from "../cli/src/operations.mjs"
 import * as skillFiles from "../cli/src/skill-files.mjs"
 import * as itemRules from "../shared/item-rules.ts"
 
+const execFileAsync = promisify(execFile)
 const FORBIDDEN = /\.ts$|[/\\]yaml[/\\]|skillrc|sidecars\.mjs|fleethosts|workflows\.mjs|bundle-files\.mjs|bundle-update\.mjs/
 
-function loadedUrls(code, env = {}) {
+async function loadedUrls(code, env = {}) {
   const script = `
     import { registerHooks } from "node:module"
     const urls = []
@@ -29,7 +31,7 @@ function loadedUrls(code, env = {}) {
     ${code}
     process.stdout.write("\\n__LOADED__:" + JSON.stringify(urls) + "\\n")
   `
-  const out = execFileSync(process.execPath, ["--input-type=module", "-e", script], {
+  const { stdout: out } = await execFileAsync(process.execPath, ["--input-type=module", "-e", script], {
     encoding: "utf8",
     env: { ...process.env, ...env },
   })
@@ -40,6 +42,8 @@ function loadedUrls(code, env = {}) {
     urls: JSON.parse(out.slice(marker + "\n__LOADED__:".length)),
   }
 }
+
+describe("cli-startup", { concurrency: 6 }, () => {
 
 test("files.MAX_BODY stays in sync with shared skill and item limits", () => {
   assert.equal(files.MAX_BODY, skillFiles.MAX_BODY)
@@ -53,7 +57,7 @@ test("cliRegistry exposes the exact same CLI surface as the full operations regi
   assert.deepEqual(slim, full)
 })
 
-test("CLI entry modules do not eagerly load .ts, yaml, skillrc, sidecars, fleethosts or workflows", () => {
+test("CLI entry modules do not eagerly load .ts, yaml, skillrc, sidecars, fleethosts or workflows", async () => {
   const modules = [
     "../cli/src/files.mjs",
     "../cli/src/bundles.mjs",
@@ -65,13 +69,13 @@ test("CLI entry modules do not eagerly load .ts, yaml, skillrc, sidecars, fleeth
   ]
   for (const rel of modules) {
     const href = new URL(rel, import.meta.url).href
-    const { urls } = loadedUrls(`await import(${JSON.stringify(href)})`)
+    const { urls } = await loadedUrls(`await import(${JSON.stringify(href)})`)
     const unexpected = urls.filter(url => FORBIDDEN.test(url))
     assert.deepEqual(unexpected, [], `${rel} loaded unexpected modules: ${unexpected.join(", ")}`)
   }
 })
 
-test("help and guide commands skip heavy modules and .ts stripping", () => {
+test("help and guide commands skip heavy modules and .ts stripping", async () => {
   const mainHref = new URL("../cli/src/main.mjs", import.meta.url).href
   const cases = [
     [["bundles", "--help"], /everyplace bundles list/],
@@ -84,7 +88,7 @@ test("help and guide commands skip heavy modules and .ts stripping", () => {
     [["status", "--help"], /everyplace: your Everyplace skills/],
   ]
   for (const [argv, pattern] of cases) {
-    const { stdout, urls } = loadedUrls(`
+    const { stdout, urls } = await loadedUrls(`
       const { main } = await import(${JSON.stringify(mainHref)})
       const code = await main(${JSON.stringify(argv)})
       if (code !== 0) throw new Error("unexpected exit code " + code)
@@ -109,7 +113,7 @@ test("bundles identity and list skip fleethosts, bundle-files, yaml and .ts whil
     [["bundles", "identity"], machineId],
     [["bundles", "list"], ""],
   ]) {
-    const { stdout, urls } = loadedUrls(`
+    const { stdout, urls } = await loadedUrls(`
       const { main } = await import(${JSON.stringify(mainHref)})
       const code = await main(${JSON.stringify(argv)})
       if (code !== 0) throw new Error("unexpected exit code " + code)
@@ -127,22 +131,22 @@ test("bundles identity and list skip fleethosts, bundle-files, yaml and .ts whil
   await assert.rejects(main(["bundles", "identity"], { env, log() {} }), /Unsafe bundle store/)
 })
 
-test("cli entrypoint runs help commands cleanly", () => {
+test("cli entrypoint runs help commands cleanly", async () => {
   const entry = fileURLToPath(new URL("../cli/bin/everyplace.mjs", import.meta.url))
   for (const args of [["bundles", "--help"], ["skills", "--help"], ["org", "--help"], ["triage", "--help"], ["usage", "--help"], ["decisions", "--help"]]) {
-    const out = execFileSync(process.execPath, [entry, ...args], { encoding: "utf8" })
+    const { stdout: out } = await execFileAsync(process.execPath, [entry, ...args], { encoding: "utf8" })
     assert.ok(out.length > 10, args.join(" "))
   }
 })
 
-test("doctor-mcp, setup, ensure-claude-launcher and triage --json skip skillrc, yaml, antigravity and teleproxy-commands", t => {
+test("doctor-mcp, setup, ensure-claude-launcher and triage --json skip skillrc, yaml, antigravity and teleproxy-commands", async t => {
   const home = mkdtempSync(join(tmpdir(), "everyplace-cold-imports-"))
   t.after(() => rmSync(home, { recursive: true, force: true }))
   const heavy = /[/\\]yaml[/\\]|skillrc|antigravity\.mjs|teleproxy-commands|@everyplace\/teleproxy\/dist\/src\/(commands|serve|claude\.js)/
 
   for (const rel of ["../cli/src/doctor-mcp.mjs", "../cli/src/setup.mjs", "../cli/src/ensure-claude-launcher.mjs"]) {
     const href = new URL(rel, import.meta.url).href
-    const { urls } = loadedUrls(`await import(${JSON.stringify(href)})`)
+    const { urls } = await loadedUrls(`await import(${JSON.stringify(href)})`)
     const unexpected = urls.filter(url => heavy.test(url) || (rel.endsWith("setup.mjs") && url === "node:http"))
     assert.deepEqual(unexpected, [], `${rel} loaded unexpected modules: ${unexpected.join(", ")}`)
   }
@@ -151,7 +155,7 @@ test("doctor-mcp, setup, ensure-claude-launcher and triage --json skip skillrc, 
   const mainHref = new URL("../cli/src/main.mjs", import.meta.url).href
   const launcherHref = new URL("../cli/src/ensure-claude-launcher.mjs", import.meta.url).href
   const pool = join(home, "pool")
-  const { stdout, urls } = loadedUrls(`
+  const { stdout, urls } = await loadedUrls(`
     const { main } = await import(${JSON.stringify(mainHref)})
     const { ensureClaudeLauncher } = await import(${JSON.stringify(launcherHref)})
     ensureClaudeLauncher(${JSON.stringify(pool)})
@@ -163,7 +167,7 @@ test("doctor-mcp, setup, ensure-claude-launcher and triage --json skip skillrc, 
   assert.deepEqual(unexpected, [], `triage/ensureClaudeLauncher loaded unexpected modules: ${unexpected.join(", ")}`)
 })
 
-test("settings.mjs skips yaml and setup.mjs, migrate.mjs skips yaml on plain skills/profiles, and non-enrolled sync skips settings.mjs", t => {
+test("settings.mjs skips yaml and setup.mjs, migrate.mjs skips yaml on plain skills/profiles, and non-enrolled sync skips settings.mjs", async t => {
   const home = mkdtempSync(join(tmpdir(), "everyplace-settings-isolation-"))
   t.after(() => rmSync(home, { recursive: true, force: true }))
   const settingsHref = new URL("../cli/src/settings.mjs", import.meta.url).href
@@ -171,7 +175,7 @@ test("settings.mjs skips yaml and setup.mjs, migrate.mjs skips yaml on plain ski
   const mainHref = new URL("../cli/src/main.mjs", import.meta.url).href
 
   // 1. settings.mjs never loads yaml, setup.mjs, claude-launch.mjs or skill-counts.mjs.
-  const settingsLoad = loadedUrls(`await import(${JSON.stringify(settingsHref)})`)
+  const settingsLoad = await loadedUrls(`await import(${JSON.stringify(settingsHref)})`)
   const settingsBad = settingsLoad.urls.filter(url => /[/\\]yaml[/\\]|setup\.mjs|claude-launch\.mjs|skill-counts\.mjs/.test(url))
   assert.deepEqual(settingsBad, [], `settings.mjs loaded unexpected modules: ${settingsBad.join(", ")}`)
 
@@ -183,7 +187,7 @@ test("settings.mjs skips yaml and setup.mjs, migrate.mjs skips yaml on plain ski
   writeFileSync(profilesFile, JSON.stringify({ Work: ["plain-skill"] }))
   const store = join(home, "store")
   mkdirSync(store, { recursive: true })
-  const plainMigrate = loadedUrls(`
+  const plainMigrate = await loadedUrls(`
     const { inventory } = await import(${JSON.stringify(migrateHref)})
     const report = inventory({ home: ${JSON.stringify(home)}, store: ${JSON.stringify(store)}, profile: "Work", profiles: ${JSON.stringify(profilesFile)} })
     process.stdout.write(JSON.stringify(report.skills.map(s => ({ name: s.name, problems: s.problems }))))
@@ -191,7 +195,7 @@ test("settings.mjs skips yaml and setup.mjs, migrate.mjs skips yaml on plain ski
   assert.deepEqual(JSON.parse(plainMigrate.stdout), [{ name: "plain-skill", problems: [] }])
   assert.deepEqual(plainMigrate.urls.filter(url => /node_modules[/\\]yaml[/\\]/.test(url)), [], "plain migrate should not load yaml")
 
-  const complexMigrate = loadedUrls(`
+  const complexMigrate = await loadedUrls(`
     const { parseSkillFrontmatter } = await import(${JSON.stringify(migrateHref)})
     process.stdout.write(JSON.stringify(parseSkillFrontmatter("name: complex\\ndescription: >\\n  Folded text")))
   `)
@@ -204,7 +208,7 @@ test("settings.mjs skips yaml and setup.mjs, migrate.mjs skips yaml on plain ski
   const configFile = join(data, "config.json")
   const config = { server: "https://example.test", workspaceId: "ws_1", machineId: "mc_1", token: "tok" }
   writeFileSync(configFile, JSON.stringify(config))
-  const syncLoad = loadedUrls(`
+  const syncLoad = await loadedUrls(`
     const { syncOnce } = await import(${JSON.stringify(mainHref)})
     const where = { config: ${JSON.stringify(configFile)}, data: ${JSON.stringify(data)}, store: ${JSON.stringify(store)}, home: ${JSON.stringify(home)}, agentEnv: {} }
     const responses = [
@@ -223,7 +227,7 @@ test("settings.mjs skips yaml and setup.mjs, migrate.mjs skips yaml on plain ski
 
 test("gateway-launcher.mjs cold import skips connection-setup, smol-toml, skillrc/io and shared/redaction.ts", async t => {
   const launcherHref = new URL("../cli/src/gateway-launcher.mjs", import.meta.url).href
-  const { urls } = loadedUrls(`await import(${JSON.stringify(launcherHref)})`)
+  const { urls } = await loadedUrls(`await import(${JSON.stringify(launcherHref)})`)
   const unexpected = urls.filter(url => /connection-setup\.mjs|smol-toml|skillrc|shared[/\\]redaction\.ts/.test(url))
   assert.deepEqual(unexpected, [], `gateway-launcher.mjs loaded unexpected modules: ${unexpected.join(", ")}`)
 
@@ -239,16 +243,16 @@ test("gateway-launcher.mjs cold import skips connection-setup, smol-toml, skillr
   assert.equal(files.insideCheckout(nested), true)
 })
 
-test("teleproxy-commands.mjs cold import and poolCommand lazily load only the requested subpath", () => {
+test("teleproxy-commands.mjs cold import and poolCommand lazily load only the requested subpath", async () => {
   const cmdHref = new URL("../cli/src/teleproxy-commands.mjs", import.meta.url).href
 
   // Importing teleproxy-commands.mjs alone loads none of the heavy teleproxy subpaths.
-  const cold = loadedUrls(`await import(${JSON.stringify(cmdHref)})`)
+  const cold = await loadedUrls(`await import(${JSON.stringify(cmdHref)})`)
   const eager = cold.urls.filter(url => /(?:packages|@everyplace)\/teleproxy\/dist\/src\/(commands|serve|claude|t3-recovery)\.js/.test(url))
   assert.deepEqual(eager, [], `teleproxy-commands.mjs eagerly loaded: ${eager.join(", ")}`)
 
   // Calling poolCommand loads commands.js but does NOT load serve.js or t3-recovery.js.
-  const callPool = loadedUrls(`
+  const callPool = await loadedUrls(`
     const { poolCommand } = await import(${JSON.stringify(cmdHref)})
     try {
       await poolCommand(["status"], {})
@@ -259,4 +263,5 @@ test("teleproxy-commands.mjs cold import and poolCommand lazily load only the re
   assert.ok(callPool.urls.some(url => /(?:packages|@everyplace)\/teleproxy\/dist\/src\/commands\.js/.test(url)), "expected poolCommand to load commands.js")
   const unwanted = callPool.urls.filter(url => /(?:packages|@everyplace)\/teleproxy\/dist\/src\/(serve|t3-recovery)\.js/.test(url))
   assert.deepEqual(unwanted, [], `poolCommand loaded unexpected subpaths: ${unwanted.join(", ")}`)
+})
 })

@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { PassThrough, Readable } from "node:stream"
-import { test, type TestContext } from "node:test"
+import { describe, test, type TestContext } from "node:test"
 // @ts-expect-error plain JavaScript package
 import { main } from "../cli/src/main.mjs"
 
@@ -158,6 +158,7 @@ const read = (name: string) => `await call("${page}", { page: "${name}" })`
 const docsGrant = { endpoint: docsEndpoint, match: { project: "demo" } }
 const notesGrant = { endpoint: notesEndpoint, match: { project: "memos" } }
 
+describe("gateway-contract", { concurrency: 6 }, () => {
 test("contract 1: tools are search and execute, plus write and skills when granted", async t => {
   const { home, run, grant, starts } = fixture(t)
   const manifest = join(home, ".everyplace-manifest.json")
@@ -609,4 +610,5 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
   writeFileSync(join(home, "config.toml"), "# changed\n")
   assert.equal((await search()).isError, true)
   assert.deepEqual(JSON.parse((await search()).content[0].text), [])
+})
 })
