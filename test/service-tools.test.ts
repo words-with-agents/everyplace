@@ -14,7 +14,7 @@ const { mayAsk, serviceTools } = await import("../server/utils/service-tools.ts"
 const { serveServices } = await import("../server/utils/services.ts")
 
 const origin = "https://everyplace.test"
-const NAMES = ["search_services", "read_service", "write_service", "connect_service", "check_approval"]
+const NAMES = ["search_services", "read_service", "write_service", "check_approval"]
 
 /** Ana and Ben. Each has an assistant, which calls tools, and a browser, which only they use. */
 async function people() {
@@ -67,7 +67,7 @@ test("narrowing consent removes permission to ask even for an earlier token", as
   assert.equal(await mayAsk(db, "ana", "chat", scopes), false)
 })
 
-test("the tools for connected services are five, and only there with the switch", async () => {
+test("the tools for connected services are four, and only there with the switch", async () => {
   const list = async (tools?: ReturnType<typeof serviceTools>) => {
     const mcp = defineHandler(agentMcp(testDb(), { user: { id: "ana" }, scopes: [], clientId: "test", clientName: "test" }, "", [], undefined, tools))
     const response = await mcp.fetch(new Request(`${origin}/mcp`, {
@@ -82,11 +82,31 @@ test("the tools for connected services are five, and only there with the switch"
   assert.deepEqual(await list(serviceTools(testDb(), "ana", "", origin, false)), [...off, "search_services", "read_service"], "an assistant that may only read has no tool that asks for a change")
 })
 
+test("a search gives the link where the person connects what is missing", async () => {
+  goOnline("notes.example")
+  const { ana, ben } = await people()
+  const links = async (query?: string) => (await ana.assistant("search_services", { query })).connect?.map(({ url }: { url: string }) => new URL(url).searchParams.get("connect"))
+  assert.deepEqual(await links(), [""], "the page asks for the address")
+  assert.deepEqual(await links("my list in Notion"), ["https://mcp.notion.com/mcp"])
+  const notion = await ana.assistant("search_services", { query: "Notion https://mcp.notion.com/mcp" })
+  assert.deepEqual(notion.connect, [{ name: "Notion", url: `${origin}/services?connect=https%3A%2F%2Fmcp.notion.com%2Fmcp` }])
+  assert.deepEqual(await links("notes https://notes.example/mcp"), ["https://notes.example/mcp"])
+  assert.deepEqual(await links("http://notes.example/mcp https://me:secret@notes.example/mcp"), [""], "only an address that can be connected")
+  await ana.connect("notes.example")
+  assert.equal(await links(), undefined)
+  assert.equal(await links("find_notes"), undefined)
+  const found = await ana.assistant("search_services", { query: "https://notes.example/mcp find_notes" })
+  assert.deepEqual(found.services[0].tools.map(({ name }: { name: string }) => name), ["find_notes"])
+  assert.equal(found.connect, undefined)
+  const other = await ana.assistant("search_services", { query: "https://notes.example/mcp trip" })
+  assert.deepEqual([other.services[0].name, other.connect[0].name], ["notes.example", "Another service"], "words that match nothing hide nothing")
+  assert.deepEqual((await ben.assistant("search_services", { query: "notes" })).services, [])
+})
+
 test("an assistant reads with a tool once the person allowed it", async () => {
   const notes = goOnline("notes.example", { run: () => ({ content: [{ type: "text", text: "Buy milk" }] }) })
   const { ana, ben } = await people()
-  assert.deepEqual(await ana.assistant("search_services"), { services: [] })
-  assert.equal((await ana.assistant("connect_service", { address: "https://notes.example/mcp" })).url, `${origin}/services?connect=https%3A%2F%2Fnotes.example%2Fmcp`)
+  assert.deepEqual((await ana.assistant("search_services")).services, [])
   const service = await ana.connect("notes.example")
   const [found] = (await ana.assistant("search_services", { query: "notes find" })).services
   assert.deepEqual([found.id, found.account, found.tools.map((tool: { name: string }) => tool.name)], [service, "ana@work.test", ["find_notes"]])
@@ -389,7 +409,8 @@ test("replacing a tool in a full catalog drops retired names and keeps other gra
   notes.tools[0]!.name = "replacement"
   await allow("replacement")
   assert.equal((await db.select().from(services))[0]!.tools?.length, 300)
-  assert.deepEqual((await ana.assistant("search_services", { query: "find_0" })).services, [])
+  const answer = await ana.assistant("search_services", { query: "find_0" })
+  assert.equal(answer.services[0].tools.some(({ name }: { name: string }) => name === "find_0"), false)
   assert.equal((await ana.assistant("read_service", { service, tool: "find_1" })).status, "done")
 })
 
@@ -402,7 +423,7 @@ test("only the approved note reaches the service, and disconnecting stops an all
     },
   })
   const { ana } = await people()
-  assert.deepEqual(await ana.assistant("search_services"), { services: [] })
+  assert.deepEqual((await ana.assistant("search_services")).services, [])
   const service = await ana.connect("notes.example")
   const page = `/api/services/${service}/tools/find_notes`
   const { hash } = await ana.browser(page)
