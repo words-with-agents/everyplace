@@ -218,17 +218,23 @@ const {
     }
     const blobs = encodeMachineBlobs(previous.machines, previous.blobTags)
     const targets = encodeMachineTargets(previous.machines, previous.targetTags)
-    const update = await requestFetch<WorkspacePoll>(path, {
-      signal,
-      query: { have: previous.revision, files: "paths", body: "summary", ...(blobs && { blobs }), ...(targets && { targets }) },
-    })
-    let next = applyWorkspacePoll(previous, update)
-    if (!next) {
-      const full = await requestFetch<WorkspaceDetail>(path, { signal, query: { files: "paths", body: "summary" } })
-      next = applyWorkspacePoll(previous, full) ?? full
+    try {
+      const update = await requestFetch<WorkspacePoll>(path, {
+        signal,
+        query: { have: previous.revision, files: "paths", body: "summary", ...(blobs && { blobs }), ...(targets && { targets }) },
+      })
+      let next = applyWorkspacePoll(previous, update)
+      if (!next) {
+        const full = await requestFetch<WorkspaceDetail>(path, { signal, query: { files: "paths", body: "summary" } })
+        next = applyWorkspacePoll(previous, full) ?? full
+      }
+      lastWorkspaceRefresh = Date.now()
+      return next
+    } catch (cause) {
+      // An error here empties the page, with whatever was typed on it. Only losing the library itself is worth that.
+      if ([401, 403, 404].includes((cause as { statusCode?: number }).statusCode ?? 0)) throw cause
+      return previous
     }
-    lastWorkspaceRefresh = Date.now()
-    return next
   },
   { watch: [workspaceId, () => organization.value?.slug], deep: false },
 )
