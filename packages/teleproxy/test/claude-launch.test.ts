@@ -307,6 +307,47 @@ const subagentFailed = (model: string) => ({
   },
 })
 
+const subscriptionMessage = "Claude Code can't use your Claude subscription, usually because a payment is past due"
+const subscriptionResult = { type: "result", is_error: true, result: subscriptionMessage, session_id: "s-h", num_turns: 1 }
+
+test("only a failed subscription result cools the whole Claude account", async t => {
+  const limits = await reportedLimits(t, "claude-opus-5-6", [
+    { ...subscriptionResult, is_error: false },
+    { ...subscriptionResult, result: "Permission denied", api_error_status: 403 },
+    { ...subscriptionResult, parent_tool_use_id: "child" },
+    subscriptionResult,
+  ])
+  assert.deepEqual(limits, [{ event: "limited", registration }])
+})
+
+test("a terminal subscription failure marks the unanswered prompt for handoff", async t => {
+  const { home, launcher, listen, bodies } = fixture(t)
+  await listen(res => res.end("{}"))
+  const hook = join(home, "rotation-hook.mjs")
+  copyFileSync(launcher, hook)
+  const id = randomUUID()
+  const env = { EVERYPLACE_CLAUDE_REGISTRATION: registration, EVERYPLACE_CLAUDE_TERMINAL: id }
+  for (const hook_event_name of ["UserPromptSubmit", "StopFailure"]) {
+    const child = spawn(process.execPath, [hook, "--teleproxy-hook"], { env })
+    child.stdin.end(JSON.stringify({ hook_event_name, prompt_id: "p", session_id: id, error: "billing_error", last_assistant_message: subscriptionMessage }))
+    assert.equal((await once(child, "close"))[0], 0)
+  }
+  assert.deepEqual(bodies.map(body => JSON.parse(body)), [{ event: "limited", registration }])
+  assert.equal(readFileSync(join(home, ".rotation-" + id), "utf8"), "limited:" + hash("session", id))
+})
+
+test("text output quoting a subscription failure cools the account only on error", async t => {
+  const { env, launch, listen, bodies } = fixture(t)
+  await listen(res => res.end(JSON.stringify({ name: "studio", registration })))
+  writeFileSync(join(env.PATH, "claude"), `#!/bin/sh
+echo "${subscriptionMessage}"
+exit "$2"
+`)
+  await launch(["-p", "0"])
+  await assert.rejects(launch(["-p", "1"]), { code: 1 })
+  assert.deepEqual(bodies.map(body => JSON.parse(body)).filter(e => e.event === "limited"), [{ event: "limited", registration }])
+})
+
 test("printClaude suppresses the bare 429 fallback only for the turn with a rejection event", async t => {
   const limited = await reportedLimits(t, "claude-fable-5-2", [fableOverage, limitedResult, limitedResult, rejected("seven_day"), limitedResult])
   assert.deepEqual(limited, [
@@ -1468,10 +1509,15 @@ test("sdkSession assistant and stdin user raw-byte fast paths skip giant JSON.pa
 
   // 4. Stdin user bad conditions: parent_tool_use_id: "toolu_123" vs null vs escaped \"role\" vs tail role.
   allowHandoff = true
-  const handoffScript = (counterFile: string) => `
+  const handoffScript = (counterFile: string, frames: object[] = [
+    rejected("seven_day"),
+    { ...limitedResult, session_id: "s-h", num_turns: 1 },
+  ]) => `
     import { appendFileSync, existsSync, readFileSync } from "node:fs"
     import { createInterface } from "node:readline"
     if (process.argv[2] === "--version") { console.log("2.1.302 (Claude Code)"); process.exit(0) }
+    // A missed handoff leaves the SDK input open.
+    setTimeout(() => process.exit(1), 10_000).unref()
     const n = existsSync(${JSON.stringify(counterFile)}) ? readFileSync(${JSON.stringify(counterFile)}, "utf8").trim().split("\\n").length + 1 : 1
     appendFileSync(${JSON.stringify(counterFile)}, n + "\\n")
     for await (const line of createInterface({ input: process.stdin })) {
@@ -1484,13 +1530,27 @@ test("sdkSession assistant and stdin user raw-byte fast paths skip giant JSON.pa
         }
       } else if (f.type === "user") {
         console.log(JSON.stringify({ type: "system", subtype: "init", session_id: "s-h", model: "claude-opus-5-5" }))
-        console.log(JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: ${reset}, rateLimitType: "seven_day" } }))
-        console.log(JSON.stringify({ type: "result", is_error: true, api_error_status: 429, session_id: "s-h", num_turns: 1 }))
+        for (const frame of ${JSON.stringify(frames)}) console.log(JSON.stringify(frame))
         break
       }
     }
   `
   const initReq = JSON.stringify({ type: "control_request", request_id: "i1", request: { subtype: "initialize" } }) + "\n"
+
+  const subscriptionFailure = [
+    { type: "assistant", message: { model: "<synthetic>", content: [{ type: "text", text: subscriptionMessage }] }, error: "billing_error" },
+    subscriptionResult,
+  ]
+  const input = [initReq, JSON.stringify({ type: "user", message: { role: "user", content: "hi" } }) + "\n"]
+  const retry = await runCase(handoffScript(join(dir, "billing"), subscriptionFailure), input, { waitForInitReply: true })
+  assert.equal(retry.handoffs, 1)
+  assert.ok(!retry.stdout.includes(subscriptionMessage))
+  assert.deepEqual(retry.events.filter(e => e.event === "limited"), [{ event: "limited", registration: reg1 }])
+
+  const tool = { type: "assistant", message: { content: [{ type: "tool_use" }] } }
+  const stopped = await runCase(handoffScript(join(dir, "after-tool"), [tool, ...subscriptionFailure]), input, { waitForInitReply: true })
+  assert.equal(stopped.handoffs, 0)
+  assert.ok(stopped.stdout.includes(subscriptionMessage))
 
   // 4a. parent_tool_use_id: null with huge content -> unanswered=true -> handoff succeeds, skips JSON.parse on user frame.
   const nullParent = await runCase(handoffScript(join(dir, "c-null")), [
