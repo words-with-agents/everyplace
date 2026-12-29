@@ -153,6 +153,18 @@ test("clicking Publish directly rejects a duplicate draft and saves a corrected 
   assert.deepEqual(editor.requests.map(request => request.name), ["renamed.sh"])
 })
 
+for (const kind of ["script", "instruction"]) test(`a new ${kind} whose name has a space says so instead of failing to publish`, async t => {
+  const editor = mountEditor(t, { kind })
+  await editor.type("polite emails")
+  await editor.button("Publish").props.onClick()
+  assert.deepEqual(editor.requests, [])
+  assert.equal(editor.field().props["aria-invalid"], "true")
+
+  await editor.type("polite-emails")
+  await editor.button("Publish").props.onClick()
+  assert.deepEqual(editor.requests.map(request => request.name), ["polite-emails"])
+})
+
 test("a name-only edit enables Publish changes before the field blurs", async t => {
   const editor = mountEditor(t, { id: "script-id" })
   assert.equal(editor.button("Publish changes").props.disabled, true)
