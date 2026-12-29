@@ -101,8 +101,8 @@ async function answer(accept: boolean) {
         </div>
       </template>
       <!-- With online services on, most people come for those, so the library stays folded until something in it is shared. -->
-      <component :is="services ? 'details' : 'div'" v-if="!services || workspaces?.length" class="space-y-4" :open="workspaces?.some(({ access }) => access !== 'off') || undefined">
-      <summary v-if="services" class="min-h-11 cursor-pointer py-3">{{ libraryOff ? "It can’t see your Everyplace library" : "It can see your Everyplace library" }}</summary>
+      <component :is="services ? 'details' : 'div'" v-if="!services || workspaces" class="space-y-4" :open="workspaces?.some(({ access }) => access !== 'off') || undefined">
+      <summary v-if="services" class="min-h-11 cursor-pointer py-3">{{ libraryOff ? "It can’t see your library unless you enable agent access in a profile later" : "It can see your Everyplace library" }}</summary>
       <div class="space-y-2">
         <h2 class="text-base font-semibold">What this agent can access</h2>
         <p>This agent can read skills, instructions, connection names and paired computer details in every profile where you enable agent access, now or later. Computer details include names, online and last-seen status, which computer is primary, skill counts, model routing categories and Doctor reports.</p>

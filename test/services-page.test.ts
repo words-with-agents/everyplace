@@ -67,6 +67,7 @@ function consent(services: boolean, scope: string, setup: (page: Record<string, 
 test("a person decides whether their assistant may ask for changes", async () => {
   const scope = "openid services:write"
   assert.match(await consent(true, scope).text(), /ask me before each change.*Only read\. I send any change myself/)
+  assert.match(await consent(true, scope).text(), /unless you enable agent access in a profile later.*now or later/)
   assert.deepEqual(await consent(true, scope).allow(), [{ accept: true }])
   assert.deepEqual(await consent(true, scope, page => { page.onlyRead!.value = true }).allow(), [{ accept: true, scope: "openid" }])
   assert.match(await consent(true, "openid").text(), /It can only read your online services\. You send any change yourself\./)
