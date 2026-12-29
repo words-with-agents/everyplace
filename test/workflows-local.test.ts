@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import crypto from "node:crypto"
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -631,4 +632,112 @@ test("limitation_day_summaries caches per-day counts, preserves parity across fi
   t.after(() => afterForget.close())
   assert.equal(afterForget.prepare("SELECT count(*) AS n FROM limitation_days").get()!.n, 0)
   assert.equal(afterForget.prepare("SELECT count(*) AS n FROM limitation_day_summaries").get()!.n, 0)
+})
+
+test("incremental gateway day_summaries maintain exact parity across external mutations, duplicate keys, UTC midnight rollover, clear, and server-filtered limitations", async t => {
+  const { data, collect } = fixture(t)
+  const dbFolder = join(data, "workflows", "local")
+  const dbPath = join(dbFolder, "workflows.db")
+  const client = workflowClient({ data }, null, { "collect-workflows": true }, () => {})
+  t.after(() => client.close())
+
+  // Use UTC timestamps straddling midnight (yesterday 23:59:59 UTC and today 00:00:01 UTC).
+  const todayStart = Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), new Date().getUTCDate())
+  const beforeMidnight = todayStart - 1_000
+  const afterMidnight = todayStart + 1_000
+  const dayBefore = new Date(beforeMidnight).toISOString().slice(0, 10)
+  const dayAfter = new Date(afterMidnight).toISOString().slice(0, 10)
+
+  const checkParity = () => {
+    const cachedDays = workflowDays(dbFolder)
+    const cachedWorkflows = client.report("get_workflows", { days: 7 })
+    const cachedFriction = client.report("get_tool_friction", { days: 7 })
+    const cachedLimAll = localLimitations({ data }, null, { days: 7 })
+    const cachedLimDrop = localLimitations({ data }, null, { days: 7, server: "drop" })
+    const cachedLimDocs = localLimitations({ data }, null, { days: 7, server: "docs" })
+
+    const db = new DatabaseSync(dbPath)
+    const savedSummaries = db.prepare("SELECT day, summary FROM day_summaries ORDER BY day").all()
+    try {
+      db.exec("DELETE FROM day_summaries")
+      assert.deepEqual(workflowDays(dbFolder), cachedDays)
+      assert.deepEqual(client.report("get_workflows", { days: 7 }), cachedWorkflows)
+      assert.deepEqual(client.report("get_tool_friction", { days: 7 }), cachedFriction)
+      assert.deepEqual(localLimitations({ data }, null, { days: 7 }), cachedLimAll)
+      assert.deepEqual(localLimitations({ data }, null, { days: 7, server: "drop" }), cachedLimDrop)
+      assert.deepEqual(localLimitations({ data }, null, { days: 7, server: "docs" }), cachedLimDocs)
+    } finally {
+      const restore = db.prepare("INSERT OR REPLACE INTO day_summaries VALUES (?, ?)")
+      for (const row of savedSummaries) restore.run(String(row.day), String(row.summary))
+      db.close()
+    }
+  }
+
+  // Record a variety of gateway outcomes across UTC midnight rollover.
+  client.record(beforeMidnight, [
+    { server: "everyplace", tool: "search", status: "empty" },
+    { server: "drop", tool: "publish", status: "failure", errorClass: "tool", durationMs: 42 },
+    { server: "drop", tool: "publish", status: "success", durationMs: 85, delivery: "confirmed" },
+  ])
+  client.record(afterMidnight, [
+    { server: "docs", tool: "read", status: "success", durationMs: 12 },
+    { server: "dropbox", tool: "publish", status: "failure", errorClass: "transport", durationMs: 300 },
+  ])
+  client.record(afterMidnight + 5_000, [
+    { server: "drop", tool: "publish", status: "success", durationMs: 60, delivery: "pending" },
+    { server: "docs", tool: "read", status: "skipped" },
+    { server: "docs", tool: "read", status: "unknown" },
+  ])
+  await client.saveReport({ feedback_type: "issue", tool_name: "drop.publish", summary: "slow publish", task_completed: false })
+  await client.saveReport({ feedback_type: "issue", tool_name: "docs.read", summary: "truncated doc", task_completed: true })
+  await client.saveReport({ feedback_type: "issue", tool_name: "dropbox.publish", summary: "prefix check", task_completed: false })
+
+  // Both UTC days must have populated day_summaries immediately after gateway record().
+  const inspect = new DatabaseSync(dbPath)
+  t.after(() => inspect.close())
+  assert.equal(inspect.prepare("SELECT count(*) AS n FROM day_summaries WHERE day IN (?, ?)").get(dayBefore, dayAfter)!.n, 2)
+  checkParity()
+
+  // Duplicate run.key overwrite via record() must never double-count.
+  const fixedUuid = "11111111-1111-4111-8111-111111111111"
+  const uuidMock = t.mock.method(crypto, "randomUUID", () => fixedUuid)
+  try {
+    client.record(afterMidnight + 10_000, [{ server: "docs", tool: "read", status: "success", durationMs: 10 }])
+    const runsAfterFirst = client.report("get_workflows", { days: 7 }).rows.find((r: { server: string; tool: string }) => r.server === "docs" && r.tool === "read").runs
+    client.record(afterMidnight + 10_000, [{ server: "docs", tool: "read", status: "failure", errorClass: "tool", durationMs: 25 }])
+    const docsAfterDup = client.report("get_workflows", { days: 7 }).rows.find((r: { server: string; tool: string }) => r.server === "docs" && r.tool === "read")
+    assert.equal(docsAfterDup.runs, runsAfterFirst, "duplicate run.key must overwrite, not double-count")
+    assert.equal(docsAfterDup.failedRuns, 1)
+  } finally {
+    uuidMock.mock.restore()
+  }
+  checkParity()
+
+  // External UPDATE and DELETE on runs invalidate day_summaries via SQLite triggers, and the next record() rebuilds cleanly.
+  const sampleRow = inspect.prepare("SELECT rowid, id, evidence FROM runs WHERE day = ? ORDER BY rowid DESC LIMIT 1").get(dayAfter)
+  assert.ok(sampleRow)
+  const parsedEvidence = JSON.parse(String(sampleRow.evidence))
+  parsedEvidence.attempts = [{ key: "mutated", server: "docs", tool: "read", status: "failure", errorClass: "transport", durationMs: 99 }]
+  inspect.prepare("UPDATE runs SET evidence = ? WHERE rowid = ?").run(JSON.stringify(parsedEvidence), Number(sampleRow.rowid))
+  assert.equal(inspect.prepare("SELECT count(*) AS n FROM day_summaries WHERE day = ?").get(dayAfter)!.n, 0)
+  client.record(afterMidnight + 20_000, [{ server: "docs", tool: "read", status: "success", durationMs: 5 }])
+  assert.equal(inspect.prepare("SELECT count(*) AS n FROM day_summaries WHERE day = ?").get(dayAfter)!.n, 1)
+  checkParity()
+
+  inspect.prepare("DELETE FROM runs WHERE rowid = ?").run(Number(sampleRow.rowid))
+  assert.equal(inspect.prepare("SELECT count(*) AS n FROM day_summaries WHERE day = ?").get(dayAfter)!.n, 0)
+  client.record(afterMidnight + 30_000, [{ server: "drop", tool: "publish", status: "success", durationMs: 15, delivery: "confirmed" }])
+  assert.equal(inspect.prepare("SELECT count(*) AS n FROM day_summaries WHERE day = ?").get(dayAfter)!.n, 1)
+  checkParity()
+
+  // --clear-workflows clears day_summaries and subsequent gateway record() rebuilds cleanly from zero.
+  await collect("--clear-workflows")
+  assert.deepEqual(client.report("get_workflows", { days: 7 }).rows, [])
+  client.record(afterMidnight + 40_000, [{ server: "drop", tool: "publish", status: "success", durationMs: 20, delivery: "confirmed" }])
+  assert.equal(inspect.prepare("SELECT count(*) AS n FROM day_summaries WHERE day = ?").get(dayAfter)!.n, 1)
+  const postClearRows = client.report("get_workflows", { days: 7 }).rows
+  assert.equal(postClearRows.length, 1)
+  assert.equal(postClearRows[0].runs, 1)
+  assert.equal(postClearRows[0].confirmed, 1)
+  checkParity()
 })
