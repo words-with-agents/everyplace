@@ -542,46 +542,32 @@ const DUE_TASK_BATCH_SIZE = 15
  * claiming at once queue one run. After a long gap a task runs once, for its oldest slot, and its next run is the first
  * slot after now.
  */
-function dueTaskStatements(db: Db, due: { id: string; schedule: TaskSchedule | null; nextRunAt: number | null }[], now: number) {
+function dueTaskStatements(db: Db, due: { id: string; rowVersion: number; schedule: TaskSchedule | null; nextRunAt: number | null }[], now: number) {
   if (!due.length) return []
   const cutoff = now - KEEP_DELIVERIES_MS
   const statements: (() => unknown)[] = []
   for (let i = 0; i < due.length; i += DUE_TASK_BATCH_SIZE) {
     const chunk = due.slice(i, i + DUE_TASK_BATCH_SIZE)
-    const rows = chunk.map(({ id, nextRunAt }) => ({
-      id: newId("wd_"),
-      webhookId: id,
-      at: now,
-      outcome: "accepted" as const,
-      state: "queued" as const,
-      replayKey: `schedule:${nextRunAt}`,
-    }))
+    // An edit since eligibility was checked must neither queue a run nor consume its slot.
+    const guards = chunk.map(({ id, rowVersion, nextRunAt }) =>
+      and(eq(webhooks.id, id), eq(webhooks.rowVersion, rowVersion), eq(webhooks.nextRunAt, nextRunAt!)))
+    const rows = chunk.map(({ nextRunAt }, index) =>
+      sql`SELECT ${newId("wd_")}, ${webhooks.id}, ${now}, 'accepted', 'queued', ${`schedule:${nextRunAt}`}
+          FROM ${webhooks} WHERE ${guards[index]}`)
     const ids = chunk.map(task => task.id)
     statements.push(
       () => db.delete(deliveries).where(
         sql`rowid IN (SELECT rowid FROM ${deliveries} WHERE ${inArray(deliveries.webhookId, ids)} AND ${deliveries.at} < ${cutoff} LIMIT 100)`,
       ),
-      () => db.insert(deliveries).values(rows).onConflictDoNothing(),
+      () => db.run(sql`INSERT INTO ${deliveries} (id, webhook_id, at, outcome, state, replay_key)
+        ${sql.join(rows, sql` UNION ALL `)} ON CONFLICT DO NOTHING`),
     )
-    if (chunk.length === 1) {
-      const only = chunk[0]!
-      statements.push(
-        () => db.update(webhooks).set({ nextRunAt: nextRun(only.schedule!, now) }).where(and(eq(webhooks.id, only.id), eq(webhooks.nextRunAt, only.nextRunAt!))),
-      )
-    } else {
-      const cases = sql.join(
-        chunk.map(({ id, schedule, nextRunAt }) =>
-          sql`WHEN ${webhooks.id} = ${id} AND ${webhooks.nextRunAt} = ${nextRunAt!} THEN ${nextRun(schedule!, now)}`,
-        ),
-        sql` `,
-      )
-      const guards = chunk.map(({ id, nextRunAt }) => and(eq(webhooks.id, id), eq(webhooks.nextRunAt, nextRunAt!)))
-      statements.push(
-        () => db.update(webhooks)
-          .set({ nextRunAt: sql`CASE ${cases} ELSE ${webhooks.nextRunAt} END` })
-          .where(and(inArray(webhooks.id, ids), or(...guards))),
-      )
-    }
+    const cases = chunk.map(({ id, schedule }) => sql`WHEN ${id} THEN ${nextRun(schedule!, now)}`)
+    statements.push(
+      () => db.update(webhooks)
+        .set({ nextRunAt: sql`CASE ${webhooks.id} ${sql.join(cases, sql` `)} END` })
+        .where(or(...guards)),
+    )
   }
   return statements
 }
@@ -631,6 +617,7 @@ function pullRequest(hook: Pick<typeof webhooks.$inferSelect, "machineId" | "sig
 type ComputerRuns = NonNullable<NonNullable<typeof everyplaceMachines.$inferSelect["setup"]>["runs"]>
 
 const claimColumns = {
+  rowVersion: webhooks.rowVersion,
   id: webhooks.id, provider: webhooks.provider, project: webhooks.project, schedule: webhooks.schedule, nextRunAt: webhooks.nextRunAt,
   needsT3: sql<number>`${webhooks.worktreeBase} IS NOT NULL OR ${webhooks.options} <> '{}'`,
   runs: sql<string | null>`json_extract(${everyplaceMachines.setup}, '$.runs')`,
@@ -639,7 +626,7 @@ const claimColumns = {
 async function claimRunnableDeliveries(
   db: Db,
   machineId: string,
-  hooks: { id: string; provider: string; project: string; schedule: TaskSchedule | null; nextRunAt: number | null; needsT3: number; runs: string | null }[],
+  hooks: { id: string; rowVersion: number; provider: string; project: string; schedule: TaskSchedule | null; nextRunAt: number | null; needsT3: number; runs: string | null }[],
   accounts: ProxyAccount[],
   runners: v.InferOutput<typeof DeliveryClaim>["runners"],
   now: number,

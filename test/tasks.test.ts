@@ -68,8 +68,8 @@ const hourly = { every: "hour", timeZone: "UTC" }
 const T0 = at("2026-01-15T10:20:00Z")
 const SLOT = at("2026-01-15T11:00:00Z")
 
-async function setup() {
-  const db = testDb()
+async function setup(logger?: Parameters<typeof testDb>[0]) {
+  const db = testDb(logger)
   const [ws] = await privateWorkspaces(db, "owner")
   const pair = async (name: string) => machineFromToken(db, "Bearer " + (await pairComputer(db, "owner", ws!.id, name)).token)
   const laptop = await pair("Laptop")
@@ -85,6 +85,26 @@ async function setup() {
   const take = (machine: typeof laptop, now: number) => claimDeliveries(db, machine, runners, now)
   return { db, ws: ws!, pair, laptop, create, update, runRows, next, take }
 }
+
+test("an edit after eligibility leaves the slot due for a capable computer", async () => {
+  let edit: (() => void) | undefined
+  const { db, laptop, create, runRows, next, take } = await setup({
+    logQuery(query) {
+      if (edit && query.startsWith('delete from "webhook_deliveries"')) {
+        const apply = edit
+        edit = undefined
+        apply()
+      }
+    },
+  })
+  const task = await create()
+  edit = () => db.update(webhooks).set({ worktreeBase: "main" }).where(eq(webhooks.id, task.id)).run()
+  await claimDeliveries(db, laptop, { t3: false, claude: true, codex: false }, SLOT)
+  assert.equal(edit, undefined)
+  assert.equal((await runRows(task.id)).length, 0)
+  assert.equal(await next(task.id), SLOT)
+  assert.equal((await take(laptop, SLOT)).deliveries.length, 1)
+})
 
 test("a due slot gets one run, even when two computers ask for work at once", async () => {
   const { pair, laptop, create, runRows, next, take } = await setup()
