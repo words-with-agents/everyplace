@@ -33,7 +33,7 @@ export async function documentedServer(id, pluginId, publisher, read = readDocum
 }
 
 // For an unreviewed app accept only an explicit first-party declaration.
-// Leave arbitrary prose, custom domains and multiple candidates to Pullfrog.
+// Leave arbitrary prose, custom domains and multiple candidates to the weekly agent run.
 export async function publishedServer(origin, read = readDocumentation) {
   const domain = new URL(origin).hostname.replace(/^www\./, "")
   const card = await read(origin + "/.well-known/mcp.json").catch(() => undefined)
