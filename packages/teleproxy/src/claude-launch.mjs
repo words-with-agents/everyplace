@@ -566,9 +566,19 @@ function parseFrame(line) {
 const LF = Buffer.from("\n")
 const STREAM_EVENT_PREFIX = Buffer.from('{"type":"stream_event",')
 const TOOL_PROGRESS_PREFIX = Buffer.from('{"type":"tool_progress",')
+const ASSISTANT_PREFIX = Buffer.from('{"type":"assistant",')
 const USER_PREFIX = Buffer.from('{"type":"user",')
 const CONTROL_RESPONSE_PREFIX = Buffer.from('{"type":"control_response",')
 const API_ERROR_PREFIX = Buffer.from("API Error: ")
+const RATE_LIMIT_BYTES = Buffer.from("rate_limit")
+const PARENT_TOOL_USE_ID_BYTES = Buffer.from("parent_tool_use_id")
+const KEY_ERROR = Buffer.from("error")
+const KEY_MESSAGE = Buffer.from("message")
+const KEY_MODEL = Buffer.from("model")
+const KEY_ROLE = Buffer.from("role")
+const VAL_USER = Buffer.from("user")
+const COMMA_ROLE_BYTES = Buffer.from(',"role":')
+const COMMA_ROLE_USER_BYTES = Buffer.from(',"role":"user"')
 const MAX_OBSERVE_LINE = 65536
 
 function hasPrefix(buf, start, end, prefix) {
@@ -578,6 +588,196 @@ function hasPrefix(buf, start, end, prefix) {
     if (buf[start + i] !== prefix[i]) return false
   }
   return true
+}
+
+function indexOfInRange(buf, start, end, needle) {
+  const idx = buf.indexOf(needle, start)
+  return idx >= 0 && idx + needle.length <= end ? idx : -1
+}
+
+function equalsAscii(buf, start, end, bytes) {
+  if (end - start !== bytes.length) return false
+  for (let i = 0; i < bytes.length; i++) {
+    if (buf[start + i] !== bytes[i]) return false
+  }
+  return true
+}
+
+function scanPlainJsonString(buf, pos, limit) {
+  if (pos >= limit || buf[pos] !== 0x22) return -1
+  let i = pos + 1
+  while (i < limit) {
+    const b = buf[i]
+    if (b === 0x22) return i + 1
+    if (b === 0x5c || b < 0x20) return -1
+    i++
+  }
+  return -1
+}
+
+function skipPlainScalar(buf, pos, limit) {
+  if (pos >= limit) return -1
+  const b = buf[pos]
+  if (b === 0x22) return scanPlainJsonString(buf, pos, limit)
+  if (b === 0x6e) {
+    return pos + 4 <= limit && buf[pos + 1] === 0x75 && buf[pos + 2] === 0x6c && buf[pos + 3] === 0x6c ? pos + 4 : -1
+  }
+  if (b === 0x74) {
+    return pos + 4 <= limit && buf[pos + 1] === 0x72 && buf[pos + 2] === 0x75 && buf[pos + 3] === 0x65 ? pos + 4 : -1
+  }
+  if (b === 0x66) {
+    return pos + 5 <= limit && buf[pos + 1] === 0x61 && buf[pos + 2] === 0x6c && buf[pos + 3] === 0x73 && buf[pos + 4] === 0x65 ? pos + 5 : -1
+  }
+  if (b === 0x2d || (b >= 0x30 && b <= 0x39)) {
+    let i = pos + 1
+    while (i < limit) {
+      const c = buf[i]
+      if ((c >= 0x30 && c <= 0x39) || c === 0x2e || c === 0x65 || c === 0x45 || c === 0x2b || c === 0x2d) i++
+      else break
+    }
+    return i
+  }
+  return -1
+}
+
+function hasNoActiveParentToolUseId(buf, start, end) {
+  let pos = start
+  while (pos < end) {
+    const idx = indexOfInRange(buf, pos, end, PARENT_TOOL_USE_ID_BYTES)
+    if (idx < 0) return true
+    if (idx === start || buf[idx - 1] !== 0x22) return false
+    const afterKey = idx + PARENT_TOOL_USE_ID_BYTES.length
+    if (afterKey + 6 >= end) return false
+    if (buf[afterKey] !== 0x22 || buf[afterKey + 1] !== 0x3a
+      || buf[afterKey + 2] !== 0x6e || buf[afterKey + 3] !== 0x75
+      || buf[afterKey + 4] !== 0x6c || buf[afterKey + 5] !== 0x6c) return false
+    const sep = buf[afterKey + 6]
+    if (sep !== 0x2c && sep !== 0x7d) return false
+    pos = afterKey + 7
+  }
+  return true
+}
+
+function fastAssistantModel(buf, start, end) {
+  if (end - start < ASSISTANT_PREFIX.length + 2 || buf[end - 1] !== 0x7d) return undefined
+  if (!hasPrefix(buf, start, end, ASSISTANT_PREFIX)) return undefined
+  if (indexOfInRange(buf, start, end, RATE_LIMIT_BYTES) >= 0) return undefined
+  if (!hasNoActiveParentToolUseId(buf, start, end)) return undefined
+  const limit = Math.min(end, start + 1024)
+  let i = start + ASSISTANT_PREFIX.length
+  while (i < limit) {
+    const keyEnd = scanPlainJsonString(buf, i, limit)
+    if (keyEnd < 0 || keyEnd >= limit || buf[keyEnd] !== 0x3a) return undefined
+    const kStart = i + 1
+    const kEnd = keyEnd - 1
+    const valStart = keyEnd + 1
+    if (equalsAscii(buf, kStart, kEnd, KEY_ERROR)) return undefined
+    if (equalsAscii(buf, kStart, kEnd, KEY_MESSAGE)) {
+      if (valStart >= limit || buf[valStart] !== 0x7b) return undefined
+      let m = valStart + 1
+      while (m < limit) {
+        const mKeyEnd = scanPlainJsonString(buf, m, limit)
+        if (mKeyEnd < 0 || mKeyEnd >= limit || buf[mKeyEnd] !== 0x3a) return undefined
+        const mkStart = m + 1
+        const mkEnd = mKeyEnd - 1
+        const mValStart = mKeyEnd + 1
+        if (equalsAscii(buf, mkStart, mkEnd, KEY_MODEL)) {
+          const mValEnd = scanPlainJsonString(buf, mValStart, limit)
+          if (mValEnd < 0 || mValEnd >= end) return undefined
+          const sep = buf[mValEnd]
+          if (sep !== 0x2c && sep !== 0x7d) return undefined
+          return buf.toString("utf8", mValStart + 1, mValEnd - 1)
+        }
+        const mValEnd = skipPlainScalar(buf, mValStart, limit)
+        if (mValEnd < 0 || mValEnd >= limit) return undefined
+        if (buf[mValEnd] === 0x2c) { m = mValEnd + 1; continue }
+        return undefined
+      }
+      return undefined
+    }
+    const valEnd = skipPlainScalar(buf, valStart, limit)
+    if (valEnd < 0 || valEnd >= limit) return undefined
+    if (buf[valEnd] === 0x2c) { i = valEnd + 1; continue }
+    return undefined
+  }
+  return undefined
+}
+
+function scanRemainingFlatObject(buf, pos, end) {
+  let i = pos
+  while (i < end) {
+    if (buf[i] === 0x7d) return i + 1
+    const keyEnd = scanPlainJsonString(buf, i, end)
+    if (keyEnd < 0 || keyEnd >= end || buf[keyEnd] !== 0x3a) return -1
+    const kStart = i + 1
+    const kEnd = keyEnd - 1
+    if (equalsAscii(buf, kStart, kEnd, KEY_ROLE)) return -1
+    const valEnd = skipPlainScalar(buf, keyEnd + 1, end)
+    if (valEnd < 0 || valEnd >= end) return -1
+    if (buf[valEnd] === 0x2c) { i = valEnd + 1; continue }
+    if (buf[valEnd] === 0x7d) return valEnd + 1
+    return -1
+  }
+  return -1
+}
+
+function fastStdinUser(buf, start, end) {
+  if (end - start < USER_PREFIX.length + 2 || buf[end - 1] !== 0x7d) return false
+  if (!hasPrefix(buf, start, end, USER_PREFIX)) return false
+  if (!hasNoActiveParentToolUseId(buf, start, end)) return false
+  const limit = Math.min(end, start + 1024)
+  let i = start + USER_PREFIX.length
+  while (i < limit) {
+    const keyEnd = scanPlainJsonString(buf, i, limit)
+    if (keyEnd < 0 || keyEnd >= limit || buf[keyEnd] !== 0x3a) return false
+    const kStart = i + 1
+    const kEnd = keyEnd - 1
+    const valStart = keyEnd + 1
+    if (equalsAscii(buf, kStart, kEnd, KEY_MESSAGE)) {
+      if (valStart >= limit || buf[valStart] !== 0x7b) return false
+      let m = valStart + 1
+      while (m < limit) {
+        const mKeyEnd = scanPlainJsonString(buf, m, limit)
+        if (mKeyEnd < 0 || mKeyEnd >= limit || buf[mKeyEnd] !== 0x3a) return false
+        const mkStart = m + 1
+        const mkEnd = mKeyEnd - 1
+        const mValStart = mKeyEnd + 1
+        if (equalsAscii(buf, mkStart, mkEnd, KEY_ROLE)) {
+          const mValEnd = scanPlainJsonString(buf, mValStart, limit)
+          if (mValEnd < 0 || mValEnd >= end) return false
+          const sep = buf[mValEnd]
+          if (sep !== 0x2c && sep !== 0x7d) return false
+          if (!equalsAscii(buf, mValStart + 1, mValEnd - 1, VAL_USER)) return false
+          const tailStart = Math.max(mValEnd, end - 512)
+          if (indexOfInRange(buf, tailStart, end, COMMA_ROLE_BYTES) >= 0) return false
+          return true
+        }
+        const mValEnd = skipPlainScalar(buf, mValStart, limit)
+        if (mValEnd < 0 || mValEnd >= limit) {
+          const tailStart = Math.max(mValStart, end - 512)
+          const rolePos = indexOfInRange(buf, tailStart, end, COMMA_ROLE_USER_BYTES)
+          if (rolePos < 0) return false
+          let afterRole = rolePos + COMMA_ROLE_USER_BYTES.length
+          if (afterRole >= end) return false
+          if (buf[afterRole] === 0x2c) afterRole = scanRemainingFlatObject(buf, afterRole + 1, end)
+          else if (buf[afterRole] === 0x7d) afterRole++
+          else return false
+          if (afterRole < 0 || afterRole >= end) return false
+          if (buf[afterRole] === 0x7d) return afterRole + 1 === end
+          if (buf[afterRole] === 0x2c) return scanRemainingFlatObject(buf, afterRole + 1, end) === end
+          return false
+        }
+        if (buf[mValEnd] === 0x2c) { m = mValEnd + 1; continue }
+        return false
+      }
+      return false
+    }
+    const valEnd = skipPlainScalar(buf, valStart, limit)
+    if (valEnd < 0 || valEnd >= limit) return false
+    if (buf[valEnd] === 0x2c) { i = valEnd + 1; continue }
+    return false
+  }
+  return false
 }
 
 const isStreamProgressBuf = (buf, start, end) =>
@@ -620,6 +820,11 @@ async function sdkSession() {
     if (end > start && buf[end - 1] === 0x0d) end--
     if (busy && hasPrefix(buf, start, end, USER_PREFIX)) {
       unanswered = false
+      return
+    }
+    if (!busy && fastStdinUser(buf, start, end)) {
+      unanswered = true
+      busy = true
       return
     }
     if (!promptHooks.size && !unanswered && hasPrefix(buf, start, end, CONTROL_RESPONSE_PREFIX)) return
@@ -680,7 +885,7 @@ async function sdkSession() {
       process.stdin.pause()
     },
     cancel() { cancelled = true },
-    async pipe(child, observe, prepare) {
+    async pipe(child, observe, prepare, observeAssistantModel) {
       // Only acknowledged SDK setup is sent again. Claude recovers the user turn from its own transcript.
       const restoring = new Map()
       for (const entry of setup.values()) {
@@ -785,8 +990,10 @@ async function sdkSession() {
         const lineEnd = lineBuf.length > 0 && lineBuf[lineBuf.length - 1] === 0x0d ? lineBuf.length - 1 : lineBuf.length
         if (!restoring.size) {
           const progress = isStreamProgressBuf(lineBuf, 0, lineEnd)
-          if (progress || (!unanswered && hasPrefix(lineBuf, 0, lineEnd, USER_PREFIX))) {
+          const assistantModel = !progress && !unanswered ? fastAssistantModel(lineBuf, 0, lineEnd) : undefined
+          if (progress || assistantModel !== undefined || (!unanswered && hasPrefix(lineBuf, 0, lineEnd, USER_PREFIX))) {
             if (progress) unanswered = false
+            if (assistantModel !== undefined) observeAssistantModel(assistantModel)
             const slice = lineEnd === lineBuf.length ? lineBuf : lineBuf.subarray(0, lineEnd)
             const out = held ? Buffer.concat([Buffer.from(held), slice, LF]) : Buffer.concat([slice, LF])
             held = ""
@@ -836,9 +1043,11 @@ async function sdkSession() {
           const lineEnd = hasCr ? nl - 1 : nl
           if (!restoring.size) {
             const progress = isStreamProgressBuf(buf, offset, lineEnd)
-            if (progress || (!unanswered && hasPrefix(buf, offset, lineEnd, USER_PREFIX))) {
+            const assistantModel = !progress && !unanswered ? fastAssistantModel(buf, offset, lineEnd) : undefined
+            if (progress || assistantModel !== undefined || (!unanswered && hasPrefix(buf, offset, lineEnd, USER_PREFIX))) {
               if (!hasCr && held === "") {
                 if (progress) unanswered = false
+                if (assistantModel !== undefined) observeAssistantModel(assistantModel)
                 if (batchStart < 0) batchStart = offset
                 batchEnd = nl + 1
                 offset = nl + 1
@@ -851,6 +1060,7 @@ async function sdkSession() {
                 if (!ok) return { wait: waitDrain(), resumeOffset: offset }
               }
               if (progress) unanswered = false
+              if (assistantModel !== undefined) observeAssistantModel(assistantModel)
               const slice = buf.subarray(offset, lineEnd)
               const out = held ? Buffer.concat([Buffer.from(held), slice, LF]) : Buffer.concat([slice, LF])
               held = ""
@@ -1082,11 +1292,20 @@ async function printClaude(dir, args, env, format, live, model) {
     reportedKey = undefined
     return limited
   }
+  function observeAssistantModel(nextModel) {
+    if (nextModel && !nextModel.startsWith("<")) activeModel = nextModel
+    unattributed = undefined
+  }
   function observeRawLine(buf, start, end) {
     if (end > start && buf[end - 1] === 0x0d) end--
     if (end === start) return
     if (format === "json" || format === "stream-json") {
       if (isStreamProgressBuf(buf, start, end) || hasPrefix(buf, start, end, USER_PREFIX)) return
+      const assistantModel = fastAssistantModel(buf, start, end)
+      if (assistantModel !== undefined) {
+        observeAssistantModel(assistantModel)
+        return
+      }
       observe(parseFrame(buf.toString("utf8", start, end)))
     } else if (hasPrefix(buf, start, end, API_ERROR_PREFIX)) {
       if (/^API Error: (Request rejected \(429\)|429\b)/.test(buf.toString("utf8", start, end))) textLimit = true
@@ -1134,7 +1353,7 @@ async function printClaude(dir, args, env, format, live, model) {
   }
   const [[code, signal], retry] = await Promise.all([
     once(child, "close"),
-    live?.pipe(child, observe, prepare),
+    live?.pipe(child, observe, prepare, observeAssistantModel),
   ]).finally(() => {
     for (const signal of signals) process.off(signal, forward)
   })

@@ -23,6 +23,7 @@ type RawQuota = {
 
 const rootCache = new Map<string, { ino: number, mtimeMs: number, ctimeMs: number, scannedAt: number, names: string[] }>()
 const registrationCache = new Map<string, { ino: number, birthtimeMs: number, registration: string }>()
+const registrationIndex = new Map<string, { root: string, home: string, executable: string, ino: number, birthtimeMs: number }>()
 const quotaCache = new Map<string, { ino: number, mtimeMs: number, ctimeMs: number, size: number, scannedAt: number, data: RawQuota | null }>()
 const launcherUrl = new URL("./claude-launch.mjs", import.meta.url)
 let launcherSource: Buffer | undefined
@@ -98,8 +99,39 @@ export interface ClaudeProfile {
   endsAt?: number
 }
 
+function readOnlyPrivateDirectory(dir: string) {
+  if (!isAbsolute(dir)) throw new Error("Use an absolute pool directory")
+  if (isPrivateDirectory(dir)) return dir
+  return privateDirectory(dir)
+}
+
+export function hasClaudeRegistration(dir: string, registration: string): boolean {
+  if (!isAbsolute(dir)) throw new Error("Use an absolute pool directory")
+  if (!isPrivateDirectory(dir)) {
+    privateDirectory(dir)
+    return false
+  }
+  const root = join(dir, "claude")
+  if (!isPrivateDirectory(root)) {
+    rootCache.delete(root)
+    return false
+  }
+  const indexed = registrationIndex.get(registration)
+  if (indexed && indexed.root === root) {
+    if (isPrivateDirectory(indexed.home)) {
+      const file = lstatSync(indexed.executable, { throwIfNoEntry: false })
+      if (file?.isFile() && file.ino === indexed.ino && file.birthtimeMs === indexed.birthtimeMs) {
+        return true
+      }
+      if (!file?.isFile()) registrationCache.delete(indexed.executable)
+    }
+    registrationIndex.delete(registration)
+  }
+  return claudeProfiles(dir).some(p => p.registration === registration)
+}
+
 export function claudeProfiles(dir: string): ClaudeProfile[] {
-  const root = join(privateDirectory(dir), "claude")
+  const root = join(readOnlyPrivateDirectory(dir), "claude")
   const rootStat = lstatSync(root, { throwIfNoEntry: false })
   if (!rootStat?.isDirectory() || rootStat.uid !== process.getuid?.() || (rootStat.mode & 0o077)) {
     rootCache.delete(root)
@@ -119,16 +151,31 @@ export function claudeProfiles(dir: string): ClaudeProfile[] {
   const ranked: Array<{ profile: ClaudeProfile, empty: number, deadline: number }> = []
   for (const name of cachedRoot.names) {
     const home = join(root, name)
-    if (!isPrivateDirectory(home)) continue
     const executable = join(home, "launch.mjs")
+    if (!isPrivateDirectory(home)) {
+      const prevReg = registrationCache.get(executable)
+      if (prevReg) {
+        registrationCache.delete(executable)
+        registrationIndex.delete(prevReg.registration)
+      }
+      continue
+    }
     const file = lstatSync(executable, { throwIfNoEntry: false })
     if (!file?.isFile()) {
-      registrationCache.delete(executable)
+      const prevReg = registrationCache.get(executable)
+      if (prevReg) {
+        registrationCache.delete(executable)
+        registrationIndex.delete(prevReg.registration)
+      }
       continue
     }
     let cachedReg = registrationCache.get(executable)
     if (!cachedReg || cachedReg.ino !== file.ino || cachedReg.birthtimeMs !== file.birthtimeMs) {
-      if (registrationCache.size > 256) registrationCache.clear()
+      if (cachedReg) registrationIndex.delete(cachedReg.registration)
+      if (registrationCache.size > 256) {
+        registrationCache.clear()
+        registrationIndex.clear()
+      }
       cachedReg = {
         ino: file.ino,
         birthtimeMs: file.birthtimeMs,
@@ -136,6 +183,14 @@ export function claudeProfiles(dir: string): ClaudeProfile[] {
       }
       registrationCache.set(executable, cachedReg)
     }
+    if (registrationIndex.size > 256) registrationIndex.clear()
+    registrationIndex.set(cachedReg.registration, {
+      root,
+      home,
+      executable,
+      ino: cachedReg.ino,
+      birthtimeMs: cachedReg.birthtimeMs,
+    })
     const { models, ...limits } = readCachedQuota(home, now)
     const profile: ClaudeProfile = {
       name,

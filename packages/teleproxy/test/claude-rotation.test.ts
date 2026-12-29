@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { randomUUID } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import { once } from "node:events"
 import fs, { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, watch, writeFileSync } from "node:fs"
 import fsp from "node:fs/promises"
@@ -9,7 +9,7 @@ import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import test, { type TestContext } from "node:test"
 import { hash, replaceFile, runPoolClaude, terminalEvent } from "../src/claude-launch.mjs"
-import { claudeCommand, claudeProfiles, ensureClaudeLauncher } from "../src/claude.ts"
+import { claudeCommand, claudeProfiles, ensureClaudeLauncher, hasClaudeRegistration } from "../src/claude.ts"
 import { claudeCooldowns, claudeIdle, closeClaudeRotation, reconcileClaudeCooldowns, recoverClaude, selectClaude, selectClaudeAsync } from "../src/claude-rotation.ts"
 import { Router } from "../src/routing.ts"
 import { recordUsage } from "../src/usage.ts"
@@ -1300,4 +1300,194 @@ test("direct sessionId probe finds transcripts across 250 project dirs with 0 su
   closeClaudeRotation(dir)
   const dbBytes = readFileSync(join(dir, "claude-rotation.db")).toString("latin1")
   assert.equal(dbBytes.includes(targetId), false)
+})
+
+test("hasClaudeRegistration fast-path fails closed on logout, tamper, and chmod, and discovers newly added accounts", async t => {
+  const { dir, root } = claudeFixture(t, ["alpha", "beta", "gamma"])
+  const router = new Router()
+  const profiles = claudeProfiles(dir)
+  const alphaReg = profiles.find(p => p.name === "alpha")!.registration
+  const betaReg = profiles.find(p => p.name === "beta")!.registration
+  const gammaReg = profiles.find(p => p.name === "gamma")!.registration
+
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(hasClaudeRegistration(dir, alphaReg), true)
+  assert.equal(hasClaudeRegistration(dir, betaReg), true)
+
+  // Newly added account (not yet in registrationIndex) is discovered via fallback scan.
+  const deltaHome = join(root, "delta")
+  mkdirSync(deltaHome, { mode: 0o700 })
+  const deltaLaunch = join(deltaHome, "launch.mjs")
+  writeFileSync(deltaLaunch, "", { mode: 0o700 })
+  const deltaStat = lstatSync(deltaLaunch)
+  const deltaReg = createHash("sha256").update(JSON.stringify(["delta", deltaStat.ino, deltaStat.birthtimeMs])).digest("hex")
+  assert.equal(hasClaudeRegistration(dir, deltaReg), true)
+  assert.deepEqual(selectClaude(dir, router, { event: "limited", registration: deltaReg }), {})
+
+  // Logged-out account (launch.mjs deleted) fails closed.
+  const alphaLaunch = join(root, "alpha", "launch.mjs")
+  rmSync(alphaLaunch)
+  assert.equal(hasClaudeRegistration(dir, alphaReg), false)
+  assert.throws(() => selectClaude(dir, router, { event: "limited", registration: alphaReg }), /Unknown Claude account/)
+
+  // Recreated launch.mjs has a new inode/birthtime: old registration still fails closed.
+  writeFileSync(alphaLaunch, "replacement", { mode: 0o700 })
+  assert.equal(hasClaudeRegistration(dir, alphaReg), false)
+  assert.throws(() => selectClaude(dir, router, { event: "limited", registration: alphaReg }), /Unknown Claude account/)
+
+  // Tampered launch.mjs replaced with symlink fails closed.
+  const decoy = join(root, "decoy.mjs")
+  writeFileSync(decoy, "", { mode: 0o700 })
+  const betaLaunch = join(root, "beta", "launch.mjs")
+  rmSync(betaLaunch)
+  symlinkSync(decoy, betaLaunch)
+  assert.equal(hasClaudeRegistration(dir, betaReg), false)
+  assert.throws(() => selectClaude(dir, router, { event: "limited", registration: betaReg }), /Unknown Claude account/)
+
+  // Chmodded home directory fails closed, and recovers when restored.
+  const gammaHome = join(root, "gamma")
+  chmodSync(gammaHome, 0o777)
+  assert.equal(hasClaudeRegistration(dir, gammaReg), false)
+  assert.throws(() => selectClaude(dir, router, { event: "limited", registration: gammaReg }), /Unknown Claude account/)
+  chmodSync(gammaHome, 0o700)
+  assert.equal(hasClaudeRegistration(dir, gammaReg), true)
+
+  // Chmodded root or pool dir fails closed.
+  chmodSync(root, 0o777)
+  assert.equal(hasClaudeRegistration(dir, gammaReg), false)
+  chmodSync(root, 0o700)
+  chmodSync(dir, 0o777)
+  assert.throws(() => hasClaudeRegistration(dir, gammaReg), /private, owner-only pool directory/)
+  chmodSync(dir, 0o700)
+
+  // Async started & limited hooks use fast-path registration check and persist state.
+  const sessKey = hash("session", randomUUID())
+  const cwdKey = hash("cwd:all", "/tmp/hook-fast")
+  assert.deepEqual(await selectClaudeAsync(dir, router, {
+    event: "started",
+    registration: gammaReg,
+    key: sessKey,
+    directory: cwdKey,
+  }), {})
+  assert.equal((await selectClaudeAsync(dir, router, { key: sessKey, resume: true })).registration, gammaReg)
+  assert.deepEqual(await selectClaudeAsync(dir, router, { event: "limited", registration: gammaReg }), {})
+  assert.equal((await selectClaudeAsync(dir, router, { key: sessKey, resume: true })).error, "session_limited")
+})
+
+test("incremental dirty-folder diff preserves duplicate UUID Set promotion/demotion and probeTranscriptRootAsync exits early on duplicates", async t => {
+  const { dir, root } = claudeFixture(t, ["alpha", "beta"])
+  const router = new Router()
+  const alphaHome = join(root, "alpha")
+  const alphaProjects = join(alphaHome, "projects")
+  const projA = join(alphaProjects, "proj-a")
+  const projB = join(alphaProjects, "proj-b")
+  const projC = join(alphaProjects, "proj-c")
+  mkdirSync(projA, { recursive: true, mode: 0o700 })
+  mkdirSync(projB, { recursive: true, mode: 0o700 })
+  mkdirSync(projC, { recursive: true, mode: 0o700 })
+
+  const alphaReg = claudeProfiles(dir).find(p => p.name === "alpha")!.registration
+  const stableIds = Array.from({ length: 15 }, () => randomUUID())
+  for (const id of stableIds) {
+    writeFileSync(join(projA, `${id}.jsonl`), "stable\n", { mode: 0o600 })
+  }
+  const targetId = randomUUID()
+  const targetKey = hash("session", targetId)
+  const fileA = join(projA, `${targetId}.jsonl`)
+  const fileB = join(projB, `${targetId}.jsonl`)
+  const fileC = join(projC, `${targetId}.jsonl`)
+  writeFileSync(fileA, "primary\n", { mode: 0o600 })
+
+  const stableKey = hash("session", stableIds[0])
+  selectClaude(dir, router, { event: "started", registration: alphaReg, key: targetKey, directory: hash("cwd:all", "/tmp/t") })
+  selectClaude(dir, router, { event: "started", registration: alphaReg, key: stableKey, directory: hash("cwd:all", "/tmp/s") })
+  selectClaude(dir, router, { event: "limited", registration: alphaReg })
+
+  const probe = (key: string) => selectClaudeAsync(dir, router, { key, resume: true, handoff: true, probe: true })
+
+  // Warm the hash index past the racy window.
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal((await probe(targetKey)).transcript, fileA)
+  assert.equal((await probe(stableKey)).transcript, join(projA, `${stableIds[0]}.jsonl`))
+
+  // Promote string -> Set(2) via dirty proj-b.
+  writeFileSync(fileB, "dup-b\n", { mode: 0o600 })
+  assert.equal((await probe(targetKey)).error, "session_limited")
+
+  // Grow Set(2) -> Set(3) via dirty proj-c and dirty proj-a with an unrelated file (unchanged files stay intact).
+  writeFileSync(fileC, "dup-c\n", { mode: 0o600 })
+  writeFileSync(join(projA, `${randomUUID()}.jsonl`), "extra\n", { mode: 0o600 })
+  assert.equal((await probe(targetKey)).error, "session_limited")
+  assert.equal((await probe(stableKey)).transcript, join(projA, `${stableIds[0]}.jsonl`))
+
+  // Demote Set(3) -> Set(2): still duplicate.
+  rmSync(fileC)
+  assert.equal((await probe(targetKey)).error, "session_limited")
+
+  // Demote Set(2) -> string: unique again!
+  rmSync(fileB)
+  assert.equal((await probe(targetKey)).transcript, fileA)
+
+  // Removing entire proj-a clears all its entries cleanly.
+  rmSync(projA, { recursive: true, force: true })
+  assert.equal((await probe(targetKey)).error, "session_limited")
+  assert.equal((await probe(stableKey)).error, "session_limited")
+
+  // Direct sessionId probe exits early on duplicate across 200 folders.
+  const dupId = randomUUID()
+  const dupKey = hash("session", dupId)
+  selectClaude(dir, router, { event: "started", registration: alphaReg, key: dupKey, directory: hash("cwd:all", "/tmp/d") })
+  for (let i = 0; i < 200; i++) {
+    const folder = join(alphaProjects, `early-${String(i).padStart(3, "0")}`)
+    mkdirSync(folder, { recursive: true, mode: 0o700 })
+    if (i === 0 || i === 1) writeFileSync(join(folder, `${dupId}.jsonl`), "dup\n", { mode: 0o600 })
+  }
+  const lstatMock = t.mock.method(fsp, "lstat")
+  const dupProbe = await selectClaudeAsync(dir, router, {
+    key: dupKey,
+    sessionId: dupId,
+    resume: true,
+    handoff: true,
+    probe: true,
+  })
+  assert.equal(dupProbe.error, "session_limited")
+  assert.ok(lstatMock.mock.callCount() < 100, `expected duplicate early-exit (<100 lstats), got ${lstatMock.mock.callCount()}`)
+})
+
+test("planSelection batches model cooldowns and fallback rules accurately for subagentFallback", async t => {
+  const { dir, root } = claudeFixture(t, ["alpha", "beta"])
+  const router = new Router()
+  const renews = Date.now() + 3600_000
+  const checked = Date.now() - 1000
+  for (const name of ["alpha", "beta"]) {
+    const home = join(root, name)
+    writeFileSync(join(home, "settings.json"), JSON.stringify({ env: { CLAUDE_CODE_SUBAGENT_MODEL: "claude-opus-5-5" } }), { mode: 0o600 })
+    writeFileSync(join(home, "everyplace-quota.json"), JSON.stringify({
+      checked,
+      week: { left: 80, renews },
+      models: { opus: { left: 10, renews }, sonnet: { left: 80, renews }, haiku: { left: 90, renews } },
+    }), { mode: 0o600 })
+  }
+  writeFileSync(join(dir, "claude-fallback.json"), JSON.stringify([
+    { from: "opus", to: "sonnet", appliesTo: "all", remainingPercent: 20 },
+  ]), { mode: 0o600 })
+  const profiles = claudeProfiles(dir)
+  const alphaReg = profiles.find(p => p.name === "alpha")!.registration
+  selectClaude(dir, router, { event: "limited", registration: alphaReg, model: "claude-sonnet-5-5" })
+
+  const picked = selectClaude(dir, router, { model: "claude-opus-5-5", client: "sdk" })
+  assert.equal(picked.name, "beta")
+  assert.equal(picked.fallbackModel, "claude-sonnet-5-5")
+  assert.equal(picked.subagentModel, "claude-sonnet-5-5")
+
+  // If sonnet is also cooled down on beta, rule target is unavailable while opus still has 10% -> keeps configured (undefined).
+  const betaReg = profiles.find(p => p.name === "beta")!.registration
+  selectClaude(dir, router, { event: "limited", registration: betaReg, model: "claude-sonnet-5-5" })
+  assert.equal(selectClaude(dir, router, { model: "claude-haiku-5-5", client: "sdk" }).subagentModel, undefined)
+
+  // Once opus is cooled down too, subagentFallback falls back to the main usable model (haiku).
+  selectClaude(dir, router, { event: "limited", registration: alphaReg, model: "claude-opus-5-5" })
+  selectClaude(dir, router, { event: "limited", registration: betaReg, model: "claude-opus-5-5" })
+  const haikuPicked = selectClaude(dir, router, { model: "claude-haiku-5-5", client: "sdk" })
+  assert.equal(haikuPicked.subagentModel, "claude-haiku-5-5")
 })

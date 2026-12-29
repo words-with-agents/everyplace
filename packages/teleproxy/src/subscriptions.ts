@@ -1,7 +1,7 @@
 import { lstatSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { randomUUID } from "node:crypto"
 import { join } from "node:path"
-import type { Account } from "./accounts.ts"
+import { accountCancelledEndsAt, type Account } from "./accounts.ts"
 
 const key = /^(?:claude:[a-z0-9][a-z0-9_-]{0,47}|codex:[a-z0-9_-]{1,48})$/
 const RACY_MS = 20
@@ -23,6 +23,7 @@ type CachedSubscriptions = {
 }
 
 const subscriptionsCache = new Map<string, CachedSubscriptions>()
+const emptyEnds = new Map<string, number>()
 
 export function wallClockNs() {
   return BigInt(Math.trunc(performance.timeOrigin + performance.now())) * 1_000_000n
@@ -53,51 +54,55 @@ export function isFreshMs(
 
 // Maxi-entered end dates, by "<provider>:<account name>". Anything unreadable, expired or odd is ignored.
 export function subscriptionEnds(dir: string, now: number) {
-  const ends = new Map<string, number>()
   const path = file(dir)
   let info
   try {
     info = lstatSync(path, { bigint: true, throwIfNoEntry: false })
   } catch {
     subscriptionsCache.delete(path)
-    return ends
+    return emptyEnds
   }
   const uid = process.getuid?.()
   if (!info?.isFile() || uid === undefined || info.uid !== BigInt(uid) || (info.mode & 0o077n)) {
     subscriptionsCache.delete(path)
-    return ends
+    return emptyEnds
   }
   let cached = subscriptionsCache.get(path)
   if (!cached || !isFreshStat(info, cached)) {
     const scannedAtNs = wallClockNs()
     const entries: Array<[string, number]> = []
     try {
-      const parsed = JSON.parse(readFileSync(path, "utf8")) as Record<string, { endsAt?: unknown }>
+      const parsed = JSON.parse(readFileSync(path, "utf8"))
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
         for (const [name, entry] of Object.entries(parsed)) {
-          const raw = entry?.endsAt
+          const raw = entry && typeof entry === "object" && "endsAt" in entry ? entry.endsAt : undefined
           const at = typeof raw === "number" ? raw : typeof raw === "string" ? Date.parse(raw) : NaN
           if (key.test(name) && Number.isFinite(at)) entries.push([name, at])
         }
       }
     } catch {
-      return ends
+      return emptyEnds
     }
     if (subscriptionsCache.size > 256) subscriptionsCache.clear()
     cached = { ino: info.ino, mtimeNs: info.mtimeNs, ctimeNs: info.ctimeNs, size: info.size, scannedAtNs, entries }
     subscriptionsCache.set(path, cached)
   }
+  if (!cached.entries.length) return emptyEnds
+  let ends: Map<string, number> | undefined
   for (const [name, at] of cached.entries) {
-    if (validSubscriptionEnd(at, now)) ends.set(name, at)
+    if (validSubscriptionEnd(at, now)) {
+      ends ??= new Map()
+      ends.set(name, at)
+    }
   }
-  return ends
+  return ends ?? emptyEnds
 }
 
 export function applySubscriptionEnds(dir: string, accounts: Account[], now: number) {
   const ends = subscriptionEnds(dir, now)
   for (const account of accounts) {
-    const { localName, cancelledSubscriptionEndsAt } = account.credentials
-    const confirmed = typeof cancelledSubscriptionEndsAt === "string" ? Date.parse(cancelledSubscriptionEndsAt) : NaN
+    const localName = account.credentials.localName
+    const confirmed = accountCancelledEndsAt(account)
     const manual = ends.size && localName ? ends.get("codex:" + localName) : undefined
     account.endsAt = manual ?? (confirmed > now ? confirmed : undefined)
   }
