@@ -26,7 +26,7 @@ async function people() {
       const response = await app.request(origin + path, { method, body: body && JSON.stringify(body) })
       return { status: response.status, location: response.headers.get("location"), ...await response.json().catch(() => ({})) }
     }
-    const mcp = defineHandler(agentMcp(db, { user: { id }, scopes: [], clientId: "test", clientName: "test" }, "", [], undefined, serviceTools(db, id, keys, origin)))
+    const mcp = defineHandler(agentMcp(db, { user: { id }, scopes: [], clientId: "test", clientName: "test" }, "", [], undefined, serviceTools(db, id, keys, origin, true)))
     const assistant = async (name: string, input: object = {}) => {
       const response = await mcp.fetch(new Request(`${origin}/mcp`, {
         method: "POST", headers: { "content-type": "application/json", "accept": "application/json, text/event-stream", "mcp-protocol-version": "2025-11-25" },
@@ -66,7 +66,8 @@ test("the tools for connected services are five, and only there with the switch"
   }
   const off = await list()
   assert.deepEqual(NAMES.filter(name => off.includes(name)), [])
-  assert.deepEqual(await list(serviceTools(testDb(), "ana", "", origin)), [...off, ...NAMES])
+  assert.deepEqual(await list(serviceTools(testDb(), "ana", "", origin, true)), [...off, ...NAMES])
+  assert.deepEqual(await list(serviceTools(testDb(), "ana", "", origin, false)), [...off, "search_services", "read_service"], "an assistant that may only read has no tool that asks for a change")
 })
 
 test("an assistant reads with a tool once the person allowed it", async () => {

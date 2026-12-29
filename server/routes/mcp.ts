@@ -3,6 +3,7 @@ import { defineHandler, HTTPError } from "h3"
 import { verifyMcpRequest } from "vite-hub/auth/mcp"
 import { db } from "vite-hub/database"
 import { useServerEnv } from "vite-hub/env"
+import { ASK_SCOPE } from "../../shared/service-scope.ts"
 import { isMember } from "../utils/access"
 import { agentMcp, type BuiltInSkill } from "../utils/agent-mcp"
 import designSheet from "../../plugins/everyplace/skills/design-sheet/SKILL.md?raw"
@@ -26,7 +27,7 @@ export default defineHandler(async event => {
 
   // While the switch is off, an assistant gets the same list as before.
   const onlineServices = env.everyplace.services === "on"
-    ? (await import("../utils/service-tools.ts")).serviceTools(db, user.id, env.everyplace.servicesKeys.unseal(), event.url.origin)
+    ? (await import("../utils/service-tools.ts")).serviceTools(db, user.id, env.everyplace.servicesKeys.unseal(), event.url.origin, caller.scopes.includes(ASK_SCOPE))
     : undefined
   return agentMcp(db, caller, env.everyplace.productAdmins.unseal(), builtInSkills, useRuntimeConfig().public.everyplaceBuilt, onlineServices)(event)
 })
