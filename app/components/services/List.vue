@@ -10,6 +10,7 @@ const { data, error } = await useFetch<{ services: Service[] }>("/api/services")
   <template v-else-if="data">
     <h1 class="text-2xl font-semibold">Online services</h1>
     <p>Your assistant can use the services you connect here from any computer. It asks you before it reads something new, and before every change.</p>
+    <ServicesPrompt />
     <ul v-if="data.services.length" class="divide-y divide-default rounded-lg border border-default">
       <li v-for="service in data.services" :key="service.id">
         <a :href="`/services?service=${service.id}`" class="flex min-h-11 flex-wrap items-center justify-between gap-x-4 px-4 py-3">

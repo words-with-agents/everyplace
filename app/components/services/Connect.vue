@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import { problemText, serviceTier, serviceUrl } from "~/utils/services"
+import { serviceConnection, problemText, serviceTier } from "~/utils/services"
 
 const { address, problem } = defineProps<{ address: string; problem: string | null }>()
-const url = serviceUrl(address)
+/** A link from an assistant may name the service instead of giving its address. */
+const connection = serviceConnection(address)
+const url = connection?.url
 const tier = url && serviceTier(url.href)
 const mounted = useMounted()
 const pending = ref(false)
@@ -11,10 +13,11 @@ const failure = ref(problem === "cancelled"
   : problem ? "The service didn’t complete the sign-in, so nothing was connected. You can try again." : "")
 
 async function connect() {
+  if (!connection) return
   pending.value = true
   failure.value = ""
   try {
-    const { url: page } = await $fetch<{ url: string }>("/api/services", { method: "POST", body: { address } })
+    const { url: page } = await $fetch<{ url: string }>("/api/services", { method: "POST", body: { address: connection.address } })
     location.assign(page)
   } catch (error) {
     failure.value = problemText(error)
@@ -47,7 +50,7 @@ async function connect() {
     <p v-if="failure" role="alert">{{ failure }}</p>
     <div class="flex flex-wrap items-center justify-end gap-4">
       <a class="underline" href="/services">Cancel</a>
-      <UiButton :label="`Continue to ${url.host}`" :disabled="!mounted" :loading="pending" @click="connect" />
+      <UiButton :label="pending ? `Opening ${url.host}…` : `Continue to ${url.host}`" :disabled="!mounted" :loading="pending" @click="connect" />
     </div>
   </template>
   <template v-else>
