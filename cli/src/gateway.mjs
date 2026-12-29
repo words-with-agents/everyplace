@@ -495,6 +495,7 @@ function toolFailure(subject, stopped, refused, limited) {
     return `${subject} was refused because the tool's quota is used up (429)${said ? `: ${said}` : ""}.${after} Wait before retrying. Signing in again does not help.`
   }
   const reason = refused?.reason.replace(/[.\s]+$/, "")
+  if (reason && refused.code) return `${subject} was refused by the tool (${refused.code}): ${reason}.${after} Follow what the tool says before retrying.`
   if (reason) return `${subject} was rejected by the tool (${refused.status}): ${reason}.${after} Fix the input with the tool's schema from search, then retry.`
   return `${subject} returned an error.${after} The tool's own message is withheld. Check its input, then retry. If it repeats, check that server's sign-in in the selected Codex home.`
 }

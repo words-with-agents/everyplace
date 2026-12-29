@@ -130,7 +130,8 @@ require("node:readline").createInterface({input:process.stdin}).on("line", line=
   assert.ok(["get-page","read_drop","save","remove","publish","reply"].includes(params.tool))
   assert.ok(!Object.hasOwn(params.arguments,"expectedEndpoint"))
   if(params.tool==="reply"){
-   const {comment,question,status,leak}=params.arguments
+   const {comment,question,status,leak,coded}=params.arguments
+   if(coded)return console.log(JSON.stringify({id,result:{isError:true,content:[{type:"text",text:coded+" Ask ana@example.com what to do."}],structuredContent:{code:"DROP_LIMIT_REACHED",quota:{unit:"bytes",used:2147483648,limit:2147483648},retryable:false,message:coded}}}))
    const text=leak?"400 Bad Request: "+leak+"=abcdefgh12345678 was rejected":params.arguments.text
    if(comment||question)return console.log(JSON.stringify({id,result:{content:[{type:"text",text:"sent"}],structuredContent:{sent:true}}}))
    return console.log(JSON.stringify({id,result:{isError:true,content:[{type:"text",text:text??"400 Bad Request: reply needs the comment or the question it answers, for example comment: \\"Looks good to ana@example.com\\" in drop 123456789012."}],...(status&&{structuredContent:{statusCode:status}})}}))
@@ -140,8 +141,8 @@ require("node:readline").createInterface({input:process.stdin}).on("line", line=
   if(page==="down")return console.log(JSON.stringify({id,error:{message:"private"}}))
   if(page==="scope")return console.log(JSON.stringify({id,error:{message:"tool call failed for a@b.example: Transport send error: Insufficient scope"}}))
   if(page==="exit")process.exit(1)
-  const fail=page==="fail"||page==="refused"||page==="limited"||page==="bare"
-  result={content:[{type:"text",text:page==="refused"?"404 No such page: 'private-page' for ana@example.com":page==="limited"?"429: GitHub's REST quota for this account is used up until 19:45 UTC. The sign-in is fine.":page==="bare"?"429":fail?"private":page}],structuredContent:{page},isError:fail,_meta:"private"}
+  const fail=page==="fail"||page==="refused"||page==="limited"||page==="bare"||page==="coded"
+  result={content:[{type:"text",text:page==="refused"?"404 No such page: 'private-page' for ana@example.com":page==="limited"?"429: GitHub's REST quota for this account is used up until 19:45 UTC. The sign-in is fine.":page==="bare"?"429":fail?"private":page}],structuredContent:page==="coded"?{code:"DROP_LIMIT_REACHED",message:"Nothing was created or changed. Plan limit for drops: 50/50."}:{page},isError:fail,_meta:"private"}
   if(page==="json-text"){
    result={content:[{type:"text",text:"hello"},{type:"text",text:JSON.stringify({token:"synthetic-value"})}]}
   }
@@ -290,6 +291,29 @@ test("a write the tool refuses says it was rejected and why, without private dat
   assert.match(said(limited), /^Could not confirm the change/)
   for (const unconfirmed of [auth, server]) assert.match(said(unconfirmed), /^Could not confirm the change/)
   assert.equal(sent.result.isError, undefined)
+})
+
+test("a failure the tool wrote with a code and no status says why, without private data", async t => {
+  const { home, env, run, setEndpoint } = fixture(t)
+  Object.assign(env, { DOCS_AUTH: "oAuth" })
+  setEndpoint(mobbinEndpoint)
+  const file = join(home, "writes.json")
+  writeFileSync(file, JSON.stringify({ "my-docs.reply": { endpoint: mobbinEndpoint, match: "any" } }))
+  const full = "Nothing was created or changed. Plan limit for storage: 2048/2048 MiB. Trash large drops you no longer need, or ask the user."
+  const [limit, secret, script] = (await run([
+    request("write", { path: "my-docs.reply", input: { drop: "fixture", coded: full } }),
+    request("write", { path: "my-docs.reply", input: { drop: "fixture", coded: "Plan limit for abcdefgh12345678 token" } }),
+    request("execute", one(read.path, { page: "coded" })),
+  ], ["--codex-home", home, "--writes-from", file, "--allow", read.path])).map(reply => reply.result.content[0].text)
+  assert.equal(limit, `The tool refused the change (DROP_LIMIT_REACHED): ${full.slice(0, -1)}. Verify the result before retrying.`)
+  assert.equal(secret, "The tool refused the change (DROP_LIMIT_REACHED): Plan limit for [id] token. Verify the result before retrying.")
+  assert.equal(script, "Read 1 (my-docs.get-page) was refused by the tool (DROP_LIMIT_REACHED): Nothing was created or changed. Plan limit for drops: 50/50. Nothing after it ran. Follow what the tool says before retrying.")
+  const coded = (structuredContent: object, text = "private") => rejection({ isError: true, content: [{ type: "text", text }], structuredContent })
+  // A status wins, so a 401, a 429 or a 5xx with a code stays withheld, and so does a code that could be a value.
+  for (const status of [401, 429, 500]) assert.equal(coded({ code: "LIMIT", message: "private", status }), null)
+  assert.equal(coded({ code: "LIMIT", message: "private" }, "500 Internal error"), null)
+  assert.equal(coded({ code: "abcdefgh12345678", message: "private" }), null)
+  assert.equal(coded({ code: "LIMIT", message: 'token: "sk-ant-api03-abcdefghijklmnopqrstuvwxyz"' })?.reason ?? "", "")
 })
 
 test("a call refused for a missing scope says to sign in again with it", async t => {
