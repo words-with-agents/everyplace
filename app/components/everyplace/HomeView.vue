@@ -145,6 +145,9 @@ const computers = computed((previous: { machine: WorkspaceDetail["machines"][num
   return next
 })
 
+// Without a live computer or accounts, Activity only holds empty cards.
+const hasActivity = computed(() => teleproxy.value || computers.value.some(row => row.live))
+
 const allShown = ref(false)
 type DiagnosticRow = { key: string; icon: string; title: string; detail: string; urgent: boolean; open: () => void }
 const itemFindings = computed<DiagnosticRow[]>(() => diagnoseItems(items.value).map(({ icon, title, detail, level, view }) => ({
@@ -236,7 +239,7 @@ const attention = computed(() => [
       </section>
       <WorkflowsView v-if="views.includes('workflows')" :workspace="workspace" compact @all="emit('go', 'workflows')" @start="emit('start', $event)" />
     </div>
-    <details v-if="machines.length" @toggle="activityOpen = ($event.target as HTMLDetailsElement).open">
+    <details v-if="hasActivity" @toggle="activityOpen = ($event.target as HTMLDetailsElement).open">
       <summary class="cursor-pointer text-sm font-medium text-muted">Activity</summary>
       <HomeCards v-if="activityOpen" class="mt-4" :computers="computers" :accounts="accounts" :teleproxy="teleproxy" :now="now.getTime()"
         @sessions="activityPage('sessions')" @actions="activityPage('actions')" @account="emit('account', $event)" />

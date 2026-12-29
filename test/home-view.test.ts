@@ -14,7 +14,9 @@ type Node = { props: Record<string, unknown>; style: Record<string, string>; chi
 const words = (node: Node): string => node.text + node.children.map(words).join(" ")
 const all = (node: Node): Node[] => [node, ...node.children.flatMap(all)]
 
-test("a computer that needs attention on Home opens that computer, not Doctor", () => {
+const machine = (id: string, name: string, revision: number) => ({ id, name, revision, lastSeen: Date.now(), exclusions: [], overrides: [] })
+
+function mountHome(live: string[], onGo?: (view: string) => void) {
   const { descriptor } = parse(readFileSync(new URL("../app/components/everyplace/HomeView.vue", import.meta.url), "utf8"))
   const { content } = compileScript(descriptor, { id: "HomeView", inlineTemplate: true })
   const { code } = transformSync(`import { computed, defineAsyncComponent, ref, watch } from "vue";\n${content}`, { loader: "ts", format: "cjs", supported: { "dynamic-import": false } })
@@ -27,7 +29,7 @@ test("a computer that needs attention on Home opens that computer, not Doctor", 
   const scope = vue.ref("")
   const globals: Record<string, unknown> = {
     useRuntimeConfig: () => ({ public: {} }), useClock: () => vue.ref(new Date()), useComputerScope: () => scope,
-    useComputerSessions: () => ({ sessions: vue.ref([]), links: vue.ref(new Map()) }), useLazyFetch: () => ({ data: vue.ref(null), refresh() {} }),
+    useComputerSessions: () => ({ sessions: vue.ref([]), links: vue.ref(new Map(live.map(id => [id, "live"]))) }), useLazyFetch: () => ({ data: vue.ref(null), refresh() {} }),
   }
   const mod: { exports: { default?: vue.Component } } = { exports: {} }
   new Function("require", "module", ...Object.keys(globals), code)((name: string) => modules[name] ?? { render: () => null }, mod, ...Object.values(globals))
@@ -37,20 +39,31 @@ test("a computer that needs attention on Home opens that computer, not Doctor", 
     createElement: () => node(), createText: node, createComment: () => node(), parentNode: () => null, nextSibling: () => null, remove() {},
     setText(el, text) { el.text = text }, setElementText(el, text) { el.text = text }, patchProp(el, key, _, value) { el.props[key] = value }, insert(el, parent) { parent.children.push(el) },
   })
-  const machine = (id: string, name: string, revision: number) => ({ id, name, revision, lastSeen: Date.now(), exclusions: [], overrides: [] })
-  const opened: string[] = []
   const root = node()
   const app = renderer.createApp({ render: () => vue.h(mod.exports.default!, {
     workspace: { id: "ws", revision: 3, items: [], machines: [machine("mc_desk", "Desk", 3), machine("mc_laptop", "Office laptop", -1)] },
-    views: ["home", "computers"], onGo: (view: string) => opened.push(view),
+    views: ["home", "computers"], onGo,
   }) })
   app.config.warnHandler = () => {}
   app.mount(root)
+  return { root, scope, unmount: () => app.unmount() }
+}
 
+test("a computer that needs attention on Home opens that computer, not Doctor", () => {
+  const opened: string[] = []
+  const { root, scope, unmount } = mountHome([], view => opened.push(view))
   const row = all(root).find(el => el.props.onClick && words(el).includes("Office laptop hasn't synced yet"))
   assert.ok(row, "Home lists the computer that never synced")
   ;(row.props.onClick as () => void)()
   assert.deepEqual(opened, ["computers"])
   assert.equal(scope.value, "mc_laptop")
-  app.unmount()
+  unmount()
+})
+
+test("Home shows Activity only when a computer can fill it", () => {
+  for (const live of [[], ["mc_desk"]]) {
+    const { root, unmount } = mountHome(live)
+    assert.equal(all(root).some(el => words(el).trim() === "Activity"), live.length > 0)
+    unmount()
+  }
 })
