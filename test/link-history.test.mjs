@@ -6,7 +6,7 @@ import { test } from "node:test"
 import { recordAction } from "../cli/src/actions.mjs"
 import { MAX_BYTES, MAX_ROWS, capResult, historyMethods } from "../cli/src/link-history.mjs"
 import { startLink } from "../cli/src/link.mjs"
-import { SITE, fixtures, freePort, pairDevice } from "./link-fixtures.mjs"
+import { SITE, fixtures, pairDevice } from "./link-fixtures.mjs"
 
 const code = async promise => promise.then(() => null, error => error.code)
 
@@ -18,7 +18,7 @@ test("history.describe names this computer and its readers; history.read runs on
   writeFileSync(where.config, JSON.stringify({ machineId: "machine-1", workspaceId: "ws-1" }))
   for (const subject of ["a", "b"]) recordAction(where.data, { kind: "revive", actor: "recovery", subjectKind: "thread", subject, outcome: "ok" })
   const logger = { info() {}, warn() {} }
-  const served = await startLink({ where, env, siteOrigin: SITE, logger, port: await freePort(), tailscale: false })
+  const served = await startLink({ where, env, siteOrigin: SITE, logger, port: 0, tailscale: false })
   t.after(() => served.close())
 
   const phone = await pairDevice(env, "phone")

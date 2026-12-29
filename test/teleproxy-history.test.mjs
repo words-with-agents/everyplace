@@ -6,7 +6,7 @@ import { test } from "node:test"
 import { startLink } from "../cli/src/link.mjs"
 import { historyMethods } from "../cli/src/link-history.mjs"
 import { compact, openHistory, readEvents, readHistory, recordReport } from "../cli/src/teleproxy-history.mjs"
-import { SITE, fixtures, freePort, pairDevice } from "./link-fixtures.mjs"
+import { SITE, fixtures, pairDevice } from "./link-fixtures.mjs"
 
 const HOUR = 3_600_000
 const DAY = 24 * HOUR
@@ -108,7 +108,7 @@ test("a standard read pairing can read both Teleproxy histories without a hosted
   recordReport(db, [account()], { now: T0 })
   recordReport(db, [account({ credits: 0, creditExpiries: [] })], { now: T0 + HOUR })
   db.close()
-  const served = await startLink({ where, env, siteOrigin: SITE, logger: { info() {}, warn() {} }, port: await freePort(), tailscale: false })
+  const served = await startLink({ where, env, siteOrigin: SITE, logger: { info() {}, warn() {} }, port: 0, tailscale: false })
   t.after(() => served.close())
   const reader = (await pairDevice(env, "reader")).open()
   t.after(() => reader.close())
