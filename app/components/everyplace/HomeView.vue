@@ -23,9 +23,9 @@ if (import.meta.server) prioritizeText(injectHead())
 const { everyplaceBuilt } = useRuntimeConfig().public
 const now = useClock(15_000)
 const scope = useComputerScope()
-function openDoctor(id: string) {
+function openOn(id: string, view: View) {
   scope.value = id
-  emit("go", "doctor")
+  emit("go", view)
 }
 const EMPTY_ACCOUNTS: ProxyAccount[] = []
 const TELEPROXY_POLL_MS = 60_000
@@ -154,7 +154,7 @@ const diagnosticAttention = computed<DiagnosticRow[]>((previous) => {
   const at = now.value.getTime()
   const next = [
     ...machines.value.flatMap(machine => diagnoseMachines({ revision: props.workspace.revision, items: items.value, machines: [machine] }, at, everyplaceBuilt)
-      .map(({ icon, title, detail, level }) => ({ key: `machine:${machine.id}`, icon, title, detail, urgent: level === "act", open: () => openDoctor(machine.id) }))),
+      .map(({ icon, title, detail, level, view }) => ({ key: `machine:${machine.id}`, icon, title, detail, urgent: level === "act", open: () => openOn(machine.id, view) }))),
     ...itemFindings.value,
   ].sort((a, b) => Number(b.urgent) - Number(a.urgent))
   if (previous && previous.length === next.length && next.every((row, i) => {
@@ -211,7 +211,7 @@ const attention = computed(() => [
           <UiIcon :name="row.icon" class="size-5 shrink-0" :class="row.urgent ? 'text-action' : 'text-muted'" />
           <span class="min-w-0 flex-1">
             <span class="block truncate font-medium">{{ row.title }}</span>
-            <span class="block truncate text-xs text-muted" :title="row.detail">{{ row.detail }}</span>
+            <span class="block text-xs text-muted wrap-anywhere">{{ row.detail }}</span>
           </span>
           <UiIcon name="i-lucide-chevron-right" class="text-muted" />
         </button>
