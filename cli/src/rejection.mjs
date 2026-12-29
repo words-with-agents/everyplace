@@ -2,8 +2,8 @@ import { containsSecret } from "./redaction.mjs"
 
 // 401, 403, 408 and 429 say nothing about the input, so they stay "could not confirm".
 const NOT_ABOUT_INPUT = new Set([401, 403, 408, 429])
-const STATUS = /^\[?(?:(?:error|http|status)[ \t:]+)*(4\d\d)\b\]?[ \t]*(?:[:-][ \t]*)?([\s\S]*)$/i
-const STATUS_FIRST = /^\[?(?:(?:error|http|status)[ \t:]+)*\d{3}\b/i
+const STATUS = /^\[?(?:(?:error|http|status)[ \t:]+)*(4\d\d)\b(?![ \t]*\/[ \t]*\d)\]?[ \t]*(?:[:-][ \t]*)?([\s\S]*)$/i
+const STATUS_FIRST = /^\[?(?:(?:error|http|status)[ \t:]+)*\d{3}\b(?![ \t]*\/[ \t]*\d)/i
 const CODE = /^[A-Z][A-Z_]{2,30}$/
 const MAX_REASON = 200
 

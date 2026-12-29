@@ -309,6 +309,9 @@ test("a failure the tool wrote with a code and no status says why, without priva
   assert.equal(secret, "The tool refused the change (DROP_LIMIT_REACHED): Plan limit for [id] token. Verify the result before retrying.")
   assert.equal(script, "Read 1 (my-docs.get-page) was refused by the tool (DROP_LIMIT_REACHED): Nothing was created or changed. Plan limit for drops: 50/50. Nothing after it ran. Follow what the tool says before retrying.")
   const coded = (structuredContent: object, text = "private") => rejection({ isError: true, content: [{ type: "text", text }], structuredContent })
+  const usage = { code: "LIMIT", message: "100/100 drops used. Upgrade your plan." }
+  assert.deepEqual(coded(usage), { code: usage.code, reason: usage.message })
+  assert.deepEqual(coded(usage, "429/429 drops used"), { code: usage.code, reason: usage.message })
   // A status wins, so a 401, a 429 or a 5xx with a code stays withheld, and so does a code that could be a value.
   for (const status of [401, 429, 500]) assert.equal(coded({ code: "LIMIT", message: "private", status }), null)
   assert.equal(coded({ code: "LIMIT", message: "private" }, "500 Internal error"), null)
