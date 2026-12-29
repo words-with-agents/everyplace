@@ -966,8 +966,8 @@ test("a WebSocket upgrade gets 429 with Retry-After when every subscription is o
   await once(proxy, "listening")
   t.after(() => { proxy.close() })
   const url = new URL(`http://127.0.0.1:${(proxy.address() as AddressInfo).port}/v1/responses`)
-  const upgrade = () => new Promise<{ status: number, retry?: string, body: string }>((resolve, reject) => {
-    request(url, { headers: { "x-api-key": config.clientToken, connection: "Upgrade", upgrade: "websocket",
+  const upgrade = (headers = {}) => new Promise<{ status: number, retry?: string, body: string }>((resolve, reject) => {
+    request(url, { headers: { ...headers, "x-api-key": config.clientToken, connection: "Upgrade", upgrade: "websocket",
       "sec-websocket-version": "13", "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==" } })
       .once("response", response => {
         const chunks: Buffer[] = []
@@ -986,7 +986,13 @@ test("a WebSocket upgrade gets 429 with Retry-After when every subscription is o
   assert.match(JSON.parse(limited.body).error.message, /^Every Codex subscription is out of quota\. The first one is back in (3 d 0 h|2 d 23 h) \(.+\)\.$/)
   assert.ok(Math.abs(Number(limited.retry) - 3 * 86400) < 5)
   second.needsLogin = true
-  assert.deepEqual(await upgrade(), { status: 503, retry: undefined, body: "" })
+  assert.equal((await upgrade()).status, 503)
+  pool.acceptWebSocket(new Headers(), "retired", first)
+  first.credentials.cancelledSubscriptionEndsAt = new Date(now).toISOString()
+  const retired = await upgrade({ "x-codex-turn-state": "retired" })
+  assert.equal(retired.status, 503)
+  assert.equal(retired.retry, undefined)
+  assert.match(JSON.parse(retired.body).error.message, /subscription has ended. Start a new conversation/)
 })
 
 test("other sessions pinned to a depleted subscription also get an actionable quota failure", async t => {
@@ -1722,6 +1728,51 @@ test("Codex callers that say they are automated drain the tail, and the actor ne
   for (const headers of received) assert.equal(headers.get("whoacted-actor"), null)
 })
 
+test("confirmed Codex cancellation drains a started turn and isolates its continuation", async t => {
+  const model = "gpt-6.3-astra"
+  const sent: string[] = []
+  const pool = new Pool(fixture(t), {}, async (_, init) => {
+    assert.equal(JSON.parse(String(Buffer.from(init?.body as Uint8Array))).model, model)
+    sent.push(new Headers(init?.headers).get("chatgpt-account-id")!)
+    return new Response("data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } })
+  })
+  const [owner, other] = pool.accounts
+  const headers = new Headers({ session_id: "started" })
+  pool.acceptWebSocket(headers, "original", owner)
+  const post = (headers: Headers) => pool.request("/v1/responses", new URLSearchParams(), headers,
+    Buffer.from(JSON.stringify({ model })), AbortSignal.timeout(1000))
+  const started = await post(headers)
+  assert.equal(owner.busy, 1)
+  owner.credentials.cancelledSubscriptionEndsAt = new Date(Date.now() - 1).toISOString()
+  assert.equal(await pool.select({ model }, headers), undefined)
+  assert.equal(await (await post(new Headers())).text(), "data: [DONE]\n\n")
+  assert.equal(await started.text(), "data: [DONE]\n\n")
+  assert.equal(owner.busy, 0)
+  const auth = await manage(pool, "/auth-files", {})
+  assert.ok("files" in auth && auth.files && "disabled" in auth.files[0] && auth.files[0].disabled)
+  await assert.rejects(pool.quota(owner), /subscription has ended/)
+  headers.set("x-codex-turn-state", "original")
+  const stopped = await post(headers)
+  assert.equal(stopped.status, 503)
+  assert.match((await stopped.json()).error.message, /subscription has ended/i)
+  assert.deepEqual(sent, [owner.credentials.account_id, other.credentials.account_id])
+})
+
+test("a cancelled Codex subscription cannot rescue a limited session or mask its reset", async t => {
+  const pool = new Pool(fixture(t), {})
+  const [owner, ended] = pool.accounts
+  const now = Date.now()
+  const reset = now + 3600_000
+  const model = "gpt-6.3-astra"
+  ended.checked = now
+  ended.week = { left: 93, renews: reset }
+  ended.credentials.cancelledSubscriptionEndsAt = new Date(now).toISOString()
+  pool.usageLimit(new Headers({ session_id: "limited" }), owner, reset)
+  assert.equal(pool.recoverCodex({ sessionId: "limited", failedAt: new Date(now).toISOString(), model }), false)
+  assert.equal(await pool.select({ model }, new Headers()), undefined)
+  assert.equal(pool.depletedUntil({ model }, new Headers()), reset)
+})
+
 test("Codex loads confirmed cancellation dates separately from token expiry", async t => {
   const dir = fixture(t)
   const path = join(dir, "codex-c.json")
@@ -1898,4 +1949,51 @@ test("Pool.select skips subscriptionEnds for pinned owners, applies new subscrip
     AbortSignal.timeout(1000),
   )
   assert.equal(res.status, 200)
+})
+
+test("an open WebSocket drains the current response but refuses another turn after cancellation", { timeout: 5000 }, async t => {
+  const dir = fixture(t)
+  const pool = new Pool(dir, {})
+  const owner = pool.accounts[0]
+  pool.acceptWebSocket(new Headers({ session_id: "live" }), undefined, owner)
+  const provider = createServer()
+  const received: Buffer[] = []
+  provider.on("upgrade", (_, peer) => {
+    t.after(() => { peer.destroy() })
+    peer.write("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n")
+    peer.on("data", chunk => {
+      received.push(chunk)
+      if (received.length === 1) {
+        owner.credentials.cancelledSubscriptionEndsAt = new Date(0).toISOString()
+        const done = Buffer.from('{"type":"response.completed"}')
+        peer.write(Buffer.concat([Buffer.from([0x81, done.length]), done]))
+      } else peer.end()
+    })
+    peer.on("end", () => peer.destroy())
+  })
+  provider.listen(0, "127.0.0.1")
+  await once(provider, "listening")
+  t.after(() => { provider.close() })
+  const upstream = pool.upstream.bind(pool)
+  pool.upstream = (...args) => ({ ...upstream(...args), target: new URL(`http://127.0.0.1:${(provider.address() as AddressInfo).port}`) })
+  const config = loadConfig({ TELEPROXY_CLIENT_TOKEN: "client".repeat(8), TELEPROXY_POOL_DIR: dir })
+  config.pool = pool
+  const server = createTeleproxy(config, () => {})
+  server.listen(0, "127.0.0.1")
+  await once(server, "listening")
+  t.after(() => { server.close() })
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/responses`
+  const req = request(url, { headers: { "x-api-key": config.clientToken, session_id: "live", connection: "Upgrade",
+    upgrade: "websocket", "sec-websocket-version": "13", "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==" } })
+  req.end()
+  const [, socket] = await once(req, "upgrade")
+  t.after(() => { socket.destroy() })
+  const create = Buffer.from('{"type":"response.create"}')
+  const turn = Buffer.concat([Buffer.from([0x81, 0x80 | create.length, 0, 0, 0, 0]), create])
+  socket.write(turn)
+  const [response] = await once(socket, "data")
+  assert.match(response.toString(), /response.completed/)
+  socket.write(turn)
+  await once(socket, "end")
+  assert.deepEqual(Buffer.concat(received), turn)
 })

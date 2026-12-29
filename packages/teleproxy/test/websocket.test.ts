@@ -5,6 +5,8 @@ import { createServer, request, type IncomingMessage, type Server } from "node:h
 import type { AddressInfo } from "node:net"
 import type { Duplex } from "node:stream"
 import { test, type TestContext } from "node:test"
+import { guardTurns } from "../src/websocket.ts"
+import { observeWebSocketTurnState } from "../src/continuations.ts"
 import { createTeleproxy, loadConfig, type TeleproxyConfig } from "../src/server.ts"
 
 // The handshake example from RFC 6455, section 1.3.
@@ -326,4 +328,21 @@ test("cancelling while the upgrade is pending closes the provider connection", {
   await ended
   assert.equal(attempts.length, 1)
   assert.equal(JSON.parse(log[0]).status, 499)
+})
+
+test("a split masked turn drains before a pipelined post-deadline turn closes the socket", () => {
+  let ended = false
+  let closed = false
+  const guard = guardTurns(() => ended, () => { closed = true })
+  const observe = observeWebSocketTurnState(() => {}, undefined, guard.done)
+  const turn = frame({ type: "response.create" }, true)
+  guard.stream.write(turn.subarray(0, 1))
+  ended = true
+  guard.stream.write(Buffer.concat([turn.subarray(1), turn]))
+  assert.deepEqual(guard.stream.read(), turn)
+  assert.equal(closed, false)
+  observe(frame({ type: "response.output_text.delta" }))
+  assert.equal(closed, false)
+  observe(frame({ type: "response.completed" }))
+  assert.equal(closed, true)
 })

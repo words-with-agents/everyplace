@@ -8,9 +8,13 @@ import { pollClaude } from "./claude-usage.ts"
 import { replaceFile } from "./claude-launch.mjs"
 import { chatRequest, chatReply } from "./chat.ts"
 import { applySubscriptionEnds } from "./subscriptions.ts"
-import { accountExpiresAt, fresh, readAccounts, type Account } from "./accounts.ts"
+import { accountExpiresAt, fresh, readAccounts, subscriptionEnded, type Account } from "./accounts.ts"
 import { attachCloseHook, createNodeStreamResponse, discardLimitResponse, pinnedRejection, trackResponseIds, turnStateHeader } from "./continuations.ts"
 import { affinityKey, affinityTtl, backAt, parseLimits, remaining, Router, type Caller, type Window } from "./routing.ts"
+
+function canRoute(account: Account, now: number) {
+  return !account.needsLogin && !subscriptionEnded(account, now)
+}
 
 const codexApi = "https://chatgpt.com/backend-api/codex"
 const quotaBase = "https://chatgpt.com/backend-api/wham/"
@@ -651,6 +655,7 @@ export class Pool {
     const reset = operation === "rate-limit-reset-credits/consume"
     if (reset && (!requestId || !this.resetsEnabled)) throw new Error("Reset disabled")
     const now = Date.now()
+    if (subscriptionEnded(account, now)) throw new Error("Codex subscription has ended")
     if (operation === "usage" && (account.checkAfter ?? 0) > now) throw new Error("Quota check cooling down")
     if (credits && (this.#creditRetryAt.get(account) ?? 0) > now) throw new Error("Credit check cooling down")
     await fresh(account, this.env, this.http)
@@ -739,8 +744,8 @@ export class Pool {
   // Another thread on the same depleted account can hit its pin before it sees a provider error.
   pinnedLimit(payload: ModelBody, headers: Headers) {
     const owner = this.#continuation(payload, headers)
-    if (!owner || owner.needsLogin) return
     const now = Date.now()
+    if (!owner || !canRoute(owner, now)) return
     if (owner.usageBlockedUntil && owner.usageBlockedUntil > now)
       return this.usageLimit(headers, owner, owner.usageBlockedUntil)
     // With both windows spent, the subscription is back only when the later one renews.
@@ -751,7 +756,7 @@ export class Pool {
   // For a conversation pinned to a depleted subscription. The pinned one is already blocked, so it never counts as another.
   pinnedUsageError(until: number, model?: string) {
     const now = Date.now()
-    const others = this.accounts.some(a => !a.needsLogin && a.blockedUntil <= now && remaining(a, now, model).left > 0)
+    const others = this.accounts.some(a => canRoute(a, now) && a.blockedUntil <= now && remaining(a, now, model).left > 0)
     return usageError(until, { others })
   }
 
@@ -766,7 +771,7 @@ export class Pool {
     if (owner && owner !== limit.account) return false
     applySubscriptionEnds(this.dir, this.accounts, now)
     const candidates = this.accounts.filter(a => a.credentials.account_id !== limit.account.credentials.account_id &&
-      !a.needsLogin && accountExpiresAt(a) > now + 60_000 &&
+      canRoute(a, now) && accountExpiresAt(a) > now + 60_000 &&
       a.checked && now - a.checked <= quotaInterval + 60_000 &&
       [a.session, a.week].some(w => w && (!w.renews || w.renews > now)))
     const next = this.router.choose(candidates, "codex", model, undefined, now)
@@ -814,9 +819,8 @@ export class Pool {
     for (;;) {
       const now = Date.now()
       if (!owner && this.accounts.length > 1) applySubscriptionEnds(this.dir, this.accounts, now)
-      const candidates = owner
-        ? (!owner.needsLogin && !exclude.has(owner.id) ? [owner] : [])
-        : this.accounts.filter(account => !account.needsLogin && !exclude.has(account.id))
+      const candidates = (owner ? [owner] : this.accounts).filter(a =>
+        canRoute(a, now) && !exclude.has(a.id))
       const account = this.router.choose(candidates, "codex", model, key, now, { caller, fresh: !owner, place: !owner })
       if (!account) return
       try {
@@ -832,9 +836,10 @@ export class Pool {
   // A cooldown alone (a failed refresh, a rate limit) is not a usage limit, and an account that needs a sign-in can return at any time.
   depletedUntil(payload: ModelBody, headers: Headers) {
     const now = Date.now()
-    if (this.#continuation(payload, headers) !== undefined || !this.accounts.length) return
-    if (!this.accounts.every(a => !a.needsLogin && ((a.usageBlockedUntil ?? 0) > now || remaining(a, now, payload.model).refill > now))) return
-    const back = this.#back(this.accounts, now, payload.model)
+    if (this.#continuation(payload, headers) !== undefined) return
+    const accounts = this.accounts.filter(a => !subscriptionEnded(a, now))
+    if (!accounts.length || !accounts.every(a => !a.needsLogin && ((a.usageBlockedUntil ?? 0) > now || remaining(a, now, payload.model).refill > now))) return
+    const back = this.#back(accounts, now, payload.model)
     return Number.isFinite(back) ? back : undefined
   }
 
@@ -846,9 +851,11 @@ export class Pool {
   unavailable(payload: ModelBody, headers: Headers) {
     const owner = this.#continuation(payload, headers)
     if (owner === null) return "Teleproxy no longer knows which Codex subscription started this conversation, so it cannot continue it. Start a new conversation."
-    const accounts = owner ? [owner] : this.accounts
-    if (!accounts.length) return "No Codex subscription is connected. Run `everyplace teleproxy login codex <name>` to add one."
     const now = Date.now()
+    if (owner && subscriptionEnded(owner, now)) return "This conversation’s Codex subscription has ended. Start a new conversation with an active subscription."
+    const accounts = owner ? [owner] : this.accounts.filter(a => !subscriptionEnded(a, now))
+    if (!accounts.length && this.accounts.length) return "All Codex subscriptions have ended. Connect an active subscription."
+    if (!accounts.length) return "No Codex subscription is connected. Run `everyplace teleproxy login codex <name>` to add one."
     const signedIn = accounts.filter(a => !a.needsLogin)
     const signin = accounts.length - signedIn.length
     const back = this.#back(signedIn, now, payload.model)
@@ -966,8 +973,9 @@ export class Pool {
         account.blockedUntil = Math.max(account.blockedUntil, retryAt(result.headers.get("retry-after"), Date.now()))
         excluded.add(account.id)
         // No replay of a continuation, a network failure, or a started stream.
-        if (continuation || !this.accounts.some(a => !a.needsLogin && !excluded.has(a.id)
-          && a.blockedUntil <= Date.now() && remaining(a, Date.now(), payload.model).left > 0)) {
+        const now = Date.now()
+        if (continuation || !this.accounts.some(a => canRoute(a, now) && !excluded.has(a.id)
+          && a.blockedUntil <= now && remaining(a, now, payload.model).left > 0)) {
           if (endpoint !== "/v1/responses") return result
           if (!continuation) return trackResponseIds(result, () => {}, limited)
           return pinnedRejection(result, limited, () => {
@@ -993,7 +1001,7 @@ export class Pool {
       while (index < this.accounts.length) {
         const account = this.accounts[index++]
         const now = Date.now()
-        if (account.needsLogin || account.blockedUntil > now || (account.checkAfter ?? 0) > now) continue
+        if (!canRoute(account, now) || account.blockedUntil > now || (account.checkAfter ?? 0) > now) continue
         try {
           if (accountExpiresAt(account) <= now + refreshLead)
             await fresh(account, this.env, this.http, refreshLead)
@@ -1023,7 +1031,7 @@ export class Pool {
   async warm(account: Account, now: number) {
     const model = this.env.TELEPROXY_CODEX_WARM_MODEL
     const week = account.week
-    if (!model || account.needsLogin || this.env.TELEPROXY_POOL_READ_ONLY === "1" || !week || !account.checked || now - account.checked > quotaInterval
+    if (!model || !canRoute(account, now) || this.env.TELEPROXY_POOL_READ_ONLY === "1" || !week || !account.checked || now - account.checked > quotaInterval
       || !remaining(account, now, model).left) return
     await fresh(account, this.env, this.http)
     if (account.busy || account.lastUsed >= account.checked || account.blockedUntil > now || account.week !== week

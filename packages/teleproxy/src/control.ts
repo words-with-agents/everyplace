@@ -1,7 +1,7 @@
 import { chmodSync, lstatSync, unlinkSync } from "node:fs"
 import { createServer, request } from "node:http"
 import { join } from "node:path"
-import { logout, readAccounts } from "./accounts.ts"
+import { logout, readAccounts, subscriptionEnded } from "./accounts.ts"
 import { built } from "./built.ts"
 import { claudeProfiles } from "./claude.ts"
 import { claudeCooldowns, closeClaudeRotation, selectClaudeAsync, type ClaudeSelection } from "./claude-rotation.ts"
@@ -75,10 +75,11 @@ export async function manage(pool: Pool, path: string, input: ClaudeSelection & 
     id: a.id, provider: a.provider, name: a.credentials.localName, session: a.session, week: a.week, checked: a.checked,
     retriesAt: a.blockedUntil > Date.now() ? a.blockedUntil : undefined,
     lastWarmAttempt: pool.history[a.id]?.at,
-    state: a.needsLogin ? "signin" : a.blockedUntil > Date.now() ? "cooldown" : a.checked ? "ready" : "unchecked",
+    state: subscriptionEnded(a, now) ? "paused" : a.needsLogin ? "signin" : a.blockedUntil > Date.now() ? "cooldown" : a.checked ? "ready" : "unchecked",
   })), ...profiles()]
   if (path === "/auth-files") return { resetsEnabled: pool.resetsEnabled, files: [...accounts.map(a => ({
-    id: a.id, provider: a.provider, auth_index: a.id, unavailable: !!a.needsLogin || a.blockedUntil > Date.now(),
+    id: a.id, provider: a.provider, auth_index: a.id, disabled: subscriptionEnded(a, now) || undefined,
+    unavailable: !!a.needsLogin || a.blockedUntil > now,
     note: a.credentials.localName && "alias: " + a.credentials.localName,
     id_token: { chatgpt_account_id: a.id },
   })), ...profiles().map(profile => ({

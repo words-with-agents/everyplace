@@ -2,7 +2,7 @@ import { createHash } from "node:crypto"
 import { Agent as HttpAgent, request as httpRequest, type IncomingMessage } from "node:http"
 import { Agent as HttpsAgent, request as httpsRequest } from "node:https"
 import { Socket } from "node:net"
-import { Readable, type Duplex } from "node:stream"
+import { Readable, Transform, type Duplex } from "node:stream"
 import { codexResponseHeaders, discardLimitResponse, observeWebSocketTurnState, turnStateHeader, type OnLimit } from "./continuations.ts"
 
 const websocketGuid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -15,7 +15,7 @@ export function upgradeResponses(
   client: Duplex,
   head: Buffer,
   options: { target: URL, headers: Headers, timeoutMs: number, id: string, finish: (status: number) => void,
-    onOpen?: (turnState: string | undefined) => void, onTurnState?: (turnState: string) => void, onLimit?: OnLimit },
+    ended?: () => boolean, onOpen?: (turnState: string | undefined) => void, onTurnState?: (turnState: string) => void, onLimit?: OnLimit },
 ): void {
   const { target, headers, timeoutMs, id, finish } = options
   const key = req.headers["sec-websocket-key"]
@@ -81,7 +81,13 @@ export function upgradeResponses(
     options.onOpen?.(typeof turnState === "string" ? turnState : undefined)
     const forwarded = codexResponseHeaders.filter(name => response.headers[name]).map(name => `${name}: ${response.headers[name]}\r\n`).join("")
     const handshake = `HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: ${accept}\r\nx-teleproxy-request-id: ${id}\r\n${forwarded}\r\n`
-    const observe = options.onTurnState && observeWebSocketTurnState(options.onTurnState, options.onLimit)
+    const guard = options.ended && guardTurns(options.ended, () => {
+      peer.destroy()
+      const reason = Buffer.from("Codex subscription has ended. Start a new conversation with an active subscription.")
+      // Policy violation (1008), followed by the UTF-8 close reason.
+      client.end(Buffer.concat([Buffer.from([0x88, reason.length + 2, 0x03, 0xf0]), reason]))
+    })
+    const observe = options.onTurnState && observeWebSocketTurnState(options.onTurnState, options.onLimit, guard?.done)
     if (peerHead.length) {
       observe?.(peerHead)
       const headBuf = Buffer.from(handshake)
@@ -89,10 +95,64 @@ export function upgradeResponses(
     } else {
       client.write(handshake)
     }
-    if (head.length) peer.write(head)
-    client.pipe(peer).pipe(client)
+    peer.pipe(client)
+    guard?.stream.pipe(peer)
+    const input = guard?.stream ?? peer
+    if (head.length) input.write(head)
+    client.pipe(input)
     if (observe) peer.on("data", observe)
     settle(101)
   })
   upstream.end()
+}
+
+// Responses starts a turn with a data message. Track only frame boundaries so
+// large masked prompts stream through without copying or decoding their payloads.
+export function guardTurns(ended: () => boolean, close: () => void) {
+  const header = Buffer.alloc(10)
+  let used = 0
+  let remaining = 0
+  let active = false
+  let rejected = false
+  const stream = new Transform({
+    transform(chunk: Buffer, _, callback) {
+      if (rejected) return callback()
+      let offset = 0
+      while (offset < chunk.length) {
+        if (remaining) {
+          const count = Math.min(remaining, chunk.length - offset)
+          remaining -= count
+          offset += count
+          continue
+        }
+        if (!used) {
+          const opcode = chunk[offset] & 15
+          if (opcode === 1 || opcode === 2) {
+            if (ended()) {
+              rejected = true
+              if (offset) this.push(chunk.subarray(0, offset))
+              if (!active) close()
+              return callback()
+            }
+            active = true
+          }
+        }
+        header[used++] = chunk[offset++]
+        if (used < 2) continue
+        const code = header[1] & 127
+        if (used < (code === 127 ? 10 : code === 126 ? 4 : 2)) continue
+        const length = code === 127 ? Number(header.readBigUInt64BE(2)) : code === 126 ? header.readUInt16BE(2) : code
+        remaining = length + (header[1] & 128 ? 4 : 0)
+        used = 0
+      }
+      callback(null, chunk)
+    },
+  })
+  return {
+    stream,
+    done() {
+      active = false
+      if (rejected) close()
+    },
+  }
 }
