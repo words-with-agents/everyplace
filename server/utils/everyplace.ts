@@ -2302,7 +2302,7 @@ function machineSyncSet(report: DeviceReport, revision: number | SQL<number>, no
     // A poll without them means nothing changed since the last report.
     ...(report.modelReport && { modelReport: report.modelReport }),
     ...(report.agentFiles && { agentFiles: report.agentFiles }),
-    setup: report.setup ? { ...report.setup, memoryPressure: report.memoryPressure } : null,
+    setup: report.setup ? { ...report.setup, memoryPressure: report.memoryPressure, runs: report.runs } : null,
   }
 }
 

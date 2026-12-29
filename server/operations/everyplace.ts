@@ -318,7 +318,7 @@ export default [
   }),
   defineOperation({
     name: "everyplace.create-webhook", section, kind: "write", exclude: { mcp: "The returned URL holds the only credential." },
-    description: "Create a webhook. Pass name, prompt, provider, model, project and optionally machineId (omit for any computer with quota), worktreeBase, options, fields, filters, replayKey, signature, maxPerHour and maxAgeSeconds. The returned URL holds the only credential and is shown once.",
+    description: "Create a webhook. Pass name and prompt. Optionally pass provider and model together (omit both for the computer's default agent), project (omit to work in a folder Everyplace keeps for this), machineId (omit for any computer with quota), worktreeBase, options, fields, filters, replayKey, signature, maxPerHour and maxAgeSeconds. The returned URL holds the only credential and is shown once.",
     input: WebhookBody, cli: workspace,
     async run(input, { app }) {
       const { db, user, by } = await session(app)
@@ -367,7 +367,7 @@ export default [
   }),
   defineOperation({
     name: "everyplace.create-task", section, kind: "write", exclude: { mcp: taskByPerson },
-    description: "Create a scheduled task. Pass name, prompt, provider, model, project, schedule ({ every: hour, 6h, day or week, at: HH:MM, days: 0-6 with 0 for Sunday, timeZone }) and optionally machineId (omit for any computer with quota), worktreeBase and options.",
+    description: "Create a scheduled task. Pass name, prompt and schedule ({ every: hour, 6h, day or week, at: HH:MM, days: 0-6 with 0 for Sunday, timeZone }). Optionally pass provider and model together (omit both for the computer's default agent), project (omit to work in a folder Everyplace keeps for this), machineId (omit for any computer with quota), worktreeBase and options.",
     input: TaskBody, cli: workspace,
     async run(input, { app }) {
       const { db, user, by } = await session(app)
@@ -377,7 +377,7 @@ export default [
   }),
   defineOperation({
     name: "everyplace.update-task", section, kind: "write", exclude: { mcp: taskByPerson },
-    description: "Change a scheduled task. Pass only what changes: name, prompt, provider, model, options, project, worktreeBase, machineId (null for any computer), schedule or enabled.",
+    description: "Change a scheduled task. Pass only what changes: name, prompt, provider, model, options, project, worktreeBase, machineId (null for any computer), schedule or enabled. An empty provider, model or project leaves it to the computer.",
     input: TaskUpdate, cli: { positional: ["id", "taskId"] },
     async run(input, { app }) {
       const { db, user, by } = await session(app)

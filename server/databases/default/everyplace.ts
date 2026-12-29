@@ -134,7 +134,7 @@ export const everyplaceMachines = sqliteTable(
     /** Each agent's global instruction file and memory, as the computer last reported them. */
     modelReport: text("model_report", { mode: "json" }).$type<ModelStatus>(),
     agentFiles: text("agent_files", { mode: "json" }).$type<AgentFiles>(),
-    setup: text("setup", { mode: "json" }).$type<InferOutput<typeof MachineSetup> & Pick<InferOutput<typeof SyncBody>, "memoryPressure">>(),
+    setup: text("setup", { mode: "json" }).$type<InferOutput<typeof MachineSetup> & Pick<InferOutput<typeof SyncBody>, "memoryPressure" | "runs">>(),
     // One 12-char digest or dirty sentinel per computer, overwritten lazily on read.
     blobTag: text("blob_tag"),
     createdAt: integer("created_at").notNull(),
@@ -401,6 +401,7 @@ export const webhooks = sqliteTable("webhooks", {
   signature: text("signature", { mode: "json" }).$type<WebhookSignature>(),
   prompt: text("prompt").notNull(),
   fields: text("fields", { mode: "json" }).$type<Record<string, string>>(),
+  /** An empty provider, model or project is left to the computer that takes the run. */
   provider: text("provider").notNull(),
   model: text("model").notNull(),
   options: text("options", { mode: "json" }).$type<Record<string, string>>().notNull(),

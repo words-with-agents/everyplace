@@ -11,8 +11,8 @@ import { listActions } from "../cli/src/actions.mjs"
 // @ts-expect-error plain JavaScript package
 import { main, paths, syncOnce } from "../cli/src/main.mjs"
 // @ts-expect-error plain JavaScript package
-import { buildPrompt, execute, runners, settled, takeWebhooks } from "../cli/src/webhooks.mjs"
-import { webhookDeliveries, webhooks } from "../server/databases/default/everyplace.ts"
+import { buildPrompt, execute, plan, runners, signedInRunners, setWebhooks, settled, takeWebhooks } from "../cli/src/webhooks.mjs"
+import { everyplaceMachines, webhookDeliveries, webhooks } from "../server/databases/default/everyplace.ts"
 import { createTask, TaskBody } from "../server/utils/tasks.ts"
 import { createWebhook, receiveWebhook, WebhookBody } from "../server/utils/webhooks.ts"
 import { deviceServer, privateWorkspaces, testDb } from "./helpers.ts"
@@ -59,8 +59,8 @@ async function setup(t: TestContext, names: string[], behavior: Record<string, s
     await receiveWebhook(db, { id: id!, token: token! }, new Request("https://example.org/api/hooks/x", { method: "POST", body: JSON.stringify(body) }))
     return made.id
   }
-  const poll = async () => {
-    await syncOnce({ config, where, since: -1, applied: -1, log, env, hooks: () => takeWebhooks({ post: realPost(server.url), config, where, env, log }) })
+  const poll = async (post = realPost(server.url)) => {
+    await syncOnce({ config, where, since: -1, applied: -1, log, env, hooks: (agents: Record<string, boolean>) => takeWebhooks({ agents, post, config, where, env, log }) })
     await settled()
   }
   const delivery = async () => (await db.select().from(webhookDeliveries).where(eq(webhookDeliveries.outcome, "accepted")))[0]!
@@ -68,7 +68,7 @@ async function setup(t: TestContext, names: string[], behavior: Record<string, s
   return { db, root, env, where, config, approve: server.approve, logs, send, poll, delivery, read, ws: ws! }
 }
 
-const realPost = (server: string) => async (_server: string, path: string, body: unknown, token: string) => {
+const realPost = (server: string) => async (_server: string, path: string, body: { action: string }, token: string) => {
   const res = await fetch(new URL(path, server), { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}` }, body: JSON.stringify(body) })
   return res.json()
 }
@@ -151,7 +151,7 @@ test("without T3, Codex reports the thread id it prints", async (t) => {
 })
 
 test("a run that fails says why, and a request this computer cannot honor is refused instead of changed", async (t) => {
-  const s = await setup(t, ["claude"], { claude: 'echo "Out of credits." >&2; exit 1' })
+  const s = await setup(t, ["claude"], { claude: '[ "$1" = auth ] && exit 0; echo "Out of credits." >&2; exit 1' })
   const project = join(s.root, "project")
   mkdirSync(project)
   await s.send({ project })
@@ -161,9 +161,57 @@ test("a run that fails says why, and a request this computer cannot honor is ref
   const rows = await s.db.select().from(webhookDeliveries).orderBy(webhookDeliveries.at)
   assert.deepEqual(rows.map(r => [r.state, r.detail]), [
     ["failed", "Out of credits."],
-    ["failed", "Model options and worktrees need T3 on this computer."],
+    ["queued", null],
   ])
-  assert.deepEqual(listActions(s.where.data, { kind: "webhook_run" }).map((a: { outcome: string }) => a.outcome).sort(), ["failed", "skipped"])
+  assert.deepEqual(listActions(s.where.data, { kind: "webhook_run" }).map((a: { outcome: string }) => a.outcome).sort(), ["failed"])
+})
+
+const open = { provider: undefined, model: undefined, project: undefined }
+
+test("with only a name and a prompt, the run goes to the first agent that is signed in, in a folder of its own", async (t) => {
+  const signedOut = 'if [ "$1" = auth ]; then echo \'{"loggedIn": false}\'; exit 1; fi; echo started >> "$0.started"'
+  const s = await setup(t, ["claude", "codex"], { claude: signedOut })
+  await s.send(open)
+  await main(["webhooks", "enable"], { env: s.env, log: () => {} })
+  await s.poll()
+  // Codex refuses a folder without Git unless it is told to go on.
+  assert.deepEqual(s.read("codex.args").trim().split("\n"), ["exec", "--json", "--skip-git-repo-check", "-"])
+  assert.ok(s.read("codex.cwd").trim().endsWith("/data/tasks"))
+  assert.equal(existsSync(join(s.root, "bin/claude.started")), false)
+  const row = await s.delivery()
+  assert.deepEqual([row.state, row.runner], ["finished", "codex"])
+  const [machine] = await s.db.select({ setup: everyplaceMachines.setup }).from(everyplaceMachines)
+  assert.deepEqual(machine!.setup!.runs, { on: true, agents: { claude: false, codex: true } })
+})
+
+test("with T3 and no project, the thread starts in Everyplace's own T3 project with T3's default model", async (t) => {
+  const s = await setup(t, ["t3"], { t3: 'printf "%s " "$@" >> "$0.calls"; echo >> "$0.calls"; [ "$1" = project ] && { echo "ProjectAlreadyExistsError" >&2; exit 1; }; echo "Thread thr_1" >&2' })
+  await s.send(open)
+  await main(["webhooks", "enable"], { env: s.env, log: () => {} })
+  await s.poll()
+  const folder = join(s.where.data, "tasks")
+  assert.deepEqual(s.read("bin/t3.calls").trimEnd().split("\n").map(line => line.trim()), [
+    `project add ${folder} --title Everyplace`,
+    `thread start ${folder} - --title Webhook: Pull requests --wait`,
+  ])
+  assert.equal((await s.delivery()).state, "finished")
+})
+
+test("a worktree without a project is refused, and a computer nobody signed in on leaves the run waiting", async (t) => {
+  const s = await setup(t, ["claude"], { claude: 'echo \'{"loggedIn": false}\'; exit 1' })
+  await s.send(open)
+  await main(["webhooks", "enable"], { env: s.env, log: () => {} })
+  await s.poll()
+  assert.equal((await s.delivery()).state, "queued")
+  assert.match(plan({ worktreeBase: "main", ownFolder: true, options: {} }, { t3: true }).error, /needs a project/)
+})
+
+test("a computer that keeps runs off starts no agent to report about it", async (t) => {
+  const s = await setup(t, ["claude", "codex"])
+  await s.poll()
+  assert.deepEqual([existsSync(join(s.root, "claude.args")), existsSync(join(s.root, "codex.args"))], [false, false])
+  const [machine] = await s.db.select({ setup: everyplaceMachines.setup }).from(everyplaceMachines)
+  assert.deepEqual(machine!.setup!.runs, { on: false, agents: {} })
 })
 
 test("the data block fence changes every time and nothing in the request can close it", () => {
@@ -203,8 +251,7 @@ test("nothing runs when the start can't be confirmed, so a lapsed claim never ru
     if (body.action === "report") throw new Error("offline")
     return post(server, path, body, token)
   }
-  await takeWebhooks({ post: offline, config: s.config, where: s.where, env: s.env, log: () => {} })
-  await settled()
+  await s.poll(offline)
   assert.equal(existsSync(join(s.root, "t3.args")), false)
   assert.equal((await s.delivery()).state, "claimed")
 
@@ -403,4 +450,30 @@ test("execute delivers exact lines across chunk boundaries, CRLF, split UTF-8, E
   t.mock.timers.tick(2 * 60 * 60_000)
   const timed = await pending
   assert.equal(timed.timedOut, true)
+})
+
+test("a failed authentication probe leaves the working alternative available", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "auth-probe-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const bin = fakeBinaries(root, ["claude", "codex"], { claude: "exit 1" })
+  const agents = await signedInRunners({ claude: true, codex: true }, { PATH: `${bin}:/usr/bin:/bin` })
+  assert.deepEqual(agents, { claude: false, codex: true })
+})
+
+test("a conflicting tasks file produces a failed delivery report", async (t) => {
+  const data = mkdtempSync(join(tmpdir(), "tasks-file-"))
+  t.after(() => rmSync(data, { recursive: true, force: true }))
+  const where = { data }
+  const config = { server: "https://example.test", token: "test" }
+  setWebhooks(where, config, true)
+  writeFileSync(join(data, "tasks"), "")
+  const reports: string[] = []
+  const post = async (_server: string, _path: string, body: { action: string; status: string; detail: string }) => {
+    if (body.action === "claim") return { deliveries: [{ id: "delivery", webhook: { id: "hook", name: "Test" }, project: "" }] }
+    reports.push(body.status + " " + body.detail)
+    return { recorded: true }
+  }
+  await takeWebhooks({ post, config, where, env: { PATH: data }, log() {} })
+  await settled()
+  assert.match(reports[0]!, /^failed Could not create the tasks folder/)
 })

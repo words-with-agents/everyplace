@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process"
+import { execFile, spawn } from "node:child_process"
 import { ACTOR_ENV, encodeActor } from "whoacted"
 import { randomBytes, randomUUID } from "node:crypto"
 import { accessSync, constants, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
@@ -50,6 +50,32 @@ export function hasRunner(name, env = process.env) {
 
 export function installedRunners(env = process.env) {
   return { t3: hasRunner("t3", env), claude: hasRunner("claude", env), codex: hasRunner("codex", env) }
+}
+
+// Each CLI says whether it is signed in without starting a session. `--json` makes a Claude Code too old
+// for `auth status` stop at the unknown option instead of taking the words as a prompt.
+const SIGN_IN_CHECKS = {
+  claude: { args: ["auth", "status", "--json"], signedOut: /"loggedIn":\s*false/ },
+  codex: { args: ["login", "status"], signedOut: /not logged in/i },
+}
+
+/** The installed CLIs, each with whether it is signed in. A failed check cannot confirm readiness. */
+export async function signedInRunners(found, env = process.env) {
+  const names = Object.keys(SIGN_IN_CHECKS).filter(name => found[name])
+  return Object.fromEntries(await Promise.all(names.map(name => new Promise((resolve) => {
+    const { args, signedOut } = SIGN_IN_CHECKS[name]
+    const child = execFile(name, args, { env, timeout: 5000 }, (error, stdout, stderr) => resolve([name, !error && !signedOut.test(stdout + stderr)]))
+    child.stdin.on("error", () => {})
+    child.stdin.end()
+  }))))
+}
+
+/** What the workspace can know about runs on this computer. Off, it says no more than that. */
+export async function runsReport(where, config, env = process.env) {
+  if (!webhookSettings(where, config)) return { on: false, agents: {} }
+  const found = installedRunners(env)
+  if (found.t3) return { on: true, agents: { t3: true } }
+  return { on: true, agents: await signedInRunners(found, env) }
 }
 
 /** Provider instance ids are free-form in T3, so a Claude or Codex family is inferred from the name. */
@@ -140,8 +166,8 @@ async function t3Binding(thread, d, cwd, env) {
   } catch {
     return null
   }
-  if (!availableThread(view, thread) || view.projectId !== d.project || view.providerInstanceId !== d.provider ||
-    view.model !== d.model || typeof view.runtimeMode !== "string" || !view.runtimeMode) return null
+  if (!availableThread(view, thread) || view.projectId !== d.project || (d.provider && view.providerInstanceId !== d.provider) ||
+    (d.model && view.model !== d.model) || typeof view.runtimeMode !== "string" || !view.runtimeMode) return null
   return threadBinding(view)
 }
 
@@ -160,6 +186,8 @@ export const runners = {
       return result.code === 0 ? { status: "finished", sessionId: d.resume }
         : { status: "failed", sessionId: d.resume, detail: "T3 did not confirm the follow-up. Check the thread." }
     }
+    // Without a project the thread needs one of its own. Adding it again only says that it exists.
+    if (d.ownFolder) await execute("t3", ["project", "add", d.project, "--title", "Everyplace"], { env, input: "" })
     const args = ["thread", "start", d.project, "-", ...(d.provider ? ["--provider", d.provider] : []), ...(d.model ? ["--model", d.model] : []),
       ...Object.entries(d.options).flatMap(([id, value]) => ["--option", `${id}=${value}`]),
       ...(d.worktreeBase ? ["--worktree", d.worktreeBase] : []), "--title", d.title, "--wait"]
@@ -198,7 +226,7 @@ export const runners = {
         if (event.type === "thread.started" && typeof event.thread_id === "string") started(sessionId = event.thread_id)
       } catch {}
     }
-    const result = await execute("codex", ["exec", ...(d.resume ? ["resume"] : []), "--json", ...(d.model ? ["--model", d.model] : []), ...(d.resume ? [d.resume] : []), "-"], { cwd, input, env, onLine })
+    const result = await execute("codex", ["exec", ...(d.resume ? ["resume"] : []), "--json", ...(d.ownFolder ? ["--skip-git-repo-check"] : []), ...(d.model ? ["--model", d.model] : []), ...(d.resume ? [d.resume] : []), "-"], { cwd, input, env, onLine })
     return result.code === 0
       ? { status: "finished", sessionId }
       : { status: "failed", sessionId, detail: firstLine(result.stderr) || `Codex exited with code ${result.code}.` }
@@ -216,13 +244,21 @@ export function directory(project) {
  * or with no provider the first CLI installed.
  */
 export function plan(d, found) {
+  if (d.ownFolder && d.worktreeBase) return { error: "A worktree needs a project. Choose one, or clear the worktree base." }
   if (found.t3) return { runner: "t3", cwd: undefined }
   const runner = d.provider ? providerFamily(d.provider) : ["claude", "codex"].find(name => found[name])
-  if (!d.provider && !runner) return { error: "This computer has no T3, Claude Code or Codex to start a session with." }
+  if (!d.provider && !runner) return { error: "Nothing here can start a session. Install T3, or Claude Code or Codex and sign in to it." }
   if (!runner || !found[runner]) return { error: `This computer has no way to run ${d.provider}. Install T3 or the ${runner ?? "provider"} CLI.` }
   if (d.worktreeBase || Object.keys(d.options).length) return { error: "Model options and worktrees need T3 on this computer." }
   const cwd = directory(d.project)
   return cwd ? { runner, cwd } : { error: `Without T3, the project must be a folder on this computer. ${d.project} is not.` }
+}
+
+/** Where a run without a project works: one folder kept for that, away from anyone's code. */
+function ownFolder(where) {
+  const folder = join(where.data, "tasks")
+  mkdirSync(folder, { recursive: true, mode: 0o700 })
+  return folder
 }
 
 // A full or unwritable action log must not stop a run, so its errors stay here.
@@ -234,23 +270,29 @@ function note(log, run) {
   }
 }
 
-async function runDelivery(d, { post, config, where, env, log, found, settings }) {
+async function runDelivery(delivery, { post, config, where, env, log, found, settings, agents }) {
+  const d = { ...delivery }
   const report = body => post(config.server, "/api/device/hooks", { action: "report", id: d.id, ...body }, config.token)
     .catch(() => log(`Couldn't report webhook ${d.webhook.name} to Everyplace.`))
   const action = note(log, () => recordAction(where.data, {
     kind: d.task ? "task_run" : "webhook_run", actor: d.task ? "schedule" : "webhook", subjectKind: "webhook", subject: d.webhook.id, outcome: "pending", detail: { delivery: d.id, name: d.webhook.name },
   }))
   const finish = (outcome, detail) => action && note(log, () => updateAction(where.data, action, { outcome, detail }))
-  const chosen = plan(d, found)
-  if (chosen.error) {
-    finish("skipped", { error: chosen.error })
-    await report({ status: "failed", detail: chosen.error })
-    return
-  }
   const refuse = async detail => {
     finish("skipped", { error: detail })
     await report({ status: "failed", detail })
   }
+  if (!d.project) {
+    try {
+      d.project = ownFolder(where)
+      d.ownFolder = true
+    } catch {
+      return refuse("Could not create the tasks folder. Check the Everyplace data directory for a conflicting file or missing write access.")
+    }
+  }
+  // Use the same readiness report that authorized the claim.
+  const chosen = plan(d, agents ?? (found.t3 || (d.provider && !d.ownFolder) ? found : await signedInRunners(found, env)))
+  if (chosen.error) return refuse(chosen.error)
   const reuse = !d.task && settings.reuse?.includes(d.webhook.id)
   if (reuse && !d.webhook.pullRequest)
     return refuse("PR reuse needs a signed, replay-protected GitHub pull request webhook pinned to this computer.")
@@ -301,14 +343,14 @@ async function runDelivery(d, { post, config, where, env, log, found, settings }
 }
 
 /** Asks for waiting deliveries and starts them in the background, up to two at a time. Returns once they are started. */
-export async function takeWebhooks({ post, config, where, env = process.env, log }) {
+export async function takeWebhooks({ post, config, where, env = process.env, log, agents = undefined }) {
   const settings = webhookSettings(where, config)
   if (active >= MAX_ACTIVE || !settings) return
   const found = installedRunners(env)
   const { deliveries } = await post(config.server, "/api/device/hooks", { action: "claim", runners: found, limit: MAX_ACTIVE - active }, config.token)
   for (const delivery of deliveries) {
     active++
-    runDelivery(delivery, { post, config, where, env, log, found, settings })
+    runDelivery(delivery, { post, config, where, env, log, found, settings, agents })
       .catch(error => log(`Webhook ${delivery.webhook.name} failed on this computer (${error.message}).`))
       .finally(() => { active-- })
   }

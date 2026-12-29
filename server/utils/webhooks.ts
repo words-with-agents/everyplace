@@ -4,6 +4,7 @@ import { OWNER, withHistory, type Actor } from "./history.ts"
 import { HTTPError } from "h3"
 import { useRateLimit } from "vite-hub/rate-limit"
 import * as v from "valibot"
+import { providerFamily } from "../../shared/computer-runs.ts"
 import { HOSTED_ORIGIN } from "../../shared/origin.ts"
 import { nextRun, type TaskSchedule } from "../../shared/schedule.ts"
 import { hasQuota, type ProxyAccount } from "../../shared/teleproxy.ts"
@@ -48,10 +49,11 @@ export const WebhookBody = v.strictObject({
   name: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(80)),
   prompt: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxBytes(MAX_BODY_BYTES)),
   fields: v.optional(v.pipe(v.record(v.pipe(v.string(), v.regex(/^[A-Za-z_]\w{0,39}$/)), path), v.check(map => Object.keys(map).length <= 16, "Use at most 16 fields."))),
-  provider: word(64),
-  model: word(128),
+  // Left out, the computer that takes the run decides: its default agent and model, in a folder kept for that.
+  provider: v.optional(v.union([v.literal(""), word(64)]), ""),
+  model: v.optional(v.union([v.literal(""), word(128)]), ""),
   options: v.optional(v.pipe(v.record(word(64), v.pipe(v.string(), v.regex(/^[\w.:/@+-]{1,64}$/))), v.check(map => Object.keys(map).length <= 16, "Use at most 16 options.")), {}),
-  project: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(500), v.regex(/^[^-\s]/, "A project is an id or a path, not an option.")),
+  project: v.optional(v.pipe(v.string(), v.trim(), v.maxLength(500), v.regex(/^(?!-)/, "A project is an id or a path, not an option.")), ""),
   worktreeBase: v.optional(word(200)),
   machineId: v.optional(MachineParams.entries.machineId),
   signature: v.optional(Signature),
@@ -74,11 +76,7 @@ export function hookUrl(id: string, token: string) {
   return `${origin}/api/hooks/${id}/${token}`
 }
 
-/** The family decides which agent CLI runs a provider when T3 is not installed, and which Teleproxy accounts count. */
-export function providerFamily(provider: string): "claude" | "codex" | null {
-  const name = provider.toLowerCase()
-  return name.includes("claude") ? "claude" : name.includes("codex") ? "codex" : null
-}
+export { providerFamily }
 
 const webhookColumns = {
   id: webhooks.id, name: webhooks.name, enabled: webhooks.enabled, prompt: webhooks.prompt, fields: webhooks.fields,
@@ -101,7 +99,15 @@ export async function checkTarget(db: Db, workspaceId: string, machineId: string
   if (machine.skillsOnly) throw skillsOnlyComputer()
 }
 
+export function validateRunSettings({ provider, model, project, worktreeBase }: {
+  provider: string; model: string; project: string; worktreeBase?: string | null
+}) {
+  if (!!provider !== !!model) throw new HTTPError({ status: 400, message: "Choose both provider and model, or leave both empty." })
+  if (worktreeBase && !project) throw new HTTPError({ status: 400, message: "A worktree needs a project. Choose one, or clear the worktree base." })
+}
+
 export async function createWebhook(db: Db, userId: string, body: v.InferOutput<typeof WebhookBody>, by: Actor = OWNER) {
+  validateRunSettings(body)
   const { id: workspaceId, machineId, signature, ...settings } = body
   const id = newId("wh_")
   const token = newToken()
@@ -536,46 +542,32 @@ const DUE_TASK_BATCH_SIZE = 15
  * claiming at once queue one run. After a long gap a task runs once, for its oldest slot, and its next run is the first
  * slot after now.
  */
-function dueTaskStatements(db: Db, due: { id: string; schedule: TaskSchedule | null; nextRunAt: number | null }[], now: number) {
+function dueTaskStatements(db: Db, due: { id: string; rowVersion: number; schedule: TaskSchedule | null; nextRunAt: number | null }[], now: number) {
   if (!due.length) return []
   const cutoff = now - KEEP_DELIVERIES_MS
   const statements: (() => unknown)[] = []
   for (let i = 0; i < due.length; i += DUE_TASK_BATCH_SIZE) {
     const chunk = due.slice(i, i + DUE_TASK_BATCH_SIZE)
-    const rows = chunk.map(({ id, nextRunAt }) => ({
-      id: newId("wd_"),
-      webhookId: id,
-      at: now,
-      outcome: "accepted" as const,
-      state: "queued" as const,
-      replayKey: `schedule:${nextRunAt}`,
-    }))
+    // An edit since eligibility was checked must neither queue a run nor consume its slot.
+    const guards = chunk.map(({ id, rowVersion, nextRunAt }) =>
+      and(eq(webhooks.id, id), eq(webhooks.rowVersion, rowVersion), eq(webhooks.nextRunAt, nextRunAt!)))
+    const rows = chunk.map(({ nextRunAt }, index) =>
+      sql`SELECT ${newId("wd_")}, ${webhooks.id}, ${now}, 'accepted', 'queued', ${`schedule:${nextRunAt}`}
+          FROM ${webhooks} WHERE ${guards[index]}`)
     const ids = chunk.map(task => task.id)
     statements.push(
       () => db.delete(deliveries).where(
         sql`rowid IN (SELECT rowid FROM ${deliveries} WHERE ${inArray(deliveries.webhookId, ids)} AND ${deliveries.at} < ${cutoff} LIMIT 100)`,
       ),
-      () => db.insert(deliveries).values(rows).onConflictDoNothing(),
+      () => db.run(sql`INSERT INTO ${deliveries} (id, webhook_id, at, outcome, state, replay_key)
+        ${sql.join(rows, sql` UNION ALL `)} ON CONFLICT DO NOTHING`),
     )
-    if (chunk.length === 1) {
-      const only = chunk[0]!
-      statements.push(
-        () => db.update(webhooks).set({ nextRunAt: nextRun(only.schedule!, now) }).where(and(eq(webhooks.id, only.id), eq(webhooks.nextRunAt, only.nextRunAt!))),
-      )
-    } else {
-      const cases = sql.join(
-        chunk.map(({ id, schedule, nextRunAt }) =>
-          sql`WHEN ${webhooks.id} = ${id} AND ${webhooks.nextRunAt} = ${nextRunAt!} THEN ${nextRun(schedule!, now)}`,
-        ),
-        sql` `,
-      )
-      const guards = chunk.map(({ id, nextRunAt }) => and(eq(webhooks.id, id), eq(webhooks.nextRunAt, nextRunAt!)))
-      statements.push(
-        () => db.update(webhooks)
-          .set({ nextRunAt: sql`CASE ${cases} ELSE ${webhooks.nextRunAt} END` })
-          .where(and(inArray(webhooks.id, ids), or(...guards))),
-      )
-    }
+    const cases = chunk.map(({ id, schedule }) => sql`WHEN ${id} THEN ${nextRun(schedule!, now)}`)
+    statements.push(
+      () => db.update(webhooks)
+        .set({ nextRunAt: sql`CASE ${webhooks.id} ${sql.join(cases, sql` `)} END` })
+        .where(or(...guards)),
+    )
   }
   return statements
 }
@@ -622,20 +614,41 @@ function pullRequest(hook: Pick<typeof webhooks.$inferSelect, "machineId" | "sig
     return `${repo.toLowerCase()}#${number}`
 }
 
+type ComputerRuns = NonNullable<NonNullable<typeof everyplaceMachines.$inferSelect["setup"]>["runs"]>
+
+const claimColumns = {
+  rowVersion: webhooks.rowVersion,
+  id: webhooks.id, provider: webhooks.provider, project: webhooks.project, schedule: webhooks.schedule, nextRunAt: webhooks.nextRunAt,
+  needsT3: sql<number>`${webhooks.worktreeBase} IS NOT NULL OR ${webhooks.options} <> '{}'`,
+  runs: sql<string | null>`json_extract(${everyplaceMachines.setup}, '$.runs')`,
+}
+
 async function claimRunnableDeliveries(
   db: Db,
   machineId: string,
-  hooks: { id: string; provider: string; schedule: TaskSchedule | null; nextRunAt: number | null }[],
+  hooks: { id: string; rowVersion: number; provider: string; project: string; schedule: TaskSchedule | null; nextRunAt: number | null; needsT3: number; runs: string | null }[],
   accounts: ProxyAccount[],
   runners: v.InferOutput<typeof DeliveryClaim>["runners"],
   now: number,
   limit: number,
 ) {
   // Decided before the LIMIT, so deliveries this computer cannot run never hide the ones it can.
-  const runnable = hooks.filter(({ provider }) => {
-    const family = providerFamily(provider)
-    return (runners.t3 || (family && runners[family])) && providerHasQuota(accounts, provider, now)
-  })
+  const eligible = ({ provider, project, needsT3, runs }: typeof hooks[number]) => {
+    if (needsT3 && !runners.t3) return false
+    // A CLI too old to report `runs` can't fill in what the hook leaves out.
+    if (!runs && provider && project) {
+      const family = providerFamily(provider)
+      return (runners.t3 || (family && runners[family])) && providerHasQuota(accounts, provider, now)
+    }
+    const report = runs && JSON.parse(runs) as ComputerRuns
+    if (!report || !report.on) return false
+    const { agents } = report
+    // T3 picks its own default agent, so there is no quota to check.
+    if (runners.t3) return agents.t3 && providerHasQuota(accounts, provider, now)
+    const family = provider ? providerFamily(provider) : (["claude", "codex"] as const).find(name => runners[name] && agents[name])
+    return family && runners[family] && agents[family] && providerHasQuota(accounts, family, now)
+  }
+  const runnable = hooks.filter(eligible)
   if (!runnable.length) return { deliveries: [] }
   // A task's run is queued here, by a computer that can run it now. A computer that takes no runs never queues
   // one, so a slot nobody could take stays due and runs once when someone can.
@@ -650,9 +663,15 @@ async function claimRunnableDeliveries(
   }).from(deliveries).innerJoin(webhooks, eq(webhooks.id, deliveries.webhookId))
     .where(and(sql`${webhooks.id} IN (SELECT value FROM json_each(${JSON.stringify(runnable.map(hook => hook.id))}))`, waiting, eq(deliveries.state, "queued")))
     .orderBy(asc(deliveries.at)).limit(20)
-  const rows = due.length
+  const queued = due.length
     ? (await batchQueries(db, [...dueTaskStatements(db, due, now), queuedQuery])).at(-1) as Awaited<ReturnType<typeof queuedQuery>>
     : await queuedQuery()
+  // An edit between the eligibility query and the delivery read can change the required runner.
+  const selected = new Map(runnable.map(hook => [hook.id, hook]))
+  const rows = queued.filter(({ hook }) => eligible({
+    ...selected.get(hook.id)!, provider: hook.provider, project: hook.project,
+    needsT3: Number(!!hook.worktreeBase || Object.keys(hook.options).length > 0),
+  }))
   if (!rows.length || limit <= 0) return { deliveries: [] }
   const candidateIds = rows.map(({ delivery }) => delivery.id)
   const targetIds = rows.length <= limit
@@ -688,7 +707,8 @@ export async function claimDeliveries(db: Db, machine: Pick<DeviceMachine, "id" 
     () => db.update(deliveries).set({ state: "queued", machineId: null, claimedAt: null })
       .where(and(inWorkspace, waiting, eq(deliveries.state, "claimed"), lt(deliveries.claimedAt, now - CLAIM_LEASE_MS))),
     () => expireQueued(db, inWorkspace, now),
-    () => db.select({ id: webhooks.id, provider: webhooks.provider, schedule: webhooks.schedule, nextRunAt: webhooks.nextRunAt }).from(webhooks)
+    () => db.select(claimColumns).from(webhooks)
+      .leftJoin(everyplaceMachines, eq(everyplaceMachines.id, machine.id))
       .where(and(eq(webhooks.workspaceId, machine.workspaceId), eq(webhooks.enabled, true), targeted(machine.id))),
     () => db.select({ accounts: teleproxyReports.accounts }).from(everyplaceWorkspaces)
       .innerJoin(teleproxyReports, eq(teleproxyReports.machineId, everyplaceWorkspaces.primaryMachineId))
@@ -717,7 +737,7 @@ export async function claimDeliveriesFromToken(
     () => db.update(deliveries).set({ state: "queued", machineId: null, claimedAt: null })
       .where(and(inWorkspace, waiting, eq(deliveries.state, "claimed"), lt(deliveries.claimedAt, now - CLAIM_LEASE_MS))),
     () => expireQueued(db, inWorkspace, now),
-    () => db.select({ id: webhooks.id, provider: webhooks.provider, schedule: webhooks.schedule, nextRunAt: webhooks.nextRunAt }).from(webhooks)
+    () => db.select(claimColumns).from(webhooks)
       .innerJoin(everyplaceMachines, eq(everyplaceMachines.workspaceId, webhooks.workspaceId))
       .where(and(fullMachine, eq(webhooks.enabled, true), or(eq(webhooks.machineId, everyplaceMachines.id), eq(webhooks.anyComputer, true)))),
     () => db.select({ accounts: teleproxyReports.accounts }).from(everyplaceMachines)

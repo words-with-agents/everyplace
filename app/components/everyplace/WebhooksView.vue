@@ -3,7 +3,9 @@ import { formatTimeAgo } from "@vueuse/core"
 import type { WorkspaceDetail } from "../../../shared/workspace"
 import LoadError from "./LoadError.vue"
 import PageHeader from "./PageHeader.vue"
+import RunBlocker from "./RunBlocker.vue"
 import RunSettings from "./RunSettings.vue"
+import { runSettings } from "../../../shared/computer-runs"
 import { deliveryFailed, deliveryStatus, type Delivery } from "../../utils/deliveries"
 
 type Hook = {
@@ -63,7 +65,7 @@ async function create() {
   if (!result) return
   created.value = { name: form.name, ...result }
   creating.value = false
-  Object.assign(form, { name: "", prompt: "", model: "", project: "", signed: false })
+  Object.assign(form, { name: "", prompt: "", provider: "", model: "", project: "", signed: false })
   await refresh()
 }
 
@@ -107,6 +109,7 @@ const runsOn = (hook: Hook) => hook.machineId ? names.value.get(hook.machineId) 
     </section>
 
     <form v-if="creating" class="flex flex-col gap-4" @submit.prevent="create">
+      <RunBlocker :machines="workspace.machines" :machine-id="form.machineId" :provider="form.provider" :project="form.project" />
       <UiFormField label="Name"><UiInput v-model="form.name" required maxlength="80" placeholder="Review new pull requests" autocomplete="off" /></UiFormField>
       <UiFormField label="Prompt">
         <UiTextarea v-model="form.prompt" class="min-h-28 w-full" :rows="4" autoresize required />
@@ -132,7 +135,7 @@ const runsOn = (hook: Hook) => hook.machineId ? names.value.get(hook.machineId) 
         <div class="flex flex-wrap items-start justify-between gap-3">
           <div class="min-w-0">
             <h2 class="font-medium wrap-anywhere">{{ hook.name }}</h2>
-            <p class="mt-1 text-xs text-muted wrap-anywhere">{{ hook.provider }} · {{ hook.model }} · {{ hook.project }} · {{ runsOn(hook) }}</p>
+            <p class="mt-1 text-xs text-muted wrap-anywhere">{{ runSettings(hook) }} · {{ runsOn(hook) }}</p>
           </div>
           <div class="flex flex-wrap items-center gap-2">
             <UiBadge v-if="!hook.enabled" label="Disabled" color="warning" />
