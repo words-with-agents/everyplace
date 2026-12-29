@@ -179,19 +179,19 @@ test("a managed tunnel is provisioned once, carries an enveloped device and is r
 
 test("a quick tunnel publishes the public listener, and one that never comes up leaves serve running", async (t) => {
   const { env, where } = fixtures(join(root, "quick"))
-  const port = await freePort()
-  const publicPort = await freePort()
-  const device = tunnelDevice(publicPort)
+  let served
+  // Both listeners pick their own ports: one reserved earlier can be taken by another test file before it is bound.
+  const device = tunnelDevice(() => served.publicPort)
   const output = []
   const logger = { info: () => {}, warn: () => {} }
-  const options = { where, env, siteOrigin: SITE, logger, port, tailscale: false, tunnel: "quick", publicPort, say: line => output.push(line) }
+  const options = { where, env, siteOrigin: SITE, logger, port: 0, tailscale: false, tunnel: "quick", say: line => output.push(line) }
 
-  let served = await startLink({ ...options, tunnelOptions: { probe: device.probe, readyTimeoutMs: 5000, backoff: { initialMs: 5, maxMs: 10 } } })
+  served = await startLink({ ...options, tunnelOptions: { probe: device.probe, readyTimeoutMs: 5000, backoff: { initialMs: 5, maxMs: 10 } } })
   await until(() => output.length, "the quick tunnel")
   assert.match(output[0], /^Also serving at https:\/\/fake-\d+\.trycloudflare\.com through a Cloudflare quick tunnel\.$/)
   const tunnel = served.endpoints().find(endpoint => endpoint.route === ROUTE_IDS.quickTunnel)
   assert.equal(tunnel.needsEnvelope, true)
-  assert.deepEqual(cloudflaredRuns().at(-1), { args: ["tunnel", "--no-autoupdate", "--metrics", "127.0.0.1:0", "--url", `http://127.0.0.1:${publicPort}`] })
+  assert.deepEqual(cloudflaredRuns().at(-1), { args: ["tunnel", "--no-autoupdate", "--metrics", "127.0.0.1:0", "--url", `http://127.0.0.1:${served.publicPort}`] })
   process.kill(Number(/fake-(\d+)/.exec(tunnel.httpUrl)[1]))
   const moved = await until(() => output[1], "the restarted quick tunnel")
   const restarted = served.endpoints().find(endpoint => endpoint.route === ROUTE_IDS.quickTunnel)
@@ -228,7 +228,7 @@ test("serve refuses a managed tunnel without its variables and a Tailscale port 
 
   writeFileSync(tailscaleStatus, JSON.stringify({ TCP: { 8443: { HTTPS: true } }, Web: { "box.example.ts.net:8443": { Handlers: { "/": { Proxy: "http://127.0.0.1:3000" } } } } }))
   await assert.rejects(
-    startLink({ where, env, siteOrigin: SITE, logger: { info: () => {} }, port, tailscalePort: 8443 }),
+    startLink({ where, env, siteOrigin: SITE, logger: { info: () => {} }, port: 0, tailscalePort: 8443 }),
     { message: "tailscale serve already uses port 8443. Pick another with --tailscale-port." },
   )
   assert.equal(existsSync(join(where.data, "link", "control.sock")), false)
@@ -236,7 +236,6 @@ test("serve refuses a managed tunnel without its variables and a Tailscale port 
 
 test("the private listener answers its published Tailscale name and refuses any other", async (t) => {
   const { env, where } = fixtures(join(root, "tailscale"))
-  const port = await freePort()
   const host = "box.tailnet.example:8443"
   const status = (code, name) => new Promise((resolve, reject) => {
     request({ host: "127.0.0.1", port, path: "/.well-known/fleetlink", headers: { host: name } }, res => {
@@ -245,8 +244,9 @@ test("the private listener answers its published Tailscale name and refuses any 
     }).on("error", reject).end()
   }).then(answer => assert.equal(answer, code, name))
   writeFileSync(tailscaleStatus, JSON.stringify({ BackendState: "Running", Self: { DNSName: "box.tailnet.example." } }))
-  const served = await startLink({ where, env, siteOrigin: SITE, logger: { info: () => {} }, port, tailscalePort: 8443 })
+  const served = await startLink({ where, env, siteOrigin: SITE, logger: { info: () => {} }, port: 0, tailscalePort: 8443 })
   t.after(() => served.close())
+  const { port } = new URL(served.endpoints()[0].httpUrl)
   assert.deepEqual(served.endpoints().map(endpoint => endpoint.httpUrl), [`http://127.0.0.1:${port}`, `https://${host}`])
   await status(200, host)
   await status(403, "rebound.example")
@@ -259,12 +259,11 @@ test("a hostname and connector token of your own skip the allocator and the Clou
   const token = `connector-${randomBytes(24).toString("base64url")}`
   // The Cloudflare variables point at the fake API only so a call to it would show up in `calls`.
   const env = { ...base, ...cloudflare.env, EVERYPLACE_LINK_TUNNEL_HOSTNAME: "tunnel.example", EVERYPLACE_LINK_TUNNEL_TOKEN: token, PATH: process.env.PATH }
-  const publicPort = await freePort()
-  const device = tunnelDevice(publicPort)
+  const device = tunnelDevice(() => served.publicPort)
   const output = []
   const wide = []
   const logger = { info: event => wide.push(event), warn: event => wide.push(event) }
-  const served = await startLink({ where, env, siteOrigin: SITE, logger, port: await freePort(), tailscale: false, tunnel: "managed", publicPort, tunnelOptions: { probe: device.probe, readyTimeoutMs: 5000 }, say: line => output.push(line) })
+  const served = await startLink({ where, env, siteOrigin: SITE, logger, port: 0, tailscale: false, tunnel: "managed", tunnelOptions: { probe: device.probe, readyTimeoutMs: 5000 }, say: line => output.push(line) })
   t.after(() => served.close())
   await until(() => output.find(line => line.startsWith("Also serving at https://")), "the tunnel of your own")
   const tunnel = served.endpoints().find(endpoint => endpoint.route === ROUTE_IDS.managedTunnel)

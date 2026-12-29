@@ -11,7 +11,7 @@ import { connectState, startConnect } from "../cli/src/connect.mjs"
 import { connectDir } from "../cli/src/connect-host.mjs"
 import { connectMethods, connectPage, peerUid, PENDING_MS } from "../cli/src/link-connect.mjs"
 import { startLink } from "../cli/src/link.mjs"
-import { SITE, fixtures, freePort, linkCommand, pairDevice, until } from "./link-fixtures.mjs"
+import { SITE, fixtures, linkCommand, pairDevice, until } from "./link-fixtures.mjs"
 
 const ACCESS = "access-secret-one"
 const REFRESH = "refresh-secret-one"
@@ -94,7 +94,7 @@ test("a page paired with the drop scope connects this computer to a Drop through
   const root = mkdtempSync(join(tmpdir(), "everyplace-drop-connect-"))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const { env, where } = fixtures(root)
-  const served = await startLink({ where, env, siteOrigin: SITE, logger, port: await freePort(), tailscale: false, connectOptions: { idleMs: 20, gapMs: 10 } })
+  const served = await startLink({ where, env, siteOrigin: SITE, logger, port: 0, tailscale: false, connectOptions: { idleMs: 20, gapMs: 10 } })
   t.after(() => served.close())
   const page = await pairDevice(env, "browser", "--drop")
   const link = page.open()
@@ -154,7 +154,7 @@ test("scopes read and send cannot reach the drop methods", async t => {
   const root = mkdtempSync(join(tmpdir(), "everyplace-drop-connect-"))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const { env, where } = fixtures(root)
-  const served = await startLink({ where, env, siteOrigin: SITE, logger, port: await freePort(), tailscale: false })
+  const served = await startLink({ where, env, siteOrigin: SITE, logger, port: 0, tailscale: false })
   t.after(() => served.close())
   const output = await linkCommand(env, "pair", "--drop", "--send")
   assert.match(output, /allows read and drop and send/)
@@ -277,7 +277,7 @@ async function servedPage(t) {
   const root = mkdtempSync(join(tmpdir(), "everyplace-drop-page-"))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const { env, where } = fixtures(root)
-  const served = await startLink({ where, env, siteOrigin: SITE, logger, port: await freePort(), tailscale: false, connectPort: 0, connectOptions: { idleMs: 20, gapMs: 10 } })
+  const served = await startLink({ where, env, siteOrigin: SITE, logger, port: 0, tailscale: false, connectPort: 0, connectOptions: { idleMs: 20, gapMs: 10 } })
   t.after(() => served.close())
   const port = served.connectPort
   const self = { origin: `http://127.0.0.1:${port}`, "sec-fetch-site": "same-origin" }
@@ -497,7 +497,7 @@ test("serve says so when another program holds the page's port, and warns agains
   t.after(() => new Promise(resolve => squatter.close(resolve)))
   const { env, where } = fixtures(root)
   const said = []
-  const served = await startLink({ where, env, siteOrigin: SITE, logger, port: await freePort(), tailscale: false, connectPort: squatter.address().port, say: line => said.push(line) })
+  const served = await startLink({ where, env, siteOrigin: SITE, logger, port: 0, tailscale: false, connectPort: squatter.address().port, say: line => said.push(line) })
   t.after(() => served.close())
   assert.equal(served.connectPort, undefined)
   assert.match(said.join("\n"), /is taken by another program.*Don't connect from it/)

@@ -8,7 +8,7 @@ import { recordAction } from "../cli/src/actions.mjs"
 import { linkEnabled, saveSessionPolicy } from "../cli/src/link-policy.mjs"
 import { activityMethods, ask } from "../cli/src/link-activity.mjs"
 import { answerActivity, questionPairing, readLink } from "../app/utils/link-activity.ts"
-import { freePort, pairDevice, SITE } from "./link-fixtures.mjs"
+import { pairDevice, SITE } from "./link-fixtures.mjs"
 import { startLink, linkHost } from "../cli/src/link.mjs"
 import { main, paths, syncOnce } from "../cli/src/main.mjs"
 
@@ -214,7 +214,7 @@ test("browser activity routes a question back through the paired send connection
   env.PATH = process.env.PATH
   env.EVERYPLACE_SERVER = SITE
   const logger = { info() {}, warn() {} }
-  const served = await startLink({ where, env, siteOrigin: SITE, logger, port: await freePort(), tailscale: false })
+  const served = await startLink({ where, env, siteOrigin: SITE, logger, port: 0, tailscale: false })
   t.after(() => served.close())
   const phone = await pairDevice(env, "phone", "--send")
   const connection = phone.open()

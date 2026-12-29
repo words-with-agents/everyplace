@@ -235,12 +235,16 @@ export async function startLink({ where, env, siteOrigin, logger, port = DEFAULT
       logger.warn({ dropConnect: { event: "page_port_taken" } })
       say(`Port ${connectPort} is taken by another program, so Everyplace's page for Drop's This computer button is off, and that button would open the other program's page instead. Don't connect from it: free the port and restart serve, or connect with everyplace drop connect.`)
     })
-    if (tunnel) tunnelling = startTunnel((await endpoint.listen({ exposure: "public", host: "127.0.0.1", port: publicPort })).origin)
+    if (tunnel) {
+      const { origin } = await endpoint.listen({ exposure: "public", host: "127.0.0.1", port: publicPort })
+      publicPort = origin.port
+      tunnelling = startTunnel(origin)
+    }
   } catch (error) {
     await close()
     throw error
   }
-  return { endpoints, sessions, close, connectPort: page?.port }
+  return { endpoints, sessions, close, connectPort: page?.port, publicPort }
 }
 
 const when = ms => new Date(ms).toISOString().replace(/\.\d+Z$/, "Z")
