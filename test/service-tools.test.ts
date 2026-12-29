@@ -241,3 +241,38 @@ test("replacing a tool in a full catalog drops retired names and keeps other gra
   assert.deepEqual((await ana.assistant("search_services", { query: "find_0" })).services, [])
   assert.equal((await ana.assistant("read_service", { service, tool: "find_1" })).status, "done")
 })
+
+test("only the approved note reaches the service, and disconnecting stops an allowed read", async () => {
+  const titles = ["Milk"]
+  const notes = goOnline("notes.example", {
+    run(tool, input) {
+      if (tool === "add_note") titles.push((input as { title: string }).title)
+      return { content: [{ type: "text", text: titles.join(", ") }] }
+    },
+  })
+  const { ana } = await people()
+  assert.deepEqual(await ana.assistant("search_services"), { services: [] })
+  const service = await ana.connect("notes.example")
+  const page = `/api/services/${service}/tools/find_notes`
+  const { hash } = await ana.browser(page)
+  await ana.browser(page, "POST", { hash, allowed: true })
+  const read = () => ana.assistant("read_service", { service, tool: "find_notes", input: {} })
+  assert.equal((await read()).result.content[0].text, "Milk")
+
+  const decide = async (title: string, approve: boolean) => {
+    const { approval } = await ana.assistant("write_service", { service, tool: "add_note", input: { title } })
+    assert.deepEqual(titles, ["Milk"])
+    return ana.browser(`/api/services/approvals/${approval}`, "POST", { approve })
+  }
+  assert.equal((await decide("Bread", false)).status, "denied")
+  assert.deepEqual(titles, ["Milk"])
+  assert.equal((await decide("Eggs", true)).status, "done")
+  assert.deepEqual(titles, ["Milk", "Eggs"])
+  assert.equal((await read()).result.content[0].text, "Milk, Eggs")
+
+  await ana.browser(`/api/services/${service}`, "DELETE")
+  assert.ok(notes.requests.includes("POST /revoke"))
+  const before = notes.requests.length
+  assert.ok((await read()).error)
+  assert.equal(notes.requests.length, before)
+})
