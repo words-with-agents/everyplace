@@ -450,3 +450,16 @@ test("webhook write helpers reject non-owners without modifying rows or recordin
   assert.equal((await listWebhooks(db, "owner", ws.id)).webhooks.length, 1)
   assert.equal((await listWebhooks(db, "owner", ws.id)).webhooks[0]?.enabled, true)
 })
+
+test("a default folder still needs the chosen agent signed in", async () => {
+  const { db, pair, create } = await setup()
+  const machine = await pair("Laptop")
+  const hook = await create({ project: "" })
+  await receiveWebhook(db, hook.params, post({}))
+  const local = { t3: false, claude: true, codex: true }
+  for (const claude of [false, true]) {
+    const runs = { on: true, agents: { claude, codex: true } }
+    await db.run(sql`UPDATE machines SET setup = ${JSON.stringify({ runs })} WHERE id = ${machine.id}`)
+    assert.equal((await claimDeliveries(db, machine, local)).deliveries.length, claude ? 1 : 0)
+  }
+})

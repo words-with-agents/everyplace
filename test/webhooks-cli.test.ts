@@ -60,7 +60,7 @@ async function setup(t: TestContext, names: string[], behavior: Record<string, s
     return made.id
   }
   const poll = async () => {
-    await syncOnce({ config, where, since: -1, applied: -1, log, env, hooks: () => takeWebhooks({ post: realPost(server.url), config, where, env, log }) })
+    await syncOnce({ config, where, since: -1, applied: -1, log, env, hooks: (agents: Record<string, boolean>) => takeWebhooks({ agents, post: realPost(server.url), config, where, env, log }) })
     await settled()
   }
   const delivery = async () => (await db.select().from(webhookDeliveries).where(eq(webhookDeliveries.outcome, "accepted")))[0]!

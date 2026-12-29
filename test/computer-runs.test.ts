@@ -27,3 +27,9 @@ test("a run without settings reads as words, not as empty separators", () => {
   assert.equal(runSettings({ provider: "", model: "", project: "" }), "Default agent · No project")
   assert.equal(runSettings({ provider: "codex", model: "gpt-6.3", project: "site" }), "codex · gpt-6.3 · site")
 })
+
+test("the selected provider needs its own signed-in agent or T3", () => {
+  assert.match(runBlocker([], "", true)!.text, /Pair a computer/)
+  assert.match(runBlocker([ready], "", true, "claudeAgent")!.text, /Sign in to claude/)
+  assert.equal(runBlocker([ready], "", true, "codex"), undefined)
+})

@@ -71,15 +71,11 @@ export async function signedInRunners(found, env = process.env) {
 }
 
 /** What the workspace can know about runs on this computer. Off, it says no more than that. */
-export async function runsReport(where, config, env = process.env, cache = {}) {
+export async function runsReport(where, config, env = process.env) {
   if (!webhookSettings(where, config)) return { on: false, agents: {} }
   const found = installedRunners(env)
   if (found.t3) return { on: true, agents: { t3: true } }
-  if (Date.now() - cache.signedIn?.at < 600_000) return { on: true, agents: cache.signedIn.agents }
-  const agents = await signedInRunners(found, env)
-  // Kept only once someone is signed in everywhere, so the page notices a sign-in within a poll.
-  cache.signedIn = Object.values(agents).includes(false) ? undefined : { agents, at: Date.now() }
-  return { on: true, agents }
+  return { on: true, agents: await signedInRunners(found, env) }
 }
 
 /** Provider instance ids are free-form in T3, so a Claude or Codex family is inferred from the name. */
@@ -274,7 +270,7 @@ function note(log, run) {
   }
 }
 
-async function runDelivery(delivery, { post, config, where, env, log, found, settings }) {
+async function runDelivery(delivery, { post, config, where, env, log, found, settings, agents }) {
   const d = delivery.project ? delivery : { ...delivery, project: ownFolder(where), ownFolder: true }
   const report = body => post(config.server, "/api/device/hooks", { action: "report", id: d.id, ...body }, config.token)
     .catch(() => log(`Couldn't report webhook ${d.webhook.name} to Everyplace.`))
@@ -283,7 +279,7 @@ async function runDelivery(delivery, { post, config, where, env, log, found, set
   }))
   const finish = (outcome, detail) => action && note(log, () => updateAction(where.data, action, { outcome, detail }))
   // With no provider named, a CLI nobody signed in to is no choice at all.
-  const chosen = plan(d, d.provider || found.t3 ? found : await signedInRunners(found, env))
+  const chosen = plan(d, (d.provider && !d.ownFolder) || found.t3 ? found : agents ?? await signedInRunners(found, env))
   if (chosen.error) {
     finish("skipped", { error: chosen.error })
     await report({ status: "failed", detail: chosen.error })
@@ -343,14 +339,14 @@ async function runDelivery(delivery, { post, config, where, env, log, found, set
 }
 
 /** Asks for waiting deliveries and starts them in the background, up to two at a time. Returns once they are started. */
-export async function takeWebhooks({ post, config, where, env = process.env, log }) {
+export async function takeWebhooks({ post, config, where, env = process.env, log, agents = undefined }) {
   const settings = webhookSettings(where, config)
   if (active >= MAX_ACTIVE || !settings) return
   const found = installedRunners(env)
   const { deliveries } = await post(config.server, "/api/device/hooks", { action: "claim", runners: found, limit: MAX_ACTIVE - active }, config.token)
   for (const delivery of deliveries) {
     active++
-    runDelivery(delivery, { post, config, where, env, log, found, settings })
+    runDelivery(delivery, { post, config, where, env, log, found, settings, agents })
       .catch(error => log(`Webhook ${delivery.webhook.name} failed on this computer (${error.message}).`))
       .finally(() => { active-- })
   }

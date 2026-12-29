@@ -407,7 +407,7 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
     jobsPromise,
     pressurePromise,
     servicePromise,
-    import("./webhooks.mjs").then(({ runsReport }) => runsReport(where, config, env, watchCache)),
+    import("./webhooks.mjs").then(({ runsReport }) => runsReport(where, config, env)),
   ])
   const builds = cachedBuilds ?? probedBuilds
   if (watchCache && !cachedBuilds) watchCache.builds = { value: builds, at: Date.now() }
@@ -463,7 +463,7 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
     before.sent?.()
     if (setup.claudeAccounts) (await import("./teleproxy.mjs")).saveFallback(pool, res.claudeFallback)
     if (res.accountSelection) await (await import("./accounts.mjs")).saveSelection(pool, res.accountSelection)
-    if (res.hooks && hooks) await hooks()
+    if (res.hooks && hooks) await hooks(runs.agents)
     if (tailscale && res.discoveryId) {
       try {
         const { discoverPeers } = await import("./tailscale.mjs")
@@ -1251,9 +1251,9 @@ export async function main(argv, { env = process.env, log = console.log, input =
     if (!Number.isFinite(interval)) throw new Error("Specify an interval in seconds.")
     const files = await import("./files.mjs")
     isSkillsOnly ??= makePairingChecks(where, skillsOnly, files).isSkillsOnly
-    const takeHooks = async () => {
+    const takeHooks = async (agents) => {
       try {
-        await (await import("./webhooks.mjs")).takeWebhooks({ post, config, where, env, log })
+        await (await import("./webhooks.mjs")).takeWebhooks({ post, config, where, env, log, agents })
       } catch (error) {
         if (error instanceof ApiError && error.status === 401) throw error
         log("Couldn't pick up webhook deliveries. Trying again on the next poll.")

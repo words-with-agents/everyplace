@@ -2,7 +2,7 @@
 import type { Machine } from "../Workspace.vue"
 
 /** What a webhook or task runs, and where. An empty provider, model or project is the computer's to choose. An empty `machineId` means any computer with quota, and `removed` one that is gone. */
-const props = defineProps<{ workspaceId: string; machines: Machine[]; removed?: boolean }>()
+const props = defineProps<{ workspaceId: string; machines: Machine[]; removed?: boolean; worktreeBase?: string }>()
 const { groups } = useModelChoices(props.workspaceId, () => props.machines)
 const provider = defineModel<string>("provider", { required: true })
 const model = defineModel<string>("model", { required: true })
@@ -31,9 +31,9 @@ function pick(group: string, id: string) {
     </template>
   </div>
   <UiFormField label="Project">
-    <UiInput v-model="project" :aria-describedby="projectHint" placeholder="Project name or folder" autocomplete="off" spellcheck="false" />
+    <UiInput v-model="project" :required="!!props.worktreeBase?.trim()" :aria-describedby="projectHint" placeholder="Project name or folder" autocomplete="off" spellcheck="false" />
   </UiFormField>
-  <p :id="projectHint" class="-mt-2 text-xs text-muted">Optional. Without one, it works in a folder kept for this, away from your code.</p>
+  <p :id="projectHint" class="-mt-2 text-xs text-muted">{{ props.worktreeBase?.trim() ? "Required for a worktree." : "Optional. Without one, it works in a folder kept for this, away from your code." }}</p>
   <UiFormField label="Computer">
     <select v-model="machineId" class="cursor-pointer bg-default pointer-coarse:min-h-11">
       <option v-if="removed" value="removed" disabled>Computer removed</option>

@@ -110,7 +110,7 @@ async function save() {
       <p v-if="!valid" class="text-xs text-error">Pick at least one day.</p>
       <p v-else-if="nextAt" class="text-xs text-muted">Next run {{ exact.format(nextAt) }}<span v-if="timeZone !== localZone"> (local time, {{ localZone }})</span></p>
     </fieldset>
-    <RunSettings :workspace-id="workspaceId" v-model:provider="form.provider" v-model:model="form.model" v-model:project="form.project" v-model:machine-id="form.machineId" :machines="machines" :removed="stranded" />
+    <RunSettings :worktree-base="form.worktreeBase" :workspace-id="workspaceId" v-model:provider="form.provider" v-model:model="form.model" v-model:project="form.project" v-model:machine-id="form.machineId" :machines="machines" :removed="stranded" />
     <UiFormField label="Worktree base">
       <UiInput v-model="form.worktreeBase" placeholder="origin/main" autocomplete="off" spellcheck="false" />
     </UiFormField>

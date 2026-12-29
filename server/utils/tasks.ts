@@ -9,7 +9,7 @@ import { everyplaceMachines, everyplaceWorkspaces, webhookDeliveries as deliveri
 import { batchQueries, type Db, etagMatches, newId, ownWorkspaceQuery, withBatchTargetCheck } from "./everyplace.ts"
 import { sha256 } from "./tokens.ts"
 import { WorkspaceParams } from "./everyplace-schemas.ts"
-import { deliveryVersions, deliveryVersionsSql, WebhookBody, WebhookParams } from "./webhooks.ts"
+import { deliveryVersions, deliveryVersionsSql, validateRunSettings, WebhookBody, WebhookParams } from "./webhooks.ts"
 
 export const TASKS_CACHE_CONTROL = "private, no-cache"
 
@@ -58,6 +58,7 @@ function assertTargetMachine(target: { skillsOnly: boolean } | undefined) {
 }
 
 export async function createTask(db: Db, userId: string, body: v.InferOutput<typeof TaskBody>, now = Date.now(), by: Actor = OWNER) {
+  validateRunSettings(body)
   const { id: workspaceId, machineId, schedule, ...settings } = body
   const id = newId("wh_")
   const nextRunAt = nextRun(schedule, now)
@@ -245,9 +246,13 @@ export async function listTasks(db: Db, userId: string, workspaceId: string) {
 export async function updateTask(db: Db, userId: string, input: v.InferOutput<typeof TaskUpdate>, now = Date.now(), by: Actor = OWNER) {
   const { id: workspaceId, taskId, machineId, schedule, enabled, ...settings } = input
   const ownedWhere = taskMatch(workspaceId, taskId)
-  const selectTask = () => db.select({ name: webhooks.name, schedule: webhooks.schedule, enabled: webhooks.enabled }).from(webhooks).where(ownedWhere)
+  const selectTask = () => db.select({
+    name: webhooks.name, schedule: webhooks.schedule, enabled: webhooks.enabled,
+    provider: webhooks.provider, model: webhooks.model, project: webhooks.project, worktreeBase: webhooks.worktreeBase,
+    rowVersion: webhooks.rowVersion,
+  }).from(webhooks).where(ownedWhere)
   let owned: { id: string }[]
-  let tasks: { name: string; schedule: typeof webhooks.$inferSelect.schedule; enabled: boolean }[]
+  let tasks: Awaited<ReturnType<typeof selectTask>>
   let targets: { skillsOnly: boolean }[] = []
   if (machineId) {
     ;[owned, tasks, targets] = await batchQueries(db, [
@@ -266,6 +271,14 @@ export async function updateTask(db: Db, userId: string, input: v.InferOutput<ty
   const task = tasks[0]
   if (!task) throw missing()
   if (machineId) assertTargetMachine(targets[0])
+  validateRunSettings({
+    provider: settings.provider ?? task.provider, model: settings.model ?? task.model, project: settings.project ?? task.project,
+    worktreeBase: settings.worktreeBase === undefined ? task.worktreeBase : settings.worktreeBase,
+  })
+  // Only edits that depend on the other half of a pair need a concurrency guard.
+  const dependsOnStored = (settings.provider === undefined) !== (settings.model === undefined)
+    || (settings.project === "" && settings.worktreeBase === undefined)
+    || (!!settings.worktreeBase && settings.project === undefined)
   const active = enabled ?? task.enabled
   // A paused task has no next run. Resuming counts from now, so a paused week does not fire at once.
   const nextRunAt = !active ? null : schedule || !task.enabled ? nextRun(schedule ?? task.schedule!, now) : undefined
@@ -273,8 +286,8 @@ export async function updateTask(db: Db, userId: string, input: v.InferOutput<ty
   const [saved] = await withHistory(db, () => db.update(webhooks).set({
     ...settings, schedule, enabled: active, nextRunAt,
     ...(machineId !== undefined && { machineId, anyComputer: machineId === null }),
-  }).where(ownedWhere).returning(taskColumns), { workspaceId, type: "task.updated", data: { fields }, subject: `task:${taskId}`, label: settings.name ?? task.name, at: now }, by)
-  if (!saved) throw missing()
+  }).where(dependsOnStored ? and(ownedWhere, eq(webhooks.rowVersion, task.rowVersion)) : ownedWhere).returning(taskColumns), { workspaceId, type: "task.updated", data: { fields }, subject: `task:${taskId}`, label: settings.name ?? task.name, at: now }, by)
+  if (!saved) throw new HTTPError({ status: 409, message: "The task changed. Reload it and try again." })
   return saved
 }
 

@@ -4,6 +4,7 @@ import { OWNER, withHistory, type Actor } from "./history.ts"
 import { HTTPError } from "h3"
 import { useRateLimit } from "vite-hub/rate-limit"
 import * as v from "valibot"
+import { providerFamily } from "../../shared/computer-runs.ts"
 import { HOSTED_ORIGIN } from "../../shared/origin.ts"
 import { nextRun, type TaskSchedule } from "../../shared/schedule.ts"
 import { hasQuota, type ProxyAccount } from "../../shared/teleproxy.ts"
@@ -75,11 +76,7 @@ export function hookUrl(id: string, token: string) {
   return `${origin}/api/hooks/${id}/${token}`
 }
 
-/** The family decides which agent CLI runs a provider when T3 is not installed, and which Teleproxy accounts count. */
-export function providerFamily(provider: string): "claude" | "codex" | null {
-  const name = provider.toLowerCase()
-  return name.includes("claude") ? "claude" : name.includes("codex") ? "codex" : null
-}
+export { providerFamily }
 
 const webhookColumns = {
   id: webhooks.id, name: webhooks.name, enabled: webhooks.enabled, prompt: webhooks.prompt, fields: webhooks.fields,
@@ -102,7 +99,15 @@ export async function checkTarget(db: Db, workspaceId: string, machineId: string
   if (machine.skillsOnly) throw skillsOnlyComputer()
 }
 
+export function validateRunSettings({ provider, model, project, worktreeBase }: {
+  provider: string; model: string; project: string; worktreeBase?: string | null
+}) {
+  if (!!provider !== !!model) throw new HTTPError({ status: 400, message: "Choose both provider and model, or leave both empty." })
+  if (worktreeBase && !project) throw new HTTPError({ status: 400, message: "A worktree needs a project. Choose one, or clear the worktree base." })
+}
+
 export async function createWebhook(db: Db, userId: string, body: v.InferOutput<typeof WebhookBody>, by: Actor = OWNER) {
+  validateRunSettings(body)
   const { id: workspaceId, machineId, signature, ...settings } = body
   const id = newId("wh_")
   const token = newToken()
@@ -642,12 +647,17 @@ async function claimRunnableDeliveries(
   // Decided before the LIMIT, so deliveries this computer cannot run never hide the ones it can.
   const runnable = hooks.filter(({ provider, project, runs }) => {
     // A CLI too old to report `runs` can't fill in what the hook leaves out.
-    if (!(provider && project) && !runs) return false
-    const { agents } = JSON.parse(runs ?? '{"agents":{}}') as ComputerRuns
+    if (provider && project) {
+      const family = providerFamily(provider)
+      return (runners.t3 || (family && runners[family])) && providerHasQuota(accounts, provider, now)
+    }
+    const report = runs && JSON.parse(runs) as ComputerRuns
+    if (!report || !report.on) return false
+    const { agents } = report
     // T3 picks its own default agent, so there is no quota to check.
-    const agent = provider || (runners.t3 ? "" : (["claude", "codex"] as const).find(name => runners[name] && agents[name]) ?? "")
-    const family = providerFamily(agent)
-    return (runners.t3 || (family && runners[family])) && providerHasQuota(accounts, agent, now)
+    if (runners.t3) return agents.t3 && providerHasQuota(accounts, provider, now)
+    const family = provider ? providerFamily(provider) : (["claude", "codex"] as const).find(name => runners[name] && agents[name])
+    return family && runners[family] && agents[family] && providerHasQuota(accounts, family, now)
   })
   if (!runnable.length) return { deliveries: [] }
   // A task's run is queued here, by a computer that can run it now. A computer that takes no runs never queues

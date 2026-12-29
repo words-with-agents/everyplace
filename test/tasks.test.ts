@@ -315,3 +315,14 @@ test("listTasks returns the top 12 runs per task across edge cases without a ful
   assert.ok(!plan.includes("TEMP B-TREE"), plan)
   assert.ok(!plan.includes("SCAN webhook_deliveries"), plan)
 })
+
+test("create and partial task edits validate the resulting agent and worktree settings", async () => {
+  const { create, update } = await setup()
+  await assert.rejects(create({ worktreeBase: "main", project: "" }), /worktree needs a project/)
+  await assert.rejects(create({ provider: "" }), /both provider and model/)
+  const task = await create({ worktreeBase: "main" })
+  await assert.rejects(update(task.id, { project: "" }, T0), /worktree needs a project/)
+  await assert.rejects(update(task.id, { model: "" }, T0), /both provider and model/)
+  const saved = await update(task.id, { worktreeBase: null, project: "", provider: "", model: "" }, T0)
+  assert.equal(saved.project, "")
+})
