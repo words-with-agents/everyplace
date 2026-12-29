@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { useClipboard, useEventListener, useMounted } from "@vueuse/core"
+import { useClipboard, useEventListener, useMounted, useResizeObserver } from "@vueuse/core"
 import { computed, onMounted, reactive, ref, useTemplateRef } from "vue"
 import { useClock } from "../../composables/useClock"
 import { objects, questions, repeats, skills, ways } from "./copy"
@@ -32,45 +32,115 @@ function turn(value: boolean) {
   tone.stop(at + 0.06)
 }
 
+const table = useTemplateRef<InstanceType<typeof Table>>("table")
+function prefetchTheme(value: boolean) {
+  if (value !== night.value) table.value?.prefetchOpposite()
+}
+
 // Sections overlap by one screen, so each stays put while it is read and the table changes underneath.
 const names = ["hero", "repeat", "demo", "drawers", "ways", "sheet", "close"] as const
 type Name = (typeof names)[number]
+interface SectionMetric {
+  el: HTMLElement
+  name: Name
+  top: number
+  height: number
+}
+function isName(value: string | undefined): value is Name {
+  return names.some(name => name === value)
+}
 const main = useTemplateRef<HTMLElement>("main")
+const sheetRef = useTemplateRef<HTMLElement>("sheetEl")
 const active = ref<Name>("hero")
 const step = ref(0)
 // How the sheet with the details lies over the table: over all of it, over the header, or past the top of the screen.
 const sheet = reactive({ covers: false, header: false, passed: false })
 const picked = reactive<{ step?: number, app?: number }>({})
+let sheetEl: HTMLElement | null = null
+let sectionEls: HTMLElement[] = []
+let sheetBox = { top: 0, bottom: 0 }
+let sections: SectionMetric[] = []
+function measureLayout() {
+  if (!main.value) return
+  sheetEl ??= sheetRef.value ?? main.value.querySelector<HTMLElement>(".sheet")
+  if (!sectionEls.length) sectionEls = [...main.value.querySelectorAll<HTMLElement>("[data-section]")]
+  if (sheetEl) {
+    const rect = sheetEl.getBoundingClientRect()
+    sheetBox = { top: rect.top + scrollY, bottom: rect.bottom + scrollY }
+  }
+  sections = []
+  for (const el of sectionEls) {
+    const name = el.dataset.section
+    if (!isName(name)) continue
+    sections.push({ el, name, top: el.offsetTop, height: el.offsetHeight })
+  }
+}
 function follow() {
   // A frame asked for just before leaving the page still runs.
   if (!main.value) return
+  if (!sheetEl && !sections.length) measureLayout()
   const height = innerHeight
-  const { top, bottom } = main.value.querySelector(".sheet")!.getBoundingClientRect()
-  Object.assign(sheet, { covers: top <= 0 && bottom >= height, header: top < 48 && bottom > 48, passed: top <= 0 })
-  let current: HTMLElement | undefined
-  for (const section of main.value.querySelectorAll<HTMLElement>("[data-section]")) {
-    if (section.offsetTop - height * 0.01 <= scrollY) current = section
+  if (sheetEl) {
+    const top = sheetBox.top - scrollY
+    const bottom = sheetBox.bottom - scrollY
+    Object.assign(sheet, { covers: top <= 0 && bottom >= height, header: top < 48 && bottom > 48, passed: top <= 0 })
+  }
+  let current: SectionMetric | undefined
+  for (const section of sections) {
+    if (section.top - height * 0.01 <= scrollY) current = section
   }
   if (!current) return
-  const name = current.dataset.section as Name
-  if (name !== active.value) Object.assign(picked, { step: undefined, app: undefined })
-  active.value = name
-  const dwell = Math.max(height * 0.5, current.offsetHeight - height * 2)
-  step.value = Math.max(0, Math.min(2, Math.floor((scrollY - current.offsetTop) / dwell * 3)))
+  if (current.name !== active.value) Object.assign(picked, { step: undefined, app: undefined })
+  active.value = current.name
+  const dwell = Math.max(height * 0.5, current.height - height * 2)
+  step.value = Math.max(0, Math.min(2, Math.floor((scrollY - current.top) / dwell * 3)))
 }
 let queued = false
-useEventListener(["scroll", "resize"], () => {
+let layoutDirty = false
+function scheduleFollow(recompute = false) {
+  if (recompute) layoutDirty = true
   if (queued) return
   queued = true
-  requestAnimationFrame(() => { queued = false; follow() })
-}, { passive: true })
-onMounted(follow)
+  requestAnimationFrame(() => {
+    queued = false
+    if (layoutDirty) {
+      layoutDirty = false
+      measureLayout()
+    }
+    follow()
+  })
+}
+useEventListener("scroll", () => scheduleFollow(false), { passive: true })
+useEventListener("resize", () => scheduleFollow(true), { passive: true })
+let lastSheetHeight = -1
+useResizeObserver(sheetRef, ([entry]) => {
+  const height = entry?.contentRect.height
+  if (height !== undefined && height === lastSheetHeight) return
+  if (height !== undefined) lastSheetHeight = height
+  scheduleFollow(true)
+})
+let lastMainHeight = -1
+useResizeObserver(main, ([entry]) => {
+  const height = entry?.contentRect.height
+  if (height !== undefined && height === lastMainHeight) return
+  if (height !== undefined) lastMainHeight = height
+  scheduleFollow(true)
+})
+onMounted(() => {
+  measureLayout()
+  if (sheetEl) lastSheetHeight = sheetBox.bottom - sheetBox.top
+  if (main.value && typeof main.value.offsetHeight === "number") lastMainHeight = main.value.offsetHeight
+  follow()
+})
 // The keyboard can reach a section before the page has scrolled to it.
 function reach(event: FocusEvent) {
-  const target = event.target as HTMLElement
+  if (!(event.target instanceof HTMLElement)) return
+  const target = event.target
   const section = target.closest<HTMLElement>("section[data-section]")
   if (!section || section.dataset.section === active.value) return
-  scrollTo({ top: section.offsetTop + innerHeight * 0.1, behavior: "instant" })
+  const cached = sections.find(item => item.el === section)
+  const top = cached ? cached.top : section.offsetTop
+  scrollTo({ top: top + innerHeight * 0.1, behavior: "instant" })
   target.scrollIntoView({ block: "nearest", behavior: "instant" })
   follow()
 }
@@ -137,10 +207,10 @@ if (import.meta.server) prioritizeText(injectHead())
     <div class="bar"><header>
       <a class="brand" href="#top" aria-label="Everyplace"><span class="mark" /><span>Everyplace</span></a>
       <div class="switch" role="group" aria-label="Work or Personal">
-        <button type="button" :aria-pressed="!night" @click="turn(false)">
+        <button type="button" :aria-pressed="!night" @pointerenter="prefetchTheme(false)" @focus="prefetchTheme(false)" @click="turn(false)">
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" /><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5" /></svg>Work
         </button>
-        <button type="button" :aria-pressed="night" @click="turn(true)">
+        <button type="button" :aria-pressed="night" @pointerenter="prefetchTheme(true)" @focus="prefetchTheme(true)" @click="turn(true)">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z" /></svg>Personal
         </button>
       </div>
@@ -151,7 +221,7 @@ if (import.meta.server) prioritizeText(injectHead())
       </nav>
     </header></div>
 
-    <Table v-model:dark="dark" :scene="scene" :night="night" :covered="sheet.covers" />
+    <Table ref="table" v-model:dark="dark" :scene="scene" :night="night" :covered="sheet.covers" />
 
     <section id="top" data-section="hero" class="hero" :class="{ on: active === 'hero' }">
       <div class="pin">
@@ -165,7 +235,7 @@ if (import.meta.server) prioritizeText(injectHead())
           <small>Free to use today with Google, GitHub or a passkey. No card needed.</small>
         </div>
         <div class="frame">
-          <button class="lamp" type="button" :aria-label="night ? 'Switch the desk lamp off to see Work' : 'Switch the desk lamp on to see Personal'" @click="turn(!night)" />
+          <button class="lamp" type="button" :aria-label="night ? 'Switch the desk lamp off to see Work' : 'Switch the desk lamp on to see Personal'" @pointerenter="prefetchTheme(!night)" @focus="prefetchTheme(!night)" @click="turn(!night)" />
           <button
             v-for="{ id, name, at } in objects" :key="id" type="button" class="thing" :class="{ held: card.id === id }" :aria-label="name" :aria-pressed="card.id === id"
             :style="{ left: at[0] + '%', top: at[1] + '%', width: at[2] + '%', height: at[3] + '%' }"
@@ -256,7 +326,7 @@ if (import.meta.server) prioritizeText(injectHead())
       </div>
     </section>
 
-    <div data-section="sheet" class="sheet">
+    <div ref="sheetEl" data-section="sheet" class="sheet">
       <ul class="ways">
         <li v-for="{ name, line, best, logos } in ways" :key="name">
           <div><img v-for="logo in logos" :key="logo" :src="'/table/' + logo" :class="{ mono: logo === 'chatgpt.svg' }" alt="" width="32" height="32" loading="lazy" decoding="async"></div>
