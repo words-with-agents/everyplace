@@ -256,7 +256,7 @@ export async function pinnedRejection(response: Response, onLimit: OnLimit, repl
 }
 
 /** Observe complete upstream text messages without buffering or changing the relayed frames. */
-export function observeWebSocketTurnState(bind: (state: string) => void, onLimit?: OnLimit) {
+export function observeWebSocketTurnState(bind: (state: string) => void, onLimit?: OnLimit, onDone?: () => void) {
   const header = Buffer.alloc(10)
   const decoder = new TextDecoder("utf-8", { fatal: true })
   let headerBytes = 0
@@ -269,6 +269,8 @@ export function observeWebSocketTurnState(bind: (state: string) => void, onLimit
 
   function inspect(complete: Buffer) {
     const relevant = complete.includes(wsMetadataNeedle)
+      || (onDone && (complete.includes("response.completed") || complete.includes("response.failed")
+        || complete.includes("response.incomplete") || complete.includes("response.cancelled") || complete.includes('"error"')))
       || (onLimit && complete.includes(limitNeedle))
       || hasAsciiUnicodeEscape(complete)
     if (!relevant) return
@@ -279,6 +281,7 @@ export function observeWebSocketTurnState(bind: (state: string) => void, onLimit
       return
     }
     observeLimit(event, onLimit)
+    if (onDone && ["response.completed", "response.failed", "response.incomplete", "response.cancelled", "error"].includes(event?.type)) onDone()
     if (event?.type !== "response.metadata" || !event.headers || typeof event.headers !== "object") return
     const value = Object.entries(event.headers).find(([name]) => name.toLowerCase() === turnStateHeader)?.[1]
     const state = Array.isArray(value) ? value[0] : value

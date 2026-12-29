@@ -12,6 +12,7 @@ import { built } from "./built.ts"
 import type { Route, TeleproxyConfig } from "./config.ts"
 import { actorCaller, type Caller } from "./routing.ts"
 import { anthropicDisabled, keepAliveFetch, retryAfter, usageError, type ParsedBody, type RequestBody } from "./pool.ts"
+import { subscriptionEnded } from "./accounts.ts"
 import { upgradeResponses } from "./websocket.ts"
 import { claimNodeStream, codexResponseHeaders, runNodeStreamClose, turnStateHeader, type NodeStreamMeta } from "./continuations.ts"
 import { parsePromptTurns, type PromptInput } from "./prompts.ts"
@@ -245,13 +246,14 @@ export function createTeleproxy(
     const id = randomUUID()
     const started = performance.now()
     const path = req.url?.split("?", 1)[0] === "/v1/responses" ? "/v1/responses" : "-"
-    const finish = (status: number, until?: number, limit = until ? usageError(until) : undefined) => {
+    const finish = (status: number, until?: number, errorBody: { error: { message: string } } | undefined = until ? usageError(until) : undefined) => {
       const ms = Math.round(performance.now() - started)
       log(JSON.stringify({ event: "upgrade", id, method: req.method, path, route: "native", status, ms, complete: status === 101 }))
       if (status !== 101 && !socket.destroyed) {
-        const body = limit ? JSON.stringify(limit) : ""
-        const type = until ? `Content-Type: application/json\r\nRetry-After: ${retryAfter(until)}\r\n` : ""
-        socket.end(`HTTP/1.1 ${status} Upgrade rejected\r\nConnection: close\r\n${type}Content-Length: ${body.length}\r\nx-teleproxy-request-id: ${id}\r\n\r\n${body}`)
+        const body = errorBody ? JSON.stringify(errorBody) : ""
+        const type = body ? "Content-Type: application/json\r\n" : ""
+        const retry = until ? `Retry-After: ${retryAfter(until)}\r\n` : ""
+        socket.end(`HTTP/1.1 ${status} Upgrade rejected\r\nConnection: close\r\n${type}${retry}Content-Length: ${Buffer.byteLength(body)}\r\nx-teleproxy-request-id: ${id}\r\n\r\n${body}`)
       }
     }
     socket.on("error", () => socket.destroy())
@@ -270,7 +272,8 @@ export function createTeleproxy(
           const pinned = pool.pinnedLimit({}, headers)
           if (pinned) return finish(429, pinned, pool.pinnedUsageError(pinned))
           const depleted = pool.depletedUntil({}, headers)
-          return finish(depleted ? 429 : 503, depleted)
+          if (depleted) return finish(429, depleted)
+          return finish(503, undefined, { error: { message: pool.unavailable({}, headers) } })
         }
         let limitedUntil: number | undefined
         const credentials = account.credentials
@@ -280,6 +283,7 @@ export function createTeleproxy(
         socket.once("close", () => { account.busy-- })
         return upgradeResponses(req, socket, head, {
           ...target, id, timeoutMs: config.timeoutMs,
+          ended: () => subscriptionEnded(account, Date.now()),
           onOpen: turnState => pool.acceptWebSocket(headers, turnState, account),
           onTurnState: turnState => pool.bindTurnState(turnState, account),
           onLimit: resetAt => { limitedUntil = pool.usageLimit(headers, account, resetAt) },

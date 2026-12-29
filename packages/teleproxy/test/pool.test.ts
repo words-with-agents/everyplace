@@ -966,8 +966,8 @@ test("a WebSocket upgrade gets 429 with Retry-After when every subscription is o
   await once(proxy, "listening")
   t.after(() => { proxy.close() })
   const url = new URL(`http://127.0.0.1:${(proxy.address() as AddressInfo).port}/v1/responses`)
-  const upgrade = () => new Promise<{ status: number, retry?: string, body: string }>((resolve, reject) => {
-    request(url, { headers: { "x-api-key": config.clientToken, connection: "Upgrade", upgrade: "websocket",
+  const upgrade = (headers = {}) => new Promise<{ status: number, retry?: string, body: string }>((resolve, reject) => {
+    request(url, { headers: { ...headers, "x-api-key": config.clientToken, connection: "Upgrade", upgrade: "websocket",
       "sec-websocket-version": "13", "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==" } })
       .once("response", response => {
         const chunks: Buffer[] = []
@@ -986,7 +986,13 @@ test("a WebSocket upgrade gets 429 with Retry-After when every subscription is o
   assert.match(JSON.parse(limited.body).error.message, /^Every Codex subscription is out of quota\. The first one is back in (3 d 0 h|2 d 23 h) \(.+\)\.$/)
   assert.ok(Math.abs(Number(limited.retry) - 3 * 86400) < 5)
   second.needsLogin = true
-  assert.deepEqual(await upgrade(), { status: 503, retry: undefined, body: "" })
+  assert.equal((await upgrade()).status, 503)
+  pool.acceptWebSocket(new Headers(), "retired", first)
+  first.credentials.cancelledSubscriptionEndsAt = new Date(now).toISOString()
+  const retired = await upgrade({ "x-codex-turn-state": "retired" })
+  assert.equal(retired.status, 503)
+  assert.equal(retired.retry, undefined)
+  assert.match(JSON.parse(retired.body).error.message, /subscription has ended. Start a new conversation/)
 })
 
 test("other sessions pinned to a depleted subscription also get an actionable quota failure", async t => {
@@ -1943,4 +1949,51 @@ test("Pool.select skips subscriptionEnds for pinned owners, applies new subscrip
     AbortSignal.timeout(1000),
   )
   assert.equal(res.status, 200)
+})
+
+test("an open WebSocket drains the current response but refuses another turn after cancellation", { timeout: 5000 }, async t => {
+  const dir = fixture(t)
+  const pool = new Pool(dir, {})
+  const owner = pool.accounts[0]
+  pool.acceptWebSocket(new Headers({ session_id: "live" }), undefined, owner)
+  const provider = createServer()
+  const received: Buffer[] = []
+  provider.on("upgrade", (_, peer) => {
+    t.after(() => { peer.destroy() })
+    peer.write("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n")
+    peer.on("data", chunk => {
+      received.push(chunk)
+      if (received.length === 1) {
+        owner.credentials.cancelledSubscriptionEndsAt = new Date(0).toISOString()
+        const done = Buffer.from('{"type":"response.completed"}')
+        peer.write(Buffer.concat([Buffer.from([0x81, done.length]), done]))
+      } else peer.end()
+    })
+    peer.on("end", () => peer.destroy())
+  })
+  provider.listen(0, "127.0.0.1")
+  await once(provider, "listening")
+  t.after(() => { provider.close() })
+  const upstream = pool.upstream.bind(pool)
+  pool.upstream = (...args) => ({ ...upstream(...args), target: new URL(`http://127.0.0.1:${(provider.address() as AddressInfo).port}`) })
+  const config = loadConfig({ TELEPROXY_CLIENT_TOKEN: "client".repeat(8), TELEPROXY_POOL_DIR: dir })
+  config.pool = pool
+  const server = createTeleproxy(config, () => {})
+  server.listen(0, "127.0.0.1")
+  await once(server, "listening")
+  t.after(() => { server.close() })
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/responses`
+  const req = request(url, { headers: { "x-api-key": config.clientToken, session_id: "live", connection: "Upgrade",
+    upgrade: "websocket", "sec-websocket-version": "13", "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==" } })
+  req.end()
+  const [, socket] = await once(req, "upgrade")
+  t.after(() => { socket.destroy() })
+  const create = Buffer.from('{"type":"response.create"}')
+  const turn = Buffer.concat([Buffer.from([0x81, 0x80 | create.length, 0, 0, 0, 0]), create])
+  socket.write(turn)
+  const [response] = await once(socket, "data")
+  assert.match(response.toString(), /response.completed/)
+  socket.write(turn)
+  await once(socket, "end")
+  assert.deepEqual(Buffer.concat(received), turn)
 })
