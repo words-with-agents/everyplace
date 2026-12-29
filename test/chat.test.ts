@@ -29,6 +29,7 @@ test("the text for every assistant holds the address of Everyplace and nothing a
   const addresses = [...new Set(text.match(/https?:[^\s`,]+/g))]
   assert.deepEqual(addresses, ["https://example.org/mcp", claudeConnector("Everyplace", "https://example.org/mcp"), "https://chatgpt.com/plugins", "https://example.org/services?connect=NAME"])
   assert.match(text, /In ChatGPT, a free account can't do this[^\n]* before anything else\. [^\n]*Add custom MCP server/, "nobody starts on steps that their plan does not have")
+  assert.match(text, /If the page asks for an address, ask me for the service’s published MCP address/)
   assert.match(text, /In Claude Code or Codex, .*resume this conversation and write ok.*new conversation, ask Everyplace your original question again/)
   assert.match(text, /Never ask me for passwords, keys or codes/)
   assert.match(text, /What I want: $/, "the person goes on writing")

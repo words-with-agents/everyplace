@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { connectionUrl, problemText, serviceTier } from "~/utils/services"
+import { serviceConnection, problemText, serviceTier } from "~/utils/services"
 
 const { address, problem } = defineProps<{ address: string; problem: string | null }>()
 /** A link from an assistant may name the service instead of giving its address. */
-const url = connectionUrl(address)
+const connection = serviceConnection(address)
+const url = connection?.url
 const tier = url && serviceTier(url.href)
 const mounted = useMounted()
 const pending = ref(false)
@@ -12,10 +13,11 @@ const failure = ref(problem === "cancelled"
   : problem ? "The service didn’t complete the sign-in, so nothing was connected. You can try again." : "")
 
 async function connect() {
+  if (!connection) return
   pending.value = true
   failure.value = ""
   try {
-    const { url: page } = await $fetch<{ url: string }>("/api/services", { method: "POST", body: { address: url!.href } })
+    const { url: page } = await $fetch<{ url: string }>("/api/services", { method: "POST", body: { address: connection.address } })
     location.assign(page)
   } catch (error) {
     failure.value = problemText(error)

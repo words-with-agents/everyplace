@@ -206,6 +206,14 @@ test("a link that names a service of the catalog opens the same page as its addr
   for (const address of ["", "my accountant", "Notion clone", "https://notes.example/team tasks?secret=1", "Notion https://notes.example/mcp"]) assert.match(await connect(address), /Connect a service/, address)
 })
 
+test("submission keeps a valid address even when encoding expands it past the limit", () => {
+  const address = "https://notes.example/" + "é".repeat(90)
+  const connection = serviceUtils.serviceConnection(address)!
+  assert.ok(connection.url.href.length > serviceUtils.serviceAddressLimit)
+  assert.equal(connection.address, address)
+  assert.equal(serviceUtils.serviceConnection("Notion")?.address, "https://mcp.notion.com/mcp")
+})
+
 test("the connection preview rejects addresses with credentials, queries or fragments", () => {
   for (const address of ["https://user:secret@example.org", "https://user@example.org", "https://example.org/?token=secret", "https://example.org/#secret", "https://example.org/" + "a".repeat(481)])
     assert.equal(serviceUrl(address), undefined)

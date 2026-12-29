@@ -12,12 +12,13 @@ export function serviceTier(address: string) {
   return { label: "Any address", note: "We don’t know this service. Continue only if you trust who runs it." }
 }
 
-export function connectionUrl(address: string) {
+export function serviceConnection(address: string) {
   const url = serviceUrl(address)
-  if (url) return url
+  if (url) return { url, address }
   const name = address.trim().toLowerCase().replace(/\s+/g, " ")
   const match = plugins.find(plugin => plugin.name.toLowerCase() === name)
-  return match?.mcp ? serviceUrl(match.mcp) : undefined
+  const endpoint = match?.mcp && serviceUrl(match.mcp)
+  if (endpoint) return { url: endpoint, address: endpoint.href }
 }
 
 export { serviceUrl }
