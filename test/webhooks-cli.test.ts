@@ -59,8 +59,8 @@ async function setup(t: TestContext, names: string[], behavior: Record<string, s
     await receiveWebhook(db, { id: id!, token: token! }, new Request("https://example.org/api/hooks/x", { method: "POST", body: JSON.stringify(body) }))
     return made.id
   }
-  const poll = async () => {
-    await syncOnce({ config, where, since: -1, applied: -1, log, env, hooks: (agents: Record<string, boolean>) => takeWebhooks({ agents, post: realPost(server.url), config, where, env, log }) })
+  const poll = async (post = realPost(server.url)) => {
+    await syncOnce({ config, where, since: -1, applied: -1, log, env, hooks: (agents: Record<string, boolean>) => takeWebhooks({ agents, post, config, where, env, log }) })
     await settled()
   }
   const delivery = async () => (await db.select().from(webhookDeliveries).where(eq(webhookDeliveries.outcome, "accepted")))[0]!
@@ -68,7 +68,7 @@ async function setup(t: TestContext, names: string[], behavior: Record<string, s
   return { db, root, env, where, config, approve: server.approve, logs, send, poll, delivery, read, ws: ws! }
 }
 
-const realPost = (server: string) => async (_server: string, path: string, body: unknown, token: string) => {
+const realPost = (server: string) => async (_server: string, path: string, body: { action: string }, token: string) => {
   const res = await fetch(new URL(path, server), { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}` }, body: JSON.stringify(body) })
   return res.json()
 }
@@ -251,8 +251,7 @@ test("nothing runs when the start can't be confirmed, so a lapsed claim never ru
     if (body.action === "report") throw new Error("offline")
     return post(server, path, body, token)
   }
-  await takeWebhooks({ post: offline, config: s.config, where: s.where, env: s.env, log: () => {} })
-  await settled()
+  await s.poll(offline)
   assert.equal(existsSync(join(s.root, "t3.args")), false)
   assert.equal((await s.delivery()).state, "claimed")
 
