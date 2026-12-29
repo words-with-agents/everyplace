@@ -146,7 +146,7 @@ const computers = computed((previous: { machine: WorkspaceDetail["machines"][num
 })
 
 // Without a live computer or accounts, Activity only holds empty cards.
-const hasActivity = computed(() => teleproxy.value || computers.value.some(row => row.live))
+const hasActivity = computed(() => accounts.value.length > 0 || computers.value.some(row => row.live))
 
 const allShown = ref(false)
 type DiagnosticRow = { key: string; icon: string; title: string; detail: string; urgent: boolean; open: () => void }
