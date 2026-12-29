@@ -5,7 +5,7 @@ import CopyPrompt from "./CopyPrompt.vue"
 // open in the visual editor, with Markdown one click away; scripts are code. An item without an id is a new draft.
 import { formatTimeAgo, useEventListener } from "@vueuse/core"
 import InlineEdit from "../ui/InlineEdit.vue"
-import { SKILL_NAME } from "../../../shared/item-rules"
+import { FILE_NAME, SKILL_NAME } from "../../../shared/item-rules"
 import { FRONT, skillFields } from "../../../shared/skill-fields"
 import type { Item, WorkspaceDetail } from "../../../shared/workspace"
 import ChatSetup from "./ChatSetup.vue"
@@ -114,6 +114,7 @@ const content = computed({
 function checkName(value: string) {
   if (!value.trim()) return "Give it a name"
   if (isSkill.value && !SKILL_NAME.test(value)) return "Use lowercase words joined by dashes, like meeting-notes"
+  if (!isSkill.value && (!FILE_NAME.test(value) || value.includes(".."))) return "Use letters, digits, dots, dashes and underscores"
   const taken = props.workspace.items.some(
     (other) => other.kind === props.item.kind && other.name === value && other.id !== props.item.id,
   )
