@@ -646,7 +646,7 @@ async function claimRunnableDeliveries(
   limit: number,
 ) {
   // Decided before the LIMIT, so deliveries this computer cannot run never hide the ones it can.
-  const runnable = hooks.filter(({ provider, project, needsT3, runs }) => {
+  const eligible = ({ provider, project, needsT3, runs }: typeof hooks[number]) => {
     if (needsT3 && !runners.t3) return false
     // A CLI too old to report `runs` can't fill in what the hook leaves out.
     if (!runs && provider && project) {
@@ -660,7 +660,8 @@ async function claimRunnableDeliveries(
     if (runners.t3) return agents.t3 && providerHasQuota(accounts, provider, now)
     const family = provider ? providerFamily(provider) : (["claude", "codex"] as const).find(name => runners[name] && agents[name])
     return family && runners[family] && agents[family] && providerHasQuota(accounts, family, now)
-  })
+  }
+  const runnable = hooks.filter(eligible)
   if (!runnable.length) return { deliveries: [] }
   // A task's run is queued here, by a computer that can run it now. A computer that takes no runs never queues
   // one, so a slot nobody could take stays due and runs once when someone can.
@@ -675,9 +676,15 @@ async function claimRunnableDeliveries(
   }).from(deliveries).innerJoin(webhooks, eq(webhooks.id, deliveries.webhookId))
     .where(and(sql`${webhooks.id} IN (SELECT value FROM json_each(${JSON.stringify(runnable.map(hook => hook.id))}))`, waiting, eq(deliveries.state, "queued")))
     .orderBy(asc(deliveries.at)).limit(20)
-  const rows = due.length
+  const queued = due.length
     ? (await batchQueries(db, [...dueTaskStatements(db, due, now), queuedQuery])).at(-1) as Awaited<ReturnType<typeof queuedQuery>>
     : await queuedQuery()
+  // An edit between the eligibility query and the delivery read can change the required runner.
+  const selected = new Map(runnable.map(hook => [hook.id, hook]))
+  const rows = queued.filter(({ hook }) => eligible({
+    ...selected.get(hook.id)!, provider: hook.provider, project: hook.project,
+    needsT3: Number(!!hook.worktreeBase || Object.keys(hook.options).length > 0),
+  }))
   if (!rows.length || limit <= 0) return { deliveries: [] }
   const candidateIds = rows.map(({ delivery }) => delivery.id)
   const targetIds = rows.length <= limit

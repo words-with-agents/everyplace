@@ -11,7 +11,7 @@ import { listActions } from "../cli/src/actions.mjs"
 // @ts-expect-error plain JavaScript package
 import { main, paths, syncOnce } from "../cli/src/main.mjs"
 // @ts-expect-error plain JavaScript package
-import { buildPrompt, execute, plan, runners, signedInRunners, settled, takeWebhooks } from "../cli/src/webhooks.mjs"
+import { buildPrompt, execute, plan, runners, signedInRunners, setWebhooks, settled, takeWebhooks } from "../cli/src/webhooks.mjs"
 import { everyplaceMachines, webhookDeliveries, webhooks } from "../server/databases/default/everyplace.ts"
 import { createTask, TaskBody } from "../server/utils/tasks.ts"
 import { createWebhook, receiveWebhook, WebhookBody } from "../server/utils/webhooks.ts"
@@ -459,4 +459,22 @@ test("a failed authentication probe leaves the working alternative available", a
   const bin = fakeBinaries(root, ["claude", "codex"], { claude: "exit 1" })
   const agents = await signedInRunners({ claude: true, codex: true }, { PATH: `${bin}:/usr/bin:/bin` })
   assert.deepEqual(agents, { claude: false, codex: true })
+})
+
+test("a conflicting tasks file produces a failed delivery report", async (t) => {
+  const data = mkdtempSync(join(tmpdir(), "tasks-file-"))
+  t.after(() => rmSync(data, { recursive: true, force: true }))
+  const where = { data }
+  const config = { server: "https://example.test", token: "test" }
+  setWebhooks(where, config, true)
+  writeFileSync(join(data, "tasks"), "")
+  const reports: string[] = []
+  const post = async (_server: string, _path: string, body: { action: string; status: string; detail: string }) => {
+    if (body.action === "claim") return { deliveries: [{ id: "delivery", webhook: { id: "hook", name: "Test" }, project: "" }] }
+    reports.push(body.status + " " + body.detail)
+    return { recorded: true }
+  }
+  await takeWebhooks({ post, config, where, env: { PATH: data }, log() {} })
+  await settled()
+  assert.match(reports[0]!, /^failed Could not create the tasks folder/)
 })

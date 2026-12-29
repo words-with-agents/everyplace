@@ -271,24 +271,28 @@ function note(log, run) {
 }
 
 async function runDelivery(delivery, { post, config, where, env, log, found, settings, agents }) {
-  const d = delivery.project ? delivery : { ...delivery, project: ownFolder(where), ownFolder: true }
+  const d = { ...delivery }
   const report = body => post(config.server, "/api/device/hooks", { action: "report", id: d.id, ...body }, config.token)
     .catch(() => log(`Couldn't report webhook ${d.webhook.name} to Everyplace.`))
   const action = note(log, () => recordAction(where.data, {
     kind: d.task ? "task_run" : "webhook_run", actor: d.task ? "schedule" : "webhook", subjectKind: "webhook", subject: d.webhook.id, outcome: "pending", detail: { delivery: d.id, name: d.webhook.name },
   }))
   const finish = (outcome, detail) => action && note(log, () => updateAction(where.data, action, { outcome, detail }))
-  // Use the same readiness report that authorized the claim.
-  const chosen = plan(d, agents ?? (found.t3 || (d.provider && !d.ownFolder) ? found : await signedInRunners(found, env)))
-  if (chosen.error) {
-    finish("skipped", { error: chosen.error })
-    await report({ status: "failed", detail: chosen.error })
-    return
-  }
   const refuse = async detail => {
     finish("skipped", { error: detail })
     await report({ status: "failed", detail })
   }
+  if (!d.project) {
+    try {
+      d.project = ownFolder(where)
+      d.ownFolder = true
+    } catch {
+      return refuse("Could not create the tasks folder. Check the Everyplace data directory for a conflicting file or missing write access.")
+    }
+  }
+  // Use the same readiness report that authorized the claim.
+  const chosen = plan(d, agents ?? (found.t3 || (d.provider && !d.ownFolder) ? found : await signedInRunners(found, env)))
+  if (chosen.error) return refuse(chosen.error)
   const reuse = !d.task && settings.reuse?.includes(d.webhook.id)
   if (reuse && !d.webhook.pullRequest)
     return refuse("PR reuse needs a signed, replay-protected GitHub pull request webhook pinned to this computer.")
