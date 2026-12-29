@@ -10,7 +10,7 @@ import { testD1, testDb } from "./helpers.ts"
 import { goOnline, type OnlineService } from "./online-services.ts"
 
 // Loaded after the import above, which decides where Connections looks for a service.
-const { serviceTools } = await import("../server/utils/service-tools.ts")
+const { mayAsk, serviceTools } = await import("../server/utils/service-tools.ts")
 const { serveServices } = await import("../server/utils/services.ts")
 
 const origin = "https://everyplace.test"
@@ -26,7 +26,7 @@ async function people() {
       const response = await app.request(origin + path, { method, body: body && JSON.stringify(body) })
       return { status: response.status, location: response.headers.get("location"), ...await response.json().catch(() => ({})) }
     }
-    const mcp = defineHandler(agentMcp(db, { user: { id }, scopes: [], clientId: "test", clientName: "test" }, "", [], undefined, serviceTools(db, id, keys, origin)))
+    const mcp = defineHandler(agentMcp(db, { user: { id }, scopes: [], clientId: "test", clientName: "test" }, "", [], undefined, serviceTools(db, id, keys, origin, true)))
     const assistant = async (name: string, input: object = {}) => {
       const response = await mcp.fetch(new Request(`${origin}/mcp`, {
         method: "POST", headers: { "content-type": "application/json", "accept": "application/json, text/event-stream", "mcp-protocol-version": "2025-11-25" },
@@ -55,6 +55,18 @@ async function waiting(online: Partial<OnlineService> = {}, input: object = { ti
   return { db, ana, ben, notes, service, asked, path, approve: () => ana.browser(path, "POST", { approve: true }), status: async () => (await ana.assistant("check_approval", { approval: asked.approval })).status }
 }
 
+test("narrowing consent removes permission to ask even for an earlier token", async () => {
+  const db = testDb()
+  await db.run(sql`INSERT INTO user(id, name, email) VALUES ('ana', 'Ana', 'ana@example.org')`)
+  await db.run(sql`INSERT INTO oauth_client(id, client_id, redirect_uris) VALUES ('1', 'chat', '[]')`)
+  await db.run(sql`INSERT INTO oauth_consent(id, client_id, user_id, scopes) VALUES ('grant', 'chat', 'ana', '["openid","services:write"]')`)
+  const scopes = ["openid", "services:write"]
+  assert.equal(await mayAsk(db, "ana", "chat", scopes), true)
+  assert.equal(await mayAsk(db, "ana", "chat", ["openid"]), false)
+  await db.run(sql`UPDATE oauth_consent SET scopes = '["openid"]' WHERE id = 'grant'`)
+  assert.equal(await mayAsk(db, "ana", "chat", scopes), false)
+})
+
 test("the tools for connected services are five, and only there with the switch", async () => {
   const list = async (tools?: ReturnType<typeof serviceTools>) => {
     const mcp = defineHandler(agentMcp(testDb(), { user: { id: "ana" }, scopes: [], clientId: "test", clientName: "test" }, "", [], undefined, tools))
@@ -66,7 +78,8 @@ test("the tools for connected services are five, and only there with the switch"
   }
   const off = await list()
   assert.deepEqual(NAMES.filter(name => off.includes(name)), [])
-  assert.deepEqual(await list(serviceTools(testDb(), "ana", "", origin)), [...off, ...NAMES])
+  assert.deepEqual(await list(serviceTools(testDb(), "ana", "", origin, true)), [...off, ...NAMES])
+  assert.deepEqual(await list(serviceTools(testDb(), "ana", "", origin, false)), [...off, "search_services", "read_service"], "an assistant that may only read has no tool that asks for a change")
 })
 
 test("an assistant reads with a tool once the person allowed it", async () => {
