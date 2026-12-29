@@ -63,7 +63,7 @@ test("after they allow it, the page shows what the service offers now", async ()
   assert.deepEqual(await press(allowed), { posts: [{ allow: [{ name: "find_notes", hash: "1" }, { name: "list_notes", hash: "3" }] }], tools: allowed, saved: true, failure: "" })
   const gone = await press([])
   assert.deepEqual([gone.tools, gone.saved], [[], false])
-  assert.match(gone.failure, /doesn’t offer any of these now/)
+  assert.match(gone.failure, /doesn’t offer any of these now.*No new tools were allowed.*refreshed/)
 })
 
 test("the page of a request that is not theirs tells a person nothing about it", async () => {

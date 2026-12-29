@@ -23,7 +23,7 @@ async function allow() {
     const { tools } = await $fetch<{ tools: Tool[] }>(`/api/services/${encodeURIComponent(id)}/tools`, { method: "POST", body: { allow: asked.map(({ name, hash }) => ({ name, hash })) } })
     service.value = { ...service.value!, tools }
     if (tools.some(tool => tool.allowed && asked.some(({ name }) => name === tool.name))) saved.value = true
-    else failure.value = "The service doesn’t offer any of these now, so nothing changed."
+    else failure.value = "The service doesn’t offer any of these now. No new tools were allowed. The list has been refreshed."
   } catch (error) {
     failure.value = problemText(error)
   }
