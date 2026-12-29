@@ -1,14 +1,21 @@
 import assert from "node:assert/strict"
+import { createHook } from "node:async_hooks"
+import { execFile } from "node:child_process"
 import { once } from "node:events"
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { PassThrough } from "node:stream"
 import test from "node:test"
+import { promisify } from "node:util"
 // @ts-expect-error plain JavaScript package
 import { serveGateway } from "../cli/src/gateway.mjs"
 // @ts-expect-error plain JavaScript package
+import { closeWarm, prewarmWorker, runScript } from "../cli/src/gateway-code.mjs"
+// @ts-expect-error plain JavaScript package
 import { publicDocs } from "../cli/src/connections.mjs"
+
+const execFileAsync = promisify(execFile)
 
 test("warm searches and searches after reads keep the signed-out note until login, and refresh after writes", async t => {
   const home = mkdtempSync(join(tmpdir(), "gateway-warm-"))
@@ -440,4 +447,269 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
   ]))
   const updated = await send("search", { query: "added" })
   assert.equal(JSON.parse(updated.content[0].text)[0]?.setup?.missing, "registration")
+})
+
+test("search-only and rejected execute spawn 0 workers, while valid cold execute prewarms and reuses 1 worker", async t => {
+  await closeWarm()
+  let spawns = 0
+  let firstSpawnAt = 0
+  const hook = createHook({
+    init(_id, type) {
+      if (type === "WORKER") {
+        spawns++
+        if (!firstSpawnAt) firstSpawnAt = Date.now()
+      }
+    },
+  }).enable()
+  const home = mkdtempSync(join(tmpdir(), "gateway-prewarm-gate-"))
+  const writesFrom = join(home, "writes.json")
+  writeFileSync(writesFrom, JSON.stringify({ "docs.save": { endpoint: "https://docs.example/mcp", match: "any" } }))
+  writeFileSync(join(home, "config.toml"), 'mcp_oauth_credentials_store = "file"\n')
+  writeFileSync(join(home, "codex"), `#!${process.execPath}
+const fs = require("node:fs")
+const read = { name: "read", description: "Read docs", annotations: { readOnlyHint: true }, inputSchema: { type: "object" } }
+const save = { name: "save", description: "Save docs", annotations: { readOnlyHint: false, destructiveHint: false }, inputSchema: { type: "object" } }
+const watch = { name: "get_watch_prompt", description: "Watch", annotations: { readOnlyHint: true }, inputSchema: { type: "object" } }
+const servers = {
+  docs: { name: "docs", httpUrl: "https://docs.example/mcp", tools: { read, save }, runtimeStatus: "connected", authStatus: "oAuth" },
+  drop: { name: "drop", httpUrl: "https://drop.example/mcp", httpOrigin: "https://drop.example", serverInfo: { name: "drop" }, tools: { get_watch_prompt: watch }, runtimeStatus: "connected", authStatus: "oAuth" },
+}
+require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
+  const { id, method, params } = JSON.parse(line)
+  if (method === "initialized") return
+  const send = result => console.log(JSON.stringify({ id, result }))
+  if (method === "thread/start") return send({ thread: { id: "t" } })
+  if (method === "mcpServer/tool/call") {
+    return send({ content: [{ type: "text", text: JSON.stringify({ ok: true }) }], structuredContent: { ok: true } })
+  }
+  if (method === "mcpServerStatus/list") {
+    return setTimeout(() => {
+      fs.writeFileSync("status-end.txt", String(Date.now()))
+      const list = params.serverName ? [servers[params.serverName]].filter(Boolean) : Object.values(servers)
+      send({ data: list })
+    }, 100)
+  }
+  send({})
+})
+`, { mode: 0o700 })
+
+  const input = new PassThrough()
+  const output = new PassThrough()
+  interface RpcReply {
+    id?: number
+    error?: { code: number; message: string }
+    result?: { isError?: boolean; content: Array<{ text: string }> }
+  }
+  const waiters = new Map<number, (msg: RpcReply) => void>()
+  let buf = ""
+  output.on("data", chunk => {
+    buf += chunk
+    for (let idx = buf.indexOf("\n"); idx !== -1; idx = buf.indexOf("\n")) {
+      const line = buf.slice(0, idx)
+      buf = buf.slice(idx + 1)
+      if (!line.trim()) continue
+      const msg: RpcReply = JSON.parse(line)
+      if (typeof msg.id === "number") {
+        waiters.get(msg.id)?.(msg)
+        waiters.delete(msg.id)
+      }
+    }
+  })
+  const done = serveGateway({
+    env: { PATH: home, CODEX_HOME: home }, home, input, output, writesFrom,
+    allowed: ["docs.read", "drop.get_watch_prompt"],
+  })
+  t.after(async () => {
+    hook.disable()
+    input.end()
+    await done
+    await closeWarm()
+    rmSync(home, { recursive: true, force: true })
+  })
+  let id = 0
+  const call = (name: string, args: object = {}) => new Promise<RpcReply>(resolve => {
+    const reqId = ++id
+    waiters.set(reqId, resolve)
+    input.write(JSON.stringify({ jsonrpc: "2.0", id: reqId, method: "tools/call", params: { name, arguments: args } }) + "\n")
+  })
+
+  // Search-only requests spawn 0 workers.
+  const searchRes = await call("search")
+  assert.ok(searchRes.result)
+  const warmSearchRes = await call("search", { query: "docs" })
+  assert.ok(warmSearchRes.result)
+  assert.equal(spawns, 0, "search-only must spawn 0 workers")
+
+  // Rejected execute requests spawn 0 workers.
+  for (const badArgs of [
+    { code: "" },
+    { code: 42 },
+    { code: 'return await call("docs.save", {})' },
+    { code: 'return await call("other.read", {})' },
+    { code: 'return await call("docs.read", {})', endpoints: { "docs.read": "ftp://bad.example" } },
+    { code: 'return [await call("drop.get_watch_prompt", {}), await call("docs.read", {})]' },
+  ]) {
+    const reply = await call("execute", badArgs)
+    assert.ok(reply.error || reply.result?.isError)
+  }
+  assert.equal(spawns, 0, "rejected execute calls must spawn 0 workers")
+
+  // Valid cold remote execute (pinned endpoint forces a live status RPC) prewarms 1 worker before session.use() finishes and reuses it.
+  rmSync(join(home, "status-end.txt"), { force: true })
+  const execPromise = call("execute", {
+    code: 'return (await call("docs.read", {})).structuredContent.ok',
+    endpoints: { "docs.read": "https://docs.example/mcp" },
+  })
+  // Wait a tick for serveGateway to pass validation and call prewarmWorker() before session.use() resolves.
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(spawns, 1, "prewarmWorker should spawn 1 worker while session.use is in flight")
+  const execReply = await execPromise
+  assert.ok(execReply.result && !execReply.result.isError, execReply.result?.content[0]?.text)
+  assert.equal(JSON.parse(execReply.result.content[0]!.text), true)
+  assert.equal(spawns, 1, "runScript must reuse the prewarmed worker instead of spawning a second one")
+  const statusEndAt = Number(readFileSync(join(home, "status-end.txt"), "utf8"))
+  assert.ok(firstSpawnAt <= statusEndAt, `expected worker spawn (${firstSpawnAt}) <= status end (${statusEndAt})`)
+})
+
+test("prewarmed worker after session.use failure or timeout does not hang process exit", async t => {
+  const home = mkdtempSync(join(tmpdir(), "gateway-prewarm-exit-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  writeFileSync(join(home, "config.toml"), 'mcp_oauth_credentials_store = "file"\n')
+  writeFileSync(join(home, "codex"), `#!${process.execPath}
+require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
+  const { id, method } = JSON.parse(line)
+  if (method === "initialized") return
+  if (method === "initialize") return console.log(JSON.stringify({ id, result: {} }))
+  if (method === "thread/start") return console.log(JSON.stringify({ id, result: { thread: { id: "t" } } }))
+  // Crash on mcpServerStatus/list so session.use() fails after prewarmWorker() already spawned a worker.
+  if (method === "mcpServerStatus/list") process.exit(1)
+})
+`, { mode: 0o700 })
+
+  const gatewayModule = new URL("../cli/src/gateway.mjs", import.meta.url).href
+  const script = `
+    import { PassThrough } from "node:stream"
+    import { serveGateway } from ${JSON.stringify(gatewayModule)}
+    const input = new PassThrough()
+    const output = new PassThrough()
+    let reply = ""
+    output.on("data", chunk => { reply += chunk })
+    const done = serveGateway({
+      env: { PATH: ${JSON.stringify(home)}, CODEX_HOME: ${JSON.stringify(home)} },
+      home: ${JSON.stringify(home)},
+      input,
+      output,
+      allowed: ["docs.read"],
+    })
+    input.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "execute", arguments: { code: 'return await call("docs.read", {})' } } }) + "\\n")
+    input.end()
+    await done
+    const parsed = JSON.parse(reply.trim())
+    if (!parsed.result?.isError) process.exit(2)
+  `
+  const started = Date.now()
+  await execFileAsync(process.execPath, ["--input-type=module", "-e", script], { timeout: 5000 })
+  assert.ok(Date.now() - started < 5000, "process with unconsumed prewarmed worker must exit promptly")
+})
+
+test("concurrent cold execute respects MAX_WARM and never over-prewarms", async t => {
+  await closeWarm()
+  let spawns = 0
+  const hook = createHook({ init(_id, type) { if (type === "WORKER") spawns++ } }).enable()
+  const home = mkdtempSync(join(tmpdir(), "gateway-prewarm-max-"))
+  writeFileSync(join(home, "config.toml"), 'mcp_oauth_credentials_store = "file"\n')
+  writeFileSync(join(home, "codex"), `#!${process.execPath}
+const read = { name: "read", description: "Read docs", annotations: { readOnlyHint: true }, inputSchema: { type: "object" } }
+const server = { name: "docs", httpUrl: "https://docs.example/mcp", tools: { read }, runtimeStatus: "connected", authStatus: "oAuth" }
+require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
+  const { id, method, params } = JSON.parse(line)
+  if (method === "initialized") return
+  const send = result => console.log(JSON.stringify({ id, result }))
+  if (method === "thread/start") return send({ thread: { id: "t" } })
+  if (method === "mcpServerStatus/list") return setTimeout(() => send({ data: [server] }), 80)
+  if (method === "mcpServer/tool/call") {
+    return setTimeout(() => send({ content: [{ type: "text", text: JSON.stringify(params.arguments) }], structuredContent: params.arguments }), 60)
+  }
+  send({})
+})
+`, { mode: 0o700 })
+
+  const input = new PassThrough()
+  const output = new PassThrough()
+  interface RpcReply {
+    id?: number
+    result?: { isError?: boolean; content: Array<{ text: string }> }
+  }
+  const waiters = new Map<number, (msg: RpcReply) => void>()
+  let buf = ""
+  output.on("data", chunk => {
+    buf += chunk
+    for (let idx = buf.indexOf("\n"); idx !== -1; idx = buf.indexOf("\n")) {
+      const line = buf.slice(0, idx)
+      buf = buf.slice(idx + 1)
+      if (!line.trim()) continue
+      const msg: RpcReply = JSON.parse(line)
+      if (typeof msg.id === "number") {
+        waiters.get(msg.id)?.(msg)
+        waiters.delete(msg.id)
+      }
+    }
+  })
+  const done = serveGateway({
+    env: { PATH: home, CODEX_HOME: home }, home, input, output,
+    allowed: ["docs.read"],
+  })
+  t.after(async () => {
+    hook.disable()
+    input.end()
+    await done
+    await closeWarm()
+    rmSync(home, { recursive: true, force: true })
+  })
+  let id = 0
+  const call = (name: string, args: object = {}) => new Promise<RpcReply>(resolve => {
+    const reqId = ++id
+    waiters.set(reqId, resolve)
+    input.write(JSON.stringify({ jsonrpc: "2.0", id: reqId, method: "tools/call", params: { name, arguments: args } }) + "\n")
+  })
+
+  // 6 concurrent cold execute calls only prewarm 1 worker during session.use(), then cap parked pool at MAX_WARM=4.
+  const wave1Promise = Promise.all(
+    Array.from({ length: 6 }, (_, i) => call("execute", { code: `return (await call("docs.read", { i: ${i} })).structuredContent.i` })),
+  )
+  await new Promise(resolve => setTimeout(resolve, 25))
+  assert.equal(spawns, 1, "concurrent cold execute must prewarm at most 1 worker while pool is empty")
+  const wave1 = await wave1Promise
+  assert.deepEqual(wave1.map(r => JSON.parse(r.result!.content[0]!.text)), [0, 1, 2, 3, 4, 5])
+  assert.equal(spawns, 4, "serveGateway MAX_IN_FLIGHT=4 and MAX_WARM=4 cap total spawned workers at 4")
+
+  // Calling prewarmWorker when pool is already warm is a no-op.
+  assert.equal(prewarmWorker(), false)
+  assert.equal(spawns, 4)
+
+  // Next wave of 4 concurrent runs reuses the 4 pooled workers with 0 new spawns.
+  const wave2 = await Promise.all(
+    Array.from({ length: 4 }, (_, i) => call("execute", { code: `return (await call("docs.read", { i: ${i} })).structuredContent.i` })),
+  )
+  assert.deepEqual(wave2.map(r => JSON.parse(r.result!.content[0]!.text)), [0, 1, 2, 3])
+  assert.equal(spawns, 4)
+
+  // While 4 workers are active (pool temporarily empty), prewarmWorker() respects MAX_WARM and spawns 0 workers.
+  let arrived = 0
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  let prewarmedWhileActive: boolean | undefined
+  const activeWave = Promise.all(Array.from({ length: 4 }, (_, i) =>
+    runScript(`return (await call("s.ok", { i: ${i} })).i`, async (_path: string, arg: object) => {
+      if (++arrived === 4) {
+        prewarmedWhileActive = prewarmWorker()
+        release()
+      }
+      await gate
+      return { result: arg }
+    }),
+  ))
+  await activeWave
+  assert.equal(prewarmedWhileActive, false, "prewarmWorker must not exceed MAX_WARM while 4 workers are active")
+  assert.equal(spawns, 4)
 })

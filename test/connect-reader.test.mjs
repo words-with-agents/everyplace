@@ -859,3 +859,147 @@ test("stopping while Drop holds a token refresh open ends the reader", async t =
   const stopped = await Promise.race([feed.stop().then(() => true), sleep(500, false)])
   assert.equal(stopped, true, "stop returns while the refresh is still unanswered")
 })
+
+test("drain persists entry.sending before host.send and coalesces post-send queue and turn writes", async t => {
+  const site = await fakeDrop(t)
+  const where = place(t)
+  connected(where, site.origin)
+  await enable(where)
+  const queueFile = appFiles(where, site.origin).queue
+  const queuedEvent = event(1, "ev-drain-1", { session: "claude:abc" })
+  writeJson(queueFile, { queue: [{ event: queuedEvent, via: "claude", session: "claude:abc" }], turns: [] })
+
+  let sawSendingOnDisk = false
+  const turnDone = Promise.withResolvers()
+  reader(t, where, {
+    handle: (ev, { onTurn }) => {
+      const disk = JSON.parse(readFileSync(queueFile, "utf8"))
+      sawSendingOnDisk = disk.queue.length === 1 && disk.queue[0].event.id === ev.id && disk.queue[0].sending === true
+      onTurn({ session: ev.session }, turnDone.promise)
+      return { status: "delivered", via: "claude", session: ev.session }
+    },
+  })
+  await until(() => sawSendingOnDisk && JSON.parse(readFileSync(queueFile, "utf8")).queue.length === 0)
+  assert.equal(sawSendingOnDisk, true, "entry.sending=true must be on disk before host.send runs")
+  const afterSend = JSON.parse(readFileSync(queueFile, "utf8"))
+  assert.deepEqual(afterSend.queue, [])
+  assert.deepEqual(afterSend.turns, [{ id: "ev-drain-1", session: "claude:abc" }])
+  turnDone.resolve(true)
+  await until(() => site.acks().some(ack => ack.id === "ev-drain-1" && ack.status === "ended"))
+})
+
+test("end() batch flushes already-acked ended turns in finally when another ack fails with 500", async t => {
+  let failTurn2 = true
+  const site = await fakeDrop(t, {
+    ack: body => {
+      if (body.status === "ended" && body.id === "turn-2" && failTurn2) {
+        failTurn2 = false
+        return [500, { error: "boom" }]
+      }
+      return [200, { recorded: true }]
+    },
+  })
+  const where = place(t)
+  connected(where, site.origin)
+  await enable(where)
+  const queueFile = appFiles(where, site.origin).queue
+  writeJson(queueFile, {
+    queue: [],
+    turns: [
+      { id: "turn-1", session: "claude:s1", ended: true },
+      { id: "turn-2", session: "claude:s2", ended: true },
+      { id: "turn-3", session: "claude:s3", ended: true },
+    ],
+  })
+  const { logs } = reader(t, where)
+  await until(() => logs.some(entry => entry.connect?.event === "poll_failed"))
+  // Even though turn-2 failed with 500, turn-1 and turn-3 were flushed to queue.json in finally.
+  const mid = JSON.parse(readFileSync(queueFile, "utf8"))
+  assert.deepEqual(mid.turns.map(item => item.id), ["turn-2"])
+  // On retry, turn-2 succeeds and is not accompanied by duplicate acks for turn-1 or turn-3.
+  await until(() => JSON.parse(readFileSync(queueFile, "utf8")).turns.length === 0)
+  assert.equal(site.acks().filter(ack => ack.id === "turn-1" && ack.status === "ended").length, 1)
+  assert.equal(site.acks().filter(ack => ack.id === "turn-3" && ack.status === "ended").length, 1)
+  assert.equal(site.acks().filter(ack => ack.id === "turn-2" && ack.status === "ended").length, 2)
+})
+
+test("externally deleted app folder is handled cleanly without recreating ghost files and recovers on reconnect", async t => {
+  const site = await fakeDrop(t)
+  const where = place(t)
+  connected(where, site.origin)
+  await enable(where)
+  const folder = connectState(connectDir(where)).folder(site.origin)
+  const { feed, logs } = reader(t, where)
+  await until(() => site.reads().length > 0)
+  rmSync(folder, { recursive: true, force: true })
+  await sleep(120)
+  assert.equal(existsSync(folder), false, "reader must not recreate an externally deleted app folder")
+  assert.equal(logs.some(entry => entry.connect?.event === "poll_failed"), false)
+  // Reconnecting after external folder deletion recreates the folder via ENOENT retry in writeJson.
+  connected(where, site.origin)
+  assert.equal(existsSync(join(folder, "token.json")), true)
+  await feed.stop()
+})
+
+test("writeJson enforces 0600 permissions even under restrictive or permissive umask", t => {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-umask-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const state = connectState(join(root, "connect"))
+  const baseToken = {
+    origin: "https://umask.test",
+    resource: "https://umask.test/api/agent/feed",
+    clientId: "c1",
+    tokenEndpoint: "https://umask.test/token",
+    accessToken: ACCESS,
+    refreshToken: REFRESH,
+    expiresAt: Date.now() + 3_600_000,
+  }
+  state.save(baseToken)
+  const folder = state.folder("https://umask.test")
+  for (const mask of [0o277, 0o000]) {
+    const prev = process.umask(mask)
+    try {
+      state.save({ ...baseToken, accessToken: `${ACCESS}-${mask}` })
+    } finally {
+      process.umask(prev)
+    }
+    assert.equal(statSync(join(folder, "token.json")).mode & 0o777, 0o600)
+    assert.equal(statSync(join(folder, "settings.json")).mode & 0o777, 0o600)
+  }
+})
+
+test("turn() groups mixed valid and malformed burst events in O(N) while preserving per-session order", async t => {
+  const site = await fakeDrop(t)
+  const where = place(t)
+  connected(where, site.origin)
+  await enable(where)
+  const order = []
+  site.feed.push([200, {
+    events: [
+      event(1, "s1-a", { session: "t3:s1" }),
+      { id: "bad-1", kind: "unknown-kind" },
+      null,
+      null,
+      event(2, "s2-a", { session: "t3:s2" }),
+      event(3, "s1-b", { session: "t3:s1" }),
+      event(4, "s1-c", { session: "t3:s1" }),
+      { id: "bad-2", dropId: 123 },
+    ],
+    cursor: 8,
+  }])
+  const { logs } = reader(t, where, {
+    handle: async ev => {
+      if (ev.id === "s1-a") await sleep(30)
+      order.push(ev.id)
+      return { status: "delivered", via: "t3", session: ev.session }
+    },
+  })
+  await until(() => site.acks().length === 6)
+  assert.deepEqual(order.filter(id => id.startsWith("s1-")), ["s1-a", "s1-b", "s1-c"])
+  assert.ok(order.includes("s2-a"))
+  assert.deepEqual(
+    site.acks().filter(ack => ack.id.startsWith("bad-")).map(ack => [ack.id, ack.status]).sort(),
+    [["bad-1", "failed"], ["bad-2", "failed"]],
+  )
+  assert.equal(logs.filter(entry => entry.connect?.event === "malformed").length, 2)
+})

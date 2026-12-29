@@ -15,6 +15,7 @@ const MAX_WARM = 4
 const WORKER_URL = new URL("./gateway-code-worker.mjs", import.meta.url)
 
 const warm = []
+let active = 0
 let nextRunId = 0
 
 function spawnWorker() {
@@ -34,6 +35,7 @@ function removeSlot(slot) {
   clearTimeout(slot.timer)
   slot.worker.off("error", slot.onDead)
   slot.worker.off("exit", slot.onDead)
+  if (slot.onReady) slot.worker.off("message", slot.onReady)
   return true
 }
 
@@ -43,18 +45,31 @@ function takeWarm() {
   clearTimeout(slot.timer)
   slot.worker.off("error", slot.onDead)
   slot.worker.off("exit", slot.onDead)
+  if (slot.onReady) slot.worker.off("message", slot.onReady)
   slot.worker.ref()
-  return slot.worker
+  return { worker: slot.worker, fresh: !slot.ready }
 }
 
-function parkWarm(worker) {
+function parkWarm(worker, ready = true) {
   if (warm.length >= MAX_WARM) {
     void worker.terminate()
     return
   }
-  const slot = { worker, timer: null, onDead: null }
+  const slot = { worker, ready, timer: null, onDead: null, onReady: null }
   slot.onDead = () => {
     removeSlot(slot)
+  }
+  if (!ready) {
+    slot.onReady = message => {
+      if (!message?.ready) {
+        if (removeSlot(slot)) void worker.terminate()
+        return
+      }
+      slot.ready = true
+      worker.off("message", slot.onReady)
+      slot.onReady = null
+    }
+    worker.on("message", slot.onReady)
   }
   worker.on("error", slot.onDead)
   worker.on("exit", slot.onDead)
@@ -68,12 +83,19 @@ function parkWarm(worker) {
   warm.push(slot)
 }
 
+export function prewarmWorker() {
+  if (warm.length > 0 || active >= MAX_WARM) return false
+  parkWarm(spawnWorker(), false)
+  return true
+}
+
 export async function closeWarm() {
   const slots = warm.splice(0)
   await Promise.all(slots.map(slot => {
     clearTimeout(slot.timer)
     slot.worker.off("error", slot.onDead)
     slot.worker.off("exit", slot.onDead)
+    if (slot.onReady) slot.worker.off("message", slot.onReady)
     return slot.worker.terminate()
   }))
 }
@@ -108,9 +130,10 @@ function encodeResult(result, preStructuredJson) {
  * Returns `{ reply }`, `{ stopped: message }` or `{ text }` with the script's value as JSON.
  */
 export async function runScript(code, read, { runMs = RUN_MS } = {}) {
-  let worker = takeWarm()
-  const fresh = !worker
-  if (fresh) worker = spawnWorker()
+  const taken = takeWarm()
+  const fresh = !taken || taken.fresh
+  const worker = taken ? taken.worker : spawnWorker()
+  active++
 
   const runId = ++nextRunId
   let left = runMs
@@ -179,6 +202,7 @@ export async function runScript(code, read, { runMs = RUN_MS } = {}) {
     if (!broken && message.id === runId && !message.recycle) reusable = true
     return message.text !== undefined ? { text: message.text } : { stopped: message.stopped }
   } finally {
+    active--
     worker.off("message", push)
     worker.off("error", onDead)
     worker.off("exit", onDead)

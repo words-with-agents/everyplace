@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto"
+import crypto from "node:crypto"
 import { maintain, openLocalStore } from "../local-store.mjs"
 import { existsSync, mkdirSync } from "node:fs"
 import { createRequire } from "node:module"
@@ -9,7 +9,7 @@ import { workflowFolder } from "../files.mjs"
 import { label } from "./label.mjs"
 import { DAY, hasher } from "./store.mjs"
 import { analyzeWorkflow, summarizeWorkflows } from "./workflow-library.mjs"
-import { workflowReport, workflowWindow } from "./workflow-report.mjs"
+import { workflowCounters, workflowReport, workflowWindow } from "./workflow-report.mjs"
 
 const requireHere = createRequire(import.meta.url)
 let limitationsMod
@@ -92,10 +92,38 @@ function openWorkflows(folder) {
 function handleState(db) {
   let state = handles.get(db)
   if (!state) {
-    state = { schemaReady: false, maintainAt: undefined, hash: undefined, versionQuery: undefined, dataVersion: undefined, put: undefined, touch: undefined }
+    state = {
+      schemaReady: false, maintainAt: undefined, hash: undefined, versionQuery: undefined, dataVersion: undefined,
+      put: undefined, touch: undefined, getSummary: undefined, hasRun: undefined, putSummary: undefined, dayRuns: undefined,
+    }
     handles.set(db, state)
   }
   return state
+}
+
+function foldWorkflowSummary(rows, delta) {
+  if (!delta.length) return rows
+  if (!rows.length) return delta
+  const byKey = new Map()
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i]
+    byKey.set(`${row.source}/${row.intent}/${row.actor}/${row.server}/${row.tool}`, row)
+  }
+  for (let i = 0; i < delta.length; i++) {
+    const add = delta[i]
+    const key = `${add.source}/${add.intent}/${add.actor}/${add.server}/${add.tool}`
+    const row = byKey.get(key)
+    if (!row) {
+      rows.push(add)
+      byKey.set(key, add)
+    } else {
+      for (let j = 0; j < workflowCounters.length; j++) {
+        const field = workflowCounters[j]
+        row[field] += add[field]
+      }
+    }
+  }
+  return rows
 }
 
 function update(folder, write, read, connection) {
@@ -129,9 +157,10 @@ function update(folder, write, read, connection) {
       const touch = state.touch ??= db.prepare("INSERT OR REPLACE INTO days VALUES (?, ?)")
       first = firstDay()
       const dirtyDays = new Set()
-      write(db, hash, (input, origin = null) => {
+      write(db, hash, (input, origin = null, onBeforeInsert) => {
         const run = analyzeWorkflow({ ...input, hash })
         if (run.day < first || input.at > Date.now() + 300_000) return
+        onBeforeInsert?.(run)
         put.run(run.key, origin, run.day, JSON.stringify(run))
         dirtyDays.add(run.day)
       })
@@ -416,7 +445,7 @@ export function workflowClient(where, config, values, checkPairing, send) {
         if (values.pause) {
           db.exec("DELETE FROM meta WHERE key = 'limitationSync' AND json_extract(value, '$.withdraw') = 0")
         } else {
-          const setting = { revision: randomUUID(), withdraw: !!values.withdraw, names: [...allowed] }
+          const setting = { revision: crypto.randomUUID(), withdraw: !!values.withdraw, names: [...allowed] }
           db.prepare("INSERT OR REPLACE INTO meta VALUES ('limitationSync', ?)").run(JSON.stringify(setting))
         }
       }, syncSetting)
@@ -510,7 +539,31 @@ export function workflowClient(where, config, values, checkPairing, send) {
           release = setTimeout(close, 250).unref()
         }
         // The gateway identifies this operation, never the caller's thread or retry.
-        update(folder, (_db, _hash, save) => save({ source: "gateway", at, steps, eventId: randomUUID(), trusted: safe }), undefined, recorder)
+        let recordedRun
+        let existingSummary
+        let existed = false
+        update(folder, (db, _hash, save) => {
+          const state = handleState(db)
+          const getSummary = state.getSummary ??= db.prepare("SELECT summary FROM day_summaries WHERE day = ?")
+          const hasRun = state.hasRun ??= db.prepare("SELECT 1 FROM runs WHERE id = ? LIMIT 1")
+          save({ source: "gateway", at, steps, eventId: crypto.randomUUID(), trusted: safe }, null, run => {
+            recordedRun = run
+            existingSummary = getSummary.get(run.day)?.summary
+            existed = Boolean(hasRun.get(run.key))
+          })
+        }, db => {
+          if (!recordedRun) return
+          const state = handleState(db)
+          const putSummary = state.putSummary ??= db.prepare("INSERT OR REPLACE INTO day_summaries VALUES (?, ?)")
+          let rows
+          if (existingSummary !== undefined && !existed) {
+            rows = foldWorkflowSummary(JSON.parse(existingSummary), summarizeWorkflows([recordedRun]))
+          } else {
+            const dayRuns = state.dayRuns ??= db.prepare("SELECT evidence FROM runs WHERE day = ? ORDER BY rowid")
+            rows = summarizeWorkflows(dayRuns.all(recordedRun.day).map(row => JSON.parse(row.evidence)))
+          }
+          putSummary.run(recordedRun.day, JSON.stringify(rows))
+        }, recorder)
       } catch {
         close()
         process.stderr.write("Could not save local workflow counts. Check the pairing and data directory.\n")

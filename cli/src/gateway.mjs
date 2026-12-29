@@ -10,7 +10,7 @@ import { liveFault, missingStep, setupCommand } from "./connection-state.mjs"
 import { recordRequest, requestsFile } from "./access-requests.mjs"
 import { checkWriteGrant, gatewayGrants, isToolPath } from "./gateway-grants.mjs"
 import { preparedSearch } from "./gateway-search.mjs"
-import { MAX_READS, MAX_SOURCE, runScript } from "./gateway-code.mjs"
+import { MAX_READS, MAX_SOURCE, prewarmWorker, runScript } from "./gateway-code.mjs"
 import { serveTools } from "./mcp-stdio.mjs"
 import { containsSecret } from "./redaction.mjs"
 import { quotaRefusal, rejection, rejectionMessage, safeReason } from "./rejection.mjs"
@@ -1133,6 +1133,7 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
           })) invalidateSearch()
           return { result: { content: [{ type: "text", text: run.text }] } }
         }
+        if (name === "execute" && remote.length > 0) prewarmWorker()
         if (remote.length === paths.length) return await session.use(handle, wait)
         const withLocal = (servers, invoke, publicSearch, invalidateStatus) => handle(servers, (server, name, input) => {
           const item = local.find(item => item.server === server)
