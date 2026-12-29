@@ -997,7 +997,8 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
           const currentIndex = searchIndex
           const { entries, live, partial, faults } = currentIndex
           if (exact) {
-            const hit = entries.find(entry => entry.label === exact)
+            currentIndex.byPath ??= new Map(entries.map(entry => [entry.label, entry]))
+            const hit = currentIndex.byPath.get(exact)
             if (hit) return search([hit], exact, steps)
           } else if (!partial) {
             const setup = await setupEntries(live, stamp, currentIndex)
