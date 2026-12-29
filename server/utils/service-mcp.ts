@@ -4,6 +4,8 @@ import * as v from "valibot"
 
 /** The most tools Everyplace reads from one service. */
 const MAX_TOOLS = 300
+/** A service can list its tools in parts, and each part is one more request. These are enough for 300 tools in parts of 8, the smallest seen in a real server. */
+const MAX_PAGES = 40
 
 const refused = (message: string) => new HTTPError({ status: 502, message })
 
@@ -66,7 +68,7 @@ export async function openService(send: (body: string, headers: Record<string, s
   return {
     async tools() {
       const tools: LiveTool[] = []
-      let cursor: string | undefined
+      let cursor: string | undefined, pages = 0
       do {
         const page = v.parse(v.object({ tools: v.array(toolSchema), nextCursor: v.optional(v.string()) }), await ask("tools/list", cursor ? { cursor } : {}))
         tools.push(...page.tools.map(tool => ({
@@ -76,6 +78,7 @@ export async function openService(send: (body: string, headers: Record<string, s
         })))
         cursor = page.nextCursor
         if (tools.length > MAX_TOOLS || (cursor && !page.tools.length)) throw refused(`The service has more than ${MAX_TOOLS} tools.`)
+        if (cursor && ++pages === MAX_PAGES) throw refused("The service sends its list of tools in too many small parts, so Everyplace stopped reading it.")
       } while (cursor)
       if (new Set(tools.map(tool => tool.name)).size !== tools.length) throw refused("The service listed the same tool name twice.")
       return tools

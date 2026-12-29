@@ -414,6 +414,19 @@ test("replacing a tool in a full catalog drops retired names and keeps other gra
   assert.equal((await ana.assistant("read_service", { service, tool: "find_1" })).status, "done")
 })
 
+test("a service can list its tools in parts, but not in a part for each tool", async () => {
+  const notes = goOnline("notes.example", { perPage: 8 })
+  notes.tools = Array.from({ length: 300 }, (_, i) => ({ ...notes.tools[0], name: `find_${i}` }))
+  const { ana, db } = await people()
+  const service = await ana.connect("notes.example")
+  assert.equal((await db.select().from(services))[0]!.tools?.length, 300)
+
+  Object.assign(notes, { perPage: 1, lists: 0 })
+  const page = await ana.browser(`/api/services/${service}/tools/find_0`)
+  assert.ok(notes.lists <= 40, `${notes.lists} requests`)
+  assert.deepEqual([page.status, page.message], [502, "The service sends its list of tools in too many small parts, so Everyplace stopped reading it."])
+})
+
 test("only the approved note reaches the service, and disconnecting stops an allowed read", async () => {
   const titles = ["Milk"]
   const notes = goOnline("notes.example", {

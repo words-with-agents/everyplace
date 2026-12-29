@@ -11,10 +11,14 @@ export interface OnlineService {
   /** Whether it answers with a stream of events, as many services do. */
   streams: boolean
   tools: Record<string, unknown>[]
+  /** How many tools it lists at once. Without this, it lists them all. */
+  perPage?: number
   /** The answer to a tool call. */
   run: (tool: string, input: unknown) => Response | object
   /** The tool calls that reached it. */
   calls: { tool: string; input: unknown }[]
+  /** How many times it was asked for tools. */
+  lists: number
   /** Every request that reached it. */
   requests: string[]
 }
@@ -24,7 +28,7 @@ const online = new Map<string, OnlineService>()
 /** Puts a service online at `https://<host>/mcp`. */
 export function goOnline(host: string, service: Partial<OnlineService> = {}) {
   const added: OnlineService = {
-    account: "ana@work.test", revokeStatus: 200, streams: false, calls: [], requests: [],
+    account: "ana@work.test", revokeStatus: 200, streams: false, calls: [], lists: 0, requests: [],
     tools: [
       { name: "find_notes", description: "Find notes", inputSchema: { type: "object" }, annotations: { readOnlyHint: true } },
       { name: "add_note", description: "Add a note", inputSchema: { type: "object" } },
@@ -71,10 +75,14 @@ globalThis.fetch = async (input, init) => {
       return new Response(null, { status: service.revokeStatus })
     case "/mcp": {
       if (request.headers.get("authorization") !== "Bearer key-kept-secret") return new Response(null, { status: 401 })
-      const { id, method, params } = await request.json() as { id?: number; method: string; params: { name: string; arguments: unknown } }
+      const { id, method, params } = await request.json() as { id?: number; method: string; params: { name: string; arguments: unknown; cursor?: string } }
       if (id === undefined) return new Response(null, { status: 202 })
       let result: Response | object = { protocolVersion: "2025-06-18", capabilities: {}, serverInfo: { name: "Notes", version: "1" } }
-      if (method === "tools/list") result = { tools: service.tools }
+      if (method === "tools/list") {
+        const start = Number(params.cursor ?? 0), end = start + (service.perPage ?? service.tools.length)
+        service.lists++
+        result = { tools: service.tools.slice(start, end), ...(end < service.tools.length ? { nextCursor: String(end) } : {}) }
+      }
       if (method === "tools/call") {
         service.calls.push({ tool: params.name, input: params.arguments })
         result = service.run(params.name, params.arguments)
