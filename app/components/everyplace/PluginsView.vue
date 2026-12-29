@@ -94,9 +94,9 @@ async function search() {
 
 <template>
   <div>
-    <h1 :class="simple ? 'text-2xl font-semibold tracking-tight' : 'sr-only'">Plugins</h1>
+    <h1 :class="simple ? 'text-2xl font-semibold tracking-tight' : 'sr-only'">Library</h1>
     <div v-if="!simple" class="sticky top-0 z-10 flex flex-wrap items-center gap-2 bg-(--canvas) py-2 after:absolute after:inset-x-0 after:top-full after:h-4 after:bg-linear-to-b after:from-(--canvas) after:to-transparent after:pointer-events-none">
-      <div class="everyplace-segment max-w-full overflow-x-auto [&>button]:flex [&>button]:items-center [&>button]:gap-1.5 [&>button]:max-sm:px-2 [&>button]:max-sm:text-xs" role="group" aria-label="Plugin types">
+      <div class="everyplace-segment max-w-full overflow-x-auto [&>button]:flex [&>button]:items-center [&>button]:gap-1.5 [&>button]:max-sm:px-2 [&>button]:max-sm:text-xs" role="group" aria-label="Library types">
         <button type="button" :aria-pressed="tab === 'all'" @click="select()"><UiIcon name="i-lucide-layout-grid" class="max-sm:hidden" />All</button>
         <button v-for="group in tabs" :key="group.id" type="button" :aria-pressed="tab === group.id" @click="select(group.id)">
           <UiIcon :name="icons[group.id]" class="max-sm:hidden" />{{ group.name }}<span class="everyplace-count max-sm:hidden">{{ group.list.length }}</span>
@@ -107,8 +107,8 @@ async function search() {
           <UiButton v-bind="trigger" variant="ghost" label="Use in a chat" />
         </UiDropdownMenu>
         <a href="/catalog" class="inline-flex min-h-11 items-center px-3 text-sm font-medium hover:text-action">Catalog</a>
-        <UiButton variant="ghost" icon="i-lucide-search" aria-label="Search plugins" @click="search" />
-        <input v-if="searching" ref="input" v-model="query" type="search" aria-label="Search plugins" placeholder="Search plugins" class="w-44 rounded-lg bg-elevated px-3 py-2 text-sm" @blur="searching = !!query" @keydown.esc="query = ''; searching = false">
+        <UiButton variant="ghost" icon="i-lucide-search" aria-label="Search library" @click="search" />
+        <input v-if="searching" ref="input" v-model="query" type="search" aria-label="Search library" placeholder="Search library" class="w-44 rounded-lg bg-elevated px-3 py-2 text-sm" @blur="searching = !!query" @keydown.esc="query = ''; searching = false">
       </div>
     </div>
     <section v-for="section in sections" :key="section.id" class="mt-8 flex flex-col gap-3">
