@@ -88,10 +88,10 @@ async function decide(db: Db, vault: Vault, service: Awaited<ReturnType<typeof f
     if (allowed && !tool.reads) throw new HTTPError({ status: 400, message: "This tool can change something, so Everyplace asks you every time." })
     return [[name, { ...known(tool), allowed }] as const]
   }))
-  const tools = [
-    ...service.tools.filter(tool => now.has(tool.name)).map(tool => next.get(tool.name) ?? tool),
-    ...[...next.values()].filter(tool => !before.has(tool.name)),
-  ]
+  const tools = catalog.map(tool => {
+    const previous = before.get(tool.name)
+    return next.get(tool.name) ?? (previous?.hash === tool.hash ? previous : known(tool))
+  })
   const [saved] = await db.update(services).set({ tools })
     .where(and(mine(service.userId, service.id), eq(services.tools, service.tools))).returning({ id: services.id })
   if (!saved) throw new HTTPError({ status: 409, message: "This service changed at the same time. Try again." })
