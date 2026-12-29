@@ -15,5 +15,5 @@ export function namedServices(words: string[]) {
   const said = words.map(word => word.toLowerCase())
   const addresses = words.flatMap(word => serviceUrl(word) ?? []).map(url => ({ name: url.host, url }))
   const known = plugins.flatMap(({ name, mcp }) => mcp && name.toLowerCase().split(" ").every(part => said.includes(part)) ? [{ name, url: new URL(mcp) }] : [])
-  return [...addresses, ...known]
+  return [...new Map([...addresses, ...known].map(service => [service.url.href, service])).values()]
 }

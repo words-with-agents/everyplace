@@ -1,8 +1,12 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import * as vue from "vue"
+import * as serviceDraft from "../app/utils/service-draft.ts"
+import { signInTarget } from "../shared/workspace-routes.ts"
 import * as serviceUtils from "../app/utils/services.ts"
 import { serviceTier, serviceUrl, visibleValue } from "../app/utils/services.ts"
+import * as consentAccess from "../app/utils/consent-access.ts"
+import * as serviceScope from "../shared/service-scope.ts"
 import { component, render } from "./vue-sfc.ts"
 
 const modules = { "~/utils/services": serviceUtils }
@@ -10,7 +14,7 @@ const Account = component("../services/Account.vue", {}, modules)
 const page = async (file: string, props: object, data: unknown, error?: unknown) => {
   const globals = { useFetch: async () => ({ data: vue.ref(data), error: vue.ref(error) }), useMounted: () => vue.ref(true) }
   const html = await render({ render: () => vue.h(component("../services/" + file, globals, modules) as vue.Component, props) }, {
-    ServicesAccount: Account, ServicesMissing: component("../services/Missing.vue", {}, modules),
+    ServicesAccount: Account, ServicesMissing: component("../services/Missing.vue", {}, modules), ServicesInput: component("../services/Input.vue", {}, modules),
   })
   return html.replace(/<!--.*?-->/g, "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ")
 }
@@ -55,18 +59,66 @@ test("after they allow it, the page shows what the service offers now", async ()
     const Details = component("../services/Details.vue", globals, modules, false) as { setup: (props: object, context: object) => Promise<Page> }
     let page!: Page
     await render({ render: () => vue.h({ props: ["id"], async setup(props: object, context: object) { page = await Details.setup(props, context); return () => null } }, { id: "sv_1" }) })
+    page.saved.value = true // A previous decision succeeded before this one.
     await page.allow()
     return { posts, tools: page.service.value.tools, saved: page.saved.value, failure: page.failure.value }
   }
   const allowed = [{ ...find, allowed: true }]
-  assert.deepEqual(await press(allowed), { posts: [{ allow: { find_notes: "1", list_notes: "3" } }], tools: allowed, saved: true, failure: "" })
+  assert.deepEqual(await press(allowed), { posts: [{ allow: [{ name: "find_notes", hash: "1" }, { name: "list_notes", hash: "3" }] }], tools: allowed, saved: true, failure: "" })
   const gone = await press([])
   assert.deepEqual([gone.tools, gone.saved], [[], false])
-  assert.match(gone.failure, /doesn’t offer any of these now/)
+  assert.match(gone.failure, /doesn’t offer any of these now.*No new tools were allowed.*refreshed/)
 })
 
 test("the page of a request that is not theirs tells a person nothing about it", async () => {
   assert.match(await page("Approval.vue", { id: "1" }, null, { statusCode: 404 }), /another Everyplace account.*nothing was sent/)
+})
+
+/** The page where the person lets a client in, and what their click sends. */
+function consent(services: boolean, scope: string, setup: (page: Record<string, vue.Ref>) => void = () => {}) {
+  const sent: object[] = []
+  const globals = {
+    useAuthClient: () => ({ oauth2: { consent: async (answer: object) => { sent.push(answer); return { data: { url: "https://agent.example/cb" } } } } }),
+    useRequestURL: () => new URL(`https://everyplace.test/oauth?${new URLSearchParams({ client_id: "client-1", redirect_uri: "https://agent.example/cb", sig: "x", scope })}`),
+    useFetch: async () => ({ data: vue.ref({ workspaces: [] }), status: vue.ref("success"), refresh() {} }), useMounted: () => vue.ref(true),
+  }
+  const load = (inline: boolean) => component("../account/AgentConsent.vue", globals, { "~/utils/consent-access": consentAccess, "#shared/service-scope": serviceScope }, inline) as { setup: (props: object, context: object) => Promise<Record<string, vue.Ref> & { answer: (accept: boolean) => Promise<void> }> }
+  const props = { email: "ana@people.test", services }
+  return {
+    text: async () => (await render({ render: () => vue.h(vue.Suspense, null, { default: () => vue.h(load(true) as unknown as vue.Component, props) }) })).replace(/<!--.*?-->/g, "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " "),
+    async allow() {
+      await render({ async setup() {
+        const page = await load(false).setup(props, { expose() {} })
+        setup(page)
+        await page.answer(true)
+        return () => null
+      } })
+      return sent
+    },
+  }
+}
+
+test("a person decides whether their assistant may ask for changes", async () => {
+  const scope = "openid services:write"
+  assert.match(await consent(true, scope).text(), /ask me before each change.*Only read\. I send any change myself/)
+  assert.match(await consent(true, scope).text(), /unless you enable agent access in a profile later.*now or later/)
+  assert.deepEqual(await consent(true, scope).allow(), [{ accept: true }])
+  assert.deepEqual(await consent(true, scope, page => { page.onlyRead!.value = true }).allow(), [{ accept: true, scope: "openid" }])
+  assert.match(await consent(true, "openid").text(), /It can only read your online services\. You send any change yourself\./)
+})
+
+test("a write-only request cannot submit an empty scope", async () => {
+  const request = consent(true, "services:write", page => { page.onlyRead!.value = true })
+  assert.match(await request.text(), /include a basic permission/)
+  assert.deepEqual(await request.allow(), [])
+  assert.deepEqual(await consent(true, "services:write").allow(), [{ accept: true }])
+})
+
+test("while the switch is off, the page that lets an agent in is the same as before", async () => {
+  const text = await consent(false, "openid services:write").text()
+  for (const part of ["Connect an agent to Everyplace", "Client ID client-1", "What this agent can access", "Set up Personal"]) assert.ok(text.includes(part), `${part} in ${text}`)
+  assert.ok(!text.includes("online services"))
+  assert.deepEqual(await consent(false, "openid services:write").allow(), [], "it still needs a profile")
 })
 
 test("a value shows characters that a person could not see, and the difference between text and a number", () => {
@@ -75,6 +127,68 @@ test("a value shows characters that a person could not see, and the difference b
   assert.equal(visibleValue("a\\u{200b}"), "a\\u{5c}u{200b}", "the spelling itself does not pass for the character")
   assert.deepEqual([visibleValue("a‍b"), visibleValue("aㅤ"), visibleValue("👩‍💻 ❤️")], ["a\\u{200d}b", "a\\u{3164}", "👩‍💻 ❤️"])
   assert.deepEqual([visibleValue("2"), visibleValue(2), visibleValue(""), visibleValue(" x"), visibleValue(null)], ['"2"', "2", '""', '" x"', "null"])
+})
+
+/** A tab that is on this page of Everyplace. */
+function tab(path: string) {
+  const kept = new Map<string, string>()
+  const go = (path: string) => Object.assign(globalThis, { location: new URL(path, "https://everyplace.test") })
+  Object.defineProperty(globalThis, "sessionStorage", { configurable: true, value: { getItem: (key: string) => kept.get(key) ?? null, setItem: (key: string, value: string) => kept.set(key, value), removeItem: (key: string) => kept.delete(key) } })
+  Object.assign(globalThis, { history: { state: null, replaceState: (_state: null, _title: string, path: string) => go(path) } })
+  go(path)
+  return { go, kept, path: () => location.href.slice(location.origin.length) }
+}
+const draft = "#%7B%22title%22%3A%22Milk%22%7D", draftPage = "/services?service=sv_1&draft=add_note"
+
+test("the page of a draft shows it and asks for nothing until the person continues", async () => {
+  type Page = { input: vue.Ref<unknown>; look: vue.Ref<boolean>; failure: vue.Ref<string>; read: () => void; send: () => Promise<void> }
+  const visit = async (hash: string, answer = () => ({ approval: "ap 1" })) => {
+    const at = tab(draftPage + hash), posts: [string, unknown][] = [], reads: string[] = []
+    const globals = {
+      useFetch: async (path: string) => { reads.push(path); return { data: vue.ref({ ...approval.service, tools: [{ name: "add_note", description: "", reads: false }] }), error: vue.ref() } },
+      $fetch: async (path: string, { body }: { body: unknown }) => { posts.push([path, body]); return answer() },
+    }
+    const Draft = component("../services/Draft.vue", globals, { ...modules, "~/utils/service-draft": serviceDraft }, false) as { setup: (props: object, context: object) => Promise<Page> }
+    let page!: Page
+    await render({ async setup() { page = await Draft.setup({ service: "sv_1", name: "add_note" }, { expose() {} }); return () => null } })
+    page.read()
+    return { at, posts, reads, page }
+  }
+  const { at, posts, reads, page } = await visit(draft)
+  assert.deepEqual([page.input.value, posts, reads], [{ title: "Milk" }, [], ["/api/services/sv_1"]])
+  await page.send()
+  assert.deepEqual([posts, at.path()], [[["/api/services/sv_1/approvals", { tool: "add_note", input: { title: "Milk" } }]], "/services?approval=ap%201"])
+  for (const hash of ["", "#%7B%22title", "#%5B1%5D", "#%"]) assert.equal((await visit(hash)).page.input.value, null, hash)
+
+  const changed = await visit(draft, () => { throw Object.assign(new Error(), { statusCode: 409 }) })
+  await changed.page.send()
+  assert.deepEqual([changed.page.look.value, changed.page.failure.value], [true, ""], "the person looks at a new or changed tool first")
+})
+
+test("a draft is still there after the person signs in with GitHub or Google, once", async () => {
+  const at = tab(draftPage + draft)
+  const start = async () => {
+    const asked: { callbackURL: string }[] = []
+    const globals = { useAuthClient: () => ({ signIn: { social: async (input: { callbackURL: string }) => { asked.push(input) } } }), useRequestURL: () => new URL(location.href), useMounted: () => vue.ref(true), authErrorText: () => "" }
+    const SignIn = component("../account/SignIn.vue", globals, { "../../../shared/workspace-routes": { signInTarget }, "../../../shared/origin": {}, "~/utils/service-draft": serviceDraft }, false) as { setup: (props: object, context: object) => { withProvider: (provider: string) => Promise<void> } }
+    let page!: ReturnType<typeof SignIn.setup>
+    await render({ setup() { page = SignIn.setup({}, { expose() {}, emit() {} }); return () => null } })
+    await page.withProvider("github")
+    return asked[0]!.callbackURL
+  }
+  await start()
+  at.go(draftPage + "&auth_error=1&error=access_denied") // The first try failed, and what comes after the # is gone.
+  assert.equal(await start(), draftPage)
+  at.go(draftPage)
+  assert.deepEqual(serviceDraft.takeDraft(), { title: "Milk" })
+  assert.deepEqual([at.path(), at.kept.size], [draftPage + draft, 0], "reloading shows it again, and nothing stays kept")
+  at.go(draftPage)
+  assert.equal(serviceDraft.takeDraft(), null)
+
+  at.go(draftPage + draft)
+  await start()
+  at.go("/services?service=sv_1&draft=other")
+  assert.deepEqual([serviceDraft.takeDraft(), at.kept.size], [null, 0], "it is not the draft of another link")
 })
 
 test("no service is called verified, and an address needs https", () => {

@@ -71,17 +71,16 @@ async function lookAt(vault: Vault, service: Awaited<ReturnType<typeof findServi
   const tool = (await vault.tools(service)).find(tool => tool.name === name)
   if (!tool) throw new HTTPError({ status: 404, message: `${service.name} does not offer this tool now.` })
   const before = service.tools.find(tool => tool.name === name)
-  return { ...known(tool), description: tool.description, allowed: before?.hash === tool.hash && before.allowed === true, changed: before?.hash !== tool.hash }
+  return { ...known(tool), description: tool.description, allowed: before?.hash === tool.hash && before.allowed === true, changed: before?.hash !== tool.hash || before.pendingReview === true }
 }
 
-/** Keeps what the person decided about the tools that they looked at, and answers what is there now. `hashes` has the name and the hash of each. */
-async function decide(db: Db, vault: Vault, service: Awaited<ReturnType<typeof findService>>, hashes: Record<string, string>, allowed: boolean) {
+/** Keeps what the person decided about the tools that they looked at, and answers what is there now. Each decision identifies the definition the person saw. */
+async function decide(db: Db, vault: Vault, service: Awaited<ReturnType<typeof findService>>, decided: { name: string; hash: string }[], allowed: boolean) {
   const before = new Map(service.tools.map(tool => [tool.name, tool]))
-  const decided = Object.entries(hashes)
   // Taking back a permission does not wait for the service.
-  const catalog = !allowed && decided.every(([name, hash]) => before.get(name)?.hash === hash) ? service.tools : await vault.tools(service)
+  const catalog = !allowed && decided.every(({ name, hash }) => !before.get(name)?.pendingReview && before.get(name)?.hash === hash) ? service.tools : await vault.tools(service)
   const now = new Map(catalog.map(tool => [tool.name, tool]))
-  const next = new Map(decided.flatMap(([name, hash]) => {
+  const next = new Map(decided.flatMap(({ name, hash }) => {
     const tool = now.get(name)
     // The service dropped it since the person saw the list, so there is nothing left to decide.
     if (!tool) return []
@@ -89,10 +88,10 @@ async function decide(db: Db, vault: Vault, service: Awaited<ReturnType<typeof f
     if (allowed && !tool.reads) throw new HTTPError({ status: 400, message: "This tool can change something, so Everyplace asks you every time." })
     return [[name, { ...known(tool), allowed }] as const]
   }))
-  const tools = [
-    ...service.tools.filter(tool => now.has(tool.name)).map(tool => next.get(tool.name) ?? tool),
-    ...[...next.values()].filter(tool => !before.has(tool.name)),
-  ]
+  const tools = catalog.map(tool => {
+    const previous = before.get(tool.name)
+    return next.get(tool.name) ?? (previous?.hash === tool.hash ? previous : { ...known(tool), pendingReview: true })
+  })
   const [saved] = await db.update(services).set({ tools })
     .where(and(mine(service.userId, service.id), eq(services.tools, service.tools))).returning({ id: services.id })
   if (!saved) throw new HTTPError({ status: 409, message: "This service changed at the same time. Try again." })
@@ -163,6 +162,13 @@ export function serveServices(event: H3Event, db: Db, userId: string, keys: stri
       else await vault.deny(service, id)
       return { status: (await approval(event)).status }
     })
+    .post("/api/services/:id/approvals", async event => {
+      const { tool, input } = await readBody(event, v.object({ tool: v.string(), input: v.record(v.string(), v.unknown()) }))
+      const found = await service(event), known = found.tools.find(({ name }) => name === tool)
+      const asked = known && !known.reads ? await vault.askToWrite(found, known, input) : undefined
+      if (!asked || asked.changed) throw new HTTPError({ status: 409, message: "You have to look at this first, because it is new or changed." })
+      return { approval: asked.approval }
+    })
     .get("/api/services/:id", async event => {
       const found = await service(event)
       return { ...await shown(found), tools: found.tools, activity: await vault.activity(found) }
@@ -174,11 +180,11 @@ export function serveServices(event: H3Event, db: Db, userId: string, keys: stri
       return { ...await lookAt(vault, found, tool(event)), service: await shown(found) }
     })
     .post("/api/services/:id/tools", async event => ({
-      tools: await decide(db, vault, await service(event), (await readBody(event, v.object({ allow: v.record(v.string(), v.string()) }))).allow, true),
+      tools: await decide(db, vault, await service(event), (await readBody(event, v.object({ allow: v.array(v.object({ name: v.string(), hash: v.string() })) }))).allow, true),
     }))
     .post("/api/services/:id/tools/:tool", async event => {
       const { hash, allowed } = await readBody(event, v.object({ hash: v.string(), allowed: v.boolean() }))
-      const found = await service(event), tools = await decide(db, vault, found, { [tool(event)]: hash }, allowed)
+      const found = await service(event), tools = await decide(db, vault, found, [{ name: tool(event), hash }], allowed)
       if (!tools.some(({ name }) => name === tool(event))) throw new HTTPError({ status: 404, message: `${found.name} does not offer this tool now.` })
       return { allowed }
     })

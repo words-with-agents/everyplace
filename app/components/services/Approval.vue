@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { problemText, visibleText, visibleValue } from "~/utils/services"
+import { problemText, visibleText } from "~/utils/services"
 
 interface Approval { tool: string; input: Record<string, unknown>; status: string; service: { name: string; account: string | null } }
 const { id } = defineProps<{ id: string }>()
@@ -32,7 +32,7 @@ async function answer(approve: boolean) {
 <template>
   <ServicesMissing v-if="error" :error="error" gone="This request ended, or it belongs to another Everyplace account. If you didn’t approve it in 15 minutes, nothing was sent. Ask your assistant again if you still want it." />
   <template v-else-if="approval">
-    <h1 class="text-2xl font-semibold">{{ approval.status === "waiting" ? "Your assistant wants to do this" : "Your assistant asked for this" }}</h1>
+    <h1 class="text-2xl font-semibold">{{ approval.status === "waiting" ? "Do you want to do this?" : "What became of this" }}</h1>
     <ServicesAccount :service="approval.service">
       <div>
         <dt class="text-xs text-muted">What it runs</dt>
@@ -40,19 +40,13 @@ async function answer(approve: boolean) {
       </div>
     </ServicesAccount>
     <h2 class="text-base font-semibold">Exactly what it sends</h2>
-    <dl v-if="Object.keys(approval.input).length" class="space-y-3 rounded-lg border border-default p-4">
-      <div v-for="(value, key) in approval.input" :key="key">
-        <dt class="text-xs text-muted">{{ visibleText(String(key)) }}</dt>
-        <dd class="whitespace-pre-wrap">{{ visibleValue(value) }}</dd>
-      </div>
-    </dl>
-    <p v-else class="text-muted">Nothing else.</p>
+    <ServicesInput :input="approval.input" />
     <template v-if="approval.status === 'waiting'">
-      <p>Approve only if you want this now. It runs once, and we can’t undo it.</p>
+      <p>Approve only if you just asked your assistant for exactly this. It runs once, and we can’t undo it.</p>
       <p v-if="failure" role="alert">{{ failure }}</p>
       <div class="flex justify-end gap-2">
         <UiButton label="Don’t do it" variant="outline" :disabled="!mounted || pending" @click="answer(false)" />
-        <UiButton label="Approve once" :disabled="!mounted" :loading="pending" @click="answer(true)" />
+        <UiButton :label="pending ? 'Sending…' : 'Approve once'" :disabled="!mounted" :loading="pending" @click="answer(true)" />
       </div>
     </template>
     <p v-else role="status" class="font-medium">{{ results[approval.status] }}</p>
