@@ -312,6 +312,8 @@ test("a failure the tool wrote with a code and no status says why, without priva
   // A status wins, so a 401, a 429 or a 5xx with a code stays withheld, and so does a code that could be a value.
   for (const status of [401, 429, 500]) assert.equal(coded({ code: "LIMIT", message: "private", status }), null)
   assert.equal(coded({ code: "LIMIT", message: "private" }, "500 Internal error"), null)
+  assert.equal(coded({ code: "LIMIT", message: " HTTP 500: internal error" }), null)
+  for (const code of ["ACC_ABCDEFGH", "AKIAABCDEFGHIJKLMNOP"]) assert.equal(coded({ code, message: "Denied" }), null)
   assert.equal(coded({ code: "abcdefgh12345678", message: "private" }), null)
   assert.equal(coded({ code: "LIMIT", message: 'token: "sk-ant-api03-abcdefghijklmnopqrstuvwxyz"' })?.reason ?? "", "")
 })

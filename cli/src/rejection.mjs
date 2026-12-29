@@ -26,6 +26,7 @@ function refusal({ content, structuredContent, isError }, bare) {
 function coded({ content, structuredContent, isError }) {
   const { code, message, statusCode, status } = structuredContent ?? {}
   if (!isError || statusCode !== undefined || status !== undefined || typeof code !== "string" || !CODE.test(code) || typeof message !== "string") return null
+  if (containsSecret(code) || STATUS_FIRST.test(message.trim())) return null
   if (Array.isArray(content) && content.some(block => typeof block?.text === "string" && STATUS_FIRST.test(block.text.trim()))) return null
   const reason = safeReason(message)
   return reason ? { code, reason } : null
