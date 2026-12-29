@@ -8,6 +8,8 @@ const { data: approval, error } = await useFetch<Approval>(page)
 const mounted = useMounted()
 const pending = ref(false)
 const failure = ref("")
+const { send, noPasskey, asking } = useDecision()
+const approveLabel = computed(() => asking.value ? "Waiting for your passkey…" : pending.value ? "Sending…" : noPasskey.value ? "Add a passkey and approve" : "Approve once")
 
 const results = computed<Record<string, string>>(() => ({
   running: "You approved this. The service has not answered yet.",
@@ -21,7 +23,7 @@ async function answer(approve: boolean) {
   pending.value = true
   failure.value = ""
   try {
-    approval.value!.status = (await $fetch<{ status: string }>(page, { method: "POST", body: { approve } })).status
+    approval.value!.status = (await send<{ status: string }>(page, { approve })).status
   } catch (error) {
     failure.value = problemText(error)
   }
@@ -46,7 +48,7 @@ async function answer(approve: boolean) {
       <p v-if="failure" role="alert">{{ failure }}</p>
       <div class="flex justify-end gap-2">
         <UiButton label="Don’t do it" variant="outline" :disabled="!mounted || pending" @click="answer(false)" />
-        <UiButton :label="pending ? 'Sending…' : 'Approve once'" :disabled="!mounted" :loading="pending" @click="answer(true)" />
+        <UiButton :label="approveLabel" :disabled="!mounted" :loading="pending" @click="answer(true)" />
       </div>
     </template>
     <p v-else role="status" class="font-medium">{{ results[approval.status] }}</p>

@@ -11,6 +11,7 @@ import { useRuntimeConfig } from "nuxt/server"
 import { db, schema } from "vite-hub/database"
 import { user as users } from "./databases/default/auth"
 import { authProviders, createAuthDatabase, isAllowedMember, memberPolicy, parseMembers } from "./utils/access"
+import { afterPasskeyChange, guardPasskeys, keepPasskeyCheck, refuseOtherPasskeys } from "./utils/recent-passkey"
 import { sweepExpiredSessions } from "./utils/sessions"
 import { serverOnlyOAuthOptions } from "./utils/oauth-options"
 import { organizationPaths, organizationPlugin } from "./utils/organization-plugin"
@@ -55,11 +56,20 @@ function buildAuthParts(origin: string, membersList: string, services: boolean) 
   const passkeySignup = allowed.size === 0
   return {
     databaseHooks: {
-      session: { create: { after: async () => sweepExpiredSessions(db) } },
+      session: {
+        create: {
+          after: async (session, ctx) => {
+            // Only these two open a session with a passkey: a sign-in, and an account that starts with one.
+            if (services && ctx && ["/passkey/verify-authentication", "/passkey/verify-registration"].includes(ctx.path)) await keepPasskeyCheck(db, session.id)
+            await sweepExpiredSessions(db)
+          },
+        },
+      },
       user: {
         create: { before: async (person) => (isAllowedMember(person, allowed) ? { data: person } : false) },
       },
     } satisfies BetterAuthOptions["databaseHooks"],
+    hooks: services ? { before: guardPasskeys(db), after: afterPasskeyChange(db) } : {},
     policy: memberPolicy(allowed),
     plugins: [
       ...mcpOAuth({ resource: `${origin}/mcp`, loginPage: "/oauth", scopes: services ? [ASK_SCOPE] : [] }),
@@ -77,6 +87,7 @@ function buildAuthParts(origin: string, membersList: string, services: boolean) 
         rpName: "Everyplace",
         rpID: new URL(origin).hostname,
         origin,
+        authentication: services ? { afterVerification: refuseOtherPasskeys(db) } : {},
         registration: {
           requireSession: false,
           // Signed out, this is a passkey-first sign-up: the account is created once the passkey verifies.
@@ -139,7 +150,7 @@ function authParts(origin: string, membersList: string, services: boolean) {
 export default defineAuth(({ env, requestOrigin }) => {
   const providers = authProviders(env)
   const origin = useRuntimeConfig().everyplaceHosted && !isHostedOrigin(requestOrigin) ? HOSTED_ORIGIN : requestOrigin
-  const { databaseHooks, policy, plugins } = authParts(origin, env.everyplace.members.unseal(), env.everyplace.services === "on")
+  const { databaseHooks, hooks, policy, plugins } = authParts(origin, env.everyplace.members.unseal(), env.everyplace.services === "on")
   return {
     disabledPaths: [...serverOnlyOAuthOptions.disabledPaths, ...organizationPaths, "/device/token", "/api-key/create", "/api-key/update"],
     appName: "Everyplace",
@@ -175,6 +186,7 @@ export default defineAuth(({ env, requestOrigin }) => {
     account: { accountLinking: { enabled: true, requireLocalEmailVerified: true } },
     session: { expiresIn: 60 * 60 * 24 * 30, updateAge: 60 * 60 * 24 },
     databaseHooks,
+    hooks,
     access: { policy },
     plugins,
   }

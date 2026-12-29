@@ -11,6 +11,7 @@ const mounted = useMounted()
 const pending = ref(false)
 const failure = ref("")
 const saved = ref(false)
+const { send, noPasskey } = useDecision()
 /** What only reads and the person has not allowed yet. One decision covers all of it. */
 const asks = computed(() => service.value?.connected ? service.value.tools.filter(tool => tool.reads && !tool.allowed) : [])
 
@@ -20,7 +21,7 @@ async function allow() {
   failure.value = ""
   const asked = asks.value
   try {
-    const { tools } = await $fetch<{ tools: Tool[] }>(`/api/services/${encodeURIComponent(id)}/tools`, { method: "POST", body: { allow: asked.map(({ name, hash }) => ({ name, hash })) } })
+    const { tools } = await send<{ tools: Tool[] }>(`/api/services/${encodeURIComponent(id)}/tools`, { allow: asked.map(({ name, hash }) => ({ name, hash })) })
     service.value = { ...service.value!, tools }
     if (tools.some(tool => tool.allowed && asked.some(({ name }) => name === tool.name))) saved.value = true
     else failure.value = "The service doesn’t offer any of these now. No new tools were allowed. The list has been refreshed."
@@ -41,7 +42,7 @@ const outcomes: Record<string, string> = { started: "Not confirmed", succeeded: 
     <section v-if="asks.length" class="space-y-3 rounded-lg border border-default p-4">
       <h2 class="text-base font-semibold">Let your assistant look things up here?</h2>
       <p>It can then use everything marked “Not allowed yet” below without asking you each time. The service says that these only read, and we can’t check that. Before every change, it still asks you.</p>
-      <div class="flex justify-end"><UiButton label="Allow" :disabled="!mounted" :loading="pending" @click="allow" /></div>
+      <div class="flex justify-end"><UiButton :label="noPasskey ? 'Add a passkey and allow' : 'Allow'" :disabled="!mounted" :loading="pending" @click="allow" /></div>
     </section>
     <p v-if="failure" role="alert">{{ failure }}</p>
     <p v-if="saved" role="status" class="font-medium">Allowed. Go back to your assistant and write ok.</p>

@@ -2,12 +2,12 @@ import { defineHandler, type H3Event } from "h3"
 import { useServerEnv } from "vite-hub/env"
 
 async function handleServices(event: H3Event, keys: string) {
-  const [{ db }, { requireUser }, { serveServices }] = await Promise.all([
+  const [{ db }, { requireAuth }, { serveServices }] = await Promise.all([
     import("vite-hub/database"),
-    import("../utils/user.ts"),
+    import("vite-hub/auth/server"),
     import("../utils/services.ts"),
   ])
-  return serveServices(event, db, (await requireUser(event)).id, keys)
+  return serveServices(event, db, (await requireAuth(event)).session, keys)
 }
 
 // A middleware and not files under `server/api`: while the switch is off nothing answers here, so these addresses
