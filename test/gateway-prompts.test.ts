@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { PassThrough, Readable } from "node:stream"
-import { test, type TestContext } from "node:test"
+import { describe, test, type TestContext } from "node:test"
 // @ts-expect-error plain JavaScript package
 import { main } from "../cli/src/main.mjs"
 import { one } from "./gateway-script.ts"
@@ -80,6 +80,7 @@ async function run(env: object, home: string, flags: string[], requests: object[
 
 const get = (name: unknown, args?: unknown) => ({ method: "prompts/get", params: { name, arguments: args } })
 
+describe("gateway-prompts", { concurrency: 6 }, () => {
 test("a --prompt grant serves one read-only tool as a tool-backed prompt and grants no tool access", async t => {
   const { home, env, calls } = profile(t, [notes])
   const [init, list, prompt, two, search, call] = await run(env, home, ["--prompt", "notes.brief"], [
@@ -174,4 +175,5 @@ process.exit(1)
   assert.equal(replies[0].error?.code, -32602)
   assert.equal(replies[1].error?.code, -32602)
   assert.equal(existsSync(spawns), false)
+})
 })

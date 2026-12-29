@@ -791,7 +791,7 @@ test("only enrolled preferences follow the paired workspace and local edits win"
   const server = await deviceServer(db)
   t.after(() => server.close())
   server.approve("u1", id)
-  const run = (...args: string[]) => main(args, { env, log() {} })
+  const run = (...args: string[]) => main(args, { env, log() {}, diskCheck: async () => undefined })
   assert.equal(await run("pair", "--server", server.url), 0)
   for (const dir of [".claude", ".codex"]) mkdirSync(join(home, dir), { recursive: true })
   const codex = join(home, ".codex/config.toml")
