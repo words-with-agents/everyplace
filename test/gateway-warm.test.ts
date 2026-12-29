@@ -698,10 +698,11 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
   let arrived = 0
   let release!: () => void
   const gate = new Promise<void>(resolve => { release = resolve })
+  let prewarmedWhileActive: boolean | undefined
   const activeWave = Promise.all(Array.from({ length: 4 }, (_, i) =>
     runScript(`return (await call("s.ok", { i: ${i} })).i`, async (_path: string, arg: object) => {
       if (++arrived === 4) {
-        assert.equal(prewarmWorker(), false, "prewarmWorker must not exceed MAX_WARM while 4 workers are active")
+        prewarmedWhileActive = prewarmWorker()
         release()
       }
       await gate
@@ -709,5 +710,6 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
     }),
   ))
   await activeWave
+  assert.equal(prewarmedWhileActive, false, "prewarmWorker must not exceed MAX_WARM while 4 workers are active")
   assert.equal(spawns, 4)
 })

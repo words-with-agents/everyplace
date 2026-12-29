@@ -725,9 +725,9 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
       if (saveQueued) save()
     })
   }
-  const unqueue = (id: string, flush = true) => {
+  const unqueue = (id: string) => {
     queue = queue.filter((entry) => entry.event.id !== id)
-    if (flush) save()
+    batchDirty = true
   }
   const woken = new Map<string, { turn: Turn; ended: Promise<boolean> }>()
   const blocked = new Set<string>()
@@ -1102,8 +1102,7 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
       const res = await post({ id: event.id, status: "failed", ...(via && { via }), session }, send)
       await res.body?.cancel()
       if (retryable(res.status)) throw new Error(`The acknowledgement failed (HTTP ${res.status}). Retrying.`)
-      unqueue(event.id, false)
-      batchDirty = true
+      unqueue(event.id)
       return note({ event: "unqueued", id: event.id, status: "uncertain" })
     }
     const claim = await post({ id: event.id, status: "delivered", ...(via && { via }), session }, send)
@@ -1113,8 +1112,7 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
     }
     const kept = claim.ok ? (v.safeParse(AckResponseSchema, await claim.json()).output as { status?: string } | undefined)?.status ?? "delivered" : (await claim.body?.cancel(), claim.status)
     if (kept !== "delivered") {
-      unqueue(event.id, false)
-      batchDirty = true
+      unqueue(event.id)
       return note({ event: "unqueued", id: event.id, status: kept })
     }
     entry.sending = true
