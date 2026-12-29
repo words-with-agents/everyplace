@@ -15,6 +15,7 @@ import { sweepExpiredSessions } from "./utils/sessions"
 import { serverOnlyOAuthOptions } from "./utils/oauth-options"
 import { organizationPaths, organizationPlugin } from "./utils/organization-plugin"
 import { HOSTED_ORIGIN, isHostedOrigin } from "../shared/origin"
+import { ASK_SCOPE } from "../shared/service-scope"
 import { DEVICE_CLIENT_ID, DEVICE_CODE_TTL, DEVICE_PATH, DEVICE_POLL_INTERVAL } from "../shared/device-pairing"
 
 /** What the sign-up form sends with a passkey-first sign-up, as the passkey plugin's `context` string. */
@@ -49,7 +50,7 @@ async function assertEmailFree(email: string) {
 const database = createAuthDatabase(db, schema)
 const MAX_MEMOIZED_ORIGINS = 16
 
-function buildAuthParts(origin: string, membersList: string) {
+function buildAuthParts(origin: string, membersList: string, services: boolean) {
   const allowed = parseMembers(membersList)
   const passkeySignup = allowed.size === 0
   return {
@@ -61,7 +62,7 @@ function buildAuthParts(origin: string, membersList: string) {
     } satisfies BetterAuthOptions["databaseHooks"],
     policy: memberPolicy(allowed),
     plugins: [
-      ...mcpOAuth({ resource: `${origin}/mcp`, loginPage: "/oauth" }),
+      ...mcpOAuth({ resource: `${origin}/mcp`, loginPage: "/oauth", scopes: services ? [ASK_SCOPE] : [] }),
       apiKeys(),
       // `everyplace pair` asks for a code here and a person approves it at /device. The CLI never takes the plugin's
       // session token: /device/token is off, and POST /api/device/pair trades an approved code for a computer token.
@@ -107,15 +108,15 @@ function buildAuthParts(origin: string, membersList: string) {
 
 const cachedAuthParts = new Map<string, ReturnType<typeof buildAuthParts>>()
 
-function authParts(origin: string, membersList: string) {
-  const key = `${origin}\0${membersList}`
+function authParts(origin: string, membersList: string, services: boolean) {
+  const key = `${origin}\0${membersList}\0${services}`
   const existing = cachedAuthParts.get(key)
   if (existing) {
     cachedAuthParts.delete(key)
     cachedAuthParts.set(key, existing)
     return existing
   }
-  const parts = buildAuthParts(origin, membersList)
+  const parts = buildAuthParts(origin, membersList, services)
   cachedAuthParts.set(key, parts)
   if (cachedAuthParts.size > MAX_MEMOIZED_ORIGINS) {
     const oldest = cachedAuthParts.keys().next().value
@@ -138,7 +139,7 @@ function authParts(origin: string, membersList: string) {
 export default defineAuth(({ env, requestOrigin }) => {
   const providers = authProviders(env)
   const origin = useRuntimeConfig().everyplaceHosted && !isHostedOrigin(requestOrigin) ? HOSTED_ORIGIN : requestOrigin
-  const { databaseHooks, policy, plugins } = authParts(origin, env.everyplace.members.unseal())
+  const { databaseHooks, policy, plugins } = authParts(origin, env.everyplace.members.unseal(), env.everyplace.services === "on")
   return {
     disabledPaths: [...serverOnlyOAuthOptions.disabledPaths, ...organizationPaths, "/device/token", "/api-key/create", "/api-key/update"],
     appName: "Everyplace",

@@ -25,8 +25,11 @@ export default defineHandler(async event => {
     throw new HTTPError({ status: 403, message: "Account unavailable." })
 
   // While the switch is off, an assistant gets the same list as before.
-  const onlineServices = env.everyplace.services === "on"
-    ? (await import("../utils/service-tools.ts")).serviceTools(db, user.id, env.everyplace.servicesKeys.unseal(), event.url.origin)
-    : undefined
+  let onlineServices
+  if (env.everyplace.services === "on") {
+    const { mayAsk, serviceTools } = await import("../utils/service-tools.ts")
+    const canAsk = await mayAsk(db, user.id, caller.clientId, caller.scopes)
+    onlineServices = serviceTools(db, user.id, env.everyplace.servicesKeys.unseal(), event.url.origin, canAsk)
+  }
   return agentMcp(db, caller, env.everyplace.productAdmins.unseal(), builtInSkills, useRuntimeConfig().public.everyplaceBuilt, onlineServices)(event)
 })
