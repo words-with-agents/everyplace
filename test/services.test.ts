@@ -39,7 +39,7 @@ test("while connected services are off, their addresses answer like an address t
     app.services = value
     for (const method of ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]) {
       const unknown = await answer("/api/no-such-thing", method)
-      for (const path of ["/api/services", "/api/services/", "/api/services/sv_1", "/api/services/sv_1/approvals/1"])
+      for (const path of ["/api/services", "/api/services/", "/api/services/sv_1", "/api/services/sv_1/tools", "/api/services/sv_1/approvals", "/api/services/approvals/1"])
         assert.deepEqual(await answer(path, method), unknown, `${method} ${path} with ${JSON.stringify(value)}`)
     }
   }

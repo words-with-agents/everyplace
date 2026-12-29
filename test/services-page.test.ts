@@ -1,6 +1,8 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import * as vue from "vue"
+import * as serviceDraft from "../app/utils/service-draft.ts"
+import { signInTarget } from "../shared/workspace-routes.ts"
 import * as serviceUtils from "../app/utils/services.ts"
 import { serviceTier, serviceUrl, visibleValue } from "../app/utils/services.ts"
 import * as consentAccess from "../app/utils/consent-access.ts"
@@ -12,7 +14,7 @@ const Account = component("../services/Account.vue", {}, modules)
 const page = async (file: string, props: object, data: unknown, error?: unknown) => {
   const globals = { useFetch: async () => ({ data: vue.ref(data), error: vue.ref(error) }), useMounted: () => vue.ref(true) }
   const html = await render({ render: () => vue.h(component("../services/" + file, globals, modules) as vue.Component, props) }, {
-    ServicesAccount: Account, ServicesMissing: component("../services/Missing.vue", {}, modules),
+    ServicesAccount: Account, ServicesMissing: component("../services/Missing.vue", {}, modules), ServicesInput: component("../services/Input.vue", {}, modules),
   })
   return html.replace(/<!--.*?-->/g, "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ")
 }
@@ -93,6 +95,68 @@ test("a value shows characters that a person could not see, and the difference b
   assert.equal(visibleValue("a\\u{200b}"), "a\\u{5c}u{200b}", "the spelling itself does not pass for the character")
   assert.deepEqual([visibleValue("a‍b"), visibleValue("aㅤ"), visibleValue("👩‍💻 ❤️")], ["a\\u{200d}b", "a\\u{3164}", "👩‍💻 ❤️"])
   assert.deepEqual([visibleValue("2"), visibleValue(2), visibleValue(""), visibleValue(" x"), visibleValue(null)], ['"2"', "2", '""', '" x"', "null"])
+})
+
+/** A tab that is on this page of Everyplace. */
+function tab(path: string) {
+  const kept = new Map<string, string>()
+  const go = (path: string) => Object.assign(globalThis, { location: new URL(path, "https://everyplace.test") })
+  Object.defineProperty(globalThis, "sessionStorage", { configurable: true, value: { getItem: (key: string) => kept.get(key) ?? null, setItem: (key: string, value: string) => kept.set(key, value), removeItem: (key: string) => kept.delete(key) } })
+  Object.assign(globalThis, { history: { state: null, replaceState: (_state: null, _title: string, path: string) => go(path) } })
+  go(path)
+  return { go, kept, path: () => location.href.slice(location.origin.length) }
+}
+const draft = "#%7B%22title%22%3A%22Milk%22%7D", draftPage = "/services?service=sv_1&draft=add_note"
+
+test("the page of a draft shows it and asks for nothing until the person continues", async () => {
+  type Page = { input: vue.Ref<unknown>; look: vue.Ref<boolean>; failure: vue.Ref<string>; read: () => void; send: () => Promise<void> }
+  const visit = async (hash: string, answer = () => ({ approval: "ap 1" })) => {
+    const at = tab(draftPage + hash), posts: [string, unknown][] = [], reads: string[] = []
+    const globals = {
+      useFetch: async (path: string) => { reads.push(path); return { data: vue.ref({ ...approval.service, tools: [{ name: "add_note", description: "", reads: false }] }), error: vue.ref() } },
+      $fetch: async (path: string, { body }: { body: unknown }) => { posts.push([path, body]); return answer() },
+    }
+    const Draft = component("../services/Draft.vue", globals, { ...modules, "~/utils/service-draft": serviceDraft }, false) as { setup: (props: object, context: object) => Promise<Page> }
+    let page!: Page
+    await render({ async setup() { page = await Draft.setup({ service: "sv_1", name: "add_note" }, { expose() {} }); return () => null } })
+    page.read()
+    return { at, posts, reads, page }
+  }
+  const { at, posts, reads, page } = await visit(draft)
+  assert.deepEqual([page.input.value, posts, reads], [{ title: "Milk" }, [], ["/api/services/sv_1"]])
+  await page.send()
+  assert.deepEqual([posts, at.path()], [[["/api/services/sv_1/approvals", { tool: "add_note", input: { title: "Milk" } }]], "/services?approval=ap%201"])
+  for (const hash of ["", "#%7B%22title", "#%5B1%5D", "#%"]) assert.equal((await visit(hash)).page.input.value, null, hash)
+
+  const changed = await visit(draft, () => { throw Object.assign(new Error(), { statusCode: 409 }) })
+  await changed.page.send()
+  assert.deepEqual([changed.page.look.value, changed.page.failure.value], [true, ""], "the person looks at a new or changed tool first")
+})
+
+test("a draft is still there after the person signs in with GitHub or Google, once", async () => {
+  const at = tab(draftPage + draft)
+  const start = async () => {
+    const asked: { callbackURL: string }[] = []
+    const globals = { useAuthClient: () => ({ signIn: { social: async (input: { callbackURL: string }) => { asked.push(input) } } }), useRequestURL: () => new URL(location.href), useMounted: () => vue.ref(true), authErrorText: () => "" }
+    const SignIn = component("../account/SignIn.vue", globals, { "../../../shared/workspace-routes": { signInTarget }, "../../../shared/origin": {}, "~/utils/service-draft": serviceDraft }, false) as { setup: (props: object, context: object) => { withProvider: (provider: string) => Promise<void> } }
+    let page!: ReturnType<typeof SignIn.setup>
+    await render({ setup() { page = SignIn.setup({}, { expose() {}, emit() {} }); return () => null } })
+    await page.withProvider("github")
+    return asked[0]!.callbackURL
+  }
+  await start()
+  at.go(draftPage + "&auth_error=1&error=access_denied") // The first try failed, and what comes after the # is gone.
+  assert.equal(await start(), draftPage)
+  at.go(draftPage)
+  assert.deepEqual(serviceDraft.takeDraft(), { title: "Milk" })
+  assert.deepEqual([at.path(), at.kept.size], [draftPage + draft, 0], "reloading shows it again, and nothing stays kept")
+  at.go(draftPage)
+  assert.equal(serviceDraft.takeDraft(), null)
+
+  at.go(draftPage + draft)
+  await start()
+  at.go("/services?service=sv_1&draft=other")
+  assert.deepEqual([serviceDraft.takeDraft(), at.kept.size], [null, 0], "it is not the draft of another link")
 })
 
 test("no service is called verified, and an address needs https", () => {
