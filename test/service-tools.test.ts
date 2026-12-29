@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto"
 import { test } from "node:test"
 import { sql } from "drizzle-orm"
 import { defineHandler, H3 } from "h3"
-import { user } from "../server/databases/default/auth.ts"
+import { user, verification } from "../server/databases/default/auth.ts"
 import { services } from "../server/databases/default/everyplace.ts"
 import { agentMcp } from "../server/utils/agent-mcp.ts"
 import { testD1, testDb } from "./helpers.ts"
@@ -16,12 +16,13 @@ const { serveServices } = await import("../server/utils/services.ts")
 const origin = "https://everyplace.test"
 const NAMES = ["search_services", "read_service", "write_service", "check_approval"]
 
-/** Ana and Ben. Each has an assistant, which calls tools, and a browser, which only they use. */
+/** Ana and Ben. Each has an assistant, which calls tools, and a browser, which only they use and where they just used their passkey. */
 async function people() {
   const { db } = testD1(), keys = randomBytes(32).toString("base64"), now = new Date()
   await db.insert(user).values(["ana", "ben"].map(id => ({ id, name: id, email: `${id}@people.test`, emailVerified: true, createdAt: now, updatedAt: now })))
+  await db.insert(verification).values(["ana", "ben"].map(id => ({ id, identifier: `passkey-check:session-${id}`, value: "", expiresAt: new Date("2100-01-01"), createdAt: now, updatedAt: now })))
   const person = (id: string) => {
-    const app = new H3().all("/**", event => serveServices(event, db, id, keys))
+    const app = new H3().all("/**", event => serveServices(event, db, { id: `session-${id}`, userId: id }, keys))
     const browser = async (path: string, method = "GET", body?: object) => {
       const response = await app.request(origin + path, { method, body: body && JSON.stringify(body) })
       return { status: response.status, location: response.headers.get("location"), ...await response.json().catch(() => ({})) }

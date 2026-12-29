@@ -3,6 +3,7 @@ import { getRouterParam, H3, type H3Event, HTTPError, redirect } from "h3"
 import * as v from "valibot"
 import { type ServiceTool, services } from "../databases/default/everyplace.ts"
 import { type Db, newId } from "./everyplace.ts"
+import { requireRecentPasskey } from "./recent-passkey.ts"
 import type { LiveTool } from "./service-mcp.ts"
 import { serviceAddressHelp, serviceAddressLimit, serviceUrl } from "../../shared/service-address.ts"
 import { type Service, serviceVault } from "./service-vault.ts"
@@ -137,8 +138,9 @@ async function finish(db: Db, vault: Vault, userId: string, service: Awaited<Ret
   return `/services?service=${service.id}`
 }
 
-/** The routes under `/api/services`, for the person who is signed in. */
-export function serveServices(event: H3Event, db: Db, userId: string, keys: string) {
+/** The routes under `/api/services`, for the person who is signed in. What lets an assistant act needs their passkey, and what stops it never does. */
+export function serveServices(event: H3Event, db: Db, session: { id: string; userId: string }, keys: string) {
+  const { userId } = session
   const vault = serviceVault(db, keys, userId)
   const service = (event: H3Event) => findService(db, userId, getRouterParam(event, "id")!)
   const tool = (event: H3Event) => getRouterParam(event, "tool", { decode: true })!
@@ -158,8 +160,10 @@ export function serveServices(event: H3Event, db: Db, userId: string, keys: stri
       const { approve } = await readBody(event, v.object({ approve: v.boolean() }))
       const { id, service, tool, status } = await approval(event)
       if (status !== "waiting") throw new HTTPError({ status: 409, message: "This request does not wait for you any more." })
-      if (approve) await vault.approve(service, id, tool)
-      else await vault.deny(service, id)
+      if (approve) {
+        await requireRecentPasskey(db, session)
+        await vault.approve(service, id, tool)
+      } else await vault.deny(service, id)
       return { status: (await approval(event)).status }
     })
     .post("/api/services/:id/approvals", async event => {
@@ -179,12 +183,17 @@ export function serveServices(event: H3Event, db: Db, userId: string, keys: stri
       const found = await service(event)
       return { ...await lookAt(vault, found, tool(event)), service: await shown(found) }
     })
-    .post("/api/services/:id/tools", async event => ({
-      tools: await decide(db, vault, await service(event), (await readBody(event, v.object({ allow: v.array(v.object({ name: v.string(), hash: v.string() })) }))).allow, true),
-    }))
+    .post("/api/services/:id/tools", async event => {
+      const { allow } = await readBody(event, v.object({ allow: v.array(v.object({ name: v.string(), hash: v.string() })) }))
+      const found = await service(event)
+      await requireRecentPasskey(db, session)
+      return { tools: await decide(db, vault, found, allow, true) }
+    })
     .post("/api/services/:id/tools/:tool", async event => {
       const { hash, allowed } = await readBody(event, v.object({ hash: v.string(), allowed: v.boolean() }))
-      const found = await service(event), tools = await decide(db, vault, found, [{ name: tool(event), hash }], allowed)
+      const found = await service(event)
+      if (allowed) await requireRecentPasskey(db, session)
+      const tools = await decide(db, vault, found, [{ name: tool(event), hash }], allowed)
       if (!tools.some(({ name }) => name === tool(event))) throw new HTTPError({ status: 404, message: `${found.name} does not offer this tool now.` })
       return { allowed }
     })

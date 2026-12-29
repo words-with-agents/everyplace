@@ -3,6 +3,8 @@ const ADDED_FORMAT = new Intl.DateTimeFormat("en", { dateStyle: "medium" })
 </script>
 
 <script setup lang="ts">
+import { PASSKEY_CHECK_NEEDED } from "../../../shared/recent-passkey"
+
 const open = defineModel<boolean>("open", { default: false })
 const { user, providers, initialSection } = defineProps<{ user: SessionUser; providers?: AuthProviders | null; initialSection?: "Profile" | "Account" }>()
 const emit = defineEmits<{ logout: [] }>()
@@ -68,9 +70,16 @@ async function disconnect(id: string) {
   await refresh()
 }
 
+/** Changes the passkeys. Somebody who has one can be asked for it first, and then the change goes again. */
+async function changePasskeys<T extends { error?: { code?: string; message?: string } | null } | undefined>(change: () => Promise<T>) {
+  const result = await change()
+  if (result?.error?.code !== PASSKEY_CHECK_NEEDED || (await $auth.signIn.passkey())?.error) return result
+  return change()
+}
+
 async function addPasskey() {
   busy.value = "add"
-  const result = await $auth.passkey.addPasskey({ name: passkeyDeviceName() }).catch((cause: Error) => ({ error: { message: cause.message } }))
+  const result = await changePasskeys(() => $auth.passkey.addPasskey({ name: passkeyDeviceName() })).catch((cause: Error) => ({ error: { message: cause.message } }))
   busy.value = null
   const failure = authErrorText(result?.error, "Couldn't add the passkey.")
   if (failure) return fail(failure)
@@ -86,7 +95,7 @@ async function saveRename(id: string, name: string) {
 
 async function removePasskey(id: string) {
   busy.value = id
-  const { error } = await $auth.passkey.deletePasskey({ id })
+  const { error } = await changePasskeys(() => $auth.passkey.deletePasskey({ id }))
   busy.value = null
   if (error) return fail(error.message || "Couldn't remove the passkey.")
   await refresh()

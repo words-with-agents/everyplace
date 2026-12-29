@@ -16,7 +16,7 @@ Object.assign(globalThis, { servicesTestApp: Object.assign(app, { db }) })
 const provided: Record<string, string> = {
   "vite-hub/env": "export const useServerEnv = () => ({ everyplace: { services: servicesTestApp.services, servicesKeys: { unseal: () => servicesTestApp.servicesKeys } } })",
   "vite-hub/database": "servicesTestApp.loaded.push('database'); export const db = servicesTestApp.db",
-  "vite-hub/auth/server": "servicesTestApp.loaded.push('auth'); export const requireAuth = async () => ({ user: { id: servicesTestApp.userId } })",
+  "vite-hub/auth/server": "servicesTestApp.loaded.push('auth'); export const requireAuth = async () => ({ session: { id: 'session', userId: servicesTestApp.userId } })",
 }
 registerHooks({
   resolve(specifier, context, next) {

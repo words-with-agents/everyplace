@@ -10,10 +10,13 @@ import * as consentAccess from "../app/utils/consent-access.ts"
 import * as serviceScope from "../shared/service-scope.ts"
 import { component, render } from "./vue-sfc.ts"
 
+// What Nuxt gives the composable without an import.
+Object.assign(globalThis, { ref: vue.ref, useAuthClient: () => ({}), passkeyDeviceName: () => "Passkey on Linux" })
+const { useDecision } = await import("../app/composables/useDecision.ts")
 const modules = { "~/utils/services": serviceUtils }
 const Account = component("../services/Account.vue", {}, modules)
 const page = async (file: string, props: object, data: unknown, error?: unknown) => {
-  const globals = { useFetch: async () => ({ data: vue.ref(data), error: vue.ref(error) }), useMounted: () => vue.ref(true) }
+  const globals = { useFetch: async () => ({ data: vue.ref(data), error: vue.ref(error) }), useMounted: () => vue.ref(true), useDecision }
   const html = await render({ render: () => vue.h(component("../services/" + file, globals, modules) as vue.Component, props) }, {
     ServicesAccount: Account, ServicesMissing: component("../services/Missing.vue", {}, modules), ServicesInput: component("../services/Input.vue", {}, modules),
   })
@@ -54,9 +57,9 @@ test("after they allow it, the page shows what the service offers now", async ()
   const press = async (tools: object[]) => {
     const posts: unknown[] = []
     const globals = {
-      useFetch: async () => ({ data: vue.ref({ ...approval.service, id: "sv_1", url: "https://notes.example/mcp", connected: true, activity: [], tools: [find, list] }), error: vue.ref() }), useMounted: () => vue.ref(true),
-      $fetch: async (_path: string, { body }: { body: unknown }) => { posts.push(body); return { tools } },
+      useFetch: async () => ({ data: vue.ref({ ...approval.service, id: "sv_1", url: "https://notes.example/mcp", connected: true, activity: [], tools: [find, list] }), error: vue.ref() }), useMounted: () => vue.ref(true), useDecision,
     }
+    Object.assign(globalThis, { $fetch: async (_path: string, { body }: { body: unknown }) => { posts.push(body); return { tools } } })
     const Details = component("../services/Details.vue", globals, modules, false) as { setup: (props: object, context: object) => Promise<Page> }
     let page!: Page
     await render({ render: () => vue.h({ props: ["id"], async setup(props: object, context: object) { page = await Details.setup(props, context); return () => null } }, { id: "sv_1" }) })
@@ -69,6 +72,41 @@ test("after they allow it, the page shows what the service offers now", async ()
   const gone = await press([])
   assert.deepEqual([gone.tools, gone.saved], [[], false])
   assert.match(gone.failure, /doesn’t offer any of these now.*No new tools were allowed.*refreshed/)
+})
+
+test("a click on Approve asks for the passkey when the server wants it, and then approves", async () => {
+  type Page = { approval: vue.Ref<{ status: string }>; failure: vue.Ref<string>; approveLabel: vue.Ref<string>; answer: (approve: boolean) => Promise<void> }
+  const open = async (wanted?: "check" | "add", closed = false) => {
+    const did: string[] = []
+    const prompt = (what: string) => async () => {
+      did.push(what)
+      if (closed) return { error: { code: "AUTH_CANCELLED" } }
+      wanted = undefined
+    }
+    Object.assign(globalThis, {
+      useAuthClient: () => ({ signIn: { passkey: prompt("use passkey") }, passkey: { addPasskey: prompt("add passkey") } }),
+      $fetch: async () => {
+        did.push("send")
+        if (wanted) throw Object.assign(new Error(), { data: { message: "Use a passkey first.", data: { passkey: wanted } } })
+        return { status: "done" }
+      },
+    })
+    const globals = { useFetch: async () => ({ data: vue.ref({ ...approval }), error: vue.ref() }), useMounted: () => vue.ref(true), useDecision }
+    const Approval = component("../services/Approval.vue", globals, modules, false) as { setup: (props: object, context: object) => Promise<Page> }
+    let page!: Page
+    await render({ async setup() { page = await Approval.setup({ id: "1" }, { expose() {} }); return () => null } })
+    const click = async () => {
+      await page.answer(true)
+      return [did.splice(0), page.approval.value.status, page.failure.value, page.approveLabel.value]
+    }
+    return { click }
+  }
+  assert.deepEqual(await (await open()).click(), [["send"], "done", "", "Approve once"])
+  assert.deepEqual(await (await open("check")).click(), [["send", "use passkey", "send"], "done", "", "Approve once"])
+  assert.deepEqual(await (await open("check", true)).click(), [["send", "use passkey"], "waiting", "Use a passkey first.", "Approve once"])
+  const first = await open("add")
+  assert.deepEqual(await first.click(), [["send"], "waiting", "Use a passkey first.", "Add a passkey and approve"])
+  assert.deepEqual(await first.click(), [["send", "add passkey", "send"], "done", "", "Approve once"])
 })
 
 test("the page of a request that is not theirs tells a person nothing about it", async () => {

@@ -10,12 +10,13 @@ const mounted = useMounted()
 const pending = ref(false)
 const failure = ref("")
 const saved = ref("")
+const { send, noPasskey } = useDecision()
 
 async function decide(allowed: boolean) {
   pending.value = true
   failure.value = saved.value = ""
   try {
-    await $fetch(page, { method: "POST", body: { hash: tool.value!.hash, allowed } })
+    await send(page, { hash: tool.value!.hash, allowed })
     saved.value = allowed ? "Allowed. Go back to your assistant and write ok." : tool.value!.allowed ? "Your assistant can’t use it any more." : "Saved. Go back to your assistant and write ok."
     Object.assign(tool.value!, { allowed, changed: false })
     emit("decided")
@@ -47,7 +48,7 @@ async function decide(allowed: boolean) {
     <p v-if="failure" role="alert">{{ failure }}</p>
     <div class="flex justify-end">
       <UiButton v-if="tool.reads && tool.allowed" label="Stop allowing it" variant="outline" :disabled="!mounted" :loading="pending" @click="decide(false)" />
-      <UiButton v-else-if="tool.reads" label="Allow" :disabled="!mounted" :loading="pending" @click="decide(true)" />
+      <UiButton v-else-if="tool.reads" :label="noPasskey ? 'Add a passkey and allow' : 'Allow'" :disabled="!mounted" :loading="pending" @click="decide(true)" />
       <UiButton v-else-if="tool.changed" label="OK, it can ask me" :disabled="!mounted" :loading="pending" @click="decide(false)" />
     </div>
   </template>
