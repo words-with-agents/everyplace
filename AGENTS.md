@@ -14,6 +14,16 @@ Otherwise run `node --test test/workflows-local.test.ts`. For gateway tests, sub
 
 If you use Fleetjobs, prefix the install command with `fj` and the test commands with `fj --light`.
 
+## Sync simulator
+
+`test/simulator/` runs the CLI and the device routes, unchanged, on simulated computers: their disk, clock, network, random numbers and SQLite files are in memory and come from a seed. The people in it edit, move and delete files, and the computers lose power, fill their disks, go offline and get answers late, twice or cut short. `world.ts` lists the five promises it checks. Run it after a change to `sync`, `pair`, `unpair` or a device route:
+
+```sh
+node --disable-warning=ExperimentalWarning test/simulator/run.ts --seed 1 --worlds 24 --workers 4 --days 45
+```
+
+One world is ten computers. A broken promise prints its seed. Run that seed without `--worlds` to see what happened before it. To compare versions, `--cli <folder>` takes the CLI from another checkout, and `--previous <folder>` gives some computers an older one. `test/sync-simulator.test.ts` runs two small worlds in the normal suite. The simulator has no settings enrollment, model catalogs, connected services or project folders.
+
 ## Where data lives
 
 Every stored value belongs to one of three layers. Decide the layer before you add a table, a column or a file, and write its retention budget in the same change.

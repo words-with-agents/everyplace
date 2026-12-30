@@ -22,21 +22,29 @@ export function testDb(logger?: { logQuery(query: string, params: unknown[]): vo
   return logger ? drizzle({ client: db.$client, logger }) : db
 }
 
-/** The same database behind the D1 driver of production, which can run several statements as one. */
-export function testD1() {
+/** The same database behind the D1 driver of production, which can run several statements as one. `before` runs ahead of each request to it. */
+export function testD1(before = async () => {}) {
   const sqlite = testDb().$client as DatabaseSync
   const prepare = (query: string, params: SQLInputValue[] = []) => ({
     bind: (...values: SQLInputValue[]) => prepare(query, values),
     rows: () => ({ results: sqlite.prepare(query).all(...params) }),
-    all: async () => ({ results: sqlite.prepare(query).all(...params) }),
-    run: async () => ({ results: [], meta: { changes: Number(sqlite.prepare(query).run(...params).changes) } }),
+    all: async () => {
+      await before()
+      return { results: sqlite.prepare(query).all(...params) }
+    },
+    run: async () => {
+      await before()
+      return { results: [], meta: { changes: Number(sqlite.prepare(query).run(...params).changes) } }
+    },
     raw: async () => {
+      await before()
       const statement = sqlite.prepare(query)
       statement.setReturnArrays(true)
       return statement.all(...params)
     },
   })
   const batch = async (statements: ReturnType<typeof prepare>[]) => {
+    await before()
     sqlite.exec("BEGIN")
     try {
       const results = statements.map(statement => statement.rows())
