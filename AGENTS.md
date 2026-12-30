@@ -22,7 +22,7 @@ If you use Fleetjobs, prefix the install command with `fj` and the test commands
 node --disable-warning=ExperimentalWarning test/simulator/run.ts --seed 1 --worlds 24 --workers 4 --days 45
 ```
 
-One world is ten computers. A broken promise prints its seed. Run that seed without `--worlds` to see what happened before it. To compare versions, `--cli <folder>` takes the CLI from another checkout, and `--previous <folder>` gives some computers an older one. `test/sync-simulator.test.ts` runs two small worlds in the normal suite. The simulator has no settings enrollment, model catalogs, connected services or project folders.
+One world is ten computers. A broken promise prints its seed. Run that seed without `--worlds` to see what happened before it. To compare versions, `--cli <folder>` takes the CLI from another checkout, and `--previous <folder>` gives some computers an older one. `--stories` adds a person whose own files and notes meet a sync that is cut short or still writing. It is off by default. `test/sync-simulator.test.ts` runs two small worlds in the normal suite. The simulator has no settings enrollment, model catalogs, connected services or project folders.
 
 ## Where data lives
 

@@ -11,7 +11,7 @@ import { runWorld } from "./world.ts"
 const { values } = parseArgs({ options: {
   seed: { type: "string", default: "1" }, days: { type: "string", default: "365" }, computers: { type: "string", default: "10" },
   cli: { type: "string", default: "." }, previous: { type: "string" }, tail: { type: "string", default: "25" },
-  worlds: { type: "string" }, workers: { type: "string", default: "4" },
+  stories: { type: "boolean", default: false }, worlds: { type: "string" }, workers: { type: "string", default: "4" },
 } })
 const started = performance.now()
 const seed = Number(values.seed)
@@ -20,7 +20,7 @@ async function one() {
   const at = (folder: string) => loadCli(new URL(`${folder}/cli/`, `file://${process.cwd()}/`))
   const cli = await at(values.cli)
   const previous = values.previous ? await at(values.previous) : undefined
-  const { broken, trace, count, events, day } = await runWorld({ seed, days: Number(values.days), computers: Number(values.computers), cli, previous })
+  const { broken, trace, count, events, day } = await runWorld({ seed, days: Number(values.days), computers: Number(values.computers), cli, previous, stories: values.stories })
   if (broken) for (const line of events.slice(-Number(values.tail))) console.log(line)
   console.log(JSON.stringify({ seed, trace, day, seconds: seconds(), broken: broken && `${broken.promise}: ${broken.message}`, count }))
   if (broken) process.exitCode = 1
@@ -30,7 +30,7 @@ const seconds = () => Math.round((performance.now() - started) / 1000)
 
 async function many(worlds: number) {
   const { worlds: _, workers, seed: __, ...rest } = values
-  const args = Object.entries(rest).flatMap(([name, value]) => value === undefined ? [] : [`--${name}`, value])
+  const args = Object.entries(rest).flatMap(([name, value]) => value === undefined || value === false ? [] : value === true ? [`--${name}`] : [`--${name}`, value])
   const total: Record<string, number> = {}
   let next = seed
   let broken = 0
