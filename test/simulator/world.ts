@@ -315,9 +315,9 @@ class Everyplace implements World {
   }
 
   /** Sends one request to the server and checks what comes back. */
-  async deliver(machine: Machine, path: string, token: string | undefined, body: string): Promise<Answer> {
+  async request(process: Process, path: string, token: string | undefined, body: string): Promise<Answer> {
     try {
-      return await this.answer(machine, path, token, body)
+      return await this.send(process, path, token, body)
     } catch (error) {
       // The CLI would take it for a network error and try again.
       if (error instanceof Broken) this.broken ??= error
@@ -354,7 +354,7 @@ class Everyplace implements World {
     return answer
   }
 
-  async request(process: Process, path: string, token: string | undefined, body: string): Promise<Answer> {
+  async send(process: Process, path: string, token: string | undefined, body: string): Promise<Answer> {
     const machine = process.computer as Machine
     this.add("request")
     this.now += 20 + this.random() * 200
@@ -362,7 +362,7 @@ class Everyplace implements World {
     const quiet = this.calm || this.nested
     const fault = quiet || !this.chance(0.08) ? "" : this.pick(["before", "between", "after", "lost", "no answer", "error", "cut", "twice"])
     if (!fault) {
-      const answer = await this.deliver(machine, path, token, body)
+      const answer = await this.answer(machine, path, token, body)
       // Two syncs can only cross while an answer that has something to apply is on its way.
       if (!quiet && answer.text.includes('"items":[') && this.chance(0.3)) {
         this.add("request overtaken")
@@ -375,11 +375,18 @@ class Everyplace implements World {
     if (fault === "lost") throw new TypeError("fetch failed")
     if (fault === "error") return { status: this.pick([500, 502, 503]), text: "<html>Bad gateway</html>" }
     if (fault === "before") await this.meanwhile(process)
-    if (fault === "between") this.between = () => this.meanwhile(process, true)
-    let answer = await this.deliver(machine, path, token, body)
-    this.between = undefined
+    // The hook runs before each database request. Let the first one finish.
+    if (fault === "between") this.between = async () => {
+      this.between = () => this.meanwhile(process, true)
+    }
+    let answer: Answer
+    try {
+      answer = await this.answer(machine, path, token, body)
+    } finally {
+      this.between = undefined
+    }
     if (fault === "twice") {
-      const again = await this.deliver(machine, path, token, body)
+      const again = await this.answer(machine, path, token, body)
       if (this.chance(0.5)) answer = again
     }
     if (fault === "after") await this.meanwhile(process)
@@ -550,7 +557,11 @@ class Everyplace implements World {
   }
 
   versions(machine: Machine) {
-    return new Map([...machine.disk.walk(machine.store)].flatMap(([path, node]) => {
+    return new Map([...machine.disk.walk(machine.store)].flatMap<readonly [string, number]>(([path, node]) => {
+      if (path === `${machine.store}/connections.json`) {
+        const rows: { name: string, url: string }[] = JSON.parse(node.data.toString())
+        return rows.map(row => [`${path}/${row.name}`, Number(row.url.split("/").at(-1))] as const)
+      }
       const version = node.kind === "file" && node.data.toString().match(/\[\[profile:[\w-]+:(\d+)\]\]/)?.[1]
       return version ? [[path, +version] as const] : []
     }))
@@ -725,6 +736,7 @@ class Everyplace implements World {
       }
       return `puts their own at ${path}`
     }
+    if (!machine.texts.size) return
     const [path, text] = this.pick([...machine.texts])
     if ((read && !read.has(path)) || !disk.peek(path.slice(0, path.lastIndexOf("/")))) return
     const current = disk.peek(path)?.data.toString("latin1") ?? ""
