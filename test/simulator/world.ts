@@ -58,7 +58,7 @@ class Machine implements Computer {
   lastSteps = 60
   own = new Map<string, Own>()
   /** The version of each file after a second `sync` overtook the one that runs. */
-  newest?: Map<string, number>
+  newest?: { installed: Map<string, number>, removed: string[] }
   /** What the person deleted since the last "Sync now". Everyplace only puts it back then, or when it changes. */
   gone = new Set<string>()
   /** Links of the person that Everyplace may replace with its own. `unpair` puts them back, also where the person has since deleted what was there. */
@@ -112,7 +112,7 @@ const seeded = (seed: number) => () => {
 }
 
 const loose = (text: string) => text.replace(/(\r?\n)+/g, "\n").trim()
-const texts = (text: string) => [...text.matchAll(/\[\[profile:([\w-]+):/g)].map(match => match[1]!)
+const texts = (text: string) => [...text.matchAll(/(?:\[\[profile:|https:\/\/mcp\.test\/)([\w-]+)[:/]/g)].map(match => match[1]!)
 
 type Route = { fetch(request: Request): Promise<Response> }
 const server: { db?: Db, sync?: Route, unpair?: Route } = {}
@@ -403,8 +403,12 @@ class Everyplace implements World {
         if (what < 0.9) {
           // Another `sync` gets something newer while this one waits.
           await this.write(pairing.space)
+          const before = this.versions(machine)
           const { code } = await this.command(machine, ["sync", ...this.adopting(machine)])
-          if (code === 0) machine.newest = this.versions(machine)
+          if (code === 0) {
+            const installed = this.versions(machine)
+            machine.newest = { installed, removed: [...before.keys()].filter(path => !installed.has(path)) }
+          }
         }
         else await this.unpair(machine)
       })
@@ -537,7 +541,8 @@ class Everyplace implements World {
     if (this.nested) return
     if (machine.newest) {
       const now = this.versions(machine)
-      for (const [path, version] of machine.newest) if (now.get(path)! < version) throw new Broken(2, `${machine.name} went back to an older ${path}`)
+      for (const path of machine.newest.removed) if (now.has(path)) throw new Broken(2, `${machine.name} restored a deleted ${path}`)
+      for (const [path, version] of machine.newest.installed) if ((now.get(path) ?? -1) < version) throw new Broken(2, `${machine.name} went back to an older ${path}`)
       machine.newest = undefined
     }
     if (failing && !machine.interrupt) this.later(10 * 60_000, () => this.quietly(() => this.catchUp([machine])))
@@ -663,6 +668,8 @@ class Everyplace implements World {
   edit(machine: Machine, read?: Set<string>) {
     const done = this.change(machine, read)
     if (!done) return
+    // A person's change can invalidate the snapshot taken by a concurrent sync.
+    machine.newest = undefined
     this.add("edit")
     this.note(`person at ${machine.name} ${done}`)
   }
@@ -672,7 +679,7 @@ class Everyplace implements World {
     const { disk, own, store, home } = machine
     const what = this.random()
     const managed = () => {
-      const files = [...disk.walk(store)].filter(([path, node]) => node.kind === "file" && /^\/(skills|instructions|scripts)\//.test(path.slice(store.length)) && !/\/\.everyplace-/.test(path) && !read?.has(path)).map(([path]) => path)
+      const files = [...disk.walk(store)].filter(([path, node]) => node.kind === "file" && /^\/(skills|instructions|scripts)\//.test(path.slice(store.length)) && !/\/\.everyplace-/.test(path) && (!read || read.has(path))).map(([path]) => path)
       return files.length ? this.pick(files) : undefined
     }
     if (what < 0.15) return this.ownSkill(machine)
@@ -691,7 +698,7 @@ class Everyplace implements World {
     }
     if (what < 0.6) {
       // They clean up something of theirs, which is also how they end a conflict.
-      const candidates = [...own.keys()].filter(path => !read?.has(path) && (path.startsWith(`${store}/`) || machine.folders.some(folder => path.startsWith(`${folder}/`))))
+      const candidates = [...own.keys()].filter(path => (!read || read.has(path)) && (path.startsWith(`${store}/`) || machine.folders.some(folder => path.startsWith(`${folder}/`))))
       const path = candidates.length ? this.pick(candidates) : undefined
       if (!path) return
       const folder = machine.folders.find(folder => path.startsWith(`${folder}/`))
@@ -703,7 +710,7 @@ class Everyplace implements World {
       return `removes ${whole}`
     }
     if (what < 0.68) {
-      const links = machine.folders.flatMap(folder => [...disk.walk(folder)].filter(([path, node]) => node.kind === "link" && node.target.startsWith(`${store}/`) && !own.has(path) && !read?.has(path)).map(([path]) => path))
+      const links = machine.folders.flatMap(folder => [...disk.walk(folder)].filter(([path, node]) => node.kind === "link" && node.target.startsWith(`${store}/`) && !own.has(path) && (!read || read.has(path))).map(([path]) => path))
       if (!links.length) return
       const path = this.pick(links)
       machine.person(disk => disk.rmSync(path))
@@ -719,7 +726,7 @@ class Everyplace implements World {
       return `puts their own at ${path}`
     }
     const [path, text] = this.pick([...machine.texts])
-    if (read?.has(path) || !disk.peek(path.slice(0, path.lastIndexOf("/")))) return
+    if ((read && !read.has(path)) || !disk.peek(path.slice(0, path.lastIndexOf("/")))) return
     const current = disk.peek(path)?.data.toString("latin1") ?? ""
     const block = current.match(BLOCK)?.[0]
     const line = `line [[person:${++this.serial}]]\n`
@@ -878,6 +885,19 @@ class Everyplace implements World {
       if (node?.kind !== "file" || node.data.toString() !== body) throw wrong(`${path} ${node ? "is not the last version" : "is missing"}`)
     }
     const items = [...space.items.values()].filter(item => !skillsOnly || item.kind === "skill")
+    const connections = new Map(items.filter(item => item.kind === "connection" && !(isOff(item, "claude") && isOff(item, "codex"))).map(item => [item.name, item.body]))
+    const path = `${store}/connections.json`
+    let rows: unknown
+    try {
+      rows = JSON.parse(disk.peek(path)?.data.toString() ?? "")
+    } catch {
+      throw wrong(`${path} is missing or invalid`)
+    }
+    if (!Array.isArray(rows) || rows.length !== connections.size) throw wrong(`${path} has the wrong number of connections`)
+    for (const row of rows) {
+      if (!connections.has(row?.name) || connections.get(row.name) !== row.url) throw wrong(`${path} has a stale or unexpected connection`)
+      connections.delete(row.name)
+    }
     for (const item of items) {
       if (item.kind === "script" || item.kind === "instruction") same(`${store}/${item.kind}s/${item.name}`, item.body)
       if (item.kind !== "skill") continue
