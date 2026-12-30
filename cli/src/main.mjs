@@ -1117,7 +1117,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
     if (existsSync(where.store)) {
       const backup = join(where.data, "backup-" + crypto.randomUUID())
       if ((await import("./models.mjs")).syncModels(where, {}).status !== "off") log("Check the local Codex model catalog before removing it.")
-      detach(where.store, where.home, where.agentEnv)
+      detach(where.store)
       renameSync(where.store, backup)
       log(`Files kept in ${backup}`)
     }

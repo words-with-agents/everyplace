@@ -108,17 +108,27 @@ export function writeGlobalInstructions({ texts, home, env, previous = {}, repor
       if (outcome.next !== undefined) next[file] = outcome.next
       else delete next[file]
     } catch (error) {
-      const failure = { path: file, note: `couldn't update it (${error.code ?? error.message})` }
-      report.held.push(failure)
-      report.failed?.push(failure)
+      report.held.push({ path: file, note: `couldn't update it (${error.code ?? error.message})` })
     }
   }
   return next
 }
 
+// A previous sync may have used a different agent config directory.
+export function removeGlobalInstructions(previous = {}) {
+  for (const [file, ours] of Object.entries(previous)) {
+    if (!ours) continue
+    try {
+      writeBlock({ file, ours, text: "" })
+    } catch (error) {
+      throw new Error(`Everyplace's instructions are still in ${file}: couldn't update it (${error.code ?? error.message}). Run unpair again.`, { cause: error })
+    }
+  }
+}
+
 function writeBlock({ file, text, ours, home }) {
   if (!text && !ours) return {}
-  if (!existsSync(home) && ours === undefined) return {}
+  if (ours === undefined && !existsSync(home)) return {}
   const stat = lstatSync(file, { throwIfNoEntry: false })
   // One character per byte, so the user's text goes back as it was in any encoding.
   const current = stat?.isFile() ? readFileSync(file, "latin1") : ""

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, symlinkSync } from "node:fs"
 import { dirname, join, posix, relative, sep } from "node:path"
-import { AGENTS, writeGlobalInstructions } from "./agent-files.mjs"
+import { AGENTS, removeGlobalInstructions, writeGlobalInstructions } from "./agent-files.mjs"
 import { adoptableTarget, fileStamp, regularFile, readCachedManifest, rememberVerifiedFile, skillDestinations, hash, inspectPath, manifestFile, lexists, readLink, safeLstat, SKILL_NAME, stampOf, verifiedFileMatch, writeFile } from "./files.mjs"
 import { releaseFiles } from "./skill-files.mjs"
 import { attachmentDigest, isDependencyDirectory, isTrackedDependency, SidecarChangedError, sidecarFiles } from "./sidecars.mjs"
@@ -803,16 +803,13 @@ export function restoreAdopted(adoptedFile, log) {
 export { skillCounts } from "./skill-counts.mjs"
 
 /** Removes the links and the global instruction blocks Everyplace made, where nobody changed them. */
-export function detach(store, home, env = {}) {
+export function detach(store) {
   const manifest = readOrNull(manifestFile(store))
   if (!manifest) return
   const { links, global } = JSON.parse(manifest)
   removeLinks(links, {}, [])
   linkDirCache.clear()
-  const report = { written: [], removed: [], held: [], failed: [] }
-  writeGlobalInstructions({ texts: {}, home, env, previous: global, report })
-  const [left] = report.failed
-  if (left) throw new Error(`Everyplace's instructions are still in ${left.path}: ${left.note}. Run unpair again.`)
+  removeGlobalInstructions(global)
 }
 
 function removeLinks(links, nextLinks, removed) {

@@ -127,6 +127,9 @@ test("a sync from a session whose config folder links to the usual file updates 
   writeFileSync(claude, readFileSync(claude, "utf8").replace("Four.", "Four, my way."))
   assert.deepEqual(inSession("Five.").held.map((entry: { path: string }) => entry.path), [claude])
   assert.match(readFileSync(claude, "utf8"), /Four, my way\./)
+  detach(store)
+  assert.equal(existsSync(join(apart, "CLAUDE.md")), false)
+  assert.match(readFileSync(claude, "utf8"), /Four, my way\./)
 })
 
 test("a config folder that can't be read is reported and doesn't stop the other agents", (t) => {
@@ -161,12 +164,12 @@ test("a block the user deleted stays out on that computer until the agent is tur
 })
 
 test("unpairing removes the blocks Everyplace wrote, and pairing again adopts an identical block", (t) => {
-  const { home, store, claude, codex, sync } = setup(t)
+  const { store, claude, codex, sync } = setup(t)
   writeFileSync(claude, "# Mine\n")
   sync("One.")
   writeFileSync(codex, readFileSync(codex, "utf8").replace("One.", "One, my way."))
 
-  detach(store, home)
+  detach(store)
   assert.equal(readFileSync(claude, "utf8").trim(), "# Mine")
   assert.match(readFileSync(codex, "utf8"), /One, my way\./, "an edited block stays")
 
@@ -309,14 +312,14 @@ test("instructions with $ patterns replace the block as written and leave the us
 })
 
 test("an edited instruction separator marker stays user-owned", (t) => {
-  const { claude, home, store, sync } = setup(t)
+  const { claude, store, sync } = setup(t)
   writeFileSync(claude, "# Mine\n\n")
   sync("One.")
   const edited = readFileSync(claude, "utf8").replace("separator=0", "separator=2")
   writeFileSync(claude, edited)
   const report = sync("One.")
   assert.equal(report.held[0]?.path, claude)
-  detach(store, home)
+  detach(store)
   assert.equal(readFileSync(claude, "utf8"), edited)
 })
 
