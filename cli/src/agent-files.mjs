@@ -65,12 +65,14 @@ export function managedBlocks(store) {
   return value
 }
 
+const bytes = text => Buffer.from(text, "latin1")
+
 /** Why Everyplace leaves an agent's instruction file alone, or nothing when it may write it. */
 function hold(stat, found, ours) {
   if (stat?.isSymbolicLink()) return "symlink"
   if (stat && !stat.isFile()) return "not-a-file"
   if (ours === null || (ours && !found)) return "removed"
-  if (found && hash(found) !== ours) return "edited"
+  if (found && hash(bytes(found)) !== ours) return "edited"
 }
 
 const NOTES = {
@@ -116,15 +118,16 @@ function writeBlock({ file, text, ours, home }) {
   if (!text && !ours) return {}
   if (!existsSync(home) && ours === undefined) return {}
   const stat = lstatSync(file, { throwIfNoEntry: false })
-  const current = stat?.isFile() ? readFileSync(file, "utf8") : ""
+  // One character per byte, so the user's text goes back as it was in any encoding.
+  const current = stat?.isFile() ? readFileSync(file, "latin1") : ""
   const match = current.match(BLOCK)
   const found = match?.[0]
   const separator = "\n".repeat(!current || /(?:\r?\n){2}$/.test(current) ? 0 : current.endsWith("\n") ? 1 : 2)
   const saved = found?.split("\n", 1)[0].match(SEPARATOR)?.[1]
   const header = found && !saved ? `${BEGIN} -->` : `${BEGIN} separator=${saved ?? (stat ? separator.length : "new")} -->`
-  const block = text ? `${header}\n${text}\n${END}\n` : ""
+  const block = text ? `${header}\n${Buffer.from(text).toString("latin1")}\n${END}\n` : ""
   // A block that is already the one to write is Everyplace's, after a new pairing too.
-  if (found && found === block && (ours === undefined || ours === hash(found))) return { next: hash(found) }
+  if (found && found === block && (ours === undefined || ours === hash(bytes(found)))) return { next: hash(bytes(found)) }
   // Nothing to remove: this also ends a removed block's opt-out.
   if (!found && !block) return {}
   const held = hold(stat, found, ours)
@@ -147,8 +150,8 @@ function writeBlock({ file, text, ours, home }) {
     rmSync(file)
     return { removed: true }
   }
-  writeFile(file, updated, stat ? stat.mode & 0o7777 : undefined)
-  return { wrote: true, next: block ? hash(block) : undefined }
+  writeFile(file, bytes(updated), stat ? stat.mode & 0o7777 : undefined)
+  return { wrote: true, next: block ? hash(bytes(block)) : undefined }
 }
 
 const tilde = (home, path) => (path.startsWith(home + "/") ? `~/${relative(home, path)}` : path)
