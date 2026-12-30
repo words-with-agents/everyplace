@@ -25,7 +25,7 @@ Both options require write access. GitHub branch rules still apply. If the branc
 
 ## Web chats
 
-1. In [Plugins](/plugins), choose **Use in a chat**, then **Claude** or **ChatGPT**. You can also start from a published skill or instruction.
+1. In [Library](/plugins), choose **Use in a chat**, then **Claude** or **ChatGPT**. You can also start from a published skill or instruction.
 2. Select the entries you need. Check the preview for confidential text. Skills and instructions include their full published contents. Apps include only their names. Scripts stay out.
 3. Choose **Copy & open**, paste into the new chat, review and send. If the browser blocks the tab, choose **Open chat**. Use **Copy prompt** for another client.
 4. Paste a transcript and ask “Turn this into meeting notes.” Check that the answer includes owners and deadlines.
@@ -42,7 +42,7 @@ If your provider supports custom skills, select a single skill, paste the prompt
 
 ## Connect an agent
 
-When you authorize an agent, the consent page lists your profiles with an **Agent access** choice for each. On your first visit, choose **Set up Personal** if prompted. Your choices save when you click **Allow access**, and **Deny** saves no access changes. If every profile is Off, the agent sees nothing until you enable one. To change this later, open **Library settings → Agent access**. The same choice is under **Connect for live access** in either chat option in Plugins. The setting applies to every agent you authorize on your account, including agents you connect later. These permissions apply to the Everyplace connector. The separate **Copy prompt** action beside a page title uses ViteHub Console operations. Those require project access and either a matching verified email in both services or an approved link under **Account → ViteHub Console**.
+When you authorize an agent, the consent page lists your profiles with an **Agent access** choice for each. On your first visit, choose **Set up Personal** if prompted. Your choices save when you click **Allow access**, and **Deny** saves no access changes. If every profile is Off, the agent sees nothing until you enable one. To change this later, open **Library settings → Agent access**. The same choice is under **Connect for live access** in either chat option in Library. The setting applies to every agent you authorize on your account, including agents you connect later. These permissions apply to the Everyplace connector. The separate **Copy prompt** action beside a page title uses ViteHub Console operations. Those require project access and either a matching verified email in both services or an approved link under **Account → ViteHub Console**.
 
 - **Off** is the default. The connector cannot see this profile. Copying a prompt and syncing computers still work.
 - **Read only** lets agents read published skills, instructions, connection names and paired computer details. Computer details include names, online and last-seen status, which computer is primary, skill counts and model routing categories. This also applies to existing read grants. To give your authorized connectors access to shared daily totals, opt in separately on the **Usage** page.

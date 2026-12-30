@@ -79,7 +79,7 @@ test("renderGuideSections renders all three docs with exact sections, anchors, c
   assert.ok(guideHtml.includes('width="512" height="608"'))
   assert.ok(guideHtml.includes('<pre data-language="sh"><code class="language-sh">'))
   assert.ok(guideHtml.includes('<pre data-language="json"><code class="language-json">'))
-  assert.ok(guideHtml.includes('<a href="/plugins">Plugins</a>'))
+  assert.ok(guideHtml.includes('<a href="/plugins">Library</a>'))
   assert.ok(guideHtml.includes("&lt;!-- everyplace:begin"))
   assert.ok(guideHtml.includes("&lt;claude|codex&gt;"))
 
