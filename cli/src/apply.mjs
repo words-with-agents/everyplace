@@ -1,8 +1,8 @@
-import { randomUUID } from "node:crypto"
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, symlinkSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmdirSync, rmSync, statSync, symlinkSync } from "node:fs"
 import { dirname, join, posix, relative, sep } from "node:path"
 import { AGENTS, removeGlobalInstructions, writeGlobalInstructions } from "./agent-files.mjs"
-import { adoptableTarget, fileStamp, regularFile, readCachedManifest, rememberVerifiedFile, skillDestinations, hash, inspectPath, manifestFile, lexists, readLink, safeLstat, SKILL_NAME, stampOf, verifiedFileMatch, writeFile } from "./files.mjs"
+import { adoptableTarget, fileStamp, regularFile, readCachedManifest, rememberVerifiedFile, skillDestinations, hash, inspectPath, lexists, readLink, safeLstat, SKILL_NAME, stampOf, verifiedFileMatch, writeFile } from "./files.mjs"
+import { openManifest, planner } from "./pending.mjs"
 import { releaseFiles } from "./skill-files.mjs"
 import { attachmentDigest, isDependencyDirectory, isTrackedDependency, SidecarChangedError, sidecarFiles } from "./sidecars.mjs"
 
@@ -95,7 +95,7 @@ function pruneSkillDirs(store, file, dirCache) {
   }
 }
 
-function refreshSkill({ store, prefix, desired, previous, previousModes, report, dirCache }) {
+function refreshSkill({ store, prefix, desired, previous, previousModes, report, dirCache, disk }) {
   const relativeTree = prefix.slice(0, -1)
   const tree = join(store, relativeTree)
   const changes = new Map(desired)
@@ -195,19 +195,19 @@ function refreshSkill({ store, prefix, desired, previous, previousModes, report,
     return conflict
   }
   for (const path of removals) {
-    rmSync(path)
+    disk.remove(path)
     dirEntriesCache.delete(dirname(path))
     report.removed.push(path)
   }
   for (const path of directories) {
-    rmdirSync(path)
+    disk.removeDir(path)
     dirCache?.delete(path)
     dirEntriesCache.delete(path)
     dirEntriesCache.delete(dirname(path))
   }
   for (const [rel, [data, mode]] of changes) {
     const path = join(store, rel)
-    writeFile(path, data, mode)
+    disk.write(path, data, mode)
     dirEntriesCache.delete(dirname(path))
     report.written.push(path)
   }
@@ -252,12 +252,23 @@ export function plan(items, enabled = () => true) {
  * folders (another manager's) is replaced and recorded in `adoptedFile`. `env` holds the variables
  * that move agents' folders, such as `CLAUDE_CONFIG_DIR`; without it every agent is in its default folder.
  */
-export function apply({ items, skillsOnly, store, home, env = {}, project, sidecars, sidecarWatch, adopt = [], adoptedFile }) {
-  const manifestPath = manifestFile(store)
-  const cachedManifest = readCachedManifest(store)
-  const rawManifest = cachedManifest ? cachedManifest.raw : null
-  const manifest = cachedManifest ? cachedManifest.parsed : { files: {}, links: {} }
-  const manifestLinkCount = cachedManifest ? cachedManifest.linkCount : 0
+export function apply(options) {
+  const saved = openManifest(options.store)
+  const plan = planner()
+  const next = {}
+  let done
+  // An error here comes again in the run that writes, after the changes that are possible.
+  try { done = run(options, saved, plan, next) } catch {}
+  if (!done || plan.changes) done = run(options, saved, saved.begin(next))
+  if (done.manifest) saved.save(done.manifest)
+  return done.report
+}
+
+/** Goes through all the work once, with the changes left to `disk`. `next` gets the parts of the next manifest as they are known. */
+function run({ items, skillsOnly, store, home, env = {}, project, sidecars, sidecarWatch, adopt = [], adoptedFile }, saved, disk, next = {}) {
+  const rawManifest = saved.raw
+  const manifest = saved.parsed ?? { files: {}, links: {} }
+  const manifestLinkCount = Object.keys(manifest.links).length
   const disabled = new Map(items.filter(item => item.kind === "skill").map(item => [item.name, item.disabledAgents]))
   // The server only knows claude and codex; Antigravity follows codex.
   const off = (name, agent) => disabled.get(name)?.includes(agent === "antigravity" ? "codex" : agent)
@@ -270,8 +281,8 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
   const managedSkills = new Set()
   const linkable = new Set()
   const keepLinks = new Set()
-  const nextFiles = {}
-  const nextModes = {}
+  const nextFiles = next.files = {}
+  const nextModes = next.modes = {}
   const nextRequirements = {}
   const pendingSidecars = []
   const oldModes = manifest.modes ?? {}
@@ -349,7 +360,7 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
       [skillPath, [body, undefined, bodyHash ?? meta?.digest ?? hash(body), meta?.byteLength]],
       ...extra.map(([rel, data, mode, digest, byteLength]) => [rel, [data, mode, digest ?? hash(data), byteLength]]),
     ])
-    const blocked = !importConflict && refreshSkill({ store, prefix, desired, previous: manifest.files, previousModes: oldModes, report, dirCache: storeDirs })
+    const blocked = !importConflict && refreshSkill({ store, prefix, desired, previous: manifest.files, previousModes: oldModes, report, dirCache: storeDirs, disk })
     const sidecarBlocked = typeof blocked === "object" && blocked?.sidecarConflict
     const keptBlocked = typeof blocked === "string" ? blocked : undefined
     const conflict = importConflict || sidecarBlocked || (keptBlocked && `${name} as they were: the installed skill has local changes`)
@@ -386,7 +397,7 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
   const texts = Object.fromEntries(Object.keys(AGENTS).map(agent => [agent, items
     .filter(item => item.kind === "instruction" && files.has(`instructions/${item.name}`) && !item.disabledAgents?.includes(agent))
     .map(item => item.body).join("\n\n")]))
-  const nextGlobal = writeGlobalInstructions({ texts, home, env, previous: manifest.global, report })
+  const nextGlobal = next.global = writeGlobalInstructions({ texts, home, env, previous: manifest.global, report, disk })
   if (project) {
     // Only the local watcher chooses a project. No path or command comes from the website.
     const servers = agent => items.filter(item => item.kind === "connection" && !item.disabledAgents?.includes(agent)).map(({ id, body }) => ({
@@ -418,6 +429,15 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
     }
   }
   const targetStats = new Map()
+  const write = (rel, data, digest) => {
+    const path = join(store, rel)
+    const skill = rel.startsWith("skills/")
+    disk.write(path, data)
+    // The links look for it, and a planner doesn't put it there.
+    targetStats.set(skill ? dirname(path) : path, { isDirectory: () => skill })
+    nextFiles[rel] = digest
+    report.written.push(path)
+  }
   for (const [rel, text] of files) {
     const path = join(store, rel)
     const ours = manifest.files[rel]
@@ -433,9 +453,7 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
     const desiredLen = meta?.byteLength ?? (Buffer.isBuffer(text) ? text.length : Buffer.byteLength(text))
     if (!stat) {
       const desiredBytes = Buffer.isBuffer(text) ? text : Buffer.from(text)
-      writeFile(path, desiredBytes)
-      nextFiles[rel] = meta?.digest ?? hash(desiredBytes)
-      report.written.push(path)
+      write(rel, desiredBytes, meta?.digest ?? hash(desiredBytes))
       continue
     }
     if (Number(stat.size) === desiredLen) {
@@ -458,9 +476,7 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
         report.kept.push(path)
         if (ours) nextFiles[rel] = ours
       } else {
-        writeFile(path, desiredBytes)
-        nextFiles[rel] = desiredHash
-        report.written.push(path)
+        write(rel, desiredBytes, desiredHash)
       }
       continue
     }
@@ -474,9 +490,7 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
       report.kept.push(path)
       nextFiles[rel] = ours
     } else {
-      writeFile(path, desiredBytes)
-      nextFiles[rel] = desiredHash
-      report.written.push(path)
+      write(rel, desiredBytes, desiredHash)
     }
   }
   for (const [rel, ours] of Object.entries(manifest.files)) {
@@ -492,7 +506,7 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
       report.kept.push(path)
       continue
     }
-    rmSync(path)
+    disk.remove(path)
     report.removed.push(path)
     // Empty folders a skill's files left, up to its own folder.
     if (rel.startsWith("skills/")) pruneSkillDirs(store, path, storeDirs)
@@ -569,7 +583,7 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
     nextLinks = manifest.links
     linksUnchanged = true
   } else {
-    nextLinks = {}
+    nextLinks = next.links = {}
     for (const [, hit] of fastMatchedDirs) {
       for (const [link, target] of hit.verified) nextLinks[link] = target
     }
@@ -597,10 +611,8 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
           adopted ??= JSON.parse(readOrNull(adoptedFile) ?? "{}")
           if (typeof adopted !== "object" || Array.isArray(adopted) || !adopted) throw new Error("Invalid adopted links record.")
           adopted[link] = old
-          writeFile(adoptedFile, JSON.stringify(adopted, null, 2) + "\n")
-          const staged = join(parent, `.everyplace-${randomUUID()}`)
-          symlinkSync(target, staged, "dir")
-          try { renameSync(staged, link) } finally { rmSync(staged, { force: true }) }
+          disk.write(adoptedFile, JSON.stringify(adopted, null, 2) + "\n")
+          disk.replaceLink(target, link)
           nextLinks[link] = target
           report.adopted.push([link, old])
           if (dirState) {
@@ -629,10 +641,10 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
         return
       }
       if (!linkDirs.has(parent)) {
-        mkdirSync(parent, { recursive: true })
+        disk.makeDir(parent)
         linkDirs.add(parent)
       }
-      symlinkSync(target, link, targetStat.isDirectory() ? "dir" : "file")
+      disk.link(target, link, targetStat.isDirectory() ? "dir" : "file")
       nextLinks[link] = target
       report.linked.push(link)
       if (dirState) {
@@ -658,7 +670,7 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
       applyLink(link, target, projectLink, dirname(link), null, null)
     }
     const removedBefore = report.removed.length
-    removeLinks(manifest.links, nextLinks, report.removed)
+    removeLinks(manifest.links, nextLinks, report.removed, disk.remove)
     for (let i = removedBefore; i < report.removed.length; i++) {
       const parent = dirname(report.removed[i])
       linkDirCache.delete(parent)
@@ -682,7 +694,7 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
       }
     }
   }
-  if (skillsRootInfo?.settled) {
+  if (skillsRootInfo?.settled && !disk.changes) {
     const dirHit = storeSkillDirsCache.get(skillsRoot)
     if (!dirHit || dirHit.stamp !== skillsRootInfo.stamp) {
       if (fileStamp(skillsRoot).stamp === skillsRootInfo.stamp) {
@@ -717,11 +729,7 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
     && sameFlatRecord(nextRequirements, manifest.sidecarRequirements)
     && (pendingSidecars.length === 0 && manifest.pendingSidecars.length === 0)
     && sameFlatRecord(nextGlobal, manifest.global)
-  if (!canSkipManifestSerialize) {
-    const nextManifest = JSON.stringify({ skillsOnly, files: nextFiles, links: nextLinks, modes: nextModes, sidecarRequirements: nextRequirements, pendingSidecars, global: nextGlobal }, null, 2) + "\n"
-    if (nextManifest !== rawManifest) writeFile(manifestPath, nextManifest)
-  }
-  return report
+  return { report, manifest: canSkipManifestSerialize ? undefined : { skillsOnly, files: nextFiles, links: nextLinks, modes: nextModes, sidecarRequirements: nextRequirements, pendingSidecars, global: nextGlobal } }
 }
 
 /** Only the number of mismatches leaves this computer. An unreadable manifest isn't a clean check. */
@@ -804,19 +812,21 @@ export { skillCounts } from "./skill-counts.mjs"
 
 /** Removes the links and the global instruction blocks Everyplace made, where nobody changed them. */
 export function detach(store) {
-  const manifest = readOrNull(manifestFile(store))
-  if (!manifest) return
-  const { links, global } = JSON.parse(manifest)
+  const saved = openManifest(store)
+  if (!saved.parsed) return
+  const { links, global = {} } = saved.parsed
   removeLinks(links, {}, [])
   linkDirCache.clear()
-  removeGlobalInstructions(global)
+  // Every block goes. One the user took out keeps its `null`, so a sync after a cut doesn't bring it back.
+  const next = { global: Object.fromEntries(Object.entries(global).filter(([, ours]) => ours === null)) }
+  removeGlobalInstructions(global, saved.begin(next))
 }
 
-function removeLinks(links, nextLinks, removed) {
+function removeLinks(links, nextLinks, removed, remove = rmSync) {
   for (const [link, target] of Object.entries(links)) {
     if (nextLinks[link]) continue
     if (readLink(link) === target) {
-      rmSync(link)
+      remove(link)
       removed.push(link)
     }
   }

@@ -67,6 +67,15 @@ export function managedBlocks(store) {
 
 const bytes = text => Buffer.from(text, "latin1")
 
+// One character per byte, so the user's text goes back as it was in any encoding.
+const fileText = file => lstatSync(file, { throwIfNoEntry: false })?.isFile() ? readFileSync(file, "latin1") : ""
+
+/** The hash of Everyplace's block in a file, or nothing without one. */
+export function blockIn(file) {
+  const found = fileText(file).match(BLOCK)?.[0]
+  return found && hash(bytes(found))
+}
+
 /** Why Everyplace leaves an agent's instruction file alone, or nothing when it may write it. */
 function hold(stat, found, ours) {
   if (stat?.isSymbolicLink()) return "symlink"
@@ -90,9 +99,9 @@ const NOTES = {
  * stays out until the agent is turned off and on again for this computer. Each one and each error
  * goes to `report.held` and never makes the sync a conflict. A file this run doesn't visit, because
  * the agent's folder is somewhere else this time, keeps its entry: without it the block would later
- * look like the user's edit.
+ * look like the user's edit. `disk` makes the changes, or only plans them (see pending.mjs).
  */
-export function writeGlobalInstructions({ texts, home, env, previous = {}, report }) {
+export function writeGlobalInstructions({ texts, home, env, previous = {}, report, disk = { write: writeFile, remove: rmSync } }) {
   const next = { ...previous }
   for (const agent of Object.keys(AGENTS)) {
     let file = locations(agent, home, env).instructions?.file
@@ -101,7 +110,7 @@ export function writeGlobalInstructions({ texts, home, env, previous = {}, repor
     try {
       const at = instructionsAt(agent, home, env)
       file = at.instructions.file
-      const outcome = writeBlock({ file, text, ours: previous[file], home: at.home })
+      const outcome = writeBlock({ file, text, ours: previous[file], home: at.home, disk })
       if (outcome.held) report.held.push({ path: file, note: NOTES[outcome.held] })
       if (outcome.wrote) report.written.push(file)
       if (outcome.removed) report.removed.push(file)
@@ -115,11 +124,11 @@ export function writeGlobalInstructions({ texts, home, env, previous = {}, repor
 }
 
 // A previous sync may have used a different agent config directory.
-export function removeGlobalInstructions(previous = {}) {
+export function removeGlobalInstructions(previous, disk) {
   for (const [file, ours] of Object.entries(previous)) {
     if (!ours) continue
     try {
-      writeBlock({ file, ours, text: "" })
+      writeBlock({ file, ours, text: "", disk })
     } catch (error) {
       if (error.code === "ENOTDIR" && error.syscall === "lstat" && error.path === file) continue
       throw new Error(`Everyplace's instructions are still in ${file}: couldn't update it (${error.code ?? error.message}). Run unpair again.`, { cause: error })
@@ -127,12 +136,11 @@ export function removeGlobalInstructions(previous = {}) {
   }
 }
 
-function writeBlock({ file, text, ours, home }) {
+function writeBlock({ file, text, ours, home, disk }) {
   if (!text && !ours) return {}
   if (ours === undefined && !existsSync(home)) return {}
   const stat = lstatSync(file, { throwIfNoEntry: false })
-  // One character per byte, so the user's text goes back as it was in any encoding.
-  const current = stat?.isFile() ? readFileSync(file, "latin1") : ""
+  const current = fileText(file)
   const match = current.match(BLOCK)
   const found = match?.[0]
   const separator = "\n".repeat(!current || /(?:\r?\n){2}$/.test(current) ? 0 : current.endsWith("\n") ? 1 : 2)
@@ -160,10 +168,10 @@ function writeBlock({ file, text, ours, home }) {
     updated = before + block + after
   }
   if (!updated && (saved === "new" || !saved)) {
-    rmSync(file)
+    disk.remove(file)
     return { removed: true }
   }
-  writeFile(file, bytes(updated), stat ? stat.mode & 0o7777 : undefined)
+  disk.write(file, bytes(updated), stat ? stat.mode & 0o7777 : undefined)
   return { wrote: true, next: block ? hash(bytes(block)) : undefined }
 }
 

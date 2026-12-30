@@ -1105,32 +1105,37 @@ export async function main(argv, { env = process.env, log = console.log, input =
     } catch (error) {
       if (!(error instanceof ApiError && error.status === 401)) throw error
     }
-    const [{ forgetLimitations }, { pairingKey }, { detach, restoreAdopted }, { syncSettings }, { preserveUnpairedPolicy }] = await Promise.all([
+    const [{ forgetLimitations }, { pairingKey }, { detach, restoreAdopted }, { syncSettings }, { preserveUnpairedPolicy }, { syncModels }, { withStoreLock }] = await Promise.all([
       import("./usage/workflows.mjs"),
       import("./files.mjs"),
       import("./apply.mjs"),
       import("./settings.mjs"),
       import("./link-policy.mjs"),
+      import("./models.mjs"),
+      import("./sync-revision.mjs"),
     ])
-    const current = readConfig(where.config)
-    if (!current || pairingKey(current) !== pairingKey(config)) throw new Error("Pairing changed. Disconnect stopped.")
-    if (existsSync(where.store)) {
-      const backup = join(where.data, "backup-" + crypto.randomUUID())
-      if ((await import("./models.mjs")).syncModels(where, {}).status !== "off") log("Check the local Codex model catalog before removing it.")
-      detach(where.store)
-      renameSync(where.store, backup)
-      log(`Files kept in ${backup}`)
-    }
-    if (existsSync(where.sidecars)) {
-      const backup = join(where.data, "backup-sidecars-" + crypto.randomUUID())
-      renameSync(where.sidecars, backup)
-      log(`Local skill files kept in ${backup}`)
-    }
-    restoreAdopted(where.adopted, log)
-    syncSettings(where, config, "disable")
-    forgetLimitations(where, config, () => {
-      preserveUnpairedPolicy(where)
-      unlinkSync(where.config)
+    // A sync that is still writing ends first. One that comes later finds the pairing gone.
+    await withStoreLock(where.data, () => {
+      const current = readConfig(where.config)
+      if (!current || pairingKey(current) !== pairingKey(config)) throw new Error("Pairing changed. Disconnect stopped.")
+      if (existsSync(where.store)) {
+        const backup = join(where.data, "backup-" + crypto.randomUUID())
+        if (syncModels(where, {}).status !== "off") log("Check the local Codex model catalog before removing it.")
+        detach(where.store)
+        renameSync(where.store, backup)
+        log(`Files kept in ${backup}`)
+      }
+      if (existsSync(where.sidecars)) {
+        const backup = join(where.data, "backup-sidecars-" + crypto.randomUUID())
+        renameSync(where.sidecars, backup)
+        log(`Local skill files kept in ${backup}`)
+      }
+      restoreAdopted(where.adopted, log)
+      syncSettings(where, config, "disable")
+      forgetLimitations(where, config, () => {
+        preserveUnpairedPolicy(where)
+        unlinkSync(where.config)
+      })
     })
     log(`Disconnected from ${config.workspaceName}.`)
     return 0

@@ -221,9 +221,10 @@ export function insideCheckout(dir) {
   }
 }
 
-export function writeFile(path, text, mode = 0o600) {
+/** Replaces a file in one step, through a temporary file beside it named after `id`. */
+export function writeFile(path, text, mode = 0o600, id = randomUUID()) {
   mkdirSync(dirname(path), { recursive: true })
-  const tmp = join(dirname(path), `.everyplace-${randomUUID()}`)
+  const tmp = join(dirname(path), `.everyplace-${id}`)
   const fd = openSync(tmp, "wx", 0o600)
   try {
     try {
