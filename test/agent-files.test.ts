@@ -132,6 +132,17 @@ test("a sync from a session whose config folder links to the usual file updates 
   assert.match(readFileSync(claude, "utf8"), /Four, my way\./)
 })
 
+test("detach skips an old config directory replaced by a file", (t) => {
+  const { home, store, claude, sync } = setup(t)
+  sync("One.")
+  const folder = join(home, ".codex")
+  rmSync(folder, { recursive: true })
+  writeFileSync(folder, "Mine.")
+  detach(store)
+  assert.equal(readFileSync(folder, "utf8"), "Mine.")
+  assert.equal(existsSync(claude), false)
+})
+
 test("a config folder that can't be read is reported and doesn't stop the other agents", (t) => {
   const { home, store, claude, codex, sync } = setup(t)
   sync("One.")

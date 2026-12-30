@@ -121,6 +121,7 @@ export function removeGlobalInstructions(previous = {}) {
     try {
       writeBlock({ file, ours, text: "" })
     } catch (error) {
+      if (error.code === "ENOTDIR" && error.syscall === "lstat" && error.path === file) continue
       throw new Error(`Everyplace's instructions are still in ${file}: couldn't update it (${error.code ?? error.message}). Run unpair again.`, { cause: error })
     }
   }
