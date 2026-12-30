@@ -71,10 +71,14 @@ const USAGE = "Use everyplace accounts, everyplace accounts use <claude|codex> <
 
 /** Manages per-computer account picks and manual Codex shadow-home accounts. */
 export async function accounts(argv, { pool, config, post, log, runPool, refresh, home = homedir(), env = process.env, codexLogin = defaultCodexLogin }) {
-  const claudeSignedIn = poolAccounts(pool) ?? []
-  const codexSignedIn = codexPoolAccounts(pool) ?? []
-  const current = readSelection(pool)
   if (!argv.length) {
+    const claudeSignedIn = poolAccounts(pool) ?? []
+    const codexSignedIn = codexPoolAccounts(pool) ?? []
+    const current = readSelection(pool)
+    if (!claudeSignedIn.length && !codexSignedIn.length && !current.claude && !current.codex) {
+      log("No accounts signed in on this computer. To sign in, run one of:\n  everyplace accounts login claude work\n  everyplace accounts login codex work")
+      return 0
+    }
     log(`claude: ${current.claude ?? "auto"}${claudeSignedIn.length ? `  (signed in: ${claudeSignedIn.join(", ")})` : ""}`)
     if (codexSignedIn.length || current.codex) {
       log(`codex: ${current.codex ?? "auto"}${codexSignedIn.length ? `  (signed in: ${codexSignedIn.join(", ")})` : ""}`)
@@ -123,13 +127,14 @@ export async function accounts(argv, { pool, config, post, log, runPool, refresh
   }
   if (argv.length !== 3 || action !== "use" || (provider !== "claude" && provider !== "codex"))
     throw new Error(USAGE)
-  const signedIn = provider === "claude" ? claudeSignedIn : codexSignedIn
   const label = provider === "claude" ? "Claude" : "Codex"
   if (choice !== "auto") {
     if (!is(accountAlias, choice)) throw new Error("Use auto or an account name such as max-1.")
-    if (!signedIn.includes(choice)) throw new Error(`No ${label} account named ${choice} is signed in on this computer.`)
+    const signedIn = provider === "claude" ? poolAccounts(pool) : codexPoolAccounts(pool)
+    if (!signedIn?.includes(choice))
+      throw new Error(`No ${label} account named ${choice} is signed in on this computer. Run everyplace accounts login ${provider} ${choice}`)
   }
-  const { [provider]: _, ...others } = current
+  const { [provider]: _, ...others } = readSelection(pool)
   let next = choice === "auto" ? others : { ...others, [provider]: choice }
   // The server keeps the pick, so the Everyplace page and this terminal show the same account.
   if (config) {
