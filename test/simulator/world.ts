@@ -651,6 +651,8 @@ class Everyplace implements World {
     if (process.code !== 0) return void this.later(this.random() * DAY, () => this.unpair(machine))
     machine.disconnecting = false
     machine.token = undefined
+    // Unpairing took away what the sync that is still waiting should have kept.
+    machine.newest = undefined
     this.checkClean(machine)
   }
 
