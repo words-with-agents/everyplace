@@ -55,6 +55,21 @@ test("apply writes the workspace instructions into each installed agent's global
   assert.equal(existsSync(codex), false, "a file that held only the block goes with it")
 })
 
+test("the user's text around the block keeps its bytes in any encoding", (t) => {
+  const { claude, sync } = setup(t)
+  const mine = Buffer.from("Responde en espa\u00f1ol.\n", "latin1")
+  writeFileSync(claude, mine)
+
+  sync("Usa ma\u00f1ana \u2705.")
+  const synced = readFileSync(claude)
+  assert.deepEqual(synced.subarray(0, mine.length), mine)
+  assert.match(synced.toString(), /\nUsa ma\u00f1ana \u2705\.\n<!-- everyplace:end/)
+  assert.deepEqual(sync("Usa ma\u00f1ana \u2705.").held, [])
+
+  sync("")
+  assert.deepEqual(readFileSync(claude), mine)
+})
+
 test("an agent turned off for this computer loses the block, and gets it back when turned on", (t) => {
   const { claude, codex, sync } = setup(t)
   sync("One.")
