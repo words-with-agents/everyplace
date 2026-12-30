@@ -69,6 +69,7 @@ class Machine implements Computer {
   wanted?: { space: Space, skillsOnly: boolean }
   old = false
   adopts: boolean
+  disconnecting = false
   offlineUntil = 0
   full = false
   read = new Set<string>()
@@ -235,6 +236,25 @@ class Everyplace implements World {
       await event.run()
     }
     this.now = Math.max(this.now, end)
+    // Finish pending commands with connectivity and disk space restored.
+    await this.quietly(async () => {
+      for (const machine of this.machines) {
+        machine.offlineUntil = 0
+        machine.full = false
+        machine.interrupt = undefined
+        if (machine.disconnecting) {
+          this.stop(machine)
+          await this.unpair(machine)
+          if (machine.disconnecting) throw new Broken(5, `${machine.name} cannot finish unpairing`)
+        }
+        if (!machine.token && !machine.disk.peek(`${machine.data}/config.json`)) {
+          this.stop(machine)
+          await this.pair(machine)
+          if (!machine.token || !this.tokens.has(machine.token)) throw new Broken(2, `${machine.name} cannot pair`)
+        }
+      }
+    })
+    if (!this.machines.some(machine => machine.token && this.tokens.has(machine.token))) throw new Broken(2, "No computer could pair")
     await this.settle()
   }
 
@@ -626,8 +646,10 @@ class Everyplace implements World {
   async unpair(machine: Machine) {
     if (!machine.token) return
     if (this.chance(0.5)) this.stop(machine)
+    machine.disconnecting = true
     const process = await this.command(machine, ["unpair"])
     if (process.code !== 0) return void this.later(this.random() * DAY, () => this.unpair(machine))
+    machine.disconnecting = false
     machine.token = undefined
     this.checkClean(machine)
   }
