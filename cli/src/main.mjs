@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process"
-import { existsSync, lstatSync, mkdirSync, readFileSync, statfsSync, writeFileSync, renameSync, unlinkSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, statfsSync, writeFileSync, renameSync, unlinkSync } from "node:fs"
 import { availableParallelism, freemem, homedir, hostname, totalmem } from "node:os"
 import { basename, dirname, join, resolve } from "node:path"
 import { createInterface } from "node:readline/promises"
@@ -138,9 +138,23 @@ export function paths(env = process.env) {
 
 const readConfig = (file) => (existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : null)
 
-function writeConfig(file, config) {
-  mkdirSync(join(file, ".."), { recursive: true, mode: 0o700 })
-  writeFileSync(file, JSON.stringify(config, null, 2) + "\n", { mode: 0o600, flag: "wx" })
+/** The file is there whole or not at all, because no command works with half of it. Fails if there is one already. */
+async function writeConfig({ config: file, data }, config) {
+  mkdirSync(data, { recursive: true, mode: 0o700 })
+  const { withStoreLock } = await import("./sync-revision.mjs")
+  await withStoreLock(data, () => {
+    if (existsSync(file)) throw new Error("Another command paired this computer first. Remove the computer you just approved from Computers.")
+    const whole = `${file}.new`
+    // Left by a pair that was cut short.
+    rmSync(whole, { force: true })
+    try {
+      writeFileSync(whole, JSON.stringify(config, null, 2) + "\n", { mode: 0o600, flag: "wx" })
+      renameSync(whole, file)
+    } catch (error) {
+      rmSync(whole, { force: true })
+      throw error
+    }
+  })
 }
 
 function checkDestination(config, { workspace, server }) {
@@ -1066,7 +1080,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
       if (values.workspace && paired.workspaceId !== values.workspace) throw new Error(`Approved for a different profile (${paired.workspaceName}). No files synced. Remove this computer from Computers in that profile, then run the command again and approve the requested profile.`)
       if (skillsOnly && !paired.skillsOnly) throw new Error("Server did not confirm skills-only pairing. No files synced. Remove this computer and update the server.")
       const config = { server, token: paired.token, machineId: paired.machineId, workspaceId: paired.workspaceId, workspaceName: paired.workspaceName, privateFrom }
-      writeConfig(where.config, config)
+      await writeConfig(where, config)
       log(`Paired ${name} with ${paired.workspaceName}.`)
       if (!values.watch) {
         const revision = await syncOnce({ config, where, since: -1, applied: -1, log, env, diskCheck: checkDisk })

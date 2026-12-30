@@ -6,6 +6,7 @@ import { syncBuiltinESMExports } from "node:module"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { performance } from "node:perf_hooks"
+import { DatabaseSync } from "node:sqlite"
 import { setTimeout as sleep } from "node:timers/promises"
 import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
@@ -199,6 +200,63 @@ test("pair fetches everything, sync picks up changes, removal stops the computer
     assert.equal(readFileSync(join(home, "data", backup!, "instructions", "style.md"), "utf8"), "Be brief.")
     assert.equal(existsSync(join(home, "data", "config.json")), false)
   } finally {
+    await server.close()
+  }
+})
+
+test("pair cut short while it saves the pairing can be run again", async (t) => {
+  const db = testDb()
+  const [ws] = await initializeWorkspaces(db, "u1")
+  const { home } = temp(t)
+  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: join(home, "data"), PATH: "" }
+  const run = (...args: string[]) => main(args, { env, log: () => {} })
+  const server = await deviceServer(db)
+  const { linkSync, writeFileSync: write } = fs
+  // Some file systems, such as exFAT, have no hard links.
+  fs.linkSync = (from, to) => { if (!String(to).startsWith(home)) return linkSync(from, to); throw Object.assign(new Error("no hard links"), { code: "EPERM" }) }
+  try {
+    server.approve("u1", ws!.id)
+    fs.writeFileSync = (file, data, options) => {
+      if (!String(file).startsWith(join(home, "data", "config.json"))) return write(file, data, options)
+      write(file, String(data).slice(0, 20), options)
+      throw Object.assign(new Error("full"), { code: "ENOSPC" })
+    }
+    syncBuiltinESMExports()
+    await assert.rejects(run("pair", "--server", server.url), { code: "ENOSPC" })
+    fs.writeFileSync = write
+    syncBuiltinESMExports()
+    server.approve("u1", ws!.id)
+    assert.equal(await run("pair", "--server", server.url), 0)
+    assert.equal(await run("sync"), 0)
+    assert.deepEqual(readdirSync(join(home, "data")).filter(name => name.startsWith("config")), ["config.json"])
+  } finally {
+    Object.assign(fs, { linkSync, writeFileSync: write })
+    syncBuiltinESMExports()
+    await server.close()
+  }
+})
+
+test("pair keeps the pairing another command saved first", async (t) => {
+  const db = testDb()
+  const [ws] = await initializeWorkspaces(db, "u1")
+  const { home } = temp(t)
+  const data = join(home, "data")
+  mkdirSync(data)
+  const server = await deviceServer(db)
+  const lock = new DatabaseSync(join(data, "sync-revision.db"))
+  try {
+    lock.exec("BEGIN IMMEDIATE")
+    server.approve("u1", ws!.id)
+    const pairing = main(["pair", "--server", server.url], { env: { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: data, PATH: "" }, log: () => {} })
+    const failed = assert.rejects(pairing, /Another command paired this computer first/)
+    await sleep(300)
+    assert.equal(existsSync(join(data, "config.json")), false)
+    writeFileSync(join(data, "config.json"), "theirs")
+    lock.exec("ROLLBACK")
+    await failed
+    assert.equal(readFileSync(join(data, "config.json"), "utf8"), "theirs")
+  } finally {
+    lock.close()
     await server.close()
   }
 })
