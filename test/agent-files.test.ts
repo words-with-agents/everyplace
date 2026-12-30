@@ -70,6 +70,23 @@ test("the user's text around the block keeps its bytes in any encoding", (t) => 
   assert.deepEqual(readFileSync(claude), mine)
 })
 
+test("the first sync on a computer without the agent's folder leaves what a second one would", (t) => {
+  const { home, store, claude } = setup(t)
+  rmSync(join(home, ".claude"), { recursive: true })
+  const sync = () => apply({ home, store, items: [{ kind: "skill", name: "pdf", body: "Read PDFs." }, instruction("One.")] })
+  sync()
+  assert.match(readFileSync(claude, "utf8"), /One\./)
+  assert.deepEqual(sync().written, [])
+})
+
+test("instructions still get their update when a skill can't be linked", (t) => {
+  const { home, store, claude, codex, sync } = setup(t)
+  sync("One.")
+  writeFileSync(join(home, ".agents"), "Mine.\n")
+  assert.throws(() => apply({ home, store, items: [{ kind: "skill", name: "pdf", body: "Read PDFs." }, instruction("Two.")] }), { code: /ENOTDIR|EEXIST/ })
+  for (const file of [claude, codex]) assert.match(readFileSync(file, "utf8"), /Two\./)
+})
+
 test("an agent turned off for this computer loses the block, and gets it back when turned on", (t) => {
   const { claude, codex, sync } = setup(t)
   sync("One.")

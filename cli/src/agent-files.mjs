@@ -91,10 +91,11 @@ const NOTES = {
  * goes to `report.held` and never makes the sync a conflict. A file this run doesn't visit, because
  * the agent's folder is somewhere else this time, keeps its entry: without it the block would later
  * look like the user's edit.
+ * `absent` gets the agents left out because they have no config folder, for a later run over those `agents`.
  */
-export function writeGlobalInstructions({ texts, home, env, previous = {}, report }) {
+export function writeGlobalInstructions({ texts, home, env, previous = {}, report, agents = Object.keys(AGENTS), absent = [] }) {
   const next = { ...previous }
-  for (const agent of Object.keys(AGENTS)) {
+  for (const agent of agents) {
     let file = locations(agent, home, env).instructions?.file
     if (!file) continue
     const text = texts[agent]?.trim()
@@ -102,6 +103,7 @@ export function writeGlobalInstructions({ texts, home, env, previous = {}, repor
       const at = instructionsAt(agent, home, env)
       file = at.instructions.file
       const outcome = writeBlock({ file, text, ours: previous[file], home: at.home })
+      if (outcome.absent) absent.push(agent)
       if (outcome.held) report.held.push({ path: file, note: NOTES[outcome.held] })
       if (outcome.wrote) report.written.push(file)
       if (outcome.removed) report.removed.push(file)
@@ -118,7 +120,7 @@ export function writeGlobalInstructions({ texts, home, env, previous = {}, repor
 
 function writeBlock({ file, text, ours, home }) {
   if (!text && !ours) return {}
-  if (!existsSync(home) && ours === undefined) return {}
+  if (!existsSync(home) && ours === undefined) return { absent: true }
   const stat = lstatSync(file, { throwIfNoEntry: false })
   // One character per byte, so the user's text goes back as it was in any encoding.
   const current = stat?.isFile() ? readFileSync(file, "latin1") : ""
