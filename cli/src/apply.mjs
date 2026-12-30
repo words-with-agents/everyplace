@@ -245,6 +245,17 @@ export function plan(items, enabled = () => true) {
   return { files, skills, skipped, published, bodyMeta }
 }
 
+const manifestText = manifest => JSON.stringify(manifest, null, 2) + "\n"
+
+/** Saves the manifest in the middle of a run. A run that can't, on a full disk, goes on: the save at its end reports it. */
+function saveProgress(store, manifest) {
+  const text = manifestText(manifest)
+  try {
+    writeFile(manifestFile(store), text)
+    return text
+  } catch {}
+}
+
 /**
  * Writes items into `store`, links skills into the agents' folders under `home` and puts the
  * instructions in each agent's global instruction file. It only replaces or removes a file it wrote
@@ -273,6 +284,7 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
   const nextFiles = {}
   const nextModes = {}
   const nextRequirements = {}
+  let nextLinks
   const pendingSidecars = []
   const oldModes = manifest.modes ?? {}
   const oldRequirements = manifest.sidecarRequirements ?? {}
@@ -312,6 +324,33 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
       oldSkillFiles.set(skill, list)
     }
     list.push(rel)
+  }
+  // A run cut short must not leave files that look like the user's. So the last manifest, plus only what this run has
+  // written, is saved as it goes: at each of the first ten changes, then each time they have about doubled, since a save
+  // costs more the more it holds, and after each instruction file, the store's files and each folder of links.
+  let savedManifest = rawManifest
+  let progress
+  const blocks = {}
+  const saved = { written: 0, linked: 0, adopted: 0 }
+  const wrote = (atLeast) => {
+    const before = saved.written + saved.linked + saved.adopted
+    if (report.written.length + report.linked.length + report.adopted.length - before < (atLeast ?? Math.max(1, before - 8))) return
+    progress ??= {
+      skillsOnly, pendingSidecars: [], ...manifest, files: { ...manifest.files }, links: { ...manifest.links },
+      modes: { ...oldModes }, sidecarRequirements: { ...oldRequirements }, global: { ...manifest.global },
+    }
+    for (const path of report.written.slice(saved.written)) {
+      const rel = relative(store, path)
+      if (!nextFiles[rel]) continue
+      progress.files[rel] = nextFiles[rel]
+      progress.modes[rel] = nextModes[rel]
+    }
+    for (const link of report.linked.slice(saved.linked)) progress.links[link] = nextLinks[link]
+    for (const [link] of report.adopted.slice(saved.adopted)) progress.links[link] = nextLinks[link]
+    Object.assign(progress.sidecarRequirements, nextRequirements)
+    Object.assign(progress.global, blocks)
+    for (const list of Object.keys(saved)) saved[list] = report[list].length
+    savedManifest = saveProgress(store, progress) ?? savedManifest
   }
   const preserveSkill = (name, previous) => {
     for (const rel of previous) {
@@ -378,6 +417,7 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
         nextFiles[rel] = digest
         if (mode !== undefined) nextModes[rel] = mode
       }
+      wrote()
     }
   }
   const projectLinks = []
@@ -386,7 +426,11 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
   const texts = Object.fromEntries(Object.keys(AGENTS).map(agent => [agent, items
     .filter(item => item.kind === "instruction" && files.has(`instructions/${item.name}`) && !item.disabledAgents?.includes(agent))
     .map(item => item.body).join("\n\n")]))
-  const nextGlobal = writeGlobalInstructions({ texts, home, env, previous: manifest.global, report })
+  const changed = (file, block) => {
+    blocks[file] = block
+    wrote(0)
+  }
+  const nextGlobal = writeGlobalInstructions({ texts, home, env, previous: manifest.global, report, changed })
   if (project) {
     // Only the local watcher chooses a project. No path or command comes from the website.
     const servers = agent => items.filter(item => item.kind === "connection" && !item.disabledAgents?.includes(agent)).map(({ id, body }) => ({
@@ -436,6 +480,7 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
       writeFile(path, desiredBytes)
       nextFiles[rel] = meta?.digest ?? hash(desiredBytes)
       report.written.push(path)
+      wrote()
       continue
     }
     if (Number(stat.size) === desiredLen) {
@@ -461,6 +506,7 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
         writeFile(path, desiredBytes)
         nextFiles[rel] = desiredHash
         report.written.push(path)
+        wrote()
       }
       continue
     }
@@ -477,8 +523,10 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
       writeFile(path, desiredBytes)
       nextFiles[rel] = desiredHash
       report.written.push(path)
+      wrote()
     }
   }
+  wrote(1)
   for (const [rel, ours] of Object.entries(manifest.files)) {
     if (files.has(rel)) continue
     if (rel.startsWith("skills/") && managedSkills.has(rel.split("/")[1])) continue
@@ -563,7 +611,6 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
     slowDestinations.push([agent, dir, dirState])
   }
 
-  let nextLinks
   let linksUnchanged = false
   if (allFastMatchManifest && slowDestinations.length === 0 && fastTotalLinks === manifestLinkCount) {
     nextLinks = manifest.links
@@ -603,6 +650,7 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
           try { renameSync(staged, link) } finally { rmSync(staged, { force: true }) }
           nextLinks[link] = target
           report.adopted.push([link, old])
+          wrote()
           if (dirState) {
             dirState.dirty = true
             dirState.clean = false
@@ -635,6 +683,7 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
       symlinkSync(target, link, targetStat.isDirectory() ? "dir" : "file")
       nextLinks[link] = target
       report.linked.push(link)
+      wrote()
       if (dirState) {
         dirState.dirty = true
         dirState.clean = false
@@ -653,6 +702,7 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
           applyLink(link, target, false, dir, dirState, name)
         }
       }
+      wrote(1)
     }
     for (const [link, target, projectLink] of projectLinks) {
       applyLink(link, target, projectLink, dirname(link), null, null)
@@ -718,8 +768,8 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
     && (pendingSidecars.length === 0 && manifest.pendingSidecars.length === 0)
     && sameFlatRecord(nextGlobal, manifest.global)
   if (!canSkipManifestSerialize) {
-    const nextManifest = JSON.stringify({ skillsOnly, files: nextFiles, links: nextLinks, modes: nextModes, sidecarRequirements: nextRequirements, pendingSidecars, global: nextGlobal }, null, 2) + "\n"
-    if (nextManifest !== rawManifest) writeFile(manifestPath, nextManifest)
+    const nextManifest = manifestText({ skillsOnly, files: nextFiles, links: nextLinks, modes: nextModes, sidecarRequirements: nextRequirements, pendingSidecars, global: nextGlobal })
+    if (nextManifest !== savedManifest) writeFile(manifestPath, nextManifest)
   }
   return report
 }
@@ -806,10 +856,15 @@ export { skillCounts } from "./skill-counts.mjs"
 export function detach(store) {
   const manifest = readOrNull(manifestFile(store))
   if (!manifest) return
-  const { links, global } = JSON.parse(manifest)
+  const progress = JSON.parse(manifest)
+  const { links, global } = progress
   removeLinks(links, {}, [])
   linkDirCache.clear()
-  removeGlobalInstructions(global)
+  // A sync after an unpair cut short must not take a block that is gone for one the user removed.
+  removeGlobalInstructions({ ...global }, (file) => {
+    delete global[file]
+    saveProgress(store, progress)
+  })
 }
 
 function removeLinks(links, nextLinks, removed) {

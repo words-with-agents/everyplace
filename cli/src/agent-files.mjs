@@ -90,9 +90,9 @@ const NOTES = {
  * stays out until the agent is turned off and on again for this computer. Each one and each error
  * goes to `report.held` and never makes the sync a conflict. A file this run doesn't visit, because
  * the agent's folder is somewhere else this time, keeps its entry: without it the block would later
- * look like the user's edit.
+ * look like the user's edit. `changed` gets each file right after it changed, with its next entry.
  */
-export function writeGlobalInstructions({ texts, home, env, previous = {}, report }) {
+export function writeGlobalInstructions({ texts, home, env, previous = {}, report, changed }) {
   const next = { ...previous }
   for (const agent of Object.keys(AGENTS)) {
     let file = locations(agent, home, env).instructions?.file
@@ -107,6 +107,7 @@ export function writeGlobalInstructions({ texts, home, env, previous = {}, repor
       if (outcome.removed) report.removed.push(file)
       if (outcome.next !== undefined) next[file] = outcome.next
       else delete next[file]
+      if (outcome.wrote || outcome.removed) changed?.(file, outcome.next)
     } catch (error) {
       report.held.push({ path: file, note: `couldn't update it (${error.code ?? error.message})` })
     }
@@ -115,11 +116,12 @@ export function writeGlobalInstructions({ texts, home, env, previous = {}, repor
 }
 
 // A previous sync may have used a different agent config directory.
-export function removeGlobalInstructions(previous = {}) {
+export function removeGlobalInstructions(previous = {}, changed) {
   for (const [file, ours] of Object.entries(previous)) {
     if (!ours) continue
     try {
-      writeBlock({ file, ours, text: "" })
+      const outcome = writeBlock({ file, ours, text: "" })
+      if (outcome.wrote || outcome.removed) changed(file)
     } catch (error) {
       if (error.code === "ENOTDIR" && error.syscall === "lstat" && error.path === file) continue
       throw new Error(`Everyplace's instructions are still in ${file}: couldn't update it (${error.code ?? error.message}). Run unpair again.`, { cause: error })
