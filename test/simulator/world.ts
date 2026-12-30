@@ -23,6 +23,12 @@ export type Options = {
   cli: Main
   /** The CLI some computers still run until they upgrade. What it does after a crash cannot be fixed any more, so it has none. */
   previous?: Main
+  /**
+   * Adds a skill of the person that says the same as the profile's, a note in the first line of Everyplace's block, a
+   * file saved or a folder linked elsewhere while a sync writes, and more power cuts right before a sync notes what it
+   * did. They have their own dice, so a seed without them gives what it always gave.
+   */
+  stories?: boolean
 }
 
 export class Broken extends Error {
@@ -41,8 +47,8 @@ const NAMES = ["deploy", "review", "notes", "release", "triage", "docs", "metric
 type Item = { id: string, kind: "skill" | "instruction" | "script" | "connection", name: string, body: string, version: number, files?: Record<string, string> }
 type Space = { id: string, name: string, userId: string, items: Map<string, Item> }
 type Pairing = { machineId: string, space: Space, skillsOnly: boolean, removed: boolean }
-/** Something a person put on a computer. `store` marks a change to a file Everyplace wrote. */
-type Own = { data?: Buffer, target?: string, store?: boolean, adoptable?: boolean }
+/** Something a person put on a computer. `store` marks a change in Everyplace's folder. They remove `folder` as a whole. */
+type Own = { data?: Buffer, target?: string, store?: boolean, adoptable?: boolean, folder?: string }
 /** A person's own text in an agent's instruction file. `edited` is a block of Everyplace the person changed. */
 type Text = { text: string, exists: boolean, touched: boolean, removed?: boolean, edited?: string }
 
@@ -149,6 +155,7 @@ export async function runWorld(options: Options) {
 class Everyplace implements World {
   now = Date.UTC(2026, 0, 1)
   random: () => number
+  dice: () => number
   options: Options
   events: string[] = []
   trace = createHash("sha256")
@@ -172,6 +179,7 @@ class Everyplace implements World {
   constructor(options: Options) {
     this.options = options
     this.random = seeded(options.seed)
+    this.dice = seeded(options.seed ^ 0x5EED)
   }
 
   get day() { return Math.floor((this.now - this.start0) / DAY) }
@@ -218,6 +226,69 @@ class Everyplace implements World {
     }
     for (let i = 0; i < this.options.computers; i++) await this.addMachine(i)
     this.often(7 * DAY, () => this.settle())
+    if (this.options.stories) this.story()
+  }
+
+  // The stories
+
+  story() {
+    this.later(-Math.log(1 - this.dice()) * DAY, async () => {
+      const machine = this.machines[Math.floor(this.dice() * this.machines.length)]!
+      const pairing = machine.token && this.tokens.get(machine.token)
+      if (pairing && !pairing.removed) {
+        if (this.dice() < 0.5) await this.sameSkill(machine, pairing.space)
+        else this.noteInBlock(machine)
+      }
+      this.story()
+    })
+  }
+
+  /** The profile gets a skill, and the person already has the same text in that folder, with a file of theirs. */
+  async sameSkill(machine: Machine, space: Space) {
+    const name = `same-${++this.serial}`
+    const body = `---\nname: ${name}\n---\n[[profile:${space.id}:${String(++this.serial).padStart(6, "0")}]]\n`
+    const files = { "reference.md": `[[profile:${space.id}:${++this.serial}]]\n` }
+    const saved = await saveItem(this.db, space.userId, space.id, { kind: "skill", name, body })
+    this.sqlite.prepare("UPDATE items SET files = ? WHERE id = ?").run(JSON.stringify(files), saved.id)
+    space.items.set(saved.id, { id: saved.id, kind: "skill", name, body, version: saved.version, files })
+    const folder = `${machine.store}/skills/${name}`
+    this.put(machine, `${folder}/SKILL.md`, body, { store: true, folder })
+    this.put(machine, `${folder}/private.md`, `[[person:${++this.serial}]]\n`, { store: true, folder })
+    this.add("same skill")
+    this.note(`${space.userId}/${space.name} saves skill ${name}, which ${machine.name} already has with a private file`)
+    this.later(this.dice() * 30 * DAY, async () => {
+      if (!space.items.delete(saved.id)) return
+      await deleteItem(this.db, space.userId, space.id, saved.id)
+      this.note(`${space.userId}/${space.name} deletes skill ${name}`)
+    })
+  }
+
+  noteInBlock(machine: Machine) {
+    for (const [path, text] of machine.texts) {
+      const current = machine.disk.peek(path)?.data.toString("latin1") ?? ""
+      const block = current.match(BLOCK)?.[0]
+      if (!block || text.edited) continue
+      text.edited = block.replace(" -->\n", ` [[person:${++this.serial}]] -->\n`)
+      machine.person(disk => disk.writeFileSync(path, Buffer.from(current.replace(block, () => text.edited!), "latin1")))
+      text.touched = true
+      machine.newest = undefined
+      this.add("note in the block")
+      return this.note(`person at ${machine.name} writes in the first line of the block in ${path}`)
+    }
+  }
+
+  /** The person saves a file of a skill, or links its folder elsewhere, as Everyplace is about to write a file there. */
+  draft(machine: Machine, folder: string, file: string) {
+    machine.newest = undefined
+    if (this.dice() < 0.5 && !machine.owns(folder)) {
+      const elsewhere = `${machine.home}/projects/draft-${++this.serial}`
+      this.put(machine, `${elsewhere}/${file}`, `[[person:${this.serial}]]\n`)
+      machine.person(disk => disk.rmSync(folder, { recursive: true }))
+      this.link(machine, folder, elsewhere)
+      Object.assign(machine.own.get(folder)!, { store: true })
+    } else this.put(machine, `${folder}/${file}`, `[[person:${++this.serial}]]\n`, { store: true })
+    this.add("draft")
+    this.note(`person at ${machine.name} saves ${file} in ${folder} while a sync writes there`)
   }
 
   async run() {
@@ -517,6 +588,8 @@ class Everyplace implements World {
   step(machine: Machine, step: Step) {
     this.now += 0.02
     machine.steps++
+    const stories = this.options.stories && !this.calm && !this.nested && !machine.old
+    if (stories && step.call === "rename" && step.path.endsWith("/.everyplace-manifest.json") && this.dice() < 0.1) machine.interrupt = { at: 0, what: "crash" }
     if (machine.interrupt && machine.steps >= machine.interrupt.at) {
       const { what } = machine.interrupt
       if (what === "edit") {
@@ -538,6 +611,8 @@ class Everyplace implements World {
         throw step.bytes ? new TornWrite(Math.floor(this.random() * step.bytes), error) : error
       }
     }
+    const drafted = stories && step.call === "open" && step.writes && step.path.match(/^(.*\/workspace\/skills\/[^/]+)\/(.*)\.everyplace-[^/]+$/)
+    if (drafted && this.dice() < 0.02) this.draft(machine, drafted[1]!, drafted[2] ? `${drafted[2]}one.md` : "SKILL.md")
     machine.read.add(step.path)
     if (machine.full && step.writes && !["unlink", "rmdir", "rename", "chmod", "fchmod"].includes(step.call)) {
       if (step.bytes) throw new TornWrite(Math.floor(this.random() * step.bytes), diskError("ENOSPC", "write"))
@@ -651,6 +726,8 @@ class Everyplace implements World {
     if (process.code !== 0) return void this.later(this.random() * DAY, () => this.unpair(machine))
     machine.disconnecting = false
     machine.token = undefined
+    // Unpairing took away what the sync that is still waiting should have kept.
+    machine.newest = undefined
     this.checkClean(machine)
   }
 
@@ -735,7 +812,7 @@ class Everyplace implements World {
       const path = candidates.length ? this.pick(candidates) : undefined
       if (!path) return
       const folder = machine.folders.find(folder => path.startsWith(`${folder}/`))
-      const whole = folder ? `${folder}/${path.slice(folder.length + 1).split("/")[0]}` : path
+      const whole = own.get(path)!.folder ?? (folder ? `${folder}/${path.slice(folder.length + 1).split("/")[0]}` : path)
       if (own.get(whole)?.adoptable && machine.token) return
       machine.person(disk => disk.rmSync(whole, { recursive: true }))
       machine.gone.add(whole)
@@ -796,7 +873,7 @@ class Everyplace implements World {
   checkPerson(machine: Machine) {
     const { disk, own } = machine
     const lost = (path: string, how: string) => new Broken(1, `${machine.name}${machine.old ? " (previous CLI)" : ""} ${how} ${path}, which the person made`)
-    for (const [path, { data, target, adoptable }] of own) {
+    for (const [path, { data, target, adoptable, store }] of own) {
       const node = disk.peek(path)
       if (data) {
         if (node?.kind === "file" && node.data.equals(data)) continue
@@ -805,7 +882,8 @@ class Everyplace implements World {
         own.delete(path)
       } else if (node?.kind !== "link" || node.target !== target) {
         const adopted = disk.peek(`${machine.data}/adopted-links.json`)?.data.toString() ?? "{}"
-        if (!adoptable || JSON.parse(adopted)[path] !== target) throw lost(path, node ? `(${target}, noted: ${adopted}) put ${node.target ?? node.kind} at` : "deleted")
+        if (store && [...disk.walk(machine.data)].some(([, node]) => node.kind === "link" && node.target === target)) own.delete(path)
+        else if (!adoptable || JSON.parse(adopted)[path] !== target) throw lost(path, node ? `(${target}, noted: ${adopted}) put ${node.target ?? node.kind} at` : "deleted")
       }
     }
     for (const [path, { text, exists, edited }] of machine.texts) {
