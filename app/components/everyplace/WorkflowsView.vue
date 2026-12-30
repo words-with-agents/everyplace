@@ -19,8 +19,8 @@ const groups = computed(() => {
   }
   const suggestions = recommended.filter(entry => !skillNames.has(skillSlug(entry.draft.title)))
   return [
-    { title: "Your workflows", entries: saved },
-    { title: "Recommended workflows", entries: suggestions },
+    { title: "Your templates", entries: saved },
+    { title: "Recommended templates", entries: suggestions },
   ].filter(group => group.entries.length)
 })
 const names = (apps: { name: string }[]) => apps.map(app => app.name).join(", ")
@@ -28,9 +28,9 @@ const names = (apps: { name: string }[]) => apps.map(app => app.name).join(", ")
 
 <template>
   <div class="grid min-w-0 content-start gap-8" :class="compact && singleMachine && (groups.length > 1 ? 'xl:grid-cols-2' : 'max-w-xl')">
-    <UiButton v-if="compact && !groups.length" class="justify-self-start" variant="outline" label="Workflows" @click="$emit('all')" />
-    <PageHeader v-if="!compact" title="Workflows">
-      <UiButton icon="i-lucide-plus" label="New workflow" @click="$emit('start', { draft: newDraft(), icon: 'i-lucide-workflow' })" />
+    <UiButton v-if="compact && !groups.length" class="justify-self-start" variant="outline" label="Templates" @click="$emit('all')" />
+    <PageHeader v-if="!compact" title="Templates">
+      <UiButton icon="i-lucide-plus" label="New template" @click="$emit('start', { draft: newDraft(), icon: 'i-lucide-workflow' })" />
     </PageHeader>
     <section v-for="(group, i) in groups" :key="group.title" class="min-w-0">
       <div class="mb-2 flex min-h-8 items-center justify-between">

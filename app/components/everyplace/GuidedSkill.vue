@@ -102,7 +102,7 @@ async function save() {
     emit("created", item.id)
   } catch (error) {
     const conflict = (error as { statusCode?: number }).statusCode === 409
-    toast.add({ title: props.workflow ? "Couldn’t save this workflow" : "Couldn’t save this skill",
+    toast.add({ title: props.workflow ? "Couldn’t save this template" : "Couldn’t save this skill",
       description: conflict ? "Reopen the latest version before editing." : "Check the name and try again.", color: "error" })
   } finally {
     saving.value = false
@@ -182,7 +182,7 @@ async function save() {
         <p class="whitespace-pre-wrap wrap-anywhere">{{ preview }}</p>
       </div>
       <p class="text-sm text-muted">Saving syncs these instructions to your paired computers. It won’t run this task or grant app access.</p>
-      <UiButton class="self-end" :label="workflow?.item ? 'Save changes' : workflow ? 'Save workflow' : 'Save skill'" :loading="saving" :disabled="duplicate" @click="save" />
+      <UiButton class="self-end" :label="workflow?.item ? 'Save changes' : workflow ? 'Save template' : 'Save skill'" :loading="saving" :disabled="duplicate" @click="save" />
     </template>
     <ConnectionEditor :workspace="workspace" :inventory="inventory" :request="request" @refresh="emit('refresh')" @saved="added" />
   </section>

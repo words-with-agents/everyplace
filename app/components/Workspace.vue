@@ -512,8 +512,8 @@ const library = computed(() => [
 ].filter(permitted))
 const sections = computed(() => ([
   { view: "home", label: "Home", icon: "i-mingcute-home-3-line", count: 0 },
-  { view: "workflows", label: "Workflows", icon: "i-lucide-workflow", count: 0 },
-  { view: "plugins", label: "Plugins", icon: "i-mingcute-plugin-2-line", count: 0 },
+  { view: "workflows", label: "Templates", icon: "i-lucide-workflow", count: 0 },
+  { view: "plugins", label: "Library", icon: "i-mingcute-plugin-2-line", count: 0 },
 ] as const).filter(permitted))
 const machineCount = computed(() => workspace.value?.machines.length ?? 0)
 const modelRulesCount = computed(() => workspace.value?.modelRules?.length ?? 0)
@@ -995,7 +995,7 @@ const accountMenu = computed(() => [
             <button type="button" class="truncate hover:text-default" @click="followBreadcrumb('home')">{{ current.name }}</button>
             <template v-if="activeSection === 'plugins'">
               <UiIcon name="i-mingcute-right-line" />
-              <button type="button" class="hover:text-default" @click="followBreadcrumb('plugins')">Plugins</button>
+              <button type="button" class="hover:text-default" @click="followBreadcrumb('plugins')">Library</button>
             </template>
             <template v-if="view === 'add-skill'">
               <UiIcon name="i-mingcute-right-line" />
