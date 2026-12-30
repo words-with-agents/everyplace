@@ -1,17 +1,12 @@
 <script setup lang="ts">
 // Paired machines: how each one is reached and whether it answers. Empty, it says how to pair.
-import { defineAsyncComponent } from "vue"
 import { formatTimeAgo, useDocumentVisibility, useIntervalFn } from "@vueuse/core"
 import { describeStatus, networkAccessNote, routeName, statusDot } from "../../../utils/link-status"
 import type { MachineView } from "../../../composables/useLinkMachines"
 import LinkFailureNote from "./LinkFailureNote.vue"
 import LinkPairing from "./LinkPairing.vue"
 
-const LinkApps = defineAsyncComponent(() => import("./LinkApps.vue"))
-
 defineEmits<{ trace: [traceId: string] }>()
-// On the Drop connect page, the empty state names only the command that page needs.
-defineProps<{ forDrop?: boolean }>()
 const { machines, selectedId, pairing, offer, answerOffer, networkAccess, forget, reconnect } = useLinkMachines()
 const now = useClock(15_000)
 const visibility = useDocumentVisibility()
@@ -55,12 +50,8 @@ async function confirmForget() {
     <LinkPairing v-if="pairing" :pairing="pairing" @trace="$emit('trace', $event)" />
 
     <div v-if="!machines.length && !pairing && !offer" class="everyplace-empty">
-      <template v-if="forDrop">
-        <p class="text-muted">No computer is paired with this browser yet. On the computer, run this and paste the link it prints below.</p>
-        <p><code class="font-mono text-xs">everyplace link pair --drop</code></p>
-      </template>
-      <p v-else class="text-muted">On the machine, run one of these and open the link it prints in this browser.</p>
-      <dl v-if="!forDrop" class="flex flex-col gap-2 text-xs">
+      <p class="text-muted">On the machine, run one of these and open the link it prints in this browser.</p>
+      <dl class="flex flex-col gap-2 text-xs">
         <div><dt class="text-muted">Watch sessions</dt><dd><code class="font-mono">everyplace link pair</code></dd></div>
         <div><dt class="text-muted">Watch and send messages</dt><dd><code class="font-mono">everyplace link pair --send</code></dd></div>
       </dl>
@@ -97,7 +88,6 @@ async function confirmForget() {
           <dt class="text-muted">Scopes</dt>
           <dd class="flex gap-1"><UiBadge v-for="scope in machine.scopes" :key="scope" :label="scope" size="sm" /></dd>
         </dl>
-        <LinkApps v-if="!forDrop" :machine="machine" />
       </li>
     </ul>
 

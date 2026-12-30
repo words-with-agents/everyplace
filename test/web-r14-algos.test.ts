@@ -813,7 +813,7 @@ test(".github/workflows/ci.yml parses cleanly with corepack before cached setup-
   const doc = parseYaml(raw)
   assert.ok(doc && typeof doc === "object" && "jobs" in doc)
   const jobs = doc.jobs
-  for (const jobName of ["ai-harnesses", "everyplace-connect", "teleproxy", "check", "deploy"]) {
+  for (const jobName of ["ai-harnesses", "teleproxy", "check", "deploy"]) {
     const steps = jobs[jobName].steps
     const corepackIdx = steps.findIndex((s: { run?: string }) => s.run === "corepack enable")
     const setupIdx = steps.findIndex((s: { uses?: string }) => typeof s.uses === "string" && s.uses.startsWith("actions/setup-node@"))

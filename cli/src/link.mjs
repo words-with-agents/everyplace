@@ -1,6 +1,5 @@
 import { chmodSync, existsSync, mkdirSync, unlinkSync } from "node:fs"
 import { createServer, request } from "node:http"
-import { hostname } from "node:os"
 import { join } from "node:path"
 import { parseArgs } from "node:util"
 import { linkEnabled } from "./link-policy.mjs"
@@ -14,9 +13,6 @@ async function loadServeDeps() {
     { createEventLog, createMachineEndpoint },
     { createSpanRecorder },
     { activityMethods },
-    { joinRoom, startConnect },
-    { connectDir, createHost },
-    { CONNECT_PORT, connectMethods, listenConnectPage },
     { historyMethods },
     { createSender },
     { countedLog, createSessions, poolDir, sessionMethods, sessionSources, topicScope },
@@ -28,9 +24,6 @@ async function loadServeDeps() {
     import("fleetlink/stream"),
     import("fleetlink/trace"),
     import("./link-activity.mjs"),
-    import("./connect.mjs"),
-    import("./connect-host.mjs"),
-    import("./link-connect.mjs"),
     import("./link-history.mjs"),
     import("./link-send.mjs"),
     import("./link-sessions.mjs"),
@@ -40,15 +33,13 @@ async function loadServeDeps() {
   return {
     buildPairingLink, createPairingAuthority, filePairingStore, loadMachineKey,
     loopbackRoute, tailscaleRoute, createEventLog, createMachineEndpoint, createSpanRecorder,
-    activityMethods, joinRoom, startConnect, connectDir, createHost,
-    CONNECT_PORT, connectMethods, listenConnectPage, historyMethods, createSender,
+    activityMethods, historyMethods, createSender,
     countedLog, createSessions, poolDir, sessionMethods, sessionSources, topicScope,
     managedConfig, ownTunnel, tailscalePortTaken, tunnelRoute, t3Home,
   }
 }
 
 const DEFAULT_PORT = 18477
-const EXIT_GRACE_MS = 500
 const TAILSCALE_DOWN = new Set(["tailscale_not_installed", "tailscale_logged_out", "tailscale_stopped"])
 const ALREADY_RUNNING = "everyplace link serve is already running."
 const LOCAL_ORIGIN = /^http:\/\/localhost:\d+$/
@@ -99,15 +90,12 @@ const portFree = port => new Promise((resolve, reject) => {
  * `tunnel` (`quick` or `managed`) also publishes a public listener through Cloudflare once
  * `startLink` has returned; `say` gets one line when the tunnel comes up, moves or fails.
  * `tunnelOptions` passes `probe`, `readyTimeoutMs` and `backoff` to the fleetlink tunnel route.
- * It also reads the feed of every app this computer is connected to (Everyplace Connect), and `connectPort` serves
- * the loopback page that connects it to one (link-connect.mjs).
  */
-export async function startLink({ where, env, siteOrigin, logger, port = DEFAULT_PORT, origins = [], tailscale = true, tailscalePort = 443, tunnel, publicPort = 0, tunnelOptions, say = () => {}, methods, connectPort, connectOptions }) {
+export async function startLink({ where, env, siteOrigin, logger, port = DEFAULT_PORT, origins = [], tailscale = true, tailscalePort = 443, tunnel, publicPort = 0, tunnelOptions, say = () => {}, methods }) {
   const {
     buildPairingLink, createPairingAuthority, filePairingStore, loadMachineKey,
     loopbackRoute, tailscaleRoute, createEventLog, createMachineEndpoint, createSpanRecorder,
-    activityMethods, joinRoom, startConnect, connectDir, createHost,
-    connectMethods, listenConnectPage, historyMethods, createSender,
+    activityMethods, historyMethods, createSender,
     countedLog, createSessions, poolDir, sessionMethods, sessionSources, topicScope,
     managedConfig, ownTunnel, tailscalePortTaken, tunnelRoute, t3Home,
   } = await loadServeDeps()
@@ -129,10 +117,7 @@ export async function startLink({ where, env, siteOrigin, logger, port = DEFAULT
   const t3Dir = t3Home(env, where.home)
   const sender = createSender({ env, home: where.home, pool: poolDir(env, where), t3Dir, recorder, logger })
   const sessions = createSessions({ sources: sessionSources(env, where), events, recorder, logger, t3Dir, sendable: sender.describe })
-  const machine = hostname().slice(0, 80)
-  const state = connectDir(where)
-  const connect = startConnect({ dir: state, host: createHost({ dir: state, where, env, t3Dir, sessions, sender, logger }), logger, joinRoom, label: machine, ...connectOptions })
-  const table = { ...buildMethods(sessions, sender), ...connectMethods({ connect, siteOrigin, logger }), ...historyMethods({ where }), ...activityMethods({ where, env }) }
+  const table = { ...buildMethods(sessions, sender), ...historyMethods({ where }), ...activityMethods({ where, env }) }
   const published = []
   const endpoints = () => published.map(route => route.endpoint)
   const endpoint = createMachineEndpoint({
@@ -200,12 +185,9 @@ export async function startLink({ where, env, siteOrigin, logger, port = DEFAULT
     }
   }
 
-  let page
   let closing
   const close = () => closing ??= (async () => {
     stopTunnel.abort()
-    await page?.close()
-    await connect.stop()
     await tunnelling
     await new Promise(resolve => server.close(resolve))
     for (const route of published.reverse()) await route.close()
@@ -230,11 +212,6 @@ export async function startLink({ where, env, siteOrigin, logger, port = DEFAULT
     }
     await new Promise((resolve, reject) => server.once("error", reject).listen(control, resolve))
     chmodSync(control, 0o600)
-    if (connectPort !== undefined) page = await listenConnectPage({ connect, port: connectPort, machine, logger }).catch((error) => {
-      if (error.code !== "EADDRINUSE") throw error
-      logger.warn({ dropConnect: { event: "page_port_taken" } })
-      say(`Port ${connectPort} is taken by another program, so Everyplace's page for Drop's This computer button is off, and that button would open the other program's page instead. Don't connect from it: free the port and restart serve, or connect with everyplace drop connect.`)
-    })
     if (tunnel) {
       const { origin } = await endpoint.listen({ exposure: "public", host: "127.0.0.1", port: publicPort })
       publicPort = origin.port
@@ -244,7 +221,7 @@ export async function startLink({ where, env, siteOrigin, logger, port = DEFAULT
     await close()
     throw error
   }
-  return { endpoints, sessions, close, connectPort: page?.port, publicPort }
+  return { endpoints, sessions, close, publicPort }
 }
 
 const when = ms => new Date(ms).toISOString().replace(/\.\d+Z$/, "Z")
@@ -254,26 +231,20 @@ async function serve(values, { where, env, siteOrigin, log, logger }) {
   const origins = values.origin ?? []
   const bad = origins.find(origin => !pageOrigin(origin))
   if (bad) throw new Error(`Use --origin http://localhost:<port> or an exact https:// origin with no path, not ${bad}.`)
-  const { CONNECT_PORT } = await import("./link-connect.mjs")
   const link = await startLink({
     where, env, siteOrigin, logger, origins,
     port: values.port ? Number(values.port) : DEFAULT_PORT,
     tailscale: !values["no-tailscale"],
     tailscalePort: values["tailscale-port"] ? Number(values["tailscale-port"]) : 443,
     tunnel: values.tunnel,
-    connectPort: values["connect-port"] ? Number(values["connect-port"]) : CONNECT_PORT,
     say: log,
   })
   log(`Serving agent sessions at ${link.endpoints().map(route => route.httpUrl).join(" and ")}. Pair a device with everyplace link pair.`)
-  if (link.connectPort) log(`Drop's Agents page connects this computer through http://127.0.0.1:${link.connectPort}/drop/connect.`)
   await new Promise(resolve => {
     process.once("SIGINT", resolve)
     process.once("SIGTERM", resolve)
   })
   await link.close()
-  // Node's WebSocket waits, with no timeout, for the app to close a room's connection after sending its close frame,
-  // and an app or proxy may take a minute. Everything serve started is closed by now, so the process ends shortly.
-  setTimeout(() => process.exit(), EXIT_GRACE_MS).unref()
   return 0
 }
 
@@ -283,12 +254,13 @@ async function serve(values, { where, env, siteOrigin, log, logger }) {
 export async function link(argv, { where, env, siteOrigin, log, share }) {
   // An id is random and about one in 64 starts with "-", which parseArgs would read as an option.
   const args = argv[0] === "revoke" && argv[1] !== "--" ? ["revoke", "--", ...argv.slice(1)] : argv
+  // `--connect-port` does nothing since the Drop reader was removed. Services installed before that still pass it.
   const { values, positionals } = parseArgs({
     args,
     allowPositionals: true,
     options: {
       port: { type: "string" }, "connect-port": { type: "string" }, "tailscale-port": { type: "string" }, "no-tailscale": { type: "boolean" }, tunnel: { type: "string" }, origin: { type: "string", multiple: true },
-      send: { type: "boolean" }, drop: { type: "boolean" }, label: { type: "string" }, ttl: { type: "string" }, page: { type: "string" },
+      send: { type: "boolean" }, label: { type: "string" }, ttl: { type: "string" }, page: { type: "string" },
     },
   })
   const [command, id] = positionals
@@ -310,11 +282,10 @@ export async function link(argv, { where, env, siteOrigin, log, share }) {
   if (!existsSync(socket)) throw new Error("everyplace link serve is not running.")
   if (command === "pair") {
     const grant = await callControl(socket, "POST", "/grant", {
-      scopes: ["read", ...values.drop ? ["drop"] : [], ...values.send ? ["send"] : []], label: values.label, ttlSeconds: values.ttl ? Number(values.ttl) : undefined, page: values.page,
+      scopes: ["read", ...values.send ? ["send"] : []], label: values.label, ttlSeconds: values.ttl ? Number(values.ttl) : undefined, page: values.page,
     })
     log(grant.link)
     log(`Open it on the device before ${when(grant.expiresAt)}. It works once and allows ${grant.scopes.join(" and ")}.`)
-    if (values.drop) log("drop lets the device connect this computer to Drop sites and other apps, which can then send messages to agents here. The device can also let a site start sessions without further confirmation, and turn its reading off or disconnect it. Give it only to a device you trust.")
     return 0
   }
   if (command === "revoke") {

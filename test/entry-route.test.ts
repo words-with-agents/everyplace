@@ -8,7 +8,6 @@ import { signInTarget } from "../shared/workspace-routes.ts"
 import { entryRoute, staticPublicRoute } from "../app/utils/entry-route.ts"
 import * as linkEmbed from "../shared/link-embed.ts"
 import * as devicePairing from "../shared/device-pairing.ts"
-import * as dropConnect from "../app/utils/drop-connect.ts"
 
 const url = (path: string) => new URL(path, "https://everyplace.example")
 
@@ -101,7 +100,6 @@ function compileApp(
     if (name === "./utils/entry-route") return { entryRoute, staticPublicRoute }
     if (name === "../shared/link-embed") return linkEmbed
     if (name === "../shared/device-pairing") return devicePairing
-    if (name === "./utils/drop-connect") return dropConnect
     if (name === "vite-hub/auth/vue") {
       options.onAuthImport?.()
       return {

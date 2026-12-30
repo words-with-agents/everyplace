@@ -31,23 +31,6 @@ jobs:
       - run: pnpm --filter ai-harnesses test
       - run: pnpm --filter ai-harnesses test:package
 
-  everyplace-connect:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: corepack enable
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24
-          cache: pnpm
-      - run: pnpm --filter everyplace-connect install --frozen-lockfile --ignore-scripts
-      - run: pnpm --filter everyplace-connect lint
-      - run: pnpm --filter everyplace-connect typecheck
-      - run: pnpm --filter everyplace-connect test
-
   teleproxy:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -89,12 +72,12 @@ jobs:
       - name: Check that the docs name a version npm serves
         run: node scripts/check-npm-docs.mjs
       - run: pnpm --filter '@everyplace/ai-*' --filter @everyplace/t3-threads test
-      # Not `pnpm test`: it builds Teleproxy and Connect again, and the install's postinstall just built them.
+      # Not `pnpm test`: it builds Teleproxy again, and the install's postinstall just built it.
       - run: node --test test/*.test.*
       - run: pnpm typecheck
       - name: Build and verify the Cloudflare worker
         run: |
-          # Not `pnpm build`: `cli:pack` builds Teleproxy and Connect again, and the install's postinstall just built them.
+          # Not `pnpm build`: `cli:pack` builds Teleproxy again, and the install's postinstall just built it.
           node scripts/pack-cli.mjs
           pnpm plugins:pack
           pnpm exec nuxt build

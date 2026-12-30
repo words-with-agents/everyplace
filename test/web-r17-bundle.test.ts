@@ -81,7 +81,7 @@ test("skillSlug is extracted to shared/skill-slug.ts and re-exported without pul
   }
 })
 
-test("standalone and workspace views defer closed modals, LinkApps, LinkLiveComposer, and ModelEditor", () => {
+test("standalone and workspace views defer closed modals, LinkLiveComposer, and ModelEditor", () => {
   const closedModalFiles = [
     "app/components/everyplace/link/LinkMachines.vue",
     "app/components/everyplace/TeleproxyView.vue",
@@ -104,10 +104,6 @@ test("standalone and workspace views defer closed modals, LinkApps, LinkLiveComp
     assert.equal(src.includes("<UiModal"), false, `${rel} must not render eager <UiModal>`)
     assert.ok(src.includes("<LazyUiModal"), `${rel} must render <LazyUiModal>`)
   }
-
-  const linkMachines = readRepo("app/components/everyplace/link/LinkMachines.vue")
-  assert.equal(/^\s*import\s+LinkApps\s+from\b/m.test(linkMachines), false)
-  assert.ok(linkMachines.includes('defineAsyncComponent(() => import("./LinkApps.vue"))'))
 
   const linkLive = readRepo("app/components/everyplace/link/LinkLive.vue")
   assert.equal(/^\s*import\s+LinkLiveComposer\s+from\b/m.test(linkLive), false)
