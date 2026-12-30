@@ -145,6 +145,38 @@ test("sync leaves a symlinked global file alone without a conflict, and unpair r
   }
 })
 
+test("unpair that can't remove its instructions says so and finishes when run again", async (t) => {
+  const db = testDb()
+  const [ws] = await initializeWorkspaces(db, "u1")
+  await saveItem(db, "u1", ws!.id, { kind: "instruction", name: "style.md", body: "Be brief." })
+  const { home } = temp(t)
+  mkdirSync(join(home, ".codex"))
+  const file = join(home, ".codex", "AGENTS.md")
+  writeFileSync(file, "Mine.\n")
+  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: join(home, "data"), PATH: "" }
+  const run = (...args: string[]) => main(args, { env, log: () => {} })
+  const server = await deviceServer(db)
+  const { renameSync } = fs
+  try {
+    server.approve("u1", ws!.id)
+    assert.equal(await run("pair", "--server", server.url), 0)
+    fs.renameSync = (from, to) => {
+      if (to === file) throw Object.assign(new Error("full"), { code: "ENOSPC" })
+      renameSync(from, to)
+    }
+    syncBuiltinESMExports()
+    await assert.rejects(run("unpair"), /still in .*AGENTS\.md.*ENOSPC.*Run unpair again/)
+    fs.renameSync = renameSync
+    syncBuiltinESMExports()
+    assert.equal(await run("unpair"), 0)
+    assert.equal(readFileSync(file, "utf8"), "Mine.\n")
+  } finally {
+    fs.renameSync = renameSync
+    syncBuiltinESMExports()
+    await server.close()
+  }
+})
+
 test("pair fetches everything, sync picks up changes, removal stops the computer", async (t) => {
   const db = testDb()
   const [ws] = await initializeWorkspaces(db, "u1")

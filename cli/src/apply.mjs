@@ -809,7 +809,10 @@ export function detach(store, home, env = {}) {
   const { links, global } = JSON.parse(manifest)
   removeLinks(links, {}, [])
   linkDirCache.clear()
-  writeGlobalInstructions({ texts: {}, home, env, previous: global, report: { written: [], removed: [], held: [] } })
+  const report = { written: [], removed: [], held: [], failed: [] }
+  writeGlobalInstructions({ texts: {}, home, env, previous: global, report })
+  const [left] = report.failed
+  if (left) throw new Error(`Everyplace's instructions are still in ${left.path}: ${left.note}. Run unpair again.`)
 }
 
 function removeLinks(links, nextLinks, removed) {

@@ -108,7 +108,9 @@ export function writeGlobalInstructions({ texts, home, env, previous = {}, repor
       if (outcome.next !== undefined) next[file] = outcome.next
       else delete next[file]
     } catch (error) {
-      report.held.push({ path: file, note: `couldn't update it (${error.code ?? error.message})` })
+      const failure = { path: file, note: `couldn't update it (${error.code ?? error.message})` }
+      report.held.push(failure)
+      report.failed?.push(failure)
     }
   }
   return next
