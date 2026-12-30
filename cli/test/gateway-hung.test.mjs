@@ -11,7 +11,7 @@ function fixture(t, store = "file") {
   writeFileSync(join(home, "codex"), `#!${process.execPath}
 const fs = require("node:fs")
 fs.appendFileSync("starts", ".")
-let pending
+let pending, page = 0
 require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
   const { id, method, params } = JSON.parse(line)
   const send = result => console.log(JSON.stringify({ id, result }))
@@ -19,6 +19,11 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
   if (method === "thread/start") return send({ thread: { id: "fixture" } })
   if (method !== "mcpServerStatus/list") return send({})
   const name = params.serverName
+  if (fs.existsSync("pages")) {
+    fs.appendFileSync("attempts", ".")
+    const nextCursor = JSON.parse(fs.readFileSync("pages", "utf8"))[page++]
+    return send({ data: [{ name: name ?? "server" + page }], nextCursor })
+  }
   const answer = () => send({ data: [{ name, authStatus: "unsupported", runtimeStatus: "connected" }] })
   if (name === "slow") {
     fs.appendFileSync("attempts", ".")
@@ -92,4 +97,20 @@ test("a background timeout retires an entirely unresponsive child", async t => {
   await new Promise(resolve => setTimeout(resolve, 1100))
   assert.equal(await search(), "unanswered")
   assert.equal(readFileSync(join(home, "starts"), "utf8"), "...")
+})
+
+for (const [cursors, expected] of [[["a", "a"], 2], [["a", "b", "a"], 3], [[123], 1], [[0], 1]]) {
+  test(`server status rejects broken pagination ${JSON.stringify(cursors)} before returning partial tools`, async t => {
+    const { home, session, attempts } = fixture(t)
+    writeFileSync(join(home, "pages"), JSON.stringify(cursors))
+    await assert.rejects(session.use(rows => rows, { waitFor: "fast" }), { code: "CODEX_RPC" })
+    assert.equal(attempts().length, expected)
+  })
+}
+
+test("server status follows a valid cursor to the last page", async t => {
+  const { home, session, attempts } = fixture(t)
+  writeFileSync(join(home, "pages"), JSON.stringify(["a", null]))
+  assert.deepEqual(await session.use(rows => rows.map(row => row.name), {}), ["server1", "server2"])
+  assert.equal(attempts(), "..")
 })

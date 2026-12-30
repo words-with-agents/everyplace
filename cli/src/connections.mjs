@@ -192,6 +192,7 @@ async function openCodexMcp(env, cwd, { overrides = [], deadline, startupWaitMs 
 
   async function snapshot(serverName, requestDeadline) {
     const servers = []
+    const seen = new Set()
     let cursor
     do {
       const page = await request("mcpServerStatus/list", {
@@ -199,8 +200,13 @@ async function openCodexMcp(env, cwd, { overrides = [], deadline, startupWaitMs 
       }, requestDeadline)
       if (!Array.isArray(page?.data) || page.data.some(server => typeof server?.name !== "string"))
         throw new CodexError("Invalid server status page", "CODEX_RPC")
-      servers.push(...page.data)
       cursor = page.nextCursor
+      if (cursor != null) {
+        if (typeof cursor !== "string" || seen.has(cursor))
+          throw new CodexError("Invalid server status cursor", "CODEX_RPC")
+        seen.add(cursor)
+      }
+      servers.push(...page.data)
     } while (cursor)
     if (search && endpoints && servers.some(server => docsAliases.has(server.name)
         && (server.pluginId != null || endpoints.get(server.name) !== server.httpUrl))) {
