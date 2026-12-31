@@ -9,7 +9,7 @@ import { containsSecret } from "./redaction.mjs"
 const MAX_REQUESTS = 50
 const MAX_REASON = 500
 const MAX_PATH = 200
-const PATH = /^[a-z0-9_][a-z0-9_-]*(\.[a-z0-9_-]+)?$/i
+const PATH = /^(?!executor(\.|$))[a-z0-9_][a-z0-9_-]*(\.[a-z0-9_-]+)?$/i
 const isPath = path => typeof path === "string" && path.length <= MAX_PATH && PATH.test(path)
 // After the terminal escapes are gone, every control, format, unassigned, private use or surrogate code
 // point, every separator but the plain space, and the letters and symbols drawn as a blank (Hangul fillers,
@@ -48,6 +48,7 @@ export function listedRequests(file) {
 
 /** Appends one request unless its path already waits, and returns the reply for the agent. Never touches grants. */
 export function recordRequest(file, { path, reason }) {
+  if (/^executor(\.|$)/i.test(path)) return "Not recorded, because Executor tools cannot be granted. Ask the owner to add the app itself under Connections."
   if (!isPath(path) || (reason !== undefined && typeof reason !== "string")) return
   const cleaned = reason === undefined ? undefined : cleanText(reason)
   if ([path, reason ?? "", cleaned ?? ""].some(containsSecret)) return "Not recorded, because the request looked like it held a secret. Ask again without it."

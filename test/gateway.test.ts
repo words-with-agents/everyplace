@@ -1858,6 +1858,7 @@ test("an access request is stored without terminal escapes and listed as written
   const reason = "Book\u001b]8;;https://evil.example\u0007 the\u001b[2J dentist\r\n‮"
   assert.equal(recordRequest(file, { path: "google_calendar.create_event", reason }), "Requested. The owner decides with everyplace connections requests.")
   assert.equal(recordRequest(file, { path: "--reads" }), undefined)
+  for (const path of ["executor.appManagement", "executor"]) assert.match(recordRequest(file, { path }) ?? "", /^Not recorded, because Executor tools cannot be granted\. Ask the owner/)
   assert.equal(statSync(file).mode & 0o777, 0o600)
   const stored = readFileSync(file, "utf8")
   assert.doesNotMatch(stored, /\\u001b|\\u0007|\\r|\\u202e|evil/)
