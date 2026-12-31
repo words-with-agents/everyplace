@@ -62,22 +62,24 @@ export async function pairPeer({ input, output, log, post, skillsOnly, server, s
     rl.close()
   }
 
+  const restriction = skillsOnly ? " --skills-only" : ""
+  const retry = `everyplace pair --tailscale${restriction}`
   const current = await computers()
   if (!current.some(({ id, ip, label }) => id === peer.id && ip === peer.ip && label === peer.label)) {
-    throw new Error("That computer is no longer available. Run everyplace pair --tailscale again.")
+    throw new Error(`That computer is no longer available. Run ${retry} again.`)
   }
 
   // This computer starts the request and shows the approval page; the other one claims its own token with the device code.
   const { startDevicePair } = await import("./device-pair.mjs")
   const { deviceCode, expiresIn } = await startDevicePair({ server, skillsOnly, post, log, computer: peer.label })
   const cli = npxCli(server)
-  const tried = await sshRun(places(), peer.ip, `${cli} pair --device-code-stdin --server ${server}${skillsOnly ? " --skills-only" : ""}`, (expiresIn + 60) * 1000, {
+  const tried = await sshRun(places(), peer.ip, `${cli} pair --device-code-stdin --server ${server}${restriction}`, (expiresIn + 60) * 1000, {
     once: { input: deviceCode + "\n", connectTimeoutMs: 10_000 },
   })
   const result = "run" in tried ? tried.run : undefined
   if (result?.timedOut) throw new Error("Pairing timed out. Check Computers in Everyplace before trying again.")
   if (!result || result.spawnError || result.code === 255) {
-    throw new Error(`SSH couldn't connect to ${peer.label}. Use OpenSSH 8.7 or newer and a computer you already reach over SSH, or run everyplace pair there.`)
+    throw new Error(`SSH couldn't connect to ${peer.label}. Use OpenSSH 8.7 or newer and a computer you already reach over SSH, or run everyplace pair${restriction} there.`)
   }
   if (result.code === 2) {
     log(`Paired ${peer.label} and kept local changes. Run ${cli} sync on it to review the files.`)
@@ -85,8 +87,8 @@ export async function pairPeer({ input, output, log, post, skillsOnly, server, s
   }
   if (result.code !== 0) {
     if (result.stderr.includes("Already paired.")) throw new Error(`${peer.label} is already paired. Run ${cli} status there to see its profile.`)
-    if (result.stderr.includes("Nobody approved this computer in time")) throw new Error(`Nobody approved ${peer.label} in time. Run everyplace pair --tailscale again.`)
-    if (result.stderr.includes("This computer was not approved")) throw new Error(`${peer.label} was not approved. Run everyplace pair --tailscale again to ask once more.`)
+    if (result.stderr.includes("Nobody approved this computer in time")) throw new Error(`Nobody approved ${peer.label} in time. Run ${retry} again.`)
+    if (result.stderr.includes("This computer was not approved")) throw new Error(`${peer.label} was not approved. Run ${retry} again to ask once more.`)
     if (/^Paired .+ with /m.test(result.stdout)) throw new Error(`Paired ${peer.label}, but its first sync failed. Run ${cli} sync there to see why.`)
     throw new Error("Couldn't pair. Check that the other computer has Node.js 22.20 or newer and try again.")
   }

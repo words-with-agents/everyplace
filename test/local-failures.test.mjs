@@ -17,7 +17,9 @@ function folder(t) {
   return dir
 }
 
-test("an account pick that cannot be read is an error, not automatic", t => {
+const permissionTest = { skip: process.platform === "win32" || process.getuid?.() === 0 }
+
+test("an account pick that cannot be read is an error, not automatic", permissionTest, t => {
   const pool = folder(t)
   assert.deepEqual(readSelection(pool), {})
   const file = join(pool, "selection.json")
@@ -41,7 +43,7 @@ test("stripe-access tells a missing bindings file from one that is not JSON", as
   assert.equal(await read(), "The bindings file is not JSON.")
 })
 
-test("status says that it cannot open a skills folder", async t => {
+test("status says that it cannot open a skills folder", permissionTest, async t => {
   const dir = folder(t)
   const env = { EVERYPLACE_TEST_HOME: dir, EVERYPLACE_HOME: join(dir, "data"), PATH: "" }
   const { config, data } = paths(env)
@@ -108,16 +110,17 @@ for (const [name, remote, right] of [["nobody approved", `if (url.pathname === "
     writeFileSync(join(cwd, "local.mjs"), `
       globalThis.fetch = async () => Response.json({ device_code: "device-secret-1", user_code: "ABCD2345", verification_uri_complete: "https://everyplace.dev/device?user_code=ABCD2345", expires_in: 600, interval: 1 })
       await import(${JSON.stringify(cli)})`)
-    const child = spawn(process.execPath, ["local.mjs", "pair", "--tailscale"], { cwd, env: { PATH: "", EVERYPLACE_HOME: join(cwd, "local"), EVERYPLACE_TEST_HOME: cwd, EVERYPLACE_TAILSCALE: join(cwd, "tailscale.mjs"), EVERYPLACE_SSH: join(cwd, "ssh.mjs") }, stdio: ["pipe", "pipe", "pipe"], timeout: 12_000 })
+    const child = spawn(process.execPath, ["local.mjs", "pair", "--tailscale", "--skills-only"], { cwd, env: { PATH: "", EVERYPLACE_HOME: join(cwd, "local"), EVERYPLACE_TEST_HOME: cwd, EVERYPLACE_TAILSCALE: join(cwd, "tailscale.mjs"), EVERYPLACE_SSH: join(cwd, "ssh.mjs") }, stdio: ["pipe", "pipe", "pipe"], timeout: 12_000 })
     let text = ""
     for (const stream of [child.stdout, child.stderr]) stream.setEncoding("utf8").on("data", chunk => { text += chunk })
     child.stdin.end("1\n")
     await once(child, "close")
     assert.match(text, right)
+    if (name !== "paired, then the first sync failed") assert.match(text, /Run everyplace pair --tailscale --skills-only again/)
   })
 
 for (const [said, reason] of [["gh: Server Error (HTTP 502)", /did not confirm .*\(HTTP 502\)/], ["error connecting to api.github.com", /did not confirm .*\(no answer\)/],
-  ["gh: You have exceeded a secondary rate limit (HTTP 403)", /rate limit/], ["gh: Resource not accessible by integration (HTTP 403)", /Check your access and the branch rules/]])
+  ["gh: Too Many Requests (HTTP 429)", /rate limit/], ["gh: You have exceeded a secondary rate limit (HTTP 403)", /rate limit/], ["gh: Resource not accessible by integration (HTTP 403)", /Check your access and the branch rules/]])
   test(`publishing to GitHub names the cause: ${said}`, async t => {
     const home = folder(t)
     writeFileSync(join(home, "gh"), `#!${process.execPath}
