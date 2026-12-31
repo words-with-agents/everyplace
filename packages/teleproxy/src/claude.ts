@@ -351,7 +351,13 @@ export function claudeCommand(args: string[], dir: string, env: NodeJS.ProcessEn
     const statusLine = { type: "command", command: quote(executable) + " --teleproxy-status-line" }
     const config = { forceLoginMethod: "claudeai", autoContinueAtUsageLimit: true, statusLine,
       promptCacheTtl: "1h", subagentPromptCacheTtl: "1h" }
-    writeFileSync(settings, JSON.stringify(config, null, 2) + "\n", { mode: 0o600, flag: "wx" })
+    const tmp = settings + "." + randomUUID()
+    try {
+      writeFileSync(tmp, JSON.stringify(config, null, 2) + "\n", { mode: 0o600, flag: "wx" })
+      linkSync(tmp, settings)
+    } finally {
+      rmSync(tmp, { force: true })
+    }
   }
   const auth = action === "login" ? ["auth", "login", "--claudeai"] : ["auth", "logout"]
   const result = spawnSync("claude", auth, { stdio: "inherit", env: claudeEnvironment(home, env), cwd: home })

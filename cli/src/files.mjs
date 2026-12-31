@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto"
-import { closeSync, existsSync, fchmodSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { closeSync, existsSync, fchmodSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { performance } from "node:perf_hooks"
 
@@ -239,5 +239,16 @@ export function writeFile(path, text, mode = 0o600) {
   } catch (error) {
     rmSync(tmp, { force: true })
     throw error
+  }
+}
+
+/** Saves a new file whole. One that is already there stays, and the call fails with EEXIST. */
+export function createFile(path, text, mode) {
+  const tmp = join(dirname(path), `.everyplace-${randomUUID()}`)
+  try {
+    writeFile(tmp, text, mode)
+    linkSync(tmp, path)
+  } finally {
+    rmSync(tmp, { force: true })
   }
 }
