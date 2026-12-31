@@ -42,6 +42,16 @@ function lineSource(tool) {
   return source
 }
 
+// Keep the refresh for the whole lookup, including later batches of ids.
+function oncePerTool(toolFiles, tool, load) {
+  let pending = toolFiles?.get(tool)
+  if (!pending) {
+    pending = load()
+    toolFiles?.set(tool, pending)
+  }
+  return pending
+}
+
 /**
  * Lists top-level Claude Code transcripts (`<projects>/<proj>/*.jsonl`), skipping `subagents/`
  * subtrees. Settled project directories reuse their filename list while their `mtime`/`ctime`
@@ -186,7 +196,7 @@ export function createClaudeFiles(projectsDirs, { fullSweepMs = FULL_SWEEP_MS, c
     return out.sort((a, b) => a.mtime - b.mtime)
   }
 
-  files.locate = async function locate(sessionId) {
+  files.locate = async function locate(sessionId, toolFiles) {
     if (!safeId(sessionId)) return undefined
     const check = async (path) => {
       const info = await stat(path).catch(absent())
@@ -206,7 +216,7 @@ export function createClaudeFiles(projectsDirs, { fullSweepMs = FULL_SWEEP_MS, c
       const found = await check(hit)
       if (found) return found
     }
-    await refreshDirs(Date.now())
+    await oncePerTool(toolFiles, "claude", () => refreshDirs(Date.now()))
     const after = byId.get(sessionId)
     return after ? check(after) : undefined
   }
@@ -441,7 +451,7 @@ export function createCodexFiles(sessionsDirs, { fullSweepMs = FULL_SWEEP_MS, cl
     return out.sort((a, b) => a.mtime - b.mtime)
   }
 
-  files.locate = async function locate(sessionId) {
+  files.locate = async function locate(sessionId, toolFiles) {
     if (!safeId(sessionId)) return undefined
     const check = async (path) => {
       const info = await stat(path).catch(absent())
@@ -461,7 +471,7 @@ export function createCodexFiles(sessionsDirs, { fullSweepMs = FULL_SWEEP_MS, cl
       const found = await check(hit)
       if (found) return found
     }
-    await syncTree(Date.now(), undefined)
+    await oncePerTool(toolFiles, "codex", () => syncTree(Date.now()))
     const after = byId.get(sessionId)
     return after ? check(after) : undefined
   }
@@ -766,21 +776,24 @@ function summarySignature({ tool, file }) {
   return typeof file.size === "number" && typeof file.mtime === "number" ? `${file.size}:${file.mtime}` : null
 }
 
-async function readTail({ tool, source, path, native, file }, limit, counts, tailCache) {
+const versionFields = ["dev", "ino", "size", "mtimeNs", "ctimeNs"]
+const sameVersion = (info, other) => other && versionFields.every(key => info[key] === other[key])
+const transcriptVersion = path => stat(path, { bigint: true }).catch(() => undefined)
+
+async function readTail(found, limit, reads) {
+  const { tool, source, path, native } = found
   if (tool === "antigravity" && typeof source.tail === "function") {
     const read = await source.tail(path, limit)
     return read && { total: read.total, messages: read.messages.map(shapeMessage) }
   }
-  const version = () => stat(path, { bigint: true }).catch(() => undefined)
-  const info = await version()
+  const { tailCache, pending } = reads
+  const info = await transcriptVersion(path)
   if (!info) {
     tailCache.delete(path)
     return undefined
   }
-  const settled = settledStat(info)
-  const matches = other => other && ["dev", "ino", "size", "mtimeNs", "ctimeNs"].every(key => info[key] === other[key])
   const cachedTail = tailCache.get(path)
-  if (matches(cachedTail?.info)) {
+  if (sameVersion(info, cachedTail?.info)) {
     if (cachedTail.limit >= limit) {
       setLru(tailCache, path, cachedTail, TAIL_CACHE_MAX)
       return { total: cachedTail.total, messages: structuredClone(cachedTail.shapedMessages.slice(-limit)) }
@@ -789,6 +802,21 @@ async function readTail({ tool, source, path, native, file }, limit, counts, tai
     tailCache.delete(path)
   }
 
+  const key = JSON.stringify([tool, native, path, limit, ...versionFields.map(field => String(info[field]))])
+  const shared = pending.get(key)
+  if (shared) return structuredClone(await shared)
+  const read = readTranscript(found, limit, reads, info)
+  pending.set(key, read)
+  try {
+    return await read
+  } finally {
+    pending.delete(key)
+  }
+}
+
+async function readTranscript({ tool, source, path, native, file }, limit, { counts, tailCache }, info) {
+  const settled = settledStat(info)
+  const isCurrent = async () => sameVersion(info, await transcriptVersion(path))
   const finish = (total, rawMessages, unchanged) => {
     const shaped = rawMessages.map(shapeMessage)
     if (settled && unchanged) {
@@ -800,7 +828,7 @@ async function readTail({ tool, source, path, native, file }, limit, counts, tai
   const full = () => readSourceSessionTail(near(tool, file ?? { path, sessionId: native }), native, { limit })
   if ((tool !== "claude" && tool !== "codex") || !path.endsWith(".jsonl")) {
     const read = await full()
-    return read && finish(read.total, read.messages, matches(await version()))
+    return read && finish(read.total, read.messages, await isCurrent())
   }
 
   const parserSource = typeof source?.lines === "function" ? source : lineSource(tool)
@@ -808,9 +836,9 @@ async function readTail({ tool, source, path, native, file }, limit, counts, tai
   const mtime = Number(info.mtimeNs) / 1e6
   const cached = counts.get(path)
 
-  if (matches(cached?.info)) {
+  if (sameVersion(info, cached?.info)) {
     const tail = await readJsonlTail(tool, parserSource, path, { limit, endOffset: size, mtime })
-    if (matches(await version())) {
+    if (await isCurrent()) {
       setLru(counts, path, cached, 200)
       return finish(cached.total, tail.messages, true)
     }
@@ -846,7 +874,7 @@ async function readTail({ tool, source, path, native, file }, limit, counts, tai
         const messages = delta.messages.length >= limit
           ? delta.messages.slice(-limit)
           : (await readJsonlTail(tool, parserSource, path, { limit, endOffset: size, mtime })).messages
-        if (matches(await version())) {
+        if (await isCurrent()) {
           setLru(counts, path, {
             info,
             endOffset: delta.endOffset,
@@ -870,7 +898,7 @@ async function readTail({ tool, source, path, native, file }, limit, counts, tai
   try {
     fh = await open(path, "r")
     const scanned = await scanJsonlHandle(fh, parserSource, path, { start: 0, end: size, mtime, native, limit })
-    const unchanged = matches(await version())
+    const unchanged = await isCurrent()
     if (info.size > TAIL_CHUNK_START && unchanged) {
       setLru(counts, path, {
         info,
@@ -1136,8 +1164,7 @@ export function createSessions({ sources, events, recorder, logger, t3Dir, senda
   const cache = { sessions: [], byId: new Map(), paths: new Map(), checkedAt: 0 }
   const summaries = new Map()
   const oldSummaries = new Map()
-  const counts = new Map()
-  const tailCache = new Map()
+  const reads = { counts: new Map(), tailCache: new Map(), pending: new Map() }
   let recent = new Map()
   let stamp
   let running
@@ -1410,15 +1437,11 @@ export function createSessions({ sources, events, recorder, logger, t3Dir, senda
     let file = recent.get(id)
     if (!file) {
       if (typeof sources[tool].locate === "function") {
-        const hit = await sources[tool].locate(native)
+        const hit = await sources[tool].locate(native, toolFiles)
         if (hit && sessionFile(hit)) file = hit
       } else {
-        let filesPromise = toolFiles?.get(tool)
-        if (!filesPromise) {
-          filesPromise = sources[tool].files()
-          toolFiles?.set(tool, filesPromise)
-        }
-        file = (await filesPromise).find(item => item.sessionId === native && sessionFile(item))
+        const files = await oncePerTool(toolFiles, tool, () => sources[tool].files())
+        file = files.find(item => item.sessionId === native && sessionFile(item))
       }
     }
     return file && { source: resolveSource(tool, file), tool, native, path: file.path, file }
@@ -1428,7 +1451,7 @@ export function createSessions({ sources, events, recorder, logger, t3Dir, senda
     const span = startSpan(recorder, { parent: ctx?.trace, hop: "handler", name: "session.file.read" })
     const found = await locate(id)
     const cap = Math.min(Math.max(1, limit), 500)
-    const read = found && await readTail(found, cap, counts, tailCache)
+    const read = found && await readTail(found, cap, reads)
     span.end(read ? "ok" : "not_found")
     if (!read) throw new FleetlinkError("not_found", "There is no session with that id.")
     return { id, total: read.total, messages: read.messages }
