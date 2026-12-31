@@ -6,6 +6,7 @@ const emit = defineEmits<{ trace: [traceId: string] }>()
 
 const textExpanded = ref(false)
 const expandedTools = ref<Set<string> | null>(null)
+const openTools = ref(new Set<string>())
 
 const who = (role: string) => role === "user" ? "User" : role === "assistant" ? "Agent" : role
 
@@ -17,6 +18,11 @@ function toggleTool(id: string) {
   const next = new Set(expandedTools.value)
   if (!next.delete(id)) next.add(id)
   expandedTools.value = next
+}
+
+function onToggle(id: string, event: Event) {
+  if ((event.target as HTMLDetailsElement).open) openTools.value.add(id)
+  else openTools.value.delete(id)
 }
 </script>
 
@@ -33,14 +39,14 @@ function toggleTool(id: string) {
         {{ textExpanded ? "Show less" : "Show all" }}
       </button>
     </template>
-    <details v-for="tool in row.tools" :key="tool.id" class="group rounded-md bg-muted text-xs">
+    <details v-for="tool in row.tools" :key="tool.id" class="group rounded-md bg-muted text-xs" @toggle="onToggle(tool.id, $event)">
       <summary class="flex cursor-pointer list-none items-center gap-2 px-2 py-1.5 [&::-webkit-details-marker]:hidden">
         <UiIcon name="i-lucide-chevron-right" class="shrink-0 text-dimmed transition-transform duration-150 group-open:rotate-90 motion-reduce:transition-none" />
         <span class="shrink-0 font-mono font-medium">{{ tool.name }}</span>
         <span class="min-w-0 truncate font-mono text-muted">{{ tool.summary }}</span>
         <UiIcon v-if="tool.result?.error" name="i-lucide-circle-alert" class="ms-auto shrink-0 text-error" aria-label="Failed" />
       </summary>
-      <div class="flex flex-col gap-2 border-t border-default px-2 py-2">
+      <div v-if="openTools.has(tool.id)" class="flex flex-col gap-2 border-t border-default px-2 py-2">
         <pre class="font-mono whitespace-pre-wrap wrap-anywhere text-muted">{{ tool.input }}</pre>
         <template v-if="tool.result">
           <pre class="font-mono whitespace-pre-wrap wrap-anywhere" :class="tool.result.error && 'text-error'">{{ isToolExpanded(tool.id) ? tool.result.text : (tool.resultClip?.short ?? tool.result.text) }}</pre>
