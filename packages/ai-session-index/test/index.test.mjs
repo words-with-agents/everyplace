@@ -505,6 +505,48 @@ test("T3_SEARCH_THREADS and non-search scanT3 drive from projection_projects eve
   assert.deepEqual(scanIds([project], false), indexedNonSearchProject)
 })
 
+test("scanT3 reads tool calls through thread_type_idx and keeps their order without it", t => {
+  const { project, home } = fixture(t)
+  const db = new DatabaseSync(join(home, "t3/userdata/statev2.sqlite"))
+  t.after(() => db.close())
+  db.exec(`
+    CREATE TABLE projection_projects (project_id TEXT PRIMARY KEY, workspace_root TEXT NOT NULL, deleted_at TEXT, archived_at TEXT);
+    CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, updated_at TEXT NOT NULL, deleted_at TEXT, archived_at TEXT, payload_json TEXT NOT NULL);
+    CREATE TABLE orchestration_v2_projection_messages (message_id TEXT PRIMARY KEY, thread_id TEXT, run_id TEXT, role TEXT, created_at TEXT, updated_at TEXT, streaming INTEGER, payload_json TEXT);
+    CREATE TABLE orchestration_v2_projection_turn_items (turn_item_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, run_id TEXT, ordinal INTEGER NOT NULL, type TEXT NOT NULL, status TEXT NOT NULL, updated_at TEXT NOT NULL, payload_json TEXT NOT NULL);
+    CREATE INDEX orchestration_v2_projection_turn_items_thread_ordinal_idx ON orchestration_v2_projection_turn_items(thread_id, ordinal, turn_item_id);
+    CREATE INDEX orchestration_v2_projection_turn_items_thread_type_idx ON orchestration_v2_projection_turn_items(thread_id, type, status);
+    INSERT INTO orchestration_v2_projection_threads VALUES ('t1', 'p1', 'now', NULL, NULL, '{}');
+  `)
+  db.prepare("INSERT INTO projection_projects VALUES ('p1', ?, NULL, NULL)").run(project)
+  const item = db.prepare("INSERT INTO orchestration_v2_projection_turn_items VALUES (?, 't1', NULL, ?, ?, ?, ?, ?)")
+  // Out of order, with two calls per ordinal and mixed statuses, so neither insertion nor index order gives the answer.
+  const calls = Array.from({ length: 40 }, (_, i) => ({ id: `call-${String((i * 17) % 40).padStart(2, "0")}`, ordinal: (i * 7) % 20 }))
+  for (const [i, { id, ordinal }] of calls.entries()) {
+    item.run(id, ordinal, "dynamic_tool", i % 3 ? "completed" : "failed", timestamp, JSON.stringify({ toolName: "mcp__drop__" + id }))
+    item.run("text-" + id, ordinal, "assistant_message", "completed", timestamp, "{}")
+  }
+  const expected = calls.sort((a, b) => a.ordinal - b.ordinal || (a.id < b.id ? -1 : 1)).map(call => call.id)
+
+  const scan = () => {
+    const events = [], sql = []
+    const spy = { exec: text => db.exec(text), prepare: text => { sql.push(text); return db.prepare(text) } }
+    scanT3(home, new Set([project]), (_, __, read) => read(group => events.push(group.eventId)), { db: spy })
+    const items = sql.find(text => text.includes("payload_json") && text.includes("projection_turn_items"))
+    return { events, plan: db.prepare("EXPLAIN QUERY PLAN " + items).all("t1").map(row => row.detail).join(" | ") }
+  }
+  const indexed = scan()
+  assert.match(indexed.plan, /USING INDEX orchestration_v2_projection_turn_items_thread_type_idx \(thread_id=\? AND type=\?\)/)
+  assert.deepEqual(indexed.events, expected)
+
+  for (const index of ["thread_type_idx", "thread_ordinal_idx"]) {
+    db.exec("DROP INDEX orchestration_v2_projection_turn_items_" + index)
+    const { events, plan } = scan()
+    assert.doesNotMatch(plan, /thread_type_idx/)
+    assert.deepEqual(events, expected, plan)
+  }
+})
+
 test("Claude search finds cwd changes regardless of launch directory", t => {
   const { home, project, cache, env } = fixture(t)
   const encodeDir = p => p.replace(/[^a-zA-Z0-9]/g, "-")

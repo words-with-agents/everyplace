@@ -1095,8 +1095,9 @@ export function scanT3(home, projects, visit, { search, dir = join(home, ".t3"),
       GROUP BY m.thread_id`).iterate(threadList)) {
       messageRevisions.set(row.thread_id, row.revision)
     }
+    // The + stops SQLite from picking thread_ordinal_idx to skip the sort, which reads every payload in the thread, over thread_type_idx.
     const items = db.prepare(`SELECT turn_item_id, run_id, status, updated_at, payload_json
-      FROM orchestration_v2_projection_turn_items WHERE thread_id = ? AND type = 'dynamic_tool' ORDER BY ordinal, turn_item_id`)
+      FROM orchestration_v2_projection_turn_items WHERE thread_id = ? AND type = 'dynamic_tool' ORDER BY +ordinal, turn_item_id`)
     const messages = db.prepare(`SELECT message_id, run_id, created_at, payload_json
       FROM orchestration_v2_projection_messages WHERE thread_id = ? AND ${userMessages} ORDER BY created_at, message_id`)
     for (const thread of matched) {

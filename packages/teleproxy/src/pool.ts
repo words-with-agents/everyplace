@@ -30,18 +30,22 @@ type ModelBody = { model?: string, prompt_cache_key?: string, previous_response_
 export type RequestBody = Buffer | ReadableStream<Uint8Array> | undefined
 export type ParsedBody = { value: unknown, valid: boolean }
 
+// A reply can hold its socket for minutes, so a socket cap would queue new requests while their timeout runs.
+// `timeout` closes idle sockets before the upstream does. Node never applies it to a socket with a request on it.
 const keepAliveHttpAgent = new HttpAgent({
   keepAlive: true,
   keepAliveMsecs: 30_000,
-  maxSockets: 64,
+  maxSockets: Infinity,
   maxFreeSockets: 16,
+  timeout: 60_000,
   scheduling: "lifo",
 })
 const keepAliveHttpsAgent = new HttpsAgent({
   keepAlive: true,
   keepAliveMsecs: 30_000,
-  maxSockets: 64,
+  maxSockets: Infinity,
   maxFreeSockets: 16,
+  timeout: 60_000,
   maxCachedSessions: 100,
   scheduling: "lifo",
 })
@@ -109,7 +113,7 @@ export const keepAliveFetch: typeof fetch = async (input, init) => {
     }
     const onAbort = () => {
       const reason = signal?.reason instanceof Error ? signal.reason : new DOMException("The operation was aborted.", "AbortError")
-      // A queued request may not emit error until the agent assigns a socket.
+      // A request without a socket yet does not emit its error until the agent assigns one.
       if (!settled) {
         settled = true
         reject(reason)
