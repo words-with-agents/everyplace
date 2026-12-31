@@ -705,13 +705,14 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
   let queue = saved.queue ?? []
   let turns = saved.turns ?? []
   let saveQueued = false
+  // The queue or the turns have a change the file lacks. It stays set when a save fails.
   let batchDirty = false
   const save = () => {
     saveQueued = false
-    batchDirty = false
     if (!existsSync(app.token)) return false
     try {
       writeJson(app.queue, { queue, turns }, 0o600, false)
+      batchDirty = false
       return true
     } catch (error) {
       if (isEnoent(error) && !existsSync(app.token)) return false
@@ -725,6 +726,13 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
       if (saveQueued) save()
     })
   }
+  // Wakes handled side by side share one write. Await it before the app or a session hears of the change.
+  let saving: Promise<void> | undefined
+  const persist = () =>
+    (saving ??= new Promise<void>((resolve) => setImmediate(resolve)).then(() => {
+      saving = undefined
+      save()
+    }))
   const unqueue = (id: string) => {
     queue = queue.filter((entry) => entry.event.id !== id)
     batchDirty = true
@@ -994,8 +1002,13 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
       const failure = outcomes.find((outcome) => outcome.status === "rejected")
       if (failure) throw failure.reason
       if (outcomes.some((outcome) => outcome.status === "fulfilled" && !outcome.value)) return idleMs
+      const advanced = page.cursor > cursor
       cursor = Math.max(cursor, page.cursor)
-      if (page.events.length >= FEED_PAGE) dirty = true
+      if (page.events.length >= FEED_PAGE) {
+        dirty = true
+        // More is waiting, so the next read takes the short pause of a notice. A page that repeats keeps the full gap.
+        if (advanced) noticed = true
+      }
     }
     backoff = 0
     return 0
@@ -1038,7 +1051,10 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
       ack = toAck(event.id, result)
       if (ack.status === "elsewhere") ack.listener = listener
       rememberSettled(event.id, ack)
-      follow(event, ack)
+      await follow(event, ack)
+    } else if (batchDirty) {
+      // The save failed the first time this event came, so the app still waits for its answer.
+      await persist()
     }
     const res = await acknowledge(ack, send)
     await res.body?.cancel()
@@ -1054,7 +1070,7 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
   }
 
   /** Queues a wake that waits for a busy session, and keeps a delivered wake's turn until the app hears that it ended. */
-  function follow(event: FeedEvent, ack: Ack, dirtyQueue = false) {
+  async function follow(event: FeedEvent, ack: Ack, dirtyQueue = false) {
     const woke = woken.get(event.id)
     woken.delete(event.id)
     const queued = queue.some((entry) => entry.event.id === event.id)
@@ -1074,7 +1090,10 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
         void track(item, woke.ended)
       }
     }
-    if (dirtyQueue) save()
+    if (dirtyQueue) {
+      batchDirty = true
+      await persist()
+    }
   }
 
   /** The first queued wake of each session that no running turn holds. */
@@ -1116,11 +1135,17 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
       return note({ event: "unqueued", id: event.id, status: kept })
     }
     entry.sending = true
-    save()
+    try {
+      await persist()
+    } catch (error) {
+      // Nothing went out, so the next turn sends it instead of reporting it as uncertain.
+      delete entry.sending
+      throw error
+    }
     const ack = toAck(event.id, await host.send({ ...event, session }, context(event.id, signIn, true)))
     delete entry.sending
     rememberSettled(event.id, ack)
-    follow(event, ack, true)
+    await follow(event, ack, true)
     if (ack.status !== "delivered") await (await acknowledge(ack, send)).body?.cancel()
     note({ event: "acknowledged", id: event.id, kind: event.kind, status: ack.status })
   }

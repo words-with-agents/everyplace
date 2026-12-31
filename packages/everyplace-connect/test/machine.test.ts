@@ -604,3 +604,179 @@ test("ready drains and ended turns run with bounded concurrency 6 while keeping 
   const persisted = JSON.parse(readFileSync(join(state2.folder(origin), "queue.json"), "utf8"))
   assert.equal(persisted.queue.length, 0)
 })
+
+const queued = (id: string, session: string, seq = 1) => ({
+  seq, id, kind: "comment", dropId: `d-${id}`, version: 1, messageId: `m-${id}`, session, createdAt: new Date().toISOString(),
+})
+
+/** An app that offers `events` on every read until each has an acknowledgement, and keeps every acknowledgement it gets. */
+function offer(t: TestContext, events: ReturnType<typeof queued>[], onAck: (ack: { id: string; status: string }) => void = () => {}) {
+  const acks: { id: string; status: string }[] = []
+  const reads: number[] = []
+  t.mock.method(globalThis, "fetch", async (input: URL, init: RequestInit) => {
+    const { pathname } = new URL(input)
+    if (pathname === FEED_PATH) {
+      reads.push(Date.now())
+      const open = events.filter((event) => !acks.some((ack) => ack.id === event.id))
+      return open.length ? Response.json({ events: open, cursor: events.length }) : new Response(null, { status: 204 })
+    }
+    if (pathname !== `${FEED_PATH}/ack`) return new Response(null, { status: 204 })
+    const ack = JSON.parse(String(init.body))
+    onAck(ack)
+    acks.push(ack)
+    return Response.json({ recorded: true, status: ack.status })
+  })
+  return { acks, reads }
+}
+
+/** Counts the saves of `queue.json`, which fail while `disk.full` is set. */
+function watchQueue(t: TestContext) {
+  const disk = { full: false, saves: 0, failures: 0 }
+  const rename = fs.renameSync
+  const mock = t.mock.method(fs, "renameSync", (from: string, to: string) => {
+    if (to.endsWith("queue.json")) {
+      if (disk.full) {
+        disk.failures++
+        throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" })
+      }
+      disk.saves++
+    }
+    rename(from, to)
+  })
+  syncBuiltinESMExports()
+  t.after(() => {
+    mock.mock.restore()
+    syncBuiltinESMExports()
+  })
+  return disk
+}
+
+/** A folder signed in to `origin` whose `sessions` each have a turn that runs until `finish()`. */
+function busySessions(t: TestContext, origin: string, sessions: string[]) {
+  const dir = tempDir(t)
+  const state = connectState(dir)
+  state.save(tokens(origin))
+  const file = join(state.folder(origin), "queue.json")
+  writeFileSync(file, JSON.stringify({ queue: [], turns: sessions.map((session, index) => ({ id: `turn-${index}`, session, pid: 1 })) }))
+  const ended = Promise.withResolvers<boolean>()
+  const read = () => JSON.parse(readFileSync(file, "utf8")) as { queue: { event: { id: string }; sending?: boolean }[] }
+  return { dir, read, turnEnded: () => ended.promise, finish: () => ended.resolve(true) }
+}
+
+test("a backlog of full pages is read without the full gap between pages", async (t) => {
+  const served = await serveApp(t)
+  const dir = tempDir(t)
+  connectState(dir).save(tokens(served.origin))
+  for (let i = 0; i < 100; i++) await served.app.add(comment(`m${i}`, `claude:s${i % 10}`))
+  const sent: string[] = []
+  const host: Host = {
+    ...fakeHost().host,
+    find: () => true,
+    async send(event) {
+      sent.push(event.id)
+      return { status: "delivered", via: "t3", session: event.session }
+    },
+  }
+  run(t, dir, host, { gapMs: 1000 })
+  // Five pages take at least four seconds with the full gap between them.
+  await until(() => sent.length === 100, 3000)
+  assert.equal(new Set(sent).size, 100)
+})
+
+test("a full page that repeats without a newer cursor keeps the full gap", async (t) => {
+  const reads: number[] = []
+  const events = Array.from({ length: 20 }, (_, i) => queued(`same-${i}`, "claude:other", i + 1))
+  t.mock.method(globalThis, "fetch", async (input: URL) => {
+    const { pathname } = new URL(input)
+    if (pathname === `${FEED_PATH}/ack`) return Response.json({ recorded: true, status: "elsewhere" })
+    if (pathname !== FEED_PATH) return new Response(null, { status: 204 })
+    reads.push(Date.now())
+    return Response.json({ events, cursor: 20 })
+  })
+  const dir = tempDir(t)
+  connectState(dir).save(tokens("https://app.test"))
+  run(t, dir, fakeHost([]).host, { gapMs: 1000 })
+  await until(() => reads.length === 4)
+  // Only the first page moved the cursor, so only the second read comes early.
+  const gaps = reads.slice(1).map((at, index) => at - reads[index])
+  assert.ok(gaps[0] < 500, gaps.join(" "))
+  assert.ok(gaps.slice(1).every((gap) => gap >= 500), gaps.join(" "))
+})
+
+test("the queue is on disk before the app hears of a wake and before a session gets it, and wakes side by side share one save", async (t) => {
+  const origin = "https://app.test"
+  const sessions = Array.from({ length: 5 }, (_, i) => `claude:s${i}`)
+  const { dir, read, turnEnded, finish } = busySessions(t, origin, sessions)
+  const disk = watchQueue(t)
+  const atAck: { id: string; status: string; saves: number; onDisk: boolean }[] = []
+  const atSend: { id: string; sending?: boolean }[] = []
+  offer(t, sessions.map((session, i) => queued(`e${i}`, session, i + 1)), ({ id, status }) => {
+    if (id.startsWith("e")) atAck.push({ id, status, saves: disk.saves, onDisk: read().queue.some((entry) => entry.event.id === id) })
+  })
+  const host: Host = {
+    ...fakeHost().host,
+    find: () => true,
+    turnEnded,
+    async send(event) {
+      atSend.push({ id: event.id, sending: read().queue.find((entry) => entry.event.id === event.id)?.sending })
+      return { status: "delivered", via: "claude", session: event.session }
+    },
+  }
+  run(t, dir, host)
+  await until(() => atAck.length === 5)
+  assert.deepEqual(atAck, sessions.map((_, i) => ({ id: `e${i}`, status: "queued", saves: 1, onDisk: true })))
+  assert.equal(atSend.length, 0)
+
+  finish()
+  await until(() => atSend.length === 5)
+  assert.deepEqual(atSend.toSorted((a, b) => a.id.localeCompare(b.id)), sessions.map((_, i) => ({ id: `e${i}`, sending: true })))
+  await until(() => read().queue.length === 0)
+})
+
+test("a wake whose queue can't be saved is not acknowledged until a later save works", async (t) => {
+  const origin = "https://app.test"
+  const { dir, read, turnEnded } = busySessions(t, origin, ["claude:a", "claude:b"])
+  const disk = watchQueue(t)
+  disk.full = true
+  const { acks, reads } = offer(t, [queued("a", "claude:a"), queued("b", "claude:b", 2)])
+  const { host, sent } = fakeHost(["claude:a", "claude:b"])
+  const connect = run(t, dir, { ...host, turnEnded })
+  // The app offers both again, and their results are known by then.
+  await until(() => reads.length >= 4)
+  assert.ok(disk.failures >= 3)
+  assert.deepEqual(acks, [])
+  assert.deepEqual(sent, [])
+  assert.match(connect.status()[0].error!, /ENOSPC/)
+
+  disk.full = false
+  await until(() => acks.length === 2)
+  assert.deepEqual(acks.map(({ id, status }) => [id, status]).toSorted(), [["a", "queued"], ["b", "queued"]])
+  assert.deepEqual(read().queue.map((entry) => entry.event.id).toSorted(), ["a", "b"])
+  assert.deepEqual(sent, [])
+})
+
+test("a queued wake whose save fails before it goes out is not sent, and goes out once when a later save works", async (t) => {
+  const served = await serveApp(t)
+  const { dir, read, turnEnded, finish } = busySessions(t, served.origin, ["claude:abc"])
+  const disk = watchQueue(t)
+  const { host, sent } = fakeHost()
+  run(t, dir, { ...host, turnEnded: async () => {
+    const ended = await turnEnded()
+    // Let the save that records the end of this turn through, and fail the ones after it.
+    setImmediate(() => (disk.full = true))
+    return ended
+  } })
+  const notice = await served.app.add(comment("m1"))
+  await until(async () => (await served.status(notice!.id)) === "queued")
+  finish()
+  await until(() => disk.failures >= 3)
+  assert.deepEqual(sent, [])
+  assert.notEqual(await served.status(notice!.id), "failed")
+  assert.deepEqual(read().queue.map((entry) => [entry.event.id, entry.sending]), [[notice!.id, undefined]])
+
+  disk.full = false
+  await until(() => sent.length === 1)
+  await until(() => read().queue.length === 0)
+  assert.equal(await served.status(notice!.id), "delivered")
+  assert.deepEqual(sent, [notice!.id])
+})
