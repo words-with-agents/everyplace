@@ -106,6 +106,7 @@ const unrecorded: Record<string, string> = {
   "api/workspaces/[id]/organizations.post.ts": "acts on an organization",
   "api/workspaces/initialize.post.ts": "creates the first workspaces",
   "api/workspaces/[id]/inventory.post.ts": "a computer's scan of its connections",
+  "api/workspaces/[id]/items/bodies.post.ts": "reads item bodies for import review without saving",
   "api/workspaces/[id]/items/[itemId]/github.post.ts": "checks a GitHub source without saving",
   "api/hooks/[id]/[token].post.ts": "a webhook delivery, listed with its webhook",
   "api/teleproxy/v1/actions-token/[id].post.ts": "exchanges a GitHub Actions token",

@@ -6,7 +6,7 @@ import { isDeepStrictEqual } from "node:util"
 import { isRecord } from "./files.mjs"
 import { configStamp, configuredMcpServers, CONNECTION_WAIT_MS, createCodexMcpSession, fileStamp, isExecutorUrl, REQUEST_TIMEOUT_MS } from "./connections.mjs"
 import { codexHome, codexServers } from "./connection-commands.mjs"
-import { addKey, liveFault, missingStep, setupCommand } from "./connection-state.mjs"
+import { liveFault, missingStep, registrationKeys, setupCommand } from "./connection-state.mjs"
 import { recordRequest, requestsFile } from "./access-requests.mjs"
 import { checkWriteGrant, gatewayGrants, isToolPath } from "./gateway-grants.mjs"
 import { preparedSearch } from "./gateway-search.mjs"
@@ -855,8 +855,7 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
     const listedByName = new Map()
     for (const row of listed) if (!listedByName.has(row.name)) listedByName.set(row.name, row)
     const steps = new Map()
-    const { names } = saved
-    const taken = Object.keys(cfg.servers)
+    const addKey = registrationKeys(saved.names, new Set(Object.keys(cfg.servers)))
     for (const row of saved.rows) {
       const bucket = cfg.byUrl.get(row.address)
       const keys = bucket?.keys ?? []
@@ -887,7 +886,7 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
         if (lists || live.some(server => URL.parse(server.httpUrl)?.href === row.address)) continue
         missing = "registration"
       }
-      const path = enabled[0] ?? addKey(row.name, names, taken)
+      const path = enabled[0] ?? addKey(row.name)
       const command = missing && setupCommand(missing, path)
       if (command) steps.set(path, { path, description: SETUP_DESCRIPTIONS[missing], setup: { missing, command } })
     }

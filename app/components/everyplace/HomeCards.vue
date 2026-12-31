@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { measuredQuota, remainingTime, type ProxyAccount } from "../../../shared/teleproxy-quota"
 import type { Machine } from "../../../shared/workspace"
-import { actionsOf, mergeActions, type ActionsAnswer } from "../../utils/link-sessions"
+import { actionsOf, mergeActions, sameActions, type ActionsAnswer } from "../../utils/link-sessions"
 import ActionChart from "./ActionChart.vue"
 
 const props = defineProps<{
@@ -13,7 +13,7 @@ const props = defineProps<{
 defineEmits<{ sessions: []; actions: []; account: [id?: string] }>()
 const computerColor = useComputerColor()
 const ids = computed(() => new Set(props.computers.map(row => row.machine.id)))
-const { live, links } = useLinkRead<ActionsAnswer>("actions.list", () => [...ids.value], { every: 30000, params: () => ({ limit: 200 }) })
+const { live, links } = useLinkRead<ActionsAnswer>("actions.list", () => [...ids.value], { every: 30000, params: () => ({ limit: 200 }), same: sameActions })
 const actions = computed(() => mergeActions(live.value.map(({ answer }) => actionsOf(answer, ids.value))))
 const partial = computed(() => [...links.value.values()].some(state => state !== "live") || live.value.some(({ answer }) => answer.more && (answer.actions.at(-1)?.at ?? 0) > props.now - 86400000))
 const online = computed(() => props.computers.filter(c => c.live))

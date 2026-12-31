@@ -474,14 +474,48 @@ export function t3Projects(dir, name) {
  */
 export function t3ProjectNames(dir) {
   if (!hasT3(dir)) return []
-  const titles = readT3(dir, `
+  return uniqueTitles(readT3(dir, PROJECT_NAMES))
+}
+
+const PROJECT_NAMES = `
     SELECT p.title FROM projection_projects p
     LEFT JOIN orchestration_v2_projection_threads t ON t.project_id = p.project_id AND t.deleted_at IS NULL
     WHERE p.deleted_at IS NULL AND p.archived_at IS NULL
-    GROUP BY p.project_id ORDER BY max(t.created_at) IS NULL, max(t.created_at) DESC, p.title`).map(row => row.title)
+    GROUP BY p.project_id ORDER BY max(t.created_at) IS NULL, max(t.created_at) DESC, p.title`
+
+function uniqueTitles(rows) {
+  const titles = rows.map(row => row.title)
   const counts = new Map()
   for (const title of titles) counts.set(title, (counts.get(title) ?? 0) + 1)
   return titles.filter(title => counts.get(title) === 1)
+}
+
+/**
+ * Track the latest live timestamp per project without joining every thread to its project.
+ * Removing a thread can change the order even when the newest thread overall stays put.
+ */
+function projectNamesKey(db) {
+  const row = db.prepare(`
+    SELECT (SELECT json_group_array(json_array(project_id, latest)) FROM (
+      SELECT project_id, max(created_at) AS latest FROM orchestration_v2_projection_threads
+      WHERE deleted_at IS NULL GROUP BY project_id
+    )) AS newest,
+      (SELECT json_group_array(json_array(project_id, title)) FROM projection_projects
+        WHERE deleted_at IS NULL AND archived_at IS NULL) AS projects`).get()
+  return `${row.newest}:${row.projects}`
+}
+
+/** Read the signature and any refreshed names from the same SQLite snapshot. */
+export function t3ProjectNamesSnapshot(dir, previous) {
+  const db = new DatabaseSync(t3Database(dir), { readOnly: true, timeout: 5000 })
+  try {
+    db.exec("BEGIN")
+    const key = projectNamesKey(db)
+    const names = previous?.key === key ? previous.names : uniqueTitles(db.prepare(PROJECT_NAMES).all())
+    return { key, names }
+  } finally {
+    db.close()
+  }
 }
 
 /** Every native session id a T3 provider thread runs. */

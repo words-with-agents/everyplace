@@ -9,7 +9,8 @@ import type { Turn } from "./index.js"
 type Frame = Record<string, unknown>
 type Image = { mimeType: string, name?: string, uri: string }
 
-export async function* frames(stream: AsyncIterable<Uint8Array>) {
+/** Events that mention `session`. The server streams every session, so the others are skipped before parsing. */
+export async function* frames(stream: AsyncIterable<Uint8Array>, session: string) {
   const decoder = new TextDecoder()
   const lineParts: string[] = []
   const dataLines: string[] = []
@@ -28,7 +29,7 @@ export async function* frames(stream: AsyncIterable<Uint8Array>) {
         if (dataLines.length) {
           const data = dataLines.join("\n")
           dataLines.length = 0
-          if (data) yield object(JSON.parse(data))
+          if (data && data.includes(session)) yield object(JSON.parse(data))
         }
       }
       else if (line.startsWith("data:")) {
@@ -136,7 +137,11 @@ export function openCodeTurn(api: Server, session: string, model: unknown, text:
     const form = object(data.form)
     if ((data.sessionID ?? part.sessionID ?? info.sessionID ?? form.sessionID) !== session) return
     if (type === "permission.asked" || type === "question.asked" || type === "form.created") {
-      void ask(type, type === "form.created" ? form : data).catch(queue.fail)
+      void ask(type, type === "form.created" ? form : data).catch(error => {
+        queue.fail(error)
+        // No later event of this session may arrive to end the subscription.
+        cancel.abort()
+      })
     }
     else if (type === "permission.replied" || type === "question.replied" || type === "question.rejected" || type === "form.cancelled" || type === "form.replied") {
       queue.cancel(String(data.requestID ?? data.id))
@@ -199,7 +204,7 @@ export function openCodeTurn(api: Server, session: string, model: unknown, text:
 
   async function listen(stream: Awaited<ReturnType<Server["subscribe"]>>) {
     try {
-      for await (const frame of frames(stream)) {
+      for await (const frame of frames(stream, session)) {
         receive(frame)
         if (queue.done) return
       }

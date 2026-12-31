@@ -1,27 +1,23 @@
 import { useDocumentVisibility, useIntervalFn, useLocalStorage } from "@vueuse/core"
 import { readLink } from "../utils/link-activity"
 import { computerLinks, type LinkAnswer } from "../utils/link-sessions"
-import type { LinkFailure } from "./useLinkMachines"
+import type { LinkFailure, MachineView } from "./useLinkMachines"
 
 interface ReadState {
   answers: Map<string, LinkAnswer>
-  inFlight?: Promise<void>
-  inFlightId: number
-  inFlightHostKey?: string
-  fetchedAt: number
-  hostKey: string
-  errors: LinkFailure[]
+  /** The read under way for each pairing. One that closes loses its entry, so its late answer is ignored. */
+  inFlight: Map<string, Promise<boolean>>
+  fetchedAt: Map<string, number>
+  errors: Map<string, LinkFailure>
 }
 
-let nextRunId = 0
-
-// Shared in-flight promise and freshness per (method + params) key so concurrent mounts or visibility returns coalesce.
+// Shared reads and freshness per pairing, under each (method + params) key, so concurrent mounts or visibility returns coalesce.
 const reads = new Map<string, ReadState>()
 
 function readStateOf(key: string): ReadState {
   let state = reads.get(key)
   if (!state) {
-    state = { answers: shallowReactive(new Map()), inFlightId: 0, fetchedAt: 0, hostKey: "", errors: [] }
+    state = { answers: shallowReactive(new Map()), inFlight: new Map(), fetchedAt: new Map(), errors: shallowReactive(new Map()) }
     reads.set(key, state)
   }
   return state
@@ -59,13 +55,19 @@ export function useLinkRead<T extends LinkAnswer>(method: string, machineIds: ()
   const activeKey = computed(() => readKey(method, options.params?.()))
   const results = computed(() => readStateOf(activeKey.value).answers as Map<string, T>)
   const loaded = ref(false)
-  const failures = ref<LinkFailure[]>([])
   const status = ref<"idle" | "pending" | "success" | "error">("idle")
   const ttl = Math.min(options.every / 2, 2000)
+  let generation = 0
 
   const hosts = computed(() => link.machines.value.filter(m => m.status.state === "open" && m.scopes.includes("read")))
-  const openIds = computed(() => hosts.value.map(m => m.id))
-  const openKey = computed(() => JSON.stringify(openIds.value))
+  const openIds = computed<string[]>((previous) => {
+    const next = hosts.value.map(m => m.id)
+    return sameComputers(previous, next) ? previous! : next
+  })
+  const failures = computed(() => {
+    const { errors } = readStateOf(activeKey.value)
+    return openIds.value.flatMap(id => errors.get(id) ?? [])
+  })
   /** The answer of each open pairing, by pairing id. */
   const live = computed(() => openIds.value.flatMap((id) => {
     const answer = results.value.get(id)
@@ -76,75 +78,58 @@ export function useLinkRead<T extends LinkAnswer>(method: string, machineIds: ()
     open: m.status.state === "open" && results.value.has(m.id),
   }))))
 
-  async function runRefresh(force: boolean): Promise<void> {
+  function startRead(state: ReadState, host: MachineView, params: object | undefined) {
+    let accepted = false
+    const read: Promise<boolean> = readLink<T>(link.request, [host], method, params, ({ id, result, error }) => {
+      if (state.inFlight.get(id) !== read) return
+      accepted = true
+      state.inFlight.delete(id)
+      state.fetchedAt.set(id, Date.now())
+      if (result) {
+        state.errors.delete(id)
+        const known = state.answers.get(id) as T | undefined
+        if (!known || !sameComputers(known.computers, result.computers) || !options.same?.(known, result)) state.answers.set(id, result)
+        if (!sameComputers(paired.value[id], result.computers)) {
+          paired.value = { ...paired.value, [id]: result.computers }
+        }
+      } else {
+        state.answers.delete(id)
+        state.errors.set(id, toLinkFailure(error))
+      }
+    }).then(() => accepted)
+    state.inFlight.set(host.id, read)
+    return read
+  }
+
+  /** Waits for the read under way, whose answer may predate the request, then for one newer read shared by all waiters. */
+  async function readAfter(busy: Promise<boolean>, state: ReadState, host: MachineView, params: object | undefined) {
+    if (!await busy || !openIds.value.includes(host.id)) return false
+    return state.inFlight.get(host.id) ?? startRead(state, host, params)
+  }
+
+  /** Reads the open pairings without an answer from the last `maxAge` ms. `force` reads all of them. */
+  async function runRefresh(force: boolean, maxAge = ttl): Promise<void> {
     if (!link.ready.value) return
+    const current = ++generation
     const params = options.params?.()
     const key = readKey(method, params)
     const state = readStateOf(key)
-    const currentHosts = hosts.value
-    const currentHostKey = openKey.value
-
-    if (force) {
-      state.fetchedAt = 0
-    } else if (state.hostKey === currentHostKey && state.fetchedAt > 0 && Date.now() - state.fetchedAt < ttl) {
-      failures.value = state.errors
-      loaded.value = true
-      status.value = state.errors.length ? "error" : "success"
-      return
-    }
-
-    if (state.inFlight && state.inFlightHostKey === currentHostKey) {
+    const open = openIds.value
+    const now = Date.now()
+    const waits = hosts.value.flatMap((host) => {
+      const busy = state.inFlight.get(host.id)
+      if (busy) return [force ? readAfter(busy, state, host, params) : busy]
+      const fetchedAt = state.fetchedAt.get(host.id)
+      if (!force && fetchedAt !== undefined && now - fetchedAt < maxAge) return []
+      return [startRead(state, host, params)]
+    })
+    if (waits.length) {
       status.value = "pending"
-      const joinedId = state.inFlightId
-      await state.inFlight
-      if (key !== activeKey.value || currentHostKey !== openKey.value) return
-      // Only the first forced waiter starts a trailing read. Others join that newer run.
-      if (force || joinedId !== state.inFlightId) return runRefresh(force && joinedId === state.inFlightId)
-      failures.value = state.errors
-      loaded.value = true
-      status.value = state.errors.length ? "error" : "success"
-      return
+      await Promise.all(waits)
+      if (current !== generation || key !== activeKey.value || open !== openIds.value) return
     }
-
-    status.value = "pending"
-    const runId = ++nextRunId
-    state.inFlightId = runId
-    state.inFlightHostKey = currentHostKey
-    const run = (async () => {
-      const errors: LinkFailure[] = []
-      try {
-        await readLink<T>(link.request, currentHosts, method, params, ({ id, result, error }) => {
-          if (state.inFlightId !== runId) return
-          if (result) {
-            const known = state.answers.get(id) as T | undefined
-            if (!known || !sameComputers(known.computers, result.computers) || !options.same?.(known, result)) state.answers.set(id, result)
-            if (!sameComputers(paired.value[id], result.computers)) {
-              paired.value = { ...paired.value, [id]: result.computers }
-            }
-          } else {
-            state.answers.delete(id)
-            errors.push(toLinkFailure(error))
-          }
-        })
-        if (state.inFlightId === runId) {
-          state.errors = errors
-          state.fetchedAt = Date.now()
-          state.hostKey = currentHostKey
-        }
-      } finally {
-        if (state.inFlightId === runId) {
-          state.inFlight = undefined
-          state.inFlightHostKey = undefined
-        }
-      }
-    })()
-
-    state.inFlight = run
-    await run
-    if (state.inFlightId !== runId || key !== activeKey.value || currentHostKey !== openKey.value) return
-    failures.value = state.errors
     loaded.value = true
-    status.value = state.errors.length ? "error" : "success"
+    status.value = failures.value.length ? "error" : "success"
   }
 
   function refresh(opts?: { force?: boolean }) {
@@ -152,12 +137,15 @@ export function useLinkRead<T extends LinkAnswer>(method: string, machineIds: ()
   }
 
   onMounted(() => void link.load())
-  // Only changes in open IDs need a new read.
-  watch([link.ready, openKey], ([, nextHostKey], prev) => {
-    if (prev?.[1] !== undefined && prev[1] !== nextHostKey) {
-      readStateOf(readKey(method, options.params?.())).fetchedAt = 0
+  // A pairing that closes forgets its read, so only the ones that just opened have none and are read here.
+  watch([link.ready, openIds], ([, open], [wasReady]) => {
+    const isOpen = new Set(open)
+    for (const { inFlight, fetchedAt, errors } of reads.values()) {
+      for (const known of [inFlight, fetchedAt, errors]) {
+        for (const id of known.keys()) if (!isOpen.has(id)) known.delete(id)
+      }
     }
-    void runRefresh(false)
+    void runRefresh(false, wasReady ? Infinity : ttl)
   }, { immediate: true })
   if (options.poll !== false) {
     const visibility = useDocumentVisibility()

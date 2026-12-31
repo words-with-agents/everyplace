@@ -91,6 +91,13 @@ export function capResult({ cursorFor, ...result }) {
     }
     return out
   }
+  // If the prefix alone is too large, skip the halvings that would still include it.
+  const sample = 8
+  if (kept.length > sample && Buffer.byteLength(JSON.stringify(kept.slice(0, sample))) > MAX_BYTES) {
+    let count = kept.length
+    while (count >= sample) count = Math.floor(count / 2)
+    kept = kept.slice(0, count)
+  }
   let out = page()
   while (Buffer.byteLength(JSON.stringify(out)) > MAX_BYTES) {
     if (!kept.length) throw refuse("result_too_large", "This reader's answer is too large even without rows.")

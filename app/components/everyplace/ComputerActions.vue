@@ -15,7 +15,7 @@ const OUTCOMES: Record<string, string> = { pending: "Running", ok: "Done", faile
 </script>
 
 <script setup lang="ts">
-import { actionsOf, mergeActions, type ActionsAnswer, type ComputerAction } from "../../utils/link-sessions"
+import { actionsOf, mergeActions, sameAction, sameActions, type ActionsAnswer, type ComputerAction } from "../../utils/link-sessions"
 import type { WorkspaceDetail } from "../Workspace.vue"
 import ActionChart from "./ActionChart.vue"
 import ComputerLinkNote from "./ComputerLinkNote.vue"
@@ -24,25 +24,12 @@ const props = defineProps<{ workspace: WorkspaceDetail; machineId?: string }>()
 const PAGE = 50
 const limit = ref(PAGE)
 const ids = () => props.machineId ? [props.machineId] : props.workspace.machines.map(m => m.id)
-const { live, links, loaded, status, refresh } = useLinkRead<ActionsAnswer>("actions.list", ids, { every: 30_000, params: () => ({ limit: limit.value }) })
+const { live, links, loaded, status, refresh } = useLinkRead<ActionsAnswer>("actions.list", ids, { every: 30_000, params: () => ({ limit: limit.value }), same: sameActions })
 const scope = computed(() => new Set(ids()))
-function sameAction(a: ComputerAction, b: ComputerAction) {
-  return a.machineId === b.machineId
-    && a.id === b.id
-    && a.at === b.at
-    && a.kind === b.kind
-    && a.actor === b.actor
-    && a.subjectKind === b.subjectKind
-    && a.subject === b.subject
-    && a.outcome === b.outcome
-    && a.cause === b.cause
-    && a.parentId === b.parentId
-    && a.project === b.project
-}
 
 const rows = computed<ComputerAction[]>((previous) => {
   const next = mergeActions(live.value.map(({ answer }) => actionsOf(answer, scope.value)))
-  if (previous && previous.length === next.length && next.every((row, i) => sameAction(row, previous[i]!))) {
+  if (previous && previous.length === next.length && next.every((row, i) => row.machineId === previous[i]!.machineId && sameAction(row, previous[i]!))) {
     return previous
   }
   return next

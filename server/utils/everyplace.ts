@@ -1635,11 +1635,11 @@ const workspaceInventoryWithConnectionsQuery = (db: Db, workspaceId: string, mac
     connections: sql<PreferenceConnection[]>`(
       SELECT json_group_array(json_object('id', id, 'kind', kind, 'name', name, 'version', version, 'body', body))
       FROM ${everyplaceItems}
-      WHERE workspace_id = ${connectionInventory.workspaceId}
+      WHERE workspace_id = ${workspaceId}
         AND kind = 'connection'
         AND EXISTS (
           SELECT 1 FROM ${everyplaceItems} AS pref
-          WHERE pref.workspace_id = ${connectionInventory.workspaceId}
+          WHERE pref.workspace_id = ${workspaceId}
             AND pref.kind = 'instruction'
             AND pref.name = ${readPreferenceName}
             AND json_extract(pref.read_preference, '$.machineId') = ${machineId}
