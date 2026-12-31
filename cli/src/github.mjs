@@ -5,41 +5,56 @@ import { createInterface } from "node:readline"
 const LOGIN = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/
 const SEGMENT = /^(?!\.{1,2}$)[A-Za-z0-9_.-]{1,100}$/
 const VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
-const NO_ARGUMENTS = { type: "object", properties: {}, additionalProperties: false }
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true }
 
 const CHECK_CONCLUSIONS = new Set(["success", "failure", "neutral", "cancelled", "skipped", "timed_out", "action_required", "stale", "startup_failure"])
 const PULL_FIELDS = "{number, title, state, draft, merged, base: {repo: {full_name: .base.repo.full_name}}, head: {sha: .head.sha}}"
 const POSITIVE_INTEGER = { type: "integer", minimum: 1 }
 const positiveInteger = value => Number.isSafeInteger(value) && value > 0
+const PASSING = new Set(["success", "neutral", "skipped"])
+const MAX_FAILED_CHECKS = 10
+const MAX_PROSE = 4000
 const MAX_FILE_BYTES = 64 * 1024
 const MAX_GIT_OBJECTS = 256
 const MAX_IN_FLIGHT = 4
 const UTF8_DECODER = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
 
-const TOOLS = [
-  { name: "github_identity", description: "Show which github.com account the GitHub CLI is signed in as, and whether it is the expected one.", inputSchema: NO_ARGUMENTS, annotations: { title: "GitHub account", ...READ_ONLY } },
-  { name: "github_repo", description: "Read metadata of the one pinned repository, after the signed-in account matches the expected one.", inputSchema: NO_ARGUMENTS, annotations: { title: "Repository details", ...READ_ONLY } },
-  { name: "github_last_commit", description: "Read the latest commit of the one pinned repository, after the signed-in account matches the expected one.", inputSchema: NO_ARGUMENTS, annotations: { title: "Latest commit", ...READ_ONLY } },
-  {
-    name: "github_open_pulls",
-    description: "List open pull requests (PRs) in the pinned repository, newest first. Pages start at 1 and contain up to 20 results.",
-    inputSchema: { type: "object", properties: { page: POSITIVE_INTEGER }, additionalProperties: false },
-    annotations: { title: "Open pull requests", ...READ_ONLY },
-  },
-  {
-    name: "github_pull",
-    description: "Read a pull request (PR) in the pinned repository and count checks on its latest commit. Counts cover up to 100 check runs. Check truncated before relying on them.",
-    inputSchema: { type: "object", properties: { number: POSITIVE_INTEGER }, required: ["number"], additionalProperties: false },
-    annotations: { title: "Pull request and checks", ...READ_ONLY },
-  },
-  {
-    name: "github_search_pulls",
-    description: "Search open and closed pull requests (PRs) in the pinned repository for a phrase in their titles. Use letters, numbers, spaces and punctuation from ._()-:!,?'. Up to 50 pages of 20 summaries.",
-    inputSchema: { type: "object", properties: { title: { type: "string", minLength: 1, maxLength: 100 }, page: { ...POSITIVE_INTEGER, maximum: 50 } }, required: ["title"], additionalProperties: false },
-    annotations: { title: "Search pull request titles", ...READ_ONLY },
-  },
-]
+const tool = (name, title, description, properties = {}, required = []) => ({
+  name, description, inputSchema: { type: "object", properties, ...(required.length > 0 && { required }), additionalProperties: false }, annotations: { title, ...READ_ONLY },
+})
+
+// The repositories are the ones the operator passed as --repo. The schema lists them, and argumentProblem refuses any other before gh runs.
+function githubTools(repos, paths) {
+  const repo = { type: "string", enum: repos, description: `Defaults to ${repos[0]}.` }
+  const page = POSITIVE_INTEGER
+  return [
+    tool("github_identity", "GitHub account", "Show which github.com account the GitHub CLI is signed in as, and whether it is the expected one."),
+    tool("github_repo", "Repository details", "Read metadata of a configured repository, after the signed-in account matches the expected one.", { repo }),
+    tool("github_last_commit", "Latest commit", "Read the latest commit of a configured repository, after the signed-in account matches the expected one.", { repo }),
+    tool("github_open_pulls", "Open pull requests", "List open pull requests (PRs) in a configured repository, newest first. Pages start at 1 and contain up to 20 results.", { repo, page }),
+    tool("github_pull", "Pull request and checks", `Read a pull request (PR) in a configured repository, count checks on its latest commit and explain up to ${MAX_FAILED_CHECKS} failed ones with their summary and annotations. Counts cover up to 100 check runs. Check truncated before relying on them.`, { repo, number: POSITIVE_INTEGER }, ["number"]),
+    tool("github_search_pulls", "Search pull request titles", "Search open and closed pull requests (PRs) in a configured repository for a phrase in their titles. Use letters, numbers, spaces and punctuation from ._()-:!,?'. Up to 50 pages of 20 summaries.",
+      { repo, title: { type: "string", minLength: 1, maxLength: 100, pattern: "^(?=.*\\S)[\\p{L}\\p{N} ._():!,?'-]{1,100}$" }, page: { ...page, maximum: 50 } }, ["title"]),
+    tool("github_open_issues", "Open issues", "List open issues in a configured repository, newest first. Up to 50 pages of 20 summaries.", { repo, page: { ...page, maximum: 50 } }),
+    tool("github_issue", "Issue, comments and linked pull requests", "Read an issue in a configured repository with its state, description and timeline: comments, linked pull requests and other references, closing and reopening. Each page covers 30 timeline events, oldest first. Continue while more is true.", { repo, number: POSITIVE_INTEGER, page }, ["number"]),
+    tool("github_runs", "Workflow runs", "List GitHub Actions workflow runs in a configured repository with their times, newest first. Pages of 50. Pass event, such as pull_request, to keep one trigger.", { repo, event: { type: "string", pattern: "^[a-z_]{1,50}$" }, page }),
+    tool("github_run_jobs", "Workflow job timings", "Read the job timings of a GitHub Actions workflow run: how long each job and step of its latest attempt took. Pages of 30 jobs.", { repo, run: { ...POSITIVE_INTEGER, description: "The id from github_runs, or from the URL of a failed check." }, page }, ["run"]),
+    ...(paths.length > 0 ? [tool("github_read_file", "Repository file", `Read one selected small UTF-8 text file of ${repos[0]}, after the signed-in account matches the expected one.`, { path: { type: "string", enum: paths } }, ["path"])] : []),
+  ]
+}
+
+function argumentProblem({ properties, required = [] }, args = {}) {
+  if (!args || typeof args !== "object" || Array.isArray(args)) return "Pass the arguments as an object."
+  const missing = required.find(name => args[name] === undefined)
+  if (missing) return `Pass ${missing}.`
+  for (const [name, value] of Object.entries(args)) {
+    if (!Object.hasOwn(properties, name)) return `Unknown argument. This tool takes ${Object.keys(properties).join(", ") || "no arguments"}.`
+    const { type, enum: allowed, maximum = Infinity, pattern } = properties[name]
+    if (type === "integer" && !(positiveInteger(value) && value <= maximum)) return `Choose a positive whole number${maximum < Infinity ? ` up to ${maximum}` : ""} for ${name}.`
+    if (allowed && !allowed.includes(value)) return `Choose one of these for ${name}: ${allowed.join(", ")}.`
+    if (pattern && !(typeof value === "string" && new RegExp(pattern, "u").test(value))) return `The ${name} has characters or a length this tool does not accept.`
+  }
+}
 
 class Refusal extends Error {}
 
@@ -73,6 +88,9 @@ async function runGh(args) {
 
 const api = (path, filter) => ["api", "--hostname", "github.com", "--method", "GET", ...(filter ? ["--jq", filter] : []), path]
 const text = (value, max = 500) => (typeof value === "string" ? value.slice(0, max) : null)
+const prose = value => (value?.length > MAX_PROSE ? `${value.slice(0, MAX_PROSE)}\n[Cut at ${MAX_PROSE} characters]` : value ?? null)
+// GitHub can date the end of a skipped job or step before its start.
+const seconds = ({ started_at: start, completed_at: end }) => (start && end ? Math.max(0, (Date.parse(end) - Date.parse(start)) / 1000) : null)
 const gitSha = (value) => typeof value === "string" && /^[a-f0-9]{40}$/.test(value)
 
 function githubReader(target, run, objectCache) {
@@ -95,6 +113,9 @@ function githubReader(target, run, objectCache) {
       return JSON.parse(await run(args))
     } catch (error) {
       if (/rate limit/i.test(error?.stderr)) throw await quota(args.at(-1).startsWith("search/"))
+      const status = /\(HTTP (403|404)\)/.exec(error?.stderr)?.[1]
+      if (status === "403") throw new Refusal("403: GitHub refused this read. The signed-in account or its token lacks a permission this read needs.")
+      if (status === "404") throw new Refusal("404: GitHub found nothing here, or the signed-in account cannot see it.")
       throw new Refusal("GitHub CLI is unavailable, not signed in to github.com, or could not read this.")
     }
   }
@@ -119,7 +140,7 @@ function githubReader(target, run, objectCache) {
   const latestCommit = async (branch) => {
     const ref = branch ? `&sha=${encodeURIComponent(branch)}` : ""
     const [commit] = await read(api(`repos/${target.repo}/commits?per_page=1${ref}`))
-    if (!commit) throw new Refusal("The pinned repository has no commits.")
+    if (!commit) throw new Refusal("The repository has no commits.")
     checkRepositoryLink(commit.html_url, "github.com")
     return commit
   }
@@ -254,9 +275,7 @@ export async function publishGithubSkill(folder, { login, github: repo, yes, pr,
   }
 }
 
-export async function serveGithub({ login, repo, files = [], input = process.stdin, output = process.stdout, run = runGh }) {
-  const target = parseGithubTarget({ login, repo })
-  const paths = parseFiles(files)
+function githubHandlers(target, repos, run) {
   const { read, identity, verified, checkRepository, checkRepositoryLink, latestCommit, gitObject, directory } = githubReader(target, run, new Map())
   function pullSummary(pull) {
     checkRepository(pull.base?.repo?.full_name)
@@ -267,7 +286,34 @@ export async function serveGithub({ login, repo, files = [], input = process.std
     if (!positiveInteger(number) || !["open", "closed"].includes(state)) throw new Refusal("GitHub returned an unexpected pull request.")
     return { number, title: text(title), state: pull.merged ? "merged" : state, draft: draft === true, url: `https://github.com/${target.repo}/pull/${number}` }
   }
-  const handlers = {
+  function issueSummary(issue) {
+    checkRepositoryLink(issue.repository_url, "api.github.com", "repos/")
+    return {
+      number: issue.number, title: text(issue.title), state: issue.state, stateReason: issue.state_reason ?? null, author: issue.user?.login ?? null, labels: issue.labels.map(label => label.name),
+      comments: issue.comments, createdAt: issue.created_at, updatedAt: issue.updated_at, url: issue.html_url,
+    }
+  }
+  // An issue can be referenced from a repository the account sees but the operator did not configure. Only the count of those is told.
+  function timelineEntry({ event, actor, created_at: at, body, source }) {
+    const by = actor?.login ?? null
+    if (event === "commented") return { type: "comment", by, at, body: prose(body) }
+    if (event === "closed" || event === "reopened") return { type: event, by, at }
+    if (event !== "cross-referenced") return null
+    const { repository_url: link, number, title, state, html_url: url, pull_request: pull } = source.issue
+    const repo = repos.find(name => link?.toLowerCase() === `https://api.github.com/repos/${name}`.toLowerCase())
+    if (!repo) return { hidden: true }
+    return { type: pull ? "pull" : "issue", by, at, repo, number, title: text(title), state: pull?.merged_at ? "merged" : state, url }
+  }
+  async function failedCheck({ id, name, app, conclusion, html_url: url, output }) {
+    const annotations = output?.annotations_count > 0
+      ? await read(api(`repos/${target.repo}/check-runs/${id}/annotations?per_page=20`, "map({path, start_line, annotation_level, message})"))
+      : []
+    return {
+      name: text(name), app: text(app?.name), conclusion, url, title: text(output?.title), summary: prose(output?.summary),
+      annotations: annotations.map(item => ({ path: item.path, line: item.start_line, level: item.annotation_level, message: text(item.message) })),
+    }
+  }
+  return {
     async github_open_pulls({ page = 1 } = {}) {
       await verified()
       const pulls = await read(api(`repos/${target.repo}/pulls?state=open&per_page=20&page=${page}`, `map(${PULL_FIELDS})`))
@@ -295,7 +341,7 @@ export async function serveGithub({ login, repo, files = [], input = process.std
       if (summary.number !== number || !gitSha(headSha)) throw new Refusal("GitHub returned an unexpected pull request.")
       const { total_count: total, check_runs: runs } = await read(api(
         `repos/${target.repo}/commits/${headSha}/check-runs?filter=latest&per_page=100`,
-        "{total_count, check_runs: [.check_runs[] | {url, head_sha, status, conclusion}]}",
+        "{total_count, check_runs: [.check_runs[] | {id, name, url, html_url, head_sha, status, conclusion, app: {name: .app.name}, output: {title: .output.title, summary: .output.summary, annotations_count: .output.annotations_count}}]}",
       ))
       if (!Number.isSafeInteger(total) || !Array.isArray(runs) || total < runs.length) throw new Refusal("GitHub returned an unexpected check count.")
       const checks = { total, truncated: total > runs.length, pending: 0, conclusions: {} }
@@ -308,7 +354,64 @@ export async function serveGithub({ login, repo, files = [], input = process.std
           checks.conclusions[key] = (checks.conclusions[key] ?? 0) + 1
         }
       }
-      return { ...summary, headSha, checks }
+      const failed = runs.filter(run => run.status === "completed" && !PASSING.has(run.conclusion)).slice(0, MAX_FAILED_CHECKS)
+      return { ...summary, headSha, checks, failed: await Promise.all(failed.map(failedCheck)) }
+    },
+    async github_open_issues({ page = 1 } = {}) {
+      await verified()
+      const query = new URLSearchParams({ q: `repo:${target.repo} is:issue is:open`, sort: "created", per_page: "20", page: String(page) })
+      const data = await read(api(`search/issues?${query}`,
+        "{total_count, incomplete_results, items: [.items[] | {repository_url, number, title, state, state_reason, html_url, user: {login: .user.login}, labels: [.labels[] | {name}], comments, created_at, updated_at}]}",
+      ))
+      return { total: data.total_count, incomplete: data.incomplete_results || data.total_count > 1000, issues: data.items.map(issueSummary) }
+    },
+    async github_issue({ number, page = 1 }) {
+      await verified()
+      const issue = await read(api(`repos/${target.repo}/issues/${number}`,
+        "{repository_url, number, title, state, state_reason, html_url, user: {login: .user.login}, labels: [.labels[] | {name}], comments, created_at, updated_at, body}",
+      ))
+      const summary = issueSummary(issue)
+      const events = await read(api(`repos/${target.repo}/issues/${number}/timeline?per_page=30&page=${page}`,
+        "map({event, created_at, body, actor: {login: .actor.login}, source: {issue: (.source.issue | {repository_url, number, title, state, html_url, pull_request})}})",
+      ))
+      const timeline = events.map(timelineEntry).filter(Boolean)
+      return {
+        ...summary, body: prose(issue.body), timeline: timeline.filter(entry => !entry.hidden),
+        hiddenReferences: timeline.filter(entry => entry.hidden).length, more: events.length === 30,
+      }
+    },
+    async github_runs({ event, page = 1 } = {}) {
+      await verified()
+      const query = new URLSearchParams({ ...(event && { event }), per_page: "50", page: String(page) })
+      const data = await read(api(`repos/${target.repo}/actions/runs?${query}`,
+        "{total_count, workflow_runs: [.workflow_runs[] | {id, url, name, event, head_branch, head_sha, status, conclusion, run_attempt, created_at, run_started_at, updated_at}]}",
+      ))
+      return {
+        total: data.total_count,
+        runs: data.workflow_runs.map(run => {
+          checkRepositoryLink(run.url, "api.github.com", "repos/")
+          return {
+            id: run.id, workflow: text(run.name), event: run.event, branch: text(run.head_branch), headSha: run.head_sha, status: run.status, conclusion: run.conclusion,
+            attempt: run.run_attempt, createdAt: run.created_at, startedAt: run.run_started_at, updatedAt: run.updated_at,
+          }
+        }),
+      }
+    },
+    async github_run_jobs({ run, page = 1 }) {
+      await verified()
+      const data = await read(api(`repos/${target.repo}/actions/runs/${run}/jobs?per_page=30&page=${page}`,
+        "{total_count, jobs: [.jobs[] | {id, url, name, status, conclusion, started_at, completed_at, steps: [.steps[]? | {name, conclusion, started_at, completed_at}]}]}",
+      ))
+      return {
+        total: data.total_count,
+        jobs: data.jobs.map(job => {
+          checkRepositoryLink(job.url, "api.github.com", "repos/")
+          return {
+            id: job.id, name: text(job.name), status: job.status, conclusion: job.conclusion, startedAt: job.started_at, completedAt: job.completed_at, seconds: seconds(job),
+            steps: job.steps.map(step => ({ name: text(step.name), conclusion: step.conclusion, seconds: seconds(step) })),
+          }
+        }),
+      }
     },
     async github_read_file({ path }) {
       await verified()
@@ -353,13 +456,14 @@ export async function serveGithub({ login, repo, files = [], input = process.std
       return { sha: text(commit.sha, 64), subject: text(commit.commit?.message?.split("\n")[0]), date: text(commit.commit?.author?.date), url: text(commit.html_url) }
     },
   }
+}
 
-  const tools = paths.length === 0 ? TOOLS : [...TOOLS, {
-    name: "github_read_file",
-    description: "Read one selected small UTF-8 text file of the one pinned repository, after the signed-in account matches the expected one.",
-    inputSchema: { type: "object", properties: { path: { type: "string", enum: paths } }, required: ["path"], additionalProperties: false },
-    annotations: { title: "Repository file", ...READ_ONLY },
-  }]
+export async function serveGithub({ login, repo, files = [], input = process.stdin, output = process.stdout, run = runGh }) {
+  const targets = [repo].flat().map(name => parseGithubTarget({ login, repo: name }))
+  const repos = [...new Set(targets.map(target => target.repo))]
+  const paths = parseFiles(files)
+  const tools = githubTools(repos, paths)
+  const handlers = new Map(targets.map(target => [target.repo, githubHandlers(target, repos, run)]))
   const failure = (id, code, message) => ({ jsonrpc: "2.0", id, error: { code, message } })
   async function handle(message) {
     if (!message || typeof message !== "object" || Array.isArray(message) || message.jsonrpc !== "2.0" || typeof message.method !== "string") {
@@ -376,25 +480,12 @@ export async function serveGithub({ login, repo, files = [], input = process.std
     if (method === "tools/list") return ok({ tools })
     if (method !== "tools/call") return failure(id, -32601, "Method not found.")
     const args = params?.arguments
-    if (typeof params?.name !== "string" || !tools.some((tool) => tool.name === params.name)) return failure(id, -32602, "Unknown tool.")
-    const keys = args && typeof args === "object" && !Array.isArray(args) ? Object.keys(args) : null
-    if (params.name === "github_read_file") {
-      if (keys?.length !== 1 || keys[0] !== "path" || !paths.includes(args.path)) return failure(id, -32602, "Choose one of the allowed paths.")
-    } else if (params.name === "github_pull") {
-      if (keys?.length !== 1 || keys[0] !== "number" || !positiveInteger(args.number)) return failure(id, -32602, "Choose a positive pull request number.")
-    } else if (params.name === "github_search_pulls") {
-      if (!keys || keys.some(key => key !== "title" && key !== "page") || typeof args.title !== "string" ||
-          !args.title.trim() || !/^[\p{L}\p{N} ._():!,?'-]{1,100}$/u.test(args.title) ||
-          (args.page !== undefined && (!positiveInteger(args.page) || args.page > 50))) {
-        return failure(id, -32602, "Use a title phrase of 1–100 characters and a page from 1 to 50.")
-      }
-    } else if (params.name === "github_open_pulls") {
-      if (args !== undefined && (!keys || keys.some(key => key !== "page" || !positiveInteger(args.page)))) return failure(id, -32602, "Choose a positive page number.")
-    } else if (args !== undefined && (!keys || keys.length > 0)) {
-      return failure(id, -32602, "This tool takes no arguments.")
-    }
+    const tool = tools.find(tool => tool.name === params?.name)
+    if (!tool) return failure(id, -32602, "Unknown tool.")
+    const problem = argumentProblem(tool.inputSchema, args)
+    if (problem) return failure(id, -32602, problem)
     try {
-      return ok({ content: [{ type: "text", text: JSON.stringify(await handlers[params.name](args)) }] })
+      return ok({ content: [{ type: "text", text: JSON.stringify(await handlers.get(args?.repo ?? repos[0])[tool.name](args)) }] })
     } catch (error) {
       const message = error instanceof Refusal ? error.message : "The GitHub read failed."
       return ok({ isError: true, content: [{ type: "text", text: message }] })
