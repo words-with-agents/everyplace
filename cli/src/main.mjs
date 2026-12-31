@@ -1163,6 +1163,10 @@ export async function main(argv, { env = process.env, log = console.log, input =
     ])
     const current = readConfig(where.config)
     if (!current || pairingKey(current) !== pairingKey(config)) throw new Error("Pairing changed. Disconnect stopped.")
+    const { removeUnfinished, unfinishedWrites } = await import("./files.mjs")
+    const journal = unfinishedWrites(where.data)
+    // A sync or an unpair lost power while it wrote. No sync may be writing now.
+    if (existsSync(journal)) await (await import("./sync-revision.mjs")).withStoreLock(where.data, () => removeUnfinished(journal))
     if (existsSync(where.store)) {
       const backup = join(where.data, "backup-" + crypto.randomUUID())
       if ((await import("./models.mjs")).syncModels(where, {}).status !== "off") log("Check the local Codex model catalog before removing it.")

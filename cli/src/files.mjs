@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto"
-import { closeSync, existsSync, fchmodSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { appendFileSync, closeSync, existsSync, fchmodSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { performance } from "node:perf_hooks"
 
@@ -221,8 +221,58 @@ export function insideCheckout(dir) {
   }
 }
 
+const TEMPORARY = /^\.everyplace-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
+let noting
+
+export const unfinishedWrites = data => join(data, "unfinished-writes")
+
+/**
+ * Runs `work` and lists in `journal` each folder it puts a temporary file in, before the file is there. The list goes
+ * when `work` ends. After a power cut it stays, and `removeUnfinished` takes out what the cut left in those folders.
+ */
+export function noteWrites(journal, work) {
+  noting = { journal, folders: new Set() }
+  const mine = noting
+  try {
+    return work()
+  } finally {
+    noting = undefined
+    if (mine.folders.size) rmSync(journal, { force: true })
+  }
+}
+
+/** Call before a temporary file goes in `folder`. */
+export function noteFolder(folder) {
+  if (!noting || noting.folders.has(folder)) return
+  if (!noting.folders.size) mkdirSync(dirname(noting.journal), { recursive: true })
+  // A line that a full disk cut short ends here, so it cannot run into this one.
+  appendFileSync(noting.journal, `\n${folder}\n`, { mode: 0o600 })
+  noting.folders.add(folder)
+}
+
+/** Removes the temporary files of a sync or unpair that never finished. Nothing else in those folders has such a name. */
+export function removeUnfinished(journal) {
+  if (!existsSync(journal)) return
+  for (const folder of new Set(readFileSync(journal, "utf8").split("\n"))) {
+    if (!isAbsolute(folder)) continue
+    let names
+    try {
+      names = readdirSync(folder)
+    } catch (error) {
+      // The person removed the folder, or the line was cut short.
+      if (error.code === "ENOENT" || error.code === "ENOTDIR") continue
+      throw error
+    }
+    for (const name of names) {
+      if (TEMPORARY.test(name) && !lstatSync(join(folder, name)).isDirectory()) rmSync(join(folder, name))
+    }
+  }
+  rmSync(journal)
+}
+
 export function writeFile(path, text, mode = 0o600) {
   mkdirSync(dirname(path), { recursive: true })
+  noteFolder(dirname(path))
   const tmp = join(dirname(path), `.everyplace-${randomUUID()}`)
   const fd = openSync(tmp, "wx", 0o600)
   try {

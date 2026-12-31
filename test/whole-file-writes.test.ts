@@ -1,10 +1,13 @@
 import assert from "node:assert/strict"
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
+import fs, { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { syncBuiltinESMExports } from "node:module"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { basename, dirname, join } from "node:path"
 import { test, type TestContext } from "node:test"
 // @ts-expect-error plain JavaScript package
-import { createFile } from "../cli/src/files.mjs"
+import { apply } from "../cli/src/apply.mjs"
+// @ts-expect-error plain JavaScript package
+import { createFile, unfinishedWrites } from "../cli/src/files.mjs"
 // @ts-expect-error plain JavaScript package
 import { teleproxyService } from "../cli/src/teleproxy-service.mjs"
 import { diskFull } from "./disk-full.ts"
@@ -37,4 +40,62 @@ test("creating a file never replaces one that appeared first", (t) => {
   assert.throws(() => createFile(file, "theirs"), { code: "EEXIST" })
   assert.equal(readFileSync(file, "utf8"), "mine")
   assert.deepEqual(readdirSync(dir), ["notes.txt"])
+})
+
+const LEFTOVER = ".everyplace-3f2a9c1e-7b4d-4e8a-9c15-0d6e2f8a1b47"
+
+/** A computer with Claude Code and one synced skill, as a power cut left it: a temporary file in the skill and in Claude's folder. */
+function afterPowerCut(t: TestContext) {
+  const home = folder(t)
+  mkdirSync(join(home, ".claude"))
+  const data = join(home, "data")
+  const store = join(data, "workspace")
+  const sync = (body: string) => apply({ home, store, items: [{ kind: "skill", name: "backup", body }, { kind: "instruction", name: "AGENTS.md", body: "Run tests with fj." }] })
+  sync("First version.")
+  const skill = join(store, "skills", "backup")
+  writeFileSync(join(skill, LEFTOVER), "Second ver")
+  writeFileSync(join(home, ".claude", LEFTOVER), "half")
+  return { home, data, skill, sync }
+}
+
+test("the sync after a power cut removes the half-written files", (t) => {
+  const { home, data, skill, sync } = afterPowerCut(t)
+  // A full disk cut the first line short.
+  writeFileSync(unfinishedWrites(data), `/gone/fol\n${skill}\n\n${join(home, ".claude")}\n`)
+
+  assert.deepEqual(sync("Second version.").conflicts, [])
+  assert.equal(readFileSync(join(skill, "SKILL.md"), "utf8"), "Second version.")
+  assert.deepEqual(readdirSync(skill), ["SKILL.md"])
+  assert.deepEqual(readdirSync(join(home, ".claude")).filter(name => name.startsWith(".everyplace-")), [])
+  assert.equal(existsSync(unfinishedWrites(data)), false)
+})
+
+test("a file with a temporary name stays when no sync was cut short there", (t) => {
+  const { home, data, skill, sync } = afterPowerCut(t)
+  writeFileSync(unfinishedWrites(data), `${join(home, ".claude")}\n`)
+
+  sync("Second version.")
+  assert.equal(readFileSync(join(skill, LEFTOVER), "utf8"), "Second ver")
+  assert.equal(existsSync(join(home, ".claude", LEFTOVER)), false)
+})
+
+test("a sync names each folder before it puts a temporary file there, and forgets them when it ends", (t) => {
+  const home = folder(t)
+  mkdirSync(join(home, ".claude"))
+  const data = join(home, "data")
+  const open = fs.openSync
+  const opened: string[] = []
+  t.mock.method(fs, "openSync", (path: fs.PathLike, ...rest: [fs.OpenMode?, fs.Mode?]) => {
+    if (typeof path === "string" && basename(path).startsWith(".everyplace-")) {
+      opened.push(dirname(path))
+      assert.ok(readFileSync(unfinishedWrites(data), "utf8").split("\n").includes(dirname(path)), `${dirname(path)} is not listed`)
+    }
+    return open(path, ...rest)
+  })
+  syncBuiltinESMExports()
+  t.after(() => syncBuiltinESMExports())
+
+  apply({ home, store: join(data, "workspace"), items: [{ kind: "skill", name: "backup", body: "First version." }, { kind: "instruction", name: "AGENTS.md", body: "Run tests with fj." }] })
+  assert.ok(opened.includes(join(home, ".claude")) && opened.includes(join(data, "workspace", "skills", "backup")))
+  assert.equal(existsSync(unfinishedWrites(data)), false)
 })
