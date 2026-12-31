@@ -7,6 +7,7 @@ import { join } from "node:path"
 import { test } from "node:test"
 import { isHostError } from "fleetlink"
 import { createSpanRecorder, newTrace } from "fleetlink/trace"
+import { claudePool } from "../cli/src/files.mjs"
 import { startLink } from "../cli/src/link.mjs"
 import { createSender } from "../cli/src/link-send.mjs"
 import { CLAUDE_ID, CODEX_ID, SITE, at, cli, fixtures, freePort, line, pairDevice, until } from "./link-fixtures.mjs"
@@ -44,24 +45,24 @@ function setup(root) {
   const base = fixtures(root, work)
   const { env, where, project, claude, codex } = base
   for (const folder of ["demo", "other"]) mkdirSync(join(work, folder), { recursive: true })
-  const account = join(where.data, "accounts", "claude", "work")
+  const account = join(claudePool(where.home, env), "claude", "work")
   copyFileSync(new URL("../packages/teleproxy/src/claude-launch.mjs", import.meta.url), join(account, "launch.mjs"))
   chmodSync(join(account, "launch.mjs"), 0o700)
   const plain = join(project, `${PLAIN_ID}.jsonl`)
   const claudeRecord = (id, uuid, role, content) => line({ sessionId: id, cwd: join(work, "demo"), version: "2.0.0", type: role, uuid, parentUuid: null, timestamp: at(0), message: { role, content } })
   writeFileSync(plain, claudeRecord(PLAIN_ID, "p1", "user", "Plain session"))
-  const signedOut = join(where.data, "accounts", "claude", "gone", "projects", "-work-demo")
+  const signedOut = join(claudePool(where.home, env), "claude", "gone", "projects", "-work-demo")
   mkdirSync(signedOut, { recursive: true })
   writeFileSync(join(signedOut, `${SIGNED_OUT_ID}.jsonl`), claudeRecord(SIGNED_OUT_ID, "s1", "user", "Signed out"))
   // An account that links its `projects` to the home folder, as `teleproxy claude --launcher` leaves it.
-  const linked = join(where.data, "accounts", "claude", "linked")
+  const linked = join(claudePool(where.home, env), "claude", "linked")
   const shared = join(where.home, ".claude", "projects", "-work-demo", `${SHARED_ID}.jsonl`)
   mkdirSync(join(where.home, ".claude", "projects", "-work-demo"), { recursive: true })
   mkdirSync(linked)
   copyFileSync(join(account, "launch.mjs"), join(linked, "launch.mjs"))
   symlinkSync(join(where.home, ".claude", "projects"), join(linked, "projects"))
   writeFileSync(shared, claudeRecord(SHARED_ID, "h1", "user", "Shared session"))
-  writeFileSync(join(where.data, "accounts", "claude", "auto.mjs"), FAKE, { mode: 0o755 })
+  writeFileSync(join(claudePool(where.home, env), "claude", "auto.mjs"), FAKE, { mode: 0o755 })
 
   const bin = join(root, "bin")
   const log = join(root, "log")
@@ -212,7 +213,7 @@ test("T3 gets a message while the session's transcript is still being read", asy
   const root = mkdtempSync(join(tmpdir(), "everyplace-link-send-t3-"))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const { env, where, calls } = setup(root)
-  const sender = createSender({ env, home: where.home, pool: join(where.data, "accounts"), t3Dir: join(where.home, ".t3"), recorder: createSpanRecorder({ sink() {} }), logger: { info() {}, warn() {} } })
+  const sender = createSender({ env, home: where.home, pool: claudePool(where.home, env), t3Dir: join(where.home, ".t3"), recorder: createSpanRecorder({ sink() {} }), logger: { info() {}, warn() {} } })
   const follows = []
   const sessions = {
     entry: id => ({ id, tool: "claude", t3: { threadId: "thread-1" } }),
