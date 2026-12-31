@@ -120,14 +120,26 @@ async function serve(where, root, config, { input, output, post }) {
   return 0
 }
 
+class InvalidRequest extends Error {
+  constructor() {
+    super("Invalid restore request.")
+  }
+}
+
 async function receive(where, config, request, { log, post }, signal, unreachableHosts) {
   const [{ hostProblem, sshRun, standardPlaces }, { withExecSignal }, { inspect }] = await Promise.all([
     loadHosts(), loadExec(), loadBundleFiles(),
   ])
   const saved = readFileSync(request, "utf8")
-  const { name, host, source, revision, target } = JSON.parse(saved)
+  let details
+  try {
+    details = JSON.parse(saved)
+  } catch {
+    throw new InvalidRequest()
+  }
+  const { name, host, source, revision, target } = details ?? {}
   if (config.machineId !== target || !SKILL_NAME.test(name) || !MACHINE.test(source) || !DIGEST.test(revision) || hostProblem(host))
-    throw new Error("Invalid restore request.")
+    throw new InvalidRequest()
   if (unreachableHosts?.has(host)) return -1
   const peer = await post(config.server, "/api/device/bundle-ticket", { source, revision }, config.token, "error", AbortSignal.timeout(10_000))
   const input = JSON.stringify({ name, peer })
@@ -145,7 +157,14 @@ async function receive(where, config, request, { log, post }, signal, unreachabl
     return 2
   }
   const files = new Map()
-  for (const [path, data, execute] of JSON.parse(run.stdout)) {
+  let entries
+  try {
+    entries = JSON.parse(run.stdout)
+  } catch {
+    throw new Error("Check the source computer’s SSH shell for extra output before the bundle.")
+  }
+  if (!Array.isArray(entries)) throw new Error("Invalid bundle from the source computer.")
+  for (const [path, data, execute] of entries) {
     if (files.has(path) || !isCanonicalBase64(data) || !Number.isInteger(execute) || (execute & 0o111) !== execute)
       throw new Error("Invalid bundle file.")
     files.set(path, { bytes: Buffer.from(data, "base64"), execute })
@@ -191,7 +210,7 @@ export async function retryBundles(where, config, io, signal, backoff) {
       if (signal.aborted) return
       recordFailure(name)
       // A removed computer or a broken request stays so until someone asks for the restore again.
-      const stale = error?.status === 404 || error instanceof SyntaxError
+      const stale = error?.status === 404 || error instanceof InvalidRequest
       io.log("Could not verify or install " + name + ". " + (stale ? "Check the restore request." : toolFailure("Restoring it", error)))
     }
   }

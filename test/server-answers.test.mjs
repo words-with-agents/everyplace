@@ -166,3 +166,29 @@ test("a tool that cannot reach Everyplace says so", async () => {
   assert.match(toolFailure("get_claude_fallback", new DOMException("late", "TimeoutError")), /could not reach Everyplace/)
 })
 })
+
+test("unrelated JSON never confirms a change or an account's link status", async t => {
+  let answer
+  t.mock.method(globalThis, "fetch", async () => Response.json(answer))
+  for (const body of [null, {}, { ok: false, enabled: false, accountSelection: { claude: "old" } }]) {
+    answer = body
+    const { run, where } = paired(t, "https://example.test")
+    for (const args of [["link", "on"], ["accounts", "use", "claude", "auto"], ["unpair"]]) {
+      const result = await run(args)
+      assert.equal(result.code, 1, args.join(" "))
+      assert.match(result.text, /in a format this CLI does not read/)
+    }
+    assert.ok(existsSync(where.config))
+    if (body?.enabled === undefined) assert.match((await run(["status"])).text, /Session link: unknown/)
+  }
+})
+
+test("an approval without a token leaves the computer unpaired", async t => {
+  t.mock.method(globalThis, "fetch", async () => Response.json({}))
+  const { run, where } = paired(t, "https://example.test")
+  rmSync(where.config)
+  const input = new PassThrough()
+  input.end("device-code\n")
+  assert.match((await run(["pair", "--device-code-stdin"], { input })).text, /in a format this CLI does not read/)
+  assert.ok(!existsSync(where.config))
+})

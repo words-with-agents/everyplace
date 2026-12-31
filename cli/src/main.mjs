@@ -253,7 +253,7 @@ async function post(server, path, body, token, redirect, signal, answerWithin) {
     if (res.ok) throw error
     return {}
   })
-  if (!res.ok) throw new ApiError(res.status, data.message || data.statusText || `${res.status} ${res.statusText}`)
+  if (!res.ok) throw new ApiError(res.status, data?.message || data?.statusText || `${res.status} ${res.statusText}`)
   return data
 }
 
@@ -695,7 +695,8 @@ export async function main(argv, { env = process.env, log = console.log, input =
     const siteOrigin = pairingOrigin(env.EVERYPLACE_SERVER || config?.server || HOSTED_ORIGIN)
     const share = async (enabled) => {
       if (!config) throw new Error("This computer isn't paired, so it can't change session sharing for the account. Run everyplace pair first.")
-      await post(config.server, "/api/device/share-sessions", { enabled }, config.token)
+      const answer = await post(config.server, "/api/device/share-sessions", { enabled }, config.token)
+      if (answer?.enabled !== enabled) throw new UnreadableAnswer()
       const { saveSessionPolicy } = await import("./link-policy.mjs")
       saveSessionPolicy(where, config, { shareSessions: enabled }, true)
     }
@@ -1028,7 +1029,10 @@ export async function main(argv, { env = process.env, log = console.log, input =
           // Only an answer from the server says anything about the pairing. A busy computer can miss one, so it is asked twice.
           const computers = await read().catch(error => {
             if (error instanceof ApiError) throw error
-            return read().catch(again => { throw again instanceof ApiError ? again : Object.assign(again, { unanswered: true }) })
+            return read().catch(again => {
+              if (unreached(error) && unreached(again)) again.unanswered = true
+              throw again
+            })
           })
           checks.checkPairing(config, true)
           return computers
@@ -1104,7 +1108,8 @@ export async function main(argv, { env = process.env, log = console.log, input =
     const config = readConfig(where.config)
     if (!config) return 0
     try {
-      await post(config.server, "/api/device/unpair", {}, config.token)
+      const answer = await post(config.server, "/api/device/unpair", {}, config.token)
+      if (answer?.ok !== true) throw new UnreadableAnswer()
     } catch (error) {
       if (!(error instanceof ApiError && error.status === 401)) throw error
     }
@@ -1207,7 +1212,11 @@ export async function main(argv, { env = process.env, log = console.log, input =
     for (const { agent, dir, mine, elsewhere, skipped } of skillCounts(where.store, where.home))
       log(`${agent[0].toUpperCase() + agent.slice(1)} skills: ${mine} from Everyplace, ${elsewhere} from elsewhere${skipped ? `, ${skipped} skipped without permission to open` : ""} (${dir})`)
     const sessions = await post(config.server, "/api/device/share-sessions", {}, config.token, "error", AbortSignal.timeout(5000))
-      .then(({ enabled }) => `${enabled ? "on" : "off"} for this account`, error => `unknown. ${toolFailure("Reading it", error)}`)
+      .then(answer => {
+        if (typeof answer?.enabled !== "boolean") throw new UnreadableAnswer()
+        return `${answer.enabled ? "on" : "off"} for this account`
+      })
+      .catch(error => `unknown. ${toolFailure("Reading it", error)}`)
     log(`Session link: ${sessions}`)
     return 0
   }

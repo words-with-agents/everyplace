@@ -2303,6 +2303,8 @@ test("list_computers reads current preferences only for the paired profile and n
   assert.deepEqual(JSON.parse(retried.result.content[0].text), targets)
   assert.deepEqual(JSON.parse(cutOff.result.content[0].text), targets)
   assert.equal(silent.result.content[0].text, "Could not read computer preferences, because Everyplace did not answer twice. This says nothing about the pairing. Retry once.")
+  answers.push(() => new Response("<html>"), () => new Response("<html>"))
+  assert.match((await ask()).result.content[0].text, /in a format this CLI does not read/)
   reads = 0
   t.mock.method(globalThis, "fetch", async () => (reads++, Response.json({ message: "Unauthorized" }, { status: 401 })))
   const [refused] = await run([request("list_computers")], ["--codex-home", home])

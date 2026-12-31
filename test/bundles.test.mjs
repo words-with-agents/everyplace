@@ -610,6 +610,11 @@ test("retryBundles skips unreachable hosts within a pass and applies per-request
   // Immediate third pass skips both because both are in backoff.
   await retryBundles(where, config, io, new AbortController().signal, backoff)
   assert.equal(readFileSync(attempts, "utf8"), "hit\nhit\n")
+
+  writeFileSync(ssh, 'console.log("Login banner")')
+  const lines = []
+  await retryBundles(where, config, { ...io, log: line => lines.push(line) }, new AbortController().signal)
+  assert.match(lines[0], /SSH shell/)
 })
 
 test("serve rechecks approval after loading the bundle reader", async t => {
