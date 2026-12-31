@@ -161,6 +161,9 @@ function writeBlock({ file, text, ours, home, undoInstructions }) {
   }
   if (!updated && (saved === "new" || !saved)) {
     rmSync(file)
+    undoInstructions?.push(() => {
+      if (!lstatSync(file, { throwIfNoEntry: false })) writeFile(file, bytes(current), stat.mode & 0o7777)
+    })
     return { removed: true }
   }
   writeFile(file, bytes(updated), stat ? stat.mode & 0o7777 : undefined)

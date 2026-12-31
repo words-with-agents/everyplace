@@ -452,18 +452,23 @@ test("a failed manifest save restores managed instructions and removes new block
   writeFileSync(codex, "# Mine\n")
   sync("Original.")
   const before = readFileSync(codex, "utf8")
+  const managed = setup(t)
+  managed.sync("Original.")
+  const original = readFileSync(managed.claude, "utf8")
   const rename = fs.renameSync
   fs.renameSync = (from, to) => {
-    if (to === join(store, ".everyplace-manifest.json")) throw new Error("manifest save failed")
+    if (to === join(store, ".everyplace-manifest.json") || to === join(managed.store, ".everyplace-manifest.json")) throw new Error("manifest save failed")
     rename(from, to)
   }
   syncBuiltinESMExports()
   try {
     assert.throws(() => apply({ home, store, items: [{ kind: "skill", name: "backup", body: "Back up." }, instruction("Run tests.")] }), /manifest save failed/)
+    assert.throws(() => managed.sync(""), /manifest save failed/)
   } finally {
     fs.renameSync = rename
     syncBuiltinESMExports()
   }
+  assert.equal(readFileSync(managed.claude, "utf8"), original)
   assert.equal(existsSync(claude), false)
   assert.equal(readFileSync(codex, "utf8"), before)
   detach(store)
