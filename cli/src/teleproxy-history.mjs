@@ -194,7 +194,7 @@ export function compact(db, now = Date.now()) {
 
 export const clampLimit = (value, max) => Math.min(Math.max(1, Math.floor(value)), max)
 
-function readSnapshotDays(db, { account, start, to, after, afterAccount, limit }) {
+function rollUpDays(db, { account, start, to, after, afterAccount, limit }) {
   // Single-account seeks PK (account_id, hour); wide multi-account scans WITHOUT ROWID PK
   // sequentially (+hour bypasses snapshots_hour); narrow windows use snapshots_hour.
   const where = account
@@ -221,6 +221,24 @@ function readSnapshotDays(db, { account, start, to, after, afterAccount, limit }
     JOIN snapshots s ON s.account_id = g.account_id AND s.hour = g.last_hour
     ORDER BY g.day, g.account_id
   `).all(...whereArgs, after, afterAccount, limit)
+}
+
+function readSnapshotDays(db, query) {
+  if (query.account) return rollUpDays(db, query)
+  const { start, to, after, afterAccount, limit } = query
+  // Skip gaps and use the first populated day to estimate how many more days fit on the page.
+  const next = db.prepare("SELECT hour FROM snapshots WHERE hour >= ? AND hour <= ? ORDER BY hour LIMIT 1")
+  const rows = []
+  for (let from = start, days = 1; rows.length < limit;) {
+    const first = next.get(from, to)?.hour
+    if (first === undefined) break
+    from = (Math.floor(first / DAY) + days) * DAY
+    const found = rollUpDays(db, { start: first, to: Math.min(to, from - 1), after, afterAccount, limit: limit - rows.length })
+    rows.push(...found)
+    // The cursor can leave a single account in the first day, so never grow more than four times at once.
+    days = Math.min(days * 4, Math.ceil((limit - rows.length) * days / Math.max(1, found.length)))
+  }
+  return rows
 }
 
 /** Rows between `from` and `to` (ms). `hour` reads the hourly table; `day` also folds in the hours not yet compacted. */

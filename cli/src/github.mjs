@@ -14,6 +14,12 @@ const positiveInteger = value => Number.isSafeInteger(value) && value > 0
 const PASSING = new Set(["success", "neutral", "skipped"])
 const MAX_FAILED_CHECKS = 10
 const MAX_PROSE = 4000
+const CHECK_FIELDS = `{total_count, check_runs: [.check_runs[] |
+  {url, head_sha, status, conclusion} +
+  (if .status == "completed" and (.conclusion as $c | ${JSON.stringify([...PASSING])} | index($c) == null)
+   then {id, name, html_url, app: {name: .app.name},
+     output: {title: .output.title[:500], summary: .output.summary[:${MAX_PROSE + 1}], annotations_count: .output.annotations_count}}
+   else {} end)]}`
 const MAX_FILE_BYTES = 64 * 1024
 const MAX_GIT_OBJECTS = 256
 const MAX_IN_FLIGHT = 4
@@ -98,7 +104,8 @@ const gitSha = (value) => typeof value === "string" && /^[a-f0-9]{40}$/.test(val
 function githubReader(target, run, objectCache) {
   // A used-up quota fails every REST read while the sign-in is fine. The status comes first, so a gateway can tell it from a sign-in problem.
   // Search has a quota of its own, so its reset time is read from there and never from the one for other reads.
-  const quota = async (search) => {
+  const probes = new Map()
+  const inspectQuota = async (search) => {
     let left
     try {
       // GitHub does not count this read against the quota.
@@ -109,6 +116,10 @@ function githubReader(target, run, objectCache) {
       : "is limited for a few minutes"
     const other = search ? "other reads have their own quota" : "GraphQL has its own quota"
     return new Refusal(`429: GitHub's ${search ? "search" : "REST"} quota for this account ${until}. The sign-in is fine, and ${other}.`)
+  }
+  const quota = (search) => {
+    if (!probes.has(search)) probes.set(search, inspectQuota(search).finally(() => probes.delete(search)))
+    return probes.get(search)
   }
   const read = async (args) => {
     try {
@@ -350,7 +361,7 @@ function githubHandlers(target, repos, run) {
       if (summary.number !== number || !gitSha(headSha)) throw new Refusal("GitHub returned an unexpected pull request.")
       const { total_count: total, check_runs: runs } = await read(api(
         `repos/${target.repo}/commits/${headSha}/check-runs?filter=latest&per_page=100`,
-        `{total_count, check_runs: [.check_runs[] | {id, name, url, html_url, head_sha, status, conclusion, app: {name: .app.name}, output: {title: .output.title[:500], summary: .output.summary[:${MAX_PROSE + 1}], annotations_count: .output.annotations_count}}]}`,
+        CHECK_FIELDS,
       ))
       if (!Number.isSafeInteger(total) || !Array.isArray(runs) || total < runs.length) throw new Refusal("GitHub returned an unexpected check count.")
       const checks = { total, truncated: total > runs.length, pending: 0, conclusions: {} }
