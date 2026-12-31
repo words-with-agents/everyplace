@@ -19,7 +19,7 @@ const pending = ref(false)
 const settingUp = ref(false)
 const setupFailed = ref(false)
 const failed = ref(false)
-const unsent = ref(false)
+const unconfirmed = ref(false)
 const saveFailed = ref(false)
 const accessMayHaveChanged = ref(false)
 const { data: listed, status, refresh } = await useFetch<{ workspaces: ConsentWorkspace[] }>("/api/workspaces/access")
@@ -45,7 +45,7 @@ async function setUpWorkspaces() {
 }
 
 async function answer(accept: boolean) {
-  if (unsent.value || pending.value || settingUp.value || (accept && (!ready.value || (canAsk && onlyRead.value && !readingScope)))) return
+  if (unconfirmed.value || pending.value || settingUp.value || (accept && (!ready.value || (canAsk && onlyRead.value && !readingScope)))) return
   pending.value = true
   saveFailed.value = false
   try {
@@ -66,9 +66,9 @@ async function answer(accept: boolean) {
       choices.value = {}
       await refresh()
     } else if (result.error?.status === 400) failed.value = true
-    else if (!result.data?.url) unsent.value = true
+    else if (!result.data?.url) unconfirmed.value = true
   } catch {
-    unsent.value = true
+    unconfirmed.value = true
   } finally {
     pending.value = false
   }
@@ -82,7 +82,7 @@ async function answer(accept: boolean) {
       <p role="alert">This request is invalid or has expired. Start again from your agent.</p>
       <p v-if="accessMayHaveChanged">Profile access changes may already be in effect for agents you previously authorized. Review Agent access under Library settings.</p>
     </template>
-    <p v-else-if="unsent" role="alert">Your answer didn’t go through. Reload this page and try again.{{ accessMayHaveChanged ? " Some profile access changes may already be in effect." : "" }}</p>
+    <p v-else-if="unconfirmed" role="alert">We couldn’t confirm your answer. Review connected agents in Settings under Sign-in before you reload and try again.{{ accessMayHaveChanged ? " Some profile access changes may already be in effect." : "" }}</p>
     <template v-else>
       <template v-if="services">
         <p class="wrap-anywhere">You’re signed in as <strong>{{ email }}</strong>. Continue only if you just gave your assistant the text from Everyplace, or asked it to connect. You go back to <strong>{{ onThisComputer ? "a program on this computer" : target?.host || target?.protocol }}</strong>.</p>

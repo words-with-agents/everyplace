@@ -86,6 +86,7 @@ function toggle(id: string) {
         <UiInput v-model="query" type="search" class="min-w-0 flex-1" placeholder="Search plugins" aria-label="Search plugins" />
         <UiButton :variant="savedOnly ? 'subtle' : 'ghost'" icon="i-lucide-bookmark" :label="'Saved · ' + saved.length" :aria-pressed="savedOnly" @click="savedOnly = !savedOnly" />
       </div>
+      <LazyEveryplaceLoadError v-if="status === 'error' || listingStatus === 'error'" title="Couldn’t load the full plugin catalog" @retry="retryCatalog" />
       <ul class="divide-y divide-default">
         <li v-for="plugin in visible" :key="plugin.id" class="flex items-center gap-2">
           <button type="button" class="group flex min-w-0 flex-1 items-center gap-3 py-3 text-left" @click="setupIds = [plugin.id]">
@@ -113,8 +114,7 @@ function toggle(id: string) {
         :label="`Load more (${matching.length - limit} remaining)`"
         @click="limit += pageSize"
       />
-      <LazyEveryplaceLoadError v-if="(status === 'error' || listingStatus === 'error') && !matching.length" title="Couldn’t load the plugins" @retry="retryCatalog" />
-      <p v-else-if="status === 'success' && listingStatus === 'success' && !matching.length" class="py-6 text-center text-sm text-muted" role="status">
+      <p v-if="status === 'success' && listingStatus === 'success' && !matching.length" class="py-6 text-center text-sm text-muted" role="status">
         {{ savedOnly && !saved.length ? 'No plugins saved in this browser.' : 'No matching plugins.' }}
       </p>
     </main>

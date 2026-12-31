@@ -20,6 +20,7 @@ import * as entryRoute from "../app/utils/entry-route.ts"
 import * as linkEmbed from "../shared/link-embed.ts"
 import * as valibot from "valibot"
 import * as teleproxy from "../shared/teleproxy.ts"
+import * as aiPlugins from "../packages/ai-plugins/src/index.ts"
 import { decodeCatalogSnapshot } from "../app/utils/connection-catalog.ts"
 import * as connectionMigration from "../app/utils/connection-migration.ts"
 import { authErrorText } from "../app/composables/useSession.ts"
@@ -113,7 +114,7 @@ for (const status of [401, 429, 500, undefined])
       useFetch: async () => ({ data: vue.ref({ workspaces: [{ id: "ws", name: "Work", access: "read" }] }), status: vue.ref("success"), refresh() {} }), useMounted: () => vue.ref(true),
     }
     const modules = { "~/utils/consent-access": consentAccess, "#shared/service-scope": serviceScope }
-    assert.match(await click(loaded("../account/AgentConsent.vue", globals, modules), { email: "a@b.c" }, "Allow access"), /Your answer didn’t go through\. Reload this page/)
+    assert.match(await click(loaded("../account/AgentConsent.vue", globals, modules), { email: "a@b.c" }, "Allow access"), /We couldn’t confirm your answer\. Review connected agents/)
   })
 
 for (const [what, error, sentence] of causes) {
@@ -193,8 +194,8 @@ for (const [connected, status, message] of [[true, 500, "Server error"], [false,
 test("plugins that did not load are not \"No matching plugins\"", async () => {
   const page = loaded("PluginCatalog.vue", {
     useHead() {}, prioritizeText() {}, injectHead() {}, useFetch: (url: string) => ({ data: vue.shallowRef(), status: vue.ref(url === "/plugin-catalog.json" ? "error" : "success"), error: vue.ref(failure(500, "Server error")), refresh() {} }), useLocalStorage: () => vue.ref([]),
-  }, { "@everyplace/ai-plugins": { publicCatalog: () => [], pluginSetup() {} }, "~~/shared/chat": { chats: {} }, "~/utils/connection-catalog": { decodeCatalogSnapshot, logoStyle() {}, logoSpriteVersion: "1" } })
-  assert.match(await show(page, {}, { EveryplacePublicHeader: { render: () => null }, UiModal: { render: () => null }, UiIcon: { render: () => null }, LazyEveryplaceLoadError: { props: ["title"], render(this: { title: string }) { return this.title } } }), /Couldn’t load the plugins/)
+  }, { "@everyplace/ai-plugins": aiPlugins, "~~/shared/chat": { chats: {} }, "~/utils/connection-catalog": { decodeCatalogSnapshot, logoStyle() {}, logoSpriteVersion: "1" } })
+  assert.match(await show(page, {}, { EveryplacePublicHeader: { render: () => null }, UiModal: { render: () => null }, UiIcon: { render: () => null }, LazyEveryplaceLoadError: { props: ["title"], render(this: { title: string }) { return this.title } } }), /Couldn’t load the full plugin catalog/)
 })
 
 test("a refused or failed approval shows the server's reason", async () => {
