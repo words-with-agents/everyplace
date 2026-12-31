@@ -31,6 +31,10 @@ export type Account = Candidate & {
   checked?: number
   checkAfter?: number
   needsLogin?: boolean
+  /** The token the provider refused before its expiry date. The next use renews it. */
+  rejected?: Credentials
+  /** The token that renewal produced. A 401 on it asks for a sign-in. */
+  retried?: Credentials
   usageBlockedUntil?: number
 }
 
@@ -171,6 +175,7 @@ async function renew(account: Account, clientId: string, http: typeof fetch) {
     expired: new Date(expires).toISOString() }
   if ((await readAsync(account.path)).refresh_token !== (account.savedRefresh ?? current.refresh_token)) throw new Error("Subscription changed")
   // The provider already retired the old grant, so memory keeps the new one even when the save fails.
+  if (account.rejected === current) account.retried = next
   account.credentials = next
   account.expiresAt = expires
   account.expiresAtRaw = next.expired
@@ -188,7 +193,7 @@ async function renew(account: Account, clientId: string, http: typeof fetch) {
 
 export async function fresh(account: Account, env: NodeJS.ProcessEnv, http: typeof fetch, marginMs = 60_000) {
   if (account.needsLogin) throw new Error("Sign in again")
-  const expires = accountExpiresAt(account)
+  const expires = account.rejected === account.credentials ? 0 : accountExpiresAt(account)
   if (expires > Date.now() + marginMs) return
   const id = env.TELEPROXY_CODEX_CLIENT_ID
   if (!id || env.TELEPROXY_POOL_READ_ONLY === "1") {
@@ -198,6 +203,24 @@ export async function fresh(account: Account, env: NodeJS.ProcessEnv, http: type
   }
   account.refreshing ??= renew(account, id, http).finally(() => { account.refreshing = undefined })
   await account.refreshing
+}
+
+/**
+ * The provider answered 401 to `credentials`. Its tokens can stop working before the date they carry, so the first 401
+ * leaves the subscription signed in and makes its next use renew the grant. Returns true when the caller may send again.
+ * A revoked grant fails that renewal, and a renewed token that is refused too asks for a sign-in.
+ */
+export function rejected(account: Account, credentials: Credentials, env: NodeJS.ProcessEnv) {
+  if (account.credentials !== credentials) {
+    // Another request may have already renewed this exact token while the 401 was in flight.
+    return account.rejected === credentials && account.retried === account.credentials
+  }
+  if (account.retried === credentials || !env.TELEPROXY_CODEX_CLIENT_ID || env.TELEPROXY_POOL_READ_ONLY === "1") {
+    account.needsLogin = true
+    return false
+  }
+  account.rejected = credentials
+  return true
 }
 
 export function logout(account: Account) {
