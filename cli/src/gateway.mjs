@@ -15,6 +15,7 @@ import { serveTools } from "./mcp-stdio.mjs"
 import { containsSecret } from "./redaction.mjs"
 import { quotaRefusal, rejection, rejectionMessage, safeReason } from "./rejection.mjs"
 import { computerUseInstructions } from "./computer-use.mjs"
+import { toolFailure as answerFailure } from "./usage/failure.mjs"
 import { rankEntries, skillsTool } from "./gateway-data.mjs"
 
 const path = { type: "string", description: "An exact server.tool path returned by search." }
@@ -982,7 +983,9 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
         } catch (error) {
           return failure(error?.unanswered
             ? "Could not read computer preferences, because Everyplace did not answer twice. This says nothing about the pairing. Retry once."
-            : "Could not read computer preferences. Check the pairing and connection before choosing a computer.")
+            : [401, 403].includes(error?.status)
+              ? "Could not read computer preferences. Check the pairing and connection before choosing a computer."
+              : answerFailure("Reading computer preferences", error))
         }
       }
       const writing = name === "write"

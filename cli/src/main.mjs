@@ -7,6 +7,7 @@ import { setTimeout as sleep } from "node:timers/promises"
 import { fileURLToPath } from "node:url"
 import { parseArgs, promisify } from "node:util"
 import { HOSTED_ORIGIN, npxCli, pairingOrigin } from "./origin.mjs"
+import { toolFailure, unreached, UnreadableAnswer } from "./usage/failure.mjs"
 
 const HELP = `everyplace: your Everyplace skills, scripts, instructions and connections on this computer
 
@@ -231,9 +232,10 @@ export class ApiError extends Error {
   }
 }
 
-// With `whole`, a 200 whose body cannot be read fails instead of counting as an empty answer.
+const readJson = res => res.json().catch(error => { throw error instanceof SyntaxError ? new UnreadableAnswer() : error })
+
 // `answerWithin` limits the wait for the response to start, so a slow download that keeps arriving is never cut off.
-async function post(server, path, body, token, redirect, signal, whole, answerWithin) {
+async function post(server, path, body, token, redirect, signal, answerWithin) {
   const control = answerWithin ? new AbortController() : undefined
   const timer = control && setTimeout(() => control.abort(new DOMException("The server did not answer", "TimeoutError")), answerWithin)
   let res
@@ -247,8 +249,8 @@ async function post(server, path, body, token, redirect, signal, whole, answerWi
   } finally {
     clearTimeout(timer)
   }
-  const data = await res.json().catch(error => {
-    if (whole && res.ok) throw error
+  const data = await readJson(res).catch(error => {
+    if (res.ok) throw error
     return {}
   })
   if (!res.ok) throw new ApiError(res.status, data.message || data.statusText || `${res.status} ${res.statusText}`)
@@ -438,7 +440,7 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
     modelSettings: true, ...(setup.claudeAccounts && { claudeFallback: true }), accountSelection: true, cua: true, setup, skillTargets: true, connectionTargets: true, skillFiles: true,
   }
   // Nothing was applied if this fails, so the caller may keep `since`.
-  const ask = (held) => post(config.server, "/api/device/sync", { applied, since: held?.revision ?? since, ...(held && { holdsItems: true }), ...state, agentFiles: before.agentFiles }, config.token, undefined, undefined, true, SYNC_ANSWER_MS)
+  const ask = (held) => post(config.server, "/api/device/sync", { applied, since: held?.revision ?? since, ...(held && { holdsItems: true }), ...state, agentFiles: before.agentFiles }, config.token, undefined, undefined, SYNC_ANSWER_MS)
     .catch(error => { throw Object.assign(error, { unapplied: true }) })
   let res = await ask(watchCache?.held)
   if (watchCache?.held && res.items?.some(entry => entry.held)) {
@@ -551,7 +553,7 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
       watchCache.skills = { stamp: afterSkills.stamp, value: nextSetup.skills, at: Date.now() }
     }
   }
-  const confirmed = await post(config.server, "/api/device/sync", { applied: revision, since: res.revision, conflict, doctor, doctorMcp, doctorFiles, doctorDisk, ...state, modelReport, setup: nextSetup, agentFiles: after.agentFiles }, config.token, undefined, undefined, true, SYNC_ANSWER_MS)
+  const confirmed = await post(config.server, "/api/device/sync", { applied: revision, since: res.revision, conflict, doctor, doctorMcp, doctorFiles, doctorDisk, ...state, modelReport, setup: nextSetup, agentFiles: after.agentFiles }, config.token, undefined, undefined, SYNC_ANSWER_MS)
   checkSyncPairing(file, config)
   saveSessionPolicy(where, config, confirmed)
   saveCua(confirmed)
@@ -908,7 +910,8 @@ export async function main(argv, { env = process.env, log = console.log, input =
       const response = await fetch(new URL("/api/device/teleproxy", config.server), {
         headers: { authorization: `Bearer ${config.token}` }, redirect: "error", signal: AbortSignal.timeout(10_000),
       })
-      if (!response.ok || (await response.json()).machineId !== (values.machine ?? config.machineId))
+      if (!response.ok && response.status !== 403) throw new Error(toolFailure("Checking the primary server", response))
+      if (!response.ok || (await readJson(response)).machineId !== (values.machine ?? config.machineId))
         throw new Error("Check the selected primary server in Library → Teleproxy and copy a fresh command.")
       if (sharing) {
         const { shareQuotas } = await import("./teleproxy.mjs")
@@ -1021,7 +1024,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
       if (config && !checks.isSkillsOnly() && readFileSync(marker, "utf8") === files.pairingKey(config)) {
         cua = async () => {
           checks.checkPairing(config, true)
-          const read = () => post(config.server, "/api/device/cua", {}, config.token, "error", AbortSignal.timeout(8000), true)
+          const read = () => post(config.server, "/api/device/cua", {}, config.token, "error", AbortSignal.timeout(8000))
           // Only an answer from the server says anything about the pairing. A busy computer can miss one, so it is asked twice.
           const computers = await read().catch(error => {
             if (error instanceof ApiError) throw error
@@ -1204,8 +1207,8 @@ export async function main(argv, { env = process.env, log = console.log, input =
     for (const { agent, dir, mine, elsewhere, skipped } of skillCounts(where.store, where.home))
       log(`${agent[0].toUpperCase() + agent.slice(1)} skills: ${mine} from Everyplace, ${elsewhere} from elsewhere${skipped ? `, ${skipped} skipped without permission to open` : ""} (${dir})`)
     const sessions = await post(config.server, "/api/device/share-sessions", {}, config.token, "error", AbortSignal.timeout(5000))
-      .then(({ enabled }) => enabled ? "on" : "off", () => "unknown, Everyplace didn't answer")
-    log(`Session link: ${sessions} for this account`)
+      .then(({ enabled }) => `${enabled ? "on" : "off"} for this account`, error => `unknown. ${toolFailure("Reading it", error)}`)
+    log(`Session link: ${sessions}`)
     return 0
   }
 
@@ -1313,7 +1316,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
           if (usageDays) await uploadUsage(where, config, usageDays, usageCache)
         } catch (error) {
           if (error instanceof ApiError && error.status === 401) throw error
-          log("Couldn't share usage. Run the same command again to retry.")
+          log(toolFailure("Sharing usage", error))
           reportFailed = true
         }
         if (!isSkillsOnly() && existsSync(workflowsDbPath)) {
@@ -1327,7 +1330,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
               lastLimitationsKey = limKey
             } catch (error) {
               if (error instanceof ApiError && error.status === 401) throw new ApiError(401, "Pairing changed. Sync stopped.")
-              log("Could not sync limitation counts. Check the connection and full pairing.")
+              log(toolFailure("Sharing limitation counts", error))
               reportFailed = true
             }
           }
@@ -1338,7 +1341,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
             await client.refresh()
           } catch (error) {
             if (error instanceof ApiError && error.status === 401) throw error
-            log("Could not update workflows. Check the selected projects, sources and full pairing.")
+            log(toolFailure("Updating workflows", error))
             reportFailed = true
           }
         }
@@ -1355,7 +1358,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
         // A request that failed before any answer changed nothing here. Otherwise an apply may have been cut short: fetch everything again.
         if (!error.unapplied) since = -1
         failures++
-        log(`Could not reach ${config.server}, retrying (${error.message})`)
+        log(`${unreached(error) ? `Could not reach ${config.server}` : "Sync failed"}, retrying (${error.message})`)
       }
       if (!values.watch) return applied < 0 ? 2 : 0
       await supervisor?.tick()

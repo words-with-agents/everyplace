@@ -2,6 +2,7 @@ import { readFileSync, readdirSync, rmSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { hash, lexists, linkOnPath, PRIVATE_BUNDLES, regularFile, SKILL_NAME, writeFile } from "./files.mjs"
 import { destinations, install } from "./bundles.mjs"
+import { toolFailure } from "./usage/failure.mjs"
 
 let hostsMod, execMod, bundleFilesMod
 const loadHosts = () => (hostsMod ??= import("fleethosts"))
@@ -186,10 +187,12 @@ export async function retryBundles(where, config, io, signal, backoff) {
       if (code === -1) continue
       if (code === 0) backoff?.delete(name)
       else recordFailure(name)
-    } catch {
+    } catch (error) {
       if (signal.aborted) return
       recordFailure(name)
-      io.log("Could not verify or install " + name + ". Check the restore request.")
+      // A removed computer or a broken request stays so until someone asks for the restore again.
+      const stale = error?.status === 404 || error instanceof SyntaxError
+      io.log("Could not verify or install " + name + ". " + (stale ? "Check the restore request." : toolFailure("Restoring it", error)))
     }
   }
 }
