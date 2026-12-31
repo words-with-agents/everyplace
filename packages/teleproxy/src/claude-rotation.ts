@@ -666,11 +666,14 @@ function createStore(dir: string): RotationStore {
     const bind = db.prepare("INSERT OR IGNORE INTO owners VALUES (?, ?)")
     // Give each rejection a new identity even when the provider repeats the same reset.
     const limit = db.prepare(`INSERT INTO cooldowns (rowid, profile, cooldown, known, rate_limit_type) VALUES (random(), ?, ?, ?, ?)
-      ON CONFLICT(profile) DO UPDATE SET rowid = excluded.rowid, cooldown = excluded.cooldown, known = excluded.known, rate_limit_type = excluded.rate_limit_type
-      WHERE excluded.known OR NOT cooldowns.known OR cooldowns.cooldown <= ?`)
+      ON CONFLICT(profile) DO UPDATE SET rowid = excluded.rowid,
+        cooldown = CASE WHEN NOT excluded.known AND cooldowns.known AND cooldowns.cooldown > ? THEN cooldowns.cooldown ELSE excluded.cooldown END,
+        known = CASE WHEN NOT excluded.known AND cooldowns.known AND cooldowns.cooldown > ? THEN cooldowns.known ELSE excluded.known END,
+        rate_limit_type = CASE WHEN NOT excluded.known AND cooldowns.known AND cooldowns.cooldown > ? THEN cooldowns.rate_limit_type ELSE excluded.rate_limit_type END`)
     const limitModel = db.prepare(`INSERT INTO model_cooldowns (rowid, profile, model, cooldown, known) VALUES (random(), ?, ?, ?, ?)
-      ON CONFLICT(profile, model) DO UPDATE SET rowid = excluded.rowid, cooldown = excluded.cooldown, known = excluded.known
-      WHERE excluded.known OR NOT model_cooldowns.known OR model_cooldowns.cooldown <= ?`)
+      ON CONFLICT(profile, model) DO UPDATE SET rowid = excluded.rowid,
+        cooldown = CASE WHEN NOT excluded.known AND model_cooldowns.known AND model_cooldowns.cooldown > ? THEN model_cooldowns.cooldown ELSE excluded.cooldown END,
+        known = CASE WHEN NOT excluded.known AND model_cooldowns.known AND model_cooldowns.cooldown > ? THEN model_cooldowns.known ELSE excluded.known END`)
     const clearKnownCooldown = db.prepare(`DELETE FROM cooldowns WHERE profile = ? AND rowid = ? AND known = 1
       AND (rate_limit_type IS NULL OR rate_limit_type IN (?, ?))`)
     const clearKnownModelCooldown = db.prepare("DELETE FROM model_cooldowns WHERE profile = ? AND model = ? AND rowid = ? AND known = 1")
@@ -1001,10 +1004,10 @@ function handleEvent(dir: string, input: ClaudeSelection): ClaudeSelectionResult
     const known = Number.isSafeInteger(reset) && reset > now
     const until = known ? reset : now + 15 * 60_000
     const family = cooldownModel(input.model)
-    if (family) store.limitModel.run(registration, family, until, Number(known), now)
+    if (family) store.limitModel.run(registration, family, until, Number(known), now, now)
     else {
       const type = input.rateLimitType
-      store.limit.run(registration, until, Number(known), type === "five_hour" || type === "seven_day" ? type : null, now)
+      store.limit.run(registration, until, Number(known), type === "five_hour" || type === "seven_day" ? type : null, now, now, now)
     }
   } else if (event === "started" && key && directory) {
     maybeMaintain(store, now)

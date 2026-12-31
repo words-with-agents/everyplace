@@ -646,23 +646,26 @@ test("accounts share one transcripts folder, where a session forked by another p
   assert.equal((await resume(forked)).name, "beta")
 })
 
-test("a repeated rejection with the same reset survives an in-flight poll", t => {
+test("a repeated rejection with the same or unknown reset survives an in-flight poll", t => {
   const { dir } = claudeFixture(t, ["alpha"])
   const router = new Router()
   const [{ registration }] = claudeProfiles(dir)
   const reset = Math.floor(Date.now() / 1000) + 7200
-  const reject = () => {
+  const reject = (reset?: number) => {
     for (const model of [undefined, "opus"])
-      selectClaude(dir, router, { event: "limited", registration, reset, model })
+      selectClaude(dir, router, { event: "limited", registration, reset, model, rateLimitType: "five_hour" })
   }
-  reject()
-  const before = pollCooldowns(dir, registration)!
-  reject()
   const available = { session: true, week: true, models: ["opus"] }
-  reconcileClaudeCooldowns(dir, registration, before, available)
-  const current = pollCooldowns(dir, registration)!
-  assert.equal(current.size, 2)
-  reconcileClaudeCooldowns(dir, registration, current, available)
+  for (const repeated of [reset, undefined]) {
+    reject(reset)
+    const before = pollCooldowns(dir, registration)!
+    reject(repeated)
+    reconcileClaudeCooldowns(dir, registration, before, available)
+    const current = pollCooldowns(dir, registration)!
+    assert.equal(current.size, 2)
+    assert.deepEqual(claudeCooldowns(dir).get(registration), { retriesAt: reset * 1000, modelCooldowns: { opus: reset * 1000 } })
+    reconcileClaudeCooldowns(dir, registration, current, available)
+  }
   assert.equal(claudeCooldowns(dir).size, 0)
 })
 
