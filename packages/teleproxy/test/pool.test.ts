@@ -502,6 +502,64 @@ test("reload drops a record whose file is gone and signs an expired one in again
   assert.equal(renewed.credentials.access_token, "second")
 })
 
+test("a 401 before the token's expiry date renews the grant once, and only a refusal asks for a sign-in", async t => {
+  const usage = week(Date.now() + 604800000)
+  const exp = Math.floor(Date.now() / 1000) + 3600
+  const token = `renewed.${Buffer.from(JSON.stringify({ exp })).toString("base64url")}.sig`
+  const bearer = (init?: RequestInit) => new Headers(init?.headers).get("authorization")
+  const expired = () => Response.json({ error: { code: "token_expired" } }, { status: 401 })
+  let renewals = 0
+  let grant = () => Response.json({ access_token: token, refresh_token: "rotated" })
+  let accepted = "Bearer " + token
+  const pool = new Pool(fixture(t), { TELEPROXY_CODEX_CLIENT_ID: "test" }, async (url, init) => {
+    if (String(url) === "https://auth.openai.com/oauth/token") {
+      renewals++
+      return grant()
+    }
+    if (bearer(init) !== accepted) return expired()
+    return String(url).endsWith("/usage") ? Response.json(usage) : new Response("ok")
+  })
+  const [a, b] = pool.accounts
+  const send = (owner: typeof a) => {
+    pool.bindTurnState(owner.id, owner)
+    return pool.request("/v1/responses", new URLSearchParams(), new Headers({ "x-codex-turn-state": owner.id }),
+      Buffer.from(JSON.stringify({ model: "test" })), AbortSignal.timeout(1000))
+  }
+
+  // The usage check and a request each recover on the renewed token, with one renewal per subscription.
+  assert.deepEqual(await manage(pool, "/api-call", { auth_index: a.id, operation: "usage" }), { status_code: 200, body: usage })
+  assert.equal(await (await send(b)).text(), "ok")
+  assert.equal(renewals, 2)
+  assert.deepEqual([a.needsLogin, b.needsLogin], [undefined, undefined])
+  assert.equal(JSON.parse(readFileSync(a.path, "utf8")).refresh_token, "rotated")
+
+  // The renewed token is refused as well: no second renewal, and the subscription asks for a sign-in.
+  accepted = "nothing"
+  assert.deepEqual(await manage(pool, "/api-call", { auth_index: a.id, operation: "usage" }), { status_code: 401 })
+  assert.equal((await send(b)).status, 401)
+  assert.equal(renewals, 2)
+  assert.deepEqual([a.needsLogin, b.needsLogin], [true, true])
+
+  // A revoked grant fails its renewal, so the subscription asks for a sign-in and the request is not sent again.
+  const revoked = new Pool(fixture(t), { TELEPROXY_CODEX_CLIENT_ID: "test" }, async url => {
+    if (String(url) !== "https://auth.openai.com/oauth/token") return expired()
+    renewals++
+    return Response.json({ error: "invalid_grant" }, { status: 400 })
+  })
+  const [c] = revoked.accounts
+  assert.deepEqual(await manage(revoked, "/api-call", { auth_index: c.id, operation: "usage" }), { status_code: 401 })
+  assert.equal(renewals, 3)
+  assert.ok(c.needsLogin)
+
+  // A pool that may not renew keeps asking for a sign-in at the first 401.
+  for (const env of [{}, { TELEPROXY_CODEX_CLIENT_ID: "test", TELEPROXY_POOL_READ_ONLY: "1" }]) {
+    const fixed = new Pool(fixture(t), env, async () => expired())
+    assert.deepEqual(await manage(fixed, "/api-call", { auth_index: fixed.accounts[0].id, operation: "usage" }), { status_code: 401 })
+    assert.ok(fixed.accounts[0].needsLogin)
+  }
+  grant = () => assert.fail("no renewal expected")
+})
+
 test("concurrent renewal saves a rotated grant with expiry from the access token", async t => {
   const dir = fixture(t)
   const pool = new Pool(dir, {})
