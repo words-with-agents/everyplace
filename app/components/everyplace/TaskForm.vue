@@ -77,8 +77,7 @@ async function save() {
     }
     emit("saved", form.name)
   } catch (e) {
-    const data = (e as { data?: { message?: string; data?: { issues?: { message: string }[] } } }).data
-    failure.value = data?.data?.issues?.[0]?.message ?? data?.message ?? "That didn’t work. Try again."
+    failure.value = (e as { data?: { data?: { issues?: { message: string }[] } } }).data?.data?.issues?.[0]?.message ?? problemText(e)
   } finally {
     busy.value = false
   }

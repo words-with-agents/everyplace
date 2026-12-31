@@ -345,6 +345,8 @@ export function normalizeCode(code: string): string {
   return code.toUpperCase().replace(/[^A-Z0-9]/g, "")
 }
 
+export const nameInUse = ({ kind, name }: Pick<Item, "kind" | "name">) => `This profile already has ${kind === "instruction" ? "an" : "a"} ${kind} named ${name}.`
+
 export const isUniqueViolation = (error: unknown) => /UNIQUE constraint failed/i.test(String(error instanceof Error ? error.cause ?? error : error))
 
 const warmLogoTag = sql<boolean>`${everyplaceWorkspaces.logoTag} IS NOT NULL AND substr(${everyplaceWorkspaces.logoTag}, 1, 1) <> '!'`
@@ -1734,7 +1736,7 @@ export async function saveItem(db: Db, userId: string, workspaceId: string, inpu
       throw new HTTPError({ status: 409, message: "This import targets a different profile." })
     }
     if (!created[0]) {
-      throw new HTTPError({ status: 409, message: `This profile already has a ${input.kind} named ${input.name}.` })
+      throw new HTTPError({ status: 409, message: nameInUse(input) })
     }
     return { id: row.id, kind: row.kind, name: row.name, body: row.body, source: row.source, version: 1, updatedAt: now }
   }
@@ -1828,7 +1830,7 @@ export async function saveItem(db: Db, userId: string, workspaceId: string, inpu
       saved = toItem(row)
     }
   } catch (error) {
-    if (isUniqueViolation(error)) throw new HTTPError({ status: 409, message: `This profile already has a ${input.kind} named ${input.name}.` })
+    if (isUniqueViolation(error)) throw new HTTPError({ status: 409, message: nameInUse(input) })
     throw error
   }
   return saved

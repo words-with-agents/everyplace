@@ -49,7 +49,7 @@ async function request<T>(url: string, options: Record<string, unknown>, key: st
   try {
     return await $fetch<T>(url, options)
   } catch (e) {
-    failure.value = (e as { data?: { message?: string } }).data?.message ?? "That didn’t work. Try again."
+    failure.value = problemText(e)
   } finally {
     busy.value = ""
   }

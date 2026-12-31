@@ -5,7 +5,7 @@ import { claudeModels, fallbackModels, fallbackRules, maxFallbackRules, modelFam
 
 const props = defineProps<{ workspaceId: string; machineId: string; accounts: ProxyAccount[]; now: number }>()
 const path = `/api/workspaces/${props.workspaceId}/claude-fallback` as const
-const { data, status, refresh } = useFetch(path, { server: false, key: path + props.machineId })
+const { data, status, error: unread, refresh } = useFetch(path, { server: false, key: path + props.machineId })
 const clients = { all: "All automatic launches", sdk: "T3 Code and other SDK clients", cli: "Command line only" }
 const saved = computed(() => fallbackRules(data.value?.rule))
 const draft = ref<{ key: number; rule: ClaudeFallbackRule }[]>()
@@ -97,7 +97,7 @@ async function save(rule: ClaudeFallback | null, allowDeviceEdits?: boolean) {
     await edit(false)
   } catch (e) {
     conflict.value = (e as { statusCode?: number }).statusCode === 409
-    error.value = conflict.value ? "The rules or primary server changed. Reload to review the latest rules." : "Couldn't save the change. Check your connection and try again."
+    error.value = conflict.value ? "The rules or primary server changed. Reload to review the latest rules." : `Couldn't save the change. ${problemText(e)}`
   } finally {
     saving.value = undefined
     if (error.value) {
@@ -117,7 +117,7 @@ async function save(rule: ClaudeFallback | null, allowDeviceEdits?: boolean) {
     </div>
     <p v-if="status === 'pending'" role="status" class="text-muted">Loading rules…</p>
     <div v-else-if="status === 'error' || data?.machineId !== machineId || conflict" class="flex items-center gap-2">
-      <p role="alert">{{ error || "Couldn’t load the rules. Check the primary server." }}</p>
+      <p role="alert">{{ error || (unread ? `Couldn’t load the rules. ${problemText(unread)}` : "Couldn’t load the rules. Check the primary server.") }}</p>
       <UiButton ref="retry" label="Reload rules" size="sm" variant="outline" @click="reload()" />
     </div>
     <template v-else>

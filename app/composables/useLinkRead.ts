@@ -50,8 +50,9 @@ function toLinkFailure(error: unknown): LinkFailure {
 /**
  * Reads one link method from every open pairing of this browser with read access, again every `every` ms while
  * the page is visible, and says how each of this workspace's computers is reached. Nothing is kept on the server.
+ * With `same`, an answer that repeats the last one of its pairing keeps the old object, so nothing recomputes.
  */
-export function useLinkRead<T extends LinkAnswer>(method: string, machineIds: () => string[], options: { every: number; poll?: boolean; params?: () => object }) {
+export function useLinkRead<T extends LinkAnswer>(method: string, machineIds: () => string[], options: { every: number; poll?: boolean; params?: () => object; same?: (a: T, b: T) => boolean }) {
   const link = useLinkMachines()
   // Which computers each pairing answered for, so a closed connection still says whose it is.
   const paired = useLocalStorage<Record<string, string[]>>("everyplace:link-computers", {})
@@ -115,7 +116,8 @@ export function useLinkRead<T extends LinkAnswer>(method: string, machineIds: ()
         await readLink<T>(link.request, currentHosts, method, params, ({ id, result, error }) => {
           if (state.inFlightId !== runId) return
           if (result) {
-            state.answers.set(id, result)
+            const known = state.answers.get(id) as T | undefined
+            if (!known || !sameComputers(known.computers, result.computers) || !options.same?.(known, result)) state.answers.set(id, result)
             if (!sameComputers(paired.value[id], result.computers)) {
               paired.value = { ...paired.value, [id]: result.computers }
             }

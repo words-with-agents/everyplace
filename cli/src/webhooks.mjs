@@ -121,7 +121,10 @@ export function ended(child) {
   })
 }
 
-/** Runs a program without a shell. The prompt goes in on stdin, and values never reach arguments. */
+/**
+ * Runs a program without a shell. The prompt goes in on stdin, and values never reach arguments.
+ * Returning true from onLine stops scanning both pipes, but still drains them.
+ */
 export function execute(file, args, { cwd, input, env, onLine } = {}) {
   return new Promise((resolve) => {
     const out = { stdout: "", stderr: "" }
@@ -134,17 +137,16 @@ export function execute(file, args, { cwd, input, env, onLine } = {}) {
     }, RUN_LIMIT_MS)
     child.once("exit", () => clearTimeout(timer))
     const flush = []
+    let buffers = onLine && { stdout: [], stderr: [] }
+    const report = (name, line) => {
+      if (onLine(name, line) === true) buffers = undefined
+    }
     const watch = (name, stream) => {
       stream.setEncoding("utf8")
-      if (!onLine) {
-        stream.on("data", (chunk) => {
-          if (out[name].length < OUTPUT_LIMIT) out[name] += chunk
-        })
-        return
-      }
-      const parts = []
       stream.on("data", (chunk) => {
         if (out[name].length < OUTPUT_LIMIT) out[name] += chunk
+        if (!buffers) return
+        const parts = buffers[name]
         let start = 0
         for (let nl = chunk.indexOf("\n"); nl !== -1; nl = chunk.indexOf("\n", start)) {
           let line = chunk.slice(start, nl)
@@ -153,13 +155,17 @@ export function execute(file, args, { cwd, input, env, onLine } = {}) {
             line = parts.join("")
             parts.length = 0
           }
-          onLine(name, line)
+          report(name, line)
+          if (!buffers) return
           start = nl + 1
         }
         if (start < chunk.length) parts.push(start === 0 ? chunk : chunk.slice(start))
       })
+      if (!onLine) return
       const finish = () => {
-        if (parts.length) onLine(name, parts.join(""))
+        if (!buffers) return
+        const parts = buffers[name]
+        if (parts.length) report(name, parts.join(""))
         parts.length = 0
       }
       stream.once("end", finish)
@@ -219,7 +225,10 @@ export const runners = {
     let thread
     const found = (line) => {
       const match = /^Thread (\S+)/.exec(line)
-      if (match && !thread) started(thread = match[1])
+      if (match) {
+        started(thread = match[1])
+        return true
+      }
     }
     const result = await execute("t3", args, { cwd, input, env, onLine: (name, line) => name === "stderr" && found(line) })
     // Without a run to wait for, T3 prints just the thread id.
@@ -245,10 +254,13 @@ export const runners = {
   async codex(d, { cwd, env, started, input }) {
     let sessionId
     const onLine = (name, line) => {
-      if (name !== "stdout" || sessionId) return
+      if (name !== "stdout") return
       try {
         const event = JSON.parse(line)
-        if (event.type === "thread.started" && typeof event.thread_id === "string") started(sessionId = event.thread_id)
+        if (event.type === "thread.started" && typeof event.thread_id === "string" && event.thread_id.trim()) {
+          started(sessionId = event.thread_id)
+          return true
+        }
       } catch {}
     }
     const result = await execute("codex", ["exec", ...(d.resume ? ["resume"] : []), "--json", ...(d.ownFolder ? ["--skip-git-repo-check"] : []), ...(d.model ? ["--model", d.model] : []), ...(d.resume ? [d.resume] : []), "-"], { cwd, input, env, onLine })

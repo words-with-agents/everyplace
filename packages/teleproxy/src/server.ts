@@ -12,7 +12,7 @@ import { built } from "./built.ts"
 import type { Route, TeleproxyConfig } from "./config.ts"
 import { actorCaller, type Caller } from "./routing.ts"
 import { anthropicDisabled, keepAliveFetch, retryAfter, usageError, type ParsedBody, type RequestBody } from "./pool.ts"
-import { subscriptionEnded } from "./accounts.ts"
+import { rejected, subscriptionEnded } from "./accounts.ts"
 import { upgradeResponses } from "./websocket.ts"
 import { claimNodeStream, codexResponseHeaders, runNodeStreamClose, turnStateHeader, type NodeStreamMeta } from "./continuations.ts"
 import { parsePromptTurns, type PromptInput } from "./prompts.ts"
@@ -288,7 +288,7 @@ export function createTeleproxy(
           onTurnState: turnState => pool.bindTurnState(turnState, account),
           onLimit: resetAt => { limitedUntil = pool.usageLimit(headers, account, resetAt) },
           finish(status) {
-            if (status === 401 && account.credentials === credentials) account.needsLogin = true
+            if (status === 401) rejected(account, credentials, pool.env)
             if (status === 429) account.blockedUntil = Math.max(account.blockedUntil, Date.now() + 60_000)
             const until = status === 429 ? limitedUntil : undefined
             finish(status, until, until ? pool.pinnedUsageError(until) : undefined)

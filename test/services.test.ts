@@ -69,6 +69,7 @@ test("a person sees only the services they connected", async () => {
 
 const connect = (address: string) => answer("/api/services", "POST", { address })
 const list = async () => JSON.parse((await answer("/api/services")).body).services
+const toolsOf = async (id: string) => JSON.parse((await answer(`/api/services/${id}`)).body).tools as { name: string; reads: boolean }[]
 /** The person signs in at the page that the service showed them, which sends them back. */
 const signIn = async ({ body }: { body: string }, result: Record<string, string> = { code: "code" }) => {
   const page = new URL(JSON.parse(body).url)
@@ -92,8 +93,8 @@ test("a person connects a service with its address, and disconnects it", async (
   const page = await signIn(started)
   const [service] = await list()
   assert.equal(page, `/services?service=${service.id}`)
-  assert.deepEqual([service.name, service.account, service.connected], ["notes.example", "ana@work.test", true])
-  assert.deepEqual(service.tools.map((tool: { name: string; reads: boolean }) => [tool.name, tool.reads]), [["find_notes", true], ["add_note", false]])
+  assert.deepEqual(service, { id: service.id, name: "notes.example", account: "ana@work.test", connected: true }, "the list leaves out the tools")
+  assert.deepEqual((await toolsOf(service.id)).map(tool => [tool.name, tool.reads]), [["find_notes", true], ["add_note", false]])
   assert.ok(!everything().includes("kept-secret"), "no key is readable in the database")
 
   app.userId = "ben"
@@ -115,7 +116,7 @@ test("a service can answer with a stream, and may not say which account it is", 
   await signIn(await connect("https://stream.example/mcp"))
   const [service] = await list()
   assert.equal(service.account, null)
-  assert.equal(service.tools.length, 2)
+  assert.equal((await toolsOf(service.id)).length, 2)
 })
 
 test("a person disconnects everything, and learns which service did not confirm it", async () => {

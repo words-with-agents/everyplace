@@ -8,7 +8,7 @@ import { pollClaude } from "./claude-usage.ts"
 import { replaceFile } from "./claude-launch.mjs"
 import { chatRequest, chatReply } from "./chat.ts"
 import { applySubscriptionEnds } from "./subscriptions.ts"
-import { accountExpiresAt, fresh, readAccounts, subscriptionEnded, type Account } from "./accounts.ts"
+import { accountExpiresAt, fresh, readAccounts, rejected, subscriptionEnded, type Account } from "./accounts.ts"
 import { attachCloseHook, createNodeStreamResponse, discardLimitResponse, pinnedRejection, trackResponseIds, turnStateHeader } from "./continuations.ts"
 import { affinityKey, affinityTtl, backAt, parseLimits, remaining, Router, type Caller, type Window } from "./routing.ts"
 
@@ -662,15 +662,22 @@ export class Pool {
     if (subscriptionEnded(account, now)) throw new Error("Codex subscription has ended")
     if (operation === "usage" && (account.checkAfter ?? 0) > now) throw new Error("Quota check cooling down")
     if (credits && (this.#creditRetryAt.get(account) ?? 0) > now) throw new Error("Credit check cooling down")
-    await fresh(account, this.env, this.http)
-    const credentials = account.credentials
-    const headers = auth(account)
-    headers.set("content-type", "application/json")
-    const response = await this.http(quotaBase + operation, {
-      method: reset ? "POST" : "GET", headers, redirect: "error", signal: AbortSignal.timeout(10000),
-      body: reset ? JSON.stringify({ redeem_request_id: requestId }) : undefined,
-    })
-    if (response.status === 401 && !credits && account.credentials === credentials) account.needsLogin = true
+    const send = async () => {
+      await fresh(account, this.env, this.http)
+      const credentials = account.credentials
+      const headers = auth(account)
+      headers.set("content-type", "application/json")
+      const response = await this.http(quotaBase + operation, {
+        method: reset ? "POST" : "GET", headers, redirect: "error", signal: AbortSignal.timeout(10000),
+        body: reset ? JSON.stringify({ redeem_request_id: requestId }) : undefined,
+      })
+      return { response, renew: response.status === 401 && !credits && rejected(account, credentials, this.env) }
+    }
+    let { response, renew } = await send()
+    if (renew) {
+      await response.body?.cancel()
+      ;({ response } = await send())
+    }
     if (response.status === 429) {
       const retry = retryAt(response.headers.get("retry-after"), now)
       if (credits) this.#creditRetryAt.set(account, retry)
@@ -913,13 +920,26 @@ export class Pool {
     }
     const excluded = new Set<string>()
     const drains: Promise<unknown>[] = []
+    // A subscription whose token the provider refused: it is renewed and sent again once, before any other is chosen.
+    const renewed = new Set<Account>()
+    let again: Account | undefined
     const session = codexSession(input)
     const hasExplicitContinuation = Boolean(payload.previous_response_id || input.has(turnStateHeader))
     const wsOwner = hasExplicitContinuation ? undefined : (this.#webSocketOwner(input, session) ?? null)
     const continuation = hasExplicitContinuation || Boolean(wsOwner)
     try {
       for (;;) {
-        const account = await this.#select(payload, input, excluded, caller, wsOwner, session)
+        let account = again
+        again = undefined
+        if (account) {
+          try {
+            await fresh(account, this.env, this.http)
+          } catch {
+            account.blockedUntil = Date.now() + 60_000
+            account = undefined
+          }
+        }
+        account ??= await this.#select(payload, input, excluded, caller, wsOwner, session)
         if (!account) {
           if (drains.length) await Promise.allSettled(drains)
           const pinned = this.pinnedLimit(payload, input)
@@ -946,7 +966,15 @@ export class Pool {
           throw error
         }
         const limited = (resetAt?: number) => this.usageLimit(input, account, resetAt)
-        if (result.status === 401 && account.credentials === credentials) account.needsLogin = true
+        // The provider refused the token before reading the request, so one renewal and a second send repeat nothing.
+        if (result.status === 401 && rejected(account, credentials, this.env) && !renewed.has(account)) {
+          renewed.add(account)
+          again = account
+          release()
+          const drain = result.body?.cancel()
+          if (drain) drains.push(drain.catch(() => {}))
+          continue
+        }
         if (result.status !== 429) {
           if (list && result.ok) {
             try {
@@ -1050,7 +1078,7 @@ export class Pool {
       while (!(await reader.read()).done) { /* discard the bounded reply without logging it */ }
     } else await response.body?.cancel()
     if (response.status === 429) account.blockedUntil = retryAt(response.headers.get("retry-after"), now)
-    if (response.status === 401 && account.credentials === credentials) account.needsLogin = true
+    if (response.status === 401) rejected(account, credentials, this.env)
     return response.ok
   }
 }

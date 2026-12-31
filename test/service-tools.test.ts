@@ -276,6 +276,43 @@ test("a person is not asked to review a change without a field that the service 
   assert.deepEqual(notes.calls, [])
 })
 
+test("asking for a change opens one session with the service", async () => {
+  const notes = goOnline("notes.example")
+  const { ana } = await people()
+  const service = await ana.connect("notes.example")
+  const online = globalThis.fetch
+  const ask = async (tool: string, input: object = {}) => {
+    const methods: string[] = []
+    globalThis.fetch = async (...request) => {
+      const { method } = await new Request(...request).json().catch(() => ({}))
+      methods.push(method)
+      return online(...request)
+    }
+    try {
+      return { ...await ana.assistant("write_service", { service, tool, input }), methods }
+    } finally {
+      globalThis.fetch = online
+    }
+  }
+  const session = ["initialize", "notifications/initialized", "tools/list"]
+  const asked = await ask("add_note", { title: "Milk" })
+  assert.ok(asked.approval)
+  assert.deepEqual(asked.methods, session)
+
+  // Changed since the person saw it, and never seen: the fields are checked before the person is sent to look at it.
+  notes.tools[1]!.inputSchema = { type: "object", required: ["title"] }
+  notes.tools.push({ ...notes.tools[1], name: "new_note" })
+  for (const tool of ["add_note", "new_note"]) {
+    const incomplete = await ask(tool)
+    assert.match(incomplete.error, /needs title/, tool)
+    assert.deepEqual(incomplete.methods, session, tool)
+    const complete = await ask(tool, { title: "Milk" })
+    assert.deepEqual([complete.url, complete.approval], [`${origin}/services?service=${service}&tool=${tool}`, undefined])
+    assert.deepEqual(complete.methods, session, tool)
+  }
+  assert.deepEqual(notes.calls, [])
+})
+
 test("the person can say no", async () => {
   const { ana, notes, path, approve, status } = await waiting()
   assert.equal((await ana.browser(path, "POST", { approve: false })).status, "denied")
