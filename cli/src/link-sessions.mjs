@@ -5,7 +5,7 @@ import { createSource, listSourceSessions, readSourceSessionTail } from "@agntn/
 import { FleetlinkError } from "fleetlink"
 import { startSpan } from "fleetlink/trace"
 import { locations } from "./agent-files.mjs"
-import { antigravitySource, antigravitySummaries, readAntigravityHead } from "./antigravity-sessions.mjs"
+import { absent, antigravitySource, antigravitySummaries, readAntigravityHead } from "./antigravity-sessions.mjs"
 import { mapConcurrent } from "./map-concurrent.mjs"
 import { t3Threads } from "./t3-threads.mjs"
 
@@ -29,7 +29,6 @@ const TAIL_CHUNK_START = 256 * 1024
 const TAIL_CHUNK_MAX = 4 * 1024 * 1024
 const NEWLINE = 10
 const cut = (text, max) => (text.length > max ? text.slice(0, max - 1) + "…" : text)
-const absent = error => (error.code === "ENOENT" || error.code === "ENOTDIR" ? undefined : Promise.reject(error))
 const safeId = id => typeof id === "string" && id.length > 0 && !id.includes("/") && !id.includes("\\") && id !== "." && id !== ".."
 
 const lineSources = new Map()
@@ -60,12 +59,12 @@ export function createClaudeFiles(projectsDirs, { fullSweepMs = FULL_SWEEP_MS, c
     }
   }
 
-  async function refreshDirs(now) {
+  async function refreshDirs(now, skipped) {
     const projDirs = []
     const rootFiles = []
 
     const roots = await mapConcurrent(projectsDirs, FS_CONCURRENCY, async root => {
-      const entries = await readdir(root, { withFileTypes: true }).catch(absent)
+      const entries = await readdir(root, { withFileTypes: true }).catch(absent(skipped))
       return [root, entries ?? []]
     })
     for (const [root, entries] of roots) {
@@ -88,7 +87,7 @@ export function createClaudeFiles(projectsDirs, { fullSweepMs = FULL_SWEEP_MS, c
       }
     }
 
-    const dirStats = await mapConcurrent(projDirs, FS_CONCURRENCY, dir => stat(dir).catch(absent))
+    const dirStats = await mapConcurrent(projDirs, FS_CONCURRENCY, dir => stat(dir).catch(absent(skipped)))
     const dirsToRead = []
     for (let i = 0; i < projDirs.length; i++) {
       const dir = projDirs[i]
@@ -111,7 +110,7 @@ export function createClaudeFiles(projectsDirs, { fullSweepMs = FULL_SWEEP_MS, c
 
     if (dirsToRead.length > 0) {
       await mapConcurrent(dirsToRead, FS_CONCURRENCY, async ({ dir, ds, prev }) => {
-        const names = await readdir(dir).catch(absent)
+        const names = await readdir(dir).catch(absent(skipped))
         if (!names) {
           if (prev) dropFromIndex(dir, prev.keys())
           dirCache.delete(dir)
@@ -139,10 +138,10 @@ export function createClaudeFiles(projectsDirs, { fullSweepMs = FULL_SWEEP_MS, c
     return rootFiles
   }
 
-  async function files({ since } = {}) {
+  async function files({ since, skipped } = {}) {
     const now = clock()
     const fullSweep = since === undefined || now - lastFullSweep >= fullSweepMs
-    const rootFiles = await refreshDirs(now)
+    const rootFiles = await refreshDirs(now, skipped)
 
     const toStat = []
     for (const [dir, cached] of dirCache) {
@@ -151,8 +150,8 @@ export function createClaudeFiles(projectsDirs, { fullSweepMs = FULL_SWEEP_MS, c
       }
     }
     const [fileStats, rootStats] = await Promise.all([
-      mapConcurrent(toStat, FS_CONCURRENCY, ([, , , path]) => stat(path).catch(absent)),
-      rootFiles.length ? mapConcurrent(rootFiles, FS_CONCURRENCY, path => stat(path).catch(absent)) : [],
+      mapConcurrent(toStat, FS_CONCURRENCY, ([, , , path]) => stat(path).catch(absent(skipped))),
+      rootFiles.length ? mapConcurrent(rootFiles, FS_CONCURRENCY, path => stat(path).catch(absent(skipped))) : [],
     ])
     for (let i = 0; i < toStat.length; i++) {
       const [dir, map, name, path] = toStat[i]
@@ -189,7 +188,7 @@ export function createClaudeFiles(projectsDirs, { fullSweepMs = FULL_SWEEP_MS, c
   files.locate = async function locate(sessionId) {
     if (!safeId(sessionId)) return undefined
     const check = async (path) => {
-      const info = await stat(path).catch(absent)
+      const info = await stat(path).catch(absent())
       if (!info?.isFile()) {
         if (byId.get(sessionId) === path) byId.delete(sessionId)
         const cached = dirCache.get(dirname(path))
@@ -280,7 +279,7 @@ export function createCodexFiles(sessionsDirs, { fullSweepMs = FULL_SWEEP_MS, cl
     }
   }
 
-  async function syncTree(now, skipBefore) {
+  async function syncTree(now, skipBefore, skipped) {
     const seenDirs = new Set()
     const markSubtree = (dir) => {
       if (seenDirs.has(dir)) return
@@ -303,7 +302,7 @@ export function createCodexFiles(sessionsDirs, { fullSweepMs = FULL_SWEEP_MS, cl
       }
       if (toCheck.length === 0) break
 
-      const stats = await mapConcurrent(toCheck, FS_CONCURRENCY, node => stat(node.dir).catch(absent))
+      const stats = await mapConcurrent(toCheck, FS_CONCURRENCY, node => stat(node.dir).catch(absent(skipped)))
       const toRead = []
       const nextLevel = []
       for (let i = 0; i < toCheck.length; i++) {
@@ -333,7 +332,7 @@ export function createCodexFiles(sessionsDirs, { fullSweepMs = FULL_SWEEP_MS, cl
 
       if (toRead.length > 0) {
         const readSubdirs = await mapConcurrent(toRead, FS_CONCURRENCY, async ({ node, ds, prev }) => {
-          const entries = await readdir(node.dir, { withFileTypes: true }).catch(absent)
+          const entries = await readdir(node.dir, { withFileTypes: true }).catch(absent(skipped))
           if (!entries) {
             if (prev) dropDirIndex(node.dir, prev)
             dirCache.delete(node.dir)
@@ -403,10 +402,10 @@ export function createCodexFiles(sessionsDirs, { fullSweepMs = FULL_SWEEP_MS, cl
     }
   }
 
-  async function files({ since } = {}) {
+  async function files({ since, skipped } = {}) {
     const now = clock()
     const fullSweep = since === undefined || now - lastFullSweep >= fullSweepMs
-    await syncTree(now, !fullSweep && since !== undefined ? since - DAY : undefined)
+    await syncTree(now, !fullSweep && since !== undefined ? since - DAY : undefined, skipped)
 
     const toStat = []
     for (const [dir, cached] of dirCache) {
@@ -416,7 +415,7 @@ export function createCodexFiles(sessionsDirs, { fullSweepMs = FULL_SWEEP_MS, cl
         }
       }
     }
-    const fileStats = await mapConcurrent(toStat, FS_CONCURRENCY, ([, , , path]) => stat(path).catch(absent))
+    const fileStats = await mapConcurrent(toStat, FS_CONCURRENCY, ([, , , path]) => stat(path).catch(absent(skipped)))
     for (let i = 0; i < toStat.length; i++) {
       const [, map, name, path, info] = toStat[i]
       const st = fileStats[i]
@@ -444,7 +443,7 @@ export function createCodexFiles(sessionsDirs, { fullSweepMs = FULL_SWEEP_MS, cl
   files.locate = async function locate(sessionId) {
     if (!safeId(sessionId)) return undefined
     const check = async (path) => {
-      const info = await stat(path).catch(absent)
+      const info = await stat(path).catch(absent())
       if (!info?.isFile()) {
         if (byId.get(sessionId) === path) byId.delete(sessionId)
         dirCache.get(dirname(path))?.files.delete(basename(path))
@@ -1047,9 +1046,10 @@ async function readHead(tool, file, toolSource) {
 
 /**
  * First prompts and folders from the top of each file, through the library's own listing. Listing
- * whole sources reads every message of every active file, gigabytes on a busy computer.
+ * whole sources reads every message of every active file, gigabytes on a busy computer. A file that
+ * cannot be read is added to `skipped`.
  */
-async function heads(tool, files, toolSource) {
+async function heads(tool, files, toolSource, skipped) {
   if (files.length === 0) return []
   if (tool === "antigravity") {
     const byDir = new Map()
@@ -1095,7 +1095,10 @@ async function heads(tool, files, toolSource) {
     async *read() {
       for (let i = 0; i < files.length; i += IO_CONCURRENCY) {
         const chunk = files.slice(i, i + IO_CONCURRENCY)
-        const batches = await Promise.all(chunk.map(file => readHead(tool, file, toolSource)))
+        const batches = await Promise.all(chunk.map(file => readHead(tool, file, toolSource).catch((error) => {
+          skipped.push(error)
+          return []
+        })))
         for (const batch of batches) yield* batch
       }
     },
@@ -1121,6 +1124,8 @@ export function createSessions({ sources, events, recorder, logger, t3Dir, senda
   let running
   let endedAt = 0 // the last refresh, failed ones too, so a broken source is not walked again on every read
   let listeners = 0
+  let untitled = [] // why the listed sessions without a title could not be read
+  let reported = "" // the last count and reasons in the log, so a check repeats them only when they change
   let owed = false // subscribers were answered from an old list, or a check failed, and have not heard from a check since
   let timer
   const watchers = new Map()
@@ -1133,11 +1138,20 @@ export function createSessions({ sources, events, recorder, logger, t3Dir, senda
     if (positions.size > POSITIONS) positions.delete(positions.keys().next().value)
   }
 
-  /** The newest session file per id, at most `perTool` per tool, touched within the window. */
+  /**
+   * The newest session file per id, at most `perTool` per tool, touched within the window. A tool that
+   * cannot be listed keeps the files it had, and `failures` says why. `skipped` holds the paths in it
+   * that this user cannot open.
+   */
   async function recentFiles() {
     const since = Date.now() - windowMs
     const entries = Object.entries(sources)
-    const lists = await Promise.all(entries.map(([, source]) => source.files({ since })))
+    const failures = []
+    const skipped = []
+    const lists = await Promise.all(entries.map(([tool, source]) => source.files({ since, skipped }).catch(error => {
+      failures.push(`${tool}: ${error.message}`)
+      return [...recent.values()].filter(file => file.tool === tool)
+    })))
     const found = new Map()
     for (let i = 0; i < entries.length; i++) {
       const [tool] = entries[i]
@@ -1150,14 +1164,29 @@ export function createSessions({ sources, events, recorder, logger, t3Dir, senda
         if (++kept === perTool) break
       }
     }
-    return found
+    return { found, failures, skipped }
+  }
+
+  /** T3's thread per native session id. While its database cannot be read, the ones already listed. */
+  function threadsOf(ids, failures) {
+    try {
+      return t3Threads(t3Dir, ids)
+    } catch (error) {
+      failures.push(`t3: ${error.message}`)
+      return new Map(cache.sessions.filter(session => session.t3).map(session => [parseId(session.id).native, session.t3]))
+    }
+  }
+
+  function warnSkipped(skipped) {
+    logger.warn({ link: { event: "sessions_skipped", count: skipped.length, message: skipped.slice(0, 5).map(error => error.message).join("; ") } })
   }
 
   async function relist(threads) {
+    untitled = []
     const tools = Object.keys(sources)
     const listed = await Promise.all(tools.map(async tool => {
       const fresh = [...recent.values()].filter(file => file.tool === tool && !summaries.has(`${tool}:${file.sessionId}`))
-      return [tool, await heads(tool, fresh, sources[tool])]
+      return [tool, await heads(tool, fresh, sources[tool], untitled)]
     }))
     for (const [tool, sessions] of listed) {
       for (const session of sessions) summaries.set(`${tool}:${session.id}`, summary(session))
@@ -1176,23 +1205,31 @@ export function createSessions({ sources, events, recorder, logger, t3Dir, senda
     running ??= (async () => {
       const span = startSpan(recorder, { parent, hop: "handler", name: "sessions.refresh" })
       try {
-        recent = await recentFiles()
+        const { found, failures, skipped } = await recentFiles()
+        recent = found
         const files = [...recent.values()]
-        const threads = t3Threads(t3Dir, files.map(file => file.sessionId))
+        const threads = threadsOf(files.map(file => file.sessionId), failures)
         const next = JSON.stringify(files.map(file => [file.path, file.size, file.mtime, threads.get(file.sessionId)]))
         let changed = false
-        if (next !== stamp) {
-          changed = stamp !== undefined
+        const unread = untitled.length
+        if (next !== stamp || unread > 0) {
           await relist(threads)
+          changed = stamp !== undefined && (next !== stamp || untitled.length < unread)
           stamp = next
           span.annotate({ relisted: true, sessions: cache.sessions.length })
         }
-        cache.checkedAt = Date.now()
-        if (changed || owed) {
-          owed = false
+        skipped.push(...untitled)
+        const report = skipped.map(error => error.message).join()
+        if (skipped.length > 0 && report !== reported) warnSkipped(skipped)
+        reported = report
+        const failed = failures.length > 0
+        if (failed) logger.warn({ link: { event: "sessions_refresh_failed", message: failures.join("; ") } })
+        else cache.checkedAt = Date.now()
+        if (changed || (owed && !failed)) {
           events.append("sessions", { type: "changed" }, { trace: span.context })
         }
-        span.end()
+        owed = failed
+        span.end(failed ? "internal_error" : undefined)
       } catch (error) {
         span.end("internal_error")
         owed = true
@@ -1251,7 +1288,9 @@ export function createSessions({ sources, events, recorder, logger, t3Dir, senda
       group.push(found.file)
     }
     if (byTool.size > 0) {
-      const listed = await Promise.all([...byTool].map(async ([tool, files]) => [tool, await heads(tool, files, sources[tool])]))
+      const skipped = []
+      const listed = await Promise.all([...byTool].map(async ([tool, files]) => [tool, await heads(tool, files, sources[tool], skipped)]))
+      if (skipped.length > 0) warnSkipped(skipped)
       for (const [tool, sessions] of listed) {
         for (const session of sessions) {
           const id = `${tool}:${session.id}`
@@ -1290,7 +1329,7 @@ export function createSessions({ sources, events, recorder, logger, t3Dir, senda
       const located = (await mapConcurrent(missIds, IO_CONCURRENCY, id => locate(id, toolFiles, false))).filter(Boolean)
       if (located.length > 0) {
         const metaById = await resolveOldSummaries(located)
-        const threads = t3Threads(t3Dir, [...new Set(located.map(item => item.native))])
+        const threads = threadsOf([...new Set(located.map(item => item.native))], [])
         for (const found of located) {
           const id = `${found.tool}:${found.native}`
           const thread = threads.get(found.native)
@@ -1319,7 +1358,12 @@ export function createSessions({ sources, events, recorder, logger, t3Dir, senda
   async function entry(id, toolFiles) {
     await current()
     const session = cache.byId.get(id)
-    if (session) return { ...session, path: cache.paths.get(id) }
+    if (session) {
+      const { native } = parseId(id)
+      // A message to a T3 session goes through T3, so this throws while nobody can tell whether it is one.
+      const thread = session.t3 ?? t3Threads(t3Dir, [native]).get(native)
+      return { ...session, ...(thread && { t3: thread }), path: cache.paths.get(id) }
+    }
     const found = await locate(id, toolFiles, false)
     if (!found) return undefined
     const meta = (await resolveOldSummaries([found])).get(id)

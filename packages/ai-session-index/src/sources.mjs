@@ -939,7 +939,7 @@ function projectPrefilter(path, stat, claude, projects, needles, maxOverlap, buf
   }
 }
 
-export function scanTranscripts(home, source, projects, visit, archived, { search, env = {} } = {}) {
+export function scanTranscripts(home, source, projects, visit, archived, { search, env = {}, onLocked } = {}) {
   const claude = source === "claude"
   const codexHome = env.CODEX_HOME || join(home, ".codex")
   const roots = [claude ? join(env.CLAUDE_CONFIG_DIR || join(home, ".claude"), "projects") : join(codexHome, "sessions")]
@@ -977,7 +977,7 @@ export function scanTranscripts(home, source, projects, visit, archived, { searc
     }
   }
   for (const root of roots) {
-    const files = walk(root, claude ? /\.jsonl$/ : /^rollout-.*\.jsonl$/, 8, true, search)
+    const files = walk(root, claude ? /\.jsonl$/ : /^rollout-.*\.jsonl$/, 8, true, search, onLocked)
     for (const path of files) {
       const stat = statSync(path, { throwIfNoEntry: !search })
       if (!stat) continue

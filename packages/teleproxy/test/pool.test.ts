@@ -416,6 +416,22 @@ test("login records stay private, control uses opaque handles, logout removes on
   assert.throws(() => new Pool(dir, {}), /private/)
 })
 
+test("one damaged account file leaves the other accounts working", async t => {
+  const dir = fixture(t)
+  const log = t.mock.method(console, "error", () => {})
+  const pool = new Pool(dir, {})
+  const damaged = join(dir, "codex-b.json")
+  writeFileSync(damaged, readFileSync(damaged, "utf8").slice(0, 40))
+  writeFileSync(join(dir, "codex-d.json"), readFileSync(join(dir, "codex-c.json"), "utf8").replace("acct-c", "acct-d"), { mode: 0o600 })
+
+  // A running pool keeps the sign-in it already holds.
+  assert.deepEqual(await manage(pool, "/reload", {}), { added: 1, removed: 0, renewed: 0, damaged: 1 })
+  assert.deepEqual(pool.accounts.map(account => [account.credentials.account_id, !!account.needsLogin]), [["acct-b", false], ["acct-c", false], ["acct-d", false]])
+  assert.deepEqual(new Pool(dir, {}).accounts.map(account => account.credentials.account_id), ["acct-c", "acct-d"])
+  assert.match(log.mock.calls[0].arguments[0], /codex-b\.json: Unreadable subscription record/)
+  assert.doesNotMatch(log.mock.calls.map(call => call.arguments[0]).join(), /private-|refresh-/)
+})
+
 test("reload retires a pinned owner while its current request finishes", async t => {
   const pool: Pool = new Pool(fixture(t), {}, async () => {
     assert.equal(owner.busy, 1)

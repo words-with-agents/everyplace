@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs"
+import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { test, type TestContext } from "node:test"
@@ -65,6 +65,26 @@ const proxyCalls = [
 ]
 
 const row = (rows: any[], kind: string, name: string, server = "") => rows.find((r) => r.kind === kind && r.name === name && r.server === server)
+
+test("one transcript that cannot be opened leaves the rest of the report", { skip: process.getuid?.() === 0 && "root reads every file" }, async t => {
+  const { home, data, write } = setup(t)
+  const locked = join(home, ".claude", "projects", "work", "locked.jsonl")
+  write(join(home, ".claude", "projects", "work", "session.jsonl"), jsonl(claudeSession))
+  write(locked, jsonl(claudeSession))
+  write(join(home, ".codex", "sessions", "rollout-one.jsonl"), jsonl(codexSession))
+  const lockedFolder = join(home, ".codex", "sessions", "locked")
+  mkdirSync(lockedFolder)
+  chmodSync(locked, 0o000)
+  chmodSync(lockedFolder, 0o000)
+  const warned = t.mock.method(console, "error", () => {})
+  const report = await localUsage({ home, data })
+  await collect({ home, data })
+  await collect({ home, data })
+  chmodSync(lockedFolder, 0o700)
+  assert.deepEqual(report.skipped, { count: 2, reasons: ["EACCES"] })
+  assert.deepEqual(warned.mock.calls.map(call => call.arguments[0]), ["Not counted: 2 transcripts or folders that could not be opened (EACCES)."])
+  assert.deepEqual([...new Set(report.recent.map((event: { source: string }) => event.source))].sort(), ["claude", "codex"])
+})
 
 test("replays skill-sampling v2 cursors once without changing events or losing missing logs", async t => {
   const { DatabaseSync } = await import("node:sqlite")

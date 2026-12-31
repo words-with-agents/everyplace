@@ -36,7 +36,11 @@ const WAL_HEADER_BYTES = 32
 const WAL_FRAME_HEADER_BYTES = 24
 const MAX_BTREE_DEPTH = 16
 const UTF8 = new TextDecoder()
-const absent = error => (error.code === "ENOENT" || error.code === "ENOTDIR" ? undefined : Promise.reject(error))
+/** Passes over a path that is gone. One this user cannot open is added to `skipped`, so the sessions next to it stay listed. */
+export const absent = (skipped = []) => (error) => {
+  if (error.code === "EACCES" || error.code === "EPERM") skipped.push(error)
+  else if (error.code !== "ENOENT" && error.code !== "ENOTDIR") throw error
+}
 const safeId = id => typeof id === "string" && id.length > 0 && !id.includes("/") && !id.includes("\\") && !id.includes("..")
 
 /** The fields of one protobuf message in wire order: a number for a varint, bytes when length-delimited. None when it doesn't parse. */
@@ -671,10 +675,10 @@ export function antigravitySource(dataDir, { fullSweepMs = FULL_SWEEP_MS } = {})
     available: () => existsSync(directory),
     summaries: ids => antigravitySummaries(dataDir, ids),
 
-    async files({ since } = {}) {
+    async files({ since, skipped } = {}) {
       const now = Date.now()
       const fullSweep = since === undefined || now - lastFullSweep >= fullSweepMs
-      const ds = await stat(directory).catch(absent)
+      const ds = await stat(directory).catch(absent(skipped))
       if (!ds?.isDirectory()) {
         dirCache = null
         return []
@@ -686,7 +690,7 @@ export function antigravitySource(dataDir, { fullSweepMs = FULL_SWEEP_MS } = {})
         && dirCache.mtimeMs === ds.mtimeMs
         && dirCache.ctimeMs === ds.ctimeMs
       if (!fresh) {
-        const names = await readdir(directory).catch(absent)
+        const names = await readdir(directory).catch(absent(skipped))
         if (!names) {
           dirCache = null
           return []
@@ -711,9 +715,9 @@ export function antigravitySource(dataDir, { fullSweepMs = FULL_SWEEP_MS } = {})
       }
       const stats = await mapConcurrent(toStat, FS_CONCURRENCY, async ([name, info]) => {
         const path = join(directory, name)
-        const dbStat = await stat(path).catch(absent)
+        const dbStat = await stat(path).catch(absent(skipped))
         if (!dbStat?.isFile()) return undefined
-        const wal = info?.hasWal ? await stat(`${path}-wal`).catch(absent) : undefined
+        const wal = info?.hasWal ? await stat(`${path}-wal`).catch(absent(skipped)) : undefined
         const mtime = Math.max(dbStat.mtimeMs, wal?.size ? wal.mtimeMs : 0)
         return { size: dbStat.size, mtime, hasWal: Boolean(wal), dirty: false }
       })
@@ -737,9 +741,9 @@ export function antigravitySource(dataDir, { fullSweepMs = FULL_SWEEP_MS } = {})
     async locate(sessionId) {
       if (!safeId(sessionId)) return undefined
       const path = join(directory, `${sessionId}.db`)
-      const dbStat = await stat(path).catch(absent)
+      const dbStat = await stat(path).catch(absent())
       if (!dbStat?.isFile()) return undefined
-      const wal = await stat(`${path}-wal`).catch(absent)
+      const wal = await stat(`${path}-wal`).catch(absent())
       const mtime = Math.max(dbStat.mtimeMs, wal?.size ? wal.mtimeMs : 0)
       return { path, sessionId, size: dbStat.size, mtime }
     },

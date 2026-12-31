@@ -239,6 +239,22 @@ test("removing one cached memory folder keeps the other projects and instruction
   assert.equal(report().memory.folders, 2)
 })
 
+test("a memory folder that cannot be opened keeps the other projects and instructions in the report", { skip: process.getuid?.() === 0 && "root reads every file" }, (t) => {
+  const { home, claude } = setup(t)
+  writeFileSync(claude, "Keep this.")
+  const memory = (project: string) => join(home, ".claude", "projects", project, "memory")
+  for (const project of ["one", "two"]) {
+    mkdirSync(memory(project), { recursive: true })
+    writeFileSync(join(memory(project), "MEMORY.md"), project)
+  }
+  chmodSync(memory("one"), 0o000)
+  const entry = agentFiles({ home, env: {}, share: true })[1]
+  chmodSync(memory("one"), 0o700)
+  assert.equal(entry.error, "1 memory folder skipped: EACCES")
+  assert.equal(entry.instructions.text, "Keep this.")
+  assert.deepEqual([entry.memory.folders, entry.memory.files], [1, 1])
+})
+
 test("agentFiles reports sizes by default and text only when shared, without secrets", (t) => {
   const { home, store, claude, sync } = setup(t)
   writeFileSync(claude, "# Mine\n")

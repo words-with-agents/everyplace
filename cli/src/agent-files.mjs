@@ -248,7 +248,7 @@ function readSharedCache(file, stat, cache, maxEntries) {
  * counts leave: no text, and no project names, since a memory folder is named after a project's
  * path. With `share`, the instruction files and each memory folder's index go too, up to 100 KB in
  * all, except a file that looks like it holds a secret. An agent whose files can't be read reports
- * the error code alone.
+ * the error code alone, and one with a locked project memory reports how many beside the rest.
  */
 export function agentFiles({ home, env, share = false, managed = {}, memoryTtlMs = 0 }) {
   let budget = MAX_SHARED_TOTAL
@@ -336,6 +336,8 @@ function memoryOf(at, home, shareEntry, memoryTtlMs = 0) {
     let folderCount = 0
     let fileCount = 0
     let bytes = 0
+    let error
+    let skipped = 0
     indexEntries = []
     for (const { dir, project } of folders) {
       const dirStat = lstatSync(dir, { bigint: true, throwIfNoEntry: false })
@@ -352,9 +354,14 @@ function memoryOf(at, home, shareEntry, memoryTtlMs = 0) {
       let entries
       try {
         entries = readdirSync(dir, { withFileTypes: true })
-      } catch (error) {
+      } catch (cause) {
+        // One locked project says nothing about the others. An agent's only memory folder still fails its report.
+        if (project && (cause.code === "EACCES" || cause.code === "EPERM")) {
+          error = `${++skipped} memory folder skipped: ${cause.code}`
+          continue
+        }
         // Removing a project's memory folder doesn't change the projects directory's timestamp.
-        if (error.code !== "ENOENT") throw error
+        if (cause.code !== "ENOENT") throw cause
         for (const pattern of cell.dirs) memoryDirsCache.delete(pattern)
         emptyMemoryDirsCache.delete(dir)
         continue
@@ -384,6 +391,7 @@ function memoryOf(at, home, shareEntry, memoryTtlMs = 0) {
       folders: folderCount,
       files: fileCount,
       bytes,
+      error,
       indexFiles: indexEntries.map(({ project, path }) => ({ project, path })),
     }
     if (memorySummaryCache.size >= MAX_CACHE_ENTRIES) memorySummaryCache.clear()
@@ -411,5 +419,5 @@ function memoryOf(at, home, shareEntry, memoryTtlMs = 0) {
       })
     }
   }
-  return { memory }
+  return { ...(summary.error && { error: summary.error }), memory }
 }
