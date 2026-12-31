@@ -519,7 +519,7 @@ export async function syncOnce({ config, where, since, applied, log, requireSkil
       try {
         const { discoverPeers } = await import("./tailscale.mjs")
         const peers = await discoverPeers(config.token)
-        await post(config.server, "/api/device/tailscale", { discoveryId: res.discoveryId, peers }, config.token)
+        await post(config.server, "/api/device/tailscale", { discoveryId: res.discoveryId, peers }, config.token, undefined, undefined, 10_000)
         if (!peers) log("Start Tailscale and sign in to share computers.")
       } catch {
         log("Couldn't update the Tailscale list. Library sync will continue.")
@@ -1421,7 +1421,8 @@ export async function main(argv, { env = process.env, log = console.log, input =
       }
       if (!values.watch) return applied < 0 ? 2 : 0
       await supervisor?.tick()
-      await sessionLink?.tick()
+      // Not awaited: a start can take 40 seconds, and the next sync must not wait for it.
+      sessionLink?.tick().catch(error => log(`Session link could not follow the last sync: ${error.message}`))
       await sleep(Math.min(interval * 2 ** failures, 5 * 60 * 1000))
     }
   }

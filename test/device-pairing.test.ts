@@ -4,7 +4,8 @@ import { test } from "node:test"
 import { eq } from "drizzle-orm"
 import * as vue from "vue"
 import { parse } from "vue/compiler-sfc"
-import { devicePair, startDevicePair } from "../cli/src/device-pair.mjs"
+import { devicePair, startDevicePair, waitForApproval } from "../cli/src/device-pair.mjs"
+import { ApiError } from "../cli/src/main.mjs"
 import { deviceCode, user } from "../server/databases/default/auth.ts"
 import { everyplaceMachines } from "../server/databases/default/everyplace.ts"
 import { bindDevice, claimDevice, createWorkspace, machineFromToken } from "../server/utils/everyplace.ts"
@@ -83,6 +84,27 @@ test("everyplace pair refuses an approval page on another site and stops when no
   await assert.rejects(devicePair({ ...options, post: start("https://evil.test/device?user_code=ABCD2345") }), /another site/)
   let clock = 0
   await assert.rejects(devicePair({ ...options, post: start("https://everyplace.test/device?user_code=ABCD2345"), wait: async (ms: number) => { clock += ms }, now: () => clock }), /in time/)
+})
+
+test("a poll that the network drops is asked again, and an HTTP error stops pairing at once", async () => {
+  const paired = { token: "lo_x", machineId: "mc_1", workspaceId: "ws_1" }
+  const pair = async (replies: unknown[]) => {
+    let polls = 0
+    let clock = 0
+    const post = async () => {
+      const reply = replies[Math.min(polls++, replies.length - 1)]
+      if (reply instanceof Error) throw reply
+      return reply
+    }
+    const result = await waitForApproval({ server: "https://everyplace.test", deviceCode: "d", name: "Laptop", skillsOnly: false, post, expiresIn: 12, wait: async (ms: number) => { clock += ms }, now: () => clock })
+      .catch((error: Error) => error.message)
+    return { polls, result }
+  }
+  const dropped = new TypeError("fetch failed")
+  assert.deepEqual(await pair([{ pending: true }, dropped, paired]), { polls: 3, result: paired })
+  for (const status of [403, 500]) assert.deepEqual(await pair([new ApiError(status, `HTTP ${status}`), paired]), { polls: 1, result: `HTTP ${status}` })
+  assert.deepEqual(await pair([dropped]), { polls: 4, result: "Could not reach https://everyplace.test to finish pairing (fetch failed). Run everyplace pair again." })
+  assert.match((await pair([dropped, { pending: true }])).result as string, /^Nobody approved this computer in time/)
 })
 
 async function pairingAuth(db: ReturnType<typeof testDb>) {

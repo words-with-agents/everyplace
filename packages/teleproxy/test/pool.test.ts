@@ -402,6 +402,14 @@ test("Claude reports show active account and model cooldowns from the rotation s
   assert.deepEqual([second.name, second.state, second.retriesAt, second.modelCooldowns], ["model", "ready", undefined, { fable }])
 })
 
+test("a control answer that stops halfway is an error", async t => {
+  const dir = fixture(t)
+  const server = createServer((_req, res) => { res.write("[", () => res.destroy()) }).listen(join(dir, "control.sock"))
+  t.after(() => { server.close() })
+  await once(server, "listening")
+  await assert.rejects(client(dir, "/status"), { code: "ECONNRESET" })
+})
+
 test("login records stay private, control uses opaque handles, logout removes only the chosen account", async t => {
   const dir = fixture(t)
   const pool = new Pool(dir, {})

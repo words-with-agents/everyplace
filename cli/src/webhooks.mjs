@@ -8,6 +8,8 @@ import { availableThread, route, runnerScope, threadBinding } from "./automation
 import { pairingKey } from "./files.mjs"
 
 const MAX_ACTIVE = 2
+// sync --watch waits for the claim, and a run waits for its reports. A claim that ran out lapses on the server.
+const ANSWER_MS = 10_000
 const RUN_LIMIT_MS = 2 * 60 * 60_000
 // Nobody waits after two hours, so an agent gets plenty of time to save its session before it is killed.
 const STOP_GRACE_MS = 30_000
@@ -309,7 +311,7 @@ function note(log, run) {
 
 async function runDelivery(delivery, { post, config, where, env, log, found, settings, agents }) {
   const d = { ...delivery }
-  const report = body => post(config.server, "/api/device/hooks", { action: "report", id: d.id, ...body }, config.token)
+  const report = body => post(config.server, "/api/device/hooks", { action: "report", id: d.id, ...body }, config.token, undefined, undefined, ANSWER_MS)
     .catch(() => log(`Couldn't report webhook ${d.webhook.name} to Everyplace.`))
   const action = note(log, () => recordAction(where.data, {
     kind: d.task ? "task_run" : "webhook_run", actor: d.task ? "schedule" : "webhook", subjectKind: "webhook", subject: d.webhook.id, outcome: "pending", detail: { delivery: d.id, name: d.webhook.name },
@@ -340,7 +342,7 @@ async function runDelivery(delivery, { post, config, where, env, log, found, set
   async function dispatch(resume, binding) {
     ran = true
     // Starting is confirmed first. Without that the claim lapses and another computer would run the same request again.
-    const { recorded } = await post(config.server, "/api/device/hooks", { action: "report", id: d.id, status: "started", runner: chosen.runner }, config.token)
+    const { recorded } = await post(config.server, "/api/device/hooks", { action: "report", id: d.id, status: "started", runner: chosen.runner }, config.token, undefined, undefined, ANSWER_MS)
       .catch(() => ({ recorded: false }))
     if (!recorded) {
       finish("skipped", { error: "Everyplace didn't confirm the start, so nothing ran." })
@@ -384,7 +386,7 @@ export async function takeWebhooks({ post, config, where, env = process.env, log
   const settings = webhookSettings(where, config)
   if (active >= MAX_ACTIVE || !settings) return
   const found = installedRunners(env)
-  const { deliveries } = await post(config.server, "/api/device/hooks", { action: "claim", runners: found, limit: MAX_ACTIVE - active }, config.token)
+  const { deliveries } = await post(config.server, "/api/device/hooks", { action: "claim", runners: found, limit: MAX_ACTIVE - active }, config.token, undefined, undefined, ANSWER_MS)
   for (const delivery of deliveries) {
     active++
     runDelivery(delivery, { post, config, where, env, log, found, settings, agents })
