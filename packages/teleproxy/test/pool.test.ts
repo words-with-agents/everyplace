@@ -5,8 +5,10 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { once } from "node:events"
 import { createHash } from "node:crypto"
+import { subscribe, unsubscribe } from "node:diagnostics_channel"
+import { setTimeout as sleep } from "node:timers/promises"
 import { gzipSync } from "node:zlib"
-import { createServer, request } from "node:http"
+import { createServer, request, type Agent, type AgentOptions, type ServerResponse } from "node:http"
 import type { AddressInfo } from "node:net"
 import { Readable } from "node:stream"
 import { DatabaseSync } from "node:sqlite"
@@ -1605,22 +1607,95 @@ test("streaming passthrough tracks bytes, enforces 413 on Content-Length and chu
   assert.equal(chunkedStatus, 413)
 })
 
-test("queued keepAliveFetch aborts while all sockets are occupied", async t => {
+test("keepAliveFetch aborts before its request has a socket", async t => {
   const upstream = createServer((_req, res) => res.flushHeaders())
   upstream.listen(0, "127.0.0.1")
   await once(upstream, "listening")
   t.after(() => { upstream.closeAllConnections(); upstream.close() })
-  const url = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`
-  const active = await Promise.all(Array.from({ length: 64 }, () => keepAliveFetch(url)))
   const controller = new AbortController()
-  const queued = keepAliveFetch(url, { signal: controller.signal })
+  const pending = keepAliveFetch(`http://127.0.0.1:${(upstream.address() as AddressInfo).port}`, { signal: controller.signal })
   controller.abort()
   const result = await Promise.race([
-    queued.catch(error => error),
-    new Promise(resolve => setImmediate(() => resolve("still queued"))),
+    pending.catch(error => error),
+    new Promise(resolve => setImmediate(() => resolve("still pending"))),
   ])
-  await Promise.all(active.map(response => response.body?.cancel()))
   assert.equal(result, controller.signal.reason)
+})
+
+test("100 replies held open at once all start without waiting for each other", { timeout: 30_000 }, async t => {
+  const held: ServerResponse[] = []
+  const upstream = createServer((req, res) => {
+    req.resume()
+    res.writeHead(200, { "content-type": "text/event-stream" })
+    res.write(": open\n\n")
+    held.push(res)
+  })
+  upstream.listen(0, "127.0.0.1")
+  await once(upstream, "listening")
+  t.after(() => { upstream.closeAllConnections(); upstream.close() })
+  const clientToken = "k".repeat(48)
+  const server = createTeleproxy(loadConfig({
+    TELEPROXY_PORT: "0", TELEPROXY_CLIENT_TOKEN: clientToken, TELEPROXY_UPSTREAM_KEY: "u".repeat(48), TELEPROXY_TIMEOUT_MS: "5000",
+    TELEPROXY_UPSTREAM_URL: `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`,
+  }), () => {})
+  server.listen(0, "127.0.0.1")
+  await once(server, "listening")
+  t.after(() => { server.closeAllConnections(); server.close() })
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/responses`
+  // No reply ends before all 100 have started, so a queued request can only end in a 504.
+  const replies = await Promise.all(Array.from({ length: 100 }, () => fetch(url, {
+    method: "POST", headers: { authorization: `Bearer ${clientToken}`, "content-type": "application/json" },
+    body: JSON.stringify({ model: "test", stream: true, input: "hi" }),
+  })))
+  assert.deepEqual(replies.filter(reply => reply.status !== 200).map(reply => reply.status), [])
+  assert.equal(held.length, 100)
+  for (const res of held) res.end()
+  await Promise.all(replies.map(reply => reply.text()))
+})
+
+test("the idle timeout closes unused upstream sockets and leaves a slow reply alone", { timeout: 30_000 }, async t => {
+  const idle = 100
+  const upstream = createServer(async (req, res) => {
+    req.resume()
+    if (req.url === "/slow") {
+      // Silent for longer than the idle timeout, both before the headers and between chunks.
+      await sleep(idle * 4)
+      res.write("a")
+      await sleep(idle * 4)
+      res.write("b")
+      await sleep(idle * 4)
+    }
+    res.end("c")
+  })
+  upstream.keepAliveTimeout = 0
+  const closed: Promise<unknown>[] = []
+  upstream.on("connection", socket => closed.push(once(socket, "close")))
+  upstream.listen(0, "127.0.0.1")
+  await once(upstream, "listening")
+  t.after(() => { upstream.closeAllConnections(); upstream.close() })
+  const url = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`
+
+  // The agent is private to pool.ts, so take it from the request it sends and shorten its timeout.
+  let agent: Agent | undefined
+  const onRequest = (message: unknown) => { agent = (message as { request: { agent: Agent } }).request.agent }
+  subscribe("http.client.request.start", onRequest)
+  t.after(() => unsubscribe("http.client.request.start", onRequest))
+  const probe = await keepAliveFetch(url)
+  await probe.text()
+  assert.ok(agent)
+  const { options } = agent as Agent & { options: AgentOptions }
+  assert.equal(options.timeout, 60_000)
+  agent.destroy()
+  await closed[0]
+  options.timeout = idle
+  t.after(() => { options.timeout = 60_000 })
+
+  assert.equal(await (await keepAliveFetch(url + "/slow")).text(), "abc")
+  assert.equal(closed.length, 2)
+  // Nothing on the server closes this socket: only the idle timeout can.
+  await closed[1]
+  assert.equal(await (await keepAliveFetch(url)).text(), "c")
+  assert.equal(closed.length, 3)
 })
 
 test("keepAliveFetch decodes compressed upstream bodies", async t => {
