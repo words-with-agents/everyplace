@@ -63,7 +63,8 @@ function openClaudeSessions(config, snapshot) {
       let record
       try {
         record = JSON.parse(readFileSync(join(dir, name), "utf8"))
-      } catch {
+      } catch (error) {
+        if (error.code === "EACCES" || error.code === "EPERM") throw error
         continue // Claude Code rewrites these in place while it runs
       }
       if (record.sessionId && runningWith(record.pid, record.procStart, snapshot)) open.add(record.sessionId)

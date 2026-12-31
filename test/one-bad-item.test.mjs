@@ -137,7 +137,7 @@ describe("one unreadable entry hides only itself and is counted", { concurrency:
     assert.equal(await title(), "Which tests are slow?")
   })
 
-  for (const kind of ["accounts", "registrations"]) {
+  for (const kind of ["accounts", "registrations", "registration files"]) {
     test(`locked Claude ${kind} leave other sessions listed`, async t => {
       const { where, env, claude, lock, open } = computer(t)
       const home = join(where.home, ".claude")
@@ -145,7 +145,9 @@ describe("one unreadable entry hides only itself and is counted", { concurrency:
       mkdirSync(project, { recursive: true })
       writeFileSync(join(project, `${BAD_ID}.jsonl`), readFileSync(claude, "utf8").replaceAll(CLAUDE_ID, BAD_ID))
       mkdirSync(join(home, "sessions"))
-      lock(kind === "accounts" ? join(claudePool(where.home, env), "claude") : join(home, "sessions"))
+      const registration = join(home, "sessions", "123.json")
+      writeFileSync(registration, "{}")
+      lock(kind === "accounts" ? join(claudePool(where.home, env), "claude") : kind === "registrations" ? dirname(registration) : registration)
       const { sessions } = await open().list()
       assert.equal(sessions.find(s => s.id === `claude:${BAD_ID}`)?.send, null)
       assert.equal(sessions.find(s => s.tool === "codex")?.send?.via, "codex")

@@ -164,7 +164,7 @@ export function diagnoseMachines(workspace: Report, t = Date.now(), built?: numb
     if (m.agentFiles?.length) {
       const blockedAgents = new Set<string>()
       for (const file of m.agentFiles) {
-        if (file.error) {
+        if (file.error && !file.memory) {
           blockedAgents.add(file.agent)
           continue
         }
