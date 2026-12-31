@@ -743,6 +743,8 @@ function applyItems({ items, skillsOnly, store, home, env = {}, project, sidecar
     checkpoint[file] = ours
     globalPending[file] = block
     saveInstructions()
+    // A rename can succeed even when flushing its directory fails.
+    remaining[file] = block
   }
   const settled = (file, outcome) => {
     delete remaining[file]
@@ -884,6 +886,7 @@ function removeLinks(links, nextLinks, removed) {
     if (nextLinks[link]) continue
     if (readLink(link) === target) {
       rmSync(link)
+      if (target.endsWith(join("project", "AGENTS.md")) || target.endsWith(join("project", "CLAUDE.md"))) flushParent(link)
       removed.push(link)
     }
   }

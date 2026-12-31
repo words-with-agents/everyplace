@@ -570,3 +570,32 @@ test("recovery writes instructions when a skill link creates the agent directory
   apply({ home, store, items: [instruction("Run tests."), { kind: "skill", name: "backup", body: "Save files." }] })
   assert.match(readFileSync(claude, "utf8"), /Run tests\./)
 })
+
+test("a failed directory flush after replacement keeps the pending block", (t) => {
+  const { claude, sync } = setup(t)
+  sync("Original")
+  const rename = fs.renameSync
+  let replaced = false
+  const swap = t.mock.method(fs, "renameSync", (from: fs.PathLike, to: fs.PathLike) => {
+    rename(from, to)
+    replaced = to === claude
+  })
+  const flush = fs.fsyncSync
+  const fail = t.mock.method(fs, "fsyncSync", (fd: number) => {
+    if (replaced) {
+      replaced = false
+      throw new Error("flush failed")
+    }
+    flush(fd)
+  })
+  syncBuiltinESMExports()
+  try {
+    assert.equal(sync("Replacement").held[0].path, claude)
+  } finally {
+    swap.mock.restore()
+    fail.mock.restore()
+    syncBuiltinESMExports()
+  }
+  assert.deepEqual(sync("Next").held, [])
+  assert.match(readFileSync(claude, "utf8"), /Next/)
+})
