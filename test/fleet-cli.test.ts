@@ -25,7 +25,7 @@ function fixture(t: TestContext) {
   const pair = (token = pairing.token) => writeFileSync(join(home, "config.json"), JSON.stringify({ ...pairing, token }))
   const skillsOnly = () => {
     mkdirSync(join(home, "workspace"), { recursive: true })
-    writeFileSync(join(home, "workspace/.everyplace-manifest.json"), '{"skillsOnly":true}')
+    writeFileSync(join(home, "workspace/.everyplace-manifest.json"), '{"skillsOnly":true,"files":{},"links":{}}')
   }
   // The limitations controls are subcommands of one operation each; a failure rejects with what the Result says.
   const commands: Record<string, string[]> = {
@@ -172,10 +172,10 @@ test("fleet MCP failures say whether Everyplace refused, timed out or could not 
 
 type Upload = { day: string, updatedAt: number, limitations: { rows: { server: string | null, tool: string | null, reports: number }[] } }
 
-function uploads(t: TestContext, send: () => Promise<Response> = async () => Response.json({ stored: true })): Upload[] {
+function uploads(t: TestContext, send: () => Promise<Response> = async () => Response.json({ stored: true }), skillsOnly = false): Upload[] {
   const sent: Upload[] = []
   t.mock.method(globalThis, "fetch", async (url: URL, init: RequestInit) => {
-    if (url.pathname === "/api/device/sync") return Response.json({ revision: 1, items: [] })
+    if (url.pathname === "/api/device/sync") return Response.json({ revision: 1, items: [], skillsOnly })
     assert.equal(url.href, "https://example.test/api/device/limitations")
     assert.equal(init.redirect, "error")
     assert.equal(new Headers(init.headers).get("authorization"), "Bearer fake")
@@ -231,7 +231,7 @@ test("only explicit pairing consent backfills reports, shares exact names and re
 test("a persisted skills-only downgrade skips automatic counts and allows ordinary sync", async t => {
   const { pair, run, skillsOnly, report, sync } = fixture(t)
   pair()
-  const sent = uploads(t)
+  const sent = uploads(t, undefined, true)
   await run("--sync")
   skillsOnly()
   await report()
