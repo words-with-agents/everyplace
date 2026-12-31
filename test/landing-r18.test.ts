@@ -491,6 +491,7 @@ test("Home.vue caches sheet and section offsets across scroll ticks, recomputes 
   }
 
   const globals: Record<string, unknown> = {
+    useRequestURL: () => new URL("https://everyplace.example"),
     useHead() {},
     prioritizeText() {},
     injectHead: () => ({}),

@@ -1,3 +1,38 @@
+export const meta = {
+  title: "Everyplace | Set up AI skills and MCP connections",
+  description: "Keep your skills and MCP connections in one place. Set up your account, connect an app or save instructions for Claude, ChatGPT, Claude Code and Codex.",
+}
+
+export const page = {
+  heading: ["Set up AI once", "for work and home"],
+  hero: "Keep your skills and MCP connections in Everyplace. Show Claude or ChatGPT how you take notes. Connect Linear to look up an issue.",
+  cta: "Set up your account",
+  setupLink: "Setup guide in Markdown",
+  setupHeading: "Start with your account",
+  setupIntro: "Sign in on your phone or computer and open your Personal profile. If you see “How do you use AI?”, choose Skip for now to go straight to your profile. You can set up your account even if your chat has no connectors.",
+  setupConnection: "To look up an issue in Linear, open Connections, use Search apps or the Add connection (+) button, then add Linear. Copy its MCP configuration into your AI app and sign in to Linear there. Ask for an issue you already know to check it works.",
+  waysTitle: "How to use Everyplace with your AI",
+  waysIntro: "Paste instructions into any chat, connect a chat to Everyplace over MCP or sync your skills and app connections to a computer.",
+  closeTitle: "What would you like your AI to do first?",
+  closeLine: "Start in Personal. Connect an app you use every day or save a task you often repeat.",
+  footer: "One place for your AI skills and MCP connections.",
+  signup: "Free to use today with Google, GitHub or a passkey. No card needed.",
+  repeatHeading: "Every new chat forgets how you like things",
+  repeat: "Start a fresh conversation and it forgets your spelling and how you want notes laid out. So you type the same rules on Monday morning, and again by Friday.",
+  demoHeading: "Write it once, like an index card",
+  demo: "You can paste a card into any chat, or connect Claude or ChatGPT once and ask for it. Pick an example below to see how it shapes a reply.",
+  drawersHeading: "Keep work and personal in separate drawers",
+  drawers: "Group skills and app connections into profiles like Work and Personal. All authorised agents share the same profile access. Choose what to sync to each computer separately.",
+  example: "Example reply showing how the card guides the answer.",
+  developersHeading: "If you also write code",
+  developers: "When you pair a computer, Everyplace links your skills into",
+  developersEnd: "for Claude Code and Codex. You can also self-host with Docker, and the source is available under BSL 1.1.",
+  commandHeading: "Connect Claude Code to the hosted library without pairing",
+  faqHeading: "Questions before you start",
+}
+
+export const connectCommand = (origin: string) => "claude mcp add --transport http everyplace " + origin + "/mcp"
+
 export const skills: { id: string, tab: string, task: string, when: string, steps: string[], ask: string, reply: { by: number[], title?: string, lines?: string[], text?: string }[] }[] = [
   {
     id: "meetings",
@@ -58,16 +93,18 @@ export const repeats = [
 
 export const ways = [
   { name: "Copy into a chat", line: "Paste a skill straight into any conversation, including Copilot. It stays a snapshot, so later edits will not follow it.", best: "For quick tries and Copilot chats", logos: ["copilot.png"] },
-  { name: "Connect a chat", line: "Link Claude or ChatGPT to Everyplace once and ask for the latest version. Some plans limit external connectors.", best: "For daily Claude and ChatGPT chats", logos: ["claude.svg", "chatgpt.svg"] },
-  { name: "Pair a computer", line: "Claude Code and Codex receive every change by themselves once your machine is paired. Needs Node 22.20 or later.", best: "For Claude Code and Codex on your machine", logos: ["claude.svg", "codex.webp"] },
+  { name: "Connect a chat", line: "Connect Claude or ChatGPT to Everyplace over MCP to read your latest skills and see the names of saved apps. Some plans limit connectors.", best: "For daily Claude and ChatGPT chats", logos: ["claude.svg", "chatgpt.svg"] },
+  { name: "Pair a computer", line: "Sync skills and app connections to a computer running Claude Code or Codex. You need Node.js 22.20 or later and a separate sign-in for each app.", best: "For Claude Code and Codex on your machine", logos: ["claude.svg", "codex.webp"] },
 ]
 
 export const questions = [
+  ["What’s the difference between a skill and an MCP connection?", "A skill tells your assistant how to do a task, like putting decisions first in meeting notes. MCP is a way for your assistant to talk to an app, like looking up an issue in Linear."],
+  ["Does connecting my chat to Everyplace give it access to my apps?", "Each app needs your permission. Saving its address in Everyplace lets you reuse the connection details. You decide which account to sign in with and what the assistant can do."],
   ["Do I need to know how to code?", "No. Write a skill in plain English using a guided form, much like jotting notes for a colleague. You can also import a SKILL.md from a file, GitHub, npm or a website."],
   ["What does Everyplace cost?", "Signing up and using Everyplace is free today, with no card needed. We have not published pricing yet, so we make no promise that it stays free forever."],
   ["Which AI apps does it work with?", "Claude and ChatGPT can connect directly, depending on your plan, and you can copy a skill into Copilot or any other chat. Once you pair a computer, Claude Code and Codex pick up changes by themselves."],
-  ["Where are my things kept?", "Skills live on Everyplace’s Cloudflare servers. Sign-ins and passwords for connected apps stay on your own computer. We do not sell your data, show ads, or train models on Google data."],
-  ["Can my workplace see my personal skills?", "Not unless you share them. An organisation sees only what you share with it, and you choose which profiles each app or computer can read."],
+  ["Where are my things kept?", "Skills live on Everyplace’s Cloudflare servers. When you add an MCP address directly to a client, that client manages your sign-in. If you connect a hosted service through Everyplace, we store its credentials encrypted on our servers. We do not sell your data, show ads, or train models on Google data."],
+  ["Can my workplace see my personal skills?", "Not unless you share them. An organisation sees only what you share with it, and you choose what to sync to each computer."],
   ["What if I switch AI apps or leave a job?", "Skills are plain text you can copy or move to another AI. Personal is a private profile on your Everyplace account. With a work Google login, you could lose access when you leave, so sign up with a personal login or passkey to keep it."],
   ["Is Everyplace open source?", "It is source available under BSL 1.1, so we do not call it open source. You can read the code and self-host with Docker, and each version becomes Apache 2.0 after four years."],
 ]
