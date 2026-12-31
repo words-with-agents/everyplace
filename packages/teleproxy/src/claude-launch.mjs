@@ -1014,22 +1014,44 @@ async function sdkSession() {
         return process.stdout.write(out) ? null : waitDrain()
       }
 
-      function handleSingleLineBuf(lineBuf) {
-        if (next) return null
-        const lineEnd = lineBuf.length > 0 && lineBuf[lineBuf.length - 1] === 0x0d ? lineBuf.length - 1 : lineBuf.length
+      function flushCarriedLine() {
+        // The CR can be in the previous chunk when the next one starts with LF.
+        const last = carryChunks.at(-1)
+        if (last.at(-1) === 0x0d) carryChunks[carryChunks.length - 1] = last.subarray(0, -1)
+        const first = carryChunks[0]
+        const output = process.stdout
+        // Only these prefixes decide a pass-through without inspecting the rest of the line.
+        if (carryChunks.length > 1 && !restoring.size && !held
+          && typeof output.cork === "function" && typeof output.uncork === "function"
+          && (isStreamProgressBuf(first, 0, first.length) || (!unanswered && hasPrefix(first, 0, first.length, USER_PREFIX)))) {
+          unanswered = false
+          carryChunks.push(LF)
+          let ok = true
+          output.cork()
+          try {
+            // Finish queuing this line before waiting for drain, which requires uncorking.
+            for (const piece of carryChunks) if (!output.write(piece)) ok = false
+          } finally {
+            carryChunks.length = 0
+            output.uncork()
+          }
+          return ok ? null : waitDrain()
+        }
+        const lineBuf = carryChunks.length === 1 ? first : Buffer.concat(carryChunks)
+        carryChunks.length = 0
+        const lineEnd = lineBuf.length
         if (!restoring.size) {
           const progress = isStreamProgressBuf(lineBuf, 0, lineEnd)
           const assistantModel = !progress && !unanswered ? fastAssistantModel(lineBuf, 0, lineEnd) : undefined
           if (progress || assistantModel !== undefined || (!unanswered && hasPrefix(lineBuf, 0, lineEnd, USER_PREFIX))) {
             if (progress) unanswered = false
             if (assistantModel !== undefined) observeAssistantModel(assistantModel)
-            const slice = lineEnd === lineBuf.length ? lineBuf : lineBuf.subarray(0, lineEnd)
-            const out = held ? Buffer.concat([Buffer.from(held), slice, LF]) : Buffer.concat([slice, LF])
+            const out = held ? Buffer.concat([Buffer.from(held), lineBuf, LF]) : Buffer.concat([lineBuf, LF])
             held = ""
             return process.stdout.write(out) ? null : waitDrain()
           }
         }
-        return handleSlowLine(lineBuf.toString("utf8", 0, lineEnd))
+        return handleSlowLine(lineBuf.toString("utf8"))
       }
 
       function processBuffer(buf, startOffset) {
@@ -1057,10 +1079,8 @@ async function sdkSession() {
 
           if (carryChunks.length > 0) {
             if (nl > offset) carryChunks.push(buf.subarray(offset, nl))
-            const lineBuf = carryChunks.length === 1 ? carryChunks[0] : Buffer.concat(carryChunks)
-            carryChunks.length = 0
             offset = nl + 1
-            const wait = handleSingleLineBuf(lineBuf)
+            const wait = flushCarriedLine()
             if (wait) return { wait, resumeOffset: offset }
             if (next) return null
             continue
@@ -1140,9 +1160,7 @@ async function sdkSession() {
         const finish = async () => {
           try {
             if (!next && carryChunks.length > 0) {
-              const tail = carryChunks.length === 1 ? carryChunks[0] : Buffer.concat(carryChunks)
-              carryChunks.length = 0
-              const wait = handleSingleLineBuf(tail)
+              const wait = flushCarriedLine()
               if (wait) await wait
             }
             if (restoring.size && !cancelled) await failRestore("Claude exited before restoring the SDK configuration")
