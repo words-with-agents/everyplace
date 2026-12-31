@@ -693,6 +693,7 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
     }
     return entry.ack
   }
+  const pendingTurnAcks = new Map<string, Ack>()
   const pendingStarts = new Map<string, { account: string; event: FeedEvent; result?: WakeResult }>()
   const replaced = new Error("Sign-in replaced")
   const self: Record<string, string> = { id: listener, ...(label && { machine: label }) }
@@ -855,6 +856,7 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
     if (!current(saved)) {
       settled.clear()
       pendingStarts.clear()
+      pendingTurnAcks.clear()
       cursor = 0
       roomId = null
       roomAsked = false
@@ -905,6 +907,13 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
 
     if (tokens.expiresAt - EARLY_MS < now()) await renew()
     syncRoom()
+    // The app accepts an end only after it has recorded the wake, even if the turn finished during a failed save.
+    for (const [id, ack] of pendingTurnAcks) {
+      const res = await post(ack, send)
+      await res.body?.cancel()
+      if (retryable(res.status)) throw new Error(`The acknowledgement failed (HTTP ${res.status}). Retrying.`)
+      pendingTurnAcks.delete(id)
+    }
     let waiting = false
     for (const [key, pending] of pendingStarts) {
       if (pending.account !== signIn) continue
@@ -1044,12 +1053,14 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
       ack = toAck(event.id, result)
       if (ack.status === "elsewhere") ack.listener = listener
       rememberSettled(event.id, ack)
+      if (woken.has(event.id) && (ack.status === "delivered" || (ack.status === "queued" && ack.via === "t3"))) pendingTurnAcks.set(event.id, ack)
       await follow(event, ack)
     } else if (batchDirty) {
       // The save failed the first time this event came, so the app still waits for its answer.
       await persist()
     }
     const res = await acknowledge(ack, send)
+    pendingTurnAcks.delete(event.id)
     await res.body?.cancel()
     note({ event: "acknowledged", id: event.id, kind: event.kind, status: ack.status, http: res.status })
   }
@@ -1179,7 +1190,10 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
         dirty = true
         backoff = Math.min(backoff ? backoff * 2 : backoffMs, maxBackoffMs)
         const message = error instanceof TypeError ? `Could not reach the app (${(error.cause as { code?: string })?.code ?? "network error"}). Retrying.` : (error as Error).message
-        record({ error: message })
+        // The same disk failure can prevent writing the status. Keep retrying the queue.
+        try {
+          record({ error: message })
+        } catch {}
         note({ event: "poll_failed", reason: message })
         next = backoff
       }

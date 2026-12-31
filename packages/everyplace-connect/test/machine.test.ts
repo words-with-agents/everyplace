@@ -631,9 +631,13 @@ function offer(t: TestContext, events: ReturnType<typeof queued>[], onAck: (ack:
 
 /** Counts the saves of `queue.json`, which fail while `disk.full` is set. */
 function watchQueue(t: TestContext) {
-  const disk = { full: false, saves: 0, failures: 0, limit: Infinity }
+  const disk = { full: false, saves: 0, failures: 0, limit: Infinity, statusFailures: 0 }
   const rename = fs.renameSync
   const mock = t.mock.method(fs, "renameSync", (from: string, to: string) => {
+    if (disk.full && to.endsWith("status.json")) {
+      disk.statusFailures++
+      throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" })
+    }
     if (to.endsWith("queue.json")) {
       if (disk.full || disk.saves >= disk.limit) {
         disk.failures++
@@ -737,7 +741,7 @@ test("a wake whose queue can't be saved is not acknowledged until a later save w
   const origin = "https://app.test"
   const { dir, read, turnEnded } = busySessions(t, origin, ["claude:a", "claude:b"])
   const disk = watchQueue(t)
-  disk.full = true
+  disk.limit = 0
   const { acks, reads } = offer(t, [queued("a", "claude:a"), queued("b", "claude:b", 2)])
   const { host, sent } = fakeHost(["claude:a", "claude:b"])
   const connect = run(t, dir, { ...host, turnEnded })
@@ -747,7 +751,7 @@ test("a wake whose queue can't be saved is not acknowledged until a later save w
   assert.deepEqual(sent, [])
   assert.match(connect.status()[0].error!, /ENOSPC/)
 
-  disk.full = false
+  disk.limit = Infinity
   await until(() => acks.length === 2)
   assert.ok(reads.length >= 2)
   assert.deepEqual(acks.map(({ id, status }) => [id, status]).toSorted(), [["a", "queued"], ["b", "queued"]])
@@ -782,19 +786,29 @@ test("an immediately ended turn shares the pending save and retries a failed wri
   const dir = tempDir(t)
   connectState(dir).save(tokens("https://app.test"))
   const disk = watchQueue(t)
-  disk.full = true
-  const { acks } = offer(t, [queued("a", "claude:abc")])
+  const store = memoryStore()
+  const app = createConnectApp({ store, authenticate: () => OWNER })
+  const notice = await app.add(comment("m1"))
+  t.mock.method(globalThis, "fetch", async (input: URL, init: RequestInit) => {
+    const request = new Request(input, init)
+    const { pathname } = new URL(input)
+    if (pathname === FEED_PATH) return app.feed(request)
+    if (pathname === `${FEED_PATH}/ack`) return app.ack(request)
+    return new Response(null, { status: 204 })
+  })
   run(t, dir, {
     ...fakeHost().host,
     async send(event, context) {
+      disk.full = true
       context.onTurn({ session: event.session! }, Promise.resolve(true))
       return { status: "delivered", via: "claude", session: event.session }
     },
   })
-  await until(() => disk.failures >= 2)
-  assert.deepEqual(acks, [])
+  await until(() => disk.statusFailures >= 2)
+  const status = async () => (await store.find(OWNER, { ids: [notice!.id] }))[0]?.status
+  assert.equal(await status(), "sent")
   disk.full = false
-  await until(() => acks.some((ack) => ack.status === "ended"))
+  await until(async () => (await status()) === "ended")
 })
 
 test("a failed save after delivery is retried even when the queue is empty", async (t) => {
