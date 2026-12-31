@@ -199,7 +199,7 @@ test("an approval without a token leaves the computer unpaired", async t => {
 test("neither sync reply can lift an opt-out without a valid revision and its changes", async t => {
   let replies
   t.mock.method(globalThis, "fetch", async () => Response.json(replies.shift() ?? {}))
-  for (const invalid of [{}, { revision: 2 }]) for (const first of [false, true]) {
+  for (const invalid of [{}, { revision: 2 }, { revision: 2, items: [null] }, { revision: 2, items: [{ id: "x", held: true }] }]) for (const first of [false, true]) {
     const { run, where, config } = paired(t, "https://example.test")
     const { saveSessionPolicy, linkEnabled } = await import("../cli/src/link-policy.mjs")
     saveSessionPolicy(where, config, { shareSessions: false })
@@ -208,4 +208,16 @@ test("neither sync reply can lift an opt-out without a valid revision and its ch
     assert.equal(linkEnabled(where), false)
     assert.match(result.text, /in a format this CLI does not read/)
   }
+})
+
+test("skills-only sync and pairing require boolean confirmation", async t => {
+  const { run, where, config } = paired(t, "https://example.test")
+  const fetch = t.mock.method(globalThis, "fetch", async () => Response.json({ ...config, skillsOnly: "false" }))
+  assert.match((await run(["sync", "--skills-only"])).text, /did not confirm skills-only sync/)
+  rmSync(where.config)
+  const input = new PassThrough()
+  input.end("device-code\n")
+  assert.match((await run(["pair", "--skills-only", "--device-code-stdin"], { input })).text, /did not confirm skills-only pairing/)
+  assert.equal(fetch.mock.callCount(), 2)
+  assert.ok(!existsSync(where.config))
 })

@@ -234,6 +234,12 @@ export class ApiError extends Error {
 
 const readJson = res => res.json().catch(error => { throw error instanceof SyntaxError ? new UnreadableAnswer() : error })
 
+function validSyncItem(item, holdsItems) {
+  if (item?.held !== undefined) return holdsItems && item.held === true && typeof item.id === "string" && item.id.length > 0
+  return ["skill", "connection", "script", "instruction"].includes(item?.kind)
+    && typeof item.name === "string" && item.name.length > 0 && typeof item.body === "string"
+}
+
 // `answerWithin` limits the wait for the response to start, so a slow download that keeps arriving is never cut off.
 async function post(server, path, body, token, redirect, signal, answerWithin) {
   const control = answerWithin ? new AbortController() : undefined
@@ -258,6 +264,7 @@ async function post(server, path, body, token, redirect, signal, answerWithin) {
   if (path === "/api/device/sync" && (
     !Number.isSafeInteger(data?.revision) || data.revision < 0
     || ((data.revision !== body.since || data.items != null) && !Array.isArray(data.items))
+    || (data.items != null && !data.items.every(item => validSyncItem(item, body.holdsItems)))
     || (data.shareSessions !== undefined && typeof data.shareSessions !== "boolean")
   )) throw new UnreadableAnswer()
   return data
@@ -1093,7 +1100,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
         ? await waitForApproval({ server, deviceCode: await readStdinLine(input), name, skillsOnly, post })
         : await devicePair({ server, name, skillsOnly, post, log })
       if (values.workspace && paired.workspaceId !== values.workspace) throw new Error(`Approved for a different profile (${paired.workspaceName}). No files synced. Remove this computer from Computers in that profile, then run the command again and approve the requested profile.`)
-      if (skillsOnly && !paired.skillsOnly) throw new Error("Server did not confirm skills-only pairing. No files synced. Remove this computer and update the server.")
+      if (skillsOnly && paired.skillsOnly !== true) throw new Error("Server did not confirm skills-only pairing. No files synced. Remove this computer and update the server.")
       const config = { server, token: paired.token, machineId: paired.machineId, workspaceId: paired.workspaceId, workspaceName: paired.workspaceName, privateFrom }
       await writeConfig(where, config)
       log(`Paired ${name} with ${paired.workspaceName}.`)
@@ -1270,7 +1277,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
     }
     if (skillsOnly && command === "sync") {
       const result = await post(config.server, "/api/device/skills-only", {}, config.token)
-      if (!result.skillsOnly) throw new Error("Server did not confirm skills-only sync.")
+      if (result?.skillsOnly !== true) throw new Error("Server did not confirm skills-only sync.")
     }
     if (privateFrom) config.privateFrom = privateFrom
     if (values.project) where.project = resolve(values.project)
