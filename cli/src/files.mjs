@@ -221,7 +221,7 @@ export function insideCheckout(dir) {
   }
 }
 
-export function writeFile(path, text, mode = 0o600) {
+export function writeFile(path, text, mode = 0o600, beforeRename) {
   mkdirSync(dirname(path), { recursive: true })
   const tmp = join(dirname(path), `.everyplace-${randomUUID()}`)
   const fd = openSync(tmp, "wx", 0o600)
@@ -233,6 +233,7 @@ export function writeFile(path, text, mode = 0o600) {
     } finally {
       closeSync(fd)
     }
+    beforeRename?.()
     renameSync(tmp, path)
     verifiedFiles.delete(path)
     manifestCache.delete(path)

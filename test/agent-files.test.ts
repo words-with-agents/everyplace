@@ -508,3 +508,15 @@ test("recovery keeps pending instructions in an inactive Claude directory", (t) 
   assert.deepEqual(sync("Returned").held, [])
   assert.match(readFileSync(claude, "utf8"), /Returned/)
 })
+
+test("an edit while saving instruction ownership survives the replacement", (t) => {
+  const { home, claude } = setup(t)
+  writeFileSync(claude, "# Mine\n")
+  const report = { held: [], written: [], removed: [] }
+  writeGlobalInstructions({
+    home, env: {}, texts: { claude: "New instructions" }, report,
+    intend: () => writeFileSync(claude, "# Mine\nAnother note\n"),
+  })
+  assert.equal(report.held.length, 1)
+  assert.equal(readFileSync(claude, "utf8"), "# Mine\nAnother note\n")
+})

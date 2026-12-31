@@ -168,11 +168,18 @@ function writeBlock({ file, text, ours, home, intended, intend }) {
     updated = before + block + after
   }
   intend?.(file, block ? hash(bytes(block)) : null, ours)
+  // Saving the manifest and staging the replacement can take long enough for an edit.
+  const checkUnchanged = () => {
+    const latest = lstatSync(file, { throwIfNoEntry: false })
+    if (stat ? !latest?.isFile() || readFileSync(file, "latin1") !== current : latest)
+      throw new Error("file changed during sync")
+  }
   if (!updated && (saved === "new" || !saved)) {
+    checkUnchanged()
     rmSync(file)
     return { removed: true }
   }
-  writeFile(file, bytes(updated), stat ? stat.mode & 0o7777 : undefined)
+  writeFile(file, bytes(updated), stat ? stat.mode & 0o7777 : undefined, checkUnchanged)
   return { wrote: true, next: block ? hash(bytes(block)) : undefined }
 }
 
