@@ -35,7 +35,8 @@ export function readSelection(pool) {
   try {
     const selection = JSON.parse(readFileSync(selectionFile(pool), "utf8"))
     return is(AccountSelection, selection) ? selection : {}
-  } catch {
+  } catch (error) {
+    if (error.code && error.code !== "ENOENT") throw new Error(`Could not read the account choice in ${selectionFile(pool)}. Check the file's permissions, then retry.`)
     return {}
   }
 }

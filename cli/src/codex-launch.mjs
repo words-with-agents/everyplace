@@ -25,10 +25,13 @@ const loadShadow = () => {
 
 /** The Codex shadow account this computer is fixed to in `selection.json`, or nothing for Auto. */
 export function pinnedCodex(dir) {
+  const file = join(dir, "selection.json")
   let alias
   try {
-    alias = JSON.parse(readFileSync(join(dir, "selection.json"), "utf8"))?.codex
-  } catch {
+    alias = JSON.parse(readFileSync(file, "utf8"))?.codex
+  } catch (error) {
+    if (error.code && error.code !== "ENOENT")
+      console.error(`Could not read ${file}, so Codex ignores any account chosen there and uses its default. Check the file's permissions.`)
     return
   }
   return typeof alias === "string" && alias !== "auto" && aliasPattern.test(alias) ? alias : undefined

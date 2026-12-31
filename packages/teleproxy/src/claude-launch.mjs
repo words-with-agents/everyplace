@@ -186,10 +186,13 @@ export function runClaude(home, args, env, registration = undefined) {
 
 /** The account this computer is fixed to for one provider in `selection.json`, or nothing for Auto. */
 export function pinnedAccount(dir, provider) {
+  const file = join(dir, "selection.json")
   let alias
   try {
-    alias = JSON.parse(readFileSync(join(dir, "selection.json"), "utf8"))?.[provider]
-  } catch {
+    alias = JSON.parse(readFileSync(file, "utf8"))?.[provider]
+  } catch (error) {
+    if (error.code && error.code !== "ENOENT")
+      console.error(`Could not read ${file}, so Claude ignores any account chosen there and uses automatic account rotation. Check the file's permissions.`)
     return
   }
   return typeof alias === "string" && alias !== "auto" && /^[a-z0-9][a-z0-9_-]{0,47}$/.test(alias) ? alias : undefined

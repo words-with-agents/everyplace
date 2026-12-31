@@ -85,6 +85,9 @@ export async function pairPeer({ input, output, log, post, skillsOnly, server, s
   }
   if (result.code !== 0) {
     if (result.stderr.includes("Already paired.")) throw new Error(`${peer.label} is already paired. Run ${cli} status there to see its profile.`)
+    if (result.stderr.includes("Nobody approved this computer in time")) throw new Error(`Nobody approved ${peer.label} in time. Run everyplace pair --tailscale again.`)
+    if (result.stderr.includes("This computer was not approved")) throw new Error(`${peer.label} was not approved. Run everyplace pair --tailscale again to ask once more.`)
+    if (/^Paired .+ with /m.test(result.stdout)) throw new Error(`Paired ${peer.label}, but its first sync failed. Run ${cli} sync there to see why.`)
     throw new Error("Couldn't pair. Check that the other computer has Node.js 22.20 or newer and try again.")
   }
   log(`Paired and synced ${peer.label}. To keep it in sync, run this there:\n${cli} sync --watch`)

@@ -324,6 +324,11 @@ export async function shareQuotas({ poolDir, keyFile, data, config, watch, allow
       try {
         outcome = await applyReset(proxy, preview, reset.id, pending)
       } catch {
+        // The marker is written right before the request, so without it nothing was sent.
+        if (!existsSync(pending)) {
+          await finish(reset.id, { report: null, outcome: "not_applied" })
+          throw new Error("Reset not sent. The account or its limits changed, or could not be read. Review a new report before trying again.")
+        }
         await finish(reset.id, { report: null })
         throw new Error("Reset unconfirmed. Check the account on the primary before continuing.")
       }
