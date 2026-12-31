@@ -573,7 +573,6 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
     for (const [, hit] of fastMatchedDirs) {
       for (const [link, target] of hit.verified) nextLinks[link] = target
     }
-    let adopted
     const applyLink = (link, target, projectLink, parent, dirState, skillName) => {
       let targetStat = targetStats.get(target)
       if (targetStat === undefined) {
@@ -594,13 +593,6 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
         const current = linkStat.isSymbolicLink() ? readlinkSync(link) : undefined
         const old = !projectLink && adoptedFile ? adoptableTarget(link, current, target, manifest.links[link], adopt) : undefined
         if (old !== undefined) {
-          adopted ??= JSON.parse(readOrNull(adoptedFile) ?? "{}")
-          if (typeof adopted !== "object" || Array.isArray(adopted) || !adopted) throw new Error("Invalid adopted links record.")
-          adopted[link] = old
-          writeFile(adoptedFile, JSON.stringify(adopted, null, 2) + "\n")
-          const staged = join(parent, `.everyplace-${randomUUID()}`)
-          symlinkSync(target, staged, "dir")
-          try { renameSync(staged, link) } finally { rmSync(staged, { force: true }) }
           nextLinks[link] = target
           report.adopted.push([link, old])
           if (dirState) {
@@ -656,6 +648,12 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
     }
     for (const [link, target, projectLink] of projectLinks) {
       applyLink(link, target, projectLink, dirname(link), null, null)
+    }
+    if (report.adopted.length) {
+      const adopted = JSON.parse(readOrNull(adoptedFile) ?? "{}")
+      if (typeof adopted !== "object" || Array.isArray(adopted) || !adopted) throw new Error("Invalid adopted links record.")
+      for (const [link, old] of report.adopted) adopted[link] = old
+      writeFile(adoptedFile, JSON.stringify(adopted, null, 2) + "\n")
     }
     const removedBefore = report.removed.length
     removeLinks(manifest.links, nextLinks, report.removed)
@@ -720,6 +718,15 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
   if (!canSkipManifestSerialize) {
     const nextManifest = JSON.stringify({ skillsOnly, files: nextFiles, links: nextLinks, modes: nextModes, sidecarRequirements: nextRequirements, pendingSidecars, global: nextGlobal }, null, 2) + "\n"
     if (nextManifest !== rawManifest) writeFile(manifestPath, nextManifest)
+  }
+  // Unpair needs both the old targets and the manifest even if a swap is interrupted.
+  for (const [link, old] of report.adopted) {
+    const current = readLink(link)
+    if (current === nextLinks[link]) continue // Two agents can share a skills directory.
+    if (current !== old) throw new Error(`Skill link changed during adoption: ${link}`)
+    const staged = join(dirname(link), `.everyplace-${randomUUID()}`)
+    symlinkSync(nextLinks[link], staged, "dir")
+    try { renameSync(staged, link) } finally { rmSync(staged, { force: true }) }
   }
   return report
 }
