@@ -267,21 +267,29 @@ export function useLinkSessionList() {
   const cachedAt = ref<number | null>(null)
   const loading = ref(false)
   const error = ref<LinkFailure | null>(null)
+  // Each question's number. An answer older than the one shown, or from another machine, is dropped.
+  let asked = 0
+  let shown = 0
 
   async function refresh() {
     const id = link.selectedId.value
     if (!id) return
+    const turn = ++asked
+    const late = () => id !== link.selectedId.value || turn < shown
     loading.value = true
     try {
       const { result } = await link.request<{ sessions: SessionItem[], cachedAt: number }>(id, "sessions.list", { limit: 200 })
-      if (id !== link.selectedId.value) return
+      if (late()) return
+      shown = turn
       sessions.value = result.sessions
       cachedAt.value = result.cachedAt
       error.value = null
     } catch (failure) {
+      if (late()) return
+      shown = turn
       error.value = failure as LinkFailure
     } finally {
-      loading.value = false
+      if (turn === asked) loading.value = false
     }
   }
 

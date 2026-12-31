@@ -19,6 +19,7 @@ export function useConnectedApps(machine: () => MachineView) {
   const online = computed(() => machine().status.state === "open")
   // The newest change per app. An older answer that lands after it is dropped.
   const latest = new Map<string, number>()
+  // Counted when a change starts and ends. A list asked before either is dropped.
   let changes = 0
   let lastRefreshedAt = 0
 
@@ -56,6 +57,8 @@ export function useConnectedApps(machine: () => MachineView) {
       const now = find(origin)
       if (now && latest.get(origin) === turn) replace({ ...now, [setting]: before[setting] })
       note(origin, `Couldn't update that setting. ${why(error)}`)
+    } finally {
+      changes++
     }
   }
 
@@ -67,6 +70,8 @@ export function useConnectedApps(machine: () => MachineView) {
       apps.value = apps.value?.filter(app => app.origin !== origin) ?? null
     } catch (error) {
       note(origin, `Couldn't disconnect. ${why(error)}`)
+    } finally {
+      changes++
     }
   }
 

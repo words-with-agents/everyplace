@@ -21,7 +21,8 @@ interface TraceEntry {
 const LIMIT = 50
 const items = shallowRef<TraceItem[]>([])
 const byId = new Map<string, TraceEntry>()
-const machineSpans = shallowRef(new Map<string, { spans: Span[], error?: { code: string, traceId?: string } }>())
+interface MachineSpans { spans: Span[], error?: { code: string, traceId?: string } }
+const machineSpans = shallowRef(new Map<string, MachineSpans>())
 const selectedId = ref<string | null>(null)
 
 function label(root: Span | undefined) {
@@ -113,15 +114,15 @@ export function useLinkTraces() {
 
   async function load(traceId: string, connection: Connection | undefined) {
     if (!connection) return
-    const next = new Map(machineSpans.value)
+    // Copied when the answer lands, so traces read at the same time keep each other's.
+    const save = (entry: MachineSpans) => { machineSpans.value = new Map(machineSpans.value).set(traceId, entry) }
     try {
       const { spans } = await connection.request<{ spans: Span[] }>(TRACE_GET_METHOD, { traceId })
-      next.set(traceId, { spans })
+      save({ spans })
     } catch (error) {
       const failure = error as { code?: string, traceId?: string }
-      next.set(traceId, { spans: machineSpans.value.get(traceId)?.spans ?? [], error: { code: failure.code ?? "internal_error", traceId: failure.traceId } })
+      save({ spans: machineSpans.value.get(traceId)?.spans ?? [], error: { code: failure.code ?? "internal_error", traceId: failure.traceId } })
     }
-    machineSpans.value = next
   }
 
   const selected = computed(() => {
