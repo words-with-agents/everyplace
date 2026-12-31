@@ -4,12 +4,26 @@ import * as v from "valibot"
 import { readPreferenceName } from "../../shared/read-preference.ts"
 import { everyplaceItems, everyplaceWorkspaces } from "../databases/default/everyplace.ts"
 import { history, historyUsage } from "../databases/default/history.ts"
-import { batchQueries, nameInUse, newId, type Db, type Item, type ItemInput } from "./everyplace.ts"
+import { batchQueries, nameInUse, newId, ownWorkspaceQuery, type Db, type Item, type ItemInput } from "./everyplace.ts"
 import { saveItemsBatchInput } from "./everyplace-schemas.ts"
 import { guardedItemHistoryInsert, historyId, OWNER, type Actor } from "./history.ts"
 import { skillActions } from "./skill-authorship.ts"
 
 export const ITEMS_BATCH_CHUNK_SIZE = 25
+
+export async function getImportItemBodies(db: Db, userId: string, workspaceId: string, ids: string[]) {
+  const rows = await db.select({
+    id: everyplaceItems.id,
+    version: everyplaceItems.version,
+    body: everyplaceItems.body,
+  }).from(everyplaceItems).where(and(
+    inArray(everyplaceItems.workspaceId, ownWorkspaceQuery(db, userId, workspaceId)),
+    inArray(everyplaceItems.kind, ["skill", "instruction"]),
+    inArray(everyplaceItems.id, ids),
+  ))
+  if (rows.length !== ids.length) throw new HTTPError({ status: 404, message: "Some library items could not be found." })
+  return rows
+}
 
 export type ItemsBatchEntryResult =
   | { ok: true; item: Item }

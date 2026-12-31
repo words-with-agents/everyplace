@@ -1,4 +1,4 @@
-import { itemBatches } from "../shared/items-batch.ts"
+import * as itemsBatch from "../shared/items-batch.ts"
 import assert from "node:assert/strict"
 import { Buffer } from "node:buffer"
 import { readFileSync } from "node:fs"
@@ -918,7 +918,7 @@ test("ExecutorImport hydrates colliding deferred items before importStatus and l
 
   function mountImporter(
     items: Item[],
-    onFetch: (url: string, opts?: { query?: Record<string, string> }) => Promise<unknown>,
+    onFetch: (url: string, opts: { method: string; body: { ids: string[] } }) => Promise<unknown>,
   ) {
     let changeHandler: ((files: { size: number; text: () => Promise<string> }[] | null) => Promise<void>) | undefined
     const mod: { exports: { default?: vue.ComponentOptions } } = { exports: {} }
@@ -936,7 +936,7 @@ test("ExecutorImport hydrates colliding deferred items before importStatus and l
         }
         if (name === "./CopyPrompt.vue") return { render: () => null }
         if (name === "~/utils/connection-migration") return { currentConnection: () => undefined }
-        if (name === "../../../shared/items-batch") return { itemBatches }
+        if (name === "../../../shared/items-batch") return itemsBatch
         if (name === "~/utils/executor-import") return executorImportUtils
         return {}
       },
@@ -995,28 +995,30 @@ test("ExecutorImport hydrates colliding deferred items before importStatus and l
     { id: "it_unrelated", kind: "skill", name: "unrelated-skill", body: "---\nname: unrelated-skill\ndescription: Other\n---\n", bodyDeferred: true, bodyLength: 5000, source: "", version: 1, updatedAt: 1 },
   ]
 
-  // Case 1a: Hydrates ONLY the 3 colliding deferred items and classifies Saved / Name in use / Available byte-accurately!
-  {
-    const fetched: string[] = []
-    const importer = mountImporter(deferredWorkspaceItems, async (url) => {
-      fetched.push(url)
-      const id = url.split("/").pop()!
-      return fullById.get(id)
+  function mountWithBodies() {
+    const fetched: string[][] = []
+    const importer = mountImporter(deferredWorkspaceItems, async (url, opts) => {
+      assert.equal(url, "/api/workspaces/ws_test/items/bodies")
+      assert.equal(opts.method, "POST")
+      fetched.push(opts.body.ids)
+      return opts.body.ids.map(id => {
+        const { version, body } = fullById.get(id)!
+        return { id, version, body }
+      }).reverse()
     })
+    return { importer, fetched }
+  }
+
+  // Match responses by ID even if the database returns them in a different order.
+  {
+    const { importer, fetched } = mountWithBodies()
     await importer.upload([
       { kind: "skill", name: "same-skill", body: sameSkillBody },
       { kind: "skill", name: "diff-skill", body: "---\nname: diff-skill\ndescription: Diff\n---\n\nDifferent imported body.\n" },
       { kind: "instruction", name: "AGENTS.md", body: sameInstrBody },
       { kind: "skill", name: "brand-new", body: "---\nname: brand-new\ndescription: New\n---\n\nNew skill.\n" },
     ])
-    assert.deepEqual(
-      fetched.toSorted(),
-      [
-        "/api/workspaces/ws_test/items/it_diff_skill",
-        "/api/workspaces/ws_test/items/it_same_instr",
-        "/api/workspaces/ws_test/items/it_same_skill",
-      ],
-    )
+    assert.deepEqual(fetched, [["it_same_skill", "it_diff_skill", "it_same_instr"]])
     const statusByName = Object.fromEntries(importer.state.rows.map(r => [r.name, r.status]))
     assert.deepEqual(statusByName, {
       "same-skill": "Saved",
@@ -1028,49 +1030,50 @@ test("ExecutorImport hydrates colliding deferred items before importStatus and l
     assert.deepEqual(importer.state.rows, [])
   }
 
-  // Case 1b: Profile-targeted legacy skill upload hydrates deferred skill so legacySkillUpdate matches byte-for-byte!
+  // Legacy skill updates still need the source from the summary.
   {
-    const fetched: string[] = []
-    const importer = mountImporter(deferredWorkspaceItems, async (url) => {
-      fetched.push(url)
-      const id = url.split("/").pop()!
-      return fullById.get(id)
-    })
+    const { importer, fetched } = mountWithBodies()
     await importer.upload([
       { kind: "skill", name: "legacy-skill", body: legacyBody, profile: "Work", localFiles: hashA },
     ])
-    assert.deepEqual(fetched, ["/api/workspaces/ws_test/items/it_legacy"])
+    assert.deepEqual(fetched, [["it_legacy"]])
     assert.deepEqual(importer.state.rows.map(r => [r.name, r.status]), [["legacy-skill", "Update file list"]])
   }
 
-  // Case 2: When >12 deferred items collide, performs ONE GET /api/workspaces/:id?files=paths instead of 15 per-item GETs.
+  // No request for an unrelated import. Large imports only fetch matching IDs, in bounded batches.
   {
-    const manyFull: Item[] = Array.from({ length: 15 }, (_, i) => ({
-      id: `it_m_${i}`,
-      kind: "skill",
-      name: `skill-${i}`,
-      body: `---\nname: skill-${i}\ndescription: Desc ${i}\n---\n\nBody ${i}\n`,
-      source: "",
-      version: 1,
-      updatedAt: 1,
+    const many = Array.from({ length: 500 }, (_, i): Item => ({
+      id: `it_${i}`, kind: "skill", name: `skill-${i}`, body: "", bodyDeferred: true, source: "", version: 1, updatedAt: 1,
     }))
-    const manyDeferred: Item[] = manyFull.map(item => ({
-      ...item,
-      body: `---\nname: ${item.name}\ndescription: Desc\n---\n`,
-      bodyDeferred: true,
-      bodyLength: item.body.length,
-    }))
-    const calls: { url: string; query?: Record<string, string> }[] = []
-    const importer = mountImporter(manyDeferred, async (url, opts) => {
-      calls.push({ url, query: opts?.query })
-      return makeWorkspace(manyFull)
+    const calls: string[][] = []
+    const importer = mountImporter(many, async (url, opts) => {
+      assert.equal(url, "/api/workspaces/ws_test/items/bodies")
+      calls.push(opts.body.ids)
+      return opts.body.ids.map(id => ({ id, version: 1, body: `Body of ${id}` }))
     })
-    await importer.upload(manyFull.map(item => ({ kind: "skill", name: item.name, body: item.body })))
-    assert.deepEqual(calls, [{ url: "/api/workspaces/ws_test", query: { files: "paths" } }])
-    assert.ok(importer.state.rows.every(r => r.status === "Saved"))
+    await importer.upload([{ kind: "skill", name: "new", body: "New" }])
+    assert.deepEqual(calls, [])
+    assert.deepEqual(importer.state.rows.map(r => r.status), ["Available"])
+    for (const count of [13, itemsBatch.MAX_ITEM_BODIES + 1]) {
+      calls.length = 0
+      const matches = many.slice(0, count)
+      await importer.upload(matches.map(({ kind, name, id }) => ({ kind, name, body: `Body of ${id}` })))
+      assert.equal(calls.length, Math.ceil(count / itemsBatch.MAX_ITEM_BODIES))
+      assert.ok(calls.every(ids => ids.length <= itemsBatch.MAX_ITEM_BODIES))
+      assert.deepEqual(calls.flat(), matches.map(item => item.id))
+      assert.equal(importer.state.rows.length, count)
+      assert.ok(importer.state.rows.every(r => r.status === "Saved"))
+    }
   }
 
-  // Case 3: Fails closed if hydration fails (never shows false "Name in use" rows).
+  for (const response of [[], [{ id: "it_same_skill", version: 2, body: sameSkillBody }], [{ id: "it_same_skill", version: 1 }]]) {
+    const importer = mountImporter(deferredWorkspaceItems, async () => response)
+    await importer.upload([{ kind: "skill", name: "same-skill", body: sameSkillBody }])
+    assert.deepEqual(importer.state.rows, [])
+    assert.match(importer.state.failure, /Couldn't load existing library items/)
+  }
+
+  // A failed read must never become a false "Name in use" result.
   {
     const importer = mountImporter(deferredWorkspaceItems, async () => {
       throw new Error("network down")

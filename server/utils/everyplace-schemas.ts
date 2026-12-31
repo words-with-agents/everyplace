@@ -1,4 +1,4 @@
-import { MAX_ITEMS_BATCH, MAX_ITEMS_BATCH_BODY } from "../../shared/items-batch.ts"
+import { MAX_ITEM_BODIES, MAX_ITEMS_BATCH, MAX_ITEMS_BATCH_BODY } from "../../shared/items-batch.ts"
 import type { Row } from "@loadsheet/harnesses/workflows"
 import { distinctLimitationRows, type LimitationRow, validLimitationRow } from "../../cli/src/usage/limitations.mjs"
 import { label as usageLabel } from "../../cli/src/usage/label.mjs"
@@ -53,6 +53,10 @@ export const ItemBody = v.pipe(
 )
 
 export { MAX_ITEMS_BATCH, MAX_ITEMS_BATCH_BODY, MAX_ITEMS_BATCH_REQUEST_BYTES } from "../../shared/items-batch.ts"
+
+export const ItemBodiesInput = v.strictObject({
+  ids: v.pipe(v.array(Id("it_")), v.minLength(1), v.maxLength(MAX_ITEM_BODIES), v.check(ids => new Set(ids).size === ids.length)),
+})
 
 export const saveItemsBatchInput = v.pipe(
   v.strictObject({

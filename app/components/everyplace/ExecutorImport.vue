@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { itemBatches } from "../../../shared/items-batch"
+import { itemBatches, MAX_ITEM_BODIES } from "../../../shared/items-batch"
 import { migrationGuidePath } from "../../utils/action-prompt"
 import { useFileDialog } from "@vueuse/core"
 import CopyPrompt from "./CopyPrompt.vue"
@@ -56,25 +56,19 @@ async function hydrateCollidingItems(value: unknown, server = ""): Promise<Retur
   const workspaceId = props.workspace.id
   const next = new Map(hydratedItems.value)
   try {
-    if (colliding.length > 12) {
-      const full = await $fetch<WorkspaceDetail>(`/api/workspaces/${workspaceId}`, { query: { files: "paths" } })
-      const byId = new Map(full.items.map(item => [item.id, item]))
-      for (const item of colliding) {
-        const fetched = byId.get(item.id)
-        if (!fetched || fetched.id !== item.id || fetched.version !== item.version || fetched.bodyDeferred) throw new HydrateImportError("Incomplete item body")
-        next.set(itemCacheKey(item), fetched)
-      }
-    } else {
-      const queue = colliding.slice()
-      const workers = Array.from({ length: Math.min(6, queue.length) }, async () => {
-        while (queue.length) {
-          const item = queue.shift()!
-          const fetched = await $fetch<Item>(`/api/workspaces/${workspaceId}/items/${item.id}`)
-          if (!fetched || fetched.id !== item.id || fetched.version !== item.version || fetched.bodyDeferred) throw new HydrateImportError("Incomplete item body")
-          next.set(itemCacheKey(item), fetched)
-        }
+    for (let start = 0; start < colliding.length; start += MAX_ITEM_BODIES) {
+      const chunk = colliding.slice(start, start + MAX_ITEM_BODIES)
+      const bodies = await $fetch<Pick<Item, "id" | "version" | "body">[]>(`/api/workspaces/${workspaceId}/items/bodies`, {
+        method: "POST",
+        body: { ids: chunk.map(item => item.id) },
       })
-      await Promise.all(workers)
+      const byId = new Map(bodies.map(item => [item.id, item]))
+      for (const item of chunk) {
+        const fetched = byId.get(item.id)
+        if (!fetched || fetched.version !== item.version || typeof fetched.body !== "string") throw new HydrateImportError("Incomplete item body")
+        const { bodyDeferred: _deferred, bodyLength: _length, ...summary } = item
+        next.set(itemCacheKey(item), { ...summary, body: fetched.body })
+      }
     }
   } catch (error) {
     if (error instanceof HydrateImportError) throw error
