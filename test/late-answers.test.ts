@@ -85,21 +85,37 @@ test("a computer that fails after another one is selected leaves that one's list
   assert.equal(list.loading.value, false)
 })
 
+function appList(t: { after(fn: () => void): void }) {
+  const { asks, request } = held()
+  const app = (origin: string, enabled = true) => ({ origin, enabled })
+  const before = { result: { apps: [app("https://a.example"), app("https://b.example")] } }
+  const machine = { id: "studio", scopes: ["drop"], status: { state: "open" } }
+  const connectedApps = composable<(of: () => typeof machine) => ReturnType<typeof useConnectedApps>>("useConnectedApps", "useConnectedApps", () => ({ request }), { "@vueuse/core": { useIntervalFn() {} }, "../utils/link-status": linkStatus })
+  const scope = vue.effectScope()
+  t.after(() => scope.stop())
+  const apps = scope.run(() => connectedApps(() => machine))!
+  return { apps, asks, before, app }
+}
+
+test("a late app list or timeout cannot replace a newer answer", async (t) => {
+  const { apps, asks, before } = appList(t)
+  const older = apps.refresh()
+  const newer = apps.refresh()
+  await asks[2]!.answer(before)
+  await asks[1]!.answer({ result: { apps: [] } })
+  await asks[0]!.refuse({ code: "timeout" })
+  await Promise.all([older, newer])
+  assert.deepEqual(apps.apps.value, before.result.apps)
+  assert.equal(apps.failure.value, null)
+})
+
 for (const [change, run, expected] of [
   ["a setting", (apps: ReturnType<typeof useConnectedApps>) => apps.set("https://a.example", "enabled", false), [["https://a.example", false], ["https://b.example", true]]],
   ["a disconnect", (apps: ReturnType<typeof useConnectedApps>) => apps.disconnect("https://a.example"), [["https://b.example", true]]],
 ] as const) {
   test(`a list asked for during ${change} and answered after it does not undo it`, async (t) => {
-    const { asks, request } = held()
-    const app = (origin: string, enabled = true) => ({ origin, enabled })
-    const before = { result: { apps: [app("https://a.example"), app("https://b.example")] } }
-    const machine = { id: "studio", scopes: ["drop"], status: { state: "open" } }
-    const connectedApps = composable<(of: () => typeof machine) => ReturnType<typeof useConnectedApps>>("useConnectedApps", "useConnectedApps", () => ({ request }), { "@vueuse/core": { useIntervalFn() {} }, "../utils/link-status": linkStatus })
-    const scope = vue.effectScope()
-    t.after(() => scope.stop())
-    const apps = scope.run(() => connectedApps(() => machine))!
+    const { apps, asks, before, app } = appList(t)
     await asks[0]!.answer(before)
-
     const changing = run(apps)
     const reading = apps.refresh()
     await asks[1]!.answer({ result: app("https://a.example", false) })
@@ -127,4 +143,12 @@ test("two traces read at once both keep what the computer answered", async () =>
   assert.equal(traces.machineError.value?.code, "timeout")
   traces.selectedId.value = "second"
   assert.deepEqual(traces.merged.value, ["on the computer"])
+
+  const slow = traces.load("second", { request } as never)
+  const retry = traces.load("second", { request } as never)
+  await asks[3]!.answer({ spans: ["updated"] })
+  await asks[2]!.refuse({ code: "timeout" })
+  await Promise.all([slow, retry])
+  assert.equal(traces.machineError.value, null)
+  assert.deepEqual(traces.merged.value, ["updated"])
 })

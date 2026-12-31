@@ -22,7 +22,8 @@ const LIMIT = 50
 const items = shallowRef<TraceItem[]>([])
 const byId = new Map<string, TraceEntry>()
 interface MachineSpans { spans: Span[], error?: { code: string, traceId?: string } }
-const machineSpans = shallowRef(new Map<string, MachineSpans>())
+let asked = 0
+const machineSpans = shallowRef(new Map<string, MachineSpans & { turn: number }>())
 const selectedId = ref<string | null>(null)
 
 function label(root: Span | undefined) {
@@ -114,8 +115,12 @@ export function useLinkTraces() {
 
   async function load(traceId: string, connection: Connection | undefined) {
     if (!connection) return
-    // Copied when the answer lands, so traces read at the same time keep each other's.
-    const save = (entry: MachineSpans) => { machineSpans.value = new Map(machineSpans.value).set(traceId, entry) }
+    const turn = ++asked
+    function save(entry: MachineSpans) {
+      const current = machineSpans.value
+      if ((current.get(traceId)?.turn ?? 0) > turn) return
+      machineSpans.value = new Map(current).set(traceId, { ...entry, turn })
+    }
     try {
       const { spans } = await connection.request<{ spans: Span[] }>(TRACE_GET_METHOD, { traceId })
       save({ spans })

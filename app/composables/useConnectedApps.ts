@@ -21,17 +21,25 @@ export function useConnectedApps(machine: () => MachineView) {
   const latest = new Map<string, number>()
   // Counted when a change starts and ends. A list asked before either is dropped.
   let changes = 0
+  let asked = 0
+  let shown = 0
   let lastRefreshedAt = 0
 
   async function refresh() {
     if (!allowed.value || !online.value) return
     lastRefreshedAt = Date.now()
     const seen = changes
+    const turn = ++asked
+    const late = () => seen !== changes || turn < shown
     try {
       const { result } = await request<{ apps: ConnectedApp[] }>(machine().id, "connect.status", {})
-      if (seen === changes) apps.value = result.apps
+      if (late()) return
+      shown = turn
+      apps.value = result.apps
       failure.value = null
     } catch (error) {
+      if (late()) return
+      shown = turn
       failure.value = error as LinkFailure
     }
   }
