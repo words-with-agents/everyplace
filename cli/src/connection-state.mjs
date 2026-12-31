@@ -1,10 +1,12 @@
 // One classifier for what a connection still needs on this computer, used by the gateway's search and fault
-// text and by `connections check`. Command text comes from fixed templates and a key matching KEY, so saved
+// text and by `connections check`. Command text comes from fixed templates and a key matching SERVER, so saved
 // names and URLs never reach it, and a key never starts with "-", so it cannot be read as a flag.
 
 import { containsSecret } from "./redaction.mjs"
 
 export const KEY = /^[a-z0-9_][a-z0-9_-]*$/
+// Wider than the keys `add` makes, so a name registered by hand can still be signed in, granted and revoked.
+export const SERVER = /^[A-Za-z0-9_][A-Za-z0-9_-]*$/
 // The status the Codex session gives a connection that did not report within its wait. Codex never sends it.
 export const UNANSWERED = "unanswered"
 
@@ -50,8 +52,26 @@ export function missingStep({ key, live, authStatus, enabled = true, granted }) 
   if (fault && fault !== "starting" && fault !== "slow" && fault !== "loading") return "connection"
 }
 
+/** Whether a saved name is plain enough to print. */
+export const isShown = name => typeof name === "string" && /^[\p{L}\p{N} ._-]{1,64}$/u.test(name) && !containsSecret(name)
+
+/** The key `add` gives a saved connection: "Google Calendar" is `google_calendar`. Not a KEY when the name gives none. */
+export function keyFor(name) {
+  if (!isShown(name)) return ""
+  return KEY.test(name) ? name : name.toLowerCase().replace(/[^a-z0-9_-]+/g, "_").replace(/^_+|_+$/g, "")
+}
+
+/**
+ * The key to print in `connections add <key>` for a saved name, or "" when that command would not reach it:
+ * the key is taken on this computer, or it is the short form of another saved name too.
+ */
+export function addKey(name, names, taken) {
+  const key = keyFor(name)
+  return taken.includes(key) || names.filter(other => keyFor(other) === key).length > 1 ? "" : key
+}
+
 /** The command that does `missing` for `key`, or undefined when the key cannot be named safely. */
-export const setupCommand = (missing, key) => KEY.test(key ?? "") && !containsSecret(key) ? COMMANDS[missing](key) : undefined
+export const setupCommand = (missing, key) => SERVER.test(key ?? "") && !containsSecret(key) ? COMMANDS[missing](key) : undefined
 
 /**
  * The missing step for one saved connection `{ name, url }`, as `{ path, description, setup: { missing, command } }`,
