@@ -29,10 +29,31 @@ const props = defineProps<{ workspace: WorkspaceDetail; adding: boolean; itemId?
 const emit = defineEmits<{ refresh: []; go: [view: "skills" | "add-skill"]; created: [itemId: string]; hydrated: [itemId: string, version: number, files: Record<string, string> | undefined, body: string] }>()
 const intro = { icon: "i-mingcute-book-6-line", text: "Write a skill or import one from GitHub, npm or a skill index." }
 
-const hydratedItems = shallowRef(new Map<string, { body: string; files?: Record<string, string> }>())
+interface HydratedEntry {
+  body: string
+  files?: Record<string, string>
+}
+
+interface EnrichedSkill extends Item {
+  description: string
+  design: boolean
+  group: ReturnType<typeof skillSource>
+}
+
+interface SkillRow {
+  skill: EnrichedSkill
+  items: [EnrichedSkill]
+  calls: number | undefined
+  errors: number | undefined
+  tokens: number
+}
+
+const hydratedItems = shallowRef(new Map<string, HydratedEntry>())
 const loadingItemKey = ref<string | null>(null)
 const loadItemError = ref<string | null>(null)
 const inFlightItems = new Map<string, Promise<void>>()
+const enrichedCache = new WeakMap<Item, { cached: HydratedEntry | undefined; skill: EnrichedSkill }>()
+const rowCache = new WeakMap<EnrichedSkill, { calls: number | undefined; errors: number | undefined; row: SkillRow }>()
 
 const itemCacheKey = (item: Pick<Item, "id" | "version">) => `${item.id}:${item.version}`
 const itemFilePaths = (item: Pick<Item, "files" | "filePaths"> | undefined) =>
@@ -47,25 +68,37 @@ const items = computed(() => props.workspace.items)
 watch(items, current => {
   if (!hydratedItems.value.size) return
   const keys = new Set(current.map(itemCacheKey))
+  let pruned = false
+  for (const key of hydratedItems.value.keys()) {
+    if (!keys.has(key)) {
+      pruned = true
+      break
+    }
+  }
+  if (!pruned) return
   hydratedItems.value = new Map([...hydratedItems.value].filter(([key]) => keys.has(key)))
 })
+function enrichSkill(item: Item, cached: HydratedEntry | undefined): EnrichedSkill {
+  const hit = enrichedCache.get(item)
+  if (hit && hit.cached === cached) return hit.skill
+  const files = item.files ?? cached?.files
+  const hasBody = !item.bodyDeferred || cached !== undefined
+  const body = !item.bodyDeferred ? item.body : (cached?.body ?? item.body)
+  const skill: EnrichedSkill = {
+    ...item,
+    body,
+    ...(hasBody ? { bodyDeferred: false } : {}),
+    ...(files !== undefined && { files }),
+    description: skillFields(body).description,
+    design: hasDesignFile(files ? { files } : item),
+    group: skillSource(item),
+  }
+  enrichedCache.set(item, { cached, skill })
+  return skill
+}
 const skills = computed(() => items.value
   .filter(item => item.kind === "skill")
-  .map(item => {
-    const cached = hydratedItems.value.get(itemCacheKey(item))
-    const files = item.files ?? cached?.files
-    const hasBody = !item.bodyDeferred || cached !== undefined
-    const body = !item.bodyDeferred ? item.body : (cached?.body ?? item.body)
-    return {
-      ...item,
-      body,
-      ...(hasBody ? { bodyDeferred: false } : {}),
-      ...(files !== undefined && { files }),
-      description: skillFields(body).description,
-      design: hasDesignFile(files ? { files } : item),
-      group: skillSource(item),
-    }
-  })
+  .map(item => enrichSkill(item, hydratedItems.value.get(itemCacheKey(item))))
   .sort((a, b) => collator.compare(a.name, b.name)))
 const selection = ref<string | null>()
 const selectedId = computed(() => selection.value === undefined ? props.itemId : selection.value)
@@ -225,13 +258,19 @@ const rows = computed(() => {
   const hasRows = data.value?.hasRows ?? false
   const list = skills.value.map(skill => {
     const entry = usage.value.get(skill.name)
-    return {
+    const calls = entry?.calls ?? (hasRows ? 0 : undefined)
+    const errors = entry?.errors ?? (hasRows ? 0 : undefined)
+    const hit = rowCache.get(skill)
+    if (hit && hit.calls === calls && hit.errors === errors) return hit.row
+    const row: SkillRow = {
       skill,
       items: [skill],
-      calls: entry?.calls ?? (hasRows ? 0 : undefined),
-      errors: entry?.errors ?? (hasRows ? 0 : undefined),
+      calls,
+      errors,
       tokens: estimateTokens(itemBodyLength(skill)),
     }
+    rowCache.set(skill, { calls, errors, row })
+    return row
   }).filter(row => {
     if (filter.value === "designs") return row.skill.design
     if (summaryEmpty.value || filter.value === "all") return true

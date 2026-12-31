@@ -15,8 +15,27 @@ const emit = defineEmits<{ trace: [traceId: string] }>()
 const { machines } = useLinkMachines()
 const { items: traceItems } = useLinkTraces()
 // The machine shares a trace only with the device that started it, so a send from another device gets no link.
-const ownTraceIds = computed(() => new Set(traceItems.value.map(item => item.id)))
+let prevTraceIds: string[] = []
+let prevTraceSet = new Set<string>()
+const ownTraceIds = computed(() => {
+  const items = traceItems.value
+  if (items.length === prevTraceIds.length && items.every((item, i) => item.id === prevTraceIds[i])) {
+    return prevTraceSet
+  }
+  prevTraceIds = items.map(item => item.id)
+  prevTraceSet = new Set(prevTraceIds)
+  return prevTraceSet
+})
 const { transcript, rows, waiting, send } = useLinkSession(toRef(props, "target"))
+
+const DEFAULT_WINDOW = 150
+const WINDOW_STEP = 150
+const windowSize = ref(DEFAULT_WINDOW)
+const hiddenCount = computed(() => Math.max(0, rows.value.items.length - windowSize.value))
+const visibleRows = computed(() => {
+  const items = rows.value.items
+  return items.length > windowSize.value ? items.slice(items.length - windowSize.value) : items
+})
 
 const targetKey = computed(() => props.target ? `${props.target.machineId}/${props.target.sessionId}` : "")
 // Keep drafts across composer unmounts. Only the keyed composer reads the refs.
@@ -54,9 +73,23 @@ function pin() {
 function onTrace(traceId: string) {
   emit("trace", traceId)
 }
+async function showEarlier() {
+  const el = scroller.value
+  const prevHeight = el?.scrollHeight ?? 0
+  const prevTop = el?.scrollTop ?? 0
+  windowSize.value += WINDOW_STEP
+  if (!el) return
+  await nextTick()
+  const delta = el.scrollHeight - prevHeight
+  if (delta > 0) {
+    el.scrollTop = prevTop + delta
+    lastTop = el.scrollTop
+  }
+}
 watch(() => props.target, () => {
   pinned.value = true
   unseen.value = 0
+  windowSize.value = DEFAULT_WINDOW
 })
 watch(() => [rows.value.items.length, waiting.value.length] as const, async ([count], [before]) => {
   if (!pinned.value) {
@@ -91,8 +124,17 @@ watch(() => [rows.value.items.length, waiting.value.length] as const, async ([co
             <UiSkeleton v-for="n in 5" :key="n" class="h-12 w-full" />
           </div>
           <p v-else-if="!rows.items.length && !waiting.length && !transcript.error" class="text-muted">No messages in this session yet.</p>
+          <div v-if="hiddenCount > 0" class="flex justify-center">
+            <UiButton
+              size="sm"
+              variant="ghost"
+              :label="`Show earlier (${hiddenCount})`"
+              @click="showEarlier"
+            />
+          </div>
           <LinkLiveRow
-            v-for="row in rows.items" :key="`${targetKey}:${row.key}`"
+            v-for="row in visibleRows" :key="`${targetKey}:${row.key}`"
+            v-memo="[row, Boolean(row.traceId && ownTraceIds.has(row.traceId))]"
             :row="row" :has-trace="Boolean(row.traceId && ownTraceIds.has(row.traceId))"
             @trace="onTrace"
           />

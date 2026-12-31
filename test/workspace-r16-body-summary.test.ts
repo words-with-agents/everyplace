@@ -588,7 +588,7 @@ test("ItemEditor fails closed while bodyDeferred is true, hydrates draft cleanly
       })
     },
   })
-  for (const name of ["UiIcon", "UiBadge", "UiModal", "UiTextarea"]) app.component(name, stub)
+  for (const name of ["UiIcon", "UiBadge", "UiModal", "LazyUiModal", "UiTextarea"]) app.component(name, stub)
   app.component("UiButton", button)
   const root = new TestNode("root")
   app.mount(root)

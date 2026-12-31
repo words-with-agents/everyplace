@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import ConnectionEditor, { type ConnectionRequest } from "./ConnectionEditor.vue"
-import AddConnections from "./AddConnections.vue"
+import type { ConnectionRequest } from "./ConnectionEditor.vue"
+import type AddConnectionsType from "./AddConnections.vue"
+import type ConnectionEditorType from "./ConnectionEditor.vue"
 import LoadError from "./LoadError.vue"
 import { isLandingfolioMcp } from "~~/shared/connection-url"
 import { claudeConnector } from "~~/shared/chat"
@@ -14,6 +15,8 @@ import CopyPrompt from "./CopyPrompt.vue"
 import type { Item, WorkspaceDetail } from "../../../shared/workspace"
 import type { PaletteTarget } from "./CommandPalette.vue"
 
+const AddConnections = defineAsyncComponent(() => import("./AddConnections.vue"))
+const ConnectionEditor = defineAsyncComponent(() => import("./ConnectionEditor.vue"))
 const ConnectionDiagnostics = defineAsyncComponent(() => import("./ConnectionDiagnostics.vue"))
 const ExecutorImport = defineAsyncComponent(() => import("./ExecutorImport.vue"))
 const moreSetupOpen = ref(false)
@@ -99,9 +102,11 @@ const rowLogos = computed(() => {
 })
 const connectedLogo = (row: ConnectionRow<Item>) => rowLogos.value.get(row)
 
-const editor = useTemplateRef("editor")
+const editor = useTemplateRef<InstanceType<typeof ConnectionEditorType>>("editor")
+const editorMounted = ref(false)
 const request = shallowRef<ConnectionRequest>()
 function edit(options: ConnectionRequest = {}) {
+  editorMounted.value = true
   request.value = options
 }
 const verifying = ref(false)
@@ -137,9 +142,18 @@ function configCopied(items: Item[]) {
     : "Paste it into your MCP client's settings." })
 }
 
-const picker = useTemplateRef("picker")
+const picker = useTemplateRef<InstanceType<typeof AddConnectionsType>>("picker")
+const pickerMounted = ref(false)
+let pendingBrowse = false
+watch(picker, instance => {
+  if (!instance || !pendingBrowse) return
+  pendingBrowse = false
+  instance.open()
+})
 function browseApps() {
-  picker.value?.open()
+  pickerMounted.value = true
+  if (picker.value) picker.value.open()
+  else pendingBrowse = true
 }
 defineExpose({ browseApps })
 onMounted(() => {
@@ -275,9 +289,9 @@ const actions = (item: Item) => [
             </div>
             <UiCopyButton size="sm" variant="outline" label="Copy MCP configuration" :value="connectionConfig([item])" @copy="configCopied([item])" />
             <UiButton v-if="canRecordDirectRead(selected.app, item)" size="sm" variant="outline" label="Record verified read" @click="reviewRead(selected.app, item)" />
-            <UiDropdownMenu v-slot="{ trigger }" :items="actions(item)" :content="{ align: 'end' }">
+            <LazyUiDropdownMenu v-slot="{ trigger }" :items="actions(item)" :content="{ align: 'end' }">
               <UiButton v-bind="trigger" variant="ghost" icon="i-lucide-ellipsis" :loading="editor?.busy === item.id" :aria-label="`Options for ${item.name}`" />
-            </UiDropdownMenu>
+            </LazyUiDropdownMenu>
           </div>
         </div>
         <div v-if="!selected && !term && connections.length" class="flex flex-wrap items-center justify-between gap-2">
@@ -289,7 +303,7 @@ const actions = (item: Item) => [
         </div>
       </section>
 
-      <UiModal v-model:open="verifying" title="Record a verified direct read" description="Only confirm after a read-only task succeeds through this connection, without Executor.">
+      <LazyUiModal v-if="verifying" v-model:open="verifying" title="Record a verified direct read" description="Only confirm after a read-only task succeeds through this connection, without Executor.">
         <template #body>
           <div v-if="verification" class="space-y-2 text-sm">
             <p><strong>{{ verification.name }}</strong> · {{ verification.address }}</p>
@@ -300,7 +314,7 @@ const actions = (item: Item) => [
           <UiButton variant="ghost" label="Cancel" @click="verifying = false" />
           <UiButton label="Confirm successful read" :loading="savingRead" @click="confirmRead" />
         </template>
-      </UiModal>
+      </LazyUiModal>
 
       <section v-if="!term && !selected" class="flex flex-col gap-3 border-t border-default pt-4 text-sm">
         <details @toggle="moreSetupOpen = ($event.target as HTMLDetailsElement).open">
@@ -366,9 +380,9 @@ const actions = (item: Item) => [
       </section>
     </div>
 
-    <AddConnections ref="picker" :term="term" :workspace="workspace" :inventory="inventory" :rows="rows" :catalog="catalog" :catalog-status="catalogStatus"
+    <AddConnections v-if="pickerMounted" ref="picker" :term="term" :workspace="workspace" :inventory="inventory" :rows="rows" :catalog="catalog" :catalog-status="catalogStatus"
       @load-catalog="emit('loadCatalog')" @refresh="query = ''; emit('refresh')" />
-    <ConnectionEditor ref="editor" :request="request" :workspace="workspace" :inventory="inventory" :term="term" :panel="panel"
+    <ConnectionEditor v-if="editorMounted" ref="editor" :request="request" :workspace="workspace" :inventory="inventory" :term="term" :panel="panel"
       @refresh="emit('refresh')" @saved="query = ''" />
   </div>
 </template>

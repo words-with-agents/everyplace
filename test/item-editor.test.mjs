@@ -112,7 +112,7 @@ function mountEditor(t, { kind = "script", id = "", body = "", save = request =>
     },
   }
   const app = renderer.createApp(module.exports.default, { item, workspace })
-  for (const component of ["UiIcon", "UiBadge", "UiModal"]) app.component(component, stub)
+  for (const component of ["UiIcon", "UiBadge", "UiModal", "LazyUiModal"]) app.component(component, stub)
   app.component("UiTextarea", textarea)
   app.component("UiButton", button)
   const root = new Element()

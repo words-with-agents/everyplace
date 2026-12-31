@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // The page started from T3 Code's usage page (https://github.com/pingdotgg/t3code, MIT License,
 // Copyright (c) 2025 T3 Tools Inc.).
+import { onScopeDispose } from "vue"
 import { useEventListener, useLocalStorage } from "@vueuse/core"
 import { dailyTokens, formatShare, formatTokens, formatUsd, mergeUsage, mergeUsageByMachine, previousUsage, PROVIDER_ORDER, PROVIDERS } from "../../../shared/usage-cost"
 import type { ModelPrice, ModelTotals, TokenTotals, UsageGroup, UsageProvider } from "../../../shared/usage-cost"
@@ -220,6 +221,37 @@ const parts = computed(() => {
 const cacheHitRate = (m: ModelTotals) => { const input = m.tokens.input + m.tokens.cacheRead + m.tokens.cacheWrite; return input ? m.tokens.cacheRead / input : null }
 const perMillion = (m: ModelTotals) => (m.priced && m.totalTokens ? formatUsd((m.costUsd / m.totalTokens) * 1_000_000) : "–")
 const setPrice = (model: string) => { selected.value = undefined; priceFocus.value = model; pricesOpen.value = true }
+
+let filterMenuPromise: Promise<unknown> | undefined
+let usageUnmounted = false
+const filterMenuMounted = ref(false)
+let filterMenuOpening = false
+function preloadFilterMenu() {
+  if (import.meta.server) return Promise.resolve()
+  if (!filterMenuPromise) {
+    filterMenuPromise = import("../ui/DropdownMenu.vue").catch((err) => {
+      filterMenuPromise = undefined
+      throw err
+    })
+  }
+  return filterMenuPromise
+}
+function openFilterMenu() {
+  if (filterMenuMounted.value || filterMenuOpening) return
+  filterMenuOpening = true
+  void preloadFilterMenu().then(() => {
+    filterMenuOpening = false
+    if (!usageUnmounted) filterMenuMounted.value = true
+  }, () => {
+    filterMenuOpening = false
+  })
+}
+function onFilterMenuKeydown(event: KeyboardEvent) {
+  if (event.key !== "Enter" && event.key !== " " && event.key !== "ArrowDown") return
+  event.preventDefault()
+  openFilterMenu()
+}
+onScopeDispose(() => { usageUnmounted = true })
 </script>
 
 <template>
@@ -236,11 +268,24 @@ const setPrice = (model: string) => { selected.value = undefined; priceFocus.val
         <button v-for="t in tabs" :key="t.value" type="button" :aria-pressed="tab === t.value" @click="tab = t.value">{{ t.label }}</button>
       </div>
       <div v-if="showsUsage && (hasRows || (!usage && !failed))" :inert="!usage" class="flex flex-wrap items-center gap-2">
-        <UiDropdownMenu v-slot="{ trigger }" :items="filterItems" :content="{ align: 'end' }">
+        <LazyUiDropdownMenu v-if="filterMenuMounted" :default-open="true" v-slot="{ trigger }" :items="filterItems" :content="{ align: 'end' }">
           <button v-bind="trigger" type="button" class="inline-flex min-h-9 min-w-0 items-center gap-1.5 rounded-full px-3 text-sm text-muted hover:bg-elevated hover:text-highlighted">
             <UiIcon name="i-lucide-list-filter" class="shrink-0" /><span class="truncate">{{ filterLabel }}</span>
           </button>
-        </UiDropdownMenu>
+        </LazyUiDropdownMenu>
+        <button
+          v-else
+          type="button"
+          aria-haspopup="menu"
+          aria-expanded="false"
+          class="inline-flex min-h-9 min-w-0 items-center gap-1.5 rounded-full px-3 text-sm text-muted hover:bg-elevated hover:text-highlighted"
+          @pointerenter="preloadFilterMenu()"
+          @focus="preloadFilterMenu()"
+          @click="openFilterMenu()"
+          @keydown="onFilterMenuKeydown"
+        >
+          <UiIcon name="i-lucide-list-filter" class="shrink-0" /><span class="truncate">{{ filterLabel }}</span>
+        </button>
         <div class="everyplace-segment" role="group" aria-label="Usage period">
           <button v-for="{ days, key } in periodsWithKeys" :key="days" :title="`${days} days (Ctrl + Shift + ${key})`" :aria-keyshortcuts="`Control+Shift+${key}`" type="button" :aria-pressed="range === days" @click="range = days">{{ days }} days</button>
         </div>
