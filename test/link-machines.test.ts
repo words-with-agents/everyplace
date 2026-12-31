@@ -248,7 +248,7 @@ test("useLinkRead skips writing paired localStorage when computers are unchanged
   assert.deepEqual(pairedInner.value, { link_1: ["mc_1", "mc_2"] })
 })
 
-test("useLinkRead coalesces concurrent mounts and visibility returns, respects TTL, bypasses on { force: true }, and invalidates on openIds change", async (t) => {
+test("useLinkRead coalesces concurrent mounts and visibility returns, respects TTL, bypasses on { force: true }, and reads only a computer that opens", async (t) => {
   const source = readFileSync(new URL("../app/composables/useLinkRead.ts", import.meta.url), "utf8")
   const { code } = transformSync(source, { loader: "ts", format: "cjs" })
 
@@ -363,7 +363,7 @@ test("useLinkRead coalesces concurrent mounts and visibility returns, respects T
   await r1.refresh({ force: true })
   assert.equal(requestCalls, 3, "refresh({ force: true }) bypasses TTL")
 
-  // 5. Changing openIds invalidates fetchedAt and fetches immediately even within TTL.
+  // 5. A computer that opens is read at once, and the one already read is left alone.
   nowMs += 100
   machines.value = [
     ...machines.value,
@@ -371,7 +371,7 @@ test("useLinkRead coalesces concurrent mounts and visibility returns, respects T
   ]
   await vue.nextTick()
   await new Promise(resolve => setImmediate(resolve))
-  assert.equal(requestCalls, 5, "openIds change immediately queries both open hosts (1 RPC per host)")
+  assert.equal(requestCalls, 4, "only the computer that opened is read")
 
   holdNext = true
   const poll = r1.refresh()
@@ -379,7 +379,7 @@ test("useLinkRead coalesces concurrent mounts and visibility returns, respects T
   const replies = [r1.refresh(), r2.refresh()]
   releasePending?.()
   await Promise.all([poll, ...replies])
-  assert.equal(requestCalls, 9, "forced refreshes share one trailing read of both hosts")
+  assert.equal(requestCalls, 8, "forced refreshes share one trailing read of both hosts")
 
   machines.value = machines.value.slice(0, 1)
   await vue.nextTick()
@@ -387,7 +387,10 @@ test("useLinkRead coalesces concurrent mounts and visibility returns, respects T
   holdNext = true
   const old = r1.refresh()
   holdNext = false
-  machines.value = [...machines.value, { ...machines.value[0]!, id: "link_2" }]
+  const [link1] = machines.value
+  machines.value = []
+  await vue.nextTick()
+  machines.value = [link1!, { ...link1!, id: "link_2" }]
   await vue.nextTick()
   await new Promise(resolve => setImmediate(resolve))
   const latest = r1.live.value[0]!.answer

@@ -229,8 +229,12 @@ test("each first result shows while slower computers are still answering", async
   view.ids.value = ["mc_a", "mc_b", "mc_c"]
   view.machines.value = [host("c"), ...view.machines.value]
   await view.settle()
+  assert.deepEqual(view.sessions.value.map(s => [s.machineId, s.status]), [["mc_a", "running"], ["mc_b", "running"]], "a computer that opens does not read the others again")
+  const refreshed = view.refresh()
+  await view.settle()
   assert.deepEqual(view.sessions.value.map(s => [s.machineId, s.status]), [["mc_a", "running"], ["mc_b", "done"]])
   release()
+  await refreshed
   await view.settle()
   assert.deepEqual(view.keys(), ["mc_c:s1", "mc_a:s1", "mc_b:s1"])
 })
