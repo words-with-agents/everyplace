@@ -2,7 +2,7 @@
 import LoadError from "./LoadError.vue"
 import { formatTimeAgo, useDocumentVisibility, useIntervalFn } from "@vueuse/core"
 import { computersUsingAlias } from "../../../shared/account-selection"
-import { limitingQuota, quotaStale, remainingTime, savedResets, type ProxyAccount } from "../../../shared/teleproxy-quota"
+import { currentLimitingQuota, limitingQuota, quotaStale, remainingTime, savedResets, type ProxyAccount } from "../../../shared/teleproxy-quota"
 import { formatPercent } from "../../../shared/usage-view"
 import type { WorkspaceDetail } from "../../../shared/workspace"
 import { accountStates, visibleLimit } from "../../utils/quota-window"
@@ -85,7 +85,14 @@ const installers = [
   { label: "Windows x64", file: "Everyplace-win-x64.exe" },
 ]
 const menu = ref(false)
-const limitingById = computed(() => new Map(accounts.value.map(a => [a.id, limitingQuota(a)])))
+const reportedLimitById = computed(() => new Map(accounts.value.map(a => [a.id, limitingQuota(a)])))
+const limitingById = computed(() => {
+  const at = now.value
+  return new Map(accounts.value.map(a => {
+    const limit = reportedLimitById.value.get(a.id)
+    return [a.id, limit?.renews != null && limit.renews <= at ? currentLimitingQuota(a, at) : limit]
+  }))
+})
 const aliasMatchesById = computed(() => {
   const machines = props.workspace.machines
   return new Map(accounts.value.map(a => [a.id, computersUsingAlias(machines, a.provider, a.name)]))
@@ -99,7 +106,6 @@ const blockedModelById = computed(() => {
   return new Map(accounts.value.map(a => [a.id, a.models.find(m => m.left === 0 && (m.renews === null || m.renews > at))]))
 })
 const stateById = computed(() => {
-  const at = now.value
   const staleMap = staleById.value
   const limitMap = limitingById.value
   const map = new Map<string, string>()
@@ -113,7 +119,7 @@ const stateById = computed(() => {
       continue
     }
     const limit = limitMap.get(a.id) ?? null
-    if (limit?.renews && limit.renews <= at) {
+    if (!limit && reportedLimitById.value.get(a.id) && !blockedModelById.value.get(a.id)) {
       map.set(a.id, "Updating")
       continue
     }
@@ -255,7 +261,7 @@ async function applyReset() {
               <span>{{ providers[detail.provider].label }} · {{ state(detail) }}</span>
               <UiBadge v-if="aliasMatches(detail).length" class="max-w-full whitespace-normal">Same alias selected on {{ aliasMatches(detail).join(', ') }}</UiBadge>
             </p>
-            <TeleproxyLimits v-if="limitingById.get(detail.id) || detail.models.length" :account="detail" :now="now" />
+            <TeleproxyLimits v-if="reportedLimitById.get(detail.id) || detail.models.length" :account="detail" :now="now" />
             <div v-if="detailResets" class="space-y-1">
               <p class="flex items-center gap-3">
                 <span>

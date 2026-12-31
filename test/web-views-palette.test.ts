@@ -7,6 +7,7 @@ import * as vue from "vue"
 import { compileScript, parse } from "vue/compiler-sfc"
 import { rankByLabel, rankEntries, rankMatches, type PaletteEntry } from "../shared/command-palette.ts"
 import { computersUsingAlias } from "../shared/account-selection.ts"
+import { currentLimitingQuota } from "../shared/teleproxy-quota.ts"
 import { limitingQuota, quotaStale, remainingTime, savedResets, type ProxyAccount } from "../shared/teleproxy.ts"
 import { formatPercent } from "../shared/usage-view.ts"
 import { appGroup, groupApps } from "../app/utils/app-groups.ts"
@@ -483,6 +484,7 @@ test("TeleproxyView uses 60s clock bucket and precomputed account Maps with exac
       },
     },
     "../../../shared/teleproxy-quota": {
+      currentLimitingQuota,
       limitingQuota(a: ProxyAccount) {
         limitCalls++
         return limitingQuota(a)
@@ -534,10 +536,10 @@ test("TeleproxyView uses 60s clock bucket and precomputed account Maps with exac
   const refState = (a: ProxyAccount, at: number) => {
     if (a.state !== "ready") return accountStates[a.state]
     if (quotaStale(a, at)) return "Out of date"
-    const limit = limitingQuota(a)
-    if (limit?.renews && limit.renews <= at) return "Updating"
+    const limit = currentLimitingQuota(a, at)
+    if (!limit && limitingQuota(a)) return "Updating"
     if (a.provider !== "antigravity" && limit?.left === 0) return limit === a.week ? "Weekly limit" : "5h limit"
-    const blocked = a.models.find(m => m.left === 0)
+    const blocked = a.models.find(m => m.left === 0 && (m.renews === null || m.renews > at))
     return blocked ? blocked.name + " limited" : accountStates.ready
   }
 

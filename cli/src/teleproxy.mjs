@@ -149,7 +149,10 @@ export async function quotaReport(proxy, key, allowResets, cache = new Map()) {
       Object.assign(row, { checkedAt: checked ?? row.checkedAt, state: session || week || models.length ? "ready" : "untracked",
         session: session ?? null, week: week ?? null, plan: plan ?? null, models })
       // Keep the spent-window status only if it blocks dispatch through the last millisecond of the cooldown.
-      if (retriesAt > Date.now() && hasQuota(row, retriesAt - 1)) row.state = "unavailable"
+      if (retriesAt > Date.now() && hasQuota(row, retriesAt - 1)) {
+        row.state = "unavailable"
+        row.retriesAt = retriesAt
+      }
       return row
     }
     if (!file.auth_index || (provider === "codex" && !file.id_token?.chatgpt_account_id))

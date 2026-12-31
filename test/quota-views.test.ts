@@ -77,3 +77,13 @@ test("limit details hide expired, stale and unavailable percentages", async () =
   assert.doesNotMatch(await details({ checkedAt: now - hour }), /% left/)
   assert.doesNotMatch(await details({ state: "unavailable" }), /% left/)
 })
+
+test("Teleproxy selects the current sibling when the limiting window renews", async t => {
+  t.mock.method(Date, "now", () => now)
+  const sidebar = await view("TeleproxyView.vue", [account("alpha", {
+    session: { left: 0, renews: now }, week: { left: 60, renews: now + hour },
+    models: [{ name: "Fable", left: 0, renews: now + hour }],
+  })])
+  assert.match(sidebar, /Fable limited/)
+  assert.match(sidebar, /60%/)
+})

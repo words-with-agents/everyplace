@@ -68,6 +68,8 @@ test("a Claude account waiting out a limit takes no work until it can answer aga
   assert.deepEqual(await states(), [["ready", true], ["untracked", true]])
   const waiting = await report({ ...windows, session: { left: 0, renews: at + hour }, retriesAt: at + 2 * hour })
   assert.equal(hasQuota(waiting, at + hour), false)
+  assert.equal(hasQuota(waiting, at + 2 * hour), true)
+  assert.equal(safeParse(TeleproxyReport, { snapshot: crypto.randomUUID(), accounts: [waiting] }).success, true)
   // A spent window already says which limit it is and when it renews.
   const spent = await report({ ...windows, week: { left: 0, renews: at + 48 * hour }, retriesAt: at + 48 * hour })
   assert.deepEqual([spent.state, hasQuota(spent, at)], ["ready", false])
