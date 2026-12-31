@@ -25,6 +25,7 @@ test("the public Markdown and llms.txt give the same account setup instructions 
     assert.ok(body.includes(origin + path), path)
   for (const step of ["Personal", "Skip for now", "list_workspaces", "list_connections", "search_services", "Read only", "OAuth", "without MCP", "read-only request", "All authorised agents share the same profile access", "that client manages your sign-in", "hosted service credentials encrypted on its servers"])
     assert.ok(body.includes(step), step)
+  for (const step of ["Add connection (+)", "expand the library section", "**Connect** or **Allow access**"]) assert.ok(body.includes(step), step)
   assert.ok(body.indexOf("/dashboard") < body.indexOf("/skills/new"))
   const head = await request("/", "text/markdown", "HEAD")
   assert.equal(head.headers.get("content-type"), markdown.headers.get("content-type"))

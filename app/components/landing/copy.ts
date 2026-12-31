@@ -10,7 +10,7 @@ export const page = {
   setupLink: "Setup guide in Markdown",
   setupHeading: "Start with your account",
   setupIntro: "Sign in on your phone or computer and open your Personal profile. If you see “How do you use AI?”, choose Skip for now to go straight to your profile. You can set up your account even if your chat has no connectors.",
-  setupConnection: "To look up an issue in Linear, open Connections, choose Search apps and add Linear. Copy its MCP configuration into your AI app and sign in to Linear there. Ask for an issue you already know to check it works.",
+  setupConnection: "To look up an issue in Linear, open Connections, use Search apps or the Add connection (+) button, then add Linear. Copy its MCP configuration into your AI app and sign in to Linear there. Ask for an issue you already know to check it works.",
   waysTitle: "How to use Everyplace with your AI",
   waysIntro: "Paste instructions into any chat, connect a chat to Everyplace over MCP or sync your skills and app connections to a computer.",
   closeTitle: "What would you like your AI to do first?",
