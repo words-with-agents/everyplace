@@ -21,7 +21,7 @@ export function planRecovery(input: {
 }): { state: "ignored" | "observation" | "icu" | "review"; wake: Wake | null; nextAt: number | null }
 export function probeWait(probes: number): number
 export function memoryReady(now: number, diedAt: number, lowSince: number | undefined, lastRelease: number): boolean
-interface Window { left?: number; renews?: number }
+interface Window { left?: number; renews?: number | null }
 export function poolCapacity(accounts: readonly {
   state: string; session?: Window; week?: Window; retriesAt?: number
 }[], now: number): { available: boolean; resetAt?: number }

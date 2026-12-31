@@ -385,6 +385,19 @@ test("a quota death without a reset leaves when Teleproxy has an account with ca
   assert.deepEqual(w.sends().map(call => call.thread), ["a", "b"])
 })
 
+test("a successful pool report without a reset clears the cached quota deadline", async (t) => {
+  let capacity = { available: false, resetAt: T0 + 30 * MIN }
+  const w = ward_(t, { capacity: async () => capacity })
+  w.t3.dead("a", T0, FAILURES.quota)
+  w.t3.behave({ default: "hold" })
+  await w.tick(T0 + 10 * MIN, { send: true })
+  capacity = { available: false }
+  await w.tick(T0 + 20 * MIN, { send: true })
+  capacity = undefined
+  await w.tick(T0 + 31 * MIN, { send: true })
+  assert.deepEqual(w.sends(), [])
+})
+
 test("a quota death leaves when the reset Teleproxy knows has passed", async (t) => {
   const w = ward_(t, { capacity: async () => ({ available: false, resetAt: T0 + 30 * MIN }) })
   w.t3.dead("a", T0, FAILURES.quota)
