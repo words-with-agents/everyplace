@@ -90,6 +90,21 @@ test("the approval page says that the profiles did not load instead of asking to
   const page = loaded("../account/DeviceApproval.vue", deviceGlobals({ useFetch: async () => ({ data: vue.ref(), error: vue.ref(failure(500, "Server error")), status: vue.ref("error"), refresh() {} }) }), { "../../../shared/device-pairing": devicePairing })
   assert.match(await show(page, { email: "a@b.c" }), /Couldn’t load your profiles/)
 })
+test("consent cannot be resubmitted with stale profile access after a failed answer", async () => {
+  let attempts = 0
+  const page = await setup("../account/AgentConsent.vue", {
+    useAuthClient: () => ({ oauth2: { consent: async () => { attempts++; throw new TypeError("Failed to fetch") } } }),
+    useRequestURL: () => new URL("https://everyplace.test/oauth?client_id=c&redirect_uri=https://agent.example&sig=x"),
+    useFetch: async () => ({ data: vue.ref({ workspaces: [{ id: "ws", name: "Work", access: "read" }] }), status: vue.ref("success"), refresh() {} }),
+    useMounted: () => vue.ref(true), $fetch: async () => ({}),
+  }, { "~/utils/consent-access": consentAccess, "#shared/service-scope": serviceScope }, { email: "a@b.c" })
+  page.choices!.value = { ws: "publish" }
+  await page.answer!(true as never)
+  page.choices!.value = { ws: "read" }
+  await page.answer!(true as never)
+  assert.equal(attempts, 1)
+})
+
 for (const status of [401, 429, 500, undefined])
   test(`the consent page does not call a ${status ?? "lost network"} an expired request`, async () => {
     const globals = {
@@ -177,7 +192,7 @@ for (const [connected, status, message] of [[true, 500, "Server error"], [false,
   })
 test("plugins that did not load are not \"No matching plugins\"", async () => {
   const page = loaded("PluginCatalog.vue", {
-    useHead() {}, prioritizeText() {}, injectHead() {}, useFetch: () => ({ data: vue.shallowRef(), status: vue.ref("error"), error: vue.ref(failure(500, "Server error")), refresh() {} }), useLocalStorage: () => vue.ref([]),
+    useHead() {}, prioritizeText() {}, injectHead() {}, useFetch: (url: string) => ({ data: vue.shallowRef(), status: vue.ref(url === "/plugin-catalog.json" ? "error" : "success"), error: vue.ref(failure(500, "Server error")), refresh() {} }), useLocalStorage: () => vue.ref([]),
   }, { "@everyplace/ai-plugins": { publicCatalog: () => [], pluginSetup() {} }, "~~/shared/chat": { chats: {} }, "~/utils/connection-catalog": { decodeCatalogSnapshot, logoStyle() {}, logoSpriteVersion: "1" } })
   assert.match(await show(page, {}, { EveryplacePublicHeader: { render: () => null }, UiModal: { render: () => null }, UiIcon: { render: () => null }, LazyEveryplaceLoadError: { props: ["title"], render(this: { title: string }) { return this.title } } }), /Couldn’t load the plugins/)
 })
@@ -226,9 +241,9 @@ test("fallback rules that did not load do not blame the primary server", async (
   assert.match(text, /Couldn’t load the rules\. Server error/)
   assert.doesNotMatch(text, /Check the primary server/)
 })
-test("a session that could not be read does not ask a signed-in person to sign in", async () => {
+for (const path of ["/", "/dashboard"]) test(`a failed session check shows a retry on ${path}`, async () => {
   const page = loaded("../../app.vue", {
-    useHead() {}, useRequestURL: () => new URL("https://everyplace.test/dashboard"), useRouter: () => ({}), useResponseHeader: () => vue.ref(), defineAsyncComponent: vue.defineAsyncComponent,
+    useHead() {}, useRequestURL: () => new URL("https://everyplace.test" + path), useRouter: () => ({}), useResponseHeader: () => vue.ref(), defineAsyncComponent: vue.defineAsyncComponent,
     useEveryplaceSession: async () => ({ data: vue.ref(), error: vue.ref(failure(500, "Server error")), refresh() {} }),
   }, { "./utils/entry-route": entryRoute, "../shared/link-embed": linkEmbed, "../shared/device-pairing": devicePairing, "./utils/drop-connect": dropConnect })
   const text = await show(page, {}, { UiApp: { render(this: vue.ComponentPublicInstance) { return this.$slots.default!() } }, LazyAccountSignIn: { render: () => "Sign in" }, LazyEveryplaceLoadError: { props: ["title"], render(this: { title: string }) { return this.title } } })

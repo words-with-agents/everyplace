@@ -53,6 +53,12 @@ onMounted(() => {
   void router.replace(url.pathname + url.search + url.hash)
 })
 
+function retrySession() {
+  // A fresh home request reruns the signed-in redirect with the original query.
+  if (entry === "landing") return location.reload()
+  return refresh()
+}
+
 async function logout() {
   accountOpen.value = undefined
   if (workspace.value && !await workspace.value.finishEditing()) return
@@ -69,7 +75,7 @@ const preloadWorkspace = () => import("./components/Workspace.vue").catch(() => 
   <UiApp v-if="entry !== 'redirect'">
     <ClientOnly v-if="linkEmbed"><LinkEmbed /></ClientOnly>
     <ClientOnly v-else-if="dropConnect"><DropConnectView /></ClientOnly>
-    <LazyLandingHome v-else-if="entry === 'landing'" />
+    <LazyLandingHome v-else-if="entry === 'landing' && !error" />
     <LazyEveryplacePluginCatalog v-else-if="entry === 'catalog'" />
     <LazyEveryplaceGuide v-else-if="entry === 'docs' || entry === 'privacy' || entry === 'terms'" :page="entry" />
     <LazyAccountAgentConsent v-else-if="user && path === '/oauth'" :email="user.email" :services="session?.services" />
@@ -80,7 +86,7 @@ const preloadWorkspace = () => import("./components/Workspace.vue").catch(() => 
       <LazyAccountSettings v-if="accountMounted" :open="!!accountOpen" :initial-section="accountOpen" @update:open="accountOpen = undefined" :user="user" :providers="providers" @logout="logout" />
     </template>
     <main v-else-if="error">
-      <LazyEveryplaceLoadError title="Couldn’t check whether you’re signed in" @retry="refresh()" />
+      <LazyEveryplaceLoadError title="Couldn’t check whether you’re signed in" @retry="retrySession" />
     </main>
     <LazyAccountSignIn v-else :providers="providers" @signed-in="refresh" @passkey-intent="preloadWorkspace" />
   </UiApp>

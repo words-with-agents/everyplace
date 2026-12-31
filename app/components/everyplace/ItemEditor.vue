@@ -437,12 +437,12 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
         <p class="text-sm text-muted">{{ organization ? `Shared by ${organization}.` : "Shared with you." }} Choose Computers to install this skill.</p>
         <p v-if="updateVersion" class="text-sm text-success">v{{ updateVersion }} available. Open Versions to review the files.</p>
         <p v-if="bodyWaiting" role="status" class="py-4 text-sm text-muted">Loading {{ kindLabel }}…</p>
-        <LoadError v-else-if="bodyUnavailable" :title="`${kindLabel} unavailable`" label="Retry" @retry="emit('retry')" />
+        <LoadError v-else-if="bodyUnavailable" :description="props.error ?? undefined" :title="`${kindLabel} unavailable`" label="Retry" @retry="emit('retry')" />
         <pre v-else class="rounded-lg bg-muted p-4 text-sm whitespace-pre-wrap wrap-anywhere">{{ item.body }}</pre>
       </div>
       <template v-else-if="tab === 'edit'">
         <p v-if="bodyWaiting" role="status" class="py-4 text-sm text-muted">Loading {{ kindLabel }}…</p>
-        <LoadError v-else-if="bodyUnavailable" :title="`Couldn't load ${kindLabel}`" label="Retry" @retry="emit('retry')" />
+        <LoadError v-else-if="bodyUnavailable" :description="props.error ?? undefined" :title="`Couldn't load ${kindLabel}`" label="Retry" @retry="emit('retry')" />
         <template v-else>
           <textarea
             v-if="item.kind === 'script'"
@@ -543,7 +543,7 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
             <UiButton v-if="!item.shared" icon="i-lucide-pencil" size="sm" label="Edit" variant="outline" @click="tab = 'edit'" />
           </div>
           <p v-if="bodyWaiting" role="status" class="py-4 text-sm text-muted">Loading SKILL.md…</p>
-          <LoadError v-else-if="bodyUnavailable" title="SKILL.md unavailable" label="Retry" @retry="emit('retry')" />
+          <LoadError v-else-if="bodyUnavailable" :description="props.error ?? undefined" title="SKILL.md unavailable" label="Retry" @retry="emit('retry')" />
           <pre v-else class="max-h-80 overflow-auto rounded-lg bg-muted p-4 text-sm whitespace-pre-wrap wrap-anywhere">{{ item.body }}</pre>
         </section>
       </template>

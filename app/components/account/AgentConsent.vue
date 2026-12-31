@@ -45,10 +45,9 @@ async function setUpWorkspaces() {
 }
 
 async function answer(accept: boolean) {
-  if (pending.value || settingUp.value || (accept && (!ready.value || (canAsk && onlyRead.value && !readingScope)))) return
+  if (unsent.value || pending.value || settingUp.value || (accept && (!ready.value || (canAsk && onlyRead.value && !readingScope)))) return
   pending.value = true
   saveFailed.value = false
-  unsent.value = false
   try {
     const result = await answerConsent({
       accept,
@@ -83,6 +82,7 @@ async function answer(accept: boolean) {
       <p role="alert">This request is invalid or has expired. Start again from your agent.</p>
       <p v-if="accessMayHaveChanged">Profile access changes may already be in effect for agents you previously authorized. Review Agent access under Library settings.</p>
     </template>
+    <p v-else-if="unsent" role="alert">Your answer didn’t go through. Reload this page and try again.{{ accessMayHaveChanged ? " Your profile access choices are saved." : "" }}</p>
     <template v-else>
       <template v-if="services">
         <p class="wrap-anywhere">You’re signed in as <strong>{{ email }}</strong>. Continue only if you just gave your assistant the text from Everyplace, or asked it to connect. You go back to <strong>{{ onThisComputer ? "a program on this computer" : target?.host || target?.protocol }}</strong>.</p>
@@ -134,7 +134,6 @@ async function answer(accept: boolean) {
         <p role="alert">Couldn’t load profile access. Try again before allowing access.</p>
         <UiButton label="Retry" variant="outline" :disabled="!mounted || pending || settingUp" @click="refresh()" />
       </div>
-      <p v-if="unsent" role="alert">Your answer didn’t go through. Reload this page and try again.{{ accessMayHaveChanged ? " Your profile access choices are saved." : "" }}</p>
       <p v-if="saveFailed" role="alert">The agent was not authorized. Some changes may already be in effect for agents you previously authorized. Review the current levels before trying again.</p>
       <p class="text-muted">{{ services ? "It gets your name and email, and stays connected when you sign out. You can disconnect it in Settings, under Sign-in." : "This can include access to your account details and access while signed out. Disconnect the agent in Settings, under Sign-in." }}</p>
       <div class="flex justify-end gap-2">

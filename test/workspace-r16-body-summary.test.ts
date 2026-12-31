@@ -491,10 +491,10 @@ test("ItemEditor fails closed while bodyDeferred is true, hydrates draft cleanly
   )
   const stub = { render: () => null }
   const loadErrorStub = {
-    props: ["title", "label"],
+    props: ["title", "label", "description"],
     emits: ["retry"],
-    render(this: { title: string; label?: string; $emit: (ev: string) => void }) {
-      return vue.h("div", { role: "alert" }, [this.title, vue.h("button", { onClick: () => this.$emit("retry") }, this.label ?? "Retry")])
+    render(this: { title: string; description?: string; label?: string; $emit: (ev: string) => void }) {
+      return vue.h("div", { role: "alert" }, [this.title, this.description, vue.h("button", { onClick: () => this.$emit("retry") }, this.label ?? "Retry")])
     },
   }
   const load = (name: string) => {
@@ -611,7 +611,7 @@ test("ItemEditor fails closed while bodyDeferred is true, hydrates draft cleanly
   loadingRef.value = false
   errorRef.value = "Couldn't load instructions. Try again."
   await vue.nextTick()
-  assert.match(nodeText(root), /Couldn't load instructions/)
+  assert.match(nodeText(root), /Couldn't load instructions. Try again/)
   const retryBtn = findNode(root, n => n.tag === "button" && nodeText(n) === "Retry")
   assert.ok(retryBtn)
   invokeProp(retryBtn, "onClick")
