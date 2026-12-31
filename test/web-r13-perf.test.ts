@@ -965,7 +965,7 @@ test("useComputerJobs preserves ref on unchanged 15s polls and updates on report
 })
 
 test("ComputerActions stabilizes unchanged polls and computes single-pass cards in exact order", async (t) => {
-  const code = compileSfc("components/everyplace/ComputerActions.vue", `import { computed, ref, watch } from "vue";\n`)
+  const code = compileSfc("components/everyplace/ComputerActions.vue", `import { computed, nextTick, ref, useTemplateRef, watch } from "vue";\n`)
   const makeActions = (outcome = "ok") => ({
     answer: {
       computers: ["mc_1"],

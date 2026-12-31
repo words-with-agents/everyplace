@@ -163,7 +163,7 @@ test("missing sync, hidden names and a zero count are distinct", async t => {
 test("UsageView requests compact snapshots and expands them identically to flat rows", async t => {
   const { view, requests } = mount(t, "UsageView.vue")
   assert.equal(requests[0].url, "/api/workspaces/personal/usage")
-  assert.deepEqual(requests[0].query, { format: "snapshots" })
+  assert.deepEqual(requests[0].query, { format: "agents" })
   const today = usageView.utcDay(view.todayMs)
   requests[0].resolve({
     snapshots: [{ machineId: "one", day: today, rows: [{ kind: "tool", name: "Bash", server: "", calls: 4, errors: 1, timed: 2, durationMs: 300 }] }],
