@@ -25,7 +25,7 @@ const daily = source?.schedule.every === "day" || source?.schedule.every === "we
 // The task's computer was removed. The form says so until someone picks another, and saving leaves it as it is.
 const stranded = props.mode === "edit" && !!source && !source.machineId && !source.anyComputer
 const form = reactive({
-  name: source ? source.name + (props.mode === "duplicate" ? " copy" : "") : "",
+  name: source ? props.mode === "duplicate" ? source.name.slice(0, 75) + " copy" : source.name : "",
   prompt: source?.prompt ?? "",
   provider: source?.provider ?? "",
   model: source?.model ?? "",

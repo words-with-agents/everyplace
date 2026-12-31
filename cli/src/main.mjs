@@ -1069,7 +1069,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
       if (!values.watch || current.server !== server || (values.workspace && current.workspaceId !== values.workspace)) throw new Error(`Already paired. Keep it in sync with: ${cli} sync --watch\nRun ${cli} unpair before switching profiles.`)
       log(`Already paired with ${current.workspaceName}, so its settings in Computers stay as they are. To switch profiles, run ${cli} unpair first.`)
     } else {
-      const name = values.name || hostname()
+      const name = (values.name?.trim() || hostname()).slice(0, 80)
       if (arg) throw new Error("everyplace pair takes no code. Run it, open the page it prints and approve this computer.")
       const { devicePair, waitForApproval } = await import("./device-pair.mjs")
       // `pair --tailscale` on another computer started the request and sends its device code over SSH on stdin, so it
