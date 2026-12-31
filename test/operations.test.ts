@@ -139,6 +139,7 @@ test("private reports and contributions stay off MCP and only public Everyplace 
   const validate = (input: unknown) => grant.input["~standard"].validate(input)
   const target = { id: "ws_test", tool: "everyplace.search" }
   for (const enabled of [true, false]) assert.ok(!(await validate({ ...target, enabled })).issues)
+  for (const tool of ["everyplace.list_history", "everyplace.write"]) assert.ok(!(await validate({ ...target, tool, enabled: true })).issues, tool)
   assert.ok((await validate(target)).issues)
   for (const tool of ["drop.publish", "everyplace.internal", "everyplace.*", "*"])
     assert.ok((await validate({ ...target, tool, enabled: true })).issues)
