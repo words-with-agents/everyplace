@@ -436,3 +436,12 @@ test("agentFiles reuses memory summary within memoryTtlMs, refreshes after expir
   const refreshed = agentFiles({ home, env: {}, memoryTtlMs: 300_000 })[1]
   assert.deepEqual([refreshed.memory.folders, refreshed.memory.files, refreshed.memory.bytes], [3, 4, 20])
 })
+
+test("the sync that makes an agent's folder for a skill writes the instructions there too", (t) => {
+  const { home, store, claude } = setup(t)
+  rmSync(join(home, ".claude"), { recursive: true })
+
+  apply({ home, store, items: [{ kind: "skill", name: "backup", body: "Back up." }, instruction("Run tests with fj.")] })
+  assert.equal(existsSync(join(home, ".claude", "skills", "backup")), true)
+  assert.match(readFileSync(claude, "utf8"), /Run tests with fj\./)
+})

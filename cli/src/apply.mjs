@@ -386,7 +386,6 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
   const texts = Object.fromEntries(Object.keys(AGENTS).map(agent => [agent, items
     .filter(item => item.kind === "instruction" && files.has(`instructions/${item.name}`) && !item.disabledAgents?.includes(agent))
     .map(item => item.body).join("\n\n")]))
-  const nextGlobal = writeGlobalInstructions({ texts, home, env, previous: manifest.global, report })
   if (project) {
     // Only the local watcher chooses a project. No path or command comes from the website.
     const servers = agent => items.filter(item => item.kind === "connection" && !item.disabledAgents?.includes(agent)).map(({ id, body }) => ({
@@ -697,6 +696,8 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
       if (fileStamp(skillsRoot).stamp !== skillsRootInfo.stamp) storeSkillDirsCache.delete(skillsRoot)
     }
   }
+  // After the links: a sync that makes an agent's folder for its skills gives it the instructions too.
+  const nextGlobal = writeGlobalInstructions({ texts, home, env, previous: manifest.global, report })
   const canSkipManifestSerialize = linksUnchanged
     && rawManifest !== null
     && report.written.length === 0
