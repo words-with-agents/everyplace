@@ -115,7 +115,7 @@ export function quota(home, now) {
   const file = snapshot(home)
   if (!lstatSync(file, { throwIfNoEntry: false })?.isFile()) return {}
   try {
-    const { session, week, checked, sessionChecked, weekChecked, models, modelChecked, plan } = JSON.parse(readFileSync(file, "utf8"))
+    const { session, week, checked, sessionChecked, weekChecked, clearedSession, clearedWeek, models, modelChecked, plan } = JSON.parse(readFileSync(file, "utf8"))
     if (!Number.isSafeInteger(checked) || checked <= 0 || checked > now) return {}
     // Older snapshots only recorded the account check time.
     const observation = (at = checked) => Number.isSafeInteger(at) && at <= checked ? at : 0
@@ -129,12 +129,24 @@ export function quota(home, now) {
       observed[name] = observation(modelChecked?.[name])
     }
     return { session: activeQuotaWindow(session?.left, session?.renews, now), week: activeQuotaWindow(week?.left, week?.renews, now),
+      clearedSession: Number.isSafeInteger(clearedSession) && clearedSession > now ? clearedSession : undefined,
+      clearedWeek: Number.isSafeInteger(clearedWeek) && clearedWeek > now ? clearedWeek : undefined,
       sessionChecked: observation(sessionChecked), weekChecked: observation(weekChecked),
       models: Object.keys(active).length ? active : undefined, modelChecked: observed, checked,
       plan: ["pro", "team", "max5", "max20"].includes(plan) ? plan : undefined }
   } catch {
     return {}
   }
+}
+
+// Every session repeats the limits of its own last reply, so an idle one can bring back quota that another has spent.
+// While the recorded reading is recent, an earlier window or more quota in the same one is older news.
+// The status line rounds a reset to the second and the usage poll does not, so close resets are the same window.
+function outdated(reading, recorded, cleared, age) {
+  if (age > 20 * 60_000) return false
+  if (!recorded) return !!cleared && reading.renews < cleared + 60_000
+  const later = reading.renews - recorded.renews
+  return later < -60_000 || (later < 60_000 && reading.left > recorded.left)
 }
 
 function statusLine(home) {
@@ -148,15 +160,21 @@ function statusLine(home) {
   const read = w =>
     w && Number.isFinite(w.used_percentage) && Number.isSafeInteger(w.resets_at)
       ? activeQuotaWindow(100 - w.used_percentage, w.resets_at * 1000, checked) : undefined
-  const session = read(limits?.five_hour)
-  const week = read(limits?.seven_day)
+  let session = read(limits?.five_hour)
+  let week = read(limits?.seven_day)
   if (session || week) {
     const previous = quota(home, checked)
-    replaceFile(snapshot(home), JSON.stringify({
+    const keepSession = !session || outdated(session, previous.session, previous.clearedSession, checked - previous.sessionChecked)
+    const keepWeek = !week || outdated(week, previous.week, previous.clearedWeek, checked - previous.weekChecked)
+    if (!keepSession || !keepWeek) replaceFile(snapshot(home), JSON.stringify({
       ...previous, checked,
-      session: session ?? previous.session, sessionChecked: session ? checked : previous.sessionChecked,
-      week: week ?? previous.week, weekChecked: week ? checked : previous.weekChecked,
+      clearedSession: keepSession ? previous.clearedSession : undefined,
+      session: keepSession ? previous.session : session, sessionChecked: keepSession ? previous.sessionChecked : checked,
+      clearedWeek: keepWeek ? previous.clearedWeek : undefined,
+      week: keepWeek ? previous.week : week, weekChecked: keepWeek ? previous.weekChecked : checked,
     }), 0o600)
+    if (session && keepSession) session = previous.session
+    if (week && keepWeek) week = previous.week
   }
   console.log([basename(home), session && `5h ${session.left}% left`, week && `7d ${week.left}% left`].filter(Boolean).join(" · "))
 }
