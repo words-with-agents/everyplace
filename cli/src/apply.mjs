@@ -720,7 +720,16 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
     && sameFlatRecord(nextGlobal, manifest.global)
   if (!canSkipManifestSerialize) {
     const nextManifest = JSON.stringify({ skillsOnly, files: nextFiles, links: nextLinks, modes: nextModes, sidecarRequirements: nextRequirements, pendingSidecars, global: nextGlobal }, null, 2) + "\n"
-    if (nextManifest !== rawManifest) writeFile(manifestPath, nextManifest)
+    if (nextManifest !== rawManifest) {
+      try {
+        writeFile(manifestPath, nextManifest)
+      } catch (error) {
+        // Unpair cannot find new blocks without the manifest. Remove only blocks we just wrote.
+        const added = Object.entries(nextGlobal).filter(([file]) => manifest.global?.[file] === undefined && report.written.includes(file))
+        removeGlobalInstructions(Object.fromEntries(added))
+        throw error
+      }
+    }
   }
   // Unpair needs both the old targets and the manifest even if a swap is interrupted.
   for (const [link, old] of report.adopted) {
