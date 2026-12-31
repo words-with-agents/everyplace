@@ -303,6 +303,7 @@ test("HomeView.vue polls teleproxy every 60s when visible, refreshes on stale vi
     "../../utils/computer-sessions": computerSessions,
     "../../utils/quota-window": quotaWindow,
     "../../../shared/teleproxy": teleproxyShared,
+    "../../../shared/teleproxy-quota": teleproxyShared,
   }
   const stub = { render: () => null }
   const load = (name: string) => modules[name] ?? (name.endsWith(".vue") ? stub : {})

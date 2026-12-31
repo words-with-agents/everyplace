@@ -481,7 +481,7 @@ test("TeleproxyView uses 60s clock bucket and precomputed account Maps with exac
         return computersUsingAlias(machines, provider, alias)
       },
     },
-    "../../../shared/teleproxy": {
+    "../../../shared/teleproxy-quota": {
       limitingQuota(a: ProxyAccount) {
         limitCalls++
         return limitingQuota(a)

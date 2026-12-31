@@ -6,11 +6,13 @@ import sharp from "sharp"
 import { safeParse } from "valibot"
 import { plugins } from "@everyplace/ai-plugins"
 import { ItemBody } from "../server/utils/everyplace-schemas.ts"
-import { connectionCatalog, connectionConfig, directServers, logoSpriteVersion, logoStyle, logosPerSheet, logosPerSide, searchCatalog } from "../app/utils/connection-catalog.ts"
+import { connectionCatalog, connectionConfig, decodeCatalogSnapshot, directServers, logoSpriteVersion, logoStyle, logosPerSheet, logosPerSide, searchCatalog } from "../app/utils/connection-catalog.ts"
 import whitePlates from "../app/utils/logo-plates.json" with { type: "json" }
 import docsProviders from "../scripts/plugin-catalog-docs.json" with { type: "json" }
 import { hashSpriteSheets, orderCatalogApps } from "../scripts/update-connection-catalog.mjs"
-import catalog from "../public/executor-catalog.json" with { type: "json" }
+import rawCatalog from "../public/executor-catalog.json" with { type: "json" }
+
+const catalog = decodeCatalogSnapshot(rawCatalog)
 
 test("the public Executor snapshot keeps the catalog order with one local logo per app", async () => {
   assert.ok(catalog.length > 1800)

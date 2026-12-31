@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { remainingTime, type ProxyAccount } from "../../../shared/teleproxy"
+import { remainingTime, type ProxyAccount } from "../../../shared/teleproxy-quota"
 import { PROVIDER_ORDER, PROVIDERS, type UsageProvider } from "../../../shared/usage-cost"
 import type { WorkspaceDetail } from "../../../shared/workspace"
 import LoadError from "./LoadError.vue"

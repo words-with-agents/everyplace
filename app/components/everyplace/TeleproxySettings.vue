@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { formatTimeAgo } from "@vueuse/core"
 import type { WorkspaceDetail } from "../../../shared/workspace"
-import type { ProxyAccount } from "../../../shared/teleproxy"
+import type { ProxyAccount } from "../../../shared/teleproxy-quota"
 import TeleproxyFallback from "./TeleproxyFallback.vue"
 import TeleproxyEndpoint from "./TeleproxyEndpoint.vue"
 import { cliPrefix } from "../../utils/action-prompt"

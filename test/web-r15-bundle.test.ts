@@ -548,7 +548,7 @@ test("PluginCatalog SSR hides empty state while idle/pending and wires preloads 
       if (name === "vue/server-renderer") return serverRenderer
       if (name === "@everyplace/ai-plugins") return { pluginSetup: () => null, publicCatalog: () => [] }
       if (name === "~~/shared/chat") return { chats: {} }
-      if (name === "~/utils/connection-catalog") return { logoSpriteVersion: "vtest", logoStyle: () => ({}) }
+      if (name === "~/utils/connection-catalog") return { decodeCatalogSnapshot: () => [], logoSpriteVersion: "vtest", logoStyle: () => ({}) }
       throw new Error(`Unexpected import in PluginCatalog.vue: ${name}`)
     }
     const globals: Record<string, unknown> = {

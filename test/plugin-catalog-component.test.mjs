@@ -8,7 +8,7 @@ test("PluginCatalog paginates visible rows, uses Set bookmarks, and resets limit
   const vue = await import("vue")
   const { compileScript, parse } = await import("vue/compiler-sfc")
   const serverRenderer = await import("vue/server-renderer")
-  const { logoStyle, logoSpriteVersion } = await import("../app/utils/connection-catalog.ts")
+  const { decodeCatalogSnapshot, logoStyle, logoSpriteVersion } = await import("../app/utils/connection-catalog.ts")
 
   const source = readFileSync(new URL("../app/components/everyplace/PluginCatalog.vue", import.meta.url), "utf8")
   const { descriptor } = parse(source, { filename: "PluginCatalog.vue" })
@@ -34,7 +34,7 @@ test("PluginCatalog paginates visible rows, uses Set bookmarks, and resets limit
       "vue/server-renderer": serverRenderer,
       "@everyplace/ai-plugins": { publicCatalog: () => catalogData, pluginSetup },
       "~~/shared/chat": { chats: {} },
-      "~/utils/connection-catalog": { logoStyle, logoSpriteVersion },
+      "~/utils/connection-catalog": { decodeCatalogSnapshot, logoStyle, logoSpriteVersion },
     }
     new Function("require", "module", ...Object.keys(globals), code)(name => modules[name] ?? {}, mod, ...Object.values(globals))
     return mod.exports.default
