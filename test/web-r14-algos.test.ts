@@ -429,7 +429,7 @@ test("jobUsage matches reference across empty, zero-count, multi-machine, and la
 test("FleetJobs groups dials by machine and validates active keys in O(1)", async t => {
   const code = compileSfc(
     "components/everyplace/FleetJobs.vue",
-    `import { computed, ref, watch } from "vue";\n`,
+    `import { computed, nextTick, ref, useTemplateRef, watch } from "vue";\n`,
     true,
   )
   const now = Date.UTC(2026, 11, 27, 10, 0, 0)

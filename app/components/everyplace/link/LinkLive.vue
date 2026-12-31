@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // One session as it happens: the tail first, then each message and tool call as the machine streams it.
 import { defineAsyncComponent } from "vue"
+import { useEventListener } from "@vueuse/core"
 import { followsNewest } from "../../../utils/link-status"
 import type { SessionTarget } from "../../../composables/useLinkSession"
 import type { SessionItem } from "../../../composables/useLinkMachines"
@@ -35,6 +36,8 @@ const canSend = computed(() => Boolean(machine.value?.scopes.includes("send") &&
 const loading = computed(() => props.target && transcript.value.seq < 0 && !transcript.value.error)
 
 const scroller = useTemplateRef("scroller")
+// An embedded view scrolls with its frame.
+const view = () => props.embedded ? document.scrollingElement : scroller.value
 const pinned = ref(true)
 const unseen = ref(0)
 let lastTop = 0
@@ -46,8 +49,7 @@ watch(rows, ({ items }) => {
   const replaced = items[0]?.key !== firstKey
   firstKey = items[0]?.key
   // Rows leave the page only while the view follows the newest one, never under a reader who scrolled up.
-  // An embedded view scrolls with its frame, so it can't tell.
-  if (replaced || (pinned.value && !props.embedded)) hidden.value = Math.max(0, items.length - WINDOW)
+  if (replaced || pinned.value) hidden.value = Math.max(0, items.length - WINDOW)
 }, { immediate: true })
 const shown = computed(() => rows.value.items.slice(hidden.value))
 async function showEarlier(event: MouseEvent) {
@@ -55,17 +57,22 @@ async function showEarlier(event: MouseEvent) {
   const top = first?.getBoundingClientRect().top ?? 0
   hidden.value = Math.max(0, hidden.value - WINDOW)
   await nextTick()
-  const view = props.embedded ? document.scrollingElement : scroller.value
-  if (view && first) view.scrollTop += first.getBoundingClientRect().top - top
+  const el = view()
+  if (el && first) el.scrollTop += first.getBoundingClientRect().top - top
 }
 function onScroll() {
-  const el = scroller.value!
+  const el = view()!
   pinned.value = followsNewest({ following: pinned.value, top: el.scrollTop, lastTop, atBottom: el.scrollHeight - el.scrollTop - el.clientHeight < 32 })
   lastTop = el.scrollTop
   if (pinned.value) unseen.value = 0
 }
+if (props.embedded) useEventListener("scroll", onScroll, { passive: true })
+function toNewest() {
+  const el = view()
+  el?.scrollTo({ top: el.scrollHeight })
+}
 function jump() {
-  scroller.value?.scrollTo({ top: scroller.value.scrollHeight })
+  toNewest()
   unseen.value = 0
 }
 function pin() {
@@ -84,7 +91,7 @@ watch(() => [rows.value.items.length, waiting.value.length] as const, async ([co
     return
   }
   await nextTick()
-  scroller.value?.scrollTo({ top: scroller.value.scrollHeight })
+  toNewest()
 }, { flush: "post" })
 </script>
 
@@ -128,7 +135,7 @@ watch(() => [rows.value.items.length, waiting.value.length] as const, async ([co
           </article>
         </div>
         <UiButton
-          v-if="unseen" class="absolute bottom-3 left-1/2 -translate-x-1/2 shadow-sm" size="sm" icon="i-lucide-arrow-down"
+          v-if="unseen && !embedded" class="absolute bottom-3 left-1/2 -translate-x-1/2 shadow-sm" size="sm" icon="i-lucide-arrow-down"
           :label="unseen === 1 ? '1 new message' : `${unseen} new messages`" @click="jump"
         />
       </div>
