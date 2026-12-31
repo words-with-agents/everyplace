@@ -11,23 +11,29 @@ export async function installOrganizationSkill(db: Db, workspaceId: string, self
   const original = sql`i.workspace_id = ${self.orgId} AND i.kind = 'skill' AND i.name = ${input.name}`
   // Personal shares key the recipient by email. A member can install once per workspace.
   const recipient = sql`${grants} AS g ON g.item_id = i.id AND g.email = ${workspaceId} AND g.member_id = ${self.id}`
-  // One batch, so a name already in use rolls the grant back too. The last query says what is installed or missing.
-  const [, , [found]] = await batchQueries(db, [
-    () => db.run(sql`
-      INSERT INTO ${grants} (id, member_id, item_id, email, role)
-      SELECT ${newId("gr_")}, ${self.id}, i.id, ${workspaceId}, 'propose'
-      FROM ${items} AS i JOIN ${release} WHERE ${original}
-      ON CONFLICT DO NOTHING`),
-    () => db.run(sql`
-      INSERT INTO ${items} (id, workspace_id, kind, opt_in, source, grant_id, name, version, body, files, digest, updated_at)
-      SELECT ${newId("it_")}, ${workspaceId}, 'skill', 1, ${"org:" + input.slug}, g.id, r.name, r.version, r.body, r.files, r.digest, ${Date.now()}
-      FROM ${items} AS i JOIN ${release} JOIN ${recipient} WHERE ${original}
-      ON CONFLICT (grant_id) DO NOTHING`),
-    () => db.all<{ released: number | null; grantId: string | null; itemId: string | null; version: number | null }>(sql`
-      SELECT r.version AS released, g.id AS grantId, installed.id AS itemId, installed.version AS version
-      FROM ${items} AS i LEFT JOIN ${release} LEFT JOIN ${recipient} LEFT JOIN ${items} AS installed ON installed.grant_id = g.id
-      WHERE ${original}`),
-  ] as const)
+  type Installed = { released: number | null; grantId: string | null; itemId: string | null; version: number | null }
+  const grant = sql`
+    INSERT INTO ${grants} (id, member_id, item_id, email, role)
+    SELECT ${newId("gr_")}, ${self.id}, i.id, ${workspaceId}, 'propose'
+    FROM ${items} AS i JOIN ${release} WHERE ${original}
+    ON CONFLICT DO NOTHING`
+  const copy = sql`
+    INSERT INTO ${items} (id, workspace_id, kind, opt_in, source, grant_id, name, version, body, files, digest, updated_at)
+    SELECT ${newId("it_")}, ${workspaceId}, 'skill', 1, ${"org:" + input.slug}, g.id, r.name, r.version, r.body, r.files, r.digest, ${Date.now()}
+    FROM ${items} AS i JOIN ${release} JOIN ${recipient} WHERE ${original}
+    ON CONFLICT (grant_id) DO NOTHING`
+  const lookup = sql`
+    SELECT r.version AS released, g.id AS grantId, installed.id AS itemId, installed.version AS version
+    FROM ${items} AS i LEFT JOIN ${release} LEFT JOIN ${recipient} LEFT JOIN ${items} AS installed ON installed.grant_id = g.id
+    WHERE ${original}`
+  // D1 batches are atomic. Local SQLite needs a synchronous transaction for the same rollback on name conflicts.
+  const [found] = "batch" in db && typeof db.batch === "function"
+    ? (await batchQueries(db, [() => db.run(grant), () => db.run(copy), () => db.all<Installed>(lookup)] as const))[2]
+    : await db.transaction<Installed[]>((tx) => {
+        tx.run(grant)
+        tx.run(copy)
+        return tx.all<Installed>(lookup)
+      })
   if (!found) throw new HTTPError({ status: 404, message: "Skill unavailable." })
   if (found.released === null) throw new HTTPError({ status: 404, message: "Skill or release unavailable." })
   if (!found.grantId) throw new HTTPError({ status: 404, message: "Membership unavailable." })

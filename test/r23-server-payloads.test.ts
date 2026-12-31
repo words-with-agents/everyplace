@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import type { SQLInputValue } from "node:sqlite"
 import { test } from "node:test"
+import { drizzle } from "drizzle-orm/node-sqlite"
 import { eq } from "drizzle-orm"
 import * as v from "valibot"
 import { user } from "../server/databases/default/auth.ts"
@@ -49,7 +50,7 @@ async function setup() {
     const { id: workspace } = await createWorkspace(db, id, "Work")
     return { id, workspace, library: await skillLibrary(db, id, workspace, { email, emailVerified: true }) }
   }
-  return { db, sqlite, track, account }
+  return { db, sqlite, track, account, prepare }
 }
 
 const folder = (name = "review", extra = "") => ({
@@ -202,6 +203,19 @@ test("an organization install that fails leaves neither a grant nor a copy", asy
   assert.equal((await install({ version: 1 })).version, 1)
 })
 
+test("a local SQLite name conflict rolls back the organization grant", async () => {
+  const { sqlite, owner, count, prepare } = await organization()
+  sqlite.prepare = prepare
+  const db = drizzle({ client: sqlite })
+  const auth = testAuth(db).as("owner")
+  await owner.library.run({ action: "publish", ...folder() })
+  const items = count("items")
+  await assert.rejects(organizationRequest(db, auth, "owner", owner.workspace, {
+    action: "install", slug: "acme", name: "review",
+  }), { status: 409 })
+  assert.deepEqual([count("skill_grants"), count("items")], [0, items])
+})
+
 test("an organization install reports a recipient that belongs to another membership", async () => {
   const { sqlite, install, itemId, owner, count } = await organization()
   sqlite.prepare("INSERT INTO skill_grants(id,item_id,email,role) VALUES ('gr_other',?,?,'read')").run(itemId, owner.workspace)
@@ -291,7 +305,7 @@ test("an unchanged catalog is confirmed from its digests, and a changed or legac
 // --- History ------------------------------------------------------------------------------------
 
 test("a changed history page is read by the IDs just found, and again if one of them merged meanwhile", async () => {
-  const { db, track, account } = await setup()
+  const { db, sqlite, track, account } = await setup()
   const { workspace } = await account("owner")
   const at = Date.now() - 1_000_000
   for (let i = 0; i < 12; i++) await recordHistory(db, {
@@ -322,8 +336,8 @@ test("a changed history page is read by the IDs just found, and again if one of 
   // A merge replaces an event's ID, so one of the IDs is gone when the page is read.
   const [newest] = await db.select({ id: history.id }).from(history).where(eq(history.label, "rare 11"))
   const merged = newest!.id.slice(0, -1) + (newest!.id.endsWith("Z") ? "Y" : "Z")
-  const { result, trips } = await read({ q: "rare" }, async trip => {
-    if (trip === 2) await db.$client.prepare("UPDATE history SET id = ?, label = 'rare merged' WHERE id = ?").bind(merged, newest!.id).run()
+  const { result, trips } = await read({ q: "rare" }, trip => {
+    if (trip === 2) sqlite.prepare("UPDATE history SET id = ?, label = 'rare merged' WHERE id = ?").run(merged, newest!.id)
   })
   assert.ok(trips > 2)
   assert.deepEqual(result, await body({ q: "rare" }))
