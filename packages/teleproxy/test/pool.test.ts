@@ -533,6 +533,16 @@ test("a 401 before the token's expiry date renews the grant once, and only a ref
   assert.deepEqual([a.needsLogin, b.needsLogin], [undefined, undefined])
   assert.equal(JSON.parse(readFileSync(a.path, "utf8")).refresh_token, "rotated")
 
+  // Two subscriptions with refused tokens and no session to pin them: the one that got the 401 is renewed and answers.
+  const pair = new Pool(fixture(t), { TELEPROXY_CODEX_CLIENT_ID: "test" }, async (url, init) => {
+    if (String(url) === "https://auth.openai.com/oauth/token") return Response.json({ access_token: token, refresh_token: "rotated" })
+    return bearer(init) === accepted ? new Response("ok") : expired()
+  })
+  const unpinned = () => pair.request("/v1/responses", new URLSearchParams(), new Headers(),
+    Buffer.from(JSON.stringify({ model: "test" })), AbortSignal.timeout(1000))
+  assert.deepEqual([await (await unpinned()).text(), await (await unpinned()).text()], ["ok", "ok"])
+  assert.deepEqual(pair.accounts.map(account => [account.needsLogin, account.credentials.access_token]), [[undefined, token], [undefined, token]])
+
   // The renewed token is refused as well: no second renewal, and the subscription asks for a sign-in.
   accepted = "nothing"
   assert.deepEqual(await manage(pool, "/api-call", { auth_index: a.id, operation: "usage" }), { status_code: 401 })

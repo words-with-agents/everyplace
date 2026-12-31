@@ -916,14 +916,26 @@ export class Pool {
     }
     const excluded = new Set<string>()
     const drains: Promise<unknown>[] = []
-    let renewed = false
+    // A subscription whose token the provider refused: it is renewed and sent again once, before any other is chosen.
+    const renewed = new Set<Account>()
+    let again: Account | undefined
     const session = codexSession(input)
     const hasExplicitContinuation = Boolean(payload.previous_response_id || input.has(turnStateHeader))
     const wsOwner = hasExplicitContinuation ? undefined : (this.#webSocketOwner(input, session) ?? null)
     const continuation = hasExplicitContinuation || Boolean(wsOwner)
     try {
       for (;;) {
-        const account = await this.#select(payload, input, excluded, caller, wsOwner, session)
+        let account = again
+        again = undefined
+        if (account) {
+          try {
+            await fresh(account, this.env, this.http)
+          } catch {
+            account.blockedUntil = Date.now() + 60_000
+            account = undefined
+          }
+        }
+        account ??= await this.#select(payload, input, excluded, caller, wsOwner, session)
         if (!account) {
           if (drains.length) await Promise.allSettled(drains)
           const pinned = this.pinnedLimit(payload, input)
@@ -951,8 +963,9 @@ export class Pool {
         }
         const limited = (resetAt?: number) => this.usageLimit(input, account, resetAt)
         // The provider refused the token before reading the request, so one renewal and a second send repeat nothing.
-        if (result.status === 401 && rejected(account, credentials, this.env) && !renewed) {
-          renewed = true
+        if (result.status === 401 && rejected(account, credentials, this.env) && !renewed.has(account)) {
+          renewed.add(account)
+          again = account
           release()
           const drain = result.body?.cancel()
           if (drain) drains.push(drain.catch(() => {}))
