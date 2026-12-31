@@ -5,7 +5,8 @@ import { dirname, join } from "node:path"
 import { describe, test } from "node:test"
 import { createEventLog } from "fleetlink/stream"
 import { createSpanRecorder } from "fleetlink/trace"
-import { createSessions, sessionSources } from "../cli/src/link-sessions.mjs"
+import { createSender } from "../cli/src/link-send.mjs"
+import { createSessions, poolDir, sessionSources } from "../cli/src/link-sessions.mjs"
 import { ANTIGRAVITY_ID, CLAUDE_ID, CODEX_ID, antigravity, fixtures } from "./link-fixtures.mjs"
 
 const GOOD = [`antigravity:${ANTIGRAVITY_ID}`, `claude:${CLAUDE_ID}`, `codex:${CODEX_ID}`]
@@ -19,12 +20,16 @@ function computer(t) {
     for (const path of locked) chmodSync(path, 0o700)
     rmSync(root, { recursive: true, force: true })
   })
-  const made = fixtures(root)
+  const made = fixtures(root, root)
+  mkdirSync(join(root, "demo"))
+  mkdirSync(join(root, "other"))
   const conversation = antigravity(made.where.home, root)
   conversation.close()
   const warned = []
   const open = (sources = sessionSources(made.env, made.where)) => {
-    const sessions = createSessions({ sources, events: createEventLog(), recorder: createSpanRecorder({ sink() {} }), logger: { info() {}, warn: event => warned.push(event.link) }, t3Dir: join(made.where.home, ".t3"), sendable: () => null, pollMs: 0 })
+    const sender = createSender({ env: made.env, home: made.where.home, pool: poolDir(made.env, made.where) })
+    t.after(() => sender.close())
+    const sessions = createSessions({ sources, events: createEventLog(), recorder: createSpanRecorder({ sink() {} }), logger: { info() {}, warn: event => warned.push(event.link) }, t3Dir: join(made.where.home, ".t3"), sendable: sender.describe, pollMs: 0 })
     t.after(() => sessions.close())
     return sessions
   }
@@ -131,6 +136,21 @@ describe("one unreadable entry hides only itself and is counted", { concurrency:
     assert.equal(await title(), "Which tests are slow?")
   })
 
+  for (const kind of ["accounts", "registrations"]) {
+    test(`locked Claude ${kind} leave other sessions listed`, async t => {
+      const { where, env, claude, lock, open } = computer(t)
+      const home = join(where.home, ".claude")
+      const project = join(home, "projects", "demo")
+      mkdirSync(project, { recursive: true })
+      writeFileSync(join(project, `${BAD_ID}.jsonl`), readFileSync(claude, "utf8").replaceAll(CLAUDE_ID, BAD_ID))
+      mkdirSync(join(home, "sessions"))
+      lock(kind === "accounts" ? join(poolDir(env, where), "claude") : join(home, "sessions"))
+      const { sessions } = await open().list()
+      assert.equal(sessions.find(s => s.id === `claude:${BAD_ID}`)?.send, null)
+      assert.equal(sessions.find(s => s.tool === "codex")?.send?.via, "codex")
+    })
+  }
+
   test("locked T3 metadata keeps known mappings and blocks unknown routing", async t => {
     const { where, open, lock } = computer(t)
     const listed = open()
@@ -141,6 +161,9 @@ describe("one unreadable entry hides only itself and is counted", { concurrency:
     assert.equal((await listed.entry(id)).t3?.threadId, "thread-1")
     const started = open()
     assert.deepEqual(await goodIds(started), GOOD)
+    for (const options of [{}, { ids: GOOD }]) {
+      assert.equal((await started.list(options)).sessions.find(s => s.tool === "codex").send, null)
+    }
     await assert.rejects(started.entry(id), { code: "EACCES" })
   })
 

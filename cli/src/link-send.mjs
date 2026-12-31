@@ -156,10 +156,16 @@ export function createSender({ env, home, pool, t3Dir, recorder, logger, quietMs
       : existsSync(session.folder)
     if (!folderExists) return null
     if (session.tool === "codex") return { via: "codex" }
-    const resume = claudeResume(session.path, snapshot)
-    if (!resume) return null
-    const native = session.id.slice("claude:".length)
-    return { via: "claude", ...(resume.configs.some(config => openClaudeSessions(config, snapshot).has(native)) && { caveat: "open-elsewhere" }) }
+    try {
+      const resume = claudeResume(session.path, snapshot)
+      if (!resume) return null
+      const native = session.id.slice("claude:".length)
+      return { via: "claude", ...(resume.configs.some(config => openClaudeSessions(config, snapshot).has(native)) && { caveat: "open-elsewhere" }) }
+    } catch (error) {
+      // Without account or live-session metadata we cannot offer a safe resume.
+      if (error.code === "EACCES" || error.code === "EPERM") return null
+      throw error
+    }
   }
 
   /** How a listed session takes a message, or null. `describe.batch()` shares one filesystem snapshot across a listing. */

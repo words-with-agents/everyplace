@@ -1191,10 +1191,11 @@ export function createSessions({ sources, events, recorder, logger, t3Dir, senda
   /** T3's thread per native session id. While its database cannot be read, the ones already listed. */
   function threadsOf(ids, failures) {
     try {
-      return t3Threads(t3Dir, ids)
+      return { threads: t3Threads(t3Dir, ids), unknown: false }
     } catch (error) {
       failures.push(`t3: ${error.message}`)
-      return new Map(cache.sessions.filter(session => session.t3).map(session => [parseId(session.id).native, session.t3]))
+      const threads = new Map(cache.sessions.filter(session => session.t3).map(session => [parseId(session.id).native, session.t3]))
+      return { threads, unknown: true }
     }
   }
 
@@ -1229,12 +1230,13 @@ export function createSessions({ sources, events, recorder, logger, t3Dir, senda
         const { found, failures, skipped } = await recentFiles()
         recent = found
         const files = [...recent.values()]
-        const threads = threadsOf(files.map(file => file.sessionId), failures)
-        const next = JSON.stringify(files.map(file => [file.path, file.size, file.mtime, threads.get(file.sessionId)]))
+        const { threads, unknown } = threadsOf(files.map(file => file.sessionId), failures)
+        const next = JSON.stringify([unknown, files.map(file => [file.path, file.size, file.mtime, threads.get(file.sessionId)])])
         let changed = false
         const unread = untitled.length
         if (next !== stamp || unread > 0) {
           await relist(threads)
+          cache.unknown = unknown
           changed = stamp !== undefined && (next !== stamp || untitled.length < unread)
           stamp = next
           span.annotate({ relisted: true, sessions: cache.sessions.length })
@@ -1281,7 +1283,10 @@ export function createSessions({ sources, events, recorder, logger, t3Dir, senda
       ? await lookUp(ids)
       : cache.sessions.filter(session => session.lastActivity >= sinceMs).slice(0, Math.max(1, limit)).map(session => ({ ...session, path: cache.paths.get(session.id) }))
     const describe = sendable.batch?.() ?? sendable
-    const sessions = found.map(({ path, ...session }) => ({ ...session, send: describe({ ...session, path }) }))
+    const sessions = found.map(({ path, unknown = cache.unknown, ...session }) => ({
+      ...session,
+      send: unknown && !session.t3 ? null : describe({ ...session, path }),
+    }))
     span.end()
     return { sessions, cachedAt: cache.checkedAt, ageMs: Date.now() - cache.checkedAt, windowMs }
   }
@@ -1350,11 +1355,12 @@ export function createSessions({ sources, events, recorder, logger, t3Dir, senda
       const located = (await mapConcurrent(missIds, IO_CONCURRENCY, id => locate(id, toolFiles, false))).filter(Boolean)
       if (located.length > 0) {
         const metaById = await resolveOldSummaries(located)
-        const threads = threadsOf([...new Set(located.map(item => item.native))], [])
+        const { threads, unknown } = threadsOf([...new Set(located.map(item => item.native))], [])
         for (const found of located) {
           const id = `${found.tool}:${found.native}`
           const thread = threads.get(found.native)
           resolved.set(id, {
+            unknown,
             id,
             tool: found.tool,
             title: null,
