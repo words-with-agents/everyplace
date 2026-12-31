@@ -18,6 +18,7 @@ const account = v.strictObject({
   provider: v.picklist(["codex", "claude", "anthropic", "antigravity"]),
   state: v.picklist(["ready", "paused", "signin", "unavailable", "untracked", "metered"]),
   checkedAt: count,
+  retriesAt: v.optional(count),
   session: v.nullable(limit),
   week: v.nullable(limit),
   models: v.pipe(v.array(v.strictObject({ name: label, ...limit.entries })), v.maxLength(16)),
@@ -35,7 +36,7 @@ export const TeleproxyReport = v.strictObject({
 })
 export const TeleproxySummary = v.strictObject({
   updatedAt: v.nullable(count),
-  accounts: v.pipe(v.array(v.omit(account, ["eligible"])), v.maxLength(100), v.check(rows => unique(rows))),
+  accounts: v.pipe(v.array(v.omit(account, ["eligible", "retriesAt"])), v.maxLength(100), v.check(rows => unique(rows))),
 })
 export const ResetBody = v.strictObject({ snapshot: TeleproxyReport.entries.snapshot, account: id })
 export {
