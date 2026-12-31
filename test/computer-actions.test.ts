@@ -17,7 +17,7 @@ function compileClientSfc(
   const source = readFileSync(new URL(`../app/components/everyplace/${filename}`, import.meta.url), "utf8")
   const script = compileScript(parse(source, { filename }).descriptor, { id: filename, inlineTemplate: true })
   const { code } = transformSync(
-    `import { computed, ref, watch } from "vue";\n${script.content}`,
+    `import { computed, nextTick, ref, useTemplateRef, watch } from "vue";\n${script.content}`,
     { loader: "ts", format: "cjs" },
   )
   const mod: { exports: { default?: vue.Component } } = { exports: {} }
@@ -145,9 +145,9 @@ test("ComputerActions does not re-render its action list on 30s clock ticks whil
   app.mount(root)
   t.after(() => app.unmount())
 
-  // Wait for initial render; actions are copied per machine (5 machines x 100 actions = 500 rows).
+  // Wait for initial render; the list shows the first 50 of 500 rows (5 machines x 100 actions).
   const initialReads = subjectReads
-  assert.ok(initialReads >= 500, `expected initial list render to read subjects, got ${initialReads}`)
+  assert.ok(initialReads >= 50, `expected initial list render to read subjects, got ${initialReads}`)
 
   // Tick the 30s clock 10 times (5 minutes). ComputerActions list must not re-render!
   for (let tick = 1; tick <= 10; tick++) {
