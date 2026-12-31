@@ -613,7 +613,7 @@ test("TeleproxyView pauses dynamic 30s/3s poll when hidden or !primary and stabi
 test("TasksView pauses 30s poll when hidden or editing and refreshes when stale on return", async (t) => {
   const code = compileSfc(
     "components/everyplace/TasksView.vue",
-    `import { computed, nextTick, ref, useTemplateRef, watch } from "vue";\n`,
+    `import { computed, nextTick, ref, shallowRef, useTemplateRef, watch } from "vue";\n`,
   )
 
   let nowMs = 2_000_000
