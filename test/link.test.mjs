@@ -15,10 +15,13 @@ import { createEventLog } from "fleetlink/stream"
 import { createSpanRecorder, newTrace } from "fleetlink/trace"
 import { findSession } from "../app/utils/link-resume.ts"
 import { antigravitySource } from "../cli/src/antigravity-sessions.mjs"
+import { claudePool } from "../cli/src/files.mjs"
 import { linkHost, startLink } from "../cli/src/link.mjs"
 import { main } from "../cli/src/main.mjs"
 import { createSender } from "../cli/src/link-send.mjs"
-import { countedLog, createClaudeFiles, createCodexFiles, createDirWatcher, createSessions, poolDir, readJsonlHead, readJsonlTail, sessionMethods, sessionSources } from "../cli/src/link-sessions.mjs"
+import { countedLog, createClaudeFiles, createCodexFiles, createDirWatcher, createSessions, readJsonlHead, readJsonlTail, sessionMethods, sessionSources } from "../cli/src/link-sessions.mjs"
+import { paths } from "../cli/src/main.mjs"
+import { machineSetup } from "../cli/src/setup.mjs"
 import { ANTIGRAVITY_ID, CLAUDE_ID, CODEX_ID, SITE, antigravity, antigravityStep, cli, fixtures, freePort, linkCommand, pairDevice, portRefuses, run, until } from "./link-fixtures.mjs"
 
 test("an empty Claude home sees its first session without reading the process profile", async t => {
@@ -26,7 +29,7 @@ test("an empty Claude home sees its first session without reading the process pr
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const { env, where } = fixtures(root)
   const external = join(root, "external")
-  renameSync(join(where.data, "accounts", "claude", "work"), external)
+  renameSync(join(claudePool(where.home, env), "claude", "work"), external)
   const old = process.env.CLAUDE_CONFIG_DIR
   process.env.CLAUDE_CONFIG_DIR = external
   t.after(() => {
@@ -175,9 +178,9 @@ test("sessionSources resolves CLAUDE_CONFIG_DIR and relative CODEX_HOME through 
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const { env, where, claudeLine } = fixtures(root)
   const customClaude = join(where.home, "custom-claude")
-  renameSync(join(where.data, "accounts", "claude", "work"), customClaude)
+  renameSync(join(claudePool(where.home, env), "claude", "work"), customClaude)
   // Keep a second pool account present so claudeProjects does not take its empty-list fallback.
-  const poolProject = join(where.data, "accounts", "claude", "other", "projects", "p")
+  const poolProject = join(claudePool(where.home, env), "claude", "other", "projects", "p")
   const poolFile = join(poolProject, "0199abcd-0000-4000-8000-000000000099.jsonl")
   mkdirSync(poolProject, { recursive: true })
   writeFileSync(poolFile, claudeLine("u1", null, 0, "user", "Pool prompt"))
@@ -192,6 +195,22 @@ test("sessionSources resolves CLAUDE_CONFIG_DIR and relative CODEX_HOME through 
   assert.ok(claudeFiles.some(path => path.includes("0199abcd-0000-4000-8000-000000000099.jsonl")))
   const codexFiles = (await sources.codex.files()).map(file => file.path)
   assert.ok(codexFiles.some(path => path.includes("nested/codex-profile")), `expected relative CODEX_HOME session, got ${codexFiles.join(", ")}`)
+})
+
+test("the session list reads the accounts this computer reports, wherever its data folder is", async t => {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-link-accounts-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  for (const [name, moved] of Object.entries({ plain: {}, EVERYPLACE_HOME: { EVERYPLACE_HOME: join(root, "data") }, XDG_DATA_HOME: { XDG_DATA_HOME: join(root, "xdg") } })) {
+    const env = { EVERYPLACE_TEST_HOME: join(root, name), ...moved }
+    const where = paths(env)
+    const account = join(where.home, ".local", "share", "everyplace", "accounts", "claude", "work")
+    const project = join(account, "projects", "-work-demo")
+    mkdirSync(project, { recursive: true })
+    writeFileSync(join(account, "launch.mjs"), "")
+    writeFileSync(join(project, `${CLAUDE_ID}.jsonl`), "{}\n")
+    assert.deepEqual(machineSetup(where.store, where.home, env).claudeAccounts, ["work"], name)
+    assert.deepEqual((await sessionSources(env, where).claude.files()).map(file => file.sessionId), [CLAUDE_ID], name)
+  }
 })
 
 test("a T3 thread names the session its latest run uses, and none once it is deleted", async (t) => {
@@ -452,7 +471,7 @@ test("Antigravity conversations are listed and read as they grow, and take no me
   t.after(() => conversation.close())
   const recorder = createSpanRecorder({ sink() {} })
   const t3Dir = join(where.home, ".t3")
-  const sender = createSender({ env, home: where.home, pool: poolDir(env, where), t3Dir, recorder, logger: quiet })
+  const sender = createSender({ env, home: where.home, pool: claudePool(where.home, env), t3Dir, recorder, logger: quiet })
   const events = createEventLog()
   const sessions = createSessions({ sources: sessionSources(env, where), events, recorder, logger: quiet, t3Dir, sendable: sender.describe })
   t.after(() => sessions.close())

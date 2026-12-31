@@ -15,7 +15,8 @@ async function loadServeDeps() {
     { activityMethods },
     { historyMethods },
     { createSender },
-    { countedLog, createSessions, poolDir, sessionMethods, sessionSources, topicScope },
+    { claudePool },
+    { countedLog, createSessions, sessionMethods, sessionSources, topicScope },
     { managedConfig, ownTunnel, tailscalePortTaken, tunnelRoute },
     { t3Home },
   ] = await Promise.all([
@@ -26,6 +27,7 @@ async function loadServeDeps() {
     import("./link-activity.mjs"),
     import("./link-history.mjs"),
     import("./link-send.mjs"),
+    import("./files.mjs"),
     import("./link-sessions.mjs"),
     import("./link-tunnel.mjs"),
     import("./recovery-t3.mjs"),
@@ -33,8 +35,8 @@ async function loadServeDeps() {
   return {
     buildPairingLink, createPairingAuthority, filePairingStore, loadMachineKey,
     loopbackRoute, tailscaleRoute, createEventLog, createMachineEndpoint, createSpanRecorder,
-    activityMethods, historyMethods, createSender,
-    countedLog, createSessions, poolDir, sessionMethods, sessionSources, topicScope,
+    activityMethods, historyMethods, createSender, claudePool,
+    countedLog, createSessions, sessionMethods, sessionSources, topicScope,
     managedConfig, ownTunnel, tailscalePortTaken, tunnelRoute, t3Home,
   }
 }
@@ -95,8 +97,8 @@ export async function startLink({ where, env, siteOrigin, logger, port = DEFAULT
   const {
     buildPairingLink, createPairingAuthority, filePairingStore, loadMachineKey,
     loopbackRoute, tailscaleRoute, createEventLog, createMachineEndpoint, createSpanRecorder,
-    activityMethods, historyMethods, createSender,
-    countedLog, createSessions, poolDir, sessionMethods, sessionSources, topicScope,
+    activityMethods, historyMethods, createSender, claudePool,
+    countedLog, createSessions, sessionMethods, sessionSources, topicScope,
     managedConfig, ownTunnel, tailscalePortTaken, tunnelRoute, t3Home,
   } = await loadServeDeps()
   const buildMethods = methods ?? sessionMethods
@@ -115,7 +117,7 @@ export async function startLink({ where, env, siteOrigin, logger, port = DEFAULT
   const pairing = await createPairingAuthority({ machineKey: await loadMachineKey(join(dir, "machine-key.json")), store: await filePairingStore(join(dir, "pairing.json")), trace: recorder })
   const events = createEventLog()
   const t3Dir = t3Home(env, where.home)
-  const sender = createSender({ env, home: where.home, pool: poolDir(env, where), t3Dir, recorder, logger })
+  const sender = createSender({ env, home: where.home, pool: claudePool(where.home, env), t3Dir, recorder, logger })
   const sessions = createSessions({ sources: sessionSources(env, where), events, recorder, logger, t3Dir, sendable: sender.describe })
   const table = { ...buildMethods(sessions, sender), ...historyMethods({ where }), ...activityMethods({ where, env }) }
   const published = []
