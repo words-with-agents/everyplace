@@ -57,6 +57,7 @@ function argumentProblem({ properties, required = [] }, args = {}) {
 }
 
 class Refusal extends Error {}
+class PermissionDenied extends Refusal {}
 
 function parseFiles(files) {
   const paths = [...new Set(files)]
@@ -82,7 +83,8 @@ function ghEnvironment() {
 }
 
 async function runGh(args) {
-  const { stdout } = await runFile("gh", args, { env: ghEnvironment(), timeout: 15_000 })
+  // Allow for UTF-8 and JSON escaping across 100 bounded check summaries.
+  const { stdout } = await runFile("gh", args, { env: ghEnvironment(), timeout: 15_000, maxBuffer: 4 * 1024 * 1024 })
   return stdout
 }
 
@@ -114,7 +116,7 @@ function githubReader(target, run, objectCache) {
     } catch (error) {
       if (/rate limit/i.test(error?.stderr)) throw await quota(args.at(-1).startsWith("search/"))
       const status = /\(HTTP (403|404)\)/.exec(error?.stderr)?.[1]
-      if (status === "403") throw new Refusal("403: GitHub refused this read. The signed-in account or its token lacks a permission this read needs.")
+      if (status === "403") throw new PermissionDenied("GitHub refused this read (403). The signed-in account or its token lacks a permission this read needs.")
       if (status === "404") throw new Refusal("404: GitHub found nothing here, or the signed-in account cannot see it.")
       throw new Refusal("GitHub CLI is unavailable, not signed in to github.com, or could not read this.")
     }
@@ -306,7 +308,7 @@ function githubHandlers(target, repos, run) {
   }
   async function failedCheck({ id, name, app, conclusion, html_url: url, output }) {
     const annotations = output?.annotations_count > 0
-      ? await read(api(`repos/${target.repo}/check-runs/${id}/annotations?per_page=20`, "map({path, start_line, annotation_level, message})"))
+      ? await read(api(`repos/${target.repo}/check-runs/${id}/annotations?per_page=20`, "map({path, start_line, annotation_level, message: .message[:500]})"))
       : []
     return {
       name: text(name), app: text(app?.name), conclusion, url, title: text(output?.title), summary: prose(output?.summary),
@@ -341,7 +343,7 @@ function githubHandlers(target, repos, run) {
       if (summary.number !== number || !gitSha(headSha)) throw new Refusal("GitHub returned an unexpected pull request.")
       const { total_count: total, check_runs: runs } = await read(api(
         `repos/${target.repo}/commits/${headSha}/check-runs?filter=latest&per_page=100`,
-        "{total_count, check_runs: [.check_runs[] | {id, name, url, html_url, head_sha, status, conclusion, app: {name: .app.name}, output: {title: .output.title, summary: .output.summary, annotations_count: .output.annotations_count}}]}",
+        `{total_count, check_runs: [.check_runs[] | {id, name, url, html_url, head_sha, status, conclusion, app: {name: .app.name}, output: {title: .output.title[:500], summary: .output.summary[:${MAX_PROSE + 1}], annotations_count: .output.annotations_count}}]}`,
       ))
       if (!Number.isSafeInteger(total) || !Array.isArray(runs) || total < runs.length) throw new Refusal("GitHub returned an unexpected check count.")
       const checks = { total, truncated: total > runs.length, pending: 0, conclusions: {} }
@@ -368,11 +370,12 @@ function githubHandlers(target, repos, run) {
     async github_issue({ number, page = 1 }) {
       await verified()
       const issue = await read(api(`repos/${target.repo}/issues/${number}`,
-        "{repository_url, number, title, state, state_reason, html_url, user: {login: .user.login}, labels: [.labels[] | {name}], comments, created_at, updated_at, body}",
+        `{repository_url, number, title, state, state_reason, html_url, user: {login: .user.login}, labels: [.labels[] | {name}], comments, created_at, updated_at, body: .body[:${MAX_PROSE + 1}], pull_request}`,
       ))
       const summary = issueSummary(issue)
+      if (issue.pull_request) throw new Refusal("This number belongs to a pull request. Use github_pull.")
       const events = await read(api(`repos/${target.repo}/issues/${number}/timeline?per_page=30&page=${page}`,
-        "map({event, created_at, body, actor: {login: .actor.login}, source: {issue: (.source.issue | {repository_url, number, title, state, html_url, pull_request})}})",
+        `map({event, created_at, body: .body[:${MAX_PROSE + 1}], actor: {login: .actor.login}, source: {issue: (.source.issue | {repository_url, number, title, state, html_url, pull_request})}})`,
       ))
       const timeline = events.map(timelineEntry).filter(Boolean)
       return {
@@ -488,7 +491,8 @@ export async function serveGithub({ login, repo, files = [], input = process.std
       return ok({ content: [{ type: "text", text: JSON.stringify(await handlers.get(args?.repo ?? repos[0])[tool.name](args)) }] })
     } catch (error) {
       const message = error instanceof Refusal ? error.message : "The GitHub read failed."
-      return ok({ isError: true, content: [{ type: "text", text: message }] })
+      const structuredContent = error instanceof PermissionDenied ? { code: "GITHUB_PERMISSION_DENIED", message } : undefined
+      return ok({ isError: true, structuredContent, content: [{ type: "text", text: message }] })
     }
   }
 

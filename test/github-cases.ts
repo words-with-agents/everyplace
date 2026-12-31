@@ -11,6 +11,9 @@ import { main } from "../cli/src/main.mjs"
 // @ts-expect-error plain JavaScript package
 import { checkPublishPaths, serveGithub } from "../cli/src/github.mjs"
 
+// @ts-expect-error plain JavaScript package
+import { rejection } from "../cli/src/rejection.mjs"
+
 const SECRET = "secret-commit-body"
 const rootTree = "1".repeat(40)
 const docsTree = "2".repeat(40)
@@ -210,7 +213,7 @@ test("a read can name any repository passed as --repo, and none besides", async 
 })
 
 test("a missing permission and a missing item are named, without GitHub's own text", async () => {
-  for (const [status, reason] of [[403, /^403: .*lacks a permission/], [404, /^404: .*cannot see it/]] as const) {
+  for (const [status, reason] of [[403, /GitHub refused this read .*403.*lacks a permission/], [404, /^404: .*cannot see it/]] as const) {
     const input = new PassThrough()
     const output = new PassThrough()
     const run = async (args: string[]) => {
@@ -222,6 +225,10 @@ test("a missing permission and a missing item are named, without GitHub's own te
     await done
     const { result } = JSON.parse(output.read().toString())
     assert.equal(result.isError, true)
+    if (status === 403) {
+      // The gateway screens tool failures before showing them to the agent.
+      assert.deepEqual(rejection(result), { code: "GITHUB_PERMISSION_DENIED", reason: result.content[0].text })
+    }
     assert.match(result.content[0].text, reason)
     assert.ok(!result.content[0].text.includes(SECRET))
   }
@@ -641,6 +648,11 @@ test("an issue comes with comments and linked pull requests, and only a count of
   assert.ok(!text.includes(SECRET) && !text.includes("acme/private"))
   const full = await read(2, { [path]: issue, [`${path}/timeline?per_page=30&page=2`]: Array(30).fill(events[1]) })
   assert.equal(payload(full.replies[0]).more, true)
+  // GitHub also returns pull requests from the issues endpoint.
+  const pull = await read(1, { [path]: { ...issue, pull_request: {}, body: SECRET }, [`${path}/timeline?per_page=30&page=1`]: [] })
+  assert.equal(pull.replies[0].result.isError, true)
+  assert.ok(!pull.text.includes(SECRET))
+  assert.equal(pull.calls.length, 2)
   // GitHub answers with the new repository after an issue is transferred.
   const moved = await read(1, { [path]: { ...issue, repository_url: "https://api.github.com/repos/acme/private" } })
   assert.equal(moved.replies[0].result.isError, true)
