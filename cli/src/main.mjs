@@ -268,6 +268,18 @@ async function post(server, path, body, token, redirect, signal, answerWithin) {
     || (data.items != null && !data.items.every(item => validSyncItem(item, body.holdsItems)))
     || (data.shareSessions !== undefined && typeof data.shareSessions !== "boolean")
   )) throw new UnreadableAnswer()
+  if (path === "/api/device/sync" && data.items?.some(item => item.kind === "skill" && item.files != null)) {
+    const { releaseFiles } = await import("./skill-files.mjs")
+    for (const item of data.items) {
+      if (item.kind !== "skill" || item.files == null) continue
+      if (typeof item.files !== "object" || Array.isArray(item.files)) throw new UnreadableAnswer()
+      try {
+        releaseFiles(item)
+      } catch {
+        throw new UnreadableAnswer()
+      }
+    }
+  }
   return data
 }
 
@@ -469,6 +481,7 @@ export async function syncOnce({ config, where, since, applied, log, requireSkil
   function checkScope(reply) {
     if (reply.skillsOnly !== undefined && typeof reply.skillsOnly !== "boolean") throw new UnreadableAnswer()
     if (requireSkillsOnly && !reply.skillsOnly) throw new UnreadableAnswer()
+    if (reply.skillsOnly && reply.modelRules && Object.keys(reply.modelRules).length) throw new UnreadableAnswer()
     if (reply.skillsOnly && (reply.items ?? watchCache?.held?.items)?.some(item => item.kind !== "skill")) throw new UnreadableAnswer()
   }
   checkScope(res)
@@ -1110,7 +1123,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
         : await devicePair({ server, name, skillsOnly, post, log })
       if (values.workspace && paired.workspaceId !== values.workspace) throw new Error(`Approved for a different profile (${paired.workspaceName}). No files synced. Remove this computer from Computers in that profile, then run the command again and approve the requested profile.`)
       if (skillsOnly && paired.skillsOnly !== true) throw new Error("Server did not confirm skills-only pairing. No files synced. Remove this computer and update the server.")
-      requireSkillsOnly = skillsOnly
+      requireSkillsOnly = paired.skillsOnly === true
       const config = { server, token: paired.token, machineId: paired.machineId, workspaceId: paired.workspaceId, workspaceName: paired.workspaceName, privateFrom }
       await writeConfig(where, config)
       log(`Paired ${name} with ${paired.workspaceName}.`)
@@ -1339,6 +1352,8 @@ export async function main(argv, { env = process.env, log = console.log, input =
       }
       try {
         applied = since = await syncOnce({ config, where, requireSkillsOnly, since, applied, log, env, jobs: values.jobs, tailscale: values.tailscale, shareAgentFiles: values["share-agent-files"], adopt, watchCache, hooks: values.watch ? takeHooks : undefined, diskCheck: checkDisk })
+        // Later polls follow changes the owner makes in Computers.
+        requireSkillsOnly = false
         if (!restoringBundles && existsSync(join(where.data, "private/bundle-requests"))) {
           restoringBundles = import("./bundle-transfer.mjs")
             .then(({ retryBundles }) => retryBundles(where, config, { log, post }, restoreController.signal, bundleBackoff))
