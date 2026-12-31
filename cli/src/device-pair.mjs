@@ -1,4 +1,5 @@
 import { setTimeout as sleep } from "node:timers/promises"
+import { UnreadableAnswer } from "./usage/failure.mjs"
 
 // The client id and scope Better Auth stores for `everyplace pair`. shared/device-pairing.ts holds the server's copy.
 const CLIENT_ID = "everyplace-cli"
@@ -26,7 +27,10 @@ export async function waitForApproval({ server, deviceCode, name, skillsOnly, po
   const deadline = now() + expiresIn * 1000
   while (now() < deadline) {
     const paired = await post(server, "/api/device/pair", { deviceCode, name, skillsOnly })
-    if (!paired.pending) return paired
+    if (paired?.pending !== true) {
+      if (![paired?.token, paired?.machineId, paired?.workspaceId].every(value => typeof value === "string" && value.trim())) throw new UnreadableAnswer()
+      return paired
+    }
     await wait(interval * 1000)
   }
   throw new Error("Nobody approved this computer in time. Run everyplace pair again.")

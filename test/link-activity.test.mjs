@@ -318,7 +318,7 @@ test("a sync reply for a replaced pairing cannot change the account or run hooks
   const hooks = t.mock.fn()
   t.mock.method(globalThis, "fetch", async () => {
     writeFileSync(where.config, JSON.stringify({ ...config, token: "new" }))
-    return Response.json({ revision: 1, accountSelection: { codex: "work" }, hooks: true })
+    return Response.json({ revision: 1, items: [], accountSelection: { codex: "work" }, hooks: true })
   })
   await assert.rejects(syncOnce({ config, where, env: { ...env, TELEPROXY_POOL_DIR: pool },
     since: -1, applied: -1, log, hooks }), { status: 401 })
@@ -343,7 +343,7 @@ test("unpair keeps standalone activity off after an account opt-out", async (t) 
   const { where, config, env, log } = setup(t)
   const list = activityMethods({ where: paths(env) })["activity.list"]
   saveSessionPolicy(where, config, { shareSessions: false })
-  t.mock.method(globalThis, "fetch", async () => Response.json({}))
+  t.mock.method(globalThis, "fetch", async () => Response.json({ ok: true }))
   await main(["unpair"], { env, log })
   assert.equal(existsSync(where.config), false)
   await assert.rejects(list.run(), { code: "link_off" })
