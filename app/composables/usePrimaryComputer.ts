@@ -12,8 +12,8 @@ export function usePrimaryComputer(props: { workspace: WorkspaceDetail; refresh:
         method: "POST",
         body: { previous, machineId },
       })
-    } catch {
-      toast.add({ title: "Couldn't change the primary computer", description: "Review the current selection and try again.", color: "error" })
+    } catch (error) {
+      toast.add({ title: "Couldn't change the primary computer", description: problemText(error), color: "error" })
     } finally {
       try {
         await props.refresh()

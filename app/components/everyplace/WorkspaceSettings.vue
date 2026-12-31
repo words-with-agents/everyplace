@@ -15,8 +15,8 @@ async function toggleSessions() {
   try {
     await $fetch(`/api/workspaces/${props.workspace.id}/share-sessions`, { method: "POST", body: { enabled: !props.shareSessions } })
     emit("access")
-  } catch {
-    toast.add({ title: "Couldn't change session sharing. Try again.", color: "error" })
+  } catch (e) {
+    toast.add({ title: "Couldn't change session sharing", description: problemText(e), color: "error" })
   } finally {
     savingSessions.value = false
   }
@@ -35,8 +35,7 @@ async function save() {
     })
     emit("saved")
   } catch (e) {
-    error.value = (e as { statusCode?: number }).statusCode === 409
-      ? "You already have a profile with that name." : "Couldn't save changes. Try again."
+    error.value = `Couldn't save changes. ${problemText(e)}`
   } finally {
     busy.value = false
   }

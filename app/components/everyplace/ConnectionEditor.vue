@@ -28,8 +28,9 @@ async function save(entry: { id?: string; version?: number; name: string; url: s
     emit("refresh")
     return saved
   } catch (error: unknown) {
-    const conflict = (error as { statusCode?: number }).statusCode === 409
-    toast.add({ title: conflict ? "Someone changed this connection" : `Couldn't save ${entry.name}`, description: "Try again in a moment.", color: "error" })
+    // The server sends the saved version only when someone changed it. A name in use is a 409 too.
+    const conflict = !!(error as { data?: { data?: { current?: Item } } }).data?.data?.current
+    toast.add({ title: conflict ? "Someone changed this connection" : `Couldn't save ${entry.name}`, description: conflict ? "Try again in a moment." : problemText(error), color: "error" })
     if (conflict) emit("refresh")
     return false
   } finally {

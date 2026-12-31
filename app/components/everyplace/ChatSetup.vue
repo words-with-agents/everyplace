@@ -65,9 +65,9 @@ async function hydrateSelected() {
             next.set(key, fetched)
             hydrated.value = next
           })
-          .catch(() => {
+          .catch((error: unknown) => {
             if (selected.value.includes(item.id)) {
-              loadError.value = "Couldn't load the selected items. Try again."
+              loadError.value = `Couldn't load the selected items. ${problemText(error)}`
             }
           })
           .finally(() => {

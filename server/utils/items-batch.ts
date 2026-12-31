@@ -4,7 +4,7 @@ import * as v from "valibot"
 import { readPreferenceName } from "../../shared/read-preference.ts"
 import { everyplaceItems, everyplaceWorkspaces } from "../databases/default/everyplace.ts"
 import { history, historyUsage } from "../databases/default/history.ts"
-import { batchQueries, newId, type Db, type Item, type ItemInput } from "./everyplace.ts"
+import { batchQueries, nameInUse, newId, type Db, type Item, type ItemInput } from "./everyplace.ts"
 import { saveItemsBatchInput } from "./everyplace-schemas.ts"
 import { guardedItemHistoryInsert, historyId, OWNER, type Actor } from "./history.ts"
 import { skillActions } from "./skill-authorship.ts"
@@ -309,7 +309,7 @@ export async function saveItemsBatch(
         results[entry.index] = {
           ok: false,
           status: 409,
-          message: `This profile already has a ${entry.item.kind} named ${entry.item.name}.`,
+          message: nameInUse(entry.item),
         }
       } else {
         failedUpdates.push(entry)
@@ -347,7 +347,7 @@ export async function saveItemsBatch(
           results[entry.index] = {
             ok: false,
             status: 409,
-            message: `This profile already has a ${entry.item.kind} named ${entry.item.name}.`,
+            message: nameInUse(entry.item),
           }
         }
       }

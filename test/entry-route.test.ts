@@ -119,7 +119,7 @@ function compileApp(
     useRequestURL: () => requestUrl,
     useRouter: () => ({ replace: async () => {} }),
     useResponseHeader: () => vue.ref(""),
-    useEveryplaceSession: async () => ({ data: sessionRef, refresh: async () => { sessionRef.value = null } }),
+    useEveryplaceSession: async () => ({ data: sessionRef, error: vue.ref(null), refresh: async () => { sessionRef.value = null } }),
     useToast: () => ({ add() {} }),
     createError: (e: unknown) => new Error(String(e)),
     navigateTo: async () => {},

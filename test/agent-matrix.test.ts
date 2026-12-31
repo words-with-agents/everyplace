@@ -6,6 +6,7 @@ import { transformSync } from "esbuild"
 import * as vue from "vue"
 import { compileScript, parse } from "vue/compiler-sfc"
 import * as serverRenderer from "vue/server-renderer"
+import { problemText } from "../app/utils/services.ts"
 import * as agentsMod from "../shared/agents.ts"
 import { applyWorkspacePoll, type Item, type Machine, type WorkspaceDetail } from "../shared/workspace.ts"
 
@@ -202,6 +203,7 @@ function mountMatrix(t: { after: (fn: () => void) => void }, opts: HarnessOption
   const compact = vue.ref(opts.compact ?? false)
   const useAgentTargets = loadUseAgentTargets({
     useToast: () => ({ add: (entry: any) => counts.toasts.push(entry) }),
+    problemText,
     useClock: () => vue.ref(1_766_000_000_000),
     $fetch: async (url: string, fetchOpts: any) => {
       counts.fetches.push({ url, opts: fetchOpts })
@@ -612,6 +614,7 @@ test("AgentMatrix SSR renders identically without errors", async () => {
   const ws = makeWorkspace(3, 2, 1)
   const useAgentTargets = loadUseAgentTargets({
     useToast: () => ({ add() {} }),
+    problemText,
     useClock: () => vue.ref(1_766_000_000_000),
     $fetch: async () => ({ revision: 11 }),
   })
