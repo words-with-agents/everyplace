@@ -82,7 +82,7 @@ async function answer(accept: boolean) {
       <p role="alert">This request is invalid or has expired. Start again from your agent.</p>
       <p v-if="accessMayHaveChanged">Profile access changes may already be in effect for agents you previously authorized. Review Agent access under Library settings.</p>
     </template>
-    <p v-else-if="unsent" role="alert">Your answer didn’t go through. Reload this page and try again.{{ accessMayHaveChanged ? " Your profile access choices are saved." : "" }}</p>
+    <p v-else-if="unsent" role="alert">Your answer didn’t go through. Reload this page and try again.{{ accessMayHaveChanged ? " Some profile access changes may already be in effect." : "" }}</p>
     <template v-else>
       <template v-if="services">
         <p class="wrap-anywhere">You’re signed in as <strong>{{ email }}</strong>. Continue only if you just gave your assistant the text from Everyplace, or asked it to connect. You go back to <strong>{{ onThisComputer ? "a program on this computer" : target?.host || target?.protocol }}</strong>.</p>

@@ -43,6 +43,7 @@ watch(user, (signedIn) => {
 
 // Connecting GitHub or Google from Account comes back to /?account=1, so the dialog reopens where it was.
 onMounted(() => {
+  if (error.value) return
   const url = new URL(location.href)
   if (!url.searchParams.has("account") && !url.searchParams.has("auth_error")) return
   if (user.value && url.searchParams.has("account")) openAccount("Account")
@@ -55,7 +56,7 @@ onMounted(() => {
 
 function retrySession() {
   // A fresh home request reruns the signed-in redirect with the original query.
-  if (entry === "landing") return location.reload()
+  if (entry === "landing" || url.searchParams.has("account") || url.searchParams.has("auth_error")) return location.reload()
   return refresh()
 }
 
