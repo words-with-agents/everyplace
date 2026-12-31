@@ -570,6 +570,28 @@ test("a 401 before the token's expiry date renews the grant once, and only a ref
   grant = () => assert.fail("no renewal expected")
 })
 
+test("a late 401 reuses the renewal completed by a concurrent usage check", async t => {
+  let renewals = 0
+  const pool = new Pool(fixture(t), { TELEPROXY_CODEX_CLIENT_ID: "test" }, async (url, init) => {
+    if (String(url) === "https://auth.openai.com/oauth/token") {
+      renewals++
+      return Response.json({ access_token: "new", refresh_token: "rotated", expires_in: 3600 })
+    }
+    const usage = String(url).endsWith("/usage")
+    if (new Headers(init?.headers).get("authorization") === "Bearer new")
+      return usage ? Response.json(week(Date.now() + 604800000)) : new Response("ok")
+    if (!usage && !renewals) await manage(pool, "/api-call", { auth_index: owner.id, operation: "usage" })
+    return new Response(null, { status: 401 })
+  })
+  const [owner] = pool.accounts
+  pool.bindTurnState(owner.id, owner)
+  const response = await pool.request("/v1/responses", new URLSearchParams(), new Headers({ "x-codex-turn-state": owner.id }),
+    Buffer.from(JSON.stringify({ model: "test" })), AbortSignal.timeout(1000))
+  assert.equal(renewals, 1)
+  assert.equal(response.status, 200)
+  assert.equal(await response.text(), "ok")
+})
+
 test("concurrent renewal saves a rotated grant with expiry from the access token", async t => {
   const dir = fixture(t)
   const pool = new Pool(dir, {})

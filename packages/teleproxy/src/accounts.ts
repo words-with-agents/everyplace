@@ -211,7 +211,10 @@ export async function fresh(account: Account, env: NodeJS.ProcessEnv, http: type
  * A revoked grant fails that renewal, and a renewed token that is refused too asks for a sign-in.
  */
 export function rejected(account: Account, credentials: Credentials, env: NodeJS.ProcessEnv) {
-  if (account.credentials !== credentials) return false
+  if (account.credentials !== credentials) {
+    // Another request may have already renewed this exact token while the 401 was in flight.
+    return account.rejected === credentials && account.retried === account.credentials
+  }
   if (account.retried === credentials || !env.TELEPROXY_CODEX_CLIENT_ID || env.TELEPROXY_POOL_READ_ONLY === "1") {
     account.needsLogin = true
     return false
