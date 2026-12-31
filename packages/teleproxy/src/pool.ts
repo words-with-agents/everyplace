@@ -662,6 +662,7 @@ export class Pool {
     if (subscriptionEnded(account, now)) throw new Error("Codex subscription has ended")
     if (operation === "usage" && (account.checkAfter ?? 0) > now) throw new Error("Quota check cooling down")
     if (credits && (this.#creditRetryAt.get(account) ?? 0) > now) throw new Error("Credit check cooling down")
+    const limit = account.usageBlockedUntil
     const send = async () => {
       await fresh(account, this.env, this.http)
       const credentials = account.credentials
@@ -688,10 +689,17 @@ export class Pool {
     if (operation === "usage") {
       account.checkAfter = undefined
       const limits = parseLimits("codex", value, now)
+      const spent = (["session", "week"] as const).filter(window => account[window]?.left === 0)
       account.session = limits.session
       account.week = limits.week
       account.models = limits.models
       account.checked = now
+      // The provider can give quota back before the reset it announced. Only a spent window that has quota again shows it,
+      // since a usage page that never showed the limit can disagree with it. A limit reached during this read still counts.
+      if (limit && account.usageBlockedUntil === limit && spent.length && spent.every(window => (limits[window]?.left ?? 0) > 0)) {
+        if (account.blockedUntil === limit) account.blockedUntil = 0
+        account.usageBlockedUntil = undefined
+      }
       const typed = account as Account & { plan?: "pro" | "promax" | "plus", resetCredits?: { available: number, applicable: number } }
       typed.plan = value.plan_type === "pro" || value.plan_type === "promax" || value.plan_type === "plus" ? value.plan_type : undefined
       const rc = value.rate_limit_reset_credits
@@ -838,7 +846,7 @@ export class Pool {
         await fresh(account, this.env, this.http)
         return account
       } catch {
-        account.blockedUntil = Date.now() + 60_000
+        account.blockedUntil = Math.max(account.blockedUntil, Date.now() + 60_000)
       }
     }
   }
@@ -935,7 +943,7 @@ export class Pool {
           try {
             await fresh(account, this.env, this.http)
           } catch {
-            account.blockedUntil = Date.now() + 60_000
+            account.blockedUntil = Math.max(account.blockedUntil, Date.now() + 60_000)
             account = undefined
           }
         }
@@ -1033,7 +1041,9 @@ export class Pool {
       while (index < this.accounts.length) {
         const account = this.accounts[index++]
         const now = Date.now()
-        if (!canRoute(account, now) || account.blockedUntil > now || (account.checkAfter ?? 0) > now) continue
+        // An account out of quota is still read, since the provider can give quota back early.
+        const cooling = account.blockedUntil > now && account.blockedUntil !== account.usageBlockedUntil
+        if (!canRoute(account, now) || cooling || (account.checkAfter ?? 0) > now) continue
         try {
           if (accountExpiresAt(account) <= now + refreshLead)
             await fresh(account, this.env, this.http, refreshLead)

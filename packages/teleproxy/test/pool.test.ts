@@ -1235,6 +1235,106 @@ test("Pool.tick polls Codex accounts concurrently up to 4 and isolates per-accou
   assert.ok((failed.checkAfter ?? 0) > Date.now())
 })
 
+test("Pool.tick uses a depleted subscription again once the provider gives its quota back early", async t => {
+  const reset = Date.now() + 5 * 86400_000
+  let used = 100
+  const pool = new Pool(fixture(t), {}, async url => String(url).endsWith("/usage")
+    ? Response.json({ rate_limit: { primary_window: { used_percent: used, reset_at: Math.floor(reset / 1000), limit_window_seconds: 604800 } } })
+    : new Response("ok"))
+  pool.accounts.length = 1
+  const [account] = pool.accounts
+  const send = async () => (await pool.request("/v1/responses", new URLSearchParams(), new Headers(),
+    Buffer.from(JSON.stringify({ model: "test" })), AbortSignal.timeout(1000))).status
+  pool.usageLimit(undefined, account, reset)
+  await pool.tick()
+  assert.equal(account.blockedUntil, reset)
+  assert.equal(await send(), 429)
+
+  used = 0
+  account.checked = undefined
+  await pool.tick()
+  assert.equal(account.blockedUntil, 0)
+  assert.equal(await send(), 200)
+})
+
+test("an account whose usage shows quota while it refuses requests is not tried again after each reading", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() })
+  const reset = Date.now() + 5 * 86400_000
+  let refused = 0
+  const pool = new Pool(fixture(t), {}, async url => {
+    if (String(url).endsWith("/usage")) return Response.json({ rate_limit: {
+      primary_window: { used_percent: 20, reset_at: Date.now() / 1000 + 3600, limit_window_seconds: 18000 },
+      secondary_window: { used_percent: 50, reset_at: Date.now() / 1000 + 86400, limit_window_seconds: 604800 },
+    } })
+    refused++
+    return Response.json({ error: { type: "usage_limit_reached", resets_at: Math.floor(reset / 1000) } }, { status: 429 })
+  })
+  pool.accounts.length = 1
+  const [account] = pool.accounts
+  for (let minute = 0; minute < 60; minute += 5) {
+    // The report reads usage every 5 minutes, the pool every 15.
+    await pool.tick()
+    await pool.quota(account)
+    const reply = await pool.request("/v1/responses", new URLSearchParams(), new Headers(),
+      Buffer.from(JSON.stringify({ model: "test" })), AbortSignal.timeout(1000))
+    assert.equal(reply.status, 429)
+    await reply.text()
+    t.mock.timers.tick(5 * 60_000)
+  }
+  assert.ok(refused <= 2, `${refused} refused requests`)
+})
+
+test("a quota read keeps a pause that quota coming back does not end", async t => {
+  const reset = Date.now() + 5 * 86400_000
+  const spent = { left: 0, renews: reset }
+  let during = () => {}
+  let usage: object = week(Date.now() + 604800_000)
+  const pool = new Pool(fixture(t), {}, async () => {
+    during()
+    return Response.json(usage)
+  })
+  const [account, other] = pool.accounts
+  // A longer limit is reached while the read is in flight.
+  account.week = spent
+  pool.usageLimit(undefined, account, reset - 60_000)
+  during = () => pool.usageLimit(undefined, account, reset)
+  await pool.quota(account)
+  assert.equal(account.blockedUntil, reset)
+  assert.equal(account.usageBlockedUntil, reset)
+  during = () => {}
+
+  // The reply leaves out the window that was spent.
+  account.week = spent
+  usage = { rate_limit: null }
+  await pool.quota(account)
+  assert.equal(account.blockedUntil, reset)
+
+  // The account also waits for something else.
+  usage = week(Date.now() + 604800_000)
+  other.week = spent
+  pool.usageLimit(undefined, other, Date.now() + 60_000)
+  other.blockedUntil = reset
+  await pool.quota(other)
+  assert.equal(other.blockedUntil, reset)
+})
+
+test("a failed token renewal does not shorten a longer usage limit", async t => {
+  const reset = Date.now() + 5 * 86400_000
+  // The renewal happens before the request when the token expired, and after it when the provider refuses the token.
+  for (const expired of [true, false]) {
+    const pool = new Pool(fixture(t), { TELEPROXY_CODEX_CLIENT_ID: "test" }, async url => {
+      if (String(url).endsWith("/responses")) return new Response(null, { status: 401 })
+      pool.usageLimit(undefined, account, reset)
+      throw new Error("offline")
+    })
+    pool.accounts.length = 1
+    const [account] = pool.accounts
+    if (expired) account.credentials.expired = new Date(Date.now() - 1).toISOString()
+    await pool.request("/v1/responses", new URLSearchParams(), new Headers(), Buffer.from(JSON.stringify({ model: "test" })), AbortSignal.timeout(1000))
+    assert.equal(account.blockedUntil, reset)
+  }
+})
+
 test("Pool.tick proactively renews expiring OAuth tokens before quotaInterval elapses", async t => {
   const dir = fixture(t)
   const calls: string[] = []
