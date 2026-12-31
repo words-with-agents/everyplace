@@ -22,7 +22,7 @@ import { checkWriteGrant } from "../cli/src/gateway-grants.mjs"
 // @ts-expect-error plain JavaScript package
 import { rejection } from "../cli/src/rejection.mjs"
 // @ts-expect-error plain JavaScript package
-import { recordRequest } from "../cli/src/access-requests.mjs"
+import { listedRequests, recordRequest } from "../cli/src/access-requests.mjs"
 // @ts-expect-error plain JavaScript package
 import { serveTools } from "../cli/src/mcp-stdio.mjs"
 import { many, one, schema, value } from "./gateway-script.ts"
@@ -1849,6 +1849,18 @@ test("the gateway launcher runs the release that wrote it whatever PATH and NODE
   assert.match(stdout, /everyplace gateway --codex-home/)
   assert.doesNotMatch(stdout + stderr, /impostor/)
   await assert.rejects(main(["gateway", "launcher", "--force"], { env: { EVERYPLACE_HOME: data }, log: () => {} }), /Run everyplace gateway launcher\./)
+})
+
+test("legacy Executor requests neither appear nor take up space in the waiting list", t => {
+  const data = mkdtempSync(join(tmpdir(), "gateway-requests-"))
+  t.after(() => rmSync(data, { recursive: true, force: true }))
+  const file = join(data, "requests.jsonl")
+  const legacy = Array.from({ length: 50 }, (_, i) => JSON.stringify({ path: i ? `executor.tool${i}` : "Executor" }))
+  writeFileSync(file, legacy.join("\n") + "\n")
+  assert.deepEqual(listedRequests(file), { shown: [], hidden: 0 })
+  const path = "google_calendar.create_event"
+  assert.match(recordRequest(file, { path }) ?? "", /^Requested\./)
+  assert.equal(listedRequests(file).shown[0]?.path, path)
 })
 
 test("an access request is stored without terminal escapes and listed as written by an agent", async t => {
