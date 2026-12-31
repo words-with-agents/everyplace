@@ -1,6 +1,6 @@
 import { Buffer } from "node:buffer"
 import { HTTPError } from "h3"
-import { BranchMovedError, forgeErrorStatus, repoRef } from "vite-hub/forge"
+import { BranchMovedError, forgeErrorStatus, RateLimitedError, repoRef } from "vite-hub/forge"
 import { validateSkillFiles, validateSkillFolder } from "../../shared/skill-folder.ts"
 import { LIMITS, parseSource } from "../../shared/skill-import.ts"
 import { skillGithubProvider } from "./github.ts"
@@ -14,6 +14,12 @@ function githubError(error: unknown): never {
   if (status === 404) throw new HTTPError({ status, message: "Check repository access, the branch and the SKILL.md path. Tags and commits are read-only." })
   if (status === 409 || error instanceof BranchMovedError)
     throw new HTTPError({ status: 409, message: "GitHub changed. Compare again before publishing." })
+  if (error instanceof RateLimitedError)
+    throw new HTTPError({ status: 429, message: "GitHub is limiting requests. Compare again in a few minutes." })
+  // No status means no answer, an unreadable one or a redirect, which is what a renamed repository gets.
+  // A direct publish may still have landed, and comparing again shows it. The branch of a pull request does not show there.
+  if (!status || status >= 500)
+    throw new HTTPError({ status: 502, message: "GitHub gave no usable answer. Compare again in a minute. If it repeats, check the repository name in the source." })
   throw new HTTPError({ status: 502, message: "GitHub declined the request. Check repository permissions and branch rules." })
 }
 

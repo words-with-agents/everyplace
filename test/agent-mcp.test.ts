@@ -724,6 +724,12 @@ test("an agent updates its own skill folder and checks the computers with Doctor
   assert.match(stale.data, /Read the latest version/)
   assert.equal((await call("get_skill", { id: personal.id, itemId })).data.body, edit.body)
 
+  // A name in use has no version to read.
+  const taken = await call("create_skill", { id: personal.id, ...folder("one") })
+  assert.equal(taken.error, true)
+  assert.match(taken.data, /already in use/)
+  assert.doesNotMatch(taken.data, /Read the latest version/)
+
   // Read-only, disabled and other users' workspaces stay out of reach.
   const teamEdit = { id: team.id, itemId: teamSkill.id, version: 1, name: "standup", body: "Changed" }
   assert.match((await call("update_skill", teamEdit)).data, /Nothing changed.*Read and publish/)
