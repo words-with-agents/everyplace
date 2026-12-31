@@ -50,6 +50,31 @@ test("Home distinguishes measured quota from dispatch eligibility", async () => 
   }
 })
 
+test("Home keeps the week of an account whose 5-hour window has renewed", async () => {
+  const checkedAt = now * 1000
+  const account = { ...(await makeReport()).accounts[1]!, provider: "claude" as const, state: "ready" as const, checkedAt, session: { left: 0, renews: checkedAt - 1 } }
+  const week = { left: 60, renews: checkedAt + 3_600_000 }
+  assert.equal(measuredQuota({ ...account, week }, checkedAt), week)
+  assert.equal(measuredQuota({ ...account, week: { ...week, renews: checkedAt - 1 } }, checkedAt), null)
+})
+
+test("a Claude account waiting out a limit takes no work until it can answer again", async () => {
+  const at = Date.now()
+  const hour = 3_600_000
+  const report = async (localQuota: object) => (await quotaReport(async () => ({ files: [{ id: "claude", provider: "claude", localQuota: { checked: at, ...localQuota } }] }), "machine", false)).report.accounts[0]
+  const windows = { session: { left: 40, renews: at + hour }, week: { left: 3, renews: at + 48 * hour } }
+  const states = async (retriesAt?: number) => [await report({ ...windows, retriesAt }), await report({ retriesAt })].map(account => [account.state, hasQuota(account, at)])
+  assert.deepEqual(await states(at + 10 * hour), [["unavailable", false], ["unavailable", false]])
+  assert.deepEqual(await states(), [["ready", true], ["untracked", true]])
+  const waiting = await report({ ...windows, session: { left: 0, renews: at + hour }, retriesAt: at + 2 * hour })
+  assert.equal(hasQuota(waiting, at + hour), false)
+  assert.equal(hasQuota(waiting, at + 2 * hour), true)
+  assert.equal(safeParse(TeleproxyReport, { snapshot: crypto.randomUUID(), accounts: [waiting] }).success, true)
+  // A spent window already says which limit it is and when it renews.
+  const spent = await report({ ...windows, week: { left: 0, renews: at + 48 * hour }, retriesAt: at + 48 * hour })
+  assert.deepEqual([spent.state, hasQuota(spent, at)], ["ready", false])
+})
+
 const files = [
   { id: "private.json", auth_index: "private", provider: "codex", note: "alias: Studio",
     id_token: { chatgpt_account_id: "private" }, recent_requests: [{ time: "15:00-15:10", success: 12, failed: 1, prompt: "private" }] },

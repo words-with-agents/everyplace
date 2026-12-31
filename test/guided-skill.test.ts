@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { test } from "node:test"
+import { refDebounced } from "@vueuse/core"
 import { transformSync } from "esbuild"
 import * as vue from "vue"
 import { compileScript, parse } from "vue/compiler-sfc"
@@ -92,6 +93,7 @@ test("closed AppPicker does zero grouping/search/pill work and computes cleanly 
         return searchCatalog(list, query, cat)
       },
     },
+    "@vueuse/core": { refDebounced },
     "./AppPill.vue": AppPill,
   }
   new Function("require", "module", code)((name: string) => modules[name] ?? {}, mod)

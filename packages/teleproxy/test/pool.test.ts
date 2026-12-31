@@ -5,8 +5,10 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { once } from "node:events"
 import { createHash } from "node:crypto"
+import { subscribe, unsubscribe } from "node:diagnostics_channel"
+import { setTimeout as sleep } from "node:timers/promises"
 import { gzipSync } from "node:zlib"
-import { createServer, request } from "node:http"
+import { createServer, request, type Agent, type AgentOptions, type ServerResponse } from "node:http"
 import type { AddressInfo } from "node:net"
 import { Readable } from "node:stream"
 import { DatabaseSync } from "node:sqlite"
@@ -500,6 +502,96 @@ test("reload drops a record whose file is gone and signs an expired one in again
   record("c", "third")
   assert.deepEqual(await manage(pool, "/reload", {}), { added: 0, removed: 0, renewed: 0 })
   assert.equal(renewed.credentials.access_token, "second")
+})
+
+test("a 401 before the token's expiry date renews the grant once, and only a refusal asks for a sign-in", async t => {
+  const usage = week(Date.now() + 604800000)
+  const exp = Math.floor(Date.now() / 1000) + 3600
+  const token = `renewed.${Buffer.from(JSON.stringify({ exp })).toString("base64url")}.sig`
+  const bearer = (init?: RequestInit) => new Headers(init?.headers).get("authorization")
+  const expired = () => Response.json({ error: { code: "token_expired" } }, { status: 401 })
+  let renewals = 0
+  let grant = () => Response.json({ access_token: token, refresh_token: "rotated" })
+  let accepted = "Bearer " + token
+  const pool = new Pool(fixture(t), { TELEPROXY_CODEX_CLIENT_ID: "test" }, async (url, init) => {
+    if (String(url) === "https://auth.openai.com/oauth/token") {
+      renewals++
+      return grant()
+    }
+    if (bearer(init) !== accepted) return expired()
+    return String(url).endsWith("/usage") ? Response.json(usage) : new Response("ok")
+  })
+  const [a, b] = pool.accounts
+  const send = (owner: typeof a) => {
+    pool.bindTurnState(owner.id, owner)
+    return pool.request("/v1/responses", new URLSearchParams(), new Headers({ "x-codex-turn-state": owner.id }),
+      Buffer.from(JSON.stringify({ model: "test" })), AbortSignal.timeout(1000))
+  }
+
+  // The usage check and a request each recover on the renewed token, with one renewal per subscription.
+  assert.deepEqual(await manage(pool, "/api-call", { auth_index: a.id, operation: "usage" }), { status_code: 200, body: usage })
+  assert.equal(await (await send(b)).text(), "ok")
+  assert.equal(renewals, 2)
+  assert.deepEqual([a.needsLogin, b.needsLogin], [undefined, undefined])
+  assert.equal(JSON.parse(readFileSync(a.path, "utf8")).refresh_token, "rotated")
+
+  // Two subscriptions with refused tokens and no session to pin them: the one that got the 401 is renewed and answers.
+  const pair = new Pool(fixture(t), { TELEPROXY_CODEX_CLIENT_ID: "test" }, async (url, init) => {
+    if (String(url) === "https://auth.openai.com/oauth/token") return Response.json({ access_token: token, refresh_token: "rotated" })
+    return bearer(init) === accepted ? new Response("ok") : expired()
+  })
+  const unpinned = () => pair.request("/v1/responses", new URLSearchParams(), new Headers(),
+    Buffer.from(JSON.stringify({ model: "test" })), AbortSignal.timeout(1000))
+  assert.deepEqual([await (await unpinned()).text(), await (await unpinned()).text()], ["ok", "ok"])
+  assert.deepEqual(pair.accounts.map(account => [account.needsLogin, account.credentials.access_token]), [[undefined, token], [undefined, token]])
+
+  // The renewed token is refused as well: no second renewal, and the subscription asks for a sign-in.
+  accepted = "nothing"
+  assert.deepEqual(await manage(pool, "/api-call", { auth_index: a.id, operation: "usage" }), { status_code: 401 })
+  assert.equal((await send(b)).status, 401)
+  assert.equal(renewals, 2)
+  assert.deepEqual([a.needsLogin, b.needsLogin], [true, true])
+
+  // A revoked grant fails its renewal, so the subscription asks for a sign-in and the request is not sent again.
+  const revoked = new Pool(fixture(t), { TELEPROXY_CODEX_CLIENT_ID: "test" }, async url => {
+    if (String(url) !== "https://auth.openai.com/oauth/token") return expired()
+    renewals++
+    return Response.json({ error: "invalid_grant" }, { status: 400 })
+  })
+  const [c] = revoked.accounts
+  assert.deepEqual(await manage(revoked, "/api-call", { auth_index: c.id, operation: "usage" }), { status_code: 401 })
+  assert.equal(renewals, 3)
+  assert.ok(c.needsLogin)
+
+  // A pool that may not renew keeps asking for a sign-in at the first 401.
+  for (const env of [{}, { TELEPROXY_CODEX_CLIENT_ID: "test", TELEPROXY_POOL_READ_ONLY: "1" }]) {
+    const fixed = new Pool(fixture(t), env, async () => expired())
+    assert.deepEqual(await manage(fixed, "/api-call", { auth_index: fixed.accounts[0].id, operation: "usage" }), { status_code: 401 })
+    assert.ok(fixed.accounts[0].needsLogin)
+  }
+  grant = () => assert.fail("no renewal expected")
+})
+
+test("a late 401 reuses the renewal completed by a concurrent usage check", async t => {
+  let renewals = 0
+  const pool = new Pool(fixture(t), { TELEPROXY_CODEX_CLIENT_ID: "test" }, async (url, init) => {
+    if (String(url) === "https://auth.openai.com/oauth/token") {
+      renewals++
+      return Response.json({ access_token: "new", refresh_token: "rotated", expires_in: 3600 })
+    }
+    const usage = String(url).endsWith("/usage")
+    if (new Headers(init?.headers).get("authorization") === "Bearer new")
+      return usage ? Response.json(week(Date.now() + 604800000)) : new Response("ok")
+    if (!usage && !renewals) await manage(pool, "/api-call", { auth_index: owner.id, operation: "usage" })
+    return new Response(null, { status: 401 })
+  })
+  const [owner] = pool.accounts
+  pool.bindTurnState(owner.id, owner)
+  const response = await pool.request("/v1/responses", new URLSearchParams(), new Headers({ "x-codex-turn-state": owner.id }),
+    Buffer.from(JSON.stringify({ model: "test" })), AbortSignal.timeout(1000))
+  assert.equal(renewals, 1)
+  assert.equal(response.status, 200)
+  assert.equal(await response.text(), "ok")
 })
 
 test("concurrent renewal saves a rotated grant with expiry from the access token", async t => {
@@ -1143,6 +1235,106 @@ test("Pool.tick polls Codex accounts concurrently up to 4 and isolates per-accou
   assert.ok((failed.checkAfter ?? 0) > Date.now())
 })
 
+test("Pool.tick uses a depleted subscription again once the provider gives its quota back early", async t => {
+  const reset = Date.now() + 5 * 86400_000
+  let used = 100
+  const pool = new Pool(fixture(t), {}, async url => String(url).endsWith("/usage")
+    ? Response.json({ rate_limit: { primary_window: { used_percent: used, reset_at: Math.floor(reset / 1000), limit_window_seconds: 604800 } } })
+    : new Response("ok"))
+  pool.accounts.length = 1
+  const [account] = pool.accounts
+  const send = async () => (await pool.request("/v1/responses", new URLSearchParams(), new Headers(),
+    Buffer.from(JSON.stringify({ model: "test" })), AbortSignal.timeout(1000))).status
+  pool.usageLimit(undefined, account, reset)
+  await pool.tick()
+  assert.equal(account.blockedUntil, reset)
+  assert.equal(await send(), 429)
+
+  used = 0
+  account.checked = undefined
+  await pool.tick()
+  assert.equal(account.blockedUntil, 0)
+  assert.equal(await send(), 200)
+})
+
+test("an account whose usage shows quota while it refuses requests is not tried again after each reading", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() })
+  const reset = Date.now() + 5 * 86400_000
+  let refused = 0
+  const pool = new Pool(fixture(t), {}, async url => {
+    if (String(url).endsWith("/usage")) return Response.json({ rate_limit: {
+      primary_window: { used_percent: 20, reset_at: Date.now() / 1000 + 3600, limit_window_seconds: 18000 },
+      secondary_window: { used_percent: 50, reset_at: Date.now() / 1000 + 86400, limit_window_seconds: 604800 },
+    } })
+    refused++
+    return Response.json({ error: { type: "usage_limit_reached", resets_at: Math.floor(reset / 1000) } }, { status: 429 })
+  })
+  pool.accounts.length = 1
+  const [account] = pool.accounts
+  for (let minute = 0; minute < 60; minute += 5) {
+    // The report reads usage every 5 minutes, the pool every 15.
+    await pool.tick()
+    await pool.quota(account)
+    const reply = await pool.request("/v1/responses", new URLSearchParams(), new Headers(),
+      Buffer.from(JSON.stringify({ model: "test" })), AbortSignal.timeout(1000))
+    assert.equal(reply.status, 429)
+    await reply.text()
+    t.mock.timers.tick(5 * 60_000)
+  }
+  assert.ok(refused <= 2, `${refused} refused requests`)
+})
+
+test("a quota read keeps a pause that quota coming back does not end", async t => {
+  const reset = Date.now() + 5 * 86400_000
+  const spent = { left: 0, renews: reset }
+  let during = () => {}
+  let usage: object = week(Date.now() + 604800_000)
+  const pool = new Pool(fixture(t), {}, async () => {
+    during()
+    return Response.json(usage)
+  })
+  const [account, other] = pool.accounts
+  // A longer limit is reached while the read is in flight.
+  account.week = spent
+  pool.usageLimit(undefined, account, reset - 60_000)
+  during = () => pool.usageLimit(undefined, account, reset)
+  await pool.quota(account)
+  assert.equal(account.blockedUntil, reset)
+  assert.equal(account.usageBlockedUntil, reset)
+  during = () => {}
+
+  // The reply leaves out the window that was spent.
+  account.week = spent
+  usage = { rate_limit: null }
+  await pool.quota(account)
+  assert.equal(account.blockedUntil, reset)
+
+  // The account also waits for something else.
+  usage = week(Date.now() + 604800_000)
+  other.week = spent
+  pool.usageLimit(undefined, other, Date.now() + 60_000)
+  other.blockedUntil = reset
+  await pool.quota(other)
+  assert.equal(other.blockedUntil, reset)
+})
+
+test("a failed token renewal does not shorten a longer usage limit", async t => {
+  const reset = Date.now() + 5 * 86400_000
+  // The renewal happens before the request when the token expired, and after it when the provider refuses the token.
+  for (const expired of [true, false]) {
+    const pool = new Pool(fixture(t), { TELEPROXY_CODEX_CLIENT_ID: "test" }, async url => {
+      if (String(url).endsWith("/responses")) return new Response(null, { status: 401 })
+      pool.usageLimit(undefined, account, reset)
+      throw new Error("offline")
+    })
+    pool.accounts.length = 1
+    const [account] = pool.accounts
+    if (expired) account.credentials.expired = new Date(Date.now() - 1).toISOString()
+    await pool.request("/v1/responses", new URLSearchParams(), new Headers(), Buffer.from(JSON.stringify({ model: "test" })), AbortSignal.timeout(1000))
+    assert.equal(account.blockedUntil, reset)
+  }
+})
+
 test("Pool.tick proactively renews expiring OAuth tokens before quotaInterval elapses", async t => {
   const dir = fixture(t)
   const calls: string[] = []
@@ -1605,22 +1797,95 @@ test("streaming passthrough tracks bytes, enforces 413 on Content-Length and chu
   assert.equal(chunkedStatus, 413)
 })
 
-test("queued keepAliveFetch aborts while all sockets are occupied", async t => {
+test("keepAliveFetch aborts before its request has a socket", async t => {
   const upstream = createServer((_req, res) => res.flushHeaders())
   upstream.listen(0, "127.0.0.1")
   await once(upstream, "listening")
   t.after(() => { upstream.closeAllConnections(); upstream.close() })
-  const url = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`
-  const active = await Promise.all(Array.from({ length: 64 }, () => keepAliveFetch(url)))
   const controller = new AbortController()
-  const queued = keepAliveFetch(url, { signal: controller.signal })
+  const pending = keepAliveFetch(`http://127.0.0.1:${(upstream.address() as AddressInfo).port}`, { signal: controller.signal })
   controller.abort()
   const result = await Promise.race([
-    queued.catch(error => error),
-    new Promise(resolve => setImmediate(() => resolve("still queued"))),
+    pending.catch(error => error),
+    new Promise(resolve => setImmediate(() => resolve("still pending"))),
   ])
-  await Promise.all(active.map(response => response.body?.cancel()))
   assert.equal(result, controller.signal.reason)
+})
+
+test("100 replies held open at once all start without waiting for each other", { timeout: 30_000 }, async t => {
+  const held: ServerResponse[] = []
+  const upstream = createServer((req, res) => {
+    req.resume()
+    res.writeHead(200, { "content-type": "text/event-stream" })
+    res.write(": open\n\n")
+    held.push(res)
+  })
+  upstream.listen(0, "127.0.0.1")
+  await once(upstream, "listening")
+  t.after(() => { upstream.closeAllConnections(); upstream.close() })
+  const clientToken = "k".repeat(48)
+  const server = createTeleproxy(loadConfig({
+    TELEPROXY_PORT: "0", TELEPROXY_CLIENT_TOKEN: clientToken, TELEPROXY_UPSTREAM_KEY: "u".repeat(48), TELEPROXY_TIMEOUT_MS: "5000",
+    TELEPROXY_UPSTREAM_URL: `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`,
+  }), () => {})
+  server.listen(0, "127.0.0.1")
+  await once(server, "listening")
+  t.after(() => { server.closeAllConnections(); server.close() })
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/responses`
+  // No reply ends before all 100 have started, so a queued request can only end in a 504.
+  const replies = await Promise.all(Array.from({ length: 100 }, () => fetch(url, {
+    method: "POST", headers: { authorization: `Bearer ${clientToken}`, "content-type": "application/json" },
+    body: JSON.stringify({ model: "test", stream: true, input: "hi" }),
+  })))
+  assert.deepEqual(replies.filter(reply => reply.status !== 200).map(reply => reply.status), [])
+  assert.equal(held.length, 100)
+  for (const res of held) res.end()
+  await Promise.all(replies.map(reply => reply.text()))
+})
+
+test("the idle timeout closes unused upstream sockets and leaves a slow reply alone", { timeout: 30_000 }, async t => {
+  const idle = 100
+  const upstream = createServer(async (req, res) => {
+    req.resume()
+    if (req.url === "/slow") {
+      // Silent for longer than the idle timeout, both before the headers and between chunks.
+      await sleep(idle * 4)
+      res.write("a")
+      await sleep(idle * 4)
+      res.write("b")
+      await sleep(idle * 4)
+    }
+    res.end("c")
+  })
+  upstream.keepAliveTimeout = 0
+  const closed: Promise<unknown>[] = []
+  upstream.on("connection", socket => closed.push(once(socket, "close")))
+  upstream.listen(0, "127.0.0.1")
+  await once(upstream, "listening")
+  t.after(() => { upstream.closeAllConnections(); upstream.close() })
+  const url = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`
+
+  // The agent is private to pool.ts, so take it from the request it sends and shorten its timeout.
+  let agent: Agent | undefined
+  const onRequest = (message: unknown) => { agent = (message as { request: { agent: Agent } }).request.agent }
+  subscribe("http.client.request.start", onRequest)
+  t.after(() => unsubscribe("http.client.request.start", onRequest))
+  const probe = await keepAliveFetch(url)
+  await probe.text()
+  assert.ok(agent)
+  const { options } = agent as Agent & { options: AgentOptions }
+  assert.equal(options.timeout, 60_000)
+  agent.destroy()
+  await closed[0]
+  options.timeout = idle
+  t.after(() => { options.timeout = 60_000 })
+
+  assert.equal(await (await keepAliveFetch(url + "/slow")).text(), "abc")
+  assert.equal(closed.length, 2)
+  // Nothing on the server closes this socket: only the idle timeout can.
+  await closed[1]
+  assert.equal(await (await keepAliveFetch(url)).text(), "c")
+  assert.equal(closed.length, 3)
 })
 
 test("keepAliveFetch decodes compressed upstream bodies", async t => {

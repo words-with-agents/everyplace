@@ -384,7 +384,7 @@ async function wake(c) {
     } else if (w.kind === "capacity" && !(row.next_at > c.now)) {
       if (!capacities.has(row.provider)) capacities.set(row.provider, await c.capacity(row.provider))
       const capacity = capacities.get(row.provider)
-      const resetAt = capacity?.resetAt ?? w.resetAt
+      const resetAt = capacity ? capacity.resetAt : w.resetAt
       if (resetAt !== w.resetAt) put(c, row.thread, { wake: { ...w, resetAt } })
       if (!waking.capacity.has(row.provider) && (capacity?.available || (resetAt && resetAt <= c.now))) {
         waking.capacity.add(row.provider)

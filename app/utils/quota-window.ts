@@ -11,6 +11,11 @@ export const quotaColor = (provider: ProxyAccount["provider"]) => provider === "
 
 export interface Limit { left: number; renews: number | null }
 
+export function visibleLimit(account: ProxyAccount, limit: Limit | null, now: number) {
+  if (!limit || quotaStale(account, now) || (limit.renews !== null && limit.renews <= now)) return false
+  return account.state === "ready" || (account.state === "unavailable" && limit.left === 0)
+}
+
 export function weeklyQuota(a: ProxyAccount, now: number) {
   const stale = quotaStale(a, now)
   const ready = a.state === "ready" && !stale

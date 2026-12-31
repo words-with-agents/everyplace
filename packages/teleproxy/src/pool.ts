@@ -8,7 +8,7 @@ import { pollClaude } from "./claude-usage.ts"
 import { replaceFile } from "./claude-launch.mjs"
 import { chatRequest, chatReply } from "./chat.ts"
 import { applySubscriptionEnds } from "./subscriptions.ts"
-import { accountExpiresAt, fresh, readAccounts, subscriptionEnded, type Account } from "./accounts.ts"
+import { accountExpiresAt, fresh, readAccounts, rejected, subscriptionEnded, type Account } from "./accounts.ts"
 import { attachCloseHook, createNodeStreamResponse, discardLimitResponse, pinnedRejection, trackResponseIds, turnStateHeader } from "./continuations.ts"
 import { affinityKey, affinityTtl, backAt, parseLimits, remaining, Router, type Caller, type Window } from "./routing.ts"
 
@@ -30,18 +30,22 @@ type ModelBody = { model?: string, prompt_cache_key?: string, previous_response_
 export type RequestBody = Buffer | ReadableStream<Uint8Array> | undefined
 export type ParsedBody = { value: unknown, valid: boolean }
 
+// A reply can hold its socket for minutes, so a socket cap would queue new requests while their timeout runs.
+// `timeout` closes idle sockets before the upstream does. Node never applies it to a socket with a request on it.
 const keepAliveHttpAgent = new HttpAgent({
   keepAlive: true,
   keepAliveMsecs: 30_000,
-  maxSockets: 64,
+  maxSockets: Infinity,
   maxFreeSockets: 16,
+  timeout: 60_000,
   scheduling: "lifo",
 })
 const keepAliveHttpsAgent = new HttpsAgent({
   keepAlive: true,
   keepAliveMsecs: 30_000,
-  maxSockets: 64,
+  maxSockets: Infinity,
   maxFreeSockets: 16,
+  timeout: 60_000,
   maxCachedSessions: 100,
   scheduling: "lifo",
 })
@@ -109,7 +113,7 @@ export const keepAliveFetch: typeof fetch = async (input, init) => {
     }
     const onAbort = () => {
       const reason = signal?.reason instanceof Error ? signal.reason : new DOMException("The operation was aborted.", "AbortError")
-      // A queued request may not emit error until the agent assigns a socket.
+      // A request without a socket yet does not emit its error until the agent assigns one.
       if (!settled) {
         settled = true
         reject(reason)
@@ -658,15 +662,23 @@ export class Pool {
     if (subscriptionEnded(account, now)) throw new Error("Codex subscription has ended")
     if (operation === "usage" && (account.checkAfter ?? 0) > now) throw new Error("Quota check cooling down")
     if (credits && (this.#creditRetryAt.get(account) ?? 0) > now) throw new Error("Credit check cooling down")
-    await fresh(account, this.env, this.http)
-    const credentials = account.credentials
-    const headers = auth(account)
-    headers.set("content-type", "application/json")
-    const response = await this.http(quotaBase + operation, {
-      method: reset ? "POST" : "GET", headers, redirect: "error", signal: AbortSignal.timeout(10000),
-      body: reset ? JSON.stringify({ redeem_request_id: requestId }) : undefined,
-    })
-    if (response.status === 401 && !credits && account.credentials === credentials) account.needsLogin = true
+    const limit = account.usageBlockedUntil
+    const send = async () => {
+      await fresh(account, this.env, this.http)
+      const credentials = account.credentials
+      const headers = auth(account)
+      headers.set("content-type", "application/json")
+      const response = await this.http(quotaBase + operation, {
+        method: reset ? "POST" : "GET", headers, redirect: "error", signal: AbortSignal.timeout(10000),
+        body: reset ? JSON.stringify({ redeem_request_id: requestId }) : undefined,
+      })
+      return { response, renew: response.status === 401 && !credits && rejected(account, credentials, this.env) }
+    }
+    let { response, renew } = await send()
+    if (renew) {
+      await response.body?.cancel()
+      ;({ response } = await send())
+    }
     if (response.status === 429) {
       const retry = retryAt(response.headers.get("retry-after"), now)
       if (credits) this.#creditRetryAt.set(account, retry)
@@ -677,10 +689,17 @@ export class Pool {
     if (operation === "usage") {
       account.checkAfter = undefined
       const limits = parseLimits("codex", value, now)
+      const spent = (["session", "week"] as const).filter(window => account[window]?.left === 0)
       account.session = limits.session
       account.week = limits.week
       account.models = limits.models
       account.checked = now
+      // The provider can give quota back before the reset it announced. Only a spent window that has quota again shows it,
+      // since a usage page that never showed the limit can disagree with it. A limit reached during this read still counts.
+      if (limit && account.usageBlockedUntil === limit && spent.length && spent.every(window => (limits[window]?.left ?? 0) > 0)) {
+        if (account.blockedUntil === limit) account.blockedUntil = 0
+        account.usageBlockedUntil = undefined
+      }
       const typed = account as Account & { plan?: "pro" | "promax" | "plus", resetCredits?: { available: number, applicable: number } }
       typed.plan = value.plan_type === "pro" || value.plan_type === "promax" || value.plan_type === "plus" ? value.plan_type : undefined
       const rc = value.rate_limit_reset_credits
@@ -827,7 +846,7 @@ export class Pool {
         await fresh(account, this.env, this.http)
         return account
       } catch {
-        account.blockedUntil = Date.now() + 60_000
+        account.blockedUntil = Math.max(account.blockedUntil, Date.now() + 60_000)
       }
     }
   }
@@ -909,13 +928,26 @@ export class Pool {
     }
     const excluded = new Set<string>()
     const drains: Promise<unknown>[] = []
+    // A subscription whose token the provider refused: it is renewed and sent again once, before any other is chosen.
+    const renewed = new Set<Account>()
+    let again: Account | undefined
     const session = codexSession(input)
     const hasExplicitContinuation = Boolean(payload.previous_response_id || input.has(turnStateHeader))
     const wsOwner = hasExplicitContinuation ? undefined : (this.#webSocketOwner(input, session) ?? null)
     const continuation = hasExplicitContinuation || Boolean(wsOwner)
     try {
       for (;;) {
-        const account = await this.#select(payload, input, excluded, caller, wsOwner, session)
+        let account = again
+        again = undefined
+        if (account) {
+          try {
+            await fresh(account, this.env, this.http)
+          } catch {
+            account.blockedUntil = Math.max(account.blockedUntil, Date.now() + 60_000)
+            account = undefined
+          }
+        }
+        account ??= await this.#select(payload, input, excluded, caller, wsOwner, session)
         if (!account) {
           if (drains.length) await Promise.allSettled(drains)
           const pinned = this.pinnedLimit(payload, input)
@@ -942,7 +974,15 @@ export class Pool {
           throw error
         }
         const limited = (resetAt?: number) => this.usageLimit(input, account, resetAt)
-        if (result.status === 401 && account.credentials === credentials) account.needsLogin = true
+        // The provider refused the token before reading the request, so one renewal and a second send repeat nothing.
+        if (result.status === 401 && rejected(account, credentials, this.env) && !renewed.has(account)) {
+          renewed.add(account)
+          again = account
+          release()
+          const drain = result.body?.cancel()
+          if (drain) drains.push(drain.catch(() => {}))
+          continue
+        }
         if (result.status !== 429) {
           if (list && result.ok) {
             try {
@@ -1001,7 +1041,9 @@ export class Pool {
       while (index < this.accounts.length) {
         const account = this.accounts[index++]
         const now = Date.now()
-        if (!canRoute(account, now) || account.blockedUntil > now || (account.checkAfter ?? 0) > now) continue
+        // An account out of quota is still read, since the provider can give quota back early.
+        const cooling = account.blockedUntil > now && account.blockedUntil !== account.usageBlockedUntil
+        if (!canRoute(account, now) || cooling || (account.checkAfter ?? 0) > now) continue
         try {
           if (accountExpiresAt(account) <= now + refreshLead)
             await fresh(account, this.env, this.http, refreshLead)
@@ -1046,7 +1088,7 @@ export class Pool {
       while (!(await reader.read()).done) { /* discard the bounded reply without logging it */ }
     } else await response.body?.cancel()
     if (response.status === 429) account.blockedUntil = retryAt(response.headers.get("retry-after"), now)
-    if (response.status === 401 && account.credentials === credentials) account.needsLogin = true
+    if (response.status === 401) rejected(account, credentials, this.env)
     return response.ok
   }
 }

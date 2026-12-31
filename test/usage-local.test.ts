@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
-import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs"
+import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { test, type TestContext } from "node:test"
@@ -33,6 +33,49 @@ function setup(t: TestContext) {
   }
   return { home, data, write }
 }
+
+test("hourly usage maintenance skips a pinned small WAL but truncates after pruning, cache repair or WAL growth", async t => {
+  const { DatabaseSync } = await import("node:sqlite")
+  const { data } = setup(t)
+  const file = join(data, "usage", "usage.db")
+  const db = openUsage(data)
+  t.after(() => db.close())
+  const walSize = () => statSync(file + "-wal").size
+  const reopen = () => {
+    db.exec("UPDATE store_maintenance SET at = 0")
+    const next = openUsage(data)
+    next.close()
+    assert.ok(db.prepare("SELECT at FROM store_maintenance WHERE name = 'usage'").get().at > 0)
+  }
+
+  const reader = new DatabaseSync(file, { readOnly: true })
+  reader.exec("BEGIN")
+  reader.prepare("SELECT * FROM meta").all()
+  const exec = t.mock.method(DatabaseSync.prototype, "exec")
+  try {
+    reopen()
+    assert.ok(walSize() > 0)
+    assert.ok(!exec.mock.calls.some(call => /wal_checkpoint/i.test(call.arguments[0])))
+  } finally {
+    exec.mock.restore()
+    reader.close()
+  }
+
+  db.exec("INSERT INTO events(id, source, kind, ts) VALUES ('old', 'claude', 'tool', 0)")
+  reopen()
+  assert.equal(db.prepare("SELECT count(*) AS n FROM events").get().n, 0)
+  assert.equal(walSize(), 0)
+
+  db.exec("DELETE FROM meta WHERE key = 'daily_cache_ok'")
+  reopen()
+  assert.equal(dailyCacheReady(db), true)
+  assert.equal(walSize(), 0)
+
+  db.exec("PRAGMA wal_autocheckpoint = 0; CREATE TABLE fixture(x BLOB); INSERT INTO fixture VALUES (zeroblob(5242880))")
+  assert.ok(walSize() > 4 * 1024 * 1024)
+  reopen()
+  assert.equal(walSize(), 0)
+})
 
 const claudeSession = [
   { type: "user", sessionId: "raw-claude-session-1111", timestamp: at(0), cwd: "/home/victim/private-project", message: { role: "user", content: "use hunter2-planted-password" } },

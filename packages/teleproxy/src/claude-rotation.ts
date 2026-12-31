@@ -664,15 +664,19 @@ function createStore(dir: string): RotationStore {
     maintain(db, { name: "rotation", budgets: rotationBudgets(now) })
     const ino = lstatSync(path).ino
     const bind = db.prepare("INSERT OR IGNORE INTO owners VALUES (?, ?)")
-    const limit = db.prepare(`INSERT INTO cooldowns (profile, cooldown, known, rate_limit_type) VALUES (?, ?, ?, ?)
-      ON CONFLICT(profile) DO UPDATE SET cooldown = excluded.cooldown, known = excluded.known, rate_limit_type = excluded.rate_limit_type
-      WHERE excluded.known OR NOT cooldowns.known OR cooldowns.cooldown <= ?`)
-    const limitModel = db.prepare(`INSERT INTO model_cooldowns VALUES (?, ?, ?, ?)
-      ON CONFLICT(profile, model) DO UPDATE SET cooldown = excluded.cooldown, known = excluded.known
-      WHERE excluded.known OR NOT model_cooldowns.known OR model_cooldowns.cooldown <= ?`)
-    const clearKnownCooldown = db.prepare(`DELETE FROM cooldowns WHERE profile = ? AND known = 1
+    // Give each rejection a new identity even when the provider repeats the same reset.
+    const limit = db.prepare(`INSERT INTO cooldowns (rowid, profile, cooldown, known, rate_limit_type) VALUES (random(), ?, ?, ?, ?)
+      ON CONFLICT(profile) DO UPDATE SET rowid = excluded.rowid,
+        cooldown = CASE WHEN NOT excluded.known AND cooldowns.known AND cooldowns.cooldown > ? THEN cooldowns.cooldown ELSE excluded.cooldown END,
+        known = CASE WHEN NOT excluded.known AND cooldowns.known AND cooldowns.cooldown > ? THEN cooldowns.known ELSE excluded.known END,
+        rate_limit_type = CASE WHEN NOT excluded.known AND cooldowns.known AND cooldowns.cooldown > ? THEN cooldowns.rate_limit_type ELSE excluded.rate_limit_type END`)
+    const limitModel = db.prepare(`INSERT INTO model_cooldowns (rowid, profile, model, cooldown, known) VALUES (random(), ?, ?, ?, ?)
+      ON CONFLICT(profile, model) DO UPDATE SET rowid = excluded.rowid,
+        cooldown = CASE WHEN NOT excluded.known AND model_cooldowns.known AND model_cooldowns.cooldown > ? THEN model_cooldowns.cooldown ELSE excluded.cooldown END,
+        known = CASE WHEN NOT excluded.known AND model_cooldowns.known AND model_cooldowns.cooldown > ? THEN model_cooldowns.known ELSE excluded.known END`)
+    const clearKnownCooldown = db.prepare(`DELETE FROM cooldowns WHERE profile = ? AND rowid = ? AND known = 1
       AND (rate_limit_type IS NULL OR rate_limit_type IN (?, ?))`)
-    const clearKnownModelCooldown = db.prepare("DELETE FROM model_cooldowns WHERE profile = ? AND model = ? AND known = 1")
+    const clearKnownModelCooldown = db.prepare("DELETE FROM model_cooldowns WHERE profile = ? AND model = ? AND rowid = ? AND known = 1")
     const remember = db.prepare("INSERT OR REPLACE INTO continuations VALUES (?, ?)")
     const continuation = db.prepare("SELECT session FROM continuations WHERE directory = ?")
     const owner = db.prepare("SELECT profile FROM owners WHERE key = ?")
@@ -783,9 +787,11 @@ export function claudeIdle(dir: string, registration: string, since: number) {
   return !store.idleStmt.get(registration, since, registration, Date.now())
 }
 
+type ClaudeCooldowns = { retriesAt?: number, modelCooldowns?: Record<string, number> }
+
 // Active account and model cooldowns by registration, for status reports. Never creates the store.
 export function claudeCooldowns(dir: string, now = Date.now()) {
-  const active = new Map<string, { retriesAt?: number, modelCooldowns?: Record<string, number> }>()
+  const active = new Map<string, ClaudeCooldowns>()
   if (!lstatSync(join(dir, "claude-rotation.db"), { throwIfNoEntry: false })) return active
   const store = openStore(dir)
   const entry = (profile: string) => active.get(profile) ?? active.set(profile, {}).get(profile)!
@@ -803,10 +809,22 @@ function cooldownModel(model?: string) {
   return family && /^[a-z0-9]{1,32}$/.test(family) ? family : undefined
 }
 
+export function pollCooldowns(dir: string, registration: string, now = Date.now()) {
+  if (!lstatSync(join(dir, "claude-rotation.db"), { throwIfNoEntry: false })) return
+  const { db } = openStore(dir)
+  const rows = db.prepare(`SELECT '' AS model, CAST(rowid AS TEXT) AS id FROM cooldowns
+    WHERE profile = ? AND known = 1 AND cooldown > ?
+    UNION ALL SELECT model, CAST(rowid AS TEXT) FROM model_cooldowns
+    WHERE profile = ? AND known = 1 AND cooldown > ?`).all(registration, now, registration, now)
+  return new Map(rows.map(row => [String(row.model), String(row.id)]))
+}
+
 // Clears known usage-window cooldowns once a fresh plan-usage poll shows quota is available again.
+// `before` holds the ones recorded when the poll started: a limit reached since then is newer than its reading.
 export function reconcileClaudeCooldowns(
   dir: string,
   registration: string,
+  before: ReadonlyMap<string, string>,
   available: { session: boolean, week: boolean, models: Iterable<string> },
 ) {
   const path = join(dir, "claude-rotation.db")
@@ -814,11 +832,13 @@ export function reconcileClaudeCooldowns(
   const store = openStore(dir)
   maybeMaintain(store)
   runInTransaction(store.db, () => {
-    if (available.session || available.week)
-      store.clearKnownCooldown.run(registration, available.session ? "five_hour" : null, available.week ? "seven_day" : null)
+    const account = before.get("")
+    if (account && (available.session || available.week))
+      store.clearKnownCooldown.run(registration, account, available.session ? "five_hour" : null, available.week ? "seven_day" : null)
     for (const model of available.models) {
       const family = cooldownModel(model)
-      if (family) store.clearKnownModelCooldown.run(registration, family)
+      const cooldown = family && before.get(family)
+      if (cooldown) store.clearKnownModelCooldown.run(registration, family, cooldown)
     }
   })
 }
@@ -984,10 +1004,10 @@ function handleEvent(dir: string, input: ClaudeSelection): ClaudeSelectionResult
     const known = Number.isSafeInteger(reset) && reset > now
     const until = known ? reset : now + 15 * 60_000
     const family = cooldownModel(input.model)
-    if (family) store.limitModel.run(registration, family, until, Number(known), now)
+    if (family) store.limitModel.run(registration, family, until, Number(known), now, now)
     else {
       const type = input.rateLimitType
-      store.limit.run(registration, until, Number(known), type === "five_hour" || type === "seven_day" ? type : null, now)
+      store.limit.run(registration, until, Number(known), type === "five_hour" || type === "seven_day" ? type : null, now, now, now)
     }
   } else if (event === "started" && key && directory) {
     maybeMaintain(store, now)

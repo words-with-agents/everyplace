@@ -11,6 +11,9 @@ import { main } from "../cli/src/main.mjs"
 // @ts-expect-error plain JavaScript package
 import { checkPublishPaths, serveGithub } from "../cli/src/github.mjs"
 
+// @ts-expect-error plain JavaScript package
+import { rejection } from "../cli/src/rejection.mjs"
+
 const SECRET = "secret-commit-body"
 const rootTree = "1".repeat(40)
 const docsTree = "2".repeat(40)
@@ -40,7 +43,7 @@ function fakeGh(user = "Octo", bodies: Record<string, unknown> = {}) {
   return { calls, run }
 }
 
-async function session(requests: unknown[], options: { login?: string, repo?: string, user?: string, raw?: string[], files?: string[], bodies?: Record<string, unknown> } = {}) {
+async function session(requests: unknown[], options: { login?: string, repo?: string | string[], user?: string, raw?: string[], files?: string[], bodies?: Record<string, unknown> } = {}) {
   const gh = fakeGh(options.user, options.bodies)
   const input = new PassThrough()
   const output = new PassThrough()
@@ -69,13 +72,10 @@ test("initialize, tools/list and ping speak MCP over stdio", async () => {
   assert.equal(replies.length, 3)
   assert.equal(replies[0].result.protocolVersion, "2025-06-18")
   assert.ok(replies[0].result.capabilities.tools)
-  assert.deepEqual(replies[1].result.tools.map((tool: { name: string }) => tool.name), ["github_identity", "github_repo", "github_last_commit", "github_open_pulls", "github_pull", "github_search_pulls"])
+  assert.deepEqual(replies[1].result.tools.map((tool: { name: string }) => tool.name), ["github_identity", "github_repo", "github_last_commit", "github_open_pulls", "github_pull", "github_search_pulls", "github_open_issues", "github_issue", "github_runs", "github_run_jobs"])
   for (const tool of replies[1].result.tools) {
-    const integer = { type: "integer", minimum: 1 }
-    const fields = tool.name === "github_pull" ? { properties: { number: integer }, required: ["number"] }
-      : tool.name === "github_search_pulls" ? { properties: { title: { type: "string", minLength: 1, maxLength: 100 }, page: { ...integer, maximum: 50 } }, required: ["title"] }
-        : { properties: tool.name === "github_open_pulls" ? { page: integer } : {} }
-    assert.deepEqual(tool.inputSchema, { type: "object", ...fields, additionalProperties: false })
+    assert.equal(tool.inputSchema.additionalProperties, false)
+    assert.deepEqual(tool.inputSchema.properties.repo?.enum, tool.name === "github_identity" ? undefined : ["acme/widgets"])
     assert.equal(tool.annotations.readOnlyHint, true)
     assert.equal(typeof tool.annotations.title, "string")
     assert.equal(tool.title, undefined)
@@ -97,6 +97,10 @@ test("gateway searches find GitHub pull request tools by full name or abbreviati
     ["search github pull requests", "github_search_pulls"],
     ["github search PRs", "github_search_pulls"],
     ["github search PR titles", "github_search_pulls"],
+    ["github issues", "github_open_issues"],
+    ["github issue comments", "github_issue"],
+    ["github actions workflow runs", "github_runs"],
+    ["github job timings", "github_run_jobs"],
   ]) {
     assert.equal(rankEntries(entries, query)[0]?.label, `github.${name}`, query)
   }
@@ -178,7 +182,7 @@ test("a different signed-in account is refused before any repository read", asyn
   assert.ok(!text.includes("acme/widgets"))
 })
 
-test("tools take no arguments, so no other repository, host or command can be asked for", async () => {
+test("no other repository, host or command can be asked for", async () => {
   const { replies, calls } = await session([
     call(1, "github_repo", { repo: "other/thing" }),
     call(2, "github_identity", { hostname: "evil.example" }),
@@ -190,6 +194,44 @@ test("tools take no arguments, so no other repository, host or command can be as
   assert.equal(replies[3].error.code, -32602)
   assert.equal(replies[4].error.code, -32602)
   assert.equal(calls.length, 0)
+})
+
+test("a read can name any repository passed as --repo, and none besides", async () => {
+  const gadgets = { ...repoBody, full_name: "acme/gadgets" }
+  const { replies, calls } = await session([
+    rpc(1, "tools/list"), call(2, "github_repo"), call(3, "github_repo", { repo: "acme/gadgets" }), call(4, "github_repo", { repo: "acme/secret" }),
+    call(5, "github_read_file", { path: "README.md", repo: "acme/gadgets" }),
+  ], { repo: ["acme/widgets", "acme/gadgets"], files: ["README.md"], bodies: { "repos/acme/gadgets": gadgets } })
+  const byId = [...replies].sort((a, b) => a.id - b.id)
+  for (const tool of byId[0].result.tools) {
+    const pinned = ["github_identity", "github_read_file"].includes(tool.name)
+    assert.deepEqual(tool.inputSchema.properties.repo?.enum, pinned ? undefined : ["acme/widgets", "acme/gadgets"], tool.name)
+  }
+  assert.deepEqual([payload(byId[1]).fullName, payload(byId[2]).fullName], ["acme/widgets", "acme/gadgets"])
+  assert.deepEqual([byId[3].error.code, byId[4].error.code], [-32602, -32602])
+  assert.deepEqual(calls.map(args => args.at(-1)).sort(), ["repos/acme/gadgets", "repos/acme/widgets", "user", "user"])
+})
+
+test("a missing permission and a missing item are named, without GitHub's own text", async () => {
+  for (const [status, reason] of [[403, /GitHub refused this read .*403.*lacks a permission/], [404, /^404: .*cannot see it/]] as const) {
+    const input = new PassThrough()
+    const output = new PassThrough()
+    const run = async (args: string[]) => {
+      if (args.at(-1) === "user") return JSON.stringify({ login: "octo" })
+      throw Object.assign(new Error("Command failed"), { stderr: `gh: Resource not accessible ${SECRET} (HTTP ${status})` })
+    }
+    const done = serveGithub({ login: "octo", repo: "acme/widgets", input, output, run })
+    input.end(JSON.stringify(call(1, "github_runs")) + "\n")
+    await done
+    const { result } = JSON.parse(output.read().toString())
+    assert.equal(result.isError, true)
+    if (status === 403) {
+      // The gateway screens tool failures before showing them to the agent.
+      assert.deepEqual(rejection(result), { code: "GITHUB_PERMISSION_DENIED", reason: result.content[0].text })
+    }
+    assert.match(result.content[0].text, reason)
+    assert.ok(!result.content[0].text.includes(SECRET))
+  }
 })
 
 test("protocol errors: bad JSON, bad request, unknown method and tool", async () => {
@@ -233,7 +275,7 @@ test("gh failures return a fixed message, never the raw error", async () => {
   assert.ok(!text.includes(SECRET))
 })
 
-test("everyplace github accepts one valid login and one owner/name repo", async () => {
+test("everyplace github accepts one valid login and only owner/name repos", async () => {
   const none = new PassThrough().end()
   const output = new PassThrough()
   const bad = [
@@ -242,6 +284,7 @@ test("everyplace github accepts one valid login and one owner/name repo", async 
     ["github", "--login", "octo", "--repo", "../etc"], ["github", "--login=-bad", "--repo", "acme/widgets"],
     ["github", "--login", "octo", "--repo", "acme/widgets", "--server", "https://x"],
     ["github", "--login", "octo", "--repo", "acme/widgets", "extra"],
+    ["github", "--login", "octo", "--repo", "acme/widgets", "--repo", "acme/*"],
     ["github", "--login", "octo", "--repo", "acme/widgets", "--peer", "other"],
   ]
   for (const argv of bad) await assert.rejects(main(argv, { input: none, output }), /everyplace github --login/)
@@ -466,15 +509,17 @@ test("cached Git trees and blobs skip repeat fetches but still verify identity a
   ])
 })
 
-test("everyplace github accepts repeated --file and still rejects unrelated options", async () => {
+test("everyplace github accepts repeated --repo and --file and still rejects unrelated options", async () => {
   const output = new PassThrough()
   let text = ""
   output.on("data", (chunk) => (text += chunk))
   const input = new PassThrough()
-  const done = main(["github", "--login", "octo", "--repo", "acme/widgets", "--file", "README.md", "--file", "docs/guide.md"], { input, output })
+  const done = main(["github", "--login", "octo", "--repo", "acme/widgets", "--repo", "acme/gadgets", "--file", "README.md", "--file", "docs/guide.md"], { input, output })
   input.end(JSON.stringify(rpc(1, "tools/list")) + "\n")
   await done
-  assert.deepEqual(JSON.parse(text).result.tools.at(-1).inputSchema.properties.path.enum, selected)
+  const { tools } = JSON.parse(text).result
+  assert.deepEqual(tools.at(-1).inputSchema.properties.path.enum, selected)
+  assert.deepEqual(tools[1].inputSchema.properties.repo.enum, ["acme/widgets", "acme/gadgets"])
   await assert.rejects(main(["github", "--login", "octo", "--repo", "acme/widgets", "--file", "../x"], { input: new PassThrough().end(), output: new PassThrough() }), /everyplace github/)
   await assert.rejects(main(["github", "--login", "octo", "--repo", "acme/widgets", "--file", "a", "--name", "x"], { input: new PassThrough().end(), output: new PassThrough() }), /everyplace github/)
 })
@@ -499,17 +544,44 @@ const pullPath = "repos/acme/widgets/pulls/42"
 const checksPath = `repos/acme/widgets/commits/${rootTree}/check-runs?filter=latest&per_page=100`
 const check = { url: "https://api.github.com/repos/acme/widgets/check-runs/1", head_sha: rootTree, status: "completed", conclusion: "success", output: { text: SECRET } }
 
-test("PR checks are counted on the current head in the pinned base repo without output or descriptions", async () => {
+test("PR checks are counted on the current head in the pinned base repo without logs or descriptions", async () => {
   const runs = [check, { ...check, conclusion: "failure" }, { ...check, conclusion: "skipped" }, { ...check, status: "queued", conclusion: null }]
   const bodies = { [pullPath]: { ...pull, state: "closed", draft: false, merged: true }, [checksPath]: { total_count: 4, check_runs: runs } }
   const { calls, replies, text } = await session([call(1, "github_pull", { number: 42 })], { bodies })
   assert.deepEqual(payload(replies[0]), {
     number: 42, title: "Test change", state: "merged", draft: false, url: "https://github.com/acme/widgets/pull/42", headSha: rootTree,
     checks: { total: 4, truncated: false, pending: 1, conclusions: { success: 1, failure: 1, skipped: 1 } },
+    failed: [{ name: null, app: null, conclusion: "failure", title: null, summary: null, annotations: [] }],
   })
   assert.deepEqual(calls.map(args => args.at(-1)), ["user", pullPath, checksPath])
   for (const args of calls) assert.deepEqual(args.slice(0, 5), ["api", "--hostname", "github.com", "--method", "GET"])
   assert.ok(!text.includes(SECRET) && !text.includes("fork/widgets"))
+})
+
+test("a failed PR check carries its summary and annotations", async () => {
+  const failed = {
+    ...check, id: 7, name: "review", app: { name: "Reviewer" }, conclusion: "failure", html_url: "https://github.com/acme/widgets/runs/7",
+    output: { title: "Failed", summary: "Network error; retrying the pass.", annotations_count: 1, text: SECRET },
+  }
+  const annotation = { path: "src/a.ts", start_line: 3, annotation_level: "failure", message: "Unused variable", raw_details: SECRET }
+  const { replies, text } = await session([call(1, "github_pull", { number: 42 })], { bodies: {
+    [pullPath]: pull, [checksPath]: { total_count: 2, check_runs: [check, failed] },
+    "repos/acme/widgets/check-runs/7/annotations?per_page=20": [annotation],
+  } })
+  assert.deepEqual(payload(replies[0]).failed, [{
+    name: "review", app: "Reviewer", conclusion: "failure", url: "https://github.com/acme/widgets/runs/7", title: "Failed", summary: "Network error; retrying the pass.",
+    annotations: [{ path: "src/a.ts", line: 3, level: "failure", message: "Unused variable" }],
+  }])
+  assert.ok(!text.includes(SECRET))
+  const partial = await session([call(1, "github_pull", { number: 42 })], { bodies: {
+    [pullPath]: pull, [checksPath]: { total_count: 2, check_runs: [check, failed] },
+  } })
+  const result = payload(partial.replies[0])
+  assert.equal(result.checks.total, 2)
+  assert.equal(result.failed[0].summary, failed.output.summary)
+  assert.equal(result.failed[0].annotations, null)
+  assert.match(result.failed[0].annotationError, /could not read/)
+  assert.ok(!partial.text.includes(SECRET))
 })
 
 test("partial check pages and missing checks cannot look like complete results", async () => {
@@ -541,6 +613,91 @@ test("PR tools reject other identities, repos, numbers, invalid heads and extra 
   const { calls, replies } = await session(invalid)
   assert.ok(replies.every(reply => reply.error.code === -32602))
   assert.equal(calls.length, 0)
+})
+
+const apiRepo = "https://api.github.com/repos/acme/widgets"
+const issue = {
+  repository_url: apiRepo, number: 8, title: "Broken widget", state: "closed", state_reason: "completed", user: { login: "ana", email: SECRET }, labels: [{ name: "bug" }],
+  comments: 1, created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-02T00:00:00Z", html_url: "https://github.com/acme/widgets/issues/8", body: "It breaks",
+}
+const issueFields = {
+  number: 8, title: "Broken widget", state: "closed", stateReason: "completed", author: "ana", labels: ["bug"],
+  comments: 1, createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-02T00:00:00Z", url: "https://github.com/acme/widgets/issues/8",
+}
+
+test("open issues come from the configured repository without pull requests", async () => {
+  const path = "search/issues?q=repo%3Aacme%2Fwidgets+is%3Aissue+is%3Aopen&sort=created&per_page=20&page=1"
+  const list = (item: unknown) => session([call(1, "github_open_issues")], { bodies: { [path]: { total_count: 1, incomplete_results: false, items: [item] } } })
+  const { replies, text } = await list({ ...issue, state: "open", state_reason: null })
+  assert.deepEqual(payload(replies[0]), { total: 1, incomplete: false, issues: [{ ...issueFields, state: "open", stateReason: null }] })
+  assert.ok(!text.includes(SECRET))
+  assert.equal((await list({ ...issue, repository_url: "https://api.github.com/repos/other/widgets" })).replies[0].result.isError, true)
+})
+
+test("an issue comes with comments and linked pull requests, and only a count of references from other repositories", async () => {
+  const at = "2026-01-02T00:00:00Z"
+  const reference = (repo: string, title: string) => ({ event: "cross-referenced", actor: { login: "bo" }, created_at: at, source: { issue: {
+    repository_url: `https://api.github.com/repos/${repo}`, number: 9, title, state: "closed", html_url: `https://github.com/${repo}/pull/9`, pull_request: { merged_at: at },
+  } } })
+  const events = [
+    { event: "commented", actor: { login: "bo" }, created_at: at, body: "a".repeat(4001) }, { event: "labeled", actor: { login: "bo" }, created_at: at },
+    reference("acme/gadgets", "Fix widget"), reference("acme/private", SECRET), { event: "closed", actor: { login: "ana" }, created_at: at },
+  ]
+  const path = "repos/acme/widgets/issues/8"
+  const read = (page: number, bodies: Record<string, unknown>) => session([call(1, "github_issue", { number: 8, page })], { repo: ["acme/widgets", "acme/gadgets"], bodies })
+  const { replies, text } = await read(1, { [path]: issue, [`${path}/timeline?per_page=30&page=1`]: events })
+  assert.deepEqual(payload(replies[0]), {
+    ...issueFields, body: "It breaks", hiddenReferences: 1, more: false,
+    timeline: [
+      { type: "comment", by: "bo", at, body: `${"a".repeat(4000)}\n[Cut at 4000 characters]` },
+      { type: "pull", by: "bo", at, repo: "acme/gadgets", number: 9, title: "Fix widget", state: "merged", url: "https://github.com/acme/gadgets/pull/9" },
+      { type: "closed", by: "ana", at },
+    ],
+  })
+  assert.ok(!text.includes(SECRET) && !text.includes("acme/private"))
+  const full = await read(2, { [path]: issue, [`${path}/timeline?per_page=30&page=2`]: Array(30).fill(events[1]) })
+  assert.equal(payload(full.replies[0]).more, true)
+  // GitHub also returns pull requests from the issues endpoint.
+  const pull = await read(1, { [path]: { ...issue, pull_request: {}, body: SECRET }, [`${path}/timeline?per_page=30&page=1`]: [] })
+  assert.equal(pull.replies[0].result.isError, true)
+  assert.ok(!pull.text.includes(SECRET))
+  assert.equal(pull.calls.length, 2)
+  // GitHub answers with the new repository after an issue is transferred.
+  const moved = await read(1, { [path]: { ...issue, repository_url: "https://api.github.com/repos/acme/private" } })
+  assert.equal(moved.replies[0].result.isError, true)
+  assert.equal(moved.calls.length, 2)
+})
+
+test("workflow runs and their jobs report times for each job and step", async () => {
+  const run = {
+    id: 5, url: `${apiRepo}/actions/runs/5`, name: "CI", event: "pull_request", head_branch: "fix", head_sha: rootTree, status: "completed", conclusion: "success", run_attempt: 1,
+    created_at: "2026-01-01T00:00:00Z", run_started_at: "2026-01-01T00:00:01Z", updated_at: "2026-01-01T00:02:00Z", head_commit: { message: SECRET },
+  }
+  const job = {
+    id: 6, url: `${apiRepo}/actions/jobs/6`, name: "test", status: "completed", conclusion: "success", started_at: "2026-01-01T00:00:10Z", completed_at: "2026-01-01T00:01:40Z", runner_name: SECRET,
+    steps: [
+      { name: "Install", conclusion: "success", started_at: "2026-01-01T00:00:10Z", completed_at: "2026-01-01T00:00:33Z" },
+      { name: "Deploy", conclusion: "skipped", started_at: "2026-01-01T00:01:41Z", completed_at: "2026-01-01T00:01:40Z" },
+      { name: "Report", conclusion: null, started_at: null, completed_at: null },
+    ],
+  }
+  const runsPath = "repos/acme/widgets/actions/runs?event=pull_request&per_page=50&page=1"
+  const jobsPath = "repos/acme/widgets/actions/runs/5/jobs?per_page=30&page=1"
+  const requests = [call(1, "github_runs", { event: "pull_request" }), call(2, "github_run_jobs", { run: 5 })]
+  const { replies, text } = await session(requests, { bodies: { [runsPath]: { total_count: 1, workflow_runs: [run] }, [jobsPath]: { total_count: 1, jobs: [job] } } })
+  const byId = [...replies].sort((a, b) => a.id - b.id)
+  assert.deepEqual(payload(byId[0]), { total: 1, runs: [{
+    id: 5, workflow: "CI", event: "pull_request", branch: "fix", headSha: rootTree, status: "completed", conclusion: "success", attempt: 1,
+    createdAt: "2026-01-01T00:00:00Z", startedAt: "2026-01-01T00:00:01Z", updatedAt: "2026-01-01T00:02:00Z",
+  }] })
+  assert.deepEqual(payload(byId[1]), { total: 1, jobs: [{
+    id: 6, name: "test", status: "completed", conclusion: "success", startedAt: "2026-01-01T00:00:10Z", completedAt: "2026-01-01T00:01:40Z", seconds: 90,
+    steps: [{ name: "Install", conclusion: "success", seconds: 23 }, { name: "Deploy", conclusion: "skipped", seconds: 0 }, { name: "Report", conclusion: null, seconds: null }],
+  }] })
+  assert.ok(!text.includes(SECRET))
+  const invalid = await session([call(1, "github_runs", { event: "push&actor=x" }), call(2, "github_run_jobs"), call(3, "github_run_jobs", { run: "5/../6" })])
+  assert.ok(invalid.replies.every(reply => reply.error.code === -32602))
+  assert.equal(invalid.calls.length, 0)
 })
 
 test("title search uses a quoted phrase in the pinned repository and returns only PR summaries", async () => {
