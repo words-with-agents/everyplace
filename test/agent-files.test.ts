@@ -491,3 +491,17 @@ test("a block the person edits after a power cut stays theirs", (t) => {
   assert.deepEqual(sync("Run builds with fj.").held.map((held: { path: string }) => held.path), [claude])
   assert.match(readFileSync(claude, "utf8"), /Run tests with make\./)
 })
+
+test("recovery keeps pending instructions in an inactive Claude directory", (t) => {
+  const { home, store, claude, sync } = setup(t)
+  sync("Original")
+  const restore = powerCut(t, store)
+  assert.throws(() => sync("Interrupted"), /power cut/)
+  restore()
+
+  const other = join(home, "other")
+  mkdirSync(other)
+  apply({ home, store, env: { CLAUDE_CONFIG_DIR: other }, items: [instruction("Elsewhere")] })
+  assert.deepEqual(sync("Returned").held, [])
+  assert.match(readFileSync(claude, "utf8"), /Returned/)
+})

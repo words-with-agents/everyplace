@@ -727,7 +727,8 @@ test("a turn that was running when the reader stopped is reported ended after th
   await enable(where)
   site.feed.push([200, { events: [event(1, "ev-1", { session: "claude:abc" })], cursor: 1 }])
   const first = reader(t, where, { handle: busySession().handle })
-  await until(() => site.acks().length === 1)
+  // The server sees the ack before the reader processes its response.
+  await until(() => site.reads().at(-1)?.query.get("after") === "1")
   await first.feed.stop()
   assert.deepEqual(JSON.parse(readFileSync(appFiles(where, site.origin).queue, "utf8")).turns, [{ id: "ev-1", session: "claude:abc" }])
 
@@ -745,7 +746,8 @@ test("after a restart, a session whose turn process still runs stays busy until 
   await enable(where)
   site.feed.push([200, { events: [event(1, "ev-1", { session: "claude:abc" })], cursor: 1 }])
   const first = reader(t, where, { handle: busySession(4242).handle })
-  await until(() => site.acks().length === 1)
+  // The server sees the ack before the reader processes its response.
+  await until(() => site.reads().at(-1)?.query.get("after") === "1")
   await first.feed.stop()
 
   const alive = Promise.withResolvers()

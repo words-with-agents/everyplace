@@ -92,11 +92,11 @@ const NOTES = {
  * the agent's folder is somewhere else this time, keeps its entry: without it the block would later
  * look like the user's edit.
  *
- * `intend(file, hash)` is called before a file changes, with the hash of the block it will hold or
- * `null` for none, and must save that. `intended` is what a sync that lost power saved: a file in
+ * `intend(file, hash, ours)` is called before a file changes, with the hash of the block it will hold or
+ * `null` for none, and the recovered ownership before the change. `intended` is what a sync that lost power saved: a file in
  * that state is Everyplace's work and not the user's edit.
  */
-export function writeGlobalInstructions({ texts, home, env, previous = {}, intended = {}, intend, report }) {
+export function writeGlobalInstructions({ texts, home, env, previous = {}, intended = {}, intend, settled, report }) {
   const next = { ...previous }
   for (const agent of Object.keys(AGENTS)) {
     let file = locations(agent, home, env).instructions?.file
@@ -111,6 +111,7 @@ export function writeGlobalInstructions({ texts, home, env, previous = {}, inten
       if (outcome.removed) report.removed.push(file)
       if (outcome.next !== undefined) next[file] = outcome.next
       else delete next[file]
+      if (!outcome.held) settled?.(file)
     } catch (error) {
       report.held.push({ path: file, note: `couldn't update it (${error.code ?? error.message})` })
     }
@@ -166,7 +167,7 @@ function writeBlock({ file, text, ours, home, intended, intend }) {
     if (!block && !saved && !after) before = before.replace(/\n\n$/, "\n")
     updated = before + block + after
   }
-  intend?.(file, block ? hash(bytes(block)) : null)
+  intend?.(file, block ? hash(bytes(block)) : null, ours)
   if (!updated && (saved === "new" || !saved)) {
     rmSync(file)
     return { removed: true }

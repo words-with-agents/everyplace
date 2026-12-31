@@ -387,14 +387,19 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
     .filter(item => item.kind === "instruction" && files.has(`instructions/${item.name}`) && !item.disabledAgents?.includes(agent))
     .map(item => item.body).join("\n\n")]))
   // The record of each block is saved at the end. Until then this says which files the sync is changing.
-  const globalPending = {}
+  // Keep unvisited paths across config changes. A second interruption must also
+  // preserve the recovered hash until its replacement reaches disk.
+  const globalPending = { ...manifest.globalPending }
+  const checkpoint = { ...manifest.global }
+  const remaining = { ...manifest.globalPending }
   let savedManifest = rawManifest
-  const intend = (file, block) => {
+  const intend = (file, block, ours) => {
+    checkpoint[file] = ours
     globalPending[file] = block
-    savedManifest = JSON.stringify({ ...manifest, globalPending }, null, 2) + "\n"
+    savedManifest = JSON.stringify({ ...manifest, global: checkpoint, globalPending }, null, 2) + "\n"
     writeFile(manifestPath, savedManifest)
   }
-  const nextGlobal = writeGlobalInstructions({ texts, home, env, previous: manifest.global, intended: manifest.globalPending, intend, report })
+  const nextGlobal = writeGlobalInstructions({ texts, home, env, previous: manifest.global, intended: manifest.globalPending, intend, settled: file => { delete remaining[file] }, report })
   if (project) {
     // Only the local watcher chooses a project. No path or command comes from the website.
     const servers = agent => items.filter(item => item.kind === "connection" && !item.disabledAgents?.includes(agent)).map(({ id, body }) => ({
@@ -725,7 +730,7 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
     && (pendingSidecars.length === 0 && manifest.pendingSidecars.length === 0)
     && sameFlatRecord(nextGlobal, manifest.global)
   if (!canSkipManifestSerialize) {
-    const nextManifest = JSON.stringify({ skillsOnly, files: nextFiles, links: nextLinks, modes: nextModes, sidecarRequirements: nextRequirements, pendingSidecars, global: nextGlobal }, null, 2) + "\n"
+    const nextManifest = JSON.stringify({ skillsOnly, files: nextFiles, links: nextLinks, modes: nextModes, sidecarRequirements: nextRequirements, pendingSidecars, global: nextGlobal, globalPending: Object.keys(remaining).length ? remaining : undefined }, null, 2) + "\n"
     if (nextManifest !== savedManifest) writeFile(manifestPath, nextManifest)
   }
   // Unpair needs both the old targets and the manifest even if a swap is interrupted.
