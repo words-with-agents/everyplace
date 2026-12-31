@@ -26,8 +26,16 @@ export const publishTools = [
   "create_skill", "update_instruction", "get_agent_settings", "set_history_retention", "set_agent_setting", "update_skill",
 ] as const
 
-/** Every tool the hosted connector can list, in the order it lists them. */
+/** Built-in tools the hosted connector lists, in the order it lists them. */
 export const hostedTools = [
   "list_workspaces", "search_skills", "get_skill", "list_connections", "list_computers", "get_doctor", "list_history", "get_usage", "get_actions",
   ...workflowTools.map(item => item.name), "get_my_limitations", "get_limitations", reportTool.name, ...publishTools,
 ] as const
+
+/** The connector adds these separately when connected services are enabled. */
+export const serviceToolNames = {
+  search: "search_services",
+  read: "read_service",
+  write: "write_service",
+  approval: "check_approval",
+} as const

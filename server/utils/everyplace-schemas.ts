@@ -7,7 +7,7 @@ import { ModelDefaults, ModelReport, ModelTarget } from "../../shared/model-sett
 import { computerIcons } from "../../shared/computer-activity.ts"
 import { connectionUrlError } from "../../shared/connection-url.ts"
 import * as v from "valibot"
-import { hostedTools } from "../../shared/mcp-tools.ts"
+import { hostedTools, serviceToolNames } from "../../shared/mcp-tools.ts"
 import { FILE_NAME, ImportProfile, MAX_BODY, SKILL_NAME } from "../../shared/item-rules.ts"
 import { agentIds } from "../../shared/agents.ts"
 import { AccountQuota, AccountSelection, accountAlias } from "../../shared/account-selection.ts"
@@ -398,7 +398,7 @@ export const Contribution = v.strictObject({
   tool: v.picklist([
     // The local gateway's own tools, kept by hand, then every tool the hosted connector lists.
     "search", "describe", "call", "execute", "skills", "write", "request_access", "get_local_usage", "get_decisions", "share_usage",
-    "get_my_actions", "get_claude_fallback", "set_claude_fallback", ...hostedTools,
+    "get_my_actions", "get_claude_fallback", "set_claude_fallback", ...hostedTools, ...Object.values(serviceToolNames),
   ].map(name => `everyplace.${name}` as const)),
   enabled: v.boolean(),
 })
