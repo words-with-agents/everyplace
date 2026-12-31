@@ -47,6 +47,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       })
       return reply({ rateLimits: { primary: { usedPercent: 35, windowDurationMins: 300, resetsAt: 1900000000 }, secondary: { usedPercent: 100, windowDurationMins: 10080 } } })
     case "model/list":
+      if (process.env.SCENARIO === "repeated-cursor") return reply({ data: [{ id: "model", model: "fixture" }], nextCursor: "same" })
       if (process.env.SCENARIO === "inspect-degraded") return send({ id, error: { message: "Catalog failed" } })
       if (process.env.SCENARIO === "inspect-parallel" && !params.cursor) {
         parallelPending.push(() => reply({ data: [{ id: "model", model: "fixture" }], nextCursor: "next" }))

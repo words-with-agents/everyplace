@@ -2,7 +2,7 @@
  * Driver-independent launch, event and attachment helpers. A host-provided
  * environment is complete, including when a launcher forwards it over SSH.
  */
-import { spawn } from "node:child_process"
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process"
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, parse } from "node:path"
@@ -108,6 +108,22 @@ export function attachments() {
   }
 }
 
+/**
+ * Ends a harness whose stdin is closed: SIGTERM after 500 ms, SIGKILL after 2.5 s. A server that the harness started
+ * can outlive it and hold its output open, so 500 ms after the harness is gone its output is dropped.
+ */
+export async function endProcess(child: ChildProcessWithoutNullStreams, closed: Promise<void>) {
+  const timers = [setTimeout(() => child.kill("SIGTERM"), 500), setTimeout(() => child.kill("SIGKILL"), 2500)]
+  const ended = () => timers.push(setTimeout(() => {
+    child.stdout.destroy()
+    child.stderr.destroy()
+  }, 500))
+  if (child.exitCode !== null || child.signalCode !== null) ended()
+  else child.once("exit", ended)
+  try { await closed }
+  finally { for (const timer of timers) clearTimeout(timer) }
+}
+
 export function launchProcess(options: InspectOptions, command: string, args: string[], cwd?: string) {
   const { signal, environment } = options
   signal?.throwIfAborted()
@@ -124,12 +140,7 @@ export function launchProcess(options: InspectOptions, command: string, args: st
     if (closing) return closing
     signal?.removeEventListener("abort", close)
     child.stdin.end()
-    const terminate = setTimeout(() => child.kill("SIGTERM"), 500)
-    const kill = setTimeout(() => child.kill("SIGKILL"), 2500)
-    return closing = finished.finally(() => {
-      clearTimeout(terminate)
-      clearTimeout(kill)
-    })
+    return closing = endProcess(child, finished)
   }
   signal?.addEventListener("abort", close, { once: true })
   return { child, spawned, close }

@@ -37,6 +37,11 @@ test("inspects auth, quota windows and model names without starting a thread", a
   expect((await frames()).map(frame => frame.method)).not.toContain("thread/start")
 })
 
+test("a model list that repeats its cursor does not keep the inspection waiting", async () => {
+  const { options } = await fixture("repeated-cursor")
+  expect(await nativeCodex.inspect(options)).toMatchObject({ auth: { status: "authenticated" }, models: undefined })
+})
+
 test("passes inline images, MCP headers and Skill roots and steers only the current turn", async () => {
   const { options, frames } = await fixture()
   const session = await nativeCodex.open({

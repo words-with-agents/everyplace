@@ -12,6 +12,7 @@ import { attachments, inspectError, string, type Driver } from "./shared.js"
 
 async function catalog(rpc: CodexConnection) {
   const models = []
+  const seen = new Set<unknown>()
   let cursor
   do {
     const page = await rpc.request("model/list", { cursor, includeHidden: true })
@@ -22,6 +23,8 @@ async function catalog(rpc: CodexConnection) {
       if (typeof slug === "string") models.push({ slug, aliases: typeof model.id === "string" ? [model.id] : [] })
     }
     cursor = page.nextCursor
+    if (seen.has(cursor)) throw new Error("Repeated Codex model cursor")
+    seen.add(cursor)
   } while (cursor)
   return models
 }

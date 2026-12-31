@@ -6,6 +6,7 @@
 import { spawn } from "node:child_process"
 import { createInterface } from "node:readline"
 import { ReadableStream, type ReadableStreamDefaultController } from "node:stream/web"
+import { endProcess } from "./shared.js"
 
 export interface CodexLaunch {
   command: string
@@ -114,13 +115,7 @@ export function connectCodex({ command, args, environment, signal }: CodexLaunch
       signal?.removeEventListener("abort", abort)
       fail(new Error("Codex app-server closed"))
       child.stdin.end()
-      const terminate = setTimeout(() => child.kill("SIGTERM"), 500)
-      const kill = setTimeout(() => child.kill("SIGKILL"), 2500)
-      try { await closed }
-      finally {
-        clearTimeout(terminate)
-        clearTimeout(kill)
-      }
+      await endProcess(child, closed)
     },
   }
 }
