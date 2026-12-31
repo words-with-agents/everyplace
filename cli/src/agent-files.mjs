@@ -5,7 +5,7 @@
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs"
 import { join, relative } from "node:path"
 import { agentLocations } from "whohosts/paths"
-import { fileStamp, hash, manifestFile, realNow, stampOf, writeFile } from "./files.mjs"
+import { fileStamp, hash, manifestFile, realNow, stampOf, flushParent, writeDurableFile } from "./files.mjs"
 import { containsSecret } from "./redaction.mjs"
 
 /** Everyplace's agent ids (app/utils/agents.ts) and the whohosts id of each. */
@@ -91,8 +91,12 @@ const NOTES = {
  * goes to `report.held` and never makes the sync a conflict. A file this run doesn't visit, because
  * the agent's folder is somewhere else this time, keeps its entry: without it the block would later
  * look like the user's edit.
+ *
+ * `intend(file, hash, ours)` is called before a file changes, with the hash of the block it will hold or
+ * `null` for none, and the recovered ownership before the change. `intended` is what a sync that lost power saved: a file in
+ * that state is Everyplace's work and not the user's edit.
  */
-export function writeGlobalInstructions({ texts, home, env, previous = {}, report }) {
+export function writeGlobalInstructions({ texts, home, env, previous = {}, intended = {}, intend, settled, report }) {
   const next = { ...previous }
   for (const agent of Object.keys(AGENTS)) {
     let file = locations(agent, home, env).instructions?.file
@@ -101,12 +105,13 @@ export function writeGlobalInstructions({ texts, home, env, previous = {}, repor
     try {
       const at = instructionsAt(agent, home, env)
       file = at.instructions.file
-      const outcome = writeBlock({ file, text, ours: previous[file], home: at.home })
+      const outcome = writeBlock({ file, text, ours: previous[file], home: at.home, intended: intended[file], intend })
       if (outcome.held) report.held.push({ path: file, note: NOTES[outcome.held] })
       if (outcome.wrote) report.written.push(file)
       if (outcome.removed) report.removed.push(file)
       if (outcome.next !== undefined) next[file] = outcome.next
       else delete next[file]
+      if (!outcome.held) settled?.(file, outcome)
     } catch (error) {
       report.held.push({ path: file, note: `couldn't update it (${error.code ?? error.message})` })
     }
@@ -115,11 +120,12 @@ export function writeGlobalInstructions({ texts, home, env, previous = {}, repor
 }
 
 // A previous sync may have used a different agent config directory.
-export function removeGlobalInstructions(previous = {}) {
-  for (const [file, ours] of Object.entries(previous)) {
-    if (!ours) continue
+export function removeGlobalInstructions(previous = {}, intended = {}) {
+  for (const file of new Set([...Object.keys(previous), ...Object.keys(intended)])) {
+    const ours = previous[file]
+    if (!ours && !intended[file]) continue
     try {
-      writeBlock({ file, ours, text: "" })
+      writeBlock({ file, ours, text: "", intended: intended[file] })
     } catch (error) {
       if (error.code === "ENOTDIR" && error.syscall === "lstat" && error.path === file) continue
       throw new Error(`Everyplace's instructions are still in ${file}: couldn't update it (${error.code ?? error.message}). Run unpair again.`, { cause: error })
@@ -127,14 +133,16 @@ export function removeGlobalInstructions(previous = {}) {
   }
 }
 
-function writeBlock({ file, text, ours, home }) {
-  if (!text && !ours) return {}
-  if (ours === undefined && !existsSync(home)) return {}
+function writeBlock({ file, text, ours, home, intended, intend }) {
+  if (!text && !ours && !intended) return {}
+  if (ours === undefined && !intended && !existsSync(home)) return {}
   const stat = lstatSync(file, { throwIfNoEntry: false })
   // One character per byte, so the user's text goes back as it was in any encoding.
   const current = stat?.isFile() ? readFileSync(file, "latin1") : ""
   const match = current.match(BLOCK)
   const found = match?.[0]
+  // A sync lost power after it changed this file and before it recorded the change.
+  if (intended !== undefined && intended === (found ? hash(bytes(found)) : null)) ours = intended ?? undefined
   const separator = "\n".repeat(!current || /(?:\r?\n){2}$/.test(current) ? 0 : current.endsWith("\n") ? 1 : 2)
   const saved = found?.split("\n", 1)[0].match(SEPARATOR)?.[1]
   const header = found && !saved ? `${BEGIN} -->` : `${BEGIN} separator=${saved ?? (stat ? separator.length : "new")} -->`
@@ -159,11 +167,20 @@ function writeBlock({ file, text, ours, home }) {
     if (!block && !saved && !after) before = before.replace(/\n\n$/, "\n")
     updated = before + block + after
   }
+  intend?.(file, block ? hash(bytes(block)) : null, ours)
+  // Saving the manifest and staging the replacement can take long enough for an edit.
+  const checkUnchanged = () => {
+    const latest = lstatSync(file, { throwIfNoEntry: false })
+    if (stat ? !latest?.isFile() || readFileSync(file, "latin1") !== current : latest)
+      throw new Error("file changed during sync")
+  }
   if (!updated && (saved === "new" || !saved)) {
+    checkUnchanged()
     rmSync(file)
+    flushParent(file)
     return { removed: true }
   }
-  writeFile(file, bytes(updated), stat ? stat.mode & 0o7777 : undefined)
+  writeDurableFile(file, bytes(updated), stat ? stat.mode & 0o7777 : undefined, checkUnchanged)
   return { wrote: true, next: block ? hash(bytes(block)) : undefined }
 }
 

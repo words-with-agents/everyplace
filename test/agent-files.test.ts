@@ -436,3 +436,166 @@ test("agentFiles reuses memory summary within memoryTtlMs, refreshes after expir
   const refreshed = agentFiles({ home, env: {}, memoryTtlMs: 300_000 })[1]
   assert.deepEqual([refreshed.memory.folders, refreshed.memory.files, refreshed.memory.bytes], [3, 4, 20])
 })
+
+/** The next sync changes the agents' files and loses power before it records what it wrote. */
+function powerCut(t: TestContext, store: string) {
+  const rename = fs.renameSync
+  const cut = t.mock.method(fs, "renameSync", (from: fs.PathLike, to: fs.PathLike) => {
+    if (to === join(store, ".everyplace-manifest.json") && !readFileSync(from, "utf8").includes("globalPending")) throw new Error("power cut")
+    rename(from, to)
+  })
+  syncBuiltinESMExports()
+  const restore = () => {
+    cut.mock.restore()
+    syncBuiltinESMExports()
+  }
+  t.after(restore)
+  return restore
+}
+
+test("a block written just before a power cut is still Everyplace's", (t) => {
+  const { store, claude, codex, sync } = setup(t)
+  writeFileSync(claude, "# Mine\n")
+  sync("Run tests with fj.")
+
+  let restore = powerCut(t, store)
+  assert.throws(() => sync("Run tests with fj --light."), /power cut/)
+  restore()
+  assert.match(readFileSync(claude, "utf8"), /fj --light\./)
+  const recovered = sync("Run builds with fj.")
+  assert.deepEqual(recovered.held, [])
+  assert.deepEqual(recovered.kept, [])
+  assert.equal(readFileSync(join(store, "instructions", "AGENTS.md"), "utf8"), "Run builds with fj.")
+  assert.match(readFileSync(claude, "utf8"), /^# Mine\n\n<!-- everyplace:begin[^\n]*-->\nRun builds with fj\.\n<!-- everyplace:end -->\n$/)
+
+  restore = powerCut(t, store)
+  assert.throws(() => sync(""), /power cut/)
+  restore()
+  assert.equal(readFileSync(claude, "utf8"), "# Mine\n")
+  assert.deepEqual(sync("Run tests with fj.").held, [], "the block Everyplace took out is not one the person removed")
+  assert.match(readFileSync(codex, "utf8"), /Run tests with fj\./)
+
+  restore = powerCut(t, store)
+  assert.throws(() => sync("Run tests with fj --light."), /power cut/)
+  restore()
+  detach(store)
+  assert.equal(readFileSync(claude, "utf8"), "# Mine\n")
+  assert.equal(existsSync(codex), false)
+})
+
+test("a block the person edits after a power cut stays theirs", (t) => {
+  const { store, claude, sync } = setup(t)
+  sync("Run tests with fj.")
+  const restore = powerCut(t, store)
+  assert.throws(() => sync("Run tests with fj --light."), /power cut/)
+  restore()
+  writeFileSync(claude, readFileSync(claude, "utf8").replace("fj --light", "make"))
+
+  assert.deepEqual(sync("Run builds with fj.").held.map((held: { path: string }) => held.path), [claude])
+  assert.match(readFileSync(claude, "utf8"), /Run tests with make\./)
+})
+
+test("recovery keeps pending instructions in an inactive Claude directory", (t) => {
+  const { home, store, claude, sync } = setup(t)
+  sync("Original")
+  const restore = powerCut(t, store)
+  assert.throws(() => sync("Interrupted"), /power cut/)
+  restore()
+
+  const other = join(home, "other")
+  mkdirSync(other)
+  apply({ home, store, env: { CLAUDE_CONFIG_DIR: other }, items: [instruction("Elsewhere")] })
+  assert.deepEqual(sync("Returned").held, [])
+  assert.match(readFileSync(claude, "utf8"), /Returned/)
+})
+
+test("an edit while saving instruction ownership survives the replacement", (t) => {
+  const { home, claude } = setup(t)
+  writeFileSync(claude, "# Mine\n")
+  const report = { held: [], written: [], removed: [] }
+  writeGlobalInstructions({
+    home, env: {}, texts: { claude: "New instructions" }, report,
+    intend: () => writeFileSync(claude, "# Mine\nAnother note\n"),
+  })
+  assert.equal(report.held.length, 1)
+  assert.equal(readFileSync(claude, "utf8"), "# Mine\nAnother note\n")
+})
+
+test("detach removes project instruction links created before a power cut", (t) => {
+  const { home, store } = setup(t)
+  const project = join(home, "project")
+  mkdirSync(project)
+  const restore = powerCut(t, store)
+  assert.throws(() => apply({ home, store, project, items: [instruction("Original")] }), /power cut/)
+  restore()
+  assert.equal(readFileSync(join(project, "AGENTS.md"), "utf8"), "Original")
+  detach(store)
+  assert.deepEqual(fs.readdirSync(project), [])
+})
+
+test("an edit to stored instructions during the checkpoint survives", (t) => {
+  const { store, sync } = setup(t)
+  sync("Original")
+  const file = join(store, "instructions", "AGENTS.md")
+  const rename = fs.renameSync
+  const edit = t.mock.method(fs, "renameSync", (from: fs.PathLike, to: fs.PathLike) => {
+    if (to === join(store, ".everyplace-manifest.json") && readFileSync(from, "utf8").includes("pendingInstructions"))
+      writeFileSync(file, "My changes")
+    rename(from, to)
+  })
+  syncBuiltinESMExports()
+  try {
+    assert.throws(() => sync("Replacement"), /changed during sync/)
+  } finally {
+    edit.mock.restore()
+    syncBuiltinESMExports()
+  }
+  assert.deepEqual(sync("Next").kept, [file])
+  assert.equal(readFileSync(file, "utf8"), "My changes")
+})
+
+test("removing a completed first install before recovery opts out", (t) => {
+  const { store, claude, sync } = setup(t)
+  const restore = powerCut(t, store)
+  assert.throws(() => sync("Original"), /power cut/)
+  restore()
+  rmSync(claude)
+  assert.equal(sync("Replacement").held[0].path, claude)
+  assert.equal(existsSync(claude), false)
+})
+
+test("recovery writes instructions when a skill link creates the agent directory", (t) => {
+  const { home, store, claude } = setup(t)
+  rmSync(join(home, ".claude"), { recursive: true })
+  apply({ home, store, items: [instruction("Run tests."), { kind: "skill", name: "backup", body: "Save files." }] })
+  assert.match(readFileSync(claude, "utf8"), /Run tests\./)
+})
+
+test("a failed directory flush after replacement keeps the pending block", (t) => {
+  const { claude, sync } = setup(t)
+  sync("Original")
+  const rename = fs.renameSync
+  let replaced = false
+  const swap = t.mock.method(fs, "renameSync", (from: fs.PathLike, to: fs.PathLike) => {
+    rename(from, to)
+    replaced = to === claude
+  })
+  const flush = fs.fsyncSync
+  const fail = t.mock.method(fs, "fsyncSync", (fd: number) => {
+    if (replaced) {
+      replaced = false
+      throw new Error("flush failed")
+    }
+    flush(fd)
+  })
+  syncBuiltinESMExports()
+  try {
+    assert.equal(sync("Replacement").held[0].path, claude)
+  } finally {
+    swap.mock.restore()
+    fail.mock.restore()
+    syncBuiltinESMExports()
+  }
+  assert.deepEqual(sync("Next").held, [])
+  assert.match(readFileSync(claude, "utf8"), /Next/)
+})
