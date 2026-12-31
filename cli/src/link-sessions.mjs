@@ -1479,19 +1479,20 @@ export function createSessions({ sources, events, recorder, logger, t3Dir, senda
       }).catch(error => logger.warn({ link: { event: "session_read_failed", message: error.message } }))
       return w.chain
     }
-    const take = (read) => {
+    const take = (read, reset = read.restarted) => {
       w.position = read.position
-      const shaped = read.messages.map(shapeMessage)
-      if (read.restarted) {
-        w.recent = shaped.slice(-RECENT)
+      if (reset) {
+        w.recent = read.messages.slice(-RECENT).map(shapeMessage)
         events.append(topic, { type: "reset", messages: w.recent })
-        return
+        return w.recent
       }
+      const shaped = read.messages.map(shapeMessage)
       for (const message of shaped) {
         const [trace] = [...w.turns].map(turn => turn.see(message)).filter(Boolean)
         events.append(topic, { type: "message", message }, trace && { trace })
       }
       w.recent &&= [...w.recent, ...shaped].slice(-RECENT)
+      return shaped
     }
     /**
      * Reads the transcript from the top for a watcher that started at its end. The transcript can
@@ -1517,20 +1518,28 @@ export function createSessions({ sources, events, recorder, logger, t3Dir, senda
       // A transcript watched before is read from where that watcher stopped. One rewritten since then reads from the top.
       const last = positions.get(found.path)
       const kept = last && (following || last.recent) ? last : undefined
+      // A viewer can resume even at sequence zero, just after the first snapshot.
+      const replay = events.head(topic) > 0 || last?.recent !== undefined
       // A turn's first watcher starts at the end, unless the file changed since `since`: those messages are the turn's to see.
       const quiet = async () => following.since === undefined || (await stat(found.path)).mtimeMs < following.since
-      const end = !kept && following && await quiet()
+      const end = !kept && !replay && following && await quiet()
       const read = kept
         ? await found.source.resume(found.path, { position: kept.position })
         : end
           ? await found.source.resume(found.path, { from: "end" })
           : await readRecent(found.tool, found.source, found.path, RECENT)
-      w.fresh = read.messages.slice(-RECENT).map(shapeMessage)
-      w.position = read.position
-      w.recent = kept && !read.restarted ? kept.recent && [...kept.recent, ...w.fresh].slice(-RECENT) : end ? undefined : w.fresh
+      if (w.stopped) return false
+      // Resuming devices read the event log without asking for a snapshot.
+      if (replay) {
+        w.recent = kept?.recent
+        w.fresh = take(read, !kept || read.restarted).slice(-RECENT)
+      } else {
+        w.fresh = read.messages.slice(-RECENT).map(shapeMessage)
+        w.position = read.position
+        w.recent = end || (kept && !read.restarted) ? undefined : w.fresh
+      }
       remember(found.path, w)
       w.chain = Promise.resolve()
-      if (w.stopped) return false
       let debounce
       w.pull = () => queue(found.path, async () => take(await found.source.resume(found.path, { position: w.position })))
       w.hydrate = () => queue(found.path, () => whole(found.tool, found.source, found.path))

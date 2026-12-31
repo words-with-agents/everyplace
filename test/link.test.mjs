@@ -1241,6 +1241,118 @@ const readProcRchar = () => {
   }
 }
 
+async function transcriptWatch(t, otherCount = 0) {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-link-reconnect-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const { env, where, project, claude, claudeLine } = fixtures(root)
+  const others = Array.from({ length: otherCount }, (_, n) => {
+    const native = `0199abcd-4444-4444-8444-${String(n).padStart(12, "0")}`
+    writeFileSync(join(project, `${native}.jsonl`), claudeLine("u1", null, 0, "user", "Other session").replace(CLAUDE_ID, native))
+    return `session:claude:${native}`
+  })
+  const events = createEventLog()
+  const sessions = createSessions({ sources: sessionSources(env, where), events, recorder: createSpanRecorder({ sink() {} }), logger: quiet, t3Dir: join(where.home, ".t3"), sendable: () => null })
+  t.after(() => sessions.close())
+  const id = `claude:${CLAUDE_ID}`
+  const topic = `session:${id}`
+  const log = countedLog(events, sessions)
+  const subscribe = (seen = []) => log.subscribe(topic, event => seen.push(event.data))
+  const ready = () => sessions.snapshot(topic, {})
+  const stop = subscribe()
+  const initial = await ready()
+  const append = (n, text, role = "assistant") => appendFileSync(claude, claudeLine(`a${n}`, `a${n - 1}`, n + 2, role, text))
+  const disconnect = async () => {
+    append(3, "Before")
+    await until(() => events.head(topic) === 1, "the first live message")
+    stop()
+    assert.equal(sessions.watching(), 0)
+  }
+  return { sessions, events, topic, id, append, subscribe, ready, disconnect, stop, initial, claude, claudeLine, others }
+}
+
+test("a reconnect delivers every missed message and the next live message once", async t => {
+  const { disconnect, append, subscribe, ready } = await transcriptWatch(t)
+  await disconnect()
+  const missed = Array.from({ length: 51 }, (_, n) => `Away ${n}`)
+  missed.forEach((text, n) => append(n + 4, text))
+  const seen = []
+  t.after(subscribe(seen))
+  const snapshot = await ready()
+  assert.deepEqual(snapshot.data.messages.map(m => m.text), missed.slice(-50))
+  append(55, "After")
+  await until(() => seen.some(event => event.message?.text === "After"), "the next live message")
+  assert.deepEqual(seen.map(event => event.message.text), [...missed, "After"])
+})
+
+test("a reconnect from the first snapshot can resume at sequence zero", async t => {
+  const { stop, initial, append, subscribe, ready } = await transcriptWatch(t)
+  assert.equal(initial.seq, 0)
+  stop()
+  append(3, "Away")
+  const seen = []
+  t.after(subscribe(seen))
+  await ready()
+  assert.deepEqual(seen.map(event => event.message.text), ["Away"])
+})
+
+test("a reconnect resets a transcript truncated while nobody watched", async t => {
+  const { disconnect, claude, claudeLine, subscribe, ready } = await transcriptWatch(t)
+  await disconnect()
+  writeFileSync(claude, claudeLine("u1", null, 6, "user", "Start over"))
+  const seen = []
+  t.after(subscribe(seen))
+  const snapshot = await ready()
+  assert.deepEqual(snapshot.data.messages.map(m => m.text), ["Start over"])
+  assert.deepEqual(seen, [{ type: "reset", messages: snapshot.data.messages }])
+})
+
+test("a reconnect resets the transcript after 32 other sessions evict its position", async t => {
+  const { disconnect, sessions, others, append, subscribe, ready } = await transcriptWatch(t, 32)
+  await disconnect()
+  for (const topic of others) {
+    sessions.retain(topic)
+    assert.ok(await sessions.snapshot(topic, {}))
+    sessions.release(topic)
+  }
+  append(4, "Away")
+  const seen = []
+  t.after(subscribe(seen))
+  const snapshot = await ready()
+  assert.deepEqual(snapshot.data.messages.slice(-2).map(m => m.text), ["Before", "Away"])
+  assert.deepEqual(seen, [{ type: "reset", messages: snapshot.data.messages }])
+})
+
+test("a second viewer joining a watched transcript does not repeat events", async t => {
+  const { events, topic, append, subscribe, ready, stop } = await transcriptWatch(t)
+  append(3, "Before")
+  await until(() => events.head(topic) === 1, "the first live message")
+  const seen = []
+  t.after(subscribe(seen))
+  assert.equal((await ready()).seq, 1)
+  stop()
+  append(4, "After")
+  await until(() => seen.length, "the next live message")
+  assert.deepEqual(seen.map(event => event.message.text), ["After"])
+  assert.equal(events.head(topic), 2)
+})
+
+test("a send spanning a reconnect keeps missed messages, the echo and reply in order", async t => {
+  const { disconnect, sessions, id, append, subscribe, events, topic } = await transcriptWatch(t)
+  await disconnect()
+  append(4, "Away")
+  const turn = []
+  const following = await sessions.follow(id, { see(message) { turn.push(message.text) } })
+  t.after(() => following.stop())
+  append(5, "Question", "user")
+  await following.settle()
+  const seen = events.read(topic, 1).events.map(event => event.data)
+  t.after(subscribe(seen))
+  append(6, "Answer")
+  await following.settle()
+  assert.deepEqual(seen.map(event => event.message.text), ["Away", "Question", "Answer"])
+  assert.deepEqual(turn, ["Question", "Answer"])
+})
+
 test("a session followed again reads its transcript from where the last follow stopped", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "everyplace-link-position-"))
   t.after(() => rmSync(root, { recursive: true, force: true }))
