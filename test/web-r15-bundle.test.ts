@@ -5,6 +5,8 @@ import { transformSync } from "esbuild"
 import * as vue from "vue"
 import * as serverRenderer from "vue/server-renderer"
 import { compileScript, parse } from "vue/compiler-sfc"
+import { mdream } from "whoasks"
+import * as landingCopy from "../app/components/landing/copy.ts"
 import * as kyselyStub from "../scripts/kysely-stub.ts"
 import {
   pruneViteHubUICss,
@@ -629,4 +631,28 @@ test("CSS dedupe, skill-catalog lazy middleware, Home preloads, and prompt.webp 
 
   assert.equal(existsSync(new URL("../public/guide/prompt.webp", import.meta.url)), true)
   assert.equal(existsSync(new URL("../public/guide/prompt.png", import.meta.url)), false)
+})
+
+test("a chat that converts only the homepage HTML can start account and MCP setup", async () => {
+  const code = compileSfcModule("../app/components/landing/Home.vue", { ssr: true })
+  const url = new URL("https://everyplace.example")
+  const mod: { exports: { default?: vue.Component } } = { exports: {} }
+  const vueUse = await import("@vueuse/core")
+  const load = (name: string) => {
+    if (name === "vue") return vue
+    if (name === "vue/server-renderer") return serverRenderer
+    if (name === "@vueuse/core") return vueUse
+    if (name === "./copy") return landingCopy
+    if (name === "./Table.vue") return { __esModule: true, default: () => null }
+    if (name === "../../composables/useClock") return { useClock: () => vue.ref(new Date()) }
+    throw new Error(`Unexpected import in Home.vue: ${name}`)
+  }
+  const globals = { useRequestURL: () => url, useHead() {}, prioritizeText() {}, injectHead: () => ({}) }
+  new Function("require", "module", ...Object.keys(globals), code)(load, mod, ...Object.values(globals))
+  const html = await serverRenderer.renderToString(vue.createSSRApp(mod.exports.default!))
+  const text = await mdream()(html, { url, request: new Request(url) })
+  for (const step of ["/dashboard", "/index.md", "Personal", "MCP", "/connections", "Google", "GitHub", "passkey"])
+    assert.ok(text.includes(step), step)
+  assert.ok(text.indexOf("MCP") < text.indexOf(landingCopy.page.repeatHeading))
+  assert.ok(!text.includes("list_workspaces"))
 })

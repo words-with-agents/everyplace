@@ -2,7 +2,7 @@
 import { useClipboard, useEventListener, useMounted, useResizeObserver } from "@vueuse/core"
 import { computed, onMounted, reactive, ref, useTemplateRef } from "vue"
 import { useClock } from "../../composables/useClock"
-import { objects, questions, repeats, skills, ways } from "./copy"
+import { connectCommand, meta, objects, page, questions, repeats, skills, ways } from "./copy"
 import Table, { type Scene } from "./Table.vue"
 
 const mounted = useMounted()
@@ -175,17 +175,16 @@ const scene = computed<Scene>(() => {
   return app.value.personal ? "personal" : "closed"
 })
 
-const command = "claude mcp add --transport http everyplace https://everyplace.dev/mcp"
+const command = connectCommand(useRequestURL().origin)
 const { copy, copied } = useClipboard({ legacy: true })
 
-const title = "Everyplace: set up AI once for work and home"
-const description = "Keep your AI skills in one library for Claude, ChatGPT, Claude Code and Codex. Save instructions for a task once and use them at work and home."
+const hero = page.hero.split(/(Claude|ChatGPT)/)
 useHead({
-  title,
+  title: meta.title,
   meta: [
-    { name: "description", content: description },
-    { property: "og:title", content: "Set up AI once for work and home" },
-    { property: "og:description", content: description },
+    { name: "description", content: meta.description },
+    { property: "og:title", content: meta.title },
+    { property: "og:description", content: meta.description },
     { property: "og:image", content: "https://everyplace.dev/table/share.jpg" },
     { property: "og:image:width", content: "1200" },
     { property: "og:image:height", content: "630" },
@@ -193,6 +192,7 @@ useHead({
     { name: "twitter:card", content: "summary_large_image" },
   ],
   link: [
+    { rel: "alternate", type: "text/markdown", href: "/index.md" },
     { rel: "preload", as: "font", type: "font/woff2", href: "/table/familjen-grotesk.woff2", crossorigin: "anonymous" },
     { rel: "preload", as: "image", href: "/table/desk-day-s.webp", media: "(max-width: 430px) and (min-height: 700px)", fetchpriority: "high" },
     { rel: "preload", as: "image", href: "/table/desk-day.webp", media: "not all and (max-width: 430px) and (min-height: 700px)", fetchpriority: "high" },
@@ -217,7 +217,7 @@ if (import.meta.server) prioritizeText(injectHead())
       <nav>
         <a href="#how">How it works</a><a href="/catalog">Plugins</a><a href="/docs">Docs</a>
         <a class="sign-in" href="/dashboard">Sign in</a>
-        <a class="button" href="/dashboard" :tabindex="active === 'hero' ? -1 : undefined" aria-label="Start your library">Start<span>&nbsp;your library</span></a>
+        <a class="button" href="/dashboard" :tabindex="active === 'hero' ? -1 : undefined">{{ page.cta }}</a>
       </nav>
     </header></div>
 
@@ -226,13 +226,15 @@ if (import.meta.server) prioritizeText(injectHead())
     <section id="top" data-section="hero" class="hero" :class="{ on: active === 'hero' }">
       <div class="pin">
         <div class="words">
-          <h1>Set up AI once <br>for work and home</h1>
+          <h1>{{ page.heading[0] }} <br>{{ page.heading[1] }}</h1>
           <p>
-            Save how you want a task done, like meeting notes, and use it in
-            <span class="with"><img src="/table/claude.svg" alt="" width="20" height="20">Claude</span> or <span class="with"><img class="mono" src="/table/chatgpt.svg" alt="" width="20" height="20">ChatGPT</span>. Everyplace keeps each set of instructions as a skill.
+            <template v-for="(part, index) in hero" :key="index">
+              <span v-if="part === 'Claude' || part === 'ChatGPT'" class="with"><img :class="{ mono: part === 'ChatGPT' }" :src="'/table/' + part.toLowerCase() + '.svg'" alt="" width="20" height="20">{{ part }}</span>
+              <template v-else>{{ part }}</template>
+            </template>
           </p>
-          <a class="button big" href="/dashboard">Start your library</a>
-          <small>Free to use today with Google, GitHub or a passkey. No card needed.</small>
+          <a class="button big" href="/dashboard">{{ page.cta }}</a>
+          <small>{{ page.signup }} <a href="/index.md" type="text/markdown">{{ page.setupLink }}</a></small>
         </div>
         <div class="frame">
           <button class="lamp" type="button" :aria-label="night ? 'Switch the desk lamp off to see Work' : 'Switch the desk lamp on to see Personal'" @pointerenter="prefetchTheme(!night)" @focus="prefetchTheme(!night)" @click="turn(!night)" />
@@ -251,8 +253,8 @@ if (import.meta.server) prioritizeText(injectHead())
     <section data-section="repeat" class="repeat" :class="{ on: active === 'repeat' }">
       <div class="pin">
         <div class="words">
-          <h2>Every new chat forgets how you like things</h2>
-          <p>Start a fresh conversation and it forgets your spelling and how you want notes laid out. So you type the same rules on Monday morning, and again by Friday.</p>
+          <h2>{{ page.repeatHeading }}</h2>
+          <p>{{ page.repeat }}</p>
         </div>
         <ol class="tabletop">
           <li v-for="({ when, text }, index) in repeats" :key="when" class="paper" :class="{ down: active === 'repeat' && step >= index }">
@@ -266,8 +268,8 @@ if (import.meta.server) prioritizeText(injectHead())
     <section id="how" data-section="demo" class="demo" :class="{ on: active === 'demo' }">
       <div class="pin">
         <div class="words">
-          <h2>Write it once, like an index card</h2>
-          <p>You can paste a card into any chat, or connect Claude or ChatGPT once and ask for it. Pick an example below to see how it shapes a reply.</p>
+          <h2>{{ page.demoHeading }}</h2>
+          <p>{{ page.demo }}</p>
           <div class="tabs" role="group" aria-label="Skills">
             <button v-for="(item, index) in skills" :key="item.id" type="button" :aria-pressed="tab === index" @click="tab = index">{{ item.tab }}</button>
           </div>
@@ -289,7 +291,7 @@ if (import.meta.server) prioritizeText(injectHead())
                 <template v-if="part.lines"><b>{{ part.title }}</b><ul><li v-for="line in part.lines" :key="line">{{ line }}</li></ul></template>
                 <p v-else>{{ part.text }}</p>
               </div>
-              <small>Example reply showing how the card guides the answer.</small>
+              <small>{{ page.example }}</small>
             </article>
           </div>
         </div>
@@ -299,8 +301,8 @@ if (import.meta.server) prioritizeText(injectHead())
     <section data-section="drawers" class="drawers" :class="{ on: active === 'drawers' }">
       <div class="pin">
         <div class="words">
-          <h2>Keep work and personal in separate drawers</h2>
-          <p>Group your skills into profiles like Work and Personal. You choose which profiles each app or computer can see, so family plans stay out of office chats.</p>
+          <h2>{{ page.drawersHeading }}</h2>
+          <p>{{ page.drawers }}</p>
           <div class="apps" role="group" aria-label="Pick an app to see which drawers open.">
             <button v-for="(item, index) in apps" :key="item.name" type="button" :aria-pressed="item === app" @click="picked.app = index">
               <img :src="'/table/' + item.logo" :class="{ mono: item.name === 'ChatGPT' }" alt="" width="24" height="24" loading="lazy" decoding="async">{{ item.name }}
@@ -320,8 +322,8 @@ if (import.meta.server) prioritizeText(injectHead())
     <section data-section="ways" class="travel" :class="{ on: active === 'ways' }">
       <div class="pin">
         <div class="words">
-          <h2>How your skills travel</h2>
-          <p>Start by pasting a skill into any chat. When you are tired of copying, connect your chat app or pair your computer.</p>
+          <h2>{{ page.waysTitle }}</h2>
+          <p>{{ page.waysIntro }}</p>
         </div>
       </div>
     </section>
@@ -335,17 +337,28 @@ if (import.meta.server) prioritizeText(injectHead())
       </ul>
       <section class="developers">
         <div>
-          <h2>If you also write code</h2>
-          <p>When you pair a computer, Everyplace links your skills into <code>~/.claude/skills</code> and <code>~/.agents/skills</code> for Claude Code and Codex. You can also self-host with Docker, and the source is available under BSL 1.1.</p>
-          <nav><a href="/docs">Read the docs</a><a href="https://github.com/words-with-agents/everyplace">View on GitHub</a><a href="/catalog">Browse plugin catalogue</a></nav>
+          <h2>{{ page.setupHeading }}</h2>
+          <p>{{ page.setupIntro }}</p>
+          <div class="links"><a href="/dashboard">Sign in</a><a href="/connections">Connections</a></div>
         </div>
         <div>
-          <h3>Connect Claude Code to the hosted library without pairing</h3>
+          <p>{{ page.setupConnection }}</p>
+          <div class="links"><a href="/index.md" type="text/markdown">{{ page.setupLink }}</a></div>
+        </div>
+      </section>
+      <section class="developers">
+        <div>
+          <h2>{{ page.developersHeading }}</h2>
+          <p>{{ page.developers }} <code>~/.claude/skills</code> and <code>~/.agents/skills</code> {{ page.developersEnd }}</p>
+          <div class="links"><a href="/docs">Read the docs</a><a href="https://github.com/words-with-agents/everyplace">View on GitHub</a><a href="/catalog">Browse plugin catalogue</a></div>
+        </div>
+        <div>
+          <h3>{{ page.commandHeading }}</h3>
           <div class="command"><code>{{ command }}</code><button type="button" @click="copy(command)">{{ copied ? "Copied" : "Copy" }}</button></div>
         </div>
       </section>
       <section class="faq">
-        <h2>Questions before you start</h2>
+        <h2>{{ page.faqHeading }}</h2>
         <div><details v-for="[question, answer] in questions" :key="question"><summary>{{ question }}</summary><p>{{ answer }}</p></details></div>
       </section>
     </div>
@@ -353,16 +366,16 @@ if (import.meta.server) prioritizeText(injectHead())
     <section data-section="close" class="close" :class="{ on: active === 'close' }">
       <div class="pin">
         <div class="words">
-          <h2>Save a skill once, use it in any chat</h2>
-          <p>Start with one instruction you are tired of repeating, and keep it ready for work and home.</p>
-          <a class="button big" href="/dashboard">Start your library</a>
+          <h2>{{ page.closeTitle }}</h2>
+          <p>{{ page.closeLine }}</p>
+          <a class="button big" href="/dashboard">{{ page.cta }}</a>
         </div>
       </div>
     </section>
     </main>
     <footer>
       <span class="brand"><span class="mark" /><span>Everyplace</span></span>
-      <p>One place for the instructions you give AI.</p>
+      <p>{{ page.footer }}</p>
       <nav><a href="/catalog">Plugins</a><a href="/docs">Docs</a><a href="/privacy">Privacy</a><a href="/terms">Terms</a></nav>
     </footer>
   </div>
@@ -390,7 +403,7 @@ if (import.meta.server) prioritizeText(injectHead())
 :deep(.frame), .frame {
   position: absolute; top: var(--top); left: clamp(100vw - var(--wide), 50vw - var(--wide) * .53, 0px); width: var(--wide); height: var(--tall);
 }
-.landing a:not(.developers a) { text-decoration: none; }
+.landing a:not(.developers a, small a) { text-decoration: none; }
 .landing code { padding: 0; border: 0; background: none; color: inherit; }
 h1, h2 { font-family: var(--display); font-weight: 600; letter-spacing: -.03em; text-wrap: balance; }
 h1 { font-size: clamp(34px, 10.4vw, 72px); line-height: .98; }
@@ -414,7 +427,6 @@ header nav { display: flex; align-items: center; justify-self: end; gap: 26px; f
 header nav a:not(.button) { padding: 10px 0; }
 header nav a:not(.button, .sign-in) { display: none; }
 header .button { display: none; }
-.away header .sign-in { display: none; }
 .switch { position: relative; display: flex; padding: 3px; border-radius: 99px; background: color-mix(in srgb, var(--ink) 11%, transparent); }
 .switch::before {
   content: ""; position: absolute; inset: 3px 50% 3px 3px; border-radius: 99px; background: var(--ink);
@@ -444,6 +456,7 @@ section.close { height: 225svh; }
 .words > p { max-width: 38em; margin-top: 14px; color: var(--soft); text-wrap: pretty; }
 :is(.hero, .close) .words > p { text-wrap: balance; }
 .words > small { max-width: 24em; margin-top: 10px; text-wrap: balance; color: var(--soft); }
+.words small a { text-decoration: underline; text-underline-offset: 3px; }
 .words > .button { margin-top: 16px; }
 .with { white-space: nowrap; color: var(--ink); font-weight: 500; }
 .with img { display: inline; width: 1.05em; height: 1.05em; margin: -.15em .28em 0 .1em; vertical-align: middle; }
@@ -514,8 +527,8 @@ mark { padding: 1px 0; color: inherit; background: var(--mark); }
 .developers p { max-width: 34em; margin-top: 14px; }
 .developers code, .command { font-family: "Geist Mono Variable", ui-monospace, monospace; font-size: .88em; }
 .developers h3 { margin-bottom: 12px; font-weight: 500; text-wrap: balance; }
-.developers nav { display: flex; flex-wrap: wrap; gap: 4px 22px; margin-top: 14px; }
-.developers nav a { padding: 8px 0; font-weight: 500; text-decoration: underline; text-decoration-color: var(--rust); text-decoration-thickness: 2px; text-underline-offset: 5px; }
+.developers .links { display: flex; flex-wrap: wrap; gap: 4px 22px; margin-top: 14px; }
+.developers .links a { padding: 8px 0; font-weight: 500; text-decoration: underline; text-decoration-color: var(--rust); text-decoration-thickness: 2px; text-underline-offset: 5px; }
 .command { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 18px 20px; border-radius: 10px; background: #172b26; color: #fff3e0; overflow-wrap: anywhere; }
 .dark .command { background: #0d1615; }
 .command button { flex: none; min-height: 40px; padding: 0 14px; border-radius: 99px; background: #fff3e01f; font: 500 14px/1 "Geist Variable", sans-serif; }
@@ -537,14 +550,13 @@ footer p { color: var(--soft); }
 @media (max-width: 599px) {
   .landing { font-size: 16px; }
   header .brand span + span { display: none; }
-  .away header .button { display: flex; padding: 0 16px; }
-  header .button span { display: none; }
   .away .switch button { width: 78px; }
   .away .switch svg { display: none; }
 }
 @media (min-width: 600px) {
   .landing { font-size: 18px; }
   header { padding: 0 32px; }
+  .away header .sign-in { display: none; }
   .away header .button { display: flex; }
   .words { padding-top: max(80px, 15svh - 24px); }
   .hero .words { padding-top: max(100px, 15svh); }
