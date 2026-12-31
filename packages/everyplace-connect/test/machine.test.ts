@@ -604,3 +604,272 @@ test("ready drains and ended turns run with bounded concurrency 6 while keeping 
   const persisted = JSON.parse(readFileSync(join(state2.folder(origin), "queue.json"), "utf8"))
   assert.equal(persisted.queue.length, 0)
 })
+
+const queued = (id: string, session: string, seq = 1) => ({
+  seq, id, kind: "comment", dropId: `d-${id}`, version: 1, messageId: `m-${id}`, session, createdAt: new Date().toISOString(),
+})
+
+/** An app that offers `events` on every read until each has an acknowledgement, and keeps every acknowledgement it gets. */
+function offer(t: TestContext, events: ReturnType<typeof queued>[], onAck: (ack: { id: string; status: string }) => void = () => {}) {
+  const acks: { id: string; status: string }[] = []
+  const reads: number[] = []
+  t.mock.method(globalThis, "fetch", async (input: URL, init: RequestInit) => {
+    const { pathname } = new URL(input)
+    if (pathname === FEED_PATH) {
+      reads.push(Date.now())
+      const open = events.filter((event) => !acks.some((ack) => ack.id === event.id))
+      return open.length ? Response.json({ events: open, cursor: events.length }) : new Response(null, { status: 204 })
+    }
+    if (pathname !== `${FEED_PATH}/ack`) return new Response(null, { status: 204 })
+    const ack = JSON.parse(String(init.body))
+    onAck(ack)
+    acks.push(ack)
+    return Response.json({ recorded: true, status: ack.status })
+  })
+  return { acks, reads }
+}
+
+/** Counts the saves of `queue.json`, which fail while `disk.full` is set. */
+function watchQueue(t: TestContext) {
+  const disk = { full: false, saves: 0, failures: 0, limit: Infinity, statusFailures: 0 }
+  const rename = fs.renameSync
+  const mock = t.mock.method(fs, "renameSync", (from: string, to: string) => {
+    if (disk.full && to.endsWith("status.json")) {
+      disk.statusFailures++
+      throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" })
+    }
+    if (to.endsWith("queue.json")) {
+      if (disk.full || disk.saves >= disk.limit) {
+        disk.failures++
+        throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" })
+      }
+      disk.saves++
+    }
+    rename(from, to)
+  })
+  syncBuiltinESMExports()
+  t.after(() => {
+    mock.mock.restore()
+    syncBuiltinESMExports()
+  })
+  return disk
+}
+
+/** A folder signed in to `origin` whose `sessions` each have a turn that runs until `finish()`. */
+function busySessions(t: TestContext, origin: string, sessions: string[]) {
+  const dir = tempDir(t)
+  const state = connectState(dir)
+  state.save(tokens(origin))
+  const file = join(state.folder(origin), "queue.json")
+  writeFileSync(file, JSON.stringify({ queue: [], turns: sessions.map((session, index) => ({ id: `turn-${index}`, session, pid: 1 })) }))
+  const ended = Promise.withResolvers<boolean>()
+  const read = () => JSON.parse(readFileSync(file, "utf8")) as { queue: { event: { id: string }; sending?: boolean }[] }
+  return { dir, read, turnEnded: () => ended.promise, finish: () => ended.resolve(true) }
+}
+
+test("a backlog of full pages is read without the full gap between pages", async (t) => {
+  const served = await serveApp(t)
+  const dir = tempDir(t)
+  connectState(dir).save(tokens(served.origin))
+  for (let i = 0; i < 100; i++) await served.app.add(comment(`m${i}`, `claude:s${i % 10}`))
+  const sent: string[] = []
+  const host: Host = {
+    ...fakeHost().host,
+    find: () => true,
+    async send(event) {
+      sent.push(event.id)
+      return { status: "delivered", via: "t3", session: event.session }
+    },
+  }
+  run(t, dir, host, { gapMs: 1000 })
+  // Five pages take at least four seconds with the full gap between them.
+  await until(() => sent.length === 100, 3000)
+  assert.equal(new Set(sent).size, 100)
+})
+
+test("a full page that repeats without a newer cursor keeps the full gap", async (t) => {
+  const reads: number[] = []
+  const events = Array.from({ length: 20 }, (_, i) => queued(`same-${i}`, "claude:other", i + 1))
+  t.mock.method(globalThis, "fetch", async (input: URL) => {
+    const { pathname } = new URL(input)
+    if (pathname === `${FEED_PATH}/ack`) return Response.json({ recorded: true, status: "elsewhere" })
+    if (pathname !== FEED_PATH) return new Response(null, { status: 204 })
+    reads.push(Date.now())
+    return Response.json({ events, cursor: 20 })
+  })
+  const dir = tempDir(t)
+  connectState(dir).save(tokens("https://app.test"))
+  run(t, dir, fakeHost([]).host, { gapMs: 1000 })
+  await until(() => reads.length === 4)
+  // Only the first page moved the cursor, so only the second read comes early.
+  const gaps = reads.slice(1).map((at, index) => at - reads[index])
+  assert.ok(gaps[0] < 500, gaps.join(" "))
+  assert.ok(gaps.slice(1).every((gap) => gap >= 500), gaps.join(" "))
+})
+
+test("the queue is on disk before the app hears of a wake and before a session gets it, and wakes side by side share one save", async (t) => {
+  const origin = "https://app.test"
+  const sessions = Array.from({ length: 5 }, (_, i) => `claude:s${i}`)
+  const { dir, read, turnEnded, finish } = busySessions(t, origin, sessions)
+  const disk = watchQueue(t)
+  const atAck: { id: string; status: string; saves: number; onDisk: boolean }[] = []
+  const atSend: { id: string; sending?: boolean }[] = []
+  offer(t, sessions.map((session, i) => queued(`e${i}`, session, i + 1)), ({ id, status }) => {
+    if (id.startsWith("e")) atAck.push({ id, status, saves: disk.saves, onDisk: read().queue.some((entry) => entry.event.id === id) })
+  })
+  const host: Host = {
+    ...fakeHost().host,
+    find: () => true,
+    turnEnded,
+    async send(event) {
+      atSend.push({ id: event.id, sending: read().queue.find((entry) => entry.event.id === event.id)?.sending })
+      return { status: "delivered", via: "claude", session: event.session }
+    },
+  }
+  run(t, dir, host)
+  await until(() => atAck.length === 5)
+  assert.deepEqual(atAck, sessions.map((_, i) => ({ id: `e${i}`, status: "queued", saves: 1, onDisk: true })))
+  assert.equal(atSend.length, 0)
+
+  finish()
+  await until(() => atSend.length === 5)
+  assert.deepEqual(atSend.toSorted((a, b) => a.id.localeCompare(b.id)), sessions.map((_, i) => ({ id: `e${i}`, sending: true })))
+  await until(() => read().queue.length === 0)
+})
+
+test("a wake whose queue can't be saved is not acknowledged until a later save works", async (t) => {
+  const origin = "https://app.test"
+  const { dir, read, turnEnded } = busySessions(t, origin, ["claude:a", "claude:b"])
+  const disk = watchQueue(t)
+  disk.limit = 0
+  const { acks, reads } = offer(t, [queued("a", "claude:a"), queued("b", "claude:b", 2)])
+  const { host, sent } = fakeHost(["claude:a", "claude:b"])
+  const connect = run(t, dir, { ...host, turnEnded })
+  await until(() => disk.failures >= 3)
+  assert.equal(reads.length, 1)
+  assert.deepEqual(acks, [])
+  assert.deepEqual(sent, [])
+  assert.match(connect.status()[0].error!, /ENOSPC/)
+
+  disk.limit = Infinity
+  await until(() => acks.length === 2)
+  assert.ok(reads.length >= 2)
+  assert.deepEqual(acks.map(({ id, status }) => [id, status]).toSorted(), [["a", "queued"], ["b", "queued"]])
+  assert.deepEqual(read().queue.map((entry) => entry.event.id).toSorted(), ["a", "b"])
+  assert.deepEqual(sent, [])
+})
+
+test("a queued wake whose save fails before it goes out is not sent, and goes out once when a later save works", async (t) => {
+  const served = await serveApp(t)
+  const { dir, read, turnEnded, finish } = busySessions(t, served.origin, ["claude:abc"])
+  const disk = watchQueue(t)
+  const { host, sent } = fakeHost()
+  run(t, dir, { ...host, turnEnded })
+  const notice = await served.app.add(comment("m1"))
+  await until(async () => (await served.status(notice!.id)) === "queued")
+  // Allow the turn completion to save, then fail the pre-send write.
+  disk.limit = disk.saves + 1
+  finish()
+  await until(() => disk.failures >= 3)
+  assert.deepEqual(sent, [])
+  assert.notEqual(await served.status(notice!.id), "failed")
+  assert.deepEqual(read().queue.map((entry) => [entry.event.id, entry.sending]), [[notice!.id, undefined]])
+
+  disk.limit = Infinity
+  await until(() => sent.length === 1)
+  await until(() => read().queue.length === 0)
+  assert.equal(await served.status(notice!.id), "delivered")
+  assert.deepEqual(sent, [notice!.id])
+})
+
+test("an immediately ended turn shares the pending save and retries a failed write", async (t) => {
+  const dir = tempDir(t)
+  connectState(dir).save(tokens("https://app.test"))
+  const disk = watchQueue(t)
+  const store = memoryStore()
+  const app = createConnectApp({ store, authenticate: () => OWNER })
+  const notice = await app.add(comment("m1"))
+  t.mock.method(globalThis, "fetch", async (input: URL, init: RequestInit) => {
+    const request = new Request(input, init)
+    const { pathname } = new URL(input)
+    if (pathname === FEED_PATH) return app.feed(request)
+    if (pathname === `${FEED_PATH}/ack`) return app.ack(request)
+    return new Response(null, { status: 204 })
+  })
+  run(t, dir, {
+    ...fakeHost().host,
+    async send(event, context) {
+      disk.full = true
+      context.onTurn({ session: event.session! }, Promise.resolve(true))
+      return { status: "delivered", via: "claude", session: event.session }
+    },
+  })
+  await until(() => disk.statusFailures >= 2)
+  const status = async () => (await store.find(OWNER, { ids: [notice!.id] }))[0]?.status
+  assert.equal(await status(), "sent")
+  disk.full = false
+  await until(async () => (await status()) === "ended")
+})
+
+test("a failed save after delivery is retried even when the queue is empty", async (t) => {
+  const origin = "https://app.test"
+  const { dir, read, turnEnded, finish } = busySessions(t, origin, ["claude:abc"])
+  const disk = watchQueue(t)
+  const { acks } = offer(t, [queued("a", "claude:abc")])
+  const sent: string[] = []
+  run(t, dir, {
+    ...fakeHost().host,
+    turnEnded,
+    async send(event) {
+      sent.push(event.id)
+      disk.full = true
+      return { status: "delivered", via: "claude", session: event.session }
+    },
+  })
+  await until(() => acks.length === 1)
+  finish()
+  await until(() => disk.failures >= 3)
+  assert.equal(read().queue[0].sending, true)
+  disk.full = false
+  await until(() => read().queue.length === 0)
+  assert.deepEqual(sent, ["a"])
+})
+
+test("a failed queued send corrects the delivery claim after the disk recovers", async (t) => {
+  const origin = "https://app.test"
+  const { dir, turnEnded, finish } = busySessions(t, origin, ["claude:abc"])
+  const disk = watchQueue(t)
+  const { acks } = offer(t, [queued("a", "claude:abc")])
+  run(t, dir, {
+    ...fakeHost().host,
+    turnEnded,
+    async send() {
+      disk.limit = disk.saves
+      return { status: "failed" }
+    },
+  })
+  await until(() => acks.length === 1)
+  finish()
+  await until(() => disk.failures >= 3)
+  disk.limit = Infinity
+  await until(() => acks.some((ack) => ack.status === "failed"))
+  assert.deepEqual(acks.filter((ack) => ack.id === "a").map((ack) => ack.status), ["queued", "delivered", "failed"])
+})
+
+test("a restarted reader records the wake before reporting its end", async (t) => {
+  const origin = "https://app.test"
+  const dir = tempDir(t)
+  const state = connectState(dir)
+  const login = tokens(origin)
+  state.save(login)
+  const session = "claude:abc"
+  writeFileSync(join(state.folder(origin), "queue.json"), JSON.stringify({
+    account: JSON.stringify([origin, login.clientId]),
+    pending: [{ id: "a", status: "delivered", session, via: "claude" }],
+    turns: [{ id: "a", session, ended: true }],
+  }))
+  const { acks } = offer(t, [])
+  run(t, dir, fakeHost().host)
+  await until(() => acks.length === 2)
+  assert.deepEqual(acks.map((ack) => ack.status), ["delivered", "ended"])
+})

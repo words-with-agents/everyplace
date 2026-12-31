@@ -701,30 +701,33 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
   let cursor = 0
   let backoff = 0
   // Wakes that wait for a turn to end, in order, and the turns whose end the app has yet to hear. Both outlive a restart.
-  const saved = readJson<{ queue?: QueueEntry[]; turns?: TurnRecord[] }>(app.queue) ?? {}
+  // One pending acknowledgement per wake until the app answers, removed on the next flush.
+  const saved = readJson<{ queue?: QueueEntry[]; turns?: TurnRecord[]; pending?: Ack[]; account?: string }>(app.queue) ?? {}
+  const initialAccount = account(state.tokens(origin))
+  const pendingAcks = new Map((saved.account === initialAccount ? saved.pending ?? [] : []).map((ack) => [ack.id, ack]))
   let queue = saved.queue ?? []
   let turns = saved.turns ?? []
-  let saveQueued = false
+  // The queue or the turns have a change the file lacks. It stays set when a save fails.
   let batchDirty = false
   const save = () => {
-    saveQueued = false
-    batchDirty = false
     if (!existsSync(app.token)) return false
     try {
-      writeJson(app.queue, { queue, turns }, 0o600, false)
+      const pending = pendingAcks.size ? { pending: [...pendingAcks.values()], account: tokens ? account(tokens) : initialAccount } : {}
+      writeJson(app.queue, { queue, turns, ...pending }, 0o600, false)
+      batchDirty = false
       return true
     } catch (error) {
       if (isEnoent(error) && !existsSync(app.token)) return false
       throw error
     }
   }
-  const scheduleSave = () => {
-    if (saveQueued) return
-    saveQueued = true
-    queueMicrotask(() => {
-      if (saveQueued) save()
-    })
-  }
+  // Wakes handled side by side share one write. Await it before the app or a session hears of the change.
+  let saving: Promise<void> | undefined
+  const persist = () =>
+    (saving ??= new Promise<void>((resolve) => setImmediate(resolve)).then(() => {
+      saving = undefined
+      save()
+    }))
   const unqueue = (id: string) => {
     queue = queue.filter((entry) => entry.event.id !== id)
     batchDirty = true
@@ -738,8 +741,9 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
   const track = (record: TurnRecord, ended: Promise<boolean>) =>
     ended.then((yes) => {
       turns = yes ? turns.map((item) => (item === record ? { ...item, ended: true } : item)) : turns.filter((item) => item !== record)
-      scheduleSave()
-      wake()
+      batchDirty = true
+      // On failure the next reader turn retries the dirty snapshot under its normal backoff.
+      void persist().then(() => wake(), () => wake())
     })
   // A turn from before a restart: its process may still run, and then it holds the session.
   for (const record of turns.filter((item) => !item.ended)) {
@@ -851,9 +855,11 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
     if (settled.size) pruneSettled(now())
     const saved = state.tokens(origin)
     if (!saved) return -1
+    if (batchDirty) await persist()
     if (!current(saved)) {
       settled.clear()
       pendingStarts.clear()
+      if (account(saved) !== (tokens ? account(tokens) : initialAccount)) pendingAcks.clear()
       cursor = 0
       roomId = null
       roomAsked = false
@@ -904,6 +910,14 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
 
     if (tokens.expiresAt - EARLY_MS < now()) await renew()
     syncRoom()
+    // The app accepts an end only after it has recorded the wake, even if the turn finished during a failed save.
+    for (const [id, ack] of pendingAcks) {
+      const res = await post(ack, send)
+      await res.body?.cancel()
+      if (retryable(res.status)) throw new Error(`The acknowledgement failed (HTTP ${res.status}). Retrying.`)
+      pendingAcks.delete(id)
+      batchDirty = true
+    }
     let waiting = false
     for (const [key, pending] of pendingStarts) {
       if (pending.account !== signIn) continue
@@ -919,7 +933,7 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
       try {
         await runConcurrent(readyEntries, CONNECT_CONCURRENCY, (entry) => drain(entry, send, signIn), () => signal.aborted)
       } finally {
-        if (batchDirty) save()
+        if (batchDirty) await persist()
       }
     }
     const endedTurns = turns.filter((item) => item.ended)
@@ -927,7 +941,7 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
       try {
         await runConcurrent(endedTurns, CONNECT_CONCURRENCY, (item) => end(item, send), () => signal.aborted)
       } finally {
-        if (batchDirty) save()
+        if (batchDirty) await persist()
       }
     }
     if (queue.length) waiting = true
@@ -994,8 +1008,13 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
       const failure = outcomes.find((outcome) => outcome.status === "rejected")
       if (failure) throw failure.reason
       if (outcomes.some((outcome) => outcome.status === "fulfilled" && !outcome.value)) return idleMs
+      const advanced = page.cursor > cursor
       cursor = Math.max(cursor, page.cursor)
-      if (page.events.length >= FEED_PAGE) dirty = true
+      if (page.events.length >= FEED_PAGE) {
+        dirty = true
+        // More is waiting, so the next read takes the short pause of a notice. A page that repeats keeps the full gap.
+        if (advanced) noticed = true
+      }
     }
     backoff = 0
     return 0
@@ -1038,9 +1057,14 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
       ack = toAck(event.id, result)
       if (ack.status === "elsewhere") ack.listener = listener
       rememberSettled(event.id, ack)
-      follow(event, ack)
+      if (woken.has(event.id) && (ack.status === "delivered" || (ack.status === "queued" && ack.via === "t3"))) pendingAcks.set(event.id, ack)
+      await follow(event, ack)
+    } else if (batchDirty) {
+      // The save failed the first time this event came, so the app still waits for its answer.
+      await persist()
     }
     const res = await acknowledge(ack, send)
+    if (pendingAcks.delete(event.id)) batchDirty = true
     await res.body?.cancel()
     note({ event: "acknowledged", id: event.id, kind: event.kind, status: ack.status, http: res.status })
   }
@@ -1054,7 +1078,7 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
   }
 
   /** Queues a wake that waits for a busy session, and keeps a delivered wake's turn until the app hears that it ended. */
-  function follow(event: FeedEvent, ack: Ack, dirtyQueue = false) {
+  async function follow(event: FeedEvent, ack: Ack, dirtyQueue = false) {
     const woke = woken.get(event.id)
     woken.delete(event.id)
     const queued = queue.some((entry) => entry.event.id === event.id)
@@ -1074,7 +1098,10 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
         void track(item, woke.ended)
       }
     }
-    if (dirtyQueue) save()
+    if (dirtyQueue) {
+      batchDirty = true
+      await persist()
+    }
   }
 
   /** The first queued wake of each session that no running turn holds. */
@@ -1116,12 +1143,23 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
       return note({ event: "unqueued", id: event.id, status: kept })
     }
     entry.sending = true
-    save()
+    try {
+      await persist()
+    } catch (error) {
+      // Nothing went out, so the next turn sends it instead of reporting it as uncertain.
+      delete entry.sending
+      throw error
+    }
     const ack = toAck(event.id, await host.send({ ...event, session }, context(event.id, signIn, true)))
     delete entry.sending
     rememberSettled(event.id, ack)
-    follow(event, ack, true)
-    if (ack.status !== "delivered") await (await acknowledge(ack, send)).body?.cancel()
+    if (ack.status !== "delivered") pendingAcks.set(event.id, ack)
+    await follow(event, ack, true)
+    if (ack.status !== "delivered") {
+      await (await acknowledge(ack, send)).body?.cancel()
+      pendingAcks.delete(event.id)
+      batchDirty = true
+    }
     note({ event: "acknowledged", id: event.id, kind: event.kind, status: ack.status })
   }
 
@@ -1161,7 +1199,10 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
         dirty = true
         backoff = Math.min(backoff ? backoff * 2 : backoffMs, maxBackoffMs)
         const message = error instanceof TypeError ? `Could not reach the app (${(error.cause as { code?: string })?.code ?? "network error"}). Retrying.` : (error as Error).message
-        record({ error: message })
+        // The same disk failure can prevent writing the status. Keep retrying the queue.
+        try {
+          record({ error: message })
+        } catch {}
         note({ event: "poll_failed", reason: message })
         next = backoff
       }
@@ -1198,7 +1239,7 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
       (stopped ??= (async () => {
         stopping.abort()
         await running
-        if (saveQueued) save()
+        if (saving) await saving
         await goodbye()
       })()),
   }
