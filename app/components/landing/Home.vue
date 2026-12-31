@@ -50,22 +50,20 @@ function isName(value: string | undefined): value is Name {
   return names.some(name => name === value)
 }
 const main = useTemplateRef<HTMLElement>("main")
-const sheetRef = useTemplateRef<HTMLElement>("sheetEl")
+const sheetEl = useTemplateRef<HTMLElement>("sheetEl")
 const active = ref<Name>("hero")
 const step = ref(0)
 // How the sheet with the details lies over the table: over all of it, over the header, or past the top of the screen.
 const sheet = reactive({ covers: false, header: false, passed: false })
 const picked = reactive<{ step?: number, app?: number }>({})
-let sheetEl: HTMLElement | null = null
 let sectionEls: HTMLElement[] = []
 let sheetBox = { top: 0, bottom: 0 }
 let sections: SectionMetric[] = []
 function measureLayout() {
   if (!main.value) return
-  sheetEl ??= sheetRef.value ?? main.value.querySelector<HTMLElement>(".sheet")
   if (!sectionEls.length) sectionEls = [...main.value.querySelectorAll<HTMLElement>("[data-section]")]
-  if (sheetEl) {
-    const rect = sheetEl.getBoundingClientRect()
+  if (sheetEl.value) {
+    const rect = sheetEl.value.getBoundingClientRect()
     sheetBox = { top: rect.top + scrollY, bottom: rect.bottom + scrollY }
   }
   sections = []
@@ -78,9 +76,9 @@ function measureLayout() {
 function follow() {
   // A frame asked for just before leaving the page still runs.
   if (!main.value) return
-  if (!sheetEl && !sections.length) measureLayout()
+  if (!sections.length) measureLayout()
   const height = innerHeight
-  if (sheetEl) {
+  if (sheetEl.value) {
     const top = sheetBox.top - scrollY
     const bottom = sheetBox.bottom - scrollY
     Object.assign(sheet, { covers: top <= 0 && bottom >= height, header: top < 48 && bottom > 48, passed: top <= 0 })
@@ -113,7 +111,7 @@ function scheduleFollow(recompute = false) {
 useEventListener("scroll", () => scheduleFollow(false), { passive: true })
 useEventListener("resize", () => scheduleFollow(true), { passive: true })
 let lastSheetHeight = -1
-useResizeObserver(sheetRef, ([entry]) => {
+useResizeObserver(sheetEl, ([entry]) => {
   const height = entry?.contentRect.height
   if (height !== undefined && height === lastSheetHeight) return
   if (height !== undefined) lastSheetHeight = height
@@ -128,7 +126,7 @@ useResizeObserver(main, ([entry]) => {
 })
 onMounted(() => {
   measureLayout()
-  if (sheetEl) lastSheetHeight = sheetBox.bottom - sheetBox.top
+  if (sheetEl.value) lastSheetHeight = sheetBox.bottom - sheetBox.top
   if (main.value && typeof main.value.offsetHeight === "number") lastMainHeight = main.value.offsetHeight
   follow()
 })
