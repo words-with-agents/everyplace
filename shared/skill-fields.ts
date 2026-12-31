@@ -52,13 +52,19 @@ function checkTrailingComment(rest: string): boolean {
   return i === rest.length || rest[i] === "#"
 }
 
+// Linear trailing-blank trim: a scan from the end, so blanks inside the text are never revisited.
+function trimBlankEnd(text: string, end = text.length): string {
+  while (end > 0 && (text[end - 1] === " " || text[end - 1] === "\t")) end--
+  return text.slice(0, end)
+}
+
 function stripInlineComment(text: string): string {
   for (let i = 0; i < text.length; i++) {
     if (text[i] === "#" && (i === 0 || text[i - 1] === " " || text[i - 1] === "\t")) {
-      return text.slice(0, i).replace(/[ \t]+$/, "")
+      return trimBlankEnd(text, i)
     }
   }
-  return text.replace(/[ \t]+$/, "")
+  return trimBlankEnd(text)
 }
 
 function resolvePlain(raw: string, tag?: string): unknown {
@@ -75,13 +81,6 @@ function applyTag(value: unknown, tag?: string): unknown {
   return value
 }
 
-// Trim only the current segment so folding a newline never rescans earlier lines.
-function trimQuotedSegment(value: string): string {
-  let end = value.length
-  while (end > 0 && (value[end - 1] === " " || value[end - 1] === "\t")) end--
-  return value.slice(0, end)
-}
-
 function parseQuoted(lines: string[], startLine: number, startCol: number): { value: string; line: number; col: number } | null {
   const quote = lines[startLine]![startCol]!
   let line = startLine
@@ -91,7 +90,7 @@ function parseQuoted(lines: string[], startLine: number, startCol: number): { va
   while (line < lines.length) {
     const text = lines[line]!
     if (col >= text.length) {
-      parts.push(trimQuotedSegment(out))
+      parts.push(trimBlankEnd(out))
       let empty = 0
       line++
       while (line < lines.length && isBlank(lines[line]!)) {
@@ -334,7 +333,7 @@ function parseQuotedInSrc(src: string, start: number): { value: string; next: nu
   while (pos < src.length) {
     const ch = src[pos]!
     if (ch === "\n") {
-      parts.push(trimQuotedSegment(out))
+      parts.push(trimBlankEnd(out))
       let empty = 0
       pos++
       let found = false

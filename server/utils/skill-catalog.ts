@@ -295,15 +295,30 @@ function discoveryMatchedSql(header: string | null) {
   return sql`0`
 }
 
+async function indexEtag(entries: readonly { name: string; digest: string | null }[]) {
+  const summary = entries.map(entry => `${entry.name}:${entry.digest}`).sort().join("\n")
+  return `"sha256:${await sha256(summary)}"`
+}
+
 export async function serveCatalog(db: Db, request: Request) {
   const { pathname } = new URL(request.url)
   const canRevalidate = request.method === "GET" || request.method === "HEAD"
   const ifNoneMatch = canRevalidate ? request.headers.get("if-none-match") : null
 
   if (canRevalidate && (pathname === "/.well-known/agent-skills/index.json" || pathname === "/.well-known/skills/index.json")) {
+    if (ifNoneMatch) {
+      // Null for a skill whose stored discovery is not current. Its digest needs the whole release, so it takes the full query.
+      const digests = await db.select({
+        name: publicSkills.name,
+        digest: sql<string | null>`case when ${currentDiscovery} then json_extract(${publicSkills.discovery}, '$.metadata.digest') end`.as("digest"),
+      }).from(publicSkills)
+      if (digests.every(row => row.digest !== null)) {
+        const etag = await indexEtag(digests)
+        if (etagMatches(ifNoneMatch, etag)) return notModified(etag)
+      }
+    }
     const entries = await publicIndex(db)
-    const summary = entries.map(entry => `${entry.name}:${entry.digest}`).sort().join("\n")
-    const etag = `"sha256:${await sha256(summary)}"`
+    const etag = await indexEtag(entries)
     if (etagMatches(ifNoneMatch, etag)) return notModified(etag)
     return withEtag(await serveSkills(request, {
       list: () => Promise.resolve(entries),

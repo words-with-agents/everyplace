@@ -1,42 +1,38 @@
-import { and, eq, sql } from "drizzle-orm"
+import { sql } from "drizzle-orm"
 import { HTTPError } from "h3"
 import type { OrganizationAction } from "../../shared/organizations.ts"
 import { member, organization } from "../databases/default/auth.ts"
 import { everyplaceItems as items, skillGrants as grants, skillReleases as releases } from "../databases/default/everyplace.ts"
-import { type Db, newId } from "./everyplace.ts"
+import { type Db, batchQueries, newId } from "./everyplace.ts"
 
 export async function installOrganizationSkill(db: Db, workspaceId: string, self: { id: string; orgId: string },
   input: Extract<OrganizationAction, { action: "install" }>) {
-  const [original] = await db.select({
-    id: items.id,
-    release: {
-      name: releases.name, version: releases.version, body: releases.body,
-      files: releases.files, digest: releases.digest,
-    },
-  }).from(items)
-    .leftJoin(releases, and(
-      eq(releases.itemId, items.id),
-      eq(releases.version, input.version !== undefined ? input.version : items.version),
-    ))
-    .where(and(eq(items.workspaceId, self.orgId), eq(items.kind, "skill"), eq(items.name, input.name)))
-  if (!original) throw new HTTPError({ status: 404, message: "Skill unavailable." })
-  if (!original.release) throw new HTTPError({ status: 404, message: "Skill or release unavailable." })
-  const { name, version, body, files, digest } = original.release
+  const release = sql`${releases} AS r ON r.item_id = i.id AND r.version = ${input.version ?? sql`i.version`}`
+  const original = sql`i.workspace_id = ${self.orgId} AND i.kind = 'skill' AND i.name = ${input.name}`
   // Personal shares key the recipient by email. A member can install once per workspace.
-  const recipient = and(eq(grants.itemId, original.id), eq(grants.email, workspaceId), eq(grants.memberId, self.id))
-  const [insertedGrant] = await db.insert(grants)
-    .values({ id: newId("gr_"), memberId: self.id, itemId: original.id, email: workspaceId, role: "propose" })
-    .onConflictDoNothing()
-    .returning({ id: grants.id })
-  const grant = insertedGrant ?? (await db.select({ id: grants.id }).from(grants).where(recipient))[0]
-  if (!grant) throw new HTTPError({ status: 404, message: "Membership unavailable." })
-  const [insertedItem] = await db.insert(items).values({
-    id: newId("it_"), workspaceId, kind: "skill", optIn: true, source: "org:" + input.slug,
-    grantId: grant.id, name, version, body, files, digest, updatedAt: Date.now(),
-  }).onConflictDoNothing({ target: items.grantId }).returning({ itemId: items.id, version: items.version })
-  const installed = insertedItem ?? (await db.select({ itemId: items.id, version: items.version }).from(items).where(eq(items.grantId, grant.id)))[0]
-  if (installed?.version !== version) throw new HTTPError({ status: 409, message: "Already installed. Use skills update or choose a version in Versions." })
-  return { ok: true, ...installed }
+  const recipient = sql`${grants} AS g ON g.item_id = i.id AND g.email = ${workspaceId} AND g.member_id = ${self.id}`
+  // One batch, so a name already in use rolls the grant back too. The last query says what is installed or missing.
+  const [, , [found]] = await batchQueries(db, [
+    () => db.run(sql`
+      INSERT INTO ${grants} (id, member_id, item_id, email, role)
+      SELECT ${newId("gr_")}, ${self.id}, i.id, ${workspaceId}, 'propose'
+      FROM ${items} AS i JOIN ${release} WHERE ${original}
+      ON CONFLICT DO NOTHING`),
+    () => db.run(sql`
+      INSERT INTO ${items} (id, workspace_id, kind, opt_in, source, grant_id, name, version, body, files, digest, updated_at)
+      SELECT ${newId("it_")}, ${workspaceId}, 'skill', 1, ${"org:" + input.slug}, g.id, r.name, r.version, r.body, r.files, r.digest, ${Date.now()}
+      FROM ${items} AS i JOIN ${release} JOIN ${recipient} WHERE ${original}
+      ON CONFLICT (grant_id) DO NOTHING`),
+    () => db.all<{ released: number | null; grantId: string | null; itemId: string | null; version: number | null }>(sql`
+      SELECT r.version AS released, g.id AS grantId, installed.id AS itemId, installed.version AS version
+      FROM ${items} AS i LEFT JOIN ${release} LEFT JOIN ${recipient} LEFT JOIN ${items} AS installed ON installed.grant_id = g.id
+      WHERE ${original}`),
+  ] as const)
+  if (!found) throw new HTTPError({ status: 404, message: "Skill unavailable." })
+  if (found.released === null) throw new HTTPError({ status: 404, message: "Skill or release unavailable." })
+  if (!found.grantId) throw new HTTPError({ status: 404, message: "Membership unavailable." })
+  if (!found.itemId || found.version !== found.released) throw new HTTPError({ status: 409, message: "Already installed. Use skills update or choose a version in Versions." })
+  return { ok: true, itemId: found.itemId, version: found.released }
 }
 
 export async function updateOrganizationSkills(db: Db, userId: string, workspaceId: string,
