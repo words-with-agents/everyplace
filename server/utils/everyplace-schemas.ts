@@ -316,7 +316,7 @@ const UsagePluginName = v.pipe(v.string(), v.minLength(1), v.maxLength(64))
 export const UsageRouteQuery = v.pipe(
   v.strictObject({
     days: v.optional(v.picklist(["7", "30", "90"])),
-    format: v.optional(v.literal("snapshots")),
+    format: v.optional(v.picklist(["snapshots", "agents"])),
     summary: v.optional(v.picklist(["skills", "models", "plugin"])),
     machineId: v.optional(MachineParams.entries.machineId),
     kind: v.optional(v.picklist(["skill", "mcp"])),

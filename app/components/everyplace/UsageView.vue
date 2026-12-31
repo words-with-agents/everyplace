@@ -28,6 +28,7 @@ const canSeeLimits = computed(() => session.value?.user?.views.includes("telepro
 const now = useClock(60_000)
 const todayMs = computed(() => Date.parse(utcDay(now.value.getTime())))
 const usage = shallowRef<UsageSource>()
+const hasTools = ref(false)
 const failed = ref(false)
 const loading = ref(false)
 const scope = useComputerScope()
@@ -44,21 +45,31 @@ const priceFocus = ref<string>()
 const selected = ref<string>()
 const limitsKey = ref(0)
 
+// Tool rows are most of the data and only Tools shows them, so the other tabs load without them.
+let latest = 0
+let shown = 0
+let loadingTools = false
 async function load() {
+  const request = ++latest
+  const tools = tab.value === "tools"
+  loadingTools = tools
   loading.value = true
   failed.value = false
   limitsKey.value++
   try {
     const data = await $fetch<{ rows?: UsageRow[]; snapshots?: UsageSnapshot[] }>(`/api/workspaces/${props.workspace.id}/usage`, {
-      query: { format: "snapshots" },
+      query: { format: tools ? "snapshots" : "agents" },
     })
+    if (request < shown) return
+    shown = request
     const loaded: UsageSource = data.snapshots ?? data.rows ?? []
     usage.value = loaded
+    hasTools.value = tools || !hasUsageRows(loaded)
     if (removedId.value && !machineIds(loaded).includes(removedId.value)) removedId.value = ""
   } catch {
-    failed.value = true
+    if (request === latest) failed.value = true
   } finally {
-    loading.value = false
+    if (request === latest) loading.value = false
   }
 }
 onMounted(load)
@@ -71,6 +82,9 @@ const hasJobs = computed(() => jobs.reports.value.length > 0)
 type Tab = "agents" | "tools" | "jobs" | "limitations"
 const tab = ref<Tab>("agents")
 const showsUsage = computed(() => tab.value === "agents" || tab.value === "tools")
+const needsTools = computed(() => tab.value === "tools" && !hasTools.value)
+const ready = computed(() => !!usage.value && !needsTools.value)
+watch(needsTools, needed => { if (needed && !(loading.value && loadingTools)) load() })
 watch(hasJobs, enabled => { if (!enabled && tab.value === "jobs") tab.value = "agents" })
 const tabs = computed<{ value: Tab; label: string }[]>(() => [
   { value: "agents", label: "Agents" }, { value: "tools", label: "Tools" },
@@ -269,9 +283,9 @@ const setPrice = (model: string) => { selected.value = undefined; priceFocus.val
     <FleetJobs v-else-if="tab === 'jobs'" :workspace="workspace" analytics />
 
     <template v-else>
-      <LoadError v-if="failed" title="Usage unavailable" label="Retry usage" :description="usage ? 'Showing the last loaded data.' : undefined" :loading="loading" @retry="load" />
+      <LoadError v-if="failed" title="Usage unavailable" label="Retry usage" :description="ready ? 'Showing the last loaded data.' : undefined" :loading="loading" @retry="load" />
 
-      <div v-if="!usage && !failed" class="flex flex-col gap-8" aria-busy="true" aria-label="Loading usage">
+      <div v-if="!ready && !failed" class="flex flex-col gap-8" aria-busy="true" aria-label="Loading usage">
         <div class="grid grid-cols-3 gap-4">
           <div v-for="i in 3" :key="i" class="flex flex-col gap-1"><UiSkeleton class="h-5 w-20" /><UiSkeleton class="h-9 w-28" /></div>
         </div>
@@ -279,14 +293,14 @@ const setPrice = (model: string) => { selected.value = undefined; priceFocus.val
         <UiSkeleton class="h-32 w-full" />
       </div>
 
-      <p v-else-if="usage && !hasRows" class="max-w-[60ch] text-sm text-muted">No usage shared yet. Share it with the commands below. Only daily totals leave your computer.</p>
+      <p v-else-if="ready && !hasRows" class="max-w-[60ch] text-sm text-muted">No usage shared yet. Share it with the commands below. Only daily totals leave your computer.</p>
 
-      <template v-else-if="hasRows && tab === 'tools'">
+      <template v-else-if="ready && tab === 'tools'">
         <UsageActivity v-if="!activity.empty" :summary="activity" />
         <p v-else role="status" class="text-sm text-muted">No tool activity in this period{{ machineId ? " on this computer" : "" }}.</p>
       </template>
 
-      <template v-else-if="hasRows">
+      <template v-else-if="ready">
         <p v-if="merged.empty" role="status" class="text-sm text-muted">No agent usage in this period{{ machineId ? " on this computer" : "" }}.</p>
         <template v-else>
           <dl class="grid grid-cols-2 gap-x-4 gap-y-5 sm:grid-cols-3">
