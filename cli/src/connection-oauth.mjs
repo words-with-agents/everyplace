@@ -9,6 +9,8 @@ import { readLine, saveOauth } from "./connection-setup.mjs"
 
 // A whole line only: output arrives in chunks, and an address cut at a chunk boundary must not match.
 export const URL_LINE = /^(https?:\/\/\S+)\r?\n/m
+// Codex prints it in seconds. A cold start on a busy disk, or a slow service that it asks first, takes longer.
+const ADDRESS_MS = 90_000
 const OFFLINE = [["access_type", "offline"], ["prompt", "consent"]]
 
 /**
@@ -109,7 +111,7 @@ export async function signIn(key, { url: serverUrl, oauth }, { access, writes = 
     await exited.catch(() => {})
     throw new Error(message)
   }
-  let seen = ""
+  let seen = "", late
   const printed = await new Promise((resolve, reject) => {
     const collect = chunk => {
       seen += chunk
@@ -119,7 +121,9 @@ export async function signIn(key, { url: serverUrl, oauth }, { access, writes = 
     codex.stdout.setEncoding("utf8").on("data", collect)
     codex.stderr.setEncoding("utf8").on("data", collect)
     exited.then(() => resolve(undefined), reject)
-  })
+    late = setTimeout(resolve, ADDRESS_MS, "late")
+  }).finally(() => clearTimeout(late))
+  if (printed === "late") return stop(`Codex did not print a sign-in address for ${key} in ${ADDRESS_MS / 1000} seconds, so the sign-in stopped. Check that ${new URL(serverUrl).host} answers, then run the command again.`)
   if (!printed) throw new Error(`Codex did not start the sign-in for ${key}. Check it with codex mcp list.`)
   const authorize = new URL(printed)
   const redirect = URL.parse(authorize.searchParams.get("redirect_uri") ?? "")

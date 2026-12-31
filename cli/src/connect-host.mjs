@@ -1,5 +1,4 @@
 import { spawn } from "node:child_process"
-import { once } from "node:events"
 import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs"
 import { dirname, isAbsolute, join } from "node:path"
 import { setTimeout as wait } from "node:timers/promises"
@@ -8,7 +7,7 @@ import { hash, writeFile } from "./files.mjs"
 import { running } from "./link-send.mjs"
 import { parseThread, showThreadLater, t3Database, t3Environment, threadRuns } from "./t3-threads.mjs"
 import { sendMessageLater, t3Home, t3ProjectNames, t3Projects, t3StartModel } from "./recovery-t3.mjs"
-import { directory, hasRunner, installedRunners, plan, runners } from "./webhooks.mjs"
+import { directory, ended, hasRunner, installedRunners, plan, runners } from "./webhooks.mjs"
 
 // The host Everyplace Connect wakes sessions through. An app only knows a session id; this finds the
 // session on this machine, whatever tool runs it, and hands it a short message that names ids and
@@ -70,7 +69,7 @@ async function lookup([command, ...args], dropId, timeoutMs = RESOLVER_MS) {
     let out = ""
     child.stdout.setEncoding("utf8")
     child.stdout.on("data", chunk => { out += chunk })
-    const [code] = await once(child, "close")
+    const code = await ended(child)
     if (code !== 0 || child.killed || timedOut) return null
     const { session } = JSON.parse(out)
     return typeof session === "string" ? session : null
