@@ -834,3 +834,42 @@ test("a failed save after delivery is retried even when the queue is empty", asy
   await until(() => read().queue.length === 0)
   assert.deepEqual(sent, ["a"])
 })
+
+test("a failed queued send corrects the delivery claim after the disk recovers", async (t) => {
+  const origin = "https://app.test"
+  const { dir, turnEnded, finish } = busySessions(t, origin, ["claude:abc"])
+  const disk = watchQueue(t)
+  const { acks } = offer(t, [queued("a", "claude:abc")])
+  run(t, dir, {
+    ...fakeHost().host,
+    turnEnded,
+    async send() {
+      disk.limit = disk.saves
+      return { status: "failed" }
+    },
+  })
+  await until(() => acks.length === 1)
+  finish()
+  await until(() => disk.failures >= 3)
+  disk.limit = Infinity
+  await until(() => acks.some((ack) => ack.status === "failed"))
+  assert.deepEqual(acks.filter((ack) => ack.id === "a").map((ack) => ack.status), ["queued", "delivered", "failed"])
+})
+
+test("a restarted reader records the wake before reporting its end", async (t) => {
+  const origin = "https://app.test"
+  const dir = tempDir(t)
+  const state = connectState(dir)
+  const login = tokens(origin)
+  state.save(login)
+  const session = "claude:abc"
+  writeFileSync(join(state.folder(origin), "queue.json"), JSON.stringify({
+    account: JSON.stringify([origin, login.clientId]),
+    pending: [{ id: "a", status: "delivered", session, via: "claude" }],
+    turns: [{ id: "a", session, ended: true }],
+  }))
+  const { acks } = offer(t, [])
+  run(t, dir, fakeHost().host)
+  await until(() => acks.length === 2)
+  assert.deepEqual(acks.map((ack) => ack.status), ["delivered", "ended"])
+})

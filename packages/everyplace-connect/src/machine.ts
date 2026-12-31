@@ -693,7 +693,6 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
     }
     return entry.ack
   }
-  const pendingTurnAcks = new Map<string, Ack>()
   const pendingStarts = new Map<string, { account: string; event: FeedEvent; result?: WakeResult }>()
   const replaced = new Error("Sign-in replaced")
   const self: Record<string, string> = { id: listener, ...(label && { machine: label }) }
@@ -702,7 +701,10 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
   let cursor = 0
   let backoff = 0
   // Wakes that wait for a turn to end, in order, and the turns whose end the app has yet to hear. Both outlive a restart.
-  const saved = readJson<{ queue?: QueueEntry[]; turns?: TurnRecord[] }>(app.queue) ?? {}
+  // One pending acknowledgement per wake until the app answers, removed on the next flush.
+  const saved = readJson<{ queue?: QueueEntry[]; turns?: TurnRecord[]; pending?: Ack[]; account?: string }>(app.queue) ?? {}
+  const initialAccount = account(state.tokens(origin))
+  const pendingAcks = new Map((saved.account === initialAccount ? saved.pending ?? [] : []).map((ack) => [ack.id, ack]))
   let queue = saved.queue ?? []
   let turns = saved.turns ?? []
   // The queue or the turns have a change the file lacks. It stays set when a save fails.
@@ -710,7 +712,8 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
   const save = () => {
     if (!existsSync(app.token)) return false
     try {
-      writeJson(app.queue, { queue, turns }, 0o600, false)
+      const pending = pendingAcks.size ? { pending: [...pendingAcks.values()], account: tokens ? account(tokens) : initialAccount } : {}
+      writeJson(app.queue, { queue, turns, ...pending }, 0o600, false)
       batchDirty = false
       return true
     } catch (error) {
@@ -856,7 +859,7 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
     if (!current(saved)) {
       settled.clear()
       pendingStarts.clear()
-      pendingTurnAcks.clear()
+      if (account(saved) !== (tokens ? account(tokens) : initialAccount)) pendingAcks.clear()
       cursor = 0
       roomId = null
       roomAsked = false
@@ -908,11 +911,12 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
     if (tokens.expiresAt - EARLY_MS < now()) await renew()
     syncRoom()
     // The app accepts an end only after it has recorded the wake, even if the turn finished during a failed save.
-    for (const [id, ack] of pendingTurnAcks) {
+    for (const [id, ack] of pendingAcks) {
       const res = await post(ack, send)
       await res.body?.cancel()
       if (retryable(res.status)) throw new Error(`The acknowledgement failed (HTTP ${res.status}). Retrying.`)
-      pendingTurnAcks.delete(id)
+      pendingAcks.delete(id)
+      batchDirty = true
     }
     let waiting = false
     for (const [key, pending] of pendingStarts) {
@@ -1053,14 +1057,14 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
       ack = toAck(event.id, result)
       if (ack.status === "elsewhere") ack.listener = listener
       rememberSettled(event.id, ack)
-      if (woken.has(event.id) && (ack.status === "delivered" || (ack.status === "queued" && ack.via === "t3"))) pendingTurnAcks.set(event.id, ack)
+      if (woken.has(event.id) && (ack.status === "delivered" || (ack.status === "queued" && ack.via === "t3"))) pendingAcks.set(event.id, ack)
       await follow(event, ack)
     } else if (batchDirty) {
       // The save failed the first time this event came, so the app still waits for its answer.
       await persist()
     }
     const res = await acknowledge(ack, send)
-    pendingTurnAcks.delete(event.id)
+    if (pendingAcks.delete(event.id)) batchDirty = true
     await res.body?.cancel()
     note({ event: "acknowledged", id: event.id, kind: event.kind, status: ack.status, http: res.status })
   }
@@ -1149,8 +1153,13 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
     const ack = toAck(event.id, await host.send({ ...event, session }, context(event.id, signIn, true)))
     delete entry.sending
     rememberSettled(event.id, ack)
+    if (ack.status !== "delivered") pendingAcks.set(event.id, ack)
     await follow(event, ack, true)
-    if (ack.status !== "delivered") await (await acknowledge(ack, send)).body?.cancel()
+    if (ack.status !== "delivered") {
+      await (await acknowledge(ack, send)).body?.cancel()
+      pendingAcks.delete(event.id)
+      batchDirty = true
+    }
     note({ event: "acknowledged", id: event.id, kind: event.kind, status: ack.status })
   }
 
