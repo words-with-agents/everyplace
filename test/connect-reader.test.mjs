@@ -727,13 +727,13 @@ test("a turn that was running when the reader stopped is reported ended after th
   await enable(where)
   site.feed.push([200, { events: [event(1, "ev-1", { session: "claude:abc" })], cursor: 1 }])
   const first = reader(t, where, { handle: busySession().handle })
-  await until(() => site.acks().length === 1)
+  // The next poll confirms the reader has processed the delivery response and flushed pending acks.
+  await until(() => site.reads().some(call => call.query.get("after") === "1"))
   await first.feed.stop()
   assert.deepEqual(JSON.parse(readFileSync(appFiles(where, site.origin).queue, "utf8")).turns, [{ id: "ev-1", session: "claude:abc" }])
 
   reader(t, where)
-  await until(() => site.acks().length === 2)
-  await sleep(100)
+  await until(() => JSON.parse(readFileSync(appFiles(where, site.origin).queue, "utf8")).turns.length === 0)
   assert.deepEqual(statuses(site, "ev-1"), ["delivered", "ended"])
   assert.deepEqual(JSON.parse(readFileSync(appFiles(where, site.origin).queue, "utf8")).turns, [])
 })
@@ -745,7 +745,8 @@ test("after a restart, a session whose turn process still runs stays busy until 
   await enable(where)
   site.feed.push([200, { events: [event(1, "ev-1", { session: "claude:abc" })], cursor: 1 }])
   const first = reader(t, where, { handle: busySession(4242).handle })
-  await until(() => site.acks().length === 1)
+  // The next poll confirms the reader has processed the delivery response and flushed pending acks.
+  await until(() => site.reads().some(call => call.query.get("after") === "1"))
   await first.feed.stop()
 
   const alive = Promise.withResolvers()
