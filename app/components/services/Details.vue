@@ -1,3 +1,7 @@
+<script lang="ts">
+const TIMESTAMP_FORMAT = new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "short" })
+</script>
+
 <script setup lang="ts">
 import { problemText, visibleText } from "~/utils/services"
 
@@ -63,7 +67,7 @@ const outcomes: Record<string, string> = { started: "Not confirmed", succeeded: 
     <ul v-if="service.activity.length" class="space-y-1">
       <li v-for="(event, index) in service.activity" :key="index" class="flex flex-wrap justify-between gap-x-4">
         <span>{{ visibleText(event.tool) }}</span>
-        <span class="text-muted">{{ outcomes[event.outcome] ?? event.outcome }} · <ClientOnly>{{ new Date(event.at).toLocaleString("en", { dateStyle: "medium", timeStyle: "short" }) }}</ClientOnly></span>
+        <span class="text-muted">{{ outcomes[event.outcome] ?? event.outcome }} · <ClientOnly>{{ TIMESTAMP_FORMAT.format(event.at) }}</ClientOnly></span>
       </li>
     </ul>
     <p v-else class="text-muted">Nothing yet. You will see what ran here, and when.</p>

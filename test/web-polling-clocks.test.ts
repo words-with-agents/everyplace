@@ -790,7 +790,7 @@ test("WebhooksView pre-groups top-5 deliveries per webhook in exact order withou
 })
 
 test("ComputerActions validates the selected kind only after all older actions arrive", async (t) => {
-  const code = compileSfc("components/everyplace/ComputerActions.vue", 'import { computed, ref, watch } from "vue";\n', false)
+  const code = compileSfc("components/everyplace/ComputerActions.vue", 'import { computed, nextTick, ref, useTemplateRef, watch } from "vue";\n', false)
   const page = (kind: string, count: number) => ({
     answer: { computers: ["m1"], actions: Array.from({ length: count }, (_, i) => ({ id: kind + i, kind, at: i })) },
   })

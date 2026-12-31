@@ -71,8 +71,19 @@ const matches = computed(() => rows.value.filter(row => (!kind.value || row.kind
 watch([kinds, status], ([values, state]) => {
   if (state !== "pending" && !values.includes(kind.value)) kind.value = ""
 })
+const showAll = ref(false)
+watch([kind, outcome, () => props.machineId, () => props.workspace.id], () => { showAll.value = false })
+const visible = computed(() => showAll.value ? matches.value : matches.value.slice(0, PAGE))
+const list = useTemplateRef("list")
+async function showMore() {
+  showAll.value = true
+  await nextTick()
+  // The button that had the focus is gone, so continue at the first new row.
+  list.value?.querySelectorAll<HTMLElement>("[tabindex]")[PAGE]?.focus()
+}
 
 function showOlder() {
+  showAll.value = true
   limit.value += PAGE
   void refresh()
 }
@@ -112,17 +123,20 @@ const detail = (row: ComputerAction) => [
       <ActionChart :rows="matches" :partial="notLive.length > 0 || live.some(({ answer }) => answer.more)" class="mb-6" />
       <h2 class="mb-2 text-base font-semibold">Activity <span class="text-xs font-normal text-muted">{{ matches.length }} of {{ rows.length }} loaded · Last 30 days</span></h2>
       <p v-if="!matches.length" class="text-muted">No loaded actions match these filters.</p>
-      <div v-for="row in matches" :key="`${row.machineId}:${row.id}`" class="flex flex-wrap justify-between gap-2 border-b border-default py-2.5">
-        <div class="min-w-0">
-          <p class="truncate font-medium">{{ title(row) }}</p>
-          <p class="text-xs wrap-anywhere text-muted">{{ detail(row) }}</p>
-        </div>
-        <div class="shrink-0 text-right">
-          <p :class="row.outcome === 'failed' && 'font-medium'">{{ OUTCOMES[row.outcome] ?? row.outcome }}</p>
-          <p class="text-xs text-muted">{{ TIMESTAMP_FORMAT.format(row.at) }}</p>
+      <div ref="list">
+        <div v-for="row in visible" :key="`${row.machineId}:${row.id}`" tabindex="-1" class="flex flex-wrap justify-between gap-2 border-b border-default py-2.5">
+          <div class="min-w-0">
+            <p class="truncate font-medium">{{ title(row) }}</p>
+            <p class="text-xs wrap-anywhere text-muted">{{ detail(row) }}</p>
+          </div>
+          <div class="shrink-0 text-right">
+            <p :class="row.outcome === 'failed' && 'font-medium'">{{ OUTCOMES[row.outcome] ?? row.outcome }}</p>
+            <p class="text-xs text-muted">{{ TIMESTAMP_FORMAT.format(row.at) }}</p>
+          </div>
         </div>
       </div>
-      <UiButton v-if="more" class="mt-3" variant="outline" label="Show older" @click="showOlder()" />
+      <UiButton v-if="visible.length < matches.length" class="mt-2" variant="ghost" icon="i-lucide-chevron-down" :label="`Show ${matches.length - PAGE} more`" @click="showMore" />
+      <UiButton v-else-if="more" class="mt-3" variant="outline" label="Show older" @click="showOlder()" />
     </section>
   </div>
 </template>

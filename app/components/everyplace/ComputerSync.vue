@@ -79,7 +79,8 @@ const skillAssignments = computed(() => {
       <p class="mt-1.5 wrap-anywhere text-sm text-muted">
         {{ skills.length ? `To change assignments on ${machine.name}, open a skill and choose Computers.` : "There are no skills in this profile." }}
       </p>
-      <dl>
+      <!-- The clock re-renders this view every 15 seconds. The list only depends on these two values. -->
+      <dl v-memo="[workspace.id, skillAssignments]">
         <div v-for="{ skill, label } in skillAssignments" :key="skill.id" class="computer-fact">
           <dt>
             <NuxtLink :to="{ path: viewPath('skills'), query: { workspace: workspace.id, item: skill.id } }" class="hover:underline">
