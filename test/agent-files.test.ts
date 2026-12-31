@@ -553,3 +553,13 @@ test("an edit to stored instructions during the checkpoint survives", (t) => {
   assert.deepEqual(sync("Next").kept, [file])
   assert.equal(readFileSync(file, "utf8"), "My changes")
 })
+
+test("removing a completed first install before recovery opts out", (t) => {
+  const { store, claude, sync } = setup(t)
+  const restore = powerCut(t, store)
+  assert.throws(() => sync("Original"), /power cut/)
+  restore()
+  rmSync(claude)
+  assert.equal(sync("Replacement").held[0].path, claude)
+  assert.equal(existsSync(claude), false)
+})

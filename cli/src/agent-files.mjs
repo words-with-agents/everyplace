@@ -5,7 +5,7 @@
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs"
 import { join, relative } from "node:path"
 import { agentLocations } from "whohosts/paths"
-import { fileStamp, hash, manifestFile, realNow, stampOf, writeFile } from "./files.mjs"
+import { fileStamp, hash, manifestFile, realNow, stampOf, flushParent, writeDurableFile } from "./files.mjs"
 import { containsSecret } from "./redaction.mjs"
 
 /** Everyplace's agent ids (app/utils/agents.ts) and the whohosts id of each. */
@@ -111,7 +111,7 @@ export function writeGlobalInstructions({ texts, home, env, previous = {}, inten
       if (outcome.removed) report.removed.push(file)
       if (outcome.next !== undefined) next[file] = outcome.next
       else delete next[file]
-      if (!outcome.held) settled?.(file)
+      if (!outcome.held) settled?.(file, outcome)
     } catch (error) {
       report.held.push({ path: file, note: `couldn't update it (${error.code ?? error.message})` })
     }
@@ -177,9 +177,10 @@ function writeBlock({ file, text, ours, home, intended, intend }) {
   if (!updated && (saved === "new" || !saved)) {
     checkUnchanged()
     rmSync(file)
+    flushParent(file)
     return { removed: true }
   }
-  writeFile(file, bytes(updated), stat ? stat.mode & 0o7777 : undefined, checkUnchanged)
+  writeDurableFile(file, bytes(updated), stat ? stat.mode & 0o7777 : undefined, checkUnchanged)
   return { wrote: true, next: block ? hash(bytes(block)) : undefined }
 }
 

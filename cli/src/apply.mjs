@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto"
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, symlinkSync } from "node:fs"
 import { dirname, join, posix, relative, sep } from "node:path"
 import { AGENTS, removeGlobalInstructions, writeGlobalInstructions } from "./agent-files.mjs"
-import { adoptableTarget, fileStamp, regularFile, readCachedManifest, rememberVerifiedFile, skillDestinations, hash, inspectPath, manifestFile, lexists, readLink, safeLstat, SKILL_NAME, stampOf, verifiedFileMatch, writeFile } from "./files.mjs"
+import { adoptableTarget, fileStamp, regularFile, readCachedManifest, rememberVerifiedFile, skillDestinations, hash, inspectPath, manifestFile, lexists, readLink, safeLstat, SKILL_NAME, stampOf, verifiedFileMatch, flushParent, writeDurableFile, writeFile } from "./files.mjs"
 import { releaseFiles } from "./skill-files.mjs"
 import { attachmentDigest, isDependencyDirectory, isTrackedDependency, SidecarChangedError, sidecarFiles } from "./sidecars.mjs"
 
@@ -397,9 +397,19 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
     checkpoint[file] = ours
     globalPending[file] = block
     savedManifest = JSON.stringify({ ...manifest, global: checkpoint, globalPending }, null, 2) + "\n"
-    writeFile(manifestPath, savedManifest)
+    writeDurableFile(manifestPath, savedManifest)
   }
-  const nextGlobal = writeGlobalInstructions({ texts, home, env, previous: manifest.global, intended: manifest.globalPending, intend, settled: file => { delete remaining[file] }, report })
+  const settled = (file, outcome) => {
+    delete remaining[file]
+    // After a first install, absence means the person removed the block.
+    if (outcome.wrote && outcome.next && !checkpoint[file]) {
+      checkpoint[file] = outcome.next
+      delete globalPending[file]
+      savedManifest = JSON.stringify({ ...manifest, global: checkpoint, globalPending }, null, 2) + "\n"
+      writeDurableFile(manifestPath, savedManifest)
+    }
+  }
+  const nextGlobal = writeGlobalInstructions({ texts, home, env, previous: manifest.global, intended: manifest.globalPending, intend, settled, report })
   if (project) {
     // Only the local watcher chooses a project. No path or command comes from the website.
     const servers = agent => items.filter(item => item.kind === "connection" && !item.disabledAgents?.includes(agent)).map(({ id, body }) => ({
@@ -441,13 +451,13 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
   const checkpointLinks = { ...manifest.links }
   const saveInstructions = () => {
     savedManifest = JSON.stringify({ ...manifest, files: previousFiles, links: checkpointLinks, global: checkpoint, globalPending, pendingInstructions }, null, 2) + "\n"
-    writeFile(manifestPath, savedManifest)
+    writeDurableFile(manifestPath, savedManifest)
   }
   const writeStoreFile = (rel, path, bytes, expected) => {
     if (!isInstruction(rel)) return writeFile(path, bytes)
     pendingInstructions[rel] = hash(bytes)
     saveInstructions()
-    writeFile(path, bytes, undefined, () => {
+    writeDurableFile(path, bytes, undefined, () => {
       const latest = lstatSync(path, { throwIfNoEntry: false })
       if (expected ? !latest?.isFile() || hash(readFileSync(path)) !== expected : latest)
         throw new Error(`Instruction file changed during sync: ${path}`)
@@ -529,6 +539,7 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
       continue
     }
     rmSync(path)
+    if (isInstruction(rel)) flushParent(path)
     report.removed.push(path)
     // Empty folders a skill's files left, up to its own folder.
     if (rel.startsWith("skills/")) pruneSkillDirs(store, path, storeDirs)
@@ -666,6 +677,7 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
         saveInstructions()
       }
       symlinkSync(target, link, targetStat.isDirectory() ? "dir" : "file")
+      if (projectLink) flushParent(link)
       nextLinks[link] = target
       report.linked.push(link)
       if (dirState) {
@@ -761,7 +773,7 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
     && sameFlatRecord(nextGlobal, manifest.global)
   if (!canSkipManifestSerialize) {
     const nextManifest = JSON.stringify({ skillsOnly, files: nextFiles, links: nextLinks, modes: nextModes, sidecarRequirements: nextRequirements, pendingSidecars, global: nextGlobal, globalPending: Object.keys(remaining).length ? remaining : undefined }, null, 2) + "\n"
-    if (nextManifest !== savedManifest) writeFile(manifestPath, nextManifest)
+    if (nextManifest !== savedManifest) writeDurableFile(manifestPath, nextManifest)
   }
   // Unpair needs both the old targets and the manifest even if a swap is interrupted.
   for (const [link, old] of report.adopted) {

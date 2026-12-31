@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto"
-import { closeSync, existsSync, fchmodSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { closeSync, existsSync, fchmodSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { performance } from "node:perf_hooks"
 
@@ -221,7 +221,22 @@ export function insideCheckout(dir) {
   }
 }
 
-export function writeFile(path, text, mode = 0o600, beforeRename) {
+export function flushParent(path) {
+  // Windows does not support opening a directory through Node's fs.open.
+  if (process.platform === "win32") return
+  const fd = openSync(dirname(path), "r")
+  try {
+    fsyncSync(fd)
+  } finally {
+    closeSync(fd)
+  }
+}
+
+export function writeDurableFile(path, text, mode, beforeRename) {
+  writeFile(path, text, mode, beforeRename, true)
+}
+
+export function writeFile(path, text, mode = 0o600, beforeRename, durable = false) {
   mkdirSync(dirname(path), { recursive: true })
   const tmp = join(dirname(path), `.everyplace-${randomUUID()}`)
   const fd = openSync(tmp, "wx", 0o600)
@@ -230,11 +245,13 @@ export function writeFile(path, text, mode = 0o600, beforeRename) {
       writeFileSync(fd, text)
       // Scripts from the server stay non-executable. Local files can keep their execute bits.
       if (mode !== 0o600) fchmodSync(fd, mode)
+      if (durable) fsyncSync(fd)
     } finally {
       closeSync(fd)
     }
     beforeRename?.()
     renameSync(tmp, path)
+    if (durable) flushParent(path)
     verifiedFiles.delete(path)
     manifestCache.delete(path)
   } catch (error) {
