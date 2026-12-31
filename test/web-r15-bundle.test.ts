@@ -578,7 +578,7 @@ test("PluginCatalog SSR hides empty state while idle/pending and wires preloads 
   assert.equal(idleResult.prioritized, 1)
   assert.equal(idleResult.html.includes("No matching plugins."), false, "SSR idle state must not flash empty message")
   const headJson = JSON.stringify(idleResult.headCalls)
-  assert.ok(headJson.includes("/executor-catalog.json?v=vtest"), "must preload exact executor-catalog URL")
+  assert.ok(headJson.includes("/executor-catalog.v2.json?v=vtest"), "must preload exact executor-catalog URL")
   assert.ok(headJson.includes("/plugin-catalog.json"), "must preload plugin-catalog.json")
 
   const pendingResult = await renderCatalog("pending")

@@ -3,7 +3,7 @@ import { pluginSetup, publicCatalog, type CatalogUpdate } from "@everyplace/ai-p
 import { chats } from "~~/shared/chat"
 import { decodeCatalogSnapshot, logoStyle, logoSpriteVersion, type CatalogSnapshot } from "~/utils/connection-catalog"
 
-const catalogSnapshotUrl = `/executor-catalog.json?v=${logoSpriteVersion}`
+const catalogSnapshotUrl = `/executor-catalog.v2.json?v=${logoSpriteVersion}`
 useHead({
   title: "Plugin catalog · Everyplace",
   link: [

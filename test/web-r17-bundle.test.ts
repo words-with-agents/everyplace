@@ -286,7 +286,7 @@ function mountWorkspace(
   const globals: Record<string, unknown> = {
     __dropdownGate: dropdownGate?.promise,
     $fetch: async (url: string) => {
-      if (url === `/executor-catalog.json?v=${connectionCatalog.logoSpriteVersion}`) {
+      if (url === `/executor-catalog.v2.json?v=${connectionCatalog.logoSpriteVersion}`) {
         catalogFetches++
         return [{ id: "linear", name: "Linear", category: "Productivity" }]
       }

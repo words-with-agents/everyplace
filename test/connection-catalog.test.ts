@@ -10,7 +10,7 @@ import { connectionCatalog, connectionConfig, decodeCatalogSnapshot, directServe
 import whitePlates from "../app/utils/logo-plates.json" with { type: "json" }
 import docsProviders from "../scripts/plugin-catalog-docs.json" with { type: "json" }
 import { hashSpriteSheets, orderCatalogApps } from "../scripts/update-connection-catalog.mjs"
-import rawCatalog from "../public/executor-catalog.json" with { type: "json" }
+import rawCatalog from "../public/executor-catalog.v2.json" with { type: "json" }
 
 const catalog = decodeCatalogSnapshot(rawCatalog)
 

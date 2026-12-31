@@ -22,6 +22,7 @@ const featuredIds = new Set([
 ])
 
 const publicDir = new URL("../public/", import.meta.url)
+const compactUrl = new URL("../public/executor-catalog.v2.json", import.meta.url)
 const catalogUrl = new URL("../public/executor-catalog.json", import.meta.url)
 const platesUrl = new URL("../app/utils/logo-plates.json", import.meta.url)
 const connectionCatalogUrl = new URL("../app/utils/connection-catalog.ts", import.meta.url)
@@ -77,13 +78,16 @@ async function writeOutputs(entries, whitePlates, sheetsByPrefix) {
   }
   await writeFile(connectionCatalogUrl, updated)
   await writeFile(platesUrl, JSON.stringify([...whitePlates].sort((a, b) => a - b)) + "\n")
-  const compact = encodeCatalogSnapshot(entries.map((entry, icon) => ({
+  const snapshot = entries.map((entry, icon) => ({
     id: entry.id,
     name: entry.name,
     category: entry.category,
     icon,
-  })))
-  await writeFile(catalogUrl, `${JSON.stringify(compact)}\n`)
+  }))
+  // Open tabs from earlier deployments still load the array at the original URL.
+  const lines = snapshot.map(app => JSON.stringify(app))
+  await writeFile(catalogUrl, `[\n${lines.join(",\n")}\n]\n`)
+  await writeFile(compactUrl, `${JSON.stringify(encodeCatalogSnapshot(snapshot))}\n`)
   return { count: entries.length, sheetCount, version }
 }
 
@@ -99,7 +103,7 @@ async function encodeSheets(sheetCount, renderSheet) {
 }
 
 async function repackLocal() {
-  const existing = decodeCatalogSnapshot(JSON.parse(await readFile(catalogUrl, "utf8")))
+  const existing = decodeCatalogSnapshot(JSON.parse(await readFile(compactUrl, "utf8")))
   const oldPlates = new Set(JSON.parse(await readFile(platesUrl, "utf8")))
   const seenIcons = new Set()
   for (const app of existing) {

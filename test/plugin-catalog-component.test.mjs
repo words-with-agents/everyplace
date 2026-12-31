@@ -26,7 +26,7 @@ test("PluginCatalog paginates visible rows, uses Set bookmarks, and resets limit
     const mod = { exports: {} }
     const globals = {
       useHead() {},
-      useFetch: url => ({ data: vue.shallowRef(url === `/executor-catalog.json?v=${logoSpriteVersion}` ? [] : {}) }),
+      useFetch: url => ({ data: vue.shallowRef(url === `/executor-catalog.v2.json?v=${logoSpriteVersion}` ? [] : {}) }),
       useLocalStorage: () => savedBookmarks,
     }
     const modules = {

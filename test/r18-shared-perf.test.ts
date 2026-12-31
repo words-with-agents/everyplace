@@ -5,7 +5,8 @@ import { skillDescription, skillFields } from "../shared/skill-fields.ts"
 import * as teleproxyQuota from "../shared/teleproxy-quota.ts"
 import * as teleproxy from "../shared/teleproxy.ts"
 import { decodeCatalogSnapshot, encodeCatalogSnapshot } from "../app/utils/connection-catalog.ts"
-import rawCatalog from "../public/executor-catalog.json" with { type: "json" }
+import legacyCatalog from "../public/executor-catalog.json" with { type: "json" }
+import rawCatalog from "../public/executor-catalog.v2.json" with { type: "json" }
 
 test("skillFields parses large top-level YAML flow maps in linear time with full quote/nesting parity", () => {
   const entries = [
@@ -26,10 +27,11 @@ test("skillFields parses large top-level YAML flow maps in linear time with full
   assert.equal(skillDescription(frontmatter), "quoted: with, commas and {braces}")
 })
 
-test("executor-catalog.json uses compact tuple format and round-trips losslessly", () => {
-  const rawText = readFileSync(new URL("../public/executor-catalog.json", import.meta.url), "utf8")
+test("executor-catalog.v2.json uses compact tuple format and round-trips losslessly", () => {
+  const rawText = readFileSync(new URL("../public/executor-catalog.v2.json", import.meta.url), "utf8")
   assert.ok(rawText.length < 70_000, `expected compact catalog < 70 KB, got ${rawText.length}`)
   const decoded = decodeCatalogSnapshot(rawCatalog)
+  assert.deepEqual(decoded, legacyCatalog)
   assert.ok(decoded.length > 500)
   const reencoded = encodeCatalogSnapshot(decoded)
   assert.deepEqual(decodeCatalogSnapshot(reencoded), decoded)

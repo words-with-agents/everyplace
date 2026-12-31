@@ -8,7 +8,7 @@ import { skillSlug } from "../shared/skill-slug.ts"
 import { newDraft } from "../app/utils/guided-skill.ts"
 import { recommended, savedWorkflow, workflowBody } from "../app/utils/workflows.ts"
 import { decodeCatalogSnapshot } from "../app/utils/connection-catalog.ts"
-import rawCatalog from "../public/executor-catalog.json" with { type: "json" }
+import rawCatalog from "../public/executor-catalog.v2.json" with { type: "json" }
 
 const catalog = decodeCatalogSnapshot(rawCatalog)
 
