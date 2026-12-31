@@ -10,6 +10,10 @@ import { test, type TestContext } from "node:test"
 import { main } from "../cli/src/main.mjs"
 // @ts-expect-error plain JavaScript package
 import { forgetLimitations, localLimitations, workflowClient, workflowDays } from "../cli/src/usage/workflows.mjs"
+// @ts-expect-error plain JavaScript package
+import { workflowReport } from "../cli/src/usage/workflow-report.mjs"
+// @ts-expect-error plain JavaScript package
+import { workflowFolder } from "../cli/src/files.mjs"
 
 const project = "/private-project"
 const flags = ["--workflow-project", project, "--workflow-tool", "drop.publish"]
@@ -766,4 +770,67 @@ test("incremental gateway day_summaries maintain exact parity across external mu
   assert.equal(postClearRows[0].runs, 1)
   assert.equal(postClearRows[0].confirmed, 1)
   checkParity()
+})
+
+test("a refresh reads the 7 days it reports, a server report skips days without that server, and sharing and clearing cover all 90", async t => {
+  const { data } = fixture(t)
+  const folder = join(data, "workflows", "local")
+  const open = (values: object, config: object | null = null, send: (config: unknown, body: any) => unknown = () => {}) => workflowClient({ data }, config, values, () => {}, send)
+  // The first write creates the tables.
+  const recorder = open({ "collect-workflows": true })
+  recorder.record(Date.now(), [{ server: "drop", tool: "publish", status: "success", clientStatus: "success" }])
+  recorder.close()
+  const db = new DatabaseSync(join(folder, "workflows.db"))
+  t.after(() => db.close())
+  const [today] = workflowDays(folder)
+  const [sample] = today.rows
+  const day = (ago: number) => new Date(Date.now() - ago * 86_400_000).toISOString().slice(0, 10)
+  const row = (server: string, tool = "read") => ({ ...sample, server, tool })
+  const put = (ago: number, rows: object[] | string) => {
+    db.prepare("INSERT OR REPLACE INTO days VALUES (?, 1)").run(day(ago))
+    db.prepare("INSERT OR REPLACE INTO day_summaries VALUES (?, ?)").run(day(ago), typeof rows === "string" ? rows : JSON.stringify(rows))
+  }
+  for (let ago = 1; ago < 90; ago++) put(ago, [row("common"), row("Common"), row("docs", ago % 2 ? "rare" : "read"), ...(ago === 3 ? [row("rare")] : [])])
+  db.prepare("DELETE FROM day_summaries WHERE day = ?").run(day(0)) // one day without a cached summary
+
+  for (const server of ["common", "Common", "COMMON", "comm", "rare", "absent", "drop", "publish"]) {
+    for (const days of [1, 7, 30]) {
+      for (const name of ["get_workflows", "get_tool_friction"])
+        assert.deepEqual(open({}).report(name, { server, days }), workflowReport(name, workflowDays(folder), { server, days }), `${name} ${server} ${days}`)
+    }
+  }
+  assert.equal(open({}).report("get_workflows", { server: "absent" }).coverage.completeDays, 7)
+  for (const server of ["", "two words", 'a"b', "a\\b"]) assert.throws(() => open({}).report("get_workflows", { server }), /Check the server or page/)
+
+  // JSON escapes some names. The match uses the escaped form, so no such row is lost.
+  const odd = ['a"b', "a\\b", "tab\there", "ñandú", "日本", "\u{1F600}", "\uD800", "\u2028"]
+  put(2, odd.map(server => row(server)))
+  for (const server of [...odd, "a", "b", "\\", '"']) {
+    const all = workflowDays(folder)
+    assert.deepEqual(workflowDays(folder, undefined, server), all.map((entry: any) => ({ ...entry, rows: entry.rows.filter((r: any) => r.server === server) })), JSON.stringify(server))
+  }
+  put(2, [row("common")])
+
+  const expected = workflowReport("get_workflows", workflowDays(folder), {})
+  assert.deepEqual(await open({}).refresh(), expected)
+  const sent: string[] = []
+  const share = () => open({ "share-workflows": true }, { machineId: "test" }, (_config, body) => {
+    sent.push(body.day, ...(body.emptyDays ?? []))
+    return { stored: true }
+  })
+  // A paired computer keeps its days in a folder of its own.
+  const paired = workflowFolder({ data }, { machineId: "test" })
+  mkdirSync(paired, { recursive: true })
+  db.exec(`VACUUM INTO '${join(paired, "workflows.db")}'`)
+  assert.deepEqual((await share().refresh()).rows, expected.rows)
+  assert.equal(new Set(sent).size, 90)
+
+  // A day outside the report is never parsed.
+  put(20, "{broken")
+  assert.deepEqual(await open({}).refresh(), expected)
+  const cleared = await open({ "clear-workflows": true }).refresh()
+  assert.deepEqual(cleared.rows, [])
+  assert.equal(cleared.coverage.completeDays, 7)
+  assert.equal(workflowDays(folder).length, 90)
+  assert.ok(workflowDays(folder).every((entry: any) => !entry.rows.length))
 })
