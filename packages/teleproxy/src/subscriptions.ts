@@ -108,13 +108,19 @@ export function applySubscriptionEnds(dir: string, accounts: Account[], now: num
   }
 }
 
+// Saving over a file that could not be read would drop the end dates of the other accounts.
+function savedEnds(path: string): Record<string, unknown> {
+  try {
+    if (!lstatSync(path, { throwIfNoEntry: false })) return {}
+    const saved = JSON.parse(readFileSync(path, "utf8"))
+    if (saved && typeof saved === "object" && !Array.isArray(saved)) return saved
+  } catch {}
+  throw new Error(`Could not read ${path}, so nothing was saved. Fix or remove that file, then set the date again.`)
+}
+
 export function setSubscriptionEnd(dir: string, name: string, endsAt: number | null) {
   if (!key.test(name)) throw new Error("Invalid subscription account name")
-  let data: Record<string, unknown> = {}
-  try {
-    const parsed = JSON.parse(readFileSync(file(dir), "utf8"))
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) data = parsed
-  } catch {}
+  const data = savedEnds(file(dir))
   if (endsAt === null) delete data[name]
   else data[name] = { endsAt: new Date(endsAt).toISOString() }
   const tmp = file(dir) + "." + randomUUID()
