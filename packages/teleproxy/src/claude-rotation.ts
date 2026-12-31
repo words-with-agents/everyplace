@@ -670,9 +670,9 @@ function createStore(dir: string): RotationStore {
     const limitModel = db.prepare(`INSERT INTO model_cooldowns VALUES (?, ?, ?, ?)
       ON CONFLICT(profile, model) DO UPDATE SET cooldown = excluded.cooldown, known = excluded.known
       WHERE excluded.known OR NOT model_cooldowns.known OR model_cooldowns.cooldown <= ?`)
-    const clearKnownCooldown = db.prepare(`DELETE FROM cooldowns WHERE profile = ? AND known = 1
+    const clearKnownCooldown = db.prepare(`DELETE FROM cooldowns WHERE profile = ? AND cooldown = ? AND known = 1
       AND (rate_limit_type IS NULL OR rate_limit_type IN (?, ?))`)
-    const clearKnownModelCooldown = db.prepare("DELETE FROM model_cooldowns WHERE profile = ? AND model = ? AND known = 1")
+    const clearKnownModelCooldown = db.prepare("DELETE FROM model_cooldowns WHERE profile = ? AND model = ? AND cooldown = ? AND known = 1")
     const remember = db.prepare("INSERT OR REPLACE INTO continuations VALUES (?, ?)")
     const continuation = db.prepare("SELECT session FROM continuations WHERE directory = ?")
     const owner = db.prepare("SELECT profile FROM owners WHERE key = ?")
@@ -783,9 +783,11 @@ export function claudeIdle(dir: string, registration: string, since: number) {
   return !store.idleStmt.get(registration, since, registration, Date.now())
 }
 
+type ClaudeCooldowns = { retriesAt?: number, modelCooldowns?: Record<string, number> }
+
 // Active account and model cooldowns by registration, for status reports. Never creates the store.
 export function claudeCooldowns(dir: string, now = Date.now()) {
-  const active = new Map<string, { retriesAt?: number, modelCooldowns?: Record<string, number> }>()
+  const active = new Map<string, ClaudeCooldowns>()
   if (!lstatSync(join(dir, "claude-rotation.db"), { throwIfNoEntry: false })) return active
   const store = openStore(dir)
   const entry = (profile: string) => active.get(profile) ?? active.set(profile, {}).get(profile)!
@@ -804,9 +806,11 @@ function cooldownModel(model?: string) {
 }
 
 // Clears known usage-window cooldowns once a fresh plan-usage poll shows quota is available again.
+// `before` holds the ones recorded when the poll started: a limit reached since then is newer than its reading.
 export function reconcileClaudeCooldowns(
   dir: string,
   registration: string,
+  before: ClaudeCooldowns,
   available: { session: boolean, week: boolean, models: Iterable<string> },
 ) {
   const path = join(dir, "claude-rotation.db")
@@ -814,11 +818,12 @@ export function reconcileClaudeCooldowns(
   const store = openStore(dir)
   maybeMaintain(store)
   runInTransaction(store.db, () => {
-    if (available.session || available.week)
-      store.clearKnownCooldown.run(registration, available.session ? "five_hour" : null, available.week ? "seven_day" : null)
+    if (before.retriesAt && (available.session || available.week))
+      store.clearKnownCooldown.run(registration, before.retriesAt, available.session ? "five_hour" : null, available.week ? "seven_day" : null)
     for (const model of available.models) {
       const family = cooldownModel(model)
-      if (family) store.clearKnownModelCooldown.run(registration, family)
+      const cooldown = family && before.modelCooldowns?.[family]
+      if (cooldown) store.clearKnownModelCooldown.run(registration, family, cooldown)
     }
   })
 }

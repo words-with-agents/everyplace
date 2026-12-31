@@ -835,6 +835,32 @@ test("partial Claude status-line updates retain active polled quota without refr
   assert.deepEqual(report.accounts[0].models, [])
 })
 
+test("an idle session's older status line does not replace a newer quota reading", async t => {
+  const home = mkdtempSync(join(tmpdir(), "claude-idle-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const launcher = join(home, "launch.mjs")
+  copyFileSync(new URL("../packages/teleproxy/src/claude-launch.mjs", import.meta.url), launcher)
+  const file = join(home, "everyplace-quota.json")
+  const now = Math.floor(Date.now() / 1000)
+  const record = async (used_percentage: number, resets_at: number) => {
+    const line = await spawnAsync(process.execPath, [launcher, "--teleproxy-status-line"], { input: JSON.stringify({ rate_limits: { seven_day: { used_percentage, resets_at } } }) })
+    assert.equal(line.status, 0, line.stderr)
+    return { shown: line.stdout.trim().split(" · ").at(-1), week: JSON.parse(readFileSync(file, "utf8")).week }
+  }
+  const soon = now + 86400
+  // The usage poll records the same reset with milliseconds.
+  const spent = { left: 0, renews: soon * 1000 + 400 }
+  writeFileSync(file, JSON.stringify({ checked: Date.now(), week: spent }))
+  assert.deepEqual(await record(40, soon), { shown: "7d 0% left", week: spent })
+
+  // The week started over early. A session that has not replied since still has the old one.
+  const later = now + 7 * 86400
+  const fresh = { left: 99, renews: later * 1000 }
+  assert.deepEqual(await record(1, later), { shown: "7d 99% left", week: fresh })
+  assert.deepEqual(await record(100, soon), { shown: "7d 99% left", week: fresh })
+  assert.deepEqual(await record(3, later), { shown: "7d 97% left", week: { ...fresh, left: 97 } })
+})
+
 test("the installed status line shares only current Claude limits and never calls provider management", { skip: process.platform !== "linux" }, async t => {
   const { dir, env, run, auth } = fixture(t)
   for (const name of ["first", "next", "full"]) assert.equal((await auth("login", name)).status, 0)

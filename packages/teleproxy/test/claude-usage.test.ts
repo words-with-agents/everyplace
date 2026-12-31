@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, wri
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test, { type TestContext } from "node:test"
+import { setTimeout as sleep } from "node:timers/promises"
 import { claudeProfiles } from "../src/claude.ts"
 import { selectClaude } from "../src/claude-rotation.ts"
 import { Pool } from "../src/pool.ts"
@@ -42,6 +43,7 @@ const [init, usage] = input.trim().split("\\n").map(line => JSON.parse(line))
 if (init.request.subtype !== "initialize" || usage.request.subtype !== "get_usage" || !usage.request.skip_behaviors) process.exit(4)
 const rate_limits = JSON.parse(fs.readFileSync("usage"))
 fs.appendFileSync("reads", "1")
+while (fs.existsSync("hold")) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5)
 console.log(JSON.stringify({ type: "control_response", response: { request_id: usage.request_id, subtype: "success",
   response: { subscription_type: "max", rate_limit_tier: "default_claude_max_5x", rate_limits_available: true, rate_limits, private: "excluded" } } }))
 `, { mode: 0o700 })
@@ -273,4 +275,37 @@ test("partial polls must report fresh capacity for the rejecting account window"
     await pool().tick()
     assert.equal(selectClaude(dir, router, {}).name, "studio")
   }
+})
+
+test("a window reported without a reset date replaces the spent one and ends its limit", async t => {
+  const { dir, home, report, renews } = fixture(t)
+  const [{ registration }] = claudeProfiles(dir)
+  const spent = { left: 0, renews }
+  const reset = Math.floor(renews / 1000)
+  writeFileSync(join(home, "everyplace-quota.json"), JSON.stringify({
+    checked: Date.now() - 60_000, session: spent, week: { left: 60, renews }, models: { opus: spent } }))
+  const pool = new Pool(dir, { TELEPROXY_CLAUDE_USAGE: "1" })
+  selectClaude(dir, pool.router, { event: "limited", registration, reset, rateLimitType: "five_hour" })
+  selectClaude(dir, pool.router, { event: "limited", registration, reset, model: "opus" })
+  const unused = { utilization: 0, resets_at: null }
+  report({ five_hour: unused, seven_day_opus: unused })
+  await pool.tick()
+  const [profile] = claudeProfiles(dir)
+  assert.equal(profile.session, undefined)
+  assert.deepEqual(profile.week, { left: 100, renews })
+  assert.equal(selectClaude(dir, pool.router, { model: "opus" }).name, "studio")
+})
+
+test("a limit reached while Claude usage is being read is kept", async t => {
+  const { dir, home, report, renews, reads } = fixture(t)
+  const [{ registration }] = claudeProfiles(dir)
+  const pool = new Pool(dir, { TELEPROXY_CLAUDE_USAGE: "1" })
+  report({ seven_day: { utilization: 99, resets_at: new Date(renews) } })
+  writeFileSync(join(home, "hold"), "")
+  const tick = pool.tick()
+  while (!existsSync(reads)) await sleep(5)
+  selectClaude(dir, pool.router, { event: "limited", registration, reset: Math.floor(renews / 1000), rateLimitType: "seven_day" })
+  rmSync(join(home, "hold"))
+  await tick
+  assert.equal(selectClaude(dir, pool.router, {}).error, "no_capacity")
 })

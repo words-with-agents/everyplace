@@ -137,6 +137,15 @@ export function quota(home, now) {
   }
 }
 
+// Every session repeats the limits of its own last reply, so an idle one can bring back quota that another has spent.
+// While the recorded reading is recent, an earlier window or more quota in the same one is older news.
+// The status line rounds a reset to the second and the usage poll does not, so close resets are the same window.
+function outdated(reading, recorded, age) {
+  if (!recorded || age > 20 * 60_000) return false
+  const later = reading.renews - recorded.renews
+  return later < -60_000 || (later < 60_000 && reading.left > recorded.left)
+}
+
 function statusLine(home) {
   const checked = Date.now()
   let limits
@@ -148,15 +157,19 @@ function statusLine(home) {
   const read = w =>
     w && Number.isFinite(w.used_percentage) && Number.isSafeInteger(w.resets_at)
       ? activeQuotaWindow(100 - w.used_percentage, w.resets_at * 1000, checked) : undefined
-  const session = read(limits?.five_hour)
-  const week = read(limits?.seven_day)
+  let session = read(limits?.five_hour)
+  let week = read(limits?.seven_day)
   if (session || week) {
     const previous = quota(home, checked)
-    replaceFile(snapshot(home), JSON.stringify({
+    const keepSession = !session || outdated(session, previous.session, checked - previous.sessionChecked)
+    const keepWeek = !week || outdated(week, previous.week, checked - previous.weekChecked)
+    if (!keepSession || !keepWeek) replaceFile(snapshot(home), JSON.stringify({
       ...previous, checked,
-      session: session ?? previous.session, sessionChecked: session ? checked : previous.sessionChecked,
-      week: week ?? previous.week, weekChecked: week ? checked : previous.weekChecked,
+      session: keepSession ? previous.session : session, sessionChecked: keepSession ? previous.sessionChecked : checked,
+      week: keepWeek ? previous.week : week, weekChecked: keepWeek ? previous.weekChecked : checked,
     }), 0o600)
+    if (session && keepSession) session = previous.session
+    if (week && keepWeek) week = previous.week
   }
   console.log([basename(home), session && `5h ${session.left}% left`, week && `7d ${week.left}% left`].filter(Boolean).join(" · "))
 }
