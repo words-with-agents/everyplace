@@ -18,7 +18,8 @@ function folder(t) {
   t.after(() => {
     for (const name of readdirSync(root).filter(name => name.endsWith(".pid"))) {
       try {
-        process.kill(Number(readFileSync(join(root, name), "utf8")), "SIGKILL")
+        const pid = Number(readFileSync(join(root, name), "utf8"))
+        if (pid > 0) process.kill(pid, "SIGKILL")
       } catch (error) {
         if (error.code !== "ESRCH") throw error
       }
@@ -39,7 +40,9 @@ const leavesServer = root => `
 const node = (code, options) => execute(process.execPath, ["-e", code], { input: "", ...options })
 
 test("a webhook run ends with its agent, and keeps all of its output, when the agent leaves a server running", { timeout: 20_000 }, async t => {
-  const { code, stdout, timedOut } = await node(`${leavesServer(folder(t))} process.stdout.write("x".repeat(60_000) + "end"); process.exitCode = 3`)
+  const lines = []
+  const { code, stdout, timedOut } = await node(`${leavesServer(folder(t))} process.stdout.write("x".repeat(60_000) + "end"); process.exitCode = 3`, { onLine: (_, line) => lines.push(line) })
+  assert.deepEqual(lines, [stdout])
   assert.deepEqual([code, stdout.length, stdout.endsWith("end"), timedOut], [3, 60_003, true, false])
 })
 
@@ -59,7 +62,7 @@ test("after two hours a run is asked to stop, and one that does not is killed", 
   const root = folder(t), up = join(root, "agent.pid"), stopped = join(root, "stopped")
   t.mock.timers.enable({ apis: ["setTimeout"] })
   const deaf = node(`process.on("SIGTERM", () => { ${savePid(stopped, "process.pid")} }); ${savePid(up, "process.pid")} setInterval(() => {}, 1000)`)
-  await upTo(() => readFileSync(up))
+  await upTo(() => assert.ok(Number(readFileSync(up)) > 0))
   t.mock.timers.tick(2 * HOURS)
   await upTo(() => readFileSync(stopped))
   let ended = false
@@ -99,6 +102,7 @@ for (const [name, wait, outcome] of [
     mkdirSync(join(root, "bin"))
     writeFileSync(join(root, "bin", "codex"), `#!${process.execPath}
 const fs = require("fs")
+${wait === 90_000 ? `process.on("SIGTERM", () => {}); ${leavesServer(root)}` : ""}
 ${savePid(up, "process.pid")}
 setInterval(() => fs.existsSync(${JSON.stringify(go)}) && console.log("https://notes.test/authorize?state=s&redirect_uri=http%3A%2F%2F127.0.0.1%3A1%2Fc"), 50)
 `, { mode: 0o755 })
@@ -111,7 +115,7 @@ setInterval(() => fs.existsSync(${JSON.stringify(go)}) && console.log("https://n
     output.on("data", chunk => { shown += chunk })
     const oauth = { client_id: "c", callback_url: "http://127.0.0.1:1/c" }
     const done = assert.rejects(signIn("notes", { url: "https://notes.test/mcp", oauth }, {}, { home: root, env: process.env, input, output }), outcome)
-    await upTo(() => readFileSync(up))
+    await upTo(() => assert.ok(Number(readFileSync(up)) > 0))
     t.mock.timers.tick(wait)
     writeFileSync(go, "")
     if (wait < 90_000) await upTo(() => assert.match(shown, /authorize/))

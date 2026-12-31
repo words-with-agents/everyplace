@@ -106,8 +106,13 @@ export async function signIn(key, { url: serverUrl, oauth }, { access, writes = 
     codex.once("error", () => reject(new Error("Cannot run codex. Install Codex and try again.")))
     codex.once("close", resolve)
   })
-  const stop = async message => {
-    codex.kill()
+  const stop = async (message, expired = false) => {
+    if (expired) {
+      // The address deadline also bounds shutdown, even with inherited pipes.
+      codex.kill("SIGKILL")
+      codex.stdout.destroy()
+      codex.stderr.destroy()
+    } else codex.kill()
     await exited.catch(() => {})
     throw new Error(message)
   }
@@ -123,7 +128,7 @@ export async function signIn(key, { url: serverUrl, oauth }, { access, writes = 
     exited.then(() => resolve(undefined), reject)
     late = setTimeout(resolve, ADDRESS_MS, "late")
   }).finally(() => clearTimeout(late))
-  if (printed === "late") return stop(`Codex did not print a sign-in address for ${key} in ${ADDRESS_MS / 1000} seconds, so the sign-in stopped. Check that ${new URL(serverUrl).host} answers, then run the command again.`)
+  if (printed === "late") return stop(`Codex did not print a sign-in address for ${key} in ${ADDRESS_MS / 1000} seconds, so the sign-in stopped. Check that ${new URL(serverUrl).host} answers, then run the command again.`, true)
   if (!printed) throw new Error(`Codex did not start the sign-in for ${key}. Check it with codex mcp list.`)
   const authorize = new URL(printed)
   const redirect = URL.parse(authorize.searchParams.get("redirect_uri") ?? "")

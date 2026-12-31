@@ -132,6 +132,8 @@ export function execute(file, args, { cwd, input, env, onLine } = {}) {
       child.kill("SIGTERM")
       timer = setTimeout(() => child.kill("SIGKILL"), STOP_GRACE_MS)
     }, RUN_LIMIT_MS)
+    child.once("exit", () => clearTimeout(timer))
+    const flush = []
     const watch = (name, stream) => {
       stream.setEncoding("utf8")
       if (!onLine) {
@@ -156,8 +158,14 @@ export function execute(file, args, { cwd, input, env, onLine } = {}) {
         }
         if (start < chunk.length) parts.push(start === 0 ? chunk : chunk.slice(start))
       })
-      stream.on("end", () => {
+      const finish = () => {
         if (parts.length) onLine(name, parts.join(""))
+        parts.length = 0
+      }
+      stream.once("end", finish)
+      flush.push(() => {
+        stream.off("end", finish)
+        finish()
       })
     }
     watch("stdout", child.stdout)
@@ -166,6 +174,7 @@ export function execute(file, args, { cwd, input, env, onLine } = {}) {
     child.stdin.end(input)
     ended(child).then(code => ({ code, ...out }), error => ({ code: null, ...out, stderr: error.message })).then((result) => {
       clearTimeout(timer)
+      for (const finish of flush) finish()
       resolve({ ...result, timedOut })
     })
   })

@@ -63,6 +63,7 @@ async function lookup([command, ...args], dropId, timeoutMs = RESOLVER_MS) {
       timedOut = true
       child.kill("SIGKILL")
     }, timeoutMs)
+    child.once("exit", () => clearTimeout(timer))
     timer.unref?.()
     child.stdin.on("error", () => {})
     child.stdin.end(JSON.stringify({ op: "lookup", drop: dropId }))
