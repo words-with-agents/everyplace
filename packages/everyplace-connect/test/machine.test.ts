@@ -631,11 +631,11 @@ function offer(t: TestContext, events: ReturnType<typeof queued>[], onAck: (ack:
 
 /** Counts the saves of `queue.json`, which fail while `disk.full` is set. */
 function watchQueue(t: TestContext) {
-  const disk = { full: false, saves: 0, failures: 0 }
+  const disk = { full: false, saves: 0, failures: 0, limit: Infinity }
   const rename = fs.renameSync
   const mock = t.mock.method(fs, "renameSync", (from: string, to: string) => {
     if (to.endsWith("queue.json")) {
-      if (disk.full) {
+      if (disk.full || disk.saves >= disk.limit) {
         disk.failures++
         throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" })
       }
@@ -741,15 +741,15 @@ test("a wake whose queue can't be saved is not acknowledged until a later save w
   const { acks, reads } = offer(t, [queued("a", "claude:a"), queued("b", "claude:b", 2)])
   const { host, sent } = fakeHost(["claude:a", "claude:b"])
   const connect = run(t, dir, { ...host, turnEnded })
-  // The app offers both again, and their results are known by then.
-  await until(() => reads.length >= 4)
-  assert.ok(disk.failures >= 3)
+  await until(() => disk.failures >= 3)
+  assert.equal(reads.length, 1)
   assert.deepEqual(acks, [])
   assert.deepEqual(sent, [])
   assert.match(connect.status()[0].error!, /ENOSPC/)
 
   disk.full = false
   await until(() => acks.length === 2)
+  assert.ok(reads.length >= 2)
   assert.deepEqual(acks.map(({ id, status }) => [id, status]).toSorted(), [["a", "queued"], ["b", "queued"]])
   assert.deepEqual(read().queue.map((entry) => entry.event.id).toSorted(), ["a", "b"])
   assert.deepEqual(sent, [])
@@ -760,23 +760,63 @@ test("a queued wake whose save fails before it goes out is not sent, and goes ou
   const { dir, read, turnEnded, finish } = busySessions(t, served.origin, ["claude:abc"])
   const disk = watchQueue(t)
   const { host, sent } = fakeHost()
-  run(t, dir, { ...host, turnEnded: async () => {
-    const ended = await turnEnded()
-    // Let the save that records the end of this turn through, and fail the ones after it.
-    setImmediate(() => (disk.full = true))
-    return ended
-  } })
+  run(t, dir, { ...host, turnEnded })
   const notice = await served.app.add(comment("m1"))
   await until(async () => (await served.status(notice!.id)) === "queued")
+  // Allow the turn completion to save, then fail the pre-send write.
+  disk.limit = disk.saves + 1
   finish()
   await until(() => disk.failures >= 3)
   assert.deepEqual(sent, [])
   assert.notEqual(await served.status(notice!.id), "failed")
   assert.deepEqual(read().queue.map((entry) => [entry.event.id, entry.sending]), [[notice!.id, undefined]])
 
-  disk.full = false
+  disk.limit = Infinity
   await until(() => sent.length === 1)
   await until(() => read().queue.length === 0)
   assert.equal(await served.status(notice!.id), "delivered")
   assert.deepEqual(sent, [notice!.id])
+})
+
+test("an immediately ended turn shares the pending save and retries a failed write", async (t) => {
+  const dir = tempDir(t)
+  connectState(dir).save(tokens("https://app.test"))
+  const disk = watchQueue(t)
+  disk.full = true
+  const { acks } = offer(t, [queued("a", "claude:abc")])
+  run(t, dir, {
+    ...fakeHost().host,
+    async send(event, context) {
+      context.onTurn({ session: event.session! }, Promise.resolve(true))
+      return { status: "delivered", via: "claude", session: event.session }
+    },
+  })
+  await until(() => disk.failures >= 2)
+  assert.deepEqual(acks, [])
+  disk.full = false
+  await until(() => acks.some((ack) => ack.status === "ended"))
+})
+
+test("a failed save after delivery is retried even when the queue is empty", async (t) => {
+  const origin = "https://app.test"
+  const { dir, read, turnEnded, finish } = busySessions(t, origin, ["claude:abc"])
+  const disk = watchQueue(t)
+  const { acks } = offer(t, [queued("a", "claude:abc")])
+  const sent: string[] = []
+  run(t, dir, {
+    ...fakeHost().host,
+    turnEnded,
+    async send(event) {
+      sent.push(event.id)
+      disk.full = true
+      return { status: "delivered", via: "claude", session: event.session }
+    },
+  })
+  await until(() => acks.length === 1)
+  finish()
+  await until(() => disk.failures >= 3)
+  assert.equal(read().queue[0].sending, true)
+  disk.full = false
+  await until(() => read().queue.length === 0)
+  assert.deepEqual(sent, ["a"])
 })

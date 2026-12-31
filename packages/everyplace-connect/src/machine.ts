@@ -704,11 +704,9 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
   const saved = readJson<{ queue?: QueueEntry[]; turns?: TurnRecord[] }>(app.queue) ?? {}
   let queue = saved.queue ?? []
   let turns = saved.turns ?? []
-  let saveQueued = false
   // The queue or the turns have a change the file lacks. It stays set when a save fails.
   let batchDirty = false
   const save = () => {
-    saveQueued = false
     if (!existsSync(app.token)) return false
     try {
       writeJson(app.queue, { queue, turns }, 0o600, false)
@@ -718,13 +716,6 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
       if (isEnoent(error) && !existsSync(app.token)) return false
       throw error
     }
-  }
-  const scheduleSave = () => {
-    if (saveQueued) return
-    saveQueued = true
-    queueMicrotask(() => {
-      if (saveQueued) save()
-    })
   }
   // Wakes handled side by side share one write. Await it before the app or a session hears of the change.
   let saving: Promise<void> | undefined
@@ -746,8 +737,9 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
   const track = (record: TurnRecord, ended: Promise<boolean>) =>
     ended.then((yes) => {
       turns = yes ? turns.map((item) => (item === record ? { ...item, ended: true } : item)) : turns.filter((item) => item !== record)
-      scheduleSave()
-      wake()
+      batchDirty = true
+      // On failure the next reader turn retries the dirty snapshot under its normal backoff.
+      void persist().then(() => wake(), () => wake())
     })
   // A turn from before a restart: its process may still run, and then it holds the session.
   for (const record of turns.filter((item) => !item.ended)) {
@@ -859,6 +851,7 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
     if (settled.size) pruneSettled(now())
     const saved = state.tokens(origin)
     if (!saved) return -1
+    if (batchDirty) await persist()
     if (!current(saved)) {
       settled.clear()
       pendingStarts.clear()
@@ -927,7 +920,7 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
       try {
         await runConcurrent(readyEntries, CONNECT_CONCURRENCY, (entry) => drain(entry, send, signIn), () => signal.aborted)
       } finally {
-        if (batchDirty) save()
+        if (batchDirty) await persist()
       }
     }
     const endedTurns = turns.filter((item) => item.ended)
@@ -935,7 +928,7 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
       try {
         await runConcurrent(endedTurns, CONNECT_CONCURRENCY, (item) => end(item, send), () => signal.aborted)
       } finally {
-        if (batchDirty) save()
+        if (batchDirty) await persist()
       }
     }
     if (queue.length) waiting = true
@@ -1223,7 +1216,7 @@ function startReader(origin: string, state: ConnectState, listener: string, opti
       (stopped ??= (async () => {
         stopping.abort()
         await running
-        if (saveQueued) save()
+        if (saving) await saving
         await goodbye()
       })()),
   }
