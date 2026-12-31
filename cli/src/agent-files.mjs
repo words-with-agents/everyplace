@@ -192,8 +192,15 @@ function memoryDirs(pattern) {
     names.add(entry.name)
     if (incremental && hit.names.has(entry.name)) {
       if (prevWithMemory.has(entry.name)) dirs.push({ dir: join(parent, entry.name, rest), project: entry.name })
-    } else if (existsSync(join(parent, entry.name, rest))) {
-      dirs.push({ dir: join(parent, entry.name, rest), project: entry.name })
+    } else {
+      const dir = join(parent, entry.name, rest)
+      try {
+        if (!lstatSync(dir, { throwIfNoEntry: false })) continue
+      } catch (error) {
+        // Keep denied candidates so memoryOf counts them and retries on the next scan.
+        if (error.code !== "EACCES" && error.code !== "EPERM") throw error
+      }
+      dirs.push({ dir, project: entry.name })
     }
   }
   const fullAt = incremental ? hit.at : now

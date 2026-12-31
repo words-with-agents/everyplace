@@ -247,6 +247,12 @@ test("a memory folder that cannot be opened keeps the other projects and instruc
     mkdirSync(memory(project), { recursive: true })
     writeFileSync(join(memory(project), "MEMORY.md"), project)
   }
+  const parent = join(memory("one"), "..")
+  chmodSync(parent, 0o000)
+  const locked = agentFiles({ home, env: {}, share: true })[1]
+  chmodSync(parent, 0o700)
+  assert.equal(locked.error, "1 memory folder skipped: EACCES")
+  assert.equal(locked.memory.files, 1)
   chmodSync(memory("one"), 0o000)
   const entry = agentFiles({ home, env: {}, share: true })[1]
   chmodSync(memory("one"), 0o700)
@@ -382,21 +388,21 @@ test("agentFiles reuses memory summary within memoryTtlMs, refreshes after expir
   assert.deepEqual([first.memory.folders, first.memory.files, first.memory.bytes], [2, 1, 5])
 
   const origReaddir = fs.readdirSync
-  const origExists = fs.existsSync
+  const origLstat = fs.lstatSync
   const readdirs: string[] = []
-  const existsProbes: string[] = []
+  const statProbes: string[] = []
   fs.readdirSync = function (path: fs.PathLike, ...rest: unknown[]) {
     readdirs.push(String(path))
     return (origReaddir as (...args: unknown[]) => unknown).apply(this, [path, ...rest])
   } as typeof fs.readdirSync
-  fs.existsSync = function (path: fs.PathLike) {
-    existsProbes.push(String(path))
-    return origExists.call(this, path)
-  }
+  fs.lstatSync = function (path: fs.PathLike, ...rest: unknown[]) {
+    statProbes.push(String(path))
+    return (origLstat as (...args: unknown[]) => unknown).apply(this, [path, ...rest])
+  } as typeof fs.lstatSync
   syncBuiltinESMExports()
   t.after(() => {
     fs.readdirSync = origReaddir
-    fs.existsSync = origExists
+    fs.lstatSync = origLstat
     syncBuiltinESMExports()
   })
 
@@ -412,12 +418,12 @@ test("agentFiles reuses memory summary within memoryTtlMs, refreshes after expir
   writeFileSync(join(memNew, "MEMORY.md"), "beta")
   nowOffset += 1000
   readdirs.length = 0
-  existsProbes.length = 0
+  statProbes.length = 0
   const incremental = agentFiles({ home, env: {} })[1]
   assert.deepEqual([incremental.memory.folders, incremental.memory.files, incremental.memory.bytes], [3, 2, 9])
   assert.equal(readdirs.includes(memEmpty), false, "unchanged empty memory dir skips readdirSync")
-  assert.equal(existsProbes.includes(join(projects, "three", "memory")), false, "known project without memory is not re-probed before TTL")
-  assert.equal(existsProbes.includes(memNew), true, "new project directory is probed immediately")
+  assert.equal(statProbes.includes(join(projects, "three", "memory")), false, "known project without memory is not re-probed before TTL")
+  assert.equal(statProbes.includes(memNew), true, "new project directory is probed immediately")
 
   // Adding a file to a previously empty memory dir invalidates the empty-dir stamp immediately.
   writeFileSync(join(memEmpty, "MEMORY.md"), "gamma")

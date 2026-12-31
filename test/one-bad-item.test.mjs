@@ -39,6 +39,13 @@ const goodIds = async sessions => (await sessions.list()).sessions.map(session =
 
 /** One entry nobody can read, next to the good ones. */
 const badItems = {
+  "the Claude account root": ({ env, where, lock, project }) => {
+    env.CLAUDE_CONFIG_DIR = dirname(dirname(project))
+    env.TELEPROXY_POOL_DIR = join(where.home, "pool")
+    const accounts = join(env.TELEPROXY_POOL_DIR, "claude")
+    mkdirSync(accounts, { recursive: true })
+    lock(accounts)
+  },
   "another Claude account": ({ env, project, lock }) => {
     env.TELEPROXY_POOL_DIR = join(project, "..", "..", "..", "..")
     const projects = join(env.TELEPROXY_POOL_DIR, "claude", "other", "projects")
@@ -122,6 +129,19 @@ describe("one unreadable entry hides only itself and is counted", { concurrency:
     assert.equal(warned[0]?.count, 1)
     chmodSync(conversation.path, 0o600)
     assert.equal(await title(), "Which tests are slow?")
+  })
+
+  test("locked T3 metadata keeps known mappings and blocks unknown routing", async t => {
+    const { where, open, lock } = computer(t)
+    const listed = open()
+    const id = `claude:${CLAUDE_ID}`
+    await listed.list()
+    lock(join(where.home, ".t3", "userdata"))
+    await listed.list()
+    assert.equal((await listed.entry(id)).t3?.threadId, "thread-1")
+    const started = open()
+    assert.deepEqual(await goodIds(started), GOOD)
+    await assert.rejects(started.entry(id), { code: "EACCES" })
   })
 
   test("the T3 database", async t => {

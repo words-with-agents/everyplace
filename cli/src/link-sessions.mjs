@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, realpathSync, watch } from "node:fs"
+import { readdirSync, realpathSync, watch } from "node:fs"
 import { open, readdir, readFile, stat } from "node:fs/promises"
 import { basename, dirname, join } from "node:path"
 import { createSource, listSourceSessions, readSourceSessionTail } from "@agntn/sessions"
@@ -968,11 +968,23 @@ export function createDirWatcher(watchFn = watch) {
 }
 
 /** Every Claude Code `projects` folder: the home one and one per Teleproxy account, each listed once. */
-function claudeProjects(env, where) {
+function claudeProjects(env, where, skipped) {
   const accounts = join(poolDir(env, where), "claude")
   const home = locations("claude", where.home, env).home
-  const dirs = [join(home, "projects"), ...(existsSync(accounts) ? readdirSync(accounts).map(name => join(accounts, name, "projects")) : [])]
-  const projects = dirs.filter(dir => existsSync(dir)).map(dir => realpathSync(dir))
+  const dirs = [join(home, "projects")]
+  try {
+    for (const name of readdirSync(accounts)) dirs.push(join(accounts, name, "projects"))
+  } catch (error) {
+    absent(skipped)(error)
+  }
+  const projects = []
+  for (const dir of dirs) {
+    try {
+      projects.push(realpathSync(dir))
+    } catch (error) {
+      absent(skipped)(error)
+    }
+  }
   // An empty paths array would make the reader scan the process's own Claude profile.
   return projects.length ? [...new Set(projects)] : [join(home, "projects")]
 }
@@ -983,11 +995,20 @@ export const poolDir = (env, where) => env.TELEPROXY_POOL_DIR || join(where.data
 /** Where the transcripts live. */
 export function sessionSources(env, where) {
   const codexHome = locations("codex", where.home, env).home
-  const claudeDirs = claudeProjects(env, where)
+  const denied = []
+  const claudeDirs = claudeProjects(env, where, denied)
   const codexDirs = [join(codexHome, "sessions"), join(codexHome, "archived_sessions")]
   const claude = createSource("claude", { paths: claudeDirs })
   const claudeFiles = createClaudeFiles(claudeDirs)
-  claude.files = claudeFiles
+  claude.files = async options => {
+    if (denied.length) {
+      denied.length = 0
+      const roots = claudeProjects(env, where, denied)
+      claudeDirs.splice(0, claudeDirs.length, ...roots)
+      options?.skipped?.push(...denied)
+    }
+    return claudeFiles(options)
+  }
   claude.locate = claudeFiles.locate
   const codex = createSource("codex", { paths: codexDirs })
   const codexFiles = createCodexFiles(codexDirs)
