@@ -45,5 +45,15 @@ export const visibleText = (text: string) => text.replace(
 /** A value as the service will receive it. Text shows without quotes unless it could be taken for something else. */
 export const visibleValue = (value: unknown) => visibleText(typeof value === "string" && value.trim() === value && value && !isJson(value) ? value : JSON.stringify(value, null, 2))
 
-/** What the server said was wrong, for the person. */
-export const problemText = (error: unknown) => visibleText((error as { data?: { message?: string } } | undefined)?.data?.message || "That didn’t work. Try again.")
+interface RequestError { name?: string; status?: number; cause?: RequestError; data?: { message?: string; data?: { code?: string } } }
+
+/** Why a request to Everyplace failed, for the person. */
+export function problemText(error: unknown) {
+  const { cause, data } = (error ?? {}) as RequestError
+  if (data?.data?.code === "SIGNED_OUT") return "You’re signed out. Reload the page and sign in again."
+  if (data?.message) return visibleText(data.message)
+  // `useFetch` wraps the failed request and calls it a 500 even when nothing answered. The auth client throws the TypeError of `fetch`.
+  const { name, status } = cause?.name === "FetchError" ? cause : (error ?? {}) as RequestError
+  if (!status && (name === "FetchError" || name === "TypeError")) return "Everyplace can’t be reached. Check your connection and try again."
+  return "That didn’t work. Try again."
+}

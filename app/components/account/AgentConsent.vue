@@ -19,6 +19,7 @@ const pending = ref(false)
 const settingUp = ref(false)
 const setupFailed = ref(false)
 const failed = ref(false)
+const unsent = ref(false)
 const saveFailed = ref(false)
 const accessMayHaveChanged = ref(false)
 const { data: listed, status, refresh } = await useFetch<{ workspaces: ConsentWorkspace[] }>("/api/workspaces/access")
@@ -47,6 +48,7 @@ async function answer(accept: boolean) {
   if (pending.value || settingUp.value || (accept && (!ready.value || (canAsk && onlyRead.value && !readingScope)))) return
   pending.value = true
   saveFailed.value = false
+  unsent.value = false
   try {
     const result = await answerConsent({
       accept,
@@ -64,9 +66,10 @@ async function answer(accept: boolean) {
       saveFailed.value = true
       choices.value = {}
       await refresh()
-    } else if (result.error || !result.data?.url) failed.value = true
+    } else if (result.error?.status === 400) failed.value = true
+    else if (!result.data?.url) unsent.value = true
   } catch {
-    failed.value = true
+    unsent.value = true
   } finally {
     pending.value = false
   }
@@ -131,6 +134,7 @@ async function answer(accept: boolean) {
         <p role="alert">Couldn’t load profile access. Try again before allowing access.</p>
         <UiButton label="Retry" variant="outline" :disabled="!mounted || pending || settingUp" @click="refresh()" />
       </div>
+      <p v-if="unsent" role="alert">Your answer didn’t go through. Reload this page and try again.{{ accessMayHaveChanged ? " Your profile access choices are saved." : "" }}</p>
       <p v-if="saveFailed" role="alert">The agent was not authorized. Some changes may already be in effect for agents you previously authorized. Review the current levels before trying again.</p>
       <p class="text-muted">{{ services ? "It gets your name and email, and stays connected when you sign out. You can disconnect it in Settings, under Sign-in." : "This can include access to your account details and access while signed out. Disconnect the agent in Settings, under Sign-in." }}</p>
       <div class="flex justify-end gap-2">

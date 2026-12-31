@@ -19,8 +19,8 @@ const DropConnectView = defineAsyncComponent(() => import("./components/everypla
 const LinkEmbed = defineAsyncComponent(() => import("./components/everyplace/link/LinkEmbed.vue"))
 if (staticPublic === "missing-asset") throw createError({ statusCode: 404, statusMessage: "Not Found" })
 if (import.meta.server && !staticPublic && !linkEmbed) useResponseHeader("cache-control").value = "private, no-store"
-const { data: session, refresh } = staticPublic || linkEmbed || dropConnect
-  ? { data: ref(null), refresh: async () => {} }
+const { data: session, error, refresh } = staticPublic || linkEmbed || dropConnect
+  ? { data: ref(null), error: ref(), refresh: async () => {} }
   : await useEveryplaceSession()
 const user = computed(() => session.value?.user ?? null)
 const providers = computed(() => session.value?.providers ?? null)
@@ -79,6 +79,9 @@ const preloadWorkspace = () => import("./components/Workspace.vue").catch(() => 
       <LazyWorkspace ref="workspace" :user="user" :providers="providers" @account="openAccount($event ?? 'Account')" @logout="logout" />
       <LazyAccountSettings v-if="accountMounted" :open="!!accountOpen" :initial-section="accountOpen" @update:open="accountOpen = undefined" :user="user" :providers="providers" @logout="logout" />
     </template>
+    <main v-else-if="error">
+      <LazyEveryplaceLoadError title="Couldn’t check whether you’re signed in" @retry="refresh()" />
+    </main>
     <LazyAccountSignIn v-else :providers="providers" @signed-in="refresh" @passkey-intent="preloadWorkspace" />
   </UiApp>
 </template>

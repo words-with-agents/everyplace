@@ -3,6 +3,7 @@ const ADDED_FORMAT = new Intl.DateTimeFormat("en", { dateStyle: "medium" })
 </script>
 
 <script setup lang="ts">
+import LoadError from "../everyplace/LoadError.vue"
 import { ofAnotherAccount, PASSKEY_CHECK_NEEDED } from "../../../shared/recent-passkey"
 
 const open = defineModel<boolean>("open", { default: false })
@@ -32,10 +33,12 @@ interface Passkey {
 }
 
 // Read when the dialog opens, so a passkey added elsewhere shows up the next time.
-const { data, pending, refresh } = useAsyncData(
+const { data, error, pending, refresh } = useAsyncData(
   `everyplace-account-${user.id}`,
   async () => {
     const [accounts, passkeys, consents] = await Promise.all([$auth.listAccounts(), $auth.passkey.listUserPasskeys(), $auth.oauth2.getConsents()])
+    const failed = accounts.error ?? passkeys.error ?? consents.error
+    if (failed) throw new Error(failed.message)
     return {
       agents: consents.data ?? [],
       providerIds: new Set((accounts.data ?? []).map((account: { providerId: string }) => account.providerId)),
@@ -64,9 +67,12 @@ function fail(message: string) {
   toast.add({ title: message, color: "error", icon: "i-lucide-circle-alert" })
 }
 
+/** The auth client throws when nothing answers, and returns every other failure. */
+const unanswered = (cause: unknown) => ({ error: { code: undefined, message: problemText(cause) } })
+
 async function disconnect(id: string) {
-  const { error } = await $auth.oauth2.deleteConsent({ id })
-  if (error) return fail("Couldn't disconnect this agent.")
+  const { error } = await $auth.oauth2.deleteConsent({ id }).catch(unanswered)
+  if (error) return fail(error.message || "Couldn't disconnect this agent.")
   await refresh()
 }
 
@@ -81,7 +87,7 @@ async function changePasskeys<T extends { error?: { code?: string; message?: str
 
 async function addPasskey() {
   busy.value = "add"
-  const result = await changePasskeys(() => $auth.passkey.addPasskey({ name: passkeyDeviceName() })).catch((cause: Error) => ({ error: { message: cause.message } }))
+  const result = await changePasskeys(() => $auth.passkey.addPasskey({ name: passkeyDeviceName() })).catch(unanswered)
   busy.value = null
   const failure = authErrorText(result?.error, "Couldn't add the passkey.")
   if (failure) return fail(failure)
@@ -97,7 +103,7 @@ async function saveRename(id: string, name: string) {
 
 async function removePasskey(id: string) {
   busy.value = id
-  const { error } = await changePasskeys(() => $auth.passkey.deletePasskey({ id }))
+  const { error } = await changePasskeys(() => $auth.passkey.deletePasskey({ id })).catch(unanswered)
   busy.value = null
   if (error) return fail(error.message || "Couldn't remove the passkey.")
   await refresh()
@@ -105,7 +111,7 @@ async function removePasskey(id: string) {
 
 async function connect(provider: "github" | "google") {
   busy.value = provider
-  const { error } = await $auth.linkSocial({ provider, callbackURL: "/?account=1", errorCallbackURL: "/?account=1&auth_error=1" })
+  const { error } = await $auth.linkSocial({ provider, callbackURL: "/?account=1", errorCallbackURL: "/?account=1&auth_error=1" }).catch(unanswered)
   if (error) {
     busy.value = null
     fail(error.message || "Couldn't start connecting.")
@@ -147,6 +153,8 @@ const added = (date?: string | Date | null) =>
       </div>
       <template v-else-if="section === 'Account'">
         <p class="truncate text-sm text-muted">{{ user.email }}</p>
+        <LoadError v-if="error" class="mt-6" title="Couldn’t load your sign-in methods" :loading="pending" @retry="refresh()" />
+        <template v-else>
         <section class="mt-6">
           <div class="flex items-center justify-between gap-3">
             <h3 class="text-sm font-semibold text-highlighted">Passkeys</h3>
@@ -184,6 +192,7 @@ const added = (date?: string | Date | null) =>
             </li>
           </ul>
         </section>
+        </template>
         <AccountConsoleLink v-if="open" :user="user" />
         <UiButton class="mt-6" variant="outline" icon="i-mingcute-exit-line" label="Sign out" @click="emit('logout')" />
         <section v-if="data?.agents.length" class="mt-6">

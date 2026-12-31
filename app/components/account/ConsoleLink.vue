@@ -14,8 +14,8 @@ async function changeAccess() {
       body: link.value ? { action: "revoke", id: link.value.id } : { action: "request", email: email.value },
     })
     email.value = ""
-  } catch {
-    toast.add({ title: "Couldn't update Console access", description: "Check that both addresses are verified and try again.", color: "error" })
+  } catch (cause) {
+    toast.add({ title: "Couldn't update Console access", description: problemText(cause), color: "error" })
   } finally {
     busy.value = false
     await refresh()

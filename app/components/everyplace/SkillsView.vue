@@ -129,9 +129,9 @@ async function ensureItem(skill: { id: string; version: number; bodyDeferred?: b
         hydratedItems.value = next
         emit("hydrated", fetched.id, fetched.version, files, fetched.body)
       })
-      .catch(() => {
+      .catch((error: unknown) => {
         if (selected.value && itemCacheKey(selected.value) === key) {
-          loadItemError.value = "Couldn't load skill content. Try again."
+          loadItemError.value = `Couldn't load skill content. ${problemText(error)}`
         }
       })
       .finally(() => {

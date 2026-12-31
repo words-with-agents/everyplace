@@ -44,8 +44,7 @@ async function load() {
     skills.value = skillResult.skills
     members.value = memberResult
   } catch (cause) {
-    const message = (cause as { data?: { message?: string } }).data?.message
-    error.value = message || "Couldn’t complete that request. Try again."
+    error.value = problemText(cause)
   } finally {
     loading.value = false
   }

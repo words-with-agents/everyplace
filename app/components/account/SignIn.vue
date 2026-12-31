@@ -34,7 +34,7 @@ async function run(kind: Pending, action: () => Promise<{ error?: { code?: strin
     if (failure) error.value = failure
     else if (!result?.error && kind !== "github" && kind !== "google") emit("signedIn")
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : fallback
+    error.value = problemText(cause)
   } finally {
     // An OAuth sign-in leaves the page; keep its button busy until it does.
     if (kind === "passkey" || kind === "signup" || error.value) pending.value = null

@@ -12,7 +12,7 @@ useHead({
   ],
 })
 if (import.meta.server) prioritizeText(injectHead())
-const { data: rawSnapshot, status } = useFetch<CatalogSnapshot>(catalogSnapshotUrl, { server: false, deep: false })
+const { data: rawSnapshot, status, refresh } = useFetch<CatalogSnapshot>(catalogSnapshotUrl, { server: false, deep: false })
 const snapshot = computed(() => decodeCatalogSnapshot(rawSnapshot.value))
 const { data: update } = useFetch<CatalogUpdate>("/plugin-catalog.json", { server: false, deep: false })
 const catalog = computed(() => publicCatalog(snapshot.value, update.value))
@@ -109,7 +109,8 @@ function toggle(id: string) {
         :label="`Load more (${matching.length - limit} remaining)`"
         @click="limit += pageSize"
       />
-      <p v-if="status !== 'idle' && status !== 'pending' && !matching.length" class="py-6 text-center text-sm text-muted" role="status">
+      <LazyEveryplaceLoadError v-if="status === 'error' && !matching.length" title="Couldn’t load the plugins" @retry="refresh()" />
+      <p v-else-if="status !== 'idle' && status !== 'pending' && !matching.length" class="py-6 text-center text-sm text-muted" role="status">
         {{ savedOnly && !saved.length ? 'No plugins saved in this browser.' : 'No matching plugins.' }}
       </p>
     </main>

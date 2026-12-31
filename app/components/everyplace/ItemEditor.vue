@@ -181,7 +181,7 @@ async function save(submittedName: string) {
           throw { statusCode: 503, data: { message: "Couldn't load the skill's supporting files before publishing. Try again." } }
         }
         if (fetched.version !== current.version) {
-          throw { statusCode: 409, data: { message: "Someone published a newer version" } }
+          throw { statusCode: 409 }
         }
         if (!fetched.files || current.filePaths.some(path => !Object.hasOwn(fetched.files!, path))) {
           throw { statusCode: 503, data: { message: "Couldn't verify the skill's supporting files before publishing. Try again." } }
@@ -220,12 +220,14 @@ async function save(submittedName: string) {
     return true
   } catch (error: unknown) {
     failed.value = true
-    const { statusCode: status, data } = error as { statusCode?: number; data?: { message?: string } }
-    failure.value = status === 409 ? "Someone published a newer version" : "Couldn't publish"
+    const { statusCode: status, data } = error as { statusCode?: number; data?: { message?: string; data?: { current?: Item } } }
+    // Every other 409, such as a name in use, says in its message what to change.
+    const outrun = status === 409 && (!data?.message || !!data.data?.current)
+    failure.value = outrun ? "Someone published a newer version" : "Couldn't publish"
     toast.add(
-      status === 409
+      outrun
         ? { title: failure.value, description: "Copy your edits before loading the new version.", color: "warning" }
-        : { title: failure.value, description: (props.item.managed && data?.message) || "Your edits are still here. Try again in a moment.", color: "error" },
+        : { title: failure.value, description: ((props.item.managed || status === 409) && data?.message) || "Your edits are still here. Try again in a moment.", color: "error" },
     )
     if (status === 409) emit("refresh")
     return false
@@ -294,8 +296,8 @@ async function remove() {
     confirmDelete.value = false
     toast.add({ title: `Removed ${props.item.name}`, description: "Computers remove it on their next sync." })
     emit("deleted")
-  } catch {
-    toast.add({ title: "Couldn't remove it", description: "Try again in a moment.", color: "error" })
+  } catch (error) {
+    toast.add({ title: "Couldn't remove it", description: problemText(error), color: "error" })
   } finally {
     deleting.value = false
   }
