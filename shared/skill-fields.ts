@@ -75,15 +75,23 @@ function applyTag(value: unknown, tag?: string): unknown {
   return value
 }
 
+// Trim only the current segment so folding a newline never rescans earlier lines.
+function trimQuotedSegment(value: string): string {
+  let end = value.length
+  while (end > 0 && (value[end - 1] === " " || value[end - 1] === "\t")) end--
+  return value.slice(0, end)
+}
+
 function parseQuoted(lines: string[], startLine: number, startCol: number): { value: string; line: number; col: number } | null {
   const quote = lines[startLine]![startCol]!
   let line = startLine
   let col = startCol + 1
+  const parts: string[] = []
   let out = ""
   while (line < lines.length) {
     const text = lines[line]!
     if (col >= text.length) {
-      out = out.replace(/[ \t]+$/, "")
+      parts.push(trimQuotedSegment(out))
       let empty = 0
       line++
       while (line < lines.length && isBlank(lines[line]!)) {
@@ -91,7 +99,7 @@ function parseQuoted(lines: string[], startLine: number, startCol: number): { va
         line++
       }
       if (line >= lines.length) return null
-      out += empty > 0 ? "\n".repeat(empty) : " "
+      out = empty > 0 ? "\n".repeat(empty) : " "
       col = 0
       while (col < lines[line]!.length && (lines[line]![col] === " " || lines[line]![col] === "\t")) col++
       continue
@@ -103,7 +111,7 @@ function parseQuoted(lines: string[], startLine: number, startCol: number): { va
         col += 2
         continue
       }
-      return { value: out, line, col: col + 1 }
+      return { value: parts.join("") + out, line, col: col + 1 }
     }
     if (quote === "\"" && ch === "\\") {
       col++
@@ -321,13 +329,12 @@ const HEX_ONLY = /^[0-9a-fA-F]+$/
 function parseQuotedInSrc(src: string, start: number): { value: string; next: number } | null {
   const quote = src[start]!
   let pos = start + 1
+  const parts: string[] = []
   let out = ""
   while (pos < src.length) {
     const ch = src[pos]!
     if (ch === "\n") {
-      let end = out.length
-      while (end > 0 && (out[end - 1] === " " || out[end - 1] === "\t")) end--
-      if (end < out.length) out = out.slice(0, end)
+      parts.push(trimQuotedSegment(out))
       let empty = 0
       pos++
       let found = false
@@ -340,7 +347,7 @@ function parseQuotedInSrc(src: string, start: number): { value: string; next: nu
           pos = scan + 1
           continue
         }
-        out += empty > 0 ? "\n".repeat(empty) : " "
+        out = empty > 0 ? "\n".repeat(empty) : " "
         pos = scan
         found = true
         break
@@ -354,7 +361,7 @@ function parseQuotedInSrc(src: string, start: number): { value: string; next: nu
         pos += 2
         continue
       }
-      return { value: out, next: pos + 1 }
+      return { value: parts.join("") + out, next: pos + 1 }
     }
     if (quote === "\"" && ch === "\\") {
       pos++

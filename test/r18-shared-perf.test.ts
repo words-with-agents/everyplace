@@ -61,3 +61,9 @@ test("shared/teleproxy-quota stays valibot-free and matches shared/teleproxy exp
     assert.equal(/shared\/teleproxy(?:\.ts)?["']/.test(src), false, `app/${rel} must import from shared/teleproxy-quota, not shared/teleproxy`)
   }
 })
+
+test("flow maps fold long quoted descriptions and trim each line", () => {
+  const lines = "word \t\n  ".repeat(10_000)
+  const fields = skillFields(`---\n{description: "${lines}end"}\n---\n`)
+  assert.equal(fields.description, "word ".repeat(10_000) + "end")
+})
