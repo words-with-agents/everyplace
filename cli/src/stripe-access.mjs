@@ -78,8 +78,8 @@ export function stripeAccess(args, { log }) {
   let results
   try {
     results = verifyConnections(JSON.parse(readFileSync(args[0], "utf8")))
-  } catch {
-    results = [deny("The bindings file is not JSON.", "missing-evidence")]
+  } catch (error) {
+    results = [deny(error instanceof SyntaxError ? "The bindings file is not JSON." : "The bindings file could not be read.", "missing-evidence")]
   }
   log(JSON.stringify(results, null, 2))
   return 1

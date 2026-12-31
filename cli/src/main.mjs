@@ -1080,7 +1080,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
     if (values.tailscale) {
       if (arg || values.name || values.server) throw new Error("Run everyplace pair --tailscale and choose the computer when asked.")
       const { pairPeer } = await import("./tailscale.mjs")
-      return pairPeer({ input, output, log, post, skillsOnly, server: HOSTED_ORIGIN, selected: values.peer, token: values.peer && readConfig(where.config)?.token })
+      return pairPeer({ input, output, log, post, skillsOnly, viaNpx: env.npm_command === "exec", server: HOSTED_ORIGIN, selected: values.peer, token: values.peer && readConfig(where.config)?.token })
     }
     const current = readConfig(where.config)
     const server = values.server || env.EVERYPLACE_SERVER || HOSTED_ORIGIN
@@ -1224,8 +1224,10 @@ export async function main(argv, { env = process.env, log = console.log, input =
     if (manifest) log(`Last sync: ${manifest.skillsOnly ? "skills only" : "full profile"}`)
     log(`Files in ${where.store}`)
     if (config.privateFrom) log(`Private skill files from ${config.privateFrom} over SSH`)
-    for (const { agent, dir, mine, elsewhere, skipped } of skillCounts(where.store, where.home))
-      log(`${agent[0].toUpperCase() + agent.slice(1)} skills: ${mine} from Everyplace, ${elsewhere} from elsewhere${skipped ? `, ${skipped} skipped without permission to open` : ""} (${dir})`)
+    for (const { agent, dir, mine, elsewhere, skipped, unreadable } of skillCounts(where.store, where.home)) {
+      const counts = unreadable ? "unknown, no permission to open the folder" : `${mine} from Everyplace, ${elsewhere} from elsewhere${skipped ? `, ${skipped} skipped without permission to open` : ""}`
+      log(`${agent[0].toUpperCase() + agent.slice(1)} skills: ${counts} (${dir})`)
+    }
     const sessions = await post(config.server, "/api/device/share-sessions", {}, config.token, "error", AbortSignal.timeout(5000))
       .then(answer => {
         if (typeof answer?.enabled !== "boolean") throw new UnreadableAnswer()

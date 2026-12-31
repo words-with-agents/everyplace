@@ -291,6 +291,22 @@ test("linked Claude settings stay untouched while automatic launches report owne
   assert.equal(readFileSync(override, "utf8"), '{"language":"english"}')
 })
 
+test("a Claude account choice that cannot be read is named on stderr, and Claude still starts", { skip: process.platform !== "linux" || process.getuid?.() === 0 }, async t => {
+  const { dir, env, launcher } = await rotation(t)
+  const file = join(dir, "selection.json")
+  const start = async () => {
+    const { status, stdout, stderr } = await spawnAsync(launcher, ["--help"], { env, input: "" })
+    assert.equal(status, 3, stderr)
+    assert.deepEqual(JSON.parse(stdout).args, ["--help"])
+    return stderr
+  }
+  assert.equal(await start(), "")
+  writeFileSync(file, "{")
+  assert.equal(await start(), "")
+  chmodSync(file, 0)
+  assert.equal(await start(), `Could not read ${file}, so Claude ignores any account chosen there and uses automatic account rotation. Check the file's permissions.\n`)
+})
+
 test("one Claude launcher rotates fresh CLI and SDK work and keeps session ownership across restarts", { skip: process.platform !== "linux" }, async t => {
   const { dir, launch, auth, server, start } = await rotation(t)
   const session = crypto.randomUUID()

@@ -229,7 +229,8 @@ export function agentMcp(db: Db, caller: McpToolCaller, productAdmins = "", buil
         try {
           return await definition.handler(args, context)
         } catch (error) {
-          if (error instanceof HTTPError && error.status === 409)
+          // Only a stale edit carries the saved version. Every other 409, such as a name in use, says what to do.
+          if (error instanceof HTTPError && error.status === 409 && (error.data as { current?: unknown } | undefined)?.current)
             throw new HTTPError({ status: 409, message: `${error.message} Read the latest version and review the differences before retrying.` })
           if (v.isValiError(error)) throw new HTTPError({ status: 400, message: "Check the skill name, body and files." })
           throw error

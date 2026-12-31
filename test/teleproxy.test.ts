@@ -199,7 +199,7 @@ test("resets require an unchanged preview and an uncertain result blocks another
   const apply = (proxy: ReturnType<typeof service>) => applyReset(proxy, preview, crypto.randomUUID(), pending)
   await assert.rejects(apply(service(1)), /changed/)
   assert.equal((await quotaReport(service(11), "machine", true)).resets.size, 0)
-  await apply(service(0, () => { spent++ }))
+  assert.equal(await apply(service(0, () => { spent++; rmSync(pending) })), "applied")
   assert.equal(spent, 1)
   await assert.rejects(apply(service(0, () => { spent++; throw new Error("timeout") })), /timeout/)
   await assert.rejects(apply(service(0, () => { spent++ })), { code: "EEXIST" })
