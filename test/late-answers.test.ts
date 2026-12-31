@@ -109,6 +109,18 @@ test("a late app list or timeout cannot replace a newer answer", async (t) => {
   assert.equal(apps.failure.value, null)
 })
 
+test("a poll cannot move a switch back while its change is pending", async (t) => {
+  const { apps, asks, before, app } = appList(t)
+  await asks[0]!.answer(before)
+  const changing = apps.set("https://a.example", "enabled", false)
+  const reading = apps.refresh()
+  await asks[2]!.answer(before)
+  await reading
+  assert.equal(apps.apps.value![0]!.enabled, false)
+  await asks[1]!.answer({ result: app("https://a.example", false) })
+  await changing
+})
+
 for (const [change, run, expected] of [
   ["a setting", (apps: ReturnType<typeof useConnectedApps>) => apps.set("https://a.example", "enabled", false), [["https://a.example", false], ["https://b.example", true]]],
   ["a disconnect", (apps: ReturnType<typeof useConnectedApps>) => apps.disconnect("https://a.example"), [["https://b.example", true]]],
