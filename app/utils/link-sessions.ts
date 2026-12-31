@@ -65,6 +65,24 @@ export const mergeActions = (parts: readonly ComputerAction[][]) =>
   mergeNewest(parts, action => `${action.machineId}:${action.id}`, () => 0)
     .sort((a, b) => b.at - a.at || (a.id < b.id ? 1 : -1))
 
+type ReportedAction = ActionsAnswer["actions"][number]
+
+export const sameAction = (a: ReportedAction, b: ReportedAction) =>
+  a.id === b.id
+  && a.at === b.at
+  && a.kind === b.kind
+  && a.actor === b.actor
+  && a.subjectKind === b.subjectKind
+  && a.subject === b.subject
+  && a.outcome === b.outcome
+  && a.cause === b.cause
+  && a.parentId === b.parentId
+  && a.project === b.project
+
+/** Ignores `checkedAt`, which moves on every read and is shown nowhere. */
+export const sameActions = (a: ActionsAnswer, b: ActionsAnswer) =>
+  a.more === b.more && a.actions.length === b.actions.length && a.actions.every((row, i) => sameAction(row, b.actions[i]!))
+
 /** How each workspace computer is reached: `connections` lists the computers each pairing answered for and whether it is open. */
 export function computerLinks(machineIds: readonly string[], connections: readonly { computers: readonly string[], open: boolean }[]) {
   const result = new Map<string, ComputerLink>()
