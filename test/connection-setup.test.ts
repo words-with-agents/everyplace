@@ -753,6 +753,7 @@ test("setup C6+C2: a short name is suggested only when it is free here and no ot
 
   const shared = sandbox(t)
   const names = [{ name: "My Linear", url: LINEAR_URL }, { name: "my.linear", url: DRIVE_URL }]
+  assert.deepEqual(await steps(shared, [names[0]!, { name: "my_linear", url: DRIVE_URL }]), [])
   assert.deepEqual(await steps(shared, names), [])
   succeeded(await shared.cli(["connections", "add", "My Linear"]), "add with the full name")
   assert.deepEqual(await steps(shared, names), ["everyplace connections login my_linear"])

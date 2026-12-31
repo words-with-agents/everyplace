@@ -859,7 +859,7 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
     for (const row of saved.rows) {
       const bucket = cfg.byUrl.get(row.address)
       const keys = bucket?.keys ?? []
-      const enabled = bucket?.enabled ?? []
+      const enabled = bucket?.enabled.filter(key => !lists || grantedAliases.has(key)) ?? []
       if (keys.length && !enabled.length) continue
       let missing
       if (keys.length) {

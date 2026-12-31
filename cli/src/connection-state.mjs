@@ -67,7 +67,7 @@ export function keyFor(name) {
  */
 export function addKey(name, names, taken) {
   const key = keyFor(name)
-  return taken.includes(key) || (key !== name && names.filter(other => keyFor(other) === key).length > 1) ? "" : key
+  return taken.includes(key) || names.filter(other => keyFor(other) === key).length > 1 ? "" : key
 }
 
 /** The command that does `missing` for `key`, or undefined when the key cannot be named safely. */

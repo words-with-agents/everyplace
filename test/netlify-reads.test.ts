@@ -256,8 +256,8 @@ test("a server Codex already runs gets no setup step, though config.toml does no
 
 test("scoped mode shows the sign-in step for its own key, and no step for another saved connection", async t => {
   const netlify = profile(t)
-  writeFileSync(join(netlify.home, "config.toml"), `[mcp_servers.netlify-work]\nurl = "${NETLIFY_URL}"\n`)
-  writeFileSync(join(netlify.home, "../workspace/connections.json"), JSON.stringify([{ name: "Netlify", url: NETLIFY_URL }, { name: "linear", url: "https://mcp.linear.app/mcp" }]))
+  writeFileSync(join(netlify.home, "config.toml"), `[mcp_servers.linear]\nurl = "https://mcp.linear.app/mcp"\n[mcp_servers.netlify-other]\nurl = "${NETLIFY_URL}"\n[mcp_servers.netlify-work]\nurl = "${NETLIFY_URL}"\n`)
+  writeFileSync(join(netlify.home, "../workspace/connections.json"), JSON.stringify([{ name: "Netlify", url: NETLIFY_URL }, { name: "linear", url: "https://mcp.linear.app/mcp" }, { name: "notion", url: "https://mcp.notion.com/mcp" }]))
   netlify.set({ runtimeStatus: "authenticationRequired", authStatus: "notLoggedIn" })
   const [search] = await netlify.gateway([request("search", {})])
   assert.deepEqual(JSON.parse(search.content[0].text).map((entry: any) => entry.setup.command), ["everyplace connections login netlify-work"])
