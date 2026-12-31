@@ -8,7 +8,7 @@ import { setTimeout as delay } from "node:timers/promises"
 import { promisify } from "node:util"
 import { parse as parseToml } from "smol-toml"
 import { locations } from "./agent-files.mjs"
-import { addKey, isShown, liveFault, missingStep, setupCommand, UNANSWERED } from "./connection-state.mjs"
+import { isShown, liveFault, missingStep, registrationKeys, setupCommand, UNANSWERED } from "./connection-state.mjs"
 import { LANDINGFOLIO_MCP } from "./gateway-data.mjs"
 
 export const REQUEST_TIMEOUT_MS = 45_000
@@ -764,13 +764,13 @@ function compare(workspace, configured, runtime) {
   const matches = new Set()
   const connections = []
   const names = workspace.map(row => row.name)
-  const taken = configured.map(server => server.name)
+  const addKey = registrationKeys(names, new Set(configured.map(server => server.name)))
   for (const { name, url } of workspace) {
     const target = new URL(url)
     const registrations = servers.filter(entry => entry.url?.href === target.href)
     if (!registrations.length) {
       const hinted = servers.find(entry => entry.hint?.href === target.href)
-      connections.push(describe(name, hinted?.server, null, target, addKey(name, names, taken)))
+      connections.push(describe(name, hinted?.server, null, target, addKey(name)))
     }
     for (const entry of registrations) {
       matches.add(entry)

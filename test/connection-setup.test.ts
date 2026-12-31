@@ -12,7 +12,7 @@ import { isDeepStrictEqual } from "node:util"
 // @ts-expect-error plain JavaScript helper
 import * as harness from "./connection-setup-helper.mjs"
 // @ts-expect-error plain JavaScript package
-import { addKey, setupCommand } from "../cli/src/connection-state.mjs"
+import { registrationKeys, setupCommand } from "../cli/src/connection-state.mjs"
 // @ts-expect-error plain JavaScript package
 import { containsSecret } from "../cli/src/redaction.mjs"
 
@@ -706,7 +706,7 @@ test("setup C6+C2: every connection the app suggests gets a setup command that w
   // The names with other punctuation, such as "Bread & Butter", stay hidden and take --as.
   const plain = catalog.filter(app => /^[\p{L}\p{N} ._-]+$/u.test(app.name))
   assert.ok(plain.length > 1500)
-  assert.deepEqual(plain.filter(app => !setupCommand("registration", addKey(app.name, [app.name], []))), [])
+  assert.deepEqual(plain.filter(app => !setupCommand("registration", registrationKeys([app.name], new Set())(app.name))), [])
   box.connections([{ name: "ViteHub Console", url: NOTION_URL }, { name: "Linear", url: LINEAR_URL }])
   const next = async (name: string) =>
     JSON.parse((await box.cli(["connections", "check", "--json"])).stdout).connections.find((row: any) => row.name === name)?.next

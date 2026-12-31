@@ -23,6 +23,10 @@ const UNFINISHED = new Set([1, 2, 8, 9, 11])
 const UNFINISHED_SQL = "1, 2, 8, 9, 11"
 const MESSAGE_TYPES = new Set([USER_INPUT, PLANNER_RESPONSE, SYSTEM_MESSAGE, GENERIC])
 const MESSAGE_TYPES_SQL = `${USER_INPUT}, ${PLANNER_RESPONSE}, ${SYSTEM_MESSAGE}, ${GENERIC}`
+// Even an unrelated step stops the transcript while it is being written. Only read finished message payloads.
+const MESSAGE_STEPS_SQL = `SELECT step_type AS type, status,
+  CASE WHEN status IN (${UNFINISHED_SQL}) THEN NULL ELSE step_payload END AS payload
+  FROM steps WHERE step_type IN (${MESSAGE_TYPES_SQL}) OR status IN (${UNFINISHED_SQL}) ORDER BY idx`
 const TAIL_CACHE_MAX = 64
 const RACY_MS = 2000
 const TAIL_RACY_MS = 20
@@ -198,7 +202,7 @@ export function readAntigravityHead(path, { context = {}, limit = 20, skipped } 
   try {
     db = new DatabaseSync(path, { readOnly: true })
     const messages = []
-    for (const row of db.prepare("SELECT step_type AS type, status, step_payload AS payload FROM steps ORDER BY idx").iterate()) {
+    for (const row of db.prepare(MESSAGE_STEPS_SQL).iterate()) {
       if (UNFINISHED.has(row.status)) break
       const message = decodeMessage(id, context, row, row.payload ?? new Uint8Array())
       if (message) {
@@ -661,7 +665,7 @@ export function antigravitySource(dataDir, { fullSweepMs = FULL_SWEEP_MS } = {})
     const context = summary(dataDir, id)
     const db = new DatabaseSync(path, { readOnly: true })
     try {
-      for (const row of db.prepare("SELECT step_type AS type, status, step_payload AS payload FROM steps ORDER BY idx").iterate()) {
+      for (const row of db.prepare(MESSAGE_STEPS_SQL).iterate()) {
         if (UNFINISHED.has(row.status)) break
         const message = decodeMessage(id, context, row, row.payload ?? new Uint8Array())
         if (message) yield message
