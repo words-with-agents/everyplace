@@ -583,6 +583,7 @@ test("workspaceUsageResponse ETag 304 skips reading rows blobs and usage queries
   for (const [label, req] of [
     ["full", {}],
     ["snapshots", { format: "snapshots" as const }],
+    ["agents", { format: "agents" as const }],
     ["skills", { summary: "skills" as const, days: 30 as const }],
     ["models", { summary: "models" as const }],
     ["plugin", { summary: "plugin" as const, days: 30 as const, kind: "skill" as const, names: ["review"] }],
@@ -592,7 +593,7 @@ test("workspaceUsageResponse ETag 304 skips reading rows blobs and usage queries
     const res = await workspaceUsageResponse(d1Like, "owner", ws.id, req, null, now)
     assert.equal(res.status, 200, `${label} should return 200`)
     assert.equal(batchSizes.length, 1, `${label} cold read should take 1 D1 batch RPC`)
-    if (label === "full" || label === "snapshots") {
+    if (label === "full" || label === "snapshots" || label === "agents") {
       for (const q of logged) {
         const plan = explain(q.sql, q.params)
         assert.doesNotMatch(plan, /TEMP B-TREE/, `${label} query must not TEMP B-TREE sort rows: ${plan}`)
