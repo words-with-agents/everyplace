@@ -188,6 +188,7 @@ function actionsPage(t: TestContext, computers: number, each: number, more = fal
   const answers = (count: number, more: boolean) => machines.map(({ id }) => ({ answer: { computers: [id], more, checkedAt: NOW, actions: Array.from({ length: count }, (_, index) => action(id, index)) } }))
   const live = vue.shallowRef(answers(each, more))
   const machineId = vue.ref<string>()
+  const fleet = vue.shallowRef(machines)
   const workspaceId = vue.ref("w1")
   const chart: { rows?: unknown[] } = {}
   let params!: () => { limit: number }
@@ -201,10 +202,10 @@ function actionsPage(t: TestContext, computers: number, each: number, more = fal
     "../../utils/link-sessions": linkSessions,
     "./ActionChart.vue": vue.defineComponent({ props: ["rows", "partial"], setup: props => () => { chart.rows = props.rows; return null } }),
   })
-  const root = mount(t, () => vue.h(Actions, { workspace: { id: workspaceId.value, name: "Main", machines }, machineId: machineId.value }))
+  const root = mount(t, () => vue.h(Actions, { workspace: { id: workspaceId.value, name: "Main", machines: fleet.value }, machineId: machineId.value }))
   const button = (label: RegExp) => tags(root, "button").find(node => label.test(textOf(node)))
   return {
-    root, live, machineId, workspaceId, chart, answers, button,
+    root, live, fleet, machineId, workspaceId, chart, answers, button,
     rows: () => all(root, node => node.props.tabindex === "-1"),
     counts: () => /\d+ of \d+ loaded/.exec(textOf(root))?.[0],
     async press(label: RegExp) {
@@ -265,6 +266,16 @@ test("a new filter, computer or workspace starts the actions over at 50 rows", a
   await page.press(/^All actions$/)
   await starts("240 of 300 loaded", /^Show 190 more$/)
   await page.outcome("")
+  await starts("300 of 300 loaded", /^Show 250 more$/)
+  const allMachines = page.fleet.value
+  page.fleet.value = allMachines.slice().reverse()
+  await vue.nextTick()
+  assert.equal(page.rows().length, 300, "reordering the same fleet preserves expansion")
+  page.fleet.value = allMachines.slice(0, 2)
+  await vue.nextTick()
+  await starts("200 of 200 loaded", /^Show 150 more$/)
+  page.fleet.value = allMachines
+  await vue.nextTick()
   await starts("300 of 300 loaded", /^Show 250 more$/)
   page.machineId.value = "m1"
   await vue.nextTick()

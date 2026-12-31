@@ -72,7 +72,7 @@ watch([kinds, status], ([values, state]) => {
   if (state !== "pending" && !values.includes(kind.value)) kind.value = ""
 })
 const showAll = ref(false)
-watch([kind, outcome, () => props.machineId, () => props.workspace.id], () => { showAll.value = false })
+watch([kind, outcome, () => props.machineId, () => props.workspace.id, () => JSON.stringify(ids().sort())], () => { showAll.value = false })
 const visible = computed(() => showAll.value ? matches.value : matches.value.slice(0, PAGE))
 const list = useTemplateRef("list")
 async function showMore() {
