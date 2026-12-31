@@ -242,7 +242,7 @@ Drop wakes your agent sessions itself, with its own listener. [Set it up from Dr
 
 ## Share agent activity
 
-Sessions are never uploaded. Paired computers and browsers read them live over `everyplace link`, so a computer's sessions show only while it is online and linked. `everyplace sync --watch` hosts that link by default, so the installed service needs no extra flag. If `everyplace link serve` already runs, sync leaves it alone. If the link cannot start (Tailscale down, port taken), sync logs one line and keeps syncing. `everyplace status` shows `Session link: on` or `off`.
+Sessions are never uploaded. Paired computers and browsers read them live over `everyplace link`, so a computer's sessions show only while it is online and linked. `everyplace sync --watch` hosts that link by default, so the installed service needs no extra flag. If `everyplace link serve` already runs, sync leaves it alone. If the link cannot start (Tailscale down, port taken), sync logs one line and keeps syncing. `everyplace status` shows `Session link: on` or `off`, or `unknown` with the reason when Everyplace could not say.
 
 One account-wide switch controls it: `everyplace link off` stops serving sessions on every computer on your account at its next sync, and `everyplace link on` resumes. Library settings has the same switch. Local logs and shared usage totals are not affected.
 

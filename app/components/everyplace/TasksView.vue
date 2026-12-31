@@ -88,7 +88,7 @@ async function act(task: Task, url: string, method: "POST" | "PATCH" | "DELETE",
     await $fetch(url, { method, body })
     return true
   } catch (e) {
-    toast.add({ title: (e as { data?: { message?: string } }).data?.message ?? "That didn’t work. Try again.", color: "error" })
+    toast.add({ title: problemText(e), color: "error" })
     return false
   } finally {
     busy.value = ""

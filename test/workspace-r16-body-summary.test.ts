@@ -13,6 +13,7 @@ import * as designSheetUtils from "../app/utils/design-sheet.ts"
 import * as executorImportUtils from "../app/utils/executor-import.ts"
 import * as skillReviewUtils from "../app/utils/skill-review.ts"
 import * as skillSourceUtils from "../app/utils/skill-source.ts"
+import { problemText } from "../app/utils/services.ts"
 import { savedWorkflow, workflowBody } from "../app/utils/workflows.ts"
 import { everyplaceItems } from "../server/databases/default/everyplace.ts"
 import { readInventory, saveInventory } from "../server/utils/connection-inventory.ts"
@@ -490,10 +491,10 @@ test("ItemEditor fails closed while bodyDeferred is true, hydrates draft cleanly
   )
   const stub = { render: () => null }
   const loadErrorStub = {
-    props: ["title", "label"],
+    props: ["title", "label", "description"],
     emits: ["retry"],
-    render(this: { title: string; label?: string; $emit: (ev: string) => void }) {
-      return vue.h("div", { role: "alert" }, [this.title, vue.h("button", { onClick: () => this.$emit("retry") }, this.label ?? "Retry")])
+    render(this: { title: string; description?: string; label?: string; $emit: (ev: string) => void }) {
+      return vue.h("div", { role: "alert" }, [this.title, this.description, vue.h("button", { onClick: () => this.$emit("retry") }, this.label ?? "Retry")])
     },
   }
   const load = (name: string) => {
@@ -610,7 +611,7 @@ test("ItemEditor fails closed while bodyDeferred is true, hydrates draft cleanly
   loadingRef.value = false
   errorRef.value = "Couldn't load instructions. Try again."
   await vue.nextTick()
-  assert.match(nodeText(root), /Couldn't load instructions/)
+  assert.match(nodeText(root), /Couldn't load instructions. Try again/)
   const retryBtn = findNode(root, n => n.tag === "button" && nodeText(n) === "Retry")
   assert.ok(retryBtn)
   invokeProp(retryBtn, "onClick")
@@ -709,7 +710,7 @@ test("SkillsView uses bodyLength for token badges and hydrates deferred body + f
   let resolver = Promise.withResolvers<Item>()
   const hydratedEvents: [string, number, Record<string, string> | undefined, string][] = []
   const skillsViewMod: { exports: { default?: vue.Component } } = { exports: {} }
-  new Function("require", "module", "useComputerScope", "useLazyFetch", "$fetch", skillsViewCode)(
+  new Function("require", "module", "useComputerScope", "useLazyFetch", "$fetch", "problemText", skillsViewCode)(
     (name: string) => {
       if (name === "vue") return vue
       if (name === "./DesignSheet.vue") return designSheetMod.exports.default
@@ -731,6 +732,7 @@ test("SkillsView uses bodyLength for token badges and hydrates deferred body + f
       fetchedUrls.push(url)
       return resolver.promise
     },
+    problemText,
   )
 
   const front = "---\nname: deferred-skill\ndescription: Deferred\n---\n"
@@ -804,7 +806,7 @@ test("ChatSetup hydrates checked deferred items before enabling Copy and fails c
   const fetchedUrls: string[] = []
   let resolver = Promise.withResolvers<Item>()
   const mod: { exports: { default?: vue.Component } } = { exports: {} }
-  new Function("require", "module", "useRequestURL", "useToast", "useCopy", "$fetch", chatSetupCode)(
+  new Function("require", "module", "useRequestURL", "useToast", "useCopy", "$fetch", "problemText", chatSetupCode)(
     (name: string) => {
       if (name === "vue") return vue
       if (name === "~~/shared/chat") return chatShared
@@ -818,6 +820,7 @@ test("ChatSetup hydrates checked deferred items before enabling Copy and fails c
       fetchedUrls.push(url)
       return resolver.promise
     },
+    problemText,
   )
 
   const conn: Item = { id: "it_c1", kind: "connection", name: "Linear", body: "https://mcp.linear.app/mcp", source: "", version: 1, updatedAt: 1 }
@@ -1102,7 +1105,7 @@ test("ItemsView hydrates deferred instructions/scripts on select, caches by id:v
   let resolver = Promise.withResolvers<Item>()
   const hydratedEvents: [string, number, Record<string, string> | undefined, string][] = []
   const mod: { exports: { default?: vue.Component } } = { exports: {} }
-  new Function("require", "module", "useComputerScope", "$fetch", itemsViewCode)(
+  new Function("require", "module", "useComputerScope", "$fetch", "problemText", itemsViewCode)(
     (name: string) => {
       if (name === "vue") return vue
       if (name === "@vueuse/core") return { formatTimeAgo: () => "just now" }
@@ -1115,6 +1118,7 @@ test("ItemsView hydrates deferred instructions/scripts on select, caches by id:v
       fetchedUrls.push(url)
       return resolver.promise
     },
+    problemText,
   )
 
   const deferredInstr: Item = {

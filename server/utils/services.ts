@@ -40,7 +40,15 @@ export async function findApproval(db: Db, vault: Vault, userId: string, id: str
   return { ...approval, service: await findService(db, userId, approval.service) }
 }
 
-/** The services that the person finished connecting. */
+/** What the list of services shows: the ones that the person finished connecting, without their tools. */
+async function listConnected(db: Db, vault: Vault, userId: string) {
+  const rows = await db.select({ id: services.id, name: services.name }).from(services).where(and(eq(services.userId, userId), isNotNull(services.tools)))
+    .orderBy(asc(services.createdAt), asc(services.id))
+  const accounts = await vault.accounts(rows.map(row => row.id))
+  return rows.map(row => ({ ...row, ...accounts[row.id]! }))
+}
+
+/** The services that the person finished connecting, with their tools. */
 export async function listServices(db: Db, vault: Vault, userId: string) {
   const { userId: _owner, ...columns } = getTableColumns(services)
   const rows = await db.select(columns).from(services).where(and(eq(services.userId, userId), isNotNull(services.tools)))
@@ -149,7 +157,7 @@ export function serveServices(event: H3Event, db: Db, session: { id: string; use
   const shown = async ({ id, name, url }: Service & { name: string }) => ({ id, name, url, ...(await vault.accounts([id]))[id]! })
 
   return new H3()
-    .get("/api/services", async () => ({ services: await listServices(db, vault, userId) }))
+    .get("/api/services", async () => ({ services: await listConnected(db, vault, userId) }))
     .post("/api/services", async event => ({ url: await connect(db, vault, userId, new URL((await readBody(event, v.object({ address: serviceAddress }))).address).href, event.url.origin) }))
     .delete("/api/services", async () => disconnect(db, vault, userId, await db.select().from(services).where(eq(services.userId, userId))))
     .get("/api/services/approvals/:approval", async event => {
@@ -170,7 +178,7 @@ export function serveServices(event: H3Event, db: Db, session: { id: string; use
       const { tool, input } = await readBody(event, v.object({ tool: v.string(), input: v.record(v.string(), v.unknown()) }))
       const found = await service(event), known = found.tools.find(({ name }) => name === tool)
       const asked = known && !known.reads ? await vault.askToWrite(found, known, input) : undefined
-      if (!asked || asked.changed) throw new HTTPError({ status: 409, message: "You have to look at this first, because it is new or changed." })
+      if (!asked || !("approval" in asked)) throw new HTTPError({ status: 409, message: "You have to look at this first, because it is new or changed." })
       return { approval: asked.approval }
     })
     .get("/api/services/:id", async event => {

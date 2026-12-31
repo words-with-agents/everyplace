@@ -120,9 +120,9 @@ async function ensureBody(item: Item | null) {
         hydratedBodies.value = next
         emit("hydrated", fetched.id, fetched.version, fetched.files, fetched.body)
       })
-      .catch(() => {
+      .catch((error: unknown) => {
         if (selected.value && itemCacheKey(selected.value) === key) {
-          loadItemError.value = `Couldn't load ${props.kind === "script" ? "script" : "instructions"}. Try again.`
+          loadItemError.value = `Couldn't load ${props.kind === "script" ? "script" : "instructions"}. ${problemText(error)}`
         }
       })
       .finally(() => {

@@ -8,8 +8,7 @@ import { setTimeout as delay } from "node:timers/promises"
 import { promisify } from "node:util"
 import { parse as parseToml } from "smol-toml"
 import { locations } from "./agent-files.mjs"
-import { liveFault, missingStep, setupCommand, UNANSWERED } from "./connection-state.mjs"
-import { containsSecret } from "./redaction.mjs"
+import { addKey, isShown, liveFault, missingStep, setupCommand, UNANSWERED } from "./connection-state.mjs"
 import { LANDINGFOLIO_MCP } from "./gateway-data.mjs"
 
 export const REQUEST_TIMEOUT_MS = 45_000
@@ -672,7 +671,7 @@ function status(server, live, tools, auth) {
 }
 
 function label(name) {
-  return typeof name === "string" && /^[\p{L}\p{N} ._-]{1,64}$/u.test(name) && !containsSecret(name) ? name : "[hidden]"
+  return isShown(name) ? name : "[hidden]"
 }
 
 const configuredAuth = new Map([
@@ -700,7 +699,7 @@ const READ_PROBES = {
   "searchconsole.googleapis.com": { tool: "sites_list", args: {} },
 }
 
-function describe(name, server, live, url) {
+function describe(name, server, live, url, key) {
   const auth = live ? live.authStatus : configuredAuth.get(server?.auth_status)
   const tools = Object.keys(live?.tools ?? {}).length
   const executor = url
@@ -716,7 +715,7 @@ function describe(name, server, live, url) {
   }
   const missing = missingStep({ key: server?.name, live, authStatus: auth, enabled: server?.enabled })
   // The step `connection` points at this command, so it has no next one here.
-  const next = missing && missing !== "connection" && setupCommand(missing, server?.name ?? name)
+  const next = missing && missing !== "connection" && setupCommand(missing, server?.name ?? key)
   if (next) row.next = next
   liveOf.set(row, { live, host: url?.hostname })
   return row
@@ -764,12 +763,14 @@ function compare(workspace, configured, runtime) {
   }
   const matches = new Set()
   const connections = []
+  const names = workspace.map(row => row.name)
+  const taken = configured.map(server => server.name)
   for (const { name, url } of workspace) {
     const target = new URL(url)
     const registrations = servers.filter(entry => entry.url?.href === target.href)
     if (!registrations.length) {
       const hinted = servers.find(entry => entry.hint?.href === target.href)
-      connections.push(describe(name, hinted?.server, null, target))
+      connections.push(describe(name, hinted?.server, null, target, addKey(name, names, taken)))
     }
     for (const entry of registrations) {
       matches.add(entry)

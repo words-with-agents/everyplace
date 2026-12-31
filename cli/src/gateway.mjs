@@ -6,7 +6,7 @@ import { isDeepStrictEqual } from "node:util"
 import { isRecord } from "./files.mjs"
 import { configStamp, configuredMcpServers, CONNECTION_WAIT_MS, createCodexMcpSession, fileStamp, isExecutorUrl, REQUEST_TIMEOUT_MS } from "./connections.mjs"
 import { codexHome, codexServers } from "./connection-commands.mjs"
-import { liveFault, missingStep, setupCommand } from "./connection-state.mjs"
+import { addKey, liveFault, missingStep, setupCommand } from "./connection-state.mjs"
 import { recordRequest, requestsFile } from "./access-requests.mjs"
 import { checkWriteGrant, gatewayGrants, isToolPath } from "./gateway-grants.mjs"
 import { preparedSearch } from "./gateway-search.mjs"
@@ -15,6 +15,7 @@ import { serveTools } from "./mcp-stdio.mjs"
 import { containsSecret } from "./redaction.mjs"
 import { quotaRefusal, rejection, rejectionMessage, safeReason } from "./rejection.mjs"
 import { computerUseInstructions } from "./computer-use.mjs"
+import { toolFailure as answerFailure } from "./usage/failure.mjs"
 import { rankEntries, skillsTool } from "./gateway-data.mjs"
 
 const path = { type: "string", description: "An exact server.tool path returned by search." }
@@ -569,9 +570,11 @@ function savedConnections(store) {
   try {
     rows = JSON.parse(readFileSync(join(store, "connections.json"), "utf8"))
   } catch {
-    return []
+    return { names: [], rows: [] }
   }
-  return Array.isArray(rows) ? rows.filter(row => typeof row?.name === "string" && URL.canParse(row.url) && !isExecutorUrl(new URL(row.url))) : []
+  const usable = Array.isArray(rows) ? rows.filter(row => typeof row?.name === "string" && URL.canParse(row.url)) : []
+  // `connections add` matches a name against every saved row, so the names keep Executor's.
+  return { names: usable.map(row => row.name), rows: usable.filter(row => !isExecutorUrl(new URL(row.url))) }
 }
 
 const usage = "Run gateway --codex-home <absolute Codex home> --allow <server.tool> or --prompt <server.tool> for direct tools only."
@@ -782,11 +785,11 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
   const connectionsFile = ownHome ? join(store, "connections.json") : ""
   const configFile = join(home, "config.toml")
   function cachedSavedConnections() {
-    if (!ownHome) return { stamp: "", rows: [] }
+    if (!ownHome) return { stamp: "", names: [], rows: [] }
     const stamp = fileStamp(connectionsFile)
     if (savedCache && savedCache.stamp === stamp) return savedCache
-    const rows = savedConnections(store).map(row => ({ ...row, address: URL.parse(row.url)?.href }))
-    savedCache = { stamp, rows }
+    const { names, rows } = savedConnections(store)
+    savedCache = { stamp, names, rows: rows.map(row => ({ ...row, address: URL.parse(row.url)?.href })) }
     return savedCache
   }
   function cachedCodexServers() {
@@ -852,10 +855,12 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
     const listedByName = new Map()
     for (const row of listed) if (!listedByName.has(row.name)) listedByName.set(row.name, row)
     const steps = new Map()
+    const { names } = saved
+    const taken = Object.keys(cfg.servers)
     for (const row of saved.rows) {
       const bucket = cfg.byUrl.get(row.address)
       const keys = bucket?.keys ?? []
-      const enabled = bucket?.enabled ?? []
+      const enabled = bucket?.enabled.filter(key => !lists || grantedAliases.has(key)) ?? []
       if (keys.length && !enabled.length) continue
       let missing
       if (keys.length) {
@@ -877,9 +882,12 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
         }
         missing = allMissing && firstStep
       } else {
+        // Codex can also load a server that config.toml doesn't name, and a gateway limited to one team's
+        // Netlify lists serves no other connection.
+        if (lists || live.some(server => URL.parse(server.httpUrl)?.href === row.address)) continue
         missing = "registration"
       }
-      const path = enabled[0] ?? row.name
+      const path = enabled[0] ?? addKey(row.name, names, taken)
       const command = missing && setupCommand(missing, path)
       if (command) steps.set(path, { path, description: SETUP_DESCRIPTIONS[missing], setup: { missing, command } })
     }
@@ -975,7 +983,9 @@ export async function serveGateway({ env, cua, workflows, operations, prepare, d
         } catch (error) {
           return failure(error?.unanswered
             ? "Could not read computer preferences, because Everyplace did not answer twice. This says nothing about the pairing. Retry once."
-            : "Could not read computer preferences. Check the pairing and connection before choosing a computer.")
+            : [401, 403].includes(error?.status)
+              ? "Could not read computer preferences. Check the pairing and connection before choosing a computer."
+              : answerFailure("Reading computer preferences", error))
         }
       }
       const writing = name === "write"

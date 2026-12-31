@@ -126,8 +126,8 @@ async function confirmRead() {
   try {
     await $fetch(`/api/workspaces/${read.workspaceId}/inventory`, { method: "POST", body: { ...read.report, profile: read.profile } })
     toast.add({ title: "Direct read verified" })
-  } catch {
-    toast.add({ title: "Couldn’t record the direct read", description: "Refresh the connection and try again after checking the read.", color: "error" })
+  } catch (error) {
+    toast.add({ title: "Couldn’t record the direct read", description: problemText(error), color: "error" })
   } finally {
     verifying.value = false
     savingRead.value = false

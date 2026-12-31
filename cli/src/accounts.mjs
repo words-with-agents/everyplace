@@ -4,6 +4,7 @@ import { homedir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { is } from "valibot"
 import { AccountSelection, accountAlias, linkSharedHome } from "./shared.mjs"
+import { UnreadableAnswer } from "./usage/failure.mjs"
 import { writeFile } from "./files.mjs"
 import { codexPoolAccounts, poolAccounts } from "./setup.mjs"
 
@@ -35,7 +36,8 @@ export function readSelection(pool) {
   try {
     const selection = JSON.parse(readFileSync(selectionFile(pool), "utf8"))
     return is(AccountSelection, selection) ? selection : {}
-  } catch {
+  } catch (error) {
+    if (error.code && error.code !== "ENOENT") throw new Error(`Could not read the account choice in ${selectionFile(pool)}. Check the file's permissions, then retry.`)
     return {}
   }
 }
@@ -140,13 +142,14 @@ export async function accounts(argv, { pool, config, post, log, runPool, refresh
   if (config) {
     const select = () => post(config.server, "/api/device/account-selection", { provider, choice }, config.token, "error", AbortSignal.timeout(10_000))
     try {
-      next = (await select()).accountSelection
+      next = (await select())?.accountSelection
     } catch (error) {
       // Without a watcher the server may still have the pool from before login.
       if (choice === "auto" || error.status !== 422) throw error
       await refresh()
-      next = (await select()).accountSelection
+      next = (await select())?.accountSelection
     }
+    if (!is(AccountSelection, next) || next[provider] !== (choice === "auto" ? undefined : choice)) throw new UnreadableAnswer()
   }
   await saveSelection(pool, next)
   log(choice === "auto"

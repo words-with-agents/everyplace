@@ -129,9 +129,9 @@ async function ensureItem(skill: { id: string; version: number; bodyDeferred?: b
         hydratedItems.value = next
         emit("hydrated", fetched.id, fetched.version, files, fetched.body)
       })
-      .catch(() => {
+      .catch((error: unknown) => {
         if (selected.value && itemCacheKey(selected.value) === key) {
-          loadItemError.value = "Couldn't load skill content. Try again."
+          loadItemError.value = `Couldn't load skill content. ${problemText(error)}`
         }
       })
       .finally(() => {
@@ -342,7 +342,7 @@ function deleted() {
       <template v-else-if="attachmentOpen">
         <div class="explorer-bar"><button type="button" @click="file = ''">{{ selected.name }}</button> / <span class="truncate">{{ file }}</span></div>
         <pre v-if="attachment !== undefined" class="mt-4 text-sm whitespace-pre-wrap wrap-anywhere">{{ attachment }}</pre>
-        <LoadError v-else-if="loadItemError" class="mt-4" title="File unavailable" label="Retry" @retry="retryItem()" />
+        <LoadError v-else-if="loadItemError" :description="loadItemError ?? undefined" class="mt-4" title="File unavailable" label="Retry" @retry="retryItem()" />
         <p v-else role="status" class="mt-4 text-sm text-muted">Loading file…</p>
       </template>
       <ItemEditor v-if="editorMounted" v-show="skillOpen" ref="editor" :item="selected" :update-version="updates.get(selected.id)" :workspace="workspace" :loading="itemPending" :error="loadItemError" @saved="emit('refresh')" @deleted="deleted" @refresh="emit('refresh')" @retry="retryItem()" />

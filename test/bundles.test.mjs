@@ -222,7 +222,8 @@ test("watch cancels a stalled restore and leaves later requests pending when pai
   let polls = 0
   t.mock.method(globalThis, "fetch", async url => {
     if (url.pathname === "/api/device/bundle-ticket") return Response.json(ticket(machineId))
-    if (++polls === 1) return Response.json({ revision: 1 })
+    if (++polls === 1) return Response.json({ revision: 1, items: [] })
+    if (polls === 2) return Response.json({ revision: 1 })
     while (!existsSync(pidFile)) await new Promise(resolve => setTimeout(resolve, 10))
     return Response.json({ message: "Pairing removed" }, { status: 401 })
   })
@@ -610,6 +611,11 @@ test("retryBundles skips unreachable hosts within a pass and applies per-request
   // Immediate third pass skips both because both are in backoff.
   await retryBundles(where, config, io, new AbortController().signal, backoff)
   assert.equal(readFileSync(attempts, "utf8"), "hit\nhit\n")
+
+  writeFileSync(ssh, 'console.log("Login banner")')
+  const lines = []
+  await retryBundles(where, config, { ...io, log: line => lines.push(line) }, new AbortController().signal)
+  assert.match(lines[0], /SSH shell/)
 })
 
 test("serve rechecks approval after loading the bundle reader", async t => {

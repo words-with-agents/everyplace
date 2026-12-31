@@ -2,6 +2,7 @@ import { isUtf8 } from "node:buffer"
 import { lstatSync, mkdirSync, readdirSync, readFileSync } from "node:fs"
 import { basename, join, resolve } from "node:path"
 import { isDeepStrictEqual, parseArgs, stripVTControlCharacters } from "node:util"
+import { UnreadableAnswer } from "./usage/failure.mjs"
 import { SKILL_NAME, writeFile } from "./files.mjs"
 import { mapConcurrent } from "./map-concurrent.mjs"
 import { ORG_HELP, describeOrganization, organizationInstall, organizationRequest, organizationSlug } from "./organizations.mjs"
@@ -265,6 +266,7 @@ export async function skills(argv, { command, env, log, post }) {
   const path = !workspace ? "/api/organizations" : `/api/workspaces/${workspace}/${organization ? "organizations" : "skills"}`
   const send = input => post(server, path, library ? { action: "skills", slug: library, input } : input, env[key], "error")
   const result = body.action === "import" ? await importSkills(body.skills, send) : await send(body)
+  if (body.action === "decline" && result?.ok !== true) throw new UnreadableAnswer()
   if (out) await saveFolder(out, result.release)
   if (values.json) log(JSON.stringify(result))
   else if (direct) describeOrganization(body.action, result, print)

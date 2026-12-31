@@ -88,7 +88,7 @@ test("usage stays local until a paired sync explicitly shares it", async (t) => 
   let uploads = 0
   t.mock.method(globalThis, "fetch", async (url: URL, init: RequestInit) => {
     const machine = await machineFromToken(db, new Headers(init.headers).get("authorization"))
-    if (url.pathname === "/api/device/sync") return Response.json({ revision: 1 })
+    if (url.pathname === "/api/device/sync") return Response.json({ revision: 1, items: [] })
     assert.equal(url.pathname, "/api/device/usage")
     assert.doesNotMatch(String(init.body), /private-|sessionId|token|password/)
     const body = parse(UsageBody, JSON.parse(String(init.body)))

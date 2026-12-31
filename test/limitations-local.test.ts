@@ -190,10 +190,10 @@ test("the next write removes report text after 90 UTC days", async t => {
   assert.doesNotMatch(readFileSync(db, "utf8"), /private-/)
 })
 
-for (const status of [204, 401]) {
+for (const status of [200, 401]) {
   test(`unpair after ${status} erases only this pairing's reports and preserves workflow history`, async t => {
     const { home, pair, unpair, mcp, get, config, pairedFile } = fixture(t)
-    t.mock.method(globalThis, "fetch", async () => new Response(null, { status }))
+    t.mock.method(globalThis, "fetch", async () => Response.json({ ok: status === 200 }, { status }))
     pair("unused")
     await unpair()
     assert.ok(!existsSync(join(home, "workflows")))
@@ -227,8 +227,8 @@ test("failed erasure keeps the pairing key so unpair can retry after revocation"
   const db = new DatabaseSync(file)
   db.exec("CREATE TRIGGER blocked BEFORE DELETE ON limitations BEGIN SELECT RAISE(ABORT, 'delete failed'); END")
   db.close()
-  let status = 204
-  t.mock.method(globalThis, "fetch", async () => new Response(null, { status }))
+  let status = 200
+  t.mock.method(globalThis, "fetch", async () => Response.json({ ok: status === 200 }, { status }))
   await assert.rejects(unpair, /delete failed/)
   assert.equal(pairedFile(), file)
   const retry = new DatabaseSync(file)
