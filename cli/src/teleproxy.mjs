@@ -1,5 +1,5 @@
 import { createHmac, randomUUID } from "node:crypto"
-import { existsSync, lstatSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs"
+import { existsSync, lstatSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import timers from "node:timers/promises"
 import { is } from "valibot"
@@ -186,7 +186,7 @@ export async function quotaReport(proxy, key, allowResets, cache = new Map()) {
   return { report: { snapshot: randomUUID(), accounts }, resets }
 }
 
-export async function applyReset(proxy, preview, requestId, pending) {
+export async function applyReset(proxy, preview, requestId, pending, onDispatch = () => {}) {
   const { files, resetsEnabled } = await proxy("auth-files")
   const file = files.find(f => f.id === preview.id && f.auth_index === preview.index)
   if (resetsEnabled === false || !file || file.disabled || file.account_type === "api_key" || file.provider !== "codex"
@@ -194,10 +194,11 @@ export async function applyReset(proxy, preview, requestId, pending) {
     throw new Error("Account or limits changed. Review a new report.")
   // An interrupted response may already have spent the credit. Never retry it.
   writeFileSync(pending, requestId, { flag: "wx", mode: 0o600 })
+  onDispatch()
   const { outcome } = await providerQuota(proxy, file, "rate-limit-reset-credits/consume", requestId) ?? {}
   if (outcome !== "reset" && outcome !== "nothing_to_reset" && outcome !== "no_credit")
     throw new Error("Unrecognized reset outcome.")
-  unlinkSync(pending)
+  rmSync(pending, { force: true })
   if (outcome !== "reset") return "not_applied"
   // The account can still serve some models even if others are cooling down.
   await proxy("reset-quota", { auth_index: file.auth_index }).catch(() => null)
@@ -321,11 +322,11 @@ export async function shareQuotas({ poolDir, keyFile, data, config, watch, allow
       const preview = resets.get(reset.account)
       if (!preview) throw new Error("Reset unavailable. Review a new report.")
       let outcome
+      let dispatched = false
       try {
-        outcome = await applyReset(proxy, preview, reset.id, pending)
+        outcome = await applyReset(proxy, preview, reset.id, pending, () => { dispatched = true })
       } catch {
-        // The marker is written right before the request, so without it nothing was sent.
-        if (!existsSync(pending)) {
+        if (!dispatched) {
           await finish(reset.id, { report: null, outcome: "not_applied" })
           throw new Error("Reset not sent. The account or its limits changed, or could not be read. Review a new report before trying again.")
         }
