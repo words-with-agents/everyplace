@@ -78,8 +78,13 @@ export function memoryReady(now, diedAt, lowSince, lastRelease) {
 
 const exhausted = (window, now) => window && window.left !== undefined && window.left <= 0 && !(window.renews && window.renews <= now)
 
+// A signed-out or paused account needs a person, so its windows say nothing about when work can go on.
+const waiting = account => account.state !== "signin" && account.state !== "paused"
+
 export function poolCapacity(accounts, now) {
   const open = accounts.filter(a => a.state === "ready" && !exhausted(a.session, now) && !exhausted(a.week, now))
-  const resets = accounts.flatMap(a => [a.retriesAt, ...[a.session, a.week].filter(w => exhausted(w, now)).map(w => w.renews)]).filter(t => t > now)
+  // An account is back when its last wait ends.
+  const resets = accounts.filter(waiting).map(a =>
+    Math.max(a.retriesAt ?? 0, ...[a.session, a.week].filter(w => exhausted(w, now)).map(w => w.renews ?? 0))).filter(t => t > now)
   return { available: open.length > 0, resetAt: resets.length ? Math.min(...resets) : undefined }
 }

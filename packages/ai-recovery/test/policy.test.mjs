@@ -37,3 +37,12 @@ test("wait for T3, the provider or memory, and stop scheduling after three revie
   assert.deepEqual(poolCapacity([{ state: "ready", week: { left: 0, renews: 20 } }, { retriesAt: 18 }], 10),
     { available: false, resetAt: 18 })
 })
+
+test("the pool is back when the first usable account has no wait left", () => {
+  const out = renews => ({ left: 0, renews })
+  const reset = accounts => poolCapacity(accounts, 10).resetAt
+  assert.equal(reset([{ state: "ready", session: out(20), week: out(90) }]), 90)
+  assert.equal(reset([{ state: "cooldown", retriesAt: 18, week: out(90) }]), 90)
+  assert.equal(reset([{ state: "ready", week: out(90) }, { state: "cooldown", retriesAt: 18 }]), 18)
+  assert.equal(reset([{ state: "signin", week: out(20) }, { state: "paused", week: out(30) }, { state: "ready", week: out(90) }]), 90)
+})
