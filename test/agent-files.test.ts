@@ -446,10 +446,12 @@ test("the sync that makes an agent's folder for a skill writes the instructions 
   assert.match(readFileSync(claude, "utf8"), /Run tests with fj\./)
 })
 
-test("a failed manifest save removes newly written instruction blocks", (t) => {
-  const { home, store, claude, codex } = setup(t)
+test("a failed manifest save restores managed instructions and removes new blocks", (t) => {
+  const { home, store, claude, codex, sync } = setup(t)
   rmSync(join(home, ".claude"), { recursive: true })
   writeFileSync(codex, "# Mine\n")
+  sync("Original.")
+  const before = readFileSync(codex, "utf8")
   const rename = fs.renameSync
   fs.renameSync = (from, to) => {
     if (to === join(store, ".everyplace-manifest.json")) throw new Error("manifest save failed")
@@ -463,5 +465,7 @@ test("a failed manifest save removes newly written instruction blocks", (t) => {
     syncBuiltinESMExports()
   }
   assert.equal(existsSync(claude), false)
+  assert.equal(readFileSync(codex, "utf8"), before)
+  detach(store)
   assert.equal(readFileSync(codex, "utf8"), "# Mine\n")
 })

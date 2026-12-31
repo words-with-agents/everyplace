@@ -386,8 +386,6 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
   const texts = Object.fromEntries(Object.keys(AGENTS).map(agent => [agent, items
     .filter(item => item.kind === "instruction" && files.has(`instructions/${item.name}`) && !item.disabledAgents?.includes(agent))
     .map(item => item.body).join("\n\n")]))
-  const missingAgents = []
-  let nextGlobal = writeGlobalInstructions({ texts, home, env, previous: manifest.global, report, missingAgents })
   if (project) {
     // Only the local watcher chooses a project. No path or command comes from the website.
     const servers = agent => items.filter(item => item.kind === "connection" && !item.disabledAgents?.includes(agent)).map(({ id, body }) => ({
@@ -699,7 +697,8 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
     }
   }
   // After the links: a sync that makes an agent's folder for its skills gives it the instructions too.
-  if (missingAgents.length && report.linked.length) nextGlobal = writeGlobalInstructions({ texts, home, env, previous: nextGlobal, report, agents: missingAgents })
+  const undoInstructions = []
+  const nextGlobal = writeGlobalInstructions({ texts, home, env, previous: manifest.global, report, undoInstructions })
   const canSkipManifestSerialize = linksUnchanged
     && rawManifest !== null
     && report.written.length === 0
@@ -724,9 +723,9 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
       try {
         writeFile(manifestPath, nextManifest)
       } catch (error) {
-        // Unpair cannot find new blocks without the manifest. Remove only blocks we just wrote.
-        const added = Object.entries(nextGlobal).filter(([file]) => manifest.global?.[file] === undefined && report.written.includes(file))
-        removeGlobalInstructions(Object.fromEntries(added))
+        for (const undo of undoInstructions.reverse()) {
+          try { undo() } catch { /* Keep trying the other files and report the manifest error. */ }
+        }
         throw error
       }
     }

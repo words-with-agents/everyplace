@@ -92,17 +92,16 @@ const NOTES = {
  * the agent's folder is somewhere else this time, keeps its entry: without it the block would later
  * look like the user's edit.
  */
-export function writeGlobalInstructions({ texts, home, env, previous = {}, report, agents = Object.keys(AGENTS), missingAgents }) {
+export function writeGlobalInstructions({ texts, home, env, previous = {}, report, undoInstructions }) {
   const next = { ...previous }
-  for (const agent of agents) {
+  for (const agent of Object.keys(AGENTS)) {
     let file = locations(agent, home, env).instructions?.file
     if (!file) continue
     const text = texts[agent]?.trim()
     try {
       const at = instructionsAt(agent, home, env)
       file = at.instructions.file
-      const outcome = writeBlock({ file, text, ours: previous[file], home: at.home })
-      if (outcome.missingHome) missingAgents?.push(agent)
+      const outcome = writeBlock({ file, text, ours: previous[file], home: at.home, undoInstructions })
       if (outcome.held) report.held.push({ path: file, note: NOTES[outcome.held] })
       if (outcome.wrote) report.written.push(file)
       if (outcome.removed) report.removed.push(file)
@@ -128,9 +127,9 @@ export function removeGlobalInstructions(previous = {}) {
   }
 }
 
-function writeBlock({ file, text, ours, home }) {
+function writeBlock({ file, text, ours, home, undoInstructions }) {
   if (!text && !ours) return {}
-  if (ours === undefined && !existsSync(home)) return { missingHome: true }
+  if (ours === undefined && !existsSync(home)) return {}
   const stat = lstatSync(file, { throwIfNoEntry: false })
   // One character per byte, so the user's text goes back as it was in any encoding.
   const current = stat?.isFile() ? readFileSync(file, "latin1") : ""
@@ -165,6 +164,12 @@ function writeBlock({ file, text, ours, home }) {
     return { removed: true }
   }
   writeFile(file, bytes(updated), stat ? stat.mode & 0o7777 : undefined)
+  // If saving ownership fails, undo only our own write. Never replace a subsequent user edit.
+  undoInstructions?.push(() => {
+    if (!lstatSync(file, { throwIfNoEntry: false })?.isFile() || readFileSync(file, "latin1") !== updated) return
+    if (stat) writeFile(file, bytes(current), stat.mode & 0o7777)
+    else rmSync(file)
+  })
   return { wrote: true, next: block ? hash(bytes(block)) : undefined }
 }
 
