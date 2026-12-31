@@ -201,7 +201,8 @@ test("neither sync reply can lift an opt-out without a valid revision and its ch
   t.mock.method(globalThis, "fetch", async () => Response.json(replies.shift() ?? {}))
   const malformed = { kind: "instruction", name: "rules.md", body: "rules", disabledAgents: {} }
   const attachment = { kind: "skill", name: "tool", body: "rules", files: { "scripts/run.sh": 123 } }
-  for (const invalid of [{ revision: 2, items: [attachment] }, { revision: 2, items: [malformed] }, {}, { revision: 2 }, { revision: 2, items: [null] }, { revision: 2, items: [{ id: "x", held: true }] }]) for (const first of [false, true]) {
+  const source = { kind: "skill", name: "tool", body: "rules", source: {} }
+  for (const invalid of [{ revision: 2, items: [source] }, { revision: 2, items: [attachment] }, { revision: 2, items: [malformed] }, {}, { revision: 2 }, { revision: 2, items: [null] }, { revision: 2, items: [{ id: "x", held: true }] }]) for (const first of [false, true]) {
     const { run, where, config } = paired(t, "https://example.test")
     const { saveSessionPolicy, linkEnabled } = await import("../cli/src/link-policy.mjs")
     saveSessionPolicy(where, config, { shareSessions: false })
@@ -220,14 +221,18 @@ test("skills-only sync and pairing require boolean confirmation", async t => {
   const input = new PassThrough()
   input.end("device-code\n")
   assert.match((await run(["pair", "--skills-only", "--device-code-stdin"], { input })).text, /did not confirm skills-only pairing/)
-  assert.equal(fetch.mock.callCount(), 2)
+  const browser = new PassThrough()
+  browser.end("device-code\n")
+  assert.match((await run(["pair", "--device-code-stdin"], { input: browser })).text, /in a format this CLI does not read/)
+  assert.equal(fetch.mock.callCount(), 3)
   assert.ok(!existsSync(where.config))
 })
 
 test("skills-only sync rejects a full profile even after confirmation", async t => {
   let reply
   t.mock.method(globalThis, "fetch", async url => Response.json(String(url).endsWith("/skills-only") ? { skillsOnly: true } : reply))
-  for (const scope of [{}, { skillsOnly: true }, { skillsOnly: true, items: [], modelRules: { codex: true } }]) {
+  const restricted = { skillsOnly: true, items: [] }
+  for (const scope of [{}, { skillsOnly: true }, { ...restricted, modelRules: { codex: true } }, { ...restricted, accountSelection: {} }, { ...restricted, claudeFallback: {} }]) {
     const { run, where, config } = paired(t, "https://example.test")
     const { saveSessionPolicy, linkEnabled } = await import("../cli/src/link-policy.mjs")
     saveSessionPolicy(where, config, { shareSessions: false })

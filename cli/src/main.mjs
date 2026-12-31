@@ -235,6 +235,7 @@ export class ApiError extends Error {
 const readJson = res => res.json().catch(error => { throw error instanceof SyntaxError ? new UnreadableAnswer() : error })
 
 function validSyncItem(item, holdsItems) {
+  if (item?.kind === "skill" && item.source != null && typeof item.source !== "string") return false
   if (item?.disabledAgents !== undefined && (!Array.isArray(item.disabledAgents) || !item.disabledAgents.every(agent => typeof agent === "string"))) return false
   if (item?.held !== undefined) return holdsItems && item.held === true && typeof item.id === "string" && item.id.length > 0
   return ["skill", "connection", "script", "instruction"].includes(item?.kind)
@@ -481,6 +482,7 @@ export async function syncOnce({ config, where, since, applied, log, requireSkil
   function checkScope(reply) {
     if (reply.skillsOnly !== undefined && typeof reply.skillsOnly !== "boolean") throw new UnreadableAnswer()
     if (requireSkillsOnly && !reply.skillsOnly) throw new UnreadableAnswer()
+    if (reply.skillsOnly && (reply.accountSelection !== undefined || reply.claudeFallback !== undefined)) throw new UnreadableAnswer()
     if (reply.skillsOnly && reply.modelRules && Object.keys(reply.modelRules).length) throw new UnreadableAnswer()
     if (reply.skillsOnly && (reply.items ?? watchCache?.held?.items)?.some(item => item.kind !== "skill")) throw new UnreadableAnswer()
   }
@@ -1123,6 +1125,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
         : await devicePair({ server, name, skillsOnly, post, log })
       if (values.workspace && paired.workspaceId !== values.workspace) throw new Error(`Approved for a different profile (${paired.workspaceName}). No files synced. Remove this computer from Computers in that profile, then run the command again and approve the requested profile.`)
       if (skillsOnly && paired.skillsOnly !== true) throw new Error("Server did not confirm skills-only pairing. No files synced. Remove this computer and update the server.")
+      if (paired.skillsOnly !== undefined && typeof paired.skillsOnly !== "boolean") throw new UnreadableAnswer()
       requireSkillsOnly = paired.skillsOnly === true
       const config = { server, token: paired.token, machineId: paired.machineId, workspaceId: paired.workspaceId, workspaceName: paired.workspaceName, privateFrom }
       await writeConfig(where, config)
