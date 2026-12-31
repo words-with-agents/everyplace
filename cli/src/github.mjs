@@ -223,7 +223,12 @@ export async function publishGithubSkill(folder, { login, github: repo, yes, pr,
   const write = (path, body, method = "POST") => {
     const args = ["api", "--hostname", "github.com", "--method", method, "--input", "-", `repos/${repo}/${path}`]
     const result = spawnSync("gh", args, { env: ghEnvironment(), input: JSON.stringify(body), encoding: "utf8", timeout: 30_000 })
-    if (result.status !== 0) throw new Error(`GitHub could not write ${path} in ${repo}. Check your access and the branch rules.`)
+    if (result.status !== 0) {
+      const status = /\(HTTP (\d{3})\)/.exec(result.stderr)?.[1]
+      if (status === "429" || /rate limit/i.test(result.stderr)) throw new Refusal(`GitHub refused to write ${path} in ${repo} because of a rate limit. Wait before retrying.`)
+      if (status?.startsWith("4")) throw new Refusal(`GitHub could not write ${path} in ${repo}. Check your access and the branch rules.`)
+      throw new Refusal(`GitHub did not confirm writing ${path} in ${repo} (${status ? `HTTP ${status}` : "no answer"}). Check the connection and the repository before retrying.`)
+    }
     return JSON.parse(result.stdout)
   }
   const snapshot = write("git/trees", { base_tree: baseTree, tree })
@@ -243,8 +248,9 @@ export async function publishGithubSkill(folder, { login, github: repo, yes, pr,
   try {
     const { number } = write("pulls", { head: branch, base: defaultBranch, title })
     return { repo, mode, branch, sha, paths, url: `${origin}/pull/${number}` }
-  } catch {
-    throw new Refusal(`Published to ${branch}. Couldn't confirm the pull request. Continue at ${compare}`)
+  } catch (error) {
+    const reason = error instanceof Refusal ? error.message : "Couldn't confirm the pull request."
+    throw new Refusal(`Published to ${branch}. ${reason} Continue at ${compare}`)
   }
 }
 

@@ -322,8 +322,14 @@ const treeEntry = (path, digit) => ({ path, type: "tree", mode: "040000", sha: d
 const blobEntry = path => ({ path, type: "blob", mode: "100644", sha: "1".repeat(40) })
 const commits = [{ sha: "a".repeat(40), html_url: "https://github.com/acme/tools/commit/abc", commit: { tree: { sha: "b".repeat(40) } } }]
 const failure = ${JSON.stringify(failure ?? null)}
-if (failure === "pulls" && path.endsWith("/pulls")) process.exit(1)
-if (failure === "protected" && path.endsWith("/heads/stable")) process.exit(1)
+if (failure === "pulls" && path.endsWith("/pulls")) {
+  console.error("gh: Too Many Requests (HTTP 429)")
+  process.exit(1)
+}
+if (failure === "protected" && path.endsWith("/heads/stable")) {
+  console.error("gh: Update is not a fast forward or the branch is protected (HTTP 422)")
+  process.exit(1)
+}
 const response = {
   user: { login: "octo" },
   "repos/acme/tools": { full_name: "acme/tools", default_branch: "stable" },
@@ -423,6 +429,7 @@ test("GitHub publishing keeps the selected mode if a write fails", async t => {
   const pr = githubPublishing(t, "pulls")
   const partial = await pr.run("octo", "--pr", "--yes")
   assert.notEqual(partial.status, 0)
+  assert.match(partial.stderr, /rate limit/)
   assert.ok(partial.stderr.includes("https://github.com/acme/tools/compare/stable...everyplace/review-"))
   assert.equal(pr.requests().at(-1).path, "repos/acme/tools/pulls")
   assert.equal(pr.requests().some(r => r.method === "PATCH"), false)

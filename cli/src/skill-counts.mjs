@@ -129,7 +129,8 @@ export function skillCounts(store, home, { installedOnly = false, claudeHome, co
     let entries
     try {
       entries = readdirSync(dir, { withFileTypes: true })
-    } catch {
+    } catch (error) {
+      if (!installedOnly && (error.code === "EACCES" || error.code === "EPERM")) return [{ agent, dir: display, unreadable: true }]
       return []
     }
     for (const entry of entries) {
